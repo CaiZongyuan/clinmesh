@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
@@ -36,6 +36,7 @@ import {
 import type { ConnectVoiceUpstream, ServerVoiceConfig } from './infrastructure/voice/bailian-voice-config.ts'
 import type { VoiceRateLimitConfig } from './infrastructure/voice/voice-rate-limiter.ts'
 import {
+  ClinMeshTelemetry,
   CommandExecutor,
   DEFAULT_AI_TIMEOUT_MS,
   DeploymentPolicyService,
@@ -51,6 +52,7 @@ import {
   assertBootWorldModeCompatible,
   computeOutboxLeaseDurationMs,
   createBusinessClock,
+  createClinMeshTelemetry,
   createDefaultInternalCapabilityBindings,
   createDefaultRuntimeAssemblyProfile,
   getPresetDefaultEnabledModuleIds,
@@ -62,6 +64,7 @@ import {
   type CapabilityBindings,
   type CapabilityScope,
   type ClinMeshModuleId,
+  type ClinMeshTelemetryOptions,
   type DeploymentPolicy,
   type ExternalAdapterBinding,
   type ExternalPortRegistration,
@@ -286,6 +289,8 @@ export interface CreateClinMeshRuntimeOptions {
   referenceDatabasePath?: string
   referenceDatabaseVerifyMode?: ReferenceDatabaseVerifyMode
   referencePerformanceObserver?: SqlitePerformanceObserver
+  /** Optional OpenTelemetry & Pino telemetry instance or configuration (OTLP export disabled by default). */
+  telemetry?: ClinMeshTelemetry | ClinMeshTelemetryOptions
   /** Test-only case-source provider override; omitted in production (Synthea dynamic generation retired). */
   syntheaProvider?: ScenarioGenerationProvider
   trustedOrigins: string[]
@@ -311,6 +316,7 @@ export interface ClinMeshSliceRuntime {
   readonly identity: IdentityPort
   readonly inTransactionHooks: InTransactionHookRegistry
   readonly moduleHost: ModuleHost
+  readonly telemetry: ClinMeshTelemetry
   readonly worldMode: ModuleWorld
   resolvePort<T>(token: PortToken<T>): T
   tryResolvePort<T>(token: PortToken<T>): T | undefined
@@ -411,6 +417,7 @@ export interface ClinMeshFullRuntime {
   readonly remoteDistribution: RuntimeRemoteDistributionHandle | undefined
   readonly scenario: CaseSimulationService['scenario']
   readonly scenarioData: CaseSimulationService['scenarioData']
+  readonly telemetry: ClinMeshTelemetry
   readonly voice: RuntimeVoiceHandle | undefined
   readonly workflow: WorkflowCompatFacade
 }
@@ -663,6 +670,8 @@ export async function createClinMeshRuntime(
   const resolveAgentMirage = (): RuntimeAgentMirageHandle | undefined => (
     agentMiragePortToken === undefined ? undefined : moduleHost?.ports.tryResolve(agentMiragePortToken)
   )
+  const ownsTelemetry = !(options.telemetry instanceof ClinMeshTelemetry)
+  let telemetryRef: ClinMeshTelemetry | undefined
 
   try {
     const workspaceRepo = new WorkspaceRepository(database)
@@ -701,6 +710,35 @@ export async function createClinMeshRuntime(
     }
 
     // L0 kernel primitives ONLY — zero module services are constructed here.
+    const telemetry = options.telemetry instanceof ClinMeshTelemetry
+      ? options.telemetry
+      : createClinMeshTelemetry({
+          ...options.telemetry,
+          worldMode: options.telemetry?.worldMode ?? configuredWorldMode,
+        })
+    telemetryRef = telemetry
+    telemetry.setRuntimeMetricsCollector(() => {
+      let sqliteWalBytes = 0
+      if (!isMemoryDb) {
+        try {
+          sqliteWalBytes = statSync(`${resolvedDatabasePath}-wal`).size
+        } catch {
+          sqliteWalBytes = 0
+        }
+      }
+      let outboxBacklogCount = 0
+      try {
+        const row = database.driver.prepare(`
+          SELECT COUNT(*) AS count
+          FROM outbox_event
+          WHERE status IN ('queued', 'claimed')
+        `).get() as { count?: number } | undefined
+        outboxBacklogCount = typeof row?.count === 'number' ? row.count : 0
+      } catch {
+        outboxBacklogCount = 0
+      }
+      return { sqliteWalBytes, outboxBacklogCount }
+    })
     const businessClock = createBusinessClock({ mode: 'virtual', database })
     const inTransactionHooks = new InTransactionHookRegistry({ database })
     const fhir = new FhirRepository(database, {
@@ -713,6 +751,7 @@ export async function createClinMeshRuntime(
       },
       businessClock,
       inTransactionHooks,
+      telemetry,
       ...clockOptions,
     })
     const unitOfWork = new SqliteUnitOfWork({
@@ -721,6 +760,7 @@ export async function createClinMeshRuntime(
       database,
       fhir,
       inTransactionHooks,
+      telemetry,
       workspaces: workspaceRepo,
     })
 
@@ -1182,6 +1222,7 @@ export async function createClinMeshRuntime(
       unitOfWork,
       deploymentPolicy: deploymentPolicyService,
       credentials: credentialStore,
+      telemetry,
       ...clockOptions,
     })
 
@@ -1238,6 +1279,7 @@ export async function createClinMeshRuntime(
       ...clockOptions,
       onMissingConsumerAudit: event => recordMissingConsumerAudit(commands, event),
       retryDelayMs: options.outboxRetryDelayMs ?? 250,
+      telemetry,
     })
 
     const dispatchCycles = new Map<string, Promise<number>>()
@@ -1307,6 +1349,7 @@ export async function createClinMeshRuntime(
       commands,
       identity,
       moduleHost,
+      telemetry,
       voice: resolveVoice(),
       ...(options.webRoot === undefined ? {} : { webRoot: options.webRoot }),
     })
@@ -1441,6 +1484,16 @@ export async function createClinMeshRuntime(
                   try {
                     database.close()
                   } finally {
+                    telemetry.setRuntimeMetricsCollector(undefined)
+                    try {
+                      if (ownsTelemetry) {
+                        await telemetry.close()
+                      } else {
+                        await telemetry.forceFlush()
+                      }
+                    } catch {
+                      // Best-effort telemetry flush on shutdown.
+                    }
                     if (ephemeralDataDir !== undefined) {
                       const dir = ephemeralDataDir
                       ephemeralDataDir = undefined
@@ -1486,6 +1539,7 @@ export async function createClinMeshRuntime(
         identity,
         inTransactionHooks,
         moduleHost: hostRef,
+        telemetry,
         worldMode: hostRef.worldMode,
         resolvePort: <T>(token: PortToken<T>): T => hostRef.ports.resolve(token),
         tryResolvePort: <T>(token: PortToken<T>): T | undefined => hostRef.ports.tryResolve(token),
@@ -1601,6 +1655,7 @@ export async function createClinMeshRuntime(
       },
       scenario: resolvedCaseSimulation.scenario,
       scenarioData: resolvedCaseSimulation.scenarioData,
+      telemetry,
       get voice(): RuntimeVoiceHandle | undefined {
         return resolveVoice()
       },
@@ -1649,6 +1704,16 @@ export async function createClinMeshRuntime(
       runCleanup(() => {
         database.close()
       })
+      if (telemetryRef !== undefined) {
+        const activeTelemetry = telemetryRef
+        telemetryRef = undefined
+        runCleanup(() => {
+          activeTelemetry.setRuntimeMetricsCollector(undefined)
+        })
+        if (ownsTelemetry) {
+          await runAsyncCleanup(() => activeTelemetry.close())
+        }
+      }
       if (ephemeralDataDir !== undefined) {
         const dir = ephemeralDataDir
         ephemeralDataDir = undefined

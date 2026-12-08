@@ -15,6 +15,20 @@
       "minimumRowsWrittenPerIteration": 0,
       "requiredQueryPlan": "hospital_service_catalog_search_idx"
     },
+    "patient-case-detail-open-http": {
+      "maximumBusyCount": 0,
+      "maximumDatabaseGrowthBytes": 262144,
+      "maximumErrorCount": 0,
+      "maximumLlmCalls": 0,
+      "maximumQueriesPerIteration": 760,
+      "maximumRetryCount": 0,
+      "maximumRowsWrittenPerIteration": 30,
+      "maximumStatementsPerIteration": 800,
+      "maximumTraceBytesPerIteration": 0,
+      "maximumTraceRowsPerIteration": 0,
+      "maximumWritesPerIteration": 35,
+      "minimumRowsWrittenPerIteration": 0
+    },
     "command-heavy-application": {
       "maximumBusyCount": 0,
       "maximumDatabaseGrowthBytes": 2883584,

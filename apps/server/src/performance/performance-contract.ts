@@ -27,6 +27,7 @@ export const performanceWorkloadResultSchema = z.object({
   errorCount: z.number().int().nonnegative(),
   iterations: z.number().int().positive(),
   latencyMs: durationSummarySchema,
+  llmCallCount: z.number().int().nonnegative().optional(),
   name: z.string().min(1),
   path: z.enum(['application', 'http', 'sqlite']),
   queryCount: z.number().int().nonnegative(),
@@ -62,6 +63,7 @@ export const performanceBaselineSchema = z.object({
     maximumBusyCount: z.number().int().nonnegative(),
     maximumDatabaseGrowthBytes: z.number().int().nonnegative(),
     maximumErrorCount: z.number().int().nonnegative(),
+    maximumLlmCalls: z.number().int().nonnegative().optional(),
     maximumQueriesPerIteration: z.number().nonnegative(),
     maximumRetryCount: z.number().int().nonnegative(),
     maximumRowsWrittenPerIteration: z.number().nonnegative(),
@@ -145,6 +147,14 @@ export function assertPerformanceBaseline(
     }
     if (workload.retryCount > budget.maximumRetryCount) {
       throw new Error(`${name} exceeded its retry budget`)
+    }
+    if (budget.maximumLlmCalls !== undefined) {
+      if (workload.llmCallCount === undefined) {
+        throw new Error(`${name} did not report its LLM call count`)
+      }
+      if (workload.llmCallCount > budget.maximumLlmCalls) {
+        throw new Error(`${name} exceeded its LLM-call budget: ${workload.llmCallCount} > ${budget.maximumLlmCalls}`)
+      }
     }
     if (budget.requiredQueryPlan !== undefined
       && (workload.queryPlan.length === 0

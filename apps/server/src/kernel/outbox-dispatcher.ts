@@ -6,6 +6,7 @@ import {
   type OutboxEventView,
   OutboxRepository,
 } from '../infrastructure/sqlite/outbox-repository.ts'
+import type { ClinMeshTelemetry } from './telemetry.ts'
 
 export interface OutboxHandlerInput {
   attempt: number
@@ -115,6 +116,7 @@ export interface CreateRegistryOutboxDispatcherOptions {
   readonly now?: () => Date
   readonly onMissingConsumerAudit?: (event: OutboxMissingConsumerAuditEvent) => void
   readonly retryDelayMs?: number
+  readonly telemetry?: ClinMeshTelemetry
 }
 
 export class OutboxHandlerRegistry {
@@ -304,6 +306,7 @@ export interface OutboxDispatcherOptions {
   now?: () => Date
   onMissingConsumerAudit?: (event: OutboxMissingConsumerAuditEvent) => void
   retryDelayMs?: number
+  telemetry?: ClinMeshTelemetry
 }
 
 export class OutboxDispatcher {
@@ -318,6 +321,7 @@ export class OutboxDispatcher {
   readonly #onMissingConsumerAudit: ((event: OutboxMissingConsumerAuditEvent) => void) | undefined
   readonly #outbox: OutboxRepository
   readonly #retryDelayMs: number
+  readonly #telemetry: ClinMeshTelemetry | undefined
 
   constructor(database: ClinMeshDatabase, options: OutboxDispatcherOptions) {
     this.#handlers = options.handlers
@@ -331,6 +335,7 @@ export class OutboxDispatcher {
     this.#onMissingConsumerAudit = options.onMissingConsumerAudit
     this.#outbox = new OutboxRepository(database)
     this.#retryDelayMs = options.retryDelayMs ?? 1_000
+    this.#telemetry = options.telemetry
   }
 
   claimNext(filter: { kinds?: readonly string[]; excludedKinds?: readonly string[] } = {}): OutboxClaim | undefined {
@@ -345,6 +350,27 @@ export class OutboxDispatcher {
   async dispatchOnce(filter: { kinds?: readonly string[]; excludedKinds?: readonly string[] } = {}): Promise<OutboxEventView | undefined> {
     const claim = this.claimNext(filter)
     if (claim === undefined) return undefined
+    if (this.#telemetry === undefined) {
+      return this.#dispatchClaimed(claim)
+    }
+    return this.#telemetry.runOutboxSpan(
+      {
+        kind: claim.kind,
+        eventId: claim.eventId,
+        attempt: claim.attempt,
+        correlationId: claim.correlationId,
+        workspaceId: claim.workspaceId,
+        epoch: claim.epoch,
+      },
+      async (recordStatus) => {
+        const result = await this.#dispatchClaimed(claim)
+        recordStatus(result.status)
+        return result
+      },
+    )
+  }
+
+  async #dispatchClaimed(claim: OutboxClaim): Promise<OutboxEventView> {
     const input: OutboxHandlerInput = {
       attempt: claim.attempt,
       correlationId: claim.correlationId,

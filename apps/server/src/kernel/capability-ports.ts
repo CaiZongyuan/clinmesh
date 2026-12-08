@@ -90,7 +90,12 @@ import {
   type StaffIdentityQueryInput,
   type StaffIdentityQueryResult,
 } from '@clinmesh/contracts/narrow-ports'
-import type { CapabilityBindings } from './runtime-assembly.ts'
+import type { CapabilityAccessLevel, CapabilityBindings } from './runtime-assembly.ts'
+import {
+  withNarrowPortTelemetry,
+  withNarrowPortTelemetryAsync,
+  type ClinMeshTelemetry,
+} from './telemetry.ts'
 import { createPortToken, type PortRegistry, type PortToken } from './unit-of-work.ts'
 
 export interface ExternalAdapterBinding<T = unknown> {
@@ -621,4 +626,460 @@ export function registerUnconnectedCapabilityPortDefaults(
       { providerModuleId: 'kernel' },
     )
   }
+}
+
+// ── Unified OpenTelemetry Instrumentation for All 11 Narrow Capability Ports ─
+
+export interface InstrumentCapabilityPortOptions {
+  readonly accessLevel?: CapabilityAccessLevel | undefined
+}
+
+const instrumentedCapabilityPortTargets = new WeakMap<object, object>()
+const CAPABILITY_PORT_KEY_SET: ReadonlySet<string> = new Set<string>(CAPABILITY_PORT_KEYS)
+
+function isCapabilityPortKey(value: string): value is CapabilityPortKey {
+  return CAPABILITY_PORT_KEY_SET.has(value)
+}
+
+function markInstrumented<T extends object>(wrapped: T, original: object): T {
+  instrumentedCapabilityPortTargets.set(wrapped, original)
+  return wrapped
+}
+
+/**
+ * 判断窄能力端口实例是否已被内核遥测层包裹。
+ */
+export function isCapabilityPortInstrumented(port: object): boolean {
+  return instrumentedCapabilityPortTargets.has(port)
+}
+
+/**
+ * 解包被内核遥测层包裹的窄能力端口，返回底层原始实现引用；
+ * 若传入实例未被包裹则原样返回。
+ */
+export function getUnderlyingCapabilityPort<T extends object>(port: T): T {
+  return (instrumentedCapabilityPortTargets.get(port) as T | undefined) ?? port
+}
+
+function instrumentInboundDataFeedPort<
+  TPortKey extends InboundDataFeedPortKey,
+  TPayload,
+>(
+  port: InboundDataFeedPort<TPortKey, TPayload>,
+  telemetry: ClinMeshTelemetry,
+  accessLevel?: CapabilityAccessLevel,
+): InboundDataFeedPort<TPortKey, TPayload> {
+  const baseMeta = {
+    portKey: port.portKey,
+    provider: port.provider,
+    ...(accessLevel === undefined ? {} : { accessLevel }),
+  }
+  return markInstrumented<InboundDataFeedPort<TPortKey, TPayload>>({
+    portKey: port.portKey,
+    provider: port.provider,
+    handshake(input) {
+      return withNarrowPortTelemetryAsync(
+        telemetry,
+        { ...baseMeta, operation: 'handshake' },
+        async (recordMeta) => {
+          const result = await port.handshake(input)
+          recordMeta({ status: result.status })
+          return result
+        },
+      )
+    },
+    pullEvents(input) {
+      return withNarrowPortTelemetryAsync(
+        telemetry,
+        { ...baseMeta, operation: 'pullEvents' },
+        async (recordMeta) => {
+          const result = await port.pullEvents(input)
+          recordMeta({
+            status: result.status,
+            ...(result.status === 'ready' ? { resultCount: result.events.length } : {}),
+          })
+          return result
+        },
+      )
+    },
+    fetchById(input) {
+      return withNarrowPortTelemetryAsync(
+        telemetry,
+        { ...baseMeta, operation: 'fetchById' },
+        async (recordMeta) => {
+          const result = await port.fetchById(input)
+          recordMeta({
+            status: result.status,
+            ...(result.status === 'found'
+              ? { resultCount: 1 }
+              : result.status === 'not-found'
+                ? { resultCount: 0 }
+                : {}),
+          })
+          return result
+        },
+      )
+    },
+  }, port)
+}
+
+/**
+ * 为 11 个标准窄能力端口（内置提供方、参考外部适配器与未接入占位）统一包裹
+ * OpenTelemetry 白名单埋点；仅记录端口键、提供方、可靠性类别、操作名、状态与计数，
+ * 绝不记录患者病历、凭据或报文正文。对已包裹实例幂等透传，避免重复 span。
+ */
+export function instrumentCapabilityPort<K extends CapabilityPortKey>(
+  portKey: K,
+  port: CapabilityPortTypeMap[K],
+  telemetry: ClinMeshTelemetry | undefined,
+  options: InstrumentCapabilityPortOptions = {},
+): CapabilityPortTypeMap[K] {
+  if (telemetry === undefined || instrumentedCapabilityPortTargets.has(port)) {
+    return port
+  }
+  const accessLevel = options.accessLevel
+  const accessMeta = accessLevel === undefined ? {} : { accessLevel }
+
+  switch (portKey) {
+    case 'staff-identity': {
+      const target = port as StaffIdentityPort
+      const wrapped: StaffIdentityPort = markInstrumented({
+        portKey: target.portKey,
+        provider: target.provider,
+        resolveStaffIdentity(input) {
+          return withNarrowPortTelemetryAsync(
+            telemetry,
+            { portKey: target.portKey, provider: target.provider, operation: 'resolveStaffIdentity', ...accessMeta },
+            async (recordMeta) => {
+              const result = await target.resolveStaffIdentity(input)
+              recordMeta({
+                status: result.status,
+                ...(result.status === 'ready' ? { resultCount: result.data.matched ? 1 : 0 } : {}),
+              })
+              return result
+            },
+          )
+        },
+      }, target)
+      return wrapped as CapabilityPortTypeMap[K]
+    }
+    case 'patient-encounter-feed':
+      return instrumentInboundDataFeedPort(
+        port as PatientEncounterFeedPort,
+        telemetry,
+        accessLevel,
+      ) as CapabilityPortTypeMap[K]
+    case 'service-request-feed':
+      return instrumentInboundDataFeedPort(
+        port as ServiceRequestFeedPort,
+        telemetry,
+        accessLevel,
+      ) as CapabilityPortTypeMap[K]
+    case 'diagnostic-report-feed':
+      return instrumentInboundDataFeedPort(
+        port as DiagnosticReportFeedPort,
+        telemetry,
+        accessLevel,
+      ) as CapabilityPortTypeMap[K]
+    case 'critical-alert-status': {
+      const target = port as CriticalAlertStatusPort
+      const wrapped: CriticalAlertStatusPort = markInstrumented({
+        portKey: target.portKey,
+        provider: target.provider,
+        handshake(input) {
+          return withNarrowPortTelemetryAsync(
+            telemetry,
+            { portKey: target.portKey, provider: target.provider, operation: 'handshake', ...accessMeta },
+            async (recordMeta) => {
+              const result = await target.handshake(input)
+              recordMeta({ status: result.status })
+              return result
+            },
+          )
+        },
+        pollStatusUpdates(input) {
+          return withNarrowPortTelemetryAsync(
+            telemetry,
+            { portKey: target.portKey, provider: target.provider, operation: 'pollStatusUpdates', ...accessMeta },
+            async (recordMeta) => {
+              const result = await target.pollStatusUpdates(input)
+              recordMeta({
+                status: result.status,
+                ...(result.status === 'ready' ? { resultCount: result.events.length } : {}),
+              })
+              return result
+            },
+          )
+        },
+        queryCurrentStatus(input) {
+          return withNarrowPortTelemetryAsync(
+            telemetry,
+            { portKey: target.portKey, provider: target.provider, operation: 'queryCurrentStatus', ...accessMeta },
+            async (recordMeta) => {
+              const result = await target.queryCurrentStatus(input)
+              recordMeta({
+                status: result.status,
+                ...(result.status === 'ready' ? { resultCount: result.data.alerts.length } : {}),
+              })
+              return result
+            },
+          )
+        },
+      }, target)
+      return wrapped as CapabilityPortTypeMap[K]
+    }
+    case 'medication-list': {
+      const target = port as MedicationListPort
+      const wrapped: MedicationListPort = markInstrumented({
+        portKey: target.portKey,
+        provider: target.provider,
+        queryActiveMedications(input) {
+          return withNarrowPortTelemetryAsync(
+            telemetry,
+            { portKey: target.portKey, provider: target.provider, operation: 'queryActiveMedications', ...accessMeta },
+            async (recordMeta) => {
+              const result = await target.queryActiveMedications(input)
+              recordMeta({
+                status: result.status,
+                ...(result.status === 'ready' ? { resultCount: result.data.medications.length } : {}),
+              })
+              return result
+            },
+          )
+        },
+      }, target)
+      return wrapped as CapabilityPortTypeMap[K]
+    }
+    case 'payment-gate-policy': {
+      const target = port as PaymentGatePolicyPort
+      const wrapped: PaymentGatePolicyPort = markInstrumented({
+        portKey: target.portKey,
+        provider: target.provider,
+        evaluatePaymentGate(input) {
+          return withNarrowPortTelemetryAsync(
+            telemetry,
+            { portKey: target.portKey, provider: target.provider, operation: 'evaluatePaymentGate', ...accessMeta },
+            async (recordMeta) => {
+              const result = await target.evaluatePaymentGate(input)
+              recordMeta({ status: result.status })
+              return result
+            },
+          )
+        },
+      }, target)
+      return wrapped as CapabilityPortTypeMap[K]
+    }
+    case 'charge-capture': {
+      const target = port as ChargeCapturePort
+      const wrapped: ChargeCapturePort = markInstrumented({
+        portKey: target.portKey,
+        provider: target.provider,
+        isEmissionEnabled: () => target.isEmissionEnabled(),
+        submitCharge(input) {
+          return withNarrowPortTelemetryAsync(
+            telemetry,
+            { portKey: target.portKey, provider: target.provider, operation: 'submitCharge', ...accessMeta },
+            async (recordMeta) => {
+              const result = await target.submitCharge(input)
+              recordMeta({ status: result.status })
+              return result
+            },
+          )
+        },
+        lookupReceipt(input) {
+          return withNarrowPortTelemetryAsync(
+            telemetry,
+            { portKey: target.portKey, provider: target.provider, operation: 'lookupReceipt', ...accessMeta },
+            async (recordMeta) => {
+              const result = await target.lookupReceipt(input)
+              recordMeta({ status: result.status })
+              return result
+            },
+          )
+        },
+      }, target)
+      return wrapped as CapabilityPortTypeMap[K]
+    }
+    case 'external-clinical-write': {
+      const target = port as ExternalClinicalWritePort
+      const wrapped: ExternalClinicalWritePort = markInstrumented({
+        portKey: target.portKey,
+        provider: target.provider,
+        getCapabilities() {
+          return withNarrowPortTelemetryAsync(
+            telemetry,
+            { portKey: target.portKey, provider: target.provider, operation: 'getCapabilities', ...accessMeta },
+            async (recordMeta) => {
+              const result = await target.getCapabilities()
+              recordMeta({
+                status: result.readOnly ? 'read-only' : 'ready',
+                resultCount: result.supportedWriteKinds.length,
+              })
+              return result
+            },
+          )
+        },
+        submitCommand(input) {
+          return withNarrowPortTelemetryAsync(
+            telemetry,
+            { portKey: target.portKey, provider: target.provider, operation: 'submitCommand', ...accessMeta },
+            async (recordMeta) => {
+              const result = await target.submitCommand(input)
+              recordMeta({ status: result.status })
+              return result
+            },
+          )
+        },
+        lookupReceipt(input) {
+          return withNarrowPortTelemetryAsync(
+            telemetry,
+            { portKey: target.portKey, provider: target.provider, operation: 'lookupReceipt', ...accessMeta },
+            async (recordMeta) => {
+              const result = await target.lookupReceipt(input)
+              recordMeta({ status: result.status })
+              return result
+            },
+          )
+        },
+        handshake(input) {
+          return withNarrowPortTelemetryAsync(
+            telemetry,
+            { portKey: target.portKey, provider: target.provider, operation: 'handshake', ...accessMeta },
+            async (recordMeta) => {
+              const result = await target.handshake(input)
+              recordMeta({ status: result.status })
+              return result
+            },
+          )
+        },
+        pollStatusUpdates(input) {
+          return withNarrowPortTelemetryAsync(
+            telemetry,
+            { portKey: target.portKey, provider: target.provider, operation: 'pollStatusUpdates', ...accessMeta },
+            async (recordMeta) => {
+              const result = await target.pollStatusUpdates(input)
+              recordMeta({
+                status: result.status,
+                ...(result.status === 'ready' ? { resultCount: result.events.length } : {}),
+              })
+              return result
+            },
+          )
+        },
+      }, target)
+      return wrapped as CapabilityPortTypeMap[K]
+    }
+    case 'external-evidence-source': {
+      const target = port as ExternalEvidenceSourcePort
+      const wrapped: ExternalEvidenceSourcePort = markInstrumented({
+        portKey: target.portKey,
+        provider: target.provider,
+        ...(target.attachVisibleHistoryReader === undefined
+          ? {}
+          : {
+              attachVisibleHistoryReader: (reader) => {
+                target.attachVisibleHistoryReader!(reader)
+              },
+            }),
+        queryPatientEvidence(input) {
+          return withNarrowPortTelemetry(
+            telemetry,
+            { portKey: target.portKey, provider: target.provider, operation: 'queryPatientEvidence', ...accessMeta },
+            (recordMeta) => {
+              const result = target.queryPatientEvidence(input)
+              recordMeta({
+                status: result.status,
+                ...(result.status === 'ready'
+                  ? { resultCount: result.visibleHistoryRecords.length + result.ingestedObservations.length }
+                  : {}),
+              })
+              return result
+            },
+          )
+        },
+      }, target)
+      return wrapped as CapabilityPortTypeMap[K]
+    }
+    case 'patient-channel': {
+      const target = port as PatientChannelPort
+      const wrapped: PatientChannelPort = markInstrumented({
+        portKey: target.portKey,
+        provider: target.provider,
+        sendNotification(input) {
+          return withNarrowPortTelemetryAsync(
+            telemetry,
+            { portKey: target.portKey, provider: target.provider, operation: 'sendNotification', ...accessMeta },
+            async (recordMeta) => {
+              const result = await target.sendNotification(input)
+              recordMeta({ status: result.status })
+              return result
+            },
+          )
+        },
+        initiateOutboundCall(input) {
+          return withNarrowPortTelemetryAsync(
+            telemetry,
+            { portKey: target.portKey, provider: target.provider, operation: 'initiateOutboundCall', ...accessMeta },
+            async (recordMeta) => {
+              const result = await target.initiateOutboundCall(input)
+              recordMeta({ status: result.status })
+              return result
+            },
+          )
+        },
+        verifyInboundCallbackSignature(input) {
+          return withNarrowPortTelemetryAsync(
+            telemetry,
+            { portKey: target.portKey, provider: target.provider, operation: 'verifyInboundCallbackSignature', ...accessMeta },
+            async (recordMeta) => {
+              const result = await target.verifyInboundCallbackSignature(input)
+              recordMeta({ status: result.valid ? 'valid' : result.reasonCode })
+              return result
+            },
+          )
+        },
+        parseVerifiedCallback(input) {
+          return withNarrowPortTelemetry(
+            telemetry,
+            { portKey: target.portKey, provider: target.provider, operation: 'parseVerifiedCallback', ...accessMeta },
+            (recordMeta) => {
+              const result = target.parseVerifiedCallback(input)
+              recordMeta({ status: result.status })
+              return result
+            },
+          )
+        },
+      }, target)
+      return wrapped as CapabilityPortTypeMap[K]
+    }
+  }
+}
+
+/**
+ * 在内核 `PortRegistry` 注册边界自动识别 11 个标准窄能力端口令牌并挂载遥测包装，
+ * 零侵入覆盖全部内置提供方、外部参考适配器与未接入占位。
+ */
+export function instrumentCapabilityPortByToken<T>(
+  token: PortToken<T>,
+  implementation: T,
+  telemetry: ClinMeshTelemetry | undefined,
+  capabilityBindings?: CapabilityBindings,
+): T {
+  if (telemetry === undefined || typeof implementation !== 'object' || implementation === null) {
+    return implementation
+  }
+  if (!isCapabilityPortKey(token.id)) {
+    return implementation
+  }
+  const canonicalToken = CAPABILITY_PORT_TOKENS[token.id]
+  if (token !== canonicalToken) {
+    return implementation
+  }
+  const accessLevel = capabilityBindings?.[token.id]?.accessLevel
+  return instrumentCapabilityPort(
+    token.id,
+    implementation as CapabilityPortTypeMap[typeof token.id],
+    telemetry,
+    accessLevel === undefined ? {} : { accessLevel },
+  ) as T
 }

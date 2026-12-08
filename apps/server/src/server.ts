@@ -1,14 +1,25 @@
 import type { Server as HttpServer } from 'node:http'
 import { serve } from '@hono/node-server'
-import type { Hono } from 'hono'
+import { Hono } from 'hono'
 import { createApp, type CreateAppOptions } from './app.ts'
+import type { ClinMeshTelemetry } from './kernel/index.ts'
 
 export const SUPERVISED_RESTART_EXIT_CODE = 75
+export const DEFAULT_METRICS_HOST = '127.0.0.1'
+export const DEFAULT_METRICS_PORT = 9464
+export const PROMETHEUS_CONTENT_TYPE = 'text/plain; version=0.0.4; charset=utf-8'
 
 export interface StartServerOptions extends CreateAppOptions {
   app?: Hono
   hostname: string
   port: number
+}
+
+export interface StartMetricsServerOptions {
+  /** 默认绑定本机回环 `127.0.0.1`，由部署方显式配置为院内网地址。 */
+  hostname?: string
+  port: number
+  telemetry: ClinMeshTelemetry
 }
 
 export interface SupervisedRestartServerHandle {
@@ -31,6 +42,7 @@ export interface SupervisedRestartControllerOptions {
 export interface SupervisedRestartController {
   bind(target: {
     readonly server: SupervisedRestartServerHandle
+    readonly extraServers?: readonly SupervisedRestartServerHandle[]
     readonly runtime: SupervisedRestartRuntimeHandle
   }): void
   schedule(): void
@@ -84,6 +96,7 @@ export function createSupervisedRestartController(
 
   let target: {
     readonly server: SupervisedRestartServerHandle
+    readonly extraServers?: readonly SupervisedRestartServerHandle[]
     readonly runtime: SupervisedRestartRuntimeHandle
   } | undefined
   let restarting = false
@@ -92,7 +105,10 @@ export function createSupervisedRestartController(
     logger.info('ClinMesh supervised restart: stopping HTTP listener and draining runtime handles…')
     try {
       if (target !== undefined) {
-        await closeHttpServerGracefully(target.server, drainTimeoutMs)
+        await Promise.all([
+          closeHttpServerGracefully(target.server, drainTimeoutMs),
+          ...(target.extraServers ?? []).map(extra => closeHttpServerGracefully(extra, drainTimeoutMs)),
+        ])
         await target.runtime.close()
       }
     } catch (error) {
@@ -133,4 +149,37 @@ export function startServer(options: StartServerOptions) {
   }
 
   return server
+}
+
+/**
+ * 构建仅挂载在独立指标监听器上的 Prometheus `/metrics` Hono 应用（绝不挂载到主业务 HTTP 端口）。
+ */
+export function createMetricsApp(telemetry: ClinMeshTelemetry): Hono {
+  const app = new Hono()
+  app.get('/metrics', (context) => {
+    const body = telemetry.metrics.renderPrometheus()
+    return context.body(body, 200, {
+      'Cache-Control': 'no-store',
+      'Content-Type': PROMETHEUS_CONTENT_TYPE,
+    })
+  })
+  app.all('/metrics', (context) => {
+    context.header('Allow', 'GET')
+    return context.text('Method Not Allowed', 405)
+  })
+  app.notFound(context => context.text('Not Found', 404))
+  return app
+}
+
+/**
+ * 启动独立的 Prometheus `/metrics` HTTP 监听器。
+ * 默认绑定本机回环 `127.0.0.1`，由部署方显式改为院内网地址后再对监控采集开放。
+ */
+export function startMetricsServer(options: StartMetricsServerOptions) {
+  const metricsApp = createMetricsApp(options.telemetry)
+  return serve({
+    fetch: metricsApp.fetch,
+    hostname: options.hostname ?? DEFAULT_METRICS_HOST,
+    port: options.port,
+  })
 }

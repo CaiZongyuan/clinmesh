@@ -691,6 +691,58 @@ export class ConceptMappingService implements ConceptMappingPort {
     return undefined
   }
 
+  resolveApprovedExactTargets(
+    scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    input: {
+      readonly asOfDate: string
+      readonly domain?: ConceptDomain
+      readonly hospitalId?: string
+      readonly queries: ReadonlyArray<{
+        readonly sourceCode: string
+        readonly sourceSystem?: string
+      }>
+    },
+  ): ReadonlyArray<HospitalConceptMappingRecord | undefined> {
+    if (input.queries.length === 0) return []
+    const allCandidates = this.#repository.listExactEligibleCandidatesForScope(scope, {
+      ...(input.domain === undefined ? {} : { domain: input.domain }),
+      ...(input.hospitalId === undefined ? {} : { hospitalId: input.hospitalId }),
+    })
+    if (allCandidates.length === 0) {
+      return input.queries.map(() => undefined)
+    }
+
+    const preferredHospitalId = input.hospitalId ?? this.#defaultHospitalId(scope.workspaceId)
+    const ordered = [
+      ...allCandidates.filter(row => row.hospital_id === preferredHospitalId),
+      ...allCandidates.filter(row => row.hospital_id !== preferredHospitalId),
+    ]
+
+    // 按 sourceCode 与 (sourceSystem, sourceCode) 预索引，避免热路径对每条临床事实发起 N+1 查询。
+    const byCode = new Map<string, HospitalConceptMappingRecord>()
+    const bySystemAndCode = new Map<string, HospitalConceptMappingRecord>()
+    for (const row of ordered) {
+      const eligibility = evaluateConceptMappingEligibility(rowToConceptMapping(row), {
+        asOfDate: input.asOfDate,
+      })
+      if (!eligibility.eligibleForScoreAndRedLine) continue
+      const record = mapRowToConceptMappingRecord(row)
+      if (!byCode.has(row.source_code)) {
+        byCode.set(row.source_code, record)
+      }
+      const sysKey = `${row.source_system}\u0000${row.source_code}`
+      if (!bySystemAndCode.has(sysKey)) {
+        bySystemAndCode.set(sysKey, record)
+      }
+    }
+
+    return input.queries.map(query => (
+      query.sourceSystem === undefined
+        ? byCode.get(query.sourceCode)
+        : bySystemAndCode.get(`${query.sourceSystem}\u0000${query.sourceCode}`)
+    ))
+  }
+
   hasApprovedExactDiagnosisMapping(
     scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     input: {

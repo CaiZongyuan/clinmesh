@@ -36,6 +36,7 @@ import {
 } from './application/disease-pack-runtime-service.ts'
 import {
   createInternalExternalEvidenceSourceProvider,
+  instrumentExternalEvidenceSourcePort,
 } from './application/external-evidence-source.ts'
 import {
   KnowledgePipelineService,
@@ -299,16 +300,23 @@ export function createClinicalEvidenceModule(
           },
         }
 
+        const injectedExternalEvidenceSource = context.ports.tryResolve(EXTERNAL_EVIDENCE_SOURCE_PORT)
         const externalEvidenceSource: ExternalEvidenceSourcePort =
-          context.ports.has(EXTERNAL_EVIDENCE_SOURCE_PORT)
-            ? context.ports.resolve(EXTERNAL_EVIDENCE_SOURCE_PORT)
-            : createInternalExternalEvidenceSourceProvider({ repository: evidenceRepo })
+          injectedExternalEvidenceSource
+          ?? createInternalExternalEvidenceSourceProvider({
+            repository: evidenceRepo,
+            telemetry: context.telemetry,
+          })
+        const instrumentedExternalEvidenceSource: ExternalEvidenceSourcePort =
+          injectedExternalEvidenceSource === undefined
+            ? externalEvidenceSource
+            : instrumentExternalEvidenceSourcePort(injectedExternalEvidenceSource, context.telemetry)
 
         const clinicalFactLedger = new ClinicalFactLedgerService({
           commands,
           ...(conceptMappings === undefined ? {} : { conceptMappings }),
           database,
-          externalEvidenceSource,
+          externalEvidenceSource: instrumentedExternalEvidenceSource,
           fhir,
           outpatientContext,
           readPort: factLedgerReadPort,

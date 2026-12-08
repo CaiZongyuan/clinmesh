@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readServerConfig, readServerEnvironment } from './config.ts'
 import { createClinMeshRuntime } from './runtime.ts'
-import { createSupervisedRestartController, startServer } from './server.ts'
+import { createSupervisedRestartController, startMetricsServer, startServer } from './server.ts'
 
 async function main(): Promise<void> {
   const moduleDirectory = dirname(fileURLToPath(import.meta.url))
@@ -63,6 +63,7 @@ async function main(): Promise<void> {
           referenceDatabaseVerifyMode: config.referenceVerifyMode,
         }),
     trustedOrigins: config.trustedOrigins,
+    telemetry: config.telemetry,
     ...(config.voice === undefined ? {} : { voice: config.voice }),
     voiceLimits: config.voiceLimits,
     webRoot,
@@ -74,10 +75,22 @@ async function main(): Promise<void> {
     port: config.port,
     voice: runtime.voice,
   })
-  supervisedRestart?.bind({ server, runtime })
+  const metricsServer = config.metrics.enabled
+    ? startMetricsServer({
+        hostname: config.metrics.hostname,
+        port: config.metrics.port,
+        telemetry: runtime.telemetry,
+      })
+    : undefined
+  supervisedRestart?.bind({
+    server,
+    ...(metricsServer === undefined ? {} : { extraServers: [metricsServer] }),
+    runtime,
+  })
 
   server.once('close', () => {
     if (supervisedRestart?.isRestarting() === true) return
+    metricsServer?.close()
     void runtime.close().catch(() => {
       console.error('ClinMesh runtime shutdown failed')
     })
@@ -89,8 +102,15 @@ async function main(): Promise<void> {
     console.info(`ClinMesh listening on http://${config.hostname}:${port}`)
   })
 
+  metricsServer?.once('listening', () => {
+    const address = metricsServer.address()
+    const port = typeof address === 'object' && address !== null ? address.port : config.metrics.port
+    console.info(`ClinMesh metrics listening on http://${config.metrics.hostname}:${port}/metrics`)
+  })
+
   const shutdown = (): void => {
     if (supervisedRestart?.isRestarting() === true) return
+    metricsServer?.close()
     server.close()
   }
 

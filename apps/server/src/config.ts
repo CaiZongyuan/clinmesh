@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { modelUsagePolicyConfigSchema, type ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import { modelPricingConfigSchema, type ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import { sambertVoiceIdSchema, type SambertVoiceId } from '@clinmesh/contracts/voice'
+import type { TelemetryLogLevel } from './kernel/index.ts'
 import type { GuidelineDeploymentPolicy } from './modules/cds/index.ts'
 import type { ReferenceDatabaseVerifyMode } from './infrastructure/sqlite/reference-database.ts'
 import { isInMemorySqlitePath } from './infrastructure/sqlite/database.ts'
@@ -73,6 +74,18 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_LOCAL_CLI_PROVIDERS: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
   CLINMESH_LLM_ALLOW_PRIVATE_HOSTS: z.string().trim().optional(),
   CLINMESH_ON_PREM_LLM_ENDPOINTS: z.string().trim().optional(),
+  CLINMESH_LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'silent']).default('info'),
+  CLINMESH_METRICS_ENABLED: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
+  CLINMESH_METRICS_HOST: z.string().trim().min(1).default('127.0.0.1'),
+  CLINMESH_METRICS_PORT: z.string()
+    .regex(/^\d+$/)
+    .default('9464')
+    .transform(Number)
+    .pipe(z.number().int().min(1).max(65_535)),
+  CLINMESH_OTEL_EXPORTER_OTLP_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  CLINMESH_OTEL_EXPORTER_OTLP_ENDPOINT: httpUrlSchema.optional(),
+  CLINMESH_OTEL_EXPORTER_OTLP_TIMEOUT_MS: boundedPositiveIntEnv(5_000, 100, 60_000),
+  CLINMESH_OTEL_SERVICE_NAME: z.string().trim().min(1).max(128).default('clinmesh-server'),
   CLINMESH_PORT: z.string()
     .regex(/^\d+$/)
     .default('51868')
@@ -174,6 +187,13 @@ const serverEnvironmentSchema = z.object({
       path: ['CLINMESH_AI_BASE_URL'],
     })
   }
+  if (environment.CLINMESH_METRICS_ENABLED && environment.CLINMESH_METRICS_PORT === environment.CLINMESH_PORT) {
+    context.addIssue({
+      code: 'custom',
+      message: 'CLINMESH_METRICS_PORT must differ from CLINMESH_PORT so /metrics stays isolated from the main business port',
+      path: ['CLINMESH_METRICS_PORT'],
+    })
+  }
 })
 
 export interface ServerConfig {
@@ -211,10 +231,24 @@ export interface ServerConfig {
   localCliProvidersEnabled: boolean
   llmAllowPrivateHosts: string[]
   onPremLlmEndpoints: string[]
+  metrics: {
+    enabled: boolean
+    hostname: string
+    port: number
+  }
   port: number
   referenceDatabasePath?: string
   referenceReleaseId?: string
   referenceVerifyMode: ReferenceDatabaseVerifyMode
+  telemetry: {
+    logLevel: TelemetryLogLevel
+    otlp: {
+      enabled: boolean
+      endpoint?: string
+      timeoutMs: number
+    }
+    serviceName: string
+  }
   trustedOrigins: string[]
   voice?: {
     bailianToken?: string
@@ -388,12 +422,28 @@ export function readServerConfig(
     localCliProvidersEnabled: parsed.CLINMESH_LOCAL_CLI_PROVIDERS,
     llmAllowPrivateHosts: parseAllowPrivateHostsEnv(parsed.CLINMESH_LLM_ALLOW_PRIVATE_HOSTS),
     onPremLlmEndpoints: parseOnPremLlmEndpointsEnv(parsed.CLINMESH_ON_PREM_LLM_ENDPOINTS),
+    metrics: {
+      enabled: parsed.CLINMESH_METRICS_ENABLED,
+      hostname: parsed.CLINMESH_METRICS_HOST,
+      port: parsed.CLINMESH_METRICS_PORT,
+    },
     port: parsed.CLINMESH_PORT,
     ...(parsed.CLINMESH_REFERENCE_DATABASE_PATH === undefined
       ? {}
       : { referenceDatabasePath: parsed.CLINMESH_REFERENCE_DATABASE_PATH }),
     ...(referenceReleaseId === undefined ? {} : { referenceReleaseId }),
     referenceVerifyMode: parsed.CLINMESH_REFERENCE_VERIFY_MODE,
+    telemetry: {
+      logLevel: parsed.CLINMESH_LOG_LEVEL,
+      otlp: {
+        enabled: parsed.CLINMESH_OTEL_EXPORTER_OTLP_ENABLED,
+        ...(parsed.CLINMESH_OTEL_EXPORTER_OTLP_ENDPOINT === undefined
+          ? {}
+          : { endpoint: parsed.CLINMESH_OTEL_EXPORTER_OTLP_ENDPOINT }),
+        timeoutMs: parsed.CLINMESH_OTEL_EXPORTER_OTLP_TIMEOUT_MS,
+      },
+      serviceName: parsed.CLINMESH_OTEL_SERVICE_NAME,
+    },
     trustedOrigins,
     ...(hasVoiceConfig
       ? {

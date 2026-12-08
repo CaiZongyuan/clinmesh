@@ -29,6 +29,7 @@ import type {
   AgentUiBridgeAction,
   AgentUiBridgeRequest,
 } from '@clinmesh/contracts/agent-sessions'
+import type { ClinMeshTelemetry } from '../../../kernel/index.ts'
 import type { DevReflectionRuntime } from './agent-dev-reflection.ts'
 import type {
   AgentScopeResolverPort,
@@ -982,6 +983,7 @@ export interface HisToolsBundleOptions {
   readonly worldMode?: WorldMode | undefined
   readonly getEnabledModules?: (() => readonly ContractModuleId[] | ReadonlySet<ContractModuleId> | undefined) | undefined
   readonly getWorldMode?: (() => WorldMode | undefined) | undefined
+  readonly telemetry?: ClinMeshTelemetry | undefined
 }
 
 export interface ExecuteHisOperationOptions {
@@ -1116,80 +1118,94 @@ export function createProductionHisToolsBundle(
     rawArgs: unknown,
     execOptions?: ExecuteHisOperationOptions | string,
   ): Promise<unknown> => {
-    const dispatcher = options.getDispatcher()
-    if (dispatcher === undefined) {
-      throw new Error('HIS 内部操作通道尚未就绪（HTTP Dispatcher 未挂载）。')
-    }
-    const auth = options.getAuthContext(conversationId)
-    if (auth === undefined) {
-      throw new Error(formatAuthContextExpiredError())
-    }
-    const op = getHisOperation(operationId)
-    if (!isOperationActive(op)) {
-      throw new Error(`MODULE_DISABLED: 操作 ${op.id} 所属模块 "${op.ownerModule}" 当前未启用，不可调用。`)
-    }
-    const input = op.input.parse(rawArgs ?? {}) as Record<string, unknown>
-    try {
-      assertBoundPatientScope(options.scopeResolver, auth, operationId, input)
-    } catch (error) {
-      const errMsg = error instanceof Error ? error.message : String(error)
-      const watchdogHint = options.devReflection?.recordToolOutcome(conversationId, operationId, false, errMsg)
-      throw new Error(watchdogHint ? `${errMsg}\n${watchdogHint}` : errMsg)
-    }
-    const { path, remaining } = encodePath(op.http.path, input)
-    const url = new URL(path, auth.origin)
-    if (op.http.method === 'GET') {
-      const query = op.http.encodeQuery === undefined ? remaining : op.http.encodeQuery(input)
-      url.search = encodeQuery(query).toString()
-    }
-
-    const headers = new Headers({ accept: 'application/json' })
-    if (auth.cookie) headers.set('cookie', auth.cookie)
-    if (auth.authorization) headers.set('authorization', auth.authorization)
-    if (op.requirements.idempotency === 'required') {
-      const explicitKey = typeof execOptions === 'string'
-        ? undefined
-        : execOptions?.idempotencyKey?.trim()
-      const callScope = typeof execOptions === 'string' ? execOptions : undefined
-      const idempotencyKey = explicitKey && explicitKey.length >= 8
-        ? explicitKey.slice(0, 128)
-        : deriveDeterministicIdempotencyKey({
-            operationId: op.id,
-            conversationId,
-            ...(callScope === undefined ? {} : { callId: callScope }),
-            canonicalInputHash: canonicalIdempotencyInputHash(input),
-          })
-      headers.set('idempotency-key', idempotencyKey)
-    }
-
-    let body: string | undefined
-    if (op.http.method !== 'GET') {
-      if (op.http.encodeBody === undefined) {
-        throw new Error(`HIS operation missing HTTP body encoder: ${op.id}`)
+    const run = async (): Promise<unknown> => {
+      const dispatcher = options.getDispatcher()
+      if (dispatcher === undefined) {
+        throw new Error('HIS 内部操作通道尚未就绪（HTTP Dispatcher 未挂载）。')
       }
-      headers.set('content-type', 'application/json')
-      headers.set('origin', auth.origin)
-      body = JSON.stringify(op.http.encodeBody(input))
+      const auth = options.getAuthContext(conversationId)
+      if (auth === undefined) {
+        throw new Error(formatAuthContextExpiredError())
+      }
+      const op = getHisOperation(operationId)
+      if (!isOperationActive(op)) {
+        throw new Error(`MODULE_DISABLED: 操作 ${op.id} 所属模块 "${op.ownerModule}" 当前未启用，不可调用。`)
+      }
+      const input = op.input.parse(rawArgs ?? {}) as Record<string, unknown>
+      try {
+        assertBoundPatientScope(options.scopeResolver, auth, operationId, input)
+      } catch (error) {
+        const errMsg = error instanceof Error ? error.message : String(error)
+        const watchdogHint = options.devReflection?.recordToolOutcome(conversationId, operationId, false, errMsg)
+        throw new Error(watchdogHint ? `${errMsg}\n${watchdogHint}` : errMsg)
+      }
+      const { path, remaining } = encodePath(op.http.path, input)
+      const url = new URL(path, auth.origin)
+      if (op.http.method === 'GET') {
+        const query = op.http.encodeQuery === undefined ? remaining : op.http.encodeQuery(input)
+        url.search = encodeQuery(query).toString()
+      }
+
+      const headers = new Headers({ accept: 'application/json' })
+      if (auth.cookie) headers.set('cookie', auth.cookie)
+      if (auth.authorization) headers.set('authorization', auth.authorization)
+      if (op.requirements.idempotency === 'required') {
+        const explicitKey = typeof execOptions === 'string'
+          ? undefined
+          : execOptions?.idempotencyKey?.trim()
+        const callScope = typeof execOptions === 'string' ? execOptions : undefined
+        const idempotencyKey = explicitKey && explicitKey.length >= 8
+          ? explicitKey.slice(0, 128)
+          : deriveDeterministicIdempotencyKey({
+              operationId: op.id,
+              conversationId,
+              ...(callScope === undefined ? {} : { callId: callScope }),
+              canonicalInputHash: canonicalIdempotencyInputHash(input),
+            })
+        headers.set('idempotency-key', idempotencyKey)
+      }
+
+      let body: string | undefined
+      if (op.http.method !== 'GET') {
+        if (op.http.encodeBody === undefined) {
+          throw new Error(`HIS operation missing HTTP body encoder: ${op.id}`)
+        }
+        headers.set('content-type', 'application/json')
+        headers.set('origin', auth.origin)
+        body = JSON.stringify(op.http.encodeBody(input))
+      }
+
+      const request = new Request(url, {
+        method: op.http.method,
+        headers,
+        ...(body === undefined ? {} : { body }),
+      })
+      const response = await dispatcher.dispatch(request)
+      const rawText = await response.text()
+      if (!response.ok) {
+        const formatted = formatHttpError(response.status, rawText)
+        const watchdogHint = options.devReflection?.recordToolOutcome(conversationId, operationId, false, formatted)
+        throw new Error(watchdogHint ? `${formatted}\n${watchdogHint}` : formatted)
+      }
+      const parsedJson = rawText.length > 0 ? JSON.parse(rawText) as unknown : {}
+      options.devReflection?.recordToolOutcome(conversationId, operationId, true)
+      if (op.risk !== 'read') {
+        await options.onMutationCommitted(conversationId, op.id).catch(() => undefined)
+      }
+      return parsedJson
     }
 
-    const request = new Request(url, {
-      method: op.http.method,
-      headers,
-      ...(body === undefined ? {} : { body }),
-    })
-    const response = await dispatcher.dispatch(request)
-    const rawText = await response.text()
-    if (!response.ok) {
-      const formatted = formatHttpError(response.status, rawText)
-      const watchdogHint = options.devReflection?.recordToolOutcome(conversationId, operationId, false, formatted)
-      throw new Error(watchdogHint ? `${formatted}\n${watchdogHint}` : formatted)
+    if (options.telemetry === undefined) {
+      return run()
     }
-    const parsedJson = rawText.length > 0 ? JSON.parse(rawText) as unknown : {}
-    options.devReflection?.recordToolOutcome(conversationId, operationId, true)
-    if (op.risk !== 'read') {
-      await options.onMutationCommitted(conversationId, op.id).catch(() => undefined)
-    }
-    return parsedJson
+    return options.telemetry.runAgentToolSpan(
+      {
+        toolName: hisOpToToolName(operationId),
+        conversationId: String(conversationId),
+        hisOperationId: operationId,
+      },
+      run,
+    )
   }
 
   const buildApprovalDetails = async (

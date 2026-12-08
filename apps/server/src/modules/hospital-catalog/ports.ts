@@ -152,6 +152,18 @@ export interface ConceptMappingPort {
       readonly sourceSystem?: string
     },
   ): HospitalConceptMappingRecord | undefined
+  resolveApprovedExactTargets?(
+    scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    input: {
+      readonly asOfDate: string
+      readonly domain?: ConceptDomain
+      readonly hospitalId?: string
+      readonly queries: ReadonlyArray<{
+        readonly sourceCode: string
+        readonly sourceSystem?: string
+      }>
+    },
+  ): ReadonlyArray<HospitalConceptMappingRecord | undefined>
   hasApprovedExactDiagnosisMapping(
     scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     input: {

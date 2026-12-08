@@ -326,6 +326,46 @@ export class ConceptMappingRepository {
     )
   }
 
+  listExactEligibleCandidatesForScope(
+    scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    input: {
+      readonly domain?: ConceptDomain
+      readonly hospitalId?: string
+    } = {},
+  ): HospitalConceptMappingRow[] {
+    const clauses: string[] = [
+      'workspace_id = ?',
+      'epoch = ?',
+      "relation = 'exact'",
+      "review_status IN ('approved', 'deprecated')",
+      'approved_at IS NOT NULL',
+    ]
+    const params: unknown[] = [scope.workspaceId, scope.epoch]
+
+    if (input.domain !== undefined) {
+      clauses.push('domain = ?')
+      params.push(input.domain)
+    }
+    if (input.hospitalId !== undefined) {
+      clauses.push('hospital_id = ?')
+      params.push(input.hospitalId)
+    }
+
+    return z.array(hospitalConceptMappingRowSchema).parse(
+      this.#database.driver
+        .prepare(`
+          SELECT * FROM hospital_concept_mapping
+          WHERE ${clauses.join(' AND ')}
+          ORDER BY
+            CASE WHEN review_status = 'approved' THEN 0 ELSE 1 END ASC,
+            effective_date DESC,
+            approved_at DESC,
+            mapping_id ASC
+        `)
+        .all(...params),
+    )
+  }
+
   insert(row: InsertHospitalConceptMappingRow): void {
     this.#database.driver
       .prepare(`

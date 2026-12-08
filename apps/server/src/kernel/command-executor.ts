@@ -21,6 +21,7 @@ import {
   type InTransactionHookToken,
   type InTransactionHookTransactionView,
 } from './in-transaction-hooks.ts'
+import type { ClinMeshTelemetry, CommandSpanOutcome } from './telemetry.ts'
 
 export interface ActorContext extends RepositoryContext {
   actorId: string
@@ -175,6 +176,7 @@ export interface CommandExecutorOptions {
   businessClock?: BusinessClock
   inTransactionHooks?: InTransactionHookRegistry
   now?: () => Date
+  telemetry?: ClinMeshTelemetry
 }
 
 interface ReceiptRow {
@@ -353,6 +355,7 @@ export class CommandExecutor {
   readonly #database: ClinMeshDatabase
   readonly #fhir: FhirRepository
   readonly #now: () => Date
+  readonly #telemetry: ClinMeshTelemetry | undefined
   readonly #workspaces: WorkspaceRepository
 
   constructor(
@@ -372,6 +375,7 @@ export class CommandExecutor {
     this.#database = database
     this.#fhir = fhir
     this.#now = options.now ?? (() => new Date())
+    this.#telemetry = options.telemetry
     this.#workspaces = new WorkspaceRepository(database)
   }
 
@@ -640,6 +644,28 @@ export class CommandExecutor {
     invocation: CommandInvocation<Input, Data>,
     handler: (transaction: CommandTransaction) => CommandHandlerResult<Data>,
   ): CommandResponse<Data> {
+    if (this.#telemetry === undefined) {
+      return this.#executeCommand(invocation, handler)
+    }
+    const { context } = invocation
+    return this.#telemetry.runCommandSpan(
+      {
+        operation: invocation.operation,
+        actorKind: resolveActorKind(context),
+        roleCode: context.roleCode,
+        workspaceId: context.workspaceId,
+        epoch: context.epoch,
+        idempotencyScope: invocation.idempotencyScope ?? 'epoch',
+      },
+      recordOutcome => this.#executeCommand(invocation, handler, recordOutcome),
+    )
+  }
+
+  #executeCommand<Input, Data>(
+    invocation: CommandInvocation<Input, Data>,
+    handler: (transaction: CommandTransaction) => CommandHandlerResult<Data>,
+    recordOutcome?: (outcome: CommandSpanOutcome) => void,
+  ): CommandResponse<Data> {
     assertNotReenteringFromInTransactionHook(this.#database, invocation.operation, this.inTransactionHooks.isExecuting)
     const { context } = invocation
     if (context.actorKind === 'system' || systemRoleCodeSchema.safeParse(context.roleCode).success) {
@@ -709,6 +735,14 @@ export class CommandExecutor {
           tickScopeOpen = false
           virtualClock!.commitTransactionTickScope({ isolateErrors: true })
         }
+        recordOutcome?.({
+          outcome: 'replayed',
+          replay: true,
+          requestId: response.requestId,
+          auditId: response.auditId,
+          effectCount: response.effects.length,
+          warningCount: response.warnings.length,
+        })
         return response
       }
 
@@ -849,6 +883,14 @@ export class CommandExecutor {
         // Best-effort notifications cannot turn a committed Command into a failure.
         try { listener(context, result.effects) } catch { /* Queries recover missed notifications. */ }
       }
+      recordOutcome?.({
+        outcome: 'committed',
+        replay: false,
+        requestId,
+        auditId,
+        effectCount: result.effects.length,
+        warningCount: response.warnings.length,
+      })
       return response
     } catch (error) {
       if (this.#database.driver.inTransaction) this.#database.driver.exec('ROLLBACK')

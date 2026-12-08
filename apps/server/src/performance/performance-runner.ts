@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
-import { serviceCatalogSearchSchema } from '@clinmesh/contracts/his'
+import { doctorCaseDetailSchema, doctorQueueSchema, serviceCatalogSearchSchema } from '@clinmesh/contracts/his'
+import { InMemorySpanExporter } from '@opentelemetry/sdk-trace'
 import {
   referenceDiagnosisCatalogSearchSchema,
   referenceLaboratoryCatalogSearchSchema,
@@ -11,7 +12,13 @@ import {
 } from '@clinmesh/contracts/reference-data'
 import Database from 'better-sqlite3'
 import { z } from 'zod'
-import { CommandExecutor, type ActorContext } from '../kernel/index.ts'
+import {
+  CommandExecutor,
+  TELEMETRY_ATTRIBUTES,
+  type ActorContext,
+  type ClinMeshTelemetryOptions,
+} from '../kernel/index.ts'
+import type { CustomMockResponder } from '../infrastructure/agents/byok-provider-resolver.ts'
 import type {
   ScenarioGenerationProvider,
   SourcePatientCorpus,
@@ -61,6 +68,7 @@ function workloadResult(input: {
   errorCount?: number
   iterations: number
   latenciesMs: number[]
+  llmCallCount?: number
   name: string
   path: PerformanceWorkloadResult['path']
   probe: SqlitePerformanceSnapshot
@@ -79,6 +87,7 @@ function workloadResult(input: {
     errorCount: input.errorCount ?? 0,
     iterations: input.iterations,
     latencyMs: summarizeDurations(input.latenciesMs),
+    ...(input.llmCallCount === undefined ? {} : { llmCallCount: input.llmCallCount }),
     name: input.name,
     path: input.path,
     queryCount: input.probe.queryCount,
@@ -244,9 +253,11 @@ async function createRuntime(
     activeReferenceReleaseId?: string
     chatCompletionsProvider?: JsonChatCompletionsProvider
     investigationModel?: string
+    mockResponder?: CustomMockResponder
     patientPersonaModel?: string
     referenceDatabasePath?: string
     syntheaProvider?: ScenarioGenerationProvider
+    telemetry?: ClinMeshTelemetryOptions
   } = {},
 ) {
   return createClinMeshRuntime({
@@ -773,6 +784,193 @@ async function runReferenceImport(directory: string): Promise<PerformanceWorkloa
   }
 }
 
+async function runPatientCaseDetailOpenHotPath(directory: string): Promise<PerformanceWorkloadResult> {
+  const probe = new SqlitePerformanceProbe()
+  const spanExporter = new InMemorySpanExporter()
+  const databasePath = join(directory, 'patient-case-detail-open.sqlite')
+  let providerCalls = 0
+  let mockResponderCalls = 0
+
+  const countingProvider: JsonChatCompletionsProvider = {
+    async completeJson(input: JsonChatCompletionInput) {
+      providerCalls += 1
+      return { content: '{}', model: input.model }
+    },
+  }
+  const countingMockResponder: CustomMockResponder = () => {
+    mockResponderCalls += 1
+    throw new Error('Hot-path patient detail open must never invoke LLM mock responder')
+  }
+
+  const runtime = await createRuntime(databasePath, probe, {
+    chatCompletionsProvider: countingProvider,
+    investigationModel: 'performance-zero-llm-guard',
+    mockResponder: countingMockResponder,
+    patientPersonaModel: 'performance-zero-llm-guard',
+    telemetry: {
+      spanExporters: [spanExporter],
+      useSimpleSpanProcessor: true,
+    },
+  })
+  try {
+    const registrarCookie = await signInAdministrator(runtime, 'registrar@demo.clinmesh.local')
+    const triageCookie = await signInAdministrator(runtime, 'triage@demo.clinmesh.local')
+    const doctorCookie = await signInAdministrator(runtime, 'doctor@demo.clinmesh.local')
+    const registrarContext = (await runtime.identity.resolveSessionContext(
+      new Headers({ cookie: registrarCookie }),
+    )).actor
+    const triageContext = (await runtime.identity.resolveSessionContext(
+      new Headers({ cookie: triageCookie }),
+    )).actor
+    const catalog = runtime.workflow.registrationCatalog(registrarContext)
+
+    const patient = runtime.workflow.createPatient({
+      context: registrarContext,
+      expectedVersions: {},
+      idempotencyKey: 'performance-hotpath-create-patient',
+      patient: {
+        birthDate: '1972-04-12',
+        gender: 'male',
+        identifier: 'PERF-HOTPATH-001',
+        name: '热路径预算患者',
+      },
+    }).data.patient
+    const registered = runtime.workflow.register({
+      context: registrarContext,
+      expectedVersions: { [`Patient/${patient.id}`]: patient.versionId ?? '1' },
+      idempotencyKey: 'performance-hotpath-register',
+      registration: {
+        departmentId: catalog.departments[0]!.id,
+        locationId: catalog.locations[0]!.id,
+        patientId: patient.id,
+        visitDate: catalog.virtualDate,
+        visitTypeId: catalog.visitTypes[0]!.id,
+      },
+    }).data
+    const triaged = runtime.workflow.recordTriage({
+      context: triageContext,
+      encounterId: registered.encounterId,
+      expectedVersions: {
+        [`Encounter/${registered.encounterId}`]: '1',
+        [`Task/${registered.queueTaskId}`]: '1',
+      },
+      idempotencyKey: 'performance-hotpath-triage',
+      triage: {
+        acuityCode: 'level-3',
+        bloodPressure: { diastolicMmHg: 86, systolicMmHg: 142 },
+        chiefComplaint: '反复头晕伴心悸三天',
+        oxygenSaturationPct: 98,
+        pulseBpm: 80,
+        respirationBpm: 18,
+        temperatureC: 36.6,
+      },
+    }).data
+    const doctorContext = (await runtime.identity.resolveSessionContext(
+      new Headers({ cookie: doctorCookie }),
+    )).actor
+    runtime.outpatient.startFirstVisit({
+      context: doctorContext,
+      encounterId: registered.encounterId,
+      expectedVersions: {
+        [`Encounter/${registered.encounterId}`]: triaged.encounterVersion,
+        [`Task/${triaged.doctorTaskId}`]: '1',
+      },
+      idempotencyKey: 'performance-hotpath-start-visit',
+    })
+
+    const countModelUsageAttempts = (): number => {
+      const row = runtime.database.driver.prepare(
+        'SELECT COUNT(*) AS count FROM model_usage_attempt',
+      ).get() as { count: number }
+      return row.count
+    }
+
+    const doctorQueueResponse = await runtime.app.request('/api/his/v1/doctor/queue?page=1&pageSize=20&view=active', {
+      headers: { cookie: doctorCookie },
+    })
+    if (!doctorQueueResponse.ok) {
+      throw new Error(`Performance hot-path doctor queue fetch failed: ${doctorQueueResponse.status}`)
+    }
+    const doctorQueue = doctorQueueSchema.parse(await doctorQueueResponse.json())
+    const matchedCase = doctorQueue.items.find(item => item.encounterId === registered.encounterId)
+    if (matchedCase === undefined) {
+      throw new Error('Performance hot-path triaged outpatient case not found in doctor queue')
+    }
+    const encodedCaseId = encodeURIComponent(matchedCase.caseId)
+    const hotPathEndpoints = [
+      `/api/his/v1/doctor/cases/${encodedCaseId}`,
+      `/api/his/v1/outpatient/cases/${encodedCaseId}/clinical-fact-ledger`,
+      `/api/his/v1/doctor/cases/${encodedCaseId}/clinical-scores`,
+      `/api/his/v1/doctor/cases/${encodedCaseId}/clinical-prompts`,
+      `/api/his/v1/doctor/cases/${encodedCaseId}/guideline-topics`,
+      `/api/his/v1/outpatient/cases/${encodedCaseId}/disease-packs`,
+      `/api/his/v1/doctor/cases/${encodedCaseId}/history?source=local-completed`,
+    ] as const
+
+    runtime.database.driver.pragma('wal_checkpoint(TRUNCATE)')
+    const beforeTrace = readActionTraceMetrics(runtime.database)
+    const beforeModelUsageAttempts = countModelUsageAttempts()
+    const beforeBytes = await databaseBytes(databasePath)
+    probe.reset()
+    spanExporter.reset()
+    providerCalls = 0
+    mockResponderCalls = 0
+    const latenciesMs: number[] = []
+    const iterations = 5
+    let errorCount = 0
+    const startedAt = performance.now()
+    for (let index = 0; index < iterations; index += 1) {
+      const sampleStartedAt = performance.now()
+      for (let endpointIndex = 0; endpointIndex < hotPathEndpoints.length; endpointIndex += 1) {
+        const response = await runtime.app.request(hotPathEndpoints[endpointIndex]!, {
+          headers: { cookie: doctorCookie },
+        })
+        if (!response.ok) {
+          errorCount += 1
+          continue
+        }
+        const payload: unknown = await response.json()
+        if (endpointIndex === 0) {
+          doctorCaseDetailSchema.parse(payload)
+        }
+      }
+      latenciesMs.push(performance.now() - sampleStartedAt)
+    }
+    const elapsedMs = performance.now() - startedAt
+    const snapshot = probe.snapshot()
+    const afterModelUsageAttempts = countModelUsageAttempts()
+    const afterTrace = readActionTraceMetrics(runtime.database)
+    await runtime.telemetry.forceFlush()
+    const genAiSpanCount = spanExporter.getFinishedSpans().filter(span => (
+      span.attributes[TELEMETRY_ATTRIBUTES.genAiOperationName] !== undefined
+    )).length
+    const llmCallCount = providerCalls
+      + mockResponderCalls
+      + Math.max(0, afterModelUsageAttempts - beforeModelUsageAttempts)
+      + genAiSpanCount
+
+    runtime.database.driver.pragma('wal_checkpoint(TRUNCATE)')
+    return workloadResult({
+      afterBytes: await databaseBytes(databasePath),
+      beforeBytes,
+      elapsedMs,
+      errorCount,
+      iterations,
+      latenciesMs,
+      llmCallCount,
+      name: 'patient-case-detail-open-http',
+      path: 'http',
+      probe: snapshot,
+      trace: {
+        bytes: Math.max(0, afterTrace.bytes - beforeTrace.bytes),
+        rows: Math.max(0, afterTrace.rows - beforeTrace.rows),
+      },
+    })
+  } finally {
+    await runtime.close()
+  }
+}
+
 export async function runCiPerformanceProfile() {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-performance-ci-'))
   const startedAt = new Date()
@@ -781,6 +979,7 @@ export async function runCiPerformanceProfile() {
     workloads.push(await runReferenceImport(directory))
     workloads.push(await runCatalogSearch(directory))
     workloads.push(await runReferenceCatalogSearch(directory))
+    workloads.push(await runPatientCaseDetailOpenHotPath(directory))
     workloads.push(await runCommandWorkload(directory, 'ordinary'))
     workloads.push(await runTraceControl(directory))
     workloads.push(await runCommandWorkload(directory, 'heavy'))

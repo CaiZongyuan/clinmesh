@@ -4,6 +4,7 @@ import { WorkspaceRepository } from '../infrastructure/sqlite/workspace-reposito
 import { VirtualBusinessClock, createBusinessClock, type BusinessClock } from './business-clock.ts'
 import { CommandExecutor } from './command-executor.ts'
 import { InTransactionHookRegistry } from './in-transaction-hooks.ts'
+import type { ClinMeshTelemetry } from './telemetry.ts'
 
 export {
   ClinMeshDatabase,
@@ -76,6 +77,7 @@ export interface UnitOfWork {
   readonly commands: CommandExecutor
   readonly businessClock: BusinessClock
   readonly inTransactionHooks: InTransactionHookRegistry
+  readonly telemetry?: ClinMeshTelemetry | undefined
   inTransaction(): boolean
   runInTransaction<T>(work: () => SyncTransactionResult<T>): T
 }
@@ -87,6 +89,7 @@ export interface CreateSqliteUnitOfWorkOptions {
   readonly commands?: CommandExecutor
   readonly businessClock?: BusinessClock
   readonly inTransactionHooks?: InTransactionHookRegistry
+  readonly telemetry?: ClinMeshTelemetry
   readonly cursorSecret?: string
   readonly now?: () => Date
 }
@@ -115,10 +118,12 @@ export class SqliteUnitOfWork implements UnitOfWork {
   readonly commands: CommandExecutor
   readonly businessClock: BusinessClock
   readonly inTransactionHooks: InTransactionHookRegistry
+  readonly telemetry: ClinMeshTelemetry | undefined
   #savepointSequence = 0
 
   constructor(options: CreateSqliteUnitOfWorkOptions) {
     this.database = options.database
+    this.telemetry = options.telemetry
     this.businessClock = options.businessClock ?? options.commands?.businessClock ?? createBusinessClock({
       mode: 'virtual',
       database: options.database,
@@ -148,6 +153,7 @@ export class SqliteUnitOfWork implements UnitOfWork {
       businessClock: this.businessClock,
       inTransactionHooks: this.inTransactionHooks,
       ...(options.now === undefined ? {} : { now: options.now }),
+      ...(options.telemetry === undefined ? {} : { telemetry: options.telemetry }),
     }
     this.commands = options.commands ?? new CommandExecutor(options.database, this.fhir, commandOptions)
   }
@@ -157,11 +163,22 @@ export class SqliteUnitOfWork implements UnitOfWork {
   }
 
   runInTransaction<T>(work: () => SyncTransactionResult<T>): T {
+    const isNested = this.database.driver.inTransaction
+    if (this.telemetry === undefined) {
+      return this.#runTransactionBody(work, isNested)
+    }
+    return this.telemetry.runTransactionSpan(
+      { mode: isNested ? 'savepoint' : 'immediate', nested: isNested },
+      () => this.#runTransactionBody(work, isNested),
+    )
+  }
+
+  #runTransactionBody<T>(work: () => SyncTransactionResult<T>, isNested: boolean): T {
     const virtualClock = this.businessClock instanceof VirtualBusinessClock
       ? this.businessClock
       : undefined
 
-    if (this.database.driver.inTransaction) {
+    if (isNested) {
       this.#savepointSequence += 1
       const savepointName = `clinmesh_uow_sp_${this.#savepointSequence}`
       this.database.driver.exec(`SAVEPOINT ${savepointName}`)
@@ -275,8 +292,17 @@ interface StoredPortEntry {
   readonly providerModuleId?: string
 }
 
+export interface PortRegistryOptions {
+  readonly transformOnRegister?: <T>(token: PortToken<T>, implementation: T) => T
+}
+
 export class PortRegistry {
   readonly #entries = new Map<string, StoredPortEntry>()
+  readonly #transformOnRegister: PortRegistryOptions['transformOnRegister']
+
+  constructor(options?: PortRegistryOptions) {
+    this.#transformOnRegister = options?.transformOnRegister
+  }
 
   register<T>(
     token: PortToken<T>,
@@ -290,9 +316,12 @@ export class PortRegistry {
         `Port "${token.id}" is already registered`,
       )
     }
+    const storedImplementation = this.#transformOnRegister === undefined
+      ? implementation
+      : this.#transformOnRegister(token, implementation)
     this.#entries.set(token.id, {
       token: token as PortToken<unknown>,
-      implementation,
+      implementation: storedImplementation,
       ...(options.providerModuleId === undefined ? {} : { providerModuleId: options.providerModuleId }),
     })
   }

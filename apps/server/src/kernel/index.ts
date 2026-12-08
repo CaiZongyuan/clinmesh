@@ -114,6 +114,7 @@ export {
   type OutboxHandlerInput,
   type OutboxHandlerResult,
   type PortRegistryErrorCode,
+  type PortRegistryOptions,
   type PortToken,
   type RegisteredPortMetadata,
   type RepositoryContext,
@@ -198,10 +199,15 @@ export {
   createUnconnectedServiceRequestFeedProvider,
   createUnconnectedStaffIdentityProvider,
   getCapabilityPortToken,
+  getUnderlyingCapabilityPort,
+  instrumentCapabilityPort,
+  instrumentCapabilityPortByToken,
+  isCapabilityPortInstrumented,
   registerUnconnectedCapabilityPortDefaults,
   shouldRegisterInternalCapabilityPort,
   type CapabilityPortTokenRegistry,
   type ExternalAdapterBinding,
+  type InstrumentCapabilityPortOptions,
 } from './capability-ports.ts'
 
 export {
@@ -378,3 +384,54 @@ export {
   type ToggleOffValidationResult,
   type ValidateModulesOptions,
 } from './module-host.ts'
+
+export {
+  ALLOWLISTED_LOG_FIELDS,
+  ALLOWLISTED_SPAN_ATTRIBUTE_KEYS,
+  NARROW_PORT_RELIABILITY,
+  TELEMETRY_ATTRIBUTES,
+  TELEMETRY_LOG_EVENTS,
+  TELEMETRY_SPAN_NAMES,
+  filterAllowlistedLogFields,
+  filterAllowlistedSpanAttributes,
+  safeTelemetryErrorCode,
+  safeTelemetryErrorType,
+  type NarrowPortReliabilityCategory,
+  type TelemetryAttributeKey,
+  type TelemetryLogEvent,
+  type TelemetrySpanName,
+} from './telemetry-attributes.ts'
+
+export {
+  ClinMeshMetricsRegistry,
+  type RuntimeHealthMetricsCollector,
+  type RuntimeHealthMetricsSample,
+} from './telemetry-metrics.ts'
+
+export {
+  ClinMeshTelemetry,
+  createClinMeshTelemetry,
+  withInboundPipelineTelemetry,
+  withInboundPipelineTelemetryAsync,
+  withNarrowPortTelemetry,
+  withNarrowPortTelemetryAsync,
+  type AgentInferenceSpanFinish,
+  type AgentInferenceSpanHandle,
+  type AgentInferenceSpanInput,
+  type AgentInvokeSpanInput,
+  type AgentToolSpanInput,
+  type ClinMeshTelemetryOptions,
+  type CommandSpanInput,
+  type CommandSpanOutcome,
+  type HttpSpanInput,
+  type HttpSpanResult,
+  type InboundPipelineSpanInput,
+  type InboundPipelineSpanResultMeta,
+  type InboundPipelineStage,
+  type NarrowPortSpanInput,
+  type NarrowPortSpanResultMeta,
+  type OutboxSpanInput,
+  type SqliteTransactionSpanInput,
+  type TelemetryLogLevel,
+  type TelemetryOtlpConfig,
+} from './telemetry.ts'

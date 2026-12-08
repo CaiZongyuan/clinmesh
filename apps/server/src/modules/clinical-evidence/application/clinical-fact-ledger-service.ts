@@ -254,7 +254,7 @@ export interface ClinicalFactLedgerReadPort {
 export interface ClinicalFactLedgerServiceOptions {
   activePromptsResolver?: ActivePackPromptsResolver
   commands: CommandExecutor
-  conceptMappings?: Pick<ConceptMappingPort, 'resolveApprovedExactTarget'>
+  conceptMappings?: Pick<ConceptMappingPort, 'resolveApprovedExactTarget' | 'resolveApprovedExactTargets'>
   database: ClinMeshDatabase
   externalEvidenceSource?: ExternalEvidenceSourcePort
   fhir: FhirRepository
@@ -352,7 +352,7 @@ const allergyIntoleranceHistoryPayloadSchema = z.object({
 export class ClinicalFactLedgerService {
   #activePromptsResolver: ActivePackPromptsResolver | undefined
   readonly #commands: CommandExecutor
-  readonly #conceptMappings: Pick<ConceptMappingPort, 'resolveApprovedExactTarget'> | undefined
+  readonly #conceptMappings: Pick<ConceptMappingPort, 'resolveApprovedExactTarget' | 'resolveApprovedExactTargets'> | undefined
   readonly #evidence: ClinicalEvidenceRepository
   #externalEvidenceSource: ExternalEvidenceSourcePort
   readonly #fhir: FhirRepository
@@ -1617,6 +1617,25 @@ export class ClinicalFactLedgerService {
       return [...candidates]
     }
     const asOfDate = shanghaiBusinessDate(asOf)
+    if (this.#conceptMappings.resolveApprovedExactTargets !== undefined) {
+      const matches = this.#conceptMappings.resolveApprovedExactTargets(context, {
+        asOfDate,
+        queries: candidates.map(candidate => ({
+          sourceCode: candidate.itemCode.code,
+          ...(candidate.itemCode.system.trim().length > 0 ? { sourceSystem: candidate.itemCode.system } : {}),
+        })),
+      })
+      return candidates.map((candidate, index) => {
+        const matched = matches[index]
+        if (matched === undefined) {
+          return candidate
+        }
+        return applyApprovedExactConceptMappingToCandidate(candidate, {
+          mappingVersion: matched.mappingVersion,
+          targetConceptCode: matched.targetConceptCode,
+        })
+      })
+    }
     return candidates.map(candidate => {
       const matched = this.#conceptMappings!.resolveApprovedExactTarget(context, {
         asOfDate,

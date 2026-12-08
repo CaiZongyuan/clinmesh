@@ -188,10 +188,11 @@ function localReferences(value: unknown): string[] {
   ]
 }
 
+const databasesWithSourceModuleColumn = new WeakSet<ClinMeshDatabase>()
+
 export class FhirRepository {
   readonly #cursorSecret: string | undefined
   readonly #database: ClinMeshDatabase
-  #hasSourceModuleCol = false
   readonly #now: () => Date
   readonly #sourceModule: OperationOwnerModule | undefined
 
@@ -369,10 +370,10 @@ export class FhirRepository {
   }
 
   #hasSourceModuleColumn(): boolean {
-    if (this.#hasSourceModuleCol) return true
+    if (databasesWithSourceModuleColumn.has(this.#database)) return true
     const columns = this.#database.driver.prepare('PRAGMA table_info(fhir_resource)').all() as Array<{ name: string }>
     if (columns.some(column => column.name === 'source_module')) {
-      this.#hasSourceModuleCol = true
+      databasesWithSourceModuleColumn.add(this.#database)
       return true
     }
     return false

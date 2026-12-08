@@ -22,6 +22,8 @@ import {
   computeOutboxLeaseDurationMs,
   computeRecommendationTimeoutMs,
   createDefaultRuntimeAssemblyProfile,
+  getUnderlyingCapabilityPort,
+  isCapabilityPortInstrumented,
   type ModuleDefinition,
   type OutboxHandlerInput,
 } from '../src/kernel/index.ts'
@@ -324,8 +326,10 @@ describe('W2-2: full 17-module self-assembly, slice runtime overload, Outbox mis
     })
     cleanups.push(() => slice.close())
 
-    expect(slice.resolvePort(EXTERNAL_EVIDENCE_SOURCE_PORT)).toBe(customExternalEvidence)
-    expect(slice.resolvePort(CLINICAL_EVIDENCE_PORT).externalEvidenceSource).toBe(customExternalEvidence)
+    const resolvedExternalEvidence = slice.resolvePort(EXTERNAL_EVIDENCE_SOURCE_PORT)
+    expect(isCapabilityPortInstrumented(resolvedExternalEvidence)).toBe(true)
+    expect(getUnderlyingCapabilityPort(resolvedExternalEvidence)).toBe(customExternalEvidence)
+    expect(getUnderlyingCapabilityPort(slice.resolvePort(CLINICAL_EVIDENCE_PORT).externalEvidenceSource)).toBe(customExternalEvidence)
     expect(slice.resolvePort(CLINICAL_EVIDENCE_PORT).privateOperators).toEqual(customPrivateOperators.operators)
     expect(slice.resolvePort(AGENT_OUTPUT_TELEMETRY_PORT)).toBe(customTelemetry)
     expect(telemetryEvents).toEqual([])

@@ -218,6 +218,7 @@ export function createAgentRuntimeModule(
       const fhir = rootFhir.forModule('agent-runtime')
       const deploymentPolicy = options.deploymentPolicy ?? context.deploymentPolicy
       const credentials = options.credentials ?? context.credentials
+      const telemetry = context.telemetry
       const reportError = options.reportRuntimeError ?? (() => {})
       const generationAbort = options.generationAbortController ?? new AbortController()
       const outboxRepo = new OutboxRepository(database)
@@ -292,7 +293,29 @@ export function createAgentRuntimeModule(
             completeJson: input => modelUsage.run(
               input.usageContext?.workspaceId ?? 'workspace-demo',
               input.signal,
-              signal => unaccountedChatCompletions.completeJson({ ...input, signal, usageRecorder: modelUsage }),
+              async (signal) => {
+                const inferenceSpan = telemetry?.startAgentInferenceSpan({
+                  provider: 'openai-compatible',
+                  requestModel: input.model,
+                  ...(input.usageContext?.workspaceId === undefined ? {} : { workspaceId: input.usageContext.workspaceId }),
+                  ...(input.usageContext?.epoch === undefined ? {} : { epoch: input.usageContext.epoch }),
+                })
+                try {
+                  const response = await unaccountedChatCompletions.completeJson({ ...input, signal, usageRecorder: modelUsage })
+                  inferenceSpan?.finish({
+                    outcome: 'succeeded',
+                    responseModel: response.model,
+                    finishReason: 'stop',
+                  })
+                  return response
+                } catch (error) {
+                  inferenceSpan?.finish({
+                    outcome: signal.aborted ? 'cancelled' : 'failed',
+                    error,
+                  })
+                  throw error
+                }
+              },
             ),
           }
 
@@ -341,6 +364,7 @@ export function createAgentRuntimeModule(
         ...(deploymentPolicy === undefined ? {} : { deploymentPolicy }),
         ...(credentials === undefined ? {} : { credentials }),
         modelUsage,
+        ...(telemetry === undefined ? {} : { telemetry }),
       })
 
       const artifacts = new ArtifactService(new ArtifactRepository(database))
@@ -398,6 +422,7 @@ export function createAgentRuntimeModule(
         scopeResolver,
         ...(options.devReflection === undefined ? {} : { devReflection: options.devReflection }),
         ...(options.codemodeRuntimeLoader === undefined ? {} : { codemodeRuntimeLoader: options.codemodeRuntimeLoader }),
+        ...(telemetry === undefined ? {} : { telemetry }),
         onReport: (_scope, error) => reportError({ error, scope: 'agent-runtime' }),
       })
 
