@@ -217,6 +217,9 @@ export function isSettingsSearchItemEnabled(
   enabledModules: readonly ContractModuleId[] | undefined,
   runtimeDisabled?: readonly ContractModuleId[],
 ): boolean {
+  if (import.meta.env.DEV && item.path === '/settings/developer/reflections') {
+    return isSettingsSectionEnabled('devReflections', enabledModules, runtimeDisabled)
+  }
   switch (item.path) {
     case '/settings/models':
       return isSettingsSectionEnabled('modelsProvider', enabledModules, runtimeDisabled)
@@ -225,8 +228,6 @@ export function isSettingsSearchItemEnabled(
     case '/settings/developer/canvas':
     case '/settings/developer/open-artifact':
       return isSettingsSectionEnabled('openArtifactStudio', enabledModules, runtimeDisabled)
-    case '/settings/developer/reflections':
-      return isSettingsSectionEnabled('devReflections', enabledModules, runtimeDisabled)
     default:
       return true
   }

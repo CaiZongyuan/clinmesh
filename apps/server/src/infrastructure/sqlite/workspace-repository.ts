@@ -613,14 +613,21 @@ export class WorkspaceRepository {
     readonly scenarioId: string
     readonly now: string
   }): void {
-    if (this.getWorkspaceState(input.workspaceId)?.worldMode === 'live') {
-      throw new WorkspaceContextError('Live workspace uses a single permanent Epoch and cannot switch Epochs')
-    }
-    this.#database.driver.prepare(`
+    // 直接在写入语句内联守卫 world_mode != 'live'，零额外查询且实时读取库内世界状态。
+    const inserted = this.#database.driver.prepare(`
       INSERT INTO workspace_epoch (
         workspace_id, epoch, state, scenario_id, created_at, activated_at
-      ) VALUES (?, ?, 'building', ?, ?, ?)
-    `).run(input.workspaceId, input.epoch, input.scenarioId, input.now, input.now)
+      )
+      SELECT ?, ?, 'building', ?, ?, ?
+      FROM workspace
+      WHERE workspace_id = ? AND world_mode != 'live'
+    `).run(input.workspaceId, input.epoch, input.scenarioId, input.now, input.now, input.workspaceId)
+    if (inserted.changes === 0) {
+      if (this.getWorkspaceState(input.workspaceId)?.worldMode === 'live') {
+        throw new WorkspaceContextError('Live workspace uses a single permanent Epoch and cannot switch Epochs')
+      }
+      throw new WorkspaceContextError('The Workspace is unknown')
+    }
     this.#database.driver.prepare(`
       INSERT INTO scenario_run (
         workspace_id, epoch, scenario_run_id, scenario_id, status, started_at
@@ -639,8 +646,17 @@ export class WorkspaceRepository {
     readonly toEpoch: string
     readonly now: string
   }): void {
-    if (this.getWorkspaceState(input.workspaceId)?.worldMode === 'live') {
-      throw new WorkspaceContextError('Live workspace uses a single permanent Epoch and cannot switch Epochs')
+    // 先行执行带 world_mode != 'live' 守卫的 workspace 更新，避免额外查询且在 live 下零副作用拒绝。
+    const updated = this.#database.driver.prepare(`
+      UPDATE workspace
+      SET active_epoch = ?
+      WHERE workspace_id = ? AND world_mode != 'live'
+    `).run(input.toEpoch, input.workspaceId)
+    if (updated.changes === 0) {
+      if (this.getWorkspaceState(input.workspaceId)?.worldMode === 'live') {
+        throw new WorkspaceContextError('Live workspace uses a single permanent Epoch and cannot switch Epochs')
+      }
+      throw new WorkspaceContextError('The Workspace is unknown')
     }
     this.#database.driver.prepare(`
       UPDATE scenario_run
@@ -656,9 +672,6 @@ export class WorkspaceRepository {
     this.#database.driver.prepare(`
       UPDATE workspace_epoch SET state = 'active' WHERE workspace_id = ? AND epoch = ?
     `).run(input.workspaceId, input.toEpoch)
-    this.#database.driver.prepare(`
-      UPDATE workspace SET active_epoch = ? WHERE workspace_id = ?
-    `).run(input.toEpoch, input.workspaceId)
   }
 
   getActiveScenarioRunId(workspaceId: string, epoch: string): string | undefined {
