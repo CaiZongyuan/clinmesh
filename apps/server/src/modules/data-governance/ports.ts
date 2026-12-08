@@ -1,4 +1,5 @@
-import type { ArtifactRemoteConfig, ClinMeshPackManifest, PackKind } from '@clinmesh/contracts/data-foundation'
+import type { ArtifactRemoteConfig, ClinMeshAssetManifest, ClinMeshPackManifest, PackKind } from '@clinmesh/contracts/data-foundation'
+import type { ArtifactDistributionPort } from '@clinmesh/data-foundation/distribution'
 import type {
   CatalogAssetRecord,
   CatalogContractRecord,
@@ -14,7 +15,11 @@ import type {
   PackVerificationReport,
 } from '@clinmesh/data-foundation/packs'
 import type { SyncWorkspaceDataCatalogResult } from '@clinmesh/data-foundation/repo-inventory'
-import type { RedactedRemoteCredential } from '@clinmesh/data-foundation/secrets'
+import type {
+  RedactedRemoteCredential,
+  RemoteCredential,
+  RemoteCredentialStore,
+} from '@clinmesh/data-foundation/secrets'
 import type { BlobStorePort } from '@clinmesh/data-foundation/storage'
 import {
   createPortToken,
@@ -106,6 +111,7 @@ export interface AssemblyModuleStatusView extends CanonicalModuleDescriptor {
   readonly requiredBy: readonly ClinMeshModuleId[]
   readonly booted: boolean
   readonly enabled: boolean
+  readonly installed: boolean
   readonly pendingRestart: boolean
 }
 
@@ -179,6 +185,46 @@ export interface VerifiedInstalledPackView {
   readonly manifest: ClinMeshPackManifest
 }
 
+export interface RemoteDistributionHostSupport {
+  readonly credentialStore: RemoteCredentialStore
+  assertWritableLocalRemoteRootDir(rootDir: string): string
+  assertContainedPath(candidatePath: string, fieldName: 'packDir' | 'outputDir' | 'bundleDir'): string
+  resolveInstalledBundleDir(packId: string, version: string): string | undefined
+  resolveHospitalPackSourceDir(packId: string, version: string, storageUri: string): string | undefined
+  withTemporaryPackBundle<T>(
+    input: {
+      readonly sourceDir: string
+      readonly packId: string
+      readonly version: string
+      readonly assetManifest: ClinMeshAssetManifest
+    },
+    work: (bundleDir: string) => Promise<T>,
+  ): Promise<T>
+  createRemoteAdapter(remote: ArtifactRemoteConfig): Promise<ArtifactDistributionPort>
+  redactCredential(credential: RemoteCredential): RedactedRemoteCredential
+}
+
+export interface RemoteDistributionPort {
+  listRemotes(): Promise<RedactedRemoteView[]>
+  upsertRemote(input: RemoteUpsertRequest): Promise<RedactedRemoteView>
+  deleteRemote(remoteId: string): Promise<{ readonly deleted: boolean; readonly remoteId: string }>
+  testRemote(remoteId: string): Promise<RemoteTestResult>
+  listRemotePacks(remoteId: string): Promise<DiscoveredPackRecord[]>
+  pushPack(remoteId: string, input: RemotePushRequest): Promise<{
+    readonly remoteId: string
+    readonly packId: string
+    readonly version: string
+    readonly packKind: string
+    readonly assetId: string
+  }>
+  pullPack(remoteId: string, input: RemotePullRequest): Promise<InstalledPackRecord>
+}
+
+export const REMOTE_DISTRIBUTION_PORT = createPortToken<RemoteDistributionPort>('remote-distribution.service', {
+  owner: 'remote-distribution',
+  description: 'Optional L2 artifact remote registry and pack push/pull distribution plugin',
+})
+
 export interface DataGovernancePort {
   readonly catalog: DataCatalogStore
   readonly blobStore: BlobStorePort
@@ -186,6 +232,7 @@ export interface DataGovernancePort {
   readonly dataDir: string
   readonly runtimeDataDir: string
   readonly assemblyStore?: RuntimeAssemblyStore | undefined
+  readonly remoteHost?: RemoteDistributionHostSupport | undefined
   syncActiveBootState?(state: ActiveBootStateSyncInput): void
   syncCatalog(): SyncWorkspaceDataCatalogResult
   listAssets(filter?: CatalogAssetsQuery): CatalogAssetRecord[]
@@ -209,19 +256,6 @@ export interface DataGovernancePort {
     readonly activation: CatalogPackActivationRecord
     readonly effectiveFor: 'next-epoch'
   }>
-  listRemotes(): Promise<RedactedRemoteView[]>
-  upsertRemote(input: RemoteUpsertRequest): Promise<RedactedRemoteView>
-  deleteRemote(remoteId: string): Promise<{ readonly deleted: boolean; readonly remoteId: string }>
-  testRemote(remoteId: string): Promise<RemoteTestResult>
-  listRemotePacks(remoteId: string): Promise<DiscoveredPackRecord[]>
-  pushPack(remoteId: string, input: RemotePushRequest): Promise<{
-    readonly remoteId: string
-    readonly packId: string
-    readonly version: string
-    readonly packKind: string
-    readonly assetId: string
-  }>
-  pullPack(remoteId: string, input: RemotePullRequest): Promise<InstalledPackRecord>
   getAssemblyProfile(): AssemblyProfileView
   getCapabilities(): CapabilityMatrixResponse
   updateAssemblyProfile(actorId: string, input: AssemblyProfileUpdateRequest): AssemblyProfileUpdateResult

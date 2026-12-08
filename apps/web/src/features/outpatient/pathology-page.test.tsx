@@ -10,7 +10,7 @@ import { PathologyPage, type PathologyPageActions } from './pathology-page.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
 // 切片引擎依赖真实 canvas，在浏览器合同测试中验证；这里用替身表达“切片已成功显示”。
-vi.mock('../diagnostics/imaging/imaging-viewer.tsx', () => ({
+vi.mock('../../plugins/imaging-viewer/imaging-viewer.tsx', () => ({
   ImagingViewer: ({ onFrameShown, source }: { onFrameShown?: () => void; source: { study: { available: boolean } } }) => (
     source.study.available
       ? <button onClick={onFrameShown} type="button">切片已显示</button>

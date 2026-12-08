@@ -1,6 +1,7 @@
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Building2Icon, KeyRoundIcon, LaptopIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
+import type { WebPluginId } from './plugin-contracts.ts'
 import type { WorkspaceLocale } from './workspace-i18n.ts'
 
 export type SettingsScope = 'device' | 'device-secret' | 'workspace'
@@ -9,6 +10,7 @@ export interface SettingsSearchItem {
   id: string
   path: string
   anchor?: string
+  requiredPlugin?: WebPluginId
   titleZh: string
   titleEn: string
   sectionZh: string
@@ -116,6 +118,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchItem[] = [
   {
     id: 'artifact-remotes',
     path: '/settings/remotes',
+    requiredPlugin: 'remote-distribution',
     titleZh: '远端分发仓库（Local / S3 / R2 / Hugging Face Hub）',
     titleEn: 'Artifact Remotes (Local / S3 / R2 / Hugging Face Hub)',
     sectionZh: '远端分发仓库',
@@ -147,6 +150,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchItem[] = [
   {
     id: 'open-artifact-studio',
     path: '/settings/developer/canvas',
+    requiredPlugin: 'collaboration-canvas',
     titleZh: '协作画布（演示文稿 / 表格 / 文档 / 白板）',
     titleEn: 'Canvas (Slides / Sheets / Docs / Whiteboard)',
     sectionZh: '开发者',

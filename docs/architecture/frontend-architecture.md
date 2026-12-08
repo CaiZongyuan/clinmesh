@@ -7,11 +7,11 @@
 ## 包拓扑与依赖方向
 
 ```text
-apps/web    (Vite + React 19: shell/ + 11 features/*) ──+──> packages/ui              (@ui-sdk/react 原语 + 主题引擎)
-                                                        ├──> packages/core            (无平台领域纯函数与 API client)
-                                                        └──> packages/contracts       (Zod schema / DTO / Operation Catalog)
+apps/web    (Vite + React 19: shell/ + 11 features/* + 4 lazy plugins/*) ──+──> packages/ui              (@ui-sdk/react 原语 + 主题引擎)
+                                                                            ├──> packages/core            (无平台领域纯函数与 API client)
+                                                                            └──> packages/contracts       (Zod schema / DTO / Operation Catalog)
 
-apps/server (Hono 模块化单体: kernel/ + 16 modules/*) ──+──> packages/contracts
+apps/server (Hono 模块化单体: kernel/ + 20 modules/*) ────────────────────+──> packages/contracts
                                                         ├──> packages/core
                                                         ├──> packages/data-foundation (统一数据底座与湖仓治理)
                                                         └──> packages/agent-mirage    (可选 Mirage 只读 VFS + 虚拟 CLI，懒加载)
@@ -39,17 +39,17 @@ packages/agent-mirage    ──> packages/contracts
 
 ### Web（`apps/web`）
 
-`apps/web` 是基于 React 19 与 Vite 的 SPA，承载十个医院岗位工作台及跨岗位一级应用空间，开发时将 `/api`（含 SSE 与 `/api/voice/stt` WebSocket）和 `/fhir` 代理至本地 Node.js Hono 服务。原平铺目录 `apps/web/src/app/` 已彻底退役并由边界门禁禁止回流，源码收敛为 `apps/web/src/shell/` 与 11 个按后端垂域对齐的 `apps/web/src/features/*` 模块（`outpatient`、`inpatient`、`diagnostics`、`pharmacy`、`billing-drg`、`cds`、`simulation`、`assistant`、`voice`、`settings`、`data-governance`）：
+`apps/web` 是基于 React 19 与 Vite 的 SPA，承载十个医院岗位工作台及跨岗位一级应用空间，开发时将 `/api`（含 SSE 与 `/api/voice/stt` WebSocket）和 `/fhir` 代理至本地 Node.js Hono 服务。原平铺目录 `apps/web/src/app/` 已彻底退役并由边界门禁禁止回流，源码收敛为 `apps/web/src/shell/`、11 个按后端垂域对齐的 `apps/web/src/features/*` 模块（`outpatient`、`inpatient`、`diagnostics`、`pharmacy`、`billing-drg`、`cds`、`simulation`、`assistant`、`voice`、`settings`、`data-governance`）与 4 个可独立删除的懒加载前端插件目录 `apps/web/src/plugins/*`（`collaboration-canvas`、`remote-distribution`、`imaging-viewer`、`lakehouse`）：
 
-- **多空间应用壳层与导航（`apps/web/src/shell/`）**：`workspace-shell.tsx` 与 `app-rail.tsx` 提供常驻左侧主导航轨（`56px` 图标轨 / `198px` 展开 / 专注隐藏）与统一 `AppShellCard` 浮卡壳层，连接五个真实数据驱动空间——临床工作台、全屏聊天（`/chat`）、个人智能体（`/agents`）、临床科研（`/research`）与设置中心（`/settings`），配顶部 `2px` `NavigationProgress`、`space-navigation-store.ts` 路径记忆与全局 `Ctrl+K` `command-palette.tsx`（详见[多空间导航轨与主题引擎决策](../decisions/implemented/architecture/2026-11-28-app-shell-rail-and-appearance-system.md)）。
-- **模块装配与离仓分发设置（`features/settings/` + `features/data-governance/`）**：设置中心提供 `modulesAndPacks`（展示 17 个后端模块依赖拓扑，执行诚实开关契约——`core`/`domain` 模块锁定 ON，已接入 `ModuleHost` 的 5 个 `optional` 模块可切换，支持实时关闭依赖链校验、待重启横幅、受管运行器一键安全重启 `exit code 75`、启动失败 `last-known-good` 回滚告警以及声明式数据包按新 `Epoch` 热切换）与 `artifactRemotes`（配置 Local / S3(R2) / Hugging Face / 只读 HTTPS 远端、执行 `clinmesh.pack.v1` 推送拉取与 fail-closed 可见性守卫）。
+- **多空间应用壳层、导航与插件插槽（`apps/web/src/shell/`）**：`workspace-shell.tsx` 与 `app-rail.tsx` 提供常驻左侧主导航轨（`56px` 图标轨 / `198px` 展开 / 专注隐藏）与统一 `AppShellCard` 浮卡壳层，连接临床工作台、全屏聊天（`/chat`）、个人智能体（`/agents`）、设置中心（`/settings`）以及随 `lakehouse` 插件显隐的临床科研空间（`/research`），配顶部 `2px` `NavigationProgress`、`space-navigation-store.ts` 路径记忆与全局 `Ctrl+K` `command-palette.tsx`（详见[多空间导航轨与主题引擎决策](../decisions/implemented/architecture/2026-11-28-app-shell-rail-and-appearance-system.md)）。`plugin-registry.tsx` 基于 `GET /api/his/v1/operations` 的 `bootedModules` 与 `import.meta.glob` 懒加载插槽动态挂载 4 个前端可选插件，确保核心页面与主入口包零静态导入重型插件依赖（详见[可选插件迁出与预设默认状态统一决策](../decisions/implemented/architecture/2026-12-08-optional-plugins-extraction-and-preset-defaults.md)）。
+- **模块装配与离仓分发设置（`features/settings/` + `features/data-governance/` + `plugins/remote-distribution/`）**：设置中心提供 `modulesAndPacks`（展示 20 个后端模块依赖拓扑，执行诚实开关契约——`core`/`domain` 模块锁定 ON，未安装的可选插件锁定并提示未安装，已安装的 8 个 `optional` 插件可切换，支持实时关闭依赖链校验、待重启横幅、受管运行器一键安全重启 `exit code 75`、启动失败 `last-known-good` 回滚告警以及声明式数据包按新 `Epoch` 热切换）；启用 `remote-distribution` 插件后通过懒加载插槽暴露 `artifactRemotes`（配置 Local / S3(R2) / Hugging Face / 只读 HTTPS 远端、执行 `clinmesh.pack.v1` 推送拉取与 fail-closed 可见性守卫）。
 - **内置临床助手与 UI 桥接（`features/assistant/` + `shell/ui-agent-bridge.ts`）**：`clinician-assistant-sidebar.tsx` 消费 `/api/agents/*` SSE 流与审批接口，`ui-agent-bridge.ts` 将服务端挂起的 UI 动作经 `@ui-sdk/react` 映射到工作台控件，并由 `agent-presence-overlay.tsx` 渲染可开关的非阻塞执行视觉反馈。
 - **内置语音交互（`features/voice/`）**：封装 16 kHz PCM 采音、阿里云百炼 Paraformer 实时 STT WebSocket 客户端、Sambert WAV 播放与浏览器 Web Speech 自动回退，接入患者问诊栏（`consultation-voice-bar.tsx`）与助手输入栏（`assistant-voice-dictate-button.tsx`）。
 - **HTTP 适配与错误恢复（`shell/api-client.ts`）**：Web HTTP adapter 为 fetch、完整响应体读取和 schema 校验设置 30 秒统一期限，将网络、超时、取消、非 JSON 与 schema 失配转换为 `ApiClientError`。岗位页面只从受控错误 code 与 conflict 字段生成本地化反馈；住院与批量写入遵循[绑定原意图的恢复](../decisions/implemented/bug-fix/2026-10-20-inpatient-command-intent-recovery.md)，根 Error Boundary 捕获渲染异常而不自动重放写请求。
 
 ### Server（`apps/server`）
 
-`apps/server` 是运行于 Node.js 的 Hono 模块化单体后端应用，由薄 `src/kernel/` 与 L1–L4 共 17 个规范模块（`src/modules/*`）组成，经 `ModuleHost` 按 `.data/runtime-assembly.json` 拓扑装配，提供 HTTP/FHIR/SSE/WebSocket adapter、鉴权、共享 Command、`pi-durable` 助手运行时、数据治理与装配 API、可选语音代理／湖仓／Mirage 探索、SQLite adapter 以及生产构建中的 Web 静态资源 fallback。单实例运行与持久化约束分别见[部署拓扑与单实例约束](system.md#部署拓扑与单实例约束)与[存储与事务](storage.md)。
+`apps/server` 是运行于 Node.js 的 Hono 模块化单体后端应用，由薄 `src/kernel/` 与 L1–L4 共 20 个规范模块（`src/modules/*`，含 8 个按需加载可选插件）组成，经 `ModuleHost` 按 `.data/runtime-assembly.json` 拓扑装配，提供 HTTP/FHIR/SSE/WebSocket adapter、鉴权、共享 Command、`pi-durable` 助手运行时、数据治理与装配 API、可选语音代理／远端分发／协作画布／影像阅片器／湖仓／Mirage 探索、SQLite adapter 以及生产构建中的 Web 静态资源 fallback。单实例运行与持久化约束分别见[部署拓扑与单实例约束](system.md#部署拓扑与单实例约束)与[存储与事务](storage.md)。
 
 ### 交互式文档门户（`apps/docs`）
 
@@ -57,11 +57,11 @@ packages/agent-mirage    ──> packages/contracts
 
 ## 阅片器
 
-放射检查与病理切片的阅片器位于 `apps/web/src/features/diagnostics/imaging/`，通过 `React.lazy` 按展开懒加载，避免 Node 纯测试环境导入浏览器 DOM 依赖。
+放射检查与病理切片的阅片器位于可选插件目录 `apps/web/src/plugins/imaging-viewer/`，通过 `shell/plugin-registry.tsx` 的 `ImagingViewerSlot` 按启用状态与展开时机懒加载，避免 Node 纯测试环境与主入口 bundle 引入浏览器 DOM 或 OpenSeadragon 重型依赖；插件关闭时临床页面仅渲染完整文字报告。
 
 阅片器由外壳和渲染引擎组成。外壳负责序列导航、全屏与返回、像素不可用时的提示，以及把“首次有图像成功显示”通知给调用方；调用方用它决定是否开放确认已阅。调用方只提供检查的读取描述和一个按相对路径读取像素块的函数，不知道序列如何组织像素；阅片器不知道检查来自门诊申请、住院检查还是管理员复核预览。
 
-`apps/web/src/features/diagnostics/imaging/imaging-engines.ts` 为每种序列 `kind` 登记一个条目：渲染引擎、引擎自己声明的像素块位置到相对读取路径的转换，以及外壳工具栏中的序列摘要。新增像素组织方式时，在契约中增加 `kind`，实现引擎并登记条目，外壳与业务页面不变。
+`apps/web/src/plugins/imaging-viewer/imaging-engines.ts` 为每种序列 `kind` 登记一个条目：渲染引擎、引擎自己声明的像素块位置到相对读取路径的转换，以及外壳工具栏中的序列摘要。新增像素组织方式时，在契约中增加 `kind`，实现引擎并登记条目，外壳与业务页面不变。
 
 `frame-stack` 条目是灰度堆叠引擎，CT 与胸片共用，像素块路径为 `frames/{帧}/blocks/{块}`。它用 canvas 渲染，按帧读取并缓存像素：同一阅片器同时最多四个像素块请求，解码缓存不超过 64 MiB 并按最久未用淘汰；换帧、切换序列或切换病例时取消未完成的请求，迟到的结果不会显示，读取失败时可重试。支持滚轮与方向键连续翻片（滚轮使用非被动监听，不带动外层容器滚动）、缩放平移、CT 窗位预设（肺窗、纵隔窗、骨窗）、拖动调窗、胸片灰度反相和复位。显示正确性分两段负责：摄取时由服务端 `dicom-canonical.ts` 规范为 HU、放射学方向与默认窗；显示时由 `@clinmesh/core/imaging-display` 纯函数计算窗宽窗位、反相与视口适配。
 

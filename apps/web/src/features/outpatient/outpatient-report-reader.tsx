@@ -12,7 +12,11 @@ import { useQueries, useQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiClientError, getImagingStudy, getImagingStudyBlock, newIdempotencyKey } from '../../shell/api-client.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
-import { ImagingViewer, type ImagingViewerSource } from '../diagnostics/index.ts'
+import {
+  ImagingViewerSlot,
+  useIsPluginEnabled,
+  type ImagingViewerSource,
+} from '../../shell/plugin-registry.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import { ReportText as ImagingReportText } from '../diagnostics/index.ts'
@@ -28,17 +32,18 @@ export function OutpatientReportReader(props: ReaderProps) {
   return <ReportReaderSession key={reportDraftKey(reportScope(props.context))} {...props} />
 }
 function ReportPreview({ record, locale, onReady }: { record: ReportRecord; locale: WorkspaceLocale; onReady: (ready: boolean) => void }) {
+  const imagingViewerEnabled = useIsPluginEnabled('imaging-viewer')
   const report = record.request.report
-  const studyId = report && 'studyId' in report ? report.studyId : undefined
+  const studyId = imagingViewerEnabled && report && 'studyId' in report ? report.studyId : undefined
   const study = useQuery({ enabled: studyId !== undefined, gcTime: 0, queryKey: ['outpatient-reader-study', studyId ?? 'none'], queryFn: ({ signal }) => getImagingStudy(studyId!, signal) })
   const source = useMemo<ImagingViewerSource | undefined>(() => study.data === undefined || studyId === undefined ? undefined
     : { study: study.data, loadBlock: (path, signal) => getImagingStudyBlock(studyId, path, signal) }, [study.data, studyId])
   const shown = useRef(false)
   useEffect(() => {
-    if (report && 'results' in report) onReady(true)
+    if (report && ('results' in report || studyId === undefined)) onReady(true)
     else if (study.isError || study.data?.available !== true) { shown.current = false; onReady(false) }
     else if (shown.current) onReady(true)
-  }, [report, study.isError, study.data?.available, onReady])
+  }, [report, studyId, study.isError, study.data?.available, onReady])
   const frameShown = useCallback(() => { shown.current = true; onReady(study.data?.available === true && !study.isError) }, [onReady, study.data?.available, study.isError])
   if (!report) return null
   return <article aria-label={locale === 'zh-CN' ? '当前报告全文' : 'Current full report'} className="min-w-0 space-y-3">
@@ -55,7 +60,7 @@ function ReportPreview({ record, locale, onReady }: { record: ReportRecord; loca
           </Button>
         </AlertDescription>
       </Alert>
-        : <ImagingViewer key={`${studyId}:${source.study.available}`} locale={locale} source={source} onFrameShown={frameShown} />}
+        : <ImagingViewerSlot key={`${studyId}:${source.study.available}`} locale={locale} source={source} onFrameShown={frameShown} />}
   </article>
 }
 const messageCopy = {
@@ -71,16 +76,19 @@ const messageCopy = {
 const outcomeCopy = { success: ['已确认已阅', 'Acknowledged'], rejected: ['未完成，请重新核对', 'Not completed; review again'], unknown: ['结果待查明，后续项目已停止', 'Result unknown; subsequent items stopped'], waiting: ['尚未办理', 'Not yet processed'] } as const
 function recordId(record: ReportRecord) { return `${record.kind}:${record.request.id}` }
 function ReportReaderSession({ context, detail, locale, readOnly }: ReaderProps) {
+  const imagingViewerEnabled = useIsPluginEnabled('imaging-viewer')
   const text = (copy: readonly [string, string]) => copy[locale === 'zh-CN' ? 0 : 1]
   const writer = useOutpatientReportWriter(context, readOnly), records = reportRecords(detail, locale)
   const [open, setOpen] = useState(false), [selectedId, setSelectedId] = useState<string | null>(null), [ready, setReady] = useState<Set<string>>(() => new Set())
   const [query, setQuery] = useState(''), [page, setPage] = useState(0), [filter, setFilter] = useState<'all' | 'unread' | 'progress'>('all')
   const [review, setReview] = useState<ReportRow[] | null>(null), [discard, setDiscard] = useState(false)
   // Keep only already displayed studies observed while switching reports. Metadata cannot grant reading eligibility.
-  const displayedStudies = records.flatMap(record => {
-    const current = reportSnapshot(record), report = record.request.report
-    return open && current && ready.has(reportIdentity(current)) && report && 'studyId' in report ? [{ identity: reportIdentity(current), studyId: report.studyId }] : []
-  })
+  const displayedStudies = imagingViewerEnabled
+    ? records.flatMap(record => {
+        const current = reportSnapshot(record), report = record.request.report
+        return open && current && ready.has(reportIdentity(current)) && report && 'studyId' in report ? [{ identity: reportIdentity(current), studyId: report.studyId }] : []
+      })
+    : []
   const studyStates = useQueries({ queries: displayedStudies.map(item => ({ queryKey: ['outpatient-reader-study', item.studyId],
     queryFn: ({ signal }: { signal: AbortSignal }) => getImagingStudy(item.studyId, signal), gcTime: 0 })) })
   const unavailable = displayedStudies.filter((_, index) => studyStates[index]?.isError || studyStates[index]?.data?.available !== true).map(item => item.identity)

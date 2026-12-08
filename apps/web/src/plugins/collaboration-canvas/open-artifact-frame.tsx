@@ -22,7 +22,7 @@ import {
   isTrustedEmbedUrl,
 } from './open-artifact-api.ts'
 import { openArtifactTypeIcon } from './open-artifact-card.tsx'
-import { useArtifactPanelWidth } from './artifact-panel.tsx'
+import { useArtifactPanelWidth } from '../../features/assistant/index.ts'
 
 export interface OpenArtifactFrameProps {
   artifactId: string

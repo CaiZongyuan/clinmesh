@@ -47,12 +47,15 @@ export const clinMeshModuleIdSchema = z.enum([
   'pharmacy',
   'billing',
   'drg-cn',
+  'remote-distribution',
   'outpatient',
   'inpatient',
   'case-simulation',
   'agent-runtime',
   'voice',
   'fhir-interop',
+  'collaboration-canvas',
+  'imaging-viewer',
   'lakehouse',
   'agent-mirage',
 ])
@@ -82,6 +85,7 @@ export const assemblyModuleStatusSchema = canonicalModuleDescriptorSchema.extend
   requiredBy: z.array(clinMeshModuleIdSchema),
   booted: z.boolean(),
   enabled: z.boolean(),
+  installed: z.boolean().optional(),
   pendingRestart: z.boolean(),
 })
 

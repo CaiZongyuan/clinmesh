@@ -10,10 +10,11 @@ import { TruncatedTooltip } from '@clinmesh/ui/components/truncated-tooltip'
 import { useQuery } from '@tanstack/react-query'
 import { CircleAlertIcon, DownloadIcon, InfoIcon, RefreshCwIcon, SearchIcon, SparklesIcon } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { getSyntheticPatientProfiles, getWorkspaceClock, searchPatients, workspaceClockQueryKey } from '../api-client.ts'
-import { getWorkspaceErrorMessage } from '../workspace-error.ts'
-import { getWorkspaceMessages, ROLE_MESSAGE_KEYS, type WorkspaceLocale } from '../workspace-i18n.ts'
-import { useChatHandoffStore } from './chat-handoff.ts'
+import { getSyntheticPatientProfiles, getWorkspaceClock, searchPatients, workspaceClockQueryKey } from '../../shell/api-client.ts'
+import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
+import { getWorkspaceMessages, ROLE_MESSAGE_KEYS, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { useChatHandoffStore } from '../../shell/spaces/chat-handoff.ts'
+import { assertClinicalResearchCsvExportAllowed } from './clinical-research-egress.ts'
 
 type GenderFilter = 'all' | 'male' | 'female'
 
@@ -151,6 +152,11 @@ export function ResearchSpace({
 
   const exportRowsCsv = (rowsToExport: readonly CohortRow[]) => {
     if (searchPending || rowsToExport.length === 0) return
+    assertClinicalResearchCsvExportAllowed({
+      workspaceId: session.actor.workspaceId,
+      roleCode: session.actor.roleCode,
+      rowCount: rowsToExport.length,
+    })
     const header = ['PatientID', 'Identifier', 'Name', 'Gender', 'BirthDate', 'Age']
     const lines = [
       header.join(','),

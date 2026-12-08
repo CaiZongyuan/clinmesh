@@ -998,6 +998,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'case-simulation',
       'agent-runtime',
       'fhir-interop',
+      'imaging-viewer',
       'voice',
     ])
     expect(runtime1.moduleHost.ports.resolve(BILLING_PORT)).toBe(runtime1.billing)
@@ -1083,6 +1084,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'case-simulation',
       'agent-runtime',
       'fhir-interop',
+      'imaging-viewer',
       'voice',
     ])
     expect(runtime2.drgCn).toBeUndefined()

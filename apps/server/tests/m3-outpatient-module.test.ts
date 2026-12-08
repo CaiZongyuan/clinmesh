@@ -517,6 +517,7 @@ describe('M3.5 Outpatient module', () => {
       'fhir-interop',
       'hospital-catalog',
       'identity',
+      'imaging-viewer',
       'inpatient',
       'outpatient',
       'pharmacy',

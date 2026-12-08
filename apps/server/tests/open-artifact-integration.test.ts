@@ -22,6 +22,7 @@ import {
   type OpenArtifactSseEvent,
 } from '@clinmesh/contracts/open-artifact'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
+import { DEFAULT_ENABLED_MODULE_IDS } from '../src/kernel/index.ts'
 import {
   assertSafeOpenArtifactToolArgs,
   bundledOpenArtifactPackageSchema,
@@ -30,7 +31,7 @@ import {
   OpenArtifactService,
   OpenArtifactServiceError,
   type OpenArtifactServiceOptions,
-} from '../src/modules/agent-runtime/index.ts'
+} from '../src/modules/collaboration-canvas/index.ts'
 import type { CustomMockResponder } from '../src/infrastructure/agents/byok-provider-resolver.ts'
 import type { JsonChatCompletionsProvider } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import {
@@ -85,6 +86,7 @@ async function createRuntime(options: {
     cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
     databasePath: join(dir, 'clinmesh.sqlite'),
     demoPassword: 'Synthetic-Demo-Password-2026!',
+    enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'collaboration-canvas'],
     migrationMode: 'apply',
     ...(options.mockResponder ? { mockResponder: options.mockResponder } : {}),
     ...(options.openArtifact ? { openArtifact: options.openArtifact } : {}),
@@ -96,6 +98,13 @@ async function createRuntime(options: {
   })
   runtimes.push(runtime)
   return { runtime, dir }
+}
+
+function requireOpenArtifact(runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>) {
+  if (runtime.openArtifact === undefined) {
+    throw new Error('Expected collaboration-canvas plugin to be booted')
+  }
+  return runtime.openArtifact
 }
 
 async function waitForIdle(
@@ -425,18 +434,18 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
     // Read-only access to bundled Open Artifact SKILL.md works
     const bundled = discoverBundledOpenArtifactRuntime()
     expect(bundled).not.toBeNull()
-    const skillRead = await runtime.openArtifact.readArtifactFile(join(bundled!.dir, 'SKILL.md'))
+    const skillRead = await requireOpenArtifact(runtime).readArtifactFile(join(bundled!.dir, 'SKILL.md'))
     expect(skillRead.content.length).toBeGreaterThan(50)
 
     // Strict Path Jail Security Checks: all escapes & reserved internals MUST fail
     const repoPackageJson = resolve(import.meta.dirname, '../../../package.json')
-    await expect(runtime.openArtifact.readArtifactFile(repoPackageJson)).rejects.toThrow(/仅允许读取/)
-    await expect(runtime.openArtifact.writeArtifactFile(repoPackageJson, 'evil', created.session.sessionId)).rejects.toThrow(/仅允许写入/)
-    await expect(runtime.openArtifact.writeArtifactFile(join(artifactRoot, '..', 'escape.txt'), 'evil', created.session.sessionId)).rejects.toThrow(/仅允许写入/)
-    await expect(runtime.openArtifact.writeArtifactFile(join(artifactRoot, '_agent', 'state.json'), '{}', created.session.sessionId)).rejects.toThrow(/禁止直接写入/)
-    await expect(runtime.openArtifact.writeArtifactFile(join(artifactRoot, '_blobs', 'bin.dat'), 'x', created.session.sessionId)).rejects.toThrow(/禁止直接写入/)
-    await expect(runtime.openArtifact.writeArtifactFile(join(artifactRoot, '.artifact.json'), '{}', created.session.sessionId)).rejects.toThrow(/禁止直接写入/)
-    await expect(runtime.openArtifact.writeArtifactFile(join(artifactRoot, 'project', 'huge.txt'), 'a'.repeat(1_100_000), created.session.sessionId)).rejects.toThrow(/1 MiB/)
+    await expect(requireOpenArtifact(runtime).readArtifactFile(repoPackageJson)).rejects.toThrow(/仅允许读取/)
+    await expect(requireOpenArtifact(runtime).writeArtifactFile(repoPackageJson, 'evil', created.session.sessionId)).rejects.toThrow(/仅允许写入/)
+    await expect(requireOpenArtifact(runtime).writeArtifactFile(join(artifactRoot, '..', 'escape.txt'), 'evil', created.session.sessionId)).rejects.toThrow(/仅允许写入/)
+    await expect(requireOpenArtifact(runtime).writeArtifactFile(join(artifactRoot, '_agent', 'state.json'), '{}', created.session.sessionId)).rejects.toThrow(/禁止直接写入/)
+    await expect(requireOpenArtifact(runtime).writeArtifactFile(join(artifactRoot, '_blobs', 'bin.dat'), 'x', created.session.sessionId)).rejects.toThrow(/禁止直接写入/)
+    await expect(requireOpenArtifact(runtime).writeArtifactFile(join(artifactRoot, '.artifact.json'), '{}', created.session.sessionId)).rejects.toThrow(/禁止直接写入/)
+    await expect(requireOpenArtifact(runtime).writeArtifactFile(join(artifactRoot, 'project', 'huge.txt'), 'a'.repeat(1_100_000), created.session.sessionId)).rejects.toThrow(/1 MiB/)
   })
 
   it('handles bidirectional comment wakes (resumed turn & drafted fallback + dismiss) and emits host-open events', async () => {
@@ -463,12 +472,12 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
 
     const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
     // Start harness connection to fake daemon
-    await runtime.openArtifact.startDaemon()
+    await requireOpenArtifact(runtime).startDaemon()
     expect(fake.connected).toBe(true)
 
     // Subscribe to host-open events
     const receivedEvents: OpenArtifactSseEvent[] = []
-    const unsub = runtime.openArtifact.subscribe(evt => receivedEvents.push(evt))
+    const unsub = requireOpenArtifact(runtime).subscribe(evt => receivedEvents.push(evt))
 
     // Create Session A and run one mock turn so it has cached LLM config for live resume
     const sessionA = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
@@ -631,7 +640,7 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
         },
       })
       const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
-      await runtime.openArtifact.startDaemon()
+      await requireOpenArtifact(runtime).startDaemon()
 
       const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
         method: 'POST',
@@ -689,7 +698,7 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
 
     const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
     const nurseCookie = await signIn(runtime, 'triage@demo.clinmesh.local')
-    await runtime.openArtifact.startDaemon()
+    await requireOpenArtifact(runtime).startDaemon()
     expect(fake.connected).toBe(true)
 
     const doctorSession = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
@@ -1046,7 +1055,7 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
 
     const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
     const triageCookie = await signIn(runtime, 'triage@demo.clinmesh.local')
-    await runtime.openArtifact.startDaemon()
+    await requireOpenArtifact(runtime).startDaemon()
 
     // 1. Doctor creates session & publishes artifact
     const docSess = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
@@ -1063,7 +1072,7 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
     expect(daemonCalls).toBe(1)
 
     // Untrusted view_url returned in publish response MUST NOT poison #embedOrigins
-    expect(runtime.openArtifact.getEmbedOrigins()).not.toContain('https://evil-injected.example')
+    expect(requireOpenArtifact(runtime).getEmbedOrigins()).not.toContain('https://evil-injected.example')
 
     // 2. Triage creates separate session and tries all 13 cross-account & host-path attacks
     const triageSess = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
@@ -1201,7 +1210,7 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
       expect(listRes.status).toBe(200)
       const listBody = openArtifactListResponseSchema.parse(await listRes.json())
       expect(listBody.artifacts.map(a => a.id)).toEqual(['art-sec-1'])
-      expect(runtime.openArtifact.getEmbedOrigins()).toEqual([])
+      expect(requireOpenArtifact(runtime).getEmbedOrigins()).toEqual([])
 
       // With #embedOrigins empty (no trusted daemon embed/origins), open MUST fail closed
       const openRes = await runtime.app.request('/api/open-artifact/artifacts/art-sec-1/open', {
@@ -1597,7 +1606,7 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
     })
 
     const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
-    await runtime.openArtifact.startDaemon()
+    await requireOpenArtifact(runtime).startDaemon()
 
     const session = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
       method: 'POST',
@@ -1689,7 +1698,7 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
     })
 
     const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
-    await runtime.openArtifact.startDaemon()
+    await requireOpenArtifact(runtime).startDaemon()
 
     // Start with autoCompact: false while filling context past blocking threshold (111,616 tokens on 128k window)
     const session = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {

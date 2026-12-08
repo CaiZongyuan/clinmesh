@@ -1,5 +1,6 @@
 export {
   DATA_GOVERNANCE_PORT,
+  REMOTE_DISTRIBUTION_PORT,
   DataGovernanceError,
   type ActiveBootStateSyncInput,
   type AssemblyModuleStatusView,
@@ -11,6 +12,8 @@ export {
   type DataGovernancePort,
   type PackListView,
   type RedactedRemoteView,
+  type RemoteDistributionHostSupport,
+  type RemoteDistributionPort,
   type RemoteTestResult,
   type SupervisedRestartHandler,
 } from './ports.ts'

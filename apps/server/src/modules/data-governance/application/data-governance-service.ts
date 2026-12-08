@@ -39,9 +39,6 @@ import {
   type PackRollbackRequest,
   type PackSwitchRequest,
   type PackVerifyRequest,
-  type RemotePullRequest,
-  type RemotePushRequest,
-  type RemoteUpsertRequest,
 } from '../domain/schemas.ts'
 import {
   DataFoundationAdapter,
@@ -59,8 +56,7 @@ import type {
   AssetSchemaView,
   DataGovernancePort,
   PackListView,
-  RedactedRemoteView,
-  RemoteTestResult,
+  RemoteDistributionHostSupport,
   SupervisedRestartHandler,
 } from '../ports.ts'
 
@@ -151,28 +147,6 @@ function rethrowMappedAdapterError(error: unknown): never {
   throw error
 }
 
-function sanitizeRemoteTestError(error: unknown): string {
-  if (error instanceof Error) {
-    const message = error.message
-    if (message.startsWith('INVALID_PATH:')) {
-      return 'Local remote rootDir is outside allowed directories or targets a protected path'
-    }
-    if (message.startsWith('MISSING_REMOTE_CREDENTIALS:') || message.startsWith('INVALID_REMOTE_CREDENTIAL:')) {
-      return 'Missing or invalid remote credentials'
-    }
-    if (message.startsWith('REMOTE_VISIBILITY_VIOLATION:')) {
-      return 'Remote visibility policy rejected operation'
-    }
-    if ('code' in error && typeof (error as { code?: unknown }).code === 'string') {
-      const code = (error as { code: string }).code
-      if (code === 'ENOENT' || code === 'EACCES' || code === 'ENOTDIR') {
-        return 'Remote storage location is unavailable or inaccessible'
-      }
-    }
-  }
-  return 'Remote connectivity test failed'
-}
-
 function parsePackReference(
   ref: string,
   slot: string,
@@ -230,6 +204,7 @@ export interface DataGovernanceServiceOptions extends DataFoundationAdapterOptio
   readonly initialCapabilityScope?: CapabilityScope
   readonly initialEnabledModules?: readonly ClinMeshModuleId[]
   readonly initialWorldMode?: ModuleWorld
+  readonly isPluginInstalled?: ((id: ClinMeshModuleId) => boolean) | undefined
   readonly onSupervisedRestart?: SupervisedRestartHandler
   /** When `false` (e.g. explicit slice boot), keeps the seeded initial profile in memory without persisting it to disk. */
   readonly persistInitialProfile?: boolean
@@ -238,6 +213,7 @@ export interface DataGovernanceServiceOptions extends DataFoundationAdapterOptio
 export class DataGovernanceService implements DataGovernancePort {
   readonly #adapter: DataFoundationAdapter
   readonly #hospitalCatalog: HospitalCatalogPort
+  readonly #isPluginInstalled: (id: ClinMeshModuleId) => boolean
   #bootedModuleHostModules: readonly ClinMeshModuleId[]
   #safeMode = false
   #safeModeReason: string | undefined
@@ -251,6 +227,7 @@ export class DataGovernanceService implements DataGovernancePort {
     this.#adapter = new DataFoundationAdapter(options)
     try {
       this.#hospitalCatalog = options.hospitalCatalog
+      this.#isPluginInstalled = options.isPluginInstalled ?? (() => true)
       this.#bootedModuleHostModules = [...(options.bootedModuleHostModules ?? ['identity', 'hospital-catalog', 'data-governance'])]
       this.#onSupervisedRestart = options.onSupervisedRestart
       this.#now = options.now ?? (() => new Date())
@@ -300,6 +277,21 @@ export class DataGovernanceService implements DataGovernancePort {
 
   get assemblyStore() {
     return this.#adapter.assemblyStore
+  }
+
+  get remoteHost(): RemoteDistributionHostSupport {
+    return {
+      credentialStore: this.#adapter.credentialStore,
+      assertWritableLocalRemoteRootDir: rootDir => this.#adapter.assertWritableLocalRemoteRootDir(rootDir),
+      assertContainedPath: (candidatePath, fieldName) => this.#adapter.assertContainedPath(candidatePath, fieldName),
+      resolveInstalledBundleDir: (packId, version) => this.#adapter.resolveInstalledBundleDir(packId, version),
+      resolveHospitalPackSourceDir: (packId, version, storageUri) => (
+        this.#adapter.resolveHospitalPackSourceDir(packId, version, storageUri)
+      ),
+      withTemporaryPackBundle: (input, work) => this.#adapter.withTemporaryPackBundle(input, work),
+      createRemoteAdapter: remote => this.#adapter.createRemoteAdapter(remote),
+      redactCredential,
+    }
   }
 
   syncActiveBootState(state: ActiveBootStateSyncInput): void {
@@ -870,201 +862,6 @@ export class DataGovernanceService implements DataGovernancePort {
     }
   }
 
-  async listRemotes(): Promise<RedactedRemoteView[]> {
-    const remotes = this.#adapter.catalog.listRemotes()
-    const results: RedactedRemoteView[] = []
-    for (const remote of remotes) {
-      const credential = remote.kind === 's3' || remote.kind === 'huggingface'
-        ? await this.#adapter.credentialStore.get(remote.id, remote.kind)
-        : undefined
-      results.push({
-        remote,
-        hasCredentials: credential !== undefined,
-        ...(credential === undefined ? {} : { redactedCredentials: redactCredential(credential) }),
-      })
-    }
-    return results
-  }
-
-  async upsertRemote(input: RemoteUpsertRequest): Promise<RedactedRemoteView> {
-    // Validate credential/remote kind compatibility BEFORE any write to SQLite so mismatches leave zero rows.
-    if (input.credentials !== undefined && input.remote.kind !== input.credentials.kind) {
-      throw new DataGovernanceError(
-        'REMOTE_CREDENTIAL_KIND_MISMATCH',
-        `Credential kind "${input.credentials.kind}" does not match remote kind "${input.remote.kind}"`,
-        400,
-      )
-    }
-    try {
-      const remoteToSave = input.remote.kind === 'local'
-        ? {
-            ...input.remote,
-            rootDir: this.#adapter.assertWritableLocalRemoteRootDir(input.remote.rootDir),
-          }
-        : input.remote
-      const previousRemote = this.#adapter.catalog.getRemote(remoteToSave.id)
-      const saved = this.#adapter.catalog.upsertRemote(remoteToSave)
-      if (input.credentials !== undefined) {
-        try {
-          await this.#adapter.credentialStore.set(saved.id, input.credentials)
-        } catch (credError) {
-          // Roll back catalog_remote mutation if credential storage fails.
-          if (previousRemote === undefined) {
-            this.#adapter.catalog.deleteRemote(saved.id)
-          } else {
-            this.#adapter.catalog.upsertRemote(previousRemote)
-          }
-          throw credError
-        }
-      }
-      const credential = saved.kind === 's3' || saved.kind === 'huggingface'
-        ? await this.#adapter.credentialStore.get(saved.id, saved.kind)
-        : undefined
-      return {
-        remote: saved,
-        hasCredentials: credential !== undefined,
-        ...(credential === undefined ? {} : { redactedCredentials: redactCredential(credential) }),
-      }
-    } catch (error) {
-      rethrowMappedAdapterError(error)
-    }
-  }
-
-  async deleteRemote(remoteId: string): Promise<{ readonly deleted: boolean; readonly remoteId: string }> {
-    const deletedRemote = this.#adapter.catalog.deleteRemote(remoteId)
-    const deletedCred = await this.#adapter.credentialStore.delete(remoteId)
-    return {
-      deleted: deletedRemote || deletedCred,
-      remoteId,
-    }
-  }
-
-  async testRemote(remoteId: string): Promise<RemoteTestResult> {
-    const remote = this.#adapter.catalog.getRemote(remoteId)
-    if (remote === undefined) {
-      throw new DataGovernanceError('REMOTE_NOT_FOUND', `Remote "${remoteId}" was not found`, 404)
-    }
-    const startedAt = Date.now()
-    try {
-      const adapter = await this.#adapter.createRemoteAdapter(remote)
-      const packs = await adapter.listPacks()
-      return {
-        ok: true,
-        remoteId: remote.id,
-        kind: remote.kind,
-        visibility: remote.visibility,
-        packCount: packs.length,
-        latencyMs: Math.max(0, Date.now() - startedAt),
-      }
-    } catch (error) {
-      return {
-        ok: false,
-        remoteId: remote.id,
-        kind: remote.kind,
-        visibility: remote.visibility,
-        latencyMs: Math.max(0, Date.now() - startedAt),
-        error: sanitizeRemoteTestError(error),
-      }
-    }
-  }
-
-  async listRemotePacks(remoteId: string) {
-    try {
-      return await this.#adapter.packManager.discoverPacks(remoteId)
-    } catch (error) {
-      rethrowMappedAdapterError(error)
-    }
-  }
-
-  async pushPack(remoteId: string, input: RemotePushRequest) {
-    try {
-      if (input.bundleDir !== undefined) {
-        const containedBundleDir = this.#adapter.assertContainedPath(input.bundleDir, 'bundleDir')
-        const published = await this.#adapter.packManager.publishToRemote({
-          remoteId,
-          bundleDir: containedBundleDir,
-        })
-        return {
-          remoteId,
-          packId: published.manifest.packId,
-          version: published.manifest.version,
-          packKind: published.manifest.packKind,
-          assetId: published.assetRecord.assetId,
-        }
-      }
-
-      const packId = input.packId!
-      const version = input.version!
-      const installedBundle = this.#adapter.resolveInstalledBundleDir(packId, version)
-      if (installedBundle !== undefined) {
-        const published = await this.#adapter.packManager.publishToRemote({
-          remoteId,
-          bundleDir: installedBundle,
-        })
-        return {
-          remoteId,
-          packId: published.manifest.packId,
-          version: published.manifest.version,
-          packKind: published.manifest.packKind,
-          assetId: published.assetRecord.assetId,
-        }
-      }
-
-      const assetRecord = this.#adapter.catalog.getAsset(packId, version)
-      if (assetRecord !== undefined && assetRecord.manifest.packKind === 'hospital-config-pack') {
-        const sourceDir = this.#adapter.resolveHospitalPackSourceDir(
-          packId,
-          version,
-          assetRecord.manifest.storage.uri,
-        )
-        if (sourceDir !== undefined) {
-          const published = await this.#adapter.withTemporaryPackBundle(
-            {
-              sourceDir,
-              packId,
-              version,
-              assetManifest: assetRecord.manifest,
-            },
-            bundleDir => this.#adapter.packManager.publishToRemote({ remoteId, bundleDir }),
-          )
-          return {
-            remoteId,
-            packId: published.manifest.packId,
-            version: published.manifest.version,
-            packKind: published.manifest.packKind,
-            assetId: published.assetRecord.assetId,
-          }
-        }
-      }
-
-      throw new DataGovernanceError(
-        'PACK_NOT_FOUND',
-        `Pack ${packId}@${version} was not found locally for pushing`,
-        404,
-      )
-    } catch (error) {
-      rethrowMappedAdapterError(error)
-    }
-  }
-
-  async pullPack(remoteId: string, input: RemotePullRequest) {
-    try {
-      const installed = await this.#adapter.packManager.installFromRemote({
-        remoteId,
-        packId: input.packId,
-        version: input.version,
-        ...(input.downloadMedia === undefined ? {} : { downloadMedia: input.downloadMedia }),
-      })
-      if (installed.packKind === 'hospital-config-pack') {
-        // Pre-compile and cache newly installed hospital configuration pack.
-        this.#hospitalCatalog.getCompiledPack(installed.packId, installed.version)
-      }
-      return installed
-    } catch (error) {
-      rethrowMappedAdapterError(error)
-    }
-  }
-
   getAssemblyProfile(): AssemblyProfileView {
     const desiredProfile = this.#adapter.assemblyStore.read() ?? this.#activeBootProfile
     const diff = diffAssemblyChanges(this.#activeBootProfile, desiredProfile)
@@ -1086,6 +883,7 @@ export class DataGovernanceService implements DataGovernancePort {
       requiredBy: [...(reverseMap.get(entry.id) ?? [])].toSorted(),
       booted: bootedSet.has(entry.id),
       enabled: desiredSet.has(entry.id),
+      installed: entry.tier === 'optional' ? this.#isPluginInstalled(entry.id) : true,
       pendingRestart: activeSet.has(entry.id) !== desiredSet.has(entry.id),
     }))
 
@@ -1241,6 +1039,23 @@ export class DataGovernanceService implements DataGovernancePort {
         {
           targetId: firstUnimplemented.id,
           unimplementedModules: unimplementedEnabledModules.map(entry => entry.id),
+        },
+      )
+    }
+
+    // Reject enabling optional plugins whose module directory is not installed on disk.
+    const missingOptionalPlugins = CANONICAL_MODULE_CATALOG.filter(
+      entry => entry.tier === 'optional' && nextEnabledSet.has(entry.id) && !this.#isPluginInstalled(entry.id),
+    )
+    if (missingOptionalPlugins.length > 0) {
+      const firstMissing = missingOptionalPlugins[0]!
+      throw new DataGovernanceError(
+        'PLUGIN_NOT_INSTALLED',
+        `Optional plugin "${firstMissing.id}" is not installed on this server and cannot be enabled`,
+        400,
+        {
+          targetId: firstMissing.id,
+          missingPlugins: missingOptionalPlugins.map(entry => entry.id),
         },
       )
     }

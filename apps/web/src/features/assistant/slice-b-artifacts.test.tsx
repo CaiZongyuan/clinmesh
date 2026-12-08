@@ -26,12 +26,13 @@ import {
   sanitizeWidgetCssText,
 } from './widget-markup-sanitize.ts'
 import { DevReflectionsSettingsPage } from '../settings/dev-reflections-settings-page.tsx'
-import { OpenArtifactSettingsPage } from '../settings/open-artifact-settings-page.tsx'
+import { OpenArtifactSettingsPage } from '../../plugins/collaboration-canvas/open-artifact-settings-page.tsx'
+import { PluginRegistryProvider } from '../../shell/plugin-registry.tsx'
 import { PersonalAgentSpace } from '../../shell/spaces/personal-agent-space.tsx'
 import { useChatHandoffStore } from '../../shell/spaces/chat-handoff.ts'
-import { isTrustedEmbedUrl } from './open-artifact-api.ts'
-import { OpenArtifactCard } from './open-artifact-card.tsx'
-import { OpenArtifactFrame } from './open-artifact-frame.tsx'
+import { isTrustedEmbedUrl } from '../../plugins/collaboration-canvas/open-artifact-api.ts'
+import { OpenArtifactCard } from '../../plugins/collaboration-canvas/open-artifact-card.tsx'
+import { OpenArtifactFrame } from '../../plugins/collaboration-canvas/open-artifact-frame.tsx'
 
 afterEach(() => {
   cleanup()
@@ -737,33 +738,35 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
     // 2. PersonalAgentSpace -> Canvas tab shows all 9 types and hands off natural prompt to /chat
     const onNavigate = vi.fn()
     renderWithQuery(
-      <PersonalAgentSpace
-        clinicalHomePath="/consultation"
-        locale="zh-CN"
-        onNavigate={onNavigate}
-        session={{
-          actor: {
-            actorId: 'actor-doc-1',
-            displayName: '张医生',
-            email: 'doctor@demo.clinmesh.local',
-            epoch: 'epoch-1',
-            organizationId: 'organization-clinmesh',
-            practitionerRoleId: 'pr-doc-1',
-            roleCode: 'outpatient-doctor',
-            roleName: '门诊医生',
-            scenarioRunId: 'scenario-run-1',
-            workspaceId: 'workspace-demo',
-          },
-          availableRoles: [],
-          workspace: {
-            epoch: 'epoch-1',
-            scenarioId: 'candidate-fever-outpatient-v3',
-            scenarioRunId: 'scenario-run-1',
-            workspaceId: 'workspace-demo',
-            workspaceName: '合成市立医院演示空间',
-          },
-        } as unknown as SessionContext}
-      />,
+      <PluginRegistryProvider enabledModules={['collaboration-canvas']}>
+        <PersonalAgentSpace
+          clinicalHomePath="/consultation"
+          locale="zh-CN"
+          onNavigate={onNavigate}
+          session={{
+            actor: {
+              actorId: 'actor-doc-1',
+              displayName: '张医生',
+              email: 'doctor@demo.clinmesh.local',
+              epoch: 'epoch-1',
+              organizationId: 'organization-clinmesh',
+              practitionerRoleId: 'pr-doc-1',
+              roleCode: 'outpatient-doctor',
+              roleName: '门诊医生',
+              scenarioRunId: 'scenario-run-1',
+              workspaceId: 'workspace-demo',
+            },
+            availableRoles: [],
+            workspace: {
+              epoch: 'epoch-1',
+              scenarioId: 'candidate-fever-outpatient-v3',
+              scenarioRunId: 'scenario-run-1',
+              workspaceId: 'workspace-demo',
+              workspaceName: '合成市立医院演示空间',
+            },
+          } as unknown as SessionContext}
+        />
+      </PluginRegistryProvider>,
     )
     await user.click(await screen.findByTestId('agents-tab-open-artifact'))
     await screen.findByTestId('open-artifact-studio-panel')

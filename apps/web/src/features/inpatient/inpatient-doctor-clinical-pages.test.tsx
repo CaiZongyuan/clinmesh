@@ -15,7 +15,7 @@ import { InpatientActionOutlet, InpatientActionProvider } from '../../shell/inpa
 import { signOut } from '../../shell/api-client.ts'
 import { createDraftDiscard } from '../../shell/draft-discard.ts'
 
-vi.mock('../diagnostics/imaging/imaging-viewer.tsx', () => ({ ImagingViewer: ({ onFrameShown }: { onFrameShown?: () => void }) => <button onClick={onFrameShown}>确认合成帧已显示</button> }))
+vi.mock('../../plugins/imaging-viewer/imaging-viewer.tsx', () => ({ ImagingViewer: ({ onFrameShown }: { onFrameShown?: () => void }) => <button onClick={onFrameShown}>确认合成帧已显示</button> }))
 
 const session: SessionContext = {
   actor: { actorId: 'actor-doctor', workspaceId: 'workspace-demo', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1', practitionerId: 'doctor-1', practitionerRoleId: 'role-doctor', roleCode: 'inpatient-doctor' },

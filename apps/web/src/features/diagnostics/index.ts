@@ -1,5 +1,5 @@
 export { ExaminationReportText } from './examination-report-text.tsx'
-export { ImagingViewer, type ImagingViewerSource } from './imaging/imaging-viewer.tsx'
+export type { ImagingViewerSource } from '../../shell/plugin-contracts.ts'
 export { applyOrderSetInvestigations, type InvestigationAttempt, investigationAttemptSchema, investigationDraftKey, type InvestigationDraftRow, investigationDraftRowSchema, readInvestigationDraft, saveInvestigationDraft } from './inpatient-investigation-drafts.ts'
 export { InpatientInvestigations } from './inpatient-investigations.tsx'
 export { InvestigationServiceDetails, ReportText } from './investigation-service-details.tsx'

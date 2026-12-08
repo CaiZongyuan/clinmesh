@@ -1,5 +1,5 @@
 import type { ImagingSeriesView } from '@clinmesh/contracts/imaging'
-import type { WorkspaceLocale } from '../../../shell/workspace-i18n.ts'
+import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { frameStackEngine } from './grayscale-stack-engine.tsx'
 import { tiledPyramidEngine } from './slide-pyramid-engine.tsx'
 

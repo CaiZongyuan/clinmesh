@@ -1,14 +1,14 @@
 import { lazy, Suspense } from 'react'
 import type { SessionContext } from '@clinmesh/contracts/his'
-import {
-  ArtifactRemotesSettingsPage,
-  ModulesAndPacksSettingsPage,
-} from '../data-governance/index.ts'
+import { ModulesAndPacksSettingsPage } from '../data-governance/index.ts'
 import { AppearanceSettingsPage } from './appearance-settings-page.tsx'
 import { ModelUsageWorkspace } from './model-usage-workspace.tsx'
 import { ModelsSettingsPage } from './models-settings-page.tsx'
-import { OpenArtifactSettingsPage } from './open-artifact-settings-page.tsx'
 import type { FontSizePreference } from '../../shell/preferences.ts'
+import {
+  ArtifactRemotesSettingsSlot,
+  CollaborationCanvasSettingsSlot,
+} from '../../shell/plugin-registry.tsx'
 import { ShortcutsSettingsPage } from './shortcuts-settings-page.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import type { SettingsSection, WorkspaceTheme } from '../../shell/routes.ts'
@@ -65,7 +65,7 @@ export function SettingsWorkspace({
   }
 
   if (activeSection === 'artifactRemotes') {
-    return <ArtifactRemotesSettingsPage locale={locale} session={session} />
+    return <ArtifactRemotesSettingsSlot locale={locale} session={session} />
   }
 
   if (import.meta.env.DEV && LazyDevComponentCatalog !== null && activeSection === 'uiComponents') {
@@ -85,7 +85,7 @@ export function SettingsWorkspace({
   }
 
   if (activeSection === 'openArtifactStudio') {
-    return <OpenArtifactSettingsPage locale={locale} />
+    return <CollaborationCanvasSettingsSlot locale={locale} />
   }
 
   return (

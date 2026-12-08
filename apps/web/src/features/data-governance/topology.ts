@@ -34,9 +34,9 @@ export interface AssemblySelectionViolation {
  * not yet wired into `ModuleHost` are locked OFF; only implemented `optional` modules can toggle.
  */
 export function isModuleToggleLocked(
-  module: Pick<AssemblyModuleStatus, 'tier' | 'implementedInModuleHost'>,
+  module: Pick<AssemblyModuleStatus, 'tier' | 'implementedInModuleHost' | 'installed'>,
 ): boolean {
-  return module.tier !== 'optional' || !module.implementedInModuleHost
+  return module.tier !== 'optional' || !module.implementedInModuleHost || module.installed === false
 }
 
 export interface RemotePushGuardResult {

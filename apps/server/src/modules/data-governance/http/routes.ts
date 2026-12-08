@@ -17,9 +17,6 @@ import {
   packRollbackRequestSchema,
   packSwitchRequestSchema,
   packVerifyRequestSchema,
-  remotePullRequestSchema,
-  remotePushRequestSchema,
-  remoteUpsertRequestSchema,
 } from '../domain/schemas.ts'
 import { DataGovernanceError, type DataGovernancePort } from '../ports.ts'
 
@@ -205,86 +202,6 @@ export function createDataGovernanceRouter(deps: DataGovernanceRouterDeps): Hono
       return context.json(await dataGovernance.importPack(body), 201)
     } catch (error) {
       return dataGovernanceErrorResponse(context, error, 'The pack import request is invalid')
-    }
-  })
-
-  // ── Artifact Remote APIs ────────────────────────────────────────────────────
-
-  router.get('/api/data/v1/remotes', async (context) => {
-    try {
-      await requireAdministrator(identity, context)
-      const items = await dataGovernance.listRemotes()
-      return context.json({ items, total: items.length })
-    } catch (error) {
-      return dataGovernanceErrorResponse(context, error)
-    }
-  })
-
-  router.post('/api/data/v1/remotes', async (context) => {
-    try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      await requireAdministrator(identity, context)
-      const body = remoteUpsertRequestSchema.parse(await context.req.json())
-      return context.json(await dataGovernance.upsertRemote(body), 201)
-    } catch (error) {
-      return dataGovernanceErrorResponse(context, error, 'The artifact remote configuration is invalid')
-    }
-  })
-
-  router.delete('/api/data/v1/remotes/:id', async (context) => {
-    try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      await requireAdministrator(identity, context)
-      const remoteId = safeSingleSegmentIdSchema.parse(context.req.param('id'))
-      return context.json(await dataGovernance.deleteRemote(remoteId))
-    } catch (error) {
-      return dataGovernanceErrorResponse(context, error)
-    }
-  })
-
-  router.post('/api/data/v1/remotes/:id/test', async (context) => {
-    try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      await requireAdministrator(identity, context)
-      const remoteId = safeSingleSegmentIdSchema.parse(context.req.param('id'))
-      return context.json(await dataGovernance.testRemote(remoteId))
-    } catch (error) {
-      return dataGovernanceErrorResponse(context, error)
-    }
-  })
-
-  router.get('/api/data/v1/remotes/:id/packs', async (context) => {
-    try {
-      await requireAdministrator(identity, context)
-      const remoteId = safeSingleSegmentIdSchema.parse(context.req.param('id'))
-      const items = await dataGovernance.listRemotePacks(remoteId)
-      return context.json({ items, total: items.length })
-    } catch (error) {
-      return dataGovernanceErrorResponse(context, error)
-    }
-  })
-
-  router.post('/api/data/v1/remotes/:id/push', async (context) => {
-    try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      await requireAdministrator(identity, context)
-      const remoteId = safeSingleSegmentIdSchema.parse(context.req.param('id'))
-      const body = remotePushRequestSchema.parse(await context.req.json())
-      return context.json(await dataGovernance.pushPack(remoteId, body))
-    } catch (error) {
-      return dataGovernanceErrorResponse(context, error, 'The pack push request is invalid')
-    }
-  })
-
-  router.post('/api/data/v1/remotes/:id/pull', async (context) => {
-    try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      await requireAdministrator(identity, context)
-      const remoteId = safeSingleSegmentIdSchema.parse(context.req.param('id'))
-      const body = remotePullRequestSchema.parse(await context.req.json())
-      return context.json(await dataGovernance.pullPack(remoteId, body))
-    } catch (error) {
-      return dataGovernanceErrorResponse(context, error, 'The pack pull request is invalid')
     }
   })
 

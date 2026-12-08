@@ -32,7 +32,7 @@ import {
   startOpenArtifactDaemon,
   stopOpenArtifactDaemon,
   updateOpenArtifactConfig,
-} from '../assistant/index.ts'
+} from './open-artifact-api.ts'
 import {
   SettingsCard,
   SettingsRow,

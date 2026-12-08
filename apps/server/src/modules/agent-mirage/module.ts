@@ -1,5 +1,8 @@
 import type { GuidelineCorpus } from '../../infrastructure/sqlite/guideline-corpus.ts'
-import type { ModuleDefinition } from '../../kernel/index.ts'
+import {
+  createPortToken,
+  type ModuleDefinition,
+} from '../../kernel/index.ts'
 import {
   AGENT_RUNTIME_PORT,
   type VisibleCaseReader,
@@ -10,17 +13,21 @@ import {
   syntheticNhsaMedicationProductSnapshot,
   type CaseSimulationPort,
 } from '../case-simulation/index.ts'
-import { DATA_GOVERNANCE_PORT } from '../data-governance/ports.ts'
+import { DATA_GOVERNANCE_PORT, REMOTE_DISTRIBUTION_PORT } from '../data-governance/ports.ts'
 import {
   HOSPITAL_CATALOG_PORT,
   REFERENCE_DATA_PORT,
   type ReferenceDataService,
 } from '../hospital-catalog/index.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
-import { LAKEHOUSE_PORT } from '../lakehouse/ports.ts'
-import { AgentMirageService } from './application/agent-mirage-service.ts'
+import { AgentMirageService, type MirageLakehousePort } from './application/agent-mirage-service.ts'
 import { createAgentMirageRouter } from './http/routes.ts'
 import { AGENT_MIRAGE_PORT, type AgentMiragePort } from './ports.ts'
+
+const OPTIONAL_LAKEHOUSE_PORT = createPortToken<MirageLakehousePort>('lakehouse.service', {
+  owner: 'lakehouse',
+  description: 'Optional lakehouse port resolved by agent-mirage without static module import',
+})
 
 export interface CreateAgentMirageModuleOptions {
   /** Optional injected implementation for unit tests; omitted for normal 3-phase self-assembly. */
@@ -39,7 +46,7 @@ const AGENT_MIRAGE_MODULE_METADATA = {
   tier: 'optional',
   worlds: ['sandbox'],
   requires: ['data-governance', 'agent-runtime'],
-  optionalConsumes: ['lakehouse'],
+  optionalConsumes: ['lakehouse', 'remote-distribution'],
   ownedTables: [] as readonly string[],
   providesPorts: [AGENT_MIRAGE_PORT],
   consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT, DATA_GOVERNANCE_PORT, AGENT_RUNTIME_PORT],
@@ -239,8 +246,13 @@ export function createAgentMirageModule(options: CreateAgentMirageModuleOptions 
       }
 
       service.attachLakehouseResolver(() => (
-        context.ports.has(LAKEHOUSE_PORT)
-          ? context.ports.resolve(LAKEHOUSE_PORT)
+        context.ports.has(OPTIONAL_LAKEHOUSE_PORT)
+          ? context.ports.resolve(OPTIONAL_LAKEHOUSE_PORT)
+          : undefined
+      ))
+      service.attachRemoteDistributionResolver(() => (
+        context.ports.has(REMOTE_DISTRIBUTION_PORT)
+          ? context.ports.resolve(REMOTE_DISTRIBUTION_PORT)
           : undefined
       ))
 
@@ -284,7 +296,8 @@ export function createAgentMirageModule(options: CreateAgentMirageModuleOptions 
       return {
         link(linkContext) {
           caseSimulationRef = linkContext.ports.tryResolve(CASE_SIMULATION_PORT)
-          service.attachLakehouseResolver(() => linkContext.ports.tryResolve(LAKEHOUSE_PORT))
+          service.attachLakehouseResolver(() => linkContext.ports.tryResolve(OPTIONAL_LAKEHOUSE_PORT))
+          service.attachRemoteDistributionResolver(() => linkContext.ports.tryResolve(REMOTE_DISTRIBUTION_PORT))
         },
         healthCheck: () => {
           const status = service.getStatus()

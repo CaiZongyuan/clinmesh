@@ -12,6 +12,10 @@ export {
   modelTaskOutcomeUnknown,
   modelUsageControlFailure,
   type AgentActiveAssemblyFilter,
+  type AgentCollaborationCanvasBridgePort,
+  type AgentCollaborationCanvasServicePort,
+  type AgentCollaborationCanvasSessionContext,
+  type AgentCollaborationCanvasToolsBundle,
   type AgentLakehouseToolBridgePort,
   type AgentMirageToolBridgePort,
   type AgentOutputScorerRouterPort,
@@ -79,14 +83,6 @@ export {
   type VerifiedArtifactReceipt,
   type VerifiedWidgetReceipt,
 } from './domain/agent-presentation-tools.ts'
-export {
-  assertSafeOpenArtifactToolArgs,
-  createOpenArtifactToolsBundle,
-  parseVerifiedOpenArtifactReceipt,
-  type OpenArtifactSessionContext,
-  type OpenArtifactToolsBundle,
-  type VerifiedOpenArtifactReceipt,
-} from './domain/open-artifact-tools.ts'
 
 // ── Infra Exports ───────────────────────────────────────────────────────────
 export {
@@ -161,12 +157,16 @@ export {
   AgentDoc,
   AgentSessionService,
   ClinMeshExecutionPolicyConfigDoc,
+  ClinMeshOpenArtifactConfigDoc,
+  ClinMeshOpenArtifactPendingWakesDoc,
   SESSION_HISTORY_WINDOW_LIMIT,
   loadDefaultCodemodeRuntime,
   type AgentSessionServiceOptions,
   type CodemodeRuntimeLoader,
   type LoadedCodemodeRuntime,
   type StoredExecutionPolicyConfigDoc,
+  type StoredOpenArtifactConfigDoc,
+  type StoredOpenArtifactPendingWakesDoc,
   type StoredWorkspaceExecutionPolicy,
 } from './application/agent-session-service.ts'
 export { ArtifactService } from './application/artifact-service.ts'
@@ -182,18 +182,6 @@ export {
 export { ModelUsageControl } from './application/model-usage-control.ts'
 export { ModelUsageRetention } from './application/model-usage-retention.ts'
 export { ModelUsageService } from './application/model-usage-service.ts'
-export {
-  ClinMeshOpenArtifactConfigDoc,
-  ClinMeshOpenArtifactPendingWakesDoc,
-  OpenArtifactService,
-  buildDefaultOpenArtifactConfig,
-  bundledOpenArtifactPackageSchema,
-  discoverBundledOpenArtifactRuntime,
-  type BundledOpenArtifactRuntime,
-  type OpenArtifactServiceOptions,
-  type StoredOpenArtifactConfigDoc,
-  type StoredOpenArtifactPendingWakesDoc,
-} from './application/open-artifact-service.ts'
 export {
   AgentRuntimeService,
   type AgentRuntimeServiceOptions,

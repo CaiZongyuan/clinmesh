@@ -648,10 +648,10 @@ describe('ModulesAndPacksSettingsPage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    // 1. Hover over module title (lakehouse) -> displays DuckLake tables & admin usage guide
+    // 1. Hover over module title (lakehouse) -> displays Clinical Research / DuckLake tables & admin usage guide
     const lakehouseHelp = await screen.findByTestId('module-help-lakehouse')
     await user.hover(lakehouseHelp)
-    expect(await screen.findByText('DuckLake 科研湖仓分析（L4 Optional · 默认关闭）')).toBeTruthy()
+    expect(await screen.findByText('临床科研（含 DuckLake 湖仓 · L4 Optional · 默认关闭）')).toBeTruthy()
     expect(screen.getByText(/patient_demographics \/ clinical_encounters/)).toBeTruthy()
     await user.unhover(lakehouseHelp)
 

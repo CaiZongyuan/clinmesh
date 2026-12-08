@@ -18,6 +18,7 @@ import {
 import clinmeshMarkUrl from '../assets/clinmesh-mark.webp'
 import { useAppearance } from './appearance-context.tsx'
 import { useAssistantUxPreferences } from '../features/assistant/index.ts'
+import { useIsPluginEnabled } from './plugin-registry.tsx'
 import type { WorkspaceLocale } from './workspace-i18n.ts'
 
 interface RailItemDef {
@@ -83,6 +84,7 @@ export function AppRail({
   onOpenCommandPalette: () => void
 }): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
+  const lakehouseEnabled = useIsPluginEnabled('lakehouse')
   const assistantUx = useAssistantUxPreferences()
   const {
     appearance,
@@ -151,9 +153,9 @@ export function AppRail({
         </div>
       ) : null}
 
-      {/* Main 4 Top-Level Spaces */}
+      {/* Main Top-Level Spaces */}
       <div className={expanded ? 'flex w-full flex-col gap-1' : 'flex w-full flex-col items-center gap-1'}>
-        {MAIN_SPACE_ITEMS.map(item => {
+        {MAIN_SPACE_ITEMS.filter(item => item.id !== 'research' || lakehouseEnabled).map(item => {
           const active = activeSpace === item.id
           const fullLabel = zh ? item.fullZh : item.fullEn
           const shortLabel = zh ? item.shortZh : item.shortEn

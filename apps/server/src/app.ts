@@ -7,19 +7,19 @@ import { createHisOperationsListHandler } from './http/his-operations-handler.ts
 import { apiErrorBody, applyWidgetRuntimeSecurityHeaders, ensureRequestCorrelationId, invalidInputResponse, requestCorrelationId } from './http/http-helpers.ts'
 import { createWorkspaceClockHandler } from './http/workspace-clock-handler.ts'
 import { CommandConflictError, CommandReceiptNotFoundError, ModuleDisabledError, WorkspaceContextError, readHisCommandReceipt, type BusinessClock, type CommandExecutor, type ModuleHost } from './kernel/index.ts'
-import type { FhirInteropRuntime } from './modules/fhir-interop/ports.ts'
 import { createIdentityRouter, IdentityError } from './modules/identity/index.ts'
 import type { IdentityPort } from './modules/identity/ports.ts'
-import type { VoicePort } from './modules/voice/ports.ts'
+import { loadOptionalPluginEntry } from './optional-plugin-loader.ts'
+import type { RuntimeFhirInteropRuntime, RuntimeVoiceHandle } from './optional-plugin-ports.ts'
 import { reportRuntimeError } from './runtime-error-reporting.ts'
 
 export interface CreateAppOptions {
   readonly businessClock?: BusinessClock | undefined
   readonly commands?: CommandExecutor | undefined
-  readonly fhir?: FhirInteropRuntime | undefined
+  readonly fhir?: RuntimeFhirInteropRuntime | undefined
   readonly identity?: IdentityPort | undefined
   readonly moduleHost?: ModuleHost | undefined
-  readonly voice?: VoicePort | undefined
+  readonly voice?: RuntimeVoiceHandle | undefined
   readonly webRoot?: string | undefined
 }
 
@@ -87,7 +87,9 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     }
     let standaloneFhirApp: Promise<Hono> | undefined
     app.all('/fhir/R5/*', async (context) => {
-      standaloneFhirApp ??= import('./modules/fhir-interop/index.ts').then(({ createFhirInteropRouter }) => {
+      standaloneFhirApp ??= loadOptionalPluginEntry<{
+        createFhirInteropRouter: (opts?: { fhir?: RuntimeFhirInteropRuntime }) => Hono
+      }>('fhir-interop').then(({ createFhirInteropRouter }) => {
         const sub = new Hono()
         sub.onError(handleAppError)
         sub.route('/', createFhirInteropRouter(options.fhir === undefined ? {} : { fhir: options.fhir }))

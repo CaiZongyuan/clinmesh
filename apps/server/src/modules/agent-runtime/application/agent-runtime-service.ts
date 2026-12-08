@@ -1,4 +1,5 @@
 import type {
+  AgentCollaborationCanvasBridgePort,
   AgentLakehouseToolBridgePort,
   AgentMirageToolBridgePort,
   AgentOutputScorerRouterPort,
@@ -25,7 +26,7 @@ export interface AgentRuntimeServiceOptions {
 export class AgentRuntimeService implements AgentRuntimePort {
   readonly agentSessions: AgentSessionsRouterPort
   readonly artifacts?: ArtifactsRouterPort | undefined
-  readonly openArtifact?: OpenArtifactRouterPort | undefined
+  #openArtifact: OpenArtifactRouterPort | undefined
   readonly modelUsage?: ModelUsageRouterPort | undefined
   readonly consultationDialogue?: ConsultationDialoguePort | undefined
   readonly agentOutputScorer?: AgentOutputScorerRouterPort | undefined
@@ -34,11 +35,15 @@ export class AgentRuntimeService implements AgentRuntimePort {
   constructor(options: AgentRuntimeServiceOptions) {
     this.agentSessions = options.agentSessions
     this.artifacts = options.artifacts
-    this.openArtifact = options.openArtifact
+    this.#openArtifact = options.openArtifact
     this.modelUsage = options.modelUsage
     this.consultationDialogue = options.consultationDialogue
     this.agentOutputScorer = options.agentOutputScorer
     this.visibleCaseReader = options.visibleCaseReader
+  }
+
+  get openArtifact(): OpenArtifactRouterPort | undefined {
+    return this.#openArtifact
   }
 
   attachOperationClient(client: OperationClient): void {
@@ -51,6 +56,11 @@ export class AgentRuntimeService implements AgentRuntimePort {
 
   attachLakehouseBridge(bridge: AgentLakehouseToolBridgePort | undefined): void {
     this.agentSessions.attachLakehouseBridge?.(bridge)
+  }
+
+  async attachCollaborationCanvasBridge(bridge: AgentCollaborationCanvasBridgePort | undefined): Promise<void> {
+    this.#openArtifact = bridge?.service
+    await this.agentSessions.attachCollaborationCanvasBridge?.(bridge)
   }
 
   async close(): Promise<void> {

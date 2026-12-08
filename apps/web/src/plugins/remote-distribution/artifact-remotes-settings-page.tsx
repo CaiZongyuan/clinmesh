@@ -70,6 +70,7 @@ import {
   dataGovernanceQueryKeys,
   deleteArtifactRemote,
   discoverRemotePacks,
+  evaluateRemotePushGuard,
   getCatalogAssets,
   getDataPacks,
   listArtifactRemotes,
@@ -77,15 +78,12 @@ import {
   pushPackToRemote,
   testArtifactRemote,
   upsertArtifactRemote,
-} from './api.ts'
-import type {
-  DiscoveredPackRecord,
-  PackKind,
-  RedactedRemoteView,
-  RemoteCredentialInput,
-  RemoteTestResult,
-} from './schemas.ts'
-import { evaluateRemotePushGuard } from './topology.ts'
+  type DiscoveredPackRecord,
+  type PackKind,
+  type RedactedRemoteView,
+  type RemoteCredentialInput,
+  type RemoteTestResult,
+} from '../../features/data-governance/index.ts'
 
 type RemoteKind = ArtifactRemoteConfig['kind']
 

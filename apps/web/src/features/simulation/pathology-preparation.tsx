@@ -20,7 +20,7 @@ import {
   newIdempotencyKey,
   preparePathologyCases,
 } from '../../shell/api-client.ts'
-import { ImagingViewer, type ImagingViewerSource } from '../diagnostics/index.ts'
+import { ImagingViewerSlot, type ImagingViewerSource } from '../../shell/plugin-registry.tsx'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
@@ -198,7 +198,7 @@ function PathologyAssetReview({ assetId, locale }: { assetId: string; locale: Wo
   }
   return (
     <div className="mt-2 grid gap-3">
-      <ImagingViewer key={assetId} locale={locale} source={source} />
+      <ImagingViewerSlot key={assetId} locale={locale} source={source} />
       {asset.data.reports.map(report => (
         <div className="text-sm" key={report.revision}>
           <p className="text-xs text-muted-foreground">{zh ? `报告修订 ${report.revision}` : `Report revision ${report.revision}`}</p>

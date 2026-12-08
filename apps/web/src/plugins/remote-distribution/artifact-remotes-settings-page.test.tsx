@@ -13,7 +13,7 @@ import type {
   PackListView,
   RedactedRemoteView,
   RemoteUpsertInput,
-} from './schemas.ts'
+} from '../../features/data-governance/schemas.ts'
 
 function makeAdminSession(): SessionContext {
   return {

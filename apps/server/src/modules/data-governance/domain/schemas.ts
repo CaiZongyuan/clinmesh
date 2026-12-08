@@ -8,6 +8,7 @@ import {
 import { z } from 'zod'
 import {
   CLINMESH_MODULE_CATALOG,
+  DEFAULT_ENABLED_MODULE_IDS,
   clinMeshModuleIdSchema,
   moduleWorldSchema,
   type ClinMeshModuleId,
@@ -15,6 +16,8 @@ import {
   type ModuleTier,
   type ModuleWorld,
 } from '../../../kernel/module-catalog.ts'
+
+export { DEFAULT_ENABLED_MODULE_IDS }
 
 export type DataGovernanceErrorStatus = 400 | 403 | 404 | 409 | 500 | 502 | 503
 
@@ -80,7 +83,7 @@ const CANONICAL_MODULE_METADATA: Readonly<Record<ClinMeshModuleId, CanonicalModu
   'data-governance': {
     dependsOn: ['identity', 'hospital-catalog'],
     implementedInModuleHost: true,
-    summary: 'Unified DataCatalogStore, pack lifecycle management, remotes, and Runtime Assembly Profile governance',
+    summary: 'Unified DataCatalogStore, local pack lifecycle management, and Runtime Assembly Profile governance',
   },
   'clinical-evidence': {
     dependsOn: ['identity', 'hospital-catalog'],
@@ -112,6 +115,11 @@ const CANONICAL_MODULE_METADATA: Readonly<Record<ClinMeshModuleId, CanonicalModu
     implementedInModuleHost: true,
     summary: 'Optional CHS-DRG 3.0 grouping rules and synthetic payment estimation module',
   },
+  'remote-distribution': {
+    dependsOn: ['identity', 'hospital-catalog', 'data-governance'],
+    implementedInModuleHost: true,
+    summary: 'Optional artifact remote registry and remote pack push/pull distribution plugin',
+  },
   outpatient: {
     dependsOn: ['identity', 'hospital-catalog', 'clinical-evidence'],
     implementedInModuleHost: true,
@@ -130,7 +138,7 @@ const CANONICAL_MODULE_METADATA: Readonly<Record<ClinMeshModuleId, CanonicalModu
   'agent-runtime': {
     dependsOn: ['identity', 'hospital-catalog'],
     implementedInModuleHost: true,
-    summary: 'pi-durable assistant runtime, OperationClient tool projections, OpenArtifact, and patient dialogue agents',
+    summary: 'pi-durable assistant runtime, OperationClient tool projections, artifacts, and patient dialogue agents',
   },
   voice: {
     dependsOn: ['identity'],
@@ -142,10 +150,20 @@ const CANONICAL_MODULE_METADATA: Readonly<Record<ClinMeshModuleId, CanonicalModu
     implementedInModuleHost: true,
     summary: 'Optional FHIR R5 5.0.0 HTTP interoperability façade',
   },
+  'collaboration-canvas': {
+    dependsOn: ['identity', 'agent-runtime'],
+    implementedInModuleHost: true,
+    summary: 'Optional Open Artifact collaborative canvas daemon, routes, and assistant tools plugin',
+  },
+  'imaging-viewer': {
+    dependsOn: [],
+    implementedInModuleHost: true,
+    summary: 'Optional frontend DICOM imaging and WSI pathology slide viewer plugin',
+  },
   lakehouse: {
     dependsOn: ['data-governance'],
     implementedInModuleHost: true,
-    summary: 'Optional analytical lakehouse sync (DuckDB/DuckLake Parquet + SQL on FHIR) and research cohort export module',
+    summary: 'Optional clinical research space and DuckLake analytical lakehouse (DuckDB/Parquet + SQL on FHIR) plugin',
   },
   'agent-mirage': {
     dependsOn: ['data-governance', 'agent-runtime'],
@@ -168,10 +186,6 @@ export const CANONICAL_MODULE_CATALOG: readonly CanonicalModuleDescriptor[] = CL
     summary: metadata.summary,
   }
 })
-
-export const DEFAULT_ENABLED_MODULE_IDS: readonly ClinMeshModuleId[] = CANONICAL_MODULE_CATALOG
-  .filter(entry => entry.tier !== 'optional')
-  .map(entry => entry.id)
 
 const nonBlankString = z.string().trim().min(1)
 const localDirectoryPathSchema = z.string().trim().min(1).max(1_024).refine(

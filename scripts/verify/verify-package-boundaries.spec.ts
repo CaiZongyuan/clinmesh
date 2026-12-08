@@ -7,8 +7,10 @@ import {
   LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST,
   LEGACY_SCENARIO_EPOCH_STATE_SQL_ALLOWLIST,
   LEGACY_WORLD_IMPORT_ALLOWLIST,
+  OPTIONAL_SERVER_MODULES,
   SANDBOX_ONLY_SERVER_MODULES,
   SCENARIO_EPOCH_STATE_OWNER_FILES,
+  WEB_PLUGIN_IDS,
   extractSqlTableReferences,
   matchForbiddenHospitalProtocolDependency,
   verifyPackageBoundaries,
@@ -691,7 +693,7 @@ export const badCli = createClinMeshVirtualCli
     expect(badResult.errors.some(e => e.startsWith('packages/data-foundation/src/leak-mirage.ts') && e.includes('@struktoai/mirage-node'))).toBe(true)
     expect(badResult.errors.some(e => e.startsWith('packages/data-foundation/src/leak-mirage.ts') && e.includes('@struktoai/mirage/subpath'))).toBe(true)
     expect(badResult.errors.some(e => e.startsWith('packages/data-foundation/src/leak-mirage.ts') && e.includes('@clinmesh/agent-mirage/vfs'))).toBe(true)
-    expect(badResult.errors.some(e => e.startsWith('apps/server/src/runtime.ts') && e.includes('lazy dynamic import'))).toBe(true)
+    expect(badResult.errors.some(e => e.startsWith('apps/server/src/runtime.ts') && e.includes('optional plugin "agent-mirage"'))).toBe(true)
     expect(badResult.errors.some(e => e.startsWith('apps/server/src/runtime.ts') && e.includes('@struktoai/mirage-node'))).toBe(true)
     expect(badResult.errors.some(e => e.startsWith('apps/server/src/modules/agent-runtime/application/leak.ts') && e.includes('@clinmesh/agent-mirage/cli'))).toBe(true)
 
@@ -703,11 +705,14 @@ import { Workspace } from '@struktoai/mirage-node'
 export const ok = [createClinMeshMirageWorkspace, Workspace]
 `,
       'apps/server/src/modules/agent-mirage/index.ts': 'export { ok } from "./application/service.ts"\n',
+      'apps/server/src/optional-plugin-ports.ts': 'export interface RuntimeAgentMirageHandle { close(): void }\n',
+      'apps/server/src/optional-plugin-loader.ts': 'export async function loadOptionalPluginEntry(id: string) { return { id } }\n',
       'apps/server/src/runtime.ts': `
-import type { AgentMiragePort } from './modules/agent-mirage/ports.ts'
-export type RuntimeMirage = AgentMiragePort
+import { loadOptionalPluginEntry } from './optional-plugin-loader.ts'
+import type { RuntimeAgentMirageHandle } from './optional-plugin-ports.ts'
+export type RuntimeMirage = RuntimeAgentMirageHandle
 export async function loadMirage() {
-  return import('./modules/agent-mirage/index.ts')
+  return loadOptionalPluginEntry('agent-mirage')
 }
 `,
     })
@@ -2152,5 +2157,92 @@ export const leaked = refAdapter
       e.startsWith('apps/server/src/adapters/bad-runtime-import.ts:2:')
       && e.includes('apps/server/src/runtime.ts'),
     )).toBe(true)
+  })
+
+  it('forbids core/domain server modules and web core/features from statically importing optional plugins or plugin-only deps (W2-7)', () => {
+    expect([...OPTIONAL_SERVER_MODULES].toSorted()).toEqual([
+      'agent-mirage',
+      'collaboration-canvas',
+      'drg-cn',
+      'fhir-interop',
+      'imaging-viewer',
+      'lakehouse',
+      'remote-distribution',
+      'voice',
+    ])
+    expect([...WEB_PLUGIN_IDS].toSorted()).toEqual([
+      'collaboration-canvas',
+      'imaging-viewer',
+      'lakehouse',
+      'remote-distribution',
+    ])
+
+    const badFixture = createFixture({
+      'apps/server/src/modules/collaboration-canvas/index.ts': 'export const canvas = 1\n',
+      'apps/server/src/modules/remote-distribution/ports.ts': 'export interface RemotePort { ok: boolean }\n',
+      'apps/server/src/modules/agent-runtime/application/bad-canvas.ts': `
+import { canvas } from '../../collaboration-canvas/index.ts'
+import { startDaemon } from '@open-artifact/harness-kit'
+export const bad = [canvas, startDaemon]
+`,
+      'apps/server/src/modules/data-governance/application/bad-remote.ts': `
+import type { RemotePort } from '../../remote-distribution/ports.ts'
+export type Bad = RemotePort
+`,
+      'apps/server/src/modules/inpatient/application/bad-drg.ts': `
+import { x } from '../../drg-cn/index.ts'
+export const badDrg = x
+`,
+      'apps/server/src/modules/drg-cn/index.ts': 'export const x = 1\n',
+      'apps/web/src/plugins/imaging-viewer/plugin.tsx': 'export const ImagingViewer = () => null\n',
+      'apps/web/src/plugins/collaboration-canvas/plugin.tsx': 'export const OpenArtifactFrame = () => null\n',
+      'apps/web/src/plugins/unknown-plugin/plugin.tsx': 'export const nope = 1\n',
+      'apps/web/src/features/outpatient/bad-imaging.tsx': `
+import { ImagingViewer } from '../../plugins/imaging-viewer/plugin.tsx'
+import OpenSeadragon from 'openseadragon'
+export const bad = [ImagingViewer, OpenSeadragon]
+`,
+      'apps/web/src/shell/bad-canvas.tsx': `
+import { OpenArtifactFrame } from '../plugins/collaboration-canvas/plugin.tsx'
+import { embedArtifact } from '@open-artifact/harness-kit/embed'
+export const bad = [OpenArtifactFrame, embedArtifact]
+`,
+    })
+
+    const badResult = verifyPackageBoundaries(badFixture)
+    expect(badResult.errors.some(e => e.includes('agent-runtime/application/bad-canvas.ts') && e.includes('collaboration-canvas'))).toBe(true)
+    expect(badResult.errors.some(e => e.includes('agent-runtime/application/bad-canvas.ts') && e.includes('@open-artifact/harness-kit'))).toBe(true)
+    expect(badResult.errors.some(e => e.includes('data-governance/application/bad-remote.ts') && e.includes('remote-distribution'))).toBe(true)
+    expect(badResult.errors.some(e => e.includes('inpatient/application/bad-drg.ts') && e.includes('drg-cn'))).toBe(true)
+    expect(badResult.errors.some(e => e.includes('plugins/unknown-plugin/plugin.tsx') && e.includes('WEB_PLUGIN_IDS'))).toBe(true)
+    expect(badResult.errors.some(e => e.includes('features/outpatient/bad-imaging.tsx') && e.includes('imaging-viewer'))).toBe(true)
+    expect(badResult.errors.some(e => e.includes('features/outpatient/bad-imaging.tsx') && e.includes('openseadragon'))).toBe(true)
+    expect(badResult.errors.some(e => e.includes('shell/bad-canvas.tsx') && e.includes('collaboration-canvas'))).toBe(true)
+    expect(badResult.errors.some(e => e.includes('shell/bad-canvas.tsx') && e.includes('@open-artifact/harness-kit/embed'))).toBe(true)
+
+    const goodFixture = createFixture({
+      'apps/server/src/modules/collaboration-canvas/application/svc.ts': `
+import type { Protocol } from '@open-artifact/protocol'
+export type GoodServerCanvas = Protocol
+`,
+      'apps/web/src/shell/plugin-contracts.ts': 'export interface ViewerProps { id: string }\n',
+      'apps/web/src/shell/plugin-registry.tsx': `
+const loaders = import.meta.glob('../plugins/*/plugin.tsx')
+export { loaders }
+`,
+      'apps/web/src/plugins/imaging-viewer/slide.tsx': `
+import type OpenSeadragon from 'openseadragon'
+export type GoodViewer = OpenSeadragon
+`,
+      'apps/web/src/plugins/collaboration-canvas/frame.tsx': `
+import { embedArtifact } from '@open-artifact/harness-kit/embed'
+export const goodFrame = embedArtifact
+`,
+      'apps/web/src/features/outpatient/imaging-page.tsx': `
+import { loaders } from '../../shell/plugin-registry.tsx'
+export const ok = loaders
+`,
+    })
+    expect(verifyPackageBoundaries(goodFixture).errors).toEqual([])
   })
 })

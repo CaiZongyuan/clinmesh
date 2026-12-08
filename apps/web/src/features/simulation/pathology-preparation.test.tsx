@@ -215,7 +215,7 @@ describe('administrator pathology preparation panels', () => {
     expect(within(profile).getByText(/自动一致性检查通过 · 尚未发布/)).toBeTruthy()
     expect(within(profile).getByText(/pnpm pathology:review --asset synthetic-slide-luminal/)).toBeTruthy()
     expect(within(profile).getByText(/Infiltrating Ductal Carcinoma/)).toBeTruthy()
-    expect(within(profile).getByText(/影像暂不可用/)).toBeTruthy()
+    expect(await within(profile).findByText(/影像暂不可用/)).toBeTruthy()
 
     await user.click(screen.getByRole('button', { name: '准备下一批病例' }))
     expect(await screen.findByText(/本批准备 1 例，还有 3 例待准备/)).toBeTruthy()

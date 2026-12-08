@@ -36,8 +36,10 @@ import clinmeshWordmarkUrl from '../assets/clinmesh-wordmark.webp'
 import {
   ApiClientError,
   configureApiBasePath,
+  getRuntimeBootedModules,
   getSession,
   onAuthenticationFailure,
+  runtimeBootedModulesQueryKey,
   selectRole,
   sessionQueryKey,
   signIn,
@@ -45,13 +47,16 @@ import {
 } from './api-client.ts'
 import { AppearanceProvider } from './appearance-context.tsx'
 import { loadDevComponentCatalog, SettingsWorkspace } from '../features/settings/index.ts'
+import {
+  ClinicalResearchSpaceSlot,
+  PluginRegistryProvider,
+} from './plugin-registry.tsx'
 import { WebPreferencesProvider, useWebPreferences } from './preferences-context.tsx'
 import { readWebPreferences, writeWebPreferences } from './preferences.ts'
 import { RoleWorkspace } from './role-workspaces.tsx'
 import { RuntimeErrorBoundary } from './runtime-error-boundary.tsx'
 import { ChatSpace } from './spaces/chat-space.tsx'
 import { PersonalAgentSpace } from './spaces/personal-agent-space.tsx'
-import { ResearchSpace } from './spaces/research-space.tsx'
 import { WebRuntimeProvider, type WebRuntimeOptions } from './web-runtime.tsx'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from './workspace-error.ts'
 import { getWorkspaceMessages } from './workspace-i18n.ts'
@@ -77,6 +82,13 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
     queryFn: ({ signal }) => getSession(signal),
     queryKey: sessionQueryKey,
     retry: false,
+  })
+  const bootedModulesQuery = useQuery({
+    enabled: session.isSuccess,
+    queryFn: ({ signal }) => getRuntimeBootedModules(signal),
+    queryKey: runtimeBootedModulesQueryKey,
+    retry: false,
+    staleTime: 60_000,
   })
   const roleChange = useMutation({
     mutationFn: selectRole,
@@ -154,72 +166,74 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
       : roleSection
 
   return (
-    <WorkspaceShell
-      activeSection={effectiveSection}
-      locale={preferences.locale}
-      onJumpToSettingsAnchor={handleJump}
-      onLocaleChange={locale => setPreferences(current => ({ ...current, locale }))}
-      onRoleChange={practitionerRoleId => roleChange.mutate(practitionerRoleId)}
-      onSignOut={() => signOutRequest.mutate()}
-      onThemeChange={theme => setPreferences(current => ({ ...current, theme }))}
-      roleChangePending={roleChange.isPending}
-      session={session.data}
-      signOutPending={signOutRequest.isPending}
-      theme={preferences.theme}
-    >
-      {roleChange.isError ? (
-        <Alert variant="destructive">
-          <CircleAlertIcon aria-hidden="true" />
-          <AlertTitle>{getWorkspaceErrorTitle(roleChange.error, messages, messages.operationFailed)}</AlertTitle>
-          <AlertDescription>{getWorkspaceErrorMessage(roleChange.error, messages)}</AlertDescription>
-        </Alert>
-      ) : null}
-      {signOutRequest.isError ? (
-        <Alert variant="destructive">
-          <CircleAlertIcon aria-hidden="true" />
-          <AlertTitle>{getWorkspaceErrorTitle(signOutRequest.error, messages, messages.operationFailed)}</AlertTitle>
-          <AlertDescription>{getWorkspaceErrorMessage(signOutRequest.error, messages)}</AlertDescription>
-        </Alert>
-      ) : null}
-      {isSettingsSection(effectiveSection) ? (
-        <SettingsWorkspace
-          activeSection={effectiveSection}
-          fontSize={preferences.fontSize}
-          highlightAnchor={highlightAnchor}
-          locale={preferences.locale}
-          onFontSizeChange={fontSize => setPreferences(current => ({ ...current, fontSize }))}
-          onLocaleChange={locale => setPreferences(current => ({ ...current, locale }))}
-          onThemeChange={theme => setPreferences(current => ({ ...current, theme }))}
-          session={session.data}
-          theme={preferences.theme}
-        />
-      ) : effectiveSection === 'chatSpace' ? (
-        <ChatSpace
-          locale={preferences.locale}
-          onNavigate={path => handleJump(path)}
-          session={session.data}
-        />
-      ) : effectiveSection === 'agentsSpace' ? (
-        <PersonalAgentSpace
-          clinicalHomePath={clinicalHomePath}
-          locale={preferences.locale}
-          onNavigate={path => handleJump(path)}
-          session={session.data}
-        />
-      ) : effectiveSection === 'researchSpace' ? (
-        <ResearchSpace
-          locale={preferences.locale}
-          onNavigate={path => handleJump(path)}
-          session={session.data}
-        />
-      ) : (
-        <RoleWorkspace
-          activeSection={effectiveSection}
-          locale={preferences.locale}
-          session={session.data}
-        />
-      )}
-    </WorkspaceShell>
+    <PluginRegistryProvider enabledModules={bootedModulesQuery.data}>
+      <WorkspaceShell
+        activeSection={effectiveSection}
+        locale={preferences.locale}
+        onJumpToSettingsAnchor={handleJump}
+        onLocaleChange={locale => setPreferences(current => ({ ...current, locale }))}
+        onRoleChange={practitionerRoleId => roleChange.mutate(practitionerRoleId)}
+        onSignOut={() => signOutRequest.mutate()}
+        onThemeChange={theme => setPreferences(current => ({ ...current, theme }))}
+        roleChangePending={roleChange.isPending}
+        session={session.data}
+        signOutPending={signOutRequest.isPending}
+        theme={preferences.theme}
+      >
+        {roleChange.isError ? (
+          <Alert variant="destructive">
+            <CircleAlertIcon aria-hidden="true" />
+            <AlertTitle>{getWorkspaceErrorTitle(roleChange.error, messages, messages.operationFailed)}</AlertTitle>
+            <AlertDescription>{getWorkspaceErrorMessage(roleChange.error, messages)}</AlertDescription>
+          </Alert>
+        ) : null}
+        {signOutRequest.isError ? (
+          <Alert variant="destructive">
+            <CircleAlertIcon aria-hidden="true" />
+            <AlertTitle>{getWorkspaceErrorTitle(signOutRequest.error, messages, messages.operationFailed)}</AlertTitle>
+            <AlertDescription>{getWorkspaceErrorMessage(signOutRequest.error, messages)}</AlertDescription>
+          </Alert>
+        ) : null}
+        {isSettingsSection(effectiveSection) ? (
+          <SettingsWorkspace
+            activeSection={effectiveSection}
+            fontSize={preferences.fontSize}
+            highlightAnchor={highlightAnchor}
+            locale={preferences.locale}
+            onFontSizeChange={fontSize => setPreferences(current => ({ ...current, fontSize }))}
+            onLocaleChange={locale => setPreferences(current => ({ ...current, locale }))}
+            onThemeChange={theme => setPreferences(current => ({ ...current, theme }))}
+            session={session.data}
+            theme={preferences.theme}
+          />
+        ) : effectiveSection === 'chatSpace' ? (
+          <ChatSpace
+            locale={preferences.locale}
+            onNavigate={path => handleJump(path)}
+            session={session.data}
+          />
+        ) : effectiveSection === 'agentsSpace' ? (
+          <PersonalAgentSpace
+            clinicalHomePath={clinicalHomePath}
+            locale={preferences.locale}
+            onNavigate={path => handleJump(path)}
+            session={session.data}
+          />
+        ) : effectiveSection === 'researchSpace' ? (
+          <ClinicalResearchSpaceSlot
+            locale={preferences.locale}
+            onNavigate={path => handleJump(path)}
+            session={session.data}
+          />
+        ) : (
+          <RoleWorkspace
+            activeSection={effectiveSection}
+            locale={preferences.locale}
+            session={session.data}
+          />
+        )}
+      </WorkspaceShell>
+    </PluginRegistryProvider>
   )
 }
 

@@ -95,14 +95,17 @@ const MODULE_LABELS: Readonly<Record<ClinMeshModuleId, { readonly zh: string; re
   pharmacy: { zh: '处方医嘱与药房库存', en: 'Pharmacy & Medications' },
   billing: { zh: '计费、收费与医保结算', en: 'Billing & Insurance Ledger' },
   'drg-cn': { zh: 'CHS-DRG 3.0 分组与支付测算', en: 'CHS-DRG 3.0 Grouping' },
+  'remote-distribution': { zh: '远端分发仓库（Local / S3 / HF）', en: 'Remote Distribution (Local / S3 / HF)' },
   outpatient: { zh: '门诊全流程工作台', en: 'Outpatient Workflows' },
   inpatient: { zh: '住院与手术工作台', en: 'Inpatient & Surgery Workflows' },
   'case-simulation': { zh: '病例仿真与患者代理引擎', en: 'Case Simulation & Personas' },
   'agent-runtime': { zh: '临床助手与持久化智能体', en: 'Clinician Agent Runtime' },
   voice: { zh: '实时语音听写与播报', en: 'Realtime Voice STT/TTS' },
   'fhir-interop': { zh: 'FHIR R5 互操作门面', en: 'FHIR R5 Interoperability' },
-  lakehouse: { zh: 'DuckLake 科研湖仓分析', en: 'DuckLake Analytical Lakehouse' },
-  'agent-mirage': { zh: 'Mirage 虚拟文件系统投影', en: 'Mirage VFS Projection' },
+  'collaboration-canvas': { zh: '协作画布（演示 / 表格 / 文档 / 白板）', en: 'Collaboration Canvas (Slides / Sheets / Docs)' },
+  'imaging-viewer': { zh: '影像与病理阅片器', en: 'Imaging & Pathology Viewer' },
+  lakehouse: { zh: '临床科研', en: 'Clinical Research (Lakehouse)' },
+  'agent-mirage': { zh: 'Mirage 虚拟文件系统投影（实验）', en: 'Mirage VFS Projection (Experimental)' },
 }
 
 const TIER_META: readonly {
@@ -128,10 +131,10 @@ const TIER_META: readonly {
   },
   {
     tier: 'optional',
-    titleZh: '可选扩展层（Optional · 按需启停）',
-    titleEn: 'Optional Extensions (Toggleable)',
-    descriptionZh: '按需启停的重型扩展能力（DRG-CN、语音、FHIR R5、DuckLake 湖仓与 Mirage）；变更写入 .data/runtime-assembly.json 并于重启后生效。',
-    descriptionEn: 'On-demand extension modules (DRG-CN, Voice, FHIR R5, Lakehouse, Mirage); persisted in .data/runtime-assembly.json and activated on restart.',
+    titleZh: '可选插件层（Optional · 按需启停）',
+    titleEn: 'Optional Plugins (Toggleable)',
+    descriptionZh: '按需启停的可选插件（DRG-CN、远端分发、语音、FHIR R5、协作画布、影像阅片器、临床科研与 Mirage）；变更写入 .data/runtime-assembly.json 并于重启后生效。',
+    descriptionEn: 'On-demand optional plugins (DRG-CN, Remote Distribution, Voice, FHIR R5, Collaboration Canvas, Imaging Viewer, Clinical Research, Mirage); persisted in .data/runtime-assembly.json and activated on restart.',
   },
 ]
 
@@ -1261,6 +1264,11 @@ export function ModulesAndPacksSettingsPage({
                                   <Badge data-testid={`module-lock-badge-${mod.id}`} variant="secondary">
                                     <LockIcon aria-hidden="true" className="size-3" />
                                     {zh ? '标准运行域' : 'Required Domain'}
+                                  </Badge>
+                                ) : mod.installed === false ? (
+                                  <Badge data-testid={`module-not-installed-badge-${mod.id}`} variant="destructive">
+                                    <LockIcon aria-hidden="true" className="size-3" />
+                                    {zh ? '未安装' : 'Not installed'}
                                   </Badge>
                                 ) : !mod.implementedInModuleHost ? (
                                   <Badge data-testid={`module-lock-badge-${mod.id}`} variant="secondary">

@@ -1,4 +1,9 @@
 import {
+  parseVerifiedOpenArtifactReceipt,
+  verifiedOpenArtifactReceiptSchema,
+  type VerifiedOpenArtifactReceipt,
+} from '@clinmesh/contracts/open-artifact'
+import {
   defineExtension,
   defineTool,
   type ConversationId,
@@ -22,6 +27,8 @@ import {
   type OpenArtifactOwnerScope,
   type OpenArtifactToolPort,
 } from '../ports.ts'
+
+export { parseVerifiedOpenArtifactReceipt, type VerifiedOpenArtifactReceipt }
 
 const plainRecordSchema = z.record(z.string(), z.unknown())
 const FORBIDDEN_ROOT_SUBDIRS = new Set(['_blobs', '_agent', '.git', 'node_modules'])
@@ -157,28 +164,6 @@ export interface OpenArtifactToolsBundle {
   readonly tools: readonly ToolRegistration[]
   readonly systemPromptGuidance: string
 }
-
-export interface VerifiedOpenArtifactReceipt {
-  ok: true
-  kind: 'open-artifact'
-  action: string
-  artifactId: string
-  url: string
-  viewUrl: string | null
-  artifactType: string
-  title: string
-}
-
-const verifiedOpenArtifactReceiptSchema = z.object({
-  ok: z.literal(true),
-  kind: z.literal('open-artifact'),
-  action: z.string().min(1),
-  artifactId: z.string().min(1),
-  url: z.string().min(1),
-  viewUrl: z.string().nullable().default(null),
-  artifactType: z.string().min(1),
-  title: z.string().min(1),
-})
 
 const oaListFilesInputSchema = z.object({
   path: z.string().trim().min(1).max(1_000),
@@ -380,31 +365,6 @@ function extractReceiptFromArtifactResult(
     title,
   })
   return verified.success ? verified.data : null
-}
-
-export function parseVerifiedOpenArtifactReceipt(rawOutput: string): VerifiedOpenArtifactReceipt | null {
-  // Receipt JSON is embedded as the first line or direct JSON text when Artifact publish/open succeeds.
-  const marker = '<!--CLINMESH_OA_RECEIPT:'
-  const markerIdx = rawOutput.indexOf(marker)
-  if (markerIdx >= 0) {
-    const endIdx = rawOutput.indexOf('-->', markerIdx + marker.length)
-    if (endIdx > markerIdx) {
-      try {
-        const parsed = verifiedOpenArtifactReceiptSchema.safeParse(
-          JSON.parse(rawOutput.slice(markerIdx + marker.length, endIdx)),
-        )
-        if (parsed.success) return parsed.data
-      } catch {
-        return null
-      }
-    }
-  }
-  try {
-    const parsed = verifiedOpenArtifactReceiptSchema.safeParse(JSON.parse(rawOutput))
-    return parsed.success ? parsed.data : null
-  } catch {
-    return null
-  }
 }
 
 export function createOpenArtifactToolsBundle(options: {

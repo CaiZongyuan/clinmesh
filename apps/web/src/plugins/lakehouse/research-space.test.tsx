@@ -3,7 +3,7 @@ import type { SessionContext } from '@clinmesh/contracts/his'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { useChatHandoffStore } from './chat-handoff.ts'
+import { useChatHandoffStore } from '../../shell/spaces/chat-handoff.ts'
 import { ResearchSpace } from './research-space.tsx'
 
 function buildSession(roleCode: SessionContext['actor']['roleCode']): SessionContext {

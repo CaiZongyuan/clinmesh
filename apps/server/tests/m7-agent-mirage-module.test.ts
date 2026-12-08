@@ -769,7 +769,7 @@ describe('M7a Optional L4 Agent Mirage module', () => {
       demoPassword: password,
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
-      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'lakehouse', 'agent-mirage'],
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'lakehouse', 'agent-mirage', 'remote-distribution'],
     })
 
     try {
@@ -1054,7 +1054,7 @@ describe('M7a Optional L4 Agent Mirage module', () => {
       demoPassword: password,
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
-      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'lakehouse', 'agent-mirage'],
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'lakehouse', 'agent-mirage', 'remote-distribution'],
       mockTokensPerSecond: 10_000,
       mockResponder: (context) => {
         const lastToolResult = context.messages.findLast(m => m.role === 'toolResult')

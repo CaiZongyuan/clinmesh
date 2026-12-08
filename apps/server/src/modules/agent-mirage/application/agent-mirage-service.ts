@@ -19,14 +19,33 @@ import {
   requiresClinicianConfirmation,
 } from '@clinmesh/contracts/agent-capabilities'
 import { hisOperationCatalog } from '@clinmesh/contracts/his-operations'
+import type {
+  LakehouseQueryResult,
+  LakehouseSnapshotRecord,
+  LakehouseStatus,
+  LakehouseTableSummary,
+} from '@clinmesh/data-foundation/lakehouse'
 import type { ActorContext } from '../../../kernel/index.ts'
 import type {
   OperationClient,
   VisibleCaseReader,
   VisibleClinicalScope,
 } from '../../agent-runtime/ports.ts'
-import type { DataGovernancePort } from '../../data-governance/ports.ts'
-import type { LakehousePort } from '../../lakehouse/ports.ts'
+import type {
+  DataGovernancePort,
+  RemoteDistributionPort,
+} from '../../data-governance/ports.ts'
+
+/**
+ * Consumer-owned structural subset of LakehousePort so agent-mirage never
+ * statically imports the optional lakehouse plugin directory.
+ */
+export interface MirageLakehousePort {
+  getStatus(): Promise<LakehouseStatus>
+  listTables(): LakehouseTableSummary[]
+  listSnapshots(tableName: string): LakehouseSnapshotRecord[]
+  queryTable(tableName: string, query?: { readonly limit?: number }): Promise<LakehouseQueryResult>
+}
 import {
   AgentMirageError,
   agentMirageApprovalRequestSchema,
@@ -69,7 +88,8 @@ export interface AgentMirageServiceOptions {
   readonly readCasesProjection?: ((actor: ActorContext) => Promise<readonly ClinMeshCaseProjection[]> | readonly ClinMeshCaseProjection[]) | undefined
   readonly recordAuditEvent?: ((event: AgentMirageAuditEvent) => void) | undefined
   readonly extraCasesFiles?: Readonly<Record<string, string | Uint8Array>> | undefined
-  readonly lakehouse?: LakehousePort | undefined
+  readonly lakehouse?: MirageLakehousePort | undefined
+  readonly remoteDistribution?: RemoteDistributionPort | undefined
   readonly commandTimeoutMs?: number | undefined
   readonly now?: (() => Date) | undefined
 }
@@ -118,7 +138,8 @@ export class AgentMirageService implements AgentMiragePort {
   readonly #now: () => Date
   readonly #approvals = new Map<string, MirageApprovalRecord>()
   readonly #activeControllers = new Set<AbortController>()
-  #lakehouseResolver: (() => LakehousePort | undefined) | undefined
+  #lakehouseResolver: (() => MirageLakehousePort | undefined) | undefined
+  #remoteDistributionResolver: (() => RemoteDistributionPort | undefined) | undefined
   #operationClient: OperationClient | undefined
   #closed = false
 
@@ -141,18 +162,30 @@ export class AgentMirageService implements AgentMiragePort {
       const boundLakehouse = options.lakehouse
       this.#lakehouseResolver = () => boundLakehouse
     }
+    if (options.remoteDistribution !== undefined) {
+      const boundRemoteDistribution = options.remoteDistribution
+      this.#remoteDistributionResolver = () => boundRemoteDistribution
+    }
   }
 
-  attachLakehouseResolver(resolver: () => LakehousePort | undefined): void {
+  attachLakehouseResolver(resolver: () => MirageLakehousePort | undefined): void {
     this.#lakehouseResolver = resolver
+  }
+
+  attachRemoteDistributionResolver(resolver: () => RemoteDistributionPort | undefined): void {
+    this.#remoteDistributionResolver = resolver
   }
 
   attachOperationClient(client: OperationClient): void {
     this.#operationClient = client
   }
 
-  #resolveLakehouse(): LakehousePort | undefined {
+  #resolveLakehouse(): MirageLakehousePort | undefined {
     return this.#lakehouseResolver?.()
+  }
+
+  #resolveRemoteDistribution(): RemoteDistributionPort | undefined {
+    return this.#remoteDistributionResolver?.()
   }
 
   #resolveTrustedOrigin(headers: Headers): string {
@@ -435,7 +468,7 @@ export class AgentMirageService implements AgentMiragePort {
             }
           },
           listPackActivations: () => this.#dataGovernance.catalog.listActivePacks(),
-          listRemotes: () => this.#dataGovernance.listRemotes(),
+          listRemotes: () => this.#resolveRemoteDistribution()?.listRemotes() ?? Promise.resolve([]),
           getLineage: assetId => ({
             upstream: this.#dataGovernance.catalog.getUpstreamLineage(assetId),
             downstream: this.#dataGovernance.catalog.getDownstreamLineage(assetId),

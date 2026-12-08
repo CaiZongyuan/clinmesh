@@ -67,10 +67,6 @@ import {
   modelControlWaitingCount,
 } from './application/model-task-recovery.ts'
 import { ModelUsageService } from './application/model-usage-service.ts'
-import {
-  OpenArtifactService,
-  type OpenArtifactServiceOptions,
-} from './application/open-artifact-service.ts'
 import { createAgentRuntimeRouter } from './http/routes.ts'
 import { ArtifactRepository } from './infra/artifact-repository.ts'
 import { ModelReplyWaitRepository } from './infra/model-reply-wait-repository.ts'
@@ -114,7 +110,6 @@ export interface CreateAgentRuntimeModuleOptions {
   readonly localProviders?: LocalCliProviderDiscoveryOptions | undefined
   readonly llmAllowPrivateHosts?: readonly string[] | undefined
   readonly trustedOrigins?: readonly string[] | undefined
-  readonly openArtifact?: Omit<OpenArtifactServiceOptions, 'onReport'> | undefined
   readonly devReflection?: DevReflectionConfig | undefined
   readonly codemodeRuntimeLoader?: CodemodeRuntimeLoader | undefined
   readonly databaseSynchronous?: SqliteSynchronousMode | undefined
@@ -327,11 +322,6 @@ export function createAgentRuntimeModule(
       })
 
       const artifacts = new ArtifactService(new ArtifactRepository(database))
-      const openArtifact = new OpenArtifactService({
-        trustedOrigins: options.trustedOrigins,
-        onReport: (_scope, error) => reportError({ error, scope: 'agent-runtime' }),
-        ...options.openArtifact,
-      })
 
       const attachableOutpatient = createAttachablePort<OutpatientPort>(
         createDisabledPortPlaceholder<OutpatientPort>(OUTPATIENT_PORT.id, 'outpatient'),
@@ -381,7 +371,6 @@ export function createAgentRuntimeModule(
         providers: providerRegistry,
         modelUsage,
         artifacts,
-        openArtifact,
         visibleCaseReader,
         scopeResolver,
         ...(options.devReflection === undefined ? {} : { devReflection: options.devReflection }),
@@ -449,7 +438,6 @@ export function createAgentRuntimeModule(
         agentSessions,
         agentOutputScorer,
         artifacts,
-        openArtifact,
         modelUsage,
         consultationDialogue,
         visibleCaseReader,

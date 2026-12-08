@@ -1,0 +1,212 @@
+import type { Server as HttpServer } from 'node:http'
+import type { CapabilityStatement } from '@clinmesh/contracts/fhir'
+import type {
+  OpenArtifactConfig,
+  OpenArtifactListResponse,
+  OpenArtifactOpenResponse,
+  OpenArtifactSseEvent,
+  OpenArtifactStatusResponse,
+  OpenArtifactSummary,
+  OpenArtifactWakeAnswer,
+  OpenArtifactWakeDeliverParams,
+  UpdateOpenArtifactConfigRequest,
+  UpdateOpenArtifactMetadataRequest,
+} from '@clinmesh/contracts/open-artifact'
+import type {
+  SambertVoiceId,
+  VoiceCaptureMode,
+  VoiceConfigResponse,
+  VoiceSynthesizeRequest,
+} from '@clinmesh/contracts/voice'
+import type {
+  DiscoveredPackRecord,
+  InstalledPackRecord,
+} from '@clinmesh/data-foundation/packs'
+import type {
+  LakehouseQueryResult,
+  LakehouseSnapshotRecord,
+  LakehouseStatus,
+  LakehouseTableSummary,
+} from '@clinmesh/data-foundation/lakehouse'
+import type { WebSocketServer } from 'ws'
+import type {
+  ServerVoiceConfig,
+  VoiceCredentialOverrides,
+} from './infrastructure/voice/bailian-voice-config.ts'
+import type {
+  ParaformerSession,
+  ParaformerSessionCallbacks,
+} from './infrastructure/voice/paraformer-realtime-client.ts'
+import type { VoiceRateLimiter } from './infrastructure/voice/voice-rate-limiter.ts'
+import type {
+  ActorContext,
+  FhirRepository,
+  RepositoryContext,
+} from './kernel/index.ts'
+import type { OperationClient } from './modules/agent-runtime/ports.ts'
+import type {
+  RedactedRemoteView,
+  RemotePullRequest,
+  RemotePushRequest,
+  RemoteTestResult,
+  RemoteUpsertRequest,
+} from './modules/data-governance/index.ts'
+import type { IdentityPort } from './modules/identity/ports.ts'
+
+/**
+ * Structural port shapes for optional plugin modules so `runtime.ts` and `app.ts`
+ * never statically import from `src/modules/<optional-plugin>/**`. Removing any
+ * optional plugin directory preserves clean typechecking, Vite builds, and boot.
+ */
+
+export interface RuntimeDrgCnHandle {
+  refreshPending(workspaceId?: string, epoch?: string): void
+  refreshPendingReviews(workspaceId?: string, epoch?: string): void
+  close(): void
+}
+
+export interface RuntimeVoiceHandle {
+  readonly limiter?: VoiceRateLimiter | undefined
+  getConfig(overrides?: VoiceCredentialOverrides): VoiceConfigResponse
+  synthesize(
+    request: VoiceSynthesizeRequest,
+    overrides?: VoiceCredentialOverrides,
+    signal?: AbortSignal,
+  ): Promise<{ wav: Uint8Array; voice: SambertVoiceId; rate: number }>
+  openSttSession(input: {
+    mode: VoiceCaptureMode
+    languageHints?: readonly ('zh' | 'en')[] | undefined
+    overrides?: VoiceCredentialOverrides | undefined
+    callbacks: ParaformerSessionCallbacks
+    signal?: AbortSignal | undefined
+  }): Promise<ParaformerSession>
+  attachSttWebSocket?(server: HttpServer, identity: IdentityPort): WebSocketServer
+}
+
+export interface RuntimeFhirInteropRuntime {
+  readonly repository: FhirRepository
+  resolveContext(request: Request): Promise<RepositoryContext> | RepositoryContext
+}
+
+export interface RuntimeFhirInteropHandle extends RuntimeFhirInteropRuntime {
+  capabilityStatement(options?: { includeResources?: boolean }): CapabilityStatement
+}
+
+export interface RuntimeLakehouseHandle {
+  getStatus(): Promise<LakehouseStatus>
+  listTables(): LakehouseTableSummary[]
+  listSnapshots(tableName: string): LakehouseSnapshotRecord[]
+  queryTable(tableName: string, query?: Record<string, unknown>): Promise<LakehouseQueryResult>
+  runFhirToGoldenCasePipeline(input: Record<string, unknown>): Promise<unknown>
+  close(): void
+}
+
+export interface RuntimeAgentMirageHandle {
+  getStatus(): {
+    readonly enabled: true
+    readonly mounts: readonly string[]
+    readonly hidePatterns: readonly string[]
+    readonly virtualCli: 'clinmesh'
+    readonly lakehouseAttached: boolean
+    readonly operationClientAttached: boolean
+  }
+  issueApproval(input: { readonly actor: ActorContext; readonly request: Record<string, unknown> }): {
+    readonly approvalId: string
+    readonly approvalToken: string
+    readonly operationId: string
+    readonly payloadDigest: string
+    readonly expiresAt: string
+  }
+  exec(input: {
+    readonly actor: ActorContext
+    readonly headers: Headers
+    readonly request: Record<string, unknown>
+    readonly cliMode?: 'full' | 'inspect-only' | undefined
+  }): Promise<{
+    readonly stdout: string
+    readonly stderr: string
+    readonly exitCode: number
+    readonly decision: unknown
+  }>
+  attachOperationClient(client: OperationClient): void
+  close(): void
+}
+
+export interface RuntimeOpenArtifactOwnerScope {
+  readonly actorId: string
+  readonly sessionId: string
+  readonly workspaceId?: string | undefined
+}
+
+export interface RuntimeCollaborationCanvasOptions {
+  readonly enabled?: boolean | undefined
+  readonly autoStart?: boolean | undefined
+  readonly allowRemoteTypes?: boolean | undefined
+  readonly allowInClinicalDrawer?: boolean | undefined
+  readonly home?: string | undefined
+  readonly workspaceDir?: string | undefined
+  readonly trustedOrigins?: readonly string[] | undefined
+  readonly daemonBin?: string | undefined
+  readonly harnessOverrides?: Record<string, unknown> | undefined
+  readonly onWake?: ((params: OpenArtifactWakeDeliverParams) => OpenArtifactWakeAnswer | Promise<OpenArtifactWakeAnswer>) | undefined
+  readonly onReport?: ((kind: string, error: unknown) => void) | undefined
+}
+
+export interface RuntimeCollaborationCanvasHandle {
+  getConfig(): OpenArtifactConfig
+  getDefaultConfig(): OpenArtifactConfig
+  getWorkspaceDir(): string
+  isEnabled(): boolean
+  isEnabledForSession(options: { presentationEnabled: boolean; isClinicalDrawer?: boolean }): boolean
+  getEmbedOrigins(): string[]
+  getStatus(): Promise<OpenArtifactStatusResponse>
+  applyConfig(patch: UpdateOpenArtifactConfigRequest): OpenArtifactConfig
+  resetConfig(): OpenArtifactConfig
+  startDaemon(): Promise<OpenArtifactStatusResponse>
+  stopDaemon(): Promise<OpenArtifactStatusResponse>
+  restartDaemon(): Promise<OpenArtifactStatusResponse>
+  listArtifactsAndTypes(): Promise<OpenArtifactListResponse>
+  getArtifactSummary(id: string, options?: { startIfStopped?: boolean }): Promise<OpenArtifactSummary | null>
+  openArtifact(id: string): Promise<OpenArtifactOpenResponse>
+  updateArtifactMetadata(id: string, patch: UpdateOpenArtifactMetadataRequest): Promise<OpenArtifactSummary>
+  deleteArtifact(id: string): Promise<{ deleted: true; id: string }>
+  fetchArtifactThumbnail(id: string, version?: string): Promise<{ bytes: Uint8Array; contentType: string } | null>
+  subscribe(listener: (event: OpenArtifactSseEvent) => void): () => void
+  listArtifactFiles(
+    dirPath: string,
+    owner?: RuntimeOpenArtifactOwnerScope,
+  ): Promise<Array<{ path: string; kind: 'file' | 'dir'; bytes: number }>>
+  readArtifactFile(
+    filePath: string,
+    owner?: RuntimeOpenArtifactOwnerScope,
+  ): Promise<{ path: string; content: string; bytes: number }>
+  writeArtifactFile(
+    filePath: string,
+    content: string,
+    owner: RuntimeOpenArtifactOwnerScope | string,
+  ): Promise<{ path: string; bytes: number; notifiedDaemon: boolean }>
+  registerTrustedRootForTest?(rootDir: string, owner: RuntimeOpenArtifactOwnerScope): void
+  close(): void
+}
+
+export interface RuntimeRemoteDistributionHandle {
+  listRemotes(): Promise<RedactedRemoteView[]>
+  upsertRemote(input: RemoteUpsertRequest): Promise<RedactedRemoteView>
+  deleteRemote(remoteId: string): Promise<{ readonly deleted: boolean; readonly remoteId: string }>
+  testRemote(remoteId: string): Promise<RemoteTestResult>
+  listRemotePacks(remoteId: string): Promise<DiscoveredPackRecord[]>
+  pushPack(remoteId: string, input: RemotePushRequest): Promise<{
+    readonly remoteId: string
+    readonly packId: string
+    readonly version: string
+    readonly packKind: string
+    readonly assetId: string
+  }>
+  pullPack(remoteId: string, input: RemotePullRequest): Promise<InstalledPackRecord>
+}
+
+export interface RuntimeImagingViewerHandle {
+  readonly enabled: true
+}
+
+export type RuntimeVoiceConfig = ServerVoiceConfig

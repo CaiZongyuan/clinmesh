@@ -335,12 +335,14 @@ it('影像须真实首帧显示；切换报告后素材变不可读仍立即撤�
     serviceRequestId: 'image-sr', serviceRequestVersion: '1', taskId: 'image-task', taskVersion: '1', version: 1, status: 'reported',
     report: { diagnosticReportId: 'image-report', diagnosticReportVersion: '1', examinedAt: '2026-10-10T10:00:00+08:00', issuedAt: '2026-10-10T10:00:00+08:00',
       findings: '合成所见', impression: '合成影像结论', technique: '合成技术', studyId: 'study-image', revisionNumber: 1, status: 'final' } }] } })
-  let release: () => void = () => {}; api.controls.holdBlock = () => new Promise<void>(resolve => { release = resolve })
+  let firstBlockStarted = false
+  let release: () => void = () => {}; api.controls.holdBlock = () => new Promise<void>(resolve => { firstBlockStarted = true; release = resolve })
   const view = mount()
   await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
   await user.click(screen.getByRole('button', { name: '打开报告：合成影像' }))
   const checkbox = screen.getByRole('checkbox', { name: '选择已阅：合成影像' })
   await screen.findByText('合成影像结论')
+  await waitFor(() => expect(firstBlockStarted).toBe(true))
   expect(checkbox.getAttribute('aria-disabled')).toBe('true')
   release()
   await waitFor(() => expect(checkbox.getAttribute('aria-disabled')).not.toBe('true'))
