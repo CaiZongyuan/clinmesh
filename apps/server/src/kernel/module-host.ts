@@ -1702,6 +1702,9 @@ export class ModuleHost {
             }
             availableDefs.set(id, def)
           } catch (resolveError) {
+            if (resolveError instanceof FatalModuleConfigurationError) {
+              throw resolveError
+            }
             if (!mandatoryCoreSet.has(id) && resolveError instanceof OptionalModuleBootFailure) {
               excluded.add(id)
               prunedDuringResolve = true
@@ -1726,6 +1729,9 @@ export class ModuleHost {
         try {
           return await executeSortedBoot(sorted, true)
         } catch (attemptError) {
+          if (attemptError instanceof FatalModuleConfigurationError) {
+            throw attemptError
+          }
           if (attemptError instanceof OptionalModuleBootFailure) {
             excluded.add(attemptError.failedModuleId)
             candidateIds = prunedIds

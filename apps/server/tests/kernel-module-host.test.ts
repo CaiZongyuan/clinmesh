@@ -3020,6 +3020,69 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
       moduleId: 'drg-cn',
       cause: rootCause,
     })
+
+    // Case 3: Another optional module (`voice`) fails loader resolution first, triggering rollback to
+    // `lastKnownGood` which includes `drg-cn`; `FatalModuleConfigurationError` inside rollback `register()`
+    // MUST still propagate fail-closed instead of degrading to core-only Safe Mode.
+    const rollbackStore = new RuntimeAssemblyStore({ filePath: join(dir, 'rollback-fatal.json') })
+    rollbackStore.write({
+      schemaVersion: 1,
+      enabledModules: ['identity', 'billing', 'drg-cn', 'voice'],
+      activatedPacks: {},
+      lastKnownGood: {
+        enabledModules: ['identity', 'billing', 'drg-cn'],
+        verifiedAt: '2026-12-08T00:00:00.000Z',
+      },
+      updatedAt: '2026-12-08T00:00:00.000Z',
+    })
+    await expect(ModuleHost.boot({
+      assemblyStore: rollbackStore,
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('billing', { tier: 'domain', requires: ['identity'] }),
+      ],
+      optionalLoader: new OptionalModuleLoader([
+        ['voice', async () => {
+          throw new Error('voice loader crashed before register')
+        }],
+        ['drg-cn', async () => stubModule('drg-cn', {
+          tier: 'optional',
+          requires: ['billing'],
+          register() {
+            throw new FatalModuleConfigurationError('drg-cn', 'Tampered DRG rules discovered during rollback register', { cause: rootCause })
+          },
+        })],
+      ]),
+      enabledModules: ['identity', 'billing', 'drg-cn', 'voice'],
+    })).rejects.toMatchObject({
+      name: 'FatalModuleConfigurationError',
+      code: 'FATAL_MODULE_CONFIGURATION',
+      moduleId: 'drg-cn',
+      cause: rootCause,
+    })
+
+    // Case 4: `FatalModuleConfigurationError` thrown during rollback loader resolution also propagates fail-closed.
+    await expect(ModuleHost.boot({
+      assemblyStore: rollbackStore,
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('billing', { tier: 'domain', requires: ['identity'] }),
+      ],
+      optionalLoader: new OptionalModuleLoader([
+        ['voice', async () => {
+          throw new Error('voice loader crashed before register')
+        }],
+        ['drg-cn', async () => {
+          throw new FatalModuleConfigurationError('drg-cn', 'Tampered DRG rules discovered during rollback loader', { cause: rootCause })
+        }],
+      ]),
+      enabledModules: ['identity', 'billing', 'drg-cn', 'voice'],
+    })).rejects.toMatchObject({
+      name: 'FatalModuleConfigurationError',
+      code: 'FATAL_MODULE_CONFIGURATION',
+      moduleId: 'drg-cn',
+      cause: rootCause,
+    })
   })
 
   it('hardens startKernelTasks against async/thenable returns, invalid return types, reentrant shutdown(), and multi-error stopBatch() diagnostics', async () => {
