@@ -1,3 +1,4 @@
+import Database from 'better-sqlite3'
 import { z } from 'zod'
 import type { ClinMeshDatabase } from './database.ts'
 import type { RepositoryContext } from './fhir-repository.ts'
@@ -26,9 +27,76 @@ const workspaceWorldModeRowSchema = z.object({
   world_mode: workspaceWorldModeSchema,
 })
 
-const tableInfoColumnSchema = z.object({
-  name: z.string(),
+const legacyWorkspaceIdRowSchema = z.object({
+  workspace_id: z.string(),
 })
+
+const MISSING_WORLD_MODE_COLUMN_PATTERN = /no such column:\s*world_mode/i
+const MISSING_WORKSPACE_TABLE_PATTERN = /no such table:\s*workspace/i
+
+function isMissingWorldModeColumnError(error: unknown): boolean {
+  return error instanceof Error && MISSING_WORLD_MODE_COLUMN_PATTERN.test(error.message)
+}
+
+function isMissingWorkspaceTableError(error: unknown): boolean {
+  return error instanceof Error && MISSING_WORKSPACE_TABLE_PATTERN.test(error.message)
+}
+
+function queryWorkspaceWorldModesFromDriver(
+  driver: Database.Database,
+  options: { readonly allowMissingTable?: boolean } = {},
+): Array<{
+  readonly workspaceId: string
+  readonly worldMode: WorkspaceWorldMode
+}> {
+  try {
+    const rows = driver.prepare(`
+      SELECT workspace_id, world_mode
+      FROM workspace
+      ORDER BY workspace_id
+    `).all()
+    return z.array(workspaceWorldModeRowSchema).parse(rows).map(row => ({
+      workspaceId: row.workspace_id,
+      worldMode: row.world_mode,
+    }))
+  } catch (error) {
+    if (options.allowMissingTable === true && isMissingWorkspaceTableError(error)) {
+      return []
+    }
+    if (isMissingWorldModeColumnError(error)) {
+      const legacyRows = driver.prepare(`
+        SELECT workspace_id
+        FROM workspace
+        ORDER BY workspace_id
+      `).all()
+      return z.array(legacyWorkspaceIdRowSchema).parse(legacyRows).map(row => ({
+        workspaceId: row.workspace_id,
+        worldMode: 'sandbox' as const,
+      }))
+    }
+    throw error
+  }
+}
+
+/**
+ * Opens an existing SQLite database file strictly read-only (zero writes, zero
+ * WAL/journal mutation, zero PRAGMAs) and reads all `workspace` world modes.
+ * Returns `[]` when the `workspace` table does not exist yet and defaults rows
+ * on pre-0135 schemas (missing `world_mode` column) to `'sandbox'`.
+ */
+export function readWorkspaceWorldModesFromFileReadOnly(
+  databasePath: string,
+): Array<{
+  readonly workspaceId: string
+  readonly worldMode: WorkspaceWorldMode
+}> {
+  const driver = new Database(databasePath, { readonly: true, fileMustExist: true })
+  try {
+    return queryWorkspaceWorldModesFromDriver(driver, { allowMissingTable: true })
+  } finally {
+    driver.close()
+  }
+}
 
 const scenarioRunIdRowSchema = z.object({
   scenario_run_id: z.string(),
@@ -78,22 +146,9 @@ export class WorkspaceContextError extends Error {
 
 export class WorkspaceRepository {
   readonly #database: ClinMeshDatabase
-  #worldModeColumnPresent = false
 
   constructor(database: ClinMeshDatabase) {
     this.#database = database
-  }
-
-  #hasWorldModeColumn(): boolean {
-    if (this.#worldModeColumnPresent) return true
-    const columns = z.array(tableInfoColumnSchema).parse(
-      this.#database.driver.prepare('PRAGMA table_info("workspace")').all(),
-    )
-    if (columns.some(column => column.name === 'world_mode')) {
-      this.#worldModeColumnPresent = true
-      return true
-    }
-    return false
   }
 
   install(input: InstallWorkspaceInput): void {
@@ -186,7 +241,7 @@ export class WorkspaceRepository {
     readonly policyVersion: number
     readonly worldMode: WorkspaceWorldMode
   } | undefined {
-    if (this.#hasWorldModeColumn()) {
+    try {
       const raw = this.#database.driver.prepare(`
         SELECT workspace_id, active_epoch, created_at, policy_version, world_mode
         FROM workspace
@@ -201,20 +256,22 @@ export class WorkspaceRepository {
         policyVersion: row.policy_version,
         worldMode: row.world_mode,
       }
-    }
-    const raw = this.#database.driver.prepare(`
-      SELECT workspace_id, active_epoch, created_at, policy_version
-      FROM workspace
-      WHERE workspace_id = ?
-    `).get(workspaceId)
-    if (raw === undefined) return undefined
-    const row = legacyWorkspaceStateRowSchema.parse(raw)
-    return {
-      workspaceId: row.workspace_id,
-      activeEpoch: row.active_epoch,
-      createdAt: row.created_at,
-      policyVersion: row.policy_version,
-      worldMode: 'sandbox',
+    } catch (error) {
+      if (!isMissingWorldModeColumnError(error)) throw error
+      const raw = this.#database.driver.prepare(`
+        SELECT workspace_id, active_epoch, created_at, policy_version
+        FROM workspace
+        WHERE workspace_id = ?
+      `).get(workspaceId)
+      if (raw === undefined) return undefined
+      const row = legacyWorkspaceStateRowSchema.parse(raw)
+      return {
+        workspaceId: row.workspace_id,
+        activeEpoch: row.active_epoch,
+        createdAt: row.created_at,
+        policyVersion: row.policy_version,
+        worldMode: 'sandbox',
+      }
     }
   }
 
@@ -222,15 +279,14 @@ export class WorkspaceRepository {
     readonly workspaceId: string
     readonly worldMode: WorkspaceWorldMode
   }> {
-    const rows = this.#database.driver.prepare(`
-      SELECT workspace_id, world_mode
-      FROM workspace
-      ORDER BY workspace_id
-    `).all()
-    return z.array(workspaceWorldModeRowSchema).parse(rows).map(row => ({
-      workspaceId: row.workspace_id,
-      worldMode: row.world_mode,
-    }))
+    return queryWorkspaceWorldModesFromDriver(this.#database.driver)
+  }
+
+  listWorkspaceWorldModesPreMigration(): Array<{
+    readonly workspaceId: string
+    readonly worldMode: WorkspaceWorldMode
+  }> {
+    return queryWorkspaceWorldModesFromDriver(this.#database.driver, { allowMissingTable: true })
   }
 
   isEpochActive(workspaceId: string, epoch: string): boolean {

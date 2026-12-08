@@ -21,12 +21,12 @@ Status: implemented
    - `PUT /api/assembly/v1/profile` 接受可选 `worldMode` 字段，一旦请求值与当前锁定世界不一致，由 [data-governance-service.ts](../../../../apps/server/src/modules/data-governance/application/data-governance-service.ts) 以 `409 WORLD_MODE_IMMUTABLE` 拒绝且不写入文件；既有模块启停限制保持不变。
 2. **不可变 `workspace.world_mode` 列迁移**：
    - 新增迁移 [0135_workspace-world-mode.sql](../../../../apps/server/drizzle/0135_workspace-world-mode.sql)，为 `workspace` 表增加 `world_mode TEXT NOT NULL DEFAULT 'sandbox' CHECK (world_mode IN ('sandbox', 'live'))`。
-   - [workspace-repository.ts](../../../../apps/server/src/infrastructure/sqlite/workspace-repository.ts) 以 Zod 只读解析 `workspace.world_mode` 并暴露遍历全部工作区的 `listWorkspaceWorldModes()`，不提供任何修改 `world_mode` 的方法或接口；新建库、旧库升级与备份恢复三条路径经 `canonicalStateHash` 校验确定一致。
+   - [workspace-repository.ts](../../../../apps/server/src/infrastructure/sqlite/workspace-repository.ts) 直接执行 5 列 `SELECT` 并以 Zod 只读解析 `workspace.world_mode`（遇到未含 `world_mode` 列的 pre-0135 旧库按缺失列错误回退为 `'sandbox'`，不使用 `PRAGMA` 探测），暴露 `listWorkspaceWorldModes()` 与只读文件查询 `readWorkspaceWorldModesFromFileReadOnly()`，不提供任何修改 `world_mode` 的方法或接口；新建库、旧库升级与备份恢复三条路径经 `canonicalStateHash` 校验确定一致。
 3. **启动前零写入世界校验**：
-   - [runtime.ts](../../../../apps/server/src/runtime.ts) 在打开并迁移／校验数据库之后，且严格早于安装默认工作区、构造 `DataGovernanceService`、写入初始场景与合成账号及启动 `ModuleHost` 之前，以只读方式解析装配配置文件（文件缺失时不创建，内存中默认 `worldMode: 'sandbox'`），查询 `workspace` 表全部已有行并调用 `assertBootWorldModeCompatible()`：
-     - 配置 `worldMode` 与任一现有 `workspace.world_mode` 不一致时，直接抛出 `WorldModeBootError('WORLD_MODE_MISMATCH')` 拒绝启动；
-     - 全部工作区与配置一致为 `'live'`，或空库（零工作区行）配 `worldMode: 'live'` 时，直接抛出 `WorldModeBootError('LIVE_WORLD_NOT_YET_SUPPORTED')` 拒绝启动；
-     - 上述拒绝路径均不进入 `ModuleHost` 安全模式，立即关闭数据库连接且不对业务表、数据目录库或装配配置文件产生任何写入。
+   - [runtime.ts](../../../../apps/server/src/runtime.ts) 在打开或创建 SQLite 数据库之前，先只读解析装配配置文件（文件缺失时不创建，内存中默认 `worldMode: 'sandbox'`；配置损坏立即报错退出），并对不存在的目标数据库文件或以只读句柄打开的已有数据库文件执行 `assertBootWorldModeCompatible()`（并在迁移前后保留双重校验），严格早于建库迁移、安装默认工作区、构造 `DataGovernanceService`、写入初始场景与合成账号及启动 `ModuleHost`：
+     - 配置 `worldMode` 与任一现有 `workspace.world_mode` 不一致时（含尚未应用 `0135` 的历史库行按 `'sandbox'` 判定），直接抛出 `WorldModeBootError('WORLD_MODE_MISMATCH')` 拒绝启动；
+     - 全部工作区与配置一致为 `'live'`，或空库（不存在的目标库文件／零工作区行）配 `worldMode: 'live'` 时，直接抛出 `WorldModeBootError('LIVE_WORLD_NOT_YET_SUPPORTED')` 拒绝启动；
+     - 上述拒绝路径均不进入 `ModuleHost` 安全模式，既不创建新数据库文件，也不对已有数据库文件、数据目录库或装配配置文件产生任何字节写入。
 4. **11 端口能力矩阵双出口与前端设置页 v2 解析兼容**：
    - 在 [runtime-assembly.ts](../../../../apps/server/src/kernel/runtime-assembly.ts) 提供纯函数 `computeCapabilityReadOnly(provider, accessLevel)` 与 `buildCapabilityMatrix(bindings)`：仅当 `provider !== 'unconnected'` 且 `accessLevel` 为 `'L3-controlled-write'` 或 `'full-internal'` 时 `readOnly` 为 `false`，其余全部组合（含 `L0.5-upload`、`L1-readonly`、`L2-context-launch` 及 `unconnected`）一律为 `true`。
    - [routes.ts](../../../../apps/server/src/modules/data-governance/http/routes.ts) 保持 `GET /api/assembly/v1/profile` 仅对管理员开放（未登录 `401`、非管理员 `403`）并在响应中返回 v2 `desiredProfile` 与 11 项 `capabilityMatrix`；新增 `GET /api/assembly/v1/capabilities`，对所有已登录职工开放（未登录 `401`），经 `capabilityMatrixResponseSchema` 严格仅输出 `{ items: [{ portKey, provider, accessLevel, readOnly, sourceLabelZh }] }`，不暴露装配细节或密钥。

@@ -249,7 +249,7 @@ export function parseRuntimeAssemblyProfile(input: unknown): RuntimeAssemblyProf
     typeof input === 'object'
     && input !== null
     && 'schemaVersion' in input
-    && (input as { schemaVersion?: unknown }).schemaVersion === 1
+    && input.schemaVersion === 1
   ) {
     return upgradeRuntimeAssemblyProfileV1ToV2(runtimeAssemblyProfileV1Schema.parse(input))
   }

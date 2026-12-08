@@ -141,7 +141,7 @@ export const capabilityMatrixItemSchema = z.object({
 export type CapabilityMatrixItem = z.infer<typeof capabilityMatrixItemSchema>
 
 export const capabilityMatrixResponseSchema = z.object({
-  items: z.array(capabilityMatrixItemSchema),
+  items: z.array(capabilityMatrixItemSchema).length(CAPABILITY_PORT_KEYS.length),
 })
 
 export type CapabilityMatrixResponse = z.infer<typeof capabilityMatrixResponseSchema>
@@ -189,7 +189,7 @@ export const assemblyProfileViewSchema = z.object({
   activeModules: z.array(clinMeshModuleIdSchema),
   bootedModuleHostModules: z.array(clinMeshModuleIdSchema),
   desiredProfile: runtimeAssemblyProfileSchema,
-  capabilityMatrix: z.array(capabilityMatrixItemSchema),
+  capabilityMatrix: z.array(capabilityMatrixItemSchema).length(CAPABILITY_PORT_KEYS.length),
   pendingRestart: z.boolean(),
   restartRequired: z.boolean().optional(),
   diff: assemblyChangeDiffSchema,

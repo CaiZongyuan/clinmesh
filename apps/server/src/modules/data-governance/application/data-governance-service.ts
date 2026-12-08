@@ -1055,7 +1055,7 @@ export class DataGovernanceService implements DataGovernancePort {
   }
 
   getAssemblyProfile(): AssemblyProfileView {
-    const desiredProfile = this.#adapter.assemblyStore.readOrDefault(this.#activeBootProfile.enabledModules)
+    const desiredProfile = this.#adapter.assemblyStore.read() ?? this.#activeBootProfile
     const diff = diffAssemblyChanges(this.#activeBootProfile, desiredProfile)
     const activeSet = new Set<ClinMeshModuleId>(this.#activeBootProfile.enabledModules)
     const bootedSet = new Set<ClinMeshModuleId>(this.#bootedModuleHostModules)
@@ -1116,15 +1116,27 @@ export class DataGovernanceService implements DataGovernancePort {
   }
 
   updateAssemblyProfile(actorId: string, input: AssemblyProfileUpdateRequest): AssemblyProfileUpdateResult {
-    const currentDesired = this.#adapter.assemblyStore.readOrDefault(this.#activeBootProfile.enabledModules)
-    if (input.worldMode !== undefined && input.worldMode !== currentDesired.worldMode) {
+    const currentDesired = this.#adapter.assemblyStore.read() ?? this.#activeBootProfile
+    const lockedWorldMode = this.#activeBootProfile.worldMode
+    if (input.worldMode !== undefined && input.worldMode !== lockedWorldMode) {
       throw new DataGovernanceError(
         'WORLD_MODE_IMMUTABLE',
-        `Runtime worldMode is locked to "${currentDesired.worldMode}" and cannot be changed to "${input.worldMode}"`,
+        `Runtime worldMode is locked to "${lockedWorldMode}" and cannot be changed to "${input.worldMode}"`,
         409,
         {
-          currentWorldMode: currentDesired.worldMode,
+          currentWorldMode: lockedWorldMode,
           requestedWorldMode: input.worldMode,
+        },
+      )
+    }
+    if (currentDesired.worldMode !== lockedWorldMode) {
+      throw new DataGovernanceError(
+        'WORLD_MODE_IMMUTABLE',
+        `Persisted assembly profile worldMode "${currentDesired.worldMode}" does not match locked runtime worldMode "${lockedWorldMode}"`,
+        409,
+        {
+          currentWorldMode: lockedWorldMode,
+          persistedWorldMode: currentDesired.worldMode,
         },
       )
     }
@@ -1290,7 +1302,7 @@ export class DataGovernanceService implements DataGovernancePort {
 
     const nextProfile: RuntimeAssemblyProfile = {
       schemaVersion: 2,
-      worldMode: currentDesired.worldMode,
+      worldMode: lockedWorldMode,
       capabilityScope: currentDesired.capabilityScope,
       enabledModules: nextEnabledModules,
       paymentGatePolicy: currentDesired.paymentGatePolicy,
@@ -1355,7 +1367,7 @@ export class DataGovernanceService implements DataGovernancePort {
         command: 'pnpm dev:server',
       }
     }
-    const desiredProfile = this.#adapter.assemblyStore.readOrDefault(this.#activeBootProfile.enabledModules)
+    const desiredProfile = this.#adapter.assemblyStore.read() ?? this.#activeBootProfile
     await this.#onSupervisedRestart({
       requestedBy: actorId,
       profile: desiredProfile,
@@ -1459,9 +1471,10 @@ export class DataGovernanceService implements DataGovernancePort {
     writeProfile: (profile: RuntimeAssemblyProfile) => RuntimeAssemblyProfile = profile =>
       this.#adapter.assemblyStore.write(profile),
   ): void {
-    const current = this.#adapter.assemblyStore.readOrDefault(this.#activeBootProfile.enabledModules)
+    const current = this.#adapter.assemblyStore.read() ?? this.#activeBootProfile
     writeProfile({
       ...current,
+      worldMode: this.#activeBootProfile.worldMode,
       activatedPacks: updateActivatedPackSlot(current.activatedPacks, packKind, packId, version),
       updatedAt: this.#now().toISOString(),
     })

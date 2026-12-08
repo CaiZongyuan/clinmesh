@@ -1,6 +1,9 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { agentCapabilityGrantSchema, agentClientSchema } from '@clinmesh/contracts/agent'
 import { afterEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import {
@@ -48,6 +51,13 @@ afterEach(() => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+function fileFingerprint(filePath: string): { readonly sha256: string; readonly mtimeMs: number } {
+  return {
+    sha256: createHash('sha256').update(readFileSync(filePath)).digest('hex'),
+    mtimeMs: statSync(filePath).mtimeMs,
+  }
+}
 
 function snapshotDatabaseState(databasePath: string): {
   readonly canonicalHash: string
@@ -757,6 +767,399 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
       expect(validPutBody.profile.schemaVersion).toBe(2)
       expect(validPutBody.profile.worldMode).toBe('sandbox')
       expect(validPutBody.profile.enabledModules).toContain('lakehouse')
+    } finally {
+      await runtime.close()
+    }
+  })
+
+  it('rejects nonexistent DB with live config, malformed assembly file, and pre-0135 DB with live config BEFORE open/migration with identical physical file hashes', async () => {
+    const liveConfigText = `${JSON.stringify(createDefaultRuntimeAssemblyProfile({
+      worldMode: 'live',
+      capabilityScope: 'specialist-lite',
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS],
+      now: () => new Date('2026-12-08T02:00:00.000Z'),
+    }), null, 2)}\n`
+
+    // 1. Brand-new nonexistent DB path + migrationMode: 'apply' + worldMode: 'live' -> SQLite file is NEVER created!
+    const dirNewDb = makeTempDir('clinmesh-live-nonexistent-db-')
+    const newDbPath = join(dirNewDb, 'clinmesh.sqlite')
+    const newAssemblyPath = join(dirNewDb, 'runtime-assembly.json')
+    const newCatalogPath = join(dirNewDb, 'clinmesh-catalog.sqlite')
+    writeFileSync(newAssemblyPath, liveConfigText, 'utf8')
+    const assemblyFpBefore = fileFingerprint(newAssemblyPath)
+    expect(existsSync(newDbPath)).toBe(false)
+
+    await expect(createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-32-bytes-minimum-w14',
+      cursorSecret: 'test-cursor-secret-32-bytes-minimum-w14',
+      databasePath: newDbPath,
+      databaseSynchronous: 'NORMAL',
+      dataGovernance: {
+        runtimeDataDir: dirNewDb,
+        runtimeAssemblyPath: newAssemblyPath,
+        syncOnBoot: false,
+      },
+      demoPassword: TEST_PASSWORD,
+      migrationMode: 'apply',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: ['http://localhost'],
+    })).rejects.toSatisfy((error: unknown) => (
+      error instanceof WorldModeBootError
+      && error.code === 'LIVE_WORLD_NOT_YET_SUPPORTED'
+      && error.databaseWorldModes.length === 0
+    ))
+
+    expect(existsSync(newDbPath)).toBe(false)
+    expect(existsSync(newCatalogPath)).toBe(false)
+    expect(fileFingerprint(newAssemblyPath)).toEqual(assemblyFpBefore)
+
+    // 1b. In-memory DB (`:memory:` and `file::memory:?cache=shared`) + migrationMode: 'apply' + live config -> rejected before DB open.
+    for (const memPath of [':memory:', 'file::memory:?cache=shared'] as const) {
+      await expect(createClinMeshRuntime({
+        authBaseUrl: 'http://localhost',
+        authSecret: 'test-auth-secret-32-bytes-minimum-w14',
+        cursorSecret: 'test-cursor-secret-32-bytes-minimum-w14',
+        databasePath: memPath,
+        dataGovernance: {
+          runtimeDataDir: dirNewDb,
+          runtimeAssemblyPath: newAssemblyPath,
+          syncOnBoot: false,
+        },
+        demoPassword: TEST_PASSWORD,
+        migrationMode: 'apply',
+        passwordHasher: FAST_TEST_PASSWORD_HASHER,
+        skipStartupExamVerification: true,
+        trustedOrigins: ['http://localhost'],
+      })).rejects.toSatisfy((error: unknown) => (
+        error instanceof WorldModeBootError && error.code === 'LIVE_WORLD_NOT_YET_SUPPORTED'
+      ))
+    }
+
+    // 2. Malformed runtime-assembly.json + migrationMode: 'apply' -> fails BEFORE opening/creating DB!
+    const dirMalformed = makeTempDir('clinmesh-malformed-assembly-')
+    const malformedDbPath = join(dirMalformed, 'clinmesh.sqlite')
+    const malformedAssemblyPath = join(dirMalformed, 'runtime-assembly.json')
+    writeFileSync(malformedAssemblyPath, '{ not valid json', 'utf8')
+    const malformedFpBefore = fileFingerprint(malformedAssemblyPath)
+
+    await expect(createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-32-bytes-minimum-w14',
+      cursorSecret: 'test-cursor-secret-32-bytes-minimum-w14',
+      databasePath: malformedDbPath,
+      dataGovernance: {
+        runtimeDataDir: dirMalformed,
+        runtimeAssemblyPath: malformedAssemblyPath,
+        syncOnBoot: false,
+      },
+      demoPassword: TEST_PASSWORD,
+      migrationMode: 'apply',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: ['http://localhost'],
+    })).rejects.toThrow(SyntaxError)
+
+    expect(existsSync(malformedDbPath)).toBe(false)
+    expect(fileFingerprint(malformedAssemblyPath)).toEqual(malformedFpBefore)
+
+    // 3. Existing pre-0135 DB + migrationMode: 'apply' + worldMode: 'live' -> rejects WORLD_MODE_MISMATCH BEFORE 0135 applies,
+    //    leaving BOTH the physical SQLite file bytes/mtime AND runtime-assembly.json bytes/mtime 100% identical!
+    const dirPre0135 = makeTempDir('clinmesh-pre-0135-world-mismatch-')
+    const pre0135DbPath = join(dirPre0135, 'clinmesh.sqlite')
+    const pre0135AssemblyPath = join(dirPre0135, 'runtime-assembly.json')
+    const pre0135CatalogPath = join(dirPre0135, 'clinmesh-catalog.sqlite')
+    const preMigrationDir = join(dirPre0135, 'pre-0135-migrations')
+    mkdirSync(preMigrationDir)
+    const drizzleDir = fileURLToPath(new URL('../drizzle', import.meta.url))
+    for (const file of readdirSync(drizzleDir).filter(f => /^\d{4}_[a-z0-9-]+\.sql$/.test(f) && f < '0135_workspace-world-mode.sql')) {
+      copyFileSync(join(drizzleDir, file), join(preMigrationDir, file))
+    }
+    {
+      const legacyDb = openClinMeshDatabase({ databasePath: pre0135DbPath, busyTimeoutMs: 5_000 })
+      try {
+        applyMigrations(legacyDb, preMigrationDir)
+        new WorkspaceRepository(legacyDb).install({
+          createdAt: '2026-12-08T01:00:00.000Z',
+          epoch: 'epoch-1',
+          scenarioId: 'pre-0135-legacy',
+          scenarioRunId: 'run-1',
+          workspaceId: 'ws-legacy-pre-0135',
+          workspaceName: '旧库空间',
+        })
+      } finally {
+        legacyDb.close()
+      }
+    }
+    writeFileSync(pre0135AssemblyPath, liveConfigText, 'utf8')
+    const pre0135DbFpBefore = fileFingerprint(pre0135DbPath)
+    const pre0135AssemblyFpBefore = fileFingerprint(pre0135AssemblyPath)
+
+    await expect(createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-32-bytes-minimum-w14',
+      cursorSecret: 'test-cursor-secret-32-bytes-minimum-w14',
+      databasePath: pre0135DbPath,
+      dataGovernance: {
+        runtimeDataDir: dirPre0135,
+        runtimeAssemblyPath: pre0135AssemblyPath,
+        syncOnBoot: false,
+      },
+      demoPassword: TEST_PASSWORD,
+      migrationMode: 'apply',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: ['http://localhost'],
+    })).rejects.toSatisfy((error: unknown) => (
+      error instanceof WorldModeBootError
+      && error.code === 'WORLD_MODE_MISMATCH'
+      && error.configuredWorldMode === 'live'
+      && error.databaseWorldModes.length === 1
+      && error.databaseWorldModes[0]?.workspaceId === 'ws-legacy-pre-0135'
+      && error.databaseWorldModes[0]?.worldMode === 'sandbox'
+    ))
+
+    // Exact physical file bytes and mtimeMs MUST be identical (0135 never applied, zero bytes written).
+    expect(fileFingerprint(pre0135DbPath)).toEqual(pre0135DbFpBefore)
+    expect(fileFingerprint(pre0135AssemblyPath)).toEqual(pre0135AssemblyFpBefore)
+    expect(existsSync(pre0135CatalogPath)).toBe(false)
+    {
+      const verifyDb = openClinMeshDatabase({ databasePath: pre0135DbPath, busyTimeoutMs: 5_000 })
+      try {
+        const applied0135 = verifyDb.driver.prepare(
+          "SELECT 1 FROM schema_migration WHERE migration_id = '0135_workspace-world-mode.sql'",
+        ).get()
+        expect(applied0135).toBeUndefined()
+      } finally {
+        verifyDb.close()
+      }
+    }
+  })
+
+  it('preserves non-default v2 fields on PUT (including missing-file fallback), anchors immutability to booted worldMode, rejects disallowed keys, and rejects Agent/malformed Bearer on /capabilities', async () => {
+    const dir = makeTempDir('clinmesh-v2-hardening-')
+    const dbPath = join(dir, 'clinmesh.sqlite')
+    const assemblyPath = join(dir, 'runtime-assembly.json')
+
+    const customBindings = {
+      ...createDefaultInternalCapabilityBindings(),
+      'staff-identity': {
+        provider: 'external-adapter' as const,
+        accessLevel: 'L2-context-launch' as const,
+        sourceLabelZh: '院内 SSO 认证',
+      },
+      'medication-list': {
+        provider: 'unconnected' as const,
+        accessLevel: 'L1-readonly' as const,
+        sourceLabelZh: '未接院内药房',
+      },
+    }
+    const seededV2 = createDefaultRuntimeAssemblyProfile({
+      worldMode: 'sandbox',
+      capabilityScope: 'specialist-lite',
+      paymentGatePolicy: 'external',
+      capabilityBindings: customBindings,
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn', 'voice', 'fhir-interop'],
+      activatedPacks: {
+        hospitalConfig: 'cn-renhe-general@2026-12-01.r1',
+      },
+      now: () => new Date('2026-12-08T02:00:00.000Z'),
+    })
+    writeFileSync(assemblyPath, `${JSON.stringify(seededV2, null, 2)}\n`, 'utf8')
+
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-32-bytes-minimum-w14',
+      cursorSecret: 'test-cursor-secret-32-bytes-minimum-w14',
+      databasePath: dbPath,
+      databaseSynchronous: 'NORMAL',
+      dataGovernance: {
+        runtimeDataDir: dir,
+        runtimeAssemblyPath: assemblyPath,
+        syncOnBoot: false,
+      },
+      demoPassword: TEST_PASSWORD,
+      migrationMode: 'apply',
+      now: () => new Date('2026-12-08T02:10:00.000Z'),
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: ['http://localhost'],
+    })
+
+    try {
+      const adminCookie = await signIn(runtime.app, 'admin@demo.clinmesh.local')
+      const activeModules = [...runtime.moduleHost.bootedModules]
+
+      // 1. Disallowed v2 keys in PUT /api/assembly/v1/profile are rejected with 400 INVALID_INPUT.
+      for (const extraPayload of [
+        { enabledModules: activeModules, capabilityScope: 'full-hospital' },
+        { enabledModules: activeModules, paymentGatePolicy: 'waived' },
+        { enabledModules: activeModules, capabilityBindings: {} },
+      ]) {
+        const resp = await runtime.app.request('/api/assembly/v1/profile', {
+          method: 'PUT',
+          headers: {
+            'content-type': 'application/json',
+            cookie: adminCookie,
+            origin: 'http://localhost',
+          },
+          body: JSON.stringify(extraPayload),
+        })
+        expect(resp.status).toBe(400)
+        expect(await resp.json()).toMatchObject({ error: { code: 'INVALID_INPUT' } })
+      }
+
+      // 2. Valid PUT preserves non-default v2 fields (`specialist-lite`, `external`, custom `capabilityBindings`).
+      const putPreserveResp = await runtime.app.request('/api/assembly/v1/profile', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({
+          enabledModules: [...activeModules, 'lakehouse'],
+        }),
+      })
+      expect(putPreserveResp.status).toBe(200)
+      const putPreserveBody = await putPreserveResp.json() as {
+        profile: {
+          schemaVersion: number
+          worldMode: string
+          capabilityScope: string
+          paymentGatePolicy: string
+          capabilityBindings: Record<string, unknown>
+        }
+      }
+      expect(putPreserveBody.profile).toMatchObject({
+        schemaVersion: 2,
+        worldMode: 'sandbox',
+        capabilityScope: 'specialist-lite',
+        paymentGatePolicy: 'external',
+        capabilityBindings: customBindings,
+      })
+
+      // 3. If the profile file disappears at runtime, GET and PUT fall back to `#activeBootProfile` preserving non-default v2 fields & activatedPacks.
+      rmSync(assemblyPath, { force: true })
+      const getMissingResp = await runtime.app.request('/api/assembly/v1/profile', {
+        headers: { cookie: adminCookie },
+      })
+      expect(getMissingResp.status).toBe(200)
+      const getMissingBody = await getMissingResp.json() as {
+        desiredProfile: {
+          capabilityScope: string
+          paymentGatePolicy: string
+          capabilityBindings: Record<string, unknown>
+          activatedPacks: Record<string, unknown>
+        }
+      }
+      expect(getMissingBody.desiredProfile).toMatchObject({
+        capabilityScope: 'specialist-lite',
+        paymentGatePolicy: 'external',
+        capabilityBindings: customBindings,
+        activatedPacks: { hospitalConfig: 'cn-renhe-general@2026-12-01.r1' },
+      })
+
+      const putAfterMissingResp = await runtime.app.request('/api/assembly/v1/profile', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({
+          enabledModules: activeModules,
+        }),
+      })
+      expect(putAfterMissingResp.status).toBe(200)
+      expect(await putAfterMissingResp.json()).toMatchObject({
+        profile: {
+          worldMode: 'sandbox',
+          capabilityScope: 'specialist-lite',
+          paymentGatePolicy: 'external',
+          capabilityBindings: customBindings,
+          activatedPacks: { hospitalConfig: 'cn-renhe-general@2026-12-01.r1' },
+        },
+      })
+
+      // 4. Even if disk file is externally tampered to `worldMode: 'live'`, PUT anchors immutability to booted `#activeBootProfile.worldMode` and rejects with 409 WORLD_MODE_IMMUTABLE.
+      const tamperedDisk = runtimeAssemblyProfileV2Schema.parse({
+        ...seededV2,
+        worldMode: 'live',
+      })
+      writeFileSync(assemblyPath, `${JSON.stringify(tamperedDisk, null, 2)}\n`, 'utf8')
+      const putTamperedResp = await runtime.app.request('/api/assembly/v1/profile', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({
+          enabledModules: activeModules,
+        }),
+      })
+      expect(putTamperedResp.status).toBe(409)
+      expect(await putTamperedResp.json()).toMatchObject({
+        error: {
+          code: 'WORLD_MODE_IMMUTABLE',
+          details: {
+            currentWorldMode: 'sandbox',
+            persistedWorldMode: 'live',
+          },
+        },
+      })
+
+      // 5. GET /api/assembly/v1/capabilities rejects Agent Bearer tokens (403) and malformed Bearer headers (401).
+      const malformedBearerResp = await runtime.app.request('/api/assembly/v1/capabilities', {
+        headers: { authorization: 'Bearer invalid-malformed-token' },
+      })
+      expect(malformedBearerResp.status).toBe(401)
+
+      const malformedSchemeResp = await runtime.app.request('/api/assembly/v1/capabilities', {
+        headers: { authorization: 'Basic dXNlcjpwYXNz' },
+      })
+      expect(malformedSchemeResp.status).toBe(401)
+
+      const clientResp = await runtime.app.request('/api/agent/v1/clients', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          'idempotency-key': 'w1-4-agent-cap-client',
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({ name: 'Capabilities Boundary Test Agent' }),
+      })
+      expect(clientResp.status).toBe(200)
+      const client = agentClientSchema.parse(await clientResp.json())
+
+      const grantResp = await runtime.app.request('/api/agent/v1/grants', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          'idempotency-key': 'w1-4-agent-cap-grant',
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({
+          agentClientId: client.agentClientId,
+          operationIds: ['doctor.case.get'],
+          practitionerRoleId: 'practitioner-role-outpatient-doctor',
+          ttlSeconds: 3_600,
+        }),
+      })
+      expect(grantResp.status).toBe(200)
+      const grant = agentCapabilityGrantSchema.parse(await grantResp.json())
+
+      const agentCapResp = await runtime.app.request('/api/assembly/v1/capabilities', {
+        headers: { authorization: `Bearer ${grant.token}` },
+      })
+      expect(agentCapResp.status).toBe(403)
+      expect(await agentCapResp.json()).toMatchObject({
+        error: { code: 'OPERATION_NOT_ALLOWED' },
+      })
     } finally {
       await runtime.close()
     }

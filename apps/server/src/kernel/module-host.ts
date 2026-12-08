@@ -20,6 +20,7 @@ import {
   type ModuleWorld,
 } from './module-catalog.ts'
 import {
+  WorldModeBootError,
   createDefaultRuntimeAssemblyProfile,
   parseRuntimeAssemblyProfile,
   runtimeAssemblyProfileV2Schema,
@@ -1267,13 +1268,28 @@ export class ModuleHost {
       : validateExplicitModuleIds(options.enabledModules)
 
     const storedProfile = options.assemblyStore?.read()
-    const baseProfile = options.profile !== undefined
+    const explicitOrStoredProfile = options.profile !== undefined
       ? parseRuntimeAssemblyProfile(options.profile)
-      : (storedProfile ?? createDefaultRuntimeAssemblyProfile({
-          worldMode: options.worldMode ?? 'sandbox',
-          enabledModules: explicitEnabledIds ?? options.modules.map(mod => mod.id),
-          now,
-        }))
+      : storedProfile
+    if (
+      explicitOrStoredProfile !== undefined
+      && options.worldMode !== undefined
+      && options.worldMode !== explicitOrStoredProfile.worldMode
+    ) {
+      throw new WorldModeBootError(
+        'WORLD_MODE_MISMATCH',
+        `ModuleHost.boot worldMode "${options.worldMode}" does not match assembly profile worldMode "${explicitOrStoredProfile.worldMode}"`,
+        {
+          configuredWorldMode: explicitOrStoredProfile.worldMode,
+          databaseWorldModes: [],
+        },
+      )
+    }
+    const baseProfile = explicitOrStoredProfile ?? createDefaultRuntimeAssemblyProfile({
+      worldMode: options.worldMode ?? 'sandbox',
+      enabledModules: explicitEnabledIds ?? options.modules.map(mod => mod.id),
+      now,
+    })
     const worldMode: ModuleWorld = options.worldMode ?? baseProfile.worldMode
 
     const validatedDesired = explicitEnabledIds ?? validateExplicitModuleIds(baseProfile.enabledModules)

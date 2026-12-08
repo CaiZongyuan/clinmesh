@@ -24,6 +24,7 @@ import {
   PortRegistryError,
   RuntimeAssemblyStore,
   SqliteUnitOfWork,
+  WorldModeBootError,
   applyMigrations,
   createDefaultRuntimeAssemblyProfile,
   createInTransactionHookToken,
@@ -3007,16 +3008,14 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
     // `lastKnownGood` which includes `drg-cn`; `FatalModuleConfigurationError` inside rollback `register()`
     // MUST still propagate fail-closed instead of degrading to core-only Safe Mode.
     const rollbackStore = new RuntimeAssemblyStore({ filePath: join(dir, 'rollback-fatal.json') })
-    rollbackStore.write({
-      schemaVersion: 1,
+    rollbackStore.write(createDefaultRuntimeAssemblyProfile({
       enabledModules: ['identity', 'billing', 'drg-cn', 'voice'],
-      activatedPacks: {},
       lastKnownGood: {
         enabledModules: ['identity', 'billing', 'drg-cn'],
         verifiedAt: '2026-12-08T00:00:00.000Z',
       },
-      updatedAt: '2026-12-08T00:00:00.000Z',
-    })
+      now: () => new Date('2026-12-08T00:00:00.000Z'),
+    }))
     await expect(ModuleHost.boot({
       assemblyStore: rollbackStore,
       modules: [
@@ -3201,5 +3200,138 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
       process.off('unhandledRejection', onUnhandled)
       await host.shutdown()
     }
+  })
+
+  it('preserves non-default v2 profile fields across normal boot and Safe-Mode rollback, and fails closed on options.worldMode mismatch', async () => {
+    const dir = makeTempDir('clinmesh-host-v2-fields-')
+    const filePath = join(dir, 'runtime-assembly.json')
+    const store = new RuntimeAssemblyStore({ filePath })
+    const customBindings = {
+      'staff-identity': {
+        provider: 'external-adapter' as const,
+        accessLevel: 'L2-context-launch' as const,
+        sourceLabelZh: '院内 SSO 拉起',
+      },
+      'diagnostic-report-feed': {
+        provider: 'external-adapter' as const,
+        accessLevel: 'L1-readonly' as const,
+        sourceLabelZh: '院内 LIS 只读回传',
+      },
+      'external-clinical-write': {
+        provider: 'external-adapter' as const,
+        accessLevel: 'L3-controlled-write' as const,
+        sourceLabelZh: '院内 HIS 受控回写',
+      },
+    }
+    const seeded = createDefaultRuntimeAssemblyProfile({
+      worldMode: 'sandbox',
+      capabilityScope: 'specialist-lite',
+      paymentGatePolicy: 'external',
+      capabilityBindings: customBindings,
+      enabledModules: ['identity', 'billing'],
+      lastKnownGood: {
+        enabledModules: ['identity', 'billing'],
+        verifiedAt: '2026-12-08T01:00:00.000Z',
+      },
+      now: () => new Date('2026-12-08T01:05:00.000Z'),
+    })
+    store.write(seeded)
+
+    // 1. Normal boot preserves non-default v2 fields (`specialist-lite`, `external`, custom bindings).
+    const normalHost = await ModuleHost.boot({
+      assemblyStore: store,
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('billing', { tier: 'domain', requires: ['identity'] }),
+      ],
+      now: () => new Date('2026-12-08T01:10:00.000Z'),
+    })
+    try {
+      expect(normalHost.worldMode).toBe('sandbox')
+      expect(normalHost.activeProfile.capabilityScope).toBe('specialist-lite')
+      expect(normalHost.activeProfile.paymentGatePolicy).toBe('external')
+      expect(normalHost.activeProfile.capabilityBindings).toEqual(customBindings)
+      expect(store.read()).toMatchObject({
+        schemaVersion: 2,
+        worldMode: 'sandbox',
+        capabilityScope: 'specialist-lite',
+        paymentGatePolicy: 'external',
+        capabilityBindings: customBindings,
+      })
+    } finally {
+      await normalHost.shutdown()
+    }
+
+    // 2. Safe-Mode rollback ALSO preserves non-default v2 fields.
+    store.update(current => ({
+      ...current,
+      enabledModules: ['identity', 'billing', 'voice'],
+      updatedAt: '2026-12-08T01:15:00.000Z',
+    }))
+    const rollbackHost = await ModuleHost.boot({
+      assemblyStore: store,
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('billing', { tier: 'domain', requires: ['identity'] }),
+      ],
+      optionalLoader: new OptionalModuleLoader([
+        ['voice', async () => stubModule('voice', {
+          tier: 'optional',
+          requires: ['identity'],
+          register() {
+            throw new Error('voice adapter failed during boot')
+          },
+        })],
+      ]),
+      now: () => new Date('2026-12-08T01:20:00.000Z'),
+    })
+    try {
+      expect(rollbackHost.safeMode).toBe(true)
+      expect(rollbackHost.bootedModules).toEqual(['identity', 'billing'])
+      expect(rollbackHost.activeProfile.capabilityScope).toBe('specialist-lite')
+      expect(rollbackHost.activeProfile.paymentGatePolicy).toBe('external')
+      expect(rollbackHost.activeProfile.capabilityBindings).toEqual(customBindings)
+      expect(store.read()).toMatchObject({
+        schemaVersion: 2,
+        worldMode: 'sandbox',
+        capabilityScope: 'specialist-lite',
+        paymentGatePolicy: 'external',
+        capabilityBindings: customBindings,
+      })
+    } finally {
+      await rollbackHost.shutdown()
+    }
+
+    // 3. Explicit `options.worldMode` disagreeing with persisted `assemblyStore` fails closed with WORLD_MODE_MISMATCH (no Safe Mode, no disk overwrite).
+    const beforeMismatchDisk = readFileSync(filePath, 'utf8')
+    await expect(ModuleHost.boot({
+      assemblyStore: store,
+      worldMode: 'live',
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('billing', { tier: 'domain', requires: ['identity'] }),
+      ],
+    })).rejects.toSatisfy((error: unknown) => (
+      error instanceof WorldModeBootError
+      && error.code === 'WORLD_MODE_MISMATCH'
+      && error.configuredWorldMode === 'sandbox'
+    ))
+    expect(readFileSync(filePath, 'utf8')).toBe(beforeMismatchDisk)
+
+    // 4. Explicit `options.worldMode` disagreeing with explicit `options.profile` ALSO fails closed with WORLD_MODE_MISMATCH.
+    await expect(ModuleHost.boot({
+      profile: createDefaultRuntimeAssemblyProfile({
+        worldMode: 'live',
+        capabilityScope: 'specialist-lite',
+        enabledModules: ['identity'],
+        now: () => new Date('2026-12-08T01:25:00.000Z'),
+      }),
+      worldMode: 'sandbox',
+      modules: [stubModule('identity', { tier: 'core' })],
+    })).rejects.toSatisfy((error: unknown) => (
+      error instanceof WorldModeBootError
+      && error.code === 'WORLD_MODE_MISMATCH'
+      && error.configuredWorldMode === 'live'
+    ))
   })
 })
