@@ -880,7 +880,7 @@ export const outboundNotificationDispatchResultSchema = z.discriminatedUnion('st
     idempotencyKey: deterministicIdempotencyKeySchema,
     externalDeliveryId: nonBlankStringSchema,
     acceptedAt: isoDatetimeSchema,
-    deliveryState: z.enum(['queued', 'delivered']),
+    deliveryState: z.enum(['queued', 'delivered', 'failed']),
     replayed: z.boolean().optional(),
   }).strict(),
   z.object({

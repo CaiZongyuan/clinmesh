@@ -1305,6 +1305,23 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       deliveryState: 'delivered',
       replayed: true,
     })
+    refChannel.setDeliveryState('outbox:evt-2', 'failed')
+    const notifAfterFailed = await refChannel.sendNotification({
+      notificationId: 'n-2',
+      idempotencyKey: 'outbox:evt-2',
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+      channel: 'wechat-miniapp',
+      templateCode: 'RESULT_READY',
+      title: '报告已出',
+      bodySummary: '您的检验报告已发布',
+    })
+    expect(notifAfterFailed).toMatchObject({
+      status: 'accepted',
+      deliveryState: 'failed',
+      replayed: true,
+    })
     const call = await refChannel.initiateOutboundCall({
       callId: 'c-1',
       idempotencyKey: 'outbox:call-1',
