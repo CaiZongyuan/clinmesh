@@ -104,7 +104,24 @@ describe('AuthoredCasePackCompiler', () => {
     )
     expect(firstBatchIds.size).toBe(1)
     const [originalBatchId] = [...firstBatchIds]
-    expect(originalBatchId).toContain(compiledCardiorenalAuthoredCasePack.contentHash.slice(0, 12))
+    expect(originalBatchId).toBe(
+      `${compiledCardiorenalAuthoredCasePack.id}:${compiledCardiorenalAuthoredCasePack.version}:${compiledCardiorenalAuthoredCasePack.contentHash.slice(0, 12)}`,
+    )
+
+    // Omitting or passing empty contentHash falls back cleanly to compiledCase.source.hash.
+    const firstCase = compiledCardiorenalAuthoredCasePack.cases[0]!
+    const { contentHash: _ignoredHash, ...packWithoutHash } = compiledCardiorenalAuthoredCasePack
+    for (const packArg of [packWithoutHash, { ...packWithoutHash, contentHash: undefined }, { ...packWithoutHash, contentHash: '' }]) {
+      const fallbackProfile = buildAuthoredCaseProfile({
+        compiledCase: firstCase,
+        createdAt: '2026-12-07T00:00:00+08:00',
+        pack: packArg,
+        workspaceId: 'workspace-demo',
+      })
+      expect(fallbackProfile.source.batchId).toBe(
+        `${compiledCardiorenalAuthoredCasePack.id}:${compiledCardiorenalAuthoredCasePack.version}:${firstCase.source.hash.slice(0, 12)}`,
+      )
+    }
 
     // Simulate editing a case coding without bumping pack.version (exact pattern of #680).
     const mutatedDef = structuredClone(cardiorenalAuthoredCasePackDefinition)

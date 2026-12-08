@@ -13,7 +13,7 @@ import {
   type CompiledGoldenCase,
   type CompiledSyntheaIndexCase,
 } from './golden-case-compiler.ts'
-import { createSyntheticPatientProfiles } from './synthetic-patient-profile.ts'
+import { contentAddressedBatchId, createSyntheticPatientProfiles } from './synthetic-patient-profile.ts'
 import {
   CASE_TRUTH_STAGES,
   EXAMINATION_CONCLUSION_SYSTEM,
@@ -789,18 +789,17 @@ export function compileAuthoredCasePack(rawPack: AuthoredCasePackDefinitionInput
 export function buildAuthoredCaseProfile(input: {
   compiledCase: CompiledAuthoredCase
   createdAt: string
-  pack: Pick<CompiledAuthoredCasePack, 'id' | 'name' | 'version'> & { readonly contentHash?: string }
+  pack: Pick<CompiledAuthoredCasePack, 'id' | 'name' | 'version'> & { readonly contentHash?: string | undefined }
   workspaceId: string
 }): SyntheticPatientProfile {
-  // batchId 与 profileId 同样按内容寻址：同 pack.version 下修复病例编码时避免撞上老库历史归档记录的 UNIQUE(workspace_id, batch_id, source_patient_id)。
-  const contentTag = (input.pack.contentHash ?? input.compiledCase.source.hash).slice(0, 12)
+  const effectiveHash = input.pack.contentHash?.trim() || input.compiledCase.source.hash
   return createSyntheticPatientProfiles({
     authoring: {
       draftId: input.compiledCase.definition.id,
       packageId: input.pack.id,
       packageVersion: input.pack.version,
     },
-    batchId: `${input.pack.id}:${input.pack.version}:${contentTag}`,
+    batchId: contentAddressedBatchId(`${input.pack.id}:${input.pack.version}`, effectiveHash),
     batchName: input.pack.name,
     createdAt: input.createdAt,
     sources: [input.compiledCase.source],

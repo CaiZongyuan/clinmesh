@@ -43,11 +43,10 @@ import {
 import { type ClinicalDocumentUpdates } from './clinical-document-updates.tsx'
 import { useRefetchDiseasePacksOnChange } from '../cds/index.ts'
 import { DoctorAssistantSummary, readyRecommendationCount } from './doctor-assistant-summary.tsx'
-import {
-  ConsultationPage,
-  type ConsultationPageAction,
-} from './consultation-page.tsx'
+import { type ConsultationPageAction } from './consultation-page.tsx'
 import { DiagnosisPage, type DiagnosisPageActions } from './diagnosis-page.tsx'
+import { FloatingConsultationWidget } from './floating-consultation-widget.tsx'
+import { useFloatingConsultationStore } from './floating-consultation-store.ts'
 import { doctorCaseStatusLabel } from './doctor-case-status.ts'
 import { caseDetailSectionByCompletionTarget, caseInvestigationRequests, encounterCompletionTargetElementIds, ErrorAlert, usesStructuredClinicalDocument, type DoctorAgentDraftHydrationRevisions, type InvestigationCategory, type InvestigationView } from './doctor-case-support.tsx'
 import { DoctorDraftScope, DoctorDraftField as Field } from './doctor-draft-fields.tsx'
@@ -102,6 +101,7 @@ export function CaseDetail({
   onCorrectionNavigationHandled,
   onPreviewSign,
   onLaboratoryItemChange,
+  pillContainer,
   prescriptionActions,
   referenceCatalogSearches,
   onSaveDraft,
@@ -160,6 +160,7 @@ export function CaseDetail({
   onCorrectionNavigationHandled: () => void
   onPreviewSign: () => void
   onLaboratoryItemChange: (value: string) => void
+  pillContainer?: HTMLElement | null | undefined
   prescriptionActions: PrescriptionPageActions
   referenceCatalogSearches: ReferenceCatalogSearches
   onSaveDraft: (input: { assessment: string; historyOfPresentIllness: string }) => void
@@ -205,7 +206,9 @@ export function CaseDetail({
   const manualImagingIds = new Set(imagingDrafts.rows.flatMap(({ value }) => value.kind === 'imaging' ? [value.serviceId] : []))
   const sectionView = useWorkspaceCardView('doctor-case-section')
   const parsedSection = doctorCaseSectionSchema.safeParse(sectionView.tab)
-  const activeSection = parsedSection.success ? parsedSection.data : 'record'
+  const activeSection = parsedSection.success && parsedSection.data !== 'consultation' ? parsedSection.data : 'record'
+  const floatingConsultationExpanded = useFloatingConsultationStore(state => state.expanded)
+  const showFloatingConsultationPill = detail.consultation !== undefined && !floatingConsultationExpanded && pillContainer === undefined
   useRefetchDiseasePacksOnChange({ caseId: detail.caseId, kind: 'outpatient' }, recommendationScope, activeSection)
   const setActiveSection = useCallback((section: DoctorCaseSection) => sectionView.setTab(section), [sectionView.setTab])
   const [openRecordRevisionNonce, setOpenRecordRevisionNonce] = useState(0)
@@ -462,7 +465,11 @@ export function CaseDetail({
 
   return (
     <DoctorCaseLayout>
-      <div ref={detailRoot} className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div
+        ref={detailRoot}
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col"
+        data-consultation-pill-active={showFloatingConsultationPill ? '' : undefined}
+      >
         <PatientBanner
           patientActions={patientActions}
           workingDocument={workingClinicalDocument}
@@ -501,12 +508,9 @@ export function CaseDetail({
         <WorkspaceTabs id="doctor-case-section" locale={locale} value={activeSection}
           onValueChange={value => {
             const section = doctorCaseSectionSchema.safeParse(value)
-            if (section.success) setActiveSection(section.data)
+            if (section.success && section.data !== 'consultation') setActiveSection(section.data)
           }}
           items={[
-            ...(detail.consultation === undefined ? [] : [{ value: 'consultation', label: messages.consultationRecord,
-              count: detail.consultation.turns.findLast(turn => turn.kind === 'text')?.speaker === 'doctor' ? 1 : 0,
-              status: detail.consultation.turns.length > 0 ? 'completed' : 'pending' }]),
             { value: 'record', label: messages.medicalRecord },
             { value: 'diagnosis', label: messages.diagnosis },
             { value: 'laboratory', label: messages.laboratoryAndExamination },
@@ -518,13 +522,11 @@ export function CaseDetail({
               || (detail.examinationRequests?.requests.some(r => r.status !== 'cancelled') ?? false)
               || (detail.imagingRequests?.requests.some(r => r.status !== 'cancelled') ?? false)
               || (detail.pathologyRequests?.requests.some(r => r.status !== 'cancelled') ?? false)
-            const known = item.value === 'consultation'
-              ? (detail.consultation?.turns.length ?? 0) > 0
-              : item.value === 'laboratory'
-                ? completion.data !== undefined && hasInvestigationActivity
-                : completion.data !== undefined
+            const known = item.value === 'laboratory'
+              ? completion.data !== undefined && hasInvestigationActivity
+              : completion.data !== undefined
             return { value: item.value, label: item.label,
-              ...(item.value === 'consultation' || completion.data !== undefined ? { count: item.value === 'consultation' ? item.count ?? 0 : pending } : {}),
+              ...(completion.data !== undefined ? { count: pending } : {}),
               status: item.value === activeSection ? 'current' : !known || pending > 0 ? 'pending' : 'completed' }
           })}>
 
@@ -534,38 +536,6 @@ export function CaseDetail({
           {Object.keys(clinicalDocumentUpdates.fields).length === 0 ? null : <Button className="self-start" onClick={() => setActiveSection('record')} size="sm" type="button" variant="ghost">
             {messages.medicalRecord} · {messages.clinicalDocumentUpdatesShort}
           </Button>}
-
-          {detail.consultation === undefined ? null : (
-            <DoctorCasePanel value="consultation">
-              <ConsultationPage
-                action={{
-                  ...consultationAction, onOpenReport: reference => {
-                    const reportId = reference?.split('/')[1]
-                    const categories = ['laboratory', 'imaging', 'pathology', 'examination'] as const
-                    for (const category of reportId === undefined ? [] : categories) {
-                      const requests = caseInvestigationRequests(detail)[category]
-                      const request = requests?.find(item => item.report?.diagnosticReportId === reportId
-                        || item.previousReports.some(report => report.diagnosticReportId === reportId))
-                      if (request !== undefined) {
-                        onSelectInvestigation(category, request.id, reportId)
-                        break
-                      }
-                    }
-                    setActiveSection('laboratory')
-                  }
-                }}
-                caseId={detail.caseId}
-                consultation={detail.consultation}
-                key={`consultation:${detail.caseId}`}
-                locale={locale}
-                messages={messages}
-                patientBirthDate={detail.patient.birthDate}
-                patientGender={detail.patient.gender}
-                patientName={detail.patient.name}
-                readOnly={clinicalReadOnly}
-              />
-            </DoctorCasePanel>
-          )}
 
           <DoctorCasePanel value="record"><DoctorDraftScope caseId={detail.caseId} kind="record" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['record'] ?? 0} locale={locale}>
             <div className="flex flex-col gap-4">
@@ -793,9 +763,40 @@ export function CaseDetail({
             ) : null}
           </DoctorDraftScope></DoctorCasePanel>
         </WorkspaceTabs>
+
+        {detail.consultation === undefined ? null : (
+          <FloatingConsultationWidget
+            action={{
+              ...consultationAction,
+              onOpenReport: reference => {
+                const reportId = reference?.split('/')[1]
+                const categories = ['laboratory', 'imaging', 'pathology', 'examination'] as const
+                for (const category of reportId === undefined ? [] : categories) {
+                  const requests = caseInvestigationRequests(detail)[category]
+                  const request = requests?.find(item => item.report?.diagnosticReportId === reportId
+                    || item.previousReports.some(report => report.diagnosticReportId === reportId))
+                  if (request !== undefined) {
+                    onSelectInvestigation(category, request.id, reportId)
+                    break
+                  }
+                }
+                setActiveSection('laboratory')
+              },
+            }}
+            caseId={detail.caseId}
+            consultation={detail.consultation}
+            documentUpdateCount={Object.keys(clinicalDocumentUpdates.fields).length}
+            locale={locale}
+            messages={messages}
+            onOpenRecord={() => setActiveSection('record')}
+            patientBirthDate={detail.patient.birthDate}
+            patientGender={detail.patient.gender}
+            patientName={detail.patient.name}
+            pillContainer={pillContainer}
+            readOnly={clinicalReadOnly}
+          />
+        )}
       </div>
-
-
     </DoctorCaseLayout>
   )
 }

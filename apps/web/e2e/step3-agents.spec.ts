@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
 import { expect, test } from './fixtures.ts'
-import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { openFloatingConsultation } from './workspace-tabs.fixture.ts'
 
 test('covers Models settings BYOK/Mock/Local CLI providers, inline Model & Thinking pickers, Claude-style Clinician Assistant, Context Inspector, Patient Agent on pi-durable, draft preservation, and responsive layout', async ({ page, webRoot }) => {
   const fakeHome = await mkdtemp(join(tmpdir(), 'clinmesh-e2e-cli-home-'))
@@ -107,8 +107,7 @@ test('covers Models settings BYOK/Mock/Local CLI providers, inline Model & Think
     // 4. Return to consultation workspace and verify Patient Agent works through pi-durable in Mock Mode
     await page.goto(`${server.origin}/consultation`)
     await expect(page.locator('[data-clinmesh-mock-badge]')).toBeVisible()
-    await openWorkspaceTab(page, '问诊记录')
-    const consultationPanel = page.getByRole('tabpanel', { name: '问诊记录', exact: true })
+    const consultationPanel = await openFloatingConsultation(page)
     await consultationPanel.getByRole('textbox', { name: '向患者提问', exact: true }).fill('您不舒服多久了？')
     await consultationPanel.getByRole('button', { name: '向患者提问', exact: true }).click()
     await expect(consultationPanel.getByText(/昨天晚上开始的/)).toBeVisible()

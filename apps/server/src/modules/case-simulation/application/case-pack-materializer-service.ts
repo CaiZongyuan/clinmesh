@@ -19,7 +19,7 @@ import {
   defaultGoldenCaseCompiler,
   GoldenCaseCompileError,
 } from '../domain/golden-case-compiler.ts'
-import { createSyntheticPatientProfiles } from '../domain/synthetic-patient-profile.ts'
+import { contentAddressedBatchId, createSyntheticPatientProfiles } from '../domain/synthetic-patient-profile.ts'
 import type { PatientPersonaRepository } from '../infra/persona-repository.ts'
 import type { SyntheticCaseRepository } from '../infra/synthetic-case-repository.ts'
 import type { SyntheticPatientProfileRepository } from '../infra/synthetic-patient-profile-repository.ts'
@@ -320,7 +320,7 @@ export class CasePackMaterializerService {
           packageId: req.packId,
           packageVersion: req.version,
         },
-        batchId: `case-pack:${req.packId}@${req.version}:${sourceHash.slice(0, 12)}`,
+        batchId: contentAddressedBatchId(`case-pack:${req.packId}@${req.version}`, sourceHash),
         batchName: casePack.title,
         createdAt: now,
         sources: [{

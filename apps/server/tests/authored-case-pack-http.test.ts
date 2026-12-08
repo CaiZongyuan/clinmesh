@@ -1135,3 +1135,90 @@ it('病例⑤（64 岁女性 T2DM+高血压+CKD 4 期）门诊算出 eGFR=26.0 �
   expect(apiErrorSchema.parse(await dupReg.json()).error.code).toBe('WORKFLOW_CONFLICT')
   expect(s.modelCalls()).toBe(0)
 }, 60_000)
+
+it('老库存在同 pack.version 旧无哈希 batch_id 的历史档案时，重新准备专病病例包不触发 UNIQUE 约束 500 且保留历史记录', async () => {
+  const s = await setup()
+  const insertLegacy = s.runtime.database.driver.prepare(`
+    INSERT INTO synthetic_patient_profile (
+      workspace_id, profile_id, batch_id, batch_name, source_patient_id,
+      revision, display_name, mrn, identity_json, demographics_json,
+      source_hash, raw_source_json, generation_json, provider_id, authoring_json,
+      created_by_actor_id, created_at, updated_at, archived_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `)
+  for (const legacy of [
+    {
+      archivedAt: '2026-12-07T02:19:05.137Z',
+      birthDate: '1959-09-15',
+      displayName: '陈志远',
+      draftId: 'cardio-nstemi-chest-pain-v1',
+      gender: 'male',
+      mrn: 'CMSYNLEGACY001',
+      profileId: 'synthetic-patient-profile-legacy-pre-680-archived',
+      sourceHash: 'a'.repeat(64),
+      sourcePatientId: 'authored-cardio-nstemi-01',
+    },
+    {
+      archivedAt: null,
+      birthDate: '1962-04-18',
+      displayName: '王淑芬',
+      draftId: 'renal-t2dm-htn-ckd4-control-v1',
+      gender: 'female',
+      mrn: 'CMSYNLEGACY002',
+      profileId: 'synthetic-patient-profile-legacy-pre-680-active',
+      sourceHash: 'b'.repeat(64),
+      sourcePatientId: 'authored-renal-t2dm-ckd4-05',
+    },
+  ]) {
+    insertLegacy.run(
+      'workspace-demo',
+      legacy.profileId,
+      'clinmesh-cardiorenal-authored-case-pack:2026-11-19.r1',
+      '心血管与慢病专病合成病例包',
+      legacy.sourcePatientId,
+      1,
+      legacy.displayName,
+      legacy.mrn,
+      JSON.stringify({
+        address: '虚构测试地址 00000001 号',
+        displayName: legacy.displayName,
+        email: `${legacy.mrn.toLowerCase()}@example.test`,
+        insuranceDisplay: '合成医疗保障',
+        mrn: legacy.mrn,
+        nationalId: '99000019680512001X',
+        phone: '10000000001',
+      }),
+      JSON.stringify({ birthDate: legacy.birthDate, gender: legacy.gender }),
+      legacy.sourceHash,
+      JSON.stringify({ entry: [], resourceType: 'Bundle', type: 'collection' }),
+      'null',
+      'clinmesh-authored',
+      JSON.stringify({
+        draftId: legacy.draftId,
+        packageId: 'clinmesh-cardiorenal-authored-case-pack',
+        packageVersion: '2026-11-19.r1',
+      }),
+      'actor-administrator',
+      '2026-12-04T05:37:36.000Z',
+      '2026-12-07T02:19:05.137Z',
+      legacy.archivedAt,
+    )
+  }
+
+  const prepared = await s.preparePack('epoch-1')
+  expect(prepared.data.readyCount).toBe(5)
+  expect(prepared.data.totalCount).toBe(5)
+
+  const legacyRows = s.runtime.database.driver.prepare(`
+    SELECT profile_id, archived_at FROM synthetic_patient_profile
+    WHERE profile_id IN (
+      'synthetic-patient-profile-legacy-pre-680-archived',
+      'synthetic-patient-profile-legacy-pre-680-active'
+    )
+    ORDER BY profile_id
+  `).all()
+  expect(legacyRows).toEqual([
+    { archived_at: null, profile_id: 'synthetic-patient-profile-legacy-pre-680-active' },
+    { archived_at: '2026-12-07T02:19:05.137Z', profile_id: 'synthetic-patient-profile-legacy-pre-680-archived' },
+  ])
+})

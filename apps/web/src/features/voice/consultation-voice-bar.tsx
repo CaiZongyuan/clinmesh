@@ -75,6 +75,7 @@ function hasActiveModalOverlay(): boolean {
 
 export interface ConsultationVoiceBarProps {
   caseId: string
+  compact?: boolean | undefined
   locale: 'zh-CN' | 'en-US'
   sttProvider: VoiceSttProvider
   ttsProvider: VoiceTtsProvider
@@ -88,6 +89,7 @@ export interface ConsultationVoiceBarProps {
 
 export function ConsultationVoiceBar({
   caseId,
+  compact = false,
   locale,
   sttProvider,
   ttsProvider,
@@ -275,7 +277,9 @@ export function ConsultationVoiceBar({
 
       <div
         aria-label={zh ? '问诊语音控制' : 'Consultation voice controls'}
-        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-2.5 py-1.5"
+        className={compact
+          ? 'flex flex-nowrap items-center justify-between gap-1 rounded-md border border-border bg-muted/30 px-1.5 py-1'
+          : 'flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-2.5 py-1.5'}
         onKeyDown={handleToolbarKeyDown}
         ref={toolbarRef}
         role="toolbar"
@@ -283,13 +287,13 @@ export function ConsultationVoiceBar({
       >
         <div
           aria-label={zh ? '医生语音输入' : 'Clinician voice input'}
-          className="flex flex-wrap items-center gap-1.5"
+          className={compact ? 'flex min-w-0 flex-nowrap items-center gap-1' : 'flex flex-wrap items-center gap-1.5'}
           role="group"
         >
           <Button
             aria-label={zh ? '持续收音' : 'Hands-free voice capture'}
             aria-pressed={continuousActive}
-            className="min-h-8 gap-1.5"
+            className={compact ? 'h-7 shrink-0 gap-1 px-2 text-xs' : 'min-h-8 gap-1.5'}
             data-testid="voice-continuous-btn"
             disabled={disabled || capture.isPaused}
             onClick={() => {
@@ -312,7 +316,7 @@ export function ConsultationVoiceBar({
           <Button
             aria-label={zh ? '按住说话' : 'Push to talk'}
             aria-pressed={holdingActive}
-            className="min-h-8 touch-pan-x select-none gap-1.5"
+            className={compact ? 'h-7 shrink-0 touch-pan-x select-none gap-1 px-2 text-xs' : 'min-h-8 touch-pan-x select-none gap-1.5'}
             data-testid="voice-hold-btn"
             disabled={disabled || capture.isPaused}
             onFocus={() => setFocusedToolbarIndex(1)}
@@ -342,9 +346,9 @@ export function ConsultationVoiceBar({
               {slideCancelling
                 ? (zh ? '松开取消' : 'Release to cancel')
                 : holdingActive
-                  ? (zh ? '松开发送（上滑取消）' : 'Release to send')
+                  ? (compact ? (zh ? '松开发送' : 'Release') : (zh ? '松开发送（上滑取消）' : 'Release to send'))
                   : capture.status === 'committing'
-                    ? (zh ? '识别整理中…' : 'Finalizing…')
+                    ? (compact ? (zh ? '整理中…' : 'Saving…') : (zh ? '识别整理中…' : 'Finalizing…'))
                     : (zh ? '按住说话' : 'Hold to talk')}
             </span>
           </Button>
@@ -352,7 +356,7 @@ export function ConsultationVoiceBar({
           <Button
             aria-label={zh ? '暂停收音' : 'Pause microphone'}
             aria-pressed={capture.isPaused}
-            className="min-h-8 gap-1"
+            className={compact ? 'h-7 shrink-0 gap-1 px-1.5 text-xs' : 'min-h-8 gap-1'}
             data-testid="voice-pause-btn"
             onClick={capture.togglePause}
             onFocus={() => setFocusedToolbarIndex(2)}
@@ -363,25 +367,25 @@ export function ConsultationVoiceBar({
             variant={capture.isPaused ? 'secondary' : 'ghost'}
           >
             <MicOffIcon aria-hidden="true" className="size-3.5" />
-            <span>{zh ? '暂停' : 'Pause'}</span>
+            <span className={compact ? 'hidden @[430px]/pip:inline' : undefined}>{zh ? '暂停' : 'Pause'}</span>
           </Button>
         </div>
 
         <span
           aria-orientation="vertical"
-          className="hidden h-4 border-l border-border sm:inline-block"
+          className={compact ? 'h-4 shrink-0 border-l border-border' : 'hidden h-4 border-l border-border sm:inline-block'}
           role="separator"
         />
 
         <div
           aria-label={zh ? '患者语音朗读与设备' : 'Patient speech playback and device'}
-          className="flex flex-wrap items-center gap-1.5"
+          className={compact ? 'flex shrink-0 flex-nowrap items-center gap-1' : 'flex flex-wrap items-center gap-1.5'}
           role="group"
         >
           <Button
             aria-label={zh ? '患者回复自动朗读' : 'Auto-speak patient replies'}
             aria-pressed={settings.autoSpeakPatient}
-            className="min-h-8 gap-1"
+            className={compact ? 'h-7 shrink-0 gap-1 px-1.5 text-xs' : 'min-h-8 gap-1'}
             data-testid="voice-autospeak-btn"
             onClick={() => {
               const next = !settings.autoSpeakPatient
@@ -391,29 +395,35 @@ export function ConsultationVoiceBar({
             onFocus={() => setFocusedToolbarIndex(3)}
             size="xs"
             tabIndex={rovingTabIndex(3)}
+            title={settings.autoSpeakPatient
+              ? (zh ? '患者出声：已开启自动朗读（点击静音）' : 'Auto-speak on (click to mute)')
+              : (zh ? '已静音：点击开启患者回复自动朗读' : 'Muted (click to enable auto-speak)')}
             type="button"
             variant={settings.autoSpeakPatient ? 'secondary' : 'ghost'}
           >
             {settings.autoSpeakPatient
               ? <Volume2Icon aria-hidden="true" className="size-3.5" />
               : <VolumeXIcon aria-hidden="true" className="size-3.5" />}
-            <span>{settings.autoSpeakPatient ? (zh ? '患者出声' : 'Voice on') : (zh ? '已静音' : 'Muted')}</span>
+            <span className={compact ? 'hidden @[430px]/pip:inline' : undefined}>
+              {settings.autoSpeakPatient ? (zh ? '患者出声' : 'Voice on') : (zh ? '已静音' : 'Muted')}
+            </span>
           </Button>
 
           {isSpeaking ? (
             <Button
               aria-label={zh ? '停止当前患者朗读' : 'Stop patient speech'}
-              className="min-h-8 gap-1"
+              className={compact ? 'h-7 shrink-0 gap-1 px-1.5 text-xs' : 'min-h-8 gap-1'}
               data-testid="voice-interrupt-btn"
               onClick={onInterruptSpeech}
               onFocus={() => setFocusedToolbarIndex(4)}
               size="xs"
               tabIndex={rovingTabIndex(4)}
+              title={zh ? '打断患者朗读' : 'Stop patient speech'}
               type="button"
               variant="outline"
             >
               <SquareIcon aria-hidden="true" className="size-3 fill-current" />
-              <span>{zh ? '打断朗读' : 'Stop'}</span>
+              <span className={compact ? 'hidden @[470px]/pip:inline' : undefined}>{zh ? '打断朗读' : 'Stop'}</span>
             </Button>
           ) : null}
 
@@ -440,7 +450,7 @@ export function ConsultationVoiceBar({
               >
                 <SelectTrigger
                   aria-label={zh ? '选择麦克风设备' : 'Select microphone device'}
-                  className="h-8 max-w-36 bg-background px-2 text-xs text-foreground"
+                  className={compact ? 'h-7 max-w-20 bg-background px-1.5 text-[11px] text-foreground' : 'h-8 max-w-36 bg-background px-2 text-xs text-foreground'}
                   data-testid="voice-device-select"
                   size="default"
                 >
@@ -459,9 +469,11 @@ export function ConsultationVoiceBar({
             )
           })() : null}
 
-          <Badge className="text-[0.6875rem] font-normal" variant="outline">
-            {providerBadgeLabel}
-          </Badge>
+          {compact ? null : (
+            <Badge className="text-[0.6875rem] font-normal" variant="outline">
+              {providerBadgeLabel}
+            </Badge>
+          )}
         </div>
       </div>
 

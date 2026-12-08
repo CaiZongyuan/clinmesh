@@ -415,6 +415,19 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
       }
     }
 
+    // Fallback: if floating consultation window is already open and target refers to consultation, return it directly
+    if (scoreTargetMatch('consultation', '问诊记录', expandTargetAliases(target)) >= 60 && typeof document !== 'undefined') {
+      const floating = document.querySelector<HTMLElement>('[data-consultation-pip]')
+      if (floating && !isHiddenFromAgent(floating)) {
+        return {
+          ok: true,
+          matchedLabel: '问诊记录',
+          matchedValue: 'consultation',
+          targetElement: floating,
+        }
+      }
+    }
+
     // Fallback: locate a safe non-confirm button/tab in <main>
     const el = findVisibleElementInMain(target, 'tab')
     if (el && !el.hasAttribute('data-agent-confirm') && !el.closest('[data-agent-confirm]') && !isHiddenFromAgent(el)) {

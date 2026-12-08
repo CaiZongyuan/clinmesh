@@ -741,6 +741,11 @@ function MessageScrollerProvider({
     const update = () => {
       if (flushPendingScroll()) return
       if (prevCount === 0) {
+        for (const item of items) {
+          if (item.dataset["scrollAnchor"] === "true") {
+            handledAnchorsRef.current.add(item)
+          }
+        }
         if (
           applyDefaultScrollPosition() ||
           (items.length > 0 &&
@@ -800,11 +805,18 @@ function MessageScrollerProvider({
         }
       }
       if (items.length === prevCount) {
-        const newAnchor = items.find(
-          (el) =>
-            el.dataset["scrollAnchor"] === "true" &&
-            !handledAnchorsRef.current.has(el)
-        )
+        let newAnchor: HTMLElement | undefined
+        for (let i = items.length - 1; i >= 0; i -= 1) {
+          const candidate = items[i]
+          if (
+            candidate &&
+            candidate.dataset["scrollAnchor"] === "true" &&
+            !handledAnchorsRef.current.has(candidate)
+          ) {
+            newAnchor = candidate
+            break
+          }
+        }
         if (newAnchor) {
           scrollToElement(
             newAnchor,

@@ -34,6 +34,7 @@ import { DoctorCompletionActionBar } from './doctor-completion-action.tsx'
 import { DoctorDraftMarksProvider } from './doctor-draft-fields.tsx'
 import { DoctorPreparationProvider } from './doctor-preparation-state.tsx'
 import { DoctorQueueModule } from './doctor-queue-module.tsx'
+import { useFloatingConsultationStore } from './floating-consultation-store.ts'
 import { insertImagingReportSummary } from './imaging-report-summary.ts'
 import { DoctorCaseDetailRegion, DoctorWorkspaceLayout } from './responsive-layout.tsx'
 import { useActiveEncounterStore } from '../../shell/active-encounter-context.tsx'
@@ -193,6 +194,8 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
   } = model
   const [completionReview, setCompletionReview] = useState<{ caseId: string; signature: string }>()
   useEffect(() => { setCompletionReview(undefined) }, [pageScope])
+  const [consultationPillHost, setConsultationPillHost] = useState<HTMLDivElement | null>(null)
+  const floatingConsultationExpanded = useFloatingConsultationStore(state => state.expanded)
   const setActiveEncounter = useActiveEncounterStore(state => state.setActiveEncounter)
   const clearActiveEncounter = useActiveEncounterStore(state => state.clearActiveEncounter)
   useEffect(() => {
@@ -231,6 +234,8 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
     pending: completeCaseEncounter.isPending && completeCaseEncounter.variables?.caseId === activeCaseId,
     success: completeCaseEncounter.isSuccess && completeCaseEncounter.variables?.caseId === activeCaseId,
   }
+  const dockConsultationPill = consulting && !completionAction.success
+    && !(completionReview !== undefined && completionReview.caseId === activeCaseId && completion.data !== undefined)
   return (
     <DoctorDraftMarksProvider><DoctorPreparationProvider session={session} detail={detailUnavailable ? undefined : detail.data} scope={pageScope}
       inputRevision={recommendationRevision}
@@ -268,6 +273,7 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
                 : undefined)
             : undefined
           return <WorkspaceActionBar
+            center={floatingConsultationExpanded ? undefined : <div className="min-w-0" ref={setConsultationPillHost} />}
             reason={recordReason}
             action={<div className="flex flex-wrap items-center gap-2">
               {showRecordSignBar && currentClinicalDocument !== undefined ? <>
@@ -384,6 +390,7 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
             <Empty className="min-h-44 border"><EmptyHeader><EmptyMedia variant="icon"><ClipboardPenIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>{messages.noConsultationCases}</EmptyTitle></EmptyHeader></Empty>
           ) : (
             <CaseDetail
+              pillContainer={dockConsultationPill ? consultationPillHost : (completionReview !== undefined || completionAction.success) ? null : undefined}
               investigationActionContext={{ session, caseId: detail.data.caseId, patientId: detail.data.patient.id,
                 encounterId: detail.data.encounter.id, patientName: detail.data.patient.name,
                 onChanged: () => refreshCaseById(detail.data.caseId) }}
