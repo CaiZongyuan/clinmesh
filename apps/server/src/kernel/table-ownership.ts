@@ -59,6 +59,8 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   fhir_history: { owner: 'kernel' },
   fhir_resource: { owner: 'kernel' },
   fhir_sp_string: { owner: 'kernel' },
+  inbound_dead_letter: { owner: 'kernel' },
+  inbound_feed_cursor: { owner: 'kernel' },
   outbox_event: { owner: 'kernel' },
   runtime_metadata: { owner: 'kernel' },
   scenario_epoch_state: { owner: 'kernel' }, // Business Clock 状态表（保留既有表名与列结构）

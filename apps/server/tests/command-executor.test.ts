@@ -632,6 +632,7 @@ describe('CommandExecutor', () => {
       '0138_fhir-resource-source-module.sql',
       '0139_hospital-concept-mapping.sql',
       '0140_outpatient-intake-and-payment-policies.sql',
+      '0141_inbound-reliability-and-system-background.sql',
     ])
 
     const upgradedResult = executor.execute({

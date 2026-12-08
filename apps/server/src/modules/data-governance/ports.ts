@@ -29,6 +29,8 @@ import {
   type CapabilityMatrixItem,
   type CapabilityMatrixResponse,
   type CapabilityPluginStatus,
+  type CapabilityPortKey,
+  type CapabilitySyncStatus,
   type ClinMeshModuleId,
   type DeploymentPolicy,
   type DeploymentPolicyResponse,
@@ -266,8 +268,15 @@ export interface DataGovernancePort {
     readonly activation: CatalogPackActivationRecord
     readonly effectiveFor: 'next-epoch'
   }>
-  getAssemblyProfile(): AssemblyProfileView
-  getCapabilities(options?: { readonly roleCode?: string | undefined }): CapabilityMatrixResponse
+  getAssemblyProfile(scope?: { readonly workspaceId: string; readonly epoch: string }): AssemblyProfileView
+  getCapabilities(options?: {
+    readonly roleCode?: string | undefined
+    readonly workspaceId?: string | undefined
+    readonly epoch?: string | undefined
+  }): CapabilityMatrixResponse
+  setPortSyncStatusProvider?(
+    provider: ((scope?: { readonly workspaceId: string; readonly epoch: string }) => Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>) | undefined,
+  ): void
   getDeploymentPolicy(): DeploymentPolicyResponse
   updateDeploymentPolicy(
     actor: ActorContext,

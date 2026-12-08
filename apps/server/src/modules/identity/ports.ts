@@ -28,9 +28,13 @@ import {
   type SyntheticAccountEmail,
 } from './domain/accounts.ts'
 import {
+  BACKGROUND_SYSTEM_PRINCIPAL,
   DIAGNOSTIC_SYSTEM_PRINCIPALS,
+  SYSTEM_BACKGROUND_ACTOR_ID,
+  WORKSPACE_SYSTEM_PRINCIPALS,
   type DiagnosticSystemActorId,
   type SystemPrincipalDefinition,
+  type WorkspaceSystemActorId,
 } from './domain/system-principals.ts'
 
 export type AgentCapabilityContext = z.infer<typeof agentCapabilityContextSchema>
@@ -42,15 +46,19 @@ export type AgentClientList = z.infer<typeof agentClientListSchema>
 export type RevokedAgentCapabilityGrant = z.infer<typeof revokedAgentCapabilityGrantSchema>
 
 export {
+  BACKGROUND_SYSTEM_PRINCIPAL,
   DEFAULT_DEMO_PASSWORD,
   DIAGNOSTIC_SYSTEM_PRINCIPALS,
   IdentityError,
+  SYSTEM_BACKGROUND_ACTOR_ID,
+  WORKSPACE_SYSTEM_PRINCIPALS,
   syntheticAccounts,
   type DiagnosticSystemActorId,
   type IdentityErrorCode,
   type SyntheticAccountDefinition,
   type SyntheticAccountEmail,
   type SystemPrincipalDefinition,
+  type WorkspaceSystemActorId,
 }
 
 export type ResolvedSessionContext = Omit<SessionContext, 'actor' | 'worldMode'> & {
@@ -67,6 +75,8 @@ export interface ProvisionDiagnosticSystemActorsInput {
   readonly createdAt?: string
   readonly workspaceId: string
 }
+
+export type ProvisionWorkspaceSystemActorsInput = ProvisionDiagnosticSystemActorsInput
 
 export interface ResolveSystemActorInput {
   readonly actorId: string
@@ -110,6 +120,7 @@ export interface IdentityPort {
   resolveSystemActor(input: ResolveSystemActorInput): ActorContext
   resolveAgentCapabilityContext(headers: Headers): Promise<AgentCapabilityContext>
   provisionDiagnosticSystemActors(input: ProvisionDiagnosticSystemActorsInput): void
+  provisionWorkspaceSystemActors?(input: ProvisionWorkspaceSystemActorsInput): void
   seedSyntheticAccounts(input: SeedSyntheticAccountsInput): Promise<void>
   selectRole(headers: Headers, practitionerRoleId: string): Promise<ResolvedSessionContext>
   resolveSessionContext(headers: Headers): Promise<ResolvedSessionContext>

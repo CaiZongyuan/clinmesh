@@ -13,6 +13,7 @@ import {
   CAPABILITY_ACCESS_LEVELS,
   CAPABILITY_PORT_KEYS,
   CAPABILITY_PROVIDERS,
+  CAPABILITY_SYNC_STATUSES,
   DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
   DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
   DEPLOYMENT_POLICY_ERROR_CODE,
@@ -80,6 +81,7 @@ export {
   CAPABILITY_ACCESS_LEVELS,
   CAPABILITY_PORT_KEYS,
   CAPABILITY_PROVIDERS,
+  CAPABILITY_SYNC_STATUSES,
   CLINMESH_MODULE_CATALOG,
   CLINMESH_MODULE_CATALOG_BY_ID,
   CLINMESH_MODULE_IDS,
@@ -174,8 +176,11 @@ export function computeCapabilityReadOnly(
 
 export function buildCapabilityMatrix(
   bindings: CapabilityBindings,
+  syncStatusByPort?: Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>,
 ): readonly CapabilityMatrixItem[] {
   return CAPABILITY_PORT_KEYS.map((portKey) => {
+    const syncStatus = syncStatusByPort?.[portKey]
+    const syncStatusField = syncStatus === undefined ? {} : { syncStatus }
     const binding = bindings[portKey]
     if (binding === undefined) {
       return {
@@ -184,6 +189,7 @@ export function buildCapabilityMatrix(
         accessLevel: 'L0.5-upload' as const,
         readOnly: true,
         sourceLabelZh: DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
+        ...syncStatusField,
       }
     }
     return {
@@ -192,6 +198,7 @@ export function buildCapabilityMatrix(
       accessLevel: binding.accessLevel,
       readOnly: computeCapabilityReadOnly(binding.provider, binding.accessLevel),
       sourceLabelZh: binding.sourceLabelZh,
+      ...syncStatusField,
     }
   })
 }

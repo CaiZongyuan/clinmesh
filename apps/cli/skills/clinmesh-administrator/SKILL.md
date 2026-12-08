@@ -142,3 +142,37 @@ clinmesh command receipt get --operation-id identity.staff-account.create --idem
 - `identity.staff-account.create`（`POST /api/his/v1/identity/staff-accounts`）在 `hisOperationCatalog` 中为 `risk: 'high-risk-write'`、`roles: ['administrator']`、`identities: ['human']`、`worlds: ['sandbox', 'live']`：**仅允许人类管理员执行，严禁任何 Agent 调用（含 `sandbox` 下的 `evaluation` 授权，CLI 本地预检以退出码 `3`、服务端授权签发与网关均以 `403 OPERATION_IDENTITY_NOT_ALLOWED` 拒绝）**；人类 CLI 执行必须显式传 `--yes`。
 - 所有岗位均必选所属科室 `departmentId`（选择医院本级机构表示“全院出诊”，支持在同一请求中配置多条岗位行以支持多科室执业）；住院医生（`inpatient-doctor`）与病区护士（`ward-nurse`）必选所属病区 `wardId`（缺省分别返回 `400 STAFF_DEPARTMENT_REQUIRED` / `400 STAFF_WARD_REQUIRED`）。
 - 创建成功响应仅一次返回 24 小时有效、单次消费的一次性激活码（系统不存储明文激活码，仅在 `verification` 表保存 SHA-256 哈希，回执与日志均不含明文激活码）。管理员将激活码交付职工后，由职工本人访问 `/activate` 自行设置至少 12 位密码（不设字符类别限制）完成激活；激活成功时原子删除哈希记录，重放返回 `400 ACTIVATION_CODE_INVALID`，超时返回 `410 ACTIVATION_CODE_EXPIRED`。
+
+## 入站可靠性治理（数据源游标、缺口补拉与死信队列）
+
+管理员与白名单系统主体可通过内核入站可靠性操作目录查询外部数据源游标与死信队列、触发按编号／序号补拉及重试单条死信；原始报文仅存于服务端二进制存储并在保留期满后清扫，查询与日志均仅返回 `payloadSha256` 与元数据，绝不返回原始报文。心跳中断会实时反映在 `GET /api/assembly/v1/capabilities` 对应端口的 `syncStatus: "interrupted"`。
+
+```bash
+clinmesh admin inbound sources list
+clinmesh admin inbound sources list --port-key diagnostic-report-feed --source-system reference-hospital-lis
+clinmesh admin inbound dead-letters list --status pending --limit 50 --offset 0
+clinmesh admin inbound backfill trigger --input @inbound-backfill.json --idempotency-key <key>
+clinmesh admin inbound dead-letters retry --dead-letter-id <dead-letter-id> --idempotency-key <key>
+clinmesh admin inbound dead-letters discard --dead-letter-id <dead-letter-id> --resolution-note "已由院内对端重发并核验" --idempotency-key <key> --yes
+clinmesh command receipt get --operation-id inbound.backfill.trigger --idempotency-key <key>
+clinmesh command receipt get --operation-id inbound.dead-letter.retry --idempotency-key <key>
+clinmesh command receipt get --operation-id inbound.dead-letter.discard --idempotency-key <key>
+```
+
+`inbound-backfill.json` 示例：
+
+```json
+{
+  "portKey": "diagnostic-report-feed",
+  "sourceSystem": "reference-hospital-lis",
+  "fromSequence": 2,
+  "toSequence": 4,
+  "reason": "补拉序号缺口"
+}
+```
+
+权限与恢复契约：
+
+- `inbound.sources.list` 与 `inbound.dead-letters.list` 为 `mode: 'query'`、`risk: 'read'`、`identities: ['agent', 'human', 'system']`、`roles: ['administrator']`、`worlds: ['sandbox', 'live']`。待处理死信默认使用 `status: 'pending'`（严格匹配部分索引谓词 `status IN ('open', 'retrying')`）。
+- `inbound.backfill.trigger` 与 `inbound.dead-letter.retry` 为 `mode: 'command'`、`risk: 'write'`、`identities: ['human', 'system']`、`roles: ['administrator']`。死信重试在二进制原文已过 30 天保留期或备份恢复缺失时，若对端支持按编号或序号回查，会自动回退补拉（可通过 `--source-id` 指定权威编号）；失败则累加 `attemptCount` 并顺延 `retainUntil`。
+- `inbound.dead-letter.discard` 为 `mode: 'command'`、`risk: 'high-risk-write'`、`identities: ['human']`、`roles: ['administrator']`：因丢弃可能导致外部报告不再入账，仅允许人类管理员显式传 `--yes` 确认，并在同一事务记录 `resolvedByActorId` 与顺延 `retainUntil`；任何智能体（含 `assist` 与 `sandbox` `evaluation` 授权）及系统主体均被拒绝并返回 `403 OPERATION_IDENTITY_NOT_ALLOWED`。已解决或已丢弃的死信行不可变，重复操作返回 `409 DEAD_LETTER_ALREADY_CLOSED`；不存在返回 `404 DEAD_LETTER_NOT_FOUND`；对同步查询端口触发入站操作返回 `400 INBOUND_PORT_NOT_SUPPORTED`。

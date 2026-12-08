@@ -79,6 +79,10 @@ export function createDataGovernanceModule(options: CreateDataGovernanceModuleOp
           if (dataGovernance instanceof DataGovernanceService) {
             dataGovernance.setBootedModuleHostModules(linkContext.bootedModules)
           }
+          const inboundReliability = linkContext.kernel.inboundReliability
+          if (inboundReliability !== undefined) {
+            dataGovernance.setPortSyncStatusProvider?.(scope => inboundReliability.getPortSyncStatuses(scope))
+          }
         },
         start() {
           if (options.syncOnBoot !== false) {

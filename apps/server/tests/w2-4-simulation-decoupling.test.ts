@@ -45,6 +45,7 @@ import {
   createDiagnosticsRouter,
   type DiagnosticsPort,
 } from '../src/modules/diagnostics/index.ts'
+import { provisionWorkspaceSystemActors } from '../src/modules/identity/index.ts'
 import type { IdentityPort } from '../src/modules/identity/ports.ts'
 import { PHARMACY_OUTBOX_HANDLER_KINDS } from '../src/modules/pharmacy/index.ts'
 import {
@@ -178,6 +179,7 @@ describe('Preview W2-4: simulation decoupling, background processors, business c
           workspace_id, epoch, item_id, code_system, code, name_zh, name_en, version, active
         ) VALUES ('ws-0137', 'epoch-1', 'diag-0137', 'icd-10', 'I10', '高血压', 'Hypertension', 1, 1)
       `).run()
+      provisionWorkspaceSystemActors(database, { workspaceId: 'ws-0137' })
     }
 
     const preDir = join(dir, 'pre-0137')
@@ -244,7 +246,7 @@ describe('Preview W2-4: simulation decoupling, background processors, business c
     seedDeterministicState(legacyDb)
 
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [targetMigration, '0138_fhir-resource-source-module.sql', '0139_hospital-concept-mapping.sql', '0140_outpatient-intake-and-payment-policies.sql'],
+      applied: [targetMigration, '0138_fhir-resource-source-module.sql', '0139_hospital-concept-mapping.sql', '0140_outpatient-intake-and-payment-policies.sql', '0141_inbound-reliability-and-system-background.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDb.diagnostics().foreignKeys).toBe(true)

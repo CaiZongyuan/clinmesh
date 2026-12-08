@@ -34,6 +34,7 @@ export const hisOperationHandlerOwnerSchema = z.enum([
   'DataGovernanceService',
   'FhirCapabilities',
   'FhirRepository',
+  'InboundReliabilityService',
   'LaboratoryServicePublisher',
   'ReferenceDataService',
   'SyntheticCaseVisitService',
@@ -230,6 +231,76 @@ const operationCliMetadataList = [
     risk: 'read',
     roles: ['administrator'],
     summary: '列出当前已挂载的离线参考数据发行版及其校验与来源摘要',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'inbound', 'sources', 'list'],
+    id: 'inbound.sources.list',
+    identities: ['agent', 'human', 'system'],
+    mode: 'query',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'none',
+    },
+    risk: 'read',
+    roles: ['administrator'],
+    summary: '查询各入站数据源游标、心跳同步状态（syncStatus）、缺口区间、补拉状态与待处理死信计数',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'inbound', 'dead-letters', 'list'],
+    id: 'inbound.dead-letters.list',
+    identities: ['agent', 'human', 'system'],
+    mode: 'query',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'none',
+    },
+    risk: 'read',
+    roles: ['administrator'],
+    summary: '分页查询入站死信队列元数据与哈希（默认查待处理 status IN (open, retrying)，绝不返回原始报文）',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'inbound', 'backfill', 'trigger'],
+    id: 'inbound.backfill.trigger',
+    identities: ['human', 'system'],
+    mode: 'command',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'write',
+    roles: ['administrator'],
+    summary: '按序号区间、单据编号或当前缺口触发入站数据源补拉，失败保留开始时间与错误摘要',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'inbound', 'dead-letters', 'retry'],
+    id: 'inbound.dead-letter.retry',
+    identities: ['human', 'system'],
+    mode: 'command',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'write',
+    roles: ['administrator'],
+    summary: '重试单条未决死信；若二进制原文已过期或恢复缺失且对端支持回查，则自动回退按编号或序号补拉',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'inbound', 'dead-letters', 'discard'],
+    id: 'inbound.dead-letter.discard',
+    identities: ['human'],
+    mode: 'command',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'high-risk-write',
+    roles: ['administrator'],
+    summary: '丢弃单条未决死信（high-risk-write，仅限人类管理员确认并记录操作者与顺延保留期限，拒绝智能体与系统主体）',
     version: 1,
   },
   {
@@ -3293,6 +3364,11 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'admin.disease-packs.activate': 'clinmesh-administrator',
   'admin.deployment-policy.read': 'clinmesh-administrator',
   'admin.deployment-policy.update': 'clinmesh-administrator',
+  'inbound.sources.list': 'clinmesh-administrator',
+  'inbound.dead-letters.list': 'clinmesh-administrator',
+  'inbound.backfill.trigger': 'clinmesh-administrator',
+  'inbound.dead-letter.retry': 'clinmesh-administrator',
+  'inbound.dead-letter.discard': 'clinmesh-administrator',
   'service.complete': 'clinmesh-doctor',
   'service.order': 'clinmesh-doctor',
   'triage.queue.list': 'clinmesh-triage',
@@ -3324,6 +3400,7 @@ function handlerOwnerFor(
   if (operation.id.startsWith('identity.')) {
     return 'IdentityService'
   }
+  if (operation.id.startsWith('inbound.')) return 'InboundReliabilityService'
   if (operation.id.startsWith('identity-quarantine.') || operation.id.startsWith('local-ingestion.')) {
     return 'LocalSourceIngestionService'
   }
@@ -3376,6 +3453,11 @@ export function assertHisOperationIdentityInvariants(
 const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule>> = {
   // kernel
   'command.receipt.get': 'kernel',
+  'inbound.sources.list': 'kernel',
+  'inbound.dead-letters.list': 'kernel',
+  'inbound.backfill.trigger': 'kernel',
+  'inbound.dead-letter.retry': 'kernel',
+  'inbound.dead-letter.discard': 'kernel',
   'workspace.clock.read': 'kernel',
   // data-governance
   'admin.deployment-policy.read': 'data-governance',

@@ -864,7 +864,7 @@ describe('HIS operation catalog', () => {
     }
 
     expect(counts).toEqual({
-      'clinmesh-administrator': 20,
+      'clinmesh-administrator': 25,
       'clinmesh-billing': 18,
       'clinmesh-doctor': 81,
       'clinmesh-fhir': 5,
@@ -922,13 +922,26 @@ describe('HIS operation catalog', () => {
     // recovery exception clinicalDocumentOperationIds.cancelSign (['agent', 'human']), keep all
     // query & preview operations at ['agent', 'human'], satisfy permanent identity invariants,
     // and never declare a second per-world identity list.
+    const systemAllowedQueryIds = new Set([
+      'inbound.sources.list',
+      'inbound.dead-letters.list',
+    ])
+    const systemAllowedWriteIds = new Set([
+      'inbound.backfill.trigger',
+      'inbound.dead-letter.retry',
+    ])
+
     for (const operation of operations) {
       expect(operation.identities.length, operation.id).toBeGreaterThan(0)
       expect([...new Set(operation.identities)], operation.id).toEqual(operation.identities)
       for (const identity of operation.identities) {
         expect(hisOperationIdentitySchema.safeParse(identity).success, `${operation.id}: ${identity}`).toBe(true)
       }
-      if (operation.mode === 'query' || operation.mode === 'preview' || operation.mode === 'propose') {
+      if (systemAllowedQueryIds.has(operation.id)) {
+        expect(operation.identities, operation.id).toEqual(['agent', 'human', 'system'])
+      } else if (systemAllowedWriteIds.has(operation.id)) {
+        expect(operation.identities, operation.id).toEqual(['human', 'system'])
+      } else if (operation.mode === 'query' || operation.mode === 'preview' || operation.mode === 'propose') {
         expect(operation.identities, operation.id).toEqual(['agent', 'human'])
       } else if (operation.id === clinicalDocumentOperationIds.cancelSign) {
         expect(operation.identities, operation.id).toEqual(['agent', 'human'])
@@ -1017,6 +1030,37 @@ describe('HIS operation catalog', () => {
       expect(getHisOperation(id), id).toMatchObject({
         mode: 'preview',
         risk: 'write',
+        worlds: ['sandbox', 'live'],
+      })
+    }
+    expect(getHisOperation('inbound.dead-letter.discard')).toMatchObject({
+      cliPath: ['admin', 'inbound', 'dead-letters', 'discard'],
+      commandOperation: 'inbound.dead-letter.discard',
+      handlerOwner: 'InboundReliabilityService',
+      http: { method: 'POST', path: '/api/his/v1/inbound/dead-letters/:deadLetterId/actions/discard' },
+      identities: ['human'],
+      mode: 'command',
+      ownerModule: 'kernel',
+      requirements: { expectedVersions: false, idempotency: 'required' },
+      risk: 'high-risk-write',
+      roles: ['administrator'],
+      skill: 'clinmesh-administrator',
+      worlds: ['sandbox', 'live'],
+    })
+    for (const [id, mode, risk, identities] of [
+      ['inbound.sources.list', 'query', 'read', ['agent', 'human', 'system']],
+      ['inbound.dead-letters.list', 'query', 'read', ['agent', 'human', 'system']],
+      ['inbound.backfill.trigger', 'command', 'write', ['human', 'system']],
+      ['inbound.dead-letter.retry', 'command', 'write', ['human', 'system']],
+    ] as const) {
+      expect(getHisOperation(id), id).toMatchObject({
+        handlerOwner: 'InboundReliabilityService',
+        identities: [...identities],
+        mode,
+        ownerModule: 'kernel',
+        risk,
+        roles: ['administrator'],
+        skill: 'clinmesh-administrator',
         worlds: ['sandbox', 'live'],
       })
     }

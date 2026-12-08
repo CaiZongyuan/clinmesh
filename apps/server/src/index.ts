@@ -51,6 +51,9 @@ async function main(): Promise<void> {
     }),
     imagingAssetDirectory: resolve(config.imagingAssetDirectory),
     imagingCatalogDirectory: resolve(config.imagingCatalogDirectory),
+    inboundReliability: {
+      deadLetterRetentionDays: config.inboundDeadLetterRetentionDays,
+    },
     pathologyAssetDirectory: resolve(config.pathologyAssetDirectory),
     pathologyCatalogDirectory: resolve(config.pathologyCatalogDirectory),
     localProviders: { enabled: config.localCliProvidersEnabled },

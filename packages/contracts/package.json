@@ -64,6 +64,7 @@
     "./agent-output-scorer": "./src/agent-output-scorer.ts",
     "./voice": "./src/voice.ts",
     "./data-foundation": "./src/data-foundation.ts",
+    "./inbound-reliability": "./src/inbound-reliability.ts",
     "./narrow-ports": "./src/narrow-ports.ts",
     "./runtime-assembly": "./src/runtime-assembly.ts",
     "./staff-accounts": "./src/staff-accounts.ts"

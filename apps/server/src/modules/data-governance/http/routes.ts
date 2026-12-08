@@ -240,7 +240,11 @@ export function createDataGovernanceRouter(deps: DataGovernanceRouterDeps): Hono
         context.req.raw.method,
         context.req.path,
       )
-      return context.json(dataGovernance.getCapabilities({ roleCode: actor.roleCode }))
+      return context.json(dataGovernance.getCapabilities({
+        roleCode: actor.roleCode,
+        workspaceId: actor.workspaceId,
+        epoch: actor.epoch,
+      }))
     } catch (error) {
       return dataGovernanceErrorResponse(context, error)
     }
@@ -372,8 +376,11 @@ export function createDataGovernanceRouter(deps: DataGovernanceRouterDeps): Hono
 
   router.get('/api/assembly/v1/profile', async (context) => {
     try {
-      await requireAdministrator(identity, context)
-      return context.json(dataGovernance.getAssemblyProfile())
+      const actor = await requireAdministrator(identity, context)
+      return context.json(dataGovernance.getAssemblyProfile({
+        workspaceId: actor.workspaceId,
+        epoch: actor.epoch,
+      }))
     } catch (error) {
       return dataGovernanceErrorResponse(context, error)
     }

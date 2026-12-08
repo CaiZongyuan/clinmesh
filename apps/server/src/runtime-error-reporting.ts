@@ -1,6 +1,7 @@
 type RuntimeErrorScope =
   | 'agent-runtime'
   | 'http'
+  | 'inbound-dead-letter-retention'
   | 'laboratory-service-publication-dispatch'
   | 'model-usage-retention'
   | 'outbox-dispatch'

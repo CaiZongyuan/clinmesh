@@ -26,6 +26,7 @@ import {
   type CapabilityPluginStatus,
   type CapabilityPortKey,
   type CapabilityScope,
+  type CapabilitySyncStatus,
   type ClinMeshModuleId,
   type CommandExecutor,
   type DeploymentPolicy,
@@ -221,6 +222,10 @@ export interface DataGovernanceServiceOptions extends DataFoundationAdapterOptio
   readonly isPluginInstalled?: ((id: ClinMeshModuleId) => boolean) | undefined
   readonly workspaceId?: string
   readonly onSupervisedRestart?: SupervisedRestartHandler
+  /** Optional provider supplying real-time inbound port `syncStatus` (`'ok' | 'interrupted'`). */
+  readonly portSyncStatusProvider?: (
+    scope?: { readonly workspaceId: string; readonly epoch: string },
+  ) => Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>
   /** When `false` (e.g. explicit slice boot), keeps the seeded initial profile in memory without persisting it to disk. */
   readonly persistInitialProfile?: boolean
 }
@@ -240,6 +245,9 @@ export class DataGovernanceService implements DataGovernancePort {
   #bootRollback: BootRollbackRecord | undefined
   readonly #onSupervisedRestart: SupervisedRestartHandler | undefined
   readonly #now: () => Date
+  #portSyncStatusProvider: (
+    (scope?: { readonly workspaceId: string; readonly epoch: string }) => Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>
+  ) | undefined
   #activeBootProfile: RuntimeAssemblyProfile
 
   constructor(options: DataGovernanceServiceOptions) {
@@ -252,6 +260,7 @@ export class DataGovernanceService implements DataGovernancePort {
       this.#commands = options.commands
       this.#bootedModuleHostModules = [...(options.bootedModuleHostModules ?? ['identity', 'hospital-catalog', 'data-governance'])]
       this.#onSupervisedRestart = options.onSupervisedRestart
+      this.#portSyncStatusProvider = options.portSyncStatusProvider
       this.#now = options.now ?? (() => new Date())
 
       // Wire DataCatalogStore and installed pack payload resolution into HospitalCatalogPort.
@@ -353,6 +362,12 @@ export class DataGovernanceService implements DataGovernancePort {
 
   setBootedModuleHostModules(modules: readonly ClinMeshModuleId[]): void {
     this.#bootedModuleHostModules = [...modules]
+  }
+
+  setPortSyncStatusProvider(
+    provider: ((scope?: { readonly workspaceId: string; readonly epoch: string }) => Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>) | undefined,
+  ): void {
+    this.#portSyncStatusProvider = provider
   }
 
   setBootSafeModeState(safeMode: boolean, lastBootRollback?: BootRollbackRecord): void {
@@ -912,7 +927,7 @@ export class DataGovernanceService implements DataGovernancePort {
     }
   }
 
-  getAssemblyProfile(): AssemblyProfileView {
+  getAssemblyProfile(scope?: { readonly workspaceId: string; readonly epoch: string }): AssemblyProfileView {
     const desiredProfile = this.#adapter.assemblyStore.read() ?? this.#activeBootProfile
     const diff = diffAssemblyChanges(this.#activeBootProfile, desiredProfile)
     const activeSet = new Set<ClinMeshModuleId>(this.#activeBootProfile.enabledModules)
@@ -952,7 +967,10 @@ export class DataGovernanceService implements DataGovernancePort {
       activeModules: [...this.#activeBootProfile.enabledModules],
       bootedModuleHostModules: [...this.#bootedModuleHostModules],
       desiredProfile,
-      capabilityMatrix: buildCapabilityMatrix(this.#activeBootProfile.capabilityBindings),
+      capabilityMatrix: buildCapabilityMatrix(
+        this.#activeBootProfile.capabilityBindings,
+        this.#portSyncStatusProvider?.(scope),
+      ),
       deploymentPolicy: this.#deploymentPolicy.getPolicy(),
       plugins: this.#buildPluginCapabilities(bootedSet),
       launchSignature: 'disabled',
@@ -980,7 +998,11 @@ export class DataGovernanceService implements DataGovernancePort {
       }))
   }
 
-  getCapabilities(options: { readonly roleCode?: string | undefined } = {}): CapabilityMatrixResponse {
+  getCapabilities(options: {
+    readonly roleCode?: string | undefined
+    readonly workspaceId?: string | undefined
+    readonly epoch?: string | undefined
+  } = {}): CapabilityMatrixResponse {
     const bootedSet = new Set<ClinMeshModuleId>(this.#bootedModuleHostModules)
     const effectiveBindings: CapabilityBindings = {}
     const internalOwnersByPort: Readonly<Record<CapabilityPortKey, readonly ClinMeshModuleId[]>> = {
@@ -1011,8 +1033,11 @@ export class DataGovernanceService implements DataGovernancePort {
       }
       effectiveBindings[portKey] = binding
     }
+    const scope = options.workspaceId !== undefined && options.epoch !== undefined
+      ? { workspaceId: options.workspaceId, epoch: options.epoch }
+      : undefined
     return capabilityMatrixResponseSchema.parse({
-      items: buildCapabilityMatrix(effectiveBindings),
+      items: buildCapabilityMatrix(effectiveBindings, this.#portSyncStatusProvider?.(scope)),
       plugins: this.#buildPluginCapabilities(bootedSet),
       deploymentPolicy: this.#deploymentPolicy.toCapabilityMatrixItems(options),
       launchSignature: 'disabled',

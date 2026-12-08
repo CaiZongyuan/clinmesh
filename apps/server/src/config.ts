@@ -73,6 +73,7 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_DRG_RULES_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_DRG_RULES_REVIEW_PATH: z.string().trim().min(1).optional(),
   CLINMESH_HOST: z.string().trim().min(1).default('127.0.0.1'),
+  CLINMESH_INBOUND_DEAD_LETTER_RETENTION_DAYS: boundedPositiveIntEnv(30, 1, 3_650),
   CLINMESH_IMAGING_ASSET_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_IMAGING_CATALOG_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_PATHOLOGY_ASSET_DIRECTORY: z.string().trim().min(1).optional(),
@@ -231,6 +232,7 @@ export interface ServerConfig {
   drgRulesDirectory?: string
   drgRulesReviewPath?: string
   hostname: string
+  inboundDeadLetterRetentionDays: number
   imagingAssetDirectory: string
   imagingCatalogDirectory: string
   pathologyAssetDirectory: string
@@ -460,6 +462,7 @@ export function readServerConfig(
       drgRulesReviewPath: parsed.CLINMESH_DRG_RULES_REVIEW_PATH!,
     }),
     hostname: parsed.CLINMESH_HOST,
+    inboundDeadLetterRetentionDays: parsed.CLINMESH_INBOUND_DEAD_LETTER_RETENTION_DAYS,
     imagingAssetDirectory: parsed.CLINMESH_IMAGING_ASSET_DIRECTORY ?? defaultImagingAssetDirectory,
     imagingCatalogDirectory: parsed.CLINMESH_IMAGING_CATALOG_DIRECTORY ?? defaultImagingCatalogDirectory,
     pathologyAssetDirectory: parsed.CLINMESH_PATHOLOGY_ASSET_DIRECTORY ?? defaultPathologyAssetDirectory,

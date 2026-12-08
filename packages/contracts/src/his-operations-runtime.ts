@@ -1,4 +1,16 @@
 import {
+  inboundBackfillTriggerInputSchema,
+  inboundBackfillTriggerResponseSchema,
+  inboundDeadLetterDiscardInputSchema,
+  inboundDeadLetterDiscardResponseSchema,
+  inboundDeadLetterRetryInputSchema,
+  inboundDeadLetterRetryResponseSchema,
+  inboundDeadLettersListInputSchema,
+  inboundDeadLettersListResponseSchema,
+  inboundSourcesListInputSchema,
+  inboundSourcesListResponseSchema,
+} from './inbound-reliability.ts'
+import {
   deploymentPolicyResponseSchema,
   updateDeploymentPolicyRequestSchema,
   updateDeploymentPolicyResponseSchema,
@@ -2508,6 +2520,54 @@ const rawOperationRuntimeDefinitions = [
     http: { method: 'POST', path: '/api/his/v1/inpatient/referrals', encodeBody: raw => ({ input: inpatientReferralInputSchema.parse(raw) }) },
     input: inpatientReferralInputSchema,
     output: inpatientReferralResponseSchema,
+  },
+  {
+    id: 'inbound.sources.list',
+    http: { method: 'GET', path: '/api/his/v1/inbound/sources' },
+    input: inboundSourcesListInputSchema,
+    output: inboundSourcesListResponseSchema,
+  },
+  {
+    id: 'inbound.dead-letters.list',
+    http: { method: 'GET', path: '/api/his/v1/inbound/dead-letters' },
+    input: inboundDeadLettersListInputSchema,
+    output: inboundDeadLettersListResponseSchema,
+  },
+  {
+    id: 'inbound.backfill.trigger',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/inbound/sources/actions/backfill',
+      encodeBody: (raw: unknown) => ({ input: inboundBackfillTriggerInputSchema.parse(raw) }),
+    },
+    input: inboundBackfillTriggerInputSchema,
+    output: inboundBackfillTriggerResponseSchema,
+  },
+  {
+    id: 'inbound.dead-letter.retry',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/inbound/dead-letters/:deadLetterId/actions/retry',
+      encodeBody: (raw: unknown) => {
+        const { deadLetterId: _deadLetterId, ...input } = inboundDeadLetterRetryInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    input: inboundDeadLetterRetryInputSchema,
+    output: inboundDeadLetterRetryResponseSchema,
+  },
+  {
+    id: 'inbound.dead-letter.discard',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/inbound/dead-letters/:deadLetterId/actions/discard',
+      encodeBody: (raw: unknown) => {
+        const { deadLetterId: _deadLetterId, ...input } = inboundDeadLetterDiscardInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    input: inboundDeadLetterDiscardInputSchema,
+    output: inboundDeadLetterDiscardResponseSchema,
   },
 ] as const satisfies readonly HisOperationRuntimeDefinition[]
 

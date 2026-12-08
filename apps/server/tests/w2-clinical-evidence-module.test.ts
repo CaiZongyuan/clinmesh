@@ -51,6 +51,7 @@ import {
   canonicalStateHash,
   restoreDatabase,
 } from '../src/infrastructure/sqlite/database.ts'
+import { provisionWorkspaceSystemActors } from '../src/modules/identity/index.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
 import {
   CLINMESH_MODULE_CATALOG_BY_ID,
@@ -1094,6 +1095,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
         scenarioId: 'w2-hash-scenario',
         scenarioRunId: 'run-1',
       })
+      provisionWorkspaceSystemActors(db, { workspaceId: 'ws-hash' })
 
       // 1. clinical_fact_verification
       db.driver.prepare(`

@@ -227,10 +227,12 @@ function canonicalFhirRows(database: ClinMeshDatabase, table: 'fhir_history' | '
   }))
 }
 
-const NON_AUTHORITATIVE_STATE_TABLES = new Set([
+export const NON_AUTHORITATIVE_STATE_TABLES: ReadonlySet<string> = new Set([
   'fhir_history',
   'fhir_resource',
   'fhir_sp_string',
+  'inbound_dead_letter',
+  'inbound_feed_cursor',
   'runtime_metadata',
   'schema_migration',
 ])

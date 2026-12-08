@@ -21,7 +21,7 @@ import {
   BETTER_AUTH_CREDENTIAL_PROVIDER_ID,
   BETTER_AUTH_LOCAL_CREDENTIAL_ISSUER,
 } from './prehashed-demo-accounts.ts'
-import { DIAGNOSTIC_SYSTEM_PRINCIPALS } from '../domain/system-principals.ts'
+import { WORKSPACE_SYSTEM_PRINCIPALS } from '../domain/system-principals.ts'
 
 const agentClientRowSchema = z.object({
   actor_id: z.string().min(1),
@@ -223,7 +223,7 @@ export class IdentityRepository {
     `).get(workspaceId, actorId))
   }
 
-  ensureDiagnosticSystemActors(input: {
+  ensureWorkspaceSystemActors(input: {
     readonly createdAt: string
     readonly workspaceId: string
   }): void {
@@ -234,10 +234,17 @@ export class IdentityRepository {
         ) VALUES (?, ?, 'system', 'active', ?)
         ON CONFLICT (workspace_id, actor_id) DO NOTHING
       `)
-      for (const principal of DIAGNOSTIC_SYSTEM_PRINCIPALS) {
+      for (const principal of WORKSPACE_SYSTEM_PRINCIPALS) {
         insertActor.run(input.workspaceId, principal.actorId, input.createdAt)
       }
     })
+  }
+
+  ensureDiagnosticSystemActors(input: {
+    readonly createdAt: string
+    readonly workspaceId: string
+  }): void {
+    this.ensureWorkspaceSystemActors(input)
   }
 
   isActorContextAuthorized(input: {

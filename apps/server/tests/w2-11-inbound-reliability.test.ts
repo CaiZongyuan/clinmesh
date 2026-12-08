@@ -1,0 +1,1430 @@
+import { randomUUID } from 'node:crypto'
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  hisOperationCatalog,
+} from '@clinmesh/contracts/his-operations'
+import {
+  INBOUND_PIPELINE_PORT_KEYS,
+  inboundBackfillTriggerResponseSchema,
+  inboundDeadLetterDiscardResponseSchema,
+  inboundDeadLetterRetryResponseSchema,
+  inboundDeadLettersListResponseSchema,
+  inboundSourcesListResponseSchema,
+} from '@clinmesh/contracts/inbound-reliability'
+import { capabilityMatrixResponseSchema } from '@clinmesh/contracts/runtime-assembly'
+import { LocalFsBlobStore } from '@clinmesh/data-foundation/storage'
+import { afterEach, describe, expect, it } from 'vitest'
+import { z } from 'zod'
+import {
+  createReferenceNarrowPortAdapterSuite,
+} from '../src/adapters/index.ts'
+import {
+  NON_AUTHORITATIVE_STATE_TABLES,
+  applyMigrations,
+  backupDatabase,
+  canonicalStateHash,
+  expectedSchemaVersion,
+  openClinMeshDatabase,
+  restoreDatabase,
+} from '../src/infrastructure/sqlite/database.ts'
+import {
+  INBOUND_DEAD_LETTER_BLOB_PREFIX,
+  InboundMessageProcessingError,
+  InboundReliabilityError,
+  WorkspaceRepository,
+  assertInboundPipelinePortKey,
+  buildDeadLetterBlobKey,
+  getTableOwner,
+  getTablesByOwner,
+  resolveInboundSystemPrincipal,
+  type InboundReliabilityTelemetryEvent,
+} from '../src/kernel/index.ts'
+import {
+  BACKGROUND_SYSTEM_PRINCIPAL,
+  IdentityError,
+  SYSTEM_BACKGROUND_ACTOR_ID,
+  WORKSPACE_SYSTEM_PRINCIPALS,
+  provisionWorkspaceSystemActors,
+} from '../src/modules/identity/index.ts'
+import {
+  createClinMeshRuntime,
+  type ClinMeshSliceRuntime,
+} from '../src/runtime.ts'
+import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
+
+const DRIZZLE_DIR = fileURLToPath(new URL('../drizzle', import.meta.url))
+const ORIGIN = 'http://localhost'
+const TEST_PASSWORD = 'Synthetic-w2-11-password-2026!'
+const TARGET_MIGRATION = '0141_inbound-reliability-and-system-background.sql'
+
+const temporaryDirectories: string[] = []
+const closeFns: Array<() => Promise<void> | void> = []
+
+afterEach(async () => {
+  while (closeFns.length > 0) {
+    const fn = closeFns.pop()!
+    await fn()
+  }
+  while (temporaryDirectories.length > 0) {
+    const dir = temporaryDirectories.pop()!
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix))
+  temporaryDirectories.push(dir)
+  return dir
+}
+
+async function signIn(
+  runtime: ClinMeshSliceRuntime,
+  email: string = 'admin@demo.clinmesh.local',
+): Promise<string> {
+  const res = await runtime.app.request('/api/auth/sign-in/email', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      origin: ORIGIN,
+    },
+    body: JSON.stringify({ email, password: TEST_PASSWORD }),
+  })
+  expect(res.status).toBe(200)
+  const setCookie = res.headers.get('set-cookie')
+  expect(setCookie).toBeTruthy()
+  return setCookie!.split(';', 1)[0]!
+}
+
+function createSliceRuntimeWithReferenceAdapters(options: {
+  readonly dir: string
+  readonly now: () => Date
+  readonly retentionDays?: number | undefined
+}) {
+  const suite = createReferenceNarrowPortAdapterSuite({ now: options.now })
+  const dbPath = join(options.dir, 'his.sqlite')
+  const dataDir = join(options.dir, 'data')
+  const runtimePromise = createClinMeshRuntime({
+    authBaseUrl: ORIGIN,
+    authSecret: 'synthetic-w2-11-inbound-reliability-secret-0123456789',
+    cursorSecret: 'synthetic-w2-11-cursor-secret-0123456789',
+    dataGovernance: {
+      blobRootDir: join(dataDir, 'blobs'),
+      catalogDatabasePath: join(dataDir, 'catalog.sqlite'),
+      packsRootDir: join(dataDir, 'packs'),
+      remoteCredentialsPath: join(dataDir, 'remote-credentials.json'),
+      runtimeAssemblyPath: join(dataDir, 'runtime-assembly.json'),
+      syncOnBoot: false,
+    },
+    databasePath: dbPath,
+    demoPassword: TEST_PASSWORD,
+    ...(options.retentionDays === undefined
+      ? {}
+      : { inboundReliability: { deadLetterRetentionDays: options.retentionDays } }),
+    migrationMode: 'apply',
+    now: options.now,
+    passwordHasher: FAST_TEST_PASSWORD_HASHER,
+    trustedOrigins: [ORIGIN],
+    assembly: {
+      capabilityScope: 'specialist-lite',
+      enabledModules: [
+        'identity',
+        'hospital-catalog',
+        'clinical-evidence',
+        'cds',
+        'outpatient',
+        'agent-runtime',
+      ],
+      externalPorts: suite.bindings,
+    },
+  })
+  return { suite, dbPath, dataDir, runtimePromise }
+}
+
+describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage, Backfill & system-background', () => {
+  it('verifies 0141 DDL constraints, 4 partial indexes (EXPLAIN QUERY PLAN), kernel ownership, system-background backfill, and 3-path canonicalStateHash determinism', async () => {
+    // 1. Table ownership & non-authoritative exclusion
+    expect(getTableOwner('inbound_feed_cursor')).toBe('kernel')
+    expect(getTableOwner('inbound_dead_letter')).toBe('kernel')
+    expect(getTablesByOwner('kernel')).toContain('inbound_feed_cursor')
+    expect(getTablesByOwner('kernel')).toContain('inbound_dead_letter')
+    expect(NON_AUTHORITATIVE_STATE_TABLES.has('inbound_feed_cursor')).toBe(true)
+    expect(NON_AUTHORITATIVE_STATE_TABLES.has('inbound_dead_letter')).toBe(true)
+
+    const dir = await makeTempDir('clinmesh-w2-11-migration-0141-')
+    const preDir = join(dir, 'pre-0141')
+    await mkdir(preDir)
+    const preFiles = (await readdir(DRIZZLE_DIR))
+      .filter(file => /^\d{4}_[a-z0-9-]+\.sql$/.test(file) && file < TARGET_MIGRATION)
+      .toSorted()
+    await Promise.all(preFiles.map(file => copyFile(join(DRIZZLE_DIR, file), join(preDir, file))))
+
+    const tsA = '2026-12-08T08:00:00.000Z'
+    const tsB = '2026-12-08T09:00:00.000Z'
+
+    const seedWorkspaces = (
+      db: ReturnType<typeof openClinMeshDatabase>,
+      provisionAllSystemActors: boolean,
+    ) => {
+      db.driver.prepare(
+        "UPDATE registration_number_authority SET authority_id = '00000000-0000-4000-8000-000000000141' WHERE singleton = 1",
+      ).run()
+      const repo = new WorkspaceRepository(db)
+      repo.install({
+        createdAt: tsA,
+        epoch: 'epoch-a',
+        scenarioId: 'inbound-0141-a',
+        scenarioRunId: 'run-a',
+        workspaceId: 'ws-alpha',
+        workspaceName: '入站可靠性工作区甲',
+      })
+      repo.install({
+        createdAt: tsB,
+        epoch: 'epoch-b',
+        scenarioId: 'inbound-0141-b',
+        scenarioRunId: 'run-b',
+        workspaceId: 'ws-beta',
+        workspaceName: '入站可靠性工作区乙',
+      })
+      if (provisionAllSystemActors) {
+        provisionWorkspaceSystemActors(db, { workspaceId: 'ws-alpha' })
+        provisionWorkspaceSystemActors(db, { workspaceId: 'ws-beta' })
+      } else {
+        // Simulate pre-0141 state where only the 3 diagnostic system principals existed.
+        for (const [wsId, createdAt] of [['ws-alpha', tsA], ['ws-beta', tsB]] as const) {
+          for (const actorId of ['actor-lis-system', 'actor-ris-system', 'actor-pathology-system']) {
+            db.driver.prepare(`
+              INSERT INTO workspace_actor (workspace_id, actor_id, kind, status, created_at)
+              VALUES (?, ?, 'system', 'active', ?)
+              ON CONFLICT (workspace_id, actor_id) DO NOTHING
+            `).run(wsId, actorId, createdAt)
+          }
+        }
+      }
+    }
+
+    const readBackgroundActors = (db: ReturnType<typeof openClinMeshDatabase>) =>
+      z.array(z.object({
+        workspace_id: z.string(),
+        actor_id: z.string(),
+        kind: z.string(),
+        status: z.string(),
+        created_at: z.string(),
+      })).parse(db.driver.prepare(`
+        SELECT workspace_id, actor_id, kind, status, created_at
+        FROM workspace_actor
+        WHERE actor_id = ?
+        ORDER BY workspace_id ASC
+      `).all(SYSTEM_BACKGROUND_ACTOR_ID))
+
+    const expectedBackgroundActors = [
+      { workspace_id: 'ws-alpha', actor_id: SYSTEM_BACKGROUND_ACTOR_ID, kind: 'system', status: 'active', created_at: tsA },
+      { workspace_id: 'ws-beta', actor_id: SYSTEM_BACKGROUND_ACTOR_ID, kind: 'system', status: 'active', created_at: tsB },
+    ]
+
+    // Path 1: Fresh database
+    const freshPath = join(dir, 'fresh.sqlite')
+    const freshDb = openClinMeshDatabase({ databasePath: freshPath, busyTimeoutMs: 5_000 })
+    closeFns.push(() => { if (freshDb.driver.open) freshDb.close() })
+    const freshMig = applyMigrations(freshDb)
+    expect(freshMig.applied).toContain(TARGET_MIGRATION)
+    expect(freshMig.schemaVersion).toBe(expectedSchemaVersion())
+    seedWorkspaces(freshDb, true)
+    expect(readBackgroundActors(freshDb)).toEqual(expectedBackgroundActors)
+    const freshHash = canonicalStateHash(freshDb)
+
+    // Re-running provisioning is idempotent and preserves canonicalStateHash
+    provisionWorkspaceSystemActors(freshDb, { workspaceId: 'ws-alpha' })
+    expect(canonicalStateHash(freshDb)).toBe(freshHash)
+
+    // Verify all 6 port_key values (including 'external-clinical-write') and CHECK constraints on inbound_feed_cursor
+    for (const portKey of INBOUND_PIPELINE_PORT_KEYS) {
+      freshDb.driver.prepare(`
+        INSERT INTO inbound_feed_cursor (
+          workspace_id, epoch, port_key, source_system, subscription_status,
+          last_sequence, backfill_status, updated_at
+        ) VALUES ('ws-alpha', 'epoch-a', ?, 'src-check', 'active', 1, 'idle', ?)
+      `).run(portKey, tsA)
+    }
+    // Sync query port rejected by CHECK
+    expect(() => freshDb.driver.prepare(`
+      INSERT INTO inbound_feed_cursor (
+        workspace_id, epoch, port_key, source_system, subscription_status, backfill_status, updated_at
+      ) VALUES ('ws-alpha', 'epoch-a', 'medication-list', 'src-bad', 'active', 'idle', ?)
+    `).run(tsA)).toThrow(/CHECK constraint failed/)
+    // Gap pair asymmetry rejected
+    expect(() => freshDb.driver.prepare(`
+      INSERT INTO inbound_feed_cursor (
+        workspace_id, epoch, port_key, source_system, subscription_status, backfill_status, gap_from_sequence, gap_to_sequence, updated_at
+      ) VALUES ('ws-alpha', 'epoch-a', 'service-request-feed', 'src-gap-asym', 'active', 'idle', 2, NULL, ?)
+    `).run(tsA)).toThrow(/CHECK constraint failed/)
+    // Gap inverted order rejected
+    expect(() => freshDb.driver.prepare(`
+      INSERT INTO inbound_feed_cursor (
+        workspace_id, epoch, port_key, source_system, subscription_status, backfill_status, gap_from_sequence, gap_to_sequence, updated_at
+      ) VALUES ('ws-alpha', 'epoch-a', 'service-request-feed', 'src-gap-inv', 'active', 'idle', 5, 3, ?)
+    `).run(tsA)).toThrow(/CHECK constraint failed/)
+    // backfill_status = 'running' without backfill_started_at rejected
+    expect(() => freshDb.driver.prepare(`
+      INSERT INTO inbound_feed_cursor (
+        workspace_id, epoch, port_key, source_system, subscription_status, backfill_status, backfill_started_at, updated_at
+      ) VALUES ('ws-alpha', 'epoch-a', 'service-request-feed', 'src-run-null', 'active', 'running', NULL, ?)
+    `).run(tsA)).toThrow(/CHECK constraint failed/)
+    // backfill_status = 'failed' preserving backfill_started_at accepted
+    expect(() => freshDb.driver.prepare(`
+      INSERT INTO inbound_feed_cursor (
+        workspace_id, epoch, port_key, source_system, subscription_status, backfill_status, backfill_started_at, last_error_summary, updated_at
+      ) VALUES ('ws-alpha', 'epoch-a', 'service-request-feed', 'src-failed-ok', 'active', 'failed', ?, '超时', ?)
+    `).run(tsA, tsA)).not.toThrow()
+
+    // Verify inbound_dead_letter CHECK constraints & all 6 port_key values (including 'external-clinical-write')
+    const validSha = 'a'.repeat(64)
+    const retainUntil = '2027-01-07T08:00:00.000Z'
+    for (const [idx, portKey] of INBOUND_PIPELINE_PORT_KEYS.entries()) {
+      freshDb.driver.prepare(`
+        INSERT INTO inbound_dead_letter (
+          workspace_id, epoch, dead_letter_id, port_key, source_system, source_message_id,
+          source_sequence, failure_kind, failure_summary, payload_sha256, payload_blob_ref,
+          retain_until, status, attempt_count, first_failed_at, last_failed_at
+        ) VALUES ('ws-alpha', 'epoch-a', ?, ?, 'src-no-cursor', ?, ?, 'schema-invalid', '校验失败', ?, ?, ?, 'open', 1, ?, ?)
+      `).run(`dl-check-${idx}`, portKey, `msg-${idx}`, idx + 1, validSha, `inbound-dead-letters/dl-check-${idx}.bin`, retainUntil, tsA, tsA)
+    }
+    // Duplicate active (open/retrying) for same (workspace_id, epoch, port_key, source_system, source_message_id) rejected by partial UNIQUE index
+    expect(() => freshDb.driver.prepare(`
+      INSERT INTO inbound_dead_letter (
+        workspace_id, epoch, dead_letter_id, port_key, source_system, source_message_id,
+        failure_kind, failure_summary, payload_sha256, retain_until, status, attempt_count,
+        first_failed_at, last_failed_at
+      ) VALUES ('ws-alpha', 'epoch-a', 'dl-dup-active', 'external-clinical-write', 'src-no-cursor', 'msg-4',
+        'handler-error', '重复活跃', ?, ?, 'retrying', 1, ?, ?)
+    `).run(validSha, retainUntil, tsA, tsA)).toThrow(/UNIQUE constraint failed/)
+    // Discarded without resolved_by_actor_id rejected
+    expect(() => freshDb.driver.prepare(`
+      INSERT INTO inbound_dead_letter (
+        workspace_id, epoch, dead_letter_id, port_key, source_system,
+        failure_kind, failure_summary, payload_sha256, retain_until, status, attempt_count,
+        first_failed_at, last_failed_at, resolved_at, resolved_by_actor_id
+      ) VALUES ('ws-alpha', 'epoch-a', 'dl-bad-discard', 'external-clinical-write', 'src-no-cursor',
+        'handler-error', '缺少确认人', ?, ?, 'discarded', 1, ?, ?, ?, NULL)
+    `).run(validSha, retainUntil, tsA, tsA, tsA)).toThrow(/CHECK constraint failed/)
+    // Resolved without resolved_at rejected
+    expect(() => freshDb.driver.prepare(`
+      INSERT INTO inbound_dead_letter (
+        workspace_id, epoch, dead_letter_id, port_key, source_system,
+        failure_kind, failure_summary, payload_sha256, retain_until, status, attempt_count,
+        first_failed_at, last_failed_at, resolved_at
+      ) VALUES ('ws-alpha', 'epoch-a', 'dl-bad-resolved', 'external-clinical-write', 'src-no-cursor',
+        'handler-error', '缺少解决时间', ?, ?, 'resolved', 1, ?, ?, NULL)
+    `).run(validSha, retainUntil, tsA, tsA)).toThrow(/CHECK constraint failed/)
+    // Open with resolved_at IS NOT NULL rejected
+    expect(() => freshDb.driver.prepare(`
+      INSERT INTO inbound_dead_letter (
+        workspace_id, epoch, dead_letter_id, port_key, source_system,
+        failure_kind, failure_summary, payload_sha256, retain_until, status, attempt_count,
+        first_failed_at, last_failed_at, resolved_at
+      ) VALUES ('ws-alpha', 'epoch-a', 'dl-bad-open', 'external-clinical-write', 'src-no-cursor',
+        'handler-error', '未决却有解决时间', ?, ?, 'open', 1, ?, ?, ?)
+    `).run(validSha, retainUntil, tsA, tsA, tsA)).toThrow(/CHECK constraint failed/)
+
+    // Verify all 4 partial indexes exist and EXPLAIN QUERY PLAN picks each one
+    const planDetailSchema = z.array(z.object({ detail: z.string() }))
+    const explain = (sql: string, ...params: unknown[]) =>
+      planDetailSchema.parse(freshDb.driver.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params))
+        .map(row => row.detail)
+        .join(' | ')
+
+    expect(explain(`
+      SELECT dead_letter_id FROM inbound_dead_letter
+      WHERE workspace_id = ? AND epoch = ? AND port_key = ? AND source_system = ?
+        AND payload_sha256 = ? AND status IN ('open', 'retrying')
+    `, 'ws-alpha', 'epoch-a', 'external-clinical-write', 'src-no-cursor', validSha))
+      .toContain('inbound_dead_letter_active_dedup_idx')
+
+    expect(explain(`
+      SELECT dead_letter_id FROM inbound_dead_letter
+      WHERE workspace_id = ? AND epoch = ? AND status IN ('open', 'retrying')
+      ORDER BY first_failed_at ASC
+    `, 'ws-alpha', 'epoch-a'))
+      .toContain('inbound_dead_letter_open_queue_idx')
+
+    expect(explain(`
+      SELECT dead_letter_id FROM inbound_dead_letter
+      WHERE workspace_id = ? AND epoch = ? AND port_key = ? AND source_system = ?
+        AND status IN ('open', 'retrying')
+      ORDER BY first_failed_at ASC
+    `, 'ws-alpha', 'epoch-a', 'external-clinical-write', 'src-no-cursor'))
+      .toContain('inbound_dead_letter_source_queue_idx')
+
+    expect(explain(`
+      SELECT dead_letter_id FROM inbound_dead_letter
+      WHERE payload_blob_ref IS NOT NULL AND retain_until <= ?
+      ORDER BY retain_until ASC
+    `, '2027-02-01T00:00:00.000Z'))
+      .toContain('inbound_dead_letter_retention_idx')
+
+    // CRITICAL: Mutating inbound_feed_cursor and inbound_dead_letter MUST NOT change canonicalStateHash!
+    expect(canonicalStateHash(freshDb)).toBe(freshHash)
+    freshDb.close()
+
+    // Path 2: Legacy pre-0141 DB upgraded forward
+    const legacyPath = join(dir, 'legacy.sqlite')
+    const legacyDb = openClinMeshDatabase({ databasePath: legacyPath, busyTimeoutMs: 5_000 })
+    closeFns.push(() => { if (legacyDb.driver.open) legacyDb.close() })
+    expect(applyMigrations(legacyDb, preDir).schemaVersion).toBe(preFiles.length)
+    seedWorkspaces(legacyDb, false)
+    expect(readBackgroundActors(legacyDb)).toEqual([])
+
+    expect(applyMigrations(legacyDb)).toEqual({
+      applied: [TARGET_MIGRATION],
+      schemaVersion: expectedSchemaVersion(),
+    })
+    expect(readBackgroundActors(legacyDb)).toEqual(expectedBackgroundActors)
+    expect(legacyDb.driver.pragma('foreign_key_check')).toEqual([])
+    expect(legacyDb.diagnostics().integrity).toBe('ok')
+    const upgradedHash = canonicalStateHash(legacyDb)
+    expect(upgradedHash).toBe(freshHash)
+
+    // Disabling actor-system-background is NOT resurrected by re-running provisioning
+    legacyDb.driver.prepare(`
+      UPDATE workspace_actor SET status = 'disabled'
+      WHERE workspace_id = 'ws-beta' AND actor_id = ?
+    `).run(SYSTEM_BACKGROUND_ACTOR_ID)
+    provisionWorkspaceSystemActors(legacyDb, { workspaceId: 'ws-beta' })
+    expect(z.object({ status: z.string() }).parse(legacyDb.driver.prepare(`
+      SELECT status FROM workspace_actor WHERE workspace_id = 'ws-beta' AND actor_id = ?
+    `).get(SYSTEM_BACKGROUND_ACTOR_ID)).status).toBe('disabled')
+    // Restore active for backup/restore comparison against freshHash
+    legacyDb.driver.prepare(`
+      UPDATE workspace_actor SET status = 'active'
+      WHERE workspace_id = 'ws-beta' AND actor_id = ?
+    `).run(SYSTEM_BACKGROUND_ACTOR_ID)
+
+    // Path 3: Backup and restore
+    const backupPath = join(dir, 'backup.sqlite')
+    const restoredPath = join(dir, 'restored.sqlite')
+    expect(await backupDatabase(legacyDb, backupPath)).toMatchObject({
+      canonicalStateHash: upgradedHash,
+      integrity: 'ok',
+      schemaVersion: expectedSchemaVersion(),
+    })
+    expect(await restoreDatabase({
+      authorityDatabasePath: legacyPath,
+      backupPath,
+      busyTimeoutMs: 5_000,
+      destinationPath: restoredPath,
+      expectedSchemaVersion: expectedSchemaVersion(),
+    })).toMatchObject({
+      canonicalStateHash: upgradedHash,
+      integrity: 'ok',
+      schemaVersion: expectedSchemaVersion(),
+    })
+    const restoredDb = openClinMeshDatabase({ databasePath: restoredPath, busyTimeoutMs: 5_000 })
+    closeFns.push(() => { if (restoredDb.driver.open) restoredDb.close() })
+    expect(canonicalStateHash(restoredDb)).toBe(freshHash)
+    expect(readBackgroundActors(restoredDb)).toEqual(expectedBackgroundActors)
+  })
+
+  it('selects per-stream system principals, enforces allowlist without draft/high-risk-write, and rejects sync-query ports', async () => {
+    // 1. Static principal selection contract
+    expect(resolveInboundSystemPrincipal({ portKey: 'diagnostic-report-feed', diagnosticCategory: 'laboratory' }))
+      .toMatchObject({ actorId: 'actor-lis-system', roleCode: 'lis-system' })
+    expect(resolveInboundSystemPrincipal({ portKey: 'diagnostic-report-feed', diagnosticCategory: 'imaging' }))
+      .toMatchObject({ actorId: 'actor-ris-system', roleCode: 'ris-system' })
+    expect(resolveInboundSystemPrincipal({ portKey: 'diagnostic-report-feed', diagnosticCategory: 'examination' }))
+      .toMatchObject({ actorId: 'actor-ris-system', roleCode: 'ris-system' })
+    expect(resolveInboundSystemPrincipal({ portKey: 'diagnostic-report-feed', diagnosticCategory: 'pathology' }))
+      .toMatchObject({ actorId: 'actor-pathology-system', roleCode: 'pathology-system' })
+    for (const nonReportPort of [
+      'patient-encounter-feed',
+      'service-request-feed',
+      'critical-alert-status',
+      'external-clinical-write',
+      'patient-channel',
+    ] as const) {
+      expect(resolveInboundSystemPrincipal({ portKey: nonReportPort }))
+        .toMatchObject({ actorId: SYSTEM_BACKGROUND_ACTOR_ID, roleCode: 'system-background' })
+    }
+
+    // 2. Allowlist invariant: NO draft and NO high-risk-write operations in ANY system principal!
+    const catalogById = new Map(hisOperationCatalog.map(op => [op.id, op]))
+    expect(BACKGROUND_SYSTEM_PRINCIPAL.actorId).toBe(SYSTEM_BACKGROUND_ACTOR_ID)
+    for (const principal of WORKSPACE_SYSTEM_PRINCIPALS) {
+      for (const operationId of Object.keys(principal.allowedOperationResources)) {
+        expect(operationId.toLowerCase()).not.toContain('draft')
+        const catalogEntry = catalogById.get(operationId)
+        if (catalogEntry !== undefined) {
+          expect(catalogEntry.risk).not.toBe('high-risk-write')
+          expect(catalogEntry.identities).toContain('system')
+        }
+      }
+      expect(Object.hasOwn(principal.allowedOperationResources, 'inbound.dead-letter.discard')).toBe(false)
+    }
+
+    // 3. Runtime principal resolution & sync-query rejection
+    const dir = await makeTempDir('clinmesh-w2-11-principals-')
+    const currentNow = new Date('2026-12-08T10:00:00.000Z')
+    const { runtimePromise } = createSliceRuntimeWithReferenceAdapters({ dir, now: () => currentNow })
+    const runtime = await runtimePromise
+    closeFns.push(() => runtime.close())
+
+    // Sync-query port 'medication-list' MUST be rejected at both kernel and HTTP boundaries and NEVER enter dead-letter
+    expect(() => assertInboundPipelinePortKey('medication-list')).toThrow(InboundReliabilityError)
+    try {
+      assertInboundPipelinePortKey('medication-list')
+    } catch (error) {
+      expect(error).toBeInstanceOf(InboundReliabilityError)
+      expect((error as InboundReliabilityError).code).toBe('INBOUND_PORT_NOT_SUPPORTED')
+      expect((error as InboundReliabilityError).status).toBe(400)
+    }
+    const adminCookie = await signIn(runtime)
+    const badBackfillPortRes = await runtime.app.request('/api/his/v1/inbound/sources/actions/backfill', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminCookie,
+        'idempotency-key': randomUUID(),
+        origin: ORIGIN,
+      },
+      body: JSON.stringify({ input: { portKey: 'medication-list', sourceSystem: 'his-rx' } }),
+    })
+    expect(badBackfillPortRes.status).toBe(400)
+    expect(runtime.inboundReliability.listDeadLetters({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+    }, { status: 'all' }).items).toHaveLength(0)
+
+    const observedActors: Array<{ portKey: string; actorId: string; roleCode: string; actorKind?: string | undefined }> = []
+    runtime.inboundReliability.registerMessageHandler('diagnostic-report-feed', (ctx) => {
+      observedActors.push({
+        portKey: ctx.portKey,
+        actorId: ctx.systemActor.actorId,
+        roleCode: ctx.systemActor.roleCode,
+        actorKind: ctx.systemActor.actorKind,
+      })
+      return { outcome: 'accepted' }
+    })
+    runtime.inboundReliability.registerMessageHandler('patient-encounter-feed', (ctx) => {
+      observedActors.push({
+        portKey: ctx.portKey,
+        actorId: ctx.systemActor.actorId,
+        roleCode: ctx.systemActor.roleCode,
+        actorKind: ctx.systemActor.actorKind,
+      })
+      return { outcome: 'accepted' }
+    })
+
+    for (const [idx, category] of (['laboratory', 'imaging', 'examination', 'pathology'] as const).entries()) {
+      const res = await runtime.inboundReliability.ingestRawMessage({
+        workspaceId: 'workspace-demo',
+        epoch: 'epoch-1',
+        portKey: 'diagnostic-report-feed',
+        sourceSystem: `src-${category}`,
+        rawPayload: JSON.stringify({
+          sourceSystem: `src-${category}`,
+          fillerReportNo: `RPT-${idx + 1}`,
+          externalPatientId: 'EXT-P1',
+          category,
+          reportStatus: 'final',
+          issuedAt: '2026-12-08T10:00:00.000Z',
+          observations: [],
+        }),
+      })
+      expect(res.outcome).toBe('accepted')
+    }
+
+    const encRes = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: 'empi-main',
+      rawPayload: JSON.stringify({
+        sourceSystem: 'empi-main',
+        eventType: 'encounter-admitted',
+        externalPatientId: 'EXT-P1',
+        externalEncounterId: 'EXT-ENC-1',
+        admittedAt: '2026-12-08T10:00:00.000Z',
+      }),
+    })
+    expect(encRes.outcome).toBe('accepted')
+
+    expect(observedActors).toEqual([
+      { portKey: 'diagnostic-report-feed', actorId: 'actor-lis-system', roleCode: 'lis-system', actorKind: 'system' },
+      { portKey: 'diagnostic-report-feed', actorId: 'actor-ris-system', roleCode: 'ris-system', actorKind: 'system' },
+      { portKey: 'diagnostic-report-feed', actorId: 'actor-ris-system', roleCode: 'ris-system', actorKind: 'system' },
+      { portKey: 'diagnostic-report-feed', actorId: 'actor-pathology-system', roleCode: 'pathology-system', actorKind: 'system' },
+      { portKey: 'patient-encounter-feed', actorId: 'actor-system-background', roleCode: 'system-background', actorKind: 'system' },
+    ])
+
+    // Disabling actor-system-background blocks subsequent system-background messages into dead-letter instead of substituting another actor
+    runtime.database.driver.prepare(`
+      UPDATE workspace_actor SET status = 'disabled'
+      WHERE workspace_id = 'workspace-demo' AND actor_id = ?
+    `).run(SYSTEM_BACKGROUND_ACTOR_ID)
+
+    const disabledRes = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: 'empi-main',
+      sourceMessageId: 'msg-disabled-bg',
+      rawPayload: JSON.stringify({
+        sourceSystem: 'empi-main',
+        eventType: 'encounter-discharged',
+        externalPatientId: 'EXT-P1',
+        externalEncounterId: 'EXT-ENC-1',
+        dischargedAt: '2026-12-08T10:05:00.000Z',
+      }),
+    })
+    expect(disabledRes.outcome).toBe('dead-lettered')
+    expect(observedActors).toHaveLength(5)
+  }, 30_000)
+
+  it('handles duplicate delivery, sequence gap backfill (failure + HTTP recovery), single malformed message isolation, active dedup, closed immutability, and fail-closed patient-channel verification', async () => {
+    const dir = await makeTempDir('clinmesh-w2-11-fault-sim-')
+    let currentNow = new Date('2026-12-08T10:00:00.000Z')
+    const { suite, runtimePromise } = createSliceRuntimeWithReferenceAdapters({ dir, now: () => currentNow })
+    const runtime = await runtimePromise
+    closeFns.push(() => runtime.close())
+    const adminCookie = await signIn(runtime)
+
+    // 1. Duplicate delivery idempotency on service-request-feed
+    const handledOrders: string[] = []
+    runtime.inboundReliability.registerMessageHandler('service-request-feed', (ctx) => {
+      const payload = ctx.payload as { placerOrderNo: string }
+      handledOrders.push(payload.placerOrderNo)
+      return { outcome: 'accepted' }
+    })
+    suite.serviceRequestFeed.emitEvent({
+      sourceSystem: 'his-orders',
+      sourceId: 'ORD-001',
+      payload: {
+        sourceSystem: 'his-orders',
+        placerOrderNo: 'ORD-001',
+        externalPatientId: 'EXT-P1',
+        category: 'laboratory',
+        status: 'active',
+        serviceCode: 'CBC',
+        serviceDisplay: '血常规',
+        authoredOn: '2026-12-08T10:00:00.000Z',
+      },
+    })
+    suite.serviceRequestFeed.injectDuplicateSequence(1, 'his-orders')
+    const dupPoll = await runtime.inboundReliability.pollSource({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'service-request-feed',
+      sourceSystem: 'his-orders',
+    })
+    expect(dupPoll.status).toBe('ready')
+    expect(dupPoll.processedCount).toBe(1)
+    expect(dupPoll.duplicateOrStaleCount).toBe(1)
+    expect(handledOrders).toEqual(['ORD-001'])
+
+    // 2. Sequence gap -> backfill failure (preserves backfill_started_at + last_error_summary) -> HTTP backfill recovery
+    const handledEncounters: string[] = []
+    runtime.inboundReliability.registerMessageHandler('patient-encounter-feed', (ctx) => {
+      const payload = ctx.payload as { externalEncounterId?: string }
+      const encId = payload.externalEncounterId ?? 'unknown'
+      handledEncounters.push(encId)
+      if (encId === 'ENC-1') {
+        // Inject timeout fault right after seq 1 succeeds so the upcoming gap backfill (2..2) fails!
+        suite.patientEncounterFeed.faults.enqueueFault('pullEvents', { kind: 'timeout' })
+      }
+      return { outcome: 'accepted' }
+    })
+
+    for (const seq of [1, 2, 3]) {
+      suite.patientEncounterFeed.emitEvent({
+        sourceSystem: 'empi-his',
+        sourceId: `ENC-${seq}`,
+        payload: {
+          sourceSystem: 'empi-his',
+          eventType: 'encounter-admitted',
+          externalPatientId: 'EXT-P1',
+          externalEncounterId: `ENC-${seq}`,
+          admittedAt: `2026-12-08T10:0${seq}:00.000Z`,
+        },
+      })
+    }
+    suite.patientEncounterFeed.hideSequencesFromLivePull([2], 'empi-his')
+
+    const gapFailPoll = await runtime.inboundReliability.pollSource({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: 'empi-his',
+    })
+    expect(gapFailPoll.gapDetected).toBe(true)
+    expect(gapFailPoll.backfillTriggered).toBe(true)
+    expect(gapFailPoll.backfillOutcome).toBe('failed')
+    expect(gapFailPoll.cursor).toMatchObject({
+      lastSequence: 1,
+      gapFromSequence: 2,
+      gapToSequence: 2,
+      backfillStatus: 'failed',
+    })
+    expect(gapFailPoll.cursor?.backfillStartedAt).toBeTruthy()
+    expect(gapFailPoll.cursor?.lastErrorSummary).toBeTruthy()
+    expect(handledEncounters).toEqual(['ENC-1'])
+
+    // Recover the gap via HTTP POST /api/his/v1/inbound/sources/actions/backfill
+    const backfillKey = randomUUID()
+    const backfillRes = await runtime.app.request('/api/his/v1/inbound/sources/actions/backfill', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminCookie,
+        'idempotency-key': backfillKey,
+        origin: ORIGIN,
+      },
+      body: JSON.stringify({
+        input: {
+          portKey: 'patient-encounter-feed',
+          sourceSystem: 'empi-his',
+        },
+      }),
+    })
+    expect(backfillRes.status).toBe(200)
+    const backfillParsed = inboundBackfillTriggerResponseSchema.parse(await backfillRes.json())
+    expect(backfillParsed.data).toMatchObject({
+      mode: 'sequence-range',
+      outcome: 'completed',
+      processedCount: 1,
+      cursor: {
+        lastSequence: 2,
+        gapFromSequence: null,
+        gapToSequence: null,
+        backfillStatus: 'idle',
+        backfillStartedAt: null,
+        lastErrorSummary: null,
+      },
+    })
+    expect(handledEncounters).toEqual(['ENC-1', 'ENC-2'])
+
+    // Next live poll advances seamlessly to seq 3
+    const nextPoll = await runtime.inboundReliability.pollSource({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: 'empi-his',
+    })
+    expect(nextPoll.processedCount).toBe(1)
+    expect(nextPoll.cursor?.lastSequence).toBe(3)
+    expect(handledEncounters).toEqual(['ENC-1', 'ENC-2', 'ENC-3'])
+
+    // 3. Single malformed / conflicting message isolation without blocking subsequent messages
+    const handledReports: string[] = []
+    runtime.inboundReliability.registerMessageHandler('diagnostic-report-feed', (ctx) => {
+      const payload = ctx.payload as { fillerReportNo: string }
+      if (payload.fillerReportNo === 'RPT-CONFLICT-2') {
+        throw new InboundMessageProcessingError('idempotency-conflict', '同源报告修订号发生幂等键冲突')
+      }
+      handledReports.push(payload.fillerReportNo)
+      return { outcome: 'accepted' }
+    })
+
+    // First: malformed raw JSON on a source with NO cursor row MUST enter dead-letter without creating a cursor row!
+    const noCursorDeadLetter = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'lis-orphan-push',
+      sourceMessageId: 'bad-json-1',
+      rawPayload: '{not-valid-json',
+    })
+    expect(noCursorDeadLetter.outcome).toBe('dead-lettered')
+    expect(runtime.inboundReliability.listSources(
+      { workspaceId: 'workspace-demo', epoch: 'epoch-1' },
+      { portKey: 'diagnostic-report-feed', sourceSystem: 'lis-orphan-push' },
+    ).items).toHaveLength(0)
+
+    // Repeat same open failure -> active dedup increments attempt_count & extends retain_until
+    const firstDlId = noCursorDeadLetter.deadLetter!.deadLetterId
+    const firstRetainUntil = noCursorDeadLetter.deadLetter!.retainUntil
+    currentNow = new Date('2026-12-13T10:00:00.000Z')
+    const dedupRepeat = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'lis-orphan-push',
+      sourceMessageId: 'bad-json-1',
+      rawPayload: '{not-valid-json',
+    })
+    expect(dedupRepeat.outcome).toBe('dead-lettered')
+    expect(dedupRepeat.deadLetter?.deadLetterId).toBe(firstDlId)
+    expect(dedupRepeat.deadLetter?.attemptCount).toBe(2)
+    expect(dedupRepeat.deadLetter!.retainUntil > firstRetainUntil).toBe(true)
+
+    // Discard firstDlId -> becomes immutable -> subsequent failure with same sourceMessageId creates a NEW row!
+    const discardRes = await runtime.app.request(`/api/his/v1/inbound/dead-letters/${firstDlId}/actions/discard`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminCookie,
+        'idempotency-key': randomUUID(),
+        origin: ORIGIN,
+      },
+      body: JSON.stringify({ input: { resolutionNote: '上游已作废此畸形报文' } }),
+    })
+    expect(discardRes.status).toBe(200)
+    const discardedBody = inboundDeadLetterDiscardResponseSchema.parse(await discardRes.json())
+    expect(discardedBody.data.deadLetter.status).toBe('discarded')
+
+    // Re-discarding closed dead letter -> 409 DEAD_LETTER_ALREADY_CLOSED
+    const closedRetry = await runtime.app.request(`/api/his/v1/inbound/dead-letters/${firstDlId}/actions/retry`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminCookie,
+        'idempotency-key': randomUUID(),
+        origin: ORIGIN,
+      },
+      body: JSON.stringify({ input: {} }),
+    })
+    expect(closedRetry.status).toBe(409)
+
+    // Re-failing same sourceMessageId after prior row is closed -> brand new dead_letter_id!
+    const newRowAfterClose = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'lis-orphan-push',
+      sourceMessageId: 'bad-json-1',
+      rawPayload: '{still-not-json',
+    })
+    expect(newRowAfterClose.outcome).toBe('dead-lettered')
+    expect(newRowAfterClose.deadLetter?.deadLetterId).not.toBe(firstDlId)
+    expect(newRowAfterClose.deadLetter?.attemptCount).toBe(1)
+
+    // Now test isolation in a 3-message pull batch (seq 1 OK, seq 2 idempotency-conflict -> dead-letter, seq 3 OK!)
+    for (const reportNo of ['RPT-OK-1', 'RPT-CONFLICT-2', 'RPT-OK-3']) {
+      suite.diagnosticReportFeed.emitReportRevision({
+        sourceSystem: 'lis-main',
+        action: 'create',
+        sourceRevision: 'v1',
+        payload: {
+          sourceSystem: 'lis-main',
+          fillerReportNo: reportNo,
+          externalPatientId: 'EXT-P1',
+          category: 'laboratory',
+          reportStatus: 'final',
+          issuedAt: currentNow.toISOString(),
+          observations: [],
+        },
+      })
+    }
+    const isolatedPoll = await runtime.inboundReliability.pollSource({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'lis-main',
+    })
+    expect(isolatedPoll.processedCount).toBe(2)
+    expect(isolatedPoll.deadLetteredCount).toBe(1)
+    expect(isolatedPoll.cursor?.lastSequence).toBe(3)
+    expect(handledReports).toEqual(['RPT-OK-1', 'RPT-OK-3'])
+
+    // 4. Patient channel callback: fail-closed on missing/invalid signature, accepted on valid Ed25519 signature
+    const handledCallbacks: string[] = []
+    runtime.inboundReliability.registerMessageHandler('patient-channel', (ctx) => {
+      const payload = ctx.payload as { callbackId: string }
+      handledCallbacks.push(payload.callbackId)
+      return { outcome: 'accepted' }
+    })
+    const callbackBody = JSON.stringify({
+      sourceSystem: 'wechat-hospital',
+      callbackId: 'cb-2026-01',
+      clientSubmissionId: 'sub:p1:bp1',
+      patientId: 'patient-1',
+      channel: 'wechat-miniapp',
+      callbackKind: 'questionnaire-submission',
+      patientSupplied: true,
+      sequence: 1,
+      submittedAt: currentNow.toISOString(),
+      content: { systolicMmHg: 122 },
+    })
+    const tsHeader = currentNow.toISOString()
+
+    // Missing signature -> dead-lettered (signature-invalid)
+    const missingSigRes = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-channel',
+      sourceSystem: 'wechat-hospital',
+      sourceMessageId: 'cb-2026-01-nosig',
+      rawPayload: callbackBody,
+    })
+    expect(missingSigRes.outcome).toBe('dead-lettered')
+    expect(missingSigRes.deadLetter?.failureKind).toBe('signature-invalid')
+
+    // Retrying a signature-invalid dead letter MUST NOT bypass verification from raw blob
+    const retrySigInvalid = await runtime.app.request(
+      `/api/his/v1/inbound/dead-letters/${missingSigRes.deadLetter!.deadLetterId}/actions/retry`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          'idempotency-key': randomUUID(),
+          origin: ORIGIN,
+        },
+        body: JSON.stringify({ input: {} }),
+      },
+    )
+    expect(retrySigInvalid.status).toBe(200)
+    const retrySigParsed = inboundDeadLetterRetryResponseSchema.parse(await retrySigInvalid.json())
+    expect(retrySigParsed.data.outcome).toBe('requeued')
+    expect(handledCallbacks).toEqual([])
+
+    // Valid Ed25519 signature -> accepted!
+    const validSig = suite.patientChannel.signCallback({ rawBody: callbackBody, timestampHeader: tsHeader })
+    const validCbRes = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-channel',
+      sourceSystem: 'wechat-hospital',
+      rawPayload: callbackBody,
+      signatureInput: {
+        signatureHeader: validSig,
+        timestampHeader: tsHeader,
+        keyId: suite.patientChannel.defaultKeyId,
+      },
+    })
+    expect(validCbRes.outcome).toBe('accepted')
+    expect(handledCallbacks).toEqual(['cb-2026-01'])
+  }, 30_000)
+
+  it('reflects heartbeat interruption in GET /api/assembly/v1/capabilities syncStatus in real time and recovers via checkHeartbeatsAndBackfill', async () => {
+    const dir = await makeTempDir('clinmesh-w2-11-heartbeat-')
+    let currentNow = new Date('2026-12-08T10:00:00.000Z')
+    const { suite, runtimePromise } = createSliceRuntimeWithReferenceAdapters({ dir, now: () => currentNow })
+    const runtime = await runtimePromise
+    closeFns.push(() => runtime.close())
+    const adminCookie = await signIn(runtime)
+
+    const telemetryEvents: InboundReliabilityTelemetryEvent[] = []
+    runtime.inboundReliability.setTelemetryObserver((event) => {
+      telemetryEvents.push(event)
+    })
+
+    const fetchCapabilitySyncStatus = async (portKey: string) => {
+      const res = await runtime.app.request('/api/assembly/v1/capabilities', {
+        headers: { cookie: adminCookie },
+      })
+      expect(res.status).toBe(200)
+      const body = capabilityMatrixResponseSchema.parse(await res.json())
+      return body.items.find(c => c.portKey === portKey)?.syncStatus
+    }
+
+    // Initially no cursors -> syncStatus omitted (undefined)
+    expect(await fetchCapabilitySyncStatus('critical-alert-status')).toBeUndefined()
+    expect(await fetchCapabilitySyncStatus('external-clinical-write')).toBeUndefined()
+
+    // Handshake both status streams -> syncStatus: 'ok'
+    await runtime.inboundReliability.handshakeSource({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: 'lis-alerts',
+    })
+    await runtime.inboundReliability.handshakeSource({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'external-clinical-write',
+      sourceSystem: 'reference-hospital-clinical-write',
+    })
+    expect(await fetchCapabilitySyncStatus('critical-alert-status')).toBe('ok')
+    expect(await fetchCapabilitySyncStatus('external-clinical-write')).toBe('ok')
+
+    // Prepare an external-clinical-write submission and downstream status transition + critical alert status
+    const handledAlertEntities: string[] = []
+    const handledWriteEntities: string[] = []
+    runtime.inboundReliability.registerMessageHandler('critical-alert-status', (ctx) => {
+      handledAlertEntities.push(ctx.messageId ?? 'unknown')
+      return { outcome: 'accepted' }
+    })
+    runtime.inboundReliability.registerMessageHandler('external-clinical-write', (ctx) => {
+      handledWriteEntities.push(ctx.messageId ?? 'unknown')
+      return { outcome: 'accepted' }
+    })
+
+    const submitKey = randomUUID()
+    const submitRes = await suite.externalClinicalWrite.submitCommand({
+      idempotencyKey: submitKey,
+      changesetId: 'cs-hb-1',
+      stepIndex: 0,
+      writeKind: 'medication-order-draft',
+      patientId: 'patient-1',
+      encounterId: 'enc-1',
+      approvedByActorId: 'actor-doctor',
+      approvedAt: currentNow.toISOString(),
+      payload: { drugCode: 'ASP-100' },
+    })
+    expect(submitRes.status).toBe('submitted')
+
+    // Advance clock by 70s (> 2 * 30s heartbeat interval) without heartbeats -> syncStatus: 'interrupted'!
+    currentNow = new Date('2026-12-08T10:01:10.000Z')
+    expect(await fetchCapabilitySyncStatus('critical-alert-status')).toBe('interrupted')
+    expect(await fetchCapabilitySyncStatus('external-clinical-write')).toBe('interrupted')
+
+    // Emit missed events during interruption
+    suite.criticalAlertStatus.emitStatusUpdate({
+      sourceSystem: 'lis-alerts',
+      alertId: 'ALERT-HB-1',
+      patientId: 'patient-1',
+      diagnosticReportId: 'RPT-HB-1',
+      diagnosticReportVersion: 1,
+      state: 'acknowledged',
+      stateSequence: 1,
+      severity: 'critical',
+      summaryZh: '血钾 6.9 mmol/L 已签收',
+      acknowledgedByStaffId: 'DOC-1',
+      acknowledgedAt: currentNow.toISOString(),
+      readOnly: true,
+    })
+    suite.externalClinicalWrite.returnSubmission(submitKey, {
+      returnReason: '药房库存不足退回',
+      returnedBy: '药师审核',
+      returnedAt: currentNow.toISOString(),
+    })
+
+    // Heartbeat watcher detects interruption, emits telemetry, and runs catch-up backfill!
+    const checks = await runtime.inboundReliability.checkHeartbeatsAndBackfill({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+    })
+    expect(checks).toHaveLength(2)
+    expect(checks.every(c => c.backfillTriggered && c.backfillOutcome === 'completed')).toBe(true)
+    expect(handledAlertEntities).toHaveLength(1)
+    // submitCommand emits initial accepted status event + returnSubmission emits returned status event
+    expect(handledWriteEntities).toHaveLength(2)
+    expect(telemetryEvents.filter(e => e.event === 'inbound.heartbeat.interrupted')).toHaveLength(2)
+
+    // Still interrupted until a fresh heartbeat arrives (0-heartbeat backfill MUST NOT falsely clear interrupted!)
+    expect(await fetchCapabilitySyncStatus('critical-alert-status')).toBe('interrupted')
+    expect(await fetchCapabilitySyncStatus('external-clinical-write')).toBe('interrupted')
+
+    // Emit fresh heartbeats and poll -> syncStatus recovers to 'ok' in real time!
+    suite.criticalAlertStatus.emitHeartbeat(currentNow.toISOString())
+    suite.externalClinicalWrite.emitStatusHeartbeat(currentNow.toISOString())
+    await runtime.inboundReliability.pollSource({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: 'lis-alerts',
+    })
+    await runtime.inboundReliability.pollSource({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'external-clinical-write',
+      sourceSystem: 'reference-hospital-clinical-write',
+    })
+    // Also verify handshake refreshes lis-alerts (since defaultSourceSystem in reference adapter may differ from 'lis-alerts')
+    await runtime.inboundReliability.handshakeSource({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: 'lis-alerts',
+    })
+    expect(await fetchCapabilitySyncStatus('critical-alert-status')).toBe('ok')
+    expect(await fetchCapabilitySyncStatus('external-clinical-write')).toBe('ok')
+  }, 30_000)
+
+  it('enforces RBAC & identity boundaries: agents (assist AND sandbox evaluation) and system principals cannot discard dead letters; human admin succeeds with audit', async () => {
+    const dir = await makeTempDir('clinmesh-w2-11-rbac-')
+    const currentNow = new Date('2026-12-08T10:00:00.000Z')
+    const { runtimePromise } = createSliceRuntimeWithReferenceAdapters({ dir, now: () => currentNow })
+    const runtime = await runtimePromise
+    closeFns.push(() => runtime.close())
+
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+
+    const enqueued = await runtime.inboundReliability.enqueueDeadLetter({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'service-request-feed',
+      sourceSystem: 'his-orders',
+      sourceMessageId: 'msg-rbac-1',
+      failureKind: 'schema-invalid',
+      failureSummary: '字段缺失',
+      rawPayload: JSON.stringify({ broken: true }),
+    })
+    const dlId = enqueued.record.deadLetterId
+
+    // Create admin-scoped assist Agent Grant and sandbox evaluation Agent Grant
+    const adminHeaders = new Headers({ cookie: adminCookie, origin: ORIGIN })
+    const adminSession = await runtime.identity.resolveSessionContext(new Headers({ cookie: adminCookie }))
+    const adminPractitionerRoleId = adminSession.actor.practitionerRoleId
+    expect(adminPractitionerRoleId).toBeTruthy()
+    const agentClient = await runtime.identity.createAgentClient(
+      adminHeaders,
+      { name: 'Inbound Ops Test Agent' },
+      randomUUID(),
+    )
+    const assistGrant = await runtime.identity.createAgentGrant(adminHeaders, {
+      agentClientId: agentClient.agentClientId,
+      operationIds: ['inbound.sources.list', 'inbound.dead-letters.list'],
+      practitionerRoleId: adminPractitionerRoleId!,
+      purpose: 'assist',
+      ttlSeconds: 3_600,
+    }, randomUUID())
+
+    // Evaluation grant in sandbox world attempting to include discard (note: catalog restricts discard to human!)
+    const evalGrant = await runtime.identity.createAgentGrant(adminHeaders, {
+      agentClientId: agentClient.agentClientId,
+      operationIds: [
+        'inbound.sources.list',
+        'inbound.dead-letters.list',
+        'inbound.backfill.trigger',
+        'inbound.dead-letter.retry',
+        'inbound.dead-letter.discard',
+      ],
+      practitionerRoleId: adminPractitionerRoleId!,
+      purpose: 'evaluation',
+      ttlSeconds: 3_600,
+    }, randomUUID())
+
+    // 1. Query endpoints: admin human & admin-granted agent allowed; doctor human forbidden (403)
+    const adminListSources = await runtime.app.request('/api/his/v1/inbound/sources', {
+      headers: { cookie: adminCookie },
+    })
+    expect(adminListSources.status).toBe(200)
+    inboundSourcesListResponseSchema.parse(await adminListSources.json())
+
+    const agentListDeadLetters = await runtime.app.request('/api/his/v1/inbound/dead-letters?status=open', {
+      headers: { authorization: `Bearer ${assistGrant.token}` },
+    })
+    expect(agentListDeadLetters.status).toBe(200)
+    expect(inboundDeadLettersListResponseSchema.parse(await agentListDeadLetters.json()).items).toHaveLength(1)
+
+    const doctorListDeadLetters = await runtime.app.request('/api/his/v1/inbound/dead-letters', {
+      headers: { cookie: doctorCookie },
+    })
+    expect(doctorListDeadLetters.status).toBe(403)
+
+    // 2. Discard dead letter (high-risk-write, human admin ONLY):
+    // - assist agent -> 403
+    const assistDiscard = await runtime.app.request(`/api/his/v1/inbound/dead-letters/${dlId}/actions/discard`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${assistGrant.token}`,
+        'content-type': 'application/json',
+        'idempotency-key': randomUUID(),
+      },
+      body: JSON.stringify({ input: { resolutionNote: 'assist agent 尝试丢弃' } }),
+    })
+    expect(assistDiscard.status).toBe(403)
+
+    // - sandbox evaluation agent -> ALSO 403 (explicitly rejected by kernel!)
+    const evalDiscard = await runtime.app.request(`/api/his/v1/inbound/dead-letters/${dlId}/actions/discard`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${evalGrant.token}`,
+        'content-type': 'application/json',
+        'idempotency-key': randomUUID(),
+      },
+      body: JSON.stringify({ input: { resolutionNote: 'evaluation agent 尝试丢弃' } }),
+    })
+    expect(evalDiscard.status).toBe(403)
+
+    // - doctor human -> 403
+    const doctorDiscard = await runtime.app.request(`/api/his/v1/inbound/dead-letters/${dlId}/actions/discard`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: doctorCookie,
+        'idempotency-key': randomUUID(),
+        origin: ORIGIN,
+      },
+      body: JSON.stringify({ input: { resolutionNote: '非管理员尝试丢弃' } }),
+    })
+    expect(doctorDiscard.status).toBe(403)
+
+    // - system principal calling service directly -> 403 (blocked by CommandExecutor system allowlist AND kernel human-only check)
+    const bgActor = runtime.identity.resolveSystemActor({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      scenarioRunId: adminSession.actor.scenarioRunId,
+      actorId: SYSTEM_BACKGROUND_ACTOR_ID,
+      operation: 'inbound.dead-letter.retry',
+      resource: 'inbound-dead-letter',
+    })
+    expect(() => runtime.inboundReliability.discardDeadLetter({
+      context: bgActor,
+      deadLetterId: dlId,
+      idempotencyKey: randomUUID(),
+      resolutionNote: '系统主体尝试丢弃',
+    })).toThrow(IdentityError)
+    // - agent ActorContext calling service directly -> 403 InboundReliabilityError(OPERATION_IDENTITY_NOT_ALLOWED)
+    expect(() => runtime.inboundReliability.discardDeadLetter({
+      context: { ...adminSession.actor, actorKind: 'agent' },
+      deadLetterId: dlId,
+      idempotencyKey: randomUUID(),
+      resolutionNote: '智能体上下文尝试直调服务丢弃',
+    })).toThrow(InboundReliabilityError)
+
+    // - human administrator -> 200 + resolvedByActorId + retainUntil updated + audit_log written
+    const humanDiscardKey = randomUUID()
+    const humanDiscard = await runtime.app.request(`/api/his/v1/inbound/dead-letters/${dlId}/actions/discard`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminCookie,
+        'idempotency-key': humanDiscardKey,
+        origin: ORIGIN,
+      },
+      body: JSON.stringify({ input: { resolutionNote: '管理员人工确认丢弃' } }),
+    })
+    expect(humanDiscard.status).toBe(200)
+    const discardParsed = inboundDeadLetterDiscardResponseSchema.parse(await humanDiscard.json())
+    expect(discardParsed.data.deadLetter).toMatchObject({
+      deadLetterId: dlId,
+      status: 'discarded',
+      resolvedByActorId: adminSession.actor.actorId,
+      resolutionNote: '管理员人工确认丢弃',
+      retainUntil: '2027-01-07T10:00:00.000Z',
+    })
+
+    // Audit log recorded for human admin
+    const auditRow = z.object({
+      actor_id: z.string(),
+      operation: z.string(),
+      outcome: z.string(),
+    }).parse(runtime.database.driver.prepare(`
+      SELECT actor_id, operation, outcome FROM audit_log
+      WHERE audit_id = ?
+    `).get(discardParsed.auditId))
+    expect(auditRow).toEqual({
+      actor_id: adminSession.actor.actorId,
+      operation: 'inbound.dead-letter.discard',
+      outcome: 'success',
+    })
+  }, 30_000)
+
+  it('stores raw dead-letter payloads only in BlobStore (zero raw payload in SQLite/logs/telemetry/HTTP), sweeps after 30 days with crash-resume and orphan cleanup, and falls back to fetchById / sequence-backfill when blob is missing', async () => {
+    const dir = await makeTempDir('clinmesh-w2-11-retention-')
+    let currentNow = new Date('2026-12-01T00:00:00.000Z')
+    const { suite, dbPath, dataDir, runtimePromise } = createSliceRuntimeWithReferenceAdapters({
+      dir,
+      now: () => currentNow,
+      retentionDays: 30,
+    })
+    const runtime = await runtimePromise
+    closeFns.push(() => runtime.close())
+    const adminCookie = await signIn(runtime)
+
+    const capturedLogs: Array<Readonly<Record<string, unknown>>> = []
+    const capturedTelemetry: InboundReliabilityTelemetryEvent[] = []
+    runtime.inboundReliability.setLogger({
+      info: entry => capturedLogs.push(entry),
+      warn: entry => capturedLogs.push(entry),
+      error: entry => capturedLogs.push(entry),
+    })
+    runtime.inboundReliability.setTelemetryObserver(event => capturedTelemetry.push(event))
+
+    const rawSentinel = 'PHI-SENSITIVE-RAW-BODY-TOKEN-99887766'
+    const badRawPayload = JSON.stringify({
+      sourceSystem: 'lis-secret',
+      secretPatientName: rawSentinel,
+      malformed: true,
+    })
+
+    const dl1 = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'lis-secret',
+      sourceMessageId: 'msg-secret-1',
+      rawPayload: badRawPayload,
+    })
+    expect(dl1.outcome).toBe('dead-lettered')
+    const dl1Record = dl1.deadLetter!
+    expect(dl1Record.payloadBlobRef).toBe(buildDeadLetterBlobKey(dl1Record.deadLetterId, dl1Record.payloadSha256))
+    expect(dl1Record.retainUntil).toBe('2026-12-31T00:00:00.000Z')
+
+    // 1. Verify raw payload exists in BlobStore, and NEVER in SQLite, HTTP, logs, or telemetry!
+    const blobStore = new LocalFsBlobStore(join(dataDir, 'blobs'))
+    const storedBlob = await blobStore.get(dl1Record.payloadBlobRef!)
+    expect(Buffer.from(storedBlob).toString('utf8')).toContain(rawSentinel)
+
+    // Checkpoint WAL and inspect raw SQLite file bytes -> zero raw payload!
+    runtime.database.driver.pragma('wal_checkpoint(TRUNCATE)')
+    const rawSqliteBytes = await readFile(dbPath)
+    expect(rawSqliteBytes.includes(Buffer.from(rawSentinel, 'utf8'))).toBe(false)
+
+    // HTTP dead-letter list -> zero raw payload and no raw blob path leaked
+    const listRes = await runtime.app.request('/api/his/v1/inbound/dead-letters?status=all', {
+      headers: { cookie: adminCookie },
+    })
+    const listText = await listRes.text()
+    expect(listText).not.toContain(rawSentinel)
+    expect(listText).not.toContain(INBOUND_DEAD_LETTER_BLOB_PREFIX)
+
+    // Logs & telemetry -> zero raw payload, only deadLetterId & payloadSha256
+    expect(JSON.stringify(capturedLogs)).not.toContain(rawSentinel)
+    expect(JSON.stringify(capturedTelemetry)).not.toContain(rawSentinel)
+    expect(capturedTelemetry.some(
+      e => e.event === 'inbound.dead-letter.enqueued'
+        && e.deadLetterId === dl1Record.deadLetterId
+        && e.payloadSha256 === dl1Record.payloadSha256,
+    )).toBe(true)
+
+    // 2. Sweep before 30d -> blob preserved; advance to day 31 -> crash after blob delete -> resume sweep clears DB ref!
+    currentNow = new Date('2026-12-20T00:00:00.000Z')
+    const earlySweep = await runtime.inboundReliability.sweepExpiredDeadLetterPayloads()
+    expect(earlySweep.blobsDeleted).toBe(0)
+    expect(await blobStore.head(dl1Record.payloadBlobRef!)).toBeDefined()
+
+    // Plant an orphan blob under inbound-dead-letters/ to test orphan cleanup
+    const orphanKey = `${INBOUND_DEAD_LETTER_BLOB_PREFIX}/orphan-stale-000000.bin`
+    await blobStore.put(orphanKey, new TextEncoder().encode('orphan-payload'))
+    expect(await blobStore.head(orphanKey)).toBeDefined()
+
+    // Advance past 30 days -> simulate crash right after blob deletion (before clearing SQLite payload_blob_ref)
+    currentNow = new Date('2027-01-02T00:00:00.000Z')
+    await expect(runtime.inboundReliability.sweepExpiredDeadLetterPayloads({
+      onBeforeClearDbRef: () => {
+        throw new Error('simulated crash between blob delete and DB clear')
+      },
+    })).rejects.toThrow(/simulated crash/)
+
+    // Blob file is ALREADY gone from disk, but SQLite payload_blob_ref is STILL set!
+    expect(await blobStore.head(dl1Record.payloadBlobRef!)).toBeUndefined()
+    expect(runtime.inboundReliability.getDeadLetter({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      deadLetterId: dl1Record.deadLetterId,
+    })?.payloadBlobRef).toBe(dl1Record.payloadBlobRef)
+
+    // Next sweep run resumes cleanly (ENOENT treated as success), clears payload_blob_ref, preserves metadata, and deletes orphan!
+    const resumedSweep = await runtime.inboundReliability.sweepExpiredDeadLetterPayloads()
+    expect(resumedSweep.dbRefsCleared).toBe(1)
+    expect(resumedSweep.orphansDeleted).toBe(1)
+    expect(await blobStore.head(orphanKey)).toBeUndefined()
+    const afterSweepRow = runtime.inboundReliability.getDeadLetter({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      deadLetterId: dl1Record.deadLetterId,
+    })
+    expect(afterSweepRow).toMatchObject({
+      deadLetterId: dl1Record.deadLetterId,
+      payloadSha256: dl1Record.payloadSha256,
+      payloadBlobRef: null,
+      status: 'open',
+      failureKind: 'schema-invalid',
+    })
+
+    // 3. Missing-blob fallback A: fetchById recovery on diagnostic-report-feed
+    const recoveredReports: string[] = []
+    runtime.inboundReliability.registerMessageHandler('diagnostic-report-feed', (ctx) => {
+      const payload = ctx.payload as { fillerReportNo: string }
+      recoveredReports.push(payload.fillerReportNo)
+      return { outcome: 'accepted' }
+    })
+    suite.diagnosticReportFeed.emitReportRevision({
+      sourceSystem: 'lis-fallback',
+      action: 'create',
+      sourceRevision: 'v1',
+      payload: {
+        sourceSystem: 'lis-fallback',
+        fillerReportNo: 'RPT-FETCH-RECOVERY',
+        externalPatientId: 'EXT-P9',
+        category: 'laboratory',
+        reportStatus: 'final',
+        issuedAt: currentNow.toISOString(),
+        observations: [],
+      },
+    })
+    const dlFetch = await runtime.inboundReliability.enqueueDeadLetter({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'lis-fallback',
+      sourceMessageId: 'RPT-FETCH-RECOVERY',
+      failureKind: 'handler-error',
+      failureSummary: '瞬时异常',
+      rawPayload: '{"placeholder":true}',
+    })
+    // Simulate blob purged / missing after backup restore
+    await blobStore.delete(dlFetch.record.payloadBlobRef!)
+    expect(await blobStore.head(dlFetch.record.payloadBlobRef!)).toBeUndefined()
+
+    const retryFetchRes = await runtime.app.request(
+      `/api/his/v1/inbound/dead-letters/${dlFetch.record.deadLetterId}/actions/retry`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          'idempotency-key': randomUUID(),
+          origin: ORIGIN,
+        },
+        body: JSON.stringify({ input: {} }),
+      },
+    )
+    expect(retryFetchRes.status).toBe(200)
+    const retryFetchParsed = inboundDeadLetterRetryResponseSchema.parse(await retryFetchRes.json())
+    expect(retryFetchParsed.data.outcome).toBe('resolved')
+    expect(retryFetchParsed.data.recoverySource).toBe('fetch-by-id')
+    expect(retryFetchParsed.data.deadLetter.status).toBe('resolved')
+    expect(recoveredReports).toEqual(['RPT-FETCH-RECOVERY'])
+
+    // 4. Missing-blob fallback B: sequence-backfill recovery on critical-alert-status (where fetchById is unsupported!)
+    const recoveredAlerts: string[] = []
+    runtime.inboundReliability.registerMessageHandler('critical-alert-status', (ctx) => {
+      recoveredAlerts.push(ctx.messageId ?? 'unknown')
+      return { outcome: 'accepted' }
+    })
+    const emittedAlert = suite.criticalAlertStatus.emitStatusUpdate({
+      sourceSystem: 'lis-alert-fallback',
+      alertId: 'ALERT-SEQ-RECOVERY',
+      patientId: 'patient-9',
+      diagnosticReportId: 'RPT-9',
+      diagnosticReportVersion: 1,
+      state: 'raised',
+      stateSequence: 1,
+      severity: 'critical',
+      summaryZh: '血钠 118 mmol/L',
+      readOnly: true,
+    })
+    const dlSeq = await runtime.inboundReliability.enqueueDeadLetter({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: 'lis-alert-fallback',
+      sourceMessageId: emittedAlert.envelope.messageId,
+      sourceSequence: emittedAlert.envelope.streamSequence,
+      failureKind: 'handler-error',
+      failureSummary: '下游处理瞬时异常',
+      rawPayload: '{"placeholder":true}',
+    })
+    await blobStore.delete(dlSeq.record.payloadBlobRef!)
+
+    const retrySeqRes = await runtime.app.request(
+      `/api/his/v1/inbound/dead-letters/${dlSeq.record.deadLetterId}/actions/retry`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          'idempotency-key': randomUUID(),
+          origin: ORIGIN,
+        },
+        body: JSON.stringify({ input: {} }),
+      },
+    )
+    expect(retrySeqRes.status).toBe(200)
+    const retrySeqParsed = inboundDeadLetterRetryResponseSchema.parse(await retrySeqRes.json())
+    expect(retrySeqParsed.data.outcome).toBe('resolved')
+    expect(retrySeqParsed.data.recoverySource).toBe('sequence-backfill')
+    expect(retrySeqParsed.data.deadLetter.status).toBe('resolved')
+    expect(recoveredAlerts).toEqual([emittedAlert.envelope.messageId])
+
+    // Final check: ZERO raw sentinel in all accumulated logs & telemetry
+    expect(JSON.stringify(capturedLogs)).not.toContain(rawSentinel)
+    expect(JSON.stringify(capturedTelemetry)).not.toContain(rawSentinel)
+  }, 30_000)
+})

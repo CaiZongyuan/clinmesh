@@ -85,12 +85,13 @@ import type {
 } from '../ports.ts'
 
 /**
- * Reusable workspace initialization primitive that idempotently provisions the
- * three diagnostic system principals (`actor-lis-system`, `actor-ris-system`,
- * `actor-pathology-system`) as active `workspace_actor(kind = 'system')` rows.
- * Reused by sandbox workspace installation and future W2 `live` init commands.
+ * Reusable workspace initialization primitive that idempotently provisions all
+ * active workspace system principals (`actor-lis-system`, `actor-ris-system`,
+ * `actor-pathology-system`, `actor-system-background`) as active
+ * `workspace_actor(kind = 'system')` rows. Reused by sandbox workspace
+ * installation and live-world initialization.
  */
-export function provisionWorkspaceDiagnosticSystemActors(
+export function provisionWorkspaceSystemActors(
   database: ClinMeshDatabase,
   input: ProvisionDiagnosticSystemActorsInput,
   options: { readonly now?: () => Date; readonly workspaces?: WorkspaceRepository } = {},
@@ -99,10 +100,22 @@ export function provisionWorkspaceDiagnosticSystemActors(
   const createdAt = input.createdAt
     ?? workspaces.getWorkspaceState(input.workspaceId)?.createdAt
     ?? (options.now ?? (() => new Date()))().toISOString()
-  new IdentityRepository(database).ensureDiagnosticSystemActors({
+  new IdentityRepository(database).ensureWorkspaceSystemActors({
     createdAt,
     workspaceId: input.workspaceId,
   })
+}
+
+/**
+ * Compatibility alias for `provisionWorkspaceSystemActors` that provisions all
+ * active workspace system principals (diagnostic + `actor-system-background`).
+ */
+export function provisionWorkspaceDiagnosticSystemActors(
+  database: ClinMeshDatabase,
+  input: ProvisionDiagnosticSystemActorsInput,
+  options: { readonly now?: () => Date; readonly workspaces?: WorkspaceRepository } = {},
+): void {
+  provisionWorkspaceSystemActors(database, input, options)
 }
 
 export function hasActiveWorkspaceAdministrator(
@@ -661,14 +674,18 @@ export class IdentityService implements IdentityPort {
     }
   }
 
-  provisionDiagnosticSystemActors(input: ProvisionDiagnosticSystemActorsInput): void {
+  provisionWorkspaceSystemActors(input: ProvisionDiagnosticSystemActorsInput): void {
     const createdAt = input.createdAt
       ?? this.#workspaces.getWorkspaceState(input.workspaceId)?.createdAt
       ?? this.#now().toISOString()
-    this.#repository.ensureDiagnosticSystemActors({
+    this.#repository.ensureWorkspaceSystemActors({
       createdAt,
       workspaceId: input.workspaceId,
     })
+  }
+
+  provisionDiagnosticSystemActors(input: ProvisionDiagnosticSystemActorsInput): void {
+    this.provisionWorkspaceSystemActors(input)
   }
 
   async resolveAgentCapabilityContext(headers: Headers) {

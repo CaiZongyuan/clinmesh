@@ -4,6 +4,7 @@ import {
   CAPABILITY_ACCESS_LEVELS,
   CAPABILITY_PORT_KEYS,
   CAPABILITY_PROVIDERS,
+  CAPABILITY_SYNC_STATUSES,
   DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
   DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
   DEPLOYMENT_POLICY_ERROR_CODE,
@@ -37,6 +38,7 @@ describe('runtime-assembly contracts', () => {
     expect(capabilityScopeSchema.options).toEqual(['full-hospital', 'specialist-lite'])
     expect(paymentGatePolicySchema.options).toEqual(['required', 'external', 'waived'])
     expect(capabilityProviderSchema.options).toEqual([...CAPABILITY_PROVIDERS])
+    expect(capabilitySyncStatusSchema.options).toEqual([...CAPABILITY_SYNC_STATUSES])
     expect(capabilityAccessLevelSchema.options).toEqual([...CAPABILITY_ACCESS_LEVELS])
     expect(capabilitySyncStatusSchema.options).toEqual(['ok', 'interrupted'])
     expect(DEPLOYMENT_POLICY_KEYS).toHaveLength(8)
@@ -131,6 +133,24 @@ describe('runtime-assembly contracts', () => {
       sourceLabelZh: '院内 LIS 回传',
       syncStatus: 'interrupted',
     }).syncStatus).toBe('interrupted')
+
+    expect(capabilityMatrixItemSchema.parse({
+      portKey: 'critical-alert-status',
+      provider: 'external-adapter',
+      accessLevel: 'L1-readonly',
+      readOnly: true,
+      sourceLabelZh: '医院危急值状态流',
+      syncStatus: 'interrupted',
+    }).syncStatus).toBe('interrupted')
+
+    expect(capabilityMatrixItemSchema.safeParse({
+      portKey: 'critical-alert-status',
+      provider: 'external-adapter',
+      accessLevel: 'L1-readonly',
+      readOnly: true,
+      sourceLabelZh: '医院危急值状态流',
+      syncStatus: 'degraded',
+    }).success).toBe(false)
   })
 
   it('validates partial capabilityBindings and extended capabilityMatrixResponse', () => {
