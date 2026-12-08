@@ -673,6 +673,19 @@ export class ConsultationDialogueService {
           userPayloadJson,
           requestId,
           turnConfig: input.directTurnConfig!,
+          usageKind,
+          usageContext: {
+            workspaceId: context.workspaceId,
+            epoch: context.epoch,
+            actorId: context.actorId,
+            ...(context.practitionerRoleId === undefined ? {} : { practitionerRoleId: context.practitionerRoleId }),
+            taskId: attemptId,
+            caseId,
+            encounterId: detail.encounter.id,
+            stage: input.directTurnConfig!.isByok ? 'byok:reply' : 'reply',
+            trigger: 'manual',
+            sources: [{ kind: 'turn', id: `${detail.encounter.id}:${doctorSequence}`, relationship: 'trigger' }],
+          },
           signal,
         }))
         if (result.stopReason === 'error' || result.stopReason === 'aborted') {

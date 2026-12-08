@@ -1,6 +1,9 @@
 import { defineConfig } from 'vite'
 
 export default defineConfig({
+  define: {
+    __CLINMESH_PRODUCTION_BUILD__: 'true',
+  },
   build: {
     emptyOutDir: true,
     outDir: 'dist',

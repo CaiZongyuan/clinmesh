@@ -1899,6 +1899,68 @@ export const sql = 'DELETE FROM scenario_epoch_state WHERE workspace_id = ?'
     )).toBe(true)
   })
 
+  it('forbids apps/server/src, apps/web/src, and packages/*/src from importing benchmarks, docs portal, or scripts/dev (#743)', () => {
+    const fixture = createFixture({
+      'apps/server/src/rogue-bench.ts': `
+import { run } from '../benchmarks/run-benchmark.ts'
+export const x = run
+`,
+      'apps/server/src/rogue-dev-launcher.ts': `
+import { start } from '../../../scripts/dev/dev-lan.ts'
+export const y = start
+`,
+      'apps/web/src/shell/rogue-docs.ts': `
+import { docs } from '@clinmesh/docs'
+export const z = docs
+`,
+      'apps/web/src/shell/rogue-docs-rel.ts': `
+import { x } from '../../../docs/src/index.ts'
+export const w = x
+`,
+      'packages/ui/src/rogue-shared-docs.ts': `
+import { docs } from '@clinmesh/docs'
+export const s1 = docs
+`,
+      'packages/core/src/rogue-shared-bench.ts': `
+import { tasks } from '../../../apps/server/benchmarks/agent-harness/backend-tasks.ts'
+export const s2 = tasks
+`,
+      'packages/contracts/src/rogue-shared-dev.ts': `
+import { dev } from '../../../scripts/dev/dev-lan.ts'
+export const s3 = dev
+`,
+    })
+    const result = verifyPackageBoundaries(fixture)
+    expect(result.errors.some(e =>
+      e.includes('apps/server/src/rogue-bench.ts:2:')
+      && e.includes('agent benchmarks'),
+    )).toBe(true)
+    expect(result.errors.some(e =>
+      e.includes('apps/server/src/rogue-dev-launcher.ts:2:')
+      && e.includes('local dev launcher'),
+    )).toBe(true)
+    expect(result.errors.some(e =>
+      e.includes('apps/web/src/shell/rogue-docs.ts:2:')
+      && e.includes('documentation portal package'),
+    )).toBe(true)
+    expect(result.errors.some(e =>
+      e.includes('apps/web/src/shell/rogue-docs-rel.ts:2:')
+      && e.includes('documentation portal'),
+    )).toBe(true)
+    expect(result.errors.some(e =>
+      e.includes('packages/ui/src/rogue-shared-docs.ts:2:')
+      && e.includes('documentation portal package'),
+    )).toBe(true)
+    expect(result.errors.some(e =>
+      e.includes('packages/core/src/rogue-shared-bench.ts:2:')
+      && e.includes('agent benchmarks'),
+    )).toBe(true)
+    expect(result.errors.some(e =>
+      e.includes('packages/contracts/src/rogue-shared-dev.ts:2:')
+      && e.includes('local dev launcher'),
+    )).toBe(true)
+  })
+
   it('enforces one-way L2 cds -> clinical-evidence dependency (allows ports.ts one-way, rejects reverse cycle or sandbox import)', () => {
     const validOneWayFixture = createFixture({
       'apps/server/src/modules/clinical-evidence/ports.ts': `

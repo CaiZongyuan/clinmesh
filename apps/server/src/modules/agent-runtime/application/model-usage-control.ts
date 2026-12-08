@@ -118,6 +118,67 @@ export class ModelUsageControl {
     return result
   }
 
+  #checkAdmission(
+    rows: readonly PolicyRow[],
+    workspaceId: string,
+    kind: string,
+    bounds: DimensionValues,
+    manualRetry: boolean,
+  ): void {
+    dimensionValues.parse(bounds)
+    for (const [index, row] of rows.entries()) {
+      const scope = index === 0 ? 'deployment' : 'workspace'
+      if (!row.enabled) throw new ModelUsageControlError('MODEL_DISABLED', scope)
+      if (kind !== 'initial' && !manualRetry && !row.automatic_retries) {
+        throw new ModelUsageControlError('MODEL_RETRY_DISABLED', scope)
+      }
+      const occupied = this.#sum(row.used, row.reserved)
+      if (row.request_limit !== null && occupied >= row.request_limit) {
+        throw new ModelUsageControlError('MODEL_REQUEST_LIMIT', scope, 'requests', Math.max(0, row.request_limit - occupied), 1)
+      }
+      for (const dimension of this.#repo.listDimensions(row.scope_id)) {
+        const summary = this.#dimensionSummary(dimension)
+        const bound = bounds[dimension.dimension]
+        if (dimension.limit_value !== null) {
+          const remaining = Math.max(0, dimension.limit_value - this.#sum(dimension.used, summary.reserved))
+          if (bound === null || summary.unknown > 0) {
+            throw new ModelUsageControlError(
+              'MODEL_METERING_UNAVAILABLE',
+              scope,
+              dimension.dimension,
+              externalValue(dimension.dimension, remaining),
+              externalValue(dimension.dimension, bound),
+              this.recoveryState(workspaceId),
+            )
+          }
+          if (bound > remaining) {
+            throw new ModelUsageControlError(
+              dimension.dimension === 'tokens' ? 'MODEL_TOKEN_LIMIT' : 'MODEL_CNY_LIMIT',
+              scope,
+              dimension.dimension,
+              externalValue(dimension.dimension, remaining),
+              externalValue(dimension.dimension, bound),
+              this.recoveryState(workspaceId),
+            )
+          }
+        }
+        if (dimension.started_at !== null && bound !== null) this.#sum(dimension.used, summary.reserved, bound)
+      }
+    }
+  }
+
+  assertAdmissible(
+    workspaceId: string,
+    kind: string,
+    bounds: DimensionValues = { tokens: null, cny: null },
+    manualRetry = false,
+  ): void {
+    this.#atomic('workspace', () => {
+      const rows = [this.#repo.getPolicyRow('deployment'), this.#repo.ensureWorkspacePolicyRow(workspaceId)]
+      this.#checkAdmission(rows, workspaceId, kind, bounds, manualRetry)
+    })
+  }
+
   reserve(
     workspaceId: string,
     attemptId: string,
@@ -126,47 +187,8 @@ export class ModelUsageControl {
     manualRetry = false,
   ): void {
     this.#atomic('workspace', () => {
-      dimensionValues.parse(bounds)
       const rows = [this.#repo.getPolicyRow('deployment'), this.#repo.ensureWorkspacePolicyRow(workspaceId)]
-      for (const [index, row] of rows.entries()) {
-        const scope = index === 0 ? 'deployment' : 'workspace'
-        if (!row.enabled) throw new ModelUsageControlError('MODEL_DISABLED', scope)
-        if (kind !== 'initial' && !manualRetry && !row.automatic_retries) {
-          throw new ModelUsageControlError('MODEL_RETRY_DISABLED', scope)
-        }
-        const occupied = this.#sum(row.used, row.reserved)
-        if (row.request_limit !== null && occupied >= row.request_limit) {
-          throw new ModelUsageControlError('MODEL_REQUEST_LIMIT', scope, 'requests', Math.max(0, row.request_limit - occupied), 1)
-        }
-        for (const dimension of this.#repo.listDimensions(row.scope_id)) {
-          const summary = this.#dimensionSummary(dimension)
-          const bound = bounds[dimension.dimension]
-          if (dimension.limit_value !== null) {
-            const remaining = Math.max(0, dimension.limit_value - this.#sum(dimension.used, summary.reserved))
-            if (bound === null || summary.unknown > 0) {
-              throw new ModelUsageControlError(
-                'MODEL_METERING_UNAVAILABLE',
-                scope,
-                dimension.dimension,
-                externalValue(dimension.dimension, remaining),
-                externalValue(dimension.dimension, bound),
-                this.recoveryState(workspaceId),
-              )
-            }
-            if (bound > remaining) {
-              throw new ModelUsageControlError(
-                dimension.dimension === 'tokens' ? 'MODEL_TOKEN_LIMIT' : 'MODEL_CNY_LIMIT',
-                scope,
-                dimension.dimension,
-                externalValue(dimension.dimension, remaining),
-                externalValue(dimension.dimension, bound),
-                this.recoveryState(workspaceId),
-              )
-            }
-          }
-          if (dimension.started_at !== null && bound !== null) this.#sum(dimension.used, summary.reserved, bound)
-        }
-      }
+      this.#checkAdmission(rows, workspaceId, kind, bounds, manualRetry)
       for (const row of rows) {
         if (row.requests_started_at !== null) {
           this.#sum(row.used, row.reserved, 1)

@@ -95,6 +95,6 @@ hash chain 只能提供防篡改线索，不能在单一管理员控制的 demo 
 
 ### 模型用量查询
 
-已认证成员跨 Epoch 可读本 Workspace 的模型用量总览、统一价表与保留期设置，但不接受客户端指定 Workspace、Epoch 或角色，普通成员的部署政策字段固定为 `null`。请求明细与病例／任务／阶段下钻在 SQL 中强制校验当前责任关系：门诊医生限活动 Epoch `outpatient_case_responsibility` 病例，住院医生与病区护士限活动 Epoch 当前责任科室与病区的住院检验、DRG 建议及核验，病案人员仅限当前 Epoch 有真实住院归属的 DRG 建议与核验明细，行政人设与目录补全仅管理员可读；单纯管理员汇总权限不授予 DRG 病例或任务下钻，无权或不存在的请求／病例统一返回 404。
+已认证成员跨 Epoch 可读本 Workspace 的模型用量总览、统一价表与保留期设置，但不接受客户端指定 Workspace、Epoch 或角色，普通成员的部署政策字段固定为 `null`。请求明细与病例／任务／阶段下钻在 SQL 中强制校验当前责任关系：内置临床助手（`clinician_assistant`、`clinician_assistant_compaction`、`clinician_assistant_side_chat`）与连通性探测（`provider_connection_test`）在非管理员视图中统一且严格按 `actorId` 隔离（本人可查活动 Epoch 下自己发起的无病例与绑定病例调用，同病例／同病区下不可读取他人私人助手记录）；其余临床任务中，门诊医生限活动 Epoch `outpatient_case_responsibility` 病例，住院医生与病区护士限活动 Epoch 当前责任科室与病区的住院检验、DRG 建议及核验，病案人员仅限当前 Epoch 有真实住院归属的 DRG 建议与核验明细，行政人设与目录补全仅管理员可读；单纯管理员汇总权限不授予 DRG 病例或任务下钻，无权或不存在的请求／病例统一返回 404。
 
 策略更新（开关、三项额度、自动重试、保留天数）及留存明细的 `reconcile`／`reprice` 仅向当前有效管理员开放，要求 `assertTrustedMutation` 可信 Origin、幂等键与 `expectedVersion`／`expectedRevision`，经共享 Command 同事务写审计与回执；DRG 明细核对与补算须同时具备管理员资格与当前住院读取岗位，每次回放旧回执前重新校验当前资格与病例范围，依据不得含患者正文或凭证，且 Workspace 无法放宽部署总上限（见[部署指南](../guides/deployment.md#模型用量)）。逐次记账、计量预占、核对补算与保留期压缩的状态机见[模型调用账本](storage.md#910-模型调用账本)与[明细保留与长期汇总](storage.md#明细保留与长期汇总)。

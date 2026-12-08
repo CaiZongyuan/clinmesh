@@ -22,7 +22,7 @@ import {
   redactSensitiveDevText,
   resolveDevReflectionDir,
   type StoredDevReflectionsDoc,
-} from '../src/modules/agent-runtime/index.ts'
+} from '../src/modules/agent-runtime/application/agent-dev-reflection.ts'
 
 const tempDirs: string[] = []
 const originalNodeEnv = process.env.NODE_ENV

@@ -40,7 +40,7 @@ import {
   StethoscopeIcon,
   XIcon,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   agentQueryKeys,
   ArtifactCard,
@@ -53,10 +53,10 @@ import {
   AssistantTurnView,
   ClinicianApprovalCard,
   ContextInspectorOverlay,
-  DevReflectionCard,
   dismissOpenArtifactWake,
   GenerativeWidgetCard,
   getOpenArtifactStatus,
+  loadDevReflectionCard,
   OpenArtifactCard,
   OpenArtifactFrame,
   openOpenArtifact,
@@ -77,6 +77,10 @@ import {
 } from '../workspace-card-layout.tsx'
 import type { WorkspaceLocale } from '../workspace-i18n.ts'
 import { useChatHandoffStore, type ChatHandoffScope } from './chat-handoff.ts'
+
+const LazyDevReflectionCard = import.meta.env.DEV && loadDevReflectionCard !== null
+  ? lazy(loadDevReflectionCard)
+  : null
 import {
   ChatSessionList,
   resolveSessionCareSetting,
@@ -1336,18 +1340,20 @@ export function ChatSpace({
                 zh={zh}
               />
 
-              {devReflections.length > 0 ? (
-                <div className="flex flex-col gap-2" data-testid="assistant-dev-reflections-stack">
-                  {devReflections.slice(-2).map(reflection => (
-                    <DevReflectionCard
-                      key={reflection.reflectionId}
-                      onAction={(reflectionId, action) => resolveDevReflectionMutation.mutate({ reflectionId, action })}
-                      pending={resolveDevReflectionMutation.isPending}
-                      reflection={reflection}
-                      zh={zh}
-                    />
-                  ))}
-                </div>
+              {import.meta.env.DEV && LazyDevReflectionCard !== null && devReflections.length > 0 ? (
+                <Suspense fallback={null}>
+                  <div className="flex flex-col gap-2" data-testid="assistant-dev-reflections-stack">
+                    {devReflections.slice(-2).map(reflection => (
+                      <LazyDevReflectionCard
+                        key={reflection.reflectionId}
+                        onAction={(reflectionId, action) => resolveDevReflectionMutation.mutate({ reflectionId, action })}
+                        pending={resolveDevReflectionMutation.isPending}
+                        reflection={reflection}
+                        zh={zh}
+                      />
+                    ))}
+                  </div>
+                </Suspense>
               ) : null}
 
               {retryState !== null ? (

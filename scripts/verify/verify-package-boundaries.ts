@@ -2702,6 +2702,40 @@ export function verifyPackageBoundaries(
       }
     }
 
+    // 5c. Production runtime isolation rule for apps/server/src/**, apps/web/src/**, and packages/*/src/**:
+    // forbid non-test runtime source from importing agent benchmarks (apps/server/benchmarks/**),
+    // documentation portal (apps/docs/** or @clinmesh/docs), or local dev launcher (scripts/dev/**).
+    if (
+      (relPath.startsWith('apps/server/src/')
+        || relPath.startsWith('apps/web/src/')
+        || /^packages\/[^/]+\/src\//.test(relPath))
+      && !isTestFile(relPath)
+    ) {
+      for (const imp of signals.imports) {
+        if (isWorkspacePackageSpecifier(imp.specifier, 'docs')) {
+          errors.push(
+            `${relPath}:${imp.line}: runtime source must not import documentation portal package "${imp.specifier}"`,
+          )
+          continue
+        }
+        const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (resolved === undefined) continue
+        if (resolved === 'apps/server/benchmarks' || resolved.startsWith('apps/server/benchmarks/')) {
+          errors.push(
+            `${relPath}:${imp.line}: runtime source must not import agent benchmarks "${resolved}"`,
+          )
+        } else if (resolved === 'apps/docs' || resolved.startsWith('apps/docs/')) {
+          errors.push(
+            `${relPath}:${imp.line}: runtime source must not import documentation portal "${resolved}"`,
+          )
+        } else if (resolved === 'scripts/dev' || resolved.startsWith('scripts/dev/')) {
+          errors.push(
+            `${relPath}:${imp.line}: runtime source must not import local dev launcher "${resolved}"`,
+          )
+        }
+      }
+    }
+
     if (isOtherServerSource) {
       for (const imp of signals.imports) {
         const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)

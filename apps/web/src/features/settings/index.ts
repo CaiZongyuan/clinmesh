@@ -1,4 +1,6 @@
-export { ComponentCatalog } from './component-catalog.tsx'
+export const loadDevComponentCatalog = import.meta.env.DEV
+  ? () => import('./component-catalog.tsx').then(mod => ({ default: mod.ComponentCatalog }))
+  : null
 export { getModelUsageOverview, getModelUsageRequests, getModelUsageRetention } from './model-usage-api.ts'
 export { ModelUsageCorrections } from './model-usage-corrections.tsx'
 export { modelUsageMessages } from './model-usage-i18n.ts'

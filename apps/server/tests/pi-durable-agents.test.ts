@@ -33,12 +33,12 @@ import {
 } from '@clinmesh/contracts/agent-sessions'
 import { doctorCaseDetailSchema, sendConsultationMessageResponseSchema } from '@clinmesh/contracts/his'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
+import { ClinMeshDevReflectionsDoc } from '../src/modules/agent-runtime/application/agent-dev-reflection.ts'
 import {
   AgentDoc,
   AgentSessionService,
   ArtifactRepository,
   ArtifactService,
-  ClinMeshDevReflectionsDoc,
   ClinMeshPendingApprovalsDoc,
   ClinMeshUiBridgeDoc,
   SESSION_HISTORY_WINDOW_LIMIT,
@@ -1518,6 +1518,18 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         [LLM_RUNTIME_HEADERS.baseUrl]: 'https://api.example.invalid/v1',
       }))!
 
+      providers.setSessionUsageFallback(sid, {
+        feature: 'clinician_assistant',
+        kind: 'initial',
+        context: {
+          workspaceId: 'workspace-demo',
+          epoch: 'epoch-1',
+          taskId: sid,
+          stage: 'byok:direct-fifo-test',
+          trigger: 'manual',
+          sources: [],
+        },
+      })
       const token1 = providers.bindTurn(sid, cfg1)
       const token2 = providers.bindTurn(sid, cfg2)
       const token3 = providers.bindTurn(sid, cfg3)
@@ -3182,30 +3194,93 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     }
   })
 
-  it('enforces production no-disk-write save semantics, logical outputDir label, and deleteClinicianSession cleanup via HTTP (#627)', async () => {
+  it('unmounts dev-reflection routes and tools completely in NODE_ENV=production while keeping session lifecycle healthy (#743)', async () => {
     const prevNodeEnv = process.env.NODE_ENV
     const prevFlag = process.env.CLINMESH_DEV_REFLECTION
-    const prodDir = await mkdtemp(join(tmpdir(), 'clinmesh-prod-refl-'))
-    directories.push(prodDir)
     process.env.NODE_ENV = 'production'
     delete process.env.CLINMESH_DEV_REFLECTION
 
     try {
       const { runtime } = await createTestRuntime({})
+      expect(runtime.agentSessions.isDevReflectionMounted()).toBe(false)
       const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+      const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
       const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
         method: 'POST',
         headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
         body: JSON.stringify({ title: '生产反思边界验证' }),
       })).json())
       const sessionId = created.session.sessionId
+      expect(created.devReflections).toBeUndefined()
+
+      // 1. All 4 dev-reflection HTTP endpoints are unmounted (404) in production mode
+      const listRes = await runtime.app.request('/api/agents/dev-reflections', {
+        headers: { cookie: doctorCookie },
+      })
+      expect(listRes.status).toBe(404)
+
+      const patchRes = await runtime.app.request('/api/agents/dev-reflections/settings', {
+        method: 'PATCH',
+        headers: { cookie: adminCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+      })
+      expect(patchRes.status).toBe(404)
+
+      const resetRes = await runtime.app.request('/api/agents/dev-reflections/settings/reset', {
+        method: 'POST',
+        headers: { cookie: adminCookie, origin },
+      })
+      expect(resetRes.status).toBe(404)
+
+      const saveRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/dev-reflections/refl-prod-1`, {
+        method: 'POST',
+        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'save' }),
+      })
+      expect(saveRes.status).toBe(404)
+
+      // 2. DELETE session cleans up without error
+      const delRes = await runtime.app.request(`/api/agents/sessions/${sessionId}`, {
+        method: 'DELETE',
+        headers: { cookie: doctorCookie, origin },
+      })
+      expect(delRes.status).toBe(200)
+    } finally {
+      if (prevNodeEnv === undefined) {
+        delete process.env.NODE_ENV
+      } else {
+        process.env.NODE_ENV = prevNodeEnv
+      }
+      if (prevFlag === undefined) {
+        delete process.env.CLINMESH_DEV_REFLECTION
+      } else {
+        process.env.CLINMESH_DEV_REFLECTION = prevFlag
+      }
+    }
+  })
+
+  it('enforces non-disk-write save semantics, logical outputDir label, and deleteClinicianSession cleanup via HTTP in test mode (#627)', async () => {
+    const prevFlag = process.env.CLINMESH_DEV_REFLECTION
+    const nonDiskDir = await mkdtemp(join(tmpdir(), 'clinmesh-test-refl-'))
+    directories.push(nonDiskDir)
+    delete process.env.CLINMESH_DEV_REFLECTION
+
+    try {
+      const { runtime } = await createTestRuntime({})
+      expect(runtime.agentSessions.isDevReflectionMounted()).toBe(true)
+      const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+      const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ title: '测试模式非落盘反思边界验证' }),
+      })).json())
+      const sessionId = created.session.sessionId
       const convId = created.session.conversationId as ConversationId
 
-      // Seed a pending reflection record in SQLite
       await runtime.agentSessions.harness.commit(async (tx) => {
         const doc = await tx.doc(ClinMeshDevReflectionsDoc, convId)
         doc.items = [{
-          reflectionId: 'refl-prod-1',
+          reflectionId: 'refl-test-1',
           source: 'watchdog',
           category: 'tool-error',
           title: '工具超时摩擦',
@@ -3226,18 +3301,16 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         }]
       }, BACKGROUND_CONTEXT)
 
-      // 1. GET /api/agents/dev-reflections hides host absolute path and returns logical label 'disabled'
       const listRes = await runtime.app.request('/api/agents/dev-reflections', {
         headers: { cookie: doctorCookie },
       })
       expect(listRes.status).toBe(200)
       const listBody = (await listRes.json()) as { outputDir: string; items: Array<{ reflectionId: string }> }
       expect(listBody.outputDir).toBe('disabled')
-      expect(listBody.outputDir).not.toContain(prodDir)
-      expect(listBody.items.some(item => item.reflectionId === 'refl-prod-1')).toBe(true)
+      expect(listBody.outputDir).not.toContain(nonDiskDir)
+      expect(listBody.items.some(item => item.reflectionId === 'refl-test-1')).toBe(true)
 
-      // 2. POST resolve { action: 'save' } in production marks 'saved' in SQLite with savedPath: null (200, NOT 403)
-      const saveRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/dev-reflections/refl-prod-1`, {
+      const saveRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/dev-reflections/refl-test-1`, {
         method: 'POST',
         headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
         body: JSON.stringify({ action: 'save' }),
@@ -3251,18 +3324,12 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       expect(saveBody.reflection.status).toBe('saved')
       expect(saveBody.reflection.savedPath).toBeNull()
 
-      // 3. DELETE session cleans up without error
       const delRes = await runtime.app.request(`/api/agents/sessions/${sessionId}`, {
         method: 'DELETE',
         headers: { cookie: doctorCookie, origin },
       })
       expect(delRes.status).toBe(200)
     } finally {
-      if (prevNodeEnv === undefined) {
-        delete process.env.NODE_ENV
-      } else {
-        process.env.NODE_ENV = prevNodeEnv
-      }
       if (prevFlag === undefined) {
         delete process.env.CLINMESH_DEV_REFLECTION
       } else {

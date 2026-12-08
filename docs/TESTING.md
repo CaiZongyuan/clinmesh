@@ -52,6 +52,7 @@ E2E 从真实入口驱动并仅通过外部可观察事实（重读业务／FHIR
 
 ```sh
 pnpm verify:boundaries     # 包依赖方向与禁止跨边界导入检查
+pnpm verify:prod-artifacts # 服务端与职工端生产构建产物隔离门禁（零开发工具／基准测试／文档门户／本地启动器）
 pnpm typecheck             # 全工作区、浏览器与 CI TypeScript 类型检查
 pnpm lint                  # oxlint 零警告检查
 pnpm lint:ui-consistency   # 语义 Token 与 UI 样式一致性检查

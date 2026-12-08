@@ -52,8 +52,12 @@ export const settingsRoutes = [
   { key: 'modelUsage', path: '/settings/model-usage', icon: ChartNoAxesCombinedIcon },
   { key: 'modulesAndPacks', path: '/settings/modules', icon: BlocksIcon },
   { key: 'artifactRemotes', path: '/settings/remotes', icon: CloudUploadIcon },
-  { key: 'uiComponents', path: '/settings/developer/components', icon: ComponentIcon },
-  { key: 'devReflections', path: '/settings/developer/reflections', icon: ActivityIcon },
+  ...(import.meta.env.DEV
+    ? ([
+        { key: 'uiComponents', path: '/settings/developer/components', icon: ComponentIcon },
+        { key: 'devReflections', path: '/settings/developer/reflections', icon: ActivityIcon },
+      ] as const)
+    : ([] as const)),
   { key: 'openArtifactStudio', path: '/settings/developer/canvas', icon: LayersIcon },
 ] as const
 

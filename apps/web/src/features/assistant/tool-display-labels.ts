@@ -22,7 +22,9 @@ const STATIC_TOOL_LABELS: Readonly<Record<string, BilingualLabel>> = {
   codemode: { zh: '只读代码执行', en: 'Read-only code execution' },
   read_clinical_playbook: { zh: '查阅临床操作指引', en: 'Read clinical playbook' },
   list_agent_capabilities: { zh: '核查当前岗位能力清单', en: 'List role capabilities' },
-  dev_reflect_friction: { zh: '记录开发期摩擦反思', en: 'Record dev friction reflection' },
+  ...(import.meta.env.DEV
+    ? { dev_reflect_friction: { zh: '记录开发期摩擦反思', en: 'Record dev friction reflection' } }
+    : {}),
 
   // Deterministic outpatient clinical macros & batch confirmation
   macro_clinical_briefing: { zh: '执行接诊全景核查宏', en: 'Run clinical briefing macro' },

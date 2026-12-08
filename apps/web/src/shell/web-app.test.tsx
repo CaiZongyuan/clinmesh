@@ -420,7 +420,7 @@ describe('Web application shell', () => {
 
     await renderWebApp()
 
-    expect(screen.getByRole('heading', { level: 1, name: '组件目录' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { level: 1, name: '组件目录' })).toBeTruthy()
     expect(fetch).not.toHaveBeenCalled()
   })
 
@@ -444,7 +444,7 @@ describe('Web application shell', () => {
     await renderWebApp()
 
     expect(document.documentElement.lang).toBe('en-US')
-    expect(screen.getByRole('heading', { level: 1, name: 'Component catalog' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Component catalog' })).toBeTruthy()
     expect(screen.getByRole('heading', { level: 2, name: 'Controls and forms' })).toBeTruthy()
     expect(screen.queryByRole('heading', { level: 1, name: '组件目录' })).toBeNull()
   })
@@ -544,7 +544,7 @@ describe('Web application shell', () => {
 
     expect(window.location.pathname).toBe('/settings/developer/components')
     expect(screen.getByRole('heading', { level: 1, name: 'UI 组件' })).toBeTruthy()
-    expect(screen.getByRole('heading', { level: 2, name: '控件与表单' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { level: 2, name: '控件与表单' })).toBeTruthy()
     expect(screen.queryByRole('tablist', { name: '组件分类' })).toBeNull()
   })
 
@@ -605,7 +605,8 @@ describe('Web application shell', () => {
     expect(screen.getByRole('button', { name: 'Larger' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Large' })).toBeTruthy()
     await user.click(screen.getByRole('button', { name: 'User menu' }))
-    expect(await screen.findByRole('menuitem', { name: 'Notifications' })).toBeTruthy()
+    expect(await screen.findByRole('menuitem', { name: 'Sign out' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Notifications' })).toBeNull()
     await user.keyboard('{Escape}')
     expect(JSON.parse(localStorage.getItem('clinmesh.preferences:v1') ?? '')).toEqual({
       fontSize: 'standard',
@@ -662,19 +663,15 @@ describe('Web application shell', () => {
     expect((await screen.findByRole('menuitem', { name: '门诊挂号' })).getAttribute('aria-current')).toBe('page')
   })
 
-  it('opens the notification and user preference menus', async () => {
+  it('opens the user preference menu without rendering a placeholder notifications entry', async () => {
     const user = userEvent.setup()
     await renderWebApp()
 
+    expect(screen.queryByRole('button', { name: '通知' })).toBeNull()
     await user.click(screen.getByRole('button', { name: '用户菜单' }))
-    await user.click(await screen.findByRole('menuitem', { name: '通知' }))
-    expect(await screen.findByText('当前无待处理通知')).toBeTruthy()
-
-    await user.keyboard('{Escape}')
-    if (screen.queryByRole('menuitem', { name: '退出登录' }) === null) {
-      await user.click(screen.getByRole('button', { name: '用户菜单' }))
-    }
     expect(await screen.findByRole('menuitem', { name: '退出登录' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: '通知' })).toBeNull()
+    expect(screen.queryByText('当前无待处理通知')).toBeNull()
     expect(screen.getByRole('menuitem', { name: '设置' })).toBeTruthy()
     expect(screen.queryByRole('menuitemradio', { name: 'English' })).toBeNull()
     expect(screen.getByRole('menuitemradio', { name: '暗色' })).toBeTruthy()

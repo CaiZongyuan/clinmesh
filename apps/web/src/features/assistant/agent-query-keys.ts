@@ -145,9 +145,6 @@ export const agentQueryKeys = {
 
   llmProviderStatus: () => ['llm-provider-status'] as const,
   llmProviderCatalog: () => ['llm-provider-catalog'] as const,
-  devReflectionsRoot: () => ['dev-reflections'] as const,
-  devReflections: (statusFilter: 'all' | 'pending' | 'saved' | 'dismissed') =>
-    ['dev-reflections', statusFilter] as const,
 } as const
 
 /**

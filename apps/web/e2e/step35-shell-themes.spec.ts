@@ -116,14 +116,11 @@ test('Step 3.5: default theme parity, Left Primary Rail multi-space switching, R
     await expect(page).toHaveURL(`${server.origin}/settings`)
     await maybeShot('06-settings-appearance-default')
 
-    // Open UI Components catalog and verify Interactive UI-SDK Sink renders cleanly
-    await page.getByRole('link', { name: 'UI 组件' }).click()
-    await expect(page).toHaveURL(`${server.origin}/settings/developer/components`)
-    const sinkHeading = page.getByRole('heading', { level: 2, name: /交互组件工作坊/ })
-    await expect(sinkHeading).toBeVisible()
-    await sinkHeading.scrollIntoViewIfNeeded()
-    await expect(page.getByRole('grid', { name: '检验趋势对比网格' })).toBeVisible()
-    await maybeShot('09-component-catalog-sink')
+    // Verify dev-only developer tools (Component Catalog & Dev Reflections) are stripped from production builds,
+    // while Canvas remains available in Settings.
+    await expect(page.getByRole('link', { name: 'UI 组件' })).toHaveCount(0)
+    await expect(page.getByRole('link', { name: '工具调用反思' })).toHaveCount(0)
+    await expect(page.getByRole('link', { name: '协作画布' })).toBeVisible()
 
     // Search Settings using keyboard ArrowDown + Enter to reach Shortcuts
     const settingsSearch = page.getByLabel('搜索设置项')

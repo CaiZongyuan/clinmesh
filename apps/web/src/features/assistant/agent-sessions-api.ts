@@ -2,21 +2,18 @@ import {
   agentCapabilitiesManifestSchema,
 } from '@clinmesh/contracts/agent-capabilities'
 import {
-  agentDevReflectionSettingsSchema,
   agentExecutionPolicyResponseSchema,
   agentSessionDetailSchema,
   agentSessionSseEventSchema,
   agentSessionSummarySchema,
   clinicalEntitiesResponseSchema,
   exportAgentSessionResponseSchema,
-  listAgentDevReflectionsResponseSchema,
   listAgentSessionsResponseSchema,
   listClinicianMemoryResponseSchema,
   LLM_RUNTIME_HEADERS,
   llmProviderCatalogResponseSchema,
   llmProviderStatusResponseSchema,
   modelCallDetailResponseSchema,
-  resolveAgentDevReflectionResponseSchema,
   searchAgentSessionsResponseSchema,
   sessionContextResponseSchema,
   sideChatResponseSchema,
@@ -30,12 +27,10 @@ import {
   type RenameAgentSessionRequest,
   type ResetAgentSessionRequest,
   type ResolveAgentApprovalRequest,
-  type ResolveAgentDevReflectionRequest,
   type SendAgentMessageRequest,
   type SideChatRequest,
   type SubmitAgentUiBridgeResultRequest,
   type TestLlmProviderRequest,
-  type UpdateAgentDevReflectionSettingsRequest,
   type UpdateAgentExecutionPolicyRequest,
   type UpdateClinicianMemoryRequest,
 } from '@clinmesh/contracts/agent-sessions'
@@ -327,47 +322,6 @@ export function submitAgentUiBridgeResult(
   )
 }
 
-const devReflectionSettingsEnvelopeSchema = z.object({
-  settings: agentDevReflectionSettingsSchema,
-}).strict()
-
-export function listAgentDevReflections(
-  status: 'all' | 'pending' | 'saved' | 'dismissed' = 'all',
-  signal?: AbortSignal,
-) {
-  const suffix = status === 'all' ? '' : `?status=${encodeURIComponent(status)}`
-  return apiGet(`/api/agents/dev-reflections${suffix}`, listAgentDevReflectionsResponseSchema, signal)
-}
-
-export function updateAgentDevReflectionSettings(input: UpdateAgentDevReflectionSettingsRequest) {
-  return apiMutation(
-    '/api/agents/dev-reflections/settings',
-    devReflectionSettingsEnvelopeSchema,
-    input,
-    { method: 'PATCH' },
-  )
-}
-
-export function resetAgentDevReflectionSettings() {
-  return apiMutation(
-    '/api/agents/dev-reflections/settings/reset',
-    devReflectionSettingsEnvelopeSchema,
-    {},
-  )
-}
-
-export function resolveAgentDevReflection(
-  sessionId: string,
-  reflectionId: string,
-  input: ResolveAgentDevReflectionRequest,
-) {
-  return apiMutation(
-    `/api/agents/sessions/${encodeURIComponent(sessionId)}/dev-reflections/${encodeURIComponent(reflectionId)}`,
-    resolveAgentDevReflectionResponseSchema,
-    input,
-  )
-}
-
 export function stopAgentSession(sessionId: string) {
   return apiMutation(
     `/api/agents/sessions/${encodeURIComponent(sessionId)}/stop`,
@@ -443,7 +397,7 @@ export function applyAgentSessionSseEvent(
         ...(event.compactionState !== undefined ? { compactionState: event.compactionState } : {}),
         ...(event.pendingApprovals !== undefined ? { pendingApprovals: event.pendingApprovals } : {}),
         ...(event.pendingUiRequests !== undefined ? { pendingUiRequests: event.pendingUiRequests } : {}),
-        ...(event.devReflections !== undefined ? { devReflections: event.devReflections } : {}),
+        ...(import.meta.env.DEV && event.devReflections !== undefined ? { devReflections: event.devReflections } : {}),
         ...(event.pendingOpenArtifactWakes !== undefined
           ? { pendingOpenArtifactWakes: event.pendingOpenArtifactWakes }
           : {}),
