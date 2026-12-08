@@ -215,6 +215,7 @@ export interface DataGovernanceServiceOptions extends DataFoundationAdapterOptio
   readonly hospitalCatalog: HospitalCatalogPort
   readonly commands?: CommandExecutor
   readonly deploymentPolicy?: MutableDeploymentPolicyGuard
+  readonly initialDeploymentPolicy?: DeploymentPolicy
   readonly bootedModuleHostModules?: readonly ClinMeshModuleId[]
   readonly initialCapabilityScope?: CapabilityScope
   readonly initialEnabledModules?: readonly ClinMeshModuleId[]
@@ -286,13 +287,19 @@ export class DataGovernanceService implements DataGovernancePort {
 
       this.#deploymentPolicy = options.deploymentPolicy ?? new DeploymentPolicyService({
         worldMode: this.#activeBootProfile.worldMode,
-        initialPolicy: this.#activeBootProfile.deploymentPolicy,
+        initialPolicy: options.initialDeploymentPolicy ?? this.#activeBootProfile.deploymentPolicy,
       })
-      this.#deploymentPolicy.setPolicy(resolveDeploymentPolicy(
-        this.#activeBootProfile.deploymentPolicy,
-        this.#activeBootProfile.worldMode,
-        { isDevelopmentMode: this.#deploymentPolicy.isDevelopmentMode },
-      ))
+      if (
+        options.deploymentPolicy !== undefined
+        && this.#activeBootProfile.deploymentPolicy !== undefined
+        && options.initialDeploymentPolicy === undefined
+      ) {
+        this.#deploymentPolicy.setPolicy(resolveDeploymentPolicy(
+          this.#activeBootProfile.deploymentPolicy,
+          this.#activeBootProfile.worldMode,
+          { isDevelopmentMode: this.#deploymentPolicy.isDevelopmentMode },
+        ))
+      }
     } catch (error) {
       this.#adapter.close()
       throw error

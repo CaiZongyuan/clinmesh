@@ -15,7 +15,11 @@ import {
   DEFAULT_LLM_SETTINGS,
   readLlmSettings,
 } from '../../shell/llm-settings-storage.ts'
-import { purgeLegacyBrowserCredentials } from '../../shell/runtime-capabilities.ts'
+import {
+  deleteLlmCredential,
+  purgeLegacyBrowserCredentials,
+  saveLlmCredential,
+} from '../../shell/runtime-capabilities.ts'
 import { ModelsSettingsPage } from '../settings/models-settings-page.tsx'
 import { useVoiceCapture } from '../voice/use-voice-capture.ts'
 import { readVoiceSettings } from '../voice/voice-settings-storage.ts'
@@ -192,11 +196,11 @@ describe('W2-8 browser credential purge, policy-closed UI, and admin settings pa
       if (url.includes('/api/settings/v1/credentials')) {
         return Response.json({
           llm: {
-            'openai-compatible': { provider: 'openai-compatible', configured: false, keyPreview: null, updatedAt: null },
-            anthropic: { provider: 'anthropic', configured: false, keyPreview: null, updatedAt: null },
-            gemini: { provider: 'gemini', configured: false, keyPreview: null, updatedAt: null },
+            'openai-compatible': { provider: 'openai-compatible', configured: false, keyPreview: null, baseUrl: null, updatedAt: null },
+            anthropic: { provider: 'anthropic', configured: false, keyPreview: null, baseUrl: null, updatedAt: null },
+            gemini: { provider: 'gemini', configured: false, keyPreview: null, baseUrl: null, updatedAt: null },
           },
-          voice: { configured: false, keyPreview: null, updatedAt: null },
+          voice: { configured: false, keyPreview: null, workspace: null, updatedAt: null },
         })
       }
       if (url.includes('/api/voice/config')) {
@@ -368,5 +372,40 @@ describe('W2-8 browser credential purge, policy-closed UI, and admin settings pa
       localFileExportAllowedRoles: ['outpatient-doctor'],
     })
     expect(await screen.findByTestId('deployment-policy-save-notice')).toBeTruthy()
+  })
+
+  it('parses wrapped server responses when saving and deleting LLM credentials', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/api/settings/v1/credentials/llm') && init?.method === 'PUT') {
+        return Response.json({
+          credential: {
+            provider: 'openai-compatible',
+            configured: true,
+            keyPreview: '****9999',
+            baseUrl: 'https://llm.example.invalid/v1',
+            updatedAt: '2026-12-08T03:00:00.000Z',
+          },
+        })
+      }
+      if (url.includes('/api/settings/v1/credentials/llm/openai-compatible') && init?.method === 'DELETE') {
+        return Response.json({
+          deleted: true,
+          provider: 'openai-compatible',
+        })
+      }
+      return Response.json({}, { status: 404 })
+    }))
+
+    const saved = await saveLlmCredential({
+      provider: 'openai-compatible',
+      apiKey: 'sk-test-wrapped-9999',
+      baseUrl: 'https://llm.example.invalid/v1',
+    })
+    expect(saved.configured).toBe(true)
+    expect(saved.keyPreview).toBe('****9999')
+
+    const deleted = await deleteLlmCredential('openai-compatible')
+    expect(deleted).toEqual({ deleted: true, provider: 'openai-compatible' })
   })
 })

@@ -368,21 +368,25 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
       if (url.includes('/api/settings/v1/credentials/voice') && init?.method === 'PUT') {
         savedBodies.push(JSON.parse(String(init.body ?? '{}')))
         return new Response(JSON.stringify({
-          configured: true,
-          keyPreview: 'sk-l…test',
-          updatedAt: '2026-12-08T01:00:00.000Z',
+          credential: {
+            configured: true,
+            keyPreview: '****test',
+            workspace: null,
+            updatedAt: '2026-12-08T01:00:00.000Z',
+          },
         }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
       if (url.includes('/api/settings/v1/credentials')) {
         return new Response(JSON.stringify({
           llm: {
-            'openai-compatible': { provider: 'openai-compatible', configured: false, keyPreview: null, updatedAt: null },
-            anthropic: { provider: 'anthropic', configured: false, keyPreview: null, updatedAt: null },
-            gemini: { provider: 'gemini', configured: false, keyPreview: null, updatedAt: null },
+            'openai-compatible': { provider: 'openai-compatible', configured: false, keyPreview: null, baseUrl: null, updatedAt: null },
+            anthropic: { provider: 'anthropic', configured: false, keyPreview: null, baseUrl: null, updatedAt: null },
+            gemini: { provider: 'gemini', configured: false, keyPreview: null, baseUrl: null, updatedAt: null },
           },
           voice: {
             configured: savedBodies.length > 0,
-            keyPreview: savedBodies.length > 0 ? 'sk-l…test' : null,
+            keyPreview: savedBodies.length > 0 ? '****test' : null,
+            workspace: null,
             updatedAt: savedBodies.length > 0 ? '2026-12-08T01:00:00.000Z' : null,
           },
         }), { status: 200, headers: { 'content-type': 'application/json' } })
@@ -422,6 +426,7 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
     expect(window.localStorage.getItem('clinmesh.voice-settings:v1') ?? '').not.toContain('sk-local-voice-test')
     fireEvent.click(screen.getByTestId('voice-save-credential-btn'))
     await waitFor(() => expect(savedBodies).toEqual([{ apiKey: 'sk-local-voice-test' }]))
+    expect(await screen.findByText(/百炼 API Key 已加密写入服务端独立凭据文件/)).toBeTruthy()
     expect(window.localStorage.getItem('clinmesh.voice-settings:v1') ?? '').not.toContain('sk-local-voice-test')
   })
 

@@ -1,7 +1,13 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { serverCredentialsStatusResponseSchema } from '@clinmesh/contracts/runtime-assembly'
+import {
+  llmCredentialDeleteResponseSchema,
+  llmCredentialUpsertResponseSchema,
+  serverCredentialsStatusResponseSchema,
+  voiceCredentialDeleteResponseSchema,
+  voiceCredentialUpsertResponseSchema,
+} from '@clinmesh/contracts/runtime-assembly'
 import { afterEach, describe, expect, it } from 'vitest'
 import { runCredentialsCli } from '../src/credentials-cli.ts'
 import {
@@ -222,14 +228,16 @@ describe('W2-8 deployment policy, encrypted credential store, master key rotatio
     expect((mismatchError as Error).message).not.toContain(MASTER_KEY_WRONG)
     expect(readFileSync(rotateCredPath, 'utf8')).toBe(rawBeforeMismatch)
 
-    // Re-encrypt CLI rewrites all entries to V2
+    // Re-encrypt CLI resolves credentials file next to CLINMESH_DATABASE_PATH when --file and CLINMESH_CREDENTIALS_PATH are omitted
+    const unrelatedCwd = makeTempDir('clinmesh-w2-8-unrelated-cwd-')
     const cliResult = runCredentialsCli(
-      ['reencrypt', '--file', rotateCredPath, '--world-mode', 'live'],
+      ['reencrypt'],
       {
+        CLINMESH_DATABASE_PATH: join(rotateDir, 'clinmesh.sqlite'),
         CLINMESH_CREDENTIAL_MASTER_KEY: MASTER_KEY_V2,
         CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS: MASTER_KEY_V1,
       },
-      rotateDir,
+      unrelatedCwd,
     )
     expect(cliResult.exitCode).toBe(0)
     expect(cliResult.ok).toBe(true)
@@ -392,7 +400,11 @@ describe('W2-8 deployment policy, encrypted credential store, master key rotatio
         }),
       })
       expect(putLlmResp.status).toBe(200)
-      expect(await putLlmResp.text()).not.toContain(llmSecret)
+      const putLlmText = await putLlmResp.text()
+      expect(putLlmText).not.toContain(llmSecret)
+      const putLlmParsed = llmCredentialUpsertResponseSchema.parse(JSON.parse(putLlmText))
+      expect(putLlmParsed.credential.configured).toBe(true)
+      expect(putLlmParsed.credential.provider).toBe('openai-compatible')
 
       const putVoiceResp = await runtime.app.request('/api/settings/v1/credentials/voice', {
         method: 'PUT',
@@ -407,7 +419,11 @@ describe('W2-8 deployment policy, encrypted credential store, master key rotatio
         }),
       })
       expect(putVoiceResp.status).toBe(200)
-      expect(await putVoiceResp.text()).not.toContain(voiceSecret)
+      const putVoiceText = await putVoiceResp.text()
+      expect(putVoiceText).not.toContain(voiceSecret)
+      const putVoiceParsed = voiceCredentialUpsertResponseSchema.parse(JSON.parse(putVoiceText))
+      expect(putVoiceParsed.credential.configured).toBe(true)
+      expect(putVoiceParsed.credential.workspace).toBe('ws-cardio')
 
       const statusResp = await runtime.app.request('/api/settings/v1/credentials', {
         headers: { cookie: doctorCookie },
@@ -759,6 +775,26 @@ describe('W2-8 deployment policy, encrypted credential store, master key rotatio
       })
       expect(blockedArtifactExport.status).toBe(403)
       expect((await blockedArtifactExport.json() as { error: { code: string } }).error.code).toBe(DEPLOYMENT_POLICY_ERROR_CODE)
+
+      // 7. Deleting stored LLM and voice credentials returns exact contract response payloads
+      const deleteLlmResp = await runtime.app.request('/api/settings/v1/credentials/llm/openai-compatible', {
+        method: 'DELETE',
+        headers: { cookie: doctorCookie, origin: 'http://localhost' },
+      })
+      expect(deleteLlmResp.status).toBe(200)
+      expect(llmCredentialDeleteResponseSchema.parse(await deleteLlmResp.json())).toEqual({
+        deleted: true,
+        provider: 'openai-compatible',
+      })
+
+      const deleteVoiceResp = await runtime.app.request('/api/settings/v1/credentials/voice', {
+        method: 'DELETE',
+        headers: { cookie: doctorCookie, origin: 'http://localhost' },
+      })
+      expect(deleteVoiceResp.status).toBe(200)
+      expect(voiceCredentialDeleteResponseSchema.parse(await deleteVoiceResp.json())).toEqual({
+        deleted: true,
+      })
     } finally {
       await runtime.close()
     }

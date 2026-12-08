@@ -329,11 +329,11 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
       if (url.pathname === '/api/settings/v1/credentials') {
         return Response.json({
           llm: {
-            'openai-compatible': { provider: 'openai-compatible', configured: false, keyPreview: null, updatedAt: null },
-            anthropic: { provider: 'anthropic', configured: false, keyPreview: null, updatedAt: null },
-            gemini: { provider: 'gemini', configured: false, keyPreview: null, updatedAt: null },
+            'openai-compatible': { provider: 'openai-compatible', configured: false, keyPreview: null, baseUrl: null, updatedAt: null },
+            anthropic: { provider: 'anthropic', configured: false, keyPreview: null, baseUrl: null, updatedAt: null },
+            gemini: { provider: 'gemini', configured: false, keyPreview: null, baseUrl: null, updatedAt: null },
           },
-          voice: { configured: false, keyPreview: null, updatedAt: null },
+          voice: { configured: false, keyPreview: null, workspace: null, updatedAt: null },
         })
       }
       if (url.pathname === '/api/voice/config') {

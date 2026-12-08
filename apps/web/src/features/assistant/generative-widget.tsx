@@ -18,6 +18,10 @@ import {
   WrenchIcon,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import {
+  isDeploymentPolicyAllowedInMatrix,
+  useRuntimeCapabilities,
+} from '../../shell/runtime-capabilities.ts'
 import { getSessionWidgetContent, promoteWidgetToArtifact } from './artifact-api.ts'
 import { exportArtifactToOfflineFile } from './artifact-export.ts'
 import { IsolatedWidgetFrame } from './isolated-widget-frame.tsx'
@@ -116,6 +120,8 @@ export function GenerativeWidgetCard({
     title: string
   } | null>(null)
   const [exporting, setExporting] = useState(false)
+  const capabilitiesQuery = useRuntimeCapabilities()
+  const localFileExportAllowed = isDeploymentPolicyAllowedInMatrix(capabilitiesQuery.data, 'local-file-export')
   const lastPreviewHtmlRef = useRef<string>('')
   if (block.previewHtml && block.previewHtml.trim().length > 0) {
     lastPreviewHtmlRef.current = block.previewHtml
@@ -206,6 +212,10 @@ export function GenerativeWidgetCard({
   }
 
   const handleOfflineExport = async () => {
+    if (!localFileExportAllowed) {
+      setRuntimeError(zh ? '导出到本机文件已被部署策略关闭。' : 'Local file export is closed by deployment policy.')
+      return
+    }
     const html = contentQuery.data?.html ?? block.previewHtml
     if (!html) return
     setExporting(true)
@@ -335,11 +345,16 @@ export function GenerativeWidgetCard({
                 </Button>
               ) : null}
               <Button
-                aria-label={zh ? '离线导出单文件 HTML' : 'Export offline HTML'}
+                aria-label={localFileExportAllowed
+                  ? (zh ? '离线导出单文件 HTML' : 'Export offline HTML')
+                  : (zh ? '导出到本机文件已被部署策略关闭' : 'Local file export closed by deployment policy')}
                 className="h-6 px-1.5 text-[11px]"
-                disabled={!contentQuery.data?.html || exporting}
+                disabled={!contentQuery.data?.html || exporting || !localFileExportAllowed}
                 onClick={() => { void handleOfflineExport() }}
                 size="xs"
+                title={localFileExportAllowed
+                  ? undefined
+                  : (zh ? '导出到本机文件已被部署策略关闭' : 'Local file export closed by deployment policy')}
                 type="button"
                 variant="ghost"
               >

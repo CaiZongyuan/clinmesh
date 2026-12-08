@@ -178,6 +178,27 @@ export const serverCredentialsStatusResponseSchema = z.object({
 }).strict()
 export type ServerCredentialsStatusResponse = z.infer<typeof serverCredentialsStatusResponseSchema>
 
+export const llmCredentialUpsertResponseSchema = z.object({
+  credential: llmCredentialStatusSchema,
+}).strict()
+export type LlmCredentialUpsertResponse = z.infer<typeof llmCredentialUpsertResponseSchema>
+
+export const llmCredentialDeleteResponseSchema = z.object({
+  deleted: z.boolean(),
+  provider: credentialProviderKindSchema,
+}).strict()
+export type LlmCredentialDeleteResponse = z.infer<typeof llmCredentialDeleteResponseSchema>
+
+export const voiceCredentialUpsertResponseSchema = z.object({
+  credential: voiceCredentialStatusSchema,
+}).strict()
+export type VoiceCredentialUpsertResponse = z.infer<typeof voiceCredentialUpsertResponseSchema>
+
+export const voiceCredentialDeleteResponseSchema = z.object({
+  deleted: z.boolean(),
+}).strict()
+export type VoiceCredentialDeleteResponse = z.infer<typeof voiceCredentialDeleteResponseSchema>
+
 export const CAPABILITY_PORT_KEYS = [
   'staff-identity',
   'patient-encounter-feed',

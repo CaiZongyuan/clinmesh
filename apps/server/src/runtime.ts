@@ -1045,6 +1045,7 @@ export async function createClinMeshRuntime(
           initialCapabilityScope: activeCapabilityScope,
           initialEnabledModules,
           initialWorldMode: configuredWorldMode,
+          ...(options.deploymentPolicy === undefined ? {} : { initialDeploymentPolicy: options.deploymentPolicy }),
           runtimeDataDir: resolvedRuntimeDataDir,
           catalogDatabasePath: resolvedCatalogDatabasePath,
           ...(isMemoryDb ? {} : { operationalDatabasePath: resolvedDatabasePath }),

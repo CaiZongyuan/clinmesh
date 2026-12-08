@@ -1,19 +1,22 @@
 import {
   capabilityMatrixResponseSchema,
-  llmCredentialStatusSchema,
+  llmCredentialDeleteResponseSchema,
+  llmCredentialUpsertResponseSchema,
   serverCredentialsStatusResponseSchema,
-  voiceCredentialStatusSchema,
+  voiceCredentialDeleteResponseSchema,
+  voiceCredentialUpsertResponseSchema,
   type CapabilityMatrixResponse,
   type CredentialProviderKind,
   type DeploymentPolicyKey,
+  type LlmCredentialDeleteResponse,
   type LlmCredentialStatus,
   type LlmCredentialUpsertRequest,
   type ServerCredentialsStatusResponse,
+  type VoiceCredentialDeleteResponse,
   type VoiceCredentialStatus,
   type VoiceCredentialUpsertRequest,
 } from '@clinmesh/contracts/runtime-assembly'
 import { useQuery } from '@tanstack/react-query'
-import { z } from 'zod'
 import { apiGet, apiMutation } from './api-client.ts'
 import { purgeLegacyLlmCredentialsFromStorage } from './llm-settings-storage.ts'
 
@@ -42,10 +45,6 @@ export const runtimeCapabilityQueryKeys = {
   capabilities: ['runtime', 'capabilities'] as const,
   credentials: ['settings', 'credentials'] as const,
 } as const
-
-const credentialDeleteResponseSchema = z.object({
-  deleted: z.boolean(),
-}).strict()
 
 const LEGACY_SECRET_STORAGE_KEY_PATTERN = /^clinmesh\..*(api[-_]?key|bailian[-_]?token|voice[-_]?key|llm[-_]?key)/i
 
@@ -120,35 +119,37 @@ export function getServerCredentialsStatus(
   return apiGet('/api/settings/v1/credentials', serverCredentialsStatusResponseSchema, signal)
 }
 
-export function saveLlmCredential(
+export async function saveLlmCredential(
   input: LlmCredentialUpsertRequest,
 ): Promise<LlmCredentialStatus> {
-  return apiMutation('/api/settings/v1/credentials/llm', llmCredentialStatusSchema, input, {
+  const result = await apiMutation('/api/settings/v1/credentials/llm', llmCredentialUpsertResponseSchema, input, {
     method: 'PUT',
   })
+  return result.credential
 }
 
-export function deleteLlmCredential(provider: CredentialProviderKind): Promise<{ deleted: boolean }> {
+export function deleteLlmCredential(provider: CredentialProviderKind): Promise<LlmCredentialDeleteResponse> {
   return apiMutation(
     `/api/settings/v1/credentials/llm/${encodeURIComponent(provider)}`,
-    credentialDeleteResponseSchema,
+    llmCredentialDeleteResponseSchema,
     {},
     { method: 'DELETE' },
   )
 }
 
-export function saveVoiceCredential(
+export async function saveVoiceCredential(
   input: VoiceCredentialUpsertRequest,
 ): Promise<VoiceCredentialStatus> {
-  return apiMutation('/api/settings/v1/credentials/voice', voiceCredentialStatusSchema, input, {
+  const result = await apiMutation('/api/settings/v1/credentials/voice', voiceCredentialUpsertResponseSchema, input, {
     method: 'PUT',
   })
+  return result.credential
 }
 
-export function deleteVoiceCredential(): Promise<{ deleted: boolean }> {
+export function deleteVoiceCredential(): Promise<VoiceCredentialDeleteResponse> {
   return apiMutation(
     '/api/settings/v1/credentials/voice',
-    credentialDeleteResponseSchema,
+    voiceCredentialDeleteResponseSchema,
     {},
     { method: 'DELETE' },
   )

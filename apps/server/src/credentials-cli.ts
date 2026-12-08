@@ -1,6 +1,7 @@
-import { resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readServerEnvironment } from './config.ts'
+import { isInMemorySqlitePath } from './infrastructure/sqlite/database.ts'
 import {
   CredentialStoreError,
   DEFAULT_SERVER_CREDENTIALS_FILENAME,
@@ -48,9 +49,13 @@ export function runCredentialsCli(
   }
 
   const fileFlag = parseFlagValue(argv.slice(1), '--file')
+  const databasePath = env.CLINMESH_DATABASE_PATH?.trim()
+  const fallbackFromDatabaseDir = databasePath !== undefined && databasePath.length > 0 && !isInMemorySqlitePath(databasePath)
+    ? join(dirname(resolve(cwd, databasePath)), DEFAULT_SERVER_CREDENTIALS_FILENAME)
+    : undefined
   const filePath = resolve(
     cwd,
-    fileFlag ?? env.CLINMESH_CREDENTIALS_PATH ?? `.data/${DEFAULT_SERVER_CREDENTIALS_FILENAME}`,
+    fileFlag ?? env.CLINMESH_CREDENTIALS_PATH ?? fallbackFromDatabaseDir ?? `.data/${DEFAULT_SERVER_CREDENTIALS_FILENAME}`,
   )
   const masterKey = env.CLINMESH_CREDENTIAL_MASTER_KEY?.trim()
   const previousKey = env.CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS?.trim()
