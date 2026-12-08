@@ -280,7 +280,21 @@ describe('CLI runtime credential resolution', () => {
     })
   })
 
-  it('fetches /api/agent/v1/context before Agent operations and blocks assist Grant writes locally without issuing business HTTP requests', async () => {
+  it.each([
+    {
+      expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED',
+      label: 'allowlisted assist Grant write',
+      operationIds: ['patient.create'],
+    },
+    {
+      expectedCode: 'OPERATION_NOT_ALLOWED',
+      label: 'ungranted assist Grant write',
+      operationIds: ['patient.search'],
+    },
+  ])('fetches /api/agent/v1/context before Agent operations and blocks $label locally without issuing business HTTP requests', async ({
+    expectedCode,
+    operationIds,
+  }) => {
     const fetch = vi.fn().mockResolvedValueOnce(Response.json({
       actor: {
         actorId: 'agent-actor-1',
@@ -300,7 +314,7 @@ describe('CLI runtime credential resolution', () => {
       grant: {
         expiresAt: '2026-12-08T01:00:00.000Z',
         grantId: '22222222-2222-4222-8222-222222222222',
-        operationIds: ['patient.search'],
+        operationIds,
         policyVersion: 1,
         purpose: 'assist',
       },
@@ -338,12 +352,103 @@ describe('CLI runtime credential resolution', () => {
     expect(String(fetch.mock.calls[0]![0])).toBe('http://127.0.0.1:51868/api/agent/v1/context')
     expect(JSON.parse(stderr.value())).toMatchObject({
       error: {
-        code: 'OPERATION_IDENTITY_NOT_ALLOWED',
+        code: expectedCode,
         idempotencyKey: 'runtime-assist-block-1',
         operationId: 'patient.create',
         outcome: 'definitely_not_sent',
         retryable: false,
         type: 'authorization',
+      },
+      ok: false,
+    })
+  })
+
+  it('classifies a 401 context pre-check on a write command as authentication failure without issuing the business write', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({
+      error: {
+        code: 'AGENT_TOKEN_INVALID',
+        message: 'The Agent Capability Grant is invalid',
+      },
+    }, { status: 401 }))
+    const dependencies = createRuntimeDependencies({
+      env: {
+        CLINMESH_AGENT_TASK_ID: 'task-1',
+        CLINMESH_SERVER_URL: 'http://127.0.0.1:51868',
+        CLINMESH_TOKEN: `cma_${'b'.repeat(40)}`,
+      },
+      fetch,
+    })
+    const stdout = captureStream()
+    const stderr = captureStream()
+
+    const exitCode = await runCli(
+      ['patient', 'create', '--input', '-', '--idempotency-key', 'runtime-precheck-401-1'],
+      { stderr: stderr.stream, stdout: stdout.stream },
+      {
+        ...dependencies,
+        readStdin: async () => JSON.stringify({
+          birthDate: '1992-05-06',
+          gender: 'female',
+          identifier: 'SYN-RUNTIME-401',
+          name: '合成预检认证失败患者',
+        }),
+      },
+    )
+
+    expect(exitCode).toBe(3)
+    expect(stdout.value()).toBe('')
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(String(fetch.mock.calls[0]![0])).toBe('http://127.0.0.1:51868/api/agent/v1/context')
+    expect(JSON.parse(stderr.value())).toMatchObject({
+      error: {
+        code: 'AGENT_TOKEN_INVALID',
+        operationId: 'patient.create',
+        outcome: 'definitely_not_sent',
+        retryable: false,
+        type: 'authentication',
+      },
+      ok: false,
+    })
+  })
+
+  it('classifies a transport failure during context pre-check on a write command as retryable definitely_not_sent (exit code 4, not ambiguous exit code 7)', async () => {
+    const fetch = vi.fn().mockRejectedValueOnce(new TypeError('connect ECONNREFUSED'))
+    const dependencies = createRuntimeDependencies({
+      env: {
+        CLINMESH_AGENT_TASK_ID: 'task-1',
+        CLINMESH_SERVER_URL: 'http://127.0.0.1:51868',
+        CLINMESH_TOKEN: `cma_${'c'.repeat(40)}`,
+      },
+      fetch,
+    })
+    const stdout = captureStream()
+    const stderr = captureStream()
+
+    const exitCode = await runCli(
+      ['patient', 'create', '--input', '-', '--idempotency-key', 'runtime-precheck-net-1'],
+      { stderr: stderr.stream, stdout: stdout.stream },
+      {
+        ...dependencies,
+        readStdin: async () => JSON.stringify({
+          birthDate: '1992-05-06',
+          gender: 'female',
+          identifier: 'SYN-RUNTIME-NET',
+          name: '合成预检网络失败患者',
+        }),
+      },
+    )
+
+    expect(exitCode).toBe(4)
+    expect(stdout.value()).toBe('')
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(String(fetch.mock.calls[0]![0])).toBe('http://127.0.0.1:51868/api/agent/v1/context')
+    expect(JSON.parse(stderr.value())).toMatchObject({
+      error: {
+        code: 'transport_error',
+        operationId: 'patient.create',
+        outcome: 'definitely_not_sent',
+        retryable: true,
+        type: 'network',
       },
       ok: false,
     })

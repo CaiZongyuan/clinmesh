@@ -39,4 +39,4 @@ Status: implemented
 
 - 任一工作区在新建、旧库升级或备份恢复后均确定存在检验、放射、病理三个 `kind = 'system'` 的 `workspace_actor` 行；停用任一医技系统主体即可确定性阻断对应后台回报，且不影响其他主体的正常执行。
 - 后台医技自动回报的 `audit_log`、`AuditEvent`、`command_receipt` 与 `Provenance` 统一归属对应系统主体与系统角色；管理员发起的检验、放射、病理报告更正统一归属管理员本人与 `administrator` 角色，且管理员可经统一回执接口查询自己的更正回执。
-- 服务端严格解析持久化 `ActorContext` JSON 的所有仓储与恢复任务均需在各自 schema 中保留可选 `actorKind` 字段，以避免带有 `actorKind` 的运行时上下文被严格 schema 拒绝。
+- 服务端严格解析持久化 `ActorContext` JSON 的所有仓储与恢复任务均需在各自 schema 中保留可选 `actorKind` 字段，以避免带有 `actorKind` 的运行时上下文被严格 schema 拒绝；`human`、`agent` 与 `system` 三类主体的运行期世界与身份门禁由[服务端网关读取真实 workspace.world_mode、上下文世界字段扩展与 CLI 本地拦截](2026-12-08-gateway-and-cli-world-mode-enforcement.md)统一按 `workspace.world_mode` 与 CLI 本地三步预检执行。

@@ -8,7 +8,7 @@ import {
   type HisOperationDefinition,
   type HisOperationWorld,
 } from '@clinmesh/contracts/his-operations'
-import { CommandExecutor } from '../src/kernel/index.ts'
+import { CommandExecutor, WorkspaceRepository } from '../src/kernel/index.ts'
 import {
   IdentityError,
   IdentityService,
@@ -504,5 +504,28 @@ describe('IdentityService evaluation grant policy, context decoupling, and task 
     await expect(dbBackedIdentity.resolveAgentCapabilityContext(new Headers({
       authorization: `Bearer ${evalGrant.token}`,
     }))).rejects.toSatisfy(expectIdentityError('AGENT_TOKEN_INVALID', 401))
+  })
+
+  it('falls back to sandbox worldMode on pre-0135 SQLite schemas missing workspace.world_mode in resolveWorkspaceRoleResources and resolveSessionContext', async () => {
+    const { buildIdentity, runtime, signIn } = await createHarness()
+    const dbBackedIdentity = buildIdentity()
+    const doctorCookie = await signIn('doctor@demo.clinmesh.local')
+
+    // Simulate a pre-0135 database whose `workspace` table lacks the `world_mode` column
+    runtime.database.driver.exec('ALTER TABLE workspace DROP COLUMN world_mode')
+
+    const workspaces = new WorkspaceRepository(runtime.database)
+    const resolvedRoles = workspaces.resolveWorkspaceRoleResources('workspace-demo', {
+      locationIds: ['location-outpatient-doctor'],
+      practitionerIds: ['practitioner-outpatient-doctor'],
+      practitionerRoleIds: ['practitioner-role-outpatient-doctor'],
+    })
+    expect(resolvedRoles).toBeDefined()
+    expect(resolvedRoles?.worldMode).toBe('sandbox')
+    expect(resolvedRoles?.epoch).toBe('epoch-1')
+
+    const session = await dbBackedIdentity.resolveSessionContext(new Headers({ cookie: doctorCookie }))
+    expect(session.worldMode).toBe('sandbox')
+    expect(session.actor.roleCode).toBe('outpatient-doctor')
   })
 })

@@ -172,6 +172,10 @@ export const sessionContextSchema = z.object({
   worldMode: worldModeSchema.optional(),
 })
 
+export const sessionContextResponseSchema = sessionContextSchema.extend({
+  worldMode: worldModeSchema,
+})
+
 export const resetScenarioRequestSchema = z.object({
   clearPatientLibrary: z.boolean().default(false),
 }).strict()
@@ -2702,6 +2706,7 @@ export type PathologyRequest = z.infer<typeof pathologyRequestSchema>
 export type PathologyReport = z.infer<typeof pathologyReportSchema>
 export type ApiConflict = z.infer<typeof apiConflictSchema>
 export type SessionContext = z.infer<typeof sessionContextSchema>
+export type SessionContextResponse = z.infer<typeof sessionContextResponseSchema>
 export type ScenarioState = z.infer<typeof scenarioStateSchema>
 export type PatientSummary = z.infer<typeof patientSummarySchema>
 export type ClinicalPresentation = z.infer<typeof clinicalPresentationSchema>

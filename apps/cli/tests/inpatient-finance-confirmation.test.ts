@@ -207,11 +207,11 @@ describe('住院财务 CLI 人工确认', () => {
   })
 
   it.each([
-    { label: 'sandbox assist Grant', purpose: 'assist' as const, worldMode: 'sandbox' as const, includeOp: true },
-    { label: 'sandbox ungranted evaluation Grant', purpose: 'evaluation' as const, worldMode: 'sandbox' as const, includeOp: false },
-    { label: 'live assist Grant', purpose: 'assist' as const, worldMode: 'live' as const, includeOp: true },
-    { label: 'live evaluation Grant', purpose: 'evaluation' as const, worldMode: 'live' as const, includeOp: true },
-  ])('agent 模式在 $label 下本地拦截住院高危财务写操作，不发业务请求', async ({ purpose, worldMode, includeOp }) => {
+    { label: 'sandbox assist Grant', purpose: 'assist' as const, worldMode: 'sandbox' as const, includeOp: true, expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+    { label: 'sandbox ungranted evaluation Grant', purpose: 'evaluation' as const, worldMode: 'sandbox' as const, includeOp: false, expectedCode: 'OPERATION_NOT_ALLOWED' },
+    { label: 'live assist Grant', purpose: 'assist' as const, worldMode: 'live' as const, includeOp: true, expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+    { label: 'live evaluation Grant', purpose: 'evaluation' as const, worldMode: 'live' as const, includeOp: true, expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+  ])('agent 模式在 $label 下本地拦截住院高危财务写操作，不发业务请求', async ({ purpose, worldMode, includeOp, expectedCode }) => {
     for (const { command, id, input } of financialCommands) {
       const stdout = captureStream()
       const stderr = captureStream()
@@ -241,7 +241,7 @@ describe('住院财务 CLI 人工确认', () => {
       expect(JSON.parse(stderr.value()), `${command}`).toMatchObject({
         ok: false,
         error: {
-          code: 'OPERATION_IDENTITY_NOT_ALLOWED',
+          code: expectedCode,
           idempotencyKey: 'synthetic-finance-blocked',
           operationId: id,
           outcome: 'definitely_not_sent',

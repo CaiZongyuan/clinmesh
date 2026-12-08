@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { cliSessionContextSchema, type CliDependencies } from './cli.ts'
+import type { CliDependencies } from './cli.ts'
 import {
   createHttpExecutor,
   HttpOperationError,
@@ -9,6 +9,7 @@ import {
 } from './http-executor.ts'
 import { createProfileStore, type ProfileStore } from './profile-store.ts'
 import { agentCapabilityContextSchema } from '@clinmesh/contracts/agent'
+import { sessionContextResponseSchema } from '@clinmesh/contracts/his'
 
 interface RuntimeOptions {
   env?: Record<string, string | undefined>
@@ -144,7 +145,7 @@ export function createRuntimeDependencies(options: RuntimeOptions = {}): CliDepe
       }
       return parseHttpResponse(
         response,
-        cliSessionContextSchema,
+        sessionContextResponseSchema,
         operationId,
         false,
       )

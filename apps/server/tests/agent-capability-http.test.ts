@@ -1671,7 +1671,21 @@ describe('Agent Capability Grant HTTP authentication', () => {
       error: { code: 'AGENT_TOKEN_INVALID' },
     })
 
-    // Server gateway rejects sandbox-only routes for BOTH human Cookie and assist Bearer token
+    const liveGrantList = agentCapabilityGrantListSchema.parse(await (await runtime.app.request('/api/agent/v1/grants', {
+      headers: { cookie: adminCookie },
+    })).json())
+    expect(liveGrantList.items.find(item => item.grantId === evalGrant.grantId)).toMatchObject({
+      grantId: evalGrant.grantId,
+      purpose: 'evaluation',
+      status: 'invalidated',
+    })
+    expect(liveGrantList.items.find(item => item.grantId === assistGrant.grantId)).toMatchObject({
+      grantId: assistGrant.grantId,
+      purpose: 'assist',
+      status: 'active',
+    })
+
+    // Server gateway rejects sandbox-only routes AND command-receipt lookups targeting sandbox-only ops for BOTH human Cookie and assist Bearer token
     for (const [label, headers] of [
       ['human-admin', { cookie: adminCookie }],
       ['agent-assist', { authorization: `Bearer ${assistGrant.token}` }],
@@ -1679,6 +1693,15 @@ describe('Agent Capability Grant HTTP authentication', () => {
       const denied = await runtime.app.request('/api/sim/v1/synthetic-cases/authored-pack', { headers })
       expect(denied.status, label).toBe(403)
       expect(await parseApiError(denied), label).toMatchObject({
+        error: { code: 'OPERATION_WORLD_NOT_ALLOWED' },
+      })
+
+      const receiptDenied = await runtime.app.request(
+        '/api/his/v1/command-receipts?operationId=admin.authored-case-pack.prepare&idempotencyKey=db-world-receipt-key-1',
+        { headers },
+      )
+      expect(receiptDenied.status, `${label}-receipt`).toBe(403)
+      expect(await parseApiError(receiptDenied), `${label}-receipt`).toMatchObject({
         error: { code: 'OPERATION_WORLD_NOT_ALLOWED' },
       })
     }

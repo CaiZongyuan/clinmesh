@@ -615,9 +615,10 @@ export class IdentityService implements IdentityPort {
     if (missingAccounts.length > 0) {
       let seededWithPrehash = false
       let attemptedPrehash = false
-      const workspaceWorldMode = this.#resolveWorldMode(
-        this.#workspaces.getWorkspaceState(input.workspaceId)?.worldMode,
-      )
+      const workspace = this.#workspaces.getWorkspaceState(input.workspaceId)
+      const workspaceWorldMode = workspace === undefined
+        ? undefined
+        : this.#resolveWorldMode(workspace.worldMode)
       if (
         workspaceWorldMode === 'sandbox'
         && !this.#hasCustomPasswordHasher
@@ -838,19 +839,21 @@ export class IdentityService implements IdentityPort {
     })
   }
 
-  #resolveWorldMode(workspaceWorldMode: HisOperationWorld | undefined): HisOperationWorld {
-    return this.#currentWorldOverride ?? workspaceWorldMode ?? 'sandbox'
+  #resolveWorldMode(workspaceWorldMode: HisOperationWorld): HisOperationWorld {
+    return this.#currentWorldOverride ?? workspaceWorldMode
   }
 
   #agentGrant(row: AgentGrantBaseRow) {
     const workspace = this.#workspaces.getWorkspaceState(row.workspace_id)
-    const currentWorld = this.#resolveWorldMode(workspace?.worldMode)
+    const currentWorld = workspace === undefined
+      ? undefined
+      : this.#resolveWorldMode(workspace.worldMode)
     const runStatus = this.#workspaces.getScenarioRunStatus(row.workspace_id, row.epoch, row.scenario_run_id) ?? null
     const status = evaluateAgentGrantStatus({
       activeEpoch: workspace?.activeEpoch ?? null,
       catalogHash: row.catalog_hash,
       clientStatus: row.client_status,
-      currentWorld,
+      ...(currentWorld === undefined ? {} : { currentWorld }),
       expectedCatalogHash: this.#catalogHash,
       expiresAt: row.expires_at,
       grantEpoch: row.epoch,
@@ -883,10 +886,13 @@ export class IdentityService implements IdentityPort {
       throw new IdentityError('AGENT_TOKEN_INVALID', 'The Agent Capability Grant is invalid')
     }
     const workspace = this.#workspaces.getWorkspaceState(row.workspace_id)
-    const currentWorld = this.#resolveWorldMode(workspace?.worldMode)
+    if (workspace === undefined) {
+      throw new IdentityError('AGENT_TOKEN_INVALID', 'The Agent Capability Grant is invalid')
+    }
+    const currentWorld = this.#resolveWorldMode(workspace.worldMode)
     const runStatus = this.#workspaces.getScenarioRunStatus(row.workspace_id, row.epoch, row.scenario_run_id) ?? null
     const status = evaluateAgentGrantStatus({
-      activeEpoch: workspace?.activeEpoch ?? null,
+      activeEpoch: workspace.activeEpoch,
       catalogHash: row.catalog_hash,
       clientStatus: row.status,
       currentWorld,
@@ -898,7 +904,7 @@ export class IdentityService implements IdentityPort {
       purpose: row.purpose,
       revokedAt: null,
       runStatus,
-      workspacePolicyVersion: workspace?.policyVersion ?? -1,
+      workspacePolicyVersion: workspace.policyVersion,
     })
     if (status !== 'active') {
       throw new IdentityError('AGENT_TOKEN_INVALID', 'The Agent Capability Grant is invalid')

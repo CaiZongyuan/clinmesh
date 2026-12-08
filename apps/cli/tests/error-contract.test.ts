@@ -552,11 +552,32 @@ describe('clinmesh error contract', () => {
     }
   })
 
-  it('locally intercepts disallowed Agent write identities without sending business HTTP requests', async () => {
+  it('locally intercepts disallowed Agent allowlist and identity checks in fixed order without sending business HTTP requests', async () => {
     const cases = [
-      { label: 'assist in sandbox', operationIds: ['encounter.diagnosis.draft.set'], purpose: 'assist' as const, worldMode: 'sandbox' as const },
-      { label: 'evaluation missing allowlist in sandbox', operationIds: ['patient.search'], purpose: 'evaluation' as const, worldMode: 'sandbox' as const },
-      { label: 'evaluation in injected live', operationIds: ['encounter.diagnosis.draft.set'], purpose: 'evaluation' as const, worldMode: 'live' as const },
+      {
+        expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED',
+        expectedMessage: 'Operation encounter.diagnosis.draft.set is not allowed for assist Agent Grants',
+        label: 'allowlisted assist write in sandbox',
+        operationIds: ['encounter.diagnosis.draft.set'],
+        purpose: 'assist' as const,
+        worldMode: 'sandbox' as const,
+      },
+      {
+        expectedCode: 'OPERATION_NOT_ALLOWED',
+        expectedMessage: 'Operation encounter.diagnosis.draft.set is not allowed by this Agent Grant',
+        label: 'ungranted evaluation write in sandbox',
+        operationIds: ['patient.search'],
+        purpose: 'evaluation' as const,
+        worldMode: 'sandbox' as const,
+      },
+      {
+        expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED',
+        expectedMessage: 'Operation encounter.diagnosis.draft.set is not allowed for evaluation Agent Grants',
+        label: 'allowlisted evaluation write in injected live',
+        operationIds: ['encounter.diagnosis.draft.set'],
+        purpose: 'evaluation' as const,
+        worldMode: 'live' as const,
+      },
     ]
     for (const testCase of cases) {
       const stdout = captureStream()
@@ -587,9 +608,9 @@ describe('clinmesh error contract', () => {
       expect(execute, testCase.label).not.toHaveBeenCalled()
       expect(JSON.parse(stderr.value()), testCase.label).toMatchObject({
         error: {
-          code: 'OPERATION_IDENTITY_NOT_ALLOWED',
+          code: testCase.expectedCode,
           idempotencyKey: 'local-identity-deny-1',
-          message: `Operation encounter.diagnosis.draft.set is not allowed for ${testCase.purpose} Agent Grants`,
+          message: testCase.expectedMessage,
           operationId: 'encounter.diagnosis.draft.set',
           outcome: 'definitely_not_sent',
           retryable: false,
@@ -599,6 +620,68 @@ describe('clinmesh error contract', () => {
         schemaVersion: 1,
       })
     }
+
+    // Ungranted read operation is also rejected locally at Step 2 with OPERATION_NOT_ALLOWED
+    const readStdout = captureStream()
+    const readStderr = captureStream()
+    const readExecute = vi.fn()
+    const readExitCode = await runCli([
+      'patient', 'search', '--query', '合成患者',
+    ], { stderr: readStderr.stream, stdout: readStdout.stream }, {
+      authMode: 'agent',
+      execute: readExecute,
+      readContext: async () => makeAgentContext({
+        operationIds: ['fhir.metadata.read'],
+        purpose: 'assist',
+        worldMode: 'sandbox',
+      }),
+    })
+    expect(readExitCode).toBe(3)
+    expect(readStdout.value()).toBe('')
+    expect(readExecute).not.toHaveBeenCalled()
+    expect(JSON.parse(readStderr.value())).toMatchObject({
+      error: {
+        code: 'OPERATION_NOT_ALLOWED',
+        operationId: 'patient.search',
+        outcome: 'definitely_not_sent',
+        retryable: false,
+        type: 'authorization',
+      },
+      ok: false,
+      schemaVersion: 1,
+    })
+  })
+
+  it('fails closed with protocol error (exit code 8) when context show receives an invalid Agent context payload', async () => {
+    const stdout = captureStream()
+    const stderr = captureStream()
+    const invalidContext = {
+      ...makeAgentContext({
+        operationIds: ['patient.search'],
+        purpose: 'assist',
+        worldMode: 'sandbox',
+      }),
+      purpose: 'evaluation',
+    }
+
+    const exitCode = await runCli(
+      ['context', 'show'],
+      { stderr: stderr.stream, stdout: stdout.stream },
+      { authMode: 'agent', readContext: async () => invalidContext },
+    )
+
+    expect(exitCode).toBe(8)
+    expect(stdout.value()).toBe('')
+    expect(JSON.parse(stderr.value())).toMatchObject({
+      error: {
+        code: 'invalid_response',
+        operationId: 'agent.context.read',
+        outcome: 'definitely_not_sent',
+        retryable: false,
+        type: 'protocol',
+      },
+      ok: false,
+    })
   })
 
   it('fails closed with protocol error when server context omits worldMode', async () => {

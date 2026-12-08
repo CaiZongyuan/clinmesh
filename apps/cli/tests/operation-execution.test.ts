@@ -527,7 +527,7 @@ describe('catalog-backed operation execution', () => {
 
     type MatrixCase = {
       readonly authMode: 'agent' | 'human'
-      readonly expectedCode: 'ALLOW' | 'OPERATION_IDENTITY_NOT_ALLOWED' | 'OPERATION_WORLD_NOT_ALLOWED'
+      readonly expectedCode: 'ALLOW' | 'OPERATION_IDENTITY_NOT_ALLOWED' | 'OPERATION_NOT_ALLOWED' | 'OPERATION_WORLD_NOT_ALLOWED'
       readonly granted?: boolean
       readonly humanYes?: boolean
       readonly opKey: keyof typeof operations
@@ -550,34 +550,48 @@ describe('catalog-backed operation execution', () => {
       { worldMode: 'live', authMode: 'human', opKey: 'liveCommandAgentException', expectedCode: 'ALLOW' },
       { worldMode: 'live', authMode: 'human', opKey: 'liveDraftHumanOnly', expectedCode: 'ALLOW' },
       { worldMode: 'live', authMode: 'human', opKey: 'liveCommandHumanOnly', humanYes: true, expectedCode: 'ALLOW' },
-      // Agent (assist) × sandbox
+      // Agent (assist) × sandbox: allowlist precedes identity
       { worldMode: 'sandbox', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'sandboxRead', expectedCode: 'ALLOW' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'assist', granted: false, opKey: 'sandboxRead', expectedCode: 'OPERATION_NOT_ALLOWED' },
       { worldMode: 'sandbox', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'sandboxWrite', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'assist', granted: false, opKey: 'sandboxWrite', expectedCode: 'OPERATION_NOT_ALLOWED' },
       { worldMode: 'sandbox', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'liveRead', expectedCode: 'ALLOW' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'assist', granted: false, opKey: 'liveRead', expectedCode: 'OPERATION_NOT_ALLOWED' },
       { worldMode: 'sandbox', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'liveCommandAgentException', expectedCode: 'ALLOW' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'assist', granted: false, opKey: 'liveCommandAgentException', expectedCode: 'OPERATION_NOT_ALLOWED' },
       { worldMode: 'sandbox', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'liveDraftHumanOnly', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'assist', granted: false, opKey: 'liveDraftHumanOnly', expectedCode: 'OPERATION_NOT_ALLOWED' },
       { worldMode: 'sandbox', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'liveCommandHumanOnly', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
-      // Agent (assist) × live
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'assist', granted: false, opKey: 'liveCommandHumanOnly', expectedCode: 'OPERATION_NOT_ALLOWED' },
+      // Agent (assist) × live: world precedes allowlist, allowlist precedes identity
       { worldMode: 'live', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'sandboxRead', expectedCode: 'OPERATION_WORLD_NOT_ALLOWED' },
+      { worldMode: 'live', authMode: 'agent', purpose: 'assist', granted: false, opKey: 'sandboxRead', expectedCode: 'OPERATION_WORLD_NOT_ALLOWED' },
       { worldMode: 'live', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'sandboxWrite', expectedCode: 'OPERATION_WORLD_NOT_ALLOWED' },
+      { worldMode: 'live', authMode: 'agent', purpose: 'assist', granted: false, opKey: 'sandboxWrite', expectedCode: 'OPERATION_WORLD_NOT_ALLOWED' },
       { worldMode: 'live', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'liveRead', expectedCode: 'ALLOW' },
+      { worldMode: 'live', authMode: 'agent', purpose: 'assist', granted: false, opKey: 'liveRead', expectedCode: 'OPERATION_NOT_ALLOWED' },
       { worldMode: 'live', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'liveCommandAgentException', expectedCode: 'ALLOW' },
       { worldMode: 'live', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'liveDraftHumanOnly', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+      { worldMode: 'live', authMode: 'agent', purpose: 'assist', granted: false, opKey: 'liveDraftHumanOnly', expectedCode: 'OPERATION_NOT_ALLOWED' },
       { worldMode: 'live', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'liveCommandHumanOnly', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
-      // Agent (evaluation) × sandbox — allowed ONLY when allowlisted
+      { worldMode: 'live', authMode: 'agent', purpose: 'assist', granted: false, opKey: 'liveCommandHumanOnly', expectedCode: 'OPERATION_NOT_ALLOWED' },
+      // Agent (evaluation) × sandbox — allowed ONLY when allowlisted (ungranted -> OPERATION_NOT_ALLOWED)
       { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'sandboxRead', expectedCode: 'ALLOW' },
       { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'sandboxWrite', expectedCode: 'ALLOW' },
-      { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: false, opKey: 'sandboxWrite', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: false, opKey: 'sandboxWrite', expectedCode: 'OPERATION_NOT_ALLOWED' },
       { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveRead', expectedCode: 'ALLOW' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: false, opKey: 'liveRead', expectedCode: 'OPERATION_NOT_ALLOWED' },
       { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveCommandAgentException', expectedCode: 'ALLOW' },
       { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveDraftHumanOnly', expectedCode: 'ALLOW' },
-      { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: false, opKey: 'liveDraftHumanOnly', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: false, opKey: 'liveDraftHumanOnly', expectedCode: 'OPERATION_NOT_ALLOWED' },
       { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveCommandHumanOnly', expectedCode: 'ALLOW' },
-      { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: false, opKey: 'liveCommandHumanOnly', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
-      // Agent (evaluation) × live — sandbox-only rejected by world, all live ops rejected by identity
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: false, opKey: 'liveCommandHumanOnly', expectedCode: 'OPERATION_NOT_ALLOWED' },
+      // Agent (evaluation) × live — Step 1 world -> Step 2 allowlist -> Step 3 identity
       { worldMode: 'live', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'sandboxRead', expectedCode: 'OPERATION_WORLD_NOT_ALLOWED' },
+      { worldMode: 'live', authMode: 'agent', purpose: 'evaluation', granted: false, opKey: 'sandboxRead', expectedCode: 'OPERATION_WORLD_NOT_ALLOWED' },
       { worldMode: 'live', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'sandboxWrite', expectedCode: 'OPERATION_WORLD_NOT_ALLOWED' },
       { worldMode: 'live', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveRead', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+      { worldMode: 'live', authMode: 'agent', purpose: 'evaluation', granted: false, opKey: 'liveRead', expectedCode: 'OPERATION_NOT_ALLOWED' },
       { worldMode: 'live', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveCommandAgentException', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
       { worldMode: 'live', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveDraftHumanOnly', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
       { worldMode: 'live', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveCommandHumanOnly', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },

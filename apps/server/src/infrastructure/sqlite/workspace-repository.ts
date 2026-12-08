@@ -34,7 +34,7 @@ const legacyWorkspaceIdRowSchema = z.object({
   workspace_id: z.string(),
 })
 
-const MISSING_WORLD_MODE_COLUMN_PATTERN = /no such column:\s*world_mode/i
+const MISSING_WORLD_MODE_COLUMN_PATTERN = /no such column:\s*(?:workspace\.)?world_mode/i
 const MISSING_WORKSPACE_TABLE_PATTERN = /no such table:\s*workspace/i
 
 function isMissingWorldModeColumnError(error: unknown): boolean {
@@ -247,7 +247,7 @@ const activeWorkspaceRowSchema = z.object({
 
 const workspaceRoleResourceRowSchema = z.object({
   epoch: z.string(),
-  scenario_run_id: z.string(),
+  scenario_run_id: z.string().nullable(),
   world_mode: workspaceWorldModeSchema,
   resource_type: z.string(),
   resource_id: z.string(),
@@ -256,7 +256,7 @@ const workspaceRoleResourceRowSchema = z.object({
 
 const legacyWorkspaceRoleResourceRowSchema = z.object({
   epoch: z.string(),
-  scenario_run_id: z.string(),
+  scenario_run_id: z.string().nullable(),
   resource_type: z.string(),
   resource_id: z.string(),
   content_json: z.string(),
@@ -614,18 +614,19 @@ export class WorkspaceRepository {
         WHERE workspace.workspace_id = ?
           AND workspace.active_epoch IS NOT NULL
           AND (${predicateSql})
-      `).all(...params) as Array<{ scenario_run_id?: string | null }>
+      `).all(...params)
 
-      if (rawRows.length === 0 || rawRows[0]?.scenario_run_id == null) return undefined
       const rows = z.array(workspaceRoleResourceRowSchema).parse(rawRows)
+      const first = rows[0]
+      if (first === undefined || first.scenario_run_id === null) return undefined
       const resources = new Map<string, string>()
       for (const row of rows) {
         resources.set(`${row.resource_type}/${row.resource_id}`, row.content_json)
       }
       return {
-        epoch: rows[0]!.epoch,
-        scenarioRunId: rows[0]!.scenario_run_id,
-        worldMode: rows[0]!.world_mode,
+        epoch: first.epoch,
+        scenarioRunId: first.scenario_run_id,
+        worldMode: first.world_mode,
         resources,
       }
     } catch (error) {
@@ -652,17 +653,18 @@ export class WorkspaceRepository {
         WHERE workspace.workspace_id = ?
           AND workspace.active_epoch IS NOT NULL
           AND (${predicateSql})
-      `).all(...params) as Array<{ scenario_run_id?: string | null }>
+      `).all(...params)
 
-      if (rawRows.length === 0 || rawRows[0]?.scenario_run_id == null) return undefined
       const rows = z.array(legacyWorkspaceRoleResourceRowSchema).parse(rawRows)
+      const first = rows[0]
+      if (first === undefined || first.scenario_run_id === null) return undefined
       const resources = new Map<string, string>()
       for (const row of rows) {
         resources.set(`${row.resource_type}/${row.resource_id}`, row.content_json)
       }
       return {
-        epoch: rows[0]!.epoch,
-        scenarioRunId: rows[0]!.scenario_run_id,
+        epoch: first.epoch,
+        scenarioRunId: first.scenario_run_id,
         worldMode: 'sandbox',
         resources,
       }
