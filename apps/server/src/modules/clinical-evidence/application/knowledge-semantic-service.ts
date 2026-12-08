@@ -38,6 +38,7 @@ import { KnowledgeSemanticError } from '../domain/errors.ts'
 import type { DsapInpatientHost, DsapOutpatientContext } from '../ports.ts'
 import type { ClinicalFactLedgerService } from './clinical-fact-ledger-service.ts'
 import type { DiseasePackRuntimeService } from './disease-pack-runtime-service.ts'
+import { mergePersistedHospitalConceptMappings } from './hospital-concept-mapping-merge.ts'
 import {
   createRequestScopedPassageVerifier,
   type RequestGuidelineReadCache,
@@ -130,34 +131,18 @@ export class KnowledgeSemanticService {
     packLayer: ConceptVocabulary | undefined,
     hospitalId?: string,
   ): ConceptVocabulary | undefined {
-    if (this.#conceptMappings === undefined) {
-      return baseHospitalLayer
-    }
-    const persisted = this.#conceptMappings.listConceptMappingsForVocabulary(
-      context,
-      hospitalId === undefined ? undefined : { hospitalId },
-    )
-    if (persisted.length === 0) {
-      return baseHospitalLayer
-    }
     const knownNodeCodes = new Set<string>([
       ...PUBLIC_CONCEPT_VOCABULARY.nodes.map(node => node.code),
       ...(packLayer?.nodes.map(node => node.code) ?? []),
       ...(baseHospitalLayer?.nodes.map(node => node.code) ?? []),
     ])
-    const applicable = persisted.filter(mapping => knownNodeCodes.has(mapping.targetConceptCode))
-    if (applicable.length === 0) {
-      return baseHospitalLayer
-    }
-    const byId = new Map((baseHospitalLayer?.mappings ?? []).map(mapping => [mapping.id, mapping]))
-    for (const mapping of applicable) {
-      byId.set(mapping.id, mapping)
-    }
-    return {
-      mappings: [...byId.values()],
-      nodes: baseHospitalLayer?.nodes ?? [],
-      version: baseHospitalLayer?.version ?? 'hospital-db@v1',
-    }
+    return mergePersistedHospitalConceptMappings({
+      baseHospitalLayer,
+      conceptMappings: this.#conceptMappings,
+      context,
+      ...(hospitalId === undefined ? {} : { hospitalId }),
+      knownNodeCodes,
+    }).hospitalLayer
   }
 
   readConceptVocabularyCatalog(

@@ -63,13 +63,14 @@ describe('StaffActivationPage (/activate)', () => {
     expect(passwordInput.hasAttribute('data-agent-secret')).toBe(true)
     expect(confirmInput.hasAttribute('data-agent-secret')).toBe(true)
 
-    // Short password rejected client-side without calling backend
+    // Short password rejected client-side without calling backend and sets aria-invalid on password input
     await user.type(codeInput, 'cmact_0123456789abcdef')
     await user.type(passwordInput, 'short11char')
     await user.type(confirmInput, 'short11char')
     await user.click(screen.getByRole('button', { name: '设置密码并完成激活' }))
 
     expect(await screen.findByText(/不能少于 12 位/)).toBeTruthy()
+    expect(passwordInput.getAttribute('aria-invalid')).toBe('true')
     expect(fetchSpy).not.toHaveBeenCalled()
 
     // Simple 12-char password (no uppercase/symbol requirement) succeeds
@@ -124,6 +125,35 @@ describe('StaffActivationPage (/activate)', () => {
     await user.click(screen.getByRole('button', { name: '设置密码并完成激活' }))
     await waitFor(() => {
       expect(screen.getByText(/激活码无效或已被使用/)).toBeTruthy()
+      expect(screen.getByLabelText('一次性激活码').getAttribute('aria-invalid')).toBe('true')
+    })
+  })
+
+  it('reads activation code from URL fragment (#code=...) and immediately scrubs it from the address bar via history.replaceState', async () => {
+    window.history.replaceState({}, '', '/activate#code=cmact_fragment_secret_1234')
+    const history = createMemoryHistory({ initialEntries: ['/activate'] })
+    render(<WebApp history={history} />)
+
+    const codeInput = await screen.findByLabelText('一次性激活码') as HTMLInputElement
+    expect(codeInput.value).toBe('cmact_fragment_secret_1234')
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/activate')
+      expect(window.location.hash).toBe('')
+      expect(window.location.search).toBe('')
+    })
+  })
+
+  it('remains backwards-compatible with legacy ?code=... links while immediately scrubbing the query string from the address bar', async () => {
+    window.history.replaceState({}, '', '/activate?code=cmact_legacy_query_5678')
+    const history = createMemoryHistory({ initialEntries: ['/activate'] })
+    render(<WebApp history={history} />)
+
+    const codeInput = await screen.findByLabelText('一次性激活码') as HTMLInputElement
+    expect(codeInput.value).toBe('cmact_legacy_query_5678')
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/activate')
+      expect(window.location.search).toBe('')
+      expect(window.location.hash).toBe('')
     })
   })
 })

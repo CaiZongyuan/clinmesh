@@ -2,7 +2,12 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import { LiveWorldInitError } from './kernel/index.ts'
-import { initializeLiveWorld, type InitializeLiveWorldResult } from './live-init.ts'
+import {
+  initializeLiveWorld,
+  type InitializeLiveWorldResult,
+  type LiveInitDepartmentInput,
+  type LiveInitWardInput,
+} from './live-init.ts'
 import type { BetterAuthPasswordHasher } from './modules/identity/index.ts'
 
 const ALLOWED_OPTIONS = new Set([
@@ -10,12 +15,19 @@ const ALLOWED_OPTIONS = new Set([
   '--admin-name',
   '--busy-timeout-ms',
   '--database',
+  '--department',
   '--department-id',
   '--department-name',
   '--hospital-id',
   '--hospital-name',
+  '--ward',
   '--workspace-id',
   '--workspace-name',
+])
+
+const REPEATABLE_OPTIONS = new Set([
+  '--department',
+  '--ward',
 ])
 
 const FORBIDDEN_PASSWORD_FLAGS = new Set([
@@ -30,8 +42,46 @@ const FORBIDDEN_PASSWORD_ENV_VARS = [
   'CLINMESH_INITIAL_ADMIN_PASSWORD',
 ] as const
 
-function parseCliOptions(arguments_: readonly string[]): Map<string, string> {
+interface ParsedLiveInitCliOptions {
+  readonly options: Map<string, string>
+  readonly departments: LiveInitDepartmentInput[]
+  readonly wards: LiveInitWardInput[]
+}
+
+function parseDepartmentSpec(raw: string): LiveInitDepartmentInput {
+  const separatorIndex = raw.indexOf(':')
+  if (separatorIndex <= 0 || separatorIndex === raw.length - 1) {
+    throw new LiveWorldInitError(
+      'LIVE_INIT_INVALID_INPUT',
+      `--department 参数格式无效（需为 <id:name>）: ${raw}`,
+    )
+  }
+  return {
+    id: raw.slice(0, separatorIndex),
+    name: raw.slice(separatorIndex + 1),
+  }
+}
+
+function parseWardSpec(raw: string): LiveInitWardInput {
+  const firstSeparator = raw.indexOf(':')
+  const lastSeparator = raw.lastIndexOf(':')
+  if (firstSeparator <= 0 || lastSeparator <= firstSeparator + 1 || lastSeparator === raw.length - 1) {
+    throw new LiveWorldInitError(
+      'LIVE_INIT_INVALID_INPUT',
+      `--ward 参数格式无效（需为 <id:name:deptId>）: ${raw}`,
+    )
+  }
+  return {
+    id: raw.slice(0, firstSeparator),
+    name: raw.slice(firstSeparator + 1, lastSeparator),
+    departmentId: raw.slice(lastSeparator + 1),
+  }
+}
+
+function parseCliOptions(arguments_: readonly string[]): ParsedLiveInitCliOptions {
   const options = new Map<string, string>()
+  const departments: LiveInitDepartmentInput[] = []
+  const wards: LiveInitWardInput[] = []
   for (let index = 0; index < arguments_.length; index += 1) {
     const token = arguments_[index]!
     const flagName = token.includes('=') ? token.slice(0, token.indexOf('=')) : token
@@ -54,6 +104,15 @@ function parseCliOptions(arguments_: readonly string[]): Map<string, string> {
         `参数 ${token} 缺少取值`,
       )
     }
+    if (REPEATABLE_OPTIONS.has(token)) {
+      if (token === '--department') {
+        departments.push(parseDepartmentSpec(value))
+      } else {
+        wards.push(parseWardSpec(value))
+      }
+      index += 1
+      continue
+    }
     if (options.has(token)) {
       throw new LiveWorldInitError(
         'LIVE_INIT_INVALID_INPUT',
@@ -63,7 +122,7 @@ function parseCliOptions(arguments_: readonly string[]): Map<string, string> {
     options.set(token, value)
     index += 1
   }
-  return options
+  return { options, departments, wards }
 }
 
 async function readMutedTtyLine(prompt: string): Promise<string> {
@@ -158,7 +217,7 @@ export async function runLiveInitCli(
     }
   }
 
-  const options = parseCliOptions(arguments_)
+  const { options, departments, wards } = parseCliOptions(arguments_)
   const databasePath = options.get('--database') ?? environment.CLINMESH_DATABASE_PATH
   if (databasePath === undefined || databasePath.trim().length === 0) {
     throw new LiveWorldInitError('LIVE_INIT_INVALID_INPUT', '必须通过 --database 或 CLINMESH_DATABASE_PATH 指定数据库路径')
@@ -173,9 +232,17 @@ export async function runLiveInitCli(
   }
 
   const busyTimeoutRaw = options.get('--busy-timeout-ms') ?? environment.CLINMESH_BUSY_TIMEOUT_MS
-  const busyTimeoutMs = busyTimeoutRaw === undefined
-    ? undefined
-    : z.coerce.number().int().min(1).max(60_000).parse(busyTimeoutRaw)
+  let busyTimeoutMs: number | undefined
+  if (busyTimeoutRaw !== undefined) {
+    const parsedBusyTimeout = z.coerce.number().int().min(1).max(60_000).safeParse(busyTimeoutRaw)
+    if (!parsedBusyTimeout.success) {
+      throw new LiveWorldInitError(
+        'LIVE_INIT_INVALID_INPUT',
+        `--busy-timeout-ms 取值无效（需为 1–60000 之间的整数）: ${busyTimeoutRaw}`,
+      )
+    }
+    busyTimeoutMs = parsedBusyTimeout.data
+  }
 
   const readPassword = io.readPassword ?? readPasswordFromProcessStdin
   const adminPassword = await readPassword()
@@ -191,6 +258,8 @@ export async function runLiveInitCli(
     ...(options.get('--hospital-name') === undefined ? {} : { hospitalName: options.get('--hospital-name')! }),
     ...(options.get('--department-id') === undefined ? {} : { adminDepartmentId: options.get('--department-id')! }),
     ...(options.get('--department-name') === undefined ? {} : { adminDepartmentName: options.get('--department-name')! }),
+    ...(departments.length === 0 ? {} : { departments }),
+    ...(wards.length === 0 ? {} : { wards }),
     ...(busyTimeoutMs === undefined ? {} : { busyTimeoutMs }),
     ...(io.now === undefined ? {} : { now: io.now }),
     ...(io.passwordHasher === undefined ? {} : { passwordHasher: io.passwordHasher }),

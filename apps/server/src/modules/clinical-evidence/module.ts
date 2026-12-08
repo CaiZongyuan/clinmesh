@@ -36,7 +36,6 @@ import {
 } from './application/disease-pack-runtime-service.ts'
 import {
   createInternalExternalEvidenceSourceProvider,
-  instrumentExternalEvidenceSourcePort,
 } from './application/external-evidence-source.ts'
 import {
   KnowledgePipelineService,
@@ -301,22 +300,18 @@ export function createClinicalEvidenceModule(
         }
 
         const injectedExternalEvidenceSource = context.ports.tryResolve(EXTERNAL_EVIDENCE_SOURCE_PORT)
+        // 不在注册前提前无 accessLevel 包裹；统一交由 PortRegistry 注册边界按 capabilityBindings 注入 accessLevel 与遥测包装。
         const externalEvidenceSource: ExternalEvidenceSourcePort =
           injectedExternalEvidenceSource
           ?? createInternalExternalEvidenceSourceProvider({
             repository: evidenceRepo,
-            telemetry: context.telemetry,
           })
-        const instrumentedExternalEvidenceSource: ExternalEvidenceSourcePort =
-          injectedExternalEvidenceSource === undefined
-            ? externalEvidenceSource
-            : instrumentExternalEvidenceSourcePort(injectedExternalEvidenceSource, context.telemetry)
 
         const clinicalFactLedger = new ClinicalFactLedgerService({
           commands,
           ...(conceptMappings === undefined ? {} : { conceptMappings }),
           database,
-          externalEvidenceSource: instrumentedExternalEvidenceSource,
+          externalEvidenceSource,
           fhir,
           outpatientContext,
           readPort: factLedgerReadPort,

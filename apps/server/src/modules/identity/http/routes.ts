@@ -212,12 +212,13 @@ export function createIdentityRouter(deps: { readonly identity: IdentityPort }):
   router.post('/api/his/v1/identity/staff-accounts', async (context) => {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
-      await identity.resolveActorContext(context.req.raw.headers, 'identity.staff-account.create')
+      const actor = await identity.resolveActorContext(context.req.raw.headers, 'identity.staff-account.create')
       const body = createStaffAccountRequestSchema.parse(await context.req.json())
       return context.json(await identity.createStaffAccount(
         context.req.raw.headers,
         body.input,
         requestIdempotencyKey(context),
+        actor,
       ))
     } catch (error) {
       if (error instanceof z.ZodError) {

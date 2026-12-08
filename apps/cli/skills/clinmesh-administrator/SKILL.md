@@ -62,7 +62,7 @@ clinmesh command receipt get --operation-id local-ingestion.batch.ingest --idemp
 
 - `catalog.concept-mappings.list`（`mode: 'query'`、`risk: 'read'`、`GET /api/his/v1/catalogs/concept-mappings`）：查询映射列表与待审队列（支持 `--review-queue-only`、`--review-status`、`--domain`、`--source-kind`、`--as-of` 按判断日期回看历史资格）。
 - `catalog.concept-mappings.propose`（`mode: 'propose'`、`risk: 'write'`、`identities: ['agent', 'human']`、`worlds: ['sandbox', 'live']`、`POST /api/his/v1/catalogs/concept-mappings/proposals`）：仅创建 `proposed` 待审项，不改变任何已生效映射或临床行为；支持单条与批量提出（人类 `manual`、智能体 `agent-proposal`、医院术语外部同步 `external-sync` 并保留医院侧 `externalReviewerId` 作参考）；经 `CommandExecutor` 执行并保留幂等回执与审计；`assist` Agent Grant 在 `sandbox` 与 `live` 双世界均可直接调用（无需 `--yes`），但禁止在只读 `codemode` 中编排。
-- `catalog.concept-mappings.approve` / `catalog.concept-mappings.reject` / `catalog.concept-mappings.deprecate`（`mode: 'command'`、`risk: 'high-risk-write'`、`identities: ['human']`、`roles: ['administrator']`、`worlds: ['sandbox', 'live']`）：仅限 `administrator` 岗位人类执行（human CLI 须传 `--yes`），智能体不可审核（网关与业务层双防，返回 `OPERATION_IDENTITY_NOT_ALLOWED` / `OPERATION_NOT_ALLOWED` / `CONCEPT_MAPPING_REVIEW_HUMAN_ONLY`），且禁止自审（操作网关与数据库约束双防，返回 `CONCEPT_MAPPING_SELF_REVIEW_FORBIDDEN`）。
+- `catalog.concept-mappings.approve` / `catalog.concept-mappings.reject` / `catalog.concept-mappings.deprecate`（`mode: 'command'`、`risk: 'high-risk-write'`、`identities: ['human']`、`roles: ['administrator']`、`worlds: ['sandbox', 'live']`）：仅限 `administrator` 岗位人类执行（human CLI 须传 `--yes`），严禁暴露给内置助手或任何外部 Agent Grant（含 `sandbox` 下的 `evaluation` 授权，CLI 本地预检以退出码 `3`、服务端授权签发与网关均以 `403 OPERATION_IDENTITY_NOT_ALLOWED` 拒绝；业务层保留 `CONCEPT_MAPPING_REVIEW_HUMAN_ONLY` 纵深防御），且禁止自审（操作网关与数据库约束双防，返回 `CONCEPT_MAPPING_SELF_REVIEW_FORBIDDEN`）。
 
 仅当 `reviewStatus = 'approved'`、`relation = 'exact'` 且 `effectiveDate <= 判断日期`（并在按 `approvedAt` / `deprecatedAt` 回看历史判断日期时处于生效窗口内）的映射才参与临床事实总账规范化、专病评分、红线拦截与住院诊断正式编码放行；`close` / `broader` / `narrower` 只作提示。驳回进入 `rejected` 终态；作废进入 `deprecated` 终态并保留 `approvedAt` 供历史回看。改版须提出新行走审核，批准新行时在同一事务内先原子作废同映射键下旧 `approved` 行；外部同步（`external-sync`）以 `proposed` 入库，支持成批审核通过或驳回。
 
@@ -134,7 +134,7 @@ clinmesh data remote discover <remote-id> --profile <name>
 
 ```bash
 clinmesh admin staff-accounts list
-clinmesh admin staff-accounts create --input @staff-account.json --idempotency-key <key>
+clinmesh admin staff-accounts create --input @staff-account.json --idempotency-key <key> --yes
 clinmesh command receipt get --operation-id identity.staff-account.create --idempotency-key <key>
 ```
 

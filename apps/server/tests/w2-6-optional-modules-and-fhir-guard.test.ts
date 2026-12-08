@@ -543,5 +543,82 @@ describe('W2-6: 关闭可选模块（drg-cn / fhir-interop / voice）、耗材�
 
     // 接管后再次尝试跨模块覆盖仍被拒绝
     expect(() => drgFhir.update(context, { ...claimed, status: 'aborted' }, '2')).toThrowError(FhirRepositoryError)
+
+    // 6. 已绑定模块的 FhirRepository 禁止通过 .forModule() 重绑提权至他方模块（同模块幂等返回自身）
+    expect(outpatientFhir.forModule('outpatient')).toBe(outpatientFhir)
+    let rebindError: unknown
+    try {
+      outpatientFhir.forModule('billing')
+    } catch (error) {
+      rebindError = error
+    }
+    expect(rebindError).toBeInstanceOf(FhirRepositoryError)
+    expect((rebindError as FhirRepositoryError).code).toBe('CROSS_MODULE_WRITE_FORBIDDEN')
+
+    // 7. 软删除行复活时执行与 update 一致的防伪冒与跨模块写入校验
+    database.driver.prepare(`
+      UPDATE fhir_resource
+      SET deleted = 1
+      WHERE workspace_id = ? AND epoch = ? AND resource_type = 'Patient' AND resource_id = 'pat-guard-1'
+    `).run(context.workspaceId, context.epoch)
+
+    let reviveSpoofError: unknown
+    try {
+      drgFhir.create(context, {
+        resourceType: 'Patient',
+        id: 'pat-guard-1',
+        name: [{ text: '伪冒复活患者' }],
+      }, { sourceModule: 'outpatient' })
+    } catch (error) {
+      reviveSpoofError = error
+    }
+    expect(reviveSpoofError).toBeInstanceOf(FhirRepositoryError)
+    expect((reviveSpoofError as FhirRepositoryError).code).toBe('CROSS_MODULE_WRITE_FORBIDDEN')
+
+    let reviveCrossError: unknown
+    try {
+      billingFhir.create(context, {
+        resourceType: 'Patient',
+        id: 'pat-guard-1',
+        name: [{ text: '跨模块复活患者' }],
+      })
+    } catch (error) {
+      reviveCrossError = error
+    }
+    expect(reviveCrossError).toBeInstanceOf(FhirRepositoryError)
+    expect((reviveCrossError as FhirRepositoryError).code).toBe('CROSS_MODULE_WRITE_FORBIDDEN')
+
+    // 原属主模块复活软删除行放行（版本号递增，保留 fhir_history 完整历史）
+    const revived = outpatientFhir.create(context, {
+      resourceType: 'Patient',
+      id: 'pat-guard-1',
+      name: [{ text: '属主复活患者' }],
+    })
+    expect(revived.meta?.versionId).toBe('3')
+    expect(rootFhir.readSourceModule(context, 'Patient', 'pat-guard-1')).toBe('outpatient')
+
+    // 8. 新建资源通过 options.sourceModule 显式移交归属时，仅允许移交给该资源类型的合法属主模块
+    let illegalHandoffError: unknown
+    try {
+      outpatientFhir.create(context, {
+        resourceType: 'Patient',
+        id: 'pat-illegal-handoff',
+        name: [{ text: '非法移交属主患者' }],
+      }, { sourceModule: 'drg-cn' })
+    } catch (error) {
+      illegalHandoffError = error
+    }
+    expect(illegalHandoffError).toBeInstanceOf(FhirRepositoryError)
+    expect((illegalHandoffError as FhirRepositoryError).code).toBe('CROSS_MODULE_WRITE_FORBIDDEN')
+
+    // 合法移交（如 outpatient 创建归属 billing 的 ChargeItem）放行并记录目标属主
+    const handedOffCharge = outpatientFhir.create(context, {
+      resourceType: 'ChargeItem',
+      id: 'chg-handoff-1',
+      status: 'billable',
+      code: { text: '合法移交收费' },
+      subject: { reference: 'Patient/pat-guard-1' },
+    }, { sourceModule: 'billing' })
+    expect(rootFhir.readSourceModule(context, 'ChargeItem', handedOffCharge.id)).toBe('billing')
   })
 })

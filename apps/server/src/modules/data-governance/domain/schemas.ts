@@ -216,7 +216,7 @@ export const packVerifyRequestSchema = z.object({
 }).strict()
 
 export const packActivateRequestSchema = z.object({
-  scope: z.string().trim().min(1).max(256).default('workspace:workspace-demo'),
+  scope: z.string().trim().min(1).max(256).optional(),
   packKind: packKindSchema,
   packId: safeSingleSegmentIdSchema,
   version: safeSingleSegmentIdSchema,
@@ -225,7 +225,7 @@ export const packActivateRequestSchema = z.object({
 }).strict()
 
 export const packSwitchRequestSchema = z.object({
-  scope: z.string().trim().min(1).max(256).default('workspace:workspace-demo'),
+  scope: z.string().trim().min(1).max(256).optional(),
   packKind: packKindSchema,
   packId: safeSingleSegmentIdSchema,
   version: safeSingleSegmentIdSchema,
@@ -234,7 +234,7 @@ export const packSwitchRequestSchema = z.object({
 }).strict()
 
 export const packRollbackRequestSchema = z.object({
-  scope: z.string().trim().min(1).max(256).default('workspace:workspace-demo'),
+  scope: z.string().trim().min(1).max(256).optional(),
   packKind: packKindSchema,
   packId: safeSingleSegmentIdSchema,
   targetVersion: safeSingleSegmentIdSchema.optional(),

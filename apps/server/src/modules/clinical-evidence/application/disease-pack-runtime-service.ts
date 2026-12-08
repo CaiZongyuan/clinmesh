@@ -70,6 +70,7 @@ import type {
   OutpatientSubjectResolverPort,
 } from '../ports.ts'
 import type { ClinicalFactLedgerService } from './clinical-fact-ledger-service.ts'
+import { mergePersistedHospitalConceptMappings } from './hospital-concept-mapping-merge.ts'
 
 export { DiseasePackRuntimeError }
 
@@ -1127,29 +1128,17 @@ export class DiseasePackRuntimeService {
     effective: EffectiveDiseasePack,
   ): ConceptVocabulary {
     const base = this.registry.resolvePackVocabulary(effective)
-    if (this.#conceptMappings === undefined) {
+    const merged = mergePersistedHospitalConceptMappings({
+      baseHospitalLayer: effective.hospitalOverlay?.conceptVocabulary,
+      conceptMappings: this.#conceptMappings,
+      context,
+      knownNodeCodes: new Set(base.nodes.map(node => node.code)),
+    })
+    if (!merged.changed || merged.hospitalLayer === undefined) {
       return base
-    }
-    const persisted = this.#conceptMappings.listConceptMappingsForVocabulary(context)
-    if (persisted.length === 0) {
-      return base
-    }
-    const knownNodeCodes = new Set(base.nodes.map(node => node.code))
-    const applicable = persisted.filter(mapping => knownNodeCodes.has(mapping.targetConceptCode))
-    if (applicable.length === 0) {
-      return base
-    }
-    const baseHospital = effective.hospitalOverlay?.conceptVocabulary
-    const byId = new Map((baseHospital?.mappings ?? []).map(mapping => [mapping.id, mapping]))
-    for (const mapping of applicable) {
-      byId.set(mapping.id, mapping)
     }
     return resolveEffectiveConceptVocabulary({
-      hospitalLayer: {
-        mappings: [...byId.values()],
-        nodes: baseHospital?.nodes ?? [],
-        version: baseHospital?.version ?? 'hospital-db@v1',
-      },
+      hospitalLayer: merged.hospitalLayer,
       ...(effective.pack.conceptVocabulary === undefined ? {} : { packLayer: effective.pack.conceptVocabulary }),
     })
   }

@@ -1698,28 +1698,37 @@ it('documents identity.staff-account.* under clinmesh-administrator and blocks a
 
   const createLine = commandLines(adminSkill).find(line => line.startsWith('clinmesh admin staff-accounts create'))
   expect(createLine).toBeDefined()
+  expect(createLine).toContain('--yes')
   expect(inspectExample(program, createLine!).operation?.id).toBe('identity.staff-account.create')
 
   expect(adminSkill).toContain('/api/his/v1/identity/staff-accounts')
   expect(adminSkill).toContain('/activate')
   expect(adminSkill).toContain('SHA-256')
 
-  // Even an explicit sandbox evaluation Grant MUST be rejected locally by CLI policy at exit code 3.
-  for (const purpose of ['assist', 'evaluation'] as const) {
-    let caught: unknown
-    try {
-      assertCliOperationPolicy({
-        authMode: 'agent',
-        grantOperationIds: ['identity.staff-account.create'],
-        grantPurpose: purpose,
-        operation: createOp,
-        worldMode: 'sandbox',
-      })
-    } catch (error) {
-      caught = error
+  // Even an explicit sandbox evaluation Grant MUST be rejected locally by CLI policy at exit code 3
+  // for all human-only no-agent-grant operations.
+  for (const op of [
+    createOp,
+    getHisOperation('catalog.concept-mappings.approve'),
+    getHisOperation('catalog.concept-mappings.reject'),
+    getHisOperation('catalog.concept-mappings.deprecate'),
+  ]) {
+    for (const purpose of ['assist', 'evaluation'] as const) {
+      let caught: unknown
+      try {
+        assertCliOperationPolicy({
+          authMode: 'agent',
+          grantOperationIds: [op.id],
+          grantPurpose: purpose,
+          operation: op,
+          worldMode: 'sandbox',
+        })
+      } catch (error) {
+        caught = error
+      }
+      expect(caught, `${op.id} (${purpose})`).toBeInstanceOf(CliProblem)
+      expect((caught as CliProblem).exitCode, `${op.id} (${purpose})`).toBe(3)
+      expect((caught as CliProblem).problem.code, `${op.id} (${purpose})`).toBe('OPERATION_IDENTITY_NOT_ALLOWED')
     }
-    expect(caught).toBeInstanceOf(CliProblem)
-    expect((caught as CliProblem).exitCode).toBe(3)
-    expect((caught as CliProblem).problem.code).toBe('OPERATION_IDENTITY_NOT_ALLOWED')
   }
 })

@@ -5,6 +5,7 @@ import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claim
 import type { ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import type { ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import type { Hono } from 'hono'
+import { z } from 'zod'
 import { createApp } from './app.ts'
 import { createEphemeralExamHarness } from './dsap-exam-harness.ts'
 import type { CustomMockResponder } from './infrastructure/agents/byok-provider-resolver.ts'
@@ -796,12 +797,14 @@ export async function createClinMeshRuntime(
       }
       let outboxBacklogCount = 0
       try {
-        const row = database.driver.prepare(`
-          SELECT COUNT(*) AS count
-          FROM outbox_event
-          WHERE status IN ('queued', 'claimed')
-        `).get() as { count?: number } | undefined
-        outboxBacklogCount = typeof row?.count === 'number' ? row.count : 0
+        const row = z.object({ count: z.number().int().nonnegative() }).strict().optional().parse(
+          database.driver.prepare(`
+            SELECT COUNT(*) AS count
+            FROM outbox_event
+            WHERE status IN ('queued', 'claimed')
+          `).get(),
+        )
+        outboxBacklogCount = row?.count ?? 0
       } catch {
         outboxBacklogCount = 0
       }
@@ -1550,10 +1553,10 @@ export async function createClinMeshRuntime(
                   guidelineCorpus?.close()
                 } finally {
                   guidelineCorpus = undefined
+                  telemetry.setRuntimeMetricsCollector(undefined)
                   try {
                     database.close()
                   } finally {
-                    telemetry.setRuntimeMetricsCollector(undefined)
                     try {
                       if (ownsTelemetry) {
                         await telemetry.close()
@@ -1771,15 +1774,17 @@ export async function createClinMeshRuntime(
         guidelineCorpus?.close()
         guidelineCorpus = undefined
       })
+      if (telemetryRef !== undefined) {
+        runCleanup(() => {
+          telemetryRef?.setRuntimeMetricsCollector(undefined)
+        })
+      }
       runCleanup(() => {
         database.close()
       })
       if (telemetryRef !== undefined) {
         const activeTelemetry = telemetryRef
         telemetryRef = undefined
-        runCleanup(() => {
-          activeTelemetry.setRuntimeMetricsCollector(undefined)
-        })
         if (ownsTelemetry) {
           await runAsyncCleanup(() => activeTelemetry.close())
         }

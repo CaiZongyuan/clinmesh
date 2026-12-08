@@ -3830,6 +3830,9 @@ const operationRoutes = hisOperationCatalog.map(operation => ({
 }))
 
 export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new Set([
+  'catalog.concept-mappings.approve',
+  'catalog.concept-mappings.reject',
+  'catalog.concept-mappings.deprecate',
   'identity.staff-account.create',
 ])
 

@@ -119,6 +119,7 @@ export interface IdentityPort {
     headers: Headers,
     input: CreateStaffAccountInput,
     idempotencyKey: string,
+    actor?: ActorContext,
   ): Promise<CreateStaffAccountResponse>
   completeStaffActivation(
     headers: Headers,

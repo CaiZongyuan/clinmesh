@@ -22,6 +22,7 @@ import {
   getHisOperation,
   hisOperationCatalog,
   isHisOperationEnabled,
+  isHumanOnlyNoAgentGrantOperation,
   type HisOperationDefinition,
 } from '@clinmesh/contracts/his-operations'
 import type { ContractModuleId, WorldMode } from '@clinmesh/contracts/runtime-assembly'
@@ -765,10 +766,6 @@ export const APPROVAL_TITLE_MAP: Readonly<Record<string, string>> = {
   'doctor.case.clinical-prompts.dismiss': '带理由忽略门诊临床提示卡或排雷项',
   'inpatient.clinical-prompts.dismiss': '带理由忽略住院临床提示卡或排雷项',
   'admin.deployment-policy.update': '修改部署策略（8 项外发与凭据控制）',
-  // 院内术语映射审核治理
-  'catalog.concept-mappings.approve': '审核批准院内术语映射',
-  'catalog.concept-mappings.reject': '驳回待审院内术语映射',
-  'catalog.concept-mappings.deprecate': '作废已批准院内术语映射',
 }
 
 export const APPROVAL_SUMMARY_MAP: Readonly<Record<string, string>> = {
@@ -884,9 +881,6 @@ export const APPROVAL_SUMMARY_MAP: Readonly<Record<string, string>> = {
   'inpatient.disease-packs.toggle': '受审计手动开启、关闭或恢复当前住院患者的专病包激活状态。',
   'doctor.case.clinical-prompts.dismiss': '按受控原因编码与理由忽略门诊临床提示卡或单条排雷清单项。',
   'inpatient.clinical-prompts.dismiss': '按受控原因编码与理由忽略住院临床提示卡或单条排雷清单项。',
-  'catalog.concept-mappings.approve': '由管理员人类单条或成批批准待审术语映射（禁止自审；改版批准在同一事务内原子作废旧已批准行）。',
-  'catalog.concept-mappings.reject': '由管理员人类单条或成批驳回待审术语映射进入 rejected 终态（禁止自审并记录驳回理由）。',
-  'catalog.concept-mappings.deprecate': '由管理员人类单条或成批作废已批准术语映射进入 deprecated 终态（禁止自审并保留历史批准时间）。',
 }
 
 export function formatApprovalTitle(op: HisOperationDefinition): string {
@@ -1128,6 +1122,9 @@ export function createProductionHisToolsBundle(
         throw new Error(formatAuthContextExpiredError())
       }
       const op = getHisOperation(operationId)
+      if (isHardBlacklistedHisOperation(op) || isHumanOnlyNoAgentGrantOperation(op.id)) {
+        throw new Error(`OPERATION_IDENTITY_NOT_ALLOWED: 操作 ${op.id} 属于硬黑名单或纯人类限定操作，禁止经由内置助手调用。`)
+      }
       if (!isOperationActive(op)) {
         throw new Error(`MODULE_DISABLED: 操作 ${op.id} 所属模块 "${op.ownerModule}" 当前未启用，不可调用。`)
       }
@@ -1435,24 +1432,6 @@ export function createProductionHisToolsBundle(
       if (typeof argsObj.chiefComplaint === 'string') details.push({ label: '主诉', value: truncateText(argsObj.chiefComplaint, 64), badge: null })
     } else if (op.id === 'admin.laboratory-services.publish' && Array.isArray(argsObj.entries)) {
       details.push({ label: '发布批次条目', value: `${argsObj.entries.length} 项检验服务`, badge: '目录发布' })
-    } else if (
-      op.id === 'catalog.concept-mappings.approve'
-      || op.id === 'catalog.concept-mappings.reject'
-      || op.id === 'catalog.concept-mappings.deprecate'
-    ) {
-      const badge = op.id === 'catalog.concept-mappings.approve'
-        ? '术语批准'
-        : op.id === 'catalog.concept-mappings.reject'
-          ? '术语驳回'
-          : '术语作废'
-      if (Array.isArray(argsObj.mappingIds)) {
-        details.push({ label: '涉及映射数', value: `${argsObj.mappingIds.length} 条`, badge })
-      }
-      if (typeof argsObj.reason === 'string' && argsObj.reason.trim()) {
-        details.push({ label: '理由', value: truncateText(argsObj.reason, 64), badge: null })
-      } else if (typeof argsObj.notesZh === 'string' && argsObj.notesZh.trim()) {
-        details.push({ label: '审核备注', value: truncateText(argsObj.notesZh, 64), badge: null })
-      }
     }
 
     if (details.length <= 1 && rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {

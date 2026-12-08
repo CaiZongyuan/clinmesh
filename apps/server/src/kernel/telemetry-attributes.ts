@@ -238,7 +238,7 @@ export const NARROW_PORT_RELIABILITY: Readonly<Record<CapabilityPortKey, NarrowP
 const MAX_ATTRIBUTE_STRING_LENGTH = 160
 const SAFE_ERROR_NAME_PATTERN = /^[A-Z][A-Za-z0-9]{0,63}Error$/
 const SAFE_ERROR_CODE_PATTERN = /^[A-Z0-9][A-Z0-9_.-]{0,79}$/
-const SECRET_LIKE_PATTERN = /(?:(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}|\bsk-[A-Za-z0-9_-]{8,}|\bAIza[0-9A-Za-z_-]{16,}|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,})/i
+const SECRET_LIKE_PATTERN = /(?:(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}|\bsk-[A-Za-z0-9_-]{8,}|\bAIza[0-9A-Za-z_-]{16,}|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}|\bcma_[a-f0-9]{20,}|\bcmact_[a-f0-9]{20,})/i
 const CONTROL_CHAR_PATTERN = /\p{Cc}/gu
 
 const SAFE_BUILTIN_ERROR_NAMES = new Set([

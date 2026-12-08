@@ -194,11 +194,20 @@ export async function initializeLiveWorld(
     }
 
     const nowFn = input.now ?? (() => new Date())
-    const fhir = new FhirRepository(database, { now: nowFn })
+    const rootFhir = new FhirRepository(database, { now: nowFn })
+    const catalogFhir = rootFhir.forModule('hospital-catalog')
+    const identityFhir = rootFhir.forModule('identity')
     const practitionerId = `practitioner-admin-${randomUUID()}`
     const practitionerRoleId = `pr-admin-${randomUUID()}`
 
     const outcome = database.driver.transaction(() => {
+      if (workspaces.listWorkspaceWorldModes().length > 0 || countIdentityUsers(database) > 0) {
+        throw new LiveWorldInitError(
+          'LIVE_INIT_DATABASE_NOT_EMPTY',
+          '目标数据库非空，真实世界初始化仅允许在空库上执行',
+        )
+      }
+
       const kernel = initializeLiveWorkspaceKernel(database, {
         ...(input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
         ...(input.workspaceName === undefined ? {} : { workspaceName: input.workspaceName }),
@@ -211,14 +220,14 @@ export async function initializeLiveWorld(
       })
 
       const repoCtx = { workspaceId: kernel.workspaceId, epoch: kernel.epoch }
-      fhir.create(repoCtx, {
+      catalogFhir.create(repoCtx, {
         resourceType: 'Organization',
         id: hospitalOrganizationId,
         active: true,
         name: hospitalName,
       })
       if (adminDepartmentId !== hospitalOrganizationId) {
-        fhir.create(repoCtx, {
+        catalogFhir.create(repoCtx, {
           resourceType: 'Organization',
           id: adminDepartmentId,
           active: true,
@@ -228,7 +237,7 @@ export async function initializeLiveWorld(
       }
       for (const department of departments) {
         if (department.id === hospitalOrganizationId || department.id === adminDepartmentId) continue
-        fhir.create(repoCtx, {
+        catalogFhir.create(repoCtx, {
           resourceType: 'Organization',
           id: department.id,
           active: true,
@@ -237,7 +246,7 @@ export async function initializeLiveWorld(
         })
       }
 
-      fhir.create(repoCtx, {
+      catalogFhir.create(repoCtx, {
         resourceType: 'Location',
         id: adminLocationId,
         status: 'active',
@@ -245,7 +254,7 @@ export async function initializeLiveWorld(
         managingOrganization: { reference: `Organization/${adminDepartmentId}` },
       })
       for (const ward of wards) {
-        fhir.create(repoCtx, {
+        catalogFhir.create(repoCtx, {
           resourceType: 'Location',
           id: ward.id,
           status: 'active',
@@ -260,13 +269,13 @@ export async function initializeLiveWorld(
         })
       }
 
-      fhir.create(repoCtx, {
+      identityFhir.create(repoCtx, {
         resourceType: 'Practitioner',
         id: practitionerId,
         active: true,
         name: [{ text: adminDisplayName }],
       })
-      fhir.create(repoCtx, {
+      identityFhir.create(repoCtx, {
         resourceType: 'PractitionerRole',
         id: practitionerRoleId,
         active: true,

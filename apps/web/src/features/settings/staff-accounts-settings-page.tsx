@@ -66,9 +66,12 @@ interface RoleAssignmentDraft {
   readonly wardId: string | null
 }
 
-function createEmptyAssignment(index: number): RoleAssignmentDraft {
+let nextAssignmentKeySeq = 0
+
+function createEmptyAssignment(): RoleAssignmentDraft {
+  nextAssignmentKeySeq += 1
   return {
-    key: `assignment-${index}-${Date.now()}`,
+    key: `assignment-${nextAssignmentKeySeq}`,
     roleCode: 'outpatient-doctor',
     departmentId: null,
     wardId: null,
@@ -105,11 +108,12 @@ export function StaffAccountsSettingsPage({
   const [email, setEmail] = useState('')
   const [displayName, setDisplayName] = useState('')
   const [assignments, setAssignments] = useState<RoleAssignmentDraft[]>(() => [
-    createEmptyAssignment(0),
+    createEmptyAssignment(),
   ])
   const [validationError, setValidationError] = useState<string | null>(null)
   const [issuedStaff, setIssuedStaff] = useState<CreateStaffAccountResponseData | null>(null)
   const [copiedField, setCopiedField] = useState<'code' | 'link' | null>(null)
+  const [copyError, setCopyError] = useState<string | null>(null)
 
   const staffQueryKey = [...staffAccountsQueryKey, session.actor.workspaceId, session.actor.epoch] as const
   const staffQuery = useQuery({
@@ -137,9 +141,10 @@ export function StaffAccountsSettingsPage({
       setValidationError(null)
       setIssuedStaff(response.data)
       setCopiedField(null)
+      setCopyError(null)
       setEmail('')
       setDisplayName('')
-      setAssignments([createEmptyAssignment(0)])
+      setAssignments([createEmptyAssignment()])
       await queryClient.invalidateQueries({ queryKey: staffQueryKey })
     },
   })
@@ -228,15 +233,24 @@ export function StaffAccountsSettingsPage({
   }
 
   const copyText = async (value: string, field: 'code' | 'link') => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
+    if (typeof navigator === 'undefined' || navigator.clipboard === undefined) {
+      setCopyError(zh ? '当前浏览器环境不支持自动复制，请手动选中复制。' : 'Clipboard API is unavailable in this browser; please copy manually.')
+      return
+    }
+    try {
       await navigator.clipboard.writeText(value)
+      setCopyError(null)
       setCopiedField(field)
+    } catch {
+      setCopiedField(null)
+      setCopyError(zh ? '剪贴板写入被拒绝，请手动选中复制激活码或链接。' : 'Clipboard write failed; please select and copy the activation code or link manually.')
     }
   }
 
+  // 使用 URL Fragment (#code=...) 避免一次性激活码写入代理访问日志、服务端日志或 Referer 头。
   const activationLink = issuedStaff?.activationCode === undefined
     ? undefined
-    : `${typeof window === 'undefined' ? '' : window.location.origin}/activate?code=${encodeURIComponent(issuedStaff.activationCode)}`
+    : `${typeof window === 'undefined' ? '' : window.location.origin}/activate#code=${encodeURIComponent(issuedStaff.activationCode)}`
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
@@ -281,6 +295,7 @@ export function StaffAccountsSettingsPage({
                 onClick={() => {
                   setIssuedStaff(null)
                   setCopiedField(null)
+                  setCopyError(null)
                 }}
                 size="sm"
                 type="button"
@@ -338,6 +353,11 @@ export function StaffAccountsSettingsPage({
                   ? `有效期至：${formatShanghaiMinute(issuedStaff.activationExpiresAt)}（北京时间） · 激活入口：/activate`
                   : `Expires: ${formatShanghaiMinute(issuedStaff.activationExpiresAt)} · Activation URL: /activate`}
               </p>
+              {copyError !== null ? (
+                <p className="text-xs text-destructive" role="alert">
+                  {copyError}
+                </p>
+              ) : null}
             </CardContent>
           </Card>
         ) : null}
@@ -393,7 +413,7 @@ export function StaffAccountsSettingsPage({
                   <Button
                     onClick={() => setAssignments(current => [
                       ...current,
-                      createEmptyAssignment(current.length),
+                      createEmptyAssignment(),
                     ])}
                     size="sm"
                     type="button"

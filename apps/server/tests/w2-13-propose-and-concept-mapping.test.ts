@@ -573,25 +573,38 @@ describe('Preview W2-13：propose 操作模式、术语映射审核工作流与�
     const doctorCookie = await h.login('doctor')
     const coderCookie = await h.login('medical-records')
 
-    // 1. 尝试为 assist Grant 签发审核权限 -> 403 OPERATION_IDENTITY_NOT_ALLOWED
-    const assistApproveGrant = await h.createAgentGrant(admin1Cookie, {
-      name: '非法审核辅助智能体',
-      operationIds: ['catalog.concept-mappings.approve'],
-      practitionerRoleId: 'practitioner-role-administrator',
-      purpose: 'assist',
-    })
-    expect(assistApproveGrant.response.status).toBe(403)
-    expect((await assistApproveGrant.response.json()).error.code).toBe('OPERATION_IDENTITY_NOT_ALLOWED')
+    // 1. 尝试为 assist Grant 或 sandbox evaluation Grant 签发审核权限 -> 均在签发与操作网关阶段被 403 OPERATION_IDENTITY_NOT_ALLOWED 硬拦截
+    for (const reviewOpId of [
+      'catalog.concept-mappings.approve',
+      'catalog.concept-mappings.reject',
+      'catalog.concept-mappings.deprecate',
+    ] as const) {
+      for (const purpose of ['assist', 'evaluation'] as const) {
+        const deniedGrant = await h.createAgentGrant(admin1Cookie, {
+          name: `非法审核-${purpose}-${reviewOpId}`,
+          operationIds: [reviewOpId],
+          practitionerRoleId: 'practitioner-role-administrator',
+          purpose,
+        })
+        expect(deniedGrant.response.status, `${purpose} Grant must reject ${reviewOpId}`).toBe(403)
+        expect((await deniedGrant.response.json()).error.code).toBe('OPERATION_IDENTITY_NOT_ALLOWED')
 
-    // 2. 即使 sandbox 下签发了 evaluation Grant，智能体尝试批准/驳回/作废仍被业务层硬拒（403 CONCEPT_MAPPING_REVIEW_HUMAN_ONLY）
+        expect(() => assertOperationGatewayPolicy({
+          actorKind: 'agent',
+          currentWorld: 'sandbox',
+          grantPurpose: purpose,
+          isAllowlisted: () => true,
+          operation: getHisOperation(reviewOpId),
+          roleCode: 'administrator',
+        }), `gateway must reject ${purpose} Agent for ${reviewOpId}`).toThrow(/not allowed for .* Agent Grants/)
+      }
+    }
+
+    // 2. evaluation Grant 仍可签发 propose 并提交待审提案，但调用未授权的审核端点在网关被 403 OPERATION_NOT_ALLOWED 拦截；
+    // 业务层亦保留 CONCEPT_MAPPING_REVIEW_HUMAN_ONLY 纵深防线。
     const evalAgent = await h.createAgentGrant(admin1Cookie, {
-      name: '评测智能体拒审验证',
-      operationIds: [
-        'catalog.concept-mappings.propose',
-        'catalog.concept-mappings.approve',
-        'catalog.concept-mappings.reject',
-        'catalog.concept-mappings.deprecate',
-      ],
+      name: '评测智能体提案验证',
+      operationIds: ['catalog.concept-mappings.propose'],
       practitionerRoleId: 'practitioner-role-administrator',
       purpose: 'evaluation',
     })
@@ -629,7 +642,7 @@ describe('Preview W2-13：propose 操作模式、术语映射审核工作流与�
         body,
       )
       expect(denied.status, `agent evaluation ${action} must be denied`).toBe(403)
-      expect((await denied.json()).error.code).toBe('CONCEPT_MAPPING_REVIEW_HUMAN_ONLY')
+      expect((await denied.json()).error.code).toBe('OPERATION_NOT_ALLOWED')
     }
 
     // 3. 门诊医生与病案人员可以 propose，但不能审核（403 ROLE_NOT_ALLOWED）
@@ -961,14 +974,14 @@ describe('Preview W2-13：propose 操作模式、术语映射审核工作流与�
     const extProposed = proposeHospitalConceptMappingsResponseSchema.parse(await extRes.json()).data.items
     expect(extProposed).toHaveLength(2)
     expect(extProposed[0]).toMatchObject({
-      proposedByActorId: null,
+      proposedByActorId: agentGrant.actorId,
       reviewStatus: 'proposed',
       reviewerActorId: null,
       reviewerId: 'hosp-term-committee-01',
       sourceKind: 'external-sync',
     })
     expect(extProposed[1]).toMatchObject({
-      proposedByActorId: null,
+      proposedByActorId: agentGrant.actorId,
       reviewStatus: 'proposed',
       reviewerActorId: null,
       reviewerId: 'hosp-term-committee-02',
@@ -998,6 +1011,59 @@ describe('Preview W2-13：propose 操作模式、术语映射审核工作流与�
     })
     expect(batchApprove.data.items[0]!.notesZh).toContain('医院侧原审核人参考: hosp-term-committee-01')
     expect(batchApprove.data.items[1]!.notesZh).toContain('医院侧原审核人参考: hosp-term-committee-02')
+
+    // 5. 回归：人类管理员 A 以 sourceKind: 'external-sync' 提交提案后尝试自审，必须返回 403 CONCEPT_MAPPING_SELF_REVIEW_FORBIDDEN
+    const humanExtSyncPropRes = await h.post(
+      { cookie: adminCookie },
+      '/api/his/v1/catalogs/concept-mappings/proposals',
+      {
+        input: {
+          items: [{
+            domain: 'diagnosis',
+            effectiveDate: '2026-08-26',
+            externalReviewerId: 'ext-spoof-reviewer',
+            mappingVersion: '2026.2',
+            relation: 'exact',
+            sourceCode: 'EXT-SELF-REVIEW-BLOCK',
+            sourceDisplay: '人类外部同步防自审回归',
+            sourceKind: 'external-sync',
+            sourceSystem: 'urn:hosp:terminology-svc',
+            targetConceptCode: 'coronary-artery-disease',
+          }],
+        },
+      },
+    )
+    expect(humanExtSyncPropRes.status).toBe(200)
+    const humanExtSyncItem = proposeHospitalConceptMappingsResponseSchema
+      .parse(await humanExtSyncPropRes.json())
+      .data.items[0]!
+    expect(humanExtSyncItem.sourceKind).toBe('external-sync')
+    expect(humanExtSyncItem.proposedByActorId).toBe('actor-administrator')
+
+    const selfApproveExtSync = await h.post(
+      { cookie: adminCookie },
+      '/api/his/v1/catalogs/concept-mappings/actions/approve',
+      { input: { mappingIds: [humanExtSyncItem.mappingId] } },
+    )
+    expect(selfApproveExtSync.status).toBe(403)
+    expect((await selfApproveExtSync.json()).error.code).toBe('CONCEPT_MAPPING_SELF_REVIEW_FORBIDDEN')
+
+    const selfRejectExtSync = await h.post(
+      { cookie: adminCookie },
+      '/api/his/v1/catalogs/concept-mappings/actions/reject',
+      { input: { mappingIds: [humanExtSyncItem.mappingId], reason: '尝试自审驳回' } },
+    )
+    expect(selfRejectExtSync.status).toBe(403)
+    expect((await selfRejectExtSync.json()).error.code).toBe('CONCEPT_MAPPING_SELF_REVIEW_FORBIDDEN')
+
+    // 另一位人类管理员 B 可正常批准该 external-sync 提案
+    const admin2 = await h.createSecondAdmin()
+    const peerApproveExtSync = await h.post(
+      { cookie: admin2.cookie },
+      '/api/his/v1/catalogs/concept-mappings/actions/approve',
+      { input: { mappingIds: [humanExtSyncItem.mappingId] } },
+    )
+    expect(peerApproveExtSync.status).toBe(200)
   })
 
   it('解除住院诊断编码前缀硬锁：覆盖非固定前缀参考库编码、已批准精确映射放行与未映射/待审/驳回/非精确/作废拒绝', async () => {

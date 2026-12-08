@@ -94,10 +94,48 @@ async function main(): Promise<void> {
     runtime,
   })
 
+  let runtimeClosed = false
+  const closeRuntimeOnce = async (): Promise<void> => {
+    if (runtimeClosed || supervisedRestart?.isRestarting() === true) return
+    runtimeClosed = true
+    if (metricsServer !== undefined) {
+      await new Promise<void>((resolveClose) => {
+        try {
+          if (metricsServer.listening) {
+            metricsServer.close(() => {
+              resolveClose()
+            })
+          } else {
+            metricsServer.close()
+            resolveClose()
+          }
+        } catch {
+          resolveClose()
+        }
+      })
+    }
+    await runtime.close()
+  }
+
+  let shuttingDown = false
+  const shutdown = (): void => {
+    if (shuttingDown || supervisedRestart?.isRestarting() === true) return
+    shuttingDown = true
+    metricsServer?.close()
+    if (server.listening) {
+      server.close()
+    } else {
+      server.close(() => {
+        void closeRuntimeOnce().catch(() => {
+          console.error('ClinMesh runtime shutdown failed')
+        })
+      })
+    }
+  }
+
   server.once('close', () => {
     if (supervisedRestart?.isRestarting() === true) return
-    metricsServer?.close()
-    void runtime.close().catch(() => {
+    void closeRuntimeOnce().catch(() => {
       console.error('ClinMesh runtime shutdown failed')
     })
   })
@@ -114,11 +152,11 @@ async function main(): Promise<void> {
     console.info(`ClinMesh metrics listening on http://${config.metrics.hostname}:${port}/metrics`)
   })
 
-  const shutdown = (): void => {
-    if (supervisedRestart?.isRestarting() === true) return
-    metricsServer?.close()
-    server.close()
-  }
+  metricsServer?.on('error', (error: unknown) => {
+    console.error('ClinMesh metrics server error:', error)
+    process.exitCode = 1
+    shutdown()
+  })
 
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)

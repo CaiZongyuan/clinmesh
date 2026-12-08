@@ -2,6 +2,10 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import {
+  buildRoleAgentCapabilitiesManifest,
+  isHardBlacklistedHisOperation,
+} from '@clinmesh/contracts/agent-capabilities'
 import { afterEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { readServerConfig } from '../src/config.ts'
@@ -30,6 +34,11 @@ import {
 } from '../src/kernel/index.ts'
 import { initializeLiveWorld } from '../src/live-init.ts'
 import { runLiveInitCli } from '../src/live-init-cli.ts'
+import {
+  createProductionHisToolsBundle,
+  hisOpToToolName,
+} from '../src/modules/agent-runtime/application/agent-his-tools.ts'
+import { DATA_GOVERNANCE_PORT } from '../src/modules/data-governance/index.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
 
@@ -719,6 +728,57 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
       // ZERO plaintext activation code in ANY SQLite table (verification, command_receipt, fhir_resource, audit_event, ...)
       assertZeroPlaintextInEntireSqlite(runtime.database, activationCode!)
 
+      // ZERO 'legacy' FHIR rows in freshly initialized live database after staff account creation
+      const legacyFhirRows = runtime.database.driver.prepare(
+        "SELECT resource_type, resource_id, source_module FROM fhir_resource WHERE source_module = 'legacy'",
+      ).all()
+      expect(legacyFhirRows).toEqual([])
+      const staffFhirModules = z.array(z.object({
+        resource_type: z.string(),
+        source_module: z.string(),
+      })).parse(
+        runtime.database.driver.prepare(
+          'SELECT DISTINCT resource_type, source_module FROM fhir_resource ORDER BY resource_type, source_module',
+        ).all(),
+      )
+      expect(staffFhirModules.some(r => r.resource_type === 'Organization' && r.source_module === 'hospital-catalog')).toBe(true)
+      expect(staffFhirModules.some(r => r.resource_type === 'Practitioner' && r.source_module === 'identity')).toBe(true)
+      expect(staffFhirModules.some(r => r.resource_type === 'PractitionerRole' && r.source_module === 'identity')).toBe(true)
+
+      // Retrying the SAME Idempotency-Key MUST return 409 IDEMPOTENCY_KEY_REUSED (not STAFF_EMAIL_ALREADY_EXISTS)
+      const sameKeyRetryResp = await runtime.app.fetch(new Request(`${ORIGIN}/api/his/v1/identity/staff-accounts`, {
+        method: 'POST',
+        headers: { ...adminHeaders, 'content-type': 'application/json', 'idempotency-key': 'k-create-dr-wang' },
+        body: JSON.stringify({
+          input: {
+            email: 'Dr.Wang@Cardio-Clinic.Example',
+            displayName: '王主治',
+            roleAssignments: [
+              { roleCode: 'outpatient-doctor', departmentId: 'dept-cardiology' },
+              { roleCode: 'outpatient-doctor', departmentId: 'org-cardio-center' },
+              { roleCode: 'inpatient-doctor', departmentId: 'dept-cardiology', wardId: 'ward-cardio-1' },
+            ],
+          },
+        }),
+      }))
+      expect(sameKeyRetryResp.status).toBe(409)
+      expect((await sameKeyRetryResp.json() as { error: { code: string } }).error.code).toBe('IDEMPOTENCY_KEY_REUSED')
+
+      // Creating a duplicate email with a NEW Idempotency-Key returns 409 STAFF_EMAIL_ALREADY_EXISTS
+      const dupEmailNewKeyResp = await runtime.app.fetch(new Request(`${ORIGIN}/api/his/v1/identity/staff-accounts`, {
+        method: 'POST',
+        headers: { ...adminHeaders, 'content-type': 'application/json', 'idempotency-key': 'k-create-dr-wang-dup' },
+        body: JSON.stringify({
+          input: {
+            email: 'dr.wang@cardio-clinic.example',
+            displayName: '重复邮箱医生',
+            roleAssignments: [{ roleCode: 'outpatient-doctor', departmentId: 'dept-cardiology' }],
+          },
+        }),
+      }))
+      expect(dupEmailNewKeyResp.status).toBe(409)
+      expect((await dupEmailNewKeyResp.json() as { error: { code: string } }).error.code).toBe('STAFF_EMAIL_ALREADY_EXISTS')
+
       // Only SHA-256 hash stored in Better Auth `verification` table
       const expectedCodeHash = createHash('sha256').update(activationCode!).digest('hex')
       const verificationRow = z.object({ identifier: z.string(), expires_at: z.number() }).optional().parse(
@@ -1033,6 +1093,235 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
       })
     } finally {
       await runtime.close()
+    }
+  })
+
+  it('hard-blacklists identity.staff-account.create from built-in assistant tools and executeHisOperation, preventing activationCode exposure', async () => {
+    expect(isHardBlacklistedHisOperation({ id: 'identity.staff-account.create' })).toBe(true)
+
+    const adminManifest = buildRoleAgentCapabilitiesManifest('administrator')
+    expect(
+      adminManifest.confirmationOperations.some(op => op.operationId === 'identity.staff-account.create'),
+    ).toBe(false)
+    expect(
+      adminManifest.sampleDefaultAllowedOperations.some(op => op.operationId === 'identity.staff-account.create'),
+    ).toBe(false)
+
+    let dispatched = 0
+    const toolsBundle = createProductionHisToolsBundle({
+      getDispatcher: () => ({
+        dispatch: async () => {
+          dispatched += 1
+          return Response.json({})
+        },
+      }),
+      getAuthContext: () => ({
+        cookie: 'better-auth.session_token=synthetic',
+        origin: ORIGIN,
+        roleCode: 'administrator',
+        workspaceId: 'workspace-live',
+        epoch: 'epoch-live',
+        caseId: null,
+        encounterId: null,
+      }),
+      onMutationCommitted: async () => undefined,
+    })
+
+    const staffCreateToolName = hisOpToToolName('identity.staff-account.create')
+    expect(toolsBundle.allCatalogTools.some(t => t.name === staffCreateToolName)).toBe(false)
+    expect(toolsBundle.getRoleAllowedHisTools('administrator').some(t => t.name === staffCreateToolName)).toBe(false)
+    await expect(
+      toolsBundle.executeHisOperation(1, 'identity.staff-account.create', {
+        email: 'blocked@hospital.example',
+        displayName: '不应暴露给助手',
+        roleAssignments: [{ roleCode: 'outpatient-doctor', departmentId: 'dept-cardiology' }],
+      }),
+    ).rejects.toThrow(/OPERATION_IDENTITY_NOT_ALLOWED/)
+    expect(dispatched).toBe(0)
+  })
+
+  it('scopes DataGovernanceService active packs strictly to the active workspace in both live and custom sandbox syncOnBoot without leaking workspace:workspace-demo', async () => {
+    // 1. Live world with custom workspaceId and syncOnBoot: true
+    const liveDir = makeTempDir('clinmesh-w2-17-dg-live-scope-')
+    const liveDbPath = join(liveDir, 'live.sqlite')
+    const liveInit = await initializeLiveWorld({
+      databasePath: liveDbPath,
+      workspaceId: 'ws-cardio-live-01',
+      workspaceName: '心脑专科真实院区',
+      adminEmail: 'dg.admin@cardio-clinic.example',
+      adminDisplayName: '数据治理管理员',
+      adminPassword: 'dgadminpass12',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+    })
+
+    const liveRuntime = await createClinMeshRuntime({
+      allowLiveWorldBoot: true,
+      assembly: {
+        capabilityScope: 'specialist-lite',
+        enabledModules: ['identity', 'hospital-catalog', 'data-governance'],
+        worldMode: 'live',
+      },
+      authBaseUrl: ORIGIN,
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: liveDbPath,
+      dataGovernance: {
+        syncOnBoot: true,
+        runtimeDataDir: join(liveDir, 'runtime-data'),
+      },
+      migrationMode: 'verify',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      trustedOrigins: [ORIGIN],
+    })
+    try {
+      const dg = liveRuntime.resolvePort(DATA_GOVERNANCE_PORT)
+      const activePacks = dg.catalog.listActivePacks()
+      expect(activePacks.length).toBeGreaterThan(0)
+      const expectedScope = `workspace:${liveInit.workspaceId}`
+      expect(activePacks.every(pack => pack.scope === expectedScope)).toBe(true)
+      expect(activePacks.some(pack => pack.scope === 'workspace:workspace-demo')).toBe(false)
+      expect(activePacks.some(pack => pack.packKind === 'case-pack')).toBe(false)
+    } finally {
+      await liveRuntime.close()
+    }
+
+    // 2. Custom non-workspace-demo sandbox workspace with syncOnBoot: true
+    const sbxDir = makeTempDir('clinmesh-w2-17-dg-custom-sbx-')
+    const sbxDbPath = join(sbxDir, 'sandbox-custom.sqlite')
+    const seedDb = openClinMeshDatabase({ databasePath: sbxDbPath, busyTimeoutMs: 5_000 })
+    try {
+      applyMigrations(seedDb)
+      seedDb.driver.prepare(`
+        INSERT INTO scenario_definition (scenario_id, version, kind, schema_version, clinical_review_json)
+        VALUES ('custom-sandbox-scenario', '1.0.0', 'candidate', '1', NULL)
+      `).run()
+      new WorkspaceRepository(seedDb).install({
+        workspaceId: 'ws-sandbox-custom-99',
+        workspaceName: '自定义沙盒工作区',
+        epoch: 'epoch-1',
+        scenarioId: 'custom-sandbox-scenario',
+        scenarioRunId: 'run-custom-99',
+        worldMode: 'sandbox',
+      })
+    } finally {
+      seedDb.close()
+    }
+
+    const sbxRuntime = await createClinMeshRuntime({
+      assembly: {
+        capabilityScope: 'specialist-lite',
+        enabledModules: ['identity', 'hospital-catalog', 'data-governance'],
+        worldMode: 'sandbox',
+      },
+      authBaseUrl: ORIGIN,
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: sbxDbPath,
+      dataGovernance: {
+        syncOnBoot: true,
+        runtimeDataDir: join(sbxDir, 'runtime-data'),
+      },
+      demoPassword: DEMO_PASSWORD,
+      migrationMode: 'verify',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      trustedOrigins: [ORIGIN],
+    })
+    try {
+      const dg = sbxRuntime.resolvePort(DATA_GOVERNANCE_PORT)
+      const activePacks = dg.catalog.listActivePacks()
+      expect(activePacks.length).toBeGreaterThan(0)
+      const workspacePacks = activePacks.filter(pack => pack.scope.startsWith('workspace:'))
+      const epochPacks = activePacks.filter(pack => pack.scope.startsWith('epoch:'))
+      expect(workspacePacks.length).toBeGreaterThanOrEqual(3)
+      expect(workspacePacks.every(pack => pack.scope === 'workspace:ws-sandbox-custom-99')).toBe(true)
+      expect(epochPacks.every(pack => pack.scope === 'epoch:ws-sandbox-custom-99:epoch-1')).toBe(true)
+      expect(activePacks.some(pack => pack.scope.includes('workspace-demo'))).toBe(false)
+
+      // Calling switchPack without explicit `scope` defaults to the active workspace scope, never workspace:workspace-demo.
+      const activeHospitalPack = workspacePacks.find(pack => pack.packKind === 'hospital-config-pack')!
+      const switched = await dg.switchPack('actor-admin', {
+        packKind: 'hospital-config-pack',
+        packId: activeHospitalPack.packId,
+        version: activeHospitalPack.version,
+        notes: 'verify default workspace scope fallback',
+      })
+      expect(switched.activated.scope).toBe('workspace:ws-sandbox-custom-99')
+      expect(dg.catalog.listActivePacks().some(pack => pack.scope.includes('workspace-demo'))).toBe(false)
+    } finally {
+      await sbxRuntime.close()
+    }
+  })
+
+  it('supports repeatable --department and --ward CLI options and throws LiveWorldInitError on invalid --busy-timeout-ms', async () => {
+    const dir = makeTempDir('clinmesh-w2-17-cli-depts-wards-')
+    const dbPath = join(dir, 'live-cli.sqlite')
+
+    // Invalid --busy-timeout-ms throws LiveWorldInitError('LIVE_INIT_INVALID_INPUT') instead of raw ZodError
+    let badTimeoutError: unknown
+    try {
+      await runLiveInitCli(
+        [
+          '--database', dbPath,
+          '--admin-email', 'cli.admin@cardio.example',
+          '--admin-name', '命令行管理员',
+          '--busy-timeout-ms', 'not-a-number',
+        ],
+        {},
+        {
+          passwordHasher: FAST_TEST_PASSWORD_HASHER,
+          readPassword: async () => 'validclipass12',
+        },
+      )
+    } catch (error) {
+      badTimeoutError = error
+    }
+    expect(badTimeoutError).toBeInstanceOf(LiveWorldInitError)
+    expect((badTimeoutError as LiveWorldInitError).code).toBe('LIVE_INIT_INVALID_INPUT')
+
+    // Repeatable --department <id:name> and --ward <id:name:deptId>
+    const result = await runLiveInitCli(
+      [
+        '--database', dbPath,
+        '--admin-email', 'cli.admin@cardio.example',
+        '--admin-name', '命令行管理员',
+        '--hospital-id', 'org-cli-hosp',
+        '--hospital-name', '命令行心脑医院',
+        '--department', 'dept-cardio:心内科',
+        '--department', 'dept-neuro:神经内科',
+        '--ward', 'ward-cardio-1:心内一病区:dept-cardio',
+        '--ward', 'ward-neuro-1:神内一病区:dept-neuro',
+      ],
+      {},
+      {
+        passwordHasher: FAST_TEST_PASSWORD_HASHER,
+        readPassword: async () => 'validclipass12',
+      },
+    )
+    expect(result.worldMode).toBe('live')
+
+    const db = openClinMeshDatabase({ databasePath: dbPath, busyTimeoutMs: 5_000 })
+    try {
+      const orgIds = z.array(z.object({ resource_id: z.string(), source_module: z.string() })).parse(
+        db.driver.prepare(
+          "SELECT resource_id, source_module FROM fhir_resource WHERE resource_type = 'Organization' ORDER BY resource_id",
+        ).all(),
+      )
+      expect(orgIds.map(row => row.resource_id)).toEqual(
+        expect.arrayContaining(['org-cli-hosp', 'dept-cardio', 'dept-neuro']),
+      )
+      expect(orgIds.every(row => row.source_module === 'hospital-catalog')).toBe(true)
+
+      const wardIds = z.array(z.object({ resource_id: z.string(), source_module: z.string() })).parse(
+        db.driver.prepare(
+          "SELECT resource_id, source_module FROM fhir_resource WHERE resource_type = 'Location' ORDER BY resource_id",
+        ).all(),
+      )
+      expect(wardIds.map(row => row.resource_id)).toEqual(
+        expect.arrayContaining(['ward-cardio-1', 'ward-neuro-1']),
+      )
+      expect(wardIds.every(row => row.source_module === 'hospital-catalog')).toBe(true)
+    } finally {
+      db.close()
     }
   })
 })

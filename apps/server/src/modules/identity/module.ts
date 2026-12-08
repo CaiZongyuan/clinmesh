@@ -5,6 +5,7 @@ import {
   getTablesByOwner,
   shouldRegisterInternalCapabilityPort,
   type ModuleDefinition,
+  type ModuleStartContext,
 } from '../../kernel/index.ts'
 import type { BetterAuthPasswordHasher } from './infra/better-auth-adapter.ts'
 import { IdentityRepository } from './infra/identity-repository.ts'
@@ -56,6 +57,32 @@ function syncBootedModules(identity: IdentityPort, bootedModules: readonly Contr
   }
 }
 
+function assertLiveWorldHasActiveAdministrator(
+  startContext: ModuleStartContext,
+  identity: IdentityPort,
+): void {
+  if (startContext.worldMode !== 'live' || startContext.unitOfWork === undefined) return
+  const activeWorkspaces = startContext.unitOfWork.workspaces.listActiveWorkspaces()
+  const liveWorkspaces = activeWorkspaces.filter(ws => (
+    startContext.unitOfWork!.workspaces.getWorkspaceState(ws.workspaceId)?.worldMode === 'live'
+  ))
+  const missingAdmin = liveWorkspaces.length === 0
+    || !liveWorkspaces.every(ws => identity.hasActiveAdministrator(ws.workspaceId))
+  if (missingAdmin) {
+    throw new WorldModeBootError(
+      'LIVE_ADMINISTRATOR_REQUIRED',
+      '真实世界启动失败：缺少至少一个已激活的管理员账号，请先执行真实世界初始化命令',
+      {
+        configuredWorldMode: 'live',
+        databaseWorldModes: liveWorkspaces.map(ws => ({
+          workspaceId: ws.workspaceId,
+          worldMode: 'live' as const,
+        })),
+      },
+    )
+  }
+}
+
 export function createIdentityModule(options: CreateIdentityModuleOptions): ModuleDefinition {
   return {
     ...IDENTITY_MODULE_METADATA,
@@ -72,9 +99,11 @@ export function createIdentityModule(options: CreateIdentityModuleOptions): Modu
           authSecret: options.authSecret,
           commands: context.unitOfWork.commands,
           ...(context.deploymentPolicy === undefined ? {} : { deploymentPolicy: context.deploymentPolicy }),
+          fhir: context.unitOfWork.fhir.forModule('identity'),
           ...(options.now === undefined ? {} : { now: options.now }),
           ...(options.passwordHasher === undefined ? {} : { passwordHasher: options.passwordHasher }),
           trustedOrigins: options.trustedOrigins,
+          workspaces: context.unitOfWork.workspaces,
         })
         if (options.demoPassword !== undefined && context.worldMode === 'sandbox') {
           await service.seedSyntheticAccounts({
@@ -114,26 +143,7 @@ export function createIdentityModule(options: CreateIdentityModuleOptions): Modu
           )
         },
         start(startContext) {
-          if (startContext.worldMode !== 'live' || startContext.unitOfWork === undefined) return
-          const activeWorkspaces = startContext.unitOfWork.workspaces.listActiveWorkspaces()
-          const liveWorkspaces = activeWorkspaces.filter(ws => (
-            startContext.unitOfWork!.workspaces.getWorkspaceState(ws.workspaceId)?.worldMode === 'live'
-          ))
-          const missingAdmin = liveWorkspaces.length === 0
-            || !liveWorkspaces.every(ws => identity.hasActiveAdministrator(ws.workspaceId))
-          if (missingAdmin) {
-            throw new WorldModeBootError(
-              'LIVE_ADMINISTRATOR_REQUIRED',
-              '真实世界启动失败：缺少至少一个已激活的管理员账号，请先执行真实世界初始化命令',
-              {
-                configuredWorldMode: 'live',
-                databaseWorldModes: liveWorkspaces.map(ws => ({
-                  workspaceId: ws.workspaceId,
-                  worldMode: 'live' as const,
-                })),
-              },
-            )
-          }
+          assertLiveWorldHasActiveAdministrator(startContext, identity)
         },
         healthCheck: () => ({
           ok: true,
@@ -173,6 +183,9 @@ export const identityModule: ModuleDefinition = {
           createInternalStaffIdentityProvider({ repository: staffRepo }),
           { providerModuleId: 'identity' },
         )
+      },
+      start(startContext) {
+        assertLiveWorldHasActiveAdministrator(startContext, identity)
       },
       healthCheck: () => ({
         ok: true,

@@ -774,7 +774,13 @@ export class IdentityRepository {
       `).get(staffActivationIdentifier(codeHash)),
     )
     if (row === undefined) return undefined
-    const parsed = staffActivationPayloadSchema.safeParse(JSON.parse(row.value))
+    let decoded: unknown
+    try {
+      decoded = JSON.parse(row.value)
+    } catch {
+      return undefined
+    }
+    const parsed = staffActivationPayloadSchema.safeParse(decoded)
     if (!parsed.success) return undefined
     return {
       id: row.id,
@@ -811,7 +817,17 @@ export class IdentityRepository {
         }
         return { status: 'invalid' }
       }
-      const payload = staffActivationPayloadSchema.parse(JSON.parse(deletedRow.value))
+      let decodedPayload: unknown
+      try {
+        decodedPayload = JSON.parse(deletedRow.value)
+      } catch {
+        return { status: 'invalid' }
+      }
+      const parsedPayload = staffActivationPayloadSchema.safeParse(decodedPayload)
+      if (!parsedPayload.success) {
+        return { status: 'invalid' }
+      }
+      const payload = parsedPayload.data
       const accountUpdate = this.#database.driver.prepare(`
         UPDATE account
         SET password = ?, updated_at = ?

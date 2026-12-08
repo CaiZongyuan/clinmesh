@@ -1048,9 +1048,10 @@ export class IdentityService implements IdentityPort {
     headers: Headers,
     rawInput: CreateStaffAccountInput,
     idempotencyKey: string,
+    resolvedActor?: ActorContext,
   ): Promise<CreateStaffAccountResponse> {
     this.assertTrustedMutation(headers)
-    const actor = await this.resolveActorContext(headers, 'identity.staff-account.create')
+    const actor = resolvedActor ?? await this.resolveActorContext(headers, 'identity.staff-account.create')
     if (actor.actorKind !== 'human') {
       throw new IdentityError(
         'OPERATION_IDENTITY_NOT_ALLOWED',
@@ -1061,9 +1062,6 @@ export class IdentityService implements IdentityPort {
       throw new IdentityError('ROLE_NOT_ALLOWED', '创建职工账号需要 administrator 岗位')
     }
     const input = createStaffAccountInputSchema.parse(rawInput)
-    if (this.#repository.findUserIdByEmail(input.email) !== undefined) {
-      throw new IdentityError('STAFF_EMAIL_ALREADY_EXISTS', `邮箱 ${input.email} 已被现有账号占用`)
-    }
 
     const repoCtx = { workspaceId: actor.workspaceId, epoch: actor.epoch }
     const catalog = this.#loadWorkspaceOrganizationsAndLocations(repoCtx)
@@ -1147,7 +1145,7 @@ export class IdentityService implements IdentityPort {
           roles: response.data.roles,
         },
       }),
-    }, () => {
+    }, (transaction) => {
       if (this.#repository.findUserIdByEmail(input.email) !== undefined) {
         throw new IdentityError('STAFF_EMAIL_ALREADY_EXISTS', `邮箱 ${input.email} 已被现有账号占用`)
       }
@@ -1173,9 +1171,9 @@ export class IdentityService implements IdentityPort {
         if (
           assignment.needsCreateWorkspaceLocation
           && !createdLocationIds.has(assignment.locationId)
-          && !this.#fhir.exists(repoCtx, 'Location', assignment.locationId)
+          && !transaction.fhir.exists(repoCtx, 'Location', assignment.locationId)
         ) {
-          this.#fhir.create(repoCtx, {
+          transaction.fhir.create(repoCtx, {
             resourceType: 'Location',
             id: assignment.locationId,
             status: 'active',
@@ -1191,7 +1189,7 @@ export class IdentityService implements IdentityPort {
         }
       }
 
-      this.#fhir.create(repoCtx, {
+      transaction.fhir.create(repoCtx, {
         resourceType: 'Practitioner',
         id: practitionerId,
         active: true,
@@ -1211,7 +1209,7 @@ export class IdentityService implements IdentityPort {
         readonly binding: StaffAccountRoleBinding
       }> = resolvedAssignments.map((assignment) => {
         const practitionerRoleId = `pr-${randomUUID()}`
-        this.#fhir.create(repoCtx, {
+        transaction.fhir.create(repoCtx, {
           resourceType: 'PractitionerRole',
           id: practitionerRoleId,
           active: true,

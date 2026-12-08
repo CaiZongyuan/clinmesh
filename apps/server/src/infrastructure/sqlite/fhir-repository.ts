@@ -207,9 +207,15 @@ export class FhirRepository {
     return this.#sourceModule
   }
 
-  /** 返回绑定到指定写入模块作用域的视图，共享底层连接与时钟。 */
+  /** 返回绑定到指定写入模块作用域的视图，共享底层连接与时钟。已绑定模块作用域的视图禁止重绑至其他模块。 */
   forModule(moduleId: OperationOwnerModule): FhirRepository {
     if (this.#sourceModule === moduleId) return this
+    if (this.#sourceModule !== undefined) {
+      throw new FhirRepositoryError(
+        'CROSS_MODULE_WRITE_FORBIDDEN',
+        `Module-scoped FhirRepository for "${this.#sourceModule}" cannot be rebound to "${moduleId}"`,
+      )
+    }
     return new FhirRepository(this.#database, {
       ...(this.#cursorSecret === undefined ? {} : { cursorSecret: this.#cursorSecret }),
       now: this.#now,
@@ -256,15 +262,50 @@ export class FhirRepository {
     if (existing !== undefined && existing.deleted === 0) {
       throw new FhirRepositoryError('CONFLICT', `${resource.resourceType}/${resource.id} already exists`)
     }
-    const writerModule = options?.sourceModule ?? this.#sourceModule
-    const targetSourceModule: FhirSourceModule = existing === undefined
-      ? (writerModule ?? FHIR_LEGACY_SOURCE_MODULE)
-      : this.#assertCrossModuleWriteAllowed(
-          resource.resourceType,
-          resource.id,
-          normalizeStoredSourceModule(existing.source_module),
-          writerModule,
+    if (existing !== undefined) {
+      const existingSourceModule = normalizeStoredSourceModule(existing.source_module)
+      if (
+        this.#sourceModule !== undefined
+        && options?.sourceModule !== undefined
+        && options.sourceModule !== this.#sourceModule
+      ) {
+        throw new FhirRepositoryError(
+          'CROSS_MODULE_WRITE_FORBIDDEN',
+          `Module "${this.#sourceModule}" cannot impersonate "${options.sourceModule}" when recreating ${resource.resourceType}/${resource.id}`,
+          {
+            existingSourceModule,
+            resourceId: resource.id,
+            resourceType: resource.resourceType,
+            writerModule: this.#sourceModule,
+          },
         )
+      }
+      const writerModule = this.#sourceModule ?? options?.sourceModule
+      const targetSourceModule = this.#assertCrossModuleWriteAllowed(
+        resource.resourceType,
+        resource.id,
+        existingSourceModule,
+        writerModule,
+      )
+      return this.#write(context, resource, existing.version_id + 1, ownerKind, targetSourceModule)
+    }
+    if (
+      options?.sourceModule !== undefined
+      && options.sourceModule !== this.#sourceModule
+      && !isModuleAuthorizedForLegacyFhirResource(resource.resourceType, options.sourceModule)
+    ) {
+      throw new FhirRepositoryError(
+        'CROSS_MODULE_WRITE_FORBIDDEN',
+        `Module "${this.#sourceModule ?? 'root'}" cannot assign ownership of ${resource.resourceType}/${resource.id} to unauthorized module "${options.sourceModule}"`,
+        {
+          existingSourceModule: FHIR_LEGACY_SOURCE_MODULE,
+          resourceId: resource.id,
+          resourceType: resource.resourceType,
+          writerModule: this.#sourceModule ?? options.sourceModule,
+        },
+      )
+    }
+    const targetSourceModule: FhirSourceModule = options?.sourceModule ?? this.#sourceModule ?? FHIR_LEGACY_SOURCE_MODULE
     return this.#write(context, resource, 1, ownerKind, targetSourceModule)
   }
 

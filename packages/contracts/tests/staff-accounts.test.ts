@@ -95,6 +95,9 @@ describe('staff-accounts contracts and identity.staff-account.* catalog operatio
       worlds: ['sandbox', 'live'],
     })
     expect(isHumanOnlyNoAgentGrantOperation('identity.staff-account.create')).toBe(true)
+    expect(isHumanOnlyNoAgentGrantOperation('catalog.concept-mappings.approve')).toBe(true)
+    expect(isHumanOnlyNoAgentGrantOperation('catalog.concept-mappings.reject')).toBe(true)
+    expect(isHumanOnlyNoAgentGrantOperation('catalog.concept-mappings.deprecate')).toBe(true)
 
     const listOp = getHisOperation('identity.staff-account.list')
     expect(listOp).toMatchObject({

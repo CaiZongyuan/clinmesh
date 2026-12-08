@@ -329,7 +329,9 @@ export class ConceptMappingService implements ConceptMappingPort {
           }
 
           const mappingId = `hcm-${uuidv7()}`
-          const proposedByActorId = sourceKind === 'external-sync' ? null : context.actorId
+          // 所有经 propose 接口提交的提案（含 external-sync）均记录提交者 actorId，
+          // 确保防自审同时在业务层与 SQLite CHECK 约束生效；Agent/系统提案者与人类管理员 actorId 不同，不影响管理员审核。
+          const proposedByActorId = context.actorId
           const reviewerId = sourceKind === 'external-sync' ? (item.externalReviewerId ?? null) : null
 
           this.#repository.insert({

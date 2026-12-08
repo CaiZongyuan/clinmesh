@@ -228,6 +228,7 @@ function recordSafeErrorOnSpan(span: Span, error: unknown): { readonly errorType
 }
 
 const PINO_REDACT_PATHS = [
+  'activationCode',
   'apiKey',
   'authorization',
   'cookie',
@@ -237,6 +238,7 @@ const PINO_REDACT_PATHS = [
   'prompt',
   'clinicalNote',
   'rawPayload',
+  '*.activationCode',
   '*.apiKey',
   '*.authorization',
   '*.cookie',

@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   hisOperationCatalog,
   isHisOperationEnabled,
+  isHumanOnlyNoAgentGrantOperation,
   type HisOperationDefinition,
 } from './his-operations.ts'
 import type { ContractModuleId, WorldMode } from './runtime-assembly.ts'
@@ -92,6 +93,15 @@ export const AGENT_HARD_BLACKLIST_RULES: readonly AgentBlacklistRule[] = [
     titleEn: 'Assistant session & provider key admin',
     reasonZh: '禁止助手自我修改模型配置、API Key 或跨会话读取其他接诊记录。',
     reasonEn: 'Prevents the assistant from altering provider keys, model config, or accessing other sessions.',
+  },
+  {
+    id: 'deny.human-only-governance',
+    surface: 'backend',
+    pattern: 'identity.staff-account.create | catalog.concept-mappings.{approve,reject,deprecate}',
+    titleZh: '纯人类限定账号签发与术语映射审核操作',
+    titleEn: 'Human-only staff provisioning & terminology review operations',
+    reasonZh: '创建职工账号（含一次性明文激活码）与院内术语映射批准/驳回/作废仅限人类管理员直接执行，禁止暴露给内置助手或任何外部 Agent Grant（含 sandbox evaluation），杜绝智能体审核与明文激活码写入对话存储或模型上下文。',
+    reasonEn: 'Staff account creation (issuing one-time plaintext activation codes) and hospital concept mapping approval/rejection/deprecation are restricted exclusively to human administrators and excluded from both built-in assistant tools and external Agent Grants.',
   },
   {
     id: 'deny.hidden-truth',
@@ -201,7 +211,9 @@ export const AGENT_ACTIVITY_EVENT_CATALOG: readonly AgentEventDefinition[] = [
 ]
 
 export function isHardBlacklistedHisOperation(op: Pick<HisOperationDefinition, 'id'>): boolean {
-  return op.id.startsWith('auth.') || op.id.startsWith('agent.')
+  return op.id.startsWith('auth.')
+    || op.id.startsWith('agent.')
+    || isHumanOnlyNoAgentGrantOperation(op.id)
 }
 
 /**

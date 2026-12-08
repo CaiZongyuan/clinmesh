@@ -191,6 +191,25 @@ describe('StaffAccountsSettingsPage & live-world UI guards', () => {
     expect(codeEl.textContent).toBe('cmact_secret_once_only_value')
     expect(codeEl.hasAttribute('data-agent-secret')).toBe(true)
 
+    // Copying activation link MUST use URL fragment (#code=...) rather than query string (?code=...)
+    const copiedValues: string[] = []
+    const writeTextMock = vi.fn(async (text: string) => {
+      copiedValues.push(text)
+    })
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    })
+    await user.click(within(issuedCard).getByRole('button', { name: '复制 /activate 链接' }))
+    expect(copiedValues).toHaveLength(1)
+    expect(copiedValues[0]).toContain('/activate#code=cmact_secret_once_only_value')
+    expect(copiedValues[0]).not.toContain('?code=')
+
+    // Clipboard failure surfaces a clear alert instead of an unhandled rejection
+    writeTextMock.mockRejectedValueOnce(new Error('Clipboard permission denied'))
+    await user.click(within(issuedCard).getByRole('button', { name: '复制激活码' }))
+    expect(await within(issuedCard).findByText(/剪贴板写入被拒绝/)).toBeTruthy()
+
     expect(createBodies).toEqual([{
       email: 'dr.zhao@hospital.example',
       displayName: '赵医生',

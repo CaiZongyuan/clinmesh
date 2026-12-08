@@ -159,11 +159,16 @@ describe('Preview W2-16: OpenTelemetry instrumentation, allowlist telemetry comp
       Object.values(TELEMETRY_ATTRIBUTES).toSorted(),
     )
 
+    const SENTINEL_AGENT_TOKEN = 'cma_0123456789abcdef0123456789abcdef01234567'
+    const SENTINEL_ACTIVATION_CODE = 'cmact_0123456789abcdef0123456789abcdef0123456789abcdef'
+
     // Non-allowlisted clinical/prompt/output/secret keys are dropped unconditionally.
     const filteredSpan = filterAllowlistedSpanAttributes({
       [TELEMETRY_ATTRIBUTES.commandOperation]: 'outpatient.document.save',
       [TELEMETRY_ATTRIBUTES.commandEffectCount]: 2,
       [TELEMETRY_ATTRIBUTES.correlationId]: `Bearer ${SENTINEL_API_SECRET}`,
+      [TELEMETRY_ATTRIBUTES.commandRequestId]: SENTINEL_AGENT_TOKEN,
+      [TELEMETRY_ATTRIBUTES.commandAuditId]: SENTINEL_ACTIVATION_CODE,
       'gen_ai.input.messages': SENTINEL_USER_PROMPT,
       'gen_ai.output.messages': SENTINEL_MODEL_OUTPUT,
       'gen_ai.system_instructions': 'system prompt',
@@ -171,21 +176,29 @@ describe('Preview W2-16: OpenTelemetry instrumentation, allowlist telemetry comp
       'clinmesh.raw_payload': SENTINEL_DEAD_LETTER_PAYLOAD,
       'exception.message': SENTINEL_TX_ERROR,
       apiKey: SENTINEL_API_SECRET,
+      activationCode: SENTINEL_ACTIVATION_CODE,
     })
     expect(Object.keys(filteredSpan).every(key => ALLOWLISTED_SPAN_ATTRIBUTE_KEYS.has(key))).toBe(true)
     expect(filteredSpan[TELEMETRY_ATTRIBUTES.commandOperation]).toBe('outpatient.document.save')
     expect(filteredSpan[TELEMETRY_ATTRIBUTES.commandEffectCount]).toBe(2)
     expect(filteredSpan[TELEMETRY_ATTRIBUTES.correlationId]).toBe('[REDACTED]')
+    expect(filteredSpan[TELEMETRY_ATTRIBUTES.commandRequestId]).toBe('[REDACTED]')
+    expect(filteredSpan[TELEMETRY_ATTRIBUTES.commandAuditId]).toBe('[REDACTED]')
     expect(JSON.stringify(filteredSpan)).not.toContain(SENTINEL_USER_PROMPT)
     expect(JSON.stringify(filteredSpan)).not.toContain(SENTINEL_MODEL_OUTPUT)
     expect(JSON.stringify(filteredSpan)).not.toContain(SENTINEL_CLINICAL_NOTE)
     expect(JSON.stringify(filteredSpan)).not.toContain(SENTINEL_DEAD_LETTER_PAYLOAD)
     expect(JSON.stringify(filteredSpan)).not.toContain(SENTINEL_API_SECRET)
+    expect(JSON.stringify(filteredSpan)).not.toContain(SENTINEL_AGENT_TOKEN)
+    expect(JSON.stringify(filteredSpan)).not.toContain(SENTINEL_ACTIVATION_CODE)
 
-    // Structured log field allowlist drops arbitrary/nested/sensitive keys.
+    // Structured log field allowlist drops arbitrary/nested/sensitive keys & redacts ClinMesh token prefixes.
     const filteredLog = filterAllowlistedLogFields({
       event: 'command.executed',
       operation: 'outpatient.document.save',
+      requestId: SENTINEL_AGENT_TOKEN,
+      auditId: SENTINEL_ACTIVATION_CODE,
+      activationCode: SENTINEL_ACTIVATION_CODE,
       prompt: SENTINEL_USER_PROMPT,
       modelOutput: SENTINEL_MODEL_OUTPUT,
       clinicalNote: SENTINEL_CLINICAL_NOTE,
@@ -195,6 +208,8 @@ describe('Preview W2-16: OpenTelemetry instrumentation, allowlist telemetry comp
     expect(filteredLog).toEqual({
       event: 'command.executed',
       operation: 'outpatient.document.save',
+      requestId: '[REDACTED]',
+      auditId: '[REDACTED]',
     })
 
     // Safe error extractors never leak raw error messages or hostile getters.
@@ -926,6 +941,12 @@ describe('Preview W2-16: OpenTelemetry instrumentation, allowlist telemetry comp
       }
       expect(matching[0]!.attributes[TELEMETRY_ATTRIBUTES.portReliability]).toBe(NARROW_PORT_CATALOG[portKey].reliabilityCategory)
       expect(typeof matching[0]!.attributes[TELEMETRY_ATTRIBUTES.portDurationMs]).toBe('number')
+      // 11/11 窄端口经 PortRegistry 统一包裹后均必须透传 clinmesh.port.access_level（含 external-evidence-source）。
+      expect(
+        typeof matching[0]!.attributes[TELEMETRY_ATTRIBUTES.portAccessLevel],
+        `Narrow port "${portKey}" must carry clinmesh.port.access_level from PortRegistry capabilityBindings`,
+      ).toBe('string')
+      expect(String(matching[0]!.attributes[TELEMETRY_ATTRIBUTES.portAccessLevel]).length).toBeGreaterThan(0)
     }
 
     // 2. W2-10 全部 11 类外部参考适配器（通过 slice assembly externalAdapters 注入）
@@ -1032,6 +1053,11 @@ describe('Preview W2-16: OpenTelemetry instrumentation, allowlist telemetry comp
             accessLevel: 'L1-readonly',
             sourceLabelZh: '医院药房接口',
           },
+          'external-evidence-source': {
+            provider: 'external-adapter',
+            accessLevel: 'L1-readonly',
+            sourceLabelZh: '医院外部辅检源',
+          },
           'external-clinical-write': {
             provider: 'external-adapter',
             accessLevel: 'L3-controlled-write',
@@ -1126,12 +1152,20 @@ describe('Preview W2-16: OpenTelemetry instrumentation, allowlist telemetry comp
       expect(matching[0]!.attributes[TELEMETRY_ATTRIBUTES.portReliability]).toBe(NARROW_PORT_CATALOG[portKey].reliabilityCategory)
       expect(typeof matching[0]!.attributes[TELEMETRY_ATTRIBUTES.portStatus]).toBe('string')
       expect(typeof matching[0]!.attributes[TELEMETRY_ATTRIBUTES.portDurationMs]).toBe('number')
+      expect(
+        typeof matching[0]!.attributes[TELEMETRY_ATTRIBUTES.portAccessLevel],
+        `External narrow port "${portKey}" must carry clinmesh.port.access_level`,
+      ).toBe('string')
     }
-    // 校验 capabilityBindings 中的 accessLevel 自动透传到 span 属性。
+    // 校验 capabilityBindings 中的 accessLevel 自动透传到 span 属性（含 external-evidence-source）。
     expect(externalNarrowSpans.some(span => (
       span.attributes[TELEMETRY_ATTRIBUTES.portKey] === 'medication-list'
       && span.attributes[TELEMETRY_ATTRIBUTES.portAccessLevel] === 'L1-readonly'
       && span.attributes[TELEMETRY_ATTRIBUTES.portResultCount] === 1
+    ))).toBe(true)
+    expect(externalNarrowSpans.some(span => (
+      span.attributes[TELEMETRY_ATTRIBUTES.portKey] === 'external-evidence-source'
+      && span.attributes[TELEMETRY_ATTRIBUTES.portAccessLevel] === 'L1-readonly'
     ))).toBe(true)
     expect(externalNarrowSpans.some(span => (
       span.attributes[TELEMETRY_ATTRIBUTES.portKey] === 'external-clinical-write'

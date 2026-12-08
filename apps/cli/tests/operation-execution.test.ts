@@ -679,6 +679,8 @@ describe('catalog-backed operation execution', () => {
       { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveRead', expectedCode: 'ALLOW' },
       { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: false, opKey: 'liveRead', expectedCode: 'OPERATION_NOT_ALLOWED' },
       { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveProposeAgentAllowed', expectedCode: 'ALLOW' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveConceptMappingApproveHumanOnly', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: false, opKey: 'liveConceptMappingApproveHumanOnly', expectedCode: 'OPERATION_NOT_ALLOWED' },
       { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveCommandAgentException', expectedCode: 'ALLOW' },
       { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveDraftHumanOnly', expectedCode: 'ALLOW' },
       { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: false, opKey: 'liveDraftHumanOnly', expectedCode: 'OPERATION_NOT_ALLOWED' },

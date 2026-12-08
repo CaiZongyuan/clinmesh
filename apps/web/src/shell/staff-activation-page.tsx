@@ -33,13 +33,35 @@ import { useWebPreferences } from './preferences-context.tsx'
 import { getWorkspaceErrorMessage } from './workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from './workspace-i18n.ts'
 
-function readInitialActivationCodeFromLocation(): string {
-  if (typeof window === 'undefined') return ''
+function readInitialActivationCodeFromLocation(): { readonly code: string; readonly hasUrlCode: boolean } {
+  if (typeof window === 'undefined') return { code: '', hasUrlCode: false }
   try {
-    return new URLSearchParams(window.location.search).get('code')?.trim() ?? ''
+    const rawHash = window.location.hash.startsWith('#')
+      ? window.location.hash.slice(1)
+      : window.location.hash
+    const hashCode = new URLSearchParams(rawHash).get('code')?.trim() ?? ''
+    if (hashCode.length > 0) {
+      return { code: hashCode, hasUrlCode: true }
+    }
+    // 向下兼容旧版查询参数链接，仅读取一次并在挂载后立即从地址栏擦除。
+    const queryCode = new URLSearchParams(window.location.search).get('code')?.trim() ?? ''
+    if (queryCode.length > 0) {
+      return { code: queryCode, hasUrlCode: true }
+    }
+    return { code: '', hasUrlCode: false }
   } catch {
-    return ''
+    return { code: '', hasUrlCode: false }
   }
+}
+
+type ActivationInvalidField = 'code' | 'password' | 'confirmPassword' | null
+
+function inferServerErrorField(error: unknown): ActivationInvalidField {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return null
+  const code = (error as { code?: unknown }).code
+  if (code === 'ACTIVATION_CODE_INVALID' || code === 'ACTIVATION_CODE_EXPIRED') return 'code'
+  if (code === 'PASSWORD_TOO_SHORT' || code === 'PASSWORD_TOO_LONG') return 'password'
+  return null
 }
 
 export function StaffActivationPage({
@@ -53,15 +75,26 @@ export function StaffActivationPage({
   const messages = getWorkspaceMessages(locale)
   const navigate = useNavigate()
 
-  const [activationCode, setActivationCode] = useState(readInitialActivationCodeFromLocation)
+  const [initialLocationState] = useState(readInitialActivationCodeFromLocation)
+  const [activationCode, setActivationCode] = useState(initialLocationState.code)
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [clientError, setClientError] = useState<string | null>(null)
+  const [invalidField, setInvalidField] = useState<ActivationInvalidField>(null)
   const [activatedResult, setActivatedResult] = useState<StaffActivationCompleteResponse | null>(null)
 
   useEffect(() => {
     document.documentElement.lang = locale
   }, [locale])
+
+  useEffect(() => {
+    if (!initialLocationState.hasUrlCode || typeof window === 'undefined') return
+    try {
+      window.history.replaceState(null, '', window.location.pathname)
+    } catch {
+      // Ignore history API restrictions in embedded environments.
+    }
+  }, [initialLocationState.hasUrlCode])
 
   const activationMutation = useMutation({
     mutationFn: () => completeStaffActivation({
@@ -70,6 +103,7 @@ export function StaffActivationPage({
     }),
     onSuccess: (result) => {
       setClientError(null)
+      setInvalidField(null)
       setActivatedResult(result)
       setActivationCode('')
       setPassword('')
@@ -77,23 +111,30 @@ export function StaffActivationPage({
     },
   })
 
+  const activeInvalidField = invalidField ?? (activationMutation.isError ? inferServerErrorField(activationMutation.error) : null)
+
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setClientError(null)
+    setInvalidField(null)
     const trimmedCode = activationCode.trim()
     if (trimmedCode.length === 0) {
+      setInvalidField('code')
       setClientError(zh ? '请输入管理员交付的一次性激活码。' : 'Enter the one-time activation code provided by your administrator.')
       return
     }
     if (password.length < STAFF_PASSWORD_MIN_LENGTH) {
+      setInvalidField('password')
       setClientError(messages.passwordTooShortDescription)
       return
     }
     if (password.length > STAFF_PASSWORD_MAX_LENGTH) {
+      setInvalidField('password')
       setClientError(messages.passwordTooLongDescription)
       return
     }
     if (password !== confirmPassword) {
+      setInvalidField('confirmPassword')
       setClientError(zh ? '两次输入的密码不一致，请重新核对。' : 'The two password entries do not match.')
       return
     }
@@ -159,10 +200,14 @@ export function StaffActivationPage({
                     {zh ? '一次性激活码' : 'One-Time Activation Code'}
                   </FieldLabel>
                   <Input
+                    aria-invalid={activeInvalidField === 'code' || undefined}
                     autoComplete="off"
                     data-agent-secret=""
                     id="staff-activation-code"
-                    onChange={event => setActivationCode(event.currentTarget.value)}
+                    onChange={(event) => {
+                      setActivationCode(event.currentTarget.value)
+                      if (invalidField === 'code') setInvalidField(null)
+                    }}
                     placeholder={zh ? '例如 cmact_...' : 'e.g. cmact_...'}
                     required
                     spellCheck={false}
@@ -176,12 +221,16 @@ export function StaffActivationPage({
                     {zh ? '设置登录密码' : 'New Password'}
                   </FieldLabel>
                   <Input
+                    aria-invalid={activeInvalidField === 'password' || undefined}
                     autoComplete="new-password"
                     data-agent-secret=""
                     id="staff-activation-password"
                     minLength={STAFF_PASSWORD_MIN_LENGTH}
                     maxLength={STAFF_PASSWORD_MAX_LENGTH}
-                    onChange={event => setPassword(event.currentTarget.value)}
+                    onChange={(event) => {
+                      setPassword(event.currentTarget.value)
+                      if (invalidField === 'password') setInvalidField(null)
+                    }}
                     placeholder={zh ? '至少 12 位（不限字符类别）' : 'At least 12 characters'}
                     required
                     type="password"
@@ -199,12 +248,16 @@ export function StaffActivationPage({
                     {zh ? '确认登录密码' : 'Confirm Password'}
                   </FieldLabel>
                   <Input
+                    aria-invalid={activeInvalidField === 'confirmPassword' || undefined}
                     autoComplete="new-password"
                     data-agent-secret=""
                     id="staff-activation-password-confirm"
                     minLength={STAFF_PASSWORD_MIN_LENGTH}
                     maxLength={STAFF_PASSWORD_MAX_LENGTH}
-                    onChange={event => setConfirmPassword(event.currentTarget.value)}
+                    onChange={(event) => {
+                      setConfirmPassword(event.currentTarget.value)
+                      if (invalidField === 'confirmPassword') setInvalidField(null)
+                    }}
                     required
                     type="password"
                     value={confirmPassword}
