@@ -35,6 +35,7 @@ import type {
   ActorContext,
   CommandResponse,
   CommandTransaction,
+  InTransactionHookTransactionView,
 } from '../../../kernel/index.ts'
 import {
   casePresentation,
@@ -1120,7 +1121,7 @@ export class OutpatientConsultationService {
   }
 
   appendReportCardTurn(
-    _transaction: CommandTransaction,
+    _transaction: InTransactionHookTransactionView | undefined,
     context: ActorContext,
     caseId: string,
     input: { reportName: string; reportReference: string },

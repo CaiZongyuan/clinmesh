@@ -50,6 +50,7 @@ import type { ConnectVoiceUpstream, ServerVoiceConfig } from './infrastructure/v
 import type { VoiceRateLimitConfig } from './infrastructure/voice/voice-rate-limiter.ts'
 import {
   CommandExecutor,
+  InTransactionHookRegistry,
   ModuleHost,
   OptionalModuleLoader,
   OutboxRepository,
@@ -305,12 +306,14 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     }
     const clockOptions = options.now === undefined ? {} : { now: options.now }
     const businessClock = createBusinessClock({ mode: 'virtual', database })
+    const inTransactionHooks = new InTransactionHookRegistry({ database })
     const fhir = new FhirRepository(database, {
       cursorSecret: options.cursorSecret,
       ...clockOptions,
     })
     const commands = new CommandExecutor(database, fhir, {
       businessClock,
+      inTransactionHooks,
       ...clockOptions,
     })
     if (options.guidelineDatabasePath !== undefined && existsSync(options.guidelineDatabasePath)) {
@@ -529,6 +532,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     })
     const workflow: WorkflowService = new WorkflowService(database, fhir, commands, {
       businessClock,
+      inTransactionHooks,
       createBaselineRuntime: options.createBaselineRuntime ?? createClinMeshRuntime,
       readInpatientInsuranceSource: (context, target) => {
         if (target.kind !== 'inpatient') throw new Error('Expected an inpatient insurance source')
@@ -873,6 +877,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
 
     const unitOfWork = new SqliteUnitOfWork({
       businessClock,
+      inTransactionHooks,
       database,
       fhir,
       workspaces: workspaceRepo,
@@ -1619,6 +1624,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       hospitalCatalog,
       identity,
       imagingResults,
+      inTransactionHooks,
       inpatient: inpatient.moduleService,
       caseVisits,
       investigation,

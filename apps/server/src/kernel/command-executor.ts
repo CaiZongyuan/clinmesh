@@ -12,6 +12,13 @@ import {
 } from '../infrastructure/sqlite/fhir-repository.ts'
 import { WorkspaceRepository } from '../infrastructure/sqlite/workspace-repository.ts'
 import { VirtualBusinessClock, createBusinessClock, type BusinessClock } from './business-clock.ts'
+import {
+  InTransactionHookError,
+  InTransactionHookRegistry,
+  assertNotReenteringFromInTransactionHook,
+  type InTransactionHookToken,
+  type InTransactionHookTransactionView,
+} from './in-transaction-hooks.ts'
 
 export interface ActorContext extends RepositoryContext {
   actorId: string
@@ -120,6 +127,7 @@ interface EnqueueInput {
 
 interface CommandExecutorOptions {
   businessClock?: BusinessClock
+  inTransactionHooks?: InTransactionHookRegistry
   now?: () => Date
 }
 
@@ -217,10 +225,11 @@ export class ExpectedVersionConflictError extends Error {
   }
 }
 
-export class CommandTransaction {
+export class CommandTransaction implements InTransactionHookTransactionView {
   readonly fhir: FhirRepository
   readonly #context: ActorContext
   readonly #database: ClinMeshDatabase
+  readonly #inTransactionHooks: InTransactionHookRegistry | undefined
   readonly #now: () => Date
   readonly #onCommit: ((callback: () => void) => void) | undefined
 
@@ -230,12 +239,14 @@ export class CommandTransaction {
     context: ActorContext,
     now: () => Date,
     onCommit?: (callback: () => void) => void,
+    inTransactionHooks?: InTransactionHookRegistry,
   ) {
     this.#database = database
     this.fhir = fhir
     this.#context = context
     this.#now = now
     this.#onCommit = onCommit
+    this.#inTransactionHooks = inTransactionHooks
   }
 
   onCommit(callback: () => void): void {
@@ -243,6 +254,20 @@ export class CommandTransaction {
       throw new Error('CommandTransaction.onCommit requires a CommandExecutor-managed transaction')
     }
     this.#onCommit(callback)
+  }
+
+  publishHook<Payload>(token: InTransactionHookToken<Payload>, payload: NoInfer<Payload>): void {
+    if (this.#inTransactionHooks === undefined) {
+      throw new InTransactionHookError(
+        'OUTSIDE_TRANSACTION',
+        `CommandTransaction.publishHook("${token.id}") requires a CommandExecutor-managed transaction`,
+        {
+          hookId: token.id,
+          publisherModuleId: token.publisherModuleId,
+        },
+      )
+    }
+    this.#inTransactionHooks.publish(token, payload, { transaction: this })
   }
 
   enqueue(input: EnqueueInput): void {
@@ -276,6 +301,7 @@ export class CommandExecutor {
     this.#listeners.add(listener)
     return () => { this.#listeners.delete(listener) }
   }
+  readonly inTransactionHooks: InTransactionHookRegistry
   readonly #businessClock: BusinessClock
   readonly #database: ClinMeshDatabase
   readonly #fhir: FhirRepository
@@ -288,6 +314,13 @@ export class CommandExecutor {
     options: CommandExecutorOptions = {},
   ) {
     this.#businessClock = options.businessClock ?? createBusinessClock({ mode: 'virtual', database })
+    if (
+      options.inTransactionHooks !== undefined
+      && options.inTransactionHooks.database !== database
+    ) {
+      throw new Error('CommandExecutor received an InTransactionHookRegistry bound to a different database instance')
+    }
+    this.inTransactionHooks = options.inTransactionHooks ?? new InTransactionHookRegistry({ database })
     this.#database = database
     this.#fhir = fhir
     this.#now = options.now ?? (() => new Date())
@@ -299,6 +332,7 @@ export class CommandExecutor {
   }
 
   auditRead(context: ActorContext, operation: string, input: unknown, outcome: 'failed' | 'success'): void {
+    assertNotReenteringFromInTransactionHook(this.#database, operation, this.inTransactionHooks.isExecuting)
     this.#database.driver.transaction(() => {
       this.#appendAudit(context, operation, hashJson(input), uuidv7(), this.#now().toISOString(), outcome, [], 'R')
     }).immediate()
@@ -316,6 +350,7 @@ export class CommandExecutor {
       readonly details?: ReadonlyArray<{ readonly type: string; readonly value: string }>
     } = {},
   ): string {
+    assertNotReenteringFromInTransactionHook(this.#database, operation, this.inTransactionHooks.isExecuting)
     const auditId = uuidv7()
     const extraEntities = options.entityReference === undefined
       ? []
@@ -363,6 +398,7 @@ export class CommandExecutor {
       'context' | 'dataSchema' | 'expectedVersions' | 'idempotencyKey' | 'idempotencyScope' | 'input' | 'operation' | 'replay'
     >,
   ): CommandResponse<Data> | null {
+    assertNotReenteringFromInTransactionHook(this.#database, invocation.operation, this.inTransactionHooks.isExecuting)
     const { context } = invocation
     const requestHash = commandRequestHash(invocation)
     const receiptKey = [
@@ -425,6 +461,7 @@ export class CommandExecutor {
     invocation: CommandInvocation<Input, Data>,
     handler: (transaction: CommandTransaction) => CommandHandlerResult<Data>,
   ): CommandResponse<Data> {
+    assertNotReenteringFromInTransactionHook(this.#database, invocation.operation, this.inTransactionHooks.isExecuting)
     const { context } = invocation
     const requestHash = commandRequestHash(invocation)
     const receiptKey = [
@@ -542,9 +579,16 @@ export class CommandExecutor {
 
       const onCommitCallbacks: Array<() => void> = []
       const result = handler(
-        new CommandTransaction(this.#database, this.#fhir, context, this.#now, callback => {
-          onCommitCallbacks.push(callback)
-        }),
+        new CommandTransaction(
+          this.#database,
+          this.#fhir,
+          context,
+          this.#now,
+          callback => {
+            onCommitCallbacks.push(callback)
+          },
+          this.inTransactionHooks,
+        ),
       )
       const auditId = uuidv7()
       const requestId = uuidv7()

@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
 import { DomainEventBus, OutboxHandlerRegistry } from './event-bus.ts'
+import type { InTransactionHookToken } from './in-transaction-hooks.ts'
 import {
   CLINMESH_MODULE_CATALOG,
   CLINMESH_MODULE_CATALOG_BY_ID,
@@ -83,6 +84,8 @@ export interface ModuleDefinition {
   readonly ownedTables?: readonly string[]
   readonly providesPorts?: readonly PortToken<unknown>[]
   readonly consumesPorts?: readonly PortToken<unknown>[]
+  readonly publishesHooks?: readonly InTransactionHookToken<unknown>[]
+  readonly subscribesHooks?: readonly InTransactionHookToken<unknown>[]
   register(context: ModuleRegistrationContext): Promise<ModuleInstance | void> | ModuleInstance | void
 }
 

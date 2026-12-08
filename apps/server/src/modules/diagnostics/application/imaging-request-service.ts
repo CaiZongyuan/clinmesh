@@ -42,6 +42,7 @@ import type {
   ReportRevisionRow,
 } from '../infra/diagnostics-repository.ts'
 import {
+  DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   DIAGNOSTICS_REQUEST_CREATED_EVENT,
   type DiagnosticsContextPort,
   type ImagingResult,
@@ -95,7 +96,6 @@ export interface ImagingRequestHost {
     subjectReference: string
   }): { effects: CommandEffect[]; receipt?: ClinicalQualityReceipt }
   hasConsultation(context: ActorContext, caseId: string): boolean
-  reportPublished(transaction: CommandTransaction, context: ActorContext, caseId: string, reportReference: string): void
   virtualTime(context: ActorContext): string
 }
 
@@ -1162,12 +1162,12 @@ export class ImagingRequestService {
       impression: input.result.impression,
       issuedAt: input.now,
     })
-    this.#host.reportPublished(
-      transaction,
+    transaction.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+      kind: 'imaging',
       context,
-      request.case_id,
-      `DiagnosticReport/${report.id}/_history/${report.meta?.versionId ?? '1'}`,
-    )
+      caseId: request.case_id,
+      reportReference: `DiagnosticReport/${report.id}/_history/${report.meta?.versionId ?? '1'}`,
+    })
     return report
   }
 

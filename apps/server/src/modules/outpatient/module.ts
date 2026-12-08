@@ -4,7 +4,7 @@ import {
 } from '../../kernel/index.ts'
 import { BILLING_PORT } from '../billing/ports.ts'
 import { CDS_PORT } from '../cds/ports.ts'
-import { DIAGNOSTICS_PORT } from '../diagnostics/ports.ts'
+import { DIAGNOSTICS_PORT, DIAGNOSTICS_REPORT_PUBLISHED_HOOK } from '../diagnostics/ports.ts'
 import { HOSPITAL_CATALOG_PORT } from '../hospital-catalog/ports.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
 import { PHARMACY_PORT } from '../pharmacy/ports.ts'
@@ -42,6 +42,7 @@ const OUTPATIENT_MODULE_METADATA = {
     PHARMACY_PORT,
     BILLING_PORT,
   ],
+  subscribesHooks: [DIAGNOSTICS_REPORT_PUBLISHED_HOOK],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
 function registerOutpatientDomainEvents(

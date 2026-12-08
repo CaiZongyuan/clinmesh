@@ -241,13 +241,6 @@ export function createDiagnosticsOutpatientHostAdapter(
     readonly assertDoctorCaseAccessible?: (context: ActorContext, caseId: string) => void
     readonly investigation?: Pick<InvestigationService, 'generationCapabilityForCase'> | undefined
     readonly referenceData?: ReferenceDataService | undefined
-    readonly reportPublished?: (
-      transaction: CommandTransaction,
-      context: ActorContext,
-      caseId: string,
-      reportReference: string,
-      reportName?: string,
-    ) => void
   } = {},
 ): DiagnosticsOutpatientHostPort {
   return {
@@ -277,9 +270,6 @@ export function createDiagnosticsOutpatientHostAdapter(
     },
     catalogItem(context, itemId, kind) {
       return outpatientContext.catalogItem(context, itemId, kind)
-    },
-    reportPublished(transaction, context, caseId, reportReference, reportName) {
-      options.reportPublished?.(transaction, context, caseId, reportReference, reportName)
     },
     expectedVersionWorkflowError(error, details) {
       return outpatientContext.expectedVersionWorkflowError(error, details)

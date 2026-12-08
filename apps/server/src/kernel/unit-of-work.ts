@@ -3,6 +3,7 @@ import { FhirRepository } from '../infrastructure/sqlite/fhir-repository.ts'
 import { WorkspaceRepository } from '../infrastructure/sqlite/workspace-repository.ts'
 import { VirtualBusinessClock, createBusinessClock, type BusinessClock } from './business-clock.ts'
 import { CommandExecutor } from './command-executor.ts'
+import { InTransactionHookRegistry } from './in-transaction-hooks.ts'
 
 export {
   ClinMeshDatabase,
@@ -63,6 +64,7 @@ export interface UnitOfWork {
   readonly workspaces: WorkspaceRepository
   readonly commands: CommandExecutor
   readonly businessClock: BusinessClock
+  readonly inTransactionHooks: InTransactionHookRegistry
   inTransaction(): boolean
   runInTransaction<T>(work: () => SyncTransactionResult<T>): T
 }
@@ -73,6 +75,7 @@ export interface CreateSqliteUnitOfWorkOptions {
   readonly workspaces?: WorkspaceRepository
   readonly commands?: CommandExecutor
   readonly businessClock?: BusinessClock
+  readonly inTransactionHooks?: InTransactionHookRegistry
   readonly cursorSecret?: string
   readonly now?: () => Date
 }
@@ -100,6 +103,7 @@ export class SqliteUnitOfWork implements UnitOfWork {
   readonly workspaces: WorkspaceRepository
   readonly commands: CommandExecutor
   readonly businessClock: BusinessClock
+  readonly inTransactionHooks: InTransactionHookRegistry
   #savepointSequence = 0
 
   constructor(options: CreateSqliteUnitOfWorkOptions) {
@@ -108,6 +112,21 @@ export class SqliteUnitOfWork implements UnitOfWork {
       mode: 'virtual',
       database: options.database,
     })
+    if (
+      options.commands !== undefined
+      && options.inTransactionHooks !== undefined
+      && options.commands.inTransactionHooks !== options.inTransactionHooks
+    ) {
+      throw new Error(
+        'SqliteUnitOfWork received mismatched commands.inTransactionHooks and inTransactionHooks instances',
+      )
+    }
+    this.inTransactionHooks = options.inTransactionHooks
+      ?? options.commands?.inTransactionHooks
+      ?? new InTransactionHookRegistry({ database: options.database })
+    if (this.inTransactionHooks.database !== options.database) {
+      throw new Error('SqliteUnitOfWork received an InTransactionHookRegistry bound to a different database instance')
+    }
     const fhirOptions = {
       ...(options.cursorSecret === undefined ? {} : { cursorSecret: options.cursorSecret }),
       ...(options.now === undefined ? {} : { now: options.now }),
@@ -116,6 +135,7 @@ export class SqliteUnitOfWork implements UnitOfWork {
     this.workspaces = options.workspaces ?? new WorkspaceRepository(options.database)
     const commandOptions = {
       businessClock: this.businessClock,
+      inTransactionHooks: this.inTransactionHooks,
       ...(options.now === undefined ? {} : { now: options.now }),
     }
     this.commands = options.commands ?? new CommandExecutor(options.database, this.fhir, commandOptions)

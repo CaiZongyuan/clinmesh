@@ -6,6 +6,7 @@ import type {
   CommandEffect,
   CommandTransaction,
   DomainEventBus,
+  InTransactionHookTransactionView,
   RepositoryContext,
 } from '../../../kernel/index.ts'
 import type {
@@ -367,7 +368,7 @@ export class OutpatientService implements OutpatientPort {
   }
 
   appendReportCardTurn(
-    transaction: CommandTransaction,
+    transaction: InTransactionHookTransactionView | undefined,
     context: ActorContext,
     caseId: string,
     input: { reportName: string; reportReference: string },

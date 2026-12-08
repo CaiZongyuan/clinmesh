@@ -20,6 +20,7 @@ import {
   type TableOwnershipEntry,
   type TablePrefixOwnershipEntry,
 } from '../../apps/server/src/kernel/table-ownership.ts'
+import { verifyInTransactionHookBoundaries } from './verify-in-transaction-hooks.ts'
 import { findHardcodedPackIdViolations } from './verify-no-hardcoded-pack-ids.ts'
 
 const DEFAULT_REPO_ROOT = resolve(import.meta.dirname, '../..')
@@ -308,7 +309,13 @@ export function extractSourceSignals(
 ): SourceSignals {
   const scriptKind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
   const sourceFile = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true, scriptKind)
+  return extractSourceSignalsFromAst(sourceFile, options)
+}
 
+function extractSourceSignalsFromAst(
+  sourceFile: ts.SourceFile,
+  options: { collectStrings?: boolean } = {},
+): SourceSignals {
   const imports: ExtractedImport[] = []
   const accesses: SourceAccessSignal[] = []
   const stringLiterals: SourceStringLiteral[] = []
@@ -1857,6 +1864,7 @@ function checkWorldImportBoundary(
   )
 }
 
+
 export function verifyPackageBoundaries(
   rootDir: string,
   options: VerifyPackageBoundariesOptions = {},
@@ -2004,6 +2012,7 @@ export function verifyPackageBoundaries(
   const kernelFileGraph = new Map<string, Set<string>>()
   const webFeatureGraph = new Map<string, Set<string>>()
   const webShellFeatureGraph = new Map<string, Set<string>>()
+  const serverSourceFiles = new Map<string, ts.SourceFile>()
 
   let checkedFiles = 0
 
@@ -2045,7 +2054,12 @@ export function verifyPackageBoundaries(
     const absPath = resolve(rootDir, relPath)
     const content = readFileSync(absPath, 'utf8')
     const collectStrings = (serverModule !== undefined || isServerComposition) && !isTestFile(relPath)
-    const signals = extractSourceSignals(relPath, content, { collectStrings })
+    const scriptKind = relPath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+    const sourceFile = ts.createSourceFile(relPath, content, ts.ScriptTarget.Latest, true, scriptKind)
+    if (relPath.startsWith('apps/server/src/') && !isTestFile(relPath)) {
+      serverSourceFiles.set(relPath, sourceFile)
+    }
+    const signals = extractSourceSignalsFromAst(sourceFile, { collectStrings })
 
     // 2. Shared workspace packages rules (aligned with packages/AGENTS.md)
     const isPlatformAgnosticCoreSrc = (
@@ -2526,7 +2540,10 @@ export function verifyPackageBoundaries(
     }
   }
 
-  // 8b. World import ratchet: fail on stale allowlist entries whose imports have been eliminated.
+  // 8b. In-transaction hook declaration, direction, and same-layer acyclicity verification.
+  verifyInTransactionHookBoundaries(serverSourceFiles, knownFiles, errors)
+
+  // 8c. World import ratchet: fail on stale allowlist entries whose imports have been eliminated.
   worldImportRatchet.reportStaleEntries(errors)
 
   // 9. Enforce zero hardcoded disease pack or pack-owned topic/order-set IDs in production sources.
