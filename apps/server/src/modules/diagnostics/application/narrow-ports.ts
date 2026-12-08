@@ -60,6 +60,139 @@ function extractRefId(reference: unknown, expectedPrefix: string): string | unde
   return ref
 }
 
+function inferCategoryFromCodingOrText(
+  codeRaw: string | undefined,
+  displayRaw: string | undefined,
+  systemRaw: string | undefined,
+  allowProcedure: boolean,
+): ServiceRequestFeedPayload['category'] | undefined {
+  const code = codeRaw?.toLowerCase()
+  const display = displayRaw?.toLowerCase()
+  const system = systemRaw?.toLowerCase()
+
+  if (
+    code === 'sp' || code === 'pat' || code === 'cp' || code === 'cy' || code === 'pathology'
+    || system?.includes('pathology')
+    || display?.includes('pathology') || displayRaw?.includes('病理')
+  ) {
+    return 'pathology'
+  }
+  if (
+    code === 'ecg' || code === 'ec' || code === 'ecq' || code === 'echo' || code === 'card' || code === 'examination' || code === 'exam'
+    || system?.includes('examination')
+    || display?.includes('examination') || display?.includes('ecg') || displayRaw?.includes('心电') || displayRaw?.includes('超声') || displayRaw?.includes('功能检查')
+  ) {
+    return 'examination'
+  }
+  if (
+    code === 'rad' || code === 'ct' || code === 'nmr' || code === 'rus' || code === 'ous' || code === 'xrc' || code === 'cus' || code === 'ang' || code === 'imaging' || code === '363679005'
+    || system?.includes('imaging')
+    || display?.includes('radiology') || display?.includes('imaging') || displayRaw?.includes('影像') || displayRaw?.includes('放射') || displayRaw?.includes('冠脉造影')
+  ) {
+    return 'imaging'
+  }
+  if (
+    allowProcedure
+    && (
+      code === '387713003' || code === 'procedure' || code === 'surgery'
+      || system?.includes('surgery') || system?.includes('procedure')
+      || display?.includes('surgery') || display?.includes('procedure') || displayRaw?.includes('手术')
+    )
+  ) {
+    return 'procedure'
+  }
+  if (
+    code === 'lab' || code === 'ch' || code === 'hm' || code === 'mb' || code === 'laboratory'
+    || system?.includes('laboratory')
+    || display?.includes('laboratory') || displayRaw?.includes('检验')
+  ) {
+    return 'laboratory'
+  }
+  return undefined
+}
+
+function resolveServiceRequestCategory(resource: Record<string, unknown>): ServiceRequestFeedPayload['category'] {
+  if (Array.isArray(resource.category)) {
+    for (const entry of resource.category) {
+      if (typeof entry !== 'object' || entry === null) continue
+      const cat = entry as { coding?: Array<{ code?: unknown; display?: unknown; system?: unknown }>; text?: unknown }
+      if (Array.isArray(cat.coding)) {
+        for (const coding of cat.coding) {
+          const matched = inferCategoryFromCodingOrText(
+            safeString(coding.code),
+            safeString(coding.display),
+            safeString(coding.system),
+            true,
+          )
+          if (matched !== undefined) return matched
+        }
+      }
+      const matchedText = inferCategoryFromCodingOrText(undefined, safeString(cat.text), undefined, true)
+      if (matchedText !== undefined) return matchedText
+    }
+  }
+  const codeObj = typeof resource.code === 'object' && resource.code !== null
+    ? resource.code as {
+        concept?: { coding?: Array<{ code?: unknown; display?: unknown; system?: unknown }>; text?: unknown }
+        coding?: Array<{ code?: unknown; display?: unknown; system?: unknown }>
+        text?: unknown
+      }
+    : undefined
+  const codings = codeObj?.concept?.coding ?? codeObj?.coding ?? []
+  for (const coding of codings) {
+    const matched = inferCategoryFromCodingOrText(
+      safeString(coding.code),
+      safeString(coding.display),
+      safeString(coding.system),
+      true,
+    )
+    if (matched !== undefined) return matched
+  }
+  const matchedText = inferCategoryFromCodingOrText(
+    undefined,
+    safeString(codeObj?.concept?.text) ?? safeString(codeObj?.text),
+    undefined,
+    true,
+  )
+  return matchedText ?? 'laboratory'
+}
+
+function resolveDiagnosticReportCategory(resource: Record<string, unknown>): DiagnosticReportFeedPayload['category'] {
+  if (Array.isArray(resource.category)) {
+    for (const entry of resource.category) {
+      if (typeof entry !== 'object' || entry === null) continue
+      const cat = entry as { coding?: Array<{ code?: unknown; display?: unknown; system?: unknown }>; text?: unknown }
+      if (Array.isArray(cat.coding)) {
+        for (const coding of cat.coding) {
+          const matched = inferCategoryFromCodingOrText(
+            safeString(coding.code),
+            safeString(coding.display),
+            safeString(coding.system),
+            false,
+          )
+          if (matched !== undefined && matched !== 'procedure') return matched
+        }
+      }
+      const matchedText = inferCategoryFromCodingOrText(undefined, safeString(cat.text), undefined, false)
+      if (matchedText !== undefined && matchedText !== 'procedure') return matchedText
+    }
+  }
+  const codeObj = typeof resource.code === 'object' && resource.code !== null
+    ? resource.code as { coding?: Array<{ code?: unknown; display?: unknown; system?: unknown }>; text?: unknown }
+    : undefined
+  for (const coding of codeObj?.coding ?? []) {
+    const matched = inferCategoryFromCodingOrText(
+      safeString(coding.code),
+      safeString(coding.display),
+      safeString(coding.system),
+      false,
+    )
+    if (matched !== undefined && matched !== 'procedure') return matched
+  }
+  const matchedText = inferCategoryFromCodingOrText(undefined, safeString(codeObj?.text), undefined, false)
+  return matchedText !== undefined && matchedText !== 'procedure' ? matchedText : 'laboratory'
+}
+
 function extractCriticalAlertFromReport(
   record: Record<string, unknown>,
   sourceSystem: string,
@@ -128,7 +261,7 @@ function toServiceRequestPayload(
       placerOrderNo: id,
       externalPatientId: extractRefId(subject?.reference, 'Patient') ?? 'unknown-patient',
       ...(encounterId === undefined ? {} : { externalEncounterId: encounterId }),
-      category: 'laboratory',
+      category: resolveServiceRequestCategory(resource),
       status,
       serviceCode: safeString(firstCoding?.code) ?? id,
       serviceDisplay: safeString(firstCoding?.display) ?? safeString(codeObj?.concept?.text) ?? id,
@@ -292,7 +425,7 @@ function toDiagnosticReportPayload(
       ...(serviceRequestId === undefined ? {} : { serviceRequestId }),
       externalPatientId: extractRefId(subject?.reference, 'Patient') ?? 'unknown-patient',
       ...(encounterId === undefined ? {} : { externalEncounterId: encounterId }),
-      category: 'laboratory',
+      category: resolveDiagnosticReportCategory(resource),
       reportStatus,
       sourceRevision: safeString(meta?.versionId) ?? '1',
       ...(issuedAt === undefined ? {} : { issuedAt }),
@@ -468,12 +601,13 @@ function collectCriticalAlertHistoryEnvelopes(
       const alert = extractCriticalAlertFromReport(record, sourceSystem)
       if (alert === undefined) continue
       const occurredAt = safeString(record.issued) ?? entry.lastUpdated ?? fallbackIso
+      const streamSequence = envelopes.length + 1
       envelopes.push({
         portKey: 'critical-alert-status',
         sourceSystem,
-        messageId: `internal-critical:${alert.alertId}:seq${entry.sequence}`,
-        streamSequence: entry.sequence,
-        cursorToken: `seq:${entry.sequence}`,
+        messageId: `internal-critical:${alert.alertId}:seq${streamSequence}`,
+        streamSequence,
+        cursorToken: `seq:${streamSequence}`,
         occurredAt,
         eventKind: 'status',
         entityId: `internal-alert:${alert.diagnosticReportId}`,

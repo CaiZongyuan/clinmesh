@@ -675,11 +675,11 @@ export class FhirRepository {
     if (!Number.isInteger(limit) || limit < 1) {
       throw new FhirRepositoryError('INVALID', 'Change feed limit must be a positive integer')
     }
-    const latestRow = z.object({
-      latest_sequence: z.number().int().nullable(),
+    const countRow = z.object({
+      count: z.number().int().nonnegative(),
     }).strict().parse(
       this.#database.driver.prepare(`
-        SELECT MAX(rowid) AS latest_sequence
+        SELECT COUNT(*) AS count
         FROM fhir_history
         WHERE workspace_id = ?
           AND epoch = ?
@@ -687,30 +687,26 @@ export class FhirRepository {
           AND deleted = 0
       `).get(context.workspaceId, context.epoch, resourceType),
     )
-    const latestSequence = latestRow.latest_sequence ?? undefined
+    const latestSequence = countRow.count === 0 ? undefined : countRow.count
     if (latestSequence === undefined) {
       return { entries: [], hasMore: false, latestSequence: undefined }
     }
 
-    const conditions = [
-      'workspace_id = ?',
-      'epoch = ?',
-      'resource_type = ?',
-      'deleted = 0',
-    ]
-    const bindings: Array<number | string> = [context.workspaceId, context.epoch, resourceType]
+    const seqConditions: string[] = []
+    const seqBindings: number[] = []
     if (options.afterSequence !== undefined) {
-      conditions.push('rowid > ?')
-      bindings.push(options.afterSequence)
+      seqConditions.push('sequence > ?')
+      seqBindings.push(options.afterSequence)
     }
     if (options.fromSequence !== undefined) {
-      conditions.push('rowid >= ?')
-      bindings.push(options.fromSequence)
+      seqConditions.push('sequence >= ?')
+      seqBindings.push(options.fromSequence)
     }
     if (options.toSequence !== undefined) {
-      conditions.push('rowid <= ?')
-      bindings.push(options.toSequence)
+      seqConditions.push('sequence <= ?')
+      seqBindings.push(options.toSequence)
     }
+    const outerWhere = seqConditions.length === 0 ? '' : `WHERE ${seqConditions.join(' AND ')}`
 
     const rows = z.array(z.object({
       content_json: z.string(),
@@ -720,12 +716,25 @@ export class FhirRepository {
       version_id: z.number().int().positive(),
     }).strict()).parse(
       this.#database.driver.prepare(`
-        SELECT rowid AS sequence, resource_id, version_id, last_updated, content_json
-        FROM fhir_history
-        WHERE ${conditions.join('\n AND ')}
-        ORDER BY rowid ASC
+        WITH numbered AS (
+          SELECT
+            ROW_NUMBER() OVER (ORDER BY rowid ASC) AS sequence,
+            resource_id,
+            version_id,
+            last_updated,
+            content_json
+          FROM fhir_history
+          WHERE workspace_id = ?
+            AND epoch = ?
+            AND resource_type = ?
+            AND deleted = 0
+        )
+        SELECT sequence, resource_id, version_id, last_updated, content_json
+        FROM numbered
+        ${outerWhere}
+        ORDER BY sequence ASC
         LIMIT ?
-      `).all(...bindings, limit + 1),
+      `).all(context.workspaceId, context.epoch, resourceType, ...seqBindings, limit + 1),
     )
     const hasMore = rows.length > limit
     const pageRows = hasMore ? rows.slice(0, limit) : rows

@@ -23,9 +23,23 @@ export interface InternalMedicationListProviderOptions {
   readonly now?: (() => Date) | undefined
 }
 
+function extractMedicationReferenceId(resource: Record<string, unknown>): string | undefined {
+  const medication = typeof resource.medication === 'object' && resource.medication !== null
+    ? resource.medication as { reference?: { reference?: unknown } }
+    : undefined
+  const ref = safeString(medication?.reference?.reference)
+  if (ref === undefined) return undefined
+  if (ref.startsWith('Medication/')) {
+    const id = ref.slice('Medication/'.length).trim()
+    return id.length > 0 ? id : undefined
+  }
+  return undefined
+}
+
 function mapFhirMedicationRequestToItem(
   resource: Record<string, unknown>,
   withdrawnIds: ReadonlySet<string>,
+  referencedMedications: ReadonlyMap<string, Record<string, unknown>>,
 ): MedicationListItem | undefined {
   const id = safeString(resource.id)
   if (id === undefined) return undefined
@@ -42,11 +56,40 @@ function mapFhirMedicationRequestToItem(
       : 'active'
 
   const medication = typeof resource.medication === 'object' && resource.medication !== null
-    ? resource.medication as { concept?: { text?: unknown; coding?: Array<{ code?: unknown; display?: unknown }> } }
+    ? resource.medication as {
+        concept?: { text?: unknown; coding?: Array<{ code?: unknown; display?: unknown }> }
+        reference?: { reference?: unknown; display?: unknown }
+      }
     : undefined
-  const firstCoding = medication?.concept?.coding?.[0]
-  const medicationCode = safeString(firstCoding?.code) ?? id
-  const medicationDisplay = safeString(firstCoding?.display) ?? safeString(medication?.concept?.text) ?? medicationCode
+  const legacyConcept = typeof resource.medicationCodeableConcept === 'object' && resource.medicationCodeableConcept !== null
+    ? resource.medicationCodeableConcept as { text?: unknown; coding?: Array<{ code?: unknown; display?: unknown }> }
+    : undefined
+
+  const referencedMedId = extractMedicationReferenceId(resource)
+  const referencedMed = referencedMedId === undefined ? undefined : referencedMedications.get(referencedMedId)
+  const referencedCodeObj = typeof referencedMed?.code === 'object' && referencedMed.code !== null
+    ? referencedMed.code as { text?: unknown; coding?: Array<{ code?: unknown; display?: unknown }> }
+    : undefined
+
+  const conceptCoding = medication?.concept?.coding?.[0]
+  const referencedCoding = referencedCodeObj?.coding?.[0]
+  const legacyCoding = legacyConcept?.coding?.[0]
+
+  const medicationCode =
+    safeString(conceptCoding?.code)
+    ?? safeString(referencedCoding?.code)
+    ?? safeString(legacyCoding?.code)
+    ?? referencedMedId
+    ?? id
+  const medicationDisplay =
+    safeString(conceptCoding?.display)
+    ?? safeString(medication?.concept?.text)
+    ?? safeString(referencedCoding?.display)
+    ?? safeString(referencedCodeObj?.text)
+    ?? safeString(medication?.reference?.display)
+    ?? safeString(legacyCoding?.display)
+    ?? safeString(legacyConcept?.text)
+    ?? medicationCode
   const authoredOn = safeString(resource.authoredOn)
   const dosageInstruction = Array.isArray(resource.dosageInstruction)
     ? resource.dosageInstruction[0] as { text?: unknown } | undefined
@@ -93,10 +136,27 @@ export function createInternalMedicationListProvider(
         }),
       )
 
+      const referencedMedicationIds: string[] = []
+      for (const entry of resources) {
+        const medId = extractMedicationReferenceId(entry as Record<string, unknown>)
+        if (medId !== undefined) referencedMedicationIds.push(medId)
+      }
+      const referencedMedications = referencedMedicationIds.length === 0
+        ? new Map<string, Record<string, unknown>>()
+        : new Map(
+            [...options.fhir.readBatch(scope, 'Medication', referencedMedicationIds).entries()].map(
+              ([medId, med]) => [medId, med as Record<string, unknown>],
+            ),
+          )
+
       const includeStopped = input.includeStopped === true
       const medications: MedicationListItem[] = []
       for (const entry of resources) {
-        const mapped = mapFhirMedicationRequestToItem(entry as Record<string, unknown>, withdrawnIds)
+        const mapped = mapFhirMedicationRequestToItem(
+          entry as Record<string, unknown>,
+          withdrawnIds,
+          referencedMedications,
+        )
         if (mapped === undefined) continue
         if (!includeStopped && (mapped.status === 'stopped' || mapped.status === 'cancelled' || mapped.status === 'entered-in-error')) {
           continue

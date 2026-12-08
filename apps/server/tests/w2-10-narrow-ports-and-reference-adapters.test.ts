@@ -1621,21 +1621,26 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       'enc-seq-2:v1',
       'enc-seq-1:v2',
     ])
-    expect(encEventItems.every(e => e.sequence > encCheckpoint)).toBe(true)
+    // Feed-local sequences are dense and gap-free even when other resource types were written in between
+    expect(encEventItems.map(e => e.sequence)).toEqual([encCheckpoint + 1, encCheckpoint + 2])
+    expect(detectInboundSequenceGap(encCheckpoint, encEventItems[0]!.sequence)).toEqual({ kind: 'contiguous' })
+    expect(detectInboundSequenceGap(encEventItems[0]!.sequence, encEventItems[1]!.sequence)).toEqual({ kind: 'contiguous' })
 
     const srEventItems = srDelta.events.filter(e => e.eventKind === 'event')
     expect(srEventItems.map(e => `${e.payload.placerOrderNo}:v${e.revision?.sourceRevision}`)).toEqual([
       'sr-seq-2:v1',
       'sr-seq-1:v2',
     ])
-    expect(srEventItems.every(e => e.sequence > srCheckpoint)).toBe(true)
+    expect(srEventItems.map(e => e.sequence)).toEqual([srCheckpoint + 1, srCheckpoint + 2])
+    expect(detectInboundSequenceGap(srCheckpoint, srEventItems[0]!.sequence)).toEqual({ kind: 'contiguous' })
 
     const repEventItems = repDelta.events.filter(e => e.eventKind === 'event')
     expect(repEventItems.map(e => `${e.payload.fillerReportNo}:v${e.revision?.sourceRevision}:${e.payload.reportStatus}`)).toEqual([
       'rep-seq-2:v1:final',
       'rep-seq-1:v2:amended',
     ])
-    expect(repEventItems.every(e => e.sequence > repCheckpoint)).toBe(true)
+    expect(repEventItems.map(e => e.sequence)).toEqual([repCheckpoint + 1, repCheckpoint + 2])
+    expect(detectInboundSequenceGap(repCheckpoint, repEventItems[0]!.sequence)).toEqual({ kind: 'contiguous' })
     expect(repEventItems[1]?.revision?.postFinalRevision).toBe(true)
 
     const critStatusItems = critDelta.events.filter(e => e.eventKind === 'status')
@@ -1643,7 +1648,8 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       'rep-seq-2:v1',
       'rep-seq-1:v2',
     ])
-    expect(critStatusItems.every(e => e.streamSequence > critCheckpoint)).toBe(true)
+    expect(critStatusItems.map(e => e.streamSequence)).toEqual([critCheckpoint + 1, critCheckpoint + 2])
+    expect(detectInboundSequenceGap(critCheckpoint, critStatusItems[0]!.streamSequence)).toEqual({ kind: 'contiguous' })
 
     // Backfill by [fromSequence, toSequence] returns the exact immutable historical snapshot
     const rep1V1Seq = repInitial.events.find(e => e.eventKind === 'event' && e.payload.fillerReportNo === 'rep-seq-1')!.sequence
@@ -1663,9 +1669,80 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
         expect(backfillEvent.payload.reportStatus).toBe('final')
       }
     }
+
+    // Preserve real diagnostic categories (imaging, pathology, examination) in both ServiceRequest & DiagnosticReport feeds
+    const catCheckpointSr = srDelta.latestSequence!
+    const catCheckpointRep = repDelta.latestSequence!
+    runtime.fhir.create(scope, {
+      resourceType: 'ServiceRequest',
+      id: 'sr-cat-img',
+      status: 'active',
+      intent: 'order',
+      category: [{ coding: [{ code: '363679005', display: 'Imaging', system: 'http://snomed.info/sct' }] }],
+      code: { concept: { coding: [{ code: 'CT-CHEST', display: '胸部 CT', system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/imaging-service' }] } },
+      subject: { reference: `Patient/${patient.id}` },
+      authoredOn: '2026-12-08T09:00:00.000Z',
+    })
+    runtime.fhir.create(scope, {
+      resourceType: 'ServiceRequest',
+      id: 'sr-cat-path',
+      status: 'active',
+      intent: 'order',
+      category: [{ coding: [{ code: 'SP', display: 'Surgical Pathology', system: 'http://terminology.hl7.org/CodeSystem/v2-0074' }] }],
+      code: { concept: { coding: [{ code: 'PATH-BIOPSY', display: '活检病理', system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/pathology-service' }] } },
+      subject: { reference: `Patient/${patient.id}` },
+      authoredOn: '2026-12-08T09:01:00.000Z',
+    })
+    runtime.fhir.create(scope, {
+      resourceType: 'ServiceRequest',
+      id: 'sr-cat-exam',
+      status: 'active',
+      intent: 'order',
+      category: [{ coding: [{ code: '363679005', display: 'Examination', system: 'http://snomed.info/sct' }] }],
+      code: { concept: { coding: [{ code: 'ECG-12', display: '十二导联心电图', system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/examination-service' }] } },
+      subject: { reference: `Patient/${patient.id}` },
+      authoredOn: '2026-12-08T09:02:00.000Z',
+    })
+    runtime.fhir.create(scope, {
+      resourceType: 'DiagnosticReport',
+      id: 'rep-cat-img',
+      status: 'final',
+      category: [{ coding: [{ code: 'RAD', display: 'Radiology', system: 'http://terminology.hl7.org/CodeSystem/v2-0074' }] }],
+      code: { coding: [{ code: 'CT-CHEST', display: '胸部 CT', system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/imaging-service' }] },
+      subject: { reference: `Patient/${patient.id}` },
+      issued: '2026-12-08T09:10:00.000Z',
+    })
+    runtime.fhir.create(scope, {
+      resourceType: 'DiagnosticReport',
+      id: 'rep-cat-path',
+      status: 'final',
+      category: [{ coding: [{ code: 'SP', display: 'Surgical Pathology', system: 'http://terminology.hl7.org/CodeSystem/v2-0074' }] }],
+      code: { coding: [{ code: 'PATH-BIOPSY', display: '活检病理', system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/pathology-service' }] },
+      subject: { reference: `Patient/${patient.id}` },
+      issued: '2026-12-08T09:11:00.000Z',
+    })
+    runtime.fhir.create(scope, {
+      resourceType: 'DiagnosticReport',
+      id: 'rep-cat-exam',
+      status: 'final',
+      code: { coding: [{ code: 'ECG-12', display: '十二导联心电图', system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/examination-service' }] },
+      subject: { reference: `Patient/${patient.id}` },
+      issued: '2026-12-08T09:12:00.000Z',
+    })
+
+    const srCatPull = await srPort.pullEvents({ sourceSystem: 'internal-ris', afterSequence: catCheckpointSr })
+    const repCatPull = await reportPort.pullEvents({ sourceSystem: 'internal-ris', afterSequence: catCheckpointRep })
+    expect(srCatPull.status).toBe('ready')
+    expect(repCatPull.status).toBe('ready')
+    if (srCatPull.status === 'ready' && repCatPull.status === 'ready') {
+      const srCats = srCatPull.events.filter(e => e.eventKind === 'event').map(e => `${e.payload.placerOrderNo}:${e.payload.category}`)
+      expect(srCats).toEqual(['sr-cat-img:imaging', 'sr-cat-path:pathology', 'sr-cat-exam:examination'])
+      const repCats = repCatPull.events.filter(e => e.eventKind === 'event').map(e => `${e.payload.fillerReportNo}:${e.payload.category}`)
+      expect(repCats).toEqual(['rep-cat-img:imaging', 'rep-cat-path:pathology', 'rep-cat-exam:examination'])
+    }
   }, 30_000)
 
-  it('reads all FHIR records beyond the 100-item page cap in medication-list and critical-alert-status queries', async () => {
+  it('reads all FHIR records beyond the 100-item page cap and resolves referenced Medication identities', async () => {
     const dbPath = await makeTempDbPath('clinmesh-w2-10-full-pagination-')
     const runtime = await createClinMeshRuntime(baseRuntimeOptions(dbPath))
     cleanups.push(() => runtime.close())
@@ -1679,14 +1756,28 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       name: [{ text: '多条医嘱分页测试患者' }],
     })
 
-    // 1 older active MedicationRequest followed by 105 newer stopped MedicationRequests (106 total > 100)
+    // 1 older active MedicationRequest using medication.reference (same shape as OutpatientPrescriptionService / InpatientOrders)
+    runtime.fhir.create(scope, {
+      resourceType: 'Medication',
+      id: 'med-ref-aspirin',
+      status: 'active',
+      code: {
+        coding: [{ code: 'DRUG-ASPIRIN-100', display: '阿司匹林肠溶片 100mg' }],
+        text: '阿司匹林肠溶片 100mg',
+      },
+    })
     runtime.fhir.create(scope, {
       resourceType: 'MedicationRequest',
       id: 'med-older-active',
       status: 'active',
       intent: 'order',
       subject: { reference: `Patient/${patient.id}` },
-      medication: { concept: { coding: [{ code: 'ASPIRIN-100', display: '阿司匹林 100mg' }] } },
+      medication: {
+        reference: {
+          reference: 'Medication/med-ref-aspirin',
+          display: '阿司匹林肠溶片 100mg',
+        },
+      },
       authoredOn: '2026-12-01T08:00:00.000Z',
     })
     for (let i = 1; i <= 105; i += 1) {
@@ -1710,7 +1801,12 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
     })
     expect(activeOnly.status).toBe('ready')
     if (activeOnly.status === 'ready') {
-      expect(activeOnly.data.medications.map(m => m.medicationOrderId)).toEqual(['med-older-active'])
+      expect(activeOnly.data.medications).toHaveLength(1)
+      expect(activeOnly.data.medications[0]).toMatchObject({
+        medicationOrderId: 'med-older-active',
+        medicationCode: 'DRUG-ASPIRIN-100',
+        medicationDisplay: '阿司匹林肠溶片 100mg',
+      })
     }
 
     const withStopped = await medPort.queryActiveMedications({
