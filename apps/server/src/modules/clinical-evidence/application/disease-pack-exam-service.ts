@@ -434,7 +434,7 @@ const frozenBaselineVerificationCache = new Map<string, { diffCount: number; det
  * Zero LLM invocations, zero runtime git subprocess calls, and zero Case Truth leakage.
  */
 export class DiseasePackExamService {
-  readonly #baselineProvider: DiseasePackGoldenBaselineProvider | undefined
+  #baselineProvider: DiseasePackGoldenBaselineProvider | undefined
   readonly #baselineReferencePath: string | undefined
   readonly #baselineRunner: (() => Promise<unknown>) | undefined
   readonly #commands: CommandExecutor
@@ -475,6 +475,15 @@ export class DiseasePackExamService {
 
   attachExamScorer(scorer: DiseasePackExamScorerPort | undefined): void {
     this.#examScorer = scorer
+  }
+
+  attachBaselineProvider(provider: DiseasePackGoldenBaselineProvider | undefined): void {
+    this.#baselineProvider = provider
+    if (provider !== undefined) {
+      for (const caseId of provider.knownSourceCaseIds) {
+        this.#knownSourceCaseIds.add(caseId)
+      }
+    }
   }
 
   get attachedExamScorer(): DiseasePackExamScorerPort | undefined {

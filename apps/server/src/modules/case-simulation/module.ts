@@ -1,42 +1,126 @@
 import {
+  createAttachablePort,
+  createDisabledPortProxy,
+  createEpochClockStateStore,
   getTablesByOwner,
+  KERNEL_MODEL_EXECUTION_PORT,
+  VirtualBusinessClock,
   WorkspaceRepository,
   type ModuleDefinition,
 } from '../../kernel/index.ts'
+import { BILLING_SIMULATOR_PORT, type BillingSimulatorPort } from '../billing/ports.ts'
 import {
   CLINICAL_EVIDENCE_PORT,
   type ClinicalEvidencePort,
 } from '../clinical-evidence/ports.ts'
 import { DATA_GOVERNANCE_PORT } from '../data-governance/ports.ts'
-import { DIAGNOSTICS_PORT, DiagnosticsRepository } from '../diagnostics/index.ts'
-import { HOSPITAL_CATALOG_PORT } from '../hospital-catalog/ports.ts'
+import { ImagingAssetLibrary } from '../../infrastructure/imaging-assets/imaging-asset-library.ts'
+import { PathologyAssetLibrary } from '../../infrastructure/imaging-assets/pathology-asset-library.ts'
+import {
+  DIAGNOSTIC_SIMULATION_RESOLVER_PORT,
+  DIAGNOSTICS_ASSET_LIBRARIES_PORT,
+  DIAGNOSTICS_PORT,
+  DiagnosticsError,
+  DiagnosticsRepository,
+  type DiagnosticsAssetLibrariesPort,
+  type DiagnosticsPort,
+  type DiagnosticSimulationResolverPort,
+} from '../diagnostics/index.ts'
+import {
+  HOSPITAL_CATALOG_PORT,
+  HOSPITAL_CATALOG_REPOSITORY_PORT,
+  LABORATORY_SERVICE_PUBLISHER_PORT,
+  REFERENCE_DATA_PORT,
+  type HospitalCatalogRepository,
+  type LaboratoryServicePublisher,
+  type ReferenceDataService,
+} from '../hospital-catalog/index.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
-import { INPATIENT_PORT } from '../inpatient/ports.ts'
-import { OUTPATIENT_PORT } from '../outpatient/ports.ts'
-import { PHARMACY_PORT } from '../pharmacy/ports.ts'
+import {
+  INPATIENT_PORT,
+  INPATIENT_SIMULATION_MATERIALIZATION_PORT,
+  type InpatientPort,
+  type InpatientSimulationMaterializationPort,
+} from '../inpatient/ports.ts'
+import {
+  OUTPATIENT_PORT,
+  OUTPATIENT_SIMULATION_PORT,
+  PATIENT_PERSONA_RESPONDER_PORT,
+  type OutpatientPort,
+  type OutpatientSimulationPort,
+  type PatientPersonaResponderPort,
+} from '../outpatient/ports.ts'
+import {
+  PHARMACY_PORT,
+  PHARMACY_SIMULATION_POLICY_PORT,
+  type PharmacyPort,
+  type PharmacySimulationPolicyPort,
+} from '../pharmacy/ports.ts'
+import { CaseSimulationService } from './application/case-simulation-service.ts'
+import { CaseSourceResolutionService } from './application/case-source-resolution.ts'
+import {
+  createCaseSimulationGoldenBaselineProvider,
+  type DsapGoldenBaselineRuntimeFactory,
+} from './application/dsap-golden-baseline-runner.ts'
+import {
+  ImagingResultUnavailableError,
+  PathologyResultUnavailableError,
+} from './domain/errors.ts'
+import { ExaminationResultResolver } from './application/examination-result-resolver.ts'
+import { ImagingPreparationService } from './application/imaging-preparation-service.ts'
+import { ImagingResultResolver } from './application/imaging-result-resolver.ts'
+import { InvestigationService } from './application/investigation-service.ts'
+import { PathologyPreparationService } from './application/pathology-preparation-service.ts'
+import { PathologyResultResolver } from './application/pathology-result-resolver.ts'
+import { PatientPersonaService } from './application/patient-persona-service.ts'
+import { ScenarioDataService } from './application/scenario-data-service.ts'
+import { ScenarioService } from './application/scenario-service.ts'
 import {
   registerSimulationOutboxHandlers,
-  SIMULATION_OUTBOX_HANDLER_KINDS,
 } from './application/simulation-outbox-handlers.ts'
 import { createSyntheticExternalVisibleHistoryReader } from './application/synthetic-external-evidence-reader.ts'
-import { createCaseSimulationRouter } from './http/routes.ts'
+import { SyntheticCaseVisitService } from './application/synthetic-case-visit-service.ts'
+import type { ScenarioGenerationProvider } from './domain/case-source-types.ts'
 import {
-  CASE_SIMULATION_DOMAIN_EVENTS,
+  syntheticNhcMedicalServiceSnapshot,
+  syntheticWstValueSetSnapshot,
+} from './domain/medical-service-snapshot.ts'
+import { syntheticNhsaMedicationProductSnapshot } from './domain/medication-product-snapshot.ts'
+import { hasHiddenDiagnosisLeak, type PersonaResource } from './domain/persona-leak-guard.ts'
+import { createCaseSimulationRouter } from './http/routes.ts'
+import { PatientPersonaRepository } from './infra/persona-repository.ts'
+import {
+  ImagingPreparationRepository,
+  InvestigationResultRepository,
+  PathologyPreparationRepository,
+} from './infra/preparation-repository.ts'
+import { ScenarioGenerationJobRepository } from './infra/scenario-generation-job-repository.ts'
+import { ScenarioRepository } from './infra/scenario-repository.ts'
+import { SyntheticCaseRepository } from './infra/synthetic-case-repository.ts'
+import { SyntheticPatientProfileRepository } from './infra/synthetic-patient-profile-repository.ts'
+import {
   CASE_SIMULATION_PORT,
-  SCENARIO_EPOCH_RESET_EVENT,
-  SCENARIO_INSTALLED_EVENT,
-  SYNTHETIC_CASE_STARTED_EVENT,
   type CaseSimulationAiPort,
   type CaseSimulationPort,
 } from './ports.ts'
 
 export interface CreateCaseSimulationModuleOptions {
+  /** Optional injected implementation for unit tests; omitted for normal 3-phase self-assembly. */
+  readonly caseSimulation?: CaseSimulationPort | undefined
   readonly ai?: CaseSimulationAiPort | undefined
   readonly aiTimeoutMs?: number | undefined
-  readonly caseSimulation: CaseSimulationPort
+  readonly activeReferenceReleaseId?: string | undefined
+  readonly createBaselineRuntime?: DsapGoldenBaselineRuntimeFactory | undefined
   readonly diagnosticsRepo?: DiagnosticsRepository | undefined
   readonly generationAbortSignal?: AbortSignal | undefined
+  readonly imagingAssetDirectory?: string | undefined
+  readonly imagingCatalogDirectory?: string | undefined
+  readonly investigationModel?: string | undefined
+  readonly pathologyAssetDirectory?: string | undefined
+  readonly pathologyCatalogDirectory?: string | undefined
+  readonly patientPersonaModel?: string | undefined
   readonly processLisOrder?: Parameters<typeof registerSimulationOutboxHandlers>[1]['processLisOrder']
+  readonly syntheaProvider?: ScenarioGenerationProvider | undefined
   readonly workspaceRepo?: WorkspaceRepository | undefined
 }
 
@@ -51,174 +135,550 @@ const CASE_SIMULATION_MODULE_METADATA = {
     'identity',
     'hospital-catalog',
     'data-governance',
+    'clinical-evidence',
+  ],
+  optionalConsumes: [
+    'cds',
     'diagnostics',
     'pharmacy',
+    'billing',
     'outpatient',
     'inpatient',
   ],
-  optionalConsumes: ['clinical-evidence'],
   ownedTables: CASE_SIMULATION_OWNED_TABLES,
-  providesPorts: [CASE_SIMULATION_PORT],
+  providesPorts: [
+    CASE_SIMULATION_PORT,
+    BILLING_SIMULATOR_PORT,
+    DIAGNOSTIC_SIMULATION_RESOLVER_PORT,
+    PHARMACY_SIMULATION_POLICY_PORT,
+    OUTPATIENT_SIMULATION_PORT,
+    PATIENT_PERSONA_RESPONDER_PORT,
+    INPATIENT_SIMULATION_MATERIALIZATION_PORT,
+  ],
   consumesPorts: [
     IDENTITY_PORT,
     HOSPITAL_CATALOG_PORT,
     DATA_GOVERNANCE_PORT,
-    DIAGNOSTICS_PORT,
-    PHARMACY_PORT,
-    OUTPATIENT_PORT,
-    INPATIENT_PORT,
+    CLINICAL_EVIDENCE_PORT,
   ],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
-function registerCaseSimulationDomainEvents(
-  context: Parameters<ModuleDefinition['register']>[0],
-  caseSimulation: CaseSimulationPort,
-): void {
-  const registered = new Set(context.events.registeredKinds())
-  if (!registered.has(SCENARIO_EPOCH_RESET_EVENT.kind)) {
-    context.events.registerEvent(SCENARIO_EPOCH_RESET_EVENT)
-  }
-  if (!registered.has(SCENARIO_INSTALLED_EVENT.kind)) {
-    context.events.registerEvent(SCENARIO_INSTALLED_EVENT)
-  }
-  if (!registered.has(SYNTHETIC_CASE_STARTED_EVENT.kind)) {
-    context.events.registerEvent(SYNTHETIC_CASE_STARTED_EVENT)
-  }
-  caseSimulation.attachEventBus(context.events)
+function createDisabledPortPlaceholder<T extends object>(portId: string, moduleId: string): T {
+  return createDisabledPortProxy<T>(portId, moduleId)
 }
 
-export function createCaseSimulationModule(options: CreateCaseSimulationModuleOptions): ModuleDefinition {
+export function createCaseSimulationModule(
+  options: CreateCaseSimulationModuleOptions = {},
+): ModuleDefinition {
+  if (options.caseSimulation !== undefined) {
+    const injected = options.caseSimulation
+    return {
+      ...CASE_SIMULATION_MODULE_METADATA,
+      providesPorts: [CASE_SIMULATION_PORT],
+      register(context) {
+        const identity = context.ports.resolve(IDENTITY_PORT)
+        context.ports.resolve(HOSPITAL_CATALOG_PORT)
+        context.ports.resolve(DATA_GOVERNANCE_PORT)
+        const clinicalEvidence = context.ports.resolve(CLINICAL_EVIDENCE_PORT)
+
+        context.ports.register(CASE_SIMULATION_PORT, injected, {
+          providerModuleId: 'case-simulation',
+        })
+        context.mountRoutes('/', createCaseSimulationRouter({
+          identity,
+          caseSimulation: injected,
+        }))
+
+        const diagnosticsRepo = options.diagnosticsRepo
+          ?? (context.unitOfWork === undefined ? undefined : new DiagnosticsRepository(context.unitOfWork.database))
+        const workspaceRepo = options.workspaceRepo
+          ?? context.unitOfWork?.workspaces
+          ?? (context.unitOfWork === undefined ? undefined : new WorkspaceRepository(context.unitOfWork.database))
+        let linkedClinicalEvidence: ClinicalEvidencePort | undefined
+        let unregisterOutbox: Array<() => void> = []
+
+        return {
+          link(linkContext) {
+            const diagnostics = linkContext.isModuleEnabled('diagnostics')
+              ? linkContext.ports.tryResolve(DIAGNOSTICS_PORT)
+              : undefined
+            unregisterOutbox = registerSimulationOutboxHandlers(linkContext.outbox, {
+              ai: options.ai,
+              aiTimeoutMs: options.aiTimeoutMs,
+              caseSimulation: injected,
+              diagnostics,
+              diagnosticsRepo,
+              generationAbortSignal: options.generationAbortSignal,
+              identity,
+              pharmacyEnabled: linkContext.isModuleEnabled('pharmacy'),
+              processLisOrder: options.processLisOrder,
+              workspaceRepo,
+            })
+            if (linkContext.unitOfWork !== undefined) {
+              const reader = createSyntheticExternalVisibleHistoryReader(linkContext.unitOfWork.database)
+              clinicalEvidence.attachExternalVisibleHistoryReader(reader)
+              linkedClinicalEvidence = clinicalEvidence
+            }
+          },
+          healthCheck: () => ({
+            ok: true,
+            message: 'Case simulation module ready',
+            details: {
+              ownedTableCount: CASE_SIMULATION_OWNED_TABLES.length,
+              outboxHandlerCount: unregisterOutbox.length,
+            },
+          }),
+          shutdown: () => {
+            for (const unregister of unregisterOutbox) unregister()
+            unregisterOutbox = []
+            linkedClinicalEvidence?.attachExternalVisibleHistoryReader(undefined)
+            linkedClinicalEvidence = undefined
+          },
+        }
+      },
+    }
+  }
+
   return {
     ...CASE_SIMULATION_MODULE_METADATA,
     register(context) {
-      context.ports.register(CASE_SIMULATION_PORT, options.caseSimulation, {
+      const identity = context.ports.resolve(IDENTITY_PORT)
+      const hospitalCatalog = context.ports.resolve(HOSPITAL_CATALOG_PORT)
+      const dataGovernance = context.ports.resolve(DATA_GOVERNANCE_PORT)
+      const clinicalEvidence = context.ports.resolve(CLINICAL_EVIDENCE_PORT)
+
+      const unitOfWork = context.unitOfWork
+      if (unitOfWork === undefined) {
+        throw new Error('case-simulation module self-assembly requires kernel unitOfWork')
+      }
+
+      const { database, fhir, commands, businessClock } = unitOfWork
+      const workspaceRepo = options.workspaceRepo ?? unitOfWork.workspaces
+      const hospitalCatalogRepo = context.ports.tryResolve(HOSPITAL_CATALOG_REPOSITORY_PORT) as HospitalCatalogRepository | undefined
+      const referenceData = context.ports.tryResolve(REFERENCE_DATA_PORT) as ReferenceDataService | undefined
+      const labPublisher = context.ports.tryResolve(LABORATORY_SERVICE_PUBLISHER_PORT) as LaboratoryServicePublisher | undefined
+      const sharedAssetLibraries = context.ports.tryResolve(DIAGNOSTICS_ASSET_LIBRARIES_PORT) as DiagnosticsAssetLibrariesPort | undefined
+
+      const diagnosticsRepo = options.diagnosticsRepo ?? new DiagnosticsRepository(database)
+      const scenarioRepo = new ScenarioRepository(database)
+      const generationJobs = new ScenarioGenerationJobRepository(database)
+      const syntheticPatientProfiles = new SyntheticPatientProfileRepository(database)
+      const syntheticCases = new SyntheticCaseRepository(database)
+      const patientPersonas = new PatientPersonaRepository(database, syntheticCases)
+      const investigationResults = new InvestigationResultRepository(database)
+      const imagingPreparations = new ImagingPreparationRepository(database)
+      const pathologyPreparations = new PathologyPreparationRepository(database)
+
+      const imagingLibrary = sharedAssetLibraries?.imagingLibrary ?? new ImagingAssetLibrary({
+        assetDirectory: options.imagingAssetDirectory,
+        catalogDirectory: options.imagingCatalogDirectory,
+      })
+      const pathologyLibrary = sharedAssetLibraries?.pathologyLibrary ?? new PathologyAssetLibrary({
+        assetDirectory: options.pathologyAssetDirectory,
+        catalogDirectory: options.pathologyCatalogDirectory,
+      })
+
+      const caseSources = new CaseSourceResolutionService(database, {
+        diagnostics: diagnosticsRepo,
+        syntheticCases,
+      })
+
+      const attachableAi = createAttachablePort<CaseSimulationAiPort>(options.ai ?? {
+        contextStatus: actor => identity.modelTaskContextStatus(actor),
+      })
+      const attachableOutpatient = createAttachablePort<OutpatientPort>(
+        createDisabledPortPlaceholder<OutpatientPort>(OUTPATIENT_PORT.id, 'outpatient'),
+      )
+      const attachableInpatient = createAttachablePort<InpatientPort>(
+        createDisabledPortPlaceholder<InpatientPort>(INPATIENT_PORT.id, 'inpatient'),
+      )
+
+      let outpatientEnabled = false
+      let inpatientEnabled = false
+      let pharmacyRef: PharmacyPort | undefined
+
+      const investigation = new InvestigationService({
+        ai: attachableAi.port,
+        cases: syntheticCases,
+        caseSources,
+        database,
+        diagnostics: diagnosticsRepo,
+        fhir,
+        ...(options.investigationModel === undefined ? {} : { model: options.investigationModel }),
+        profiles: syntheticPatientProfiles,
+        results: investigationResults,
+        workspaces: workspaceRepo,
+      })
+
+      let initialReferenceReleaseId = options.activeReferenceReleaseId
+      if (initialReferenceReleaseId === undefined && referenceData !== undefined) {
+        try {
+          initialReferenceReleaseId = referenceData.current().releaseId
+        } catch {
+          // Leave undefined when multiple or zero reference releases are mounted without an active release selection.
+        }
+      }
+
+      const caseVisits = new SyntheticCaseVisitService({
+        briefs: patientPersonas,
+        cases: syntheticCases,
+        commands,
+        inpatient: attachableInpatient.port,
+        outpatient: attachableOutpatient.port,
+        profiles: syntheticPatientProfiles,
+      })
+
+      const scenario = new ScenarioService(
+        database,
+        fhir,
+        commands,
+        syntheticNhsaMedicationProductSnapshot,
+        syntheticNhcMedicalServiceSnapshot,
+        syntheticWstValueSetSnapshot,
+        {
+          businessClock,
+          hospitalCatalog,
+          ...(hospitalCatalogRepo === undefined ? {} : { hospitalCatalogRepository: hospitalCatalogRepo }),
+          scenarioRepository: scenarioRepo,
+          seedEpochInventoryLots: (workspaceId, epoch, lots) => {
+            pharmacyRef?.seedEpochInventoryLots?.(workspaceId, epoch, lots)
+          },
+          workspaceRepository: workspaceRepo,
+          ...(initialReferenceReleaseId === undefined ? {} : { referenceReleaseId: initialReferenceReleaseId }),
+          replaySyntheticCases: input => {
+            if (outpatientEnabled) {
+              attachableOutpatient.port.replaySyntheticCases(input)
+            }
+            if (inpatientEnabled) {
+              caseVisits.replayInpatientCases(input)
+            }
+          },
+        },
+      )
+
+      const patientPersona = new PatientPersonaService({
+        ai: attachableAi.port,
+        briefs: patientPersonas,
+        cases: syntheticCases,
+        commands,
+        ...(options.patientPersonaModel === undefined ? {} : { model: options.patientPersonaModel }),
+        profiles: syntheticPatientProfiles,
+      })
+
+      const imagingResults = new ImagingResultResolver({
+        cases: syntheticCases,
+        caseSources,
+        database,
+        diagnostics: diagnosticsRepo,
+        library: imagingLibrary,
+        preparations: imagingPreparations,
+      })
+      const imagingPreparation = new ImagingPreparationService({
+        cases: syntheticCases,
+        commands,
+        library: imagingLibrary,
+        preparations: imagingPreparations,
+        profiles: syntheticPatientProfiles,
+      })
+
+      const pathologyResults = new PathologyResultResolver({
+        cases: syntheticCases,
+        caseSources,
+        database,
+        diagnostics: diagnosticsRepo,
+        library: pathologyLibrary,
+        preparations: pathologyPreparations,
+      })
+      const pathologyPreparation = new PathologyPreparationService({
+        cases: syntheticCases,
+        commands,
+        library: pathologyLibrary,
+        preparations: pathologyPreparations,
+        profiles: syntheticPatientProfiles,
+      })
+
+      const scenarioData = new ScenarioDataService({
+        personas: patientPersonas,
+        cases: syntheticCases,
+        commands,
+        jobs: generationJobs,
+        ...(options.syntheaProvider === undefined ? {} : { provider: options.syntheaProvider }),
+        profiles: syntheticPatientProfiles,
+        resolveInstalledPack: (packId, version) => dataGovernance.resolveVerifiedInstalledPack(packId, version),
+        targets: {
+          generationHistoryYears: async target => target.kind === 'pathology-profile'
+            ? await pathologyPreparation.generationHistoryYears(target)
+            : undefined,
+          generationKeep: target => target.kind === 'pathology-profile'
+            ? pathologyPreparation.generationKeep(target)
+            : imagingPreparation.generationKeep(target),
+          generationTargetMet: (target, candidate) => target.kind === 'pathology-profile'
+            ? pathologyPreparation.generationTargetMet(target, candidate)
+            : imagingPreparation.generationTargetMet(target, candidate),
+          prepareBatch: (target, input) => target.kind === 'pathology-profile'
+            ? pathologyPreparation.prepareBatch(input)
+            : imagingPreparation.prepareBatch(input),
+        },
+      })
+
+      const examinationResults = new ExaminationResultResolver(database, {
+        cases: syntheticCases,
+        caseSources,
+        diagnostics: diagnosticsRepo,
+        fhir,
+        profiles: syntheticPatientProfiles,
+        snapshots: investigationResults,
+      })
+
+      const caseSimulation = new CaseSimulationService({
+        caseVisits,
+        examinationResults,
+        imagingPreparation,
+        imagingResults,
+        inpatient: attachableInpatient.port,
+        investigation,
+        pathologyPreparation,
+        pathologyResults,
+        patientPersona,
+        scenario,
+        scenarioData,
+      })
+
+      const clockState = businessClock instanceof VirtualBusinessClock
+        ? businessClock.state
+        : createEpochClockStateStore(database)
+
+      // Register primary & 6 reverse consumer-defined simulation ports (sandbox only)
+      context.ports.register(CASE_SIMULATION_PORT, caseSimulation, {
         providerModuleId: 'case-simulation',
       })
 
-      const identity = context.ports.resolve(IDENTITY_PORT)
-      context.ports.resolve(HOSPITAL_CATALOG_PORT)
-      context.ports.resolve(DATA_GOVERNANCE_PORT)
-      const diagnostics = context.ports.resolve(DIAGNOSTICS_PORT)
-      context.ports.resolve(PHARMACY_PORT)
-      context.ports.resolve(OUTPATIENT_PORT)
-      context.ports.resolve(INPATIENT_PORT)
+      const billingSimulator: BillingSimulatorPort = {
+        readPaymentSimulatorRule: (scope, ruleCode) => scenarioRepo.findPaymentSimulatorRuleOutcome(scope, ruleCode),
+      }
+      context.ports.register(BILLING_SIMULATOR_PORT, billingSimulator, {
+        providerModuleId: 'case-simulation',
+      })
 
-      registerCaseSimulationDomainEvents(context, options.caseSimulation)
+      const diagnosticResolver: DiagnosticSimulationResolverPort = {
+        imagingStudyAvailable: (workspaceId, epoch, requestId) =>
+          imagingResults.studyAvailable(workspaceId, epoch, requestId),
+        async imagingResolveCorrection(workspaceId, epoch, requestId, reportRevision) {
+          try {
+            return { result: await imagingResults.resolveCorrection(workspaceId, epoch, requestId, reportRevision) }
+          } catch (error) {
+            return {
+              error: error instanceof ImagingResultUnavailableError
+                ? new DiagnosticsError(
+                    'WORKFLOW_CONFLICT',
+                    'The correction must use a reviewed report revision of the same imaging asset',
+                    409,
+                  )
+                : error,
+            }
+          }
+        },
+        pathologyOffering: (actor, target) => pathologyPreparation.offering(actor, target),
+        pathologyStudyAvailable: (workspaceId, epoch, requestId) =>
+          pathologyResults.studyAvailable(workspaceId, epoch, requestId),
+        async pathologyResolveCorrection(workspaceId, epoch, requestId, reportRevision) {
+          try {
+            return { result: await pathologyResults.resolveCorrection(workspaceId, epoch, requestId, reportRevision) }
+          } catch (error) {
+            return {
+              error: error instanceof PathologyResultUnavailableError
+                ? new DiagnosticsError(
+                    'WORKFLOW_CONFLICT',
+                    'The correction must use a reviewed report revision of the same slide asset',
+                    409,
+                  )
+                : error,
+            }
+          }
+        },
+        hasMaterializedSyntheticCase: (scope, caseId) => {
+          const resolved = caseSources.resolveForCase(scope.workspaceId, scope.epoch, caseId)
+          return resolved?.syntheticCaseId !== null && resolved?.syntheticCaseId !== undefined
+        },
+        readScenarioHiddenFact: (scope, factCode) => scenarioRepo.findHiddenFactValueJson(scope, factCode),
+        readSyntheticCaseTruthForSimulator: (workspaceId, sourceCaseId) =>
+          syntheticCases.getTruthForSimulator(workspaceId, sourceCaseId),
+        generationCapabilityForCase: (workspaceId, epoch, outpatientCaseId, concept) =>
+          investigation.generationCapabilityForCase(workspaceId, epoch, outpatientCaseId, concept),
+      }
+      context.ports.register(DIAGNOSTIC_SIMULATION_RESOLVER_PORT, diagnosticResolver, {
+        providerModuleId: 'case-simulation',
+      })
+
+      const pharmacySimulationPolicy: PharmacySimulationPolicyPort = {
+        scenarioSupportsPrescriptionConclusion(scope) {
+          const epochState = clockState.readEpochState({
+            workspaceId: scope.workspaceId,
+            epoch: scope.epoch,
+          })
+          if (epochState === undefined) return false
+          const def = scenarioRepo.findDefinition(epochState.scenarioId)
+          return def !== undefined && Number(def.schemaVersion) >= 3
+        },
+      }
+      context.ports.register(PHARMACY_SIMULATION_POLICY_PORT, pharmacySimulationPolicy, {
+        providerModuleId: 'case-simulation',
+      })
+
+      const outpatientSimulation: OutpatientSimulationPort = {
+        readCasePersonaBinding: (actor, sourceCaseId) => syntheticCases.readCasePersonaBinding(actor, sourceCaseId),
+        resolveMaterializedCaseSource: (actor, input) => syntheticCases.resolveMaterializedCaseSource(actor, input),
+        readUniquePatientCaseSource: (scope, patientId) => syntheticCases.readUniquePatientCaseSource(scope, patientId),
+        hasVisibleHistoryEntry: (workspaceId, sourceCaseId, entryId) =>
+          syntheticCases.hasVisibleHistoryEntry(workspaceId, sourceCaseId, entryId),
+        listVisibleHistory: input => syntheticCases.listVisibleHistory(input),
+        readVisibleHistoryDetail: (workspaceId, sourceCaseId, entryId) =>
+          syntheticCases.readVisibleHistoryDetail(workspaceId, sourceCaseId, entryId),
+        listVisibleHistoryDetails: (workspaceId, sourceCaseId) =>
+          syntheticCases.listVisibleHistoryDetails(workspaceId, sourceCaseId),
+        listSyntheticCaseMaterializationReplays: actor =>
+          syntheticCases.listSyntheticCaseMaterializationReplays(actor),
+        findSyntheticCaseInstance: (workspaceId, caseId) =>
+          syntheticCases.findSyntheticCaseInstanceSummary(workspaceId, caseId),
+        hasSyntheticCaseMaterialization: (workspaceId, caseId) =>
+          syntheticCases.hasSyntheticCaseMaterialization(workspaceId, caseId),
+        markSyntheticCaseStarted: input => syntheticCases.markStarted(input),
+        insertSyntheticPatientMaterialization: (scope, input) =>
+          syntheticCases.insertPatientMaterialization(scope, input),
+        insertSyntheticCaseMaterialization: (actor, input) =>
+          syntheticCases.insertOutpatientCaseMaterialization(actor, input),
+      }
+      context.ports.register(OUTPATIENT_SIMULATION_PORT, outpatientSimulation, {
+        providerModuleId: 'case-simulation',
+      })
+
+      const patientPersonaResponder: PatientPersonaResponderPort = {
+        leaksHiddenDiagnosis(scope, syntheticCaseId, reply) {
+          const truth = syntheticCases.getTruthForSimulator(scope.workspaceId, syntheticCaseId)
+          if (truth === undefined) return false
+          const visible = syntheticCases.getVisibleResourcesForSimulator(scope.workspaceId, syntheticCaseId)
+          return hasHiddenDiagnosisLeak(
+            reply,
+            truth.hiddenResources.map(item => item.resource as PersonaResource),
+            visible.map(item => item.resource as PersonaResource),
+          )
+        },
+      }
+      context.ports.register(PATIENT_PERSONA_RESPONDER_PORT, patientPersonaResponder, {
+        providerModuleId: 'case-simulation',
+      })
+
+      const inpatientSimulationMaterialization: InpatientSimulationMaterializationPort = {
+        findSyntheticCaseMaterializationIds: (scope, patientId, sourceEncounterId) =>
+          syntheticCases.findMaterializationIdsForPatient(scope, patientId, sourceEncounterId),
+      }
+      context.ports.register(
+        INPATIENT_SIMULATION_MATERIALIZATION_PORT,
+        inpatientSimulationMaterialization,
+        { providerModuleId: 'case-simulation' },
+      )
 
       context.mountRoutes('/', createCaseSimulationRouter({
         identity,
-        caseSimulation: options.caseSimulation,
+        caseSimulation,
       }))
 
-      const diagnosticsRepo = options.diagnosticsRepo
-        ?? (context.unitOfWork === undefined ? undefined : new DiagnosticsRepository(context.unitOfWork.database))
-      const workspaceRepo = options.workspaceRepo
-        ?? context.unitOfWork?.workspaces
-        ?? (context.unitOfWork === undefined ? undefined : new WorkspaceRepository(context.unitOfWork.database))
+      let diagnosticsRef: DiagnosticsPort | undefined
+      let unregisterOutbox: Array<() => void> = []
+      let unregisterPersonaWaitingReader: (() => void) | undefined
 
-      registerSimulationOutboxHandlers(context.outbox, {
-        ai: options.ai,
-        aiTimeoutMs: options.aiTimeoutMs,
-        caseSimulation: options.caseSimulation,
-        diagnostics,
-        diagnosticsRepo,
-        generationAbortSignal: options.generationAbortSignal,
-        identity,
-        processLisOrder: options.processLisOrder,
-        workspaceRepo,
-      })
-
-      let linkedClinicalEvidence: ClinicalEvidencePort | undefined
       return {
         link(linkContext) {
-          if (linkContext.unitOfWork === undefined) return
-          const clinicalEvidence = linkContext.ports.tryResolve(CLINICAL_EVIDENCE_PORT)
-          if (clinicalEvidence === undefined) return
-          const reader = createSyntheticExternalVisibleHistoryReader(linkContext.unitOfWork.database)
-          clinicalEvidence.attachExternalVisibleHistoryReader(reader)
-          linkedClinicalEvidence = clinicalEvidence
+          outpatientEnabled = linkContext.isModuleEnabled('outpatient')
+          inpatientEnabled = linkContext.isModuleEnabled('inpatient')
+          pharmacyRef = linkContext.isModuleEnabled('pharmacy')
+            ? linkContext.ports.tryResolve(PHARMACY_PORT)
+            : undefined
+          attachableOutpatient.attach(linkContext.optionalPort(OUTPATIENT_PORT))
+          attachableInpatient.attach(linkContext.optionalPort(INPATIENT_PORT))
+
+          const modelExec = linkContext.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT)
+          if (options.ai === undefined && modelExec !== undefined) {
+            const chatProvider = modelExec.recoverableChatCompletions ?? modelExec.provider
+            attachableAi.attach({
+              ...(chatProvider === undefined ? {} : { chatCompletions: chatProvider }),
+              bindModel: (workspaceId, taskId, requestedModel, signal) =>
+                modelExec.bindModel(workspaceId, taskId, requestedModel, signal ?? AbortSignal.timeout(60_000)),
+              ...(modelExec.canResumeTask === undefined ? {} : { canResumeTask: modelExec.canResumeTask }),
+              deferOutboxOnError: (event, error) => modelExec.deferOnError(event, error),
+              ...(modelExec.automaticRetries === undefined ? {} : { automaticRetries: modelExec.automaticRetries }),
+              isModelTaskOutcomeUnknown: error => modelExec.isOutcomeUnknown(error),
+              modelUsageControlFailure: error => modelExec.usageControlFailure(error),
+              contextStatus: actor => identity.modelTaskContextStatus(actor),
+            })
+            unregisterPersonaWaitingReader = modelExec.registerPersonaWaitingReader?.(
+              workspaceId => caseSimulation.listActivePersonaJobIds(workspaceId),
+            )
+          }
+
+          clinicalEvidence.attachExternalVisibleHistoryReader(
+            createSyntheticExternalVisibleHistoryReader(database),
+          )
+          if (options.createBaselineRuntime !== undefined) {
+            clinicalEvidence.attachBaselineProvider?.(
+              createCaseSimulationGoldenBaselineProvider(options.createBaselineRuntime),
+            )
+          }
+
+          diagnosticsRef = linkContext.isModuleEnabled('diagnostics')
+            ? linkContext.ports.tryResolve(DIAGNOSTICS_PORT)
+            : undefined
+
+          unregisterOutbox = registerSimulationOutboxHandlers(linkContext.outbox, {
+            ai: attachableAi.port,
+            aiTimeoutMs: options.aiTimeoutMs ?? modelExec?.aiTimeoutMs,
+            caseSimulation,
+            diagnostics: diagnosticsRef,
+            diagnosticsRepo,
+            generationAbortSignal: options.generationAbortSignal,
+            identity,
+            pharmacyEnabled: linkContext.isModuleEnabled('pharmacy'),
+            processLisOrder: options.processLisOrder,
+            workspaceRepo,
+          })
+        },
+        start() {
+          patientPersonas.requeueInterrupted(new Date().toISOString())
+          scenario.ensureInitialEpoch({
+            epoch: 'epoch-1',
+            scenarioRunId: 'scenario-run-1',
+            workspaceId: 'workspace-demo',
+          })
+          labPublisher?.ensureDefaultServices()
+          labPublisher?.ensureInpatientPrices()
+          diagnosticsRef?.ensureBaselineServices?.()
         },
         healthCheck: () => ({
           ok: true,
           message: 'Case simulation module ready',
           details: {
             ownedTableCount: CASE_SIMULATION_OWNED_TABLES.length,
-            domainEventCount: CASE_SIMULATION_DOMAIN_EVENTS.length,
-            outboxHandlerCount: SIMULATION_OUTBOX_HANDLER_KINDS.length,
+            outboxHandlerCount: unregisterOutbox.length,
           },
         }),
         shutdown: () => {
-          linkedClinicalEvidence?.attachExternalVisibleHistoryReader(undefined)
-          linkedClinicalEvidence = undefined
-          options.caseSimulation.detachEventBus()
+          unregisterPersonaWaitingReader?.()
+          unregisterPersonaWaitingReader = undefined
+          for (const unregister of unregisterOutbox) unregister()
+          unregisterOutbox = []
+          clinicalEvidence.attachExternalVisibleHistoryReader(undefined)
+          if (options.createBaselineRuntime !== undefined) {
+            clinicalEvidence.attachBaselineProvider?.(undefined)
+          }
+          attachableOutpatient.detach()
+          attachableInpatient.detach()
+          attachableAi.detach()
+          pharmacyRef = undefined
+          diagnosticsRef = undefined
         },
       }
     },
   }
 }
 
-export const caseSimulationModule: ModuleDefinition = {
-  ...CASE_SIMULATION_MODULE_METADATA,
-  register(context) {
-    if (!context.ports.has(CASE_SIMULATION_PORT)) {
-      throw new Error(
-        'caseSimulationModule requires createCaseSimulationModule({ caseSimulation }) to supply a CaseSimulationPort implementation',
-      )
-    }
-    const identity = context.ports.resolve(IDENTITY_PORT)
-    context.ports.resolve(HOSPITAL_CATALOG_PORT)
-    context.ports.resolve(DATA_GOVERNANCE_PORT)
-    const diagnostics = context.ports.resolve(DIAGNOSTICS_PORT)
-    context.ports.resolve(PHARMACY_PORT)
-    context.ports.resolve(OUTPATIENT_PORT)
-    context.ports.resolve(INPATIENT_PORT)
-    const caseSimulation = context.ports.resolve(CASE_SIMULATION_PORT)
-
-    registerCaseSimulationDomainEvents(context, caseSimulation)
-
-    context.mountRoutes('/', createCaseSimulationRouter({
-      identity,
-      caseSimulation,
-    }))
-
-    const diagnosticsRepo = context.unitOfWork === undefined
-      ? undefined
-      : new DiagnosticsRepository(context.unitOfWork.database)
-    const workspaceRepo = context.unitOfWork?.workspaces
-      ?? (context.unitOfWork === undefined ? undefined : new WorkspaceRepository(context.unitOfWork.database))
-
-    registerSimulationOutboxHandlers(context.outbox, {
-      caseSimulation,
-      diagnostics,
-      diagnosticsRepo,
-      identity,
-      workspaceRepo,
-    })
-
-    let linkedClinicalEvidence: ClinicalEvidencePort | undefined
-    return {
-      link(linkContext) {
-        if (linkContext.unitOfWork === undefined) return
-        const clinicalEvidence = linkContext.ports.tryResolve(CLINICAL_EVIDENCE_PORT)
-        if (clinicalEvidence === undefined) return
-        const reader = createSyntheticExternalVisibleHistoryReader(linkContext.unitOfWork.database)
-        clinicalEvidence.attachExternalVisibleHistoryReader(reader)
-        linkedClinicalEvidence = clinicalEvidence
-      },
-      healthCheck: () => ({
-        ok: true,
-        message: 'Case simulation module ready',
-        details: {
-          ownedTableCount: CASE_SIMULATION_OWNED_TABLES.length,
-          domainEventCount: CASE_SIMULATION_DOMAIN_EVENTS.length,
-          outboxHandlerCount: SIMULATION_OUTBOX_HANDLER_KINDS.length,
-        },
-      }),
-      shutdown: () => {
-        linkedClinicalEvidence?.attachExternalVisibleHistoryReader(undefined)
-        linkedClinicalEvidence = undefined
-        caseSimulation.detachEventBus()
-      },
-    }
-  },
-}
+export const caseSimulationModule: ModuleDefinition = createCaseSimulationModule()

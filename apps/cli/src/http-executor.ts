@@ -126,6 +126,24 @@ function httpResponseError(
   const correlationId = parsed.success
     ? parsed.data.error.correlationId ?? responseCorrelationId(response)
     : responseCorrelationId(response)
+  if (
+    response.status === 503
+    && parsed.success
+    && parsed.data.error.code === 'MODULE_DISABLED'
+  ) {
+    return new HttpOperationError(3, {
+      code: 'MODULE_DISABLED',
+      ...(correlationId === undefined ? {} : { correlationId }),
+      ...(execution?.idempotencyKey === undefined
+        ? {}
+        : { idempotencyKey: execution.idempotencyKey }),
+      message: parsed.data.error.message,
+      operationId,
+      outcome: 'definitely_not_sent',
+      retryable: false,
+      type: 'authorization',
+    })
+  }
   if (write && response.status >= 500) {
     return new HttpOperationError(7, {
       code: 'ambiguous_outcome',

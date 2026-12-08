@@ -109,6 +109,18 @@ export class CdsService implements CdsPort {
     })
   }
 
+  get clinicalQuality(): ClinicalQualityService {
+    return this.#clinicalQuality
+  }
+
+  get clinicalScores(): ClinicalScoreService {
+    return this.#clinicalScores
+  }
+
+  get promptCards(): ClinicalPromptCardService | undefined {
+    return this.#promptCards
+  }
+
   attachPromptCards(promptCards: ClinicalPromptCardService | undefined): void {
     this.#promptCards = promptCards
   }

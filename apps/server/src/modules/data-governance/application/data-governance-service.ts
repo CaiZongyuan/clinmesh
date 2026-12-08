@@ -5,6 +5,7 @@ import {
 } from '@clinmesh/contracts/data-foundation'
 import { z } from 'zod'
 import {
+  DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
   ModuleGraphError,
   buildCapabilityMatrix,
   capabilityMatrixResponseSchema,
@@ -14,9 +15,13 @@ import {
   validateToggleOff,
   type ActivatedPacks,
   type BootRollbackRecord,
+  type CapabilityBindings,
   type CapabilityMatrixResponse,
+  type CapabilityPortKey,
+  type CapabilityScope,
   type ClinMeshModuleId,
   type ModuleDefinition,
+  type ModuleWorld,
   type RuntimeAssemblyProfile,
 } from '../../../kernel/index.ts'
 import type { HospitalCatalogPort } from '../../hospital-catalog/ports.ts'
@@ -222,8 +227,12 @@ function updateActivatedPackSlot(
 export interface DataGovernanceServiceOptions extends DataFoundationAdapterOptions {
   readonly hospitalCatalog: HospitalCatalogPort
   readonly bootedModuleHostModules?: readonly ClinMeshModuleId[]
+  readonly initialCapabilityScope?: CapabilityScope
   readonly initialEnabledModules?: readonly ClinMeshModuleId[]
+  readonly initialWorldMode?: ModuleWorld
   readonly onSupervisedRestart?: SupervisedRestartHandler
+  /** When `false` (e.g. explicit slice boot), keeps the seeded initial profile in memory without persisting it to disk. */
+  readonly persistInitialProfile?: boolean
 }
 
 export class DataGovernanceService implements DataGovernancePort {
@@ -262,8 +271,8 @@ export class DataGovernanceService implements DataGovernancePort {
         const nowIso = nowDate.toISOString()
         const seedModules = [...(options.initialEnabledModules ?? DEFAULT_ENABLED_MODULE_IDS)]
         const initialProfile = createDefaultRuntimeAssemblyProfile({
-          worldMode: 'sandbox',
-          capabilityScope: 'full-hospital',
+          worldMode: options.initialWorldMode ?? 'sandbox',
+          capabilityScope: options.initialCapabilityScope ?? 'full-hospital',
           enabledModules: seedModules,
           paymentGatePolicy: 'required',
           activatedPacks: {
@@ -275,7 +284,9 @@ export class DataGovernanceService implements DataGovernancePort {
           },
           now: () => nowDate,
         })
-        this.#activeBootProfile = this.#adapter.assemblyStore.write(initialProfile)
+        this.#activeBootProfile = options.persistInitialProfile === false
+          ? initialProfile
+          : this.#adapter.assemblyStore.write(initialProfile)
       }
     } catch (error) {
       this.#adapter.close()
@@ -1110,8 +1121,38 @@ export class DataGovernanceService implements DataGovernancePort {
   }
 
   getCapabilities(): CapabilityMatrixResponse {
+    const bootedSet = new Set<ClinMeshModuleId>(this.#bootedModuleHostModules)
+    const effectiveBindings: CapabilityBindings = {}
+    const internalOwnersByPort: Readonly<Record<CapabilityPortKey, readonly ClinMeshModuleId[]>> = {
+      'staff-identity': ['identity'],
+      'patient-encounter-feed': ['outpatient', 'inpatient'],
+      'service-request-feed': ['diagnostics'],
+      'diagnostic-report-feed': ['diagnostics'],
+      'critical-alert-status': ['diagnostics', 'cds'],
+      'medication-list': ['pharmacy'],
+      'payment-gate-policy': ['billing'],
+      'charge-capture': ['billing'],
+      'external-clinical-write': ['outpatient', 'inpatient', 'pharmacy', 'diagnostics'],
+      'external-evidence-source': ['clinical-evidence'],
+      'patient-channel': ['case-simulation', 'outpatient'],
+    }
+    for (const [portKey, binding] of Object.entries(this.#activeBootProfile.capabilityBindings) as Array<[CapabilityPortKey, NonNullable<CapabilityBindings[CapabilityPortKey]>]>) {
+      if (binding.provider === 'internal') {
+        const owners = internalOwnersByPort[portKey]
+        const hasBootedOwner = owners.some(owner => bootedSet.has(owner))
+        if (!hasBootedOwner) {
+          effectiveBindings[portKey] = {
+            provider: 'unconnected',
+            accessLevel: 'L0.5-upload',
+            sourceLabelZh: DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
+          }
+          continue
+        }
+      }
+      effectiveBindings[portKey] = binding
+    }
     return capabilityMatrixResponseSchema.parse({
-      items: buildCapabilityMatrix(this.#activeBootProfile.capabilityBindings),
+      items: buildCapabilityMatrix(effectiveBindings),
     })
   }
 

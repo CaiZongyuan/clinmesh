@@ -11,7 +11,7 @@ import {
   PCI_CASE_SOURCE_PACKAGE,
   PciCaseSourceError,
 } from '../domain/pci-case-source.ts'
-import { pciDataPackage } from '../domain/pci-data.ts'
+import { pciDataPackage } from '../../inpatient/index.ts'
 import { pciPatientPersonaTemplate } from '../domain/pci-patient-persona.ts'
 import { createSyntheticPatientProfiles } from '../domain/synthetic-patient-profile.ts'
 import type { PatientPersonaRepository } from '../infra/persona-repository.ts'

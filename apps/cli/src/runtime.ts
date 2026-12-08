@@ -8,6 +8,7 @@ import {
   transportError,
 } from './http-executor.ts'
 import { createProfileStore, type ProfileStore } from './profile-store.ts'
+import { activeHisOperationsResponseSchema } from '@clinmesh/contracts/his-operations'
 import { agentCapabilityContextSchema } from '@clinmesh/contracts/agent'
 import { sessionContextResponseSchema } from '@clinmesh/contracts/his'
 
@@ -93,10 +94,67 @@ export function createRuntimeDependencies(options: RuntimeOptions = {}): CliDepe
     return { serverUrl, token }
   }
 
+  const defaultProfile = !agentContext && env.CLINMESH_PROFILE !== undefined && env.CLINMESH_PROFILE.trim().length > 0
+    ? env.CLINMESH_PROFILE.trim()
+    : undefined
+
   return {
     authMode: agentContext ? 'agent' : 'human',
+    ...(defaultProfile === undefined ? {} : { defaultProfile }),
     fetch,
     profiles,
+    async readActiveOperations(readOptions) {
+      const operationId = 'operations.list'
+      if (agentContext) {
+        const { serverUrl, token } = agentCredential(operationId)
+        let response: Response
+        try {
+          response = await fetch(new URL('/api/his/v1/operations', serverUrl), {
+            headers: {
+              accept: 'application/json',
+              authorization: `Bearer ${token}`,
+            },
+            method: 'GET',
+          })
+        } catch (cause) {
+          throw transportError(operationId, false, undefined, cause)
+        }
+        return parseHttpResponse(
+          response,
+          activeHisOperationsResponseSchema,
+          operationId,
+          false,
+        )
+      }
+      const profileName = readOptions?.profile ?? env.CLINMESH_PROFILE ?? 'default'
+      const profile = await profiles.load(profileName)
+      if (profile === undefined) {
+        throw runtimeError(
+          operationId,
+          'profile_not_found',
+          'config',
+          `Human profile not found: ${profileName}`,
+        )
+      }
+      let response: Response
+      try {
+        response = await fetch(new URL('/api/his/v1/operations', profile.serverUrl), {
+          headers: {
+            accept: 'application/json',
+            cookie: profile.cookie,
+          },
+          method: 'GET',
+        })
+      } catch (cause) {
+        throw transportError(operationId, false, undefined, cause)
+      }
+      return parseHttpResponse(
+        response,
+        activeHisOperationsResponseSchema,
+        operationId,
+        false,
+      )
+    },
     async readContext(readOptions) {
       const operationId = readOptions?.operationId
         ?? (agentContext ? 'agent.context.read' : 'auth.context.read')

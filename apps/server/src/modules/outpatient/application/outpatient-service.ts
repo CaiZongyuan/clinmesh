@@ -1,11 +1,11 @@
 import type { DoctorCaseHistoryDetailInput, DoctorCaseHistoryInput } from '@clinmesh/contracts/agent'
 import type { ConfirmDoctorPreparationRequest, DoctorRecommendationKind } from '@clinmesh/contracts/doctor-recommendations'
-import type { DoctorQueueView, PrescriptionConflictReason } from '@clinmesh/contracts/his'
+import type { consultationReplyErrorCodeSchema, DoctorQueueView, PrescriptionConflictReason } from '@clinmesh/contracts/his'
+import type { z } from 'zod'
 import type {
   ActorContext,
   CommandEffect,
   CommandTransaction,
-  DomainEventBus,
   InTransactionHookTransactionView,
   RepositoryContext,
 } from '../../../kernel/index.ts'
@@ -13,6 +13,7 @@ import type {
   OutpatientConsultationDialoguePort,
   OutpatientPort,
 } from '../ports.ts'
+import { ConsultationReplyAttempts } from './consultation-reply-attempts.ts'
 
 class ConsultationDialogueUnavailableError extends Error {
   readonly code = 'CONSULTATION_REPLY_UNAVAILABLE' as const
@@ -28,14 +29,12 @@ import type { OutpatientCaseSourceService } from './outpatient-case-source-servi
 import type { OutpatientClinicalDocumentService } from './outpatient-clinical-document-service.ts'
 import type { OutpatientConsultationService } from './outpatient-consultation-service.ts'
 import type { OutpatientDiagnosisService } from './outpatient-diagnosis-service.ts'
-import type { OutpatientEventPublisher } from './outpatient-events.ts'
 import type { OutpatientRegistrationService } from './outpatient-registration-service.ts'
 import type { OutpatientTriageService } from './outpatient-triage-service.ts'
 import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
 
 export interface OutpatientServiceOptions {
   readonly context: OutpatientWorkflowContext
-  readonly events: OutpatientEventPublisher
   readonly caseSources: OutpatientCaseSourceService
   readonly registration: OutpatientRegistrationService
   readonly triage: OutpatientTriageService
@@ -44,6 +43,7 @@ export interface OutpatientServiceOptions {
   readonly clinicalDocuments: OutpatientClinicalDocumentService
   readonly recommendations: DoctorRecommendationsService
   readonly consultationDialogue?: OutpatientConsultationDialoguePort | undefined
+  readonly replyAttempts?: ConsultationReplyAttempts | undefined
 }
 
 /**
@@ -53,7 +53,6 @@ export interface OutpatientServiceOptions {
  */
 export class OutpatientService implements OutpatientPort {
   readonly context: OutpatientWorkflowContext
-  readonly events: OutpatientEventPublisher
   readonly caseSources: OutpatientCaseSourceService
   readonly registration: OutpatientRegistrationService
   readonly triage: OutpatientTriageService
@@ -61,11 +60,11 @@ export class OutpatientService implements OutpatientPort {
   readonly diagnoses: OutpatientDiagnosisService
   readonly clinicalDocuments: OutpatientClinicalDocumentService
   readonly recommendations: DoctorRecommendationsService
+  readonly #replyAttempts: ConsultationReplyAttempts
   #consultationDialogue: OutpatientConsultationDialoguePort | undefined
 
   constructor(options: OutpatientServiceOptions) {
     this.context = options.context
-    this.events = options.events
     this.caseSources = options.caseSources
     this.registration = options.registration
     this.triage = options.triage
@@ -73,15 +72,11 @@ export class OutpatientService implements OutpatientPort {
     this.diagnoses = options.diagnoses
     this.clinicalDocuments = options.clinicalDocuments
     this.recommendations = options.recommendations
+    this.#replyAttempts = options.replyAttempts ?? new ConsultationReplyAttempts(
+      options.context.consultations,
+      options.context.externalContext,
+    )
     this.#consultationDialogue = options.consultationDialogue
-  }
-
-  attachEventBus(eventBus: DomainEventBus): void {
-    this.events.attach(eventBus)
-  }
-
-  detachEventBus(): void {
-    this.events.detach()
   }
 
   attachConsultationDialogue(dialogue: OutpatientConsultationDialoguePort): void {
@@ -396,5 +391,22 @@ export class OutpatientService implements OutpatientPort {
     encounterId: string,
   ): string | undefined {
     return this.context.cases.findEncounterDepartmentId(context, encounterId)
+  }
+
+  acceptConsultationReplyAttempt(input: Parameters<ConsultationReplyAttempts['accept']>[0]) {
+    return this.#replyAttempts.accept(input)
+  }
+
+  finishConsultationReplyAttempt(
+    context: ActorContext,
+    attemptId: string,
+    status: 'succeeded' | 'failed' | 'unknown' | 'blocked',
+    errorCode: z.infer<typeof consultationReplyErrorCodeSchema> | null,
+  ): void {
+    this.#replyAttempts.finish(context, attemptId, status, errorCode)
+  }
+
+  reconcileConsultationReplyAttempts(): void {
+    this.#replyAttempts.reconcileInterrupted()
   }
 }

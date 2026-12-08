@@ -9,6 +9,7 @@ import type {
   ModelUsageRouterPort,
   OpenArtifactRouterPort,
   OperationClient,
+  VisibleCaseReader,
 } from '../ports.ts'
 
 export interface AgentRuntimeServiceOptions {
@@ -18,6 +19,7 @@ export interface AgentRuntimeServiceOptions {
   readonly modelUsage?: ModelUsageRouterPort | undefined
   readonly consultationDialogue?: ConsultationDialoguePort | undefined
   readonly agentOutputScorer?: AgentOutputScorerRouterPort | undefined
+  readonly visibleCaseReader?: VisibleCaseReader | undefined
 }
 
 export class AgentRuntimeService implements AgentRuntimePort {
@@ -27,6 +29,7 @@ export class AgentRuntimeService implements AgentRuntimePort {
   readonly modelUsage?: ModelUsageRouterPort | undefined
   readonly consultationDialogue?: ConsultationDialoguePort | undefined
   readonly agentOutputScorer?: AgentOutputScorerRouterPort | undefined
+  readonly visibleCaseReader?: VisibleCaseReader | undefined
 
   constructor(options: AgentRuntimeServiceOptions) {
     this.agentSessions = options.agentSessions
@@ -35,6 +38,7 @@ export class AgentRuntimeService implements AgentRuntimePort {
     this.modelUsage = options.modelUsage
     this.consultationDialogue = options.consultationDialogue
     this.agentOutputScorer = options.agentOutputScorer
+    this.visibleCaseReader = options.visibleCaseReader
   }
 
   attachOperationClient(client: OperationClient): void {

@@ -158,4 +158,17 @@ export class ScenarioRepository {
     )
     return row?.value_json
   }
+
+  findPaymentSimulatorRuleOutcome(
+    context: { readonly workspaceId: string; readonly epoch: string },
+    ruleCode: string,
+  ): 'success' | 'declined' | 'ambiguous' | undefined {
+    const row = z.object({ outcome: z.enum(['success', 'declined', 'ambiguous']) }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT outcome FROM scenario_simulator_rule
+        WHERE workspace_id = ? AND epoch = ? AND simulator = 'payment' AND rule_code = ?
+      `).get(context.workspaceId, context.epoch, ruleCode),
+    )
+    return row?.outcome
+  }
 }

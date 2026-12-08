@@ -52,4 +52,73 @@ export class AuditQuery {
       sequence: row.sequence,
     }))
   }
+
+  findLatestAuditIdByOperation(context: RepositoryContext, operation: string): string | undefined {
+    const row = z.object({ audit_id: z.string().min(1) }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT audit_id FROM audit_log
+        WHERE workspace_id = ? AND epoch = ? AND operation = ?
+        ORDER BY sequence DESC LIMIT 1
+      `).get(context.workspaceId, context.epoch, operation),
+    )
+    return row?.audit_id
+  }
+
+  listDraftDeletionTraceRows(context: RepositoryContext & { readonly scenarioRunId: string }): Array<{
+    effect_json: string
+    operation:
+      | 'encounter.delete-prescription-draft'
+      | 'examination-request.delete-draft'
+      | 'imaging-request.delete-draft'
+      | 'laboratory-request.delete-draft'
+      | 'pathology-request.delete-draft'
+    trace_id: string
+    virtual_timestamp: string
+  }> {
+    return z.array(z.object({
+      effect_json: z.string(),
+      operation: z.enum([
+        'encounter.delete-prescription-draft',
+        'examination-request.delete-draft',
+        'imaging-request.delete-draft',
+        'laboratory-request.delete-draft',
+        'pathology-request.delete-draft',
+      ]),
+      trace_id: z.string().min(1),
+      virtual_timestamp: z.iso.datetime({ offset: true }),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT trace_id, operation, effect_json, virtual_timestamp
+        FROM action_trace
+        WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ?
+          AND outcome = 'success'
+          AND operation IN (
+            'encounter.delete-prescription-draft',
+            'examination-request.delete-draft',
+            'imaging-request.delete-draft',
+            'laboratory-request.delete-draft',
+            'pathology-request.delete-draft'
+          )
+        ORDER BY virtual_timestamp, trace_id
+      `).all(context.workspaceId, context.epoch, context.scenarioRunId),
+    )
+  }
+
+  findLatestSuccessTraceSequence(
+    context: RepositoryContext,
+    operations: readonly string[],
+    effectNeedle: string,
+  ): number | null {
+    if (operations.length === 0) return null
+    const placeholders = operations.map(() => '?').join(', ')
+    return z.object({ seq: z.number().nullable() }).parse(
+      this.#database.driver.prepare(`
+        SELECT MAX(sequence) AS seq FROM action_trace
+        WHERE workspace_id = ? AND epoch = ?
+          AND operation IN (${placeholders})
+          AND outcome = 'success'
+          AND instr(effect_json, ?) > 0
+      `).get(context.workspaceId, context.epoch, ...operations, effectNeedle),
+    ).seq
+  }
 }

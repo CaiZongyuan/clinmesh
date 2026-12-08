@@ -286,7 +286,7 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
       id: 'agent-runtime',
       layer: 4,
       tier: 'domain',
-      dependsOn: ['identity', 'hospital-catalog', 'outpatient', 'inpatient'],
+      dependsOn: ['identity', 'hospital-catalog'],
       implementedInModuleHost: true,
     })
     expect(CANONICAL_MODULE_CATALOG.find(m => m.id === 'voice')).toMatchObject({
@@ -352,33 +352,33 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
       })],
     ])
 
-    // agent-runtime no longer declares unused case-simulation dependency or CASE_SIMULATION_PORT consumption
-    expect(agentModule.requires).toEqual(['identity', 'hospital-catalog', 'outpatient', 'inpatient'])
+    // agent-runtime narrowed requires: only identity + hospital-catalog (outpatient/inpatient/case-simulation are optional)
+    expect(agentModule.requires).toEqual(['identity', 'hospital-catalog'])
     expect(agentModule.requires).not.toContain('case-simulation')
     expect(agentModule.consumesPorts).not.toContain(CASE_SIMULATION_PORT)
 
-    // Missing inpatient -> agent-runtime fails with MISSING_DEPENDENCY
+    // Missing hospital-catalog -> agent-runtime fails with MISSING_DEPENDENCY
     await expect(ModuleHost.boot({
-      modules: [...baseDeps.filter(m => m.id !== 'inpatient'), agentModule],
-      enabledModules: ['identity', 'hospital-catalog', 'outpatient', 'agent-runtime'],
+      allowDomainSubset: true,
+      modules: [...baseDeps.filter(m => m.id !== 'hospital-catalog' && m.id !== 'outpatient' && m.id !== 'inpatient'), agentModule],
+      enabledModules: ['identity', 'agent-runtime'],
     })).rejects.toMatchObject({
       name: 'ModuleGraphError',
       code: 'MISSING_DEPENDENCY',
       moduleId: 'agent-runtime',
-      missingDependencies: ['inpatient'],
+      missingDependencies: ['hospital-catalog'],
     } satisfies Partial<ModuleGraphError>)
 
-    // Boots cleanly WITHOUT case-simulation (even in live worldMode!)
+    // Boots cleanly WITHOUT case-simulation, outpatient, OR inpatient (even in live worldMode!)
     const liveHost = await ModuleHost.boot({
-      modules: [...baseDeps.filter(m => m.id !== 'case-simulation'), agentModule],
+      allowDomainSubset: true,
+      modules: [...baseDeps.filter(m => m.id === 'identity' || m.id === 'hospital-catalog'), agentModule],
       worldMode: 'live',
-      enabledModules: ['identity', 'hospital-catalog', 'outpatient', 'inpatient', 'agent-runtime'],
+      enabledModules: ['identity', 'hospital-catalog', 'agent-runtime'],
     })
     expect(liveHost.bootedModules).toEqual([
       'identity',
       'hospital-catalog',
-      'inpatient',
-      'outpatient',
       'agent-runtime',
     ])
     await liveHost.shutdown()
@@ -456,7 +456,6 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
         resolve: () => ({} as IdentityPort),
         register: () => undefined,
       } as never,
-      events: customVoiceHost.events,
       outbox: customVoiceHost.outbox,
       mountRoutes: () => undefined,
       registerHealthCheck: () => undefined,

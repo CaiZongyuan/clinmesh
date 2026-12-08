@@ -176,8 +176,9 @@ describe('HIS operation route coverage', () => {
       'POST /api/his/v1/inpatient/admissions/:admissionId/pci-selection/save',
       'GET /api/his/v1/inpatient/admissions/:admissionId/guideline-topics',
     ]))
-    expect(excludedHisRoutes).toHaveLength(21)
+    expect(excludedHisRoutes).toHaveLength(22)
     expect(excludedRoutes).toEqual(expect.arrayContaining([
+      'GET /api/his/v1/operations',
       'GET /api/his/v1/doctor/cases/:caseId/recommendations/:kind/confirmations/:idempotencyKey',
       'POST /api/his/v1/doctor/cases/:caseId/recommendations/:kind/actions/confirm',
       'GET /api/his/v1/inpatient/admissions/:admissionId/surgeries/request-reason',
@@ -241,6 +242,10 @@ describe('HIS operation route coverage', () => {
 
       const { file, owner } = matched![0]!
       ownerByOperationId.set(operation.id, owner)
+      expect(
+        operation.ownerModule,
+        `Catalog operation ${operation.id} (${key}) ownerModule mismatch with route file ${file}`,
+      ).toBe(owner)
       const moduleWorlds = owner === 'kernel'
         ? KERNEL_WORLDS
         : CLINMESH_MODULE_CATALOG_BY_ID[owner].worlds

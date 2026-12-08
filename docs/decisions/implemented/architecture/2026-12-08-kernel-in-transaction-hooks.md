@@ -28,7 +28,7 @@ Status: implemented
 3. **医技报告发布同事务联动（`diagnostics -> outpatient`）**：
    - 在 [diagnostics/ports.ts](../../../../apps/server/src/modules/diagnostics/ports.ts) 定义 `DIAGNOSTICS_REPORT_PUBLISHED_HOOK`，在 [diagnostics/module.ts](../../../../apps/server/src/modules/diagnostics/module.ts) 声明 `publishesHooks`，在 [outpatient/module.ts](../../../../apps/server/src/modules/outpatient/module.ts) 声明 `subscribesHooks`。
    - 检验、功能检查、放射与病理申请服务在报告发布事务内统一调用 `transaction.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, ...)`，移除 `DiagnosticsOutpatientHostPort`、各申请服务宿主接口与 `createDiagnosticsOutpatientHostAdapter` 中的 `reportPublished` 构造期回调。
-   - [WorkflowService](../../../../apps/server/src/composition/workflow-service.ts) 在组合层声明模块并注册 `outpatient` 订阅处理函数，仅对 `kind === 'laboratory'` 报告在同事务内调用 `outpatientService.appendReportCardTurn`，保持既有报告卡对话行为不变。
+   - 原 `WorkflowService`（位于已退役的 `apps/server/src/composition/workflow-service.ts`）在组合层声明模块并注册 `outpatient` 订阅处理函数，仅对 `kind === 'laboratory'` 报告在同事务内调用 `outpatientService.appendReportCardTurn`，保持既有报告卡对话行为不变（现行订阅已由 `outpatient/module.ts` 在 `link(ctx)` 阶段自装配）。
 
 ## Alternatives considered
 

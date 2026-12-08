@@ -16,12 +16,30 @@ import {
 import { apiErrorSchema, createPatientResponseSchema, doctorCaseDetailSchema, doctorQueueSchema, registrationCatalogSchema, registrationResponseSchema, startVisitResponseSchema, triageResponseSchema } from '@clinmesh/contracts/his'
 import { diseasePackKnowledgeEvaluationSchema } from '@clinmesh/contracts/knowledge-claims'
 import { validateAndParseDiseasePack } from '@clinmesh/core/disease-pack'
-import { createDiseasePackExamReadAdapter } from '../src/composition/dsap-read-adapter.ts'
 import { createEphemeralExamHarness } from '../src/dsap-exam-harness.ts'
-import { CommandExecutor } from '../src/kernel/index.ts'
+import { CommandExecutor, WorkspaceRepository } from '../src/kernel/index.ts'
 import { createCaseSimulationGoldenBaselineProvider } from '../src/modules/case-simulation/index.ts'
-import { DiseasePackExamService, computeDiseasePackFingerprint } from '../src/modules/clinical-evidence/index.ts'
+import {
+  ClinicalEvidenceRepository,
+  DiseasePackExamService,
+  computeDiseasePackFingerprint,
+  type DiseasePackExamReadPort,
+} from '../src/modules/clinical-evidence/index.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
+import type { ClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
+
+function createDiseasePackExamReadAdapter(database: ClinMeshDatabase): DiseasePackExamReadPort {
+  const evidenceRepo = new ClinicalEvidenceRepository(database)
+  const workspaces = new WorkspaceRepository(database)
+  return {
+    listActivePersistedPackActivations() {
+      if (!evidenceRepo.hasDiseasePackRegistryActivationTable()) return []
+      return workspaces.listActiveScenarioRunScopes()
+        .flatMap(scope => evidenceRepo.listDiseasePackRegistryActivationsByScope(scope))
+        .toSorted((left, right) => left.pack_id.localeCompare(right.pack_id))
+    },
+  }
+}
 import { createPciPaymentDrgFixture, parsePciResponse, preparePciPaymentDrgFixture, type PciPaymentDrgFixture } from './fixtures/pci-payment-drg.ts'
 import { payOutpatientInvestigation } from './fixtures/pay-outpatient-investigation.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'

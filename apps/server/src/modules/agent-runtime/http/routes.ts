@@ -302,8 +302,11 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
     context.header('Cache-Control', 'no-store')
     try {
       const actor = await resolveAgentActor(context)
+      const assemblyFilter = agentSessions.getActiveAssemblyFilter?.()
       return context.json(buildRoleAgentCapabilitiesManifest(actor.roleCode, {
         codeExecutionEnabled: agentSessions.isCodeExecutionEnabled(actor.workspaceId),
+        ...(assemblyFilter?.enabledModules === undefined ? {} : { enabledModules: assemblyFilter.enabledModules }),
+        ...(assemblyFilter?.worldMode === undefined ? {} : { worldMode: assemblyFilter.worldMode }),
       }))
     } catch (error) {
       return agentRuntimeErrorResponse(context, error)

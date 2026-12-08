@@ -56,12 +56,6 @@ import {
   xhtmlText,
 } from '../domain/outpatient-rules.ts'
 import { WorkflowError } from '../domain/workflow-error.ts'
-import {
-  OUTPATIENT_DOCUMENT_SIGNED_EVENT,
-  OUTPATIENT_ENCOUNTER_COMPLETED_EVENT,
-  type OutpatientDocumentSignedPayload,
-  type OutpatientEncounterCompletedPayload,
-} from '../ports.ts'
 import type { OutpatientCaseSourceService } from './outpatient-case-source-service.ts'
 import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
 
@@ -212,8 +206,7 @@ export class OutpatientClinicalDocumentService {
     idempotencyKey: string
   }): CommandResponse<z.infer<typeof encounterCompletionResponseSchema.shape.data>> {
     const expectedReference = `Encounter/${input.encounterId}`
-    let eventPayload: OutpatientEncounterCompletedPayload | undefined
-    const response = this.#context.commands.execute({
+    return this.#context.commands.execute({
       authorize: () => {
         this.#context.assertRole(input.context, ['outpatient-doctor'])
         const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
@@ -276,13 +269,6 @@ export class OutpatientClinicalDocumentService {
           },
         }, encounter.meta.versionId),
       )
-      eventPayload = {
-        caseId: outpatientCase.case_id,
-        encounterId: input.encounterId,
-        completedAt,
-        caseStatus: outpatientCase.status,
-        scenarioStatus: 'active',
-      }
       return {
         data: {
           completedAt,
@@ -298,10 +284,6 @@ export class OutpatientClinicalDocumentService {
         ...(quality.receipt === undefined ? {} : { clinicalQuality: quality.receipt }),
       }
     })
-    if (eventPayload !== undefined) {
-      this.#context.events.publish(OUTPATIENT_ENCOUNTER_COMPLETED_EVENT, eventPayload, input.context)
-    }
-    return response
   }
 
   saveRevisitDraft(input: {
@@ -748,8 +730,7 @@ export class OutpatientClinicalDocumentService {
     idempotencyKey: string
     previewId: string
   }) {
-    let eventPayload: OutpatientDocumentSignedPayload | undefined
-    const response = this.#context.commands.execute({
+    return this.#context.commands.execute({
       authorize: () => {
         this.#context.assertRole(input.context, ['outpatient-doctor'])
         const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
@@ -989,15 +970,6 @@ export class OutpatientClinicalDocumentService {
         expectedStatus: 'revisit-draft',
       })
       this.#context.cases.markRegistrationCompleted(input.context, preview.case_id)
-      eventPayload = {
-        caseId: preview.case_id,
-        encounterId: input.encounterId,
-        documentId,
-        compositionId,
-        kind: 'legacy',
-        signedBy: input.context.actorId,
-        signedAt: now,
-      }
       const created = [chargeItem, composition, bundle, provenance]
       const updated = [signedCondition, ...signedMedicationRequests, completedEncounter, completedTask]
       return {
@@ -1024,10 +996,6 @@ export class OutpatientClinicalDocumentService {
         ],
       }
     })
-    if (eventPayload !== undefined) {
-      this.#context.events.publish(OUTPATIENT_DOCUMENT_SIGNED_EVENT, eventPayload, input.context)
-    }
-    return response
   }
 
   reviseClinicalDocument(input: {
@@ -1041,8 +1009,7 @@ export class OutpatientClinicalDocumentService {
       | { document: ClinicalDocumentContent }
   }) {
     const revision = clinicalDocumentRevisionDefinition(input.revision, input.reason)
-    let eventPayload: OutpatientDocumentSignedPayload | undefined
-    const response = this.#context.commands.execute({
+    return this.#context.commands.execute({
       authorize: () => {
         this.#context.assertRole(input.context, ['outpatient-doctor'])
         const source = this.#context.documents.findSignedDocumentResponsibilityByComposition(
@@ -1205,15 +1172,6 @@ export class OutpatientClinicalDocumentService {
           versionId: String(nextDraftVersion),
         })
       }
-      eventPayload = {
-        caseId: source.case_id,
-        encounterId: source.encounter_id,
-        documentId,
-        compositionId,
-        kind: 'revision',
-        signedBy: input.context.actorId,
-        signedAt: now,
-      }
       return {
         data: {
           bundleId,
@@ -1234,10 +1192,6 @@ export class OutpatientClinicalDocumentService {
         ],
       }
     })
-    if (eventPayload !== undefined) {
-      this.#context.events.publish(OUTPATIENT_DOCUMENT_SIGNED_EVENT, eventPayload, input.context)
-    }
-    return response
   }
 
   saveFirstVisitDraft(input: {
@@ -1594,8 +1548,7 @@ export class OutpatientClinicalDocumentService {
     idempotencyKey: string
     previewId: string
   }) {
-    let eventPayload: OutpatientDocumentSignedPayload | undefined
-    const response = this.#context.commands.execute({
+    return this.#context.commands.execute({
       authorize: () => {
         this.#context.assertRole(input.context, ['outpatient-doctor'])
         const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
@@ -1714,15 +1667,6 @@ export class OutpatientClinicalDocumentService {
         signedAt: now,
       })
       this.#context.documents.consumeStructuredSignPreview(input.context, input.previewId, now)
-      eventPayload = {
-        caseId: outpatientCase.case_id,
-        encounterId: input.encounterId,
-        documentId,
-        compositionId,
-        kind: 'structured',
-        signedBy: input.context.actorId,
-        signedAt: now,
-      }
       return {
         data: {
           bundleId,
@@ -1739,10 +1683,6 @@ export class OutpatientClinicalDocumentService {
         })),
       }
     })
-    if (eventPayload !== undefined) {
-      this.#context.events.publish(OUTPATIENT_DOCUMENT_SIGNED_EVENT, eventPayload, input.context)
-    }
-    return response
   }
 
   clinicalExpectedReferences(

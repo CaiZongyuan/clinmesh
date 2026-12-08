@@ -69,6 +69,7 @@ import type {
   retryConsultationReplyResponseSchema,
   sendConsultationMessageResponseSchema,
 } from '@clinmesh/contracts/his'
+import type { ContractModuleId, WorldMode } from '@clinmesh/contracts/runtime-assembly'
 import type { z } from 'zod'
 import { createPortToken, type ActorContext } from '../../kernel/index.ts'
 import type { ChatCompletionsErrorCode } from '../../infrastructure/ai/openai-chat-completions.ts'
@@ -564,6 +565,32 @@ export interface AgentLakehouseToolBridgePort {
   }>
 }
 
+export interface AgentActiveAssemblyFilter {
+  readonly enabledModules?: readonly ContractModuleId[] | undefined
+  readonly worldMode?: WorldMode | undefined
+}
+
+export interface AgentOutputTelemetryEvent {
+  readonly workspaceId: string
+  readonly epoch: string
+  readonly actorId: string
+  readonly operation: string
+  readonly outcome: 'success' | 'failed'
+  readonly metadata?: Readonly<Record<string, unknown>> | undefined
+}
+
+export interface AgentOutputTelemetryPort {
+  record(event: AgentOutputTelemetryEvent): void
+}
+
+export const AGENT_OUTPUT_TELEMETRY_PORT = createPortToken<AgentOutputTelemetryPort>(
+  'agent-runtime.output-telemetry',
+  {
+    owner: 'agent-runtime',
+    description: 'Optional telemetry hook port for recording clinician assistant output evaluation and turn outcomes',
+  },
+)
+
 export interface AgentSessionsRouterPort {
   readonly providers: {
     readonly serverDefaultStatus: unknown
@@ -636,6 +663,9 @@ export interface AgentSessionsRouterPort {
   attachHttpDispatcher(dispatcher: OperationClient): void
   attachMirageBridge?(bridge: AgentMirageToolBridgePort | undefined): void
   attachLakehouseBridge?(bridge: AgentLakehouseToolBridgePort | undefined): void
+  setActiveAssemblyFilter?(filter: AgentActiveAssemblyFilter | undefined): void
+  getActiveAssemblyFilter?(): AgentActiveAssemblyFilter | undefined
+  getRoleAllowedHisToolNames?(roleCode: string): readonly string[]
   close(): Promise<void>
 }
 
@@ -750,6 +780,7 @@ export interface AgentRuntimePort {
   readonly modelUsage?: ModelUsageRouterPort | undefined
   readonly consultationDialogue?: ConsultationDialoguePort | undefined
   readonly agentOutputScorer?: AgentOutputScorerRouterPort | undefined
+  readonly visibleCaseReader?: VisibleCaseReader | undefined
   attachOperationClient(client: OperationClient): void
   attachMirageBridge?(bridge: AgentMirageToolBridgePort | undefined): void
   attachLakehouseBridge?(bridge: AgentLakehouseToolBridgePort | undefined): void

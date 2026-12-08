@@ -1,5 +1,10 @@
 import { z } from 'zod'
-import { hisOperationCatalog, type HisOperationDefinition } from './his-operations.ts'
+import {
+  hisOperationCatalog,
+  isHisOperationEnabled,
+  type HisOperationDefinition,
+} from './his-operations.ts'
+import type { ContractModuleId, WorldMode } from './runtime-assembly.ts'
 
 export const agentPermissionTierSchema = z.enum(['allow', 'confirm', 'deny'])
 export type AgentPermissionTier = z.infer<typeof agentPermissionTierSchema>
@@ -230,6 +235,8 @@ export function toAgentHisToolName(opId: string): string {
 
 export interface BuildRoleAgentCapabilitiesOptions {
   readonly codeExecutionEnabled?: boolean
+  readonly enabledModules?: readonly ContractModuleId[] | ReadonlySet<ContractModuleId> | undefined
+  readonly worldMode?: WorldMode | undefined
 }
 
 const CODE_EXECUTION_ENABLED_COMPUTE_EVENT: AgentEventDefinition = {
@@ -250,8 +257,16 @@ export function buildRoleAgentCapabilitiesManifest(
   options: BuildRoleAgentCapabilitiesOptions = {},
 ): AgentCapabilitiesManifest {
   const codeExecutionEnabled = options.codeExecutionEnabled === true
-  const blacklistedOps = hisOperationCatalog.filter(op => isHardBlacklistedHisOperation(op))
-  const roleOps = hisOperationCatalog.filter(
+  const activeCatalog = options.enabledModules !== undefined
+    ? hisOperationCatalog.filter(op => isHisOperationEnabled(op, {
+        enabledModules: options.enabledModules!,
+        ...(options.worldMode === undefined ? {} : { worldMode: options.worldMode }),
+      }))
+    : options.worldMode !== undefined
+      ? hisOperationCatalog.filter(op => (op.worlds as readonly string[]).includes(options.worldMode!))
+      : hisOperationCatalog
+  const blacklistedOps = activeCatalog.filter(op => isHardBlacklistedHisOperation(op))
+  const roleOps = activeCatalog.filter(
     op => !isHardBlacklistedHisOperation(op) && (op.roles.length === 0 || (op.roles as readonly string[]).includes(roleCode)),
   )
   const confirmationOps: AgentOperationPolicyItem[] = []

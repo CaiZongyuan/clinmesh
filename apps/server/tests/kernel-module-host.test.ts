@@ -10,8 +10,6 @@ import {
   CLINMESH_MODULE_CATALOG,
   CLINMESH_MODULE_IDS,
   CommandExecutor,
-  DomainEventBus,
-  DomainEventBusError,
   FatalModuleConfigurationError,
   FhirRepository,
   InTransactionHookError,
@@ -36,7 +34,6 @@ import {
   createInTransactionHookToken,
   createLazyOptionalPortProxy,
   createPortToken,
-  defineDomainEvent,
   diffAssemblyChanges,
   getClinMeshModuleCatalogEntry,
   getTableOwner,
@@ -61,6 +58,10 @@ import { agentRuntimeModule } from '../src/modules/agent-runtime/module.ts'
 import { billingModule } from '../src/modules/billing/module.ts'
 import { caseSimulationModule } from '../src/modules/case-simulation/module.ts'
 import { cdsModule } from '../src/modules/cds/module.ts'
+import {
+  CLINICAL_EVIDENCE_PORT,
+  type ClinicalEvidencePort,
+} from '../src/modules/clinical-evidence/ports.ts'
 import { clinicalEvidenceModule } from '../src/modules/clinical-evidence/module.ts'
 import {
   CANONICAL_MODULE_CATALOG,
@@ -71,10 +72,13 @@ import { diagnosticsModule } from '../src/modules/diagnostics/module.ts'
 import { drgCnModule } from '../src/modules/drg-cn/module.ts'
 import { fhirInteropModule } from '../src/modules/fhir-interop/module.ts'
 import { hospitalCatalogModule } from '../src/modules/hospital-catalog/module.ts'
+import { HOSPITAL_CATALOG_PORT, type HospitalCatalogPort } from '../src/modules/hospital-catalog/ports.ts'
 import { identityModule } from '../src/modules/identity/module.ts'
+import { IDENTITY_PORT, type IdentityPort } from '../src/modules/identity/ports.ts'
 import { inpatientModule } from '../src/modules/inpatient/module.ts'
 import { lakehouseModule } from '../src/modules/lakehouse/module.ts'
 import { createOutpatientModule, outpatientModule } from '../src/modules/outpatient/module.ts'
+import type { OutpatientPort } from '../src/modules/outpatient/ports.ts'
 import { pharmacyModule } from '../src/modules/pharmacy/module.ts'
 import { voiceModule } from '../src/modules/voice/module.ts'
 import { SERVER_MODULE_LAYER_MAP } from '../../../scripts/verify/verify-package-boundaries.ts'
@@ -393,56 +397,28 @@ describe('SqliteUnitOfWork and PortRegistry', () => {
   })
 })
 
-describe('DomainEventBus and OutboxHandlerRegistry', () => {
-  it('rejects duplicate registerEvent registrations and validates/delivers typed domain events', async () => {
-    const fixedNow = () => new Date('2026-12-01T10:00:00.000Z')
-    const bus = new DomainEventBus({ now: fixedNow })
+describe('OutboxHandlerRegistry and retired DomainEventBus', () => {
+  it('verifies zero-subscriber DomainEventBus is deleted and OutboxHandlerRegistry enforces missing-consumer policies', () => {
+    const eventBusPath = resolve(fileURLToPath(new URL('../src/kernel/event-bus.ts', import.meta.url)))
+    expect(() => readFileSync(eventBusPath, 'utf8')).toThrow()
 
-    const labReported = defineDomainEvent(
-      'diagnostics.lab.reported',
-      z.object({ requestId: z.string().min(1), abnormalCount: z.number().int().nonnegative() }),
-      { producerModuleId: 'diagnostics' },
-    )
-
-    bus.registerEvent(labReported)
-    expect(() => bus.registerEvent(labReported)).toThrow(
-      expect.objectContaining({ code: 'EVENT_ALREADY_REGISTERED', kind: 'diagnostics.lab.reported' }),
-    )
-
-    const received: Array<{ requestId: string; occurredAt: string; workspaceId?: string }> = []
-    const unsub1 = bus.subscribe(labReported, (event) => {
-      received.push({
-        requestId: event.payload.requestId,
-        occurredAt: event.occurredAt,
-        ...(event.workspaceId === undefined ? {} : { workspaceId: event.workspaceId }),
-      })
-    }, { subscriberModuleId: 'outpatient' })
-
-    bus.subscribe(labReported, () => {
-      throw new Error('secondary handler failure')
-    }, { subscriberModuleId: 'cds' })
-
-    const isolated = await bus.emit(
-      labReported,
-      { requestId: 'req-1', abnormalCount: 2 },
-      { metadata: { workspaceId: 'ws-1', epoch: 'epoch-1' }, isolateErrors: true },
-    )
-    expect(isolated.deliveredCount).toBe(1)
-    expect(isolated.errors.length).toBe(1)
-    expect(isolated.errors[0]?.subscriberModuleId).toBe('cds')
-    expect(received).toEqual([
-      { requestId: 'req-1', occurredAt: '2026-12-01T10:00:00.000Z', workspaceId: 'ws-1' },
-    ])
-
-    // Invalid payload fails Zod validation before reaching handlers.
-    await expect(
-      bus.emitByKind('diagnostics.lab.reported', { requestId: '', abnormalCount: -1 }),
-    ).rejects.toThrow(DomainEventBusError)
-
-    expect(bus.unsubscribeByModule('cds')).toBe(1)
-    expect(bus.listenerCount('diagnostics.lab.reported')).toBe(1)
-    unsub1()
-    expect(bus.listenerCount('diagnostics.lab.reported')).toBe(0)
+    const registry = new OutboxHandlerRegistry()
+    registry.declareMissingConsumerPolicy({
+      kind: 'diagnostics.lab.reported',
+      ownerModuleId: 'diagnostics',
+      consumerModuleId: 'case-simulation',
+      strategy: 'ack-and-audit-ignored',
+      reason: 'Simulator disabled in slice',
+    })
+    expect(registry.getMissingConsumerPolicy('diagnostics.lab.reported')?.strategy).toBe('ack-and-audit-ignored')
+    expect(() => registry.declareMissingConsumerPolicy({
+      kind: 'diagnostics.lab.reported',
+      ownerModuleId: 'diagnostics',
+      consumerModuleId: 'case-simulation',
+      strategy: 'route-to-external-port',
+      externalPortKey: 'service-request-feed',
+      reason: 'Conflicting strategy must fail closed',
+    })).toThrow(OutboxHandlerRegistryError)
   })
 
   it('registers typed outbox handlers, rejects duplicates, and dispatches persisted outbox rows', async () => {
@@ -1674,8 +1650,11 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       modules: [stubModule('identity', { tier: 'core' })],
     })
     try {
-      expect(hostWithoutOptional.disabledRouteGuards.map(guard => guard.moduleId)).toEqual([
+      expect([...new Set(hostWithoutOptional.disabledRouteGuards.map(guard => guard.moduleId))]).toEqual([
+        'diagnostics',
         'drg-cn',
+        'case-simulation',
+        'agent-runtime',
         'voice',
         'fhir-interop',
         'lakehouse',
@@ -3588,19 +3567,28 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
       ))
 
       // 4. Outpatient module link() fails closed when `kernel.inTransactionHooks` is absent.
-      const dummyOutpatient = createOutpatientModule({
-        outpatient: {
-          attachEventBus: () => undefined,
-          detachEventBus: () => undefined,
-        } as unknown as Parameters<typeof createOutpatientModule>[0]['outpatient'],
+      const dummyOutpatientPorts = new PortRegistry()
+      dummyOutpatientPorts.register(IDENTITY_PORT, {} as IdentityPort, { providerModuleId: 'identity' })
+      dummyOutpatientPorts.register(HOSPITAL_CATALOG_PORT, {} as HospitalCatalogPort, { providerModuleId: 'hospital-catalog' })
+      dummyOutpatientPorts.register(CLINICAL_EVIDENCE_PORT, {} as ClinicalEvidencePort, { providerModuleId: 'clinical-evidence' })
+      const dummyOutpatientDef = createOutpatientModule({
+        outpatient: {} as OutpatientPort,
       })
-      await expect(Promise.resolve().then(() => dummyOutpatient.link?.({
+      const dummyOutpatientInstance = await dummyOutpatientDef.register({
+        moduleId: 'outpatient',
+        worldMode: 'sandbox',
+        kernel: { outbox: new OutboxHandlerRegistry() },
+        ports: dummyOutpatientPorts,
+        outbox: new OutboxHandlerRegistry(),
+        mountRoutes: () => undefined,
+        registerHealthCheck: () => undefined,
+      })
+      await expect(Promise.resolve().then(() => (dummyOutpatientInstance && 'link' in dummyOutpatientInstance ? dummyOutpatientInstance.link : dummyOutpatientDef.link)?.({
         moduleId: 'outpatient',
         worldMode: 'sandbox',
         bootedModules: ['outpatient'],
         kernel: { outbox: new OutboxHandlerRegistry() },
-        ports: new PortRegistry(),
-        events: new DomainEventBus(),
+        ports: dummyOutpatientPorts,
         outbox: new OutboxHandlerRegistry(),
         isModuleEnabled: () => false,
         optionalPort: <T extends object>() => ({} as T),

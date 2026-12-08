@@ -96,7 +96,6 @@ import type {
   SurgeryExecutionRow,
   SurgeryRequestRow,
 } from '../infra/inpatient-surgery-repository.ts'
-import { INPATIENT_SURGERY_COMPLETED_EVENT } from '../ports.ts'
 import type { InpatientPciSelectionService } from './inpatient-pci-selection.ts'
 import type { InpatientUnitContext } from './inpatient-unit-context.ts'
 
@@ -995,16 +994,7 @@ export class InpatientSurgeryService {
 
   execute(context: ActorContext, raw: unknown, idempotencyKey: string) {
     const input = inpatientSurgeryExecuteInputSchema.parse(raw)
-    let completedEventPayload: {
-      admissionId: string
-      requestId: string
-      executionId: string
-      executionStage: SurgeryExecutionStage
-      procedureCode: string
-      procedureDisplay: string
-      completedAt: string
-    } | undefined
-    const response = this.#unit.commands.execute({
+    return this.#unit.commands.execute({
       context,
       input,
       idempotencyKey,
@@ -1062,22 +1052,9 @@ export class InpatientSurgeryService {
         this.#writeMedication(context, execution, medication, explicitNote, effects)
       }
       this.#billLinkedNursing(context, execution, effects)
-      const completedAt = this.#finish(context, row, execution, resolvedNote, effects, transaction)
-      completedEventPayload = {
-        admissionId: input.admissionId,
-        requestId: row.request_id,
-        executionId: execution.execution_id,
-        executionStage: stage,
-        procedureCode: actual.coding.code,
-        procedureDisplay: actual.coding.display,
-        completedAt,
-      }
+      this.#finish(context, row, execution, resolvedNote, effects, transaction)
       return { data: this.read(context, input.admissionId), effects }
     })
-    if (completedEventPayload !== undefined) {
-      this.#unit.events.publish(INPATIENT_SURGERY_COMPLETED_EVENT, completedEventPayload, context)
-    }
-    return response
   }
 
   start(context: ActorContext, raw: unknown, idempotencyKey: string) {
@@ -1310,16 +1287,7 @@ export class InpatientSurgeryService {
 
   complete(context: ActorContext, raw: unknown, idempotencyKey: string) {
     const input = inpatientSurgeryCompleteInputSchema.parse(raw)
-    let completedEventPayload: {
-      admissionId: string
-      requestId: string
-      executionId: string
-      executionStage: SurgeryExecutionStage
-      procedureCode: string
-      procedureDisplay: string
-      completedAt: string
-    } | undefined
-    const response = this.#unit.commands.execute({
+    return this.#unit.commands.execute({
       context,
       input,
       idempotencyKey,
@@ -1430,17 +1398,7 @@ export class InpatientSurgeryService {
         }
         resolvedNote = notePolicy.defaultNote
       }
-      const actual = inpatientProcedureItemSchema.parse(JSON.parse(execution.actual_procedure_json))
-      const completedAt = this.#finish(context, request, execution, resolvedNote, effects, transaction, Boolean(explicitNote))
-      completedEventPayload = {
-        admissionId: input.admissionId,
-        requestId: request.request_id,
-        executionId: execution.execution_id,
-        executionStage: stage,
-        procedureCode: actual.coding.code,
-        procedureDisplay: actual.coding.display,
-        completedAt,
-      }
+      this.#finish(context, request, execution, resolvedNote, effects, transaction, Boolean(explicitNote))
       const retained = this.#unit.billing.reservations(context, input.admissionId).reservations
         .filter(item => item.requestId === input.requestId && (item.surgeryStage ?? 'primary') === stage && item.status === 'reserved')
       return {
@@ -1449,10 +1407,6 @@ export class InpatientSurgeryService {
         warnings: retained.map(item => `未选择释放的原预留已保留：${item.id}，余量 ${item.remainingQuantity} ${item.unit ?? '单位未确认'}`),
       }
     })
-    if (completedEventPayload !== undefined) {
-      this.#unit.events.publish(INPATIENT_SURGERY_COMPLETED_EVENT, completedEventPayload, context)
-    }
-    return response
   }
 
   previewCompletion(context: ActorContext, raw: unknown) {

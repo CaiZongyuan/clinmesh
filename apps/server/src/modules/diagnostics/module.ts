@@ -1,27 +1,100 @@
+import type { ClinicalOverrideInput, ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
+import type { ImagingExamCode } from '@clinmesh/contracts/imaging'
+import type { PathologyExamCode, PathologySourceProcedure } from '@clinmesh/contracts/pathology'
+import { ImagingAssetLibrary } from '../../infrastructure/imaging-assets/imaging-asset-library.ts'
+import { PathologyAssetLibrary } from '../../infrastructure/imaging-assets/pathology-asset-library.ts'
+import { WorkspaceRepository } from '../../infrastructure/sqlite/workspace-repository.ts'
 import {
   getTablesByOwner,
+  ModuleDisabledError,
+  type ActorContext,
+  type CommandEffect,
   type ModuleDefinition,
+  type OutboxMissingConsumerPolicy,
 } from '../../kernel/index.ts'
-import { BILLING_PORT } from '../billing/ports.ts'
-import { HOSPITAL_CATALOG_PORT } from '../hospital-catalog/ports.ts'
-import { IDENTITY_PORT } from '../identity/ports.ts'
-import { createDiagnosticsRouter } from './http/routes.ts'
 import {
-  DIAGNOSTICS_ANGIOGRAPHY_RECORDED_EVENT,
-  DIAGNOSTICS_DOMAIN_EVENTS,
+  BILLING_DIAGNOSTICS_PEER_PORT,
+  BILLING_PORT,
+} from '../billing/ports.ts'
+import {
+  CDS_DIAGNOSTICS_PEER_PORT,
+  CDS_PORT,
+  type CdsPort,
+} from '../cds/ports.ts'
+import { CLINICAL_EVIDENCE_DIAGNOSTICS_READ_PORT } from '../clinical-evidence/ports.ts'
+import {
+  HOSPITAL_CATALOG_PORT,
+  HOSPITAL_CATALOG_REPOSITORY_PORT,
+  REFERENCE_DATA_PORT,
+} from '../hospital-catalog/index.ts'
+import { IDENTITY_PORT } from '../identity/ports.ts'
+import { inpatientRequestOwnerFromPort } from './application/clinical-request-context.ts'
+import { ClinicalRequestKernel } from './application/clinical-request-kernel.ts'
+import { DiagnosticsService } from './application/diagnostics-service.ts'
+import { ExaminationRequestService } from './application/examination-request-service.ts'
+import { ImagingRequestService } from './application/imaging-request-service.ts'
+import { ImagingStudyReader } from './application/imaging-study-reader.ts'
+import { InpatientAngiography } from './application/inpatient-angiography.ts'
+import { InpatientInvestigations } from './application/inpatient-investigations.ts'
+import { OutpatientLaboratoryService } from './application/outpatient-laboratory-service.ts'
+import { PathologyRequestService } from './application/pathology-request-service.ts'
+import { PathologySlideReader } from './application/pathology-slide-reader.ts'
+import { createDiagnosticsRouter } from './http/routes.ts'
+import { DiagnosticsRepository } from './infra/diagnostics-repository.ts'
+import {
+  DIAGNOSTICS_ASSET_LIBRARIES_PORT,
+  DIAGNOSTICS_INPATIENT_PEER_PORT,
+  DIAGNOSTICS_OUTPATIENT_PEER_PORT,
   DIAGNOSTICS_PORT,
-  DIAGNOSTICS_REPORT_ACKNOWLEDGED_EVENT,
   DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
-  DIAGNOSTICS_REQUEST_CREATED_EVENT,
-  DIAGNOSTICS_REQUEST_STATUS_CHANGED_EVENT,
+  DIAGNOSTICS_SCOPE_LOOKUP_PORT,
+  DIAGNOSTIC_SIMULATION_RESOLVER_PORT,
+  DiagnosticsError,
+  type DiagnosticsContextPort,
+  type DiagnosticsExternalResolversPort,
+  type DiagnosticsInpatientHostPort,
+  type DiagnosticsInpatientPeerPort,
+  type DiagnosticsOutpatientHostPort,
+  type DiagnosticsOutpatientPeerPort,
   type DiagnosticsPort,
+  type DiagnosticSimulationResolverPort,
 } from './ports.ts'
 
 export interface CreateDiagnosticsModuleOptions {
-  readonly diagnostics: DiagnosticsPort
+  /** Optional injected implementation for unit tests; omitted for normal 3-phase self-assembly. */
+  readonly diagnostics?: DiagnosticsPort | undefined
+  readonly imagingAssetDirectory?: string | undefined
+  readonly imagingCatalogDirectory?: string | undefined
+  readonly imagingLibrary?: ImagingAssetLibrary | undefined
+  readonly pathologyAssetDirectory?: string | undefined
+  readonly pathologyCatalogDirectory?: string | undefined
+  readonly pathologyLibrary?: PathologyAssetLibrary | undefined
 }
 
 const DIAGNOSTICS_OWNED_TABLES = getTablesByOwner('diagnostics')
+
+const DIAGNOSTICS_OUTBOX_MISSING_CONSUMER_POLICIES: readonly OutboxMissingConsumerPolicy[] = [
+  'laboratory.accept-request',
+  'laboratory.start-request',
+  'laboratory.report-request',
+  'examination.accept-request',
+  'examination.start-request',
+  'examination.report-request',
+  'imaging.accept-request',
+  'imaging.start-request',
+  'imaging.report-request',
+  'pathology.accept-request',
+  'pathology.start-request',
+  'pathology.report-request',
+  'inpatient.angiography.report',
+].map((kind) => ({
+  kind,
+  ownerModuleId: 'diagnostics',
+  consumerModuleId: 'case-simulation',
+  strategy: 'route-to-external-port' as const,
+  externalPortKey: 'service-request-feed',
+  reason: 'LIS/RIS/PACS simulator consumer (case-simulation) is disabled; route to external service-request-feed or acknowledge without retry backlog',
+}))
 
 const DIAGNOSTICS_MODULE_METADATA = {
   id: 'diagnostics',
@@ -29,96 +102,557 @@ const DIAGNOSTICS_MODULE_METADATA = {
   tier: 'domain',
   worlds: ['sandbox', 'live'],
   requires: ['identity', 'hospital-catalog', 'billing'],
+  optionalConsumes: ['cds', 'outpatient', 'inpatient'],
   ownedTables: DIAGNOSTICS_OWNED_TABLES,
-  providesPorts: [DIAGNOSTICS_PORT],
+  providesPorts: [
+    DIAGNOSTICS_PORT,
+    DIAGNOSTICS_ASSET_LIBRARIES_PORT,
+    DIAGNOSTICS_SCOPE_LOOKUP_PORT,
+    CLINICAL_EVIDENCE_DIAGNOSTICS_READ_PORT,
+    BILLING_DIAGNOSTICS_PEER_PORT,
+    CDS_DIAGNOSTICS_PEER_PORT,
+  ],
   consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT, BILLING_PORT],
   publishesHooks: [DIAGNOSTICS_REPORT_PUBLISHED_HOOK],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
-function registerDiagnosticsDomainEvents(
-  context: Parameters<ModuleDefinition['register']>[0],
-  diagnostics: DiagnosticsPort,
-): void {
-  const registered = new Set(context.events.registeredKinds())
-  if (!registered.has(DIAGNOSTICS_REQUEST_CREATED_EVENT.kind)) {
-    context.events.registerEvent(DIAGNOSTICS_REQUEST_CREATED_EVENT)
-  }
-  if (!registered.has(DIAGNOSTICS_REQUEST_STATUS_CHANGED_EVENT.kind)) {
-    context.events.registerEvent(DIAGNOSTICS_REQUEST_STATUS_CHANGED_EVENT)
-  }
-  if (!registered.has(DIAGNOSTICS_REPORT_ACKNOWLEDGED_EVENT.kind)) {
-    context.events.registerEvent(DIAGNOSTICS_REPORT_ACKNOWLEDGED_EVENT)
-  }
-  if (!registered.has(DIAGNOSTICS_ANGIOGRAPHY_RECORDED_EVENT.kind)) {
-    context.events.registerEvent(DIAGNOSTICS_ANGIOGRAPHY_RECORDED_EVENT)
-  }
-  diagnostics.attachEventBus(context.events)
+function disabledPeer(
+  moduleId: 'outpatient' | 'inpatient',
+  capability: string,
+): never {
+  throw new ModuleDisabledError(
+    `diagnostics.${capability}`,
+    moduleId,
+    `Diagnostics capability "${capability}" requires disabled module "${moduleId}"`,
+  )
 }
 
-export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions): ModuleDefinition {
+export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions = {}): ModuleDefinition {
+  if (options.diagnostics !== undefined) {
+    const injectedDiagnostics = options.diagnostics
+    return {
+      ...DIAGNOSTICS_MODULE_METADATA,
+      providesPorts: [DIAGNOSTICS_PORT],
+      register(context) {
+        context.ports.register(DIAGNOSTICS_PORT, injectedDiagnostics, { providerModuleId: 'diagnostics' })
+        const identity = context.ports.resolve(IDENTITY_PORT)
+        context.ports.resolve(HOSPITAL_CATALOG_PORT)
+        context.ports.resolve(BILLING_PORT)
+        context.outbox.declareMissingConsumerPolicies(DIAGNOSTICS_OUTBOX_MISSING_CONSUMER_POLICIES)
+        context.mountRoutes('/', createDiagnosticsRouter({
+          identity,
+          diagnostics: injectedDiagnostics,
+        }))
+        return {
+          healthCheck: () => ({
+            ok: true,
+            message: 'Diagnostics module ready',
+            details: { ownedTableCount: DIAGNOSTICS_OWNED_TABLES.length },
+          }),
+        }
+      },
+    }
+  }
+
   return {
     ...DIAGNOSTICS_MODULE_METADATA,
     register(context) {
-      context.ports.register(DIAGNOSTICS_PORT, options.diagnostics, { providerModuleId: 'diagnostics' })
-
       const identity = context.ports.resolve(IDENTITY_PORT)
       context.ports.resolve(HOSPITAL_CATALOG_PORT)
-      context.ports.resolve(BILLING_PORT)
+      const catalogRepository = context.ports.resolve(HOSPITAL_CATALOG_REPOSITORY_PORT)
+      const referenceData = context.ports.tryResolve(REFERENCE_DATA_PORT)
+      const billing = context.ports.resolve(BILLING_PORT)
 
-      registerDiagnosticsDomainEvents(context, options.diagnostics)
+      if (context.unitOfWork === undefined) {
+        throw new Error('diagnostics module self-assembly requires kernel unitOfWork')
+      }
+      const { businessClock, commands, database, fhir } = context.unitOfWork
+      const workspaces = new WorkspaceRepository(database)
+      const repository = new DiagnosticsRepository(database)
+
+      const imagingLibrary = options.imagingLibrary ?? new ImagingAssetLibrary({
+        assetDirectory: options.imagingAssetDirectory,
+        catalogDirectory: options.imagingCatalogDirectory,
+      })
+      const pathologyLibrary = options.pathologyLibrary ?? new PathologyAssetLibrary({
+        assetDirectory: options.pathologyAssetDirectory,
+        catalogDirectory: options.pathologyCatalogDirectory,
+      })
+
+      let outpatientPeer: DiagnosticsOutpatientPeerPort | undefined
+      let inpatientPeer: DiagnosticsInpatientPeerPort | undefined
+      let simulationResolver: DiagnosticSimulationResolverPort | undefined
+      let cdsPort: CdsPort | undefined
+
+      const contextPort: DiagnosticsContextPort = {
+        virtualTime(scope) {
+          const value = businessClock.tryNow({
+            workspaceId: scope.workspaceId,
+            epoch: scope.epoch,
+          })
+          if (value === undefined) {
+            throw new DiagnosticsError('WORKFLOW_CONFLICT', 'The active virtual clock is unavailable', 409)
+          }
+          return value
+        },
+        listActiveWorkspaceEpochs() {
+          return workspaces.listActiveWorkspaceEpochs()
+        },
+        readInpatientAdmissionOwner(scope, caseId) {
+          return inpatientPeer?.readInpatientAdmissionOwner(scope, caseId)
+        },
+        assertInpatientRecordWritable(actor, caseId) {
+          inpatientPeer?.assertInpatientRecordWritable(actor, caseId)
+        },
+        assertOutpatientOrderPrerequisites(actor, caseId) {
+          outpatientPeer?.assertOutpatientOrderPrerequisites(actor, caseId)
+        },
+        hasMaterializedSyntheticCase(scope, caseId) {
+          return simulationResolver?.hasMaterializedSyntheticCase(scope, caseId) ?? false
+        },
+        readScenarioHiddenFact(scope, factCode) {
+          return simulationResolver?.readScenarioHiddenFact(scope, factCode)
+        },
+        readSyntheticCaseTruthForSimulator(workspaceId, sourceCaseId) {
+          return simulationResolver?.readSyntheticCaseTruthForSimulator(workspaceId, sourceCaseId)
+        },
+        createWorkflowError(code, message, conflict) {
+          return new DiagnosticsError(
+            code,
+            message,
+            code === 'ROLE_NOT_ALLOWED' ? 403 : 409,
+            conflict,
+          )
+        },
+        createInpatientError(code, message, status = 409) {
+          return new DiagnosticsError(code, message, status)
+        },
+      }
+
+      const requireOutpatientPeer = (capability: string): DiagnosticsOutpatientPeerPort => (
+        outpatientPeer ?? disabledPeer('outpatient', capability)
+      )
+      const requireInpatientPeer = (capability: string): DiagnosticsInpatientPeerPort => (
+        inpatientPeer ?? disabledPeer('inpatient', capability)
+      )
+
+      const outpatientHost: DiagnosticsOutpatientHostPort = {
+        assertRole(actor, roles) {
+          if (outpatientPeer !== undefined) {
+            outpatientPeer.assertRole(actor, roles)
+            return
+          }
+          if (!roles.includes(actor.roleCode)) {
+            throw new DiagnosticsError('ROLE_NOT_ALLOWED', 'The active Practitioner Role cannot perform this action', 403)
+          }
+        },
+        assertCaseResponsibility(actor, caseId) {
+          requireOutpatientPeer('assertCaseResponsibility').assertCaseResponsibility(actor, caseId)
+        },
+        assertExpectedVersions(expectedVersions, references) {
+          requireOutpatientPeer('assertExpectedVersions').assertExpectedVersions(expectedVersions, references)
+        },
+        assertDoctorCaseAccessible(actor, caseId) {
+          const peer = requireOutpatientPeer('assertDoctorCaseAccessible')
+          if (peer.assertDoctorCaseAccessible !== undefined) {
+            peer.assertDoctorCaseAccessible(actor, caseId)
+            return
+          }
+          peer.requireDoctorCase(actor, caseId)
+        },
+        requireDoctorCase(actor, caseId) {
+          requireOutpatientPeer('requireDoctorCase').requireDoctorCase(actor, caseId)
+        },
+        caseByEncounter(actor, encounterId) {
+          return requireOutpatientPeer('caseByEncounter').caseByEncounter(actor, encounterId)
+        },
+        hasConsultation(actor, caseId) {
+          return requireOutpatientPeer('hasConsultation').hasConsultation(actor, caseId)
+        },
+        patientAllergyCodes(actor, patientId) {
+          return requireOutpatientPeer('patientAllergyCodes').patientAllergyCodes(actor, patientId)
+        },
+        catalogItem(actor, itemId, kind) {
+          if (outpatientPeer !== undefined) {
+            return outpatientPeer.catalogItem(actor, itemId, kind)
+          }
+          const row = catalogRepository.findActiveOutpatientCatalogItem(actor.workspaceId, actor.epoch, itemId, kind)
+          if (row === undefined) {
+            throw new DiagnosticsError('WORKFLOW_CONFLICT', 'The catalog item was not found', 409)
+          }
+          return row
+        },
+        expectedVersionWorkflowError(error, details) {
+          if (outpatientPeer !== undefined) {
+            return outpatientPeer.expectedVersionWorkflowError(error, details)
+          }
+          return new DiagnosticsError(details.code, details.message, 409, {
+            currentStatus: details.currentStatus,
+            currentVersion: error.currentVersion,
+            expectedVersion: error.expectedVersion,
+            owner: details.owner,
+            resource: details.resource,
+          })
+        },
+        readFirstVisitDraftVersion(actor, caseId) {
+          return outpatientPeer?.readFirstVisitDraftVersion(actor, caseId)
+        },
+        markOutpatientCaseAwaitingLabPayment(actor, caseId, serviceRequestId, now) {
+          requireOutpatientPeer('markOutpatientCaseAwaitingLabPayment')
+            .markOutpatientCaseAwaitingLabPayment(actor, caseId, serviceRequestId, now)
+        },
+        readOutpatientCaseForLegacyLis(actor, caseId) {
+          return outpatientPeer?.readOutpatientCaseForLegacyLis(actor, caseId)
+        },
+        markOutpatientCaseAwaitingRevisit(actor, caseId, diagnosticReportId, revisitTaskId, now) {
+          requireOutpatientPeer('markOutpatientCaseAwaitingRevisit')
+            .markOutpatientCaseAwaitingRevisit(actor, caseId, diagnosticReportId, revisitTaskId, now)
+        },
+        readLegacyCompletedCaseLaboratoryRefs(actor, caseId) {
+          return outpatientPeer?.readLegacyCompletedCaseLaboratoryRefs(actor, caseId)
+        },
+        hasReferenceLaboratoryItem(actor, catalogItemId) {
+          return referenceData?.laboratoryById(actor, catalogItemId) !== undefined
+        },
+        generationCapabilityForCase(workspaceId, epoch, outpatientCaseId, concept) {
+          if (simulationResolver?.generationCapabilityForCase !== undefined) {
+            return simulationResolver.generationCapabilityForCase(workspaceId, epoch, outpatientCaseId, concept)
+          }
+          return {
+            reason: 'agent-unavailable',
+            supported: false,
+          }
+        },
+      }
+
+      const inpatientHost: DiagnosticsInpatientHostPort = {
+        assertRole(actor, roles) {
+          requireInpatientPeer('assertRole').assertRole(actor, roles)
+        },
+        assertReadRole(actor, roles) {
+          requireInpatientPeer('assertReadRole').assertReadRole(actor, roles)
+        },
+        assertNotArchived(actor, admissionId) {
+          requireInpatientPeer('assertNotArchived').assertNotArchived(actor, admissionId)
+        },
+        assertAdmitted(actor, admissionId) {
+          requireInpatientPeer('assertAdmitted').assertAdmitted(actor, admissionId)
+        },
+        admissionBinding(actor, admissionId) {
+          return requireInpatientPeer('admissionBinding').admissionBinding(actor, admissionId)
+        },
+        readAdmissionBinding(actor, admissionId) {
+          return requireInpatientPeer('readAdmissionBinding').readAdmissionBinding(actor, admissionId)
+        },
+        assertSurgeryExecution(actor, admissionId, surgeryExecutionId) {
+          requireInpatientPeer('assertSurgeryExecution').assertSurgeryExecution(actor, admissionId, surgeryExecutionId)
+        },
+        preparePendingPciSelection(actor, admissionId) {
+          requireInpatientPeer('preparePendingPciSelection').preparePendingPciSelection(actor, admissionId)
+        },
+        inTransaction() {
+          return database.driver.inTransaction
+        },
+      }
+
+      const enforceOrderIndication = (indicationInput: {
+        asOf: string
+        candidateCodes?: readonly string[] | undefined
+        catalogItemId?: string | undefined
+        caseId: string
+        clinicalOverride?: ClinicalOverrideInput | undefined
+        context: ActorContext
+        itemCode: string
+        operation: string
+        orderDisplay?: string | undefined
+        orderKind: Parameters<CdsPort['enforceOrderIndication']>[1]['orderKind']
+        patientId: string
+        subjectReference: string
+      }): { effects: CommandEffect[]; receipt?: ClinicalQualityReceipt } => {
+        if (cdsPort === undefined) return { effects: [] }
+        const inpatientOwner = inpatientRequestOwnerFromPort(contextPort, indicationInput.context, indicationInput.caseId)
+        const subject = inpatientOwner === undefined
+          ? { id: indicationInput.caseId, kind: 'outpatient' as const, patientId: indicationInput.patientId }
+          : { id: inpatientOwner.admission_id, kind: 'inpatient' as const, patientId: inpatientOwner.patient_id }
+        const gate = inpatientOwner === undefined ? 'outpatient-prescription' as const : 'inpatient-order' as const
+        return cdsPort.enforceOrderIndication(indicationInput.context, {
+          asOf: indicationInput.asOf,
+          candidateCodes: indicationInput.candidateCodes,
+          catalogItemId: indicationInput.catalogItemId,
+          clinicalOverride: indicationInput.clinicalOverride,
+          gate,
+          itemCode: indicationInput.itemCode,
+          operation: indicationInput.operation,
+          orderDisplay: indicationInput.orderDisplay,
+          orderKind: indicationInput.orderKind,
+          subject,
+          subjectReference: indicationInput.subjectReference,
+        })
+      }
+
+      const requestHost = {
+        assertCaseResponsibility: (actor: ActorContext, caseId: string) => (
+          outpatientHost.assertCaseResponsibility(actor, caseId)
+        ),
+        assertExpectedVersions: (expectedVersions: Record<string, string>, references: string[]) => (
+          outpatientHost.assertExpectedVersions(expectedVersions, references)
+        ),
+        caseByEncounter: (actor: ActorContext, encounterId: string) => (
+          outpatientHost.caseByEncounter(actor, encounterId)
+        ),
+        enforceOrderIndication,
+        hasConsultation: (actor: ActorContext, caseId: string) => (
+          outpatientHost.hasConsultation(actor, caseId)
+        ),
+        virtualTime: (actor: ActorContext) => contextPort.virtualTime(actor),
+      }
+
+      const requests = new ClinicalRequestKernel({
+        repository,
+        contextPort,
+        billing,
+      })
+
+      const laboratory = new OutpatientLaboratoryService({
+        billing,
+        catalog: catalogRepository,
+        commands,
+        contextPort,
+        fhir,
+        host: { enforceOrderIndication },
+        outpatientHost,
+        repository,
+        requests,
+      })
+
+      const examination = new ExaminationRequestService({
+        billing,
+        catalog: catalogRepository,
+        commands,
+        contextPort,
+        fhir,
+        host: requestHost,
+        repository,
+        requests,
+      })
+
+      const imaging = new ImagingRequestService({
+        billing,
+        catalog: catalogRepository,
+        commands,
+        contextPort,
+        fhir,
+        host: requestHost,
+        repository,
+        requests,
+      })
+
+      const pathology = new PathologyRequestService({
+        billing,
+        catalog: catalogRepository,
+        commands,
+        contextPort,
+        fhir,
+        host: requestHost,
+        repository,
+        requests,
+      })
+
+      const imagingReader = new ImagingStudyReader({
+        library: imagingLibrary,
+        studyAccess: (actor, studyId) => imaging.studyAccess(actor, studyId),
+      })
+
+      const pathologyReader = new PathologySlideReader({
+        library: pathologyLibrary,
+        studyAccess: (actor, studyId) => pathology.studyAccess(actor, studyId),
+      })
+
+      const inpatientInvestigations = new InpatientInvestigations({
+        catalog: catalogRepository,
+        commands,
+        contextPort,
+        examination,
+        imaging,
+        inpatientHost,
+        laboratory,
+        repository,
+        requests,
+      })
+
+      const inpatientAngiography = new InpatientAngiography({
+        commands,
+        contextPort,
+        fhir,
+        inpatientHost,
+        repository,
+      })
+
+      const externalResolvers: DiagnosticsExternalResolversPort = {
+        async imagingReadyExamCodes(): Promise<ReadonlySet<ImagingExamCode>> {
+          return imagingLibrary.readyExamCodes()
+        },
+        async imagingStudyAvailable(workspaceId, epoch, requestId): Promise<boolean> {
+          if (simulationResolver === undefined) return false
+          return simulationResolver.imagingStudyAvailable(workspaceId, epoch, requestId)
+        },
+        async imagingResolveCorrection(workspaceId, epoch, requestId, reportRevision) {
+          if (simulationResolver === undefined) {
+            return {
+              error: new DiagnosticsError('WORKFLOW_CONFLICT', 'The imaging result resolver is unavailable', 409),
+            }
+          }
+          return simulationResolver.imagingResolveCorrection(workspaceId, epoch, requestId, reportRevision)
+        },
+        async pathologyOffering(actor, target) {
+          if (simulationResolver === undefined) {
+            return {
+              readyExamCodes: new Set<PathologyExamCode>(),
+              sourceProcedures: new Map<PathologyExamCode, PathologySourceProcedure[]>(),
+            }
+          }
+          return simulationResolver.pathologyOffering(actor, target)
+        },
+        async pathologyStudyAvailable(workspaceId, epoch, requestId): Promise<boolean> {
+          if (simulationResolver === undefined) return false
+          return simulationResolver.pathologyStudyAvailable(workspaceId, epoch, requestId)
+        },
+        async pathologyResolveCorrection(workspaceId, epoch, requestId, reportRevision) {
+          if (simulationResolver === undefined) {
+            return {
+              error: new DiagnosticsError('WORKFLOW_CONFLICT', 'The pathology result resolver is unavailable', 409),
+            }
+          }
+          return simulationResolver.pathologyResolveCorrection(workspaceId, epoch, requestId, reportRevision)
+        },
+      }
+
+      const diagnostics = new DiagnosticsService({
+        requests,
+        laboratory,
+        examination,
+        imaging,
+        imagingReader,
+        pathology,
+        pathologyReader,
+        inpatientInvestigations,
+        inpatientAngiography,
+        outpatientHost,
+        externalResolvers,
+      })
+
+      context.ports.register(DIAGNOSTICS_PORT, diagnostics, { providerModuleId: 'diagnostics' })
+      context.ports.register(
+        DIAGNOSTICS_ASSET_LIBRARIES_PORT,
+        { imagingLibrary, pathologyLibrary },
+        { providerModuleId: 'diagnostics' },
+      )
+      context.ports.register(
+        DIAGNOSTICS_SCOPE_LOOKUP_PORT,
+        {
+          findRequestScopeByServiceRequestId: (scope, serviceRequestId) => (
+            repository.findRequestScopeByServiceRequestId(scope, serviceRequestId)
+          ),
+          findRequestScopeByRequestId: (scope, requestId) => (
+            repository.findRequestScopeByRequestId(scope, requestId)
+          ),
+        },
+        { providerModuleId: 'diagnostics' },
+      )
+      context.ports.register(
+        CLINICAL_EVIDENCE_DIAGNOSTICS_READ_PORT,
+        {
+          listPatientLaboratoryRequests: (scope, patientId) => (
+            repository.listPatientLaboratoryRequests(scope, patientId)
+          ),
+          listPatientLaboratoryReportRevisions: (scope, patientId) => (
+            repository.listPatientLaboratoryReportRevisions(scope, patientId)
+          ),
+          listClosedLabServiceRequestIds: (scope, patientId, asOf) => (
+            repository.listClosedLabServiceRequestIds(scope, patientId, asOf)
+          ),
+          listActiveLaboratoryPanelSnapshots: (scope, patientId) => (
+            repository.listActiveLaboratoryPanelSnapshots(scope, patientId)
+          ),
+          listPatientRequestCaseIds: (scope, patientId) => (
+            repository.listPatientRequestCaseIds(scope, patientId)
+          ),
+        },
+        { providerModuleId: 'diagnostics' },
+      )
+      context.ports.register(
+        BILLING_DIAGNOSTICS_PEER_PORT,
+        {
+          readPaymentOwnerIdentity: (scope, ownerId) => (
+            repository.readPaymentOwnerIdentity(scope, ownerId)
+          ),
+          readInvestigationRequestState: (scope, requestId) => (
+            repository.readInvestigationRequestState(scope, requestId)
+          ),
+          readInvestigationRequestAdmissionId: (scope, requestId) => (
+            repository.readInvestigationRequestAdmissionId(scope, requestId)
+          ),
+          listCancelledInvestigationRequestIds: (scope) => (
+            repository.listCancelledInvestigationRequestIds(scope)
+          ),
+        },
+        { providerModuleId: 'diagnostics' },
+      )
+      context.ports.register(
+        CDS_DIAGNOSTICS_PEER_PORT,
+        {
+          listLaboratoryReportRevisions: (scope) => repository.listLaboratoryReportRevisions(scope),
+          readExaminationReportIssuedAt: (scope, diagnosticReportId) => (
+            repository.readExaminationReportIssuedAt(scope, diagnosticReportId)
+          ),
+          listCaseEcgExaminationReports: (scope, caseId, opts) => (
+            repository.listCaseEcgExaminationReports(scope, caseId, opts)
+          ),
+          listCaseExaminationReports: (scope, caseId) => (
+            repository.listCaseExaminationReports(scope, caseId)
+          ),
+          listCaseActiveLaboratoryReports: (scope, caseId) => (
+            repository.listCaseActiveLaboratoryReports(scope, caseId)
+          ),
+        },
+        { providerModuleId: 'diagnostics' },
+      )
+
+      context.outbox.declareMissingConsumerPolicies(DIAGNOSTICS_OUTBOX_MISSING_CONSUMER_POLICIES)
 
       context.mountRoutes('/', createDiagnosticsRouter({
         identity,
-        diagnostics: options.diagnostics,
+        diagnostics,
       }))
 
       return {
+        link(linkContext) {
+          cdsPort = linkContext.isModuleEnabled('cds')
+            ? linkContext.ports.tryResolve(CDS_PORT)
+            : undefined
+          outpatientPeer = linkContext.ports.tryResolve(DIAGNOSTICS_OUTPATIENT_PEER_PORT)
+          inpatientPeer = linkContext.ports.tryResolve(DIAGNOSTICS_INPATIENT_PEER_PORT)
+          simulationResolver = linkContext.ports.tryResolve(DIAGNOSTIC_SIMULATION_RESOLVER_PORT)
+        },
+        start() {
+          examination.ensureServices()
+          imaging.ensureServices()
+          pathology.ensureServices()
+        },
         healthCheck: () => ({
           ok: true,
           message: 'Diagnostics module ready',
-          details: {
-            ownedTableCount: DIAGNOSTICS_OWNED_TABLES.length,
-            domainEventCount: DIAGNOSTICS_DOMAIN_EVENTS.length,
-          },
+          details: { ownedTableCount: DIAGNOSTICS_OWNED_TABLES.length },
         }),
         shutdown: () => {
-          options.diagnostics.detachEventBus()
+          cdsPort = undefined
+          outpatientPeer = undefined
+          inpatientPeer = undefined
+          simulationResolver = undefined
         },
       }
     },
   }
 }
 
-export const diagnosticsModule: ModuleDefinition = {
-  ...DIAGNOSTICS_MODULE_METADATA,
-  register(context) {
-    if (!context.ports.has(DIAGNOSTICS_PORT)) {
-      throw new Error('diagnosticsModule requires createDiagnosticsModule({ diagnostics }) to supply a DiagnosticsPort implementation')
-    }
-    const identity = context.ports.resolve(IDENTITY_PORT)
-    context.ports.resolve(HOSPITAL_CATALOG_PORT)
-    context.ports.resolve(BILLING_PORT)
-    const diagnostics = context.ports.resolve(DIAGNOSTICS_PORT)
-
-    registerDiagnosticsDomainEvents(context, diagnostics)
-
-    context.mountRoutes('/', createDiagnosticsRouter({
-      identity,
-      diagnostics,
-    }))
-
-    return {
-      healthCheck: () => ({
-        ok: true,
-        message: 'Diagnostics module ready',
-        details: {
-          ownedTableCount: DIAGNOSTICS_OWNED_TABLES.length,
-          domainEventCount: DIAGNOSTICS_DOMAIN_EVENTS.length,
-        },
-      }),
-      shutdown: () => {
-        diagnostics.detachEventBus()
-      },
-    }
-  },
-}
+export const diagnosticsModule: ModuleDefinition = createDiagnosticsModule()

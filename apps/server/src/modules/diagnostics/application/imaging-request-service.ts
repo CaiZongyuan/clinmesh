@@ -44,7 +44,6 @@ import type {
 } from '../infra/diagnostics-repository.ts'
 import {
   DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
-  DIAGNOSTICS_REQUEST_CREATED_EVENT,
   type DiagnosticsContextPort,
   type ImagingResult,
 } from '../ports.ts'
@@ -53,11 +52,7 @@ import {
   inpatientRequestOwnerFromPort,
 } from './clinical-request-context.ts'
 import type { ClinicalRequestKernel } from './clinical-request-kernel.ts'
-import {
-  createDiagnosticsWorkflowError,
-  type DiagnosticsEventPublisher,
-  type PendingDiagnosticsEvent,
-} from './diagnostics-events.ts'
+import { createDiagnosticsWorkflowError } from './diagnostics-events.ts'
 
 export { imagingRequestPolicy, imagingServiceBaseline }
 export type { ImagingResult }
@@ -117,7 +112,6 @@ export class ImagingRequestService {
   readonly #catalog: HospitalCatalogRepository
   readonly #commands: CommandExecutor
   readonly #contextPort: DiagnosticsContextPort
-  readonly #events: DiagnosticsEventPublisher
   readonly #fhir: FhirRepository
   readonly #host: ImagingRequestHost
   readonly #repository: DiagnosticsRepository
@@ -128,7 +122,6 @@ export class ImagingRequestService {
     catalog: HospitalCatalogRepository
     commands: CommandExecutor
     contextPort: DiagnosticsContextPort
-    events: DiagnosticsEventPublisher
     fhir: FhirRepository
     host: ImagingRequestHost
     repository: DiagnosticsRepository
@@ -138,7 +131,6 @@ export class ImagingRequestService {
     this.#catalog = input.catalog
     this.#commands = input.commands
     this.#contextPort = input.contextPort
-    this.#events = input.events
     this.#fhir = input.fhir
     this.#host = input.host
     this.#repository = input.repository
@@ -376,8 +368,7 @@ export class ImagingRequestService {
     readyExamCodes: ReadonlySet<ImagingExamCode>
     supportingInfo?: Array<{ reference: { reference: string } }>
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: issueImagingRequestResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -393,9 +384,7 @@ export class ImagingRequestService {
         const outpatientCase = this.#host.caseByEncounter(input.context, input.encounterId)
         this.#host.assertCaseResponsibility(input.context, outpatientCase.case_id)
       },
-    }, transaction => this.applyIssue(transaction, input, pendingEvents))
-    this.#events.flush(pendingEvents)
-    return response
+    }, transaction => this.applyIssue(transaction, input))
   }
 
   applyIssue(
@@ -411,7 +400,6 @@ export class ImagingRequestService {
       readyExamCodes: ReadonlySet<ImagingExamCode>
       supportingInfo?: Array<{ reference: { reference: string } }>
     },
-    pendingEvents?: PendingDiagnosticsEvent[],
   ) {
     const outpatientCase = this.#caseForAction(input.context, input.encounterId)
     this.#host.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
@@ -541,22 +529,6 @@ export class ImagingRequestService {
           ),
           now,
         })
-    this.#events.record(
-      pendingEvents,
-      DIAGNOSTICS_REQUEST_CREATED_EVENT,
-      {
-        requestId,
-        caseId: outpatientCase.case_id,
-        encounterId: input.encounterId,
-        kind: 'imaging',
-        scope: isInpatient ? 'inpatient' : 'outpatient',
-        serviceRequestId: serviceRequest.id!,
-        executionTaskId: task.id!,
-        catalogItemId: service.id,
-        authoredBy,
-      },
-      { workspaceId: input.context.workspaceId, epoch: input.context.epoch, occurredAt: now },
-    )
     return {
       data: {
         caseId: outpatientCase.case_id,
@@ -576,9 +548,8 @@ export class ImagingRequestService {
     reasonCode: 'no-longer-needed'
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
     try {
-      const response = this.#commands.execute({
+      return this.#commands.execute({
         authorize: () => {
           this.#assertRole(input.context, ['outpatient-doctor'])
           const request = this.#repository.findImagingRequestRow(input.context, input.requestId)
@@ -624,15 +595,12 @@ export class ImagingRequestService {
             now: this.#host.virtualTime(input.context),
             reasonCode: input.reasonCode,
           },
-          pendingEvents,
         )
         return {
           data: { request: this.#projectedRequest(input.context, request.request_id) },
           effects: [...[cancelled.serviceRequest, cancelled.task].map(resourceEffect), ...cancelled.chargeEffects],
         }
       })
-      this.#events.flush(pendingEvents)
-      return response
     } catch (error) {
       if (!(error instanceof ExpectedVersionConflictError)) throw error
       throw this.#requests.relatedVersionConflict(
@@ -644,8 +612,7 @@ export class ImagingRequestService {
   }
 
   accept(input: { context: ActorContext; eventId: string; requestId: string }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: systemResponseSchema,
       expectedVersions: {},
@@ -661,19 +628,15 @@ export class ImagingRequestService {
         input.context,
         request,
         this.#host.virtualTime(input.context),
-        pendingEvents,
       )
       return accepted.status === 'cancelled'
         ? { data: { requestId: request.request_id, status: 'cancelled' as const }, effects: [] }
         : { data: { requestId: request.request_id, status: 'accepted' as const }, effects: [resourceEffect(accepted.task)] }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   start(input: { context: ActorContext; eventId: string; requestId: string }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: systemResponseSchema,
       expectedVersions: {},
@@ -692,18 +655,14 @@ export class ImagingRequestService {
           enqueueReport: true,
           now: this.#host.virtualTime(input.context),
         },
-        pendingEvents,
       )
       return { data: { requestId: request.request_id, status: 'in-progress' as const }, effects: [resourceEffect(task)] }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   /** 在同一事务发布本院检查记录、报告、Provenance 与申请完成效果。 */
   report(input: { context: ActorContext; eventId: string; requestId: string; result: ImagingResult }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: reportSystemResponseSchema,
       expectedVersions: {},
@@ -792,7 +751,6 @@ export class ImagingRequestService {
           serviceRequest,
           task,
         },
-        pendingEvents,
       )
       const provenance = transaction.fhir.createImmutable(input.context, {
         resourceType: 'Provenance',
@@ -813,8 +771,6 @@ export class ImagingRequestService {
           .concat(completed.chargeEffects),
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   fail(input: {
@@ -823,8 +779,7 @@ export class ImagingRequestService {
     eventId: string
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: systemResponseSchema,
       expectedVersions: {},
@@ -843,15 +798,12 @@ export class ImagingRequestService {
           error: input.error,
           now: this.#host.virtualTime(input.context),
         },
-        pendingEvents,
       )
       return {
         data: { requestId: request.request_id, status: 'generation-failed' as const },
         effects: failedTask === undefined ? [] : [resourceEffect(failedTask)],
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   retry(input: {
@@ -861,8 +813,7 @@ export class ImagingRequestService {
     idempotencyKey: string
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       authorize: () => {
         this.#assertRole(input.context, ['outpatient-doctor'])
         const request = this.#repository.findImagingRequestRow(input.context, input.requestId)
@@ -887,15 +838,12 @@ export class ImagingRequestService {
         input.context,
         request,
         this.#host.virtualTime(input.context),
-        pendingEvents,
       )
       return {
         data: { request: this.#projectedRequest(input.context, request.request_id) },
         effects: [resourceEffect(task)],
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   acknowledge(input: {
@@ -908,8 +856,7 @@ export class ImagingRequestService {
     /** 本次检查的影像当前是否可读；只约束新的确认，已有确认按原回执返回。 */
     studyAvailable: boolean
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       authorize: () => {
         this.#assertRole(input.context, ['outpatient-doctor'])
         const request = this.#repository.findImagingRequestRow(input.context, input.requestId)
@@ -952,7 +899,6 @@ export class ImagingRequestService {
           expectedRequestVersion: input.expectedRequestVersion,
           now: this.#host.virtualTime(input.context),
         },
-        pendingEvents,
       )
       return {
         data: {
@@ -973,8 +919,6 @@ export class ImagingRequestService {
           : [],
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   /** 管理员更正：用同一素材另一份已核对发布的报告内容修订签发新报告；原报告与原确认保留。 */
@@ -993,7 +937,6 @@ export class ImagingRequestService {
      */
     resolution: { result: ImagingResult } | { error: unknown }
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
     const commandInput = {
       diagnosticReportId: input.diagnosticReportId,
       expectedRequestVersion: input.expectedRequestVersion,
@@ -1001,7 +944,7 @@ export class ImagingRequestService {
       reportRevision: input.reportRevision,
       requestId: input.requestId,
     }
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       authorize: () => this.#assertRole(input.context, ['administrator']),
       context: input.context,
       dataSchema: correctImagingReportResponseSchema.shape.data,
@@ -1095,7 +1038,6 @@ export class ImagingRequestService {
           reason: input.reason,
           revisionOfDiagnosticReportId: input.diagnosticReportId,
         },
-        pendingEvents,
       )
       return {
         data: {
@@ -1109,8 +1051,6 @@ export class ImagingRequestService {
         effects: [report, provenance].map(resourceEffect),
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   #assertRole(context: ActorContext, roles: readonly string[]): void {

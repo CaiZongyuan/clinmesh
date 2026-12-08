@@ -54,10 +54,11 @@ export interface SimulationOutboxHandlerDeps {
   readonly ai?: CaseSimulationAiPort | undefined
   readonly aiTimeoutMs?: number | undefined
   readonly caseSimulation: CaseSimulationPort
-  readonly diagnostics: DiagnosticsPort
+  readonly diagnostics?: DiagnosticsPort | undefined
   readonly diagnosticsRepo?: DiagnosticsRepository | undefined
   readonly generationAbortSignal?: AbortSignal | undefined
   readonly identity: IdentityPort
+  readonly pharmacyEnabled?: boolean | undefined
   readonly processLisOrder?: DiagnosticsPort['processLisOrder'] | undefined
   readonly workspaceRepo?: WorkspaceRepository | undefined
 }
@@ -93,313 +94,324 @@ export function registerSimulationOutboxHandlers(
       && deps.diagnosticsRepo.isLaboratoryRequestInProgress({ workspaceId, epoch }, requestId)
   }
 
-  return [
-    registry.register({
-      kind: 'inpatient.angiography.report',
-      schema: z.unknown(),
-      ownerModuleId,
-      handler: event => deps.diagnostics.processInpatientAngiographyEvent(
-        event,
-        resolveSystemActor(event, 'actor-lis-system', 'inpatient.angiography.publish', 'inpatient-angiography'),
-      ),
-    }),
-    registry.register({
-      kind: 'laboratory.accept-request',
-      schema: laboratoryRequestPayloadSchema,
-      ownerModuleId,
-      handler: async (event) => {
-        deps.diagnostics.acceptLaboratoryRequest({
-          context: resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.accept', 'laboratory-request'),
-          eventId: event.eventId,
-          requestId: event.payload.requestId,
-        })
-        return { status: 'completed' }
-      },
-    }),
-    registry.register({
-      kind: 'laboratory.start-request',
-      schema: laboratoryRequestPayloadSchema,
-      ownerModuleId,
-      handler: async (event) => {
-        deps.diagnostics.startLaboratoryRequest({
-          context: resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.start', 'laboratory-request'),
-          eventId: event.eventId,
-          requestId: event.payload.requestId,
-        })
-        return { status: 'completed' }
-      },
-    }),
-    registry.register({
-      kind: 'laboratory.report-request',
-      schema: laboratoryRequestPayloadSchema,
-      ownerModuleId,
-      handler: async (event) => {
-        const current = () => isLabRequestCurrent(event.workspaceId, event.epoch, event.payload.requestId)
-        if (!current()) return { status: 'completed' }
-        resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.report', 'laboratory-request')
-        const signal = deps.generationAbortSignal === undefined
-          ? AbortSignal.timeout(aiTimeoutMs)
-          : AbortSignal.any([deps.generationAbortSignal, AbortSignal.timeout(aiTimeoutMs)])
-        try {
-          const snapshot = await deps.caseSimulation.resolveLaboratoryRequest(
-            event.workspaceId,
-            event.epoch,
-            event.payload.requestId,
-            signal,
-            event.payload.generationAttempt,
-          )
-          const context = resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.report', 'laboratory-request')
-          deps.diagnostics.reportLaboratoryRequest({
-            context,
+  const unregisters: Array<() => void> = []
+  const diagnostics = deps.diagnostics
+  if (diagnostics !== undefined) {
+    unregisters.push(
+      registry.register({
+        kind: 'inpatient.angiography.report',
+        schema: z.unknown(),
+        ownerModuleId,
+        handler: event => diagnostics.processInpatientAngiographyEvent(
+          event,
+          resolveSystemActor(event, 'actor-lis-system', 'inpatient.angiography.publish', 'inpatient-angiography'),
+        ),
+      }),
+      registry.register({
+        kind: 'laboratory.accept-request',
+        schema: laboratoryRequestPayloadSchema,
+        ownerModuleId,
+        handler: async (event) => {
+          diagnostics.acceptLaboratoryRequest({
+            context: resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.accept', 'laboratory-request'),
             eventId: event.eventId,
             requestId: event.payload.requestId,
-            ...(snapshot === undefined
-              ? {}
-              : {
-                  resultSnapshot: {
-                    content: snapshot.content,
-                    inputHash: snapshot.inputHash,
-                    ...(snapshot.provenance === undefined ? {} : { provenance: snapshot.provenance }),
-                    snapshotId: snapshot.snapshotId,
-                    source: snapshot.source,
-                  },
-                }),
           })
-        } catch (error) {
-          if (error instanceof IdentityError) throw error
+          return { status: 'completed' }
+        },
+      }),
+      registry.register({
+        kind: 'laboratory.start-request',
+        schema: laboratoryRequestPayloadSchema,
+        ownerModuleId,
+        handler: async (event) => {
+          diagnostics.startLaboratoryRequest({
+            context: resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.start', 'laboratory-request'),
+            eventId: event.eventId,
+            requestId: event.payload.requestId,
+          })
+          return { status: 'completed' }
+        },
+      }),
+      registry.register({
+        kind: 'laboratory.report-request',
+        schema: laboratoryRequestPayloadSchema,
+        ownerModuleId,
+        handler: async (event) => {
+          const current = () => isLabRequestCurrent(event.workspaceId, event.epoch, event.payload.requestId)
           if (!current()) return { status: 'completed' }
-          const deferred = deps.ai?.deferOutboxOnError?.(event, error)
-          if (deferred?.status === 'ambiguous') {
-            try {
-              deps.diagnostics.failLaboratoryResultGeneration({
-                context: resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.fail-generation', 'laboratory-request'),
-                eventId: event.eventId,
-                requestId: event.payload.requestId,
-                error: { code: 'MODEL_OUTCOME_UNKNOWN', message: '模型请求结果未知，已停止自动重发。' },
-              })
-            } catch (failError) {
-              if (!(failError instanceof IdentityError)) throw failError
+          resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.report', 'laboratory-request')
+          const signal = deps.generationAbortSignal === undefined
+            ? AbortSignal.timeout(aiTimeoutMs)
+            : AbortSignal.any([deps.generationAbortSignal, AbortSignal.timeout(aiTimeoutMs)])
+          try {
+            const snapshot = await deps.caseSimulation.resolveLaboratoryRequest(
+              event.workspaceId,
+              event.epoch,
+              event.payload.requestId,
+              signal,
+              event.payload.generationAttempt,
+            )
+            const context = resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.report', 'laboratory-request')
+            diagnostics.reportLaboratoryRequest({
+              context,
+              eventId: event.eventId,
+              requestId: event.payload.requestId,
+              ...(snapshot === undefined
+                ? {}
+                : {
+                    resultSnapshot: {
+                      content: snapshot.content,
+                      inputHash: snapshot.inputHash,
+                      ...(snapshot.provenance === undefined ? {} : { provenance: snapshot.provenance }),
+                      snapshotId: snapshot.snapshotId,
+                      source: snapshot.source,
+                    },
+                  }),
+            })
+          } catch (error) {
+            if (error instanceof IdentityError) throw error
+            if (!current()) return { status: 'completed' }
+            const deferred = deps.ai?.deferOutboxOnError?.(event, error)
+            if (deferred?.status === 'ambiguous') {
+              try {
+                diagnostics.failLaboratoryResultGeneration({
+                  context: resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.fail-generation', 'laboratory-request'),
+                  eventId: event.eventId,
+                  requestId: event.payload.requestId,
+                  error: { code: 'MODEL_OUTCOME_UNKNOWN', message: '模型请求结果未知，已停止自动重发。' },
+                })
+              } catch (failError) {
+                if (!(failError instanceof IdentityError)) throw failError
+              }
             }
+            if (deferred !== undefined) return deferred
+            const failure = investigationFailure(error)
+            // 无底账或精确真值不兼容均无法通过自动重试恢复。
+            const allowAutomaticRetries = deps.ai?.automaticRetries?.(event.workspaceId) ?? true
+            if (
+              failure.code !== 'INVESTIGATION_UNSUPPORTED'
+              && failure.code !== 'INVESTIGATION_TRUTH_INCOMPATIBLE'
+              && event.attempt < 3
+              && allowAutomaticRetries
+            ) {
+              return { status: 'retryable-failed' }
+            }
+            diagnostics.failLaboratoryResultGeneration({
+              context: resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.fail-generation', 'laboratory-request'),
+              error: failure,
+              eventId: event.eventId,
+              requestId: event.payload.requestId,
+            })
           }
-          if (deferred !== undefined) return deferred
-          const failure = investigationFailure(error)
-          // 无底账或精确真值不兼容均无法通过自动重试恢复。
-          const allowAutomaticRetries = deps.ai?.automaticRetries?.(event.workspaceId) ?? true
-          if (
-            failure.code !== 'INVESTIGATION_UNSUPPORTED'
-            && failure.code !== 'INVESTIGATION_TRUTH_INCOMPATIBLE'
-            && event.attempt < 3
-            && allowAutomaticRetries
-          ) {
-            return { status: 'retryable-failed' }
+          return { status: 'completed' }
+        },
+      }),
+      registry.register({
+        kind: 'examination.accept-request',
+        schema: laboratoryRequestPayloadSchema,
+        ownerModuleId,
+        handler: async (event) => {
+          diagnostics.acceptExaminationRequest({
+            context: resolveSystemActor(event, 'actor-ris-system', 'examination-request.accept', 'examination-request'),
+            eventId: event.eventId,
+            requestId: event.payload.requestId,
+          })
+          return { status: 'completed' }
+        },
+      }),
+      registry.register({
+        kind: 'examination.start-request',
+        schema: laboratoryRequestPayloadSchema,
+        ownerModuleId,
+        handler: async (event) => {
+          diagnostics.startExaminationRequest({
+            context: resolveSystemActor(event, 'actor-ris-system', 'examination-request.start', 'examination-request'),
+            eventId: event.eventId,
+            requestId: event.payload.requestId,
+          })
+          return { status: 'completed' }
+        },
+      }),
+      registry.register({
+        kind: 'examination.report-request',
+        schema: laboratoryRequestPayloadSchema,
+        ownerModuleId,
+        handler: async (event) => {
+          const context = resolveSystemActor(event, 'actor-ris-system', 'examination-request.report', 'examination-request')
+          const requestId = event.payload.requestId
+          try {
+            const result = deps.caseSimulation.resolveExaminationRequest(event.workspaceId, event.epoch, requestId)
+            diagnostics.reportExaminationRequest({ context, eventId: event.eventId, requestId, result })
+          } catch (error) {
+            const failure = investigationFailure(error)
+            if (
+              !['INVESTIGATION_UNSUPPORTED', 'INVESTIGATION_TRUTH_INCOMPATIBLE', 'INVESTIGATION_OUTPUT_INVALID'].includes(failure.code)
+              && event.attempt < 3
+            ) {
+              return { status: 'retryable-failed' }
+            }
+            diagnostics.failExaminationRequest({
+              context: resolveSystemActor(event, 'actor-ris-system', 'examination-request.fail', 'examination-request'),
+              eventId: event.eventId,
+              requestId,
+              error: failure,
+            })
           }
-          deps.diagnostics.failLaboratoryResultGeneration({
-            context: resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.fail-generation', 'laboratory-request'),
-            error: failure,
+          return { status: 'completed' }
+        },
+      }),
+      registry.register({
+        kind: 'imaging.accept-request',
+        schema: laboratoryRequestPayloadSchema,
+        ownerModuleId,
+        handler: async (event) => {
+          diagnostics.acceptImagingRequest({
+            context: resolveSystemActor(event, 'actor-ris-system', 'imaging-request.accept', 'imaging-request'),
             eventId: event.eventId,
             requestId: event.payload.requestId,
           })
-        }
-        return { status: 'completed' }
-      },
-    }),
-    registry.register({
-      kind: 'examination.accept-request',
-      schema: laboratoryRequestPayloadSchema,
-      ownerModuleId,
-      handler: async (event) => {
-        deps.diagnostics.acceptExaminationRequest({
-          context: resolveSystemActor(event, 'actor-ris-system', 'examination-request.accept', 'examination-request'),
-          eventId: event.eventId,
-          requestId: event.payload.requestId,
-        })
-        return { status: 'completed' }
-      },
-    }),
-    registry.register({
-      kind: 'examination.start-request',
-      schema: laboratoryRequestPayloadSchema,
-      ownerModuleId,
-      handler: async (event) => {
-        deps.diagnostics.startExaminationRequest({
-          context: resolveSystemActor(event, 'actor-ris-system', 'examination-request.start', 'examination-request'),
-          eventId: event.eventId,
-          requestId: event.payload.requestId,
-        })
-        return { status: 'completed' }
-      },
-    }),
-    registry.register({
-      kind: 'examination.report-request',
-      schema: laboratoryRequestPayloadSchema,
-      ownerModuleId,
-      handler: async (event) => {
-        const context = resolveSystemActor(event, 'actor-ris-system', 'examination-request.report', 'examination-request')
-        const requestId = event.payload.requestId
-        try {
-          const result = deps.caseSimulation.resolveExaminationRequest(event.workspaceId, event.epoch, requestId)
-          deps.diagnostics.reportExaminationRequest({ context, eventId: event.eventId, requestId, result })
-        } catch (error) {
-          const failure = investigationFailure(error)
-          if (
-            !['INVESTIGATION_UNSUPPORTED', 'INVESTIGATION_TRUTH_INCOMPATIBLE', 'INVESTIGATION_OUTPUT_INVALID'].includes(failure.code)
-            && event.attempt < 3
-          ) {
-            return { status: 'retryable-failed' }
+          return { status: 'completed' }
+        },
+      }),
+      registry.register({
+        kind: 'imaging.start-request',
+        schema: laboratoryRequestPayloadSchema,
+        ownerModuleId,
+        handler: async (event) => {
+          diagnostics.startImagingRequest({
+            context: resolveSystemActor(event, 'actor-ris-system', 'imaging-request.start', 'imaging-request'),
+            eventId: event.eventId,
+            requestId: event.payload.requestId,
+          })
+          return { status: 'completed' }
+        },
+      }),
+      registry.register({
+        kind: 'imaging.report-request',
+        schema: laboratoryRequestPayloadSchema,
+        ownerModuleId,
+        handler: async (event) => {
+          resolveSystemActor(event, 'actor-ris-system', 'imaging-request.report', 'imaging-request')
+          try {
+            const result = await deps.caseSimulation.resolveImagingRequest(
+              event.workspaceId,
+              event.epoch,
+              event.payload.requestId,
+            )
+            const context = resolveSystemActor(event, 'actor-ris-system', 'imaging-request.report', 'imaging-request')
+            diagnostics.reportImagingRequest({
+              context,
+              eventId: event.eventId,
+              requestId: event.payload.requestId,
+              result,
+            })
+          } catch (error) {
+            if (error instanceof IdentityError) throw error
+            // 未准备、未覆盖或素材不可用属于确定性失败，直接落为未取得结果；其他故障最多自动尝试三次。
+            const unavailable = error instanceof ImagingResultUnavailableError
+            if (!unavailable && event.attempt < 3) return { status: 'retryable-failed' }
+            diagnostics.failImagingRequest({
+              context: resolveSystemActor(event, 'actor-ris-system', 'imaging-request.fail', 'imaging-request'),
+              error: unavailable
+                ? { code: 'IMAGING_RESULT_UNAVAILABLE', message: 'The imaging result is not available for this examination' }
+                : { code: 'IMAGING_RESULT_FAILED', message: 'The imaging result could not be produced' },
+              eventId: event.eventId,
+              requestId: event.payload.requestId,
+            })
           }
-          deps.diagnostics.failExaminationRequest({
-            context: resolveSystemActor(event, 'actor-ris-system', 'examination-request.fail', 'examination-request'),
-            eventId: event.eventId,
-            requestId,
-            error: failure,
-          })
-        }
-        return { status: 'completed' }
-      },
-    }),
-    registry.register({
-      kind: 'imaging.accept-request',
-      schema: laboratoryRequestPayloadSchema,
-      ownerModuleId,
-      handler: async (event) => {
-        deps.diagnostics.acceptImagingRequest({
-          context: resolveSystemActor(event, 'actor-ris-system', 'imaging-request.accept', 'imaging-request'),
-          eventId: event.eventId,
-          requestId: event.payload.requestId,
-        })
-        return { status: 'completed' }
-      },
-    }),
-    registry.register({
-      kind: 'imaging.start-request',
-      schema: laboratoryRequestPayloadSchema,
-      ownerModuleId,
-      handler: async (event) => {
-        deps.diagnostics.startImagingRequest({
-          context: resolveSystemActor(event, 'actor-ris-system', 'imaging-request.start', 'imaging-request'),
-          eventId: event.eventId,
-          requestId: event.payload.requestId,
-        })
-        return { status: 'completed' }
-      },
-    }),
-    registry.register({
-      kind: 'imaging.report-request',
-      schema: laboratoryRequestPayloadSchema,
-      ownerModuleId,
-      handler: async (event) => {
-        resolveSystemActor(event, 'actor-ris-system', 'imaging-request.report', 'imaging-request')
-        try {
-          const result = await deps.caseSimulation.resolveImagingRequest(
-            event.workspaceId,
-            event.epoch,
-            event.payload.requestId,
-          )
-          const context = resolveSystemActor(event, 'actor-ris-system', 'imaging-request.report', 'imaging-request')
-          deps.diagnostics.reportImagingRequest({
-            context,
-            eventId: event.eventId,
-            requestId: event.payload.requestId,
-            result,
-          })
-        } catch (error) {
-          if (error instanceof IdentityError) throw error
-          // 未准备、未覆盖或素材不可用属于确定性失败，直接落为未取得结果；其他故障最多自动尝试三次。
-          const unavailable = error instanceof ImagingResultUnavailableError
-          if (!unavailable && event.attempt < 3) return { status: 'retryable-failed' }
-          deps.diagnostics.failImagingRequest({
-            context: resolveSystemActor(event, 'actor-ris-system', 'imaging-request.fail', 'imaging-request'),
-            error: unavailable
-              ? { code: 'IMAGING_RESULT_UNAVAILABLE', message: 'The imaging result is not available for this examination' }
-              : { code: 'IMAGING_RESULT_FAILED', message: 'The imaging result could not be produced' },
+          return { status: 'completed' }
+        },
+      }),
+      registry.register({
+        kind: 'pathology.accept-request',
+        schema: laboratoryRequestPayloadSchema,
+        ownerModuleId,
+        handler: async (event) => {
+          diagnostics.acceptPathologyRequest({
+            context: resolveSystemActor(event, 'actor-pathology-system', 'pathology-request.accept', 'pathology-request'),
             eventId: event.eventId,
             requestId: event.payload.requestId,
           })
-        }
-        return { status: 'completed' }
-      },
-    }),
-    registry.register({
-      kind: 'pathology.accept-request',
-      schema: laboratoryRequestPayloadSchema,
-      ownerModuleId,
-      handler: async (event) => {
-        deps.diagnostics.acceptPathologyRequest({
-          context: resolveSystemActor(event, 'actor-pathology-system', 'pathology-request.accept', 'pathology-request'),
-          eventId: event.eventId,
-          requestId: event.payload.requestId,
-        })
-        return { status: 'completed' }
-      },
-    }),
-    registry.register({
-      kind: 'pathology.start-request',
-      schema: laboratoryRequestPayloadSchema,
-      ownerModuleId,
-      handler: async (event) => {
-        deps.diagnostics.startPathologyRequest({
-          context: resolveSystemActor(event, 'actor-pathology-system', 'pathology-request.start', 'pathology-request'),
-          eventId: event.eventId,
-          requestId: event.payload.requestId,
-        })
-        return { status: 'completed' }
-      },
-    }),
-    registry.register({
-      kind: 'pathology.report-request',
-      schema: laboratoryRequestPayloadSchema,
-      ownerModuleId,
-      handler: async (event) => {
-        resolveSystemActor(event, 'actor-pathology-system', 'pathology-request.report', 'pathology-request')
-        try {
-          const result = await deps.caseSimulation.resolvePathologyRequest(
-            event.workspaceId,
-            event.epoch,
-            event.payload.requestId,
-          )
-          const context = resolveSystemActor(event, 'actor-pathology-system', 'pathology-request.report', 'pathology-request')
-          deps.diagnostics.reportPathologyRequest({
-            context,
-            eventId: event.eventId,
-            requestId: event.payload.requestId,
-            result,
-          })
-        } catch (error) {
-          if (error instanceof IdentityError) throw error
-          // 与放射相同：未准备、未覆盖或切片不可用直接落为未取得结果；其他故障最多自动尝试三次。
-          const unavailable = error instanceof PathologyResultUnavailableError
-          if (!unavailable && event.attempt < 3) return { status: 'retryable-failed' }
-          deps.diagnostics.failPathologyRequest({
-            context: resolveSystemActor(event, 'actor-pathology-system', 'pathology-request.fail', 'pathology-request'),
-            error: unavailable
-              ? { code: 'PATHOLOGY_RESULT_UNAVAILABLE', message: 'The pathology result is not available for this consultation' }
-              : { code: 'PATHOLOGY_RESULT_FAILED', message: 'The pathology result could not be produced' },
+          return { status: 'completed' }
+        },
+      }),
+      registry.register({
+        kind: 'pathology.start-request',
+        schema: laboratoryRequestPayloadSchema,
+        ownerModuleId,
+        handler: async (event) => {
+          diagnostics.startPathologyRequest({
+            context: resolveSystemActor(event, 'actor-pathology-system', 'pathology-request.start', 'pathology-request'),
             eventId: event.eventId,
             requestId: event.payload.requestId,
           })
-        }
-        return { status: 'completed' }
-      },
-    }),
-    registry.register({
-      kind: 'lis.process-order',
-      schema: lisPayloadSchema,
-      ownerModuleId,
-      handler: async (event) => {
-        const handleLisOrder = deps.processLisOrder ?? (input => deps.diagnostics.processLisOrder(input))
-        handleLisOrder({
-          context: resolveSystemActor(event, 'actor-lis-system', 'lis.process-order', 'service-request'),
-          eventId: event.eventId,
-          payload: event.payload,
-        })
-        return { status: 'completed' }
-      },
-    }),
-    registry.register({
-      kind: 'pharmacy.ready',
-      schema: pharmacyPayloadSchema,
-      ownerModuleId,
-      handler: async () => ({ status: 'completed' }),
-    }),
-  ]
+          return { status: 'completed' }
+        },
+      }),
+      registry.register({
+        kind: 'pathology.report-request',
+        schema: laboratoryRequestPayloadSchema,
+        ownerModuleId,
+        handler: async (event) => {
+          resolveSystemActor(event, 'actor-pathology-system', 'pathology-request.report', 'pathology-request')
+          try {
+            const result = await deps.caseSimulation.resolvePathologyRequest(
+              event.workspaceId,
+              event.epoch,
+              event.payload.requestId,
+            )
+            const context = resolveSystemActor(event, 'actor-pathology-system', 'pathology-request.report', 'pathology-request')
+            diagnostics.reportPathologyRequest({
+              context,
+              eventId: event.eventId,
+              requestId: event.payload.requestId,
+              result,
+            })
+          } catch (error) {
+            if (error instanceof IdentityError) throw error
+            // 与放射相同：未准备、未覆盖或切片不可用直接落为未取得结果；其他故障最多自动尝试三次。
+            const unavailable = error instanceof PathologyResultUnavailableError
+            if (!unavailable && event.attempt < 3) return { status: 'retryable-failed' }
+            diagnostics.failPathologyRequest({
+              context: resolveSystemActor(event, 'actor-pathology-system', 'pathology-request.fail', 'pathology-request'),
+              error: unavailable
+                ? { code: 'PATHOLOGY_RESULT_UNAVAILABLE', message: 'The pathology result is not available for this consultation' }
+                : { code: 'PATHOLOGY_RESULT_FAILED', message: 'The pathology result could not be produced' },
+              eventId: event.eventId,
+              requestId: event.payload.requestId,
+            })
+          }
+          return { status: 'completed' }
+        },
+      }),
+      registry.register({
+        kind: 'lis.process-order',
+        schema: lisPayloadSchema,
+        ownerModuleId,
+        handler: async (event) => {
+          const handleLisOrder = deps.processLisOrder ?? (input => diagnostics.processLisOrder(input))
+          handleLisOrder({
+            context: resolveSystemActor(event, 'actor-lis-system', 'lis.process-order', 'service-request'),
+            eventId: event.eventId,
+            payload: event.payload,
+          })
+          return { status: 'completed' }
+        },
+      }),
+    )
+  }
+
+  if (deps.pharmacyEnabled !== false) {
+    unregisters.push(
+      registry.register({
+        kind: 'pharmacy.ready',
+        schema: pharmacyPayloadSchema,
+        ownerModuleId,
+        handler: async () => ({ status: 'completed' }),
+      }),
+    )
+  }
+
+  return unregisters
 }

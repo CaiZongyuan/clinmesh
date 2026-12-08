@@ -105,6 +105,11 @@ export interface IdentityPort {
   seedSyntheticAccounts(input: SeedSyntheticAccountsInput): Promise<void>
   selectRole(headers: Headers, practitionerRoleId: string): Promise<ResolvedSessionContext>
   resolveSessionContext(headers: Headers): Promise<ResolvedSessionContext>
+  listBootstrapAccounts?(): readonly {
+    readonly roleCode: string
+    readonly name: string
+    readonly practitionerId: string
+  }[]
 }
 
 export const IDENTITY_PORT = createPortToken<IdentityPort>('identity.service', {

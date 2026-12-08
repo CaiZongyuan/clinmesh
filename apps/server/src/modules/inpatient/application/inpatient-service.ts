@@ -2,7 +2,6 @@ import type {
   ActorContext,
   CommandEffect,
   CommandTransaction,
-  DomainEventBus,
   OutboxHandlerInput,
   RepositoryContext,
 } from '../../../kernel/index.ts'
@@ -58,14 +57,6 @@ export class InpatientModuleService implements InpatientPort {
       this.surgery,
       this.pciSelection,
     )
-  }
-
-  attachEventBus(eventBus: DomainEventBus): void {
-    this.unit.events.attach(eventBus)
-  }
-
-  detachEventBus(): void {
-    this.unit.events.detach()
   }
 
   attachDrgBridge(bridge: InpatientDrgBridgePort | undefined): void {

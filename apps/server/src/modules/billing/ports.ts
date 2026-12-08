@@ -988,3 +988,99 @@ export interface BillingPort extends BillingInvestigationPort, BillingPharmacyPo
 }
 
 export const BILLING_PORT = createPortToken<BillingPort>('billing.port', { owner: 'billing' })
+
+export interface BillingOutpatientPeerPort {
+  readCaseBinding(context: RepositoryContext, caseId: string): BillingOutpatientCaseBinding | undefined
+  readCaseBindingsByIds(context: RepositoryContext, caseIds: readonly string[]): Map<string, BillingOutpatientCaseBinding>
+  listCaseIdsForScenarioRun(context: ActorContext): string[]
+  updateCaseStatusAwaitingPaymentFollowUp(
+    context: RepositoryContext,
+    input: { readonly caseId: string; readonly status: string; readonly updatedAt: string },
+  ): void
+  completeScenarioIfReady(context: ActorContext): CommandEffect[]
+}
+
+export interface BillingDiagnosticsPeerPort {
+  readPaymentOwnerIdentity(
+    context: RepositoryContext,
+    ownerId: string,
+  ): { readonly patientId: string; readonly encounterId: string; readonly outpatientId: string | null } | undefined
+  readInvestigationRequestState(
+    context: RepositoryContext,
+    requestId: string,
+  ): {
+    readonly status: 'issued' | 'accepted' | 'in-progress' | 'generation-failed' | 'reported' | 'acknowledged' | 'cancelled'
+    readonly requestKind: 'laboratory' | 'imaging' | 'pathology' | 'examination'
+  } | undefined
+  readInvestigationRequestAdmissionId(context: RepositoryContext, requestId: string): string | null | undefined
+  listCancelledInvestigationRequestIds(context: RepositoryContext): Set<string>
+}
+
+export interface BillingPharmacyPeerPort {
+  listPrescriptionItems(context: RepositoryContext, prescriptionId: string): BillingPrescriptionItemRow[]
+  listWithdrawnPrescriptionIds(context: RepositoryContext): Set<string>
+  readPrescriptionPaymentState(
+    context: RepositoryContext,
+    prescriptionId: string,
+  ): { readonly status: string; readonly withdrawn: boolean } | undefined
+  listPrescriptionChargeLines(context: RepositoryContext, prescriptionId: string): BillingPrescriptionChargeLine[]
+  markPrescriptionPaid(context: RepositoryContext, prescriptionId: string): void
+}
+
+export interface BillingScopeLookupPort {
+  findChargeRecordCaseId(context: RepositoryContext, chargeItemId: string): string | undefined
+  findCollectionTransactionScope(
+    context: RepositoryContext,
+    paymentId: string,
+  ):
+    | { readonly ownerKind: string; readonly ownerId: string; readonly patientId: string; readonly encounterId: string }
+    | { readonly allocatedCaseId: string }
+    | undefined
+  findPaymentPreviewCaseId(context: RepositoryContext, previewId: string): string | undefined
+  findMultiChargePaymentPreviewScope(
+    context: RepositoryContext,
+    previewId: string,
+  ): { readonly caseId: string; readonly patientId: string; readonly encounterId: string } | undefined
+  findInsuranceEventScope(
+    context: RepositoryContext,
+    eventId: string,
+  ): { readonly patientId: string; readonly targetKind: string; readonly targetId: string } | undefined
+  findOutpatientRefundPreviewScope(
+    context: RepositoryContext,
+    previewId: string,
+  ): { readonly paymentId: string; readonly chargeItemId: string } | undefined
+  findRefundTransactionScope(
+    context: RepositoryContext,
+    refundId: string,
+  ): { readonly ownerKind: string; readonly ownerId: string; readonly sourceKind: string; readonly sourceId: string } | undefined
+}
+
+export const BILLING_OUTPATIENT_PEER_PORT = createPortToken<BillingOutpatientPeerPort>(
+  'billing.outpatient-peer',
+  { owner: 'billing', description: 'Consumer-defined outpatient read/status bridge implemented by outpatient' },
+)
+
+export const BILLING_DIAGNOSTICS_PEER_PORT = createPortToken<BillingDiagnosticsPeerPort>(
+  'billing.diagnostics-peer',
+  { owner: 'billing', description: 'Consumer-defined diagnostics read bridge implemented by diagnostics' },
+)
+
+export const BILLING_PHARMACY_PEER_PORT = createPortToken<BillingPharmacyPeerPort>(
+  'billing.pharmacy-peer',
+  { owner: 'billing', description: 'Consumer-defined pharmacy read/paid bridge implemented by pharmacy' },
+)
+
+export const BILLING_INPATIENT_CONTEXT_PORT = createPortToken<BillingInpatientContextPort>(
+  'billing.inpatient-context',
+  { owner: 'billing', description: 'Consumer-defined inpatient context bridge implemented by inpatient' },
+)
+
+export const BILLING_SIMULATOR_PORT = createPortToken<BillingSimulatorPort>(
+  'billing.simulator',
+  { owner: 'billing', description: 'Consumer-defined sandbox payment simulator rule port implemented by case-simulation' },
+)
+
+export const BILLING_SCOPE_LOOKUP_PORT = createPortToken<BillingScopeLookupPort>(
+  'billing.scope-lookup',
+  { owner: 'billing', description: 'Read-only billing scope lookups for agent-runtime patient scope guard' },
+)

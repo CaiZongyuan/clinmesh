@@ -5,8 +5,6 @@ import type { BillingInvestigationPort } from '../../billing/ports.ts'
 import type { ClinicalRequestPolicy, ClinicalRequestStatus } from '../domain/request-policies.ts'
 import type { DiagnosticsRepository } from '../infra/diagnostics-repository.ts'
 import {
-  DIAGNOSTICS_REPORT_ACKNOWLEDGED_EVENT,
-  DIAGNOSTICS_REQUEST_STATUS_CHANGED_EVENT,
   type ClinicalRequestRow,
   type DiagnosticsContextPort,
   type ReportAcknowledgement,
@@ -16,17 +14,12 @@ import {
   inpatientRequestOwnerFromPort,
   recordInpatientInvestigationChargeFromPorts,
 } from './clinical-request-context.ts'
-import {
-  createDiagnosticsWorkflowError,
-  type DiagnosticsEventPublisher,
-  type PendingDiagnosticsEvent,
-} from './diagnostics-events.ts'
+import { createDiagnosticsWorkflowError } from './diagnostics-events.ts'
 
 export interface ClinicalRequestKernelOptions {
   readonly repository: DiagnosticsRepository
   readonly contextPort: DiagnosticsContextPort
   readonly billing: BillingInvestigationPort
-  readonly events?: DiagnosticsEventPublisher
 }
 
 /**
@@ -38,13 +31,11 @@ export class ClinicalRequestKernel {
   readonly #repository: DiagnosticsRepository
   readonly #contextPort: DiagnosticsContextPort
   readonly #billing: BillingInvestigationPort
-  readonly #events: DiagnosticsEventPublisher | undefined
 
   constructor(options: ClinicalRequestKernelOptions) {
     this.#repository = options.repository
     this.#contextPort = options.contextPort
     this.#billing = options.billing
-    this.#events = options.events
   }
 
   /** 全部未取消申请的状态，与申请类型无关，供完诊门禁汇总。 */
@@ -133,7 +124,6 @@ export class ClinicalRequestKernel {
     context: ActorContext,
     request: ClinicalRequestRow,
     input: { expectedRequestVersion: number; now: string; reasonCode: string },
-    pendingEvents?: PendingDiagnosticsEvent[],
   ): { serviceRequest: FhirResource; task: FhirResource; version: number; chargeEffects: CommandEffect[] } {
     this.#contextPort.assertInpatientRecordWritable(context, request.case_id)
     if (request.version !== input.expectedRequestVersion) {
@@ -197,20 +187,6 @@ export class ClinicalRequestKernel {
       cancelledAt: input.now,
     })
     if (!changed) throw this.#versionChanged(policy)
-    this.#events?.record(
-      pendingEvents,
-      DIAGNOSTICS_REQUEST_STATUS_CHANGED_EVENT,
-      {
-        requestId: request.request_id,
-        caseId: request.case_id,
-        kind: policy.kind,
-        fromStatus: request.status,
-        toStatus: 'cancelled',
-        version,
-        reason: input.reasonCode,
-      },
-      { workspaceId: context.workspaceId, epoch: context.epoch, occurredAt: input.now },
-    )
     return { serviceRequest: updatedServiceRequest, task: updatedTask, version, chargeEffects }
   }
 
@@ -221,7 +197,6 @@ export class ClinicalRequestKernel {
     context: ActorContext,
     request: ClinicalRequestRow,
     now: string,
-    pendingEvents?: PendingDiagnosticsEvent[],
   ): { status: 'accepted'; task: FhirResource } | { status: 'cancelled' } {
     this.#contextPort.assertInpatientRecordWritable(context, request.case_id)
     if (request.status === 'cancelled') return { status: 'cancelled' }
@@ -254,19 +229,6 @@ export class ClinicalRequestKernel {
       kind: policy.outbox.start,
       payload: { requestId: request.request_id },
     })
-    this.#events?.record(
-      pendingEvents,
-      DIAGNOSTICS_REQUEST_STATUS_CHANGED_EVENT,
-      {
-        requestId: request.request_id,
-        caseId: request.case_id,
-        kind: policy.kind,
-        fromStatus: request.status,
-        toStatus: 'accepted',
-        version: request.version + 1,
-      },
-      { workspaceId: context.workspaceId, epoch: context.epoch, occurredAt: now },
-    )
     return { status: 'accepted', task: updatedTask }
   }
 
@@ -276,7 +238,6 @@ export class ClinicalRequestKernel {
     context: ActorContext,
     request: ClinicalRequestRow,
     input: { enqueueReport: boolean; now: string },
-    pendingEvents?: PendingDiagnosticsEvent[],
   ): FhirResource {
     this.#contextPort.assertInpatientRecordWritable(context, request.case_id)
     if (request.status !== 'accepted') {
@@ -312,19 +273,6 @@ export class ClinicalRequestKernel {
         payload: { requestId: request.request_id },
       })
     }
-    this.#events?.record(
-      pendingEvents,
-      DIAGNOSTICS_REQUEST_STATUS_CHANGED_EVENT,
-      {
-        requestId: request.request_id,
-        caseId: request.case_id,
-        kind: policy.kind,
-        fromStatus: request.status,
-        toStatus: 'in-progress',
-        version: request.version + 1,
-      },
-      { workspaceId: context.workspaceId, epoch: context.epoch, occurredAt: input.now },
-    )
     return updatedTask
   }
 
@@ -341,7 +289,6 @@ export class ClinicalRequestKernel {
       serviceRequest: FhirResource
       task: FhirResource
     },
-    pendingEvents?: PendingDiagnosticsEvent[],
   ): { serviceRequest: FhirResource; task: FhirResource; chargeEffects: CommandEffect[] } {
     this.#contextPort.assertInpatientRecordWritable(context, request.case_id)
     const completedServiceRequest = transaction.fhir.update(context, {
@@ -376,20 +323,6 @@ export class ClinicalRequestKernel {
       request.request_id,
       input.now,
     )
-    this.#events?.record(
-      pendingEvents,
-      DIAGNOSTICS_REQUEST_STATUS_CHANGED_EVENT,
-      {
-        requestId: request.request_id,
-        caseId: request.case_id,
-        kind: policy.kind,
-        fromStatus: request.status,
-        toStatus: 'reported',
-        version: request.version + 1,
-        diagnosticReportId: input.diagnosticReportId,
-      },
-      { workspaceId: context.workspaceId, epoch: context.epoch, occurredAt: input.now },
-    )
     return { serviceRequest: completedServiceRequest, task: completedTask, chargeEffects }
   }
 
@@ -400,7 +333,6 @@ export class ClinicalRequestKernel {
     context: ActorContext,
     request: ClinicalRequestRow,
     input: { error: { code: string; message: string }; now: string },
-    pendingEvents?: PendingDiagnosticsEvent[],
   ): FhirResource | undefined {
     this.#contextPort.assertInpatientRecordWritable(context, request.case_id)
     if (request.status === 'generation-failed') return undefined
@@ -426,20 +358,6 @@ export class ClinicalRequestKernel {
       errorMessage: input.error.message,
     })
     if (!changed) throw this.#versionChanged(policy)
-    this.#events?.record(
-      pendingEvents,
-      DIAGNOSTICS_REQUEST_STATUS_CHANGED_EVENT,
-      {
-        requestId: request.request_id,
-        caseId: request.case_id,
-        kind: policy.kind,
-        fromStatus: request.status,
-        toStatus: 'generation-failed',
-        version: request.version + 1,
-        reason: input.error.code,
-      },
-      { workspaceId: context.workspaceId, epoch: context.epoch, occurredAt: input.now },
-    )
     return failedTask
   }
 
@@ -470,7 +388,6 @@ export class ClinicalRequestKernel {
     context: ActorContext,
     request: ClinicalRequestRow,
     now: string,
-    pendingEvents?: PendingDiagnosticsEvent[],
   ): FhirResource {
     this.#contextPort.assertInpatientRecordWritable(context, request.case_id)
     this.#billing.assertReleasedOutpatientInvestigation(context, request.request_id)
@@ -496,19 +413,6 @@ export class ClinicalRequestKernel {
         ...(policy.kind === 'laboratory' ? { generationAttempt: request.version + 1 } : {}),
       },
     })
-    this.#events?.record(
-      pendingEvents,
-      DIAGNOSTICS_REQUEST_STATUS_CHANGED_EVENT,
-      {
-        requestId: request.request_id,
-        caseId: request.case_id,
-        kind: policy.kind,
-        fromStatus: request.status,
-        toStatus: 'in-progress',
-        version: request.version + 1,
-      },
-      { workspaceId: context.workspaceId, epoch: context.epoch, occurredAt: now },
-    )
     return retriedTask
   }
 
@@ -527,7 +431,6 @@ export class ClinicalRequestKernel {
       expectedRequestVersion: number
       now: string
     },
-    pendingEvents?: PendingDiagnosticsEvent[],
   ): ReportAcknowledgement {
     const practitionerId = context.practitionerId
     if (practitionerId === undefined || !this.#canManage(context, request)) {
@@ -596,35 +499,6 @@ export class ClinicalRequestKernel {
       acknowledgedAt: input.now,
     })
     if (!changed) throw this.#versionChanged(policy)
-    this.#events?.record(
-      pendingEvents,
-      DIAGNOSTICS_REQUEST_STATUS_CHANGED_EVENT,
-      {
-        requestId: request.request_id,
-        caseId: request.case_id,
-        kind: policy.kind,
-        fromStatus: request.status,
-        toStatus: 'acknowledged',
-        version: nextVersion,
-        diagnosticReportId: input.diagnosticReportId,
-      },
-      { workspaceId: context.workspaceId, epoch: context.epoch, occurredAt: input.now },
-    )
-    this.#events?.record(
-      pendingEvents,
-      DIAGNOSTICS_REPORT_ACKNOWLEDGED_EVENT,
-      {
-        acknowledgementId,
-        requestId: request.request_id,
-        caseId: request.case_id,
-        kind: policy.kind,
-        diagnosticReportId: input.diagnosticReportId,
-        acknowledgedBy: practitionerId,
-        acknowledgedAt: input.now,
-        requestVersion: nextVersion,
-      },
-      { workspaceId: context.workspaceId, epoch: context.epoch, occurredAt: input.now },
-    )
     return {
       acknowledgedAt: input.now,
       acknowledgedBy: practitionerId,
@@ -648,7 +522,6 @@ export class ClinicalRequestKernel {
       reason: string
       revisionOfDiagnosticReportId: string
     },
-    pendingEvents?: PendingDiagnosticsEvent[],
   ): void {
     this.#contextPort.assertInpatientRecordWritable(context, request.case_id)
     this.#repository.insertReportRevision(context, {
@@ -669,21 +542,6 @@ export class ClinicalRequestKernel {
       reportedAt: input.now,
     })
     if (!changed) throw this.#versionChanged(policy)
-    this.#events?.record(
-      pendingEvents,
-      DIAGNOSTICS_REQUEST_STATUS_CHANGED_EVENT,
-      {
-        requestId: request.request_id,
-        caseId: request.case_id,
-        kind: policy.kind,
-        fromStatus: request.status,
-        toStatus: 'reported',
-        version: request.version + 1,
-        diagnosticReportId: input.diagnosticReportId,
-        reason: input.reason,
-      },
-      { workspaceId: context.workspaceId, epoch: context.epoch, occurredAt: input.now },
-    )
   }
 
   #versionChanged(policy: ClinicalRequestPolicy): Error {

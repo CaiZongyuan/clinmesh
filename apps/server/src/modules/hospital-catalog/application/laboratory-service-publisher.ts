@@ -310,17 +310,17 @@ function isLaboratoryCnTestRecord(
 type ServiceDraft = Omit<LaboratoryServiceSnapshot, 'version'>
 
 export class LaboratoryServicePublisher {
-  readonly #canResume: ((workspaceId: string, taskId: string) => boolean) | undefined
+  #canResume: ((workspaceId: string, taskId: string) => boolean) | undefined
   readonly #contextStatus: (context: ActorContext) => string
   readonly #commands: CommandExecutor
   readonly #catalogRepo: HospitalCatalogRepository
   readonly #workspaces: WorkspaceRepository
   readonly #resolveVirtualTime: (context: ActorContext) => string
-  readonly #model: string | undefined
-  readonly #models: LaboratoryPublisherModelBindingPort | undefined
-  readonly #isModelTaskOutcomeUnknown: (error: unknown) => boolean
-  readonly #modelUsageControlFailure: (error: unknown) => unknown
-  readonly #provider: JsonChatCompletionsProvider | undefined
+  #model: string | undefined
+  #models: LaboratoryPublisherModelBindingPort | undefined
+  #isModelTaskOutcomeUnknown: (error: unknown) => boolean
+  #modelUsageControlFailure: (error: unknown) => unknown
+  #provider: JsonChatCompletionsProvider | undefined
   readonly #publications: LaboratoryServicePublicationRepository
   readonly #referenceData: ReferenceDataService
 
@@ -353,6 +353,31 @@ export class LaboratoryServicePublisher {
     this.#provider = input.provider
     this.#publications = input.publications
     this.#referenceData = input.referenceData
+  }
+
+  attachModelExecution(options: {
+    readonly canResume?: (workspaceId: string, taskId: string) => boolean
+    readonly isModelTaskOutcomeUnknown?: (error: unknown) => boolean
+    readonly model?: string
+    readonly models?: LaboratoryPublisherModelBindingPort
+    readonly modelUsageControlFailure?: (error: unknown) => unknown
+    readonly provider?: JsonChatCompletionsProvider
+  } | undefined): void {
+    if (options === undefined) {
+      this.#canResume = () => true
+      this.#isModelTaskOutcomeUnknown = () => false
+      this.#model = undefined
+      this.#models = undefined
+      this.#modelUsageControlFailure = () => undefined
+      this.#provider = undefined
+      return
+    }
+    if (options.canResume !== undefined) this.#canResume = options.canResume
+    if (options.isModelTaskOutcomeUnknown !== undefined) this.#isModelTaskOutcomeUnknown = options.isModelTaskOutcomeUnknown
+    if (options.model !== undefined) this.#model = options.model
+    if (options.models !== undefined) this.#models = options.models
+    if (options.modelUsageControlFailure !== undefined) this.#modelUsageControlFailure = options.modelUsageControlFailure
+    if (options.provider !== undefined) this.#provider = options.provider
   }
 
   listActivePublicationJobIds(workspaceId: string, epoch: string): readonly string[] {

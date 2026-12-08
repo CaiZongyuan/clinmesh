@@ -137,18 +137,26 @@ export class PatientPersonaService {
   constructor(input: PatientPersonaServiceOptions) {
     this.#ai = input.ai
     this.#briefs = input.briefs
-    this.#canResume = input.canResume ?? input.ai?.canResumeTask
+    this.#canResume = input.canResume
     this.#cases = input.cases
     this.#commands = input.commands
-    this.#contextStatus = input.contextStatus ?? input.ai?.contextStatus ?? (() => 'active')
+    this.#contextStatus = input.contextStatus ?? (actor => this.#ai?.contextStatus?.(actor) ?? 'active')
     this.#model = input.model
     this.#profiles = input.profiles
-    this.#provider = input.provider ?? input.ai?.chatCompletions
+    this.#provider = input.provider
+  }
+
+  #resolveProvider(): JsonChatCompletionsProvider | undefined {
+    return this.#provider ?? this.#ai?.chatCompletions
+  }
+
+  #resolveCanResume(): ((workspaceId: string, taskId: string) => boolean) | undefined {
+    return this.#canResume ?? this.#ai?.canResumeTask
   }
 
   async enqueue(input: { caseId: string; context: ActorContext; idempotencyKey: string }) {
     this.#assertAdministrator(input.context)
-    if (this.#provider === undefined || this.#model === undefined) {
+    if (this.#resolveProvider() === undefined || this.#model === undefined) {
       throw new PatientPersonaError('PROVIDER_NOT_AVAILABLE', 'Patient Persona generation is not configured')
     }
     if (this.#cases.get(input.context.workspaceId, input.caseId) === undefined) {
@@ -326,9 +334,10 @@ export class PatientPersonaService {
   }
 
   async processNext(signal?: AbortSignal): Promise<PatientPersonaJob | undefined> {
-    const claimed = this.#briefs.claimNext(new Date().toISOString(), this.#canResume)
+    const claimed = this.#briefs.claimNext(new Date().toISOString(), this.#resolveCanResume())
     if (claimed === undefined) return undefined
-    if (this.#provider === undefined) {
+    const provider = this.#resolveProvider()
+    if (provider === undefined) {
       return this.#fail(claimed, {
         code: 'PROVIDER_NOT_AVAILABLE',
         message: 'Patient Persona generation is not configured',
@@ -362,7 +371,7 @@ export class PatientPersonaService {
         hiddenResources: generation.hiddenResources,
         model: claimed.model,
         payload: generation.payload,
-        provider: this.#provider,
+        provider,
         ...(signal === undefined ? {} : { signal }),
         visibleResources: generation.visibleResources,
       })

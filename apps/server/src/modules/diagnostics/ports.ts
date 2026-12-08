@@ -60,17 +60,17 @@ import { z } from 'zod'
 import {
   createInTransactionHookToken,
   createPortToken,
-  defineDomainEvent,
   type ActorContext,
   type CommandEffect,
   type CommandResponse,
   type CommandTransaction,
-  type DomainEventBus,
   type ExpectedVersionConflictError,
   type OutboxHandlerInput,
   type OutboxHandlerResult,
   type RepositoryContext,
 } from '../../kernel/index.ts'
+import type { ImagingAssetLibrary } from '../../infrastructure/imaging-assets/imaging-asset-library.ts'
+import type { PathologyAssetLibrary } from '../../infrastructure/imaging-assets/pathology-asset-library.ts'
 import type {
   ClinicalRequestKind,
   ClinicalRequestPolicy,
@@ -123,7 +123,7 @@ export class ImagingStudyReadError extends Error {
   }
 }
 
-// ── Typed Domain Events ─────────────────────────────────────────────────────
+// ── Clinical Request Schemas ────────────────────────────────────────────────
 
 export const clinicalRequestKindSchema = z.enum(['laboratory', 'imaging', 'pathology', 'examination'])
 export const clinicalRequestStatusSchema = z.enum([
@@ -135,85 +135,6 @@ export const clinicalRequestStatusSchema = z.enum([
   'acknowledged',
   'cancelled',
 ])
-
-export const diagnosticsRequestCreatedPayloadSchema = z.object({
-  requestId: z.string().min(1),
-  caseId: z.string().min(1),
-  encounterId: z.string().min(1),
-  kind: clinicalRequestKindSchema,
-  scope: z.enum(['outpatient', 'inpatient']),
-  serviceRequestId: z.string().min(1),
-  executionTaskId: z.string().min(1),
-  catalogItemId: z.string().min(1),
-  authoredBy: z.string().min(1),
-}).strict()
-
-export const diagnosticsRequestStatusChangedPayloadSchema = z.object({
-  requestId: z.string().min(1),
-  caseId: z.string().min(1),
-  kind: clinicalRequestKindSchema,
-  fromStatus: clinicalRequestStatusSchema,
-  toStatus: clinicalRequestStatusSchema,
-  version: z.number().int().positive(),
-  diagnosticReportId: z.string().min(1).optional(),
-  reason: z.string().min(1).optional(),
-}).strict()
-
-export const diagnosticsReportAcknowledgedPayloadSchema = z.object({
-  acknowledgementId: z.string().min(1),
-  requestId: z.string().min(1),
-  caseId: z.string().min(1),
-  kind: clinicalRequestKindSchema,
-  diagnosticReportId: z.string().min(1),
-  acknowledgedBy: z.string().min(1),
-  acknowledgedAt: z.iso.datetime({ offset: true }),
-  requestVersion: z.number().int().positive(),
-}).strict()
-
-export const diagnosticsAngiographyRecordedPayloadSchema = z.object({
-  reportId: z.string().min(1),
-  admissionId: z.string().min(1),
-  procedureId: z.string().min(1),
-  status: z.enum(['processing', 'final', 'partial', 'unavailable']),
-  version: z.number().int().positive(),
-  issuedAt: z.iso.datetime({ offset: true }).nullable(),
-}).strict()
-
-export type DiagnosticsRequestCreatedPayload = z.infer<typeof diagnosticsRequestCreatedPayloadSchema>
-export type DiagnosticsRequestStatusChangedPayload = z.infer<typeof diagnosticsRequestStatusChangedPayloadSchema>
-export type DiagnosticsReportAcknowledgedPayload = z.infer<typeof diagnosticsReportAcknowledgedPayloadSchema>
-export type DiagnosticsAngiographyRecordedPayload = z.infer<typeof diagnosticsAngiographyRecordedPayloadSchema>
-
-export const DIAGNOSTICS_REQUEST_CREATED_EVENT = defineDomainEvent(
-  'diagnostics.request.created',
-  diagnosticsRequestCreatedPayloadSchema,
-  { producerModuleId: 'diagnostics' },
-)
-
-export const DIAGNOSTICS_REQUEST_STATUS_CHANGED_EVENT = defineDomainEvent(
-  'diagnostics.request.status_changed',
-  diagnosticsRequestStatusChangedPayloadSchema,
-  { producerModuleId: 'diagnostics' },
-)
-
-export const DIAGNOSTICS_REPORT_ACKNOWLEDGED_EVENT = defineDomainEvent(
-  'diagnostics.report.acknowledged',
-  diagnosticsReportAcknowledgedPayloadSchema,
-  { producerModuleId: 'diagnostics' },
-)
-
-export const DIAGNOSTICS_ANGIOGRAPHY_RECORDED_EVENT = defineDomainEvent(
-  'diagnostics.angiography.recorded',
-  diagnosticsAngiographyRecordedPayloadSchema,
-  { producerModuleId: 'diagnostics' },
-)
-
-export const DIAGNOSTICS_DOMAIN_EVENTS = [
-  DIAGNOSTICS_REQUEST_CREATED_EVENT,
-  DIAGNOSTICS_REQUEST_STATUS_CHANGED_EVENT,
-  DIAGNOSTICS_REPORT_ACKNOWLEDGED_EVENT,
-  DIAGNOSTICS_ANGIOGRAPHY_RECORDED_EVENT,
-] as const
 
 // ── In-Transaction Hooks ────────────────────────────────────────────────────
 
@@ -489,8 +410,9 @@ export interface DiagnosticsExternalResolversPort {
 // ── Public DiagnosticsPort ──────────────────────────────────────────────────
 
 export interface DiagnosticsPort {
-  attachEventBus(eventBus: DomainEventBus): void
-  detachEventBus(): void
+  // Asset readiness & baseline service seeding helpers
+  imagingReadyExamCodes?(): Promise<ReadonlySet<ImagingExamCode>>
+  ensureBaselineServices?(): void
 
   // Shared clinical request kernel helpers
   openRequestStatuses(context: ActorContext, caseId: string): ClinicalRequestStatus[]
@@ -1074,3 +996,120 @@ export const DIAGNOSTICS_PORT = createPortToken<DiagnosticsPort>('diagnostics.se
   owner: 'diagnostics',
   description: 'Shared ClinicalRequestKernel, laboratory, functional examination, imaging, pathology, inpatient investigations, and coronary angiography',
 })
+
+// ── Consumer-Defined Peer & Reverse Ports ───────────────────────────────────
+
+export interface DiagnosticsOutpatientPeerPort extends DiagnosticsOutpatientHostPort {
+  assertOutpatientOrderPrerequisites(context: ActorContext, caseId: string): void
+}
+
+export interface DiagnosticsInpatientPeerPort extends DiagnosticsInpatientHostPort {
+  readInpatientAdmissionOwner(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): DiagnosticsInpatientAdmissionOwner | undefined
+  assertInpatientRecordWritable(context: ActorContext, caseId: string): void
+}
+
+/**
+ * Consumer-defined sandbox simulation resolver port owned by `diagnostics` and
+ * provided by `case-simulation` in `sandbox` mode only (never imported statically
+ * from `case-simulation`).
+ */
+export interface DiagnosticSimulationResolverPort {
+  imagingStudyAvailable(workspaceId: string, epoch: string, requestId: string): Promise<boolean>
+  imagingResolveCorrection(
+    workspaceId: string,
+    epoch: string,
+    requestId: string,
+    reportRevision: number,
+  ): Promise<{ result: ImagingResult } | { error: unknown }>
+  pathologyOffering(
+    context: ActorContext,
+    target: { outpatientCaseId: string } | { encounterId: string },
+  ): Promise<{
+    readyExamCodes: ReadonlySet<PathologyExamCode>
+    sourceProcedures: ReadonlyMap<PathologyExamCode, PathologySourceProcedure[]>
+  }>
+  pathologyStudyAvailable(workspaceId: string, epoch: string, requestId: string): Promise<boolean>
+  pathologyResolveCorrection(
+    workspaceId: string,
+    epoch: string,
+    requestId: string,
+    reportRevision: number,
+  ): Promise<{ result: PathologyResult } | { error: unknown }>
+  hasMaterializedSyntheticCase(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): boolean
+  readScenarioHiddenFact(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    factCode: string,
+  ): string | undefined
+  readSyntheticCaseTruthForSimulator(
+    workspaceId: string,
+    sourceCaseId: string,
+  ): { readonly hiddenResources?: ReadonlyArray<{ readonly resource: unknown }> } | undefined
+  generationCapabilityForCase?: (
+    workspaceId: string,
+    epoch: string,
+    outpatientCaseId: string,
+    concept: z.infer<typeof referenceConceptSnapshotSchema>,
+  ) => InvestigationGenerationCapability
+}
+
+export interface DiagnosticsScopeLookupPort {
+  findRequestScopeByServiceRequestId(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    serviceRequestId: string,
+  ): { readonly caseId: string } | undefined
+  findRequestScopeByRequestId(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    requestId: string,
+  ): { readonly caseId: string; readonly diagnosticReportId: string | null } | undefined
+}
+
+export interface DiagnosticsAssetLibrariesPort {
+  readonly imagingLibrary: ImagingAssetLibrary
+  readonly pathologyLibrary: PathologyAssetLibrary
+}
+
+export const DIAGNOSTICS_OUTPATIENT_PEER_PORT = createPortToken<DiagnosticsOutpatientPeerPort>(
+  'diagnostics.outpatient-peer',
+  {
+    owner: 'diagnostics',
+    description: 'Consumer-defined outpatient host & order prerequisite port implemented by outpatient',
+  },
+)
+
+export const DIAGNOSTICS_INPATIENT_PEER_PORT = createPortToken<DiagnosticsInpatientPeerPort>(
+  'diagnostics.inpatient-peer',
+  {
+    owner: 'diagnostics',
+    description: 'Consumer-defined inpatient host & admission owner port implemented by inpatient',
+  },
+)
+
+export const DIAGNOSTIC_SIMULATION_RESOLVER_PORT = createPortToken<DiagnosticSimulationResolverPort>(
+  'diagnostics.simulation-resolver',
+  {
+    owner: 'diagnostics',
+    description: 'Consumer-defined sandbox simulation resolver port implemented by case-simulation in sandbox world only',
+  },
+)
+
+export const DIAGNOSTICS_SCOPE_LOOKUP_PORT = createPortToken<DiagnosticsScopeLookupPort>(
+  'diagnostics.scope-lookup',
+  {
+    owner: 'diagnostics',
+    description: 'Read-only diagnostics request scope lookups for agent-runtime patient scope guard',
+  },
+)
+
+export const DIAGNOSTICS_ASSET_LIBRARIES_PORT = createPortToken<DiagnosticsAssetLibrariesPort>(
+  'diagnostics.asset-libraries',
+  {
+    owner: 'diagnostics',
+    description: 'Shared ImagingAssetLibrary and PathologyAssetLibrary handles owned by diagnostics',
+  },
+)

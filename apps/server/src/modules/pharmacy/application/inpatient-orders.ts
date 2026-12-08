@@ -63,18 +63,11 @@ import type {
   PharmacyRepository,
 } from '../infra/pharmacy-repository.ts'
 import {
-  PHARMACY_INPATIENT_EXECUTION_ADMINISTERED_EVENT,
-  PHARMACY_INPATIENT_EXECUTION_DISPENSED_EVENT,
-  PHARMACY_INPATIENT_ORDER_ISSUED_EVENT,
   type PharmacyContextPort,
   type PharmacyInpatientAdmissionBinding,
   type PharmacyInpatientContextPort,
 } from '../ports.ts'
-import {
-  createPharmacyInpatientError,
-  type PendingPharmacyEvent,
-  type PharmacyEventPublisher,
-} from './pharmacy-events.ts'
+import { createPharmacyInpatientError } from './pharmacy-events.ts'
 
 export type InpatientOrdersBillingPort = Pick<
   BillingPharmacyPort,
@@ -100,7 +93,6 @@ export interface InpatientOrdersOptions {
   readonly cds: InpatientOrdersCdsPort
   readonly commands: CommandExecutor
   readonly contextPort: PharmacyContextPort
-  readonly events?: PharmacyEventPublisher | undefined
   readonly fhir: FhirRepository
   readonly inpatientContext: PharmacyInpatientContextPort
   readonly repository: PharmacyRepository
@@ -113,7 +105,6 @@ export class InpatientOrders {
   readonly #cds: InpatientOrdersCdsPort
   readonly #commands: CommandExecutor
   readonly #context: PharmacyContextPort
-  readonly #events: PharmacyEventPublisher | undefined
   readonly #fhir: FhirRepository
   readonly #inpatient: PharmacyInpatientContextPort
   readonly #repository: PharmacyRepository
@@ -124,7 +115,6 @@ export class InpatientOrders {
     this.#cds = options.cds
     this.#commands = options.commands
     this.#context = options.contextPort
-    this.#events = options.events
     this.#fhir = options.fhir
     this.#inpatient = options.inpatientContext
     this.#repository = options.repository
@@ -405,8 +395,7 @@ export class InpatientOrders {
 
   issue(context: ActorContext, raw: unknown, idempotencyKey: string) {
     const input = inpatientOrderIssueInputSchema.parse(raw)
-    const pendingEvents: PendingPharmacyEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context,
       input,
       idempotencyKey,
@@ -726,30 +715,12 @@ export class InpatientOrders {
         authoredOn: now,
         requester: { reference: `PractitionerRole/${context.practitionerRoleId}` },
       })
-      this.#events?.record(
-        pendingEvents,
-        PHARMACY_INPATIENT_ORDER_ISSUED_EVENT,
-        {
-          orderId: id,
-          admissionId: admission.id,
-          kind: selection.kind,
-          duration: input.duration,
-          catalogItemId: itemId,
-          signedBy: context.actorId,
-        },
-        {
-          workspaceId: context.workspaceId,
-          epoch: context.epoch,
-        },
-      )
       return {
         data: this.read(context, admission.id),
         effects: [{ kind: 'created' as const, reference: `${request.resourceType}/${id}`, versionId: '1' }, ...quality.effects],
         ...(quality.receipt === undefined ? {} : { clinicalQuality: quality.receipt }),
       }
     })
-    this.#events?.flush(pendingEvents)
-    return response
   }
 
   action(context: ActorContext, raw: unknown, idempotencyKey: string, action: 'verify' | 'request-stop' | 'verify-stop') {
@@ -1006,8 +977,7 @@ export class InpatientOrders {
 
   dispense(context: ActorContext, raw: unknown, idempotencyKey: string) {
     const input = inpatientDispenseInputSchema.parse(raw)
-    const pendingEvents: PendingPharmacyEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context,
       input,
       idempotencyKey,
@@ -1143,30 +1113,13 @@ export class InpatientOrders {
         )
       }
       this.updateExecution(context, execution, 'dispensed', effects)
-      this.#events?.record(
-        pendingEvents,
-        PHARMACY_INPATIENT_EXECUTION_DISPENSED_EVENT,
-        {
-          executionId: execution.execution_id,
-          orderId: order.order_id,
-          admissionId: admission.id,
-          dispenseIds,
-        },
-        {
-          workspaceId: context.workspaceId,
-          epoch: context.epoch,
-        },
-      )
       return { data: this.pharmacy(context, admission.id), effects }
     })
-    this.#events?.flush(pendingEvents)
-    return response
   }
 
   administer(context: ActorContext, raw: unknown, idempotencyKey: string) {
     const input = inpatientExecutionActionInputSchema.parse(raw)
-    const pendingEvents: PendingPharmacyEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context,
       input,
       idempotencyKey,
@@ -1224,24 +1177,8 @@ export class InpatientOrders {
       effects.push({ kind: 'created', reference: `MedicationAdministration/${id}`, versionId: '1' })
       this.updateExecution(context, execution, 'completed', effects, id)
       this.completeTemporaryOrder(context, order, effects)
-      this.#events?.record(
-        pendingEvents,
-        PHARMACY_INPATIENT_EXECUTION_ADMINISTERED_EVENT,
-        {
-          executionId: execution.execution_id,
-          orderId: order.order_id,
-          admissionId: admission.id,
-          administrationId: id,
-        },
-        {
-          workspaceId: context.workspaceId,
-          epoch: context.epoch,
-        },
-      )
       return { data: this.read(context, admission.id), effects }
     })
-    this.#events?.flush(pendingEvents)
-    return response
   }
 
   completeService(context: ActorContext, raw: unknown, idempotencyKey: string) {
@@ -1576,6 +1513,19 @@ export class InpatientOrders {
       effects.push({ kind: 'updated', reference: `Encounter/${admission.id}`, versionId: updated.meta!.versionId! })
       return { data: this.read(context, admission.id), effects }
     })
+  }
+
+  listPendingOrders(context: RepositoryContext, admissionId: string) {
+    return this.#repository.listPendingInpatientOrdersWithExecCount(context, admissionId)
+  }
+
+  readOrderDependencyFacts(context: ActorContext, admissionId: string) {
+    const { orders, executions } = this.#repository.listInpatientOrderDependencyFacts(context, admissionId)
+    return {
+      orders,
+      executions,
+      catalogPrices: this.catalogPrices(context),
+    }
   }
 }
 

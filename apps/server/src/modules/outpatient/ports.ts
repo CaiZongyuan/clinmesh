@@ -64,12 +64,10 @@ import type {
 import { z } from 'zod'
 import {
   createPortToken,
-  defineDomainEvent,
   type ActorContext,
   type CommandEffect,
   type CommandResponse,
   type CommandTransaction,
-  type DomainEventBus,
   type InTransactionHookTransactionView,
   type RepositoryContext,
 } from '../../kernel/index.ts'
@@ -79,112 +77,6 @@ import type { ConsultationTurnDto } from './domain/outpatient-rules.ts'
 
 export { WorkflowError, type WorkflowErrorCode }
 export type { ConsultationTurnDto }
-
-// ── Typed Domain Events ─────────────────────────────────────────────────────
-
-export const outpatientRegistrationCreatedPayloadSchema = z.object({
-  caseId: z.string().min(1),
-  registrationId: z.string().min(1),
-  registrationNumber: z.string().min(1),
-  patientId: z.string().min(1),
-  encounterId: z.string().min(1),
-  departmentId: z.string().min(1),
-  visitDate: z.string().min(1),
-}).strict()
-
-export const outpatientTriageRecordedPayloadSchema = z.object({
-  caseId: z.string().min(1),
-  encounterId: z.string().min(1),
-  triageId: z.string().min(1),
-  acuityCode: z.enum(['level-1', 'level-2', 'level-3', 'level-4']),
-  doctorTaskId: z.string().min(1),
-}).strict()
-
-export const outpatientConsultationStartedPayloadSchema = z.object({
-  caseId: z.string().min(1),
-  encounterId: z.string().min(1),
-  mode: z.enum(['first-visit', 'revisit']),
-  practitionerRoleId: z.string().min(1),
-}).strict()
-
-export const outpatientDocumentSignedPayloadSchema = z.object({
-  caseId: z.string().min(1),
-  encounterId: z.string().min(1),
-  documentId: z.string().min(1),
-  compositionId: z.string().min(1),
-  kind: z.enum(['structured', 'legacy', 'revision']),
-  signedBy: z.string().min(1),
-  signedAt: z.iso.datetime({ offset: true }),
-}).strict()
-
-export const outpatientDiagnosisConfirmedPayloadSchema = z.object({
-  caseId: z.string().min(1),
-  encounterId: z.string().min(1),
-  confirmationId: z.string().min(1),
-  revisionNumber: z.number().int().positive(),
-  primaryDiagnosisCode: z.string().min(1),
-  entryCount: z.number().int().positive(),
-}).strict()
-
-export const outpatientEncounterCompletedPayloadSchema = z.object({
-  caseId: z.string().min(1),
-  encounterId: z.string().min(1),
-  completedAt: z.iso.datetime({ offset: true }),
-  caseStatus: z.string().min(1),
-  scenarioStatus: z.enum(['active', 'completed']),
-}).strict()
-
-export type OutpatientRegistrationCreatedPayload = z.infer<typeof outpatientRegistrationCreatedPayloadSchema>
-export type OutpatientTriageRecordedPayload = z.infer<typeof outpatientTriageRecordedPayloadSchema>
-export type OutpatientConsultationStartedPayload = z.infer<typeof outpatientConsultationStartedPayloadSchema>
-export type OutpatientDocumentSignedPayload = z.infer<typeof outpatientDocumentSignedPayloadSchema>
-export type OutpatientDiagnosisConfirmedPayload = z.infer<typeof outpatientDiagnosisConfirmedPayloadSchema>
-export type OutpatientEncounterCompletedPayload = z.infer<typeof outpatientEncounterCompletedPayloadSchema>
-
-export const OUTPATIENT_REGISTRATION_CREATED_EVENT = defineDomainEvent(
-  'outpatient.registration.created',
-  outpatientRegistrationCreatedPayloadSchema,
-  { producerModuleId: 'outpatient' },
-)
-
-export const OUTPATIENT_TRIAGE_RECORDED_EVENT = defineDomainEvent(
-  'outpatient.triage.recorded',
-  outpatientTriageRecordedPayloadSchema,
-  { producerModuleId: 'outpatient' },
-)
-
-export const OUTPATIENT_CONSULTATION_STARTED_EVENT = defineDomainEvent(
-  'outpatient.consultation.started',
-  outpatientConsultationStartedPayloadSchema,
-  { producerModuleId: 'outpatient' },
-)
-
-export const OUTPATIENT_DOCUMENT_SIGNED_EVENT = defineDomainEvent(
-  'outpatient.document.signed',
-  outpatientDocumentSignedPayloadSchema,
-  { producerModuleId: 'outpatient' },
-)
-
-export const OUTPATIENT_DIAGNOSIS_CONFIRMED_EVENT = defineDomainEvent(
-  'outpatient.diagnosis.confirmed',
-  outpatientDiagnosisConfirmedPayloadSchema,
-  { producerModuleId: 'outpatient' },
-)
-
-export const OUTPATIENT_ENCOUNTER_COMPLETED_EVENT = defineDomainEvent(
-  'outpatient.encounter.completed',
-  outpatientEncounterCompletedPayloadSchema,
-  { producerModuleId: 'outpatient' },
-)
-
-export const OUTPATIENT_DOMAIN_EVENTS = [
-  OUTPATIENT_REGISTRATION_CREATED_EVENT,
-  OUTPATIENT_TRIAGE_RECORDED_EVENT,
-  OUTPATIENT_CONSULTATION_STARTED_EVENT,
-  OUTPATIENT_DOCUMENT_SIGNED_EVENT,
-  OUTPATIENT_DIAGNOSIS_CONFIRMED_EVENT,
-  OUTPATIENT_ENCOUNTER_COMPLETED_EVENT,
-] as const
 
 // ── Narrow Catalog & External Context Ports ─────────────────────────────────
 
@@ -474,8 +366,6 @@ export type ConsultationReplyAttempt = {
 // ── Public OutpatientPort ───────────────────────────────────────────────────
 
 export interface OutpatientPort {
-  attachEventBus(eventBus: DomainEventBus): void
-  detachEventBus(): void
   attachConsultationDialogue(dialogue: OutpatientConsultationDialoguePort): void
 
   // Catalogs & Hospital Services
@@ -709,6 +599,32 @@ export interface OutpatientPort {
     consultationVersion: number
     turn: ConsultationTurnDto
   } | undefined
+  acceptConsultationReplyAttempt(input: {
+    context: ActorContext
+    operation: 'ask' | 'retry'
+    idempotencyKey: string
+    encounterId: string
+    doctorTurnId: string
+    previouslyAccepted: boolean
+  }): {
+    attempt: {
+      attempt_id: string
+      doctor_turn_id: string
+      encounter_id: string
+      status: 'executing' | 'succeeded' | 'failed' | 'unknown' | 'blocked'
+      started_at: string
+      deadline_at: string
+      error_code: z.infer<typeof consultationReplyErrorCodeSchema> | null
+    }
+    start: boolean
+  }
+  finishConsultationReplyAttempt(
+    context: ActorContext,
+    attemptId: string,
+    status: 'succeeded' | 'failed' | 'unknown' | 'blocked',
+    errorCode: z.infer<typeof consultationReplyErrorCodeSchema> | null,
+  ): void
+  reconcileConsultationReplyAttempts?(): void
   askConsultationQuestion(input: {
     context: ActorContext
     encounterId: string
@@ -884,3 +800,215 @@ export const OUTPATIENT_PORT = createPortToken<OutpatientPort>('outpatient.servi
   owner: 'outpatient',
   description: 'Outpatient registration, triage, doctor workbench, consultation turns, structured clinical documents, diagnoses, 7-point encounter completion gate, and doctor recommendations',
 })
+
+// ── Consumer-Defined Peer & Reverse Ports ───────────────────────────────────
+
+/**
+ * Consumer-defined sandbox persona leak/response guard port provided by
+ * `case-simulation` in `sandbox` mode only (consumed by `agent-runtime` without
+ * any static import of `case-simulation`).
+ */
+export interface PatientPersonaResponderPort {
+  leaksHiddenDiagnosis(
+    context: Pick<ActorContext, 'workspaceId'>,
+    syntheticCaseId: string,
+    reply: string,
+  ): boolean
+}
+
+export interface OutpatientSimulationPort {
+  readCasePersonaBinding(
+    context: ActorContext,
+    sourceCaseId: string,
+  ): {
+    readonly content: PatientPersonaRevisionContent
+    readonly revision: number
+    readonly syntheticCaseId: string
+  } | undefined
+  resolveMaterializedCaseSource(
+    context: ActorContext,
+    input: {
+      readonly outpatientCaseId: string
+      readonly encounterId: string
+      readonly patientId: string
+      readonly sourceCaseId?: string | undefined
+    },
+  ): OutpatientCaseSourceBinding | undefined
+  readUniquePatientCaseSource(
+    context: RepositoryContext,
+    patientId: string,
+  ): OutpatientCaseSourceBinding | undefined
+  hasVisibleHistoryEntry(workspaceId: string, sourceCaseId: string, entryId: string): boolean
+  listVisibleHistory(input: {
+    workspaceId: string
+    caseId: string
+    page: number
+    pageSize: number
+  }): {
+    items: Array<{
+      clinicalDate: string
+      sourceReference: string
+      resourceType: string
+      title: string
+    }>
+    page: number
+    pageSize: number
+    total: number
+  }
+  readVisibleHistoryDetail(
+    workspaceId: string,
+    sourceCaseId: string,
+    entryId: string,
+  ): {
+    clinicalDate: string
+    resourceType: string
+    title: string
+    resource: unknown
+  } | undefined
+  listVisibleHistoryDetails(
+    workspaceId: string,
+    sourceCaseId: string,
+  ): Array<{
+    clinicalDate: string
+    resourceType: string
+    title: string
+    sourceReference: string
+    resourceJson: string
+  }>
+  listSyntheticCaseMaterializationReplays(context: ActorContext): Array<{
+    readonly brief_content_json: string
+    readonly brief_revision: number
+    readonly case_id: string
+    readonly case_revision: number
+    readonly demographics_json: string
+    readonly identity_json: string
+    readonly outpatient_case_id: string
+    readonly profile_id: string
+    readonly profile_revision: number
+    readonly registration_id: string
+  }>
+  findSyntheticCaseInstance(workspaceId: string, caseId: string): SyntheticCaseInstanceRecord | undefined
+  hasSyntheticCaseMaterialization(workspaceId: string, caseId: string): boolean
+  markSyntheticCaseStarted(input: {
+    workspaceId: string
+    caseId: string
+    expectedCaseRevision: number
+    briefRevision: number
+    now: string
+  }): boolean
+  insertSyntheticPatientMaterialization(
+    context: RepositoryContext,
+    input: {
+      profileId: string
+      patientId: string
+      profileRevision: number
+      createdAt: string
+    },
+  ): void
+  insertSyntheticCaseMaterialization(
+    context: ActorContext,
+    input: {
+      caseId: string
+      caseRevision: number
+      profileId: string
+      profileRevision: number
+      briefRevision: number
+      patientId: string
+      outpatientCaseId: string
+      registrationId: string
+      encounterId: string
+      queueTaskId: string
+      createdAt: string
+    },
+  ): void
+}
+
+export interface OutpatientInpatientPeerPort {
+  isInpatientCase(context: RepositoryContext, caseId: string): boolean
+  hasActiveInpatientWork(context: RepositoryContext): boolean
+  hasActiveInpatientAdmission(context: RepositoryContext, patientId: string): boolean
+  listInpatientHistoryItems(
+    context: ActorContext,
+    patientId: string,
+  ): Array<{
+    entryId: string
+    clinicalDate: string
+    source: 'local-completed'
+    resourceType: string
+    title: string
+  }>
+  readInpatientHistoryDetail(
+    context: ActorContext,
+    patientId: string,
+    entryId: string,
+  ): {
+    source: 'local-completed'
+    entryId: string
+    clinicalDate: string
+    title: string
+    record: z.infer<typeof doctorInpatientHistoryRecordSchema>
+  } | undefined
+}
+
+export interface OutpatientScopeLookupPort {
+  findCaseScopeByCaseId(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): { readonly caseId: string; readonly encounterId: string; readonly patientId: string } | undefined
+  findCaseScopeByEncounterId(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    encounterId: string,
+  ): { readonly caseId: string; readonly encounterId: string; readonly patientId: string } | undefined
+  findCaseScopeByServiceRequestId(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    serviceRequestId: string,
+  ): { readonly caseId: string; readonly encounterId: string; readonly patientId: string } | undefined
+  hasCaseForPatient(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): boolean
+  listResponsibleCaseIds(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    practitionerRoleId: string,
+  ): readonly string[]
+}
+
+export const PATIENT_PERSONA_RESPONDER_PORT = createPortToken<PatientPersonaResponderPort>(
+  'outpatient.patient-persona-responder',
+  {
+    owner: 'outpatient',
+    description: 'Consumer-defined sandbox patient persona hidden-diagnosis guard implemented by case-simulation in sandbox world only',
+  },
+)
+
+export const OUTPATIENT_SIMULATION_PORT = createPortToken<OutpatientSimulationPort>(
+  'outpatient.simulation',
+  {
+    owner: 'outpatient',
+    description: 'Consumer-defined sandbox synthetic case & persona binding port implemented by case-simulation in sandbox world only',
+  },
+)
+
+export const OUTPATIENT_INPATIENT_PEER_PORT = createPortToken<OutpatientInpatientPeerPort>(
+  'outpatient.inpatient-peer',
+  {
+    owner: 'outpatient',
+    description: 'Consumer-defined inpatient history & active admission read port implemented by inpatient',
+  },
+)
+
+export const OUTPATIENT_CONSULTATION_DIALOGUE_PORT = createPortToken<OutpatientConsultationDialoguePort>(
+  'outpatient.consultation-dialogue',
+  {
+    owner: 'outpatient',
+    description: 'Consumer-defined patient consultation dialogue port implemented by agent-runtime when enabled',
+  },
+)
+
+export const OUTPATIENT_SCOPE_LOOKUP_PORT = createPortToken<OutpatientScopeLookupPort>(
+  'outpatient.scope-lookup',
+  {
+    owner: 'outpatient',
+    description: 'Read-only outpatient case scope lookups for agent-runtime patient scope guard',
+  },
+)

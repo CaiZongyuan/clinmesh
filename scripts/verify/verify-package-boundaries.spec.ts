@@ -552,6 +552,21 @@ export const TABLE_OWNERSHIP_MANIFEST = {
     expect(nonTsResult.errors.some(e => e.includes('apps/server/src/application') && e.includes('retired'))).toBe(true)
   })
 
+  it('rejects retired apps/server/src/composition/ even when empty or containing only non-TS files (W2-2)', () => {
+    const emptyDirFixture = createFixture({
+      'apps/server/src/kernel/unit.ts': 'export const ok = 1\n',
+    })
+    mkdirSync(join(emptyDirFixture, 'apps/server/src/composition'), { recursive: true })
+    const emptyResult = verifyPackageBoundaries(emptyDirFixture)
+    expect(emptyResult.errors.some(e => e.includes('apps/server/src/composition') && e.includes('retired'))).toBe(true)
+
+    const nonTsFixture = createFixture({
+      'apps/server/src/composition/README.md': '# legacy\n',
+    })
+    const nonTsResult = verifyPackageBoundaries(nonTsFixture)
+    expect(nonTsResult.errors.some(e => e.includes('apps/server/src/composition') && e.includes('retired'))).toBe(true)
+  })
+
   it('forbids SQL DML/DDL mutations and Case Truth / hidden-fact access in apps/server/src/composition/**', () => {
     const fixture = createFixture({
       'apps/server/src/composition/bad-adapter.ts': `
@@ -938,12 +953,12 @@ export async function loadSim() {
   return import('../../case-simulation/index.ts')
 }
 `,
-      'apps/server/src/composition/comp-value.ts': `
-import { simHelper } from '../modules/case-simulation/index.ts'
+      'apps/server/src/modules/fhir-interop/application/interop-value.ts': `
+import { simHelper } from '../../case-simulation/index.ts'
 export const compVal = simHelper
 `,
-      'apps/server/src/composition/comp-type.ts': `
-import type { SimDto } from '../modules/case-simulation/index.ts'
+      'apps/server/src/modules/fhir-interop/application/interop-type.ts': `
+import type { SimDto } from '../../case-simulation/index.ts'
 export type CompDto = SimDto
 `,
     })
@@ -953,8 +968,8 @@ export type CompDto = SimDto
     expect(unallowed.errors.some(e => e.startsWith('apps/server/src/modules/agent-runtime/application/type-leak.ts:') && e.includes('case-simulation'))).toBe(true)
     expect(unallowed.errors.some(e => e.startsWith('apps/server/src/modules/agent-runtime/application/type-leak.ts:') && e.includes('agent-mirage'))).toBe(true)
     expect(unallowed.errors.some(e => e.startsWith('apps/server/src/modules/agent-runtime/application/dynamic-leak.ts:') && e.includes('case-simulation'))).toBe(true)
-    expect(unallowed.errors.some(e => e.startsWith('apps/server/src/composition/comp-value.ts:') && e.includes('case-simulation'))).toBe(true)
-    expect(unallowed.errors.some(e => e.startsWith('apps/server/src/composition/comp-type.ts:') && e.includes('case-simulation'))).toBe(true)
+    expect(unallowed.errors.some(e => e.startsWith('apps/server/src/modules/fhir-interop/application/interop-value.ts:') && e.includes('case-simulation'))).toBe(true)
+    expect(unallowed.errors.some(e => e.startsWith('apps/server/src/modules/fhir-interop/application/interop-type.ts:') && e.includes('case-simulation'))).toBe(true)
 
     // Allowlisting only case-simulation on type-leak.ts still rejects its agent-mirage import!
     const partialWorldAllow = verifyPackageBoundaries(violationFixture, {
@@ -962,8 +977,8 @@ export type CompDto = SimDto
         'apps/server/src/modules/agent-runtime/application/value-leak.ts -> case-simulation',
         'apps/server/src/modules/agent-runtime/application/type-leak.ts -> case-simulation',
         'apps/server/src/modules/agent-runtime/application/dynamic-leak.ts -> case-simulation',
-        'apps/server/src/composition/comp-value.ts -> case-simulation',
-        'apps/server/src/composition/comp-type.ts -> case-simulation',
+        'apps/server/src/modules/fhir-interop/application/interop-value.ts -> case-simulation',
+        'apps/server/src/modules/fhir-interop/application/interop-type.ts -> case-simulation',
       ],
     })
     expect(partialWorldAllow.errors).toHaveLength(1)
@@ -977,8 +992,8 @@ export type CompDto = SimDto
         'apps/server/src/modules/agent-runtime/application/type-leak.ts -> case-simulation',
         'apps/server/src/modules/agent-runtime/application/type-leak.ts -> agent-mirage',
         'apps/server/src/modules/agent-runtime/application/dynamic-leak.ts -> case-simulation',
-        'apps/server/src/composition/comp-value.ts -> case-simulation',
-        'apps/server/src/composition/comp-type.ts -> case-simulation',
+        'apps/server/src/modules/fhir-interop/application/interop-value.ts -> case-simulation',
+        'apps/server/src/modules/fhir-interop/application/interop-type.ts -> case-simulation',
       ],
     })
     expect(fullWorldAllow.errors).toEqual([])
@@ -1098,20 +1113,11 @@ export const relVfs = vfs
     )
     expect(distinctTablePairs.size).toBe(56)
 
-    // World import allowlist: W2-1 ratchet removed dsap-bundle.ts, dsap-read-adapter.ts, and agent-output-scorer-service.ts
-    // (1 agent-runtime + 3 composition/ = 4 entries, zero duplicates).
+    // World import allowlist: W2-2 (#744) completed full 17-module self-assembly, deleted composition/,
+    // and decoupled agent-runtime from case-simulation, tightening the ratchet permanently to 0 entries.
     expect(new Set(LEGACY_WORLD_IMPORT_ALLOWLIST).size).toBe(LEGACY_WORLD_IMPORT_ALLOWLIST.length)
-    expect(LEGACY_WORLD_IMPORT_ALLOWLIST).toHaveLength(4)
-    expect(LEGACY_WORLD_IMPORT_ALLOWLIST).not.toContain('apps/server/src/modules/agent-runtime/module.ts -> case-simulation')
-    expect(LEGACY_WORLD_IMPORT_ALLOWLIST).not.toContain('apps/server/src/modules/agent-runtime/application/agent-output-scorer-service.ts -> case-simulation')
-    expect(LEGACY_WORLD_IMPORT_ALLOWLIST).not.toContain('apps/server/src/composition/dsap-bundle.ts -> case-simulation')
-    expect(LEGACY_WORLD_IMPORT_ALLOWLIST).not.toContain('apps/server/src/composition/dsap-read-adapter.ts -> case-simulation')
-    expect(
-      LEGACY_WORLD_IMPORT_ALLOWLIST.filter(entry => entry.startsWith('apps/server/src/modules/agent-runtime/')),
-    ).toHaveLength(1)
-    expect(
-      LEGACY_WORLD_IMPORT_ALLOWLIST.filter(entry => entry.startsWith('apps/server/src/composition/')),
-    ).toHaveLength(3)
+    expect(LEGACY_WORLD_IMPORT_ALLOWLIST).toHaveLength(0)
+    expect(LEGACY_WORLD_IMPORT_ALLOWLIST).toEqual([])
   })
 
   it('enforces W1-2 in-transaction hook rules: allows lower->higher and same-layer acyclic hooks, rejects higher->lower, same-layer cycles, and undeclared registrations', () => {
@@ -1186,6 +1192,10 @@ export const outpatientModule = {
   worlds: ['sandbox', 'live'],
   publishesHooks: [OUTPATIENT_CASE_HOOK],
   subscribesHooks: [IDENTITY_USER_UPDATED_HOOK, DIAG_REPORT_HOOK],
+  link(ctx: { inTransactionHooks: { register(token: unknown, opts: unknown): void } }) {
+    ctx.inTransactionHooks.register(IDENTITY_USER_UPDATED_HOOK, { subscriberModuleId: 'outpatient', handler: () => {} })
+    ctx.inTransactionHooks.register(DIAG_REPORT_HOOK, { subscriberModuleId: 'outpatient', handler: () => {} })
+  },
 } as const
 `,
       'apps/server/src/modules/inpatient/module.ts': `
@@ -1194,6 +1204,9 @@ export const inpatientModule = {
   id: 'inpatient',
   worlds: ['sandbox', 'live'],
   subscribesHooks: [OUTPATIENT_CASE_HOOK],
+  link(ctx: { inTransactionHooks: { register(token: unknown, opts: unknown): void } }) {
+    ctx.inTransactionHooks.register(OUTPATIENT_CASE_HOOK, { subscriberModuleId: 'inpatient', handler: () => {} })
+  },
 } as const
 `,
       'apps/server/src/modules/agent-runtime/module.ts': `
@@ -1202,18 +1215,10 @@ export const agentRuntimeModule = {
   id: 'agent-runtime',
   worlds: ['sandbox', 'live'],
   subscribesHooks: [IDENTITY_USER_UPDATED_HOOK],
+  link(ctx: { inTransactionHooks: { register(token: unknown, opts: unknown): void } }) {
+    ctx.inTransactionHooks.register(IDENTITY_USER_UPDATED_HOOK, { subscriberModuleId: 'agent-runtime', handler: () => {} })
+  },
 } as const
-`,
-      'apps/server/src/composition/wiring.ts': `
-import { DIAG_REPORT_HOOK } from '../modules/diagnostics/index.ts'
-import { IDENTITY_USER_UPDATED_HOOK } from '../modules/identity/index.ts'
-import { OUTPATIENT_CASE_HOOK } from '../modules/outpatient/index.ts'
-export function wire(inTransactionHooks: { register(token: unknown, opts: unknown): void }) {
-  inTransactionHooks.register(IDENTITY_USER_UPDATED_HOOK, { subscriberModuleId: 'outpatient', handler: () => {} })
-  inTransactionHooks.register(IDENTITY_USER_UPDATED_HOOK, { subscriberModuleId: 'agent-runtime', handler: () => {} })
-  inTransactionHooks.register(DIAG_REPORT_HOOK, { subscriberModuleId: 'outpatient', handler: () => {} })
-  inTransactionHooks.register(OUTPATIENT_CASE_HOOK, { subscriberModuleId: 'inpatient', handler: () => {} })
-}
 `,
     })
     expect(verifyPackageBoundaries(validFixture).errors).toEqual([])

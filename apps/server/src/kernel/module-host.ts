@@ -1,8 +1,15 @@
+import {
+  excludedHisRoutes,
+  hisOperationCatalog,
+} from '@clinmesh/contracts/his-operations'
 import { Hono, type Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { apiErrorBody } from '../http/http-helpers.ts'
 import type { BusinessClock } from './business-clock.ts'
-import { DomainEventBus, OutboxHandlerRegistry } from './event-bus.ts'
+import {
+  OutboxHandlerRegistry,
+  type OutboxHandler,
+} from './outbox-dispatcher.ts'
 import {
   InTransactionHookError,
   type InTransactionHookRegistry,
@@ -92,7 +99,6 @@ export interface ModuleRegistrationContext {
   readonly worldMode: ModuleWorld
   readonly kernel: ModuleKernelServices
   readonly ports: PortRegistry
-  readonly events: DomainEventBus
   readonly outbox: OutboxHandlerRegistry
   readonly unitOfWork?: UnitOfWork
   readonly businessClock?: BusinessClock
@@ -109,7 +115,6 @@ export interface ModuleLinkContext {
   readonly bootedModules: readonly ClinMeshModuleId[]
   readonly kernel: ModuleKernelServices
   readonly ports: PortRegistry
-  readonly events: DomainEventBus
   readonly outbox: OutboxHandlerRegistry
   readonly unitOfWork?: UnitOfWork
   readonly businessClock?: BusinessClock
@@ -130,7 +135,6 @@ export interface ModuleStartContext {
   readonly bootedModules: readonly ClinMeshModuleId[]
   readonly kernel: ModuleKernelServices
   readonly ports: PortRegistry
-  readonly events: DomainEventBus
   readonly outbox: OutboxHandlerRegistry
   readonly unitOfWork?: UnitOfWork
   readonly businessClock?: BusinessClock
@@ -240,6 +244,32 @@ function createDisabledCallableProxy(portId: string, moduleId?: string): (...arg
   })
 
   return callableProxy
+}
+
+/**
+ * Shared Proxy placeholder for disabled optional ports.
+ * Reuses `PROMISE_KEYS` (`then`/`catch`/`finally`) and symbol guards so
+ * returning or passing the proxy across `async` boundaries never throws
+ * `ModuleDisabledError`, while any method call deterministically throws
+ * `ModuleDisabledError` (`503 MODULE_DISABLED`).
+ */
+export function createDisabledPortProxy<T extends object>(portId: string, moduleId?: string): T {
+  const callable = createDisabledCallableProxy(portId, moduleId)
+  return new Proxy({} as T, {
+    get(_target, prop) {
+      if (PROMISE_KEYS.has(prop)) return undefined
+      if (prop === Symbol.toStringTag) return 'DisabledPortProxy'
+      if (typeof prop === 'symbol') return undefined
+      if (prop === 'toJSON' || prop === 'valueOf') return undefined
+      if (prop === 'toString') {
+        return () => `[DisabledPortProxy ${portId}]`
+      }
+      return callable
+    },
+    has() {
+      return false
+    },
+  })
 }
 
 /**
@@ -871,9 +901,43 @@ function disabledModuleResponse(context: Context, moduleId: ClinMeshModuleId, ti
   )
 }
 
+const DISABLED_DOMAIN_EXTRA_PREFIXES: Readonly<Partial<Record<ClinMeshModuleId, readonly string[]>>> = {
+  'case-simulation': [
+    '/api/sim/v1/scenario-runs/*',
+    '/api/sim/v1/scenarios/*',
+    '/api/sim/v1/synthetic-cases/*',
+    '/api/sim/v1/synthetic-patients',
+    '/api/sim/v1/synthetic-patients/*',
+    '/api/sim/v1/case-packs/*',
+    '/api/sim/v1/admin/synthetic-cases/*',
+    '/api/sim/v1/admin/imaging-preparations',
+    '/api/sim/v1/admin/imaging-coverage',
+    '/api/sim/v1/admin/pathology-preparations',
+    '/api/sim/v1/admin/pathology-coverage',
+  ],
+  'agent-runtime': [
+    '/api/agents/*',
+    '/api/agent-runtime/*',
+    '/api/model-usage/*',
+    '/api/artifacts',
+    '/api/artifacts/*',
+    '/api/open-artifact/*',
+    '/api/his/v1/evaluation/*',
+  ],
+  diagnostics: [
+    '/api/sim/v1/admin/imaging-assets/*',
+    '/api/sim/v1/admin/pathology-assets/*',
+  ],
+}
+
 /**
  * Mounts 503 `MODULE_DISABLED` route guards on `targetApp` for every catalog
- * module not present in `bootedModules` that declares `disabledRoutePrefixes`.
+ * module not present in `bootedModules`:
+ * 1. Explicit `disabledRoutePrefixes` declared in `CLINMESH_MODULE_CATALOG`;
+ * 2. Exact `(method, path)` guards for every HIS / FHIR / Sim catalog operation
+ *    and excluded HIS route owned by a disabled module;
+ * 3. Non-catalog prefix guards for disabled domain modules (`case-simulation`,
+ *    `agent-runtime`).
  */
 export function mountDisabledModuleRouteGuards(
   targetApp: Hono,
@@ -887,8 +951,37 @@ export function mountDisabledModuleRouteGuards(
       targetApp.all(prefix, context => disabledModuleResponse(context, mod.id, mod.tier))
       mounted.push({ moduleId: mod.id, prefix })
     }
+    for (const extraPrefix of DISABLED_DOMAIN_EXTRA_PREFIXES[mod.id] ?? []) {
+      targetApp.all(extraPrefix, context => disabledModuleResponse(context, mod.id, mod.tier))
+      mounted.push({ moduleId: mod.id, prefix: extraPrefix })
+    }
   }
+
+  const guardedExactRoutes = new Set<string>()
+  const mountExact = (method: string, path: string, ownerModule: string): void => {
+    if (ownerModule === 'kernel' || !isClinMeshModuleId(ownerModule)) return
+    if (bootedSet.has(ownerModule)) return
+    const key = `${method.toUpperCase()} ${path}`
+    if (guardedExactRoutes.has(key)) return
+    guardedExactRoutes.add(key)
+    const mod = getClinMeshModuleCatalogEntry(ownerModule)
+    targetApp.on(method.toUpperCase(), path, context => disabledModuleResponse(context, mod.id, mod.tier))
+  }
+
+  for (const operation of hisOperationCatalog) {
+    mountExact(operation.http.method, operation.http.path, operation.ownerModule)
+  }
+  for (const route of excludedHisRoutes) {
+    mountExact(route.method, route.path, route.ownerModule)
+  }
+
   return mounted
+}
+
+export interface ExternalPortRegistration<T = unknown> {
+  readonly token: PortToken<T>
+  readonly value: T
+  readonly providerModuleId?: string
 }
 
 export interface ModuleHostBootOptions {
@@ -897,6 +990,17 @@ export interface ModuleHostBootOptions {
   readonly assemblyStore?: RuntimeAssemblyStore
   readonly profile?: RuntimeAssemblyProfile | RuntimeAssemblyProfileV1
   readonly enabledModules?: readonly ClinMeshModuleId[]
+  /**
+   * Controls whether `ModuleHost.boot()` may boot only `core` modules plus the
+   * explicitly requested subset of `domain`/`optional` modules rather than
+   * force-enabling every catalog `domain` module.
+   * When omitted, defaults to `baseProfile.capabilityScope === 'specialist-lite'`.
+   * Explicit `false` forces all non-optional world-compatible modules to boot
+   * even if a persisted profile specifies `specialist-lite`.
+   */
+  readonly allowDomainSubset?: boolean
+  readonly externalPorts?: readonly ExternalPortRegistration[]
+  readonly externalOutboxHandlers?: Readonly<Record<string, OutboxHandler>>
   readonly worldMode?: ModuleWorld
   readonly unitOfWork?: UnitOfWork
   readonly businessClock?: BusinessClock
@@ -974,7 +1078,6 @@ interface BootAttemptResult {
   readonly sorted: readonly ModuleDefinition[]
   readonly registered: readonly RegisteredModuleRecord[]
   readonly ports: PortRegistry
-  readonly events: DomainEventBus
   readonly outbox: OutboxHandlerRegistry
   readonly inTransactionHooks?: InTransactionHookRegistry
   readonly hookDisposers: Array<() => void>
@@ -1150,7 +1253,6 @@ async function closeRegisteredReverse(records: readonly RegisteredModuleRecord[]
 async function teardownBootRecords(params: {
   readonly registered: readonly RegisteredModuleRecord[]
   readonly ports: PortRegistry
-  readonly events: DomainEventBus
   readonly outbox: OutboxHandlerRegistry
   readonly inTransactionHooks?: InTransactionHookRegistry
   readonly hookDisposers?: Array<() => void>
@@ -1190,7 +1292,6 @@ async function teardownBootRecords(params: {
   }
 
   params.ports.clear()
-  params.events.clear()
   params.outbox.clear()
   return errors
 }
@@ -1271,7 +1372,6 @@ function buildKernelServices(
 export class ModuleHost {
   readonly app: Hono
   readonly ports: PortRegistry
-  readonly events: DomainEventBus
   readonly outbox: OutboxHandlerRegistry
   readonly worldMode: ModuleWorld
   readonly bootedModules: readonly ClinMeshModuleId[]
@@ -1301,7 +1401,6 @@ export class ModuleHost {
   }) {
     this.app = params.app
     this.ports = params.attempt.ports
-    this.events = params.attempt.events
     this.outbox = params.attempt.outbox
     this.worldMode = params.worldMode
     this.bootedModules = Object.freeze(params.attempt.sorted.map(mod => mod.id))
@@ -1353,13 +1452,24 @@ export class ModuleHost {
       now,
     })
     const worldMode: ModuleWorld = options.worldMode ?? baseProfile.worldMode
-
-    const mandatoryModuleIds = options.modules
-      .filter(mod => mod.tier !== 'optional' && mod.worlds.includes(worldMode))
-      .map(mod => mod.id)
-    const mandatoryModuleSet = new Set<ClinMeshModuleId>(mandatoryModuleIds)
+    const allowDomainSubset = options.allowDomainSubset
+      ?? (baseProfile.capabilityScope === 'specialist-lite')
 
     const validatedDesired = explicitEnabledIds ?? validateExplicitModuleIds(baseProfile.enabledModules)
+    const validatedDesiredSet = new Set<ClinMeshModuleId>(validatedDesired)
+
+    const mandatoryModuleIds = allowDomainSubset
+      ? options.modules
+          .filter(mod => (
+            mod.worlds.includes(worldMode)
+            && (mod.tier === 'core' || (mod.tier === 'domain' && validatedDesiredSet.has(mod.id)))
+          ))
+          .map(mod => mod.id)
+      : options.modules
+          .filter(mod => mod.tier !== 'optional' && mod.worlds.includes(worldMode))
+          .map(mod => mod.id)
+    const mandatoryModuleSet = new Set<ClinMeshModuleId>(mandatoryModuleIds)
+
     const desiredIds = [...new Set<ClinMeshModuleId>([
       ...mandatoryModuleIds,
       ...validatedDesired,
@@ -1404,8 +1514,19 @@ export class ModuleHost {
       allowOptionalRollback: boolean,
     ): Promise<BootAttemptResult> => {
       const ports = new PortRegistry()
-      const events = new DomainEventBus({ now })
+      if (options.externalPorts !== undefined) {
+        for (const externalPort of options.externalPorts) {
+          ports.register(externalPort.token, externalPort.value, {
+            providerModuleId: externalPort.providerModuleId ?? 'external',
+          })
+        }
+      }
       const outbox = new OutboxHandlerRegistry()
+      if (options.externalOutboxHandlers !== undefined) {
+        for (const [key, handler] of Object.entries(options.externalOutboxHandlers)) {
+          outbox.registerExternalRouteHandler(key, handler)
+        }
+      }
       const kernel = buildKernelServices(options, outbox)
       const hookDisposers: Array<() => void> = []
       const declaredHookModuleIds: ClinMeshModuleId[] = []
@@ -1432,7 +1553,6 @@ export class ModuleHost {
         await teardownBootRecords({
           registered,
           ports,
-          events,
           outbox,
           ...(kernel.inTransactionHooks === undefined ? {} : { inTransactionHooks: kernel.inTransactionHooks }),
           hookDisposers,
@@ -1461,7 +1581,6 @@ export class ModuleHost {
           worldMode,
           kernel,
           ports,
-          events,
           outbox,
           ...sharedKernelProps,
           mountRoutes(basePath: string, router: Hono) {
@@ -1567,7 +1686,6 @@ export class ModuleHost {
           bootedModules: sortedIds,
           kernel: linkKernel,
           ports,
-          events,
           outbox,
           ...linkKernelProps,
           isModuleEnabled(targetId: ClinMeshModuleId): boolean {
@@ -1660,7 +1778,6 @@ export class ModuleHost {
           bootedModules: sortedIds,
           kernel,
           ports,
-          events,
           outbox,
           ...sharedKernelProps,
         })
@@ -1682,7 +1799,6 @@ export class ModuleHost {
         sorted,
         registered,
         ports,
-        events,
         outbox,
         ...(kernel.inTransactionHooks === undefined ? {} : { inTransactionHooks: kernel.inTransactionHooks }),
         hookDisposers,
@@ -1745,7 +1861,6 @@ export class ModuleHost {
         await teardownBootRecords({
           registered: attempt.registered,
           ports: attempt.ports,
-          events: attempt.events,
           outbox: attempt.outbox,
           ...(attempt.inTransactionHooks === undefined ? {} : { inTransactionHooks: attempt.inTransactionHooks }),
           hookDisposers: attempt.hookDisposers,
@@ -1759,10 +1874,14 @@ export class ModuleHost {
       initialFailure: OptionalModuleBootFailure,
     ): Promise<BootAttemptResult> => {
       const excluded = new Set<ClinMeshModuleId>([initialFailure.failedModuleId])
+      const lastKnownGoodModules = baseProfile.lastKnownGood?.enabledModules ?? []
+      const filteredLastKnownGood = allowDomainSubset
+        ? lastKnownGoodModules.filter(id => validatedDesiredSet.has(id))
+        : lastKnownGoodModules
       let candidateIds = baseProfile.lastKnownGood !== undefined
         ? [...new Set<ClinMeshModuleId>([
             ...mandatoryModuleIds,
-            ...baseProfile.lastKnownGood.enabledModules,
+            ...filteredLastKnownGood,
           ])]
         : [...mandatoryModuleIds]
 
@@ -2078,7 +2197,6 @@ export class ModuleHost {
       ...(await teardownBootRecords({
         registered: this.#registered,
         ports: this.ports,
-        events: this.events,
         outbox: this.outbox,
         ...(this.#inTransactionHooks === undefined ? {} : { inTransactionHooks: this.#inTransactionHooks }),
         hookDisposers: this.#hookDisposers,

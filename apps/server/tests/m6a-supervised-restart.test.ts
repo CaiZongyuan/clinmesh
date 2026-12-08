@@ -126,7 +126,7 @@ describe('M6a supervised restart controller & enriched assembly profile metadata
       enabled: true,
       pendingRestart: false,
     })
-    expect(billingModule?.requiredBy).toEqual(expect.arrayContaining(['inpatient', 'outpatient']))
+    expect(billingModule?.requiredBy).toEqual(expect.arrayContaining(['diagnostics', 'drg-cn', 'inpatient', 'pharmacy']))
 
     // Trigger supervised restart over real HTTP and confirm response completes BEFORE exit(75)
     const restartResp = await fetch(`${baseUrl}/api/assembly/v1/restart`, {

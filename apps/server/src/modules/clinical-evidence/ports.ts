@@ -145,7 +145,136 @@ export interface InpatientSubjectResolverPort {
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     patientId: string,
   ): ReadonlyArray<{ readonly admission_id: string; readonly event_id: string }>
+  listPatientInpatientVitalRevisions?(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): ReadonlyArray<{ readonly admission_id: string; readonly observation_id: string; readonly revision: number }>
+  listPlannedInpatientSurgeries?(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): ReadonlyArray<{ readonly planned_procedure_json: string; readonly request_id: string; readonly requested_at: string }>
+  listEffectiveInpatientDischarges?(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+    asOf: string,
+  ): ReadonlyArray<{ readonly event_id: string; readonly virtual_time: string }>
 }
+
+export interface ClinicalEvidenceDiagnosticsReadPort {
+  listPatientLaboratoryRequests(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): ReadonlyArray<{
+    readonly authored_at: string
+    readonly diagnostic_report_id: string | null
+    readonly request_id: string
+    readonly service_request_id: string
+  }>
+  listPatientLaboratoryReportRevisions(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): ReadonlyArray<{
+    readonly diagnostic_report_id: string
+    readonly request_id: string
+    readonly revision_of_diagnostic_report_id: string
+  }>
+  listClosedLabServiceRequestIds(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+    asOf: string,
+  ): readonly string[]
+  listActiveLaboratoryPanelSnapshots(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): ReadonlyArray<{
+    readonly authored_at: string
+    readonly request_kind: string
+    readonly service_request_id: string
+    readonly service_snapshot_json: string
+  }>
+  listPatientRequestCaseIds?(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): readonly string[]
+}
+
+export interface ClinicalEvidenceCdsReadPort {
+  listClinicalRiskAssessmentsByCaseIds(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseIds: readonly string[],
+  ): ReadonlyArray<{
+    readonly assessment_json: string
+    readonly case_id: string
+    readonly observation_id: string
+    readonly observation_version: string
+    readonly recorded_at: string
+    readonly revision: number
+  }>
+  listPatientBedsideQuestionnaireAnswers(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): ReadonlyArray<{
+    readonly answers_json: string
+    readonly recorded_at: string
+    readonly revision: number
+    readonly subject_id: string
+    readonly subject_kind: 'outpatient' | 'inpatient'
+  }>
+}
+
+export interface PrivateClinicalOperator {
+  readonly id: string
+  readonly kind: string
+  readonly version: string
+  evaluate(input: unknown): unknown
+}
+
+export interface PrivateClinicalOperatorsPort {
+  readonly operators?: readonly PrivateClinicalOperator[] | undefined
+  readonly diseasePacks?: readonly unknown[] | undefined
+  readonly hospitalOverlays?: readonly unknown[] | undefined
+  readonly baselineProvider?: DiseasePackGoldenBaselineProvider | undefined
+}
+
+export const CLINICAL_EVIDENCE_DIAGNOSTICS_READ_PORT = createPortToken<ClinicalEvidenceDiagnosticsReadPort>(
+  'clinical-evidence.diagnostics-read',
+  {
+    owner: 'clinical-evidence',
+    description: 'Consumer-defined diagnostics read port implemented by diagnostics when enabled',
+  },
+)
+
+export const CLINICAL_EVIDENCE_CDS_READ_PORT = createPortToken<ClinicalEvidenceCdsReadPort>(
+  'clinical-evidence.cds-read',
+  {
+    owner: 'clinical-evidence',
+    description: 'Consumer-defined CDS read port implemented by cds when enabled',
+  },
+)
+
+export const CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT = createPortToken<ClinicalEvidenceOutpatientContext>(
+  'clinical-evidence.outpatient-context',
+  {
+    owner: 'clinical-evidence',
+    description: 'Consumer-defined outpatient workflow context port implemented by outpatient when enabled',
+  },
+)
+
+export const CLINICAL_EVIDENCE_INPATIENT_HOST_PORT = createPortToken<ClinicalEvidenceInpatientHost>(
+  'clinical-evidence.inpatient-host',
+  {
+    owner: 'clinical-evidence',
+    description: 'Consumer-defined inpatient host port implemented by inpatient when enabled',
+  },
+)
+
+export const PRIVATE_CLINICAL_OPERATORS_PORT = createPortToken<PrivateClinicalOperatorsPort>(
+  'clinical-evidence.private-clinical-operators',
+  {
+    owner: 'clinical-evidence',
+    description: 'External injection port for private clinical operators, private disease packs, and overlays',
+  },
+)
 
 export const OUTPATIENT_SUBJECT_RESOLVER_PORT = createPortToken<OutpatientSubjectResolverPort>(
   'clinical-evidence.outpatient-subject-resolver',
@@ -562,6 +691,9 @@ export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
   attachInpatientSubjectResolver(resolver: InpatientSubjectResolverPort | undefined): void
   attachExternalVisibleHistoryReader(reader: ExternalVisibleHistoryReader | undefined): void
   attachExamScorer(scorer: DiseasePackExamScorerPort | undefined): void
+  attachBaselineProvider?(provider: DiseasePackGoldenBaselineProvider | undefined): void
+  setInpatientHost?(host: ClinicalEvidenceInpatientHost | undefined): void
+  readonly privateOperators?: readonly PrivateClinicalOperator[] | undefined
   verifyStartupActivePacks?(): { readonly demotedPackIds: readonly string[]; readonly verifiedPackIds: readonly string[] }
 }
 

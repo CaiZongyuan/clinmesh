@@ -273,6 +273,201 @@ export class FhirRepository {
     return rows.map(row => row.content_json)
   }
 
+  readRawContentJson(
+    context: RepositoryContext,
+    resourceType: string,
+    resourceId: string,
+    versionId?: string,
+  ): string | undefined {
+    if (versionId !== undefined) {
+      const parsedVersion = Number.parseInt(versionId, 10)
+      if (!Number.isInteger(parsedVersion) || parsedVersion <= 0) return undefined
+      const row = z.object({ content_json: z.string() }).optional().parse(
+        this.#database.driver.prepare(`
+          SELECT content_json
+          FROM fhir_history
+          WHERE workspace_id = ? AND epoch = ? AND resource_type = ? AND resource_id = ? AND version_id = ?
+        `).get(context.workspaceId, context.epoch, resourceType, resourceId, parsedVersion),
+      )
+      return row?.content_json
+    }
+    const current = z.object({ content_json: z.string() }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT content_json
+        FROM fhir_resource
+        WHERE workspace_id = ? AND epoch = ? AND resource_type = ? AND resource_id = ?
+      `).get(context.workspaceId, context.epoch, resourceType, resourceId),
+    )
+    if (current !== undefined) return current.content_json
+    const latestHistory = z.object({ content_json: z.string() }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT content_json
+        FROM fhir_history
+        WHERE workspace_id = ? AND epoch = ? AND resource_type = ? AND resource_id = ?
+        ORDER BY version_id DESC
+        LIMIT 1
+      `).get(context.workspaceId, context.epoch, resourceType, resourceId),
+    )
+    return latestHistory?.content_json
+  }
+
+  listActivePatientRecords(context: RepositoryContext): Array<{ id: string; content_json: string }> {
+    return z.array(z.object({ content_json: z.string(), id: z.string() }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT resource_id AS id, content_json
+        FROM fhir_resource
+        WHERE workspace_id = ? AND epoch = ? AND resource_type = 'Patient' AND deleted = 0
+        ORDER BY resource_id ASC
+      `).all(context.workspaceId, context.epoch),
+    )
+  }
+
+  listPatientAllergyHistoryRows(context: RepositoryContext, patientId: string): Array<{
+    content_json: string
+    deleted: number
+    last_updated: string
+    resource_id: string
+    version_id: number
+  }> {
+    const patientRef = `Patient/${patientId}`
+    return z.array(z.object({
+      content_json: z.string(),
+      deleted: z.number().int(),
+      last_updated: z.string(),
+      resource_id: z.string(),
+      version_id: z.number().int(),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT resource_id, version_id, last_updated, deleted, content_json
+        FROM fhir_history
+        WHERE workspace_id = ? AND epoch = ?
+          AND resource_type = 'AllergyIntolerance'
+          AND (
+            json_extract(content_json, '$.patient.reference') = ?
+            OR json_extract(content_json, '$.subject.reference') = ?
+          )
+        ORDER BY resource_id ASC, version_id ASC
+      `).all(context.workspaceId, context.epoch, patientRef, patientRef),
+    )
+  }
+
+  listActivePatientFhirHistoryRows(
+    context: RepositoryContext,
+    resourceType: string,
+    patientId: string,
+  ): Array<{
+    content_json: string
+    last_updated: string
+    resource_id: string
+    version_id: number
+  }> {
+    const patientRef = `Patient/${patientId}`
+    return z.array(z.object({
+      content_json: z.string(),
+      last_updated: z.string(),
+      resource_id: z.string(),
+      version_id: z.number().int(),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT h.resource_id, h.version_id, h.last_updated, h.content_json
+        FROM fhir_history AS h
+        WHERE h.workspace_id = ? AND h.epoch = ? AND h.resource_type = ? AND h.deleted = 0
+          AND (
+            json_extract(h.content_json, '$.subject.reference') = ?
+            OR json_extract(h.content_json, '$.patient.reference') = ?
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM fhir_resource AS r
+            WHERE r.workspace_id = h.workspace_id
+              AND r.epoch = h.epoch
+              AND r.resource_type = h.resource_type
+              AND r.resource_id = h.resource_id
+              AND r.deleted = 1
+          )
+        ORDER BY h.resource_id ASC, h.version_id ASC
+      `).all(context.workspaceId, context.epoch, resourceType, patientRef, patientRef),
+    )
+  }
+
+  findMedicationRequestCompletedAt(context: RepositoryContext, orderId: string): string | null | undefined {
+    const row = z.object({ completed_at: z.string().nullable() }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT MIN(last_updated) AS completed_at
+        FROM fhir_history
+        WHERE workspace_id = ? AND epoch = ?
+          AND resource_type = 'MedicationRequest'
+          AND resource_id = ?
+          AND json_extract(content_json, '$.status') = 'completed'
+      `).get(context.workspaceId, context.epoch, orderId),
+    )
+    return row?.completed_at
+  }
+
+  listEncounterDiagnosticReportJsons(
+    context: RepositoryContext,
+    encounterId: string,
+    patientId: string,
+    options: { readonly statuses?: readonly string[] } = {},
+  ): Array<{ resourceId: string; contentJson: string }> {
+    const statuses = options.statuses ?? ['final', 'amended', 'corrected']
+    const placeholders = statuses.map(() => '?').join(', ')
+    const rows = z.array(z.object({ resource_id: z.string(), content_json: z.string() }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT resource_id, content_json
+        FROM fhir_resource
+        WHERE workspace_id = ? AND epoch = ? AND resource_type = 'DiagnosticReport' AND deleted = 0
+          AND json_extract(content_json, '$.encounter.reference') = ?
+          AND json_extract(content_json, '$.subject.reference') = ?
+          AND json_extract(content_json, '$.status') IN (${placeholders})
+        ORDER BY resource_id
+      `).all(context.workspaceId, context.epoch, `Encounter/${encounterId}`, `Patient/${patientId}`, ...statuses),
+    )
+    return rows.map(row => ({ resourceId: row.resource_id, contentJson: row.content_json }))
+  }
+
+  readEncounterFinalObservationJson(
+    context: RepositoryContext,
+    observationId: string,
+    encounterId: string,
+    patientId: string,
+  ): string | undefined {
+    const row = z.object({ content_json: z.string() }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT content_json
+        FROM fhir_resource
+        WHERE workspace_id = ? AND epoch = ? AND resource_type = 'Observation' AND resource_id = ? AND deleted = 0
+          AND json_extract(content_json, '$.encounter.reference') = ?
+          AND json_extract(content_json, '$.subject.reference') = ?
+          AND json_extract(content_json, '$.status') IN ('final', 'amended', 'corrected')
+      `).get(context.workspaceId, context.epoch, observationId, `Encounter/${encounterId}`, `Patient/${patientId}`),
+    )
+    return row?.content_json
+  }
+
+  resolvePractitionerRoleDisplayName(
+    context: RepositoryContext,
+    practitionerRoleId: string,
+  ): string | undefined {
+    const roleResource = this.readBatch(context, 'PractitionerRole', [practitionerRoleId]).get(practitionerRoleId)
+    if (roleResource === undefined) return undefined
+    const pracRef = z.object({
+      practitioner: z.object({
+        display: z.string().trim().min(1).optional(),
+        reference: z.string().optional(),
+      }).optional(),
+    }).safeParse(roleResource).data?.practitioner
+    if (pracRef?.display) return pracRef.display
+    const pracId = pracRef?.reference?.startsWith('Practitioner/')
+      ? pracRef.reference.slice('Practitioner/'.length)
+      : undefined
+    if (pracId === undefined) return undefined
+    const pracResource = this.readBatch(context, 'Practitioner', [pracId]).get(pracId)
+    if (pracResource === undefined) return undefined
+    return z.object({
+      name: z.array(z.object({ text: z.string().trim().min(1).optional() })).optional(),
+    }).safeParse(pracResource).data?.name?.[0]?.text
+  }
+
   readBatch(
     context: RepositoryContext,
     resourceType: string,

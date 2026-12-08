@@ -18,10 +18,6 @@ export {
 } from './application/outpatient-consultation-service.ts'
 export { OutpatientDiagnosisService } from './application/outpatient-diagnosis-service.ts'
 export {
-  OutpatientEventPublisher,
-  type PendingOutpatientEvent,
-} from './application/outpatient-events.ts'
-export {
   OutpatientRegistrationService,
   type OutpatientRegistrationServiceOptions,
 } from './application/outpatient-registration-service.ts'
@@ -53,36 +49,26 @@ export {
   type CreateOutpatientModuleOptions,
 } from './module.ts'
 export {
-  OUTPATIENT_CONSULTATION_STARTED_EVENT,
-  OUTPATIENT_DIAGNOSIS_CONFIRMED_EVENT,
-  OUTPATIENT_DOCUMENT_SIGNED_EVENT,
-  OUTPATIENT_DOMAIN_EVENTS,
-  OUTPATIENT_ENCOUNTER_COMPLETED_EVENT,
+  OUTPATIENT_CONSULTATION_DIALOGUE_PORT,
+  OUTPATIENT_INPATIENT_PEER_PORT,
   OUTPATIENT_PORT,
-  OUTPATIENT_REGISTRATION_CREATED_EVENT,
-  OUTPATIENT_TRIAGE_RECORDED_EVENT,
-  outpatientConsultationStartedPayloadSchema,
-  outpatientDiagnosisConfirmedPayloadSchema,
-  outpatientDocumentSignedPayloadSchema,
-  outpatientEncounterCompletedPayloadSchema,
-  outpatientRegistrationCreatedPayloadSchema,
-  outpatientTriageRecordedPayloadSchema,
+  OUTPATIENT_SCOPE_LOOKUP_PORT,
+  OUTPATIENT_SIMULATION_PORT,
+  PATIENT_PERSONA_RESPONDER_PORT,
   type ConsultationTurnDto,
   type OutpatientCaseSourceBinding,
   type OutpatientCatalogItemRow,
   type OutpatientCatalogPort,
   type OutpatientConsultationDialoguePort,
-  type OutpatientConsultationStartedPayload,
   type OutpatientDiagnosisCatalogRow,
-  type OutpatientDiagnosisConfirmedPayload,
-  type OutpatientDocumentSignedPayload,
-  type OutpatientEncounterCompletedPayload,
   type OutpatientExternalContextPort,
   type OutpatientHospitalServiceRow,
+  type OutpatientInpatientPeerPort,
   type OutpatientInvestigationCatalogOfferings,
   type OutpatientPort,
-  type OutpatientRegistrationCreatedPayload,
-  type OutpatientTriageRecordedPayload,
+  type OutpatientScopeLookupPort,
+  type OutpatientSimulationPort,
+  type PatientPersonaResponderPort,
   type SyntheticCaseInstanceRecord,
   type SyntheticCaseReplayRecord,
 } from './ports.ts'

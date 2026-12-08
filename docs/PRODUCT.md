@@ -51,10 +51,10 @@ Web 工作台 + 内置临床助手 ─┐
                           ├── /api/his/v1 · /api/sim/v1 · /api/data/v1 · /api/assembly/v1 · /api/agents/* · /fhir/R5 ──┐
 clinmesh CLI ─────────────┘                                                                                            │
                                                                                                                        v
-                                                                               apps/server（Hono，单进程 + ModuleHost 16 模块）
+                                                                               apps/server（Hono，单进程 + ModuleHost 17 模块）
                                                                                                                        │
                                                                          薄 kernel：Identity / CommandExecutor / UnitOfWork /
-                                                                         FhirRepository / DomainEventBus / Outbox / Table Ownership
+                                                                         FhirRepository / InTransactionHooks / Outbox / Table Ownership
                                                                                                                        │
                                              ┌──────────────────────┬──────────────────────────────┬───────────────────┤
                                              v                      v                              v                   v

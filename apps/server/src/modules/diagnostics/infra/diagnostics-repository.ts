@@ -1880,4 +1880,358 @@ export class DiagnosticsRepository {
       `).get(context.workspaceId, context.epoch, requestId),
     )
   }
+
+  // ── Peer-port own-table read helpers (clinical-evidence / billing / cds / agent-runtime) ──
+
+  listPatientLaboratoryRequests(
+    context: RepoScope,
+    patientId: string,
+  ): Array<{
+    readonly authored_at: string
+    readonly diagnostic_report_id: string | null
+    readonly request_id: string
+    readonly service_request_id: string
+  }> {
+    return z.array(z.object({
+      authored_at: z.string(),
+      diagnostic_report_id: z.string().nullable(),
+      request_id: z.string(),
+      service_request_id: z.string(),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT r.request_id, r.service_request_id, r.diagnostic_report_id, r.authored_at
+        FROM laboratory_request AS r
+        JOIN clinical_request_context AS ctx
+          ON ctx.workspace_id = r.workspace_id
+         AND ctx.epoch = r.epoch
+         AND ctx.case_id = r.case_id
+        WHERE r.workspace_id = ? AND r.epoch = ? AND ctx.patient_id = ?
+      `).all(context.workspaceId, context.epoch, patientId),
+    )
+  }
+
+  listPatientLaboratoryReportRevisions(
+    context: RepoScope,
+    patientId: string,
+  ): Array<{
+    readonly diagnostic_report_id: string
+    readonly request_id: string
+    readonly revision_of_diagnostic_report_id: string
+  }> {
+    return z.array(z.object({
+      diagnostic_report_id: z.string(),
+      request_id: z.string(),
+      revision_of_diagnostic_report_id: z.string(),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT rev.request_id, rev.diagnostic_report_id, rev.revision_of_diagnostic_report_id
+        FROM laboratory_report_revision AS rev
+        JOIN laboratory_request AS r
+          ON r.workspace_id = rev.workspace_id
+         AND r.epoch = rev.epoch
+         AND r.request_id = rev.request_id
+        JOIN clinical_request_context AS ctx
+          ON ctx.workspace_id = r.workspace_id
+         AND ctx.epoch = r.epoch
+         AND ctx.case_id = r.case_id
+        WHERE rev.workspace_id = ? AND rev.epoch = ? AND ctx.patient_id = ?
+      `).all(context.workspaceId, context.epoch, patientId),
+    )
+  }
+
+  listClosedLabServiceRequestIds(
+    context: RepoScope,
+    patientId: string,
+    asOf: string,
+  ): string[] {
+    return z.array(z.object({ service_request_id: z.string() }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT r.service_request_id
+        FROM laboratory_request AS r
+        JOIN clinical_request_context AS ctx
+          ON ctx.workspace_id = r.workspace_id AND ctx.epoch = r.epoch AND ctx.case_id = r.case_id
+        WHERE r.workspace_id = ? AND r.epoch = ? AND ctx.patient_id = ?
+          AND (
+            r.status = 'cancelled'
+            OR (
+              (r.status IN ('reported', 'acknowledged') OR r.diagnostic_report_id IS NOT NULL)
+              AND (r.reported_at IS NULL OR julianday(r.reported_at) <= julianday(?))
+            )
+          )
+      `).all(context.workspaceId, context.epoch, patientId, asOf),
+    ).map(row => row.service_request_id)
+  }
+
+  listActiveLaboratoryPanelSnapshots(
+    context: RepoScope,
+    patientId: string,
+  ): Array<{
+    readonly authored_at: string
+    readonly request_kind: string
+    readonly service_request_id: string
+    readonly service_snapshot_json: string
+  }> {
+    return z.array(z.object({
+      authored_at: z.string(),
+      request_kind: z.string(),
+      service_request_id: z.string(),
+      service_snapshot_json: z.string(),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT r.service_request_id, r.request_kind, r.authored_at, r.service_snapshot_json
+        FROM laboratory_request AS r
+        JOIN clinical_request_context AS ctx
+          ON ctx.workspace_id = r.workspace_id AND ctx.epoch = r.epoch AND ctx.case_id = r.case_id
+        WHERE r.workspace_id = ? AND r.epoch = ? AND ctx.patient_id = ?
+          AND r.service_snapshot_json IS NOT NULL
+          AND r.status NOT IN ('cancelled', 'reported', 'acknowledged')
+          AND r.diagnostic_report_id IS NULL
+      `).all(context.workspaceId, context.epoch, patientId),
+    )
+  }
+
+  listPatientRequestCaseIds(context: RepoScope, patientId: string): string[] {
+    return z.array(z.object({ case_id: z.string() }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT DISTINCT case_id
+        FROM clinical_request_context
+        WHERE workspace_id = ? AND epoch = ? AND patient_id = ?
+      `).all(context.workspaceId, context.epoch, patientId),
+    ).map(row => row.case_id)
+  }
+
+  readPaymentOwnerIdentity(
+    context: RepoScope,
+    ownerId: string,
+  ): { readonly patientId: string; readonly encounterId: string; readonly outpatientId: string | null } | undefined {
+    return z.object({
+      patientId: z.string(),
+      encounterId: z.string(),
+      outpatientId: z.string().nullable(),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT patient_id AS patientId, encounter_id AS encounterId, outpatient_case_id AS outpatientId
+        FROM clinical_request_context
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      `).get(context.workspaceId, context.epoch, ownerId),
+    )
+  }
+
+  readInvestigationRequestState(
+    context: RepoScope,
+    requestId: string,
+  ): {
+    readonly status: 'issued' | 'accepted' | 'in-progress' | 'generation-failed' | 'reported' | 'acknowledged' | 'cancelled'
+    readonly requestKind: 'laboratory' | 'imaging' | 'pathology' | 'examination'
+  } | undefined {
+    const row = z.object({
+      status: z.enum(['issued', 'accepted', 'in-progress', 'generation-failed', 'reported', 'acknowledged', 'cancelled']),
+      request_kind: z.enum(['laboratory', 'imaging', 'pathology', 'examination']),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(
+        'SELECT status, request_kind FROM laboratory_request WHERE workspace_id = ? AND epoch = ? AND request_id = ?',
+      ).get(context.workspaceId, context.epoch, requestId),
+    )
+    return row === undefined ? undefined : { status: row.status, requestKind: row.request_kind }
+  }
+
+  readInvestigationRequestAdmissionId(context: RepoScope, requestId: string): string | null | undefined {
+    const row = z.object({ admission_id: z.string().nullable() }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT ctx.admission_id
+        FROM laboratory_request AS request
+        JOIN clinical_request_context AS ctx
+          ON ctx.workspace_id = request.workspace_id
+         AND ctx.epoch = request.epoch
+         AND ctx.case_id = request.case_id
+        WHERE request.workspace_id = ? AND request.epoch = ? AND request.request_id = ?
+      `).get(context.workspaceId, context.epoch, requestId),
+    )
+    return row === undefined ? undefined : row.admission_id
+  }
+
+  listCancelledInvestigationRequestIds(context: RepoScope): Set<string> {
+    return new Set(
+      z.array(z.object({ request_id: z.string() }).strict()).parse(
+        this.#database.driver.prepare(
+          "SELECT request_id FROM laboratory_request WHERE workspace_id = ? AND epoch = ? AND status = 'cancelled'",
+        ).all(context.workspaceId, context.epoch),
+      ).map(row => row.request_id),
+    )
+  }
+
+  listLaboratoryReportRevisions(
+    context: RepoScope,
+  ): Array<{ readonly diagnosticReportId: string; readonly revisionOfDiagnosticReportId: string }> {
+    return z.array(z.object({
+      diagnostic_report_id: z.string(),
+      revision_of_diagnostic_report_id: z.string(),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT diagnostic_report_id, revision_of_diagnostic_report_id
+        FROM laboratory_report_revision
+        WHERE workspace_id = ? AND epoch = ?
+      `).all(context.workspaceId, context.epoch),
+    ).map(row => ({
+      diagnosticReportId: row.diagnostic_report_id,
+      revisionOfDiagnosticReportId: row.revision_of_diagnostic_report_id,
+    }))
+  }
+
+  readExaminationReportIssuedAt(context: RepoScope, diagnosticReportId: string): string | undefined {
+    return z.object({ issued_at: z.string().nullable() }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT issued_at FROM examination_report_content
+        WHERE workspace_id = ? AND epoch = ? AND diagnostic_report_id = ?
+      `).get(context.workspaceId, context.epoch, diagnosticReportId),
+    )?.issued_at ?? undefined
+  }
+
+  listCaseEcgExaminationReports(
+    context: RepoScope,
+    caseId: string,
+    options?: { readonly excludeSuperseded?: boolean },
+  ): Array<{
+    readonly authoredAt: string | null
+    readonly contentJson: string
+    readonly diagnosticReportId: string
+    readonly issuedAt: string | null
+  }> {
+    const excludeClause = options?.excludeSuperseded
+      ? `AND NOT EXISTS (
+          SELECT 1 FROM laboratory_report_revision rev
+          WHERE rev.workspace_id = r.workspace_id
+            AND rev.epoch = r.epoch
+            AND rev.revision_of_diagnostic_report_id = c.diagnostic_report_id
+        )`
+      : ''
+    return z.array(z.object({
+      authored_at: z.string().nullable(),
+      content_json: z.string(),
+      diagnostic_report_id: z.string(),
+      issued_at: z.string().nullable(),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT c.diagnostic_report_id, c.content_json, c.issued_at, r.authored_at
+        FROM examination_report_content c
+        JOIN laboratory_request r
+          ON r.workspace_id = c.workspace_id
+         AND r.epoch = c.epoch
+         AND r.request_id = c.request_id
+         AND r.diagnostic_report_id = c.diagnostic_report_id
+        JOIN examination_request_detail d
+          ON d.workspace_id = c.workspace_id
+         AND d.epoch = c.epoch
+         AND d.request_id = c.request_id
+        WHERE c.workspace_id = ? AND c.epoch = ? AND c.case_id = ?
+          AND d.exam_code = 'ecg-12-lead'
+          AND r.status IN ('reported', 'acknowledged')
+          ${excludeClause}
+        ORDER BY julianday(COALESCE(c.issued_at, r.authored_at)) ASC, c.diagnostic_report_id ASC
+      `).all(context.workspaceId, context.epoch, caseId),
+    ).map(row => ({
+      authoredAt: row.authored_at,
+      contentJson: row.content_json,
+      diagnosticReportId: row.diagnostic_report_id,
+      issuedAt: row.issued_at,
+    }))
+  }
+
+  listCaseExaminationReports(
+    context: RepoScope,
+    caseId: string,
+  ): Array<{
+    readonly contentJson: string
+    readonly diagnosticReportId: string
+    readonly examCode: 'ecg-12-lead' | 'tte'
+  }> {
+    return z.array(z.object({
+      content_json: z.string(),
+      diagnostic_report_id: z.string(),
+      exam_code: z.enum(['ecg-12-lead', 'tte']),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT d.exam_code, c.diagnostic_report_id, c.content_json
+        FROM examination_report_content c
+        JOIN laboratory_request r
+          ON r.workspace_id = c.workspace_id
+         AND r.epoch = c.epoch
+         AND r.request_id = c.request_id
+         AND r.diagnostic_report_id = c.diagnostic_report_id
+        JOIN examination_request_detail d
+          ON d.workspace_id = c.workspace_id
+         AND d.epoch = c.epoch
+         AND d.request_id = c.request_id
+        WHERE c.workspace_id = ? AND c.epoch = ? AND c.case_id = ?
+          AND r.status IN ('reported', 'acknowledged')
+        ORDER BY julianday(c.issued_at) DESC, c.diagnostic_report_id DESC
+      `).all(context.workspaceId, context.epoch, caseId),
+    ).map(row => ({
+      contentJson: row.content_json,
+      diagnosticReportId: row.diagnostic_report_id,
+      examCode: row.exam_code,
+    }))
+  }
+
+  listCaseActiveLaboratoryReports(
+    context: RepoScope,
+    caseId: string,
+  ): Array<{ readonly diagnosticReportId: string; readonly reportTime: string | null }> {
+    return z.array(z.object({
+      diagnostic_report_id: z.string(),
+      report_time: z.string().nullable(),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT r.diagnostic_report_id, COALESCE(r.reported_at, r.authored_at) AS report_time
+        FROM laboratory_request r
+        WHERE r.workspace_id = ? AND r.epoch = ? AND r.case_id = ?
+          AND r.request_kind = 'laboratory'
+          AND r.status IN ('reported', 'acknowledged')
+          AND r.diagnostic_report_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM laboratory_report_revision rev
+            WHERE rev.workspace_id = r.workspace_id
+              AND rev.epoch = r.epoch
+              AND rev.revision_of_diagnostic_report_id = r.diagnostic_report_id
+          )
+        ORDER BY julianday(COALESCE(r.reported_at, r.authored_at)) DESC, r.request_id DESC
+      `).all(context.workspaceId, context.epoch, caseId),
+    ).map(row => ({
+      diagnosticReportId: row.diagnostic_report_id,
+      reportTime: row.report_time,
+    }))
+  }
+
+  findRequestScopeByServiceRequestId(
+    context: RepoScope,
+    serviceRequestId: string,
+  ): { readonly caseId: string } | undefined {
+    const row = z.object({ case_id: z.string() }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT case_id FROM laboratory_request
+        WHERE workspace_id = ? AND epoch = ? AND service_request_id = ?
+        LIMIT 1
+      `).get(context.workspaceId, context.epoch, serviceRequestId),
+    )
+    return row === undefined ? undefined : { caseId: row.case_id }
+  }
+
+  findRequestScopeByRequestId(
+    context: RepoScope,
+    requestId: string,
+  ): { readonly caseId: string; readonly diagnosticReportId: string | null } | undefined {
+    const row = z.object({
+      case_id: z.string(),
+      diagnostic_report_id: z.string().nullable(),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT case_id, diagnostic_report_id
+        FROM laboratory_request
+        WHERE workspace_id = ? AND epoch = ? AND request_id = ?
+      `).get(context.workspaceId, context.epoch, requestId),
+    )
+    return row === undefined
+      ? undefined
+      : { caseId: row.case_id, diagnosticReportId: row.diagnostic_report_id }
+  }
 }

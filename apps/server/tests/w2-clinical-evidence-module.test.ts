@@ -43,10 +43,9 @@ import {
   ingestLocalSourceBatchResponseSchema,
   listIdentityQuarantineResponseSchema,
 } from '@clinmesh/contracts/local-source-ingestion'
+import { createEphemeralExamHarness } from '../src/dsap-exam-harness.ts'
 import { Hono } from 'hono'
 import { afterEach, describe, expect, it } from 'vitest'
-import { InpatientService } from '../src/composition/inpatient-service.ts'
-import { WorkflowService } from '../src/composition/workflow-service.ts'
 import {
   backupDatabase,
   canonicalStateHash,
@@ -69,7 +68,6 @@ import {
 import { createBillingModule } from '../src/modules/billing/index.ts'
 import {
   CDS_PORT,
-  CdsService,
   createCdsModule,
   type GuidelineDocument,
 } from '../src/modules/cds/index.ts'
@@ -88,10 +86,7 @@ import {
   DataGovernanceService,
   createDataGovernanceModule,
 } from '../src/modules/data-governance/index.ts'
-import {
-  createDiagnosticsModule,
-  type DiagnosticsPort,
-} from '../src/modules/diagnostics/index.ts'
+import { createDiagnosticsModule } from '../src/modules/diagnostics/index.ts'
 import {
   HospitalPackService,
   ReferenceDataService,
@@ -104,10 +99,7 @@ import {
 } from '../src/modules/identity/index.ts'
 import { createInpatientModule } from '../src/modules/inpatient/index.ts'
 import { createOutpatientModule } from '../src/modules/outpatient/index.ts'
-import {
-  PharmacyService,
-  createPharmacyModule,
-} from '../src/modules/pharmacy/index.ts'
+import { createPharmacyModule } from '../src/modules/pharmacy/index.ts'
 
 const SERVER_SRC_DIR = fileURLToPath(new URL('../src', import.meta.url))
 const DRIZZLE_DIR = fileURLToPath(new URL('../drizzle', import.meta.url))
@@ -121,27 +113,6 @@ const REVIEWER: ClinicalReviewerRecord = {
   nameZh: '陈主任',
   reviewerId: 'clinician-rev-w2-01',
   specialty: 'cardiology',
-}
-
-function createProxyStub<T extends object>(portName: string, overrides: Partial<T> = {}): T {
-  return new Proxy(overrides as T, {
-    get(target, prop, receiver) {
-      if (Reflect.has(target, prop)) {
-        return Reflect.get(target, prop, receiver)
-      }
-      if (typeof prop === 'symbol') return undefined
-      return () => {
-        throw new Error(`Stub ${portName}.${prop} not implemented in W2-1 clinical-evidence test`)
-      }
-    },
-  })
-}
-
-function createStubDiagnosticsPort(): DiagnosticsPort {
-  return createProxyStub<DiagnosticsPort>('DiagnosticsPort', {
-    attachEventBus: () => undefined,
-    detachEventBus: () => undefined,
-  })
 }
 
 describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero transition exceptions', () => {
@@ -321,84 +292,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     })
     cleanups.push(() => dataGovernance.close())
 
-    const workflow = new WorkflowService(database, fhir, commands, {
-      businessClock,
-      deferExamScorerToModuleHost: true,
-      diseasePackDirs: [SYNTHETIC_PACK_DIR],
-      diseasePackVerifyFingerprint: true,
-      guidelines: guidelineCorpus,
-      inTransactionHooks,
-      now: fixedNow,
-      referenceData,
-      registeredClinicianReviewers: [
-        {
-          licenseVerified: true,
-          nameZh: '合成测试审核人',
-          reviewerId: 'reviewer-syn-cardio-01',
-          specialty: 'cardiology',
-        },
-        REVIEWER,
-      ],
-      skipStartupExamVerification: true,
-      tokenSecret: TEST_SECRET,
-    })
-    // Before ModuleHost.boot(), examScorer is NOT attached (deferred to ModuleHost link phase)
-    expect(workflow.diseasePackExam.attachedExamScorer).toBeUndefined()
-
-    const inpatient = new InpatientService(
-      database,
-      fhir,
-      commands,
-      referenceData,
-      workflow,
-      null,
-      context => identity.modelTaskContextStatus(context),
-      (context, ops) => identity.modelTaskContextStatus(context, ops),
-      guidelineCorpus,
-    )
-    const billing = inpatient.billingService
-    cleanups.push(() => billing.close())
-
-    workflow.clinicalScores.attachInpatientData(inpatient.cdsInpatientPort)
-    const cds = new CdsService({
-      clinicalData: workflow.cdsClinicalData,
-      clinicalQuality: workflow.clinicalQuality,
-      clinicalScores: workflow.clinicalScores,
-      fhir,
-      guidelineAdvice: inpatient.guidelineAdvice,
-      guidelines: guidelineCorpus,
-      inpatientData: inpatient.cdsInpatientPort,
-      promptCards: workflow.promptCards,
-    })
-    cds.setDiseasePacks(workflow.diseasePacks)
-
-    const diagnostics = createStubDiagnosticsPort()
-    workflow.orderSets.attachDependencies({ cds, diagnostics })
-    const pharmacy = new PharmacyService({
-      events: workflow.pharmacyEvents,
-      inpatientOrders: inpatient.orders,
-      orderSets: workflow.orderSets,
-      outpatientPrescriptions: workflow.outpatientPrescriptions,
-    })
-    pharmacy.setDiseasePacks(workflow.diseasePacks)
-
-    const clinicalEvidence = new ClinicalEvidenceService({
-      factLedger: workflow.clinicalFactLedger,
-      localIngestion: workflow.localIngestion,
-      diseasePacks: workflow.diseasePacks,
-      diseasePackExam: workflow.diseasePackExam,
-      knowledgePipeline: workflow.knowledgePipeline,
-      knowledgeSemantics: workflow.knowledgeSemantics,
-      externalEvidenceSource: workflow.clinicalFactLedger.externalEvidenceSource,
-      inpatientHost: inpatient,
-    })
-
-    workflow.attachRuntimePorts({ billing, cds, diagnostics, pharmacy })
-    const outpatient = workflow.outpatientService
-    inpatient.attachRuntimePorts({ billing, cds, diagnostics, pharmacy, outpatient })
-    workflow.attachInpatientPort(inpatient.moduleService)
-
-    // Boot ModuleHost explicitly WITHOUT case-simulation or agent-mirage!
+    // Boot ModuleHost explicitly WITHOUT case-simulation or agent-mirage using 3-phase self-assembly!
     const host = await ModuleHost.boot({
       modules: [
         createIdentityModule({ identity }),
@@ -407,13 +301,31 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
           referenceData,
         }),
         createDataGovernanceModule({ dataGovernance, syncOnBoot: false, closeOnShutdown: false }),
-        createBillingModule({ billing, closeOnShutdown: false }),
-        createClinicalEvidenceModule({ clinicalEvidence }),
-        createCdsModule({ cds }),
-        createDiagnosticsModule({ diagnostics }),
-        createPharmacyModule({ pharmacy }),
-        createOutpatientModule({ outpatient }),
-        createInpatientModule({ inpatient: inpatient.moduleService }),
+        createBillingModule({ tokenSecret: TEST_SECRET, now: fixedNow }),
+        createClinicalEvidenceModule({
+          createExamHarness: createEphemeralExamHarness,
+          diseasePackDirs: [SYNTHETIC_PACK_DIR],
+          diseasePackVerifyFingerprint: true,
+          guidelines: guidelineCorpus,
+          now: fixedNow,
+          registeredClinicianReviewers: [
+            {
+              licenseVerified: true,
+              nameZh: '合成测试审核人',
+              reviewerId: 'reviewer-syn-cardio-01',
+              specialty: 'cardiology',
+            },
+            REVIEWER,
+          ],
+          skipStartupExamVerification: true,
+          tokenSecret: TEST_SECRET,
+          verifyStartupActivePacks: false,
+        }),
+        createCdsModule({ guidelines: guidelineCorpus }),
+        createDiagnosticsModule({}),
+        createPharmacyModule({}),
+        createOutpatientModule({ now: fixedNow, tokenSecret: TEST_SECRET }),
+        createInpatientModule({}),
       ],
       enabledModules: [
         'identity',
@@ -435,6 +347,9 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     })
     cleanups.push(() => host.shutdown())
 
+    const clinicalEvidence = host.ports.resolve(CLINICAL_EVIDENCE_PORT) as ClinicalEvidenceService
+    const cds = host.ports.resolve(CDS_PORT)
+
     const app = new Hono()
     host.mountRoutes(app)
 
@@ -452,7 +367,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     expect(host.ports.has(OUTPATIENT_SUBJECT_RESOLVER_PORT)).toBe(true)
     expect(host.ports.has(INPATIENT_SUBJECT_RESOLVER_PORT)).toBe(true)
     const cdsExamScorerPort = host.ports.resolve(DISEASE_PACK_EXAM_SCORER_PORT)
-    expect(workflow.diseasePackExam.attachedExamScorer).toBe(cdsExamScorerPort)
+    expect(clinicalEvidence.diseasePackExam.attachedExamScorer).toBe(cdsExamScorerPort)
 
     // Spy on external-evidence-source.queryPatientEvidence to confirm zero duplicate queries per ledger read
     const realQueryPatientEvidence = clinicalEvidence.externalEvidenceSource.queryPatientEvidence.bind(

@@ -34,7 +34,6 @@ import {
   formatInpatientConceptLabel,
   parseInpatientConcept,
 } from '../domain/inpatient-rules.ts'
-import { INPATIENT_ADMISSION_CREATED_EVENT } from '../ports.ts'
 import type { InpatientUnitContext } from './inpatient-unit-context.ts'
 
 export class InpatientAdmissionService {
@@ -228,17 +227,7 @@ export class InpatientAdmissionService {
 
   register(context: ActorContext, raw: unknown, idempotencyKey: string) {
     const input = inpatientRegistrationInputSchema.parse(raw)
-    let createdPayload: {
-      admissionId: string
-      patientId: string
-      inpatientNumber: string
-      wardId: string
-      organizationId: string
-      admissionRoute: 'direct' | 'outpatient' | 'transfer'
-      referralId: string | null
-      registeredAt: string
-    } | undefined
-    const response = this.#unit.commands.execute({
+    return this.#unit.commands.execute({
       context,
       input,
       idempotencyKey,
@@ -251,25 +240,7 @@ export class InpatientAdmissionService {
           throw new InpatientError('INPATIENT_EPOCH_CONFLICT', '登记意图所属数据世代已变化，请核对当前住院与费用记录')
         }
       },
-    }, (transaction) => {
-      const applied = this.applyRegister(transaction, context, input)
-      const admission = applied.data.admission
-      createdPayload = {
-        admissionId: admission.id,
-        patientId: admission.patientId,
-        inpatientNumber: admission.inpatientNumber,
-        wardId: admission.wardId,
-        organizationId: admission.organizationId,
-        admissionRoute: admission.admissionRoute,
-        referralId: admission.referralId ?? null,
-        registeredAt: admission.registeredAt,
-      }
-      return applied
-    })
-    if (createdPayload !== undefined) {
-      this.#unit.events.publish(INPATIENT_ADMISSION_CREATED_EVENT, createdPayload, context)
-    }
-    return response
+    }, (transaction) => this.applyRegister(transaction, context, input))
   }
 
   applyRegister(

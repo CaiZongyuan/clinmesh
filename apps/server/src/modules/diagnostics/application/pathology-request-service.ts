@@ -48,16 +48,11 @@ import type {
 } from '../infra/diagnostics-repository.ts'
 import {
   DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
-  DIAGNOSTICS_REQUEST_CREATED_EVENT,
   type DiagnosticsContextPort,
   type PathologyResult,
 } from '../ports.ts'
 import type { ClinicalRequestKernel } from './clinical-request-kernel.ts'
-import {
-  createDiagnosticsWorkflowError,
-  type DiagnosticsEventPublisher,
-  type PendingDiagnosticsEvent,
-} from './diagnostics-events.ts'
+import { createDiagnosticsWorkflowError } from './diagnostics-events.ts'
 
 export { pathologyRequestPolicy, pathologyServiceBaseline }
 export type { PathologyResult }
@@ -119,7 +114,6 @@ export class PathologyRequestService {
   readonly #catalog: HospitalCatalogRepository
   readonly #commands: CommandExecutor
   readonly #contextPort: DiagnosticsContextPort
-  readonly #events: DiagnosticsEventPublisher
   readonly #fhir: FhirRepository
   readonly #host: PathologyRequestHost
   readonly #repository: DiagnosticsRepository
@@ -130,7 +124,6 @@ export class PathologyRequestService {
     catalog: HospitalCatalogRepository
     commands: CommandExecutor
     contextPort: DiagnosticsContextPort
-    events: DiagnosticsEventPublisher
     fhir: FhirRepository
     host: PathologyRequestHost
     repository: DiagnosticsRepository
@@ -140,7 +133,6 @@ export class PathologyRequestService {
     this.#catalog = input.catalog
     this.#commands = input.commands
     this.#contextPort = input.contextPort
-    this.#events = input.events
     this.#fhir = input.fhir
     this.#host = input.host
     this.#repository = input.repository
@@ -371,8 +363,7 @@ export class PathologyRequestService {
     /** 该病例可见来源病史中各项会诊当前可送检的手术；只在命令真正执行时使用。 */
     sourceProcedures: ReadonlyMap<PathologyExamCode, PathologySourceProcedure[]>
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: issuePathologyRequestResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -388,9 +379,7 @@ export class PathologyRequestService {
         const outpatientCase = this.#host.caseByEncounter(input.context, input.encounterId)
         this.#host.assertCaseResponsibility(input.context, outpatientCase.case_id)
       },
-    }, transaction => this.applyIssue(transaction, input, pendingEvents))
-    this.#events.flush(pendingEvents)
-    return response
+    }, transaction => this.applyIssue(transaction, input))
   }
 
   applyIssue(
@@ -407,7 +396,6 @@ export class PathologyRequestService {
       /** 该病例可见来源病史中各项会诊当前可送检的手术；只在命令真正执行时使用。 */
       sourceProcedures: ReadonlyMap<PathologyExamCode, PathologySourceProcedure[]>
     },
-    pendingEvents?: PendingDiagnosticsEvent[],
   ) {
     const outpatientCase = this.#caseForAction(input.context, input.encounterId)
     this.#host.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
@@ -547,22 +535,6 @@ export class PathologyRequestService {
       ),
       now,
     })
-    this.#events.record(
-      pendingEvents,
-      DIAGNOSTICS_REQUEST_CREATED_EVENT,
-      {
-        requestId,
-        caseId: outpatientCase.case_id,
-        encounterId: input.encounterId,
-        kind: 'pathology',
-        scope: 'outpatient',
-        serviceRequestId: serviceRequest.id!,
-        executionTaskId: task.id!,
-        catalogItemId: service.id,
-        authoredBy,
-      },
-      { workspaceId: input.context.workspaceId, epoch: input.context.epoch, occurredAt: now },
-    )
     return {
       data: {
         caseId: outpatientCase.case_id,
@@ -582,9 +554,8 @@ export class PathologyRequestService {
     reasonCode: 'no-longer-needed'
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
     try {
-      const response = this.#commands.execute({
+      return this.#commands.execute({
         authorize: () => {
           this.#assertRole(input.context, ['outpatient-doctor'])
           const request = this.#repository.findPathologyRequestRow(input.context, input.requestId)
@@ -630,15 +601,12 @@ export class PathologyRequestService {
             now: this.#host.virtualTime(input.context),
             reasonCode: input.reasonCode,
           },
-          pendingEvents,
         )
         return {
           data: { request: this.#projectedRequest(input.context, request.request_id) },
           effects: [...[cancelled.serviceRequest, cancelled.task].map(resourceEffect), ...cancelled.chargeEffects],
         }
       })
-      this.#events.flush(pendingEvents)
-      return response
     } catch (error) {
       if (!(error instanceof ExpectedVersionConflictError)) throw error
       throw this.#requests.relatedVersionConflict(
@@ -650,8 +618,7 @@ export class PathologyRequestService {
   }
 
   accept(input: { context: ActorContext; eventId: string; requestId: string }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: systemResponseSchema,
       expectedVersions: {},
@@ -667,19 +634,15 @@ export class PathologyRequestService {
         input.context,
         request,
         this.#host.virtualTime(input.context),
-        pendingEvents,
       )
       return accepted.status === 'cancelled'
         ? { data: { requestId: request.request_id, status: 'cancelled' as const }, effects: [] }
         : { data: { requestId: request.request_id, status: 'accepted' as const }, effects: [resourceEffect(accepted.task)] }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   start(input: { context: ActorContext; eventId: string; requestId: string }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: systemResponseSchema,
       expectedVersions: {},
@@ -698,18 +661,14 @@ export class PathologyRequestService {
           enqueueReport: true,
           now: this.#host.virtualTime(input.context),
         },
-        pendingEvents,
       )
       return { data: { requestId: request.request_id, status: 'in-progress' as const }, effects: [resourceEffect(task)] }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   /** 在同一事务发布标本、本院检查记录、报告、Provenance 与申请完成效果。 */
   report(input: { context: ActorContext; eventId: string; requestId: string; result: PathologyResult }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: reportSystemResponseSchema,
       expectedVersions: {},
@@ -827,7 +786,6 @@ export class PathologyRequestService {
           serviceRequest,
           task,
         },
-        pendingEvents,
       )
       const provenance = transaction.fhir.createImmutable(input.context, {
         resourceType: 'Provenance',
@@ -847,8 +805,6 @@ export class PathologyRequestService {
         effects: [specimen, ...projections, report, provenance, completed.serviceRequest, completed.task].map(resourceEffect),
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   fail(input: {
@@ -857,8 +813,7 @@ export class PathologyRequestService {
     eventId: string
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: systemResponseSchema,
       expectedVersions: {},
@@ -877,15 +832,12 @@ export class PathologyRequestService {
           error: input.error,
           now: this.#host.virtualTime(input.context),
         },
-        pendingEvents,
       )
       return {
         data: { requestId: request.request_id, status: 'generation-failed' as const },
         effects: failedTask === undefined ? [] : [resourceEffect(failedTask)],
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   retry(input: {
@@ -895,8 +847,7 @@ export class PathologyRequestService {
     idempotencyKey: string
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       authorize: () => {
         this.#assertRole(input.context, ['outpatient-doctor'])
         const request = this.#repository.findPathologyRequestRow(input.context, input.requestId)
@@ -921,15 +872,12 @@ export class PathologyRequestService {
         input.context,
         request,
         this.#host.virtualTime(input.context),
-        pendingEvents,
       )
       return {
         data: { request: this.#projectedRequest(input.context, request.request_id) },
         effects: [resourceEffect(task)],
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   acknowledge(input: {
@@ -942,8 +890,7 @@ export class PathologyRequestService {
     /** 本次会诊的切片当前是否可读；只约束新的确认，已有确认按原回执返回。 */
     studyAvailable: boolean
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       authorize: () => {
         this.#assertRole(input.context, ['outpatient-doctor'])
         const request = this.#repository.findPathologyRequestRow(input.context, input.requestId)
@@ -986,7 +933,6 @@ export class PathologyRequestService {
           expectedRequestVersion: input.expectedRequestVersion,
           now: this.#host.virtualTime(input.context),
         },
-        pendingEvents,
       )
       return {
         data: {
@@ -1007,8 +953,6 @@ export class PathologyRequestService {
           : [],
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   /** 管理员更正：用同一素材另一份已核对发布的报告内容修订签发新报告；原报告与原确认保留。 */
@@ -1027,7 +971,6 @@ export class PathologyRequestService {
      */
     resolution: { result: PathologyResult } | { error: unknown }
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
     const commandInput = {
       diagnosticReportId: input.diagnosticReportId,
       expectedRequestVersion: input.expectedRequestVersion,
@@ -1035,7 +978,7 @@ export class PathologyRequestService {
       reportRevision: input.reportRevision,
       requestId: input.requestId,
     }
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       authorize: () => this.#assertRole(input.context, ['administrator']),
       context: input.context,
       dataSchema: correctPathologyReportResponseSchema.shape.data,
@@ -1130,7 +1073,6 @@ export class PathologyRequestService {
           reason: input.reason,
           revisionOfDiagnosticReportId: input.diagnosticReportId,
         },
-        pendingEvents,
       )
       return {
         data: {
@@ -1144,8 +1086,6 @@ export class PathologyRequestService {
         effects: [report, provenance].map(resourceEffect),
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   #assertRole(context: ActorContext, roles: readonly string[]): void {

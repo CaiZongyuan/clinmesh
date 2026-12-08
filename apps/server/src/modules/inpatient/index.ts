@@ -1,22 +1,15 @@
 export {
-  INPATIENT_ADMISSION_CREATED_EVENT,
-  INPATIENT_DISCHARGE_SETTLED_EVENT,
-  INPATIENT_DOMAIN_EVENTS,
+  INPATIENT_DRG_BRIDGE_PORT,
+  INPATIENT_DRG_CONTEXT_PORT,
   INPATIENT_PORT,
-  INPATIENT_RECORD_ARCHIVED_EVENT,
-  INPATIENT_SURGERY_COMPLETED_EVENT,
-  INPATIENT_TRANSFER_COMPLETED_EVENT,
+  INPATIENT_SCOPE_LOOKUP_PORT,
+  INPATIENT_SIMULATION_MATERIALIZATION_PORT,
   InpatientError,
-  inpatientAdmissionCreatedPayloadSchema,
-  inpatientDischargeSettledPayloadSchema,
-  inpatientRecordArchivedPayloadSchema,
-  inpatientSurgeryCompletedPayloadSchema,
-  inpatientTransferCompletedPayloadSchema,
   type InpatientAdmissionBinding,
-  type InpatientAdmissionCreatedPayload,
   type InpatientAdmissionRow,
-  type InpatientDischargeSettledPayload,
+  type InpatientDrgAdmissionBinding,
   type InpatientDrgBridgePort,
+  type InpatientDrgContextPort,
   type InpatientErrorStatus,
   type InpatientExternalContextPort,
   type InpatientJsonChatCompletionsProvider,
@@ -24,10 +17,16 @@ export {
   type InpatientPciSelectionEvidenceData,
   type InpatientPciSelectionEvidenceItem,
   type InpatientPort,
-  type InpatientRecordArchivedPayload,
-  type InpatientSurgeryCompletedPayload,
-  type InpatientTransferCompletedPayload,
+  type InpatientScopeLookupPort,
+  type InpatientSimulationMaterializationPort,
 } from './ports.ts'
+export { pciDataPackage } from './domain/pci-data.ts'
+export {
+  pciEquivalentGroups,
+  pciSelectionAlternatives,
+  pciSelectionEvidence,
+  pciSelectionEvidencePackage,
+} from './domain/pci-selection-evidence.ts'
 export { canonicalJsonHash } from './domain/canonical-json.ts'
 export {
   parseInpatientBirthWeightObservations,
@@ -93,10 +92,6 @@ export {
   seedInpatientEnvironmentFromPorts,
   type SeedInpatientEnvironmentOptions,
 } from './application/inpatient-environment.ts'
-export {
-  InpatientEventPublisher,
-  type PendingInpatientEvent,
-} from './application/inpatient-events.ts'
 export { InpatientIntraoperativeReviewService } from './application/inpatient-intraoperative-review.ts'
 export { InpatientPciDataService } from './application/inpatient-pci-data.ts'
 export { InpatientPciSelectionService } from './application/inpatient-pci-selection.ts'

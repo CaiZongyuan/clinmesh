@@ -11,7 +11,7 @@ import type {
   SyntheticPatientIdentity,
 } from '@clinmesh/contracts/scenario'
 import type { z } from 'zod'
-import type { ActorContext, CommandTransaction, DomainEventBus } from '../../../kernel/index.ts'
+import type { ActorContext, CommandTransaction } from '../../../kernel/index.ts'
 import type { InpatientPort } from '../../inpatient/ports.ts'
 import type { CaseSimulationPort } from '../ports.ts'
 import type { MaterializeCasePackRequest } from './case-pack-materializer-service.ts'
@@ -65,16 +65,6 @@ export class CaseSimulationService implements CaseSimulationPort {
     this.investigation = deps.investigation
     this.examinationResults = deps.examinationResults
     this.#inpatient = deps.inpatient
-  }
-
-  attachEventBus(eventBus: DomainEventBus): void {
-    this.scenario.attachEventBus(eventBus)
-    this.caseVisits.attachEventBus(eventBus)
-  }
-
-  detachEventBus(): void {
-    this.scenario.detachEventBus()
-    this.caseVisits.detachEventBus()
   }
 
   ensureInitialEpoch(input: { epoch: string; scenarioRunId: string; workspaceId: string }): void {

@@ -372,6 +372,72 @@ export class CommandExecutor {
     return this.#businessClock
   }
 
+  lookupCommandReceiptForScope(
+    scope: { readonly workspaceId: string; readonly epoch: string },
+    actorId: string | undefined,
+    candidatePairs: ReadonlyArray<readonly [string, string]>,
+  ): {
+    readonly actorId: string
+    readonly operation: string
+    readonly idempotencyKey: string
+    readonly responseJson: string | null
+    readonly effects: ReadonlyArray<{ readonly kind: string; readonly reference: string }>
+  } | undefined {
+    const receiptRowSchema = z.object({
+      actor_id: z.string(),
+      operation: z.string(),
+      idempotency_key: z.string(),
+      response_json: z.string().nullable(),
+    }).strict()
+    const effectRowSchema = z.object({
+      kind: z.string(),
+      reference: z.string(),
+    }).strict()
+    let matchedRow: z.infer<typeof receiptRowSchema> | undefined
+    for (const [opName, key] of candidatePairs) {
+      const sql = actorId
+        ? `SELECT actor_id, operation, idempotency_key, response_json
+           FROM command_receipt
+           WHERE workspace_id = ? AND epoch = ? AND actor_id = ? AND operation = ? AND idempotency_key = ?
+           LIMIT 1`
+        : `SELECT actor_id, operation, idempotency_key, response_json
+           FROM command_receipt
+           WHERE workspace_id = ? AND epoch = ? AND operation = ? AND idempotency_key = ?
+           LIMIT 1`
+      const args = actorId
+        ? [scope.workspaceId, scope.epoch, actorId, opName, key]
+        : [scope.workspaceId, scope.epoch, opName, key]
+      const row = receiptRowSchema.optional().parse(
+        this.#database.driver.prepare(sql).get(...args),
+      )
+      if (row !== undefined) {
+        matchedRow = row
+        break
+      }
+    }
+    if (matchedRow === undefined) return undefined
+    const effects = z.array(effectRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT kind, reference
+        FROM command_effect
+        WHERE workspace_id = ? AND epoch = ? AND actor_id = ? AND operation = ? AND idempotency_key = ?
+      `).all(
+        scope.workspaceId,
+        scope.epoch,
+        matchedRow.actor_id,
+        matchedRow.operation,
+        matchedRow.idempotency_key,
+      ),
+    )
+    return {
+      actorId: matchedRow.actor_id,
+      operation: matchedRow.operation,
+      idempotencyKey: matchedRow.idempotency_key,
+      responseJson: matchedRow.response_json,
+      effects,
+    }
+  }
+
   auditRead(context: ActorContext, operation: string, input: unknown, outcome: 'failed' | 'success'): void {
     assertNotReenteringFromInTransactionHook(this.#database, operation, this.inTransactionHooks.isExecuting)
     this.#database.driver.transaction(() => {
@@ -426,6 +492,62 @@ export class CommandExecutor {
         extraEntities,
       )
     }).immediate()
+    return auditId
+  }
+
+  /**
+   * Appends a tamper-evident audit entry inside an already-active SQLite
+   * transaction (used by kernel `OutboxRepository.complete()` so outbox
+   * acknowledgment and missing-consumer audit commit or roll back atomically).
+   */
+  recordAuditEventInCurrentTransaction(
+    context: ActorContext,
+    operation: string,
+    input: unknown,
+    outcome: 'failed' | 'success',
+    options: {
+      readonly action?: 'E' | 'R'
+      readonly entityReference?: string
+      readonly entityRole?: string
+      readonly details?: ReadonlyArray<{ readonly type: string; readonly value: string }>
+    } = {},
+  ): string {
+    assertNotReenteringFromInTransactionHook(this.#database, operation, this.inTransactionHooks.isExecuting)
+    if (!this.#database.driver.inTransaction) {
+      throw new Error('recordAuditEventInCurrentTransaction requires an active SQLite transaction')
+    }
+    const auditId = uuidv7()
+    const extraEntities = options.entityReference === undefined
+      ? []
+      : [{
+          role: { text: options.entityRole ?? 'event' },
+          what: {
+            identifier: {
+              system: 'https://caizongyuan.github.io/clinmesh/identifier/command-effect-reference',
+              value: options.entityReference,
+            },
+          },
+          ...(options.details === undefined || options.details.length === 0
+            ? {}
+            : {
+                detail: options.details.map(item => ({
+                  type: { text: item.type },
+                  valueString: item.value,
+                })),
+              }),
+        }]
+    this.#appendAudit(
+      context,
+      operation,
+      hashJson(input),
+      auditId,
+      this.#now().toISOString(),
+      outcome,
+      [],
+      options.action ?? 'E',
+      undefined,
+      extraEntities,
+    )
     return auditId
   }
 

@@ -300,4 +300,61 @@ export class CdsRepository {
     )
     return row.count
   }
+
+  listClinicalRiskAssessmentsByCaseIds(
+    context: RepositoryContext,
+    caseIds: readonly string[],
+  ): Array<{
+    assessment_json: string
+    case_id: string
+    observation_id: string
+    observation_version: string
+    recorded_at: string
+    revision: number
+  }> {
+    const unique = [...new Set(caseIds)]
+    if (unique.length === 0) return []
+    const placeholders = unique.map(() => '?').join(', ')
+    return z.array(z.object({
+      assessment_json: z.string().min(1),
+      case_id: z.string().min(1),
+      observation_id: z.string().min(1),
+      observation_version: z.string().min(1),
+      recorded_at: z.string().min(1),
+      revision: z.number().int().positive(),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT case_id, revision, assessment_json, observation_id, observation_version, recorded_at
+        FROM clinical_risk_assessment
+        WHERE workspace_id = ? AND epoch = ? AND case_id IN (${placeholders})
+        ORDER BY case_id ASC, revision ASC
+      `).all(context.workspaceId, context.epoch, ...unique),
+    )
+  }
+
+  listPatientBedsideQuestionnaireAnswers(
+    context: RepositoryContext,
+    patientId: string,
+  ): Array<{
+    answers_json: string
+    recorded_at: string
+    revision: number
+    subject_id: string
+    subject_kind: 'outpatient' | 'inpatient'
+  }> {
+    return z.array(z.object({
+      answers_json: z.string().min(1),
+      recorded_at: z.string().min(1),
+      revision: z.number().int().positive(),
+      subject_id: z.string().min(1),
+      subject_kind: z.enum(['outpatient', 'inpatient']),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT subject_kind, subject_id, revision, answers_json, recorded_at
+        FROM bedside_questionnaire_answers
+        WHERE workspace_id = ? AND epoch = ? AND patient_id = ?
+        ORDER BY subject_kind ASC, subject_id ASC, revision ASC
+      `).all(context.workspaceId, context.epoch, patientId),
+    )
+  }
 }

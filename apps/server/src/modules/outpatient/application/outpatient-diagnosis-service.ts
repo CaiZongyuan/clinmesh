@@ -19,10 +19,6 @@ import {
   storedDiagnosisDraftContentSchema,
 } from '../domain/outpatient-rules.ts'
 import { WorkflowError } from '../domain/workflow-error.ts'
-import {
-  OUTPATIENT_DIAGNOSIS_CONFIRMED_EVENT,
-  type OutpatientDiagnosisConfirmedPayload,
-} from '../ports.ts'
 import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
 
 /**
@@ -132,8 +128,7 @@ export class OutpatientDiagnosisService {
     expectedVersions: Record<string, string>
     idempotencyKey: string
   }): CommandResponse<z.infer<typeof confirmDiagnosisResponseSchema.shape.data>> {
-    let eventPayload: OutpatientDiagnosisConfirmedPayload | undefined
-    const response = this.#context.commands.execute({
+    return this.#context.commands.execute({
       authorize: () => {
         this.#context.assertRole(input.context, ['outpatient-doctor'])
         const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
@@ -150,13 +145,8 @@ export class OutpatientDiagnosisService {
       operation: 'encounter.confirm-diagnosis',
     }, transaction => {
       const result = this.applyConfirmDiagnosis(transaction, input)
-      eventPayload = result.eventPayload
       return { data: result.data, effects: result.effects }
     })
-    if (eventPayload !== undefined) {
-      this.#context.events.publish(OUTPATIENT_DIAGNOSIS_CONFIRMED_EVENT, eventPayload, input.context)
-    }
-    return response
   }
 
   applyConfirmDiagnosis(transaction: CommandTransaction, input: {
@@ -342,15 +332,6 @@ export class OutpatientDiagnosisService {
       revisionNumber,
       ...(previousConfirmation === undefined ? {} : { supersedesConfirmationId: previousConfirmation.id }),
     }
-    const primary = confirmation.entries.find(entry => entry.role === 'primary')!
-    const eventPayload: OutpatientDiagnosisConfirmedPayload = {
-      caseId: outpatientCase.case_id,
-      encounterId: input.encounterId,
-      confirmationId,
-      revisionNumber,
-      primaryDiagnosisCode: primary.code,
-      entryCount: confirmation.entries.length,
-    }
     return {
       data: {
         confirmation,
@@ -390,7 +371,6 @@ export class OutpatientDiagnosisService {
           versionId: String(diagnosisVersion),
         },
       ],
-      eventPayload,
     }
   }
 

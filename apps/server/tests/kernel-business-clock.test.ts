@@ -22,7 +22,6 @@ import {
   type DueScanInput,
   type DueScanner,
 } from '../src/kernel/index.ts'
-import { WorkflowService } from '../src/composition/workflow-service.ts'
 import { provisionWorkspaceDiagnosticSystemActors } from '../src/modules/identity/index.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 
@@ -1034,15 +1033,13 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
     expect(invoked).toEqual(['A', 'C'])
   })
 
-  it('reuses CommandExecutor.businessClock by default in standalone WorkflowService and SqliteUnitOfWork assembly', () => {
+  it('reuses CommandExecutor.businessClock by default in standalone SqliteUnitOfWork assembly', () => {
     const db = createSeededClockDatabase()
     const fhir = new FhirRepository(db)
     const commands = new CommandExecutor(db, fhir)
     const uow = new SqliteUnitOfWork({ database: db, fhir, commands })
-    const workflow = new WorkflowService(db, fhir, commands, { tokenSecret: 'clock-share-test-secret' })
 
     expect(uow.businessClock).toBe(commands.businessClock)
-    expect(workflow.businessClock).toBe(commands.businessClock)
 
     const clockContext = { workspaceId: 'ws-clock', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1' }
     const actor: ActorContext = {
@@ -1065,12 +1062,12 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
 
     const scanner = new RecordingDueScanner('default-shared-clock-scanner')
     const observedInTx: boolean[] = []
-    workflow.businessClock.onTick(() => {
+    uow.businessClock.onTick(() => {
       observedInTx.push(db.driver.inTransaction)
     })
-    workflow.businessClock.registerDueScanner(scanner)
+    uow.businessClock.registerDueScanner(scanner)
 
-    // Rollback inside commands.execute must discard workflow.businessClock ticks cleanly.
+    // Rollback inside commands.execute must discard uow.businessClock ticks cleanly.
     expect(() => commands.execute({
       context: actor,
       dataSchema: z.object({ clockRevision: z.number() }),
@@ -1079,7 +1076,7 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
       input: { target: '2026-08-25T10:00:00.000Z' },
       operation: 'scenario.advance-time',
     }, () => {
-      workflow.businessClock.advanceTo(clockContext, '2026-08-25T10:00:00.000Z')
+      uow.businessClock.advanceTo(clockContext, '2026-08-25T10:00:00.000Z')
       throw new Error('force rollback')
     })).toThrow('force rollback')
     expect(observedInTx).toEqual([])
@@ -1094,7 +1091,7 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
       input: { target: '2026-08-25T10:00:00.000Z' },
       operation: 'scenario.advance-time',
     }, () => {
-      const advanced = workflow.businessClock.advanceTo(clockContext, '2026-08-25T10:00:00.000Z')
+      const advanced = uow.businessClock.advanceTo(clockContext, '2026-08-25T10:00:00.000Z')
       return { data: { clockRevision: advanced.clockRevision }, effects: [] }
     })
     expect(observedInTx).toEqual([false])

@@ -4,6 +4,8 @@ Status: implemented
 
 ## Problem
 
+> 注：本记录第 4 节关于 `LEGACY_WORLD_IMPORT_ALLOWLIST`（4 条）基线的表述，已由[全量 17 模块自装配、组合层与零订阅事件总线退役、切片重载与操作面收缩](2026-12-08-full-module-self-assembly-and-slice-runtime.md)进一步演进并部分取代（现行 `LEGACY_WORLD_IMPORT_ALLOWLIST` 已收紧至 `0` 条且 `apps/server/src/composition/` 已永久退役；本记录确立的 L2 `clinical-evidence` 模块、`cds` 提示卡归位与零过渡例外继续有效）。
+
 在完成 L0 内核原语建设后，专病智能体平台（DSAP）的 32 条临床能力路由、11 张平台表与核心业务服务仍寄宿在仅支持 `sandbox` 世界的 L3 `case-simulation` 模块下，造成三类架构阻塞：
 
 1. **世界语义错位与 26 个过渡例外**：临床事实总账、外院核实、专病包管理／考卷门禁、临床提示卡、概念词表与跨系统认人隔离区均属于 `['sandbox', 'live']` 双世界临床能力，但在 `his-operation-catalog.test.ts` 中不得不通过 26 个过渡例外容忍其挂载在仅 `sandbox` 的 `case-simulation/http/dsap-routes.ts`；本地检验批次摄取路由亦挂在 `/api/sim/v1/local-ingestion/batches`。

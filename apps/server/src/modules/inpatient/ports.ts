@@ -57,20 +57,27 @@ import type {
   inpatientTransfersSchema,
 } from '@clinmesh/contracts/inpatient-transfer'
 import type { ModelUsageContext } from '@clinmesh/contracts/model-usage'
-import { z } from 'zod'
+import type { z } from 'zod'
 import {
   createPortToken,
-  defineDomainEvent,
   type ActorContext,
   type CommandEffect,
   type CommandResponse,
   type CommandTransaction,
-  type DomainEventBus,
   type OutboxHandlerInput,
   type OutboxHandlerResult,
   type RepositoryContext,
 } from '../../kernel/index.ts'
-import type { DrgAgentAnalysisRow, DrgAgentAnalysisStatus } from '../billing/ports.ts'
+import type {
+  BillingAdmissionBinding,
+  BillingInpatientChargeFacts,
+  BillingInpatientOrderFacts,
+  DrgAgentAnalysisRow,
+  DrgAgentAnalysisStatus,
+  InpatientDiagnosisRecord,
+  InpatientSurgeryCatalogView,
+  InpatientSurgeryView,
+} from '../billing/ports.ts'
 import { InpatientError, type InpatientErrorStatus } from './domain/inpatient-error.ts'
 import type { InpatientAdmissionBinding, InpatientAdmissionRow } from './domain/inpatient-rules.ts'
 
@@ -80,102 +87,6 @@ export {
   type InpatientAdmissionBinding,
   type InpatientAdmissionRow,
 }
-
-// ── Typed Domain Events (5 Inpatient Events) ────────────────────────────────
-
-export const inpatientAdmissionCreatedPayloadSchema = z.object({
-  admissionId: z.string().min(1),
-  patientId: z.string().min(1),
-  inpatientNumber: z.string().min(1),
-  wardId: z.string().min(1),
-  organizationId: z.string().min(1),
-  admissionRoute: z.enum(['direct', 'outpatient', 'transfer']),
-  referralId: z.string().min(1).nullable(),
-  registeredAt: z.iso.datetime({ offset: true }),
-}).strict()
-
-export const inpatientTransferCompletedPayloadSchema = z.object({
-  transferId: z.string().min(1),
-  admissionId: z.string().min(1),
-  sourceWardId: z.string().min(1),
-  targetWardId: z.string().min(1),
-  targetOrganizationId: z.string().min(1),
-  bedId: z.string().min(1),
-  receivedAt: z.iso.datetime({ offset: true }),
-}).strict()
-
-export const inpatientSurgeryCompletedPayloadSchema = z.object({
-  admissionId: z.string().min(1),
-  requestId: z.string().min(1),
-  executionId: z.string().min(1),
-  executionStage: z.enum(['primary', 'ad-hoc-pci']),
-  procedureCode: z.string().min(1),
-  procedureDisplay: z.string().min(1),
-  completedAt: z.iso.datetime({ offset: true }),
-}).strict()
-
-export const inpatientDischargeSettledPayloadSchema = z.object({
-  admissionId: z.string().min(1),
-  settlementId: z.string().min(1),
-  chargesFen: z.number().int().nonnegative(),
-  depositFen: z.number().int().nonnegative(),
-  balanceFen: z.number().int(),
-  settledAt: z.iso.datetime({ offset: true }),
-}).strict()
-
-export const inpatientRecordArchivedPayloadSchema = z.object({
-  admissionId: z.string().min(1),
-  archiveId: z.string().min(1),
-  revision: z.number().int().positive(),
-  reviewId: z.string().min(1),
-  sourcesHash: z.string().min(1),
-  archivedAt: z.iso.datetime({ offset: true }),
-  hasFrozenDrg: z.boolean(),
-}).strict()
-
-export type InpatientAdmissionCreatedPayload = z.infer<typeof inpatientAdmissionCreatedPayloadSchema>
-export type InpatientTransferCompletedPayload = z.infer<typeof inpatientTransferCompletedPayloadSchema>
-export type InpatientSurgeryCompletedPayload = z.infer<typeof inpatientSurgeryCompletedPayloadSchema>
-export type InpatientDischargeSettledPayload = z.infer<typeof inpatientDischargeSettledPayloadSchema>
-export type InpatientRecordArchivedPayload = z.infer<typeof inpatientRecordArchivedPayloadSchema>
-
-export const INPATIENT_ADMISSION_CREATED_EVENT = defineDomainEvent(
-  'inpatient.admission.created',
-  inpatientAdmissionCreatedPayloadSchema,
-  { producerModuleId: 'inpatient' },
-)
-
-export const INPATIENT_TRANSFER_COMPLETED_EVENT = defineDomainEvent(
-  'inpatient.transfer.completed',
-  inpatientTransferCompletedPayloadSchema,
-  { producerModuleId: 'inpatient' },
-)
-
-export const INPATIENT_SURGERY_COMPLETED_EVENT = defineDomainEvent(
-  'inpatient.surgery.completed',
-  inpatientSurgeryCompletedPayloadSchema,
-  { producerModuleId: 'inpatient' },
-)
-
-export const INPATIENT_DISCHARGE_SETTLED_EVENT = defineDomainEvent(
-  'inpatient.discharge.settled',
-  inpatientDischargeSettledPayloadSchema,
-  { producerModuleId: 'inpatient' },
-)
-
-export const INPATIENT_RECORD_ARCHIVED_EVENT = defineDomainEvent(
-  'inpatient.record.archived',
-  inpatientRecordArchivedPayloadSchema,
-  { producerModuleId: 'inpatient' },
-)
-
-export const INPATIENT_DOMAIN_EVENTS = [
-  INPATIENT_ADMISSION_CREATED_EVENT,
-  INPATIENT_TRANSFER_COMPLETED_EVENT,
-  INPATIENT_SURGERY_COMPLETED_EVENT,
-  INPATIENT_DISCHARGE_SETTLED_EVENT,
-  INPATIENT_RECORD_ARCHIVED_EVENT,
-] as const
 
 // ── Narrow External & Optional DRG Ports ────────────────────────────────────
 
@@ -306,6 +217,10 @@ export interface InpatientDrgBridgePort {
     errorCode: string | null
     resultJson: string | null
   }): void
+  processDrgAgentEvent?(
+    event: OutboxHandlerInput,
+    options: InpatientModelExecutionOptions,
+  ): Promise<OutboxHandlerResult>
 }
 
 export interface InpatientJsonChatCompletionsProvider {
@@ -348,8 +263,6 @@ export interface InpatientModelExecutionOptions {
 // ── Public InpatientPort ────────────────────────────────────────────────────
 
 export interface InpatientPort {
-  attachEventBus(eventBus: DomainEventBus): void
-  detachEventBus(): void
   attachDrgBridge(bridge: InpatientDrgBridgePort | undefined): void
   readonly drgEnabled: boolean
 
@@ -653,4 +566,139 @@ export interface InpatientPort {
 export const INPATIENT_PORT = createPortToken<InpatientPort>('inpatient.service', {
   owner: 'inpatient',
   description: 'Inpatient admissions, ward/bed occupancy, transfers, referrals, surgery/PCI, discharge/settlement, medical record review/archive, and outpatient inpatient-history projection',
+})
+
+// ── Consumer-Defined Peer & Reverse Ports ───────────────────────────────────
+
+export interface InpatientSimulationMaterializationPort {
+  findSyntheticCaseMaterializationIds(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+    sourceEncounterId?: string,
+  ): string[]
+}
+
+export interface InpatientScopeLookupPort {
+  findAdmissionScope(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    admissionId: string,
+  ): { readonly organizationId: string; readonly wardId: string } | undefined
+  findAdmissionPatientScope(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    admissionId: string,
+  ): { readonly caseId: string; readonly encounterId: string; readonly patientId: string; readonly sourceCaseId: string | null } | undefined
+  hasAdmissionForPatient(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): boolean
+  listAdmissionIdsForScope(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    scope?: { readonly organizationId: string; readonly wardId: string },
+  ): string[]
+}
+
+export interface InpatientDrgAdmissionBinding extends BillingAdmissionBinding {
+  readonly admittedAt: string | null
+}
+
+export interface InpatientDrgContextPort {
+  assertRole(context: ActorContext, roles: readonly string[]): void
+  assertReadRole(context: ActorContext, roles: readonly string[]): void
+  assertNotArchived(context: ActorContext, admissionId: string): void
+  assertAdmitted(context: ActorContext, admissionId: string): InpatientDrgAdmissionBinding
+  admissionBinding(context: ActorContext, admissionId: string): InpatientDrgAdmissionBinding
+  readAdmissionBinding(context: ActorContext, admissionId: string): InpatientDrgAdmissionBinding
+  readAdmissionRecordStatus(context: RepositoryContext, admissionId: string): string | undefined
+  virtualTime(context: ActorContext): string
+  readEncounterVersion(context: RepositoryContext, admissionId: string): string
+  readRecord(context: ActorContext, admissionId: string): z.infer<typeof inpatientRecordSchema>
+  readLatestRecordArchive(
+    context: RepositoryContext,
+    admissionId: string,
+  ): { readonly drg_result_json: string | null; readonly sources_hash: string; readonly snapshot_json: string } | undefined
+  readLatestRecordRevision(
+    context: RepositoryContext,
+    admissionId: string,
+  ): { readonly revision: number; readonly snapshot_json: string } | undefined
+  readOrderFacts(context: ActorContext, admissionId: string): BillingInpatientOrderFacts
+  readOrderChargeFacts(context: ActorContext, admissionId: string): BillingInpatientChargeFacts
+  readOrderDiagnosis(context: ActorContext, admissionId: string): InpatientDiagnosisRecord
+  readSurgery(context: ActorContext, admissionId: string): InpatientSurgeryView
+  readSurgeryCatalog(context: ActorContext): InpatientSurgeryCatalogView
+  readExecutedSurgeries(context: ActorContext, admissionId: string): InpatientSurgeryView['executions']
+  readSurgeryExecutionFacts(
+    context: RepositoryContext,
+    admissionId: string,
+    status: 'completed' | 'in-progress',
+  ): InpatientSurgeryView['executions']
+  readPatientDemographics(
+    context: ActorContext,
+    patientId: string,
+  ): {
+    readonly patientVersion: string
+    readonly gender: string | undefined
+    readonly birthDate: string
+    readonly birthWeightGrams: number | null
+    readonly birthWeightObservations: Array<{ readonly id: string; readonly version: string }>
+  }
+  readActiveDeparture(
+    context: ActorContext,
+    admissionId: string,
+  ): { readonly virtualTime: string; readonly departureMethod: string } | undefined
+  readSimulationDependencyFacts(
+    context: ActorContext,
+    admissionId: string,
+  ): {
+    readonly encounterVersion: string
+    readonly orders: Array<{ readonly order_id: string; readonly version: number; readonly state: string }>
+    readonly executions: Array<{ readonly execution_id: string; readonly version: number; readonly status: string }>
+    readonly requests: Array<{ readonly request_id: string; readonly version: number; readonly status: string }>
+    readonly surgeryExecutions: Array<{ readonly execution_id: string }>
+    readonly catalogPrices: {
+      readonly medications: unknown
+      readonly services: unknown
+    }
+  }
+  readPciSelection(context: ActorContext, admissionId: string): InpatientPciSelection
+  readPciSelectionRequestId(
+    context: RepositoryContext,
+    admissionId: string,
+    selectionId: string,
+    version: number,
+  ): string | undefined
+  listCompletedSurgeryAdmissions(
+    workspaceId?: string,
+    epoch?: string,
+  ): Array<{ readonly workspaceId: string; readonly epoch: string; readonly admissionId: string }>
+  readIntraoperativeReview(
+    context: ActorContext,
+    admissionId: string,
+  ): {
+    readonly intraoperativePlans: z.infer<typeof inpatientIntraoperativePlanSchema>[]
+    readonly intraoperativeReviews: z.infer<typeof inpatientIntraoperativeReviewSchema>[]
+  }
+  refreshIntraoperativeReviews(workspaceId?: string, epoch?: string, preloadedTaskIds?: readonly string[]): void
+}
+
+export const INPATIENT_DRG_BRIDGE_PORT = createPortToken<InpatientDrgBridgePort>('inpatient.drg-bridge', {
+  owner: 'inpatient',
+  description: 'Optional DRG bridge port implemented by drg-cn when enabled',
+})
+
+export const INPATIENT_SIMULATION_MATERIALIZATION_PORT = createPortToken<InpatientSimulationMaterializationPort>(
+  'inpatient.simulation-materialization',
+  {
+    owner: 'inpatient',
+    description: 'Consumer-defined sandbox materialization lookup port implemented by case-simulation in sandbox world only',
+  },
+)
+
+export const INPATIENT_DRG_CONTEXT_PORT = createPortToken<InpatientDrgContextPort>('inpatient.drg-context', {
+  owner: 'inpatient',
+  description: 'Read-only inpatient context & auxiliary review hooks consumed by drg-cn when enabled',
+})
+
+export const INPATIENT_SCOPE_LOOKUP_PORT = createPortToken<InpatientScopeLookupPort>('inpatient.scope-lookup', {
+  owner: 'inpatient',
+  description: 'Read-only inpatient admission scope lookups for agent-runtime patient scope guard',
 })

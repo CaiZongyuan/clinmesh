@@ -49,10 +49,6 @@ import {
   type ConsultationTurnDto,
 } from '../domain/outpatient-rules.ts'
 import { WorkflowError } from '../domain/workflow-error.ts'
-import {
-  OUTPATIENT_CONSULTATION_STARTED_EVENT,
-  type OutpatientConsultationStartedPayload,
-} from '../ports.ts'
 import type { OutpatientCaseSourceService } from './outpatient-case-source-service.ts'
 import type { OutpatientClinicalDocumentService } from './outpatient-clinical-document-service.ts'
 import type { OutpatientDiagnosisService } from './outpatient-diagnosis-service.ts'
@@ -778,8 +774,7 @@ export class OutpatientConsultationService {
     expectedVersions: Record<string, string>
     idempotencyKey: string
   }): CommandResponse<{ encounterVersion: string; status: 'first-visit'; taskVersion: string }> {
-    let eventPayload: OutpatientConsultationStartedPayload | undefined
-    const response = this.#context.commands.execute({
+    return this.#context.commands.execute({
       authorize: () => this.#context.assertRole(input.context, ['outpatient-doctor']),
       context: input.context,
       dataSchema: startVisitResponseSchema.shape.data.extend({ status: z.literal('first-visit') }),
@@ -800,12 +795,6 @@ export class OutpatientConsultationService {
         previousStatus: 'awaiting-doctor',
         queueTaskId: outpatientCase.doctor_task_id,
       })
-      eventPayload = {
-        caseId: outpatientCase.case_id,
-        encounterId: input.encounterId,
-        mode: 'first-visit',
-        practitionerRoleId: this.#context.requiredPractitionerRoleId(input.context),
-      }
       return {
         data: {
           encounterVersion: transition.encounterVersion,
@@ -815,10 +804,6 @@ export class OutpatientConsultationService {
         effects: transition.effects,
       }
     })
-    if (eventPayload !== undefined) {
-      this.#context.events.publish(OUTPATIENT_CONSULTATION_STARTED_EVENT, eventPayload, input.context)
-    }
-    return response
   }
 
   startRevisit(input: {
@@ -827,8 +812,7 @@ export class OutpatientConsultationService {
     expectedVersions: Record<string, string>
     idempotencyKey: string
   }): CommandResponse<{ encounterVersion: string; status: 'revisit-draft'; taskVersion: string }> {
-    let eventPayload: OutpatientConsultationStartedPayload | undefined
-    const response = this.#context.commands.execute({
+    return this.#context.commands.execute({
       authorize: () => {
         this.#context.assertRole(input.context, ['outpatient-doctor'])
         const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
@@ -876,12 +860,6 @@ export class OutpatientConsultationService {
         updatedAt: now,
         expectedStatus: 'awaiting-revisit',
       })
-      eventPayload = {
-        caseId: outpatientCase.case_id,
-        encounterId: input.encounterId,
-        mode: 'revisit',
-        practitionerRoleId: this.#context.requiredPractitionerRoleId(input.context),
-      }
       return {
         data: {
           encounterVersion: updatedEncounter.meta?.versionId ?? '6',
@@ -895,10 +873,6 @@ export class OutpatientConsultationService {
         })),
       }
     })
-    if (eventPayload !== undefined) {
-      this.#context.events.publish(OUTPATIENT_CONSULTATION_STARTED_EVENT, eventPayload, input.context)
-    }
-    return response
   }
 
   appendDoctorConsultationTurn(input: {
@@ -909,8 +883,7 @@ export class OutpatientConsultationService {
     idempotencyKey: string
     message: string
   }): CommandResponse<{ caseId: string; consultationVersion: number; turn: ConsultationTurnDto }> {
-    let startedEvent: OutpatientConsultationStartedPayload | undefined
-    const response = this.#context.commands.execute({
+    return this.#context.commands.execute({
       authorize: () => {
         this.#context.assertRole(input.context, ['outpatient-doctor'])
         const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
@@ -953,14 +926,6 @@ export class OutpatientConsultationService {
             queueTaskId: outpatientCase.doctor_task_id,
           })
         : undefined
-      if (firstVisitTransition !== undefined) {
-        startedEvent = {
-          caseId: outpatientCase.case_id,
-          encounterId: input.encounterId,
-          mode: 'first-visit',
-          practitionerRoleId: this.#context.requiredPractitionerRoleId(input.context),
-        }
-      }
       this.#context.assertExpectedVersions(input.expectedVersions, [
         `Encounter/${input.encounterId}`,
         `Task/${outpatientCase.doctor_task_id}`,
@@ -989,10 +954,6 @@ export class OutpatientConsultationService {
         }],
       }
     })
-    if (startedEvent !== undefined) {
-      this.#context.events.publish(OUTPATIENT_CONSULTATION_STARTED_EVENT, startedEvent, input.context)
-    }
-    return response
   }
 
   appendPatientConsultationTurn(input: {

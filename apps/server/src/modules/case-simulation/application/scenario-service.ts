@@ -18,7 +18,6 @@ import {
   type ClinMeshDatabase,
   type CommandResponse,
   type CommandTransaction,
-  type DomainEventBus,
   type EpochClockState,
   type FhirRepository,
 } from '../../../kernel/index.ts'
@@ -32,7 +31,7 @@ import {
 } from '../../hospital-catalog/index.ts'
 import { syntheticAccounts } from '../../identity/ports.ts'
 import { seedInpatientEnvironmentFromPorts } from '../../inpatient/index.ts'
-import { PharmacyRepository } from '../../pharmacy/index.ts'
+import type { PharmacySeedInventoryLotInput } from '../../pharmacy/ports.ts'
 import { ScenarioError } from '../domain/errors.ts'
 import {
   investigationLoincCoding,
@@ -42,11 +41,7 @@ import {
   ScenarioRepository,
   type ScenarioDefinitionRecord,
 } from '../infra/scenario-repository.ts'
-import {
-  SCENARIO_EPOCH_RESET_EVENT,
-  SCENARIO_INSTALLED_EVENT,
-  type ScenarioState,
-} from '../ports.ts'
+import type { ScenarioState } from '../ports.ts'
 
 export { ScenarioError, type ScenarioState }
 
@@ -300,10 +295,14 @@ export interface ScenarioServiceOptions {
   hospitalCatalog?: HospitalCatalogPort
   hospitalCatalogRepository?: HospitalCatalogRepository
   outboxRepository?: OutboxRepository
-  pharmacyRepository?: PharmacyRepository
   referenceReleaseId?: string
   replaySyntheticCases?: (input: ReplaySyntheticCasesInput) => void
   scenarioRepository?: ScenarioRepository
+  seedEpochInventoryLots?: (
+    workspaceId: string,
+    epoch: string,
+    lots: readonly PharmacySeedInventoryLotInput[],
+  ) => void
   workspaceRepository?: WorkspaceRepository
 }
 
@@ -334,13 +333,14 @@ export class ScenarioService {
   readonly #medicationProducts: readonly ReferenceMedicationProduct[]
   readonly #medicalServices: readonly ReferenceMedicalService[]
   readonly #outboxRepo: OutboxRepository
-  readonly #pharmacyRepo: PharmacyRepository
+  readonly #seedEpochInventoryLots:
+    | ((workspaceId: string, epoch: string, lots: readonly PharmacySeedInventoryLotInput[]) => void)
+    | undefined
   readonly #scenarioRepo: ScenarioRepository
   readonly #valueSetEntries: readonly ReferenceValueSetEntry[]
   readonly #workspaceRepo: WorkspaceRepository
   readonly #referenceReleaseId: string | undefined
   readonly #replaySyntheticCases: ((input: ReplaySyntheticCasesInput) => void) | undefined
-  #eventBus: DomainEventBus | undefined
 
   constructor(
     database: ClinMeshDatabase,
@@ -369,7 +369,7 @@ export class ScenarioService {
     this.#workspaceRepo = options.workspaceRepository ?? new WorkspaceRepository(database)
     this.#outboxRepo = options.outboxRepository ?? new OutboxRepository(database)
     this.#hospitalCatalogRepo = options.hospitalCatalogRepository ?? new HospitalCatalogRepository(database)
-    this.#pharmacyRepo = options.pharmacyRepository ?? new PharmacyRepository(database)
+    this.#seedEpochInventoryLots = options.seedEpochInventoryLots
     this.#baselineSource = options.hospitalCatalog !== undefined
       ? { mode: 'catalog', catalog: options.hospitalCatalog }
       : {
@@ -383,14 +383,6 @@ export class ScenarioService {
           ),
         }
     this.#replaySyntheticCases = options.replaySyntheticCases
-  }
-
-  attachEventBus(eventBus: DomainEventBus): void {
-    this.#eventBus = eventBus
-  }
-
-  detachEventBus(): void {
-    this.#eventBus = undefined
   }
 
   #resolveBaselineForNewEpoch(workspaceId: string): HospitalBaseline {
@@ -520,7 +512,6 @@ export class ScenarioService {
     idempotencyKey: string
     scenarioRunId: string
   }): CommandResponse<ScenarioState> {
-    let emitted = false
     const response = this.#commands.execute({
       context: input.context,
       contextRequirement: 'current',
@@ -562,7 +553,6 @@ export class ScenarioService {
           transaction,
         })
       }
-      emitted = true
       return transition
     })
     this.#hospitalCatalog?.bindEpochPack({
@@ -571,19 +561,6 @@ export class ScenarioService {
       activatedBy: input.context.actorId,
       ...(this.#referenceReleaseId === undefined ? {} : { referenceReleaseId: this.#referenceReleaseId }),
     })
-    if (emitted && this.#eventBus !== undefined) {
-      void this.#eventBus.emit(SCENARIO_EPOCH_RESET_EVENT, {
-        workspaceId: input.context.workspaceId,
-        fromEpoch: input.context.epoch,
-        toEpoch: response.data.epoch,
-        scenarioRunId: response.data.scenarioRunId,
-        scenarioId: response.data.scenarioId,
-        clearPatientLibrary: input.clearPatientLibrary === true,
-      }, {
-        metadata: { workspaceId: input.context.workspaceId, epoch: response.data.epoch },
-        isolateErrors: true,
-      })
-    }
     return response
   }
 
@@ -592,7 +569,6 @@ export class ScenarioService {
     idempotencyKey: string
     kind: keyof typeof installableScenarioBlueprints
   }): CommandResponse<ScenarioState> {
-    let emitted = false
     const response = this.#commands.execute({
       context: input.context,
       contextRequirement: 'current',
@@ -606,7 +582,6 @@ export class ScenarioService {
       if (input.context.roleCode !== 'administrator') {
         throw new ScenarioError('ROLE_NOT_ALLOWED', 'Only an administrator can install a Scenario')
       }
-      emitted = true
       return this.#transitionEpoch(input.context, installableScenarioBlueprints[input.kind])
     })
     this.#hospitalCatalog?.bindEpochPack({
@@ -615,19 +590,6 @@ export class ScenarioService {
       activatedBy: input.context.actorId,
       ...(this.#referenceReleaseId === undefined ? {} : { referenceReleaseId: this.#referenceReleaseId }),
     })
-    if (emitted && this.#eventBus !== undefined) {
-      void this.#eventBus.emit(SCENARIO_INSTALLED_EVENT, {
-        workspaceId: input.context.workspaceId,
-        fromEpoch: input.context.epoch,
-        toEpoch: response.data.epoch,
-        scenarioRunId: response.data.scenarioRunId,
-        scenarioId: response.data.scenarioId,
-        kind: input.kind,
-      }, {
-        metadata: { workspaceId: input.context.workspaceId, epoch: response.data.epoch },
-        isolateErrors: true,
-      })
-    }
     return response
   }
 
@@ -879,7 +841,7 @@ export class ScenarioService {
             .map(lot => ({ ...lot, lotNumber: lot.lotId }))
         : []),
     ]
-    this.#pharmacyRepo.seedEpochInventoryLots(input.workspaceId, input.epoch, inventory)
+    this.#seedEpochInventoryLots?.(input.workspaceId, input.epoch, inventory)
 
     // Derive inventory lot projections directly in memory (avoids cross-owner SQL join and preserves perf:ci budget).
     const inventoryLots: SeededInventoryLotView[] = inventory

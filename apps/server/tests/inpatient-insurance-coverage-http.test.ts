@@ -4,7 +4,7 @@ import { sessionContextSchema } from '@clinmesh/contracts/his'
 import { inpatientChargesSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { insurancePreviewResponseSchema, insuranceResponseSchema } from '@clinmesh/contracts/insurance'
 import { InpatientBilling, InpatientBillingRepository } from '../src/modules/billing/index.ts'
-import { createStandaloneBillingInpatientContextAdapter } from '../src/composition/billing-context-adapter.ts'
+import { createStandaloneBillingInpatientContextAdapter } from './fixtures/billing-test-adapters.ts'
 import { inpatientInsuranceFixture } from './fixtures/insurance-inpatient.ts'
 
 const cleanups: Array<() => Promise<void>> = []

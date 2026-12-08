@@ -63,18 +63,11 @@ import {
 } from '../domain/pharmacy-helpers.ts'
 import type { PharmacyRepository } from '../infra/pharmacy-repository.ts'
 import {
-  PHARMACY_PRESCRIPTION_DISPENSED_EVENT,
-  PHARMACY_PRESCRIPTION_ISSUED_EVENT,
-  PHARMACY_PRESCRIPTION_WITHDRAWN_EVENT,
   type PharmacyContextPort,
   type PharmacyOutpatientContextPort,
   type PharmacyWorkflowErrorCode,
 } from '../ports.ts'
-import {
-  createPharmacyWorkflowError,
-  type PendingPharmacyEvent,
-  type PharmacyEventPublisher,
-} from './pharmacy-events.ts'
+import { createPharmacyWorkflowError } from './pharmacy-events.ts'
 
 export type OutpatientPrescriptionBillingPort = Pick<
   BillingPharmacyPort,
@@ -92,7 +85,6 @@ export interface OutpatientPrescriptionServiceOptions {
   readonly cds: OutpatientPrescriptionCdsPort
   readonly commands: CommandExecutor
   readonly contextPort: PharmacyContextPort
-  readonly events?: PharmacyEventPublisher | undefined
   readonly fhir: FhirRepository
   readonly outpatientContext: PharmacyOutpatientContextPort
   readonly repository: PharmacyRepository
@@ -124,7 +116,6 @@ export class OutpatientPrescriptionService {
   readonly #cds: OutpatientPrescriptionCdsPort
   readonly #commands: CommandExecutor
   readonly #contextPort: PharmacyContextPort
-  readonly #events: PharmacyEventPublisher | undefined
   readonly #fhir: FhirRepository
   readonly #outpatient: PharmacyOutpatientContextPort
   readonly #repository: PharmacyRepository
@@ -135,7 +126,6 @@ export class OutpatientPrescriptionService {
     this.#cds = options.cds
     this.#commands = options.commands
     this.#contextPort = options.contextPort
-    this.#events = options.events
     this.#fhir = options.fhir
     this.#outpatient = options.outpatientContext
     this.#repository = options.repository
@@ -738,8 +728,7 @@ export class OutpatientPrescriptionService {
     expectedVersions: Record<string, string>
     idempotencyKey: string
   }): CommandResponse<z.infer<typeof issuePrescriptionResponseSchema.shape.data>> {
-    const pendingEvents: PendingPharmacyEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       authorize: () => {
         this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
         const outpatientCase = this.#outpatient.caseByEncounter(input.context, input.encounterId)
@@ -755,9 +744,7 @@ export class OutpatientPrescriptionService {
         ...(input.clinicalOverride === undefined ? {} : { clinicalOverride: input.clinicalOverride }),
       },
       operation: 'encounter.issue-prescription',
-    }, transaction => this.applyIssuePrescription(transaction, input, pendingEvents))
-    this.#events?.flush(pendingEvents)
-    return response
+    }, transaction => this.applyIssuePrescription(transaction, input))
   }
 
   applyIssuePrescription(
@@ -771,7 +758,6 @@ export class OutpatientPrescriptionService {
       idempotencyKey: string
       operation?: 'encounter.issue-prescription' | 'doctor.recommendations.confirm' | undefined
     },
-    pendingEvents?: PendingPharmacyEvent[],
   ) {
     this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
     this.assertPrescriptionConclusionSupported(input.context)
@@ -1116,18 +1102,6 @@ export class OutpatientPrescriptionService {
       status: 'signed',
       version: 1,
     })
-    this.#events?.record(pendingEvents, PHARMACY_PRESCRIPTION_ISSUED_EVENT, {
-      prescriptionId,
-      prescriptionNumber,
-      caseId: outpatientCase.case_id,
-      encounterId: input.encounterId,
-      itemCount: issuedItems.length,
-      isExternal: isExternalPrescription,
-      authoredBy: input.context.actorId,
-    }, {
-      workspaceId: input.context.workspaceId,
-      epoch: input.context.epoch,
-    })
     return {
       data: { draftVersion, prescription },
       effects: [
@@ -1274,8 +1248,7 @@ export class OutpatientPrescriptionService {
     idempotencyKey: string
     prescriptionId: string
   }): CommandResponse<z.infer<typeof withdrawPrescriptionResponseSchema.shape.data>> {
-    const pendingEvents: PendingPharmacyEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       authorize: () => {
         this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
         this.assertPrescriptionConclusionSupported(input.context)
@@ -1425,15 +1398,6 @@ export class OutpatientPrescriptionService {
         withdrawnByPractitionerRoleId: input.context.practitionerRoleId,
       })
       const nextVersion = input.expectedPrescriptionVersion + 1
-      this.#events?.record(pendingEvents, PHARMACY_PRESCRIPTION_WITHDRAWN_EVENT, {
-        prescriptionId: input.prescriptionId,
-        caseId: prescription.case_id,
-        withdrawalId,
-        prescriptionVersion: nextVersion,
-      }, {
-        workspaceId: input.context.workspaceId,
-        epoch: input.context.epoch,
-      })
       return {
         data: {
           medicationRequests,
@@ -1461,8 +1425,6 @@ export class OutpatientPrescriptionService {
         ],
       }
     })
-    this.#events?.flush(pendingEvents)
-    return response
   }
 
   pharmacyQueue(input: {
@@ -1688,8 +1650,7 @@ export class OutpatientPrescriptionService {
     scenarioStatus: 'completed' | 'active'
     status: 'completed' | 'partial'
   }> {
-    const pendingEvents: PendingPharmacyEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: dispenseResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -1870,16 +1831,6 @@ export class OutpatientPrescriptionService {
       const scenario = this.#outpatient.completeScenarioIfReady(input.context, now)
       const nextVersion = input.expectedPrescriptionVersion + 1
       const medicationDispenseIds = medicationDispenses.map(dispense => dispense.id)
-      this.#events?.record(pendingEvents, PHARMACY_PRESCRIPTION_DISPENSED_EVENT, {
-        prescriptionId: input.prescriptionId,
-        caseId: caseRow.case_id,
-        status: dispenseStatus,
-        prescriptionVersion: nextVersion,
-        medicationDispenseIds,
-      }, {
-        workspaceId: input.context.workspaceId,
-        epoch: input.context.epoch,
-      })
       return {
         data: {
           medicationDispenseIds,
@@ -1913,8 +1864,6 @@ export class OutpatientPrescriptionService {
         ],
       }
     })
-    this.#events?.flush(pendingEvents)
-    return response
   }
 
   prescriptionDraftConflictStatus(
