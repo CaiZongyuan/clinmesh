@@ -270,7 +270,8 @@ describe('M6a supervised restart controller & enriched assembly profile metadata
           id: 'lakehouse',
           layer: 4,
           tier: 'optional',
-          dependsOn: ['data-governance'],
+          worlds: ['sandbox', 'live'],
+          requires: ['data-governance'],
           register() {
             throw new Error('DuckDB native binding missing on host')
           },

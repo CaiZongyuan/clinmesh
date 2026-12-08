@@ -31,7 +31,8 @@ const OUTPATIENT_MODULE_METADATA = {
   id: 'outpatient',
   layer: 2,
   tier: 'domain',
-  dependsOn: ['identity', 'hospital-catalog', 'cds', 'diagnostics', 'pharmacy', 'billing'],
+  worlds: ['sandbox', 'live'],
+  requires: ['identity', 'hospital-catalog', 'cds', 'diagnostics', 'pharmacy', 'billing'],
   ownedTables: OUTPATIENT_OWNED_TABLES,
   providesPorts: [OUTPATIENT_PORT],
   consumesPorts: [

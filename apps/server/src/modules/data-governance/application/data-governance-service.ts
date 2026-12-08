@@ -59,7 +59,8 @@ const CANONICAL_MODULE_DEFINITIONS: readonly ModuleDefinition[] = CANONICAL_MODU
   id: entry.id,
   layer: entry.layer,
   tier: entry.tier,
-  dependsOn: entry.dependsOn,
+  worlds: entry.worlds,
+  requires: entry.dependsOn,
   register() {
     // Structural metadata used by assembly topology validation.
   },

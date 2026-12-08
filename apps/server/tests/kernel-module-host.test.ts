@@ -1,6 +1,7 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { Hono } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
@@ -11,6 +12,7 @@ import {
   DomainEventBus,
   DomainEventBusError,
   MODULE_LAYER_MAP,
+  ModuleDisabledError,
   ModuleGraphError,
   ModuleHost,
   ModuleLoaderError,
@@ -23,9 +25,12 @@ import {
   SqliteUnitOfWork,
   applyMigrations,
   createDefaultRuntimeAssemblyProfile,
+  createInTransactionHookToken,
+  createLazyOptionalPortProxy,
   createPortToken,
   defineDomainEvent,
   diffAssemblyChanges,
+  getClinMeshModuleCatalogEntry,
   getTableOwner,
   getTableOwnership,
   getTablesByOwner,
@@ -38,6 +43,7 @@ import {
   verifyTableOwnershipCoverage,
   type ClinMeshModuleId,
   type ModuleDefinition,
+  type ModuleWorld,
   type RuntimeAssemblyProfile,
 } from '../src/kernel/index.ts'
 import {
@@ -722,23 +728,39 @@ function stubModule(
   id: ClinMeshModuleId,
   options: {
     tier?: 'core' | 'domain' | 'optional'
-    dependsOn?: readonly ClinMeshModuleId[]
+    worlds?: readonly ModuleWorld[]
+    requires?: readonly ClinMeshModuleId[]
+    optionalConsumes?: readonly ClinMeshModuleId[]
     layer?: 1 | 2 | 3 | 4
     ownedTables?: readonly string[]
     providesPorts?: ModuleDefinition['providesPorts']
     consumesPorts?: ModuleDefinition['consumesPorts']
+    publishesHooks?: ModuleDefinition['publishesHooks']
+    subscribesHooks?: ModuleDefinition['subscribesHooks']
     register?: ModuleDefinition['register']
+    link?: ModuleDefinition['link']
+    start?: ModuleDefinition['start']
+    stop?: ModuleDefinition['stop']
+    close?: ModuleDefinition['close']
   } = {},
 ): ModuleDefinition {
   return {
     id,
     layer: options.layer ?? MODULE_LAYER_MAP[id],
     tier: options.tier ?? 'domain',
-    dependsOn: options.dependsOn ?? [],
+    worlds: options.worlds ?? getClinMeshModuleCatalogEntry(id).worlds,
+    requires: options.requires ?? [],
+    ...(options.optionalConsumes === undefined ? {} : { optionalConsumes: options.optionalConsumes }),
     ...(options.ownedTables === undefined ? {} : { ownedTables: options.ownedTables }),
     ...(options.providesPorts === undefined ? {} : { providesPorts: options.providesPorts }),
     ...(options.consumesPorts === undefined ? {} : { consumesPorts: options.consumesPorts }),
+    ...(options.publishesHooks === undefined ? {} : { publishesHooks: options.publishesHooks }),
+    ...(options.subscribesHooks === undefined ? {} : { subscribesHooks: options.subscribesHooks }),
     register: options.register ?? (() => undefined),
+    ...(options.link === undefined ? {} : { link: options.link }),
+    ...(options.start === undefined ? {} : { start: options.start }),
+    ...(options.stop === undefined ? {} : { stop: options.stop }),
+    ...(options.close === undefined ? {} : { close: options.close }),
   }
 }
 
@@ -752,15 +774,17 @@ describe('validateAndSortModules and validateToggleOff', () => {
 
   it('sorts modules topologically and validates canonical layers and ownedTables', () => {
     const definitions: ModuleDefinition[] = [
-      stubModule('agent-runtime', { tier: 'domain', dependsOn: ['case-simulation', 'outpatient'], ownedTables: ['agent_artifacts'] }),
-      stubModule('case-simulation', { tier: 'domain', dependsOn: ['outpatient'], ownedTables: ['synthetic_case_truth'] }),
-      stubModule('outpatient', { tier: 'domain', dependsOn: ['identity', 'billing'], ownedTables: ['outpatient_case'] }),
-      stubModule('drg-cn', { tier: 'optional', dependsOn: ['billing'], ownedTables: ['inpatient_drg_review'] }),
-      stubModule('billing', { tier: 'domain', dependsOn: ['identity'], ownedTables: ['charge_record'] }),
-      stubModule('identity', { tier: 'core', dependsOn: [], ownedTables: ['user'] }),
+      stubModule('agent-mirage', { tier: 'optional', requires: ['case-simulation', 'agent-runtime'] }),
+      stubModule('agent-runtime', { tier: 'domain', requires: ['outpatient'], ownedTables: ['agent_artifacts'] }),
+      stubModule('case-simulation', { tier: 'domain', requires: ['outpatient'], ownedTables: ['synthetic_case_truth'] }),
+      stubModule('outpatient', { tier: 'domain', requires: ['identity', 'billing'], ownedTables: ['outpatient_case'] }),
+      stubModule('drg-cn', { tier: 'optional', requires: ['billing'], ownedTables: ['inpatient_drg_review'] }),
+      stubModule('billing', { tier: 'domain', requires: ['identity'], ownedTables: ['charge_record'] }),
+      stubModule('identity', { tier: 'core', requires: [], ownedTables: ['user'] }),
     ]
 
     const sorted = validateAndSortModules(definitions, [
+      'agent-mirage',
       'agent-runtime',
       'case-simulation',
       'outpatient',
@@ -776,20 +800,21 @@ describe('validateAndSortModules and validateToggleOff', () => {
       'outpatient',
       'case-simulation',
       'agent-runtime',
+      'agent-mirage',
     ])
   })
 
   it('detects cyclic dependencies, missing dependencies, upward/non-canonical layer violations, and ownedTables mismatches', () => {
     const cyclic = [
-      stubModule('billing', { dependsOn: ['outpatient'] }),
-      stubModule('outpatient', { dependsOn: ['billing'] }),
+      stubModule('billing', { requires: ['outpatient'] }),
+      stubModule('outpatient', { requires: ['billing'] }),
     ]
     expect(() => validateAndSortModules(cyclic, ['billing', 'outpatient']))
       .toThrow(expect.objectContaining({ code: 'CYCLIC_DEPENDENCY' }))
 
     const missingDep = [
       stubModule('identity', { tier: 'core' }),
-      stubModule('drg-cn', { tier: 'optional', dependsOn: ['billing'] }),
+      stubModule('drg-cn', { tier: 'optional', requires: ['billing'] }),
     ]
     expect(() => validateAndSortModules(missingDep, ['identity', 'drg-cn']))
       .toThrow(expect.objectContaining({
@@ -799,7 +824,7 @@ describe('validateAndSortModules and validateToggleOff', () => {
       }))
 
     const upward = [
-      stubModule('identity', { tier: 'core', layer: 1, dependsOn: ['billing'] }),
+      stubModule('identity', { tier: 'core', layer: 1, requires: ['billing'] }),
       stubModule('billing', { tier: 'domain', layer: 2 }),
     ]
     expect(() => validateAndSortModules(upward, ['identity', 'billing']))
@@ -823,20 +848,22 @@ describe('validateAndSortModules and validateToggleOff', () => {
   it('blocks disabling core modules and modules with direct or transitive dependents, returning ordered dependentChains', () => {
     const definitions = [
       stubModule('identity', { tier: 'core' }),
-      stubModule('billing', { tier: 'domain', dependsOn: ['identity'] }),
-      stubModule('drg-cn', { tier: 'optional', dependsOn: ['billing'] }),
-      stubModule('case-simulation', { tier: 'domain', dependsOn: ['drg-cn'] }),
-      stubModule('voice', { tier: 'optional', dependsOn: ['identity'] }),
+      stubModule('billing', { tier: 'domain', requires: ['identity'], optionalConsumes: ['drg-cn'] }),
+      stubModule('drg-cn', { tier: 'optional', requires: ['billing'] }),
+      stubModule('case-simulation', { tier: 'domain', requires: ['drg-cn'] }),
+      stubModule('voice', { tier: 'optional', requires: ['identity'], optionalConsumes: ['lakehouse'] }),
+      stubModule('lakehouse', { tier: 'optional', requires: ['identity'] }),
     ]
-    const enabled: ClinMeshModuleId[] = ['identity', 'billing', 'drg-cn', 'case-simulation', 'voice']
+    const enabled: ClinMeshModuleId[] = ['identity', 'billing', 'drg-cn', 'case-simulation', 'voice', 'lakehouse']
 
     expect(validateToggleOff(definitions, enabled, 'identity')).toEqual({
       canDisable: false,
       targetId: 'identity',
       reason: 'core-module',
-      dependentModules: ['billing', 'case-simulation', 'drg-cn', 'voice'],
+      dependentModules: ['billing', 'case-simulation', 'drg-cn', 'lakehouse', 'voice'],
       dependentChains: [
         ['identity', 'billing', 'drg-cn', 'case-simulation'],
+        ['identity', 'lakehouse'],
         ['identity', 'voice'],
       ],
     })
@@ -849,6 +876,14 @@ describe('validateAndSortModules and validateToggleOff', () => {
       dependentChains: [
         ['billing', 'drg-cn', 'case-simulation'],
       ],
+    })
+
+    // Disabling a target referenced ONLY via optionalConsumes (lakehouse <- voice) is allowed!
+    expect(validateToggleOff(definitions, enabled, 'lakehouse')).toEqual({
+      canDisable: true,
+      targetId: 'lakehouse',
+      dependentModules: [],
+      dependentChains: [],
     })
 
     expect(validateToggleOff(definitions, enabled, 'voice')).toEqual({
@@ -916,7 +951,7 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
         }),
         stubModule('billing', {
           tier: 'domain',
-          dependsOn: ['identity'],
+          requires: ['identity'],
           providesPorts: [billingPort],
           register() {
             // Deliberately forget to register billingPort while returning a shutdown hook!
@@ -934,7 +969,7 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
         stubModule('identity', { tier: 'core' }),
         stubModule('outpatient', {
           tier: 'domain',
-          dependsOn: ['identity'],
+          requires: ['identity'],
           consumesPorts: [billingPort],
           register: consumerSpy,
         }),
@@ -950,7 +985,7 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
     const greetingPort = createPortToken<{ greet(): string }>('identity.greeting', { owner: 'identity' })
     const voiceLoadSpy = vi.fn(async () => stubModule('voice', {
       tier: 'optional',
-      dependsOn: ['identity'],
+      requires: ['identity'],
       consumesPorts: [greetingPort],
       register(ctx) {
         lifecycle.push('boot:voice')
@@ -973,7 +1008,7 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
     const modules: ModuleDefinition[] = [
       stubModule('billing', {
         tier: 'domain',
-        dependsOn: ['identity'],
+        requires: ['identity'],
         register(ctx) {
           lifecycle.push('boot:billing')
           const router = new Hono()
@@ -987,7 +1022,7 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
       }),
       stubModule('identity', {
         tier: 'core',
-        dependsOn: [],
+        requires: [],
         providesPorts: [greetingPort],
         register(ctx) {
           lifecycle.push('boot:identity')
@@ -1070,7 +1105,7 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
       }),
       stubModule('billing', {
         tier: 'domain',
-        dependsOn: ['identity'],
+        requires: ['identity'],
         register(ctx) {
           events.push('register:billing')
           const router = new Hono()
@@ -1116,7 +1151,7 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
       }),
       stubModule('billing', {
         tier: 'domain',
-        dependsOn: ['identity'],
+        requires: ['identity'],
         register(ctx) {
           events.push('register:billing')
           const router = new Hono()
@@ -1130,7 +1165,7 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
     const optionalLoader = new OptionalModuleLoader([
       ['agent-mirage', async () => stubModule('agent-mirage', {
         tier: 'optional',
-        dependsOn: ['identity'],
+        requires: ['identity'],
         register(ctx) {
           events.push('register:agent-mirage')
           const leakedRouter = new Hono()
@@ -1230,7 +1265,7 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
       }],
       ['agent-mirage', async () => stubModule('agent-mirage', {
         tier: 'optional',
-        dependsOn: ['lakehouse'],
+        requires: ['lakehouse'],
       })],
     ])
 
@@ -1267,21 +1302,21 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
     const loaderFailOnRegister = new OptionalModuleLoader([
       ['lakehouse', async () => stubModule('lakehouse', {
         tier: 'optional',
-        dependsOn: ['identity'],
+        requires: ['identity'],
         register() {
           throw new Error('Lakehouse parquet directory unreadable')
         },
       })],
       ['agent-mirage', async () => stubModule('agent-mirage', {
         tier: 'optional',
-        dependsOn: ['lakehouse'],
+        requires: ['lakehouse'],
       })],
     ])
 
     const safeHostAfterRegisterFail = await ModuleHost.boot({
       modules: [
         stubModule('identity', { tier: 'core' }),
-        stubModule('billing', { tier: 'domain', dependsOn: ['identity'] }),
+        stubModule('billing', { tier: 'domain', requires: ['identity'] }),
       ],
       optionalLoader: loaderFailOnRegister,
       assemblyStore: storeB,
@@ -1307,7 +1342,7 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
 
     const modules: ModuleDefinition[] = [
       stubModule('identity', { tier: 'core' }),
-      stubModule('billing', { tier: 'domain', dependsOn: ['identity'] }),
+      stubModule('billing', { tier: 'domain', requires: ['identity'] }),
     ]
     const optionalLoader = new OptionalModuleLoader([
       ['lakehouse', async () => {
@@ -1464,12 +1499,27 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
     }).success).toBe(false)
   })
 
-  it('derives all 5 disabled optional module 503 guards in createApp from CLINMESH_MODULE_CATALOG', async () => {
+  it('mounts all 5 disabled optional module 503 guards directly in ModuleHost (and app.ts delegates without iterating catalog)', async () => {
+    const appSource = readFileSync(
+      resolve(fileURLToPath(new URL('../src/app.ts', import.meta.url))),
+      'utf8',
+    )
+    expect(appSource).not.toContain('CLINMESH_MODULE_CATALOG')
+    expect(appSource).not.toContain('disabledRoutePrefixes')
+    expect(appSource).not.toContain('MODULE_DISABLED')
+
     const hostWithoutOptional = await ModuleHost.boot({
       modules: [stubModule('identity', { tier: 'core' })],
     })
     try {
-      const app = createApp({ moduleHost: hostWithoutOptional })
+      expect(hostWithoutOptional.disabledRouteGuards.map(guard => guard.moduleId)).toEqual([
+        'drg-cn',
+        'voice',
+        'fhir-interop',
+        'lakehouse',
+        'agent-mirage',
+      ])
+
       const disabledSamples: ReadonlyArray<readonly [ClinMeshModuleId, string]> = [
         ['drg-cn', '/api/his/v1/inpatient/admissions/adm-1/drg/review'],
         ['voice', '/api/voice/config'],
@@ -1477,12 +1527,30 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
         ['lakehouse', '/api/data/v1/lakehouse/status'],
         ['agent-mirage', '/api/agent/mirage/v1/status'],
       ]
+
+      // Direct ModuleHost.app returns 503 MODULE_DISABLED even without createApp()
+      for (const [moduleId, path] of disabledSamples) {
+        const directResponse = await hostWithoutOptional.app.request(path)
+        expect(directResponse.status, `direct ${moduleId} ${path}`).toBe(503)
+        expect(await directResponse.json()).toMatchObject({
+          error: {
+            code: 'MODULE_DISABLED',
+            message: expect.stringContaining(`"${moduleId}"`),
+          },
+        })
+      }
+
+      // createApp({ moduleHost }) preserves exact 503 response & correlationId consistency
+      const app = createApp({ moduleHost: hostWithoutOptional })
       for (const [moduleId, path] of disabledSamples) {
         const response = await app.request(path)
         expect(response.status, `${moduleId} ${path}`).toBe(503)
+        const headerCorrelationId = response.headers.get('X-Correlation-Id')
+        expect(headerCorrelationId).toBeTruthy()
         expect(await response.json()).toMatchObject({
           error: {
             code: 'MODULE_DISABLED',
+            correlationId: headerCorrelationId,
             message: expect.stringContaining(`"${moduleId}"`),
           },
         })
@@ -1496,7 +1564,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
         stubModule('identity', { tier: 'core' }),
         stubModule('voice', {
           tier: 'optional',
-          dependsOn: ['identity'],
+          requires: ['identity'],
           register(context) {
             const router = new Hono()
             router.get('/api/voice/config', c => c.json({ ok: true }))
@@ -1506,6 +1574,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       ],
     })
     try {
+      expect(hostWithVoice.disabledRouteGuards.map(guard => guard.moduleId)).not.toContain('voice')
       const app = createApp({ moduleHost: hostWithVoice })
       const voiceResponse = await app.request('/api/voice/config')
       expect(voiceResponse.status).toBe(200)
@@ -1515,6 +1584,1211 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       expect(mirageResponse.status).toBe(503)
     } finally {
       await hostWithVoice.shutdown()
+    }
+  })
+})
+
+describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-phase lifecycle, and world validation', () => {
+  it('only uses requires for topological sorting and allows mutual optionalConsumes without reporting a cycle', () => {
+    const definitions: ModuleDefinition[] = [
+      stubModule('identity', { tier: 'core', requires: [] }),
+      stubModule('billing', { tier: 'domain', requires: ['identity'], optionalConsumes: ['drg-cn', 'outpatient'] }),
+      stubModule('drg-cn', { tier: 'optional', requires: ['billing'], optionalConsumes: ['billing', 'outpatient'] }),
+      stubModule('outpatient', { tier: 'domain', requires: ['identity'], optionalConsumes: ['billing', 'drg-cn', 'voice'] }),
+    ]
+
+    // Mutual optionalConsumes (billing <-> drg-cn <-> outpatient) AND disabled optional target ('voice') MUST NOT fail or report a cycle!
+    const sorted = validateAndSortModules(definitions, ['outpatient', 'drg-cn', 'billing', 'identity'])
+    expect(sorted.map(mod => mod.id)).toEqual(['identity', 'billing', 'drg-cn', 'outpatient'])
+
+    // Hard requires cycle still fails deterministically.
+    const hardCycle: ModuleDefinition[] = [
+      stubModule('billing', { tier: 'domain', requires: ['outpatient'] }),
+      stubModule('outpatient', { tier: 'domain', requires: ['billing'] }),
+    ]
+    expect(() => validateAndSortModules(hardCycle, ['billing', 'outpatient']))
+      .toThrow(expect.objectContaining({ code: 'CYCLIC_DEPENDENCY' }))
+  })
+
+  it('creates typed lazy optional port proxies that throw MODULE_DISABLED when disabled and forward transparently (with this binding and no Promise then-trap) when enabled', async () => {
+    interface DrgCapabilityPort {
+      readonly version: string
+      readonly nested: { readonly compute: (factor: number) => number }
+      score(base: number): number
+      asyncScore(base: number): Promise<number>
+    }
+
+    const drgToken = createPortToken<DrgCapabilityPort>('drg-cn.capability', { owner: 'drg-cn' })
+    const registry = new PortRegistry()
+    const proxy = createLazyOptionalPortProxy(registry, drgToken)
+
+    // 1. Promise resolution must NOT trap `then` / `catch` / `finally` when disabled.
+    const resolvedDisabled = await Promise.resolve(proxy)
+    expect(resolvedDisabled).toBe(proxy)
+
+    // 2. Direct, destructured, .call/.apply/.bind, and nested method calls deterministically throw MODULE_DISABLED (503).
+    expect(() => proxy.score(10)).toThrow(ModuleDisabledError)
+    expect(() => proxy.score(10)).toThrow(expect.objectContaining({
+      code: 'MODULE_DISABLED',
+      status: 503,
+      portId: 'drg-cn.capability',
+      moduleId: 'drg-cn',
+    }))
+    const detachedScore = proxy.score
+    expect(() => detachedScore(10)).toThrow(expect.objectContaining({ code: 'MODULE_DISABLED', status: 503 }))
+    expect(() => proxy.score.call(null, 10)).toThrow(expect.objectContaining({ code: 'MODULE_DISABLED', status: 503 }))
+    expect(() => proxy.nested.compute(3)).toThrow(expect.objectContaining({ code: 'MODULE_DISABLED', status: 503 }))
+
+    // 3. Register a class instance using private `#fields` -> proxy transparently forwards property reads & bound `this` methods.
+    class LiveDrgImpl implements DrgCapabilityPort {
+      readonly #multiplier: number
+      readonly version = 'CHS-DRG-3.0'
+      readonly nested: { readonly compute: (factor: number) => number }
+
+      constructor(multiplier: number) {
+        this.#multiplier = multiplier
+        this.nested = {
+          compute: factor => factor * this.#multiplier,
+        }
+      }
+
+      score(base: number): number {
+        return base * this.#multiplier
+      }
+
+      async asyncScore(base: number): Promise<number> {
+        return base * this.#multiplier + 1
+      }
+    }
+
+    registry.register(drgToken, new LiveDrgImpl(5), { providerModuleId: 'drg-cn' })
+
+    expect(proxy.version).toBe('CHS-DRG-3.0')
+    expect(proxy.score(7)).toBe(35)
+    const boundScore = proxy.score
+    expect(boundScore(4)).toBe(20)
+    expect(proxy.nested.compute(6)).toBe(30)
+    expect(await proxy.asyncScore(4)).toBe(21)
+
+    // 4. Unregistering reverts the same proxy deterministically back to MODULE_DISABLED.
+    registry.unregister(drgToken)
+    expect(() => proxy.score(1)).toThrow(expect.objectContaining({ code: 'MODULE_DISABLED', status: 503 }))
+  })
+
+  it('executes register -> link -> start in strict phase order, exposes read-only kernel services, wires mutual optional ports in link, and keeps background tasks out of link', async () => {
+    const db = openClinMeshDatabase({ databasePath: ':memory:', busyTimeoutMs: 5_000 })
+    try {
+      applyMigrations(db)
+      const uow = new SqliteUnitOfWork({ database: db })
+      uow.workspaces.install({
+        workspaceId: 'ws-w1-3a',
+        epoch: 'epoch-1',
+        scenarioId: 'scenario-1',
+        scenarioRunId: 'run-1',
+        workspaceName: 'W1-3a Test Workspace',
+      })
+
+      const billingPort = createPortToken<{ readonly label: string; quote(n: number): number }>('billing.quote', { owner: 'billing' })
+      const drgPort = createPortToken<{ estimate(n: number): number }>('drg-cn.estimate', { owner: 'drg-cn' })
+      const billingHook = createInTransactionHookToken<{ amount: number }>('billing.charged', { publisherModuleId: 'billing' })
+
+      const events: string[] = []
+      const hookObserved: number[] = []
+      let backgroundTasksStarted = 0
+      let billingDrgProxy!: { estimate(n: number): number }
+      let drgBillingProxy!: { readonly label: string; quote(n: number): number }
+
+      const host = await ModuleHost.boot({
+        unitOfWork: uow,
+        modules: [
+          stubModule('identity', {
+            tier: 'core',
+            register(ctx) {
+              events.push('register:identity')
+              // Read-only kernel service set exposed in register context
+              expect(ctx.worldMode).toBe('sandbox')
+              expect(ctx.businessClock).toBe(uow.businessClock)
+              expect(ctx.inTransactionHooks).toBe(uow.inTransactionHooks)
+              expect(ctx.commands).toBe(uow.commands)
+              expect(ctx.unitOfWork).toBe(uow)
+              expect(ctx.fhir).toBe(uow.fhir)
+              expect(ctx.outbox).toBe(ctx.kernel.outbox)
+              expect(Object.isFrozen(ctx.kernel)).toBe(true)
+              expect(Object.isFrozen(ctx)).toBe(true)
+              return {
+                link() {
+                  events.push('link:identity')
+                  expect(backgroundTasksStarted).toBe(0)
+                },
+                start() {
+                  events.push('start:identity')
+                  backgroundTasksStarted += 1
+                },
+                stop() {
+                  events.push('stop:identity')
+                },
+                close() {
+                  events.push('close:identity')
+                },
+              }
+            },
+          }),
+          stubModule('billing', {
+            tier: 'domain',
+            requires: ['identity'],
+            optionalConsumes: ['drg-cn'],
+            providesPorts: [billingPort],
+            publishesHooks: [billingHook],
+            register(ctx) {
+              events.push('register:billing')
+              ctx.ports.register(billingPort, { label: 'std', quote: n => n * 2 }, { providerModuleId: 'billing' })
+              return {
+                link(linkCtx) {
+                  events.push('link:billing')
+                  expect(backgroundTasksStarted).toBe(0)
+                  expect(linkCtx.isModuleEnabled('drg-cn')).toBe(true)
+                  billingDrgProxy = linkCtx.optionalPort(drgPort)
+                },
+                start() {
+                  events.push('start:billing')
+                  backgroundTasksStarted += 1
+                },
+                stop() {
+                  events.push('stop:billing')
+                },
+                close() {
+                  events.push('close:billing')
+                },
+              }
+            },
+          }),
+          stubModule('drg-cn', {
+            tier: 'optional',
+            requires: ['billing'],
+            optionalConsumes: ['billing'],
+            providesPorts: [drgPort],
+            subscribesHooks: [billingHook],
+            register(ctx) {
+              events.push('register:drg-cn')
+              ctx.ports.register(drgPort, { estimate: n => n * 10 }, { providerModuleId: 'drg-cn' })
+              return {
+                link(linkCtx) {
+                  events.push('link:drg-cn')
+                  expect(backgroundTasksStarted).toBe(0)
+                  drgBillingProxy = linkCtx.optionalPort(billingPort)
+                  linkCtx.inTransactionHooks!.register(billingHook, {
+                    subscriberModuleId: 'drg-cn',
+                    handler: payload => { hookObserved.push(payload.amount) },
+                  })
+                  linkCtx.outbox.register({
+                    kind: 'drg.recalc',
+                    ownerModuleId: 'drg-cn',
+                    schema: z.object({ id: z.string() }),
+                    handler: async () => ({ status: 'completed' }),
+                  })
+                },
+                start() {
+                  events.push('start:drg-cn')
+                  backgroundTasksStarted += 1
+                },
+                stop() {
+                  events.push('stop:drg-cn')
+                },
+                close() {
+                  events.push('close:drg-cn')
+                },
+              }
+            },
+          }),
+        ],
+        enabledModules: ['identity', 'billing', 'drg-cn'],
+      })
+
+      // Strict 3-phase ordering: ALL register -> ALL link -> ALL start
+      expect(events).toEqual([
+        'register:identity',
+        'register:billing',
+        'register:drg-cn',
+        'link:identity',
+        'link:billing',
+        'link:drg-cn',
+        'start:identity',
+        'start:billing',
+        'start:drg-cn',
+      ])
+      expect(backgroundTasksStarted).toBe(3)
+      expect(billingDrgProxy.estimate(4)).toBe(40)
+      expect(drgBillingProxy.quote(3)).toBe(6)
+      expect(host.outbox.listKinds()).toEqual(['drg.recalc'])
+
+      // In-transaction hook wired during `link` executes synchronously inside command transaction
+      uow.commands.execute(
+        {
+          context: {
+            workspaceId: 'ws-w1-3a',
+            epoch: 'epoch-1',
+            actorId: 'actor-1',
+            roleCode: 'billing-clerk',
+            scenarioRunId: 'run-1',
+          },
+          dataSchema: z.object({ ok: z.boolean() }),
+          expectedVersions: {},
+          idempotencyKey: 'idem-w1-3a-hook',
+          input: {},
+          operation: 'test.billing-hook',
+        },
+        (tx) => {
+          tx.publishHook(billingHook, { amount: 250 })
+          return { data: { ok: true }, effects: [] }
+        },
+      )
+      expect(hookObserved).toEqual([250])
+
+      // Shutdown stops started modules in reverse order, then closes registered modules in reverse order, and is idempotent!
+      events.length = 0
+      await host.shutdown()
+      await host.shutdown()
+      expect(events).toEqual([
+        'stop:drg-cn',
+        'stop:billing',
+        'stop:identity',
+        'close:drg-cn',
+        'close:billing',
+        'close:identity',
+      ])
+
+      // After shutdown, lazy optional proxy deterministically throws MODULE_DISABLED.
+      expect(() => billingDrgProxy.estimate(4)).toThrow(expect.objectContaining({ code: 'MODULE_DISABLED', status: 503 }))
+    } finally {
+      db.close()
+    }
+  })
+
+  it('cleans up in reverse order (stop started -> close registered, idempotent) and refuses boot when core/domain fails in link or start', async () => {
+    // Sub-case A: domain fails in `link` -> ZERO `start` hooks run, ALL registered modules close in reverse order.
+    const linkFailEvents: string[] = []
+    let linkFailBackgroundTasks = 0
+    await expect(ModuleHost.boot({
+      modules: [
+        stubModule('identity', {
+          tier: 'core',
+          register() {
+            linkFailEvents.push('register:identity')
+            return {
+              link() { linkFailEvents.push('link:identity') },
+              start() { linkFailBackgroundTasks += 1; linkFailEvents.push('start:identity') },
+              stop() { linkFailEvents.push('stop:identity') },
+              close() { linkFailEvents.push('close:identity') },
+            }
+          },
+        }),
+        stubModule('billing', {
+          tier: 'domain',
+          requires: ['identity'],
+          register() {
+            linkFailEvents.push('register:billing')
+            return {
+              link() {
+                linkFailEvents.push('link:billing:throw')
+                throw new Error('Billing link wiring failed')
+              },
+              start() { linkFailBackgroundTasks += 1; linkFailEvents.push('start:billing') },
+              stop() { linkFailEvents.push('stop:billing') },
+              close() { linkFailEvents.push('close:billing') },
+            }
+          },
+        }),
+        stubModule('outpatient', {
+          tier: 'domain',
+          requires: ['billing'],
+          register() {
+            linkFailEvents.push('register:outpatient')
+            return {
+              link() { linkFailEvents.push('link:outpatient') },
+              start() { linkFailBackgroundTasks += 1; linkFailEvents.push('start:outpatient') },
+              stop() { linkFailEvents.push('stop:outpatient') },
+              close() { linkFailEvents.push('close:outpatient') },
+            }
+          },
+        }),
+      ],
+    })).rejects.toThrow('Billing link wiring failed')
+
+    expect(linkFailBackgroundTasks).toBe(0)
+    expect(linkFailEvents).toEqual([
+      'register:identity',
+      'register:billing',
+      'register:outpatient',
+      'link:identity',
+      'link:billing:throw',
+      'close:outpatient',
+      'close:billing',
+      'close:identity',
+    ])
+
+    // Sub-case B: domain fails in `start` -> already-started modules stop in reverse order FIRST, then ALL registered close in reverse order.
+    const startFailEvents: string[] = []
+    await expect(ModuleHost.boot({
+      modules: [
+        stubModule('identity', {
+          tier: 'core',
+          register() {
+            startFailEvents.push('register:identity')
+            return {
+              start() { startFailEvents.push('start:identity') },
+              stop() { startFailEvents.push('stop:identity') },
+              close() { startFailEvents.push('close:identity') },
+            }
+          },
+        }),
+        stubModule('billing', {
+          tier: 'domain',
+          requires: ['identity'],
+          register() {
+            startFailEvents.push('register:billing')
+            return {
+              start() { startFailEvents.push('start:billing') },
+              stop() { startFailEvents.push('stop:billing') },
+              close() { startFailEvents.push('close:billing') },
+            }
+          },
+        }),
+        stubModule('outpatient', {
+          tier: 'domain',
+          requires: ['billing'],
+          register() {
+            startFailEvents.push('register:outpatient')
+            return {
+              start() {
+                startFailEvents.push('start:outpatient:throw')
+                throw new Error('Outpatient background scanner failed to start')
+              },
+              stop() { startFailEvents.push('stop:outpatient') },
+              close() { startFailEvents.push('close:outpatient') },
+            }
+          },
+        }),
+      ],
+    })).rejects.toThrow('Outpatient background scanner failed to start')
+
+    expect(startFailEvents).toEqual([
+      'register:identity',
+      'register:billing',
+      'register:outpatient',
+      'start:identity',
+      'start:billing',
+      'start:outpatient:throw',
+      'stop:billing',
+      'stop:identity',
+      'close:outpatient',
+      'close:billing',
+      'close:identity',
+    ])
+  })
+
+  it('rolls back to lastKnownGood in Safe Mode when an optional module fails during link or start, cleaning up partial phases first', async () => {
+    const dir = makeTempDir('clinmesh-rollback-phases-')
+    const drgToken = createPortToken<{ ping(): string }>('drg-cn.ping', { owner: 'drg-cn' })
+
+    // Sub-case A: optional module fails in `link`
+    const storeLink = new RuntimeAssemblyStore({ filePath: join(dir, 'link-rollback.json') })
+    const linkEvents: string[] = []
+    let billingDrgProxy!: { ping(): string }
+
+    const baseModules = (log: string[]): ModuleDefinition[] => [
+      stubModule('identity', {
+        tier: 'core',
+        register() {
+          log.push('register:identity')
+          return {
+            link() { log.push('link:identity') },
+            start() { log.push('start:identity') },
+            stop() { log.push('stop:identity') },
+            close() { log.push('close:identity') },
+          }
+        },
+      }),
+      stubModule('billing', {
+        tier: 'domain',
+        requires: ['identity'],
+        optionalConsumes: ['drg-cn'],
+        register() {
+          log.push('register:billing')
+          return {
+            link(ctx) {
+              log.push('link:billing')
+              billingDrgProxy = ctx.optionalPort(drgToken)
+            },
+            start() { log.push('start:billing') },
+            stop() { log.push('stop:billing') },
+            close() { log.push('close:billing') },
+          }
+        },
+      }),
+    ]
+
+    storeLink.write({
+      schemaVersion: 1,
+      enabledModules: ['identity', 'billing', 'drg-cn'],
+      activatedPacks: {},
+      lastKnownGood: {
+        enabledModules: ['identity', 'billing'],
+        verifiedAt: '2026-12-08T00:00:00.000Z',
+      },
+      updatedAt: '2026-12-08T00:01:00.000Z',
+    })
+
+    const loaderFailInLink = new OptionalModuleLoader([
+      ['drg-cn', async () => stubModule('drg-cn', {
+        tier: 'optional',
+        requires: ['billing'],
+        register() {
+          linkEvents.push('register:drg-cn')
+          return {
+            link() {
+              linkEvents.push('link:drg-cn:throw')
+              throw new Error('DRG link hook failed')
+            },
+            start() { linkEvents.push('start:drg-cn') },
+            stop() { linkEvents.push('stop:drg-cn') },
+            close() { linkEvents.push('close:drg-cn') },
+          }
+        },
+      })],
+    ])
+
+    const safeLinkHost = await ModuleHost.boot({
+      modules: baseModules(linkEvents),
+      optionalLoader: loaderFailInLink,
+      assemblyStore: storeLink,
+      now: () => new Date('2026-12-08T00:02:00.000Z'),
+    })
+
+    expect(safeLinkHost.safeMode).toBe(true)
+    expect(safeLinkHost.bootedModules).toEqual(['identity', 'billing'])
+    expect(safeLinkHost.lastBootRollback?.failedModuleId).toBe('drg-cn')
+    expect(safeLinkHost.lastBootRollback?.reason).toBe('DRG link hook failed')
+    expect(linkEvents).toEqual([
+      'register:identity',
+      'register:billing',
+      'register:drg-cn',
+      'link:identity',
+      'link:billing',
+      'link:drg-cn:throw',
+      'close:drg-cn',
+      'close:billing',
+      'close:identity',
+      'register:identity',
+      'register:billing',
+      'link:identity',
+      'link:billing',
+      'start:identity',
+      'start:billing',
+    ])
+    // Lazy proxy acquired during fallback `link` throws MODULE_DISABLED because drg-cn was rolled back!
+    expect(() => billingDrgProxy.ping()).toThrow(expect.objectContaining({ code: 'MODULE_DISABLED', status: 503 }))
+    await safeLinkHost.shutdown()
+
+    // Sub-case B: optional module fails in `start` -> already-started core/domain stop in reverse order before close, then rollback boots cleanly!
+    const storeStart = new RuntimeAssemblyStore({ filePath: join(dir, 'start-rollback.json') })
+    const startEvents: string[] = []
+    storeStart.write({
+      schemaVersion: 1,
+      enabledModules: ['identity', 'billing', 'voice'],
+      activatedPacks: {},
+      lastKnownGood: {
+        enabledModules: ['identity', 'billing'],
+        verifiedAt: '2026-12-08T00:00:00.000Z',
+      },
+      updatedAt: '2026-12-08T00:03:00.000Z',
+    })
+
+    const loaderFailInStart = new OptionalModuleLoader([
+      ['voice', async () => stubModule('voice', {
+        tier: 'optional',
+        requires: ['identity'],
+        register() {
+          startEvents.push('register:voice')
+          return {
+            link() { startEvents.push('link:voice') },
+            start() {
+              startEvents.push('start:voice:throw')
+              throw new Error('Voice upstream socket failed to start')
+            },
+            stop() { startEvents.push('stop:voice') },
+            close() { startEvents.push('close:voice') },
+          }
+        },
+      })],
+    ])
+
+    const safeStartHost = await ModuleHost.boot({
+      modules: baseModules(startEvents),
+      optionalLoader: loaderFailInStart,
+      assemblyStore: storeStart,
+      now: () => new Date('2026-12-08T00:04:00.000Z'),
+    })
+
+    expect(safeStartHost.safeMode).toBe(true)
+    expect(safeStartHost.bootedModules).toEqual(['identity', 'billing'])
+    expect(safeStartHost.lastBootRollback?.failedModuleId).toBe('voice')
+    expect(safeStartHost.lastBootRollback?.reason).toBe('Voice upstream socket failed to start')
+    expect(startEvents).toEqual([
+      'register:identity',
+      'register:billing',
+      'register:voice',
+      'link:identity',
+      'link:billing',
+      'link:voice',
+      'start:identity',
+      'start:billing',
+      'start:voice:throw',
+      'stop:billing',
+      'stop:identity',
+      'close:voice',
+      'close:billing',
+      'close:identity',
+      'register:identity',
+      'register:billing',
+      'link:identity',
+      'link:billing',
+      'start:identity',
+      'start:billing',
+    ])
+    await safeStartHost.shutdown()
+  })
+
+  it('rejects activating unsupported-world modules and rejects live-capable modules referencing sandbox-only modules via requires, optionalConsumes, consumesPorts, or optionalPort()', async () => {
+    const simOwnedPort = createPortToken<{ run(): void }>('case-simulation.sim', { owner: 'case-simulation' })
+    const unownedSimPort = createPortToken<{ seed(): void }>('case-simulation.unowned')
+
+    // 1. In worldMode: 'live', sandbox-only modules (case-simulation, agent-mirage) are refused.
+    await expect(ModuleHost.boot({
+      worldMode: 'live',
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('case-simulation', { tier: 'domain', requires: ['identity'] }),
+      ],
+    })).rejects.toMatchObject({
+      name: 'ModuleGraphError',
+      code: 'WORLD_NOT_SUPPORTED',
+      moduleId: 'case-simulation',
+      worldMode: 'live',
+    })
+
+    await expect(ModuleHost.boot({
+      worldMode: 'live',
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('agent-mirage', { tier: 'optional', requires: ['identity'] }),
+      ],
+    })).rejects.toMatchObject({
+      name: 'ModuleGraphError',
+      code: 'WORLD_NOT_SUPPORTED',
+      moduleId: 'agent-mirage',
+      worldMode: 'live',
+    })
+
+    // 2. Live-capable module `requires` sandbox-only module -> rejected EVEN in sandbox mode!
+    await expect(ModuleHost.boot({
+      worldMode: 'sandbox',
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('case-simulation', { tier: 'domain', requires: ['identity'] }),
+        stubModule('agent-runtime', { tier: 'domain', requires: ['identity', 'case-simulation'] }),
+      ],
+    })).rejects.toMatchObject({
+      name: 'ModuleGraphError',
+      code: 'CROSS_WORLD_DEPENDENCY',
+      moduleId: 'agent-runtime',
+      targetModuleId: 'case-simulation',
+    })
+
+    // 3. Live-capable module `optionalConsumes` sandbox-only module -> rejected EVEN when sandbox module is disabled/absent!
+    await expect(ModuleHost.boot({
+      worldMode: 'live',
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('agent-runtime', { tier: 'domain', requires: ['identity'], optionalConsumes: ['agent-mirage'] }),
+      ],
+    })).rejects.toMatchObject({
+      name: 'ModuleGraphError',
+      code: 'CROSS_WORLD_DEPENDENCY',
+      moduleId: 'agent-runtime',
+      targetModuleId: 'agent-mirage',
+    })
+
+    // 4. Live-capable module `consumesPorts` pointing to sandbox-only port (via token.owner OR via provider's providesPorts) -> rejected!
+    await expect(ModuleHost.boot({
+      worldMode: 'sandbox',
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('agent-runtime', { tier: 'domain', requires: ['identity'], consumesPorts: [simOwnedPort] }),
+      ],
+    })).rejects.toMatchObject({
+      name: 'ModuleGraphError',
+      code: 'CROSS_WORLD_DEPENDENCY',
+      moduleId: 'agent-runtime',
+      targetModuleId: 'case-simulation',
+      portId: 'case-simulation.sim',
+    })
+
+    await expect(ModuleHost.boot({
+      worldMode: 'sandbox',
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('case-simulation', {
+          tier: 'domain',
+          requires: ['identity'],
+          providesPorts: [unownedSimPort],
+          register(ctx) {
+            ctx.ports.register(unownedSimPort, { seed: () => undefined }, { providerModuleId: 'case-simulation' })
+          },
+        }),
+        stubModule('agent-runtime', {
+          tier: 'domain',
+          requires: ['identity'],
+          consumesPorts: [unownedSimPort],
+        }),
+      ],
+    })).rejects.toMatchObject({
+      name: 'ModuleGraphError',
+      code: 'CROSS_WORLD_DEPENDENCY',
+      moduleId: 'agent-runtime',
+      targetModuleId: 'case-simulation',
+      portId: 'case-simulation.unowned',
+    })
+
+    // 5. Live-capable module calling link ctx.optionalPort() on sandbox-only port -> rejected with CROSS_WORLD_DEPENDENCY!
+    await expect(ModuleHost.boot({
+      worldMode: 'sandbox',
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('voice', {
+          tier: 'optional',
+          requires: ['identity'],
+          link(ctx) {
+            ctx.optionalPort(simOwnedPort)
+          },
+        }),
+      ],
+    })).rejects.toMatchObject({
+      name: 'ModuleGraphError',
+      code: 'CROSS_WORLD_DEPENDENCY',
+      moduleId: 'voice',
+      targetModuleId: 'case-simulation',
+      portId: 'case-simulation.sim',
+    })
+
+    // 6. Live-capable modules boot cleanly in worldMode: 'live', and sandbox-only modules may depend on live-capable modules in 'sandbox'.
+    const liveHost = await ModuleHost.boot({
+      worldMode: 'live',
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('billing', { tier: 'domain', requires: ['identity'], optionalConsumes: ['drg-cn'] }),
+        stubModule('agent-runtime', { tier: 'domain', requires: ['identity'] }),
+      ],
+    })
+    expect(liveHost.worldMode).toBe('live')
+    expect(liveHost.bootedModules).toEqual(['identity', 'billing', 'agent-runtime'])
+    await liveHost.shutdown()
+
+    const sandboxHost = await ModuleHost.boot({
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('agent-runtime', { tier: 'domain', requires: ['identity'] }),
+        stubModule('case-simulation', { tier: 'domain', requires: ['identity'] }),
+        stubModule('agent-mirage', {
+          tier: 'optional',
+          requires: ['agent-runtime'],
+          optionalConsumes: ['case-simulation', 'lakehouse'],
+        }),
+      ],
+    })
+    expect(sandboxHost.worldMode).toBe('sandbox')
+    expect(sandboxHost.bootedModules).toEqual(['identity', 'case-simulation', 'agent-runtime', 'agent-mirage'])
+    await sandboxHost.shutdown()
+  })
+
+  it('cleans up scoped link-phase inTransactionHooks and newly declared modules on Safe-Mode rollback and shutdown without disturbing pre-existing external hooks', async () => {
+    const db = openClinMeshDatabase({ databasePath: ':memory:', busyTimeoutMs: 5_000 })
+    const dir = makeTempDir('clinmesh-scoped-hooks-')
+    try {
+      applyMigrations(db)
+      const uow = new SqliteUnitOfWork({ database: db })
+      uow.workspaces.install({
+        workspaceId: 'ws-scoped-hooks',
+        epoch: 'epoch-1',
+        scenarioId: 'scenario-1',
+        scenarioRunId: 'run-1',
+        workspaceName: 'Scoped Hooks Test Workspace',
+      })
+
+      const externalHook = createInTransactionHookToken<{ tag: string }>('diagnostics.external-pre', {
+        publisherModuleId: 'diagnostics',
+      })
+      const billingHook = createInTransactionHookToken<{ tag: string }>('billing.link-scoped', {
+        publisherModuleId: 'billing',
+      })
+
+      const observed: string[] = []
+      // Pre-existing external composition-layer declarations & registration (must survive rollback AND host.shutdown()).
+      uow.inTransactionHooks.declareModules([
+        { id: 'diagnostics', layer: 2, publishesHooks: [externalHook] },
+        { id: 'outpatient', layer: 2, subscribesHooks: [externalHook] },
+      ])
+      uow.inTransactionHooks.register(externalHook, {
+        subscriberModuleId: 'outpatient',
+        handler: payload => { observed.push(`external:${payload.tag}`) },
+      })
+
+      const store = new RuntimeAssemblyStore({ filePath: join(dir, 'scoped-hooks.json') })
+      store.write({
+        schemaVersion: 1,
+        enabledModules: ['identity', 'billing', 'inpatient', 'drg-cn'],
+        activatedPacks: {},
+        lastKnownGood: {
+          enabledModules: ['identity', 'billing', 'inpatient'],
+          verifiedAt: '2026-12-08T01:00:00.000Z',
+        },
+        updatedAt: '2026-12-08T01:01:00.000Z',
+      })
+
+      const optionalLoader = new OptionalModuleLoader([
+        ['drg-cn', async () => stubModule('drg-cn', {
+          tier: 'optional',
+          requires: ['billing'],
+          subscribesHooks: [billingHook],
+          register() {
+            return {
+              link(ctx) {
+                ctx.inTransactionHooks!.register(billingHook, {
+                  subscriberModuleId: 'drg-cn',
+                  handler: payload => { observed.push(`drg-zombie:${payload.tag}`) },
+                })
+              },
+              start() {
+                throw new Error('DRG engine crashed in start')
+              },
+            }
+          },
+        })],
+      ])
+
+      const safeHost = await ModuleHost.boot({
+        unitOfWork: uow,
+        assemblyStore: store,
+        optionalLoader,
+        modules: [
+          stubModule('identity', { tier: 'core' }),
+          stubModule('billing', {
+            tier: 'domain',
+            requires: ['identity'],
+            publishesHooks: [billingHook],
+          }),
+          stubModule('inpatient', {
+            tier: 'domain',
+            requires: ['billing'],
+            subscribesHooks: [billingHook],
+            register() {
+              return {
+                link(ctx) {
+                  ctx.kernel.inTransactionHooks!.register(billingHook, {
+                    subscriberModuleId: 'inpatient',
+                    handler: payload => { observed.push(`inpatient:${payload.tag}`) },
+                  })
+                },
+              }
+            },
+          }),
+        ],
+      })
+
+      expect(safeHost.safeMode).toBe(true)
+      expect(safeHost.bootedModules).toEqual(['identity', 'billing', 'inpatient'])
+      expect(uow.inTransactionHooks.hasModuleDeclaration('drg-cn')).toBe(false)
+      expect(uow.inTransactionHooks.listenerCount(billingHook)).toBe(1)
+
+      // Publish both hooks: external fires once, surviving inpatient fires ONCE (no duplicate from failed attempt), drg-cn zombie does NOT fire!
+      uow.runInTransaction(() => {
+        uow.inTransactionHooks.publish(externalHook, { tag: 'after-rollback' })
+        uow.inTransactionHooks.publish(billingHook, { tag: 'after-rollback' })
+      })
+      expect(observed).toEqual([
+        'external:after-rollback',
+        'inpatient:after-rollback',
+      ])
+
+      // After host.shutdown(): host-wired hooks & newly declared modules are removed, external hook & declarations remain intact.
+      await safeHost.shutdown()
+      expect(uow.inTransactionHooks.listenerCount(billingHook)).toBe(0)
+      expect(uow.inTransactionHooks.hasModuleDeclaration('billing')).toBe(false)
+      expect(uow.inTransactionHooks.hasModuleDeclaration('inpatient')).toBe(false)
+      expect(uow.inTransactionHooks.hasModuleDeclaration('diagnostics')).toBe(true)
+      expect(uow.inTransactionHooks.hasModuleDeclaration('outpatient')).toBe(true)
+
+      observed.length = 0
+      uow.runInTransaction(() => {
+        uow.inTransactionHooks.publish(externalHook, { tag: 'after-shutdown' })
+      })
+      expect(observed).toEqual(['external:after-shutdown'])
+    } finally {
+      db.close()
+    }
+  })
+
+  it('handles frozen ports without Proxy invariant violations, re-resolves detached methods on unregister, and maps ModuleDisabledError to HTTP 503 in createApp', async () => {
+    interface FrozenVoicePort {
+      readonly engine: string
+      ping(n: number): number
+    }
+
+    const frozenToken = createPortToken<FrozenVoicePort>('voice.frozen', { owner: 'voice' })
+    const registry = new PortRegistry()
+    const frozenTarget: FrozenVoicePort = Object.freeze({
+      engine: 'bailian-realtime',
+      ping(n: number): number {
+        return n * 3
+      },
+    })
+    registry.register(frozenToken, frozenTarget, { providerModuleId: 'voice' })
+
+    const proxy = createLazyOptionalPortProxy(registry, frozenToken)
+    expect(Object.keys(proxy)).toEqual(['engine', 'ping'])
+    expect({ ...proxy }).toMatchObject({ engine: 'bailian-realtime' })
+    expect(Object.getOwnPropertyDescriptor(proxy, 'engine')).toMatchObject({
+      configurable: true,
+      value: 'bailian-realtime',
+    })
+
+    // Destructured method works while registered, then deterministically throws MODULE_DISABLED after unregister!
+    const { ping } = proxy
+    expect(ping(4)).toBe(12)
+
+    registry.unregister(frozenToken)
+    expect(() => ping(4)).toThrow(ModuleDisabledError)
+    expect(() => ping(4)).toThrow(expect.objectContaining({
+      code: 'MODULE_DISABLED',
+      status: 503,
+      moduleId: 'voice',
+      portId: 'voice.frozen',
+    }))
+
+    // createApp({ moduleHost }) maps a route throwing ModuleDisabledError to structured 503 + matching X-Correlation-Id.
+    const disabledDrgToken = createPortToken<{ evaluate(): string }>('drg-cn.eval', { owner: 'drg-cn' })
+    const host = await ModuleHost.boot({
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('billing', {
+          tier: 'domain',
+          requires: ['identity'],
+          optionalConsumes: ['drg-cn'],
+          register(ctx) {
+            let drgProxy!: { evaluate(): string }
+            const router = new Hono()
+            router.get('/estimate', c => c.json({ result: drgProxy.evaluate() }))
+            router.get('/boom', () => {
+              throw new Error('unexpected billing error')
+            })
+            ctx.mountRoutes('/api/billing', router)
+            return {
+              link(linkCtx) {
+                drgProxy = linkCtx.optionalPort(disabledDrgToken)
+              },
+            }
+          },
+        }),
+      ],
+    })
+    try {
+      // Serving host.app directly maps ModuleDisabledError to structured 503 while preserving default propagation for other errors.
+      const hostResponse = await host.app.request('/api/billing/estimate')
+      expect(hostResponse.status).toBe(503)
+      const hostCorrelationId = hostResponse.headers.get('X-Correlation-Id')
+      expect(hostCorrelationId).toBeTruthy()
+      expect(await hostResponse.json()).toMatchObject({
+        error: {
+          code: 'MODULE_DISABLED',
+          correlationId: hostCorrelationId,
+          message: expect.stringContaining('drg-cn'),
+        },
+      })
+      const hostBoomResponse = await host.app.request('/api/billing/boom')
+      expect(hostBoomResponse.status).toBe(500)
+
+      const app = createApp({ moduleHost: host })
+      const response = await app.request('/api/billing/estimate')
+      expect(response.status).toBe(503)
+      const headerCorrelationId = response.headers.get('X-Correlation-Id')
+      expect(headerCorrelationId).toBeTruthy()
+      expect(await response.json()).toMatchObject({
+        error: {
+          code: 'MODULE_DISABLED',
+          correlationId: headerCorrelationId,
+          message: expect.stringContaining('drg-cn'),
+        },
+      })
+      // Unexpected errors on mounted module routes MUST still reach createApp()'s handleAppError (structured JSON INTERNAL_ERROR).
+      const appBoomResponse = await app.request('/api/billing/boom')
+      expect(appBoomResponse.status).toBe(500)
+      const boomCorrelationId = appBoomResponse.headers.get('X-Correlation-Id')
+      expect(boomCorrelationId).toBeTruthy()
+      expect(await appBoomResponse.json()).toMatchObject({
+        error: {
+          code: 'INTERNAL_ERROR',
+          correlationId: boomCorrelationId,
+        },
+      })
+    } finally {
+      await host.shutdown()
+    }
+  })
+
+  it('preserves static optional lastKnownGood modules during rollback and preserves this binding on stop/close/shutdown', async () => {
+    const dir = makeTempDir('clinmesh-static-opt-this-')
+    const store = new RuntimeAssemblyStore({ filePath: join(dir, 'static-opt.json') })
+    store.write({
+      schemaVersion: 1,
+      enabledModules: ['identity', 'voice', 'lakehouse'],
+      activatedPacks: {},
+      lastKnownGood: {
+        enabledModules: ['identity', 'voice'],
+        verifiedAt: '2026-12-08T02:00:00.000Z',
+      },
+      updatedAt: '2026-12-08T02:01:00.000Z',
+    })
+
+    const lifecycleLog: string[] = []
+    class StatefulInstance {
+      readonly #name: string
+      constructor(name: string) {
+        this.#name = name
+      }
+
+      start(): void {
+        lifecycleLog.push(`start:${this.#name}`)
+      }
+
+      stop(): void {
+        lifecycleLog.push(`stop:${this.#name}`)
+      }
+
+      close(): void {
+        lifecycleLog.push(`close:${this.#name}`)
+      }
+    }
+
+    class LegacyShutdownInstance {
+      readonly #name: string
+      constructor(name: string) {
+        this.#name = name
+      }
+
+      shutdown(): void {
+        lifecycleLog.push(`shutdown:${this.#name}`)
+      }
+    }
+
+    const optionalLoader = new OptionalModuleLoader([
+      ['lakehouse', async () => stubModule('lakehouse', {
+        tier: 'optional',
+        requires: ['identity'],
+        register() {
+          return {
+            start() {
+              throw new Error('Lakehouse warehouse unavailable')
+            },
+          }
+        },
+      })],
+    ])
+
+    const safeHost = await ModuleHost.boot({
+      assemblyStore: store,
+      optionalLoader,
+      // `voice` is provided statically (NOT in optionalLoader) and MUST survive Safe-Mode rollback!
+      modules: [
+        stubModule('identity', {
+          tier: 'core',
+          register: () => new StatefulInstance('identity'),
+        }),
+        stubModule('voice', {
+          tier: 'optional',
+          requires: ['identity'],
+          register: () => new LegacyShutdownInstance('voice'),
+        }),
+      ],
+    })
+
+    expect(safeHost.safeMode).toBe(true)
+    expect(safeHost.bootedModules).toEqual(['identity', 'voice'])
+    expect(lifecycleLog).toEqual([
+      'start:identity',
+      'stop:identity',
+      'shutdown:voice',
+      'close:identity',
+      'start:identity',
+    ])
+
+    lifecycleLog.length = 0
+    await safeHost.shutdown()
+    expect(lifecycleLog).toEqual([
+      'stop:identity',
+      'shutdown:voice',
+      'close:identity',
+    ])
+  })
+
+  it('hardens optionalPort cross-world checks, prioritizes CROSS_WORLD_DEPENDENCY over MISSING_DEPENDENCY, prunes sandbox lastKnownGood in live mode, and keeps mountRoutes idempotent & self-mount-safe', async () => {
+    const simOwnedPort = createPortToken<{ sim(): void }>('case-simulation.hardened', { owner: 'case-simulation' })
+    const unownedRegisteredPort = createPortToken<{ run(): void }>('shared.unowned-sim-registered')
+
+    // 1. Passing a live `moduleId` override cannot bypass `token.owner` sandbox check!
+    await expect(ModuleHost.boot({
+      worldMode: 'sandbox',
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('billing', {
+          tier: 'domain',
+          requires: ['identity'],
+          link(ctx) {
+            ctx.optionalPort(simOwnedPort, { moduleId: 'billing' })
+          },
+        }),
+      ],
+    })).rejects.toMatchObject({
+      name: 'ModuleGraphError',
+      code: 'CROSS_WORLD_DEPENDENCY',
+      moduleId: 'billing',
+      targetModuleId: 'case-simulation',
+      portId: 'case-simulation.hardened',
+    })
+
+    // 2. Passing an unknown `moduleId` to optionalPort() throws UNKNOWN_MODULE.
+    await expect(ModuleHost.boot({
+      worldMode: 'sandbox',
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('billing', {
+          tier: 'domain',
+          requires: ['identity'],
+          link(ctx) {
+            ctx.optionalPort(unownedRegisteredPort, { moduleId: 'bogus-mod' as ClinMeshModuleId })
+          },
+        }),
+      ],
+    })).rejects.toMatchObject({
+      name: 'ModuleGraphError',
+      code: 'UNKNOWN_MODULE',
+      moduleId: 'billing',
+      portId: 'shared.unowned-sim-registered',
+    })
+
+    // 3. Unowned token registered at runtime with sandbox `providerModuleId` (and not declared in providesPorts) is still caught!
+    await expect(ModuleHost.boot({
+      worldMode: 'sandbox',
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('case-simulation', {
+          tier: 'domain',
+          requires: ['identity'],
+          register(ctx) {
+            ctx.ports.register(unownedRegisteredPort, { run: () => undefined }, { providerModuleId: 'case-simulation' })
+          },
+        }),
+        stubModule('billing', {
+          tier: 'domain',
+          requires: ['identity'],
+          link(ctx) {
+            ctx.optionalPort(unownedRegisteredPort)
+          },
+        }),
+      ],
+    })).rejects.toMatchObject({
+      name: 'ModuleGraphError',
+      code: 'CROSS_WORLD_DEPENDENCY',
+      moduleId: 'billing',
+      targetModuleId: 'case-simulation',
+      portId: 'shared.unowned-sim-registered',
+    })
+
+    // 4. Live-capable module requiring disabled/absent sandbox-only module reports CROSS_WORLD_DEPENDENCY before MISSING_DEPENDENCY.
+    expect(() => validateAndSortModules(
+      [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('agent-runtime', { tier: 'domain', requires: ['identity', 'case-simulation'] }),
+      ],
+      ['identity', 'agent-runtime'],
+      { worldMode: 'live' },
+    )).toThrow(expect.objectContaining({
+      code: 'CROSS_WORLD_DEPENDENCY',
+      moduleId: 'agent-runtime',
+      targetModuleId: 'case-simulation',
+    }))
+
+    // 5. Under worldMode: 'live', Safe-Mode rollback prunes sandbox-only lastKnownGood entries without loading agent-mirage.
+    const dir = makeTempDir('clinmesh-live-rollback-')
+    const store = new RuntimeAssemblyStore({ filePath: join(dir, 'live-rollback.json') })
+    store.write({
+      schemaVersion: 1,
+      enabledModules: ['identity', 'billing', 'voice'],
+      activatedPacks: {},
+      lastKnownGood: {
+        enabledModules: ['identity', 'billing', 'case-simulation', 'agent-mirage'],
+        verifiedAt: '2026-12-08T03:00:00.000Z',
+      },
+      updatedAt: '2026-12-08T03:01:00.000Z',
+    })
+    const mirageLoaderSpy = vi.fn(async () => stubModule('agent-mirage', { tier: 'optional', requires: ['identity'] }))
+    const liveLoader = new OptionalModuleLoader([
+      ['agent-mirage', mirageLoaderSpy],
+      ['voice', async () => stubModule('voice', {
+        tier: 'optional',
+        requires: ['identity'],
+        register() {
+          return {
+            start() {
+              throw new Error('Voice upstream failed in live')
+            },
+          }
+        },
+      })],
+    ])
+
+    const liveRollbackHost = await ModuleHost.boot({
+      worldMode: 'live',
+      assemblyStore: store,
+      optionalLoader: liveLoader,
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('billing', {
+          tier: 'domain',
+          requires: ['identity'],
+          register(ctx) {
+            const router = new Hono()
+            router.get('/ok', c => c.json({ live: true }))
+            ctx.mountRoutes('/api/billing', router)
+          },
+        }),
+        stubModule('case-simulation', { tier: 'domain', requires: ['identity'] }),
+      ],
+    })
+    try {
+      expect(liveRollbackHost.safeMode).toBe(true)
+      expect(liveRollbackHost.worldMode).toBe('live')
+      expect(liveRollbackHost.bootedModules).toEqual(['identity', 'billing'])
+      expect(mirageLoaderSpy).not.toHaveBeenCalled()
+
+      // 6. Self-mount and repeated mountRoutes() onto the same target Hono are safe no-ops.
+      liveRollbackHost.mountRoutes(liveRollbackHost.app)
+      const targetApp = new Hono()
+      liveRollbackHost.mountRoutes(targetApp)
+      liveRollbackHost.mountRoutes(targetApp)
+      const okResp = await targetApp.request('/api/billing/ok')
+      expect(okResp.status).toBe(200)
+      expect(await okResp.json()).toEqual({ live: true })
+    } finally {
+      await liveRollbackHost.shutdown()
     }
   })
 })

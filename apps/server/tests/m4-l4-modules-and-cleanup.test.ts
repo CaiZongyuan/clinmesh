@@ -10,6 +10,7 @@ import {
   ModuleGraphError,
   ModuleHost,
   OptionalModuleLoader,
+  getClinMeshModuleCatalogEntry,
   getTablesByOwner,
   type FhirRepository,
   type ModuleDefinition,
@@ -49,7 +50,7 @@ function stubModule<T>(
   id: ModuleDefinition['id'],
   layer: ModuleDefinition['layer'],
   tier: ModuleDefinition['tier'],
-  dependsOn: ModuleDefinition['dependsOn'],
+  requires: ModuleDefinition['requires'],
   token: NonNullable<ModuleDefinition['providesPorts']>[number],
   impl: T,
 ): ModuleDefinition {
@@ -57,7 +58,8 @@ function stubModule<T>(
     id,
     layer,
     tier,
-    dependsOn,
+    worlds: getClinMeshModuleCatalogEntry(id).worlds,
+    requires,
     providesPorts: [token],
     register(context) {
       context.ports.register(token, impl, { providerModuleId: id })
@@ -274,11 +276,12 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
     expect(modelUsageServiceSource).not.toContain('OutpatientCaseRepository')
 
     // 7. CANONICAL_MODULE_CATALOG reflects implementedInModuleHost: true for agent-runtime, voice, fhir-interop
+    //    and agent-runtime no longer depends on sandbox-only case-simulation
     expect(CANONICAL_MODULE_CATALOG.find(m => m.id === 'agent-runtime')).toMatchObject({
       id: 'agent-runtime',
       layer: 4,
       tier: 'domain',
-      dependsOn: ['identity', 'hospital-catalog', 'outpatient', 'inpatient', 'case-simulation'],
+      dependsOn: ['identity', 'hospital-catalog', 'outpatient', 'inpatient'],
       implementedInModuleHost: true,
     })
     expect(CANONICAL_MODULE_CATALOG.find(m => m.id === 'voice')).toMatchObject({
@@ -326,14 +329,38 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
       })],
     ])
 
-    // Missing case-simulation -> agent-runtime fails with MISSING_DEPENDENCY
+    // agent-runtime no longer declares unused case-simulation dependency or CASE_SIMULATION_PORT consumption
+    expect(agentModule.requires).toEqual(['identity', 'hospital-catalog', 'outpatient', 'inpatient'])
+    expect(agentModule.requires).not.toContain('case-simulation')
+    expect(agentModule.consumesPorts).not.toContain(CASE_SIMULATION_PORT)
+
+    // Missing inpatient -> agent-runtime fails with MISSING_DEPENDENCY
     await expect(ModuleHost.boot({
-      modules: [...baseDeps.filter(m => m.id !== 'case-simulation'), agentModule],
-      enabledModules: ['identity', 'hospital-catalog', 'outpatient', 'inpatient', 'agent-runtime'],
+      modules: [...baseDeps.filter(m => m.id !== 'inpatient'), agentModule],
+      enabledModules: ['identity', 'hospital-catalog', 'outpatient', 'agent-runtime'],
     })).rejects.toMatchObject({
       name: 'ModuleGraphError',
       code: 'MISSING_DEPENDENCY',
+      moduleId: 'agent-runtime',
+      missingDependencies: ['inpatient'],
     } satisfies Partial<ModuleGraphError>)
+
+    // Boots cleanly WITHOUT case-simulation (even in live worldMode!)
+    const liveHost = await ModuleHost.boot({
+      modules: [...baseDeps.filter(m => m.id !== 'case-simulation'), agentModule],
+      worldMode: 'live',
+      enabledModules: ['identity', 'hospital-catalog', 'outpatient', 'inpatient', 'agent-runtime'],
+    })
+    expect(liveHost.bootedModules).toEqual([
+      'identity',
+      'hospital-catalog',
+      'inpatient',
+      'outpatient',
+      'agent-runtime',
+    ])
+    await liveHost.shutdown()
+    const closedAfterLiveBoot = stubAgent.closedCount()
+    expect(closedAfterLiveBoot).toBe(1)
 
     // Missing agent-runtime -> optional voice fails with MISSING_DEPENDENCY
     await expect(ModuleHost.boot({
@@ -393,7 +420,7 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
     expect(health.checks['fhir-interop']?.ok).toBe(true)
 
     await host.shutdown()
-    expect(stubAgent.closedCount()).toBe(1)
+    expect(stubAgent.closedCount()).toBe(closedAfterLiveBoot + 1)
     expect(voiceDetached).toBe(1)
     expect(fhirDetached).toBe(1)
   })

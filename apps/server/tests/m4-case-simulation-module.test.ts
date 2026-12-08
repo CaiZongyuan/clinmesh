@@ -418,7 +418,7 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
       )
     }
 
-    // 4. CANONICAL_MODULE_CATALOG reflects case-simulation implementedInModuleHost: true & matching dependsOn
+    // 4. CANONICAL_MODULE_CATALOG reflects case-simulation implementedInModuleHost: true & matching requires
     const catalogEntry = CANONICAL_MODULE_CATALOG.find(item => item.id === 'case-simulation')
     const stubDef = createCaseSimulationModule({ caseSimulation: createStubCaseSimulationPort().port })
     expect(catalogEntry).toMatchObject({
@@ -426,7 +426,7 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
       layer: 3,
       tier: 'domain',
       implementedInModuleHost: true,
-      dependsOn: [...stubDef.dependsOn],
+      dependsOn: [...stubDef.requires],
     })
     expect(stubDef.ownedTables).toEqual(ownedTables)
 

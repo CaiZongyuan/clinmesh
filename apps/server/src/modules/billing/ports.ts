@@ -987,4 +987,4 @@ export interface BillingPort extends BillingInvestigationPort, BillingPharmacyPo
   ): void
 }
 
-export const BILLING_PORT = createPortToken<BillingPort>('billing.port')
+export const BILLING_PORT = createPortToken<BillingPort>('billing.port', { owner: 'billing' })

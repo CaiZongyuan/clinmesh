@@ -13,7 +13,8 @@ const IDENTITY_MODULE_METADATA = {
   id: 'identity',
   layer: 1,
   tier: 'core',
-  dependsOn: [],
+  worlds: ['sandbox', 'live'],
+  requires: [],
   ownedTables: getTablesByOwner('identity'),
   providesPorts: [IDENTITY_PORT],
 } as const satisfies Omit<ModuleDefinition, 'register'>

@@ -996,4 +996,67 @@ describe('InTransactionHookRegistry & CommandExecutor integration', () => {
       })
     }
   })
+
+  it('undeclares a module cleanly while preserving unrelated declarations and registrations', async () => {
+    const harness = await createTestHarness(tempDirs)
+    closeCallbacks.push(harness.close)
+
+    const DIAG_HOOK = createInTransactionHookToken<{ readonly seq: number }>('diagnostics.test.undeclare', {
+      publisherModuleId: 'diagnostics',
+    })
+    const BILLING_HOOK = createInTransactionHookToken<{ readonly seq: number }>('billing.test.undeclare', {
+      publisherModuleId: 'billing',
+    })
+
+    expect(harness.hooks.undeclareModule('agent-runtime')).toBe(false)
+
+    harness.hooks.declareModules([
+      { id: 'diagnostics', layer: 2, publishesHooks: [DIAG_HOOK] },
+      { id: 'billing', layer: 2, publishesHooks: [BILLING_HOOK] },
+      { id: 'outpatient', layer: 2, subscribesHooks: [DIAG_HOOK, BILLING_HOOK] },
+      { id: 'agent-runtime', layer: 4, subscribesHooks: [DIAG_HOOK] },
+    ])
+
+    const observed: string[] = []
+    harness.hooks.register(DIAG_HOOK, {
+      subscriberModuleId: 'outpatient',
+      handler: payload => { observed.push(`outpatient:diag:${payload.seq}`) },
+    })
+    harness.hooks.register(DIAG_HOOK, {
+      subscriberModuleId: 'agent-runtime',
+      handler: payload => { observed.push(`agent:diag:${payload.seq}`) },
+    })
+    harness.hooks.register(BILLING_HOOK, {
+      subscriberModuleId: 'outpatient',
+      handler: payload => { observed.push(`outpatient:billing:${payload.seq}`) },
+    })
+
+    // Undeclaring a subscriber removes its declaration & registrations while preserving peers.
+    expect(harness.hooks.undeclareModule('agent-runtime')).toBe(true)
+    expect(harness.hooks.undeclareModule('agent-runtime')).toBe(false)
+    expect(harness.hooks.hasModuleDeclaration('agent-runtime')).toBe(false)
+    expect(harness.hooks.listenerCount(DIAG_HOOK)).toBe(1)
+
+    harness.uow.runInTransaction(() => {
+      harness.hooks.publish(DIAG_HOOK, { seq: 1 })
+      harness.hooks.publish(BILLING_HOOK, { seq: 1 })
+    })
+    expect(observed).toEqual(['outpatient:diag:1', 'outpatient:billing:1'])
+
+    // Re-declaring the previously undeclared module succeeds cleanly.
+    harness.hooks.declareModule({ id: 'agent-runtime', layer: 4, subscribesHooks: [DIAG_HOOK] })
+    expect(harness.hooks.hasModuleDeclaration('agent-runtime')).toBe(true)
+
+    // Undeclaring a publisher cleans its published tokens and residual registrations without touching unrelated hooks.
+    expect(harness.hooks.undeclareModule('diagnostics')).toBe(true)
+    expect(harness.hooks.hasModuleDeclaration('diagnostics')).toBe(false)
+    expect(harness.hooks.listenerCount(DIAG_HOOK)).toBe(0)
+    expect(harness.hooks.listenerCount(BILLING_HOOK)).toBe(1)
+
+    observed.length = 0
+    harness.uow.runInTransaction(() => {
+      harness.hooks.publish(BILLING_HOOK, { seq: 2 })
+    })
+    expect(observed).toEqual(['outpatient:billing:2'])
+  })
 })

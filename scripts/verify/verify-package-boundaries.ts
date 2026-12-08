@@ -69,7 +69,7 @@ export const LIVE_CAPABLE_SERVER_MODULES: ReadonlySet<string> = new Set<string>(
 
 /**
  * Ratchet allowlist for legacy imports from live-capable server modules
- * (`agent-runtime`: 3 files) and `apps/server/src/composition/` (5 files)
+ * (`agent-runtime`: 2 files) and `apps/server/src/composition/` (5 files)
  * into sandbox-only modules (`case-simulation`, `agent-mirage`).
  * Keyed as `<relPath> -> <targetModuleId>` so adding a second sandbox-only
  * target to an allowlisted file is still rejected.
@@ -85,7 +85,6 @@ export const LEGACY_WORLD_IMPORT_ALLOWLIST: readonly string[] = [
   'apps/server/src/composition/workflow-service.ts -> case-simulation',
   'apps/server/src/modules/agent-runtime/application/agent-output-scorer-service.ts -> case-simulation',
   'apps/server/src/modules/agent-runtime/application/consultation-dialogue-service.ts -> case-simulation',
-  'apps/server/src/modules/agent-runtime/module.ts -> case-simulation',
 ] as const
 
 /**
@@ -1864,6 +1863,353 @@ function checkWorldImportBoundary(
   )
 }
 
+const MODULE_WORLDS_BY_ID: ReadonlyMap<string, readonly string[]> = new Map(
+  CLINMESH_MODULE_CATALOG.map(entry => [entry.id, entry.worlds]),
+)
+
+const MODULE_DEFINITION_STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
+  'worlds',
+  'layer',
+  'tier',
+  'requires',
+  'optionalConsumes',
+  'ownedTables',
+  'providesPorts',
+  'consumesPorts',
+  'publishesHooks',
+  'subscribesHooks',
+  'register',
+  'link',
+  'start',
+  'stop',
+  'close',
+])
+
+type StaticPropNameResult =
+  | { readonly kind: 'known'; readonly name: string }
+  | { readonly kind: 'dynamic' }
+
+type ResolvedObjectPropResult =
+  | { readonly kind: 'found'; readonly expr: ts.Expression }
+  | { readonly kind: 'opaque'; readonly node: ts.Node; readonly reason: string }
+  | { readonly kind: 'missing' }
+
+function verifyModuleWorldsConsistency(
+  serverSourceFiles: ReadonlyMap<string, ts.SourceFile>,
+  errors: string[],
+): void {
+  const sortedEntries = [...serverSourceFiles.entries()].toSorted(([a], [b]) => a.localeCompare(b))
+
+  for (const [relPath, sourceFile] of sortedEntries) {
+    const serverModule = parseServerModulePath(relPath)
+    if (serverModule === undefined || serverModule.rest !== 'module.ts') continue
+
+    const expectedWorlds = MODULE_WORLDS_BY_ID.get(serverModule.moduleId)
+    if (expectedWorlds === undefined) continue
+
+    const topLevelConsts = new Map<string, ts.Expression>()
+    for (const statement of sourceFile.statements) {
+      if (
+        ts.isVariableStatement(statement)
+        && (statement.declarationList.flags & ts.NodeFlags.Const) !== 0
+      ) {
+        for (const decl of statement.declarationList.declarations) {
+          if (ts.isIdentifier(decl.name) && decl.initializer !== undefined) {
+            topLevelConsts.set(decl.name.text, decl.initializer)
+          }
+        }
+      }
+    }
+
+    const resolveStaticString = (
+      expr: ts.Expression,
+      visited: Set<string>,
+    ): string | undefined => {
+      const unwrapped = unwrapExpression(expr)
+      const direct = extractStringFromExpression(unwrapped)
+      if (direct !== undefined) return direct
+      if (ts.isIdentifier(unwrapped)) {
+        if (visited.has(unwrapped.text)) return undefined
+        const init = topLevelConsts.get(unwrapped.text)
+        if (init === undefined) return undefined
+        visited.add(unwrapped.text)
+        return resolveStaticString(init, visited)
+      }
+      return undefined
+    }
+
+    const resolveStaticPropName = (name: ts.PropertyName): StaticPropNameResult => {
+      if (ts.isComputedPropertyName(name)) {
+        const computed = resolveStaticString(name.expression, new Set())
+        return computed === undefined
+          ? { kind: 'dynamic' }
+          : { kind: 'known', name: computed }
+      }
+      const key = getPropertyKeyName(name)
+      return key === undefined
+        ? { kind: 'dynamic' }
+        : { kind: 'known', name: key }
+    }
+
+    const resolveObjectPropExpr = (
+      expr: ts.Expression,
+      propName: string,
+      visited: Set<string>,
+      options: { readonly failOnOpaque: boolean },
+    ): ResolvedObjectPropResult => {
+      const unwrapped = unwrapExpression(expr)
+      if (ts.isIdentifier(unwrapped)) {
+        const key = `${unwrapped.text}:${propName}`
+        if (visited.has(key)) return { kind: 'missing' }
+        const init = topLevelConsts.get(unwrapped.text)
+        if (init === undefined) {
+          return options.failOnOpaque
+            ? {
+                kind: 'opaque',
+                node: unwrapped,
+                reason: `spread target "${unwrapped.text}" cannot be statically analyzed`,
+              }
+            : { kind: 'missing' }
+        }
+        visited.add(key)
+        return resolveObjectPropExpr(init, propName, visited, options)
+      }
+      if (ts.isObjectLiteralExpression(unwrapped)) {
+        for (let i = unwrapped.properties.length - 1; i >= 0; i -= 1) {
+          const prop = unwrapped.properties[i]!
+          if (ts.isPropertyAssignment(prop)) {
+            const resolvedName = resolveStaticPropName(prop.name)
+            if (resolvedName.kind === 'dynamic') {
+              if (options.failOnOpaque) {
+                return {
+                  kind: 'opaque',
+                  node: prop,
+                  reason: 'computed property key is not statically analyzable',
+                }
+              }
+              continue
+            }
+            if (resolvedName.name === propName) {
+              return { kind: 'found', expr: prop.initializer }
+            }
+            continue
+          }
+          if (ts.isShorthandPropertyAssignment(prop)) {
+            if (prop.name.text === propName) {
+              return { kind: 'found', expr: prop.name }
+            }
+            continue
+          }
+          if (
+            ts.isGetAccessorDeclaration(prop)
+            || ts.isSetAccessorDeclaration(prop)
+            || ts.isMethodDeclaration(prop)
+          ) {
+            const resolvedName = resolveStaticPropName(prop.name)
+            if (resolvedName.kind === 'dynamic') {
+              if (options.failOnOpaque) {
+                return {
+                  kind: 'opaque',
+                  node: prop,
+                  reason: 'computed accessor or method key is not statically analyzable',
+                }
+              }
+              continue
+            }
+            if (resolvedName.name === propName) {
+              return {
+                kind: 'opaque',
+                node: prop,
+                reason: `"${propName}" must be a static property value, not an accessor or method`,
+              }
+            }
+            continue
+          }
+          if (ts.isSpreadAssignment(prop)) {
+            const fromSpread = resolveObjectPropExpr(
+              prop.expression,
+              propName,
+              new Set(visited),
+              options,
+            )
+            if (fromSpread.kind === 'found' || fromSpread.kind === 'opaque') {
+              return fromSpread
+            }
+          }
+        }
+        return { kind: 'missing' }
+      }
+      return options.failOnOpaque
+        ? {
+            kind: 'opaque',
+            node: unwrapped,
+            reason: 'spread expression is not statically analyzable',
+          }
+        : { kind: 'missing' }
+    }
+
+    const hasModuleDefinitionStructure = (
+      expr: ts.Expression,
+      visited: Set<string>,
+    ): boolean => {
+      const unwrapped = unwrapExpression(expr)
+      if (ts.isIdentifier(unwrapped)) {
+        if (visited.has(unwrapped.text)) return false
+        const init = topLevelConsts.get(unwrapped.text)
+        if (init === undefined) return false
+        visited.add(unwrapped.text)
+        return hasModuleDefinitionStructure(init, visited)
+      }
+      if (!ts.isObjectLiteralExpression(unwrapped)) return false
+      for (const prop of unwrapped.properties) {
+        if (
+          ts.isPropertyAssignment(prop)
+          || ts.isGetAccessorDeclaration(prop)
+          || ts.isSetAccessorDeclaration(prop)
+          || ts.isMethodDeclaration(prop)
+        ) {
+          const resolvedName = resolveStaticPropName(prop.name)
+          if (resolvedName.kind === 'known' && MODULE_DEFINITION_STRUCTURAL_KEYS.has(resolvedName.name)) {
+            return true
+          }
+        } else if (ts.isShorthandPropertyAssignment(prop)) {
+          if (MODULE_DEFINITION_STRUCTURAL_KEYS.has(prop.name.text)) {
+            return true
+          }
+        } else if (ts.isSpreadAssignment(prop)) {
+          if (hasModuleDefinitionStructure(prop.expression, new Set(visited))) {
+            return true
+          }
+        }
+      }
+      return false
+    }
+
+    const hasOwnWorldsMember = (obj: ts.ObjectLiteralExpression): boolean => {
+      for (const prop of obj.properties) {
+        if (
+          ts.isPropertyAssignment(prop)
+          || ts.isGetAccessorDeclaration(prop)
+          || ts.isSetAccessorDeclaration(prop)
+          || ts.isMethodDeclaration(prop)
+        ) {
+          const resolvedName = resolveStaticPropName(prop.name)
+          if (resolvedName.kind === 'known' && resolvedName.name === 'worlds') {
+            return true
+          }
+        } else if (ts.isShorthandPropertyAssignment(prop) && prop.name.text === 'worlds') {
+          return true
+        }
+      }
+      return false
+    }
+
+    const resolveStaticStringArray = (
+      expr: ts.Expression,
+      visited: Set<string>,
+    ): string[] | undefined => {
+      const unwrapped = unwrapExpression(expr)
+      if (ts.isIdentifier(unwrapped)) {
+        if (visited.has(unwrapped.text)) return undefined
+        const init = topLevelConsts.get(unwrapped.text)
+        if (init === undefined) return undefined
+        visited.add(unwrapped.text)
+        return resolveStaticStringArray(init, visited)
+      }
+      if (!ts.isArrayLiteralExpression(unwrapped)) return undefined
+      const values: string[] = []
+      for (const element of unwrapped.elements) {
+        if (ts.isSpreadElement(element)) {
+          const spreadValues = resolveStaticStringArray(element.expression, new Set(visited))
+          if (spreadValues === undefined) return undefined
+          values.push(...spreadValues)
+        } else {
+          const str = resolveStaticString(element, new Set())
+          if (str === undefined) return undefined
+          values.push(str)
+        }
+      }
+      return values
+    }
+
+    const expectedSorted = [...expectedWorlds].toSorted()
+    const reportedKeys = new Set<string>()
+    let foundModuleDefinition = false
+
+    const visit = (node: ts.Node): void => {
+      if (ts.isObjectLiteralExpression(node)) {
+        const idResult = resolveObjectPropExpr(node, 'id', new Set(), { failOnOpaque: false })
+        const idValue = idResult.kind === 'found' ? resolveStaticString(idResult.expr, new Set()) : undefined
+        const hasOwnWorlds = hasOwnWorldsMember(node)
+        const isDefinitionCandidate = hasOwnWorlds
+          || (idValue === serverModule.moduleId && hasModuleDefinitionStructure(node, new Set()))
+
+        if (isDefinitionCandidate) {
+          if (idValue === serverModule.moduleId) {
+            foundModuleDefinition = true
+          }
+          const worldsResult = resolveObjectPropExpr(node, 'worlds', new Set(), { failOnOpaque: true })
+          if (worldsResult.kind === 'missing') {
+            const line = getLineNumber(sourceFile, node.getStart(sourceFile))
+            const key = `missing:${line}`
+            if (!reportedKeys.has(key)) {
+              reportedKeys.add(key)
+              errors.push(
+                `${relPath}:${line}: module "${serverModule.moduleId}" definition must statically declare "worlds" matching CLINMESH_MODULE_CATALOG ([${expectedWorlds.join(', ')}])`,
+              )
+            }
+          } else if (worldsResult.kind === 'opaque') {
+            const opaqueLine = getLineNumber(sourceFile, worldsResult.node.getStart(sourceFile))
+            const key = `opaque:${opaqueLine}`
+            if (!reportedKeys.has(key)) {
+              reportedKeys.add(key)
+              errors.push(
+                `${relPath}:${opaqueLine}: module "${serverModule.moduleId}" "worlds" cannot be statically verified (${worldsResult.reason}); must be a static string-literal array matching CLINMESH_MODULE_CATALOG ([${expectedWorlds.join(', ')}])`,
+              )
+            }
+          } else {
+            const worldsLine = getLineNumber(sourceFile, worldsResult.expr.getStart(sourceFile))
+            const actualWorlds = resolveStaticStringArray(worldsResult.expr, new Set())
+            if (actualWorlds === undefined) {
+              const key = `nonstatic:${worldsLine}`
+              if (!reportedKeys.has(key)) {
+                reportedKeys.add(key)
+                errors.push(
+                  `${relPath}:${worldsLine}: module "${serverModule.moduleId}" "worlds" must be a static string-literal array matching CLINMESH_MODULE_CATALOG ([${expectedWorlds.join(', ')}])`,
+                )
+              }
+            } else {
+              const hasDuplicates = new Set(actualWorlds).size !== actualWorlds.length
+              const actualSorted = [...actualWorlds].toSorted()
+              const matches = !hasDuplicates
+                && actualSorted.length === expectedSorted.length
+                && actualSorted.every((world, index) => world === expectedSorted[index])
+              if (!matches) {
+                const key = `mismatch:${worldsLine}`
+                if (!reportedKeys.has(key)) {
+                  reportedKeys.add(key)
+                  errors.push(
+                    `${relPath}:${worldsLine}: module "${serverModule.moduleId}" declares worlds [${actualWorlds.join(', ')}], expected [${expectedWorlds.join(', ')}] matching CLINMESH_MODULE_CATALOG`,
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+      ts.forEachChild(node, visit)
+    }
+
+    visit(sourceFile)
+
+    if (!foundModuleDefinition) {
+      errors.push(
+        `${relPath}:1: module "${serverModule.moduleId}" module.ts must declare a ModuleDefinition with id "${serverModule.moduleId}" and worlds [${expectedWorlds.join(', ')}] matching CLINMESH_MODULE_CATALOG`,
+      )
+    }
+  }
+}
+
 
 export function verifyPackageBoundaries(
   rootDir: string,
@@ -2542,6 +2888,9 @@ export function verifyPackageBoundaries(
 
   // 8b. In-transaction hook declaration, direction, and same-layer acyclicity verification.
   verifyInTransactionHookBoundaries(serverSourceFiles, knownFiles, errors)
+
+  // 8b2. ModuleDefinition `worlds` consistency against CLINMESH_MODULE_CATALOG.
+  verifyModuleWorldsConsistency(serverSourceFiles, errors)
 
   // 8c. World import ratchet: fail on stale allowlist entries whose imports have been eliminated.
   worldImportRatchet.reportStaleEntries(errors)

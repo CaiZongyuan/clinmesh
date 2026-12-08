@@ -4,6 +4,8 @@ Status: implemented
 
 ## Problem
 
+> 注：本记录第 1 节关于 `app.ts` 遍历目录挂载 5 条 `503 MODULE_DISABLED` 路由守卫，以及第 4 节关于 8 条历史跨世界导入白名单基线的表述，已由[ModuleHost 三阶段装配、延迟可选端口代理、世界校验与路由禁用守卫迁入](2026-12-08-module-host-three-phase-assembly.md)演进并部分取代（现行禁用路由守卫统一由 `ModuleHost` 挂载，`verify-package-boundaries.ts` 新增 `module.ts` `worlds` 一致性 AST 门禁，且 `LEGACY_WORLD_IMPORT_ALLOWLIST` 已按棘轮规则由 8 条收紧至 7 条）。
+
 在[模块化单体垂直边界、单库表所有权与双轨包加载装配架构](2026-12-01-modular-monolith-boundaries-and-package-loading.md)落地后，服务端模块清单与架构门禁仍残留三类结构漂移风险：
 
 1. **模块清单多点手写、易发生静默漂移**：16 个 L1–L4 服务端模块的 ID、分层、必选／可选等级（`tier`）、允许运行世界（`worlds`）及禁用路由前缀分别散落在 `runtime-assembly.ts`、`ModuleHost`、`data-governance` 领域 schema、`app.ts` 的 `503 MODULE_DISABLED` 兜底路由、`table-ownership.ts` 归属类型联合以及 `verify-package-boundaries.ts` 的静态分层映射中，增删模块或调整装配属性时极易遗漏同步。

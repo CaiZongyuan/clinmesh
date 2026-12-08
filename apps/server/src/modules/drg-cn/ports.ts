@@ -351,4 +351,4 @@ export interface DrgCnPort {
   close(): void
 }
 
-export const DRG_CN_PORT = createPortToken<DrgCnPort>('drg-cn.port')
+export const DRG_CN_PORT = createPortToken<DrgCnPort>('drg-cn.port', { owner: 'drg-cn' })
