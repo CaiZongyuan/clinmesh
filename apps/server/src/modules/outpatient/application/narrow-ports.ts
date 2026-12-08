@@ -75,26 +75,6 @@ function extractRefId(reference: unknown, expectedPrefix: string): string | unde
   return ref
 }
 
-function filterBySequenceRange<T extends { readonly sequence: number }>(
-  envelopes: readonly T[],
-  input: InboundFeedPullInput,
-): { readonly items: T[]; readonly hasMore: boolean; readonly latestSequence: number | undefined } {
-  const latestSequence = envelopes.length === 0 ? undefined : envelopes[envelopes.length - 1]!.sequence
-  const filtered = envelopes.filter((item) => {
-    if (input.afterSequence !== undefined && item.sequence <= input.afterSequence) return false
-    if (input.fromSequence !== undefined && item.sequence < input.fromSequence) return false
-    if (input.toSequence !== undefined && item.sequence > input.toSequence) return false
-    return true
-  })
-  const limit = input.limit ?? 100
-  const items = filtered.slice(0, limit)
-  return {
-    items,
-    hasMore: filtered.length > items.length,
-    latestSequence,
-  }
-}
-
 function toEncounterPayload(
   sourceSystem: string,
   resource: Record<string, unknown>,
@@ -184,39 +164,42 @@ export function createInternalPatientEncounterFeedProvider(
       const input = inboundFeedPullInputSchema.parse(rawInput)
       const scope = options.resolveScope?.()
       const nowIso = now().toISOString()
-      const resources = scope === undefined
-        ? []
-        : options.fhir.search(scope, 'Encounter', new URLSearchParams({ _count: '100' })).resources
-      const envelopes: PatientEncounterFeedEnvelope[] = resources.map((resource, index) => {
-        const record = resource as Record<string, unknown>
+      const feed = scope === undefined
+        ? { entries: [], hasMore: false, latestSequence: undefined }
+        : options.fhir.listChangeFeed(scope, 'Encounter', {
+            afterSequence: input.afterSequence,
+            fromSequence: input.fromSequence,
+            toSequence: input.toSequence,
+            limit: input.limit ?? 100,
+          })
+      const events: PatientEncounterFeedEnvelope[] = feed.entries.map((entry) => {
+        const record = entry.resource as Record<string, unknown>
         const { payload, occurredAt } = toEncounterPayload(input.sourceSystem, record, nowIso)
-        const sequence = index + 1
         return {
           portKey: 'patient-encounter-feed',
           sourceSystem: input.sourceSystem,
-          messageId: `internal-encounter:${payload.externalEncounterId ?? index}:${sequence}`,
-          sequence,
-          cursorToken: `seq:${sequence}`,
+          messageId: `internal-encounter:${payload.externalEncounterId ?? entry.resourceId}:v${entry.versionId}:seq${entry.sequence}`,
+          sequence: entry.sequence,
+          cursorToken: `seq:${entry.sequence}`,
           occurredAt,
           eventKind: 'event',
           revision: {
             action: 'update',
-            sourceRevision: safeString((record.meta as { versionId?: unknown } | undefined)?.versionId) ?? '1',
+            sourceRevision: String(entry.versionId),
           },
           payload,
         }
       })
 
-      const page = filterBySequenceRange(envelopes, input)
-      const lastItem = page.items[page.items.length - 1]
+      const lastItem = events[events.length - 1]
       return patientEncounterFeedPullResultSchema.parse({
         status: 'ready',
         provider: 'internal',
         sourceSystem: input.sourceSystem,
-        events: page.items,
+        events,
         ...(lastItem === undefined ? {} : { nextCursorToken: `seq:${lastItem.sequence}` }),
-        ...(page.latestSequence === undefined ? {} : { latestSequence: page.latestSequence }),
-        hasMore: page.hasMore,
+        ...(feed.latestSequence === undefined ? {} : { latestSequence: feed.latestSequence }),
+        hasMore: feed.hasMore,
       })
     },
     async fetchById(

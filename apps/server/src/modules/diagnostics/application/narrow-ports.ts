@@ -60,23 +60,35 @@ function extractRefId(reference: unknown, expectedPrefix: string): string | unde
   return ref
 }
 
-function filterBySequenceRange<T extends { readonly sequence: number }>(
-  envelopes: readonly T[],
-  input: InboundFeedPullInput,
-): { readonly items: T[]; readonly hasMore: boolean; readonly latestSequence: number | undefined } {
-  const latestSequence = envelopes.length === 0 ? undefined : envelopes[envelopes.length - 1]!.sequence
-  const filtered = envelopes.filter((item) => {
-    if (input.afterSequence !== undefined && item.sequence <= input.afterSequence) return false
-    if (input.fromSequence !== undefined && item.sequence < input.fromSequence) return false
-    if (input.toSequence !== undefined && item.sequence > input.toSequence) return false
-    return true
-  })
-  const limit = input.limit ?? 100
-  const items = filtered.slice(0, limit)
+function extractCriticalAlertFromReport(
+  record: Record<string, unknown>,
+  sourceSystem: string,
+): CriticalAlertStatusPayload | undefined {
+  const conclusion = safeString(record.conclusion)
+  if (conclusion === undefined || (!conclusion.includes('危急') && !conclusion.toLowerCase().includes('critical'))) {
+    return undefined
+  }
+  const id = safeString(record.id) ?? 'unknown-report'
+  const subject = typeof record.subject === 'object' && record.subject !== null
+    ? record.subject as { reference?: unknown }
+    : undefined
+  const patientId = extractRefId(subject?.reference, 'Patient') ?? 'unknown-patient'
+  const meta = typeof record.meta === 'object' && record.meta !== null
+    ? record.meta as { versionId?: unknown }
+    : undefined
+  const parsedVersion = Number(safeString(meta?.versionId) ?? '1')
+  const diagnosticReportVersion = Number.isInteger(parsedVersion) && parsedVersion > 0 ? parsedVersion : 1
   return {
-    items,
-    hasMore: filtered.length > items.length,
-    latestSequence,
+    sourceSystem,
+    alertId: `internal-alert:${id}:v${diagnosticReportVersion}`,
+    patientId,
+    diagnosticReportId: id,
+    diagnosticReportVersion,
+    state: record.status === 'entered-in-error' ? 'entered-in-error' : 'raised',
+    stateSequence: diagnosticReportVersion,
+    severity: 'critical',
+    summaryZh: conclusion,
+    readOnly: true,
   }
 }
 
@@ -156,39 +168,42 @@ export function createInternalServiceRequestFeedProvider(
       const input = inboundFeedPullInputSchema.parse(rawInput)
       const scope = options.resolveScope?.()
       const nowIso = now().toISOString()
-      const resources = scope === undefined
-        ? []
-        : options.fhir.search(scope, 'ServiceRequest', new URLSearchParams({ _count: '100' })).resources
-      const envelopes: ServiceRequestFeedEnvelope[] = resources.map((resource, index) => {
-        const record = resource as Record<string, unknown>
+      const feed = scope === undefined
+        ? { entries: [], hasMore: false, latestSequence: undefined }
+        : options.fhir.listChangeFeed(scope, 'ServiceRequest', {
+            afterSequence: input.afterSequence,
+            fromSequence: input.fromSequence,
+            toSequence: input.toSequence,
+            limit: input.limit ?? 100,
+          })
+      const events: ServiceRequestFeedEnvelope[] = feed.entries.map((entry) => {
+        const record = entry.resource as Record<string, unknown>
         const { payload, occurredAt } = toServiceRequestPayload(input.sourceSystem, record, nowIso)
-        const sequence = index + 1
         return {
           portKey: 'service-request-feed',
           sourceSystem: input.sourceSystem,
-          messageId: `internal-sr:${payload.placerOrderNo}:${sequence}`,
-          sequence,
-          cursorToken: `seq:${sequence}`,
+          messageId: `internal-sr:${payload.placerOrderNo}:v${entry.versionId}:seq${entry.sequence}`,
+          sequence: entry.sequence,
+          cursorToken: `seq:${entry.sequence}`,
           occurredAt,
           eventKind: 'event',
           revision: {
             action: 'update',
-            sourceRevision: payload.sourceVersion ?? '1',
+            sourceRevision: String(entry.versionId),
           },
           payload,
         }
       })
 
-      const page = filterBySequenceRange(envelopes, input)
-      const lastItem = page.items[page.items.length - 1]
+      const lastItem = events[events.length - 1]
       return serviceRequestFeedPullResultSchema.parse({
         status: 'ready',
         provider: 'internal',
         sourceSystem: input.sourceSystem,
-        events: page.items,
+        events,
         ...(lastItem === undefined ? {} : { nextCursorToken: `seq:${lastItem.sequence}` }),
-        ...(page.latestSequence === undefined ? {} : { latestSequence: page.latestSequence }),
-        hasMore: page.hasMore,
+        ...(feed.latestSequence === undefined ? {} : { latestSequence: feed.latestSequence }),
+        hasMore: feed.hasMore,
       })
     },
     async fetchById(
@@ -317,13 +332,17 @@ export function createInternalDiagnosticReportFeedProvider(
       const input = inboundFeedPullInputSchema.parse(rawInput)
       const scope = options.resolveScope?.()
       const nowIso = now().toISOString()
-      const resources = scope === undefined
-        ? []
-        : options.fhir.search(scope, 'DiagnosticReport', new URLSearchParams({ _count: '100' })).resources
-      const envelopes: DiagnosticReportFeedEnvelope[] = resources.map((resource, index) => {
-        const record = resource as Record<string, unknown>
+      const feed = scope === undefined
+        ? { entries: [], hasMore: false, latestSequence: undefined }
+        : options.fhir.listChangeFeed(scope, 'DiagnosticReport', {
+            afterSequence: input.afterSequence,
+            fromSequence: input.fromSequence,
+            toSequence: input.toSequence,
+            limit: input.limit ?? 100,
+          })
+      const events: DiagnosticReportFeedEnvelope[] = feed.entries.map((entry) => {
+        const record = entry.resource as Record<string, unknown>
         const { payload, occurredAt } = toDiagnosticReportPayload(input.sourceSystem, record, nowIso)
-        const sequence = index + 1
         const postFinalRevision = payload.reportStatus === 'amended'
           || payload.reportStatus === 'corrected'
           || payload.reportStatus === 'appended'
@@ -342,14 +361,14 @@ export function createInternalDiagnosticReportFeedProvider(
         return {
           portKey: 'diagnostic-report-feed',
           sourceSystem: input.sourceSystem,
-          messageId: `internal-report:${payload.fillerReportNo}:${payload.sourceRevision ?? '1'}:${sequence}`,
-          sequence,
-          cursorToken: `seq:${sequence}`,
+          messageId: `internal-report:${payload.fillerReportNo}:v${entry.versionId}:seq${entry.sequence}`,
+          sequence: entry.sequence,
+          cursorToken: `seq:${entry.sequence}`,
           occurredAt,
           eventKind: 'event',
           revision: {
             action,
-            sourceRevision: payload.sourceRevision ?? '1',
+            sourceRevision: String(entry.versionId),
             ...(payload.issuedAt === undefined ? {} : { sourceIssuedAt: payload.issuedAt }),
             postFinalRevision,
           },
@@ -357,16 +376,15 @@ export function createInternalDiagnosticReportFeedProvider(
         }
       })
 
-      const page = filterBySequenceRange(envelopes, input)
-      const lastItem = page.items[page.items.length - 1]
+      const lastItem = events[events.length - 1]
       return diagnosticReportFeedPullResultSchema.parse({
         status: 'ready',
         provider: 'internal',
         sourceSystem: input.sourceSystem,
-        events: page.items,
+        events,
         ...(lastItem === undefined ? {} : { nextCursorToken: `seq:${lastItem.sequence}` }),
-        ...(page.latestSequence === undefined ? {} : { latestSequence: page.latestSequence }),
-        hasMore: page.hasMore,
+        ...(feed.latestSequence === undefined ? {} : { latestSequence: feed.latestSequence }),
+        hasMore: feed.hasMore,
       })
     },
     async fetchById(
@@ -417,42 +435,56 @@ function extractInternalCriticalAlerts(
   sourceSystem: string,
   patientIdFilter?: string,
 ): CriticalAlertStatusPayload[] {
-  const params = new URLSearchParams({ _count: '100' })
+  const params = new URLSearchParams()
   if (patientIdFilter !== undefined) {
     params.set('patient', `Patient/${patientIdFilter}`)
   }
-  const page = fhir.search(scope, 'DiagnosticReport', params)
+  const resources = fhir.searchAll(scope, 'DiagnosticReport', params)
   const alerts: CriticalAlertStatusPayload[] = []
-  for (const entry of page.resources) {
-    const record = entry as Record<string, unknown>
-    const conclusion = safeString(record.conclusion)
-    if (conclusion === undefined || (!conclusion.includes('危急') && !conclusion.toLowerCase().includes('critical'))) {
-      continue
+  for (const entry of resources) {
+    const alert = extractCriticalAlertFromReport(entry as Record<string, unknown>, sourceSystem)
+    if (alert !== undefined) {
+      alerts.push(alert)
     }
-    const id = safeString(record.id) ?? 'unknown-report'
-    const subject = typeof record.subject === 'object' && record.subject !== null
-      ? record.subject as { reference?: unknown }
-      : undefined
-    const patientId = extractRefId(subject?.reference, 'Patient') ?? 'unknown-patient'
-    const meta = typeof record.meta === 'object' && record.meta !== null
-      ? record.meta as { versionId?: unknown }
-      : undefined
-    const parsedVersion = Number(safeString(meta?.versionId) ?? '1')
-    const diagnosticReportVersion = Number.isInteger(parsedVersion) && parsedVersion > 0 ? parsedVersion : 1
-    alerts.push({
-      sourceSystem,
-      alertId: `internal-alert:${id}:v${diagnosticReportVersion}`,
-      patientId,
-      diagnosticReportId: id,
-      diagnosticReportVersion,
-      state: record.status === 'entered-in-error' ? 'entered-in-error' : 'raised',
-      stateSequence: diagnosticReportVersion,
-      severity: 'critical',
-      summaryZh: conclusion,
-      readOnly: true,
-    })
   }
   return alerts
+}
+
+function collectCriticalAlertHistoryEnvelopes(
+  fhir: FhirRepository,
+  scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+  sourceSystem: string,
+  fallbackIso: string,
+): CriticalAlertStatusEnvelope[] {
+  const envelopes: CriticalAlertStatusEnvelope[] = []
+  let afterSequence: number | undefined
+  while (true) {
+    const page = fhir.listChangeFeed(scope, 'DiagnosticReport', {
+      afterSequence,
+      limit: 200,
+    })
+    for (const entry of page.entries) {
+      const record = entry.resource as Record<string, unknown>
+      const alert = extractCriticalAlertFromReport(record, sourceSystem)
+      if (alert === undefined) continue
+      const occurredAt = safeString(record.issued) ?? entry.lastUpdated ?? fallbackIso
+      envelopes.push({
+        portKey: 'critical-alert-status',
+        sourceSystem,
+        messageId: `internal-critical:${alert.alertId}:seq${entry.sequence}`,
+        streamSequence: entry.sequence,
+        cursorToken: `seq:${entry.sequence}`,
+        occurredAt,
+        eventKind: 'status',
+        entityId: `internal-alert:${alert.diagnosticReportId}`,
+        stateSequence: alert.stateSequence,
+        payload: alert,
+      })
+    }
+    if (!page.hasMore || page.entries.length === 0) break
+    afterSequence = page.entries[page.entries.length - 1]!.sequence
+  }
+  return envelopes
 }
 
 /**
@@ -486,21 +518,9 @@ export function createInternalCriticalAlertStatusProvider(
       const input = inboundFeedPullInputSchema.parse(rawInput)
       const scope = options.resolveScope?.()
       const nowIso = now().toISOString()
-      const alerts = scope === undefined
+      const envelopes = scope === undefined
         ? []
-        : extractInternalCriticalAlerts(options.fhir, scope, input.sourceSystem)
-      const envelopes: CriticalAlertStatusEnvelope[] = alerts.map((alert, index) => ({
-        portKey: 'critical-alert-status',
-        sourceSystem: input.sourceSystem,
-        messageId: `internal-critical:${alert.alertId}:${alert.stateSequence}`,
-        streamSequence: index + 1,
-        cursorToken: `seq:${index + 1}`,
-        occurredAt: nowIso,
-        eventKind: 'status',
-        entityId: alert.alertId,
-        stateSequence: alert.stateSequence,
-        payload: alert,
-      }))
+        : collectCriticalAlertHistoryEnvelopes(options.fhir, scope, input.sourceSystem, nowIso)
       const filtered = envelopes.filter((env) => {
         if (input.afterSequence !== undefined && env.streamSequence <= input.afterSequence) return false
         if (input.fromSequence !== undefined && env.streamSequence < input.fromSequence) return false

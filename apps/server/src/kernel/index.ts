@@ -93,6 +93,8 @@ export {
   type CommandResponse,
   type CreateSqliteUnitOfWorkOptions,
   type DatabaseDiagnostics,
+  type FhirChangeFeedPage,
+  type FhirChangeLogEntry,
   type FhirSearchPage,
   type InstallWorkspaceInput,
   type MigrationResult,

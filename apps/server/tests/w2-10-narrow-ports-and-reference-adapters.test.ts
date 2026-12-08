@@ -39,6 +39,7 @@ import {
   PAYMENT_GATE_POLICY_PORT,
   SERVICE_REQUEST_FEED_PORT,
   STAFF_IDENTITY_PORT,
+  WorkspaceRepository,
   createUnconnectedChargeCaptureProvider,
   createUnconnectedCriticalAlertStatusProvider,
   createUnconnectedDiagnosticReportFeedProvider,
@@ -1482,4 +1483,278 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       expect(injectedMeds.data.medications[0]?.medicationOrderId).toBe('ext-rx-99')
     }
   }, 45_000)
+
+  it('uses stable monotonic change sequences across all internal feed/status providers so creations and amendments are never missed after checkpointing', async () => {
+    const dbPath = await makeTempDbPath('clinmesh-w2-10-monotonic-feeds-')
+    const runtime = await createClinMeshRuntime(baseRuntimeOptions(dbPath))
+    cleanups.push(() => runtime.close())
+
+    const active = new WorkspaceRepository(runtime.database).listActiveWorkspaceEpochs()[0]!
+    const scope = { workspaceId: active.workspaceId, epoch: active.epoch }
+    const patient = runtime.fhir.create(scope, {
+      resourceType: 'Patient',
+      id: 'pat-seq-test',
+      active: true,
+      name: [{ text: '序列号测试患者' }],
+    })
+    const enc1 = runtime.fhir.create(scope, {
+      resourceType: 'Encounter',
+      id: 'enc-seq-1',
+      status: 'in-progress',
+      subject: { reference: `Patient/${patient.id}` },
+    })
+    const sr1 = runtime.fhir.create(scope, {
+      resourceType: 'ServiceRequest',
+      id: 'sr-seq-1',
+      status: 'active',
+      intent: 'order',
+      code: { concept: { coding: [{ code: 'CBC', display: '血常规' }], text: '血常规' } },
+      subject: { reference: `Patient/${patient.id}` },
+      encounter: { reference: `Encounter/${enc1.id}` },
+      authoredOn: '2026-12-08T08:00:00.000Z',
+    })
+    const rep1 = runtime.fhir.create(scope, {
+      resourceType: 'DiagnosticReport',
+      id: 'rep-seq-1',
+      status: 'final',
+      code: { coding: [{ code: 'LAB-CRIT', display: '心肌酶' }], text: '心肌酶' },
+      subject: { reference: `Patient/${patient.id}` },
+      encounter: { reference: `Encounter/${enc1.id}` },
+      basedOn: [{ reference: `ServiceRequest/${sr1.id}` }],
+      issued: '2026-12-08T08:10:00.000Z',
+      conclusion: '危急值：肌钙蛋白 I 明显升高',
+    })
+
+    const encounterPort = runtime.moduleHost.ports.resolve(PATIENT_ENCOUNTER_FEED_PORT)
+    const srPort = runtime.moduleHost.ports.resolve(SERVICE_REQUEST_FEED_PORT)
+    const reportPort = runtime.moduleHost.ports.resolve(DIAGNOSTIC_REPORT_FEED_PORT)
+    const criticalPort = runtime.moduleHost.ports.resolve(CRITICAL_ALERT_STATUS_PORT)
+
+    const encInitial = await encounterPort.pullEvents({ sourceSystem: 'internal-his' })
+    const srInitial = await srPort.pullEvents({ sourceSystem: 'internal-lis' })
+    const repInitial = await reportPort.pullEvents({ sourceSystem: 'internal-lis' })
+    const critInitial = await criticalPort.pollStatusUpdates({ sourceSystem: 'internal-lis' })
+
+    expect(encInitial.status).toBe('ready')
+    expect(srInitial.status).toBe('ready')
+    expect(repInitial.status).toBe('ready')
+    expect(critInitial.status).toBe('ready')
+    if (
+      encInitial.status !== 'ready'
+      || srInitial.status !== 'ready'
+      || repInitial.status !== 'ready'
+      || critInitial.status !== 'ready'
+    ) {
+      throw new Error('Expected all internal feed/status providers to be ready')
+    }
+
+    const encCheckpoint = encInitial.latestSequence!
+    const srCheckpoint = srInitial.latestSequence!
+    const repCheckpoint = repInitial.latestSequence!
+    const critCheckpoint = critInitial.latestSequence!
+
+    // Now create new records AND amend the previously consumed records (v1 -> v2)
+    runtime.fhir.create(scope, {
+      resourceType: 'Encounter',
+      id: 'enc-seq-2',
+      status: 'in-progress',
+      subject: { reference: `Patient/${patient.id}` },
+    })
+    runtime.fhir.update(scope, {
+      ...enc1,
+      status: 'completed',
+    }, '1')
+
+    runtime.fhir.create(scope, {
+      resourceType: 'ServiceRequest',
+      id: 'sr-seq-2',
+      status: 'active',
+      intent: 'order',
+      code: { concept: { coding: [{ code: 'BMP', display: '电解质' }], text: '电解质' } },
+      subject: { reference: `Patient/${patient.id}` },
+      encounter: { reference: `Encounter/${enc1.id}` },
+      authoredOn: '2026-12-08T08:20:00.000Z',
+    })
+    runtime.fhir.update(scope, {
+      ...sr1,
+      status: 'completed',
+    }, '1')
+
+    runtime.fhir.create(scope, {
+      resourceType: 'DiagnosticReport',
+      id: 'rep-seq-2',
+      status: 'final',
+      code: { coding: [{ code: 'LAB-K', display: '血钾' }], text: '血钾' },
+      subject: { reference: `Patient/${patient.id}` },
+      encounter: { reference: `Encounter/${enc1.id}` },
+      issued: '2026-12-08T08:25:00.000Z',
+      conclusion: '危急值：血清钾 6.8 mmol/L',
+    })
+    runtime.fhir.update(scope, {
+      ...rep1,
+      status: 'amended',
+      issued: '2026-12-08T08:30:00.000Z',
+      conclusion: '危急值修订：复查肌钙蛋白 I 仍显著升高',
+    }, '1')
+
+    // Resume from checkpoints: MUST deliver both the new creations and v2 amendments with strictly higher sequences, never re-delivering prior items
+    const encDelta = await encounterPort.pullEvents({ sourceSystem: 'internal-his', afterSequence: encCheckpoint })
+    const srDelta = await srPort.pullEvents({ sourceSystem: 'internal-lis', afterSequence: srCheckpoint })
+    const repDelta = await reportPort.pullEvents({ sourceSystem: 'internal-lis', afterSequence: repCheckpoint })
+    const critDelta = await criticalPort.pollStatusUpdates({ sourceSystem: 'internal-lis', afterSequence: critCheckpoint })
+
+    expect(encDelta.status).toBe('ready')
+    expect(srDelta.status).toBe('ready')
+    expect(repDelta.status).toBe('ready')
+    expect(critDelta.status).toBe('ready')
+    if (
+      encDelta.status !== 'ready'
+      || srDelta.status !== 'ready'
+      || repDelta.status !== 'ready'
+      || critDelta.status !== 'ready'
+    ) {
+      throw new Error('Expected delta pulls to be ready')
+    }
+
+    const encEventItems = encDelta.events.filter(e => e.eventKind === 'event')
+    expect(encEventItems.map(e => `${e.payload.externalEncounterId}:v${e.revision?.sourceRevision}`)).toEqual([
+      'enc-seq-2:v1',
+      'enc-seq-1:v2',
+    ])
+    expect(encEventItems.every(e => e.sequence > encCheckpoint)).toBe(true)
+
+    const srEventItems = srDelta.events.filter(e => e.eventKind === 'event')
+    expect(srEventItems.map(e => `${e.payload.placerOrderNo}:v${e.revision?.sourceRevision}`)).toEqual([
+      'sr-seq-2:v1',
+      'sr-seq-1:v2',
+    ])
+    expect(srEventItems.every(e => e.sequence > srCheckpoint)).toBe(true)
+
+    const repEventItems = repDelta.events.filter(e => e.eventKind === 'event')
+    expect(repEventItems.map(e => `${e.payload.fillerReportNo}:v${e.revision?.sourceRevision}:${e.payload.reportStatus}`)).toEqual([
+      'rep-seq-2:v1:final',
+      'rep-seq-1:v2:amended',
+    ])
+    expect(repEventItems.every(e => e.sequence > repCheckpoint)).toBe(true)
+    expect(repEventItems[1]?.revision?.postFinalRevision).toBe(true)
+
+    const critStatusItems = critDelta.events.filter(e => e.eventKind === 'status')
+    expect(critStatusItems.map(e => `${e.payload.diagnosticReportId}:v${e.stateSequence}`)).toEqual([
+      'rep-seq-2:v1',
+      'rep-seq-1:v2',
+    ])
+    expect(critStatusItems.every(e => e.streamSequence > critCheckpoint)).toBe(true)
+
+    // Backfill by [fromSequence, toSequence] returns the exact immutable historical snapshot
+    const rep1V1Seq = repInitial.events.find(e => e.eventKind === 'event' && e.payload.fillerReportNo === 'rep-seq-1')!.sequence
+    const backfill = await reportPort.pullEvents({
+      sourceSystem: 'internal-lis',
+      fromSequence: rep1V1Seq,
+      toSequence: rep1V1Seq,
+    })
+    expect(backfill.status).toBe('ready')
+    if (backfill.status === 'ready') {
+      const backfillEvent = backfill.events[0]
+      expect(backfill.events).toHaveLength(1)
+      expect(backfillEvent?.eventKind).toBe('event')
+      if (backfillEvent?.eventKind === 'event') {
+        expect(backfillEvent.payload.fillerReportNo).toBe('rep-seq-1')
+        expect(backfillEvent.revision?.sourceRevision).toBe('1')
+        expect(backfillEvent.payload.reportStatus).toBe('final')
+      }
+    }
+  }, 30_000)
+
+  it('reads all FHIR records beyond the 100-item page cap in medication-list and critical-alert-status queries', async () => {
+    const dbPath = await makeTempDbPath('clinmesh-w2-10-full-pagination-')
+    const runtime = await createClinMeshRuntime(baseRuntimeOptions(dbPath))
+    cleanups.push(() => runtime.close())
+
+    const active = new WorkspaceRepository(runtime.database).listActiveWorkspaceEpochs()[0]!
+    const scope = { workspaceId: active.workspaceId, epoch: active.epoch }
+    const patient = runtime.fhir.create(scope, {
+      resourceType: 'Patient',
+      id: 'pat-many-meds',
+      active: true,
+      name: [{ text: '多条医嘱分页测试患者' }],
+    })
+
+    // 1 older active MedicationRequest followed by 105 newer stopped MedicationRequests (106 total > 100)
+    runtime.fhir.create(scope, {
+      resourceType: 'MedicationRequest',
+      id: 'med-older-active',
+      status: 'active',
+      intent: 'order',
+      subject: { reference: `Patient/${patient.id}` },
+      medication: { concept: { coding: [{ code: 'ASPIRIN-100', display: '阿司匹林 100mg' }] } },
+      authoredOn: '2026-12-01T08:00:00.000Z',
+    })
+    for (let i = 1; i <= 105; i += 1) {
+      runtime.fhir.create(scope, {
+        resourceType: 'MedicationRequest',
+        id: `med-stopped-${String(i).padStart(3, '0')}`,
+        status: 'stopped',
+        intent: 'order',
+        subject: { reference: `Patient/${patient.id}` },
+        medication: { concept: { coding: [{ code: `STOP-${i}`, display: `历史停用药物 ${i}` }] } },
+        authoredOn: '2026-12-08T08:00:00.000Z',
+      })
+    }
+
+    const medPort = runtime.moduleHost.ports.resolve(MEDICATION_LIST_PORT)
+    const activeOnly = await medPort.queryActiveMedications({
+      workspaceId: scope.workspaceId,
+      epoch: scope.epoch,
+      patientId: patient.id,
+      includeStopped: false,
+    })
+    expect(activeOnly.status).toBe('ready')
+    if (activeOnly.status === 'ready') {
+      expect(activeOnly.data.medications.map(m => m.medicationOrderId)).toEqual(['med-older-active'])
+    }
+
+    const withStopped = await medPort.queryActiveMedications({
+      workspaceId: scope.workspaceId,
+      epoch: scope.epoch,
+      patientId: patient.id,
+      includeStopped: true,
+    })
+    expect(withStopped.status).toBe('ready')
+    if (withStopped.status === 'ready') {
+      expect(withStopped.data.medications).toHaveLength(106)
+    }
+
+    // 1 older critical DiagnosticReport followed by 105 newer non-critical DiagnosticReports (106 total > 100)
+    runtime.fhir.create(scope, {
+      resourceType: 'DiagnosticReport',
+      id: 'rep-older-critical',
+      status: 'final',
+      code: { coding: [{ code: 'LAB-OLD-CRIT', display: '历史危急检验' }], text: '历史危急检验' },
+      subject: { reference: `Patient/${patient.id}` },
+      issued: '2026-12-01T09:00:00.000Z',
+      conclusion: '危急值：低血糖 1.9 mmol/L',
+    })
+    for (let i = 1; i <= 105; i += 1) {
+      runtime.fhir.create(scope, {
+        resourceType: 'DiagnosticReport',
+        id: `rep-routine-${String(i).padStart(3, '0')}`,
+        status: 'final',
+        code: { coding: [{ code: `LAB-NORM-${i}`, display: '常规检验' }], text: '常规检验' },
+        subject: { reference: `Patient/${patient.id}` },
+        issued: '2026-12-08T09:00:00.000Z',
+        conclusion: '未见明显异常',
+      })
+    }
+
+    const criticalPort = runtime.moduleHost.ports.resolve(CRITICAL_ALERT_STATUS_PORT)
+    const currentCritical = await criticalPort.queryCurrentStatus({
+      workspaceId: scope.workspaceId,
+      epoch: scope.epoch,
+      patientId: patient.id,
+    })
+    expect(currentCritical.status).toBe('ready')
+    if (currentCritical.status === 'ready') {
+      expect(currentCritical.data.alerts.map(a => a.diagnosticReportId)).toEqual(['rep-older-critical'])
+    }
+  }, 30_000)
 })

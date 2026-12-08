@@ -85,18 +85,17 @@ export function createInternalMedicationListProvider(
         epoch: input.epoch,
       }
       const withdrawnIds = options.repository?.listWithdrawnPrescriptionMedicationRequestIds(scope) ?? new Set<string>()
-      const page = options.fhir.search(
+      const resources = options.fhir.searchAll(
         scope,
         'MedicationRequest',
         new URLSearchParams({
           patient: `Patient/${input.patientId}`,
-          _count: '100',
         }),
       )
 
       const includeStopped = input.includeStopped === true
       const medications: MedicationListItem[] = []
-      for (const entry of page.resources) {
+      for (const entry of resources) {
         const mapped = mapFhirMedicationRequestToItem(entry as Record<string, unknown>, withdrawnIds)
         if (mapped === undefined) continue
         if (!includeStopped && (mapped.status === 'stopped' || mapped.status === 'cancelled' || mapped.status === 'entered-in-error')) {
