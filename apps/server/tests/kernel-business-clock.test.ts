@@ -1153,4 +1153,84 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
     expect(clock.revision(context)).toBe(3)
     expect(scannedRevisions).toEqual([2, 3])
   })
+
+  it('isolates post-commit onTick/DueScanner errors in SqliteUnitOfWork.runInTransaction and drains queued higher-revision ticks when scanDue throws', () => {
+    const db = createSeededClockDatabase()
+    const clock = createBusinessClock({ mode: 'virtual', database: db })
+    const uow = new SqliteUnitOfWork({ database: db, businessClock: clock })
+    const context = { workspaceId: 'ws-clock', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1' }
+    clock.state.seedEpochState({
+      workspaceId: 'ws-clock',
+      epoch: 'epoch-1',
+      scenarioRunId: 'scenario-run-1',
+      scenarioId: 'clock-test-scenario',
+      deterministicSeed: 37,
+      virtualTime: '2026-08-24T09:00:00+08:00',
+      initialStateHash: 'd'.repeat(64),
+    })
+
+    // 1. SqliteUnitOfWork top-level commit isolates post-commit listener & scanner errors (never turns committed tx into caller failure).
+    const subsequentRevisions: number[] = []
+    const failingUowScanner = new RecordingDueScanner('uow-failing-scanner')
+    failingUowScanner.failNextWith(new Error('uow post-commit scanner threw'))
+    const unsubThrowingListener = clock.onTick(() => {
+      throw new Error('uow post-commit raw listener threw')
+    })
+    const unsubFailingScanner = clock.registerDueScanner(failingUowScanner)
+    const unsubObserver = clock.onTick((event) => {
+      subsequentRevisions.push(event.revision)
+    })
+
+    const txResult = uow.runInTransaction(() => {
+      const advanced = clock.advanceTo(context, '2026-08-25T09:00:00+08:00')
+      return advanced.clockRevision
+    })
+    expect(txResult).toBe(2)
+    expect(clock.revision(context)).toBe(2)
+    expect(subsequentRevisions).toEqual([2])
+    expect(failingUowScanner.scans).toHaveLength(0)
+
+    unsubThrowingListener()
+    unsubFailingScanner()
+    unsubObserver()
+
+    // 2. When DueScanner.scanDue throws AFTER a reentrant higher-revision tick was queued,
+    //    the queued higher-revision tick MUST still be delivered (never wiped in finally).
+    const deliveredRevisions: number[] = []
+    const unsubReentrantFail = clock.registerDueScanner({
+      id: 'reentrant-throw-preserves-pending-scanner',
+      scanDue(input) {
+        deliveredRevisions.push(input.clockRevision)
+        if (input.clockRevision === 3) {
+          clock.advanceTo(context, '2026-08-27T09:00:00+08:00') // queues revision 4 while rev 3 is in-flight
+          throw new Error('scanDue rev 3 failed after advancing to rev 4')
+        }
+      },
+    })
+
+    expect(() => clock.advanceTo(context, '2026-08-26T09:00:00+08:00'))
+      .toThrow('scanDue rev 3 failed after advancing to rev 4')
+    expect(clock.revision(context)).toBe(4)
+    expect(deliveredRevisions).toEqual([3, 4])
+
+    // Also verify post-commit isolated UoW path delivers both rev 5 (throws) and reentrant rev 6 cleanly without throwing to caller.
+    const isolatedDelivered: number[] = []
+    const unsubIsolatedReentrant = clock.registerDueScanner({
+      id: 'uow-reentrant-throw-preserves-pending-scanner',
+      scanDue(input) {
+        isolatedDelivered.push(input.clockRevision)
+        if (input.clockRevision === 5) {
+          clock.advanceTo(context, '2026-08-29T09:00:00+08:00') // queues revision 6
+          throw new Error('uow scanDue rev 5 failed after advancing to rev 6')
+        }
+      },
+    })
+    const uowRes = uow.runInTransaction(() => clock.advanceTo(context, '2026-08-28T09:00:00+08:00').clockRevision)
+    expect(uowRes).toBe(5)
+    expect(clock.revision(context)).toBe(6)
+    expect(isolatedDelivered).toEqual([5, 6])
+
+    unsubReentrantFail()
+    unsubIsolatedReentrant()
+  })
 })

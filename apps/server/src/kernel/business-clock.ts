@@ -395,6 +395,8 @@ class BusinessClockTickHub {
       }
 
       let currentEvent: BusinessClockTickEvent | undefined = event
+      let firstError: unknown
+      let hasError = false
       try {
         while (active && currentEvent !== undefined) {
           const lastRevision = lastScannedRevisionByScope.get(key)
@@ -402,15 +404,23 @@ class BusinessClockTickHub {
             break
           }
           inFlightRevisionByScope.set(key, currentEvent.revision)
-          scanner.scanDue({
-            businessTime: currentEvent.now,
-            clockRevision: currentEvent.revision,
-            context: currentEvent.context,
-            mode: currentEvent.mode,
-          })
+          try {
+            scanner.scanDue({
+              businessTime: currentEvent.now,
+              clockRevision: currentEvent.revision,
+              context: currentEvent.context,
+              mode: currentEvent.mode,
+            })
+            if (!active) break
+            const currentWatermark = lastScannedRevisionByScope.get(key) ?? Number.NEGATIVE_INFINITY
+            lastScannedRevisionByScope.set(key, Math.max(currentWatermark, currentEvent.revision))
+          } catch (error) {
+            if (!hasError) {
+              firstError = error
+              hasError = true
+            }
+          }
           if (!active) break
-          const currentWatermark = lastScannedRevisionByScope.get(key) ?? Number.NEGATIVE_INFINITY
-          lastScannedRevisionByScope.set(key, Math.max(currentWatermark, currentEvent.revision))
           const queued = pendingEventByScope.get(key)
           pendingEventByScope.delete(key)
           currentEvent = queued !== undefined && queued.revision > currentEvent.revision
@@ -419,7 +429,9 @@ class BusinessClockTickHub {
         }
       } finally {
         inFlightRevisionByScope.delete(key)
-        pendingEventByScope.delete(key)
+      }
+      if (hasError) {
+        throw firstError
       }
     })
 

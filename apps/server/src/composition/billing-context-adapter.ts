@@ -8,7 +8,6 @@ import type { FhirRepository } from '../infrastructure/sqlite/fhir-repository.ts
 import {
   CommandTransaction,
   OutboxRepository,
-  createBusinessClock,
   type ActorContext,
   type BusinessClock,
   type OutboxHandlerInput,
@@ -80,12 +79,11 @@ export function createBillingSimulatorAdapter(database: ClinMeshDatabase): Billi
 
 export function createBillingContextAdapter(
   database: ClinMeshDatabase,
-  businessClock?: BusinessClock,
+  businessClock: BusinessClock,
 ): BillingContextPort {
-  const clock = businessClock ?? createBusinessClock({ mode: 'virtual', database })
   return {
     virtualTime(context) {
-      return clock.now({
+      return businessClock.now({
         workspaceId: context.workspaceId,
         epoch: context.epoch,
       })
@@ -298,9 +296,8 @@ export function createBillingModelTaskAdapter(database: ClinMeshDatabase): Billi
 export function createStandaloneBillingInpatientContextAdapter(
   database: ClinMeshDatabase,
   _fhir: FhirRepository,
-  businessClock?: BusinessClock,
+  businessClock: BusinessClock,
 ): BillingInpatientContextPort {
-  const clock = businessClock ?? createBusinessClock({ mode: 'virtual', database })
   const unsupported = (method: string): never => {
     throw new InpatientError('INPATIENT_CONTEXT_UNAVAILABLE', `Standalone InpatientBilling does not support ${method}`, 503 as 409)
   }
@@ -325,7 +322,7 @@ export function createStandaloneBillingInpatientContextAdapter(
       return { patientId: row.patient_id, financialStatus: row.financial_status }
     },
     virtualTime(context) {
-      return clock.now({
+      return businessClock.now({
         workspaceId: context.workspaceId,
         epoch: context.epoch,
       })

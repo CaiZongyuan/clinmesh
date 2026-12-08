@@ -9,7 +9,6 @@ import { allocateRegistrationNumber } from '../infrastructure/sqlite/registratio
 import { SyntheticCaseRepository } from '../infrastructure/sqlite/synthetic-case-repository.ts'
 import { WorkspaceRepository } from '../infrastructure/sqlite/workspace-repository.ts'
 import {
-  createBusinessClock,
   type ActorContext,
   type BusinessClock,
 } from '../kernel/index.ts'
@@ -134,20 +133,20 @@ function readInpatientHistoryAdmissions(
 
 export function createOutpatientExternalContextAdapter(
   database: ClinMeshDatabase,
-  options?: {
-    readonly businessClock?: BusinessClock
+  options: {
+    readonly businessClock: BusinessClock
     readonly getInpatientPort?: () => InpatientPort | undefined
   },
 ): OutpatientExternalContextPort {
   const workspaces = new WorkspaceRepository(database)
   const syntheticCases = new SyntheticCaseRepository(database)
-  const clock = options?.businessClock ?? createBusinessClock({ mode: 'virtual', database })
+  const { businessClock } = options
 
   const hasActiveInpatientAdmission = (
     context: RepositoryContext,
     patientId: string,
   ): boolean => {
-    const inpatientPort = options?.getInpatientPort?.()
+    const inpatientPort = options.getInpatientPort?.()
     if (inpatientPort !== undefined) {
       return inpatientPort.hasActiveInpatientAdmission(context, patientId)
     }
@@ -159,7 +158,7 @@ export function createOutpatientExternalContextAdapter(
 
   return {
     virtualTime(context) {
-      const value = clock.tryNow({
+      const value = businessClock.tryNow({
         workspaceId: context.workspaceId,
         epoch: context.epoch,
         scenarioRunId: context.scenarioRunId,
@@ -228,7 +227,7 @@ export function createOutpatientExternalContextAdapter(
     },
 
     isInpatientCase(context, caseId) {
-      const inpatientPort = options?.getInpatientPort?.()
+      const inpatientPort = options.getInpatientPort?.()
       if (inpatientPort !== undefined) {
         return inpatientPort.isInpatientCase(context, caseId)
       }
@@ -247,7 +246,7 @@ export function createOutpatientExternalContextAdapter(
     },
 
     hasActiveInpatientWork(context) {
-      const inpatientPort = options?.getInpatientPort?.()
+      const inpatientPort = options.getInpatientPort?.()
       if (inpatientPort !== undefined) {
         return inpatientPort.hasActiveInpatientWork(context)
       }
@@ -402,7 +401,7 @@ export function createOutpatientExternalContextAdapter(
     },
 
     listInpatientHistoryItems(context, patientId) {
-      const inpatientPort = options?.getInpatientPort?.()
+      const inpatientPort = options.getInpatientPort?.()
       if (inpatientPort !== undefined) {
         return inpatientPort.listInpatientHistoryItems(context, patientId)
       }
@@ -416,7 +415,7 @@ export function createOutpatientExternalContextAdapter(
     },
 
     readInpatientHistoryDetail(context, patientId, entryId) {
-      const inpatientPort = options?.getInpatientPort?.()
+      const inpatientPort = options.getInpatientPort?.()
       if (inpatientPort !== undefined) {
         const detail = inpatientPort.readInpatientHistoryDetail(context, patientId, entryId)
         if (detail === undefined) {

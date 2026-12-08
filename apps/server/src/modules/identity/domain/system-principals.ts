@@ -92,3 +92,37 @@ export function assertSystemPrincipalOperationAllowed(input: {
   }
   return definition
 }
+
+export function assertSystemActorOperationAllowed(
+  actor: {
+    readonly actorId: string
+    readonly actorKind?: string | undefined
+    readonly roleCode: string
+  },
+  operation: string,
+  policyRegistry: ReadonlyMap<string, SystemPrincipalDefinition> = SYSTEM_PRINCIPALS_BY_ACTOR_ID,
+): SystemPrincipalDefinition {
+  if (actor.actorKind !== undefined && actor.actorKind !== 'system') {
+    throw new IdentityError(
+      'SYSTEM_ACTOR_OPERATION_NOT_ALLOWED',
+      `Actor ${actor.actorId} with actorKind "${actor.actorKind}" is not a system principal for operation ${operation}`,
+    )
+  }
+  const definition = policyRegistry.get(actor.actorId)
+  if (definition === undefined || definition.roleCode !== actor.roleCode) {
+    throw new IdentityError(
+      'SYSTEM_ACTOR_OPERATION_NOT_ALLOWED',
+      `System principal ${actor.actorId} (${actor.roleCode}) is not authorized to execute ${operation}`,
+    )
+  }
+  const allowedResources = Object.hasOwn(definition.allowedOperationResources, operation)
+    ? definition.allowedOperationResources[operation]
+    : undefined
+  if (allowedResources === undefined || allowedResources.length === 0) {
+    throw new IdentityError(
+      'SYSTEM_ACTOR_OPERATION_NOT_ALLOWED',
+      `System principal ${actor.actorId} (${definition.roleCode}) is not allowed to execute command operation ${operation}`,
+    )
+  }
+  return definition
+}

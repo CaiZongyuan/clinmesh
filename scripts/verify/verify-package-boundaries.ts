@@ -88,6 +88,25 @@ export const LEGACY_WORLD_IMPORT_ALLOWLIST: readonly string[] = [
 ] as const
 
 /**
+ * Kernel files authorized to reference `scenario_epoch_state`:
+ * - `business-clock.ts` owns all runtime reads/writes to the Business Clock table
+ * - `table-ownership.ts` declares the table ownership manifest entry
+ */
+export const SCENARIO_EPOCH_STATE_OWNER_FILES: ReadonlySet<string> = new Set([
+  'apps/server/src/kernel/business-clock.ts',
+  'apps/server/src/kernel/table-ownership.ts',
+])
+
+/**
+ * Explicit single-entry allowlist for legacy offline migration utilities that
+ * still read `scenario_epoch_state` outside `kernel/business-clock.ts`.
+ * Monotonic decrease only: new entries are forbidden.
+ */
+export const LEGACY_SCENARIO_EPOCH_STATE_SQL_ALLOWLIST: ReadonlySet<string> = new Set([
+  'apps/server/src/infrastructure/sqlite/payment-cutover.ts',
+])
+
+/**
  * Ratchet allowlist for legacy cross-module SQL foreign keys pointing to
  * business modules (L2–L4). Keyed per individual FK constraint as
  * `source_table(col1, col2, ...) -> target_table` so adding a second FK
@@ -2399,13 +2418,36 @@ export function verifyPackageBoundaries(
     checkedFiles += 1
     const absPath = resolve(rootDir, relPath)
     const content = readFileSync(absPath, 'utf8')
-    const collectStrings = (serverModule !== undefined || isServerComposition) && !isTestFile(relPath)
+    const isNonTestServerSrc = relPath.startsWith('apps/server/src/') && !isTestFile(relPath)
+    const collectStrings = isNonTestServerSrc
     const scriptKind = relPath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
     const sourceFile = ts.createSourceFile(relPath, content, ts.ScriptTarget.Latest, true, scriptKind)
-    if (relPath.startsWith('apps/server/src/') && !isTestFile(relPath)) {
+    if (isNonTestServerSrc) {
       serverSourceFiles.set(relPath, sourceFile)
     }
     const signals = extractSourceSignalsFromAst(sourceFile, { collectStrings })
+
+    // 1b. Business Clock encapsulation gate: forbid direct SQL access to `scenario_epoch_state`
+    // in non-test server sources outside `kernel/business-clock.ts`, `kernel/table-ownership.ts`,
+    // and the explicit legacy offline migration allowlist (`payment-cutover.ts`).
+    if (
+      isNonTestServerSrc
+      && !SCENARIO_EPOCH_STATE_OWNER_FILES.has(relPath)
+      && !LEGACY_SCENARIO_EPOCH_STATE_SQL_ALLOWLIST.has(relPath)
+    ) {
+      const reportedEpochStateLines = new Set<number>()
+      for (const literal of signals.stringLiterals) {
+        if (
+          !reportedEpochStateLines.has(literal.line)
+          && extractSqlTableReferences(literal.text).includes('scenario_epoch_state')
+        ) {
+          reportedEpochStateLines.add(literal.line)
+          errors.push(
+            `${relPath}:${literal.line}: direct SQL access to "scenario_epoch_state" is forbidden outside kernel/business-clock.ts (use BusinessClock instead)`,
+          )
+        }
+      }
+    }
 
     // 2. Shared workspace packages rules (aligned with packages/AGENTS.md)
     const isPlatformAgnosticCoreSrc = (

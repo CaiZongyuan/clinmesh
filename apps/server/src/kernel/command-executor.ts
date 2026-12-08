@@ -158,7 +158,13 @@ interface EnqueueInput {
   payload: unknown
 }
 
-interface CommandExecutorOptions {
+export type SystemOperationAuthorizer = (input: {
+  readonly actor: ActorContext
+  readonly operation: string
+}) => void
+
+export interface CommandExecutorOptions {
+  authorizeSystemOperation?: SystemOperationAuthorizer
   businessClock?: BusinessClock
   inTransactionHooks?: InTransactionHookRegistry
   now?: () => Date
@@ -335,6 +341,7 @@ export class CommandExecutor {
     return () => { this.#listeners.delete(listener) }
   }
   readonly inTransactionHooks: InTransactionHookRegistry
+  readonly #authorizeSystemOperation: SystemOperationAuthorizer | undefined
   readonly #businessClock: BusinessClock
   readonly #database: ClinMeshDatabase
   readonly #fhir: FhirRepository
@@ -346,6 +353,7 @@ export class CommandExecutor {
     fhir: FhirRepository,
     options: CommandExecutorOptions = {},
   ) {
+    this.#authorizeSystemOperation = options.authorizeSystemOperation
     this.#businessClock = options.businessClock ?? createBusinessClock({ mode: 'virtual', database })
     if (
       options.inTransactionHooks !== undefined
@@ -433,6 +441,12 @@ export class CommandExecutor {
   ): CommandResponse<Data> | null {
     assertNotReenteringFromInTransactionHook(this.#database, invocation.operation, this.inTransactionHooks.isExecuting)
     const { context } = invocation
+    if (context.actorKind === 'system') {
+      this.#authorizeSystemOperation?.({
+        actor: context,
+        operation: invocation.operation,
+      })
+    }
     const requestHash = commandRequestHash(invocation)
     const receiptKey = [
       context.workspaceId,
@@ -499,6 +513,12 @@ export class CommandExecutor {
   ): CommandResponse<Data> {
     assertNotReenteringFromInTransactionHook(this.#database, invocation.operation, this.inTransactionHooks.isExecuting)
     const { context } = invocation
+    if (context.actorKind === 'system') {
+      this.#authorizeSystemOperation?.({
+        actor: context,
+        operation: invocation.operation,
+      })
+    }
     const requestHash = commandRequestHash(invocation)
     const receiptKey = [
       context.workspaceId,

@@ -2,7 +2,6 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
-import type { HisOperationWorld } from '@clinmesh/contracts/his-operations'
 import type { ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import type { ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import { z } from 'zod'
@@ -46,6 +45,7 @@ import {
 } from './infrastructure/sqlite/reference-database.ts'
 import {
   WorkspaceRepository,
+  cleanupStaleWorldPreflightSnapshots,
   readWorkspaceWorldModesFromFileReadOnly,
 } from './infrastructure/sqlite/workspace-repository.ts'
 import type { SqlitePerformanceObserver } from './infrastructure/sqlite/performance-observer.ts'
@@ -154,6 +154,7 @@ import {
   type CompiledHospitalPack,
 } from './modules/hospital-catalog/index.ts'
 import {
+  assertSystemActorOperationAllowed,
   createIdentityModule,
   IdentityService,
   provisionWorkspaceDiagnosticSystemActors,
@@ -190,8 +191,6 @@ export interface CreateClinMeshRuntimeOptions {
   authBaseUrl: string
   authSecret: string
   autoDispatchIntervalMs?: number
-  /** Optional test-only world override; when omitted, world mode is read from `workspace.world_mode`. */
-  currentWorld?: HisOperationWorld
   cursorSecret: string
   dataGovernance?: {
     readonly catalogDatabasePath?: string
@@ -314,6 +313,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         workspaces: [],
       })
     }
+    cleanupStaleWorldPreflightSnapshots(resolvedDatabasePath)
   } else if (configuredWorldMode === 'live' && options.migrationMode === 'apply') {
     assertBootWorldModeCompatible({
       configuredWorldMode,
@@ -396,6 +396,9 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...clockOptions,
     })
     const commands = new CommandExecutor(database, fhir, {
+      authorizeSystemOperation: ({ actor, operation }) => {
+        assertSystemActorOperationAllowed(actor, operation)
+      },
       businessClock,
       inTransactionHooks,
       ...clockOptions,
@@ -888,7 +891,6 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       authBaseUrl: options.authBaseUrl,
       authSecret: options.authSecret,
       commands,
-      ...(options.currentWorld === undefined ? {} : { currentWorld: options.currentWorld }),
       ...clockOptions,
       ...(options.passwordHasher === undefined ? {} : { passwordHasher: options.passwordHasher }),
       trustedOrigins: options.trustedOrigins,
@@ -1699,6 +1701,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       billing,
       caseSimulation,
       cds,
+      commands,
       dataGovernance,
       database,
       diagnostics,

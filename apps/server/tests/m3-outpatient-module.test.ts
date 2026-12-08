@@ -389,7 +389,7 @@ describe('M3.5 Outpatient module', () => {
     })
 
     const billingRepository = new BillingRepository(database)
-    const contextPort = createBillingContextAdapter(database)
+    const contextPort = createBillingContextAdapter(database, commands.businessClock)
     const outpatientContext = createBillingOutpatientContextAdapter(database)
     const simulator = createBillingSimulatorAdapter(database)
     const insurance = new InsuranceService({
@@ -467,6 +467,7 @@ describe('M3.5 Outpatient module', () => {
 
     // Clean boot with all 6 dependencies in topological order
     const host = await ModuleHost.boot({
+      commands,
       modules: [identityMod, catalogMod, billingMod, cdsMod, diagnosticsMod, pharmacyMod, outpatientMod],
       enabledModules: ['identity', 'hospital-catalog', 'billing', 'cds', 'diagnostics', 'pharmacy', 'outpatient'],
     })

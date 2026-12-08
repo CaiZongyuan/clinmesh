@@ -3,7 +3,11 @@ import { HTTPException } from 'hono/http-exception'
 import { apiErrorBody } from '../http/http-helpers.ts'
 import type { BusinessClock } from './business-clock.ts'
 import { DomainEventBus, OutboxHandlerRegistry } from './event-bus.ts'
-import type { InTransactionHookRegistry, InTransactionHookToken } from './in-transaction-hooks.ts'
+import {
+  InTransactionHookError,
+  type InTransactionHookRegistry,
+  type InTransactionHookToken,
+} from './in-transaction-hooks.ts'
 import {
   CLINMESH_MODULE_CATALOG,
   CLINMESH_MODULE_CATALOG_BY_ID,
@@ -981,10 +985,21 @@ interface BootAttemptResult {
 
 function createScopedInTransactionHooks(
   target: InTransactionHookRegistry,
+  ownerModuleId: ClinMeshModuleId,
   hookDisposers: Array<() => void>,
   declaredHookModuleIds: ClinMeshModuleId[],
 ): InTransactionHookRegistry {
   const declareWithTracking = (declaration: Parameters<InTransactionHookRegistry['declareModule']>[0]): void => {
+    if (declaration.id !== ownerModuleId) {
+      throw new InTransactionHookError(
+        'SUBSCRIBER_MISMATCH',
+        `Module "${ownerModuleId}" cannot declare hooks for module "${String(declaration.id)}"`,
+        {
+          publisherModuleId: String(declaration.id),
+          subscriberModuleId: ownerModuleId,
+        },
+      )
+    }
     const alreadyDeclared = isClinMeshModuleId(declaration.id)
       && target.hasModuleDeclaration(declaration.id)
     target.declareModule(declaration)
@@ -1000,6 +1015,17 @@ function createScopedInTransactionHooks(
           token: Parameters<InTransactionHookRegistry['register']>[0],
           options: Parameters<InTransactionHookRegistry['register']>[1],
         ) => {
+          if (options.subscriberModuleId !== ownerModuleId) {
+            throw new InTransactionHookError(
+              'SUBSCRIBER_MISMATCH',
+              `Module "${ownerModuleId}" cannot register hook "${token.id}" as subscriber "${String(options.subscriberModuleId)}"`,
+              {
+                hookId: token.id,
+                publisherModuleId: token.publisherModuleId,
+                subscriberModuleId: String(options.subscriberModuleId),
+              },
+            )
+          }
           const rawDisposer = registry.register(token, options)
           let disposed = false
           const idempotentDisposer = () => {
@@ -1172,9 +1198,11 @@ function buildKernelServices(
   outbox: OutboxHandlerRegistry,
 ): ModuleKernelServices {
   const unitOfWork = options.unitOfWork
-  const businessClock = options.businessClock ?? unitOfWork?.businessClock
-  const inTransactionHooks = options.inTransactionHooks ?? unitOfWork?.inTransactionHooks
   const commands = options.commands ?? unitOfWork?.commands
+  const businessClock = options.businessClock ?? unitOfWork?.businessClock ?? commands?.businessClock
+  const inTransactionHooks = options.inTransactionHooks
+    ?? unitOfWork?.inTransactionHooks
+    ?? commands?.inTransactionHooks
   const fhir = options.fhir ?? unitOfWork?.fhir
 
   if (unitOfWork !== undefined) {
@@ -1189,6 +1217,15 @@ function buildKernelServices(
     }
     if (options.fhir !== undefined && options.fhir !== unitOfWork.fhir) {
       throw new Error('ModuleHost.boot received mismatched fhir and unitOfWork.fhir instances')
+    }
+  }
+
+  if (commands !== undefined) {
+    if (options.businessClock !== undefined && options.businessClock !== commands.businessClock) {
+      throw new Error('ModuleHost.boot received mismatched businessClock and commands.businessClock instances')
+    }
+    if (options.inTransactionHooks !== undefined && options.inTransactionHooks !== commands.inTransactionHooks) {
+      throw new Error('ModuleHost.boot received mismatched inTransactionHooks and commands.inTransactionHooks instances')
     }
   }
 
@@ -1258,10 +1295,6 @@ export class ModuleHost {
   static async boot(options: ModuleHostBootOptions): Promise<ModuleHost> {
     const now = options.now ?? (() => new Date())
     const staticById = indexDefinitions(options.modules)
-    const mandatoryCoreIds = options.modules
-      .filter(mod => mod.tier === 'core')
-      .map(mod => mod.id)
-    const mandatoryCoreSet = new Set<ClinMeshModuleId>(mandatoryCoreIds)
 
     const explicitEnabledIds = options.enabledModules === undefined
       ? undefined
@@ -1292,9 +1325,14 @@ export class ModuleHost {
     })
     const worldMode: ModuleWorld = options.worldMode ?? baseProfile.worldMode
 
+    const mandatoryModuleIds = options.modules
+      .filter(mod => mod.tier !== 'optional' && mod.worlds.includes(worldMode))
+      .map(mod => mod.id)
+    const mandatoryModuleSet = new Set<ClinMeshModuleId>(mandatoryModuleIds)
+
     const validatedDesired = explicitEnabledIds ?? validateExplicitModuleIds(baseProfile.enabledModules)
     const desiredIds = [...new Set<ClinMeshModuleId>([
-      ...mandatoryCoreIds,
+      ...mandatoryModuleIds,
       ...validatedDesired,
     ])]
 
@@ -1342,9 +1380,6 @@ export class ModuleHost {
       const kernel = buildKernelServices(options, outbox)
       const hookDisposers: Array<() => void> = []
       const declaredHookModuleIds: ClinMeshModuleId[] = []
-      const scopedLinkHooks = kernel.inTransactionHooks === undefined
-        ? undefined
-        : createScopedInTransactionHooks(kernel.inTransactionHooks, hookDisposers, declaredHookModuleIds)
       const routes: RouteMount[] = []
       const healthChecks = new Map<string, ModuleHealthCheck>()
       const registered: RegisteredModuleRecord[] = []
@@ -1359,18 +1394,6 @@ export class ModuleHost {
         ...(kernel.inTransactionHooks === undefined ? {} : { inTransactionHooks: kernel.inTransactionHooks }),
         ...(kernel.commands === undefined ? {} : { commands: kernel.commands }),
         ...(kernel.fhir === undefined ? {} : { fhir: kernel.fhir }),
-      }
-
-      const linkKernel: ModuleKernelServices = scopedLinkHooks === undefined
-        ? kernel
-        : Object.freeze({
-            ...kernel,
-            inTransactionHooks: scopedLinkHooks,
-          })
-
-      const linkKernelProps = {
-        ...sharedKernelProps,
-        ...(scopedLinkHooks === undefined ? {} : { inTransactionHooks: scopedLinkHooks }),
       }
 
       const failPhase = async (
@@ -1490,6 +1513,25 @@ export class ModuleHost {
         const { definition, instance } = record
         if (definition.link === undefined && instance.link === undefined) continue
 
+        const scopedLinkHooks = kernel.inTransactionHooks === undefined
+          ? undefined
+          : createScopedInTransactionHooks(
+              kernel.inTransactionHooks,
+              definition.id,
+              hookDisposers,
+              declaredHookModuleIds,
+            )
+        const linkKernel: ModuleKernelServices = scopedLinkHooks === undefined
+          ? kernel
+          : Object.freeze({
+              ...kernel,
+              inTransactionHooks: scopedLinkHooks,
+            })
+        const linkKernelProps = {
+          ...sharedKernelProps,
+          ...(scopedLinkHooks === undefined ? {} : { inTransactionHooks: scopedLinkHooks }),
+        }
+
         const linkContext: ModuleLinkContext = Object.freeze({
           moduleId: definition.id,
           worldMode,
@@ -1594,14 +1636,13 @@ export class ModuleHost {
           ...sharedKernelProps,
         })
 
+        record.started = true
         try {
           if (definition.start !== undefined) {
             await definition.start(startContext)
-            record.started = true
           }
           if (instance.start !== undefined && instance.start !== definition.start) {
             await instance.start(startContext)
-            record.started = true
           }
         } catch (error) {
           await failPhase(definition, error)
@@ -1691,10 +1732,10 @@ export class ModuleHost {
       const excluded = new Set<ClinMeshModuleId>([initialFailure.failedModuleId])
       let candidateIds = baseProfile.lastKnownGood !== undefined
         ? [...new Set<ClinMeshModuleId>([
-            ...mandatoryCoreIds,
+            ...mandatoryModuleIds,
             ...baseProfile.lastKnownGood.enabledModules,
           ])]
-        : [...mandatoryCoreIds]
+        : [...mandatoryModuleIds]
 
       const maxIterations = candidateIds.length + 2
       for (let iteration = 0; iteration < maxIterations; iteration += 1) {
@@ -1704,7 +1745,7 @@ export class ModuleHost {
 
         for (const id of candidateIds) {
           if (
-            !mandatoryCoreSet.has(id)
+            !mandatoryModuleSet.has(id)
             && !staticById.has(id)
             && !getClinMeshModuleCatalogEntry(id).worlds.includes(worldMode)
           ) {
@@ -1714,7 +1755,7 @@ export class ModuleHost {
           }
           try {
             const def = await resolveSingleDefinition(id, true)
-            if (!mandatoryCoreSet.has(id) && !def.worlds.includes(worldMode)) {
+            if (!mandatoryModuleSet.has(id) && !def.worlds.includes(worldMode)) {
               excluded.add(id)
               prunedDuringResolve = true
               continue
@@ -1724,13 +1765,13 @@ export class ModuleHost {
             if (resolveError instanceof FatalModuleConfigurationError) {
               throw resolveError
             }
-            if (!mandatoryCoreSet.has(id) && resolveError instanceof OptionalModuleBootFailure) {
+            if (!mandatoryModuleSet.has(id) && resolveError instanceof OptionalModuleBootFailure) {
               excluded.add(id)
               prunedDuringResolve = true
               continue
             }
-            if (!mandatoryCoreSet.has(id)) {
-              // Stale non-core entry in lastKnownGood -> drop and fall back cleanly.
+            if (!mandatoryModuleSet.has(id)) {
+              // Stale non-mandatory entry in lastKnownGood -> drop and fall back cleanly.
               excluded.add(id)
               prunedDuringResolve = true
               continue
@@ -1748,28 +1789,20 @@ export class ModuleHost {
         try {
           return await executeSortedBoot(sorted, true)
         } catch (attemptError) {
-          if (attemptError instanceof FatalModuleConfigurationError) {
-            throw attemptError
-          }
           if (attemptError instanceof OptionalModuleBootFailure) {
             excluded.add(attemptError.failedModuleId)
             candidateIds = prunedIds
             continue
           }
-          // If a non-core lastKnownGood domain module fails, fall back once to core-only.
-          const hasNonCore = prunedIds.some(id => !mandatoryCoreSet.has(id))
-          if (hasNonCore) {
-            candidateIds = [...mandatoryCoreIds]
-            continue
-          }
+          // Core/domain module failures, FatalModuleConfigurationError, or structural errors fail closed immediately.
           throw attemptError
         }
       }
 
-      // Final core-only safety net.
-      const coreDefs = mandatoryCoreIds.map(id => staticById.get(id)!)
-      const sortedCore = validateAndSortModules(coreDefs, mandatoryCoreIds, { worldMode })
-      return executeSortedBoot(sortedCore, false)
+      // Final mandatory (core + domain) safety net after all optional modules have been pruned.
+      const mandatoryDefs = mandatoryModuleIds.map(id => staticById.get(id)!)
+      const sortedMandatory = validateAndSortModules(mandatoryDefs, mandatoryModuleIds, { worldMode })
+      return executeSortedBoot(sortedMandatory, false)
     }
 
     try {

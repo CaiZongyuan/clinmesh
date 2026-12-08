@@ -394,7 +394,7 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     })
 
     const billingRepository = new BillingRepository(database)
-    const contextPort = createBillingContextAdapter(database)
+    const contextPort = createBillingContextAdapter(database, commands.businessClock)
     const outpatientContext = createBillingOutpatientContextAdapter(database)
     const simulator = createBillingSimulatorAdapter(database)
     const insurance = new InsuranceService({

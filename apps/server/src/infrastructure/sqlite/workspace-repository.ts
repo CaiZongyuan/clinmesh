@@ -1,6 +1,7 @@
-import { copyFileSync, mkdtempSync, rmSync, statSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { chmodSync, copyFileSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { pathToFileURL } from 'node:url'
 import Database from 'better-sqlite3'
 import { z } from 'zod'
 import type { ClinMeshDatabase } from './database.ts'
@@ -45,8 +46,16 @@ function isMissingWorkspaceTableError(error: unknown): boolean {
   return error instanceof Error && MISSING_WORKSPACE_TABLE_PATTERN.test(error.message)
 }
 
+interface ReadonlySqliteStatement {
+  all(): unknown[]
+}
+
+interface ReadonlySqliteDriver {
+  prepare(sql: string): ReadonlySqliteStatement
+}
+
 function queryWorkspaceWorldModesFromDriver(
-  driver: Database.Database,
+  driver: ReadonlySqliteDriver,
   options: { readonly allowMissingTable?: boolean } = {},
 ): Array<{
   readonly workspaceId: string
@@ -96,6 +105,7 @@ interface SqliteFilesFingerprint {
 }
 
 const PREFLIGHT_SNAPSHOT_MAX_ATTEMPTS = 5
+export const WORLD_PREFLIGHT_SNAPSHOT_DIR_PREFIX = '.clinmesh-world-preflight-'
 
 function statOptionalFile(filePath: string): OptionalFileFingerprint | null {
   try {
@@ -159,13 +169,21 @@ function copyOptionalSqliteSidecar(sourcePath: string, targetPath: string): bool
 /**
  * Reads all `workspace` world modes from an existing SQLite database file with
  * strictly zero writes or `-wal`/`-shm` sidecar creation in the original
- * database directory. Copies any `-wal` / `-journal` sidecar and the main file
- * into an isolated temporary directory inside a stat-verified retry loop so a
- * concurrent checkpoint or write between copies is detected and retried cleanly
- * (never copying `-shm`, so SQLite rebuilds the WAL index inside the temporary
- * directory from committed WAL frames), then deletes the temporary directory on
- * exit. Returns `[]` when the `workspace` table does not exist yet and defaults
- * rows on pre-0135 schemas (missing `world_mode` column) to `'sandbox'`.
+ * database directory.
+ *
+ * - **Fast path (no `-wal` and no `-journal`)**: opens the original database file
+ *   directly via Node's built-in `node:sqlite` (`DatabaseSync`) with URI
+ *   `mode=ro&immutable=1`, verifies pre/post file stats are identical, and closes
+ *   immediately — O(1), zero bytes copied, zero sidecars created, zero directory
+ *   mtime modification, and zero `/tmp` exposure.
+ * - **Sidecar fallback path (when `-wal` or `-journal` exists, or a concurrent
+ *   write invalidated the fast path)**: copies any `-wal`/`-journal` sidecars and
+ *   the main DB into a private `0700` sibling directory inside `dirname(databasePath)`
+ *   (prefixed `.clinmesh-world-preflight-`, never `os.tmpdir()`) inside a stat-verified
+ *   retry loop, reads without copying `-shm`, and deletes the directory in `finally`.
+ *
+ * Returns `[]` when the `workspace` table does not exist yet and defaults rows on
+ * pre-0135 schemas (missing `world_mode` column) to `'sandbox'`.
  */
 export function readWorkspaceWorldModesFromFileReadOnly(
   databasePath: string,
@@ -173,7 +191,38 @@ export function readWorkspaceWorldModesFromFileReadOnly(
   readonly workspaceId: string
   readonly worldMode: WorkspaceWorldMode
 }> {
-  const tempDir = mkdtempSync(join(tmpdir(), 'clinmesh-world-preflight-'))
+  const resolvedPath = resolve(databasePath)
+  const fastBefore = captureSqliteFilesFingerprint(resolvedPath)
+  if (fastBefore.db !== null && fastBefore.wal === null && fastBefore.journal === null) {
+    const immutableUrl = pathToFileURL(resolvedPath)
+    immutableUrl.searchParams.set('mode', 'ro')
+    immutableUrl.searchParams.set('immutable', '1')
+    let fastResult: Array<{
+      readonly workspaceId: string
+      readonly worldMode: WorkspaceWorldMode
+    }> | undefined
+    let fastError: unknown
+    let hasFastError = false
+    let driver: DatabaseSync | undefined
+    try {
+      driver = new DatabaseSync(immutableUrl.href, { readOnly: true })
+      fastResult = queryWorkspaceWorldModesFromDriver(driver, { allowMissingTable: true })
+    } catch (error) {
+      fastError = error
+      hasFastError = true
+    } finally {
+      driver?.close()
+    }
+    const fastAfter = captureSqliteFilesFingerprint(resolvedPath)
+    if (sqliteFilesFingerprintsEqual(fastBefore, fastAfter)) {
+      if (hasFastError) throw fastError
+      return fastResult!
+    }
+  }
+
+  const dbDir = dirname(resolvedPath)
+  const tempDir = mkdtempSync(join(dbDir, WORLD_PREFLIGHT_SNAPSHOT_DIR_PREFIX))
+  chmodSync(tempDir, 0o700)
   try {
     const snapshotPath = join(tempDir, 'preflight.sqlite')
     let hasRollbackJournal = false
@@ -185,17 +234,17 @@ export function readWorkspaceWorldModesFromFileReadOnly(
       rmSync(`${snapshotPath}-shm`, { force: true })
       rmSync(`${snapshotPath}-journal`, { force: true })
 
-      const before = captureSqliteFilesFingerprint(databasePath)
+      const before = captureSqliteFilesFingerprint(resolvedPath)
       // Copy sidecars before the main file and re-stat all three files after
       // copying so a concurrent WAL checkpoint (including TRUNCATE) cannot drop
       // committed WAL frames silently.
-      copyOptionalSqliteSidecar(`${databasePath}-wal`, `${snapshotPath}-wal`)
+      copyOptionalSqliteSidecar(`${resolvedPath}-wal`, `${snapshotPath}-wal`)
       hasRollbackJournal = copyOptionalSqliteSidecar(
-        `${databasePath}-journal`,
+        `${resolvedPath}-journal`,
         `${snapshotPath}-journal`,
       )
-      copyFileSync(databasePath, snapshotPath)
-      const after = captureSqliteFilesFingerprint(databasePath)
+      copyFileSync(resolvedPath, snapshotPath)
+      const after = captureSqliteFilesFingerprint(resolvedPath)
 
       if (sqliteFilesFingerprintsEqual(before, after)) {
         capturedConsistentSnapshot = true
@@ -220,6 +269,30 @@ export function readWorkspaceWorldModesFromFileReadOnly(
     }
   } finally {
     rmSync(tempDir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Sweeps any leftover `.clinmesh-world-preflight-*` sibling directories inside
+ * `dirname(databasePath)` left behind by a prior hard crash (e.g. `SIGKILL`).
+ * Must only be called AFTER pre-boot world checks have succeeded so rejected
+ * boots never mutate the database directory.
+ */
+export function cleanupStaleWorldPreflightSnapshots(databasePath: string): void {
+  const dbDir = dirname(resolve(databasePath))
+  let entries
+  try {
+    entries = readdirSync(dbDir, { withFileTypes: true })
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') {
+      return
+    }
+    throw error
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory() && entry.name.startsWith(WORLD_PREFLIGHT_SNAPSHOT_DIR_PREFIX)) {
+      rmSync(join(dbDir, entry.name), { recursive: true, force: true })
+    }
   }
 }
 

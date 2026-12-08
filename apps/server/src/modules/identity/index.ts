@@ -3,6 +3,7 @@ export {
   computeOperationCatalogHash,
 } from './domain/accounts.ts'
 export {
+  assertSystemActorOperationAllowed,
   assertSystemPrincipalOperationAllowed,
   getSystemPrincipalDefinition,
 } from './domain/system-principals.ts'

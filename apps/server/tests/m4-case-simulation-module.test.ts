@@ -38,9 +38,11 @@ import {
 import { afterEach, describe, expect, it } from 'vitest'
 import { verifyPackageBoundaries } from '../../../scripts/verify/verify-package-boundaries.ts'
 import {
+  InTransactionHookRegistry,
   ModuleGraphError,
   ModuleHost,
   getTablesByOwner,
+  openClinMeshDatabase,
 } from '../src/kernel/index.ts'
 import { createBillingModule, type BillingPort } from '../src/modules/billing/index.ts'
 import {
@@ -461,61 +463,67 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
     const hospitalPackStub = createProxyStub<HospitalPackService>('HospitalPackService', {
       referenceProvider: createProxyStub<HospitalPackService['referenceProvider']>('ReferenceProvider'),
     })
-    const host = await ModuleHost.boot({
-      modules: [
-        createIdentityModule({ identity: createProxyStub<IdentityPort>('IdentityPort') }),
-        createHospitalCatalogModule({ hospitalPackService: hospitalPackStub }),
-        createDataGovernanceModule({
-          dataGovernance: createProxyStub<DataGovernancePort>('DataGovernancePort', {
-            syncCatalog: () => ({
-              registeredCount: 0,
-              assets: [],
-              records: [],
-              missingRuntimeFiles: [],
+    const hookDb = openClinMeshDatabase({ busyTimeoutMs: 5_000, databasePath: ':memory:' })
+    try {
+      const host = await ModuleHost.boot({
+        inTransactionHooks: new InTransactionHookRegistry({ database: hookDb }),
+        modules: [
+          createIdentityModule({ identity: createProxyStub<IdentityPort>('IdentityPort') }),
+          createHospitalCatalogModule({ hospitalPackService: hospitalPackStub }),
+          createDataGovernanceModule({
+            dataGovernance: createProxyStub<DataGovernancePort>('DataGovernancePort', {
+              syncCatalog: () => ({
+                registeredCount: 0,
+                assets: [],
+                records: [],
+                missingRuntimeFiles: [],
+              }),
+              close: () => undefined,
             }),
-            close: () => undefined,
           }),
-        }),
-        createCdsModule({ cds: createProxyStub<CdsPort>('CdsPort') }),
-        createDiagnosticsModule({ diagnostics: createProxyStub<DiagnosticsPort>('DiagnosticsPort', { attachEventBus: () => undefined, detachEventBus: () => undefined }) }),
-        createPharmacyModule({ pharmacy: createProxyStub<PharmacyPort>('PharmacyPort', { attachEventBus: () => undefined, detachEventBus: () => undefined }) }),
-        createBillingModule({ billing: createProxyStub<BillingPort>('BillingPort', { close: () => undefined }) }),
-        createOutpatientModule({ outpatient: createProxyStub<OutpatientPort>('OutpatientPort', { attachEventBus: () => undefined, detachEventBus: () => undefined }) }),
-        createInpatientModule({ inpatient: createProxyStub<InpatientPort>('InpatientPort', { attachEventBus: () => undefined, detachEventBus: () => undefined }) }),
-        createCaseSimulationModule({ caseSimulation: stubSim.port }),
-      ],
-    })
+          createCdsModule({ cds: createProxyStub<CdsPort>('CdsPort') }),
+          createDiagnosticsModule({ diagnostics: createProxyStub<DiagnosticsPort>('DiagnosticsPort', { attachEventBus: () => undefined, detachEventBus: () => undefined }) }),
+          createPharmacyModule({ pharmacy: createProxyStub<PharmacyPort>('PharmacyPort', { attachEventBus: () => undefined, detachEventBus: () => undefined }) }),
+          createBillingModule({ billing: createProxyStub<BillingPort>('BillingPort', { close: () => undefined }) }),
+          createOutpatientModule({ outpatient: createProxyStub<OutpatientPort>('OutpatientPort', { attachEventBus: () => undefined, detachEventBus: () => undefined }) }),
+          createInpatientModule({ inpatient: createProxyStub<InpatientPort>('InpatientPort', { attachEventBus: () => undefined, detachEventBus: () => undefined }) }),
+          createCaseSimulationModule({ caseSimulation: stubSim.port }),
+        ],
+      })
 
-    expect(host.bootedModules[host.bootedModules.length - 1]).toBe('case-simulation')
-    expect(host.ports.resolve(CASE_SIMULATION_PORT)).toBe(stubSim.port)
-    expect(stubSim.attachedCount()).toBe(1)
+      expect(host.bootedModules[host.bootedModules.length - 1]).toBe('case-simulation')
+      expect(host.ports.resolve(CASE_SIMULATION_PORT)).toBe(stubSim.port)
+      expect(stubSim.attachedCount()).toBe(1)
 
-    const registeredEvents = new Set(host.events.registeredKinds())
-    for (const def of CASE_SIMULATION_DOMAIN_EVENTS) {
-      expect(registeredEvents.has(def.kind)).toBe(true)
+      const registeredEvents = new Set(host.events.registeredKinds())
+      for (const def of CASE_SIMULATION_DOMAIN_EVENTS) {
+        expect(registeredEvents.has(def.kind)).toBe(true)
+      }
+
+      // All 15 simulation outbox handlers registered declaratively with ownerModuleId: 'case-simulation'
+      const outboxKinds = host.outbox.listKinds()
+      expect(outboxKinds).toHaveLength(SIMULATION_OUTBOX_HANDLER_KINDS.length)
+      for (const kind of SIMULATION_OUTBOX_HANDLER_KINDS) {
+        expect(host.outbox.has(kind), `Missing declarative outbox handler for "${kind}"`).toBe(true)
+        expect(host.outbox.getOwner(kind)).toBe('case-simulation')
+      }
+
+      const health = await host.healthCheck()
+      expect(health.checks['case-simulation']).toEqual({
+        ok: true,
+        message: 'Case simulation module ready',
+        details: {
+          ownedTableCount: 32,
+          domainEventCount: 3,
+          outboxHandlerCount: 15,
+        },
+      })
+
+      await host.shutdown()
+      expect(stubSim.detachedCount()).toBe(1)
+    } finally {
+      hookDb.close()
     }
-
-    // All 15 simulation outbox handlers registered declaratively with ownerModuleId: 'case-simulation'
-    const outboxKinds = host.outbox.listKinds()
-    expect(outboxKinds).toHaveLength(SIMULATION_OUTBOX_HANDLER_KINDS.length)
-    for (const kind of SIMULATION_OUTBOX_HANDLER_KINDS) {
-      expect(host.outbox.has(kind), `Missing declarative outbox handler for "${kind}"`).toBe(true)
-      expect(host.outbox.getOwner(kind)).toBe('case-simulation')
-    }
-
-    const health = await host.healthCheck()
-    expect(health.checks['case-simulation']).toEqual({
-      ok: true,
-      message: 'Case simulation module ready',
-      details: {
-        ownedTableCount: 32,
-        domainEventCount: 3,
-        outboxHandlerCount: 15,
-      },
-    })
-
-    await host.shutdown()
-    expect(stubSim.detachedCount()).toBe(1)
 
     // Full runtime also registers all 15 case-simulation handlers + inpatient.drg.agent.analyze
     const { runtime } = await createRuntime()
