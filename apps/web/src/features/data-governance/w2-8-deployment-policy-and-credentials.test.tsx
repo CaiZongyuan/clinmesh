@@ -379,6 +379,7 @@ describe('W2-8 browser credential purge, policy-closed UI, and admin settings pa
       return Response.json({})
     }))
 
+    const invalidateSpy = vi.spyOn(QueryClient.prototype, 'invalidateQueries')
     renderWithQuery(<ModulesAndPacksSettingsPage locale="zh-CN" session={adminSession} />)
 
     // All 8 deployment policy items render
@@ -423,6 +424,11 @@ describe('W2-8 browser credential purge, policy-closed UI, and admin settings pa
       localFileExportAllowedRoles: ['outpatient-doctor', 'cashier'],
     })
     expect(await screen.findByTestId('deployment-policy-save-notice')).toBeTruthy()
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['voice-config'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['llm-provider-status'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['llm-provider-catalog'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['open-artifact-status'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['settings', 'credentials'] })
   })
 
   it('parses wrapped server responses when saving and deleting LLM credentials', async () => {

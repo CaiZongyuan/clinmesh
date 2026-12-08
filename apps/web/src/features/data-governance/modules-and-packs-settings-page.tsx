@@ -44,6 +44,7 @@ import {
   runtimeBootedModulesQueryKey,
   sessionQueryKey,
 } from '../../shell/api-client.ts'
+import { runtimeCapabilityQueryKeys } from '../../shell/runtime-capabilities.ts'
 import { getRuntimeCapabilities } from '../../shell/runtime-capabilities.ts'
 import {
   SettingsCard,
@@ -542,6 +543,11 @@ export function ModulesAndPacksSettingsPage({
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.assemblyProfile }),
         queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.capabilities }),
+        queryClient.invalidateQueries({ queryKey: runtimeCapabilityQueryKeys.credentials }),
+        queryClient.invalidateQueries({ queryKey: ['voice-config'] }),
+        queryClient.invalidateQueries({ queryKey: ['llm-provider-status'] }),
+        queryClient.invalidateQueries({ queryKey: ['llm-provider-catalog'] }),
+        queryClient.invalidateQueries({ queryKey: ['open-artifact-status'] }),
       ])
     },
     onError: (error) => {
@@ -608,9 +614,14 @@ export function ModulesAndPacksSettingsPage({
             await Promise.all([
               queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.assemblyProfile }),
               queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.capabilities }),
+              queryClient.invalidateQueries({ queryKey: runtimeCapabilityQueryKeys.credentials }),
               queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.packs('all') }),
               queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.catalogAssets }),
               queryClient.invalidateQueries({ queryKey: runtimeBootedModulesQueryKey }),
+              queryClient.invalidateQueries({ queryKey: ['voice-config'] }),
+              queryClient.invalidateQueries({ queryKey: ['llm-provider-status'] }),
+              queryClient.invalidateQueries({ queryKey: ['llm-provider-catalog'] }),
+              queryClient.invalidateQueries({ queryKey: ['open-artifact-status'] }),
               queryClient.invalidateQueries({ queryKey: sessionQueryKey }),
             ])
             if (!pollCancelledRef.current) {
