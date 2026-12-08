@@ -47,8 +47,18 @@ import {
   listIdentityQuarantineResponseSchema,
 } from './local-source-ingestion.ts'
 import {
+  approveHospitalConceptMappingsInputSchema,
+  approveHospitalConceptMappingsResponseSchema,
   conceptVocabularyCatalogQuerySchema,
   conceptVocabularyCatalogResponseSchema,
+  deprecateHospitalConceptMappingsInputSchema,
+  deprecateHospitalConceptMappingsResponseSchema,
+  hospitalConceptMappingListQuerySchema,
+  hospitalConceptMappingListResponseSchema,
+  proposeHospitalConceptMappingsInputSchema,
+  proposeHospitalConceptMappingsResponseSchema,
+  rejectHospitalConceptMappingsInputSchema,
+  rejectHospitalConceptMappingsResponseSchema,
 } from './concept-vocabulary.ts'
 import {
   diseasePackKnowledgeEvaluationSchema,
@@ -810,6 +820,18 @@ const bodyEncoders = {
   'admin.laboratory-services.publish': (rawInput: unknown) => ({
     input: publishLaboratoryServicesOperationInputSchema.parse(rawInput),
   }),
+  'catalog.concept-mappings.approve': (rawInput: unknown) => ({
+    input: approveHospitalConceptMappingsInputSchema.parse(rawInput),
+  }),
+  'catalog.concept-mappings.deprecate': (rawInput: unknown) => ({
+    input: deprecateHospitalConceptMappingsInputSchema.parse(rawInput),
+  }),
+  'catalog.concept-mappings.propose': (rawInput: unknown) => ({
+    input: proposeHospitalConceptMappingsInputSchema.parse(rawInput),
+  }),
+  'catalog.concept-mappings.reject': (rawInput: unknown) => ({
+    input: rejectHospitalConceptMappingsInputSchema.parse(rawInput),
+  }),
   'patient.create': (rawInput: unknown) => commandBody(
     {},
     patientCreateInputSchema.parse(rawInput),
@@ -1367,6 +1389,51 @@ const rawOperationRuntimeDefinitions = [
     id: 'catalog.concept-vocabulary.read',
     input: conceptVocabularyCatalogQuerySchema,
     output: conceptVocabularyCatalogResponseSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/catalogs/concept-mappings',
+    },
+    id: 'catalog.concept-mappings.list',
+    input: hospitalConceptMappingListQuerySchema,
+    output: hospitalConceptMappingListResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/catalogs/concept-mappings/proposals',
+    },
+    id: 'catalog.concept-mappings.propose',
+    input: proposeHospitalConceptMappingsInputSchema,
+    output: proposeHospitalConceptMappingsResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/catalogs/concept-mappings/actions/approve',
+    },
+    id: 'catalog.concept-mappings.approve',
+    input: approveHospitalConceptMappingsInputSchema,
+    output: approveHospitalConceptMappingsResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/catalogs/concept-mappings/actions/reject',
+    },
+    id: 'catalog.concept-mappings.reject',
+    input: rejectHospitalConceptMappingsInputSchema,
+    output: rejectHospitalConceptMappingsResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/catalogs/concept-mappings/actions/deprecate',
+    },
+    id: 'catalog.concept-mappings.deprecate',
+    input: deprecateHospitalConceptMappingsInputSchema,
+    output: deprecateHospitalConceptMappingsResponseSchema,
   },
   {
     http: {

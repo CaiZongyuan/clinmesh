@@ -83,6 +83,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
 
   // L1: hospital-catalog (hospital configuration, local service/diagnosis/ward/bed/surgery/material catalogs)
   diagnosis_catalog: { owner: 'hospital-catalog' },
+  hospital_concept_mapping: { owner: 'hospital-catalog' },
   hospital_service_catalog: { owner: 'hospital-catalog' },
   inpatient_bed: { owner: 'hospital-catalog' },
   inpatient_surgery_catalog: { owner: 'hospital-catalog' },

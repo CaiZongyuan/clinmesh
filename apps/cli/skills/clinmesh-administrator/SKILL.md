@@ -1,6 +1,6 @@
 ---
 name: clinmesh-administrator
-description: ClinMesh administrator CLI workflows for laboratory publication, fixed PCI patient preparation, and specialist Authored Case Pack preparation. Use for Laboratory Service configuration, source or panel filtering, publication status, retries, job inspection, and preparing the fixed synthetic PCI patient or 5-case cardiorenal Authored Case Pack with active Personas; use scenario-data workflows for dynamic synthetic patient generation.
+description: ClinMesh administrator CLI workflows for laboratory publication, hospital concept mapping proposals and review, fixed PCI patient preparation, and specialist Authored Case Pack preparation. Use for Laboratory Service configuration, terminology mapping queues and review, source or panel filtering, publication status, retries, job inspection, and preparing the fixed synthetic PCI patient or 5-case cardiorenal Authored Case Pack with active Personas; use scenario-data workflows for dynamic synthetic patient generation.
 ---
 
 # ClinMesh Administrator
@@ -55,6 +55,29 @@ clinmesh command receipt get --operation-id local-ingestion.batch.ingest --idemp
 ```
 
 批量接入后的认人隔离区审阅与人工并档入口位于 [登记工作流](../clinmesh-registration/SKILL.md#本院跨系统患者认人隔离区)，管理员与登记员均可在核对出生日期与身份证件后确认合并或拒绝为不同患者；未达完整批次或仍待审阅的记录不会进入临床事实台账、Agent 摘要或评分计算。
+
+## 院内术语映射与审核工作流（`catalog concept-mappings`）
+
+医院本地编码到标准概念的映射通过 `hospital_concept_mapping` 表与 5 项目录操作治理：
+
+- `catalog.concept-mappings.list`（`mode: 'query'`、`risk: 'read'`、`GET /api/his/v1/catalogs/concept-mappings`）：查询映射列表与待审队列（支持 `--review-queue-only`、`--review-status`、`--domain`、`--source-kind`、`--as-of` 按判断日期回看历史资格）。
+- `catalog.concept-mappings.propose`（`mode: 'propose'`、`risk: 'write'`、`identities: ['agent', 'human']`、`worlds: ['sandbox', 'live']`、`POST /api/his/v1/catalogs/concept-mappings/proposals`）：仅创建 `proposed` 待审项，不改变任何已生效映射或临床行为；支持单条与批量提出（人类 `manual`、智能体 `agent-proposal`、医院术语外部同步 `external-sync` 并保留医院侧 `externalReviewerId` 作参考）；经 `CommandExecutor` 执行并保留幂等回执与审计；`assist` Agent Grant 在 `sandbox` 与 `live` 双世界均可直接调用（无需 `--yes`），但禁止在只读 `codemode` 中编排。
+- `catalog.concept-mappings.approve` / `catalog.concept-mappings.reject` / `catalog.concept-mappings.deprecate`（`mode: 'command'`、`risk: 'high-risk-write'`、`identities: ['human']`、`roles: ['administrator']`、`worlds: ['sandbox', 'live']`）：仅限 `administrator` 岗位人类执行（human CLI 须传 `--yes`），智能体不可审核（网关与业务层双防，返回 `OPERATION_IDENTITY_NOT_ALLOWED` / `OPERATION_NOT_ALLOWED` / `CONCEPT_MAPPING_REVIEW_HUMAN_ONLY`），且禁止自审（操作网关与数据库约束双防，返回 `CONCEPT_MAPPING_SELF_REVIEW_FORBIDDEN`）。
+
+仅当 `reviewStatus = 'approved'`、`relation = 'exact'` 且 `effectiveDate <= 判断日期`（并在按 `approvedAt` / `deprecatedAt` 回看历史判断日期时处于生效窗口内）的映射才参与临床事实总账规范化、专病评分、红线拦截与住院诊断正式编码放行；`close` / `broader` / `narrower` 只作提示。驳回进入 `rejected` 终态；作废进入 `deprecated` 终态并保留 `approvedAt` 供历史回看。改版须提出新行走审核，批准新行时在同一事务内先原子作废同映射键下旧 `approved` 行；外部同步（`external-sync`）以 `proposed` 入库，支持成批审核通过或驳回。
+
+```bash
+clinmesh catalog concept-mappings list --review-queue-only
+clinmesh catalog concept-mappings list --domain diagnosis --as-of 2026-08-24
+clinmesh catalog concept-mappings propose --input @concept-mappings-propose.json --idempotency-key <key>
+clinmesh catalog concept-mappings approve --input @concept-mappings-approve.json --idempotency-key <key> --yes
+clinmesh catalog concept-mappings reject --input @concept-mappings-reject.json --idempotency-key <key> --yes
+clinmesh catalog concept-mappings deprecate --input @concept-mappings-deprecate.json --idempotency-key <key> --yes
+clinmesh command receipt get --operation-id catalog.concept-mappings.propose --idempotency-key <key>
+clinmesh command receipt get --operation-id catalog.concept-mappings.approve --idempotency-key <key>
+```
+
+常见冲突与恢复：`CONCEPT_MAPPING_PENDING_CONFLICT`（409）表示同映射键已存在待审项；`CONCEPT_MAPPING_REVISION_CONFLICT`（409）表示被取代旧行已非当前生效版本，须刷新列表后重新提出改版；`CONCEPT_MAPPING_STATE_CONFLICT`（409）表示目标记录状态不允许当前流转；传输结果未知时沿原 `operation-id` 与原 `idempotency-key` 先查询 `command receipt get`。
 
 ## 专病包回归考卷与上线激活门禁
 

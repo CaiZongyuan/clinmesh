@@ -724,7 +724,7 @@ clinmesh command receipt get --operation-id inpatient.record.archive --idempoten
 }
 ```
 
-`INPATIENT_RECORD_STALE` 表示来源或修订变化，旧审核已失效；重新审阅事实，由医生提交新首页再审核。`INPATIENT_RECORD_INCOMPLETE` 表示患者尚未离院或首页核心字段、唯一主诊断不完整，不能通过或提前退回在院主操作快照。`INPATIENT_RECORD_CODING_UNSUPPORTED` 要求使用正式诊断确认更正固定编码。`INPATIENT_RECORD_ARCHIVED` 表示当前病案只读。结果未知先查同operation原receipt，保留原输入、修订/hash和幂等键；不能自动刷新hash或换key重做。
+`INPATIENT_RECORD_STALE` 表示来源或修订变化，旧审核已失效；重新审阅事实，由医生提交新首页再审核。`INPATIENT_RECORD_INCOMPLETE` 表示患者尚未离院或首页核心字段、唯一主诊断不完整，不能通过或提前退回在院主操作快照。`INPATIENT_RECORD_CODING_UNSUPPORTED` 要求诊断来自有效参考发行版，或经已批准的精确（`exact`）术语映射落到 `diagnosis` 域标准概念（未映射、非精确、待审或已驳回编码不能通过审核）。`INPATIENT_RECORD_ARCHIVED` 表示当前病案只读。结果未知先查同operation原receipt，保留原输入、修订/hash和幂等键；不能自动刷新hash或换key重做。
 
 ## 结算、清床及归档后的财务更正
 

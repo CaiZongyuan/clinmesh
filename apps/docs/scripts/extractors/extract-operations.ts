@@ -13,7 +13,7 @@ import {
   type ClinMeshOntologyProjection,
 } from '@clinmesh/ontology/projection'
 
-export type OperationMode = 'query' | 'draft' | 'preview' | 'command'
+export type OperationMode = 'query' | 'draft' | 'preview' | 'propose' | 'command'
 export type OperationRisk = 'read' | 'write' | 'high-risk-write'
 export type OperationHttpMethod = 'DELETE' | 'GET' | 'POST' | 'PUT'
 export type OperationAgentTier = 'allow' | 'confirm' | 'deny'

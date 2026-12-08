@@ -23,13 +23,14 @@ export {
   syntheticCaseRegistrationListInputSchema,
 } from './his-operations-runtime.ts'
 
-export const hisOperationModeSchema = z.enum(['query', 'draft', 'preview', 'command'])
+export const hisOperationModeSchema = z.enum(['query', 'draft', 'preview', 'propose', 'command'])
 export const hisOperationRiskSchema = z.enum(['read', 'write', 'high-risk-write'])
 export const hisOperationIdentitySchema = z.enum(['agent', 'human', 'system'])
 export type HisOperationIdentity = z.infer<typeof hisOperationIdentitySchema>
 export const hisOperationWorldSchema = worldModeSchema
 export type HisOperationWorld = z.infer<typeof hisOperationWorldSchema>
 export const hisOperationHandlerOwnerSchema = z.enum([
+  'ConceptMappingService',
   'DataGovernanceService',
   'FhirCapabilities',
   'FhirRepository',
@@ -397,6 +398,71 @@ const operationCliMetadataList = [
     risk: 'read',
     roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor', 'ward-nurse', 'medical-records'],
     summary: '读取三层概念词表树（公共/专病包/医院叶子）、SKOS 编码映射与算分/红线准入状态（仅 approved+exact 生效）；只读无副作用',
+    version: 1,
+  },
+  {
+    cliPath: ['catalog', 'concept-mappings', 'list'],
+    id: 'catalog.concept-mappings.list',
+    mode: 'query',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'none',
+    },
+    risk: 'read',
+    roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor', 'ward-nurse', 'medical-records'],
+    summary: '查询院内术语映射与待审队列（支持按 reviewStatus、reviewQueueOnly、domain、sourceSystem/sourceCode 与历史判断日期 asOf 过滤及资格评估）；只读无副作用',
+    version: 1,
+  },
+  {
+    cliPath: ['catalog', 'concept-mappings', 'propose'],
+    id: 'catalog.concept-mappings.propose',
+    mode: 'propose',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'write',
+    roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor', 'medical-records'],
+    summary: '单条或批量提出院内本地编码到标准概念的映射建议（仅写入 proposed 待审项，不改变任何已生效映射；支持人类 manual、智能体 agent-proposal 与医院术语外部同步 external-sync）；经 CommandExecutor 保留幂等回执与审计',
+    version: 1,
+  },
+  {
+    cliPath: ['catalog', 'concept-mappings', 'approve'],
+    id: 'catalog.concept-mappings.approve',
+    mode: 'command',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'high-risk-write',
+    roles: ['administrator'],
+    summary: '管理员人类单条或成批审核批准待审术语映射（禁止自审；改版批准在同一事务内先原子作废旧 approved 行，仅 approved+exact+已生效映射参与事实总账、评分、红线与正式诊断编码放行）',
+    version: 1,
+  },
+  {
+    cliPath: ['catalog', 'concept-mappings', 'reject'],
+    id: 'catalog.concept-mappings.reject',
+    mode: 'command',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'high-risk-write',
+    roles: ['administrator'],
+    summary: '管理员人类单条或成批驳回待审术语映射进入 rejected 终态（禁止自审，需记录驳回理由；被驳回映射永不参与临床算分、红线或编码放行）',
+    version: 1,
+  },
+  {
+    cliPath: ['catalog', 'concept-mappings', 'deprecate'],
+    id: 'catalog.concept-mappings.deprecate',
+    mode: 'command',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'high-risk-write',
+    roles: ['administrator'],
+    summary: '管理员人类单条或成批作废已批准术语映射进入 deprecated 终态（禁止自审；保留原 approved_at 以支持按历史判断日期回看历史资格，不原地篡改映射语义）',
     version: 1,
   },
   {
@@ -3055,6 +3121,11 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'billing.case.get': 'clinmesh-billing',
   'billing.queue.list': 'clinmesh-billing',
   'catalog.clinical.read': 'clinmesh-doctor',
+  'catalog.concept-mappings.approve': 'clinmesh-administrator',
+  'catalog.concept-mappings.deprecate': 'clinmesh-administrator',
+  'catalog.concept-mappings.list': 'clinmesh-administrator',
+  'catalog.concept-mappings.propose': 'clinmesh-administrator',
+  'catalog.concept-mappings.reject': 'clinmesh-administrator',
   'catalog.concept-vocabulary.read': 'clinmesh-doctor',
   'catalog.order-set-templates.list': 'clinmesh-doctor',
   'catalog.disease-packs.list': 'clinmesh-doctor',
@@ -3198,6 +3269,9 @@ function handlerOwnerFor(
   ) {
     return 'ReferenceDataService'
   }
+  if (operation.http.path.startsWith('/api/his/v1/catalogs/concept-mappings')) {
+    return 'ConceptMappingService'
+  }
   if (operation.http.path.startsWith('/api/his/v1/admin/laboratory-services/')) {
     return 'LaboratoryServicePublisher'
   }
@@ -3222,10 +3296,33 @@ const DEFAULT_HIS_OPERATION_WORLDS: ReadonlyArray<z.infer<typeof hisOperationWor
 ]
 
 export function assertHisOperationIdentityInvariants(
-  operation: Pick<HisOperationDefinition, 'id' | 'mode' | 'risk' | 'identities'>,
+  operation: Pick<HisOperationDefinition, 'id' | 'mode' | 'risk' | 'identities'> & {
+    readonly requirements?: HisOperationDefinition['requirements']
+    readonly worlds?: HisOperationDefinition['worlds']
+  },
 ): void {
   if ((operation.mode === 'draft' || operation.risk === 'high-risk-write') && operation.identities.includes('system')) {
     throw new Error(`HIS operation cannot allow system identity: ${operation.id}`)
+  }
+  if (operation.mode === 'propose') {
+    if (operation.risk !== 'write') {
+      throw new Error(`HIS propose operation must declare risk 'write': ${operation.id}`)
+    }
+    if (!operation.identities.includes('agent')) {
+      throw new Error(`HIS propose operation must allow agent identity: ${operation.id}`)
+    }
+    if (operation.identities.includes('system')) {
+      throw new Error(`HIS propose operation cannot allow system identity: ${operation.id}`)
+    }
+    if (
+      operation.worlds !== undefined
+      && (!operation.worlds.includes('sandbox') || !operation.worlds.includes('live'))
+    ) {
+      throw new Error(`HIS propose operation must allow both sandbox and live worlds: ${operation.id}`)
+    }
+    if (operation.requirements !== undefined && operation.requirements.idempotency !== 'required') {
+      throw new Error(`HIS propose operation must require idempotency: ${operation.id}`)
+    }
   }
 }
 
@@ -3240,6 +3337,11 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'admin.laboratory-services.candidates.search': 'hospital-catalog',
   'admin.laboratory-services.publish': 'hospital-catalog',
   'admin.laboratory-services.job.get': 'hospital-catalog',
+  'catalog.concept-mappings.list': 'hospital-catalog',
+  'catalog.concept-mappings.propose': 'hospital-catalog',
+  'catalog.concept-mappings.approve': 'hospital-catalog',
+  'catalog.concept-mappings.reject': 'hospital-catalog',
+  'catalog.concept-mappings.deprecate': 'hospital-catalog',
   'reference.diagnoses.search': 'hospital-catalog',
   'reference.medications.search': 'hospital-catalog',
   'reference.laboratory.search': 'hospital-catalog',
@@ -3523,17 +3625,19 @@ export const hisOperationCatalog: readonly HisOperationDefinition[] = hisOperati
   const skill = runtime.id.startsWith('inpatient.') ? 'clinmesh-inpatient' : operationSkills[runtime.id]
   if (skill === undefined) throw new Error(`HIS operation has no Agent Skill: ${runtime.id}`)
   const identities = cli.identities ?? (
-    cli.mode === 'query' || cli.mode === 'preview'
+    cli.mode === 'query' || cli.mode === 'preview' || cli.mode === 'propose'
       ? AGENT_AND_HUMAN_IDENTITIES
       : HUMAN_ONLY_IDENTITIES
   )
+  const worlds = cli.worlds ?? DEFAULT_HIS_OPERATION_WORLDS
   assertHisOperationIdentityInvariants({
     id: runtime.id,
     identities,
     mode: cli.mode,
+    requirements: cli.requirements,
     risk: cli.risk,
+    worlds,
   })
-  const worlds = cli.worlds ?? DEFAULT_HIS_OPERATION_WORLDS
   return {
     ...runtime,
     ...cli,

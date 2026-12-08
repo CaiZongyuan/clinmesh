@@ -166,6 +166,9 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'triage.record',
       'admin.laboratory-services.publish',
       'admin.disease-packs.activate',
+      'catalog.concept-mappings.approve',
+      'catalog.concept-mappings.reject',
+      'catalog.concept-mappings.deprecate',
       'local-ingestion.batch.ingest',
       'identity-quarantine.confirm-merge',
       'doctor.case.clinical-fact-verification.record',
@@ -206,17 +209,28 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     }
   })
 
-  it('locks every default-allowed non-draft/non-preview write operation to the explicit audited allowlist', () => {
+  it('locks every default-allowed non-draft/non-preview/non-propose write operation to the explicit audited allowlist and enforces propose invariants', () => {
     const allowlistedIds = Object.values(AUTONOMOUS_NON_DRAFT_WRITE_ALLOWLIST).flat().toSorted()
     const uniqueAllowlisted = [...new Set(allowlistedIds)]
     expect(uniqueAllowlisted).toEqual(allowlistedIds)
 
     const actualAllowedNonDraftWrites = hisOperationCatalog
-      .filter(op => op.mode !== 'draft' && op.mode !== 'preview' && op.risk !== 'read' && classifyHisOperationPermission(op) === 'allow')
+      .filter(op => op.mode !== 'draft' && op.mode !== 'preview' && op.mode !== 'propose' && op.risk !== 'read' && classifyHisOperationPermission(op) === 'allow')
       .map(op => op.id)
       .toSorted()
 
     expect(actualAllowedNonDraftWrites).toEqual(allowlistedIds)
+
+    const proposeOps = hisOperationCatalog.filter(op => op.mode === 'propose')
+    expect(proposeOps.map(op => op.id)).toContain('catalog.concept-mappings.propose')
+    for (const op of proposeOps) {
+      expect(op.risk, op.id).toBe('write')
+      expect(op.identities, op.id).toEqual(['agent', 'human'])
+      expect(op.worlds, op.id).toEqual(['sandbox', 'live'])
+      expect(op.requirements.idempotency, op.id).toBe('required')
+      expect(classifyHisOperationPermission(op), op.id).toBe('allow')
+      expect(isHisOperationCallableFromCodeExecution(op), op.id).toBe(false)
+    }
   })
 
   it('defaults codeExecutionEnabled to false with zero codemode exposure, and exposes read-only codemode only when enabled', () => {
@@ -256,6 +270,8 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'encounter.consultation.ask',
       ['encounter', 'clinical-document', 'sign'].join('.'),
       'encounter.complete',
+      'catalog.concept-mappings.propose',
+      'catalog.concept-mappings.approve',
     ]) {
       expect(isHisOperationCallableFromCodeExecution(getHisOperation(excludedId)), excludedId).toBe(false)
     }

@@ -13,6 +13,7 @@ import {
 import { bedsideQuestionnaireValueInputSchema, clinicalRiskAssessmentValuesSchema } from '@clinmesh/contracts/clinical-scores'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import {
+  applyApprovedExactConceptMappingToCandidate,
   evaluateClinicalFactLedger,
   LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS,
   normalizeBedsideItemCode,
@@ -33,6 +34,7 @@ import {
   type FhirProcedureLike,
   type TranscribedClinicalFactCandidate,
 } from '@clinmesh/core/clinical-fact-ledger'
+import { shanghaiBusinessDate } from '@clinmesh/contracts/scenario'
 import { isAtOrBeforeCutoff, parseIsoTimestampMs } from '@clinmesh/core/as-of-cutoff'
 import { PUBLIC_CONCEPT_VOCABULARY } from '@clinmesh/core/concept-vocabulary'
 import { v7 as uuidv7 } from 'uuid'
@@ -45,6 +47,7 @@ import type {
   FhirRepository,
   RepositoryContext,
 } from '../../../kernel/index.ts'
+import type { ConceptMappingPort } from '../../hospital-catalog/index.ts'
 import { ClinicalFactLedgerError } from '../domain/errors.ts'
 import { ClinicalEvidenceRepository } from '../infra/clinical-evidence-repository.ts'
 import type {
@@ -251,6 +254,7 @@ export interface ClinicalFactLedgerReadPort {
 export interface ClinicalFactLedgerServiceOptions {
   activePromptsResolver?: ActivePackPromptsResolver
   commands: CommandExecutor
+  conceptMappings?: Pick<ConceptMappingPort, 'resolveApprovedExactTarget'>
   database: ClinMeshDatabase
   externalEvidenceSource?: ExternalEvidenceSourcePort
   fhir: FhirRepository
@@ -348,6 +352,7 @@ const allergyIntoleranceHistoryPayloadSchema = z.object({
 export class ClinicalFactLedgerService {
   #activePromptsResolver: ActivePackPromptsResolver | undefined
   readonly #commands: CommandExecutor
+  readonly #conceptMappings: Pick<ConceptMappingPort, 'resolveApprovedExactTarget'> | undefined
   readonly #evidence: ClinicalEvidenceRepository
   #externalEvidenceSource: ExternalEvidenceSourcePort
   readonly #fhir: FhirRepository
@@ -359,6 +364,7 @@ export class ClinicalFactLedgerService {
   constructor(options: ClinicalFactLedgerServiceOptions) {
     this.#activePromptsResolver = options.activePromptsResolver
     this.#commands = options.commands
+    this.#conceptMappings = options.conceptMappings
     this.#evidence = new ClinicalEvidenceRepository(options.database)
     this.#externalEvidenceSource = options.externalEvidenceSource
       ?? createInternalExternalEvidenceSourceProvider({ repository: this.#evidence })
@@ -637,13 +643,17 @@ export class ClinicalFactLedgerService {
     const bedsideCandidates = this.#loadBedsideQuestionnaireCandidates(context, subject.patientId)
     const verifications = this.#loadClinicianVerifications(context, subject.patientId)
 
-    const baseCandidates = [
-      ...localCandidates,
-      ...orderedCandidates,
-      ...encounterContextCandidates,
-      ...visibleCandidates,
-      ...bedsideCandidates,
-    ]
+    const baseCandidates = this.#applyApprovedExactConceptMappings(
+      context,
+      [
+        ...localCandidates,
+        ...orderedCandidates,
+        ...encounterContextCandidates,
+        ...visibleCandidates,
+        ...bedsideCandidates,
+      ],
+      asOf,
+    )
     const evaluationUnfiltered = {
       hospitalId: DEFAULT_CLINICAL_FACT_HOSPITAL_ID,
       patientId: subject.patientId,
@@ -1596,5 +1606,30 @@ export class ClinicalFactLedgerService {
       verifiedByPractitionerId: row.practitioner_id,
       verifiedByPractitionerRoleId: row.practitioner_role_id,
     }))
+  }
+
+  #applyApprovedExactConceptMappings(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    candidates: readonly TranscribedClinicalFactCandidate[],
+    asOf: string,
+  ): TranscribedClinicalFactCandidate[] {
+    if (this.#conceptMappings === undefined || candidates.length === 0) {
+      return [...candidates]
+    }
+    const asOfDate = shanghaiBusinessDate(asOf)
+    return candidates.map(candidate => {
+      const matched = this.#conceptMappings!.resolveApprovedExactTarget(context, {
+        asOfDate,
+        sourceCode: candidate.itemCode.code,
+        ...(candidate.itemCode.system.trim().length > 0 ? { sourceSystem: candidate.itemCode.system } : {}),
+      })
+      if (matched === undefined) {
+        return candidate
+      }
+      return applyApprovedExactConceptMappingToCandidate(candidate, {
+        mappingVersion: matched.mappingVersion,
+        targetConceptCode: matched.targetConceptCode,
+      })
+    })
   }
 }

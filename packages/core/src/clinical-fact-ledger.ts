@@ -698,6 +698,76 @@ export interface TranscribedClinicalFactCandidate {
   abnormal?: boolean | null | undefined
 }
 
+/**
+ * Rewrites a transcribed candidate using an already-qualified (`approved` + `exact` + effective)
+ * hospital concept mapping, re-normalizing canonical unit/method when targeting a known LOINC/canonical concept.
+ */
+export function applyApprovedExactConceptMappingToCandidate(
+  candidate: TranscribedClinicalFactCandidate,
+  mapping: {
+    readonly mappingVersion: string
+    readonly targetConceptCode: string
+  },
+): TranscribedClinicalFactCandidate {
+  const spec = CONCEPT_BY_ALIAS.get(mapping.targetConceptCode)
+  const targetCode = spec?.canonicalCode ?? mapping.targetConceptCode
+  const nextItemCode: ClinicalFactItemCode = spec === undefined
+    ? {
+        ...candidate.itemCode,
+        code: targetCode,
+      }
+    : {
+        code: spec.canonicalCode,
+        display: spec.display,
+        system: spec.system,
+      }
+
+  let nextValue = candidate.value
+  if (
+    spec !== undefined
+    && spec.allowedUnits !== undefined
+    && spec.normalize !== undefined
+    && spec.canonicalUnit !== undefined
+    && candidate.sourceQuantityForQc !== undefined
+    && candidate.sourceQuantityForQc.rawUnit !== null
+  ) {
+    const normalizedUnit = normalizeUnitToken(candidate.sourceQuantityForQc.rawUnit)
+    if (spec.allowedUnits.includes(normalizedUnit)) {
+      const converted = spec.normalize(candidate.sourceQuantityForQc.numericValue, normalizedUnit)
+      nextValue = {
+        ...candidate.value,
+        normalizedValue: {
+          unit: spec.canonicalUnit,
+          value: Number(converted.toFixed(6)),
+        },
+      }
+    }
+  } else if (
+    typeof candidate.value.normalizedValue === 'object'
+    && candidate.value.normalizedValue !== null
+    && 'code' in candidate.value.normalizedValue
+    && candidate.value.normalizedValue.code === candidate.itemCode.code
+  ) {
+    nextValue = {
+      ...candidate.value,
+      normalizedValue: {
+        ...candidate.value.normalizedValue,
+        code: nextItemCode.code,
+        display: nextItemCode.display,
+        system: nextItemCode.system,
+      },
+    }
+  }
+
+  return {
+    ...candidate,
+    itemCode: nextItemCode,
+    mappingVersion: mapping.mappingVersion,
+    method: spec?.method ?? candidate.method,
+    value: nextValue,
+  }
+}
+
 function isIsoDateTime(value: string | undefined | null): value is string {
   return typeof value === 'string' && value.length >= 19 && parseIsoTimestampMs(value) !== null
 }

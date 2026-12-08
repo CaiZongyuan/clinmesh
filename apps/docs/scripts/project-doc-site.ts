@@ -305,6 +305,7 @@ export function deriveAgentSurfaceStats(): AgentSurfaceStats {
   let query = 0
   let draft = 0
   let preview = 0
+  let propose = 0
   let command = 0
   const skillCounts = new Map<string, number>()
 
@@ -316,6 +317,7 @@ export function deriveAgentSurfaceStats(): AgentSurfaceStats {
     if (op.mode === 'query') query += 1
     else if (op.mode === 'draft') draft += 1
     else if (op.mode === 'preview') preview += 1
+    else if (op.mode === 'propose') propose += 1
     else command += 1
 
     skillCounts.set(op.skill, (skillCounts.get(op.skill) ?? 0) + 1)
@@ -324,7 +326,7 @@ export function deriveAgentSurfaceStats(): AgentSurfaceStats {
   return {
     totalOperations: hisOperationCatalog.length,
     byRisk: { read, write, highRiskWrite },
-    byMode: { query, draft, preview, command },
+    byMode: { query, draft, preview, propose, command },
     skills: [...skillCounts.entries()]
       .sort((a, b) => b[1] - a[1] || compareCodePoints(a[0], b[0]))
       .map(([skill, count]) => ({ skill, count })),

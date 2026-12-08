@@ -206,7 +206,7 @@ export function isHardBlacklistedHisOperation(op: Pick<HisOperationDefinition, '
 
 /**
  * Optional code execution is strictly limited to non-blacklisted read-only catalog queries (`mode: 'query'`).
- * Drafts, previews, commands, and non-catalog write tools remain model-direct only.
+ * Drafts, previews, proposals (`mode: 'propose'`), commands, and non-catalog write tools remain model-direct only.
  */
 export function isHisOperationCallableFromCodeExecution(
   op: Pick<HisOperationDefinition, 'id' | 'mode' | 'risk'>,
@@ -246,8 +246,8 @@ const CODE_EXECUTION_ENABLED_COMPUTE_EVENT: AgentEventDefinition = {
   permission: 'allow',
   titleZh: '按需工具发现与只读代码执行',
   titleEn: 'Tool discovery & optional read-only code execution',
-  descriptionZh: '按需检索全量角色授权 HIS 操作、查阅临床 Playbook；已开启工作区可选只读代码执行，仅允许并行编排只读查询（mode: query），草稿、预检与高危写入均仅由模型直接调用。',
-  descriptionEn: 'Discover deferred role-authorized HIS operations and consult clinical playbooks; optional read-only code execution is enabled for parallel query (mode: query) orchestration only, while drafts, previews, and writes remain model-direct.',
+  descriptionZh: '按需检索全量角色授权 HIS 操作、查阅临床 Playbook；已开启工作区可选只读代码执行，仅允许并行编排只读查询（mode: query），草稿、预检、提议（mode: propose）与高危写入均仅由模型直接调用。',
+  descriptionEn: 'Discover deferred role-authorized HIS operations and consult clinical playbooks; optional read-only code execution is enabled for parallel query (mode: query) orchestration only, while drafts, previews, proposals (mode: propose), and writes remain model-direct.',
   visualMode: 'region-glow',
   tools: ['codemode', 'tool_search', 'read_clinical_playbook', 'list_agent_capabilities', 'macro_outpatient_write_preflight', 'macro_search_clinical_catalog'],
 }

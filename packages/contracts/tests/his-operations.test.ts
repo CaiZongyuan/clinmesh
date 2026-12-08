@@ -203,6 +203,31 @@ describe('HIS operation catalog', () => {
         id: 'catalog.concept-vocabulary.read',
         roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor', 'ward-nurse', 'medical-records'],
       },
+      {
+        cliPath: 'catalog concept-mappings list',
+        id: 'catalog.concept-mappings.list',
+        roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor', 'ward-nurse', 'medical-records'],
+      },
+      {
+        cliPath: 'catalog concept-mappings propose',
+        id: 'catalog.concept-mappings.propose',
+        roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor', 'medical-records'],
+      },
+      {
+        cliPath: 'catalog concept-mappings approve',
+        id: 'catalog.concept-mappings.approve',
+        roles: ['administrator'],
+      },
+      {
+        cliPath: 'catalog concept-mappings reject',
+        id: 'catalog.concept-mappings.reject',
+        roles: ['administrator'],
+      },
+      {
+        cliPath: 'catalog concept-mappings deprecate',
+        id: 'catalog.concept-mappings.deprecate',
+        roles: ['administrator'],
+      },
     ])
   })
 
@@ -839,7 +864,7 @@ describe('HIS operation catalog', () => {
     }
 
     expect(counts).toEqual({
-      'clinmesh-administrator': 13,
+      'clinmesh-administrator': 18,
       'clinmesh-billing': 18,
       'clinmesh-doctor': 80,
       'clinmesh-fhir': 5,
@@ -903,7 +928,7 @@ describe('HIS operation catalog', () => {
       for (const identity of operation.identities) {
         expect(hisOperationIdentitySchema.safeParse(identity).success, `${operation.id}: ${identity}`).toBe(true)
       }
-      if (operation.mode === 'query' || operation.mode === 'preview') {
+      if (operation.mode === 'query' || operation.mode === 'preview' || operation.mode === 'propose') {
         expect(operation.identities, operation.id).toEqual(['agent', 'human'])
       } else if (operation.id === clinicalDocumentOperationIds.cancelSign) {
         expect(operation.identities, operation.id).toEqual(['agent', 'human'])
@@ -927,7 +952,7 @@ describe('HIS operation catalog', () => {
     ).toEqual([clinicalDocumentOperationIds.cancelSign])
     expect(
       operations
-        .filter(operation => operation.mode === 'query' || operation.mode === 'preview')
+        .filter(operation => operation.mode === 'query' || operation.mode === 'preview' || operation.mode === 'propose')
         .every(operation => operation.identities.includes('agent')),
     ).toBe(true)
 
@@ -1051,6 +1076,53 @@ describe('HIS operation catalog', () => {
       mode: 'command',
       risk: 'high-risk-write',
     })).not.toThrow()
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.mapping.propose',
+      identities: ['agent', 'human'],
+      mode: 'propose',
+      requirements: { expectedVersions: false, idempotency: 'required' },
+      risk: 'write',
+      worlds: ['sandbox', 'live'],
+    })).not.toThrow()
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.mapping.propose-bad-risk',
+      identities: ['agent', 'human'],
+      mode: 'propose',
+      risk: 'high-risk-write',
+    })).toThrow(/must declare risk 'write'/)
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.mapping.propose-no-agent',
+      identities: ['human'],
+      mode: 'propose',
+      risk: 'write',
+    })).toThrow(/must allow agent identity/)
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.mapping.propose-system',
+      identities: ['agent', 'human', 'system'],
+      mode: 'propose',
+      risk: 'write',
+    })).toThrow(/cannot allow system identity/)
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.mapping.propose-single-world',
+      identities: ['agent', 'human'],
+      mode: 'propose',
+      risk: 'write',
+      worlds: ['sandbox'],
+    })).toThrow(/must allow both sandbox and live worlds/)
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.mapping.propose-no-idempotency',
+      identities: ['agent', 'human'],
+      mode: 'propose',
+      requirements: { expectedVersions: false, idempotency: 'none' },
+      risk: 'write',
+      worlds: ['sandbox', 'live'],
+    })).toThrow(/must require idempotency/)
   })
 })
 

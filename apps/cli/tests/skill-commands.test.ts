@@ -1502,7 +1502,7 @@ it('documents sandbox evaluation-only Agent direct-write boundaries across all 8
 
   // Verify tightened catalog invariants align with documented Skill rules
   for (const operation of listHisOperations()) {
-    if (operation.mode === 'query' || operation.mode === 'preview') {
+    if (operation.mode === 'query' || operation.mode === 'preview' || operation.mode === 'propose') {
       expect(operation.identities, operation.id).toEqual(['agent', 'human'])
     } else if (operation.id === 'encounter.clinical-document.sign.cancel') {
       expect(operation.identities, operation.id).toEqual(['agent', 'human'])
@@ -1622,4 +1622,50 @@ it('documents workspace.clock.read in clinmesh-shared and reference-data catalog
   }
 
   expect(adminSkill).not.toContain('/api/sim/v1/reference-data/')
+})
+
+it('documents mode: propose and the 5 hospital concept mapping operations across clinmesh-shared and clinmesh-administrator', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const sharedSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-shared/SKILL.md'), 'utf8')
+  const adminSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+  const inpatientSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-inpatient/SKILL.md'), 'utf8')
+
+  expect(sharedSkill).toContain("mode: 'propose'")
+  expect(sharedSkill).toContain('proposals (`mode: \'propose\'`)')
+
+  const expectedExamples = [
+    ['clinmesh catalog concept-mappings list --review-queue-only', 'catalog.concept-mappings.list', 'query', 'read'],
+    ['clinmesh catalog concept-mappings propose --input @concept-mappings-propose.json --idempotency-key <key>', 'catalog.concept-mappings.propose', 'propose', 'write'],
+    ['clinmesh catalog concept-mappings approve --input @concept-mappings-approve.json --idempotency-key <key> --yes', 'catalog.concept-mappings.approve', 'command', 'high-risk-write'],
+    ['clinmesh catalog concept-mappings reject --input @concept-mappings-reject.json --idempotency-key <key> --yes', 'catalog.concept-mappings.reject', 'command', 'high-risk-write'],
+    ['clinmesh catalog concept-mappings deprecate --input @concept-mappings-deprecate.json --idempotency-key <key> --yes', 'catalog.concept-mappings.deprecate', 'command', 'high-risk-write'],
+  ] as const
+
+  const lines = commandLines(adminSkill)
+  for (const [example, opId, expectedMode, expectedRisk] of expectedExamples) {
+    expect(lines, `Missing CLI example in clinmesh-administrator: ${example}`).toContain(example)
+    const inspected = inspectExample(program, example)
+    expect(inspected.operation?.id).toBe(opId)
+    expect(inspected.operation?.mode).toBe(expectedMode)
+    expect(inspected.operation?.risk).toBe(expectedRisk)
+    expect(inspected.operation?.skill).toBe('clinmesh-administrator')
+    expect(inspected.operation?.worlds).toEqual(['sandbox', 'live'])
+  }
+
+  expect(getHisOperation('catalog.concept-mappings.propose').identities).toEqual(['agent', 'human'])
+  for (const reviewOpId of [
+    'catalog.concept-mappings.approve',
+    'catalog.concept-mappings.reject',
+    'catalog.concept-mappings.deprecate',
+  ] as const) {
+    const op = getHisOperation(reviewOpId)
+    expect(op.identities).toEqual(['human'])
+    expect(op.roles).toEqual(['administrator'])
+    expect(op.risk).toBe('high-risk-write')
+  }
+
+  expect(adminSkill).toContain('CONCEPT_MAPPING_SELF_REVIEW_FORBIDDEN')
+  expect(adminSkill).toContain('CONCEPT_MAPPING_REVIEW_HUMAN_ONLY')
+  expect(adminSkill).toContain('external-sync')
+  expect(inpatientSkill).toContain('已批准的精确（`exact`）术语映射')
 })

@@ -9,6 +9,7 @@ import {
   inpatientRecordSnapshotSchema,
   inpatientRecordSubmitInputSchema,
 } from '@clinmesh/contracts/inpatient-record'
+import { shanghaiBusinessDate } from '@clinmesh/contracts/scenario'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import type { ActorContext } from '../../../kernel/index.ts'
@@ -340,27 +341,34 @@ export class InpatientRecordsService {
     })
   }
 
-  #validate(snapshot: z.infer<typeof inpatientRecordSnapshotSchema>): void {
+  #validate(context: ActorContext, snapshot: z.infer<typeof inpatientRecordSnapshotSchema>): void {
     assertRecordSnapshotCoreComplete(snapshot)
+    const asOfDate = shanghaiBusinessDate(this.#unit.virtualTime(context))
     for (const entry of snapshot.clinical.diagnosis.entries) {
       const coding = entry.coding
       const reference = coding.releaseId === undefined
         ? undefined
         : this.#unit.referenceData.diagnosisInRelease(coding.releaseId, coding.id)
-      if (
-        !reference
-        || coding.version !== '2022'
-        || !coding.id.startsWith('nhsa-diagnosis:nhc-icd10-clinical@2022.r4:')
-        || !coding.sourceLocator.startsWith('cn-health:nhc-icd10-clinical@2022.r4:diagnosis:')
-        || ['id', 'system', 'version', 'code', 'display', 'sourceLocator'].some(
-          key => Reflect.get(reference, key) !== Reflect.get(coding, key),
+      const matchedReference = reference !== undefined
+        && reference.status === 'active'
+        && ['id', 'system', 'version', 'code', 'display', 'sourceLocator'].every(
+          key => Reflect.get(reference, key) === Reflect.get(coding, key),
         )
-      ) {
-        throw new InpatientError(
-          'INPATIENT_RECORD_CODING_UNSUPPORTED',
-          '诊断须通过正式诊断入口确认有完整来源的固定临床版编码；院内备用编码不能通过审核',
-        )
+      if (matchedReference) {
+        continue
       }
+      const matchedApprovedExactMapping = this.#unit.conceptMappings?.hasApprovedExactDiagnosisMapping(context, {
+        asOfDate,
+        sourceCode: coding.code,
+        sourceSystem: coding.system,
+      }) ?? false
+      if (matchedApprovedExactMapping) {
+        continue
+      }
+      throw new InpatientError(
+        'INPATIENT_RECORD_CODING_UNSUPPORTED',
+        '诊断须来自有效参考发行版，或经已批准的精确（exact）术语映射落到诊断域标准概念；未映射、非精确、待审或已驳回编码不能通过审核',
+      )
     }
   }
 
@@ -385,7 +393,7 @@ export class InpatientRecordsService {
         throw new InpatientError('INPATIENT_RECORD_INCOMPLETE', '患者尚未离院，不能审核病案首页')
       }
       if (input.outcome === 'approved') {
-        this.#validate(current.revision.snapshot)
+        this.#validate(context, current.revision.snapshot)
       }
       const id = uuidv7()
       this.#unit.recordRepo.insertReview(context, {
@@ -432,7 +440,7 @@ export class InpatientRecordsService {
       if (admission.status !== 'cleared' || admission.financialStatus !== 'settled') {
         throw new InpatientError('INPATIENT_RECORD_DISCHARGE_REQUIRED', '结算并清床后才可归档')
       }
-      this.#validate(current.revision.snapshot)
+      this.#validate(context, current.revision.snapshot)
       this.#surgery.assertNoPending(context, input.admissionId)
       this.#unit.diagnostics.assertNoPendingInpatientInvestigations(context, input.admissionId)
       this.#transfers.assertNoPending(context, input.admissionId)

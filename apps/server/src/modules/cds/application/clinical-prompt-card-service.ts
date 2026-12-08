@@ -1101,7 +1101,9 @@ export class ClinicalPromptCardService {
       const packId = effective.pack.manifest.id
       const entry = entriesByPackId.get(packId)
       if (!entry) continue
-      const vocabulary: ConceptVocabulary = this.#diseasePacks.registry.resolvePackVocabulary(effective)
+      const vocabulary: ConceptVocabulary =
+        this.#diseasePacks.resolvePackVocabularyForContext?.(context, effective)
+        ?? this.#diseasePacks.registry.resolvePackVocabulary(effective)
       const exitMeta = this.#diseasePacks.readExitMetadata(context, subject.kind, subject.id, packId, asOf)
       evaluatedPacks.push({
         effective,

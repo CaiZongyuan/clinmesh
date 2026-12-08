@@ -498,6 +498,10 @@ export interface ClinicalEvidenceDiseasePackRuntimePort {
     context: ActorContext,
     patientId: string,
   ): Record<string, string>
+  resolvePackVocabularyForContext?(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    effective: EffectiveDiseasePack,
+  ): ConceptVocabulary
 }
 
 // ── Public ClinicalEvidencePort (HTTP Router + Module Boundary) ─────────────
