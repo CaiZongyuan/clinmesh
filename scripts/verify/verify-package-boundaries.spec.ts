@@ -1098,16 +1098,20 @@ export const relVfs = vfs
     )
     expect(distinctTablePairs.size).toBe(56)
 
-    // World import allowlist: W1-3a ratchet removed agent-runtime/module.ts -> case-simulation (2 agent-runtime + 5 composition/ = 7 entries, zero duplicates).
+    // World import allowlist: W2-1 ratchet removed dsap-bundle.ts, dsap-read-adapter.ts, and agent-output-scorer-service.ts
+    // (1 agent-runtime + 3 composition/ = 4 entries, zero duplicates).
     expect(new Set(LEGACY_WORLD_IMPORT_ALLOWLIST).size).toBe(LEGACY_WORLD_IMPORT_ALLOWLIST.length)
-    expect(LEGACY_WORLD_IMPORT_ALLOWLIST).toHaveLength(7)
+    expect(LEGACY_WORLD_IMPORT_ALLOWLIST).toHaveLength(4)
     expect(LEGACY_WORLD_IMPORT_ALLOWLIST).not.toContain('apps/server/src/modules/agent-runtime/module.ts -> case-simulation')
+    expect(LEGACY_WORLD_IMPORT_ALLOWLIST).not.toContain('apps/server/src/modules/agent-runtime/application/agent-output-scorer-service.ts -> case-simulation')
+    expect(LEGACY_WORLD_IMPORT_ALLOWLIST).not.toContain('apps/server/src/composition/dsap-bundle.ts -> case-simulation')
+    expect(LEGACY_WORLD_IMPORT_ALLOWLIST).not.toContain('apps/server/src/composition/dsap-read-adapter.ts -> case-simulation')
     expect(
       LEGACY_WORLD_IMPORT_ALLOWLIST.filter(entry => entry.startsWith('apps/server/src/modules/agent-runtime/')),
-    ).toHaveLength(2)
+    ).toHaveLength(1)
     expect(
       LEGACY_WORLD_IMPORT_ALLOWLIST.filter(entry => entry.startsWith('apps/server/src/composition/')),
-    ).toHaveLength(5)
+    ).toHaveLength(3)
   })
 
   it('enforces W1-2 in-transaction hook rules: allows lower->higher and same-layer acyclic hooks, rejects higher->lower, same-layer cycles, and undeclared registrations', () => {
@@ -1954,6 +1958,53 @@ export const s3 = dev
     expect(result.errors.some(e =>
       e.includes('packages/contracts/src/rogue-shared-dev.ts:2:')
       && e.includes('local dev launcher'),
+    )).toBe(true)
+  })
+
+  it('enforces one-way L2 cds -> clinical-evidence dependency (allows ports.ts one-way, rejects reverse cycle or sandbox import)', () => {
+    const validOneWayFixture = createFixture({
+      'apps/server/src/modules/clinical-evidence/ports.ts': `
+export interface ClinicalEvidencePort { readonly ok: true }
+export interface DiseasePackExamScorerPort { score(): number }
+`,
+      'apps/server/src/modules/clinical-evidence/index.ts': `
+export type { ClinicalEvidencePort, DiseasePackExamScorerPort } from './ports.ts'
+`,
+      'apps/server/src/modules/cds/ports.ts': `
+import type { ClinicalEvidencePort } from '../clinical-evidence/ports.ts'
+export interface CdsPort { readonly evidence?: ClinicalEvidencePort }
+`,
+      'apps/server/src/modules/cds/application/prompt-card.ts': `
+import type { ClinicalEvidencePort } from '../../clinical-evidence/ports.ts'
+export function run(evidence: ClinicalEvidencePort): boolean { return evidence.ok }
+`,
+    })
+    expect(verifyPackageBoundaries(validOneWayFixture).errors).toEqual([])
+
+    const cycleFixture = createFixture({
+      'apps/server/src/modules/clinical-evidence/ports.ts': `
+import type { CdsPort } from '../cds/ports.ts'
+export interface ClinicalEvidencePort { readonly cds?: CdsPort }
+`,
+      'apps/server/src/modules/cds/ports.ts': `
+import type { ClinicalEvidencePort } from '../clinical-evidence/ports.ts'
+export interface CdsPort { readonly evidence?: ClinicalEvidencePort }
+`,
+    })
+    const cycleResult = verifyPackageBoundaries(cycleFixture)
+    expect(cycleResult.errors.some(e => e.includes('cyclic dependency across server modules') && e.includes('cds') && e.includes('clinical-evidence'))).toBe(true)
+
+    const sandboxLeakFixture = createFixture({
+      'apps/server/src/modules/case-simulation/ports.ts': 'export interface SimPort { readonly id: string }\n',
+      'apps/server/src/modules/clinical-evidence/application/leak.ts': `
+import type { SimPort } from '../../case-simulation/ports.ts'
+export type Leak = SimPort
+`,
+    })
+    const leakResult = verifyPackageBoundaries(sandboxLeakFixture)
+    expect(leakResult.errors.some(e =>
+      e.includes('modules/clinical-evidence/application/leak.ts:2:')
+      && e.includes('case-simulation'),
     )).toBe(true)
   })
 })

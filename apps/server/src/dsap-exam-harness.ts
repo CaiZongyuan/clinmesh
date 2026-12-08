@@ -22,14 +22,8 @@ import {
   type EphemeralExamHarnessOptions,
   type EphemeralExamHarnessSubject,
   type EphemeralExamHarnessSubjectOptions,
-} from './modules/case-simulation/index.ts'
-import {
-  CdsRepository,
-  ClinicalScoreService,
-  type CdsClinicalDataPort,
-  type CdsMedicationCatalogPort,
-  type CdsOutpatientDataPort,
-} from './modules/cds/index.ts'
+  type EphemeralExamOutpatientCaseSnapshotFacts,
+} from './modules/clinical-evidence/index.ts'
 import { standardMedicationSafety } from './modules/hospital-catalog/index.ts'
 import { WorkflowError } from './modules/outpatient/index.ts'
 
@@ -110,7 +104,69 @@ export function createEphemeralExamHarness(
   const fhir = new FhirRepository(db, { cursorSecret: options.tokenSecret, now: fixedNow })
   const commands = new CommandExecutor(db, fhir, { businessClock, now: fixedNow })
 
-  const outpatient: DsapOutpatientContext & CdsOutpatientDataPort = {
+  const readOutpatientCaseSnapshot = (
+    context: { readonly workspaceId: string; readonly epoch: string },
+    caseId: string,
+  ): EphemeralExamOutpatientCaseSnapshotFacts | undefined => {
+    const row = z.object({
+      case_id: z.string(),
+      diagnostic_report_id: z.string().nullable(),
+      encounter_id: z.string(),
+      patient_id: z.string(),
+      triage_observation_id: z.string().nullable(),
+      triage_observation_version: z.string().nullable(),
+      triage_recorded_at: z.string().nullable(),
+      vital_json: z.string().nullable(),
+    }).optional().parse(
+      db.driver.prepare(`
+        SELECT outpatient_case.case_id, outpatient_case.patient_id, outpatient_case.encounter_id,
+          outpatient_case.diagnostic_report_id,
+          triage.vital_json, triage.recorded_at AS triage_recorded_at,
+          triage.observation_id AS triage_observation_id, triage.observation_version AS triage_observation_version
+        FROM outpatient_case
+        LEFT JOIN triage_record AS triage
+          ON triage.workspace_id = outpatient_case.workspace_id
+         AND triage.epoch = outpatient_case.epoch
+         AND triage.case_id = outpatient_case.case_id
+        WHERE outpatient_case.workspace_id = ? AND outpatient_case.epoch = ? AND outpatient_case.case_id = ?
+      `).get(context.workspaceId, context.epoch, caseId),
+    )
+    if (row === undefined) return undefined
+    let triage: EphemeralExamOutpatientCaseSnapshotFacts['triage'] = null
+    if (row.vital_json !== null && row.triage_recorded_at !== null) {
+      const parsed = examTriageVitalSchema.parse(JSON.parse(row.vital_json))
+      triage = {
+        bloodPressure: parsed.bloodPressure,
+        ...(parsed.heightCm === undefined ? {} : { heightCm: parsed.heightCm }),
+        observationId: row.triage_observation_id,
+        observationVersion: row.triage_observation_version,
+        oxygenSaturationPct: parsed.oxygenSaturationPct,
+        pulseBpm: parsed.pulseBpm,
+        recordedAt: row.triage_recorded_at,
+        respirationBpm: parsed.respirationBpm,
+        temperatureC: parsed.temperatureC,
+        ...(parsed.weightKg === undefined ? {} : { weightKg: parsed.weightKg }),
+      }
+    }
+    return {
+      caseId: row.case_id,
+      diagnosticReportId: row.diagnostic_report_id,
+      encounterId: row.encounter_id,
+      patientId: row.patient_id,
+      triage,
+      visitDate: options.nowIso.slice(0, 10),
+    }
+  }
+
+  const outpatient: DsapOutpatientContext & {
+    caseByEncounter(context: ActorContext, encounterId: string): {
+      readonly caseId: string
+      readonly encounterId: string
+      readonly patientId: string
+      readonly status: string
+    }
+    createConflictError(code: 'WORKFLOW_CONFLICT', message: string): Error
+  } = {
     assertRole(context, roles) {
       if (!roles.includes(context.roleCode)) {
         throw new WorkflowError('ROLE_NOT_ALLOWED', 'The active Practitioner Role cannot perform this action')
@@ -127,9 +183,6 @@ export function createEphemeralExamHarness(
     },
     assertCaseResponsibility() {
       // Ephemeral exam harness runs isolated synthetic subjects under the exam practitioner role.
-    },
-    assertExpectedVersions() {
-      // Ephemeral exam harness does not mutate version-gated outpatient workflows.
     },
     caseByEncounter(context, encounterId) {
       const row = z.object({
@@ -154,61 +207,8 @@ export function createEphemeralExamHarness(
         status: row.status,
       }
     },
-    readCaseSnapshotFacts(context, caseId) {
-      const row = z.object({
-        case_id: z.string(),
-        diagnostic_report_id: z.string().nullable(),
-        encounter_id: z.string(),
-        patient_id: z.string(),
-        triage_observation_id: z.string().nullable(),
-        triage_observation_version: z.string().nullable(),
-        triage_recorded_at: z.string().nullable(),
-        vital_json: z.string().nullable(),
-      }).optional().parse(
-        db.driver.prepare(`
-          SELECT outpatient_case.case_id, outpatient_case.patient_id, outpatient_case.encounter_id,
-            outpatient_case.diagnostic_report_id,
-            triage.vital_json, triage.recorded_at AS triage_recorded_at,
-            triage.observation_id AS triage_observation_id, triage.observation_version AS triage_observation_version
-          FROM outpatient_case
-          LEFT JOIN triage_record AS triage
-            ON triage.workspace_id = outpatient_case.workspace_id
-           AND triage.epoch = outpatient_case.epoch
-           AND triage.case_id = outpatient_case.case_id
-          WHERE outpatient_case.workspace_id = ? AND outpatient_case.epoch = ? AND outpatient_case.case_id = ?
-        `).get(context.workspaceId, context.epoch, caseId),
-      )
-      if (row === undefined) return undefined
-      let triage = null
-      if (row.vital_json !== null && row.triage_recorded_at !== null) {
-        const parsed = examTriageVitalSchema.parse(JSON.parse(row.vital_json))
-        triage = {
-          bloodPressure: parsed.bloodPressure,
-          ...(parsed.heightCm === undefined ? {} : { heightCm: parsed.heightCm }),
-          observationId: row.triage_observation_id,
-          observationVersion: row.triage_observation_version,
-          oxygenSaturationPct: parsed.oxygenSaturationPct,
-          pulseBpm: parsed.pulseBpm,
-          recordedAt: row.triage_recorded_at,
-          respirationBpm: parsed.respirationBpm,
-          temperatureC: parsed.temperatureC,
-          ...(parsed.weightKg === undefined ? {} : { weightKg: parsed.weightKg }),
-        }
-      }
-      return {
-        caseId: row.case_id,
-        diagnosticReportId: row.diagnostic_report_id,
-        encounterId: row.encounter_id,
-        patientId: row.patient_id,
-        triage,
-        visitDate: options.nowIso.slice(0, 10),
-      }
-    },
     patientAllergyCodes() {
       return new Set<string>()
-    },
-    confirmedDiagnosisCodes() {
-      return []
     },
     virtualTime(clockContext) {
       return businessClock.now({
@@ -221,67 +221,55 @@ export function createEphemeralExamHarness(
     },
   }
 
-  const clinicalData: CdsClinicalDataPort = {
-    listLaboratoryReportRevisions: () => [],
-    readExaminationReportIssuedAt: () => undefined,
-    listCaseEcgExaminationReports: () => [],
-    listCaseExaminationReports: () => [],
-    listCaseActiveLaboratoryReports: () => [],
-    readOutpatientTriageChiefComplaint(context, caseId) {
-      const row = z.object({
-        observation_id: z.string().nullable(),
-        observation_version: z.string().nullable(),
-        vital_json: z.string(),
-      }).optional().parse(
-        db.driver.prepare(`
-          SELECT vital_json, observation_id, observation_version
-          FROM triage_record
-          WHERE workspace_id = ? AND epoch = ? AND case_id = ?
-        `).get(context.workspaceId, context.epoch, caseId),
-      )
-      if (row === undefined) return undefined
-      const parsed = z.object({ chiefComplaint: z.string().optional() }).loose().safeParse(JSON.parse(row.vital_json))
-      return {
-        chiefComplaint: parsed.success ? (parsed.data.chiefComplaint ?? '') : '',
-        observationId: row.observation_id,
-        observationVersion: row.observation_version,
-      }
-    },
-    readOutpatientPrescriptionDraftItems: () => [],
-    readLocalPrescriptionMetaByMedicationRequestId: () => new Map(),
-    listWithdrawnPrescriptionMedicationRequestIds: () => new Set(),
-    listCompletedInpatientMedicationExecutions: () => [],
-    listActiveExecutedInpatientMedicationOrders: () => [],
-    listPatientInpatientMedicationOrdersWithExecutions: () => [],
-    listActiveLongTermInpatientMedicationsAtDischarge: () => [],
+  const readOutpatientTriageChiefComplaint = (
+    context: { readonly workspaceId: string; readonly epoch: string },
+    caseId: string,
+  ) => {
+    const row = z.object({
+      observation_id: z.string().nullable(),
+      observation_version: z.string().nullable(),
+      vital_json: z.string(),
+    }).optional().parse(
+      db.driver.prepare(`
+        SELECT vital_json, observation_id, observation_version
+        FROM triage_record
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      `).get(context.workspaceId, context.epoch, caseId),
+    )
+    if (row === undefined) return undefined
+    const parsed = z.object({ chiefComplaint: z.string().optional() }).loose().safeParse(JSON.parse(row.vital_json))
+    return {
+      chiefComplaint: parsed.success ? (parsed.data.chiefComplaint ?? '') : '',
+      observationId: row.observation_id,
+      observationVersion: row.observation_version,
+    }
   }
 
-  const medicationCatalog: CdsMedicationCatalogPort = {
-    readMedication(context, catalogItemId, readOptions) {
-      const clauses = ['workspace_id = ?', 'epoch = ?', 'item_id = ?']
-      if (readOptions?.medicationKindOnly) clauses.push("kind = 'medication'")
-      if (readOptions?.activeOnly) clauses.push('active = 1')
-      const row = z.object({
-        code: z.string(),
-        config_json: z.string(),
-        name_zh: z.string(),
-      }).optional().parse(
-        db.driver.prepare(`
-          SELECT code, name_zh, config_json
-          FROM outpatient_catalog
-          WHERE ${clauses.join(' AND ')}
-        `).get(context.workspaceId, context.epoch, catalogItemId),
-      )
-      if (row === undefined) return undefined
-      return {
-        code: row.code,
-        configJson: row.config_json,
-        nameZh: row.name_zh,
-      }
-    },
-    standardMedicationSafety(catalogItemId) {
-      return standardMedicationSafety(catalogItemId)
-    },
+  const readMedication = (
+    context: { readonly workspaceId: string; readonly epoch: string },
+    catalogItemId: string,
+    readOptions?: { readonly activeOnly?: boolean; readonly medicationKindOnly?: boolean },
+  ) => {
+    const clauses = ['workspace_id = ?', 'epoch = ?', 'item_id = ?']
+    if (readOptions?.medicationKindOnly) clauses.push("kind = 'medication'")
+    if (readOptions?.activeOnly) clauses.push('active = 1')
+    const row = z.object({
+      code: z.string(),
+      config_json: z.string(),
+      name_zh: z.string(),
+    }).optional().parse(
+      db.driver.prepare(`
+        SELECT code, name_zh, config_json
+        FROM outpatient_catalog
+        WHERE ${clauses.join(' AND ')}
+      `).get(context.workspaceId, context.epoch, catalogItemId),
+    )
+    if (row === undefined) return undefined
+    return {
+      code: row.code,
+      configJson: row.config_json,
+      nameZh: row.name_zh,
+    }
   }
 
   const factLedger = new ClinicalFactLedgerService({
@@ -298,14 +286,16 @@ export function createEphemeralExamHarness(
     outpatientContext: outpatient,
     readPort: createLocalSourceIngestionReadAdapter(db),
   })
-  const scores = new ClinicalScoreService({
-    clinicalData,
+  const scores = options.examScorer.createEphemeralScorer({
     commands,
+    database: db,
     factLedger,
     fhir,
-    medicationCatalog,
-    outpatientData: outpatient,
-    repository: new CdsRepository(db),
+    outpatientContext: outpatient,
+    readMedication,
+    readOutpatientCaseSnapshot,
+    readOutpatientTriageChiefComplaint,
+    standardMedicationSafety,
   })
   void options.referenceData
 

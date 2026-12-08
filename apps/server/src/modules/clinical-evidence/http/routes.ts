@@ -1,5 +1,4 @@
 import { recordClinicalFactVerificationBodySchema } from '@clinmesh/contracts/clinical-fact-ledger'
-import { clinicalPromptDismissBodySchema } from '@clinmesh/contracts/clinical-prompt-cards'
 import {
   diseasePackSlugSchema,
   diseasePackToggleBodySchema,
@@ -31,166 +30,48 @@ import {
   ExpectedVersionConflictError,
   FhirRepositoryError,
   WorkspaceContextError,
-  type ActorContext,
 } from '../../../kernel/index.ts'
-import { ClinicalQualityError, ClinicalQualityReadError } from '../../cds/index.ts'
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
-import { InpatientError } from '../../inpatient/ports.ts'
-import { WorkflowError } from '../../outpatient/ports.ts'
+import { buildFactQueryFromHttp } from '../application/clinical-fact-ledger-service.ts'
 import {
   ClinicalFactLedgerError,
-  buildFactQueryFromHttp,
-} from '../application/clinical-fact-ledger-service.ts'
-import { ClinicalPromptCardError } from '../application/clinical-prompt-card-service.ts'
-import { DiseasePackExamGateError } from '../application/disease-pack-exam-service.ts'
-import { DiseasePackRuntimeError } from '../application/disease-pack-runtime-service.ts'
-import { KnowledgePipelineError } from '../application/knowledge-pipeline-service.ts'
-import { KnowledgeSemanticError } from '../application/knowledge-semantic-service.ts'
-import { LocalSourceIngestionError } from '../application/local-source-ingestion-service.ts'
+  DiseasePackExamGateError,
+  DiseasePackRuntimeError,
+  KnowledgePipelineError,
+  KnowledgeSemanticError,
+  LocalSourceIngestionError,
+} from '../domain/errors.ts'
+import type { ClinicalEvidenceRouterPort } from '../ports.ts'
 
-export interface CaseSimulationDsapRouterPort {
-  readOutpatientClinicalFactLedger(
-    context: ActorContext,
-    caseId: string,
-    filter: ReturnType<typeof buildFactQueryFromHttp>,
-  ): unknown
-  recordOutpatientClinicalFactVerification(input: {
-    context: ActorContext
-    caseId: string
-    body: z.infer<typeof recordClinicalFactVerificationBodySchema>
-    idempotencyKey: string
-  }): unknown
-  readInpatientClinicalFactLedger(
-    context: ActorContext,
-    admissionId: string,
-    filter: ReturnType<typeof buildFactQueryFromHttp>,
-  ): unknown
-  recordInpatientClinicalFactVerification(
-    context: ActorContext,
-    admissionId: string,
-    body: z.infer<typeof recordClinicalFactVerificationBodySchema>,
-    idempotencyKey: string,
-  ): unknown
-  ingestLocalBatch(input: {
-    context: ActorContext
-    body: z.infer<typeof ingestLocalSourceBatchRequestSchema>
-    idempotencyKey: string
-  }): unknown
-  listIdentityQuarantine(
-    context: ActorContext,
-    query: z.infer<typeof listIdentityQuarantineQuerySchema>,
-  ): unknown
-  confirmIdentityQuarantineMerge(input: {
-    context: ActorContext
-    candidateId: string
-    body: z.infer<typeof confirmIdentityQuarantineMergeBodySchema>
-    idempotencyKey: string
-  }): unknown
-  listDiseasePackCatalog(context: ActorContext): unknown
-  runDiseasePackExamSuite(
-    administrator: ActorContext,
-    input: z.infer<typeof adminDiseasePackExamRunInputSchema>,
-  ): Promise<unknown>
-  activateDiseasePackWithGate(
-    administrator: ActorContext,
-    input: z.infer<typeof adminDiseasePackActivateBodySchema> & { packId: string },
-    idempotencyKey: string,
-  ): unknown
-  readOutpatientDiseasePacks(context: ActorContext, caseId: string): unknown
-  toggleOutpatientDiseasePack(
-    context: ActorContext,
-    caseId: string,
-    packId: string,
-    body: z.infer<typeof diseasePackToggleBodySchema>,
-    idempotencyKey: string,
-  ): unknown
-  readOutpatientDiseasePackTaskReadiness(
-    context: ActorContext,
-    caseId: string,
-    packId: string,
-    taskId: string,
-  ): unknown
-  readOutpatientDiseasePackTaskFacts(
-    context: ActorContext,
-    caseId: string,
-    packId: string,
-    taskId: string,
-  ): unknown
-  authorizeOutpatientDiseasePackTool(input: {
-    context: ActorContext
-    caseId: string
-    packId: string
-    rawBody: z.infer<typeof diseasePackToolAuthorizeBodySchema>
-  }): unknown
-  readOutpatientDiseasePackKnowledge(
-    context: ActorContext,
-    caseId: string,
-    packId: string,
-    query: Record<string, string>,
-  ): unknown
-  readInpatientDiseasePacks(context: ActorContext, admissionId: string): unknown
-  toggleInpatientDiseasePack(
-    context: ActorContext,
-    admissionId: string,
-    packId: string,
-    body: z.infer<typeof diseasePackToggleBodySchema>,
-    idempotencyKey: string,
-  ): unknown
-  readInpatientDiseasePackTaskReadiness(
-    context: ActorContext,
-    admissionId: string,
-    packId: string,
-    taskId: string,
-  ): unknown
-  readInpatientDiseasePackTaskFacts(
-    context: ActorContext,
-    admissionId: string,
-    packId: string,
-    taskId: string,
-  ): unknown
-  authorizeInpatientDiseasePackTool(input: {
-    context: ActorContext
-    admissionId: string
-    packId: string
-    rawBody: z.infer<typeof diseasePackToolAuthorizeBodySchema>
-  }): unknown
-  readInpatientDiseasePackKnowledge(
-    context: ActorContext,
-    admissionId: string,
-    packId: string,
-    query: Record<string, string>,
-  ): unknown
-  readOutpatientClinicalPrompts(
-    context: ActorContext,
-    caseId: string,
-    query: Record<string, string>,
-  ): unknown
-  dismissOutpatientClinicalPrompt(
-    context: ActorContext,
-    input: z.infer<typeof clinicalPromptDismissBodySchema> & { cardId: string; caseId: string },
-    idempotencyKey: string,
-  ): unknown
-  readInpatientClinicalPrompts(
-    context: ActorContext,
-    admissionId: string,
-    query: Record<string, string>,
-  ): unknown
-  dismissInpatientClinicalPrompt(
-    context: ActorContext,
-    input: z.infer<typeof clinicalPromptDismissBodySchema> & { admissionId: string; cardId: string },
-    idempotencyKey: string,
-  ): unknown
-  readConceptVocabularyCatalog(context: ActorContext, query: Record<string, string>): unknown
-  runKnowledgeClaimDraftPipeline(context: ActorContext, rawBody: unknown): unknown
-  buildGuidelineDiffReport(context: ActorContext, rawBody: unknown): unknown
-  adjudicateGuidelineConflict(context: ActorContext, rawBody: unknown): unknown
-  buildConceptMappingImpactReport(context: ActorContext, rawBody: unknown): unknown
-  searchGuidelinesWithSynonyms(context: ActorContext, rawBody: unknown): unknown
+export interface ClinicalEvidenceRouterDeps {
+  readonly identity: IdentityPort
+  readonly clinicalEvidence: ClinicalEvidenceRouterPort
 }
 
-export interface CaseSimulationDsapRouterDeps {
-  readonly identity: IdentityPort
-  readonly dsap: CaseSimulationDsapRouterPort
+type HttpErrorStatus = 400 | 403 | 404 | 409 | 503
+
+interface CodedHttpError extends Error {
+  readonly check?: unknown
+  readonly clinicalQuality?: unknown
+  readonly code: string
+  readonly conflict?: unknown
+  readonly reason?: string
+  readonly status: HttpErrorStatus
+}
+
+function isCodedHttpError(error: unknown): error is CodedHttpError {
+  if (!(error instanceof Error)) return false
+  const candidate = error as Partial<CodedHttpError>
+  return (
+    typeof candidate.code === 'string'
+    && (
+      candidate.status === 400
+      || candidate.status === 403
+      || candidate.status === 404
+      || candidate.status === 409
+      || candidate.status === 503
+    )
+  )
 }
 
 const verificationRequestBodySchema = z.union([
@@ -235,7 +116,7 @@ function unwrapOfflineBody(raw: unknown): unknown {
   return raw
 }
 
-function dsapErrorResponse(
+function clinicalEvidenceErrorResponse(
   context: Context,
   error: unknown,
   invalidInputMessage?: string,
@@ -262,12 +143,6 @@ function dsapErrorResponse(
         : 400
     return context.json(apiErrorBody(context, error.code, error.message), status)
   }
-  if (error instanceof ClinicalQualityError) {
-    return context.json(
-      apiErrorBody(context, error.code, error.message, undefined, undefined, error.check),
-      error.status,
-    )
-  }
   if (error instanceof DiseasePackExamGateError) {
     return context.json(
       apiErrorBody(context, error.code, error.message, undefined, undefined, undefined, error.details),
@@ -277,30 +152,36 @@ function dsapErrorResponse(
   if (
     error instanceof IdentityError
     || error instanceof ClinicalFactLedgerError
-    || error instanceof ClinicalPromptCardError
     || error instanceof LocalSourceIngestionError
     || error instanceof DiseasePackRuntimeError
     || error instanceof KnowledgePipelineError
     || error instanceof KnowledgeSemanticError
-    || error instanceof ClinicalQualityReadError
-    || error instanceof InpatientError
-    || error instanceof WorkflowError
     || error instanceof CommandReceiptNotFoundError
   ) {
     return context.json(apiErrorBody(
       context,
       error.code,
       error.message,
-      error instanceof WorkflowError ? error.conflict : undefined,
-      error instanceof WorkflowError
-        || error instanceof InpatientError
-        || error instanceof DiseasePackRuntimeError
+      undefined,
+      error instanceof DiseasePackRuntimeError
         || error instanceof KnowledgePipelineError
         || error instanceof KnowledgeSemanticError
         ? error.reason
         : undefined,
-      error instanceof WorkflowError || error instanceof InpatientError ? error.clinicalQuality : undefined,
     ), error.status)
+  }
+  if (isCodedHttpError(error)) {
+    return context.json(
+      apiErrorBody(
+        context,
+        error.code,
+        error.message,
+        error.conflict,
+        error.reason,
+        error.clinicalQuality ?? error.check,
+      ),
+      error.status,
+    )
   }
   if (
     error instanceof CommandConflictError
@@ -313,16 +194,16 @@ function dsapErrorResponse(
   throw error
 }
 
-export function createCaseSimulationDsapRouter(deps: CaseSimulationDsapRouterDeps): Hono {
+export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): Hono {
   const router = new Hono()
-  const { identity, dsap } = deps
+  const { identity, clinicalEvidence } = deps
   const resolveActor = (context: Context) => identity.resolveRequestActor(
     context.req.raw.headers,
     context.req.raw.method,
     context.req.path,
   )
 
-  // ── Inpatient DSAP Routes ──────────────────────────────────────────────────
+  // ── Inpatient Clinical Evidence & Disease Pack Routes ─────────────────────
 
   router.get('/api/his/v1/inpatient/admissions/:admissionId/clinical-fact-ledger', async (context) => {
     try {
@@ -330,13 +211,13 @@ export function createCaseSimulationDsapRouter(deps: CaseSimulationDsapRouterDep
         single: context.req.query(),
         multi: key => context.req.queries(key),
       })
-      return context.json(dsap.readInpatientClinicalFactLedger(
+      return context.json(clinicalEvidence.readInpatientClinicalFactLedger(
         await resolveActor(context),
         context.req.param('admissionId'),
         filter,
       ))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
@@ -344,55 +225,25 @@ export function createCaseSimulationDsapRouter(deps: CaseSimulationDsapRouterDep
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = verificationRequestBodySchema.parse(await context.req.json())
-      return context.json(dsap.recordInpatientClinicalFactVerification(
+      return context.json(clinicalEvidence.recordInpatientClinicalFactVerification(
         await resolveActor(context),
         context.req.param('admissionId'),
         body,
         requestIdempotencyKey(context),
       ))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
   router.get('/api/his/v1/inpatient/admissions/:admissionId/disease-packs', async (context) => {
     try {
-      return context.json(dsap.readInpatientDiseasePacks(
+      return context.json(clinicalEvidence.readInpatientDiseasePacks(
         await resolveActor(context),
         context.req.param('admissionId'),
       ))
     } catch (error) {
-      return dsapErrorResponse(context, error)
-    }
-  })
-
-  router.get('/api/his/v1/inpatient/admissions/:admissionId/clinical-prompts', async (context) => {
-    try {
-      return context.json(dsap.readInpatientClinicalPrompts(
-        await resolveActor(context),
-        context.req.param('admissionId'),
-        context.req.query(),
-      ))
-    } catch (error) {
-      return dsapErrorResponse(context, error)
-    }
-  })
-
-  router.post('/api/his/v1/inpatient/admissions/:admissionId/clinical-prompts/:cardId/dismiss', async (context) => {
-    try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      const body = z.object({ input: clinicalPromptDismissBodySchema }).strict().parse(await context.req.json())
-      return context.json(dsap.dismissInpatientClinicalPrompt(
-        await resolveActor(context),
-        {
-          ...body.input,
-          admissionId: context.req.param('admissionId'),
-          cardId: context.req.param('cardId'),
-        },
-        requestIdempotencyKey(context),
-      ))
-    } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
@@ -400,7 +251,7 @@ export function createCaseSimulationDsapRouter(deps: CaseSimulationDsapRouterDep
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = diseasePackToggleRequestBodySchema.parse(await context.req.json())
-      return context.json(dsap.toggleInpatientDiseasePack(
+      return context.json(clinicalEvidence.toggleInpatientDiseasePack(
         await resolveActor(context),
         context.req.param('admissionId'),
         diseasePackSlugSchema.parse(context.req.param('packId')),
@@ -408,33 +259,33 @@ export function createCaseSimulationDsapRouter(deps: CaseSimulationDsapRouterDep
         requestIdempotencyKey(context),
       ))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
   router.get('/api/his/v1/inpatient/admissions/:admissionId/disease-packs/:packId/tasks/:taskId/readiness', async (context) => {
     try {
-      return context.json(dsap.readInpatientDiseasePackTaskReadiness(
+      return context.json(clinicalEvidence.readInpatientDiseasePackTaskReadiness(
         await resolveActor(context),
         context.req.param('admissionId'),
         diseasePackSlugSchema.parse(context.req.param('packId')),
         context.req.param('taskId'),
       ))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
   router.get('/api/his/v1/inpatient/admissions/:admissionId/disease-packs/:packId/tasks/:taskId/facts', async (context) => {
     try {
-      return context.json(dsap.readInpatientDiseasePackTaskFacts(
+      return context.json(clinicalEvidence.readInpatientDiseasePackTaskFacts(
         await resolveActor(context),
         context.req.param('admissionId'),
         diseasePackSlugSchema.parse(context.req.param('packId')),
         context.req.param('taskId'),
       ))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
@@ -442,37 +293,37 @@ export function createCaseSimulationDsapRouter(deps: CaseSimulationDsapRouterDep
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = diseasePackToolAuthorizeRequestBodySchema.parse(await context.req.json())
-      return context.json(dsap.authorizeInpatientDiseasePackTool({
+      return context.json(clinicalEvidence.authorizeInpatientDiseasePackTool({
         context: await resolveActor(context),
         admissionId: context.req.param('admissionId'),
         packId: diseasePackSlugSchema.parse(context.req.param('packId')),
         rawBody: body,
       }))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
   router.get('/api/his/v1/inpatient/admissions/:admissionId/disease-packs/:packId/knowledge', async (context) => {
     try {
-      return context.json(dsap.readInpatientDiseasePackKnowledge(
+      return context.json(clinicalEvidence.readInpatientDiseasePackKnowledge(
         await resolveActor(context),
         context.req.param('admissionId'),
         diseasePackSlugSchema.parse(context.req.param('packId')),
         context.req.query(),
       ))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
-  // ── Catalog, Admin Exam Gate & Offline Knowledge Pipeline ──────────────────
+  // ── Catalog, Admin Exam Gate & Offline Knowledge Pipeline ─────────────────
 
   router.get('/api/his/v1/catalogs/disease-packs', async (context) => {
     try {
-      return context.json(dsap.listDiseasePackCatalog(await resolveActor(context)))
+      return context.json(clinicalEvidence.listDiseasePackCatalog(await resolveActor(context)))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
@@ -487,9 +338,9 @@ export function createCaseSimulationDsapRouter(deps: CaseSimulationDsapRouterDep
       const rawText = await context.req.text()
       const rawBody: unknown = rawText.trim().length === 0 ? {} : JSON.parse(rawText)
       const parsed = adminDiseasePackExamRunInputSchema.parse(unwrapOfflineBody(rawBody))
-      return context.json(await dsap.runDiseasePackExamSuite(administrator, parsed))
+      return context.json(await clinicalEvidence.runDiseasePackExamSuite(administrator, parsed))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
@@ -505,24 +356,24 @@ export function createCaseSimulationDsapRouter(deps: CaseSimulationDsapRouterDep
       const rawText = await context.req.text()
       const rawBody: unknown = rawText.trim().length === 0 ? {} : JSON.parse(rawText)
       const body = adminDiseasePackActivateBodySchema.parse(unwrapOfflineBody(rawBody))
-      return context.json(dsap.activateDiseasePackWithGate(
+      return context.json(clinicalEvidence.activateDiseasePackWithGate(
         administrator,
         { ...body, packId },
         requestIdempotencyKey(context),
       ))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
   router.get('/api/his/v1/catalogs/concept-vocabulary', async (context) => {
     try {
-      return context.json(dsap.readConceptVocabularyCatalog(
+      return context.json(clinicalEvidence.readConceptVocabularyCatalog(
         await resolveActor(context),
         context.req.query(),
       ))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
@@ -530,9 +381,9 @@ export function createCaseSimulationDsapRouter(deps: CaseSimulationDsapRouterDep
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const rawBody = unwrapOfflineBody(await context.req.json())
-      return context.json(dsap.runKnowledgeClaimDraftPipeline(await resolveActor(context), rawBody))
+      return context.json(clinicalEvidence.runKnowledgeClaimDraftPipeline(await resolveActor(context), rawBody))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
@@ -540,9 +391,9 @@ export function createCaseSimulationDsapRouter(deps: CaseSimulationDsapRouterDep
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const rawBody = unwrapOfflineBody(await context.req.json())
-      return context.json(dsap.buildGuidelineDiffReport(await resolveActor(context), rawBody))
+      return context.json(clinicalEvidence.buildGuidelineDiffReport(await resolveActor(context), rawBody))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
@@ -550,9 +401,9 @@ export function createCaseSimulationDsapRouter(deps: CaseSimulationDsapRouterDep
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const rawBody = unwrapOfflineBody(await context.req.json())
-      return context.json(dsap.adjudicateGuidelineConflict(await resolveActor(context), rawBody))
+      return context.json(clinicalEvidence.adjudicateGuidelineConflict(await resolveActor(context), rawBody))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
@@ -560,9 +411,9 @@ export function createCaseSimulationDsapRouter(deps: CaseSimulationDsapRouterDep
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const rawBody = unwrapOfflineBody(await context.req.json())
-      return context.json(dsap.buildConceptMappingImpactReport(await resolveActor(context), rawBody))
+      return context.json(clinicalEvidence.buildConceptMappingImpactReport(await resolveActor(context), rawBody))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
@@ -570,13 +421,13 @@ export function createCaseSimulationDsapRouter(deps: CaseSimulationDsapRouterDep
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const rawBody = unwrapOfflineBody(await context.req.json())
-      return context.json(dsap.searchGuidelinesWithSynonyms(await resolveActor(context), rawBody))
+      return context.json(clinicalEvidence.searchGuidelinesWithSynonyms(await resolveActor(context), rawBody))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
-  // ── Outpatient Fact Ledger, Local Ingestion, Disease Packs & Prompts ───────
+  // ── Outpatient Fact Ledger, Local Ingestion, Quarantine & Disease Packs ───
 
   router.get('/api/his/v1/outpatient/cases/:caseId/clinical-fact-ledger', async (context) => {
     try {
@@ -584,13 +435,13 @@ export function createCaseSimulationDsapRouter(deps: CaseSimulationDsapRouterDep
         single: context.req.query(),
         multi: key => context.req.queries(key),
       })
-      return context.json(dsap.readOutpatientClinicalFactLedger(
+      return context.json(clinicalEvidence.readOutpatientClinicalFactLedger(
         await resolveActor(context),
         context.req.param('caseId'),
         filter,
       ))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
@@ -598,37 +449,37 @@ export function createCaseSimulationDsapRouter(deps: CaseSimulationDsapRouterDep
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = verificationRequestBodySchema.parse(await context.req.json())
-      return context.json(dsap.recordOutpatientClinicalFactVerification({
+      return context.json(clinicalEvidence.recordOutpatientClinicalFactVerification({
         context: await resolveActor(context),
         caseId: context.req.param('caseId'),
         body,
         idempotencyKey: requestIdempotencyKey(context),
       }))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
-  router.post('/api/sim/v1/local-ingestion/batches', async (context) => {
+  router.post('/api/his/v1/local-ingestion/batches', async (context) => {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = ingestLocalBatchRequestBodySchema.parse(await context.req.json())
-      return context.json(dsap.ingestLocalBatch({
+      return context.json(clinicalEvidence.ingestLocalBatch({
         context: await resolveActor(context),
         body,
         idempotencyKey: requestIdempotencyKey(context),
       }))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
   router.get('/api/his/v1/identity-quarantine', async (context) => {
     try {
       const query = listIdentityQuarantineQuerySchema.parse(context.req.query())
-      return context.json(dsap.listIdentityQuarantine(await resolveActor(context), query))
+      return context.json(clinicalEvidence.listIdentityQuarantine(await resolveActor(context), query))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
@@ -636,25 +487,25 @@ export function createCaseSimulationDsapRouter(deps: CaseSimulationDsapRouterDep
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = confirmQuarantineMergeRequestBodySchema.parse(await context.req.json())
-      return context.json(dsap.confirmIdentityQuarantineMerge({
+      return context.json(clinicalEvidence.confirmIdentityQuarantineMerge({
         context: await resolveActor(context),
         candidateId: context.req.param('candidateId'),
         body,
         idempotencyKey: requestIdempotencyKey(context),
       }))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
   router.get('/api/his/v1/outpatient/cases/:caseId/disease-packs', async (context) => {
     try {
-      return context.json(dsap.readOutpatientDiseasePacks(
+      return context.json(clinicalEvidence.readOutpatientDiseasePacks(
         await resolveActor(context),
         context.req.param('caseId'),
       ))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
@@ -662,7 +513,7 @@ export function createCaseSimulationDsapRouter(deps: CaseSimulationDsapRouterDep
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = diseasePackToggleRequestBodySchema.parse(await context.req.json())
-      return context.json(dsap.toggleOutpatientDiseasePack(
+      return context.json(clinicalEvidence.toggleOutpatientDiseasePack(
         await resolveActor(context),
         context.req.param('caseId'),
         diseasePackSlugSchema.parse(context.req.param('packId')),
@@ -670,33 +521,33 @@ export function createCaseSimulationDsapRouter(deps: CaseSimulationDsapRouterDep
         requestIdempotencyKey(context),
       ))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
   router.get('/api/his/v1/outpatient/cases/:caseId/disease-packs/:packId/tasks/:taskId/readiness', async (context) => {
     try {
-      return context.json(dsap.readOutpatientDiseasePackTaskReadiness(
+      return context.json(clinicalEvidence.readOutpatientDiseasePackTaskReadiness(
         await resolveActor(context),
         context.req.param('caseId'),
         diseasePackSlugSchema.parse(context.req.param('packId')),
         context.req.param('taskId'),
       ))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
   router.get('/api/his/v1/outpatient/cases/:caseId/disease-packs/:packId/tasks/:taskId/facts', async (context) => {
     try {
-      return context.json(dsap.readOutpatientDiseasePackTaskFacts(
+      return context.json(clinicalEvidence.readOutpatientDiseasePackTaskFacts(
         await resolveActor(context),
         context.req.param('caseId'),
         diseasePackSlugSchema.parse(context.req.param('packId')),
         context.req.param('taskId'),
       ))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
@@ -704,57 +555,27 @@ export function createCaseSimulationDsapRouter(deps: CaseSimulationDsapRouterDep
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = diseasePackToolAuthorizeRequestBodySchema.parse(await context.req.json())
-      return context.json(dsap.authorizeOutpatientDiseasePackTool({
+      return context.json(clinicalEvidence.authorizeOutpatientDiseasePackTool({
         context: await resolveActor(context),
         caseId: context.req.param('caseId'),
         packId: diseasePackSlugSchema.parse(context.req.param('packId')),
         rawBody: body,
       }))
     } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 
   router.get('/api/his/v1/outpatient/cases/:caseId/disease-packs/:packId/knowledge', async (context) => {
     try {
-      return context.json(dsap.readOutpatientDiseasePackKnowledge(
+      return context.json(clinicalEvidence.readOutpatientDiseasePackKnowledge(
         await resolveActor(context),
         context.req.param('caseId'),
         diseasePackSlugSchema.parse(context.req.param('packId')),
         context.req.query(),
       ))
     } catch (error) {
-      return dsapErrorResponse(context, error)
-    }
-  })
-
-  router.get('/api/his/v1/doctor/cases/:caseId/clinical-prompts', async (context) => {
-    try {
-      return context.json(dsap.readOutpatientClinicalPrompts(
-        await resolveActor(context),
-        context.req.param('caseId'),
-        context.req.query(),
-      ))
-    } catch (error) {
-      return dsapErrorResponse(context, error)
-    }
-  })
-
-  router.post('/api/his/v1/doctor/cases/:caseId/clinical-prompts/:cardId/dismiss', async (context) => {
-    try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      const body = z.object({ input: clinicalPromptDismissBodySchema }).strict().parse(await context.req.json())
-      return context.json(dsap.dismissOutpatientClinicalPrompt(
-        await resolveActor(context),
-        {
-          ...body.input,
-          cardId: context.req.param('cardId'),
-          caseId: context.req.param('caseId'),
-        },
-        requestIdempotencyKey(context),
-      ))
-    } catch (error) {
-      return dsapErrorResponse(context, error)
+      return clinicalEvidenceErrorResponse(context, error)
     }
   })
 

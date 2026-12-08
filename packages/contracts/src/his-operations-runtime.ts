@@ -36,6 +36,8 @@ import {
 import {
   confirmIdentityQuarantineMergeInputSchema,
   confirmIdentityQuarantineMergeResponseSchema,
+  ingestLocalSourceBatchRequestSchema,
+  ingestLocalSourceBatchResponseSchema,
   listIdentityQuarantineQuerySchema,
   listIdentityQuarantineResponseSchema,
 } from './local-source-ingestion.ts'
@@ -1388,6 +1390,23 @@ const rawOperationRuntimeDefinitions = [
     id: 'registration.synthetic-case.start',
     input: startSyntheticCaseOperationInputSchema,
     output: commandResponseSchema(startSyntheticCaseResultSchema),
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/local-ingestion/batches',
+      encodeBody: (raw) => {
+        const parsed = z.object({
+          batch: ingestLocalSourceBatchRequestSchema,
+        }).strict().parse(raw)
+        return { input: parsed.batch }
+      },
+    },
+    id: 'local-ingestion.batch.ingest',
+    input: z.object({
+      batch: ingestLocalSourceBatchRequestSchema,
+    }).strict(),
+    output: ingestLocalSourceBatchResponseSchema,
   },
   {
     http: {

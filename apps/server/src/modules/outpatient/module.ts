@@ -5,11 +5,16 @@ import {
 } from '../../kernel/index.ts'
 import { BILLING_PORT } from '../billing/ports.ts'
 import { CDS_PORT } from '../cds/ports.ts'
+import {
+  OUTPATIENT_SUBJECT_RESOLVER_PORT,
+  type OutpatientSubjectResolverPort,
+} from '../clinical-evidence/ports.ts'
 import { DIAGNOSTICS_PORT, DIAGNOSTICS_REPORT_PUBLISHED_HOOK } from '../diagnostics/ports.ts'
 import { HOSPITAL_CATALOG_PORT } from '../hospital-catalog/ports.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
 import { PHARMACY_PORT } from '../pharmacy/ports.ts'
 import { createOutpatientRouter } from './http/routes.ts'
+import { OutpatientCaseRepository } from './infra/outpatient-case-repository.ts'
 import {
   OUTPATIENT_CONSULTATION_STARTED_EVENT,
   OUTPATIENT_DIAGNOSIS_CONFIRMED_EVENT,
@@ -35,7 +40,7 @@ const OUTPATIENT_MODULE_METADATA = {
   worlds: ['sandbox', 'live'],
   requires: ['identity', 'hospital-catalog', 'cds', 'diagnostics', 'pharmacy', 'billing'],
   ownedTables: OUTPATIENT_OWNED_TABLES,
-  providesPorts: [OUTPATIENT_PORT],
+  providesPorts: [OUTPATIENT_PORT, OUTPATIENT_SUBJECT_RESOLVER_PORT],
   consumesPorts: [
     IDENTITY_PORT,
     HOSPITAL_CATALOG_PORT,
@@ -46,6 +51,34 @@ const OUTPATIENT_MODULE_METADATA = {
   ],
   subscribesHooks: [DIAGNOSTICS_REPORT_PUBLISHED_HOOK],
 } as const satisfies Omit<ModuleDefinition, 'register'>
+
+function createOutpatientSubjectResolver(
+  context: Parameters<ModuleDefinition['register']>[0],
+): OutpatientSubjectResolverPort {
+  const cases = context.unitOfWork === undefined
+    ? undefined
+    : new OutpatientCaseRepository(context.unitOfWork.database)
+  return {
+    resolveOutpatientSubject(scope, caseId) {
+      if (cases === undefined) return undefined
+      const row = cases.findCaseById(scope, caseId)
+      if (row === undefined) return undefined
+      const arrivedAt = cases.findCaseArrivedAt(scope, caseId)
+      const revisitSourceCaseId = cases.findOutpatientCaseSourceId(scope, caseId)
+      return {
+        caseId: row.case_id,
+        encounterId: row.encounter_id,
+        patientId: row.patient_id,
+        ...(arrivedAt === undefined ? {} : { arrivedAt }),
+        ...(revisitSourceCaseId === undefined ? {} : { revisitSourceCaseId }),
+      }
+    },
+    listPatientOutpatientEncounters(scope, patientId) {
+      if (cases === undefined) return []
+      return cases.listPatientOutpatientEncounters(scope, patientId)
+    },
+  }
+}
 
 function registerOutpatientDomainEvents(
   context: Parameters<ModuleDefinition['register']>[0],
@@ -106,6 +139,11 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions): 
     ...OUTPATIENT_MODULE_METADATA,
     register(context) {
       context.ports.register(OUTPATIENT_PORT, options.outpatient, { providerModuleId: 'outpatient' })
+      context.ports.register(
+        OUTPATIENT_SUBJECT_RESOLVER_PORT,
+        createOutpatientSubjectResolver(context),
+        { providerModuleId: 'outpatient' },
+      )
 
       const identity = context.ports.resolve(IDENTITY_PORT)
       context.ports.resolve(HOSPITAL_CATALOG_PORT)
@@ -154,6 +192,13 @@ export const outpatientModule: ModuleDefinition = {
     context.ports.resolve(PHARMACY_PORT)
     context.ports.resolve(BILLING_PORT)
     const outpatient = context.ports.resolve(OUTPATIENT_PORT)
+    if (!context.ports.has(OUTPATIENT_SUBJECT_RESOLVER_PORT)) {
+      context.ports.register(
+        OUTPATIENT_SUBJECT_RESOLVER_PORT,
+        createOutpatientSubjectResolver(context),
+        { providerModuleId: 'outpatient' },
+      )
+    }
 
     registerOutpatientDomainEvents(context, outpatient)
 

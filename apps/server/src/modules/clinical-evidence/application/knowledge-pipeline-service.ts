@@ -36,22 +36,12 @@ import {
   type CommandExecutor,
   type RepositoryContext,
 } from '../../../kernel/index.ts'
-import { InpatientAdmissionRepository } from '../../inpatient/index.ts'
-import type { DsapOutpatientContext } from '../ports.ts'
+import { KnowledgePipelineError } from '../domain/errors.ts'
+import type { DsapOutpatientContext, InpatientSubjectResolverPort } from '../ports.ts'
 import type { ClinicalFactLedgerService } from './clinical-fact-ledger-service.ts'
 import type { DiseasePackRuntimeService } from './disease-pack-runtime-service.ts'
 
-export class KnowledgePipelineError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-    readonly status: 400 | 403 | 404 | 409 = 400,
-    readonly reason?: string,
-  ) {
-    super(message)
-    this.name = 'KnowledgePipelineError'
-  }
-}
+export { KnowledgePipelineError }
 
 export interface KnowledgePipelineReadPort {
   findInpatientAdmissionPatientId(
@@ -66,6 +56,7 @@ export interface KnowledgePipelineServiceOptions {
   diseasePacks: DiseasePackRuntimeService
   factLedger: ClinicalFactLedgerService
   guidelines?: GuidelineCorpus
+  inpatientSubjectResolver?: InpatientSubjectResolverPort
   outpatientContext: DsapOutpatientContext
   readPort?: KnowledgePipelineReadPort
   registeredReviewers?: readonly ClinicalReviewerRecord[]
@@ -110,7 +101,7 @@ export class KnowledgePipelineService {
   readonly #diseasePacks: DiseasePackRuntimeService
   readonly #factLedger: ClinicalFactLedgerService
   readonly #guidelines: GuidelineCorpus | undefined
-  readonly #inpatientAdmissions: InpatientAdmissionRepository
+  #inpatientSubjectResolver: InpatientSubjectResolverPort | undefined
   readonly #outpatient: DsapOutpatientContext
   readonly #readPort: KnowledgePipelineReadPort | undefined
   readonly #registeredReviewers: readonly ClinicalReviewerRecord[]
@@ -121,11 +112,15 @@ export class KnowledgePipelineService {
     this.#diseasePacks = options.diseasePacks
     this.#factLedger = options.factLedger
     this.#guidelines = options.guidelines
-    this.#inpatientAdmissions = new InpatientAdmissionRepository(options.database)
+    this.#inpatientSubjectResolver = options.inpatientSubjectResolver
     this.#outpatient = options.outpatientContext
     this.#readPort = options.readPort
     this.#registeredReviewers = options.registeredReviewers ?? []
     this.#workspaces = new WorkspaceRepository(options.database)
+  }
+
+  attachInpatientSubjectResolver(resolver: InpatientSubjectResolverPort | undefined): void {
+    this.#inpatientSubjectResolver = resolver
   }
 
   #assertOfflineAdministrator(context: ActorContext): void {
@@ -344,9 +339,8 @@ export class KnowledgePipelineService {
           { asOf: virtualNow, includeSuperseded: false },
         )
       } else if (input.admissionId !== undefined) {
-        const inpatientPatientId = this.#readPort !== undefined
-          ? this.#readPort.findInpatientAdmissionPatientId(context, input.admissionId)
-          : this.#inpatientAdmissions.findAdmission(context, input.admissionId)?.patient_id
+        const inpatientPatientId = this.#inpatientSubjectResolver?.resolveInpatientSubject(context, input.admissionId)?.patientId
+          ?? this.#readPort?.findInpatientAdmissionPatientId(context, input.admissionId)
         if (inpatientPatientId === undefined) {
           throw new KnowledgePipelineError('INPATIENT_NOT_FOUND', `未找到住院记录 ${input.admissionId}`, 404)
         }

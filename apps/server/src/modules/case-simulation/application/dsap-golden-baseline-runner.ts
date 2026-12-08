@@ -40,6 +40,7 @@ import type { JsonChatCompletionsProvider } from '../../../infrastructure/ai/ope
 import { GuidelineCorpus } from '../../../infrastructure/sqlite/guideline-corpus.ts'
 import { runReferenceDatabaseCli } from '../../../reference-database-cli.ts'
 import { listGuidelineTopicDefinitions, type GuidelineDocument } from '../../cds/index.ts'
+import type { DiseasePackGoldenBaselineProvider } from '../../clinical-evidence/ports.ts'
 import {
   createHospitalBaseline,
   syntheticNhcMedicalServiceSnapshot,
@@ -1069,3 +1070,20 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
 }
 
 export type DsapGoldenBaselineSnapshot = Awaited<ReturnType<typeof runDsapGoldenBaseline>>
+
+export function createCaseSimulationGoldenBaselineProvider(
+  createRuntime: DsapGoldenBaselineRuntimeFactory,
+): DiseasePackGoldenBaselineProvider {
+  const knownSourceCaseIds = new Set<string>([
+    ...compiledCardiorenalAuthoredCasePack.cases.map(item => item.definition.id),
+    ...listFrozenDsapGoldenCases().map(item => item.definition.id),
+  ])
+  return {
+    knownSourceCaseIds,
+    baselinePackContentHashes: [
+      compiledCardiorenalAuthoredCasePack.contentHash,
+      compiledDsapExtraGoldenCasePack.contentHash,
+    ],
+    runBaseline: () => runDsapGoldenBaseline({ createRuntime }),
+  }
+}

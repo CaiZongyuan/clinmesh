@@ -41,6 +41,7 @@ export const clinMeshModuleIdSchema = z.enum([
   'identity',
   'hospital-catalog',
   'data-governance',
+  'clinical-evidence',
   'cds',
   'diagnostics',
   'pharmacy',

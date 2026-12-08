@@ -257,7 +257,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     const missingOriginRes = await postRawJson(
       fixture,
       'admin',
-      '/api/sim/v1/local-ingestion/batches',
+      '/api/his/v1/local-ingestion/batches',
       {
         sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
         batchId: 'batch-rejected-origin',
@@ -290,7 +290,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     const doctorIngestForbidden = await postRawJson(
       fixture,
       'doctor',
-      '/api/sim/v1/local-ingestion/batches',
+      '/api/his/v1/local-ingestion/batches',
       {
         sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
         batchId: 'batch-forbidden-role',
@@ -320,7 +320,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     expect(doctorIngestForbidden.status).toBe(403)
 
     // Client-supplied ingestedAt, invalid calendar birthDate, and non-slug hospitalId MUST return 400
-    const badClientIngestedAtRes = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+    const badClientIngestedAtRes = await postRawJson(fixture, 'admin', '/api/his/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: 'batch-rejected-client-ingested-at',
       expectedItemCount: 1,
@@ -348,7 +348,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     })
     expect(badClientIngestedAtRes.status).toBe(400)
 
-    const badCalendarBirthDateRes = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+    const badCalendarBirthDateRes = await postRawJson(fixture, 'admin', '/api/his/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: 'batch-rejected-calendar',
       expectedItemCount: 1,
@@ -375,7 +375,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     })
     expect(badCalendarBirthDateRes.status).toBe(400)
 
-    const badHospitalSlugRes = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+    const badHospitalSlugRes = await postRawJson(fixture, 'admin', '/api/his/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       hospitalId: 'Invalid Hospital!',
       batchId: 'batch-rejected-hospital',
@@ -417,7 +417,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
       nationalId: '110101196406180035',
     })
 
-    const primaryRes = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+    const primaryRes = await postRawJson(fixture, 'admin', '/api/his/v1/local-ingestion/batches', {
       sourceSystemId: PRIMARY_LOCAL_SOURCE_SYSTEM_ID,
       batchId: 'batch-multi-primary',
       expectedItemCount: 4,
@@ -492,7 +492,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     expect(primaryIngest.identityCandidate.confidenceScore).toBeGreaterThanOrEqual(0.9)
     expect(primaryIngest.visibleInClinicalLedger).toBe(true)
 
-    const simV2Res = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+    const simV2Res = await postRawJson(fixture, 'admin', '/api/his/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: 'batch-multi-simv2',
       expectedItemCount: 4,
@@ -632,7 +632,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     expect(simV2Grace.missingInputs).not.toContain('elevatedCardiacBiomarker')
 
     // --- 3. Homonym & external/local ID collision with different birthDate MUST NEVER merge ---
-    const homonymRes = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+    const homonymRes = await postRawJson(fixture, 'admin', '/api/his/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: 'batch-homonym-collision',
       expectedItemCount: 1,
@@ -694,7 +694,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
       { externalReportId: 'chunk-rep-10', orderId: 'chunk-ord-10', analyte_local_code: 'LDL-C', analyte_label: '低密度脂蛋白', result_num: 3.1, uom_text: 'mmol/L', collected_ts: '2026-08-24T08:05:00+08:00', released_ts: '2026-08-24T09:09:00+08:00', report_status: 'final' as const, version: 1 },
     ]
 
-    const chunk1Res = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+    const chunk1Res = await postRawJson(fixture, 'admin', '/api/his/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: 'batch-chunk-ten',
       expectedItemCount: 10,
@@ -755,7 +755,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     expect(graceWhileIncomplete.missingInputs).toContain('elevatedCardiacBiomarker')
 
     // Deliver chunk 2 (remaining 4/10) -> batch becomes 'complete' and all 10 appear!
-    const chunk2Res = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+    const chunk2Res = await postRawJson(fixture, 'admin', '/api/his/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: 'batch-chunk-ten',
       expectedItemCount: 10,
@@ -806,7 +806,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     expect(graceComplete.missingInputs).not.toContain('elevatedCardiacBiomarker')
 
     // --- 5. Unlinked second-system patient below threshold -> quarantine until registrar/admin confirm-merge ---
-    const quarantinedIngestRes = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+    const quarantinedIngestRes = await postRawJson(fixture, 'admin', '/api/his/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: 'batch-quarantine',
       expectedItemCount: 1,
@@ -981,7 +981,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     expect(ledgerAfterMerge.facts[0]?.provenance.sourceSystemId).toBe(SIM_LIS_V2_SOURCE_SYSTEM_ID)
 
     // Subsequent batch with the same confirmed externalPatientId + matching demographics auto-matches
-    const followUpMatchedRes = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+    const followUpMatchedRes = await postRawJson(fixture, 'admin', '/api/his/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: 'batch-after-link',
       expectedItemCount: 1,
@@ -1021,7 +1021,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     expect(scoresText).not.toContain(caseTruthSentinel)
 
     // Reject-distinct keeps quarantined records excluded from patient ledger permanently
-    const rejectCandidateIngest = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+    const rejectCandidateIngest = await postRawJson(fixture, 'admin', '/api/his/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: 'batch-reject-case',
       expectedItemCount: 1,
@@ -1071,7 +1071,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
 
     // Shared batchId reused across multiple patients + a quarantined chunk must project each record strictly to its own matched patient
     const sharedBatchId = 'batch-shared-multi-patient'
-    const multiChunk1Res = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+    const multiChunk1Res = await postRawJson(fixture, 'admin', '/api/his/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: sharedBatchId,
       expectedItemCount: 3,
@@ -1098,7 +1098,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     })
     expect(multiChunk1Res.status).toBe(200)
 
-    const multiChunk2Res = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+    const multiChunk2Res = await postRawJson(fixture, 'admin', '/api/his/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: sharedBatchId,
       expectedItemCount: 3,
@@ -1125,7 +1125,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
     })
     expect(multiChunk2Res.status, await multiChunk2Res.clone().text()).toBe(200)
 
-    const multiChunk3Res = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+    const multiChunk3Res = await postRawJson(fixture, 'admin', '/api/his/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: sharedBatchId,
       expectedItemCount: 3,
@@ -1185,7 +1185,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
       targetVirtualTime: origIngestIso,
     })
 
-    const origIngestRes = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+    const origIngestRes = await postRawJson(fixture, 'admin', '/api/his/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: 'batch-retransmit-orig',
       expectedItemCount: 1,
@@ -1219,7 +1219,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
       targetVirtualTime: retryIngestIso,
     })
 
-    const retryIngestRes = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+    const retryIngestRes = await postRawJson(fixture, 'admin', '/api/his/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: 'batch-retransmit-retry',
       expectedItemCount: 1,
@@ -1285,7 +1285,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
       targetVirtualTime: part1TimeIso,
     })
     const incompleteBatchId = 'batch-split-cutoff'
-    const part1Res = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+    const part1Res = await postRawJson(fixture, 'admin', '/api/his/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: incompleteBatchId,
       expectedItemCount: 2,
@@ -1317,7 +1317,7 @@ describe('Intra-Hospital Second Source System, Patient Quarantine & Batch Comple
       expectedVirtualTime: part1TimeIso,
       targetVirtualTime: part2TimeIso,
     })
-    const part2Res = await postRawJson(fixture, 'admin', '/api/sim/v1/local-ingestion/batches', {
+    const part2Res = await postRawJson(fixture, 'admin', '/api/his/v1/local-ingestion/batches', {
       sourceSystemId: SIM_LIS_V2_SOURCE_SYSTEM_ID,
       batchId: incompleteBatchId,
       expectedItemCount: 2,

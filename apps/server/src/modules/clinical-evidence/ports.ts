@@ -1,0 +1,571 @@
+import type { visibleSourceClinicalSchema } from '@clinmesh/contracts/agent'
+import type {
+  ClinicalFactCategory,
+  ClinicalFactLedger,
+  ClinicalFactSubjectKind,
+  RecordClinicalFactVerificationBody,
+} from '@clinmesh/contracts/clinical-fact-ledger'
+import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
+import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
+import type {
+  DeduplicatedQuestionnaireItem,
+  DiseasePackRuntimeEntry,
+  EffectiveDiseasePack,
+  diseasePackToggleBodySchema,
+  diseasePackToolAuthorizeBodySchema,
+} from '@clinmesh/contracts/disease-pack'
+import type {
+  adminDiseasePackActivateBodySchema,
+  adminDiseasePackExamRunInputSchema,
+} from '@clinmesh/contracts/disease-pack-exam'
+import type { PackSourceSummary } from '@clinmesh/contracts/guideline-topics'
+import type {
+  confirmIdentityQuarantineMergeBodySchema,
+  ingestLocalSourceBatchRequestSchema,
+  listIdentityQuarantineQuerySchema,
+} from '@clinmesh/contracts/local-source-ingestion'
+import type { MedicationSafetyRule } from '@clinmesh/contracts/medication-safety'
+import type { FhirObservationLike } from '@clinmesh/core/clinical-fact-ledger'
+import type { z } from 'zod'
+import {
+  createPortToken,
+  type ActorContext,
+  type ClinMeshDatabase,
+  type CommandExecutor,
+  type FhirRepository,
+  type RepositoryContext,
+} from '../../kernel/index.ts'
+import {
+  createRequestScopedPassageVerifier,
+  type RequestGuidelineReadCache,
+} from './application/guideline-anchor-verifier.ts'
+import {
+  ClinicalFactLedgerError,
+  DiseasePackExamGateError,
+  DiseasePackRuntimeError,
+  KnowledgePipelineError,
+  KnowledgeSemanticError,
+  LocalSourceIngestionError,
+} from './domain/errors.ts'
+
+export {
+  ClinicalFactLedgerError,
+  DiseasePackExamGateError,
+  DiseasePackRuntimeError,
+  KnowledgePipelineError,
+  KnowledgeSemanticError,
+  LocalSourceIngestionError,
+  createRequestScopedPassageVerifier,
+  type RequestGuidelineReadCache,
+}
+
+// ── Subject & Host Structural Contracts ─────────────────────────────────────
+
+export interface ClinicalEvidenceInpatientOrderFact {
+  readonly id: string
+  readonly kind: string
+  readonly catalogItemId: string
+  readonly display: string
+  readonly signedAt: string
+  readonly state: string
+  readonly stoppedAt?: string | null | undefined
+}
+
+export interface ClinicalEvidenceInpatientHost {
+  readonly commands: CommandExecutor
+  readonly orders: {
+    assertAdmitted(context: ActorContext, admissionId: string): unknown
+    facts(context: ActorContext, admissionId: string): {
+      readonly orders: readonly ClinicalEvidenceInpatientOrderFact[]
+    }
+  }
+  assertRole(context: ActorContext, roles: readonly string[]): void
+  assertReadRole(context: ActorContext, roles: readonly string[]): void
+  assertNotArchived(context: ActorContext, admissionId: string): void
+  admissionBinding(context: ActorContext, admissionId: string): {
+    readonly id: string
+    readonly patientId: string
+    readonly status: string
+    readonly versionId?: string | undefined
+  }
+  readAdmissionBinding(context: ActorContext, admissionId: string): {
+    readonly id: string
+    readonly patientId: string
+    readonly status: string
+    readonly versionId?: string | undefined
+  }
+  virtualTime(context: ActorContext): string
+}
+
+export interface ClinicalEvidenceOutpatientContext {
+  assertRole(context: ActorContext, roles: readonly string[]): void
+  requireDoctorCase(context: ActorContext, caseId: string): void
+  assertCaseResponsibility(context: ActorContext, caseId: string): void
+  patientAllergyCodes(context: ActorContext, patientId: string): Set<string>
+  virtualTime(context: ActorContext): string
+}
+
+export type DsapInpatientOrderFact = ClinicalEvidenceInpatientOrderFact
+export type DsapInpatientHost = ClinicalEvidenceInpatientHost
+export type DsapOutpatientContext = ClinicalEvidenceOutpatientContext
+
+// ── Consumer-Defined Subject Resolver Ports (implemented by outpatient / inpatient) ─
+
+export interface OutpatientSubjectResolution {
+  readonly caseId: string
+  readonly encounterId: string
+  readonly patientId: string
+  readonly arrivedAt?: string | undefined
+  readonly revisitSourceCaseId?: string | undefined
+}
+
+export interface OutpatientSubjectResolverPort {
+  resolveOutpatientSubject(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): OutpatientSubjectResolution | undefined
+  listPatientOutpatientEncounters(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): ReadonlyArray<{ readonly case_id: string; readonly encounter_id: string }>
+}
+
+export interface InpatientSubjectResolution {
+  readonly admissionId: string
+  readonly patientId: string
+  readonly sourceCaseId?: string | undefined
+}
+
+export interface InpatientSubjectResolverPort {
+  resolveInpatientSubject(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    admissionId: string,
+  ): InpatientSubjectResolution | undefined
+  listPatientInpatientDischarges(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): ReadonlyArray<{ readonly admission_id: string; readonly event_id: string }>
+}
+
+export const OUTPATIENT_SUBJECT_RESOLVER_PORT = createPortToken<OutpatientSubjectResolverPort>(
+  'clinical-evidence.outpatient-subject-resolver',
+  {
+    owner: 'clinical-evidence',
+    description: 'Consumer-defined outpatient subject resolver port implemented by outpatient when enabled',
+  },
+)
+
+export const INPATIENT_SUBJECT_RESOLVER_PORT = createPortToken<InpatientSubjectResolverPort>(
+  'clinical-evidence.inpatient-subject-resolver',
+  {
+    owner: 'clinical-evidence',
+    description: 'Consumer-defined inpatient subject resolver port implemented by inpatient when enabled',
+  },
+)
+
+// ── Consumer-Defined Narrow Port: external-evidence-source (synchronous query) ─
+
+export interface ExternalVisibleHistoryRecord {
+  readonly entryId: string
+  readonly sourceReference: string
+  readonly resourceType: string
+  readonly clinicalDate: string
+  readonly title: string
+  readonly clinical: z.infer<typeof visibleSourceClinicalSchema>
+}
+
+export interface ExternalIngestedObservationRecord {
+  readonly ingestionRecordId: string
+  readonly sourceSystemId: string
+  readonly fhirObservationJson: string
+  readonly provenanceJson: string
+  readonly ingestedAt: string
+  readonly completedAt: string | null
+  readonly resolutionStatus: 'auto-matched' | 'pending-review' | 'confirmed-merged' | 'rejected-distinct'
+  readonly resolvedAt: string | null
+  readonly quarantineCreatedAt: string
+}
+
+export type ExternalEvidenceQueryScope = 'all' | 'ingested-only' | 'visible-history-only'
+
+export interface ExternalEvidenceQueryInput {
+  readonly context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>
+  readonly subject: {
+    readonly kind: ClinicalFactSubjectKind
+    readonly id: string
+    readonly patientId: string
+    readonly sourceCaseId?: string | undefined
+    readonly revisitSourceCaseId?: string | undefined
+  }
+  readonly asOf?: string | undefined
+  readonly scope?: ExternalEvidenceQueryScope | undefined
+}
+
+export type ExternalEvidenceQueryResult =
+  | {
+      readonly status: 'ready'
+      readonly provider: 'internal' | 'external-adapter'
+      readonly visibleHistoryRecords: readonly ExternalVisibleHistoryRecord[]
+      readonly ingestedObservations: readonly ExternalIngestedObservationRecord[]
+    }
+  | {
+      readonly status: 'unconnected'
+      readonly provider: 'unconnected'
+      readonly reason: string
+    }
+  | {
+      readonly status: 'unknown'
+      readonly provider: 'internal' | 'external-adapter'
+      readonly reason: string
+    }
+
+export type ExternalVisibleHistoryReader = (
+  input: ExternalEvidenceQueryInput,
+) => readonly ExternalVisibleHistoryRecord[]
+
+export interface ExternalEvidenceSourcePort {
+  readonly portKey: 'external-evidence-source'
+  readonly provider: 'internal' | 'external-adapter' | 'unconnected'
+  queryPatientEvidence(input: ExternalEvidenceQueryInput): ExternalEvidenceQueryResult
+  attachVisibleHistoryReader?(reader: ExternalVisibleHistoryReader | undefined): void
+}
+
+export const EXTERNAL_EVIDENCE_SOURCE_PORT = createPortToken<ExternalEvidenceSourcePort>(
+  'external-evidence-source',
+  {
+    owner: 'clinical-evidence',
+    description: 'Synchronous query narrow port for external mutual-recognition evidence records and locally uploaded/ingested evidence batches',
+  },
+)
+
+// ── Consumer-Defined Disease-Pack Exam Scorer Port (provided by cds) ────────
+
+export interface EphemeralExamScorerInstance {
+  outpatientSnapshot(
+    context: ActorContext,
+    caseId: string,
+    referenceCutoffIso?: string,
+    enforceAsOfCutoff?: boolean,
+  ): ClinicalScoreBundle
+}
+
+export interface EphemeralExamOutpatientCaseSnapshotFacts {
+  readonly caseId: string
+  readonly diagnosticReportId: string | null
+  readonly encounterId: string
+  readonly patientId: string
+  readonly triage: {
+    readonly bloodPressure: { readonly diastolicMmHg: number; readonly systolicMmHg: number }
+    readonly heightCm?: number | undefined
+    readonly observationId: string | null
+    readonly observationVersion: string | null
+    readonly oxygenSaturationPct: number
+    readonly pulseBpm: number
+    readonly recordedAt: string
+    readonly respirationBpm: number
+    readonly temperatureC: number
+    readonly weightKg?: number | undefined
+  } | null
+  readonly visitDate: string
+}
+
+export interface EphemeralExamScorerDeps {
+  readonly commands: CommandExecutor
+  readonly database: ClinMeshDatabase
+  readonly factLedger: {
+    buildInternalLedger(
+      context: ActorContext,
+      subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
+      options?: {
+        readonly asOf?: string | undefined
+        readonly categories?: readonly ClinicalFactCategory[] | undefined
+        readonly includeSuperseded?: boolean | undefined
+        readonly itemCodes?: readonly string[] | undefined
+      },
+    ): ClinicalFactLedger
+    listEligibleIngestedObservations(
+      context: RepositoryContext,
+      patientId: string,
+      asOf?: string,
+    ): ReadonlyArray<{
+      readonly ingestedAt: string
+      readonly observation: FhirObservationLike & {
+        readonly interpretation?: ReadonlyArray<{ readonly coding?: ReadonlyArray<{ readonly code?: string; readonly display?: string }> }>
+        readonly referenceRange?: ReadonlyArray<{ readonly high?: { readonly value?: number }; readonly low?: { readonly value?: number } }>
+      }
+      readonly orderedAt: string | null
+      readonly sourceSystemId: string
+    }>
+  }
+  readonly fhir: FhirRepository
+  readonly outpatientContext: ClinicalEvidenceOutpatientContext & {
+    caseByEncounter(context: ActorContext, encounterId: string): {
+      readonly caseId: string
+      readonly encounterId: string
+      readonly patientId: string
+      readonly status: string
+    }
+    createConflictError(code: 'WORKFLOW_CONFLICT', message: string): Error
+  }
+  readonly readMedication: (
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    catalogItemId: string,
+    options?: { readonly activeOnly?: boolean; readonly medicationKindOnly?: boolean },
+  ) => { readonly code: string; readonly configJson: string; readonly nameZh: string } | undefined
+  readonly readOutpatientCaseSnapshot: (
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ) => EphemeralExamOutpatientCaseSnapshotFacts | undefined
+  readonly readOutpatientTriageChiefComplaint: (
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ) => {
+    readonly chiefComplaint: string
+    readonly observationId: string | null
+    readonly observationVersion: string | null
+  } | undefined
+  readonly standardMedicationSafety: (catalogItemId: string) => MedicationSafetyRule | undefined
+}
+
+export interface DiseasePackExamScorerPort extends EphemeralExamScorerInstance {
+  createEphemeralScorer(deps: EphemeralExamScorerDeps): EphemeralExamScorerInstance
+}
+
+export const DISEASE_PACK_EXAM_SCORER_PORT = createPortToken<DiseasePackExamScorerPort>(
+  'clinical-evidence.disease-pack-exam-scorer',
+  {
+    owner: 'clinical-evidence',
+    description: 'Consumer-defined clinical score snapshot port provided by cds for disease-pack exam evaluation',
+  },
+)
+
+// ── Optional Golden Baseline Provider (wired in sandbox when case-simulation is enabled) ─
+
+export interface DiseasePackGoldenBaselineProvider {
+  readonly knownSourceCaseIds: ReadonlySet<string>
+  readonly baselinePackContentHashes: readonly string[]
+  runBaseline(): Promise<unknown>
+}
+
+// ── Structural Ports Consumed by L2 cds (one-way cds -> clinical-evidence) ──
+
+export interface ClinicalEvidenceFactLedgerPort {
+  activeMedicationAllergyCodesAt(
+    context: RepositoryContext,
+    patientId: string,
+    asOf: string,
+  ): Set<string>
+  buildInternalLedger(
+    context: ActorContext,
+    subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
+    options?: {
+      readonly asOf?: string | undefined
+      readonly categories?: readonly ClinicalFactCategory[] | undefined
+      readonly includeSuperseded?: boolean | undefined
+      readonly itemCodes?: readonly string[] | undefined
+    },
+  ): ClinicalFactLedger
+  listEligibleIngestedObservations(
+    context: RepositoryContext,
+    patientId: string,
+    asOf?: string,
+  ): ReadonlyArray<{
+    readonly ingestedAt: string
+    readonly observation: FhirObservationLike & {
+      readonly interpretation?: ReadonlyArray<{ readonly coding?: ReadonlyArray<{ readonly code?: string; readonly display?: string }> }>
+      readonly referenceRange?: ReadonlyArray<{ readonly high?: { readonly value?: number }; readonly low?: { readonly value?: number } }>
+    }
+    readonly orderedAt: string | null
+    readonly sourceSystemId: string
+  }>
+}
+
+export interface ClinicalEvidenceDiseasePackRegistryPort {
+  listEffective(): readonly EffectiveDiseasePack[]
+  getEffective(packId: string): EffectiveDiseasePack
+  hasPack(packId: string): boolean
+  resolvePackVocabulary(effective: EffectiveDiseasePack): ConceptVocabulary
+}
+
+export interface ClinicalEvidenceActiveRuntimeSummary {
+  readonly activePacks: readonly EffectiveDiseasePack[]
+  readonly activeQuestionnaireItems: readonly DeduplicatedQuestionnaireItem[]
+  readonly allowedPackOrderSetIds: readonly string[]
+  readonly allowedPackTopicIds: readonly string[]
+  readonly entries: readonly DiseasePackRuntimeEntry[]
+  readonly hasStageScopeRestriction: boolean
+  readonly primaryPack: PackSourceSummary | undefined
+  readonly sourcePacks: readonly PackSourceSummary[]
+}
+
+export interface ClinicalEvidenceDiseasePackRuntimePort {
+  readonly registry: ClinicalEvidenceDiseasePackRegistryPort
+  activeRuntimeSummaryForSubject(
+    context: ActorContext,
+    subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
+    asOf: string,
+    precomputedLedger?: ClinicalFactLedger,
+  ): ClinicalEvidenceActiveRuntimeSummary
+  readExitMetadata(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    subjectKind: 'outpatient' | 'inpatient',
+    subjectId: string,
+    packId: string,
+    asOf?: string,
+  ): { exited: boolean; exitSummaryDelivered: boolean; matchedFactIds: string[] }
+  markExitSummaryDelivered(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    subjectKind: 'outpatient' | 'inpatient',
+    subjectId: string,
+    packId: string,
+  ): void
+  resolvePatientEncounterMap(
+    context: ActorContext,
+    patientId: string,
+  ): Record<string, string>
+}
+
+// ── Public ClinicalEvidencePort (HTTP Router + Module Boundary) ─────────────
+
+export interface ClinicalEvidenceFactQueryFilter {
+  readonly asOf?: string | undefined
+  readonly categories?: readonly ClinicalFactCategory[] | undefined
+  readonly includeSuperseded?: boolean | undefined
+  readonly itemCodes?: readonly string[] | undefined
+}
+
+export interface ClinicalEvidenceRouterPort {
+  readOutpatientClinicalFactLedger(
+    context: ActorContext,
+    caseId: string,
+    filter: ClinicalEvidenceFactQueryFilter,
+  ): unknown
+  recordOutpatientClinicalFactVerification(input: {
+    context: ActorContext
+    caseId: string
+    body: RecordClinicalFactVerificationBody
+    idempotencyKey: string
+  }): unknown
+  readInpatientClinicalFactLedger(
+    context: ActorContext,
+    admissionId: string,
+    filter: ClinicalEvidenceFactQueryFilter,
+  ): unknown
+  recordInpatientClinicalFactVerification(
+    context: ActorContext,
+    admissionId: string,
+    body: RecordClinicalFactVerificationBody,
+    idempotencyKey: string,
+  ): unknown
+  ingestLocalBatch(input: {
+    context: ActorContext
+    body: z.infer<typeof ingestLocalSourceBatchRequestSchema>
+    idempotencyKey: string
+  }): unknown
+  listIdentityQuarantine(
+    context: ActorContext,
+    query: z.infer<typeof listIdentityQuarantineQuerySchema>,
+  ): unknown
+  confirmIdentityQuarantineMerge(input: {
+    context: ActorContext
+    candidateId: string
+    body: z.infer<typeof confirmIdentityQuarantineMergeBodySchema>
+    idempotencyKey: string
+  }): unknown
+  listDiseasePackCatalog(context: ActorContext): unknown
+  runDiseasePackExamSuite(
+    administrator: ActorContext,
+    input: z.infer<typeof adminDiseasePackExamRunInputSchema>,
+  ): Promise<unknown>
+  activateDiseasePackWithGate(
+    administrator: ActorContext,
+    input: z.infer<typeof adminDiseasePackActivateBodySchema> & { packId: string },
+    idempotencyKey: string,
+  ): unknown
+  readOutpatientDiseasePacks(context: ActorContext, caseId: string): unknown
+  toggleOutpatientDiseasePack(
+    context: ActorContext,
+    caseId: string,
+    packId: string,
+    body: z.infer<typeof diseasePackToggleBodySchema>,
+    idempotencyKey: string,
+  ): unknown
+  readOutpatientDiseasePackTaskReadiness(
+    context: ActorContext,
+    caseId: string,
+    packId: string,
+    taskId: string,
+  ): unknown
+  readOutpatientDiseasePackTaskFacts(
+    context: ActorContext,
+    caseId: string,
+    packId: string,
+    taskId: string,
+  ): unknown
+  authorizeOutpatientDiseasePackTool(input: {
+    context: ActorContext
+    caseId: string
+    packId: string
+    rawBody: z.infer<typeof diseasePackToolAuthorizeBodySchema>
+  }): unknown
+  readOutpatientDiseasePackKnowledge(
+    context: ActorContext,
+    caseId: string,
+    packId: string,
+    query: Record<string, string>,
+  ): unknown
+  readInpatientDiseasePacks(context: ActorContext, admissionId: string): unknown
+  toggleInpatientDiseasePack(
+    context: ActorContext,
+    admissionId: string,
+    packId: string,
+    body: z.infer<typeof diseasePackToggleBodySchema>,
+    idempotencyKey: string,
+  ): unknown
+  readInpatientDiseasePackTaskReadiness(
+    context: ActorContext,
+    admissionId: string,
+    packId: string,
+    taskId: string,
+  ): unknown
+  readInpatientDiseasePackTaskFacts(
+    context: ActorContext,
+    admissionId: string,
+    packId: string,
+    taskId: string,
+  ): unknown
+  authorizeInpatientDiseasePackTool(input: {
+    context: ActorContext
+    admissionId: string
+    packId: string
+    rawBody: z.infer<typeof diseasePackToolAuthorizeBodySchema>
+  }): unknown
+  readInpatientDiseasePackKnowledge(
+    context: ActorContext,
+    admissionId: string,
+    packId: string,
+    query: Record<string, string>,
+  ): unknown
+  readConceptVocabularyCatalog(context: ActorContext, query: Record<string, string>): unknown
+  runKnowledgeClaimDraftPipeline(context: ActorContext, rawBody: unknown): unknown
+  buildGuidelineDiffReport(context: ActorContext, rawBody: unknown): unknown
+  adjudicateGuidelineConflict(context: ActorContext, rawBody: unknown): unknown
+  buildConceptMappingImpactReport(context: ActorContext, rawBody: unknown): unknown
+  searchGuidelinesWithSynonyms(context: ActorContext, rawBody: unknown): unknown
+}
+
+export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
+  readonly factLedger: ClinicalEvidenceFactLedgerPort
+  readonly diseasePacks: ClinicalEvidenceDiseasePackRuntimePort
+  readonly externalEvidenceSource: ExternalEvidenceSourcePort
+  attachOutpatientSubjectResolver(resolver: OutpatientSubjectResolverPort | undefined): void
+  attachInpatientSubjectResolver(resolver: InpatientSubjectResolverPort | undefined): void
+  attachExternalVisibleHistoryReader(reader: ExternalVisibleHistoryReader | undefined): void
+  attachExamScorer(scorer: DiseasePackExamScorerPort | undefined): void
+  verifyStartupActivePacks?(): { readonly demotedPackIds: readonly string[]; readonly verifiedPackIds: readonly string[] }
+}
+
+export const CLINICAL_EVIDENCE_PORT = createPortToken<ClinicalEvidencePort>('clinical-evidence.service', {
+  owner: 'clinical-evidence',
+  description: 'L2 Clinical Evidence: Clinical Fact Ledger, external verification, Disease Pack registry/runtime/exam harness, local ingestion, and identity quarantine',
+})

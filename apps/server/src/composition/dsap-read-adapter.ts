@@ -1,14 +1,14 @@
 import { z } from 'zod'
 import type { ClinMeshDatabase, RepositoryContext } from '../kernel/index.ts'
 import type { AgentOutputScorerReadPort } from '../modules/agent-runtime/index.ts'
+import type { ClinicalPromptCardReadPort } from '../modules/cds/index.ts'
 import type {
   ClinicalFactLedgerReadPort,
-  ClinicalPromptCardReadPort,
   DiseasePackExamReadPort,
   DiseasePackRuntimeReadPort,
   KnowledgePipelineReadPort,
   LocalSourceIngestionReadPort,
-} from '../modules/case-simulation/index.ts'
+} from '../modules/clinical-evidence/index.ts'
 
 type Scope = Pick<RepositoryContext, 'workspaceId' | 'epoch'>
 
@@ -203,6 +203,15 @@ export function createClinicalFactLedgerReadAdapter(
           WHERE workspace_id = ? AND epoch = ? AND case_id = ?
         `).get(context.workspaceId, context.epoch, caseId),
       )?.patient_id
+    },
+
+    findOutpatientCaseSourceId(context: Scope, caseId: string) {
+      return sourceCaseIdRowSchema.optional().parse(
+        database.driver.prepare(`
+          SELECT source_case_id FROM outpatient_case_source
+          WHERE workspace_id = ? AND epoch = ? AND outpatient_case_id = ?
+        `).get(context.workspaceId, context.epoch, caseId),
+      )?.source_case_id ?? undefined
     },
 
     findOutpatientCaseArrivedAt(context: Scope, caseId: string) {

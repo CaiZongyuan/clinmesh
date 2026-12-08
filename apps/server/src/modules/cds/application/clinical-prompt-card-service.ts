@@ -65,129 +65,56 @@ import {
 import { SYNTHETIC_PHENOTYPE_KB, matchPhenotypeCandidates } from '@clinmesh/core/phenotype-matcher'
 import type { GuidelineCorpus } from '../../../infrastructure/sqlite/guideline-corpus.ts'
 import {
+  canonicalJsonHash,
   resolvePatientGuidelinePopulation,
   type ActorContext,
   type ClinMeshDatabase,
   type CommandExecutor,
   type FhirRepository,
-  type RepositoryContext,
 } from '../../../kernel/index.ts'
-import type {
-  CdsInpatientDataPort,
-  ClinicalQualityService,
-  ClinicalScoreService,
-} from '../../cds/index.ts'
 import {
-  HospitalCatalogRepository,
+  createRequestScopedPassageVerifier,
+  type ClinicalEvidenceDiseasePackRuntimePort,
+  type ClinicalEvidenceFactLedgerPort,
+  type ClinicalEvidenceOutpatientContext,
+  type RequestGuidelineReadCache,
+} from '../../clinical-evidence/ports.ts'
+import {
+  loadHospitalBaselineConfig,
   publishedLaboratoryOutpatientPrice,
   serviceOutpatientPrice,
   standardMedicationSafety,
 } from '../../hospital-catalog/index.ts'
-import { InpatientAdmissionRepository } from '../../inpatient/index.ts'
-import { OutpatientCaseRepository } from '../../outpatient/index.ts'
-import { listRegisteredOrderSetEntries } from '../../pharmacy/index.ts'
-import { canonicalJsonHash } from '../domain/canonical-json.ts'
-import { DsapRepository, type PromptCardDismissalRow } from '../infra/dsap-repository.ts'
-import type { DsapInpatientHost, DsapOutpatientContext } from '../ports.ts'
-import type { ClinicalFactLedgerService } from './clinical-fact-ledger-service.ts'
-import type { DiseasePackRuntimeService } from './disease-pack-runtime-service.ts'
 import {
-  createRequestScopedPassageVerifier,
-  type RequestGuidelineReadCache,
-} from './guideline-anchor-verifier.ts'
+  ClinicalPromptCardRepository,
+  type PromptCardDismissalRow,
+} from '../infra/clinical-prompt-card-repository.ts'
+import {
+  ClinicalPromptCardError,
+  type CdsInpatientDataPort,
+  type ClinicalPromptCardInpatientHost,
+  type ClinicalPromptCardReadPort,
+} from '../ports.ts'
+import type { ClinicalQualityService } from './clinical-quality-service.ts'
+import type { ClinicalScoreService } from './clinical-score-service.ts'
 
-export interface ClinicalPromptCardReadPort {
-  findOutpatientCaseByEncounter(
-    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
-    encounterId: string,
-  ): { readonly case_id: string; readonly encounter_id: string; readonly patient_id: string } | undefined
-  findOutpatientCaseById(
-    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
-    caseId: string,
-  ): { readonly encounter_id: string; readonly patient_id: string } | undefined
-  findInpatientAdmissionBasic(
-    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
-    admissionId: string,
-  ): { readonly admission_id: string; readonly patient_id: string } | undefined
-  listActiveMedicationCatalogItems(
-    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
-  ): ReadonlyArray<{
-    readonly code: string
-    readonly config_json: string
-    readonly item_id: string
-    readonly name_zh: string
-  }>
-  listActiveHospitalServiceCatalogItems(
-    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
-  ): ReadonlyArray<{
-    readonly code: string
-    readonly config_json: string
-    readonly name_zh: string
-    readonly service_id: string
-    readonly version: number
-  }>
-  listActiveOutpatientOrderCatalogItems(
-    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
-  ): ReadonlyArray<{
-    readonly code: string
-    readonly config_json: string
-    readonly item_id: string
-    readonly kind: string
-    readonly name_zh: string
-    readonly price_fen: number
-    readonly version: number
-  }>
-  findActiveHospitalServiceCatalogItem(
-    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
-    serviceId: string,
-  ): {
-    readonly code: string
-    readonly config_json: string
-    readonly name_zh: string
-    readonly service_id: string
-  } | undefined
-  findActiveOutpatientCatalogItem(
-    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
-    itemId: string,
-  ): {
-    readonly code: string
-    readonly config_json: string
-    readonly item_id: string
-    readonly kind: string
-    readonly name_zh: string
-  } | undefined
-  findMedicationRequestCompletedAt(
-    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
-    orderId: string,
-  ): string | null | undefined
-}
+export { ClinicalPromptCardError, type ClinicalPromptCardReadPort }
 
 export interface ClinicalPromptCardServiceOptions {
   clinicalQuality: ClinicalQualityService
   clinicalScores: ClinicalScoreService
   commands: CommandExecutor
   database: ClinMeshDatabase
-  diseasePacks: DiseasePackRuntimeService
-  factLedger: ClinicalFactLedgerService
+  diseasePacks: ClinicalEvidenceDiseasePackRuntimePort
+  factLedger: ClinicalEvidenceFactLedgerPort
   fhir: FhirRepository
   guidelines?: GuidelineCorpus
-  outpatientContext: DsapOutpatientContext
-  readPort?: ClinicalPromptCardReadPort
+  outpatientContext: ClinicalEvidenceOutpatientContext
+  readPort: ClinicalPromptCardReadPort
 }
 
-function toCdsInpatientPort(inpatient: DsapInpatientHost): CdsInpatientDataPort {
+function toCdsInpatientPort(inpatient: ClinicalPromptCardInpatientHost): CdsInpatientDataPort {
   return inpatient.cdsInpatientPort ?? (inpatient as unknown as CdsInpatientDataPort)
-}
-
-export class ClinicalPromptCardError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-    readonly status: 400 | 403 | 404 | 409 = 409,
-  ) {
-    super(message)
-    this.name = 'ClinicalPromptCardError'
-  }
 }
 
 const orderCatalogServiceConfigSchema = z.object({
@@ -313,31 +240,25 @@ export class ClinicalPromptCardService {
   readonly #clinicalQuality: ClinicalQualityService
   readonly #clinicalScores: ClinicalScoreService
   readonly #commands: CommandExecutor
-  readonly #diseasePacks: DiseasePackRuntimeService
-  readonly #dsap: DsapRepository
-  readonly #factLedger: ClinicalFactLedgerService
+  readonly #diseasePacks: ClinicalEvidenceDiseasePackRuntimePort
+  readonly #promptCards: ClinicalPromptCardRepository
+  readonly #factLedger: ClinicalEvidenceFactLedgerPort
   readonly #fhir: FhirRepository
   readonly #guidelines: GuidelineCorpus | undefined
-  readonly #hospitalCatalog: HospitalCatalogRepository
-  readonly #inpatientAdmissions: InpatientAdmissionRepository
-  readonly #outpatient: DsapOutpatientContext
-  readonly #outpatientCases: OutpatientCaseRepository
-  readonly #readPort: ClinicalPromptCardReadPort | undefined
-  #inpatient: DsapInpatientHost | undefined
+  readonly #outpatient: ClinicalEvidenceOutpatientContext
+  readonly #readPort: ClinicalPromptCardReadPort
+  #inpatient: ClinicalPromptCardInpatientHost | undefined
 
   constructor(options: ClinicalPromptCardServiceOptions) {
     this.#clinicalQuality = options.clinicalQuality
     this.#clinicalScores = options.clinicalScores
     this.#commands = options.commands
     this.#diseasePacks = options.diseasePacks
-    this.#dsap = new DsapRepository(options.database)
+    this.#promptCards = new ClinicalPromptCardRepository(options.database)
     this.#factLedger = options.factLedger
     this.#fhir = options.fhir
     this.#guidelines = options.guidelines
-    this.#hospitalCatalog = new HospitalCatalogRepository(options.database)
-    this.#inpatientAdmissions = new InpatientAdmissionRepository(options.database)
     this.#outpatient = options.outpatientContext
-    this.#outpatientCases = new OutpatientCaseRepository(options.database)
     this.#readPort = options.readPort
 
     this.#commands.subscribe((context, effects) => {
@@ -353,8 +274,12 @@ export class ClinicalPromptCardService {
     })
   }
 
-  setInpatient(inpatient: DsapInpatientHost): void {
+  setInpatient(inpatient: ClinicalPromptCardInpatientHost): void {
     this.#inpatient = inpatient
+  }
+
+  get inpatientHost(): ClinicalPromptCardInpatientHost | undefined {
+    return this.#inpatient
   }
 
   readOutpatientPrompts(context: ActorContext, caseId: string, rawQuery: unknown): ClinicalPromptBundle {
@@ -377,7 +302,7 @@ export class ClinicalPromptCardService {
   }
 
   readInpatientPrompts(
-    inpatient: DsapInpatientHost,
+    inpatient: ClinicalPromptCardInpatientHost,
     context: ActorContext,
     admissionId: string,
     rawQuery: unknown,
@@ -430,7 +355,7 @@ export class ClinicalPromptCardService {
   }
 
   dismissInpatientPrompt(
-    inpatient: DsapInpatientHost,
+    inpatient: ClinicalPromptCardInpatientHost,
     context: ActorContext,
     rawInput: unknown,
     idempotencyKey: string,
@@ -471,7 +396,7 @@ export class ClinicalPromptCardService {
     asOf?: string | undefined
     cards: readonly ClinicalPromptCard[]
     context: ActorContext
-    inpatient?: DsapInpatientHost | undefined
+    inpatient?: ClinicalPromptCardInpatientHost | undefined
     ledger?: ClinicalFactLedger | undefined
     medicationCandidatesByCardId?: ReadonlyMap<string, readonly PromptMedicationDescriptor[]> | undefined
     recordAudit?: boolean | undefined
@@ -680,7 +605,7 @@ export class ClinicalPromptCardService {
     })
 
     // 1. Mark any existing persisted prompt cards stale if referenced facts were superseded or amended
-    const existingRows = this.#dsap.listPromptCardSnapshotsBySubject(context, subject.kind, subject.id)
+    const existingRows = this.#promptCards.listPromptCardSnapshotsBySubject(context, subject.kind, subject.id)
 
     const existingCards = existingRows.map(row => clinicalPromptCardSchema.parse(JSON.parse(row.card_json)))
     const staleEvaluated = markStalePromptCardsForLedger(existingCards, fullLedger)
@@ -691,7 +616,7 @@ export class ClinicalPromptCardService {
       const next = staleEvaluated[index]!
       if (next.stale) staleCardIds.add(next.cardId)
       if (!prev.stale && next.stale) {
-        this.#dsap.updatePromptCardSnapshotJson(context, {
+        this.#promptCards.updatePromptCardSnapshotJson(context, {
           cardId: row.card_id,
           cardJson: JSON.stringify(next),
           encounterId: row.encounter_id,
@@ -746,9 +671,7 @@ export class ClinicalPromptCardService {
       if (!encRef?.startsWith('Encounter/')) continue
       const encounterId = encRef.slice('Encounter/'.length)
 
-      const outpatientRow = this.#readPort !== undefined
-        ? this.#readPort.findOutpatientCaseByEncounter(context, encounterId)
-        : this.#outpatientCases.findCaseByEncounter(context, encounterId)
+      const outpatientRow = this.#readPort.findOutpatientCaseByEncounter(context, encounterId)
       if (outpatientRow !== undefined) {
         const key = `outpatient:${outpatientRow.case_id}`
         if (seenSubjects.has(key)) continue
@@ -762,9 +685,7 @@ export class ClinicalPromptCardService {
         continue
       }
 
-      const inpatientRow = this.#readPort !== undefined
-        ? this.#readPort.findInpatientAdmissionBasic(context, encounterId)
-        : this.#inpatientAdmissions.findAdmission(context, encounterId)
+      const inpatientRow = this.#readPort.findInpatientAdmissionBasic(context, encounterId)
       if (inpatientRow !== undefined) {
         const key = `inpatient:${inpatientRow.admission_id}`
         if (seenSubjects.has(key)) continue
@@ -780,9 +701,7 @@ export class ClinicalPromptCardService {
   }
 
   #resolveOutpatientSubject(context: ActorContext, caseId: string): PromptSubject {
-    const row = this.#readPort !== undefined
-      ? this.#readPort.findOutpatientCaseById(context, caseId)
-      : this.#outpatientCases.findCaseById(context, caseId)
+    const row = this.#readPort.findOutpatientCaseById(context, caseId)
     if (row === undefined) {
       throw new ClinicalPromptCardError('OUTPATIENT_CASE_NOT_FOUND', `未找到门诊病例 ${caseId}`, 404)
     }
@@ -813,9 +732,7 @@ export class ClinicalPromptCardService {
   }
 
   #buildMedicationCatalog(context: Pick<ActorContext, 'workspaceId' | 'epoch'>): Map<string, PromptMedicationDescriptor> {
-    const rows = this.#readPort !== undefined
-      ? this.#readPort.listActiveMedicationCatalogItems(context)
-      : this.#hospitalCatalog.listActiveOutpatientMedications(context.workspaceId, context.epoch)
+    const rows = this.#readPort.listActiveMedicationCatalogItems(context)
     const map = new Map<string, PromptMedicationDescriptor>()
     for (const row of rows) {
       const parsed = catalogSafetyWrapperSchema.safeParse(JSON.parse(row.config_json))
@@ -870,7 +787,7 @@ export class ClinicalPromptCardService {
       return categoryCode !== undefined ? (map[categoryCode] ?? 'procedure') : 'procedure'
     }
 
-    const hospitalRows = this.#readPort?.listActiveHospitalServiceCatalogItems(context) ?? []
+    const hospitalRows = this.#readPort.listActiveHospitalServiceCatalogItems(context)
     for (const row of hospitalRows) {
       const parsed = orderCatalogServiceConfigSchema.safeParse(JSON.parse(row.config_json) as unknown)
       const config = parsed.success ? parsed.data : undefined
@@ -974,7 +891,7 @@ export class ClinicalPromptCardService {
       }
     }
 
-    const outpatientRows = this.#readPort?.listActiveOutpatientOrderCatalogItems(context) ?? []
+    const outpatientRows = this.#readPort.listActiveOutpatientOrderCatalogItems(context)
     for (const row of outpatientRows) {
       const kindMap: Record<string, ClinicalPromptOrderCatalogKind> = {
         examination: 'examination',
@@ -1053,11 +970,33 @@ export class ClinicalPromptCardService {
   } {
     const classesByTemplateId = new Map<string, string[]>()
     const itemsByTemplateId = new Map<string, { catalogItemId: string; classes: string[] }[]>()
-    for (const entry of listRegisteredOrderSetEntries(this.#diseasePacks.registry)) {
+    const seenTemplateIds = new Set<string>()
+    const rawOrderSets = [
+      ...this.#diseasePacks.registry.listEffective().flatMap(effective => effective.pack.orderSets ?? []),
+      ...loadHospitalBaselineConfig().orderSets,
+    ]
+    for (const rawOrderSet of rawOrderSets) {
+      if (
+        seenTemplateIds.has(rawOrderSet.id)
+        || rawOrderSet.descriptionZh === undefined
+        || rawOrderSet.version === undefined
+        || rawOrderSet.scopes === undefined
+        || rawOrderSet.scopes.length === 0
+        || rawOrderSet.items.some(item => (
+          item.options === undefined
+          || item.rationaleZh === undefined
+          || item.rules === undefined
+          || item.scopes === undefined
+          || item.titleEn === undefined
+        ))
+      ) {
+        continue
+      }
+      seenTemplateIds.add(rawOrderSet.id)
       const classes = new Set<string>()
       const items: { catalogItemId: string; classes: string[] }[] = []
-      for (const item of entry.template.items) {
-        if (item.kind !== 'medication') continue
+      for (const item of rawOrderSet.items) {
+        if (item.kind !== 'medication' || item.options === undefined) continue
         for (const opt of item.options) {
           if (opt.kind !== 'medication') continue
           const safety = standardMedicationSafety(opt.medicationKey)
@@ -1072,8 +1011,8 @@ export class ClinicalPromptCardService {
           if (desc !== undefined) items.push({ catalogItemId: desc.catalogItemId, classes: optionClasses })
         }
       }
-      classesByTemplateId.set(entry.template.id, [...classes])
-      itemsByTemplateId.set(entry.template.id, items)
+      classesByTemplateId.set(rawOrderSet.id, [...classes])
+      itemsByTemplateId.set(rawOrderSet.id, items)
     }
     return { classesByTemplateId, itemsByTemplateId }
   }
@@ -1082,26 +1021,13 @@ export class ClinicalPromptCardService {
     context: ActorContext,
     orderId: string,
   ): string | null | undefined {
-    if (this.#readPort !== undefined) {
-      return this.#readPort.findMedicationRequestCompletedAt(context, orderId)
-    }
-    let earliest: string | null = null
-    for (const resource of this.#fhir.history(context, 'MedicationRequest', orderId)) {
-      const status = (resource as { status?: unknown }).status
-      const lastUpdated = resource.meta?.lastUpdated
-      if (status === 'completed' && typeof lastUpdated === 'string') {
-        if (earliest === null || lastUpdated < earliest) {
-          earliest = lastUpdated
-        }
-      }
-    }
-    return earliest
+    return this.#readPort.findMedicationRequestCompletedAt(context, orderId)
   }
 
   #activeMedications(
     context: ActorContext,
     subject: { id: string; kind: 'outpatient' | 'inpatient' },
-    inpatient?: DsapInpatientHost,
+    inpatient?: ClinicalPromptCardInpatientHost,
     asOfCtx?: AsOfEvaluationContext,
   ): QualityMedication[] {
     if (subject.kind === 'inpatient' && inpatient !== undefined) {
@@ -1239,7 +1165,7 @@ export class ClinicalPromptCardService {
     orderDisplay: string
     orderKind: OrderIndicationOrderKind
   } | undefined {
-    const hospitalRow = this.#readPort?.findActiveHospitalServiceCatalogItem(context, catalogItemId)
+    const hospitalRow = this.#readPort.findActiveHospitalServiceCatalogItem(context, catalogItemId)
     if (hospitalRow !== undefined) {
       const parsedConfig = z.object({
         category: z.object({ code: z.string() }).optional(),
@@ -1285,7 +1211,7 @@ export class ClinicalPromptCardService {
       }
     }
 
-    const outpatientRow = this.#readPort?.findActiveOutpatientCatalogItem(context, catalogItemId)
+    const outpatientRow = this.#readPort.findActiveOutpatientCatalogItem(context, catalogItemId)
     if (outpatientRow === undefined) return undefined
     if (outpatientRow.kind === 'medication') {
       return {
@@ -1334,7 +1260,7 @@ export class ClinicalPromptCardService {
     timing: ClinicalPromptTiming,
     query: ClinicalPromptReadQuery,
     asOf: string,
-    inpatient?: DsapInpatientHost,
+    inpatient?: ClinicalPromptCardInpatientHost,
   ): ClinicalQualityCheck | undefined {
     const orderIndicationCheck = (gate: 'outpatient-prescription' | 'inpatient-order') => {
       if (query.catalogItemId === undefined) return undefined
@@ -1500,7 +1426,7 @@ export class ClinicalPromptCardService {
     asOf: string
     context: ActorContext
     historicalAsOf?: boolean | undefined
-    inpatient?: DsapInpatientHost | undefined
+    inpatient?: ClinicalPromptCardInpatientHost | undefined
     query: ClinicalPromptReadQuery
     recordAudit: boolean
     subject: PromptSubject
@@ -1651,7 +1577,7 @@ export class ClinicalPromptCardService {
     query: ClinicalPromptReadQuery,
     virtualNow: string,
     persistSnapshot: boolean,
-    inpatient?: DsapInpatientHost,
+    inpatient?: ClinicalPromptCardInpatientHost,
     preserveStaleCardIds?: ReadonlySet<string>,
     systemBackgroundRefresh?: boolean,
   ): ClinicalPromptBundle {
@@ -1821,7 +1747,7 @@ export class ClinicalPromptCardService {
     })
 
     const finalizedGroups = attachRiskTagsAndSideBySide(filteredVisibility, new Map())
-    const persistedBlockCount = this.#dsap.countPromptSafetyBlockAudits(
+    const persistedBlockCount = this.#promptCards.countPromptSafetyBlockAudits(
       context,
       subject.kind,
       subject.id,
@@ -1848,7 +1774,7 @@ export class ClinicalPromptCardService {
     timing: ClinicalPromptTiming,
     freshCards: readonly ClinicalPromptCard[],
   ): ClinicalPromptCard[] {
-    const persistedRows = this.#dsap.listPromptCardSnapshotsBySubjectAndTiming(
+    const persistedRows = this.#promptCards.listPromptCardSnapshotsBySubjectAndTiming(
       context,
       subject.kind,
       subject.id,
@@ -1901,7 +1827,7 @@ export class ClinicalPromptCardService {
         subjectKind: subject.kind,
         timing: card.timing,
       }))
-    this.#dsap.upsertPromptCardSnapshots(context, entries)
+    this.#promptCards.upsertPromptCardSnapshots(context, entries)
   }
 
   #recordSafetyBlocks(
@@ -1920,7 +1846,7 @@ export class ClinicalPromptCardService {
         ruleId: block.ruleId,
         suggestionIds: block.suggestionIds,
       })
-      const existingAuditId = this.#dsap.findPromptSafetyBlockAuditId(context, {
+      const existingAuditId = this.#promptCards.findPromptSafetyBlockAuditId(context, {
         blockReason: block.blockedReason,
         cardSummary: block.cardSummary,
         detailJson,
@@ -1930,7 +1856,7 @@ export class ClinicalPromptCardService {
       })
       const auditId = existingAuditId ?? uuidv7()
       if (existingAuditId === undefined) {
-        this.#dsap.insertPromptSafetyBlockAudit(context, {
+        this.#promptCards.insertPromptSafetyBlockAudit(context, {
           actorId: context.actorId,
           auditId,
           blockedAt,
@@ -1952,7 +1878,7 @@ export class ClinicalPromptCardService {
     subject: { id: string; kind: 'outpatient' | 'inpatient' },
     asOf?: string,
   ) {
-    const rows = this.#dsap.listPromptCardDismissals(context, subject.kind, subject.id)
+    const rows = this.#promptCards.listPromptCardDismissals(context, subject.kind, subject.id)
     const filteredRows = asOf !== undefined
       ? rows.filter(row => isAtOrBeforeCutoff(row.dismissed_at, asOf))
       : rows
@@ -1972,10 +1898,10 @@ export class ClinicalPromptCardService {
       timing?: ClinicalPromptTiming | undefined
     },
     now: string,
-    inpatient?: DsapInpatientHost,
+    inpatient?: ClinicalPromptCardInpatientHost,
   ) {
     // Check persisted snapshots first across any timing, or evaluate target timing to verify card exists
-    const persisted = this.#dsap.findLatestPromptCardSnapshotByCardId(
+    const persisted = this.#promptCards.findLatestPromptCardSnapshotByCardId(
       context,
       subject.kind,
       subject.id,
@@ -2026,7 +1952,7 @@ export class ClinicalPromptCardService {
     const dismissalCardId = input.ruleOutItemId === undefined
       ? input.cardId
       : ruleOutItemDismissalKey(input.cardId, input.ruleOutItemId)
-    const existingDismissalAuditId = this.#dsap.findPromptCardDismissalAuditId(
+    const existingDismissalAuditId = this.#promptCards.findPromptCardDismissalAuditId(
       context,
       subject.kind,
       subject.id,
@@ -2050,7 +1976,7 @@ export class ClinicalPromptCardService {
     }
 
     if (input.expectedAuditId === undefined) {
-      const inserted = this.#dsap.insertPromptCardDismissalIfAbsent(context, {
+      const inserted = this.#promptCards.insertPromptCardDismissalIfAbsent(context, {
         actorId: context.actorId,
         auditId,
         cardId: dismissalCardId,
@@ -2069,7 +1995,7 @@ export class ClinicalPromptCardService {
         )
       }
     } else {
-      const updated = this.#dsap.updatePromptCardDismissalOptimistic(context, {
+      const updated = this.#promptCards.updatePromptCardDismissalOptimistic(context, {
         actorId: context.actorId,
         auditId,
         cardId: dismissalCardId,

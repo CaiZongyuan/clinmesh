@@ -753,6 +753,7 @@ export const APPROVAL_TITLE_MAP: Readonly<Record<string, string>> = {
   'inpatient.financial.insurance.confirm': '确认住院结算后替代医保待遇',
   // 专病底座、跨源患者并档与临床事实核实
   'admin.disease-packs.activate': '启用专病包进入线上临床运行时',
+  'local-ingestion.batch.ingest': '接入本院跨系统辅检批次并执行身份隔离校验',
   'identity-quarantine.confirm-merge': '确认合并或拒认隔离区跨源患者身份',
   'doctor.case.clinical-fact-verification.record': '核实或驳回门诊临床事实总账条目',
   'inpatient.clinical-fact-verification.record': '核实或驳回住院临床事实总账条目',
@@ -866,6 +867,7 @@ export const APPROVAL_SUMMARY_MAP: Readonly<Record<string, string>> = {
   'inpatient.financial.insurance.cancel': '在住院结算后财务更正下追加原医保待遇精确冲销补偿。',
   'inpatient.financial.insurance.confirm': '确认住院结算后替代医保待遇并按差额衔接后续收退。',
   'admin.disease-packs.activate': '校对回归门槛与 7 类公共陷阱全部通过后正式启用目标专病包。',
+  'local-ingestion.batch.ingest': '对本院跨系统辅检批次执行完整性门禁、单位规范化与跨源患者身份隔离校验后落库。',
   'identity-quarantine.confirm-merge': '核对身份信息与出生日期后确认并档或拒认为不同患者。',
   'doctor.case.clinical-fact-verification.record': '由门诊接诊医生正式核实或驳回可疑、冲突或外院临床事实条目。',
   'inpatient.clinical-fact-verification.record': '由住院管床医生正式核实或驳回可疑、冲突或外院临床事实条目。',

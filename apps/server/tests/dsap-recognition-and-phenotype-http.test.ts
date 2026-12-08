@@ -43,10 +43,12 @@ import { resolveEffectiveConceptVocabulary } from '@clinmesh/core/concept-vocabu
 import { evaluatePackTrigger } from '@clinmesh/core/disease-pack'
 import { SYNTHETIC_PHENOTYPE_KB, matchPhenotypeCandidates } from '@clinmesh/core/phenotype-matcher'
 import {
-  DiseasePackRegistry,
-  computeDiseasePackFingerprint,
   listFrozenDsapGoldenCases,
 } from '../src/modules/case-simulation/index.ts'
+import {
+  DiseasePackRegistry,
+  computeDiseasePackFingerprint,
+} from '../src/modules/clinical-evidence/index.ts'
 import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'

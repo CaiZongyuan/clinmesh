@@ -90,6 +90,7 @@ const MODULE_LABELS: Readonly<Record<ClinMeshModuleId, { readonly zh: string; re
   identity: { zh: '身份与权限内核', en: 'Identity & RBAC Core' },
   'hospital-catalog': { zh: '医院配置与参考目录', en: 'Hospital Catalog & Reference' },
   'data-governance': { zh: '数据治理与装配中心', en: 'Data Governance & Assembly' },
+  'clinical-evidence': { zh: '临床证据、专病包与本地摄取', en: 'Clinical Evidence & Disease Packs' },
   cds: { zh: '临床决策支持与质控', en: 'Clinical Decision Support' },
   diagnostics: { zh: '检验检查与影像病理内核', en: 'Diagnostics & Imaging Kernel' },
   pharmacy: { zh: '处方医嘱与药房库存', en: 'Pharmacy & Medications' },

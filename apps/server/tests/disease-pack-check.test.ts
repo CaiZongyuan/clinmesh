@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { validateAndParseDiseasePack } from '@clinmesh/core/disease-pack'
 import { inspectDiseasePackDirectory, readLockedGuidelineSources } from '../src/disease-pack-check.ts'
-import { computeDiseasePackFingerprint } from '../src/modules/case-simulation/index.ts'
+import { computeDiseasePackFingerprint } from '../src/modules/clinical-evidence/index.ts'
 
 const SYNTHETIC_PACK_DIR = resolve(import.meta.dirname, 'fixtures/disease-packs/synthetic-test-syndrome-pack')
 const MANIFESTS_DIR = resolve(import.meta.dirname, '../../../data/manifests')

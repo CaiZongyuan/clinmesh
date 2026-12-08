@@ -45,6 +45,11 @@ import {
 } from '../src/kernel/index.ts'
 import { createBillingModule, type BillingPort } from '../src/modules/billing/index.ts'
 import { createCdsModule, type CdsPort } from '../src/modules/cds/index.ts'
+import {
+  createClinicalEvidenceModule,
+  createUnconnectedExternalEvidenceSourceProvider,
+  type ClinicalEvidencePort,
+} from '../src/modules/clinical-evidence/index.ts'
 import { CANONICAL_MODULE_CATALOG } from '../src/modules/data-governance/index.ts'
 import { createDiagnosticsModule, type DiagnosticsPort } from '../src/modules/diagnostics/index.ts'
 import {
@@ -354,6 +359,16 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
         close: () => undefined,
       }),
     })
+    const clinicalEvidenceMod = createClinicalEvidenceModule({
+      clinicalEvidence: createProxyStub<ClinicalEvidencePort>('ClinicalEvidencePort', {
+        externalEvidenceSource: createUnconnectedExternalEvidenceSourceProvider(),
+        diseasePacks: { registry: { listEffective: () => [] } } as unknown as ClinicalEvidencePort['diseasePacks'],
+        attachOutpatientSubjectResolver: () => undefined,
+        attachInpatientSubjectResolver: () => undefined,
+        attachExternalVisibleHistoryReader: () => undefined,
+        attachExamScorer: () => undefined,
+      }),
+    })
     const cdsMod = createCdsModule({
       cds: createProxyStub<CdsPort>('CdsPort', {
         guidelineTopics: createProxyStub<CdsPort['guidelineTopics']>('CdsGuidelineTopicPort'),
@@ -385,6 +400,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       { id: 'identity' as const, mod: identityMod },
       { id: 'hospital-catalog' as const, mod: catalogMod },
       { id: 'billing' as const, mod: billingMod },
+      { id: 'clinical-evidence' as const, mod: clinicalEvidenceMod },
       { id: 'cds' as const, mod: cdsMod },
       { id: 'diagnostics' as const, mod: diagnosticsMod },
       { id: 'pharmacy' as const, mod: pharmacyMod },
@@ -398,19 +414,20 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       })).rejects.toThrow(ModuleGraphError)
     }
 
-    // Booting with all 7 required dependencies succeeds
+    // Booting with all required dependencies succeeds
     const hookDb = openClinMeshDatabase({ busyTimeoutMs: 5_000, databasePath: ':memory:' })
     try {
       const host = await ModuleHost.boot({
         inTransactionHooks: new InTransactionHookRegistry({ database: hookDb }),
-        modules: [identityMod, catalogMod, billingMod, cdsMod, diagnosticsMod, pharmacyMod, outpatientMod, inpatientMod],
-        enabledModules: ['identity', 'hospital-catalog', 'billing', 'cds', 'diagnostics', 'pharmacy', 'outpatient', 'inpatient'],
+        modules: [identityMod, catalogMod, billingMod, clinicalEvidenceMod, cdsMod, diagnosticsMod, pharmacyMod, outpatientMod, inpatientMod],
+        enabledModules: ['identity', 'hospital-catalog', 'billing', 'clinical-evidence', 'cds', 'diagnostics', 'pharmacy', 'outpatient', 'inpatient'],
       })
 
       expect(host.bootedModules).toEqual([
         'identity',
         'hospital-catalog',
         'billing',
+        'clinical-evidence',
         'cds',
         'diagnostics',
         'pharmacy',
@@ -469,6 +486,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       'hospital-catalog',
       'data-governance',
       'billing',
+      'clinical-evidence',
       'cds',
       'diagnostics',
       'drg-cn',
@@ -958,6 +976,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       'hospital-catalog',
       'data-governance',
       'billing',
+      'clinical-evidence',
       'cds',
       'diagnostics',
       'pharmacy',

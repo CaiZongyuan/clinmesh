@@ -32,7 +32,7 @@ import {
   DiseasePackRegistry,
   DiseasePackRuntimeError,
   resolveServerPackageAsset,
-} from '../src/modules/case-simulation/index.ts'
+} from '../src/modules/clinical-evidence/index.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
 import type { GuidelineDocument } from '../src/modules/cds/index.ts'
 import { OpenAIChatCompletionsClient } from '../src/infrastructure/ai/openai-chat-completions.ts'
@@ -1129,7 +1129,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
   it('resolves built-in disease packs and frozen baseline from both source and bundled dist layouts', () => {
     const serverRoot = resolve(import.meta.dirname, '..')
     const repoRoot = resolve(serverRoot, '../..')
-    const expectedDirs = discoverDefaultDiseasePackDirs(resolve(serverRoot, 'src/modules/case-simulation/application'))
+    const expectedDirs = discoverDefaultDiseasePackDirs(resolve(serverRoot, 'src/modules/clinical-evidence/application'))
     expect(expectedDirs.map(dir => basename(dir))).toEqual(
       expect.arrayContaining(['coronary-cad', 'familial-hypercholesterolemia', 't2dm-renal-care']),
     )
@@ -1137,7 +1137,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     expect(discoverDefaultDiseasePackDirs(resolve(serverRoot, 'dist/assets'))).toEqual(expectedDirs)
 
     const expectedBaseline = resolve(repoRoot, 'data/manifests/dsap-golden-baseline.json')
-    expect(resolveServerPackageAsset('data/manifests/dsap-golden-baseline.json', resolve(serverRoot, 'src/modules/case-simulation/application'))).toBe(expectedBaseline)
+    expect(resolveServerPackageAsset('data/manifests/dsap-golden-baseline.json', resolve(serverRoot, 'src/modules/clinical-evidence/application'))).toBe(expectedBaseline)
     expect(resolveServerPackageAsset('data/manifests/dsap-golden-baseline.json', resolve(serverRoot, 'dist'))).toBe(expectedBaseline)
     expect(resolveServerPackageAsset('data/manifests/dsap-golden-baseline.json', resolve(serverRoot, 'dist/assets'))).toBe(expectedBaseline)
   })

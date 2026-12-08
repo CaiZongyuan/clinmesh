@@ -77,17 +77,17 @@ import {
   type PharmacyContextPort,
   type PharmacyPort,
 } from '../modules/pharmacy/index.ts'
+import type { InvestigationService } from '../modules/case-simulation/index.ts'
+import type { ClinicalPromptCardService } from '../modules/cds/index.ts'
 import type {
   ClinicalFactLedgerService,
-  ClinicalPromptCardService,
   DiseasePackExamService,
+  DiseasePackGoldenBaselineProvider,
   DiseasePackRuntimeService,
-  DsapGoldenBaselineRuntimeFactory,
-  InvestigationService,
   KnowledgePipelineService,
   KnowledgeSemanticService,
   LocalSourceIngestionService,
-} from '../modules/case-simulation/index.ts'
+} from '../modules/clinical-evidence/index.ts'
 import {
   createBillingContextAdapter,
   createBillingOutpatientContextAdapter,
@@ -182,9 +182,10 @@ export class WorkflowService {
     fhir: FhirRepository,
     commands: CommandExecutor,
     options: {
+      baselineProvider?: DiseasePackGoldenBaselineProvider
       businessClock?: BusinessClock
+      deferExamScorerToModuleHost?: boolean
       inTransactionHooks?: InTransactionHookRegistry
-      createBaselineRuntime?: DsapGoldenBaselineRuntimeFactory
       diseasePacks?: readonly unknown[]
       diseasePackDirs?: readonly string[]
       diseasePackDirRoot?: string
@@ -584,7 +585,7 @@ export class WorkflowService {
       recommendations,
     })
     this.diseasePackExam.restorePersistedActivations()
-    if (!options.skipStartupExamVerification) {
+    if (!options.skipStartupExamVerification && options.deferExamScorerToModuleHost !== true) {
       this.diseasePackExam.verifyStartupActivePacks()
     }
   }

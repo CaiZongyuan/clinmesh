@@ -44,7 +44,7 @@ ClinMesh 以“岗位”组织功能。每个岗位登录后进入多空间 Web 
 
 ## 整体架构
 
-ClinMesh 是运行在单个 Node.js 进程中的双层 TypeScript 模块化单体（6 个共享 `packages/*` + 服务端薄 `kernel/` 与 L1–L4 共 16 个规范模块）。Hono 同时提供 Web 静态资源、认证、业务 API、数据治理与装配 API、内置智能体会话 SSE、可选语音代理、可选 FHIR R5、可选 DuckLake 湖仓与可选 Mirage 探索接口；运行期业务事实持久化在单个 file-backed Operational SQLite，并配套 Data Catalog SQLite、按需可选 DuckLake Parquet 湖仓与 Local/S3(R2) Blob Store。
+ClinMesh 是运行在单个 Node.js 进程中的双层 TypeScript 模块化单体（6 个共享 `packages/*` + 服务端薄 `kernel/` 与 L1–L4 共 17 个规范模块）。Hono 同时提供 Web 静态资源、认证、业务 API、数据治理与装配 API、内置智能体会话 SSE、可选语音代理、可选 FHIR R5、可选 DuckLake 湖仓与可选 Mirage 探索接口；运行期业务事实持久化在单个 file-backed Operational SQLite，并配套 Data Catalog SQLite、按需可选 DuckLake Parquet 湖仓与 Local/S3(R2) Blob Store。
 
 ```text
 Web 工作台 + 内置临床助手 ─┐
@@ -182,7 +182,7 @@ ClinMesh 默认由主 Agent 与开发者协作推进开发：先把需求说清�
 
 | 路径 | 职责 |
 | --- | --- |
-| `apps/server` | Hono 模块化单体后端：薄 `src/kernel/`、L1–L4 共 16 个规范模块（`src/modules/*`）、`ModuleHost` 装配、100% SQLite 表所有权清单、SQLite 迁移、`config/drg/` 审核配置与 Web 静态资源入口 |
+| `apps/server` | Hono 模块化单体后端：薄 `src/kernel/`、L1–L4 共 17 个规范模块（`src/modules/*`）、`ModuleHost` 装配、100% SQLite 表所有权清单、SQLite 迁移、`config/drg/` 审核配置与 Web 静态资源入口 |
 | `apps/web` | Vite + React 19 多空间医院工作台：共享 `src/shell/` + 11 个按域对齐的 `src/features/*`（含临床助手、语音、设置中心 `modulesAndPacks`/`artifactRemotes` 与数据治理） |
 | `apps/cli` | `clinmesh` CLI（HIS / FHIR / `data` 目录与离仓分发）、human profile、Agent task runtime 与 `skills/` 下的九个 `clinmesh-*` 运行时 Skills |
 | `apps/docs` | Rspress 交互式文档门户、公开投影白名单（`public-manifest.ts`）与 `scripts/` 投影／产物校验脚本 |

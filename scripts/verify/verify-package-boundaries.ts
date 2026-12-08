@@ -69,7 +69,7 @@ export const LIVE_CAPABLE_SERVER_MODULES: ReadonlySet<string> = new Set<string>(
 
 /**
  * Ratchet allowlist for legacy imports from live-capable server modules
- * (`agent-runtime`: 2 files) and `apps/server/src/composition/` (5 files)
+ * (`agent-runtime`: 1 file) and `apps/server/src/composition/` (3 files)
  * into sandbox-only modules (`case-simulation`, `agent-mirage`).
  * Keyed as `<relPath> -> <targetModuleId>` so adding a second sandbox-only
  * target to an allowlisted file is still rejected.
@@ -79,11 +79,8 @@ export const LIVE_CAPABLE_SERVER_MODULES: ReadonlySet<string> = new Set<string>(
  */
 export const LEGACY_WORLD_IMPORT_ALLOWLIST: readonly string[] = [
   'apps/server/src/composition/diagnostics-context-adapter.ts -> case-simulation',
-  'apps/server/src/composition/dsap-bundle.ts -> case-simulation',
-  'apps/server/src/composition/dsap-read-adapter.ts -> case-simulation',
   'apps/server/src/composition/inpatient-context-adapter.ts -> case-simulation',
   'apps/server/src/composition/workflow-service.ts -> case-simulation',
-  'apps/server/src/modules/agent-runtime/application/agent-output-scorer-service.ts -> case-simulation',
   'apps/server/src/modules/agent-runtime/application/consultation-dialogue-service.ts -> case-simulation',
 ] as const
 
