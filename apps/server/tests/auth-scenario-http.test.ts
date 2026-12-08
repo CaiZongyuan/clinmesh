@@ -143,6 +143,7 @@ describe('trusted session and Scenario HTTP contract', () => {
         code: 'registrar',
         id: 'practitioner-role-registrar',
       }],
+      worldMode: 'sandbox',
     })
   })
 
@@ -909,5 +910,49 @@ describe('trusted session and Scenario HTTP contract', () => {
       ],
       total: 120,
     })
+  })
+
+  it('returns real workspace.world_mode on GET /api/auth/context and POST /api/auth/role without currentWorld injection', async () => {
+    const { password, runtime } = await createTestRuntime('clinmesh-auth-world-mode-')
+    const adminCookie = await signInSyntheticAccount(runtime, password, 'admin@demo.clinmesh.local')
+
+    const sandboxContext = sessionContextSchema.parse(await (await runtime.app.request('/api/auth/context', {
+      headers: { cookie: adminCookie },
+    })).json())
+    expect(sandboxContext.worldMode).toBe('sandbox')
+
+    const sandboxRole = sessionContextSchema.parse(await (await runtime.app.request('/api/auth/role', {
+      body: JSON.stringify({ practitionerRoleId: 'practitioner-role-registrar' }),
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminCookie,
+        origin: 'http://localhost',
+      },
+      method: 'POST',
+    })).json())
+    expect(sandboxRole.worldMode).toBe('sandbox')
+    expect(sandboxRole.actor.roleCode).toBe('registrar')
+
+    // Flip persisted workspace.world_mode to 'live' directly in SQLite (zero currentWorld override)
+    runtime.database.driver.prepare(
+      "UPDATE workspace SET world_mode = 'live' WHERE workspace_id = 'workspace-demo'",
+    ).run()
+
+    const liveContext = sessionContextSchema.parse(await (await runtime.app.request('/api/auth/context', {
+      headers: { cookie: adminCookie },
+    })).json())
+    expect(liveContext.worldMode).toBe('live')
+
+    const liveRole = sessionContextSchema.parse(await (await runtime.app.request('/api/auth/role', {
+      body: JSON.stringify({ practitionerRoleId: 'practitioner-role-administrator' }),
+      headers: {
+        'content-type': 'application/json',
+        cookie: adminCookie,
+        origin: 'http://localhost',
+      },
+      method: 'POST',
+    })).json())
+    expect(liveRole.worldMode).toBe('live')
+    expect(liveRole.actor.roleCode).toBe('administrator')
   })
 })

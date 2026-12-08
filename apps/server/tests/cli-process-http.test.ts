@@ -343,7 +343,10 @@ describe('clinmesh CLI process over real HTTP', () => {
     )
     expect(humanContext).toMatchObject({ code: 0, stderr: '' })
     expect(JSON.parse(humanContext.stdout)).toMatchObject({
-      data: { actor: { roleCode: 'administrator', workspaceId: 'workspace-demo' } },
+      data: {
+        actor: { roleCode: 'administrator', workspaceId: 'workspace-demo' },
+        worldMode: 'sandbox',
+      },
       ok: true,
     })
 
@@ -392,6 +395,17 @@ describe('clinmesh CLI process over real HTTP', () => {
       CLINMESH_SERVER_URL: serverOrigin,
       CLINMESH_TOKEN: grant.token,
     }
+
+    const agentContextOutput = await runCli(['context', 'show'], agentEnv)
+    expect(agentContextOutput).toMatchObject({ code: 0, stderr: '' })
+    expect(JSON.parse(agentContextOutput.stdout)).toMatchObject({
+      data: {
+        grant: { purpose: 'evaluation' },
+        purpose: 'evaluation',
+        worldMode: 'sandbox',
+      },
+      ok: true,
+    })
 
     const metadata = await runCli(['fhir', 'metadata'], agentEnv)
     expect(metadata).toMatchObject({ code: 0, stderr: '' })

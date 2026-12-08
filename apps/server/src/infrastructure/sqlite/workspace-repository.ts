@@ -34,7 +34,7 @@ const legacyWorkspaceIdRowSchema = z.object({
   workspace_id: z.string(),
 })
 
-const MISSING_WORLD_MODE_COLUMN_PATTERN = /no such column:\s*world_mode/i
+const MISSING_WORLD_MODE_COLUMN_PATTERN = /no such column:\s*(?:workspace\.)?world_mode/i
 const MISSING_WORKSPACE_TABLE_PATTERN = /no such table:\s*workspace/i
 
 function isMissingWorldModeColumnError(error: unknown): boolean {
@@ -247,7 +247,16 @@ const activeWorkspaceRowSchema = z.object({
 
 const workspaceRoleResourceRowSchema = z.object({
   epoch: z.string(),
-  scenario_run_id: z.string(),
+  scenario_run_id: z.string().nullable(),
+  world_mode: workspaceWorldModeSchema,
+  resource_type: z.string(),
+  resource_id: z.string(),
+  content_json: z.string(),
+})
+
+const legacyWorkspaceRoleResourceRowSchema = z.object({
+  epoch: z.string(),
+  scenario_run_id: z.string().nullable(),
   resource_type: z.string(),
   resource_id: z.string(),
   content_json: z.string(),
@@ -555,6 +564,7 @@ export class WorkspaceRepository {
   ): {
     readonly epoch: string
     readonly scenarioRunId: string
+    readonly worldMode: WorkspaceWorldMode
     readonly resources: ReadonlyMap<string, string>
   } | undefined {
     const roleIds = [...new Set(input.practitionerRoleIds)]
@@ -579,40 +589,85 @@ export class WorkspaceRepository {
       params.push(...locationIds)
     }
 
-    const rawRows = this.#database.driver.prepare(`
-      SELECT
-        workspace.active_epoch AS epoch,
-        (
-          SELECT run.scenario_run_id
-          FROM scenario_run AS run
-          WHERE run.workspace_id = workspace.workspace_id
-            AND run.epoch = workspace.active_epoch
-          ORDER BY run.started_at DESC, run.scenario_run_id DESC
-          LIMIT 1
-        ) AS scenario_run_id,
-        fr.resource_type,
-        fr.resource_id,
-        fr.content_json
-      FROM workspace
-      JOIN fhir_resource AS fr
-        ON fr.workspace_id = workspace.workspace_id
-       AND fr.epoch = workspace.active_epoch
-       AND fr.deleted = 0
-      WHERE workspace.workspace_id = ?
-        AND workspace.active_epoch IS NOT NULL
-        AND (${predicates.join(' OR ')})
-    `).all(...params) as Array<{ scenario_run_id?: string | null }>
+    const predicateSql = predicates.join(' OR ')
+    try {
+      const rawRows = this.#database.driver.prepare(`
+        SELECT
+          workspace.active_epoch AS epoch,
+          workspace.world_mode AS world_mode,
+          (
+            SELECT run.scenario_run_id
+            FROM scenario_run AS run
+            WHERE run.workspace_id = workspace.workspace_id
+              AND run.epoch = workspace.active_epoch
+            ORDER BY run.started_at DESC, run.scenario_run_id DESC
+            LIMIT 1
+          ) AS scenario_run_id,
+          fr.resource_type,
+          fr.resource_id,
+          fr.content_json
+        FROM workspace
+        JOIN fhir_resource AS fr
+          ON fr.workspace_id = workspace.workspace_id
+         AND fr.epoch = workspace.active_epoch
+         AND fr.deleted = 0
+        WHERE workspace.workspace_id = ?
+          AND workspace.active_epoch IS NOT NULL
+          AND (${predicateSql})
+      `).all(...params)
 
-    if (rawRows.length === 0 || rawRows[0]?.scenario_run_id == null) return undefined
-    const rows = z.array(workspaceRoleResourceRowSchema).parse(rawRows)
-    const resources = new Map<string, string>()
-    for (const row of rows) {
-      resources.set(`${row.resource_type}/${row.resource_id}`, row.content_json)
-    }
-    return {
-      epoch: rows[0]!.epoch,
-      scenarioRunId: rows[0]!.scenario_run_id,
-      resources,
+      const rows = z.array(workspaceRoleResourceRowSchema).parse(rawRows)
+      const first = rows[0]
+      if (first === undefined || first.scenario_run_id === null) return undefined
+      const resources = new Map<string, string>()
+      for (const row of rows) {
+        resources.set(`${row.resource_type}/${row.resource_id}`, row.content_json)
+      }
+      return {
+        epoch: first.epoch,
+        scenarioRunId: first.scenario_run_id,
+        worldMode: first.world_mode,
+        resources,
+      }
+    } catch (error) {
+      if (!isMissingWorldModeColumnError(error)) throw error
+      const rawRows = this.#database.driver.prepare(`
+        SELECT
+          workspace.active_epoch AS epoch,
+          (
+            SELECT run.scenario_run_id
+            FROM scenario_run AS run
+            WHERE run.workspace_id = workspace.workspace_id
+              AND run.epoch = workspace.active_epoch
+            ORDER BY run.started_at DESC, run.scenario_run_id DESC
+            LIMIT 1
+          ) AS scenario_run_id,
+          fr.resource_type,
+          fr.resource_id,
+          fr.content_json
+        FROM workspace
+        JOIN fhir_resource AS fr
+          ON fr.workspace_id = workspace.workspace_id
+         AND fr.epoch = workspace.active_epoch
+         AND fr.deleted = 0
+        WHERE workspace.workspace_id = ?
+          AND workspace.active_epoch IS NOT NULL
+          AND (${predicateSql})
+      `).all(...params)
+
+      const rows = z.array(legacyWorkspaceRoleResourceRowSchema).parse(rawRows)
+      const first = rows[0]
+      if (first === undefined || first.scenario_run_id === null) return undefined
+      const resources = new Map<string, string>()
+      for (const row of rows) {
+        resources.set(`${row.resource_type}/${row.resource_id}`, row.content_json)
+      }
+      return {
+        epoch: first.epoch,
+        scenarioRunId: first.scenario_run_id,
+        worldMode: 'sandbox',
+        resources,
+      }
     }
   }
 

@@ -170,6 +170,7 @@ function createInitialSessionContext(): SessionContext {
       id: 'user-demo-doctor',
       name: '陈明',
     },
+    worldMode: 'sandbox',
   }
 }
 

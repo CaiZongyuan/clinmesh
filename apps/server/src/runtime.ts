@@ -190,7 +190,7 @@ export interface CreateClinMeshRuntimeOptions {
   authBaseUrl: string
   authSecret: string
   autoDispatchIntervalMs?: number
-  /** Current world override for tests; defaults to `'sandbox'` in W0. */
+  /** Optional test-only world override; when omitted, world mode is read from `workspace.world_mode`. */
   currentWorld?: HisOperationWorld
   cursorSecret: string
   dataGovernance?: {

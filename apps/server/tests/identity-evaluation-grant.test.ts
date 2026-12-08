@@ -8,7 +8,7 @@ import {
   type HisOperationDefinition,
   type HisOperationWorld,
 } from '@clinmesh/contracts/his-operations'
-import { CommandExecutor } from '../src/kernel/index.ts'
+import { CommandExecutor, WorkspaceRepository } from '../src/kernel/index.ts'
 import {
   IdentityError,
   IdentityService,
@@ -253,6 +253,8 @@ describe('IdentityService evaluation grant policy, context decoupling, and task 
         ],
         purpose: 'evaluation',
       },
+      purpose: 'evaluation',
+      worldMode: 'sandbox',
     })
 
     // Also succeeds when the server runs in live and operationIds[0] is sandbox-only on an assist grant
@@ -270,9 +272,13 @@ describe('IdentityService evaluation grant policy, context decoupling, and task 
     const liveContext = await liveIdentity.resolveAgentCapabilityContext(new Headers({
       authorization: `Bearer ${assistGrant.token}`,
     }))
-    expect(liveContext.grant).toMatchObject({
-      grantId: assistGrant.grantId,
+    expect(liveContext).toMatchObject({
+      grant: {
+        grantId: assistGrant.grantId,
+        purpose: 'assist',
+      },
       purpose: 'assist',
+      worldMode: 'live',
     })
 
     // An evaluation grant created in sandbox is reported as invalidated in live and rejected by /context
@@ -438,5 +444,88 @@ describe('IdentityService evaluation grant policy, context decoupling, and task 
       }
       expect(expectIdentityError('OPERATION_IDENTITY_NOT_ALLOWED', 403)(caught), operationId).toBe(true)
     }
+  })
+
+  it('reads workspace.world_mode directly from SQLite when currentWorld option is omitted', async () => {
+    const { adminHeaders, buildIdentity, client, runtime, signIn } = await createHarness()
+    const dbBackedIdentity = buildIdentity()
+    const doctorCookie = await signIn('doctor@demo.clinmesh.local')
+
+    const evalGrant = await dbBackedIdentity.createAgentGrant(adminHeaders, {
+      agentClientId: client.agentClientId,
+      operationIds: ['encounter.diagnosis.draft.set', 'reference.diagnoses.search'],
+      practitionerRoleId: 'practitioner-role-outpatient-doctor',
+      purpose: 'evaluation',
+      ttlSeconds: 3_600,
+    }, 'db-backed-eval-grant-1')
+    const assistGrant = await dbBackedIdentity.createAgentGrant(adminHeaders, {
+      agentClientId: client.agentClientId,
+      operationIds: ['admin.authored-case-pack.read', 'reference.diagnoses.search'],
+      practitionerRoleId: 'practitioner-role-administrator',
+      purpose: 'assist',
+      ttlSeconds: 3_600,
+    }, 'db-backed-assist-grant-1')
+
+    const evalActor = await dbBackedIdentity.resolveActorContext(
+      new Headers({ authorization: `Bearer ${evalGrant.token}` }),
+      'reference.diagnoses.search',
+    )
+    const doctorSessionSandbox = await dbBackedIdentity.resolveSessionContext(new Headers({ cookie: doctorCookie }))
+    expect(doctorSessionSandbox.worldMode).toBe('sandbox')
+    expect(dbBackedIdentity.modelTaskContextStatus(evalActor, ['encounter.diagnosis.draft.set'])).toBe('active')
+
+    runtime.database.driver.prepare(
+      "UPDATE workspace SET world_mode = 'live' WHERE workspace_id = 'workspace-demo'",
+    ).run()
+
+    const doctorSessionLive = await dbBackedIdentity.resolveSessionContext(new Headers({ cookie: doctorCookie }))
+    expect(doctorSessionLive.worldMode).toBe('live')
+    expect(dbBackedIdentity.modelTaskContextStatus(evalActor, ['encounter.diagnosis.draft.set'])).toBe('inactive')
+
+    const liveAssistContext = await dbBackedIdentity.resolveAgentCapabilityContext(new Headers({
+      authorization: `Bearer ${assistGrant.token}`,
+    }))
+    expect(liveAssistContext).toMatchObject({
+      grant: { grantId: assistGrant.grantId, purpose: 'assist' },
+      purpose: 'assist',
+      worldMode: 'live',
+    })
+
+    await expect(dbBackedIdentity.resolveActorContext(
+      new Headers({ authorization: `Bearer ${assistGrant.token}` }),
+      'admin.authored-case-pack.read',
+    )).rejects.toSatisfy(expectIdentityError('OPERATION_WORLD_NOT_ALLOWED', 403))
+
+    await expect(dbBackedIdentity.resolveActorContext(
+      adminHeaders,
+      'admin.authored-case-pack.read',
+    )).rejects.toSatisfy(expectIdentityError('OPERATION_WORLD_NOT_ALLOWED', 403))
+
+    await expect(dbBackedIdentity.resolveAgentCapabilityContext(new Headers({
+      authorization: `Bearer ${evalGrant.token}`,
+    }))).rejects.toSatisfy(expectIdentityError('AGENT_TOKEN_INVALID', 401))
+  })
+
+  it('falls back to sandbox worldMode on pre-0135 SQLite schemas missing workspace.world_mode in resolveWorkspaceRoleResources and resolveSessionContext', async () => {
+    const { buildIdentity, runtime, signIn } = await createHarness()
+    const dbBackedIdentity = buildIdentity()
+    const doctorCookie = await signIn('doctor@demo.clinmesh.local')
+
+    // Simulate a pre-0135 database whose `workspace` table lacks the `world_mode` column
+    runtime.database.driver.exec('ALTER TABLE workspace DROP COLUMN world_mode')
+
+    const workspaces = new WorkspaceRepository(runtime.database)
+    const resolvedRoles = workspaces.resolveWorkspaceRoleResources('workspace-demo', {
+      locationIds: ['location-outpatient-doctor'],
+      practitionerIds: ['practitioner-outpatient-doctor'],
+      practitionerRoleIds: ['practitioner-role-outpatient-doctor'],
+    })
+    expect(resolvedRoles).toBeDefined()
+    expect(resolvedRoles?.worldMode).toBe('sandbox')
+    expect(resolvedRoles?.epoch).toBe('epoch-1')
+
+    const session = await dbBackedIdentity.resolveSessionContext(new Headers({ cookie: doctorCookie }))
+    expect(session.worldMode).toBe('sandbox')
+    expect(session.actor.roleCode).toBe('outpatient-doctor')
   })
 })

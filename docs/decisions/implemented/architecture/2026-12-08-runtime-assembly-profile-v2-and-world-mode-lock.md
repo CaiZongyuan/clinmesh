@@ -41,5 +41,5 @@ Status: implemented
 ## Consequences
 
 - 历史 v1 装配配置文件无需人工迁移即可被自动解析为 `sandbox × full-hospital` 的 v2 结构并在首次写入时落盘升级；`PUT /api/assembly/v1/profile` 无法篡改已锁定的 `worldMode`。
-- `workspace.world_mode` 与启动前只读世界校验共同守卫数据库物理隔离：世界不一致以 `WORLD_MODE_MISMATCH` 阻断，空库或已有 `live` 库以 `LIVE_WORLD_NOT_YET_SUPPORTED` 阻断，所有拒绝场景均不进安全模式且保持数据库与装配文件零写入。
+- `workspace.world_mode` 与启动前只读世界校验共同守卫数据库物理隔离：世界不一致以 `WORLD_MODE_MISMATCH` 阻断，空库或已有 `live` 库以 `LIVE_WORLD_NOT_YET_SUPPORTED` 阻断，所有拒绝场景均不进安全模式且保持数据库与装配文件零写入；持久化 `workspace.world_mode` 已由[服务端网关读取真实 workspace.world_mode、上下文世界字段扩展与 CLI 本地拦截](2026-12-08-gateway-and-cli-world-mode-enforcement.md)接入服务端身份网关、上下文响应与 CLI 本地预检。
 - 管理员装配视图与全体已登录职工只读接口共享同一 11 端口能力矩阵计算规则，前端管理员设置页在 v2 响应下保持渲染与保存交互兼容。

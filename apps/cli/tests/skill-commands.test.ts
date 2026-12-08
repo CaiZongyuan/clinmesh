@@ -1516,3 +1516,35 @@ it('documents optional default-off read-only code execution policy across all 6 
     expect(content, `${skillName} should not claim codemode sandbox is always-on`).not.toContain('codemode` 沙箱内嵌套调用')
   }
 })
+
+it('documents worldMode, purpose context fields, and CLI local 3-step pre-check (exit code 3) across Skills', async () => {
+  const sharedSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-shared/SKILL.md'), 'utf8')
+  for (const term of [
+    'worldMode',
+    'purpose',
+    'OPERATION_WORLD_NOT_ALLOWED',
+    'OPERATION_NOT_ALLOWED',
+    'OPERATION_IDENTITY_NOT_ALLOWED',
+    'Grant allowlist',
+    'exit code `3`',
+    'workspace.world_mode',
+  ]) {
+    expect(sharedSkill, `clinmesh-shared must document ${term}`).toContain(term)
+  }
+
+  for (const skillName of [
+    'clinmesh-administrator',
+    'clinmesh-registration',
+    'clinmesh-triage',
+    'clinmesh-doctor',
+    'clinmesh-billing',
+    'clinmesh-pharmacy',
+    'clinmesh-inpatient',
+  ] as const) {
+    const content = await readFile(resolve(import.meta.dirname, `../skills/${skillName}/SKILL.md`), 'utf8')
+    expect(content, `${skillName} must document worldMode local pre-check`).toContain('worldMode')
+    expect(content, `${skillName} must document purpose local pre-check`).toContain('purpose')
+    expect(content, `${skillName} must document allowlist local pre-check`).toMatch(/Grant allowlist|授权清单/)
+    expect(content, `${skillName} must document exit code 3 local rejection`).toMatch(/exit code `3`|退出码 `3`/)
+  }
+})

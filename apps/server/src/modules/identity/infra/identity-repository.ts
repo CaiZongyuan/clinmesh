@@ -160,11 +160,10 @@ export class IdentityRepository {
     readonly nowIso: string
     readonly catalogHash: string
     readonly operations: readonly string[]
-    readonly currentWorld?: HisOperationWorld
+    readonly currentWorld: HisOperationWorld
     readonly operationsCatalog?: readonly HisOperationDefinition[]
   }): boolean {
-    const { context } = input
-    const currentWorld = input.currentWorld ?? 'sandbox'
+    const { context, currentWorld } = input
     const actorRow = actorKindRowSchema.optional().parse(this.#database.driver.prepare(`
       SELECT actor.kind FROM workspace_actor AS actor
       JOIN practitioner_role_binding AS role ON role.workspace_id = actor.workspace_id

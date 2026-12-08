@@ -3,10 +3,11 @@ import {
   type HisOperationDefinition,
   listHisOperations,
 } from '@clinmesh/contracts/his-operations'
-import { sessionContextSchema } from '@clinmesh/contracts/his'
+import { sessionContextResponseSchema, type WorldMode } from '@clinmesh/contracts/his'
 import {
   agentCapabilityContextSchema,
   agentCapabilityGrantPurposeSchema,
+  type AgentCapabilityGrantPurpose,
   agentCapabilityGrantSchema,
   agentCapabilityGrantListSchema,
   agentCapabilityGrantViewSchema,
@@ -38,6 +39,11 @@ export interface CliIO {
   stdout: WritableStream
 }
 
+export interface CliContextReadOptions {
+  operationId?: string
+  profile?: string
+}
+
 export interface CliDependencies {
   authMode?: 'agent' | 'human'
   cwd?: string
@@ -51,7 +57,7 @@ export interface CliDependencies {
   ) => Promise<unknown>
   fetch?: typeof globalThis.fetch
   profiles?: ProfileStore
-  readContext?: () => Promise<unknown>
+  readContext?: (options?: CliContextReadOptions) => Promise<unknown>
   readStdin?: () => Promise<string>
 }
 
@@ -61,7 +67,9 @@ class CliProblem extends Error {
     code: string
     conflict?: unknown
     correlationId?: string
+    idempotencyKey?: string
     message: string
+    operationId?: string
     outcome: 'ambiguous' | 'definitely_not_sent'
     retryable: boolean
     type: string
@@ -106,6 +114,135 @@ function humanProfileForbiddenProblem(message = 'Agent execution context cannot 
     retryable: false,
     type: 'authentication',
   })
+}
+
+export function assertCliOperationPolicy(input: {
+  readonly authMode: 'agent' | 'human'
+  readonly grantOperationIds?: readonly string[]
+  readonly grantPurpose?: AgentCapabilityGrantPurpose
+  readonly idempotencyKey?: string
+  readonly operation: Pick<HisOperationDefinition, 'id' | 'identities' | 'worlds'>
+  readonly worldMode: WorldMode
+}): void {
+  const { authMode, grantOperationIds, grantPurpose, idempotencyKey, operation, worldMode } = input
+  // 1. World
+  if (!operation.worlds.includes(worldMode)) {
+    throw new CliProblem(3, {
+      code: 'OPERATION_WORLD_NOT_ALLOWED',
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+      message: `Operation ${operation.id} is not available in the ${worldMode} world`,
+      operationId: operation.id,
+      outcome: 'definitely_not_sent',
+      retryable: false,
+      type: 'authorization',
+    })
+  }
+  // 2. Agent Grant allowlist (Bearer agent only)
+  if (authMode === 'agent' && !(grantOperationIds?.includes(operation.id) ?? false)) {
+    throw new CliProblem(3, {
+      code: 'OPERATION_NOT_ALLOWED',
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+      message: `Operation ${operation.id} is not allowed by this Agent Grant`,
+      operationId: operation.id,
+      outcome: 'definitely_not_sent',
+      retryable: false,
+      type: 'authorization',
+    })
+  }
+  // 3. Identity / sandbox evaluation grant
+  if (authMode === 'human') {
+    if (!operation.identities.includes('human')) {
+      throw new CliProblem(3, {
+        code: 'OPERATION_IDENTITY_NOT_ALLOWED',
+        ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+        message: `Operation ${operation.id} is not allowed for human identity`,
+        operationId: operation.id,
+        outcome: 'definitely_not_sent',
+        retryable: false,
+        type: 'authorization',
+      })
+    }
+    return
+  }
+  const purpose = grantPurpose ?? 'assist'
+  const identityAllowed = !(purpose === 'evaluation' && worldMode !== 'sandbox')
+    && (
+      operation.identities.includes('agent')
+      || (purpose === 'evaluation' && worldMode === 'sandbox' && operation.identities.includes('human'))
+    )
+  if (!identityAllowed) {
+    throw new CliProblem(3, {
+      code: 'OPERATION_IDENTITY_NOT_ALLOWED',
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+      message: `Operation ${operation.id} is not allowed for ${purpose} Agent Grants`,
+      operationId: operation.id,
+      outcome: 'definitely_not_sent',
+      retryable: false,
+      type: 'authorization',
+    })
+  }
+}
+
+async function readExecutionContext(
+  operationId: string,
+  profile: string | undefined,
+  dependencies: CliDependencies,
+): Promise<
+  | {
+      readonly kind: 'agent'
+      readonly operationIds: readonly string[]
+      readonly purpose: AgentCapabilityGrantPurpose
+      readonly worldMode: WorldMode
+    }
+  | {
+      readonly kind: 'human'
+      readonly worldMode: WorldMode
+    }
+> {
+  if (dependencies.authMode === 'agent') {
+    if (dependencies.readContext === undefined) {
+      throw configProblem('context_reader_unavailable', 'No Agent context reader is configured')
+    }
+    const raw = await dependencies.readContext({ operationId })
+    const parsed = agentCapabilityContextSchema.safeParse(raw)
+    if (!parsed.success) {
+      throw invalidResponseError(operationId, false, undefined, parsed.error)
+    }
+    return {
+      kind: 'agent',
+      operationIds: parsed.data.grant.operationIds,
+      purpose: parsed.data.purpose,
+      worldMode: parsed.data.worldMode,
+    }
+  }
+  if (dependencies.readContext !== undefined) {
+    const raw = await dependencies.readContext({
+      operationId,
+      ...(profile === undefined ? {} : { profile }),
+    })
+    const parsed = sessionContextResponseSchema.safeParse(raw)
+    if (!parsed.success) {
+      throw invalidResponseError(operationId, false, undefined, parsed.error)
+    }
+    return {
+      kind: 'human',
+      worldMode: parsed.data.worldMode,
+    }
+  }
+  if (dependencies.profiles !== undefined) {
+    const session = await humanQuery(
+      profile ?? 'default',
+      operationId,
+      '/api/auth/context',
+      sessionContextResponseSchema,
+      dependencies,
+    )
+    return {
+      kind: 'human',
+      worldMode: session.worldMode,
+    }
+  }
+  throw configProblem('context_reader_unavailable', 'No human context reader is configured')
 }
 
 function assertHumanMode(dependencies: CliDependencies | undefined): void {
@@ -354,7 +491,7 @@ async function showHumanContext(
     profileName,
     'auth.context.read',
     '/api/auth/context',
-    sessionContextSchema,
+    sessionContextResponseSchema,
     dependencies,
   ))
 }
@@ -487,6 +624,19 @@ function registerOperation(
     if (dependencies.authMode === 'agent' && profile !== undefined) {
       throw humanProfileForbiddenProblem()
     }
+    const trustedContext = await readExecutionContext(operation.id, profile, dependencies)
+    assertCliOperationPolicy({
+      authMode: trustedContext.kind,
+      ...(trustedContext.kind === 'agent'
+        ? {
+            grantOperationIds: trustedContext.operationIds,
+            grantPurpose: trustedContext.purpose,
+          }
+        : {}),
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+      operation,
+      worldMode: trustedContext.worldMode,
+    })
     const executionContext = {
       ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
       ...(profile === undefined ? {} : { profile }),
@@ -679,7 +829,7 @@ export function createCliProgram(
         'auth.role.use',
         '/api/auth/role',
         { practitionerRoleId: options.practitionerRoleId },
-        sessionContextSchema,
+        sessionContextResponseSchema,
         dependencies,
       )
       writeSuccess(data)
@@ -704,8 +854,14 @@ export function createCliProgram(
           })
         }
         if (dependencies.readContext === undefined) throw new Error('No Agent context reader configured')
-        const data = agentCapabilityContextSchema.parse(await dependencies.readContext())
-        writeSuccess(data)
+        const raw = await dependencies.readContext({
+          operationId: 'agent.context.read',
+        })
+        const parsed = agentCapabilityContextSchema.safeParse(raw)
+        if (!parsed.success) {
+          throw invalidResponseError('agent.context.read', false, undefined, parsed.error)
+        }
+        writeSuccess(parsed.data)
         return
       }
       if (typeof profile !== 'string') {

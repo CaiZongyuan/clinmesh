@@ -13,7 +13,7 @@ Status: implemented
 
 ## Decision
 
-在 L0 内核与身份基础层交付四组正交原语，并在不改变既有单实例本地 SQLite 拓扑与业务状态机行为的前提下收紧静态／运行期边界门禁。本记录汇总四组原语的整体设计边界与取代关系（各项机制与边缘语义的唯一详细 owner 归下方 5 份专题 Agent Note，现行系统拓扑合同归[系统范围与拓扑](../../../architecture/system.md#31-模块化单体)拥有；本组原语对应[可组合纵向模块运行切片、全量迁移基线与开源三层资产隔离边界](../../proposed/architecture/2026-12-06-composable-vertical-slices-and-three-tier-oss-boundary.md)中已交付的 L0 内核底座部分，该提案整体仍处于 `proposed` 状态）：
+在 L0 内核与身份基础层交付四组正交原语，并在不改变既有单实例本地 SQLite 拓扑与业务状态机行为的前提下收紧静态／运行期边界门禁。本记录汇总四组原语的整体设计边界与取代关系（各项机制与边缘语义的唯一详细 owner 归下方 6 份专题 Agent Note，现行系统拓扑合同归[系统范围与拓扑](../../../architecture/system.md#31-模块化单体)拥有；本组原语对应[可组合纵向模块运行切片、全量迁移基线与开源三层资产隔离边界](../../proposed/architecture/2026-12-06-composable-vertical-slices-and-three-tier-oss-boundary.md)中已交付的 L0 内核底座部分，该提案整体仍处于 `proposed` 状态）：
 
 1. **`ModuleHost` 三阶段装配、延迟可选端口代理与路由禁用守卫收口**：
    - 将 `ModuleDefinition.dependsOn` 拆分为硬前置 `requires` 与可选协作 `optionalConsumes`，并要求全部 16 个模块显式声明与 [CLINMESH_MODULE_CATALOG](../../../../apps/server/src/kernel/module-catalog.ts) 静态一致的 `worlds`（由 [verify-package-boundaries.ts](../../../../scripts/verify/verify-package-boundaries.ts) AST 门禁校验 `worlds` 与目录静态一致，并由 `ModuleHost` 在启动期校验当前世界支持与跨世界依赖隔离；同时移除 `agent-runtime` 无用的 `case-simulation` 依赖，将 `LEGACY_WORLD_IMPORT_ALLOWLIST` 收紧至 7 条）。
@@ -24,7 +24,7 @@ Status: implemented
    - 纯函数 `computeCapabilityReadOnly` 与 `buildCapabilityMatrix` 统一计算 11 端口能力矩阵：`GET /api/assembly/v1/profile`（仅管理员）返回 v2 配置与矩阵，新增 `GET /api/assembly/v1/capabilities` 向全部已登录职工暴露最小只读矩阵；前端 [schemas.ts](../../../../apps/web/src/features/data-governance/schemas.ts) 同步解析 v2。现行开关约束保持不变：`core` 与运行期必选 `domain` 模块仍锁定常驻开启，仅 5 个 `optional` 模块允许切换。详细合同见[Runtime Assembly Profile v2、workspace.world_mode 启动前世界校验与能力矩阵](2026-12-08-runtime-assembly-profile-v2-and-world-mode-lock.md)。
 3. **建库锁定的 World Mode 启动前零写入校验**：
    - 迁移 [0135_workspace-world-mode.sql](../../../../apps/server/drizzle/0135_workspace-world-mode.sql) 为 `workspace` 表增加不可变 `world_mode` 列（`CHECK (world_mode IN ('sandbox', 'live'))`，默认 `'sandbox'`）；仓储层不提供修改方法，`PUT /api/assembly/v1/profile` 尝试更改已锁定世界时以 `409 WORLD_MODE_IMMUTABLE` 拒绝。
-   - [runtime.ts](../../../../apps/server/src/runtime.ts) 在打开／创建 SQLite 或执行迁移之前，只读解析装配配置与已有数据库文件并执行 `assertBootWorldModeCompatible()`：配置与任一 `workspace.world_mode` 不一致抛出 `WorldModeBootError('WORLD_MODE_MISMATCH')`，空库或已有 `live` 库以 `worldMode: 'live'` 启动抛出 `WorldModeBootError('LIVE_WORLD_NOT_YET_SUPPORTED')`；上述拒绝路径均不进入安全模式，且对数据库与装配文件保持零字节写入。详细合同见[Runtime Assembly Profile v2、workspace.world_mode 启动前世界校验与能力矩阵](2026-12-08-runtime-assembly-profile-v2-and-world-mode-lock.md)。
+   - [runtime.ts](../../../../apps/server/src/runtime.ts) 在打开／创建 SQLite 或执行迁移之前，只读解析装配配置与已有数据库文件并执行 `assertBootWorldModeCompatible()`：配置与任一 `workspace.world_mode` 不一致抛出 `WorldModeBootError('WORLD_MODE_MISMATCH')`，空库或已有 `live` 库以 `worldMode: 'live'` 启动抛出 `WorldModeBootError('LIVE_WORLD_NOT_YET_SUPPORTED')`；上述拒绝路径均不进入安全模式，且对数据库与装配文件保持零字节写入。服务端请求网关、上下文接口（`GET /api/auth/context`、`GET /api/agent/v1/context`）与 `clinmesh` CLI 本地三步预检统一消费该真实 `workspace.world_mode`。详细合同分别见[Runtime Assembly Profile v2、workspace.world_mode 启动前世界校验与能力矩阵](2026-12-08-runtime-assembly-profile-v2-and-world-mode-lock.md)与[服务端网关读取真实 workspace.world_mode、上下文世界字段扩展与 CLI 本地拦截](2026-12-08-gateway-and-cli-world-mode-enforcement.md)。
 4. **系统主体原语、内核 `BusinessClock` 与同事务钩子方向门禁**：
    - **系统主体原语与报告更正归属**：在 [his.ts](../../../../packages/contracts/src/his.ts) 与 [command-executor.ts](../../../../apps/server/src/kernel/command-executor.ts) 引入 `ActorContext.actorKind`（`'human' | 'agent' | 'system'`）及独立 7 值 `systemRoleCodeSchema`；迁移 [0134_diagnostic-system-actors.sql](../../../../apps/server/drizzle/0134_diagnostic-system-actors.sql) 与 `provisionWorkspaceDiagnosticSystemActors` 幂等落库 `actor-lis-system`、`actor-ris-system`、`actor-pathology-system` 三个医技系统主体，后台医技回报统一经 `IdentityService.resolveSystemActor` 校验激活态与进程内操作／资源白名单；检验、放射、病理报告更正移除系统角色改写，统一归属管理员本人（`administrator`）并支持本人查询回执。详细合同见[系统主体原语、三医技系统主体落库与管理员报告更正归属](2026-12-08-system-principals-and-admin-report-correction.md)。
    - **内核 `BusinessClock` 与 `DueScanner`**：将 `scenario_epoch_state` 表所有权迁入 `kernel`（跨模块外键棘轮白名单由 59 条收紧至 57 条），全路径收口至 [business-clock.ts](../../../../apps/server/src/kernel/business-clock.ts) 的 `VirtualBusinessClock`／`WallBusinessClock` 原语；依托内核事务通知帧栈保证 `onTick` 与按 `(workspaceId, epoch)` 单调去重的 `DueScanner` 仅在 SQLite 最外层 `COMMIT` 后触发、回滚零泄漏。详细合同见[内核 Business Clock、`scenario_epoch_state` 归属迁入与到期扫描器协议](2026-12-08-kernel-business-clock-and-due-scanner.md)。
@@ -36,7 +36,7 @@ Status: implemented
 
 - **在 L0 原语落地前直接允许关闭业务领域模块或放开 `live` 世界启动**：缺少 `requires`/`optionalConsumes` 分离、延迟可选端口代理、启动前零写入世界锁、内核时钟收口与系统主体激活校验时，关闭领域模块或切换世界会引发隐式空表误判、启动期脏写入与审计归属失真；先以纯 L0 原语固化不变量并保持 `core`/`domain` 模块锁定常驻开启与 `live` 启动拒绝，零破坏既有全院闭环与测试基线。
 - **把全部 16 个模块一次性迁入 `ModuleHost` 自装配并重写 `createClinMeshRuntime` 返回形状**：一次性大改组合根会同时牵动百余个集成测试与住院／门诊内部构造顺序；先确立三阶段原语并以 `voice`、`drg-cn` 与 `outpatient` `link` 钩子挂载验证机制，同时保持 `createClinMeshRuntime` 兼容返回形状，风险边界最清晰。
-- **在 5 份专题 Agent Note 之外再复制全量细则至本总览，或仅保留 5 份零散记录不做总览归档**：复制细则会违反单一事实源并制造漂移，缺失总览则难以从单一入口把握四组 L0 原语之间的协同关系与对既有边界决策的精确取代范围；采用“1 份精炼总览 + 5 份唯一 owner 专题 Note”的双向交叉索引结构兼顾全局可读性与零重复维护。
+- **在 6 份专题 Agent Note 之外再复制全量细则至本总览，或仅保留 6 份零散记录不做总览归档**：复制细则会违反单一事实源并制造漂移，缺失总览则难以从单一入口把握四组 L0 原语之间的协同关系与对既有边界决策的精确取代范围；采用“1 份精炼总览 + 6 份唯一 owner 专题 Note”的双向交叉索引结构兼顾全局可读性与零重复维护。
 
 ## Consequences
 

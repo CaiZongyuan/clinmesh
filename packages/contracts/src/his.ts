@@ -21,6 +21,8 @@ import {
 
 export const actorKindSchema = z.enum(['human', 'agent', 'system'])
 
+export const worldModeSchema = z.enum(['sandbox', 'live'])
+
 export const roleCodeSchema = z.enum([
   'administrator',
   'cashier',
@@ -167,6 +169,11 @@ export const sessionContextSchema = z.object({
     id: z.string().min(1),
     name: z.string().min(1),
   }),
+  worldMode: worldModeSchema.optional(),
+})
+
+export const sessionContextResponseSchema = sessionContextSchema.extend({
+  worldMode: worldModeSchema,
 })
 
 export const resetScenarioRequestSchema = z.object({
@@ -2688,6 +2695,7 @@ export const dispenseResponseSchema = commandResponseSchema(z.object({
 }))
 
 export type ActorKind = z.infer<typeof actorKindSchema>
+export type WorldMode = z.infer<typeof worldModeSchema>
 export type RoleCode = z.infer<typeof roleCodeSchema>
 export type SystemRoleCode = z.infer<typeof systemRoleCodeSchema>
 export type ImagingServiceSnapshot = z.infer<typeof imagingServiceSnapshotSchema>
@@ -2698,6 +2706,7 @@ export type PathologyRequest = z.infer<typeof pathologyRequestSchema>
 export type PathologyReport = z.infer<typeof pathologyReportSchema>
 export type ApiConflict = z.infer<typeof apiConflictSchema>
 export type SessionContext = z.infer<typeof sessionContextSchema>
+export type SessionContextResponse = z.infer<typeof sessionContextResponseSchema>
 export type ScenarioState = z.infer<typeof scenarioStateSchema>
 export type PatientSummary = z.infer<typeof patientSummarySchema>
 export type ClinicalPresentation = z.infer<typeof clinicalPresentationSchema>

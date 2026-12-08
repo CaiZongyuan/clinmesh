@@ -14,7 +14,7 @@ Status: implemented
 
 ## Decision
 
-在继承[Agent Native HIS CLI 决策](2026-08-31-agent-native-his-cli.md)与[评测授权用途持久化、发放校验、令牌解耦与审计追溯](2026-12-07-evaluation-grant-purpose-and-audit-traceability.md)确立的单岗位 Grant、一次性令牌、`purpose` 区分与 `agentGrantId` 审计溯源基线之上，收紧操作目录身份元数据并在服务端统一落地四步网关拦截（现行合同归[Agent 接入与能力边界](../../../architecture/agent-integration.md)）：
+在继承[Agent Native HIS CLI 决策](2026-08-31-agent-native-his-cli.md)与[评测授权用途持久化、发放校验、令牌解耦与审计追溯](2026-12-07-evaluation-grant-purpose-and-audit-traceability.md)确立的单岗位 Grant、一次性令牌、`purpose` 区分与 `agentGrantId` 审计溯源基线之上，收紧操作目录身份元数据并在服务端统一落地四步网关拦截（其中关于服务端网关默认硬编码 `'sandbox'` 与 CLI 本地前置拦截部分已由[服务端网关读取真实 workspace.world_mode、上下文世界字段扩展与 CLI 本地拦截](2026-12-08-gateway-and-cli-world-mode-enforcement.md)部分取代，现行合同归[Agent 接入与能力边界](../../../architecture/agent-integration.md)）：
 
 1. **单一身份名单收紧与唯一恢复例外**：在 `packages/contracts/src/his-operations.ts` 中，全部 `mode: 'command'` 与 `mode: 'draft'` 写操作的默认 `identities` 收紧为 `['human']`（`sandbox` 与 `live` 两个世界沿用同一份 `identities` 定义，不设第二份按世界分叉的身份名单）；仅对 `encounter.clinical-document.sign.cancel` 显式登记 `identities: ['agent', 'human']`，维持“只含撤回操作的智能体授权”的签署准备取消与恢复语义；全部 `mode: 'query'` 与 `mode: 'preview'` 操作保持 `['agent', 'human']`。目录构造继续调用 `assertHisOperationIdentityInvariants` 永久禁止 `system` 出现在 `draft` 与 `high-risk-write` 操作上。
 2. **服务端请求网关四步固定顺序拦截**：在 `apps/server/src/modules/identity/domain/accounts.ts` 新增纯策略函数 `assertOperationGatewayPolicy`，并由 `apps/server/src/modules/identity/application/identity-service.ts` 在 `resolveActorContext`（覆盖全部经 `resolveRequestActor` / `resolveAdministratorActor` 路由的 `/api/his/v1/*`、`/api/sim/v1/*` 与 `/fhir/R5/*` 目录入口）及 `resolveReceiptActor`（同时核验 `command.receipt.get` 与目标操作，并在 Bearer 路径先于 allowlist 核验请求操作与目标操作的世界边界）统一调用。在完成认证（Cookie 会话解析或 `#resolveValidatedAgentToken` 复用 `evaluateAgentGrantStatus` 校验令牌存活与 `live` 下 `evaluation` 授权失效）后，按严格四步顺序执行授权判定（W0 当前世界默认 `'sandbox'`，支持通过 `currentWorld` 注入 `'live'`）：
@@ -23,7 +23,7 @@ Status: implemented
    - **第 3 步（身份／`sandbox` 评测授权）**：Cookie 人类要求 `operation.identities` 包含 `'human'`；Bearer 智能体同步校验“非 `sandbox` 世界禁用 `evaluation` 授权”与 `isAgentGrantOperationIdentityAllowed`（要求 `operation.identities` 包含 `'agent'`，或主体持 `evaluation` 授权、当前世界为 `'sandbox'` 且操作允许 `'human'`，与 `isOperationAuthorizedForActor` 保持纵深一致），否则返回 403 `OPERATION_IDENTITY_NOT_ALLOWED`。在 `live` 世界中，`evaluation` 授权在令牌校验层即由 `evaluateAgentGrantStatus` 判为 `'invalidated'`（返回 401 `AGENT_TOKEN_INVALID`，与 `/api/agent/v1/grants`、`/api/agent/v1/context` 及 `isActorContextAuthorized` 口径一致），策略层第 3 步提供纵深双重守卫。
    - **第 4 步（岗位）**：核验当前激活岗位属于 `operation.roles`，否则对人类与智能体统一返回 403 `ROLE_NOT_ALLOWED`（人类读拒绝保留原有失败读审计）。
 3. **运行时 Skills 契约对齐**：除只读 `clinmesh-fhir` 外，其余所有运行时 `apps/cli/skills/clinmesh-*` Skills 统一声明直接写入仅限 `sandbox` 下的 `evaluation` 授权、唯一恢复例外 `encounter.clinical-document.sign.cancel` 以及四步网关与令牌失效错误码语义，由 CLI 合同测试锁定防漂移。
-4. **明确排除与后续演进边界**：本决策不修改内置临床助手经医生 Cookie 转发的直写路径（归 W3 提案流收口），不让网关从持久化 `workspace.world_mode` 读取真实世界或由 CLI 本地拦截世界／身份（归 W1-6），亦不调整 `pi-codemode` 开关（归 W0-6）；更广泛的统一临床变更集与操作面投影仍维持于[统一临床变更集与操作面投影提案](../../proposed/architecture/2026-12-06-unified-clinical-changeset-and-surface-projection.md)的 `proposed` 状态。
+4. **与后续实施决策的衔接边界**：服务端网关改为直接读取持久化 `workspace.world_mode`、上下文接口暴露 `worldMode`／`purpose` 以及 CLI 本地三步预检已由[服务端网关读取真实 workspace.world_mode、上下文世界字段扩展与 CLI 本地拦截](2026-12-08-gateway-and-cli-world-mode-enforcement.md)交付；内置临床助手与可选只读代码执行边界见[Agent 接入与能力边界](../../../architecture/agent-integration.md)。
 
 ## Alternatives considered
 

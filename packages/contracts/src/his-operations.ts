@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { clinicalQualityCheckSchema } from './clinical-quality.ts'
-import { correlationIdSchema, roleCodeSchema } from './his.ts'
+import { correlationIdSchema, roleCodeSchema, worldModeSchema } from './his.ts'
 import {
   clinicalDocumentOperationIds,
   hisOperationRuntimeCatalog,
@@ -21,7 +21,7 @@ export const hisOperationModeSchema = z.enum(['query', 'draft', 'preview', 'comm
 export const hisOperationRiskSchema = z.enum(['read', 'write', 'high-risk-write'])
 export const hisOperationIdentitySchema = z.enum(['agent', 'human', 'system'])
 export type HisOperationIdentity = z.infer<typeof hisOperationIdentitySchema>
-export const hisOperationWorldSchema = z.enum(['sandbox', 'live'])
+export const hisOperationWorldSchema = worldModeSchema
 export type HisOperationWorld = z.infer<typeof hisOperationWorldSchema>
 export const hisOperationHandlerOwnerSchema = z.enum([
   'FhirCapabilities',

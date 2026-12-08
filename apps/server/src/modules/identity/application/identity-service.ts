@@ -85,7 +85,7 @@ export interface IdentityServiceOptions {
   authBaseUrl: string
   authSecret: string
   commands: CommandExecutor
-  /** Current world override for tests; defaults to `'sandbox'` in W0. */
+  /** Optional test-only world override; when omitted, world mode is read from `workspace.world_mode`. */
   currentWorld?: HisOperationWorld
   fhir?: FhirRepository
   workspaces?: WorkspaceRepository
@@ -109,6 +109,7 @@ interface ResolvedRoleEntry {
   readonly practitionerRoleId: string
   readonly roleCode: RoleCode
   readonly scenarioRunId: string
+  readonly worldMode: HisOperationWorld
   readonly workspaceId: string
 }
 
@@ -133,7 +134,7 @@ export class IdentityService implements IdentityPort {
   readonly auth: ReturnType<typeof createBetterAuth>
   readonly #catalogHash: string
   readonly #commands: CommandExecutor
-  readonly #currentWorld: HisOperationWorld
+  readonly #currentWorldOverride: HisOperationWorld | undefined
   readonly #fhir: FhirRepository
   readonly #hasCustomPasswordHasher: boolean
   readonly #now: () => Date
@@ -149,7 +150,7 @@ export class IdentityService implements IdentityPort {
     this.#workspaces = options.workspaces ?? new WorkspaceRepository(database)
     this.#fhir = options.fhir ?? new FhirRepository(database, options.now === undefined ? {} : { now: options.now })
     this.#commands = options.commands
-    this.#currentWorld = options.currentWorld ?? 'sandbox'
+    this.#currentWorldOverride = options.currentWorld
     this.#hasCustomPasswordHasher = options.passwordHasher !== undefined
     this.#operations = options.operations
     this.#operationsById = getOperationCatalogIndex(options.operations).byId
@@ -196,10 +197,11 @@ export class IdentityService implements IdentityPort {
     if (doctorOnly && context.roleCode !== 'outpatient-doctor') return 'inactive'
     const workspace = this.#workspaces.getWorkspaceState(context.workspaceId)
     if (workspace === undefined) return 'inactive'
+    const currentWorld = this.#resolveWorldMode(workspace.worldMode)
     const authorized = this.#repository.isActorContextAuthorized({
       catalogHash: this.#catalogHash,
       context,
-      currentWorld: this.#currentWorld,
+      currentWorld,
       nowIso: this.#now().toISOString(),
       operations,
       ...(this.#operations === undefined ? {} : { operationsCatalog: this.#operations }),
@@ -297,8 +299,13 @@ export class IdentityService implements IdentityPort {
     if (role === undefined) {
       throw new IdentityError('ROLE_NOT_ALLOWED', 'The Practitioner Role is not granted to this administrator')
     }
+    const workspace = this.#workspaces.getWorkspaceState(session.actor.workspaceId)
+    if (workspace === undefined) {
+      throw new IdentityError('AUTHENTICATION_REQUIRED', 'Workspace state is unavailable')
+    }
+    const currentWorld = this.#resolveWorldMode(workspace.worldMode)
     const purpose = input.purpose ?? 'assist'
-    if (purpose === 'evaluation' && this.#currentWorld !== 'sandbox') {
+    if (purpose === 'evaluation' && currentWorld !== 'sandbox') {
       throw new IdentityError(
         'EVALUATION_GRANT_NOT_ALLOWED',
         'Evaluation Agent Grants are only allowed in the sandbox world',
@@ -313,13 +320,13 @@ export class IdentityService implements IdentityPort {
     ])].toSorted()
     for (const operationId of operationIds) {
       const operation = this.#requireOperation(operationId)
-      if (!operation.worlds.includes(this.#currentWorld)) {
+      if (!operation.worlds.includes(currentWorld)) {
         throw new IdentityError(
           'OPERATION_WORLD_NOT_ALLOWED',
-          `Operation ${operationId} is not available in the ${this.#currentWorld} world`,
+          `Operation ${operationId} is not available in the ${currentWorld} world`,
         )
       }
-      if (!isAgentGrantOperationIdentityAllowed(operation, purpose, this.#currentWorld)) {
+      if (!isAgentGrantOperationIdentityAllowed(operation, purpose, currentWorld)) {
         throw new IdentityError(
           'OPERATION_IDENTITY_NOT_ALLOWED',
           `Operation ${operationId} is not allowed for ${purpose} Agent Grants`,
@@ -331,10 +338,6 @@ export class IdentityService implements IdentityPort {
           `Operation ${operationId} is not available to Practitioner Role ${role.code}`,
         )
       }
-    }
-    const workspace = this.#workspaces.getWorkspaceState(session.actor.workspaceId)
-    if (workspace === undefined) {
-      throw new IdentityError('AUTHENTICATION_REQUIRED', 'Workspace state is unavailable')
     }
     return this.#commands.execute({
       context: session.actor,
@@ -409,12 +412,15 @@ export class IdentityService implements IdentityPort {
   async resolveActorContext(headers: Headers, operationId: string): Promise<ActorContext> {
     const token = parseBearerAgentToken(headers.get('authorization'))
     if (token === undefined) {
-      const { actor } = await this.resolveSessionContext(headers)
-      this.#assertHumanOperationAllowed(actor, operationId, { auditDeniedRead: true })
-      return actor
+      const session = await this.resolveSessionContext(headers)
+      this.#assertHumanOperationAllowed(session.actor, operationId, {
+        auditDeniedRead: true,
+        currentWorld: session.worldMode,
+      })
+      return session.actor
     }
-    const row = this.#resolveValidatedAgentToken(token)
-    this.#assertAgentOperationAllowed(row, operationId)
+    const { row, worldMode } = this.#resolveValidatedAgentToken(token)
+    this.#assertAgentOperationAllowed(row, operationId, worldMode)
     return this.#agentActorContext(row)
   }
 
@@ -447,31 +453,41 @@ export class IdentityService implements IdentityPort {
       ? 'admin.authored-case-pack.prepare'
       : targetOperationId
     if (token === undefined) {
-      const actor = await this.resolveRequestActor(headers, method, pathname)
-      this.#assertHumanOperationAllowed(actor, canonicalTargetOperationId, { auditDeniedRead: false })
-      return actor
+      const session = await this.resolveSessionContext(headers)
+      const requestOperation = matchHisOperation(method, pathname)
+      if (requestOperation !== undefined) {
+        this.#assertHumanOperationAllowed(session.actor, requestOperation.id, {
+          auditDeniedRead: true,
+          currentWorld: session.worldMode,
+        })
+      }
+      this.#assertHumanOperationAllowed(session.actor, canonicalTargetOperationId, {
+        auditDeniedRead: false,
+        currentWorld: session.worldMode,
+      })
+      return session.actor
     }
     const requestOperation = matchHisOperation(method, pathname)
     if (requestOperation === undefined) {
       throw new IdentityError('OPERATION_NOT_ALLOWED', 'The request is not an allowed Agent operation')
     }
-    const row = this.#resolveValidatedAgentToken(token)
+    const { row, worldMode } = this.#resolveValidatedAgentToken(token)
     const resolvedRequestOperation = this.#requireOperation(requestOperation.id)
-    if (!resolvedRequestOperation.worlds.includes(this.#currentWorld)) {
+    if (!resolvedRequestOperation.worlds.includes(worldMode)) {
       throw new IdentityError(
         'OPERATION_WORLD_NOT_ALLOWED',
-        `Operation ${resolvedRequestOperation.id} is not available in the ${this.#currentWorld} world`,
+        `Operation ${resolvedRequestOperation.id} is not available in the ${worldMode} world`,
       )
     }
     const targetOperation = this.#requireOperation(canonicalTargetOperationId)
-    if (!targetOperation.worlds.includes(this.#currentWorld)) {
+    if (!targetOperation.worlds.includes(worldMode)) {
       throw new IdentityError(
         'OPERATION_WORLD_NOT_ALLOWED',
-        `Operation ${targetOperation.id} is not available in the ${this.#currentWorld} world`,
+        `Operation ${targetOperation.id} is not available in the ${worldMode} world`,
       )
     }
-    this.#assertAgentOperationAllowed(row, resolvedRequestOperation.id)
-    this.#assertAgentOperationAllowed(row, targetOperation.id)
+    this.#assertAgentOperationAllowed(row, resolvedRequestOperation.id, worldMode)
+    this.#assertAgentOperationAllowed(row, targetOperation.id, worldMode)
     return this.#agentActorContext(row)
   }
 
@@ -526,7 +542,7 @@ export class IdentityService implements IdentityPort {
     if (token === undefined) {
       throw new IdentityError('AGENT_TOKEN_INVALID', 'A valid Agent Capability Grant is required')
     }
-    const row = this.#resolveValidatedAgentToken(token)
+    const { row, worldMode } = this.#resolveValidatedAgentToken(token)
     const operationIds = this.#repository.listAgentGrantOperationIds(
       row.workspace_id,
       row.epoch,
@@ -555,6 +571,8 @@ export class IdentityService implements IdentityPort {
         policyVersion: row.policy_version,
         purpose: row.purpose,
       },
+      purpose: row.purpose,
+      worldMode,
     })
   }
 
@@ -597,8 +615,12 @@ export class IdentityService implements IdentityPort {
     if (missingAccounts.length > 0) {
       let seededWithPrehash = false
       let attemptedPrehash = false
+      const workspace = this.#workspaces.getWorkspaceState(input.workspaceId)
+      const workspaceWorldMode = workspace === undefined
+        ? undefined
+        : this.#resolveWorldMode(workspace.worldMode)
       if (
-        this.#currentWorld === 'sandbox'
+        workspaceWorldMode === 'sandbox'
         && !this.#hasCustomPasswordHasher
         && input.password === DEFAULT_DEMO_PASSWORD
         && missingAccounts.length === syntheticAccounts.length
@@ -762,6 +784,7 @@ export class IdentityService implements IdentityPort {
           practitionerRoleId: row.practitioner_role_id,
           roleCode: row.role_code,
           scenarioRunId: resolved.scenarioRunId,
+          worldMode: resolved.worldMode,
           workspaceId: row.workspace_id,
         })
       }
@@ -802,6 +825,7 @@ export class IdentityService implements IdentityPort {
         id: authSession.user.id,
         name: authSession.user.name,
       },
+      worldMode: this.#resolveWorldMode(selectedRole.worldMode),
     }
   }
 
@@ -815,14 +839,21 @@ export class IdentityService implements IdentityPort {
     })
   }
 
+  #resolveWorldMode(workspaceWorldMode: HisOperationWorld): HisOperationWorld {
+    return this.#currentWorldOverride ?? workspaceWorldMode
+  }
+
   #agentGrant(row: AgentGrantBaseRow) {
     const workspace = this.#workspaces.getWorkspaceState(row.workspace_id)
+    const currentWorld = workspace === undefined
+      ? undefined
+      : this.#resolveWorldMode(workspace.worldMode)
     const runStatus = this.#workspaces.getScenarioRunStatus(row.workspace_id, row.epoch, row.scenario_run_id) ?? null
     const status = evaluateAgentGrantStatus({
       activeEpoch: workspace?.activeEpoch ?? null,
       catalogHash: row.catalog_hash,
       clientStatus: row.client_status,
-      currentWorld: this.#currentWorld,
+      ...(currentWorld === undefined ? {} : { currentWorld }),
       expectedCatalogHash: this.#catalogHash,
       expiresAt: row.expires_at,
       grantEpoch: row.epoch,
@@ -846,18 +877,25 @@ export class IdentityService implements IdentityPort {
     })
   }
 
-  #resolveValidatedAgentToken(token: string): ActiveAgentTokenRow {
+  #resolveValidatedAgentToken(token: string): {
+    readonly row: ActiveAgentTokenRow
+    readonly worldMode: HisOperationWorld
+  } {
     const row = this.#repository.findActiveAgentTokenGrant(hashAgentToken(token))
     if (row === undefined) {
       throw new IdentityError('AGENT_TOKEN_INVALID', 'The Agent Capability Grant is invalid')
     }
     const workspace = this.#workspaces.getWorkspaceState(row.workspace_id)
+    if (workspace === undefined) {
+      throw new IdentityError('AGENT_TOKEN_INVALID', 'The Agent Capability Grant is invalid')
+    }
+    const currentWorld = this.#resolveWorldMode(workspace.worldMode)
     const runStatus = this.#workspaces.getScenarioRunStatus(row.workspace_id, row.epoch, row.scenario_run_id) ?? null
     const status = evaluateAgentGrantStatus({
-      activeEpoch: workspace?.activeEpoch ?? null,
+      activeEpoch: workspace.activeEpoch,
       catalogHash: row.catalog_hash,
       clientStatus: row.status,
-      currentWorld: this.#currentWorld,
+      currentWorld,
       expectedCatalogHash: this.#catalogHash,
       expiresAt: row.expires_at,
       grantEpoch: row.epoch,
@@ -866,12 +904,12 @@ export class IdentityService implements IdentityPort {
       purpose: row.purpose,
       revokedAt: null,
       runStatus,
-      workspacePolicyVersion: workspace?.policyVersion ?? -1,
+      workspacePolicyVersion: workspace.policyVersion,
     })
     if (status !== 'active') {
       throw new IdentityError('AGENT_TOKEN_INVALID', 'The Agent Capability Grant is invalid')
     }
-    return row
+    return { row, worldMode: currentWorld }
   }
 
   #requireOperation(operationId: string): HisOperationDefinition {
@@ -898,11 +936,15 @@ export class IdentityService implements IdentityPort {
     }
   }
 
-  #assertAgentOperationAllowed(row: ActiveAgentTokenRow, operationId: string): void {
+  #assertAgentOperationAllowed(
+    row: ActiveAgentTokenRow,
+    operationId: string,
+    currentWorld: HisOperationWorld,
+  ): void {
     const operation = this.#requireOperation(operationId)
     assertOperationGatewayPolicy({
       actorKind: 'agent',
-      currentWorld: this.#currentWorld,
+      currentWorld,
       grantPurpose: row.purpose,
       isAllowlisted: () => this.#repository.hasAgentGrantOperation(
         row.workspace_id,
@@ -918,12 +960,12 @@ export class IdentityService implements IdentityPort {
   #assertHumanOperationAllowed(
     actor: ActorContext,
     operationId: string,
-    options: { readonly auditDeniedRead: boolean },
+    options: { readonly auditDeniedRead: boolean; readonly currentWorld: HisOperationWorld },
   ): void {
     const operation = this.#requireOperation(operationId)
     assertOperationGatewayPolicy({
       actorKind: 'human',
-      currentWorld: this.#currentWorld,
+      currentWorld: options.currentWorld,
       onRoleDenied: () => {
         if (options.auditDeniedRead && operation.risk === 'read') {
           try {
