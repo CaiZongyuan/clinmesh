@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { serve } from '@hono/node-server'
 import { type CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
-import { recordingFixtureProvider } from './fixtures/consultation-history.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 export async function startBrowserServer(webRoot: string, options: Partial<Pick<CreateClinMeshRuntimeOptions,
@@ -13,7 +12,7 @@ export async function startBrowserServer(webRoot: string, options: Partial<Pick<
   | 'consultationModel' | 'patientPersonaModel' | 'trustedOrigins' | 'autoDispatchIntervalMs' | 'modelPricing' | 'drgRulesDirectory'
   | 'imagingAssetDirectory' | 'imagingCatalogDirectory' | 'pathologyAssetDirectory' | 'pathologyCatalogDirectory' | 'localProviders'
   | 'mockResponder' | 'mockTokensPerSecond'
->> & { qualityCompletions?: NonNullable<CreateClinMeshRuntimeOptions['chatCompletionsProvider']>['completeJson'] } = {}) {
+>> = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-e2e-server-'))
   let runtime: Awaited<ReturnType<typeof createTestClinMeshRuntime>> | undefined
   const server = serve({
@@ -41,7 +40,7 @@ export async function startBrowserServer(webRoot: string, options: Partial<Pick<
     const runtimeOptions: CreateClinMeshRuntimeOptions = {
       ...options,
       ...(options.chatCompletionsProvider === undefined ? {} : {
-        chatCompletionsProvider: recordingFixtureProvider(options.chatCompletionsProvider, options.qualityCompletions),
+        chatCompletionsProvider: options.chatCompletionsProvider,
         consultationModel: options.consultationModel ?? 'synthetic-consultation',
         patientPersonaModel: options.patientPersonaModel ?? 'synthetic-persona',
       }),

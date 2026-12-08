@@ -146,8 +146,6 @@ export function useDoctorCaseModel({
   >({})
   const clinicalDocumentBaselines = useRef<Record<string, {
     document: ClinicalDocumentContent
-    persisted: ClinicalDocumentContent | undefined
-    recordedAdditionIds: ReadonlySet<string>
   }>>({})
   const [agentDraftHydrationRevisions, setAgentDraftHydrationRevisions] = useState<
     Record<string, DoctorAgentDraftHydrationRevisions>
@@ -374,23 +372,13 @@ export function useDoctorCaseModel({
     const previous = clinicalDocumentBaselines.current[currentDetail.caseId]
     clinicalDocumentBaselines.current[currentDetail.caseId] = {
       document: next,
-      persisted: currentDetail.clinicalDocument?.draft ?? currentDetail.clinicalDocument?.signed.at(-1)?.content,
-      recordedAdditionIds: new Set(currentDetail.consultationRecording?.additions.map(addition => addition.id)),
     }
     setWorkingClinicalDocuments(current => {
       const working = current[currentDetail.caseId]
       const merged = { ...next }
       if (working !== undefined && previous !== undefined) {
         for (const field of Object.keys(next) as Array<keyof ClinicalDocumentContent>) {
-          const newlyRecorded = currentDetail.consultationRecording?.additions.some(addition => addition.status === 'applied'
-            && addition.ownership === 'automatic' && addition.field === field && !previous.recordedAdditionIds.has(addition.id))
-          const firstAutomaticContent = currentDetail.consultationRecording?.hasSavedDraft === false
-            && !previous.persisted?.[field]
-            && currentDetail.consultationRecording.additions.some(addition => addition.status === 'applied' && addition.field === field)
-          // 预填尚未持久化，首批自动内容来自空字段，应追加到已经改写的预填后。
-          merged[field] = firstAutomaticContent && working[field] !== previous.document[field]
-            ? [working[field], next[field]].filter(Boolean).join('\n')
-            : mergeDocumentText(previous.document[field] ?? '', working[field] ?? '', next[field] ?? '', newlyRecorded ? '待核实补充：' : undefined)
+          merged[field] = mergeDocumentText(previous.document[field] ?? '', working[field] ?? '', next[field] ?? '')
         }
       }
       return {
@@ -447,18 +435,6 @@ export function useDoctorCaseModel({
   }
   const refreshCompletedCaseDetails = async () => {
     await queryClient.invalidateQueries({ queryKey: completedCaseDetailScopeKey })
-  }
-  const applySignCancellation = async (caseId: string, previewId: string) => {
-    const queryKey = ['doctor-case', ...scope, caseId]
-    await queryClient.cancelQueries({ queryKey })
-    queryClient.setQueriesData<DoctorCaseDetail>({ queryKey }, current => {
-      if (current?.consultationRecording?.signingPreparation?.previewId !== previewId) return current
-      const { signingPreparation: _preparation, ...recording } = current.consultationRecording
-      return {
-    ...current,
-    consultationRecording: recording,
-  }
-    })
   }
   const completeCaseEncounter = useMutation({
     mutationFn: ({ caseId, clinicalOverride }: { caseId: string; clinicalOverride?: ClinicalOverrideInput | undefined }) => {
@@ -811,22 +787,11 @@ export function useDoctorCaseModel({
         `cancel-sign:${session.actor.practitionerRoleId}:${previewId}:${current.encounter.versionId}`)
     },
     onSuccess: async (response, variables) => {
-      await applySignCancellation(variables.caseId, response.data.previewId)
       if (prepareClinicalDocumentSign.data?.data.previewId === response.data.previewId) prepareClinicalDocumentSign.reset()
       await refreshCaseById(variables.caseId)
     },
     onError: async (_error, variables): Promise<void> => {
-      const queryKey = ['doctor-case', ...scope, variables.caseId]
-      try {
-        await queryClient.refetchQueries({ queryKey }, { throwOnError: true })
-      } catch { return }
-      const current = queryClient.getQueriesData<DoctorCaseDetail>({ queryKey })
-        .find(([key, value]) => value?.caseId === variables.caseId && queryClient.getQueryState(key)?.status === 'success')?.[1]
-      if (current?.consultationRecording === undefined
-        || current.consultationRecording.signingPreparation?.previewId === variables.previewId) return
-      if (prepareClinicalDocumentSign.variables?.caseId === variables.caseId
-        && prepareClinicalDocumentSign.data?.data.previewId === variables.previewId) prepareClinicalDocumentSign.reset()
-      cancelClinicalDocumentSign.reset()
+      await refreshCaseById(variables.caseId)
     },
   })
   const signStructuredDocument = useMutation({
@@ -1133,7 +1098,6 @@ export function useDoctorCaseModel({
     resolvedLaboratoryItem,
     resolvedIndicationCode,
     refreshCaseById,
-    applySignCancellation,
     completeCaseEncounter,
     askQuestion,
     retryPatientReply,

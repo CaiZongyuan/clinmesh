@@ -627,6 +627,7 @@ describe('CommandExecutor', () => {
       '0133_agent-grant-purpose.sql',
       '0134_diagnostic-system-actors.sql',
       '0135_workspace-world-mode.sql',
+      '0136_drop-legacy-audio-tables.sql',
     ])
 
     const upgradedResult = executor.execute({

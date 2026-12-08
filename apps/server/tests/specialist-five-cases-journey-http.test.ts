@@ -812,9 +812,9 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
             dialoguePayloads.push({ systemPrompt: input.systemPrompt, userPayload: input.userPayload })
             return { content: JSON.stringify({ reply: '医生您好，我胸口闷痛一阵一阵的，伴轻微出汗。' }), model: input.model }
           }
-          if (input.schemaName === 'clinical_document_quality' || input.usageContext?.stage === 'recording') {
+          if (input.schemaName === 'clinical_document_quality') {
             return {
-              content: JSON.stringify(input.schemaName === 'clinical_document_quality' ? { agentFactChecks: [], issues: [], recordingChecks: [] } : { changes: [] }),
+              content: JSON.stringify({ agentFactChecks: [], issues: [] }),
               model: input.model,
             }
           }

@@ -1236,120 +1236,11 @@ export const consultationHistorySourceSchema = z.object({
   quote: z.string().trim().min(2).max(2_000),
 }).strict()
 
-export const consultationRecordingSourceSchema = z.object({
-  id: z.string().min(1).max(128),
-  kind: z.enum(['patient', 'doctor', 'report']),
-  messageText: z.string().min(1),
-  recordedAt: z.string().min(1),
-  consultationTurnId: z.string().min(1).max(128).optional(),
-  reportReference: z.string().regex(/^DiagnosticReport\/[A-Za-z0-9.-]+\/_history\/\d+$/).optional(),
-  reportContentHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-  sessionId: z.string().min(1).max(256).optional(),
-  messageId: z.string().min(1).max(256).optional(),
-  rpcId: z.string().min(1).max(256).optional(),
-}).strict()
-
-export const consultationHistoryFieldSchema = z.enum([
+export const clinicalDocumentFieldSchema = z.enum([
   'chiefComplaint', 'historyOfPresentIllness', 'priorMedicalHistory', 'familyHistory', 'allergyHistory',
   'menstrualHistory', 'obstetricHistory',
   'physicalExamination', 'auxiliaryExamination', 'assessment', 'disposition', 'followUp',
 ])
-
-export const consultationHistoryFactSchema = z.object({
-  text: z.string().trim().min(2).max(600),
-  sources: z.array(consultationHistorySourceSchema).min(1).max(12),
-}).strict()
-
-export const consultationHistorySummarySchema = z.object({
-  field: consultationHistoryFieldSchema,
-  facts: z.array(consultationHistoryFactSchema).min(1).max(12),
-  relation: z.enum(['addition', 'update', 'correction', 'conflict']),
-  targetAdditionId: z.string().min(1).max(128).optional(),
-}).strict().superRefine((addition, context) => {
-  if ((addition.relation === 'addition') !== (addition.targetAdditionId === undefined)) {
-    context.addIssue({ code: 'custom', path: ['targetAdditionId'],
-      message: 'Updates, corrections and conflicts require a target; additions cannot have one' })
-  }
-})
-
-// Retained for stored extracts and old Command receipts.
-export const consultationHistoryAdditionSchema = z.object({
-  field: consultationHistoryFieldSchema,
-  sourceTurnId: z.string().min(1).max(128),
-  quote: z.string().trim().min(2).max(2_000),
-  relation: z.enum(['addition', 'update', 'correction', 'conflict']),
-  targetAdditionId: z.string().min(1).max(128).optional(),
-}).strict().superRefine((addition, context) => {
-  if ((addition.relation === 'addition') !== (addition.targetAdditionId === undefined)) {
-    context.addIssue({ code: 'custom', path: ['targetAdditionId'],
-      message: 'Corrections and conflicts require a target; ordinary additions cannot have one' })
-  }
-})
-
-export const consultationRecordingErrorCodeSchema = z.enum([
-  'AI_AUTH_FAILED', 'AI_REQUEST_FAILED', 'AI_REQUEST_TOO_LARGE', 'AI_RESPONSE_INVALID',
-  'AI_RESPONSE_TOO_LARGE', 'AI_TIMEOUT', 'MODEL_OUTCOME_UNKNOWN', 'CONSULTATION_RECORDING_FAILED',
-  'CONSULTATION_RECORDING_OUTPUT_INVALID', 'CONSULTATION_RECORDING_SOURCE_INVALID',
-  'CONSULTATION_RECORDING_NOT_EDITABLE', 'CONSULTATION_RECORDING_CONTEXT_INACTIVE',
-])
-
-export const consultationRecordingSchema = z.object({
-  requiresContextBinding: z.boolean().optional(),
-  sources: z.array(consultationRecordingSourceSchema).optional(),
-  signingPreparation: z.object({
-    previewId: z.string().min(1),
-    expiresAt: z.string().min(1),
-    active: z.boolean(),
-  }).strict().optional(),
-  hasSavedDraft: z.boolean(),
-  version: z.number().int().nonnegative().default(0),
-  paused: z.boolean().default(false),
-  processedCount: z.number().int().nonnegative().default(0),
-  remainingCount: z.number().int().nonnegative().default(0),
-  failedCount: z.number().int().nonnegative().default(0),
-  sourceResults: z.array(z.object({
-    sourceId: z.string().min(1),
-    result: z.enum(['recorded', 'no-new-facts', 'needs-verification', 'failed']),
-  }).strict()).optional(),
-  // Historical wire compatibility; current queries and receipts return zero counts.
-  verification: z.object({
-    pendingCount: z.number().int().nonnegative(),
-    flaggedCount: z.number().int().nonnegative(),
-    failedCount: z.number().int().nonnegative(),
-    issues: z.array(z.object({
-      additionId: z.string().min(1), field: consultationHistoryFieldSchema,
-      text: z.string(), sourceIds: z.array(z.string().min(1)),
-      reason: z.enum(['verification-rejected', 'verification-unavailable']),
-    }).strict()),
-  }).strict().optional(),
-  status: z.enum(['idle', 'processing', 'updated', 'paused', 'backfill', 'failed']),
-  failures: z.array(z.object({
-    sourceTurnId: z.string().min(1),
-    code: consultationRecordingErrorCodeSchema,
-    retrying: z.boolean(),
-  }).strict()).default([]),
-  // Historical extracts may predate the required correction target in the extraction contract.
-  additions: z.array(z.object(consultationHistoryAdditionSchema.shape).extend({
-    summary: z.string().optional(),
-    facts: z.array(consultationHistoryFactSchema).optional(),
-    id: z.string().min(1),
-    status: z.enum(['applied', 'superseded', 'ignored', 'undone']),
-    ownership: z.enum(['automatic', 'manual']).default('automatic'),
-    currentText: z.string().default(''),
-  }).strict()),
-}).strict()
-
-export const controlConsultationRecordingRequestSchema = z.object({
-  expectedVersions: fhirExpectedVersionsSchema,
-  input: z.object({
-    action: z.enum(['activate', 'pause', 'resume', 'backfill', 'retry']),
-    expectedRecordingVersion: z.number().int().nonnegative(),
-  }).strict(),
-}).strict()
-
-export const controlConsultationRecordingResponseSchema = commandResponseSchema(consultationRecordingSchema)
-
-export const clinicalDocumentFieldSchema = consultationHistoryFieldSchema
 export const clinicalDocumentAgentFactSchema = z.object({
   field: clinicalDocumentFieldSchema,
   text: z.string().trim().min(1).max(5_000),
@@ -2312,7 +2203,6 @@ export const doctorCaseDetailSchema = z.object({
   clinicalDocument: clinicalDocumentStateSchema.optional(),
   clinicalHistory: clinicalHistoryRequirementsSchema.extend({ classificationEditable: z.boolean() }).optional(),
   qualityControl: clinicalDocumentQualityControlStateSchema.optional(),
-  consultationRecording: consultationRecordingSchema.optional(),
   consultation: z.object({
     turns: z.array(consultationTurnSchema),
     version: z.number().int().positive(),

@@ -158,7 +158,7 @@ export function isAwaitingResult(request: { status: LaboratoryRequest['status'] 
 }
 
 export function usesStructuredClinicalDocument(detail: DoctorCaseDetail | undefined): boolean {
-  return detail !== undefined && (detail.consultation !== undefined || detail.consultationRecording !== undefined
+  return detail !== undefined && (detail.consultation !== undefined
     || detail.clinicalDocument?.draft !== undefined || (detail.clinicalDocument?.signed.length ?? 0) > 0)
 }
 

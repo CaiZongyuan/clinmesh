@@ -292,7 +292,7 @@ describe('SQLite lifecycle', () => {
         '0096_inpatient-drg-followup.sql',
         '0097_model-usage-task-dimensions.sql',
         '0098_inpatient-drg-agent.sql',
-        '0099_inpatient-surgery-material-events.sql', '0100_inpatient-drg-review.sql', '0101_inpatient-material-estimate.sql', '0101_shared-payment-collection.sql', '0102_inpatient-payment-collection.sql', '0102_surgery-reservation-completion-policy.sql', '0103_payment-collection-cutover.sql', '0104_inpatient-drg-explanation.sql', '0105_inpatient-material-plan.sql', '0106_inpatient-angiography.sql', '0107_inpatient-independent-review.sql', '0108_inpatient-guideline-advice.sql', '0109_postoperative-material-addendum.sql', '0109_reproductive-history.sql', '0110_multi-charge-payment-preview.sql', '0111_multi-charge-payment-collection.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0114_outpatient-follow-up-source.sql', '0115_clinical-risk-vitals.sql', '0116_guideline-topic-advice.sql', '0117_clinical-quality-override.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql', '0120_surgery-notice-and-consent.sql', '0121_surgery-medications-and-nursing.sql', '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql', '0133_agent-grant-purpose.sql', '0134_diagnostic-system-actors.sql', '0135_workspace-world-mode.sql',
+        '0099_inpatient-surgery-material-events.sql', '0100_inpatient-drg-review.sql', '0101_inpatient-material-estimate.sql', '0101_shared-payment-collection.sql', '0102_inpatient-payment-collection.sql', '0102_surgery-reservation-completion-policy.sql', '0103_payment-collection-cutover.sql', '0104_inpatient-drg-explanation.sql', '0105_inpatient-material-plan.sql', '0106_inpatient-angiography.sql', '0107_inpatient-independent-review.sql', '0108_inpatient-guideline-advice.sql', '0109_postoperative-material-addendum.sql', '0109_reproductive-history.sql', '0110_multi-charge-payment-preview.sql', '0111_multi-charge-payment-collection.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0114_outpatient-follow-up-source.sql', '0115_clinical-risk-vitals.sql', '0116_guideline-topic-advice.sql', '0117_clinical-quality-override.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql', '0120_surgery-notice-and-consent.sql', '0121_surgery-medications-and-nursing.sql', '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql', '0133_agent-grant-purpose.sql', '0134_diagnostic-system-actors.sql', '0135_workspace-world-mode.sql', '0136_drop-legacy-audio-tables.sql',
       ],
       schemaVersion: expectedSchemaVersion(),
     })
@@ -470,7 +470,7 @@ describe('SQLite lifecycle', () => {
         '0096_inpatient-drg-followup.sql',
         '0097_model-usage-task-dimensions.sql',
         '0098_inpatient-drg-agent.sql',
-        '0099_inpatient-surgery-material-events.sql', '0100_inpatient-drg-review.sql', '0101_inpatient-material-estimate.sql', '0101_shared-payment-collection.sql', '0102_inpatient-payment-collection.sql', '0102_surgery-reservation-completion-policy.sql', '0103_payment-collection-cutover.sql', '0104_inpatient-drg-explanation.sql', '0105_inpatient-material-plan.sql', '0106_inpatient-angiography.sql', '0107_inpatient-independent-review.sql', '0108_inpatient-guideline-advice.sql', '0109_postoperative-material-addendum.sql', '0109_reproductive-history.sql', '0110_multi-charge-payment-preview.sql', '0111_multi-charge-payment-collection.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0114_outpatient-follow-up-source.sql', '0115_clinical-risk-vitals.sql', '0116_guideline-topic-advice.sql', '0117_clinical-quality-override.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql', '0120_surgery-notice-and-consent.sql', '0121_surgery-medications-and-nursing.sql', '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql', '0133_agent-grant-purpose.sql', '0134_diagnostic-system-actors.sql', '0135_workspace-world-mode.sql',
+        '0099_inpatient-surgery-material-events.sql', '0100_inpatient-drg-review.sql', '0101_inpatient-material-estimate.sql', '0101_shared-payment-collection.sql', '0102_inpatient-payment-collection.sql', '0102_surgery-reservation-completion-policy.sql', '0103_payment-collection-cutover.sql', '0104_inpatient-drg-explanation.sql', '0105_inpatient-material-plan.sql', '0106_inpatient-angiography.sql', '0107_inpatient-independent-review.sql', '0108_inpatient-guideline-advice.sql', '0109_postoperative-material-addendum.sql', '0109_reproductive-history.sql', '0110_multi-charge-payment-preview.sql', '0111_multi-charge-payment-collection.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0114_outpatient-follow-up-source.sql', '0115_clinical-risk-vitals.sql', '0116_guideline-topic-advice.sql', '0117_clinical-quality-override.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql', '0120_surgery-notice-and-consent.sql', '0121_surgery-medications-and-nursing.sql', '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql', '0133_agent-grant-purpose.sql', '0134_diagnostic-system-actors.sql', '0135_workspace-world-mode.sql', '0136_drop-legacy-audio-tables.sql',
       ],
       schemaVersion: expectedSchemaVersion(),
     })
@@ -2158,7 +2158,7 @@ describe('SQLite lifecycle', () => {
       '0096_inpatient-drg-followup.sql',
       '0097_model-usage-task-dimensions.sql',
       '0098_inpatient-drg-agent.sql',
-      '0099_inpatient-surgery-material-events.sql', '0100_inpatient-drg-review.sql', '0101_inpatient-material-estimate.sql', '0101_shared-payment-collection.sql', '0102_inpatient-payment-collection.sql', '0102_surgery-reservation-completion-policy.sql', '0103_payment-collection-cutover.sql', '0104_inpatient-drg-explanation.sql', '0105_inpatient-material-plan.sql', '0106_inpatient-angiography.sql', '0107_inpatient-independent-review.sql', '0108_inpatient-guideline-advice.sql', '0109_postoperative-material-addendum.sql', '0109_reproductive-history.sql', '0110_multi-charge-payment-preview.sql', '0111_multi-charge-payment-collection.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0114_outpatient-follow-up-source.sql', '0115_clinical-risk-vitals.sql', '0116_guideline-topic-advice.sql', '0117_clinical-quality-override.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql', '0120_surgery-notice-and-consent.sql', '0121_surgery-medications-and-nursing.sql', '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql', '0133_agent-grant-purpose.sql', '0134_diagnostic-system-actors.sql', '0135_workspace-world-mode.sql',
+      '0099_inpatient-surgery-material-events.sql', '0100_inpatient-drg-review.sql', '0101_inpatient-material-estimate.sql', '0101_shared-payment-collection.sql', '0102_inpatient-payment-collection.sql', '0102_surgery-reservation-completion-policy.sql', '0103_payment-collection-cutover.sql', '0104_inpatient-drg-explanation.sql', '0105_inpatient-material-plan.sql', '0106_inpatient-angiography.sql', '0107_inpatient-independent-review.sql', '0108_inpatient-guideline-advice.sql', '0109_postoperative-material-addendum.sql', '0109_reproductive-history.sql', '0110_multi-charge-payment-preview.sql', '0111_multi-charge-payment-collection.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0114_outpatient-follow-up-source.sql', '0115_clinical-risk-vitals.sql', '0116_guideline-topic-advice.sql', '0117_clinical-quality-override.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql', '0120_surgery-notice-and-consent.sql', '0121_surgery-medications-and-nursing.sql', '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql', '0133_agent-grant-purpose.sql', '0134_diagnostic-system-actors.sql', '0135_workspace-world-mode.sql', '0136_drop-legacy-audio-tables.sql',
     ])
     expect(existsSync(migrationResult.preMigrationBackup.path)).toBe(true)
     await expect(runDatabaseCli([
@@ -2328,7 +2328,7 @@ describe('SQLite lifecycle', () => {
 
       const preUpgradeHash = canonicalStateHash(legacyDb)
       expect(applyMigrations(legacyDb)).toEqual({
-        applied: [dropMigration, '0133_agent-grant-purpose.sql', '0134_diagnostic-system-actors.sql', '0135_workspace-world-mode.sql'],
+        applied: [dropMigration, '0133_agent-grant-purpose.sql', '0134_diagnostic-system-actors.sql', '0135_workspace-world-mode.sql', '0136_drop-legacy-audio-tables.sql'],
         schemaVersion: expectedSchemaVersion(),
       })
       expect(querySchemaObjects(legacyDb, 'table', deadTables)).toEqual([])
@@ -2522,7 +2522,7 @@ describe('SQLite lifecycle', () => {
       seedCommonFacts(legacyDb)
 
       expect(applyMigrations(legacyDb)).toEqual({
-        applied: [migrationFile, '0134_diagnostic-system-actors.sql', '0135_workspace-world-mode.sql'],
+        applied: [migrationFile, '0134_diagnostic-system-actors.sql', '0135_workspace-world-mode.sql', '0136_drop-legacy-audio-tables.sql'],
         schemaVersion: expectedSchemaVersion(),
       })
       expect(z.object({ purpose: z.string() }).parse(legacyDb.driver.prepare(`
@@ -2671,7 +2671,7 @@ describe('SQLite lifecycle', () => {
       seedTwoWorkspaces(legacyDb, false)
       expect(readSystemActors(legacyDb)).toEqual([])
       expect(applyMigrations(legacyDb)).toEqual({
-        applied: [migrationFile, '0135_workspace-world-mode.sql'],
+        applied: [migrationFile, '0135_workspace-world-mode.sql', '0136_drop-legacy-audio-tables.sql'],
         schemaVersion: expectedSchemaVersion(),
       })
       expect(readSystemActors(legacyDb)).toEqual(expectedActors)
@@ -2790,7 +2790,7 @@ describe('SQLite lifecycle', () => {
       seedWorkspaces(legacyDb)
 
       expect(applyMigrations(legacyDb)).toEqual({
-        applied: [migrationFile],
+        applied: [migrationFile, '0136_drop-legacy-audio-tables.sql'],
         schemaVersion: expectedSchemaVersion(),
       })
       const upgradedRepo = new WorkspaceRepository(legacyDb)
@@ -2821,6 +2821,308 @@ describe('SQLite lifecycle', () => {
       opened.push(restoredDb)
       expect(canonicalStateHash(restoredDb)).toBe(freshHash)
       expect(new WorkspaceRepository(restoredDb).listWorkspaceWorldModes()).toEqual(expectedWorldModes)
+    } finally {
+      for (const db of opened) {
+        if (db.driver.open) db.close()
+      }
+    }
+  })
+
+  it('drops the 9 legacy 0054..0066 consultation recording tables while preserving consultation_turn and deterministic canonicalStateHash across fresh, upgraded, and backup/restore paths', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-drop-legacy-audio-'))
+    temporaryDirectories.push(directory)
+    const dropMigration = '0136_drop-legacy-audio-tables.sql'
+    const retiredTables = [
+      'clinical_document_agent_content',
+      'consultation_history_addition',
+      'consultation_history_addition_batch',
+      'consultation_recording',
+      'consultation_recording_batch',
+      'consultation_recording_candidate_failure',
+      'consultation_recording_job',
+      'consultation_recording_source',
+      'consultation_recording_verification',
+    ] as const
+    const retiredIndexes = [
+      'consultation_recording_batch_case',
+      'consultation_recording_job_case_idx',
+      'consultation_recording_verification_pending',
+    ] as const
+    const context = { epoch: 'epoch-0136-drop', workspaceId: 'workspace-0136-drop' }
+    const fixedTimestamp = '2026-12-08T04:00:00.000Z'
+    const fixedActorContext = JSON.stringify({
+      actorId: 'actor-doctor-legacy-audio',
+      epoch: context.epoch,
+      practitionerRoleId: 'practitioner-role-doctor-legacy-audio',
+      roleCode: 'outpatient-doctor',
+      workspaceId: context.workspaceId,
+    })
+
+    const schemaObjectRowsSchema = z.array(z.object({ name: z.string() }))
+    const consultationTurnRowsSchema = z.array(z.object({
+      turn_id: z.string(),
+      case_id: z.string(),
+      sequence: z.number(),
+      speaker: z.string(),
+      kind: z.string(),
+      source: z.string(),
+      message_text: z.string(),
+      recorded_at: z.string(),
+    }))
+    const foreignKeyListSchema = z.array(z.object({
+      table: z.string(),
+      from: z.string(),
+      to: z.string(),
+    }))
+
+    const querySchemaObjects = (
+      database: ReturnType<typeof openClinMeshDatabase>,
+      type: 'table' | 'index',
+      names: readonly string[],
+    ) => schemaObjectRowsSchema.parse(database.driver.prepare(`
+      SELECT name FROM sqlite_schema
+      WHERE type = ? AND name IN (${names.map(() => '?').join(', ')})
+      ORDER BY name
+    `).all(type, ...names))
+
+    const readConsultationTurns = (database: ReturnType<typeof openClinMeshDatabase>) =>
+      consultationTurnRowsSchema.parse(database.driver.prepare(`
+        SELECT turn_id, case_id, sequence, speaker, kind, source, message_text, recorded_at
+        FROM consultation_turn
+        WHERE workspace_id = ? AND epoch = ?
+        ORDER BY sequence
+      `).all(context.workspaceId, context.epoch))
+
+    const expectedTurns = [
+      {
+        turn_id: 'turn-0136-1',
+        case_id: 'case-0136-drop',
+        sequence: 1,
+        speaker: 'patient',
+        kind: 'text',
+        source: 'persona-opening',
+        message_text: '医生您好，我最近头晕一周。',
+        recorded_at: fixedTimestamp,
+      },
+      {
+        turn_id: 'turn-0136-2',
+        case_id: 'case-0136-drop',
+        sequence: 2,
+        speaker: 'doctor',
+        kind: 'text',
+        source: 'doctor-typed',
+        message_text: '头晕在什么时候更明显？',
+        recorded_at: fixedTimestamp,
+      },
+      {
+        turn_id: 'turn-0136-3',
+        case_id: 'case-0136-drop',
+        sequence: 3,
+        speaker: 'patient',
+        kind: 'text',
+        source: 'patient-agent',
+        message_text: '站起来时更明显，夜间也会头晕。',
+        recorded_at: fixedTimestamp,
+      },
+    ]
+
+    const seedDeterministicConsultationFacts = (database: ReturnType<typeof openClinMeshDatabase>) => {
+      database.driver.prepare(
+        "UPDATE registration_number_authority SET authority_id = '00000000-0000-4000-8000-000000000136' WHERE singleton = 1",
+      ).run()
+      database.driver.prepare(`
+        INSERT INTO workspace (workspace_id, name, active_epoch, created_at)
+        VALUES (?, '0136 旧录音表回收确定性验证', ?, ?)
+      `).run(context.workspaceId, context.epoch, fixedTimestamp)
+      database.driver.prepare(`
+        INSERT INTO workspace_epoch (workspace_id, epoch, state, scenario_id, created_at, activated_at)
+        VALUES (?, ?, 'active', 'drop-0136-contract', ?, ?)
+      `).run(context.workspaceId, context.epoch, fixedTimestamp, fixedTimestamp)
+      database.driver.prepare(`
+        INSERT INTO scenario_run (workspace_id, epoch, scenario_run_id, scenario_id, status, started_at)
+        VALUES (?, ?, 'run-0136-drop', 'drop-0136-contract', 'active', ?)
+      `).run(context.workspaceId, context.epoch, fixedTimestamp)
+      database.driver.prepare(`
+        INSERT INTO audit_head (workspace_id, epoch, sequence, hash)
+        VALUES (?, ?, 0, ?)
+      `).run(context.workspaceId, context.epoch, '0'.repeat(64))
+      database.driver.prepare(`
+        INSERT INTO scenario_definition (scenario_id, version, kind, schema_version, clinical_review_json)
+        VALUES ('drop-0136-contract', '1.0.0', 'candidate', '1', NULL)
+      `).run()
+      database.driver.prepare(`
+        INSERT INTO scenario_epoch_state (
+          workspace_id, epoch, scenario_run_id, scenario_id,
+          deterministic_seed, virtual_time, initial_state_hash
+        ) VALUES (?, ?, 'run-0136-drop', 'drop-0136-contract', 20261208, ?, 'synthetic-initial-state')
+      `).run(context.workspaceId, context.epoch, fixedTimestamp)
+      provisionWorkspaceDiagnosticSystemActors(database, { workspaceId: context.workspaceId })
+      database.driver.prepare(`
+        INSERT INTO outpatient_catalog (
+          workspace_id, epoch, item_id, kind, code, name_zh, name_en, price_fen, version, active, config_json
+        ) VALUES (?, ?, 'dept-cardiology-0136', 'department', 'CARD', '心血管内科', 'Cardiology', 0, 1, 1, '{}')
+      `).run(context.workspaceId, context.epoch)
+      database.driver.prepare(`
+        INSERT INTO outpatient_case (
+          workspace_id, epoch, case_id, scenario_run_id, patient_id,
+          registration_id, encounter_id, account_id, department_id, location_id,
+          initial_task_id, status, version, arrived_at, updated_at
+        ) VALUES (
+          ?, ?, 'case-0136-drop', 'run-0136-drop', 'patient-0136-drop',
+          'reg-0136-drop', 'enc-0136-drop', 'acct-0136-drop', 'dept-cardiology-0136', 'loc-0136-drop',
+          'task-0136-drop', 'first-visit', 1, ?, ?
+        )
+      `).run(context.workspaceId, context.epoch, fixedTimestamp, fixedTimestamp)
+      database.driver.prepare(`
+        INSERT INTO consultation (workspace_id, epoch, case_id, version)
+        VALUES (?, ?, 'case-0136-drop', 3)
+      `).run(context.workspaceId, context.epoch)
+      const insertTurn = database.driver.prepare(`
+        INSERT INTO consultation_turn (
+          workspace_id, epoch, turn_id, case_id, sequence,
+          speaker, kind, source, message_text, recorded_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      for (const turn of expectedTurns) {
+        insertTurn.run(
+          context.workspaceId, context.epoch, turn.turn_id, turn.case_id, turn.sequence,
+          turn.speaker, turn.kind, turn.source, turn.message_text, turn.recorded_at,
+        )
+      }
+      new FhirRepository(database, { now: () => new Date(fixedTimestamp) }).create(context, {
+        resourceType: 'Patient',
+        id: 'patient-0136-drop',
+        name: [{ text: '合成旧录音回收患者' }],
+      })
+    }
+
+    const freshPath = join(directory, 'fresh.sqlite')
+    const legacyPath = join(directory, 'legacy.sqlite')
+    const backupPath = join(directory, 'backup.sqlite')
+    const restoredPath = join(directory, 'restored.sqlite')
+    const preMigrationDirectory = join(directory, 'pre-0136-migrations')
+    await mkdir(preMigrationDirectory)
+    const preDropMigrations = (await readdir(join(process.cwd(), 'drizzle')))
+      .filter(file => /^\d{4}_[a-z0-9-]+\.sql$/.test(file) && file < dropMigration)
+      .toSorted()
+    await Promise.all(preDropMigrations.map(file => copyFile(
+      join(process.cwd(), 'drizzle', file),
+      join(preMigrationDirectory, file),
+    )))
+
+    const opened: Array<ReturnType<typeof openClinMeshDatabase>> = []
+    try {
+      // Path 1: Brand-new database
+      const freshDb = openClinMeshDatabase({ databasePath: freshPath, busyTimeoutMs: 5_000 })
+      opened.push(freshDb)
+      const freshMigration = applyMigrations(freshDb)
+      expect(freshMigration.schemaVersion).toBe(expectedSchemaVersion())
+      expect(freshMigration.applied).toContain(dropMigration)
+      expect(querySchemaObjects(freshDb, 'table', retiredTables)).toEqual([])
+      expect(querySchemaObjects(freshDb, 'index', retiredIndexes)).toEqual([])
+      expect(foreignKeyListSchema.parse(freshDb.driver.pragma('foreign_key_list("consultation_turn")')).map(fk => fk.table))
+        .toEqual(['consultation', 'consultation', 'consultation'])
+      expect(freshDb.driver.pragma('foreign_key_check')).toEqual([])
+      expect(freshDb.diagnostics().integrity).toBe('ok')
+      seedDeterministicConsultationFacts(freshDb)
+      expect(readConsultationTurns(freshDb)).toEqual(expectedTurns)
+      const freshHash = canonicalStateHash(freshDb)
+      expect(applyMigrations(freshDb)).toEqual({ applied: [], schemaVersion: expectedSchemaVersion() })
+      expect(canonicalStateHash(freshDb)).toBe(freshHash)
+      freshDb.close()
+
+      // Path 2: Legacy pre-0136 database upgraded to latest (with populated FK chains in all 9 legacy audio tables)
+      const legacyDb = openClinMeshDatabase({ databasePath: legacyPath, busyTimeoutMs: 5_000 })
+      opened.push(legacyDb)
+      expect(applyMigrations(legacyDb, preMigrationDirectory).schemaVersion).toBe(preDropMigrations.length)
+      expect(querySchemaObjects(legacyDb, 'table', retiredTables).map(row => row.name))
+        .toEqual([...retiredTables].toSorted())
+      seedDeterministicConsultationFacts(legacyDb)
+      legacyDb.driver.prepare(`
+        INSERT INTO consultation_recording (workspace_id, epoch, case_id, version, paused, start_sequence, actor_context_json)
+        VALUES (?, ?, 'case-0136-drop', 1, 0, 2, ?)
+      `).run(context.workspaceId, context.epoch, fixedActorContext)
+      legacyDb.driver.prepare(`
+        INSERT INTO consultation_recording_source (
+          workspace_id, epoch, case_id, source_id, source_kind, message_text, sequence, recorded_at, metadata_json, saved_at
+        ) VALUES (?, ?, 'case-0136-drop', 'source-0136-1', 'patient', '站起来时更明显。', 1, ?, '{}', ?)
+      `).run(context.workspaceId, context.epoch, fixedTimestamp, fixedTimestamp)
+      legacyDb.driver.prepare(`
+        INSERT INTO consultation_recording_batch (
+          workspace_id, epoch, case_id, batch_id, snapshot_json, created_at, completed_at, timings_json
+        ) VALUES (?, ?, 'case-0136-drop', 'batch-0136-1', '{}', ?, ?, '{}')
+      `).run(context.workspaceId, context.epoch, fixedTimestamp, fixedTimestamp)
+      legacyDb.driver.prepare(`
+        INSERT INTO consultation_history_addition (
+          workspace_id, epoch, case_id, addition_id, source_turn_id, field, quote, relation, status
+        ) VALUES (?, ?, 'case-0136-drop', 'add-0136-1', 'source-0136-1', 'historyOfPresentIllness', '站起来时更明显。', 'addition', 'applied')
+      `).run(context.workspaceId, context.epoch)
+      legacyDb.driver.prepare(`
+        INSERT INTO consultation_recording_job (
+          workspace_id, epoch, case_id, turn_id, encounter_id, actor_context_json, status, generation, scheduled, result, lane
+        ) VALUES (?, ?, 'case-0136-drop', 'source-0136-1', 'enc-0136-drop', ?, 'completed', 1, 1, 'recorded', 'realtime')
+      `).run(context.workspaceId, context.epoch, fixedActorContext)
+      legacyDb.driver.prepare(`
+        INSERT INTO consultation_recording_candidate_failure (
+          workspace_id, epoch, batch_id, candidate_id, source_ids_json, reason
+        ) VALUES (?, ?, 'batch-0136-1', 'cand-0136-1', '["source-0136-1"]', 'citation')
+      `).run(context.workspaceId, context.epoch)
+      legacyDb.driver.prepare(`
+        INSERT INTO consultation_recording_verification (
+          workspace_id, epoch, case_id, addition_id, batch_id, content_hash, actor_context_json, status, retired_status
+        ) VALUES (?, ?, 'case-0136-drop', 'add-0136-1', 'batch-0136-1', ?, ?, 'stale', 'pending')
+      `).run(context.workspaceId, context.epoch, '3'.repeat(64), fixedActorContext)
+      legacyDb.driver.prepare(`
+        INSERT INTO consultation_history_addition_batch (
+          workspace_id, epoch, case_id, addition_id, batch_id
+        ) VALUES (?, ?, 'case-0136-drop', 'add-0136-1', 'batch-0136-1')
+      `).run(context.workspaceId, context.epoch)
+      legacyDb.driver.prepare(`
+        INSERT INTO clinical_document_agent_content (workspace_id, epoch, case_id, fragments_json)
+        VALUES (?, ?, 'case-0136-drop', '[]')
+      `).run(context.workspaceId, context.epoch)
+
+      const preUpgradeHash = canonicalStateHash(legacyDb)
+      expect(preUpgradeHash).not.toBe(freshHash)
+      expect(applyMigrations(legacyDb)).toEqual({
+        applied: [dropMigration],
+        schemaVersion: expectedSchemaVersion(),
+      })
+      expect(querySchemaObjects(legacyDb, 'table', retiredTables)).toEqual([])
+      expect(querySchemaObjects(legacyDb, 'index', retiredIndexes)).toEqual([])
+      expect(legacyDb.driver.pragma('foreign_key_check')).toEqual([])
+      expect(legacyDb.diagnostics().integrity).toBe('ok')
+      expect(readConsultationTurns(legacyDb)).toEqual(expectedTurns)
+      const upgradedHash = canonicalStateHash(legacyDb)
+      expect(upgradedHash).toBe(freshHash)
+      expect(applyMigrations(legacyDb)).toEqual({ applied: [], schemaVersion: expectedSchemaVersion() })
+      expect(canonicalStateHash(legacyDb)).toBe(upgradedHash)
+
+      // Path 3: Backup and restore from upgraded database
+      expect(await backupDatabase(legacyDb, backupPath)).toMatchObject({
+        canonicalStateHash: upgradedHash,
+        integrity: 'ok',
+        schemaVersion: expectedSchemaVersion(),
+      })
+      expect(await restoreDatabase({
+        authorityDatabasePath: legacyPath,
+        backupPath,
+        busyTimeoutMs: 5_000,
+        destinationPath: restoredPath,
+        expectedSchemaVersion: expectedSchemaVersion(),
+      })).toMatchObject({
+        canonicalStateHash: upgradedHash,
+        integrity: 'ok',
+        schemaVersion: expectedSchemaVersion(),
+      })
+
+      const restoredDb = openClinMeshDatabase({ databasePath: restoredPath, busyTimeoutMs: 5_000 })
+      opened.push(restoredDb)
+      expect(querySchemaObjects(restoredDb, 'table', retiredTables)).toEqual([])
+      expect(querySchemaObjects(restoredDb, 'index', retiredIndexes)).toEqual([])
+      expect(readConsultationTurns(restoredDb)).toEqual(expectedTurns)
+      expect(canonicalStateHash(restoredDb)).toBe(freshHash)
+      expect(canonicalStateHash(restoredDb)).toBe(upgradedHash)
     } finally {
       for (const db of opened) {
         if (db.driver.open) db.close()

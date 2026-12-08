@@ -1,6 +1,6 @@
 ---
 name: clinmesh-doctor
-description: ClinMesh outpatient doctor CLI workflows for consultation, diagnosis, Hospital Services, laboratory, imaging and pixel-free functional examination requests, medication conclusions, structured clinical documents, automatic recording controls and patient/doctor/report source attribution, report acknowledgement, correction navigation, and Encounter completion.
+description: ClinMesh outpatient doctor CLI workflows for consultation, diagnosis, Hospital Services, laboratory, imaging and pixel-free functional examination requests, medication conclusions, structured clinical documents, report acknowledgement, correction navigation, and Encounter completion.
 ---
 
 # ClinMesh Doctor

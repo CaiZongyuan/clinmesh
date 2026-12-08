@@ -184,7 +184,6 @@ describe('outpatient workflow HTTP contract: completed cases and encounter compl
     const read = async () => doctorCaseDetailSchema.parse(await (await runtime.app.request(`/api/his/v1/doctor/cases/${testCase.caseId}`,
       { headers: { cookie: testCase.doctorCookie } })).json())
     expect((await read()).consultation).toBeUndefined()
-    expect((await read()).consultationRecording).toBeUndefined()
     const expectedVersions = { [`Encounter/${encounterId}`]: '6', [`Condition/${testCase.draft.conditionId}`]: '1',
       [`Task/${testCase.report.taskId}`]: '2', ...Object.fromEntries(testCase.draft.medicationRequestIds.map(id => [`MedicationRequest/${id}`, '1'])) }
     const request = (suffix: string, input: object, method: 'POST' | 'PUT' = 'POST') => runtime.app.request(`/api/his/v1/encounters/${encounterId}/${suffix}`,
