@@ -450,9 +450,14 @@ export class ConceptMappingService implements ConceptMappingPort {
 
           let effectiveSupersedesId = row.supersedes_mapping_id
           if (existingApproved !== undefined) {
-            // Atomically deprecate prior approved row BEFORE approving the new row in the same transaction.
+            // 同事务先作废旧批准行再批准新行；若新改版生效日期晚于当天，将旧行作废时间对齐至新改版生效零点，
+            // 保证新改版生效前旧映射持续可用，生效日起无缝切换且无空窗期。
+            const todayShanghai = toShanghaiCalendarDate(nowIso)
+            const supersededDeprecatedAt = row.effective_date > todayShanghai
+              ? `${row.effective_date}T00:00:00+08:00`
+              : nowIso
             this.#repository.markDeprecated({
-              deprecatedAt: nowIso,
+              deprecatedAt: supersededDeprecatedAt,
               epoch: context.epoch,
               mappingId: existingApproved.mapping_id,
               notesZh: combineNotes(existingApproved.notes_zh, `已被改版映射 ${mappingId} 取代`),

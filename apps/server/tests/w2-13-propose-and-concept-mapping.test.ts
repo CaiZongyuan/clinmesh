@@ -1513,4 +1513,124 @@ describe('Preview W2-13：propose 操作模式、术语映射审核工作流与�
     })).toBe(true)
     expect(conceptMappings.listConceptMappingsForVocabulary(scope, { hospitalId: otherHospitalId })).toHaveLength(2)
   })
+
+  it('提前批准未来生效的改版映射时，保留旧映射有效窗口直至新改版生效日无缝接替', async () => {
+    const h = await createHarness()
+    const adminCookie = await h.login('admin')
+    const agentGrant = await h.createAgentGrant(adminCookie, {
+      name: '未来生效改版验证智能体',
+      operationIds: ['catalog.concept-mappings.list', 'catalog.concept-mappings.propose'],
+      practitionerRoleId: 'practitioner-role-administrator',
+      purpose: 'assist',
+    })
+    expect(agentGrant.response.status).toBe(200)
+
+    const sourceCode = 'HOSP-FUTURE-HANDOFF-CR'
+    const sourceSystem = 'urn:hosp:lis'
+
+    // 1. 2026-08-24 提出并批准 v1
+    const v1 = proposeHospitalConceptMappingsResponseSchema.parse(
+      await (await h.post({ token: agentGrant.token }, '/api/his/v1/catalogs/concept-mappings/proposals', {
+        input: {
+          items: [{
+            domain: 'laboratory',
+            effectiveDate: '2026-08-24',
+            mappingVersion: '1.0.0',
+            relation: 'exact',
+            sourceCode,
+            sourceDisplay: '院内肌酐旧版',
+            sourceSystem,
+            targetConceptCode: '2160-0',
+          }],
+        },
+      })).json(),
+    ).data.items[0]!
+    expect((await h.post({ cookie: adminCookie }, '/api/his/v1/catalogs/concept-mappings/actions/approve', {
+      input: { mappingIds: [v1.mappingId] },
+    })).status).toBe(200)
+
+    // 2. 2026-08-26 提前提出并批准 2026-09-01 生效的改版 v2
+    await advanceTime(h, adminCookie, '2026-08-24T09:00:00+08:00', '2026-08-26T09:00:00+08:00')
+    const v2 = proposeHospitalConceptMappingsResponseSchema.parse(
+      await (await h.post({ token: agentGrant.token }, '/api/his/v1/catalogs/concept-mappings/proposals', {
+        input: {
+          items: [{
+            domain: 'laboratory',
+            effectiveDate: '2026-09-01',
+            mappingVersion: '2.0.0',
+            relation: 'exact',
+            sourceCode,
+            sourceDisplay: '院内肌酐新版',
+            sourceSystem,
+            supersedesMappingId: v1.mappingId,
+            targetConceptCode: '2160-0',
+          }],
+        },
+      })).json(),
+    ).data.items[0]!
+    const approveV2 = approveHospitalConceptMappingsResponseSchema.parse(
+      await (await h.post({ cookie: adminCookie }, '/api/his/v1/catalogs/concept-mappings/actions/approve', {
+        input: { mappingIds: [v2.mappingId] },
+      })).json(),
+    )
+    expect(approveV2.data.deprecatedMappingIds).toEqual([v1.mappingId])
+
+    const scope = { epoch: 'epoch-1', workspaceId: 'workspace-demo' }
+    const conceptMappings = h.runtime.moduleHost.ports.resolve(CONCEPT_MAPPING_PORT)
+
+    // 2026-08-26 至 2026-08-31：旧映射仍保持有效，无空窗期；新映射尚未生效
+    for (const dateDuringWindow of ['2026-08-26', '2026-08-31']) {
+      const list = hospitalConceptMappingListResponseSchema.parse(
+        await (await h.get(
+          { cookie: adminCookie },
+          `/api/his/v1/catalogs/concept-mappings?sourceCode=${sourceCode}&asOf=${dateDuringWindow}`,
+        )).json(),
+      )
+      const v1Entry = list.items.find(item => item.mappingId === v1.mappingId)!
+      const v2Entry = list.items.find(item => item.mappingId === v2.mappingId)!
+      expect(v1Entry.deprecatedAt).toBe('2026-09-01T00:00:00+08:00')
+      expect(v1Entry.eligibility).toMatchObject({
+        eligibleForScoreAndRedLine: true,
+        reasonCode: 'ELIGIBLE_EXACT',
+      })
+      expect(v2Entry.eligibility).toMatchObject({
+        eligibleForScoreAndRedLine: false,
+        reasonCode: 'MAPPING_NOT_EFFECTIVE',
+      })
+      expect(conceptMappings.resolveApprovedExactTarget(scope, {
+        asOfDate: dateDuringWindow,
+        sourceCode,
+        sourceSystem,
+      })?.mappingId).toBe(v1.mappingId)
+      expect(conceptMappings.resolveApprovedExactTargets?.(scope, {
+        asOfDate: dateDuringWindow,
+        queries: [{ sourceCode, sourceSystem }],
+      })?.[0]?.mappingId).toBe(v1.mappingId)
+    }
+
+    // 2026-09-01：旧映射作废，新改版无缝接替
+    const onEffectiveDate = hospitalConceptMappingListResponseSchema.parse(
+      await (await h.get(
+        { cookie: adminCookie },
+        `/api/his/v1/catalogs/concept-mappings?sourceCode=${sourceCode}&asOf=2026-09-01`,
+      )).json(),
+    )
+    expect(onEffectiveDate.items.find(item => item.mappingId === v1.mappingId)?.eligibility).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_DEPRECATED',
+    })
+    expect(onEffectiveDate.items.find(item => item.mappingId === v2.mappingId)?.eligibility).toMatchObject({
+      eligibleForScoreAndRedLine: true,
+      reasonCode: 'ELIGIBLE_EXACT',
+    })
+    expect(conceptMappings.resolveApprovedExactTarget(scope, {
+      asOfDate: '2026-09-01',
+      sourceCode,
+      sourceSystem,
+    })?.mappingId).toBe(v2.mappingId)
+    expect(conceptMappings.resolveApprovedExactTargets?.(scope, {
+      asOfDate: '2026-09-01',
+      queries: [{ sourceCode, sourceSystem }],
+    })?.[0]?.mappingId).toBe(v2.mappingId)
+  })
 })
