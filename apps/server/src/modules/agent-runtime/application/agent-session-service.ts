@@ -108,12 +108,11 @@ import {
   type ArtifactSource,
   type WidgetContentResponse,
 } from '@clinmesh/contracts/artifacts'
-import {
-  ClinMeshDevReflectionConfigDoc,
-  ClinMeshDevReflectionsDoc,
-  createDevReflectionRuntime,
-  type DevReflectionConfig,
-  type DevReflectionRuntime,
+import type { ModelUsageContext } from '@clinmesh/contracts/model-usage'
+import type {
+  DevReflectionConfig,
+  DevReflectionRuntime,
+  StoredDevReflectionsDoc,
 } from './agent-dev-reflection.ts'
 import {
   ClinMeshPendingApprovalsDoc,
@@ -139,7 +138,9 @@ import {
   classifyLlmError,
   INTERNAL_PROVIDER_IDS,
   parseLlmHeaders,
+  PI_AGENT_RESERVATION_BOUNDARY,
   type ClinMeshProviderRegistry,
+  type ModelUsageTurnBinding,
   type ResolvedTurnConfig,
 } from '../../../infrastructure/agents/byok-provider-resolver.ts'
 import { ByokSsrfError } from '../../../infrastructure/agents/byok-ssrf-guard.ts'
@@ -163,6 +164,7 @@ import {
 import {
   AgentSessionError,
   ArtifactServiceError,
+  ModelUsageControlError,
   type AgentLakehouseToolBridgePort,
   type AgentMirageToolBridgePort,
   type AgentScopeResolverPort,
@@ -170,6 +172,7 @@ import {
   type AgentSessionErrorCode,
   type ArtifactSessionScope,
   type InProcessHisDispatcher,
+  type ModelUsageMeterPort,
   type VisibleCaseReader,
   type VisibleClinicalScope,
 } from '../ports.ts'
@@ -180,6 +183,20 @@ import {
 } from './optional-exploration-tools.ts'
 
 export { AgentSessionError, type AgentSessionActor, type AgentSessionErrorCode }
+
+const IS_PRODUCTION_BUILD = typeof __CLINMESH_PRODUCTION_BUILD__ !== 'undefined' && __CLINMESH_PRODUCTION_BUILD__ === true
+
+function isDevReflectionRuntimeAllowed(): boolean {
+  if (IS_PRODUCTION_BUILD) return false
+  return process.env.NODE_ENV?.trim().toLowerCase() !== 'production'
+}
+
+type DevReflectionModule = typeof import('./agent-dev-reflection.ts')
+
+interface DevReflectionDocs {
+  readonly configDoc: DevReflectionModule['ClinMeshDevReflectionConfigDoc']
+  readonly reflectionsDoc: DevReflectionModule['ClinMeshDevReflectionsDoc']
+}
 
 function isRoleAccessible(actor: AgentSessionActor, targetRoleCode: string): boolean {
   const allowed = actor.accessibleRoleCodes
@@ -444,7 +461,7 @@ function clinicianAssistantSystemPrompt(
       : '5. **全量角色授权 HIS 操作（渐进按需）**：使用 `tool_search` 按需加载当前角色授权的查询、草稿、预检与写入工具并由模型直接调用；版本号直接从 `doctor_case_get` 读取，不要盲目试探。',
     '6. **兼容快捷只读工具**：也可随时调用 `read_visible_case_summary`、`read_lab_results`、`read_imaging_reports`、`read_medication_orders`、`read_vital_trends` 与 `propose_clinician_preference`。',
     '7. **隐私与真值红线**：严禁臆造未报告的检验/检查结果；严格遵守 Reveal Policy，严禁假设或泄露任何未向医生公开的隐藏病例真值。',
-    ...(devReflectionEnabled ? [
+    ...(!IS_PRODUCTION_BUILD && devReflectionEnabled ? [
       '8. **开发模式自检反思（严格克制）**：仅在遭遇同一工具连续多次失败、收到 `[DEV-WATCHDOG]` 熔断提示或严重接口契约阻断时调用 `dev_reflect_friction` 生成结构化开发反思卡片；偶发单次错误或长文本／可视化生成耗时切勿调用。',
     ] : []),
     ...(presentationGuidance ? ['', presentationGuidance] : []),
@@ -1069,6 +1086,7 @@ interface TimedEphemeralHisAuthContext {
 export interface AgentSessionServiceOptions {
   database: ClinMeshDatabase
   providers: ClinMeshProviderRegistry
+  modelUsage?: ModelUsageMeterPort
   artifacts?: ArtifactService
   openArtifact?: OpenArtifactService
   visibleCaseReader?: VisibleCaseSummaryReader
@@ -1136,6 +1154,7 @@ export class AgentSessionService {
   readonly #harness: Harness
   readonly #adapter: BetterSqliteAdapter
   readonly #providers: ClinMeshProviderRegistry
+  readonly #modelUsage: ModelUsageMeterPort | undefined
   readonly #artifacts: ArtifactService
   readonly #openArtifact: OpenArtifactService
   readonly #assistantExtension: Extension
@@ -1151,7 +1170,8 @@ export class AgentSessionService {
   readonly #presentationBundle: PresentationToolsBundle
   readonly #openArtifactBundle: OpenArtifactToolsBundle
   readonly #optionalExplorationBundle: OptionalExplorationToolsBundle
-  readonly #devReflection: DevReflectionRuntime
+  readonly #devReflection: DevReflectionRuntime | undefined
+  readonly #devReflectionDocs: DevReflectionDocs | undefined
   readonly #httpDispatcherRef: { current?: InProcessHisDispatcher }
   readonly #mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined }
   readonly #lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined }
@@ -1175,6 +1195,7 @@ export class AgentSessionService {
     harness: Harness,
     adapter: BetterSqliteAdapter,
     providers: ClinMeshProviderRegistry,
+    modelUsage: ModelUsageMeterPort | undefined,
     artifacts: ArtifactService,
     openArtifact: OpenArtifactService,
     assistantExtension: Extension,
@@ -1188,7 +1209,8 @@ export class AgentSessionService {
     presentationBundle: PresentationToolsBundle,
     openArtifactBundle: OpenArtifactToolsBundle,
     optionalExplorationBundle: OptionalExplorationToolsBundle,
-    devReflection: DevReflectionRuntime,
+    devReflection: DevReflectionRuntime | undefined,
+    devReflectionDocs: DevReflectionDocs | undefined,
     httpDispatcherRef: { current?: InProcessHisDispatcher },
     mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined },
     lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined },
@@ -1204,6 +1226,7 @@ export class AgentSessionService {
     this.#harness = harness
     this.#adapter = adapter
     this.#providers = providers
+    this.#modelUsage = modelUsage
     this.#artifacts = artifacts
     this.#openArtifact = openArtifact
     this.#assistantExtension = assistantExtension
@@ -1218,6 +1241,7 @@ export class AgentSessionService {
     this.#openArtifactBundle = openArtifactBundle
     this.#optionalExplorationBundle = optionalExplorationBundle
     this.#devReflection = devReflection
+    this.#devReflectionDocs = devReflectionDocs
     this.#httpDispatcherRef = httpDispatcherRef
     this.#mirageBridgeRef = mirageBridgeRef
     this.#lakehouseBridgeRef = lakehouseBridgeRef
@@ -1249,7 +1273,18 @@ export class AgentSessionService {
       const activeActorRolesByConversation = new Map<number, readonly string[]>()
       const executionPolicyByWorkspace = new Map<string, StoredWorkspaceExecutionPolicy>()
       const codemodeRuntimeLoader = options.codemodeRuntimeLoader ?? loadDefaultCodemodeRuntime
-      const devReflection = createDevReflectionRuntime(options.devReflection)
+      let devReflection: DevReflectionRuntime | undefined
+      let devReflectionDocs: DevReflectionDocs | undefined
+      if (typeof __CLINMESH_PRODUCTION_BUILD__ === 'undefined' || !__CLINMESH_PRODUCTION_BUILD__) {
+        if (isDevReflectionRuntimeAllowed()) {
+          const mod = await import('./agent-dev-reflection.ts')
+          devReflection = mod.createDevReflectionRuntime(options.devReflection)
+          devReflectionDocs = {
+            configDoc: mod.ClinMeshDevReflectionConfigDoc,
+            reflectionsDoc: mod.ClinMeshDevReflectionsDoc,
+          }
+        }
+      }
 
       const optionalExplorationBundle = createOptionalExplorationToolsBundle({
         mirageBridgeRef,
@@ -1338,7 +1373,7 @@ export class AgentSessionService {
           return entry.context
         },
         isCodeExecutionEnabled: workspaceId => executionPolicyByWorkspace.get(workspaceId)?.codeExecutionEnabled === true,
-        devReflection,
+        ...(devReflection === undefined ? {} : { devReflection }),
         onMutationCommitted: async (conversationId) => {
           if (harnessRef === undefined) return
           const conv = await harnessRef.conversation(conversationId as ConversationId, BACKGROUND_CONTEXT)
@@ -1507,6 +1542,30 @@ export class AgentSessionService {
                 )
               }
               const meta = await api.snapshot(ClinMeshSessionMetaDoc, api.conversationId, context)
+              if (providerDoc?.sessionId !== undefined && meta !== undefined) {
+                const activeActor = activeActorContextByConversation.get(api.conversationId)
+                const actorId = activeActor?.actorId ?? meta.actorId ?? undefined
+                const practitionerRoleId = activeActor?.practitionerRoleId ?? meta.practitionerRoleId ?? undefined
+                options.providers.setSessionUsageFallback(providerDoc.sessionId, {
+                  feature: meta.kind === 'patient-agent' ? 'patient_dialogue_reply' : 'clinician_assistant',
+                  kind: 'initial',
+                  context: {
+                    workspaceId: meta.workspaceId,
+                    epoch: meta.epoch,
+                    taskId: meta.sessionId,
+                    ...(actorId === undefined ? {} : { actorId }),
+                    ...(practitionerRoleId === undefined ? {} : { practitionerRoleId }),
+                    ...(meta.caseId === null ? {} : { caseId: meta.caseId }),
+                    ...(meta.encounterId === null ? {} : { encounterId: meta.encounterId }),
+                    stage: meta.kind === 'patient-agent' ? 'reply' : 'chat',
+                    trigger: 'recovery',
+                    sources: [
+                      { kind: 'turn', id: meta.sessionId, relationship: 'trigger' },
+                      ...(meta.caseId ? [{ kind: 'case' as const, id: meta.caseId, relationship: 'evidence' as const }] : []),
+                    ],
+                  },
+                })
+              }
               if (meta?.kind !== 'clinician-assistant') return undefined
               const agentState = await api.snapshot(AgentDoc, api.conversationId, context)
               const activeTurn = options.providers.peekActiveTurnConfig(providerDoc?.sessionId)
@@ -1581,10 +1640,10 @@ export class AgentSessionService {
                   response: responseItems,
                   responseToolNames: toolNames,
                 })
-                if (message.stopReason === 'stop') {
+                if (!IS_PRODUCTION_BUILD && devReflection !== undefined && devReflectionDocs !== undefined && message.stopReason === 'stop') {
                   const fallbackReflection = devReflection.buildFallbackWatchdogReflection(api.conversationId)
                   if (fallbackReflection !== null) {
-                    const reflDoc = await tx.doc(ClinMeshDevReflectionsDoc, api.conversationId)
+                    const reflDoc = await tx.doc(devReflectionDocs.reflectionsDoc, api.conversationId)
                     reflDoc.items = [...reflDoc.items.slice(-23), fallbackReflection]
                   }
                 }
@@ -1637,7 +1696,7 @@ export class AgentSessionService {
       toolSearchExtension,
       hisBundle.macroExtension,
       hisBundle.uiBridgeExtension,
-      devReflection.extension,
+      ...(devReflection === undefined ? [] : [devReflection.extension]),
       ...hisBundle.domainExtensions,
     ]
     for (const ext of [
@@ -1682,9 +1741,11 @@ export class AgentSessionService {
       BACKGROUND_CONTEXT,
     )
     harnessRef = harness
-    const savedReflectionConfig = await harness.snapshot(ClinMeshDevReflectionConfigDoc, BACKGROUND_CONTEXT)
-    if (savedReflectionConfig?.overrides !== null && savedReflectionConfig?.overrides !== undefined) {
-      devReflection.updateSettings(savedReflectionConfig.overrides)
+    if (!IS_PRODUCTION_BUILD && devReflection !== undefined && devReflectionDocs !== undefined) {
+      const savedReflectionConfig = await harness.snapshot(devReflectionDocs.configDoc, BACKGROUND_CONTEXT)
+      if (savedReflectionConfig?.overrides !== null && savedReflectionConfig?.overrides !== undefined) {
+        devReflection.updateSettings(savedReflectionConfig.overrides)
+      }
     }
     const savedOpenArtifactConfig = await harness.snapshot(ClinMeshOpenArtifactConfigDoc, BACKGROUND_CONTEXT)
     if (savedOpenArtifactConfig?.overrides !== null && savedOpenArtifactConfig?.overrides !== undefined) {
@@ -1731,6 +1792,7 @@ export class AgentSessionService {
         harness,
         adapter,
         options.providers,
+        options.modelUsage,
         artifacts,
         openArtifact,
         assistantExtension,
@@ -1745,6 +1807,7 @@ export class AgentSessionService {
         openArtifactBundle,
         optionalExplorationBundle,
         devReflection,
+        devReflectionDocs,
         httpDispatcherRef,
         mirageBridgeRef,
         lakehouseBridgeRef,
@@ -1794,7 +1857,7 @@ export class AgentSessionService {
       presentationEnabled: presentationActive,
       isClinicalDrawer: meta.encounterId !== null,
     })
-    const modelReflectionActive = this.#devReflection.isModelSelfReflectionActive()
+    const modelReflectionActive = !IS_PRODUCTION_BUILD && this.#devReflection?.isModelSelfReflectionActive() === true
     const mirageActive = this.#mirageBridgeRef.current !== undefined
     const lakehouseActive = this.#lakehouseBridgeRef.current !== undefined && meta.roleCode === 'administrator'
     const codeExecutionActive = this.isCodeExecutionEnabled(meta.workspaceId) && this.#codemodeRuntime !== undefined
@@ -1804,7 +1867,7 @@ export class AgentSessionService {
       ...(codeExecutionActive ? this.#codemodeRuntime!.tools : []),
       ...roleMacros,
       ...this.#hisBundle.uiBridgeTools,
-      ...(modelReflectionActive ? this.#devReflection.tools : []),
+      ...(modelReflectionActive && this.#devReflection !== undefined ? this.#devReflection.tools : []),
       ...(presentationActive ? this.#presentationBundle.tools : []),
       ...(openArtifactActive ? this.#openArtifactBundle.tools : []),
       ...(mirageActive ? this.#optionalExplorationBundle.mirageTools : []),
@@ -1894,8 +1957,64 @@ export class AgentSessionService {
     }
   }
 
+  #assertModelAdmissible(workspaceId: string, resolved: ResolvedTurnConfig): void {
+    this.#modelUsage?.assertAdmissible({
+      workspaceId,
+      kind: 'initial',
+      provider: resolved.publicProvider,
+      model: resolved.modelId,
+      reservationBoundary: PI_AGENT_RESERVATION_BOUNDARY,
+    })
+  }
+
+  #buildClinicianUsageBinding(input: {
+    meta: Pick<StoredSessionMeta, 'sessionId' | 'workspaceId' | 'epoch' | 'encounterId' | 'caseId' | 'actorId' | 'practitionerRoleId'>
+    actor?: Pick<ActorContext, 'workspaceId' | 'epoch' | 'actorId' | 'practitionerRoleId'> | undefined
+    resolved: ResolvedTurnConfig
+    feature: 'clinician_assistant' | 'clinician_assistant_compaction' | 'clinician_assistant_side_chat'
+    stage: string
+    taskId?: string | undefined
+    trigger?: 'manual' | 'recovery' | undefined
+  }): ModelUsageTurnBinding {
+    const workspaceId = input.actor?.workspaceId ?? input.meta.workspaceId
+    const epoch = input.actor?.epoch ?? input.meta.epoch
+    const actorId = input.actor?.actorId ?? input.meta.actorId ?? undefined
+    const practitionerRoleId = input.actor?.practitionerRoleId ?? input.meta.practitionerRoleId ?? undefined
+    const stage = input.resolved.isByok ? `byok:${input.stage}` : input.stage
+    const sources: ModelUsageContext['sources'] = [
+      ...(input.meta.sessionId.length > 0
+        ? [{ kind: 'turn' as const, id: input.meta.sessionId, relationship: 'trigger' as const }]
+        : []),
+      ...(input.meta.caseId ? [{ kind: 'case' as const, id: input.meta.caseId, relationship: 'evidence' as const }] : []),
+    ]
+    return {
+      feature: input.feature,
+      kind: 'initial',
+      context: {
+        workspaceId,
+        epoch,
+        taskId: input.taskId ?? (input.meta.sessionId.length > 0 ? input.meta.sessionId : `assistant:${randomUUID()}`),
+        ...(actorId === undefined ? {} : { actorId }),
+        ...(practitionerRoleId === undefined ? {} : { practitionerRoleId }),
+        ...(input.meta.caseId === null ? {} : { caseId: input.meta.caseId }),
+        ...(input.meta.encounterId === null ? {} : { encounterId: input.meta.encounterId }),
+        stage,
+        trigger: input.trigger ?? 'manual',
+        sources,
+      },
+    }
+  }
+
+  #withUsageBinding(resolved: ResolvedTurnConfig, usage: ModelUsageTurnBinding): ResolvedTurnConfig {
+    return {
+      ...resolved,
+      usage,
+    }
+  }
+
   async #bindWakeProviderIfNeeded(
     conversation: Conversation,
+    meta: StoredSessionMeta,
     actor: ActorContext,
     headers: Headers,
   ): Promise<{ providerSessionId: string; bindingToken: string } | null> {
@@ -1919,7 +2038,17 @@ export class AgentSessionService {
       }
     }
 
-    const bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
+    const resolvedWithUsage = this.#withUsageBinding(
+      resolved,
+      this.#buildClinicianUsageBinding({
+        meta,
+        actor,
+        resolved,
+        feature: 'clinician_assistant',
+        stage: 'wake',
+      }),
+    )
+    const bindingToken = this.#providers.bindTurn(providerSessionId, resolvedWithUsage)
     return { providerSessionId, bindingToken }
   }
 
@@ -1979,7 +2108,7 @@ export class AgentSessionService {
       this.#activeActorRolesByConversation.delete(conversation.id)
     }
     this.#bindEphemeralHisAuth(conversation.id, meta, headers)
-    const wakeBinding = await this.#bindWakeProviderIfNeeded(conversation, actor, headers)
+    const wakeBinding = await this.#bindWakeProviderIfNeeded(conversation, meta, actor, headers)
 
     try {
       const delivery = await this.#harness.signal(taskId, token, key, value, BACKGROUND_CONTEXT)
@@ -2001,6 +2130,10 @@ export class AgentSessionService {
 
   get providers(): ClinMeshProviderRegistry {
     return this.#providers
+  }
+
+  isDevReflectionMounted(): boolean {
+    return !IS_PRODUCTION_BUILD && this.#devReflection !== undefined && this.#devReflectionDocs !== undefined
   }
 
   get harness(): Harness {
@@ -2317,7 +2450,7 @@ export class AgentSessionService {
     const providerDoc = await this.#harness.snapshot(ProviderDoc, conversation.id, BACKGROUND_CONTEXT)
     this.#clearConversationRuntimeBindings(conversation.id, providerDoc?.sessionId)
     await conversation.abort(BACKGROUND_CONTEXT).catch(() => undefined)
-    this.#devReflection.clearConversation(conversation.id)
+    this.#devReflection?.clearConversation(conversation.id)
     this.#lastTurnModelBySession.delete(sessionId)
     void this.#openArtifact.detachSession(sessionId).catch(() => undefined)
     await this.#harness.commit(async (tx) => {
@@ -2413,6 +2546,7 @@ export class AgentSessionService {
       )
     }
     this.#assertSafeByokConfig(resolved)
+    this.#assertModelAdmissible(actor.workspaceId, resolved)
 
     let verifiedFocusedArtifact: VerifiedFocusedArtifactPrompt | undefined
     if (
@@ -2463,7 +2597,17 @@ export class AgentSessionService {
       }
       const providerSessionId = await this.#ensureProviderSessionId(conversation)
       const approvedMemories = await this.#approvedMemoriesFor(actor)
-      const bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
+      const resolvedWithUsage = this.#withUsageBinding(
+        resolved,
+        this.#buildClinicianUsageBinding({
+          meta: metaWithActor,
+          actor,
+          resolved,
+          feature: 'clinician_assistant',
+          stage: 'chat',
+        }),
+      )
+      const bindingToken = this.#providers.bindTurn(providerSessionId, resolvedWithUsage)
       this.#activeActorByConversation.set(conversation.id, actor.actorId)
       this.#activeActorContextByConversation.set(conversation.id, actor)
       if (actor.accessibleRoleCodes !== undefined && actor.accessibleRoleCodes.length > 0) {
@@ -2474,7 +2618,7 @@ export class AgentSessionService {
       this.#lastTurnModelBySession.set(meta.sessionId, toNonSecretTurnMetadata(resolved, headers))
       this.#bindEphemeralHisAuth(conversation.id, metaWithActor, headers)
       if (!isBusy) {
-        this.#devReflection.startTurn(conversation.id)
+        this.#devReflection?.startTurn(conversation.id)
       }
       const openArtifactActive = this.#openArtifact.isEnabledForSession({
         presentationEnabled: isPresentationEnabled(metaWithActor),
@@ -2594,6 +2738,7 @@ export class AgentSessionService {
       )
     }
     this.#assertSafeByokConfig(resolved)
+    this.#assertModelAdmissible(actor.workspaceId, resolved)
 
     if (this.#compactingConversations.has(conversation.id) || this.#isSubmitting(conversation.id)) {
       throw new AgentSessionError('AGENT_SESSION_BUSY', '助手正在生成回复或压缩上下文，请等待完成。', 409)
@@ -2619,7 +2764,17 @@ export class AgentSessionService {
 
       const providerSessionId = await this.#ensureProviderSessionId(conversation)
       const approvedMemories = await this.#approvedMemoriesFor(actor)
-      const bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
+      const resolvedWithUsage = this.#withUsageBinding(
+        resolved,
+        this.#buildClinicianUsageBinding({
+          meta,
+          actor,
+          resolved,
+          feature: 'clinician_assistant_compaction',
+          stage: 'compact',
+        }),
+      )
+      const bindingToken = this.#providers.bindTurn(providerSessionId, resolvedWithUsage)
       let configuredForCompact = false
 
       try {
@@ -2640,6 +2795,8 @@ export class AgentSessionService {
 
         const taskId = await conversation.compact(input.instructions, BACKGROUND_CONTEXT)
         await this.#harness.waitForTask(taskId, BACKGROUND_CONTEXT)
+        const controlError = this.#providers.consumeLastControlError(providerSessionId)
+        if (controlError !== undefined) throw controlError
       } finally {
         if (configuredForCompact) {
           const latestMeta = (await this.#harness.snapshot(ClinMeshSessionMetaDoc, conversation.id, BACKGROUND_CONTEXT).catch(() => undefined)) ?? meta
@@ -2712,6 +2869,7 @@ export class AgentSessionService {
       )
     }
     this.#assertSafeByokConfig(resolved)
+    this.#assertModelAdmissible(actor.workspaceId, resolved)
 
     const visibleSummary = this.#visibleCaseReader?.readVisibleCaseSummary({
       workspaceId: meta.workspaceId,
@@ -2761,9 +2919,21 @@ export class AgentSessionService {
       { role: 'user', text: userContent },
     ]
 
+    const resolvedWithUsage = this.#withUsageBinding(
+      resolved,
+      this.#buildClinicianUsageBinding({
+        meta,
+        actor,
+        resolved,
+        feature: 'clinician_assistant_side_chat',
+        stage: 'side-chat',
+      }),
+    )
+
     try {
-      return await this.#providers.runEphemeralCompletion(resolved, { systemPrompt, messages }, signal)
+      return await this.#providers.runEphemeralCompletion(resolvedWithUsage, { systemPrompt, messages }, signal)
     } catch (error) {
+      if (error instanceof ModelUsageControlError) throw error
       if (error instanceof ByokSsrfError) {
         throw new AgentSessionError('LLM_SSRF_BLOCKED', error.message, 400)
       }
@@ -2792,6 +2962,7 @@ export class AgentSessionService {
       )
     }
     this.#assertSafeByokConfig(resolved)
+    this.#assertModelAdmissible(actor.workspaceId, resolved)
 
     const visibleSummary = this.#visibleCaseReader?.readVisibleCaseSummary({
       workspaceId: actor.workspaceId,
@@ -2821,9 +2992,29 @@ export class AgentSessionService {
       { role: 'user', text: userContent },
     ]
 
+    const resolvedWithUsage = this.#withUsageBinding(
+      resolved,
+      this.#buildClinicianUsageBinding({
+        meta: {
+          sessionId: '',
+          workspaceId: actor.workspaceId,
+          epoch: actor.epoch,
+          encounterId: input.encounterId ?? null,
+          caseId: input.caseId ?? null,
+          actorId: actor.actorId,
+          practitionerRoleId: actor.practitionerRoleId ?? null,
+        },
+        actor,
+        resolved,
+        feature: 'clinician_assistant_side_chat',
+        stage: 'standalone-side-chat',
+      }),
+    )
+
     try {
-      return await this.#providers.runEphemeralCompletion(resolved, { systemPrompt, messages }, signal)
+      return await this.#providers.runEphemeralCompletion(resolvedWithUsage, { systemPrompt, messages }, signal)
     } catch (error) {
+      if (error instanceof ModelUsageControlError) throw error
       if (error instanceof ByokSsrfError) {
         throw new AgentSessionError('LLM_SSRF_BLOCKED', error.message, 400)
       }
@@ -3185,8 +3376,12 @@ export class AgentSessionService {
     reflectionId: string,
     input: ResolveAgentDevReflectionRequest,
   ): Promise<ResolveAgentDevReflectionResponse> {
+    if (IS_PRODUCTION_BUILD || this.#devReflection === undefined || this.#devReflectionDocs === undefined) {
+      throw new AgentSessionError('AGENT_SESSION_NOT_FOUND', '当前运行模式未挂载开发反思工具。', 404)
+    }
+    const reflectionsDoc = this.#devReflectionDocs.reflectionsDoc
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
-    const docSnap = await this.#harness.snapshot(ClinMeshDevReflectionsDoc, conversation.id, BACKGROUND_CONTEXT)
+    const docSnap = await this.#harness.snapshot(reflectionsDoc, conversation.id, BACKGROUND_CONTEXT)
     const target = docSnap?.items.find(item => item.reflectionId === reflectionId)
     if (target === undefined) {
       throw new AgentSessionError('AGENT_APPROVAL_NOT_FOUND', '未找到对应的开发反思记录。', 404)
@@ -3202,7 +3397,7 @@ export class AgentSessionService {
 
     const nextStatus: 'saved' | 'dismissed' = input.action === 'save' ? 'saved' : 'dismissed'
     await conversation.commit(async (tx) => {
-      const doc = await tx.doc(ClinMeshDevReflectionsDoc, conversation.id)
+      const doc = await tx.doc(reflectionsDoc, conversation.id)
       doc.items = doc.items.map(item =>
         item.reflectionId === reflectionId
           ? { ...item, status: nextStatus, savedPath }
@@ -3223,6 +3418,10 @@ export class AgentSessionService {
     actor: ActorContext,
     filter: { status?: 'all' | 'pending' | 'saved' | 'dismissed' } = {},
   ): Promise<ListAgentDevReflectionsResponse> {
+    if (IS_PRODUCTION_BUILD || this.#devReflection === undefined || this.#devReflectionDocs === undefined) {
+      throw new AgentSessionError('AGENT_SESSION_NOT_FOUND', '当前运行模式未挂载开发反思工具。', 404)
+    }
+    const reflectionsDoc = this.#devReflectionDocs.reflectionsDoc
     const statusFilter = filter.status ?? 'all'
     const index = await this.#harness.snapshot(ClinMeshSessionIndexDoc, BACKGROUND_CONTEXT)
     const entries = Object.values(index?.bySessionId ?? {}).filter(item =>
@@ -3241,7 +3440,7 @@ export class AgentSessionService {
       if (meta.actorId !== actor.actorId) {
         continue
       }
-      const reflDoc = await this.#harness.snapshot(ClinMeshDevReflectionsDoc, convId, BACKGROUND_CONTEXT)
+      const reflDoc = await this.#harness.snapshot(reflectionsDoc, convId, BACKGROUND_CONTEXT)
       if (!reflDoc || reflDoc.items.length === 0) continue
       const sessionTitle = meta.title ?? '未命名对话'
       for (const item of reflDoc.items) {
@@ -3360,10 +3559,14 @@ export class AgentSessionService {
     actor: ActorContext,
     patch: UpdateAgentDevReflectionSettingsRequest,
   ): Promise<AgentDevReflectionSettings> {
+    if (IS_PRODUCTION_BUILD || this.#devReflection === undefined || this.#devReflectionDocs === undefined) {
+      throw new AgentSessionError('AGENT_SESSION_NOT_FOUND', '当前运行模式未挂载开发反思工具。', 404)
+    }
     this.#assertAdministrator(actor, '仅管理员可修改全局开发反思配置。')
+    const configDoc = this.#devReflectionDocs.configDoc
     const next = this.#devReflection.updateSettings(patch)
     await this.#harness.commit(async (tx) => {
-      const doc = await tx.doc(ClinMeshDevReflectionConfigDoc)
+      const doc = await tx.doc(configDoc)
       doc.overrides = { ...next }
       doc.updatedAt = new Date().toISOString()
     }, BACKGROUND_CONTEXT)
@@ -3371,10 +3574,14 @@ export class AgentSessionService {
   }
 
   async resetDevReflectionSettings(actor: ActorContext): Promise<AgentDevReflectionSettings> {
+    if (IS_PRODUCTION_BUILD || this.#devReflection === undefined || this.#devReflectionDocs === undefined) {
+      throw new AgentSessionError('AGENT_SESSION_NOT_FOUND', '当前运行模式未挂载开发反思工具。', 404)
+    }
     this.#assertAdministrator(actor, '仅管理员可重置全局开发反思配置。')
+    const configDoc = this.#devReflectionDocs.configDoc
     const next = this.#devReflection.resetSettings()
     await this.#harness.commit(async (tx) => {
-      const doc = await tx.doc(ClinMeshDevReflectionConfigDoc)
+      const doc = await tx.doc(configDoc)
       doc.overrides = null
       doc.updatedAt = new Date().toISOString()
     }, BACKGROUND_CONTEXT)
@@ -3559,6 +3766,7 @@ export class AgentSessionService {
     if (resolved !== null) {
       try {
         this.#providers.assertSafeByokConfig(resolved)
+        this.#assertModelAdmissible(meta.workspaceId, resolved)
       } catch {
         return 'failed'
       }
@@ -3592,7 +3800,17 @@ export class AgentSessionService {
           scenarioRunId: 'scenario-run-1',
         }
         const approvedMemories = await this.#approvedMemoriesFor(actorScope)
-        bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
+        const resolvedWithUsage = this.#withUsageBinding(
+          resolved,
+          this.#buildClinicianUsageBinding({
+            meta,
+            actor: actorScope,
+            resolved,
+            feature: 'clinician_assistant',
+            stage: 'open-artifact-wake',
+          }),
+        )
+        bindingToken = this.#providers.bindTurn(providerSessionId, resolvedWithUsage)
         this.#activeActorByConversation.set(conversation.id, meta.actorId)
         await conversation.configure({
           model: { provider: resolved.internalProviderId, modelId: resolved.modelId },
@@ -3678,6 +3896,7 @@ export class AgentSessionService {
         )
       }
       this.#assertSafeByokConfig(resolved)
+      this.#assertModelAdmissible(actor.workspaceId, resolved)
 
       const entriesToOmit = contextView.entries
         .slice(lastUserIndex + 1)
@@ -3710,7 +3929,17 @@ export class AgentSessionService {
 
       const providerSessionId = await this.#ensureProviderSessionId(conversation)
       const approvedMemories = await this.#approvedMemoriesFor(actor)
-      const bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
+      const resolvedWithUsage = this.#withUsageBinding(
+        resolved,
+        this.#buildClinicianUsageBinding({
+          meta,
+          actor,
+          resolved,
+          feature: 'clinician_assistant',
+          stage: 'retry',
+        }),
+      )
+      const bindingToken = this.#providers.bindTurn(providerSessionId, resolvedWithUsage)
       this.#activeActorByConversation.set(conversation.id, actor.actorId)
       this.#activeActorContextByConversation.set(conversation.id, actor)
       if (actor.accessibleRoleCodes !== undefined && actor.accessibleRoleCodes.length > 0) {
@@ -3720,7 +3949,7 @@ export class AgentSessionService {
       }
       this.#lastTurnModelBySession.set(meta.sessionId, toNonSecretTurnMetadata(resolved, headers))
       this.#bindEphemeralHisAuth(conversation.id, meta, headers)
-      this.#devReflection.startTurn(conversation.id)
+      this.#devReflection?.startTurn(conversation.id)
       const openArtifactActive = this.#openArtifact.isEnabledForSession({
         presentationEnabled: isPresentationEnabled(meta),
         isClinicalDrawer: meta.encounterId !== null,
@@ -3800,19 +4029,20 @@ export class AgentSessionService {
       watchController.abort()
     }
 
+    const reflectionsDocDef = !IS_PRODUCTION_BUILD ? this.#devReflectionDocs?.reflectionsDoc : undefined
     type CustomDocKind = 'meta' | 'contextSnapshots' | 'approvals' | 'uiBridge' | 'reflections' | 'pendingWakes'
     const META_KIND = ClinMeshSessionMetaDoc.definition.kind
     const CONTEXT_KIND = ClinMeshContextSnapshotsDoc.definition.kind
     const APPROVALS_KIND = ClinMeshPendingApprovalsDoc.definition.kind
     const UI_BRIDGE_KIND = ClinMeshUiBridgeDoc.definition.kind
-    const REFLECTIONS_KIND = ClinMeshDevReflectionsDoc.definition.kind
+    const REFLECTIONS_KIND = reflectionsDocDef?.definition.kind
     const PENDING_WAKES_KIND = ClinMeshOpenArtifactPendingWakesDoc.definition.kind
 
     let cachedMeta: StoredSessionMeta | undefined
     let cachedSnapDoc: StoredContextSnapshotsDoc | undefined
     let cachedApprovalsDoc: DocState<typeof ClinMeshPendingApprovalsDoc> | undefined
     let cachedUiBridgeDoc: DocState<typeof ClinMeshUiBridgeDoc> | undefined
-    let cachedReflectionsDoc: DocState<typeof ClinMeshDevReflectionsDoc> | undefined
+    let cachedReflectionsDoc: StoredDevReflectionsDoc | undefined
     let cachedPendingWakesDoc: DocState<typeof ClinMeshOpenArtifactPendingWakesDoc> | undefined
 
     const bufferedDocs = new Map<CustomDocKind, { retired: boolean; value: unknown }>()
@@ -3854,7 +4084,7 @@ export class AgentSessionService {
           cachedUiBridgeDoc = retired ? undefined : (value as DocState<typeof ClinMeshUiBridgeDoc>)
           break
         case 'reflections':
-          cachedReflectionsDoc = retired ? undefined : (value as DocState<typeof ClinMeshDevReflectionsDoc>)
+          cachedReflectionsDoc = retired ? undefined : (value as StoredDevReflectionsDoc)
           break
         case 'pendingWakes':
           cachedPendingWakesDoc = retired ? undefined : (value as DocState<typeof ClinMeshOpenArtifactPendingWakesDoc>)
@@ -3908,7 +4138,9 @@ export class AgentSessionService {
         pendingApprovals: cachedApprovalsDoc?.items ?? [],
         pendingUiRequests: cachedUiBridgeDoc?.requests ?? [],
         pendingOpenArtifactWakes: cachedPendingWakesDoc?.items ?? [],
-        devReflections: (cachedReflectionsDoc?.items ?? []).filter(item => item.status !== 'dismissed'),
+        ...(reflectionsDocDef === undefined
+          ? {}
+          : { devReflections: (cachedReflectionsDoc?.items ?? []).filter(item => item.status !== 'dismissed') }),
         mutationVersion: cachedApprovalsDoc?.mutationVersion ?? 0,
       }
     }
@@ -3946,7 +4178,7 @@ export class AgentSessionService {
         ...(dirty.has('uiBridge')
           ? { pendingUiRequests: cachedUiBridgeDoc?.requests ?? [] }
           : {}),
-        ...(dirty.has('reflections')
+        ...(reflectionsDocDef !== undefined && dirty.has('reflections')
           ? {
               devReflections: (cachedReflectionsDoc?.items ?? []).filter(item => item.status !== 'dismissed'),
             }
@@ -3968,12 +4200,10 @@ export class AgentSessionService {
           return 'approvals'
         case UI_BRIDGE_KIND:
           return 'uiBridge'
-        case REFLECTIONS_KIND:
-          return 'reflections'
         case PENDING_WAKES_KIND:
           return 'pendingWakes'
         default:
-          return null
+          return REFLECTIONS_KIND !== undefined && kind === REFLECTIONS_KIND ? 'reflections' : null
       }
     }
 
@@ -4023,7 +4253,9 @@ export class AgentSessionService {
         this.#harness.snapshot(ClinMeshContextSnapshotsDoc, conversation.id, BACKGROUND_CONTEXT),
         this.#harness.snapshot(ClinMeshPendingApprovalsDoc, conversation.id, BACKGROUND_CONTEXT),
         this.#harness.snapshot(ClinMeshUiBridgeDoc, conversation.id, BACKGROUND_CONTEXT),
-        this.#harness.snapshot(ClinMeshDevReflectionsDoc, conversation.id, BACKGROUND_CONTEXT),
+        reflectionsDocDef === undefined
+          ? Promise.resolve(undefined)
+          : this.#harness.snapshot(reflectionsDocDef, conversation.id, BACKGROUND_CONTEXT),
         this.#harness.snapshot(ClinMeshOpenArtifactPendingWakesDoc, conversation.id, BACKGROUND_CONTEXT),
         conversation.watch(watchContext, {
           min: SESSION_HISTORY_WINDOW_LIMIT,
@@ -4264,6 +4496,8 @@ export class AgentSessionService {
     userPayloadJson: string
     requestId: string
     turnConfig: ResolvedTurnConfig
+    usageContext?: ModelUsageContext
+    usageKind?: 'initial' | 'format-repair' | 'rate-limit-retry'
     signal?: AbortSignal
   }): Promise<{
     text: string
@@ -4287,7 +4521,23 @@ export class AgentSessionService {
       }
       throw error
     }
-    const bindingToken = this.#providers.bindTurn(providerSessionId, input.turnConfig)
+    const turnConfigForBinding: ResolvedTurnConfig = input.turnConfig.isInjected
+      ? input.turnConfig
+      : this.#withUsageBinding(input.turnConfig, {
+          feature: 'patient_dialogue_reply',
+          kind: input.usageKind ?? 'initial',
+          context: input.usageContext ?? {
+            workspaceId: input.scope.workspaceId,
+            epoch: input.scope.epoch,
+            taskId: input.requestId,
+            caseId: input.scope.caseId,
+            encounterId: input.scope.encounterId,
+            stage: input.turnConfig.isByok ? 'byok:reply' : 'reply',
+            trigger: 'manual',
+            sources: [{ kind: 'turn', id: input.scope.encounterId, relationship: 'trigger' }],
+          },
+        })
+    const bindingToken = this.#providers.bindTurn(providerSessionId, turnConfigForBinding)
     const waitContext = input.signal === undefined
       ? BACKGROUND_CONTEXT
       : withAbortSignal(input.signal, BACKGROUND_CONTEXT)
@@ -4342,6 +4592,10 @@ export class AgentSessionService {
           input.signal?.removeEventListener('abort', onAbort)
         }
       })()
+      const controlError = this.#providers.consumeLastControlError(providerSessionId)
+      if (controlError !== undefined) {
+        throw controlError
+      }
       if (settled.status === 'done' && settled.answer !== undefined) {
         const page = await conversation.entries({ minEntryId: settled.answer, maxEntryId: settled.answer }, 1, undefined, BACKGROUND_CONTEXT)
         const entry = page.items[0]
@@ -4567,6 +4821,7 @@ export class AgentSessionService {
   }
 
   async #buildDetail(conversation: Conversation): Promise<AgentSessionDetail> {
+    const reflectionsDocDef = !IS_PRODUCTION_BUILD ? this.#devReflectionDocs?.reflectionsDoc : undefined
     const [
       meta,
       live,
@@ -4584,7 +4839,9 @@ export class AgentSessionService {
       this.#harness.snapshot(ClinMeshContextSnapshotsDoc, conversation.id, BACKGROUND_CONTEXT),
       this.#harness.snapshot(ClinMeshPendingApprovalsDoc, conversation.id, BACKGROUND_CONTEXT),
       this.#harness.snapshot(ClinMeshUiBridgeDoc, conversation.id, BACKGROUND_CONTEXT),
-      this.#harness.snapshot(ClinMeshDevReflectionsDoc, conversation.id, BACKGROUND_CONTEXT),
+      reflectionsDocDef === undefined
+        ? Promise.resolve(undefined)
+        : this.#harness.snapshot(reflectionsDocDef, conversation.id, BACKGROUND_CONTEXT),
       this.#harness.snapshot(ClinMeshOpenArtifactPendingWakesDoc, conversation.id, BACKGROUND_CONTEXT),
       this.#loadLatestEntries(conversation),
     ])
@@ -4605,7 +4862,9 @@ export class AgentSessionService {
       pendingApprovals: approvalsDoc?.items ?? [],
       pendingUiRequests: uiBridgeDoc?.requests ?? [],
       pendingOpenArtifactWakes: pendingWakesDoc?.items ?? [],
-      devReflections: (reflectionsDoc?.items ?? []).filter(item => item.status !== 'dismissed'),
+      ...(reflectionsDocDef === undefined
+        ? {}
+        : { devReflections: (reflectionsDoc?.items ?? []).filter(item => item.status !== 'dismissed') }),
       mutationVersion: approvalsDoc?.mutationVersion ?? 0,
     }
   }

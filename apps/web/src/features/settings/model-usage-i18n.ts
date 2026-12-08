@@ -4,7 +4,7 @@ import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 const zh = {
   overview: '用量总览', requests: '请求明细', policy: '额度与策略', pricing: '计价说明',
   coverage: '监控覆盖范围',
-  coverageDescription: '已覆盖后台直接模型调用、经宿主桥接发起的调用及独立医生代问识别。其他宿主原生会话及插件发起的调用不在覆盖范围。',
+  coverageDescription: '已覆盖后台直接模型调用、内置临床助手（含自带密钥 BYOK 与侧边追问/压缩）、经宿主桥接发起的调用及独立医生代问识别。其他外部宿主原生会话及插件发起的调用不在覆盖范围。',
   aggregateScope: '总览汇总当前工作区的全部数据轮次；请求明细仅显示当前业务权限允许的记录。',
   memberScope: '普通成员的明细限于当前活动轮次，历史轮次明细仅管理员可查看。',
   dispatched: '已派发请求', knownTokens: '已知 Token', cost: '人民币费用', outstanding: '在途与未决',
@@ -86,7 +86,7 @@ const zh = {
 const en: Record<keyof typeof zh, string> = {
   overview: 'Usage overview', requests: 'Requests', policy: 'Quotas and policy', pricing: 'Pricing',
   coverage: 'Monitoring coverage',
-  coverageDescription: 'Covers direct Server model calls, DSH bridge calls and independent Host doctor delegation recognition. Other DSH native sessions and plugin calls are outside this coverage.',
+  coverageDescription: 'Covers direct Server model calls, built-in clinician assistant calls (including BYOK, side chat, compaction, and provider tests), DSH bridge calls and independent Host doctor delegation recognition. Other external host native sessions and plugin calls are outside this coverage.',
   aggregateScope: 'Overview totals span all Epochs in this Workspace; request details follow your existing business access.',
   memberScope: 'Members can access authorized details in the active Epoch. Historical Epoch details require an administrator.',
   dispatched: 'Dispatched requests', knownTokens: 'Known tokens', cost: 'CNY cost', outstanding: 'In flight and unresolved',
@@ -181,6 +181,10 @@ const features: Record<ModelUsageAttempt['feature'], readonly [string, string]> 
   inpatient_drg_verification: ['住院 DRG 建议核验', 'Inpatient DRG recommendation verification'],
   clinical_document_quality: ['病历质控', 'Document quality check'],
   clinical_document_quality_verification: ['病历质控核验', 'Document quality verification'],
+  clinician_assistant: ['临床助手对话', 'Clinician assistant'],
+  clinician_assistant_compaction: ['临床助手上下文压缩', 'Assistant compaction'],
+  clinician_assistant_side_chat: ['临床助手侧边追问', 'Assistant side chat'],
+  provider_connection_test: ['模型连接测试', 'Provider connection test'],
 }
 const statuses: Record<ModelUsageAttempt['status'], readonly [string, string]> = {
   'in-flight': ['在途', 'In flight'], succeeded: ['成功', 'Succeeded'], failed: ['失败', 'Failed'],

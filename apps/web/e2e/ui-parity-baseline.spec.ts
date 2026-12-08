@@ -174,48 +174,70 @@ async function captureAndVerify(
   })
 }
 
-async function collectCatalogMetrics(page: Page) {
+async function collectProductionStyleMetrics(page: Page) {
   return page.evaluate(() => {
     const parsePx = (value: string) => Math.round(Number.parseFloat(value) * 100) / 100
     const root = document.querySelector<HTMLElement>('.clinmesh-web-root')!
     const rootStyle = getComputedStyle(root)
-    const buttonsSection = document.querySelector('section[aria-labelledby="catalog-buttons-heading"]')!
-    const sizeButtons = [...buttonsSection.querySelectorAll<HTMLButtonElement>('div:first-of-type button')]
-    const heights = sizeButtons.map(button => Math.round(button.getBoundingClientRect().height))
-    const input = document.querySelector<HTMLInputElement>('#catalog-chief-complaint')!
     const card = document.querySelector<HTMLElement>('[data-slot="card"]')!
-    const table = document.querySelector<HTMLElement>('[data-slot="table"]')!
-    const probe = document.createElement('div')
-    probe.style.position = 'fixed'
-    probe.style.left = '-9999px'
-    probe.style.backgroundColor = 'var(--background)'
-    probe.style.borderColor = 'var(--card)'
-    probe.style.color = 'var(--foreground)'
-    probe.style.outlineColor = 'var(--accent-foreground)'
-    root.appendChild(probe)
-    const probeStyle = getComputedStyle(probe)
+    const existingTable = document.querySelector<HTMLElement>('[data-slot="table"]')
+    const input = document.querySelector<HTMLInputElement>('[data-slot="input"], input')!
+
+    const probeHost = document.createElement('div')
+    probeHost.style.position = 'fixed'
+    probeHost.style.left = '-9999px'
+    probeHost.style.backgroundColor = 'var(--background)'
+    probeHost.style.borderColor = 'var(--card)'
+    probeHost.style.color = 'var(--foreground)'
+    probeHost.style.outlineColor = 'var(--accent-foreground)'
+
+    const makeBtn = (className: string) => {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = className
+      btn.textContent = 'Btn'
+      probeHost.appendChild(btn)
+      return btn
+    }
+    const btnXs = makeBtn('inline-flex h-6 rounded-[min(var(--radius-md),10px)]')
+    const btnSm = makeBtn('inline-flex h-7 rounded-[min(var(--radius-md),12px)]')
+    const btnDefault = makeBtn('inline-flex h-8 rounded-lg')
+    const btnLg = makeBtn('inline-flex h-9 rounded-lg')
+    const tableProbe = document.createElement('table')
+    tableProbe.dataset.slot = 'table'
+    tableProbe.className = 'w-full caption-bottom text-sm'
+    probeHost.appendChild(tableProbe)
+
+    root.appendChild(probeHost)
+    const table = existingTable ?? tableProbe
+    const probeStyle = getComputedStyle(probeHost)
     const colors = {
       background: probeStyle.backgroundColor,
       card: probeStyle.borderColor,
       foreground: probeStyle.color,
       accentForeground: probeStyle.outlineColor,
     }
-    probe.remove()
+    const buttonHeightsPx = {
+      xs: Math.round(btnXs.getBoundingClientRect().height),
+      sm: Math.round(btnSm.getBoundingClientRect().height),
+      default: Math.round(btnDefault.getBoundingClientRect().height),
+      lg: Math.round(btnLg.getBoundingClientRect().height),
+    }
+    const smallControlRadiusPx = parsePx(getComputedStyle(btnSm).borderTopLeftRadius)
+    const tableStyle = getComputedStyle(table)
+    const tableFontSizePx = parsePx(tableStyle.fontSize)
+    const tableFontVariantNumeric = tableStyle.fontVariantNumeric
+    probeHost.remove()
 
     return {
-      buttonHeightsPx: {
-        xs: heights[0] ?? 0,
-        sm: heights[1] ?? 0,
-        default: heights[2] ?? 0,
-        lg: heights[3] ?? 0,
-      },
-      smallControlRadiusPx: parsePx(getComputedStyle(sizeButtons[1]!).borderTopLeftRadius),
+      buttonHeightsPx,
+      smallControlRadiusPx,
       inputRadiusPx: parsePx(getComputedStyle(input).borderTopLeftRadius),
       cardRadiusPx: parsePx(getComputedStyle(card).borderTopLeftRadius),
       bodyFontSizePx: parsePx(rootStyle.fontSize),
       bodyLineHeightPx: parsePx(rootStyle.lineHeight),
-      tableFontSizePx: parsePx(getComputedStyle(table).fontSize),
-      tableFontVariantNumeric: getComputedStyle(table).fontVariantNumeric,
+      tableFontSizePx,
+      tableFontVariantNumeric,
       colors,
     }
   })
@@ -235,30 +257,12 @@ test('UI/UX 视觉基线与计算样式指纹冻结/对比', async ({ page, brow
       method,
     })
 
-  // 1. 组件全景页 (/components): Light/Dark × 3 字号 + 样式指纹采集
+  // 1. 验证生产构建中开发态组件目录 (/components) 已剥离
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(`${origin}/components`, { waitUntil: 'domcontentloaded' })
-  await setPreferences(page, { theme: 'light', fontSize: 'standard' }, { allowSkeleton: true })
-  await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
-  const lightStandard = await collectCatalogMetrics(page)
-  await captureAndVerify(page, 'components-light-standard-1440', report, { fullPage: true, allowSkeleton: true })
+  await expect(page.locator('[data-cm="component-catalog-sink"]')).toHaveCount(0)
 
-  await setPreferences(page, { theme: 'dark', fontSize: 'standard' }, { allowSkeleton: true })
-  const darkStandard = await collectCatalogMetrics(page)
-  await captureAndVerify(page, 'components-dark-standard-1440', report, { fullPage: true, allowSkeleton: true })
-
-  await setPreferences(page, { theme: 'light', fontSize: 'larger' }, { allowSkeleton: true })
-  const lightLarger = await collectCatalogMetrics(page)
-  await captureAndVerify(page, 'components-light-larger-1440', report, { fullPage: true, allowSkeleton: true })
-
-  await setPreferences(page, { theme: 'light', fontSize: 'large' }, { allowSkeleton: true })
-  const lightLarge = await collectCatalogMetrics(page)
-  await captureAndVerify(page, 'components-light-large-1440', report, { fullPage: true, allowSkeleton: true })
-
-  // 恢复标准字号与亮色，准备全岗位临床数据（纯 Authored Case Pack + HIS API，零 Synthea / 零 LLM）
-  await setPreferences(page, { theme: 'light', fontSize: 'standard' }, { allowSkeleton: true })
-
-  // 2. 管理员准备 PCI 目录与 5 例固定专病病例包
+  // 2. 管理员准备 PCI 目录与 5 例固定专病病例包，并在真实生产工作台采集 Light/Dark × 3 字号样式指纹
   await loginRole(page, origin, password, 'admin', '/scenario-data')
   const prepRegion = page.getByRole('region', { name: 'PCI 演示准备', exact: true })
   await expect(prepRegion).toBeVisible()
@@ -266,6 +270,16 @@ test('UI/UX 视觉基线与计算样式指纹冻结/对比', async ({ page, brow
   await expect(prepRegion.getByRole('status').filter({ hasText: '目录已准备' })).toBeVisible()
   await prepRegion.getByRole('button', { name: '准备专病病例包（5 例）', exact: true }).click()
   await expect(prepRegion.getByRole('status').filter({ hasText: '5/5 已就绪' })).toBeVisible()
+
+  await setPreferences(page, { theme: 'light', fontSize: 'standard' }, { allowSkeleton: true })
+  const lightStandard = await collectProductionStyleMetrics(page)
+  await setPreferences(page, { theme: 'dark', fontSize: 'standard' }, { allowSkeleton: true })
+  const darkStandard = await collectProductionStyleMetrics(page)
+  await setPreferences(page, { theme: 'light', fontSize: 'larger' }, { allowSkeleton: true })
+  const lightLarger = await collectProductionStyleMetrics(page)
+  await setPreferences(page, { theme: 'light', fontSize: 'large' }, { allowSkeleton: true })
+  const lightLarge = await collectProductionStyleMetrics(page)
+  await setPreferences(page, { theme: 'light', fontSize: 'standard' }, { allowSkeleton: true })
 
   const headerHeightPx = await page.evaluate(() => Math.round(document.querySelector('header')!.getBoundingClientRect().height))
 

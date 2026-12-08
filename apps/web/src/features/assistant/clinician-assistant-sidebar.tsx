@@ -28,7 +28,7 @@ import {
   Undo2Icon,
   XIcon,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useActiveEncounterStore } from '../../shell/active-encounter-context.tsx'
 import { useAgentPresenceStore, type AgentPresenceRect } from '../../shell/agent-presence-store.ts'
 import { useLlmSettings } from '../../shell/llm-settings-storage.ts'
@@ -48,7 +48,6 @@ import {
   AssistantTurnNav,
   AssistantTurnView,
   ClinicianApprovalCard,
-  DevReflectionCard,
   RetryCountdownBanner,
 } from './assistant-turn-components.tsx'
 import { ContextInspectorOverlay } from './context-inspector-overlay.tsx'
@@ -56,6 +55,10 @@ import { GenerativeWidgetCard } from './generative-widget.tsx'
 import { OpenArtifactCard } from './open-artifact-card.tsx'
 import { useClinicianChatController } from './use-clinician-chat-controller.ts'
 import './assistant-panel.css'
+
+const LazyDevReflectionCard = import.meta.env.DEV
+  ? lazy(() => import('./dev-reflection-card.tsx').then(mod => ({ default: mod.DevReflectionCard })))
+  : null
 
 const WIDTH_STORAGE_KEY = 'clinmesh.assistant.sidebarWidth.v1'
 const DEFAULT_SIDEBAR_WIDTH = 396
@@ -1277,25 +1280,27 @@ export function ClinicianAssistantSidebar({
             </div>
           ) : null}
 
-          {devReflections.length > 0 ? (
-            <div className="flex flex-col gap-2" data-testid="assistant-dev-reflections-stack">
-              {devReflections.slice(-2).map(reflection => (
-                <DevReflectionCard
-                  key={reflection.reflectionId}
-                  onAction={(reflectionId, action) => resolveDevReflectionMutation.mutate({ reflectionId, action })}
-                  onCopy={(brief) => {
-                    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-                      void navigator.clipboard.writeText(brief).then(() => {
-                        flashNotice(zh ? '已复制开发反思工单，可直接发给研发 Agent 修复。' : 'Copied dev reflection brief.')
-                      })
-                    }
-                  }}
-                  pending={resolveDevReflectionMutation.isPending}
-                  reflection={reflection}
-                  zh={zh}
-                />
-              ))}
-            </div>
+          {import.meta.env.DEV && LazyDevReflectionCard !== null && devReflections.length > 0 ? (
+            <Suspense fallback={null}>
+              <div className="flex flex-col gap-2" data-testid="assistant-dev-reflections-stack">
+                {devReflections.slice(-2).map(reflection => (
+                  <LazyDevReflectionCard
+                    key={reflection.reflectionId}
+                    onAction={(reflectionId, action) => resolveDevReflectionMutation.mutate({ reflectionId, action })}
+                    onCopy={(brief) => {
+                      if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                        void navigator.clipboard.writeText(brief).then(() => {
+                          flashNotice(zh ? '已复制开发反思工单，可直接发给研发 Agent 修复。' : 'Copied dev reflection brief.')
+                        })
+                      }
+                    }}
+                    pending={resolveDevReflectionMutation.isPending}
+                    reflection={reflection}
+                    zh={zh}
+                  />
+                ))}
+              </div>
+            </Suspense>
           ) : null}
 
           {hasAgentUiEdits ? (

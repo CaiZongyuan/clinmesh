@@ -24,7 +24,6 @@ import {
   renameAgentSession,
   resetAgentSession,
   resolveAgentApproval,
-  resolveAgentDevReflection,
   retryLatestAgentMessage,
   sendAgentMessage,
   stopAgentSession,
@@ -711,15 +710,19 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   })
 
   const resolveDevReflectionMutation = useMutation({
-    mutationFn: ({ reflectionId, action }: { reflectionId: string; action: 'save' | 'dismiss' }) => {
+    mutationFn: async ({ reflectionId, action }: { reflectionId: string; action: 'save' | 'dismiss' }) => {
+      if (!import.meta.env.DEV) {
+        throw new Error('Dev reflections are only available in development mode')
+      }
       if (selectedSessionId === null) throw new Error('No active session')
+      const { resolveAgentDevReflection } = await import('./dev-reflections-api.ts')
       return resolveAgentDevReflection(selectedSessionId, reflectionId, { action })
     },
     onSuccess: (res, variables) => {
       setActionError(null)
       writeSessionDetailCache(queryClient, res.detail)
       patchSessionSummaryInLists(queryClient, actorScope, res.detail.session)
-      if (variables.action === 'save' && res.savedPath) {
+      if (import.meta.env.DEV && variables.action === 'save' && res.savedPath) {
         flashNotice(zh ? `已记录开发反思至 ${res.savedPath}` : `Saved dev reflection to ${res.savedPath}`)
       }
     },
@@ -907,7 +910,9 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const pendingApprovals = activeDetail?.pendingApprovals ?? []
   const pendingUiRequests = activeDetail?.pendingUiRequests ?? []
   const devReflections = useMemo(
-    () => (activeDetail?.devReflections ?? []).filter(item => item.status !== 'dismissed'),
+    () => (import.meta.env.DEV
+      ? (activeDetail?.devReflections ?? []).filter(item => item.status !== 'dismissed')
+      : []),
     [activeDetail?.devReflections],
   )
   const queuedInputs = activeDetail?.queuedInputs ?? []

@@ -40,6 +40,19 @@ import {
   type TestLlmProviderRequest,
   type TestLlmProviderResponse,
 } from '@clinmesh/contracts/agent-sessions'
+import {
+  unknownModelTokenUsage,
+  type ModelTokenUsage,
+  type ModelUsageAttempt,
+  type ModelUsageContext,
+  type ModelUsageOutcome,
+  type ModelUsageReservationBoundary,
+} from '@clinmesh/contracts/model-usage'
+import type { ActorContext } from '../../kernel/index.ts'
+import {
+  ModelUsageControlError,
+  type ModelUsageMeterPort,
+} from '../../modules/agent-runtime/ports.ts'
 import type { JsonChatCompletionInput, JsonChatCompletionsProvider } from '../ai/openai-chat-completions.ts'
 import {
   LocalCliProviderStore,
@@ -84,6 +97,20 @@ export interface ParsedLlmHeaders {
   thinkingMode?: LlmThinkingMode
 }
 
+export interface ModelUsageTurnBinding {
+  readonly context: ModelUsageContext
+  readonly feature: ModelUsageAttempt['feature']
+  readonly kind?: 'initial' | 'format-repair' | 'rate-limit-retry' | undefined
+}
+
+export const PI_AGENT_RESERVATION_BOUNDARY: ModelUsageReservationBoundary = {
+  adapter: 'pi-agent',
+  version: 'pi-agent-v1',
+  inputTokens: null,
+  outputTokens: null,
+  reason: 'output-limit-unbounded',
+}
+
 export interface ResolvedTurnConfig {
   internalProviderId: InternalProviderId
   publicProvider: string
@@ -95,7 +122,10 @@ export interface ResolvedTurnConfig {
   localRuntime?: ResolvedLocalModelRuntime
   isMock: boolean
   isInjected: boolean
+  isByok?: boolean
   role: LlmAgentRole
+  /** Trusted server-side usage attribution for ModelUsageService metering and quota enforcement. */
+  usage?: ModelUsageTurnBinding
   /** Optional patient-agent JSON completion invocation when using legacy injected test providers. */
   injectedInvocation?: () => Promise<string>
 }
@@ -208,8 +238,65 @@ export function redactLlmSecrets(text: string, knownSecrets: Iterable<string> = 
   return redacted
 }
 
+function safeNonNegInt(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+
+/** Maps pi-ai disjoint Usage counters onto ClinMesh ModelTokenUsage (`dsh-v1`). Zero-only snapshots stay unknown. */
+export function piAiUsageToModelTokenUsage(usage: Usage | undefined): ModelTokenUsage {
+  if (usage === undefined) return unknownModelTokenUsage
+  const uncached = safeNonNegInt(usage.input) ?? 0
+  const output = safeNonNegInt(usage.output) ?? 0
+  const cacheRead = safeNonNegInt(usage.cacheRead) ?? 0
+  const cacheWrite = safeNonNegInt(usage.cacheWrite) ?? 0
+  const reportedTotal = safeNonNegInt(usage.totalTokens) ?? 0
+  if (uncached === 0 && output === 0 && cacheRead === 0 && cacheWrite === 0 && reportedTotal === 0) {
+    return unknownModelTokenUsage
+  }
+  const rawReasoning = 'reasoning' in usage
+    ? safeNonNegInt((usage as Usage & { reasoning?: unknown }).reasoning)
+    : null
+  const reasoning = rawReasoning !== null && rawReasoning <= output ? rawReasoning : null
+  const cached = cacheRead + cacheWrite
+  const input = uncached + cached
+  const derivedTotal = input + output
+  if (!Number.isSafeInteger(cached) || !Number.isSafeInteger(input) || !Number.isSafeInteger(derivedTotal)) {
+    return unknownModelTokenUsage
+  }
+  return {
+    inputTokens: input,
+    outputTokens: output,
+    cachedInputTokens: cached,
+    reasoningOutputTokens: reasoning,
+    totalTokens: derivedTotal,
+    mapping: 'dsh-v1',
+    raw: {
+      format: 'dsh',
+      uncachedInputTokens: uncached,
+      outputTokens: output,
+      cacheReadTokens: cacheRead,
+      cacheWriteTokens: cacheWrite,
+      reasoningTokens: reasoning,
+      totalTokens: reportedTotal > 0 ? reportedTotal : derivedTotal,
+    },
+  }
+}
+
 export function classifyLlmError(message: string): { code: string; message: string } {
   const lower = message.toLowerCase()
+  for (const controlCode of [
+    'MODEL_DISABLED',
+    'MODEL_REQUEST_LIMIT',
+    'MODEL_TOKEN_LIMIT',
+    'MODEL_CNY_LIMIT',
+    'MODEL_METERING_UNAVAILABLE',
+    'MODEL_RETRY_DISABLED',
+    'MODEL_LEDGER_UNAVAILABLE',
+  ] as const) {
+    if (lower.includes(controlCode.toLowerCase())) {
+      return { code: controlCode, message }
+    }
+  }
   if (lower.includes('llm_ssrf_blocked')) {
     return { code: 'LLM_SSRF_BLOCKED', message }
   }
@@ -512,9 +599,12 @@ export class ClinMeshProviderRegistry {
   readonly #injectedChatCompletions: JsonChatCompletionsProvider | undefined
   readonly #localProviders: LocalCliProviderStore
   readonly #ssrfGuard: ByokSsrfGuard
+  readonly #modelUsage: ModelUsageMeterPort | undefined
   readonly #ephemeralBindingTtlMs: number
   readonly #ephemeralBySession = new Map<string, EphemeralTurnBinding[]>()
   readonly #selectedTokenBySession = new Map<string, string | null>()
+  readonly #sessionUsageFallback = new Map<string, ModelUsageTurnBinding>()
+  readonly #lastControlErrorBySession = new Map<string, ModelUsageControlError>()
   readonly #localModelMetaById = new Map<string, DynamicModelOverrides>()
   readonly #lastTtftBySession = new Map<string, number>()
   readonly #faux: ReturnType<typeof fauxProvider>
@@ -525,6 +615,7 @@ export class ClinMeshProviderRegistry {
   constructor(options: {
     serverDefault?: ServerDefaultLlmConfig
     injectedChatCompletions?: JsonChatCompletionsProvider
+    modelUsage?: ModelUsageMeterPort
     mockTokensPerSecond?: number
     mockResponder?: CustomMockResponder
     localProviders?: LocalCliProviderDiscoveryOptions
@@ -533,6 +624,7 @@ export class ClinMeshProviderRegistry {
   } = {}) {
     this.#serverDefault = options.serverDefault
     this.#injectedChatCompletions = options.injectedChatCompletions
+    this.#modelUsage = options.modelUsage
     this.#customMockResponder = options.mockResponder
     this.#localProviders = new LocalCliProviderStore(options.localProviders ?? { enabled: false })
     this.#ssrfGuard = createByokSsrfGuard({
@@ -611,6 +703,18 @@ export class ClinMeshProviderRegistry {
           return (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
             const resolved = resolveEffectiveDispatch(model, options)
             return target.stream(resolved.model, context, resolved.options)
+          }
+        }
+        if (prop === 'completeSimple') {
+          return (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
+            const resolved = resolveEffectiveDispatch(model, options)
+            return target.completeSimple(resolved.model, context, resolved.options)
+          }
+        }
+        if (prop === 'complete') {
+          return (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
+            const resolved = resolveEffectiveDispatch(model, options)
+            return target.complete(resolved.model, context, resolved.options)
           }
         }
         const value = Reflect.get(target, prop, receiver)
@@ -695,6 +799,7 @@ export class ClinMeshProviderRegistry {
         thinkingMode,
         isMock: true,
         isInjected: false,
+        isByok: false,
         role,
       }
     }
@@ -720,6 +825,7 @@ export class ClinMeshProviderRegistry {
         localRuntime: runtime,
         isMock: false,
         isInjected: false,
+        isByok: false,
         role,
       }
     }
@@ -743,6 +849,7 @@ export class ClinMeshProviderRegistry {
         apiKey: parsed.apiKey,
         isMock: false,
         isInjected: false,
+        isByok: true,
         role,
       }
     }
@@ -756,6 +863,7 @@ export class ClinMeshProviderRegistry {
         thinkingMode,
         isMock: false,
         isInjected: true,
+        isByok: false,
         role,
         injectedInvocation: options.injectedInvocation,
       }
@@ -780,6 +888,7 @@ export class ClinMeshProviderRegistry {
           apiKey: this.#serverDefault.apiKey,
           isMock: false,
           isInjected: false,
+          isByok: false,
           role,
         }
       }
@@ -893,7 +1002,21 @@ export class ClinMeshProviderRegistry {
   clearSession(providerSessionId: string): void {
     this.#ephemeralBySession.delete(providerSessionId)
     this.#selectedTokenBySession.delete(providerSessionId)
+    this.#sessionUsageFallback.delete(providerSessionId)
+    this.#lastControlErrorBySession.delete(providerSessionId)
     this.#lastTtftBySession.delete(providerSessionId)
+  }
+
+  setSessionUsageFallback(providerSessionId: string, usage: ModelUsageTurnBinding): void {
+    this.#sessionUsageFallback.set(providerSessionId, usage)
+  }
+
+  consumeLastControlError(providerSessionId: string): ModelUsageControlError | undefined {
+    const error = this.#lastControlErrorBySession.get(providerSessionId)
+    if (error !== undefined) {
+      this.#lastControlErrorBySession.delete(providerSessionId)
+    }
+    return error
   }
 
   pruneExpiredBindings(now = Date.now()): number {
@@ -934,6 +1057,8 @@ export class ClinMeshProviderRegistry {
   async close(): Promise<void> {
     this.#ephemeralBySession.clear()
     this.#selectedTokenBySession.clear()
+    this.#sessionUsageFallback.clear()
+    this.#lastControlErrorBySession.clear()
     this.#lastTtftBySession.clear()
     await this.#ssrfGuard.close()
   }
@@ -1013,7 +1138,10 @@ export class ClinMeshProviderRegistry {
     request: TestLlmProviderRequest,
     headers: Headers,
     signal?: AbortSignal,
-    options: { allowLocalProviders?: boolean } = {},
+    options: {
+      allowLocalProviders?: boolean
+      usageActor?: Pick<ActorContext, 'workspaceId' | 'epoch' | 'actorId' | 'practitionerRoleId'>
+    } = {},
   ): Promise<TestLlmProviderResponse> {
     const startedAt = Date.now()
     const parsedHeaders = parseLlmHeaders(headers)
@@ -1024,24 +1152,70 @@ export class ClinMeshProviderRegistry {
         ? 'local'
         : 'live'
 
+    const buildProbeUsage = (probeSessionId: string, isByok: boolean): ModelUsageTurnBinding | undefined => (
+      options.usageActor === undefined
+        ? undefined
+        : {
+            feature: 'provider_connection_test',
+            kind: 'initial',
+            context: {
+              workspaceId: options.usageActor.workspaceId,
+              epoch: options.usageActor.epoch,
+              taskId: probeSessionId,
+              actorId: options.usageActor.actorId,
+              ...(options.usageActor.practitionerRoleId === undefined
+                ? {}
+                : { practitionerRoleId: options.usageActor.practitionerRoleId }),
+              stage: isByok ? 'byok:connection-test' : 'connection-test',
+              trigger: 'manual',
+              sources: [],
+            },
+          }
+    )
+
     if (effectiveMode === 'mock') {
-      const model = buildDynamicModel(INTERNAL_PROVIDER_IDS.mock, request.modelId || 'mock-clinmesh-v1')
-      const message = await this.#baseModels.completeSimple(model, {
-        systemPrompt: 'Connection check',
-        messages: [{ role: 'user', content: 'ping', timestamp: Date.now() }],
-      }, signal === undefined ? undefined : { signal })
-      const preview = message.content
-        .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
-        .map(part => part.text)
-        .join(' ')
-        .slice(0, 80)
-      return {
-        ok: true,
-        provider: 'mock',
-        modelId: model.id,
-        latencyMs: Math.max(0, Date.now() - startedAt),
-        replyPreview: preview || 'OK (Mock Mode)',
-        message: 'Mock 模式连接正常（确定性模拟响应已就绪）。',
+      const probeSessionId = `probe-mock:${Date.now()}:${Math.random().toString(36).slice(2)}`
+      const usage = buildProbeUsage(probeSessionId, false)
+      const config: ResolvedTurnConfig = {
+        internalProviderId: INTERNAL_PROVIDER_IDS.mock,
+        publicProvider: 'mock',
+        modelId: request.modelId || 'mock-clinmesh-v1',
+        thinkingLevel: request.reasoningEffort ?? 'off',
+        thinkingMode,
+        isMock: true,
+        isInjected: false,
+        isByok: false,
+        role: 'assistant',
+        ...(usage === undefined ? {} : { usage }),
+      }
+      const token = this.bindTurn(probeSessionId, config)
+      try {
+        const model = buildDynamicModel(INTERNAL_PROVIDER_IDS.mock, config.modelId)
+        const message = await this.#baseModels.completeSimple(model, {
+          systemPrompt: 'Connection check',
+          messages: [{ role: 'user', content: 'ping', timestamp: Date.now() }],
+        }, {
+          sessionId: probeSessionId,
+          ...(signal === undefined ? {} : { signal }),
+        })
+        const controlError = this.consumeLastControlError(probeSessionId)
+        if (controlError !== undefined) throw controlError
+        const preview = message.content
+          .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
+          .map(part => part.text)
+          .join(' ')
+          .slice(0, 80)
+        return {
+          ok: true,
+          provider: 'mock',
+          modelId: model.id,
+          latencyMs: Math.max(0, Date.now() - startedAt),
+          replyPreview: preview || 'OK (Mock Mode)',
+          message: 'Mock 模式连接正常（确定性模拟响应已就绪）。',
+        }
+      } finally {
+        this.releaseTurn(probeSessionId, token)
+        this.#lastControlErrorBySession.delete(probeSessionId)
       }
     }
 
@@ -1079,6 +1253,7 @@ export class ClinMeshProviderRegistry {
         }
       }
       const probeSessionId = `probe-local:${Date.now()}:${Math.random().toString(36).slice(2)}`
+      const usage = buildProbeUsage(probeSessionId, false)
       const config: ResolvedTurnConfig = {
         internalProviderId: INTERNAL_PROVIDER_IDS.local,
         publicProvider: runtime.providerId,
@@ -1090,7 +1265,9 @@ export class ClinMeshProviderRegistry {
         localRuntime: runtime,
         isMock: false,
         isInjected: false,
+        isByok: false,
         role: 'assistant',
+        ...(usage === undefined ? {} : { usage }),
       }
       const token = this.bindTurn(probeSessionId, config)
       const timeoutSignal = signal === undefined
@@ -1117,6 +1294,8 @@ export class ClinMeshProviderRegistry {
           signal: timeoutSignal,
           ...(config.thinkingLevel === 'off' ? {} : { reasoning: config.thinkingLevel }),
         })
+        const controlError = this.consumeLastControlError(probeSessionId)
+        if (controlError !== undefined) throw controlError
         const latencyMs = Math.max(0, Date.now() - startedAt)
         if (message.stopReason === 'error' || message.stopReason === 'aborted') {
           const safeError = redactLlmSecrets(message.errorMessage ?? '连接测试失败', runtime.secrets)
@@ -1145,6 +1324,9 @@ export class ClinMeshProviderRegistry {
           message: `本地 ${runtime.providerDisplayName} 连接测试成功。`,
         }
       } catch (error) {
+        if (error instanceof ModelUsageControlError) throw error
+        const controlError = this.consumeLastControlError(probeSessionId)
+        if (controlError !== undefined) throw controlError
         const rawMessage = error instanceof Error ? error.message : String(error)
         const safeError = redactLlmSecrets(rawMessage, runtime.secrets)
         const classified = classifyLlmError(safeError)
@@ -1158,6 +1340,7 @@ export class ClinMeshProviderRegistry {
         }
       } finally {
         this.releaseTurn(probeSessionId, token)
+        this.#lastControlErrorBySession.delete(probeSessionId)
       }
     }
 
@@ -1214,6 +1397,7 @@ export class ClinMeshProviderRegistry {
       }
     }
     const probeSessionId = `probe:${Date.now()}:${Math.random().toString(36).slice(2)}`
+    const usage = buildProbeUsage(probeSessionId, hasCallerApiKey)
     const config: ResolvedTurnConfig = {
       internalProviderId: internalProviderIdFor(liveProvider),
       publicProvider: liveProvider,
@@ -1224,7 +1408,9 @@ export class ClinMeshProviderRegistry {
       apiKey,
       isMock: false,
       isInjected: false,
+      isByok: hasCallerApiKey,
       role: 'assistant',
+      ...(usage === undefined ? {} : { usage }),
     }
     const token = this.bindTurn(probeSessionId, config)
     const timeoutSignal = signal === undefined
@@ -1246,6 +1432,8 @@ export class ClinMeshProviderRegistry {
         signal: timeoutSignal,
         ...(config.thinkingLevel === 'off' ? {} : { reasoning: config.thinkingLevel }),
       })
+      const controlError = this.consumeLastControlError(probeSessionId)
+      if (controlError !== undefined) throw controlError
       const latencyMs = Math.max(0, Date.now() - startedAt)
       if (message.stopReason === 'error' || message.stopReason === 'aborted') {
         const safeError = redactLlmSecrets(message.errorMessage ?? '连接测试失败', [apiKey])
@@ -1274,6 +1462,9 @@ export class ClinMeshProviderRegistry {
         message: '模型接口连接测试成功。',
       }
     } catch (error) {
+      if (error instanceof ModelUsageControlError) throw error
+      const controlError = this.consumeLastControlError(probeSessionId)
+      if (controlError !== undefined) throw controlError
       const rawMessage = error instanceof Error ? error.message : String(error)
       const safeError = redactLlmSecrets(rawMessage, [apiKey])
       const classified = classifyLlmError(safeError)
@@ -1287,6 +1478,7 @@ export class ClinMeshProviderRegistry {
       }
     } finally {
       this.releaseTurn(probeSessionId, token)
+      this.#lastControlErrorBySession.delete(probeSessionId)
     }
   }
 
@@ -1370,6 +1562,10 @@ export class ClinMeshProviderRegistry {
         if (event.type === 'error') finalMessage = event.error
       }
       const durationMs = Math.max(0, Date.now() - startedAt)
+      const controlError = this.consumeLastControlError(ephemeralSessionId)
+      if (controlError !== undefined) {
+        throw controlError
+      }
       if (finalMessage === undefined || finalMessage.stopReason === 'error' || finalMessage.stopReason === 'aborted') {
         const safeErr = this.redact(finalMessage?.errorMessage ?? '侧边追问请求失败')
         throw new Error(safeErr)
@@ -1393,10 +1589,14 @@ export class ClinMeshProviderRegistry {
         ...(firstDeltaMs === undefined ? {} : { ttftMs: firstDeltaMs }),
       }
     } catch (error) {
+      if (error instanceof ModelUsageControlError) throw error
+      const controlError = this.consumeLastControlError(ephemeralSessionId)
+      if (controlError !== undefined) throw controlError
       const rawMessage = error instanceof Error ? error.message : String(error)
       throw new Error(this.redact(rawMessage))
     } finally {
       this.releaseTurn(ephemeralSessionId, token)
+      this.#lastControlErrorBySession.delete(ephemeralSessionId)
     }
   }
 
@@ -1423,19 +1623,29 @@ export class ClinMeshProviderRegistry {
     context: TranscriptContext,
     options?: SimpleStreamOptions,
   ): AssistantMessageEventStream {
-    this.#faux.setResponses([
-      async (ctx, opts, _state, fauxModel) => {
-        if (this.#customMockResponder !== undefined) {
-          return this.#customMockResponder(ctx, opts, fauxModel)
-        }
-        return defaultMockAssistantMessage(ctx, opts, fauxModel)
+    const binding = this.#activeBinding(options?.sessionId)
+    return this.#dispatchMeteredStream({
+      model,
+      providerLabel: 'mock',
+      secrets: [],
+      options,
+      binding,
+      openUpstream: (activeSignal) => {
+        this.#faux.setResponses([
+          async (ctx, opts, _state, fauxModel) => {
+            if (this.#customMockResponder !== undefined) {
+              return this.#customMockResponder(ctx, opts, fauxModel)
+            }
+            return defaultMockAssistantMessage(ctx, opts, fauxModel)
+          },
+        ])
+        return this.#faux.provider.streamSimple(
+          model,
+          context,
+          activeSignal === undefined ? options : { ...options, signal: activeSignal },
+        )
       },
-    ])
-    return this.#wrapRedactedStream(
-      this.#faux.provider.streamSimple(model, context, options),
-      [],
-      options?.sessionId,
-    )
+    })
   }
 
   #createLiveProvider(
@@ -1499,13 +1709,20 @@ export class ClinMeshProviderRegistry {
         ...(binding?.config.thinkingMode === undefined ? {} : { thinkingMode: binding.config.thinkingMode }),
         supportsAdaptiveThinking: publicKind === 'anthropic',
       })
-      const upstream = apiModule.streamSimple(concreteModel, context, {
-        ...options,
-        apiKey: resolvedApiKey,
-        fetch: options?.fetch ?? this.#ssrfGuard.fetch,
-        timeoutMs: options?.timeoutMs ?? this.#serverDefault?.timeoutMs ?? 60_000,
+      return this.#dispatchMeteredStream({
+        model: concreteModel,
+        providerLabel: publicKind,
+        secrets: [resolvedApiKey],
+        options,
+        binding,
+        openUpstream: (activeSignal) => apiModule.streamSimple(concreteModel, context, {
+          ...options,
+          ...(activeSignal === undefined ? {} : { signal: activeSignal }),
+          apiKey: resolvedApiKey,
+          fetch: options?.fetch ?? this.#ssrfGuard.fetch,
+          timeoutMs: options?.timeoutMs ?? this.#serverDefault?.timeoutMs ?? 60_000,
+        }),
       })
-      return this.#wrapRedactedStream(upstream, [resolvedApiKey], options?.sessionId)
     }
 
     return createProvider({
@@ -1580,8 +1797,17 @@ export class ClinMeshProviderRegistry {
         delete streamOptions.apiKey
       }
 
-      const upstream = apiModule.streamSimple(concreteModel, context, streamOptions)
-      return this.#wrapRedactedStream(upstream, runtime.secrets, options?.sessionId)
+      return this.#dispatchMeteredStream({
+        model: concreteModel,
+        providerLabel: runtime.providerId,
+        secrets: runtime.secrets,
+        options,
+        binding,
+        openUpstream: (activeSignal) => apiModule.streamSimple(concreteModel, context, {
+          ...streamOptions,
+          ...(activeSignal === undefined ? {} : { signal: activeSignal }),
+        }),
+      })
     }
 
     return createProvider({
@@ -1727,6 +1953,169 @@ export class ClinMeshProviderRegistry {
     queueMicrotask(() => {
       stream.push({ type: 'error', reason: 'error', error: errorMsg })
       stream.end(errorMsg)
+    })
+    return stream
+  }
+
+  #dispatchMeteredStream(input: {
+    model: Model<Api>
+    providerLabel: string
+    secrets: readonly string[]
+    options?: SimpleStreamOptions | undefined
+    binding?: EphemeralTurnBinding | undefined
+    openUpstream: (activeSignal?: AbortSignal) => AssistantMessageEventStream
+  }): AssistantMessageEventStream {
+    const sessionId = input.options?.sessionId
+    if (this.#modelUsage === undefined) {
+      return this.#wrapRedactedStream(
+        input.openUpstream(input.options?.signal),
+        input.secrets,
+        sessionId,
+      )
+    }
+
+    const usageBinding: ModelUsageTurnBinding = input.binding?.config.usage
+      ?? (sessionId !== undefined ? this.#sessionUsageFallback.get(sessionId) : undefined)
+      ?? {
+        feature: input.binding?.config.role === 'patient' ? 'patient_dialogue_reply' : 'clinician_assistant',
+        kind: 'initial',
+        context: {
+          workspaceId: 'workspace-demo',
+          epoch: 'epoch-1',
+          taskId: sessionId ?? 'agent-runtime',
+          stage: input.binding?.config.isByok ? 'byok:direct' : 'direct',
+          trigger: 'unknown',
+          sources: [],
+        },
+      }
+
+    const reasoningEffort = input.binding?.config.thinkingLevel !== undefined && input.binding.config.thinkingLevel !== 'off'
+      ? input.binding.config.thinkingLevel
+      : undefined
+    const outputLimit = Number.isSafeInteger(input.model.maxTokens) && input.model.maxTokens > 0
+      ? input.model.maxTokens
+      : null
+
+    let attemptId: string
+    try {
+      attemptId = this.#modelUsage.begin({
+        context: usageBinding.context,
+        feature: usageBinding.feature,
+        provider: input.providerLabel,
+        model: input.model.id,
+        ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+        outputLimit,
+        kind: usageBinding.kind ?? 'initial',
+        reservationBoundary: PI_AGENT_RESERVATION_BOUNDARY,
+      })
+    } catch (error) {
+      const controlErr = error instanceof ModelUsageControlError
+        ? error
+        : new ModelUsageControlError('MODEL_LEDGER_UNAVAILABLE', 'workspace')
+      if (sessionId !== undefined) this.#lastControlErrorBySession.set(sessionId, controlErr)
+      return this.#immediateErrorStream(input.model, `${controlErr.code}: ${controlErr.message}`)
+    }
+
+    const modelUsage = this.#modelUsage
+    const stream = createAssistantMessageEventStream()
+    const startedAt = Date.now()
+    let recordedTtft = false
+    let settled = false
+    const settleOnce = (outcome: ModelUsageOutcome): void => {
+      if (settled) return
+      settled = true
+      try {
+        modelUsage.settle(attemptId, outcome)
+      } catch {
+        // Best-effort settlement on teardown; startup recovery resolves any remaining in-flight rows.
+      }
+    }
+
+    void modelUsage.run(usageBinding.context.workspaceId, input.options?.signal, async (activeSignal) => {
+      try {
+        const upstream = input.openUpstream(activeSignal)
+        for await (const event of upstream) {
+          if (
+            !recordedTtft
+            && sessionId !== undefined
+            && (event.type === 'text_delta' || event.type === 'thinking_delta' || event.type === 'toolcall_delta')
+          ) {
+            recordedTtft = true
+            this.#lastTtftBySession.set(sessionId, Math.max(0, Date.now() - startedAt))
+          }
+          if (event.type === 'error') {
+            const safeErrorMessage = event.error.errorMessage === undefined
+              ? undefined
+              : redactLlmSecrets(event.error.errorMessage, input.secrets)
+            const sanitized: AssistantMessage = {
+              ...event.error,
+              ...(safeErrorMessage === undefined ? {} : { errorMessage: safeErrorMessage }),
+            }
+            const status: ModelUsageOutcome['status'] =
+              event.reason === 'aborted' || sanitized.stopReason === 'aborted' || activeSignal.aborted
+                ? 'cancelled'
+                : /timeout|timed out/i.test(safeErrorMessage ?? '')
+                  ? 'unknown'
+                  : 'failed'
+            const actualModel = sanitized.model && sanitized.model.trim().length > 0 ? sanitized.model : undefined
+            settleOnce({
+              status,
+              dispatch: 'dispatched',
+              usage: piAiUsageToModelTokenUsage(sanitized.usage),
+              ...(actualModel === undefined ? {} : { actualModel }),
+            })
+            stream.push({ type: 'error', reason: event.reason, error: sanitized })
+            stream.end(sanitized)
+            return
+          }
+          if (event.type === 'done') {
+            const actualModel = event.message.model && event.message.model.trim().length > 0
+              ? event.message.model
+              : undefined
+            settleOnce({
+              status: 'succeeded',
+              dispatch: 'dispatched',
+              usage: piAiUsageToModelTokenUsage(event.message.usage),
+              ...(actualModel === undefined ? {} : { actualModel }),
+            })
+            stream.push(event)
+            stream.end(event.message)
+            return
+          }
+          stream.push(event)
+        }
+        settleOnce({
+          status: activeSignal.aborted ? 'cancelled' : 'unknown',
+          dispatch: 'unknown',
+          usage: unknownModelTokenUsage,
+        })
+      } catch (error) {
+        const safeText = redactLlmSecrets(error instanceof Error ? error.message : String(error), input.secrets)
+        settleOnce({
+          status: activeSignal.aborted ? 'cancelled' : 'unknown',
+          dispatch: 'unknown',
+          usage: unknownModelTokenUsage,
+        })
+        const fallback: AssistantMessage = {
+          role: 'assistant',
+          content: [],
+          api: input.model.api,
+          provider: input.model.provider,
+          model: input.model.id,
+          usage: ZERO_USAGE,
+          stopReason: activeSignal.aborted ? 'aborted' : 'error',
+          errorMessage: safeText,
+          timestamp: Date.now(),
+        }
+        stream.push({ type: 'error', reason: activeSignal.aborted ? 'aborted' : 'error', error: fallback })
+        stream.end(fallback)
+      } finally {
+        settleOnce({
+          status: activeSignal.aborted ? 'cancelled' : 'unknown',
+          dispatch: 'unknown',
+          usage: unknownModelTokenUsage,
+        })
+      }
     })
     return stream
   }

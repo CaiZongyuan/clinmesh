@@ -328,7 +328,7 @@ describe('CI command execution boundary', () => {
     const fixture = commands()
     expect((await run(fixture.directory, ['run', 'checks'], { ...fixture.env, CI_PLAN: JSON.stringify(fullPlan) })).code).toBe(0)
     expect(fixture.calls().map(call => call.args)).toEqual([
-      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['doc-sync'], ['build'],
+      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['doc-sync'], ['build'], ['verify:prod-artifacts'],
     ])
   })
 
@@ -341,6 +341,7 @@ describe('CI command execution boundary', () => {
     expect(checksFixture.calls().map(call => call.args)).toEqual([
       ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['doc-sync'],
       ['exec', 'turbo', 'run', 'build', '--filter=!@clinmesh/docs', '--filter=!@clinmesh/ontology'],
+      ['verify:prod-artifacts'],
     ])
 
     const unitFixture = commands()

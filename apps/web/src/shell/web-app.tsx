@@ -30,7 +30,7 @@ import {
   useNavigate,
 } from '@tanstack/react-router'
 import { CircleAlertIcon, LogInIcon } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import clinmeshMarkUrl from '../assets/clinmesh-mark.webp'
 import clinmeshWordmarkUrl from '../assets/clinmesh-wordmark.webp'
 import {
@@ -44,12 +44,11 @@ import {
   signOut,
 } from './api-client.ts'
 import { AppearanceProvider } from './appearance-context.tsx'
-import { ComponentCatalog } from '../features/settings/index.ts'
+import { loadDevComponentCatalog, SettingsWorkspace } from '../features/settings/index.ts'
 import { WebPreferencesProvider, useWebPreferences } from './preferences-context.tsx'
 import { readWebPreferences, writeWebPreferences } from './preferences.ts'
 import { RoleWorkspace } from './role-workspaces.tsx'
 import { RuntimeErrorBoundary } from './runtime-error-boundary.tsx'
-import { SettingsWorkspace } from '../features/settings/index.ts'
 import { ChatSpace } from './spaces/chat-space.tsx'
 import { PersonalAgentSpace } from './spaces/personal-agent-space.tsx'
 import { ResearchSpace } from './spaces/research-space.tsx'
@@ -338,18 +337,35 @@ const legacyCanvasSettingsRoute = createRoute({
   path: '/settings/developer/open-artifact',
 })
 
-const componentCatalogRoute = createRoute({
-  component: ComponentCatalog,
-  getParentRoute: () => rootRoute,
-  path: '/components',
-})
+const LazyDevComponentCatalog = import.meta.env.DEV && loadDevComponentCatalog !== null
+  ? lazy(loadDevComponentCatalog)
+  : null
+
+function DevComponentCatalogRoute(): React.JSX.Element | null {
+  if (!import.meta.env.DEV || LazyDevComponentCatalog === null) return null
+  return (
+    <Suspense fallback={null}>
+      <LazyDevComponentCatalog />
+    </Suspense>
+  )
+}
+
+const devOnlyRoutes = import.meta.env.DEV
+  ? [
+      createRoute({
+        component: DevComponentCatalogRoute,
+        getParentRoute: () => rootRoute,
+        path: '/components',
+      }),
+    ]
+  : []
 
 const routeTree = rootRoute.addChildren([
   ...routes,
   ...platformSpaceRouteTree,
   ...settingsRouteTree,
   legacyCanvasSettingsRoute,
-  componentCatalogRoute,
+  ...devOnlyRoutes,
 ])
 
 export function createWebRouter(history?: RouterHistory): ReturnType<typeof createRouter<typeof routeTree>> {

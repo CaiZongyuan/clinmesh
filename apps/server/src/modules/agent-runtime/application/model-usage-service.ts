@@ -44,6 +44,7 @@ import { ModelUsageRepository, type ModelUsageWhereClause } from '../infra/model
 import {
   ModelUsageControlError,
   ModelUsagePolicyError,
+  type ModelUsageMeterPort,
   type ModelUsageRecorder,
   type ModelUsageRouterPort,
   type ModelUsageScopeReadPort,
@@ -63,7 +64,7 @@ const emptyScopeReader: ModelUsageScopeReadPort = {
 }
 
 /** One writer owns attempts, task admission and settlement. Queries never expose clinical content. */
-export class ModelUsageService implements ModelUsageRecorder, ModelUsageRouterPort {
+export class ModelUsageService implements ModelUsageMeterPort, ModelUsageRouterPort {
   readonly #repo: ModelUsageRepository
   readonly #commands: CommandExecutor
   readonly #control: ModelUsageControl
@@ -146,6 +147,29 @@ export class ModelUsageService implements ModelUsageRecorder, ModelUsageRouterPo
 
   run<T>(workspaceId: string, signal: AbortSignal | undefined, invoke: (signal: AbortSignal) => Promise<T>) {
     return this.#control.run(workspaceId, signal, invoke)
+  }
+
+  assertAdmissible(input: {
+    workspaceId: string
+    kind: 'initial' | 'format-repair' | 'rate-limit-retry'
+    provider: string
+    model: string
+    reservationBoundary?: Parameters<ModelUsageRecorder['begin']>[0]['reservationBoundary']
+  }): void {
+    const priceSnapshot = freezeModelPrice(this.#pricing, input.provider, input.model)
+    const boundary = input.reservationBoundary === undefined ? null : modelUsageReservationBoundarySchema.parse(input.reservationBoundary)
+    const bounds = boundary ?? { inputTokens: null, outputTokens: null }
+    const reservation = priceModelReservation(priceSnapshot, bounds)
+    const tokenBound = bounds.inputTokens === null || bounds.outputTokens === null ? null : bounds.inputTokens + bounds.outputTokens
+    try {
+      if (tokenBound !== null && !Number.isSafeInteger(tokenBound)) {
+        throw new ModelUsageControlError('MODEL_METERING_UNAVAILABLE', 'workspace', 'tokens', null, null, this.recoveryState(input.workspaceId))
+      }
+      this.#control.assertAdmissible(input.workspaceId, input.kind, { tokens: tokenBound, cny: reservation.cnyMicro })
+    } catch (error) {
+      if (error instanceof ModelUsageControlError) this.#control.reject(input.workspaceId, error)
+      throw error
+    }
   }
 
   begin(input: Parameters<ModelUsageRecorder['begin']>[0], reserve?: () => void): string {
@@ -530,15 +554,18 @@ export class ModelUsageService implements ModelUsageRecorder, ModelUsageRouterPo
     } else if (details && context.roleCode !== 'administrator') {
       clauses.push('a.epoch = ?')
       args.push(context.epoch)
+      const ownAssistantCondition =
+        "(a.case_id IS NULL AND a.feature IN ('clinician_assistant', 'clinician_assistant_compaction', 'clinician_assistant_side_chat', 'provider_connection_test') AND json_extract(a.record_json, '$.context.actorId') = ?)"
       if (context.roleCode === 'outpatient-doctor' && context.practitionerRoleId !== undefined) {
         const caseIds = this.#scopeReader.listResponsibleOutpatientCaseIds(context, context.practitionerRoleId)
         if (caseIds.length === 0) {
-          clauses.push('0 = 1')
+          clauses.push(ownAssistantCondition)
+          args.push(context.actorId)
         } else {
           clauses.push(
-            `a.feature NOT IN ('patient_persona', 'laboratory_service_enrichment') AND a.case_id IN (${caseIds.map(() => '?').join(', ')})`,
+            `((a.feature NOT IN ('patient_persona', 'laboratory_service_enrichment') AND a.case_id IN (${caseIds.map(() => '?').join(', ')})) OR ${ownAssistantCondition})`,
           )
-          args.push(...caseIds)
+          args.push(...caseIds, context.actorId)
         }
       } else if (
         (context.roleCode === 'inpatient-doctor' || context.roleCode === 'ward-nurse')
@@ -550,25 +577,28 @@ export class ModelUsageService implements ModelUsageRecorder, ModelUsageRouterPo
           wardId: context.locationId,
         })
         if (admissionIds.length === 0) {
-          clauses.push('0 = 1')
+          clauses.push(ownAssistantCondition)
+          args.push(context.actorId)
         } else {
           clauses.push(
-            `a.feature IN ('investigation_result', 'investigation_service_result', 'inpatient_drg_recommendation', 'inpatient_drg_verification') AND a.case_id IN (${admissionIds.map(() => '?').join(', ')})`,
+            `((a.feature IN ('investigation_result', 'investigation_service_result', 'inpatient_drg_recommendation', 'inpatient_drg_verification', 'clinician_assistant', 'clinician_assistant_compaction', 'clinician_assistant_side_chat') AND a.case_id IN (${admissionIds.map(() => '?').join(', ')})) OR ${ownAssistantCondition})`,
           )
-          args.push(...admissionIds)
+          args.push(...admissionIds, context.actorId)
         }
       } else if (context.roleCode === 'medical-records') {
         const admissionIds = this.#scopeReader.listVisibleInpatientAdmissionIds(context)
         if (admissionIds.length === 0) {
-          clauses.push('0 = 1')
+          clauses.push(ownAssistantCondition)
+          args.push(context.actorId)
         } else {
           clauses.push(
-            `a.feature IN ('inpatient_drg_recommendation', 'inpatient_drg_verification') AND a.case_id IN (${admissionIds.map(() => '?').join(', ')})`,
+            `((a.feature IN ('inpatient_drg_recommendation', 'inpatient_drg_verification') AND a.case_id IN (${admissionIds.map(() => '?').join(', ')})) OR ${ownAssistantCondition})`,
           )
-          args.push(...admissionIds)
+          args.push(...admissionIds, context.actorId)
         }
       } else {
-        clauses.push('0 = 1')
+        clauses.push(ownAssistantCondition)
+        args.push(context.actorId)
       }
     }
     if (details && !['inpatient-doctor', 'ward-nurse', 'medical-records'].includes(context.roleCode)) {

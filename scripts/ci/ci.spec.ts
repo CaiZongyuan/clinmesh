@@ -238,7 +238,7 @@ describe('CI stage execution contracts', () => {
     const plan = createCiPlan('push')
     expect(ciCommands(plan, 'checks')).toEqual([
       ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'],
-      ['doc-sync'], ['build'],
+      ['doc-sync'], ['build'], ['verify:prod-artifacts'],
     ])
     expect(ciCommands(plan, 'unit-server', '1/4')).toEqual([
       ['exec', 'turbo', 'run', 'test', '--filter=@clinmesh/server', '--', '--shard=1/4'],
@@ -392,7 +392,7 @@ describe('CI docs portal and ontology path-based splitting', () => {
     expect(serverPlan.docsPortal).toBe(false)
     expect(ciCommands(serverPlan, 'checks')).toEqual([
       ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'],
-      ['doc-sync'], skippedDocsBuild,
+      ['doc-sync'], skippedDocsBuild, ['verify:prod-artifacts'],
     ])
     expect(ciCommands(serverPlan, 'unit', '1/2')).toEqual([
       ['exec', 'turbo', 'run', 'test', '--concurrency=2', '--filter=!@clinmesh/server', '--filter=!@clinmesh/docs', '--', '--shard=1/2'],

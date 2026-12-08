@@ -216,6 +216,17 @@ export interface ModelUsageRecorder {
   settle(attemptId: string, outcome: ModelUsageOutcome): void
 }
 
+export interface ModelUsageMeterPort extends ModelUsageRecorder {
+  assertAdmissible(input: {
+    workspaceId: string
+    kind: 'initial' | 'format-repair' | 'rate-limit-retry'
+    provider: string
+    model: string
+    reservationBoundary?: ModelUsageReservationBoundary
+  }): void
+  run<T>(workspaceId: string, signal: AbortSignal | undefined, invoke: (signal: AbortSignal) => Promise<T>): Promise<T>
+}
+
 export type AgentSessionErrorCode =
   | 'AGENT_AUTH_CONTEXT_EXPIRED'
   | 'LLM_PROVIDER_UNCONFIGURED'
@@ -562,9 +573,13 @@ export interface AgentSessionsRouterPort {
       body: unknown,
       headers: Headers,
       signal: AbortSignal,
-      options?: { allowLocalProviders?: boolean },
+      options?: {
+        allowLocalProviders?: boolean
+        usageActor?: Pick<ActorContext, 'workspaceId' | 'epoch' | 'actorId' | 'practitionerRoleId'>
+      },
     ): Promise<unknown>
   }
+  isDevReflectionMounted?(): boolean
   listClinicianSessions(actor: AgentSessionActor, filter: { encounterId?: string | null }): Promise<AgentSessionSummary[]>
   searchClinicianSessions(actor: AgentSessionActor, query: string, filter: { encounterId?: string | null }): Promise<SearchAgentSessionsResponse>
   listClinicalEntitiesForScope(actor: AgentSessionActor, scope: { encounterId: string | null; caseId: string | null }): ClinicalEntitiesResponse

@@ -1,11 +1,10 @@
+import { lazy, Suspense } from 'react'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import {
   ArtifactRemotesSettingsPage,
   ModulesAndPacksSettingsPage,
 } from '../data-governance/index.ts'
 import { AppearanceSettingsPage } from './appearance-settings-page.tsx'
-import { ComponentCatalog } from './component-catalog.tsx'
-import { DevReflectionsSettingsPage } from './dev-reflections-settings-page.tsx'
 import { ModelUsageWorkspace } from './model-usage-workspace.tsx'
 import { ModelsSettingsPage } from './models-settings-page.tsx'
 import { OpenArtifactSettingsPage } from './open-artifact-settings-page.tsx'
@@ -13,6 +12,14 @@ import type { FontSizePreference } from '../../shell/preferences.ts'
 import { ShortcutsSettingsPage } from './shortcuts-settings-page.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import type { SettingsSection, WorkspaceTheme } from '../../shell/routes.ts'
+
+const LazyDevComponentCatalog = import.meta.env.DEV
+  ? lazy(() => import('./component-catalog.tsx').then(mod => ({ default: mod.ComponentCatalog })))
+  : null
+
+const LazyDevReflectionsSettingsPage = import.meta.env.DEV
+  ? lazy(() => import('./dev-reflections-settings-page.tsx').then(mod => ({ default: mod.DevReflectionsSettingsPage })))
+  : null
 
 interface SettingsWorkspaceProps {
   activeSection: SettingsSection
@@ -61,12 +68,20 @@ export function SettingsWorkspace({
     return <ArtifactRemotesSettingsPage locale={locale} session={session} />
   }
 
-  if (activeSection === 'uiComponents') {
-    return <ComponentCatalog embedded locale={locale} />
+  if (import.meta.env.DEV && LazyDevComponentCatalog !== null && activeSection === 'uiComponents') {
+    return (
+      <Suspense fallback={null}>
+        <LazyDevComponentCatalog embedded locale={locale} />
+      </Suspense>
+    )
   }
 
-  if (activeSection === 'devReflections') {
-    return <DevReflectionsSettingsPage locale={locale} />
+  if (import.meta.env.DEV && LazyDevReflectionsSettingsPage !== null && activeSection === 'devReflections') {
+    return (
+      <Suspense fallback={null}>
+        <LazyDevReflectionsSettingsPage locale={locale} />
+      </Suspense>
+    )
   }
 
   if (activeSection === 'openArtifactStudio') {

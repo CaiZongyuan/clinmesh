@@ -48,7 +48,6 @@ import type { SessionContext } from '@clinmesh/contracts/his'
 import { Link, useNavigate } from '@tanstack/react-router'
 import {
   ArrowLeftIcon,
-  BellIcon,
   BotIcon,
   ChevronDownIcon,
   FlaskConicalIcon,
@@ -126,7 +125,24 @@ export {
   type WorkspaceTheme,
 }
 
-const DEVELOPER_SETTINGS_KEYS = new Set<string>(['uiComponents', 'devReflections', 'openArtifactStudio'])
+const DEVELOPER_SETTINGS_KEYS = new Set<string>(
+  import.meta.env.DEV
+    ? ['uiComponents', 'devReflections', 'openArtifactStudio']
+    : ['openArtifactStudio'],
+)
+
+function resolveSectionLabel(
+  section: AppSection,
+  locale: WorkspaceLocale,
+  messages: ReturnType<typeof getWorkspaceMessages>,
+): string {
+  if (import.meta.env.DEV) {
+    if (section === 'uiComponents') return locale === 'zh-CN' ? 'UI 组件' : 'UI components'
+    if (section === 'devReflections') return locale === 'zh-CN' ? '工具调用反思' : 'Tool reflections'
+  }
+  if (section === 'uiComponents' || section === 'devReflections') return ''
+  return messages[section]
+}
 
 interface WorkspaceShellProps {
   activeSection: AppSection
@@ -408,7 +424,6 @@ function UserMenu({
           </DropdownMenuItem>
           <DropdownMenuItem render={<Link to="/settings" />}><SettingsIcon aria-hidden="true" />{messages.settings}</DropdownMenuItem>
           {settingsMode ? <SettingsNavigationItem label={messages.settingsNavigation} /> : null}
-          <NotificationsMenu messages={messages} />
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
@@ -454,23 +469,6 @@ function UserMenu({
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
-  )
-}
-
-function NotificationsMenu({ messages }: { messages: ReturnType<typeof getWorkspaceMessages> }): React.JSX.Element {
-  return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger>
-        <BellIcon aria-hidden="true" data-icon="inline-start" />
-        {messages.notifications}
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className="min-w-56">
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>{messages.notificationsTitle}</DropdownMenuLabel>
-          <DropdownMenuItem disabled>{messages.noNotifications}</DropdownMenuItem>
-        </DropdownMenuGroup>
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
   )
 }
 
@@ -767,7 +765,7 @@ export function WorkspaceShell({
   const workingRoles = session.availableRoles.filter(role => role.practitionerId === session.actor.practitionerId
     && role.code === session.actor.roleCode)
 
-  const headerTitle = activeSection === activeRoleSection ? workspaceTitle : messages[activeSection]
+  const headerTitle = activeSection === activeRoleSection ? workspaceTitle : resolveSectionLabel(activeSection, locale, messages)
   const backToAppPath = lastNonSettingsPath ?? clinicalHomePath
 
   // Record per-space last URL and recent visits (Multica space-memory pattern)
@@ -1076,10 +1074,10 @@ export function WorkspaceShell({
                                 aria-current={item.key === activeSection ? 'page' : undefined}
                                 isActive={item.key === activeSection}
                                 render={<Link to={item.path} />}
-                                tooltip={messages[item.key]}
+                                tooltip={resolveSectionLabel(item.key, locale, messages)}
                               >
                                 <item.icon aria-hidden="true" />
-                                <span>{messages[item.key]}</span>
+                                <span>{resolveSectionLabel(item.key, locale, messages)}</span>
                               </SidebarMenuButton>
                             </SidebarMenuItem>
                           ))}
@@ -1096,10 +1094,10 @@ export function WorkspaceShell({
                                 aria-current={item.key === activeSection ? 'page' : undefined}
                                 isActive={item.key === activeSection}
                                 render={<Link to={item.path} />}
-                                tooltip={messages[item.key]}
+                                tooltip={resolveSectionLabel(item.key, locale, messages)}
                               >
                                 <item.icon aria-hidden="true" />
-                                <span>{messages[item.key]}</span>
+                                <span>{resolveSectionLabel(item.key, locale, messages)}</span>
                               </SidebarMenuButton>
                             </SidebarMenuItem>
                           ))}

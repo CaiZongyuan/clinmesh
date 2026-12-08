@@ -42,11 +42,11 @@ import {
   assertBoundPatientScopeForOperation,
   resolveAuthoritativeSessionScope,
 } from '../src/composition/agent-scope-resolver.ts'
+import { createDevReflectionRuntime } from '../src/modules/agent-runtime/application/agent-dev-reflection.ts'
 import {
   APPROVAL_SUMMARY_MAP,
   APPROVAL_TITLE_MAP,
   canonicalIdempotencyInputHash,
-  createDevReflectionRuntime,
   createProductionHisToolsBundle,
   deriveDeterministicIdempotencyKey,
   formatApprovalSummary,

@@ -8,7 +8,7 @@ const money = z.number().nonnegative().refine(value => {
   try { modelPricingDecimalMicro(value); return true } catch { return false }
 }, 'Expected a safe amount with at most six decimal places').nullable()
 export const modelUsageReservationBoundarySchema = z.object({
-  adapter: z.enum(['openai-chat', 'dsh-bridge', 'dsh-host']), version: identifier,
+  adapter: z.enum(['openai-chat', 'dsh-bridge', 'dsh-host', 'pi-agent']), version: identifier,
   inputTokens: count, outputTokens: count,
   reason: z.enum(['output-limit-unbounded', 'adapter-metering-unavailable']).nullable(),
 }).strict()
@@ -30,7 +30,9 @@ export const modelUsageFeatureSchema = z.enum(['patient_persona', 'patient_dialo
   'doctor_recommendation_history_selection', 'doctor_recommendation_history_consolidation',
   'doctor_recommendation_catalog_selection', 'doctor_recommendation_verification',
   'inpatient_drg_recommendation', 'inpatient_drg_verification',
-  'clinical_document_quality', 'clinical_document_quality_verification', 'doctor_delegation'])
+  'clinical_document_quality', 'clinical_document_quality_verification', 'doctor_delegation',
+  'clinician_assistant', 'clinician_assistant_compaction', 'clinician_assistant_side_chat',
+  'provider_connection_test'])
 export const modelUsageSourceSchema = z.object({
   kind: z.enum(['case', 'turn', 'recording-source', 'batch', 'report', 'job', 'document', 'unknown']),
   id: identifier,

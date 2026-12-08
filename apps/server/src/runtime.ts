@@ -830,6 +830,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...(options.mockTokensPerSecond === undefined ? {} : { mockTokensPerSecond: options.mockTokensPerSecond }),
       ...(options.localProviders === undefined ? {} : { localProviders: options.localProviders }),
       ...(options.llmAllowPrivateHosts === undefined ? {} : { allowPrivateHosts: options.llmAllowPrivateHosts }),
+      modelUsage,
     })
     const artifacts = new ArtifactService(new ArtifactRepository(database))
     openArtifact = new OpenArtifactService({
@@ -842,6 +843,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     agentSessions = await AgentSessionService.open({
       database,
       providers: providerRegistry,
+      modelUsage,
       artifacts,
       openArtifact,
       visibleCaseReader,

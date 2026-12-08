@@ -1,4 +1,8 @@
 interface ImportMeta {
+  readonly env: {
+    readonly DEV: boolean
+    readonly PROD: boolean
+  }
   readonly hot?: {
     dispose(callback: () => void): void
   }

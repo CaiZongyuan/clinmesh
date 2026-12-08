@@ -1894,4 +1894,42 @@ export const sql = 'DELETE FROM scenario_epoch_state WHERE workspace_id = ?'
       && e.includes('kernel/business-clock.ts'),
     )).toBe(true)
   })
+
+  it('forbids apps/server/src and apps/web/src from importing benchmarks, docs portal, or scripts/dev (#743)', () => {
+    const fixture = createFixture({
+      'apps/server/src/rogue-bench.ts': `
+import { run } from '../benchmarks/run-benchmark.ts'
+export const x = run
+`,
+      'apps/server/src/rogue-dev-launcher.ts': `
+import { start } from '../../../scripts/dev/dev-lan.ts'
+export const y = start
+`,
+      'apps/web/src/shell/rogue-docs.ts': `
+import { docs } from '@clinmesh/docs'
+export const z = docs
+`,
+      'apps/web/src/shell/rogue-docs-rel.ts': `
+import { x } from '../../../docs/src/index.ts'
+export const w = x
+`,
+    })
+    const result = verifyPackageBoundaries(fixture)
+    expect(result.errors.some(e =>
+      e.includes('apps/server/src/rogue-bench.ts:2:')
+      && e.includes('agent benchmarks'),
+    )).toBe(true)
+    expect(result.errors.some(e =>
+      e.includes('apps/server/src/rogue-dev-launcher.ts:2:')
+      && e.includes('local dev launcher'),
+    )).toBe(true)
+    expect(result.errors.some(e =>
+      e.includes('apps/web/src/shell/rogue-docs.ts:2:')
+      && e.includes('documentation portal package'),
+    )).toBe(true)
+    expect(result.errors.some(e =>
+      e.includes('apps/web/src/shell/rogue-docs-rel.ts:2:')
+      && e.includes('documentation portal'),
+    )).toBe(true)
+  })
 })

@@ -63,13 +63,14 @@ import {
   AgentSessionError,
   ArtifactServiceError,
   ConsultationDialogueError,
+  ModelUsageControlError,
   ModelUsagePolicyError,
   OpenArtifactServiceError,
   type AgentRuntimePort,
   type AgentSessionActor,
 } from '../ports.ts'
 
-const devReflectionStatusQuerySchema = z.enum(['all', 'pending', 'saved', 'dismissed']).default('all')
+const IS_PRODUCTION_BUILD = typeof __CLINMESH_PRODUCTION_BUILD__ !== 'undefined' && __CLINMESH_PRODUCTION_BUILD__ === true
 
 const artifactListQuerySchema = z.object({
   encounterId: z.string().trim().max(128).optional(),
@@ -135,6 +136,7 @@ function agentRuntimeErrorResponse(
     || error instanceof ExpectedVersionConflictError
     || error instanceof FhirRepositoryError
     || error instanceof WorkspaceContextError
+    || error instanceof ModelUsageControlError
   ) {
     return context.json(apiErrorBody(context, error.code, error.message), 409)
   }
@@ -360,7 +362,7 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
     context.header('Cache-Control', 'no-store')
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
-      await resolveAgentActor(context)
+      const actor = await resolveAgentActor(context)
       const body = testLlmProviderRequestSchema.parse(await context.req.json())
       if (body.mode === 'local' && !agentSessions.providers.localProvidersEnabled) {
         throw new AgentSessionError(
@@ -373,6 +375,7 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
         body,
         context.req.raw.headers,
         context.req.raw.signal,
+        { usageActor: actor },
       )
       return context.json(result)
     } catch (error) {
@@ -767,60 +770,64 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
     }
   })
 
-  router.get('/api/agents/dev-reflections', async (context) => {
-    context.header('Cache-Control', 'no-store')
-    try {
-      const actor = await resolveAgentActor(context)
-      const status = devReflectionStatusQuerySchema.parse(context.req.query('status') || undefined)
-      const result = await agentSessions.listDevReflections(actor, { status })
-      return context.json(result)
-    } catch (error) {
-      return agentRuntimeErrorResponse(context, error, 'The dev reflections query is invalid')
-    }
-  })
+  if (!IS_PRODUCTION_BUILD && agentSessions.isDevReflectionMounted?.() === true) {
+    const devReflectionStatusQuerySchema = z.enum(['all', 'pending', 'saved', 'dismissed']).default('all')
 
-  router.patch('/api/agents/dev-reflections/settings', async (context) => {
-    context.header('Cache-Control', 'no-store')
-    try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      const actor = await resolveAgentActor(context)
-      const body = updateAgentDevReflectionSettingsRequestSchema.parse(await context.req.json())
-      const settings = await agentSessions.updateDevReflectionSettings(actor, body)
-      return context.json({ settings })
-    } catch (error) {
-      return agentRuntimeErrorResponse(context, error, 'The dev reflection settings payload is invalid')
-    }
-  })
+    router.get('/api/agents/dev-reflections', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        const actor = await resolveAgentActor(context)
+        const status = devReflectionStatusQuerySchema.parse(context.req.query('status') || undefined)
+        const result = await agentSessions.listDevReflections(actor, { status })
+        return context.json(result)
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error, 'The dev reflections query is invalid')
+      }
+    })
 
-  router.post('/api/agents/dev-reflections/settings/reset', async (context) => {
-    context.header('Cache-Control', 'no-store')
-    try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      const actor = await resolveAgentActor(context)
-      const settings = await agentSessions.resetDevReflectionSettings(actor)
-      return context.json({ settings })
-    } catch (error) {
-      return agentRuntimeErrorResponse(context, error)
-    }
-  })
+    router.patch('/api/agents/dev-reflections/settings', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const actor = await resolveAgentActor(context)
+        const body = updateAgentDevReflectionSettingsRequestSchema.parse(await context.req.json())
+        const settings = await agentSessions.updateDevReflectionSettings(actor, body)
+        return context.json({ settings })
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error, 'The dev reflection settings payload is invalid')
+      }
+    })
 
-  router.post('/api/agents/sessions/:sessionId/dev-reflections/:reflectionId', async (context) => {
-    context.header('Cache-Control', 'no-store')
-    try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      const actor = await resolveAgentActor(context)
-      const body = resolveAgentDevReflectionRequestSchema.parse(await context.req.json())
-      const result = await agentSessions.resolveDevReflection(
-        actor,
-        context.req.param('sessionId'),
-        context.req.param('reflectionId'),
-        body,
-      )
-      return context.json(result)
-    } catch (error) {
-      return agentRuntimeErrorResponse(context, error, 'The dev reflection action payload is invalid')
-    }
-  })
+    router.post('/api/agents/dev-reflections/settings/reset', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const actor = await resolveAgentActor(context)
+        const settings = await agentSessions.resetDevReflectionSettings(actor)
+        return context.json({ settings })
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error)
+      }
+    })
+
+    router.post('/api/agents/sessions/:sessionId/dev-reflections/:reflectionId', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const actor = await resolveAgentActor(context)
+        const body = resolveAgentDevReflectionRequestSchema.parse(await context.req.json())
+        const result = await agentSessions.resolveDevReflection(
+          actor,
+          context.req.param('sessionId'),
+          context.req.param('reflectionId'),
+          body,
+        )
+        return context.json(result)
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error, 'The dev reflection action payload is invalid')
+      }
+    })
+  }
 
   router.post('/api/agents/sessions/:sessionId/fork', async (context) => {
     context.header('Cache-Control', 'no-store')

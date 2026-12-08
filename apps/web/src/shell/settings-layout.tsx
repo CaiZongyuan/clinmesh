@@ -122,24 +122,28 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchItem[] = [
     sectionEn: 'Artifact Remotes',
     keywords: ['remote', 's3', 'r2', 'rustfs', 'huggingface', 'hf', 'push', 'pull', 'discover', '远端', '仓库', '推送', '拉取'],
   },
-  {
-    id: 'components',
-    path: '/settings/developer/components',
-    titleZh: '开发者 UI 组件目录',
-    titleEn: 'Developer UI Component Catalog',
-    sectionZh: '开发者',
-    sectionEn: 'Developer',
-    keywords: ['component', 'catalog', 'ui', '组件', '目录'],
-  },
-  {
-    id: 'dev-reflections',
-    path: '/settings/developer/reflections',
-    titleZh: '工具调用反思与摩擦探针参数',
-    titleEn: 'Tool Call Reflections & Watchdog Thresholds',
-    sectionZh: '开发者',
-    sectionEn: 'Developer',
-    keywords: ['reflection', 'watchdog', 'friction', 'tool', 'threshold', 'cooldown', '反思', '探针', '工具', '阈值', '冷却'],
-  },
+  ...(import.meta.env.DEV
+    ? [
+        {
+          id: 'components',
+          path: '/settings/developer/components',
+          titleZh: '开发者 UI 组件目录',
+          titleEn: 'Developer UI Component Catalog',
+          sectionZh: '开发者',
+          sectionEn: 'Developer',
+          keywords: ['component', 'catalog', 'ui', '组件', '目录'],
+        },
+        {
+          id: 'dev-reflections',
+          path: '/settings/developer/reflections',
+          titleZh: '工具调用反思与摩擦探针参数',
+          titleEn: 'Tool Call Reflections & Watchdog Thresholds',
+          sectionZh: '开发者',
+          sectionEn: 'Developer',
+          keywords: ['reflection', 'watchdog', 'friction', 'tool', 'threshold', 'cooldown', '反思', '探针', '工具', '阈值', '冷却'],
+        },
+      ]
+    : []),
   {
     id: 'open-artifact-studio',
     path: '/settings/developer/canvas',

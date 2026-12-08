@@ -287,7 +287,7 @@ export function ciCommands(plan: CiPlan, stage: CiStage, shard = '1/1'): string[
       ? ['build']
       : ['exec', 'turbo', 'run', 'build', '--filter=!@clinmesh/docs', '--filter=!@clinmesh/ontology']
     return [['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'],
-      ['doc-sync'], buildCommand]
+      ['doc-sync'], buildCommand, ['verify:prod-artifacts']]
   }
   if (stage === 'unit-server') {
     if (plan.mode === 'tests') return plan.tests.filter(path => testStage(path) === 'unit-server').map(path => {
