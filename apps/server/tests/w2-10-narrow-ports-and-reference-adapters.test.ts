@@ -1973,6 +1973,80 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       expect(withStopped.data.medications).toHaveLength(106)
     }
 
+    // Internal provider explicitly rejects unsupported historical `asOf` queries rather than mislabeling current state
+    expect(await medPort.queryActiveMedications({
+      workspaceId: scope.workspaceId,
+      epoch: scope.epoch,
+      patientId: patient.id,
+      asOf: '2026-12-02T00:00:00.000Z',
+    })).toMatchObject({
+      status: 'unknown',
+      provider: 'internal',
+      errorCode: 'invalid-response',
+      retryable: false,
+    })
+
+    // Reference medication-list adapter honors `asOf` when timestamps exist and fails closed when timestamps are missing
+    const refTimedMeds = createReferenceMedicationListAdapter({
+      initialByPatient: {
+        'pat-hist': [
+          {
+            medicationOrderId: 'rx-stopped-later',
+            sourceSystem: 'his-rx',
+            sourceOrigin: 'external-his',
+            medicationCode: 'WARF-3',
+            medicationDisplay: '华法林 3mg',
+            status: 'stopped',
+            authoredOn: '2026-12-01T08:00:00.000Z',
+            stoppedAt: '2026-12-05T08:00:00.000Z',
+          },
+          {
+            medicationOrderId: 'rx-created-later',
+            sourceSystem: 'his-rx',
+            sourceOrigin: 'external-his',
+            medicationCode: 'ASP-100',
+            medicationDisplay: '阿司匹林 100mg',
+            status: 'active',
+            authoredOn: '2026-12-06T08:00:00.000Z',
+          },
+        ],
+      },
+    })
+    const histSnapshot = await refTimedMeds.queryActiveMedications({
+      workspaceId: scope.workspaceId,
+      epoch: scope.epoch,
+      patientId: 'pat-hist',
+      asOf: '2026-12-03T00:00:00.000Z',
+    })
+    expect(histSnapshot.status).toBe('ready')
+    if (histSnapshot.status === 'ready') {
+      expect(histSnapshot.data.authoritativeAsOf).toBe('2026-12-03T00:00:00.000Z')
+      expect(histSnapshot.data.medications.map(m => `${m.medicationOrderId}:${m.status}`)).toEqual([
+        'rx-stopped-later:active',
+      ])
+    }
+    refTimedMeds.setPatientMedications('pat-hist-missing', [
+      {
+        medicationOrderId: 'rx-no-timestamps',
+        sourceSystem: 'his-rx',
+        sourceOrigin: 'external-his',
+        medicationCode: 'MET-500',
+        medicationDisplay: '二甲双胍 500mg',
+        status: 'active',
+      },
+    ])
+    expect(await refTimedMeds.queryActiveMedications({
+      workspaceId: scope.workspaceId,
+      epoch: scope.epoch,
+      patientId: 'pat-hist-missing',
+      asOf: '2026-12-03T00:00:00.000Z',
+    })).toMatchObject({
+      status: 'unknown',
+      provider: 'external-adapter',
+      errorCode: 'invalid-response',
+      retryable: false,
+    })
+
     // 1 older critical DiagnosticReport followed by 105 newer non-critical DiagnosticReports (106 total > 100)
     runtime.fhir.create(scope, {
       resourceType: 'DiagnosticReport',

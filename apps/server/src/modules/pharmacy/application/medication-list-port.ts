@@ -123,6 +123,15 @@ export function createInternalMedicationListProvider(
     provider: 'internal',
     async queryActiveMedications(rawInput: MedicationListQueryInput): Promise<MedicationListQueryResult> {
       const input = medicationListQueryInputSchema.parse(rawInput)
+      if (input.asOf !== undefined) {
+        return medicationListQueryResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: '内置 medication-list 提供方仅支持实时在用药物快照查询，不支持指定历史 asOf 时间点回溯',
+        })
+      }
       const scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'> = {
         workspaceId: input.workspaceId,
         epoch: input.epoch,
@@ -179,7 +188,7 @@ export function createInternalMedicationListProvider(
           patientId: input.patientId,
           medications,
           snapshotHash,
-          authoritativeAsOf: input.asOf ?? nowIso,
+          authoritativeAsOf: nowIso,
         },
       })
     },

@@ -186,7 +186,44 @@ export function createReferenceMedicationListAdapter(
       const rawItems = byPatient.get(input.patientId) ?? []
       const includeStopped = input.includeStopped === true
       const includePatientSupplied = input.includePatientSupplied !== false
-      const filtered = rawItems.filter((item) => {
+      const projectedItems: MedicationListItem[] = []
+      if (input.asOf !== undefined) {
+        const asOfMs = Date.parse(input.asOf)
+        for (const item of rawItems) {
+          if (item.authoredOn === undefined) {
+            return medicationListQueryResultSchema.parse({
+              status: 'unknown',
+              provider: 'external-adapter',
+              errorCode: 'invalid-response',
+              retryable: false,
+              reason: `参考适配器记录 "${item.medicationOrderId}" 缺少 authoredOn，无法确定 asOf=${input.asOf} 时刻的历史状态`,
+            })
+          }
+          if (Date.parse(item.authoredOn) > asOfMs) {
+            continue
+          }
+          if (item.status === 'stopped' || item.status === 'cancelled' || item.status === 'entered-in-error') {
+            if (item.stoppedAt === undefined) {
+              return medicationListQueryResultSchema.parse({
+                status: 'unknown',
+                provider: 'external-adapter',
+                errorCode: 'invalid-response',
+                retryable: false,
+                reason: `参考适配器记录 "${item.medicationOrderId}" 缺少 stoppedAt，无法确定 asOf=${input.asOf} 时刻是否已停用`,
+              })
+            }
+            if (Date.parse(item.stoppedAt) > asOfMs) {
+              const { stoppedAt: _omitted, ...rest } = item
+              projectedItems.push({ ...rest, status: 'active' })
+              continue
+            }
+          }
+          projectedItems.push(item)
+        }
+      } else {
+        projectedItems.push(...rawItems)
+      }
+      const filtered = projectedItems.filter((item) => {
         if (!includePatientSupplied && item.sourceOrigin === 'patient-supplied') return false
         if (
           !includeStopped
