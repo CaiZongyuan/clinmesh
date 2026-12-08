@@ -9,6 +9,7 @@ import type { ActorContext, CommandExecutor } from '../kernel/index.ts'
 import { AgentOutputScorerService } from '../modules/agent-runtime/index.ts'
 import {
   ClinicalPromptCardService,
+  createCdsExamScorerPort,
   type ClinicalQualityService,
   type ClinicalScoreService,
 } from '../modules/cds/index.ts'
@@ -32,6 +33,7 @@ import { createDsapReadAdapters, type DsapReadAdapters } from './dsap-read-adapt
 
 export interface DsapWorkflowOptions {
   readonly baselineProvider?: DiseasePackGoldenBaselineProvider
+  readonly deferExamScorerToModuleHost?: boolean
   readonly diseasePacks?: readonly unknown[]
   readonly diseasePackDirs?: readonly string[]
   readonly diseasePackDirRoot?: string
@@ -119,6 +121,15 @@ export function createDsapRuntimeServices(deps: {
     createExamHarness: createEphemeralExamHarness,
     database: deps.database,
     diseasePacks,
+    ...(options.deferExamScorerToModuleHost === true
+      ? {}
+      : {
+          examScorer: createCdsExamScorerPort({
+            outpatientClinicalScoreSnapshot: (actor, caseId, referenceCutoffIso, enforceAsOfCutoff) => (
+              deps.clinicalScores.outpatientSnapshot(actor, caseId, referenceCutoffIso, enforceAsOfCutoff)
+            ),
+          }),
+        }),
     now: options.now,
     ...(options.diseasePackDirRoot === undefined ? {} : { packDirRoot: options.diseasePackDirRoot }),
     readPort: readAdapters.diseasePackExam,

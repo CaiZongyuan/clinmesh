@@ -5,10 +5,10 @@ import {
 import {
   CLINICAL_EVIDENCE_PORT,
   DISEASE_PACK_EXAM_SCORER_PORT,
-  type DiseasePackExamScorerPort,
 } from '../clinical-evidence/ports.ts'
 import { HOSPITAL_CATALOG_PORT } from '../hospital-catalog/ports.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
+import { createCdsExamScorerPort } from './application/exam-scorer-factory.ts'
 import { listGuidelineTopicDefinitions } from './application/guideline-topic-service.ts'
 import { createCdsRouter } from './http/routes.ts'
 import {
@@ -32,14 +32,6 @@ const CDS_MODULE_METADATA = {
   consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT, CLINICAL_EVIDENCE_PORT],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
-function createExamScorerPort(cds: CdsPort): DiseasePackExamScorerPort {
-  return {
-    outpatientSnapshot: (actor, caseId, referenceCutoffIso, enforceAsOfCutoff) => (
-      cds.outpatientClinicalScoreSnapshot(actor, caseId, referenceCutoffIso, enforceAsOfCutoff)
-    ),
-  }
-}
-
 export function createCdsModule(options: CreateCdsModuleOptions): ModuleDefinition {
   return {
     ...CDS_MODULE_METADATA,
@@ -48,7 +40,7 @@ export function createCdsModule(options: CreateCdsModuleOptions): ModuleDefiniti
       context.ports.register(CDS_GUIDELINE_TOPIC_PORT, options.cds.guidelineTopics, {
         providerModuleId: 'cds',
       })
-      context.ports.register(DISEASE_PACK_EXAM_SCORER_PORT, createExamScorerPort(options.cds), {
+      context.ports.register(DISEASE_PACK_EXAM_SCORER_PORT, createCdsExamScorerPort(options.cds), {
         providerModuleId: 'cds',
       })
 
@@ -85,7 +77,7 @@ export const cdsModule: ModuleDefinition = {
     context.ports.resolve(CLINICAL_EVIDENCE_PORT)
     const cds = context.ports.resolve(CDS_PORT)
     if (!context.ports.has(DISEASE_PACK_EXAM_SCORER_PORT)) {
-      context.ports.register(DISEASE_PACK_EXAM_SCORER_PORT, createExamScorerPort(cds), {
+      context.ports.register(DISEASE_PACK_EXAM_SCORER_PORT, createCdsExamScorerPort(cds), {
         providerModuleId: 'cds',
       })
     }

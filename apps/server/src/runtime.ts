@@ -626,6 +626,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         options.createBaselineRuntime ?? createClinMeshRuntime,
       ),
       businessClock,
+      deferExamScorerToModuleHost: true,
       inTransactionHooks,
       readInpatientInsuranceSource: (context, target) => {
         if (target.kind !== 'inpatient') throw new Error('Expected an inpatient insurance source')
@@ -1326,7 +1327,10 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           billing,
           closeOnShutdown: false,
         }),
-        createClinicalEvidenceModule({ clinicalEvidence }),
+        createClinicalEvidenceModule({
+          clinicalEvidence,
+          verifyStartupActivePacks: !options.skipStartupExamVerification,
+        }),
         createCdsModule({ cds }),
         createDiagnosticsModule({ diagnostics }),
         createPharmacyModule({ pharmacy }),

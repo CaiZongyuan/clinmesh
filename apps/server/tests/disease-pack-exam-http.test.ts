@@ -641,6 +641,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
       createExamHarness: createEphemeralExamHarness,
       database: fixture.runtime.database,
       diseasePacks: fixture.runtime.diseasePacks,
+      examScorer: fixture.runtime.workflow.diseasePackExam.attachedExamScorer!,
       readPort: createDiseasePackExamReadAdapter(fixture.runtime.database),
       sourceScanRoot: tempRoot,
       tokenSecret: 'test-secret',
@@ -726,6 +727,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
       createExamHarness: createEphemeralExamHarness,
       database: fixture.runtime.database,
       diseasePacks: fixture.runtime.workflow.diseasePacks,
+      examScorer: fixture.runtime.workflow.diseasePackExam.attachedExamScorer!,
       readPort: createDiseasePackExamReadAdapter(fixture.runtime.database),
       tokenSecret: 'test-secret',
     })

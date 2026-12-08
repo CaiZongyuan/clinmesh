@@ -16,6 +16,7 @@ import {
 
 export interface CreateClinicalEvidenceModuleOptions {
   readonly clinicalEvidence: ClinicalEvidencePort
+  readonly verifyStartupActivePacks?: boolean | undefined
 }
 
 const CLINICAL_EVIDENCE_MODULE_METADATA = {
@@ -64,6 +65,11 @@ export function createClinicalEvidenceModule(
           options.clinicalEvidence.attachExamScorer(
             linkContext.ports.tryResolve(DISEASE_PACK_EXAM_SCORER_PORT),
           )
+        },
+        start() {
+          if (options.verifyStartupActivePacks === true) {
+            options.clinicalEvidence.verifyStartupActivePacks?.()
+          }
         },
         shutdown() {
           options.clinicalEvidence.attachOutpatientSubjectResolver(undefined)

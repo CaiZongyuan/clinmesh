@@ -67,6 +67,7 @@ import {
 import type {
   DiseasePackExamScorerPort,
   DiseasePackGoldenBaselineProvider,
+  EphemeralExamScorerInstance,
 } from '../ports.ts'
 import type { ClinicalFactLedgerService } from './clinical-fact-ledger-service.ts'
 import {
@@ -230,6 +231,7 @@ export interface EphemeralExamHarnessSubjectOptions {
 }
 
 export interface EphemeralExamHarnessOptions {
+  readonly examScorer: DiseasePackExamScorerPort
   readonly nowIso: string
   readonly referenceData?: ReferenceDataService
   readonly tokenSecret: string
@@ -241,7 +243,7 @@ export interface EphemeralExamHarness {
   readonly commands: CommandExecutor
   readonly factLedger: ClinicalFactLedgerService
   readonly localIngestion: LocalSourceIngestionService
-  readonly scores: DiseasePackExamScorerPort
+  readonly scores: EphemeralExamScorerInstance
   createSubject(options: EphemeralExamHarnessSubjectOptions): EphemeralExamHarnessSubject
   recordDischargeEvent(input: {
     readonly dischargedAt: string
@@ -279,6 +281,7 @@ export interface DiseasePackExamServiceOptions {
   createExamHarness?: EphemeralExamHarnessFactory
   database?: ClinMeshDatabase
   diseasePacks: DiseasePackRuntimeService
+  examScorer?: DiseasePackExamScorerPort
   now?: () => Date
   /** Only pack directories under this root may be named by exam run or activation; defaults to the shipped `disease-packs`. */
   packDirRoot?: string
@@ -456,6 +459,7 @@ export class DiseasePackExamService {
     this.#createExamHarness = options.createExamHarness
     this.#diseasePacks = options.diseasePacks
     this.#evidence = options.database === undefined ? undefined : new ClinicalEvidenceRepository(options.database)
+    this.#examScorer = options.examScorer
     this.#knownSourceCaseIds = new Set([
       ...loadManifestKnownSourceCaseIds(options.baselineReferencePath),
       ...(options.baselineProvider?.knownSourceCaseIds ?? []),
@@ -485,7 +489,15 @@ export class DiseasePackExamService {
         409,
       )
     }
+    if (this.#examScorer === undefined) {
+      throw new DiseasePackRuntimeError(
+        'EXAM_SCORER_UNAVAILABLE',
+        '未连接专病包考场临床评分端口（DISEASE_PACK_EXAM_SCORER_PORT），请先启用 cds 模块',
+        503,
+      )
+    }
     return this.#createExamHarness({
+      examScorer: this.#examScorer,
       nowIso,
       ...(this.#referenceData === undefined ? {} : { referenceData: this.#referenceData }),
       tokenSecret: this.#tokenSecret,

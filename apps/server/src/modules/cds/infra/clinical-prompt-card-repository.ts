@@ -212,7 +212,7 @@ export class ClinicalPromptCardRepository {
       readonly detailJson: string
     },
   ): string | undefined {
-    return z.object({ audit_id: z.string() }).optional().parse(
+    return z.object({ audit_id: z.string() }).strict().optional().parse(
       this.#database.driver.prepare(`
         SELECT audit_id FROM clinical_prompt_safety_block_audit
         WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ?
@@ -287,7 +287,7 @@ export class ClinicalPromptCardRepository {
     subjectId: string,
     cardId: string,
   ): string | undefined {
-    return z.object({ audit_id: z.string().min(1) }).optional().parse(
+    return z.object({ audit_id: z.string().min(1) }).strict().optional().parse(
       this.#database.driver.prepare(`
         SELECT audit_id FROM clinical_prompt_card_dismissal
         WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ? AND card_id = ?

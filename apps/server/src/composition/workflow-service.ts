@@ -184,6 +184,7 @@ export class WorkflowService {
     options: {
       baselineProvider?: DiseasePackGoldenBaselineProvider
       businessClock?: BusinessClock
+      deferExamScorerToModuleHost?: boolean
       inTransactionHooks?: InTransactionHookRegistry
       diseasePacks?: readonly unknown[]
       diseasePackDirs?: readonly string[]
@@ -584,7 +585,7 @@ export class WorkflowService {
       recommendations,
     })
     this.diseasePackExam.restorePersistedActivations()
-    if (!options.skipStartupExamVerification) {
+    if (!options.skipStartupExamVerification && options.deferExamScorerToModuleHost !== true) {
       this.diseasePackExam.verifyStartupActivePacks()
     }
   }

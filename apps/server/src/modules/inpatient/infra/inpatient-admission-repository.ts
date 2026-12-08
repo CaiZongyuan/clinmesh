@@ -754,7 +754,7 @@ export class InpatientAdmissionRepository {
     return z.array(z.object({
       admission_id: z.string(),
       event_id: z.string(),
-    })).parse(
+    }).strict()).parse(
       this.#database.driver.prepare(`
         SELECT de.event_id, de.admission_id
         FROM inpatient_discharge_event de

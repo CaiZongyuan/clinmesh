@@ -102,6 +102,13 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
     this.diseasePackExam.attachExamScorer(scorer)
   }
 
+  verifyStartupActivePacks(): { readonly demotedPackIds: readonly string[]; readonly verifiedPackIds: readonly string[] } {
+    if (this.diseasePackExam.attachedExamScorer === undefined) {
+      return { demotedPackIds: [], verifiedPackIds: [] }
+    }
+    return this.diseasePackExam.verifyStartupActivePacks()
+  }
+
   readOutpatientClinicalFactLedger(
     context: ActorContext,
     caseId: string,

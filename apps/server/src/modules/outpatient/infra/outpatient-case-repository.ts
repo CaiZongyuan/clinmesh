@@ -99,7 +99,7 @@ export class OutpatientCaseRepository {
   }
 
   findCaseArrivedAt(context: RepositoryContext, caseId: string): string | undefined {
-    return z.object({ arrived_at: z.string() }).optional().parse(
+    return z.object({ arrived_at: z.string() }).strict().optional().parse(
       this.#database.driver.prepare(`
         SELECT arrived_at
         FROM outpatient_case
@@ -115,7 +115,7 @@ export class OutpatientCaseRepository {
     return z.array(z.object({
       case_id: z.string(),
       encounter_id: z.string(),
-    })).parse(
+    }).strict()).parse(
       this.#database.driver.prepare(`
         SELECT case_id, encounter_id
         FROM outpatient_case

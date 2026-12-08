@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-在完成 L0 内核原语建设后，专病智能体平台（DSAP）的 32 条临床能力路由、11 张平台表与核心业务服务仍寄宿在仅支持 `sandbox` 世界的 L3 `case-simulation` 模块下，造成四类架构阻塞：
+在完成 L0 内核原语建设后，专病智能体平台（DSAP）的 32 条临床能力路由、11 张平台表与核心业务服务仍寄宿在仅支持 `sandbox` 世界的 L3 `case-simulation` 模块下，造成三类架构阻塞：
 
 1. **世界语义错位与 26 个过渡例外**：临床事实总账、外院核实、专病包管理／考卷门禁、临床提示卡、概念词表与跨系统认人隔离区均属于 `['sandbox', 'live']` 双世界临床能力，但在 `his-operation-catalog.test.ts` 中不得不通过 26 个过渡例外容忍其挂载在仅 `sandbox` 的 `case-simulation/http/dsap-routes.ts`；本地检验批次摄取路由亦挂在 `/api/sim/v1/local-ingestion/batches`。
 2. **跨模块与跨世界耦合**：事实总账直接实例化 `SyntheticCaseRepository`、`OutpatientCaseRepository` 与 `InpatientAdmissionRepository`，临床提示卡直接依赖 `cds`、`pharmacy` 与专病包服务，专病包考卷在运行期调用 `git` 子进程并直接引用仿真黄金病例包，导致关闭或隔离 `case-simulation` 时平台能力不可用且无法建立清晰的 L2 依赖方向。
@@ -20,13 +20,15 @@ Status: implemented
    - 专病包考卷门禁移除全部 `child_process` / `git` 子进程调用，统一基于 `static-source-scan`（源码目录不可见时为 `unmeasured`）与 Zone 1 基线清单执行确定性校验，并经可选 `DiseasePackGoldenBaselineProvider` 接入仿真冻结基线对比。
 2. **临床提示卡并入 `cds` 并确立单向无环 `cds -> clinical-evidence`**：
    - 将 `ClinicalPromptCardService`、`ClinicalPromptCardRepository`、4 条临床提示卡路由及 3 张表（`clinical_prompt_card_snapshot`、`clinical_prompt_card_dismissal`、`clinical_prompt_safety_block_audit`）迁入 [apps/server/src/modules/cds/](../../../../apps/server/src/modules/cds/module.ts)。
-   - `cds` 单向声明 `requires: ['identity', 'hospital-catalog', 'clinical-evidence']` 并仅通过 `clinical-evidence/ports.ts` 读取事实总账与专病包摘要，同时向 `clinical-evidence` 注册消费方定义的窄端口 `DISEASE_PACK_EXAM_SCORER_PORT` 提供考卷算分，保持同层无环。
+   - `cds` 单向声明 `requires: ['identity', 'hospital-catalog', 'clinical-evidence']` 并仅通过 `clinical-evidence/ports.ts` 读取事实总账与专病包摘要，同时向 `clinical-evidence` 注册消费方定义的窄端口 `DISEASE_PACK_EXAM_SCORER_PORT`（暴露门诊实时评分快照与 `createEphemeralScorer` 临时内存考场算分工厂，消除考场直接构造 `ClinicalScoreService`），保持同层无环。
 3. **事实总账经消费方端口解耦与 `external-evidence-source` 窄端口先行**：
    - 在 [clinical-evidence/ports.ts](../../../../apps/server/src/modules/clinical-evidence/ports.ts) 定义 `OUTPATIENT_SUBJECT_RESOLVER_PORT`、`INPATIENT_SUBJECT_RESOLVER_PORT` 与同步查询窄端口 `EXTERNAL_EVIDENCE_SOURCE_PORT`（内置 `internal` 与 `unconnected` 提供方）。
    - `outpatient` 与 `inpatient` 在 `register()` 阶段实现主体解析端口，`case-simulation` 仅在启用时的 `link()` 阶段经 L3→L2 单向挂载合成外院可见病史读取器并在 `shutdown()` 卸载，`clinical-evidence` 与 `cds` 对 `case-simulation` 保持零源码导入。
 4. **32 条平台路由迁出与 26 个过渡例外清零**：
    - 原 `case-simulation/http/dsap-routes.ts` 的 32 条路由全部迁出（28 条入 `clinical-evidence/http/routes.ts`，4 条入 `cds/http/routes.ts`），本地批次摄取迁至 `POST /api/his/v1/local-ingestion/batches` 并登记为 `hisOperationCatalog` 的规范高危操作 `local-ingestion.batch.ingest`（`worlds: ['sandbox', 'live']`、`risk: 'high-risk-write'`、`cliPath: ['local-ingestion', 'batch', 'ingest']`），同步更新 `clinmesh-administrator` Skill。
    - 删除 `apps/server/tests/his-operation-catalog.test.ts` 中全部 26 个过渡例外清单并强制断言越界操作为空；同步将 [verify-package-boundaries.ts](../../../../scripts/verify/verify-package-boundaries.ts) 中的 `LEGACY_WORLD_IMPORT_ALLOWLIST` 由 7 条收紧至 4 条（移除 `dsap-bundle.ts`、`dsap-read-adapter.ts` 与 `agent-output-scorer-service.ts`）。
+
+部分取代关系：本记录部分取代[模块目录单一真相源、幽灵依赖清理与跨模块／跨世界棘轮门禁](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)与[W1 L0 内核原语总览：三阶段装配、Profile v2 世界锁、系统主体与内核时钟／钩子](2026-12-08-w1-l0-kernel-primitives-overview.md)中关于服务端 16 个规范模块目录与 `LEGACY_WORLD_IMPORT_ALLOWLIST`（7 条）历史基线的表述（现行模块目录为 17 个，跨世界导入白名单已收紧至 4 条；上述两份记录确立的目录单真源、三阶段装配与双棘轮门禁机制继续有效）。
 
 ## Alternatives considered
 

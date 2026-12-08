@@ -134,10 +134,9 @@ export function createCaseSimulationModule(options: CreateCaseSimulationModuleOp
           if (linkContext.unitOfWork === undefined) return
           const clinicalEvidence = linkContext.ports.tryResolve(CLINICAL_EVIDENCE_PORT)
           if (clinicalEvidence === undefined) return
+          const reader = createSyntheticExternalVisibleHistoryReader(linkContext.unitOfWork.database)
+          clinicalEvidence.attachExternalVisibleHistoryReader(reader)
           linkedClinicalEvidence = clinicalEvidence
-          clinicalEvidence.attachExternalVisibleHistoryReader(
-            createSyntheticExternalVisibleHistoryReader(linkContext.unitOfWork.database),
-          )
         },
         healthCheck: () => ({
           ok: true,
@@ -202,10 +201,9 @@ export const caseSimulationModule: ModuleDefinition = {
         if (linkContext.unitOfWork === undefined) return
         const clinicalEvidence = linkContext.ports.tryResolve(CLINICAL_EVIDENCE_PORT)
         if (clinicalEvidence === undefined) return
+        const reader = createSyntheticExternalVisibleHistoryReader(linkContext.unitOfWork.database)
+        clinicalEvidence.attachExternalVisibleHistoryReader(reader)
         linkedClinicalEvidence = clinicalEvidence
-        clinicalEvidence.attachExternalVisibleHistoryReader(
-          createSyntheticExternalVisibleHistoryReader(linkContext.unitOfWork.database),
-        )
       },
       healthCheck: () => ({
         ok: true,

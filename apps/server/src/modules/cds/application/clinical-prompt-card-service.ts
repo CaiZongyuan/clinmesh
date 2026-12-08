@@ -80,7 +80,6 @@ import {
   type RequestGuidelineReadCache,
 } from '../../clinical-evidence/ports.ts'
 import {
-  HospitalCatalogRepository,
   loadHospitalBaselineConfig,
   publishedLaboratoryOutpatientPrice,
   serviceOutpatientPrice,
@@ -111,7 +110,7 @@ export interface ClinicalPromptCardServiceOptions {
   fhir: FhirRepository
   guidelines?: GuidelineCorpus
   outpatientContext: ClinicalEvidenceOutpatientContext
-  readPort?: ClinicalPromptCardReadPort
+  readPort: ClinicalPromptCardReadPort
 }
 
 function toCdsInpatientPort(inpatient: ClinicalPromptCardInpatientHost): CdsInpatientDataPort {
@@ -246,9 +245,8 @@ export class ClinicalPromptCardService {
   readonly #factLedger: ClinicalEvidenceFactLedgerPort
   readonly #fhir: FhirRepository
   readonly #guidelines: GuidelineCorpus | undefined
-  readonly #hospitalCatalog: HospitalCatalogRepository
   readonly #outpatient: ClinicalEvidenceOutpatientContext
-  readonly #readPort: ClinicalPromptCardReadPort | undefined
+  readonly #readPort: ClinicalPromptCardReadPort
   #inpatient: ClinicalPromptCardInpatientHost | undefined
 
   constructor(options: ClinicalPromptCardServiceOptions) {
@@ -260,7 +258,6 @@ export class ClinicalPromptCardService {
     this.#factLedger = options.factLedger
     this.#fhir = options.fhir
     this.#guidelines = options.guidelines
-    this.#hospitalCatalog = new HospitalCatalogRepository(options.database)
     this.#outpatient = options.outpatientContext
     this.#readPort = options.readPort
 
@@ -674,7 +671,7 @@ export class ClinicalPromptCardService {
       if (!encRef?.startsWith('Encounter/')) continue
       const encounterId = encRef.slice('Encounter/'.length)
 
-      const outpatientRow = this.#readPort?.findOutpatientCaseByEncounter(context, encounterId)
+      const outpatientRow = this.#readPort.findOutpatientCaseByEncounter(context, encounterId)
       if (outpatientRow !== undefined) {
         const key = `outpatient:${outpatientRow.case_id}`
         if (seenSubjects.has(key)) continue
@@ -688,7 +685,7 @@ export class ClinicalPromptCardService {
         continue
       }
 
-      const inpatientRow = this.#readPort?.findInpatientAdmissionBasic(context, encounterId)
+      const inpatientRow = this.#readPort.findInpatientAdmissionBasic(context, encounterId)
       if (inpatientRow !== undefined) {
         const key = `inpatient:${inpatientRow.admission_id}`
         if (seenSubjects.has(key)) continue
@@ -704,7 +701,7 @@ export class ClinicalPromptCardService {
   }
 
   #resolveOutpatientSubject(context: ActorContext, caseId: string): PromptSubject {
-    const row = this.#readPort?.findOutpatientCaseById(context, caseId)
+    const row = this.#readPort.findOutpatientCaseById(context, caseId)
     if (row === undefined) {
       throw new ClinicalPromptCardError('OUTPATIENT_CASE_NOT_FOUND', `未找到门诊病例 ${caseId}`, 404)
     }
@@ -735,9 +732,7 @@ export class ClinicalPromptCardService {
   }
 
   #buildMedicationCatalog(context: Pick<ActorContext, 'workspaceId' | 'epoch'>): Map<string, PromptMedicationDescriptor> {
-    const rows = this.#readPort !== undefined
-      ? this.#readPort.listActiveMedicationCatalogItems(context)
-      : this.#hospitalCatalog.listActiveOutpatientMedications(context.workspaceId, context.epoch)
+    const rows = this.#readPort.listActiveMedicationCatalogItems(context)
     const map = new Map<string, PromptMedicationDescriptor>()
     for (const row of rows) {
       const parsed = catalogSafetyWrapperSchema.safeParse(JSON.parse(row.config_json))
@@ -792,7 +787,7 @@ export class ClinicalPromptCardService {
       return categoryCode !== undefined ? (map[categoryCode] ?? 'procedure') : 'procedure'
     }
 
-    const hospitalRows = this.#readPort?.listActiveHospitalServiceCatalogItems(context) ?? []
+    const hospitalRows = this.#readPort.listActiveHospitalServiceCatalogItems(context)
     for (const row of hospitalRows) {
       const parsed = orderCatalogServiceConfigSchema.safeParse(JSON.parse(row.config_json) as unknown)
       const config = parsed.success ? parsed.data : undefined
@@ -896,7 +891,7 @@ export class ClinicalPromptCardService {
       }
     }
 
-    const outpatientRows = this.#readPort?.listActiveOutpatientOrderCatalogItems(context) ?? []
+    const outpatientRows = this.#readPort.listActiveOutpatientOrderCatalogItems(context)
     for (const row of outpatientRows) {
       const kindMap: Record<string, ClinicalPromptOrderCatalogKind> = {
         examination: 'examination',
@@ -1026,20 +1021,7 @@ export class ClinicalPromptCardService {
     context: ActorContext,
     orderId: string,
   ): string | null | undefined {
-    if (this.#readPort !== undefined) {
-      return this.#readPort.findMedicationRequestCompletedAt(context, orderId)
-    }
-    let earliest: string | null = null
-    for (const resource of this.#fhir.history(context, 'MedicationRequest', orderId)) {
-      const status = (resource as { status?: unknown }).status
-      const lastUpdated = resource.meta?.lastUpdated
-      if (status === 'completed' && typeof lastUpdated === 'string') {
-        if (earliest === null || lastUpdated < earliest) {
-          earliest = lastUpdated
-        }
-      }
-    }
-    return earliest
+    return this.#readPort.findMedicationRequestCompletedAt(context, orderId)
   }
 
   #activeMedications(
@@ -1183,7 +1165,7 @@ export class ClinicalPromptCardService {
     orderDisplay: string
     orderKind: OrderIndicationOrderKind
   } | undefined {
-    const hospitalRow = this.#readPort?.findActiveHospitalServiceCatalogItem(context, catalogItemId)
+    const hospitalRow = this.#readPort.findActiveHospitalServiceCatalogItem(context, catalogItemId)
     if (hospitalRow !== undefined) {
       const parsedConfig = z.object({
         category: z.object({ code: z.string() }).optional(),
@@ -1229,7 +1211,7 @@ export class ClinicalPromptCardService {
       }
     }
 
-    const outpatientRow = this.#readPort?.findActiveOutpatientCatalogItem(context, catalogItemId)
+    const outpatientRow = this.#readPort.findActiveOutpatientCatalogItem(context, catalogItemId)
     if (outpatientRow === undefined) return undefined
     if (outpatientRow.kind === 'medication') {
       return {

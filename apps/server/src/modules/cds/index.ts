@@ -124,6 +124,9 @@ export {
   type ClinicalScoreServiceOptions,
 } from './application/clinical-score-service.ts'
 export {
+  createCdsExamScorerPort,
+} from './application/exam-scorer-factory.ts'
+export {
   ClinicalQualityService,
   type ClinicalQualityServiceOptions,
 } from './application/clinical-quality-service.ts'

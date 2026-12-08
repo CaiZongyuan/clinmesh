@@ -100,6 +100,7 @@ describe('M3.1 L2 Clinical Decision Support (modules/cds) vertical module', () =
       'application/clinical-prompt-card-service.ts',
       'application/clinical-quality-service.ts',
       'application/clinical-score-service.ts',
+      'application/exam-scorer-factory.ts',
       'application/guideline-topic-service.ts',
       'application/inpatient-guideline-advice.ts',
       'domain/clinical-score-helpers.ts',
@@ -121,7 +122,7 @@ describe('M3.1 L2 Clinical Decision Support (modules/cds) vertical module', () =
       /scenario-data\/standard-medications\.ts/,
       /\.\.\/\.\.\/(?:outpatient|inpatient|pharmacy|diagnostics|case-simulation)(?:\/|$)/,
       /\.\.\/(?:outpatient|inpatient|pharmacy|diagnostics|case-simulation)(?:\/|$)/,
-      /\/application\/(?!cds-service|clinical-prompt-card-service|clinical-quality-service|clinical-score-service|guideline-topic-service|inpatient-guideline-advice)/,
+      /\/application\/(?!cds-service|clinical-prompt-card-service|clinical-quality-service|clinical-score-service|exam-scorer-factory|guideline-topic-service|inpatient-guideline-advice)/,
     ]
 
     for (const rel of files) {

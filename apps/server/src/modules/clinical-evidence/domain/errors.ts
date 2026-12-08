@@ -28,7 +28,7 @@ export class DiseasePackRuntimeError extends Error {
   constructor(
     readonly code: string,
     message: string,
-    readonly status: 400 | 403 | 404 | 409 = 409,
+    readonly status: 400 | 403 | 404 | 409 | 503 = 409,
     readonly reason?: string,
   ) {
     super(message)

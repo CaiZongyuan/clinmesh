@@ -24,12 +24,15 @@ import type {
   ingestLocalSourceBatchRequestSchema,
   listIdentityQuarantineQuerySchema,
 } from '@clinmesh/contracts/local-source-ingestion'
+import type { MedicationSafetyRule } from '@clinmesh/contracts/medication-safety'
 import type { FhirObservationLike } from '@clinmesh/core/clinical-fact-ledger'
 import type { z } from 'zod'
 import {
   createPortToken,
   type ActorContext,
+  type ClinMeshDatabase,
   type CommandExecutor,
+  type FhirRepository,
   type RepositoryContext,
 } from '../../kernel/index.ts'
 import {
@@ -183,6 +186,8 @@ export interface ExternalIngestedObservationRecord {
   readonly quarantineCreatedAt: string
 }
 
+export type ExternalEvidenceQueryScope = 'all' | 'ingested-only' | 'visible-history-only'
+
 export interface ExternalEvidenceQueryInput {
   readonly context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>
   readonly subject: {
@@ -193,6 +198,7 @@ export interface ExternalEvidenceQueryInput {
     readonly revisitSourceCaseId?: string | undefined
   }
   readonly asOf?: string | undefined
+  readonly scope?: ExternalEvidenceQueryScope | undefined
 }
 
 export type ExternalEvidenceQueryResult =
@@ -234,13 +240,95 @@ export const EXTERNAL_EVIDENCE_SOURCE_PORT = createPortToken<ExternalEvidenceSou
 
 // ── Consumer-Defined Disease-Pack Exam Scorer Port (provided by cds) ────────
 
-export interface DiseasePackExamScorerPort {
+export interface EphemeralExamScorerInstance {
   outpatientSnapshot(
     context: ActorContext,
     caseId: string,
     referenceCutoffIso?: string,
     enforceAsOfCutoff?: boolean,
   ): ClinicalScoreBundle
+}
+
+export interface EphemeralExamOutpatientCaseSnapshotFacts {
+  readonly caseId: string
+  readonly diagnosticReportId: string | null
+  readonly encounterId: string
+  readonly patientId: string
+  readonly triage: {
+    readonly bloodPressure: { readonly diastolicMmHg: number; readonly systolicMmHg: number }
+    readonly heightCm?: number | undefined
+    readonly observationId: string | null
+    readonly observationVersion: string | null
+    readonly oxygenSaturationPct: number
+    readonly pulseBpm: number
+    readonly recordedAt: string
+    readonly respirationBpm: number
+    readonly temperatureC: number
+    readonly weightKg?: number | undefined
+  } | null
+  readonly visitDate: string
+}
+
+export interface EphemeralExamScorerDeps {
+  readonly commands: CommandExecutor
+  readonly database: ClinMeshDatabase
+  readonly factLedger: {
+    buildInternalLedger(
+      context: ActorContext,
+      subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
+      options?: {
+        readonly asOf?: string | undefined
+        readonly categories?: readonly ClinicalFactCategory[] | undefined
+        readonly includeSuperseded?: boolean | undefined
+        readonly itemCodes?: readonly string[] | undefined
+      },
+    ): ClinicalFactLedger
+    listEligibleIngestedObservations(
+      context: RepositoryContext,
+      patientId: string,
+      asOf?: string,
+    ): ReadonlyArray<{
+      readonly ingestedAt: string
+      readonly observation: FhirObservationLike & {
+        readonly interpretation?: ReadonlyArray<{ readonly coding?: ReadonlyArray<{ readonly code?: string; readonly display?: string }> }>
+        readonly referenceRange?: ReadonlyArray<{ readonly high?: { readonly value?: number }; readonly low?: { readonly value?: number } }>
+      }
+      readonly orderedAt: string | null
+      readonly sourceSystemId: string
+    }>
+  }
+  readonly fhir: FhirRepository
+  readonly outpatientContext: ClinicalEvidenceOutpatientContext & {
+    caseByEncounter(context: ActorContext, encounterId: string): {
+      readonly caseId: string
+      readonly encounterId: string
+      readonly patientId: string
+      readonly status: string
+    }
+    createConflictError(code: 'WORKFLOW_CONFLICT', message: string): Error
+  }
+  readonly readMedication: (
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    catalogItemId: string,
+    options?: { readonly activeOnly?: boolean; readonly medicationKindOnly?: boolean },
+  ) => { readonly code: string; readonly configJson: string; readonly nameZh: string } | undefined
+  readonly readOutpatientCaseSnapshot: (
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ) => EphemeralExamOutpatientCaseSnapshotFacts | undefined
+  readonly readOutpatientTriageChiefComplaint: (
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ) => {
+    readonly chiefComplaint: string
+    readonly observationId: string | null
+    readonly observationVersion: string | null
+  } | undefined
+  readonly standardMedicationSafety: (catalogItemId: string) => MedicationSafetyRule | undefined
+}
+
+export interface DiseasePackExamScorerPort extends EphemeralExamScorerInstance {
+  createEphemeralScorer(deps: EphemeralExamScorerDeps): EphemeralExamScorerInstance
 }
 
 export const DISEASE_PACK_EXAM_SCORER_PORT = createPortToken<DiseasePackExamScorerPort>(
@@ -474,6 +562,7 @@ export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
   attachInpatientSubjectResolver(resolver: InpatientSubjectResolverPort | undefined): void
   attachExternalVisibleHistoryReader(reader: ExternalVisibleHistoryReader | undefined): void
   attachExamScorer(scorer: DiseasePackExamScorerPort | undefined): void
+  verifyStartupActivePacks?(): { readonly demotedPackIds: readonly string[]; readonly verifiedPackIds: readonly string[] }
 }
 
 export const CLINICAL_EVIDENCE_PORT = createPortToken<ClinicalEvidencePort>('clinical-evidence.service', {

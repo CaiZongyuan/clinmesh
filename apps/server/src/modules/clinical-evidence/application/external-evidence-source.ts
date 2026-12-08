@@ -29,11 +29,14 @@ export function createInternalExternalEvidenceSourceProvider(
       visibleHistoryReader = reader
     },
     queryPatientEvidence(input: ExternalEvidenceQueryInput): ExternalEvidenceQueryResult {
-      const rows = options.repository.listEligibleIngestedObservationRows(
-        input.context,
-        input.subject.patientId,
-      )
-      const visibleHistoryRecords = visibleHistoryReader === undefined
+      const scope = input.scope ?? 'all'
+      const rows = scope === 'visible-history-only'
+        ? []
+        : options.repository.listEligibleIngestedObservationRows(
+            input.context,
+            input.subject.patientId,
+          )
+      const visibleHistoryRecords = scope === 'ingested-only' || visibleHistoryReader === undefined
         ? []
         : visibleHistoryReader(input)
 

@@ -83,7 +83,7 @@ React 19 SPA (apps/web: shell/ + 11 features/* · @ui-sdk/react · AppRail · �
 ```text
 L4 智能交互与可选适配层：agent-runtime · optional(voice / fhir-interop / lakehouse / agent-mirage)
 L3 仿真与病例编排层：    case-simulation
-L2 临床核心层：          cds · diagnostics · pharmacy · billing · optional(drg-cn) · outpatient · inpatient
+L2 临床核心层：          clinical-evidence · cds · diagnostics · pharmacy · billing · optional(drg-cn) · outpatient · inpatient
 L1 基础与配置层：        identity · hospital-catalog · data-governance
 L0 薄技术内核 (kernel/)：UnitOfWork · CommandExecutor · FhirRepository · BusinessClock · InTransactionHookRegistry · DomainEventBus · Outbox · table-ownership · ModuleCatalog · RuntimeAssemblyStore · ModuleHost
 ```

@@ -50,7 +50,9 @@ import { ClinicalEvidenceRepository } from '../infra/clinical-evidence-repositor
 import type {
   DsapInpatientHost,
   DsapOutpatientContext,
+  ExternalEvidenceQueryResult,
   ExternalEvidenceSourcePort,
+  ExternalIngestedObservationRecord,
   ExternalVisibleHistoryReader,
   InpatientSubjectResolverPort,
   OutpatientSubjectResolverPort,
@@ -627,10 +629,11 @@ export class ClinicalFactLedgerService {
     const parsedGender = patientSexSchema.safeParse(rawGender)
     const patientSex = parsedGender.success ? parsedGender.data : null
 
-    const localCandidates = this.#loadLocalFhirCandidates(context, subject.patientId, asOf)
+    const externalEvidence = this.#queryExternalEvidenceForSubject(context, subject, asOf)
+    const localCandidates = this.#loadLocalFhirCandidates(context, subject.patientId, asOf, externalEvidence)
     const orderedCandidates = this.#loadOrderedWorkupAndProcedureCandidates(context, subject.patientId, asOf)
     const encounterContextCandidates = this.#loadDischargeAndEncounterContextCandidates(context, subject, asOf)
-    const visibleCandidates = this.#loadVisibleHistoryCandidates(context, subject)
+    const visibleCandidates = this.#transcribeVisibleHistoryRecords(externalEvidence)
     const bedsideCandidates = this.#loadBedsideQuestionnaireCandidates(context, subject.patientId)
     const verifications = this.#loadClinicianVerifications(context, subject.patientId)
 
@@ -882,9 +885,14 @@ export class ClinicalFactLedgerService {
     context: RepositoryContext,
     patientId: string,
     asOf?: string,
+    prefetchedExternalEvidence?: ExternalEvidenceQueryResult,
   ): TranscribedClinicalFactCandidate[] {
     const rawObservations = this.#loadFhirHistoryForPatient(context, 'Observation', patientId) as unknown as FhirObservationLike[]
-    const eligibleIngested = this.listEligibleIngestedObservations(context, patientId, asOf)
+    const eligibleIngested = prefetchedExternalEvidence === undefined
+      ? this.listEligibleIngestedObservations(context, patientId, asOf)
+      : prefetchedExternalEvidence.status === 'ready'
+        ? this.#filterEligibleIngestedObservations(prefetchedExternalEvidence.ingestedObservations, asOf)
+        : []
     const eligibleKeys = new Set(
       eligibleIngested.map(entry => observationVersionKey(entry.observation.id, entry.observation.meta?.versionId)),
     )
@@ -1079,14 +1087,28 @@ export class ClinicalFactLedgerService {
   }> {
     const queryResult = this.#externalEvidenceSource.queryPatientEvidence({
       context,
+      scope: 'ingested-only',
       subject: { kind: 'outpatient', id: patientId, patientId },
       ...(asOf === undefined ? {} : { asOf }),
     })
     if (queryResult.status !== 'ready') {
       return []
     }
-    const rows = queryResult.ingestedObservations
+    return this.#filterEligibleIngestedObservations(queryResult.ingestedObservations, asOf)
+  }
 
+  #filterEligibleIngestedObservations(
+    rows: readonly ExternalIngestedObservationRecord[],
+    asOf?: string,
+  ): ReadonlyArray<{
+    observation: FhirObservationLike & {
+      referenceRange?: ReadonlyArray<{ low?: { value?: number }; high?: { value?: number } }>
+      interpretation?: ReadonlyArray<{ coding?: ReadonlyArray<{ code?: string; display?: string }> }>
+    }
+    sourceSystemId: string
+    ingestedAt: string
+    orderedAt: string | null
+  }> {
     type EligibleEntry = {
       observation: FhirObservationLike & {
         referenceRange?: ReadonlyArray<{ low?: { value?: number }; high?: { value?: number } }>
@@ -1152,35 +1174,40 @@ export class ClinicalFactLedgerService {
       .map(item => item.entry)
   }
 
-  #loadVisibleHistoryCandidates(
+  #queryExternalEvidenceForSubject(
     context: ActorContext,
     subject: { kind: ClinicalFactSubjectKind; id: string; patientId: string },
-  ): TranscribedClinicalFactCandidate[] {
+    asOf?: string,
+  ): ExternalEvidenceQueryResult {
     const scope = { workspaceId: context.workspaceId, epoch: context.epoch }
+    let includeVisibleHistory = true
     let sourceCaseId: string | undefined
     let revisitSourceCaseId: string | undefined
 
     if (subject.kind === 'outpatient') {
-      const outpatientSubject = this.#outpatientSubjectResolver?.resolveOutpatientSubject(scope, subject.id)
       if (this.#outpatientSubjectResolver !== undefined) {
+        const outpatientSubject = this.#outpatientSubjectResolver.resolveOutpatientSubject(scope, subject.id)
         if (outpatientSubject === undefined || outpatientSubject.patientId !== subject.patientId) {
-          return []
+          includeVisibleHistory = false
+        } else {
+          revisitSourceCaseId = outpatientSubject.revisitSourceCaseId
         }
-        revisitSourceCaseId = outpatientSubject.revisitSourceCaseId
       } else {
         const readPatientId = this.#readPort?.findOutpatientCasePatientId(scope, subject.id)
-        if (readPatientId !== undefined && readPatientId !== subject.patientId) {
-          return []
+        if (readPatientId === undefined || readPatientId !== subject.patientId) {
+          includeVisibleHistory = false
+        } else {
+          revisitSourceCaseId = this.#readPort?.findOutpatientCaseSourceId?.(scope, subject.id)
         }
-        revisitSourceCaseId = this.#readPort?.findOutpatientCaseSourceId?.(scope, subject.id)
       }
     } else {
       sourceCaseId = this.#inpatientSubjectResolver?.resolveInpatientSubject(scope, subject.id)?.sourceCaseId
         ?? this.#readPort?.findInpatientAdmissionSourceCaseId(scope, subject.id)
     }
 
-    const queryResult = this.#externalEvidenceSource.queryPatientEvidence({
+    return this.#externalEvidenceSource.queryPatientEvidence({
       context: scope,
+      scope: includeVisibleHistory ? 'all' : 'ingested-only',
       subject: {
         kind: subject.kind,
         id: subject.id,
@@ -1188,7 +1215,13 @@ export class ClinicalFactLedgerService {
         ...(sourceCaseId === undefined ? {} : { sourceCaseId }),
         ...(revisitSourceCaseId === undefined ? {} : { revisitSourceCaseId }),
       },
+      ...(asOf === undefined ? {} : { asOf }),
     })
+  }
+
+  #transcribeVisibleHistoryRecords(
+    queryResult: ExternalEvidenceQueryResult,
+  ): TranscribedClinicalFactCandidate[] {
     if (queryResult.status !== 'ready' || queryResult.visibleHistoryRecords.length === 0) {
       return []
     }
