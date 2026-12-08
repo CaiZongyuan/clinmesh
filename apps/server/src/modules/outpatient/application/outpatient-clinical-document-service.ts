@@ -27,6 +27,7 @@ import { z } from 'zod'
 import {
   provenanceAgents,
   type ActorContext,
+  type CommandEffect,
   type CommandResponse,
   type CommandTransaction,
 } from '../../../kernel/index.ts'
@@ -124,7 +125,9 @@ export class OutpatientClinicalDocumentService {
         }
       }
     }
-    const prescriptionSummary = this.#context.pharmacy.readLegacyDraftPrescriptionSummary(context, caseId)
+    const prescriptionSummary = this.#context.hasPharmacy
+      ? this.#context.pharmacy.readLegacyDraftPrescriptionSummary(context, caseId)
+      : undefined
     if (prescriptionSummary !== undefined) {
       drafts.prescription = prescriptionSummary
     }
@@ -147,17 +150,12 @@ export class OutpatientClinicalDocumentService {
     const primaryDiagnosisConfirmed = diagnosis?.entries.some(entry => entry.role === 'primary') === true
     const documents = this.structuredClinicalDocuments(context, outpatientCase.case_id)
     const signedDocument = documents.at(-1)
-    const requiredReportsAcknowledged = this.#context.diagnostics
-      .openRequestStatuses(context, outpatientCase.case_id)
-      .every(status => status === 'acknowledged')
-    const firstUnacknowledgedReportKind = this.#context.diagnostics
-      .firstUnacknowledgedRequestKind(context, outpatientCase.case_id)
-    const medicationStatus = this.#context.pharmacy.medicationCompletionStatus(
+    const reportClosure = this.#context.reportClosure.evaluate(context, outpatientCase.case_id)
+    const medicationConclusion = this.#context.medicationConclusion.evaluate(
       context,
       outpatientCase.case_id,
     )
-    const medicationConclusionRecorded = medicationStatus.hasIssuedPrescription
-      || medicationStatus.hasNoMedicationConclusion
+    const medicationConclusionRecorded = !medicationConclusion.enforced || medicationConclusion.recorded
     const clinicalDocumentDraft = this.#context.documents.findStructuredDocumentDraft(
       context,
       outpatientCase.case_id,
@@ -173,23 +171,19 @@ export class OutpatientClinicalDocumentService {
     const hasPendingDiagnosisDraft = diagnosisState?.draft_json !== null
       && diagnosisState?.draft_json !== undefined
       && storedDiagnosisDraftContentSchema.parse(JSON.parse(diagnosisState.draft_json)).entries.length > 0
-    const pendingInvestigationDraftTarget = this.#context.diagnostics.pendingInvestigationDraftTarget(
-      context,
-      outpatientCase.case_id,
-    )
     return evaluateEncounterCompletionGate({
       encounterId,
       encounterStatus: encounter.status,
       encounterVersion: encounter.meta.versionId,
       primaryDiagnosisConfirmed,
       signedDocumentContent: signedDocument?.content,
-      requiredReportsAcknowledged,
-      firstUnacknowledgedReportKind,
+      requiredReportsAcknowledged: reportClosure.allClosed,
+      firstUnacknowledgedReportKind: reportClosure.firstUnclosedKind,
       medicationConclusionRecorded,
       hasPendingDocumentDraft,
-      pendingInvestigationDraftTarget,
+      pendingInvestigationDraftTarget: reportClosure.pendingDraftTarget,
       hasPendingDiagnosisDraft,
-      hasPendingMedicationDraft: medicationStatus.hasDraft,
+      hasPendingMedicationDraft: medicationConclusion.hasPendingDraft,
     })
   }
 
@@ -245,16 +239,18 @@ export class OutpatientClinicalDocumentService {
         )
       }
       const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
-      const quality = this.#context.cds.enforceClinicalQuality(input.context, {
-        check: this.#context.cds.evaluateOutpatientCompletionQuality(input.context, {
-          caseId: outpatientCase.case_id,
-          encounterId: input.encounterId,
-        }),
-        operation: 'encounter.complete',
-        override: input.clinicalOverride,
-        patientId: outpatientCase.patient_id,
-        subjectReference: expectedReference,
-      })
+      const quality = this.#context.hasCds
+        ? this.#context.cds.enforceClinicalQuality(input.context, {
+            check: this.#context.cds.evaluateOutpatientCompletionQuality(input.context, {
+              caseId: outpatientCase.case_id,
+              encounterId: input.encounterId,
+            }),
+            operation: 'encounter.complete',
+            override: input.clinicalOverride,
+            patientId: outpatientCase.patient_id,
+            subjectReference: expectedReference,
+          })
+        : { effects: [] as CommandEffect[], receipt: undefined }
       const encounter = encounterCompletionResourceSchema.parse(
         transaction.fhir.read(input.context, 'Encounter', input.encounterId),
       )
@@ -269,6 +265,34 @@ export class OutpatientClinicalDocumentService {
           },
         }, encounter.meta.versionId),
       )
+      if (
+        !this.#context.requiresLocalPayment
+        && this.#context.hasPharmacy
+        && outpatientCase.status !== 'awaiting-dispense'
+        && outpatientCase.status !== 'completed'
+        && this.#context.pharmacy.hasActiveUndispensedPrescription(input.context, outpatientCase.case_id)
+      ) {
+        const conclusion = this.#context.pharmacy.medicationConclusionState(input.context, outpatientCase.case_id)
+        const prescription = conclusion?.prescription
+        const isExternalElectronic = prescription?.items.every(
+          item => item.referenceProduct !== undefined,
+        ) === true
+        if (prescription !== undefined && !isExternalElectronic) {
+          this.#context.cases.updateCaseStatus(input.context, {
+            caseId: outpatientCase.case_id,
+            status: 'awaiting-dispense',
+            updatedAt: completedAt,
+          })
+          transaction.enqueue({
+            dedupKey: `pharmacy-ready:${outpatientCase.case_id}:${prescription.id}`,
+            kind: 'pharmacy.ready',
+            payload: {
+              caseId: outpatientCase.case_id,
+              prescriptionId: prescription.id,
+            },
+          })
+        }
+      }
       return {
         data: {
           completedAt,
@@ -847,27 +871,30 @@ export class OutpatientClinicalDocumentService {
           ),
         )
       }
+      const requiresLocalPayment = this.#context.requiresLocalPayment
       const chargeItemId = uuidv7()
       const chargeId = uuidv7()
-      const chargeItem = transaction.fhir.create(input.context, {
-        resourceType: 'ChargeItem',
-        id: chargeItemId,
-        status: 'billable',
-        code: { text: `Prescription ${prescription.prescription_number}` },
-        subject: { reference: `Patient/${preview.patient_id}` },
-        encounter: { reference: `Encounter/${preview.encounter_id}` },
-        account: [{ reference: `Account/${preview.account_id}` }],
-        occurrenceDateTime: now,
-        quantity: { value: medicationRows.reduce((total, medication) => total + medication.quantity, 0) },
-        ...(new Set(medicationRows.map(medication => medication.price_fen)).size === 1
-          ? {
-              unitPriceComponent: {
-                amount: { currency: 'CNY', value: (medicationRows[0]?.price_fen ?? 0) / 100 },
-              },
-            }
-          : {}),
-        totalPriceComponent: { amount: { currency: 'CNY', value: medicationTotalFen / 100 } },
-      }, { sourceModule: 'billing' })
+      const chargeItem = requiresLocalPayment
+        ? transaction.fhir.create(input.context, {
+            resourceType: 'ChargeItem',
+            id: chargeItemId,
+            status: 'billable',
+            code: { text: `Prescription ${prescription.prescription_number}` },
+            subject: { reference: `Patient/${preview.patient_id}` },
+            encounter: { reference: `Encounter/${preview.encounter_id}` },
+            account: [{ reference: `Account/${preview.account_id}` }],
+            occurrenceDateTime: now,
+            quantity: { value: medicationRows.reduce((total, medication) => total + medication.quantity, 0) },
+            ...(new Set(medicationRows.map(medication => medication.price_fen)).size === 1
+              ? {
+                  unitPriceComponent: {
+                    amount: { currency: 'CNY', value: (medicationRows[0]?.price_fen ?? 0) / 100 },
+                  },
+                }
+              : {}),
+            totalPriceComponent: { amount: { currency: 'CNY', value: medicationTotalFen / 100 } },
+          }, { sourceModule: 'billing' })
+        : undefined
       const compositionId = uuidv7()
       const composition = transaction.fhir.createImmutable(input.context, {
         resourceType: 'Composition',
@@ -941,17 +968,24 @@ export class OutpatientClinicalDocumentService {
           end: now,
         },
       }, task.meta?.versionId ?? '1')
-      this.#context.billing.recordOutpatientPrescriptionCharge(input.context, {
-        chargeId,
-        caseId: preview.case_id,
-        accountId: preview.account_id,
-        chargeItemId,
-        sourceReference: `Prescription/${preview.prescription_id}`,
-        quantity: medicationRows.reduce((total, medication) => total + medication.quantity, 0),
-        unitPriceFen: medicationRows.length === 1 ? medicationRows[0]?.price_fen ?? 0 : medicationTotalFen,
-        totalFen: medicationTotalFen,
-        createdAt: now,
-      })
+      if (requiresLocalPayment) {
+        this.#context.billing.recordOutpatientPrescriptionCharge(input.context, {
+          chargeId,
+          caseId: preview.case_id,
+          accountId: preview.account_id,
+          chargeItemId,
+          sourceReference: `Prescription/${preview.prescription_id}`,
+          quantity: medicationRows.reduce((total, medication) => total + medication.quantity, 0),
+          unitPriceFen: medicationRows.length === 1 ? medicationRows[0]?.price_fen ?? 0 : medicationTotalFen,
+          totalFen: medicationTotalFen,
+          createdAt: now,
+        })
+      }
+      const nextCaseStatus = requiresLocalPayment
+        ? 'awaiting-medication-payment' as const
+        : this.#context.hasPharmacy
+          ? 'awaiting-dispense' as const
+          : 'completed' as const
       const documentId = uuidv7()
       this.#context.documents.insertSignedClinicalDocument(input.context, {
         documentId,
@@ -965,22 +999,32 @@ export class OutpatientClinicalDocumentService {
       this.#context.documents.consumeLegacySignPreview(input.context, input.previewId, now)
       this.#context.cases.updateCaseStatus(input.context, {
         caseId: preview.case_id,
-        status: 'awaiting-medication-payment',
+        status: nextCaseStatus,
         updatedAt: now,
         expectedStatus: 'revisit-draft',
       })
+      if (!requiresLocalPayment && this.#context.hasPharmacy) {
+        transaction.enqueue({
+          dedupKey: `pharmacy:${preview.prescription_id}`,
+          kind: 'pharmacy.ready',
+          payload: {
+            caseId: preview.case_id,
+            prescriptionId: preview.prescription_id,
+          },
+        })
+      }
       this.#context.cases.markRegistrationCompleted(input.context, preview.case_id)
-      const created = [chargeItem, composition, bundle, provenance]
+      const created = [...(chargeItem === undefined ? [] : [chargeItem]), composition, bundle, provenance]
       const updated = [signedCondition, ...signedMedicationRequests, completedEncounter, completedTask]
       return {
         data: {
           bundleId,
-          chargeItemId,
+          ...(requiresLocalPayment ? { chargeItemId } : {}),
           compositionId,
           encounterId: input.encounterId,
           encounterVersion: completedEncounter.meta?.versionId ?? '7',
           provenanceId,
-          status: 'awaiting-medication-payment' as const,
+          status: nextCaseStatus,
         },
         effects: [
           ...created.map(resource => ({
@@ -1695,7 +1739,9 @@ export class OutpatientClinicalDocumentService {
     const conditionId = revisit === undefined
       ? undefined
       : revisitDraftContentSchema.parse(JSON.parse(revisit.content_json)).conditionId
-    const medicationRequestIds = this.#context.pharmacy.listCasePrescriptionMedicationRequestIds(context, caseId)
+    const medicationRequestIds = this.#context.hasPharmacy
+      ? this.#context.pharmacy.listCasePrescriptionMedicationRequestIds(context, caseId)
+      : []
     return [
       `Encounter/${encounterId}`,
       ...(taskId === null ? [] : [`Task/${taskId}`]),

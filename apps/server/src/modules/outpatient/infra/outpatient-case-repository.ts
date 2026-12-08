@@ -377,6 +377,8 @@ export class OutpatientCaseRepository {
       departmentId: string
       locationId: string
       initialTaskId: string
+      doctorTaskId?: string | null | undefined
+      status?: 'awaiting-triage' | 'awaiting-doctor' | 'first-visit' | undefined
       now: string
     },
   ): void {
@@ -384,8 +386,8 @@ export class OutpatientCaseRepository {
       INSERT INTO outpatient_case (
         workspace_id, epoch, case_id, scenario_run_id, patient_id,
         registration_id, encounter_id, account_id, department_id, location_id,
-        initial_task_id, status, arrived_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'awaiting-triage', ?, ?)
+        initial_task_id, doctor_task_id, status, arrived_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       context.workspaceId,
       context.epoch,
@@ -398,6 +400,8 @@ export class OutpatientCaseRepository {
       input.departmentId,
       input.locationId,
       input.initialTaskId,
+      input.doctorTaskId ?? null,
+      input.status ?? 'awaiting-triage',
       input.now,
       input.now,
     )
@@ -423,14 +427,38 @@ export class OutpatientCaseRepository {
       encounterId: string
       visitTypeId: string
       visitDate: string
+      status?: 'registered' | 'triaged' | 'in-progress' | undefined
+      intakeSource?: 'registrar' | 'direct-intake' | 'external-sync' | 'return-window' | undefined
       createdAt: string
     },
   ): void {
+    if (input.intakeSource === undefined || input.intakeSource === 'registrar') {
+      // 常规窗口挂号省略 intake_source，利用表定义 DEFAULT 'registrar' 同时兼容旧库切换前基线表结构。
+      this.#database.driver.prepare(`
+        INSERT INTO registration (
+          workspace_id, epoch, registration_id, case_id, registration_number,
+          patient_id, encounter_id, visit_type_id, visit_date, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        context.workspaceId,
+        context.epoch,
+        input.registrationId,
+        input.caseId,
+        input.registrationNumber,
+        input.patientId,
+        input.encounterId,
+        input.visitTypeId,
+        input.visitDate,
+        input.status ?? 'registered',
+        input.createdAt,
+      )
+      return
+    }
     this.#database.driver.prepare(`
       INSERT INTO registration (
         workspace_id, epoch, registration_id, case_id, registration_number,
-        patient_id, encounter_id, visit_type_id, visit_date, status, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'registered', ?)
+        patient_id, encounter_id, visit_type_id, visit_date, status, intake_source, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       context.workspaceId,
       context.epoch,
@@ -441,6 +469,8 @@ export class OutpatientCaseRepository {
       input.encounterId,
       input.visitTypeId,
       input.visitDate,
+      input.status ?? 'registered',
+      input.intakeSource,
       input.createdAt,
     )
   }
@@ -802,6 +832,20 @@ export class OutpatientCaseRepository {
     this.#database.driver.prepare(`
       UPDATE outpatient_case
       SET status = 'awaiting-lab-payment', service_request_id = ?,
+        version = version + 1, updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND status = 'first-visit'
+    `).run(serviceRequestId, updatedAt, context.workspaceId, context.epoch, caseId)
+  }
+
+  markCaseAwaitingLis(
+    context: RepositoryContext,
+    caseId: string,
+    serviceRequestId: string,
+    updatedAt: string,
+  ): void {
+    this.#database.driver.prepare(`
+      UPDATE outpatient_case
+      SET status = 'awaiting-lis', service_request_id = ?,
         version = version + 1, updated_at = ?
       WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND status = 'first-visit'
     `).run(serviceRequestId, updatedAt, context.workspaceId, context.epoch, caseId)

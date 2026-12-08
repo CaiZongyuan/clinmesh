@@ -15,11 +15,25 @@ Use `registrationNumber` from the queue or case DTO to identify this visit. A `n
 clinmesh doctor queue list
 clinmesh doctor queue list --view waiting
 clinmesh doctor queue list --view active
+clinmesh outpatient case direct-intake --input @direct-intake.json --idempotency-key <key>
 clinmesh doctor case get --case-id <case-id>
 clinmesh doctor case history search --case-id <case-id> --source local-completed --page 1 --page-size 10
 clinmesh doctor case history read --case-id <case-id> --source local-completed --entry-id <entry-id>
 clinmesh encounter consultation ask --input @question.json --idempotency-key <key>
 clinmesh encounter consultation retry-reply --input @reply-retry.json --idempotency-key <retry-intent-key>
+```
+
+门诊直入接诊（`outpatient.case.direct-intake`，`risk: 'write'`，`identities: ['human', 'system']`）供授权门诊医生（`outpatient-doctor`）或受控入站数据流系统主体在单事务内创建免挂号费挂号记录（含受控 `intakeSource`）、`Encounter`、`Account`、初始任务、动态绑定目标责任执业角色（`targetPractitionerRoleId`）的医生任务、内核 `clinical_request_context` 与初始问诊记录，直接进入 `awaiting-doctor` 或 `first-visit` 状态且绝不写收费表。`intakeSource: "external-sync"` 仅允许系统主体调用（人类门诊医生提交返回 `403 ROLE_NOT_ALLOWED`）；`direct-intake.json` 合成示例：
+
+```json
+{
+  "patientId": "synthetic-patient",
+  "patientVersion": "1",
+  "departmentId": "department-general-medicine",
+  "locationId": "location-outpatient-doctor",
+  "intakeSource": "direct-intake",
+  "initialStatus": "awaiting-doctor"
+}
 ```
 
 Read `consultation.replyAttempt` and the original Command receipt after an interrupted response. An `executing` attempt keeps its original deadline and model, including when another retry key joins it. The same ask/retry key replays its saved reply or terminal `failed`/`unknown` outcome without new inference. Missing or outdated persona bindings retain `CONSULTATION_CASE_NOT_FOUND` (404) or `CONSULTATION_PERSONA_OUTDATED` (409), respectively, including on replay; restore a valid persona binding before an explicit new retry. Only an explicit clinician retry after termination uses a new retry intent key; follow the [consultation recovery reference](references/clinical-workflows.md#consultation-and-diagnosis) before recovering an unanswered turn.
@@ -70,7 +84,7 @@ clinmesh prescription withdraw --input @withdrawal.json --idempotency-key <key>
 
 ## Laboratory and services
 
-独立门诊检验、放射、病理和功能检查申请在保存草稿后，正式签发前必须已完成首版结构化病历正式电子签名（否则以 `CLINICAL_DOCUMENT_UNSIGNED` 拒绝）并已确认至少一条主诊断（否则以 `DIAGNOSIS_UNCONFIRMED` 拒绝），同时审阅当前服务的 `outpatientBilling` 价格、币种、单位、来源和版本；缺价仍可保存草稿，正式开立以 `CATALOG_CONFLICT` 拒绝并保留草稿，刷新目录后重新审阅。医生页面清单的 `reviewedService` 保留已审阅服务与价格，变更后须显式重新审阅；该确认接口没有 CLI 或 Agent Grant。开立产生原申请的唯一费用，足额确定资金后才放行。取消、重试和历史免费申请按[独立检查收费与取消步骤](references/clinical-workflows.md#outpatient-investigation-billing-and-cancellation)处理。
+独立门诊检验、放射、病理和功能检查申请在保存草稿后，正式签发前必须已完成首版结构化病历正式电子签名（否则以 `CLINICAL_DOCUMENT_UNSIGNED` 拒绝）并已确认至少一条主诊断（否则以 `DIAGNOSIS_UNCONFIRMED` 拒绝）。收费门禁按生效策略执行（仅由范围与配置决定，与世界模式无关）：全院范围启用收费模块且策略为 `required` 时，须审阅当前服务的 `outpatientBilling` 价格、币种、单位、来源和版本（缺价仍可保存草稿，正式开立以 `CATALOG_CONFLICT` 拒绝并保留草稿，刷新目录后重新审阅），开立产生原申请的唯一费用，足额确定资金后才放行；医生页面清单的 `reviewedService` 保留已审阅服务与价格，变更后须显式重新审阅，该确认接口没有 CLI 或 Agent Grant。策略为 `external` 或 `waived`（以及专科轻切面 `specialist-lite`）时不出现内置缴费状态：收费模块启用时写入无收费项放行记录并直接入队受理，收费模块关闭时经 `payment-gate-policy` 端口直接放行且不跨模块写收费表。取消、重试和历史免费申请按[独立检查收费与取消步骤](references/clinical-workflows.md#outpatient-investigation-billing-and-cancellation)处理。
 
 Laboratory draft, issue, cancellation, generation retry and report acknowledgement are separate states. Search the current case laboratory catalog before saving a draft; every returned item is an active, doctor-orderable Hospital Laboratory Service carrying its `specimen` and optional structured `specimenContainer` (tube cap color, container name, specimen category, collection requirement, and `mergeable` flag), and all 15 `laboratory-cn` panels and atomic tests ship with positive default synthetic outpatient prices. Use its Hospital Service ID and current versioned report definition. Quantitative result definitions expose optional `criticalMinimum` and `criticalMaximum` bounds, and quantitative report results (including `doctor completed-cases get`) expose an optional boolean `critical` flag separate from `interpretation`. A global Reference Concept is terminology, not an orderable service, and cannot be submitted as the catalog item. Only acknowledge a signed current report. Report correction requires an administrator `evaluation` Grant in `sandbox` (or a human administrator session), recomputes `interpretation` and `critical` against the frozen definition, and creates a new immutable report chain. Other Hospital Service order and completion operations use their current ServiceRequest versions.
 
@@ -189,7 +203,9 @@ Use independent lifecycle Commands. A document preview binds the current draft a
 
 Draft saves accept empty fields while collecting history; keep required keys and read the current draft version before saving. Preserve field text exactly, including whitespace and punctuation. An identical save advances the draft version. History fields `familyHistory`, `allergyHistory`, `menstrualHistory` and `obstetricHistory` allow empty or missing draft values meaning not recorded; `menstrualHistory` and `obstetricHistory` follow the server `clinicalHistory.requiredFields` policy when signing or revising.
 
-A valid cancel-only Agent Grant can cancel a signing preparation (`encounter.clinical-document.sign.cancel` is the sole `command` operation retaining `identities: ['agent', 'human']`, so an `assist` Grant may invoke it in `sandbox` or `live`). All other doctor `mode: 'command'` and `mode: 'draft'` writes have `identities: ['human']`, so direct Agent CLI writes require an explicit `evaluation` Grant in `sandbox` (before sending business HTTP requests, the CLI locally pre-checks `worldMode`, Grant allowlist, and `purpose` from trusted context in fixed order and rejects at exit code `3` with `OPERATION_WORLD_NOT_ALLOWED`, `OPERATION_NOT_ALLOWED`, or `OPERATION_IDENTITY_NOT_ALLOWED`; `assist` Grants reject issuance or allowlisted writes with `403 OPERATION_IDENTITY_NOT_ALLOWED` and ungranted calls with `403 OPERATION_NOT_ALLOWED`; in `live`, `evaluation` tokens fail with `401 AGENT_TOKEN_INVALID`, and `sandbox`-only `encounter.consultation.{ask,reply.retry}` reject locally at exit code `3` and at the server gateway with `403 OPERATION_WORLD_NOT_ALLOWED`). Recovery remains bound to that exact Grant. Follow the [clinical workflow reference](references/clinical-workflows.md#clinical-document-and-completion) for preparation, cancellation and receipt recovery.
+A valid cancel-only Agent Grant can cancel a signing preparation (`encounter.clinical-document.sign.cancel` is the sole `command` operation retaining `identities: ['agent', 'human']`, so an `assist` Grant may invoke it in `sandbox` or `live`), while `outpatient.case.direct-intake` has `identities: ['human', 'system']` (outpatient doctors and inbound data-feed system principals; never callable by Agents). All other doctor `mode: 'command'` and `mode: 'draft'` writes have `identities: ['human']`, so direct Agent CLI writes require an explicit `evaluation` Grant in `sandbox` (before sending business HTTP requests, the CLI locally pre-checks `worldMode`, Grant allowlist, and `purpose` from trusted context in fixed order and rejects at exit code `3` with `OPERATION_WORLD_NOT_ALLOWED`, `OPERATION_NOT_ALLOWED`, or `OPERATION_IDENTITY_NOT_ALLOWED`; `assist` Grants reject issuance or allowlisted writes with `403 OPERATION_IDENTITY_NOT_ALLOWED` and ungranted calls with `403 OPERATION_NOT_ALLOWED`; in `live`, `evaluation` tokens fail with `401 AGENT_TOKEN_INVALID`, and `sandbox`-only `encounter.consultation.{ask,reply.retry}` reject locally at exit code `3` and at the server gateway with `403 OPERATION_WORLD_NOT_ALLOWED`). Recovery remains bound to that exact Grant. Follow the [clinical workflow reference](references/clinical-workflows.md#clinical-document-and-completion) for preparation, cancellation and receipt recovery.
+
+`encounter.completion.preview` 与 `encounter.complete` 经**用药结论端口**（内置提供方覆盖本院处方／国家外延处方或无需用药结论，关闭药房模块时默认不阻断，预留外部签批指令扩展点）与**报告闭环扩展点**（内置提供方覆盖报告已出且已阅，预留在途检查结果闭环任务扩展点）评估完诊七项门禁。
 
 ```bash
 clinmesh encounter clinical-document draft set --input @document.json --idempotency-key <key>

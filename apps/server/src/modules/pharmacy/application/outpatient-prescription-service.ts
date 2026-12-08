@@ -88,6 +88,7 @@ export interface OutpatientPrescriptionServiceOptions {
   readonly fhir: FhirRepository
   readonly outpatientContext: PharmacyOutpatientContextPort
   readonly repository: PharmacyRepository
+  readonly isLocalPaymentRequired?: (() => boolean) | undefined
 }
 
 interface CodedWorkflowLikeError extends Error {
@@ -119,6 +120,7 @@ export class OutpatientPrescriptionService {
   readonly #fhir: FhirRepository
   readonly #outpatient: PharmacyOutpatientContextPort
   readonly #repository: PharmacyRepository
+  readonly #isLocalPaymentRequired: () => boolean
 
   constructor(options: OutpatientPrescriptionServiceOptions) {
     this.#billing = options.billing
@@ -129,6 +131,7 @@ export class OutpatientPrescriptionService {
     this.#fhir = options.fhir
     this.#outpatient = options.outpatientContext
     this.#repository = options.repository
+    this.#isLocalPaymentRequired = options.isLocalPaymentRequired ?? (() => true)
   }
 
   #workflowError(
@@ -313,7 +316,7 @@ export class OutpatientPrescriptionService {
               prescription.status === 'signed' || prescription.status === 'paid'
             )
             && !this.prescriptionHasDispensedQuantity(context, prescription.id)
-            && !this.#billing.prescriptionHasUnsettledFunds(context, prescription.id),
+            && (!this.#isLocalPaymentRequired() || !this.#billing.prescriptionHasUnsettledFunds(context, prescription.id)),
         }
     const noMedication = this.noMedicationConclusion(context, caseId)
     if (completedPrescription === undefined && noMedication === undefined) return undefined
@@ -1012,7 +1015,7 @@ export class OutpatientPrescriptionService {
     })
     const isExternalPrescription = medications.every(medication => medication.external)
     let chargeEffect: { kind: 'created'; reference: string; versionId: string } | undefined
-    if (!isExternalPrescription) {
+    if (!isExternalPrescription && this.#isLocalPaymentRequired()) {
       const medicationTotalFen = medications.reduce(
         (total, medication) => total + medication.catalog.price_fen * medication.quantity,
         0,
@@ -1327,7 +1330,7 @@ export class OutpatientPrescriptionService {
           },
         )
       }
-      if (this.#billing.prescriptionHasUnsettledFunds(input.context, input.prescriptionId)) {
+      if (this.#isLocalPaymentRequired() && this.#billing.prescriptionHasUnsettledFunds(input.context, input.prescriptionId)) {
         throw this.#workflowError(
           'WORKFLOW_CONFLICT',
           'The prescription cannot be withdrawn with active insurance allocations or unresolved or partially collected payments; cancel its insurance settlement first',
@@ -1438,10 +1441,12 @@ export class OutpatientPrescriptionService {
       return { items: [], page: input.page, pageSize: input.pageSize, total: 0 }
     }
     const caseStatus = input.status === 'pending' ? 'awaiting-dispense' : 'completed'
-    const prescriptionStatus = input.status === 'pending' ? 'paid' : 'dispensed'
-    const candidatePrescriptions = this.#repository.listNonWithdrawnPrescriptionsByStatus(
+    const candidateStatuses: readonly ('signed' | 'paid' | 'dispensed')[] = input.status === 'pending'
+      ? (this.#isLocalPaymentRequired() ? ['paid'] : ['signed', 'paid'])
+      : ['dispensed']
+    const candidatePrescriptions = this.#repository.listNonWithdrawnPrescriptionsByStatuses(
       input.context,
-      prescriptionStatus,
+      candidateStatuses,
     )
     if (candidatePrescriptions.length === 0) {
       return { items: [], page: input.page, pageSize: input.pageSize, total: 0 }
@@ -1578,10 +1583,14 @@ export class OutpatientPrescriptionService {
       const caseRow = prescription === undefined
         ? undefined
         : this.#outpatient.readCaseById(input.context, prescription.case_id)
+      const statusEligible = prescription !== undefined && (
+        prescription.status === 'paid'
+        || (!this.#isLocalPaymentRequired() && prescription.status === 'signed')
+      )
       if (
         prescription === undefined
         || caseRow === undefined
-        || prescription.status !== 'paid'
+        || !statusEligible
         || caseRow.status !== 'awaiting-dispense'
         || prescription.version !== input.expectedPrescriptionVersion
         || prescription.withdrawal_id !== null
@@ -1612,6 +1621,7 @@ export class OutpatientPrescriptionService {
         input.context,
         input.prescriptionId,
         input.expectedPrescriptionVersion,
+        prescription.status === 'signed' ? 'signed' : 'paid',
       )
       if (!updated) {
         throw this.#workflowError('WORKFLOW_CONFLICT', 'The prescription changed during review')
@@ -1676,10 +1686,14 @@ export class OutpatientPrescriptionService {
       const caseRow = prescription === undefined
         ? undefined
         : this.#outpatient.readCaseById(input.context, prescription.case_id)
+      const statusEligible = prescription !== undefined && (
+        prescription.status === 'paid'
+        || (!this.#isLocalPaymentRequired() && prescription.status === 'signed')
+      )
       if (
         prescription === undefined
         || caseRow === undefined
-        || prescription.status !== 'paid'
+        || !statusEligible
         || prescription.review_id === null
         || caseRow.status !== 'awaiting-dispense'
         || prescription.version !== input.expectedPrescriptionVersion
@@ -1816,11 +1830,13 @@ export class OutpatientPrescriptionService {
         })
         return medicationDispense
       })
+      const currentPrescriptionStatus = prescription.status === 'signed' ? 'signed' as const : 'paid' as const
       const updated = this.#repository.updatePaidPrescriptionStatus(
         input.context,
         input.prescriptionId,
-        dispenseStatus === 'completed' ? 'dispensed' : 'paid',
+        dispenseStatus === 'completed' ? 'dispensed' : currentPrescriptionStatus,
         input.expectedPrescriptionVersion,
+        currentPrescriptionStatus,
       )
       if (!updated) {
         throw this.#workflowError('WORKFLOW_CONFLICT', 'The prescription changed concurrently')

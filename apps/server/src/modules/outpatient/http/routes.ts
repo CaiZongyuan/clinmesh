@@ -12,6 +12,7 @@ import {
   completeHospitalServiceRequestSchema,
   confirmClinicalVisitKindRequestSchema,
   confirmDiagnosisRequestSchema,
+  directIntakeRequestSchema,
   doctorQueueViewSchema,
   orderHospitalServiceRequestSchema,
   previewClinicalDocumentSignRequestSchema,
@@ -281,6 +282,21 @@ export function createOutpatientRouter(deps: OutpatientRouterDeps): Hono {
         expectedVersions: body.expectedVersions,
         idempotencyKey: requestIdempotencyKey(context),
         registration: body.input,
+      }))
+    } catch (error) {
+      return outpatientErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/outpatient/cases/actions/direct-intake', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = directIntakeRequestSchema.parse(await context.req.json())
+      return context.json(outpatient.directIntake({
+        context: await actor(context),
+        expectedVersions: body.expectedVersions,
+        idempotencyKey: requestIdempotencyKey(context),
+        intake: body.input,
       }))
     } catch (error) {
       return outpatientErrorResponse(context, error)

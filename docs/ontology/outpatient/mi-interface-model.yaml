@@ -80,6 +80,77 @@ interfaces:
         message: expectedCaseRevision 已过期或病例已被其他挂号员受理。
         handlingStrategy: 刷新待挂号病例列表，不盲目用新键重试。
 
+  - interfaceId: INTF-HIS-OUTPATIENT-DIRECT-INTAKE
+    name: HIS Command API — 门诊直入接诊
+    direction: PROVIDED
+    providerSystem: ClinMesh HIS Server
+    consumerSystem: Doctor Workbench, Inbound Sync Pipeline & Controlled CLI
+    interfaceCategory: COMMAND
+    businessPurpose: 供授权门诊医生或入站数据流系统主体单事务创建免挂号费挂号、就诊、动态绑定目标责任角色的医生任务、内核 clinical_request_context 与初始问诊记录，零收费写入。
+    invokeScenario: 专科轻切面或复诊窗口由门诊医生直入接诊，或入站系统主体以 external-sync 同步外部患者进入候诊/首诊队列。
+    protocol: REST
+    format: JSON
+    authMethod: SESSION_COOKIE_OR_SYSTEM_PRINCIPAL_WITH_IDEMPOTENCY_KEY
+    timeoutMs: 1000
+    idempotency: IDEMPOTENT
+    contractNote: "对应 hisOperationCatalog 的 outpatient.case.direct-intake（identities: ['human', 'system'], risk: 'write'），external-sync 来源仅允许系统主体调用。"
+    relatedBehaviorRef: BEH-OUTPATIENT-DIRECT-INTAKE
+    relatedEntityRef: AGG-REGISTRATION
+    relatedEventRef: EVT-DIRECT-INTAKE-CREATED
+    inputFields:
+      - name: patientId
+        label: 患者主索引标识
+        type: String
+        required: true
+        mappedRef: Registration.patientId
+      - name: departmentId
+        label: 科室标识
+        type: String
+        required: true
+        mappedRef: Registration.departmentId
+      - name: locationId
+        label: 诊室标识
+        type: String
+        required: true
+        mappedRef: Registration.locationId
+      - name: intakeSource
+        label: 直入来源
+        type: String
+        required: false
+        mappedRef: Registration.intakeSource
+      - name: targetPractitionerRoleId
+        label: 目标责任执业角色
+        type: String
+        required: false
+    outputFields:
+      - name: caseId
+        label: 门诊病例标识
+        type: String
+        required: true
+      - name: registrationId
+        label: 挂号记录标识
+        type: String
+        required: true
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: responsiblePractitionerRoleId
+        label: 已绑定责任执业角色
+        type: String
+        required: true
+    returnRules:
+      - code: "200"
+        scenario: 直入接诊成功或同幂等键无写重放
+        httpStatus: 200
+        message: 返回单事务创建的免挂号费挂号、就诊、医生任务与责任绑定。
+        handlingStrategy: 医生工作台直接打开病例或刷新待诊队列。
+      - code: ROLE_NOT_ALLOWED
+        scenario: 非门诊医生越权调用或人类角色尝试 external-sync 来源
+        httpStatus: 403
+        message: 门诊直入接诊仅允许授权门诊医生或入站系统主体调用，external-sync 仅限系统主体。
+        handlingStrategy: 拒绝写入并记录失败审计事件。
+
   - interfaceId: INTF-HIS-ISSUE-PRESCRIPTION
     name: HIS Command API — 门诊单源处方签发
     direction: PROVIDED

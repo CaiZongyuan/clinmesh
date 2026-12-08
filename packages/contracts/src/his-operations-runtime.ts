@@ -229,6 +229,8 @@ import {
   correctLaboratoryReportRequestSchema,
   correctLaboratoryReportResponseSchema,
   createPatientResponseSchema,
+  directIntakeInputSchema,
+  directIntakeResponseSchema,
   deletePrescriptionDraftRequestSchema,
   deleteLaboratoryRequestDraftRequestSchema,
   diagnosisDraftResponseSchema,
@@ -363,6 +365,10 @@ const registrationCreateInputSchema = z.object({
   patientVersion: z.string().regex(/^\d+$/),
   visitDate: z.iso.date(),
   visitTypeId: z.string().min(1),
+}).strict()
+
+const directIntakeOperationInputSchema = directIntakeInputSchema.extend({
+  patientVersion: z.string().regex(/^\d+$/),
 }).strict()
 
 const startSyntheticCaseOperationInputSchema = startSyntheticCaseRequestSchema.extend({
@@ -844,6 +850,10 @@ const bodyEncoders = {
   ),
   'registration.create': (rawInput: unknown) => {
     const { patientVersion, ...input } = registrationCreateInputSchema.parse(rawInput)
+    return commandBody({ [`Patient/${input.patientId}`]: patientVersion }, input)
+  },
+  'outpatient.case.direct-intake': (rawInput: unknown) => {
+    const { patientVersion, ...input } = directIntakeOperationInputSchema.parse(rawInput)
     return commandBody({ [`Patient/${input.patientId}`]: patientVersion }, input)
   },
   'registration.synthetic-case.start': (rawInput: unknown) => {
@@ -1476,6 +1486,15 @@ const rawOperationRuntimeDefinitions = [
     id: 'registration.create',
     input: registrationCreateInputSchema,
     output: registrationResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/outpatient/cases/actions/direct-intake',
+    },
+    id: 'outpatient.case.direct-intake',
+    input: directIntakeOperationInputSchema,
+    output: directIntakeResponseSchema,
   },
   {
     http: {

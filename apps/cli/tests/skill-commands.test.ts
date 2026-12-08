@@ -1507,6 +1507,8 @@ it('documents sandbox evaluation-only Agent direct-write boundaries across all 8
       expect(operation.identities, operation.id).toEqual(['agent', 'human'])
     } else if (operation.id === 'encounter.clinical-document.sign.cancel') {
       expect(operation.identities, operation.id).toEqual(['agent', 'human'])
+    } else if (operation.id === 'outpatient.case.direct-intake') {
+      expect(operation.identities, operation.id).toEqual(['human', 'system'])
     } else {
       expect(operation.identities, operation.id).toEqual(['human'])
     }
@@ -1730,5 +1732,45 @@ it('documents identity.staff-account.* under clinmesh-administrator and blocks a
       expect((caught as CliProblem).exitCode, `${op.id} (${purpose})`).toBe(3)
       expect((caught as CliProblem).problem.code, `${op.id} (${purpose})`).toBe('OPERATION_IDENTITY_NOT_ALLOWED')
     }
+  }
+})
+
+it('门诊直入接诊与收费门禁策略示例在 clinmesh-doctor 与 clinmesh-billing Skill 中与操作目录保持同步', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const [doctorSkill, billingSkill] = await Promise.all([
+    readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8'),
+    readFile(resolve(import.meta.dirname, '../skills/clinmesh-billing/SKILL.md'), 'utf8'),
+  ])
+
+  const line = commandLines(doctorSkill).find(item => item.startsWith('clinmesh outpatient case direct-intake '))
+  expect(line).toBeDefined()
+  const operation = inspectExample(program, line!).operation!
+  expect(operation.id).toBe('outpatient.case.direct-intake')
+  expect(operation.mode).toBe('command')
+  expect(operation.risk).toBe('write')
+  expect(operation.identities).toEqual(['human', 'system'])
+  expect(operation.roles).toEqual(['outpatient-doctor'])
+  expect(operation.skill).toBe('clinmesh-doctor')
+  expect(operation.requirements).toEqual({ expectedVersions: true, idempotency: 'required' })
+
+  const example = doctorSkill.match(/`direct-intake\.json`[^]*?```json\n([^]*?)\n```/)
+  expect(example).not.toBeNull()
+  const input = JSON.parse(example![1]!)
+  expect(operation.input.safeParse(input).success).toBe(true)
+  expect(operation.input.safeParse({ ...input, patientVersion: undefined }).success).toBe(false)
+  expect(operation.input.safeParse({ ...input, intakeSource: 'registrar' }).success).toBe(false)
+
+  for (const term of [
+    'outpatient.case.direct-intake',
+    'external-sync',
+    'targetPractitionerRoleId',
+    'payment-gate-policy',
+    '用药结论端口',
+    '报告闭环扩展点',
+  ]) {
+    expect(doctorSkill, `clinmesh-doctor should document ${term}`).toContain(term)
+  }
+  for (const term of ['full-hospital', 'specialist-lite', 'required', 'external', 'waived']) {
+    expect(billingSkill, `clinmesh-billing should document ${term}`).toContain(term)
   }
 })

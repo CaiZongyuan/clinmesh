@@ -60,6 +60,19 @@ export class ClinicalRequestContextRepository {
     )
   }
 
+  findByEncounterId(
+    context: ClinicalRequestContextScope,
+    encounterId: string,
+  ): ClinicalRequestContextRecord | undefined {
+    return clinicalRequestContextRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT case_id, outpatient_case_id, admission_id, patient_id, encounter_id
+        FROM clinical_request_context
+        WHERE workspace_id = ? AND epoch = ? AND encounter_id = ?
+      `).get(context.workspaceId, context.epoch, encounterId),
+    )
+  }
+
   listCaseIdsByPatientId(
     context: ClinicalRequestContextScope,
     patientId: string,

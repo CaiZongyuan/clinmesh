@@ -431,3 +431,104 @@ fixtures:
       - RULE-PAY-UNKNOWN-RECOVER-ONLY
       - RULE-INV-PREPAID-RELEASE-GATE
     sourceTestRef: apps/server/tests/shared-payment-collection-http.test.ts
+
+  - id: FIX-DIRECT-INTAKE-SUCCESS
+    titleZh: 门诊医生直入接诊成功（免挂号费 + 动态绑定责任角色）
+    titleEn: Outpatient doctor direct intake succeeds with zero registration fee
+    descriptionZh: 授权门诊医生通过 outpatient.case.direct-intake 在单事务内创建免挂号费挂号记录（intakeSource=direct-intake）、Encounter、Account、初始任务、动态绑定目标责任角色的医生任务、内核 clinical_request_context 与初始问诊记录，零收费表写入。
+    behaviorId: BEH-OUTPATIENT-DIRECT-INTAKE
+    operationId: outpatient.case.direct-intake
+    scenarioKind: happy-path
+    visibility: public
+    status: implemented
+    actorContext:
+      roleCode: outpatient-doctor
+      practitionerLabel: 林景川（合成门诊医生）
+      workspaceId: ws-outpatient-demo
+      epoch: epoch-2026-demo-01
+    preconditions:
+      - 患者 pat-demo-001 当前无未完结在诊门诊病例
+      - 门诊发号器处于 active 状态
+    request:
+      idempotencyKey: demo-direct-intake-success-20260915-010
+      expectedVersions:
+        Patient/pat-demo-001: "1"
+      input:
+        patientId: pat-demo-001
+        patientVersion: "1"
+        departmentId: dept-cardiology
+        locationId: loc-op-cardio-01
+        intakeSource: direct-intake
+        initialStatus: awaiting-doctor
+    expectedOutcome:
+      httpStatus: 200
+      status: succeeded
+      outcome: committed
+      retryable: false
+      summaryZh: 单事务创建免挂号费挂号记录与待诊病例，动态绑定目标责任医生，不产生任何 ChargeItem 或收费表写入。
+      effects:
+        - kind: created
+          resource: Encounter/enc-direct-001
+          note: 创建门诊就诊并进入 awaiting-doctor
+        - kind: created
+          resource: Task/task-doc-direct-001
+          note: 动态绑定目标责任执业角色
+      sampleResponse:
+        data:
+          caseId: case-direct-001
+          encounterId: enc-direct-001
+          intakeSource: direct-intake
+          patientId: pat-demo-001
+          registrationId: reg-direct-001
+          responsiblePractitionerRoleId: practitioner-role-doc-01
+          status: awaiting-doctor
+        warnings: []
+    relatedRuleIds:
+      - RULE-DIRECT-INTAKE-AUTHORIZATION
+    sourceTestRef: apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
+
+  - id: FIX-DIRECT-INTAKE-EXTERNAL-SYNC-DENIED
+    titleZh: 人类门诊医生提交 external-sync 直入接诊被拒（403 ROLE_NOT_ALLOWED）
+    titleEn: Human doctor rejected when submitting external-sync direct intake
+    descriptionZh: intakeSource=external-sync 仅允许受控入站数据流系统主体调用；人类门诊医生提交该来源时被权限规则直接拒绝。
+    behaviorId: BEH-OUTPATIENT-DIRECT-INTAKE
+    operationId: outpatient.case.direct-intake
+    scenarioKind: gate-rejection
+    visibility: public
+    status: implemented
+    actorContext:
+      roleCode: outpatient-doctor
+      practitionerLabel: 林景川（合成门诊医生）
+      workspaceId: ws-outpatient-demo
+      epoch: epoch-2026-demo-01
+    preconditions:
+      - 当前请求操作者为人类门诊医生，非入站数据流系统主体
+    request:
+      idempotencyKey: demo-direct-intake-ext-denied-20260915-011
+      expectedVersions:
+        Patient/pat-demo-001: "1"
+      input:
+        patientId: pat-demo-001
+        patientVersion: "1"
+        departmentId: dept-cardiology
+        locationId: loc-op-cardio-01
+        intakeSource: external-sync
+        initialStatus: awaiting-doctor
+    expectedOutcome:
+      httpStatus: 403
+      status: rejected
+      errorCode: ROLE_NOT_ALLOWED
+      outcome: definitely_not_sent
+      retryable: false
+      summaryZh: external-sync 仅限系统主体调用，人类岗位请求被拒绝并记录失败审计。
+      effects: []
+      recoveryGuidanceZh: 人类门诊医生请使用 direct-intake 或 return-window 来源；外部流同步须由入站系统主体执行。
+      sampleResponse:
+        error:
+          code: ROLE_NOT_ALLOWED
+          outcome: definitely_not_sent
+          retryable: false
+          message: external-sync 外部同步直入接诊仅允许系统主体调用
+    relatedRuleIds:
+      - RULE-DIRECT-INTAKE-AUTHORIZATION
+    sourceTestRef: apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts

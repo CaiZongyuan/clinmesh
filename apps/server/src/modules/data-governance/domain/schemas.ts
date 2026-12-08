@@ -96,12 +96,12 @@ const CANONICAL_MODULE_METADATA: Readonly<Record<ClinMeshModuleId, CanonicalModu
     summary: 'Clinical decision support, clinical prompt cards, deterministic clinical quality checks, and offline guideline retrieval',
   },
   diagnostics: {
-    dependsOn: ['identity', 'hospital-catalog', 'billing'],
+    dependsOn: ['identity', 'hospital-catalog'],
     implementedInModuleHost: true,
     summary: 'Shared ClinicalRequestKernel for laboratory, imaging, examination, and pathology orders/results',
   },
   pharmacy: {
-    dependsOn: ['identity', 'hospital-catalog', 'billing', 'cds', 'diagnostics'],
+    dependsOn: ['identity', 'hospital-catalog', 'cds', 'diagnostics'],
     implementedInModuleHost: true,
     summary: 'Outpatient prescriptions, inpatient medication orders, medication safety rules, and pharmacy inventory',
   },

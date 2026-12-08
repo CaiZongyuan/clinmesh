@@ -7,6 +7,7 @@ import type {
   CommandExecutor,
   ExpectedVersionConflictError,
   FhirRepository,
+  PaymentGatePolicy,
   RepositoryContext,
 } from '../../../kernel/index.ts'
 import type { BillingPort } from '../../billing/ports.ts'
@@ -31,6 +32,10 @@ import type {
   OutpatientCatalogItemRow,
   OutpatientCatalogPort,
   OutpatientExternalContextPort,
+  OutpatientMedicationConclusionExtensionPort,
+  OutpatientMedicationConclusionPort,
+  OutpatientReportClosureExtensionPort,
+  OutpatientReportClosurePort,
 } from '../ports.ts'
 import { consultationReplyProjectionFromRepo } from './consultation-reply-attempts.ts'
 
@@ -44,6 +49,7 @@ export interface OutpatientWorkflowContextOptions {
   readonly diagnoses: OutpatientDiagnosisRepository
   readonly diagnostics: DiagnosticsPort
   readonly documents: OutpatientDocumentRepository
+  readonly effectivePaymentGatePolicy?: PaymentGatePolicy | undefined
   readonly externalContext: OutpatientExternalContextPort
   readonly fhir: FhirRepository
   readonly now: () => Date
@@ -66,15 +72,20 @@ export class OutpatientWorkflowContext {
   readonly diagnoses: OutpatientDiagnosisRepository
   #diagnostics: DiagnosticsPort
   readonly documents: OutpatientDocumentRepository
+  readonly #effectivePaymentGatePolicy: PaymentGatePolicy
   readonly externalContext: OutpatientExternalContextPort
   readonly fhir: FhirRepository
   #hasBilling = true
   #hasCds = true
   #hasDiagnostics = true
   #hasPharmacy = true
+  #medicationConclusionExtension: OutpatientMedicationConclusionExtensionPort | undefined
   readonly now: () => Date
   #pharmacy: PharmacyPort
+  #reportClosureExtension: OutpatientReportClosureExtensionPort | undefined
   readonly #tokenSecret: string
+  readonly medicationConclusion: OutpatientMedicationConclusionPort
+  readonly reportClosure: OutpatientReportClosurePort
 
   constructor(options: OutpatientWorkflowContextOptions) {
     this.#billing = options.billing
@@ -86,11 +97,90 @@ export class OutpatientWorkflowContext {
     this.diagnoses = options.diagnoses
     this.#diagnostics = options.diagnostics
     this.documents = options.documents
+    this.#effectivePaymentGatePolicy = options.effectivePaymentGatePolicy ?? 'required'
     this.externalContext = options.externalContext
     this.fhir = options.fhir
     this.now = options.now
     this.#pharmacy = options.pharmacy
     this.#tokenSecret = options.tokenSecret
+
+    this.medicationConclusion = {
+      evaluate: (context, caseId) => {
+        const extension = this.#medicationConclusionExtension?.evaluate(context, caseId)
+        if (this.#hasPharmacy) {
+          const status = this.#pharmacy.medicationCompletionStatus(context, caseId)
+          return {
+            enforced: status.prescriptionConclusionSupported || extension !== undefined,
+            hasPendingDraft: status.hasDraft || extension?.hasPendingDraft === true,
+            recorded: status.hasIssuedPrescription
+              || status.hasNoMedicationConclusion
+              || extension?.recorded === true,
+            source: extension?.recorded === true
+              ? (extension.source ?? 'external-approved-order')
+              : 'pharmacy-internal',
+          }
+        }
+        if (extension !== undefined) {
+          return {
+            enforced: extension.enforceWhenPharmacyDisabled ?? true,
+            hasPendingDraft: extension.hasPendingDraft ?? false,
+            recorded: extension.recorded,
+            source: extension.source ?? 'external-approved-order',
+          }
+        }
+        return {
+          enforced: false,
+          hasPendingDraft: false,
+          recorded: true,
+          source: 'pharmacy-disabled',
+        }
+      },
+    }
+
+    this.reportClosure = {
+      evaluate: (context, caseId) => {
+        const extension = this.#reportClosureExtension?.evaluate(context, caseId)
+        if (this.#hasDiagnostics) {
+          const allBuiltInClosed = this.#diagnostics
+            .openRequestStatuses(context, caseId)
+            .every(status => status === 'acknowledged')
+          const firstUnacknowledged = this.#diagnostics.firstUnacknowledgedRequestKind(context, caseId)
+          const pendingDraftTarget = this.#diagnostics.pendingInvestigationDraftTarget(context, caseId)
+          if (extension?.hasUnclosedClosureTask === true) {
+            return {
+              allClosed: false,
+              firstUnclosedKind: extension.firstUnclosedKind ?? firstUnacknowledged ?? 'laboratory',
+              ...(pendingDraftTarget === undefined ? {} : { pendingDraftTarget }),
+              source: extension.source ?? 'closure-task-extension',
+            }
+          }
+          if (!allBuiltInClosed && extension?.inFlightClosureSatisfied === true) {
+            return {
+              allClosed: true,
+              ...(pendingDraftTarget === undefined ? {} : { pendingDraftTarget }),
+              source: extension.source ?? 'closure-task-extension',
+            }
+          }
+          return {
+            allClosed: allBuiltInClosed,
+            ...(allBuiltInClosed ? {} : { firstUnclosedKind: firstUnacknowledged ?? 'laboratory' }),
+            ...(pendingDraftTarget === undefined ? {} : { pendingDraftTarget }),
+            source: 'diagnostics-internal',
+          }
+        }
+        if (extension?.hasUnclosedClosureTask === true) {
+          return {
+            allClosed: false,
+            firstUnclosedKind: extension.firstUnclosedKind ?? 'laboratory',
+            source: extension.source ?? 'closure-task-extension',
+          }
+        }
+        return {
+          allClosed: true,
+          source: 'diagnostics-disabled',
+        }
+      },
+    }
   }
 
   get billing(): BillingPort {
@@ -121,6 +211,14 @@ export class OutpatientWorkflowContext {
     return this.#hasPharmacy
   }
 
+  get effectivePaymentGatePolicy(): PaymentGatePolicy {
+    return this.#effectivePaymentGatePolicy
+  }
+
+  get requiresLocalPayment(): boolean {
+    return this.#hasBilling && this.#effectivePaymentGatePolicy === 'required'
+  }
+
   get pharmacy(): PharmacyPort {
     return this.#pharmacy
   }
@@ -133,7 +231,9 @@ export class OutpatientWorkflowContext {
     readonly hasCds?: boolean
     readonly hasDiagnostics?: boolean
     readonly hasPharmacy?: boolean
+    readonly medicationConclusionExtension?: OutpatientMedicationConclusionExtensionPort | undefined
     readonly pharmacy?: PharmacyPort
+    readonly reportClosureExtension?: OutpatientReportClosureExtensionPort | undefined
   }): void {
     if (ports.billing !== undefined) this.#billing = ports.billing
     if (ports.cds !== undefined) this.#cds = ports.cds
@@ -143,6 +243,12 @@ export class OutpatientWorkflowContext {
     if (ports.hasDiagnostics !== undefined) this.#hasDiagnostics = ports.hasDiagnostics
     if (ports.hasPharmacy !== undefined) this.#hasPharmacy = ports.hasPharmacy
     if (ports.pharmacy !== undefined) this.#pharmacy = ports.pharmacy
+    if ('medicationConclusionExtension' in ports) {
+      this.#medicationConclusionExtension = ports.medicationConclusionExtension
+    }
+    if ('reportClosureExtension' in ports) {
+      this.#reportClosureExtension = ports.reportClosureExtension
+    }
   }
 
   hashToken(value: string): string {
@@ -217,9 +323,11 @@ export class OutpatientWorkflowContext {
       const encounter = encounters.get(candidate.encounter_id)
       const isEffectivelyFinished = encounter?.status === 'completed'
         && !['awaiting-medication-payment', 'awaiting-dispense'].includes(candidate.status)
-        && this.pharmacy.hasNoMedicationConclusion(context, candidate.case_id)
-        && !this.pharmacy.hasActiveUndispensedPrescription(context, candidate.case_id)
-        && !this.billing.hasBillableNonRegistrationCharge(context, candidate.case_id)
+        && (!this.#hasPharmacy || (
+          this.pharmacy.hasNoMedicationConclusion(context, candidate.case_id)
+          && !this.pharmacy.hasActiveUndispensedPrescription(context, candidate.case_id)
+        ))
+        && (!this.requiresLocalPayment || !this.billing.hasBillableNonRegistrationCharge(context, candidate.case_id))
       if (!isEffectivelyFinished) {
         return candidate
       }
@@ -362,7 +470,7 @@ export class OutpatientWorkflowContext {
   }
 
   assertNoIndependentPrescriptionOwner(context: ActorContext, caseId: string): void {
-    if (this.pharmacy.hasPrescriptionDraftState(context, caseId)) {
+    if (this.#hasPharmacy && this.pharmacy.hasPrescriptionDraftState(context, caseId)) {
       throw new WorkflowError(
         'WORKFLOW_CONFLICT',
         'The independent prescription state already owns prescription editing',
@@ -487,7 +595,7 @@ export class OutpatientWorkflowContext {
     if (
       remaining > 0
       || this.externalContext.hasActiveInpatientWork(context)
-      || this.billing.hasPendingCancellationRefunds(context)
+      || (this.#hasBilling && this.billing.hasPendingCancellationRefunds(context))
     ) {
       return { status: 'active', effects: [] }
     }

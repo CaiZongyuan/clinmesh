@@ -244,7 +244,7 @@ describe('Preview W2-4: simulation decoupling, background processors, business c
     seedDeterministicState(legacyDb)
 
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [targetMigration, '0138_fhir-resource-source-module.sql', '0139_hospital-concept-mapping.sql'],
+      applied: [targetMigration, '0138_fhir-resource-source-module.sql', '0139_hospital-concept-mapping.sql', '0140_outpatient-intake-and-payment-policies.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDb.diagnostics().foreignKeys).toBe(true)
@@ -299,6 +299,8 @@ describe('Preview W2-4: simulation decoupling, background processors, business c
     const slice = await createClinMeshRuntime({
       ...baseSliceOptions(join(dir, 'slice.sqlite'), join(dir, 'data')),
       assembly: {
+        capabilityScope: 'full-hospital',
+        paymentGatePolicy: 'required',
         enabledModules: [
           'identity',
           'hospital-catalog',

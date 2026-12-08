@@ -59,8 +59,36 @@ export const DIAGNOSTIC_SYSTEM_PRINCIPALS = [
 
 export type DiagnosticSystemActorId = (typeof DIAGNOSTIC_SYSTEM_PRINCIPALS)[number]['actorId']
 
+/**
+ * Inbound outpatient intake system principals allowed to invoke
+ * `outpatient.case.direct-intake` (including `intakeSource: 'external-sync'`).
+ * Provisioning of `actor-system-background` in `workspace_actor` belongs to a
+ * subsequent wave; registering their policy definitions here enables immediate
+ * CommandExecutor and Identity authorization checks.
+ */
+export const OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS = [
+  {
+    actorId: 'actor-system-background',
+    roleCode: 'system-background',
+    organizationId: 'organization-clinmesh',
+    allowedOperationResources: {
+      'outpatient.case.direct-intake': ['outpatient-case'],
+    },
+  },
+  {
+    actorId: 'actor-previsit-intake-system',
+    roleCode: 'previsit-intake-system',
+    organizationId: 'organization-clinmesh',
+    allowedOperationResources: {
+      'outpatient.case.direct-intake': ['outpatient-case'],
+    },
+  },
+] as const satisfies readonly SystemPrincipalDefinition[]
+
+export type OutpatientIntakeSystemActorId = (typeof OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS)[number]['actorId']
+
 const SYSTEM_PRINCIPALS_BY_ACTOR_ID: ReadonlyMap<string, SystemPrincipalDefinition> = new Map(
-  DIAGNOSTIC_SYSTEM_PRINCIPALS.map(principal => [principal.actorId, principal]),
+  [...DIAGNOSTIC_SYSTEM_PRINCIPALS, ...OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS].map(principal => [principal.actorId, principal]),
 )
 
 export function getSystemPrincipalDefinition(actorId: string): SystemPrincipalDefinition | undefined {

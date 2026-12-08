@@ -144,6 +144,42 @@ data_dictionaries:
             label: 随访完整
             enabled: true
             sortOrder: 70
+      - typeCode: REGISTRATION_INTAKE_SOURCE
+        typeName: 门诊接诊受理来源
+        description: 挂号记录写入的受控接诊来源编码，区分窗口挂号、医生直入接诊、外部系统入站同步与复诊窗口直入。
+        items:
+          - code: registrar
+            label: 窗口挂号受理
+            enabled: true
+            sortOrder: 10
+          - code: direct-intake
+            label: 门诊医生直入接诊
+            enabled: true
+            sortOrder: 20
+          - code: external-sync
+            label: 入站数据流系统同步
+            enabled: true
+            sortOrder: 30
+          - code: return-window
+            label: 复诊窗口直入接诊
+            enabled: true
+            sortOrder: 40
+      - typeCode: PAYMENT_GATE_POLICY
+        typeName: 收费门禁策略
+        description: 门诊与医技执行收费放行策略；内置本地缴费状态仅在全院范围且收费模块启用并配置为 required 时生效，与世界模式无关。
+        items:
+          - code: required
+            label: 本院强制先缴费后放行
+            enabled: true
+            sortOrder: 10
+          - code: external
+            label: 院外收费系统把关直放行
+            enabled: true
+            sortOrder: 20
+          - code: waived
+            label: 免收费用直接放行
+            enabled: true
+            sortOrder: 30
 
 aggregates:
   - id: AGG-PATIENT
@@ -210,7 +246,7 @@ aggregates:
     name: Registration
     alias: 门诊挂号记录
     aggregateType: AGGREGATE_ROOT
-    description: 现场普通门诊接诊受理事实。通过共享持久发号器生成 CM-OP-YYYYMMDD-流水号，不含预约（Appointment）与号源时段（Slot）。
+    description: 现场普通门诊接诊受理与门诊直入接诊事实。通过共享持久发号器生成 CM-OP-YYYYMMDD-流水号，记录受控 intakeSource（窗口挂号、直入接诊、外部同步或复诊窗口），不含预约（Appointment）与号源时段（Slot）。
     lifecycle:
       - registered
       - checked-in
@@ -257,6 +293,15 @@ aggregates:
         type: String
         required: false
         description: 若由就绪合成病例发起现场挂号，记录所绑定的 Synthetic Case Instance ID。
+      - name: intakeSource
+        label: 接诊受理来源
+        type: DictionaryRef
+        required: true
+        defaultValue: registrar
+        dictionaryRef:
+          dictionaryId: DICT-OUTPATIENT
+          typeCode: REGISTRATION_INTAKE_SOURCE
+        description: 区分窗口挂号（registrar）、门诊医生直入（direct-intake）、入站数据流同步（external-sync）与复诊窗口直入（return-window）。
       - name: status
         label: 挂号状态
         type: Enum
@@ -749,7 +794,7 @@ aggregates:
     name: InvestigationRequest
     alias: 门诊医技申请
     aggregateType: AGGREGATE_ROOT
-    description: 检验、无像素功能检查（ECG/TTE）、放射与病理会诊四类共享内核的门诊医技申请，对应 FHIR ServiceRequest。采用 prepaid-v1 预付费策略，收齐确定资金后冻结首次放行快照进入执行。
+    description: 检验、无像素功能检查（ECG/TTE）、放射与病理会诊四类共享内核的门诊医技申请，对应 FHIR ServiceRequest。按生效收费门禁策略支持 prepaid-v1 预付费放行、external-v1/waived-v1 无收费项放行以及收费模块关闭时经 payment-gate-policy 端口直接放行。
     lifecycle:
       - draft
       - issued
@@ -791,6 +836,8 @@ aggregates:
         defaultValue: prepaid-v1
         enumValues:
           - prepaid-v1
+          - external-v1
+          - waived-v1
           - legacy-unbilled
       - name: chargeItemId
         label: 关联唯一原费用项
@@ -800,8 +847,7 @@ aggregates:
       - name: billingStatus
         label: 正交财务放行状态
         type: Enum
-        required: true
-        defaultValue: pending
+        required: false
         enumValues:
           - pending
           - partial
@@ -826,8 +872,8 @@ aggregates:
     valueObjects: []
     invariants:
       - name: prepaidFirstReleaseRequired
-        expression: status == "draft" || status == "issued" || status == "cancelled" || billingStatus == "paid" || paymentPolicy == "legacy-unbilled"
-        violationMessage: prepaid-v1 门诊独立医技申请必须满足净实收加有效医保覆盖足额且无未知资金，方可冻结首次放行快照进入受理。
+        expression: status == "draft" || status == "issued" || status == "cancelled" || billingStatus == "paid" || paymentPolicy == "external-v1" || paymentPolicy == "waived-v1" || paymentPolicy == "legacy-unbilled"
+        violationMessage: 仅 prepaid-v1 策略下的门诊独立医技申请必须满足净实收加有效医保覆盖足额且无未知资金后方可放行；external-v1、waived-v1 或关闭收费模块经 payment-gate-policy 放行时无内置缴费状态。
         enforcedAt: ON_UPDATE
 
   - id: AGG-DIAGNOSTIC-REPORT
@@ -1186,8 +1232,8 @@ aggregates:
     valueObjects: []
     invariants:
       - name: dispenseRequiresCompletedEncounterAndPaidRx
-        expression: status != "dispensed" || (encounterCompleted == true && prescriptionPaid == true && prescriptionWithdrawn == false)
-        violationMessage: 门诊药房仅对 Encounter 已完诊、未撤回且费用已收齐的本院处方开放审方与发药。
+        expression: status != "dispensed" || (encounterCompleted == true && (!requiresLocalPayment || prescriptionPaid == true) && prescriptionWithdrawn == false)
+        violationMessage: 门诊药房仅对 Encounter 已完诊、未撤回的本院处方开放审方与发药；仅在全院 required 收费门禁策略下要求先结清本院费用。
         enforcedAt: ON_UPDATE
 
 aggregate_associations:

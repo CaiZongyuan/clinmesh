@@ -47,6 +47,7 @@ import {
   type ModuleWorld,
 } from '../../../kernel/index.ts'
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
+import type { DiagnosticsPaymentGateRunner } from '../application/diagnostics-payment-gate.ts'
 import {
   DiagnosticsError,
   ImagingStudyReadError,
@@ -56,6 +57,7 @@ import {
 export interface DiagnosticsRouterDeps {
   readonly identity: IdentityPort
   readonly diagnostics: DiagnosticsPort
+  readonly runWithPaymentGate?: DiagnosticsPaymentGateRunner | undefined
   readonly worldMode?: ModuleWorld | undefined
 }
 
@@ -164,6 +166,8 @@ function referenceCatalogQuery(context: Context): {
 export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
   const router = new Hono()
   const { identity, diagnostics, worldMode = 'sandbox' } = deps
+  const runWithGate: DiagnosticsPaymentGateRunner = deps.runWithPaymentGate
+    ?? (async (_target, fn) => await fn())
 
   const actor = (context: Context) => identity.resolveRequestActor(
     context.req.raw.headers,
@@ -225,14 +229,24 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = issueLaboratoryRequestRequestSchema.parse(await context.req.json())
-      return context.json(diagnostics.issueLaboratoryRequest({
-        ...(body.input.clinicalOverride === undefined ? {} : { clinicalOverride: body.input.clinicalOverride }),
-        context: await actor(context),
-        encounterId: context.req.param('encounterId'),
-        expectedDraftVersion: body.input.expectedDraftVersion,
-        expectedVersions: body.expectedVersions,
-        idempotencyKey: idempotencyKey(context),
-      }))
+      const actorContext = await actor(context)
+      const encounterId = context.req.param('encounterId')
+      return context.json(await runWithGate(
+        {
+          workspaceId: actorContext.workspaceId,
+          epoch: actorContext.epoch,
+          encounterId,
+          requestKind: 'laboratory',
+        },
+        () => diagnostics.issueLaboratoryRequest({
+          ...(body.input.clinicalOverride === undefined ? {} : { clinicalOverride: body.input.clinicalOverride }),
+          context: actorContext,
+          encounterId,
+          expectedDraftVersion: body.input.expectedDraftVersion,
+          expectedVersions: body.expectedVersions,
+          idempotencyKey: idempotencyKey(context),
+        }),
+      ))
     } catch (error) {
       return diagnosticsErrorResponse(context, error)
     }
@@ -259,13 +273,23 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = retryLaboratoryResultGenerationRequestSchema.parse(await context.req.json())
-      return context.json(diagnostics.retryLaboratoryResultGeneration({
-        context: await actor(context),
-        expectedRequestVersion: body.input.expectedRequestVersion,
-        expectedVersions: body.expectedVersions,
-        idempotencyKey: idempotencyKey(context),
-        requestId: context.req.param('requestId'),
-      }))
+      const actorContext = await actor(context)
+      const requestId = context.req.param('requestId')
+      return context.json(await runWithGate(
+        {
+          workspaceId: actorContext.workspaceId,
+          epoch: actorContext.epoch,
+          requestId,
+          requestKind: 'laboratory',
+        },
+        () => diagnostics.retryLaboratoryResultGeneration({
+          context: actorContext,
+          expectedRequestVersion: body.input.expectedRequestVersion,
+          expectedVersions: body.expectedVersions,
+          idempotencyKey: idempotencyKey(context),
+          requestId,
+        }),
+      ))
     } catch (error) {
       return diagnosticsErrorResponse(context, error)
     }
@@ -330,15 +354,25 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
           indicationCode: z.string().min(1).max(64),
         }),
       }).parse(await context.req.json())
-      return context.json(diagnostics.issueLaboratoryOrder({
-        catalogItemId: body.input.catalogItemId,
-        context: await actor(context),
-        encounterId: context.req.param('encounterId'),
-        expectedDraftVersion: body.input.expectedDraftVersion,
-        expectedVersions: body.expectedVersions,
-        idempotencyKey: idempotencyKey(context),
-        indicationCode: body.input.indicationCode,
-      }))
+      const actorContext = await actor(context)
+      const encounterId = context.req.param('encounterId')
+      return context.json(await runWithGate(
+        {
+          workspaceId: actorContext.workspaceId,
+          epoch: actorContext.epoch,
+          encounterId,
+          requestKind: 'laboratory',
+        },
+        () => diagnostics.issueLaboratoryOrder({
+          catalogItemId: body.input.catalogItemId,
+          context: actorContext,
+          encounterId,
+          expectedDraftVersion: body.input.expectedDraftVersion,
+          expectedVersions: body.expectedVersions,
+          idempotencyKey: idempotencyKey(context),
+          indicationCode: body.input.indicationCode,
+        }),
+      ))
     } catch (error) {
       return diagnosticsErrorResponse(context, error)
     }
@@ -394,14 +428,24 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = issueExaminationRequestRequestSchema.parse(await context.req.json())
-      return context.json(diagnostics.issueExaminationRequest({
-        ...(body.input.clinicalOverride === undefined ? {} : { clinicalOverride: body.input.clinicalOverride }),
-        context: await actor(context),
-        encounterId: context.req.param('encounterId'),
-        expectedDraftVersion: body.input.expectedDraftVersion,
-        expectedVersions: body.expectedVersions,
-        idempotencyKey: idempotencyKey(context),
-      }))
+      const actorContext = await actor(context)
+      const encounterId = context.req.param('encounterId')
+      return context.json(await runWithGate(
+        {
+          workspaceId: actorContext.workspaceId,
+          epoch: actorContext.epoch,
+          encounterId,
+          requestKind: 'examination',
+        },
+        () => diagnostics.issueExaminationRequest({
+          ...(body.input.clinicalOverride === undefined ? {} : { clinicalOverride: body.input.clinicalOverride }),
+          context: actorContext,
+          encounterId,
+          expectedDraftVersion: body.input.expectedDraftVersion,
+          expectedVersions: body.expectedVersions,
+          idempotencyKey: idempotencyKey(context),
+        }),
+      ))
     } catch (error) {
       return diagnosticsErrorResponse(context, error)
     }
@@ -428,13 +472,23 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = retryExaminationRequestRequestSchema.parse(await context.req.json())
-      return context.json(diagnostics.retryExaminationRequest({
-        context: await actor(context),
-        expectedRequestVersion: body.input.expectedRequestVersion,
-        expectedVersions: body.expectedVersions,
-        idempotencyKey: idempotencyKey(context),
-        requestId: context.req.param('requestId'),
-      }))
+      const actorContext = await actor(context)
+      const requestId = context.req.param('requestId')
+      return context.json(await runWithGate(
+        {
+          workspaceId: actorContext.workspaceId,
+          epoch: actorContext.epoch,
+          requestId,
+          requestKind: 'examination',
+        },
+        () => diagnostics.retryExaminationRequest({
+          context: actorContext,
+          expectedRequestVersion: body.input.expectedRequestVersion,
+          expectedVersions: body.expectedVersions,
+          idempotencyKey: idempotencyKey(context),
+          requestId,
+        }),
+      ))
     } catch (error) {
       return diagnosticsErrorResponse(context, error)
     }
@@ -536,14 +590,24 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = issueImagingRequestRequestSchema.parse(await context.req.json())
-      return context.json(await diagnostics.issueImagingRequest({
-        ...(body.input.clinicalOverride === undefined ? {} : { clinicalOverride: body.input.clinicalOverride }),
-        context: await actor(context),
-        encounterId: context.req.param('encounterId'),
-        expectedDraftVersion: body.input.expectedDraftVersion,
-        expectedVersions: body.expectedVersions,
-        idempotencyKey: idempotencyKey(context),
-      }))
+      const actorContext = await actor(context)
+      const encounterId = context.req.param('encounterId')
+      return context.json(await runWithGate(
+        {
+          workspaceId: actorContext.workspaceId,
+          epoch: actorContext.epoch,
+          encounterId,
+          requestKind: 'imaging',
+        },
+        () => diagnostics.issueImagingRequest({
+          ...(body.input.clinicalOverride === undefined ? {} : { clinicalOverride: body.input.clinicalOverride }),
+          context: actorContext,
+          encounterId,
+          expectedDraftVersion: body.input.expectedDraftVersion,
+          expectedVersions: body.expectedVersions,
+          idempotencyKey: idempotencyKey(context),
+        }),
+      ))
     } catch (error) {
       return diagnosticsErrorResponse(context, error)
     }
@@ -570,13 +634,23 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = retryImagingRequestRequestSchema.parse(await context.req.json())
-      return context.json(diagnostics.retryImagingRequest({
-        context: await actor(context),
-        expectedRequestVersion: body.input.expectedRequestVersion,
-        expectedVersions: body.expectedVersions,
-        idempotencyKey: idempotencyKey(context),
-        requestId: context.req.param('requestId'),
-      }))
+      const actorContext = await actor(context)
+      const requestId = context.req.param('requestId')
+      return context.json(await runWithGate(
+        {
+          workspaceId: actorContext.workspaceId,
+          epoch: actorContext.epoch,
+          requestId,
+          requestKind: 'imaging',
+        },
+        () => diagnostics.retryImagingRequest({
+          context: actorContext,
+          expectedRequestVersion: body.input.expectedRequestVersion,
+          expectedVersions: body.expectedVersions,
+          idempotencyKey: idempotencyKey(context),
+          requestId,
+        }),
+      ))
     } catch (error) {
       return diagnosticsErrorResponse(context, error)
     }
@@ -727,14 +801,24 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = issuePathologyRequestRequestSchema.parse(await context.req.json())
-      return context.json(await diagnostics.issuePathologyRequest({
-        ...(body.input.clinicalOverride === undefined ? {} : { clinicalOverride: body.input.clinicalOverride }),
-        context: await actor(context),
-        encounterId: context.req.param('encounterId'),
-        expectedDraftVersion: body.input.expectedDraftVersion,
-        expectedVersions: body.expectedVersions,
-        idempotencyKey: idempotencyKey(context),
-      }))
+      const actorContext = await actor(context)
+      const encounterId = context.req.param('encounterId')
+      return context.json(await runWithGate(
+        {
+          workspaceId: actorContext.workspaceId,
+          epoch: actorContext.epoch,
+          encounterId,
+          requestKind: 'pathology',
+        },
+        () => diagnostics.issuePathologyRequest({
+          ...(body.input.clinicalOverride === undefined ? {} : { clinicalOverride: body.input.clinicalOverride }),
+          context: actorContext,
+          encounterId,
+          expectedDraftVersion: body.input.expectedDraftVersion,
+          expectedVersions: body.expectedVersions,
+          idempotencyKey: idempotencyKey(context),
+        }),
+      ))
     } catch (error) {
       return diagnosticsErrorResponse(context, error)
     }
@@ -761,13 +845,23 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = retryPathologyRequestRequestSchema.parse(await context.req.json())
-      return context.json(diagnostics.retryPathologyRequest({
-        context: await actor(context),
-        expectedRequestVersion: body.input.expectedRequestVersion,
-        expectedVersions: body.expectedVersions,
-        idempotencyKey: idempotencyKey(context),
-        requestId: context.req.param('requestId'),
-      }))
+      const actorContext = await actor(context)
+      const requestId = context.req.param('requestId')
+      return context.json(await runWithGate(
+        {
+          workspaceId: actorContext.workspaceId,
+          epoch: actorContext.epoch,
+          requestId,
+          requestKind: 'pathology',
+        },
+        () => diagnostics.retryPathologyRequest({
+          context: actorContext,
+          expectedRequestVersion: body.input.expectedRequestVersion,
+          expectedVersions: body.expectedVersions,
+          idempotencyKey: idempotencyKey(context),
+          requestId,
+        }),
+      ))
     } catch (error) {
       return diagnosticsErrorResponse(context, error)
     }

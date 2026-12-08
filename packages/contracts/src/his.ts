@@ -895,10 +895,62 @@ export const createPatientResponseSchema = commandResponseSchema(z.object({
   patient: patientSummarySchema,
 }))
 
+export const registrationIntakeSourceSchema = z.enum([
+  'registrar',
+  'direct-intake',
+  'external-sync',
+  'return-window',
+])
+
+export const directIntakeSourceSchema = z.enum([
+  'direct-intake',
+  'external-sync',
+  'return-window',
+])
+
+export const directIntakeInitialStatusSchema = z.enum([
+  'awaiting-doctor',
+  'first-visit',
+])
+
+export const directIntakeInputSchema = z.object({
+  departmentId: z.string().min(1),
+  initialStatus: directIntakeInitialStatusSchema.default('awaiting-doctor'),
+  intakeSource: directIntakeSourceSchema.default('direct-intake'),
+  locationId: z.string().min(1),
+  patientId: z.string().min(1),
+  targetPractitionerRoleId: z.string().min(1).optional(),
+  visitDate: z.iso.date().optional(),
+  visitTypeId: z.string().min(1).optional(),
+}).strict()
+
+export const directIntakeRequestSchema = z.object({
+  expectedVersions: fhirExpectedVersionsSchema,
+  input: directIntakeInputSchema,
+}).strict()
+
+export const directIntakeResponseSchema = commandResponseSchema(z.object({
+  accountId: z.string().min(1),
+  caseId: z.string().min(1),
+  consultationVersion: z.number().int().positive(),
+  doctorTaskId: z.string().min(1),
+  doctorTaskVersion: z.string().regex(/^\d+$/),
+  encounterId: z.string().min(1),
+  encounterVersion: z.string().regex(/^\d+$/),
+  initialTaskId: z.string().min(1),
+  intakeSource: directIntakeSourceSchema,
+  patientId: z.string().min(1),
+  registrationId: z.string().min(1),
+  registrationNumber: z.string().min(1),
+  responsiblePractitionerRoleId: z.string().min(1),
+  status: directIntakeInitialStatusSchema,
+}).strict())
+
 export const registrationResponseSchema = commandResponseSchema(z.object({
   accountId: z.string().min(1),
-  chargeItemId: z.string().min(1),
+  chargeItemId: z.string().min(1).optional(),
   encounterId: z.string().min(1),
+  intakeSource: registrationIntakeSourceSchema.optional(),
   patientId: z.string().min(1),
   queueTaskId: z.string().min(1),
   registrationId: z.string().min(1),
@@ -2295,11 +2347,11 @@ export const firstVisitDraftResponseSchema = commandResponseSchema(z.object({
 }))
 
 export const laboratoryOrderResponseSchema = commandResponseSchema(z.object({
-  chargeItemId: z.string().min(1),
+  chargeItemId: z.string().min(1).optional(),
   encounterId: z.string().min(1),
   encounterVersion: z.string().min(1),
   serviceRequestId: z.string().min(1),
-  status: z.literal('awaiting-lab-payment'),
+  status: z.enum(['awaiting-lab-payment', 'awaiting-lis']),
   totalFen: z.number().int().nonnegative(),
 }))
 
@@ -2341,12 +2393,12 @@ export const clinicalSignPreviewResponseSchema = commandResponseSchema(z.object(
 
 export const clinicalSignResponseSchema = commandResponseSchema(z.object({
   bundleId: z.string().min(1),
-  chargeItemId: z.string().min(1),
+  chargeItemId: z.string().min(1).optional(),
   compositionId: z.string().min(1),
   encounterId: z.string().min(1),
   encounterVersion: z.string().min(1),
   provenanceId: z.string().min(1),
-  status: z.literal('awaiting-medication-payment'),
+  status: z.enum(['awaiting-medication-payment', 'awaiting-dispense', 'completed']),
 }))
 
 export const clinicalDocumentRevisionResponseSchema = commandResponseSchema(z.object({
@@ -2598,6 +2650,10 @@ export type ActorKind = z.infer<typeof actorKindSchema>
 export type WorldMode = z.infer<typeof worldModeSchema>
 export type RoleCode = z.infer<typeof roleCodeSchema>
 export type SystemRoleCode = z.infer<typeof systemRoleCodeSchema>
+export type RegistrationIntakeSource = z.infer<typeof registrationIntakeSourceSchema>
+export type DirectIntakeSource = z.infer<typeof directIntakeSourceSchema>
+export type DirectIntakeInitialStatus = z.infer<typeof directIntakeInitialStatusSchema>
+export type DirectIntakeInput = z.infer<typeof directIntakeInputSchema>
 export type ImagingServiceSnapshot = z.infer<typeof imagingServiceSnapshotSchema>
 export type ImagingRequest = z.infer<typeof imagingRequestSchema>
 export type ImagingReport = z.infer<typeof imagingReportSchema>

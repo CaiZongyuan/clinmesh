@@ -267,6 +267,72 @@ behaviors:
     uiEventRefs:
       - EV-REG-START-VISIT
 
+  - id: BEH-OUTPATIENT-DIRECT-INTAKE
+    name: 发起门诊直入接诊
+    alias: 门诊直入接诊
+    ownerEntity: AGG-REGISTRATION
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 授权门诊医生或入站数据流系统主体在单事务内创建免挂号费挂号记录（含受控 intakeSource）、Encounter、Account、初始任务、动态绑定目标责任执业角色的医生任务、内核 clinical_request_context 与初始问诊记录，直接进入 awaiting-doctor 或 first-visit 状态且绝不跨模块写收费表。
+    inputParameters:
+      - name: patientId
+        label: 患者主索引标识
+        type: String
+        required: true
+      - name: departmentId
+        label: 接诊科室标识
+        type: String
+        required: true
+      - name: locationId
+        label: 接诊诊室标识
+        type: String
+        required: true
+      - name: intakeSource
+        label: 直入接诊来源
+        type: String
+        required: false
+      - name: initialStatus
+        label: 初始接诊阶段
+        type: String
+        required: false
+      - name: targetPractitionerRoleId
+        label: 目标责任执业角色
+        type: String
+        required: false
+    outputParameters:
+      - name: caseId
+        label: 门诊病例标识
+        type: String
+        required: true
+      - name: registrationId
+        label: 免挂号费挂号记录标识
+        type: String
+        required: true
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: responsiblePractitionerRoleId
+        label: 已绑定责任执业角色
+        type: String
+        required: true
+    preconditions:
+      - name: noActiveCaseForPatient
+        expression: patient.hasActiveOutpatientCase == false
+        violationMessage: 患者已存在未完结的在诊门诊病例。
+    stateChanges:
+      - targetField: status
+        changeType: TRANSITION
+        expression: '"checked-in"'
+    invokedRules:
+      - RULE-DIRECT-INTAKE-AUTHORIZATION
+    producedEvents:
+      - EVT-DIRECT-INTAKE-CREATED
+    requiredPermissions:
+      - PERM-DOCTOR-DIRECT-INTAKE
+    uiEventRefs:
+      - EV-DOC-DIRECT-INTAKE
+
   - id: BEH-TRIAGE-RECORD
     name: 录入分诊体征并交接医生队列
     alias: 分诊体征录入
@@ -546,7 +612,7 @@ behaviors:
     ownerEntity: AGG-INVESTIGATION-REQUEST
     behaviorType: COMMAND
     triggerType: USER_ACTION
-    description: 先核验现代门诊首版病历已签署（CLINICAL_DOCUMENT_UNSIGNED）与主诊断已确认（DIAGNOSIS_UNCONFIRMED），再冻结服务版本、采血管容器与 prepaid-v1 唯一原费用。
+    description: 先核验现代门诊首版病历已签署（CLINICAL_DOCUMENT_UNSIGNED）与主诊断已确认（DIAGNOSIS_UNCONFIRMED），再按生效收费门禁策略处理：全院 required 冻结 prepaid-v1 唯一原费用；收费启用且 external/waived 写无收费项放行记录并直接入队受理；收费关闭时经 payment-gate-policy 端口直接放行且不写收费表。
     inputParameters:
       - name: encounterId
         label: 门诊就诊标识
@@ -573,6 +639,7 @@ behaviors:
       - RULE-DOCTOR-RESPONSIBILITY-BINDING
       - RULE-DOC-SIGNED-ORDER-GATE
       - RULE-DIAG-CONFIRMED-ORDER-GATE
+      - RULE-PAYMENT-GATE-POLICY
     producedEvents:
       - EVT-INV-ISSUED
     requiredPermissions:
@@ -802,7 +869,7 @@ behaviors:
     ownerEntity: AGG-ENCOUNTER
     behaviorType: COMMAND
     triggerType: USER_ACTION
-    description: 在 BEGIN IMMEDIATE 事务内忽略历史预览，重算七项完诊门禁与急性胸痛临床质控，通过后仅将 Encounter.status 置为 completed，不自动改动收费、发药或 Scenario Run。
+    description: 在 BEGIN IMMEDIATE 事务内忽略历史预览，经用药结论端口与报告闭环扩展点重算七项完诊门禁及急性胸痛临床质控；通过后将 Encounter.status 置为 completed，并在免本地缴费且含待发本院处方时由门诊推进病例至 awaiting-dispense。
     inputParameters:
       - name: encounterId
         label: 门诊就诊标识
@@ -1032,12 +1099,12 @@ behaviors:
 
   # ─── 药房审方发药命令动作 ────────────────────────────────────────────────────
   - id: BEH-RX-REVIEW
-    name: 药师审核已缴费本院处方
+    name: 药师审核门诊本院处方
     alias: 处方药房审核
     ownerEntity: AGG-DISPENSE
     behaviorType: COMMAND
     triggerType: USER_ACTION
-    description: 校验 Encounter 已完诊、处方未撤回且费用已收齐后完成药房审方并记录审方药师岗位。
+    description: 校验 Encounter 已完诊、处方未撤回且满足生效收费门禁策略（全院 required 须已缴费；external/waived 或关闭收费模块可直接受理已签处方）后完成药房审方并记录审方药师岗位。
     inputParameters:
       - name: prescriptionId
         label: 处方标识

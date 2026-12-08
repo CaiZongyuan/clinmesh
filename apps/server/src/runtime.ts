@@ -1377,7 +1377,9 @@ export async function createClinMeshRuntime(
 
     const dispatchPending = async (): Promise<void> => {
       resolveDrgCn()?.refreshPendingReviews()
-      billing?.refreshPendingMaterialEstimates()
+      if (moduleHost?.bootedModules.includes('billing') && moduleHost.bootedModules.includes('inpatient')) {
+        billing?.refreshPendingMaterialEstimates()
+      }
       modelExec?.wakePendingModelTasks?.()
       const dialogueRecovery = agentRuntime?.consultationDialogue?.resumePending()
       for (let round = 0; !closed && round < 100; round += 1) {
@@ -1451,7 +1453,9 @@ export async function createClinMeshRuntime(
             modelExec?.wakePendingModelTasks?.()
             try {
               resolveDrgCn()?.refreshPendingReviews()
-              billing?.refreshPendingMaterialEstimates()
+              if (moduleHost?.bootedModules.includes('billing') && moduleHost.bootedModules.includes('inpatient')) {
+                billing?.refreshPendingMaterialEstimates()
+              }
             } catch (error) {
               reportRuntimeError({ error, scope: 'outbox-dispatch' })
             }

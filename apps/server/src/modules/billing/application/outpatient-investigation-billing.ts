@@ -7,7 +7,13 @@ import {
 } from '@clinmesh/contracts/his'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
-import type { ActorContext, CommandEffect, CommandTransaction, FhirRepository } from '../../../kernel/index.ts'
+import type {
+  ActorContext,
+  CommandEffect,
+  CommandTransaction,
+  FhirRepository,
+  PaymentGatePolicy,
+} from '../../../kernel/index.ts'
 import {
   laboratoryOutpatientPrice,
   publishedLaboratoryOutpatientPrice,
@@ -23,7 +29,7 @@ import { PaymentLedger } from './payment-ledger.ts'
 const billingRowSchema = z.object({
   request_id: z.string(),
   case_id: z.string(),
-  payment_policy: z.enum(['legacy-unbilled', 'prepaid-v1']),
+  payment_policy: z.enum(['legacy-unbilled', 'prepaid-v1', 'external-v1', 'waived-v1']),
   charge_item_id: z.string().min(1).nullable(),
   price_json: z.string().min(1).nullable(),
   released_at: z.iso.datetime({ offset: true }).nullable(),
@@ -33,7 +39,7 @@ const billingRowSchema = z.object({
   total_fen: z.number().int().nonnegative().nullable(),
   charge_version: z.number().int().positive().nullable(),
 }).refine(
-  row => row.payment_policy === 'legacy-unbilled' || (
+  row => row.payment_policy !== 'prepaid-v1' || (
     row.charge_item_id !== null && row.price_json !== null && row.total_fen !== null && row.charge_version !== null
   ),
   '预付费原申请必须保留完整的原费用与价格',
@@ -57,6 +63,7 @@ export interface OutpatientInvestigationBillingOptions {
   readonly outpatientContext: BillingOutpatientContextPort
   readonly fhir?: FhirRepository | undefined
   readonly ledger?: PaymentLedger
+  readonly effectivePaymentGatePolicy?: PaymentGatePolicy | undefined
 }
 
 /** 原申请拥有门诊应收与一次性放行；资金事实仍由共享账务拥有。 */
@@ -65,12 +72,14 @@ export class OutpatientInvestigationBilling {
   readonly #outpatientContext: BillingOutpatientContextPort
   readonly #fhir: FhirRepository | undefined
   readonly #ledger: PaymentLedger
+  readonly #effectivePaymentGatePolicy: PaymentGatePolicy
 
   constructor(options: OutpatientInvestigationBillingOptions) {
     this.#repository = options.repository
     this.#outpatientContext = options.outpatientContext
     this.#fhir = options.fhir
     this.#ledger = options.ledger ?? new PaymentLedger(options.repository)
+    this.#effectivePaymentGatePolicy = options.effectivePaymentGatePolicy ?? 'required'
   }
 
   priceForLaboratory(service: LaboratoryServiceSnapshot) {
@@ -99,7 +108,32 @@ export class OutpatientInvestigationBilling {
       coverageJson?: string | null | undefined
       now: string
     },
-  ) {
+  ): {
+    billing: z.infer<typeof outpatientInvestigationBillingSchema> | undefined
+    effects: CommandEffect[]
+  } {
+    if (this.#effectivePaymentGatePolicy === 'external' || this.#effectivePaymentGatePolicy === 'waived') {
+      const paymentPolicy = this.#effectivePaymentGatePolicy === 'external' ? 'external-v1' : 'waived-v1'
+      this.#repository.insertReleasedPolicyInvestigationBilling(context, {
+        requestId: input.requestId,
+        caseId: input.caseId,
+        paymentPolicy,
+        releasedAt: input.now,
+        releaseJson: JSON.stringify({
+          policy: this.#effectivePaymentGatePolicy,
+          releasedBy: 'payment-gate-policy',
+        }),
+      })
+      transaction.enqueue({
+        dedupKey: `outpatient-investigation:${input.requestId}:accept:${paymentPolicy}`,
+        kind: `${input.category}.accept-request`,
+        payload: { requestId: input.requestId },
+      })
+      return {
+        billing: undefined,
+        effects: [],
+      }
+    }
     const price = input.price
     const virtualDate = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Asia/Shanghai',
@@ -252,6 +286,18 @@ export class OutpatientInvestigationBilling {
   assertAndRelease(context: ActorContext, requestId: string, now: string): void {
     const row = this.#row(context, requestId)
     this.#assertKnownPolicy(context, requestId, row)
+    if (row?.payment_policy === 'external-v1' || row?.payment_policy === 'waived-v1') {
+      if (row.status === 'cancelled') {
+        throw new BillingError('WORKFLOW_CONFLICT', '原检查申请已取消，不能继续受理')
+      }
+      if (row.released_at === null) {
+        this.#repository.markInvestigationBillingReleased(context, requestId, now, JSON.stringify({
+          policy: row.payment_policy === 'external-v1' ? 'external' : 'waived',
+          releasedBy: 'payment-gate-policy',
+        }))
+      }
+      return
+    }
     if (!this.#prepaid(row)) return
     const money = this.#money(context, row)
     if (row.status === 'cancelled' || money.unresolved > 0 || money.remainingFen !== 0) {
@@ -269,6 +315,12 @@ export class OutpatientInvestigationBilling {
   assertReleased(context: ActorContext, requestId: string): void {
     const row = this.#row(context, requestId)
     this.#assertKnownPolicy(context, requestId, row)
+    if (row?.payment_policy === 'external-v1' || row?.payment_policy === 'waived-v1') {
+      if (row.status === 'cancelled' || row.released_at === null || row.release_json === null) {
+        throw new BillingError('WORKFLOW_CONFLICT', '原检查申请尚未取得放行许可或已取消')
+      }
+      return
+    }
     if (!this.#prepaid(row)) return
     if (row.released_at === null || row.release_json === null || row.status === 'cancelled') {
       throw new BillingError('WORKFLOW_CONFLICT', '原检查申请尚未取得财务放行许可')

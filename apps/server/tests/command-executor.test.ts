@@ -631,6 +631,7 @@ describe('CommandExecutor', () => {
       '0137_drop-scenario-epoch-state-definition-fk.sql',
       '0138_fhir-resource-source-module.sql',
       '0139_hospital-concept-mapping.sql',
+      '0140_outpatient-intake-and-payment-policies.sql',
     ])
 
     const upgradedResult = executor.execute({

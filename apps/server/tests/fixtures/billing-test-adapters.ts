@@ -11,8 +11,6 @@ import type {
 } from '../../src/modules/billing/ports.ts'
 import type { DrgRuntimeContextPort } from '../../src/modules/drg-cn/ports.ts'
 import { InpatientError } from '../../src/modules/inpatient/index.ts'
-import { OutpatientCaseRepository } from '../../src/modules/outpatient/index.ts'
-import { PharmacyRepository } from '../../src/modules/pharmacy/index.ts'
 
 export function createBillingSimulatorAdapter(database: ClinMeshDatabase): BillingSimulatorPort {
   return {
@@ -120,8 +118,6 @@ export function createStandaloneBillingInpatientContextAdapter(
 }
 
 export function createBillingOutpatientContextAdapter(database: ClinMeshDatabase): BillingOutpatientContextPort {
-  const outpatientCases = new OutpatientCaseRepository(database)
-  const pharmacyRepo = new PharmacyRepository(database)
   const caseBindingRowSchema = z.object({
     case_id: z.string(),
     patient_id: z.string(),
@@ -278,16 +274,6 @@ export function createBillingOutpatientContextAdapter(database: ClinMeshDatabase
         subtotalFen: row.price_fen * row.quantity,
         unitPriceFen: row.price_fen,
       }))
-    },
-    markCaseAwaitingPaymentFollowUp(context, input) {
-      outpatientCases.updateCaseStatus(context, {
-        caseId: input.caseId,
-        status: input.status,
-        updatedAt: input.updatedAt,
-      })
-      if (input.status === 'awaiting-dispense' && input.prescriptionId !== null) {
-        pharmacyRepo.markPrescriptionPaid(context, input.prescriptionId)
-      }
     },
   }
 }

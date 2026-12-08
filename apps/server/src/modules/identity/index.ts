@@ -3,9 +3,11 @@ export {
   computeOperationCatalogHash,
 } from './domain/accounts.ts'
 export {
+  OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS,
   assertSystemActorOperationAllowed,
   assertSystemPrincipalOperationAllowed,
   getSystemPrincipalDefinition,
+  type OutpatientIntakeSystemActorId,
 } from './domain/system-principals.ts'
 export {
   IdentityService,

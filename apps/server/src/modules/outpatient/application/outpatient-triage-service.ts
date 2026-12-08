@@ -192,6 +192,10 @@ export class OutpatientTriageService {
         status: 'completed',
         executionPeriod: { end: now },
       }, triageTask.meta?.versionId ?? '1')
+      const assignedRoleId = this.#context.cases.findCaseResponsibility(
+        input.context,
+        outpatientCase.case_id,
+      )?.practitioner_role_id ?? 'practitioner-role-outpatient-doctor'
       const doctorTask = transaction.fhir.create(input.context, {
         resourceType: 'Task',
         id: doctorTaskId,
@@ -200,7 +204,7 @@ export class OutpatientTriageService {
         code: { text: 'Outpatient consultation' },
         for: { reference: `Patient/${outpatientCase.patient_id}` },
         focus: { reference: `Encounter/${outpatientCase.encounter_id}` },
-        owner: { reference: 'PractitionerRole/practitioner-role-outpatient-doctor' },
+        owner: { reference: `PractitionerRole/${assignedRoleId}` },
         authoredOn: now,
       })
       this.#context.cases.insertTriageRecord(input.context, {

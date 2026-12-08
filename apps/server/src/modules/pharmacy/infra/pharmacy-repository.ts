@@ -447,8 +447,16 @@ export class PharmacyRepository {
 
   listNonWithdrawnPrescriptionsByStatus(
     context: ScopeContext,
-    status: 'paid' | 'dispensed',
+    status: 'signed' | 'paid' | 'dispensed',
   ): PrescriptionReviewLookupRow[] {
+    return this.listNonWithdrawnPrescriptionsByStatuses(context, [status])
+  }
+
+  listNonWithdrawnPrescriptionsByStatuses(
+    context: ScopeContext,
+    statuses: readonly ('signed' | 'paid' | 'dispensed')[],
+  ): PrescriptionReviewLookupRow[] {
+    if (statuses.length === 0) return []
     return z.array(prescriptionReviewLookupRowSchema).parse(
       this.#database.driver.prepare(`
         SELECT prescription.prescription_id, prescription.prescription_number,
@@ -463,14 +471,14 @@ export class PharmacyRepository {
          AND review.epoch = prescription.epoch
          AND review.prescription_id = prescription.prescription_id
         WHERE prescription.workspace_id = ? AND prescription.epoch = ?
-          AND prescription.status = ?
+          AND prescription.status IN (${statuses.map(() => '?').join(',')})
           AND NOT EXISTS (
             SELECT 1 FROM prescription_withdrawal AS withdrawal
             WHERE withdrawal.workspace_id = prescription.workspace_id
               AND withdrawal.epoch = prescription.epoch
               AND withdrawal.prescription_id = prescription.prescription_id
           )
-      `).all(context.workspaceId, context.epoch, status),
+      `).all(context.workspaceId, context.epoch, ...statuses),
     )
   }
 
@@ -675,26 +683,28 @@ export class PharmacyRepository {
     context: ScopeContext,
     prescriptionId: string,
     expectedVersion: number,
+    expectedStatus: 'paid' | 'signed' = 'paid',
   ): boolean {
     const result = this.#database.driver.prepare(`
       UPDATE prescription SET version = version + 1
       WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
-        AND status = 'paid' AND version = ?
-    `).run(context.workspaceId, context.epoch, prescriptionId, expectedVersion)
+        AND status = ? AND version = ?
+    `).run(context.workspaceId, context.epoch, prescriptionId, expectedStatus, expectedVersion)
     return result.changes === 1
   }
 
   updatePaidPrescriptionStatus(
     context: ScopeContext,
     prescriptionId: string,
-    nextStatus: 'paid' | 'dispensed',
+    nextStatus: 'paid' | 'signed' | 'dispensed',
     expectedVersion: number,
+    expectedStatus: 'paid' | 'signed' = 'paid',
   ): boolean {
     const result = this.#database.driver.prepare(`
       UPDATE prescription SET status = ?, version = version + 1
       WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
-        AND status = 'paid' AND version = ?
-    `).run(nextStatus, context.workspaceId, context.epoch, prescriptionId, expectedVersion)
+        AND status = ? AND version = ?
+    `).run(nextStatus, context.workspaceId, context.epoch, prescriptionId, expectedStatus, expectedVersion)
     return result.changes === 1
   }
 

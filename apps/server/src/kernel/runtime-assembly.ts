@@ -264,6 +264,34 @@ export const runtimeAssemblyProfileSchema = runtimeAssemblyProfileV2Schema
 
 export type RuntimeAssemblyProfile = RuntimeAssemblyProfileV2
 
+/**
+ * 解析当前装配切片生效的收费门禁策略：
+ * - `specialist-lite` 范围无论处于哪个世界均无本系统内置缴费状态，也不向医院查缴费；
+ *   显式配置为 `waived` 时保持 `waived`，其余情况生效为 `external`。
+ * - `full-hospital` 范围采用配置的 `paymentGatePolicy`（缺省为 `required`）。
+ * 策略差异仅由范围与门禁配置决定，与世界模式无关。
+ */
+export function resolveEffectivePaymentGatePolicy(input: {
+  readonly capabilityScope?: CapabilityScope | undefined
+  readonly paymentGatePolicy?: PaymentGatePolicy | undefined
+}): PaymentGatePolicy {
+  if (input.capabilityScope === 'specialist-lite') {
+    return input.paymentGatePolicy === 'waived' ? 'waived' : 'external'
+  }
+  return input.paymentGatePolicy ?? 'required'
+}
+
+/**
+ * 判断当前装配是否启用本系统自有的本地缴费状态机（仅全院范围、收费模块开启且门禁策略为 `required`）。
+ */
+export function hasBuiltInLocalPaymentState(input: {
+  readonly billingEnabled: boolean
+  readonly capabilityScope?: CapabilityScope | undefined
+  readonly paymentGatePolicy?: PaymentGatePolicy | undefined
+}): boolean {
+  return input.billingEnabled && resolveEffectivePaymentGatePolicy(input) === 'required'
+}
+
 export function upgradeRuntimeAssemblyProfileV1ToV2(
   v1: RuntimeAssemblyProfileV1,
 ): RuntimeAssemblyProfileV2 {

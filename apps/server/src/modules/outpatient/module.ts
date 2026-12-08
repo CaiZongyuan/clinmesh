@@ -2,11 +2,13 @@ import { allocateRegistrationNumber } from '../../infrastructure/sqlite/registra
 import { WorkspaceRepository } from '../../infrastructure/sqlite/workspace-repository.ts'
 import {
   AuditQuery,
+  ClinicalRequestContextRepository,
   createDisabledPortProxy,
   getTablesByOwner,
   KERNEL_MODEL_EXECUTION_PORT,
   ModuleDisabledError,
   PATIENT_ENCOUNTER_FEED_PORT,
+  resolveEffectivePaymentGatePolicy,
   shouldRegisterInternalCapabilityPort,
   type KernelModelExecutionPort,
   type ModuleDefinition,
@@ -14,6 +16,7 @@ import {
   type PortToken,
 } from '../../kernel/index.ts'
 import {
+  BILLING_OUTPATIENT_PAYMENT_SETTLED_HOOK,
   BILLING_OUTPATIENT_PEER_PORT,
   BILLING_PORT,
   type BillingPort,
@@ -68,7 +71,11 @@ import { OutpatientDocumentRepository } from './infra/outpatient-document-reposi
 import {
   OUTPATIENT_CONSULTATION_DIALOGUE_PORT,
   OUTPATIENT_INPATIENT_PEER_PORT,
+  OUTPATIENT_MEDICATION_CONCLUSION_EXTENSION_PORT,
+  OUTPATIENT_MEDICATION_CONCLUSION_PORT,
   OUTPATIENT_PORT,
+  OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT,
+  OUTPATIENT_REPORT_CLOSURE_PORT,
   OUTPATIENT_SCOPE_LOOKUP_PORT,
   OUTPATIENT_SIMULATION_PORT,
   type OutpatientCatalogPort,
@@ -98,6 +105,8 @@ const OUTPATIENT_MODULE_METADATA = {
   providesPorts: [
     OUTPATIENT_PORT,
     OUTPATIENT_SUBJECT_RESOLVER_PORT,
+    OUTPATIENT_MEDICATION_CONCLUSION_PORT,
+    OUTPATIENT_REPORT_CLOSURE_PORT,
     CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT,
     BILLING_OUTPATIENT_PEER_PORT,
     CDS_OUTPATIENT_PEER_PORT,
@@ -110,7 +119,7 @@ const OUTPATIENT_MODULE_METADATA = {
     HOSPITAL_CATALOG_PORT,
     CLINICAL_EVIDENCE_PORT,
   ],
-  subscribesHooks: [DIAGNOSTICS_REPORT_PUBLISHED_HOOK],
+  subscribesHooks: [DIAGNOSTICS_REPORT_PUBLISHED_HOOK, BILLING_OUTPATIENT_PAYMENT_SETTLED_HOOK],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
 function createUnlinkedPortPlaceholder<T extends object>(token: PortToken<T>): T {
@@ -145,30 +154,44 @@ function createOutpatientSubjectResolver(
 function linkOutpatientHooks(
   context: ModuleLinkContext,
   outpatient: OutpatientPort,
+  cases?: OutpatientCaseRepository,
 ): void {
   const inTransactionHooks = context.kernel.inTransactionHooks
   if (inTransactionHooks === undefined) {
     throw new Error(
-      'outpatient module requires kernel.inTransactionHooks during link() to subscribe to diagnostics.report-published',
+      'outpatient module requires kernel.inTransactionHooks during link() to subscribe to diagnostics.report-published and billing.outpatient-payment.settled',
     )
   }
-  if (!context.isModuleEnabled('diagnostics')) return
-  inTransactionHooks.register(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
-    subscriberModuleId: 'outpatient',
-    handler: (payload, hookContext) => {
-      // 仅检验报告以报告卡形式注入门诊医患对话；功能检查、放射与病理报告不注入患者对话卡片。
-      if (payload.kind !== 'laboratory') return
-      outpatient.appendReportCardTurn(
-        hookContext.transaction,
-        payload.context,
-        payload.caseId,
-        {
-          reportName: payload.reportName ?? '检验报告',
-          reportReference: payload.reportReference,
-        },
-      )
-    },
-  })
+  if (context.isModuleEnabled('diagnostics')) {
+    inTransactionHooks.register(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+      subscriberModuleId: 'outpatient',
+      handler: (payload, hookContext) => {
+        // 仅检验报告以报告卡形式注入门诊医患对话；功能检查、放射与病理报告不注入患者对话卡片。
+        if (payload.kind !== 'laboratory') return
+        outpatient.appendReportCardTurn(
+          hookContext.transaction,
+          payload.context,
+          payload.caseId,
+          {
+            reportName: payload.reportName ?? '检验报告',
+            reportReference: payload.reportReference,
+          },
+        )
+      },
+    })
+  }
+  if (context.isModuleEnabled('billing')) {
+    inTransactionHooks.register(BILLING_OUTPATIENT_PAYMENT_SETTLED_HOOK, {
+      subscriberModuleId: 'outpatient',
+      handler: (payload) => {
+        cases?.updateCaseStatus(payload.context, {
+          caseId: payload.caseId,
+          status: payload.nextStatus,
+          updatedAt: payload.updatedAt,
+        })
+      },
+    })
+  }
 }
 
 export function createOutpatientModule(options: CreateOutpatientModuleOptions = {}): ModuleDefinition {
@@ -224,6 +247,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       const fhir = rootFhir.forModule('outpatient')
       const workspaces = new WorkspaceRepository(database)
       const auditQuery = new AuditQuery(database)
+      const requestContexts = new ClinicalRequestContextRepository(database)
 
       const cases = new OutpatientCaseRepository(database)
       const consultations = new OutpatientConsultationRepository(database)
@@ -303,6 +327,9 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         },
         allocateRegistrationNumber(visitDate) {
           return allocateRegistrationNumber(database, visitDate)
+        },
+        registerOutpatientRequestContext(scope, input) {
+          requestContexts.insertOutpatientRequestContext(scope, input)
         },
         runImmediateTransaction<T>(work: () => T): T {
           return database.driver.transaction(work).immediate()
@@ -439,6 +466,11 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         },
       }
 
+      const effectivePaymentGatePolicy = resolveEffectivePaymentGatePolicy({
+        capabilityScope: context.capabilityScope,
+        paymentGatePolicy: context.paymentGatePolicy,
+      })
+
       const workflowContext = new OutpatientWorkflowContext({
         billing: createUnlinkedPortPlaceholder<BillingPort>(BILLING_PORT),
         catalog: catalogPort,
@@ -449,6 +481,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         diagnoses,
         diagnostics: createUnlinkedPortPlaceholder<DiagnosticsPort>(DIAGNOSTICS_PORT),
         documents,
+        effectivePaymentGatePolicy,
         externalContext,
         fhir,
         now: options.now ?? (() => new Date()),
@@ -513,6 +546,16 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         { providerModuleId: 'outpatient' },
       )
       context.ports.register(
+        OUTPATIENT_MEDICATION_CONCLUSION_PORT,
+        workflowContext.medicationConclusion,
+        { providerModuleId: 'outpatient' },
+      )
+      context.ports.register(
+        OUTPATIENT_REPORT_CLOSURE_PORT,
+        workflowContext.reportClosure,
+        { providerModuleId: 'outpatient' },
+      )
+      context.ports.register(
         CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT,
         {
           assertRole: (actor, roles) => workflowContext.assertRole(actor, roles),
@@ -529,13 +572,6 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           readCaseBinding: (scope, caseId) => cases.readBillingCaseBinding(scope, caseId),
           readCaseBindingsByIds: (scope, caseIds) => cases.readBillingCaseBindingsByIds(scope, caseIds),
           listCaseIdsForScenarioRun: (actor) => cases.listCaseIdsForScenarioRun(actor),
-          updateCaseStatusAwaitingPaymentFollowUp: (scope, input) => {
-            cases.updateCaseStatus(scope, {
-              caseId: input.caseId,
-              status: input.status,
-              updatedAt: input.updatedAt,
-            })
-          },
           completeScenarioIfReady: (actor) => workflowContext.completeScenarioIfReady(actor).effects,
         },
         { providerModuleId: 'outpatient' },
@@ -626,6 +662,36 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
             cases.markCaseAwaitingLabPayment(actor, input.caseId, input.serviceRequestId, input.now)
             return { completedTask, updatedEncounter }
           },
+          markOutpatientCaseAwaitingLis: (actor, input) => {
+            const encounter = fhir.read(actor, 'Encounter', input.encounterId)
+            const task = fhir.read(actor, 'Task', input.doctorTaskId)
+            const updatedEncounter = fhir.update(actor, {
+              ...encounter,
+              status: 'in-progress',
+              extension: [
+                ...(Array.isArray(encounter.extension) ? encounter.extension : []),
+                {
+                  url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/workflow-phase',
+                  valueCode: 'awaiting-lis',
+                },
+              ],
+            }, encounter.meta?.versionId ?? '1')
+            const completedTask = fhir.update(actor, {
+              ...task,
+              status: 'completed',
+              executionPeriod: {
+                ...((typeof task.executionPeriod === 'object' && task.executionPeriod !== null)
+                  ? task.executionPeriod as Record<string, unknown>
+                  : {}),
+                end: input.now,
+              },
+            }, task.meta?.versionId ?? '1')
+            cases.markCaseAwaitingLis(actor, input.caseId, input.serviceRequestId, input.now)
+            return { completedTask, updatedEncounter }
+          },
+          findOutpatientCaseResponsibleRoleId: (scope, caseId) => (
+            cases.findCaseResponsibility(scope, caseId)?.practitioner_role_id
+          ),
           readOutpatientCaseForLegacyLis: (actor, caseId) => cases.readCaseForLegacyLis(actor, caseId),
           markOutpatientCaseAwaitingRevisit: (actor, input) => {
             const encounter = fhir.read(actor, 'Encounter', input.encounterId)
@@ -640,6 +706,8 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
                 },
               ],
             }, encounter.meta?.versionId ?? '1')
+            const responsibleRoleId = cases.findCaseResponsibility(actor, input.caseId)?.practitioner_role_id
+              ?? 'practitioner-role-outpatient-doctor'
             const revisitTask = fhir.create(actor, {
               resourceType: 'Task',
               id: input.revisitTaskId,
@@ -648,7 +716,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
               code: { text: 'Outpatient revisit after final laboratory report' },
               for: { reference: `Patient/${input.patientId}` },
               focus: { reference: `Encounter/${input.encounterId}` },
-              owner: { reference: 'PractitionerRole/practitioner-role-outpatient-doctor' },
+              owner: { reference: `PractitionerRole/${responsibleRoleId}` },
               authoredOn: input.now,
               input: [{
                 type: { text: 'Diagnostic report' },
@@ -758,7 +826,9 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
             hasCds: linkContext.ports.tryResolve(CDS_PORT) !== undefined,
             hasDiagnostics: linkContext.ports.tryResolve(DIAGNOSTICS_PORT) !== undefined,
             hasPharmacy: linkContext.ports.tryResolve(PHARMACY_PORT) !== undefined,
+            medicationConclusionExtension: linkContext.ports.tryResolve(OUTPATIENT_MEDICATION_CONCLUSION_EXTENSION_PORT),
             pharmacy: linkContext.optionalPort(PHARMACY_PORT),
+            reportClosureExtension: linkContext.ports.tryResolve(OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT),
           })
           inpatientPeer = linkContext.ports.tryResolve(OUTPATIENT_INPATIENT_PEER_PORT)
           simulationPort = linkContext.ports.tryResolve(OUTPATIENT_SIMULATION_PORT)
@@ -784,7 +854,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
               },
             })
           }
-          linkOutpatientHooks(linkContext, outpatient)
+          linkOutpatientHooks(linkContext, outpatient, cases)
 
           const clockNow = options.now
           const resolveActiveScope = (requested?: { readonly workspaceId?: string | undefined; readonly epoch?: string | undefined }) => {

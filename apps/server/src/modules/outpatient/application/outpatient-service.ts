@@ -123,6 +123,10 @@ export class OutpatientService implements OutpatientPort {
     return this.registration.register(input)
   }
 
+  directIntake(input: Parameters<OutpatientRegistrationService['directIntake']>[0]) {
+    return this.registration.directIntake(input)
+  }
+
   replaySyntheticCases(input: Parameters<OutpatientRegistrationService['replaySyntheticCases']>[0]) {
     this.registration.replaySyntheticCases(input)
   }

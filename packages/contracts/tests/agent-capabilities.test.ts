@@ -56,6 +56,9 @@ const AUTONOMOUS_NON_DRAFT_WRITE_ALLOWLIST: Readonly<Record<string, readonly str
     'admin.pci-case.prepare',
     'inpatient.pci-data.prepare',
   ],
+  outpatientDirectIntake: [
+    'outpatient.case.direct-intake',
+  ],
 }
 
 const KNOWN_NON_CATALOG_AGENT_TOOLS = new Set([
