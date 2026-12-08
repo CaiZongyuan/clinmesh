@@ -40,7 +40,6 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ApiClientError,
-  getCurrentScenario,
   resetScenario,
   sessionQueryKey,
 } from '../../shell/api-client.ts'
@@ -355,12 +354,6 @@ export function ModulesAndPacksSettingsPage({
     enabled: isAdmin,
   })
 
-  const scenarioQuery = useQuery({
-    queryKey: ['current-scenario', session.actor.workspaceId, session.actor.epoch],
-    queryFn: ({ signal }) => getCurrentScenario(signal),
-    enabled: isAdmin,
-  })
-
   const desiredModules = assemblyQuery.data?.desiredProfile.enabledModules ?? null
   const desiredModulesKey = desiredModules === null ? '' : sortedIds(desiredModules).join(',')
 
@@ -597,9 +590,8 @@ export function ModulesAndPacksSettingsPage({
         version: entry.version,
         notes: `Switched from Settings UI (${entry.packId}@${entry.version})`,
       })
-      const scenarioRunId = scenarioQuery.data?.scenarioRunId ?? session.actor.scenarioRunId
       const resetResult = await resetScenario(
-        scenarioRunId,
+        session.actor.scenarioRunId,
         createIdempotencyKey(`pack-switch-${entry.packId}`),
         false,
       )
@@ -617,7 +609,6 @@ export function ModulesAndPacksSettingsPage({
         queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.packs('all') }),
         queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.assemblyProfile }),
         queryClient.invalidateQueries({ queryKey: sessionQueryKey }),
-        queryClient.invalidateQueries({ queryKey: ['current-scenario'] }),
       ])
     },
     onError: (error) => {
@@ -695,7 +686,7 @@ export function ModulesAndPacksSettingsPage({
     }
   }
 
-  const activeEpoch = scenarioQuery.data?.epoch ?? session.actor.epoch
+  const activeEpoch = session.actor.epoch
   const currentEpochScope = `epoch:${session.actor.workspaceId}:${activeEpoch}`
 
   const packGroups = useMemo(() => {

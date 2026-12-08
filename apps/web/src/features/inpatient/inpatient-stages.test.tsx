@@ -42,7 +42,7 @@ it('患者横幅常驻，阶段只显示当前业务表单，切换后保留原�
     if (path.endsWith('/Patient/patient-1')) return Response.json({ resourceType: 'Patient', id: admission.patientId, gender: 'female', birthDate: '1980-01-01' })
     if (path.endsWith('/discharge')) return Response.json({ admissionId: admission.id, events: [] })
     if (path.includes('/reference-catalogs/diagnoses?')) return Response.json({ page: 1, pageSize: 20, total: 0, releaseId: 'synthetic-release', items: [] })
-    if (path.endsWith('/scenario-runs/current')) return Response.json(scenarioState)
+    if (path.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: scenarioState.virtualTime, revision: 1 })
     if (path.endsWith('/disease-packs')) return Response.json({ evaluatedAt: scenarioState.virtualTime, packs: [], subjectId: admission.id, subjectKind: 'inpatient' })
     throw new Error(`Unexpected read ${path}`)
   }))
@@ -107,7 +107,7 @@ it('开立被业务规则拒绝时只在开立区显示服务端原因，不再�
     if (path.endsWith('/investigations')) return Response.json({ admissionId: admission.id, laboratoryRequests: [], imagingRequests: [], sent: [] })
     if (path.endsWith('/Patient/patient-1')) return Response.json({ resourceType: 'Patient', id: admission.patientId, gender: 'female' })
     if (path.endsWith('/discharge')) return Response.json({ admissionId: admission.id, events: [] })
-    if (path.endsWith('/scenario-runs/current')) return Response.json(scenarioState)
+    if (path.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: scenarioState.virtualTime, revision: 1 })
     if (path.endsWith('/disease-packs')) return Response.json({ evaluatedAt: scenarioState.virtualTime, packs: [], subjectId: admission.id, subjectKind: 'inpatient' })
     throw new Error(`Unexpected read ${path}`)
   }))
@@ -129,7 +129,7 @@ it('流程线随住院状态进入办理出院，同时保留可读业务分区'
     if (path.endsWith('/inpatient/catalog')) return Response.json(catalog)
     if (path.endsWith('/inpatient/transfer-catalog')) return Response.json({ wards: [{ id: 'ward-general', name: '住院病区', organizationId: 'organization-inpatient' }], beds: [] })
     if (path.endsWith('/inpatient/admissions')) return Response.json({ items: [{ ...admission, status: 'discharge-pending' }] })
-    if (path.endsWith('/scenario-runs/current')) return Response.json(scenarioState)
+    if (path.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: scenarioState.virtualTime, revision: 1 })
     if (path.endsWith('/clinical-catalog')) return Response.json({ diagnoses: [], medications: [], services: [] })
     if (path.endsWith('/clinical')) return Response.json({ admissionId: admission.id, encounterVersion: '2', diagnosis: { revision: 0, entries: [] }, orders: [], executions: [], dispenses: [], charges: [], chargesFen: 5000 })
     if (path.endsWith('/surgeries')) return Response.json({ admissionId: admission.id, encounterVersion: '2', virtualTime: scenarioState.virtualTime, requests: [], executions: [] })
@@ -211,7 +211,7 @@ it('登记员只显示登记入口和流程，不提供其他岗位空壳或读�
       { ...admission, id: 'admission-0', patientName: '合成昨日患者', status: 'registered', bedId: undefined, registeredAt: '2026-08-23T09:00:00+08:00' }]
     })
     if (path.endsWith('/inpatient/referrals')) return Response.json({ items: [] })
-    if (path.endsWith('/scenario-runs/current')) return Response.json(scenarioState)
+    if (path.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: scenarioState.virtualTime, revision: 1 })
     throw new Error(`Unexpected registrar read ${path}`)
   }))
   mount({ ...session, actor: { ...session.actor, roleCode: 'registrar' } })
@@ -235,7 +235,7 @@ it('目录暂不可读时不把已知占床住院错误显示为未分床', asyn
     if (path.endsWith('/inpatient/catalog')) return Response.json({ error: { code: 'UNAVAILABLE', message: 'synthetic catalog unavailable' } }, { status: 503 })
     if (path.endsWith('/inpatient/admissions')) return Response.json({ items: [admission] })
     if (path.endsWith('/inpatient/referrals')) return Response.json({ items: [] })
-    if (path.endsWith('/scenario-runs/current')) return Response.json(scenarioState)
+    if (path.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: scenarioState.virtualTime, revision: 1 })
     throw new Error(`Unexpected registrar read ${path}`)
   }))
   mount({ ...session, actor: { ...session.actor, roleCode: 'registrar' } })
@@ -319,7 +319,7 @@ it('PCI 准备行逐项说明未就绪内容，手术助手计数只包含已带
     })
     if (path.endsWith('/investigations')) return Response.json({ admissionId: admission.id, laboratoryRequests: [], imagingRequests: [], sent: [] })
     if (path.endsWith('/Patient/patient-1')) return Response.json({ resourceType: 'Patient', id: admission.patientId, gender: 'female' })
-    if (path.endsWith('/scenario-runs/current')) return Response.json(scenarioState)
+    if (path.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: scenarioState.virtualTime, revision: 1 })
     throw new Error(`Unexpected PCI summary read ${path}`)
   }))
   mount()
@@ -357,7 +357,7 @@ it('收费头部按应退金额显示，无需补交跳过收款且不把未发�
     if (path.endsWith('/inpatient/catalog')) return Response.json(catalog)
     if (path.endsWith('/inpatient/admissions')) return Response.json({ items: [{ ...admission, status: 'departed', outstandingFen: 0 }] })
     if (path.endsWith('/Patient/patient-1')) return Response.json({ resourceType: 'Patient', id: admission.patientId, gender: 'female', birthDate: '1980-01-01' })
-    if (path.endsWith('/scenario-runs/current')) return Response.json(scenarioState)
+    if (path.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: scenarioState.virtualTime, revision: 1 })
     if (path.endsWith('/payments')) return Response.json({ admissionId: admission.id, payments: [], refunds: [], sources: [], depositFen: 100000, supplementFen: 0, pendingCount: 0, refundedFen: 0, remainingFen: -95000 })
     if (path.includes('/insurance')) return Response.json({ error: { code: 'UNAVAILABLE', message: 'synthetic insurance unavailable' } }, { status: 503 })
     throw new Error(`Unexpected cashier read ${path}`)
@@ -383,7 +383,7 @@ it('收费资金读取失败可原位重试，未知结果不显示确定的补�
     if (path.endsWith('/inpatient/catalog')) return Response.json(catalog)
     if (path.endsWith('/inpatient/admissions')) return Response.json({ items: [{ ...admission, outstandingFen: null }] })
     if (path.endsWith('/Patient/patient-1')) return Response.json({ resourceType: 'Patient', id: admission.patientId, gender: 'female' })
-    if (path.endsWith('/scenario-runs/current')) return Response.json(scenarioState)
+    if (path.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: scenarioState.virtualTime, revision: 1 })
     if (path.endsWith('/charges')) return Response.json({ admissionId: admission.id, financialStatus: 'open', charges: [], chargesFen: 5000 })
     if (path.endsWith('/payments')) return unavailable ? Response.json({ error: { code: 'UNAVAILABLE', message: 'synthetic funding unavailable' } }, { status: 503 }) : Response.json({ admissionId: admission.id, payments: [], refunds: [], sources: [], depositFen: 100000, supplementFen: 0, pendingCount: 1, refundedFen: 0, remainingFen: -95000 })
     throw new Error(`Unexpected cashier read ${path}`)
@@ -405,7 +405,7 @@ it.each(['refund', 'deposit'] as const)('未知%s尚未查明时不把未发生�
     if (path.endsWith('/inpatient/catalog')) return Response.json(catalog)
     if (path.endsWith('/inpatient/admissions')) return Response.json({ items: [{ ...admission, status: 'departed', outstandingFen: null }] })
     if (path.endsWith('/Patient/patient-1')) return Response.json({ resourceType: 'Patient', id: admission.patientId, gender: 'female' })
-    if (path.endsWith('/scenario-runs/current')) return Response.json(scenarioState)
+    if (path.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: scenarioState.virtualTime, revision: 1 })
     if (path.endsWith('/payments')) return Response.json({
       admissionId: admission.id, depositFen: 100000, supplementFen: 0, pendingCount: 1, refundedFen: 0, remainingFen: -95000, sources: [],
       payments: pendingKind === 'deposit' ? [{ paymentId: 'unknown-deposit', admissionId: admission.id, kind: 'deposit', amountFen: 1000, tenders: [{ method: 'cash', amountFen: 1000 }], initialOutcome: 'ambiguous', outcome: 'ambiguous', correlationId: 'synthetic-correlation', createdAt: scenarioState.virtualTime, resolvedAt: null, version: 1 }] : [],
@@ -427,7 +427,7 @@ it('药房详情读取失败时保留未知状态，重试成功后才显示零�
     if (path.endsWith('/pharmacy/admissions')) return Response.json({ items: [pharmacyAdmission] })
     if (path.endsWith('/pharmacy')) return unavailable ? Response.json({ error: { code: 'UNAVAILABLE', message: '合成药房详情暂不可用' } }, { status: 503 })
       : Response.json({ admission: pharmacyAdmission, orders: [], executions: [], dispenses: [], medications: [], medicationAllergies: [] })
-    if (path.endsWith('/scenario-runs/current')) return Response.json(scenarioState)
+    if (path.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: scenarioState.virtualTime, revision: 1 })
     throw new Error(`Unexpected pharmacy read ${path}`)
   }))
   const { InpatientPharmacy } = await import('../pharmacy/inpatient-pharmacy.tsx')
@@ -450,7 +450,7 @@ it.each([
     if (path.endsWith('/inpatient/catalog')) return Response.json(catalog)
     if (path.endsWith('/inpatient/admissions')) return Response.json({ items: [admission] })
     if (path.endsWith('/Patient/patient-1')) return Response.json({ resourceType: 'Patient', id: admission.patientId, gender: 'female' })
-    if (path.endsWith('/scenario-runs/current')) return Response.json(scenarioState)
+    if (path.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: scenarioState.virtualTime, revision: 1 })
     return Response.json({ error: { code: 'UNAVAILABLE', message: '合成非本次读取' } }, { status: 503 })
   }))
   mount({ ...session, actor: { ...session.actor, roleCode } })
@@ -471,7 +471,7 @@ it('分次补交已有成功收款但仍有余额时保留当前补交步骤', a
     if (path.endsWith('/inpatient/catalog')) return Response.json(catalog)
     if (path.endsWith('/inpatient/admissions')) return Response.json({ items: [{ ...admission, status: 'departed', depositFen: 0, chargesFen: 10000, outstandingFen: 5000 }] })
     if (path.endsWith('/Patient/patient-1')) return Response.json({ resourceType: 'Patient', id: admission.patientId, gender: 'female' })
-    if (path.endsWith('/scenario-runs/current')) return Response.json(scenarioState)
+    if (path.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: scenarioState.virtualTime, revision: 1 })
     if (path.endsWith('/payments')) return Response.json({
       admissionId: admission.id, depositFen: 0, supplementFen: 5000, pendingCount: 0, refundedFen: 0, remainingFen: 5000, sources: [], refunds: [],
       payments: [{ paymentId: 'partial-supplement', admissionId: admission.id, kind: 'supplement', amountFen: 5000, tenders: [{ method: 'cash', amountFen: 5000 }], initialOutcome: 'success', outcome: 'success', correlationId: 'synthetic-correlation', createdAt: scenarioState.virtualTime, resolvedAt: scenarioState.virtualTime, version: 1 }],
@@ -496,7 +496,7 @@ it('已结算患者头部读取当前更正账，失败可重试且未知资金�
     if (path.endsWith('/inpatient/catalog')) return Response.json(catalog)
     if (path.endsWith('/inpatient/admissions')) return Response.json({ items: [{ ...admission, status: 'cleared', financialStatus: 'settled', outstandingFen: state === 'unknown' ? null : 0 }] })
     if (path.endsWith('/Patient/patient-1')) return Response.json({ resourceType: 'Patient', id: admission.patientId, gender: 'female' })
-    if (path.endsWith('/scenario-runs/current')) return Response.json(scenarioState)
+    if (path.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: scenarioState.virtualTime, revision: 1 })
     if (path.endsWith('/financial-adjustments')) return state === 'error' ? Response.json({ error: { code: 'UNAVAILABLE', message: '合成更正账暂不可用' } }, { status: 503 }) : Response.json(financial())
     if (path.endsWith('/payments')) return Response.json({ admissionId: admission.id, payments: [], refunds: [], sources: [], depositFen: 5000, supplementFen: 0, pendingCount: 0, refundedFen: 0, remainingFen: 0 })
     return Response.json({ error: { code: 'UNAVAILABLE', message: '合成非本次读取' } }, { status: 503 })
@@ -534,7 +534,7 @@ it('药房只读取当前患者页的窄详情，用户翻页后才读取下一�
         medications: [{ id: `paged-med-${suffix}`, display: `分页药品${suffix}`, unit: '片', lots: [{ id: `paged-lot-${suffix}`, version: 1, quantityOnHand: 10, expiresOn: '2030-12-31' }] }], medicationAllergies: []
       })
     }
-    if (path.endsWith('/scenario-runs/current')) return Response.json(scenarioState)
+    if (path.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: scenarioState.virtualTime, revision: 1 })
     throw new Error(`Unexpected pharmacy read ${path}`)
   }))
   const { InpatientPharmacy } = await import('../pharmacy/inpatient-pharmacy.tsx')
@@ -610,7 +610,7 @@ it.each(['admitted', 'departed', 'cleared'] as const)('本页发药完成后显�
     }
     const item = indexed.find(item => path.endsWith(`/admissions/${item.admissionId}/pharmacy`))
     if (item) { reads.push(item.admissionId); return Response.json(details(item)) }
-    if (path.endsWith('/scenario-runs/current')) return Response.json(scenarioState)
+    if (path.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: scenarioState.virtualTime, revision: 1 })
     throw new Error(`Unexpected pharmacy read ${path}`)
   }))
   const { InpatientPharmacy } = await import('../pharmacy/inpatient-pharmacy.tsx')
@@ -679,7 +679,7 @@ it('待发先筛在院患者再分页，已发历史使用独立页码且按用�
         medications: [{ id: `status-med-${number}`, display: `状态药品${number}`, unit: '片', lots: [{ id: `status-lot-${number}`, version: 1, quantityOnHand: 10, expiresOn: '2030-12-31' }] }], medicationAllergies: []
       })
     }
-    if (path.endsWith('/scenario-runs/current')) return Response.json(scenarioState)
+    if (path.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: scenarioState.virtualTime, revision: 1 })
     throw new Error(`Unexpected pharmacy read ${path}`)
   }))
   const { InpatientPharmacy } = await import('../pharmacy/inpatient-pharmacy.tsx')

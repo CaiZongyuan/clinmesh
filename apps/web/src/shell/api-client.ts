@@ -99,6 +99,7 @@ import {
   triageQueueSchema,
   triageResponseSchema,
   withdrawPrescriptionResponseSchema,
+  workspaceClockSchema,
   type ApiConflict,
   type ClinicalDocumentContent,
   type clinicalDocumentAgentFactSchema,
@@ -108,6 +109,7 @@ import {
   type PrescriptionDraftItem,
   type ScenarioState,
   type SessionContext,
+  type WorkspaceClock,
 } from '@clinmesh/contracts/his'
 import {
   administratorImagingAssetSchema,
@@ -155,6 +157,7 @@ import {
 } from '@clinmesh/contracts/doctor-recommendations'
 
 export const sessionQueryKey = ['session-context'] as const
+export const workspaceClockQueryKey = ['workspace', 'clock'] as const
 
 let configuredApiBasePath = ''
 let authenticationRevision = 0
@@ -467,13 +470,17 @@ export async function runWithAdministratorRole<Result>(
   })
 }
 
+export function getWorkspaceClock(signal?: AbortSignal): Promise<WorkspaceClock> {
+  return apiGet('/api/his/v1/workspace/clock', workspaceClockSchema, signal)
+}
+
 export function getCurrentScenario(signal?: AbortSignal): Promise<ScenarioState> {
   return apiGet('/api/sim/v1/scenario-runs/current', scenarioStateSchema, signal)
 }
 
 export function getReferenceDataReleases(signal?: AbortSignal) {
   return apiGet(
-    '/api/sim/v1/reference-data/releases',
+    '/api/his/v1/reference-data/releases',
     referenceDataReleaseListSchema,
     signal,
   )

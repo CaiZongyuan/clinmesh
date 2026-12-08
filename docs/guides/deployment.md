@@ -41,7 +41,7 @@ pnpm reference:sync
 
 ### 离线 DRG 资料核对
 
-启动准备与 `pnpm reference:sync` 会按[离线清单](../../data/manifests/drg-offline.lock.json)和[分发锁](../../data/manifests/drg-distribution.lock.json)自动下载并核验五目录 r3 与 OpenDRG 固定精简包，默认安装于 `.data/drg-reference/`（物理表示、无损读取与维护制包命令见[DRG 离线资料储存合同](../architecture/drg-reference-storage.md)）。准备前始终跨分页校验参考库内全部现存登记的格式与内容哈希；当已存在与当前离线锁完全匹配的不可变登记时，常规重复启动通过物理索引、锁定逻辑覆盖与全部物理对象流式 SHA-256 校验离线复用，缺失或损坏时在临时目录经全量逻辑核验通过后才原子替换；用途固定为离线核对（`runtimeEnabled=false`），管理员会话可通过 `GET /api/sim/v1/reference-data/offline-inventories` 分页回读摘要（审计边界见[参考数据策略](../architecture/fhir-and-commands.md#54-中国术语与参考数据策略)）。维护者全量核对、强制复核与单独修复命令如下：
+启动准备与 `pnpm reference:sync` 会按[离线清单](../../data/manifests/drg-offline.lock.json)和[分发锁](../../data/manifests/drg-distribution.lock.json)自动下载并核验五目录 r3 与 OpenDRG 固定精简包，默认安装于 `.data/drg-reference/`（物理表示、无损读取与维护制包命令见[DRG 离线资料储存合同](../architecture/drg-reference-storage.md)）。准备前始终跨分页校验参考库内全部现存登记的格式与内容哈希；当已存在与当前离线锁完全匹配的不可变登记时，常规重复启动通过物理索引、锁定逻辑覆盖与全部物理对象流式 SHA-256 校验离线复用，缺失或损坏时在临时目录经全量逻辑核验通过后才原子替换；用途固定为离线核对（`runtimeEnabled=false`），管理员会话可通过 `GET /api/his/v1/reference-data/offline-inventories` 分页回读摘要（审计边界见[参考数据策略](../architecture/fhir-and-commands.md#54-中国术语与参考数据策略)）。维护者全量核对、强制复核与单独修复命令如下：
 
 ```sh
 pnpm --filter @clinmesh/server drg:prepare --check

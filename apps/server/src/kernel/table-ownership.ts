@@ -53,6 +53,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   action_trace: { owner: 'kernel' },
   audit_head: { owner: 'kernel' },
   audit_log: { owner: 'kernel' },
+  clinical_request_context: { owner: 'kernel' },
   command_effect: { owner: 'kernel' },
   command_receipt: { owner: 'kernel' },
   fhir_history: { owner: 'kernel' },
@@ -92,7 +93,6 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   outpatient_catalog: { owner: 'hospital-catalog' },
 
   // L2: diagnostics (ClinicalRequestKernel + lab, functional examination, imaging, pathology, inpatient investigations)
-  clinical_request_context: { owner: 'diagnostics' },
   examination_report_content: { owner: 'diagnostics' },
   examination_request_detail: { owner: 'diagnostics' },
   examination_request_state: { owner: 'diagnostics' },

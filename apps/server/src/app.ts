@@ -5,7 +5,8 @@ import { Hono, type Context } from 'hono'
 import { z } from 'zod'
 import { createHisOperationsListHandler } from './http/his-operations-handler.ts'
 import { apiErrorBody, applyWidgetRuntimeSecurityHeaders, ensureRequestCorrelationId, invalidInputResponse, requestCorrelationId } from './http/http-helpers.ts'
-import { CommandConflictError, CommandReceiptNotFoundError, ModuleDisabledError, WorkspaceContextError, readHisCommandReceipt, type CommandExecutor, type ModuleHost } from './kernel/index.ts'
+import { createWorkspaceClockHandler } from './http/workspace-clock-handler.ts'
+import { CommandConflictError, CommandReceiptNotFoundError, ModuleDisabledError, WorkspaceContextError, readHisCommandReceipt, type BusinessClock, type CommandExecutor, type ModuleHost } from './kernel/index.ts'
 import type { FhirInteropRuntime } from './modules/fhir-interop/ports.ts'
 import { createIdentityRouter, IdentityError } from './modules/identity/index.ts'
 import type { IdentityPort } from './modules/identity/ports.ts'
@@ -13,6 +14,7 @@ import type { VoicePort } from './modules/voice/ports.ts'
 import { reportRuntimeError } from './runtime-error-reporting.ts'
 
 export interface CreateAppOptions {
+  readonly businessClock?: BusinessClock | undefined
   readonly commands?: CommandExecutor | undefined
   readonly fhir?: FhirInteropRuntime | undefined
   readonly identity?: IdentityPort | undefined
@@ -97,6 +99,10 @@ export function createApp(options: CreateAppOptions = {}): Hono {
 
   if (options.identity !== undefined) {
     app.get('/api/his/v1/operations', createHisOperationsListHandler(options.identity, options.moduleHost))
+  }
+
+  if (options.identity !== undefined && options.businessClock !== undefined) {
+    app.get('/api/his/v1/workspace/clock', createWorkspaceClockHandler(options.identity, options.businessClock))
   }
 
   if (options.identity !== undefined && options.commands !== undefined) {

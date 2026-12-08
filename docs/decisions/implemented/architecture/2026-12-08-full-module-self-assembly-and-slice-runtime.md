@@ -4,6 +4,8 @@ Status: implemented
 
 ## Problem
 
+> 注：本记录中关于医技／药房后台 Outbox 处理器归属、`clinical_request_context` 表归属与跨模块外键白名单历史基线的表述，已由[仿真解耦、医技药房后台处理器归位、统一业务时钟接口与外键白名单收紧至 54](2026-12-08-simulation-decoupling-clock-endpoint-and-fk-ratchet-54.md)进一步演进并部分更新（14 类医技处理器归位 `diagnostics`、`pharmacy.ready` 归位 `pharmacy`、`clinical_request_context` 迁入 `kernel` 且外键白名单收紧至 54 条；本记录确立的全量 17 模块三阶段自装配、`composition/` 与 `DomainEventBus` 退役、切片重载及 `LEGACY_WORLD_IMPORT_ALLOWLIST` 清零继续有效）。
+
 在完成 `clinical-evidence` 拆出与 L0 三阶段装配原语后，服务端运行装配仍残留五项阻塞纵向切片独立启动的结构性耦合：
 
 1. **大部分业务模块仍由组合根直接构造并依赖 `composition/`**：除 `voice` 与 `drg-cn` 外，其余 15 个模块的服务仍在 [runtime.ts](../../../../apps/server/src/runtime.ts) 与 `apps/server/src/composition/` 中手工实例化与拼接；住院检验／影像、住院医嘱／用药、住院收费／医保源与住院指南推荐逻辑寄宿在跨模块组合封装中而非归属模块内部。

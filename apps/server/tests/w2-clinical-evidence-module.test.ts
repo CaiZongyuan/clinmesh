@@ -363,6 +363,10 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     expect(host.ports.resolve(CDS_PORT)).toBe(cds)
     expect(host.ports.resolve(EXTERNAL_EVIDENCE_SOURCE_PORT).portKey).toBe('external-evidence-source')
     expect(host.ports.resolve(EXTERNAL_EVIDENCE_SOURCE_PORT).provider).toBe('internal')
+    expect(() => host.ports.resolve(EXTERNAL_EVIDENCE_SOURCE_PORT).queryPatientEvidence({
+      context: { workspaceId: '   ', epoch: 'epoch-1' },
+      subject: { kind: 'outpatient', id: 'case-1', patientId: 'patient-1' },
+    })).toThrow()
     expect(host.ports.has(DISEASE_PACK_EXAM_SCORER_PORT)).toBe(true)
     expect(host.ports.has(OUTPATIENT_SUBJECT_RESOLVER_PORT)).toBe(true)
     expect(host.ports.has(INPATIENT_SUBJECT_RESOLVER_PORT)).toBe(true)

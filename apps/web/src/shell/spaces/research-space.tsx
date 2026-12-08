@@ -10,7 +10,7 @@ import { TruncatedTooltip } from '@clinmesh/ui/components/truncated-tooltip'
 import { useQuery } from '@tanstack/react-query'
 import { CircleAlertIcon, DownloadIcon, InfoIcon, RefreshCwIcon, SearchIcon, SparklesIcon } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { getCurrentScenario, getSyntheticPatientProfiles, searchPatients } from '../api-client.ts'
+import { getSyntheticPatientProfiles, getWorkspaceClock, searchPatients, workspaceClockQueryKey } from '../api-client.ts'
 import { getWorkspaceErrorMessage } from '../workspace-error.ts'
 import { getWorkspaceMessages, ROLE_MESSAGE_KEYS, type WorkspaceLocale } from '../workspace-i18n.ts'
 import { useChatHandoffStore } from './chat-handoff.ts'
@@ -77,9 +77,9 @@ export function ResearchSpace({
     return () => window.clearTimeout(timer)
   }, [searchText])
 
-  const scenarioQuery = useQuery({
-    queryKey: ['research-scenario', session.actor.workspaceId, session.actor.epoch],
-    queryFn: ({ signal }) => getCurrentScenario(signal),
+  const clockQuery = useQuery({
+    queryKey: [...workspaceClockQueryKey, session.actor.workspaceId, session.actor.epoch],
+    queryFn: ({ signal }) => getWorkspaceClock(signal),
   })
 
   const canSearchPatients = PATIENT_SEARCH_ROLES.has(session.actor.roleCode)
@@ -117,7 +117,7 @@ export function ResearchSpace({
     }
   }, [debouncedSearch, normalizedSearch])
 
-  const virtualNow = scenarioQuery.data?.virtualTime
+  const virtualNow = clockQuery.data?.now
 
   const cohortRows = useMemo<CohortRow[]>(() => {
     const items = patientsQuery.data?.items ?? []
@@ -307,9 +307,9 @@ export function ResearchSpace({
             </Card>
             <Card>
               <CardHeader className="pb-2">
-                <CardDescription className="text-xs">{zh ? '当前仿真世代' : 'Active Scenario'}</CardDescription>
+                <CardDescription className="text-xs">{zh ? '当前工作区世代' : 'Active Epoch'}</CardDescription>
                 <CardTitle className="text-base">
-                  <TruncatedTooltip text={scenarioQuery.data?.scenarioId ?? `Epoch #${session.actor.epoch}`} />
+                  <TruncatedTooltip text={`Epoch #${session.actor.epoch}`} />
                 </CardTitle>
               </CardHeader>
               <CardContent className="text-[11px] text-muted-foreground">

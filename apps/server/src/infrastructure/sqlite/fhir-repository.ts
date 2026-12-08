@@ -40,6 +40,20 @@ export interface FhirSearchPage {
   total?: number
 }
 
+export interface FhirChangeLogEntry {
+  readonly lastUpdated: string
+  readonly resource: FhirResource
+  readonly resourceId: string
+  readonly sequence: number
+  readonly versionId: number
+}
+
+export interface FhirChangeFeedPage {
+  readonly entries: FhirChangeLogEntry[]
+  readonly hasMore: boolean
+  readonly latestSequence: number | undefined
+}
+
 const searchCursorSchema = z.object({
   epoch: z.string().min(1),
   expiresAt: z.number().int().positive(),
@@ -647,11 +661,116 @@ export class FhirRepository {
     return rows.map(row => parseStoredResource(row.content_json))
   }
 
-  search(
+  listChangeFeed(
+    context: RepositoryContext,
+    resourceType: string,
+    options: {
+      readonly afterSequence?: number | undefined
+      readonly fromSequence?: number | undefined
+      readonly limit?: number | undefined
+      readonly toSequence?: number | undefined
+    } = {},
+  ): FhirChangeFeedPage {
+    const limit = options.limit ?? 100
+    if (!Number.isInteger(limit) || limit < 1) {
+      throw new FhirRepositoryError('INVALID', 'Change feed limit must be a positive integer')
+    }
+    const countRow = z.object({
+      count: z.number().int().nonnegative(),
+    }).strict().parse(
+      this.#database.driver.prepare(`
+        SELECT COUNT(*) AS count
+        FROM fhir_history
+        WHERE workspace_id = ?
+          AND epoch = ?
+          AND resource_type = ?
+          AND deleted = 0
+      `).get(context.workspaceId, context.epoch, resourceType),
+    )
+    const latestSequence = countRow.count === 0 ? undefined : countRow.count
+    if (latestSequence === undefined) {
+      return { entries: [], hasMore: false, latestSequence: undefined }
+    }
+
+    const seqConditions: string[] = []
+    const seqBindings: number[] = []
+    if (options.afterSequence !== undefined) {
+      seqConditions.push('sequence > ?')
+      seqBindings.push(options.afterSequence)
+    }
+    if (options.fromSequence !== undefined) {
+      seqConditions.push('sequence >= ?')
+      seqBindings.push(options.fromSequence)
+    }
+    if (options.toSequence !== undefined) {
+      seqConditions.push('sequence <= ?')
+      seqBindings.push(options.toSequence)
+    }
+    const outerWhere = seqConditions.length === 0 ? '' : `WHERE ${seqConditions.join(' AND ')}`
+
+    const rows = z.array(z.object({
+      content_json: z.string(),
+      last_updated: z.string(),
+      resource_id: z.string(),
+      sequence: z.number().int().positive(),
+      version_id: z.number().int().positive(),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        WITH numbered AS (
+          SELECT
+            ROW_NUMBER() OVER (ORDER BY rowid ASC) AS sequence,
+            resource_id,
+            version_id,
+            last_updated,
+            content_json
+          FROM fhir_history
+          WHERE workspace_id = ?
+            AND epoch = ?
+            AND resource_type = ?
+            AND deleted = 0
+        )
+        SELECT sequence, resource_id, version_id, last_updated, content_json
+        FROM numbered
+        ${outerWhere}
+        ORDER BY sequence ASC
+        LIMIT ?
+      `).all(context.workspaceId, context.epoch, resourceType, ...seqBindings, limit + 1),
+    )
+    const hasMore = rows.length > limit
+    const pageRows = hasMore ? rows.slice(0, limit) : rows
+    return {
+      entries: pageRows.map(row => ({
+        sequence: row.sequence,
+        resourceId: row.resource_id,
+        versionId: row.version_id,
+        lastUpdated: row.last_updated,
+        resource: parseStoredResource(row.content_json),
+      })),
+      hasMore,
+      latestSequence,
+    }
+  }
+
+  searchAll(
     context: RepositoryContext,
     resourceType: string,
     parameters: URLSearchParams,
-  ): FhirSearchPage {
+  ): FhirResource[] {
+    const { conditions, bindings } = this.#buildSearchWhere(context, resourceType, parameters)
+    const rows = this.#database.driver.prepare(`
+      SELECT resource.content_json
+      FROM fhir_resource AS resource
+      WHERE ${conditions.join('\n AND ')}
+      ORDER BY resource.last_updated DESC, resource.resource_id ASC
+    `).all(...bindings) as Array<{ content_json: string }>
+    return rows.map(row => parseStoredResource(row.content_json))
+  }
+
+  #buildSearchWhere(
+    context: RepositoryContext,
+    resourceType: string,
+    parameters: URLSearchParams,
+  ): { readonly bindings: Array<number | string>; readonly conditions: string[] } {
     const allowedControlParameters = new Set(['_count', '_cursor', '_total'])
     for (const parameter of parameters.keys()) {
       if (!allowedControlParameters.has(parameter) && !isSupportedSearchParameter(resourceType, parameter)) {
@@ -659,29 +778,6 @@ export class FhirRepository {
       }
     }
 
-    const countValue = parameters.get('_count') ?? '20'
-    if (!/^\d+$/.test(countValue)) {
-      throw new FhirRepositoryError('INVALID', '_count must be an integer')
-    }
-    const count = Number(countValue)
-    if (count < 1 || count > 100) {
-      throw new FhirRepositoryError('INVALID', '_count must be between 1 and 100')
-    }
-    const totalMode = parameters.get('_total') ?? 'none'
-    if (totalMode !== 'none' && totalMode !== 'accurate') {
-      throw new FhirRepositoryError('INVALID', '_total must be none or accurate')
-    }
-
-    const normalizedQuery = [...parameters.entries()]
-      .filter(([key]) => key !== '_cursor')
-      .toSorted(([leftKey, leftValue], [rightKey, rightValue]) => (
-        leftKey.localeCompare(rightKey) || leftValue.localeCompare(rightValue)
-      ))
-    const queryHash = contentHash(JSON.stringify(normalizedQuery))
-    const cursorValue = parameters.get('_cursor')
-    const cursor = cursorValue === null
-      ? undefined
-      : this.#parseCursor(cursorValue, context, resourceType, queryHash)
     const conditions = [
       'resource.workspace_id = ?',
       'resource.epoch = ?',
@@ -708,6 +804,39 @@ export class FhirRepository {
         ? `${normalized.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')}%`
         : normalized)
     }
+    return { conditions, bindings }
+  }
+
+  search(
+    context: RepositoryContext,
+    resourceType: string,
+    parameters: URLSearchParams,
+  ): FhirSearchPage {
+    const { conditions, bindings } = this.#buildSearchWhere(context, resourceType, parameters)
+
+    const countValue = parameters.get('_count') ?? '20'
+    if (!/^\d+$/.test(countValue)) {
+      throw new FhirRepositoryError('INVALID', '_count must be an integer')
+    }
+    const count = Number(countValue)
+    if (count < 1 || count > 100) {
+      throw new FhirRepositoryError('INVALID', '_count must be between 1 and 100')
+    }
+    const totalMode = parameters.get('_total') ?? 'none'
+    if (totalMode !== 'none' && totalMode !== 'accurate') {
+      throw new FhirRepositoryError('INVALID', '_total must be none or accurate')
+    }
+
+    const normalizedQuery = [...parameters.entries()]
+      .filter(([key]) => key !== '_cursor')
+      .toSorted(([leftKey, leftValue], [rightKey, rightValue]) => (
+        leftKey.localeCompare(rightKey) || leftValue.localeCompare(rightValue)
+      ))
+    const queryHash = contentHash(JSON.stringify(normalizedQuery))
+    const cursorValue = parameters.get('_cursor')
+    const cursor = cursorValue === null
+      ? undefined
+      : this.#parseCursor(cursorValue, context, resourceType, queryHash)
     if (cursor !== undefined) {
       conditions.push('(resource.last_updated < ? OR (resource.last_updated = ? AND resource.resource_id > ?))')
       bindings.push(cursor.lastUpdated, cursor.lastUpdated, cursor.resourceId)

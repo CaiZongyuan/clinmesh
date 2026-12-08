@@ -1,3 +1,5 @@
+import { externalEvidenceQueryInputSchema } from '@clinmesh/contracts/narrow-ports'
+import { createUnconnectedExternalEvidenceSourceProvider } from '../../../kernel/index.ts'
 import type { ClinicalEvidenceRepository } from '../infra/clinical-evidence-repository.ts'
 import type {
   ExternalEvidenceQueryInput,
@@ -5,6 +7,8 @@ import type {
   ExternalEvidenceSourcePort,
   ExternalVisibleHistoryReader,
 } from '../ports.ts'
+
+export { createUnconnectedExternalEvidenceSourceProvider }
 
 export interface InternalExternalEvidenceSourceOptions {
   readonly repository: ClinicalEvidenceRepository
@@ -28,7 +32,8 @@ export function createInternalExternalEvidenceSourceProvider(
     attachVisibleHistoryReader(reader: ExternalVisibleHistoryReader | undefined): void {
       visibleHistoryReader = reader
     },
-    queryPatientEvidence(input: ExternalEvidenceQueryInput): ExternalEvidenceQueryResult {
+    queryPatientEvidence(rawInput: ExternalEvidenceQueryInput): ExternalEvidenceQueryResult {
+      const input = externalEvidenceQueryInputSchema.parse(rawInput)
       const scope = input.scope ?? 'all'
       const rows = scope === 'visible-history-only'
         ? []
@@ -55,26 +60,6 @@ export function createInternalExternalEvidenceSourceProvider(
           resolvedAt: row.resolved_at,
           quarantineCreatedAt: row.quarantine_created_at,
         })),
-      }
-    },
-  }
-}
-
-/**
- * Built-in `unconnected` provider for `external-evidence-source`. Never disguises
- * an unconnected external archive as an empty record list.
- */
-export function createUnconnectedExternalEvidenceSourceProvider(
-  reason = '未接入院外互认档案或本地资料解析提供方',
-): ExternalEvidenceSourcePort {
-  return {
-    portKey: 'external-evidence-source',
-    provider: 'unconnected',
-    queryPatientEvidence(): ExternalEvidenceQueryResult {
-      return {
-        status: 'unconnected',
-        provider: 'unconnected',
-        reason,
       }
     },
   }

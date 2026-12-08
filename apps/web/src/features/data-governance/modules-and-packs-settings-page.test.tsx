@@ -297,7 +297,6 @@ describe('ModulesAndPacksSettingsPage', () => {
       }
       if (url.pathname === '/api/data/v1/packs') return Response.json(SAMPLE_PACKS)
       if (url.pathname === '/api/data/v1/catalog/assets') return Response.json({ items: SAMPLE_ASSETS, total: SAMPLE_ASSETS.length })
-      if (url.pathname === '/api/sim/v1/scenario-runs/current') return Response.json(SAMPLE_SCENARIO)
       throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url.pathname}`)
     }))
 
@@ -389,7 +388,6 @@ describe('ModulesAndPacksSettingsPage', () => {
       if (url.pathname === '/api/assembly/v1/profile') return Response.json(profileWithChain)
       if (url.pathname === '/api/data/v1/packs') return Response.json(SAMPLE_PACKS)
       if (url.pathname === '/api/data/v1/catalog/assets') return Response.json({ items: SAMPLE_ASSETS, total: SAMPLE_ASSETS.length })
-      if (url.pathname === '/api/sim/v1/scenario-runs/current') return Response.json(SAMPLE_SCENARIO)
       throw new Error(`Unexpected request: ${url.pathname}`)
     }))
 
@@ -480,7 +478,6 @@ describe('ModulesAndPacksSettingsPage', () => {
       }
       if (url.pathname === '/api/data/v1/packs') return Response.json(SAMPLE_PACKS)
       if (url.pathname === '/api/data/v1/catalog/assets') return Response.json({ items: SAMPLE_ASSETS, total: SAMPLE_ASSETS.length })
-      if (url.pathname === '/api/sim/v1/scenario-runs/current') return Response.json(SAMPLE_SCENARIO)
       throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url.pathname}`)
     }))
 
@@ -522,7 +519,6 @@ describe('ModulesAndPacksSettingsPage', () => {
       if (url.pathname === '/api/assembly/v1/profile') return Response.json(buildAssemblyProfile())
       if (url.pathname === '/api/data/v1/packs') return Response.json(SAMPLE_PACKS)
       if (url.pathname === '/api/data/v1/catalog/assets') return Response.json({ items: SAMPLE_ASSETS, total: SAMPLE_ASSETS.length })
-      if (url.pathname === '/api/sim/v1/scenario-runs/current') return Response.json(SAMPLE_SCENARIO)
       if (url.pathname === '/api/data/v1/packs/verify') {
         return Response.json({
           packId: 'cn-renhe-general',
@@ -646,7 +642,6 @@ describe('ModulesAndPacksSettingsPage', () => {
       if (url.pathname === '/api/data/v1/catalog/assets') {
         return Response.json({ items: assetsWithCatalogDataset, total: assetsWithCatalogDataset.length })
       }
-      if (url.pathname === '/api/sim/v1/scenario-runs/current') return Response.json(SAMPLE_SCENARIO)
       throw new Error(`Unexpected request: ${url.pathname}`)
     }))
 

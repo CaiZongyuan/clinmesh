@@ -7,6 +7,14 @@ export {
   DoctorRecommendationsService,
   type DoctorRecommendationsServiceOptions,
 } from './application/doctor-recommendations-service.ts'
+export {
+  createInternalExternalClinicalWriteProvider,
+  createInternalPatientChannelProvider,
+  createInternalPatientEncounterFeedProvider,
+  type InternalExternalClinicalWriteProviderOptions,
+  type InternalPatientChannelProviderOptions,
+  type InternalPatientEncounterFeedProviderOptions,
+} from './application/narrow-ports.ts'
 export { OutpatientCaseSourceService } from './application/outpatient-case-source-service.ts'
 export {
   OutpatientClinicalDocumentService,

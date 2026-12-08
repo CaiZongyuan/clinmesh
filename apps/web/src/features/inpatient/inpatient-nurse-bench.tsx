@@ -4,11 +4,11 @@ import { inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clini
 import { inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
 import { inpatientSurgerySchema } from '@clinmesh/contracts/inpatient-surgery'
 import { inpatientTransfersSchema } from '@clinmesh/contracts/inpatient-transfer'
-import { scenarioStateSchema, type SessionContext } from '@clinmesh/contracts/his'
+import type { SessionContext } from '@clinmesh/contracts/his'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { useQueries, useQuery } from '@tanstack/react-query'
-import { apiGet } from '../../shell/api-client.ts'
+import { apiGet, getWorkspaceClock, workspaceClockQueryKey } from '../../shell/api-client.ts'
 import { DAY_MS, inpatientScopeKey } from '../../shell/inpatient-scope.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
@@ -34,8 +34,8 @@ export function InpatientNurseBench({ admissions, catalog, session, locale, onSe
   const zh = locale === 'zh-CN', t = (cn: string, en: string) => zh ? cn : en
   const scope = inpatientScopeKey(session)
   const messages = getWorkspaceMessages(locale)
-  const scenario = useQuery({ queryKey: ['scenario', 'virtual-time'], queryFn: ({ signal }) => apiGet('/api/sim/v1/scenario-runs/current', scenarioStateSchema, signal), retry: false })
-  const virtualMs = scenario.data !== undefined ? Date.parse(scenario.data.virtualTime) : undefined
+  const clock = useQuery({ queryKey: workspaceClockQueryKey, queryFn: ({ signal }) => getWorkspaceClock(signal), retry: false })
+  const virtualMs = clock.data !== undefined ? Date.parse(clock.data.now) : undefined
 
   const registered = admissions.filter(admission => admission.status === 'registered')
   const departedOpen = admissions.filter(admission => admission.status === 'departed' && admission.financialStatus === 'open' && admission.bedId !== undefined)
@@ -64,12 +64,12 @@ export function InpatientNurseBench({ admissions, catalog, session, locale, onSe
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/transfers`, inpatientTransfersSchema, signal),
   })) })
   const queries = [...clinicals, ...investigations, ...surgeries, ...(allowTransfers ? transfers : [])]
-  const error = scenario.error ?? queries.find(query => query.error)?.error ?? null
+  const error = clock.error ?? queries.find(query => query.error)?.error ?? null
   const tasks = clinicalTargets.map((admission, index) => {
     const data = clinicals[index]?.data
     if (data === undefined) return null
     const pending = inpatientPending({ admission, role: 'ward-nurse', clinical: data, investigations: investigations[index]?.data,
-      surgery: surgeries[index]?.data, transfers: transfers[index]?.data, virtualTime: scenario.data?.virtualTime })
+      surgery: surgeries[index]?.data, transfers: transfers[index]?.data, virtualTime: clock.data?.now })
     const total = Object.values(pending).reduce((sum, value) => sum + value, 0)
     return total > 0 ? { admission, total } : null
   }).filter(task => task !== null)
@@ -84,7 +84,7 @@ export function InpatientNurseBench({ admissions, catalog, session, locale, onSe
 
   return <div className="clinmesh-inpatient-nurse-queue flex min-h-0 flex-1 flex-col" aria-label={t('本病区', 'My ward')}>
     <div className="clinmesh-inpatient-nurse-queue-items">
-    {error !== null ? <div role="alert" className="text-sm text-destructive">{t('待办读取失败：', 'Unable to load ward tasks: ')}{getWorkspaceErrorMessage(error, messages)}<Button variant="outline" size="sm" onClick={() => { void scenario.refetch(); void Promise.all(queries.map(query => query.refetch())) }}>{t('重试', 'Retry')}</Button></div> : null}
+    {error !== null ? <div role="alert" className="text-sm text-destructive">{t('待办读取失败：', 'Unable to load ward tasks: ')}{getWorkspaceErrorMessage(error, messages)}<Button variant="outline" size="sm" onClick={() => { void clock.refetch(); void Promise.all(queries.map(query => query.refetch())) }}>{t('重试', 'Retry')}</Button></div> : null}
 
     <InpatientQueueGroup title={t('新入院', 'New admissions')} count={registered.length}>
       {registered.length === 0 ? <p className="px-2.5 py-1 text-xs text-muted-foreground">{t('没有等你接诊的患者', 'No patients awaiting reception')}</p> : <ul data-inpatient-queue-items className="clinmesh-inpatient-bed-list">
@@ -117,7 +117,7 @@ export function InpatientNurseBench({ admissions, catalog, session, locale, onSe
             const ident = admission !== undefined ? identityLabel(admission) : ''
             const task = tasks.find(task => task.admission.id === admission?.id)
             const index = clinicalTargets.findIndex(item => item.id === admission?.id)
-            const ready = index < 0 || !!clinicals[index]?.data && !!investigations[index]?.data && !!surgeries[index]?.data && !!scenario.data
+            const ready = index < 0 || !!clinicals[index]?.data && !!investigations[index]?.data && !!surgeries[index]?.data && !!clock.data
             const pending = task?.total ?? (admission === undefined ? 0
               : Object.values(inpatientPending({ admission, role: 'ward-nurse' })).reduce((sum, value) => sum + value, 0))
             const isClearBed = admission?.status === 'departed' && admission.financialStatus === 'settled'

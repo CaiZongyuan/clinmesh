@@ -10,14 +10,14 @@ import { inpatientFullCatalogSchema, inpatientFullClinicalSchema } from '@clinme
 import { inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
 import type { z } from 'zod'
 import type { InpatientAdmission } from '@clinmesh/contracts/inpatient'
-import { scenarioStateSchema, type SessionContext } from '@clinmesh/contracts/his'
+import type { SessionContext } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription } from '@clinmesh/ui/components/alert'
 import { Button } from '@clinmesh/ui/components/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@clinmesh/ui/components/dialog'
 import { useQuery } from '@tanstack/react-query'
 import { PlusIcon } from 'lucide-react'
 import { useState } from 'react'
-import { ApiClientError, apiGet } from '../../shell/api-client.ts'
+import { ApiClientError, apiGet, getWorkspaceClock, workspaceClockQueryKey } from '../../shell/api-client.ts'
 import { InpatientDiagnosisEditor } from './inpatient-diagnosis-editor.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
@@ -67,8 +67,8 @@ export function InpatientClinical({ admission, investigations, session, locale, 
     refetchInterval: pollScoresInputs ? 3_000 : false,
     refetchIntervalInBackground: false,
   })
-  const scenario = useQuery({ queryKey: ['scenario', 'virtual-time'], enabled: nurse,
-    queryFn: ({ signal }) => apiGet('/api/sim/v1/scenario-runs/current', scenarioStateSchema, signal), retry: false })
+  const clock = useQuery({ queryKey: workspaceClockQueryKey, enabled: nurse,
+    queryFn: ({ signal }) => getWorkspaceClock(signal), retry: false })
   const catalog = useQuery({ queryKey: [...scope,'clinical-catalog'], enabled: (doctor || nurse) && view === 'orders', queryFn: ({signal}) => apiGet('/api/his/v1/inpatient/clinical-catalog',inpatientFullCatalogSchema,signal) })
   const surgery = useQuery({
     queryKey: [...scope, admission.id, 'surgeries'],
@@ -125,15 +125,15 @@ export function InpatientClinical({ admission, investigations, session, locale, 
     {!doctor && data && data.executions.length > 0 ? <details open className="clinmesh-inpatient-disclosure"><summary>{t('执行记录', 'Execution records')} <span className="tabular-nums">{data.executions.length}</span></summary><div>
     {data?.executions.map(execution=>{
       const order=data.orders.find(order=>order.id===execution.orderId)!
-      const due = scenario.data !== undefined && Date.parse(execution.scheduledFor) <= Date.parse(scenario.data.virtualTime)
+      const due = clock.data !== undefined && Date.parse(execution.scheduledFor) <= Date.parse(clock.data.now)
       const availableAt = new Date(execution.scheduledFor).toLocaleTimeString(zh ? 'zh-CN' : 'en-US', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false })
       return <InpatientItemRow key={execution.id} title={order.display} complete={execution.status === 'completed'} badge={<Badge variant="outline">{{pending:t('待执行','Pending'),dispensed:t('已发药','Dispensed'),completed:t('已完成','Completed'),cancelled:t('已取消','Cancelled')}[execution.status]}</Badge>} metadata={<span>{formatShanghaiMinute(execution.scheduledFor).slice(5)} · {order.doseQuantity}{order.unit}{order.kind === 'medication' ? ` · ${formatMedicationRoute(order.routeCode, locale)}` : ''}</span>} actions={<>
-        {nurse && execution.status === 'dispensed' && !due ? <p role="status">{scenario.data ? t(`${availableAt} 后可给药`, `Medication can be administered after ${availableAt}`) : t('正在核对给药时间', 'Checking administration time')}</p> : null}
+        {nurse && execution.status === 'dispensed' && !due ? <p role="status">{clock.data ? t(`${availableAt} 后可给药`, `Medication can be administered after ${availableAt}`) : t('正在核对给药时间', 'Checking administration time')}</p> : null}
       </>} />
     })}</div></details> : null}
-    {nurse && data ? <section aria-label={t('实际执行与 PRN', 'Actual executions and PRN')} className="flex flex-wrap gap-2">{(['administer', 'complete', 'request-prn'] as const).map(action => <InpatientExecutionBatch key={`${action}:${session.user.id}:${scope.join(':')}:${admission.id}`} action={action} admission={admission} session={session} locale={locale} data={data} virtualTime={scenario.data?.virtualTime} active={active} loading={clinical.isFetching || scenario.isFetching} loadFailed={clinical.isError || scenario.isError} write={write} refresh={async () => {
-      const [records, clock] = await Promise.all([clinical.refetch(), scenario.refetch()])
-      return records.isSuccess && clock.isSuccess ? { data: records.data, virtualTime: clock.data.virtualTime } : undefined
+    {nurse && data ? <section aria-label={t('实际执行与 PRN', 'Actual executions and PRN')} className="flex flex-wrap gap-2">{(['administer', 'complete', 'request-prn'] as const).map(action => <InpatientExecutionBatch key={`${action}:${session.user.id}:${scope.join(':')}:${admission.id}`} action={action} admission={admission} session={session} locale={locale} data={data} virtualTime={clock.data?.now} active={active} loading={clinical.isFetching || clock.isFetching} loadFailed={clinical.isError || clock.isError} write={write} refresh={async () => {
+      const [records, refreshedClock] = await Promise.all([clinical.refetch(), clock.refetch()])
+      return records.isSuccess && refreshedClock.isSuccess ? { data: records.data, virtualTime: refreshedClock.data.now } : undefined
     }} />)}</section> : null}
     {doctor ? <section aria-label={t('开立医嘱', 'Issue order')}>
       <InpatientPrimaryAction stage="orders" priority={-10}><WorkspaceActionBar summary={t('在弹窗中连续添加并核对医嘱；开立后交病区护士校对。', 'Add and review orders in the composer; ward nurse verification follows.')}

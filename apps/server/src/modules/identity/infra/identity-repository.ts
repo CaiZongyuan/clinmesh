@@ -109,6 +109,22 @@ const selectedRoleRowSchema = z.object({
 
 export type SelectedRoleRow = z.infer<typeof selectedRoleRowSchema>
 
+const staffLookupRowSchema = z.object({
+  actor_id: z.string().min(1),
+  actor_status: z.enum(['active', 'disabled', 'suspended']),
+  email: z.string().min(1),
+  is_delegated_admin_grant: z.number().int(),
+  location_id: z.string().min(1),
+  organization_id: z.string().min(1),
+  practitioner_id: z.string().min(1),
+  practitioner_role_id: z.string().min(1),
+  role_active: z.number().int(),
+  role_code: roleCodeSchema,
+  user_name: z.string().min(1),
+})
+
+export type StaffLookupRow = z.infer<typeof staffLookupRowSchema>
+
 const userIdRowSchema = z.object({
   id: z.string().min(1),
 })
@@ -710,5 +726,72 @@ export class IdentityRepository {
       FROM auth_session_context
       WHERE session_id = ?
     `).get(sessionId))
+  }
+
+  listStaffLookupRows(input: {
+    readonly workspaceId: string
+    readonly actorId?: string | undefined
+    readonly practitionerId?: string | undefined
+    readonly email?: string | undefined
+    readonly externalStaffId?: string | undefined
+  }): StaffLookupRow[] {
+    const clauses = ['membership.workspace_id = ?']
+    const params: string[] = [input.workspaceId]
+
+    if (input.actorId !== undefined) {
+      clauses.push('membership.actor_id = ?')
+      params.push(input.actorId)
+    }
+    if (input.practitionerId !== undefined) {
+      clauses.push('role.practitioner_id = ?')
+      params.push(input.practitionerId)
+    }
+    if (input.email !== undefined) {
+      clauses.push('LOWER(u.email) = LOWER(?)')
+      params.push(input.email)
+    }
+    if (input.externalStaffId !== undefined) {
+      clauses.push('(role.practitioner_id = ? OR membership.actor_id = ? OR LOWER(u.email) = LOWER(?))')
+      params.push(input.externalStaffId, input.externalStaffId, input.externalStaffId)
+    }
+
+    return z.array(staffLookupRowSchema).parse(this.#database.driver.prepare(`
+      SELECT
+        membership.actor_id,
+        actor.status AS actor_status,
+        u.email,
+        u.name AS user_name,
+        role.practitioner_id,
+        role.practitioner_role_id,
+        role.role_code,
+        role.organization_id,
+        role.location_id,
+        role.active AS role_active,
+        EXISTS (
+          SELECT 1
+          FROM membership_practitioner_role AS admin_granted
+          JOIN practitioner_role_binding AS admin_role
+            ON admin_role.workspace_id = admin_granted.workspace_id
+           AND admin_role.practitioner_role_id = admin_granted.practitioner_role_id
+          WHERE admin_granted.workspace_id = membership.workspace_id
+            AND admin_granted.membership_id = membership.membership_id
+            AND admin_role.role_code = 'administrator'
+            AND admin_role.practitioner_id != role.practitioner_id
+        ) AS is_delegated_admin_grant
+      FROM workspace_membership AS membership
+      JOIN workspace_actor AS actor
+        ON actor.workspace_id = membership.workspace_id
+       AND actor.actor_id = membership.actor_id
+      JOIN user AS u
+        ON u.id = membership.user_id
+      JOIN membership_practitioner_role AS granted
+        ON granted.workspace_id = membership.workspace_id
+       AND granted.membership_id = membership.membership_id
+      JOIN practitioner_role_binding AS role
+        ON role.workspace_id = granted.workspace_id
+       AND role.practitioner_role_id = granted.practitioner_role_id
+      WHERE ${clauses.join(' AND ')}
+      ORDER BY is_delegated_admin_grant ASC, role.active DESC, role.practitioner_role_id ASC
+    `).all(...params))
   }
 }

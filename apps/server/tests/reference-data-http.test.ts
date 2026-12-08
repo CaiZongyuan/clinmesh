@@ -274,7 +274,7 @@ describe('Reference Data HTTP contract', () => {
     const administratorCookie = await signIn(runtime, password, 'admin@demo.clinmesh.local')
     const doctorCookie = await signIn(runtime, password, 'doctor@demo.clinmesh.local')
 
-    const administratorResponse = await runtime.app.request('/api/sim/v1/reference-data/releases', {
+    const administratorResponse = await runtime.app.request('/api/his/v1/reference-data/releases', {
       headers: { cookie: administratorCookie },
     })
     expect(administratorResponse.status).toBe(200)
@@ -282,7 +282,7 @@ describe('Reference Data HTTP contract', () => {
       items: [{ conceptCount: 125, releaseId: 'reference-http-test-v1', sourceCount: 1 }],
     })
 
-    const doctorResponse = await runtime.app.request('/api/sim/v1/reference-data/releases', {
+    const doctorResponse = await runtime.app.request('/api/his/v1/reference-data/releases', {
       headers: { cookie: doctorCookie },
     })
     expect(doctorResponse.status).toBe(403)
@@ -656,7 +656,7 @@ describe('Reference Data HTTP contract', () => {
     const { password, runtime } = await createRuntime()
     const cookie = await signIn(runtime, password, 'admin@demo.clinmesh.local')
 
-    const response = await runtime.app.request('/api/sim/v1/reference-data/releases', {
+    const response = await runtime.app.request('/api/his/v1/reference-data/releases', {
       headers: { cookie },
     })
     expect(response.status).toBe(200)

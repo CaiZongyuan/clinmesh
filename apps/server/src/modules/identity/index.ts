@@ -12,6 +12,10 @@ export {
   provisionWorkspaceDiagnosticSystemActors,
   type IdentityServiceOptions,
 } from './application/identity-service.ts'
+export {
+  createInternalStaffIdentityProvider,
+  type InternalStaffIdentityProviderOptions,
+} from './application/staff-identity-port.ts'
 export type { BetterAuthPasswordHasher } from './infra/better-auth-adapter.ts'
 export { createIdentityRouter } from './http/routes.ts'
 export {

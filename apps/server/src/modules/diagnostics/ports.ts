@@ -1011,6 +1011,39 @@ export interface DiagnosticsInpatientPeerPort extends DiagnosticsInpatientHostPo
   assertInpatientRecordWritable(context: ActorContext, caseId: string): void
 }
 
+export interface LaboratorySimulationResultSnapshot {
+  readonly content: InvestigationResultContent
+  readonly inputHash: string
+  readonly provenance?: {
+    readonly datasetReleaseId: string
+    readonly generationPolicyVersion: string
+    readonly referenceReleaseId: string
+  }
+  readonly snapshotId: string
+  readonly source: 'adult-reference-baseline' | 'investigation-agent' | 'mixed' | 'synthea-exact' | 'case-truth-exact'
+}
+
+export type DiagnosticLaboratorySimulationOutcome =
+  | { readonly kind: 'resolved'; readonly resultSnapshot?: LaboratorySimulationResultSnapshot }
+  | { readonly kind: 'deferred'; readonly result: OutboxHandlerResult; readonly markAmbiguousFailed?: boolean }
+  | { readonly kind: 'retryable' }
+  | { readonly kind: 'failed'; readonly error: { readonly code: string; readonly message: string } }
+
+export type DiagnosticExaminationSimulationOutcome =
+  | { readonly kind: 'resolved'; readonly result: ExaminationResult }
+  | { readonly kind: 'retryable' }
+  | { readonly kind: 'failed'; readonly error: { readonly code: string; readonly message: string } }
+
+export type DiagnosticImagingSimulationOutcome =
+  | { readonly kind: 'resolved'; readonly result: ImagingResult }
+  | { readonly kind: 'retryable' }
+  | { readonly kind: 'failed'; readonly error: { readonly code: string; readonly message: string } }
+
+export type DiagnosticPathologySimulationOutcome =
+  | { readonly kind: 'resolved'; readonly result: PathologyResult }
+  | { readonly kind: 'retryable' }
+  | { readonly kind: 'failed'; readonly error: { readonly code: string; readonly message: string } }
+
 /**
  * Consumer-defined sandbox simulation resolver port owned by `diagnostics` and
  * provided by `case-simulation` in `sandbox` mode only (never imported statically
@@ -1056,6 +1089,31 @@ export interface DiagnosticSimulationResolverPort {
     outpatientCaseId: string,
     concept: z.infer<typeof referenceConceptSnapshotSchema>,
   ) => InvestigationGenerationCapability
+  resolveLaboratoryRequest?(input: {
+    readonly event: OutboxHandlerInput
+    readonly generationAttempt?: number
+    readonly isCurrent: () => boolean
+    readonly requestId: string
+    readonly signal: AbortSignal
+  }): Promise<DiagnosticLaboratorySimulationOutcome>
+  resolveExaminationRequest?(input: {
+    readonly attempt: number
+    readonly epoch: string
+    readonly requestId: string
+    readonly workspaceId: string
+  }): DiagnosticExaminationSimulationOutcome
+  resolveImagingRequest?(input: {
+    readonly attempt: number
+    readonly epoch: string
+    readonly requestId: string
+    readonly workspaceId: string
+  }): Promise<DiagnosticImagingSimulationOutcome>
+  resolvePathologyRequest?(input: {
+    readonly attempt: number
+    readonly epoch: string
+    readonly requestId: string
+    readonly workspaceId: string
+  }): Promise<DiagnosticPathologySimulationOutcome>
 }
 
 export interface DiagnosticsScopeLookupPort {

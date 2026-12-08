@@ -1,11 +1,18 @@
 import {
+  STAFF_IDENTITY_PORT,
   getTablesByOwner,
+  shouldRegisterInternalCapabilityPort,
   type ModuleDefinition,
 } from '../../kernel/index.ts'
 import type { BetterAuthPasswordHasher } from './infra/better-auth-adapter.ts'
+import { IdentityRepository } from './infra/identity-repository.ts'
 import { IdentityService } from './application/identity-service.ts'
+import { createInternalStaffIdentityProvider } from './application/staff-identity-port.ts'
 import { createIdentityRouter } from './http/routes.ts'
-import { IDENTITY_PORT, type IdentityPort } from './ports.ts'
+import {
+  IDENTITY_PORT,
+  type IdentityPort,
+} from './ports.ts'
 
 export interface CreateIdentityInjectedModuleOptions {
   readonly identity: IdentityPort
@@ -71,7 +78,31 @@ export function createIdentityModule(options: CreateIdentityModuleOptions): Modu
 
       context.ports.register(IDENTITY_PORT, identity, { providerModuleId: 'identity' })
       context.mountRoutes('/', createIdentityRouter({ identity }))
+      const staffRepo = context.unitOfWork === undefined
+        ? undefined
+        : new IdentityRepository(context.unitOfWork.database)
+      const clockNow = !isInjectedIdentityOptions(options) ? options.now : undefined
       return {
+        link(linkContext) {
+          if (
+            staffRepo === undefined ||
+            !shouldRegisterInternalCapabilityPort({
+              ports: linkContext.ports,
+              capabilityBindings: linkContext.capabilityBindings,
+              portKey: 'staff-identity',
+            })
+          ) {
+            return
+          }
+          linkContext.ports.register(
+            STAFF_IDENTITY_PORT,
+            createInternalStaffIdentityProvider({
+              repository: staffRepo,
+              now: clockNow,
+            }),
+            { providerModuleId: 'identity' },
+          )
+        },
         healthCheck: () => ({
           ok: true,
           message: 'Identity service ready',
@@ -89,7 +120,27 @@ export const identityModule: ModuleDefinition = {
     }
     const identity = context.ports.resolve(IDENTITY_PORT)
     context.mountRoutes('/', createIdentityRouter({ identity }))
+    const staffRepo = context.unitOfWork === undefined
+      ? undefined
+      : new IdentityRepository(context.unitOfWork.database)
     return {
+      link(linkContext) {
+        if (
+          staffRepo === undefined ||
+          !shouldRegisterInternalCapabilityPort({
+            ports: linkContext.ports,
+            capabilityBindings: linkContext.capabilityBindings,
+            portKey: 'staff-identity',
+          })
+        ) {
+          return
+        }
+        linkContext.ports.register(
+          STAFF_IDENTITY_PORT,
+          createInternalStaffIdentityProvider({ repository: staffRepo }),
+          { providerModuleId: 'identity' },
+        )
+      },
       healthCheck: () => ({
         ok: true,
         message: 'Identity service ready',

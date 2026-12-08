@@ -10,6 +10,7 @@ import {
   SANDBOX_ONLY_SERVER_MODULES,
   SCENARIO_EPOCH_STATE_OWNER_FILES,
   extractSqlTableReferences,
+  matchForbiddenHospitalProtocolDependency,
   verifyPackageBoundaries,
 } from './verify-package-boundaries.ts'
 
@@ -1096,14 +1097,18 @@ export const relVfs = vfs
       'case-simulation',
     ])
 
-    // Cross-module FK allowlist: W1-1 reclassified baseline of 57 constraints across 56 distinct table pairs
-    // (-3 L1 catalog -> kernel scenario_epoch_state, +1 kernel scenario_epoch_state -> case-simulation scenario_definition), zero duplicates.
+    // Cross-module FK allowlist: W2-4 (#745) tightened baseline from 57 to 54 constraints across 53 distinct table pairs
+    // (-1 dropped scenario_epoch_state -> scenario_definition, -2 billing/cds -> kernel clinical_request_context), zero duplicates.
     expect(new Set(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).size).toBe(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST.length)
-    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).toHaveLength(57)
+    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).toHaveLength(54)
     expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).not.toContain('diagnosis_catalog(workspace_id, epoch) -> scenario_epoch_state')
     expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).not.toContain('inpatient_surgery_catalog(workspace_id, epoch) -> scenario_epoch_state')
     expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).not.toContain('outpatient_catalog(workspace_id, epoch) -> scenario_epoch_state')
-    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).toContain('scenario_epoch_state(scenario_id) -> scenario_definition')
+    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).not.toContain('scenario_epoch_state(scenario_id) -> scenario_definition')
+    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).not.toContain('clinical_risk_assessment(workspace_id, epoch, case_id) -> clinical_request_context')
+    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).not.toContain('collection_transaction(workspace_id, epoch, owner_id, patient_id, encounter_id) -> clinical_request_context')
+    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).toContain('clinical_request_context(workspace_id, epoch, admission_id) -> inpatient_admission')
+    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).toContain('clinical_request_context(workspace_id, epoch, outpatient_case_id) -> outpatient_case')
     const distinctTablePairs = new Set(
       LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST.map((entry) => {
         const match = /^([a-z0-9_]+)\([^)]+\) -> ([a-z0-9_]+)$/.exec(entry)
@@ -1111,7 +1116,7 @@ export const relVfs = vfs
         return `${match![1]} -> ${match![2]}`
       }),
     )
-    expect(distinctTablePairs.size).toBe(56)
+    expect(distinctTablePairs.size).toBe(53)
 
     // World import allowlist: W2-2 (#744) completed full 17-module self-assembly, deleted composition/,
     // and decoupled agent-runtime from case-simulation, tightening the ratchet permanently to 0 entries.
@@ -2010,6 +2015,142 @@ export type Leak = SimPort
     expect(leakResult.errors.some(e =>
       e.includes('modules/clinical-evidence/application/leak.ts:2:')
       && e.includes('case-simulation'),
+    )).toBe(true)
+  })
+
+  it('enforces W2-10 hospital protocol boundary gate: blocks HL7 v2, SOAP, HL7 v3, CDA, and FHIR R4 converter deps while allowing generic XML/JSON parsers', () => {
+    // Matcher unit assertions: legitimate XML/JSON/workspace deps are allowed
+    expect(matchForbiddenHospitalProtocolDependency('fast-xml-parser')).toBeUndefined()
+    expect(matchForbiddenHospitalProtocolDependency('yaml')).toBeUndefined()
+    expect(matchForbiddenHospitalProtocolDependency('@clinmesh/contracts/fhir')).toBeUndefined()
+    expect(matchForbiddenHospitalProtocolDependency('./hl7-notes.ts')).toBeUndefined()
+
+    // Forbidden hospital wire-protocol parsers are matched accurately
+    expect(matchForbiddenHospitalProtocolDependency('simple-hl7')?.category).toBe('hl7-v2')
+    expect(matchForbiddenHospitalProtocolDependency('node-hl7-client')?.category).toBe('hl7-v2')
+    expect(matchForbiddenHospitalProtocolDependency('mllp-node')?.category).toBe('hl7-v2')
+    expect(matchForbiddenHospitalProtocolDependency('soap')?.category).toBe('soap')
+    expect(matchForbiddenHospitalProtocolDependency('strong-soap')?.category).toBe('soap')
+    expect(matchForbiddenHospitalProtocolDependency('hl7-v3-parser')?.category).toBe('hl7-v3')
+    expect(matchForbiddenHospitalProtocolDependency('cda-parser')?.category).toBe('cda')
+    expect(matchForbiddenHospitalProtocolDependency('@medplum/ccda')?.category).toBe('cda')
+    expect(matchForbiddenHospitalProtocolDependency('blue-button')?.category).toBe('cda')
+    expect(matchForbiddenHospitalProtocolDependency('fhir-r4-converter')?.category).toBe('fhir-r4-converter')
+
+    const badFixture = createFixture({
+      'apps/server/package.json': JSON.stringify({
+        name: '@clinmesh/server',
+        dependencies: {
+          'fast-xml-parser': '5.3.6',
+          'simple-hl7': '2.0.0',
+          soap: '1.1.0',
+          'hl7-v3-parser': '0.1.0',
+          '@medplum/ccda': '4.0.0',
+        },
+      }, null, 2),
+      'apps/server/src/kernel/bad-hl7.ts': `
+import hl7 from 'simple-hl7'
+export const p = hl7
+`,
+      'apps/server/src/modules/clinical-evidence/application/bad-cda.ts': `
+import { parseCda } from 'cda-parser'
+import type { SoapClient } from 'strong-soap'
+export type BadSoap = SoapClient
+export const run = parseCda
+`,
+      'apps/server/src/modules/diagnostics/application/bad-mllp.ts': `
+export async function connectMllp(): Promise<unknown> {
+  return import('mllp-node')
+}
+export type BadV3 = import('hl7-v3-parser').V3Message
+`,
+      'packages/contracts/src/bad-r4.ts': `
+export { convert } from 'fhir-r4-converter'
+`,
+    })
+
+    const badResult = verifyPackageBoundaries(badFixture)
+    expect(badResult.errors.some(e => e.includes('apps/server/package.json') && e.includes('simple-hl7'))).toBe(true)
+    expect(badResult.errors.some(e => e.includes('apps/server/package.json') && e.includes('"soap"'))).toBe(true)
+    expect(badResult.errors.some(e => e.includes('apps/server/package.json') && e.includes('hl7-v3-parser'))).toBe(true)
+    expect(badResult.errors.some(e => e.includes('apps/server/package.json') && e.includes('@medplum/ccda'))).toBe(true)
+    expect(badResult.errors.some(e => e.includes('fast-xml-parser'))).toBe(false)
+    expect(badResult.errors.some(e => e.startsWith('apps/server/src/kernel/bad-hl7.ts:2:') && e.includes('simple-hl7'))).toBe(true)
+    expect(badResult.errors.some(e => e.startsWith('apps/server/src/modules/clinical-evidence/application/bad-cda.ts:2:') && e.includes('cda-parser'))).toBe(true)
+    expect(badResult.errors.some(e => e.startsWith('apps/server/src/modules/clinical-evidence/application/bad-cda.ts:3:') && e.includes('strong-soap'))).toBe(true)
+    expect(badResult.errors.some(e => e.startsWith('apps/server/src/modules/diagnostics/application/bad-mllp.ts:3:') && e.includes('mllp-node'))).toBe(true)
+    expect(badResult.errors.some(e => e.startsWith('apps/server/src/modules/diagnostics/application/bad-mllp.ts:5:') && e.includes('hl7-v3-parser'))).toBe(true)
+    expect(badResult.errors.some(e => e.startsWith('packages/contracts/src/bad-r4.ts:2:') && e.includes('fhir-r4-converter'))).toBe(true)
+
+    // Generic XML parser in legitimate infrastructure & peripheral protocol-edge adapter stay allowed
+    const allowedFixture = createFixture({
+      'apps/server/package.json': JSON.stringify({
+        name: '@clinmesh/server',
+        dependencies: {
+          'fast-xml-parser': '5.3.6',
+          yaml: '2.8.1',
+        },
+      }, null, 2),
+      'apps/server/src/infrastructure/imaging-assets/xml-helper.ts': `
+import { XMLParser } from 'fast-xml-parser'
+export const parser = new XMLParser()
+`,
+      'apps/server/src/adapters/protocol-edge/hl7-edge.ts': `
+import hl7 from 'simple-hl7'
+export const edgeParser = hl7
+`,
+    })
+    expect(verifyPackageBoundaries(allowedFixture).errors).toEqual([])
+  })
+
+  it('enforces W2-10 bidirectional isolation of reference adapters: core/modules must not import adapters/** and adapters/** must not import modules/** or runtime.ts', () => {
+    const validFixture = createFixture({
+      'apps/server/src/kernel/capability-ports.ts': 'export interface ExternalAdapterBinding { readonly providerModuleId?: string }\n',
+      'apps/server/src/kernel/index.ts': 'export type { ExternalAdapterBinding } from "./capability-ports.ts"\n',
+      'apps/server/src/adapters/sync-query-adapters.ts': `
+import type { ExternalAdapterBinding } from '../kernel/index.ts'
+export const refAdapterBinding: ExternalAdapterBinding = { providerModuleId: 'reference-external-adapters' }
+`,
+    })
+    expect(verifyPackageBoundaries(validFixture).errors).toEqual([])
+
+    const badFixture = createFixture({
+      'apps/server/src/runtime.ts': 'export const runtimeMarker = true\n',
+      'apps/server/src/modules/cds/ports.ts': 'export interface CdsPort { readonly ok: boolean }\n',
+      'apps/server/src/adapters/sync-query-adapters.ts': 'export const refAdapter = { portKey: "medication-list" }\n',
+      'apps/server/src/adapters/bad-module-import.ts': `
+import type { CdsPort } from '../modules/cds/ports.ts'
+export type BadCds = CdsPort
+`,
+      'apps/server/src/adapters/bad-runtime-import.ts': `
+import { runtimeMarker } from '../runtime.ts'
+export const badRuntime = runtimeMarker
+`,
+      'apps/server/src/modules/cds/application/leak-adapter.ts': `
+import { refAdapter } from '../../../adapters/sync-query-adapters.ts'
+export const leaked = refAdapter
+`,
+      'apps/server/src/kernel/leak-adapter.ts': `
+import { refAdapter } from '../adapters/sync-query-adapters.ts'
+export const leaked = refAdapter
+`,
+    })
+    const badResult = verifyPackageBoundaries(badFixture)
+    expect(badResult.errors.some(e =>
+      e.startsWith('apps/server/src/modules/cds/application/leak-adapter.ts:2:')
+      && e.includes('apps/server/src/adapters/sync-query-adapters.ts'),
+    )).toBe(true)
+    expect(badResult.errors.some(e =>
+      e.startsWith('apps/server/src/kernel/leak-adapter.ts:2:')
+      && e.includes('apps/server/src/adapters/sync-query-adapters.ts'),
+    )).toBe(true)
+    expect(badResult.errors.some(e =>
+      e.startsWith('apps/server/src/adapters/bad-module-import.ts:2:')
+      && e.includes('apps/server/src/modules/cds/ports.ts'),
+    )).toBe(true)
+    expect(badResult.errors.some(e =>
+      e.startsWith('apps/server/src/adapters/bad-runtime-import.ts:2:')
+      && e.includes('apps/server/src/runtime.ts'),
     )).toBe(true)
   })
 })

@@ -6,6 +6,8 @@ import {
   getTablesByOwner,
   KERNEL_MODEL_EXECUTION_PORT,
   ModuleDisabledError,
+  PATIENT_ENCOUNTER_FEED_PORT,
+  shouldRegisterInternalCapabilityPort,
   type KernelModelExecutionPort,
   type ModuleDefinition,
   type ModuleLinkContext,
@@ -46,6 +48,9 @@ import {
 } from '../pharmacy/ports.ts'
 import { ConsultationReplyAttempts } from './application/consultation-reply-attempts.ts'
 import { DoctorRecommendationsService } from './application/doctor-recommendations-service.ts'
+import {
+  createInternalPatientEncounterFeedProvider,
+} from './application/narrow-ports.ts'
 import { OutpatientCaseSourceService } from './application/outpatient-case-source-service.ts'
 import { OutpatientClinicalDocumentService } from './application/outpatient-clinical-document-service.ts'
 import { OutpatientConsultationService } from './application/outpatient-consultation-service.ts'
@@ -727,6 +732,43 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
             })
           }
           linkOutpatientHooks(linkContext, outpatient)
+
+          const clockNow = options.now
+          const resolveActiveScope = (requested?: { readonly workspaceId?: string | undefined; readonly epoch?: string | undefined }) => {
+            if (requested?.workspaceId !== undefined && requested.epoch !== undefined) {
+              return { status: 'resolved' as const, scope: { workspaceId: requested.workspaceId, epoch: requested.epoch } }
+            }
+            const active = workspaces.listActiveWorkspaceEpochs()
+            if (requested?.workspaceId !== undefined) {
+              const matched = active.find(item => item.workspaceId === requested.workspaceId)
+              return matched === undefined
+                ? { status: 'not-found' as const, workspaceId: requested.workspaceId }
+                : { status: 'resolved' as const, scope: { workspaceId: matched.workspaceId, epoch: matched.epoch } }
+            }
+            if (active.length === 0) return { status: 'empty' as const }
+            if (active.length > 1) {
+              return { status: 'ambiguous' as const, workspaceIds: active.map(item => item.workspaceId) }
+            }
+            return { status: 'resolved' as const, scope: { workspaceId: active[0]!.workspaceId, epoch: active[0]!.epoch } }
+          }
+
+          if (
+            shouldRegisterInternalCapabilityPort({
+              ports: linkContext.ports,
+              capabilityBindings: linkContext.capabilityBindings,
+              portKey: 'patient-encounter-feed',
+            })
+          ) {
+            linkContext.ports.register(
+              PATIENT_ENCOUNTER_FEED_PORT,
+              createInternalPatientEncounterFeedProvider({
+                fhir,
+                resolveScope: resolveActiveScope,
+                now: clockNow,
+              }),
+              { providerModuleId: 'outpatient' },
+            )
+          }
         },
         start() {
           replyAttempts.reconcileInterrupted()

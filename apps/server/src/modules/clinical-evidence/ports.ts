@@ -1,8 +1,6 @@
-import type { visibleSourceClinicalSchema } from '@clinmesh/contracts/agent'
 import type {
   ClinicalFactCategory,
   ClinicalFactLedger,
-  ClinicalFactSubjectKind,
   RecordClinicalFactVerificationBody,
 } from '@clinmesh/contracts/clinical-fact-ledger'
 import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
@@ -25,9 +23,19 @@ import type {
   listIdentityQuarantineQuerySchema,
 } from '@clinmesh/contracts/local-source-ingestion'
 import type { MedicationSafetyRule } from '@clinmesh/contracts/medication-safety'
+import type {
+  ExternalEvidenceQueryInputContract,
+  ExternalEvidenceQueryResultStrict,
+  ExternalEvidenceQueryScope,
+  ExternalEvidenceSourcePort,
+  ExternalIngestedObservationRecordContract,
+  ExternalVisibleHistoryReaderContract,
+  ExternalVisibleHistoryRecordContract,
+} from '@clinmesh/contracts/narrow-ports'
 import type { FhirObservationLike } from '@clinmesh/core/clinical-fact-ledger'
 import type { z } from 'zod'
 import {
+  EXTERNAL_EVIDENCE_SOURCE_PORT,
   createPortToken,
   type ActorContext,
   type ClinMeshDatabase,
@@ -292,80 +300,18 @@ export const INPATIENT_SUBJECT_RESOLVER_PORT = createPortToken<InpatientSubjectR
   },
 )
 
-// ── Consumer-Defined Narrow Port: external-evidence-source (synchronous query) ─
+// ── Re-exported Kernel Narrow Port: external-evidence-source (synchronous query) ─
 
-export interface ExternalVisibleHistoryRecord {
-  readonly entryId: string
-  readonly sourceReference: string
-  readonly resourceType: string
-  readonly clinicalDate: string
-  readonly title: string
-  readonly clinical: z.infer<typeof visibleSourceClinicalSchema>
+export type ExternalVisibleHistoryRecord = ExternalVisibleHistoryRecordContract
+export type ExternalIngestedObservationRecord = ExternalIngestedObservationRecordContract
+export type ExternalEvidenceQueryInput = ExternalEvidenceQueryInputContract
+export type ExternalEvidenceQueryResult = ExternalEvidenceQueryResultStrict
+export type ExternalVisibleHistoryReader = ExternalVisibleHistoryReaderContract
+export {
+  EXTERNAL_EVIDENCE_SOURCE_PORT,
+  type ExternalEvidenceQueryScope,
+  type ExternalEvidenceSourcePort,
 }
-
-export interface ExternalIngestedObservationRecord {
-  readonly ingestionRecordId: string
-  readonly sourceSystemId: string
-  readonly fhirObservationJson: string
-  readonly provenanceJson: string
-  readonly ingestedAt: string
-  readonly completedAt: string | null
-  readonly resolutionStatus: 'auto-matched' | 'pending-review' | 'confirmed-merged' | 'rejected-distinct'
-  readonly resolvedAt: string | null
-  readonly quarantineCreatedAt: string
-}
-
-export type ExternalEvidenceQueryScope = 'all' | 'ingested-only' | 'visible-history-only'
-
-export interface ExternalEvidenceQueryInput {
-  readonly context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>
-  readonly subject: {
-    readonly kind: ClinicalFactSubjectKind
-    readonly id: string
-    readonly patientId: string
-    readonly sourceCaseId?: string | undefined
-    readonly revisitSourceCaseId?: string | undefined
-  }
-  readonly asOf?: string | undefined
-  readonly scope?: ExternalEvidenceQueryScope | undefined
-}
-
-export type ExternalEvidenceQueryResult =
-  | {
-      readonly status: 'ready'
-      readonly provider: 'internal' | 'external-adapter'
-      readonly visibleHistoryRecords: readonly ExternalVisibleHistoryRecord[]
-      readonly ingestedObservations: readonly ExternalIngestedObservationRecord[]
-    }
-  | {
-      readonly status: 'unconnected'
-      readonly provider: 'unconnected'
-      readonly reason: string
-    }
-  | {
-      readonly status: 'unknown'
-      readonly provider: 'internal' | 'external-adapter'
-      readonly reason: string
-    }
-
-export type ExternalVisibleHistoryReader = (
-  input: ExternalEvidenceQueryInput,
-) => readonly ExternalVisibleHistoryRecord[]
-
-export interface ExternalEvidenceSourcePort {
-  readonly portKey: 'external-evidence-source'
-  readonly provider: 'internal' | 'external-adapter' | 'unconnected'
-  queryPatientEvidence(input: ExternalEvidenceQueryInput): ExternalEvidenceQueryResult
-  attachVisibleHistoryReader?(reader: ExternalVisibleHistoryReader | undefined): void
-}
-
-export const EXTERNAL_EVIDENCE_SOURCE_PORT = createPortToken<ExternalEvidenceSourcePort>(
-  'external-evidence-source',
-  {
-    owner: 'clinical-evidence',
-    description: 'Synchronous query narrow port for external mutual-recognition evidence records and locally uploaded/ingested evidence batches',
-  },
-)
 
 // ── Consumer-Defined Disease-Pack Exam Scorer Port (provided by cds) ────────
 
@@ -687,6 +633,7 @@ export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
   readonly factLedger: ClinicalEvidenceFactLedgerPort
   readonly diseasePacks: ClinicalEvidenceDiseasePackRuntimePort
   readonly externalEvidenceSource: ExternalEvidenceSourcePort
+  setExternalEvidenceSource?(source: ExternalEvidenceSourcePort): void
   attachOutpatientSubjectResolver(resolver: OutpatientSubjectResolverPort | undefined): void
   attachInpatientSubjectResolver(resolver: InpatientSubjectResolverPort | undefined): void
   attachExternalVisibleHistoryReader(reader: ExternalVisibleHistoryReader | undefined): void

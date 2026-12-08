@@ -1,7 +1,8 @@
 import { copyFile, mkdir, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { CommandExecutor, createBusinessClock, type ActorContext } from '../../src/kernel/index.ts'
+import { ClinicalRequestContextRepository, CommandExecutor, createBusinessClock, type ActorContext } from '../../src/kernel/index.ts'
+import { BillingRepository } from '../../src/modules/billing/index.ts'
 import { IdentityService, syntheticAccounts } from '../../src/modules/identity/index.ts'
 import { ScenarioService } from '../../src/modules/case-simulation/index.ts'
 import { PciCaseSource } from '../../src/modules/case-simulation/index.ts'
@@ -65,8 +66,18 @@ export async function prepareLegacyPaymentCutover(prepared: Awaited<ReturnType<t
     const businessClock = createBusinessClock({ mode: 'virtual', database })
     const hospitalCatalog = new HospitalCatalogRepository(database)
     const workspaceRepo = new WorkspaceRepository(database)
+    const billingRepo = new BillingRepository(database)
     const outpatientCtx = new OutpatientWorkflowContext({
-      billing: {} as never,
+      billing: {
+        recordOutpatientRegistrationCharge: (
+          ctx: ActorContext,
+          input: Parameters<BillingRepository['insertChargeRecord']>[1],
+        ) => billingRepo.insertChargeRecord(ctx, {
+          ...input,
+          category: 'registration',
+          coverageJson: input.coverageJson ?? null,
+        }),
+      } as never,
       cases: new OutpatientCaseRepository(database),
       catalog: {
         findActiveOutpatientItem: (s, itemId, kind) => hospitalCatalog.findActiveOutpatientCatalogItem(s.workspaceId, s.epoch, itemId, kind),
@@ -88,7 +99,12 @@ export async function prepareLegacyPaymentCutover(prepared: Awaited<ReturnType<t
       commands,
       consultations: new OutpatientConsultationRepository(database),
       diagnoses: new OutpatientDiagnosisRepository(database),
-      diagnostics: {} as never,
+      diagnostics: {
+        registerOutpatientRequestContext: (
+          ctx: { readonly workspaceId: string; readonly epoch: string },
+          input: { readonly caseId: string; readonly patientId: string; readonly encounterId: string },
+        ) => new ClinicalRequestContextRepository(database).insertOutpatientRequestContext(ctx, input),
+      } as never,
       documents: new OutpatientDocumentRepository(database),
       externalContext: {
         virtualTime: actor => businessClock.now({ workspaceId: actor.workspaceId, epoch: actor.epoch, scenarioRunId: actor.scenarioRunId }),

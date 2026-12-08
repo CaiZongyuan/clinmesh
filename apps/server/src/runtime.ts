@@ -48,17 +48,21 @@ import {
   assertBootWorldModeCompatible,
   computeOutboxLeaseDurationMs,
   createBusinessClock,
+  createDefaultInternalCapabilityBindings,
   createDefaultRuntimeAssemblyProfile,
   type ActorContext,
   type BusinessClock,
+  type CapabilityBindings,
   type CapabilityScope,
   type ClinMeshModuleId,
+  type ExternalAdapterBinding,
   type ExternalPortRegistration,
   type ModuleWorld,
   type OptionalModuleLoaderFn,
   type OutboxDispatcher,
   type OutboxHandler,
   type OutboxMissingConsumerAuditEvent,
+  type PaymentGatePolicy,
   type PortToken,
   type RuntimeAssemblyProfile,
 } from './kernel/index.ts'
@@ -153,17 +157,15 @@ import {
 import type { VoicePort } from './modules/voice/ports.ts'
 import { reportRuntimeError } from './runtime-error-reporting.ts'
 
-export interface ExternalAdapterBinding<T = unknown> {
-  readonly token: PortToken<T>
-  readonly implementation: T
-  readonly providerModuleId?: string | undefined
-}
+export type { ExternalAdapterBinding }
 
 export interface ClinMeshSliceAssemblyOptions {
   /** Explicit module subset to boot via `ModuleHost` (core modules are always included). */
   readonly enabledModules: readonly ClinMeshModuleId[]
   readonly capabilityScope?: CapabilityScope | undefined
   readonly worldMode?: ModuleWorld | undefined
+  readonly paymentGatePolicy?: PaymentGatePolicy | undefined
+  readonly capabilityBindings?: CapabilityBindings | undefined
   readonly externalPorts?: readonly ExternalAdapterBinding[] | undefined
   readonly externalAdapters?: readonly ExternalAdapterBinding[] | undefined
   readonly externalOutboxHandlers?: Readonly<Record<string, OutboxHandler>> | undefined
@@ -765,6 +767,15 @@ export async function createClinMeshRuntime(
       ? (sliceAssembly!.capabilityScope ?? 'specialist-lite')
       : (preBootProfile?.capabilityScope ?? 'full-hospital')
 
+    const effectivePaymentGatePolicy = sliceAssembly?.paymentGatePolicy ?? preBootProfile?.paymentGatePolicy
+    const effectiveCapabilityBindings: CapabilityBindings | undefined =
+      sliceAssembly?.capabilityBindings !== undefined
+        ? {
+            ...(preBootProfile?.capabilityBindings ?? createDefaultInternalCapabilityBindings()),
+            ...sliceAssembly.capabilityBindings,
+          }
+        : preBootProfile?.capabilityBindings
+
     const bootProfileForHost: RuntimeAssemblyProfile = preBootProfile !== undefined && !sliceMode && legacyExplicitModules === undefined
       ? {
           ...preBootProfile,
@@ -774,8 +785,8 @@ export async function createClinMeshRuntime(
           worldMode: configuredWorldMode,
           capabilityScope: activeCapabilityScope,
           enabledModules: desiredEnabledModules,
-          ...(preBootProfile?.paymentGatePolicy === undefined ? {} : { paymentGatePolicy: preBootProfile.paymentGatePolicy }),
-          ...(preBootProfile?.capabilityBindings === undefined ? {} : { capabilityBindings: preBootProfile.capabilityBindings }),
+          ...(effectivePaymentGatePolicy === undefined ? {} : { paymentGatePolicy: effectivePaymentGatePolicy }),
+          ...(effectiveCapabilityBindings === undefined ? {} : { capabilityBindings: effectiveCapabilityBindings }),
           ...(preBootProfile?.activatedPacks === undefined ? {} : { activatedPacks: preBootProfile.activatedPacks }),
           ...(!sliceMode && preBootProfile?.lastKnownGood !== undefined
             ? { lastKnownGood: preBootProfile.lastKnownGood }
@@ -955,10 +966,26 @@ export async function createClinMeshRuntime(
           ...clockOptions,
         }),
         createDiagnosticsModule({
+          aiTimeoutMs,
+          generationAbortSignal: generationAbort.signal,
           ...(options.imagingAssetDirectory === undefined ? {} : { imagingAssetDirectory: options.imagingAssetDirectory }),
           ...(options.imagingCatalogDirectory === undefined ? {} : { imagingCatalogDirectory: options.imagingCatalogDirectory }),
           ...(options.pathologyAssetDirectory === undefined ? {} : { pathologyAssetDirectory: options.pathologyAssetDirectory }),
           ...(options.pathologyCatalogDirectory === undefined ? {} : { pathologyCatalogDirectory: options.pathologyCatalogDirectory }),
+          ...(sliceAssembly === undefined
+            ? {
+                processLisOrder: req => {
+                  if (workflowFacadeRef !== undefined) {
+                    return workflowFacadeRef.processLisOrder(req)
+                  }
+                  if (moduleHost === undefined) {
+                    throw new Error('ModuleHost is not initialized')
+                  }
+                  return moduleHost.ports.resolve(DIAGNOSTICS_PORT).processLisOrder(req)
+                },
+              }
+            : {}),
+          workspaceRepo,
         }),
         createPharmacyModule(),
         createOutpatientModule({
@@ -979,19 +1006,6 @@ export async function createClinMeshRuntime(
           ...(options.pathologyAssetDirectory === undefined ? {} : { pathologyAssetDirectory: options.pathologyAssetDirectory }),
           ...(options.pathologyCatalogDirectory === undefined ? {} : { pathologyCatalogDirectory: options.pathologyCatalogDirectory }),
           ...(patientPersonaModel === undefined ? {} : { patientPersonaModel }),
-          ...(sliceAssembly === undefined
-            ? {
-                processLisOrder: req => {
-                  if (workflowFacadeRef !== undefined) {
-                    return workflowFacadeRef.processLisOrder(req)
-                  }
-                  if (moduleHost === undefined) {
-                    throw new Error('ModuleHost is not initialized')
-                  }
-                  return moduleHost.ports.resolve(DIAGNOSTICS_PORT).processLisOrder(req)
-                },
-              }
-            : {}),
           ...(options.syntheaProvider === undefined ? {} : { syntheaProvider: options.syntheaProvider }),
           workspaceRepo,
         }),
@@ -1149,6 +1163,7 @@ export async function createClinMeshRuntime(
     }
 
     const app = createApp({
+      businessClock,
       commands,
       identity,
       moduleHost,

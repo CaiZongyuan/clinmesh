@@ -1574,3 +1574,39 @@ it('documents MODULE_DISABLED recovery distinct from Grant or credential failure
   expect(sharedSkill).toContain("outcome: 'definitely_not_sent'")
   expect(sharedSkill).toContain('do not request a new Grant')
 })
+
+it('documents workspace.clock.read in clinmesh-shared and reference-data catalog reads in clinmesh-administrator on /api/his/v1/reference-data/*', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const [sharedSkill, adminSkill] = await Promise.all([
+    readFile(resolve(import.meta.dirname, '../skills/clinmesh-shared/SKILL.md'), 'utf8'),
+    readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8'),
+  ])
+
+  const clockOp = getHisOperation('workspace.clock.read')
+  expect(clockOp.http).toMatchObject({ method: 'GET', path: '/api/his/v1/workspace/clock' })
+  expect(clockOp.skill).toBe('clinmesh-shared')
+  expect(clockOp.worlds).toEqual(['sandbox', 'live'])
+  expect(clockOp.ownerModule).toBe('kernel')
+  const clockLine = commandLines(sharedSkill).find(line => line === 'clinmesh workspace clock get')
+  expect(clockLine).toBeDefined()
+  expect(inspectExample(program, clockLine!).operation?.id).toBe('workspace.clock.read')
+
+  for (const [opId, path, cmdPrefix] of [
+    ['reference.releases.list', '/api/his/v1/reference-data/releases', 'clinmesh reference releases list'],
+    ['reference.offline-inventories.list', '/api/his/v1/reference-data/offline-inventories', 'clinmesh reference offline-inventories list'],
+  ] as const) {
+    const op = getHisOperation(opId)
+    expect(op.http).toMatchObject({ method: 'GET', path })
+    expect(op.http.path).toMatch(/^\/api\/his\/v1\/reference-data\//)
+    expect(op.http.path).not.toMatch(/^\/api\/sim\/v1\/reference-data\//)
+    expect(op.skill).toBe('clinmesh-administrator')
+    expect(op.worlds).toEqual(['sandbox', 'live'])
+    expect(op.ownerModule).toBe('hospital-catalog')
+
+    const line = commandLines(adminSkill).find(item => item.startsWith(cmdPrefix))
+    expect(line, opId).toBeDefined()
+    expect(inspectExample(program, line!).operation?.id).toBe(opId)
+  }
+
+  expect(adminSkill).not.toContain('/api/sim/v1/reference-data/')
+})

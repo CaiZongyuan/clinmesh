@@ -32,10 +32,9 @@ function fixture(mode: 'receive' | 'draft' | 'clock' | 'usage' | 'follow-stop' |
     beds: [{ id: 'feedback-bed', wardId: 'feedback-ward', roomId: 'feedback-room', name: '合成床位', dailyPriceFen: 1000 }] })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } })
   const scope = inpatientScopeKey(session), reads = new Map<string, unknown>()
-  const scenario = { clinicalReview: null, epoch: session.actor.epoch, initialStateHash: 'synthetic', kind: 'golden', scenarioId: 'feedback-scenario',
-    scenarioRunId: session.actor.scenarioRunId, seed: 1, status: 'active', virtualTime: time, workspaceId: session.actor.workspaceId }
-  client.setQueryData(['scenario', 'virtual-time'], scenario)
-  reads.set('/api/sim/v1/scenario-runs/current', scenario)
+  const clock = { mode: 'virtual', now: time, revision: 1 } as const
+  client.setQueryData(['workspace', 'clock'], clock)
+  reads.set('/api/his/v1/workspace/clock', clock)
   const clinicalCatalog = inpatientFullCatalogSchema.parse({ diagnoses: [], medications: [], services: [] })
   client.setQueryData([...scope, 'clinical-catalog'], clinicalCatalog)
   reads.set('/api/his/v1/inpatient/clinical-catalog', clinicalCatalog)

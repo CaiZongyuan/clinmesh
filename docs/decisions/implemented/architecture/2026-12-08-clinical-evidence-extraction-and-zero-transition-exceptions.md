@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-> 注：本记录第 4 节关于 `LEGACY_WORLD_IMPORT_ALLOWLIST`（4 条）基线的表述，已由[全量 17 模块自装配、组合层与零订阅事件总线退役、切片重载与操作面收缩](2026-12-08-full-module-self-assembly-and-slice-runtime.md)进一步演进并部分取代（现行 `LEGACY_WORLD_IMPORT_ALLOWLIST` 已收紧至 `0` 条且 `apps/server/src/composition/` 已永久退役；本记录确立的 L2 `clinical-evidence` 模块、`cds` 提示卡归位与零过渡例外继续有效）。
+> 注：本记录第 4 节关于 `LEGACY_WORLD_IMPORT_ALLOWLIST`（4 条）基线的表述，已由[全量 17 模块自装配、组合层与零订阅事件总线退役、切片重载与操作面收缩](2026-12-08-full-module-self-assembly-and-slice-runtime.md)进一步演进并部分取代（现行 `LEGACY_WORLD_IMPORT_ALLOWLIST` 已收紧至 `0` 条且 `apps/server/src/composition/` 已永久退役）；第 3 节中 `EXTERNAL_EVIDENCE_SOURCE_PORT` 与 `createUnconnectedExternalEvidenceSourceProvider` 的规范定义所有权已由[11 个院内集成窄端口类型化契约、内置提供方、参考适配器与协议边界门禁](2026-12-08-eleven-narrow-ports-contracts-and-protocol-boundary-gate.md)统一收归内核 `apps/server/src/kernel/capability-ports.ts`（`clinical-evidence/ports.ts` 保留同源重导出并由 `clinical-evidence` 继续提供内置 `internal` 实现；本记录确立的 L2 `clinical-evidence` 模块、`cds` 提示卡归位与零过渡例外继续有效）。
 
 在完成 L0 内核原语建设后，专病智能体平台（DSAP）的 32 条临床能力路由、11 张平台表与核心业务服务仍寄宿在仅支持 `sandbox` 世界的 L3 `case-simulation` 模块下，造成三类架构阻塞：
 

@@ -1,7 +1,11 @@
+import { z } from 'zod'
 import {
+  MEDICATION_LIST_PORT,
   getTablesByOwner,
   ModuleDisabledError,
+  shouldRegisterInternalCapabilityPort,
   type ModuleDefinition,
+  type OutboxHandlerRegistry,
 } from '../../kernel/index.ts'
 import {
   BILLING_PHARMACY_PEER_PORT,
@@ -21,6 +25,7 @@ import {
 } from '../hospital-catalog/index.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
 import { InpatientOrders } from './application/inpatient-orders.ts'
+import { createInternalMedicationListProvider } from './application/medication-list-port.ts'
 import { OrderSetDraftService } from './application/order-set-draft-service.ts'
 import { OutpatientPrescriptionService } from './application/outpatient-prescription-service.ts'
 import { PharmacyService } from './application/pharmacy-service.ts'
@@ -48,6 +53,24 @@ export interface CreatePharmacyModuleOptions {
 }
 
 const PHARMACY_OWNED_TABLES = getTablesByOwner('pharmacy')
+
+export const PHARMACY_OUTBOX_HANDLER_KINDS = ['pharmacy.ready'] as const
+
+const pharmacyReadyPayloadSchema = z.object({
+  caseId: z.string().min(1),
+  prescriptionId: z.string().min(1),
+})
+
+function registerPharmacyOutboxHandlers(registry: OutboxHandlerRegistry): Array<() => void> {
+  return [
+    registry.register({
+      kind: 'pharmacy.ready',
+      schema: pharmacyReadyPayloadSchema,
+      ownerModuleId: 'pharmacy',
+      handler: async () => ({ status: 'completed' }),
+    }),
+  ]
+}
 
 const PHARMACY_MODULE_METADATA = {
   id: 'pharmacy',
@@ -94,12 +117,23 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
           identity,
           pharmacy: injectedPharmacy,
         }))
+        let unregisterOutbox: Array<() => void> = []
         return {
+          link(linkContext) {
+            unregisterOutbox = registerPharmacyOutboxHandlers(linkContext.outbox)
+          },
           healthCheck: () => ({
             ok: true,
             message: 'Pharmacy module ready',
-            details: { ownedTableCount: PHARMACY_OWNED_TABLES.length },
+            details: {
+              ownedTableCount: PHARMACY_OWNED_TABLES.length,
+              outboxHandlerCount: unregisterOutbox.length,
+            },
           }),
+          shutdown: () => {
+            for (const unregister of unregisterOutbox) unregister()
+            unregisterOutbox = []
+          },
         }
       },
     }
@@ -445,6 +479,8 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
         pharmacy,
       }))
 
+      let unregisterOutbox: Array<() => void> = []
+
       return {
         link(linkContext) {
           outpatientPeer = linkContext.ports.tryResolve(PHARMACY_OUTPATIENT_PEER_PORT)
@@ -458,13 +494,32 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
           inpatientCatalogSearch?.attachOrdersMedicationsReader((actor, ids) => (
             inpatientOrders.medications(actor, ids)
           ))
+          unregisterOutbox = registerPharmacyOutboxHandlers(linkContext.outbox)
+          if (
+            shouldRegisterInternalCapabilityPort({
+              ports: linkContext.ports,
+              capabilityBindings: linkContext.capabilityBindings,
+              portKey: 'medication-list',
+            })
+          ) {
+            linkContext.ports.register(
+              MEDICATION_LIST_PORT,
+              createInternalMedicationListProvider({ fhir, repository }),
+              { providerModuleId: 'pharmacy' },
+            )
+          }
         },
         healthCheck: () => ({
           ok: true,
           message: 'Pharmacy module ready',
-          details: { ownedTableCount: PHARMACY_OWNED_TABLES.length },
+          details: {
+            ownedTableCount: PHARMACY_OWNED_TABLES.length,
+            outboxHandlerCount: unregisterOutbox.length,
+          },
         }),
         shutdown: () => {
+          for (const unregister of unregisterOutbox) unregister()
+          unregisterOutbox = []
           outpatientPeer = undefined
           inpatientPeer = undefined
           simulationPolicy = undefined

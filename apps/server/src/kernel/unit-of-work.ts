@@ -19,6 +19,8 @@ export {
 export {
   FhirRepository,
   FhirRepositoryError,
+  type FhirChangeFeedPage,
+  type FhirChangeLogEntry,
   type FhirSearchPage,
   type RepositoryContext,
 } from '../infrastructure/sqlite/fhir-repository.ts'

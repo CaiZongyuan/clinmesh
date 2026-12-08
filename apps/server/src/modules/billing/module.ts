@@ -1,8 +1,11 @@
 import {
+  CHARGE_CAPTURE_PORT,
   KERNEL_MODEL_EXECUTION_PORT,
   createDisabledPortProxy,
+  PAYMENT_GATE_POLICY_PORT,
   getTableOwnership,
   getTablesByOwner,
+  shouldRegisterInternalCapabilityPort,
   type ActorContext,
   type ModuleDefinition,
   type OutboxMissingConsumerPolicy,
@@ -19,6 +22,10 @@ import { InpatientMaterialPlans } from './application/inpatient-material-plans.t
 import { InpatientMaterialReservations } from './application/inpatient-material-reservations.ts'
 import { InpatientPayments } from './application/inpatient-payments.ts'
 import { InsuranceService } from './application/insurance-service.ts'
+import {
+  createInternalChargeCaptureProvider,
+  createInternalPaymentGatePolicyProvider,
+} from './application/narrow-ports.ts'
 import { readOutpatientInsuranceSourceFromPorts } from './application/outpatient-insurance.ts'
 import { OutpatientInvestigationBilling } from './application/outpatient-investigation-billing.ts'
 import { OutpatientPaymentsService } from './application/outpatient-payments.ts'
@@ -78,26 +85,26 @@ export const BILLING_OUTBOX_MISSING_CONSUMER_POLICIES: readonly OutboxMissingCon
   {
     kind: 'lis.process-order',
     ownerModuleId: 'billing',
-    consumerModuleId: 'case-simulation',
+    consumerModuleId: 'diagnostics',
     strategy: 'route-to-external-port',
     externalPortKey: 'service-request-feed',
-    reason: 'LIS simulator (case-simulation) is disabled; route to external service-request-feed or acknowledge without retry backlog',
+    reason: 'Diagnostics module is disabled; route to external service-request-feed or acknowledge without retry backlog',
   },
   {
     kind: 'pharmacy.ready',
     ownerModuleId: 'billing',
-    consumerModuleId: 'case-simulation',
+    consumerModuleId: 'pharmacy',
     strategy: 'route-to-external-port',
     externalPortKey: 'medication-list',
-    reason: 'Pharmacy simulator (case-simulation) is disabled; route to external medication-list or acknowledge without retry backlog',
+    reason: 'Pharmacy module is disabled; route to external medication-list or acknowledge without retry backlog',
   },
   ...(['laboratory', 'examination', 'imaging', 'pathology'] as const).map(kind => ({
     kind: `${kind}.accept-request`,
     ownerModuleId: 'billing',
-    consumerModuleId: 'case-simulation',
+    consumerModuleId: 'diagnostics',
     strategy: 'route-to-external-port' as const,
     externalPortKey: 'service-request-feed',
-    reason: `Diagnostic ${kind} simulator (case-simulation) is disabled; route to external service-request-feed or acknowledge without retry backlog`,
+    reason: `Diagnostics module is disabled for ${kind}; route to external service-request-feed or acknowledge without retry backlog`,
   })),
 ]
 
@@ -427,6 +434,46 @@ export function createBillingModule(options: CreateBillingModuleOptions): Module
           hasPendingModelTaskStepFn = modelExec === undefined
             ? () => false
             : (workspaceId, taskId) => modelExec.hasPendingModelTaskStep(workspaceId, taskId)
+
+          const clockNow = !isInjectedBillingOptions(options) ? options.now : undefined
+
+          if (
+            shouldRegisterInternalCapabilityPort({
+              ports: linkContext.ports,
+              capabilityBindings: linkContext.capabilityBindings,
+              portKey: 'payment-gate-policy',
+            })
+          ) {
+            linkContext.ports.register(
+              PAYMENT_GATE_POLICY_PORT,
+              createInternalPaymentGatePolicyProvider({
+                defaultPolicy: linkContext.paymentGatePolicy,
+                billingRepository,
+                readInvestigationRequestState: (scope, requestId) => (
+                  diagnosticsPeerRef?.readInvestigationRequestState(scope, requestId)
+                ),
+                now: clockNow,
+              }),
+              { providerModuleId: 'billing' },
+            )
+          }
+
+          if (
+            shouldRegisterInternalCapabilityPort({
+              ports: linkContext.ports,
+              capabilityBindings: linkContext.capabilityBindings,
+              portKey: 'charge-capture',
+            })
+          ) {
+            linkContext.ports.register(
+              CHARGE_CAPTURE_PORT,
+              createInternalChargeCaptureProvider({
+                enabled: false,
+                now: clockNow,
+              }),
+              { providerModuleId: 'billing' },
+            )
+          }
         },
         healthCheck: () => ({
           ok: true,

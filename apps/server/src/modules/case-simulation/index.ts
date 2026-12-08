@@ -250,12 +250,6 @@ export { ImagingResultResolver } from './application/imaging-result-resolver.ts'
 export { PathologyPreparationService } from './application/pathology-preparation-service.ts'
 export { PathologyResultResolver } from './application/pathology-result-resolver.ts'
 export {
-  SIMULATION_OUTBOX_HANDLER_KINDS,
-  registerSimulationOutboxHandlers,
-  type SimulationOutboxHandlerDeps,
-  type SimulationOutboxHandlerKind,
-} from './application/simulation-outbox-handlers.ts'
-export {
   CaseSimulationService,
   type CaseSimulationServiceDeps,
 } from './application/case-simulation-service.ts'

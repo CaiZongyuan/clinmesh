@@ -258,8 +258,11 @@ import {
   prescriptionDraftResponseSchema,
   prescriptionReviewResponseSchema,
   withdrawPrescriptionResponseSchema,
+  workspaceClockSchema,
 } from './his.ts'
 import {
+  offlineReferenceInventoryListSchema,
+  referenceDataReleaseListSchema,
   referenceDiagnosisCatalogSearchSchema,
   referenceDataItemIdSchema,
   referenceLaboratoryCatalogSearchSchema,
@@ -290,6 +293,11 @@ const referenceCatalogSearchInputSchema = z.object({
 
 const referenceMedicationCatalogSearchInputSchema = referenceCatalogSearchInputSchema.extend({
   query: z.string().trim().min(1).max(100).optional(),
+}).strict()
+
+const referenceOfflineInventoriesInputSchema = z.object({
+  page: z.number().int().min(1).max(1_000_000).default(1),
+  pageSize: z.number().int().min(1).max(50).default(20),
 }).strict()
 
 const serviceCatalogSearchInputSchema = z.object({
@@ -1259,6 +1267,24 @@ const rawOperationRuntimeDefinitions = [
   {
     http: {
       method: 'GET',
+      path: '/api/his/v1/reference-data/releases',
+    },
+    id: 'reference.releases.list',
+    input: emptyInputSchema,
+    output: referenceDataReleaseListSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/reference-data/offline-inventories',
+    },
+    id: 'reference.offline-inventories.list',
+    input: referenceOfflineInventoriesInputSchema,
+    output: offlineReferenceInventoryListSchema,
+  },
+  {
+    http: {
+      method: 'GET',
       path: '/api/his/v1/reference-catalogs/diagnoses',
     },
     id: 'reference.diagnoses.search',
@@ -1949,6 +1975,15 @@ const rawOperationRuntimeDefinitions = [
     id: 'prescription.dispense',
     input: prescriptionDispenseOperationInputSchema,
     output: dispenseResponseSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/workspace/clock',
+    },
+    id: 'workspace.clock.read',
+    input: emptyInputSchema,
+    output: workspaceClockSchema,
   },
   {
     http: {

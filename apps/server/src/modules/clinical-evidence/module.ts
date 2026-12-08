@@ -2,8 +2,10 @@ import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claim
 import type { GuidelineCorpus } from '../../infrastructure/sqlite/guideline-corpus.ts'
 import {
   AuditQuery,
+  EXTERNAL_EVIDENCE_SOURCE_PORT,
   ModuleDisabledError,
   getTablesByOwner,
+  shouldRegisterInternalCapabilityPort,
   type ActorContext,
   type ModuleDefinition,
 } from '../../kernel/index.ts'
@@ -30,7 +32,9 @@ import {
   DiseasePackRuntimeService,
   type DiseasePackRuntimeReadPort,
 } from './application/disease-pack-runtime-service.ts'
-import { createInternalExternalEvidenceSourceProvider } from './application/external-evidence-source.ts'
+import {
+  createInternalExternalEvidenceSourceProvider,
+} from './application/external-evidence-source.ts'
 import {
   KnowledgePipelineService,
   type KnowledgePipelineReadPort,
@@ -50,7 +54,6 @@ import {
   CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT,
   CLINICAL_EVIDENCE_PORT,
   DISEASE_PACK_EXAM_SCORER_PORT,
-  EXTERNAL_EVIDENCE_SOURCE_PORT,
   INPATIENT_SUBJECT_RESOLVER_PORT,
   OUTPATIENT_SUBJECT_RESOLVER_PORT,
   PRIVATE_CLINICAL_OPERATORS_PORT,
@@ -106,7 +109,7 @@ const CLINICAL_EVIDENCE_MODULE_METADATA = {
   requires: ['identity', 'hospital-catalog'],
   optionalConsumes: ['cds', 'diagnostics', 'outpatient', 'inpatient'],
   ownedTables: getTablesByOwner('clinical-evidence'),
-  providesPorts: [CLINICAL_EVIDENCE_PORT, EXTERNAL_EVIDENCE_SOURCE_PORT],
+  providesPorts: [CLINICAL_EVIDENCE_PORT],
   consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
@@ -120,6 +123,7 @@ export function createClinicalEvidenceModule(
       context.ports.resolve(HOSPITAL_CATALOG_PORT)
 
       let clinicalEvidence: ClinicalEvidencePort
+      let selfAssembledService: ClinicalEvidenceService | undefined
       let outpatientResolverRef: OutpatientSubjectResolverPort | undefined
       let inpatientResolverRef: InpatientSubjectResolverPort | undefined
       let diagnosticsReadRef: ClinicalEvidenceDiagnosticsReadPort | undefined
@@ -290,8 +294,9 @@ export function createClinicalEvidenceModule(
         }
 
         const externalEvidenceSource: ExternalEvidenceSourcePort =
-          context.ports.tryResolve(EXTERNAL_EVIDENCE_SOURCE_PORT)
-          ?? createInternalExternalEvidenceSourceProvider({ repository: evidenceRepo })
+          context.ports.has(EXTERNAL_EVIDENCE_SOURCE_PORT)
+            ? context.ports.resolve(EXTERNAL_EVIDENCE_SOURCE_PORT)
+            : createInternalExternalEvidenceSourceProvider({ repository: evidenceRepo })
 
         const clinicalFactLedger = new ClinicalFactLedgerService({
           commands,
@@ -384,7 +389,7 @@ export function createClinicalEvidenceModule(
         })
         diseasePackExam.restorePersistedActivations()
 
-        clinicalEvidence = new ClinicalEvidenceService({
+        selfAssembledService = new ClinicalEvidenceService({
           diseasePackExam,
           diseasePacks,
           externalEvidenceSource,
@@ -394,18 +399,12 @@ export function createClinicalEvidenceModule(
           localIngestion,
           ...(mergedPrivateOps?.operators === undefined ? {} : { privateOperators: mergedPrivateOps.operators }),
         })
+        clinicalEvidence = selfAssembledService
       }
 
       context.ports.register(CLINICAL_EVIDENCE_PORT, clinicalEvidence, {
         providerModuleId: 'clinical-evidence',
       })
-      if (!context.ports.has(EXTERNAL_EVIDENCE_SOURCE_PORT)) {
-        context.ports.register(
-          EXTERNAL_EVIDENCE_SOURCE_PORT,
-          clinicalEvidence.externalEvidenceSource,
-          { providerModuleId: 'clinical-evidence' },
-        )
-      }
 
       context.mountRoutes('/', createClinicalEvidenceRouter({
         identity,
@@ -414,6 +413,20 @@ export function createClinicalEvidenceModule(
 
       return {
         link(linkContext) {
+          if (
+            clinicalEvidence.externalEvidenceSource.provider === 'internal' &&
+            shouldRegisterInternalCapabilityPort({
+              ports: linkContext.ports,
+              capabilityBindings: linkContext.capabilityBindings,
+              portKey: 'external-evidence-source',
+            })
+          ) {
+            linkContext.ports.register(
+              EXTERNAL_EVIDENCE_SOURCE_PORT,
+              clinicalEvidence.externalEvidenceSource,
+              { providerModuleId: 'clinical-evidence' },
+            )
+          }
           outpatientResolverRef = linkContext.ports.tryResolve(OUTPATIENT_SUBJECT_RESOLVER_PORT)
           inpatientResolverRef = linkContext.ports.tryResolve(INPATIENT_SUBJECT_RESOLVER_PORT)
           diagnosticsReadRef = linkContext.ports.tryResolve(CLINICAL_EVIDENCE_DIAGNOSTICS_READ_PORT)
@@ -429,7 +442,13 @@ export function createClinicalEvidenceModule(
             linkContext.ports.tryResolve(DISEASE_PACK_EXAM_SCORER_PORT),
           )
         },
-        start() {
+        start(startContext) {
+          if (selfAssembledService !== undefined) {
+            const resolvedExternalEvidence = startContext.ports.resolve(EXTERNAL_EVIDENCE_SOURCE_PORT)
+            if (resolvedExternalEvidence !== selfAssembledService.externalEvidenceSource) {
+              selfAssembledService.setExternalEvidenceSource(resolvedExternalEvidence)
+            }
+          }
           const shouldVerify = isInjectedClinicalEvidenceOptions(options)
             ? options.verifyStartupActivePacks === true
             : (options.verifyStartupActivePacks ?? (options.skipStartupExamVerification !== true))
@@ -473,13 +492,6 @@ export const clinicalEvidenceModule: ModuleDefinition = {
     const identity = context.ports.resolve(IDENTITY_PORT)
     context.ports.resolve(HOSPITAL_CATALOG_PORT)
     const clinicalEvidence = context.ports.resolve(CLINICAL_EVIDENCE_PORT)
-    if (!context.ports.has(EXTERNAL_EVIDENCE_SOURCE_PORT)) {
-      context.ports.register(
-        EXTERNAL_EVIDENCE_SOURCE_PORT,
-        clinicalEvidence.externalEvidenceSource,
-        { providerModuleId: 'clinical-evidence' },
-      )
-    }
 
     context.mountRoutes('/', createClinicalEvidenceRouter({
       identity,
@@ -488,6 +500,20 @@ export const clinicalEvidenceModule: ModuleDefinition = {
 
     return {
       link(linkContext) {
+        if (
+          clinicalEvidence.externalEvidenceSource.provider === 'internal' &&
+          shouldRegisterInternalCapabilityPort({
+            ports: linkContext.ports,
+            capabilityBindings: linkContext.capabilityBindings,
+            portKey: 'external-evidence-source',
+          })
+        ) {
+          linkContext.ports.register(
+            EXTERNAL_EVIDENCE_SOURCE_PORT,
+            clinicalEvidence.externalEvidenceSource,
+            { providerModuleId: 'clinical-evidence' },
+          )
+        }
         clinicalEvidence.attachOutpatientSubjectResolver(
           linkContext.ports.tryResolve(OUTPATIENT_SUBJECT_RESOLVER_PORT),
         )
@@ -497,6 +523,14 @@ export const clinicalEvidenceModule: ModuleDefinition = {
         clinicalEvidence.attachExamScorer(
           linkContext.ports.tryResolve(DISEASE_PACK_EXAM_SCORER_PORT),
         )
+      },
+      start(startContext) {
+        if (clinicalEvidence instanceof ClinicalEvidenceService) {
+          const resolvedExternalEvidence = startContext.ports.resolve(EXTERNAL_EVIDENCE_SOURCE_PORT)
+          if (resolvedExternalEvidence !== clinicalEvidence.externalEvidenceSource) {
+            clinicalEvidence.setExternalEvidenceSource(resolvedExternalEvidence)
+          }
+        }
       },
       shutdown() {
         clinicalEvidence.attachOutpatientSubjectResolver(undefined)

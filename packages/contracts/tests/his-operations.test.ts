@@ -134,6 +134,16 @@ describe('HIS operation catalog', () => {
         roles: operation.roles,
       }))).toEqual([
       {
+        cliPath: 'reference releases list',
+        id: 'reference.releases.list',
+        roles: ['administrator'],
+      },
+      {
+        cliPath: 'reference offline-inventories list',
+        id: 'reference.offline-inventories.list',
+        roles: ['administrator'],
+      },
+      {
         cliPath: 'reference diagnoses search',
         id: 'reference.diagnoses.search',
         roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor'],
@@ -814,14 +824,14 @@ describe('HIS operation catalog', () => {
     }
 
     expect(counts).toEqual({
-      'clinmesh-administrator': 9,
+      'clinmesh-administrator': 11,
       'clinmesh-billing': 18,
       'clinmesh-doctor': 80,
       'clinmesh-fhir': 5,
       'clinmesh-inpatient': 128,
       'clinmesh-pharmacy': 3,
       'clinmesh-registration': 10,
-      'clinmesh-shared': 1,
+      'clinmesh-shared': 2,
       'clinmesh-triage': 2,
     })
   })

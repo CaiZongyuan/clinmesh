@@ -48,7 +48,6 @@ import {
   CASE_SIMULATION_PORT,
   GoldenCaseCompileError,
   GoldenCaseCompiler,
-  SIMULATION_OUTBOX_HANDLER_KINDS,
   ScenarioDataError,
   buildFixedPciCaseSource,
   compileGoldenCase,
@@ -57,6 +56,11 @@ import {
   createCaseSimulationModule,
   type CaseSimulationPort,
 } from '../src/modules/case-simulation/index.ts'
+import {
+  DIAGNOSTIC_SIMULATION_RESOLVER_PORT,
+  DIAGNOSTICS_OUTBOX_HANDLER_KINDS,
+} from '../src/modules/diagnostics/index.ts'
+import { PHARMACY_OUTBOX_HANDLER_KINDS } from '../src/modules/pharmacy/index.ts'
 import {
   createClinicalEvidenceModule,
   createUnconnectedExternalEvidenceSourceProvider,
@@ -433,7 +437,29 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
   }, 30_000)
 
   it('boots cleanly via ModuleHost with narrowed dependency enforcement and declarative OutboxHandlerRegistry registration', async () => {
-    const stubSim = createStubCaseSimulationPort()
+    const calledResolvers: string[] = []
+    const stubSim = createProxyStub<CaseSimulationPort>('CaseSimulationPort', {
+      resolveLaboratoryRequest: async (_ws, _epoch, requestId) => {
+        calledResolvers.push(`lab:${requestId}`)
+        return undefined
+      },
+      resolveExaminationRequest: (_ws, _epoch, requestId) => {
+        calledResolvers.push(`exam:${requestId}`)
+        return {
+          conclusion: '正常窦性心律',
+          findings: '心率 72 次/分',
+          observations: [],
+        } as unknown as ReturnType<CaseSimulationPort['resolveExaminationRequest']>
+      },
+      resolveImagingRequest: async (_ws, _epoch, requestId) => {
+        calledResolvers.push(`img:${requestId}`)
+        return {} as Awaited<ReturnType<CaseSimulationPort['resolveImagingRequest']>>
+      },
+      resolvePathologyRequest: async (_ws, _epoch, requestId) => {
+        calledResolvers.push(`path:${requestId}`)
+        return {} as Awaited<ReturnType<CaseSimulationPort['resolvePathologyRequest']>>
+      },
+    })
 
     // Missing dependencies -> ModuleGraphError(MISSING_DEPENDENCY)
     await expect(ModuleHost.boot({
@@ -491,6 +517,47 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
       ])
       expect(host.ports.resolve(CASE_SIMULATION_PORT)).toBe(stubSim)
 
+      // Injected simulation also registers DIAGNOSTIC_SIMULATION_RESOLVER_PORT delegating all 4 report resolvers
+      const injectedResolver = host.ports.resolve(DIAGNOSTIC_SIMULATION_RESOLVER_PORT)
+      expect(await injectedResolver.resolveLaboratoryRequest!({
+        event: {
+          attempt: 1,
+          correlationId: 'corr-1',
+          epoch: 'epoch-1',
+          eventId: 'evt-1',
+          payload: {},
+          scenarioRunId: 'run-1',
+          workspaceId: 'ws-1',
+        },
+        isCurrent: () => true,
+        requestId: 'req-lab-1',
+        signal: new AbortController().signal,
+      })).toEqual({ kind: 'resolved' })
+      expect(injectedResolver.resolveExaminationRequest!({
+        attempt: 1,
+        epoch: 'epoch-1',
+        requestId: 'req-exam-1',
+        workspaceId: 'ws-1',
+      }).kind).toBe('resolved')
+      expect((await injectedResolver.resolveImagingRequest!({
+        attempt: 1,
+        epoch: 'epoch-1',
+        requestId: 'req-img-1',
+        workspaceId: 'ws-1',
+      })).kind).toBe('resolved')
+      expect((await injectedResolver.resolvePathologyRequest!({
+        attempt: 1,
+        epoch: 'epoch-1',
+        requestId: 'req-path-1',
+        workspaceId: 'ws-1',
+      })).kind).toBe('resolved')
+      expect(calledResolvers).toEqual([
+        'lab:req-lab-1',
+        'exam:req-exam-1',
+        'img:req-img-1',
+        'path:req-path-1',
+      ])
+
       // Minimal slice without diagnostics/pharmacy registers 0 outbox consumers for those disabled modules
       expect(host.outbox.listKinds()).toEqual([])
 
@@ -509,7 +576,8 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
       hookDb.close()
     }
 
-    // Full runtime also registers all 15 case-simulation handlers + inpatient.drg.agent.analyze
+    // Full runtime registers diagnostics (14) and pharmacy (1) outbox handlers under their own modules,
+    // plus inpatient.drg.agent.analyze under inpatient; case-simulation registers 0 outbox handlers.
     const { runtime } = await createRuntime()
     expect(runtime.moduleHost.bootedModules).toContain('case-simulation')
     const runtimeHealth = await runtime.moduleHost.healthCheck()
@@ -519,11 +587,14 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
       message: 'Case simulation module ready',
       details: {
         ownedTableCount: 21,
-        outboxHandlerCount: 15,
+        outboxHandlerCount: 0,
       },
     })
-    for (const kind of SIMULATION_OUTBOX_HANDLER_KINDS) {
-      expect(runtime.moduleHost.outbox.getOwner(kind)).toBe('case-simulation')
+    for (const kind of DIAGNOSTICS_OUTBOX_HANDLER_KINDS) {
+      expect(runtime.moduleHost.outbox.getOwner(kind)).toBe('diagnostics')
+    }
+    for (const kind of PHARMACY_OUTBOX_HANDLER_KINDS) {
+      expect(runtime.moduleHost.outbox.getOwner(kind)).toBe('pharmacy')
     }
     expect(runtime.moduleHost.outbox.getOwner('inpatient.drg.agent.analyze')).toBe('inpatient')
   })

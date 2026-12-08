@@ -89,7 +89,7 @@ describe('offline reference inventory maintenance CLI', () => {
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters', migrationMode: 'apply',
     })
     try {
-      const url = '/api/sim/v1/reference-data/offline-inventories'
+      const url = '/api/his/v1/reference-data/offline-inventories'
       expect((await runtime.app.request(url)).status).toBe(401)
       for (const role of ['admin', 'doctor']) {
         const login = await runtime.app.request('/api/auth/sign-in/email', {

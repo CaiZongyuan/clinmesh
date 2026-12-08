@@ -44,6 +44,7 @@ import {
   ExpectedVersionConflictError,
   FhirRepositoryError,
   WorkspaceContextError,
+  type ModuleWorld,
 } from '../../../kernel/index.ts'
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
 import {
@@ -55,6 +56,7 @@ import {
 export interface DiagnosticsRouterDeps {
   readonly identity: IdentityPort
   readonly diagnostics: DiagnosticsPort
+  readonly worldMode?: ModuleWorld | undefined
 }
 
 type HttpErrorStatus = 400 | 403 | 404 | 409 | 503
@@ -161,7 +163,7 @@ function referenceCatalogQuery(context: Context): {
 
 export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
   const router = new Hono()
-  const { identity, diagnostics } = deps
+  const { identity, diagnostics, worldMode = 'sandbox' } = deps
 
   const actor = (context: Context) => identity.resolveRequestActor(
     context.req.raw.headers,
@@ -630,31 +632,33 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
     },
   )
 
-  // 管理员复核素材的预览入口；与影像准备一样不进入 Operation Catalog、CLI 或 Agent Tools。
-  router.get('/api/sim/v1/admin/imaging-assets/:assetId', async (context) => {
-    context.header('Cache-Control', 'no-store')
-    try {
-      const session = await identity.resolveSessionContext(context.req.raw.headers)
-      return context.json(await diagnostics.describeImagingAsset(session.actor, context.req.param('assetId')))
-    } catch (error) {
-      return diagnosticsErrorResponse(context, error)
-    }
-  })
-
-  router.get(
-    '/api/sim/v1/admin/imaging-assets/:assetId/series/:seriesIndex/frames/:frameIndex/blocks/:blockIndex',
-    async (context) => {
+  // 管理员复核素材的预览入口：仅用于合成病例素材准备，只在 sandbox 世界挂载，不进入 Operation Catalog、CLI 或 Agent Tools。
+  if (worldMode === 'sandbox') {
+    router.get('/api/sim/v1/admin/imaging-assets/:assetId', async (context) => {
       context.header('Cache-Control', 'no-store')
       try {
         const session = await identity.resolveSessionContext(context.req.raw.headers)
-        const position = pixelBlockPositionSchema.parse(context.req.param())
-        const bytes = await diagnostics.readImagingAssetBlock(session.actor, context.req.param('assetId'), position)
-        return context.body(bytes as Uint8Array<ArrayBuffer>, 200, { 'Content-Type': 'application/octet-stream' })
+        return context.json(await diagnostics.describeImagingAsset(session.actor, context.req.param('assetId')))
       } catch (error) {
         return diagnosticsErrorResponse(context, error)
       }
-    },
-  )
+    })
+
+    router.get(
+      '/api/sim/v1/admin/imaging-assets/:assetId/series/:seriesIndex/frames/:frameIndex/blocks/:blockIndex',
+      async (context) => {
+        context.header('Cache-Control', 'no-store')
+        try {
+          const session = await identity.resolveSessionContext(context.req.raw.headers)
+          const position = pixelBlockPositionSchema.parse(context.req.param())
+          const bytes = await diagnostics.readImagingAssetBlock(session.actor, context.req.param('assetId'), position)
+          return context.body(bytes as Uint8Array<ArrayBuffer>, 200, { 'Content-Type': 'application/octet-stream' })
+        } catch (error) {
+          return diagnosticsErrorResponse(context, error)
+        }
+      },
+    )
+  }
 
   // ── Pathology Requests, Slide Reader & Admin Asset Preview (11 routes) ──────
 
@@ -819,30 +823,32 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
     },
   )
 
-  router.get('/api/sim/v1/admin/pathology-assets/:assetId', async (context) => {
-    context.header('Cache-Control', 'no-store')
-    try {
-      const session = await identity.resolveSessionContext(context.req.raw.headers)
-      return context.json(await diagnostics.describePathologyAsset(session.actor, context.req.param('assetId')))
-    } catch (error) {
-      return diagnosticsErrorResponse(context, error)
-    }
-  })
-
-  router.get(
-    '/api/sim/v1/admin/pathology-assets/:assetId/series/:seriesIndex/levels/:level/tiles/:column/:row',
-    async (context) => {
+  if (worldMode === 'sandbox') {
+    router.get('/api/sim/v1/admin/pathology-assets/:assetId', async (context) => {
       context.header('Cache-Control', 'no-store')
       try {
         const session = await identity.resolveSessionContext(context.req.raw.headers)
-        const position = slideTilePositionSchema.parse(context.req.param())
-        const bytes = await diagnostics.readPathologyAssetTile(session.actor, context.req.param('assetId'), position)
-        return context.body(bytes as Uint8Array<ArrayBuffer>, 200, { 'Content-Type': 'application/octet-stream' })
+        return context.json(await diagnostics.describePathologyAsset(session.actor, context.req.param('assetId')))
       } catch (error) {
         return diagnosticsErrorResponse(context, error)
       }
-    },
-  )
+    })
+
+    router.get(
+      '/api/sim/v1/admin/pathology-assets/:assetId/series/:seriesIndex/levels/:level/tiles/:column/:row',
+      async (context) => {
+        context.header('Cache-Control', 'no-store')
+        try {
+          const session = await identity.resolveSessionContext(context.req.raw.headers)
+          const position = slideTilePositionSchema.parse(context.req.param())
+          const bytes = await diagnostics.readPathologyAssetTile(session.actor, context.req.param('assetId'), position)
+          return context.body(bytes as Uint8Array<ArrayBuffer>, 200, { 'Content-Type': 'application/octet-stream' })
+        } catch (error) {
+          return diagnosticsErrorResponse(context, error)
+        }
+      },
+    )
+  }
 
   // ── Inpatient Investigations & Coronary Angiography (8 routes) ──────────────
 

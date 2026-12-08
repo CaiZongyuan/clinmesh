@@ -33,6 +33,12 @@ export {
 } from './canonical-json.ts'
 
 export {
+  ClinicalRequestContextRepository,
+  type ClinicalRequestContextRecord,
+  type ClinicalRequestContextScope,
+} from './clinical-request-context.ts'
+
+export {
   ageAt,
   resolvePatientGuidelinePopulation,
   type PatientGuidelinePopulation,
@@ -87,6 +93,8 @@ export {
   type CommandResponse,
   type CreateSqliteUnitOfWorkOptions,
   type DatabaseDiagnostics,
+  type FhirChangeFeedPage,
+  type FhirChangeLogEntry,
   type FhirSearchPage,
   type InstallWorkspaceInput,
   type MigrationResult,
@@ -155,6 +163,38 @@ export {
   type KernelModelBoundRuntime,
   type KernelModelExecutionPort,
 } from './model-execution-port.ts'
+
+export {
+  CAPABILITY_PORT_TOKENS,
+  CHARGE_CAPTURE_PORT,
+  CRITICAL_ALERT_STATUS_PORT,
+  DIAGNOSTIC_REPORT_FEED_PORT,
+  EXTERNAL_CLINICAL_WRITE_PORT,
+  EXTERNAL_EVIDENCE_SOURCE_PORT,
+  MEDICATION_LIST_PORT,
+  PATIENT_CHANNEL_PORT,
+  PATIENT_ENCOUNTER_FEED_PORT,
+  PAYMENT_GATE_POLICY_PORT,
+  SERVICE_REQUEST_FEED_PORT,
+  STAFF_IDENTITY_PORT,
+  createUnconnectedCapabilityPortProvider,
+  createUnconnectedChargeCaptureProvider,
+  createUnconnectedCriticalAlertStatusProvider,
+  createUnconnectedDiagnosticReportFeedProvider,
+  createUnconnectedExternalClinicalWriteProvider,
+  createUnconnectedExternalEvidenceSourceProvider,
+  createUnconnectedMedicationListProvider,
+  createUnconnectedPatientChannelProvider,
+  createUnconnectedPatientEncounterFeedProvider,
+  createUnconnectedPaymentGatePolicyProvider,
+  createUnconnectedServiceRequestFeedProvider,
+  createUnconnectedStaffIdentityProvider,
+  getCapabilityPortToken,
+  registerUnconnectedCapabilityPortDefaults,
+  shouldRegisterInternalCapabilityPort,
+  type CapabilityPortTokenRegistry,
+  type ExternalAdapterBinding,
+} from './capability-ports.ts'
 
 export {
   CAPABILITY_ACCESS_LEVELS,
