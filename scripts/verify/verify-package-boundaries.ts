@@ -550,6 +550,79 @@ function isMirageSpecifier(spec: string): boolean {
   )
 }
 
+export type ForbiddenHospitalProtocolCategory =
+  | 'hl7-v2'
+  | 'soap'
+  | 'hl7-v3'
+  | 'cda'
+  | 'fhir-r4-converter'
+
+export interface ForbiddenHospitalProtocolMatch {
+  readonly category: ForbiddenHospitalProtocolCategory
+  readonly label: string
+}
+
+const FORBIDDEN_HOSPITAL_PROTOCOL_RULES: ReadonlyArray<{
+  readonly category: ForbiddenHospitalProtocolCategory
+  readonly label: string
+  readonly pattern: RegExp
+}> = [
+  {
+    category: 'hl7-v3',
+    label: 'HL7 v3 parser/client',
+    pattern: /^(?:@[^/]+\/)?(?:node-)?hl7[-_]?v3(?:[-_][a-z0-9-]+)?(?:\/|$)/i,
+  },
+  {
+    category: 'hl7-v2',
+    label: 'HL7 v2 / MLLP parser/client',
+    pattern: /^(?:@[^/]+\/)?(?:(?:node-|simple-)?hl7(?:[-_]?v?2|[-_]?(?:parser|client|server|standard|dictionary|complete|object[-_]?parser))?|mllp(?:[-_][a-z0-9-]+)?)(?:\/|$)/i,
+  },
+  {
+    category: 'soap',
+    label: 'SOAP / WSDL client/parser',
+    pattern: /^(?:@[^/]+\/)?(?:(?:strong-|easy-|node-)?soap(?:[-_](?:request|client|server|as-promised|parser|xml))?|wsdl(?:[-_][a-z0-9-]+)?)(?:\/|$)/i,
+  },
+  {
+    category: 'cda',
+    label: 'CDA / C-CDA parser',
+    pattern: /^(?:@[^/]+\/)?(?:(?:hl7[-_])?c?cda(?:[-_][a-z0-9-]+)?|c-cda(?:[-_][a-z0-9-]+)?|blue-?button(?:[-_][a-z0-9-]+)?)(?:\/|$)/i,
+  },
+  {
+    category: 'fhir-r4-converter',
+    label: 'FHIR R4<->R5 conversion engine',
+    pattern: /^(?:@[^/]+\/)?(?:fhir[-_]r4(?:[-_][a-z0-9-]+)?|r4[-_]to[-_]r5(?:[-_][a-z0-9-]+)?|fhir[-_](?:converter|mapper)(?:[-_][a-z0-9-]+)?)(?:\/|$)/i,
+  },
+]
+
+/**
+ * Matches external hospital wire-protocol parser/client dependencies (HL7 v2 /
+ * MLLP, SOAP / WSDL, HL7 v3, CDA / C-CDA, and generic FHIR R4<->R5 conversion
+ * engines) that must stay outside core packages and server business modules.
+ * Deliberately does NOT ban legitimate generic XML/JSON libraries such as
+ * `fast-xml-parser` or `yaml`.
+ */
+export function matchForbiddenHospitalProtocolDependency(
+  specifier: string,
+): ForbiddenHospitalProtocolMatch | undefined {
+  if (
+    specifier.startsWith('.')
+    || specifier.startsWith('/')
+    || specifier.startsWith('node:')
+    || specifier.startsWith('@clinmesh/')
+  ) {
+    return undefined
+  }
+  for (const rule of FORBIDDEN_HOSPITAL_PROTOCOL_RULES) {
+    if (rule.pattern.test(specifier)) {
+      return {
+        category: rule.category,
+        label: rule.label,
+      }
+    }
+  }
+  return undefined
+}
+
 function resolveRelativeTarget(
   importerRelPath: string,
   specifier: string,
@@ -2317,6 +2390,34 @@ export function verifyPackageBoundaries(
     errors,
   )
 
+  // 0b. Enforce protocol-boundary gate on core/server package.json manifests:
+  // core packages and apps/server must not declare HL7 v2, SOAP, HL7 v3, CDA, or FHIR R4 converter deps.
+  const protocolProtectedManifests = [
+    'apps/server/package.json',
+    'packages/contracts/package.json',
+    'packages/core/package.json',
+    'packages/ontology/package.json',
+    'packages/ui/package.json',
+    'packages/data-foundation/package.json',
+    'packages/agent-mirage/package.json',
+  ]
+  for (const manifestRelPath of protocolProtectedManifests) {
+    verifyPackageJsonDependencies(
+      rootDir,
+      manifestRelPath,
+      [
+        {
+          matches: dep => matchForbiddenHospitalProtocolDependency(dep) !== undefined,
+          message: (section, dep) => {
+            const match = matchForbiddenHospitalProtocolDependency(dep)!
+            return `core/server manifest must not declare ${match.label} dependency "${dep}" in ${section} (protocol translation stays outside core; internal FHIR is R5-only)`
+          },
+        },
+      ],
+      errors,
+    )
+  }
+
   // 1. Resolve table ownership manifest (from rootDir if present, else canonical manifest).
   const manifestPath = resolve(rootDir, 'apps/server/src/kernel/table-ownership.ts')
   const drizzleDir = resolve(rootDir, 'apps/server/drizzle')
@@ -2735,6 +2836,43 @@ export function verifyPackageBoundaries(
         } else if (resolved === 'scripts/dev' || resolved.startsWith('scripts/dev/')) {
           errors.push(
             `${relPath}:${imp.line}: runtime source must not import local dev launcher "${resolved}"`,
+          )
+        }
+      }
+    }
+
+    // 5d. Hospital integration protocol boundary gate (W2-10):
+    // core packages, server kernel, business modules, and core server infrastructure must not import
+    // HL7 v2 / MLLP, SOAP / WSDL, HL7 v3, CDA / C-CDA, or FHIR R4<->R5 converter dependencies.
+    // Generic XML/JSON parsers (e.g. fast-xml-parser) used legitimately are NOT blocked.
+    const isProtocolProtectedSource = (
+      (relPath.startsWith('apps/server/src/')
+        && !relPath.startsWith('apps/server/src/adapters/protocol-edge/'))
+      || /^packages\/[^/]+\/src\//.test(relPath)
+    ) && !isTestFile(relPath)
+
+    if (isProtocolProtectedSource) {
+      for (const imp of signals.imports) {
+        const match = matchForbiddenHospitalProtocolDependency(imp.specifier)
+        if (match !== undefined) {
+          errors.push(
+            `${relPath}:${imp.line}: core and business modules must not import ${match.label} dependency "${imp.specifier}" (protocol translation stays outside core; internal FHIR is R5-only)`,
+          )
+        }
+      }
+    }
+
+    // 5e. Reference external adapters / test doubles isolation gate (W2-10):
+    // kernel, business modules, and shared packages must not import from apps/server/src/adapters/**.
+    if (
+      (isServerKernel || serverModule !== undefined || /^packages\/[^/]+\/src\//.test(relPath))
+      && !isTestFile(relPath)
+    ) {
+      for (const imp of signals.imports) {
+        const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (resolved === 'apps/server/src/adapters' || resolved?.startsWith('apps/server/src/adapters/') === true) {
+          errors.push(
+            `${relPath}:${imp.line}: core/business module must not import reference adapters or test doubles "${resolved}" (plug external adapters via createClinMeshRuntime slice externalPorts instead)`,
           )
         }
       }

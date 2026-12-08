@@ -6,6 +6,7 @@ import { Hono, type Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { apiErrorBody } from '../http/http-helpers.ts'
 import type { BusinessClock } from './business-clock.ts'
+import { registerUnconnectedCapabilityPortDefaults } from './capability-ports.ts'
 import {
   OutboxHandlerRegistry,
   type OutboxHandler,
@@ -36,6 +37,9 @@ import {
   parseRuntimeAssemblyProfile,
   runtimeAssemblyProfileV2Schema,
   type BootRollbackRecord,
+  type CapabilityBindings,
+  type CapabilityScope,
+  type PaymentGatePolicy,
   type RuntimeAssemblyProfile,
   type RuntimeAssemblyProfileV1,
   type RuntimeAssemblyStore,
@@ -97,6 +101,9 @@ export interface ModuleKernelServices {
 export interface ModuleRegistrationContext {
   readonly moduleId: ClinMeshModuleId
   readonly worldMode: ModuleWorld
+  readonly capabilityScope?: CapabilityScope
+  readonly paymentGatePolicy?: PaymentGatePolicy
+  readonly capabilityBindings?: CapabilityBindings
   readonly kernel: ModuleKernelServices
   readonly ports: PortRegistry
   readonly outbox: OutboxHandlerRegistry
@@ -112,6 +119,9 @@ export interface ModuleRegistrationContext {
 export interface ModuleLinkContext {
   readonly moduleId: ClinMeshModuleId
   readonly worldMode: ModuleWorld
+  readonly capabilityScope?: CapabilityScope
+  readonly paymentGatePolicy?: PaymentGatePolicy
+  readonly capabilityBindings?: CapabilityBindings
   readonly bootedModules: readonly ClinMeshModuleId[]
   readonly kernel: ModuleKernelServices
   readonly ports: PortRegistry
@@ -1575,10 +1585,16 @@ export class ModuleHost {
       }
 
       // Phase 1: register (in `requires` topological order)
+      const frozenCapabilityBindings: CapabilityBindings = Object.freeze({
+        ...baseProfile.capabilityBindings,
+      })
       for (const definition of sorted) {
         const registerContext: ModuleRegistrationContext = Object.freeze({
           moduleId: definition.id,
           worldMode,
+          capabilityScope: baseProfile.capabilityScope,
+          paymentGatePolicy: baseProfile.paymentGatePolicy,
+          capabilityBindings: frozenCapabilityBindings,
           kernel,
           ports,
           outbox,
@@ -1683,6 +1699,9 @@ export class ModuleHost {
         const linkContext: ModuleLinkContext = Object.freeze({
           moduleId: definition.id,
           worldMode,
+          capabilityScope: baseProfile.capabilityScope,
+          paymentGatePolicy: baseProfile.paymentGatePolicy,
+          capabilityBindings: frozenCapabilityBindings,
           bootedModules: sortedIds,
           kernel: linkKernel,
           ports,
@@ -1766,6 +1785,10 @@ export class ModuleHost {
           await failPhase(definition, error)
         }
       }
+
+      // Post-link kernel defaults: register contract-level `unconnected` providers
+      // for any of the 11 capability ports still lacking an external or internal provider.
+      registerUnconnectedCapabilityPortDefaults(ports, frozenCapabilityBindings)
 
       // Phase 3: start (after ALL enabled modules completed link, in topological order)
       for (const record of registered) {

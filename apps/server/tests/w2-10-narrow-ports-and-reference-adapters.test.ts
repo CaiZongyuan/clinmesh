@@ -1,0 +1,1353 @@
+import { generateKeyPairSync } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  CAPABILITY_PORT_KEYS,
+  NARROW_PORT_CATALOG,
+  buildDeterministicIdempotencyKey,
+  detectInboundSequenceGap,
+  isInboundHeartbeatTimedOut,
+  type CapabilityPortKey,
+} from '@clinmesh/contracts/narrow-ports'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  NARROW_PORT_TOKENS,
+  createReferenceChargeCaptureAdapter,
+  createReferenceCriticalAlertStatusAdapter,
+  createReferenceDiagnosticReportFeedAdapter,
+  createReferenceExternalClinicalWriteAdapter,
+  createReferenceExternalEvidenceSourceAdapter,
+  createReferenceMedicationListAdapter,
+  createReferenceNarrowPortAdapterSuite,
+  createReferencePatientChannelAdapter,
+  createReferencePatientEncounterFeedAdapter,
+  createReferencePaymentGatePolicyAdapter,
+  createReferenceServiceRequestFeedAdapter,
+  createReferenceStaffIdentityAdapter,
+} from '../src/adapters/index.ts'
+import {
+  CAPABILITY_PORT_TOKENS,
+  CHARGE_CAPTURE_PORT,
+  CRITICAL_ALERT_STATUS_PORT,
+  DIAGNOSTIC_REPORT_FEED_PORT,
+  EXTERNAL_CLINICAL_WRITE_PORT,
+  EXTERNAL_EVIDENCE_SOURCE_PORT,
+  MEDICATION_LIST_PORT,
+  PATIENT_CHANNEL_PORT,
+  PATIENT_ENCOUNTER_FEED_PORT,
+  PAYMENT_GATE_POLICY_PORT,
+  SERVICE_REQUEST_FEED_PORT,
+  STAFF_IDENTITY_PORT,
+  createUnconnectedChargeCaptureProvider,
+  createUnconnectedCriticalAlertStatusProvider,
+  createUnconnectedDiagnosticReportFeedProvider,
+  createUnconnectedExternalClinicalWriteProvider,
+  createUnconnectedExternalEvidenceSourceProvider,
+  createUnconnectedMedicationListProvider,
+  createUnconnectedPatientChannelProvider,
+  createUnconnectedPatientEncounterFeedProvider,
+  createUnconnectedPaymentGatePolicyProvider,
+  createUnconnectedServiceRequestFeedProvider,
+  createUnconnectedStaffIdentityProvider,
+  type PortToken,
+} from '../src/kernel/index.ts'
+import {
+  createInternalChargeCaptureProvider,
+  createInternalPaymentGatePolicyProvider,
+} from '../src/modules/billing/index.ts'
+import { DEFAULT_DEMO_PASSWORD } from '../src/modules/identity/index.ts'
+import {
+  createInternalExternalClinicalWriteProvider,
+  createInternalPatientChannelProvider,
+} from '../src/modules/outpatient/index.ts'
+import { createClinMeshRuntime } from '../src/runtime.ts'
+
+const tempDirs: string[] = []
+const cleanups: Array<() => Promise<void> | void> = []
+
+async function makeTempDbPath(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return join(dir, 'clinmesh.sqlite')
+}
+
+function baseRuntimeOptions(databasePath: string) {
+  return {
+    authBaseUrl: 'http://127.0.0.1:4312',
+    authSecret: 'test-auth-secret-0123456789abcdef',
+    cursorSecret: 'test-cursor-secret-0123456789abcdef',
+    databasePath,
+    demoPassword: DEFAULT_DEMO_PASSWORD,
+    migrationMode: 'apply' as const,
+    skipStartupExamVerification: true,
+    trustedOrigins: ['http://127.0.0.1:4312'],
+    dataGovernance: {
+      syncOnBoot: false,
+    },
+  }
+}
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop()!
+    await fn()
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+describe('W2-10: 11 narrow capability ports, built-in providers, and programmable reference adapters', () => {
+  it('aligns all 11 kernel-owned capability port tokens 1:1 with CAPABILITY_PORT_KEYS and NARROW_PORT_CATALOG', () => {
+    expect(NARROW_PORT_TOKENS).toBe(CAPABILITY_PORT_TOKENS)
+    expect(Object.keys(CAPABILITY_PORT_TOKENS)).toEqual([...CAPABILITY_PORT_KEYS])
+    expect(Object.keys(NARROW_PORT_CATALOG)).toEqual([...CAPABILITY_PORT_KEYS])
+
+    for (const portKey of CAPABILITY_PORT_KEYS) {
+      const token = CAPABILITY_PORT_TOKENS[portKey]
+      const descriptor = NARROW_PORT_CATALOG[portKey]
+      expect(token.id).toBe(portKey)
+      expect(token.owner).toBe('kernel')
+      expect(descriptor.internalProviderModule.length).toBeGreaterThan(0)
+      expect(descriptor.consumerModules.length).toBeGreaterThan(0)
+    }
+  })
+
+  it('enforces sync-query contracts across staff-identity, medication-list (strict 3-state), payment-gate-policy, and external-evidence-source', async () => {
+    // 1. staff-identity
+    const unconnectedStaff = createUnconnectedStaffIdentityProvider()
+    expect(
+      await unconnectedStaff.resolveStaffIdentity({
+        workspaceId: 'ws-1',
+        epoch: 'epoch-1',
+        externalStaffId: 'DOC-001',
+      }),
+    ).toMatchObject({ status: 'unconnected', provider: 'unconnected' })
+
+    const refStaff = createReferenceStaffIdentityAdapter({
+      initialStaff: [
+        {
+          actorId: 'actor-cardio-1',
+          practitionerId: 'prac-cardio-1',
+          displayName: '张心内',
+          active: true,
+          externalStaffId: 'EMP-8801',
+          sourceSystem: 'hospital-iam',
+          roles: [
+            {
+              practitionerRoleId: 'role-cardio-1',
+              roleCode: 'outpatient-doctor',
+              departmentId: 'dept-cardiology',
+              active: true,
+            },
+          ],
+        },
+      ],
+    })
+    const staffReady = await refStaff.resolveStaffIdentity({
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      externalStaffId: 'EMP-8801',
+      timeoutMs: 2_000,
+    })
+    expect(staffReady.status).toBe('ready')
+    if (staffReady.status === 'ready') {
+      expect(staffReady.data.matched).toBe(true)
+      expect(staffReady.data.staff?.active).toBe(true)
+    }
+
+    // Deactivation preserves audit history with active: false (never physically deletes)
+    refStaff.deactivateStaff('EMP-8801')
+    const staffDeactivated = await refStaff.resolveStaffIdentity({
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      externalStaffId: 'EMP-8801',
+    })
+    expect(staffDeactivated.status).toBe('ready')
+    if (staffDeactivated.status === 'ready') {
+      expect(staffDeactivated.data.matched).toBe(true)
+      expect(staffDeactivated.data.staff?.active).toBe(false)
+    }
+
+    // Timeout is retryable; revoked/unauthorized is strictly non-retryable
+    refStaff.faults.enqueueFault('resolveStaffIdentity', { kind: 'timeout' })
+    expect(await refStaff.resolveStaffIdentity({
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      externalStaffId: 'EMP-8801',
+    })).toMatchObject({ status: 'unknown', errorCode: 'timeout', retryable: true })
+
+    refStaff.faults.enqueueFault('resolveStaffIdentity', { kind: 'revoked' })
+    expect(await refStaff.resolveStaffIdentity({
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      externalStaffId: 'EMP-8801',
+    })).toMatchObject({ status: 'unknown', errorCode: 'revoked', retryable: false })
+
+    // 2. medication-list: strictly 3-state (ready / unconnected / unknown), NEVER empty array on unconnected/failure
+    const unconnectedMeds = createUnconnectedMedicationListProvider()
+    const unconnectedMedResult = await unconnectedMeds.queryActiveMedications({
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+    })
+    expect(unconnectedMedResult.status).toBe('unconnected')
+    expect('data' in unconnectedMedResult).toBe(false)
+
+    const refMeds = createReferenceMedicationListAdapter({
+      initialByPatient: {
+        'patient-1': [
+          {
+            medicationOrderId: 'rx-1',
+            sourceSystem: 'his-rx',
+            sourceOrigin: 'external-his',
+            medicationCode: 'ASP-100',
+            medicationDisplay: '阿司匹林 100mg',
+            status: 'active',
+          },
+          {
+            medicationOrderId: 'rx-2',
+            sourceSystem: 'his-rx',
+            sourceOrigin: 'external-his',
+            medicationCode: 'WARF-3',
+            medicationDisplay: '华法林 3mg',
+            status: 'stopped',
+          },
+          {
+            medicationOrderId: 'self-1',
+            sourceSystem: 'patient-app',
+            sourceOrigin: 'patient-supplied',
+            medicationCode: 'MET-500',
+            medicationDisplay: '二甲双胍 500mg（患者自报）',
+            status: 'active',
+          },
+        ],
+      },
+    })
+
+    const medReady = await refMeds.queryActiveMedications({
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+    })
+    expect(medReady.status).toBe('ready')
+    if (medReady.status === 'ready') {
+      // Stopped medication is excluded by default; patient-supplied is tagged separately
+      expect(medReady.data.medications.map(m => m.medicationOrderId)).toEqual(['rx-1', 'self-1'])
+      expect(medReady.data.medications[1]?.sourceOrigin).toBe('patient-supplied')
+    }
+
+    // Timeout and upstream unavailable MUST return `unknown`, never `ready` with []
+    refMeds.faults.enqueueFault('queryActiveMedications', { kind: 'timeout' })
+    const medTimeout = await refMeds.queryActiveMedications({
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+    })
+    expect(medTimeout).toMatchObject({ status: 'unknown', errorCode: 'timeout', retryable: true })
+    expect('data' in medTimeout).toBe(false)
+
+    refMeds.faults.enqueueFault('queryActiveMedications', { kind: 'unavailable' })
+    const medUnavailable = await refMeds.queryActiveMedications({
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+    })
+    expect(medUnavailable).toMatchObject({ status: 'unknown', errorCode: 'upstream-unavailable', retryable: true })
+
+    // 3. payment-gate-policy: required / external / waived + fail-closed on unconnected/timeout
+    const gateExternal = createInternalPaymentGatePolicyProvider({ defaultPolicy: 'external' })
+    expect(await gateExternal.evaluatePaymentGate({
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+    })).toMatchObject({
+      status: 'ready',
+      data: { policy: 'external', gateDecision: 'pass', requiresLocalPayment: false },
+    })
+
+    const gateWaived = createInternalPaymentGatePolicyProvider({ defaultPolicy: 'waived' })
+    expect(await gateWaived.evaluatePaymentGate({
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+    })).toMatchObject({
+      status: 'ready',
+      data: { policy: 'waived', gateDecision: 'pass', paymentStatus: 'exempted' },
+    })
+
+    // Required without billing repository fails closed (unconnected, never waived!)
+    const gateRequiredNoBilling = createInternalPaymentGatePolicyProvider({ defaultPolicy: 'required' })
+    expect(await gateRequiredNoBilling.evaluatePaymentGate({
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+    })).toMatchObject({ status: 'unconnected', provider: 'unconnected' })
+
+    const unconnectedGate = createUnconnectedPaymentGatePolicyProvider()
+    expect(await unconnectedGate.evaluatePaymentGate({
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+    })).toMatchObject({ status: 'unconnected', provider: 'unconnected' })
+
+    const refGate = createReferencePaymentGatePolicyAdapter()
+    refGate.setRequestDecision('req-paid-1', {
+      policy: 'required',
+      gateDecision: 'pass',
+      paymentStatus: 'paid',
+      requiresLocalPayment: true,
+      chargeVersion: 'v3',
+      reasonZh: '医院收费系统已确认缴费',
+    })
+    expect(await refGate.evaluatePaymentGate({
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+      requestId: 'req-paid-1',
+    })).toMatchObject({ status: 'ready', data: { gateDecision: 'pass', paymentStatus: 'paid', chargeVersion: 'v3' } })
+
+    refGate.faults.enqueueFault('evaluatePaymentGate', { kind: 'timeout' })
+    expect(await refGate.evaluatePaymentGate({
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+      requestId: 'req-paid-1',
+    })).toMatchObject({ status: 'unknown', errorCode: 'timeout' })
+
+    // 4. external-evidence-source aligned with shared sync-query contract
+    const unconnectedEvidence = createUnconnectedExternalEvidenceSourceProvider()
+    expect(unconnectedEvidence.queryPatientEvidence({
+      context: { workspaceId: 'ws-1', epoch: 'epoch-1' },
+      subject: { kind: 'outpatient', id: 'case-1', patientId: 'patient-1' },
+    })).toMatchObject({ status: 'unconnected', provider: 'unconnected' })
+
+    const refEvidence = createReferenceExternalEvidenceSourceAdapter()
+    refEvidence.enqueueQueryFault({ kind: 'timeout' })
+    expect(refEvidence.queryPatientEvidence({
+      context: { workspaceId: 'ws-1', epoch: 'epoch-1' },
+      subject: { kind: 'outpatient', id: 'case-1', patientId: 'patient-1' },
+      timeoutMs: 1_500,
+    })).toMatchObject({ status: 'unknown', errorCode: 'timeout', retryable: true })
+  })
+
+  it('enforces inbound data-feed contracts across patient-encounter-feed, service-request-feed, and diagnostic-report-feed (duplicates, out-of-order, sequence gaps, backfill, heartbeat interruption, and post-final revisions/retractions)', async () => {
+    // Unconnected providers never disguise missing feeds as empty ready batches
+    for (const unconnected of [
+      createUnconnectedPatientEncounterFeedProvider(),
+      createUnconnectedServiceRequestFeedProvider(),
+      createUnconnectedDiagnosticReportFeedProvider(),
+    ]) {
+      expect(await unconnected.handshake({ sourceSystem: 'his-a' })).toMatchObject({ status: 'unconnected' })
+      expect(await unconnected.pullEvents({ sourceSystem: 'his-a' })).toMatchObject({ status: 'unconnected' })
+      expect(await unconnected.fetchById({ sourceSystem: 'his-a', sourceId: 'id-1' })).toMatchObject({ status: 'unconnected' })
+    }
+
+    // 1. patient-encounter-feed: merge + cancel + sequence gap + backfill
+    const encounterFeed = createReferencePatientEncounterFeedAdapter({
+      defaultSourceSystem: 'empi-his',
+      heartbeatIntervalMs: 30_000,
+      now: () => new Date('2026-12-08T10:00:00Z'),
+    })
+    const hs = await encounterFeed.handshake({ sourceSystem: 'empi-his' })
+    expect(hs).toMatchObject({ status: 'ready', subscriptionStatus: 'active', supportsSequenceBackfill: true })
+
+    encounterFeed.emitEvent({
+      sourceId: 'ENC-1',
+      payload: {
+        eventType: 'encounter-admitted',
+        sourceSystem: 'empi-his',
+        externalPatientId: 'EXT-P1',
+        externalEncounterId: 'ENC-1',
+        encounterClass: 'outpatient',
+        encounterStatus: 'in-progress',
+      },
+    })
+    encounterFeed.emitEvent({
+      sourceId: 'EXT-P1',
+      payload: {
+        eventType: 'patient-merged',
+        sourceSystem: 'empi-his',
+        externalPatientId: 'EXT-P1',
+        mergedFromExternalPatientId: 'EXT-TEMP-9',
+      },
+    })
+    encounterFeed.emitEvent({
+      sourceId: 'ENC-1',
+      payload: {
+        eventType: 'encounter-cancelled',
+        sourceSystem: 'empi-his',
+        externalPatientId: 'EXT-P1',
+        externalEncounterId: 'ENC-1',
+        encounterStatus: 'cancelled',
+      },
+    })
+
+    // Simulate sequence gap (sequence 2 dropped from live pull)
+    encounterFeed.hideSequencesFromLivePull([2])
+    const liveWithGap = await encounterFeed.pullEvents({ sourceSystem: 'empi-his' })
+    expect(liveWithGap.status).toBe('ready')
+    if (liveWithGap.status === 'ready') {
+      expect(liveWithGap.events.map(e => e.sequence)).toEqual([1, 3])
+      expect(detectInboundSequenceGap(1, 3)).toEqual({
+        kind: 'gap',
+        gapFromSequence: 2,
+        gapToSequence: 2,
+      })
+    }
+
+    // Backfill by explicit sequence range recovers sequence 2 cleanly
+    const backfill = await encounterFeed.pullEvents({
+      sourceSystem: 'empi-his',
+      fromSequence: 2,
+      toSequence: 2,
+    })
+    expect(backfill.status).toBe('ready')
+    if (backfill.status === 'ready') {
+      expect(backfill.events).toHaveLength(1)
+      expect(backfill.events[0]?.eventKind).toBe('event')
+      if (backfill.events[0]?.eventKind === 'event') {
+        expect(backfill.events[0].payload.eventType).toBe('patient-merged')
+        expect(backfill.events[0].payload.mergedFromExternalPatientId).toBe('EXT-TEMP-9')
+      }
+    }
+
+    // 2. service-request-feed: duplicate delivery + authoritative fetchById + fault injection
+    const srFeed = createReferenceServiceRequestFeedAdapter({ defaultSourceSystem: 'his-orders' })
+    srFeed.emitEvent({
+      sourceId: 'ORD-100',
+      payload: {
+        sourceSystem: 'his-orders',
+        placerOrderNo: 'ORD-100',
+        externalPatientId: 'EXT-P1',
+        category: 'laboratory',
+        status: 'active',
+        serviceCode: 'CBC',
+        serviceDisplay: '血常规',
+        authoredOn: '2026-12-08T10:01:00Z',
+      },
+    })
+    srFeed.injectDuplicateSequence(1)
+    const srBatch = await srFeed.pullEvents({ sourceSystem: 'his-orders' })
+    expect(srBatch.status).toBe('ready')
+    if (srBatch.status === 'ready') {
+      expect(srBatch.events).toHaveLength(2)
+      expect(srBatch.events[0]?.messageId).toBe(srBatch.events[1]?.messageId)
+      expect(detectInboundSequenceGap(srBatch.events[0]!.sequence, srBatch.events[1]!.sequence)).toEqual({
+        kind: 'duplicate-or-stale',
+      })
+    }
+    srFeed.faults.enqueueFault('fetchById', { kind: 'unavailable' })
+    expect(await srFeed.fetchById({ sourceSystem: 'his-orders', sourceId: 'ORD-100' })).toMatchObject({
+      status: 'unknown',
+      errorCode: 'upstream-unavailable',
+    })
+    expect(await srFeed.fetchById({ sourceSystem: 'his-orders', sourceId: 'ORD-100' })).toMatchObject({
+      status: 'found',
+      sourceId: 'ORD-100',
+    })
+
+    // 3. diagnostic-report-feed: final -> amended -> corrected -> entered-in-error + out-of-order + heartbeat interruption
+    const reportFeed = createReferenceDiagnosticReportFeedAdapter({
+      defaultSourceSystem: 'lis-main',
+      heartbeatIntervalMs: 30_000,
+      now: () => new Date('2026-12-08T10:00:00Z'),
+    })
+    const v1 = reportFeed.emitReportRevision({
+      action: 'create',
+      sourceRevision: 'rev-1',
+      payload: {
+        sourceSystem: 'lis-main',
+        fillerReportNo: 'RPT-2026-01',
+        externalPatientId: 'EXT-P1',
+        category: 'laboratory',
+        reportStatus: 'final',
+        issuedAt: '2026-12-08T10:00:00Z',
+        observations: [
+          { code: 'K', display: '血钾', valueQuantity: { value: 4.2, unit: 'mmol/L' }, status: 'final' },
+        ],
+      },
+    })
+    reportFeed.emitReportRevision({
+      action: 'correct',
+      sourceRevision: 'rev-2',
+      supersedesSourceRevision: 'rev-1',
+      payload: {
+        sourceSystem: 'lis-main',
+        fillerReportNo: 'RPT-2026-01',
+        externalPatientId: 'EXT-P1',
+        category: 'laboratory',
+        reportStatus: 'corrected',
+        issuedAt: '2026-12-08T10:05:00Z',
+        observations: [
+          { code: 'K', display: '血钾', valueQuantity: { value: 6.4, unit: 'mmol/L' }, status: 'corrected' },
+        ],
+      },
+    })
+    reportFeed.emitReportRevision({
+      action: 'retract',
+      sourceRevision: 'rev-3',
+      supersedesSourceRevision: 'rev-2',
+      payload: {
+        sourceSystem: 'lis-main',
+        fillerReportNo: 'RPT-2026-01',
+        externalPatientId: 'EXT-P1',
+        category: 'laboratory',
+        reportStatus: 'entered-in-error',
+        issuedAt: '2026-12-08T10:08:00Z',
+        observations: [
+          { code: 'K', display: '血钾', valueQuantity: { value: 6.4, unit: 'mmol/L' }, status: 'entered-in-error' },
+        ],
+      },
+    })
+    // Simulate out-of-order late arrival of rev-1 after rev-3
+    reportFeed.appendRawEnvelope(v1)
+
+    const history = reportFeed.getAuthoritativeHistory('RPT-2026-01')
+    expect(history.map(h => h.sourceRevision)).toEqual(['rev-1', 'rev-2', 'rev-3'])
+    expect(history[1]?.revision?.postFinalRevision).toBe(true)
+    expect(history[2]?.revision?.action).toBe('retract')
+
+    const authoritative = await reportFeed.fetchById({ sourceSystem: 'lis-main', sourceId: 'RPT-2026-01' })
+    expect(authoritative).toMatchObject({
+      status: 'found',
+      sourceRevision: 'rev-3',
+      payload: { reportStatus: 'entered-in-error' },
+    })
+
+    // Heartbeat interruption simulation
+    reportFeed.emitHeartbeat({ occurredAt: '2026-12-08T10:00:00Z' })
+    expect(isInboundHeartbeatTimedOut({
+      lastHeartbeatAt: reportFeed.getLastHeartbeatAt(),
+      now: '2026-12-08T10:00:40Z',
+      heartbeatIntervalMs: 30_000,
+    })).toBe(false)
+    reportFeed.setHeartbeatInterrupted(true)
+    reportFeed.emitHeartbeat({ occurredAt: '2026-12-08T10:05:00Z' })
+    expect(isInboundHeartbeatTimedOut({
+      lastHeartbeatAt: reportFeed.getLastHeartbeatAt(),
+      now: '2026-12-08T10:05:00Z',
+      heartbeatIntervalMs: 30_000,
+    })).toBe(true)
+  })
+
+  it('enforces inbound status-stream monotonicity and heartbeat interruption on critical-alert-status', async () => {
+    const unconnected = createUnconnectedCriticalAlertStatusProvider()
+    expect(await unconnected.queryCurrentStatus({ workspaceId: 'ws-1', epoch: 'epoch-1' })).toMatchObject({
+      status: 'unconnected',
+    })
+
+    let currentNow = new Date('2026-12-08T10:00:00Z')
+    const refAlerts = createReferenceCriticalAlertStatusAdapter({
+      sourceSystem: 'lis-alerts',
+      heartbeatIntervalMs: 30_000,
+      now: () => currentNow,
+    })
+
+    const first = refAlerts.emitStatusUpdate({
+      sourceSystem: 'lis-alerts',
+      alertId: 'ALERT-1',
+      patientId: 'patient-1',
+      diagnosticReportId: 'RPT-1',
+      diagnosticReportVersion: 1,
+      state: 'raised',
+      stateSequence: 1,
+      severity: 'critical',
+      summaryZh: '血钾 6.8 mmol/L',
+      readOnly: true,
+    })
+    expect(first.applied).toBe('advance')
+
+    const second = refAlerts.emitStatusUpdate({
+      sourceSystem: 'lis-alerts',
+      alertId: 'ALERT-1',
+      patientId: 'patient-1',
+      diagnosticReportId: 'RPT-1',
+      diagnosticReportVersion: 1,
+      state: 'acknowledged',
+      stateSequence: 2,
+      severity: 'critical',
+      summaryZh: '血钾 6.8 mmol/L（医生已签收）',
+      acknowledgedByStaffId: 'DOC-1',
+      acknowledgedAt: '2026-12-08T10:00:05Z',
+      readOnly: true,
+    })
+    expect(second.applied).toBe('advance')
+
+    // Duplicate stateSequence 2 and regressed stateSequence 1 MUST NOT roll back state
+    const dup = refAlerts.emitStatusUpdate({ ...second.envelope.eventKind === 'status' ? second.envelope.payload : first.envelope.eventKind === 'status' ? first.envelope.payload : (() => { throw new Error('unreachable') })() })
+    expect(dup.applied).toBe('duplicate')
+
+    const regressed = refAlerts.emitStatusUpdate({
+      sourceSystem: 'lis-alerts',
+      alertId: 'ALERT-1',
+      patientId: 'patient-1',
+      diagnosticReportId: 'RPT-1',
+      diagnosticReportVersion: 1,
+      state: 'raised',
+      stateSequence: 1,
+      severity: 'critical',
+      summaryZh: '迟到旧态',
+      readOnly: true,
+    })
+    expect(regressed.applied).toBe('regressed')
+
+    const okStatus = await refAlerts.queryCurrentStatus({
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+    })
+    expect(okStatus.status).toBe('ready')
+    if (okStatus.status === 'ready') {
+      expect(okStatus.data.syncStatus).toBe('ok')
+      expect(okStatus.data.alerts).toHaveLength(1)
+      expect(okStatus.data.alerts[0]?.state).toBe('acknowledged')
+      expect(okStatus.data.alerts[0]?.stateSequence).toBe(2)
+    }
+
+    // Heartbeat stops -> syncStatus transitions to `interrupted`
+    refAlerts.setHeartbeatInterrupted(true)
+    currentNow = new Date('2026-12-08T10:02:00Z')
+    const interruptedStatus = await refAlerts.queryCurrentStatus({
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+    })
+    expect(interruptedStatus.status).toBe('ready')
+    if (interruptedStatus.status === 'ready') {
+      expect(interruptedStatus.data.syncStatus).toBe('interrupted')
+    }
+  })
+
+  it('enforces outbound write contracts: charge-capture sends nothing by default; external-clinical-write covers capabilities, 4-state submit, deterministic idempotency key, and original-key receipt lookup', async () => {
+    const sampleCharge = {
+      idempotencyKey: buildDeterministicIdempotencyKey(['charge', 'enc-1', 'item-1', 'v1']),
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+      encounterId: 'enc-1',
+      action: 'charge' as const,
+      items: [
+        {
+          sourceItemId: 'item-1',
+          itemCode: 'LAB-CBC',
+          itemName: '血常规',
+          quantity: 1,
+          unitPriceFen: 2500,
+          amountFen: 2500,
+        },
+      ],
+      occurredAt: '2026-12-08T10:00:00Z',
+    }
+
+    // charge-capture sends NOTHING by default across internal, unconnected, and reference adapters
+    const internalCharge = createInternalChargeCaptureProvider()
+    expect(internalCharge.isEmissionEnabled()).toBe(false)
+    expect(await internalCharge.submitCharge(sampleCharge)).toMatchObject({
+      status: 'unsupported',
+      provider: 'internal',
+    })
+
+    const unconnectedCharge = createUnconnectedChargeCaptureProvider()
+    expect(unconnectedCharge.isEmissionEnabled()).toBe(false)
+    expect(await unconnectedCharge.submitCharge(sampleCharge)).toMatchObject({
+      status: 'unsupported',
+      provider: 'unconnected',
+    })
+
+    const refCharge = createReferenceChargeCaptureAdapter()
+    expect(refCharge.isEmissionEnabled()).toBe(false)
+    expect(await refCharge.submitCharge(sampleCharge)).toMatchObject({
+      status: 'unsupported',
+      provider: 'external-adapter',
+    })
+    expect(refCharge.listSubmittedCharges()).toHaveLength(0)
+
+    // Explicitly enabled reference charge-capture: ambiguous timeout -> reconciliation-frozen -> lookupReceipt by original key
+    refCharge.setEmissionEnabled(true)
+    refCharge.faults.enqueueFault('submitCharge', { kind: 'ambiguous-write-committed' })
+    const ambiguousCharge = await refCharge.submitCharge(sampleCharge)
+    expect(ambiguousCharge).toMatchObject({
+      status: 'unknown',
+      idempotencyKey: sampleCharge.idempotencyKey,
+      reconciliationState: 'reconciliation-frozen',
+      mustLookupByOriginalKey: true,
+    })
+    const reconciledCharge = await refCharge.lookupReceipt({ idempotencyKey: sampleCharge.idempotencyKey })
+    expect(reconciledCharge).toMatchObject({
+      status: 'found',
+      idempotencyKey: sampleCharge.idempotencyKey,
+      submitStatus: 'submitted',
+      reconciliationState: 'reconciled',
+    })
+
+    // external-clinical-write: capabilities, 4-state submit (submitted / rejected / unknown / unsupported), receipt lookup with downstream status, and monotonic status-stream push
+    const unconnectedWrite = createUnconnectedExternalClinicalWriteProvider()
+    expect(await unconnectedWrite.getCapabilities()).toMatchObject({
+      provider: 'unconnected',
+      supportedWriteKinds: [],
+      supportsStatusPush: false,
+      readOnly: true,
+    })
+    expect(await unconnectedWrite.pollStatusUpdates({ sourceSystem: 'hospital-his' })).toMatchObject({
+      status: 'unconnected',
+      provider: 'unconnected',
+    })
+
+    const internalWrite = createInternalExternalClinicalWriteProvider({
+      supportedWriteKinds: ['clinical-note-draft'],
+      now: () => new Date('2026-12-08T10:05:00Z'),
+    })
+    expect(await internalWrite.getCapabilities()).toMatchObject({
+      provider: 'internal',
+      supportedWriteKinds: ['clinical-note-draft'],
+      supportsReceiptLookup: true,
+      supportsStatusPush: false,
+    })
+    const internalWriteKey = buildDeterministicIdempotencyKey(['internal-cs', 'cs-0', 'step', '0'])
+    expect(await internalWrite.submitCommand({
+      idempotencyKey: internalWriteKey,
+      changesetId: 'cs-0',
+      stepIndex: 0,
+      writeKind: 'clinical-note-draft',
+      patientId: 'patient-1',
+      approvedByActorId: 'actor-doc-1',
+      approvedAt: '2026-12-08T10:05:00Z',
+      payload: { note: '门诊初诊病历草稿' },
+    })).toMatchObject({ status: 'submitted', provider: 'internal' })
+    expect(await internalWrite.lookupReceipt({ idempotencyKey: internalWriteKey })).toMatchObject({
+      status: 'found',
+      provider: 'internal',
+      submitStatus: 'submitted',
+      downstreamStatus: { status: 'accepted', stateSequence: 1 },
+    })
+    const internalPolled = await internalWrite.pollStatusUpdates({ sourceSystem: 'clinmesh-internal' })
+    expect(internalPolled.status).toBe('ready')
+    if (internalPolled.status === 'ready') {
+      expect(internalPolled.events).toHaveLength(1)
+      expect(internalPolled.events[0]?.eventKind).toBe('status')
+    }
+
+    const refWrite = createReferenceExternalClinicalWriteAdapter({
+      sourceSystem: 'hospital-his-write',
+      supportedWriteKinds: ['medication-order-draft', 'diagnostic-request-draft'],
+      supportsRevision: false,
+      supportsStatusPush: true,
+      now: () => new Date('2026-12-08T10:10:00Z'),
+    })
+    expect(await refWrite.getCapabilities()).toMatchObject({
+      provider: 'external-adapter',
+      supportedWriteKinds: ['medication-order-draft', 'diagnostic-request-draft'],
+      supportsRevision: false,
+      supportsReceiptLookup: true,
+      supportsStatusPush: true,
+    })
+
+    const key1 = buildDeterministicIdempotencyKey(['changeset', 'cs-1', 'step', '0'])
+    const baseCmd = {
+      idempotencyKey: key1,
+      changesetId: 'cs-1',
+      stepIndex: 0,
+      writeKind: 'medication-order-draft' as const,
+      patientId: 'patient-1',
+      expectedVersion: 1,
+      approvedByActorId: 'actor-doc-1',
+      approvedAt: '2026-12-08T10:10:00Z',
+      payload: { drugCode: 'ASP-100', dose: '100mg qd' },
+    }
+    refWrite.setExpectedVersionForPatient('patient-1', 1)
+
+    // State 1: submitted + idempotent replay + initial downstreamStatus = accepted
+    const submitted = await refWrite.submitCommand(baseCmd)
+    expect(submitted).toMatchObject({ status: 'submitted', idempotencyKey: key1 })
+    const replayed = await refWrite.submitCommand(baseCmd)
+    expect(replayed).toMatchObject({ status: 'submitted', idempotencyKey: key1, replayed: true })
+    expect(await refWrite.lookupReceipt({ idempotencyKey: key1 })).toMatchObject({
+      status: 'found',
+      submitStatus: 'submitted',
+      downstreamStatus: { status: 'accepted', stateSequence: 1 },
+    })
+
+    // Post-submission downstream status: hospital pharmacist returns prescription with reason, actor & timestamp
+    const returnedTransition = refWrite.returnSubmission(key1, {
+      returnReason: '处方剂量超出肾功能不全安全上限，请调整后重开',
+      returnedBy: '审方药师（门诊西药房）',
+      returnedByKind: 'role',
+      returnedAt: '2026-12-08T10:15:00Z',
+    })
+    expect(returnedTransition.applied).toBe('advance')
+    expect(await refWrite.lookupReceipt({ idempotencyKey: key1 })).toMatchObject({
+      status: 'found',
+      idempotencyKey: key1,
+      submitStatus: 'submitted',
+      downstreamStatus: {
+        status: 'returned',
+        stateSequence: 2,
+        returnReason: '处方剂量超出肾功能不全安全上限，请调整后重开',
+        returnedBy: '审方药师（门诊西药房）',
+        returnedByKind: 'role',
+        returnedAt: '2026-12-08T10:15:00Z',
+      },
+    })
+
+    // Monotonic status-stream semantics: duplicate or regressed lower stateSequence NEVER rolls back downstreamStatus
+    const duplicateReturned = refWrite.transitionDownstreamStatus(key1, {
+      status: 'returned',
+      stateSequence: 2,
+      updatedAt: '2026-12-08T10:15:30Z',
+      returnReason: '重复推送',
+      returnedBy: '审方药师（门诊西药房）',
+      returnedAt: '2026-12-08T10:15:30Z',
+    })
+    expect(duplicateReturned.applied).toBe('duplicate')
+
+    const regressedAccepted = refWrite.transitionDownstreamStatus(key1, {
+      status: 'accepted',
+      stateSequence: 1,
+      updatedAt: '2026-12-08T10:10:00Z',
+    })
+    expect(regressedAccepted.applied).toBe('regressed')
+
+    const receiptAfterRegressed = await refWrite.lookupReceipt({ idempotencyKey: key1 })
+    expect(receiptAfterRegressed).toMatchObject({
+      status: 'found',
+      downstreamStatus: {
+        status: 'returned',
+        stateSequence: 2,
+        returnReason: '处方剂量超出肾功能不全安全上限，请调整后重开',
+      },
+    })
+
+    // Executing department can also cancel or complete downstream with higher stateSequence
+    const completedTransition = refWrite.transitionDownstreamStatus(key1, {
+      status: 'completed',
+      stateSequence: 3,
+      updatedAt: '2026-12-08T10:30:00Z',
+      detail: '调整后已完成发药执行',
+    })
+    expect(completedTransition.applied).toBe('advance')
+    expect(await refWrite.lookupReceipt({ idempotencyKey: key1 })).toMatchObject({
+      status: 'found',
+      downstreamStatus: {
+        status: 'completed',
+        stateSequence: 3,
+        detail: '调整后已完成发药执行',
+      },
+    })
+
+    // Status push stream (`pollStatusUpdates`) delivers monotonic status envelopes and supports heartbeat
+    refWrite.emitStatusHeartbeat('2026-12-08T10:31:00Z')
+    const statusStreamPage = await refWrite.pollStatusUpdates({ sourceSystem: 'hospital-his-write' })
+    expect(statusStreamPage.status).toBe('ready')
+    if (statusStreamPage.status === 'ready') {
+      expect(statusStreamPage.events.filter(e => e.eventKind === 'status').map(e => e.stateSequence)).toEqual([
+        1, 2, 2, 1, 3,
+      ])
+      expect(statusStreamPage.events.some(e => e.eventKind === 'heartbeat')).toBe(true)
+    }
+
+    // State 2: rejected (same idempotency key with mutated payload OR stale expectedVersion)
+    const keyConflict = await refWrite.submitCommand({
+      ...baseCmd,
+      payload: { drugCode: 'CLOP-75', dose: '75mg qd' },
+    })
+    expect(keyConflict).toMatchObject({
+      status: 'rejected',
+      rejectionCode: 'IDEMPOTENCY_KEY_CONFLICT',
+      retryable: false,
+    })
+
+    const keyVersionConflict = buildDeterministicIdempotencyKey(['changeset', 'cs-1', 'step', '1'])
+    const versionConflict = await refWrite.submitCommand({
+      ...baseCmd,
+      idempotencyKey: keyVersionConflict,
+      stepIndex: 1,
+      expectedVersion: 1, // current version advanced to 2 after key1 succeeded
+    })
+    expect(versionConflict).toMatchObject({
+      status: 'rejected',
+      rejectionCode: 'EXPECTED_VERSION_MISMATCH',
+    })
+
+    // State 3: unknown (timeout -> reconciliation-frozen -> lookupReceipt by ORIGINAL key -> later returned by executing department)
+    const keyAmbiguous = buildDeterministicIdempotencyKey(['changeset', 'cs-1', 'step', '2'])
+    refWrite.faults.enqueueFault('submitCommand', { kind: 'ambiguous-write-pending' })
+    const unknownSubmit = await refWrite.submitCommand({
+      ...baseCmd,
+      idempotencyKey: keyAmbiguous,
+      stepIndex: 2,
+      writeKind: 'diagnostic-request-draft',
+      expectedVersion: 2,
+    })
+    expect(unknownSubmit).toMatchObject({
+      status: 'unknown',
+      idempotencyKey: keyAmbiguous,
+      reconciliationState: 'reconciliation-frozen',
+      mustLookupByOriginalKey: true,
+    })
+    expect(await refWrite.lookupReceipt({ idempotencyKey: keyAmbiguous })).toMatchObject({
+      status: 'pending',
+      reconciliationState: 'reconciliation-frozen',
+    })
+    refWrite.settlePendingReceipt(keyAmbiguous, {
+      submitStatus: 'submitted',
+      externalReceiptId: 'HIS-REQ-777',
+    })
+    expect(await refWrite.lookupReceipt({ idempotencyKey: keyAmbiguous })).toMatchObject({
+      status: 'found',
+      submitStatus: 'submitted',
+      externalReceiptId: 'HIS-REQ-777',
+      reconciliationState: 'reconciled',
+      downstreamStatus: { status: 'accepted', stateSequence: 1 },
+    })
+    // Executing department refuses the submitted diagnostic request -> returned with system attribution
+    refWrite.returnSubmission(keyAmbiguous, {
+      returnReason: '放射科退单：患者肾功能不全禁忌增强 CT 造影剂',
+      returnedBy: 'RIS-EXEC-DEPT',
+      returnedByKind: 'system',
+      returnedAt: '2026-12-08T10:40:00Z',
+    })
+    expect(await refWrite.lookupReceipt({ idempotencyKey: keyAmbiguous })).toMatchObject({
+      status: 'found',
+      submitStatus: 'submitted',
+      externalReceiptId: 'HIS-REQ-777',
+      downstreamStatus: {
+        status: 'returned',
+        stateSequence: 2,
+        returnReason: '放射科退单：患者肾功能不全禁忌增强 CT 造影剂',
+        returnedBy: 'RIS-EXEC-DEPT',
+        returnedByKind: 'system',
+        returnedAt: '2026-12-08T10:40:00Z',
+      },
+    })
+    // And cancelled downstream status is also supported
+    refWrite.transitionDownstreamStatus(keyAmbiguous, {
+      status: 'cancelled',
+      stateSequence: 3,
+      updatedAt: '2026-12-08T10:45:00Z',
+      reason: '临床医生已撤回申请单',
+    })
+    expect(await refWrite.lookupReceipt({ idempotencyKey: keyAmbiguous })).toMatchObject({
+      status: 'found',
+      downstreamStatus: {
+        status: 'cancelled',
+        stateSequence: 3,
+        reason: '临床医生已撤回申请单',
+      },
+    })
+
+    // State 4: unsupported (writeKind not supported or revision requested when supportsRevision=false)
+    const keyUnsupported = buildDeterministicIdempotencyKey(['changeset', 'cs-1', 'step', '3'])
+    expect(await refWrite.submitCommand({
+      ...baseCmd,
+      idempotencyKey: keyUnsupported,
+      stepIndex: 3,
+      writeKind: 'clinical-note-draft',
+      expectedVersion: 2,
+    })).toMatchObject({ status: 'unsupported', idempotencyKey: keyUnsupported })
+  })
+
+  it('enforces outbound-notification contracts on patient-channel (idempotent dispatch, outbound calls, asymmetric callback signing/rotation, and signature failure rejection)', async () => {
+    const unconnected = createUnconnectedPatientChannelProvider()
+    expect(await unconnected.sendNotification({
+      notificationId: 'n-1',
+      idempotencyKey: 'outbox:evt-1',
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+      channel: 'sms',
+      templateCode: 'FOLLOWUP_REMINDER',
+      title: '复诊提醒',
+      bodySummary: '请按期复查血常规',
+    })).toMatchObject({ status: 'unconnected' })
+
+    const internalChannel = createInternalPatientChannelProvider({
+      callbackHmacSecret: 'internal-secret',
+      now: () => new Date('2026-12-08T10:00:00Z'),
+    })
+    const internalAccepted = await internalChannel.sendNotification({
+      notificationId: 'n-1',
+      idempotencyKey: 'outbox:evt-1',
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+      channel: 'internal-inbox',
+      templateCode: 'FOLLOWUP_REMINDER',
+      title: '复诊提醒',
+      bodySummary: '请按期复查血常规',
+    })
+    expect(internalAccepted).toMatchObject({ status: 'accepted', provider: 'internal' })
+
+    let currentNow = new Date('2026-12-08T10:00:00Z')
+    const refChannel = createReferencePatientChannelAdapter({ now: () => currentNow })
+
+    // Outbound notification + outbound call idempotency & fault handling
+    const notif = await refChannel.sendNotification({
+      notificationId: 'n-2',
+      idempotencyKey: 'outbox:evt-2',
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+      channel: 'wechat-miniapp',
+      templateCode: 'RESULT_READY',
+      title: '报告已出',
+      bodySummary: '您的检验报告已发布',
+    })
+    expect(notif).toMatchObject({ status: 'accepted', provider: 'external-adapter' })
+    const call = await refChannel.initiateOutboundCall({
+      callId: 'c-1',
+      idempotencyKey: 'outbox:call-1',
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+      scriptCode: 'POST_DISCHARGE_DAY7',
+    })
+    expect(call).toMatchObject({ status: 'accepted', provider: 'external-adapter' })
+
+    // Inbound callback signature verification (Ed25519 default + key rotation + tampering + expiry)
+    const rawBody = JSON.stringify({
+      sourceSystem: 'wechat-hospital',
+      callbackId: 'cb-100',
+      clientSubmissionId: 'sub:patient-1:bp-1',
+      patientId: 'patient-1',
+      channel: 'wechat-miniapp',
+      callbackKind: 'questionnaire-submission',
+      patientSupplied: true,
+      sequence: 1,
+      submittedAt: '2026-12-08T10:00:00Z',
+      content: { systolicMmHg: 128, diastolicMmHg: 78 },
+    })
+    const timestampHeader = '2026-12-08T10:00:00Z'
+    const validSig = refChannel.signCallback({ rawBody, timestampHeader })
+
+    const verified = await refChannel.verifyInboundCallbackSignature({
+      sourceSystem: 'wechat-hospital',
+      rawBody,
+      signatureHeader: validSig,
+      timestampHeader,
+      keyId: refChannel.defaultKeyId,
+    })
+    expect(verified).toMatchObject({ valid: true, algorithm: 'ed25519' })
+    const parsed = refChannel.parseVerifiedCallback({
+      sourceSystem: 'wechat-hospital',
+      rawBody,
+      verification: verified,
+    })
+    expect(parsed).toMatchObject({
+      status: 'parsed',
+      payload: { callbackId: 'cb-100', patientSupplied: true },
+    })
+
+    // Key rotation via new Ed25519 keyId
+    const rotated = generateKeyPairSync('ed25519')
+    refChannel.registerSigningKey({
+      keyId: 'ref-ed25519-k2',
+      algorithm: 'ed25519',
+      publicKey: rotated.publicKey,
+      privateKey: rotated.privateKey,
+    })
+    const rotatedSig = refChannel.signCallback({ rawBody, timestampHeader, keyId: 'ref-ed25519-k2' })
+    expect(await refChannel.verifyInboundCallbackSignature({
+      sourceSystem: 'wechat-hospital',
+      rawBody,
+      signatureHeader: rotatedSig,
+      timestampHeader,
+      keyId: 'ref-ed25519-k2',
+    })).toMatchObject({ valid: true, keyId: 'ref-ed25519-k2' })
+
+    // Tampered body -> signature-invalid -> parseVerifiedCallback rejects cleanly
+    const invalidSig = await refChannel.verifyInboundCallbackSignature({
+      sourceSystem: 'wechat-hospital',
+      rawBody: `${rawBody} `,
+      signatureHeader: validSig,
+      timestampHeader,
+      keyId: refChannel.defaultKeyId,
+    })
+    expect(invalidSig).toMatchObject({ valid: false, reasonCode: 'signature-invalid' })
+    expect(refChannel.parseVerifiedCallback({
+      sourceSystem: 'wechat-hospital',
+      rawBody,
+      verification: invalidSig,
+    })).toMatchObject({ status: 'rejected', failureKind: 'signature-invalid' })
+
+    // Unknown keyId and expired timestamp rejected
+    expect(await refChannel.verifyInboundCallbackSignature({
+      sourceSystem: 'wechat-hospital',
+      rawBody,
+      signatureHeader: validSig,
+      timestampHeader,
+      keyId: 'nonexistent-key',
+    })).toMatchObject({ valid: false, reasonCode: 'unknown-key' })
+
+    currentNow = new Date('2026-12-08T10:15:00Z')
+    expect(await refChannel.verifyInboundCallbackSignature({
+      sourceSystem: 'wechat-hospital',
+      rawBody,
+      signatureHeader: validSig,
+      timestampHeader,
+      keyId: refChannel.defaultKeyId,
+      maxClockSkewSeconds: 60,
+    })).toMatchObject({ valid: false, reasonCode: 'timestamp-expired' })
+  })
+
+  it('wires internal providers only from implementing modules, fills remaining ports via kernel post-link unconnected defaults, and gives slice-injected external adapters precedence', async () => {
+    // Part A: specialist-lite slice WITHOUT pharmacy/diagnostics/billing -> NO cross-module fallbacks;
+    // kernel fills disabled modules' capability ports with generic `unconnected` providers after `link()`.
+    const sliceDbA = await makeTempDbPath('clinmesh-w2-10-slice-builtin-')
+    const sliceA = await createClinMeshRuntime({
+      ...baseRuntimeOptions(sliceDbA),
+      assembly: {
+        capabilityScope: 'specialist-lite',
+        paymentGatePolicy: 'external',
+        enabledModules: [
+          'identity',
+          'hospital-catalog',
+          'clinical-evidence',
+          'cds',
+          'outpatient',
+          'agent-runtime',
+        ],
+      },
+    })
+    cleanups.push(() => sliceA.close())
+
+    const resolveAnyCapabilityPort = (
+      slice: { resolvePort<T>(token: PortToken<T>): T },
+      portKey: CapabilityPortKey,
+    ): { readonly portKey: string; readonly provider: string } => {
+      const token = CAPABILITY_PORT_TOKENS[portKey] as PortToken<{ readonly portKey: string; readonly provider: string }>
+      return slice.resolvePort(token)
+    }
+
+    // All 11 narrow ports are registered and resolvable from the single kernel registry!
+    for (const portKey of CAPABILITY_PORT_KEYS) {
+      const resolved = resolveAnyCapabilityPort(sliceA, portKey)
+      expect(resolved.portKey).toBe(portKey)
+    }
+
+    const registeredMetaA = new Map(
+      sliceA.moduleHost.ports.listRegistered().map(entry => [entry.id, entry.providerModuleId]),
+    )
+    // Enabled implementing modules register ONLY their own `internal` capabilities:
+    expect(registeredMetaA.get('staff-identity')).toBe('identity')
+    expect(registeredMetaA.get('external-evidence-source')).toBe('clinical-evidence')
+    expect(registeredMetaA.get('patient-encounter-feed')).toBe('outpatient')
+    expect(registeredMetaA.get('external-clinical-write')).toBe('outpatient')
+    expect(registeredMetaA.get('patient-channel')).toBe('outpatient')
+    // Disabled implementing modules (pharmacy, diagnostics, billing) are NEVER covered by outpatient/cds/agent-runtime — kernel fills them post-link:
+    expect(registeredMetaA.get('medication-list')).toBe('kernel')
+    expect(registeredMetaA.get('service-request-feed')).toBe('kernel')
+    expect(registeredMetaA.get('diagnostic-report-feed')).toBe('kernel')
+    expect(registeredMetaA.get('critical-alert-status')).toBe('kernel')
+    expect(registeredMetaA.get('payment-gate-policy')).toBe('kernel')
+    expect(registeredMetaA.get('charge-capture')).toBe('kernel')
+
+    // With pharmacy disabled, medication-list MUST return `unconnected`, NEVER `[]`
+    const medPortA = sliceA.resolvePort(MEDICATION_LIST_PORT)
+    expect(medPortA.provider).toBe('unconnected')
+    const medResA = await medPortA.queryActiveMedications({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+    })
+    expect(medResA.status).toBe('unconnected')
+
+    // With billing disabled and no injected external adapter, payment-gate-policy & charge-capture are kernel `unconnected`
+    const gatePortA = sliceA.resolvePort(PAYMENT_GATE_POLICY_PORT)
+    expect(gatePortA.provider).toBe('unconnected')
+    expect(await gatePortA.evaluatePaymentGate({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+    })).toMatchObject({ status: 'unconnected', provider: 'unconnected' })
+    expect(sliceA.resolvePort(CHARGE_CAPTURE_PORT).provider).toBe('unconnected')
+    expect(sliceA.resolvePort(CHARGE_CAPTURE_PORT).isEmissionEnabled()).toBe(false)
+
+    // staff-identity resolves seeded internal accounts
+    const staffPortA = sliceA.resolvePort(STAFF_IDENTITY_PORT)
+    expect(staffPortA.provider).toBe('internal')
+    const staffResA = await staffPortA.resolveStaffIdentity({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      email: 'doctor@demo.clinmesh.local',
+    })
+    expect(staffResA.status).toBe('ready')
+    if (staffResA.status === 'ready') {
+      expect(staffResA.data.matched).toBe(true)
+      expect(staffResA.data.staff?.active).toBe(true)
+      expect(staffResA.data.staff?.actorId).toBe('actor-outpatient-doctor')
+    }
+
+    // Part A2: When billing, diagnostics, and pharmacy ARE enabled, each registers its own `internal` capabilities
+    const sliceDbFull = await makeTempDbPath('clinmesh-w2-10-slice-implementers-')
+    const sliceFull = await createClinMeshRuntime({
+      ...baseRuntimeOptions(sliceDbFull),
+      assembly: {
+        capabilityScope: 'full-hospital',
+        paymentGatePolicy: 'external',
+        enabledModules: [
+          'identity',
+          'hospital-catalog',
+          'billing',
+          'clinical-evidence',
+          'cds',
+          'diagnostics',
+          'outpatient',
+          'pharmacy',
+        ],
+      },
+    })
+    cleanups.push(() => sliceFull.close())
+
+    const registeredMetaFull = new Map(
+      sliceFull.moduleHost.ports.listRegistered().map(entry => [entry.id, entry.providerModuleId]),
+    )
+    expect(registeredMetaFull.get('staff-identity')).toBe('identity')
+    expect(registeredMetaFull.get('patient-encounter-feed')).toBe('outpatient')
+    expect(registeredMetaFull.get('service-request-feed')).toBe('diagnostics')
+    expect(registeredMetaFull.get('diagnostic-report-feed')).toBe('diagnostics')
+    expect(registeredMetaFull.get('critical-alert-status')).toBe('diagnostics')
+    expect(registeredMetaFull.get('medication-list')).toBe('pharmacy')
+    expect(registeredMetaFull.get('payment-gate-policy')).toBe('billing')
+    expect(registeredMetaFull.get('charge-capture')).toBe('billing')
+    expect(registeredMetaFull.get('external-clinical-write')).toBe('outpatient')
+    expect(registeredMetaFull.get('external-evidence-source')).toBe('clinical-evidence')
+    expect(registeredMetaFull.get('patient-channel')).toBe('outpatient')
+
+    for (const portKey of CAPABILITY_PORT_KEYS) {
+      const resolved = resolveAnyCapabilityPort(sliceFull, portKey)
+      expect(resolved.provider).toBe('internal')
+    }
+    expect(await sliceFull.resolvePort(PAYMENT_GATE_POLICY_PORT).evaluatePaymentGate({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      patientId: 'patient-1',
+    })).toMatchObject({
+      status: 'ready',
+      provider: 'internal',
+      data: { policy: 'external', gateDecision: 'pass', requiresLocalPayment: false },
+    })
+    expect(sliceFull.resolvePort(CHARGE_CAPTURE_PORT).isEmissionEnabled()).toBe(false)
+
+    // Explicit `unconnected` capabilityBinding suppresses internal registration so kernel provides generic `unconnected`
+    const sliceDbUnconnected = await makeTempDbPath('clinmesh-w2-10-slice-unconnected-binding-')
+    const sliceUnconnected = await createClinMeshRuntime({
+      ...baseRuntimeOptions(sliceDbUnconnected),
+      assembly: {
+        capabilityScope: 'specialist-lite',
+        capabilityBindings: {
+          'external-evidence-source': {
+            provider: 'unconnected',
+            accessLevel: 'L0.5-upload',
+            sourceLabelZh: '未接入',
+          },
+          'staff-identity': {
+            provider: 'unconnected',
+            accessLevel: 'L0.5-upload',
+            sourceLabelZh: '未接入',
+          },
+        },
+        enabledModules: ['identity', 'hospital-catalog', 'clinical-evidence', 'cds', 'agent-runtime'],
+      },
+    })
+    cleanups.push(() => sliceUnconnected.close())
+    const registeredMetaUnconnected = new Map(
+      sliceUnconnected.moduleHost.ports.listRegistered().map(entry => [entry.id, entry.providerModuleId]),
+    )
+    expect(sliceUnconnected.resolvePort(EXTERNAL_EVIDENCE_SOURCE_PORT).provider).toBe('unconnected')
+    expect(registeredMetaUnconnected.get('external-evidence-source')).toBe('kernel')
+    expect(sliceUnconnected.resolvePort(STAFF_IDENTITY_PORT).provider).toBe('unconnected')
+    expect(registeredMetaUnconnected.get('staff-identity')).toBe('kernel')
+
+    // Part B: P-02 minimal slice (no outpatient/inpatient/pharmacy/diagnostics/billing) -> all 11 ports still resolve cleanly via kernel post-link defaults
+    const sliceDbP02 = await makeTempDbPath('clinmesh-w2-10-slice-p02-')
+    const sliceP02 = await createClinMeshRuntime({
+      ...baseRuntimeOptions(sliceDbP02),
+      assembly: {
+        capabilityScope: 'specialist-lite',
+        enabledModules: ['identity', 'hospital-catalog', 'clinical-evidence', 'cds', 'agent-runtime'],
+      },
+    })
+    cleanups.push(() => sliceP02.close())
+    const registeredMetaP02 = new Map(
+      sliceP02.moduleHost.ports.listRegistered().map(entry => [entry.id, entry.providerModuleId]),
+    )
+    for (const portKey of CAPABILITY_PORT_KEYS) {
+      const resolved = resolveAnyCapabilityPort(sliceP02, portKey)
+      expect(resolved.portKey).toBe(portKey)
+    }
+    expect(registeredMetaP02.get('staff-identity')).toBe('identity')
+    expect(registeredMetaP02.get('external-evidence-source')).toBe('clinical-evidence')
+    for (const kernelFilledKey of [
+      'patient-encounter-feed',
+      'service-request-feed',
+      'diagnostic-report-feed',
+      'critical-alert-status',
+      'medication-list',
+      'payment-gate-policy',
+      'charge-capture',
+      'external-clinical-write',
+      'patient-channel',
+    ] as const) {
+      expect(registeredMetaP02.get(kernelFilledKey)).toBe('kernel')
+      expect(resolveAnyCapabilityPort(sliceP02, kernelFilledKey).provider).toBe('unconnected')
+    }
+
+    // Part C: Inject ALL 11 programmable reference external adapters via slice overload `externalPorts` (takes precedence over internal & kernel defaults)
+    const sliceDbExt = await makeTempDbPath('clinmesh-w2-10-slice-external-')
+    const suite = createReferenceNarrowPortAdapterSuite()
+    suite.medicationList.setPatientMedications('patient-99', [
+      {
+        medicationOrderId: 'ext-rx-99',
+        sourceSystem: 'hospital-pharmacy',
+        sourceOrigin: 'external-his',
+        medicationCode: 'ATORV-20',
+        medicationDisplay: '阿托伐他汀 20mg',
+        status: 'active',
+      },
+    ])
+
+    const sliceExt = await createClinMeshRuntime({
+      ...baseRuntimeOptions(sliceDbExt),
+      assembly: {
+        capabilityScope: 'specialist-lite',
+        enabledModules: [
+          'identity',
+          'hospital-catalog',
+          'clinical-evidence',
+          'cds',
+          'outpatient',
+          'agent-runtime',
+        ],
+        externalPorts: suite.bindings,
+      },
+    })
+    cleanups.push(() => sliceExt.close())
+
+    expect(sliceExt.resolvePort(STAFF_IDENTITY_PORT)).toBe(suite.staffIdentity)
+    expect(sliceExt.resolvePort(PATIENT_ENCOUNTER_FEED_PORT)).toBe(suite.patientEncounterFeed)
+    expect(sliceExt.resolvePort(SERVICE_REQUEST_FEED_PORT)).toBe(suite.serviceRequestFeed)
+    expect(sliceExt.resolvePort(DIAGNOSTIC_REPORT_FEED_PORT)).toBe(suite.diagnosticReportFeed)
+    expect(sliceExt.resolvePort(CRITICAL_ALERT_STATUS_PORT)).toBe(suite.criticalAlertStatus)
+    expect(sliceExt.resolvePort(MEDICATION_LIST_PORT)).toBe(suite.medicationList)
+    expect(sliceExt.resolvePort(PAYMENT_GATE_POLICY_PORT)).toBe(suite.paymentGatePolicy)
+    expect(sliceExt.resolvePort(CHARGE_CAPTURE_PORT)).toBe(suite.chargeCapture)
+    expect(sliceExt.resolvePort(EXTERNAL_CLINICAL_WRITE_PORT)).toBe(suite.externalClinicalWrite)
+    expect(sliceExt.resolvePort(EXTERNAL_EVIDENCE_SOURCE_PORT)).toBe(suite.externalEvidenceSource)
+    expect(sliceExt.resolvePort(PATIENT_CHANNEL_PORT)).toBe(suite.patientChannel)
+
+    const injectedMeds = await sliceExt.resolvePort(MEDICATION_LIST_PORT).queryActiveMedications({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      patientId: 'patient-99',
+    })
+    expect(injectedMeds.status).toBe('ready')
+    if (injectedMeds.status === 'ready') {
+      expect(injectedMeds.provider).toBe('external-adapter')
+      expect(injectedMeds.data.medications).toHaveLength(1)
+      expect(injectedMeds.data.medications[0]?.medicationOrderId).toBe('ext-rx-99')
+    }
+  }, 45_000)
+})

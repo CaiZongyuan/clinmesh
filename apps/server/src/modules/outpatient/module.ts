@@ -3,9 +3,13 @@ import { WorkspaceRepository } from '../../infrastructure/sqlite/workspace-repos
 import {
   AuditQuery,
   createDisabledPortProxy,
+  EXTERNAL_CLINICAL_WRITE_PORT,
   getTablesByOwner,
   KERNEL_MODEL_EXECUTION_PORT,
   ModuleDisabledError,
+  PATIENT_CHANNEL_PORT,
+  PATIENT_ENCOUNTER_FEED_PORT,
+  shouldRegisterInternalCapabilityPort,
   type KernelModelExecutionPort,
   type ModuleDefinition,
   type ModuleLinkContext,
@@ -46,6 +50,11 @@ import {
 } from '../pharmacy/ports.ts'
 import { ConsultationReplyAttempts } from './application/consultation-reply-attempts.ts'
 import { DoctorRecommendationsService } from './application/doctor-recommendations-service.ts'
+import {
+  createInternalExternalClinicalWriteProvider,
+  createInternalPatientChannelProvider,
+  createInternalPatientEncounterFeedProvider,
+} from './application/narrow-ports.ts'
 import { OutpatientCaseSourceService } from './application/outpatient-case-source-service.ts'
 import { OutpatientClinicalDocumentService } from './application/outpatient-clinical-document-service.ts'
 import { OutpatientConsultationService } from './application/outpatient-consultation-service.ts'
@@ -727,6 +736,69 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
             })
           }
           linkOutpatientHooks(linkContext, outpatient)
+
+          const clockNow = options.now
+          const resolveActiveScope = () => {
+            const active = workspaces.listActiveWorkspaceEpochs()
+            const first = active[0]
+            return first === undefined ? undefined : { workspaceId: first.workspaceId, epoch: first.epoch }
+          }
+
+          if (
+            shouldRegisterInternalCapabilityPort({
+              ports: linkContext.ports,
+              capabilityBindings: linkContext.capabilityBindings,
+              portKey: 'patient-encounter-feed',
+            })
+          ) {
+            linkContext.ports.register(
+              PATIENT_ENCOUNTER_FEED_PORT,
+              createInternalPatientEncounterFeedProvider({
+                fhir,
+                resolveScope: resolveActiveScope,
+                now: clockNow,
+              }),
+              { providerModuleId: 'outpatient' },
+            )
+          }
+
+          if (
+            shouldRegisterInternalCapabilityPort({
+              ports: linkContext.ports,
+              capabilityBindings: linkContext.capabilityBindings,
+              portKey: 'external-clinical-write',
+            })
+          ) {
+            const supportedWriteKinds = [
+              'clinical-note-draft' as const,
+              'diagnosis-draft' as const,
+              'document-archive' as const,
+              ...(linkContext.isModuleEnabled('pharmacy') ? ['medication-order-draft' as const] : []),
+              ...(linkContext.isModuleEnabled('diagnostics') ? ['diagnostic-request-draft' as const] : []),
+            ]
+            linkContext.ports.register(
+              EXTERNAL_CLINICAL_WRITE_PORT,
+              createInternalExternalClinicalWriteProvider({
+                supportedWriteKinds,
+                now: clockNow,
+              }),
+              { providerModuleId: 'outpatient' },
+            )
+          }
+
+          if (
+            shouldRegisterInternalCapabilityPort({
+              ports: linkContext.ports,
+              capabilityBindings: linkContext.capabilityBindings,
+              portKey: 'patient-channel',
+            })
+          ) {
+            linkContext.ports.register(
+              PATIENT_CHANNEL_PORT,
+              createInternalPatientChannelProvider({ now: clockNow }),
+              { providerModuleId: 'outpatient' },
+            )
+          }
         },
         start() {
           replyAttempts.reconcileInterrupted()

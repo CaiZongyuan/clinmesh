@@ -56,8 +56,8 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
   readonly diseasePackExam: DiseasePackExamService
   readonly knowledgePipeline: KnowledgePipelineService
   readonly knowledgeSemantics: KnowledgeSemanticService
-  readonly externalEvidenceSource: ExternalEvidenceSourcePort
   readonly privateOperators: readonly PrivateClinicalOperator[]
+  #externalEvidenceSource: ExternalEvidenceSourcePort
   #inpatientHost: ClinicalEvidenceInpatientHost | undefined
 
   constructor(options: ClinicalEvidenceServiceOptions) {
@@ -67,9 +67,18 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
     this.diseasePackExam = options.diseasePackExam
     this.knowledgePipeline = options.knowledgePipeline
     this.knowledgeSemantics = options.knowledgeSemantics
-    this.externalEvidenceSource = options.externalEvidenceSource
+    this.#externalEvidenceSource = options.externalEvidenceSource
     this.privateOperators = Object.freeze([...(options.privateOperators ?? [])])
     this.#inpatientHost = options.inpatientHost
+  }
+
+  get externalEvidenceSource(): ExternalEvidenceSourcePort {
+    return this.#externalEvidenceSource
+  }
+
+  setExternalEvidenceSource(source: ExternalEvidenceSourcePort): void {
+    this.#externalEvidenceSource = source
+    this.factLedger.setExternalEvidenceSource(source)
   }
 
   setInpatientHost(host: ClinicalEvidenceInpatientHost | undefined): void {

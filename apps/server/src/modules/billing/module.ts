@@ -1,8 +1,11 @@
 import {
+  CHARGE_CAPTURE_PORT,
   KERNEL_MODEL_EXECUTION_PORT,
   createDisabledPortProxy,
+  PAYMENT_GATE_POLICY_PORT,
   getTableOwnership,
   getTablesByOwner,
+  shouldRegisterInternalCapabilityPort,
   type ActorContext,
   type ModuleDefinition,
   type OutboxMissingConsumerPolicy,
@@ -19,6 +22,10 @@ import { InpatientMaterialPlans } from './application/inpatient-material-plans.t
 import { InpatientMaterialReservations } from './application/inpatient-material-reservations.ts'
 import { InpatientPayments } from './application/inpatient-payments.ts'
 import { InsuranceService } from './application/insurance-service.ts'
+import {
+  createInternalChargeCaptureProvider,
+  createInternalPaymentGatePolicyProvider,
+} from './application/narrow-ports.ts'
 import { readOutpatientInsuranceSourceFromPorts } from './application/outpatient-insurance.ts'
 import { OutpatientInvestigationBilling } from './application/outpatient-investigation-billing.ts'
 import { OutpatientPaymentsService } from './application/outpatient-payments.ts'
@@ -427,6 +434,43 @@ export function createBillingModule(options: CreateBillingModuleOptions): Module
           hasPendingModelTaskStepFn = modelExec === undefined
             ? () => false
             : (workspaceId, taskId) => modelExec.hasPendingModelTaskStep(workspaceId, taskId)
+
+          const clockNow = !isInjectedBillingOptions(options) ? options.now : undefined
+
+          if (
+            shouldRegisterInternalCapabilityPort({
+              ports: linkContext.ports,
+              capabilityBindings: linkContext.capabilityBindings,
+              portKey: 'payment-gate-policy',
+            })
+          ) {
+            linkContext.ports.register(
+              PAYMENT_GATE_POLICY_PORT,
+              createInternalPaymentGatePolicyProvider({
+                defaultPolicy: linkContext.paymentGatePolicy,
+                billingRepository,
+                now: clockNow,
+              }),
+              { providerModuleId: 'billing' },
+            )
+          }
+
+          if (
+            shouldRegisterInternalCapabilityPort({
+              ports: linkContext.ports,
+              capabilityBindings: linkContext.capabilityBindings,
+              portKey: 'charge-capture',
+            })
+          ) {
+            linkContext.ports.register(
+              CHARGE_CAPTURE_PORT,
+              createInternalChargeCaptureProvider({
+                enabled: false,
+                now: clockNow,
+              }),
+              { providerModuleId: 'billing' },
+            )
+          }
         },
         healthCheck: () => ({
           ok: true,

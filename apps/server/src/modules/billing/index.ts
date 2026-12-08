@@ -165,6 +165,12 @@ export {
   type InsuranceTarget,
 } from './application/insurance-service.ts'
 export {
+  createInternalChargeCaptureProvider,
+  createInternalPaymentGatePolicyProvider,
+  type InternalChargeCaptureProviderOptions,
+  type InternalPaymentGatePolicyProviderOptions,
+} from './application/narrow-ports.ts'
+export {
   readOutpatientInsuranceAllocationsFromRepository,
   readOutpatientInsuranceSourceFromPorts,
 } from './application/outpatient-insurance.ts'

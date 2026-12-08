@@ -5,9 +5,13 @@ import { ImagingAssetLibrary } from '../../infrastructure/imaging-assets/imaging
 import { PathologyAssetLibrary } from '../../infrastructure/imaging-assets/pathology-asset-library.ts'
 import { WorkspaceRepository } from '../../infrastructure/sqlite/workspace-repository.ts'
 import {
+  CRITICAL_ALERT_STATUS_PORT,
+  DIAGNOSTIC_REPORT_FEED_PORT,
+  SERVICE_REQUEST_FEED_PORT,
   getTablesByOwner,
   KERNEL_MODEL_EXECUTION_PORT,
   ModuleDisabledError,
+  shouldRegisterInternalCapabilityPort,
   type ActorContext,
   type CommandEffect,
   type ModuleDefinition,
@@ -37,6 +41,11 @@ import { ImagingRequestService } from './application/imaging-request-service.ts'
 import { ImagingStudyReader } from './application/imaging-study-reader.ts'
 import { InpatientAngiography } from './application/inpatient-angiography.ts'
 import { InpatientInvestigations } from './application/inpatient-investigations.ts'
+import {
+  createInternalCriticalAlertStatusProvider,
+  createInternalDiagnosticReportFeedProvider,
+  createInternalServiceRequestFeedProvider,
+} from './application/narrow-ports.ts'
 import { OutpatientLaboratoryService } from './application/outpatient-laboratory-service.ts'
 import { PathologyRequestService } from './application/pathology-request-service.ts'
 import { PathologySlideReader } from './application/pathology-slide-reader.ts'
@@ -650,6 +659,54 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
             processLisOrder: options.processLisOrder,
             workspaceRepo: workspaces,
           })
+
+          const resolveActiveScope = () => {
+            const active = workspaces.listActiveWorkspaceEpochs()
+            const first = active[0]
+            return first === undefined ? undefined : { workspaceId: first.workspaceId, epoch: first.epoch }
+          }
+
+          if (
+            shouldRegisterInternalCapabilityPort({
+              ports: linkContext.ports,
+              capabilityBindings: linkContext.capabilityBindings,
+              portKey: 'service-request-feed',
+            })
+          ) {
+            linkContext.ports.register(
+              SERVICE_REQUEST_FEED_PORT,
+              createInternalServiceRequestFeedProvider({ fhir, resolveScope: resolveActiveScope }),
+              { providerModuleId: 'diagnostics' },
+            )
+          }
+
+          if (
+            shouldRegisterInternalCapabilityPort({
+              ports: linkContext.ports,
+              capabilityBindings: linkContext.capabilityBindings,
+              portKey: 'diagnostic-report-feed',
+            })
+          ) {
+            linkContext.ports.register(
+              DIAGNOSTIC_REPORT_FEED_PORT,
+              createInternalDiagnosticReportFeedProvider({ fhir, resolveScope: resolveActiveScope }),
+              { providerModuleId: 'diagnostics' },
+            )
+          }
+
+          if (
+            shouldRegisterInternalCapabilityPort({
+              ports: linkContext.ports,
+              capabilityBindings: linkContext.capabilityBindings,
+              portKey: 'critical-alert-status',
+            })
+          ) {
+            linkContext.ports.register(
+              CRITICAL_ALERT_STATUS_PORT,
+              createInternalCriticalAlertStatusProvider({ fhir, resolveScope: resolveActiveScope }),
+              { providerModuleId: 'diagnostics' },
+            )
+          }
         },
         start() {
           examination.ensureServices()

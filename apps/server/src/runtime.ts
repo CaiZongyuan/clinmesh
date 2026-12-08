@@ -48,9 +48,11 @@ import {
   assertBootWorldModeCompatible,
   computeOutboxLeaseDurationMs,
   createBusinessClock,
+  createDefaultInternalCapabilityBindings,
   createDefaultRuntimeAssemblyProfile,
   type ActorContext,
   type BusinessClock,
+  type CapabilityBindings,
   type CapabilityScope,
   type ClinMeshModuleId,
   type ExternalPortRegistration,
@@ -59,6 +61,7 @@ import {
   type OutboxDispatcher,
   type OutboxHandler,
   type OutboxMissingConsumerAuditEvent,
+  type PaymentGatePolicy,
   type PortToken,
   type RuntimeAssemblyProfile,
 } from './kernel/index.ts'
@@ -164,6 +167,8 @@ export interface ClinMeshSliceAssemblyOptions {
   readonly enabledModules: readonly ClinMeshModuleId[]
   readonly capabilityScope?: CapabilityScope | undefined
   readonly worldMode?: ModuleWorld | undefined
+  readonly paymentGatePolicy?: PaymentGatePolicy | undefined
+  readonly capabilityBindings?: CapabilityBindings | undefined
   readonly externalPorts?: readonly ExternalAdapterBinding[] | undefined
   readonly externalAdapters?: readonly ExternalAdapterBinding[] | undefined
   readonly externalOutboxHandlers?: Readonly<Record<string, OutboxHandler>> | undefined
@@ -765,6 +770,15 @@ export async function createClinMeshRuntime(
       ? (sliceAssembly!.capabilityScope ?? 'specialist-lite')
       : (preBootProfile?.capabilityScope ?? 'full-hospital')
 
+    const effectivePaymentGatePolicy = sliceAssembly?.paymentGatePolicy ?? preBootProfile?.paymentGatePolicy
+    const effectiveCapabilityBindings: CapabilityBindings | undefined =
+      sliceAssembly?.capabilityBindings !== undefined
+        ? {
+            ...(preBootProfile?.capabilityBindings ?? createDefaultInternalCapabilityBindings()),
+            ...sliceAssembly.capabilityBindings,
+          }
+        : preBootProfile?.capabilityBindings
+
     const bootProfileForHost: RuntimeAssemblyProfile = preBootProfile !== undefined && !sliceMode && legacyExplicitModules === undefined
       ? {
           ...preBootProfile,
@@ -774,8 +788,8 @@ export async function createClinMeshRuntime(
           worldMode: configuredWorldMode,
           capabilityScope: activeCapabilityScope,
           enabledModules: desiredEnabledModules,
-          ...(preBootProfile?.paymentGatePolicy === undefined ? {} : { paymentGatePolicy: preBootProfile.paymentGatePolicy }),
-          ...(preBootProfile?.capabilityBindings === undefined ? {} : { capabilityBindings: preBootProfile.capabilityBindings }),
+          ...(effectivePaymentGatePolicy === undefined ? {} : { paymentGatePolicy: effectivePaymentGatePolicy }),
+          ...(effectiveCapabilityBindings === undefined ? {} : { capabilityBindings: effectiveCapabilityBindings }),
           ...(preBootProfile?.activatedPacks === undefined ? {} : { activatedPacks: preBootProfile.activatedPacks }),
           ...(!sliceMode && preBootProfile?.lastKnownGood !== undefined
             ? { lastKnownGood: preBootProfile.lastKnownGood }

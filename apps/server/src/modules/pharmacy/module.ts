@@ -1,7 +1,9 @@
 import { z } from 'zod'
 import {
+  MEDICATION_LIST_PORT,
   getTablesByOwner,
   ModuleDisabledError,
+  shouldRegisterInternalCapabilityPort,
   type ModuleDefinition,
   type OutboxHandlerRegistry,
 } from '../../kernel/index.ts'
@@ -23,6 +25,7 @@ import {
 } from '../hospital-catalog/index.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
 import { InpatientOrders } from './application/inpatient-orders.ts'
+import { createInternalMedicationListProvider } from './application/medication-list-port.ts'
 import { OrderSetDraftService } from './application/order-set-draft-service.ts'
 import { OutpatientPrescriptionService } from './application/outpatient-prescription-service.ts'
 import { PharmacyService } from './application/pharmacy-service.ts'
@@ -492,6 +495,19 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
             inpatientOrders.medications(actor, ids)
           ))
           unregisterOutbox = registerPharmacyOutboxHandlers(linkContext.outbox)
+          if (
+            shouldRegisterInternalCapabilityPort({
+              ports: linkContext.ports,
+              capabilityBindings: linkContext.capabilityBindings,
+              portKey: 'medication-list',
+            })
+          ) {
+            linkContext.ports.register(
+              MEDICATION_LIST_PORT,
+              createInternalMedicationListProvider({ fhir, repository }),
+              { providerModuleId: 'pharmacy' },
+            )
+          }
         },
         healthCheck: () => ({
           ok: true,

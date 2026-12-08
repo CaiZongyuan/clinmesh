@@ -6,6 +6,10 @@ export {
   type InpatientOrdersOptions,
 } from './application/inpatient-orders.ts'
 export {
+  createInternalMedicationListProvider,
+  type InternalMedicationListProviderOptions,
+} from './application/medication-list-port.ts'
+export {
   OrderSetDraftService,
   type OrderSetCdsPort,
   type OrderSetDiagnosticsPort,

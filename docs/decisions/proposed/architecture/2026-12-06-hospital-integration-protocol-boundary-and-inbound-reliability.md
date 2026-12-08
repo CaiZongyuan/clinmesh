@@ -11,7 +11,7 @@ Status: proposed
 3. **院内协议多样**：医院现网普遍使用 HL7 v2（MLLP）、SOAP、HL7 v3 与 CDA。把这些协议的解析与转换放进核心，会显著扩大核心的代码面与攻击面。
 4. **入站数据流缺少统一的可靠性契约**：报告、就诊、申请单等外部数据会重复投递、乱序到达、中途修订或撤回，也可能丢失通知。各端口若各自定义重试与修订语义，行为将不一致，检查结果闭环也无法判断是否漏收。
 
-对标依据见[临床互操作与医院集成对标](../../../research/2026-12-06-clinical-interoperability-and-hospital-integration.md)与[FHIR 平台与开源 HIS 对标](../../../research/2026-12-06-fhir-platforms-and-open-source-his-benchmark.md)。
+对标依据见[临床互操作与医院集成对标](../../../research/2026-12-06-clinical-interoperability-and-hospital-integration.md)与[FHIR 平台与开源 HIS 对标](../../../research/2026-12-06-fhir-platforms-and-open-source-his-benchmark.md)。其中 11 个窄端口的类型化契约、内置 `internal`／`unconnected` 提供方、可编程参考适配器及协议解析依赖禁入核心的静态门禁已落地，见[11 个院内集成窄端口类型化契约、内置提供方、参考适配器与协议边界门禁](../../implemented/architecture/2026-12-08-eleven-narrow-ports-contracts-and-protocol-boundary-gate.md)；内核入站游标／死信、外部报告入账与诊间拉起票据仍待后续切片落地。
 
 ## Proposal
 

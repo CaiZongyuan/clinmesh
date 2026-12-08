@@ -146,6 +146,12 @@ export {
   type DiagnosticsOutboxHandlerKind,
 } from './application/diagnostics-outbox-handlers.ts'
 export {
+  createInternalCriticalAlertStatusProvider,
+  createInternalDiagnosticReportFeedProvider,
+  createInternalServiceRequestFeedProvider,
+  type InternalDiagnosticsFeedProviderOptions,
+} from './application/narrow-ports.ts'
+export {
   createDiagnosticsRouter,
   type DiagnosticsRouterDeps,
 } from './http/routes.ts'

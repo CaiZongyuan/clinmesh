@@ -25,7 +25,10 @@ import {
   type KernelModelExecutionPort,
   type ModuleDefinition,
 } from '../../kernel/index.ts'
-import { BILLING_SCOPE_LOOKUP_PORT, type BillingScopeLookupPort } from '../billing/ports.ts'
+import {
+  BILLING_SCOPE_LOOKUP_PORT,
+  type BillingScopeLookupPort,
+} from '../billing/ports.ts'
 import {
   CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT,
   CLINICAL_EVIDENCE_PORT,
