@@ -1071,15 +1071,18 @@ export function instrumentCapabilityPortByToken<T>(
   if (!isCapabilityPortKey(token.id)) {
     return implementation
   }
-  const canonicalToken = CAPABILITY_PORT_TOKENS[token.id]
-  if (token !== canonicalToken) {
+  const portKey = token.id
+  const canonicalToken = CAPABILITY_PORT_TOKENS[portKey]
+  if ((token as PortToken<unknown>) !== (canonicalToken as PortToken<unknown>)) {
     return implementation
   }
-  const accessLevel = capabilityBindings?.[token.id]?.accessLevel
-  return instrumentCapabilityPort(
-    token.id,
-    implementation as CapabilityPortTypeMap[typeof token.id],
+  const accessLevel = capabilityBindings?.[portKey]?.accessLevel
+  const options = accessLevel === undefined ? {} : { accessLevel }
+  const wrapped = instrumentCapabilityPort(
+    portKey,
+    implementation as unknown as CapabilityPortTypeMap[typeof portKey],
     telemetry,
-    accessLevel === undefined ? {} : { accessLevel },
-  ) as T
+    options,
+  )
+  return wrapped as unknown as T
 }
