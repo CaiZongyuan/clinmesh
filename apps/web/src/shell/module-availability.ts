@@ -1,7 +1,8 @@
 import type { RoleCode, SessionContext } from '@clinmesh/contracts/his'
 import { contractModuleIdSchema, type ContractModuleId } from '@clinmesh/contracts/runtime-assembly'
 import type { AppSpaceId } from '@clinmesh/ui/appearance'
-import { skipToken, useQuery } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
+import { useCallback, useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 import type { AppSection, PlatformSpaceSection, SettingsSection } from './routes.ts'
 import type { SettingsSearchItem } from './settings-layout.tsx'
@@ -154,11 +155,21 @@ export function isModuleEnabled(
 export function useActiveEnabledModules(
   session?: Pick<SessionContext, 'enabledModules'> | null,
 ): readonly ContractModuleId[] | undefined {
-  const cachedSession = useQuery<SessionContext>({
-    queryKey: sessionQueryKey,
-    queryFn: skipToken,
-  })
-  return session?.enabledModules ?? cachedSession.data?.enabledModules
+  const queryClient = useQueryClient()
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => queryClient.getQueryCache().subscribe((event) => {
+      if (event.query.queryKey[0] === sessionQueryKey[0]) {
+        onStoreChange()
+      }
+    }),
+    [queryClient],
+  )
+  const getSnapshot = useCallback(
+    () => queryClient.getQueryData<SessionContext>(sessionQueryKey)?.enabledModules,
+    [queryClient],
+  )
+  const cachedEnabledModules = useSyncExternalStore(subscribe, getSnapshot, () => undefined)
+  return session?.enabledModules ?? cachedEnabledModules
 }
 
 export function useModuleEnabled(

@@ -7,7 +7,7 @@ import {
 } from '@clinmesh/contracts/his'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
-import type { ActorContext, CommandEffect, CommandTransaction } from '../../../kernel/index.ts'
+import type { ActorContext, CommandEffect, CommandTransaction, FhirRepository } from '../../../kernel/index.ts'
 import {
   laboratoryOutpatientPrice,
   publishedLaboratoryOutpatientPrice,
@@ -55,6 +55,7 @@ const releaseSchema = z.object({
 export interface OutpatientInvestigationBillingOptions {
   readonly repository: BillingRepository
   readonly outpatientContext: BillingOutpatientContextPort
+  readonly fhir?: FhirRepository | undefined
   readonly ledger?: PaymentLedger
 }
 
@@ -62,11 +63,13 @@ export interface OutpatientInvestigationBillingOptions {
 export class OutpatientInvestigationBilling {
   readonly #repository: BillingRepository
   readonly #outpatientContext: BillingOutpatientContextPort
+  readonly #fhir: FhirRepository | undefined
   readonly #ledger: PaymentLedger
 
   constructor(options: OutpatientInvestigationBillingOptions) {
     this.#repository = options.repository
     this.#outpatientContext = options.outpatientContext
+    this.#fhir = options.fhir
     this.#ledger = options.ledger ?? new PaymentLedger(options.repository)
   }
 
@@ -111,7 +114,8 @@ export class OutpatientInvestigationBilling {
     if (owner === undefined) {
       throw new BillingError('WORKFLOW_CONFLICT', '原门诊病例不存在')
     }
-    const chargeItem = transaction.fhir.create(context, {
+    const fhir = this.#fhir ?? transaction.fhir
+    const chargeItem = fhir.create(context, {
       resourceType: 'ChargeItem',
       id: uuidv7(),
       status: 'billable',
@@ -302,8 +306,9 @@ export class OutpatientInvestigationBilling {
       metadataJson: JSON.stringify({ requestId, status: row.status, cause: 'clinical-request-cancelled' }),
       createdAt: now,
     })
-    const chargeItem = transaction.fhir.read(context, 'ChargeItem', row.charge_item_id)
-    const updated = transaction.fhir.update(context, {
+    const fhir = this.#fhir ?? transaction.fhir
+    const chargeItem = fhir.read(context, 'ChargeItem', row.charge_item_id)
+    const updated = fhir.update(context, {
       ...chargeItem,
       status: 'not-billable',
       note: [

@@ -1,0 +1,171 @@
+import { extname } from 'node:path'
+import { serveStatic } from '@hono/node-server/serve-static'
+import type { Context, Hono, MiddlewareHandler } from 'hono'
+import { z } from 'zod'
+import {
+  CommandConflictError,
+  CommandReceiptNotFoundError,
+  ModuleDisabledError,
+  TELEMETRY_LOG_EVENTS,
+  WorkspaceContextError,
+  readHisCommandReceipt,
+  safeTelemetryErrorCode,
+  safeTelemetryErrorType,
+  type ClinMeshTelemetry,
+  type CommandExecutor,
+} from '../kernel/index.ts'
+import { IdentityError } from '../modules/identity/index.ts'
+import type { IdentityPort } from '../modules/identity/ports.ts'
+import { reportRuntimeError } from '../runtime-error-reporting.ts'
+import {
+  apiErrorBody,
+  applyWidgetRuntimeSecurityHeaders,
+  ensureRequestCorrelationId,
+  invalidInputResponse,
+  requestCorrelationId,
+} from './http-helpers.ts'
+
+const commandReceiptQuerySchema = z.object({
+  idempotencyKey: z.string().min(8).max(128),
+  operationId: z.string().min(1).max(128),
+}).strict()
+
+const requestCorrelationIds = new WeakMap<Request, string>()
+
+function isServicePath(path: string): boolean {
+  return (
+    path === '/api'
+    || path.startsWith('/api/')
+    || path === '/fhir'
+    || path.startsWith('/fhir/')
+    || path === '/metrics'
+    || path.startsWith('/metrics/')
+  )
+}
+
+function resolveTelemetryHttpRoute(context: Context): string {
+  const matched = context.req.matchedRoutes
+  for (let index = matched.length - 1; index >= 0; index -= 1) {
+    const candidate = matched[index]?.path
+    if (candidate !== undefined && candidate !== '*' && candidate !== '/*' && !candidate.endsWith('/*')) {
+      return candidate
+    }
+  }
+  const routePath = context.req.routePath
+  if (routePath !== '*' && routePath !== '/*' && !routePath.endsWith('/*')) {
+    return routePath
+  }
+  return '/unmatched'
+}
+
+export function createRequestContextMiddleware(telemetry?: ClinMeshTelemetry): MiddlewareHandler {
+  return async (context, next) => {
+    const correlationId = ensureRequestCorrelationId(context)
+    requestCorrelationIds.set(context.req.raw, correlationId)
+    if (telemetry === undefined) {
+      await next()
+      context.header('X-Correlation-Id', correlationId)
+      return
+    }
+    await telemetry.runHttpSpan(
+      {
+        method: context.req.method,
+        route: '/unmatched',
+        correlationId,
+      },
+      async (setResult) => {
+        await next()
+        context.header('X-Correlation-Id', correlationId)
+        setResult({
+          route: resolveTelemetryHttpRoute(context),
+          statusCode: context.res.status,
+          ...(context.error === undefined ? {} : { error: context.error }),
+        })
+      },
+    )
+  }
+}
+
+export function createAppErrorHandler(telemetry?: ClinMeshTelemetry) {
+  return function handleAppError(error: unknown, context: Context) {
+    const correlationId = requestCorrelationIds.get(context.req.raw) ?? requestCorrelationId(context)
+    if (error instanceof ModuleDisabledError) {
+      context.header('X-Correlation-Id', correlationId)
+      return context.json(apiErrorBody(context, error.code, error.message), error.status)
+    }
+    reportRuntimeError({
+      correlationId,
+      error,
+      method: context.req.method,
+      route: context.req.routePath,
+      scope: 'http',
+    })
+    telemetry?.log('error', TELEMETRY_LOG_EVENTS.runtimeError, {
+      correlationId,
+      scope: 'http',
+      method: context.req.method.toUpperCase(),
+      route: resolveTelemetryHttpRoute(context),
+      errorType: safeTelemetryErrorType(error),
+      errorCode: safeTelemetryErrorCode(error),
+    })
+    context.header('X-Correlation-Id', correlationId)
+    if (context.req.path === '/fhir' || context.req.path.startsWith('/fhir/')) {
+      return context.json(
+        {
+          resourceType: 'OperationOutcome' as const,
+          issue: [{ severity: 'error' as const, code: 'exception', diagnostics: 'The FHIR request could not be completed' }],
+        },
+        500,
+        { 'Content-Type': 'application/fhir+json' },
+      )
+    }
+    return context.json({
+      error: { code: 'INTERNAL_ERROR', correlationId, message: 'The ClinMesh request could not be completed' },
+    }, 500)
+  }
+}
+
+export function createCommandReceiptsHandler(identity: IdentityPort, commands: CommandExecutor) {
+  return async (context: Context) => {
+    try {
+      const query = commandReceiptQuerySchema.parse(context.req.query())
+      const actor = await identity.resolveReceiptActor(
+        context.req.raw.headers,
+        context.req.raw.method,
+        context.req.path,
+        query.operationId,
+      )
+      return context.json(readHisCommandReceipt(commands, actor, query.operationId, query.idempotencyKey))
+    } catch (error) {
+      if (error instanceof z.ZodError) return invalidInputResponse(context)
+      if (error instanceof IdentityError || error instanceof CommandReceiptNotFoundError) {
+        return context.json(apiErrorBody(context, error.code, error.message), error.status)
+      }
+      if (error instanceof CommandConflictError || error instanceof WorkspaceContextError) {
+        return context.json(apiErrorBody(context, error.code, error.message), 409)
+      }
+      throw error
+    }
+  }
+}
+
+export function mountStaticWebAssets(app: Hono, webRoot: string): void {
+  app.use('/assets/*', async (context, next) => {
+    await next()
+    if (context.req.method === 'GET' || context.req.method === 'HEAD') {
+      context.header('Access-Control-Allow-Origin', '*')
+    }
+  })
+  app.use('/widget-runtime/*', async (context, next) => {
+    await next()
+    if (context.req.method === 'GET' || context.req.method === 'HEAD') {
+      applyWidgetRuntimeSecurityHeaders(context)
+    }
+  })
+  app.use('*', serveStatic({ root: webRoot, precompressed: true }))
+  const serveEntryPoint = serveStatic({ root: webRoot, path: 'index.html' })
+  app.get('*', async (context, next) => {
+    if (isServicePath(context.req.path) || extname(context.req.path) !== '') return context.notFound()
+    return (await serveEntryPoint(context, next)) ?? context.notFound()
+  })
+}

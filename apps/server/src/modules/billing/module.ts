@@ -250,6 +250,7 @@ export function createBillingModule(options: CreateBillingModuleOptions): Module
         const outpatientInvestigationBilling = new OutpatientInvestigationBilling({
           repository: billingRepository,
           outpatientContext: billingOutpatientContext,
+          fhir,
           ledger,
         })
 

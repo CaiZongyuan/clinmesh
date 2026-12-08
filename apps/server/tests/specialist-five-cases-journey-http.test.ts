@@ -45,7 +45,7 @@ import {
   startVisitResponseSchema,
   triageResponseSchema,
 } from '@clinmesh/contracts/his'
-import { hisOperationCatalog } from '@clinmesh/contracts/his-operations'
+import { hisOperationCatalog, isHumanOnlyNoAgentGrantOperation } from '@clinmesh/contracts/his-operations'
 import { commandReceiptLookupSchema, getHisOperation } from '@clinmesh/contracts/his-operations-runtime'
 import { inpatientCommandResponseSchema, inpatientDetailSchema, inpatientListSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientAngiographyReportsSchema } from '@clinmesh/contracts/inpatient-angiography'
@@ -856,7 +856,10 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
         headers: { cookie: cookies.get(role)! },
       })).json())
       const operationIds = hisOperationCatalog
-        .filter(op => (op.roles as readonly string[]).includes(session.actor.roleCode))
+        .filter(op =>
+          (op.roles as readonly string[]).includes(session.actor.roleCode)
+          && !isHumanOnlyNoAgentGrantOperation(op.id),
+        )
         .map(op => op.id)
       const grantRes = await runtime.app.request('/api/agent/v1/grants', {
         body: JSON.stringify({
