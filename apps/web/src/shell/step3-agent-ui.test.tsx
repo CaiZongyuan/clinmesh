@@ -13,7 +13,7 @@ import { LLM_RUNTIME_HEADERS } from '@clinmesh/contracts/agent-sessions'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1316,6 +1316,274 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
       expect(entry.headers.get(LLM_RUNTIME_HEADERS.modelId)).toBe('gpt-4.1-mini')
       expect(entry.headers.get(LLM_RUNTIME_HEADERS.apiKey)).toBe('sk-wake-forward-test-1234')
       expect(entry.headers.get(LLM_RUNTIME_HEADERS.reasoningEffort)).toBe('medium')
+    }
+  })
+
+  it('clears hasAgentUiEdits undo banner and data-agent-draft markers when assistant scope resets on encounter or epoch switch', async () => {
+    const prevBridge = (window as unknown as { __clinmeshAgent?: unknown }).__clinmeshAgent
+    const draftEl = document.createElement('input')
+    draftEl.setAttribute('aria-label', '现病史')
+    document.body.appendChild(draftEl)
+
+    const mockBridge = {
+      scopedSnapshot: vi.fn(() => []),
+      getHumanEditedLabels: vi.fn(() => []),
+      drainHumanChanges: vi.fn(() => []),
+      findTargetElement: vi.fn(() => draftEl),
+      stage: vi.fn(async () => ({
+        applied: [{ ref: '现病史', key: 'value', before: '', value: '助手起草内容' }],
+        skippedHumanEdited: [],
+      })),
+      setConfirmPolicy: vi.fn(),
+      act: vi.fn(async () => ({ result: { ok: true } })),
+      undoAgent: vi.fn(async () => undefined),
+    }
+    ;(window as unknown as { __clinmeshAgent?: unknown }).__clinmeshAgent = mockBridge
+
+    const nowIso = new Date().toISOString()
+    const expiresIso = new Date(Date.now() + 300_000).toISOString()
+    const stagedSessionDetail: AgentSessionDetail = {
+      session: {
+        sessionId: 'asess-stage-reset',
+        conversationId: 12,
+        kind: 'clinician-assistant',
+        title: '病历预填作用域复位测试',
+        scope: {
+          workspaceId: 'workspace-demo',
+          epoch: 'epoch-1',
+          roleCode: 'outpatient-doctor',
+          encounterId: 'enc-1',
+          caseId: 'case-1',
+          patientId: 'pat-1',
+        },
+        forkedFromSessionId: null,
+        status: 'running',
+        lastError: null,
+        messageCount: 1,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      messages: [],
+      canRetryLatest: false,
+      latestContextCall: null,
+      pendingUiRequests: [
+        {
+          requestId: 'uibridge-stage-1',
+          taskId: 1,
+          callId: 'call-stage-1',
+          action: 'stage',
+          payloadJson: JSON.stringify({
+            changes: [{ ref: '现病史', value: '助手起草内容' }],
+          }),
+          createdAt: nowIso,
+          expiresAt: expiresIso,
+        },
+      ],
+      mutationVersion: 1,
+    }
+
+    useActiveEncounterStore.getState().setActiveEncounter({
+      encounterId: 'enc-1',
+      caseId: 'case-1',
+      patientId: 'pat-1',
+      patientName: '陈志远',
+    })
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const method = init?.method ?? 'GET'
+      if (url.pathname === '/api/agents/providers/catalog') return Response.json(sampleCatalogResponse)
+      if (url.pathname === '/api/agents/sessions' && method === 'GET') {
+        const enc = url.searchParams.get('encounterId')
+        return Response.json({ sessions: enc === 'enc-1' ? [stagedSessionDetail.session] : [] })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-stage-reset' && method === 'GET') {
+        return Response.json(stagedSessionDetail)
+      }
+      if (url.pathname.includes('/clinical-entities')) {
+        return Response.json({ encounterId: 'enc-1', caseId: 'case-1', entities: [] })
+      }
+      if (url.pathname === '/api/agents/memory' && method === 'GET') {
+        return Response.json({ items: [] })
+      }
+      if (url.pathname === '/api/agents/sessions/asess-stage-reset/ui-bridge/uibridge-stage-1' && method === 'POST') {
+        return Response.json({ delivered: true })
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url.pathname}`)
+    }))
+
+    let updateSession!: (next: SessionContext) => void
+    let resolveDeferredStage: ((value: { applied: Array<{ ref: string; key: string; before: string; value: string }>; skippedHumanEdited: never[] }) => void) | null = null
+
+    function SidebarSessionHarness() {
+      const [currentSession, setCurrentSession] = useState(doctorSession)
+      updateSession = setCurrentSession
+      return (
+        <ClinicianAssistantSidebar
+          locale="zh-CN"
+          onCollapse={vi.fn()}
+          onExpand={vi.fn()}
+          open
+          session={currentSession}
+        />
+      )
+    }
+
+    try {
+      renderWithRouter(<SidebarSessionHarness />)
+
+      expect(await screen.findByTestId('assistant-ui-undo-bar')).toBeTruthy()
+      expect(draftEl.getAttribute('data-agent-draft')).toBe('true')
+
+      // 1. Switch to another encounter -> undo banner and draft marks must reset cleanly.
+      act(() => {
+        useActiveEncounterStore.getState().setActiveEncounter({
+          encounterId: 'enc-2',
+          caseId: 'case-2',
+          patientId: 'pat-2',
+          patientName: '王淑芬',
+        })
+      })
+
+      await waitFor(() => expect(screen.queryByTestId('assistant-ui-undo-bar')).toBeNull())
+      expect(draftEl.hasAttribute('data-agent-draft')).toBe(false)
+
+      // 2. Load a staged session in epoch-2, then advance to epoch-3 -> undo banner and draft marks must reset.
+      const epochStageDetail: AgentSessionDetail = {
+        ...stagedSessionDetail,
+        session: {
+          ...stagedSessionDetail.session,
+          sessionId: 'asess-stage-epoch',
+          scope: {
+            ...stagedSessionDetail.session.scope,
+            epoch: 'epoch-2',
+            encounterId: 'enc-2',
+            caseId: 'case-2',
+            patientId: 'pat-2',
+          },
+        },
+        pendingUiRequests: [
+          {
+            requestId: 'uibridge-stage-epoch-2',
+            taskId: 2,
+            callId: 'call-stage-2',
+            action: 'stage',
+            payloadJson: JSON.stringify({
+              changes: [{ ref: '现病史', value: 'epoch-2 预填内容' }],
+            }),
+            createdAt: nowIso,
+            expiresAt: expiresIso,
+          },
+        ],
+      }
+
+      const lateStageDetail: AgentSessionDetail = {
+        ...stagedSessionDetail,
+        session: {
+          ...stagedSessionDetail.session,
+          sessionId: 'asess-stage-late',
+          scope: {
+            ...stagedSessionDetail.session.scope,
+            epoch: 'epoch-3',
+            encounterId: 'enc-2',
+            caseId: 'case-2',
+            patientId: 'pat-2',
+          },
+        },
+        pendingUiRequests: [
+          {
+            requestId: 'uibridge-stage-late',
+            taskId: 3,
+            callId: 'call-stage-3',
+            action: 'stage',
+            payloadJson: JSON.stringify({
+              changes: [{ ref: '现病史', value: '晚到预填内容' }],
+            }),
+            createdAt: nowIso,
+            expiresAt: expiresIso,
+          },
+        ],
+      }
+
+      let currentFetchPhase: 'epoch2' | 'late' | 'empty' = 'epoch2'
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), 'http://localhost')
+        const method = init?.method ?? 'GET'
+        if (url.pathname === '/api/agents/providers/catalog') return Response.json(sampleCatalogResponse)
+        if (url.pathname === '/api/agents/sessions' && method === 'GET') {
+          if (currentFetchPhase === 'empty') return Response.json({ sessions: [] })
+          return Response.json({
+            sessions: [currentFetchPhase === 'epoch2' ? epochStageDetail.session : lateStageDetail.session],
+          })
+        }
+        if (url.pathname === '/api/agents/sessions/asess-stage-epoch' && method === 'GET') {
+          return Response.json(epochStageDetail)
+        }
+        if (url.pathname === '/api/agents/sessions/asess-stage-late' && method === 'GET') {
+          return Response.json(lateStageDetail)
+        }
+        if (url.pathname.includes('/clinical-entities')) {
+          return Response.json({ encounterId: 'enc-2', caseId: 'case-2', entities: [] })
+        }
+        if (url.pathname === '/api/agents/memory' && method === 'GET') {
+          return Response.json({ items: [] })
+        }
+        if (url.pathname.includes('/ui-bridge/') && method === 'POST') {
+          return Response.json({ delivered: true })
+        }
+        throw new Error(`Unexpected fetch: ${method} ${url.pathname}`)
+      }))
+
+      act(() => {
+        updateSession({
+          ...doctorSession,
+          actor: { ...doctorSession.actor, epoch: 'epoch-2' },
+        })
+      })
+
+      expect(await screen.findByTestId('assistant-ui-undo-bar')).toBeTruthy()
+      expect(draftEl.getAttribute('data-agent-draft')).toBe('true')
+
+      // Advance epoch in place (e.g. Preview demo reset) -> undo banner and draft marks must reset.
+      currentFetchPhase = 'late'
+      mockBridge.stage.mockImplementationOnce(
+        () => new Promise((resolve) => {
+          resolveDeferredStage = resolve
+        }),
+      )
+      act(() => {
+        updateSession({
+          ...doctorSession,
+          actor: { ...doctorSession.actor, epoch: 'epoch-3' },
+        })
+      })
+
+      await waitFor(() => expect(screen.queryByTestId('assistant-ui-undo-bar')).toBeNull())
+      expect(draftEl.hasAttribute('data-agent-draft')).toBe(false)
+
+      // 3. While lateStageDetail's stage() is in flight, switch epoch again -> stale resolution must NOT re-set banner or draft attr.
+      await waitFor(() => expect(resolveDeferredStage).not.toBeNull())
+      currentFetchPhase = 'empty'
+      act(() => {
+        updateSession({
+          ...doctorSession,
+          actor: { ...doctorSession.actor, epoch: 'epoch-4' },
+        })
+      })
+      await act(async () => {
+        resolveDeferredStage!({
+          applied: [{ ref: '现病史', key: 'value', before: '', value: '晚到预填内容' }],
+          skippedHumanEdited: [],
+        })
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      expect(screen.queryByTestId('assistant-ui-undo-bar')).toBeNull()
+      expect(draftEl.hasAttribute('data-agent-draft')).toBe(false)
+    } finally {
+      draftEl.remove()
+      ;(window as unknown as { __clinmeshAgent?: unknown }).__clinmeshAgent = prevBridge
     }
   })
 })

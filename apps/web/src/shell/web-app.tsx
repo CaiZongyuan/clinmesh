@@ -1,3 +1,4 @@
+import type { SessionContext } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import {
   AlertDialog,
@@ -68,6 +69,7 @@ import { useSpaceNavigationStore } from './space-navigation-store.ts'
 import { ChatSpace } from './spaces/chat-space.tsx'
 import { PersonalAgentSpace } from './spaces/personal-agent-space.tsx'
 import { ResearchSpace } from './spaces/research-space.tsx'
+import { clinmeshUiAgentBridge } from './ui-agent-bridge.ts'
 import { WebRuntimeProvider, type WebRuntimeOptions } from './web-runtime.tsx'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from './workspace-error.ts'
 import { getWorkspaceMessages } from './workspace-i18n.ts'
@@ -81,6 +83,22 @@ import {
   WorkspaceShell,
   workspaceRoutes,
 } from './workspace-shell.tsx'
+
+function getSessionScopeKey(data: SessionContext | undefined): string | null {
+  if (data === undefined) return null
+  return [
+    data.user.id,
+    data.actor.workspaceId,
+    data.actor.epoch,
+    data.actor.actorId,
+    data.actor.practitionerRoleId ?? data.actor.roleCode,
+  ].join('::')
+}
+
+function resetWorkspaceSessionScope(): void {
+  useActiveEncounterStore.getState().clearActiveEncounter()
+  clinmeshUiAgentBridge.resetScope()
+}
 
 function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.JSX.Element {
   const { preferences, setPreferences } = useWebPreferences()
@@ -99,7 +117,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
     mutationFn: () => resetPreviewDemo(newIdempotencyKey()),
     onSuccess: async () => {
       setResetDemoDialogOpen(false)
-      useActiveEncounterStore.getState().clearActiveEncounter()
+      resetWorkspaceSessionScope()
       queryClient.removeQueries({
         predicate: query => query.queryKey[0] !== sessionQueryKey[0],
       })
@@ -123,7 +141,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
       setPendingPostRolePath(null)
     },
     onSuccess: async nextSession => {
-      useActiveEncounterStore.getState().clearActiveEncounter()
+      resetWorkspaceSessionScope()
       queryClient.removeQueries({
         predicate: query => query.queryKey[0] !== sessionQueryKey[0],
       })
@@ -147,7 +165,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   const signOutRequest = useMutation({
     mutationFn: signOut,
     onSuccess: async () => {
-      useActiveEncounterStore.getState().clearActiveEncounter()
+      resetWorkspaceSessionScope()
       queryClient.removeQueries({
         predicate: query => query.queryKey[0] !== sessionQueryKey[0],
       })
@@ -400,6 +418,7 @@ function SignInScreen({ locale }: { locale: 'en-US' | 'zh-CN' }): React.JSX.Elem
   const mutation = useMutation({
     mutationFn: () => signIn(email, password),
     onSuccess: async () => {
+      resetWorkspaceSessionScope()
       queryClient.removeQueries({
         predicate: query => query.queryKey[0] !== sessionQueryKey[0],
       })
@@ -559,9 +578,24 @@ function WebApplication({
   useEffect(() => onAuthenticationFailure(error => {
     const sessionQuery = queryClient.getQueryCache().find({ queryKey: sessionQueryKey, exact: true })
     if (!sessionQuery?.state.data) return
+    resetWorkspaceSessionScope()
     void queryClient.cancelQueries({ queryKey: sessionQueryKey, exact: true })
     sessionQuery.setState({ error, status: 'error', fetchStatus: 'idle' })
   }), [queryClient])
+  useEffect(() => {
+    const readCurrentScope = (): string | null => {
+      const data = queryClient.getQueryData<SessionContext>(sessionQueryKey)
+      return getSessionScopeKey(data)
+    }
+    let lastScopeKey: string | null = readCurrentScope()
+    return queryClient.getQueryCache().subscribe(event => {
+      if (event.query.queryKey[0] !== sessionQueryKey[0]) return
+      const nextScopeKey = readCurrentScope()
+      if (nextScopeKey === lastScopeKey) return
+      lastScopeKey = nextScopeKey
+      resetWorkspaceSessionScope()
+    })
+  }, [queryClient])
   const [preferences, setPreferences] = useState(readWebPreferences)
   const applicationRoot = useRef<HTMLDivElement>(null)
   const portalRoot = useRef<HTMLDivElement>(null)

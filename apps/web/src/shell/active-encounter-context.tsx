@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { clinmeshUiAgentBridge } from './ui-agent-bridge.ts'
 
 export interface ActiveEncounterContext {
   encounterId: string | null
@@ -32,23 +33,46 @@ function queryScopesEqual(left: unknown, right: unknown): boolean {
   }
 }
 
-export const useActiveEncounterStore = create<ActiveEncounterStore>((set) => ({
+export const useActiveEncounterStore = create<ActiveEncounterStore>((set, get) => ({
   ...EMPTY_ENCOUNTER,
-  setActiveEncounter: (next) =>
-    set((current) =>
+  setActiveEncounter: (next) => {
+    const current = get()
+    if (
       current.encounterId === next.encounterId
       && current.caseId === next.caseId
       && current.patientId === next.patientId
       && current.patientName === next.patientName
       && (current.targetKind ?? null) === (next.targetKind ?? null)
       && queryScopesEqual(current.queryScope, next.queryScope)
-        ? current
-        : {
-            ...EMPTY_ENCOUNTER,
-            ...next,
-            targetKind: next.targetKind ?? null,
-            queryScope: next.queryScope ?? null,
-          },
-    ),
-  clearActiveEncounter: () => set(EMPTY_ENCOUNTER),
+    ) {
+      return
+    }
+    const scopeChanged = current.encounterId !== next.encounterId || current.caseId !== next.caseId
+    set({
+      ...EMPTY_ENCOUNTER,
+      ...next,
+      targetKind: next.targetKind ?? null,
+      queryScope: next.queryScope ?? null,
+    })
+    if (scopeChanged) {
+      clinmeshUiAgentBridge.resetScope()
+    }
+  },
+  clearActiveEncounter: () => {
+    const current = get()
+    const hadEncounter = current.encounterId !== null || current.caseId !== null
+    if (
+      current.encounterId !== null
+      || current.caseId !== null
+      || current.patientId !== null
+      || current.patientName !== null
+      || (current.targetKind ?? null) !== null
+      || (current.queryScope ?? null) !== null
+    ) {
+      set(EMPTY_ENCOUNTER)
+    }
+    if (hadEncounter) {
+      clinmeshUiAgentBridge.resetScope()
+    }
+  },
 }))
