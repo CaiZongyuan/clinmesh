@@ -1,0 +1,355 @@
+import type { RecordClinicalFactVerificationBody } from '@clinmesh/contracts/clinical-fact-ledger'
+import type {
+  diseasePackToggleBodySchema,
+  diseasePackToolAuthorizeBodySchema,
+} from '@clinmesh/contracts/disease-pack'
+import type {
+  adminDiseasePackActivateBodySchema,
+  adminDiseasePackExamRunInputSchema,
+} from '@clinmesh/contracts/disease-pack-exam'
+import type {
+  confirmIdentityQuarantineMergeBodySchema,
+  ingestLocalSourceBatchRequestSchema,
+  listIdentityQuarantineQuerySchema,
+} from '@clinmesh/contracts/local-source-ingestion'
+import type { z } from 'zod'
+import type { ActorContext } from '../../../kernel/index.ts'
+import { ClinicalFactLedgerError } from '../domain/errors.ts'
+import type {
+  ClinicalEvidenceFactQueryFilter,
+  ClinicalEvidenceInpatientHost,
+  ClinicalEvidencePort,
+  DiseasePackExamScorerPort,
+  ExternalEvidenceSourcePort,
+  ExternalVisibleHistoryReader,
+  InpatientSubjectResolverPort,
+  OutpatientSubjectResolverPort,
+} from '../ports.ts'
+import type { ClinicalFactLedgerService } from './clinical-fact-ledger-service.ts'
+import type { DiseasePackExamService } from './disease-pack-exam-service.ts'
+import type { DiseasePackRuntimeService } from './disease-pack-runtime-service.ts'
+import type { KnowledgePipelineService } from './knowledge-pipeline-service.ts'
+import type { KnowledgeSemanticService } from './knowledge-semantic-service.ts'
+import type { LocalSourceIngestionService } from './local-source-ingestion-service.ts'
+
+export interface ClinicalEvidenceServiceOptions {
+  readonly factLedger: ClinicalFactLedgerService
+  readonly localIngestion: LocalSourceIngestionService
+  readonly diseasePacks: DiseasePackRuntimeService
+  readonly diseasePackExam: DiseasePackExamService
+  readonly knowledgePipeline: KnowledgePipelineService
+  readonly knowledgeSemantics: KnowledgeSemanticService
+  readonly externalEvidenceSource: ExternalEvidenceSourcePort
+  readonly inpatientHost?: ClinicalEvidenceInpatientHost | undefined
+}
+
+/**
+ * Facade implementing L2 `ClinicalEvidencePort` over the Clinical Fact Ledger,
+ * Disease Pack runtime/exam harness, Local Source Ingestion, and Knowledge Pipeline services.
+ */
+export class ClinicalEvidenceService implements ClinicalEvidencePort {
+  readonly factLedger: ClinicalFactLedgerService
+  readonly localIngestion: LocalSourceIngestionService
+  readonly diseasePacks: DiseasePackRuntimeService
+  readonly diseasePackExam: DiseasePackExamService
+  readonly knowledgePipeline: KnowledgePipelineService
+  readonly knowledgeSemantics: KnowledgeSemanticService
+  readonly externalEvidenceSource: ExternalEvidenceSourcePort
+  #inpatientHost: ClinicalEvidenceInpatientHost | undefined
+
+  constructor(options: ClinicalEvidenceServiceOptions) {
+    this.factLedger = options.factLedger
+    this.localIngestion = options.localIngestion
+    this.diseasePacks = options.diseasePacks
+    this.diseasePackExam = options.diseasePackExam
+    this.knowledgePipeline = options.knowledgePipeline
+    this.knowledgeSemantics = options.knowledgeSemantics
+    this.externalEvidenceSource = options.externalEvidenceSource
+    this.#inpatientHost = options.inpatientHost
+  }
+
+  setInpatientHost(host: ClinicalEvidenceInpatientHost | undefined): void {
+    this.#inpatientHost = host
+  }
+
+  #requireInpatientHost(): ClinicalEvidenceInpatientHost {
+    if (this.#inpatientHost === undefined) {
+      throw new ClinicalFactLedgerError(
+        'INPATIENT_MODULE_UNAVAILABLE',
+        '住院模块未挂载，无法访问住院临床证据视图',
+        503,
+      )
+    }
+    return this.#inpatientHost
+  }
+
+  attachOutpatientSubjectResolver(resolver: OutpatientSubjectResolverPort | undefined): void {
+    this.factLedger.attachOutpatientSubjectResolver(resolver)
+    this.diseasePacks.attachOutpatientSubjectResolver(resolver)
+  }
+
+  attachInpatientSubjectResolver(resolver: InpatientSubjectResolverPort | undefined): void {
+    this.factLedger.attachInpatientSubjectResolver(resolver)
+    this.diseasePacks.attachInpatientSubjectResolver(resolver)
+    this.knowledgePipeline.attachInpatientSubjectResolver(resolver)
+  }
+
+  attachExternalVisibleHistoryReader(reader: ExternalVisibleHistoryReader | undefined): void {
+    this.externalEvidenceSource.attachVisibleHistoryReader?.(reader)
+  }
+
+  attachExamScorer(scorer: DiseasePackExamScorerPort | undefined): void {
+    this.diseasePackExam.attachExamScorer(scorer)
+  }
+
+  verifyStartupActivePacks(): { readonly demotedPackIds: readonly string[]; readonly verifiedPackIds: readonly string[] } {
+    if (this.diseasePackExam.attachedExamScorer === undefined) {
+      return { demotedPackIds: [], verifiedPackIds: [] }
+    }
+    return this.diseasePackExam.verifyStartupActivePacks()
+  }
+
+  readOutpatientClinicalFactLedger(
+    context: ActorContext,
+    caseId: string,
+    filter: ClinicalEvidenceFactQueryFilter,
+  ) {
+    return this.factLedger.readOutpatientLedger(context, caseId, filter)
+  }
+
+  recordOutpatientClinicalFactVerification(input: {
+    context: ActorContext
+    caseId: string
+    body: RecordClinicalFactVerificationBody
+    idempotencyKey: string
+  }) {
+    return this.factLedger.recordOutpatientVerification(input)
+  }
+
+  readInpatientClinicalFactLedger(
+    context: ActorContext,
+    admissionId: string,
+    filter: ClinicalEvidenceFactQueryFilter,
+  ) {
+    return this.factLedger.readInpatientLedger(this.#requireInpatientHost(), context, admissionId, filter)
+  }
+
+  recordInpatientClinicalFactVerification(
+    context: ActorContext,
+    admissionId: string,
+    body: RecordClinicalFactVerificationBody,
+    idempotencyKey: string,
+  ) {
+    return this.factLedger.recordInpatientVerification(this.#requireInpatientHost(), {
+      admissionId,
+      body,
+      context,
+      idempotencyKey,
+    })
+  }
+
+  ingestLocalBatch(input: {
+    context: ActorContext
+    body: z.infer<typeof ingestLocalSourceBatchRequestSchema>
+    idempotencyKey: string
+  }) {
+    return this.localIngestion.ingestBatch(input)
+  }
+
+  listIdentityQuarantine(
+    context: ActorContext,
+    query: z.infer<typeof listIdentityQuarantineQuerySchema>,
+  ) {
+    return this.localIngestion.listQuarantineCandidates(context, query)
+  }
+
+  confirmIdentityQuarantineMerge(input: {
+    context: ActorContext
+    candidateId: string
+    body: z.infer<typeof confirmIdentityQuarantineMergeBodySchema>
+    idempotencyKey: string
+  }) {
+    return this.localIngestion.confirmMerge(input)
+  }
+
+  listDiseasePackCatalog(context: ActorContext) {
+    return this.diseasePacks.listCatalog(context)
+  }
+
+  runDiseasePackExamSuite(
+    administrator: ActorContext,
+    input: z.infer<typeof adminDiseasePackExamRunInputSchema>,
+  ) {
+    return this.diseasePackExam.runExamSuite(administrator, input)
+  }
+
+  activateDiseasePackWithGate(
+    administrator: ActorContext,
+    input: z.infer<typeof adminDiseasePackActivateBodySchema> & { packId: string },
+    idempotencyKey: string,
+  ) {
+    return this.diseasePackExam.activatePackWithGate(administrator, input, idempotencyKey)
+  }
+
+  readOutpatientDiseasePacks(context: ActorContext, caseId: string) {
+    return this.diseasePacks.readOutpatientPacks(context, caseId)
+  }
+
+  toggleOutpatientDiseasePack(
+    context: ActorContext,
+    caseId: string,
+    packId: string,
+    body: z.infer<typeof diseasePackToggleBodySchema>,
+    idempotencyKey: string,
+  ) {
+    return this.diseasePacks.toggleOutpatientPack(context, caseId, packId, body, idempotencyKey)
+  }
+
+  readOutpatientDiseasePackTaskReadiness(
+    context: ActorContext,
+    caseId: string,
+    packId: string,
+    taskId: string,
+  ) {
+    return this.diseasePacks.readOutpatientTaskReadiness(context, caseId, packId, taskId)
+  }
+
+  readOutpatientDiseasePackTaskFacts(
+    context: ActorContext,
+    caseId: string,
+    packId: string,
+    taskId: string,
+  ) {
+    return this.diseasePacks.readOutpatientTaskFacts(context, caseId, packId, taskId)
+  }
+
+  authorizeOutpatientDiseasePackTool(input: {
+    context: ActorContext
+    caseId: string
+    packId: string
+    rawBody: z.infer<typeof diseasePackToolAuthorizeBodySchema>
+  }) {
+    return this.diseasePacks.authorizePackToolInvocation({
+      context: input.context,
+      packId: input.packId,
+      rawBody: input.rawBody,
+      subjectId: input.caseId,
+      subjectKind: 'outpatient',
+    })
+  }
+
+  readOutpatientDiseasePackKnowledge(
+    context: ActorContext,
+    caseId: string,
+    packId: string,
+    query: Record<string, string>,
+  ) {
+    return this.knowledgeSemantics.readOutpatientKnowledge(context, caseId, packId, query)
+  }
+
+  readInpatientDiseasePacks(context: ActorContext, admissionId: string) {
+    return this.diseasePacks.readInpatientPacks(this.#requireInpatientHost(), context, admissionId)
+  }
+
+  toggleInpatientDiseasePack(
+    context: ActorContext,
+    admissionId: string,
+    packId: string,
+    body: z.infer<typeof diseasePackToggleBodySchema>,
+    idempotencyKey: string,
+  ) {
+    return this.diseasePacks.toggleInpatientPack(
+      this.#requireInpatientHost(),
+      context,
+      admissionId,
+      packId,
+      body,
+      idempotencyKey,
+    )
+  }
+
+  readInpatientDiseasePackTaskReadiness(
+    context: ActorContext,
+    admissionId: string,
+    packId: string,
+    taskId: string,
+  ) {
+    return this.diseasePacks.readInpatientTaskReadiness(
+      this.#requireInpatientHost(),
+      context,
+      admissionId,
+      packId,
+      taskId,
+    )
+  }
+
+  readInpatientDiseasePackTaskFacts(
+    context: ActorContext,
+    admissionId: string,
+    packId: string,
+    taskId: string,
+  ) {
+    return this.diseasePacks.readInpatientTaskFacts(
+      this.#requireInpatientHost(),
+      context,
+      admissionId,
+      packId,
+      taskId,
+    )
+  }
+
+  authorizeInpatientDiseasePackTool(input: {
+    context: ActorContext
+    admissionId: string
+    packId: string
+    rawBody: z.infer<typeof diseasePackToolAuthorizeBodySchema>
+  }) {
+    return this.diseasePacks.authorizePackToolInvocation({
+      context: input.context,
+      inpatient: this.#requireInpatientHost(),
+      packId: input.packId,
+      rawBody: input.rawBody,
+      subjectId: input.admissionId,
+      subjectKind: 'inpatient',
+    })
+  }
+
+  readInpatientDiseasePackKnowledge(
+    context: ActorContext,
+    admissionId: string,
+    packId: string,
+    query: Record<string, string>,
+  ) {
+    return this.knowledgeSemantics.readInpatientKnowledge(
+      this.#requireInpatientHost(),
+      context,
+      admissionId,
+      packId,
+      query,
+    )
+  }
+
+  readConceptVocabularyCatalog(context: ActorContext, query: Record<string, string>) {
+    return this.knowledgeSemantics.readConceptVocabularyCatalog(context, query)
+  }
+
+  runKnowledgeClaimDraftPipeline(context: ActorContext, rawBody: unknown) {
+    return this.knowledgePipeline.runDraftPipeline(context, rawBody)
+  }
+
+  buildGuidelineDiffReport(context: ActorContext, rawBody: unknown) {
+    return this.knowledgePipeline.buildGuidelineDiffReport(context, rawBody)
+  }
+
+  adjudicateGuidelineConflict(context: ActorContext, rawBody: unknown) {
+    return this.knowledgePipeline.adjudicateGuidelineConflict(context, rawBody)
+  }
+
+  buildConceptMappingImpactReport(context: ActorContext, rawBody: unknown) {
+    return this.knowledgePipeline.buildConceptMappingImpactReport(context, rawBody)
+  }
+
+  searchGuidelinesWithSynonyms(context: ActorContext, rawBody: unknown) {
+    return this.knowledgePipeline.searchGuidelinesWithSynonyms(context, rawBody)
+  }
+}

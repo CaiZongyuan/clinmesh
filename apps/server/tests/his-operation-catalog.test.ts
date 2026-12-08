@@ -26,43 +26,37 @@ interface RegisteredRouteEntry {
 
 const KERNEL_WORLDS: readonly ModuleWorld[] = ['sandbox', 'live']
 
-/**
- * 显式过渡例外清单（26 项）：目标世界为 ['sandbox', 'live']，但路由在 W0 阶段暂仍注册于
- * modules/case-simulation/http/dsap-routes.ts（case-simulation 模块仅支持 ['sandbox']）。
- * W2 将对应路由迁出 case-simulation 后，必须逐个从此清单删除（双向棘轮守卫）。
- */
-const CASE_SIMULATION_WORLD_TRANSITION_EXCEPTIONS = [
-  // 专病包（15）：门诊 6 + 住院 6 + 管理员 2 + 目录 1
+const EXPECTED_CLINICAL_EVIDENCE_OPERATIONS = [
   'admin.disease-packs.activate',
   'admin.disease-packs.exam.run',
+  'catalog.concept-vocabulary.read',
   'catalog.disease-packs.list',
+  'doctor.case.clinical-fact-ledger.read',
+  'doctor.case.clinical-fact-verification.record',
   'doctor.case.disease-pack-knowledge.read',
   'doctor.case.disease-pack-task-facts.read',
   'doctor.case.disease-pack-task-readiness.read',
   'doctor.case.disease-pack-tools.authorize',
   'doctor.case.disease-packs.read',
   'doctor.case.disease-packs.toggle',
+  'identity-quarantine.confirm-merge',
+  'identity-quarantine.list',
+  'inpatient.clinical-fact-ledger.read',
+  'inpatient.clinical-fact-verification.record',
   'inpatient.disease-pack-knowledge.read',
   'inpatient.disease-pack-task-facts.read',
   'inpatient.disease-pack-task-readiness.read',
   'inpatient.disease-pack-tools.authorize',
   'inpatient.disease-packs.read',
   'inpatient.disease-packs.toggle',
-  // 临床提示（4）：门诊 2 + 住院 2
+  'local-ingestion.batch.ingest',
+] as const
+
+const EXPECTED_CDS_PROMPT_OPERATIONS = [
   'doctor.case.clinical-prompts.dismiss',
   'doctor.case.clinical-prompts.read',
   'inpatient.clinical-prompts.dismiss',
   'inpatient.clinical-prompts.read',
-  // 临床事实总账（4）：门诊 2 + 住院 2
-  'doctor.case.clinical-fact-ledger.read',
-  'doctor.case.clinical-fact-verification.record',
-  'inpatient.clinical-fact-ledger.read',
-  'inpatient.clinical-fact-verification.record',
-  // 概念词表（1）
-  'catalog.concept-vocabulary.read',
-  // 外院资料身份隔离（2）
-  'identity-quarantine.confirm-merge',
-  'identity-quarantine.list',
 ] as const
 
 const EXPECTED_SANDBOX_ONLY_OPERATIONS = [
@@ -130,8 +124,9 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(247)
+    expect(operations).toHaveLength(248)
     expect(canonicalRoutes).toEqual(expect.arrayContaining([
+      'POST /api/his/v1/local-ingestion/batches',
       'GET /api/his/v1/doctor/cases/:caseId/clinical-prompts',
       'POST /api/his/v1/doctor/cases/:caseId/clinical-prompts/:cardId/dismiss',
       'GET /api/his/v1/inpatient/admissions/:admissionId/clinical-prompts',
@@ -204,14 +199,20 @@ describe('HIS operation route coverage', () => {
     expect([...canonicalRoutes, ...excludedRoutes].toSorted()).toEqual(registeredHisRoutes())
   })
 
-  it('verifies worlds consistency across all catalog operations (including /fhir/R5/* and /api/sim/v1/*) against owning module worlds with the 26 transitional exceptions', () => {
+  it('verifies worlds consistency across all catalog operations (including /fhir/R5/* and /api/sim/v1/*) against owning module worlds with zero transitional exceptions', () => {
     const allOperations = listHisOperations()
     const entriesByRoute = new Map<string, RegisteredRouteEntry[]>()
-    for (const entry of scanRegisteredRouteEntries()) {
+    const allRegisteredRoutes = scanRegisteredRouteEntries()
+    for (const entry of allRegisteredRoutes) {
       const existing = entriesByRoute.get(entry.route) ?? []
       existing.push(entry)
       entriesByRoute.set(entry.route, existing)
     }
+
+    // Local ingestion moved out of /api/sim/v1 into /api/his/v1/local-ingestion/* under clinical-evidence.
+    expect(
+      allRegisteredRoutes.filter(entry => entry.route.includes('/api/sim/v1/local-ingestion')),
+    ).toEqual([])
 
     // Covers /api/his/v1/*, /fhir/R5/*, and /api/sim/v1/* without prefix filtering
     expect(allOperations.some(op => op.http.path.startsWith('/fhir/R5/'))).toBe(true)
@@ -231,6 +232,7 @@ describe('HIS operation route coverage', () => {
       owner: RouteOwner
     }> = []
 
+    const ownerByOperationId = new Map<string, RouteOwner>()
     for (const operation of allOperations) {
       const key = routeKey(operation.http.method, operation.http.path)
       const matched = entriesByRoute.get(key)
@@ -238,6 +240,7 @@ describe('HIS operation route coverage', () => {
       expect(matched, `Duplicate route registrations for ${operation.id} (${key})`).toHaveLength(1)
 
       const { file, owner } = matched![0]!
+      ownerByOperationId.set(operation.id, owner)
       const moduleWorlds = owner === 'kernel'
         ? KERNEL_WORLDS
         : CLINMESH_MODULE_CATALOG_BY_ID[owner].worlds
@@ -253,15 +256,14 @@ describe('HIS operation route coverage', () => {
       }
     }
 
-    expect(CASE_SIMULATION_WORLD_TRANSITION_EXCEPTIONS).toHaveLength(26)
-    expect(exceedingOperations.map(item => item.id).toSorted()).toEqual(
-      [...CASE_SIMULATION_WORLD_TRANSITION_EXCEPTIONS].toSorted(),
-    )
-    for (const item of exceedingOperations) {
-      expect(item.owner, item.id).toBe('case-simulation')
-      expect(item.file, item.id).toBe('modules/case-simulation/http/dsap-routes.ts')
-      expect(item.moduleWorlds, item.id).toEqual(['sandbox'])
-      expect(item.operationWorlds, item.id).toEqual(['sandbox', 'live'])
+    // All 26 W0 transition exceptions are cleared: every catalog operation's worlds is a subset of its owning module's worlds.
+    expect(exceedingOperations).toEqual([])
+
+    for (const id of EXPECTED_CLINICAL_EVIDENCE_OPERATIONS) {
+      expect(ownerByOperationId.get(id), id).toBe('clinical-evidence')
+    }
+    for (const id of EXPECTED_CDS_PROMPT_OPERATIONS) {
+      expect(ownerByOperationId.get(id), id).toBe('cds')
     }
   })
 })

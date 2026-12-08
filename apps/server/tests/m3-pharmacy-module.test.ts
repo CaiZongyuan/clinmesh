@@ -63,6 +63,11 @@ import {
   createCdsModule,
   type CdsPort,
 } from '../src/modules/cds/index.ts'
+import {
+  createClinicalEvidenceModule,
+  createUnconnectedExternalEvidenceSourceProvider,
+  type ClinicalEvidencePort,
+} from '../src/modules/clinical-evidence/index.ts'
 import { CANONICAL_MODULE_CATALOG } from '../src/modules/data-governance/domain/schemas.ts'
 import {
   createDiagnosticsModule,
@@ -153,6 +158,10 @@ function createStubCdsPort(): CdsPort {
     medicationClasses: unsupported,
     inpatientSafetyDose: unsupported,
     enforceClinicalQuality: unsupported,
+    readOutpatientClinicalPrompts: unsupported,
+    dismissOutpatientClinicalPrompt: unsupported,
+    readInpatientClinicalPrompts: unsupported,
+    dismissInpatientClinicalPrompt: unsupported,
   }
 }
 
@@ -562,24 +571,34 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
     const identityMod = createIdentityModule({ identity })
     const catalogMod = createHospitalCatalogModule({ hospitalPackService })
     const billingMod = createBillingModule({ billing })
+    const clinicalEvidenceMod = createClinicalEvidenceModule({
+      clinicalEvidence: {
+        externalEvidenceSource: createUnconnectedExternalEvidenceSourceProvider(),
+        diseasePacks: { registry: { listEffective: () => [] } },
+        attachOutpatientSubjectResolver: () => undefined,
+        attachInpatientSubjectResolver: () => undefined,
+        attachExternalVisibleHistoryReader: () => undefined,
+        attachExamScorer: () => undefined,
+      } as unknown as ClinicalEvidencePort,
+    })
     const cdsMod = createCdsModule({ cds: cdsStub })
     const diagnosticsMod = createDiagnosticsModule({ diagnostics: diagnosticsStub })
     const pharmacyMod = createPharmacyModule({ pharmacy: pharmacyStub.port })
 
     // Missing any of the 5 dependencies rejects with ModuleGraphError
     await expect(ModuleHost.boot({
-      modules: [catalogMod, billingMod, cdsMod, diagnosticsMod, pharmacyMod],
-      enabledModules: ['hospital-catalog', 'billing', 'cds', 'diagnostics', 'pharmacy'],
+      modules: [catalogMod, billingMod, clinicalEvidenceMod, cdsMod, diagnosticsMod, pharmacyMod],
+      enabledModules: ['hospital-catalog', 'billing', 'clinical-evidence', 'cds', 'diagnostics', 'pharmacy'],
     })).rejects.toThrow(ModuleGraphError)
 
     await expect(ModuleHost.boot({
-      modules: [identityMod, billingMod, cdsMod, diagnosticsMod, pharmacyMod],
-      enabledModules: ['identity', 'billing', 'cds', 'diagnostics', 'pharmacy'],
+      modules: [identityMod, billingMod, clinicalEvidenceMod, cdsMod, diagnosticsMod, pharmacyMod],
+      enabledModules: ['identity', 'billing', 'clinical-evidence', 'cds', 'diagnostics', 'pharmacy'],
     })).rejects.toThrow(ModuleGraphError)
 
     await expect(ModuleHost.boot({
-      modules: [identityMod, catalogMod, cdsMod, diagnosticsMod, pharmacyMod],
-      enabledModules: ['identity', 'hospital-catalog', 'cds', 'diagnostics', 'pharmacy'],
+      modules: [identityMod, catalogMod, clinicalEvidenceMod, cdsMod, diagnosticsMod, pharmacyMod],
+      enabledModules: ['identity', 'hospital-catalog', 'clinical-evidence', 'cds', 'diagnostics', 'pharmacy'],
     })).rejects.toThrow(ModuleGraphError)
 
     await expect(ModuleHost.boot({
@@ -588,20 +607,21 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
     })).rejects.toThrow(ModuleGraphError)
 
     await expect(ModuleHost.boot({
-      modules: [identityMod, catalogMod, billingMod, cdsMod, pharmacyMod],
-      enabledModules: ['identity', 'hospital-catalog', 'billing', 'cds', 'pharmacy'],
+      modules: [identityMod, catalogMod, billingMod, clinicalEvidenceMod, cdsMod, pharmacyMod],
+      enabledModules: ['identity', 'hospital-catalog', 'billing', 'clinical-evidence', 'cds', 'pharmacy'],
     })).rejects.toThrow(ModuleGraphError)
 
-    // Clean boot with all 5 dependencies
+    // Clean boot with all dependencies (including clinical-evidence required by cds)
     const host = await ModuleHost.boot({
-      modules: [identityMod, catalogMod, billingMod, cdsMod, diagnosticsMod, pharmacyMod],
-      enabledModules: ['identity', 'hospital-catalog', 'billing', 'cds', 'diagnostics', 'pharmacy'],
+      modules: [identityMod, catalogMod, billingMod, clinicalEvidenceMod, cdsMod, diagnosticsMod, pharmacyMod],
+      enabledModules: ['identity', 'hospital-catalog', 'billing', 'clinical-evidence', 'cds', 'diagnostics', 'pharmacy'],
     })
 
     expect(host.bootedModules).toEqual([
       'identity',
       'hospital-catalog',
       'billing',
+      'clinical-evidence',
       'cds',
       'diagnostics',
       'pharmacy',
@@ -639,6 +659,7 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
       'hospital-catalog',
       'data-governance',
       'billing',
+      'clinical-evidence',
       'cds',
       'diagnostics',
       'drg-cn',

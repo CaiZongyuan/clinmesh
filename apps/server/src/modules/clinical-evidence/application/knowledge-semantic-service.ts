@@ -31,7 +31,7 @@ import {
   type CommandExecutor,
   type FhirRepository,
 } from '../../../kernel/index.ts'
-import { WorkflowError } from '../../outpatient/index.ts'
+import { KnowledgeSemanticError } from '../domain/errors.ts'
 import type { DsapInpatientHost, DsapOutpatientContext } from '../ports.ts'
 import type { ClinicalFactLedgerService } from './clinical-fact-ledger-service.ts'
 import type { DiseasePackRuntimeService } from './disease-pack-runtime-service.ts'
@@ -40,17 +40,7 @@ import {
   type RequestGuidelineReadCache,
 } from './guideline-anchor-verifier.ts'
 
-export class KnowledgeSemanticError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-    readonly status: 400 | 403 | 404 | 409 = 400,
-    readonly reason?: string,
-  ) {
-    super(message)
-    this.name = 'KnowledgeSemanticError'
-  }
-}
+export { KnowledgeSemanticError }
 
 const CATALOG_READ_ROLES = [
   'administrator',
@@ -135,7 +125,7 @@ export class KnowledgeSemanticService {
     const auditInput: Record<string, unknown> = {}
     try {
       if (!(CATALOG_READ_ROLES as readonly string[]).includes(context.roleCode)) {
-        throw new WorkflowError('ROLE_NOT_ALLOWED', '当前岗位无权读取概念词表目录')
+        throw new KnowledgeSemanticError('ROLE_NOT_ALLOWED', '当前岗位无权读取概念词表目录', 403)
       }
       this.#workspaces.assertCurrent(context, context.scenarioRunId)
       const query = conceptVocabularyCatalogQuerySchema.parse(rawQuery ?? {})

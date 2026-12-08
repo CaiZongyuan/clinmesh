@@ -3,6 +3,11 @@ import type {
   ClinicalFactLedger,
 } from '@clinmesh/contracts/clinical-fact-ledger'
 import type {
+  ClinicalPromptBundle,
+  ClinicalPromptCard,
+  clinicalPromptDismissBodySchema,
+} from '@clinmesh/contracts/clinical-prompt-cards'
+import type {
   ClinicalOverrideInput,
   ClinicalQualityCheck,
   ClinicalQualityGate,
@@ -48,6 +53,7 @@ import {
   type CommandResponse,
   type RepositoryContext,
 } from '../../kernel/index.ts'
+import type { ClinicalEvidenceInpatientHost } from '../clinical-evidence/ports.ts'
 import type { GuidelinePatientPopulation } from './domain/guideline-corpus-policy.ts'
 import type {
   GuidelineTopicDefinition,
@@ -85,6 +91,87 @@ export class CdsDomainError extends Error {
     super(message)
     this.name = 'CdsDomainError'
   }
+}
+
+export class ClinicalPromptCardError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly status: 400 | 403 | 404 | 409 = 409,
+  ) {
+    super(message)
+    this.name = 'ClinicalPromptCardError'
+  }
+}
+
+export interface ClinicalPromptCardReadPort {
+  findOutpatientCaseByEncounter(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    encounterId: string,
+  ): { readonly case_id: string; readonly encounter_id: string; readonly patient_id: string } | undefined
+  findOutpatientCaseById(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): { readonly encounter_id: string; readonly patient_id: string } | undefined
+  findInpatientAdmissionBasic(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    admissionId: string,
+  ): { readonly admission_id: string; readonly patient_id: string } | undefined
+  listActiveMedicationCatalogItems(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+  ): ReadonlyArray<{
+    readonly code: string
+    readonly config_json: string
+    readonly item_id: string
+    readonly name_zh: string
+  }>
+  listActiveHospitalServiceCatalogItems(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+  ): ReadonlyArray<{
+    readonly code: string
+    readonly config_json: string
+    readonly name_zh: string
+    readonly service_id: string
+    readonly version: number
+  }>
+  listActiveOutpatientOrderCatalogItems(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+  ): ReadonlyArray<{
+    readonly code: string
+    readonly config_json: string
+    readonly item_id: string
+    readonly kind: string
+    readonly name_zh: string
+    readonly price_fen: number
+    readonly version: number
+  }>
+  findActiveHospitalServiceCatalogItem(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    serviceId: string,
+  ): {
+    readonly code: string
+    readonly config_json: string
+    readonly name_zh: string
+    readonly service_id: string
+  } | undefined
+  findActiveOutpatientCatalogItem(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    itemId: string,
+  ): {
+    readonly code: string
+    readonly config_json: string
+    readonly item_id: string
+    readonly kind: string
+    readonly name_zh: string
+  } | undefined
+  findMedicationRequestCompletedAt(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    orderId: string,
+  ): string | null | undefined
+}
+
+export interface ClinicalPromptCardInpatientHost extends ClinicalEvidenceInpatientHost {
+  readonly cdsInpatientPort?: CdsInpatientDataPort | undefined
 }
 
 export type { QualityMedication }
@@ -651,6 +738,26 @@ export interface CdsPort {
     pendingIndications?: ClinicalQualityPendingIndication[]
     receipt?: ClinicalQualityReceipt
   }
+  readOutpatientClinicalPrompts(
+    context: ActorContext,
+    caseId: string,
+    query: Record<string, string>,
+  ): ClinicalPromptBundle
+  dismissOutpatientClinicalPrompt(
+    context: ActorContext,
+    input: z.infer<typeof clinicalPromptDismissBodySchema> & { cardId: string; caseId: string },
+    idempotencyKey: string,
+  ): CommandResponse<ClinicalPromptCard>
+  readInpatientClinicalPrompts(
+    context: ActorContext,
+    admissionId: string,
+    query: Record<string, string>,
+  ): ClinicalPromptBundle
+  dismissInpatientClinicalPrompt(
+    context: ActorContext,
+    input: z.infer<typeof clinicalPromptDismissBodySchema> & { admissionId: string; cardId: string },
+    idempotencyKey: string,
+  ): CommandResponse<ClinicalPromptCard>
 }
 
 export const CDS_PORT = createPortToken<CdsPort>('cds.service', {

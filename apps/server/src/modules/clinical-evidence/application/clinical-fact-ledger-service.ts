@@ -11,7 +11,6 @@ import {
   type RecordClinicalFactVerificationBody,
 } from '@clinmesh/contracts/clinical-fact-ledger'
 import { bedsideQuestionnaireValueInputSchema, clinicalRiskAssessmentValuesSchema } from '@clinmesh/contracts/clinical-scores'
-import { visibleSourceClinicalSchema } from '@clinmesh/contracts/agent'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import {
   evaluateClinicalFactLedger,
@@ -46,23 +45,21 @@ import type {
   FhirRepository,
   RepositoryContext,
 } from '../../../kernel/index.ts'
-import { InpatientAdmissionRepository } from '../../inpatient/index.ts'
-import { OutpatientCaseRepository } from '../../outpatient/index.ts'
-import { DsapRepository } from '../infra/dsap-repository.ts'
-import { SyntheticCaseRepository } from '../infra/synthetic-case-repository.ts'
-import type { DsapInpatientHost, DsapOutpatientContext } from '../ports.ts'
+import { ClinicalFactLedgerError } from '../domain/errors.ts'
+import { ClinicalEvidenceRepository } from '../infra/clinical-evidence-repository.ts'
+import type {
+  DsapInpatientHost,
+  DsapOutpatientContext,
+  ExternalEvidenceQueryResult,
+  ExternalEvidenceSourcePort,
+  ExternalIngestedObservationRecord,
+  ExternalVisibleHistoryReader,
+  InpatientSubjectResolverPort,
+  OutpatientSubjectResolverPort,
+} from '../ports.ts'
+import { createInternalExternalEvidenceSourceProvider } from './external-evidence-source.ts'
 
-export class ClinicalFactLedgerError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-    readonly status: 400 | 403 | 404 | 409,
-    readonly reason?: string,
-  ) {
-    super(message)
-    this.name = 'ClinicalFactLedgerError'
-  }
-}
+export { ClinicalFactLedgerError }
 
 const ingestedFhirObservationSchema = z.object({
   resourceType: z.literal('Observation'),
@@ -130,6 +127,10 @@ export type ActivePackPromptsResolver = (
 
 export interface ClinicalFactLedgerReadPort {
   findOutpatientCasePatientId(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): string | undefined
+  findOutpatientCaseSourceId?(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,
   ): string | undefined
@@ -251,8 +252,11 @@ export interface ClinicalFactLedgerServiceOptions {
   activePromptsResolver?: ActivePackPromptsResolver
   commands: CommandExecutor
   database: ClinMeshDatabase
+  externalEvidenceSource?: ExternalEvidenceSourcePort
   fhir: FhirRepository
+  inpatientSubjectResolver?: InpatientSubjectResolverPort
   outpatientContext: DsapOutpatientContext
+  outpatientSubjectResolver?: OutpatientSubjectResolverPort
   readPort?: ClinicalFactLedgerReadPort
 }
 
@@ -344,24 +348,45 @@ const allergyIntoleranceHistoryPayloadSchema = z.object({
 export class ClinicalFactLedgerService {
   #activePromptsResolver: ActivePackPromptsResolver | undefined
   readonly #commands: CommandExecutor
-  readonly #dsap: DsapRepository
+  readonly #evidence: ClinicalEvidenceRepository
+  #externalEvidenceSource: ExternalEvidenceSourcePort
   readonly #fhir: FhirRepository
-  readonly #inpatientAdmissions: InpatientAdmissionRepository
+  #inpatientSubjectResolver: InpatientSubjectResolverPort | undefined
   readonly #outpatient: DsapOutpatientContext
-  readonly #outpatientCases: OutpatientCaseRepository
+  #outpatientSubjectResolver: OutpatientSubjectResolverPort | undefined
   readonly #readPort: ClinicalFactLedgerReadPort | undefined
-  readonly #syntheticCases: SyntheticCaseRepository
 
   constructor(options: ClinicalFactLedgerServiceOptions) {
     this.#activePromptsResolver = options.activePromptsResolver
     this.#commands = options.commands
-    this.#dsap = new DsapRepository(options.database)
+    this.#evidence = new ClinicalEvidenceRepository(options.database)
+    this.#externalEvidenceSource = options.externalEvidenceSource
+      ?? createInternalExternalEvidenceSourceProvider({ repository: this.#evidence })
     this.#fhir = options.fhir
-    this.#inpatientAdmissions = new InpatientAdmissionRepository(options.database)
+    this.#inpatientSubjectResolver = options.inpatientSubjectResolver
     this.#outpatient = options.outpatientContext
-    this.#outpatientCases = new OutpatientCaseRepository(options.database)
+    this.#outpatientSubjectResolver = options.outpatientSubjectResolver
     this.#readPort = options.readPort
-    this.#syntheticCases = new SyntheticCaseRepository(options.database)
+  }
+
+  get externalEvidenceSource(): ExternalEvidenceSourcePort {
+    return this.#externalEvidenceSource
+  }
+
+  setExternalEvidenceSource(source: ExternalEvidenceSourcePort): void {
+    this.#externalEvidenceSource = source
+  }
+
+  attachOutpatientSubjectResolver(resolver: OutpatientSubjectResolverPort | undefined): void {
+    this.#outpatientSubjectResolver = resolver
+  }
+
+  attachInpatientSubjectResolver(resolver: InpatientSubjectResolverPort | undefined): void {
+    this.#inpatientSubjectResolver = resolver
+  }
+
+  attachExternalVisibleHistoryReader(reader: ExternalVisibleHistoryReader | undefined): void {
+    this.#externalEvidenceSource.attachVisibleHistoryReader?.(reader)
   }
 
   setActivePromptsResolver(resolver: ActivePackPromptsResolver): void {
@@ -369,9 +394,8 @@ export class ClinicalFactLedgerService {
   }
 
   #findOutpatientCasePatientId(context: RepositoryContext, caseId: string): string | undefined {
-    return this.#readPort !== undefined
-      ? this.#readPort.findOutpatientCasePatientId(context, caseId)
-      : this.#outpatientCases.findCaseById(context, caseId)?.patient_id
+    return this.#outpatientSubjectResolver?.resolveOutpatientSubject(context, caseId)?.patientId
+      ?? this.#readPort?.findOutpatientCasePatientId(context, caseId)
   }
 
   readOutpatientLedger(
@@ -535,7 +559,7 @@ export class ClinicalFactLedgerService {
       ? targetFact.provenance.recordId
       : `${targetFact.provenance.recordType}/${targetFact.provenance.recordId}`
 
-    this.#dsap.insertClinicalFactVerification(context, {
+    this.#evidence.insertClinicalFactVerification(context, {
       actorId: context.actorId,
       decision,
       factId: targetFact.factId,
@@ -605,10 +629,11 @@ export class ClinicalFactLedgerService {
     const parsedGender = patientSexSchema.safeParse(rawGender)
     const patientSex = parsedGender.success ? parsedGender.data : null
 
-    const localCandidates = this.#loadLocalFhirCandidates(context, subject.patientId, asOf)
+    const externalEvidence = this.#queryExternalEvidenceForSubject(context, subject, asOf)
+    const localCandidates = this.#loadLocalFhirCandidates(context, subject.patientId, asOf, externalEvidence)
     const orderedCandidates = this.#loadOrderedWorkupAndProcedureCandidates(context, subject.patientId, asOf)
     const encounterContextCandidates = this.#loadDischargeAndEncounterContextCandidates(context, subject, asOf)
-    const visibleCandidates = this.#loadVisibleHistoryCandidates(context, subject)
+    const visibleCandidates = this.#transcribeVisibleHistoryRecords(externalEvidence)
     const bedsideCandidates = this.#loadBedsideQuestionnaireCandidates(context, subject.patientId)
     const verifications = this.#loadClinicianVerifications(context, subject.patientId)
 
@@ -860,9 +885,14 @@ export class ClinicalFactLedgerService {
     context: RepositoryContext,
     patientId: string,
     asOf?: string,
+    prefetchedExternalEvidence?: ExternalEvidenceQueryResult,
   ): TranscribedClinicalFactCandidate[] {
     const rawObservations = this.#loadFhirHistoryForPatient(context, 'Observation', patientId) as unknown as FhirObservationLike[]
-    const eligibleIngested = this.listEligibleIngestedObservations(context, patientId, asOf)
+    const eligibleIngested = prefetchedExternalEvidence === undefined
+      ? this.listEligibleIngestedObservations(context, patientId, asOf)
+      : prefetchedExternalEvidence.status === 'ready'
+        ? this.#filterEligibleIngestedObservations(prefetchedExternalEvidence.ingestedObservations, asOf)
+        : []
     const eligibleKeys = new Set(
       eligibleIngested.map(entry => observationVersionKey(entry.observation.id, entry.observation.meta?.versionId)),
     )
@@ -1033,7 +1063,7 @@ export class ClinicalFactLedgerService {
   }
 
   #listAllIngestedObservationVersionKeys(context: RepositoryContext, patientId: string): Set<string> {
-    const observationJsons = this.#dsap.listIngestedObservationJsonsByPatient(context, patientId)
+    const observationJsons = this.#evidence.listIngestedObservationJsonsByPatient(context, patientId)
     const keys = new Set<string>()
     for (const rawJson of observationJsons) {
       const obs = ingestedFhirObservationSchema.parse(JSON.parse(rawJson))
@@ -1055,8 +1085,30 @@ export class ClinicalFactLedgerService {
     ingestedAt: string
     orderedAt: string | null
   }> {
-    const rows = this.#dsap.listEligibleIngestedObservationRows(context, patientId)
+    const queryResult = this.#externalEvidenceSource.queryPatientEvidence({
+      context,
+      scope: 'ingested-only',
+      subject: { kind: 'outpatient', id: patientId, patientId },
+      ...(asOf === undefined ? {} : { asOf }),
+    })
+    if (queryResult.status !== 'ready') {
+      return []
+    }
+    return this.#filterEligibleIngestedObservations(queryResult.ingestedObservations, asOf)
+  }
 
+  #filterEligibleIngestedObservations(
+    rows: readonly ExternalIngestedObservationRecord[],
+    asOf?: string,
+  ): ReadonlyArray<{
+    observation: FhirObservationLike & {
+      referenceRange?: ReadonlyArray<{ low?: { value?: number }; high?: { value?: number } }>
+      interpretation?: ReadonlyArray<{ coding?: ReadonlyArray<{ code?: string; display?: string }> }>
+    }
+    sourceSystemId: string
+    ingestedAt: string
+    orderedAt: string | null
+  }> {
     type EligibleEntry = {
       observation: FhirObservationLike & {
         referenceRange?: ReadonlyArray<{ low?: { value?: number }; high?: { value?: number } }>
@@ -1069,20 +1121,20 @@ export class ClinicalFactLedgerService {
     const dedupedByProvenanceId = new Map<string, { entry: EligibleEntry; ingestedMs: number; recordId: string }>()
     for (const row of rows) {
       if (asOf !== undefined) {
-        const ingestedEligible = isAtOrBeforeCutoff(row.ingested_at, asOf)
-        const batchCompletedEligible = isAtOrBeforeCutoff(row.completed_at, asOf)
-        const quarantineEligible = row.resolution_status === 'confirmed-merged'
-          ? isAtOrBeforeCutoff(row.resolved_at, asOf)
-          : isAtOrBeforeCutoff(row.quarantine_created_at, asOf)
+        const ingestedEligible = isAtOrBeforeCutoff(row.ingestedAt, asOf)
+        const batchCompletedEligible = isAtOrBeforeCutoff(row.completedAt, asOf)
+        const quarantineEligible = row.resolutionStatus === 'confirmed-merged'
+          ? isAtOrBeforeCutoff(row.resolvedAt, asOf)
+          : isAtOrBeforeCutoff(row.quarantineCreatedAt, asOf)
         if (!ingestedEligible || !batchCompletedEligible || !quarantineEligible) {
           continue
         }
       }
       const obs = ingestedFhirObservationSchema.parse(
-        JSON.parse(row.fhir_observation_json),
+        JSON.parse(row.fhirObservationJson),
       ) as unknown as EligibleEntry['observation']
-      const prov = ingestedProvenancePayloadSchema.parse(JSON.parse(row.provenance_json))
-      const ingestedAt = row.ingested_at
+      const prov = ingestedProvenancePayloadSchema.parse(JSON.parse(row.provenanceJson))
+      const ingestedAt = row.ingestedAt
       const ingestedMs = parseIsoTimestampMs(ingestedAt) ?? Number.NaN
       const orderedAt = prov.orderedAt ?? null
       const existing = dedupedByProvenanceId.get(prov.id)
@@ -1090,12 +1142,12 @@ export class ClinicalFactLedgerService {
         dedupedByProvenanceId.set(prov.id, {
           entry: {
             observation: obs,
-            sourceSystemId: row.source_system_id,
+            sourceSystemId: row.sourceSystemId,
             ingestedAt,
             orderedAt,
           },
           ingestedMs,
-          recordId: row.ingestion_record_id,
+          recordId: row.ingestionRecordId,
         })
       } else {
         const isEarlier = !Number.isNaN(ingestedMs)
@@ -1122,47 +1174,66 @@ export class ClinicalFactLedgerService {
       .map(item => item.entry)
   }
 
-  #loadVisibleHistoryCandidates(
+  #queryExternalEvidenceForSubject(
     context: ActorContext,
     subject: { kind: ClinicalFactSubjectKind; id: string; patientId: string },
-  ): TranscribedClinicalFactCandidate[] {
+    asOf?: string,
+  ): ExternalEvidenceQueryResult {
+    const scope = { workspaceId: context.workspaceId, epoch: context.epoch }
+    let includeVisibleHistory = true
     let sourceCaseId: string | undefined
+    let revisitSourceCaseId: string | undefined
+
     if (subject.kind === 'outpatient') {
-      const scope = { workspaceId: context.workspaceId, epoch: context.epoch }
-      const outpatientCase = this.#outpatientCases.findCaseById(scope, subject.id)
-      if (outpatientCase !== undefined && outpatientCase.patient_id === subject.patientId) {
-        const revisitSourceCaseId = this.#outpatientCases.findOutpatientCaseSourceId(scope, subject.id)
-        const binding = this.#syntheticCases.findMaterializationForOutpatientCase(
-          context.workspaceId,
-          context.epoch,
-          subject.patientId,
-          subject.id,
-          revisitSourceCaseId,
-        )
-        if (binding !== undefined) {
-          const original = this.#syntheticCases.get(context.workspaceId, binding.case_id)
-          if (original !== undefined && original.status !== 'retired') {
-            sourceCaseId = binding.case_id
-          }
+      if (this.#outpatientSubjectResolver !== undefined) {
+        const outpatientSubject = this.#outpatientSubjectResolver.resolveOutpatientSubject(scope, subject.id)
+        if (outpatientSubject === undefined || outpatientSubject.patientId !== subject.patientId) {
+          includeVisibleHistory = false
+        } else {
+          revisitSourceCaseId = outpatientSubject.revisitSourceCaseId
+        }
+      } else {
+        const readPatientId = this.#readPort?.findOutpatientCasePatientId(scope, subject.id)
+        if (readPatientId === undefined || readPatientId !== subject.patientId) {
+          includeVisibleHistory = false
+        } else {
+          revisitSourceCaseId = this.#readPort?.findOutpatientCaseSourceId?.(scope, subject.id)
         }
       }
     } else {
-      sourceCaseId = this.#readPort !== undefined
-        ? this.#readPort.findInpatientAdmissionSourceCaseId(context, subject.id)
-        : this.#inpatientAdmissions.findAdmissionSourceCaseId(context, subject.id)
+      sourceCaseId = this.#inpatientSubjectResolver?.resolveInpatientSubject(scope, subject.id)?.sourceCaseId
+        ?? this.#readPort?.findInpatientAdmissionSourceCaseId(scope, subject.id)
     }
-    if (!sourceCaseId) return []
 
-    const rows = this.#dsap.listVisibleHistoryWithResources(context.workspaceId, sourceCaseId)
+    return this.#externalEvidenceSource.queryPatientEvidence({
+      context: scope,
+      scope: includeVisibleHistory ? 'all' : 'ingested-only',
+      subject: {
+        kind: subject.kind,
+        id: subject.id,
+        patientId: subject.patientId,
+        ...(sourceCaseId === undefined ? {} : { sourceCaseId }),
+        ...(revisitSourceCaseId === undefined ? {} : { revisitSourceCaseId }),
+      },
+      ...(asOf === undefined ? {} : { asOf }),
+    })
+  }
+
+  #transcribeVisibleHistoryRecords(
+    queryResult: ExternalEvidenceQueryResult,
+  ): TranscribedClinicalFactCandidate[] {
+    if (queryResult.status !== 'ready' || queryResult.visibleHistoryRecords.length === 0) {
+      return []
+    }
 
     return transcribeVisibleSourceHistoryFacts({
-      entries: rows.map(row => ({
-        entryId: `${sourceCaseId}:${row.sequence}:${row.source_reference}`,
-        sourceReference: row.source_reference,
-        resourceType: row.resource_type,
-        clinicalDate: row.clinical_date,
-        title: row.title,
-        clinical: visibleSourceClinicalSchema.parse(JSON.parse(row.resource_json)),
+      entries: queryResult.visibleHistoryRecords.map(entry => ({
+        entryId: entry.entryId,
+        sourceReference: entry.sourceReference,
+        resourceType: entry.resourceType,
+        clinicalDate: entry.clinicalDate,
+        title: entry.title,
+        clinical: entry.clinical,
       })),
     })
   }
@@ -1396,9 +1467,8 @@ export class ClinicalFactLedgerService {
     }
 
     if (subject.kind === 'outpatient') {
-      const arrivedAt = this.#readPort !== undefined
-        ? this.#readPort.findOutpatientCaseArrivedAt(context, subject.id)
-        : this.#outpatientCases.findDoctorCaseJoinRow(context, subject.id)?.arrived_at
+      const arrivedAt = this.#outpatientSubjectResolver?.resolveOutpatientSubject(context, subject.id)?.arrivedAt
+        ?? this.#readPort?.findOutpatientCaseArrivedAt(context, subject.id)
       if (arrivedAt !== undefined) {
         const recordId = `outpatient-encounter-context:${subject.id}`
         candidates.push({
@@ -1508,7 +1578,7 @@ export class ClinicalFactLedgerService {
     context: RepositoryContext,
     patientId: string,
   ): ClinicalFactVerificationRecord[] {
-    const rows = this.#dsap.listClinicalFactVerifications(context, patientId)
+    const rows = this.#evidence.listClinicalFactVerifications(context, patientId)
 
     return rows.map(row => ({
       verificationId: row.verification_id,

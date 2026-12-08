@@ -8,17 +8,21 @@ import type { GuidelineCorpus } from '../infrastructure/sqlite/guideline-corpus.
 import type { ActorContext, CommandExecutor } from '../kernel/index.ts'
 import { AgentOutputScorerService } from '../modules/agent-runtime/index.ts'
 import {
-  ClinicalFactLedgerService,
   ClinicalPromptCardService,
+  createCdsExamScorerPort,
+  type ClinicalQualityService,
+  type ClinicalScoreService,
+} from '../modules/cds/index.ts'
+import {
+  ClinicalFactLedgerService,
   DiseasePackExamService,
   DiseasePackRegistry,
   DiseasePackRuntimeService,
   KnowledgePipelineService,
   KnowledgeSemanticService,
   LocalSourceIngestionService,
-  type DsapGoldenBaselineRuntimeFactory,
-} from '../modules/case-simulation/index.ts'
-import type { ClinicalQualityService, ClinicalScoreService } from '../modules/cds/index.ts'
+  type DiseasePackGoldenBaselineProvider,
+} from '../modules/clinical-evidence/index.ts'
 import {
   inpatientRequestOwnerFromPort,
   type DiagnosticsContextPort,
@@ -28,7 +32,8 @@ import type { OutpatientWorkflowContext } from '../modules/outpatient/index.ts'
 import { createDsapReadAdapters, type DsapReadAdapters } from './dsap-read-adapter.ts'
 
 export interface DsapWorkflowOptions {
-  readonly createBaselineRuntime?: DsapGoldenBaselineRuntimeFactory
+  readonly baselineProvider?: DiseasePackGoldenBaselineProvider
+  readonly deferExamScorerToModuleHost?: boolean
   readonly diseasePacks?: readonly unknown[]
   readonly diseasePackDirs?: readonly string[]
   readonly diseasePackDirRoot?: string
@@ -112,10 +117,19 @@ export function createDsapRuntimeServices(deps: {
   })
   const diseasePackExam = new DiseasePackExamService({
     commands: deps.commands,
-    ...(options.createBaselineRuntime === undefined ? {} : { createBaselineRuntime: options.createBaselineRuntime }),
+    ...(options.baselineProvider === undefined ? {} : { baselineProvider: options.baselineProvider }),
     createExamHarness: createEphemeralExamHarness,
     database: deps.database,
     diseasePacks,
+    ...(options.deferExamScorerToModuleHost === true
+      ? {}
+      : {
+          examScorer: createCdsExamScorerPort({
+            outpatientClinicalScoreSnapshot: (actor, caseId, referenceCutoffIso, enforceAsOfCutoff) => (
+              deps.clinicalScores.outpatientSnapshot(actor, caseId, referenceCutoffIso, enforceAsOfCutoff)
+            ),
+          }),
+        }),
     now: options.now,
     ...(options.diseasePackDirRoot === undefined ? {} : { packDirRoot: options.diseasePackDirRoot }),
     readPort: readAdapters.diseasePackExam,
@@ -171,7 +185,6 @@ export function createDsapRuntimeServices(deps: {
     ...(options.guidelines === undefined ? {} : { guidelines: options.guidelines }),
     outpatientContext: deps.outpatientContext,
     readPort: readAdapters.clinicalPromptCard,
-    ...(options.registeredClinicianReviewers === undefined ? {} : { registeredReviewers: options.registeredClinicianReviewers }),
   })
   return {
     agentOutputScorer,

@@ -4,6 +4,8 @@ Status: implemented
 
 ## Problem
 
+> 注：本记录第 1 节关于服务端 16 个模块目录及 `LEGACY_WORLD_IMPORT_ALLOWLIST`（7 条）基线的表述，已由[拆出 L2 `clinical-evidence` 模块、临床提示卡并入 `cds`、平台路由迁出 `/api/sim/v1` 与 26 个过渡例外清零](2026-12-08-clinical-evidence-extraction-and-zero-transition-exceptions.md)演进并部分取代（现行 `CLINMESH_MODULE_CATALOG` 为 17 个模块，`LEGACY_WORLD_IMPORT_ALLOWLIST` 已进一步收紧至 4 条；本记录确立的四组 L0 内核原语及三阶段装配契约继续有效）。
+
 在[模块化单体垂直边界、单库表所有权与双轨包加载装配架构](2026-12-01-modular-monolith-boundaries-and-package-loading.md)与[模块目录单一真相源、幽灵依赖清理与跨模块／跨世界棘轮门禁](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)确立双层边界与双棘轮门禁后，服务端 L0 内核仍存在四项跨模块结构性耦合：
 
 1. **装配阶段单一且硬／可选依赖混写**：`ModuleDefinition` 以单一 `dependsOn` 表达全部依赖并在单阶段 `register()` 内混做服务构造、跨模块接线与后台启动，缺少延迟可选端口代理与按阶段逆序回收语义，且未启用可选模块的 `503 MODULE_DISABLED` 路由守卫散落在 [app.ts](../../../../apps/server/src/app.ts)。

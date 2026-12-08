@@ -61,6 +61,7 @@ import { agentRuntimeModule } from '../src/modules/agent-runtime/module.ts'
 import { billingModule } from '../src/modules/billing/module.ts'
 import { caseSimulationModule } from '../src/modules/case-simulation/module.ts'
 import { cdsModule } from '../src/modules/cds/module.ts'
+import { clinicalEvidenceModule } from '../src/modules/clinical-evidence/module.ts'
 import {
   CANONICAL_MODULE_CATALOG,
   assemblyProfileUpdateRequestSchema,
@@ -200,8 +201,22 @@ describe('table-ownership manifest', () => {
       expect(getTableOwner(table)).toBe('outpatient')
     }
 
+    expect(getTablesByOwner('clinical-evidence')).toEqual([
+      'clinical_fact_verification',
+      'disease_pack_activation_override',
+      'disease_pack_exit_state',
+      'disease_pack_registry_activation',
+      'disease_pack_stage_audit',
+      'local_ingestion_batch',
+      'local_ingestion_quarantine',
+      'local_ingestion_record',
+    ])
+
     expect(getTablesByOwner('cds')).toEqual([
       'bedside_questionnaire_answers',
+      'clinical_prompt_card_dismissal',
+      'clinical_prompt_card_snapshot',
+      'clinical_prompt_safety_block_audit',
       'clinical_quality_override',
       'clinical_risk_assessment',
       'inpatient_guideline_advice',
@@ -1497,12 +1512,13 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
 })
 
 describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
-  it('declares all 16 L1-L4 modules with canonical layers, tiers, worlds, experimental flag, and disabled route prefixes', () => {
-    expect(CLINMESH_MODULE_CATALOG).toHaveLength(16)
+  it('declares all 17 L1-L4 modules with canonical layers, tiers, worlds, experimental flag, and disabled route prefixes', () => {
+    expect(CLINMESH_MODULE_CATALOG).toHaveLength(17)
     expect(CLINMESH_MODULE_CATALOG.map(entry => entry.id)).toEqual([
       'identity',
       'hospital-catalog',
       'data-governance',
+      'clinical-evidence',
       'cds',
       'diagnostics',
       'pharmacy',
@@ -1526,6 +1542,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       'data-governance',
     ])
     expect(CLINMESH_MODULE_CATALOG.filter(entry => entry.layer === 2).map(entry => entry.id)).toEqual([
+      'clinical-evidence',
       'cds',
       'diagnostics',
       'pharmacy',
@@ -1561,7 +1578,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       'agent-mirage',
     ])
 
-    // Only case-simulation and agent-mirage are sandbox-only; the remaining 14 support sandbox + live.
+    // Only case-simulation and agent-mirage are sandbox-only; the remaining 15 support sandbox + live.
     expect(
       CLINMESH_MODULE_CATALOG
         .filter(entry => !entry.worlds.includes('live'))
@@ -1572,7 +1589,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
     }
 
     const nonOptionalModules = CLINMESH_MODULE_CATALOG.filter(entry => entry.tier !== 'optional')
-    expect(nonOptionalModules).toHaveLength(11)
+    expect(nonOptionalModules).toHaveLength(12)
     for (const entry of nonOptionalModules) {
       expect(entry.disabledRoutePrefixes, entry.id).toEqual([])
     }
@@ -1608,6 +1625,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       identityModule,
       hospitalCatalogModule,
       dataGovernanceModule,
+      clinicalEvidenceModule,
       cdsModule,
       diagnosticsModule,
       pharmacyModule,

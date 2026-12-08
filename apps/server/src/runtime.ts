@@ -115,12 +115,12 @@ import {
   SyntheticCaseRepository,
   SyntheticCaseVisitService,
   SyntheticPatientProfileRepository,
+  createCaseSimulationGoldenBaselineProvider,
   createCaseSimulationModule,
   syntheticNhcMedicalServiceSnapshot,
   syntheticNhsaMedicationProductSnapshot,
   syntheticWstValueSetSnapshot,
   type CaseSimulationAiPort,
-  type CaseSimulationDsapRouterPort,
   type ScenarioGenerationProvider,
 } from './modules/case-simulation/index.ts'
 import {
@@ -128,6 +128,10 @@ import {
   createCdsModule,
   type GuidelineDeploymentPolicy,
 } from './modules/cds/index.ts'
+import {
+  ClinicalEvidenceService,
+  createClinicalEvidenceModule,
+} from './modules/clinical-evidence/index.ts'
 import {
   createDataGovernanceModule,
   DataGovernanceService,
@@ -515,6 +519,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       'hospital-catalog',
       'data-governance',
       'billing',
+      'clinical-evidence',
       'cds',
       'diagnostics',
       'pharmacy',
@@ -617,9 +622,12 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       workspaces: workspaceRepo,
     })
     const workflow: WorkflowService = new WorkflowService(database, fhir, commands, {
+      baselineProvider: createCaseSimulationGoldenBaselineProvider(
+        options.createBaselineRuntime ?? createClinMeshRuntime,
+      ),
       businessClock,
+      deferExamScorerToModuleHost: true,
       inTransactionHooks,
-      createBaselineRuntime: options.createBaselineRuntime ?? createClinMeshRuntime,
       readInpatientInsuranceSource: (context, target) => {
         if (target.kind !== 'inpatient') throw new Error('Expected an inpatient insurance source')
         return inpatientInsurance.read(context, { kind: 'inpatient', id: target.id })
@@ -661,6 +669,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       guidelineAdvice: inpatient.guidelineAdvice,
       ...(guidelineCorpus === undefined ? {} : { guidelines: guidelineCorpus }),
       inpatientData: inpatient.cdsInpatientPort,
+      promptCards: workflow.promptCards,
     })
     cds.setDiseasePacks(workflow.diseasePacks)
     const inpatientInsurance = new InpatientInsuranceSource(inpatient)
@@ -1258,96 +1267,16 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       outpatientPrescriptions: workflow.outpatientPrescriptions,
     })
     pharmacy.setDiseasePacks(workflow.diseasePacks)
-    const dsapRouterPort: CaseSimulationDsapRouterPort = {
-      readOutpatientClinicalFactLedger: (context, caseId, filter) => (
-        workflow.clinicalFactLedger.readOutpatientLedger(context, caseId, filter)
-      ),
-      recordOutpatientClinicalFactVerification: input => (
-        workflow.clinicalFactLedger.recordOutpatientVerification(input)
-      ),
-      readInpatientClinicalFactLedger: (context, admissionId, filter) => (
-        inpatient.readClinicalFactLedger(context, admissionId, filter)
-      ),
-      recordInpatientClinicalFactVerification: (context, admissionId, body, idempotencyKey) => (
-        inpatient.recordClinicalFactVerification(context, admissionId, body, idempotencyKey)
-      ),
-      ingestLocalBatch: input => workflow.localIngestion.ingestBatch(input),
-      listIdentityQuarantine: (context, query) => workflow.localIngestion.listQuarantineCandidates(context, query),
-      confirmIdentityQuarantineMerge: input => workflow.localIngestion.confirmMerge(input),
-      listDiseasePackCatalog: context => workflow.diseasePacks.listCatalog(context),
-      runDiseasePackExamSuite: (administrator, input) => workflow.diseasePackExam.runExamSuite(administrator, input),
-      activateDiseasePackWithGate: (administrator, input, idempotencyKey) => (
-        workflow.diseasePackExam.activatePackWithGate(administrator, input, idempotencyKey)
-      ),
-      readOutpatientDiseasePacks: (context, caseId) => workflow.diseasePacks.readOutpatientPacks(context, caseId),
-      toggleOutpatientDiseasePack: (context, caseId, packId, body, idempotencyKey) => (
-        workflow.diseasePacks.toggleOutpatientPack(context, caseId, packId, body, idempotencyKey)
-      ),
-      readOutpatientDiseasePackTaskReadiness: (context, caseId, packId, taskId) => (
-        workflow.diseasePacks.readOutpatientTaskReadiness(context, caseId, packId, taskId)
-      ),
-      readOutpatientDiseasePackTaskFacts: (context, caseId, packId, taskId) => (
-        workflow.diseasePacks.readOutpatientTaskFacts(context, caseId, packId, taskId)
-      ),
-      authorizeOutpatientDiseasePackTool: ({ context, caseId, packId, rawBody }) => (
-        workflow.diseasePacks.authorizePackToolInvocation({
-          context,
-          packId,
-          rawBody,
-          subjectId: caseId,
-          subjectKind: 'outpatient',
-        })
-      ),
-      readOutpatientDiseasePackKnowledge: (context, caseId, packId, query) => (
-        workflow.knowledgeSemantics.readOutpatientKnowledge(context, caseId, packId, query)
-      ),
-      readInpatientDiseasePacks: (context, admissionId) => inpatient.readDiseasePacks(context, admissionId),
-      toggleInpatientDiseasePack: (context, admissionId, packId, body, idempotencyKey) => (
-        inpatient.toggleDiseasePack(context, admissionId, packId, body, idempotencyKey)
-      ),
-      readInpatientDiseasePackTaskReadiness: (context, admissionId, packId, taskId) => (
-        inpatient.readDiseasePackTaskReadiness(context, admissionId, packId, taskId)
-      ),
-      readInpatientDiseasePackTaskFacts: (context, admissionId, packId, taskId) => (
-        inpatient.readDiseasePackTaskFacts(context, admissionId, packId, taskId)
-      ),
-      authorizeInpatientDiseasePackTool: ({ context, admissionId, packId, rawBody }) => (
-        inpatient.authorizeDiseasePackTool(context, admissionId, packId, rawBody)
-      ),
-      readInpatientDiseasePackKnowledge: (context, admissionId, packId, query) => (
-        workflow.knowledgeSemantics.readInpatientKnowledge(inpatient, context, admissionId, packId, query)
-      ),
-      readOutpatientClinicalPrompts: (context, caseId, query) => (
-        workflow.promptCards.readOutpatientPrompts(context, caseId, query)
-      ),
-      dismissOutpatientClinicalPrompt: (context, input, idempotencyKey) => (
-        workflow.promptCards.dismissOutpatientPrompt(context, input, idempotencyKey)
-      ),
-      readInpatientClinicalPrompts: (context, admissionId, query) => (
-        workflow.promptCards.readInpatientPrompts(inpatient, context, admissionId, query)
-      ),
-      dismissInpatientClinicalPrompt: (context, input, idempotencyKey) => (
-        workflow.promptCards.dismissInpatientPrompt(inpatient, context, input, idempotencyKey)
-      ),
-      readConceptVocabularyCatalog: (context, query) => (
-        workflow.knowledgeSemantics.readConceptVocabularyCatalog(context, query)
-      ),
-      runKnowledgeClaimDraftPipeline: (context, rawBody) => (
-        workflow.knowledgePipeline.runDraftPipeline(context, rawBody)
-      ),
-      buildGuidelineDiffReport: (context, rawBody) => (
-        workflow.knowledgePipeline.buildGuidelineDiffReport(context, rawBody)
-      ),
-      adjudicateGuidelineConflict: (context, rawBody) => (
-        workflow.knowledgePipeline.adjudicateGuidelineConflict(context, rawBody)
-      ),
-      buildConceptMappingImpactReport: (context, rawBody) => (
-        workflow.knowledgePipeline.buildConceptMappingImpactReport(context, rawBody)
-      ),
-      searchGuidelinesWithSynonyms: (context, rawBody) => (
-        workflow.knowledgePipeline.searchGuidelinesWithSynonyms(context, rawBody)
-      ),
-    }
+    const clinicalEvidence = new ClinicalEvidenceService({
+      factLedger: workflow.clinicalFactLedger,
+      localIngestion: workflow.localIngestion,
+      diseasePacks: workflow.diseasePacks,
+      diseasePackExam: workflow.diseasePackExam,
+      knowledgePipeline: workflow.knowledgePipeline,
+      knowledgeSemantics: workflow.knowledgeSemantics,
+      externalEvidenceSource: workflow.clinicalFactLedger.externalEvidenceSource,
+      inpatientHost: inpatient,
+    })
     workflow.attachRuntimePorts({
       billing,
       cds,
@@ -1364,7 +1293,17 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     })
     workflow.attachInpatientPort(inpatient.moduleService)
     const bootProfileForHost: RuntimeAssemblyProfile = options.enabledModules === undefined
-      ? persistedBootProfile
+      ? (
+          persistedBootProfile.enabledModules.includes('clinical-evidence')
+            ? persistedBootProfile
+            : {
+                ...persistedBootProfile,
+                enabledModules: [
+                  ...persistedBootProfile.enabledModules,
+                  'clinical-evidence',
+                ],
+              }
+        )
       : {
           ...persistedBootProfile,
           enabledModules: enabledModuleHostModules,
@@ -1388,6 +1327,10 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           billing,
           closeOnShutdown: false,
         }),
+        createClinicalEvidenceModule({
+          clinicalEvidence,
+          verifyStartupActivePacks: !options.skipStartupExamVerification,
+        }),
         createCdsModule({ cds }),
         createDiagnosticsModule({ diagnostics }),
         createPharmacyModule({ pharmacy }),
@@ -1401,7 +1344,6 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           aiTimeoutMs,
           caseSimulation,
           diagnosticsRepo,
-          dsap: dsapRouterPort,
           generationAbortSignal: generationAbort.signal,
           processLisOrder: input => workflow.processLisOrder(input),
           workspaceRepo,
@@ -1701,6 +1643,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       billing,
       caseSimulation,
       cds,
+      clinicalEvidence,
       commands,
       dataGovernance,
       database,

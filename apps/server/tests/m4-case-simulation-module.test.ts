@@ -65,6 +65,11 @@ import {
 } from '../src/modules/case-simulation/index.ts'
 import { createCdsModule, type CdsPort } from '../src/modules/cds/index.ts'
 import {
+  createClinicalEvidenceModule,
+  createUnconnectedExternalEvidenceSourceProvider,
+  type ClinicalEvidencePort,
+} from '../src/modules/clinical-evidence/index.ts'
+import {
   CANONICAL_MODULE_CATALOG,
   createDataGovernanceModule,
   type DataGovernancePort,
@@ -368,7 +373,7 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
     return { databasePath, directory, login, mutate, options, password, runtime }
   }
 
-  it('enforces pure domain/, strict 32-table SQL ownership in infra/ only, zero sim/synthetic routes in app.ts, and zero inline outbox/Synthea legacy in runtime.ts', () => {
+  it('enforces pure domain/, strict 21-table SQL ownership in infra/ only, zero sim/synthetic routes in app.ts, and zero inline outbox/Synthea legacy in runtime.ts', () => {
     // 1. Repository boundary verification gate passes cleanly
     const repoRoot = resolve(SERVER_SRC_DIR, '../../..')
     const boundaryResult = verifyPackageBoundaries(repoRoot)
@@ -388,10 +393,12 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
       expect(source, `domain/${rel} must not read process.env`).not.toMatch(/\bprocess\.env\b/)
     }
 
-    // 3. Strict 32-table SQL ownership in infra/ ONLY (scenario_epoch_state owned by kernel as Business Clock state)
+    // 3. Strict 21-table SQL ownership in infra/ ONLY (8 platform tables -> clinical-evidence, 3 prompt card tables -> cds)
     const ownedTables = getTablesByOwner('case-simulation')
-    expect(ownedTables).toHaveLength(32)
+    expect(ownedTables).toHaveLength(21)
     expect(ownedTables).not.toContain('scenario_epoch_state')
+    expect(ownedTables).not.toContain('clinical_fact_verification')
+    expect(ownedTables).not.toContain('clinical_prompt_card_snapshot')
     const ownedSet = new Set<string>(ownedTables)
 
     const infraFiles = globSync('**/*.ts', {
@@ -406,7 +413,7 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
         touchedInfraTables.add(table)
       }
     }
-    expect(touchedInfraTables.size).toBeGreaterThanOrEqual(18)
+    expect(touchedInfraTables.size).toBeGreaterThanOrEqual(15)
 
     // Non-infra files inside modules/case-simulation MUST contain zero raw SQL prepare calls
     const nonInfraFiles = globSync('**/*.ts', {
@@ -481,6 +488,16 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
               close: () => undefined,
             }),
           }),
+          createClinicalEvidenceModule({
+            clinicalEvidence: createProxyStub<ClinicalEvidencePort>('ClinicalEvidencePort', {
+              externalEvidenceSource: createUnconnectedExternalEvidenceSourceProvider(),
+              diseasePacks: { registry: { listEffective: () => [] } } as unknown as ClinicalEvidencePort['diseasePacks'],
+              attachOutpatientSubjectResolver: () => undefined,
+              attachInpatientSubjectResolver: () => undefined,
+              attachExternalVisibleHistoryReader: () => undefined,
+              attachExamScorer: () => undefined,
+            }),
+          }),
           createCdsModule({ cds: createProxyStub<CdsPort>('CdsPort') }),
           createDiagnosticsModule({ diagnostics: createProxyStub<DiagnosticsPort>('DiagnosticsPort', { attachEventBus: () => undefined, detachEventBus: () => undefined }) }),
           createPharmacyModule({ pharmacy: createProxyStub<PharmacyPort>('PharmacyPort', { attachEventBus: () => undefined, detachEventBus: () => undefined }) }),
@@ -513,7 +530,7 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
         ok: true,
         message: 'Case simulation module ready',
         details: {
-          ownedTableCount: 32,
+          ownedTableCount: 21,
           domainEventCount: 3,
           outboxHandlerCount: 15,
         },
@@ -534,7 +551,7 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
       ok: true,
       message: 'Case simulation module ready',
       details: {
-        ownedTableCount: 32,
+        ownedTableCount: 21,
         domainEventCount: 3,
         outboxHandlerCount: 15,
       },

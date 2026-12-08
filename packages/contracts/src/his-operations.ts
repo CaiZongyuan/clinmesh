@@ -446,6 +446,19 @@ const operationCliMetadataList = [
     worlds: ['sandbox'],
   },
   {
+    cliPath: ['local-ingestion', 'batch', 'ingest'],
+    id: 'local-ingestion.batch.ingest',
+    mode: 'command',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'high-risk-write',
+    roles: ['administrator'],
+    summary: 'Ingest a local multi-source laboratory batch into clinical-evidence with batch-completeness and patient-identity quarantine enforcement',
+    version: 1,
+  },
+  {
     cliPath: ['identity-quarantine', 'list'],
     id: 'identity-quarantine.list',
     mode: 'query',
@@ -3084,6 +3097,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'registration.synthetic-case.list': 'clinmesh-registration',
   'registration.synthetic-case.start': 'clinmesh-registration',
   'registration.synthetic-case.start-inpatient': 'clinmesh-registration',
+  'local-ingestion.batch.ingest': 'clinmesh-administrator',
   'identity-quarantine.list': 'clinmesh-registration',
   'identity-quarantine.confirm-merge': 'clinmesh-registration',
   'admin.pci-case.prepare': 'clinmesh-administrator',
@@ -3112,7 +3126,9 @@ function handlerOwnerFor(
   }
   if (operation.id.startsWith('insurance.')) return 'InsuranceService'
   if (operation.id.startsWith('registration.synthetic-case.')) return 'SyntheticCaseVisitService'
-  if (operation.id.startsWith('identity-quarantine.')) return 'LocalSourceIngestionService'
+  if (operation.id.startsWith('identity-quarantine.') || operation.id.startsWith('local-ingestion.')) {
+    return 'LocalSourceIngestionService'
+  }
   return 'WorkflowService'
 }
 

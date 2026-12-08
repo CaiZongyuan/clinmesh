@@ -304,11 +304,17 @@ function computeBoundaryRules(
 }
 
 export function extractArchitectureProjection(rootDir: string): ArchitectureLayeredProjection {
+  const serverModulesDir = resolve(rootDir, 'apps/server/src/modules')
+  const serverModuleCount = existsSync(serverModulesDir)
+    ? readdirSync(serverModulesDir, { withFileTypes: true }).filter(
+        entry => entry.isDirectory() && existsSync(resolve(serverModulesDir, entry.name, 'module.ts')),
+      ).length
+    : 17
   const pkgMeta: Record<string, { layer: ArchitectureModuleNode['layer']; layerId: ArchitectureLayerId; summary: string; docRoute: string }> = {
     'apps/web': { layer: 'client', layerId: 'L1', summary: '独立 HIS Web 工作台（React 19 + Tailwind 4 + @ui-sdk/react）：共享 shell + 11 个按域对齐的 features/* + 内置 pi-durable 临床助手、语音与模块/数据包设置', docRoute: '/architecture/frontend-architecture' },
     'apps/cli': { layer: 'client', layerId: 'L1', summary: '面向任务 Agent 与运维的 schema 驱动 CLI（含 HIS/FHIR 与 data 资产/Pack/远端分发命令），基于单岗位短期 Capability Grant 执行受控操作', docRoute: '/agent/capabilities' },
     'apps/docs': { layer: 'client', layerId: 'L1', summary: 'Rspress 静态交互式文档门户，从权威文档、本体与真实组件确定性投影构建', docRoute: '/architecture/decisions/interactive-docs-ontology-portal' },
-    'apps/server': { layer: 'server', layerId: 'L4', summary: 'Hono 单进程模块化单体服务端：薄 kernel（CommandExecutor/UnitOfWork/ModuleHost/EventBus）+ L1–L4 共 16 个规范与可选模块 + 100% SQLite 表所有权门禁', docRoute: '/architecture/system' },
+    'apps/server': { layer: 'server', layerId: 'L4', summary: `Hono 单进程模块化单体服务端：薄 kernel（CommandExecutor/UnitOfWork/ModuleHost/EventBus）+ L1–L4 共 ${serverModuleCount} 个规范与可选模块 + 100% SQLite 表所有权门禁`, docRoute: '/architecture/system' },
     'packages/contracts': { layer: 'shared', layerId: 'L3', summary: `权威 Zod Schema、${hisOperationCatalog.length} 项 HIS Operation Catalog、数据治理契约、FHIR/业务 DTO 与共享风险分级定义`, docRoute: '/architecture/fhir-and-commands' },
     'packages/core': { layer: 'shared', layerId: 'L3', summary: '无平台领域纯函数（临床评分、专病组套预筛、用药安全、DRG/医保纯规则与文书差异计算）', docRoute: '/architecture/clinical-decision-support' },
     'packages/ui': { layer: 'shared', layerId: 'L3', summary: '基于 @ui-sdk/react 与 Tailwind 4 语义 Token 的高密度临床 UI 原语与外观主题引擎', docRoute: '/ui/design' },

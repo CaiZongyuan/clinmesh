@@ -19,7 +19,7 @@ import {
   startVisitResponseSchema,
   triageResponseSchema,
 } from '@clinmesh/contracts/his'
-import { DiseasePackRegistry, computeDiseasePackFingerprint } from '../src/modules/case-simulation/index.ts'
+import { DiseasePackRegistry, computeDiseasePackFingerprint } from '../src/modules/clinical-evidence/index.ts'
 import { listGuidelineTopicDefinitions, type GuidelineDocument } from '../src/modules/cds/index.ts'
 import { listHospitalGeneralLabPanels } from '../src/modules/pharmacy/index.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
