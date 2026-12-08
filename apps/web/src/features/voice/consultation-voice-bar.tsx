@@ -21,7 +21,7 @@ import {
   VolumeXIcon,
 } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
-import { useVoiceCapture } from './use-voice-capture.ts'
+import { useVoiceCapture, type UseVoiceCaptureResult } from './use-voice-capture.ts'
 import { VoiceSettingsLinkButton } from './voice-settings-link.tsx'
 import { updateVoiceSettings, useVoiceSettings } from './voice-settings-storage.ts'
 
@@ -85,10 +85,33 @@ export interface ConsultationVoiceBarProps {
   onFinalTranscript: (text: string) => void
   onSpeechStart: () => void
   onInterruptSpeech: () => void
+  /** Optional lifted capture controller shared across C1 collapsed pill and C2 floating window. */
+  capture?: UseVoiceCaptureResult | undefined
 }
 
-export function ConsultationVoiceBar({
-  caseId,
+export function ConsultationVoiceBar(props: ConsultationVoiceBarProps): React.JSX.Element {
+  if (props.capture !== undefined) {
+    return <ConsultationVoiceBarView {...props} capture={props.capture} />
+  }
+  return <StandaloneConsultationVoiceBar {...props} />
+}
+
+function StandaloneConsultationVoiceBar(props: ConsultationVoiceBarProps): React.JSX.Element {
+  const settings = useVoiceSettings()
+  const capture = useVoiceCapture({
+    sttProvider: props.sttProvider,
+    locale: props.locale,
+    resetKey: props.caseId,
+    deviceId: settings.selectedDeviceId,
+    disabled: props.disabled,
+    onFinal: props.onFinalTranscript,
+    onSpeechStart: props.onSpeechStart,
+  })
+  return <ConsultationVoiceBarView {...props} capture={capture} />
+}
+
+function ConsultationVoiceBarView({
+  capture,
   compact = false,
   locale,
   sttProvider,
@@ -96,10 +119,8 @@ export function ConsultationVoiceBar({
   disabled,
   isSpeaking,
   speechError,
-  onFinalTranscript,
-  onSpeechStart,
   onInterruptSpeech,
-}: ConsultationVoiceBarProps): React.JSX.Element {
+}: ConsultationVoiceBarProps & { capture: UseVoiceCaptureResult }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const settings = useVoiceSettings()
   const [slideCancelling, setSlideCancelling] = useState(false)
@@ -107,16 +128,6 @@ export function ConsultationVoiceBar({
   const spaceHeldRef = useRef(false)
   const toolbarRef = useRef<HTMLDivElement | null>(null)
   const [focusedToolbarIndex, setFocusedToolbarIndex] = useState(0)
-
-  const capture = useVoiceCapture({
-    sttProvider,
-    locale,
-    resetKey: caseId,
-    deviceId: settings.selectedDeviceId,
-    disabled,
-    onFinal: onFinalTranscript,
-    onSpeechStart,
-  })
 
   // Latest-ref helpers for global Space (hold-to-talk) and M (privacy pause) shortcuts.
   const captureRef = useRef(capture)

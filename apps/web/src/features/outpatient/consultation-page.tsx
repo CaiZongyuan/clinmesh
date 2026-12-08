@@ -24,10 +24,14 @@ import { CircleAlertIcon, MessagesSquareIcon, RefreshCwIcon, SendIcon, SettingsI
 import { Link } from '@tanstack/react-router'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ApiClientError } from '../../shell/api-client.ts'
-import { ConsultationVoiceBar } from '../voice/index.ts'
-import { useSpeechPlayback } from '../voice/index.ts'
-import { useVoiceConfig } from '../voice/index.ts'
-import { useVoiceSettings } from '../voice/index.ts'
+import {
+  ConsultationVoiceBar,
+  useSpeechPlayback,
+  useVoiceConfig,
+  useVoiceSettings,
+  type UseSpeechPlaybackResult,
+  type UseVoiceCaptureResult,
+} from '../voice/index.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { formatClinicalTime } from '../../shell/clinical-date-time.ts'
@@ -81,20 +85,12 @@ function ConsultationScrollToBottomController({
   return null
 }
 
-export function ConsultationPage({
-  action,
-  caseId = 'consultation-case',
-  compact = false,
-  consultation,
-  draft,
-  locale,
-  messages,
-  onDraftChange,
-  patientBirthDate,
-  patientGender,
-  patientName,
-  readOnly,
-}: {
+export interface ConsultationSharedVoiceController {
+  readonly capture: UseVoiceCaptureResult
+  readonly speech: UseSpeechPlaybackResult
+}
+
+export interface ConsultationPageProps {
   action: ConsultationPageAction
   caseId?: string
   compact?: boolean | undefined
@@ -107,33 +103,32 @@ export function ConsultationPage({
   patientGender?: string | undefined
   patientName: string
   readOnly: boolean
-}): React.JSX.Element {
-  const [uncontrolledMessage, setUncontrolledMessage] = useState('')
-  const [followBottomNonce, setFollowBottomNonce] = useState(0)
-  const message = draft ?? uncontrolledMessage
-  const setMessage = (updater: string | ((prev: string) => string)) => {
-    const next = typeof updater === 'function' ? updater(message) : updater
-    if (onDraftChange !== undefined) onDraftChange(next)
-    else setUncontrolledMessage(next)
+  /** Optional lifted voice capture & playback controller owned by `FloatingConsultationWidget`. */
+  sharedVoice?: ConsultationSharedVoiceController | undefined
+}
+
+export function ConsultationPage(props: ConsultationPageProps): React.JSX.Element {
+  if (props.sharedVoice !== undefined) {
+    return (
+      <ConsultationPageView
+        {...props}
+        sharedCapture={props.sharedVoice.capture}
+        speech={props.sharedVoice.speech}
+      />
+    )
   }
+  return <StandaloneConsultationPage {...props} />
+}
+
+function StandaloneConsultationPage(props: ConsultationPageProps): React.JSX.Element {
+  const caseId = props.caseId ?? 'consultation-case'
   const voiceSettings = useVoiceSettings()
   const { config: voiceConfig } = useVoiceConfig()
-  const { fieldProvenance } = useCaseAmbientState(caseId)
-  const flashingTurnId = useConsultationAmbientStore(state => state.flashingTurnByCaseId[caseId] ?? null)
   const speech = useSpeechPlayback({
     ttsProvider: voiceConfig.ttsProvider,
-    locale,
+    locale: props.locale,
     resetKey: caseId,
   })
-
-  const lastTextTurn = consultation.turns.findLast(turn => turn.kind === 'text')
-  const unanswered = lastTextTurn?.speaker === 'doctor'
-  const replyStatus = consultation.replyAttempt?.doctorTurnId === lastTextTurn?.id
-    ? consultation.replyAttempt?.status : undefined
-  const replyExecuting = unanswered && replyStatus === 'executing'
-  const optimisticMessage = action.pending && action.pendingMessage !== undefined
-    && !(unanswered && lastTextTurn.messageText === action.pendingMessage)
-    ? action.pendingMessage : undefined
 
   // Track turns already present at mount so historical turns are never auto-played.
   const knownTurnIdsRef = useRef<Set<string> | null>(null)
@@ -144,25 +139,68 @@ export function ConsultationPage({
   useEffect(() => {
     if (knownCaseIdRef.current !== caseId || knownTurnIdsRef.current === null) {
       knownCaseIdRef.current = caseId
-      knownTurnIdsRef.current = new Set(consultation.turns.map(turn => turn.id))
+      knownTurnIdsRef.current = new Set(props.consultation.turns.map(turn => turn.id))
       return
     }
     const known = knownTurnIdsRef.current
-    const newlyArrivedPatientTurns = consultation.turns.filter(
+    const newlyArrivedPatientTurns = props.consultation.turns.filter(
       turn => !known.has(turn.id) && turn.speaker === 'patient' && turn.kind === 'text',
     )
-    for (const turn of consultation.turns) {
+    for (const turn of props.consultation.turns) {
       known.add(turn.id)
     }
     const latestNew = newlyArrivedPatientTurns.at(-1)
-    if (latestNew !== undefined && voiceSettings.autoSpeakPatient && !readOnly) {
+    if (latestNew !== undefined && voiceSettings.autoSpeakPatient && !props.readOnly) {
       void speakRef.current(latestNew.id, latestNew.messageText, {
-        patientGender,
-        patientBirthDate,
+        patientGender: props.patientGender,
+        patientBirthDate: props.patientBirthDate,
         silentOnUnsupported: true,
       })
     }
-  }, [caseId, consultation.turns, patientBirthDate, patientGender, readOnly, voiceSettings.autoSpeakPatient])
+  }, [caseId, props.consultation.turns, props.patientBirthDate, props.patientGender, props.readOnly, voiceSettings.autoSpeakPatient])
+
+  return <ConsultationPageView {...props} sharedCapture={undefined} speech={speech} />
+}
+
+function ConsultationPageView({
+  action,
+  caseId = 'consultation-case',
+  compact = false,
+  consultation,
+  draft,
+  locale,
+  messages,
+  onDraftChange,
+  patientBirthDate,
+  patientGender,
+  patientName,
+  readOnly,
+  sharedCapture,
+  speech,
+}: ConsultationPageProps & {
+  sharedCapture: UseVoiceCaptureResult | undefined
+  speech: UseSpeechPlaybackResult
+}): React.JSX.Element {
+  const [uncontrolledMessage, setUncontrolledMessage] = useState('')
+  const [followBottomNonce, setFollowBottomNonce] = useState(0)
+  const message = draft ?? uncontrolledMessage
+  const setMessage = (updater: string | ((prev: string) => string)) => {
+    const next = typeof updater === 'function' ? updater(message) : updater
+    if (onDraftChange !== undefined) onDraftChange(next)
+    else setUncontrolledMessage(next)
+  }
+  const { config: voiceConfig } = useVoiceConfig()
+  const { fieldProvenance } = useCaseAmbientState(caseId)
+  const flashingTurnId = useConsultationAmbientStore(state => state.flashingTurnByCaseId[caseId] ?? null)
+
+  const lastTextTurn = consultation.turns.findLast(turn => turn.kind === 'text')
+  const unanswered = lastTextTurn?.speaker === 'doctor'
+  const replyStatus = consultation.replyAttempt?.doctorTurnId === lastTextTurn?.id
+    ? consultation.replyAttempt?.status : undefined
+  const replyExecuting = unanswered && replyStatus === 'executing'
+  const optimisticMessage = action.pending && action.pendingMessage !== undefined
+    && !(unanswered && lastTextTurn.messageText === action.pendingMessage)
+    ? action.pendingMessage : undefined
 
   const submitDoctorQuestion = (rawText: string) => {
     const cleaned = rawText.trim()
@@ -303,6 +341,7 @@ export function ConsultationPage({
       {readOnly ? null : (
         <div className="flex shrink-0 flex-col gap-2">
           <ConsultationVoiceBar
+            capture={sharedCapture}
             caseId={caseId}
             compact={compact}
             disabled={false}

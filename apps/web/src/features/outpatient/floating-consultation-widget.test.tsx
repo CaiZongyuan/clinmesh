@@ -299,6 +299,107 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
     expect(pill.querySelector('[data-consultation-pill-recording-dot]')).toBeNull()
   })
 
+  it('C1 收起胶囊与 C2 展开悬浮窗共享同一语音采集与静音暂停状态，展开／收起不中断录音', async () => {
+    type MockSpeechResultEvent = {
+      resultIndex: number
+      results: ArrayLike<{ isFinal: boolean; 0?: { transcript: string } }>
+    }
+    let startCount = 0
+    let stopCount = 0
+    let abortCount = 0
+    let activeOnResult: ((event: MockSpeechResultEvent) => void) | null = null
+
+    class MockSharedSpeechRecognition {
+      lang = 'zh-CN'
+      continuous = false
+      interimResults = false
+      onstart: (() => void) | null = null
+      onresult: ((event: MockSpeechResultEvent) => void) | null = null
+      onerror: (() => void) | null = null
+      onend: (() => void) | null = null
+      start() {
+        startCount += 1
+        activeOnResult = this.onresult
+        this.onstart?.()
+      }
+      stop() {
+        stopCount += 1
+        this.onend?.()
+      }
+      abort() {
+        abortCount += 1
+      }
+    }
+
+    vi.stubGlobal('SpeechRecognition', MockSharedSpeechRecognition)
+    const user = userEvent.setup()
+    renderWidget(
+      <FloatingConsultationWidget
+        action={{ error: null, onAsk: vi.fn(), onRetry: vi.fn(), pending: false }}
+        caseId="case-shared-voice"
+        consultation={makeConsultation(2)}
+        documentUpdateCount={0}
+        locale="zh-CN"
+        messages={messages}
+        onOpenRecord={vi.fn()}
+        patientName="陈志远"
+        readOnly={false}
+      />,
+    )
+
+    // 1. Start recording in C1 pill and emit interim transcript
+    await user.click(screen.getByRole('button', { name: '开始诊室语音听写' }))
+    expect(startCount).toBe(1)
+    expect(stopCount + abortCount).toBe(0)
+    act(() => {
+      activeOnResult?.({
+        resultIndex: 0,
+        results: [{ isFinal: false, 0: { transcript: '请问胸闷持续多久了' } }],
+      })
+    })
+    expect(screen.getByRole('region', { name: '诊室问诊收起胶囊条' }).textContent).toContain('请问胸闷持续多久了')
+
+    // 2. Expand to C2 -> same live session stays active (no restart / no stop) with continuous button pressed & interim preserved
+    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    expect(startCount).toBe(1)
+    expect(stopCount + abortCount).toBe(0)
+    expect(screen.getByTestId('voice-continuous-btn').getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByTestId('voice-live-status').textContent).toContain('请问胸闷持续多久了')
+
+    // 3. Collapse back to C1 -> recording still active without interruption
+    await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
+    expect(startCount).toBe(1)
+    expect(stopCount + abortCount).toBe(0)
+    expect(screen.getByRole('region', { name: '诊室问诊收起胶囊条' }).getAttribute('data-recording')).toBe('true')
+
+    // 4. Stop in C1 -> stops shared stream; expand to C2 confirms continuous button is now off
+    await user.click(screen.getByRole('button', { name: '停止诊室语音听写' }))
+    expect(stopCount + abortCount).toBeGreaterThanOrEqual(1)
+    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    expect(screen.getByTestId('voice-continuous-btn').getAttribute('aria-pressed')).toBe('false')
+
+    // 5. Reverse direction: start continuous capture in C2 -> collapse to C1 -> C1 immediately reflects recording without teardown
+    const stopsBeforeC2Start = stopCount + abortCount
+    await user.click(screen.getByTestId('voice-continuous-btn'))
+    expect(startCount).toBe(2)
+    expect(screen.getByTestId('voice-continuous-btn').getAttribute('aria-pressed')).toBe('true')
+    await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
+    expect(stopCount + abortCount).toBe(stopsBeforeC2Start)
+    expect(screen.getByRole('region', { name: '诊室问诊收起胶囊条' }).getAttribute('data-recording')).toBe('true')
+    await user.click(screen.getByRole('button', { name: '停止诊室语音听写' }))
+
+    // 6. Privacy pause in C2 reflects in C1 pill and can be resumed from C1
+    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await user.click(screen.getByTestId('voice-pause-btn'))
+    expect(screen.getByTestId('voice-pause-btn').getAttribute('aria-pressed')).toBe('true')
+    await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
+    const resumeBtn = screen.getByRole('button', { name: '恢复诊室语音收音' })
+    expect(resumeBtn.getAttribute('data-voice-paused')).toBe('true')
+    await user.click(resumeBtn)
+    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    expect(screen.getByTestId('voice-pause-btn').getAttribute('aria-pressed')).toBe('false')
+  })
+
   it('传入 pillContainer 时将 C1 胶囊内嵌渲染至底部操作栏宿主容器且不生成浮层包装', () => {
     const host = document.createElement('div')
     document.body.append(host)

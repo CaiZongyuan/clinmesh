@@ -12,8 +12,10 @@ import {
   Maximize2Icon,
   MessagesSquareIcon,
   MicIcon,
+  MicOffIcon,
   Minimize2Icon,
   SquareIcon,
+  Volume2Icon,
 } from 'lucide-react'
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
@@ -23,7 +25,14 @@ import {
   useCaseAmbientState,
   useConsultationAmbientStore,
 } from '../../shell/consultation-ambient-store.ts'
-import { useVoiceCapture, useVoiceConfig, useVoiceSettings } from '../voice/index.ts'
+import {
+  useSpeechPlayback,
+  useVoiceCapture,
+  useVoiceConfig,
+  useVoiceSettings,
+  type UseSpeechPlaybackResult,
+  type UseVoiceCaptureResult,
+} from '../voice/index.ts'
 import { ConsultationPage, type ConsultationPageAction } from './consultation-page.tsx'
 import {
   clampFloatingConsultationRect,
@@ -62,7 +71,7 @@ function readViewport(): ViewportSize {
 function ConsultationCollapsedPill({
   action,
   ambientSyncing = false,
-  caseId,
+  capture,
   consultation,
   documentUpdateCount,
   inline = false,
@@ -71,10 +80,11 @@ function ConsultationCollapsedPill({
   onOpenRecord,
   patientName,
   readOnly,
+  speech,
 }: {
   action: ConsultationPageAction
   ambientSyncing?: boolean
-  caseId: string
+  capture: UseVoiceCaptureResult
   consultation: NonNullable<DoctorCaseDetail['consultation']>
   documentUpdateCount: number
   inline?: boolean
@@ -83,11 +93,9 @@ function ConsultationCollapsedPill({
   onOpenRecord: () => void
   patientName: string
   readOnly: boolean
+  speech: UseSpeechPlaybackResult
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
-  const { config: voiceConfig } = useVoiceConfig()
-  const voiceSettings = useVoiceSettings()
-  const setDraft = useFloatingConsultationStore(state => state.setDraft)
 
   const lastTextTurn = consultation.turns.findLast(turn => turn.kind === 'text')
   const unanswered = lastTextTurn?.speaker === 'doctor'
@@ -96,25 +104,10 @@ function ConsultationCollapsedPill({
   const replyExecuting = unanswered && replyStatus === 'executing'
   const lastPatientTurn = consultation.turns.findLast(turn => turn.speaker === 'patient' && turn.kind === 'text')
 
-  const capture = useVoiceCapture({
-    sttProvider: voiceConfig.sttProvider,
-    locale,
-    resetKey: caseId,
-    deviceId: voiceSettings.selectedDeviceId,
-    disabled: readOnly,
-    onFinal: transcript => {
-      const cleaned = transcript.trim()
-      if (cleaned.length === 0) return
-      if (!action.pending && !unanswered) {
-        action.onAsk(cleaned)
-      } else {
-        const current = useFloatingConsultationStore.getState().draftsByCaseId[caseId] ?? ''
-        setDraft(caseId, current.trim().length > 0 ? `${current.trim()} ${cleaned}` : cleaned)
-      }
-    },
-  })
-
-  const voiceActive = capture.isListening || capture.status === 'connecting' || capture.status === 'committing'
+  const voiceActive = capture.isListening
+    || capture.status === 'connecting'
+    || capture.status === 'holding'
+    || capture.status === 'committing'
   const clampedLevel = Math.min(1, Math.max(0, capture.level))
   const recordingStyle: (CSSProperties & { '--voice-level'?: string }) | undefined = voiceActive
     ? { '--voice-level': clampedLevel.toFixed(3) }
@@ -122,7 +115,10 @@ function ConsultationCollapsedPill({
 
   let previewText: string
   let previewTone = 'text-muted-foreground'
-  if (voiceActive || capture.interimText.length > 0) {
+  if (capture.isPaused) {
+    previewText = zh ? '已暂停收音 · 麦克风已关闭（点击右侧恢复）' : 'Microphone paused — click to resume'
+    previewTone = 'text-warning'
+  } else if (voiceActive || capture.interimText.length > 0) {
     previewText = capture.interimText.length > 0
       ? capture.interimText
       : (zh ? '正在听写医生语音…' : 'Listening for clinician speech…')
@@ -130,6 +126,9 @@ function ConsultationCollapsedPill({
   } else if (capture.error !== null) {
     previewText = capture.error
     previewTone = 'text-destructive'
+  } else if (speech.isSpeaking) {
+    previewText = zh ? '正在朗读患者回复…' : 'Reading patient reply aloud…'
+    previewTone = 'text-info'
   } else if (action.pending || replyExecuting) {
     previewText = zh ? '患者正在输入回复…' : 'Patient is typing a reply…'
     previewTone = 'text-info'
@@ -209,28 +208,56 @@ function ConsultationCollapsedPill({
           </Button>
         ) : null}
 
+        {speech.isSpeaking ? (
+          <Button
+            aria-label={zh ? '停止当前患者朗读' : 'Stop patient speech'}
+            className="rounded-full gap-1"
+            data-consultation-pill-stop-speech=""
+            onClick={speech.interrupt}
+            size="xs"
+            type="button"
+            variant="outline"
+          >
+            <Volume2Icon aria-hidden="true" className="size-3 text-info" />
+            <span>{zh ? '打断' : 'Mute'}</span>
+          </Button>
+        ) : null}
+
         {readOnly ? null : (
           <Button
-            aria-label={voiceActive ? (zh ? '停止诊室语音听写' : 'Stop consultation dictation') : (zh ? '开始诊室语音听写' : 'Start consultation dictation')}
+            aria-label={capture.isPaused
+              ? (zh ? '恢复诊室语音收音' : 'Resume consultation microphone')
+              : voiceActive
+                ? (zh ? '停止诊室语音听写' : 'Stop consultation dictation')
+                : (zh ? '开始诊室语音听写' : 'Start consultation dictation')}
             aria-pressed={voiceActive}
             className={cn(
               'rounded-full gap-1',
               voiceActive && 'border-info/60 bg-info/15 text-info ring-2 ring-info/30 hover:bg-info/20 hover:text-info',
             )}
             data-consultation-pill-voice=""
-            disabled={capture.isPaused}
+            data-voice-paused={capture.isPaused ? 'true' : 'false'}
             onClick={() => {
-              if (voiceActive) capture.stop()
+              if (capture.isPaused) capture.togglePause()
+              else if (voiceActive) capture.stop()
               else void capture.startContinuous()
             }}
             size="xs"
             type="button"
-            variant="outline"
+            variant={capture.isPaused ? 'secondary' : 'outline'}
           >
-            {voiceActive
-              ? <SquareIcon aria-hidden="true" className="size-3 fill-current" />
-              : <MicIcon aria-hidden="true" className="size-3.5" />}
-            <span>{voiceActive ? (zh ? '停止' : 'Stop') : (zh ? '语音' : 'Voice')}</span>
+            {capture.isPaused
+              ? <MicOffIcon aria-hidden="true" className="size-3.5" />
+              : voiceActive
+                ? <SquareIcon aria-hidden="true" className="size-3 fill-current" />
+                : <MicIcon aria-hidden="true" className="size-3.5" />}
+            <span>
+              {capture.isPaused
+                ? (zh ? '已暂停' : 'Paused')
+                : voiceActive
+                  ? (zh ? '停止' : 'Stop')
+                  : (zh ? '语音' : 'Voice')}
+            </span>
           </Button>
         )}
 
@@ -403,6 +430,64 @@ export function FloatingConsultationWidget({
     ? consultation.replyAttempt?.status : undefined
   const replyExecuting = unanswered && replyStatus === 'executing'
 
+  // Single shared voice capture & patient TTS playback controller owned by FloatingConsultationWidget
+  // so expanding / collapsing between C1 pill and C2 window never resets or tears down live audio.
+  const { config: voiceConfig } = useVoiceConfig()
+  const voiceSettings = useVoiceSettings()
+  const speech = useSpeechPlayback({
+    ttsProvider: voiceConfig.ttsProvider,
+    locale,
+    resetKey: caseId,
+  })
+  const capture = useVoiceCapture({
+    sttProvider: voiceConfig.sttProvider,
+    locale,
+    resetKey: caseId,
+    deviceId: voiceSettings.selectedDeviceId,
+    disabled: readOnly,
+    onSpeechStart: speech.interrupt,
+    onFinal: transcript => {
+      const cleaned = transcript.trim()
+      if (cleaned.length === 0) return
+      if (!action.pending && !unanswered) {
+        speech.interrupt()
+        action.onAsk(cleaned)
+      } else {
+        const current = useFloatingConsultationStore.getState().draftsByCaseId[caseId] ?? ''
+        setDraft(caseId, current.trim().length > 0 ? `${current.trim()} ${cleaned}` : cleaned)
+      }
+    },
+  })
+
+  // Auto-speak newly arrived patient replies across both C1 collapsed and C2 expanded states.
+  const knownTurnIdsRef = useRef<Set<string> | null>(null)
+  const knownCaseIdRef = useRef<string>(caseId)
+  const speakRef = useRef(speech.speak)
+  useEffect(() => { speakRef.current = speech.speak }, [speech.speak])
+
+  useEffect(() => {
+    if (knownCaseIdRef.current !== caseId || knownTurnIdsRef.current === null) {
+      knownCaseIdRef.current = caseId
+      knownTurnIdsRef.current = new Set(consultation.turns.map(turn => turn.id))
+      return
+    }
+    const known = knownTurnIdsRef.current
+    const newlyArrivedPatientTurns = consultation.turns.filter(
+      turn => !known.has(turn.id) && turn.speaker === 'patient' && turn.kind === 'text',
+    )
+    for (const turn of consultation.turns) {
+      known.add(turn.id)
+    }
+    const latestNew = newlyArrivedPatientTurns.at(-1)
+    if (latestNew !== undefined && voiceSettings.autoSpeakPatient && !readOnly) {
+      void speakRef.current(latestNew.id, latestNew.messageText, {
+        patientGender,
+        patientBirthDate,
+        silentOnUnsupported: true,
+      })
+    }
+  }, [caseId, consultation.turns, patientBirthDate, patientGender, readOnly, voiceSettings.autoSpeakPatient])
+
   const portalTarget = resolvePortalContainer(portalContainer)
     ?? anchorRef.current?.ownerDocument.body
     ?? (typeof document === 'undefined' ? undefined : document.body)
@@ -417,7 +502,7 @@ export function FloatingConsultationWidget({
     <ConsultationCollapsedPill
       action={action}
       ambientSyncing={ambientSyncing}
-      caseId={caseId}
+      capture={capture}
       consultation={consultation}
       documentUpdateCount={documentUpdateCount}
       inline={pillContainer !== undefined}
@@ -426,6 +511,7 @@ export function FloatingConsultationWidget({
       onOpenRecord={onOpenRecord}
       patientName={patientName}
       readOnly={readOnly}
+      speech={speech}
     />
   )
 
@@ -594,6 +680,7 @@ export function FloatingConsultationWidget({
               patientGender={patientGender}
               patientName={patientName}
               readOnly={readOnly}
+              sharedVoice={{ capture, speech }}
             />
           </div>
 
