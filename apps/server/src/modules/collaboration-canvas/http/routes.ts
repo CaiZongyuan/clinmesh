@@ -10,12 +10,20 @@ import { streamSSE } from 'hono/streaming'
 import { z } from 'zod'
 import { apiErrorBody, invalidInputResponse } from '../../../http/http-helpers.ts'
 import {
+  DeploymentPolicyError,
+  type DeploymentPolicyGuard,
+} from '../../../kernel/index.ts'
+import {
   AgentSessionError,
   OpenArtifactServiceError,
   type AgentRuntimePort,
   type AgentSessionActor,
 } from '../../agent-runtime/ports.ts'
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
+import {
+  assertCollaborationCanvasExportAllowed,
+  assertCollaborationCanvasWriteOutAllowed,
+} from '../application/canvas-egress.ts'
 import type { CollaborationCanvasPort } from '../ports.ts'
 
 const openArtifactIdParamSchema = z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/)
@@ -31,6 +39,20 @@ function collaborationCanvasErrorResponse(
   if (error instanceof IdentityError) {
     return context.json(apiErrorBody(context, error.code, error.message), error.status)
   }
+  if (error instanceof DeploymentPolicyError) {
+    const base = apiErrorBody(context, error.code, error.message)
+    return context.json({
+      ...base,
+      error: {
+        ...base.error,
+        details: {
+          policyKey: error.policyKey,
+          worldMode: error.worldMode,
+          ...(error.roleCode === undefined ? {} : { roleCode: error.roleCode }),
+        },
+      },
+    }, error.status)
+  }
   if (error instanceof AgentSessionError) {
     return context.json(apiErrorBody(context, error.code, error.message), error.status)
   }
@@ -44,11 +66,12 @@ export interface CollaborationCanvasRouterDeps {
   readonly identity: IdentityPort
   readonly agentRuntime: AgentRuntimePort
   readonly openArtifact: CollaborationCanvasPort
+  readonly deploymentPolicy?: DeploymentPolicyGuard | undefined
 }
 
 export function createCollaborationCanvasRouter(deps: CollaborationCanvasRouterDeps): Hono {
   const router = new Hono()
-  const { identity, agentRuntime, openArtifact } = deps
+  const { identity, agentRuntime, openArtifact, deploymentPolicy } = deps
   const { agentSessions } = agentRuntime
 
   const resolveAgentActor = async (context: Context): Promise<AgentSessionActor> => {
@@ -199,8 +222,13 @@ export function createCollaborationCanvasRouter(deps: CollaborationCanvasRouterD
       identity.assertTrustedMutation(context.req.raw.headers)
       const actor = await resolveAgentActor(context)
       const id = openArtifactIdParamSchema.parse(context.req.param('id'))
+      assertCollaborationCanvasExportAllowed({
+        operation: 'artifact.open',
+        artifactId: id,
+        roleCode: actor.roleCode,
+      }, deploymentPolicy)
       await assertArtifactOwned(actor, id, { startIfStopped: true })
-      return context.json(await openArtifact.openArtifact(id))
+      return context.json(await openArtifact.openArtifact(id, { roleCode: actor.roleCode }))
     } catch (error) {
       return collaborationCanvasErrorResponse(context, error, 'The Open Artifact identifier is invalid')
     }
@@ -213,6 +241,11 @@ export function createCollaborationCanvasRouter(deps: CollaborationCanvasRouterD
       const actor = await resolveAgentActor(context)
       const id = openArtifactIdParamSchema.parse(context.req.param('id'))
       const patch = updateOpenArtifactMetadataRequestSchema.parse(await context.req.json())
+      assertCollaborationCanvasWriteOutAllowed({
+        operation: 'artifact.update-metadata',
+        artifactId: id,
+        roleCode: actor.roleCode,
+      }, deploymentPolicy)
       await assertArtifactOwned(actor, id, { startIfStopped: true })
       const artifact = await openArtifact.updateArtifactMetadata(id, patch)
       return context.json({ artifact })
@@ -227,6 +260,11 @@ export function createCollaborationCanvasRouter(deps: CollaborationCanvasRouterD
       identity.assertTrustedMutation(context.req.raw.headers)
       const actor = await resolveAgentActor(context)
       const id = openArtifactIdParamSchema.parse(context.req.param('id'))
+      assertCollaborationCanvasWriteOutAllowed({
+        operation: 'artifact.delete',
+        artifactId: id,
+        roleCode: actor.roleCode,
+      }, deploymentPolicy)
       await assertArtifactOwned(actor, id, { startIfStopped: true })
       return context.json(await openArtifact.deleteArtifact(id))
     } catch (error) {
@@ -239,8 +277,13 @@ export function createCollaborationCanvasRouter(deps: CollaborationCanvasRouterD
       const actor = await resolveAgentActor(context)
       const id = openArtifactIdParamSchema.parse(context.req.param('id'))
       const version = context.req.query('v')
+      assertCollaborationCanvasExportAllowed({
+        operation: 'artifact.thumbnail',
+        artifactId: id,
+        roleCode: actor.roleCode,
+      }, deploymentPolicy)
       await assertArtifactOwned(actor, id, { startIfStopped: false })
-      const thumb = await openArtifact.fetchArtifactThumbnail(id, version)
+      const thumb = await openArtifact.fetchArtifactThumbnail(id, version, { roleCode: actor.roleCode })
       if (!thumb) {
         return context.json({ error: 'No thumbnail available' }, 404)
       }

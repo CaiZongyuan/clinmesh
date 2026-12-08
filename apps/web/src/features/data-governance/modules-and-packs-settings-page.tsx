@@ -827,6 +827,13 @@ export function ModulesAndPacksSettingsPage({
     if (isModuleToggleLocked(mod)) {
       return
     }
+    if (
+      nextChecked
+      && mod.id === 'collaboration-canvas'
+      && serverDeploymentPolicy?.pluginWriteBusinessDb === false
+    ) {
+      return
+    }
     if (!nextChecked) {
       const check = evaluateModuleToggleOff(modules, effectiveDraft, mod.id)
       if (!check.canDisable) {
@@ -1393,6 +1400,9 @@ export function ModulesAndPacksSettingsPage({
                         const isCore = mod.tier === 'core'
                         const isRequiredDomain = mod.tier === 'domain'
                         const isLocked = isModuleToggleLocked(mod)
+                        const isBlockedByWritePolicy = mod.id === 'collaboration-canvas'
+                          && !checked
+                          && serverDeploymentPolicy?.pluginWriteBusinessDb === false
                         const label = MODULE_LABELS[mod.id]
                         const pendingChange = activeBootSet.has(mod.id) !== checked
                         const isHighlighted = focusedModule !== null && (
@@ -1448,6 +1458,11 @@ export function ModulesAndPacksSettingsPage({
                                     <LockIcon aria-hidden="true" className="size-3" />
                                     {zh ? '未安装' : 'Not installed'}
                                   </Badge>
+                                ) : isBlockedByWritePolicy ? (
+                                  <Badge data-testid={`module-policy-blocked-badge-${mod.id}`} variant="outline">
+                                    <LockIcon aria-hidden="true" className="size-3" />
+                                    {zh ? '已被部署策略关闭' : 'Blocked by policy'}
+                                  </Badge>
                                 ) : !mod.implementedInModuleHost ? (
                                   <Badge data-testid={`module-lock-badge-${mod.id}`} variant="secondary">
                                     <LockIcon aria-hidden="true" className="size-3" />
@@ -1475,6 +1490,13 @@ export function ModulesAndPacksSettingsPage({
                               <p className="text-xs leading-relaxed text-muted-foreground">
                                 {mod.summary}
                               </p>
+                              {isBlockedByWritePolicy ? (
+                                <p className="text-[11px] text-warning" data-testid={`module-policy-blocked-hint-${mod.id}`}>
+                                  {zh
+                                    ? '开启协作画布前须在部署策略中允许「插件把数据写出业务库」（当前已被部署策略关闭）。'
+                                    : 'Enabling collaboration-canvas requires allowing "Plugin write-out of business DB" in Deployment Policy.'}
+                                </p>
+                              ) : null}
 
                               {/* Topological Dependency Chips */}
                               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5 text-[11px]">
@@ -1529,7 +1551,7 @@ export function ModulesAndPacksSettingsPage({
                                 aria-label={zh ? `启用模块 ${mod.id}` : `Enable module ${mod.id}`}
                                 checked={checked}
                                 data-testid={`module-switch-${mod.id}`}
-                                disabled={isLocked || saveProfileMutation.isPending || isRestartBusy}
+                                disabled={isLocked || isBlockedByWritePolicy || saveProfileMutation.isPending || isRestartBusy}
                                 onCheckedChange={(next) => handleToggleModule(mod, next)}
                               />
                             </div>

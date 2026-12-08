@@ -1,4 +1,8 @@
-import type { ModuleDefinition } from '../../kernel/index.ts'
+import {
+  DEPLOYMENT_POLICY_PORT,
+  type DeploymentPolicyGuard,
+  type ModuleDefinition,
+} from '../../kernel/index.ts'
 import {
   AGENT_RUNTIME_PORT,
   type AgentCollaborationCanvasBridgePort,
@@ -19,6 +23,7 @@ import {
 export interface CreateCollaborationCanvasModuleOptions {
   readonly openArtifact?: OpenArtifactServiceOptions | undefined
   readonly trustedOrigins?: readonly string[] | undefined
+  readonly deploymentPolicy?: DeploymentPolicyGuard | undefined
   readonly reportRuntimeError?: ((input: { readonly error: unknown; readonly scope: string }) => void) | undefined
   readonly collaborationCanvas?: CollaborationCanvasPort | undefined
 }
@@ -42,10 +47,14 @@ export function createCollaborationCanvasModule(
     register(context) {
       const identity = context.ports.resolve(IDENTITY_PORT)
       const agentRuntime = context.ports.resolve(AGENT_RUNTIME_PORT)
+      const deploymentPolicy = options.deploymentPolicy
+        ?? context.deploymentPolicy
+        ?? context.ports.tryResolve(DEPLOYMENT_POLICY_PORT)
       const reportError = options.reportRuntimeError ?? (() => {})
 
       const canvasService: CollaborationCanvasPort = options.collaborationCanvas ?? new OpenArtifactService({
         trustedOrigins: options.trustedOrigins,
+        deploymentPolicy,
         onReport: (_scope, error) => reportError({ error, scope: 'collaboration-canvas' }),
         ...options.openArtifact,
       })
@@ -58,6 +67,7 @@ export function createCollaborationCanvasModule(
         identity,
         agentRuntime,
         openArtifact: canvasService,
+        ...(deploymentPolicy === undefined ? {} : { deploymentPolicy }),
       }))
 
       let linkedAgentRuntime: AgentRuntimePort | undefined

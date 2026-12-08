@@ -11,10 +11,14 @@ import { useQuery } from '@tanstack/react-query'
 import { CircleAlertIcon, DownloadIcon, InfoIcon, RefreshCwIcon, SearchIcon, SparklesIcon } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { getSyntheticPatientProfiles, getWorkspaceClock, searchPatients, workspaceClockQueryKey } from '../../shell/api-client.ts'
+import { useRuntimeCapabilities } from '../../shell/runtime-capabilities.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, ROLE_MESSAGE_KEYS, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { useChatHandoffStore } from '../../shell/spaces/chat-handoff.ts'
-import { assertClinicalResearchCsvExportAllowed } from './clinical-research-egress.ts'
+import {
+  assertClinicalResearchCsvExportAllowed,
+  isClinicalResearchCsvExportAllowed,
+} from './clinical-research-egress.ts'
 
 type GenderFilter = 'all' | 'male' | 'female'
 
@@ -67,6 +71,9 @@ export function ResearchSpace({
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [genderFilter, setGenderFilter] = useState<GenderFilter>('all')
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [exportPolicyError, setExportPolicyError] = useState<string | null>(null)
+  const capabilitiesQuery = useRuntimeCapabilities()
+  const csvExportAllowed = isClinicalResearchCsvExportAllowed(capabilitiesQuery.data)
 
   useEffect(() => {
     const trimmed = searchText.trim()
@@ -152,11 +159,22 @@ export function ResearchSpace({
 
   const exportRowsCsv = (rowsToExport: readonly CohortRow[]) => {
     if (searchPending || rowsToExport.length === 0) return
-    assertClinicalResearchCsvExportAllowed({
-      workspaceId: session.actor.workspaceId,
-      roleCode: session.actor.roleCode,
-      rowCount: rowsToExport.length,
-    })
+    try {
+      assertClinicalResearchCsvExportAllowed({
+        workspaceId: session.actor.workspaceId,
+        roleCode: session.actor.roleCode,
+        rowCount: rowsToExport.length,
+        capabilities: capabilitiesQuery.data,
+      })
+    } catch (error) {
+      setExportPolicyError(
+        error instanceof Error
+          ? error.message
+          : (zh ? '导出到本机文件已被部署策略关闭。' : 'Local file export is closed by deployment policy.'),
+      )
+      return
+    }
+    setExportPolicyError(null)
     const header = ['PatientID', 'Identifier', 'Name', 'Gender', 'BirthDate', 'Age']
     const lines = [
       header.join(','),
@@ -276,6 +294,22 @@ export function ResearchSpace({
             </Alert>
           ) : null}
 
+          {(!csvExportAllowed || exportPolicyError !== null) ? (
+            <Alert data-testid="research-export-policy-disabled-alert">
+              <InfoIcon aria-hidden="true" />
+              <AlertTitle>
+                {zh ? '临床科研导出 CSV 已被部署策略关闭' : 'Clinical research CSV export closed by deployment policy'}
+              </AlertTitle>
+              <AlertDescription className="text-xs">
+                {exportPolicyError ?? (
+                  zh
+                    ? '导出到本机文件已被部署策略关闭（当前岗位不在允许导出白名单内），导出 CSV 按钮已禁灰。'
+                    : 'Local file export is closed by deployment policy for the current role; CSV export buttons are disabled.'
+                )}
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
           {/* KPI Row */}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <Card>
@@ -354,9 +388,13 @@ export function ResearchSpace({
                 renderBatchActions={(selectedRows, clear) => (
                   <>
                     <Button
-                      disabled={searchPending || selectedRows.length === 0}
+                      data-testid="research-export-selected-csv-btn"
+                      disabled={searchPending || selectedRows.length === 0 || !csvExportAllowed}
                       onClick={() => exportRowsCsv(selectedRows)}
                       size="xs"
+                      title={csvExportAllowed
+                        ? undefined
+                        : (zh ? '导出到本机文件已被部署策略关闭' : 'Local file export is closed by deployment policy')}
                       type="button"
                       variant="outline"
                     >
@@ -424,9 +462,12 @@ export function ResearchSpace({
                     </Button>
                     <Button
                       data-testid="research-export-csv-btn"
-                      disabled={cohortActionsDisabled}
+                      disabled={cohortActionsDisabled || !csvExportAllowed}
                       onClick={() => exportRowsCsv(cohortRows)}
                       size="sm"
+                      title={csvExportAllowed
+                        ? undefined
+                        : (zh ? '导出到本机文件已被部署策略关闭' : 'Local file export is closed by deployment policy')}
                       type="button"
                       variant="outline"
                     >

@@ -1,6 +1,7 @@
 import { RemoteVisibilityViolationError } from '@clinmesh/data-foundation/distribution'
 import type { DiscoveredPackRecord, InstalledPackRecord } from '@clinmesh/data-foundation/packs'
 import { z } from 'zod'
+import type { DeploymentPolicyGuard } from '../../../kernel/index.ts'
 import {
   DataGovernanceError,
   type DataGovernancePort,
@@ -96,15 +97,18 @@ function sanitizeRemoteTestError(error: unknown): string {
 export interface RemoteDistributionServiceOptions {
   readonly dataGovernance: DataGovernancePort
   readonly hospitalCatalog: HospitalCatalogPort
+  readonly deploymentPolicy?: DeploymentPolicyGuard | undefined
 }
 
 export class RemoteDistributionService implements RemoteDistributionPort {
   readonly #dataGovernance: DataGovernancePort
   readonly #hospitalCatalog: HospitalCatalogPort
+  readonly #deploymentPolicy: DeploymentPolicyGuard | undefined
 
   constructor(options: RemoteDistributionServiceOptions) {
     this.#dataGovernance = options.dataGovernance
     this.#hospitalCatalog = options.hospitalCatalog
+    this.#deploymentPolicy = options.deploymentPolicy
   }
 
   #requireRemoteHost(): RemoteDistributionHostSupport {
@@ -233,7 +237,7 @@ export class RemoteDistributionService implements RemoteDistributionPort {
       packId: input.packId,
       version: input.version,
       bundleDir: input.bundleDir,
-    })
+    }, this.#deploymentPolicy)
     const host = this.#requireRemoteHost()
     try {
       if (input.bundleDir !== undefined) {
@@ -311,7 +315,7 @@ export class RemoteDistributionService implements RemoteDistributionPort {
       packId: input.packId,
       version: input.version,
       downloadMedia: input.downloadMedia,
-    })
+    }, this.#deploymentPolicy)
     try {
       const installed = await this.#dataGovernance.packManager.installFromRemote({
         remoteId,

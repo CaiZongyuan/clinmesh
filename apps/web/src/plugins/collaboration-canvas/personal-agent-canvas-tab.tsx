@@ -15,6 +15,10 @@ import {
   SquareIcon,
   Trash2Icon,
 } from 'lucide-react'
+import {
+  isDeploymentPolicyAllowedInMatrix,
+  useRuntimeCapabilities,
+} from '../../shell/runtime-capabilities.ts'
 import { useChatHandoffStore } from '../../shell/spaces/chat-handoff.ts'
 import type { PersonalAgentCanvasTabProps } from '../../shell/plugin-contracts.ts'
 import {
@@ -56,6 +60,9 @@ export function PersonalAgentCanvasTab({
     staleTime: 15_000,
     retry: false,
   })
+  const capabilitiesQuery = useRuntimeCapabilities()
+  const pluginWriteAllowed = isDeploymentPolicyAllowedInMatrix(capabilitiesQuery.data, 'plugin-write-business-db')
+  const localFileExportAllowed = isDeploymentPolicyAllowedInMatrix(capabilitiesQuery.data, 'local-file-export')
 
   const startOpenArtifactMutation = useMutation({
     mutationFn: () => startOpenArtifactDaemon(),
@@ -136,9 +143,12 @@ export function PersonalAgentCanvasTab({
               {oaStatus?.daemonState !== 'connected' ? (
                 <Button
                   data-testid="studio-enable-start"
-                  disabled={startOpenArtifactMutation.isPending || oaStatus?.runtimeAvailable === false}
+                  disabled={startOpenArtifactMutation.isPending || oaStatus?.runtimeAvailable === false || !pluginWriteAllowed}
                   onClick={() => startOpenArtifactMutation.mutate()}
                   size="xs"
+                  title={pluginWriteAllowed
+                    ? undefined
+                    : (zh ? '插件把数据写出业务库已被部署策略关闭' : 'Plugin write-out is closed by deployment policy')}
                   type="button"
                 >
                   <PlayIcon aria-hidden="true" className="size-3" />
@@ -178,6 +188,31 @@ export function PersonalAgentCanvasTab({
             </div>
           </div>
         </CardHeader>
+        {(!pluginWriteAllowed || !localFileExportAllowed) ? (
+          <CardContent className="space-y-2 pt-0">
+            {!pluginWriteAllowed ? (
+              <Alert data-testid="canvas-write-policy-blocked-alert">
+                <CircleAlertIcon aria-hidden="true" />
+                <AlertDescription className="text-xs">
+                  {zh
+                    ? '插件把数据写出业务库已被部署策略关闭，已禁灰协作画布启用、新建与修改操作。'
+                    : 'Plugin write-out of business DB is closed by deployment policy; enabling, creating, and modifying Canvas items are disabled.'}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+            {!localFileExportAllowed ? (
+              <Alert data-testid="canvas-export-policy-blocked-alert">
+                <CircleAlertIcon aria-hidden="true" />
+                <AlertDescription className="text-xs">
+                  {zh
+                    ? '导出到本机文件已被部署策略关闭，已禁灰协作画布导出与打开视图入口。'
+                    : 'Local file export is closed by deployment policy; opening and exporting Canvas views are disabled.'}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+          </CardContent>
+        ) : null}
+
         {(startOpenArtifactMutation.isError || oaStatus?.daemonError) ? (
           <CardContent className="pt-0">
             <Alert variant="destructive">
@@ -232,7 +267,9 @@ export function PersonalAgentCanvasTab({
                   </p>
                   <div className="mt-auto flex items-center justify-end pt-1">
                     <Button
+                      disabled={!pluginWriteAllowed}
                       onClick={() => {
+                        if (!pluginWriteAllowed) return
                         if (!oaStatus?.config.enabled) {
                           void startOpenArtifactMutation.mutateAsync().catch(() => undefined)
                         }
@@ -244,6 +281,9 @@ export function PersonalAgentCanvasTab({
                         onNavigate('/chat')
                       }}
                       size="xs"
+                      title={pluginWriteAllowed
+                        ? undefined
+                        : (zh ? '插件把数据写出业务库已被部署策略关闭' : 'Plugin write-out is closed by deployment policy')}
                       type="button"
                       variant="outline"
                     >
@@ -292,7 +332,7 @@ export function PersonalAgentCanvasTab({
               return (
                 <Card className="flex flex-col overflow-hidden" key={item.id}>
                   <div className="relative flex aspect-[2/1] w-full items-center justify-center overflow-hidden border-b bg-muted/40">
-                    {item.hasThumbnail ? (
+                    {item.hasThumbnail && localFileExportAllowed ? (
                       <img
                         alt={item.title}
                         className="size-full object-cover"
@@ -325,9 +365,12 @@ export function PersonalAgentCanvasTab({
                       <div className="flex items-center gap-1">
                         <Button
                           aria-label={item.pinned ? (zh ? '取消置顶' : 'Unpin') : (zh ? '置顶' : 'Pin')}
-                          disabled={pinOpenArtifactMutation.isPending}
+                          disabled={pinOpenArtifactMutation.isPending || !pluginWriteAllowed}
                           onClick={() => pinOpenArtifactMutation.mutate({ id: item.id, pinned: !item.pinned })}
                           size="icon-xs"
+                          title={pluginWriteAllowed
+                            ? undefined
+                            : (zh ? '插件把数据写出业务库已被部署策略关闭' : 'Plugin write-out is closed by deployment policy')}
                           type="button"
                           variant={item.pinned ? 'secondary' : 'ghost'}
                         >
@@ -335,9 +378,12 @@ export function PersonalAgentCanvasTab({
                         </Button>
                         <Button
                           aria-label={zh ? `删除 ${item.title}` : `Delete ${item.title}`}
-                          disabled={deleteOpenArtifactMutation.isPending}
+                          disabled={deleteOpenArtifactMutation.isPending || !pluginWriteAllowed}
                           onClick={() => deleteOpenArtifactMutation.mutate(item.id)}
                           size="icon-xs"
+                          title={pluginWriteAllowed
+                            ? undefined
+                            : (zh ? '插件把数据写出业务库已被部署策略关闭' : 'Plugin write-out is closed by deployment policy')}
                           type="button"
                           variant="ghost"
                         >
@@ -345,7 +391,10 @@ export function PersonalAgentCanvasTab({
                         </Button>
                       </div>
                       <Button
+                        data-testid={`oa-open-artifact-${item.id}`}
+                        disabled={!localFileExportAllowed}
                         onClick={() => {
+                          if (!localFileExportAllowed) return
                           setChatHandoff({
                             sessionId: item.sessionId,
                             draft: null,
@@ -361,6 +410,9 @@ export function PersonalAgentCanvasTab({
                           onNavigate('/chat')
                         }}
                         size="xs"
+                        title={localFileExportAllowed
+                          ? undefined
+                          : (zh ? '导出到本机文件已被部署策略关闭' : 'Local file export is closed by deployment policy')}
                         type="button"
                         variant="outline"
                       >

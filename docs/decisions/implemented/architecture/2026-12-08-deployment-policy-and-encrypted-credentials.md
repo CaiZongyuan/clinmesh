@@ -20,7 +20,7 @@ Status: implemented
    - 同步更新 [clinmesh-administrator/SKILL.md](../../../../apps/cli/skills/clinmesh-administrator/SKILL.md)。
 2. **L0 内核 `DeploymentPolicyService` 复用守卫与外发拦截**：
    - 新增 [deployment-policy.ts](../../../../apps/server/src/kernel/deployment-policy.ts)，通过 `ModuleKernelServices.deploymentPolicy` 与 `DEPLOYMENT_POLICY_PORT` 向 L1–L4 及可选插件提供统一守卫接口（`isAllowed`、`assertAllowed`、`isLlmEndpointAllowed`、`assertLlmEndpointAllowed`、`toCapabilityMatrixItems`），拦截时统一抛出 `DeploymentPolicyError`（HTTP `403`，`code: 'DEPLOYMENT_POLICY_DISABLED'`）。
-   - 已接入 6 处外发调用点：院外大模型（保留 `ByokSsrfGuard` 地址白名单并放行 `CLINMESH_ON_PREM_LLM_ENDPOINTS` 登记的院内端点）、云语音与浏览器语音识别（服务端 TTS/STT 与前端 `SpeechRecognition`/`speechSynthesis` 同步阻断）、BYOK 凭据录入与回合、读取本机 CLI 凭证、签发外部智能体授权、会话与产物导出到本机文件（含 `localFileExportAllowedRoles` 按角色例外）。`plugin-write-business-db`、`remote-distribution` 及科研 CSV / 画布导出复用同一 `DEPLOYMENT_POLICY_PORT` 守卫供后续插件迁移票接入。
+   - 全部 8 项部署策略外发调用点均已接入守卫：院外大模型（保留 `ByokSsrfGuard` 地址白名单并放行 `CLINMESH_ON_PREM_LLM_ENDPOINTS` 登记的院内端点）、云语音与浏览器语音识别（服务端 TTS/STT 与前端 `SpeechRecognition`/`speechSynthesis` 同步阻断）、远端分发推送与拉取（`remote-distribution` 插件推拉接口与前端设置页）、本机文件导出（会话、产物、协作画布打开/缩略图/导出工具与临床科研 CSV 导出，均支持 `localFileExportAllowedRoles` 按角色例外）、插件写出业务库（`collaboration-canvas` 插件写库调用点及 `PUT /api/assembly/v1/profile` 开启前置校验）、BYOK 凭据录入与回合、读取本机 CLI 凭证、签发外部智能体授权；`ModuleHost.boot` 在正常启动与安全模式回滚中均完整保留 `deploymentPolicy`。
 3. **服务端独立加密凭据存储与主密钥轮换**：
    - 新增 [credential-store.ts](../../../../apps/server/src/kernel/credential-store.ts) 与 [credentials-cli.ts](../../../../apps/server/src/credentials-cli.ts)（`pnpm credentials:reencrypt`），以 AES-256-GCM + HKDF-SHA256 加密存储个人模型/语音密钥至 `.data/server-credentials.enc.json`（与 SQLite、`runtime-assembly.json` 物理分离，原子写盘 `0600`）。
    - `sandbox` 缺失 `CLINMESH_CREDENTIAL_MASTER_KEY` 时自动生成 `.data/.dev-credential-master-key`（`0600`）；`live` 缺失主密钥时在需要解密的模块 `start()` 阶段以 `CREDENTIAL_MASTER_KEY_REQUIRED` 拒绝启动。轮换主密钥通过 `CLINMESH_CREDENTIAL_MASTER_KEY` + `CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS` 按条目 `keyVersion` 兼容旧密文、用新密钥写新密文，并由 `reencrypt` 命令完成全量重加密；密钥不匹配抛出 `CREDENTIAL_MASTER_KEY_MISMATCH` 且不删改原文件，响应/日志/报错零明文泄露。
@@ -38,4 +38,4 @@ Status: implemented
 
 - 历史 v2 `runtime-assembly.json` 无需升级版本号即可无缝读取默认部署策略；管理员修改策略走高危审计命令且即时生效。
 - 浏览器不再持久化任何模型/语音 API Key，旧版本升级后残留密钥自动清理；`live` 环境缺少主密钥时安全拒绝启动需解密能力。
-- 后续插件化迁移（如画布、远端分发与科研 CSV 导出）可直接注入 `DEPLOYMENT_POLICY_PORT` 调用 `assertAllowed(...)` 复用同一策略与 `DEPLOYMENT_POLICY_DISABLED` 合同，无需重复实现策略判定。
+- 协作画布写库与导出、远端分发推送与拉取及临床科研 CSV 导出均复用同一 `DEPLOYMENT_POLICY_PORT` 与能力矩阵守卫，在策略关闭时统一返回 `403 DEPLOYMENT_POLICY_DISABLED` 并在界面提示“已被部署策略关闭”。

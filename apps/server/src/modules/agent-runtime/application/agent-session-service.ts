@@ -125,7 +125,12 @@ import {
 } from '../domain/agent-presentation-tools.ts'
 import { ArtifactService } from './artifact-service.ts'
 import { ArtifactRepository } from '../infra/artifact-repository.ts'
-import type { ActorContext, ClinMeshDatabase, DeploymentPolicyGuard } from '../../../kernel/index.ts'
+import {
+  DeploymentPolicyError,
+  type ActorContext,
+  type ClinMeshDatabase,
+  type DeploymentPolicyGuard,
+} from '../../../kernel/index.ts'
 import { BetterSqliteAdapter } from '../../../infrastructure/agents/better-sqlite-adapter.ts'
 import {
   classifyLlmError,
@@ -1938,6 +1943,7 @@ export class AgentSessionService {
         sessionId: meta.sessionId,
         actorId: actingActorId,
         workspaceId: meta.workspaceId,
+        roleCode: meta.roleCode,
         kind: meta.kind,
         presentationEnabled: isPresentationEnabled(meta),
         isClinicalDrawer: meta.encounterId !== null,
@@ -1951,7 +1957,14 @@ export class AgentSessionService {
     this.#openArtifactBundle = bundle
     const savedOpenArtifactConfig = await this.#harness.snapshot(ClinMeshOpenArtifactConfigDoc, BACKGROUND_CONTEXT)
     if (savedOpenArtifactConfig?.overrides !== null && savedOpenArtifactConfig?.overrides !== undefined) {
-      bridge.service.applyConfig(savedOpenArtifactConfig.overrides)
+      try {
+        bridge.service.applyConfig(savedOpenArtifactConfig.overrides)
+      } catch (error) {
+        if (!(error instanceof DeploymentPolicyError)) {
+          throw error
+        }
+        // 部署策略已收紧关闭画布写库时，保持画布停用状态，避免启动阶段回滚崩溃。
+      }
     }
     bridge.service.setWakeHandler(params => this.handleOpenArtifactWake(params))
   }

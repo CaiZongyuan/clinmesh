@@ -1,4 +1,8 @@
-import type { ModuleDefinition } from '../../kernel/index.ts'
+import {
+  DEPLOYMENT_POLICY_PORT,
+  type DeploymentPolicyGuard,
+  type ModuleDefinition,
+} from '../../kernel/index.ts'
 import { DATA_GOVERNANCE_PORT, REMOTE_DISTRIBUTION_PORT, type RemoteDistributionPort } from '../data-governance/ports.ts'
 import { HOSPITAL_CATALOG_PORT } from '../hospital-catalog/ports.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
@@ -7,6 +11,7 @@ import { createRemoteDistributionRouter } from './http/routes.ts'
 
 export interface CreateRemoteDistributionModuleOptions {
   readonly remoteDistribution?: RemoteDistributionPort | undefined
+  readonly deploymentPolicy?: DeploymentPolicyGuard | undefined
 }
 
 const REMOTE_DISTRIBUTION_MODULE_METADATA = {
@@ -29,10 +34,14 @@ export function createRemoteDistributionModule(
       const identity = context.ports.resolve(IDENTITY_PORT)
       const hospitalCatalog = context.ports.resolve(HOSPITAL_CATALOG_PORT)
       const dataGovernance = context.ports.resolve(DATA_GOVERNANCE_PORT)
+      const deploymentPolicy = options.deploymentPolicy
+        ?? context.deploymentPolicy
+        ?? context.ports.tryResolve(DEPLOYMENT_POLICY_PORT)
 
       const service: RemoteDistributionPort = options.remoteDistribution ?? new RemoteDistributionService({
         dataGovernance,
         hospitalCatalog,
+        ...(deploymentPolicy === undefined ? {} : { deploymentPolicy }),
       })
 
       context.ports.register(REMOTE_DISTRIBUTION_PORT, service, {

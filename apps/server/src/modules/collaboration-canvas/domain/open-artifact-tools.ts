@@ -154,6 +154,7 @@ export interface OpenArtifactSessionContext {
   readonly sessionId: string
   readonly actorId: string
   readonly workspaceId?: string | undefined
+  readonly roleCode?: string | undefined
   readonly kind: 'clinician-assistant' | 'patient-agent'
   readonly presentationEnabled: boolean
   readonly isClinicalDrawer: boolean
@@ -375,6 +376,7 @@ export function createOpenArtifactToolsBundle(options: {
     actorId: ctx.actorId,
     sessionId: ctx.sessionId,
     ...(ctx.workspaceId === undefined ? {} : { workspaceId: ctx.workspaceId }),
+    ...(ctx.roleCode === undefined ? {} : { roleCode: ctx.roleCode }),
   })
 
   const requireAuthorizedSession = async (api: ToolExecutionApi): Promise<OpenArtifactSessionContext> => {

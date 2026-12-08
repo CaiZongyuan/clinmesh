@@ -271,6 +271,7 @@ export class DataGovernanceService implements DataGovernancePort {
           capabilityScope: options.initialCapabilityScope ?? 'full-hospital',
           enabledModules: seedModules,
           paymentGatePolicy: 'required',
+          ...(options.initialDeploymentPolicy === undefined ? {} : { deploymentPolicy: options.initialDeploymentPolicy }),
           activatedPacks: {
             hospitalConfig: `${activePack.packId}@${activePack.version}`,
           },
@@ -1226,6 +1227,20 @@ export class DataGovernanceService implements DataGovernancePort {
           missingPlugins: missingOptionalPlugins.map(entry => entry.id),
         },
       )
+    }
+
+    // 校验待开启插件所需的部署策略前提（例如 collaboration-canvas 需允许 plugin-write-business-db）。
+    const currentDesiredSet = new Set<ClinMeshModuleId>(currentDesired.enabledModules)
+    for (const entry of CLINMESH_MODULE_CATALOG) {
+      if (
+        entry.requiredDeploymentPolicies !== undefined
+        && nextEnabledSet.has(entry.id)
+        && !currentDesiredSet.has(entry.id)
+      ) {
+        for (const policyKey of entry.requiredDeploymentPolicies) {
+          this.#deploymentPolicy.assertAllowed(policyKey, { detail: entry.id })
+        }
+      }
     }
 
     // Validate complete enabled topology DAG.

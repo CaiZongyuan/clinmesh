@@ -1,8 +1,8 @@
+import type { DeploymentPolicyGuard } from '../../../kernel/index.ts'
+
 /**
- * Named egress call sites for the `remote-distribution` optional plugin.
- *
- * W2-8 (#751) wires deployment policy checks (`allowRemoteDistribution`) into
- * these single call sites without touching plugin internals.
+ * 远端分发（`remote-distribution`）可选插件的统一外发调用点。
+ * 将数据包推送（push）与拉取（pull）接入部署策略守卫。
  */
 
 export interface RemoteDistributionPushContext {
@@ -20,19 +20,25 @@ export interface RemoteDistributionPullContext {
 }
 
 /**
- * Single egress call site for pushing a pack to an artifact remote.
+ * 向远端仓库推送数据包的单一部署策略校验入口。
  */
 export function assertRemoteDistributionPushAllowed(
-  _context: RemoteDistributionPushContext,
+  context: RemoteDistributionPushContext,
+  deploymentPolicy?: DeploymentPolicyGuard,
 ): void {
-  // W2-8 (#751): add one-line deploymentPolicy check for remote distribution push here.
+  deploymentPolicy?.assertAllowed('remote-distribution', {
+    detail: `remote-distribution:push:${context.remoteId}`,
+  })
 }
 
 /**
- * Single egress call site for pulling a pack from an artifact remote.
+ * 从远端仓库拉取数据包的单一部署策略校验入口。
  */
 export function assertRemoteDistributionPullAllowed(
-  _context: RemoteDistributionPullContext,
+  context: RemoteDistributionPullContext,
+  deploymentPolicy?: DeploymentPolicyGuard,
 ): void {
-  // W2-8 (#751): add one-line deploymentPolicy check for remote distribution pull here.
+  deploymentPolicy?.assertAllowed('remote-distribution', {
+    detail: `remote-distribution:pull:${context.remoteId}`,
+  })
 }

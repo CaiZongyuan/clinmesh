@@ -33,6 +33,7 @@ import type {
   WakeDeliverParams,
 } from '@open-artifact/protocol'
 import { z } from 'zod'
+import type { DeploymentPolicyGuard } from '../../../kernel/index.ts'
 import { OpenArtifactServiceError, type OpenArtifactOwnerScope } from '../ports.ts'
 import { assertSafeOpenArtifactToolArgs } from '../domain/open-artifact-tools.ts'
 import {
@@ -68,6 +69,7 @@ export interface OpenArtifactServiceOptions {
   readonly trustedOrigins?: readonly string[] | undefined
   readonly daemonBin?: string | undefined
   readonly harnessOverrides?: Partial<HarnessOptions> | undefined
+  readonly deploymentPolicy?: DeploymentPolicyGuard | undefined
   readonly onWake?: ((params: OpenArtifactWakeDeliverParams) => OpenArtifactWakeAnswer | Promise<OpenArtifactWakeAnswer>) | undefined
   readonly onReport?: ((kind: string, error: unknown) => void) | undefined
 }
@@ -407,6 +409,7 @@ export class OpenArtifactService {
   readonly #daemonBin: string | undefined
   readonly #bundledRuntime: BundledOpenArtifactRuntime | null
   readonly #harnessOverrides: Partial<HarnessOptions> | undefined
+  readonly #deploymentPolicy: DeploymentPolicyGuard | undefined
   readonly #onReport: ((kind: string, error: unknown) => void) | undefined
   #wakeHandler: ((params: OpenArtifactWakeDeliverParams) => OpenArtifactWakeAnswer | Promise<OpenArtifactWakeAnswer>) | undefined
 
@@ -442,6 +445,7 @@ export class OpenArtifactService {
     this.#daemonBin = options.daemonBin ?? process.env.OPEN_ARTIFACT_DAEMON_BIN?.trim() ?? undefined
     this.#bundledRuntime = discoverBundledOpenArtifactRuntime()
     this.#harnessOverrides = options.harnessOverrides
+    this.#deploymentPolicy = options.deploymentPolicy
     this.#wakeHandler = options.onWake
     this.#onReport = options.onReport
   }
@@ -478,6 +482,9 @@ export class OpenArtifactService {
     isClinicalDrawer?: boolean
   }): boolean {
     if (!this.#config.enabled) return false
+    if (this.#deploymentPolicy !== undefined && !this.#deploymentPolicy.isAllowed('plugin-write-business-db')) {
+      return false
+    }
     if (!options.presentationEnabled) return false
     if (options.isClinicalDrawer && !this.#config.allowInClinicalDrawer) return false
     return true
@@ -516,7 +523,7 @@ export class OpenArtifactService {
 
   applyConfig(patch: UpdateOpenArtifactConfigRequest): OpenArtifactConfig {
     if (patch.enabled === true) {
-      assertCollaborationCanvasWriteOutAllowed({ operation: 'config.enable' })
+      assertCollaborationCanvasWriteOutAllowed({ operation: 'config.enable' }, this.#deploymentPolicy)
     }
     const prevEnabled = this.#config.enabled
     const prevRemote = this.#config.allowRemoteTypes
@@ -761,7 +768,7 @@ export class OpenArtifactService {
   }
 
   async startDaemon(): Promise<OpenArtifactStatusResponse> {
-    assertCollaborationCanvasWriteOutAllowed({ operation: 'daemon.start' })
+    assertCollaborationCanvasWriteOutAllowed({ operation: 'daemon.start' }, this.#deploymentPolicy)
     if (!this.#config.enabled) {
       this.applyConfig({ enabled: true })
     }
@@ -790,7 +797,7 @@ export class OpenArtifactService {
   }
 
   async restartDaemon(): Promise<OpenArtifactStatusResponse> {
-    assertCollaborationCanvasWriteOutAllowed({ operation: 'daemon.restart' })
+    assertCollaborationCanvasWriteOutAllowed({ operation: 'daemon.restart' }, this.#deploymentPolicy)
     if (!this.#config.enabled) {
       this.applyConfig({ enabled: true })
     }
@@ -1003,13 +1010,15 @@ export class OpenArtifactService {
       assertCollaborationCanvasExportAllowed({
         operation: 'tool.export',
         sessionId: owner.sessionId,
-      })
+        roleCode: owner.roleCode,
+      }, this.#deploymentPolicy)
     } else {
       assertCollaborationCanvasWriteOutAllowed({
         operation: 'tool.call',
         sessionId: owner.sessionId,
         toolName,
-      })
+        roleCode: owner.roleCode,
+      }, this.#deploymentPolicy)
     }
 
     const targetUrl = typeof args.url === 'string' && args.url.trim().length > 0
@@ -1283,8 +1292,15 @@ export class OpenArtifactService {
     }
   }
 
-  async openArtifact(id: string): Promise<OpenArtifactOpenResponse> {
-    assertCollaborationCanvasExportAllowed({ operation: 'artifact.open', artifactId: id })
+  async openArtifact(
+    id: string,
+    options?: { readonly roleCode?: string | undefined },
+  ): Promise<OpenArtifactOpenResponse> {
+    assertCollaborationCanvasExportAllowed({
+      operation: 'artifact.open',
+      artifactId: id,
+      roleCode: options?.roleCode,
+    }, this.#deploymentPolicy)
     const protocol = await loadProtocol()
     const harness = await this.#ensureConnected(true)
     await this.#refreshEmbedOrigins(harness)
@@ -1316,7 +1332,7 @@ export class OpenArtifactService {
     id: string,
     patch: UpdateOpenArtifactMetadataRequest,
   ): Promise<OpenArtifactSummary> {
-    assertCollaborationCanvasWriteOutAllowed({ operation: 'artifact.update-metadata', artifactId: id })
+    assertCollaborationCanvasWriteOutAllowed({ operation: 'artifact.update-metadata', artifactId: id }, this.#deploymentPolicy)
     const protocol = await loadProtocol()
     await this.#ensureConnected(true)
     const updated = await this.#libraryJson(protocol.LIBRARY_ROUTES.update, libraryArtifactViewSchema, {
@@ -1331,7 +1347,7 @@ export class OpenArtifactService {
   }
 
   async deleteArtifact(id: string): Promise<{ deleted: true; id: string }> {
-    assertCollaborationCanvasWriteOutAllowed({ operation: 'artifact.delete', artifactId: id })
+    assertCollaborationCanvasWriteOutAllowed({ operation: 'artifact.delete', artifactId: id }, this.#deploymentPolicy)
     const protocol = await loadProtocol()
     await this.#ensureConnected(true)
     await this.#libraryJson(protocol.LIBRARY_ROUTES.delete, libraryDeleteResponseSchema, {
@@ -1341,9 +1357,17 @@ export class OpenArtifactService {
     return { deleted: true, id }
   }
 
-  async fetchArtifactThumbnail(id: string, version?: string): Promise<{ bytes: Uint8Array; contentType: string } | null> {
+  async fetchArtifactThumbnail(
+    id: string,
+    version?: string,
+    options?: { readonly roleCode?: string | undefined },
+  ): Promise<{ bytes: Uint8Array; contentType: string } | null> {
+    assertCollaborationCanvasExportAllowed({
+      operation: 'artifact.thumbnail',
+      artifactId: id,
+      roleCode: options?.roleCode,
+    }, this.#deploymentPolicy)
     if (!this.#config.enabled) return null
-    assertCollaborationCanvasExportAllowed({ operation: 'artifact.thumbnail', artifactId: id })
     const protocol = await loadProtocol()
     let resp: Response
     try {
@@ -1543,10 +1567,12 @@ export class OpenArtifactService {
     owner: OpenArtifactOwnerScope | string,
   ): Promise<{ path: string; bytes: number; notifiedDaemon: boolean }> {
     const sessionId = typeof owner === 'string' ? owner : owner.sessionId
+    const roleCode = typeof owner === 'string' ? undefined : owner.roleCode
     assertCollaborationCanvasWriteOutAllowed({
       operation: 'artifact.write-file',
       sessionId,
-    })
+      roleCode,
+    }, this.#deploymentPolicy)
     await this.#syncTrackedRootsForOwner(owner)
     const bytes = Buffer.byteLength(content, 'utf8')
     if (bytes > MAX_WORKSPACE_FILE_BYTES) {

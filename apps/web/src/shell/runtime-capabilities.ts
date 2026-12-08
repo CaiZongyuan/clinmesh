@@ -16,7 +16,8 @@ import {
   type VoiceCredentialStatus,
   type VoiceCredentialUpsertRequest,
 } from '@clinmesh/contracts/runtime-assembly'
-import { useQuery } from '@tanstack/react-query'
+import { QueryClient, QueryClientContext, useQuery } from '@tanstack/react-query'
+import { useContext } from 'react'
 import { apiGet, apiMutation } from './api-client.ts'
 import { purgeLegacyLlmCredentialsFromStorage } from './llm-settings-storage.ts'
 
@@ -94,14 +95,19 @@ export function getRuntimeCapabilities(signal?: AbortSignal): Promise<Capability
   return apiGet('/api/assembly/v1/capabilities', capabilityMatrixResponseSchema, signal)
 }
 
+const fallbackCapabilitiesQueryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false } },
+})
+
 export function useRuntimeCapabilities(enabled = true) {
+  const queryClient = useContext(QueryClientContext)
   return useQuery({
     queryKey: runtimeCapabilityQueryKeys.capabilities,
     queryFn: ({ signal }) => getRuntimeCapabilities(signal),
-    enabled,
+    enabled: enabled && queryClient !== undefined,
     staleTime: 30_000,
     retry: false,
-  })
+  }, queryClient ?? fallbackCapabilitiesQueryClient)
 }
 
 export function isDeploymentPolicyAllowedInMatrix(

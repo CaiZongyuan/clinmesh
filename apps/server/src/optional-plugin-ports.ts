@@ -136,6 +136,7 @@ export interface RuntimeOpenArtifactOwnerScope {
   readonly actorId: string
   readonly sessionId: string
   readonly workspaceId?: string | undefined
+  readonly roleCode?: string | undefined
 }
 
 export interface RuntimeCollaborationCanvasOptions {
@@ -167,10 +168,17 @@ export interface RuntimeCollaborationCanvasHandle {
   restartDaemon(): Promise<OpenArtifactStatusResponse>
   listArtifactsAndTypes(): Promise<OpenArtifactListResponse>
   getArtifactSummary(id: string, options?: { startIfStopped?: boolean }): Promise<OpenArtifactSummary | null>
-  openArtifact(id: string): Promise<OpenArtifactOpenResponse>
+  openArtifact(
+    id: string,
+    options?: { readonly roleCode?: string | undefined },
+  ): Promise<OpenArtifactOpenResponse>
   updateArtifactMetadata(id: string, patch: UpdateOpenArtifactMetadataRequest): Promise<OpenArtifactSummary>
   deleteArtifact(id: string): Promise<{ deleted: true; id: string }>
-  fetchArtifactThumbnail(id: string, version?: string): Promise<{ bytes: Uint8Array; contentType: string } | null>
+  fetchArtifactThumbnail(
+    id: string,
+    version?: string,
+    options?: { readonly roleCode?: string | undefined },
+  ): Promise<{ bytes: Uint8Array; contentType: string } | null>
   subscribe(listener: (event: OpenArtifactSseEvent) => void): () => void
   listArtifactFiles(
     dirPath: string,

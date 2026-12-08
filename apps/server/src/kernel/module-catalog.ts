@@ -1,6 +1,7 @@
 import {
   worldModeSchema,
   type CapabilityScope,
+  type DeploymentPolicyKey,
   type WorldMode,
 } from '@clinmesh/contracts/runtime-assembly'
 import { z } from 'zod'
@@ -17,6 +18,7 @@ export interface ClinMeshModuleCatalogEntry<TId extends string = string> {
   readonly worlds: readonly ModuleWorld[]
   readonly disabledRoutePrefixes: readonly string[]
   readonly experimental?: true
+  readonly requiredDeploymentPolicies?: readonly DeploymentPolicyKey[]
 }
 
 const CLINMESH_MODULE_CATALOG_ENTRIES = [
@@ -138,6 +140,7 @@ const CLINMESH_MODULE_CATALOG_ENTRIES = [
     tier: 'optional',
     worlds: ['sandbox', 'live'],
     disabledRoutePrefixes: ['/api/open-artifact'],
+    requiredDeploymentPolicies: ['plugin-write-business-db'],
   },
   {
     id: 'imaging-viewer',

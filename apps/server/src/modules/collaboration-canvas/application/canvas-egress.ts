@@ -1,8 +1,8 @@
+import type { DeploymentPolicyGuard } from '../../../kernel/index.ts'
+
 /**
- * Named egress call sites for the `collaboration-canvas` optional plugin.
- *
- * W2-8 (#751) wires deployment policy checks (`allowPluginWriteOutOfBusinessDb`,
- * `allowLocalExport`) into these single call sites without touching plugin internals.
+ * 协作画布（`collaboration-canvas`）可选插件的统一外发调用点。
+ * 将画布写出业务库与画布本机导出两类出口统一接入部署策略守卫。
  */
 
 export interface CollaborationCanvasWriteOutContext {
@@ -14,6 +14,7 @@ export interface CollaborationCanvasWriteOutContext {
     | 'artifact.write-file'
     | 'artifact.update-metadata'
     | 'artifact.delete'
+  readonly roleCode?: string | undefined
   readonly sessionId?: string | undefined
   readonly artifactId?: string | undefined
   readonly toolName?: string | undefined
@@ -24,25 +25,33 @@ export interface CollaborationCanvasExportContext {
     | 'artifact.open'
     | 'artifact.thumbnail'
     | 'tool.export'
+  readonly roleCode?: string | undefined
   readonly artifactId?: string | undefined
   readonly sessionId?: string | undefined
 }
 
 /**
- * Single egress call site for canvas operations that write data outside the
- * ClinMesh business database (local Open Artifact workspace / daemon state).
+ * 画布写出业务库（本地 Open Artifact 工作区与守护进程状态）的单一策略校验入口。
  */
 export function assertCollaborationCanvasWriteOutAllowed(
-  _context: CollaborationCanvasWriteOutContext,
+  context: CollaborationCanvasWriteOutContext,
+  deploymentPolicy?: DeploymentPolicyGuard,
 ): void {
-  // W2-8 (#751): add one-line deploymentPolicy check for plugin write-out of business DB here.
+  deploymentPolicy?.assertAllowed('plugin-write-business-db', {
+    ...(context.roleCode === undefined ? {} : { roleCode: context.roleCode }),
+    detail: 'collaboration-canvas',
+  })
 }
 
 /**
- * Single egress call site for canvas export / view extraction operations.
+ * 画布导出与视图提取操作的单一策略校验入口（支持管理员按岗位白名单放行）。
  */
 export function assertCollaborationCanvasExportAllowed(
-  _context: CollaborationCanvasExportContext,
+  context: CollaborationCanvasExportContext,
+  deploymentPolicy?: DeploymentPolicyGuard,
 ): void {
-  // W2-8 (#751): add one-line deploymentPolicy check for canvas export here.
+  deploymentPolicy?.assertAllowed('local-file-export', {
+    ...(context.roleCode === undefined ? {} : { roleCode: context.roleCode }),
+    detail: 'collaboration-canvas',
+  })
 }

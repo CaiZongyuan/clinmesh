@@ -16,6 +16,10 @@ import {
   PresentationIcon,
   SparklesIcon,
 } from 'lucide-react'
+import {
+  isDeploymentPolicyAllowedInMatrix,
+  useRuntimeCapabilities,
+} from '../../shell/runtime-capabilities.ts'
 import { formatOpenArtifactTypeLabel } from './open-artifact-api.ts'
 
 export type OpenArtifactContentBlock = Extract<AgentContentBlock, { type: 'open-artifact' }>
@@ -70,6 +74,8 @@ export function OpenArtifactCard({
   onOpen,
   onOpenInFullChat,
 }: OpenArtifactCardProps): React.JSX.Element {
+  const capabilitiesQuery = useRuntimeCapabilities()
+  const localFileExportAllowed = isDeploymentPolicyAllowedInMatrix(capabilitiesQuery.data, 'local-file-export')
   const Icon = openArtifactTypeIcon(block.artifactType)
   const typeLabel = formatOpenArtifactTypeLabel(block.artifactType, zh)
   const target: OpenArtifactCardTarget = {
@@ -115,12 +121,26 @@ export function OpenArtifactCard({
               </Badge>
             </div>
             <div className="mt-0.5 text-[11px] text-muted-foreground">
-              {zh ? '协作画布 · 支持批注与多格式导出' : 'Canvas · comments & export'}
+              {localFileExportAllowed
+                ? (zh ? '协作画布 · 支持批注与多格式导出' : 'Canvas · comments & export')
+                : (zh ? '协作画布导出与打开视图已被部署策略关闭' : 'Canvas export & open view closed by deployment policy')}
             </div>
           </div>
         </div>
         {onOpenInFullChat ? (
-          <Button onClick={() => onOpenInFullChat(target)} size="xs" type="button" variant="outline">
+          <Button
+            disabled={!localFileExportAllowed}
+            onClick={() => {
+              if (!localFileExportAllowed) return
+              onOpenInFullChat(target)
+            }}
+            size="xs"
+            title={localFileExportAllowed
+              ? undefined
+              : (zh ? '导出到本机文件已被部署策略关闭' : 'Local file export is closed by deployment policy')}
+            type="button"
+            variant="outline"
+          >
             <ExternalLinkIcon aria-hidden="true" className="size-3" />
             <span>{zh ? '在全屏聊天中编辑' : 'Edit in Chat'}</span>
           </Button>
@@ -138,7 +158,14 @@ export function OpenArtifactCard({
           : 'hover:border-info/40 hover:bg-muted/30',
       ].join(' ')}
       data-cm-open-artifact-card={block.artifactId}
-      onClick={() => onOpen?.(target)}
+      disabled={!localFileExportAllowed}
+      onClick={() => {
+        if (!localFileExportAllowed) return
+        onOpen?.(target)
+      }}
+      title={localFileExportAllowed
+        ? undefined
+        : (zh ? '导出到本机文件已被部署策略关闭' : 'Local file export is closed by deployment policy')}
       type="button"
       variant="ghost"
     >
@@ -153,9 +180,13 @@ export function OpenArtifactCard({
           </Badge>
         </span>
         <span className="mt-0.5 truncate text-[11px] text-muted-foreground">
-          {zh
-            ? '协作画布 · 点击在右侧实时编辑、批注与导出'
-            : 'Canvas · click to edit, comment & export side-by-side'}
+          {localFileExportAllowed
+            ? (zh
+                ? '协作画布 · 点击在右侧实时编辑、批注与导出'
+                : 'Canvas · click to edit, comment & export side-by-side')
+            : (zh
+                ? '导出到本机文件已被部署策略关闭'
+                : 'Local file export is closed by deployment policy')}
         </span>
       </span>
       <ChevronRightIcon

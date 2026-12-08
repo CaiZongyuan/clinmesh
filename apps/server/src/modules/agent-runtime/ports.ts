@@ -127,6 +127,7 @@ export interface OpenArtifactOwnerScope {
   readonly actorId: string
   readonly sessionId: string
   readonly workspaceId?: string | undefined
+  readonly roleCode?: string | undefined
 }
 
 export interface ArtifactSessionScope {
@@ -495,6 +496,7 @@ export interface AgentCollaborationCanvasSessionContext {
   readonly sessionId: string
   readonly actorId: string
   readonly workspaceId?: string | undefined
+  readonly roleCode?: string | undefined
   readonly kind: 'clinician-assistant' | 'patient-agent'
   readonly presentationEnabled: boolean
   readonly isClinicalDrawer: boolean
@@ -758,10 +760,17 @@ export interface OpenArtifactRouterPort extends OpenArtifactToolPort {
   getStatus(): Promise<OpenArtifactStatusResponse>
   getArtifactSummary(artifactId: string, options?: { startIfStopped?: boolean }): Promise<OpenArtifactSummary | null>
   listArtifactsAndTypes(): Promise<OpenArtifactListResponse>
-  openArtifact(artifactId: string): Promise<OpenArtifactOpenResponse>
+  openArtifact(
+    artifactId: string,
+    options?: { readonly roleCode?: string | undefined },
+  ): Promise<OpenArtifactOpenResponse>
   updateArtifactMetadata(artifactId: string, patch: UpdateOpenArtifactMetadataRequest): Promise<OpenArtifactSummary>
   deleteArtifact(artifactId: string): Promise<{ deleted: true; id: string }>
-  fetchArtifactThumbnail(artifactId: string, version?: string): Promise<{ bytes: Uint8Array; contentType: string } | null>
+  fetchArtifactThumbnail(
+    artifactId: string,
+    version?: string,
+    options?: { readonly roleCode?: string | undefined },
+  ): Promise<{ bytes: Uint8Array; contentType: string } | null>
   subscribe(listener: (event: OpenArtifactSseEvent) => void): () => void
 }
 

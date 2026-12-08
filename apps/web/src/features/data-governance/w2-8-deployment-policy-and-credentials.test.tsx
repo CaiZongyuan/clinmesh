@@ -83,8 +83,11 @@ function buildCapabilityMatrix(
     })),
     plugins: [
       { moduleId: 'drg-cn', enabled: true },
+      { moduleId: 'remote-distribution', enabled: false },
       { moduleId: 'voice', enabled: true },
       { moduleId: 'fhir-interop', enabled: false },
+      { moduleId: 'collaboration-canvas', enabled: false },
+      { moduleId: 'imaging-viewer', enabled: true },
       { moduleId: 'lakehouse', enabled: false },
       { moduleId: 'agent-mirage', enabled: false },
     ],
@@ -245,7 +248,7 @@ describe('W2-8 browser credential purge, policy-closed UI, and admin settings pa
       remoteDistribution: true,
       localFileExport: true,
       localFileExportAllowedRoles: [],
-      pluginWriteBusinessDb: true,
+      pluginWriteBusinessDb: false,
       byokModelKeys: true,
       localCliCredentials: true,
       externalAgentGrants: true,
@@ -321,6 +324,7 @@ describe('W2-8 browser credential purge, policy-closed UI, and admin settings pa
           availableModules: [
             { id: 'identity', layer: 1, tier: 'core', dependsOn: [], implementedInModuleHost: true, summary: '身份' },
             { id: 'drg-cn', layer: 4, tier: 'optional', dependsOn: ['identity'], implementedInModuleHost: true, summary: 'DRG' },
+            { id: 'collaboration-canvas', layer: 4, tier: 'optional', dependsOn: ['identity'], implementedInModuleHost: true, installed: true, summary: '协作画布' },
           ],
         })
       }
@@ -350,13 +354,22 @@ describe('W2-8 browser credential purge, policy-closed UI, and admin settings pa
       expect(await screen.findByTestId(`deployment-policy-row-${key}`)).toBeTruthy()
     }
 
-    // Extended capability matrix renders dynamic plugins, syncStatus badges, and launchSignature
+    // Extended capability matrix renders all 8 dynamic plugins, syncStatus badges, and launchSignature
     expect(await screen.findByTestId('capability-matrix-section')).toBeTruthy()
     expect(screen.getByTestId('capability-plugin-drg-cn').textContent).toContain('drg-cn')
+    expect(screen.getByTestId('capability-plugin-remote-distribution').textContent).toContain('remote-distribution')
+    expect(screen.getByTestId('capability-plugin-collaboration-canvas').textContent).toContain('collaboration-canvas')
+    expect(screen.getByTestId('capability-plugin-imaging-viewer').textContent).toContain('imaging-viewer')
     expect(screen.getByTestId('capability-plugin-lakehouse').textContent).toContain('lakehouse')
     expect(screen.getByTestId('capability-launch-signature-badge').textContent).toContain('disabled')
     expect(screen.getByTestId('capability-matrix-ports').textContent).toContain('同步正常')
     expect(screen.getByTestId('capability-matrix-ports').textContent).toContain('同步中断')
+
+    // When pluginWriteBusinessDb is false, collaboration-canvas toggle is locked with policy-closed badge & hint
+    const canvasPolicyBadge = await screen.findByTestId('module-policy-blocked-badge-collaboration-canvas')
+    expect(canvasPolicyBadge.textContent).toContain('已被部署策略关闭')
+    const canvasSwitch = screen.getByTestId('module-switch-collaboration-canvas') as HTMLButtonElement
+    expect(canvasSwitch.getAttribute('aria-disabled') === 'true' || canvasSwitch.disabled).toBe(true)
 
     // Toggle external-llm OFF, add doctor role export override, and save via audited PUT
     fireEvent.click(screen.getByTestId('deployment-policy-switch-external-llm'))
