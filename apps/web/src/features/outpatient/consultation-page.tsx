@@ -13,10 +13,11 @@ import {
   MessageScrollerItem,
   MessageScrollerProvider,
   MessageScrollerViewport,
+  useMessageScroller,
 } from '@clinmesh/ui/components/message-scroller'
 import { CircleAlertIcon, MessagesSquareIcon, RefreshCwIcon, SendIcon, SettingsIcon, SquareIcon, Volume2Icon } from 'lucide-react'
 import { Link } from '@tanstack/react-router'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ApiClientError } from '../../shell/api-client.ts'
 import { ConsultationVoiceBar } from '../voice/index.ts'
 import { useSpeechPlayback } from '../voice/index.ts'
@@ -35,12 +36,44 @@ export interface ConsultationPageAction {
   pending: boolean
 }
 
+function ConsultationScrollToBottomController({
+  followBottomNonce,
+}: {
+  followBottomNonce: number
+}): null {
+  const { scrollToEnd } = useMessageScroller()
+  const lastHandledNonceRef = useRef(followBottomNonce)
+
+  useLayoutEffect(() => {
+    if (followBottomNonce === lastHandledNonceRef.current) return
+    lastHandledNonceRef.current = followBottomNonce
+    scrollToEnd({ behavior: 'auto' })
+    if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') return
+    let secondFrame = 0
+    const firstFrame = window.requestAnimationFrame(() => {
+      scrollToEnd({ behavior: 'auto' })
+      secondFrame = window.requestAnimationFrame(() => {
+        scrollToEnd({ behavior: 'auto' })
+      })
+    })
+    return () => {
+      window.cancelAnimationFrame(firstFrame)
+      if (secondFrame !== 0) window.cancelAnimationFrame(secondFrame)
+    }
+  }, [followBottomNonce, scrollToEnd])
+
+  return null
+}
+
 export function ConsultationPage({
   action,
   caseId = 'consultation-case',
+  compact = false,
   consultation,
+  draft,
   locale,
   messages,
+  onDraftChange,
   patientBirthDate,
   patientGender,
   patientName,
@@ -48,15 +81,25 @@ export function ConsultationPage({
 }: {
   action: ConsultationPageAction
   caseId?: string
+  compact?: boolean | undefined
   consultation: NonNullable<DoctorCaseDetail['consultation']>
+  draft?: string | undefined
   locale: WorkspaceLocale
   messages: ReturnType<typeof getWorkspaceMessages>
+  onDraftChange?: ((next: string) => void) | undefined
   patientBirthDate?: string | undefined
   patientGender?: string | undefined
   patientName: string
   readOnly: boolean
 }): React.JSX.Element {
-  const [message, setMessage] = useState('')
+  const [uncontrolledMessage, setUncontrolledMessage] = useState('')
+  const [followBottomNonce, setFollowBottomNonce] = useState(0)
+  const message = draft ?? uncontrolledMessage
+  const setMessage = (updater: string | ((prev: string) => string)) => {
+    const next = typeof updater === 'function' ? updater(message) : updater
+    if (onDraftChange !== undefined) onDraftChange(next)
+    else setUncontrolledMessage(next)
+  }
   const voiceSettings = useVoiceSettings()
   const { config: voiceConfig } = useVoiceConfig()
   const speech = useSpeechPlayback({
@@ -103,26 +146,34 @@ export function ConsultationPage({
     }
   }, [caseId, consultation.turns, patientBirthDate, patientGender, readOnly, voiceSettings.autoSpeakPatient])
 
+  const submitDoctorQuestion = (rawText: string) => {
+    const cleaned = rawText.trim()
+    if (cleaned.length === 0 || action.pending || unanswered) return false
+    speech.interrupt()
+    action.onAsk(cleaned)
+    setFollowBottomNonce(current => current + 1)
+    return true
+  }
+
   const handleVoiceTranscript = (transcript: string) => {
     const cleaned = transcript.trim()
     if (cleaned.length === 0) return
-    if (!action.pending && !unanswered) {
-      action.onAsk(cleaned)
-    } else {
+    if (!submitDoctorQuestion(cleaned)) {
       // Preserve spoken words in composer draft if a reply is currently in flight.
       setMessage(prev => (prev.trim().length > 0 ? `${prev.trim()} ${cleaned}` : cleaned))
     }
   }
 
   return (
-    <section aria-label={messages.consultationRecord} className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
-      <MessageScrollerProvider autoScroll>
+    <section aria-label={messages.consultationRecord} className={compact ? 'flex min-h-0 min-w-0 flex-1 flex-col gap-2' : 'flex min-h-0 min-w-0 flex-1 flex-col gap-3'}>
+      <MessageScrollerProvider autoScroll defaultScrollPosition="end">
+        <ConsultationScrollToBottomController followBottomNonce={followBottomNonce} />
         <MessageScroller data-agent-consultation="" className="min-h-0 flex-1">
           <MessageScrollerViewport>
-            <MessageScrollerContent className="gap-4 p-3">
+            <MessageScrollerContent className={compact ? 'gap-2.5 p-2' : 'gap-4 p-3'}>
               {consultation.turns.length === 0 ? (
                 <MessageScrollerItem messageId="empty-consultation-records">
-                  <Empty className="min-h-52">
+                  <Empty className={compact ? 'min-h-32' : 'min-h-52'}>
                     <EmptyHeader>
                       <EmptyMedia variant="icon"><MessagesSquareIcon aria-hidden="true" /></EmptyMedia>
                       <EmptyTitle>{messages.noConsultationHistory}</EmptyTitle>
@@ -132,7 +183,7 @@ export function ConsultationPage({
               ) : consultation.turns.map((turn, index) => {
                 const isThisTurnSpeaking = speech.speakingId === turn.id
                 return (
-                  <MessageScrollerItem key={turn.id} messageId={turn.id} scrollAnchor={turn.speaker === 'doctor'}>
+                  <MessageScrollerItem key={turn.id} messageId={turn.id}>
                     <Message align={turn.speaker === 'doctor' ? 'end' : 'start'}>
                       <MessageContent>
                         <MessageHeader className="flex flex-wrap items-center gap-2">
@@ -178,7 +229,7 @@ export function ConsultationPage({
                 )
               })}
               {optimisticMessage === undefined ? null : (
-                <MessageScrollerItem messageId="sending-doctor-message" scrollAnchor>
+                <MessageScrollerItem messageId="sending-doctor-message">
                   <Message align="end"><MessageContent>
                     <MessageHeader>{messages.doctorQuestion}</MessageHeader>
                     <Bubble data-agent-consultation-pending="" align="end"><BubbleContent>{optimisticMessage}</BubbleContent></Bubble>
@@ -201,6 +252,7 @@ export function ConsultationPage({
         <div className="flex shrink-0 flex-col gap-2">
           <ConsultationVoiceBar
             caseId={caseId}
+            compact={compact}
             disabled={false}
             isSpeaking={speech.isSpeaking}
             locale={locale}
@@ -215,9 +267,7 @@ export function ConsultationPage({
             className="shrink-0"
             onSubmit={event => {
               event.preventDefault()
-              if (message.trim() !== '' && !action.pending && !unanswered) {
-                speech.interrupt()
-                action.onAsk(message.trim())
+              if (submitDoctorQuestion(message)) {
                 setMessage('')
               }
             }}
@@ -227,7 +277,7 @@ export function ConsultationPage({
                 <FieldLabel className="sr-only" htmlFor="consultation-message">{messages.askPatient}</FieldLabel>
                 <InputGroup aria-label={messages.askPatient} className="border-input bg-card dark:bg-card focus-within:ring-2 focus-within:ring-ring/30">
                   <InputGroupTextarea
-                    className="max-h-40 overflow-y-auto"
+                    className={compact ? 'min-h-9 max-h-20 resize-none overflow-y-auto py-2 text-sm' : 'max-h-40 overflow-y-auto'}
                     disabled={action.pending || unanswered}
                     id="consultation-message"
                     maxLength={2000}
@@ -237,19 +287,28 @@ export function ConsultationPage({
                       if (event.key !== 'Enter' || event.shiftKey) return
                       if (event.nativeEvent.isComposing || event.keyCode === 229) return
                       event.preventDefault()
-                      if (message.trim() !== '' && !action.pending && !unanswered) {
-                        speech.interrupt()
-                        action.onAsk(message.trim())
+                      if (submitDoctorQuestion(message)) {
                         setMessage('')
                       }
                     }}
                     placeholder={messages.askPatient}
+                    rows={compact ? 1 : undefined}
                     value={message}
                   />
-                  <InputGroupAddon align="block-end">
+                  <InputGroupAddon align={compact && !unanswered && !action.pending ? 'inline-end' : 'block-end'}>
                     {action.pending ? <InputGroupText>{messages.waitingForPatientAnswer}</InputGroupText> : null}
                     {unanswered && !action.pending ? (
-                      <InputGroupButton className="ml-auto" disabled={replyStatus === 'blocked'} onClick={action.onRetry} size="sm" type="button" variant="outline">
+                      <InputGroupButton
+                        className="ml-auto"
+                        disabled={replyStatus === 'blocked'}
+                        onClick={() => {
+                          setFollowBottomNonce(current => current + 1)
+                          action.onRetry()
+                        }}
+                        size="sm"
+                        type="button"
+                        variant="outline"
+                      >
                         <RefreshCwIcon aria-hidden="true" data-icon="inline-start" />
                         {replyStatus === 'blocked' ? (locale === 'zh-CN' ? '等待模型控制恢复' : 'Waiting for model controls') : replyExecuting
                           ? (locale === 'zh-CN' ? '等待当前回答' : 'Wait for current reply')
@@ -262,7 +321,7 @@ export function ConsultationPage({
                           className="shrink-0 transition-none"
                           data-unavailable={action.pending || message.trim() === '' ? '' : undefined}
                           disabled={action.pending || message.trim() === ''}
-                          size="sm"
+                          size={compact ? 'xs' : 'sm'}
                           title={action.pending ? messages.waitingForPatientAnswer : messages.askPatient}
                           type="submit"
                           variant="default"

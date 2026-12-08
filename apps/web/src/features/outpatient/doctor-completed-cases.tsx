@@ -219,8 +219,8 @@ export function DoctorCompletedCaseLibrary({
   return (
     <DoctorWorkspaceLayout locale={locale} flowState={detail.data === undefined || detail.isError ? {} : { consultation: 'completed' }}
       selectedCaseId={selectedCaseId} queueLabel={messages.consultationQueue} detailLabel={messages.completedCaseDetail} queue={showDetail => (
-        <aside aria-label={messages.consultationQueue} className="flex min-w-0 flex-col gap-3 p-2">
-          {navigation}
+        <aside aria-label={messages.consultationQueue} className="flex min-w-0 flex-col gap-2">
+          <div className="border-b pb-2">{navigation}</div>
 
           <section aria-labelledby="completed-case-list-heading" className="flex min-w-0 flex-col gap-3">
             <div className="sr-only">

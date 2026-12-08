@@ -6,7 +6,7 @@ import { inpatientDrgSimulationSchema } from '@clinmesh/contracts/inpatient-drg-
 import { doctorCaseHistoryDetailSchema } from '@clinmesh/contracts/agent'
 import { parsePciResponse, type PciPaymentDrgFixture } from '../../server/tests/fixtures/pci-payment-drg.ts'
 import { expect, test, type PciBrowserApp } from './inpatient-pci.fixture.ts'
-import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { collapseFloatingConsultation, openFloatingConsultation } from './workspace-tabs.fixture.ts'
 
 async function signIn(page: Page, app: PciBrowserApp, role: string, path: string) {
   await page.goto(app.origin + path)
@@ -97,8 +97,9 @@ test('出院患者从既有档案办理独立门诊问诊并读取有日期和�
   await page.getByRole('tab', { name: '待诊', exact: true }).click()
   await page.getByText(patient.name, { exact: true }).first().click()
   await page.getByRole('button', { name: '开始首诊', exact: true }).click()
-  await openWorkspaceTab(page, '问诊记录')
-  await expect(page.getByRole('textbox', { name: '向患者提问', exact: true })).toBeEditable()
+  const consultation = await openFloatingConsultation(page)
+  await expect(consultation.getByRole('textbox', { name: '向患者提问', exact: true })).toBeEditable()
+  await collapseFloatingConsultation(page)
   const doctorQueue = doctorQueueSchema.parse(await (await page.request.get(`${app.origin}/api/his/v1/doctor/queue`)).json())
   const outpatient = doctorQueue.items.find(item => item.encounterId === registered.encounterId)!
   const detail = doctorCaseDetailSchema.parse(await (await page.request.get(`${app.origin}/api/his/v1/doctor/cases/${outpatient.caseId}`)).json())

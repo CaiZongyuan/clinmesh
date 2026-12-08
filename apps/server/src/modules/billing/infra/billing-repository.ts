@@ -548,6 +548,20 @@ export class BillingRepository {
     )
   }
 
+  listInsuredPatientIds(context: RepositoryContext, patientIds: readonly string[]): ReadonlySet<string> {
+    const unique = [...new Set(patientIds)]
+    if (unique.length === 0) return new Set()
+    const placeholders = unique.map(() => '?').join(', ')
+    const rows = z.array(z.object({ patient_id: z.string() })).parse(
+      this.database.driver.prepare(`
+        SELECT DISTINCT patient_id
+        FROM insurance_event
+        WHERE workspace_id = ? AND epoch = ? AND patient_id IN (${placeholders})
+      `).all(context.workspaceId, context.epoch, ...unique),
+    )
+    return new Set(rows.map(row => row.patient_id))
+  }
+
   listCompensationInsuranceEventJsons(context: RepositoryContext): string[] {
     return z.array(z.object({ data_json: z.string() })).parse(
       this.database.driver.prepare(

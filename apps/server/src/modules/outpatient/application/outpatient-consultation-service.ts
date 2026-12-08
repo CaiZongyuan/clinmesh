@@ -38,11 +38,13 @@ import type {
 } from '../../../kernel/index.ts'
 import {
   casePresentation,
+  classifyPayerTypeFromInsuranceDisplay,
   consultationTurnDto,
   encounterCompletionResourceSchema,
   isInpatientHistoryEntry,
   patientSummary,
   priorConditionSchema,
+  readPatientPayerTypeExtension,
   storedDiagnosisDraftContentSchema,
   triageRecordContentSchema,
   type ConsultationTurnDto,
@@ -375,6 +377,15 @@ export class OutpatientConsultationService {
     })
     const total = matched.length
     const paged = matched.slice((page - 1) * pageSize, page * pageSize)
+    const pagedPatientIds = paged.map(row => row.patient_id)
+    const insuredPatientIds = this.#context.billing.listInsuredPatientIds(context, pagedPatientIds)
+    const missingExtensionPatientIds = pagedPatientIds.filter(patientId => (
+      !insuredPatientIds.has(patientId)
+      && readPatientPayerTypeExtension(patients.get(patientId)!) === undefined
+    ))
+    const profileInsuranceDisplays = missingExtensionPatientIds.length === 0
+      ? new Map<string, string>()
+      : this.#context.externalContext.listPatientInsuranceDisplays(context, missingExtensionPatientIds)
     return {
       items: paged.map(row => {
         const encounter = encounters.get(row.encounter_id)!
@@ -383,12 +394,18 @@ export class OutpatientConsultationService {
         const triage = row.vital_json === null
           ? undefined
           : triageRecordContentSchema.parse(JSON.parse(row.vital_json))
+        const payerType = insuredPatientIds.has(row.patient_id)
+          ? 'social-insurance' as const
+          : (readPatientPayerTypeExtension(patient)
+            ?? classifyPayerTypeFromInsuranceDisplay(profileInsuranceDisplays.get(row.patient_id)))
         return {
+          arrivedAt: row.arrived_at,
           caseId: row.case_id,
           ...(row.diagnostic_report_id === null ? {} : { diagnosticReportId: row.diagnostic_report_id }),
           encounterId: row.encounter_id,
           encounterVersion: encounter.meta?.versionId ?? '1',
           patient: patientSummary(patient),
+          payerType,
           registrationNumber: doctorQueueItemSchema.shape.registrationNumber.parse(row.registration_number),
           presentation: casePresentation(triage),
           status: row.status,

@@ -399,6 +399,7 @@ export interface OutpatientExternalContextPort {
     record: z.infer<typeof doctorInpatientHistoryRecordSchema>
   }
   listSyntheticCaseReplays(context: ActorContext): SyntheticCaseReplayRecord[]
+  listPatientInsuranceDisplays(context: RepositoryContext, patientIds: readonly string[]): ReadonlyMap<string, string>
   findSyntheticCaseInstance(workspaceId: string, caseId: string): SyntheticCaseInstanceRecord | undefined
   hasSyntheticCaseMaterialization(workspaceId: string, caseId: string): boolean
   markSyntheticCaseStarted(input: {

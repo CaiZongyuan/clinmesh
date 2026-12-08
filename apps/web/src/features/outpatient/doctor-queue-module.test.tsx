@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { doctorCaseDetailSchema, doctorQueueSchema } from '@clinmesh/contracts/his'
+import { doctorCaseDetailSchema, doctorQueueSchema, type PatientPayerType } from '@clinmesh/contracts/his'
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -10,9 +10,15 @@ afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 const messages = getWorkspaceMessages('zh-CN')
 
-function queuePage() {
+function queuePage(overrides?: {
+  arrivedAt?: string
+  chiefComplaint?: string
+  payerType?: PatientPayerType
+  registrationNumber?: string | null
+}) {
+  const chiefComplaint = overrides?.chiefComplaint ?? '间断胸骨后闷痛 6 小时，伴出汗、轻微气促及左肩背放散痛'
   const detail = doctorCaseDetailSchema.parse({
-    registrationNumber: null,
+    registrationNumber: overrides?.registrationNumber ?? null,
     allergies: [],
     caseId: 'queue-compact-0',
     consultation: { turns: [], version: 1 },
@@ -23,23 +29,40 @@ function queuePage() {
       gender: 'male', synthetic: true, versionId: '1',
     },
     presentation: {
-      chiefComplaint: '不舒服', summary: '不舒服',
+      chiefComplaint, summary: chiefComplaint,
       vitalSigns: {
         temperatureC: 37, pulseBpm: 92, respirationBpm: 18,
         bloodPressure: { systolicMmHg: 118, diastolicMmHg: 78 }, oxygenSaturationPct: 98,
       },
     },
     priorFacts: [], status: 'first-visit', taskId: 'queue-task-0', taskVersion: '1',
+    triage: {
+      acuityCode: 'level-2',
+      bloodPressure: { systolicMmHg: 118, diastolicMmHg: 78 },
+      chiefComplaint,
+      oxygenSaturationPct: 98,
+      pulseBpm: 92,
+      respirationBpm: 18,
+      temperatureC: 37,
+    },
   })
   return doctorQueueSchema.parse({
-    items: [{ ...detail, encounterId: detail.encounter.id, encounterVersion: '1' }],
+    items: [{
+      ...detail,
+      arrivedAt: overrides?.arrivedAt ?? '2026-08-24T09:05:00+08:00',
+      encounterId: detail.encounter.id,
+      encounterVersion: '1',
+      payerType: overrides?.payerType ?? 'social-insurance',
+    }],
     page: 1, pageSize: 20, total: 1, hasNextPage: false,
   })
 }
 
-function renderQueue(onSelectCase = () => {}) {
-  const data = queuePage()
-  data.items[0]!.registrationNumber = 'CM-OP-20261104-000001'
+function renderQueue(
+  onSelectCase = () => {},
+  overrides?: Parameters<typeof queuePage>[0],
+) {
+  const data = queuePage({ registrationNumber: 'CM-OP-20261104-000001', ...overrides })
   return render(
     <DoctorQueueModule
       activeCaseId={data.items[0]!.caseId}
@@ -55,7 +78,7 @@ function renderQueue(onSelectCase = () => {}) {
   )
 }
 
-describe('DoctorQueueModule 紧凑布局', () => {
+describe('DoctorQueueModule 简化患者卡片', () => {
   it('不再有独立的「在诊 + 计数」标题行', () => {
     renderQueue()
     expect(screen.queryByRole('heading', { name: '在诊', level: 2 })).toBeNull()
@@ -67,22 +90,56 @@ describe('DoctorQueueModule 紧凑布局', () => {
     expect(screen.queryByLabelText(messages.doctorQueueCount.replace('{count}', '1'))).toBeNull()
   })
 
-  it('病例卡片仍按原有可访问名称可选', () => {
-    renderQueue()
-    expect(screen.getByRole('button', { name: '选择病例 孙兵' })).toBeTruthy()
-  })
-
-  it('在患者卡内复制完整门诊号，复制不改变病例选择', async () => {
+  it('病例卡片去掉门诊号与复制按钮，保留按原有可访问名称选人', async () => {
     const user = userEvent.setup()
-    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
     const select = vi.fn()
     renderQueue(select)
-    await user.click(screen.getByRole('button', { name: '复制门诊号 CM-OP-20261104-000001' }))
-    expect(copy).toHaveBeenCalledWith('CM-OP-20261104-000001')
-    expect(select).not.toHaveBeenCalled()
-    expect(screen.getByRole('status').textContent).toBe(messages.registrationNumberCopied)
+    expect(screen.queryByText('CM-OP-20261104-000001')).toBeNull()
+    expect(screen.queryByRole('button', { name: /复制门诊号/ })).toBeNull()
     await user.click(screen.getByRole('button', { name: '选择病例 孙兵' }))
     expect(select).toHaveBeenCalledWith('queue-compact-0')
   })
 
+  it('首行右侧展示日期时间，第二行展示性别年龄与右侧社保／自费及精简状态「首诊」且不展示急诊分级', () => {
+    renderQueue(() => {}, { arrivedAt: '2026-08-24T09:05:00+08:00', payerType: 'social-insurance' })
+    const time = screen.getByText('08-24 09:05')
+    expect(time.tagName).toBe('TIME')
+    expect(time.getAttribute('dateTime')).toBe('2026-08-24T09:05:00+08:00')
+    expect(time.getAttribute('title')).toBe('2026-08-24 09:05')
+    expect(screen.getByText('社保')).toBeTruthy()
+    expect(screen.getByText('首诊')).toBeTruthy()
+    expect(screen.queryByText('首诊中')).toBeNull()
+    expect(screen.queryByText(/^[一二三四]级/)).toBeNull()
+
+    const cardButton = screen.getByRole('button', { name: '选择病例 孙兵' })
+    const rows = Array.from(cardButton.children)
+    expect(rows).toHaveLength(3)
+    expect(rows[0]!.textContent).toContain('孙兵')
+    expect(rows[0]!.textContent).toContain('08-24 09:05')
+    expect(rows[0]!.textContent).not.toContain('社保')
+    expect(rows[0]!.textContent).not.toContain('男')
+    expect(rows[1]!.textContent).toContain('男')
+    expect(rows[1]!.textContent).toContain('社保')
+    expect(rows[1]!.textContent).toContain('首诊')
+
+    cleanup()
+    renderQueue(() => {}, { arrivedAt: '2026-08-24T14:30:00+08:00', payerType: 'self-pay' })
+    expect(screen.getByText('08-24 14:30')).toBeTruthy()
+    expect(screen.getByText('自费')).toBeTruthy()
+  })
+
+  it('悬浮主诉显示完整全文且点击主诉仍可选择病例', async () => {
+    const user = userEvent.setup()
+    const select = vi.fn()
+    const longComplaint = '间断胸骨后闷痛 6 小时，伴大汗、轻微气促及向左肩背部放射，含服硝酸甘油未明显缓解'
+    renderQueue(select, { chiefComplaint: longComplaint })
+    const summary = document.querySelector('[data-chief-complaint-summary]') as HTMLElement
+    expect(summary).toBeTruthy()
+    expect(summary.tagName).toBe('SPAN')
+    await user.hover(summary)
+    const tooltip = await screen.findByRole('tooltip')
+    expect(tooltip.textContent).toContain(longComplaint)
+    await user.click(summary)
+    expect(select).toHaveBeenCalledWith('queue-compact-0')
+  })
 })
