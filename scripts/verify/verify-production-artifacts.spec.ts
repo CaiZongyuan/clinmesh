@@ -98,12 +98,14 @@ describe('verifyProductionArtifacts', () => {
         dependencies: { '@clinmesh/docs': 'workspace:*' },
       }),
       'apps/server/dist/assets/magpie-runner-abc.js': 'import "apps/server/benchmarks/run-benchmark";\n',
+      'apps/server/dist/assets/backend-tasks-def.js': 'export const f = "clinical-fixture";\n',
       'apps/server/dist/index.js': 'import "scripts/dev/dev-lan.ts";\n',
       'apps/web/dist/assets/main.js': 'import "@clinmesh/docs"; const x = "project-doc-site";\n',
     })
     const result = verifyProductionArtifacts(root)
 
-    expect(result.violations.some(v => v.category === 'agent-benchmarks')).toBe(true)
+    expect(result.violations.some(v => v.category === 'agent-benchmarks' && v.file.includes('magpie-runner'))).toBe(true)
+    expect(result.violations.some(v => v.category === 'agent-benchmarks' && v.file.includes('backend-tasks'))).toBe(true)
     expect(result.violations.some(v => v.category === 'docs-portal' && v.target === 'package-manifest')).toBe(true)
     expect(result.violations.some(v => v.category === 'docs-portal' && v.target === 'web')).toBe(true)
     expect(result.violations.some(v => v.category === 'local-dev-launcher' && v.target === 'server')).toBe(true)

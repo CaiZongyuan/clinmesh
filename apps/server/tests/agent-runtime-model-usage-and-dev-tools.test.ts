@@ -9,19 +9,34 @@ import {
   sideChatResponseSchema,
   testLlmProviderResponseSchema,
 } from '@clinmesh/contracts/agent-sessions'
-import { sendConsultationMessageResponseSchema } from '@clinmesh/contracts/his'
+import {
+  createPatientResponseSchema,
+  retryConsultationReplyResponseSchema,
+  sendConsultationMessageResponseSchema,
+} from '@clinmesh/contracts/his'
+import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import {
   modelUsageControlSchema,
   modelUsageListSchema,
   modelUsageOverviewSchema,
+  unknownModelTokenUsage,
 } from '@clinmesh/contracts/model-usage'
 import {
   fauxAssistantMessage,
   fauxText,
   fauxToolCall,
+  type Usage,
 } from '@earendil-works/pi-ai'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { CustomMockResponder } from '../src/infrastructure/agents/byok-provider-resolver.ts'
+import {
+  ClinMeshProviderRegistry,
+  parseSafeActualModel,
+  piAiUsageToModelTokenUsage,
+  type CustomMockResponder,
+} from '../src/infrastructure/agents/byok-provider-resolver.ts'
+import { CommandExecutor } from '../src/kernel/index.ts'
+import { ModelUsageService } from '../src/modules/agent-runtime/index.ts'
+import type { ModelUsageMeterPort } from '../src/modules/agent-runtime/ports.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { persona, signIn, startConsultationCase, StubSyntheaProvider } from './fixtures/consultation.ts'
 
@@ -116,6 +131,7 @@ async function startStubOpenAiServer(options: {
   promptTokens?: number
   completionTokens?: number
   replyText?: string
+  responseModel?: string
 } = {}) {
   const promptTokens = options.promptTokens ?? 120
   const completionTokens = options.completionTokens ?? 45
@@ -128,6 +144,7 @@ async function startStubOpenAiServer(options: {
       const rawBody = Buffer.concat(chunks).toString('utf8')
       const body = rawBody.length > 0 ? JSON.parse(rawBody) as Record<string, unknown> : {}
       const model = typeof body.model === 'string' ? body.model : 'byok-test-model'
+      const emittedModel = options.responseModel ?? model
       hits.push({
         path: req.url ?? '',
         authHeader: typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined,
@@ -150,14 +167,14 @@ async function startStubOpenAiServer(options: {
         id: `chatcmpl_${hits.length}`,
         object: 'chat.completion.chunk',
         created: 1_700_000_000,
-        model,
+        model: emittedModel,
         choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: null }],
       })}\n\n`)
       res.write(`data: ${JSON.stringify({
         id: `chatcmpl_${hits.length}`,
         object: 'chat.completion.chunk',
         created: 1_700_000_000,
-        model,
+        model: emittedModel,
         choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
         usage: {
           prompt_tokens: promptTokens,
@@ -747,5 +764,612 @@ describe('W2-9 (#743): dev-only tools isolation & unified ModelUsageService ledg
     expect(controlState.workspace.used).toBe(1)
     expect(controlState.workspace.reserved).toBe(0)
     expect(controlState.lastRejection?.code).toBe('MODEL_REQUEST_LIMIT')
+  })
+
+  it('enforces strict actorId isolation across users on shared cases/wards and lets non-doctors read own case-bound assistant records', async () => {
+    const runtime = await setupRuntime({
+      syntheaProvider: new StubSyntheaProvider(),
+      patientPersonaModel: 'synthetic-persona',
+      chatCompletionsProvider: {
+        completeJson: async () => ({ content: JSON.stringify(persona), model: 'synthetic-persona' }),
+      },
+    })
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const pharmacistCookie = await signIn(runtime, 'pharmacist@demo.clinmesh.local')
+    const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local')
+    const inpatientDoctorCookie = await signIn(runtime, 'inpatient-doctor@demo.clinmesh.local')
+    const wardNurseCookie = await signIn(runtime, 'ward-nurse@demo.clinmesh.local')
+    const medicalRecordsCookie = await signIn(runtime, 'medical-records@demo.clinmesh.local')
+
+    // 1. Shared outpatient case (doctor responsible + pharmacist accessing same case + unbound call)
+    const outpatientCase = await startConsultationCase(runtime, demoPassword, origin)
+    const startVisitRes = await runtime.app.request(
+      `/api/his/v1/encounters/${outpatientCase.encounterId}/actions/start-first-visit`,
+      {
+        method: 'POST',
+        headers: {
+          cookie: doctorCookie,
+          origin,
+          'content-type': 'application/json',
+          'idempotency-key': randomUUID(),
+        },
+        body: JSON.stringify({
+          expectedVersions: {
+            [`Encounter/${outpatientCase.encounterId}`]: outpatientCase.encounterVersion,
+            [`Task/${outpatientCase.doctorTaskId}`]: '1',
+          },
+          input: {},
+        }),
+      },
+    )
+    expect(startVisitRes.status).toBe(200)
+
+    const doctorSession = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: '医生门诊病例助手',
+        caseId: outpatientCase.outpatientCaseId,
+        encounterId: outpatientCase.encounterId,
+      }),
+    })).json())
+    expect((await runtime.app.request(`/api/agents/sessions/${doctorSession.session.sessionId}/messages`, {
+      method: 'POST',
+      headers: {
+        cookie: doctorCookie,
+        origin,
+        'content-type': 'application/json',
+        [LLM_RUNTIME_HEADERS.mode]: 'mock',
+      },
+      body: JSON.stringify({ content: '总结门诊病例要点' }),
+    })).status).toBe(202)
+    await waitForSessionIdle(runtime, doctorCookie, doctorSession.session.sessionId)
+
+    const pharmacistBoundRes = await runtime.app.request('/api/agents/side-question', {
+      method: 'POST',
+      headers: {
+        cookie: pharmacistCookie,
+        origin,
+        'content-type': 'application/json',
+        [LLM_RUNTIME_HEADERS.mode]: 'mock',
+      },
+      body: JSON.stringify({
+        caseId: outpatientCase.outpatientCaseId,
+        encounterId: outpatientCase.encounterId,
+        question: '核对相互作用',
+      }),
+    })
+    expect(pharmacistBoundRes.status).toBe(200)
+
+    const pharmacistUnboundRes = await runtime.app.request('/api/agents/side-question', {
+      method: 'POST',
+      headers: {
+        cookie: pharmacistCookie,
+        origin,
+        'content-type': 'application/json',
+        [LLM_RUNTIME_HEADERS.mode]: 'mock',
+      },
+      body: JSON.stringify({ question: '常规剂量参考' }),
+    })
+    expect(pharmacistUnboundRes.status).toBe(200)
+
+    // 2. Shared inpatient admission (inpatient-doctor, ward-nurse, medical-records all on same ward/admission)
+    const createPatientRes = await runtime.app.request('/api/his/v1/patients', {
+      method: 'POST',
+      headers: {
+        cookie: registrarCookie,
+        origin,
+        'content-type': 'application/json',
+        'idempotency-key': randomUUID(),
+      },
+      body: JSON.stringify({
+        expectedVersions: {},
+        input: {
+          name: '共享病区用量隔离测试患者',
+          gender: 'male',
+          birthDate: '1965-05-06',
+          identifier: `RBAC-${randomUUID()}`,
+        },
+      }),
+    })
+    expect(createPatientRes.status).toBe(200)
+    const patient = createPatientResponseSchema.parse(await createPatientRes.json()).data.patient
+
+    const registerAdmRes = await runtime.app.request('/api/his/v1/inpatient/admissions', {
+      method: 'POST',
+      headers: {
+        cookie: registrarCookie,
+        origin,
+        'content-type': 'application/json',
+        'idempotency-key': randomUUID(),
+      },
+      body: JSON.stringify({
+        input: {
+          expectedEpoch: 'epoch-1',
+          patientId: patient.id,
+          patientVersion: patient.versionId,
+          admissionRoute: 'direct',
+          wardId: 'ward-general',
+          depositFen: 100_000,
+        },
+      }),
+    })
+    expect(registerAdmRes.status).toBe(200)
+    const admission = inpatientCommandResponseSchema.parse(await registerAdmRes.json()).data.admission
+
+    for (const [cookie, question] of [
+      [inpatientDoctorCookie, '住院医生查看住院方案'],
+      [wardNurseCookie, '病区护士核对护理要点'],
+      [medicalRecordsCookie, '病案员核对首页编码'],
+    ] as const) {
+      const sideRes = await runtime.app.request('/api/agents/side-question', {
+        method: 'POST',
+        headers: {
+          cookie,
+          origin,
+          'content-type': 'application/json',
+          [LLM_RUNTIME_HEADERS.mode]: 'mock',
+        },
+        body: JSON.stringify({
+          caseId: admission.id,
+          question,
+        }),
+      })
+      expect(sideRes.status).toBe(200)
+    }
+
+    const adminList = modelUsageListSchema.parse(await (await runtime.app.request('/api/model-usage/requests?limit=50', {
+      headers: { cookie: adminCookie },
+    })).json())
+    const doctorList = modelUsageListSchema.parse(await (await runtime.app.request('/api/model-usage/requests?limit=50', {
+      headers: { cookie: doctorCookie },
+    })).json())
+    const pharmacistList = modelUsageListSchema.parse(await (await runtime.app.request('/api/model-usage/requests?limit=50', {
+      headers: { cookie: pharmacistCookie },
+    })).json())
+    const inpatientDoctorList = modelUsageListSchema.parse(await (await runtime.app.request('/api/model-usage/requests?limit=50', {
+      headers: { cookie: inpatientDoctorCookie },
+    })).json())
+    const wardNurseList = modelUsageListSchema.parse(await (await runtime.app.request('/api/model-usage/requests?limit=50', {
+      headers: { cookie: wardNurseCookie },
+    })).json())
+    const medicalRecordsList = modelUsageListSchema.parse(await (await runtime.app.request('/api/model-usage/requests?limit=50', {
+      headers: { cookie: medicalRecordsCookie },
+    })).json())
+
+    // Pharmacist sees BOTH their own case-bound and unbound records, never doctor's
+    expect(pharmacistList.items).toHaveLength(2)
+    expect(pharmacistList.items.some(item => item.context.caseId === outpatientCase.outpatientCaseId)).toBe(true)
+    expect(pharmacistList.items.some(item => item.context.caseId === undefined)).toBe(true)
+
+    // Outpatient doctor sees ONLY their own assistant record(s) on outpatientCase (may be multi-step tool loop), NEVER pharmacist's on the same case or unbound
+    const doctorAssistantRecords = doctorList.items.filter(item =>
+      item.feature === 'clinician_assistant' || item.feature === 'clinician_assistant_side_chat',
+    )
+    expect(doctorAssistantRecords.length).toBeGreaterThanOrEqual(1)
+    expect(doctorAssistantRecords.every(item => item.context.caseId === outpatientCase.outpatientCaseId)).toBe(true)
+    expect(doctorAssistantRecords.every(item => item.feature === 'clinician_assistant')).toBe(true)
+    for (const pharmItem of pharmacistList.items) {
+      expect(doctorList.items.some(item => item.id === pharmItem.id)).toBe(false)
+      const directForbidden = await runtime.app.request(`/api/model-usage/requests/${pharmItem.id}`, {
+        headers: { cookie: doctorCookie },
+      })
+      expect(directForbidden.status).toBe(404)
+    }
+
+    // Shared ward: inpatient-doctor, ward-nurse, and medical-records each see ONLY their own case-bound assistant record
+    expect(inpatientDoctorList.items).toHaveLength(1)
+    expect(inpatientDoctorList.items[0]?.context.caseId).toBe(admission.id)
+    expect(wardNurseList.items).toHaveLength(1)
+    expect(wardNurseList.items[0]?.context.caseId).toBe(admission.id)
+    expect(medicalRecordsList.items).toHaveLength(1)
+    expect(medicalRecordsList.items[0]?.context.caseId).toBe(admission.id)
+
+    // Cross-user detail reads on the same inpatient admission must return 404
+    const inpatientDoctorId = inpatientDoctorList.items[0]!.id
+    const wardNurseId = wardNurseList.items[0]!.id
+    const medicalRecordsId = medicalRecordsList.items[0]!.id
+    expect(new Set([inpatientDoctorId, wardNurseId, medicalRecordsId]).size).toBe(3)
+    expect((await runtime.app.request(`/api/model-usage/requests/${wardNurseId}`, {
+      headers: { cookie: inpatientDoctorCookie },
+    })).status).toBe(404)
+    expect((await runtime.app.request(`/api/model-usage/requests/${inpatientDoctorId}`, {
+      headers: { cookie: wardNurseCookie },
+    })).status).toBe(404)
+    expect((await runtime.app.request(`/api/model-usage/requests/${inpatientDoctorId}`, {
+      headers: { cookie: medicalRecordsCookie },
+    })).status).toBe(404)
+
+    // Administrator sees all assistant/side-chat records across every actor
+    const adminAssistantCount = adminList.items.filter(item =>
+      item.feature === 'clinician_assistant' || item.feature === 'clinician_assistant_side_chat',
+    ).length
+    expect(adminAssistantCount).toBe(doctorAssistantRecords.length + 5)
+  })
+
+  it('validates malformed upstream actualModel without leaking reserved quota and maps partial/total-only usage honestly', async () => {
+    // Pure piAiUsageToModelTokenUsage edge cases
+    expect(piAiUsageToModelTokenUsage({
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 250,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    })).toEqual(unknownModelTokenUsage)
+
+    const partialMissingInput = piAiUsageToModelTokenUsage({
+      input: Number.NaN,
+      output: 42,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    } as Usage)
+    expect(partialMissingInput.inputTokens).toBeNull()
+    expect(partialMissingInput.outputTokens).toBe(42)
+    expect(partialMissingInput.totalTokens).toBeNull()
+
+    const partialMissingOutput = piAiUsageToModelTokenUsage({
+      input: 88,
+      output: undefined as unknown as number,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    } as Usage)
+    expect(partialMissingOutput.inputTokens).toBe(88)
+    expect(partialMissingOutput.outputTokens).toBeNull()
+    expect(partialMissingOutput.totalTokens).toBeNull()
+
+    // Upstream actualModel validation rejects control characters, disallowed punctuation, and >1024-char strings
+    expect(parseSafeActualModel(`bad\nmodel\t${'x'.repeat(1100)}`)).toBeUndefined()
+    expect(parseSafeActualModel('bad(model)!;drop')).toBeUndefined()
+    expect(parseSafeActualModel('   ')).toBeUndefined()
+    expect(parseSafeActualModel('gpt-4.1-mini')).toBe('gpt-4.1-mini')
+    expect(parseSafeActualModel('deepseek/deepseek-r1:free')).toBe('deepseek/deepseek-r1:free')
+
+    // Simulate a first-attempt settle() ZodError on optional upstream metadata: settleOnce MUST fall back cleanly with zero reserved leak
+    const runtime = await setupRuntime()
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
+    const realUsage = new ModelUsageService(runtime.database, new CommandExecutor(runtime.database, runtime.fhir))
+    let settleAttempts = 0
+    const flakyMeter: ModelUsageMeterPort = {
+      assertAdmissible: input => realUsage.assertAdmissible(input),
+      begin: input => realUsage.begin(input),
+      checkpoint: (attemptId, usage, configuration) => realUsage.checkpoint(attemptId, usage, configuration),
+      run: (workspaceId, signal, fn) => realUsage.run(workspaceId, signal, fn),
+      settle: (attemptId, outcome) => {
+        settleAttempts += 1
+        if (settleAttempts === 1 && outcome.actualModel !== undefined) {
+          throw new Error('Simulated upstream actualModel schema rejection')
+        }
+        return realUsage.settle(attemptId, outcome)
+      },
+    }
+    const registry = new ClinMeshProviderRegistry({ modelUsage: flakyMeter })
+    dispose.push(() => registry.close())
+
+    const resolved = registry.resolveTurnConfig('assistant', new Headers({
+      [LLM_RUNTIME_HEADERS.mode]: 'mock',
+    }))!
+    const result = await registry.runEphemeralCompletion(
+      {
+        ...resolved,
+        usage: {
+          feature: 'clinician_assistant_side_chat',
+          kind: 'initial',
+          context: {
+            workspaceId: 'workspace-demo',
+            epoch: 'epoch-1',
+            taskId: 'settle-fallback-test',
+            actorId: 'actor-doctor',
+            stage: 'standalone-side-chat',
+            trigger: 'manual',
+            sources: [],
+          },
+        },
+      },
+      {
+        systemPrompt: 'Test prompt',
+        messages: [{ role: 'user', text: '验证 settleOnce 可选字段校验失败兜底结算' }],
+      },
+    )
+    expect(result.answer.length).toBeGreaterThan(0)
+    expect(settleAttempts).toBe(2)
+
+    const list = modelUsageListSchema.parse(await (await runtime.app.request('/api/model-usage/requests?limit=10', {
+      headers: { cookie: adminCookie },
+    })).json())
+    expect(list.items).toHaveLength(1)
+    expect(list.items[0]?.status).toBe('succeeded')
+    expect(list.items[0]?.actualModel).toBeNull()
+
+    const control = modelUsageControlSchema.parse(await (await runtime.app.request('/api/model-usage/control', {
+      headers: { cookie: adminCookie },
+    })).json())
+    expect(control.workspace.reserved).toBe(0)
+    expect(control.workspace.tokensReserved).toBe(0)
+  })
+
+  it('clears stale session control errors after quota recovery so subsequent compaction and consultation turns succeed', async () => {
+    const stub = await startStubOpenAiServer({
+      replyText: '患者回复：今天胸闷已经明显缓解。',
+      promptTokens: 90,
+      completionTokens: 25,
+    })
+    const runtime = await setupRuntime({
+      llmAllowPrivateHosts: ['127.0.0.1'],
+      syntheaProvider: new StubSyntheaProvider(),
+      patientPersonaModel: 'synthetic-persona',
+      chatCompletionsProvider: {
+        completeJson: async () => ({ content: JSON.stringify(persona), model: 'synthetic-persona' }),
+      },
+    })
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+
+    // 1. Clinician session compaction recovery
+    const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ title: '恢复后压缩验证' }),
+    })).json())
+    expect((await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/messages`, {
+      method: 'POST',
+      headers: {
+        cookie: doctorCookie,
+        origin,
+        'content-type': 'application/json',
+        [LLM_RUNTIME_HEADERS.mode]: 'mock',
+      },
+      body: JSON.stringify({ content: '第一轮对话内容，用于后续压缩' }),
+    })).status).toBe(202)
+    await waitForSessionIdle(runtime, doctorCookie, created.session.sessionId)
+
+    await updateWorkspaceControl(runtime, adminCookie, { enabled: false })
+    const blockedCompact = await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/compact`, {
+      method: 'POST',
+      headers: {
+        cookie: doctorCookie,
+        origin,
+        'content-type': 'application/json',
+        [LLM_RUNTIME_HEADERS.mode]: 'mock',
+      },
+      body: JSON.stringify({ instructions: '禁用态应被拦截' }),
+    })
+    expect(blockedCompact.status).toBe(409)
+
+    await updateWorkspaceControl(runtime, adminCookie, { enabled: true })
+    const recoveredCompact = await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/compact`, {
+      method: 'POST',
+      headers: {
+        cookie: doctorCookie,
+        origin,
+        'content-type': 'application/json',
+        [LLM_RUNTIME_HEADERS.mode]: 'mock',
+      },
+      body: JSON.stringify({ instructions: '恢复后应正常压缩' }),
+    })
+    expect(recoveredCompact.status).toBe(200)
+
+    // 2. BYOK patient consultation turn recovery
+    const startedCase = await startConsultationCase(runtime, demoPassword, origin)
+    const byokHeaders = {
+      [LLM_RUNTIME_HEADERS.mode]: 'live',
+      [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+      [LLM_RUNTIME_HEADERS.baseUrl]: stub.baseUrl,
+      [LLM_RUNTIME_HEADERS.modelId]: 'gpt-4.1-mini',
+      [LLM_RUNTIME_HEADERS.apiKey]: 'sk-recovery-consult-key',
+    }
+    await updateWorkspaceControl(runtime, adminCookie, { enabled: false })
+    const blockedConsult = await runtime.app.request(
+      `/api/his/v1/encounters/${startedCase.encounterId}/actions/ask-consultation-question`,
+      {
+        method: 'POST',
+        headers: {
+          cookie: doctorCookie,
+          origin,
+          'content-type': 'application/json',
+          'idempotency-key': randomUUID(),
+          ...byokHeaders,
+        },
+        body: JSON.stringify({
+          expectedVersions: {
+            [`Encounter/${startedCase.encounterId}`]: startedCase.encounterVersion,
+            [`Task/${startedCase.doctorTaskId}`]: '1',
+          },
+          input: { expectedConsultationVersion: 2, message: '禁用态提问' },
+        }),
+      },
+    )
+    expect(blockedConsult.status).toBe(409)
+    expect(((await blockedConsult.json()) as { error: { code: string } }).error.code).toBe('MODEL_CONTROL_BLOCKED')
+
+    await updateWorkspaceControl(runtime, adminCookie, { enabled: true })
+    const recoveredConsult = await runtime.app.request(
+      `/api/his/v1/encounters/${startedCase.encounterId}/actions/retry-consultation-reply`,
+      {
+        method: 'POST',
+        headers: {
+          cookie: doctorCookie,
+          origin,
+          'content-type': 'application/json',
+          'idempotency-key': randomUUID(),
+          ...byokHeaders,
+        },
+        body: JSON.stringify({
+          expectedVersions: {},
+          input: { expectedConsultationVersion: 3 },
+        }),
+      },
+    )
+    expect(recoveredConsult.status).toBe(200)
+    retryConsultationReplyResponseSchema.parse(await recoveredConsult.json())
+  })
+
+  it('rejects unverified or overlong client caseId/encounterId on standalone side-chat without polluting ModelUsageService', async () => {
+    const runtime = await setupRuntime()
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
+
+    const missingCaseRes = await runtime.app.request('/api/agents/side-question', {
+      method: 'POST',
+      headers: {
+        cookie: doctorCookie,
+        origin,
+        'content-type': 'application/json',
+        [LLM_RUNTIME_HEADERS.mode]: 'mock',
+      },
+      body: JSON.stringify({
+        caseId: 'case-nonexistent-999',
+        question: '伪造病例 ID 不应写入账本',
+      }),
+    })
+    expect(missingCaseRes.status).toBe(400)
+    expect(((await missingCaseRes.json()) as { error: { code: string } }).error.code).toBe('AGENT_SESSION_INVALID')
+
+    const overlongCaseRes = await runtime.app.request('/api/agents/side-question', {
+      method: 'POST',
+      headers: {
+        cookie: doctorCookie,
+        origin,
+        'content-type': 'application/json',
+        [LLM_RUNTIME_HEADERS.mode]: 'mock',
+      },
+      body: JSON.stringify({
+        caseId: 'c'.repeat(300),
+        encounterId: 'e'.repeat(300),
+        question: '超长 ID 必须返回 400 而非 409',
+      }),
+    })
+    expect(overlongCaseRes.status).toBe(400)
+
+    const list = modelUsageListSchema.parse(await (await runtime.app.request('/api/model-usage/requests?limit=10', {
+      headers: { cookie: adminCookie },
+    })).json())
+    expect(list.items).toHaveLength(0)
+  })
+
+  it('blocks pi-durable automatic retries when automaticRetries is false and settles HTTP 500 & aborted streams with zero reserved quota', async () => {
+    let serverHits = 0
+    let pendingAbortReject: (() => void) | undefined
+    const modeRef: { mode: 'http-500' | 'hang' } = { mode: 'http-500' }
+    const flakyServer = createServer((req, res) => {
+      serverHits += 1
+      if (modeRef.mode === 'http-500') {
+        res.statusCode = 500
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({ error: { message: 'Temporary 500 server_busy upstream error' } }))
+        return
+      }
+      // Hang until client aborts
+      res.statusCode = 200
+      res.setHeader('content-type', 'text/event-stream; charset=utf-8')
+      res.flushHeaders()
+      const onClose = () => {
+        pendingAbortReject?.()
+      }
+      req.on('close', onClose)
+    })
+    await new Promise<void>(resolve => flakyServer.listen(0, '127.0.0.1', () => resolve()))
+    dispose.push(() => new Promise<void>(resolve => flakyServer.close(() => resolve())))
+    const addr = flakyServer.address()
+    if (addr === null || typeof addr === 'string') throw new Error('Expected TCP port')
+    const baseUrl = `http://127.0.0.1:${addr.port}/v1`
+
+    const runtime = await setupRuntime({ llmAllowPrivateHosts: ['127.0.0.1'] })
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+
+    await updateWorkspaceControl(runtime, adminCookie, { enabled: true, automaticRetries: false })
+
+    const byokHeaders = {
+      [LLM_RUNTIME_HEADERS.mode]: 'live',
+      [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+      [LLM_RUNTIME_HEADERS.baseUrl]: baseUrl,
+      [LLM_RUNTIME_HEADERS.modelId]: 'gpt-4.1-mini',
+      [LLM_RUNTIME_HEADERS.apiKey]: 'sk-retry-policy-test-key',
+    }
+
+    // 1. Upstream HTTP 500 triggers pi-durable automatic retry -> attempt 2 MUST be blocked with MODEL_RETRY_DISABLED
+    const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ title: '自动重试熔断与失败结算验证' }),
+    })).json())
+    const sendRes = await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/messages`, {
+      method: 'POST',
+      headers: {
+        cookie: doctorCookie,
+        origin,
+        'content-type': 'application/json',
+        ...byokHeaders,
+      },
+      body: JSON.stringify({ content: '测试上游 500 与禁用自动重试' }),
+    })
+    expect(sendRes.status).toBe(202)
+    const settled = await waitForSessionIdle(runtime, doctorCookie, created.session.sessionId, 15_000)
+    expect(settled.session.status).toBe('error')
+    expect(serverHits).toBe(1)
+
+    const after500List = modelUsageListSchema.parse(await (await runtime.app.request('/api/model-usage/requests?limit=10', {
+      headers: { cookie: adminCookie },
+    })).json())
+    expect(after500List.items).toHaveLength(1)
+    expect(after500List.items[0]?.status).toBe('failed')
+    expect(after500List.items[0]?.kind).toBe('initial')
+
+    const after500Control = modelUsageControlSchema.parse(await (await runtime.app.request('/api/model-usage/control', {
+      headers: { cookie: adminCookie },
+    })).json())
+    expect(after500Control.workspace.reserved).toBe(0)
+    expect(after500Control.workspace.tokensReserved).toBe(0)
+    expect(after500Control.lastRejection?.code).toBe('MODEL_RETRY_DISABLED')
+
+    const after500Overview = modelUsageOverviewSchema.parse(await (await runtime.app.request('/api/model-usage/overview', {
+      headers: { cookie: adminCookie },
+    })).json())
+    expect(after500Overview.totals.inFlight).toBe(0)
+
+    // 2. Aborted live stream settles as `cancelled` with zero reserved quota
+    modeRef.mode = 'hang'
+    const abortController = new AbortController()
+    const abortClosed = new Promise<void>(resolve => { pendingAbortReject = resolve })
+    const abortReqPromise = Promise.resolve(runtime.app.request('/api/agents/side-question', {
+      method: 'POST',
+      headers: {
+        cookie: doctorCookie,
+        origin,
+        'content-type': 'application/json',
+        ...byokHeaders,
+      },
+      body: JSON.stringify({ question: '测试请求中途取消结算' }),
+      signal: abortController.signal,
+    })).catch(() => null)
+    // Wait until the stub server received request #2, then abort
+    const waitStart = Date.now()
+    while (serverHits < 2 && Date.now() - waitStart < 5_000) {
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    expect(serverHits).toBe(2)
+    abortController.abort()
+    await Promise.all([abortReqPromise, abortClosed])
+    // Give settlement microtask a moment to flush
+    await new Promise(resolve => setTimeout(resolve, 100))
+
+    const afterAbortList = modelUsageListSchema.parse(await (await runtime.app.request('/api/model-usage/requests?limit=10', {
+      headers: { cookie: adminCookie },
+    })).json())
+    const cancelledRecord = afterAbortList.items.find(item => item.feature === 'clinician_assistant_side_chat')
+    expect(cancelledRecord?.status).toBe('cancelled')
+
+    const afterAbortOverview = modelUsageOverviewSchema.parse(await (await runtime.app.request('/api/model-usage/overview', {
+      headers: { cookie: adminCookie },
+    })).json())
+    expect(afterAbortOverview.totals.inFlight).toBe(0)
+    expect(afterAbortOverview.totals.reservedTokens).toBe(0)
+    expect(afterAbortOverview.totals.reservedCny).toBe(0)
   })
 })

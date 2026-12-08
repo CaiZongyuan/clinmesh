@@ -2705,10 +2705,15 @@ export function verifyPackageBoundaries(
       }
     }
 
-    // 5c. Production runtime isolation rule for apps/server/src/** and apps/web/src/**:
+    // 5c. Production runtime isolation rule for apps/server/src/**, apps/web/src/**, and packages/*/src/**:
     // forbid non-test runtime source from importing agent benchmarks (apps/server/benchmarks/**),
     // documentation portal (apps/docs/** or @clinmesh/docs), or local dev launcher (scripts/dev/**).
-    if ((relPath.startsWith('apps/server/src/') || relPath.startsWith('apps/web/src/')) && !isTestFile(relPath)) {
+    if (
+      (relPath.startsWith('apps/server/src/')
+        || relPath.startsWith('apps/web/src/')
+        || /^packages\/[^/]+\/src\//.test(relPath))
+      && !isTestFile(relPath)
+    ) {
       for (const imp of signals.imports) {
         if (isWorkspacePackageSpecifier(imp.specifier, 'docs')) {
           errors.push(

@@ -87,7 +87,7 @@ export const PRODUCTION_ARTIFACT_RULES: readonly ArtifactRule[] = [
     description: 'Agent benchmarks (apps/server/benchmarks) must not be imported or bundled into production artifacts',
     targets: ['server', 'web'],
     filenamePatterns: [
-      /(?:^|\/)(?:magpie-runner|run-benchmark|backend-arms|frontend-suite)[^/]*\./i,
+      /(?:^|\/)(?:magpie-runner|run-benchmark|backend-arms|backend-tasks|clinical-fixture|frontend-suite)[^/]*\./i,
     ],
     contentPatterns: [
       /apps\/server\/benchmarks/,
@@ -95,6 +95,8 @@ export const PRODUCTION_ARTIFACT_RULES: readonly ArtifactRule[] = [
       /\bmagpie-runner\b/,
       /\brun-benchmark\b/,
       /\bbackend-arms\b/,
+      /\bbackend-tasks\b/,
+      /\bclinical-fixture\b/,
       /\bfrontend-suite\b/,
     ],
   },

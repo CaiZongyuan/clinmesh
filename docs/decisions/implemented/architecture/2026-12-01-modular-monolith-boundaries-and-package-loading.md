@@ -52,7 +52,7 @@ Status: implemented
 
 - 守卫 6 个共享包严格 DAG（含 `@clinmesh/data-foundation` 禁依赖 Mirage/Hono/React、`@clinmesh/agent-mirage` 不反侵入底包）。
 - 守卫 16 个后端模块 L1–L4 单向分层、零循环依赖、零跨模块深层内部文件导入（仅允许 `index.ts` 与 `ports.ts`）、`modules/*/domain/` 零框架/SQLite/环境变量依赖，以及禁止 `apps/server/src/application/` 或 `apps/web/src/app/` 回归。
-- 静态解析全部 `apps/server/drizzle/*.sql` 活跃表与 `table-ownership.ts` 清单确保 100% 覆盖无幽灵表，并扫描服务端 SQL 字符串字面量拒绝任何模块跨界访问非己有表，同时守卫 `apps/web/src/features/*` 11 个规范功能模块边界。
+- 静态解析全部 `apps/server/drizzle/*.sql` 活跃表与 `table-ownership.ts` 清单确保 100% 覆盖无幽灵表，并扫描服务端 SQL 字符串字面量拒绝任何模块跨界访问非己有表，同时守卫 `apps/web/src/features/*` 11 个规范功能模块边界；生产运行时源码（`apps/server/src/**`、`apps/web/src/**`、`packages/*/src/**`）禁止引入基准测试、文档门户与本地开发启动器及生产产物自动验证门禁见[生产构建剥离开发期工具、产物隔离门禁与内置助手及 BYOK 模型用量统一记账](2026-12-08-prod-dev-tools-stripping-and-assistant-usage-ledger.md)。
 
 ## Alternatives considered
 

@@ -555,7 +555,7 @@ export class ModelUsageService implements ModelUsageMeterPort, ModelUsageRouterP
       clauses.push('a.epoch = ?')
       args.push(context.epoch)
       const ownAssistantCondition =
-        "(a.case_id IS NULL AND a.feature IN ('clinician_assistant', 'clinician_assistant_compaction', 'clinician_assistant_side_chat', 'provider_connection_test') AND json_extract(a.record_json, '$.context.actorId') = ?)"
+        "(a.feature IN ('clinician_assistant', 'clinician_assistant_compaction', 'clinician_assistant_side_chat', 'provider_connection_test') AND json_extract(a.record_json, '$.context.actorId') = ?)"
       if (context.roleCode === 'outpatient-doctor' && context.practitionerRoleId !== undefined) {
         const caseIds = this.#scopeReader.listResponsibleOutpatientCaseIds(context, context.practitionerRoleId)
         if (caseIds.length === 0) {
@@ -563,7 +563,7 @@ export class ModelUsageService implements ModelUsageMeterPort, ModelUsageRouterP
           args.push(context.actorId)
         } else {
           clauses.push(
-            `((a.feature NOT IN ('patient_persona', 'laboratory_service_enrichment') AND a.case_id IN (${caseIds.map(() => '?').join(', ')})) OR ${ownAssistantCondition})`,
+            `((a.feature NOT IN ('patient_persona', 'laboratory_service_enrichment', 'clinician_assistant', 'clinician_assistant_compaction', 'clinician_assistant_side_chat', 'provider_connection_test') AND a.case_id IN (${caseIds.map(() => '?').join(', ')})) OR ${ownAssistantCondition})`,
           )
           args.push(...caseIds, context.actorId)
         }
@@ -581,7 +581,7 @@ export class ModelUsageService implements ModelUsageMeterPort, ModelUsageRouterP
           args.push(context.actorId)
         } else {
           clauses.push(
-            `((a.feature IN ('investigation_result', 'investigation_service_result', 'inpatient_drg_recommendation', 'inpatient_drg_verification', 'clinician_assistant', 'clinician_assistant_compaction', 'clinician_assistant_side_chat') AND a.case_id IN (${admissionIds.map(() => '?').join(', ')})) OR ${ownAssistantCondition})`,
+            `((a.feature IN ('investigation_result', 'investigation_service_result', 'inpatient_drg_recommendation', 'inpatient_drg_verification') AND a.case_id IN (${admissionIds.map(() => '?').join(', ')})) OR ${ownAssistantCondition})`,
           )
           args.push(...admissionIds, context.actorId)
         }

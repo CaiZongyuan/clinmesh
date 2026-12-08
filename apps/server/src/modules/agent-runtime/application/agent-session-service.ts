@@ -1535,36 +1535,39 @@ export class AgentSessionService {
             try {
               const providerDoc = await api.snapshot(ProviderDoc, api.conversationId, context)
               const liveState = await api.snapshot(LiveDoc, api.conversationId, context)
+              const meta = await api.snapshot(ClinMeshSessionMetaDoc, api.conversationId, context)
               if (providerDoc?.sessionId !== undefined) {
                 options.providers.selectBindingForSubmissions(
                   providerDoc.sessionId,
                   liveState?.run?.inputs ?? [],
                 )
-              }
-              const meta = await api.snapshot(ClinMeshSessionMetaDoc, api.conversationId, context)
-              if (providerDoc?.sessionId !== undefined && meta !== undefined) {
-                const activeActor = activeActorContextByConversation.get(api.conversationId)
-                const actorId = activeActor?.actorId ?? meta.actorId ?? undefined
-                const practitionerRoleId = activeActor?.practitionerRoleId ?? meta.practitionerRoleId ?? undefined
-                options.providers.setSessionUsageFallback(providerDoc.sessionId, {
-                  feature: meta.kind === 'patient-agent' ? 'patient_dialogue_reply' : 'clinician_assistant',
-                  kind: 'initial',
-                  context: {
-                    workspaceId: meta.workspaceId,
-                    epoch: meta.epoch,
-                    taskId: meta.sessionId,
-                    ...(actorId === undefined ? {} : { actorId }),
-                    ...(practitionerRoleId === undefined ? {} : { practitionerRoleId }),
-                    ...(meta.caseId === null ? {} : { caseId: meta.caseId }),
-                    ...(meta.encounterId === null ? {} : { encounterId: meta.encounterId }),
-                    stage: meta.kind === 'patient-agent' ? 'reply' : 'chat',
-                    trigger: 'recovery',
-                    sources: [
-                      { kind: 'turn', id: meta.sessionId, relationship: 'trigger' },
-                      ...(meta.caseId ? [{ kind: 'case' as const, id: meta.caseId, relationship: 'evidence' as const }] : []),
-                    ],
-                  },
-                })
+                const isRetry = (liveState?.generation?.attempt ?? 1) > 1
+                const requestKind = isRetry ? 'rate-limit-retry' : 'initial'
+                options.providers.setNextRequestUsageKind(providerDoc.sessionId, requestKind)
+                if (meta !== undefined) {
+                  const activeActor = activeActorContextByConversation.get(api.conversationId)
+                  const actorId = activeActor?.actorId ?? meta.actorId ?? undefined
+                  const practitionerRoleId = activeActor?.practitionerRoleId ?? meta.practitionerRoleId ?? undefined
+                  options.providers.setSessionUsageFallback(providerDoc.sessionId, {
+                    feature: meta.kind === 'patient-agent' ? 'patient_dialogue_reply' : 'clinician_assistant',
+                    kind: requestKind,
+                    context: {
+                      workspaceId: meta.workspaceId,
+                      epoch: meta.epoch,
+                      taskId: meta.sessionId,
+                      ...(actorId === undefined ? {} : { actorId }),
+                      ...(practitionerRoleId === undefined ? {} : { practitionerRoleId }),
+                      ...(meta.caseId === null ? {} : { caseId: meta.caseId }),
+                      ...(meta.encounterId === null ? {} : { encounterId: meta.encounterId }),
+                      stage: meta.kind === 'patient-agent' ? 'reply' : 'chat',
+                      trigger: 'recovery',
+                      sources: [
+                        { kind: 'turn', id: meta.sessionId, relationship: 'trigger' },
+                        ...(meta.caseId ? [{ kind: 'case' as const, id: meta.caseId, relationship: 'evidence' as const }] : []),
+                      ],
+                    },
+                  })
+                }
               }
               if (meta?.kind !== 'clinician-assistant') return undefined
               const agentState = await api.snapshot(AgentDoc, api.conversationId, context)
@@ -1655,10 +1658,37 @@ export class AgentSessionService {
         }),
         hook(CompactionTask, {
           beforeCompact: async (compaction, api, context) => {
-            if (harnessRef === undefined) return undefined
             try {
+              const providerDoc = await api.snapshot(ProviderDoc, api.conversationId, context)
               const meta = await api.snapshot(ClinMeshSessionMetaDoc, api.conversationId, context)
-              if (meta?.kind !== 'clinician-assistant') return undefined
+              if (providerDoc?.sessionId !== undefined && meta !== undefined) {
+                const activeActor = activeActorContextByConversation.get(api.conversationId)
+                const actorId = activeActor?.actorId ?? meta.actorId ?? undefined
+                const practitionerRoleId = activeActor?.practitionerRoleId ?? meta.practitionerRoleId ?? undefined
+                const activeTurn = options.providers.peekActiveTurnConfig(providerDoc.sessionId)
+                const baseStage = compaction.reason === 'manual' ? 'compact' : 'auto-compact'
+                const stage = activeTurn?.isByok ? `byok:${baseStage}` : baseStage
+                options.providers.setPendingCompactionUsage(providerDoc.sessionId, {
+                  feature: 'clinician_assistant_compaction',
+                  kind: 'initial',
+                  context: {
+                    workspaceId: meta.workspaceId,
+                    epoch: meta.epoch,
+                    taskId: meta.sessionId,
+                    ...(actorId === undefined ? {} : { actorId }),
+                    ...(practitionerRoleId === undefined ? {} : { practitionerRoleId }),
+                    ...(meta.caseId === null ? {} : { caseId: meta.caseId }),
+                    ...(meta.encounterId === null ? {} : { encounterId: meta.encounterId }),
+                    stage,
+                    trigger: compaction.reason === 'manual' ? 'manual' : 'automatic',
+                    sources: [
+                      { kind: 'turn', id: meta.sessionId, relationship: 'trigger' },
+                      ...(meta.caseId ? [{ kind: 'case' as const, id: meta.caseId, relationship: 'evidence' as const }] : []),
+                    ],
+                  },
+                })
+              }
+              if (harnessRef === undefined || meta?.kind !== 'clinician-assistant') return undefined
               const removedItems = buildIncludedItemsFromRequestMessages(compaction.messages)
               const reclaimedTokens = removedItems.reduce((sum, item) => sum + estimateTextTokens(item.content), 0)
               await harnessRef.commit(async (tx) => {
@@ -2774,6 +2804,7 @@ export class AgentSessionService {
           stage: 'compact',
         }),
       )
+      this.#providers.consumeLastControlError(providerSessionId)
       const bindingToken = this.#providers.bindTurn(providerSessionId, resolvedWithUsage)
       let configuredForCompact = false
 
@@ -2811,6 +2842,8 @@ export class AgentSessionService {
             },
           }, BACKGROUND_CONTEXT).catch(() => undefined)
         }
+        this.#providers.clearPendingCompactionUsage(providerSessionId)
+        this.#providers.consumeLastControlError(providerSessionId)
         this.#providers.releaseTurn(providerSessionId, bindingToken)
       }
     } finally {
@@ -2964,12 +2997,43 @@ export class AgentSessionService {
     this.#assertSafeByokConfig(resolved)
     this.#assertModelAdmissible(actor.workspaceId, resolved)
 
+    const requestedEncounterId = input.encounterId?.trim() || null
+    const requestedCaseId = input.caseId?.trim() || null
+    let resolvedScope: { encounterId: string | null; caseId: string | null } = {
+      encounterId: null,
+      caseId: null,
+    }
+    if (requestedEncounterId !== null || requestedCaseId !== null) {
+      if (this.#scopeResolver !== undefined) {
+        try {
+          const verified = this.#scopeResolver.resolveAuthoritativeSessionScope({
+            workspaceId: actor.workspaceId,
+            epoch: actor.epoch,
+            patientId: null,
+            encounterId: requestedEncounterId,
+            caseId: requestedCaseId,
+          })
+          resolvedScope = {
+            encounterId: verified.encounterId,
+            caseId: verified.caseId,
+          }
+        } catch (error) {
+          throw new AgentSessionError(
+            'AGENT_SESSION_INVALID',
+            error instanceof Error ? error.message : '侧边追问绑定的患者或就诊作用域无效。',
+            400,
+          )
+        }
+      }
+      // Without an authoritative scope resolver, never copy unverified client IDs into ModelUsageContext.
+    }
+
     const visibleSummary = this.#visibleCaseReader?.readVisibleCaseSummary({
       workspaceId: actor.workspaceId,
       epoch: actor.epoch,
       roleCode: actor.roleCode,
-      encounterId: input.encounterId ?? null,
-      caseId: input.caseId ?? null,
+      encounterId: resolvedScope.encounterId,
+      caseId: resolvedScope.caseId,
       actorId: actor.actorId,
       practitionerId: actor.practitionerId ?? null,
       practitionerRoleId: actor.practitionerRoleId ?? null,
@@ -2999,8 +3063,8 @@ export class AgentSessionService {
           sessionId: '',
           workspaceId: actor.workspaceId,
           epoch: actor.epoch,
-          encounterId: input.encounterId ?? null,
-          caseId: input.caseId ?? null,
+          encounterId: resolvedScope.encounterId,
+          caseId: resolvedScope.caseId,
           actorId: actor.actorId,
           practitionerRoleId: actor.practitionerRoleId ?? null,
         },
@@ -4537,6 +4601,7 @@ export class AgentSessionService {
             sources: [{ kind: 'turn', id: input.scope.encounterId, relationship: 'trigger' }],
           },
         })
+    this.#providers.consumeLastControlError(providerSessionId)
     const bindingToken = this.#providers.bindTurn(providerSessionId, turnConfigForBinding)
     const waitContext = input.signal === undefined
       ? BACKGROUND_CONTEXT
@@ -4628,6 +4693,7 @@ export class AgentSessionService {
         errorMessage: detail,
       }
     } finally {
+      this.#providers.consumeLastControlError(providerSessionId)
       this.#providers.releaseTurn(providerSessionId, bindingToken)
     }
   }

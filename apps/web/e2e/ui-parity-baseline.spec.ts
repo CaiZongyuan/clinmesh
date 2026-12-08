@@ -257,9 +257,10 @@ test('UI/UX 视觉基线与计算样式指纹冻结/对比', async ({ page, brow
       method,
     })
 
-  // 1. 验证生产构建中开发态组件目录 (/components) 已剥离
+  // 1. 验证生产构建中开发态组件目录 (/components) 已剥离（等待真实回落登录界面渲染完成后再断言）
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(`${origin}/components`, { waitUntil: 'domcontentloaded' })
+  await expect(page.getByRole('button', { name: '登录', exact: true })).toBeVisible({ timeout: 10_000 })
   await expect(page.locator('[data-cm="component-catalog-sink"]')).toHaveCount(0)
 
   // 2. 管理员准备 PCI 目录与 5 例固定专病病例包，并在真实生产工作台采集 Light/Dark × 3 字号样式指纹

@@ -382,13 +382,15 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
     await expect(page.getByText('DRG 付费原理可视化学习笔记')).toBeVisible()
 
     // 7. Sign in as administrator (Open Artifact settings require administrator role),
-    //    and verify dev-reflection page & API are stripped from production builds.
+    //    and verify the dev-reflection page is stripped from the production web bundle
+    //    (wait for the real fallback page heading before asserting absence).
     const signInAdminRes = await page.request.post(`${server.origin}/api/auth/sign-in/email`, {
       headers: { origin: server.origin },
       data: { email: 'admin@demo.clinmesh.local', password: server.password },
     })
     expect(signInAdminRes.ok()).toBe(true)
     await page.goto(`${server.origin}/settings/developer/reflections`)
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible({ timeout: 10_000 })
     await expect(page.getByTestId('dev-reflections-settings-page')).toHaveCount(0)
 
     // 8. Navigate to /settings/developer/canvas -> default OFF, save enabled toggle

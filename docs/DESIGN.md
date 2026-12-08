@@ -125,7 +125,7 @@ Web 窄屏（`< 768px`）通过 `CompactSpaceSheet` 与顶部 `← 返回` 承�
 
 ## 开发者组件目录与工作坊
 
-设置中的“开发者 → UI 组件”（`/settings/developer/components`）与公开 `/components` 路由静态导入 `@clinmesh/ui/components/*`，使用产品实际语义 Token、多主题引擎与本地化文案展示基础控件、表单、临床数据与状态、弹层反馈、导航会话以及 24+ 项基于 `@ui-sdk/react` 的复杂交互原语工作坊；新增共享组件时同步补充至少一个可视状态。
+设置中的“开发者 → UI 组件”（`/settings/developer/components`）与 `/components` 路由仅在开发模式（`import.meta.env.DEV`）下挂载并通过懒加载入口（`loadDevComponentCatalog`）动态引入 `@clinmesh/ui/components/*`，在生产构建中彻底剥离（由 `pnpm verify:prod-artifacts` 守卫）；开发态使用产品实际语义 Token、多主题引擎与本地化文案展示基础控件、表单、临床数据与状态、弹层反馈、导航会话以及 24+ 项基于 `@ui-sdk/react` 的复杂交互原语工作坊，新增共享组件时同步补充至少一个可视状态。生产与 CI 侧的真实 `@clinmesh/ui` 按钮高度、圆角与表格 `tabular-nums` 视觉合同由 Playwright `--project=contracts` 浏览器合同测试（`apps/web/src/shell/ui-primitives.browser.test.ts`）直接挂载真实组件校验。
 
 ## 可访问性与验证
 

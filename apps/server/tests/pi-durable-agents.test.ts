@@ -1518,6 +1518,18 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         [LLM_RUNTIME_HEADERS.baseUrl]: 'https://api.example.invalid/v1',
       }))!
 
+      providers.setSessionUsageFallback(sid, {
+        feature: 'clinician_assistant',
+        kind: 'initial',
+        context: {
+          workspaceId: 'workspace-demo',
+          epoch: 'epoch-1',
+          taskId: sid,
+          stage: 'byok:direct-fifo-test',
+          trigger: 'manual',
+          sources: [],
+        },
+      })
       const token1 = providers.bindTurn(sid, cfg1)
       const token2 = providers.bindTurn(sid, cfg2)
       const token3 = providers.bindTurn(sid, cfg3)

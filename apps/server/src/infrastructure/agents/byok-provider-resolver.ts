@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   createAssistantMessageEventStream,
   createModels,
@@ -41,6 +42,7 @@ import {
   type TestLlmProviderResponse,
 } from '@clinmesh/contracts/agent-sessions'
 import {
+  modelUsageOutcomeSchema,
   unknownModelTokenUsage,
   type ModelTokenUsage,
   type ModelUsageAttempt,
@@ -242,33 +244,62 @@ function safeNonNegInt(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
 }
 
-/** Maps pi-ai disjoint Usage counters onto ClinMesh ModelTokenUsage (`dsh-v1`). Zero-only snapshots stay unknown. */
+/** Validates upstream-reported `actualModel` against `modelUsageOutcomeSchema` so illegal strings never fail settlement. */
+export function parseSafeActualModel(rawModel: unknown): string | undefined {
+  if (typeof rawModel !== 'string' || rawModel.trim().length === 0) return undefined
+  const parsed = modelUsageOutcomeSchema.shape.actualModel.safeParse(rawModel)
+  return parsed.success ? parsed.data : undefined
+}
+
+/** Maps pi-ai disjoint Usage counters onto ClinMesh ModelTokenUsage (`dsh-v1`). Zero-only or total-only snapshots stay unknown. */
 export function piAiUsageToModelTokenUsage(usage: Usage | undefined): ModelTokenUsage {
   if (usage === undefined) return unknownModelTokenUsage
-  const uncached = safeNonNegInt(usage.input) ?? 0
-  const output = safeNonNegInt(usage.output) ?? 0
-  const cacheRead = safeNonNegInt(usage.cacheRead) ?? 0
-  const cacheWrite = safeNonNegInt(usage.cacheWrite) ?? 0
-  const reportedTotal = safeNonNegInt(usage.totalTokens) ?? 0
-  if (uncached === 0 && output === 0 && cacheRead === 0 && cacheWrite === 0 && reportedTotal === 0) {
-    return unknownModelTokenUsage
-  }
+  const uncached = safeNonNegInt(usage.input)
+  const output = safeNonNegInt(usage.output)
+  const cacheRead = safeNonNegInt(usage.cacheRead)
+  const cacheWrite = safeNonNegInt(usage.cacheWrite)
+  const reportedTotal = safeNonNegInt(usage.totalTokens)
   const rawReasoning = 'reasoning' in usage
     ? safeNonNegInt((usage as Usage & { reasoning?: unknown }).reasoning)
     : null
-  const reasoning = rawReasoning !== null && rawReasoning <= output ? rawReasoning : null
-  const cached = cacheRead + cacheWrite
-  const input = uncached + cached
-  const derivedTotal = input + output
-  if (!Number.isSafeInteger(cached) || !Number.isSafeInteger(input) || !Number.isSafeInteger(derivedTotal)) {
+
+  const hasAnyComponent = (uncached ?? 0) > 0
+    || (output ?? 0) > 0
+    || (cacheRead ?? 0) > 0
+    || (cacheWrite ?? 0) > 0
+  if (!hasAnyComponent) {
     return unknownModelTokenUsage
   }
+
+  const cached = cacheRead !== null && cacheWrite !== null
+    ? (Number.isSafeInteger(cacheRead + cacheWrite) ? cacheRead + cacheWrite : null)
+    : null
+  const input = uncached === null
+    ? null
+    : cached !== null
+      ? (Number.isSafeInteger(uncached + cached) ? uncached + cached : null)
+      : (cacheRead === null && cacheWrite === null && usage.cacheRead === undefined && usage.cacheWrite === undefined)
+        ? uncached
+        : null
+  const reasoning = rawReasoning !== null && (output === null || rawReasoning <= output) ? rawReasoning : null
+  const derivedTotal = input !== null && output !== null && Number.isSafeInteger(input + output)
+    ? input + output
+    : null
+  if (derivedTotal === 0 && reportedTotal !== null && reportedTotal > 0) {
+    return unknownModelTokenUsage
+  }
+  const totalTokens = reportedTotal === null || reportedTotal === 0
+    ? derivedTotal
+    : derivedTotal === null || reportedTotal === derivedTotal
+      ? reportedTotal
+      : null
+
   return {
     inputTokens: input,
     outputTokens: output,
     cachedInputTokens: cached,
     reasoningOutputTokens: reasoning,
-    totalTokens: derivedTotal,
+    totalTokens,
     mapping: 'dsh-v1',
     raw: {
       format: 'dsh',
@@ -277,7 +308,7 @@ export function piAiUsageToModelTokenUsage(usage: Usage | undefined): ModelToken
       cacheReadTokens: cacheRead,
       cacheWriteTokens: cacheWrite,
       reasoningTokens: reasoning,
-      totalTokens: reportedTotal > 0 ? reportedTotal : derivedTotal,
+      totalTokens: reportedTotal,
     },
   }
 }
@@ -604,6 +635,10 @@ export class ClinMeshProviderRegistry {
   readonly #ephemeralBySession = new Map<string, EphemeralTurnBinding[]>()
   readonly #selectedTokenBySession = new Map<string, string | null>()
   readonly #sessionUsageFallback = new Map<string, ModelUsageTurnBinding>()
+  readonly #nextRequestKindBySession = new Map<string, ModelUsageAttempt['kind']>()
+  readonly #pendingCompactionBySession = new Map<string, { binding: ModelUsageTurnBinding; attemptsDispatched: number }>()
+  readonly #requestKindStorage = new AsyncLocalStorage<ModelUsageAttempt['kind'] | undefined>()
+  readonly #compactionUsageStorage = new AsyncLocalStorage<ModelUsageTurnBinding | undefined>()
   readonly #lastControlErrorBySession = new Map<string, ModelUsageControlError>()
   readonly #localModelMetaById = new Map<string, DynamicModelOverrides>()
   readonly #lastTtftBySession = new Map<string, number>()
@@ -649,6 +684,10 @@ export class ClinMeshProviderRegistry {
     this.#baseModels = mutable
 
     const localMetaMap = this.#localModelMetaById
+    const nextRequestKindBySession = this.#nextRequestKindBySession
+    const pendingCompactionBySession = this.#pendingCompactionBySession
+    const requestKindStorage = this.#requestKindStorage
+    const compactionUsageStorage = this.#compactionUsageStorage
     const getActiveBinding = (providerSessionId: string | undefined) => this.#activeBinding(providerSessionId)
     const resolveEffectiveDispatch = <TOptions extends SimpleStreamOptions | undefined>(
       model: Model<Api>,
@@ -693,28 +732,50 @@ export class ClinMeshProviderRegistry {
             return target.getModel(provider, id)
           }
         }
-        if (prop === 'streamSimple') {
+        if (prop === 'streamSimple' || prop === 'stream') {
           return (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
             const resolved = resolveEffectiveDispatch(model, options)
-            return target.streamSimple(resolved.model, context, resolved.options)
+            const sessionId = resolved.options?.sessionId
+            const nextKind = sessionId === undefined ? undefined : nextRequestKindBySession.get(sessionId)
+            if (sessionId !== undefined && nextKind !== undefined) {
+              nextRequestKindBySession.delete(sessionId)
+            }
+            return requestKindStorage.run(nextKind, () => (
+              prop === 'streamSimple'
+                ? target.streamSimple(resolved.model, context, resolved.options)
+                : target.stream(resolved.model, context, resolved.options)
+            ))
           }
         }
-        if (prop === 'stream') {
+        if (prop === 'completeSimple' || prop === 'complete') {
           return (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
             const resolved = resolveEffectiveDispatch(model, options)
-            return target.stream(resolved.model, context, resolved.options)
-          }
-        }
-        if (prop === 'completeSimple') {
-          return (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
-            const resolved = resolveEffectiveDispatch(model, options)
-            return target.completeSimple(resolved.model, context, resolved.options)
-          }
-        }
-        if (prop === 'complete') {
-          return (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
-            const resolved = resolveEffectiveDispatch(model, options)
-            return target.complete(resolved.model, context, resolved.options)
+            const sessionId = resolved.options?.sessionId
+            const compactionState = sessionId === undefined ? undefined : pendingCompactionBySession.get(sessionId)
+            if (compactionState !== undefined && sessionId !== undefined) {
+              const kind: ModelUsageAttempt['kind'] = compactionState.attemptsDispatched > 0
+                ? 'rate-limit-retry'
+                : 'initial'
+              compactionState.attemptsDispatched += 1
+              const compactionBinding: ModelUsageTurnBinding = {
+                ...compactionState.binding,
+                kind,
+              }
+              const callPromise = compactionUsageStorage.run(compactionBinding, () => (
+                prop === 'completeSimple'
+                  ? target.completeSimple(resolved.model, context, resolved.options)
+                  : target.complete(resolved.model, context, resolved.options)
+              ))
+              return callPromise.then((message) => {
+                if (message.stopReason !== 'error' && pendingCompactionBySession.get(sessionId) === compactionState) {
+                  pendingCompactionBySession.delete(sessionId)
+                }
+                return message
+              })
+            }
+            return prop === 'completeSimple'
+              ? target.completeSimple(resolved.model, context, resolved.options)
+              : target.complete(resolved.model, context, resolved.options)
           }
         }
         const value = Reflect.get(target, prop, receiver)
@@ -900,6 +961,7 @@ export class ClinMeshProviderRegistry {
   bindTurn(providerSessionId: string, config: ResolvedTurnConfig): string {
     const now = Date.now()
     this.pruneExpiredBindings(now)
+    this.#lastControlErrorBySession.delete(providerSessionId)
     const token = `${providerSessionId}:${now}:${Math.random().toString(36).slice(2)}`
     if (config.localRuntime !== undefined) {
       this.#localModelMetaById.set(config.modelId, {
@@ -1003,12 +1065,29 @@ export class ClinMeshProviderRegistry {
     this.#ephemeralBySession.delete(providerSessionId)
     this.#selectedTokenBySession.delete(providerSessionId)
     this.#sessionUsageFallback.delete(providerSessionId)
+    this.#nextRequestKindBySession.delete(providerSessionId)
+    this.#pendingCompactionBySession.delete(providerSessionId)
     this.#lastControlErrorBySession.delete(providerSessionId)
     this.#lastTtftBySession.delete(providerSessionId)
   }
 
   setSessionUsageFallback(providerSessionId: string, usage: ModelUsageTurnBinding): void {
     this.#sessionUsageFallback.set(providerSessionId, usage)
+  }
+
+  setNextRequestUsageKind(providerSessionId: string, kind: ModelUsageAttempt['kind']): void {
+    this.#nextRequestKindBySession.set(providerSessionId, kind)
+  }
+
+  setPendingCompactionUsage(providerSessionId: string, usage: ModelUsageTurnBinding): void {
+    this.#pendingCompactionBySession.set(providerSessionId, {
+      binding: usage,
+      attemptsDispatched: 0,
+    })
+  }
+
+  clearPendingCompactionUsage(providerSessionId: string): void {
+    this.#pendingCompactionBySession.delete(providerSessionId)
   }
 
   consumeLastControlError(providerSessionId: string): ModelUsageControlError | undefined {
@@ -1058,6 +1137,8 @@ export class ClinMeshProviderRegistry {
     this.#ephemeralBySession.clear()
     this.#selectedTokenBySession.clear()
     this.#sessionUsageFallback.clear()
+    this.#nextRequestKindBySession.clear()
+    this.#pendingCompactionBySession.clear()
     this.#lastControlErrorBySession.clear()
     this.#lastTtftBySession.clear()
     await this.#ssrfGuard.close()
@@ -1974,20 +2055,23 @@ export class ClinMeshProviderRegistry {
       )
     }
 
-    const usageBinding: ModelUsageTurnBinding = input.binding?.config.usage
+    if (sessionId !== undefined) {
+      this.#lastControlErrorBySession.delete(sessionId)
+    }
+
+    const compactionOverride = this.#compactionUsageStorage.getStore()
+    const requestKindOverride = this.#requestKindStorage.getStore()
+    const usageBinding: ModelUsageTurnBinding | undefined = compactionOverride
+      ?? input.binding?.config.usage
       ?? (sessionId !== undefined ? this.#sessionUsageFallback.get(sessionId) : undefined)
-      ?? {
-        feature: input.binding?.config.role === 'patient' ? 'patient_dialogue_reply' : 'clinician_assistant',
-        kind: 'initial',
-        context: {
-          workspaceId: 'workspace-demo',
-          epoch: 'epoch-1',
-          taskId: sessionId ?? 'agent-runtime',
-          stage: input.binding?.config.isByok ? 'byok:direct' : 'direct',
-          trigger: 'unknown',
-          sources: [],
-        },
-      }
+    if (usageBinding === undefined) {
+      const controlErr = new ModelUsageControlError('MODEL_LEDGER_UNAVAILABLE', 'workspace')
+      if (sessionId !== undefined) this.#lastControlErrorBySession.set(sessionId, controlErr)
+      return this.#immediateErrorStream(input.model, `${controlErr.code}: ${controlErr.message}`)
+    }
+    const effectiveKind: ModelUsageAttempt['kind'] = compactionOverride !== undefined
+      ? (compactionOverride.kind ?? 'initial')
+      : (requestKindOverride ?? usageBinding.kind ?? 'initial')
 
     const reasoningEffort = input.binding?.config.thinkingLevel !== undefined && input.binding.config.thinkingLevel !== 'off'
       ? input.binding.config.thinkingLevel
@@ -2005,7 +2089,7 @@ export class ClinMeshProviderRegistry {
         model: input.model.id,
         ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
         outputLimit,
-        kind: usageBinding.kind ?? 'initial',
+        kind: effectiveKind,
         reservationBoundary: PI_AGENT_RESERVATION_BOUNDARY,
       })
     } catch (error) {
@@ -2027,7 +2111,24 @@ export class ClinMeshProviderRegistry {
       try {
         modelUsage.settle(attemptId, outcome)
       } catch {
-        // Best-effort settlement on teardown; startup recovery resolves any remaining in-flight rows.
+        // Fallback minimal settlement stripping optional upstream metadata so malformed upstream fields never leak reserved quota.
+        try {
+          modelUsage.settle(attemptId, {
+            status: outcome.status,
+            dispatch: outcome.dispatch ?? 'unknown',
+            usage: outcome.usage,
+          })
+        } catch {
+          try {
+            modelUsage.settle(attemptId, {
+              status: outcome.status,
+              dispatch: outcome.dispatch ?? 'unknown',
+              usage: unknownModelTokenUsage,
+            })
+          } catch {
+            // Best-effort settlement on teardown; startup recovery resolves any remaining in-flight rows.
+          }
+        }
       }
     }
 
@@ -2057,7 +2158,7 @@ export class ClinMeshProviderRegistry {
                 : /timeout|timed out/i.test(safeErrorMessage ?? '')
                   ? 'unknown'
                   : 'failed'
-            const actualModel = sanitized.model && sanitized.model.trim().length > 0 ? sanitized.model : undefined
+            const actualModel = parseSafeActualModel(sanitized.model)
             settleOnce({
               status,
               dispatch: 'dispatched',
@@ -2069,9 +2170,7 @@ export class ClinMeshProviderRegistry {
             return
           }
           if (event.type === 'done') {
-            const actualModel = event.message.model && event.message.model.trim().length > 0
-              ? event.message.model
-              : undefined
+            const actualModel = parseSafeActualModel(event.message.model)
             settleOnce({
               status: 'succeeded',
               dispatch: 'dispatched',
@@ -2089,6 +2188,21 @@ export class ClinMeshProviderRegistry {
           dispatch: 'unknown',
           usage: unknownModelTokenUsage,
         })
+        const fallback: AssistantMessage = {
+          role: 'assistant',
+          content: [],
+          api: input.model.api,
+          provider: input.model.provider,
+          model: input.model.id,
+          usage: ZERO_USAGE,
+          stopReason: activeSignal.aborted ? 'aborted' : 'error',
+          errorMessage: activeSignal.aborted
+            ? 'Request aborted'
+            : 'Upstream model stream ended without a terminal event',
+          timestamp: Date.now(),
+        }
+        stream.push({ type: 'error', reason: activeSignal.aborted ? 'aborted' : 'error', error: fallback })
+        stream.end(fallback)
       } catch (error) {
         const safeText = redactLlmSecrets(error instanceof Error ? error.message : String(error), input.secrets)
         settleOnce({
