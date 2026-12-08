@@ -57,6 +57,7 @@ async function main(): Promise<void> {
     pathologyAssetDirectory: resolve(config.pathologyAssetDirectory),
     pathologyCatalogDirectory: resolve(config.pathologyCatalogDirectory),
     localProviders: { enabled: config.localCliProvidersEnabled },
+    integrationProbeEndpoints: config.integrationProbeEndpoints,
     llmAllowPrivateHosts: config.llmAllowPrivateHosts,
     onPremLlmEndpoints: config.onPremLlmEndpoints,
     ...(config.credentialMasterKey === undefined ? {} : { credentialMasterKey: config.credentialMasterKey }),

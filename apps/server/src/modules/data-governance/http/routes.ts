@@ -1,5 +1,10 @@
 import { safeSingleSegmentIdSchema } from '@clinmesh/contracts/data-foundation'
 import {
+  confirmIntegrationAssessmentInputSchema,
+  probeIntegrationEndpointInputSchema,
+  proposeIntegrationAssessmentInputSchema,
+} from '@clinmesh/contracts/integration-assessment'
+import {
   credentialProviderKindSchema,
   llmCredentialUpsertRequestSchema,
   updateDeploymentPolicyRequestSchema,
@@ -270,6 +275,57 @@ export function createDataGovernanceRouter(deps: DataGovernanceRouterDeps): Hono
       return context.json(dataGovernance.updateDeploymentPolicy(actor, body, idempotencyKey))
     } catch (error) {
       return dataGovernanceErrorResponse(context, error, 'The deployment policy update payload is invalid')
+    }
+  })
+
+  // ── Hospital Integration Assessment & Guarded Read-Only Probe APIs ─────────
+
+  router.get('/api/his/v1/admin/integration-assessment', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      const actor = await requireAdministrator(identity, context)
+      return context.json(dataGovernance.getIntegrationAssessment(actor))
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/admin/integration-assessment/proposals', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await requireAdministrator(identity, context)
+      const body = proposeIntegrationAssessmentInputSchema.parse(await context.req.json())
+      const idempotencyKey = requestIdempotencyKey(context)
+      return context.json(dataGovernance.proposeIntegrationAssessment(actor, body, idempotencyKey))
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error, 'The integration assessment proposal payload is invalid')
+    }
+  })
+
+  router.post('/api/his/v1/admin/integration-assessment/probe', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await requireAdministrator(identity, context)
+      const body = probeIntegrationEndpointInputSchema.parse(await context.req.json())
+      const idempotencyKey = requestIdempotencyKey(context)
+      return context.json(await dataGovernance.probeIntegrationEndpoint(actor, body, idempotencyKey))
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error, 'The integration endpoint probe payload is invalid')
+    }
+  })
+
+  router.post('/api/his/v1/admin/integration-assessment/actions/confirm', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await requireAdministrator(identity, context)
+      const body = confirmIntegrationAssessmentInputSchema.parse(await context.req.json())
+      const idempotencyKey = requestIdempotencyKey(context)
+      return context.json(dataGovernance.confirmIntegrationAssessment(actor, body, idempotencyKey))
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error, 'The integration assessment confirmation payload is invalid')
     }
   })
 

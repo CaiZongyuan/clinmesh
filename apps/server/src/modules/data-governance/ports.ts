@@ -1,4 +1,13 @@
 import type { ArtifactRemoteConfig, ClinMeshAssetManifest, ClinMeshPackManifest, PackKind } from '@clinmesh/contracts/data-foundation'
+import type {
+  ConfirmIntegrationAssessmentInput,
+  ConfirmIntegrationAssessmentResponse,
+  IntegrationAssessmentStateResponse,
+  ProbeIntegrationEndpointInput,
+  ProbeIntegrationEndpointResponse,
+  ProposeIntegrationAssessmentInput,
+  ProposeIntegrationAssessmentResponse,
+} from '@clinmesh/contracts/integration-assessment'
 import type { ArtifactDistributionPort } from '@clinmesh/data-foundation/distribution'
 import type {
   CatalogAssetRecord,
@@ -58,7 +67,13 @@ import {
   type RemoteUpsertRequest,
 } from './domain/schemas.ts'
 
+import type {
+  IntegrationProbeEndpointConfig,
+  IntegrationProbeEndpointEntry,
+} from './infra/integration-endpoint-prober.ts'
+
 export { DataGovernanceError }
+export type { IntegrationProbeEndpointConfig, IntegrationProbeEndpointEntry }
 
 export interface AssetInspectionView {
   readonly asset: CatalogAssetRecord
@@ -283,6 +298,22 @@ export interface DataGovernancePort {
     input: UpdateDeploymentPolicyRequest,
     idempotencyKey: string,
   ): UpdateDeploymentPolicyResponse
+  getIntegrationAssessment(actor: ActorContext): IntegrationAssessmentStateResponse
+  proposeIntegrationAssessment(
+    actor: ActorContext,
+    input: ProposeIntegrationAssessmentInput,
+    idempotencyKey: string,
+  ): ProposeIntegrationAssessmentResponse
+  confirmIntegrationAssessment(
+    actor: ActorContext,
+    input: ConfirmIntegrationAssessmentInput,
+    idempotencyKey: string,
+  ): ConfirmIntegrationAssessmentResponse
+  probeIntegrationEndpoint(
+    actor: ActorContext,
+    input: ProbeIntegrationEndpointInput,
+    idempotencyKey: string,
+  ): Promise<ProbeIntegrationEndpointResponse>
   updateAssemblyProfile(actorId: string, input: AssemblyProfileUpdateRequest): AssemblyProfileUpdateResult
   requestRestart(actorId: string): Promise<AssemblyRestartResult>
   close(): void

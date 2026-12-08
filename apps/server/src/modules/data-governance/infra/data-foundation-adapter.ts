@@ -30,6 +30,10 @@ import {
 } from '@clinmesh/data-foundation/secrets'
 import { LocalFsBlobStore } from '@clinmesh/data-foundation/storage'
 import { RuntimeAssemblyStore } from '../../../kernel/index.ts'
+import {
+  DEFAULT_INTEGRATION_ASSESSMENT_FILENAME,
+  IntegrationAssessmentStore,
+} from './integration-assessment-store.ts'
 
 export { RemoteVisibilityViolationError, redactCredential }
 export type { RedactedRemoteCredential, RemoteCredential }
@@ -57,6 +61,7 @@ export interface DataFoundationAdapterOptions {
   readonly packsRootDir?: string
   readonly remoteCredentialsPath?: string
   readonly runtimeAssemblyPath?: string
+  readonly integrationAssessmentPath?: string
   readonly repoRoot?: string
   readonly dataDir?: string
   readonly runtimeDataDir?: string
@@ -129,10 +134,12 @@ export class DataFoundationAdapter {
   readonly credentialStore: RemoteCredentialStore
   readonly packManager: DataPackManager
   readonly assemblyStore: RuntimeAssemblyStore
+  readonly integrationAssessmentStore: IntegrationAssessmentStore
   readonly #catalogDatabasePath: string
   readonly #operationalDatabasePath: string | undefined
   readonly #remoteCredentialsPath: string
   readonly #runtimeAssemblyPath: string
+  readonly #integrationAssessmentPath: string
   readonly #allowedLocalRemoteRoots: readonly string[]
   readonly #fetchImpl: typeof fetch | undefined
 
@@ -165,6 +172,8 @@ export class DataFoundationAdapter {
       ?? join(this.runtimeDataDir, 'remote-credentials.json')
     const runtimeAssemblyPath = options.runtimeAssemblyPath
       ?? join(this.runtimeDataDir, 'runtime-assembly.json')
+    const integrationAssessmentPath = options.integrationAssessmentPath
+      ?? join(dirname(runtimeAssemblyPath), DEFAULT_INTEGRATION_ASSESSMENT_FILENAME)
     this.#catalogDatabasePath = catalogDatabasePath
     this.#operationalDatabasePath = options.operationalDatabasePath !== undefined
       && options.operationalDatabasePath !== ':memory:'
@@ -172,6 +181,7 @@ export class DataFoundationAdapter {
       : undefined
     this.#remoteCredentialsPath = remoteCredentialsPath
     this.#runtimeAssemblyPath = runtimeAssemblyPath
+    this.#integrationAssessmentPath = integrationAssessmentPath
 
     this.catalog = new DataCatalogStore({ databasePath: catalogDatabasePath })
     try {
@@ -191,6 +201,9 @@ export class DataFoundationAdapter {
       this.assemblyStore = new RuntimeAssemblyStore({
         filePath: runtimeAssemblyPath,
         ...(options.now === undefined ? {} : { now: options.now }),
+      })
+      this.integrationAssessmentStore = new IntegrationAssessmentStore({
+        filePath: integrationAssessmentPath,
       })
     } catch (error) {
       this.catalog.close()
@@ -345,6 +358,7 @@ export class DataFoundationAdapter {
       resolve(this.runtimeDataDir, 'lake'),
       this.#remoteCredentialsPath,
       this.#runtimeAssemblyPath,
+      this.#integrationAssessmentPath,
       ...(this.#catalogDatabasePath === ':memory:' ? [] : [this.#catalogDatabasePath]),
       ...(this.#operationalDatabasePath === undefined ? [] : [this.#operationalDatabasePath]),
       ...extraProtectedPaths,

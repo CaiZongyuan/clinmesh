@@ -59,6 +59,10 @@ const AUTONOMOUS_NON_DRAFT_WRITE_ALLOWLIST: Readonly<Record<string, readonly str
   outpatientDirectIntake: [
     'outpatient.case.direct-intake',
   ],
+  // 非临床的院内接入评估清单确认：仅限人类管理员按草稿修订号确认（智能体仅能通过 propose 起草/探测）。
+  integrationAssessmentGovernance: [
+    'admin.integration-assessment.confirm',
+  ],
 }
 
 const KNOWN_NON_CATALOG_AGENT_TOOLS = new Set([
@@ -259,6 +263,8 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
 
     const proposeOps = hisOperationCatalog.filter(op => op.mode === 'propose')
     expect(proposeOps.map(op => op.id)).toContain('catalog.concept-mappings.propose')
+    expect(proposeOps.map(op => op.id)).toContain('admin.integration-assessment.propose')
+    expect(proposeOps.map(op => op.id)).toContain('admin.integration-assessment.probe')
     for (const op of proposeOps) {
       expect(op.risk, op.id).toBe('write')
       expect(op.identities, op.id).toEqual(['agent', 'human'])
@@ -308,6 +314,9 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'encounter.complete',
       'catalog.concept-mappings.propose',
       'catalog.concept-mappings.approve',
+      'admin.integration-assessment.propose',
+      'admin.integration-assessment.probe',
+      'admin.integration-assessment.confirm',
     ]) {
       expect(isHisOperationCallableFromCodeExecution(getHisOperation(excludedId)), excludedId).toBe(false)
     }

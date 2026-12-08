@@ -160,6 +160,14 @@ export const PUBLIC_DOC_PAGES: readonly PublicDocPage[] = [
     order: 24,
   },
   {
+    source: 'docs/guides/integration-assessment.md',
+    route: 'docs/integration-assessment.md',
+    title: '院内接入评估清单与只读探测指南',
+    nav: 'docs',
+    group: '运行与操作手册',
+    order: 25,
+  },
+  {
     source: 'docs/engineering/agent-development.md',
     route: 'docs/agent-development.md',
     title: 'Agent 工程开发规范',

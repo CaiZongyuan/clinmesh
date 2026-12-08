@@ -116,6 +116,7 @@ describe('Node.js server configuration', () => {
       // 影像素材默认位置：清单在仓库 data/imaging 目录，像素安装在 .data 下。
       imagingAssetDirectory: defaultImagingAssetDirectory,
       imagingCatalogDirectory: defaultImagingCatalogDirectory,
+      integrationProbeEndpoints: [],
       llmAllowPrivateHosts: [],
       localCliProvidersEnabled: false,
       onPremLlmEndpoints: [],
@@ -145,17 +146,26 @@ describe('Node.js server configuration', () => {
       CLINMESH_DATABASE_PATH: '/var/lib/clinmesh/clinmesh.sqlite',
       CLINMESH_DEMO_PASSWORD: 'Synthetic-password-2026!',
       CLINMESH_LOCAL_CLI_PROVIDERS: 'true',
+      CLINMESH_INTEGRATION_PROBE_ENDPOINTS: 'his-fhir=http://10.10.0.10:8080/fhir, https://lis.hosp.internal/health',
       CLINMESH_LLM_ALLOW_PRIVATE_HOSTS: 'localhost:11434, 10.0.0.0/8',
       CLINMESH_ON_PREM_LLM_ENDPOINTS: 'http://10.10.0.20:8000/v1, http://vllm.local/v1',
       CLINMESH_CREDENTIAL_MASTER_KEY: 'master-key-with-at-least-32-characters-01',
       CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS: 'previous-key-with-at-least-32-characters-00',
     }, '/clinmesh-config-test-isolated')).toMatchObject({
       localCliProvidersEnabled: true,
+      integrationProbeEndpoints: ['his-fhir=http://10.10.0.10:8080/fhir', 'https://lis.hosp.internal/health'],
       llmAllowPrivateHosts: ['localhost:11434', '10.0.0.0/8'],
       onPremLlmEndpoints: ['http://10.10.0.20:8000/v1', 'http://vllm.local/v1'],
       credentialMasterKey: 'master-key-with-at-least-32-characters-01',
       credentialMasterKeyPrevious: 'previous-key-with-at-least-32-characters-00',
     })
+    expect(() => readServerConfig({
+      CLINMESH_AUTH_SECRET: 'auth-secret-with-at-least-32-characters',
+      CLINMESH_CURSOR_SECRET: 'cursor-secret-with-at-least-32-characters',
+      CLINMESH_DATABASE_PATH: '/var/lib/clinmesh/clinmesh.sqlite',
+      CLINMESH_DEMO_PASSWORD: 'Synthetic-password-2026!',
+      CLINMESH_INTEGRATION_PROBE_ENDPOINTS: 'http://user:pass@10.10.0.10/fhir',
+    }, '/clinmesh-config-test-isolated')).toThrow(/CLINMESH_INTEGRATION_PROBE_ENDPOINTS/)
     expect(defaultImagingCatalogDirectory).toMatch(/[\\/]data[\\/]imaging$/)
     expect(defaultImagingAssetDirectory).toMatch(/[\\/]\.data[\\/]imaging-assets$/)
     expect(defaultPathologyCatalogDirectory).toMatch(/[\\/]data[\\/]pathology$/)

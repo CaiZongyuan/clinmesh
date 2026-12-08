@@ -126,6 +126,7 @@ import {
   DATA_GOVERNANCE_PORT,
   DataGovernanceService,
   createDataGovernanceModule,
+  type IntegrationProbeEndpointEntry,
   type SupervisedRestartHandler,
 } from './modules/data-governance/index.ts'
 import {
@@ -210,6 +211,7 @@ export interface CreateClinMeshRuntimeOptions {
   pluginsRootDir?: string
   llmAllowPrivateHosts?: readonly string[]
   deploymentPolicy?: DeploymentPolicy
+  integrationProbeEndpoints?: readonly IntegrationProbeEndpointEntry[]
   onPremLlmEndpoints?: readonly string[]
   credentialMasterKey?: string
   credentialMasterKeyPrevious?: string
@@ -1195,6 +1197,15 @@ export async function createClinMeshRuntime(
           initialEnabledModules,
           initialWorldMode: configuredWorldMode,
           ...(options.deploymentPolicy === undefined ? {} : { initialDeploymentPolicy: options.deploymentPolicy }),
+          ...(options.integrationProbeEndpoints === undefined
+            ? {}
+            : { integrationProbeEndpoints: options.integrationProbeEndpoints }),
+          ...(options.onPremLlmEndpoints === undefined
+            ? {}
+            : { onPremLlmEndpoints: options.onPremLlmEndpoints }),
+          ...(options.llmAllowPrivateHosts === undefined
+            ? {}
+            : { allowPrivateHosts: options.llmAllowPrivateHosts }),
           workspaceId: activeWorkspaceId,
           runtimeDataDir: resolvedRuntimeDataDir,
           catalogDatabasePath: resolvedCatalogDatabasePath,

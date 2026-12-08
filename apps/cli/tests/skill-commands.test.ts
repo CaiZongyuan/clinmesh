@@ -1843,3 +1843,73 @@ it('documents kernel inbound reliability operations, human-only high-risk discar
     expect(adminSkill).toContain(term)
   }
 })
+
+it('documents admin.integration-assessment.* (query/propose/probe/confirm) in clinmesh-administrator with strict mode, risk, and policy checks', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const adminSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+
+  const expectedExamples = [
+    ['clinmesh admin integration-assessment get', 'admin.integration-assessment.read', 'query', 'read'],
+    ['clinmesh admin integration-assessment propose --input @integration-assessment-propose.json --idempotency-key <key>', 'admin.integration-assessment.propose', 'propose', 'write'],
+    ['clinmesh admin integration-assessment probe --endpoint his-fhir --method GET --read-only-path /metadata --port-key diagnostic-report-feed --idempotency-key <key>', 'admin.integration-assessment.probe', 'propose', 'write'],
+    ['clinmesh admin integration-assessment confirm --expected-draft-revision 1 --idempotency-key <key>', 'admin.integration-assessment.confirm', 'command', 'write'],
+  ] as const
+
+  const lines = commandLines(adminSkill)
+  for (const [example, opId, expectedMode, expectedRisk] of expectedExamples) {
+    expect(lines, `Missing CLI example in clinmesh-administrator: ${example}`).toContain(example)
+    const inspected = inspectExample(program, example)
+    expect(inspected.operation?.id).toBe(opId)
+    expect(inspected.operation?.mode).toBe(expectedMode)
+    expect(inspected.operation?.risk).toBe(expectedRisk)
+    expect(inspected.operation?.skill).toBe('clinmesh-administrator')
+    expect(inspected.operation?.ownerModule).toBe('data-governance')
+    expect(inspected.operation?.roles).toEqual(['administrator'])
+    expect(inspected.operation?.worlds).toEqual(['sandbox', 'live'])
+  }
+
+  for (const opId of ['admin.integration-assessment.propose', 'admin.integration-assessment.probe'] as const) {
+    const op = getHisOperation(opId)
+    expect(op.identities).toEqual(['agent', 'human'])
+    for (const worldMode of ['sandbox', 'live'] as const) {
+      expect(() => assertCliOperationPolicy({
+        authMode: 'agent',
+        grantOperationIds: [opId],
+        grantPurpose: 'assist',
+        operation: op,
+        worldMode,
+      })).not.toThrow()
+    }
+  }
+
+  const confirmOp = getHisOperation('admin.integration-assessment.confirm')
+  expect(confirmOp.identities).toEqual(['human'])
+  for (const worldMode of ['sandbox', 'live'] as const) {
+    let caught: unknown
+    try {
+      assertCliOperationPolicy({
+        authMode: 'agent',
+        grantOperationIds: ['admin.integration-assessment.confirm'],
+        grantPurpose: 'assist',
+        operation: confirmOp,
+        worldMode,
+      })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(CliProblem)
+    expect((caught as CliProblem).exitCode).toBe(3)
+    expect((caught as CliProblem).problem.code).toBe('OPERATION_IDENTITY_NOT_ALLOWED')
+  }
+
+  for (const code of [
+    'PROBE_ENDPOINT_NOT_ALLOWLISTED',
+    'PROBE_REDIRECT_NOT_ALLOWLISTED',
+    'PROBE_SSRF_BLOCKED',
+    'DEPLOYMENT_POLICY_DISABLED',
+    'INTEGRATION_ASSESSMENT_DRAFT_NOT_FOUND',
+    'INTEGRATION_ASSESSMENT_DRAFT_CONFLICT',
+  ]) {
+    expect(adminSkill).toContain(code)
+  }
+})

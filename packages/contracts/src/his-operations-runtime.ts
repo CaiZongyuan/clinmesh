@@ -16,6 +16,15 @@ import {
   updateDeploymentPolicyResponseSchema,
 } from './runtime-assembly.ts'
 import {
+  confirmIntegrationAssessmentInputSchema,
+  confirmIntegrationAssessmentResponseSchema,
+  integrationAssessmentStateResponseSchema,
+  probeIntegrationEndpointInputSchema,
+  probeIntegrationEndpointResponseSchema,
+  proposeIntegrationAssessmentInputSchema,
+  proposeIntegrationAssessmentResponseSchema,
+} from './integration-assessment.ts'
+import {
   clinicalPromptBundleSchema,
   clinicalPromptDismissResponseSchema,
   inpatientClinicalPromptDismissInputSchema,
@@ -2371,6 +2380,45 @@ const rawOperationRuntimeDefinitions = [
     },
     input: updateDeploymentPolicyRequestSchema,
     output: updateDeploymentPolicyResponseSchema,
+  },
+  {
+    id: 'admin.integration-assessment.read',
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/admin/integration-assessment',
+    },
+    input: emptyInputSchema,
+    output: integrationAssessmentStateResponseSchema,
+  },
+  {
+    id: 'admin.integration-assessment.propose',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/admin/integration-assessment/proposals',
+      encodeBody: (raw: unknown) => proposeIntegrationAssessmentInputSchema.parse(raw),
+    },
+    input: proposeIntegrationAssessmentInputSchema,
+    output: proposeIntegrationAssessmentResponseSchema,
+  },
+  {
+    id: 'admin.integration-assessment.probe',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/admin/integration-assessment/probe',
+      encodeBody: (raw: unknown) => probeIntegrationEndpointInputSchema.parse(raw),
+    },
+    input: probeIntegrationEndpointInputSchema,
+    output: probeIntegrationEndpointResponseSchema,
+  },
+  {
+    id: 'admin.integration-assessment.confirm',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/admin/integration-assessment/actions/confirm',
+      encodeBody: (raw: unknown) => confirmIntegrationAssessmentInputSchema.parse(raw),
+    },
+    input: confirmIntegrationAssessmentInputSchema,
+    output: confirmIntegrationAssessmentResponseSchema,
   },
   {
     id: 'registration.synthetic-case.start-inpatient',

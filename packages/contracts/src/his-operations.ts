@@ -2775,6 +2775,49 @@ const operationCliMetadataList = [
     version: 1,
   },
   {
+    cliPath: ['admin', 'integration-assessment', 'get'],
+    id: 'admin.integration-assessment.read',
+    mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read',
+    roles: ['administrator'],
+    summary: '读取当前工作区的院内接入评估清单草稿、已确认正式版本、未确认变更状态及服务端已登记的白名单只读探测端点摘要',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'integration-assessment', 'propose'],
+    id: 'admin.integration-assessment.propose',
+    identities: ['agent', 'human'],
+    mode: 'propose',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    risk: 'write',
+    roles: ['administrator'],
+    summary: '起草或增量更新覆盖全部 11 个窄端口的院内接入评估清单草稿（仅修改草稿并留幂等回执与审计，不改已确认正式清单；人类与授权智能体均可调用）',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'integration-assessment', 'probe'],
+    id: 'admin.integration-assessment.probe',
+    identities: ['agent', 'human'],
+    mode: 'propose',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    risk: 'write',
+    roles: ['administrator'],
+    summary: '对服务端已登记白名单端点发起严格只读 HTTP GET/HEAD 探测（受部署策略、端点白名单与防 SSRF 重定向守卫双重约束），将不含敏感正文与密钥的结构化摘要写入接入评估清单草稿',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'integration-assessment', 'confirm'],
+    id: 'admin.integration-assessment.confirm',
+    identities: ['human'],
+    mode: 'command',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    risk: 'write',
+    roles: ['administrator'],
+    summary: '由管理员人类按预期草稿修订号正式确认院内接入评估清单，发布不可变确认版本并写入审计日志与命令回执',
+    version: 1,
+  },
+  {
     cliPath: ['inpatient', 'angiography-reports'],
     id: 'inpatient.angiography-reports.read',
     mode: 'query',
@@ -3369,6 +3412,10 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'inbound.backfill.trigger': 'clinmesh-administrator',
   'inbound.dead-letter.retry': 'clinmesh-administrator',
   'inbound.dead-letter.discard': 'clinmesh-administrator',
+  'admin.integration-assessment.read': 'clinmesh-administrator',
+  'admin.integration-assessment.propose': 'clinmesh-administrator',
+  'admin.integration-assessment.probe': 'clinmesh-administrator',
+  'admin.integration-assessment.confirm': 'clinmesh-administrator',
   'service.complete': 'clinmesh-doctor',
   'service.order': 'clinmesh-doctor',
   'triage.queue.list': 'clinmesh-triage',
@@ -3378,7 +3425,10 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
 function handlerOwnerFor(
   operation: HisOperationRuntimeDefinition,
 ): z.infer<typeof hisOperationHandlerOwnerSchema> {
-  if (operation.id.startsWith('admin.deployment-policy.')) return 'DataGovernanceService'
+  if (
+    operation.id.startsWith('admin.deployment-policy.')
+    || operation.id.startsWith('admin.integration-assessment.')
+  ) return 'DataGovernanceService'
   if (operation.id === 'admin.pci-case.prepare' || operation.id.startsWith('admin.authored-case-pack.')) return 'ScenarioDataService'
   if (operation.id.startsWith('inpatient.')) return 'InpatientService'
   if (operation.http.path === '/fhir/R5/metadata') return 'FhirCapabilities'
@@ -3462,6 +3512,10 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   // data-governance
   'admin.deployment-policy.read': 'data-governance',
   'admin.deployment-policy.update': 'data-governance',
+  'admin.integration-assessment.read': 'data-governance',
+  'admin.integration-assessment.propose': 'data-governance',
+  'admin.integration-assessment.probe': 'data-governance',
+  'admin.integration-assessment.confirm': 'data-governance',
   // identity
   'identity.staff-account.list': 'identity',
   'identity.staff-account.create': 'identity',
