@@ -1,9 +1,10 @@
+import { worldModeSchema, type WorldMode } from '@clinmesh/contracts/runtime-assembly'
 import { z } from 'zod'
 
 export type ModuleLayer = 1 | 2 | 3 | 4
 export type ModuleTier = 'core' | 'domain' | 'optional'
-export const moduleWorldSchema = z.enum(['sandbox', 'live'])
-export type ModuleWorld = z.infer<typeof moduleWorldSchema>
+export const moduleWorldSchema = worldModeSchema
+export type ModuleWorld = WorldMode
 
 export interface ClinMeshModuleCatalogEntry<TId extends string = string> {
   readonly id: TId

@@ -5,8 +5,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   ALLOWED_CROSS_MODULE_FOREIGN_KEY_TARGET_OWNERS,
   LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST,
+  LEGACY_SCENARIO_EPOCH_STATE_SQL_ALLOWLIST,
   LEGACY_WORLD_IMPORT_ALLOWLIST,
   SANDBOX_ONLY_SERVER_MODULES,
+  SCENARIO_EPOCH_STATE_OWNER_FILES,
   extractSqlTableReferences,
   verifyPackageBoundaries,
 } from './verify-package-boundaries.ts'
@@ -1783,6 +1785,113 @@ export const drgModule = {
       e.includes('modules/drg-cn/module.ts:4:')
       && e.includes('cannot be statically verified')
       && e.includes('accessor or method'),
+    )).toBe(true)
+  })
+
+  it('blocks direct SQL access to scenario_epoch_state outside kernel/business-clock.ts and ratchets stale/duplicate allowlist entries', () => {
+    expect([...SCENARIO_EPOCH_STATE_OWNER_FILES].toSorted()).toEqual([
+      'apps/server/src/kernel/business-clock.ts',
+      'apps/server/src/kernel/table-ownership.ts',
+    ])
+    expect([...LEGACY_SCENARIO_EPOCH_STATE_SQL_ALLOWLIST]).toEqual([
+      'apps/server/src/infrastructure/sqlite/payment-cutover.ts',
+    ])
+
+    const allowedFixture = createFixture({
+      'apps/server/src/kernel/business-clock.ts': `
+export function readVirtualTimeSql(): string {
+  return 'SELECT virtual_time, clock_revision FROM scenario_epoch_state WHERE workspace_id = ? AND epoch = ?'
+}
+`,
+      'apps/server/src/kernel/table-ownership.ts': `
+export const TABLE_PREFIX_OWNERSHIP = [] as const
+export const TABLE_OWNERSHIP_MANIFEST = {
+  scenario_epoch_state: { owner: 'kernel' },
+} as const
+`,
+      'apps/server/src/infrastructure/sqlite/payment-cutover.ts': `
+export function checkEpochSql(): string {
+  return 'SELECT 1 FROM workspace_epoch e JOIN scenario_epoch_state s USING (workspace_id, epoch)'
+}
+`,
+      // Test files under apps/server/src/** are not restricted by the production runtime source gate.
+      'apps/server/src/kernel/clock.test.ts': `
+export const testSql = 'SELECT virtual_time FROM scenario_epoch_state'
+`,
+    })
+    // Without explicit allowlist (non-default fixture root), payment-cutover.ts is rejected.
+    expect(verifyPackageBoundaries(allowedFixture).errors.some(e =>
+      e.includes('apps/server/src/infrastructure/sqlite/payment-cutover.ts:3:')
+      && e.includes('scenario_epoch_state'),
+    )).toBe(true)
+    // With the explicit allowlist ratchet matching payment-cutover.ts, verification passes.
+    expect(verifyPackageBoundaries(allowedFixture, {
+      scenarioEpochStateSqlAllowlist: ['apps/server/src/infrastructure/sqlite/payment-cutover.ts'],
+    }).errors).toEqual([])
+
+    // Stale ratchet entry (file no longer queries scenario_epoch_state) fails closed.
+    const staleFixture = createFixture({
+      'apps/server/src/infrastructure/sqlite/payment-cutover.ts': `
+export function checkEpochSql(): string {
+  return 'SELECT 1 FROM workspace_epoch'
+}
+`,
+    })
+    const staleResult = verifyPackageBoundaries(staleFixture, {
+      scenarioEpochStateSqlAllowlist: ['apps/server/src/infrastructure/sqlite/payment-cutover.ts'],
+    })
+    expect(staleResult.errors.some(e =>
+      e.includes('stale scenario_epoch_state SQL allowlist entry')
+      && e.includes('apps/server/src/infrastructure/sqlite/payment-cutover.ts')
+      && e.includes('LEGACY_SCENARIO_EPOCH_STATE_SQL_ALLOWLIST'),
+    )).toBe(true)
+
+    // Duplicate ratchet entry fails closed.
+    const dupResult = verifyPackageBoundaries(allowedFixture, {
+      scenarioEpochStateSqlAllowlist: [
+        'apps/server/src/infrastructure/sqlite/payment-cutover.ts',
+        'apps/server/src/infrastructure/sqlite/payment-cutover.ts',
+      ],
+    })
+    expect(dupResult.errors.some(e =>
+      e.includes('duplicate scenario_epoch_state SQL allowlist entry')
+      && e.includes('apps/server/src/infrastructure/sqlite/payment-cutover.ts'),
+    )).toBe(true)
+
+    const rejectedFixture = createFixture({
+      'apps/server/src/infrastructure/sqlite/rogue-clock-reader.ts': `
+export const sql = 'SELECT virtual_time FROM scenario_epoch_state WHERE workspace_id = ?'
+`,
+      'apps/server/src/composition/rogue-adapter.ts': `
+export const sql = 'SELECT virtual_time FROM scenario_epoch_state WHERE workspace_id = ?'
+`,
+      'apps/server/src/kernel/rogue-kernel-helper.ts': `
+export const sql = 'UPDATE scenario_epoch_state SET virtual_time = ?'
+`,
+      'apps/server/src/modules/outpatient/infra/rogue-repo.ts': `
+export const sql = 'DELETE FROM scenario_epoch_state WHERE workspace_id = ?'
+`,
+    })
+    const rejectedResult = verifyPackageBoundaries(rejectedFixture)
+    expect(rejectedResult.errors.some(e =>
+      e.includes('apps/server/src/infrastructure/sqlite/rogue-clock-reader.ts:2:')
+      && e.includes('scenario_epoch_state')
+      && e.includes('kernel/business-clock.ts'),
+    )).toBe(true)
+    expect(rejectedResult.errors.some(e =>
+      e.includes('apps/server/src/composition/rogue-adapter.ts:2:')
+      && e.includes('scenario_epoch_state')
+      && e.includes('kernel/business-clock.ts'),
+    )).toBe(true)
+    expect(rejectedResult.errors.some(e =>
+      e.includes('apps/server/src/kernel/rogue-kernel-helper.ts:2:')
+      && e.includes('scenario_epoch_state')
+      && e.includes('kernel/business-clock.ts'),
+    )).toBe(true)
+    expect(rejectedResult.errors.some(e =>
+      e.includes('apps/server/src/modules/outpatient/infra/rogue-repo.ts:2:')
+      && e.includes('scenario_epoch_state')
+      && e.includes('kernel/business-clock.ts'),
     )).toBe(true)
   })
 })

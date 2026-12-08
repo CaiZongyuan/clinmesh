@@ -11,7 +11,12 @@ import type { ServerType } from '@hono/node-server'
 import {
   agentCapabilityGrantSchema,
   agentClientSchema,
+  type AgentCapabilityGrantPurpose,
 } from '@clinmesh/contracts/agent'
+import type { WorldMode } from '@clinmesh/contracts/his'
+import type { HisOperationIdentity } from '@clinmesh/contracts/his-operations'
+import { CliProblem, assertCliOperationPolicy } from '../../cli/src/operation-policy.ts'
+import { IdentityError, assertOperationGatewayPolicy } from '../src/modules/identity/index.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { startServer } from '../src/server.ts'
 import { z } from 'zod'
@@ -1121,4 +1126,98 @@ describe('clinmesh CLI process over real HTTP', () => {
     ).data
     expect(dispense).toMatchObject({ scenarioStatus: 'completed', status: 'completed' })
   }, 60_000)
+
+  it('maintains 100% problem-code parity between CLI assertCliOperationPolicy and server assertOperationGatewayPolicy across Steps 1-3', () => {
+    const worldModes: readonly WorldMode[] = ['sandbox', 'live']
+    const operationWorldSets: ReadonlyArray<readonly WorldMode[]> = [
+      ['sandbox'],
+      ['live'],
+      ['sandbox', 'live'],
+    ]
+    const operationIdentitySets: ReadonlyArray<readonly HisOperationIdentity[]> = [
+      ['human'],
+      ['agent'],
+      ['system'],
+      ['human', 'agent'],
+      ['human', 'system'],
+      ['agent', 'system'],
+      ['human', 'agent', 'system'],
+    ]
+    const authModes: readonly ('human' | 'agent')[] = ['human', 'agent']
+    const grantPurposes: ReadonlyArray<AgentCapabilityGrantPurpose | undefined> = [undefined, 'assist', 'evaluation']
+    const allowlistStates: readonly ('missing' | 'denied' | 'allowed')[] = ['missing', 'denied', 'allowed']
+
+    const runCli = (input: Parameters<typeof assertCliOperationPolicy>[0]): string | null => {
+      try {
+        assertCliOperationPolicy(input)
+        return null
+      } catch (error) {
+        expect(error).toBeInstanceOf(CliProblem)
+        return (error as CliProblem).problem.code
+      }
+    }
+
+    const runServer = (input: Parameters<typeof assertOperationGatewayPolicy>[0]): string | null => {
+      try {
+        assertOperationGatewayPolicy(input)
+        return null
+      } catch (error) {
+        expect(error).toBeInstanceOf(IdentityError)
+        return (error as IdentityError).code
+      }
+    }
+
+    let checked = 0
+    for (const worldMode of worldModes) {
+      for (const worlds of operationWorldSets) {
+        for (const identities of operationIdentitySets) {
+          const operation = {
+            id: 'parity.test.operation',
+            identities,
+            roles: ['outpatient-doctor'] as const,
+            worlds,
+          }
+          for (const authMode of authModes) {
+            const purposes = authMode === 'human' ? ([undefined] as const) : grantPurposes
+            const allowlistedOptions = authMode === 'human' ? (['allowed'] as const) : allowlistStates
+            for (const grantPurpose of purposes) {
+              for (const allowlistState of allowlistedOptions) {
+                const cliGrantIds = allowlistState === 'missing'
+                  ? undefined
+                  : allowlistState === 'allowed'
+                    ? [operation.id]
+                    : []
+                const serverIsAllowlisted = allowlistState === 'missing'
+                  ? undefined
+                  : () => allowlistState === 'allowed'
+                const cliCode = runCli({
+                  authMode,
+                  ...(authMode === 'agent' && cliGrantIds !== undefined ? { grantOperationIds: cliGrantIds } : {}),
+                  ...(grantPurpose === undefined ? {} : { grantPurpose }),
+                  operation,
+                  worldMode,
+                })
+                const serverCode = runServer({
+                  actorKind: authMode,
+                  currentWorld: worldMode,
+                  ...(grantPurpose === undefined ? {} : { grantPurpose }),
+                  ...(authMode === 'agent' && serverIsAllowlisted !== undefined ? { isAllowlisted: serverIsAllowlisted } : {}),
+                  operation,
+                  roleCode: 'outpatient-doctor',
+                })
+                expect(
+                  cliCode,
+                  `mismatch for world=${worldMode} opWorlds=${worlds.join(',')} identities=${identities.join(',')} auth=${authMode} purpose=${String(grantPurpose)} allowlist=${allowlistState}`,
+                ).toBe(serverCode)
+                checked += 1
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 2 worldModes * 3 opWorldSets * 7 identitySets * (1 human + 3 purposes * 3 allowlistStates) = 42 * 10 = 420 cases
+    expect(checked).toBe(420)
+  })
 })

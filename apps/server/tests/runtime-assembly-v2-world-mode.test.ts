@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -11,7 +12,10 @@ import {
   canonicalStateHash,
   openClinMeshDatabase,
 } from '../src/infrastructure/sqlite/database.ts'
-import { WorkspaceRepository } from '../src/infrastructure/sqlite/workspace-repository.ts'
+import {
+  WORLD_PREFLIGHT_SNAPSHOT_DIR_PREFIX,
+  WorkspaceRepository,
+} from '../src/infrastructure/sqlite/workspace-repository.ts'
 import {
   CAPABILITY_ACCESS_LEVELS,
   CAPABILITY_PORT_KEYS,
@@ -361,6 +365,8 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
     }
     const beforeMissing = snapshotDatabaseState(dbPathMissing)
     const dirMissingBefore = snapshotDirectoryFiles(dirLiveDbMissingFile)
+    const dirMissingStatBefore = statSync(dirLiveDbMissingFile, { bigint: true })
+    const dirMissingEntriesBefore = readdirSync(dirLiveDbMissingFile).toSorted()
     expect(Object.keys(dirMissingBefore)).toEqual(['clinmesh.sqlite'])
     expect(existsSync(assemblyPathMissing)).toBe(false)
 
@@ -388,6 +394,11 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
       && error.databaseWorldModes[0]?.workspaceId === 'ws-hospital-prod'
     ))
 
+    // Fast-path immutable node:sqlite open: zero copy, zero sidecars, AND directory mtimeMs/mtimeNs + listing unchanged!
+    const dirMissingStatAfter = statSync(dirLiveDbMissingFile, { bigint: true })
+    expect(dirMissingStatAfter.mtimeNs).toBe(dirMissingStatBefore.mtimeNs)
+    expect(dirMissingStatAfter.mtimeMs).toBe(dirMissingStatBefore.mtimeMs)
+    expect(readdirSync(dirLiveDbMissingFile).toSorted()).toEqual(dirMissingEntriesBefore)
     expect(snapshotDirectoryFiles(dirLiveDbMissingFile)).toEqual(dirMissingBefore)
     expect(existsSync(`${dbPathMissing}-wal`)).toBe(false)
     expect(existsSync(`${dbPathMissing}-shm`)).toBe(false)
@@ -992,6 +1003,9 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
       copyFileSync(`${walDbPath}-wal`, `${crashDbPath}-wal`)
 
       const walDirBefore = snapshotDirectoryFiles(dirUncheckpointedWal)
+      const tmpPreflightBeforeWal = new Set(
+        readdirSync(tmpdir()).filter(name => name.includes('clinmesh-world-preflight-')),
+      )
       await expect(createClinMeshRuntime({
         authBaseUrl: 'http://localhost',
         authSecret: 'test-auth-secret-32-bytes-minimum-w14',
@@ -1016,11 +1030,20 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
         && error.databaseWorldModes[0]?.worldMode === 'live'
       ))
       expect(snapshotDirectoryFiles(dirUncheckpointedWal)).toEqual(walDirBefore)
+      expect(
+        readdirSync(dirUncheckpointedWal).filter(name => name.startsWith(WORLD_PREFLIGHT_SNAPSHOT_DIR_PREFIX)),
+      ).toEqual([])
+      expect(
+        readdirSync(tmpdir()).filter(name => name.includes('clinmesh-world-preflight-') && !tmpPreflightBeforeWal.has(name)),
+      ).toEqual([])
     } finally {
       writerDb.close()
     }
 
     const crashDirBefore = snapshotDirectoryFiles(crashDir)
+    const tmpPreflightBeforeCrash = new Set(
+      readdirSync(tmpdir()).filter(name => name.includes('clinmesh-world-preflight-')),
+    )
     expect(Object.keys(crashDirBefore)).toEqual([
       'clinmesh.sqlite',
       'clinmesh.sqlite-wal',
@@ -1051,6 +1074,160 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
     ))
     expect(snapshotDirectoryFiles(crashDir)).toEqual(crashDirBefore)
     expect(existsSync(`${crashDbPath}-shm`)).toBe(false)
+    expect(
+      readdirSync(crashDir).filter(name => name.startsWith(WORLD_PREFLIGHT_SNAPSHOT_DIR_PREFIX)),
+    ).toEqual([])
+    expect(
+      readdirSync(tmpdir()).filter(name => name.includes('clinmesh-world-preflight-') && !tmpPreflightBeforeCrash.has(name)),
+    ).toEqual([])
+
+    // 4b. A 0-byte `-wal` sidecar (e.g. left after `wal_checkpoint(TRUNCATE)`) still hits the O(1) `immutable=1` fast path
+    //     with ZERO directory `mtimeNs` change and zero snapshot directories created.
+    const zeroWalDir = makeTempDir('clinmesh-zero-byte-wal-')
+    const zeroWalDbPath = join(zeroWalDir, 'clinmesh.sqlite')
+    const zeroWalAssemblyPath = join(zeroWalDir, 'runtime-assembly.json')
+    {
+      const db = openClinMeshDatabase({ databasePath: zeroWalDbPath, busyTimeoutMs: 5_000 })
+      try {
+        applyMigrations(db)
+        new WorkspaceRepository(db).install({
+          createdAt: '2026-12-08T02:00:00.000Z',
+          epoch: 'epoch-1',
+          scenarioId: 'zero-wal-fast-path',
+          scenarioRunId: 'run-1',
+          workspaceId: 'ws-zero-wal-sandbox',
+          workspaceName: '零字节 WAL 快路径工作区',
+        })
+        db.driver.pragma('wal_checkpoint(TRUNCATE)')
+      } finally {
+        db.close()
+      }
+    }
+    writeFileSync(`${zeroWalDbPath}-wal`, Buffer.alloc(0))
+    expect(statSync(`${zeroWalDbPath}-wal`).size).toBe(0)
+    writeFileSync(zeroWalAssemblyPath, liveConfigText, 'utf8')
+    const zeroWalDirStatBefore = statSync(zeroWalDir, { bigint: true })
+    const zeroWalFilesBefore = snapshotDirectoryFiles(zeroWalDir)
+    await expect(createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-32-bytes-minimum-w14',
+      cursorSecret: 'test-cursor-secret-32-bytes-minimum-w14',
+      databasePath: zeroWalDbPath,
+      dataGovernance: {
+        runtimeDataDir: zeroWalDir,
+        runtimeAssemblyPath: zeroWalAssemblyPath,
+        syncOnBoot: false,
+      },
+      demoPassword: TEST_PASSWORD,
+      migrationMode: 'apply',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: ['http://localhost'],
+    })).rejects.toSatisfy((error: unknown) => (
+      error instanceof WorldModeBootError
+      && error.code === 'WORLD_MODE_MISMATCH'
+      && error.configuredWorldMode === 'live'
+      && error.databaseWorldModes.length === 1
+      && error.databaseWorldModes[0]?.workspaceId === 'ws-zero-wal-sandbox'
+      && error.databaseWorldModes[0]?.worldMode === 'sandbox'
+    ))
+    expect(snapshotDirectoryFiles(zeroWalDir)).toEqual(zeroWalFilesBefore)
+    expect(statSync(zeroWalDir, { bigint: true }).mtimeNs).toBe(zeroWalDirStatBefore.mtimeNs)
+    expect(existsSync(`${zeroWalDbPath}-shm`)).toBe(false)
+
+    // 5. Stale `.clinmesh-world-preflight-*` sibling dirs (legacy format + dead PID) are UNTOUCHED on a rejected boot
+    //    and SWEPT on a valid boot, while alive-PID preflight dirs and unrelated sibling dirs stay intact!
+    const staleDir = makeTempDir('clinmesh-stale-preflight-')
+    const staleDbPath = join(staleDir, 'clinmesh.sqlite')
+    const staleAssemblyPath = join(staleDir, 'runtime-assembly.json')
+    const deadChild = spawnSync(process.execPath, ['-e', ''], { stdio: 'ignore' })
+    expect(deadChild.status).toBe(0)
+    expect(deadChild.pid).toBeTypeOf('number')
+    const staleLegacySnapshotDir = join(staleDir, `${WORLD_PREFLIGHT_SNAPSHOT_DIR_PREFIX}leftover-sigkill`)
+    const staleDeadPidSnapshotDir = join(staleDir, `${WORLD_PREFLIGHT_SNAPSHOT_DIR_PREFIX}${deadChild.pid}-crashed`)
+    const alivePidSnapshotDir = join(staleDir, `${WORLD_PREFLIGHT_SNAPSHOT_DIR_PREFIX}${process.pid}-active`)
+    const unrelatedSiblingDir = join(staleDir, 'unrelated-sibling-dir')
+    mkdirSync(staleLegacySnapshotDir, { mode: 0o700 })
+    writeFileSync(join(staleLegacySnapshotDir, 'preflight.sqlite'), 'leftover-legacy', 'utf8')
+    mkdirSync(staleDeadPidSnapshotDir, { mode: 0o700 })
+    writeFileSync(join(staleDeadPidSnapshotDir, 'preflight.sqlite'), 'leftover-dead-pid', 'utf8')
+    mkdirSync(alivePidSnapshotDir, { mode: 0o700 })
+    writeFileSync(join(alivePidSnapshotDir, 'preflight.sqlite'), 'active-peer-snapshot', 'utf8')
+    mkdirSync(unrelatedSiblingDir)
+    writeFileSync(join(unrelatedSiblingDir, 'keep.txt'), 'keep', 'utf8')
+    {
+      const db = openClinMeshDatabase({ databasePath: staleDbPath, busyTimeoutMs: 5_000 })
+      try {
+        applyMigrations(db)
+        new WorkspaceRepository(db).install({
+          createdAt: '2026-12-08T02:00:00.000Z',
+          epoch: 'epoch-1',
+          scenarioId: 'stale-sweep-test',
+          scenarioRunId: 'run-1',
+          workspaceId: 'ws-stale-sandbox',
+          workspaceName: '残留清扫测试空间',
+        })
+      } finally {
+        db.close()
+      }
+    }
+    // Rejected boot (live profile against sandbox DB): all preflight dirs MUST stay untouched (zero-write guarantee!)
+    writeFileSync(staleAssemblyPath, liveConfigText, 'utf8')
+    const staleDirStatBeforeReject = statSync(staleDir, { bigint: true })
+    await expect(createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-32-bytes-minimum-w14',
+      cursorSecret: 'test-cursor-secret-32-bytes-minimum-w14',
+      databasePath: staleDbPath,
+      dataGovernance: {
+        runtimeDataDir: staleDir,
+        runtimeAssemblyPath: staleAssemblyPath,
+        syncOnBoot: false,
+      },
+      demoPassword: TEST_PASSWORD,
+      migrationMode: 'apply',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: ['http://localhost'],
+    })).rejects.toSatisfy((error: unknown) => (
+      error instanceof WorldModeBootError && error.code === 'WORLD_MODE_MISMATCH'
+    ))
+    expect(existsSync(staleLegacySnapshotDir)).toBe(true)
+    expect(existsSync(staleDeadPidSnapshotDir)).toBe(true)
+    expect(existsSync(alivePidSnapshotDir)).toBe(true)
+    expect(existsSync(unrelatedSiblingDir)).toBe(true)
+    expect(statSync(staleDir, { bigint: true }).mtimeNs).toBe(staleDirStatBeforeReject.mtimeNs)
+
+    // Valid boot (sandbox profile): legacy-format and dead-PID preflight dirs are swept,
+    // while alive-PID preflight dir and unrelated sibling dir remain untouched.
+    writeFileSync(staleAssemblyPath, sandboxConfigText, 'utf8')
+    const validBootRuntime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-32-bytes-minimum-w14',
+      cursorSecret: 'test-cursor-secret-32-bytes-minimum-w14',
+      databasePath: staleDbPath,
+      databaseSynchronous: 'NORMAL',
+      dataGovernance: {
+        runtimeDataDir: staleDir,
+        runtimeAssemblyPath: staleAssemblyPath,
+        syncOnBoot: false,
+      },
+      demoPassword: TEST_PASSWORD,
+      migrationMode: 'apply',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: ['http://localhost'],
+    })
+    try {
+      expect(existsSync(staleLegacySnapshotDir)).toBe(false)
+      expect(existsSync(staleDeadPidSnapshotDir)).toBe(false)
+      expect(existsSync(alivePidSnapshotDir)).toBe(true)
+      expect(readFileSync(join(alivePidSnapshotDir, 'preflight.sqlite'), 'utf8')).toBe('active-peer-snapshot')
+      expect(existsSync(unrelatedSiblingDir)).toBe(true)
+      expect(readFileSync(join(unrelatedSiblingDir, 'keep.txt'), 'utf8')).toBe('keep')
+    } finally {
+      await validBootRuntime.close()
+    }
   })
 
   it('preserves non-default v2 fields on PUT (including missing-file fallback), anchors immutability to booted worldMode, rejects disallowed keys, and rejects Agent/malformed Bearer on /capabilities', async () => {

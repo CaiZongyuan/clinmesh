@@ -6,7 +6,6 @@ import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
 import type { FhirRepository } from '../infrastructure/sqlite/fhir-repository.ts'
 import { SyntheticCaseRepository } from '../infrastructure/sqlite/synthetic-case-repository.ts'
 import {
-  createBusinessClock,
   type ActorContext,
   type BusinessClock,
   type CommandTransaction,
@@ -50,17 +49,42 @@ import {
 import { assertInpatientRecordWritable } from './inpatient-context-adapter.ts'
 import { InpatientError, type InpatientService } from './inpatient-service.ts'
 
-export function inpatientRequestOwner(database: ClinMeshDatabase, context: ActorContext, caseId: string) {
-  return inpatientRequestOwnerFromPort(createDiagnosticsContextAdapter(database), context, caseId)
+export function inpatientRequestOwner(
+  database: ClinMeshDatabase,
+  context: ActorContext,
+  caseId: string,
+  businessClock: BusinessClock,
+) {
+  return inpatientRequestOwnerFromPort(createDiagnosticsContextAdapter(database, businessClock), context, caseId)
 }
 
 export function assertInpatientRequestScope(
   database: ClinMeshDatabase,
   context: ActorContext,
   caseId: string,
+  businessClock: BusinessClock,
   roles: readonly string[] = ['inpatient-doctor', 'ward-nurse'],
 ) {
-  return assertInpatientRequestScopeFromPort(createDiagnosticsContextAdapter(database), context, caseId, roles)
+  return assertInpatientRequestScopeFromPort(
+    createDiagnosticsContextAdapter(database, businessClock),
+    context,
+    caseId,
+    roles,
+  )
+}
+
+function readInpatientAdmissionOwnerRow(
+  database: ClinMeshDatabase,
+  context: { workspaceId: string; epoch: string },
+  caseId: string,
+): DiagnosticsInpatientAdmissionOwner | undefined {
+  return inpatientAdmissionOwnerRowSchema.optional().parse(
+    database.driver.prepare(`
+      SELECT admission_id, patient_id, organization_id, ward_id, status, financial_status, source_case_id
+      FROM inpatient_admission
+      WHERE workspace_id = ? AND epoch = ? AND admission_id = ?
+    `).get(context.workspaceId, context.epoch, caseId),
+  )
 }
 
 export function assertOutpatientOrderPrerequisites(
@@ -68,7 +92,51 @@ export function assertOutpatientOrderPrerequisites(
   context: ActorContext,
   caseId: string,
 ): void {
-  createDiagnosticsContextAdapter(database).assertOutpatientOrderPrerequisites(context, caseId)
+  if (readInpatientAdmissionOwnerRow(database, context, caseId) !== undefined) return
+  const consultation = database.driver.prepare(
+    'SELECT 1 FROM consultation WHERE workspace_id = ? AND epoch = ? AND case_id = ?',
+  ).get(context.workspaceId, context.epoch, caseId)
+  if (consultation === undefined) return
+
+  const signedRoot = database.driver.prepare(`
+    SELECT 1 FROM signed_clinical_document
+    WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND revision_of_document_id IS NULL
+  `).get(context.workspaceId, context.epoch, caseId)
+  if (signedRoot === undefined) {
+    throw new WorkflowError(
+      'CLINICAL_DOCUMENT_UNSIGNED',
+      '正式开立医嘱或确认用药结论前，须先完成首版结构化门诊病历正式电子签名。',
+    )
+  }
+
+  const confirmedPrimaryDiagnosis = database.driver.prepare(`
+    SELECT 1
+    FROM diagnosis_confirmation AS confirmation
+    JOIN diagnosis_entry AS entry
+      ON entry.workspace_id = confirmation.workspace_id
+     AND entry.epoch = confirmation.epoch
+     AND entry.confirmation_id = confirmation.confirmation_id
+    WHERE confirmation.workspace_id = ? AND confirmation.epoch = ? AND confirmation.case_id = ?
+      AND confirmation.revision_number = (
+        SELECT MAX(revision_number) FROM diagnosis_confirmation
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      )
+      AND entry.role = 'primary'
+    LIMIT 1
+  `).get(
+    context.workspaceId,
+    context.epoch,
+    caseId,
+    context.workspaceId,
+    context.epoch,
+    caseId,
+  )
+  if (confirmedPrimaryDiagnosis === undefined) {
+    throw new WorkflowError(
+      'DIAGNOSIS_UNCONFIRMED',
+      '正式开立医嘱或确认用药结论前，须先确认至少一条有效主诊断。',
+    )
+  }
 }
 
 export function recordInpatientInvestigationCharge(
@@ -77,11 +145,12 @@ export function recordInpatientInvestigationCharge(
   context: ActorContext,
   requestId: string,
   now: string,
+  businessClock: BusinessClock,
 ): InpatientEffects {
   return recordInpatientInvestigationChargeFromPorts(
     new DiagnosticsRepository(database),
-    createDiagnosticsContextAdapter(database),
-    createDiagnosticsBillingAdapter(database, transaction.fhir),
+    createDiagnosticsContextAdapter(database, businessClock),
+    createDiagnosticsBillingAdapter(database, transaction.fhir, undefined, undefined, businessClock),
     transaction,
     context,
     requestId,
@@ -116,28 +185,19 @@ const legacyCompletedCaseLabRowSchema = z.object({
 
 export function createDiagnosticsContextAdapter(
   database: ClinMeshDatabase,
-  businessClock?: BusinessClock,
+  businessClock: BusinessClock,
 ): DiagnosticsContextPort {
   const syntheticCases = new SyntheticCaseRepository(database)
   const scenarioRepo = new ScenarioRepository(database)
-  const clock = businessClock ?? createBusinessClock({ mode: 'virtual', database })
 
   const readInpatientAdmissionOwner = (
     context: { workspaceId: string; epoch: string },
     caseId: string,
-  ): DiagnosticsInpatientAdmissionOwner | undefined => (
-    inpatientAdmissionOwnerRowSchema.optional().parse(
-      database.driver.prepare(`
-        SELECT admission_id, patient_id, organization_id, ward_id, status, financial_status, source_case_id
-        FROM inpatient_admission
-        WHERE workspace_id = ? AND epoch = ? AND admission_id = ?
-      `).get(context.workspaceId, context.epoch, caseId),
-    )
-  )
+  ): DiagnosticsInpatientAdmissionOwner | undefined => readInpatientAdmissionOwnerRow(database, context, caseId)
 
   return {
     virtualTime(context) {
-      const value = clock.tryNow({
+      const value = businessClock.tryNow({
         workspaceId: context.workspaceId,
         epoch: context.epoch,
       })
@@ -162,51 +222,7 @@ export function createDiagnosticsContextAdapter(
     },
 
     assertOutpatientOrderPrerequisites(context, caseId) {
-      if (readInpatientAdmissionOwner(context, caseId) !== undefined) return
-      const consultation = database.driver.prepare(
-        'SELECT 1 FROM consultation WHERE workspace_id = ? AND epoch = ? AND case_id = ?',
-      ).get(context.workspaceId, context.epoch, caseId)
-      if (consultation === undefined) return
-
-      const signedRoot = database.driver.prepare(`
-        SELECT 1 FROM signed_clinical_document
-        WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND revision_of_document_id IS NULL
-      `).get(context.workspaceId, context.epoch, caseId)
-      if (signedRoot === undefined) {
-        throw new WorkflowError(
-          'CLINICAL_DOCUMENT_UNSIGNED',
-          '正式开立医嘱或确认用药结论前，须先完成首版结构化门诊病历正式电子签名。',
-        )
-      }
-
-      const confirmedPrimaryDiagnosis = database.driver.prepare(`
-        SELECT 1
-        FROM diagnosis_confirmation AS confirmation
-        JOIN diagnosis_entry AS entry
-          ON entry.workspace_id = confirmation.workspace_id
-         AND entry.epoch = confirmation.epoch
-         AND entry.confirmation_id = confirmation.confirmation_id
-        WHERE confirmation.workspace_id = ? AND confirmation.epoch = ? AND confirmation.case_id = ?
-          AND confirmation.revision_number = (
-            SELECT MAX(revision_number) FROM diagnosis_confirmation
-            WHERE workspace_id = ? AND epoch = ? AND case_id = ?
-          )
-          AND entry.role = 'primary'
-        LIMIT 1
-      `).get(
-        context.workspaceId,
-        context.epoch,
-        caseId,
-        context.workspaceId,
-        context.epoch,
-        caseId,
-      )
-      if (confirmedPrimaryDiagnosis === undefined) {
-        throw new WorkflowError(
-          'DIAGNOSIS_UNCONFIRMED',
-          '正式开立医嘱或确认用药结论前，须先确认至少一条有效主诊断。',
-        )
-      }
+      assertOutpatientOrderPrerequisites(database, context, caseId)
     },
 
     hasMaterializedSyntheticCase(context, caseId) {
@@ -379,9 +395,9 @@ export function createDiagnosticsInpatientHostAdapter(
 export function createDiagnosticsBillingAdapter(
   database: ClinMeshDatabase,
   fhir: FhirRepository,
-  outpatientBilling?: OutpatientInvestigationBilling,
-  resolveBillingPort?: () => BillingInvestigationPort | undefined,
-  businessClock?: BusinessClock,
+  outpatientBilling: OutpatientInvestigationBilling | undefined,
+  resolveBillingPort: (() => BillingInvestigationPort | undefined) | undefined,
+  businessClock: BusinessClock,
 ): BillingInvestigationPort {
   const billingRepository = new BillingRepository(database)
   const inpatientBillingRepository = new InpatientBillingRepository(database)

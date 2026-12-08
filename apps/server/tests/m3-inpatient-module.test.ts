@@ -37,9 +37,11 @@ import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from
 import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import {
   DomainEventBus,
+  InTransactionHookRegistry,
   ModuleGraphError,
   ModuleHost,
   getTablesByOwner,
+  openClinMeshDatabase,
 } from '../src/kernel/index.ts'
 import { createBillingModule, type BillingPort } from '../src/modules/billing/index.ts'
 import { createCdsModule, type CdsPort } from '../src/modules/cds/index.ts'
@@ -397,43 +399,49 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
     }
 
     // Booting with all 7 required dependencies succeeds
-    const host = await ModuleHost.boot({
-      modules: [identityMod, catalogMod, billingMod, cdsMod, diagnosticsMod, pharmacyMod, outpatientMod, inpatientMod],
-      enabledModules: ['identity', 'hospital-catalog', 'billing', 'cds', 'diagnostics', 'pharmacy', 'outpatient', 'inpatient'],
-    })
+    const hookDb = openClinMeshDatabase({ busyTimeoutMs: 5_000, databasePath: ':memory:' })
+    try {
+      const host = await ModuleHost.boot({
+        inTransactionHooks: new InTransactionHookRegistry({ database: hookDb }),
+        modules: [identityMod, catalogMod, billingMod, cdsMod, diagnosticsMod, pharmacyMod, outpatientMod, inpatientMod],
+        enabledModules: ['identity', 'hospital-catalog', 'billing', 'cds', 'diagnostics', 'pharmacy', 'outpatient', 'inpatient'],
+      })
 
-    expect(host.bootedModules).toEqual([
-      'identity',
-      'hospital-catalog',
-      'billing',
-      'cds',
-      'diagnostics',
-      'pharmacy',
-      'outpatient',
-      'inpatient',
-    ])
-    expect(host.ports.resolve(INPATIENT_PORT)).toBe(inpatientStub.port)
-    expect(inpatientStub.attachedCount()).toBe(1)
-    expect(inpatientStub.detachedCount()).toBe(0)
+      expect(host.bootedModules).toEqual([
+        'identity',
+        'hospital-catalog',
+        'billing',
+        'cds',
+        'diagnostics',
+        'pharmacy',
+        'outpatient',
+        'inpatient',
+      ])
+      expect(host.ports.resolve(INPATIENT_PORT)).toBe(inpatientStub.port)
+      expect(inpatientStub.attachedCount()).toBe(1)
+      expect(inpatientStub.detachedCount()).toBe(0)
 
-    const registeredKinds = new Set(host.events.registeredKinds())
-    for (const descriptor of INPATIENT_DOMAIN_EVENTS) {
-      expect(registeredKinds.has(descriptor.kind)).toBe(true)
+      const registeredKinds = new Set(host.events.registeredKinds())
+      for (const descriptor of INPATIENT_DOMAIN_EVENTS) {
+        expect(registeredKinds.has(descriptor.kind)).toBe(true)
+      }
+
+      const health = await host.healthCheck()
+      expect(health.ok).toBe(true)
+      expect(health.checks['inpatient']).toMatchObject({
+        ok: true,
+        details: {
+          ownedTableCount: 18,
+          domainEventCount: 5,
+          drgEnabled: false,
+        },
+      })
+
+      await host.shutdown()
+      expect(inpatientStub.detachedCount()).toBe(1)
+    } finally {
+      hookDb.close()
     }
-
-    const health = await host.healthCheck()
-    expect(health.ok).toBe(true)
-    expect(health.checks['inpatient']).toMatchObject({
-      ok: true,
-      details: {
-        ownedTableCount: 18,
-        domainEventCount: 5,
-        drgEnabled: false,
-      },
-    })
-
-    await host.shutdown()
-    expect(inpatientStub.detachedCount()).toBe(1)
   })
 
   it('executes full end-to-end HTTP inpatient journey via ModuleHost (referral -> admission -> bed -> diagnosis -> transfer -> surgery -> billing charges -> discharge -> settle -> record archive + outpatient history) and emits all 5 domain events', async () => {

@@ -21,7 +21,6 @@ import {
 } from '@clinmesh/contracts/his'
 import {
   commandReceiptLookupSchema,
-  type HisOperationWorld,
 } from '@clinmesh/contracts/his-operations'
 import { fhirResourceSchema, operationOutcomeSchema } from '@clinmesh/contracts/fhir'
 import { z } from 'zod'
@@ -45,7 +44,6 @@ async function createRuntime(
   now?: () => Date,
   options: {
     readonly autoCleanup?: boolean
-    readonly currentWorld?: HisOperationWorld
     readonly databasePath?: string
   } = {},
 ) {
@@ -57,7 +55,6 @@ async function createRuntime(
   const runtime = await createClinMeshRuntime({
     authBaseUrl: 'http://localhost',
     authSecret: 'synthetic-agent-capability-secret-32-bytes',
-    ...(options.currentWorld === undefined ? {} : { currentWorld: options.currentWorld }),
     cursorSecret: 'synthetic-agent-capability-cursor-secret',
     databasePath,
     demoPassword: password,
@@ -922,8 +919,11 @@ describe('Agent Capability Grant HTTP authentication', () => {
     })
   })
 
-  it('rejects evaluation Grants and sandbox-only operations when currentWorld is live', async () => {
-    const { password, runtime } = await createRuntime(undefined, { currentWorld: 'live' })
+  it('rejects evaluation Grants and sandbox-only operations when workspace.world_mode is live', async () => {
+    const { password, runtime } = await createRuntime()
+    runtime.database.driver.prepare(
+      "UPDATE workspace SET world_mode = 'live' WHERE workspace_id = 'workspace-demo'",
+    ).run()
     const cookie = await signIn(runtime, password)
     const headers = {
       'content-type': 'application/json',
@@ -1029,15 +1029,13 @@ describe('Agent Capability Grant HTTP authentication', () => {
     })
   })
 
-  it('enforces the four-step gateway order (world -> allowlist -> identity/evaluation -> role) across sandbox and injected live worlds', async () => {
+  it('enforces the four-step gateway order (world -> allowlist -> identity/evaluation -> role) across sandbox and live workspace worlds', async () => {
     const sharedDir = await mkdtemp(join(tmpdir(), 'clinmesh-gateway-4step-'))
     const sharedDbPath = join(sharedDir, 'clinmesh.sqlite')
     let sandboxRuntime: Awaited<ReturnType<typeof createRuntime>>['runtime'] | undefined
-    let liveRuntime: Awaited<ReturnType<typeof createRuntime>>['runtime'] | undefined
     try {
     const sandboxHandle = await createRuntime(undefined, {
       autoCleanup: false,
-      currentWorld: 'sandbox',
       databasePath: sharedDbPath,
     })
     sandboxRuntime = sandboxHandle.runtime
@@ -1342,15 +1340,11 @@ describe('Agent Capability Grant HTTP authentication', () => {
       error: { code: 'ROLE_NOT_ALLOWED' },
     })
 
-    // Close sandbox runtime and reopen the SAME SQLite database in injected 'live' world
-    await sandboxRuntime.close()
-    sandboxRuntime = undefined
-    const liveHandle = await createRuntime(undefined, {
-      autoCleanup: false,
-      currentWorld: 'live',
-      databasePath: sharedDbPath,
-    })
-    liveRuntime = liveHandle.runtime
+    // Flip persisted workspace.world_mode directly to 'live' (CreateClinMeshRuntimeOptions has no world override)
+    sandboxRuntime.database.driver.prepare(
+      "UPDATE workspace SET world_mode = 'live' WHERE workspace_id = 'workspace-demo'",
+    ).run()
+    const liveRuntime = sandboxRuntime
     const [liveAdminCookie, liveDoctorCookie, liveRegistrarCookie] = await Promise.all([
       signIn(liveRuntime, password, 'admin@demo.clinmesh.local'),
       signIn(liveRuntime, password, 'doctor@demo.clinmesh.local'),
@@ -1560,7 +1554,6 @@ describe('Agent Capability Grant HTTP authentication', () => {
     })
     expect(liveHumanCreate.status).toBe(200)
     } finally {
-      await liveRuntime?.close()
       await sandboxRuntime?.close()
       await rm(sharedDir, { force: true, recursive: true })
     }

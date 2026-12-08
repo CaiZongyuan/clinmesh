@@ -1,7 +1,7 @@
 import { copyFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
   CommandConflictError,
@@ -19,6 +19,7 @@ import {
   openClinMeshDatabase,
 } from '../src/infrastructure/sqlite/database.ts'
 import { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
+import { IdentityError, assertSystemActorOperationAllowed } from '../src/modules/identity/index.ts'
 
 describe('CommandExecutor', () => {
   const temporaryDirectories: string[] = []
@@ -842,6 +843,192 @@ describe('CommandExecutor', () => {
       }],
     })
     expect(JSON.stringify(adminProvenance)).not.toContain('CodeSystem/system-role')
+
+    database.close()
+  })
+
+  it('enforces authorizeSystemOperation fail-closed before starting a transaction or invoking handlers when actorKind is system', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-command-system-authz-'))
+    temporaryDirectories.push(directory)
+    const database = openClinMeshDatabase({
+      busyTimeoutMs: 5_000,
+      databasePath: join(directory, 'clinmesh.sqlite'),
+    })
+    applyMigrations(database)
+    const repositoryContext = { epoch: 'epoch-001', workspaceId: 'workspace-001' }
+    new WorkspaceRepository(database).install({
+      ...repositoryContext,
+      scenarioId: 'outpatient-fever-001',
+      scenarioRunId: 'run-001',
+      workspaceName: '合成系统主体鉴权工作区',
+    })
+    const fhirRepository = new FhirRepository(database)
+    const executor = new CommandExecutor(database, fhirRepository, {
+      authorizeSystemOperation: ({ actor, operation }) => {
+        assertSystemActorOperationAllowed(actor, operation)
+      },
+      now: () => new Date('2026-12-08T03:00:00.000Z'),
+    })
+
+    const lisActor = {
+      ...repositoryContext,
+      actorId: 'actor-lis-system',
+      actorKind: 'system' as const,
+      organizationId: 'organization-clinmesh',
+      roleCode: 'lis-system',
+      scenarioRunId: 'run-001',
+    }
+
+    // 1. Allowlisted LIS operation succeeds cleanly.
+    const allowed = executor.execute({
+      context: lisActor,
+      dataSchema: z.object({ ok: z.literal(true) }),
+      expectedVersions: {},
+      idempotencyKey: 'sys-authz-allow-1',
+      input: { requestId: 'req-1' },
+      operation: 'laboratory-request.report',
+    }, () => ({
+      data: { ok: true as const },
+      effects: [],
+    }))
+    expect(allowed.data.ok).toBe(true)
+
+    // 2. Un-allowlisted operations (clinical command, cross-modality report, or mismatched roleCode) fail closed
+    //    BEFORE BEGIN IMMEDIATE, invocation.authorize, or handler execution!
+    let authorizeCalls = 0
+    let handlerCalls = 0
+    const forbiddenCases = [
+      { actor: lisActor, operation: 'outpatient.order.cancel', key: 'sys-authz-deny-1' },
+      { actor: lisActor, operation: 'imaging-request.report', key: 'sys-authz-deny-2' },
+      { actor: { ...lisActor, roleCode: 'ris-system' }, operation: 'laboratory-request.report', key: 'sys-authz-deny-3' },
+      { actor: { ...lisActor, actorId: 'actor-rogue-system' }, operation: 'laboratory-request.report', key: 'sys-authz-deny-4' },
+    ] as const
+
+    for (const testCase of forbiddenCases) {
+      expect(() => executor.execute({
+        authorize: () => { authorizeCalls += 1 },
+        context: testCase.actor,
+        dataSchema: z.object({ ok: z.literal(true) }),
+        expectedVersions: {},
+        idempotencyKey: testCase.key,
+        input: {},
+        operation: testCase.operation,
+      }, () => {
+        handlerCalls += 1
+        return { data: { ok: true as const }, effects: [] }
+      })).toThrow(expect.toSatisfy((error: unknown) => (
+        error instanceof IdentityError
+        && error.code === 'SYSTEM_ACTOR_OPERATION_NOT_ALLOWED'
+        && error.status === 403
+      )))
+      expect(database.driver.inTransaction).toBe(false)
+    }
+    expect(authorizeCalls).toBe(0)
+    expect(handlerCalls).toBe(0)
+
+    // 2b. Omitted actorKind + system roleCode, and spoofed actorKind: 'human' + system roleCode,
+    //     MUST also hit authorizeSystemOperation before BEGIN IMMEDIATE (closing actorKind bypasses).
+    const execSpy = vi.spyOn(database.driver, 'exec')
+    const omittedKindLisActor = {
+      ...repositoryContext,
+      actorId: 'actor-lis-system',
+      organizationId: 'organization-clinmesh',
+      roleCode: 'lis-system',
+      scenarioRunId: 'run-001',
+    }
+    const spoofedHumanLisActor = {
+      ...omittedKindLisActor,
+      actorKind: 'human' as const,
+    }
+
+    const bypassForbiddenCases = [
+      { actor: omittedKindLisActor, operation: 'outpatient.order.cancel', key: 'sys-authz-omit-deny-1' },
+      { actor: spoofedHumanLisActor, operation: 'laboratory-request.report', key: 'sys-authz-spoof-deny-1' },
+      { actor: spoofedHumanLisActor, operation: 'outpatient.order.cancel', key: 'sys-authz-spoof-deny-2' },
+    ] as const
+    for (const testCase of bypassForbiddenCases) {
+      execSpy.mockClear()
+      expect(() => executor.execute({
+        authorize: () => { authorizeCalls += 1 },
+        context: testCase.actor,
+        dataSchema: z.object({ ok: z.literal(true) }),
+        expectedVersions: {},
+        idempotencyKey: testCase.key,
+        input: {},
+        operation: testCase.operation,
+      }, () => {
+        handlerCalls += 1
+        return { data: { ok: true as const }, effects: [] }
+      })).toThrow(expect.toSatisfy((error: unknown) => (
+        error instanceof IdentityError
+        && error.code === 'SYSTEM_ACTOR_OPERATION_NOT_ALLOWED'
+        && error.status === 403
+      )))
+      expect(execSpy).not.toHaveBeenCalled()
+      expect(database.driver.inTransaction).toBe(false)
+    }
+    expect(authorizeCalls).toBe(0)
+    expect(handlerCalls).toBe(0)
+
+    // Omitted actorKind with a valid allowlisted LIS operation still succeeds (matches assertSystemActorOperationAllowed).
+    const omittedKindAllowed = executor.execute({
+      context: omittedKindLisActor,
+      dataSchema: z.object({ ok: z.literal(true) }),
+      expectedVersions: {},
+      idempotencyKey: 'sys-authz-omit-allow-1',
+      input: { requestId: 'req-omit-1' },
+      operation: 'laboratory-request.report',
+    }, () => ({
+      data: { ok: true as const },
+      effects: [],
+    }))
+    expect(omittedKindAllowed.data.ok).toBe(true)
+
+    // 2c. replayIfExists() rejects unauthorized system actors BEFORE BEGIN IMMEDIATE
+    //     (including spoofed actorKind: 'human' + system roleCode even when a receipt exists for that key!).
+    const replayForbiddenCases = [
+      { actor: lisActor, operation: 'outpatient.order.cancel', key: 'sys-replay-deny-1', input: {} },
+      { actor: omittedKindLisActor, operation: 'outpatient.order.cancel', key: 'sys-replay-deny-2', input: {} },
+      { actor: spoofedHumanLisActor, operation: 'laboratory-request.report', key: 'sys-authz-allow-1', input: { requestId: 'req-1' } },
+    ] as const
+    for (const testCase of replayForbiddenCases) {
+      execSpy.mockClear()
+      expect(() => executor.replayIfExists({
+        context: testCase.actor,
+        dataSchema: z.object({ ok: z.literal(true) }),
+        expectedVersions: {},
+        idempotencyKey: testCase.key,
+        input: testCase.input,
+        operation: testCase.operation,
+      })).toThrow(expect.toSatisfy((error: unknown) => (
+        error instanceof IdentityError
+        && error.code === 'SYSTEM_ACTOR_OPERATION_NOT_ALLOWED'
+        && error.status === 403
+      )))
+      expect(execSpy).not.toHaveBeenCalled()
+      expect(database.driver.inTransaction).toBe(false)
+    }
+    execSpy.mockRestore()
+
+    // 3. Human actor with the same operation is unaffected by the system-actor allowlist.
+    const humanRes = executor.execute({
+      context: {
+        ...repositoryContext,
+        actorId: 'actor-outpatient-doctor',
+        actorKind: 'human',
+        roleCode: 'outpatient-doctor',
+        scenarioRunId: 'run-001',
+      },
+      dataSchema: z.object({ ok: z.literal(true) }),
+      expectedVersions: {},
+      idempotencyKey: 'human-authz-ok-1',
+      input: {},
+      operation: 'outpatient.order.cancel',
+    }, () => ({
+      data: { ok: true as const },
+      effects: [],
+    }))
+    expect(humanRes.data.ok).toBe(true)
 
     database.close()
   })

@@ -20,13 +20,13 @@ Status: implemented
    - `WallBusinessClock` 只读取注入时间函数（默认 `() => new Date()`），按 `Math.floor(ms / tickIntervalMs)` 计算确定性 `revision`，`advanceTo` 确定性抛出 `CLOCK_ADVANCE_NOT_SUPPORTED`，绝不修改全局时间、不挂载后台定时器，仅提供手动 `triggerTick(context)` 入口供显式驱动。
 2. **`scenario_epoch_state` 归属迁入 `kernel` 与全路径收口**：
    - 保留 `scenario_epoch_state` 既有表名与列结构不变，在 [table-ownership.ts](../../../../apps/server/src/kernel/table-ownership.ts) 中将其归属改为 `kernel`。
-   - 全部绕过内核的直读直写（`CommandExecutor`、5 个组合适配器、`ScenarioRepository` 3 读 2 写并拆分与 `scenario_definition` 的联合查询、住院 `advanceTime` 与 `dsap-exam-harness`）统一收口至 `BusinessClock` 与 `BusinessClockStateStore`；`WorkflowService`、`SqliteUnitOfWork` 与 `ScenarioService` 在未显式传入 `businessClock` 时默认复用 `commands.businessClock`，确保同一事务执行链共享单一时钟实例。
-   - 跨模块外键棘轮白名单（[verify-package-boundaries.ts](../../../../scripts/verify/verify-package-boundaries.ts)）同步重分类：移除 3 条 L1 目录表指向 `scenario_epoch_state` 的条目，附理由显式登记 `scenario_epoch_state(scenario_id) -> scenario_definition` 1 条，白名单总数由 59 条收紧为 57 条。
+   - 全部绕过内核的直读直写（`CommandExecutor`、5 个组合适配器、`ScenarioRepository` 3 读 2 写并拆分与 `scenario_definition` 的联合查询、住院 `advanceTime` 与 `dsap-exam-harness`）统一收口至 `BusinessClock` 与 `BusinessClockStateStore`；5 个组合上下文适配器均将 `businessClock` 设为必填参数（移除静默自建 `virtual` 时钟兜底），`WorkflowService`、`SqliteUnitOfWork` 与 `ScenarioService` 在未显式传入 `businessClock` 时默认复用 `commands.businessClock`，确保同一事务执行链共享单一时钟实例。
+   - [verify-package-boundaries.ts](../../../../scripts/verify/verify-package-boundaries.ts) 同步新增 `scenario_epoch_state` 源码静态 SQL 门禁（仅允许 `kernel/business-clock.ts`、`kernel/table-ownership.ts` 与显式单条离线迁移白名单 `infrastructure/sqlite/payment-cutover.ts` 引用该表），并将跨模块外键棘轮白名单重分类：移除 3 条 L1 目录表指向 `scenario_epoch_state` 的条目，附理由显式登记 `scenario_epoch_state(scenario_id) -> scenario_definition` 1 条，白名单总数由 59 条收紧为 57 条。
 3. **事务安全提交后通知与 `DueScanner` 去重失败语义**：
    - 独立调用 `VirtualBusinessClock.advanceTo` 时，读取、单调校验与更新包裹在同一 `BEGIN IMMEDIATE ... COMMIT` 事务内，提交后再同步派发 `onTick` 通知。
    - 在 `CommandExecutor.execute()` 与 `SqliteUnitOfWork.runInTransaction()`（含嵌套 `SAVEPOINT`）内调用 `advanceTo` 时，tick 事件压入内核事务通知帧栈：外层或保存点回滚时直接丢弃对应帧，不发幽灵 tick、不推进去重水位；保存点释放时并入父帧；仅在最外层 SQLite `COMMIT` 完成后同步刷出，允许监听器与扫描器安全调用 `CommandExecutor.execute()`。若存在未受 `CommandExecutor`/`SqliteUnitOfWork` 托管的环境 SQLite 事务（例如外部手工 `BEGIN`），`advanceTo` 确定性抛出 `UNMANAGED_CLOCK_TRANSACTION` 拒绝推进，防止保存点释放被误当作最终提交。
-   - `CommandExecutor` 提交后刷新采用按监听器隔离错误语义（`isolateErrors: true`）：单个监听器或扫描器抛错不会推翻已提交的命令回执，也不会阻断后续监听器；独立调用 `advanceTo` 或 `WallBusinessClock.triggerTick` 时异常向调用方抛出，且失败扫描器的去重水位与 `WallBusinessClock` 的 `previousNow` 均仅在执行成功后推进，保证失败后重试不被错误去重或污染。
-   - `DueScanner` 按 `(workspaceId, epoch)` 作用域对 `clockRevision` 执行单调去重，抑制同版本重入递归；当扫描回调同步推进至更高 `clockRevision` 时，暂存最新更高版本事件并在当前扫描返回后迭代续扫，防止漏扫；通知中途退订即时跳过后续投递。
+   - `CommandExecutor` 与 `SqliteUnitOfWork` 最外层提交后刷新均采用按监听器隔离错误语义（`isolateErrors: true`）：单个监听器或扫描器抛错不会推翻已提交事务或命令回执，也不会阻断后续监听器；独立调用 `advanceTo` 或 `WallBusinessClock.triggerTick` 时异常向调用方抛出，且失败扫描器的去重水位与 `WallBusinessClock` 的 `previousNow` 均仅在执行成功后推进，保证失败后重试不被错误去重或污染。
+   - `DueScanner` 按 `(workspaceId, epoch)` 作用域对 `clockRevision` 执行单调去重，抑制同版本重入递归；当扫描回调同步推进至更高 `clockRevision` 时，暂存最新更高版本事件并在当前扫描返回（包括当前扫描抛错）后继续迭代续扫，防止高版本 tick 丢失；通知中途退订即时跳过后续投递。
 
 ## Alternatives considered
 

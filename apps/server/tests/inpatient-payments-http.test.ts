@@ -11,10 +11,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { BillingRepository, PaymentCollection } from '../src/modules/billing/index.ts'
 import { createBillingContextAdapter, createBillingSimulatorAdapter } from '../src/composition/billing-context-adapter.ts'
+import { createBusinessClock } from '../src/kernel/index.ts'
 
 const createPaymentCollection = (database: Parameters<typeof createBillingContextAdapter>[0]) => new PaymentCollection({
   repository: new BillingRepository(database),
-  contextPort: createBillingContextAdapter(database),
+  contextPort: createBillingContextAdapter(database, createBusinessClock({ mode: 'virtual', database })),
   simulator: createBillingSimulatorAdapter(database),
 })
 

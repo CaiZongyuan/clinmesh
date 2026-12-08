@@ -27,7 +27,6 @@ import type {
 } from '../modules/pharmacy/index.ts'
 import {
   VirtualBusinessClock,
-  createBusinessClock,
   createEpochClockStateStore,
   type ActorContext,
   type BusinessClock,
@@ -59,15 +58,14 @@ const pharmacyQueueCaseRowSchema = z.object({
 
 export function createPharmacyContextAdapter(
   database: ClinMeshDatabase,
-  businessClock?: BusinessClock,
+  businessClock: BusinessClock,
 ): PharmacyContextPort {
-  const clock = businessClock ?? createBusinessClock({ mode: 'virtual', database })
-  const clockState = clock instanceof VirtualBusinessClock
-    ? clock.state
+  const clockState = businessClock instanceof VirtualBusinessClock
+    ? businessClock.state
     : createEpochClockStateStore(database)
   return {
     virtualTime(context) {
-      const value = clock.tryNow({
+      const value = businessClock.tryNow({
         workspaceId: context.workspaceId,
         epoch: context.epoch,
       })
@@ -401,8 +399,8 @@ export function createPharmacyInpatientContextAdapter(
 export function createPharmacyBillingAdapter(
   database: ClinMeshDatabase,
   fhir: FhirRepository,
-  resolveBillingPort?: () => BillingPharmacyPort | undefined,
-  businessClock?: BusinessClock,
+  resolveBillingPort: (() => BillingPharmacyPort | undefined) | undefined,
+  businessClock: BusinessClock,
 ): BillingPharmacyPort {
   const billingRepository = new BillingRepository(database)
   const inpatientBillingRepository = new InpatientBillingRepository(database)

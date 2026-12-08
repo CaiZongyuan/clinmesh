@@ -198,7 +198,7 @@ export class SqliteUnitOfWork implements UnitOfWork {
       this.database.driver.exec('COMMIT')
       if (tickScopeOpen) {
         tickScopeOpen = false
-        virtualClock!.commitTransactionTickScope()
+        virtualClock!.commitTransactionTickScope({ isolateErrors: true })
       }
       return result
     } catch (error) {

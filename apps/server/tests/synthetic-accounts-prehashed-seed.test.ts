@@ -16,8 +16,10 @@ import {
 import type { SqlitePerformanceObserver } from '../src/infrastructure/sqlite/performance-observer.ts'
 import {
   DEFAULT_DEMO_PASSWORD,
+  IdentityService,
   syntheticAccounts,
 } from '../src/modules/identity/index.ts'
+import { CommandExecutor, FhirRepository } from '../src/kernel/index.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 
 const seededAccountRowSchema = z.object({
@@ -338,17 +340,27 @@ describe('sandbox synthetic accounts prehashed scrypt seed', () => {
     cleanups.push(async () => { scryptProbe.restore() })
 
     // 1. Live world must not take the sandbox prehashed shortcut even with DEFAULT_DEMO_PASSWORD.
-    const liveRuntime = await createClinMeshRuntime({
+    const liveDbPath = join(directory, 'live.sqlite')
+    const liveDb = openClinMeshDatabase({
+      busyTimeoutMs: 5_000,
+      databasePath: liveDbPath,
+    })
+    cleanups.push(async () => { liveDb.close() })
+    applyMigrations(liveDb)
+    liveDb.driver.prepare(`
+      INSERT INTO workspace (workspace_id, name, active_epoch, created_at, world_mode)
+      VALUES ('workspace-live-seed', '真实世界测试空间', NULL, '2026-12-08T01:00:00.000Z', 'live')
+    `).run()
+    const liveIdentity = new IdentityService(liveDb, {
       authBaseUrl: 'http://localhost',
       authSecret: 'test-auth-secret-with-at-least-32-characters',
-      currentWorld: 'live',
-      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
-      databasePath: join(directory, 'live.sqlite'),
-      demoPassword: DEFAULT_DEMO_PASSWORD,
-      migrationMode: 'apply',
+      commands: new CommandExecutor(liveDb, new FhirRepository(liveDb)),
       trustedOrigins: ['http://localhost'],
     })
-    cleanups.push(() => liveRuntime.close())
+    await liveIdentity.seedSyntheticAccounts({
+      password: DEFAULT_DEMO_PASSWORD,
+      workspaceId: 'workspace-live-seed',
+    })
     expect(scryptProbe.count()).toBe(syntheticAccounts.length)
 
     // 2. Non-cold sandbox database (pre-existing user row) must fall back to native sign-up.

@@ -814,7 +814,7 @@ describe('System principals, background auto-reporting, and administrator report
       reason: '越权测试',
       requestId: labReq.id,
       results: [{ code: '6690-2', value: 7.0 }],
-    })).toThrow(/cannot perform this action|ROLE_NOT_ALLOWED/)
+    })).toThrow(expect.toSatisfy(expectIdentityError('SYSTEM_ACTOR_OPERATION_NOT_ALLOWED', 403)))
 
     // Provenance, AuditQuery, AuditEvent, and command receipt all attribute correction to administrator
     const labAuditEvent = fhirResourceSchema.parse(await (await created.runtime.app.request(
@@ -1102,7 +1102,7 @@ describe('System principals, background auto-reporting, and administrator report
       reason: '系统角色越权影像更正测试',
       reportRevision: 1,
       requestId: imgReq.id,
-    })).rejects.toThrow(/cannot perform this action|ROLE_NOT_ALLOWED/)
+    })).rejects.toSatisfy(expectIdentityError('SYSTEM_ACTOR_OPERATION_NOT_ALLOWED', 403))
 
     // 2. Pathology correction in its dedicated breast-case runtime
     const pathCreated = await createImagingRuntime([breastCaseBundle({ name: '病理管理员更正患者' })], { persona: true })
@@ -1292,7 +1292,33 @@ describe('System principals, background auto-reporting, and administrator report
       reason: '系统角色越权病理更正测试',
       reportRevision: 1,
       requestId: pathReq.id,
-    })).rejects.toThrow(/cannot perform this action|ROLE_NOT_ALLOWED/)
+    })).rejects.toSatisfy(expectIdentityError('SYSTEM_ACTOR_OPERATION_NOT_ALLOWED', 403))
+
+    // Runtime CommandExecutor enforces system principal allowlist fail-closed even when a valid resolved
+    // actor-lis-system ActorContext is passed directly to an un-allowlisted command operation.
+    const resolvedLisActor = created.runtime.identity.resolveSystemActor({
+      actorId: 'actor-lis-system',
+      epoch: 'epoch-1',
+      operation: 'laboratory-request.report',
+      resource: 'laboratory-request',
+      scenarioRunId: 'scenario-run-1',
+      workspaceId: 'workspace-demo',
+    })
+    let executedHandlers = 0
+    for (const forbiddenOp of ['outpatient.order.cancel', 'imaging-request.report'] as const) {
+      expect(() => created.runtime.commands.execute({
+        context: resolvedLisActor,
+        dataSchema: z.object({ ok: z.literal(true) }),
+        expectedVersions: {},
+        idempotencyKey: `runtime-sys-op-denied-${forbiddenOp}-${randomUUID()}`,
+        input: {},
+        operation: forbiddenOp,
+      }, () => {
+        executedHandlers += 1
+        return { data: { ok: true as const }, effects: [] }
+      })).toThrow(expect.toSatisfy(expectIdentityError('SYSTEM_ACTOR_OPERATION_NOT_ALLOWED', 403)))
+    }
+    expect(executedHandlers).toBe(0)
   }, 30_000)
 
   it('fails closed on mid-flight system principal disable in async report handlers, preserves ambiguous outbox status, and composes WorkspaceRepository.install with options.now', async () => {

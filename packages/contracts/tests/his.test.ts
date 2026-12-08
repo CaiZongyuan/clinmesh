@@ -840,6 +840,14 @@ describe('HIS contracts', () => {
       ...baseSession,
       actor: { ...baseSession.actor, actorKind: 'human' as const },
     }).actor.actorKind).toBe('human')
+    expect(sessionContextSchema.parse({
+      ...baseSession,
+      actor: { ...baseSession.actor, actorKind: 'agent' as const },
+    }).actor.actorKind).toBe('agent')
+    expect(sessionContextSchema.safeParse({
+      ...baseSession,
+      actor: { ...baseSession.actor, actorKind: 'system' },
+    }).success).toBe(false)
     expect(worldModeSchema.options).toEqual(['sandbox', 'live'])
     expect(sessionContextSchema.parse({
       ...baseSession,

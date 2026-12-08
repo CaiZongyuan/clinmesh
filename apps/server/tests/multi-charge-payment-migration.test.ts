@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { z } from 'zod'
-import { CommandExecutor } from '../src/kernel/index.ts'
+import { CommandExecutor, createBusinessClock } from '../src/kernel/index.ts'
 import { BillingRepository, PaymentCollection, PaymentLedger } from '../src/modules/billing/index.ts'
 import { createBillingContextAdapter, createBillingSimulatorAdapter } from '../src/composition/billing-context-adapter.ts'
 import { applyMigrations, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
@@ -43,12 +43,13 @@ it('0111非空升级保留原款、零金额分配、旧退款预览和回执并
         .run(context.workspaceId, context.epoch, id, id, `ServiceRequest/${id}`, amount, amount, now)
     }
     const billingRepo = new BillingRepository(database)
+    const businessClock = createBusinessClock({ mode: 'virtual', database })
     const collection = new PaymentCollection({
       repository: billingRepo,
-      contextPort: createBillingContextAdapter(database),
+      contextPort: createBillingContextAdapter(database, businessClock),
       simulator: createBillingSimulatorAdapter(database),
     })
-    const commands = new CommandExecutor(database, new FhirRepository(database))
+    const commands = new CommandExecutor(database, new FhirRepository(database), { businessClock })
     const config = { context, operation: 'payment.confirm', input: { previewId: 'original-preview', commitToken: 'synthetic-original-token' },
       expectedVersions: {}, idempotencyKey: 'synthetic-original-key', dataSchema: z.object({ paymentId: z.string() }) }
     const original = commands.execute(config, () => {

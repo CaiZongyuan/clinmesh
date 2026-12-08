@@ -9,9 +9,13 @@ import { createApp } from '../src/app.ts'
 import {
   CLINMESH_MODULE_CATALOG,
   CLINMESH_MODULE_IDS,
+  CommandExecutor,
   DomainEventBus,
   DomainEventBusError,
   FatalModuleConfigurationError,
+  FhirRepository,
+  InTransactionHookError,
+  InTransactionHookRegistry,
   MODULE_LAYER_MAP,
   ModuleDisabledError,
   ModuleGraphError,
@@ -24,6 +28,8 @@ import {
   PortRegistryError,
   RuntimeAssemblyStore,
   SqliteUnitOfWork,
+  VirtualBusinessClock,
+  WorkspaceRepository,
   WorldModeBootError,
   applyMigrations,
   createDefaultRuntimeAssemblyProfile,
@@ -48,11 +54,28 @@ import {
   type ModuleDefinition,
   type ModuleWorld,
   type RuntimeAssemblyProfile,
+  type UnitOfWork,
 } from '../src/kernel/index.ts'
+import { agentMirageModule } from '../src/modules/agent-mirage/module.ts'
+import { agentRuntimeModule } from '../src/modules/agent-runtime/module.ts'
+import { billingModule } from '../src/modules/billing/module.ts'
+import { caseSimulationModule } from '../src/modules/case-simulation/module.ts'
+import { cdsModule } from '../src/modules/cds/module.ts'
 import {
   CANONICAL_MODULE_CATALOG,
   assemblyProfileUpdateRequestSchema,
 } from '../src/modules/data-governance/index.ts'
+import { dataGovernanceModule } from '../src/modules/data-governance/module.ts'
+import { diagnosticsModule } from '../src/modules/diagnostics/module.ts'
+import { drgCnModule } from '../src/modules/drg-cn/module.ts'
+import { fhirInteropModule } from '../src/modules/fhir-interop/module.ts'
+import { hospitalCatalogModule } from '../src/modules/hospital-catalog/module.ts'
+import { identityModule } from '../src/modules/identity/module.ts'
+import { inpatientModule } from '../src/modules/inpatient/module.ts'
+import { lakehouseModule } from '../src/modules/lakehouse/module.ts'
+import { createOutpatientModule, outpatientModule } from '../src/modules/outpatient/module.ts'
+import { pharmacyModule } from '../src/modules/pharmacy/module.ts'
+import { voiceModule } from '../src/modules/voice/module.ts'
 import { SERVER_MODULE_LAYER_MAP } from '../../../scripts/verify/verify-package-boundaries.ts'
 
 const tempDirs: string[] = []
@@ -1327,7 +1350,7 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
     await safeHostAfterRegisterFail.shutdown()
   })
 
-  it('rolls back on optional loader import failure and falls back to core-only when no lastKnownGood exists', async () => {
+  it('rolls back on optional loader import failure while preserving mandatory core and domain modules when no lastKnownGood exists', async () => {
     const dir = makeTempDir('clinmesh-rollback-load-')
     const store = new RuntimeAssemblyStore({ filePath: join(dir, 'runtime-assembly.json') })
 
@@ -1354,16 +1377,95 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
     })
 
     expect(host.safeMode).toBe(true)
-    expect(host.bootedModules).toEqual(['identity'])
+    expect(host.bootedModules).toEqual(['identity', 'billing'])
     expect(host.lastBootRollback).toEqual({
       failedModuleId: 'lakehouse',
       reason: 'Cannot find package duckdb',
       rolledBackAt: '2026-12-01T14:01:00.000Z',
       attemptedModules: ['identity', 'billing', 'lakehouse'],
     })
-    expect(store.read()?.enabledModules).toEqual(['identity'])
+    expect(store.read()?.enabledModules).toEqual(['identity', 'billing'])
     expect(store.read()?.lastBootRollback?.failedModuleId).toBe('lakehouse')
     await host.shutdown()
+  })
+
+  it('refuses boot fail-closed when a domain module fails during link/start on primary boot or during safe-mode rollback (never degrades to core-only)', async () => {
+    const dir = makeTempDir('clinmesh-domain-fail-closed-')
+    const store = new RuntimeAssemblyStore({ filePath: join(dir, 'runtime-assembly.json') })
+    const initialProfile = createDefaultRuntimeAssemblyProfile({
+      enabledModules: ['identity', 'billing', 'lakehouse'],
+      lastKnownGood: {
+        enabledModules: ['identity', 'billing'],
+        verifiedAt: '2026-12-08T00:00:00.000Z',
+      },
+      now: () => new Date('2026-12-08T00:01:00.000Z'),
+    })
+    store.write(initialProfile)
+
+    // (a1) Domain module failing during primary link refuses boot fail-closed even when assemblyStore & lastKnownGood exist.
+    await expect(ModuleHost.boot({
+      assemblyStore: store,
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('billing', {
+          tier: 'domain',
+          requires: ['identity'],
+          link() {
+            throw new Error('Primary domain link failed')
+          },
+        }),
+      ],
+      enabledModules: ['identity', 'billing'],
+    })).rejects.toThrow('Primary domain link failed')
+
+    // (a2) Domain module failing during primary start refuses boot fail-closed.
+    await expect(ModuleHost.boot({
+      assemblyStore: store,
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('billing', {
+          tier: 'domain',
+          requires: ['identity'],
+          start() {
+            throw new Error('Primary domain start failed')
+          },
+        }),
+      ],
+      enabledModules: ['identity', 'billing'],
+    })).rejects.toThrow('Primary domain start failed')
+
+    // (b) Optional module fails on primary boot (entering safe-mode rollback), and domain module fails during rollback link ->
+    //     MUST refuse boot fail-closed and NEVER degrade to core-only ['identity']!
+    let billingLinkAttempts = 0
+    const beforeRollbackDisk = readFileSync(join(dir, 'runtime-assembly.json'), 'utf8')
+    await expect(ModuleHost.boot({
+      assemblyStore: store,
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('billing', {
+          tier: 'domain',
+          requires: ['identity'],
+          link() {
+            billingLinkAttempts += 1
+            if (billingLinkAttempts >= 2) {
+              throw new Error('Rollback domain link failed')
+            }
+          },
+        }),
+      ],
+      optionalLoader: new OptionalModuleLoader([
+        ['lakehouse', async () => stubModule('lakehouse', {
+          tier: 'optional',
+          requires: ['identity'],
+          start() {
+            throw new Error('Optional lakehouse start failed')
+          },
+        })],
+      ]),
+    })).rejects.toThrow('Rollback domain link failed')
+
+    expect(billingLinkAttempts).toBe(2)
+    expect(readFileSync(join(dir, 'runtime-assembly.json'), 'utf8')).toBe(beforeRollbackDisk)
   })
 
   it('re-throws when a core module fails during register instead of silently degrading', async () => {
@@ -1486,6 +1588,38 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       disabledRoutePrefixes: entry.disabledRoutePrefixes,
       experimental: entry.experimental,
     })))
+
+    // Drift guard: data-governance CANONICAL_MODULE_CATALOG `dependsOn` MUST stay 1:1 with real modules/*/module.ts `requires`
+    const realModuleDefinitions: readonly ModuleDefinition[] = [
+      identityModule,
+      hospitalCatalogModule,
+      dataGovernanceModule,
+      cdsModule,
+      diagnosticsModule,
+      pharmacyModule,
+      billingModule,
+      drgCnModule,
+      outpatientModule,
+      inpatientModule,
+      caseSimulationModule,
+      agentRuntimeModule,
+      voiceModule,
+      fhirInteropModule,
+      lakehouseModule,
+      agentMirageModule,
+    ]
+    const realById = new Map<ClinMeshModuleId, ModuleDefinition>(
+      realModuleDefinitions.map(mod => [mod.id, mod]),
+    )
+    expect(realById.size).toBe(CLINMESH_MODULE_CATALOG.length)
+    for (const entry of CANONICAL_MODULE_CATALOG) {
+      const realMod = realById.get(entry.id)
+      expect(realMod, `Missing real ModuleDefinition for ${entry.id}`).toBeDefined()
+      expect(entry.dependsOn, `${entry.id} dependsOn drifted from module.ts requires`).toEqual(realMod!.requires)
+      expect(entry.layer, `${entry.id} layer`).toBe(realMod!.layer)
+      expect(entry.tier, `${entry.id} tier`).toBe(realMod!.tier)
+      expect(entry.worlds, `${entry.id} worlds`).toEqual(realMod!.worlds)
+    }
 
     expect(assemblyProfileUpdateRequestSchema.safeParse({
       enabledModules: CLINMESH_MODULE_CATALOG.map(entry => entry.id),
@@ -1974,6 +2108,7 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
       'start:identity',
       'start:billing',
       'start:outpatient:throw',
+      'stop:outpatient',
       'stop:billing',
       'stop:identity',
       'close:outpatient',
@@ -2135,6 +2270,7 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
       'start:identity',
       'start:billing',
       'start:voice:throw',
+      'stop:voice',
       'stop:billing',
       'stop:identity',
       'close:voice',
@@ -3333,5 +3469,258 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
       && error.code === 'WORLD_MODE_MISMATCH'
       && error.configuredWorldMode === 'live'
     ))
+  })
+
+  it('derives inTransactionHooks from commands, rejects hook mismatches, binds link subscriber identity, fails closed when outpatient lacks hooks, and invokes stop() on mid-start failure', async () => {
+    const db = openClinMeshDatabase({ busyTimeoutMs: 5_000, databasePath: ':memory:' })
+    try {
+      const fhir = new FhirRepository(db)
+      const commands = new CommandExecutor(db, fhir)
+      const otherHooks = new InTransactionHookRegistry({ database: db })
+      const billingHook = createInTransactionHookToken<{ id: string }>('billing.derived-hook', {
+        publisherModuleId: 'billing',
+      })
+
+      // 1. Passing mismatched `inTransactionHooks` alongside `commands` fails closed with explicit configuration error.
+      await expect(ModuleHost.boot({
+        commands,
+        inTransactionHooks: otherHooks,
+        modules: [stubModule('identity', { tier: 'core' })],
+      })).rejects.toThrow(/mismatched inTransactionHooks and commands\.inTransactionHooks/i)
+
+      // 2. Passing ONLY `commands` automatically derives `commands.inTransactionHooks` into `ctx.kernel.inTransactionHooks`.
+      let derivedObserved = false
+      const derivedHost = await ModuleHost.boot({
+        commands,
+        modules: [
+          stubModule('identity', { tier: 'core' }),
+          stubModule('billing', {
+            tier: 'domain',
+            requires: ['identity'],
+            publishesHooks: [billingHook],
+          }),
+          stubModule('inpatient', {
+            tier: 'domain',
+            requires: ['billing'],
+            subscribesHooks: [billingHook],
+            link(ctx) {
+              expect(ctx.kernel.inTransactionHooks).toBeDefined()
+              ctx.kernel.inTransactionHooks!.register(billingHook, {
+                subscriberModuleId: 'inpatient',
+                handler: () => { derivedObserved = true },
+              })
+            },
+          }),
+        ],
+      })
+      try {
+        expect(commands.inTransactionHooks.listenerCount(billingHook)).toBe(1)
+        db.driver.transaction(() => {
+          commands.inTransactionHooks.publish(billingHook, { id: 'evt-1' })
+        }).immediate()
+        expect(derivedObserved).toBe(true)
+      } finally {
+        await derivedHost.shutdown()
+      }
+
+      // 3. Per-module scoped link proxy rejects subscriber-ID spoofing (`SUBSCRIBER_MISMATCH`) when module A claims to register as module B.
+      await expect(ModuleHost.boot({
+        commands,
+        modules: [
+          stubModule('identity', { tier: 'core' }),
+          stubModule('billing', {
+            tier: 'domain',
+            requires: ['identity'],
+            publishesHooks: [billingHook],
+          }),
+          stubModule('inpatient', {
+            tier: 'domain',
+            requires: ['billing'],
+            subscribesHooks: [billingHook],
+          }),
+          stubModule('outpatient', {
+            tier: 'domain',
+            requires: ['billing'],
+            subscribesHooks: [billingHook],
+            link(ctx) {
+              ctx.kernel.inTransactionHooks!.register(billingHook, {
+                subscriberModuleId: 'inpatient',
+                handler: () => undefined,
+              })
+            },
+          }),
+        ],
+      })).rejects.toSatisfy((error: unknown) => (
+        error instanceof InTransactionHookError
+        && error.code === 'SUBSCRIBER_MISMATCH'
+      ))
+
+      // 4. Outpatient module link() fails closed when `kernel.inTransactionHooks` is absent.
+      const dummyOutpatient = createOutpatientModule({
+        outpatient: {
+          attachEventBus: () => undefined,
+          detachEventBus: () => undefined,
+        } as unknown as Parameters<typeof createOutpatientModule>[0]['outpatient'],
+      })
+      await expect(Promise.resolve().then(() => dummyOutpatient.link?.({
+        moduleId: 'outpatient',
+        worldMode: 'sandbox',
+        bootedModules: ['outpatient'],
+        kernel: { outbox: new OutboxHandlerRegistry() },
+        ports: new PortRegistry(),
+        events: new DomainEventBus(),
+        outbox: new OutboxHandlerRegistry(),
+        isModuleEnabled: () => false,
+        optionalPort: <T extends object>() => ({} as T),
+        registerHealthCheck: () => undefined,
+      }))).rejects.toThrow(/requires kernel\.inTransactionHooks/i)
+
+      // 5. Mid-start failure invokes idempotent `stop()` on the failing module itself to release partial handles.
+      let handleActive = false
+      let stopCalls = 0
+      await expect(ModuleHost.boot({
+        modules: [
+          stubModule('identity', { tier: 'core' }),
+          stubModule('billing', {
+            tier: 'domain',
+            requires: ['identity'],
+            register() {
+              return {
+                start() {
+                  handleActive = true
+                  throw new Error('Partial startup handle failed mid-start')
+                },
+                stop() {
+                  stopCalls += 1
+                  handleActive = false
+                },
+              }
+            },
+          }),
+        ],
+      })).rejects.toThrow('Partial startup handle failed mid-start')
+      expect(stopCalls).toBe(1)
+      expect(handleActive).toBe(false)
+
+      // 6. Scoped link proxy ALSO intercepts unregisterByModule() and undeclareModule() cross-module spoofing with SUBSCRIBER_MISMATCH.
+      await expect(ModuleHost.boot({
+        commands,
+        modules: [
+          stubModule('identity', { tier: 'core' }),
+          stubModule('billing', {
+            tier: 'domain',
+            requires: ['identity'],
+            publishesHooks: [billingHook],
+          }),
+          stubModule('inpatient', {
+            tier: 'domain',
+            requires: ['billing'],
+            subscribesHooks: [billingHook],
+            link(ctx) {
+              ctx.kernel.inTransactionHooks!.register(billingHook, {
+                subscriberModuleId: 'inpatient',
+                handler: () => undefined,
+              })
+            },
+          }),
+          stubModule('outpatient', {
+            tier: 'domain',
+            requires: ['inpatient'],
+            link(ctx) {
+              ctx.kernel.inTransactionHooks!.unregisterByModule('inpatient')
+            },
+          }),
+        ],
+      })).rejects.toSatisfy((error: unknown) => (
+        error instanceof InTransactionHookError
+        && error.code === 'SUBSCRIBER_MISMATCH'
+      ))
+
+      await expect(ModuleHost.boot({
+        commands,
+        modules: [
+          stubModule('identity', { tier: 'core' }),
+          stubModule('billing', {
+            tier: 'domain',
+            requires: ['identity'],
+            publishesHooks: [billingHook],
+          }),
+          stubModule('outpatient', {
+            tier: 'domain',
+            requires: ['billing'],
+            link(ctx) {
+              ctx.kernel.inTransactionHooks!.undeclareModule('billing')
+            },
+          }),
+        ],
+      })).rejects.toSatisfy((error: unknown) => (
+        error instanceof InTransactionHookError
+        && error.code === 'SUBSCRIBER_MISMATCH'
+      ))
+
+      // 7. buildKernelServices rejects mismatched businessClock / inTransactionHooks passed indirectly via unitOfWork vs unitOfWork.commands.
+      const workspaces = new WorkspaceRepository(db)
+      const mismatchedClockUow: UnitOfWork = {
+        database: db,
+        fhir,
+        workspaces,
+        commands,
+        businessClock: new VirtualBusinessClock(db),
+        inTransactionHooks: commands.inTransactionHooks,
+        inTransaction: () => db.driver.inTransaction,
+        runInTransaction: work => work(),
+      }
+      await expect(ModuleHost.boot({
+        unitOfWork: mismatchedClockUow,
+        modules: [stubModule('identity', { tier: 'core' })],
+      })).rejects.toThrow(/mismatched businessClock and commands\.businessClock/i)
+
+      const mismatchedHooksUow: UnitOfWork = {
+        database: db,
+        fhir,
+        workspaces,
+        commands,
+        businessClock: commands.businessClock,
+        inTransactionHooks: otherHooks,
+        inTransaction: () => db.driver.inTransaction,
+        runInTransaction: work => work(),
+      }
+      await expect(ModuleHost.boot({
+        unitOfWork: mismatchedHooksUow,
+        modules: [stubModule('identity', { tier: 'core' })],
+      })).rejects.toThrow(/mismatched inTransactionHooks and commands\.inTransactionHooks/i)
+
+      // 8. Safe-mode rollback fails closed with ModuleGraphError('MISSING_DEPENDENCY') if pruning a failed optional module
+      //    would drop a mandatory core/domain module.
+      const dir = makeTempDir('clinmesh-rollback-mandatory-pruned-')
+      const rollbackStore = new RuntimeAssemblyStore({ filePath: join(dir, 'runtime-assembly.json') })
+      rollbackStore.write(createDefaultRuntimeAssemblyProfile({
+        enabledModules: ['identity', 'inpatient', 'drg-cn'],
+        now: () => new Date('2026-12-08T04:00:00.000Z'),
+      }))
+      await expect(ModuleHost.boot({
+        assemblyStore: rollbackStore,
+        modules: [
+          stubModule('identity', { tier: 'core' }),
+          stubModule('inpatient', { tier: 'domain', requires: ['identity', 'drg-cn'] }),
+        ],
+        optionalLoader: new OptionalModuleLoader([
+          ['drg-cn', async () => stubModule('drg-cn', {
+            tier: 'optional',
+            requires: ['identity'],
+            register() {
+              throw new Error('Optional drg-cn failed during register')
+            },
+          })],
+        ]),
+      })).rejects.toSatisfy((error: unknown) => (
+        error instanceof ModuleGraphError
+        && error.code === 'MISSING_DEPENDENCY'
+        && error.moduleId === 'inpatient'
+        && error.missingDependencies?.includes('drg-cn') === true
+      ))
+    } finally {
+      db.close()
+    }
   })
 })

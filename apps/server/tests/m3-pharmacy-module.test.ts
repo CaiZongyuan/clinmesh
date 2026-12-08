@@ -517,7 +517,7 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
     })
 
     const billingRepository = new BillingRepository(database)
-    const contextPort = createBillingContextAdapter(database)
+    const contextPort = createBillingContextAdapter(database, commands.businessClock)
     const outpatientContext = createBillingOutpatientContextAdapter(database)
     const simulator = createBillingSimulatorAdapter(database)
     const insurance = new InsuranceService({

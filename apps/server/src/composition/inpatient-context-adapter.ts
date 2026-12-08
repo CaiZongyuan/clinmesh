@@ -5,7 +5,6 @@ import { FhirRepository, type RepositoryContext } from '../infrastructure/sqlite
 import { WorkspaceContextError, WorkspaceRepository } from '../infrastructure/sqlite/workspace-repository.ts'
 import {
   CommandTransaction,
-  createBusinessClock,
   type ActorContext,
   type BusinessClock,
 } from '../kernel/index.ts'
@@ -133,10 +132,9 @@ function createStandalonePortProxy<T extends object>(portName: string, partial: 
 export function createInpatientExternalContextAdapter(
   database: ClinMeshDatabase,
   fhir: FhirRepository,
-  businessClock?: BusinessClock,
+  businessClock: BusinessClock,
 ): InpatientExternalContextPort {
   const workspaces = new WorkspaceRepository(database)
-  const clock = businessClock ?? createBusinessClock({ mode: 'virtual', database })
   return {
     assertWorkspaceActive(context) {
       workspaces.assertActive(context, context.scenarioRunId)
@@ -147,7 +145,7 @@ export function createInpatientExternalContextAdapter(
     },
 
     virtualTime(context) {
-      return clock.now({
+      return businessClock.now({
         workspaceId: context.workspaceId,
         epoch: context.epoch,
       })
@@ -157,7 +155,7 @@ export function createInpatientExternalContextAdapter(
       const scenarioRunId = 'scenarioRunId' in context && typeof context.scenarioRunId === 'string'
         ? context.scenarioRunId
         : undefined
-      return clock.advanceTo(
+      return businessClock.advanceTo(
         {
           workspaceId: context.workspaceId,
           epoch: context.epoch,

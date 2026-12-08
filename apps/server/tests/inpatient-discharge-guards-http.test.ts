@@ -137,7 +137,11 @@ describe('住院出院跨检查与转科门禁', () => {
     const context = await s.runtime.identity.resolveRequestActor(new Headers({cookie:cashier}),'GET',`${s.path}/charges`)
     const billing = new InpatientBilling({
       repository: new InpatientBillingRepository(s.runtime.database),
-      inpatientContext: createStandaloneBillingInpatientContextAdapter(s.runtime.database, s.runtime.fhir),
+      inpatientContext: createStandaloneBillingInpatientContextAdapter(
+        s.runtime.database,
+        s.runtime.fhir,
+        s.runtime.workflow.businessClock,
+      ),
       fhir: s.runtime.fhir,
     })
     s.runtime.database.driver.exec('BEGIN IMMEDIATE')

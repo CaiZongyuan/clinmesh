@@ -63,7 +63,8 @@
     "./phenotype-matcher": "./src/phenotype-matcher.ts",
     "./agent-output-scorer": "./src/agent-output-scorer.ts",
     "./voice": "./src/voice.ts",
-    "./data-foundation": "./src/data-foundation.ts"
+    "./data-foundation": "./src/data-foundation.ts",
+    "./runtime-assembly": "./src/runtime-assembly.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

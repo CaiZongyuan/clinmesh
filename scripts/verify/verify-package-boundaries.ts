@@ -88,6 +88,25 @@ export const LEGACY_WORLD_IMPORT_ALLOWLIST: readonly string[] = [
 ] as const
 
 /**
+ * Kernel files authorized to reference `scenario_epoch_state`:
+ * - `business-clock.ts` owns all runtime reads/writes to the Business Clock table
+ * - `table-ownership.ts` declares the table ownership manifest entry
+ */
+export const SCENARIO_EPOCH_STATE_OWNER_FILES: ReadonlySet<string> = new Set([
+  'apps/server/src/kernel/business-clock.ts',
+  'apps/server/src/kernel/table-ownership.ts',
+])
+
+/**
+ * Explicit single-entry allowlist for legacy offline migration utilities that
+ * still read `scenario_epoch_state` outside `kernel/business-clock.ts`.
+ * Monotonic decrease only: new entries are forbidden.
+ */
+export const LEGACY_SCENARIO_EPOCH_STATE_SQL_ALLOWLIST: readonly string[] = [
+  'apps/server/src/infrastructure/sqlite/payment-cutover.ts',
+] as const
+
+/**
  * Ratchet allowlist for legacy cross-module SQL foreign keys pointing to
  * business modules (L2–L4). Keyed per individual FK constraint as
  * `source_table(col1, col2, ...) -> target_table` so adding a second FK
@@ -204,6 +223,7 @@ export interface ParsedOwnershipManifest {
 
 export interface VerifyPackageBoundariesOptions {
   readonly crossModuleForeignKeyAllowlist?: readonly string[]
+  readonly scenarioEpochStateSqlAllowlist?: readonly string[]
   readonly worldImportAllowlist?: readonly string[]
 }
 
@@ -2221,6 +2241,8 @@ export function verifyPackageBoundaries(
     ?? (isDefaultRepoRoot ? LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST : [])
   const worldImportAllowlist = options.worldImportAllowlist
     ?? (isDefaultRepoRoot ? LEGACY_WORLD_IMPORT_ALLOWLIST : [])
+  const scenarioEpochStateSqlAllowlist = options.scenarioEpochStateSqlAllowlist
+    ?? (isDefaultRepoRoot ? LEGACY_SCENARIO_EPOCH_STATE_SQL_ALLOWLIST : [])
 
   const worldImportRatchet = new AllowlistRatchet(
     {
@@ -2230,6 +2252,18 @@ export function verifyPackageBoundaries(
         `apps/server/src: duplicate world import allowlist entry "${entry}"`,
       formatStaleError: entry =>
         `apps/server/src: stale world import allowlist entry "${entry}" no longer exists; remove it from LEGACY_WORLD_IMPORT_ALLOWLIST`,
+    },
+    errors,
+  )
+
+  const scenarioEpochStateSqlRatchet = new AllowlistRatchet(
+    {
+      allowlist: scenarioEpochStateSqlAllowlist,
+      mode: 'per-key',
+      formatDuplicateError: entry =>
+        `apps/server/src: duplicate scenario_epoch_state SQL allowlist entry "${entry}"`,
+      formatStaleError: entry =>
+        `apps/server/src: stale scenario_epoch_state SQL allowlist entry "${entry}" no longer references scenario_epoch_state; remove it from LEGACY_SCENARIO_EPOCH_STATE_SQL_ALLOWLIST`,
     },
     errors,
   )
@@ -2399,13 +2433,34 @@ export function verifyPackageBoundaries(
     checkedFiles += 1
     const absPath = resolve(rootDir, relPath)
     const content = readFileSync(absPath, 'utf8')
-    const collectStrings = (serverModule !== undefined || isServerComposition) && !isTestFile(relPath)
+    const isNonTestServerSrc = relPath.startsWith('apps/server/src/') && !isTestFile(relPath)
+    const collectStrings = isNonTestServerSrc
     const scriptKind = relPath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
     const sourceFile = ts.createSourceFile(relPath, content, ts.ScriptTarget.Latest, true, scriptKind)
-    if (relPath.startsWith('apps/server/src/') && !isTestFile(relPath)) {
+    if (isNonTestServerSrc) {
       serverSourceFiles.set(relPath, sourceFile)
     }
     const signals = extractSourceSignalsFromAst(sourceFile, { collectStrings })
+
+    // 1b. Business Clock encapsulation gate: forbid direct SQL access to `scenario_epoch_state`
+    // in non-test server sources outside `kernel/business-clock.ts`, `kernel/table-ownership.ts`,
+    // and the explicit legacy offline migration ratchet (`payment-cutover.ts`).
+    if (isNonTestServerSrc && !SCENARIO_EPOCH_STATE_OWNER_FILES.has(relPath)) {
+      const reportedEpochStateLines = new Set<number>()
+      for (const literal of signals.stringLiterals) {
+        if (
+          !reportedEpochStateLines.has(literal.line)
+          && extractSqlTableReferences(literal.text).includes('scenario_epoch_state')
+        ) {
+          reportedEpochStateLines.add(literal.line)
+          if (!scenarioEpochStateSqlRatchet.match(relPath)) {
+            errors.push(
+              `${relPath}:${literal.line}: direct SQL access to "scenario_epoch_state" is forbidden outside kernel/business-clock.ts (use BusinessClock instead)`,
+            )
+          }
+        }
+      }
+    }
 
     // 2. Shared workspace packages rules (aligned with packages/AGENTS.md)
     const isPlatformAgnosticCoreSrc = (
@@ -2892,8 +2947,9 @@ export function verifyPackageBoundaries(
   // 8b2. ModuleDefinition `worlds` consistency against CLINMESH_MODULE_CATALOG.
   verifyModuleWorldsConsistency(serverSourceFiles, errors)
 
-  // 8c. World import ratchet: fail on stale allowlist entries whose imports have been eliminated.
+  // 8c. World import and scenario_epoch_state SQL ratchets: fail on stale allowlist entries.
   worldImportRatchet.reportStaleEntries(errors)
+  scenarioEpochStateSqlRatchet.reportStaleEntries(errors)
 
   // 9. Enforce zero hardcoded disease pack or pack-owned topic/order-set IDs in production sources.
   for (const violation of findHardcodedPackIdViolations(rootDir)) {

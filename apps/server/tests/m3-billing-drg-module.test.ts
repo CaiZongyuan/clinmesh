@@ -319,7 +319,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
     })
 
     const billingRepository = new BillingRepository(database)
-    const contextPort = createBillingContextAdapter(database)
+    const contextPort = createBillingContextAdapter(database, commands.businessClock)
     const outpatientContext = createBillingOutpatientContextAdapter(database)
     const simulator = createBillingSimulatorAdapter(database)
     const insurance = new InsuranceService({
@@ -481,7 +481,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
     })
     expect(noUowHost.safeMode).toBe(true)
     expect(noUowHost.lastBootRollback?.failedModuleId).toBe('drg-cn')
-    expect(noUowHost.bootedModules).toEqual(['identity', 'hospital-catalog'])
+    expect(noUowHost.bootedModules).toEqual(['identity', 'hospital-catalog', 'billing'])
     expect(noUowHost.ports.has(DRG_CN_PORT)).toBe(false)
     expect(attachedSelfAssembled).toBeUndefined()
     expect(attachedReadPort).toBeUndefined()
@@ -1550,7 +1550,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       referenceProvider: new SqliteReferenceProvider({}),
     })
     const billingRepository = new BillingRepository(database)
-    const contextPort = createBillingContextAdapter(database)
+    const contextPort = createBillingContextAdapter(database, commands.businessClock)
     const outpatientContext = createBillingOutpatientContextAdapter(database)
     const simulator = createBillingSimulatorAdapter(database)
     const insurance = new InsuranceService({

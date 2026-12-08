@@ -77,7 +77,13 @@ function linkOutpatientHooks(
   context: ModuleLinkContext,
   outpatient: OutpatientPort,
 ): void {
-  context.inTransactionHooks?.register(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+  const inTransactionHooks = context.kernel.inTransactionHooks
+  if (inTransactionHooks === undefined) {
+    throw new Error(
+      'outpatient module requires kernel.inTransactionHooks during link() to subscribe to diagnostics.report-published',
+    )
+  }
+  inTransactionHooks.register(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
     subscriberModuleId: 'outpatient',
     handler: (payload, hookContext) => {
       // 仅检验报告以报告卡形式注入门诊医患对话；功能检查、放射与病理报告不注入患者对话卡片。
