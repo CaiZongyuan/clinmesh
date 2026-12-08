@@ -15,6 +15,7 @@ export interface UseSpeechPlaybackOptions {
   ttsProvider: VoiceTtsProvider
   locale: 'zh-CN' | 'en-US'
   resetKey?: string | undefined
+  policyDisabled?: boolean | undefined
 }
 
 export interface UseSpeechPlaybackResult {
@@ -108,8 +109,10 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
 
   const ttsProviderRef = useRef(options.ttsProvider)
   const localeRef = useRef(options.locale)
+  const policyDisabledRef = useRef(options.policyDisabled === true)
   useEffect(() => { ttsProviderRef.current = options.ttsProvider }, [options.ttsProvider])
   useEffect(() => { localeRef.current = options.locale }, [options.locale])
+  useEffect(() => { policyDisabledRef.current = options.policyDisabled === true }, [options.policyDisabled])
 
   const generationRef = useRef(0)
   const speakingIdRef = useRef<string | null>(null)
@@ -137,6 +140,14 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
   }, [])
 
   const speak = useCallback(async (id: string, text: string, speakOptions?: SpeakOptions) => {
+    if (policyDisabledRef.current) {
+      setError(
+        localeRef.current === 'zh-CN'
+          ? '云语音与浏览器内置语音识别已被部署策略关闭。'
+          : 'Cloud voice and browser speech recognition are closed by deployment policy.',
+      )
+      return
+    }
     const chunks = splitIntoSpeechChunks(text)
     if (chunks.length === 0) return
 
@@ -190,6 +201,9 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
             wavBlob = await pendingBlobPromise!
           } catch (err) {
             if (isCancelled()) return
+            if (err instanceof VoiceApiError && err.code === 'DEPLOYMENT_POLICY_DISABLED') {
+              throw err
+            }
             if (err instanceof VoiceApiError && err.code === 'VOICE_PROVIDER_UNCONFIGURED') {
               await runWebSpeechChunks(i)
               return

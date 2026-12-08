@@ -61,6 +61,7 @@ export interface ServerVoiceConfig {
 }
 
 export interface VoiceCredentialOverrides {
+  actorId?: string | undefined
   apiKey?: string | undefined
   workspace?: string | undefined
 }

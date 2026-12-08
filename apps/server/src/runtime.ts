@@ -38,12 +38,14 @@ import type { VoiceRateLimitConfig } from './infrastructure/voice/voice-rate-lim
 import {
   CommandExecutor,
   DEFAULT_AI_TIMEOUT_MS,
+  DeploymentPolicyService,
   InTransactionHookRegistry,
   KERNEL_MODEL_EXECUTION_PORT,
   ModuleHost,
   NON_OPTIONAL_MODULE_IDS,
   OptionalModuleLoader,
   RuntimeAssemblyStore,
+  ServerCredentialStore,
   SqliteUnitOfWork,
   WorldModeBootError,
   assertBootWorldModeCompatible,
@@ -53,11 +55,14 @@ import {
   createDefaultRuntimeAssemblyProfile,
   getPresetDefaultEnabledModuleIds,
   isOptionalPluginModuleId,
+  isServerDevelopmentMode,
+  resolveDeploymentPolicy,
   type ActorContext,
   type BusinessClock,
   type CapabilityBindings,
   type CapabilityScope,
   type ClinMeshModuleId,
+  type DeploymentPolicy,
   type ExternalAdapterBinding,
   type ExternalPortRegistration,
   type ModuleDefinition,
@@ -195,6 +200,12 @@ export interface CreateClinMeshRuntimeOptions {
   /** Optional directory override for checking/loading optional plugins (used by plugin deletability tests). */
   pluginsRootDir?: string
   llmAllowPrivateHosts?: readonly string[]
+  deploymentPolicy?: DeploymentPolicy
+  onPremLlmEndpoints?: readonly string[]
+  credentialMasterKey?: string
+  credentialMasterKeyPrevious?: string
+  credentialsPath?: string
+  isDevelopmentMode?: boolean
   activeReferenceReleaseId?: string
   ai?: {
     apiKey: string
@@ -799,10 +810,19 @@ export async function createClinMeshRuntime(
             ...sliceAssembly.capabilityBindings,
           }
         : preBootProfile?.capabilityBindings
+
+    const runtimeDevelopmentMode = options.isDevelopmentMode ?? isServerDevelopmentMode()
+    const effectiveInitialDeploymentPolicy: DeploymentPolicy = options.deploymentPolicy
+      ?? resolveDeploymentPolicy(preBootProfile?.deploymentPolicy, configuredWorldMode, {
+        isDevelopmentMode: runtimeDevelopmentMode,
+      })
+
+    const profileDeploymentPolicy = options.deploymentPolicy ?? preBootProfile?.deploymentPolicy
     const bootProfileForHost: RuntimeAssemblyProfile = preBootProfile !== undefined && !sliceMode && legacyExplicitModules === undefined
       ? {
           ...preBootProfile,
           enabledModules: desiredEnabledModules,
+          ...(options.deploymentPolicy === undefined ? {} : { deploymentPolicy: options.deploymentPolicy }),
         }
       : createDefaultRuntimeAssemblyProfile({
           worldMode: configuredWorldMode,
@@ -814,8 +834,29 @@ export async function createClinMeshRuntime(
           ...(!sliceMode && preBootProfile?.lastKnownGood !== undefined
             ? { lastKnownGood: preBootProfile.lastKnownGood }
             : {}),
+          ...(profileDeploymentPolicy === undefined ? {} : { deploymentPolicy: profileDeploymentPolicy }),
           ...clockOptions,
         })
+
+    const deploymentPolicyService = new DeploymentPolicyService({
+      worldMode: configuredWorldMode,
+      isDevelopmentMode: runtimeDevelopmentMode,
+      initialPolicy: effectiveInitialDeploymentPolicy,
+      ...(options.ai?.baseUrl === undefined ? {} : { serverDefaultLlmBaseUrl: options.ai.baseUrl }),
+      ...(options.onPremLlmEndpoints === undefined ? {} : { onPremLlmEndpoints: options.onPremLlmEndpoints }),
+      ...(options.llmAllowPrivateHosts === undefined ? {} : { allowPrivateHosts: options.llmAllowPrivateHosts }),
+    })
+
+    const credentialStore = new ServerCredentialStore({
+      worldMode: configuredWorldMode,
+      runtimeDataDir: resolvedRuntimeDataDir,
+      ...(options.credentialsPath === undefined ? {} : { filePath: options.credentialsPath }),
+      ...(options.credentialMasterKey === undefined ? {} : { masterKey: options.credentialMasterKey }),
+      ...(options.credentialMasterKeyPrevious === undefined
+        ? {}
+        : { previousMasterKeys: [options.credentialMasterKeyPrevious] }),
+      ...clockOptions,
+    })
 
     const externalPorts: ExternalPortRegistration[] = []
     if (sliceAssembly?.externalPorts !== undefined) {
@@ -1143,6 +1184,8 @@ export async function createClinMeshRuntime(
         : { externalOutboxHandlers: sliceAssembly.externalOutboxHandlers }),
       worldMode: configuredWorldMode,
       unitOfWork,
+      deploymentPolicy: deploymentPolicyService,
+      credentials: credentialStore,
       ...clockOptions,
     })
 

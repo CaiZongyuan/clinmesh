@@ -309,6 +309,44 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
           serverDefaultModel: null,
         })
       }
+      if (url.pathname === '/api/assembly/v1/capabilities') {
+        return Response.json({
+          items: [],
+          plugins: [],
+          deploymentPolicy: [
+            { item: 'external-llm', allowed: true },
+            { item: 'cloud-and-browser-voice', allowed: true },
+            { item: 'remote-distribution', allowed: true },
+            { item: 'local-file-export', allowed: true },
+            { item: 'plugin-write-business-db', allowed: true },
+            { item: 'byok-model-keys', allowed: true },
+            { item: 'local-cli-credentials', allowed: true },
+            { item: 'external-agent-grants', allowed: true },
+          ],
+          launchSignature: 'disabled',
+        })
+      }
+      if (url.pathname === '/api/settings/v1/credentials') {
+        return Response.json({
+          llm: {
+            'openai-compatible': { provider: 'openai-compatible', configured: false, keyPreview: null, updatedAt: null },
+            anthropic: { provider: 'anthropic', configured: false, keyPreview: null, updatedAt: null },
+            gemini: { provider: 'gemini', configured: false, keyPreview: null, updatedAt: null },
+          },
+          voice: { configured: false, keyPreview: null, updatedAt: null },
+        })
+      }
+      if (url.pathname === '/api/voice/config') {
+        return Response.json({
+          sttProvider: 'web-speech',
+          ttsProvider: 'web-speech',
+          bailianConfigured: false,
+          serverTokenConfigured: false,
+          defaultVoice: 'sambert-zhixiao-v1',
+          sampleRate: 16000,
+          voices: [],
+        })
+      }
       if (url.pathname === '/api/agents/providers/catalog') {
         return Response.json(sampleCatalogResponse)
       }
@@ -326,8 +364,9 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     }))
 
     renderWithRouter(<ModelsSettingsPage locale="zh-CN" />)
-    const apiKeyInput = await screen.findByLabelText('API Key（仅存本机浏览器）')
+    const apiKeyInput = await screen.findByLabelText('API Key（服务端加密存储）')
     await user.type(apiKeyInput, 'sk-local-secret-value-12345')
+    expect(window.localStorage.getItem('clinmesh.llm-settings:v1') ?? '').not.toContain('sk-local-secret-value-12345')
 
     const snapshot = agent.snapshot().filter(entry => !entry.offPage && entry.component !== 'more')
     expect(snapshot.length).toBeGreaterThan(0)
@@ -1244,13 +1283,12 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     expect(screen.getByText('切换工作区栏位与界面导航')).toBeTruthy()
   })
 
-  it('forwards assistant LLM runtime headers on resolveAgentApproval and submitAgentUiBridgeResult wake endpoints', async () => {
+  it('forwards non-secret assistant LLM runtime headers (and never browser apiKey) on resolveAgentApproval and submitAgentUiBridgeResult wake endpoints', async () => {
     writeLlmSettings({
       ...DEFAULT_LLM_SETTINGS,
       mockMode: false,
       provider: 'openai-compatible',
       baseUrl: 'https://api.example.invalid/v1',
-      apiKey: 'sk-wake-forward-test-1234',
       assistant: {
         ...DEFAULT_LLM_SETTINGS.assistant,
         modelId: 'gpt-4.1-mini',
@@ -1313,8 +1351,9 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     for (const entry of capturedHeaders) {
       expect(entry.headers.get(LLM_RUNTIME_HEADERS.mode)).toBe('live')
       expect(entry.headers.get(LLM_RUNTIME_HEADERS.provider)).toBe('openai-compatible')
+      expect(entry.headers.get(LLM_RUNTIME_HEADERS.baseUrl)).toBe('https://api.example.invalid/v1')
       expect(entry.headers.get(LLM_RUNTIME_HEADERS.modelId)).toBe('gpt-4.1-mini')
-      expect(entry.headers.get(LLM_RUNTIME_HEADERS.apiKey)).toBe('sk-wake-forward-test-1234')
+      expect(entry.headers.get(LLM_RUNTIME_HEADERS.apiKey)).toBeNull()
       expect(entry.headers.get(LLM_RUNTIME_HEADERS.reasoningEffort)).toBe('medium')
     }
   })

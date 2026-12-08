@@ -8,6 +8,7 @@
     "dev:fast": "turbo run build --filter=@clinmesh/web --ui=stream && pnpm db:prepare --migrations-only && tsx watch src/index.ts",
     "dev:prepared": "turbo run build --filter=@clinmesh/web --ui=stream && pnpm db:prepare --migrations-only && tsx src/index.ts",
     "build": "vite build",
+    "credentials:reencrypt": "tsx src/credentials-cli.ts reencrypt",
     "db": "tsx src/database-cli.ts",
     "db:backup": "tsx src/database-cli.ts backup",
     "db:migrate": "tsx src/database-cli.ts migrate",

@@ -23,14 +23,21 @@ import type {
 import type { BlobStorePort } from '@clinmesh/data-foundation/storage'
 import {
   createPortToken,
+  type ActorContext,
   type AssemblyChangeDiff,
   type BootRollbackRecord,
   type CapabilityMatrixItem,
   type CapabilityMatrixResponse,
+  type CapabilityPluginStatus,
   type ClinMeshModuleId,
+  type DeploymentPolicy,
+  type DeploymentPolicyResponse,
   type LastKnownGoodSnapshot,
+  type LaunchSignatureMode,
   type RuntimeAssemblyProfile,
   type RuntimeAssemblyStore,
+  type UpdateDeploymentPolicyRequest,
+  type UpdateDeploymentPolicyResponse,
 } from '../../kernel/index.ts'
 import {
   DataGovernanceError,
@@ -120,6 +127,9 @@ export interface AssemblyProfileView {
   readonly bootedModuleHostModules: readonly ClinMeshModuleId[]
   readonly desiredProfile: RuntimeAssemblyProfile
   readonly capabilityMatrix: readonly CapabilityMatrixItem[]
+  readonly deploymentPolicy: DeploymentPolicy
+  readonly plugins: readonly CapabilityPluginStatus[]
+  readonly launchSignature: LaunchSignatureMode
   readonly pendingRestart: boolean
   readonly restartRequired: boolean
   readonly diff: AssemblyChangeDiff
@@ -257,7 +267,13 @@ export interface DataGovernancePort {
     readonly effectiveFor: 'next-epoch'
   }>
   getAssemblyProfile(): AssemblyProfileView
-  getCapabilities(): CapabilityMatrixResponse
+  getCapabilities(options?: { readonly roleCode?: string | undefined }): CapabilityMatrixResponse
+  getDeploymentPolicy(): DeploymentPolicyResponse
+  updateDeploymentPolicy(
+    actor: ActorContext,
+    input: UpdateDeploymentPolicyRequest,
+    idempotencyKey: string,
+  ): UpdateDeploymentPolicyResponse
   updateAssemblyProfile(actorId: string, input: AssemblyProfileUpdateRequest): AssemblyProfileUpdateResult
   requestRestart(actorId: string): Promise<AssemblyRestartResult>
   close(): void

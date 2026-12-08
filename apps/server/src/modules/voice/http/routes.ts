@@ -13,6 +13,11 @@ import {
   invalidInputResponse,
 } from '../../../http/http-helpers.ts'
 import { extractVoiceCredentialOverrides } from '../../../infrastructure/voice/bailian-voice-config.ts'
+import {
+  CredentialStoreError,
+  DeploymentPolicyError,
+  type DeploymentPolicyGuard,
+} from '../../../kernel/index.ts'
 import { IdentityError, type IdentityPort } from '../../identity/index.ts'
 import {
   VoiceRateLimiter,
@@ -37,8 +42,21 @@ function voiceErrorResponse(
   if (error instanceof VoiceServiceError && error.retryAfterSec !== undefined) {
     context.header('Retry-After', String(error.retryAfterSec))
   }
-  if (error instanceof IdentityError || error instanceof VoiceServiceError) {
+  if (error instanceof IdentityError || error instanceof VoiceServiceError || error instanceof CredentialStoreError) {
     return context.json(apiErrorBody(context, error.code, error.message), error.status)
+  }
+  if (error instanceof DeploymentPolicyError) {
+    const base = apiErrorBody(context, error.code, error.message)
+    return context.json({
+      ...base,
+      error: {
+        ...base.error,
+        details: {
+          policyKey: error.policyKey,
+          worldMode: error.worldMode,
+        },
+      },
+    }, error.status)
   }
   throw error
 }
@@ -56,9 +74,9 @@ export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
   router.get('/api/voice/config', async (context) => {
     context.header('Cache-Control', 'no-store')
     try {
-      await identity.resolveSessionContext(context.req.raw.headers)
+      const session = await identity.resolveSessionContext(context.req.raw.headers)
       const overrides = extractVoiceCredentialOverrides(context.req.raw.headers)
-      return context.json(voice.getConfig(overrides))
+      return context.json(voice.getConfig({ ...overrides, actorId: session.actor.actorId }))
     } catch (error) {
       return voiceErrorResponse(context, error)
     }
@@ -81,7 +99,11 @@ export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
         )
       }
       try {
-        const result = await voice.synthesize(body, overrides, context.req.raw.signal)
+        const result = await voice.synthesize(
+          body,
+          { ...overrides, actorId: session.actor.actorId },
+          context.req.raw.signal,
+        )
         const wavBuffer = new ArrayBuffer(result.wav.byteLength)
         new Uint8Array(wavBuffer).set(result.wav)
         return new Response(wavBuffer, {
@@ -194,6 +216,7 @@ function handleVoiceSttConnection(
   voice: VoicePort,
   lease: SttConnectionLease,
   idleTimeoutMs: number,
+  actorId: string,
 ): void {
   let activeSession: ParaformerSession | null = null
   let openingPromise: Promise<void> | null = null
@@ -353,6 +376,7 @@ function handleVoiceSttConnection(
         mode: message.mode,
         languageHints: message.languageHints,
         overrides: {
+          actorId,
           ...(message.apiKey === undefined ? {} : { apiKey: message.apiKey }),
           ...(message.workspace === undefined ? {} : { workspace: message.workspace }),
         },
@@ -392,7 +416,9 @@ function handleVoiceSttConnection(
       }).catch((error: unknown) => {
         if (closed || currentGen !== generation) return
         clearPendingBinary()
-        const code = error instanceof VoiceServiceError ? error.code : 'VOICE_UPSTREAM_FAILED'
+        const code = error instanceof VoiceServiceError || error instanceof DeploymentPolicyError || error instanceof CredentialStoreError
+          ? error.code
+          : 'VOICE_UPSTREAM_FAILED'
         const errorMessage = error instanceof Error ? error.message : 'Failed to start voice recognition'
         sendJson(ws, { type: 'error', code, message: errorMessage })
       }).finally(() => {
@@ -447,6 +473,7 @@ export function attachVoiceSttWebSocket(
   options: {
     identity: IdentityPort
     voice: VoicePort
+    deploymentPolicy?: DeploymentPolicyGuard | undefined
     limiter?: VoiceRateLimiter | undefined
   },
 ): WebSocketServer {
@@ -482,8 +509,11 @@ export function attachVoiceSttWebSocket(
         options.identity.assertTrustedMutation(headers)
         const session = await options.identity.resolveSessionContext(headers)
         actorId = session.actor.actorId
+        options.deploymentPolicy?.assertAllowed('cloud-and-browser-voice')
       } catch (error) {
-        if (error instanceof IdentityError) {
+        if (error instanceof DeploymentPolicyError) {
+          rejectUpgrade(socket, 403, error.message, { code: error.code })
+        } else if (error instanceof IdentityError) {
           rejectUpgrade(socket, error.status === 401 ? 401 : 403, error.message, { code: error.code })
         } else {
           rejectUpgrade(socket, 401, 'Authentication required for voice stream', { code: 'UNAUTHORIZED' })
@@ -514,7 +544,7 @@ export function attachVoiceSttWebSocket(
 
       try {
         wss.handleUpgrade(request, socket, head, (ws) => {
-          handleVoiceSttConnection(ws, options.voice, lease, limiter.config.sttIdleTimeoutMs)
+          handleVoiceSttConnection(ws, options.voice, lease, limiter.config.sttIdleTimeoutMs, actorId)
         })
       } catch {
         releaseSlot()

@@ -79,6 +79,7 @@ export interface ConsultationVoiceBarProps {
   sttProvider: VoiceSttProvider
   ttsProvider: VoiceTtsProvider
   disabled: boolean
+  policyDisabled?: boolean | undefined
   isSpeaking: boolean
   speechError: string | null
   onFinalTranscript: (text: string) => void
@@ -92,6 +93,7 @@ export function ConsultationVoiceBar({
   sttProvider,
   ttsProvider,
   disabled,
+  policyDisabled = false,
   isSpeaking,
   speechError,
   onFinalTranscript,
@@ -112,6 +114,7 @@ export function ConsultationVoiceBar({
     resetKey: caseId,
     deviceId: settings.selectedDeviceId,
     disabled,
+    policyDisabled,
     onFinal: onFinalTranscript,
     onSpeechStart,
   })

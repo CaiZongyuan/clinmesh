@@ -5,24 +5,37 @@ import {
 } from '@clinmesh/contracts/data-foundation'
 import { z } from 'zod'
 import {
+  CLINMESH_MODULE_CATALOG,
   DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
+  DeploymentPolicyService,
   ModuleGraphError,
   buildCapabilityMatrix,
   capabilityMatrixResponseSchema,
   createDefaultRuntimeAssemblyProfile,
+  deploymentPolicyResponseSchema,
   diffAssemblyChanges,
+  resolveActorKind,
+  resolveDeploymentPolicy,
   validateAndSortModules,
   validateToggleOff,
   type ActivatedPacks,
+  type ActorContext,
   type BootRollbackRecord,
   type CapabilityBindings,
   type CapabilityMatrixResponse,
+  type CapabilityPluginStatus,
   type CapabilityPortKey,
   type CapabilityScope,
   type ClinMeshModuleId,
+  type CommandExecutor,
+  type DeploymentPolicy,
+  type DeploymentPolicyResponse,
   type ModuleDefinition,
   type ModuleWorld,
+  type MutableDeploymentPolicyGuard,
   type RuntimeAssemblyProfile,
+  type UpdateDeploymentPolicyRequest,
+  type UpdateDeploymentPolicyResponse,
 } from '../../../kernel/index.ts'
 import type { HospitalCatalogPort } from '../../hospital-catalog/ports.ts'
 import {
@@ -200,6 +213,8 @@ function updateActivatedPackSlot(
 
 export interface DataGovernanceServiceOptions extends DataFoundationAdapterOptions {
   readonly hospitalCatalog: HospitalCatalogPort
+  readonly commands?: CommandExecutor
+  readonly deploymentPolicy?: MutableDeploymentPolicyGuard
   readonly bootedModuleHostModules?: readonly ClinMeshModuleId[]
   readonly initialCapabilityScope?: CapabilityScope
   readonly initialEnabledModules?: readonly ClinMeshModuleId[]
@@ -214,6 +229,8 @@ export class DataGovernanceService implements DataGovernancePort {
   readonly #adapter: DataFoundationAdapter
   readonly #hospitalCatalog: HospitalCatalogPort
   readonly #isPluginInstalled: (id: ClinMeshModuleId) => boolean
+  readonly #commands: CommandExecutor | undefined
+  readonly #deploymentPolicy: MutableDeploymentPolicyGuard
   #bootedModuleHostModules: readonly ClinMeshModuleId[]
   #safeMode = false
   #safeModeReason: string | undefined
@@ -228,6 +245,7 @@ export class DataGovernanceService implements DataGovernancePort {
     try {
       this.#hospitalCatalog = options.hospitalCatalog
       this.#isPluginInstalled = options.isPluginInstalled ?? (() => true)
+      this.#commands = options.commands
       this.#bootedModuleHostModules = [...(options.bootedModuleHostModules ?? ['identity', 'hospital-catalog', 'data-governance'])]
       this.#onSupervisedRestart = options.onSupervisedRestart
       this.#now = options.now ?? (() => new Date())
@@ -265,6 +283,16 @@ export class DataGovernanceService implements DataGovernancePort {
           ? initialProfile
           : this.#adapter.assemblyStore.write(initialProfile)
       }
+
+      this.#deploymentPolicy = options.deploymentPolicy ?? new DeploymentPolicyService({
+        worldMode: this.#activeBootProfile.worldMode,
+        initialPolicy: this.#activeBootProfile.deploymentPolicy,
+      })
+      this.#deploymentPolicy.setPolicy(resolveDeploymentPolicy(
+        this.#activeBootProfile.deploymentPolicy,
+        this.#activeBootProfile.worldMode,
+        { isDevelopmentMode: this.#deploymentPolicy.isDevelopmentMode },
+      ))
     } catch (error) {
       this.#adapter.close()
       throw error
@@ -303,6 +331,11 @@ export class DataGovernanceService implements DataGovernancePort {
     this.#failedModules = state.failedModules !== undefined
       ? [...state.failedModules]
       : (state.lastBootRollback === undefined ? [] : [state.lastBootRollback.failedModuleId])
+    this.#deploymentPolicy.setPolicy(resolveDeploymentPolicy(
+      state.activeProfile.deploymentPolicy,
+      state.activeProfile.worldMode,
+      { isDevelopmentMode: this.#deploymentPolicy.isDevelopmentMode },
+    ))
   }
 
   setBootedModuleHostModules(modules: readonly ClinMeshModuleId[]): void {
@@ -903,6 +936,9 @@ export class DataGovernanceService implements DataGovernancePort {
       bootedModuleHostModules: [...this.#bootedModuleHostModules],
       desiredProfile,
       capabilityMatrix: buildCapabilityMatrix(this.#activeBootProfile.capabilityBindings),
+      deploymentPolicy: this.#deploymentPolicy.getPolicy(),
+      plugins: this.#buildPluginCapabilities(bootedSet),
+      launchSignature: 'disabled',
       pendingRestart: diff.requiresRestart,
       restartRequired: diff.requiresRestart,
       diff,
@@ -918,7 +954,16 @@ export class DataGovernanceService implements DataGovernancePort {
     }
   }
 
-  getCapabilities(): CapabilityMatrixResponse {
+  #buildPluginCapabilities(bootedSet: ReadonlySet<ClinMeshModuleId>): CapabilityPluginStatus[] {
+    return CLINMESH_MODULE_CATALOG
+      .filter(entry => entry.tier === 'optional')
+      .map(entry => ({
+        moduleId: entry.id,
+        enabled: bootedSet.has(entry.id),
+      }))
+  }
+
+  getCapabilities(options: { readonly roleCode?: string | undefined } = {}): CapabilityMatrixResponse {
     const bootedSet = new Set<ClinMeshModuleId>(this.#bootedModuleHostModules)
     const effectiveBindings: CapabilityBindings = {}
     const internalOwnersByPort: Readonly<Record<CapabilityPortKey, readonly ClinMeshModuleId[]>> = {
@@ -951,6 +996,122 @@ export class DataGovernanceService implements DataGovernancePort {
     }
     return capabilityMatrixResponseSchema.parse({
       items: buildCapabilityMatrix(effectiveBindings),
+      plugins: this.#buildPluginCapabilities(bootedSet),
+      deploymentPolicy: this.#deploymentPolicy.toCapabilityMatrixItems(options),
+      launchSignature: 'disabled',
+    })
+  }
+
+  getDeploymentPolicy(): DeploymentPolicyResponse {
+    const desired = this.#adapter.assemblyStore.read() ?? this.#activeBootProfile
+    return deploymentPolicyResponseSchema.parse({
+      worldMode: this.#activeBootProfile.worldMode,
+      policy: this.#deploymentPolicy.getPolicy(),
+      isCustom: desired.deploymentPolicy !== undefined,
+      updatedAt: desired.updatedAt,
+    })
+  }
+
+  updateDeploymentPolicy(
+    actor: ActorContext,
+    input: UpdateDeploymentPolicyRequest,
+    idempotencyKey: string,
+  ): UpdateDeploymentPolicyResponse {
+    if (actor.roleCode !== 'administrator') {
+      throw new DataGovernanceError(
+        'ROLE_NOT_ALLOWED',
+        'Only an administrator can update deployment policy',
+        403,
+      )
+    }
+    if (resolveActorKind(actor) !== 'human') {
+      throw new DataGovernanceError(
+        'OPERATION_IDENTITY_NOT_ALLOWED',
+        'Deployment policy updates are restricted to human administrators',
+        403,
+      )
+    }
+    if (this.#commands === undefined) {
+      throw new DataGovernanceError(
+        'COMMAND_EXECUTOR_UNAVAILABLE',
+        'CommandExecutor is required to audit deployment policy updates',
+        500,
+      )
+    }
+
+    return this.#commands.execute({
+      context: actor,
+      contextRequirement: 'current',
+      dataSchema: deploymentPolicyResponseSchema,
+      expectedVersions: {},
+      idempotencyScope: 'workspace',
+      idempotencyKey,
+      input,
+      operation: 'admin.deployment-policy.update',
+    }, (tx) => {
+      const currentDesired = this.#adapter.assemblyStore.read() ?? this.#activeBootProfile
+      const previousPolicy = this.#deploymentPolicy.getPolicy()
+      const hadExistingFile = this.#adapter.assemblyStore.exists()
+      const previousDiskProfile = hadExistingFile ? currentDesired : undefined
+      const nowIso = this.#now().toISOString()
+
+      const mergedPolicy: DeploymentPolicy = resolveDeploymentPolicy(
+        {
+          externalLlm: input.externalLlm ?? previousPolicy.externalLlm,
+          cloudAndBrowserVoice: input.cloudAndBrowserVoice ?? previousPolicy.cloudAndBrowserVoice,
+          remoteDistribution: input.remoteDistribution ?? previousPolicy.remoteDistribution,
+          localFileExport: input.localFileExport ?? previousPolicy.localFileExport,
+          localFileExportAllowedRoles: input.localFileExportAllowedRoles ?? previousPolicy.localFileExportAllowedRoles,
+          pluginWriteBusinessDb: input.pluginWriteBusinessDb ?? previousPolicy.pluginWriteBusinessDb,
+          byokModelKeys: input.byokModelKeys ?? previousPolicy.byokModelKeys,
+          localCliCredentials: input.localCliCredentials ?? previousPolicy.localCliCredentials,
+          externalAgentGrants: input.externalAgentGrants ?? previousPolicy.externalAgentGrants,
+        },
+        this.#activeBootProfile.worldMode,
+        { isDevelopmentMode: this.#deploymentPolicy.isDevelopmentMode },
+      )
+
+      const nextProfile: RuntimeAssemblyProfile = {
+        ...currentDesired,
+        schemaVersion: 2,
+        worldMode: this.#activeBootProfile.worldMode,
+        deploymentPolicy: mergedPolicy,
+        updatedAt: nowIso,
+      }
+
+      try {
+        const saved = this.#adapter.assemblyStore.write(nextProfile)
+        tx.onCommit(() => {
+          this.#activeBootProfile = {
+            ...this.#activeBootProfile,
+            deploymentPolicy: mergedPolicy,
+            updatedAt: saved.updatedAt,
+          }
+          this.#deploymentPolicy.setPolicy(mergedPolicy)
+        })
+        return {
+          data: {
+            worldMode: this.#activeBootProfile.worldMode,
+            policy: mergedPolicy,
+            isCustom: true,
+            updatedAt: saved.updatedAt,
+          },
+          effects: [{
+            kind: 'updated' as const,
+            reference: 'RuntimeAssembly/deployment-policy',
+            versionId: saved.updatedAt,
+          }],
+        }
+      } catch (error) {
+        if (previousDiskProfile !== undefined) {
+          try {
+            this.#adapter.assemblyStore.write(previousDiskProfile)
+          } catch {
+            // Preserve original error.
+          }
+        }
+        throw error
+      }
     })
   }
 
@@ -1163,6 +1324,7 @@ export class DataGovernanceService implements DataGovernancePort {
       enabledModules: nextEnabledModules,
       paymentGatePolicy: currentDesired.paymentGatePolicy,
       capabilityBindings: currentDesired.capabilityBindings,
+      ...(currentDesired.deploymentPolicy === undefined ? {} : { deploymentPolicy: currentDesired.deploymentPolicy }),
       activatedPacks: nextActivatedPacks,
       ...(currentDesired.lastKnownGood === undefined ? {} : { lastKnownGood: currentDesired.lastKnownGood }),
       ...(currentDesired.lastBootRollback === undefined ? {} : { lastBootRollback: currentDesired.lastBootRollback }),

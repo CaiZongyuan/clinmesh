@@ -263,7 +263,7 @@ describe('ModelsSettingsPage workspace code execution policy toggle', () => {
     }))
 
     renderWithQuery(<ModelsSettingsPage locale="zh-CN" session={doctorSession} />)
-    await screen.findByLabelText('API Key（仅存本机浏览器）')
+    await screen.findByLabelText('API Key（服务端加密存储）')
     expect(screen.queryByRole('switch', { name: '代码执行' })).toBeNull()
     expect(fetchedPaths).not.toContain('/api/agents/execution-policy')
   })

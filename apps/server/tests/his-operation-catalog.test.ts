@@ -124,9 +124,11 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(251)
+    expect(operations).toHaveLength(253)
     expect(canonicalRoutes).toEqual(expect.arrayContaining([
       'GET /api/his/v1/workspace/clock',
+      'GET /api/his/v1/admin/deployment-policy',
+      'PUT /api/his/v1/admin/deployment-policy',
       'GET /api/his/v1/reference-data/releases',
       'GET /api/his/v1/reference-data/offline-inventories',
       'POST /api/his/v1/local-ingestion/batches',

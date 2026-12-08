@@ -19,7 +19,7 @@ import { downsampleToPcm16 } from './audio-capture-engine.ts'
 import { ConsultationVoiceBar } from './consultation-voice-bar.tsx'
 import { splitIntoSpeechChunks } from './voice-api.ts'
 import { VoiceSettingsCard } from './voice-settings-card.tsx'
-import { DEFAULT_VOICE_SETTINGS, readVoiceSettings, writeVoiceSettings } from './voice-settings-storage.ts'
+import { DEFAULT_VOICE_SETTINGS, writeVoiceSettings } from './voice-settings-storage.ts'
 
 class MockSpeechRecognition {
   static latest: MockSpeechRecognition | null = null
@@ -361,7 +361,54 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
     expect(screen.getByTestId('assistant-voice-open-settings-link')).toBeTruthy()
   })
 
-  it('marks BYOK BAILIAN_TOKEN input with data-agent-secret, previews speech, and persists local voice settings', () => {
+  it('marks BYOK BAILIAN_TOKEN input with data-agent-secret, previews speech, and submits voice keys to server without browser storage', async () => {
+    const savedBodies: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/api/settings/v1/credentials/voice') && init?.method === 'PUT') {
+        savedBodies.push(JSON.parse(String(init.body ?? '{}')))
+        return new Response(JSON.stringify({
+          configured: true,
+          keyPreview: 'sk-l…test',
+          updatedAt: '2026-12-08T01:00:00.000Z',
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/api/settings/v1/credentials')) {
+        return new Response(JSON.stringify({
+          llm: {
+            'openai-compatible': { provider: 'openai-compatible', configured: false, keyPreview: null, updatedAt: null },
+            anthropic: { provider: 'anthropic', configured: false, keyPreview: null, updatedAt: null },
+            gemini: { provider: 'gemini', configured: false, keyPreview: null, updatedAt: null },
+          },
+          voice: {
+            configured: savedBodies.length > 0,
+            keyPreview: savedBodies.length > 0 ? 'sk-l…test' : null,
+            updatedAt: savedBodies.length > 0 ? '2026-12-08T01:00:00.000Z' : null,
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (url.includes('/api/assembly/v1/capabilities')) {
+        return new Response(JSON.stringify({
+          items: [],
+          plugins: [],
+          deploymentPolicy: [
+            { item: 'cloud-and-browser-voice', allowed: true },
+            { item: 'byok-model-keys', allowed: true },
+          ],
+          launchSignature: 'disabled',
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({
+        sttProvider: 'web-speech',
+        ttsProvider: 'web-speech',
+        bailianConfigured: false,
+        serverTokenConfigured: false,
+        defaultVoice: 'sambert-zhixiao-v1',
+        sampleRate: 16000,
+        voices: [],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }))
+
     renderWithQuery(<VoiceSettingsCard locale="zh-CN" />)
     const tokenInput = screen.getByLabelText(/阿里云百炼 API Key/i)
     expect(tokenInput.hasAttribute('data-agent-secret')).toBe(true)
@@ -370,9 +417,12 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
     fireEvent.click(screen.getByTestId('voice-test-tts-btn'))
     expect(spokenUtterances.length).toBeGreaterThanOrEqual(1)
 
-    // Persists browser-local BYOK token cleanly
+    // Typing and submitting sends key to server credential store and never writes to localStorage
     fireEvent.change(tokenInput, { target: { value: 'sk-local-voice-test' } })
-    expect(readVoiceSettings().apiKey).toBe('sk-local-voice-test')
+    expect(window.localStorage.getItem('clinmesh.voice-settings:v1') ?? '').not.toContain('sk-local-voice-test')
+    fireEvent.click(screen.getByTestId('voice-save-credential-btn'))
+    await waitFor(() => expect(savedBodies).toEqual([{ apiKey: 'sk-local-voice-test' }]))
+    expect(window.localStorage.getItem('clinmesh.voice-settings:v1') ?? '').not.toContain('sk-local-voice-test')
   })
 
   it('gracefully stops continuous dictation via recognition.stop() and preserves pending or trailing speech', () => {

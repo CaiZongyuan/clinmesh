@@ -15,15 +15,19 @@ import {
 } from '../../infrastructure/sqlite/database.ts'
 import { OutboxRepository } from '../../infrastructure/sqlite/outbox-repository.ts'
 import {
+  CredentialStoreError,
   DEFAULT_AI_TIMEOUT_MS,
+  FatalModuleConfigurationError,
   KERNEL_MODEL_EXECUTION_PORT,
   ModuleDisabledError,
   computeRecommendationTimeoutMs,
   createAttachablePort,
   createDisabledPortProxy,
   getTablesByOwner,
+  type DeploymentPolicyGuard,
   type KernelModelExecutionPort,
   type ModuleDefinition,
+  type ServerCredentialStorePort,
 } from '../../kernel/index.ts'
 import {
   BILLING_SCOPE_LOOKUP_PORT,
@@ -109,6 +113,8 @@ export interface CreateAgentRuntimeModuleOptions {
   readonly mockTokensPerSecond?: number | undefined
   readonly localProviders?: LocalCliProviderDiscoveryOptions | undefined
   readonly llmAllowPrivateHosts?: readonly string[] | undefined
+  readonly deploymentPolicy?: DeploymentPolicyGuard | undefined
+  readonly credentials?: ServerCredentialStorePort | undefined
   readonly trustedOrigins?: readonly string[] | undefined
   readonly devReflection?: DevReflectionConfig | undefined
   readonly codemodeRuntimeLoader?: CodemodeRuntimeLoader | undefined
@@ -167,6 +173,9 @@ export function createAgentRuntimeModule(
         context.mountRoutes('/', createAgentRuntimeRouter({
           identity,
           agentRuntime: injected,
+          ...(options.deploymentPolicy ?? context.deploymentPolicy
+            ? { deploymentPolicy: options.deploymentPolicy ?? context.deploymentPolicy }
+            : {}),
         }))
         return {
           link(linkContext) {
@@ -207,6 +216,8 @@ export function createAgentRuntimeModule(
       }
 
       const { database, fhir, commands, workspaces, businessClock } = unitOfWork
+      const deploymentPolicy = options.deploymentPolicy ?? context.deploymentPolicy
+      const credentials = options.credentials ?? context.credentials
       const reportError = options.reportRuntimeError ?? (() => {})
       const generationAbort = options.generationAbortController ?? new AbortController()
       const outboxRepo = new OutboxRepository(database)
@@ -253,6 +264,16 @@ export function createAgentRuntimeModule(
           : new OpenAIChatCompletionsClient({
               apiKey: options.ai.apiKey,
               baseUrl: options.ai.baseUrl,
+              ...(deploymentPolicy === undefined
+                ? {}
+                : {
+                    assertEndpointAllowed: () => {
+                      deploymentPolicy.assertLlmEndpointAllowed({
+                        baseUrl: options.ai!.baseUrl,
+                        isRegisteredServerDefault: true,
+                      })
+                    },
+                  }),
               ...(options.ai.maxResponseBytes === undefined ? {} : { maxResponseBytes: options.ai.maxResponseBytes }),
               ...(options.ai.timeoutMs === undefined ? {} : { timeoutMs: options.ai.timeoutMs }),
             }))
@@ -318,6 +339,8 @@ export function createAgentRuntimeModule(
         ...(options.mockTokensPerSecond === undefined ? {} : { mockTokensPerSecond: options.mockTokensPerSecond }),
         ...(options.localProviders === undefined ? {} : { localProviders: options.localProviders }),
         ...(options.llmAllowPrivateHosts === undefined ? {} : { allowPrivateHosts: options.llmAllowPrivateHosts }),
+        ...(deploymentPolicy === undefined ? {} : { deploymentPolicy }),
+        ...(credentials === undefined ? {} : { credentials }),
         modelUsage,
       })
 
@@ -369,6 +392,7 @@ export function createAgentRuntimeModule(
       const agentSessions = await AgentSessionService.open({
         database,
         providers: providerRegistry,
+        ...(deploymentPolicy === undefined ? {} : { deploymentPolicy }),
         modelUsage,
         artifacts,
         visibleCaseReader,
@@ -506,6 +530,7 @@ export function createAgentRuntimeModule(
       context.mountRoutes('/', createAgentRuntimeRouter({
         identity,
         agentRuntime,
+        ...(deploymentPolicy === undefined ? {} : { deploymentPolicy }),
       }))
 
       return {
@@ -532,6 +557,24 @@ export function createAgentRuntimeModule(
           billingScopeRef = linkContext.ports.tryResolve(BILLING_SCOPE_LOOKUP_PORT)
           personaResponderRef = linkContext.ports.tryResolve(PATIENT_PERSONA_RESPONDER_PORT)
           telemetryRef = linkContext.ports.tryResolve(AGENT_OUTPUT_TELEMETRY_PORT)
+        },
+        start(startContext) {
+          const activeCredentials = options.credentials ?? startContext.credentials
+          const activePolicy = options.deploymentPolicy ?? startContext.deploymentPolicy
+          if (
+            startContext.worldMode === 'live'
+            && activeCredentials !== undefined
+            && (activePolicy?.isAllowed('byok-model-keys') === true || activeCredentials.exists())
+          ) {
+            try {
+              activeCredentials.assertReadyForDecryption('agent-runtime module')
+            } catch (error) {
+              if (error instanceof CredentialStoreError) {
+                throw new FatalModuleConfigurationError('agent-runtime', error.message, { cause: error })
+              }
+              throw error
+            }
+          }
         },
         stop() {
           generationAbort.abort()

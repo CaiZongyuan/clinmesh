@@ -1,0 +1,155 @@
+import {
+  capabilityMatrixResponseSchema,
+  llmCredentialStatusSchema,
+  serverCredentialsStatusResponseSchema,
+  voiceCredentialStatusSchema,
+  type CapabilityMatrixResponse,
+  type CredentialProviderKind,
+  type DeploymentPolicyKey,
+  type LlmCredentialStatus,
+  type LlmCredentialUpsertRequest,
+  type ServerCredentialsStatusResponse,
+  type VoiceCredentialStatus,
+  type VoiceCredentialUpsertRequest,
+} from '@clinmesh/contracts/runtime-assembly'
+import { useQuery } from '@tanstack/react-query'
+import { z } from 'zod'
+import { apiGet, apiMutation } from './api-client.ts'
+import { purgeLegacyLlmCredentialsFromStorage } from './llm-settings-storage.ts'
+
+const VOICE_SETTINGS_STORAGE_KEY = 'clinmesh.voice-settings:v1'
+
+function purgeLegacyVoiceCredentialsInShell(storage: Storage | undefined): boolean {
+  if (storage === undefined) return false
+  try {
+    const raw = storage.getItem(VOICE_SETTINGS_STORAGE_KEY)
+    if (raw === null) return false
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false
+    const record = { ...(parsed as Record<string, unknown>) }
+    if (!('apiKey' in record || 'api_key' in record || 'token' in record)) return false
+    delete record.apiKey
+    delete record.api_key
+    delete record.token
+    storage.setItem(VOICE_SETTINGS_STORAGE_KEY, JSON.stringify(record))
+    return true
+  } catch {
+    return false
+  }
+}
+
+export const runtimeCapabilityQueryKeys = {
+  capabilities: ['runtime', 'capabilities'] as const,
+  credentials: ['settings', 'credentials'] as const,
+} as const
+
+const credentialDeleteResponseSchema = z.object({
+  deleted: z.boolean(),
+}).strict()
+
+const LEGACY_SECRET_STORAGE_KEY_PATTERN = /^clinmesh\..*(api[-_]?key|bailian[-_]?token|voice[-_]?key|llm[-_]?key)/i
+
+function purgeStandaloneLegacySecretKeys(storage: Storage | undefined): number {
+  if (storage === undefined) return 0
+  let removed = 0
+  try {
+    const keysToRemove: string[] = []
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i)
+      if (key !== null && LEGACY_SECRET_STORAGE_KEY_PATTERN.test(key)) {
+        keysToRemove.push(key)
+      }
+    }
+    for (const key of keysToRemove) {
+      storage.removeItem(key)
+      removed += 1
+    }
+  } catch {
+    // Ignore restricted browser storage environments.
+  }
+  return removed
+}
+
+/**
+ * Removes legacy model/voice secrets from browser localStorage and sessionStorage
+ * on upgrade so no API keys remain persisted in the browser.
+ */
+export function purgeLegacyBrowserCredentials(): { readonly cleaned: boolean } {
+  if (typeof window === 'undefined') return { cleaned: false }
+  const cleanedLocalLlm = purgeLegacyLlmCredentialsFromStorage(window.localStorage)
+  const cleanedSessionLlm = purgeLegacyLlmCredentialsFromStorage(window.sessionStorage)
+  const cleanedLocalVoice = purgeLegacyVoiceCredentialsInShell(window.localStorage)
+  const cleanedSessionVoice = purgeLegacyVoiceCredentialsInShell(window.sessionStorage)
+  const removedStandalone = purgeStandaloneLegacySecretKeys(window.localStorage)
+    + purgeStandaloneLegacySecretKeys(window.sessionStorage)
+  return {
+    cleaned: cleanedLocalLlm
+      || cleanedSessionLlm
+      || cleanedLocalVoice
+      || cleanedSessionVoice
+      || removedStandalone > 0,
+  }
+}
+
+export function getRuntimeCapabilities(signal?: AbortSignal): Promise<CapabilityMatrixResponse> {
+  return apiGet('/api/assembly/v1/capabilities', capabilityMatrixResponseSchema, signal)
+}
+
+export function useRuntimeCapabilities(enabled = true) {
+  return useQuery({
+    queryKey: runtimeCapabilityQueryKeys.capabilities,
+    queryFn: ({ signal }) => getRuntimeCapabilities(signal),
+    enabled,
+    staleTime: 30_000,
+    retry: false,
+  })
+}
+
+export function isDeploymentPolicyAllowedInMatrix(
+  matrix: CapabilityMatrixResponse | undefined,
+  key: DeploymentPolicyKey,
+): boolean {
+  if (matrix === undefined) return true
+  const entry = matrix.deploymentPolicy.find(item => item.item === key)
+  return entry?.allowed ?? true
+}
+
+export function getServerCredentialsStatus(
+  signal?: AbortSignal,
+): Promise<ServerCredentialsStatusResponse> {
+  return apiGet('/api/settings/v1/credentials', serverCredentialsStatusResponseSchema, signal)
+}
+
+export function saveLlmCredential(
+  input: LlmCredentialUpsertRequest,
+): Promise<LlmCredentialStatus> {
+  return apiMutation('/api/settings/v1/credentials/llm', llmCredentialStatusSchema, input, {
+    method: 'PUT',
+  })
+}
+
+export function deleteLlmCredential(provider: CredentialProviderKind): Promise<{ deleted: boolean }> {
+  return apiMutation(
+    `/api/settings/v1/credentials/llm/${encodeURIComponent(provider)}`,
+    credentialDeleteResponseSchema,
+    {},
+    { method: 'DELETE' },
+  )
+}
+
+export function saveVoiceCredential(
+  input: VoiceCredentialUpsertRequest,
+): Promise<VoiceCredentialStatus> {
+  return apiMutation('/api/settings/v1/credentials/voice', voiceCredentialStatusSchema, input, {
+    method: 'PUT',
+  })
+}
+
+export function deleteVoiceCredential(): Promise<{ deleted: boolean }> {
+  return apiMutation(
+    '/api/settings/v1/credentials/voice',
+    credentialDeleteResponseSchema,
+    {},
+    { method: 'DELETE' },
+  )
+}

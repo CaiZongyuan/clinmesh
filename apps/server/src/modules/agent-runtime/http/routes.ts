@@ -44,9 +44,12 @@ import {
 import {
   CommandConflictError,
   CommandReceiptNotFoundError,
+  CredentialStoreError,
+  DeploymentPolicyError,
   ExpectedVersionConflictError,
   FhirRepositoryError,
   WorkspaceContextError,
+  type DeploymentPolicyGuard,
 } from '../../../kernel/index.ts'
 import { IdentityError, type IdentityPort } from '../../identity/index.ts'
 import { InpatientError } from '../../inpatient/ports.ts'
@@ -96,6 +99,23 @@ function agentRuntimeErrorResponse(
     const status = error.code === 'LIVE_MODEL_SCORING_PERMISSION_REQUIRED' ? 403 : 400
     return context.json(apiErrorBody(context, error.code, error.message), status)
   }
+  if (error instanceof DeploymentPolicyError) {
+    const base = apiErrorBody(context, error.code, error.message)
+    return context.json({
+      ...base,
+      error: {
+        ...base.error,
+        details: {
+          policyKey: error.policyKey,
+          worldMode: error.worldMode,
+          ...(error.roleCode === undefined ? {} : { roleCode: error.roleCode }),
+        },
+      },
+    }, error.status)
+  }
+  if (error instanceof CredentialStoreError) {
+    return context.json(apiErrorBody(context, error.code, error.message), error.status)
+  }
   if (
     error instanceof IdentityError
     || error instanceof AgentOutputScorerServiceError
@@ -137,11 +157,12 @@ function agentRuntimeErrorResponse(
 export interface AgentRuntimeRouterDeps {
   readonly identity: IdentityPort
   readonly agentRuntime: AgentRuntimePort
+  readonly deploymentPolicy?: DeploymentPolicyGuard | undefined
 }
 
 export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
   const router = new Hono()
-  const { identity, agentRuntime } = deps
+  const { identity, agentRuntime, deploymentPolicy } = deps
   const { agentSessions, artifacts, modelUsage, agentOutputScorer } = agentRuntime
 
   if (agentOutputScorer !== undefined) {
@@ -358,12 +379,15 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
       identity.assertTrustedMutation(context.req.raw.headers)
       const actor = await resolveAgentActor(context)
       const body = testLlmProviderRequestSchema.parse(await context.req.json())
-      if (body.mode === 'local' && !agentSessions.providers.localProvidersEnabled) {
-        throw new AgentSessionError(
-          'AGENT_SESSION_FORBIDDEN',
-          '当前服务实例未开启宿主机本地 CLI 服务商发现（需设置 CLINMESH_LOCAL_CLI_PROVIDERS=true）。',
-          403,
-        )
+      if (body.mode === 'local') {
+        deploymentPolicy?.assertAllowed('local-cli-credentials')
+        if (!agentSessions.providers.localProvidersEnabled) {
+          throw new AgentSessionError(
+            'AGENT_SESSION_FORBIDDEN',
+            '当前服务实例未开启宿主机本地 CLI 服务商发现（需设置 CLINMESH_LOCAL_CLI_PROVIDERS=true）。',
+            403,
+          )
+        }
       }
       const result = await agentSessions.providers.testConnection(
         body,
@@ -925,6 +949,18 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
       context.header('Cache-Control', 'no-store')
       try {
         const actor = await resolveAgentActor(context)
+        const artifactId = artifactIdSchema.parse(context.req.param('artifactId'))
+        return context.json(artifacts.getArtifactDetail(actor, artifactId))
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error, 'The artifact identifier is invalid')
+      }
+    })
+
+    router.get('/api/artifacts/:artifactId/export', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        const actor = await resolveAgentActor(context)
+        deploymentPolicy?.assertAllowed('local-file-export', { roleCode: actor.roleCode })
         const artifactId = artifactIdSchema.parse(context.req.param('artifactId'))
         return context.json(artifacts.getArtifactDetail(actor, artifactId))
       } catch (error) {

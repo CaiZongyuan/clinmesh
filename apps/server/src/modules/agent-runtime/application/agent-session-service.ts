@@ -125,7 +125,7 @@ import {
 } from '../domain/agent-presentation-tools.ts'
 import { ArtifactService } from './artifact-service.ts'
 import { ArtifactRepository } from '../infra/artifact-repository.ts'
-import type { ActorContext, ClinMeshDatabase } from '../../../kernel/index.ts'
+import type { ActorContext, ClinMeshDatabase, DeploymentPolicyGuard } from '../../../kernel/index.ts'
 import { BetterSqliteAdapter } from '../../../infrastructure/agents/better-sqlite-adapter.ts'
 import {
   classifyLlmError,
@@ -1114,6 +1114,7 @@ export const ClinMeshOpenArtifactPendingWakesDoc = defineDoc<StoredOpenArtifactP
 export interface AgentSessionServiceOptions {
   database: ClinMeshDatabase
   providers: ClinMeshProviderRegistry
+  deploymentPolicy?: DeploymentPolicyGuard
   modelUsage?: ModelUsageMeterPort
   artifacts?: ArtifactService
   collaborationCanvasBridge?: AgentCollaborationCanvasBridgePort
@@ -1182,6 +1183,7 @@ export class AgentSessionService {
   readonly #harness: Harness
   readonly #adapter: BetterSqliteAdapter
   readonly #providers: ClinMeshProviderRegistry
+  readonly #deploymentPolicy: DeploymentPolicyGuard | undefined
   readonly #modelUsage: ModelUsageMeterPort | undefined
   readonly #artifacts: ArtifactService
   #openArtifact: AgentCollaborationCanvasServicePort | undefined
@@ -1226,6 +1228,7 @@ export class AgentSessionService {
     harness: Harness,
     adapter: BetterSqliteAdapter,
     providers: ClinMeshProviderRegistry,
+    deploymentPolicy: DeploymentPolicyGuard | undefined,
     modelUsage: ModelUsageMeterPort | undefined,
     artifacts: ArtifactService,
     usageRetryMeteringExtension: Extension,
@@ -1257,6 +1260,7 @@ export class AgentSessionService {
     this.#harness = harness
     this.#adapter = adapter
     this.#providers = providers
+    this.#deploymentPolicy = deploymentPolicy
     this.#modelUsage = modelUsage
     this.#artifacts = artifacts
     this.#openArtifact = undefined
@@ -1866,6 +1870,7 @@ export class AgentSessionService {
         harness,
         adapter,
         options.providers,
+        options.deploymentPolicy,
         options.modelUsage,
         artifacts,
         usageRetryMeteringExtension,
@@ -2145,7 +2150,7 @@ export class AgentSessionService {
   ): Promise<{ providerSessionId: string; bindingToken: string } | null> {
     const providerSessionId = await this.#ensureProviderSessionId(conversation)
     if (this.#providers.hasEphemeralBinding(providerSessionId)) return null
-    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers, { actorId: actor.actorId })
     if (resolved === null) return null
     this.#assertSafeByokConfig(resolved)
 
@@ -2662,7 +2667,7 @@ export class AgentSessionService {
     if (this.#compactingConversations.has(conversation.id)) {
       throw new AgentSessionError('AGENT_SESSION_BUSY', '上下文正在压缩中，请等待压缩完成后再发送消息。', 409)
     }
-    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers, { actorId: actor.actorId })
     if (resolved === null) {
       throw new AgentSessionError(
         'LLM_PROVIDER_UNCONFIGURED',
@@ -2854,7 +2859,7 @@ export class AgentSessionService {
     headers: Headers,
   ): Promise<AgentSessionDetail> {
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
-    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers, { actorId: actor.actorId })
     if (resolved === null) {
       throw new AgentSessionError(
         'LLM_PROVIDER_UNCONFIGURED',
@@ -2988,7 +2993,7 @@ export class AgentSessionService {
     signal?: AbortSignal,
   ): Promise<SideChatResponse> {
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
-    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers, { actorId: actor.actorId })
     if (resolved === null) {
       throw new AgentSessionError(
         'LLM_PROVIDER_UNCONFIGURED',
@@ -3081,7 +3086,7 @@ export class AgentSessionService {
     headers: Headers,
     signal?: AbortSignal,
   ): Promise<SideChatResponse> {
-    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers, { actorId: actor.actorId })
     if (resolved === null) {
       throw new AgentSessionError(
         'LLM_PROVIDER_UNCONFIGURED',
@@ -3304,6 +3309,7 @@ export class AgentSessionService {
     actor: ActorContext,
     sessionId: string,
   ): Promise<ExportAgentSessionResponse> {
+    this.#deploymentPolicy?.assertAllowed('local-file-export', { roleCode: actor.roleCode })
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
     const detail = await this.#buildDetail(conversation)
     const lines: string[] = [
@@ -4058,7 +4064,7 @@ export class AgentSessionService {
         throw new AgentSessionError('AGENT_SESSION_RETRY_UNAVAILABLE', '当前会话没有可重试的用户消息。', 409)
       }
 
-      const resolved = this.#providers.resolveTurnConfig('assistant', headers)
+      const resolved = this.#providers.resolveTurnConfig('assistant', headers, { actorId: actor.actorId })
       if (resolved === null) {
         throw new AgentSessionError(
           'LLM_PROVIDER_UNCONFIGURED',

@@ -1,0 +1,766 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { serverCredentialsStatusResponseSchema } from '@clinmesh/contracts/runtime-assembly'
+import { afterEach, describe, expect, it } from 'vitest'
+import { runCredentialsCli } from '../src/credentials-cli.ts'
+import {
+  CLINMESH_MODULE_CATALOG,
+  CredentialStoreError,
+  DEFAULT_SANDBOX_MASTER_KEY_FILENAME,
+  DEFAULT_SERVER_CREDENTIALS_FILENAME,
+  DEPLOYMENT_POLICY_ERROR_CODE,
+  DEPLOYMENT_POLICY_KEYS,
+  DEPLOYMENT_POLICY_PORT,
+  DeploymentPolicyError,
+  DeploymentPolicyService,
+  FatalModuleConfigurationError,
+  ModuleHost,
+  RuntimeAssemblyStore,
+  ServerCredentialStore,
+  capabilityMatrixResponseSchema,
+  createDefaultDeploymentPolicy,
+  createDefaultRuntimeAssemblyProfile,
+  deploymentPolicyResponseSchema,
+  resolveDeploymentPolicy,
+  updateDeploymentPolicyResponseSchema,
+  type DeploymentPolicy,
+} from '../src/kernel/index.ts'
+import { IDENTITY_PORT, type IdentityPort } from '../src/modules/identity/index.ts'
+import { createVoiceModule } from '../src/modules/voice/index.ts'
+import { createClinMeshRuntime } from '../src/runtime.ts'
+import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
+
+const TEST_PASSWORD = 'synthetic-w2-8-password'
+const MASTER_KEY_V1 = 'clinmesh-master-key-v1-at-least-32-chars-0001'
+const MASTER_KEY_V2 = 'clinmesh-master-key-v2-at-least-32-chars-0002'
+const MASTER_KEY_WRONG = 'clinmesh-wrong-key-at-least-32-characters-9999'
+const tempDirs: string[] = []
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true })
+  }
+})
+
+async function signIn(app: { request: (input: string, init?: RequestInit) => Response | Promise<Response> }, email: string): Promise<string> {
+  const response = await app.request('/api/auth/sign-in/email', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      origin: 'http://localhost',
+    },
+    body: JSON.stringify({ email, password: TEST_PASSWORD }),
+  })
+  expect(response.status).toBe(200)
+  const setCookie = response.headers.get('set-cookie')
+  expect(setCookie).toBeTruthy()
+  return setCookie!.split(';')[0]!
+}
+
+describe('W2-8 deployment policy, encrypted credential store, master key rotation, and capability matrix', () => {
+  it('resolves exact world defaults when deploymentPolicy is absent in v2 runtime-assembly.json', () => {
+    const dir = makeTempDir('clinmesh-w2-8-defaults-')
+    const assemblyPath = join(dir, 'runtime-assembly.json')
+    const v2WithoutPolicy = createDefaultRuntimeAssemblyProfile({
+      worldMode: 'sandbox',
+      now: () => new Date('2026-12-08T01:00:00.000Z'),
+    })
+    expect(v2WithoutPolicy.schemaVersion).toBe(2)
+    expect(v2WithoutPolicy.deploymentPolicy).toBeUndefined()
+
+    const store = new RuntimeAssemblyStore({ filePath: assemblyPath })
+    store.write(v2WithoutPolicy)
+    const loaded = store.read()
+    expect(loaded?.schemaVersion).toBe(2)
+    expect(loaded?.deploymentPolicy).toBeUndefined()
+
+    expect(resolveDeploymentPolicy(loaded?.deploymentPolicy, 'sandbox', { isDevelopmentMode: true })).toEqual({
+      externalLlm: true,
+      cloudAndBrowserVoice: true,
+      remoteDistribution: true,
+      localFileExport: true,
+      localFileExportAllowedRoles: [],
+      pluginWriteBusinessDb: true,
+      byokModelKeys: true,
+      localCliCredentials: true,
+      externalAgentGrants: true,
+    })
+
+    expect(resolveDeploymentPolicy(loaded?.deploymentPolicy, 'sandbox', { isDevelopmentMode: false })).toEqual({
+      externalLlm: true,
+      cloudAndBrowserVoice: true,
+      remoteDistribution: true,
+      localFileExport: true,
+      localFileExportAllowedRoles: [],
+      pluginWriteBusinessDb: true,
+      byokModelKeys: true,
+      localCliCredentials: false,
+      externalAgentGrants: true,
+    })
+
+    expect(resolveDeploymentPolicy(undefined, 'live', { isDevelopmentMode: true })).toEqual({
+      externalLlm: false,
+      cloudAndBrowserVoice: false,
+      remoteDistribution: false,
+      localFileExport: false,
+      localFileExportAllowedRoles: [],
+      pluginWriteBusinessDb: false,
+      byokModelKeys: false,
+      localCliCredentials: false,
+      externalAgentGrants: false,
+    })
+
+    // Reusable guard API covers items wired by later-merging W2-7 as well
+    const guard = new DeploymentPolicyService({
+      worldMode: 'live',
+      isDevelopmentMode: false,
+    })
+    for (const key of DEPLOYMENT_POLICY_KEYS) {
+      expect(guard.isAllowed(key)).toBe(false)
+      expect(() => guard.assertAllowed(key)).toThrowError(DeploymentPolicyError)
+      try {
+        guard.assertAllowed(key)
+      } catch (error) {
+        expect(error).toBeInstanceOf(DeploymentPolicyError)
+        expect((error as DeploymentPolicyError).code).toBe(DEPLOYMENT_POLICY_ERROR_CODE)
+        expect((error as DeploymentPolicyError).status).toBe(403)
+      }
+    }
+  })
+
+  it('encrypts credentials in a separate file, rotates master keys with reencrypt CLI, rejects mismatches without dropping data, and fails closed in live without master key', async () => {
+    const sandboxDir = makeTempDir('clinmesh-w2-8-cred-sandbox-')
+    const llmSecret = 'sk-super-secret-llm-credential-99887766'
+    const voiceSecret = 'sk-super-secret-voice-credential-55443322'
+
+    // 1. Sandbox auto-generates persistent 0o600 master key file when env is absent
+    const autoStore = new ServerCredentialStore({
+      worldMode: 'sandbox',
+      runtimeDataDir: sandboxDir,
+      now: () => new Date('2026-12-08T01:00:00.000Z'),
+    })
+    expect(autoStore.hasMasterKey()).toBe(true)
+    const devKeyPath = join(sandboxDir, DEFAULT_SANDBOX_MASTER_KEY_FILENAME)
+    expect(existsSync(devKeyPath)).toBe(true)
+    expect(statSync(devKeyPath).mode & 0o777).toBe(0o600)
+
+    const savedLlm = autoStore.setLlmCredential('actor-doc-1', {
+      provider: 'openai-compatible',
+      apiKey: llmSecret,
+      baseUrl: 'https://llm.example.invalid/v1',
+    })
+    expect(savedLlm.configured).toBe(true)
+    expect(savedLlm.keyPreview).not.toContain(llmSecret)
+    expect(autoStore.getLlmCredential('actor-doc-1', 'openai-compatible')?.apiKey).toBe(llmSecret)
+
+    const credFilePath = join(sandboxDir, DEFAULT_SERVER_CREDENTIALS_FILENAME)
+    expect(existsSync(credFilePath)).toBe(true)
+    const rawCiphertextFile = readFileSync(credFilePath, 'utf8')
+    expect(rawCiphertextFile).not.toContain(llmSecret)
+    expect(rawCiphertextFile).toContain('aes-256-gcm')
+
+    // 2. Rotation flow: write with V1 -> read with V2 + previous [V1] -> write voice with V2 -> reencrypt CLI -> drop V1
+    const rotateDir = makeTempDir('clinmesh-w2-8-cred-rotate-')
+    const rotateCredPath = join(rotateDir, DEFAULT_SERVER_CREDENTIALS_FILENAME)
+
+    const storeV1 = new ServerCredentialStore({
+      worldMode: 'live',
+      runtimeDataDir: rotateDir,
+      filePath: rotateCredPath,
+      masterKey: MASTER_KEY_V1,
+    })
+    storeV1.setLlmCredential('actor-doc-1', {
+      provider: 'anthropic',
+      apiKey: llmSecret,
+    })
+    const keyVersionV1 = storeV1.getActiveKeyVersion()!
+
+    const storeRotating = new ServerCredentialStore({
+      worldMode: 'live',
+      runtimeDataDir: rotateDir,
+      filePath: rotateCredPath,
+      masterKey: MASTER_KEY_V2,
+      previousMasterKeys: [MASTER_KEY_V1],
+    })
+    const keyVersionV2 = storeRotating.getActiveKeyVersion()!
+    expect(keyVersionV2).not.toBe(keyVersionV1)
+
+    // Reading old entry decrypts via previous key version
+    expect(storeRotating.getLlmCredential('actor-doc-1', 'anthropic')?.apiKey).toBe(llmSecret)
+    // New writes encrypt with V2
+    storeRotating.setVoiceCredential('actor-doc-1', { apiKey: voiceSecret, workspace: 'ws-main' })
+    const beforeReencrypt = JSON.parse(readFileSync(rotateCredPath, 'utf8')) as {
+      entries: Record<string, { keyVersion: string }>
+    }
+    expect(beforeReencrypt.entries['llm:actor-doc-1:anthropic']?.keyVersion).toBe(keyVersionV1)
+    expect(beforeReencrypt.entries['voice:actor-doc-1']?.keyVersion).toBe(keyVersionV2)
+
+    // Wrong master key throws deterministic CREDENTIAL_MASTER_KEY_MISMATCH and NEVER drops credentials or leaks secrets
+    const rawBeforeMismatch = readFileSync(rotateCredPath, 'utf8')
+    const storeWrong = new ServerCredentialStore({
+      worldMode: 'live',
+      runtimeDataDir: rotateDir,
+      filePath: rotateCredPath,
+      masterKey: MASTER_KEY_WRONG,
+    })
+    let mismatchError: unknown
+    try {
+      storeWrong.getLlmCredential('actor-doc-1', 'anthropic')
+    } catch (error) {
+      mismatchError = error
+    }
+    expect(mismatchError).toBeInstanceOf(CredentialStoreError)
+    expect((mismatchError as CredentialStoreError).code).toBe('CREDENTIAL_MASTER_KEY_MISMATCH')
+    expect((mismatchError as Error).message).not.toContain(llmSecret)
+    expect((mismatchError as Error).message).not.toContain(MASTER_KEY_WRONG)
+    expect(readFileSync(rotateCredPath, 'utf8')).toBe(rawBeforeMismatch)
+
+    // Re-encrypt CLI rewrites all entries to V2
+    const cliResult = runCredentialsCli(
+      ['reencrypt', '--file', rotateCredPath, '--world-mode', 'live'],
+      {
+        CLINMESH_CREDENTIAL_MASTER_KEY: MASTER_KEY_V2,
+        CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS: MASTER_KEY_V1,
+      },
+      rotateDir,
+    )
+    expect(cliResult.exitCode).toBe(0)
+    expect(cliResult.ok).toBe(true)
+    expect(cliResult.payload).toMatchObject({
+      totalEntries: 2,
+      reencryptedCount: 1,
+      alreadyCurrentCount: 1,
+    })
+    const cliPayloadText = JSON.stringify(cliResult.payload)
+    expect(cliPayloadText).not.toContain(llmSecret)
+    expect(cliPayloadText).not.toContain(voiceSecret)
+    expect(cliPayloadText).not.toContain(MASTER_KEY_V1)
+    expect(cliPayloadText).not.toContain(MASTER_KEY_V2)
+
+    // Dropping V1 after re-encryption still decrypts both LLM and voice credentials cleanly
+    const storeV2Only = new ServerCredentialStore({
+      worldMode: 'live',
+      runtimeDataDir: rotateDir,
+      filePath: rotateCredPath,
+      masterKey: MASTER_KEY_V2,
+    })
+    expect(storeV2Only.getLlmCredential('actor-doc-1', 'anthropic')?.apiKey).toBe(llmSecret)
+    expect(storeV2Only.getVoiceCredential('actor-doc-1')?.apiKey).toBe(voiceSecret)
+
+    // 3. Live mode without master key refuses features needing decryption to start
+    const liveDir = makeTempDir('clinmesh-w2-8-live-nokey-')
+    const liveStoreNoKey = new ServerCredentialStore({
+      worldMode: 'live',
+      runtimeDataDir: liveDir,
+    })
+    expect(liveStoreNoKey.hasMasterKey()).toBe(false)
+    expect(() => liveStoreNoKey.assertReadyForDecryption('voice module')).toThrowError(CredentialStoreError)
+    try {
+      liveStoreNoKey.assertReadyForDecryption('voice module')
+    } catch (error) {
+      expect((error as CredentialStoreError).code).toBe('CREDENTIAL_MASTER_KEY_REQUIRED')
+    }
+
+    const livePolicyVoiceOn = new DeploymentPolicyService({
+      worldMode: 'live',
+      initialPolicy: {
+        ...createDefaultDeploymentPolicy('live'),
+        cloudAndBrowserVoice: true,
+      },
+    })
+    await expect(ModuleHost.boot({
+      allowDomainSubset: true,
+      worldMode: 'live',
+      enabledModules: ['identity', 'voice'],
+      deploymentPolicy: livePolicyVoiceOn,
+      credentials: liveStoreNoKey,
+      modules: [
+        {
+          id: 'identity',
+          layer: 1,
+          tier: 'core',
+          worlds: ['sandbox', 'live'],
+          requires: [],
+          ownedTables: [],
+          providesPorts: [IDENTITY_PORT],
+          consumesPorts: [],
+          register(ctx) {
+            ctx.ports.register(IDENTITY_PORT, {} as IdentityPort, { providerModuleId: 'identity' })
+            return {}
+          },
+        },
+        createVoiceModule(),
+      ],
+    })).rejects.toSatisfy((error: unknown) => (
+      error instanceof FatalModuleConfigurationError
+      && error.cause instanceof CredentialStoreError
+      && error.cause.code === 'CREDENTIAL_MASTER_KEY_REQUIRED'
+    ))
+  })
+
+  it('enforces all 6 wired egress policies, audits admin deployment-policy updates, preserves policy across profile PUT, and exposes the extended capability matrix without secrets', async () => {
+    const dir = makeTempDir('clinmesh-w2-8-http-')
+    const dbPath = join(dir, 'clinmesh.sqlite')
+    const assemblyPath = join(dir, 'runtime-assembly.json')
+    const credPath = join(dir, DEFAULT_SERVER_CREDENTIALS_FILENAME)
+    const fakeHome = makeTempDir('clinmesh-w2-8-home-')
+    mkdirSync(join(fakeHome, '.pi', 'agent'), { recursive: true })
+    writeFileSync(join(fakeHome, '.pi', 'agent', 'models.json'), JSON.stringify({
+      providers: {
+        'local-pi': {
+          name: 'Local Pi',
+          api: 'openai-completions',
+          baseUrl: 'https://api.openai.com/v1',
+          apiKey: 'sk-local-cli-secret-00001111',
+          models: [{ id: 'gpt-4.1-mini', name: 'GPT-4.1 Mini', reasoning: false, contextWindow: 128_000, maxTokens: 4_096 }],
+        },
+      },
+    }))
+
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-32-bytes-minimum-w28',
+      cursorSecret: 'test-cursor-secret-32-bytes-minimum-w28',
+      databasePath: dbPath,
+      databaseSynchronous: 'NORMAL',
+      dataGovernance: {
+        runtimeDataDir: dir,
+        runtimeAssemblyPath: assemblyPath,
+        syncOnBoot: false,
+      },
+      credentialMasterKey: MASTER_KEY_V1,
+      credentialsPath: credPath,
+      onPremLlmEndpoints: ['http://10.10.20.30:8000/v1'],
+      llmAllowPrivateHosts: ['10.10.20.30:8000'],
+      localProviders: { enabled: true, homeDir: fakeHome, env: {} },
+      demoPassword: TEST_PASSWORD,
+      migrationMode: 'apply',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: ['http://localhost'],
+      isDevelopmentMode: true,
+      voice: {
+        bailianToken: 'sk-server-bailian-test-token',
+      },
+    })
+
+    try {
+      const adminCookie = await signIn(runtime.app, 'admin@demo.clinmesh.local')
+      const doctorCookie = await signIn(runtime.app, 'doctor@demo.clinmesh.local')
+      const cashierCookie = await signIn(runtime.app, 'cashier@demo.clinmesh.local')
+
+      // 1. Extended capability matrix: items (11), plugins (dynamic from tier==='optional'), deploymentPolicy (8), launchSignature ('disabled'), zero secrets
+      const capResp = await runtime.app.request('/api/assembly/v1/capabilities', {
+        headers: { cookie: doctorCookie },
+      })
+      expect(capResp.status).toBe(200)
+      const capRawText = await capResp.text()
+      expect(capRawText).not.toContain('sk-server-bailian-test-token')
+      expect(capRawText).not.toContain(MASTER_KEY_V1)
+      expect(capRawText).not.toContain('10.10.20.30')
+      const cap = capabilityMatrixResponseSchema.parse(JSON.parse(capRawText))
+      const expectedOptionalPlugins = CLINMESH_MODULE_CATALOG
+        .filter(entry => entry.tier === 'optional')
+        .map(entry => entry.id)
+      expect(cap.plugins.map(p => p.moduleId)).toEqual(expectedOptionalPlugins)
+      expect(cap.deploymentPolicy).toHaveLength(8)
+      expect(cap.deploymentPolicy.every(item => item.allowed)).toBe(true)
+      expect(cap.launchSignature).toBe('disabled')
+
+      // 2. Store encrypted LLM + voice credentials via HTTP and verify ciphertext on disk + zero plaintext in SQLite/assembly/responses
+      const llmSecret = 'sk-http-byok-secret-1234567890'
+      const voiceSecret = 'sk-http-voice-secret-0987654321'
+
+      const putLlmResp = await runtime.app.request('/api/settings/v1/credentials/llm', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          cookie: doctorCookie,
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({
+          provider: 'openai-compatible',
+          apiKey: llmSecret,
+          baseUrl: 'https://api.openai.com/v1',
+        }),
+      })
+      expect(putLlmResp.status).toBe(200)
+      expect(await putLlmResp.text()).not.toContain(llmSecret)
+
+      const putVoiceResp = await runtime.app.request('/api/settings/v1/credentials/voice', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          cookie: doctorCookie,
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({
+          apiKey: voiceSecret,
+          workspace: 'ws-cardio',
+        }),
+      })
+      expect(putVoiceResp.status).toBe(200)
+      expect(await putVoiceResp.text()).not.toContain(voiceSecret)
+
+      const statusResp = await runtime.app.request('/api/settings/v1/credentials', {
+        headers: { cookie: doctorCookie },
+      })
+      expect(statusResp.status).toBe(200)
+      const statusText = await statusResp.text()
+      expect(statusText).not.toContain(llmSecret)
+      expect(statusText).not.toContain(voiceSecret)
+      const credStatus = serverCredentialsStatusResponseSchema.parse(JSON.parse(statusText))
+      expect(credStatus.llm['openai-compatible'].configured).toBe(true)
+      expect(credStatus.voice.configured).toBe(true)
+
+      // Plaintext secrets are NOT in server-credentials.enc.json, runtime-assembly.json, or SQLite DB
+      expect(readFileSync(credPath, 'utf8')).not.toContain(llmSecret)
+      expect(readFileSync(credPath, 'utf8')).not.toContain(voiceSecret)
+      expect(readFileSync(assemblyPath, 'utf8')).not.toContain(llmSecret)
+      expect(readFileSync(dbPath).includes(Buffer.from(llmSecret))).toBe(false)
+      expect(readFileSync(dbPath).includes(Buffer.from(voiceSecret))).toBe(false)
+
+      // 3. Create an agent session + artifact + external agent grant while policies are ON
+      const createSessionResp = await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: doctorCookie,
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({ title: '部署策略验证会话' }),
+      })
+      expect(createSessionResp.status).toBe(201)
+      const createdSession = await createSessionResp.json() as { session: { sessionId: string } }
+      const sessionId = createdSession.session.sessionId
+
+      const doctorContext = await (await runtime.app.request('/api/auth/context', {
+        headers: { cookie: doctorCookie },
+      })).json() as {
+        actor: {
+          actorId: string
+          workspaceId: string
+          epoch: string
+          roleCode: 'outpatient-doctor'
+          organizationId: string
+          scenarioRunId: string
+        }
+      }
+
+      const createdArtifact = runtime.artifacts.createArtifact({
+        actor: doctorContext.actor,
+        scope: {
+          encounterId: null,
+          caseId: null,
+          patientId: null,
+        },
+        originatingSessionId: sessionId,
+        originatingCallId: null,
+        kind: 'markdown',
+        title: '导出测试产物',
+        content: '# 合成测试产物',
+        idempotencyScope: 'w2-8-test',
+        idempotencyKey: 'w2-8-artifact-export-1',
+      })
+
+      const adminContext = await (await runtime.app.request('/api/auth/context', {
+        headers: { cookie: adminCookie },
+      })).json() as { actor: { practitionerRoleId: string } }
+      const adminPractitionerRoleId = adminContext.actor.practitionerRoleId
+
+      const registerClientResp = await runtime.app.request('/api/agent/v1/clients', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          'idempotency-key': 'w2-8-register-client-1',
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({
+          name: 'W2-8 Test Agent',
+        }),
+      })
+      expect(registerClientResp.status).toBe(200)
+      const registeredClient = await registerClientResp.json() as { agentClientId: string }
+
+      // Issue an evaluation grant while externalAgentGrants is ON, then verify agent CANNOT update deployment policy
+      const grantWhileOnResp = await runtime.app.request('/api/agent/v1/grants', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          'idempotency-key': 'w2-8-issue-grant-1',
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({
+          agentClientId: registeredClient.agentClientId,
+          practitionerRoleId: adminPractitionerRoleId,
+          purpose: 'evaluation',
+          operationIds: ['admin.deployment-policy.read', 'admin.deployment-policy.update'],
+          ttlSeconds: 300,
+        }),
+      })
+      expect(grantWhileOnResp.status).toBe(200)
+      const grantData = await grantWhileOnResp.json() as { token: string }
+
+      // Doctor cannot read or update deployment policy
+      const doctorReadPolicyResp = await runtime.app.request('/api/his/v1/admin/deployment-policy', {
+        headers: { cookie: doctorCookie },
+      })
+      expect(doctorReadPolicyResp.status).toBe(403)
+
+      // Agent token cannot update deployment policy (human administrator only!)
+      const agentUpdatePolicyResp = await runtime.app.request('/api/his/v1/admin/deployment-policy', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${grantData.token}`,
+          'idempotency-key': 'agent-cannot-update-policy-1',
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({ externalLlm: false }),
+      })
+      expect(agentUpdatePolicyResp.status).toBe(403)
+
+      // 4. Administrator human updates deployment policy -> close all 8 items, with per-role export override for outpatient-doctor
+      const nextPolicyPayload: Partial<DeploymentPolicy> = {
+        externalLlm: false,
+        cloudAndBrowserVoice: false,
+        remoteDistribution: false,
+        localFileExport: false,
+        localFileExportAllowedRoles: ['outpatient-doctor'],
+        pluginWriteBusinessDb: false,
+        byokModelKeys: false,
+        localCliCredentials: false,
+        externalAgentGrants: false,
+      }
+      const updatePolicyResp = await runtime.app.request('/api/his/v1/admin/deployment-policy', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          'idempotency-key': 'admin-policy-lockdown-1',
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify(nextPolicyPayload),
+      })
+      expect(updatePolicyResp.status).toBe(200)
+      const updatedPolicy = updateDeploymentPolicyResponseSchema.parse(await updatePolicyResp.json())
+      expect(updatedPolicy.data.policy).toEqual(nextPolicyPayload)
+      expect(updatedPolicy.data.isCustom).toBe(true)
+
+      // Verify AuditEvent recorded for admin.deployment-policy.update
+      const auditCount = runtime.database.driver.prepare(
+        `SELECT COUNT(*) AS count FROM audit_log WHERE operation = 'admin.deployment-policy.update'`,
+      ).get() as { count: number }
+      expect(auditCount.count).toBe(1)
+
+      // Verify GET /api/his/v1/admin/deployment-policy matches
+      const getPolicyResp = await runtime.app.request('/api/his/v1/admin/deployment-policy', {
+        headers: { cookie: adminCookie },
+      })
+      expect(getPolicyResp.status).toBe(200)
+      expect(deploymentPolicyResponseSchema.parse(await getPolicyResp.json()).policy).toEqual(nextPolicyPayload)
+
+      // 5. PUT /api/assembly/v1/profile preserves saved deploymentPolicy!
+      const profileBefore = await (await runtime.app.request('/api/assembly/v1/profile', {
+        headers: { cookie: adminCookie },
+      })).json() as { desiredProfile: { enabledModules: string[]; deploymentPolicy?: DeploymentPolicy } }
+      expect(profileBefore.desiredProfile.deploymentPolicy).toEqual(nextPolicyPayload)
+
+      const putProfileResp = await runtime.app.request('/api/assembly/v1/profile', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({
+          enabledModules: profileBefore.desiredProfile.enabledModules,
+        }),
+      })
+      expect(putProfileResp.status).toBe(200)
+      const diskAfterPut = JSON.parse(readFileSync(assemblyPath, 'utf8')) as {
+        schemaVersion: number
+        deploymentPolicy?: DeploymentPolicy
+      }
+      expect(diskAfterPut.schemaVersion).toBe(2)
+      expect(diskAfterPut.deploymentPolicy).toEqual(nextPolicyPayload)
+
+      // 6. Verify all 6 wired call-site egress checks return 403 DEPLOYMENT_POLICY_DISABLED:
+      // 6a. external-agent-grants
+      const grantWhileOffResp = await runtime.app.request('/api/agent/v1/grants', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          'idempotency-key': 'w2-8-issue-grant-blocked-1',
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({
+          agentClientId: registeredClient.agentClientId,
+          practitionerRoleId: adminPractitionerRoleId,
+          purpose: 'assist',
+          operationIds: ['admin.deployment-policy.read'],
+          ttlSeconds: 300,
+        }),
+      })
+      expect(grantWhileOffResp.status).toBe(403)
+      expect((await grantWhileOffResp.json() as { error: { code: string } }).error.code).toBe(DEPLOYMENT_POLICY_ERROR_CODE)
+
+      // 6b. cloud-and-browser-voice
+      const voiceConfigOff = await (await runtime.app.request('/api/voice/config', {
+        headers: { cookie: doctorCookie },
+      })).json() as { policyDisabled?: boolean }
+      expect(voiceConfigOff.policyDisabled).toBe(true)
+
+      const voiceTtsOffResp = await runtime.app.request('/api/voice/tts', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: doctorCookie,
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({ text: '您好，请深呼吸。' }),
+      })
+      expect(voiceTtsOffResp.status).toBe(403)
+      expect((await voiceTtsOffResp.json() as { error: { code: string } }).error.code).toBe(DEPLOYMENT_POLICY_ERROR_CODE)
+
+      // 6c. byok-model-keys
+      const saveLlmOffResp = await runtime.app.request('/api/settings/v1/credentials/llm', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          cookie: doctorCookie,
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({ provider: 'gemini', apiKey: 'sk-blocked-byok-key-1111' }),
+      })
+      expect(saveLlmOffResp.status).toBe(403)
+      expect((await saveLlmOffResp.json() as { error: { code: string } }).error.code).toBe(DEPLOYMENT_POLICY_ERROR_CODE)
+
+      // 6d. local-cli-credentials
+      const catalogOff = await (await runtime.app.request('/api/agents/providers/catalog', {
+        headers: { cookie: doctorCookie },
+      })).json() as { discoveryEnabled: boolean; localProviders: unknown[] }
+      expect(catalogOff.discoveryEnabled).toBe(false)
+      expect(catalogOff.localProviders).toEqual([])
+
+      const testLocalOffResp = await runtime.app.request('/api/agents/providers/test', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: doctorCookie,
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({
+          mode: 'local',
+          localProviderId: 'pi:local-pi',
+          modelId: 'gpt-4.1-mini',
+        }),
+      })
+      expect(testLocalOffResp.status).toBe(403)
+      expect((await testLocalOffResp.json() as { error: { code: string } }).error.code).toBe(DEPLOYMENT_POLICY_ERROR_CODE)
+
+      // 6e. external-llm + on-prem allowlist preserved
+      const policyGuard = runtime.moduleHost.ports.resolve(DEPLOYMENT_POLICY_PORT)
+      expect(policyGuard.isLlmEndpointAllowed({ baseUrl: 'https://api.openai.com/v1' })).toBe(false)
+      expect(policyGuard.isLlmEndpointAllowed({ baseUrl: 'http://10.10.20.30:8000/v1' })).toBe(true)
+      expect(policyGuard.isLlmEndpointAllowed({ baseUrl: 'http://169.254.169.254/v1' })).toBe(false)
+
+      // Re-enable byokModelKeys while keeping externalLlm OFF to verify external LLM is rejected at HTTP turn boundary while SSRF guard still blocks unallowlisted private IPs
+      const enableByokOnlyResp = await runtime.app.request('/api/his/v1/admin/deployment-policy', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          'idempotency-key': 'admin-enable-byok-only-1',
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({ byokModelKeys: true }),
+      })
+      expect(enableByokOnlyResp.status).toBe(200)
+
+      const externalTurnResp = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: doctorCookie,
+          origin: 'http://localhost',
+          'x-clinmesh-llm-mode': 'live',
+          'x-clinmesh-llm-provider': 'openai-compatible',
+          'x-clinmesh-llm-base-url': 'https://api.openai.com/v1',
+          'x-clinmesh-llm-model-id': 'gpt-4.1-mini',
+        },
+        body: JSON.stringify({ content: '测试院外大模型阻断' }),
+      })
+      expect(externalTurnResp.status).toBe(403)
+      expect((await externalTurnResp.json() as { error: { code: string } }).error.code).toBe(DEPLOYMENT_POLICY_ERROR_CODE)
+
+      // 6f. local-file-export: doctor IS in localFileExportAllowedRoles -> allowed; cashier is NOT -> 403 DEPLOYMENT_POLICY_DISABLED
+      const doctorSessionExport = await runtime.app.request(`/api/agents/sessions/${sessionId}/export`, {
+        headers: {
+          cookie: doctorCookie,
+        },
+      })
+      expect(doctorSessionExport.status).toBe(200)
+
+      const doctorArtifactExport = await runtime.app.request(`/api/artifacts/${createdArtifact.artifact.artifactId}/export`, {
+        headers: { cookie: doctorCookie },
+      })
+      expect(doctorArtifactExport.status).toBe(200)
+
+      // Capability matrix reflects per-role local-file-export override accurately!
+      const doctorCapAfter = capabilityMatrixResponseSchema.parse(
+        await (await runtime.app.request('/api/assembly/v1/capabilities', {
+          headers: { cookie: doctorCookie },
+        })).json(),
+      )
+      expect(doctorCapAfter.deploymentPolicy.find(item => item.item === 'local-file-export')?.allowed).toBe(true)
+      expect(doctorCapAfter.deploymentPolicy.find(item => item.item === 'external-llm')?.allowed).toBe(false)
+
+      const cashierCapAfter = capabilityMatrixResponseSchema.parse(
+        await (await runtime.app.request('/api/assembly/v1/capabilities', {
+          headers: { cookie: cashierCookie },
+        })).json(),
+      )
+      expect(cashierCapAfter.deploymentPolicy.find(item => item.item === 'local-file-export')?.allowed).toBe(false)
+
+      // Remove doctor from localFileExportAllowedRoles -> both session and artifact exports return 403 DEPLOYMENT_POLICY_DISABLED
+      const clearRoleOverrideResp = await runtime.app.request('/api/his/v1/admin/deployment-policy', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          'idempotency-key': 'admin-clear-export-roles-1',
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({ localFileExport: false, localFileExportAllowedRoles: [] }),
+      })
+      expect(clearRoleOverrideResp.status).toBe(200)
+
+      const blockedSessionExport = await runtime.app.request(`/api/agents/sessions/${sessionId}/export`, {
+        headers: {
+          cookie: doctorCookie,
+        },
+      })
+      expect(blockedSessionExport.status).toBe(403)
+      expect((await blockedSessionExport.json() as { error: { code: string } }).error.code).toBe(DEPLOYMENT_POLICY_ERROR_CODE)
+
+      const blockedArtifactExport = await runtime.app.request(`/api/artifacts/${createdArtifact.artifact.artifactId}/export`, {
+        headers: { cookie: doctorCookie },
+      })
+      expect(blockedArtifactExport.status).toBe(403)
+      expect((await blockedArtifactExport.json() as { error: { code: string } }).error.code).toBe(DEPLOYMENT_POLICY_ERROR_CODE)
+    } finally {
+      await runtime.close()
+    }
+  })
+})

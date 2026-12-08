@@ -1,9 +1,182 @@
 import { z } from 'zod'
-import { worldModeSchema, type WorldMode } from './his.ts'
+import { commandResponseSchema, roleCodeSchema, worldModeSchema, type RoleCode, type WorldMode } from './his.ts'
 
 export { worldModeSchema, type WorldMode }
 
 const nonBlankStringSchema = z.string().trim().min(1)
+
+export const DEPLOYMENT_POLICY_ERROR_CODE = 'DEPLOYMENT_POLICY_DISABLED' as const
+
+export const DEPLOYMENT_POLICY_KEYS = [
+  'external-llm',
+  'cloud-and-browser-voice',
+  'remote-distribution',
+  'local-file-export',
+  'plugin-write-business-db',
+  'byok-model-keys',
+  'local-cli-credentials',
+  'external-agent-grants',
+] as const
+
+export const deploymentPolicyKeySchema = z.enum(DEPLOYMENT_POLICY_KEYS)
+export type DeploymentPolicyKey = z.infer<typeof deploymentPolicyKeySchema>
+
+export const deploymentPolicySchema = z.object({
+  externalLlm: z.boolean(),
+  cloudAndBrowserVoice: z.boolean(),
+  remoteDistribution: z.boolean(),
+  localFileExport: z.boolean(),
+  localFileExportAllowedRoles: z.array(roleCodeSchema).default([]),
+  pluginWriteBusinessDb: z.boolean(),
+  byokModelKeys: z.boolean(),
+  localCliCredentials: z.boolean(),
+  externalAgentGrants: z.boolean(),
+}).strict()
+
+export type DeploymentPolicy = z.infer<typeof deploymentPolicySchema>
+
+export const updateDeploymentPolicyRequestSchema = z.object({
+  externalLlm: z.boolean().optional(),
+  cloudAndBrowserVoice: z.boolean().optional(),
+  remoteDistribution: z.boolean().optional(),
+  localFileExport: z.boolean().optional(),
+  localFileExportAllowedRoles: z.array(roleCodeSchema).optional(),
+  pluginWriteBusinessDb: z.boolean().optional(),
+  byokModelKeys: z.boolean().optional(),
+  localCliCredentials: z.boolean().optional(),
+  externalAgentGrants: z.boolean().optional(),
+}).strict().refine(
+  value => Object.values(value).some(entry => entry !== undefined),
+  { message: 'At least one deployment policy field must be provided' },
+)
+
+export type UpdateDeploymentPolicyRequest = z.infer<typeof updateDeploymentPolicyRequestSchema>
+
+export const deploymentPolicyResponseSchema = z.object({
+  worldMode: worldModeSchema,
+  policy: deploymentPolicySchema,
+  isCustom: z.boolean(),
+  updatedAt: z.iso.datetime({ offset: true }),
+}).strict()
+
+export type DeploymentPolicyResponse = z.infer<typeof deploymentPolicyResponseSchema>
+
+export const updateDeploymentPolicyResponseSchema = commandResponseSchema(deploymentPolicyResponseSchema)
+export type UpdateDeploymentPolicyResponse = z.infer<typeof updateDeploymentPolicyResponseSchema>
+
+export function createDefaultDeploymentPolicy(
+  worldMode: WorldMode,
+  options: { readonly isDevelopmentMode?: boolean | undefined } = {},
+): DeploymentPolicy {
+  if (worldMode === 'live') {
+    return {
+      externalLlm: false,
+      cloudAndBrowserVoice: false,
+      remoteDistribution: false,
+      localFileExport: false,
+      localFileExportAllowedRoles: [],
+      pluginWriteBusinessDb: false,
+      byokModelKeys: false,
+      localCliCredentials: false,
+      externalAgentGrants: false,
+    }
+  }
+  return {
+    externalLlm: true,
+    cloudAndBrowserVoice: true,
+    remoteDistribution: true,
+    localFileExport: true,
+    localFileExportAllowedRoles: [],
+    pluginWriteBusinessDb: true,
+    byokModelKeys: true,
+    localCliCredentials: options.isDevelopmentMode ?? true,
+    externalAgentGrants: true,
+  }
+}
+
+export function resolveDeploymentPolicy(
+  policy: DeploymentPolicy | undefined,
+  worldMode: WorldMode,
+  options: { readonly isDevelopmentMode?: boolean | undefined } = {},
+): DeploymentPolicy {
+  if (policy === undefined) {
+    return createDefaultDeploymentPolicy(worldMode, options)
+  }
+  return {
+    ...policy,
+    localFileExportAllowedRoles: [...new Set(policy.localFileExportAllowedRoles)].toSorted(),
+  }
+}
+
+export function isDeploymentPolicyKeyAllowed(
+  policy: DeploymentPolicy,
+  key: DeploymentPolicyKey,
+  options: { readonly roleCode?: RoleCode | string | undefined } = {},
+): boolean {
+  switch (key) {
+    case 'external-llm':
+      return policy.externalLlm
+    case 'cloud-and-browser-voice':
+      return policy.cloudAndBrowserVoice
+    case 'remote-distribution':
+      return policy.remoteDistribution
+    case 'local-file-export': {
+      if (policy.localFileExport) return true
+      if (options.roleCode !== undefined && policy.localFileExportAllowedRoles.includes(options.roleCode as RoleCode)) {
+        return true
+      }
+      return false
+    }
+    case 'plugin-write-business-db':
+      return policy.pluginWriteBusinessDb
+    case 'byok-model-keys':
+      return policy.byokModelKeys
+    case 'local-cli-credentials':
+      return policy.localCliCredentials
+    case 'external-agent-grants':
+      return policy.externalAgentGrants
+  }
+}
+
+export const credentialProviderKindSchema = z.enum(['openai-compatible', 'anthropic', 'gemini'])
+export type CredentialProviderKind = z.infer<typeof credentialProviderKindSchema>
+
+export const llmCredentialUpsertRequestSchema = z.object({
+  provider: credentialProviderKindSchema,
+  apiKey: z.string().trim().min(1).max(2_048),
+  baseUrl: z.string().trim().max(500).optional(),
+}).strict()
+export type LlmCredentialUpsertRequest = z.infer<typeof llmCredentialUpsertRequestSchema>
+
+export const voiceCredentialUpsertRequestSchema = z.object({
+  apiKey: z.string().trim().min(1).max(2_048),
+  workspace: z.string().trim().max(128).optional(),
+}).strict()
+export type VoiceCredentialUpsertRequest = z.infer<typeof voiceCredentialUpsertRequestSchema>
+
+export const storedCredentialEntryStatusSchema = z.object({
+  configured: z.boolean(),
+  keyPreview: z.string().nullable(),
+  updatedAt: z.string().nullable(),
+}).strict()
+export type StoredCredentialEntryStatus = z.infer<typeof storedCredentialEntryStatusSchema>
+
+export const llmCredentialStatusSchema = storedCredentialEntryStatusSchema.extend({
+  provider: credentialProviderKindSchema,
+  baseUrl: z.string().nullable().optional(),
+}).strict()
+export type LlmCredentialStatus = z.infer<typeof llmCredentialStatusSchema>
+
+export const voiceCredentialStatusSchema = storedCredentialEntryStatusSchema.extend({
+  workspace: z.string().nullable(),
+}).strict()
+export type VoiceCredentialStatus = z.infer<typeof voiceCredentialStatusSchema>
+
+export const serverCredentialsStatusResponseSchema = z.object({
+  llm: z.record(credentialProviderKindSchema, llmCredentialStatusSchema),
+  voice: voiceCredentialStatusSchema,
+}).strict()
+export type ServerCredentialsStatusResponse = z.infer<typeof serverCredentialsStatusResponseSchema>
 
 export const CAPABILITY_PORT_KEYS = [
   'staff-identity',
@@ -87,18 +260,42 @@ export const capabilityBindingsSchema = z.partialRecord(capabilityPortKeySchema,
 
 export type CapabilityBindings = z.infer<typeof capabilityBindingsSchema>
 
+export const capabilitySyncStatusSchema = z.enum(['ok', 'interrupted'])
+export type CapabilitySyncStatus = z.infer<typeof capabilitySyncStatusSchema>
+
 export const capabilityMatrixItemSchema = z.object({
   portKey: capabilityPortKeySchema,
   provider: capabilityProviderSchema,
   accessLevel: capabilityAccessLevelSchema,
   readOnly: z.boolean(),
   sourceLabelZh: nonBlankStringSchema,
+  syncStatus: capabilitySyncStatusSchema.optional(),
 }).strict()
 
 export type CapabilityMatrixItem = z.infer<typeof capabilityMatrixItemSchema>
 
+export const capabilityPluginStatusSchema = z.object({
+  moduleId: contractModuleIdSchema,
+  enabled: z.boolean(),
+}).strict()
+
+export type CapabilityPluginStatus = z.infer<typeof capabilityPluginStatusSchema>
+
+export const capabilityDeploymentPolicyItemSchema = z.object({
+  item: deploymentPolicyKeySchema,
+  allowed: z.boolean(),
+}).strict()
+
+export type CapabilityDeploymentPolicyItem = z.infer<typeof capabilityDeploymentPolicyItemSchema>
+
+export const launchSignatureModeSchema = z.enum(['asymmetric', 'hmac-degraded', 'disabled'])
+export type LaunchSignatureMode = z.infer<typeof launchSignatureModeSchema>
+
 export const capabilityMatrixResponseSchema = z.object({
   items: z.array(capabilityMatrixItemSchema).length(CAPABILITY_PORT_KEYS.length),
+  plugins: z.array(capabilityPluginStatusSchema),
+  deploymentPolicy: z.array(capabilityDeploymentPolicyItemSchema).length(DEPLOYMENT_POLICY_KEYS.length),
+  launchSignature: launchSignatureModeSchema,
 }).strict()
 
 export type CapabilityMatrixResponse = z.infer<typeof capabilityMatrixResponseSchema>

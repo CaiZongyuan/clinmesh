@@ -6,6 +6,8 @@ import {
   CAPABILITY_PROVIDERS,
   DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
   DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
+  DEPLOYMENT_POLICY_ERROR_CODE,
+  DEPLOYMENT_POLICY_KEYS,
   capabilityAccessLevelSchema,
   capabilityBindingSchema,
   capabilityBindingsSchema,
@@ -14,7 +16,15 @@ import {
   capabilityPortKeySchema,
   capabilityProviderSchema,
   capabilityScopeSchema,
+  capabilitySyncStatusSchema,
+  createDefaultDeploymentPolicy,
+  deploymentPolicyKeySchema,
+  deploymentPolicySchema,
+  isDeploymentPolicyKeyAllowed,
+  launchSignatureModeSchema,
   paymentGatePolicySchema,
+  resolveDeploymentPolicy,
+  updateDeploymentPolicyRequestSchema,
   worldModeSchema,
 } from '../src/runtime-assembly.ts'
 
@@ -28,8 +38,58 @@ describe('runtime-assembly contracts', () => {
     expect(paymentGatePolicySchema.options).toEqual(['required', 'external', 'waived'])
     expect(capabilityProviderSchema.options).toEqual([...CAPABILITY_PROVIDERS])
     expect(capabilityAccessLevelSchema.options).toEqual([...CAPABILITY_ACCESS_LEVELS])
+    expect(capabilitySyncStatusSchema.options).toEqual(['ok', 'interrupted'])
+    expect(DEPLOYMENT_POLICY_KEYS).toHaveLength(8)
+    expect(deploymentPolicyKeySchema.options).toEqual([...DEPLOYMENT_POLICY_KEYS])
+    expect(DEPLOYMENT_POLICY_ERROR_CODE).toBe('DEPLOYMENT_POLICY_DISABLED')
+    expect(launchSignatureModeSchema.options).toEqual(['asymmetric', 'hmac-degraded', 'disabled'])
     expect(DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH).toBe('ClinMesh 内置模块')
     expect(DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH).toBe('未接入')
+  })
+
+  it('produces strict world defaults for the 8 deployment policy items and evaluates per-role export overrides', () => {
+    const liveDefaults = createDefaultDeploymentPolicy('live', { isDevelopmentMode: true })
+    expect(liveDefaults).toEqual({
+      externalLlm: false,
+      cloudAndBrowserVoice: false,
+      remoteDistribution: false,
+      localFileExport: false,
+      localFileExportAllowedRoles: [],
+      pluginWriteBusinessDb: false,
+      byokModelKeys: false,
+      localCliCredentials: false,
+      externalAgentGrants: false,
+    })
+    for (const key of DEPLOYMENT_POLICY_KEYS) {
+      expect(isDeploymentPolicyKeyAllowed(liveDefaults, key)).toBe(false)
+    }
+
+    const sandboxDevDefaults = createDefaultDeploymentPolicy('sandbox', { isDevelopmentMode: true })
+    expect(sandboxDevDefaults.localCliCredentials).toBe(true)
+    for (const key of DEPLOYMENT_POLICY_KEYS) {
+      expect(isDeploymentPolicyKeyAllowed(sandboxDevDefaults, key)).toBe(true)
+    }
+
+    const sandboxProdDefaults = createDefaultDeploymentPolicy('sandbox', { isDevelopmentMode: false })
+    expect(sandboxProdDefaults.localCliCredentials).toBe(false)
+    expect(sandboxProdDefaults.externalLlm).toBe(true)
+
+    // Missing deploymentPolicy falls back to world defaults.
+    expect(resolveDeploymentPolicy(undefined, 'live')).toEqual(liveDefaults)
+    expect(resolveDeploymentPolicy(undefined, 'sandbox', { isDevelopmentMode: false })).toEqual(sandboxProdDefaults)
+
+    // Per-role override for localFileExport when global localFileExport is false.
+    const roleScopedExportPolicy = deploymentPolicySchema.parse({
+      ...liveDefaults,
+      localFileExportAllowedRoles: ['outpatient-doctor'],
+    })
+    expect(isDeploymentPolicyKeyAllowed(roleScopedExportPolicy, 'local-file-export')).toBe(false)
+    expect(isDeploymentPolicyKeyAllowed(roleScopedExportPolicy, 'local-file-export', { roleCode: 'outpatient-doctor' })).toBe(true)
+    expect(isDeploymentPolicyKeyAllowed(roleScopedExportPolicy, 'local-file-export', { roleCode: 'ward-nurse' })).toBe(false)
+
+    // Empty update request is rejected.
+    expect(updateDeploymentPolicyRequestSchema.safeParse({}).success).toBe(false)
+    expect(updateDeploymentPolicyRequestSchema.safeParse({ externalLlm: false }).success).toBe(true)
   })
 
   it('rejects blank sourceLabelZh and unknown keys in capabilityBindingSchema and capabilityMatrixItemSchema', () => {
@@ -62,9 +122,18 @@ describe('runtime-assembly contracts', () => {
       sourceLabelZh: '医院认证源',
       extraKey: 1,
     }).success).toBe(false)
+
+    expect(capabilityMatrixItemSchema.parse({
+      portKey: 'diagnostic-report-feed',
+      provider: 'external-adapter',
+      accessLevel: 'L1-readonly',
+      readOnly: true,
+      sourceLabelZh: '院内 LIS 回传',
+      syncStatus: 'interrupted',
+    }).syncStatus).toBe('interrupted')
   })
 
-  it('validates partial capabilityBindings and fixed-length capabilityMatrixResponse', () => {
+  it('validates partial capabilityBindings and extended capabilityMatrixResponse', () => {
     const partial = capabilityBindingsSchema.parse({
       'staff-identity': {
         provider: 'external-adapter',
@@ -81,9 +150,37 @@ describe('runtime-assembly contracts', () => {
       readOnly: false,
       sourceLabelZh: DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
     }))
-    expect(capabilityMatrixResponseSchema.parse({ items }).items).toHaveLength(CAPABILITY_PORT_KEYS.length)
+    const plugins = [
+      { moduleId: 'drg-cn' as const, enabled: true },
+      { moduleId: 'voice' as const, enabled: false },
+    ]
+    const deploymentPolicy = DEPLOYMENT_POLICY_KEYS.map(item => ({
+      item,
+      allowed: false,
+    }))
+    const parsed = capabilityMatrixResponseSchema.parse({
+      items,
+      plugins,
+      deploymentPolicy,
+      launchSignature: 'disabled',
+    })
+    expect(parsed.items).toHaveLength(CAPABILITY_PORT_KEYS.length)
+    expect(parsed.plugins).toHaveLength(2)
+    expect(parsed.deploymentPolicy).toHaveLength(DEPLOYMENT_POLICY_KEYS.length)
+    expect(parsed.launchSignature).toBe('disabled')
 
-    expect(capabilityMatrixResponseSchema.safeParse({ items: items.slice(0, -1) }).success).toBe(false)
-    expect(capabilityMatrixResponseSchema.safeParse({ items, extra: true }).success).toBe(false)
+    expect(capabilityMatrixResponseSchema.safeParse({
+      items: items.slice(0, -1),
+      plugins,
+      deploymentPolicy,
+      launchSignature: 'disabled',
+    }).success).toBe(false)
+    expect(capabilityMatrixResponseSchema.safeParse({
+      items,
+      plugins,
+      deploymentPolicy,
+      launchSignature: 'disabled',
+      extra: true,
+    }).success).toBe(false)
   })
 })

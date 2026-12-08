@@ -1,0 +1,372 @@
+// @vitest-environment jsdom
+import type { SessionContext } from '@clinmesh/contracts/his'
+import {
+  CAPABILITY_PORT_KEYS,
+  DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+  DEPLOYMENT_POLICY_KEYS,
+  type CapabilityMatrixResponse,
+  type DeploymentPolicy,
+} from '@clinmesh/contracts/runtime-assembly'
+import { Button } from '@clinmesh/ui/components/button'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  DEFAULT_LLM_SETTINGS,
+  readLlmSettings,
+} from '../../shell/llm-settings-storage.ts'
+import { purgeLegacyBrowserCredentials } from '../../shell/runtime-capabilities.ts'
+import { ModelsSettingsPage } from '../settings/models-settings-page.tsx'
+import { useVoiceCapture } from '../voice/use-voice-capture.ts'
+import { readVoiceSettings } from '../voice/voice-settings-storage.ts'
+import { ModulesAndPacksSettingsPage } from './modules-and-packs-settings-page.tsx'
+
+const adminSession: SessionContext = {
+  actor: {
+    actorId: 'actor-admin',
+    epoch: 'epoch-1',
+    locationId: 'loc-1',
+    organizationId: 'org-1',
+    practitionerId: 'prac-admin',
+    practitionerRoleId: 'pr-admin',
+    roleCode: 'administrator',
+    scenarioRunId: 'run-1',
+    workspaceId: 'workspace-demo',
+  },
+  availableRoles: [
+    {
+      code: 'administrator',
+      id: 'pr-admin',
+      locationId: 'loc-1',
+      organizationId: 'org-1',
+      practitionerId: 'prac-admin',
+      practitionerName: '系统管理员',
+    },
+  ],
+  user: {
+    email: 'admin@demo.clinmesh.local',
+    id: 'user-admin',
+    name: '系统管理员',
+  },
+}
+
+function renderWithQuery(ui: React.ReactElement) {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  })
+  return render(
+    <QueryClientProvider client={queryClient}>
+      {ui}
+    </QueryClientProvider>,
+  )
+}
+
+function buildCapabilityMatrix(
+  overrides: Partial<Record<(typeof DEPLOYMENT_POLICY_KEYS)[number], boolean>> = {},
+): CapabilityMatrixResponse {
+  return {
+    items: CAPABILITY_PORT_KEYS.map((portKey, idx) => ({
+      portKey,
+      provider: 'internal',
+      accessLevel: 'full-internal',
+      readOnly: false,
+      sourceLabelZh: DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+      ...(idx === 0 ? { syncStatus: 'ok' as const } : {}),
+      ...(idx === 1 ? { syncStatus: 'interrupted' as const } : {}),
+    })),
+    plugins: [
+      { moduleId: 'drg-cn', enabled: true },
+      { moduleId: 'voice', enabled: true },
+      { moduleId: 'fhir-interop', enabled: false },
+      { moduleId: 'lakehouse', enabled: false },
+      { moduleId: 'agent-mirage', enabled: false },
+    ],
+    deploymentPolicy: DEPLOYMENT_POLICY_KEYS.map(item => ({
+      item,
+      allowed: overrides[item] ?? true,
+    })),
+    launchSignature: 'disabled',
+  }
+}
+
+function VoicePolicyHarness({ policyDisabled }: { policyDisabled: boolean }) {
+  const capture = useVoiceCapture({
+    sttProvider: 'web-speech',
+    locale: 'zh-CN',
+    policyDisabled,
+    onFinal: () => {},
+  })
+  return (
+    <div>
+      <Button
+        data-testid="start-web-speech-btn"
+        onClick={() => { void capture.startContinuous() }}
+        type="button"
+      >
+        Start
+      </Button>
+      {capture.error ? <div data-testid="voice-capture-error">{capture.error}</div> : null}
+    </div>
+  )
+}
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  window.localStorage.clear()
+  window.sessionStorage.clear()
+})
+
+describe('W2-8 browser credential purge, policy-closed UI, and admin settings page', () => {
+  it('purges legacy browser LLM and voice API keys from localStorage and sessionStorage while keeping non-secret preferences', () => {
+    window.localStorage.setItem('clinmesh.llm-settings:v1', JSON.stringify({
+      ...DEFAULT_LLM_SETTINGS,
+      mockMode: true,
+      apiKey: 'sk-legacy-llm-secret-1111',
+    }))
+    window.localStorage.setItem('clinmesh.voice-settings:v1', JSON.stringify({
+      apiKey: 'sk-legacy-voice-secret-2222',
+      workspace: 'ws-clinic',
+      autoSpeakPatient: false,
+      preferredVoice: 'auto',
+      speechRate: 1.15,
+      selectedDeviceId: '',
+    }))
+    window.sessionStorage.setItem('clinmesh.llm-api-key', 'sk-legacy-session-secret-3333')
+
+    const result = purgeLegacyBrowserCredentials()
+    expect(result.cleaned).toBe(true)
+
+    expect(window.localStorage.getItem('clinmesh.llm-settings:v1')).not.toContain('sk-legacy-llm-secret-1111')
+    expect(window.localStorage.getItem('clinmesh.llm-settings:v1')).not.toContain('apiKey')
+    expect(window.localStorage.getItem('clinmesh.voice-settings:v1')).not.toContain('sk-legacy-voice-secret-2222')
+    expect(window.localStorage.getItem('clinmesh.voice-settings:v1')).not.toContain('apiKey')
+    expect(window.sessionStorage.getItem('clinmesh.llm-api-key')).toBeNull()
+
+    expect(readLlmSettings().mockMode).toBe(true)
+    expect(readVoiceSettings().workspace).toBe('ws-clinic')
+    expect(readVoiceSettings().autoSpeakPatient).toBe(false)
+  })
+
+  it('blocks browser SpeechRecognition and shows deployment-policy-closed indicators on Voice and Models settings when policies are closed', async () => {
+    const startSpy = vi.fn()
+    class MockSpeechRecognition {
+      lang = ''
+      continuous = false
+      interimResults = false
+      onstart = null
+      onresult = null
+      onerror = null
+      onend = null
+      start = startSpy
+      stop = vi.fn()
+      abort = vi.fn()
+    }
+    Object.defineProperty(window, 'SpeechRecognition', {
+      configurable: true,
+      writable: true,
+      value: MockSpeechRecognition,
+    })
+
+    // 1. Browser SpeechRecognition is blocked when cloud-and-browser-voice policy is closed
+    render(<VoicePolicyHarness policyDisabled />)
+    fireEvent.click(screen.getByTestId('start-web-speech-btn'))
+    expect(startSpy).not.toHaveBeenCalled()
+    expect(screen.getByTestId('voice-capture-error').textContent).toContain('已被部署策略关闭')
+    cleanup()
+
+    // 2. ModelsSettingsPage & VoiceSettingsCard show policy-closed alerts/badges when policies are disabled
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/api/assembly/v1/capabilities')) {
+        return Response.json(buildCapabilityMatrix({
+          'external-llm': false,
+          'cloud-and-browser-voice': false,
+          'byok-model-keys': false,
+          'local-cli-credentials': false,
+        }))
+      }
+      if (url.includes('/api/settings/v1/credentials')) {
+        return Response.json({
+          llm: {
+            'openai-compatible': { provider: 'openai-compatible', configured: false, keyPreview: null, updatedAt: null },
+            anthropic: { provider: 'anthropic', configured: false, keyPreview: null, updatedAt: null },
+            gemini: { provider: 'gemini', configured: false, keyPreview: null, updatedAt: null },
+          },
+          voice: { configured: false, keyPreview: null, updatedAt: null },
+        })
+      }
+      if (url.includes('/api/voice/config')) {
+        return Response.json({
+          sttProvider: 'web-speech',
+          ttsProvider: 'web-speech',
+          bailianConfigured: false,
+          serverTokenConfigured: false,
+          policyDisabled: true,
+          defaultVoice: 'sambert-zhixiao-v1',
+          sampleRate: 16000,
+          voices: [],
+        })
+      }
+      if (url.includes('/api/agents/providers/status')) {
+        return Response.json({ serverDefaultConfigured: false, activeProvider: null, defaultModel: null })
+      }
+      if (url.includes('/api/agents/providers/catalog')) {
+        return Response.json({
+          discoveryEnabled: false,
+          localProviders: [],
+          serverDefault: { serverDefaultConfigured: false, activeProvider: null, defaultModel: null },
+        })
+      }
+      return Response.json({})
+    }))
+
+    renderWithQuery(<ModelsSettingsPage locale="zh-CN" />)
+    expect(await screen.findByTestId('external-llm-policy-disabled-alert')).toBeTruthy()
+    expect(await screen.findByTestId('byok-policy-disabled-badge')).toBeTruthy()
+    expect(await screen.findByTestId('local-cli-policy-disabled-badge')).toBeTruthy()
+    expect(await screen.findByTestId('voice-policy-disabled-alert')).toBeTruthy()
+    expect(screen.getByTestId('voice-policy-disabled-badge').textContent).toContain('已被部署策略关闭')
+    expect((screen.getByTestId('llm-save-credential-btn') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByTestId('voice-save-credential-btn') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('renders 8 deployment policy items and the extended capability matrix on the admin settings page and saves audited policy updates', async () => {
+    let currentPolicy: DeploymentPolicy = {
+      externalLlm: true,
+      cloudAndBrowserVoice: true,
+      remoteDistribution: true,
+      localFileExport: true,
+      localFileExportAllowedRoles: [],
+      pluginWriteBusinessDb: true,
+      byokModelKeys: true,
+      localCliCredentials: true,
+      externalAgentGrants: true,
+    }
+    const putPolicyCalls: Array<{ idempotencyKey: string | null; body: unknown }> = []
+    const capabilityMatrix = buildCapabilityMatrix()
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/api/his/v1/admin/deployment-policy') && init?.method === 'PUT') {
+        const headers = new Headers(init.headers)
+        const body = JSON.parse(String(init.body ?? '{}')) as Partial<DeploymentPolicy>
+        putPolicyCalls.push({ idempotencyKey: headers.get('idempotency-key'), body })
+        currentPolicy = { ...currentPolicy, ...body }
+        return Response.json({
+          requestId: 'req-1',
+          auditId: 'aud-1',
+          effects: [],
+          warnings: [],
+          data: {
+            worldMode: 'sandbox',
+            policy: currentPolicy,
+            isCustom: true,
+            updatedAt: '2026-12-08T02:00:00.000Z',
+          },
+        })
+      }
+      if (url.includes('/api/his/v1/admin/deployment-policy')) {
+        return Response.json({
+          worldMode: 'sandbox',
+          policy: currentPolicy,
+          isCustom: false,
+          updatedAt: '2026-12-08T01:00:00.000Z',
+        })
+      }
+      if (url.includes('/api/assembly/v1/capabilities')) {
+        return Response.json(capabilityMatrix)
+      }
+      if (url.includes('/api/assembly/v1/profile')) {
+        return Response.json({
+          activeModules: ['identity', 'hospital-catalog', 'data-governance', 'drg-cn', 'voice'],
+          bootedModuleHostModules: ['identity', 'hospital-catalog', 'data-governance', 'drg-cn', 'voice'],
+          desiredProfile: {
+            schemaVersion: 2,
+            worldMode: 'sandbox',
+            capabilityScope: 'full-hospital',
+            enabledModules: ['identity', 'hospital-catalog', 'data-governance', 'drg-cn', 'voice'],
+            paymentGatePolicy: 'required',
+            capabilityBindings: Object.fromEntries(
+              CAPABILITY_PORT_KEYS.map(key => [key, {
+                provider: 'internal',
+                accessLevel: 'full-internal',
+                sourceLabelZh: DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+              }]),
+            ),
+            deploymentPolicy: currentPolicy,
+            activatedPacks: {},
+            updatedAt: '2026-12-08T01:00:00.000Z',
+          },
+          capabilityMatrix: capabilityMatrix.items,
+          deploymentPolicy: currentPolicy,
+          plugins: capabilityMatrix.plugins,
+          launchSignature: 'disabled',
+          pendingRestart: false,
+          diff: {
+            hasChanges: false,
+            requiresRestart: false,
+            hotApplicableOnNewEpoch: false,
+            addedModules: [],
+            removedModules: [],
+            packChanges: [],
+          },
+          availableModules: [
+            { id: 'identity', layer: 1, tier: 'core', dependsOn: [], implementedInModuleHost: true, summary: '身份' },
+            { id: 'drg-cn', layer: 4, tier: 'optional', dependsOn: ['identity'], implementedInModuleHost: true, summary: 'DRG' },
+          ],
+        })
+      }
+      if (url.includes('/api/data/v1/packs')) {
+        return Response.json({ installed: [], active: [], workspaceDeclarative: [] })
+      }
+      if (url.includes('/api/data/v1/catalog/assets')) {
+        return Response.json({ items: [], total: 0 })
+      }
+      if (url.includes('/api/sim/v1/scenarios/current')) {
+        return Response.json({
+          workspaceId: 'workspace-demo',
+          workspaceName: '演示医院',
+          epoch: 'epoch-1',
+          scenarioId: 'candidate-fever-outpatient-v3',
+          scenarioRunId: 'run-1',
+          status: 'active',
+        })
+      }
+      return Response.json({})
+    }))
+
+    renderWithQuery(<ModulesAndPacksSettingsPage locale="zh-CN" session={adminSession} />)
+
+    // All 8 deployment policy items render
+    for (const key of DEPLOYMENT_POLICY_KEYS) {
+      expect(await screen.findByTestId(`deployment-policy-row-${key}`)).toBeTruthy()
+    }
+
+    // Extended capability matrix renders dynamic plugins, syncStatus badges, and launchSignature
+    expect(await screen.findByTestId('capability-matrix-section')).toBeTruthy()
+    expect(screen.getByTestId('capability-plugin-drg-cn').textContent).toContain('drg-cn')
+    expect(screen.getByTestId('capability-plugin-lakehouse').textContent).toContain('lakehouse')
+    expect(screen.getByTestId('capability-launch-signature-badge').textContent).toContain('disabled')
+    expect(screen.getByTestId('capability-matrix-ports').textContent).toContain('同步正常')
+    expect(screen.getByTestId('capability-matrix-ports').textContent).toContain('同步中断')
+
+    // Toggle external-llm OFF, add doctor role export override, and save via audited PUT
+    fireEvent.click(screen.getByTestId('deployment-policy-switch-external-llm'))
+    fireEvent.click(screen.getByTestId('deployment-policy-export-role-outpatient-doctor'))
+    const saveBtn = screen.getByTestId('save-deployment-policy-btn')
+    expect(saveBtn.getAttribute('data-agent-confirm')).toBeTruthy()
+    fireEvent.click(saveBtn)
+
+    await waitFor(() => expect(putPolicyCalls).toHaveLength(1))
+    expect(putPolicyCalls[0]!.idempotencyKey).toBeTruthy()
+    expect(putPolicyCalls[0]!.body).toMatchObject({
+      externalLlm: false,
+      localFileExportAllowedRoles: ['outpatient-doctor'],
+    })
+    expect(await screen.findByTestId('deployment-policy-save-notice')).toBeTruthy()
+  })
+})

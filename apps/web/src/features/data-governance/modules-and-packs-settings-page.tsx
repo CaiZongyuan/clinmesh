@@ -1,4 +1,4 @@
-import type { SessionContext } from '@clinmesh/contracts/his'
+import type { RoleCode, SessionContext } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import {
   AlertDialog,
@@ -55,11 +55,14 @@ import {
   getAssemblyProfile,
   getCatalogAssets,
   getDataPacks,
+  getDeploymentPolicy,
+  getRuntimeCapabilitiesMatrix,
   requestAssemblyRestart,
   rollbackDataPack,
   switchDataPack,
   syncCatalog,
   updateAssemblyProfile,
+  updateDeploymentPolicy,
   verifyDataPack,
 } from './api.ts'
 import {
@@ -72,6 +75,8 @@ import type {
   AssemblyModuleStatus,
   CatalogPackActivationRecord,
   ClinMeshModuleId,
+  DeploymentPolicy,
+  DeploymentPolicyKey,
   ModuleTier,
   PackKind,
   PackVerificationReport,
@@ -188,6 +193,105 @@ const PACK_KIND_META: readonly {
     descriptionEn: 'Composite environment snapshot locking hospital config, references, guidelines, and case packs together.',
   },
 ]
+
+const DEPLOYMENT_POLICY_ITEMS_META: readonly {
+  readonly key: DeploymentPolicyKey
+  readonly field: keyof Omit<DeploymentPolicy, 'localFileExportAllowedRoles'>
+  readonly titleZh: string
+  readonly titleEn: string
+  readonly descriptionZh: string
+  readonly descriptionEn: string
+}[] = [
+  {
+    key: 'external-llm',
+    field: 'externalLlm',
+    titleZh: '调用院外大模型',
+    titleEn: 'External LLM calls',
+    descriptionZh: '关闭后仅允许访问服务端已登记的院内推理端点，保留 SSRF 地址白名单校验。',
+    descriptionEn: 'When closed, only server-registered on-prem LLM endpoints are allowed; SSRF allowlist remains active.',
+  },
+  {
+    key: 'cloud-and-browser-voice',
+    field: 'cloudAndBrowserVoice',
+    titleZh: '云语音与浏览器内置语音识别',
+    titleEn: 'Cloud & browser voice',
+    descriptionZh: '关闭后同时拦截阿里云百炼云语音与浏览器内置 SpeechRecognition / speechSynthesis。',
+    descriptionEn: 'When closed, blocks both Alibaba Bailian cloud voice and browser SpeechRecognition / speechSynthesis.',
+  },
+  {
+    key: 'remote-distribution',
+    field: 'remoteDistribution',
+    titleZh: '远端分发推送与拉取',
+    titleEn: 'Remote distribution push/pull',
+    descriptionZh: '控制是否允许向远端 Artifact 仓库推送或拉取数据包。',
+    descriptionEn: 'Controls pushing or pulling data packs against remote artifact repositories.',
+  },
+  {
+    key: 'local-file-export',
+    field: 'localFileExport',
+    titleZh: '导出到本机文件',
+    titleEn: 'Local file export',
+    descriptionZh: '控制会话 Markdown、产物与科研数据导出到本机文件；关闭时可按角色单独授权白名单。',
+    descriptionEn: 'Controls exporting sessions, artifacts, and CSVs to local files; supports per-role allowlist when closed.',
+  },
+  {
+    key: 'plugin-write-business-db',
+    field: 'pluginWriteBusinessDb',
+    titleZh: '插件把数据写出业务库',
+    titleEn: 'Plugin write-out of business DB',
+    descriptionZh: '控制可选插件向业务数据库外写出数据的策略边界。',
+    descriptionEn: 'Controls whether optional plugins may write data outside the operational business database.',
+  },
+  {
+    key: 'byok-model-keys',
+    field: 'byokModelKeys',
+    titleZh: '自带模型密钥（BYOK）',
+    titleEn: 'BYOK model & voice keys',
+    descriptionZh: '控制是否允许用户录入服务端加密个人模型/语音密钥或发起 BYOK 模型请求。',
+    descriptionEn: 'Controls saving encrypted personal model/voice keys on the server and running BYOK turns.',
+  },
+  {
+    key: 'local-cli-credentials',
+    field: 'localCliCredentials',
+    titleZh: '读取本机命令行工具凭证',
+    titleEn: 'Local CLI credentials',
+    descriptionZh: '控制是否允许服务端读取宿主机 ~/.pi、~/.claude、~/.codex 凭证（sandbox 仅开发模式默认开启）。',
+    descriptionEn: 'Controls reading host ~/.pi, ~/.claude, ~/.codex credentials (sandbox dev-mode default only).',
+  },
+  {
+    key: 'external-agent-grants',
+    field: 'externalAgentGrants',
+    titleZh: '签发外部智能体授权',
+    titleEn: 'External agent grants',
+    descriptionZh: '控制管理员是否可以签发外部智能体访问令牌（Agent Capability Grant）。',
+    descriptionEn: 'Controls issuing external agent capability grants.',
+  },
+]
+
+const EXPORT_OVERRIDE_ROLES: readonly { readonly code: RoleCode; readonly labelZh: string; readonly labelEn: string }[] = [
+  { code: 'administrator', labelZh: '管理员', labelEn: 'Administrator' },
+  { code: 'outpatient-doctor', labelZh: '门诊医生', labelEn: 'Outpatient Doctor' },
+  { code: 'inpatient-doctor', labelZh: '住院医生', labelEn: 'Inpatient Doctor' },
+  { code: 'ward-nurse', labelZh: '病区护士', labelEn: 'Ward Nurse' },
+  { code: 'medical-records', labelZh: '病案室', labelEn: 'Medical Records' },
+  { code: 'medical-insurance', labelZh: '医保办', labelEn: 'Medical Insurance' },
+  { code: 'pharmacist', labelZh: '药师', labelEn: 'Pharmacist' },
+]
+
+function sameDeploymentPolicy(left: DeploymentPolicy, right: DeploymentPolicy): boolean {
+  const leftRoles = [...new Set(left.localFileExportAllowedRoles)].toSorted()
+  const rightRoles = [...new Set(right.localFileExportAllowedRoles)].toSorted()
+  return left.externalLlm === right.externalLlm
+    && left.cloudAndBrowserVoice === right.cloudAndBrowserVoice
+    && left.remoteDistribution === right.remoteDistribution
+    && left.localFileExport === right.localFileExport
+    && left.pluginWriteBusinessDb === right.pluginWriteBusinessDb
+    && left.byokModelKeys === right.byokModelKeys
+    && left.localCliCredentials === right.localCliCredentials
+    && left.externalAgentGrants === right.externalAgentGrants
+    && leftRoles.length === rightRoles.length
+    && leftRoles.every((role, idx) => role === rightRoles[idx])
+}
 
 interface PackVersionEntry {
   readonly key: string
@@ -318,6 +422,9 @@ export function ModulesAndPacksSettingsPage({
   const workspaceScope = `workspace:${session.actor.workspaceId}`
 
   const [draftEnabledModules, setDraftEnabledModules] = useState<ClinMeshModuleId[] | null>(null)
+  const [draftDeploymentPolicy, setDraftDeploymentPolicy] = useState<DeploymentPolicy | null>(null)
+  const [policySaveNotice, setPolicySaveNotice] = useState<string | null>(null)
+  const [policySaveError, setPolicySaveError] = useState<string | null>(null)
   const [focusedModuleId, setFocusedModuleId] = useState<ClinMeshModuleId | null>(null)
   const [toggleBlock, setToggleBlock] = useState<ClientToggleOffValidation | null>(null)
   const [autoEnableNote, setAutoEnableNote] = useState<string | null>(null)
@@ -345,6 +452,20 @@ export function ModulesAndPacksSettingsPage({
     enabled: isAdmin,
   })
 
+  const deploymentPolicyQuery = useQuery({
+    queryKey: dataGovernanceQueryKeys.deploymentPolicy,
+    queryFn: ({ signal }) => getDeploymentPolicy(signal),
+    enabled: isAdmin,
+    retry: false,
+  })
+
+  const capabilitiesQuery = useQuery({
+    queryKey: dataGovernanceQueryKeys.capabilities,
+    queryFn: ({ signal }) => getRuntimeCapabilitiesMatrix(signal),
+    enabled: isAdmin,
+    retry: false,
+  })
+
   const packsQuery = useQuery({
     queryKey: dataGovernanceQueryKeys.packs('all'),
     queryFn: ({ signal }) => getDataPacks(undefined, signal),
@@ -357,6 +478,61 @@ export function ModulesAndPacksSettingsPage({
     enabled: isAdmin,
   })
 
+  const serverDeploymentPolicy = deploymentPolicyQuery.data?.policy ?? assemblyQuery.data?.deploymentPolicy ?? null
+  const serverDeploymentPolicyKey = serverDeploymentPolicy === null ? '' : JSON.stringify(serverDeploymentPolicy)
+
+  useEffect(() => {
+    if (serverDeploymentPolicy !== null) {
+      setDraftDeploymentPolicy({
+        ...serverDeploymentPolicy,
+        localFileExportAllowedRoles: [...serverDeploymentPolicy.localFileExportAllowedRoles],
+      })
+    }
+    // Sync deployment policy draft when server state updates
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverDeploymentPolicyKey])
+
+  const effectiveDeploymentPolicy = draftDeploymentPolicy ?? serverDeploymentPolicy
+  const isDeploymentPolicyDirty = serverDeploymentPolicy !== null
+    && effectiveDeploymentPolicy !== null
+    && !sameDeploymentPolicy(serverDeploymentPolicy, effectiveDeploymentPolicy)
+
+  const updateDeploymentPolicyMutation = useMutation({
+    mutationFn: (policy: DeploymentPolicy) => updateDeploymentPolicy(
+      {
+        externalLlm: policy.externalLlm,
+        cloudAndBrowserVoice: policy.cloudAndBrowserVoice,
+        remoteDistribution: policy.remoteDistribution,
+        localFileExport: policy.localFileExport,
+        localFileExportAllowedRoles: policy.localFileExportAllowedRoles,
+        pluginWriteBusinessDb: policy.pluginWriteBusinessDb,
+        byokModelKeys: policy.byokModelKeys,
+        localCliCredentials: policy.localCliCredentials,
+        externalAgentGrants: policy.externalAgentGrants,
+      },
+      createIdempotencyKey('deployment-policy'),
+    ),
+    onMutate: () => {
+      setPolicySaveError(null)
+      setPolicySaveNotice(null)
+    },
+    onSuccess: async (result) => {
+      setPolicySaveError(null)
+      setPolicySaveNotice(
+        zh
+          ? '8 项部署策略已审计保存至 .data/runtime-assembly.json 并立即生效。'
+          : 'Deployment policy saved with audit log to .data/runtime-assembly.json and is active immediately.',
+      )
+      queryClient.setQueryData(dataGovernanceQueryKeys.deploymentPolicy, result.data)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.assemblyProfile }),
+        queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.capabilities }),
+      ])
+    },
+    onError: (error) => {
+      setPolicySaveError(formatErrorMessage(error, zh))
+    },
+  })
   const desiredModules = assemblyQuery.data?.desiredProfile.enabledModules ?? null
   const desiredModulesKey = desiredModules === null ? '' : sortedIds(desiredModules).join(',')
 
@@ -858,6 +1034,8 @@ export function ModulesAndPacksSettingsPage({
               disabled={assemblyQuery.isFetching || packsQuery.isFetching}
               onClick={() => {
                 void assemblyQuery.refetch()
+                void deploymentPolicyQuery.refetch()
+                void capabilitiesQuery.refetch()
                 void packsQuery.refetch()
                 void assetsQuery.refetch()
               }}
@@ -1366,7 +1544,253 @@ export function ModulesAndPacksSettingsPage({
           )}
         </SettingsSection>
 
-        {/* Section 2: Layered Data Packs */}
+        {/* Section 2: Deployment Policy (8 Egress & Credential Controls) */}
+        <SettingsSection
+          action={(
+            <div className="flex flex-wrap items-center gap-2">
+              {isDeploymentPolicyDirty ? (
+                <Button
+                  disabled={updateDeploymentPolicyMutation.isPending}
+                  onClick={() => {
+                    if (serverDeploymentPolicy !== null) {
+                      setDraftDeploymentPolicy({
+                        ...serverDeploymentPolicy,
+                        localFileExportAllowedRoles: [...serverDeploymentPolicy.localFileExportAllowedRoles],
+                      })
+                    }
+                    setPolicySaveNotice(null)
+                    setPolicySaveError(null)
+                  }}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  {zh ? '还原策略' : 'Discard'}
+                </Button>
+              ) : null}
+              <Button
+                data-agent-confirm={zh ? '确认修改部署策略并写入审计日志' : 'Confirm updating deployment policy with audit log'}
+                data-testid="save-deployment-policy-btn"
+                disabled={!isDeploymentPolicyDirty || effectiveDeploymentPolicy === null || updateDeploymentPolicyMutation.isPending}
+                onClick={() => {
+                  if (effectiveDeploymentPolicy !== null) {
+                    updateDeploymentPolicyMutation.mutate(effectiveDeploymentPolicy)
+                  }
+                }}
+                size="sm"
+                type="button"
+                variant="default"
+              >
+                <SaveIcon aria-hidden="true" className="size-3.5" />
+                <span>
+                  {updateDeploymentPolicyMutation.isPending
+                    ? (zh ? '保存中…' : 'Saving…')
+                    : (zh ? '保存部署策略' : 'Save Policy')}
+                </span>
+              </Button>
+            </div>
+          )}
+          description={
+            zh
+              ? '管理 8 项外发与凭据策略边界（仅管理员人类可修改，操作记录完整审计并立即生效）。live 世界默认全部关闭，sandbox 默认允许（本机 CLI 凭证仅开发模式默认开启）。'
+              : 'Configure the 8 egress and credential deployment policies (human administrator only, audited, effective immediately).'
+          }
+          title={(
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold text-foreground">
+                {zh ? '部署策略（8 项外发与凭据控制）' : 'Deployment Policy (8 Egress & Credential Controls)'}
+              </h3>
+              <Badge className="font-mono text-[11px]" variant="outline">
+                {deploymentPolicyQuery.data?.worldMode ?? profile?.desiredProfile.worldMode ?? 'sandbox'}
+              </Badge>
+              {isDeploymentPolicyDirty ? (
+                <Badge variant="warning">{zh ? '未保存变更' : 'Unsaved changes'}</Badge>
+              ) : null}
+            </div>
+          )}
+        >
+          <div className="space-y-3" data-testid="deployment-policy-section">
+            {policySaveError ? (
+              <Alert variant="destructive">
+                <CircleAlertIcon aria-hidden="true" />
+                <AlertTitle>{zh ? '保存部署策略失败' : 'Failed to save deployment policy'}</AlertTitle>
+                <AlertDescription>{policySaveError}</AlertDescription>
+              </Alert>
+            ) : null}
+            {policySaveNotice ? (
+              <Alert data-testid="deployment-policy-save-notice">
+                <CheckCircle2Icon aria-hidden="true" className="text-success" />
+                <AlertTitle>{zh ? '部署策略已更新' : 'Deployment policy updated'}</AlertTitle>
+                <AlertDescription>{policySaveNotice}</AlertDescription>
+              </Alert>
+            ) : null}
+
+            {effectiveDeploymentPolicy === null ? (
+              <SettingsCard>
+                <div className="space-y-3 p-4">
+                  <Skeleton className="h-10 w-full" />
+                  <Skeleton className="h-10 w-full" />
+                </div>
+              </SettingsCard>
+            ) : (
+              <SettingsCard>
+                {DEPLOYMENT_POLICY_ITEMS_META.map(item => {
+                  const allowed = effectiveDeploymentPolicy[item.field]
+                  return (
+                    <div
+                      className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-start sm:justify-between"
+                      data-testid={`deployment-policy-row-${item.key}`}
+                      key={item.key}
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-sm font-medium text-foreground">
+                            {zh ? item.titleZh : item.titleEn}
+                          </span>
+                          <Badge className="font-mono text-[10px]" variant="outline">
+                            {item.key}
+                          </Badge>
+                          <Badge variant={allowed ? 'success' : 'destructive'}>
+                            {allowed
+                              ? (zh ? '允许' : 'Allowed')
+                              : (zh ? '已被部署策略关闭' : 'Closed by policy')}
+                          </Badge>
+                        </div>
+                        <p className="text-xs leading-relaxed text-muted-foreground">
+                          {zh ? item.descriptionZh : item.descriptionEn}
+                        </p>
+                        {item.key === 'local-file-export' ? (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            <span className="text-[11px] text-muted-foreground">
+                              {zh ? '按角色例外允许导出：' : 'Per-role allowlist override:'}
+                            </span>
+                            {EXPORT_OVERRIDE_ROLES.map(role => {
+                              const selected = effectiveDeploymentPolicy.localFileExportAllowedRoles.includes(role.code)
+                              return (
+                                <Button
+                                  aria-pressed={selected}
+                                  className="h-5 px-2 text-[11px]"
+                                  data-testid={`deployment-policy-export-role-${role.code}`}
+                                  disabled={updateDeploymentPolicyMutation.isPending}
+                                  key={role.code}
+                                  onClick={() => {
+                                    setPolicySaveNotice(null)
+                                    setDraftDeploymentPolicy(current => {
+                                      const base = current ?? effectiveDeploymentPolicy
+                                      const nextRoles = selected
+                                        ? base.localFileExportAllowedRoles.filter(r => r !== role.code)
+                                        : [...base.localFileExportAllowedRoles, role.code]
+                                      return { ...base, localFileExportAllowedRoles: nextRoles }
+                                    })
+                                  }}
+                                  size="xs"
+                                  type="button"
+                                  variant={selected ? 'secondary' : 'outline'}
+                                >
+                                  {zh ? role.labelZh : role.labelEn}
+                                </Button>
+                              )
+                            })}
+                          </div>
+                        ) : null}
+                      </div>
+
+                      <div className="flex shrink-0 items-center sm:pt-0.5">
+                        <Switch
+                          aria-label={zh ? `部署策略 ${item.titleZh}` : `Deployment policy ${item.titleEn}`}
+                          checked={allowed}
+                          data-testid={`deployment-policy-switch-${item.key}`}
+                          disabled={updateDeploymentPolicyMutation.isPending}
+                          onCheckedChange={(checked) => {
+                            setPolicySaveNotice(null)
+                            setDraftDeploymentPolicy(current => ({
+                              ...(current ?? effectiveDeploymentPolicy),
+                              [item.field]: checked,
+                            }))
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )
+                })}
+              </SettingsCard>
+            )}
+          </div>
+        </SettingsSection>
+
+        {/* Section 3: Runtime Capability Matrix (Ports, Plugins, Policy, Launch Signature) */}
+        <SettingsSection
+          description={
+            zh
+              ? '只读展示当前运行时对外暴露的能力矩阵（11 项业务端口、可选插件状态、8 项部署策略生效态与启动签名状态），不暴露任何密钥或底层配置细节。'
+              : 'Read-only runtime capability matrix (11 ports, optional plugins from catalog, 8 deployment policy states, launch signature status) with zero config details or secrets.'
+          }
+          title={(
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold text-foreground">
+                {zh ? '运行时能力矩阵（Capability Matrix）' : 'Runtime Capability Matrix'}
+              </h3>
+              <Badge className="font-mono text-[11px]" data-testid="capability-launch-signature-badge" variant="secondary">
+                {zh
+                  ? `启动签名：${capabilitiesQuery.data?.launchSignature ?? profile?.launchSignature ?? 'disabled'}`
+                  : `Launch signature: ${capabilitiesQuery.data?.launchSignature ?? profile?.launchSignature ?? 'disabled'}`}
+              </Badge>
+            </div>
+          )}
+        >
+          <div className="space-y-4" data-testid="capability-matrix-section">
+            <SettingsCard>
+              <div className="space-y-2 px-4 py-3">
+                <div className="text-xs font-semibold text-foreground">
+                  {zh ? '可选插件装配态（动态来自模块目录 tier: optional）' : 'Optional Plugins (Dynamic from Catalog)'}
+                </div>
+                <div className="flex flex-wrap gap-2" data-testid="capability-matrix-plugins">
+                  {(capabilitiesQuery.data?.plugins ?? profile?.plugins ?? []).map(plugin => (
+                    <Badge
+                      className="font-mono text-[11px]"
+                      data-testid={`capability-plugin-${plugin.moduleId}`}
+                      key={plugin.moduleId}
+                      variant={plugin.enabled ? 'success' : 'outline'}
+                    >
+                      {plugin.moduleId} · {plugin.enabled ? (zh ? '已启用' : 'enabled') : (zh ? '未启用' : 'disabled')}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+              <div className="space-y-2 px-4 py-3">
+                <div className="text-xs font-semibold text-foreground">
+                  {zh ? '业务能力端口与同步状态' : 'Capability Ports & Sync Status'}
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3" data-testid="capability-matrix-ports">
+                  {(capabilitiesQuery.data?.items ?? profile?.capabilityMatrix ?? []).map(item => (
+                    <div
+                      className="flex items-center justify-between gap-2 rounded-md border bg-muted/20 px-2.5 py-1.5 text-xs"
+                      data-testid={`capability-port-${item.portKey}`}
+                      key={item.portKey}
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-mono text-[11px] font-medium text-foreground">{item.portKey}</div>
+                        <div className="truncate text-[11px] text-muted-foreground">{item.sourceLabelZh}</div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Badge className="text-[10px]" variant={item.readOnly ? 'outline' : 'secondary'}>
+                          {item.readOnly ? (zh ? '只读' : 'RO') : item.provider}
+                        </Badge>
+                        {item.syncStatus !== undefined ? (
+                          <Badge className="text-[10px]" variant={item.syncStatus === 'ok' ? 'success' : 'destructive'}>
+                            {item.syncStatus === 'ok' ? (zh ? '同步正常' : 'ok') : (zh ? '同步中断' : 'interrupted')}
+                          </Badge>
+                        ) : null}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </SettingsCard>
+          </div>
+        </SettingsSection>
+
+        {/* Section 4: Layered Data Packs */}
         <SettingsSection
           description={
             zh

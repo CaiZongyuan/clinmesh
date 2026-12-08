@@ -30,6 +30,7 @@ export type HisOperationIdentity = z.infer<typeof hisOperationIdentitySchema>
 export const hisOperationWorldSchema = worldModeSchema
 export type HisOperationWorld = z.infer<typeof hisOperationWorldSchema>
 export const hisOperationHandlerOwnerSchema = z.enum([
+  'DataGovernanceService',
   'FhirCapabilities',
   'FhirRepository',
   'LaboratoryServicePublisher',
@@ -2575,6 +2576,27 @@ const operationCliMetadataList = [
     version: 1,
   },
   {
+    cliPath: ['admin', 'deployment-policy', 'get'],
+    id: 'admin.deployment-policy.read',
+    mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read',
+    roles: ['administrator'],
+    summary: '读取当前运行世界生效的 8 项部署策略配置（院外大模型、云与浏览器语音、远端分发、本机文件导出及按岗位白名单、插件写出业务库、BYOK、本机 CLI 凭证与外部智能体授权）',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'deployment-policy', 'update'],
+    id: 'admin.deployment-policy.update',
+    identities: ['human'],
+    mode: 'command',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    risk: 'high-risk-write',
+    roles: ['administrator'],
+    summary: '更新 8 项部署策略并持久化至运行装配配置，同时写入审计日志与命令回执；仅允许管理员人类执行',
+    version: 1,
+  },
+  {
     cliPath: ['inpatient', 'angiography-reports'],
     id: 'inpatient.angiography-reports.read',
     mode: 'query',
@@ -3154,6 +3176,8 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'admin.authored-case-pack.prepare': 'clinmesh-administrator',
   'admin.disease-packs.exam.run': 'clinmesh-administrator',
   'admin.disease-packs.activate': 'clinmesh-administrator',
+  'admin.deployment-policy.read': 'clinmesh-administrator',
+  'admin.deployment-policy.update': 'clinmesh-administrator',
   'service.complete': 'clinmesh-doctor',
   'service.order': 'clinmesh-doctor',
   'triage.queue.list': 'clinmesh-triage',
@@ -3163,6 +3187,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
 function handlerOwnerFor(
   operation: HisOperationRuntimeDefinition,
 ): z.infer<typeof hisOperationHandlerOwnerSchema> {
+  if (operation.id.startsWith('admin.deployment-policy.')) return 'DataGovernanceService'
   if (operation.id === 'admin.pci-case.prepare' || operation.id.startsWith('admin.authored-case-pack.')) return 'ScenarioDataService'
   if (operation.id.startsWith('inpatient.')) return 'InpatientService'
   if (operation.http.path === '/fhir/R5/metadata') return 'FhirCapabilities'
@@ -3208,6 +3233,9 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   // kernel
   'command.receipt.get': 'kernel',
   'workspace.clock.read': 'kernel',
+  // data-governance
+  'admin.deployment-policy.read': 'data-governance',
+  'admin.deployment-policy.update': 'data-governance',
   // hospital-catalog
   'admin.laboratory-services.candidates.search': 'hospital-catalog',
   'admin.laboratory-services.publish': 'hospital-catalog',

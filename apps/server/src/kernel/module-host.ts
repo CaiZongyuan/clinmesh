@@ -8,6 +8,15 @@ import { apiErrorBody } from '../http/http-helpers.ts'
 import type { BusinessClock } from './business-clock.ts'
 import { registerUnconnectedCapabilityPortDefaults } from './capability-ports.ts'
 import {
+  SERVER_CREDENTIAL_STORE_PORT,
+  type ServerCredentialStorePort,
+} from './credential-store.ts'
+import {
+  DEPLOYMENT_POLICY_PORT,
+  DeploymentPolicyService,
+  type MutableDeploymentPolicyGuard,
+} from './deployment-policy.ts'
+import {
   OutboxHandlerRegistry,
   type OutboxHandler,
 } from './outbox-dispatcher.ts'
@@ -109,6 +118,8 @@ export interface DisabledModuleRouteGuard {
 
 export interface ModuleKernelServices {
   readonly businessClock?: BusinessClock
+  readonly deploymentPolicy?: MutableDeploymentPolicyGuard
+  readonly credentials?: ServerCredentialStorePort
   readonly inTransactionHooks?: InTransactionHookRegistry
   readonly commands?: CommandExecutor
   readonly unitOfWork?: UnitOfWork
@@ -127,6 +138,8 @@ export interface ModuleRegistrationContext {
   readonly outbox: OutboxHandlerRegistry
   readonly unitOfWork?: UnitOfWork
   readonly businessClock?: BusinessClock
+  readonly deploymentPolicy?: MutableDeploymentPolicyGuard
+  readonly credentials?: ServerCredentialStorePort
   readonly inTransactionHooks?: InTransactionHookRegistry
   readonly commands?: CommandExecutor
   readonly fhir?: FhirRepository
@@ -146,6 +159,8 @@ export interface ModuleLinkContext {
   readonly outbox: OutboxHandlerRegistry
   readonly unitOfWork?: UnitOfWork
   readonly businessClock?: BusinessClock
+  readonly deploymentPolicy?: MutableDeploymentPolicyGuard
+  readonly credentials?: ServerCredentialStorePort
   readonly inTransactionHooks?: InTransactionHookRegistry
   readonly commands?: CommandExecutor
   readonly fhir?: FhirRepository
@@ -166,6 +181,8 @@ export interface ModuleStartContext {
   readonly outbox: OutboxHandlerRegistry
   readonly unitOfWork?: UnitOfWork
   readonly businessClock?: BusinessClock
+  readonly deploymentPolicy?: MutableDeploymentPolicyGuard
+  readonly credentials?: ServerCredentialStorePort
   readonly inTransactionHooks?: InTransactionHookRegistry
   readonly commands?: CommandExecutor
   readonly fhir?: FhirRepository
@@ -1071,6 +1088,8 @@ export interface ModuleHostBootOptions {
   readonly worldMode?: ModuleWorld
   readonly unitOfWork?: UnitOfWork
   readonly businessClock?: BusinessClock
+  readonly deploymentPolicy?: MutableDeploymentPolicyGuard
+  readonly credentials?: ServerCredentialStorePort
   readonly inTransactionHooks?: InTransactionHookRegistry
   readonly commands?: CommandExecutor
   readonly fhir?: FhirRepository
@@ -1393,6 +1412,7 @@ function pruneUnsatisfiedModules(
 function buildKernelServices(
   options: ModuleHostBootOptions,
   outbox: OutboxHandlerRegistry,
+  resolvedDeploymentPolicy: MutableDeploymentPolicyGuard,
 ): ModuleKernelServices {
   const unitOfWork = options.unitOfWork
   const commands = options.commands ?? unitOfWork?.commands
@@ -1428,6 +1448,8 @@ function buildKernelServices(
 
   return Object.freeze({
     ...(businessClock === undefined ? {} : { businessClock }),
+    deploymentPolicy: resolvedDeploymentPolicy,
+    ...(options.credentials === undefined ? {} : { credentials: options.credentials }),
     ...(inTransactionHooks === undefined ? {} : { inTransactionHooks }),
     ...(commands === undefined ? {} : { commands }),
     ...(unitOfWork === undefined ? {} : { unitOfWork }),
@@ -1582,6 +1604,18 @@ export class ModuleHost {
       allowOptionalRollback: boolean,
     ): Promise<BootAttemptResult> => {
       const ports = new PortRegistry()
+      const resolvedDeploymentPolicy = options.deploymentPolicy ?? new DeploymentPolicyService({
+        worldMode,
+        initialPolicy: baseProfile.deploymentPolicy,
+      })
+      ports.register(DEPLOYMENT_POLICY_PORT, resolvedDeploymentPolicy, {
+        providerModuleId: 'kernel',
+      })
+      if (options.credentials !== undefined) {
+        ports.register(SERVER_CREDENTIAL_STORE_PORT, options.credentials, {
+          providerModuleId: 'kernel',
+        })
+      }
       if (options.externalPorts !== undefined) {
         for (const externalPort of options.externalPorts) {
           ports.register(externalPort.token, externalPort.value, {
@@ -1595,7 +1629,7 @@ export class ModuleHost {
           outbox.registerExternalRouteHandler(key, handler)
         }
       }
-      const kernel = buildKernelServices(options, outbox)
+      const kernel = buildKernelServices(options, outbox, resolvedDeploymentPolicy)
       const hookDisposers: Array<() => void> = []
       const declaredHookModuleIds: ClinMeshModuleId[] = []
       const routes: RouteMount[] = []
@@ -1609,6 +1643,8 @@ export class ModuleHost {
       const sharedKernelProps = {
         ...(kernel.unitOfWork === undefined ? {} : { unitOfWork: kernel.unitOfWork }),
         ...(kernel.businessClock === undefined ? {} : { businessClock: kernel.businessClock }),
+        ...(kernel.deploymentPolicy === undefined ? {} : { deploymentPolicy: kernel.deploymentPolicy }),
+        ...(kernel.credentials === undefined ? {} : { credentials: kernel.credentials }),
         ...(kernel.inTransactionHooks === undefined ? {} : { inTransactionHooks: kernel.inTransactionHooks }),
         ...(kernel.commands === undefined ? {} : { commands: kernel.commands }),
         ...(kernel.fhir === undefined ? {} : { fhir: kernel.fhir }),

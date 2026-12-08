@@ -1,10 +1,24 @@
 import { safeSingleSegmentIdSchema } from '@clinmesh/contracts/data-foundation'
+import {
+  credentialProviderKindSchema,
+  llmCredentialUpsertRequestSchema,
+  updateDeploymentPolicyRequestSchema,
+  voiceCredentialUpsertRequestSchema,
+} from '@clinmesh/contracts/runtime-assembly'
 import { type Context, Hono } from 'hono'
 import { z } from 'zod'
 import {
   apiErrorBody,
   invalidInputResponse,
+  requestIdempotencyKey,
 } from '../../../http/http-helpers.ts'
+import {
+  CommandConflictError,
+  CredentialStoreError,
+  DeploymentPolicyError,
+  type DeploymentPolicyGuard,
+  type ServerCredentialStorePort,
+} from '../../../kernel/index.ts'
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
 import {
   assemblyProfileUpdateRequestSchema,
@@ -50,6 +64,26 @@ function dataGovernanceErrorResponse(
   if (error instanceof IdentityError) {
     return context.json(apiErrorBody(context, error.code, error.message), error.status)
   }
+  if (error instanceof DeploymentPolicyError) {
+    const base = apiErrorBody(context, error.code, error.message)
+    return context.json({
+      ...base,
+      error: {
+        ...base.error,
+        details: {
+          policyKey: error.policyKey,
+          worldMode: error.worldMode,
+          ...(error.roleCode === undefined ? {} : { roleCode: error.roleCode }),
+        },
+      },
+    }, error.status)
+  }
+  if (error instanceof CredentialStoreError) {
+    return context.json(apiErrorBody(context, error.code, error.message), error.status)
+  }
+  if (error instanceof CommandConflictError) {
+    return context.json(apiErrorBody(context, error.code, error.message), 409)
+  }
   if (error instanceof DataGovernanceError) {
     const base = apiErrorBody(context, error.code, error.message)
     return context.json(
@@ -71,11 +105,13 @@ function dataGovernanceErrorResponse(
 export interface DataGovernanceRouterDeps {
   readonly identity: IdentityPort
   readonly dataGovernance: DataGovernancePort
+  readonly deploymentPolicy?: DeploymentPolicyGuard | undefined
+  readonly credentials?: ServerCredentialStorePort | undefined
 }
 
 export function createDataGovernanceRouter(deps: DataGovernanceRouterDeps): Hono {
   const router = new Hono()
-  const { identity, dataGovernance } = deps
+  const { identity, dataGovernance, deploymentPolicy, credentials } = deps
 
   // ── Catalog APIs ────────────────────────────────────────────────────────────
 
@@ -209,12 +245,136 @@ export function createDataGovernanceRouter(deps: DataGovernanceRouterDeps): Hono
 
   router.get('/api/assembly/v1/capabilities', async (context) => {
     try {
-      await identity.resolveRequestActor(
+      const actor = await identity.resolveRequestActor(
         context.req.raw.headers,
         context.req.raw.method,
         context.req.path,
       )
-      return context.json(dataGovernance.getCapabilities())
+      return context.json(dataGovernance.getCapabilities({ roleCode: actor.roleCode }))
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error)
+    }
+  })
+
+  router.get('/api/his/v1/admin/deployment-policy', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      await requireAdministrator(identity, context)
+      return context.json(dataGovernance.getDeploymentPolicy())
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error)
+    }
+  })
+
+  router.put('/api/his/v1/admin/deployment-policy', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await requireAdministrator(identity, context)
+      const body = updateDeploymentPolicyRequestSchema.parse(await context.req.json())
+      const idempotencyKey = requestIdempotencyKey(context)
+      return context.json(dataGovernance.updateDeploymentPolicy(actor, body, idempotencyKey))
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error, 'The deployment policy update payload is invalid')
+    }
+  })
+
+  // ── Server-Side Encrypted Credential APIs ──────────────────────────────────
+
+  router.get('/api/settings/v1/credentials', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      const actor = await identity.resolveRequestActor(
+        context.req.raw.headers,
+        context.req.raw.method,
+        context.req.path,
+      )
+      if (credentials === undefined) {
+        throw new CredentialStoreError('CREDENTIAL_MASTER_KEY_REQUIRED', 'Server credential store is not configured')
+      }
+      return context.json(credentials.getActorCredentialStatus(actor.actorId))
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error)
+    }
+  })
+
+  router.put('/api/settings/v1/credentials/llm', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await identity.resolveRequestActor(
+        context.req.raw.headers,
+        context.req.raw.method,
+        context.req.path,
+      )
+      deploymentPolicy?.assertAllowed('byok-model-keys')
+      if (credentials === undefined) {
+        throw new CredentialStoreError('CREDENTIAL_MASTER_KEY_REQUIRED', 'Server credential store is not configured')
+      }
+      const body = llmCredentialUpsertRequestSchema.parse(await context.req.json())
+      const status = credentials.setLlmCredential(actor.actorId, body)
+      return context.json({ credential: status })
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error, 'The LLM credential payload is invalid')
+    }
+  })
+
+  router.delete('/api/settings/v1/credentials/llm/:provider', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await identity.resolveRequestActor(
+        context.req.raw.headers,
+        context.req.raw.method,
+        context.req.path,
+      )
+      if (credentials === undefined) {
+        throw new CredentialStoreError('CREDENTIAL_MASTER_KEY_REQUIRED', 'Server credential store is not configured')
+      }
+      const provider = credentialProviderKindSchema.parse(context.req.param('provider'))
+      const deleted = credentials.deleteLlmCredential(actor.actorId, provider)
+      return context.json({ deleted, provider })
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error, 'The LLM credential provider is invalid')
+    }
+  })
+
+  router.put('/api/settings/v1/credentials/voice', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await identity.resolveRequestActor(
+        context.req.raw.headers,
+        context.req.raw.method,
+        context.req.path,
+      )
+      deploymentPolicy?.assertAllowed('cloud-and-browser-voice')
+      deploymentPolicy?.assertAllowed('byok-model-keys')
+      if (credentials === undefined) {
+        throw new CredentialStoreError('CREDENTIAL_MASTER_KEY_REQUIRED', 'Server credential store is not configured')
+      }
+      const body = voiceCredentialUpsertRequestSchema.parse(await context.req.json())
+      const status = credentials.setVoiceCredential(actor.actorId, body)
+      return context.json({ credential: status })
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error, 'The voice credential payload is invalid')
+    }
+  })
+
+  router.delete('/api/settings/v1/credentials/voice', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await identity.resolveRequestActor(
+        context.req.raw.headers,
+        context.req.raw.method,
+        context.req.path,
+      )
+      if (credentials === undefined) {
+        throw new CredentialStoreError('CREDENTIAL_MASTER_KEY_REQUIRED', 'Server credential store is not configured')
+      }
+      const deleted = credentials.deleteVoiceCredential(actor.actorId)
+      return context.json({ deleted })
     } catch (error) {
       return dataGovernanceErrorResponse(context, error)
     }

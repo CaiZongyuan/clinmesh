@@ -50,7 +50,12 @@ import {
   type ModelUsageOutcome,
   type ModelUsageReservationBoundary,
 } from '@clinmesh/contracts/model-usage'
-import type { ActorContext } from '../../kernel/index.ts'
+import {
+  DeploymentPolicyError,
+  type ActorContext,
+  type DeploymentPolicyGuard,
+  type ServerCredentialStorePort,
+} from '../../kernel/index.ts'
 import {
   ModelUsageControlError,
   type ModelUsageMeterPort,
@@ -631,6 +636,8 @@ export class ClinMeshProviderRegistry {
   readonly #localProviders: LocalCliProviderStore
   readonly #ssrfGuard: ByokSsrfGuard
   readonly #modelUsage: ModelUsageMeterPort | undefined
+  readonly #deploymentPolicy: DeploymentPolicyGuard | undefined
+  readonly #credentials: ServerCredentialStorePort | undefined
   readonly #ephemeralBindingTtlMs: number
   readonly #ephemeralBySession = new Map<string, EphemeralTurnBinding[]>()
   readonly #selectedTokenBySession = new Map<string, string | null>()
@@ -651,6 +658,8 @@ export class ClinMeshProviderRegistry {
     serverDefault?: ServerDefaultLlmConfig
     injectedChatCompletions?: JsonChatCompletionsProvider
     modelUsage?: ModelUsageMeterPort
+    deploymentPolicy?: DeploymentPolicyGuard
+    credentials?: ServerCredentialStorePort
     mockTokensPerSecond?: number
     mockResponder?: CustomMockResponder
     localProviders?: LocalCliProviderDiscoveryOptions
@@ -660,6 +669,8 @@ export class ClinMeshProviderRegistry {
     this.#serverDefault = options.serverDefault
     this.#injectedChatCompletions = options.injectedChatCompletions
     this.#modelUsage = options.modelUsage
+    this.#deploymentPolicy = options.deploymentPolicy
+    this.#credentials = options.credentials
     this.#customMockResponder = options.mockResponder
     this.#localProviders = new LocalCliProviderStore(options.localProviders ?? { enabled: false })
     this.#ssrfGuard = createByokSsrfGuard({
@@ -804,11 +815,18 @@ export class ClinMeshProviderRegistry {
   }
 
   get localProvidersEnabled(): boolean {
+    if (this.#deploymentPolicy !== undefined && !this.#deploymentPolicy.isAllowed('local-cli-credentials')) {
+      return false
+    }
     return this.#localProviders.enabled
   }
 
   getCatalog(options: { force?: boolean; includeLocalProviders?: boolean } = {}): LlmProviderCatalogResponse {
-    if (options.includeLocalProviders === false || !this.#localProviders.enabled) {
+    if (
+      options.includeLocalProviders === false
+      || !this.#localProviders.enabled
+      || (this.#deploymentPolicy !== undefined && !this.#deploymentPolicy.isAllowed('local-cli-credentials'))
+    ) {
       return {
         discoveryEnabled: false,
         scannedAt: new Date().toISOString(),
@@ -842,6 +860,7 @@ export class ClinMeshProviderRegistry {
     role: LlmAgentRole,
     headers?: Headers | Record<string, string | undefined>,
     options: {
+      actorId?: string
       injectedInvocation?: () => Promise<string>
       defaultModelOverride?: string
       allowLocalProviders?: boolean
@@ -866,6 +885,7 @@ export class ClinMeshProviderRegistry {
     }
 
     if (parsed.mode === 'local' && parsed.localProviderId !== undefined) {
+      this.#deploymentPolicy?.assertAllowed('local-cli-credentials')
       if (options.allowLocalProviders === false || !this.#localProviders.enabled) return null
       const runtime = this.#localProviders.resolveModelRuntime(parsed.localProviderId, parsed.modelId)
       if (runtime === null) return null
@@ -875,6 +895,7 @@ export class ClinMeshProviderRegistry {
           return lower === 'authorization' || lower === 'x-api-key'
         }))
       if (!hasAuth) return null
+      this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl: runtime.baseUrl })
       return {
         internalProviderId: INTERNAL_PROVIDER_IDS.local,
         publicProvider: runtime.providerId,
@@ -891,8 +912,17 @@ export class ClinMeshProviderRegistry {
       }
     }
 
-    if (parsed.apiKey !== undefined) {
-      const publicProvider: Exclude<LlmProviderKind, 'mock'> = parsed.provider ?? 'openai-compatible'
+    const candidateByokProvider: Exclude<LlmProviderKind, 'mock'> = parsed.provider ?? 'openai-compatible'
+    const storedByok = parsed.apiKey === undefined && options.actorId !== undefined && this.#credentials !== undefined
+      ? this.#credentials.getLlmCredential(options.actorId, candidateByokProvider)
+      : undefined
+    const effectiveByokKey = parsed.apiKey ?? storedByok?.apiKey
+
+    if (effectiveByokKey !== undefined) {
+      this.#deploymentPolicy?.assertAllowed('byok-model-keys')
+      const publicProvider = candidateByokProvider
+      const effectiveBaseUrl = parsed.baseUrl ?? storedByok?.baseUrl ?? defaultBaseUrlForProvider(publicProvider)
+      this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl: effectiveBaseUrl })
       const modelId = parsed.modelId ?? (
         publicProvider === 'anthropic'
           ? 'claude-sonnet-4-5'
@@ -906,8 +936,8 @@ export class ClinMeshProviderRegistry {
         modelId,
         thinkingLevel,
         thinkingMode,
-        baseUrl: parsed.baseUrl ?? defaultBaseUrlForProvider(publicProvider),
-        apiKey: parsed.apiKey,
+        baseUrl: effectiveBaseUrl,
+        apiKey: effectiveByokKey,
         isMock: false,
         isInjected: false,
         isByok: true,
@@ -936,6 +966,10 @@ export class ClinMeshProviderRegistry {
         if (parsed.baseUrl !== undefined && !isSameConfiguredBaseUrl(parsed.baseUrl, this.#serverDefault.baseUrl)) {
           return null
         }
+        this.#deploymentPolicy?.assertLlmEndpointAllowed({
+          baseUrl: this.#serverDefault.baseUrl,
+          isRegisteredServerDefault: true,
+        })
         return {
           internalProviderId: internalProviderIdFor(publicProvider),
           publicProvider,
@@ -1308,6 +1342,7 @@ export class ClinMeshProviderRegistry {
     }
 
     if (effectiveMode === 'local') {
+      this.#deploymentPolicy?.assertAllowed('local-cli-credentials')
       if (options.allowLocalProviders === false || !this.#localProviders.enabled) {
         return {
           ok: false,
@@ -1340,6 +1375,7 @@ export class ClinMeshProviderRegistry {
           message: `未找到可用的本地 CLI 凭证（${localProviderId}），请检查本机 ~/.pi、~/.claude 或 ~/.codex 配置。`,
         }
       }
+      this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl: runtime.baseUrl })
       const probeSessionId = `probe-local:${Date.now()}:${Math.random().toString(36).slice(2)}`
       const usage = buildProbeUsage(probeSessionId, false)
       const config: ResolvedTurnConfig = {
@@ -1437,13 +1473,19 @@ export class ClinMeshProviderRegistry {
       : 'openai-compatible'
     const callerApiKey = parsedHeaders.apiKey?.trim()
     const hasCallerApiKey = callerApiKey !== undefined && callerApiKey.length > 0
-    const requestedBaseUrl = request.baseUrl?.trim() || parsedHeaders.baseUrl?.trim() || undefined
+    const storedCredential = !hasCallerApiKey && options.usageActor !== undefined && this.#credentials !== undefined
+      ? this.#credentials.getLlmCredential(options.usageActor.actorId, liveProvider)
+      : undefined
+    const isByok = hasCallerApiKey || storedCredential !== undefined
+    const requestedBaseUrl = request.baseUrl?.trim() || parsedHeaders.baseUrl?.trim() || storedCredential?.baseUrl?.trim() || undefined
 
     let apiKey: string | undefined
     let baseUrl: string
-    if (hasCallerApiKey) {
-      apiKey = callerApiKey
+    if (isByok) {
+      this.#deploymentPolicy?.assertAllowed('byok-model-keys')
+      apiKey = hasCallerApiKey ? callerApiKey : storedCredential!.apiKey
       baseUrl = requestedBaseUrl ?? defaultBaseUrlForProvider(liveProvider)
+      this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl })
     } else if (liveProvider === this.#serverDefault?.provider && this.#serverDefault.apiKey.trim().length > 0) {
       if (requestedBaseUrl !== undefined && !isSameConfiguredBaseUrl(requestedBaseUrl, this.#serverDefault.baseUrl)) {
         return {
@@ -1455,11 +1497,22 @@ export class ClinMeshProviderRegistry {
           message: '使用自定义 Base URL 时必须同时提供对应的 API Key，不能复用服务端默认密钥。',
         }
       }
+      this.#deploymentPolicy?.assertLlmEndpointAllowed({
+        baseUrl: this.#serverDefault.baseUrl,
+        isRegisteredServerDefault: true,
+      })
       apiKey = this.#serverDefault.apiKey
       baseUrl = this.#serverDefault.baseUrl
     } else {
       apiKey = undefined
-      baseUrl = defaultBaseUrlForProvider(liveProvider)
+      baseUrl = requestedBaseUrl ?? defaultBaseUrlForProvider(liveProvider)
+      if (this.#deploymentPolicy !== undefined && !this.#deploymentPolicy.isLlmEndpointAllowed({ baseUrl })) {
+        throw new DeploymentPolicyError({
+          policyKey: 'external-llm',
+          worldMode: this.#deploymentPolicy.worldMode,
+          message: '调用院外大模型已被部署策略关闭，仅允许访问服务端登记的院内推理端点。',
+        })
+      }
     }
 
     if (apiKey === undefined || apiKey.trim().length === 0) {
@@ -1485,7 +1538,7 @@ export class ClinMeshProviderRegistry {
       }
     }
     const probeSessionId = `probe:${Date.now()}:${Math.random().toString(36).slice(2)}`
-    const usage = buildProbeUsage(probeSessionId, hasCallerApiKey)
+    const usage = buildProbeUsage(probeSessionId, isByok)
     const config: ResolvedTurnConfig = {
       internalProviderId: internalProviderIdFor(liveProvider),
       publicProvider: liveProvider,
@@ -1496,7 +1549,7 @@ export class ClinMeshProviderRegistry {
       apiKey,
       isMock: false,
       isInjected: false,
-      isByok: hasCallerApiKey,
+      isByok,
       role: 'assistant',
       ...(usage === undefined ? {} : { usage }),
     }

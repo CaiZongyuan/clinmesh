@@ -118,6 +118,7 @@ describe('Node.js server configuration', () => {
       imagingCatalogDirectory: defaultImagingCatalogDirectory,
       llmAllowPrivateHosts: [],
       localCliProvidersEnabled: false,
+      onPremLlmEndpoints: [],
       pathologyAssetDirectory: defaultPathologyAssetDirectory,
       pathologyCatalogDirectory: defaultPathologyCatalogDirectory,
       port: 51868,
@@ -132,9 +133,15 @@ describe('Node.js server configuration', () => {
       CLINMESH_DEMO_PASSWORD: 'Synthetic-password-2026!',
       CLINMESH_LOCAL_CLI_PROVIDERS: 'true',
       CLINMESH_LLM_ALLOW_PRIVATE_HOSTS: 'localhost:11434, 10.0.0.0/8',
+      CLINMESH_ON_PREM_LLM_ENDPOINTS: 'http://10.10.0.20:8000/v1, http://vllm.local/v1',
+      CLINMESH_CREDENTIAL_MASTER_KEY: 'master-key-with-at-least-32-characters-01',
+      CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS: 'previous-key-with-at-least-32-characters-00',
     }, '/clinmesh-config-test-isolated')).toMatchObject({
       localCliProvidersEnabled: true,
       llmAllowPrivateHosts: ['localhost:11434', '10.0.0.0/8'],
+      onPremLlmEndpoints: ['http://10.10.0.20:8000/v1', 'http://vllm.local/v1'],
+      credentialMasterKey: 'master-key-with-at-least-32-characters-01',
+      credentialMasterKeyPrevious: 'previous-key-with-at-least-32-characters-00',
     })
     expect(defaultImagingCatalogDirectory).toMatch(/[\\/]data[\\/]imaging$/)
     expect(defaultImagingAssetDirectory).toMatch(/[\\/]\.data[\\/]imaging-assets$/)

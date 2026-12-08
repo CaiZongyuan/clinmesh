@@ -3,8 +3,10 @@ import {
   assemblyProfileUpdateResultSchema,
   assemblyProfileViewSchema,
   assemblyRestartResultSchema,
+  capabilityMatrixResponseSchema,
   catalogAssetsResponseSchema,
   catalogSyncResponseSchema,
+  deploymentPolicyResponseSchema,
   healthResponseSchema,
   installedPackRecordSchema,
   packListViewSchema,
@@ -17,11 +19,14 @@ import {
   remotePushResponseSchema,
   remotesListResponseSchema,
   remoteTestResultSchema,
+  updateDeploymentPolicyResponseSchema,
   type AssemblyProfileUpdateResult,
   type AssemblyProfileView,
   type AssemblyRestartResult,
+  type CapabilityMatrixResponse,
   type CatalogAssetRecord,
   type ClinMeshModuleId,
+  type DeploymentPolicyResponse,
   type DiscoveredPackRecord,
   type InstalledPackRecord,
   type PackKind,
@@ -31,11 +36,15 @@ import {
   type RemotePushResponse,
   type RemoteTestResult,
   type RemoteUpsertInput,
+  type UpdateDeploymentPolicyRequest,
+  type UpdateDeploymentPolicyResponse,
 } from './schemas.ts'
 
 export const dataGovernanceQueryKeys = {
   all: ['data-governance'] as const,
   assemblyProfile: ['data-governance', 'assembly-profile'] as const,
+  deploymentPolicy: ['data-governance', 'deployment-policy'] as const,
+  capabilities: ['runtime', 'capabilities'] as const,
   packs: (scope?: string) => ['data-governance', 'packs', scope ?? 'all'] as const,
   catalogAssets: ['data-governance', 'catalog-assets'] as const,
   remotes: ['data-governance', 'remotes'] as const,
@@ -44,6 +53,29 @@ export const dataGovernanceQueryKeys = {
 
 export function getAssemblyProfile(signal?: AbortSignal): Promise<AssemblyProfileView> {
   return apiGet('/api/assembly/v1/profile', assemblyProfileViewSchema, signal)
+}
+
+export function getDeploymentPolicy(signal?: AbortSignal): Promise<DeploymentPolicyResponse> {
+  return apiGet('/api/his/v1/admin/deployment-policy', deploymentPolicyResponseSchema, signal)
+}
+
+export function updateDeploymentPolicy(
+  input: UpdateDeploymentPolicyRequest,
+  idempotencyKey: string,
+): Promise<UpdateDeploymentPolicyResponse> {
+  return apiMutation(
+    '/api/his/v1/admin/deployment-policy',
+    updateDeploymentPolicyResponseSchema,
+    input,
+    {
+      method: 'PUT',
+      idempotencyKey,
+    },
+  )
+}
+
+export function getRuntimeCapabilitiesMatrix(signal?: AbortSignal): Promise<CapabilityMatrixResponse> {
+  return apiGet('/api/assembly/v1/capabilities', capabilityMatrixResponseSchema, signal)
 }
 
 export function updateAssemblyProfile(input: {

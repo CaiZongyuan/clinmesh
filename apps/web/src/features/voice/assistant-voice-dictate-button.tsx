@@ -17,7 +17,7 @@ export function useAssistantDictation({
   disabled,
   onAppendTranscript,
 }: UseAssistantDictationOptions) {
-  const { config } = useVoiceConfig()
+  const { config, policyDisabled } = useVoiceConfig()
   const settings = useVoiceSettings()
 
   const capture = useVoiceCapture({
@@ -25,6 +25,7 @@ export function useAssistantDictation({
     locale: zh ? 'zh-CN' : 'en-US',
     deviceId: settings.selectedDeviceId,
     disabled,
+    policyDisabled,
     onFinal: onAppendTranscript,
   })
 

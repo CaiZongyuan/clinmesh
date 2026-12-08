@@ -96,6 +96,7 @@ export interface UseVoiceCaptureOptions {
   resetKey?: string | undefined
   deviceId?: string | undefined
   disabled?: boolean | undefined
+  policyDisabled?: boolean | undefined
   onFinal: (text: string) => void
   onSpeechStart?: (() => void) | undefined
 }
@@ -234,6 +235,17 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
   }, [])
 
   const startWebSpeech = useCallback((mode: VoiceCaptureMode) => {
+    if (options.policyDisabled) {
+      setNeedsBailianConfig(false)
+      setError(
+        zh
+          ? '云语音与浏览器内置语音识别已被部署策略关闭。'
+          : 'Cloud voice and browser speech recognition are closed by deployment policy.',
+      )
+      setStatus('idle')
+      setActiveMode(null)
+      return
+    }
     const Ctor = getBrowserSpeechRecognitionCtor()
     if (Ctor === null) {
       setNeedsBailianConfig(true)
@@ -388,9 +400,20 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
       teardownAll('idle')
       setError(formatVoiceErrorMessage(startErr, zh))
     }
-  }, [teardownAll, zh])
+  }, [options.policyDisabled, teardownAll, zh])
 
   const startParaformer = useCallback(async (mode: VoiceCaptureMode) => {
+    if (options.policyDisabled) {
+      setNeedsBailianConfig(false)
+      setError(
+        zh
+          ? '云语音与浏览器内置语音识别已被部署策略关闭。'
+          : 'Cloud voice and browser speech recognition are closed by deployment policy.',
+      )
+      setStatus('idle')
+      setActiveMode(null)
+      return
+    }
     const token = sessionTokenRef.current + 1
     sessionTokenRef.current = token
     holdModeRef.current = mode
@@ -422,14 +445,12 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
 
     ws.onopen = () => {
       if (sessionTokenRef.current !== token) return
-      const apiKey = settings.apiKey.trim()
       const workspace = settings.workspace.trim()
       ws.send(JSON.stringify({
         type: 'start',
         mode,
         sampleRate: VOICE_SAMPLE_RATE,
         languageHints: ['zh', 'en'],
-        ...(apiKey.length > 0 ? { apiKey } : {}),
         ...(workspace.length > 0 ? { workspace } : {}),
       }))
       void startPcm16Capture({
@@ -505,8 +526,15 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
         return
       }
       if (msg.type === 'error') {
-        const isConfigIssue = msg.code === 'VOICE_PROVIDER_UNCONFIGURED' || msg.code === 'VOICE_UPSTREAM_AUTH_FAILED'
-        handleFailure(msg.message, msg.code === 'VOICE_PROVIDER_UNCONFIGURED', isConfigIssue)
+        const isPolicyBlocked = msg.code === 'DEPLOYMENT_POLICY_DISABLED'
+        const isConfigIssue = !isPolicyBlocked && (
+          msg.code === 'VOICE_PROVIDER_UNCONFIGURED' || msg.code === 'VOICE_UPSTREAM_AUTH_FAILED'
+        )
+        handleFailure(
+          msg.message,
+          !isPolicyBlocked && !options.policyDisabled && msg.code === 'VOICE_PROVIDER_UNCONFIGURED',
+          isConfigIssue,
+        )
       }
     }
 
@@ -524,20 +552,40 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
         onFinalRef.current(trailing)
       }
     }
-  }, [refreshDevicesAfterPermission, startWebSpeech, teardownAll, zh])
+  }, [options.policyDisabled, refreshDevicesAfterPermission, startWebSpeech, teardownAll, zh])
 
   const startContinuous = useCallback(async () => {
     if (options.disabled) return
+    if (options.policyDisabled) {
+      teardownAll('idle')
+      setNeedsBailianConfig(false)
+      setError(
+        zh
+          ? '云语音与浏览器内置语音识别已被部署策略关闭。'
+          : 'Cloud voice and browser speech recognition are closed by deployment policy.',
+      )
+      return
+    }
     teardownAll('idle')
     if (sttProviderRef.current === 'paraformer-realtime-v2') {
       await startParaformer('continuous')
     } else {
       startWebSpeech('continuous')
     }
-  }, [options.disabled, startParaformer, startWebSpeech, teardownAll])
+  }, [options.disabled, options.policyDisabled, startParaformer, startWebSpeech, teardownAll, zh])
 
   const beginHold = useCallback(async () => {
     if (options.disabled) return
+    if (options.policyDisabled) {
+      teardownAll('idle')
+      setNeedsBailianConfig(false)
+      setError(
+        zh
+          ? '云语音与浏览器内置语音识别已被部署策略关闭。'
+          : 'Cloud voice and browser speech recognition are closed by deployment policy.',
+      )
+      return
+    }
     teardownAll('idle')
     holdStartedAtRef.current = Date.now()
     onSpeechStartRef.current?.()
@@ -546,7 +594,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     } else {
       startWebSpeech('hold')
     }
-  }, [options.disabled, startParaformer, startWebSpeech, teardownAll])
+  }, [options.disabled, options.policyDisabled, startParaformer, startWebSpeech, teardownAll, zh])
 
   const cancelHold = useCallback((reason?: string) => {
     if (holdModeRef.current !== 'hold') return

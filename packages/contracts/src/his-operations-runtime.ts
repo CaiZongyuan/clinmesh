@@ -1,4 +1,9 @@
 import {
+  deploymentPolicyResponseSchema,
+  updateDeploymentPolicyRequestSchema,
+  updateDeploymentPolicyResponseSchema,
+} from './runtime-assembly.ts'
+import {
   clinicalPromptBundleSchema,
   clinicalPromptDismissResponseSchema,
   inpatientClinicalPromptDismissInputSchema,
@@ -2224,6 +2229,25 @@ const rawOperationRuntimeDefinitions = [
     },
     input: adminDiseasePackActivateInputSchema,
     output: diseasePackActivationGateResponseSchema,
+  },
+  {
+    id: 'admin.deployment-policy.read',
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/admin/deployment-policy',
+    },
+    input: emptyInputSchema,
+    output: deploymentPolicyResponseSchema,
+  },
+  {
+    id: 'admin.deployment-policy.update',
+    http: {
+      method: 'PUT',
+      path: '/api/his/v1/admin/deployment-policy',
+      encodeBody: (raw: unknown) => updateDeploymentPolicyRequestSchema.parse(raw),
+    },
+    input: updateDeploymentPolicyRequestSchema,
+    output: updateDeploymentPolicyResponseSchema,
   },
   {
     id: 'registration.synthetic-case.start-inpatient',

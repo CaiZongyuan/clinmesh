@@ -7,6 +7,7 @@ import { z } from 'zod'
 import {
   CommandConflictError,
   CommandReceiptNotFoundError,
+  DeploymentPolicyError,
   ExpectedVersionConflictError,
   FhirRepositoryError,
   WorkspaceContextError,
@@ -24,6 +25,19 @@ function identityErrorResponse(context: Context, error: unknown) {
   }
   if (error instanceof IdentityError || error instanceof CommandReceiptNotFoundError) {
     return context.json(apiErrorBody(context, error.code, error.message), error.status)
+  }
+  if (error instanceof DeploymentPolicyError) {
+    const base = apiErrorBody(context, error.code, error.message)
+    return context.json({
+      ...base,
+      error: {
+        ...base.error,
+        details: {
+          policyKey: error.policyKey,
+          worldMode: error.worldMode,
+        },
+      },
+    }, error.status)
   }
   if (
     error instanceof CommandConflictError

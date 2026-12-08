@@ -89,7 +89,16 @@ pnpm guidelines:sync -- --check
 
 ### AI 模型（内置临床助手与虚拟患者问诊）
 
-- **前端直配、本地模型白名单与本地 CLI 发现**：登录后在“设置 → 模型与服务商”选择 `openai-compatible`、`anthropic`、`gemini`、`mock` 或本机已安装的 `pi` / `claude` / `codex` CLI 模型源，并直接点击测试连通性；个人 API Key 仅保存在浏览器本地并通过请求头转发，不写入服务端数据库。内置 SSRF 护栏默认拦截 `localhost`、`127.0.0.1`、私有内网 IP 及明文 `http://`（触发 `LLM_SSRF_BLOCKED`）；若需对接本机 Ollama / vLLM 或局域网模型网关，须在 `.env` 显式配置白名单（逗号分隔的 `host`、`host:port`、`*.domain` 或 IPv4/IPv6 CIDR，如 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS=localhost:11434,10.0.0.0/8`）并重启 Server。宿主机本地 CLI 发现默认关闭（`CLINMESH_LOCAL_CLI_PROVIDERS=false`），在 `.env` 显式配置 `CLINMESH_LOCAL_CLI_PROVIDERS=true` 后即向当前实例的全部已登录岗位（门诊医生、住院医生、患者自由问诊与管理员）开放，凭证仅留在服务端回合内存中。
+- **前端直配、服务端加密凭据、本地模型白名单与本地 CLI 发现**：登录后在“设置 → 模型与服务商”选择 `openai-compatible`、`anthropic`、`gemini`、`mock` 或本机已安装的 `pi` / `claude` / `codex` CLI 模型源，并直接点击测试连通性；前端录入的个人模型与语音 API Key 不再保存在浏览器 `localStorage` / `sessionStorage`（升级启动时自动清理历史密钥），而是经 AES-256-GCM 加密写入服务端独立凭据文件（默认 `.data/server-credentials.enc.json`，不写入业务 SQLite 与 `runtime-assembly.json`）。内置 SSRF 护栏默认拦截 `localhost`、`127.0.0.1`、私有内网 IP 及明文 `http://`（触发 `LLM_SSRF_BLOCKED`）；若需对接本机 Ollama / vLLM 或局域网模型网关，须在 `.env` 显式配置白名单（逗号分隔的 `host`、`host:port`、`*.domain` 或 IPv4/IPv6 CIDR，如 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS=localhost:11434,10.0.0.0/8`）并重启 Server；在关闭 `deploymentPolicy.externalLlm` 时，可通过 `CLINMESH_ON_PREM_LLM_ENDPOINTS` 登记允许访问的院内推理端点。宿主机本地 CLI 发现默认关闭（`CLINMESH_LOCAL_CLI_PROVIDERS=false`），同时受 `deploymentPolicy.localCliCredentials` 控制（`sandbox` 仅开发模式默认开启，`live` 默认关闭），凭证仅留在服务端回合内存中。
+- **服务端凭据主密钥与密钥轮换**：凭据文件使用环境变量 `CLINMESH_CREDENTIAL_MASTER_KEY`（至少 32 字符）派生加密密钥。`sandbox` 模式未配置时会自动在运行数据目录生成权限 `0600` 的 `.data/.dev-credential-master-key`；`live` 模式必须通过环境变量提供主密钥，否则需要解密凭据的模块拒绝启动（`CREDENTIAL_MASTER_KEY_REQUIRED`）。轮换主密钥时：先将新密钥配置到 `CLINMESH_CREDENTIAL_MASTER_KEY`、旧密钥保留在 `CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS`（服务期间按 `keyVersion` 解密旧条目并用新密钥加密新写入），随后执行重加密命令并移除旧密钥：
+
+```sh
+CLINMESH_CREDENTIAL_MASTER_KEY="<新主密钥>" \
+CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS="<旧主密钥>" \
+pnpm credentials:reencrypt -- --file .data/server-credentials.enc.json
+```
+
+若配置的主密钥与密文文件不匹配，服务端与 CLI 均返回确定性错误 `CREDENTIAL_MASTER_KEY_MISMATCH`，不会静默覆盖或丢弃既有凭据。
 - **服务端默认配置（`.env`）**：在 `.env` 配置 OpenAI 兼容端点作为默认后端模型源（`baseURL` 须填包含 `/v1` 的实际 API 根路径；`CLINMESH_AI_BASE_URL`、`CLINMESH_AI_API_KEY`、`CLINMESH_AI_BRIEF_MODEL` 与 `CLINMESH_AI_INVESTIGATION_MODEL` **四项必须同时配置**，缺项或仅填 `CLINMESH_AI_CONSULTATION_MODEL` 会导致启动校验失败；单次生成默认超时 60 秒，`CLINMESH_AI_TIMEOUT_MS` 可在 `100`–`600000` 间覆盖）：
 
 ```dotenv
