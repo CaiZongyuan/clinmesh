@@ -820,7 +820,7 @@ function extractSourceAnchors(rootDir: string): MechanismSourceAnchor[] {
       layer: 'http-identity',
       label: 'HTTP 统一错误映射与状态码分层',
       symbol: 'handleAppError()',
-      path: 'apps/server/src/app.ts',
+      path: 'apps/server/src/http/app-runtime-handlers.ts',
       needle: 'function handleAppError(',
       responsibility: '将 CommandConflictError、ExpectedVersionConflictError、WorkspaceContextError 统一映射为 409；将 CommandReceiptNotFoundError 映射为 404；屏蔽内部堆栈与 SQL。',
       docRef: 'docs/architecture/security-and-reliability.md#可观测性',
