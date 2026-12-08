@@ -44,16 +44,24 @@ function mapFhirMedicationRequestToItem(
   const id = safeString(resource.id)
   if (id === undefined) return undefined
   const rawStatus = safeString(resource.status)
-  const status: MedicationListItem['status'] = withdrawnIds.has(id)
-    ? 'cancelled'
-    : rawStatus === 'active'
-      || rawStatus === 'on-hold'
-      || rawStatus === 'completed'
-      || rawStatus === 'stopped'
-      || rawStatus === 'cancelled'
-      || rawStatus === 'entered-in-error'
-      ? rawStatus
-      : 'active'
+  if (rawStatus === 'draft') return undefined
+  let status: MedicationListItem['status']
+  if (withdrawnIds.has(id)) {
+    status = 'cancelled'
+  } else if (rawStatus === 'ended') {
+    status = 'completed'
+  } else if (
+    rawStatus === 'active'
+    || rawStatus === 'on-hold'
+    || rawStatus === 'completed'
+    || rawStatus === 'stopped'
+    || rawStatus === 'cancelled'
+    || rawStatus === 'entered-in-error'
+  ) {
+    status = rawStatus
+  } else {
+    return undefined
+  }
 
   const medication = typeof resource.medication === 'object' && resource.medication !== null
     ? resource.medication as {

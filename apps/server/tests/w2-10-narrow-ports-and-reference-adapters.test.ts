@@ -2138,7 +2138,7 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       })
     }
 
-    // Completed temporary inpatient medication order MUST be excluded from active default snapshot
+    // Completed temporary inpatient medication order & unsigned draft prescription MUST be excluded from active default snapshot
     runtime.fhir.create(scope, {
       resourceType: 'MedicationRequest',
       id: 'med-completed-temp',
@@ -2147,6 +2147,24 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       subject: { reference: `Patient/${patient.id}` },
       medication: { concept: { coding: [{ code: 'TEMP-DONE', display: '已执行临时医嘱' }] } },
       authoredOn: '2026-12-08T09:00:00.000Z',
+    })
+    runtime.fhir.create(scope, {
+      resourceType: 'MedicationRequest',
+      id: 'med-unsigned-draft',
+      status: 'draft',
+      intent: 'order',
+      subject: { reference: `Patient/${patient.id}` },
+      medication: { concept: { coding: [{ code: 'DRAFT-RX', display: '未签发处方草稿' }] } },
+      authoredOn: '2026-12-08T09:05:00.000Z',
+    })
+    runtime.fhir.create(scope, {
+      resourceType: 'MedicationRequest',
+      id: 'med-ended-order',
+      status: 'ended',
+      intent: 'order',
+      subject: { reference: `Patient/${patient.id}` },
+      medication: { concept: { coding: [{ code: 'ENDED-RX', display: '已结束长期医嘱' }] } },
+      authoredOn: '2026-12-08T09:10:00.000Z',
     })
 
     const medPort = runtime.moduleHost.ports.resolve(MEDICATION_LIST_PORT)
@@ -2174,7 +2192,10 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
     })
     expect(withStopped.status).toBe('ready')
     if (withStopped.status === 'ready') {
-      expect(withStopped.data.medications).toHaveLength(107)
+      // 1 active + 105 stopped + 1 completed + 1 ended (mapped to completed) = 108; unsigned draft is ALWAYS excluded
+      expect(withStopped.data.medications).toHaveLength(108)
+      expect(withStopped.data.medications.some(m => m.medicationOrderId === 'med-unsigned-draft')).toBe(false)
+      expect(withStopped.data.medications.find(m => m.medicationOrderId === 'med-ended-order')?.status).toBe('completed')
     }
 
     // Internal provider explicitly rejects unsupported historical `asOf` queries rather than mislabeling current state
