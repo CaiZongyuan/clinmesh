@@ -362,7 +362,16 @@ export class LaboratoryServicePublisher {
     readonly models?: LaboratoryPublisherModelBindingPort
     readonly modelUsageControlFailure?: (error: unknown) => unknown
     readonly provider?: JsonChatCompletionsProvider
-  }): void {
+  } | undefined): void {
+    if (options === undefined) {
+      this.#canResume = () => true
+      this.#isModelTaskOutcomeUnknown = () => false
+      this.#model = undefined
+      this.#models = undefined
+      this.#modelUsageControlFailure = () => undefined
+      this.#provider = undefined
+      return
+    }
     if (options.canResume !== undefined) this.#canResume = options.canResume
     if (options.isModelTaskOutcomeUnknown !== undefined) this.#isModelTaskOutcomeUnknown = options.isModelTaskOutcomeUnknown
     if (options.model !== undefined) this.#model = options.model

@@ -223,6 +223,7 @@ export {
   ModuleLoaderError,
   OptionalModuleLoader,
   clinMeshModuleIdSchema,
+  createDisabledPortProxy,
   createLazyOptionalPortProxy,
   getClinMeshModuleCatalogEntry,
   isClinMeshModuleId,

@@ -1,9 +1,5 @@
 import type { GuidelineCorpus } from '../../infrastructure/sqlite/guideline-corpus.ts'
-import {
-  createAttachablePort,
-  ModuleDisabledError,
-  type ModuleDefinition,
-} from '../../kernel/index.ts'
+import type { ModuleDefinition } from '../../kernel/index.ts'
 import {
   AGENT_RUNTIME_PORT,
   type VisibleCaseReader,
@@ -22,7 +18,6 @@ import {
 } from '../hospital-catalog/index.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
 import { LAKEHOUSE_PORT } from '../lakehouse/ports.ts'
-import { OUTPATIENT_PORT, type OutpatientPort } from '../outpatient/ports.ts'
 import { AgentMirageService } from './application/agent-mirage-service.ts'
 import { createAgentMirageRouter } from './http/routes.ts'
 import { AGENT_MIRAGE_PORT, type AgentMiragePort } from './ports.ts'
@@ -47,7 +42,7 @@ const AGENT_MIRAGE_MODULE_METADATA = {
   optionalConsumes: ['lakehouse'],
   ownedTables: [] as readonly string[],
   providesPorts: [AGENT_MIRAGE_PORT],
-  consumesPorts: [IDENTITY_PORT, DATA_GOVERNANCE_PORT, AGENT_RUNTIME_PORT],
+  consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT, DATA_GOVERNANCE_PORT, AGENT_RUNTIME_PORT],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
 export function createAgentMirageModule(options: CreateAgentMirageModuleOptions = {}): ModuleDefinition {
@@ -60,16 +55,6 @@ export function createAgentMirageModule(options: CreateAgentMirageModuleOptions 
 
       let service: AgentMirageService
       let caseSimulationRef: CaseSimulationPort | undefined
-      const attachableOutpatient = createAttachablePort<OutpatientPort>(
-        new Proxy({} as OutpatientPort, {
-          get(_target, prop) {
-            if (typeof prop === 'symbol') return undefined
-            return () => {
-              throw new ModuleDisabledError(OUTPATIENT_PORT.id, 'outpatient', 'Outpatient module is disabled')
-            }
-          },
-        }),
-      )
 
       if (options.agentMirage !== undefined) {
         service = options.agentMirage
@@ -259,22 +244,45 @@ export function createAgentMirageModule(options: CreateAgentMirageModuleOptions 
           : undefined
       ))
 
-      context.ports.register(AGENT_MIRAGE_PORT, service, {
-        providerModuleId: 'agent-mirage',
-      })
-      context.mountRoutes('/', createAgentMirageRouter({
-        identity,
-        agentMirage: service,
-      }))
-      agentRuntime.attachMirageBridge?.(service)
-      options.onAttach?.(service)
+      let mirageBridgeAttached = false
+      let hostAttached = false
+      try {
+        context.ports.register(AGENT_MIRAGE_PORT, service, {
+          providerModuleId: 'agent-mirage',
+        })
+        context.mountRoutes('/', createAgentMirageRouter({
+          identity,
+          agentMirage: service,
+        }))
+        agentRuntime.attachMirageBridge?.(service)
+        mirageBridgeAttached = true
+        options.onAttach?.(service)
+        hostAttached = true
+      } catch (error) {
+        if (hostAttached) {
+          try {
+            options.onDetach?.()
+          } catch {
+            // Preserve registration error while unwinding partial attachment.
+          }
+        }
+        if (mirageBridgeAttached) {
+          try {
+            agentRuntime.attachMirageBridge?.(undefined)
+          } catch {
+            // Preserve registration error while unwinding partial attachment.
+          }
+        }
+        try {
+          service.close()
+        } catch {
+          // Preserve registration error while unwinding partial attachment.
+        }
+        throw error
+      }
 
       return {
         link(linkContext) {
-          const outpatient = linkContext.ports.tryResolve(OUTPATIENT_PORT)
-          if (outpatient !== undefined) {
-            attachableOutpatient.attach(outpatient)
-          }
           caseSimulationRef = linkContext.ports.tryResolve(CASE_SIMULATION_PORT)
           service.attachLakehouseResolver(() => linkContext.ports.tryResolve(LAKEHOUSE_PORT))
         },
@@ -292,7 +300,6 @@ export function createAgentMirageModule(options: CreateAgentMirageModuleOptions 
           }
         },
         shutdown: () => {
-          attachableOutpatient.detach()
           caseSimulationRef = undefined
           try {
             agentRuntime.attachMirageBridge?.(undefined)

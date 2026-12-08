@@ -19,6 +19,7 @@ const LAKEHOUSE_MODULE_METADATA = {
   tier: 'optional',
   worlds: ['sandbox', 'live'],
   requires: ['data-governance'],
+  optionalConsumes: ['agent-runtime'],
   ownedTables: [] as readonly string[],
   providesPorts: [LAKEHOUSE_PORT],
   consumesPorts: [IDENTITY_PORT, DATA_GOVERNANCE_PORT],

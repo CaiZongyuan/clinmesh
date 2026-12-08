@@ -1489,6 +1489,15 @@ export function createProductionHisToolsBundle(
       callers: isHisOperationCallableFromCodeExecution(op) ? ['model', 'tools'] : ['model'],
       replay: op.risk === 'read' ? 'safe' : 'unsafe',
       execute: async (rawArgs, api: ToolExecutionApi<JsonValue, ApprovalCheckpoint>, context) => {
+        if (!isOperationActive(op)) {
+          return {
+            isError: true,
+            output: [{
+              type: 'text',
+              text: `MODULE_DISABLED: 操作 ${op.id} 所属模块 "${op.ownerModule}" 当前未启用，不可调用。`,
+            }],
+          }
+        }
         const auth = options.getAuthContext(api.conversationId)
         if (auth !== undefined) {
           try {

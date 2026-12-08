@@ -16,6 +16,7 @@ import {
   OutpatientRegistrationService,
   OutpatientWorkflowContext,
 } from '../../src/modules/outpatient/index.ts'
+import { PharmacyRepository } from '../../src/modules/pharmacy/index.ts'
 import { allocateRegistrationNumber } from '../../src/infrastructure/sqlite/registration-numbering.ts'
 import { applyMigrations, openClinMeshDatabase } from '../../src/infrastructure/sqlite/database.ts'
 import { FhirRepository } from '../../src/infrastructure/sqlite/fhir-repository.ts'
@@ -40,8 +41,12 @@ export async function prepareLegacyPaymentCutover(prepared: Awaited<ReturnType<t
     new WorkspaceRepository(database).install({ ...scope, scenarioId: 'candidate-fever-outpatient-v3', workspaceName: '合成支付切换验收医院' })
     const fhir = new FhirRepository(database)
     const commands = new CommandExecutor(database, fhir)
+    const pharmacyRepoForScenario = new PharmacyRepository(database)
     new ScenarioService(database, fhir, commands, syntheticNhsaMedicationProductSnapshot,
-      syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot).ensureInitialEpoch(scope)
+      syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot, {
+        seedEpochInventoryLots: (workspaceId, epoch, lots) =>
+          pharmacyRepoForScenario.seedEpochInventoryLots(workspaceId, epoch, lots),
+      }).ensureInitialEpoch(scope)
     await new IdentityService(database, { authBaseUrl: prepared.options.authBaseUrl, authSecret: prepared.options.authSecret,
       commands, trustedOrigins: prepared.options.trustedOrigins }).seedSyntheticAccounts({ password: prepared.password, workspaceId: scope.workspaceId })
     const profiles = new SyntheticPatientProfileRepository(database), cases = new SyntheticCaseRepository(database)
@@ -122,6 +127,7 @@ export async function prepareLegacyPaymentCutover(prepared: Awaited<ReturnType<t
       pharmacy: {} as never,
       tokenSecret: prepared.options.cursorSecret,
     })
+    outpatientCtx.attachPorts({ hasBilling: false, hasDiagnostics: false })
     const started = new OutpatientRegistrationService({
       context: outpatientCtx,
       caseSources: new OutpatientCaseSourceService(outpatientCtx),

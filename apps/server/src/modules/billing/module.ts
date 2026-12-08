@@ -1,6 +1,6 @@
 import {
   KERNEL_MODEL_EXECUTION_PORT,
-  ModuleDisabledError,
+  createDisabledPortProxy,
   getTableOwnership,
   getTablesByOwner,
   type ActorContext,
@@ -114,14 +114,7 @@ const BILLING_MODULE_METADATA = {
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
 function createDisabledInpatientContextProxy(): BillingInpatientContextPort {
-  return new Proxy({} as BillingInpatientContextPort, {
-    get(_target, prop) {
-      if (typeof prop === 'symbol') return undefined
-      return () => {
-        throw new ModuleDisabledError(`billing.inpatientContext.${String(prop)}`, 'inpatient')
-      }
-    },
-  })
+  return createDisabledPortProxy<BillingInpatientContextPort>('billing.inpatientContext', 'inpatient')
 }
 
 export function createBillingModule(options: CreateBillingModuleOptions): ModuleDefinition {

@@ -500,7 +500,7 @@ function recordMissingConsumerAudit(
   const operation = event.outcome === 'routed-external'
     ? 'outbox.missing-consumer.routed-external'
     : 'outbox.missing-consumer.acknowledged-ignored'
-  commands.recordAuditEvent(
+  commands.recordAuditEventInCurrentTransaction(
     actor,
     operation,
     {
@@ -775,7 +775,9 @@ export async function createClinMeshRuntime(
           ...(preBootProfile?.paymentGatePolicy === undefined ? {} : { paymentGatePolicy: preBootProfile.paymentGatePolicy }),
           ...(preBootProfile?.capabilityBindings === undefined ? {} : { capabilityBindings: preBootProfile.capabilityBindings }),
           ...(preBootProfile?.activatedPacks === undefined ? {} : { activatedPacks: preBootProfile.activatedPacks }),
-          ...(preBootProfile?.lastKnownGood === undefined ? {} : { lastKnownGood: preBootProfile.lastKnownGood }),
+          ...(!sliceMode && preBootProfile?.lastKnownGood !== undefined
+            ? { lastKnownGood: preBootProfile.lastKnownGood }
+            : {}),
           ...clockOptions,
         })
 

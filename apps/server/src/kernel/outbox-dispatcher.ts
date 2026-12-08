@@ -19,6 +19,19 @@ export interface OutboxHandlerInput {
 
 export interface OutboxHandlerResult {
   status: OutboxCompletion
+  /**
+   * Optional missing-consumer audit metadata emitted atomically inside
+   * `OutboxRepository.complete()`'s `BEGIN IMMEDIATE` transaction when a
+   * multi-purpose handler acknowledges an event whose optional downstream
+   * consumer module is disabled.
+   */
+  readonly missingConsumerAudit?: {
+    readonly strategy: OutboxMissingConsumerStrategy
+    readonly consumerModuleId: string
+    readonly externalPortKey?: string
+    readonly outcome: 'routed-external' | 'acknowledged-ignored'
+    readonly reason: string
+  } | undefined
 }
 
 export type OutboxHandler = (input: OutboxHandlerInput) => Promise<OutboxHandlerResult>
@@ -343,8 +356,26 @@ export class OutboxDispatcher {
     }
     const handler = this.#handlers[claim.kind]
     let completion: OutboxHandlerResult
+    let pendingMissingConsumerAudit: OutboxMissingConsumerAuditEvent | undefined
     if (handler !== undefined) {
       completion = await handler(input).catch(() => ({ status: 'retryable-failed' as const }))
+      if (completion.status === 'completed' && completion.missingConsumerAudit !== undefined) {
+        pendingMissingConsumerAudit = {
+          eventId: claim.eventId,
+          kind: claim.kind,
+          workspaceId: claim.workspaceId,
+          epoch: claim.epoch,
+          scenarioRunId: claim.scenarioRunId,
+          correlationId: claim.correlationId,
+          strategy: completion.missingConsumerAudit.strategy,
+          consumerModuleId: completion.missingConsumerAudit.consumerModuleId,
+          ...(completion.missingConsumerAudit.externalPortKey === undefined
+            ? {}
+            : { externalPortKey: completion.missingConsumerAudit.externalPortKey }),
+          outcome: completion.missingConsumerAudit.outcome,
+          reason: completion.missingConsumerAudit.reason,
+        }
+      }
     } else {
       const policy = this.#missingConsumerPolicyLookup?.(claim.kind)
       if (policy === undefined) {
@@ -355,7 +386,7 @@ export class OutboxDispatcher {
         if (externalHandler !== undefined) {
           completion = await externalHandler(input).catch(() => ({ status: 'retryable-failed' as const }))
           if (completion.status === 'completed') {
-            this.#emitMissingConsumerAudit({
+            pendingMissingConsumerAudit = {
               eventId: claim.eventId,
               kind: claim.kind,
               workspaceId: claim.workspaceId,
@@ -367,10 +398,10 @@ export class OutboxDispatcher {
               ...(policy.externalPortKey === undefined ? {} : { externalPortKey: policy.externalPortKey }),
               outcome: 'routed-external',
               reason: policy.reason,
-            })
+            }
           }
         } else {
-          this.#emitMissingConsumerAudit({
+          pendingMissingConsumerAudit = {
             eventId: claim.eventId,
             kind: claim.kind,
             workspaceId: claim.workspaceId,
@@ -382,11 +413,11 @@ export class OutboxDispatcher {
             ...(policy.externalPortKey === undefined ? {} : { externalPortKey: policy.externalPortKey }),
             outcome: 'acknowledged-ignored',
             reason: `${policy.reason} (external port "${policy.externalPortKey ?? 'none'}" unconnected; acknowledged without retry backlog)`,
-          })
+          }
           completion = { status: 'completed' as const }
         }
       } else {
-        this.#emitMissingConsumerAudit({
+        pendingMissingConsumerAudit = {
           eventId: claim.eventId,
           kind: claim.kind,
           workspaceId: claim.workspaceId,
@@ -398,7 +429,7 @@ export class OutboxDispatcher {
           ...(policy.externalPortKey === undefined ? {} : { externalPortKey: policy.externalPortKey }),
           outcome: 'acknowledged-ignored',
           reason: policy.reason,
-        })
+        }
         completion = { status: 'completed' as const }
       }
     }
@@ -406,15 +437,12 @@ export class OutboxDispatcher {
       maxRetryDelayMs: this.#maxRetryDelayMs,
       maxAttempts: this.#maxAttempts,
       now: this.#now(),
+      onBeforeCommit: pendingMissingConsumerAudit !== undefined && this.#onMissingConsumerAudit !== undefined
+        ? () => {
+            this.#onMissingConsumerAudit?.(pendingMissingConsumerAudit)
+          }
+        : undefined,
       retryDelayMs: this.#retryDelayMs,
     })
-  }
-
-  #emitMissingConsumerAudit(event: OutboxMissingConsumerAuditEvent): void {
-    try {
-      this.#onMissingConsumerAudit?.(event)
-    } catch {
-      // Never convert an acknowledged missing-consumer policy audit write error into an infinite retry loop.
-    }
   }
 }

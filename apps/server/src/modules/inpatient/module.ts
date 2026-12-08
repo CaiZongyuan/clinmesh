@@ -142,6 +142,7 @@ const INPATIENT_MODULE_METADATA = {
     'billing',
     'outpatient',
   ],
+  optionalConsumes: ['drg-cn', 'agent-runtime'],
   ownedTables: INPATIENT_OWNED_TABLES,
   providesPorts: [
     INPATIENT_PORT,
@@ -828,52 +829,24 @@ export function createInpatientModule(options: CreateInpatientModuleOptions = {}
         inpatient: service,
       }))
 
-      context.outbox.declareMissingConsumerPolicy({
-        kind: 'inpatient.drg.followup',
-        ownerModuleId: 'inpatient',
-        consumerModuleId: 'drg-cn',
-        strategy: 'ack-and-audit-ignored',
-        reason: 'Optional module drg-cn is disabled; DRG followup outbox events are acknowledged and audited without retry backlog',
-      })
-
-      context.outbox.register({
-        kind: 'inpatient.drg.agent.analyze',
-        schema: z.unknown(),
-        ownerModuleId: 'inpatient',
-        handler: async event => {
-          if (options.onDrgAgentAnalyze !== undefined) {
-            return options.onDrgAgentAnalyze(event)
-          }
-          const exec = modelExecutionRef
-          if (exec === undefined) {
-            return { status: 'completed' as const }
-          }
-          const modelOptions: InpatientModelExecutionOptions = {
-            bindModel: exec.bindModel,
-            deferOnError: exec.deferOnError,
-            createMeteringUnavailableError: exec.createMeteringUnavailableError,
-            isOutcomeUnknown: exec.isOutcomeUnknown,
-            usageControlFailure: exec.usageControlFailure,
-            isWorkspaceContextError: error => error instanceof WorkspaceContextError,
-            provider: exec.recoverableChatCompletions ?? exec.provider,
-            model: exec.recommendationModel ?? exec.model,
-            signal: exec.createRecommendationSignal?.() ?? AbortSignal.timeout(120_000),
-          }
-          const payload = z.object({ taskId: z.string() }).safeParse(event.payload)
-          if (payload.success) {
-            if (service.ownsSurgeryRequestReasonTask(event.workspaceId, event.epoch, payload.data.taskId)) {
-              return service.processSurgeryRequestReasonEvent(event, modelOptions)
-            }
-            if (service.ownsIntraoperativeReviewTask(event.workspaceId, event.epoch, payload.data.taskId)) {
-              return service.processIntraoperativeReviewEvent(event, modelOptions)
-            }
-          }
-          if (drgBridgeRef?.processDrgAgentEvent === undefined) {
-            return { status: 'completed' as const }
-          }
-          return drgBridgeRef.processDrgAgentEvent(event, modelOptions)
+      context.outbox.declareMissingConsumerPolicies([
+        {
+          kind: 'inpatient.drg.followup',
+          ownerModuleId: 'inpatient',
+          consumerModuleId: 'drg-cn',
+          strategy: 'ack-and-audit-ignored',
+          reason: 'Optional module drg-cn is disabled; DRG followup outbox events are acknowledged and audited without retry backlog',
         },
-      })
+        {
+          kind: 'inpatient.drg.agent.analyze',
+          ownerModuleId: 'inpatient',
+          consumerModuleId: 'agent-runtime',
+          strategy: 'ack-and-audit-ignored',
+          reason: 'Module agent-runtime is disabled; inpatient DRG/surgery agent analysis outbox events are acknowledged and audited without retry backlog',
+        },
+      ])
+
+      let unregisterDrgAgentOutbox: (() => void) | undefined
 
       return {
         link(linkContext) {
@@ -885,6 +858,63 @@ export function createInpatientModule(options: CreateInpatientModuleOptions = {}
           inpatientCatalogSearch?.attachReadRoleGuard((actor: ActorContext, roles: readonly string[]) => {
             service.assertReadRole(actor, roles)
           })
+
+          if (options.onDrgAgentAnalyze !== undefined || modelExecutionRef !== undefined) {
+            unregisterDrgAgentOutbox = linkContext.outbox.register({
+              kind: 'inpatient.drg.agent.analyze',
+              schema: z.unknown(),
+              ownerModuleId: 'inpatient',
+              handler: async event => {
+                if (options.onDrgAgentAnalyze !== undefined) {
+                  return options.onDrgAgentAnalyze(event)
+                }
+                const exec = modelExecutionRef
+                if (exec === undefined) {
+                  return {
+                    status: 'completed' as const,
+                    missingConsumerAudit: {
+                      consumerModuleId: 'agent-runtime',
+                      strategy: 'ack-and-audit-ignored' as const,
+                      outcome: 'acknowledged-ignored' as const,
+                      reason: 'Module agent-runtime is disabled; inpatient DRG/surgery agent analysis outbox events are acknowledged and audited without retry backlog',
+                    },
+                  }
+                }
+                const modelOptions: InpatientModelExecutionOptions = {
+                  bindModel: exec.bindModel,
+                  deferOnError: exec.deferOnError,
+                  createMeteringUnavailableError: exec.createMeteringUnavailableError,
+                  isOutcomeUnknown: exec.isOutcomeUnknown,
+                  usageControlFailure: exec.usageControlFailure,
+                  isWorkspaceContextError: error => error instanceof WorkspaceContextError,
+                  provider: exec.recoverableChatCompletions ?? exec.provider,
+                  model: exec.recommendationModel ?? exec.model,
+                  signal: exec.createRecommendationSignal?.() ?? AbortSignal.timeout(120_000),
+                }
+                const payload = z.object({ taskId: z.string() }).safeParse(event.payload)
+                if (payload.success) {
+                  if (service.ownsSurgeryRequestReasonTask(event.workspaceId, event.epoch, payload.data.taskId)) {
+                    return service.processSurgeryRequestReasonEvent(event, modelOptions)
+                  }
+                  if (service.ownsIntraoperativeReviewTask(event.workspaceId, event.epoch, payload.data.taskId)) {
+                    return service.processIntraoperativeReviewEvent(event, modelOptions)
+                  }
+                }
+                if (drgBridgeRef?.processDrgAgentEvent === undefined) {
+                  return {
+                    status: 'completed' as const,
+                    missingConsumerAudit: {
+                      consumerModuleId: 'drg-cn',
+                      strategy: 'ack-and-audit-ignored' as const,
+                      outcome: 'acknowledged-ignored' as const,
+                      reason: 'Optional module drg-cn is disabled; DRG explanation agent outbox events are acknowledged and audited without retry backlog',
+                    },
+                  }
+                }
+                return drgBridgeRef.processDrgAgentEvent(event, modelOptions)
+              },
+            })
+          }
         },
         healthCheck: () => ({
           ok: true,
@@ -895,6 +925,9 @@ export function createInpatientModule(options: CreateInpatientModuleOptions = {}
           },
         }),
         shutdown: () => {
+          unregisterDrgAgentOutbox?.()
+          unregisterDrgAgentOutbox = undefined
+          inpatientCatalogSearch?.attachReadRoleGuard(undefined)
           service.attachDrgBridge(undefined)
           drgBridgeRef = undefined
           drgOrderReviewRef = undefined

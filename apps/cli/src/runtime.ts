@@ -94,8 +94,13 @@ export function createRuntimeDependencies(options: RuntimeOptions = {}): CliDepe
     return { serverUrl, token }
   }
 
+  const defaultProfile = !agentContext && env.CLINMESH_PROFILE !== undefined && env.CLINMESH_PROFILE.trim().length > 0
+    ? env.CLINMESH_PROFILE.trim()
+    : undefined
+
   return {
     authMode: agentContext ? 'agent' : 'human',
+    ...(defaultProfile === undefined ? {} : { defaultProfile }),
     fetch,
     profiles,
     async readActiveOperations(readOptions) {

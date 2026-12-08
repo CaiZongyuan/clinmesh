@@ -14,6 +14,7 @@ import { ScenarioService } from '../src/modules/case-simulation/index.ts'
 import { PciCaseSource } from '../src/modules/case-simulation/index.ts'
 import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../src/modules/hospital-catalog/index.ts'
+import { PharmacyRepository } from '../src/modules/pharmacy/index.ts'
 import { SyntheticCaseRepository } from '../src/infrastructure/sqlite/synthetic-case-repository.ts'
 import { SyntheticPatientProfileRepository } from '../src/infrastructure/sqlite/synthetic-patient-profile-repository.ts'
 import { PatientPersonaRepository } from '../src/infrastructure/sqlite/patient-persona-repository.ts'
@@ -247,7 +248,10 @@ describe('explicit synthetic payment cutover', () => {
     const fhir = new FhirRepository(db), commands = new CommandExecutor(db, fhir)
     const context = { workspaceId: 'workspace-demo', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1', actorId: 'synthetic-cutover-administrator', roleCode: 'administrator' }
     const scenarios = new ScenarioService(db, fhir, commands, syntheticNhsaMedicationProductSnapshot,
-      syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot)
+      syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot, {
+        seedEpochInventoryLots: (workspaceId, epoch, lots) =>
+          new PharmacyRepository(db).seedEpochInventoryLots(workspaceId, epoch, lots),
+      })
     const install = scenarios.install({ context, kind: 'candidate', idempotencyKey: 'preserved-scenario-install' })
     const receipts = db.driver.prepare("SELECT * FROM command_receipt WHERE operation IN ('scenario.install','synthetic-case.pci-source.prepare') ORDER BY operation").all()
     expect(receipts).toHaveLength(2)

@@ -274,7 +274,7 @@ export class ClinicalPromptCardService {
     })
   }
 
-  setInpatient(inpatient: ClinicalPromptCardInpatientHost): void {
+  setInpatient(inpatient: ClinicalPromptCardInpatientHost | undefined): void {
     this.#inpatient = inpatient
   }
 

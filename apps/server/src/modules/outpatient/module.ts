@@ -2,6 +2,7 @@ import { allocateRegistrationNumber } from '../../infrastructure/sqlite/registra
 import { WorkspaceRepository } from '../../infrastructure/sqlite/workspace-repository.ts'
 import {
   AuditQuery,
+  createDisabledPortProxy,
   getTablesByOwner,
   KERNEL_MODEL_EXECUTION_PORT,
   ModuleDisabledError,
@@ -43,6 +44,7 @@ import {
   PHARMACY_PORT,
   type PharmacyPort,
 } from '../pharmacy/ports.ts'
+import { ConsultationReplyAttempts } from './application/consultation-reply-attempts.ts'
 import { DoctorRecommendationsService } from './application/doctor-recommendations-service.ts'
 import { OutpatientCaseSourceService } from './application/outpatient-case-source-service.ts'
 import { OutpatientClinicalDocumentService } from './application/outpatient-clinical-document-service.ts'
@@ -107,19 +109,7 @@ const OUTPATIENT_MODULE_METADATA = {
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
 function createUnlinkedPortPlaceholder<T extends object>(token: PortToken<T>): T {
-  return new Proxy({} as T, {
-    get(_target, property) {
-      if (typeof property === 'symbol') return undefined
-      if (property === 'then') return undefined
-      return () => {
-        throw new ModuleDisabledError(
-          token.id,
-          token.owner,
-          `Outpatient optional port "${token.id}" (owned by "${token.owner ?? 'unknown'}") is disabled or not linked`,
-        )
-      }
-    },
-  })
+  return createDisabledPortProxy<T>(token.id, token.owner)
 }
 
 function createOutpatientSubjectResolver(
@@ -493,6 +483,11 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         },
       })
 
+      const replyAttempts = new ConsultationReplyAttempts(
+        consultations,
+        externalContext,
+        { reconcileOnConstruct: false },
+      )
       const outpatient = new OutpatientService({
         context: workflowContext,
         caseSources,
@@ -502,6 +497,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         diagnoses: diagnosisService,
         clinicalDocuments,
         recommendations,
+        replyAttempts,
       })
 
       context.ports.register(OUTPATIENT_PORT, outpatient, { providerModuleId: 'outpatient' })
@@ -700,6 +696,10 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
             billing: linkContext.optionalPort(BILLING_PORT),
             cds: linkContext.optionalPort(CDS_PORT),
             diagnostics: linkContext.optionalPort(DIAGNOSTICS_PORT),
+            hasBilling: linkContext.ports.tryResolve(BILLING_PORT) !== undefined,
+            hasCds: linkContext.ports.tryResolve(CDS_PORT) !== undefined,
+            hasDiagnostics: linkContext.ports.tryResolve(DIAGNOSTICS_PORT) !== undefined,
+            hasPharmacy: linkContext.ports.tryResolve(PHARMACY_PORT) !== undefined,
             pharmacy: linkContext.optionalPort(PHARMACY_PORT),
           })
           inpatientPeer = linkContext.ports.tryResolve(OUTPATIENT_INPATIENT_PEER_PORT)
@@ -727,6 +727,9 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
             })
           }
           linkOutpatientHooks(linkContext, outpatient)
+        },
+        start() {
+          replyAttempts.reconcileInterrupted()
         },
         healthCheck: () => ({
           ok: true,

@@ -1,7 +1,7 @@
 import type { GuidelineCorpus } from '../../infrastructure/sqlite/guideline-corpus.ts'
 import {
   AuditQuery,
-  ModuleDisabledError,
+  createDisabledPortProxy,
   getTablesByOwner,
   type ModuleDefinition,
 } from '../../kernel/index.ts'
@@ -77,14 +77,7 @@ const CDS_MODULE_METADATA = {
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
 function createDisabledCdsPeerProxy<T extends object>(portName: string, moduleId: string): T {
-  return new Proxy({} as T, {
-    get(_target, prop) {
-      if (typeof prop === 'symbol') return undefined
-      return () => {
-        throw new ModuleDisabledError(`${portName}.${String(prop)}`, moduleId)
-      }
-    },
-  })
+  return createDisabledPortProxy<T>(portName, moduleId)
 }
 
 export function createCdsModule(options: CreateCdsModuleOptions = {}): ModuleDefinition {
@@ -370,6 +363,7 @@ export function createCdsModule(options: CreateCdsModuleOptions = {}): ModuleDef
           }
         },
         shutdown() {
+          promptCardsRef?.setInpatient(undefined)
           diagnosticsPeerRef = undefined
           pharmacyPeerRef = undefined
           outpatientPeerRef = undefined

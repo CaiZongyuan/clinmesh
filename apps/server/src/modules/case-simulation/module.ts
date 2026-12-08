@@ -1,9 +1,9 @@
 import {
   createAttachablePort,
+  createDisabledPortProxy,
   createEpochClockStateStore,
   getTablesByOwner,
   KERNEL_MODEL_EXECUTION_PORT,
-  ModuleDisabledError,
   VirtualBusinessClock,
   WorkspaceRepository,
   type ModuleDefinition,
@@ -50,7 +50,9 @@ import {
   type PatientPersonaResponderPort,
 } from '../outpatient/ports.ts'
 import {
+  PHARMACY_PORT,
   PHARMACY_SIMULATION_POLICY_PORT,
+  type PharmacyPort,
   type PharmacySimulationPolicyPort,
 } from '../pharmacy/ports.ts'
 import { CaseSimulationService } from './application/case-simulation-service.ts'
@@ -157,18 +159,7 @@ const CASE_SIMULATION_MODULE_METADATA = {
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
 function createDisabledPortPlaceholder<T extends object>(portId: string, moduleId: string): T {
-  return new Proxy({} as T, {
-    get(_target, prop) {
-      if (typeof prop === 'symbol') return undefined
-      return () => {
-        throw new ModuleDisabledError(
-          portId,
-          moduleId,
-          `Case simulation requires module "${moduleId}" for "${String(prop)}"`,
-        )
-      }
-    },
-  })
+  return createDisabledPortProxy<T>(portId, moduleId)
 }
 
 export function createCaseSimulationModule(
@@ -299,6 +290,7 @@ export function createCaseSimulationModule(
 
       let outpatientEnabled = false
       let inpatientEnabled = false
+      let pharmacyRef: PharmacyPort | undefined
 
       const investigation = new InvestigationService({
         ai: attachableAi.port,
@@ -343,6 +335,9 @@ export function createCaseSimulationModule(
           hospitalCatalog,
           ...(hospitalCatalogRepo === undefined ? {} : { hospitalCatalogRepository: hospitalCatalogRepo }),
           scenarioRepository: scenarioRepo,
+          seedEpochInventoryLots: (workspaceId, epoch, lots) => {
+            pharmacyRef?.seedEpochInventoryLots?.(workspaceId, epoch, lots)
+          },
           workspaceRepository: workspaceRepo,
           ...(initialReferenceReleaseId === undefined ? {} : { referenceReleaseId: initialReferenceReleaseId }),
           replaySyntheticCases: input => {
@@ -569,11 +564,15 @@ export function createCaseSimulationModule(
 
       let diagnosticsRef: DiagnosticsPort | undefined
       let unregisterOutbox: Array<() => void> = []
+      let unregisterPersonaWaitingReader: (() => void) | undefined
 
       return {
         link(linkContext) {
           outpatientEnabled = linkContext.isModuleEnabled('outpatient')
           inpatientEnabled = linkContext.isModuleEnabled('inpatient')
+          pharmacyRef = linkContext.isModuleEnabled('pharmacy')
+            ? linkContext.ports.tryResolve(PHARMACY_PORT)
+            : undefined
           attachableOutpatient.attach(linkContext.optionalPort(OUTPATIENT_PORT))
           attachableInpatient.attach(linkContext.optionalPort(INPATIENT_PORT))
 
@@ -591,7 +590,9 @@ export function createCaseSimulationModule(
               modelUsageControlFailure: error => modelExec.usageControlFailure(error),
               contextStatus: actor => identity.modelTaskContextStatus(actor),
             })
-            modelExec.registerPersonaWaitingReader?.(workspaceId => caseSimulation.listActivePersonaJobIds(workspaceId))
+            unregisterPersonaWaitingReader = modelExec.registerPersonaWaitingReader?.(
+              workspaceId => caseSimulation.listActivePersonaJobIds(workspaceId),
+            )
           }
 
           clinicalEvidence.attachExternalVisibleHistoryReader(
@@ -640,6 +641,8 @@ export function createCaseSimulationModule(
           },
         }),
         shutdown: () => {
+          unregisterPersonaWaitingReader?.()
+          unregisterPersonaWaitingReader = undefined
           for (const unregister of unregisterOutbox) unregister()
           unregisterOutbox = []
           clinicalEvidence.attachExternalVisibleHistoryReader(undefined)
@@ -649,6 +652,7 @@ export function createCaseSimulationModule(
           attachableOutpatient.detach()
           attachableInpatient.detach()
           attachableAi.detach()
+          pharmacyRef = undefined
           diagnosticsRef = undefined
         },
       }

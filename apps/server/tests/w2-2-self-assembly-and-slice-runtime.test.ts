@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,6 +15,10 @@ import {
   CommandExecutor,
   ModuleDisabledError,
   ModuleGraphError,
+  ModuleHost,
+  OptionalModuleLoader,
+  createDefaultRuntimeAssemblyProfile,
+  type ModuleDefinition,
   type OutboxHandlerInput,
 } from '../src/kernel/index.ts'
 import {
@@ -31,7 +35,8 @@ import {
   type PrivateClinicalOperatorsPort,
 } from '../src/modules/clinical-evidence/index.ts'
 import { CANONICAL_MODULE_CATALOG } from '../src/modules/data-governance/index.ts'
-import { OUTPATIENT_PORT } from '../src/modules/outpatient/index.ts'
+import { DIAGNOSTIC_SIMULATION_RESOLVER_PORT } from '../src/modules/diagnostics/index.ts'
+import { OUTPATIENT_PORT, PATIENT_PERSONA_RESPONDER_PORT } from '../src/modules/outpatient/index.ts'
 import {
   createClinMeshRuntime,
   type ClinMeshSliceRuntime,
@@ -531,4 +536,570 @@ describe('W2-2: full 17-module self-assembly, slice runtime overload, Outbox mis
     })
     expect(asmCapResp.status, await asmCapResp.clone().text()).toBe(200)
   })
+
+  it('guards all 14 disableable modules with 503 MODULE_DISABLED routes (including agent-runtime & diagnostics extra prefixes) and never resurrects unrequested domain modules on slice safe-mode rollback', async () => {
+    // Part A: Core-only slice -> all 14 non-core modules disabled -> every representative route returns 503 MODULE_DISABLED
+    const coreDb = await makeTempDbPath('clinmesh-w2-2-all-14-guards-')
+    const coreSlice = await createClinMeshRuntime({
+      ...baseSliceOptions(coreDb),
+      assembly: {
+        capabilityScope: 'specialist-lite',
+        enabledModules: ['identity', 'hospital-catalog', 'data-governance'],
+      },
+    })
+    cleanups.push(() => coreSlice.close())
+    expect(coreSlice.bootedModules).toEqual(['identity', 'hospital-catalog', 'data-governance'])
+
+    const adminCookie = await signInSlice(coreSlice, 'admin@demo.clinmesh.local')
+    const guardChecks: ReadonlyArray<readonly [string, string, string]> = [
+      ['clinical-evidence', 'GET', '/api/his/v1/catalogs/disease-packs'],
+      ['cds', 'GET', '/api/his/v1/doctor/cases/case-1/guideline-topics'],
+      ['diagnostics (imaging-assets)', 'GET', '/api/sim/v1/admin/imaging-assets/nonexistent'],
+      ['diagnostics (pathology-assets)', 'GET', '/api/sim/v1/admin/pathology-assets/nonexistent'],
+      ['diagnostics (examination-services)', 'GET', '/api/his/v1/doctor/cases/case-1/examination-services'],
+      ['pharmacy', 'GET', '/api/his/v1/pharmacy/queue'],
+      ['billing', 'GET', '/api/his/v1/billing/cases/case-1'],
+      ['drg-cn', 'GET', '/api/his/v1/inpatient/admissions/adm-1/drg/review'],
+      ['outpatient', 'GET', '/api/his/v1/doctor/queue'],
+      ['inpatient', 'GET', '/api/his/v1/inpatient/admissions'],
+      ['case-simulation (scenario)', 'GET', '/api/sim/v1/scenario-runs/current'],
+      ['case-simulation (synthetic-cases)', 'GET', '/api/sim/v1/admin/synthetic-cases/case-1'],
+      ['agent-runtime (capabilities)', 'GET', '/api/agents/capabilities'],
+      ['agent-runtime (model-usage)', 'GET', '/api/model-usage/summary'],
+      ['agent-runtime (artifacts root)', 'GET', '/api/artifacts'],
+      ['agent-runtime (artifacts item)', 'GET', '/api/artifacts/art-1'],
+      ['agent-runtime (open-artifact)', 'GET', '/api/open-artifact/status'],
+      ['agent-runtime (evaluation)', 'POST', '/api/his/v1/evaluation/agent-output-score'],
+      ['voice', 'GET', '/api/voice/config'],
+      ['fhir-interop', 'GET', '/fhir/R5/metadata'],
+      ['lakehouse', 'GET', '/api/data/v1/lakehouse/status'],
+      ['agent-mirage', 'GET', '/api/agent/mirage/v1/status'],
+    ]
+    for (const [label, method, path] of guardChecks) {
+      const resp = await coreSlice.app.request(path, {
+        method,
+        headers: { cookie: adminCookie },
+      })
+      expect(resp.status, `${label} (${method} ${path}) must return 503 MODULE_DISABLED`).toBe(503)
+      expect(await resp.json()).toMatchObject({ error: { code: 'MODULE_DISABLED' } })
+    }
+    const mountedPrefixes = coreSlice.moduleHost.disabledRouteGuards.map(g => `${g.moduleId}:${g.prefix}`)
+    expect(mountedPrefixes).toContain('agent-runtime:/api/model-usage/*')
+    expect(mountedPrefixes).toContain('agent-runtime:/api/artifacts')
+    expect(mountedPrefixes).toContain('agent-runtime:/api/open-artifact/*')
+    expect(mountedPrefixes).toContain('diagnostics:/api/sim/v1/admin/imaging-assets/*')
+
+    // Part B: Slice safe-mode rollback must NEVER resurrect unrequested domain modules from persisted lastKnownGood
+    const rollbackDir = await mkdtemp(join(tmpdir(), 'clinmesh-w2-2-slice-rollback-'))
+    cleanups.push(() => rm(rollbackDir, { recursive: true, force: true }))
+    const rollbackProfilePath = join(rollbackDir, 'runtime-assembly.json')
+    const fullWithLastKnownGood = createDefaultRuntimeAssemblyProfile({
+      worldMode: 'sandbox',
+      capabilityScope: 'full-hospital',
+      enabledModules: [
+        'identity',
+        'hospital-catalog',
+        'data-governance',
+        'clinical-evidence',
+        'cds',
+        'billing',
+        'diagnostics',
+        'pharmacy',
+        'outpatient',
+        'inpatient',
+        'case-simulation',
+        'agent-runtime',
+      ],
+      lastKnownGood: {
+        enabledModules: [
+          'identity',
+          'hospital-catalog',
+          'data-governance',
+          'clinical-evidence',
+          'cds',
+          'billing',
+          'diagnostics',
+          'pharmacy',
+          'outpatient',
+          'inpatient',
+          'case-simulation',
+          'agent-runtime',
+        ],
+        verifiedAt: new Date().toISOString(),
+      },
+    })
+    await writeFile(rollbackProfilePath, `${JSON.stringify(fullWithLastKnownGood, null, 2)}\n`, 'utf8')
+
+    const rollbackSlice = await createClinMeshRuntime({
+      ...baseSliceOptions(join(rollbackDir, 'clinmesh.sqlite')),
+      dataGovernance: { runtimeAssemblyPath: rollbackProfilePath },
+      optionalModuleLoaders: {
+        voice: async () => {
+          throw new Error('simulated optional voice failure during slice boot')
+        },
+      },
+      assembly: {
+        capabilityScope: 'specialist-lite',
+        enabledModules: [
+          'identity',
+          'hospital-catalog',
+          'data-governance',
+          'clinical-evidence',
+          'outpatient',
+          'voice',
+        ],
+      },
+    })
+    cleanups.push(() => rollbackSlice.close())
+
+    expect(rollbackSlice.moduleHost.lastBootRollback?.failedModuleId).toBe('voice')
+    expect(rollbackSlice.bootedModules).toEqual([
+      'identity',
+      'hospital-catalog',
+      'data-governance',
+      'clinical-evidence',
+      'outpatient',
+    ])
+    expect(rollbackSlice.bootedModules).not.toContain('inpatient')
+    expect(rollbackSlice.bootedModules).not.toContain('pharmacy')
+    expect(rollbackSlice.bootedModules).not.toContain('billing')
+    expect(rollbackSlice.bootedModules).not.toContain('case-simulation')
+
+    // Part C: Direct ModuleHost.boot with allowDomainSubset + lastKnownGood intersects with validatedDesiredSet
+    const makeStubMod = (
+      id: ModuleDefinition['id'],
+      tier: ModuleDefinition['tier'],
+      layer: ModuleDefinition['layer'],
+    ): ModuleDefinition => ({
+      id,
+      layer,
+      tier,
+      worlds: ['sandbox', 'live'],
+      requires: [],
+      ownedTables: [],
+      register() {},
+    })
+    const directHost = await ModuleHost.boot({
+      allowDomainSubset: true,
+      worldMode: 'sandbox',
+      modules: [
+        makeStubMod('identity', 'core', 1),
+        makeStubMod('hospital-catalog', 'core', 1),
+        makeStubMod('data-governance', 'core', 1),
+        makeStubMod('clinical-evidence', 'domain', 2),
+        makeStubMod('billing', 'domain', 2),
+        makeStubMod('pharmacy', 'domain', 2),
+      ],
+      optionalLoader: new OptionalModuleLoader([
+        ['voice', async () => {
+          throw new Error('direct optional voice boot failure')
+        }],
+      ]),
+      profile: createDefaultRuntimeAssemblyProfile({
+        worldMode: 'sandbox',
+        capabilityScope: 'specialist-lite',
+        enabledModules: ['identity', 'hospital-catalog', 'data-governance', 'clinical-evidence', 'voice'],
+        lastKnownGood: {
+          enabledModules: [
+            'identity',
+            'hospital-catalog',
+            'data-governance',
+            'clinical-evidence',
+            'billing',
+            'pharmacy',
+          ],
+          verifiedAt: new Date().toISOString(),
+        },
+      }),
+    })
+    cleanups.push(() => directHost.shutdown())
+    expect(directHost.lastBootRollback?.failedModuleId).toBe('voice')
+    expect(directHost.bootedModules).toEqual([
+      'data-governance',
+      'hospital-catalog',
+      'identity',
+      'clinical-evidence',
+    ])
+    expect(directHost.bootedModules).not.toContain('billing')
+    expect(directHost.bootedModules).not.toContain('pharmacy')
+  }, 30_000)
+
+  it('exercises real AgentOutputScorerService -> AgentOutputTelemetryPort, verifies DiagnosticSimulationResolverPort & PatientPersonaResponderPort attachment, and covers externalPortKey & inpatient.drg.agent.analyze atomic missing-consumer audit', async () => {
+    const telemetryEvents: AgentOutputTelemetryEvent[] = []
+    const customTelemetry: AgentOutputTelemetryPort = {
+      record(event) {
+        telemetryEvents.push(event)
+      },
+    }
+    const sampleRubric = {
+      items: [
+        {
+          expectedPatterns: ['阿托伐他汀|他汀'],
+          id: 'statin-maintained',
+          labelZh: '他汀治疗维持',
+          omissionPenaltyPoints: 2,
+          positivePoints: 3,
+        },
+      ],
+      packId: 'coronary-cad',
+      rubricId: 'w2-2-telemetry-rubric-v1',
+      taskId: 'followup-review',
+      version: '1.0.0',
+    }
+
+    // 1. Slice WITHOUT case-simulation & WITHOUT outpatient:
+    //    - DiagnosticSimulationResolverPort & PatientPersonaResponderPort are absent
+    //    - Scoring an outpatient case returns 503 MODULE_DISABLED AND records telemetry event
+    const noSimDb = await makeTempDbPath('clinmesh-w2-2-no-sim-telemetry-')
+    const noSimSlice = await createClinMeshRuntime({
+      ...baseSliceOptions(noSimDb),
+      assembly: {
+        capabilityScope: 'specialist-lite',
+        enabledModules: ['identity', 'hospital-catalog', 'clinical-evidence', 'agent-runtime'],
+        externalAdapters: [
+          {
+            token: AGENT_OUTPUT_TELEMETRY_PORT,
+            implementation: customTelemetry,
+            providerModuleId: 'external-telemetry',
+          },
+        ],
+      },
+    })
+    cleanups.push(() => noSimSlice.close())
+
+    expect(noSimSlice.tryResolvePort(DIAGNOSTIC_SIMULATION_RESOLVER_PORT)).toBeUndefined()
+    expect(noSimSlice.tryResolvePort(PATIENT_PERSONA_RESPONDER_PORT)).toBeUndefined()
+
+    const noSimAdminCookie = await signInSlice(noSimSlice, 'admin@demo.clinmesh.local')
+    const disabledScoreResp = await noSimSlice.app.request('/api/his/v1/evaluation/agent-output-score', {
+      method: 'POST',
+      headers: {
+        cookie: noSimAdminCookie,
+        'content-type': 'application/json',
+        origin: 'http://localhost',
+      },
+      body: JSON.stringify({
+        draftFields: { plan: '继续阿托伐他汀治疗。' },
+        draftText: '继续阿托伐他汀治疗。',
+        mode: 'controlled-stream',
+        rubric: sampleRubric,
+        subjectId: 'case-missing-outpatient',
+        subjectKind: 'outpatient',
+      }),
+    })
+    expect(disabledScoreResp.status, await disabledScoreResp.clone().text()).toBe(503)
+    expect(await disabledScoreResp.json()).toMatchObject({ error: { code: 'MODULE_DISABLED' } })
+    expect(telemetryEvents.length).toBeGreaterThan(0)
+    expect(telemetryEvents.at(-1)).toMatchObject({
+      operation: 'evaluation.agent-output-score',
+      outcome: 'failed',
+    })
+
+    // 2. Slice WITH outpatient + clinical-evidence + agent-runtime: real outpatient scoring succeeds & emits telemetry 'success'
+    const okScoreDb = await makeTempDbPath('clinmesh-w2-2-ok-telemetry-')
+    const okSlice = await createClinMeshRuntime({
+      ...baseSliceOptions(okScoreDb),
+      assembly: {
+        capabilityScope: 'specialist-lite',
+        enabledModules: ['identity', 'hospital-catalog', 'clinical-evidence', 'outpatient', 'agent-runtime'],
+        externalAdapters: [
+          {
+            token: AGENT_OUTPUT_TELEMETRY_PORT,
+            implementation: customTelemetry,
+            providerModuleId: 'external-telemetry',
+          },
+        ],
+      },
+    })
+    cleanups.push(() => okSlice.close())
+
+    const registrarCookie = await signInSlice(okSlice, 'registrar@demo.clinmesh.local')
+    const triageCookie = await signInSlice(okSlice, 'triage@demo.clinmesh.local')
+    const doctorCookie = await signInSlice(okSlice, 'doctor@demo.clinmesh.local')
+    const regCatResp = await okSlice.app.request('/api/his/v1/catalogs/registration', {
+      headers: { cookie: registrarCookie },
+    })
+    expect(regCatResp.status).toBe(200)
+    const regCat = registrationCatalogSchema.parse(await regCatResp.json())
+
+    const patResp = await okSlice.app.request('/api/his/v1/patients', {
+      method: 'POST',
+      headers: {
+        cookie: registrarCookie,
+        'content-type': 'application/json',
+        origin: 'http://localhost',
+        'idempotency-key': `w2-2-pat-${randomUUID()}`,
+      },
+      body: JSON.stringify({
+        expectedVersions: {},
+        input: {
+          birthDate: '1975-03-14',
+          gender: 'male',
+          identifier: `SYN-W2-2-${randomUUID().slice(0, 8)}`,
+          name: '合成遥测测试患者',
+        },
+      }),
+    })
+    expect(patResp.status, await patResp.clone().text()).toBe(200)
+    const patBody = await patResp.json() as { data: { patient: { id: string; versionId: string } } }
+
+    const regResp = await okSlice.app.request('/api/his/v1/registrations/actions/register', {
+      method: 'POST',
+      headers: {
+        cookie: registrarCookie,
+        'content-type': 'application/json',
+        origin: 'http://localhost',
+        'idempotency-key': `w2-2-reg-${randomUUID()}`,
+      },
+      body: JSON.stringify({
+        expectedVersions: { [`Patient/${patBody.data.patient.id}`]: patBody.data.patient.versionId },
+        input: {
+          departmentId: regCat.departments[0]!.id,
+          locationId: regCat.locations[0]!.id,
+          patientId: patBody.data.patient.id,
+          visitDate: regCat.virtualDate,
+          visitTypeId: regCat.visitTypes[0]!.id,
+        },
+      }),
+    })
+    expect(regResp.status, await regResp.clone().text()).toBe(200)
+    const regBody = await regResp.json() as { data: { encounterId: string; queueTaskId: string } }
+
+    const triageResp = await okSlice.app.request(
+      `/api/his/v1/encounters/${regBody.data.encounterId}/actions/record-triage`,
+      {
+        method: 'POST',
+        headers: {
+          cookie: triageCookie,
+          'content-type': 'application/json',
+          origin: 'http://localhost',
+          'idempotency-key': `w2-2-tri-${randomUUID()}`,
+        },
+        body: JSON.stringify({
+          expectedVersions: {
+            [`Encounter/${regBody.data.encounterId}`]: '1',
+            [`Task/${regBody.data.queueTaskId}`]: '1',
+          },
+          input: {
+            acuityCode: 'level-3',
+            bloodPressure: { diastolicMmHg: 76, systolicMmHg: 120 },
+            chiefComplaint: '合成门诊随访评测测试',
+            heightCm: 170,
+            oxygenSaturationPct: 99,
+            pulseBpm: 72,
+            respirationBpm: 18,
+            temperatureC: 36.5,
+            weightKg: 68,
+          },
+        }),
+      },
+    )
+    expect(triageResp.status, await triageResp.clone().text()).toBe(200)
+    const triageBody = await triageResp.json() as { data: { doctorTaskId: string; encounterVersion: string } }
+
+    const startResp = await okSlice.app.request(
+      `/api/his/v1/encounters/${regBody.data.encounterId}/actions/start-first-visit`,
+      {
+        method: 'POST',
+        headers: {
+          cookie: doctorCookie,
+          'content-type': 'application/json',
+          origin: 'http://localhost',
+          'idempotency-key': `w2-2-start-${randomUUID()}`,
+        },
+        body: JSON.stringify({
+          expectedVersions: {
+            [`Encounter/${regBody.data.encounterId}`]: triageBody.data.encounterVersion,
+            [`Task/${triageBody.data.doctorTaskId}`]: '1',
+          },
+          input: {},
+        }),
+      },
+    )
+    expect(startResp.status, await startResp.clone().text()).toBe(200)
+
+    const queueResp = await okSlice.app.request('/api/his/v1/doctor/queue', {
+      headers: { cookie: doctorCookie },
+    })
+    expect(queueResp.status).toBe(200)
+    const queueBody = await queueResp.json() as { items: Array<{ caseId: string; encounterId: string }> }
+    const createdCase = queueBody.items.find(item => item.encounterId === regBody.data.encounterId)
+    expect(createdCase).toBeDefined()
+
+    const beforeCount = telemetryEvents.length
+    const okScoreResp = await okSlice.app.request('/api/his/v1/evaluation/agent-output-score', {
+      method: 'POST',
+      headers: {
+        cookie: doctorCookie,
+        'content-type': 'application/json',
+        origin: 'http://localhost',
+      },
+      body: JSON.stringify({
+        draftFields: { plan: '继续口服阿托伐他汀维持降脂治疗。' },
+        draftText: '继续口服阿托伐他汀维持降脂治疗。',
+        mode: 'controlled-stream',
+        rubric: sampleRubric,
+        subjectId: createdCase!.caseId,
+        subjectKind: 'outpatient',
+      }),
+    })
+    expect(okScoreResp.status, await okScoreResp.clone().text()).toBe(200)
+    expect(telemetryEvents.length).toBe(beforeCount + 1)
+    expect(telemetryEvents.at(-1)).toMatchObject({
+      operation: 'evaluation.agent-output-score',
+      outcome: 'success',
+    })
+
+    // 3. Slice WITH case-simulation in sandbox: reverse ports ARE attached
+    const withSimDb = await makeTempDbPath('clinmesh-w2-2-with-sim-ports-')
+    const withSimSlice = await createClinMeshRuntime({
+      ...baseSliceOptions(withSimDb),
+      assembly: {
+        enabledModules: ['identity', 'hospital-catalog', 'data-governance', 'clinical-evidence', 'case-simulation'],
+      },
+    })
+    cleanups.push(() => withSimSlice.close())
+    expect(withSimSlice.tryResolvePort(DIAGNOSTIC_SIMULATION_RESOLVER_PORT)).toBeDefined()
+    expect(withSimSlice.tryResolvePort(PATIENT_PERSONA_RESPONDER_PORT)).toBeDefined()
+
+    // 4. Outbox externalPortKey routing ('service-request-feed') + inpatient.drg.agent.analyze atomic missing-consumer audit
+    const outboxPortKeyDb = await makeTempDbPath('clinmesh-w2-2-outbox-port-key-')
+    const portKeyReceived: OutboxHandlerInput[] = []
+    const portKeySlice = await createClinMeshRuntime({
+      ...baseSliceOptions(outboxPortKeyDb),
+      assembly: {
+        enabledModules: [
+          'identity',
+          'hospital-catalog',
+          'clinical-evidence',
+          'cds',
+          'billing',
+          'diagnostics',
+          'pharmacy',
+          'outpatient',
+          'inpatient',
+        ],
+        externalOutboxHandlers: {
+          'service-request-feed': async (event) => {
+            portKeyReceived.push(event)
+            return { status: 'completed' }
+          },
+        },
+      },
+    })
+    cleanups.push(() => portKeySlice.close())
+
+    expect(portKeySlice.bootedModules).not.toContain('agent-runtime')
+    expect(portKeySlice.bootedModules).not.toContain('drg-cn')
+
+    const exec = new CommandExecutor(portKeySlice.database, new FhirRepository(portKeySlice.database))
+    const feedKey = `evt-port-key-${randomUUID()}`
+    const drgAgentKey = `evt-drg-agent-no-runtime-${randomUUID()}`
+    exec.execute({
+      context: {
+        actorId: 'actor-doctor',
+        epoch: 'epoch-1',
+        roleCode: 'inpatient-doctor',
+        scenarioRunId: 'scenario-run-1',
+        workspaceId: 'workspace-demo',
+      },
+      dataSchema: z.object({ ok: z.boolean() }),
+      expectedVersions: {},
+      idempotencyKey: `idem-${feedKey}`,
+      input: { feedKey, drgAgentKey },
+      operation: 'test.enqueue-port-key-and-drg-agent',
+    }, tx => {
+      tx.enqueue({
+        dedupKey: feedKey,
+        kind: 'laboratory.accept-request',
+        payload: { requestId: 'lab-via-port-key-1' },
+      })
+      tx.enqueue({
+        dedupKey: drgAgentKey,
+        kind: 'inpatient.drg.agent.analyze',
+        payload: { taskId: 'drg-explain-task-1' },
+      })
+      return { data: { ok: true }, effects: [] }
+    })
+
+    await portKeySlice.dispatchPending()
+
+    expect(portKeyReceived).toHaveLength(1)
+    expect(portKeyReceived[0]?.payload).toEqual({ requestId: 'lab-via-port-key-1' })
+
+    const outboxRows = portKeySlice.database.driver.prepare(`
+      SELECT dedup_key, status, attempt FROM outbox_event
+      WHERE dedup_key IN (?, ?)
+      ORDER BY dedup_key ASC
+    `).all(feedKey, drgAgentKey) as Array<{ dedup_key: string; status: string; attempt: number }>
+    expect(outboxRows).toHaveLength(2)
+    for (const row of outboxRows) {
+      expect(row.status).toBe('completed')
+      expect(row.attempt).toBe(1)
+    }
+    const pendingBacklog = (portKeySlice.database.driver.prepare(`
+      SELECT COUNT(*) AS count FROM outbox_event WHERE status != 'completed'
+    `).get() as { count: number }).count
+    expect(pendingBacklog).toBe(0)
+
+    const auditRows = assertAuditChainIntact(portKeySlice)
+    expect(auditRows.some(row => row.operation === 'outbox.missing-consumer.routed-external')).toBe(true)
+    expect(auditRows.some(row => row.operation === 'outbox.missing-consumer.acknowledged-ignored')).toBe(true)
+
+    // 5. Slice WITH inpatient + agent-runtime but WITHOUT drg-cn -> DRG explanation task emits atomic missing-consumer audit (never silent)
+    const noDrgDb = await makeTempDbPath('clinmesh-w2-2-drg-explain-no-drg-')
+    const noDrgSlice = await createClinMeshRuntime({
+      ...baseSliceOptions(noDrgDb),
+      assembly: {
+        enabledModules: [
+          'identity',
+          'hospital-catalog',
+          'clinical-evidence',
+          'cds',
+          'billing',
+          'diagnostics',
+          'pharmacy',
+          'outpatient',
+          'inpatient',
+          'agent-runtime',
+        ],
+      },
+    })
+    cleanups.push(() => noDrgSlice.close())
+    expect(noDrgSlice.bootedModules).toContain('agent-runtime')
+    expect(noDrgSlice.bootedModules).not.toContain('drg-cn')
+
+    const noDrgExec = new CommandExecutor(noDrgSlice.database, new FhirRepository(noDrgSlice.database))
+    const drgExplainKey = `evt-drg-explain-no-drg-${randomUUID()}`
+    noDrgExec.execute({
+      context: {
+        actorId: 'actor-doctor',
+        epoch: 'epoch-1',
+        roleCode: 'inpatient-doctor',
+        scenarioRunId: 'scenario-run-1',
+        workspaceId: 'workspace-demo',
+      },
+      dataSchema: z.object({ ok: z.boolean() }),
+      expectedVersions: {},
+      idempotencyKey: `idem-${drgExplainKey}`,
+      input: { drgExplainKey },
+      operation: 'test.enqueue-drg-explain-without-drg-cn',
+    }, tx => {
+      tx.enqueue({
+        dedupKey: drgExplainKey,
+        kind: 'inpatient.drg.agent.analyze',
+        payload: { taskId: 'drg-explain-unowned-by-surgery-1' },
+      })
+      return { data: { ok: true }, effects: [] }
+    })
+
+    await noDrgSlice.dispatchPending()
+
+    const noDrgRow = noDrgSlice.database.driver.prepare(`
+      SELECT status, attempt FROM outbox_event WHERE dedup_key = ?
+    `).get(drgExplainKey) as { status: string; attempt: number }
+    expect(noDrgRow).toEqual({ status: 'completed', attempt: 1 })
+    const noDrgAudits = assertAuditChainIntact(noDrgSlice)
+    expect(noDrgAudits.some(row => row.operation === 'outbox.missing-consumer.acknowledged-ignored')).toBe(true)
+  }, 45_000)
 })

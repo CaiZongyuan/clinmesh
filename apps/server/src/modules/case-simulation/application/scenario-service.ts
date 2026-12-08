@@ -31,7 +31,7 @@ import {
 } from '../../hospital-catalog/index.ts'
 import { syntheticAccounts } from '../../identity/ports.ts'
 import { seedInpatientEnvironmentFromPorts } from '../../inpatient/index.ts'
-import { PharmacyRepository } from '../../pharmacy/index.ts'
+import type { PharmacySeedInventoryLotInput } from '../../pharmacy/ports.ts'
 import { ScenarioError } from '../domain/errors.ts'
 import {
   investigationLoincCoding,
@@ -295,10 +295,14 @@ export interface ScenarioServiceOptions {
   hospitalCatalog?: HospitalCatalogPort
   hospitalCatalogRepository?: HospitalCatalogRepository
   outboxRepository?: OutboxRepository
-  pharmacyRepository?: PharmacyRepository
   referenceReleaseId?: string
   replaySyntheticCases?: (input: ReplaySyntheticCasesInput) => void
   scenarioRepository?: ScenarioRepository
+  seedEpochInventoryLots?: (
+    workspaceId: string,
+    epoch: string,
+    lots: readonly PharmacySeedInventoryLotInput[],
+  ) => void
   workspaceRepository?: WorkspaceRepository
 }
 
@@ -329,7 +333,9 @@ export class ScenarioService {
   readonly #medicationProducts: readonly ReferenceMedicationProduct[]
   readonly #medicalServices: readonly ReferenceMedicalService[]
   readonly #outboxRepo: OutboxRepository
-  readonly #pharmacyRepo: PharmacyRepository
+  readonly #seedEpochInventoryLots:
+    | ((workspaceId: string, epoch: string, lots: readonly PharmacySeedInventoryLotInput[]) => void)
+    | undefined
   readonly #scenarioRepo: ScenarioRepository
   readonly #valueSetEntries: readonly ReferenceValueSetEntry[]
   readonly #workspaceRepo: WorkspaceRepository
@@ -363,7 +369,7 @@ export class ScenarioService {
     this.#workspaceRepo = options.workspaceRepository ?? new WorkspaceRepository(database)
     this.#outboxRepo = options.outboxRepository ?? new OutboxRepository(database)
     this.#hospitalCatalogRepo = options.hospitalCatalogRepository ?? new HospitalCatalogRepository(database)
-    this.#pharmacyRepo = options.pharmacyRepository ?? new PharmacyRepository(database)
+    this.#seedEpochInventoryLots = options.seedEpochInventoryLots
     this.#baselineSource = options.hospitalCatalog !== undefined
       ? { mode: 'catalog', catalog: options.hospitalCatalog }
       : {
@@ -835,7 +841,7 @@ export class ScenarioService {
             .map(lot => ({ ...lot, lotNumber: lot.lotId }))
         : []),
     ]
-    this.#pharmacyRepo.seedEpochInventoryLots(input.workspaceId, input.epoch, inventory)
+    this.#seedEpochInventoryLots?.(input.workspaceId, input.epoch, inventory)
 
     // Derive inventory lot projections directly in memory (avoids cross-owner SQL join and preserves perf:ci budget).
     const inventoryLots: SeededInventoryLotView[] = inventory

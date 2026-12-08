@@ -8,7 +8,9 @@ import type {
   PharmacyCatalogRow,
   PharmacyDiseasePackRuntimePort,
   PharmacyPort,
+  PharmacySeedInventoryLotInput,
 } from '../ports.ts'
+import type { PharmacyRepository } from '../infra/pharmacy-repository.ts'
 import type { InpatientOrders } from './inpatient-orders.ts'
 import type { OrderSetDraftService } from './order-set-draft-service.ts'
 import type { OutpatientPrescriptionService } from './outpatient-prescription-service.ts'
@@ -17,6 +19,7 @@ export interface PharmacyServiceOptions {
   readonly inpatientOrders: InpatientOrders
   readonly orderSets: OrderSetDraftService
   readonly outpatientPrescriptions: OutpatientPrescriptionService
+  readonly repository?: PharmacyRepository | undefined
 }
 
 /**
@@ -28,15 +31,25 @@ export class PharmacyService implements PharmacyPort {
   readonly #inpatientOrders: InpatientOrders
   readonly #orderSets: OrderSetDraftService
   readonly #outpatientPrescriptions: OutpatientPrescriptionService
+  readonly #repository: PharmacyRepository | undefined
 
   constructor(options: PharmacyServiceOptions) {
     this.#inpatientOrders = options.inpatientOrders
     this.#orderSets = options.orderSets
     this.#outpatientPrescriptions = options.outpatientPrescriptions
+    this.#repository = options.repository
   }
 
   setDiseasePacks(diseasePacks: PharmacyDiseasePackRuntimePort): void {
     this.#orderSets.setDiseasePacks(diseasePacks)
+  }
+
+  seedEpochInventoryLots(
+    workspaceId: string,
+    epoch: string,
+    lots: readonly PharmacySeedInventoryLotInput[],
+  ): void {
+    this.#repository?.seedEpochInventoryLots(workspaceId, epoch, lots)
   }
 
   // ── Outpatient prescriptions & pharmacy queue ─────────────────────────────

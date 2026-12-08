@@ -181,21 +181,29 @@ export function createHospitalCatalogModule(options: HospitalCatalogModuleOption
       })
       context.mountRoutes('/', router)
 
+      let unregisterPublicationWaitingReader: (() => void) | undefined
+
       return {
         link(linkContext) {
           if (laboratoryServicePublisher !== undefined) {
             const modelExec = linkContext.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT)
             if (modelExec !== undefined) {
-              const recovery = modelExec.modelTaskRecovery as { claimable?: (ws: string, taskId: string) => boolean } | undefined
-              const modelsBinding = modelExec.generationModelBinding as LaboratoryPublisherModelBindingPort | undefined
+              const modelsBinding: LaboratoryPublisherModelBindingPort = {
+                bind: (workspaceId, taskId, model, signal) => modelExec.bindModel(
+                  workspaceId,
+                  taskId,
+                  model,
+                  signal ?? modelExec.createGenerationSignal?.() ?? AbortSignal.timeout(60_000),
+                ),
+              }
               laboratoryServicePublisher.attachModelExecution({
-                ...(recovery?.claimable === undefined ? {} : { canResume: (ws, taskId) => recovery.claimable!(ws, taskId) }),
+                ...(modelExec.canResumeTask === undefined ? {} : { canResume: modelExec.canResumeTask }),
                 isModelTaskOutcomeUnknown: error => modelExec.isOutcomeUnknown(error),
                 modelUsageControlFailure: error => modelExec.usageControlFailure(error),
-                ...(modelsBinding === undefined ? {} : { models: modelsBinding }),
+                models: modelsBinding,
                 ...(modelExec.provider === undefined ? {} : { provider: modelExec.provider }),
               })
-              modelExec.registerPublicationWaitingReader?.((workspaceId, epoch) => (
+              unregisterPublicationWaitingReader = modelExec.registerPublicationWaitingReader?.((workspaceId, epoch) => (
                 laboratoryServicePublisher.listActivePublicationJobIds(workspaceId, epoch)
               ))
             }
@@ -352,6 +360,11 @@ export function createHospitalCatalogModule(options: HospitalCatalogModuleOption
             activePack: `${hospitalPackService.getActivePack().packId}@${hospitalPackService.getActivePack().version}`,
           },
         }),
+        shutdown() {
+          unregisterPublicationWaitingReader?.()
+          unregisterPublicationWaitingReader = undefined
+          laboratoryServicePublisher?.attachModelExecution(undefined)
+        },
       }
     },
   }

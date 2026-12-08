@@ -304,8 +304,21 @@ export interface PharmacyDiseasePackRuntimePort {
 
 export type { DoctorRecommendationMedicationCatalogItem }
 
+export interface PharmacySeedInventoryLotInput {
+  readonly lotId: string
+  readonly itemId: string
+  readonly lotNumber: string
+  readonly expiresOn: string
+  readonly quantity: number
+}
+
 export interface PharmacyPort {
   setDiseasePacks?(diseasePacks: PharmacyDiseasePackRuntimePort): void
+  seedEpochInventoryLots?(
+    workspaceId: string,
+    epoch: string,
+    lots: readonly PharmacySeedInventoryLotInput[],
+  ): void
 
   // Outpatient prescriptions & pharmacy queue
   outpatientMedicationCatalogSlice(

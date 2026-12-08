@@ -5,10 +5,10 @@ import { OutboxRepository } from '../../infrastructure/sqlite/outbox-repository.
 import {
   CommandTransaction,
   createAttachablePort,
+  createDisabledPortProxy,
   FatalModuleConfigurationError,
   getTablesByOwner,
   KERNEL_MODEL_EXECUTION_PORT,
-  ModuleDisabledError,
   type ActorContext,
   type KernelModelExecutionPort,
   type ModuleDefinition,
@@ -80,18 +80,7 @@ const DRG_CN_MODULE_METADATA = {
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
 function createDisabledDrgInpatientContext(): DrgInpatientContextPort {
-  return new Proxy({} as DrgInpatientContextPort, {
-    get(_target, prop) {
-      if (typeof prop === 'symbol') return undefined
-      return () => {
-        throw new ModuleDisabledError(
-          INPATIENT_DRG_CONTEXT_PORT.id,
-          'inpatient',
-          `DRG operation "${String(prop)}" requires module "inpatient" to be enabled`,
-        )
-      }
-    },
-  })
+  return createDisabledPortProxy<DrgInpatientContextPort>(INPATIENT_DRG_CONTEXT_PORT.id, 'inpatient')
 }
 
 function createDisabledDrgAuxiliaryTasks(): DrgAuxiliaryTaskPort {
@@ -302,6 +291,13 @@ export function createDrgCnModule(options: CreateDrgCnModuleOptions = {}): Modul
           providerModuleId: 'drg-cn',
         })
 
+        context.outbox.declareMissingConsumerPolicy({
+          kind: 'inpatient.drg.agent.analyze',
+          ownerModuleId: 'drg-cn',
+          consumerModuleId: 'agent-runtime',
+          strategy: 'ack-and-audit-ignored',
+          reason: 'Module agent-runtime is disabled; inpatient DRG/surgery agent analysis outbox events are acknowledged and audited without retry backlog',
+        })
         context.outbox.register({
           kind: 'inpatient.drg.followup',
           schema: z.unknown(),

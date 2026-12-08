@@ -3,7 +3,11 @@ import { CommandExecutor } from '../src/kernel/index.ts'
 import { ConsultationDialogueService } from '../src/modules/agent-runtime/index.ts'
 import { ModelTaskRecovery } from '../src/modules/agent-runtime/index.ts'
 import { ModelUsageControlError } from '../src/modules/agent-runtime/index.ts'
-import type { OutpatientPort } from '../src/modules/outpatient/ports.ts'
+import {
+  ConsultationReplyAttempts,
+  OutpatientConsultationRepository,
+  type OutpatientPort,
+} from '../src/modules/outpatient/index.ts'
 import { openClinMeshDatabase, type ClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
 
@@ -95,8 +99,24 @@ it('completes an answered reply behind a page of disabled-workspace waits withou
   const database = queueDatabase()
   const fhir = new FhirRepository(database)
   const commands = new CommandExecutor(database, fhir)
+  const attempts = new ConsultationReplyAttempts(
+    new OutpatientConsultationRepository(database),
+    {
+      hasPendingModelReplyWait: (scope, attemptId) =>
+        database.driver.prepare(
+          'SELECT 1 FROM model_reply_wait WHERE workspace_id = ? AND epoch = ? AND attempt_id = ? LIMIT 1',
+        ).get(scope.workspaceId, scope.epoch, attemptId) !== undefined,
+      runImmediateTransaction: work => database.driver.transaction(work).immediate(),
+    },
+    { reconcileOnConstruct: false },
+  )
   const workflow = {
+    acceptConsultationReplyAttempt: (input: Parameters<OutpatientPort['acceptConsultationReplyAttempt']>[0]) =>
+      attempts.accept(input),
     authorizeConsultation: () => 'synthetic-case',
+    finishConsultationReplyAttempt: (...args: Parameters<OutpatientPort['finishConsultationReplyAttempt']>) => {
+      attempts.finish(...args)
+    },
     patientTurnAfter: (context: { workspaceId: string }) => context.workspaceId === 'disabled' ? undefined : {
       consultationVersion: 4, turn: { id: 'synthetic-answer', sequence: 4, speaker: 'patient' as const, kind: 'text' as const,
         source: 'patient-agent' as const, messageText: '站起来更晕。', recordedAt: '2026-10-21T00:00:00.000Z',
@@ -117,6 +137,7 @@ it('completes an answered reply behind a page of disabled-workspace waits withou
     database.driver.prepare('INSERT INTO model_reply_wait VALUES (?, ?, ?, ?, ?)')
       .run(context.workspaceId, context.epoch, attemptId, deadline, JSON.stringify(input))
   }
+  attempts.reconcileInterrupted()
   const dialogue = new ConsultationDialogueService({ database, fhir, commands, workflow,
     canResume: workspaceId => workspaceId === 'enabled' })
   await dialogue.resumePending()

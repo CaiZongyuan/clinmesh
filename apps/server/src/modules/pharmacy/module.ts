@@ -361,6 +361,7 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
         inpatientOrders,
         orderSets,
         outpatientPrescriptions,
+        repository,
       })
 
       context.ports.register(PHARMACY_PORT, pharmacy, { providerModuleId: 'pharmacy' })

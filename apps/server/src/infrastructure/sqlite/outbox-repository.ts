@@ -1,6 +1,15 @@
+import { v7 as uuidv7 } from 'uuid'
+import { z } from 'zod'
 import type { ClinMeshDatabase } from './database.ts'
 import type { RepositoryContext } from './fhir-repository.ts'
-import { v7 as uuidv7 } from 'uuid'
+
+const outboxStatusRowSchema = z.object({
+  status: z.enum(['queued', 'claimed', 'completed', 'failed', 'ambiguous', 'abandoned']),
+}).strict()
+
+const outboxEventIdRowSchema = z.object({
+  event_id: z.string(),
+}).strict()
 
 export interface OutboxEventView {
   attempt: number
@@ -209,6 +218,7 @@ export class OutboxRepository {
       maxAttempts: number
       maxRetryDelayMs: number
       now: Date
+      onBeforeCommit?: (() => void) | undefined
       retryDelayMs: number
     },
   ): OutboxEventView {
@@ -258,17 +268,20 @@ export class OutboxRepository {
         claim.leaseVersion,
       )
       if (update.changes !== 1) {
-        const current = this.#database.driver.prepare(`
-          SELECT status FROM outbox_event
-          WHERE workspace_id = ? AND epoch = ? AND event_id = ?
-        `).get(claim.workspaceId, claim.epoch, claim.eventId) as {
-          status: OutboxEventView['status']
-        } | undefined
+        const current = outboxStatusRowSchema.optional().parse(
+          this.#database.driver.prepare(`
+            SELECT status FROM outbox_event
+            WHERE workspace_id = ? AND epoch = ? AND event_id = ?
+          `).get(claim.workspaceId, claim.epoch, claim.eventId),
+        )
         if (current?.status === 'abandoned') {
           this.#database.driver.exec('COMMIT')
           return { ...claim, status: 'abandoned' }
         }
         throw new Error('The outbox lease is no longer owned by this dispatcher')
+      }
+      if (finalStatus !== 'abandoned' && options.onBeforeCommit !== undefined) {
+        options.onBeforeCommit()
       }
       this.#database.driver.exec('COMMIT')
       return { ...claim, attempt: claim.attempt - (completion === 'model-blocked' ? 1 : 0), status: finalStatus }
@@ -296,10 +309,12 @@ export class OutboxRepository {
     kind: string,
     dedupKey: string,
   ): string | undefined {
-    const row = this.#database.driver.prepare(`
-      SELECT event_id FROM outbox_event
-      WHERE workspace_id = ? AND epoch = ? AND kind = ? AND dedup_key = ?
-    `).get(workspaceId, epoch, kind, dedupKey) as { event_id: string } | undefined
+    const row = outboxEventIdRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT event_id FROM outbox_event
+        WHERE workspace_id = ? AND epoch = ? AND kind = ? AND dedup_key = ?
+      `).get(workspaceId, epoch, kind, dedupKey),
+    )
     return row?.event_id
   }
 

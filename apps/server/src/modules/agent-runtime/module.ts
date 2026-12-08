@@ -16,6 +16,7 @@ import {
 import { OutboxRepository } from '../../infrastructure/sqlite/outbox-repository.ts'
 import {
   createAttachablePort,
+  createDisabledPortProxy,
   getTablesByOwner,
   KERNEL_MODEL_EXECUTION_PORT,
   ModuleDisabledError,
@@ -144,18 +145,7 @@ const AGENT_RUNTIME_MODULE_METADATA = {
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
 function createDisabledPortPlaceholder<T extends object>(portId: string, moduleId: string): T {
-  return new Proxy({} as T, {
-    get(_target, prop) {
-      if (typeof prop === 'symbol') return undefined
-      return () => {
-        throw new ModuleDisabledError(
-          portId,
-          moduleId,
-          `Agent runtime requires module "${moduleId}" for "${String(prop)}"`,
-        )
-      }
-    },
-  })
+  return createDisabledPortProxy<T>(portId, moduleId)
 }
 
 export function createAgentRuntimeModule(
@@ -419,11 +409,26 @@ export function createAgentRuntimeModule(
         factLedger: attachableFactLedger.port,
         outpatientContext: attachableOutpatientContext.port,
         readPort: {
-          findOutpatientCasePatientId: (scope, caseId) =>
-            outpatientScopeRef?.findCaseScopeByCaseId(scope, caseId)?.patientId,
+          findOutpatientCasePatientId: (scope, caseId) => {
+            if (outpatientScopeRef === undefined) {
+              throw new ModuleDisabledError(
+                OUTPATIENT_SCOPE_LOOKUP_PORT.id,
+                'outpatient',
+                'Outpatient module is disabled',
+              )
+            }
+            return outpatientScopeRef.findCaseScopeByCaseId(scope, caseId)?.patientId
+          },
           findInpatientAdmissionScope(scope, admissionId) {
-            const patientScope = inpatientScopeRef?.findAdmissionPatientScope(scope, admissionId)
-            const wardScope = inpatientScopeRef?.findAdmissionScope(scope, admissionId)
+            if (inpatientScopeRef === undefined) {
+              throw new ModuleDisabledError(
+                INPATIENT_SCOPE_LOOKUP_PORT.id,
+                'inpatient',
+                'Inpatient module is disabled',
+              )
+            }
+            const patientScope = inpatientScopeRef.findAdmissionPatientScope(scope, admissionId)
+            const wardScope = inpatientScopeRef.findAdmissionScope(scope, admissionId)
             if (patientScope === undefined || wardScope === undefined) return undefined
             return {
               organization_id: wardScope.organizationId,
@@ -457,9 +462,6 @@ export function createAgentRuntimeModule(
         createMeteringUnavailableError: () => new ModelUsageControlError('MODEL_METERING_UNAVAILABLE', 'workspace'),
         isOutcomeUnknown: error => modelTaskOutcomeUnknown(error),
         usageControlFailure: error => modelUsageControlFailure(error),
-        generationModelBinding: models,
-        modelTaskRecovery: modelTasks,
-        modelUsageService: modelUsage,
         rawChatCompletions: chatCompletions,
         provider: recoverableChatCompletions,
         recoverableChatCompletions,
@@ -476,9 +478,17 @@ export function createAgentRuntimeModule(
         canResumeTask: (workspaceId, taskId) => modelTasks.claimable(workspaceId, taskId),
         registerPersonaWaitingReader(reader) {
           personaWaitingReaders.push(reader)
+          return () => {
+            const index = personaWaitingReaders.indexOf(reader)
+            if (index >= 0) personaWaitingReaders.splice(index, 1)
+          }
         },
         registerPublicationWaitingReader(reader) {
           publicationWaitingReaders.push(reader)
+          return () => {
+            const index = publicationWaitingReaders.indexOf(reader)
+            if (index >= 0) publicationWaitingReaders.splice(index, 1)
+          }
         },
         subscribeModelUsage: listener => modelUsage.subscribe(listener),
         wakePendingModelTasks: () => modelTasks.wake(),

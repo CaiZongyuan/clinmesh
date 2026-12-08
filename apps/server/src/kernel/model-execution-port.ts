@@ -44,12 +44,6 @@ export interface KernelModelExecutionPort {
   isOutcomeUnknown(error: unknown): boolean
   /** Extracts structured model usage control failure metadata from `error` if applicable. */
   usageControlFailure(error: unknown): { readonly code: string; readonly scope?: string; readonly retryAfterMs?: number } | undefined
-  /** Optional raw generation model binding service (used by `hospital-catalog` & `case-simulation`). */
-  readonly generationModelBinding?: unknown
-  /** Optional raw model task recovery service (used by `hospital-catalog` & `case-simulation`). */
-  readonly modelTaskRecovery?: unknown
-  /** Optional raw model usage service (used by `hospital-catalog` & `case-simulation`). */
-  readonly modelUsageService?: unknown
   /** Optional raw chat completions provider (without step-recovery wrapper). */
   readonly rawChatCompletions?: JsonChatCompletionsProvider | undefined
   /** Optional default LLM provider (recoverable chat completions) for background/simulator tasks. */
@@ -65,9 +59,9 @@ export interface KernelModelExecutionPort {
   readonly aiTimeoutMs?: number | undefined
   createRecommendationSignal?(): AbortSignal
   createGenerationSignal?(timeoutMs?: number): AbortSignal
-  registerWaitingReader?(reader: () => number): void
-  registerPersonaWaitingReader?(reader: (workspaceId: string) => readonly string[]): void
-  registerPublicationWaitingReader?(reader: (workspaceId: string, epoch: string) => readonly string[]): void
+  registerWaitingReader?(reader: () => number): () => void
+  registerPersonaWaitingReader?(reader: (workspaceId: string) => readonly string[]): () => void
+  registerPublicationWaitingReader?(reader: (workspaceId: string, epoch: string) => readonly string[]): () => void
   readonly automaticRetries?: ((workspaceId: string) => boolean) | undefined
   readonly canResumeTask?: ((workspaceId: string, taskId: string) => boolean) | undefined
   subscribeModelUsage?(listener: () => void): () => void

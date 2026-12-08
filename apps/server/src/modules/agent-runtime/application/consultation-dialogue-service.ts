@@ -18,8 +18,6 @@ import {
   type FhirRepository,
 } from '../../../kernel/index.ts'
 import {
-  ConsultationReplyAttempts,
-  OutpatientConsultationRepository,
   WorkflowError,
   type ConsultationReplyAttempt,
   type OutpatientPort,
@@ -38,11 +36,13 @@ export { ConsultationDialogueError }
 
 export type ConsultationDialogueOutpatientPort = Pick<
   OutpatientPort,
+  | 'acceptConsultationReplyAttempt'
   | 'appendDoctorConsultationTurn'
   | 'appendPatientConsultationTurn'
   | 'authorizeConsultation'
   | 'casePersonaBinding'
   | 'doctorCaseDetail'
+  | 'finishConsultationReplyAttempt'
   | 'lastUnansweredDoctorTurn'
   | 'patientTurnAfter'
 >
@@ -127,7 +127,6 @@ export class ConsultationDialogueService {
   readonly #agentSessions: AgentSessionService | undefined
   readonly #workflow: ConsultationDialogueOutpatientPort
   readonly #inflight = new Map<string, Promise<ReturnType<ConsultationDialogueOutpatientPort['appendPatientConsultationTurn']>['data']>>()
-  readonly #attempts: ConsultationReplyAttempts
   readonly #waits: ModelReplyWaitRepository
   readonly #shutdown = new AbortController()
   readonly #database: ClinMeshDatabase
@@ -163,13 +162,6 @@ export class ConsultationDialogueService {
     this.#agentSessions = input.agentSessions
     this.#workflow = input.workflow
     this.#waits = new ModelReplyWaitRepository(input.database)
-    this.#attempts = new ConsultationReplyAttempts(
-      new OutpatientConsultationRepository(input.database),
-      {
-        hasPendingModelReplyWait: (scope, attemptId) => this.#waits.hasPending(scope.workspaceId, scope.epoch, attemptId),
-        runImmediateTransaction: work => input.database.driver.transaction(work).immediate(),
-      },
-    )
   }
 
   get configured(): boolean {
@@ -209,20 +201,20 @@ export class ConsultationDialogueService {
         }
         const input = { ...parsed, context }
         if (Date.parse(row.deadline_at) <= Date.now() || this.#contextStatus(context) !== 'active') {
-          this.#attempts.finish(context, row.attempt_id, 'failed', 'AI_TIMEOUT')
+          this.#workflow.finishConsultationReplyAttempt(context, row.attempt_id, 'failed', 'AI_TIMEOUT')
           this.#deleteWait(context, row.attempt_id)
           continue
         }
         try {
           if (this.#workflow.patientTurnAfter(context, input.encounterId, input.doctorSequence) !== undefined) {
-            this.#attempts.finish(context, row.attempt_id, 'succeeded', null)
+            this.#workflow.finishConsultationReplyAttempt(context, row.attempt_id, 'succeeded', null)
             this.#deleteWait(context, row.attempt_id)
             continue
           }
           this.#workflow.authorizeConsultation(context, input.encounterId, input.doctorSequence)
         } catch (error) {
           if (!(error instanceof WorkflowError)) throw error
-          this.#attempts.finish(context, row.attempt_id, 'failed', 'CONSULTATION_REPLY_UNAVAILABLE')
+          this.#workflow.finishConsultationReplyAttempt(context, row.attempt_id, 'failed', 'CONSULTATION_REPLY_UNAVAILABLE')
           this.#deleteWait(context, row.attempt_id)
           continue
         }
@@ -364,7 +356,7 @@ export class ConsultationDialogueService {
     },
     llmHeaders: Headers | undefined,
   ) {
-    const { attempt, start } = this.#attempts.accept({
+    const { attempt, start } = this.#workflow.acceptConsultationReplyAttempt({
       context: input.context, operation: input.operation, idempotencyKey: input.intentKey,
       encounterId: input.encounterId, doctorTurnId: input.doctorTurnId, previouslyAccepted: input.previouslyAccepted,
     })
@@ -386,7 +378,7 @@ export class ConsultationDialogueService {
     ])
     const execution = this.#executePatientTurn(input, attempt, signal, llmHeaders)
       .then(result => {
-        this.#attempts.finish(input.context, attempt.attempt_id, 'succeeded', null)
+        this.#workflow.finishConsultationReplyAttempt(input.context, attempt.attempt_id, 'succeeded', null)
         this.#deleteWait(input.context, attempt.attempt_id)
         return result
       }, error => {
@@ -407,7 +399,7 @@ export class ConsultationDialogueService {
           })
           try {
             this.#database.driver.transaction(() => {
-              this.#attempts.finish(input.context, attempt.attempt_id, 'blocked', safeCode)
+              this.#workflow.finishConsultationReplyAttempt(input.context, attempt.attempt_id, 'blocked', safeCode)
               this.#waits.insertIfAbsent({
                 workspaceId: input.context.workspaceId,
                 epoch: input.context.epoch,
@@ -420,7 +412,7 @@ export class ConsultationDialogueService {
             // Retire an existing waiter with the attempt so recovery cannot restart an unknown reply.
             this.#database.driver.transaction(() => {
               this.#deleteWait(input.context, attempt.attempt_id)
-              this.#attempts.finish(input.context, attempt.attempt_id, 'unknown', 'CONSULTATION_REPLY_UNKNOWN')
+              this.#workflow.finishConsultationReplyAttempt(input.context, attempt.attempt_id, 'unknown', 'CONSULTATION_REPLY_UNKNOWN')
             })()
             throw persistenceError
           }
@@ -428,7 +420,7 @@ export class ConsultationDialogueService {
         }
         this.#deleteWait(input.context, attempt.attempt_id)
         const unknown = signal.aborted || !(error instanceof ConsultationDialogueError) || error.replyOutcome === 'unknown'
-        this.#attempts.finish(input.context, attempt.attempt_id, unknown ? 'unknown' : 'failed', safeCode)
+        this.#workflow.finishConsultationReplyAttempt(input.context, attempt.attempt_id, unknown ? 'unknown' : 'failed', safeCode)
         throw error instanceof ConsultationDialogueError ? error : this.#attemptError(safeCode)
       }).finally(() => this.#inflight.delete(attempt.attempt_id))
     this.#inflight.set(attempt.attempt_id, execution)

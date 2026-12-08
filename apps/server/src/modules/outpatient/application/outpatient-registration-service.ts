@@ -582,11 +582,13 @@ export class OutpatientRegistrationService {
       initialTaskId: queueTaskId,
       now,
     })
-    this.#context.diagnostics.registerOutpatientRequestContext(context, {
-      caseId,
-      patientId: patient.id,
-      encounterId,
-    })
+    if (this.#context.hasDiagnostics) {
+      this.#context.diagnostics.registerOutpatientRequestContext(context, {
+        caseId,
+        patientId: patient.id,
+        encounterId,
+      })
+    }
     if (source !== undefined) {
       this.#context.cases.insertOutpatientCaseSource(context, caseId, source.case_id)
     }
@@ -603,18 +605,20 @@ export class OutpatientRegistrationService {
       visitDate: registration.visitDate,
       createdAt: now,
     })
-    this.#context.billing.recordOutpatientRegistrationCharge(context, {
-      chargeId,
-      caseId,
-      accountId,
-      chargeItemId,
-      sourceReference: `Registration/${registrationId}`,
-      descriptionZh: visitType.name_zh,
-      descriptionEn: visitType.name_en,
-      unitPriceFen: visitType.price_fen,
-      totalFen: visitType.price_fen,
-      createdAt: now,
-    })
+    if (this.#context.hasBilling) {
+      this.#context.billing.recordOutpatientRegistrationCharge(context, {
+        chargeId,
+        caseId,
+        accountId,
+        chargeItemId,
+        sourceReference: `Registration/${registrationId}`,
+        descriptionZh: visitType.name_zh,
+        descriptionEn: visitType.name_en,
+        unitPriceFen: visitType.price_fen,
+        totalFen: visitType.price_fen,
+        createdAt: now,
+      })
+    }
     return {
       data: {
         accountId,

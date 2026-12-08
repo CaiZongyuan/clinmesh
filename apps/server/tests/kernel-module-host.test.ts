@@ -1650,8 +1650,11 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       modules: [stubModule('identity', { tier: 'core' })],
     })
     try {
-      expect(hostWithoutOptional.disabledRouteGuards.map(guard => guard.moduleId)).toEqual([
+      expect([...new Set(hostWithoutOptional.disabledRouteGuards.map(guard => guard.moduleId))]).toEqual([
+        'diagnostics',
         'drg-cn',
+        'case-simulation',
+        'agent-runtime',
         'voice',
         'fhir-interop',
         'lakehouse',

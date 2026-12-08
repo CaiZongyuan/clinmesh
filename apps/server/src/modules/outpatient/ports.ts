@@ -599,6 +599,32 @@ export interface OutpatientPort {
     consultationVersion: number
     turn: ConsultationTurnDto
   } | undefined
+  acceptConsultationReplyAttempt(input: {
+    context: ActorContext
+    operation: 'ask' | 'retry'
+    idempotencyKey: string
+    encounterId: string
+    doctorTurnId: string
+    previouslyAccepted: boolean
+  }): {
+    attempt: {
+      attempt_id: string
+      doctor_turn_id: string
+      encounter_id: string
+      status: 'executing' | 'succeeded' | 'failed' | 'unknown' | 'blocked'
+      started_at: string
+      deadline_at: string
+      error_code: z.infer<typeof consultationReplyErrorCodeSchema> | null
+    }
+    start: boolean
+  }
+  finishConsultationReplyAttempt(
+    context: ActorContext,
+    attemptId: string,
+    status: 'succeeded' | 'failed' | 'unknown' | 'blocked',
+    errorCode: z.infer<typeof consultationReplyErrorCodeSchema> | null,
+  ): void
+  reconcileConsultationReplyAttempts?(): void
   askConsultationQuestion(input: {
     context: ActorContext
     encounterId: string

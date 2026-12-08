@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { runCli } from '../src/cli.ts'
+import { createHttpExecutor, HttpOperationError } from '../src/http-executor.ts'
 import { createRuntimeDependencies } from '../src/runtime.ts'
 
 function captureStream() {
@@ -451,6 +452,96 @@ describe('CLI runtime credential resolution', () => {
         type: 'network',
       },
       ok: false,
+    })
+  })
+
+  it('readActiveOperations sends Cookie in human mode and Bearer in agent mode to /api/his/v1/operations', async () => {
+    const sampleBody = {
+      bootedModules: ['identity', 'hospital-catalog', 'data-governance', 'outpatient'],
+      operations: [],
+      worldMode: 'sandbox',
+    }
+    const humanFetch = vi.fn().mockResolvedValueOnce(Response.json(sampleBody))
+    const humanDeps = createRuntimeDependencies({
+      env: { CLINMESH_PROFILE: 'doctor' },
+      fetch: humanFetch,
+      profiles: {
+        load: vi.fn().mockResolvedValue({
+          cookie: 'better-auth.session_token=human-tok',
+          serverUrl: 'http://127.0.0.1:51868',
+        }),
+        remove: vi.fn(),
+        save: vi.fn(),
+      },
+    })
+    expect(humanDeps.defaultProfile).toBe('doctor')
+    const humanRes = await humanDeps.readActiveOperations?.()
+    expect(humanRes).toEqual(sampleBody)
+    expect(String(humanFetch.mock.calls[0]![0])).toBe('http://127.0.0.1:51868/api/his/v1/operations')
+    expect((humanFetch.mock.calls[0]![1] as RequestInit).headers).toMatchObject({
+      cookie: 'better-auth.session_token=human-tok',
+    })
+
+    const token = `cma_${'d'.repeat(40)}`
+    const agentFetch = vi.fn().mockResolvedValueOnce(Response.json(sampleBody))
+    const agentDeps = createRuntimeDependencies({
+      env: {
+        CLINMESH_AGENT_TASK_ID: 'task-ops-1',
+        CLINMESH_SERVER_URL: 'http://127.0.0.1:51868',
+        CLINMESH_TOKEN: token,
+      },
+      fetch: agentFetch,
+    })
+    expect(agentDeps.defaultProfile).toBeUndefined()
+    const agentRes = await agentDeps.readActiveOperations?.()
+    expect(agentRes).toEqual(sampleBody)
+    expect(String(agentFetch.mock.calls[0]![0])).toBe('http://127.0.0.1:51868/api/his/v1/operations')
+    expect((agentFetch.mock.calls[0]![1] as RequestInit).headers).toMatchObject({
+      authorization: `Bearer ${token}`,
+    })
+  })
+
+  it('classifies write operation 503 MODULE_DISABLED as deterministic exitCode 3 / definitely_not_sent (not ambiguous exitCode 7)', async () => {
+    const correlationId = '11111111-1111-4111-8111-111111111111'
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json(
+      {
+        error: {
+          code: 'MODULE_DISABLED',
+          correlationId,
+          message: 'Module "inpatient" is disabled in the active Runtime Assembly Profile',
+        },
+      },
+      { status: 503 },
+    ))
+    const executor = createHttpExecutor({
+      baseUrl: 'http://127.0.0.1:51868',
+      credential: { cookie: 'better-auth.session_token=doctor', kind: 'human' },
+      fetch,
+    })
+
+    let caught: unknown
+    try {
+      await executor('patient.create', {
+        birthDate: '1990-01-01',
+        gender: 'female',
+        identifier: 'SYN-MOD-503',
+        name: '合成禁用模块写操作测试',
+      }, { idempotencyKey: 'idem-mod-disabled-503' })
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(HttpOperationError)
+    const err = caught as HttpOperationError
+    expect(err.exitCode).toBe(3)
+    expect(err.problem).toMatchObject({
+      code: 'MODULE_DISABLED',
+      correlationId,
+      idempotencyKey: 'idem-mod-disabled-503',
+      operationId: 'patient.create',
+      outcome: 'definitely_not_sent',
+      retryable: false,
+      type: 'authorization',
     })
   })
 })

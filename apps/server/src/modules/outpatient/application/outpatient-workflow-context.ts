@@ -68,6 +68,10 @@ export class OutpatientWorkflowContext {
   readonly documents: OutpatientDocumentRepository
   readonly externalContext: OutpatientExternalContextPort
   readonly fhir: FhirRepository
+  #hasBilling = true
+  #hasCds = true
+  #hasDiagnostics = true
+  #hasPharmacy = true
   readonly now: () => Date
   #pharmacy: PharmacyPort
   readonly #tokenSecret: string
@@ -101,6 +105,22 @@ export class OutpatientWorkflowContext {
     return this.#diagnostics
   }
 
+  get hasBilling(): boolean {
+    return this.#hasBilling
+  }
+
+  get hasCds(): boolean {
+    return this.#hasCds
+  }
+
+  get hasDiagnostics(): boolean {
+    return this.#hasDiagnostics
+  }
+
+  get hasPharmacy(): boolean {
+    return this.#hasPharmacy
+  }
+
   get pharmacy(): PharmacyPort {
     return this.#pharmacy
   }
@@ -109,11 +129,19 @@ export class OutpatientWorkflowContext {
     readonly billing?: BillingPort
     readonly cds?: CdsPort
     readonly diagnostics?: DiagnosticsPort
+    readonly hasBilling?: boolean
+    readonly hasCds?: boolean
+    readonly hasDiagnostics?: boolean
+    readonly hasPharmacy?: boolean
     readonly pharmacy?: PharmacyPort
   }): void {
     if (ports.billing !== undefined) this.#billing = ports.billing
     if (ports.cds !== undefined) this.#cds = ports.cds
     if (ports.diagnostics !== undefined) this.#diagnostics = ports.diagnostics
+    if (ports.hasBilling !== undefined) this.#hasBilling = ports.hasBilling
+    if (ports.hasCds !== undefined) this.#hasCds = ports.hasCds
+    if (ports.hasDiagnostics !== undefined) this.#hasDiagnostics = ports.hasDiagnostics
+    if (ports.hasPharmacy !== undefined) this.#hasPharmacy = ports.hasPharmacy
     if (ports.pharmacy !== undefined) this.#pharmacy = ports.pharmacy
   }
 

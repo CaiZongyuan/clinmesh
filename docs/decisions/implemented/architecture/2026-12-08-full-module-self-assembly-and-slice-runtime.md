@@ -25,12 +25,12 @@ Status: implemented
    - 反向与可选协作全部经消费方定义端口在 `link()` 注入：`DiagnosticSimulationResolverPort`（由 `diagnostics` 定义、`case-simulation` 仅在 `sandbox` 提供）、`PatientPersonaResponderPort`（由 `case-simulation` 仅在 `sandbox` 提供）与 `AgentOutputTelemetryPort`；彻底移除 `agent-runtime` 对 `case-simulation`、`outpatient`、`inpatient` 的硬依赖。
    - [verify-package-boundaries.ts](../../../../scripts/verify/verify-package-boundaries.ts) 中 `LEGACY_WORLD_IMPORT_ALLOWLIST` 由 4 条收紧至 **`0`（空数组 `[]`）**，并由 [verify-package-boundaries.spec.ts](../../../../scripts/verify/verify-package-boundaries.spec.ts) 锁定为零。
 3. **`createClinMeshRuntime` 切片重载与外部适配器／私有算子注入**：
-   - 无显式切片配置调用 `createClinMeshRuntime(options)` 默认按 `full-hospital × sandbox` 启动并保持既有 `ClinMeshRuntime` 返回形状不变。
+   - 无显式切片配置调用 `createClinMeshRuntime(options)` 默认按 `full-hospital × sandbox` 启动并保持既有 `ClinMeshFullRuntime` 返回形状不变。
    - 新增显式切片重载（传入 `assembly: ClinMeshSliceAssemblyOptions`，支持 `enabledModules`、`capabilityScope`、`externalPorts` / `externalAdapters`、`externalOutboxHandlers` 与 `privateClinicalOperators`），允许按需省略非 `core` 领域模块并返回精简 `ClinMeshSliceRuntime`（暴露 `app`、`resolvePort` / `tryResolvePort`、`moduleHost`、`bootedModules`、`dispatchPending` 与 `close()`）；缺少必选硬依赖或切片内任一请求模块启动失败时 fail-closed 拒绝启动，调用未启用 `optionalConsumes` 对端端口确定性抛出 `ModuleDisabledError`（`503 MODULE_DISABLED`）。
 4. **删除零订阅 `DomainEventBus`、Outbox 缺消费方显式策略与操作面收缩**：
    - 删除零订阅进程内事件总线 `apps/server/src/kernel/event-bus.ts` 并清理全仓死引用，跨模块解耦统一收口于同步端口、内核 `InTransactionHookRegistry` 与持久化 Outbox。
    - [outbox-dispatcher.ts](../../../../apps/server/src/kernel/outbox-dispatcher.ts) 为每类已登记 Outbox 事件强制声明缺消费方策略（`'route-to-external-port'` 转发外部注入处理器或无处理器时转确认忽略，`'ack-and-audit-ignored'` 直接完成并写入审计链），确保下游模块关闭时零事件积压、零重试死循环且 `audit_head` 哈希链连续完整。
-   - [his-operations.ts](../../../../packages/contracts/src/his-operations.ts) 为每项 HIS 操作声明归属模块 `ownerModule` 并提供 `filterActiveHisOperations` / `isHisOperationEnabled`；禁用模块的操作从 [GET /api/his/v1/operations](../../../../apps/server/src/http/his-operations-handler.ts)、`/api/agents/capabilities` 与 [agent-his-tools.ts](../../../../apps/server/src/modules/agent-runtime/application/agent-his-tools.ts) 助手工具投影同步隐藏，直接 HTTP 调用对应路由由 `ModuleHost` 确定性返回 `503 MODULE_DISABLED`。
+   - [his-operations.ts](../../../../packages/contracts/src/his-operations.ts) 为每项 HIS 操作声明归属模块 `ownerModule` 并提供 `listActiveHisOperations` / `isHisOperationEnabled`；禁用模块的操作从 [GET /api/his/v1/operations](../../../../apps/server/src/http/his-operations-handler.ts)、`/api/agents/capabilities` 与 [agent-his-tools.ts](../../../../apps/server/src/modules/agent-runtime/application/agent-his-tools.ts) 助手工具投影同步隐藏，直接 HTTP 调用对应路由由 `ModuleHost` 确定性返回 `503 MODULE_DISABLED`。
 
 ## Alternatives considered
 

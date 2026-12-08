@@ -247,6 +247,32 @@ function createDisabledCallableProxy(portId: string, moduleId?: string): (...arg
 }
 
 /**
+ * Shared Proxy placeholder for disabled optional ports.
+ * Reuses `PROMISE_KEYS` (`then`/`catch`/`finally`) and symbol guards so
+ * returning or passing the proxy across `async` boundaries never throws
+ * `ModuleDisabledError`, while any method call deterministically throws
+ * `ModuleDisabledError` (`503 MODULE_DISABLED`).
+ */
+export function createDisabledPortProxy<T extends object>(portId: string, moduleId?: string): T {
+  const callable = createDisabledCallableProxy(portId, moduleId)
+  return new Proxy({} as T, {
+    get(_target, prop) {
+      if (PROMISE_KEYS.has(prop)) return undefined
+      if (prop === Symbol.toStringTag) return 'DisabledPortProxy'
+      if (typeof prop === 'symbol') return undefined
+      if (prop === 'toJSON' || prop === 'valueOf') return undefined
+      if (prop === 'toString') {
+        return () => `[DisabledPortProxy ${portId}]`
+      }
+      return callable
+    },
+    has() {
+      return false
+    },
+  })
+}
+
+/**
  * Creates a typed lazy proxy backed by `PortRegistry` for an optional cross-module
  * port. When the target module is enabled and its port is registered, property
  * reads and method invocations forward transparently to the live implementation
@@ -883,9 +909,25 @@ const DISABLED_DOMAIN_EXTRA_PREFIXES: Readonly<Partial<Record<ClinMeshModuleId, 
     '/api/sim/v1/synthetic-patients',
     '/api/sim/v1/synthetic-patients/*',
     '/api/sim/v1/case-packs/*',
-    '/api/sim/v1/admin/*',
+    '/api/sim/v1/admin/synthetic-cases/*',
+    '/api/sim/v1/admin/imaging-preparations',
+    '/api/sim/v1/admin/imaging-coverage',
+    '/api/sim/v1/admin/pathology-preparations',
+    '/api/sim/v1/admin/pathology-coverage',
   ],
-  'agent-runtime': ['/api/agents/*', '/api/agent-runtime/*', '/api/models/*', '/api/his/v1/evaluation/*'],
+  'agent-runtime': [
+    '/api/agents/*',
+    '/api/agent-runtime/*',
+    '/api/model-usage/*',
+    '/api/artifacts',
+    '/api/artifacts/*',
+    '/api/open-artifact/*',
+    '/api/his/v1/evaluation/*',
+  ],
+  diagnostics: [
+    '/api/sim/v1/admin/imaging-assets/*',
+    '/api/sim/v1/admin/pathology-assets/*',
+  ],
 }
 
 /**
@@ -911,6 +953,7 @@ export function mountDisabledModuleRouteGuards(
     }
     for (const extraPrefix of DISABLED_DOMAIN_EXTRA_PREFIXES[mod.id] ?? []) {
       targetApp.all(extraPrefix, context => disabledModuleResponse(context, mod.id, mod.tier))
+      mounted.push({ moduleId: mod.id, prefix: extraPrefix })
     }
   }
 
@@ -1829,10 +1872,14 @@ export class ModuleHost {
       initialFailure: OptionalModuleBootFailure,
     ): Promise<BootAttemptResult> => {
       const excluded = new Set<ClinMeshModuleId>([initialFailure.failedModuleId])
+      const lastKnownGoodModules = baseProfile.lastKnownGood?.enabledModules ?? []
+      const filteredLastKnownGood = allowDomainSubset
+        ? lastKnownGoodModules.filter(id => validatedDesiredSet.has(id))
+        : lastKnownGoodModules
       let candidateIds = baseProfile.lastKnownGood !== undefined
         ? [...new Set<ClinMeshModuleId>([
             ...mandatoryModuleIds,
-            ...baseProfile.lastKnownGood.enabledModules,
+            ...filteredLastKnownGood,
           ])]
         : [...mandatoryModuleIds]
 

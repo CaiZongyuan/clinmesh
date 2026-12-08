@@ -52,6 +52,7 @@ export interface CliContextReadOptions {
 export interface CliDependencies {
   authMode?: 'agent' | 'human'
   cwd?: string
+  defaultProfile?: string
   execute?: (
     operationId: string,
     input: unknown,
@@ -616,20 +617,27 @@ export function createCliProgram(
   const resolveActiveOperations = async (
     profile: string | undefined,
   ): Promise<ActiveHisOperationsResponse | undefined> => {
-    if (profile !== undefined) {
+    if (dependencies?.authMode === 'agent') {
+      if (profile !== undefined) {
+        throw humanProfileForbiddenProblem()
+      }
+      if (dependencies.readActiveOperations !== undefined) {
+        return dependencies.readActiveOperations()
+      }
+      return undefined
+    }
+    const effectiveProfile = profile ?? dependencies?.defaultProfile
+    if (effectiveProfile !== undefined) {
       if (dependencies?.readActiveOperations !== undefined) {
-        return dependencies.readActiveOperations({ profile })
+        return dependencies.readActiveOperations({ profile: effectiveProfile })
       }
       return humanQuery(
-        profile,
+        effectiveProfile,
         'operations.list',
         '/api/his/v1/operations',
         activeHisOperationsResponseSchema,
         dependencies,
       )
-    }
-    if (dependencies?.authMode === 'agent' && dependencies.readActiveOperations !== undefined) {
-      return dependencies.readActiveOperations()
     }
     return undefined
   }
@@ -1042,9 +1050,29 @@ export function createCliProgram(
       const operation = getHisOperation(operationId)
       const liveDiscovery = await resolveActiveOperations(profile)
       if (liveDiscovery !== undefined && !liveDiscovery.operations.some(item => item.id === operation.id)) {
+        if (operation.ownerModule !== 'kernel' && !liveDiscovery.bootedModules.includes(operation.ownerModule)) {
+          throw new CliProblem(3, {
+            code: 'MODULE_DISABLED',
+            message: `Operation ${operation.id} is unavailable because its owning module "${operation.ownerModule}" is disabled`,
+            operationId: operation.id,
+            outcome: 'definitely_not_sent',
+            retryable: false,
+            type: 'authorization',
+          })
+        }
+        if (!(operation.worlds as readonly string[]).includes(liveDiscovery.worldMode)) {
+          throw new CliProblem(3, {
+            code: 'OPERATION_WORLD_NOT_ALLOWED',
+            message: `Operation ${operation.id} is not allowed in world "${liveDiscovery.worldMode}"`,
+            operationId: operation.id,
+            outcome: 'definitely_not_sent',
+            retryable: false,
+            type: 'authorization',
+          })
+        }
         throw new CliProblem(3, {
-          code: 'MODULE_DISABLED',
-          message: `Operation ${operation.id} is unavailable because its owning module "${operation.ownerModule}" is disabled`,
+          code: 'OPERATION_NOT_ALLOWED',
+          message: `Operation ${operation.id} is not allowed for the active caller`,
           operationId: operation.id,
           outcome: 'definitely_not_sent',
           retryable: false,
