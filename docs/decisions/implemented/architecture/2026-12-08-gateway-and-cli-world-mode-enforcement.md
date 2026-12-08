@@ -14,7 +14,7 @@ Status: implemented
 
 ## Decision
 
-部分取代[写操作身份收紧、四步请求网关拦截与评测授权迁移](2026-12-07-agent-write-identity-gate-and-four-step-gateway.md)中关于服务端网关当前世界默认硬编码 `'sandbox'` 及 CLI 不做本地预检的表述，并衔接[Runtime Assembly Profile v2、workspace.world_mode 启动前世界校验与能力矩阵](2026-12-08-runtime-assembly-profile-v2-and-world-mode-lock.md)的 `workspace.world_mode` 持久化基线及[系统主体原语、三医技系统主体落库与管理员报告更正归属](2026-12-08-system-principals-and-admin-report-correction.md)的 `human`／`agent`／`system` 三类主体边界，在契约、服务端身份层、CLI 运行时与 Skills 中同步落地三项变更（现行合同归[Agent 接入与能力边界](../../../architecture/agent-integration.md)）：
+部分取代[写操作身份收紧、四步请求网关拦截与评测授权迁移](2026-12-07-agent-write-identity-gate-and-four-step-gateway.md)中关于服务端网关当前世界默认硬编码 `'sandbox'` 及 CLI 不做本地预检的表述，并衔接[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)、[Runtime Assembly Profile v2、workspace.world_mode 启动前世界校验与能力矩阵](2026-12-08-runtime-assembly-profile-v2-and-world-mode-lock.md)的 `workspace.world_mode` 持久化基线及[系统主体原语、三医技系统主体落库与管理员报告更正归属](2026-12-08-system-principals-and-admin-report-correction.md)的 `human`／`agent`／`system` 三类主体边界，在契约、服务端身份层、CLI 运行时与 Skills 中同步落地三项变更（现行合同归[Agent 接入与能力边界](../../../architecture/agent-integration.md)）：
 
 1. **服务端网关直接读取 `workspace.world_mode`（热路径零额外查询）**：
    - [workspace-repository.ts](../../../../apps/server/src/infrastructure/sqlite/workspace-repository.ts) 的 `resolveWorkspaceRoleResources()` 在原有单条 SQL 语句中同步查询 `workspace.world_mode` 并返回 `worldMode`（遇到缺少 `world_mode` 列的 pre-0135 旧库以 `/no such column:\s*(?:workspace\.)?world_mode/i` 捕获缺失列错误回退为 `'sandbox'`，不使用 `PRAGMA` 探测，且全程经 Zod 校验无 `as` 断言）。
