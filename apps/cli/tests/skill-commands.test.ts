@@ -1566,3 +1566,11 @@ it('documents local-ingestion.batch.ingest under clinmesh-administrator on /api/
   expect(adminSkill).toContain('/api/his/v1/local-ingestion/batches')
   expect(adminSkill).not.toContain('/api/sim/v1/local-ingestion/batches')
 })
+
+it('documents MODULE_DISABLED recovery distinct from Grant or credential failures in clinmesh-shared', async () => {
+  const sharedSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-shared/SKILL.md'), 'utf8')
+  expect(sharedSkill).toContain('MODULE_DISABLED')
+  expect(sharedSkill).toContain('HTTP `503`')
+  expect(sharedSkill).toContain("outcome: 'definitely_not_sent'")
+  expect(sharedSkill).toContain('do not request a new Grant')
+})

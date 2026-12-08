@@ -30,7 +30,7 @@ clinmesh operations schema reference.diagnoses.search
 - Read the current resource and draft versions first.
 - Give each business intent one idempotency key and reuse that key only for an identical retry.
 - Supply nested clinical input through `--input @<workspace-file>` or `--input -`.
-- On `validation`, correct the named input before another call. On `authentication` or `authorization`, stop and request a valid Grant or human context.
+- On `validation`, correct the named input before another call. On `MODULE_DISABLED` (HTTP `503`, exit code `3`, `type: 'authorization'`, `outcome: 'definitely_not_sent'`), stop immediately — the owning server module is disabled in the current runtime assembly, so do not request a new Grant, switch credentials, or poll `command receipt get`; report the unavailable module capability to the operator or inspect the active runtime assembly. On other `authentication` or `authorization` errors (`OPERATION_WORLD_NOT_ALLOWED`, `OPERATION_NOT_ALLOWED`, `OPERATION_IDENTITY_NOT_ALLOWED`, `ROLE_NOT_ALLOWED`, `AGENT_TOKEN_INVALID`), stop and request a valid Grant or human context.
 - On `conflict`, read current state and form a new intent; keep stale input as evidence but do not replay it.
 - On `ambiguous_outcome`, query `command receipt get` with the original operation ID and idempotency key. A completed receipt is success; a missing or executing receipt is a stop condition for immediate resubmission.
 - Preserve `error.correlationId` when present. It identifies the Server response and its runtime log; it is neither an idempotency key nor proof that a write completed.
