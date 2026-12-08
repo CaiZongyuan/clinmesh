@@ -122,7 +122,7 @@ const CANONICAL_MODULE_METADATA: Readonly<Record<ClinMeshModuleId, CanonicalModu
     summary: 'Golden Case / Case Pack materialization, Case Truth isolation, Patient Persona, Epoch reset, and simulators',
   },
   'agent-runtime': {
-    dependsOn: ['identity', 'hospital-catalog', 'outpatient', 'inpatient', 'case-simulation'],
+    dependsOn: ['identity', 'hospital-catalog', 'outpatient', 'inpatient'],
     implementedInModuleHost: true,
     summary: 'pi-durable assistant runtime, OperationClient tool projections, OpenArtifact, and patient dialogue agents',
   },

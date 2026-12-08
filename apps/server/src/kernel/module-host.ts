@@ -1,6 +1,8 @@
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
+import { apiErrorBody } from '../http/http-helpers.ts'
+import type { BusinessClock } from './business-clock.ts'
 import { DomainEventBus, OutboxHandlerRegistry } from './event-bus.ts'
-import type { InTransactionHookToken } from './in-transaction-hooks.ts'
+import type { InTransactionHookRegistry, InTransactionHookToken } from './in-transaction-hooks.ts'
 import {
   CLINMESH_MODULE_CATALOG,
   CLINMESH_MODULE_CATALOG_BY_ID,
@@ -27,6 +29,8 @@ import { getTableOwnership } from './table-ownership.ts'
 import {
   PortRegistry,
   PortRegistryError,
+  type CommandExecutor,
+  type FhirRepository,
   type PortToken,
   type UnitOfWork,
 } from './unit-of-work.ts'
@@ -61,17 +65,77 @@ export interface RouteMount {
   readonly router: Hono
 }
 
+export interface DisabledModuleRouteGuard {
+  readonly moduleId: ClinMeshModuleId
+  readonly prefix: string
+}
+
+export interface ModuleKernelServices {
+  readonly businessClock?: BusinessClock
+  readonly inTransactionHooks?: InTransactionHookRegistry
+  readonly commands?: CommandExecutor
+  readonly unitOfWork?: UnitOfWork
+  readonly outbox: OutboxHandlerRegistry
+  readonly fhir?: FhirRepository
+}
+
 export interface ModuleRegistrationContext {
   readonly moduleId: ClinMeshModuleId
+  readonly worldMode: ModuleWorld
+  readonly kernel: ModuleKernelServices
   readonly ports: PortRegistry
   readonly events: DomainEventBus
   readonly outbox: OutboxHandlerRegistry
   readonly unitOfWork?: UnitOfWork
+  readonly businessClock?: BusinessClock
+  readonly inTransactionHooks?: InTransactionHookRegistry
+  readonly commands?: CommandExecutor
+  readonly fhir?: FhirRepository
   mountRoutes(basePath: string, router: Hono): void
   registerHealthCheck(name: string, check: ModuleHealthCheck): void
 }
 
+export interface ModuleLinkContext {
+  readonly moduleId: ClinMeshModuleId
+  readonly worldMode: ModuleWorld
+  readonly bootedModules: readonly ClinMeshModuleId[]
+  readonly kernel: ModuleKernelServices
+  readonly ports: PortRegistry
+  readonly events: DomainEventBus
+  readonly outbox: OutboxHandlerRegistry
+  readonly unitOfWork?: UnitOfWork
+  readonly businessClock?: BusinessClock
+  readonly inTransactionHooks?: InTransactionHookRegistry
+  readonly commands?: CommandExecutor
+  readonly fhir?: FhirRepository
+  isModuleEnabled(moduleId: ClinMeshModuleId): boolean
+  optionalPort<T extends object>(
+    token: PortToken<T>,
+    options?: { readonly moduleId?: ClinMeshModuleId },
+  ): T
+  registerHealthCheck(name: string, check: ModuleHealthCheck): void
+}
+
+export interface ModuleStartContext {
+  readonly moduleId: ClinMeshModuleId
+  readonly worldMode: ModuleWorld
+  readonly bootedModules: readonly ClinMeshModuleId[]
+  readonly kernel: ModuleKernelServices
+  readonly ports: PortRegistry
+  readonly events: DomainEventBus
+  readonly outbox: OutboxHandlerRegistry
+  readonly unitOfWork?: UnitOfWork
+  readonly businessClock?: BusinessClock
+  readonly inTransactionHooks?: InTransactionHookRegistry
+  readonly commands?: CommandExecutor
+  readonly fhir?: FhirRepository
+}
+
 export interface ModuleInstance {
+  readonly link?: (context: ModuleLinkContext) => Promise<void> | void
+  readonly start?: (context: ModuleStartContext) => Promise<void> | void
+  readonly stop?: () => Promise<void> | void
+  readonly close?: () => Promise<void> | void
   readonly shutdown?: () => Promise<void> | void
   readonly healthCheck?: ModuleHealthCheck
 }
@@ -80,13 +144,124 @@ export interface ModuleDefinition {
   readonly id: ClinMeshModuleId
   readonly layer: ModuleLayer
   readonly tier: ModuleTier
-  readonly dependsOn: readonly ClinMeshModuleId[]
+  readonly worlds: readonly ModuleWorld[]
+  readonly requires: readonly ClinMeshModuleId[]
+  readonly optionalConsumes?: readonly ClinMeshModuleId[]
   readonly ownedTables?: readonly string[]
   readonly providesPorts?: readonly PortToken<unknown>[]
   readonly consumesPorts?: readonly PortToken<unknown>[]
   readonly publishesHooks?: readonly InTransactionHookToken<unknown>[]
   readonly subscribesHooks?: readonly InTransactionHookToken<unknown>[]
   register(context: ModuleRegistrationContext): Promise<ModuleInstance | void> | ModuleInstance | void
+  link?(context: ModuleLinkContext): Promise<void> | void
+  start?(context: ModuleStartContext): Promise<void> | void
+  stop?(): Promise<void> | void
+  close?(): Promise<void> | void
+}
+
+export class ModuleDisabledError extends Error {
+  readonly code = 'MODULE_DISABLED' as const
+  readonly status = 503 as const
+  readonly portId: string
+  readonly moduleId?: string
+
+  constructor(portId: string, moduleId?: string, message?: string) {
+    super(
+      message
+        ?? (moduleId === undefined
+          ? `Optional port "${portId}" is unavailable because its owning module is disabled`
+          : `Optional module "${moduleId}" is disabled; port "${portId}" is unavailable`),
+    )
+    this.name = 'ModuleDisabledError'
+    this.portId = portId
+    if (moduleId !== undefined) this.moduleId = moduleId
+  }
+}
+
+const PROMISE_KEYS = new Set<PropertyKey>(['then', 'catch', 'finally'])
+
+function createDisabledCallableProxy(portId: string, moduleId?: string): (...args: unknown[]) => never {
+  const fnTarget = (..._args: unknown[]): never => {
+    throw new ModuleDisabledError(portId, moduleId)
+  }
+
+  const callableProxy: (...args: unknown[]) => never = new Proxy(fnTarget, {
+    apply() {
+      throw new ModuleDisabledError(portId, moduleId)
+    },
+    construct() {
+      throw new ModuleDisabledError(portId, moduleId)
+    },
+    get(target, prop) {
+      if (PROMISE_KEYS.has(prop)) return undefined
+      if (prop === Symbol.toStringTag) return 'LazyOptionalPortMethod'
+      if (typeof prop === 'symbol') return undefined
+      if (prop === 'call' || prop === 'apply' || prop === 'bind') {
+        return Reflect.get(target, prop, target)
+      }
+      if (prop === 'toString') {
+        return () => `[LazyOptionalPortMethod ${portId}]`
+      }
+      if (prop === 'toJSON' || prop === 'valueOf') return undefined
+      return callableProxy
+    },
+  })
+
+  return callableProxy
+}
+
+/**
+ * Creates a typed lazy proxy backed by `PortRegistry` for an optional cross-module
+ * port. When the target module is enabled and its port is registered, property
+ * reads and method invocations forward transparently to the live implementation
+ * (preserving `this` binding for class instances and private fields). When the
+ * target module is disabled or unregistered, any method invocation deterministically
+ * throws `ModuleDisabledError` (`code: 'MODULE_DISABLED'`, `status: 503`) without
+ * trapping Promise `then`/`catch`/`finally` resolution.
+ */
+export function createLazyOptionalPortProxy<T extends object>(
+  ports: PortRegistry,
+  token: PortToken<T>,
+  options: { readonly moduleId?: ClinMeshModuleId | string } = {},
+): T {
+  const resolvedModuleId = options.moduleId ?? token.owner
+  const disabledCallable = createDisabledCallableProxy(token.id, resolvedModuleId)
+
+  return new Proxy({} as T, {
+    get(_stub, prop) {
+      const target = ports.tryResolve(token)
+      if (target !== undefined) {
+        const value: unknown = Reflect.get(target, prop, target)
+        if (typeof value === 'function') {
+          return (...args: unknown[]) => Reflect.apply(value as (...fnArgs: unknown[]) => unknown, target, args)
+        }
+        return value
+      }
+
+      if (PROMISE_KEYS.has(prop)) return undefined
+      if (prop === Symbol.toStringTag) return 'LazyOptionalPortProxy'
+      if (typeof prop === 'symbol') return undefined
+      if (prop === 'constructor') return Object
+      if (prop === 'toString') {
+        return () => `[LazyOptionalPortProxy ${token.id}]`
+      }
+      if (prop === 'toJSON' || prop === 'valueOf') return undefined
+
+      return disabledCallable
+    },
+    has(_stub, prop) {
+      const target = ports.tryResolve(token)
+      return target === undefined ? false : Reflect.has(target, prop)
+    },
+    ownKeys() {
+      const target = ports.tryResolve(token)
+      return target === undefined ? [] : Reflect.ownKeys(target)
+    },
+    getOwnPropertyDescriptor(_stub, prop) {
+      const target = ports.tryResolve(token)
+      return target === undefined ? undefined : Reflect.getOwnPropertyDescriptor(target, prop)
+    },
+  })
 }
 
 export type ModuleGraphErrorCode =
@@ -96,12 +271,17 @@ export type ModuleGraphErrorCode =
   | 'LAYER_VIOLATION'
   | 'CYCLIC_DEPENDENCY'
   | 'OWNED_TABLE_MISMATCH'
+  | 'WORLD_NOT_SUPPORTED'
+  | 'CROSS_WORLD_DEPENDENCY'
 
 export class ModuleGraphError extends Error {
   readonly code: ModuleGraphErrorCode
   readonly moduleId?: string
   readonly missingDependencies?: readonly ClinMeshModuleId[]
   readonly cycle?: readonly ClinMeshModuleId[]
+  readonly worldMode?: ModuleWorld
+  readonly targetModuleId?: ClinMeshModuleId
+  readonly portId?: string
 
   constructor(
     code: ModuleGraphErrorCode,
@@ -110,6 +290,9 @@ export class ModuleGraphError extends Error {
       moduleId?: string
       missingDependencies?: readonly ClinMeshModuleId[]
       cycle?: readonly ClinMeshModuleId[]
+      worldMode?: ModuleWorld
+      targetModuleId?: ClinMeshModuleId
+      portId?: string
     } = {},
   ) {
     super(message)
@@ -118,6 +301,9 @@ export class ModuleGraphError extends Error {
     if (details.moduleId !== undefined) this.moduleId = details.moduleId
     if (details.missingDependencies !== undefined) this.missingDependencies = details.missingDependencies
     if (details.cycle !== undefined) this.cycle = details.cycle
+    if (details.worldMode !== undefined) this.worldMode = details.worldMode
+    if (details.targetModuleId !== undefined) this.targetModuleId = details.targetModuleId
+    if (details.portId !== undefined) this.portId = details.portId
   }
 }
 
@@ -224,6 +410,24 @@ function indexDefinitions(definitions: readonly ModuleDefinition[]): Map<ClinMes
   return map
 }
 
+function indexPortProviders(
+  definitions: readonly ModuleDefinition[],
+): Map<string, ModuleDefinition> {
+  const map = new Map<string, ModuleDefinition>()
+  for (const definition of definitions) {
+    for (const token of definition.providesPorts ?? []) {
+      if (!map.has(token.id)) {
+        map.set(token.id, definition)
+      }
+    }
+  }
+  return map
+}
+
+function isValidModuleWorld(value: string): value is ModuleWorld {
+  return value === 'sandbox' || value === 'live'
+}
+
 function findCyclePath(
   enabledIds: readonly ClinMeshModuleId[],
   byId: ReadonlyMap<ClinMeshModuleId, ModuleDefinition>,
@@ -238,7 +442,7 @@ function findCyclePath(
 
     const definition = byId.get(id)
     if (definition !== undefined) {
-      for (const dependency of definition.dependsOn) {
+      for (const dependency of definition.requires) {
         if (!enabledSet.has(dependency)) continue
         const depState = state.get(dependency)
         if (depState === 'visiting') {
@@ -266,17 +470,27 @@ function findCyclePath(
   return []
 }
 
+export interface ValidateModulesOptions {
+  readonly worldMode?: ModuleWorld
+}
+
 /**
  * Validates that every enabled module exists, declares its canonical layer,
- * only claims tables it owns in `table-ownership.ts`, has all required
- * dependencies enabled without upward layer violations, and forms an acyclic
- * DAG. Returns modules in deterministic topological boot order.
+ * supports the active world mode, obeys live-to-sandbox cross-world isolation
+ * across `requires`, `optionalConsumes`, and `consumesPorts`, only claims
+ * tables it owns in `table-ownership.ts`, has all hard `requires` dependencies
+ * enabled without upward layer violations, and forms an acyclic `requires` DAG.
+ * Returns modules in deterministic topological boot order (`optionalConsumes`
+ * never participates in topological ordering or cycle detection).
  */
 export function validateAndSortModules(
   definitions: readonly ModuleDefinition[],
   enabledIds: readonly ClinMeshModuleId[],
+  options: ValidateModulesOptions = {},
 ): ModuleDefinition[] {
+  const worldMode: ModuleWorld = options.worldMode ?? 'sandbox'
   const byId = indexDefinitions(definitions)
+  const portProviders = indexPortProviders(definitions)
   const uniqueEnabledIds: ClinMeshModuleId[] = []
   const seenEnabled = new Set<string>()
 
@@ -317,6 +531,18 @@ export function validateAndSortModules(
       )
     }
 
+    if (
+      mod.worlds.length === 0
+      || !mod.worlds.every(world => isValidModuleWorld(world))
+      || !mod.worlds.includes(worldMode)
+    ) {
+      throw new ModuleGraphError(
+        'WORLD_NOT_SUPPORTED',
+        `Module "${mod.id}" supports worlds [${mod.worlds.join(', ')}] and cannot be activated in world "${worldMode}"`,
+        { moduleId: mod.id, worldMode },
+      )
+    }
+
     if (mod.ownedTables !== undefined) {
       for (const tableName of mod.ownedTables) {
         const ownership = getTableOwnership(tableName)
@@ -332,34 +558,97 @@ export function validateAndSortModules(
       }
     }
 
-    const missing = mod.dependsOn.filter(dep => !enabledSet.has(dep))
-    if (missing.length > 0) {
-      throw new ModuleGraphError(
-        'MISSING_DEPENDENCY',
-        `Module "${mod.id}" depends on disabled or missing module(s): ${missing.join(', ')}`,
-        { moduleId: mod.id, missingDependencies: missing },
-      )
-    }
-
-    for (const depId of mod.dependsOn) {
-      const dep = byId.get(depId)!
-      if (dep.layer > mod.layer) {
+    for (const depId of mod.requires) {
+      if (!isClinMeshModuleId(depId)) {
         throw new ModuleGraphError(
-          'LAYER_VIOLATION',
-          `Module "${mod.id}" (L${mod.layer}) cannot depend on higher-layer module "${dep.id}" (L${dep.layer})`,
+          'UNKNOWN_MODULE',
+          `Module "${mod.id}" requires unknown module id "${String(depId)}"`,
           { moduleId: mod.id },
         )
       }
     }
+
+    const missing = mod.requires.filter(dep => !enabledSet.has(dep))
+    if (missing.length > 0) {
+      throw new ModuleGraphError(
+        'MISSING_DEPENDENCY',
+        `Module "${mod.id}" requires disabled or missing module(s): ${missing.join(', ')}`,
+        { moduleId: mod.id, missingDependencies: missing },
+      )
+    }
+
+    const modSupportsLive = mod.worlds.includes('live')
+
+    for (const depId of mod.requires) {
+      const dep = byId.get(depId)!
+      if (dep.layer > mod.layer) {
+        throw new ModuleGraphError(
+          'LAYER_VIOLATION',
+          `Module "${mod.id}" (L${mod.layer}) cannot require higher-layer module "${dep.id}" (L${dep.layer})`,
+          { moduleId: mod.id, targetModuleId: dep.id },
+        )
+      }
+      if (modSupportsLive && !dep.worlds.includes('live')) {
+        throw new ModuleGraphError(
+          'CROSS_WORLD_DEPENDENCY',
+          `Live-capable module "${mod.id}" cannot require sandbox-only module "${dep.id}"`,
+          { moduleId: mod.id, targetModuleId: dep.id },
+        )
+      }
+    }
+
+    for (const optId of mod.optionalConsumes ?? []) {
+      if (!isClinMeshModuleId(optId)) {
+        throw new ModuleGraphError(
+          'UNKNOWN_MODULE',
+          `Module "${mod.id}" declares optionalConsumes for unknown module id "${String(optId)}"`,
+          { moduleId: mod.id },
+        )
+      }
+      if (modSupportsLive) {
+        const targetWorlds = byId.get(optId)?.worlds ?? getClinMeshModuleCatalogEntry(optId).worlds
+        if (!targetWorlds.includes('live')) {
+          throw new ModuleGraphError(
+            'CROSS_WORLD_DEPENDENCY',
+            `Live-capable module "${mod.id}" cannot declare optionalConsumes on sandbox-only module "${optId}"`,
+            { moduleId: mod.id, targetModuleId: optId },
+          )
+        }
+      }
+    }
+
+    if (modSupportsLive && mod.consumesPorts !== undefined) {
+      for (const token of mod.consumesPorts) {
+        if (token.owner !== undefined && isClinMeshModuleId(token.owner)) {
+          const ownerWorlds = byId.get(token.owner)?.worlds
+            ?? getClinMeshModuleCatalogEntry(token.owner).worlds
+          if (!ownerWorlds.includes('live')) {
+            throw new ModuleGraphError(
+              'CROSS_WORLD_DEPENDENCY',
+              `Live-capable module "${mod.id}" cannot consume port "${token.id}" owned by sandbox-only module "${token.owner}"`,
+              { moduleId: mod.id, targetModuleId: token.owner, portId: token.id },
+            )
+          }
+        }
+        const provider = portProviders.get(token.id)
+        if (provider !== undefined && !provider.worlds.includes('live')) {
+          throw new ModuleGraphError(
+            'CROSS_WORLD_DEPENDENCY',
+            `Live-capable module "${mod.id}" cannot consume port "${token.id}" provided by sandbox-only module "${provider.id}"`,
+            { moduleId: mod.id, targetModuleId: provider.id, portId: token.id },
+          )
+        }
+      }
+    }
   }
 
-  // Kahn's topological sort with deterministic (layer, id) ordering.
+  // Kahn's topological sort over hard `requires` edges ONLY with deterministic (layer, id) ordering.
   const inDegree = new Map<ClinMeshModuleId, number>()
   const dependents = new Map<ClinMeshModuleId, ClinMeshModuleId[]>()
 
   for (const id of uniqueEnabledIds) {
     const mod = byId.get(id)!
-    const uniqueDeps = [...new Set(mod.dependsOn)]
+    const uniqueDeps = [...new Set(mod.requires)]
     inDegree.set(id, uniqueDeps.length)
     for (const dep of uniqueDeps) {
       const list = dependents.get(dep) ?? []
@@ -415,9 +704,10 @@ export interface ToggleOffValidationResult {
 
 /**
  * Checks whether disabling `targetId` in the current enabled module set would
- * break any enabled dependent modules (directly or transitively) or disable a
- * mandatory `core` module. Returns both the flat sorted `dependentModules` list
- * and ordered `dependentChains` from `targetId` to each affected leaf dependent.
+ * break any enabled hard-dependent (`requires`) modules (directly or
+ * transitively) or disable a mandatory `core` module. Returns both the flat
+ * sorted `dependentModules` list and ordered `dependentChains` from `targetId`
+ * to each affected leaf dependent.
  */
 export function validateToggleOff(
   definitions: readonly ModuleDefinition[],
@@ -437,12 +727,12 @@ export function validateToggleOff(
     }
   }
 
-  // Build reverse dependency map over currently enabled modules.
+  // Build reverse hard-dependency map (`requires` only) over currently enabled modules.
   const reverseDeps = new Map<ClinMeshModuleId, ClinMeshModuleId[]>()
   for (const id of enabledSet) {
     const mod = byId.get(id)
     if (mod === undefined) continue
-    for (const dep of mod.dependsOn) {
+    for (const dep of mod.requires) {
       if (!enabledSet.has(dep)) continue
       const list = reverseDeps.get(dep) ?? []
       list.push(id)
@@ -503,13 +793,46 @@ export function validateToggleOff(
   }
 }
 
+function disabledModuleResponse(context: Context, moduleId: ClinMeshModuleId, tier: ModuleTier) {
+  const prefix = tier === 'optional' ? 'Optional module' : 'Module'
+  return context.json(
+    apiErrorBody(context, 'MODULE_DISABLED', `${prefix} "${moduleId}" is disabled in the active Runtime Assembly Profile`),
+    503,
+  )
+}
+
+/**
+ * Mounts 503 `MODULE_DISABLED` route guards on `targetApp` for every catalog
+ * module not present in `bootedModules` that declares `disabledRoutePrefixes`.
+ */
+export function mountDisabledModuleRouteGuards(
+  targetApp: Hono,
+  bootedModules: readonly ClinMeshModuleId[],
+): DisabledModuleRouteGuard[] {
+  const bootedSet = new Set<ClinMeshModuleId>(bootedModules)
+  const mounted: DisabledModuleRouteGuard[] = []
+  for (const mod of CLINMESH_MODULE_CATALOG) {
+    if (bootedSet.has(mod.id)) continue
+    for (const prefix of mod.disabledRoutePrefixes) {
+      targetApp.all(prefix, context => disabledModuleResponse(context, mod.id, mod.tier))
+      mounted.push({ moduleId: mod.id, prefix })
+    }
+  }
+  return mounted
+}
+
 export interface ModuleHostBootOptions {
   readonly modules: readonly ModuleDefinition[]
   readonly optionalLoader?: OptionalModuleLoader
   readonly assemblyStore?: RuntimeAssemblyStore
   readonly profile?: RuntimeAssemblyProfile
   readonly enabledModules?: readonly ClinMeshModuleId[]
+  readonly worldMode?: ModuleWorld
   readonly unitOfWork?: UnitOfWork
+  readonly businessClock?: BusinessClock
+  readonly inTransactionHooks?: InTransactionHookRegistry
+  readonly commands?: CommandExecutor
+  readonly fhir?: FhirRepository
   readonly app?: Hono
   readonly now?: () => Date
 }
@@ -522,9 +845,12 @@ export interface ModuleHostHealthReport {
   readonly checks: Readonly<Record<string, ModuleHealthStatus>>
 }
 
-interface StartedModuleRecord {
+interface RegisteredModuleRecord {
   readonly definition: ModuleDefinition
   readonly instance: ModuleInstance
+  started: boolean
+  stopped: boolean
+  closed: boolean
 }
 
 class OptionalModuleBootFailure extends Error {
@@ -568,7 +894,7 @@ function validateExplicitModuleIds(rawIds: readonly string[]): ClinMeshModuleId[
 
 interface BootAttemptResult {
   readonly sorted: readonly ModuleDefinition[]
-  readonly started: readonly StartedModuleRecord[]
+  readonly registered: readonly RegisteredModuleRecord[]
   readonly ports: PortRegistry
   readonly events: DomainEventBus
   readonly outbox: OutboxHandlerRegistry
@@ -576,18 +902,59 @@ interface BootAttemptResult {
   readonly healthChecks: ReadonlyMap<string, ModuleHealthCheck>
 }
 
-async function shutdownStartedReverse(started: readonly StartedModuleRecord[]): Promise<unknown[]> {
+async function stopStartedReverse(records: readonly RegisteredModuleRecord[]): Promise<unknown[]> {
   const errors: unknown[] = []
-  for (let index = started.length - 1; index >= 0; index -= 1) {
-    const entry = started[index]
-    if (entry?.instance.shutdown === undefined) continue
-    try {
-      await entry.instance.shutdown()
-    } catch (error) {
-      errors.push(error)
+  for (let index = records.length - 1; index >= 0; index -= 1) {
+    const record = records[index]
+    if (record === undefined || !record.started || record.stopped) continue
+    record.stopped = true
+    const stopFns = new Set<() => Promise<void> | void>()
+    if (record.instance.stop !== undefined) stopFns.add(record.instance.stop)
+    if (record.definition.stop !== undefined) stopFns.add(record.definition.stop)
+    for (const stopFn of stopFns) {
+      try {
+        await stopFn()
+      } catch (error) {
+        errors.push(error)
+      }
     }
   }
   return errors
+}
+
+async function closeRegisteredReverse(records: readonly RegisteredModuleRecord[]): Promise<unknown[]> {
+  const errors: unknown[] = []
+  for (let index = records.length - 1; index >= 0; index -= 1) {
+    const record = records[index]
+    if (record === undefined || record.closed) continue
+    record.closed = true
+    const closeFns = new Set<() => Promise<void> | void>()
+    if (record.instance.close !== undefined) closeFns.add(record.instance.close)
+    if (record.definition.close !== undefined) closeFns.add(record.definition.close)
+    if (record.instance.shutdown !== undefined) closeFns.add(record.instance.shutdown)
+    for (const closeFn of closeFns) {
+      try {
+        await closeFn()
+      } catch (error) {
+        errors.push(error)
+      }
+    }
+  }
+  return errors
+}
+
+async function teardownBootRecords(params: {
+  readonly registered: readonly RegisteredModuleRecord[]
+  readonly ports: PortRegistry
+  readonly events: DomainEventBus
+  readonly outbox: OutboxHandlerRegistry
+}): Promise<unknown[]> {
+  const stopErrors = await stopStartedReverse(params.registered)
+  const closeErrors = await closeRegisteredReverse(params.registered)
+  params.ports.clear()
+  params.events.clear()
+  params.outbox.clear()
+  return [...stopErrors, ...closeErrors]
 }
 
 function pruneUnsatisfiedModules(
@@ -608,7 +975,7 @@ function pruneUnsatisfiedModules(
         changed = true
         continue
       }
-      if (def.dependsOn.some(dep => !remaining.has(dep))) {
+      if (def.requires.some(dep => !remaining.has(dep))) {
         remaining.delete(id)
         changed = true
       }
@@ -617,23 +984,62 @@ function pruneUnsatisfiedModules(
   return [...remaining]
 }
 
+function buildKernelServices(
+  options: ModuleHostBootOptions,
+  outbox: OutboxHandlerRegistry,
+): ModuleKernelServices {
+  const unitOfWork = options.unitOfWork
+  const businessClock = options.businessClock ?? unitOfWork?.businessClock
+  const inTransactionHooks = options.inTransactionHooks ?? unitOfWork?.inTransactionHooks
+  const commands = options.commands ?? unitOfWork?.commands
+  const fhir = options.fhir ?? unitOfWork?.fhir
+
+  if (unitOfWork !== undefined) {
+    if (options.businessClock !== undefined && options.businessClock !== unitOfWork.businessClock) {
+      throw new Error('ModuleHost.boot received mismatched businessClock and unitOfWork.businessClock instances')
+    }
+    if (options.inTransactionHooks !== undefined && options.inTransactionHooks !== unitOfWork.inTransactionHooks) {
+      throw new Error('ModuleHost.boot received mismatched inTransactionHooks and unitOfWork.inTransactionHooks instances')
+    }
+    if (options.commands !== undefined && options.commands !== unitOfWork.commands) {
+      throw new Error('ModuleHost.boot received mismatched commands and unitOfWork.commands instances')
+    }
+    if (options.fhir !== undefined && options.fhir !== unitOfWork.fhir) {
+      throw new Error('ModuleHost.boot received mismatched fhir and unitOfWork.fhir instances')
+    }
+  }
+
+  return Object.freeze({
+    ...(businessClock === undefined ? {} : { businessClock }),
+    ...(inTransactionHooks === undefined ? {} : { inTransactionHooks }),
+    ...(commands === undefined ? {} : { commands }),
+    ...(unitOfWork === undefined ? {} : { unitOfWork }),
+    outbox,
+    ...(fhir === undefined ? {} : { fhir }),
+  })
+}
+
 export class ModuleHost {
   readonly app: Hono
   readonly ports: PortRegistry
   readonly events: DomainEventBus
   readonly outbox: OutboxHandlerRegistry
+  readonly worldMode: ModuleWorld
   readonly bootedModules: readonly ClinMeshModuleId[]
+  readonly disabledRouteGuards: readonly DisabledModuleRouteGuard[]
   readonly safeMode: boolean
   readonly lastBootRollback?: BootRollbackRecord
   readonly activeProfile: RuntimeAssemblyProfile
 
-  readonly #started: readonly StartedModuleRecord[]
+  readonly #registered: readonly RegisteredModuleRecord[]
   readonly #healthChecks: ReadonlyMap<string, ModuleHealthCheck>
   #shutdownCompleted = false
 
   private constructor(params: {
     app: Hono
+    worldMode: ModuleWorld
     attempt: BootAttemptResult
+    disabledRouteGuards: readonly DisabledModuleRouteGuard[]
     safeMode: boolean
     lastBootRollback?: BootRollbackRecord
     activeProfile: RuntimeAssemblyProfile
@@ -642,18 +1048,21 @@ export class ModuleHost {
     this.ports = params.attempt.ports
     this.events = params.attempt.events
     this.outbox = params.attempt.outbox
-    this.bootedModules = params.attempt.sorted.map(mod => mod.id)
+    this.worldMode = params.worldMode
+    this.bootedModules = Object.freeze(params.attempt.sorted.map(mod => mod.id))
+    this.disabledRouteGuards = Object.freeze([...params.disabledRouteGuards])
     this.safeMode = params.safeMode
     if (params.lastBootRollback !== undefined) {
       this.lastBootRollback = params.lastBootRollback
     }
     this.activeProfile = params.activeProfile
-    this.#started = params.attempt.started
+    this.#registered = params.attempt.registered
     this.#healthChecks = params.attempt.healthChecks
   }
 
   static async boot(options: ModuleHostBootOptions): Promise<ModuleHost> {
     const now = options.now ?? (() => new Date())
+    const worldMode: ModuleWorld = options.worldMode ?? 'sandbox'
     const staticById = indexDefinitions(options.modules)
     const mandatoryCoreIds = options.modules
       .filter(mod => mod.tier === 'core')
@@ -715,24 +1124,60 @@ export class ModuleHost {
       const ports = new PortRegistry()
       const events = new DomainEventBus({ now })
       const outbox = new OutboxHandlerRegistry()
+      const kernel = buildKernelServices(options, outbox)
       const routes: RouteMount[] = []
       const healthChecks = new Map<string, ModuleHealthCheck>()
-      const started: StartedModuleRecord[] = []
+      const registered: RegisteredModuleRecord[] = []
+      const sortedIds = Object.freeze(sorted.map(mod => mod.id))
+      const sortedIdSet = new Set<ClinMeshModuleId>(sortedIds)
+      const sortedById = new Map<ClinMeshModuleId, ModuleDefinition>(sorted.map(mod => [mod.id, mod]))
+      const portProviders = indexPortProviders(sorted)
 
+      const sharedKernelProps = {
+        ...(kernel.unitOfWork === undefined ? {} : { unitOfWork: kernel.unitOfWork }),
+        ...(kernel.businessClock === undefined ? {} : { businessClock: kernel.businessClock }),
+        ...(kernel.inTransactionHooks === undefined ? {} : { inTransactionHooks: kernel.inTransactionHooks }),
+        ...(kernel.commands === undefined ? {} : { commands: kernel.commands }),
+        ...(kernel.fhir === undefined ? {} : { fhir: kernel.fhir }),
+      }
+
+      const failPhase = async (
+        failingDefinition: ModuleDefinition,
+        error: unknown,
+      ): Promise<never> => {
+        await teardownBootRecords({ registered, ports, events, outbox })
+        for (const def of sorted) {
+          if (def.tier === 'optional') {
+            resolvedCache.delete(def.id)
+          }
+        }
+        if (
+          allowOptionalRollback
+          && failingDefinition.tier === 'optional'
+          && !(error instanceof ModuleGraphError)
+        ) {
+          throw new OptionalModuleBootFailure(failingDefinition.id, formatErrorReason(error), error)
+        }
+        throw error
+      }
+
+      // Phase 1: register (in `requires` topological order)
       for (const definition of sorted) {
-        const context: ModuleRegistrationContext = {
+        const registerContext: ModuleRegistrationContext = Object.freeze({
           moduleId: definition.id,
+          worldMode,
+          kernel,
           ports,
           events,
           outbox,
-          ...(options.unitOfWork === undefined ? {} : { unitOfWork: options.unitOfWork }),
-          mountRoutes(basePath, router) {
+          ...sharedKernelProps,
+          mountRoutes(basePath: string, router: Hono) {
             routes.push({ moduleId: definition.id, basePath, router })
           },
-          registerHealthCheck(name, check) {
+          registerHealthCheck(name: string, check: ModuleHealthCheck) {
             healthChecks.set(`${definition.id}:${name}`, check)
           },
-        }
+        })
 
         try {
           if (definition.consumesPorts !== undefined) {
@@ -747,8 +1192,14 @@ export class ModuleHost {
             }
           }
 
-          const instance = (await definition.register(context)) ?? {}
-          started.push({ definition, instance })
+          const instance = (await definition.register(registerContext)) ?? {}
+          registered.push({
+            definition,
+            instance,
+            started: false,
+            stopped: false,
+            closed: false,
+          })
 
           if (definition.providesPorts !== undefined) {
             for (const providedToken of definition.providesPorts) {
@@ -766,25 +1217,127 @@ export class ModuleHost {
             healthChecks.set(definition.id, instance.healthCheck)
           }
         } catch (error) {
-          await shutdownStartedReverse(started)
-          for (const startedEntry of started) {
-            if (startedEntry.definition.tier === 'optional') {
-              resolvedCache.delete(startedEntry.definition.id)
+          await failPhase(definition, error)
+        }
+      }
+
+      // Synchronize hook declarations into InTransactionHookRegistry (if supplied) before link runs.
+      if (kernel.inTransactionHooks !== undefined) {
+        for (const record of registered) {
+          const { definition } = record
+          if (
+            (definition.publishesHooks !== undefined || definition.subscribesHooks !== undefined)
+            && !kernel.inTransactionHooks.hasModuleDeclaration(definition.id)
+          ) {
+            try {
+              kernel.inTransactionHooks.declareModule({
+                id: definition.id,
+                layer: definition.layer,
+                ...(definition.publishesHooks === undefined ? {} : { publishesHooks: definition.publishesHooks }),
+                ...(definition.subscribesHooks === undefined ? {} : { subscribesHooks: definition.subscribesHooks }),
+              })
+            } catch (error) {
+              await failPhase(definition, error)
             }
           }
-          ports.clear()
-          events.clear()
-          outbox.clear()
-          if (allowOptionalRollback && definition.tier === 'optional') {
-            throw new OptionalModuleBootFailure(definition.id, formatErrorReason(error), error)
+        }
+      }
+
+      // Phase 2: link (after ALL enabled modules completed register; resolves optional ports, hooks & outbox handlers)
+      for (const record of registered) {
+        const { definition, instance } = record
+        if (definition.link === undefined && instance.link === undefined) continue
+
+        const linkContext: ModuleLinkContext = Object.freeze({
+          moduleId: definition.id,
+          worldMode,
+          bootedModules: sortedIds,
+          kernel,
+          ports,
+          events,
+          outbox,
+          ...sharedKernelProps,
+          isModuleEnabled(targetId: ClinMeshModuleId): boolean {
+            return sortedIdSet.has(targetId)
+          },
+          optionalPort<T extends object>(
+            token: PortToken<T>,
+            portOptions?: { readonly moduleId?: ClinMeshModuleId },
+          ): T {
+            const ownerCandidate = portOptions?.moduleId
+              ?? (token.owner !== undefined && isClinMeshModuleId(token.owner) ? token.owner : undefined)
+              ?? portProviders.get(token.id)?.id
+            if (definition.worlds.includes('live') && ownerCandidate !== undefined) {
+              const targetWorlds = sortedById.get(ownerCandidate)?.worlds
+                ?? getClinMeshModuleCatalogEntry(ownerCandidate).worlds
+              if (!targetWorlds.includes('live')) {
+                throw new ModuleGraphError(
+                  'CROSS_WORLD_DEPENDENCY',
+                  `Live-capable module "${definition.id}" cannot acquire optional port "${token.id}" owned by sandbox-only module "${ownerCandidate}"`,
+                  {
+                    moduleId: definition.id,
+                    targetModuleId: ownerCandidate,
+                    portId: token.id,
+                  },
+                )
+              }
+            }
+            return createLazyOptionalPortProxy(
+              ports,
+              token,
+              ownerCandidate === undefined ? undefined : { moduleId: ownerCandidate },
+            )
+          },
+          registerHealthCheck(name: string, check: ModuleHealthCheck) {
+            healthChecks.set(`${definition.id}:${name}`, check)
+          },
+        })
+
+        try {
+          if (definition.link !== undefined) {
+            await definition.link(linkContext)
           }
-          throw error
+          if (instance.link !== undefined && instance.link !== definition.link) {
+            await instance.link(linkContext)
+          }
+        } catch (error) {
+          await failPhase(definition, error)
+        }
+      }
+
+      // Phase 3: start (after ALL enabled modules completed link, in topological order)
+      for (const record of registered) {
+        const { definition, instance } = record
+        if (definition.start === undefined && instance.start === undefined) continue
+
+        const startContext: ModuleStartContext = Object.freeze({
+          moduleId: definition.id,
+          worldMode,
+          bootedModules: sortedIds,
+          kernel,
+          ports,
+          events,
+          outbox,
+          ...sharedKernelProps,
+        })
+
+        try {
+          if (definition.start !== undefined) {
+            await definition.start(startContext)
+            record.started = true
+          }
+          if (instance.start !== undefined && instance.start !== definition.start) {
+            await instance.start(startContext)
+            record.started = true
+          }
+        } catch (error) {
+          await failPhase(definition, error)
         }
       }
 
       return {
         sorted,
-        started,
+        registered,
         ports,
         events,
         outbox,
@@ -805,18 +1358,24 @@ export class ModuleHost {
         for (const mount of attempt.routes) {
           app.route(mount.basePath, mount.router)
         }
+        const bootedIds = attempt.sorted.map(mod => mod.id)
+        const disabledRouteGuards = mountDisabledModuleRouteGuards(app, bootedIds)
         return new ModuleHost({
           app,
+          worldMode,
           attempt,
+          disabledRouteGuards,
           safeMode,
           ...(lastBootRollback === undefined ? {} : { lastBootRollback }),
           activeProfile: nextProfile,
         })
       } catch (error) {
-        await shutdownStartedReverse(attempt.started)
-        attempt.ports.clear()
-        attempt.events.clear()
-        attempt.outbox.clear()
+        await teardownBootRecords({
+          registered: attempt.registered,
+          ports: attempt.ports,
+          events: attempt.events,
+          outbox: attempt.outbox,
+        })
         throw error
       }
     }
@@ -862,7 +1421,7 @@ export class ModuleHost {
 
         const prunedIds = pruneUnsatisfiedModules(availableDefs, candidateIds, excluded)
         const prunedDefs = prunedIds.map(id => availableDefs.get(id)!)
-        const sorted = validateAndSortModules(prunedDefs, prunedIds)
+        const sorted = validateAndSortModules(prunedDefs, prunedIds, { worldMode })
 
         try {
           return await executeSortedBoot(sorted, true)
@@ -884,7 +1443,7 @@ export class ModuleHost {
 
       // Final core-only safety net.
       const coreDefs = mandatoryCoreIds.map(id => staticById.get(id)!)
-      const sortedCore = validateAndSortModules(coreDefs, mandatoryCoreIds)
+      const sortedCore = validateAndSortModules(coreDefs, mandatoryCoreIds, { worldMode })
       return executeSortedBoot(sortedCore, false)
     }
 
@@ -893,7 +1452,7 @@ export class ModuleHost {
       for (const id of desiredIds) {
         resolvedDefinitions.push(await resolveSingleDefinition(id, true))
       }
-      const sorted = validateAndSortModules(resolvedDefinitions, desiredIds)
+      const sorted = validateAndSortModules(resolvedDefinitions, desiredIds, { worldMode })
       const attempt = await executeSortedBoot(sorted, true)
       const bootedIds = attempt.sorted.map(mod => mod.id)
       const verifiedAt = now().toISOString()
@@ -939,6 +1498,22 @@ export class ModuleHost {
     }
   }
 
+  /**
+   * Mounts this host's sub-application (including all enabled module routes
+   * and 503 `MODULE_DISABLED` guards for disabled modules) onto `targetApp`.
+   */
+  mountRoutes(targetApp: Hono): void {
+    targetApp.route('/', this.app)
+  }
+
+  /**
+   * Mounts 503 `MODULE_DISABLED` route guards onto `targetApp` for all catalog
+   * modules not included in `this.bootedModules`.
+   */
+  mountDisabledModuleRouteGuards(targetApp: Hono): DisabledModuleRouteGuard[] {
+    return mountDisabledModuleRouteGuards(targetApp, this.bootedModules)
+  }
+
   async healthCheck(): Promise<ModuleHostHealthReport> {
     const checks: Record<string, ModuleHealthStatus> = {}
     let allOk = true
@@ -969,10 +1544,12 @@ export class ModuleHost {
   async shutdown(): Promise<void> {
     if (this.#shutdownCompleted) return
     this.#shutdownCompleted = true
-    const errors = await shutdownStartedReverse(this.#started)
-    this.ports.clear()
-    this.events.clear()
-    this.outbox.clear()
+    const errors = await teardownBootRecords({
+      registered: this.#registered,
+      ports: this.ports,
+      events: this.events,
+      outbox: this.outbox,
+    })
     if (errors.length === 1) {
       throw errors[0]
     }

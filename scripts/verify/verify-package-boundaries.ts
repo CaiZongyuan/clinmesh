@@ -69,7 +69,7 @@ export const LIVE_CAPABLE_SERVER_MODULES: ReadonlySet<string> = new Set<string>(
 
 /**
  * Ratchet allowlist for legacy imports from live-capable server modules
- * (`agent-runtime`: 3 files) and `apps/server/src/composition/` (5 files)
+ * (`agent-runtime`: 2 files) and `apps/server/src/composition/` (5 files)
  * into sandbox-only modules (`case-simulation`, `agent-mirage`).
  * Keyed as `<relPath> -> <targetModuleId>` so adding a second sandbox-only
  * target to an allowlisted file is still rejected.
@@ -85,7 +85,6 @@ export const LEGACY_WORLD_IMPORT_ALLOWLIST: readonly string[] = [
   'apps/server/src/composition/workflow-service.ts -> case-simulation',
   'apps/server/src/modules/agent-runtime/application/agent-output-scorer-service.ts -> case-simulation',
   'apps/server/src/modules/agent-runtime/application/consultation-dialogue-service.ts -> case-simulation',
-  'apps/server/src/modules/agent-runtime/module.ts -> case-simulation',
 ] as const
 
 /**
@@ -1864,6 +1863,184 @@ function checkWorldImportBoundary(
   )
 }
 
+const MODULE_WORLDS_BY_ID: ReadonlyMap<string, readonly string[]> = new Map(
+  CLINMESH_MODULE_CATALOG.map(entry => [entry.id, entry.worlds]),
+)
+
+function verifyModuleWorldsConsistency(
+  serverSourceFiles: ReadonlyMap<string, ts.SourceFile>,
+  errors: string[],
+): void {
+  const sortedEntries = [...serverSourceFiles.entries()].toSorted(([a], [b]) => a.localeCompare(b))
+
+  for (const [relPath, sourceFile] of sortedEntries) {
+    const serverModule = parseServerModulePath(relPath)
+    if (serverModule === undefined || serverModule.rest !== 'module.ts') continue
+
+    const expectedWorlds = MODULE_WORLDS_BY_ID.get(serverModule.moduleId)
+    if (expectedWorlds === undefined) continue
+
+    const topLevelConsts = new Map<string, ts.Expression>()
+    for (const statement of sourceFile.statements) {
+      if (
+        ts.isVariableStatement(statement)
+        && (statement.declarationList.flags & ts.NodeFlags.Const) !== 0
+      ) {
+        for (const decl of statement.declarationList.declarations) {
+          if (ts.isIdentifier(decl.name) && decl.initializer !== undefined) {
+            topLevelConsts.set(decl.name.text, decl.initializer)
+          }
+        }
+      }
+    }
+
+    const resolveStaticString = (
+      expr: ts.Expression,
+      visited: Set<string>,
+    ): string | undefined => {
+      const unwrapped = unwrapExpression(expr)
+      const direct = extractStringFromExpression(unwrapped)
+      if (direct !== undefined) return direct
+      if (ts.isIdentifier(unwrapped)) {
+        if (visited.has(unwrapped.text)) return undefined
+        const init = topLevelConsts.get(unwrapped.text)
+        if (init === undefined) return undefined
+        visited.add(unwrapped.text)
+        return resolveStaticString(init, visited)
+      }
+      return undefined
+    }
+
+    const resolveObjectPropExpr = (
+      expr: ts.Expression,
+      propName: string,
+      visited: Set<string>,
+    ): ts.Expression | undefined => {
+      const unwrapped = unwrapExpression(expr)
+      if (ts.isIdentifier(unwrapped)) {
+        const key = `${unwrapped.text}:${propName}`
+        if (visited.has(key)) return undefined
+        const init = topLevelConsts.get(unwrapped.text)
+        if (init === undefined) return undefined
+        visited.add(key)
+        return resolveObjectPropExpr(init, propName, visited)
+      }
+      if (ts.isObjectLiteralExpression(unwrapped)) {
+        for (let i = unwrapped.properties.length - 1; i >= 0; i -= 1) {
+          const prop = unwrapped.properties[i]!
+          if (ts.isPropertyAssignment(prop) && getPropertyKeyName(prop.name) === propName) {
+            return prop.initializer
+          }
+          if (ts.isShorthandPropertyAssignment(prop) && prop.name.text === propName) {
+            return prop.name
+          }
+          if (ts.isSpreadAssignment(prop)) {
+            const fromSpread = resolveObjectPropExpr(prop.expression, propName, visited)
+            if (fromSpread !== undefined) return fromSpread
+          }
+        }
+      }
+      return undefined
+    }
+
+    const resolveStaticStringArray = (
+      expr: ts.Expression,
+      visited: Set<string>,
+    ): string[] | undefined => {
+      const unwrapped = unwrapExpression(expr)
+      if (ts.isIdentifier(unwrapped)) {
+        if (visited.has(unwrapped.text)) return undefined
+        const init = topLevelConsts.get(unwrapped.text)
+        if (init === undefined) return undefined
+        visited.add(unwrapped.text)
+        return resolveStaticStringArray(init, visited)
+      }
+      if (!ts.isArrayLiteralExpression(unwrapped)) return undefined
+      const values: string[] = []
+      for (const element of unwrapped.elements) {
+        if (ts.isSpreadElement(element)) {
+          const spreadValues = resolveStaticStringArray(element.expression, new Set(visited))
+          if (spreadValues === undefined) return undefined
+          values.push(...spreadValues)
+        } else {
+          const str = resolveStaticString(element, new Set())
+          if (str === undefined) return undefined
+          values.push(str)
+        }
+      }
+      return values
+    }
+
+    const expectedSorted = [...expectedWorlds].toSorted()
+    const reportedKeys = new Set<string>()
+    let foundModuleDefinition = false
+
+    const visit = (node: ts.Node): void => {
+      if (ts.isObjectLiteralExpression(node)) {
+        const idExpr = resolveObjectPropExpr(node, 'id', new Set())
+        const idValue = idExpr === undefined ? undefined : resolveStaticString(idExpr, new Set())
+        const hasOwnWorldsProp = node.properties.some(prop => (
+          (ts.isPropertyAssignment(prop) && getPropertyKeyName(prop.name) === 'worlds')
+          || (ts.isShorthandPropertyAssignment(prop) && prop.name.text === 'worlds')
+        ))
+
+        if (idValue === serverModule.moduleId || hasOwnWorldsProp) {
+          if (idValue === serverModule.moduleId) {
+            foundModuleDefinition = true
+          }
+          const worldsExpr = resolveObjectPropExpr(node, 'worlds', new Set())
+          if (worldsExpr === undefined) {
+            const line = getLineNumber(sourceFile, node.getStart(sourceFile))
+            const key = `missing:${line}`
+            if (!reportedKeys.has(key)) {
+              reportedKeys.add(key)
+              errors.push(
+                `${relPath}:${line}: module "${serverModule.moduleId}" definition must statically declare "worlds" matching CLINMESH_MODULE_CATALOG ([${expectedWorlds.join(', ')}])`,
+              )
+            }
+          } else {
+            const worldsLine = getLineNumber(sourceFile, worldsExpr.getStart(sourceFile))
+            const actualWorlds = resolveStaticStringArray(worldsExpr, new Set())
+            if (actualWorlds === undefined) {
+              const key = `nonstatic:${worldsLine}`
+              if (!reportedKeys.has(key)) {
+                reportedKeys.add(key)
+                errors.push(
+                  `${relPath}:${worldsLine}: module "${serverModule.moduleId}" "worlds" must be a static string-literal array matching CLINMESH_MODULE_CATALOG ([${expectedWorlds.join(', ')}])`,
+                )
+              }
+            } else {
+              const hasDuplicates = new Set(actualWorlds).size !== actualWorlds.length
+              const actualSorted = [...actualWorlds].toSorted()
+              const matches = !hasDuplicates
+                && actualSorted.length === expectedSorted.length
+                && actualSorted.every((world, index) => world === expectedSorted[index])
+              if (!matches) {
+                const key = `mismatch:${worldsLine}`
+                if (!reportedKeys.has(key)) {
+                  reportedKeys.add(key)
+                  errors.push(
+                    `${relPath}:${worldsLine}: module "${serverModule.moduleId}" declares worlds [${actualWorlds.join(', ')}], expected [${expectedWorlds.join(', ')}] matching CLINMESH_MODULE_CATALOG`,
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+      ts.forEachChild(node, visit)
+    }
+
+    visit(sourceFile)
+
+    if (!foundModuleDefinition) {
+      errors.push(
+        `${relPath}:1: module "${serverModule.moduleId}" module.ts must declare a ModuleDefinition with id "${serverModule.moduleId}" and worlds [${expectedWorlds.join(', ')}] matching CLINMESH_MODULE_CATALOG`,
+      )
+    }
+  }
+}
+
 
 export function verifyPackageBoundaries(
   rootDir: string,
@@ -2542,6 +2719,9 @@ export function verifyPackageBoundaries(
 
   // 8b. In-transaction hook declaration, direction, and same-layer acyclicity verification.
   verifyInTransactionHookBoundaries(serverSourceFiles, knownFiles, errors)
+
+  // 8b2. ModuleDefinition `worlds` consistency against CLINMESH_MODULE_CATALOG.
+  verifyModuleWorldsConsistency(serverSourceFiles, errors)
 
   // 8c. World import ratchet: fail on stale allowlist entries whose imports have been eliminated.
   worldImportRatchet.reportStaleEntries(errors)

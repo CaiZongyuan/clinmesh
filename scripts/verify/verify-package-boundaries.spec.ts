@@ -1096,12 +1096,13 @@ export const relVfs = vfs
     )
     expect(distinctTablePairs.size).toBe(56)
 
-    // World import allowlist: 3 agent-runtime + 5 composition/ = 8 entries, zero duplicates.
+    // World import allowlist: W1-3a ratchet removed agent-runtime/module.ts -> case-simulation (2 agent-runtime + 5 composition/ = 7 entries, zero duplicates).
     expect(new Set(LEGACY_WORLD_IMPORT_ALLOWLIST).size).toBe(LEGACY_WORLD_IMPORT_ALLOWLIST.length)
-    expect(LEGACY_WORLD_IMPORT_ALLOWLIST).toHaveLength(8)
+    expect(LEGACY_WORLD_IMPORT_ALLOWLIST).toHaveLength(7)
+    expect(LEGACY_WORLD_IMPORT_ALLOWLIST).not.toContain('apps/server/src/modules/agent-runtime/module.ts -> case-simulation')
     expect(
       LEGACY_WORLD_IMPORT_ALLOWLIST.filter(entry => entry.startsWith('apps/server/src/modules/agent-runtime/')),
-    ).toHaveLength(3)
+    ).toHaveLength(2)
     expect(
       LEGACY_WORLD_IMPORT_ALLOWLIST.filter(entry => entry.startsWith('apps/server/src/composition/')),
     ).toHaveLength(5)
@@ -1131,6 +1132,7 @@ export const IDENTITY_USER_UPDATED_HOOK = createInTransactionHookToken<{ userId:
 import { IDENTITY_USER_UPDATED_HOOK } from './ports.ts'
 const META = {
   id: 'identity',
+  worlds: ['sandbox', 'live'],
   publishesHooks: [IDENTITY_USER_UPDATED_HOOK],
 } as const
 export const identityModule = { ...META }
@@ -1152,6 +1154,7 @@ export const DIAG_REPORT_HOOK = createInTransactionHookToken<{ reportId: string 
 import { DIAG_REPORT_HOOK } from './ports.ts'
 export const diagnosticsModule = {
   id: 'diagnostics',
+  worlds: ['sandbox', 'live'],
   publishesHooks: [DIAG_REPORT_HOOK],
 } as const
 `,
@@ -1174,6 +1177,7 @@ import { IDENTITY_USER_UPDATED_HOOK } from '../identity/ports.ts'
 import { OUTPATIENT_CASE_HOOK } from './ports.ts'
 export const outpatientModule = {
   id: 'outpatient',
+  worlds: ['sandbox', 'live'],
   publishesHooks: [OUTPATIENT_CASE_HOOK],
   subscribesHooks: [IDENTITY_USER_UPDATED_HOOK, DIAG_REPORT_HOOK],
 } as const
@@ -1182,6 +1186,7 @@ export const outpatientModule = {
 import { OUTPATIENT_CASE_HOOK } from '../outpatient/ports.ts'
 export const inpatientModule = {
   id: 'inpatient',
+  worlds: ['sandbox', 'live'],
   subscribesHooks: [OUTPATIENT_CASE_HOOK],
 } as const
 `,
@@ -1189,6 +1194,7 @@ export const inpatientModule = {
 import { IDENTITY_USER_UPDATED_HOOK } from '../identity/ports.ts'
 export const agentRuntimeModule = {
   id: 'agent-runtime',
+  worlds: ['sandbox', 'live'],
   subscribesHooks: [IDENTITY_USER_UPDATED_HOOK],
 } as const
 `,
@@ -1217,7 +1223,7 @@ export const BILLING_PAID_HOOK = createInTransactionHookToken<{ chargeId: string
 `,
       'apps/server/src/modules/billing/module.ts': `
 import { BILLING_PAID_HOOK } from './ports.ts'
-export const billingModule = { id: 'billing', publishesHooks: [BILLING_PAID_HOOK] } as const
+export const billingModule = { id: 'billing', worlds: ['sandbox', 'live'], publishesHooks: [BILLING_PAID_HOOK] } as const
 `,
       'apps/server/src/modules/agent-runtime/ports.ts': `
 import { createInTransactionHookToken } from '../../kernel/index.ts'
@@ -1227,11 +1233,11 @@ export const AGENT_DONE_HOOK = createInTransactionHookToken<{ runId: string }>('
 `,
       'apps/server/src/modules/agent-runtime/module.ts': `
 import { AGENT_DONE_HOOK } from './ports.ts'
-export const agentRuntimeModule = { id: 'agent-runtime', publishesHooks: [AGENT_DONE_HOOK] } as const
+export const agentRuntimeModule = { id: 'agent-runtime', worlds: ['sandbox', 'live'], publishesHooks: [AGENT_DONE_HOOK] } as const
 `,
       'apps/server/src/modules/identity/module.ts': `
 import { BILLING_PAID_HOOK } from '../billing/ports.ts'
-export const identityModule = { id: 'identity', subscribesHooks: [BILLING_PAID_HOOK] } as const
+export const identityModule = { id: 'identity', worlds: ['sandbox', 'live'], subscribesHooks: [BILLING_PAID_HOOK] } as const
 `,
       'apps/server/src/composition/bad-direction.ts': `
 import { AGENT_DONE_HOOK } from '../modules/agent-runtime/ports.ts'
@@ -1267,6 +1273,7 @@ export const DIAG_SELF_HOOK = createInTransactionHookToken<{ id: string }>('diag
 import { DIAG_SELF_HOOK } from './ports.ts'
 export const diagnosticsModule = {
   id: 'diagnostics',
+  worlds: ['sandbox', 'live'],
   publishesHooks: [DIAG_SELF_HOOK],
   subscribesHooks: [DIAG_SELF_HOOK],
 } as const
@@ -1285,7 +1292,7 @@ export const BILLING_HOOK = createInTransactionHookToken<{ id: string }>('billin
       'apps/server/src/modules/billing/module.ts': `
 import { BILLING_HOOK } from './ports.ts'
 import { OUTPATIENT_HOOK } from '../outpatient/ports.ts'
-export const billingModule = { id: 'billing', publishesHooks: [BILLING_HOOK], subscribesHooks: [OUTPATIENT_HOOK] } as const
+export const billingModule = { id: 'billing', worlds: ['sandbox', 'live'], publishesHooks: [BILLING_HOOK], subscribesHooks: [OUTPATIENT_HOOK] } as const
 `,
       'apps/server/src/modules/diagnostics/ports.ts': `
 import { createInTransactionHookToken } from '../../kernel/index.ts'
@@ -1294,7 +1301,7 @@ export const DIAG_HOOK = createInTransactionHookToken<{ id: string }>('diagnosti
       'apps/server/src/modules/diagnostics/module.ts': `
 import { BILLING_HOOK } from '../billing/ports.ts'
 import { DIAG_HOOK } from './ports.ts'
-export const diagnosticsModule = { id: 'diagnostics', publishesHooks: [DIAG_HOOK], subscribesHooks: [BILLING_HOOK] } as const
+export const diagnosticsModule = { id: 'diagnostics', worlds: ['sandbox', 'live'], publishesHooks: [DIAG_HOOK], subscribesHooks: [BILLING_HOOK] } as const
 `,
       'apps/server/src/modules/outpatient/ports.ts': `
 import { createInTransactionHookToken } from '../../kernel/index.ts'
@@ -1303,7 +1310,7 @@ export const OUTPATIENT_HOOK = createInTransactionHookToken<{ id: string }>('out
       'apps/server/src/modules/outpatient/module.ts': `
 import { DIAG_HOOK } from '../diagnostics/ports.ts'
 import { OUTPATIENT_HOOK } from './ports.ts'
-export const outpatientModule = { id: 'outpatient', publishesHooks: [OUTPATIENT_HOOK], subscribesHooks: [DIAG_HOOK] } as const
+export const outpatientModule = { id: 'outpatient', worlds: ['sandbox', 'live'], publishesHooks: [OUTPATIENT_HOOK], subscribesHooks: [DIAG_HOOK] } as const
 `,
     })
     const multiNodeCycleResult = verifyPackageBoundaries(multiNodeCycleFixture)
@@ -1327,6 +1334,7 @@ export const UNDECLARED_PUB_HOOK = createInTransactionHookToken<{ id: string }>(
 import { DECLARED_PUB_HOOK } from './ports.ts'
 export const diagnosticsModule = {
   id: 'diagnostics',
+  worlds: ['sandbox', 'live'],
   publishesHooks: [DECLARED_PUB_HOOK],
 } as const
 `,
@@ -1340,6 +1348,7 @@ export function fire(tx: { publishHook(token: unknown, payload: unknown): void }
 import { UNDECLARED_PUB_HOOK } from '../diagnostics/ports.ts'
 export const outpatientModule = {
   id: 'outpatient',
+  worlds: ['sandbox', 'live'],
   subscribesHooks: [UNDECLARED_PUB_HOOK],
 } as const
 `,
@@ -1347,6 +1356,7 @@ export const outpatientModule = {
 import { DECLARED_PUB_HOOK } from '../diagnostics/ports.ts'
 export const inpatientModule = {
   id: 'inpatient',
+  worlds: ['sandbox', 'live'],
   publishesHooks: [DECLARED_PUB_HOOK],
 } as const
 `,
@@ -1436,6 +1446,7 @@ export const UNDECLARED_HOOK = createInTransactionHookToken<{ id: string }>('dia
 import { DECLARED_HOOK } from './ports.ts'
 export const diagnosticsModule = {
   id: 'diagnostics',
+  worlds: ['sandbox', 'live'],
   publishesHooks: [DECLARED_HOOK],
 } as const
 `,
@@ -1511,6 +1522,7 @@ export { ALIASED_DECLARED_HOOK, NAMESPACE_UNDECLARED_HOOK } from './ports.ts'
 import { REEXPORTED_HOOKS } from './barrel.ts'
 export const diagnosticsModule = {
   id: 'diagnostics',
+  worlds: ['sandbox', 'live'],
   publishesHooks: REEXPORTED_HOOKS,
 } as const
 `,
@@ -1527,6 +1539,7 @@ export const BAD_IDENTITY_SUBS = [
 import { BILLING_HOOK } from './ports.ts'
 export const billingModule = {
   id: 'billing',
+  worlds: ['sandbox', 'live'],
   publishesHooks: [BILLING_HOOK],
 } as const
 `,
@@ -1534,6 +1547,7 @@ export const billingModule = {
 import { BAD_IDENTITY_SUBS } from '../billing/ports.ts'
 export const identityModule = {
   id: 'identity',
+  worlds: ['sandbox', 'live'],
   subscribesHooks: BAD_IDENTITY_SUBS,
 } as const
 `,
@@ -1595,6 +1609,114 @@ export class PrivateFieldWirer {
     expect(aliasResult.errors.some(e =>
       e.includes('private-wiring.ts:15:')
       && e.includes('in-transaction hook registration must pass a statically analyzable InTransactionHookToken'),
+    )).toBe(true)
+  })
+
+  it('enforces W1-3a module.ts worlds consistency against CLINMESH_MODULE_CATALOG', () => {
+    const validFixture = createFixture({
+      'apps/server/src/modules/billing/module.ts': `
+const BILLING_META = {
+  id: 'billing',
+  worlds: ['sandbox', 'live'],
+} as const
+export const billingModule = { ...BILLING_META }
+`,
+      'apps/server/src/modules/case-simulation/module.ts': `
+const SIM_WORLDS = ['sandbox'] as const
+export const caseSimulationModule = {
+  id: 'case-simulation',
+  worlds: SIM_WORLDS,
+} as const
+`,
+      'apps/server/src/modules/agent-mirage/module.ts': `
+export const agentMirageModule = {
+  id: 'agent-mirage',
+  worlds: ['sandbox'],
+} as const
+`,
+    })
+    expect(verifyPackageBoundaries(validFixture).errors).toEqual([])
+
+    const invalidFixture = createFixture({
+      // Mismatch: billing supports ['sandbox', 'live'] in catalog, declared ['sandbox']
+      'apps/server/src/modules/billing/module.ts': `
+const BILLING_META = {
+  id: 'billing',
+  worlds: ['sandbox'],
+} as const
+export const billingModule = { ...BILLING_META }
+`,
+      // Mismatch: case-simulation is sandbox-only in catalog, declared ['sandbox', 'live']
+      'apps/server/src/modules/case-simulation/module.ts': `
+export const caseSimulationModule = {
+  id: 'case-simulation',
+  worlds: ['sandbox', 'live'],
+} as const
+`,
+      // Mismatch via spread override: metadata valid, exported object overrides with wrong worlds
+      'apps/server/src/modules/outpatient/module.ts': `
+const OUTPATIENT_META = {
+  id: 'outpatient',
+  worlds: ['sandbox', 'live'],
+} as const
+export const outpatientModule = {
+  ...OUTPATIENT_META,
+  worlds: ['live'],
+} as const
+`,
+      // Missing worlds declaration entirely
+      'apps/server/src/modules/pharmacy/module.ts': `
+export const pharmacyModule = {
+  id: 'pharmacy',
+  requires: ['identity'],
+} as const
+`,
+      // Non-static worlds expression
+      'apps/server/src/modules/cds/module.ts': `
+function computeWorlds(): string[] { return ['sandbox', 'live'] }
+export const cdsModule = {
+  id: 'cds',
+  worlds: computeWorlds(),
+} as const
+`,
+      // Duplicate world entry
+      'apps/server/src/modules/agent-mirage/module.ts': `
+export const agentMirageModule = {
+  id: 'agent-mirage',
+  worlds: ['sandbox', 'sandbox'],
+} as const
+`,
+    })
+
+    const invalidResult = verifyPackageBoundaries(invalidFixture)
+    expect(invalidResult.errors).toHaveLength(6)
+    expect(invalidResult.errors.some(e =>
+      e.includes('modules/billing/module.ts:4:')
+      && e.includes('declares worlds [sandbox]')
+      && e.includes('expected [sandbox, live]'),
+    )).toBe(true)
+    expect(invalidResult.errors.some(e =>
+      e.includes('modules/case-simulation/module.ts:4:')
+      && e.includes('declares worlds [sandbox, live]')
+      && e.includes('expected [sandbox]'),
+    )).toBe(true)
+    expect(invalidResult.errors.some(e =>
+      e.includes('modules/outpatient/module.ts:8:')
+      && e.includes('declares worlds [live]')
+      && e.includes('expected [sandbox, live]'),
+    )).toBe(true)
+    expect(invalidResult.errors.some(e =>
+      e.includes('modules/pharmacy/module.ts:')
+      && e.includes('must statically declare "worlds"'),
+    )).toBe(true)
+    expect(invalidResult.errors.some(e =>
+      e.includes('modules/cds/module.ts:5:')
+      && e.includes('must be a static string-literal array'),
+    )).toBe(true)
+    expect(invalidResult.errors.some(e =>
+      e.includes('modules/agent-mirage/module.ts:4:')
+      && e.includes('declares worlds [sandbox, sandbox]')
+      && e.includes('expected [sandbox]'),
     )).toBe(true)
   })
 })

@@ -46,7 +46,8 @@ const CASE_SIMULATION_MODULE_METADATA = {
   id: 'case-simulation',
   layer: 3,
   tier: 'domain',
-  dependsOn: [
+  worlds: ['sandbox'],
+  requires: [
     'identity',
     'hospital-catalog',
     'data-governance',

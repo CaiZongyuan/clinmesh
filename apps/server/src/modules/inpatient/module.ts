@@ -35,7 +35,8 @@ const INPATIENT_MODULE_METADATA = {
   id: 'inpatient',
   layer: 2,
   tier: 'domain',
-  dependsOn: [
+  worlds: ['sandbox', 'live'],
+  requires: [
     'identity',
     'hospital-catalog',
     'cds',

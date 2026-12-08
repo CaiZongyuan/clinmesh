@@ -4,7 +4,7 @@ import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
 import { apiErrorBody, applyWidgetRuntimeSecurityHeaders, ensureRequestCorrelationId, invalidInputResponse, requestCorrelationId } from './http/http-helpers.ts'
-import { CLINMESH_MODULE_CATALOG, CommandConflictError, CommandReceiptNotFoundError, WorkspaceContextError, readHisCommandReceipt, type CommandExecutor, type ModuleHost } from './kernel/index.ts'
+import { CommandConflictError, CommandReceiptNotFoundError, WorkspaceContextError, readHisCommandReceipt, type CommandExecutor, type ModuleHost } from './kernel/index.ts'
 import type { FhirInteropRuntime } from './modules/fhir-interop/ports.ts'
 import { createIdentityRouter, IdentityError } from './modules/identity/index.ts'
 import type { IdentityPort } from './modules/identity/ports.ts'
@@ -29,13 +29,6 @@ const requestCorrelationIds = new WeakMap<Request, string>()
 
 function isServicePath(path: string): boolean {
   return path === '/api' || path.startsWith('/api/') || path === '/fhir' || path.startsWith('/fhir/')
-}
-
-function disabledModuleResponse(context: Context, moduleId: string) {
-  return context.json(
-    apiErrorBody(context, 'MODULE_DISABLED', `Optional module "${moduleId}" is disabled in the active Runtime Assembly Profile`),
-    503,
-  )
 }
 
 function handleAppError(error: unknown, context: Context) {
@@ -80,14 +73,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   })
 
   if (options.moduleHost !== undefined) {
-    app.route('/', options.moduleHost.app)
-    const booted = new Set(options.moduleHost.bootedModules)
-    for (const mod of CLINMESH_MODULE_CATALOG) {
-      if (booted.has(mod.id)) continue
-      for (const prefix of mod.disabledRoutePrefixes) {
-        app.all(prefix, c => disabledModuleResponse(c, mod.id))
-      }
-    }
+    options.moduleHost.mountRoutes(app)
   } else {
     if (options.identity !== undefined) {
       app.route('/', createIdentityRouter({ identity: options.identity }))
