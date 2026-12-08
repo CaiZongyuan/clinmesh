@@ -1,5 +1,6 @@
 import { createAgent, registerTools, type AgentAction, type AgentComponent } from '@ui-sdk/react/agent'
-import { createHistory, stageChanges, type ObservedChange } from '@clinmesh/ui/lib/ui-sdk-bridge'
+import { createHistory, elementOf, stageChanges, type ObservedChange } from '@clinmesh/ui/lib/ui-sdk-bridge'
+import { registerSignOutCleanup } from './sign-out-cleanup.ts'
 
 export interface PendingUiConfirmation {
   id: string
@@ -53,6 +54,7 @@ export interface ClinMeshUiAgentBridge {
   drainHumanChanges(): ObservedChange[]
   getHumanEditedLabels(): string[]
   clearHumanEdits(): void
+  resetScope(): void
   setConfirmPolicy(mode: ConfirmPolicyMode): void
   getConfirmLog(): Array<{ confirm: string; ref: string; label?: string; action: string; approved: boolean }>
   getPendingConfirmations(): Array<Omit<PendingUiConfirmation, 'resolve'>>
@@ -63,8 +65,8 @@ let confirmPolicy: ConfirmPolicyMode = 'deny'
 const confirmLog: Array<{ confirm: string; ref: string; label?: string; action: string; approved: boolean }> = []
 const pendingConfirmations = new Map<string, PendingUiConfirmation>()
 const recentHumanChanges: ObservedChange[] = []
-const humanEditedByLabel = new Map<string, { ref: string; value: unknown }>()
-const humanEditedByRef = new Map<string, { label: string; value: unknown }>()
+const humanEditedByLabel = new Map<string, { ref: string; key: 'value' | 'checked'; value: unknown }>()
+const humanEditedByRef = new Map<string, { label: string; key: 'value' | 'checked'; value: unknown }>()
 
 const SECTION_SYNONYM_GROUPS: ReadonlyArray<readonly string[]> = [
   ['consultation', '问诊记录', '问诊对话', '患者对话', '患者问诊', '问诊', '对话', '接诊对话'],
@@ -245,14 +247,98 @@ function findMatchingTabStep(
   return best && best.score >= 60 ? best : null
 }
 
-function recordHumanChange(change: ObservedChange): void {
-  if (change.source === 'agent' || change.source === 'programmatic') return
+function isEmptyControlValue(value: unknown): boolean {
+  if (value === null || value === undefined) return true
+  if (typeof value === 'string') return value.trim().length === 0
+  return false
+}
+
+function removeHumanEditTrackingForRef(ref: string, key?: 'value' | 'checked'): void {
+  const existing = humanEditedByRef.get(ref)
+  if (existing !== undefined && (key === undefined || existing.key === key)) {
+    humanEditedByRef.delete(ref)
+    const labelKey = existing.label.toLowerCase()
+    if (humanEditedByLabel.get(labelKey)?.ref === ref) {
+      humanEditedByLabel.delete(labelKey)
+    }
+  }
+  for (let i = recentHumanChanges.length - 1; i >= 0; i -= 1) {
+    const item = recentHumanChanges[i]!
+    if (item.ref === ref && (key === undefined || item.key === key)) {
+      recentHumanChanges.splice(i, 1)
+    }
+  }
+}
+
+function upsertRecentHumanChange(change: ObservedChange): void {
+  const existingIdx = recentHumanChanges.findIndex(
+    item => item.ref === change.ref && item.key === change.key,
+  )
+  if (existingIdx >= 0) {
+    recentHumanChanges.splice(existingIdx, 1)
+  }
   recentHumanChanges.push(change)
   if (recentHumanChanges.length > 50) recentHumanChanges.shift()
+}
+
+function isControlClearedInDomOrSnapshot(
+  ref: string,
+  byRef: ReadonlyMap<string, AgentComponent>,
+): boolean {
+  const current = byRef.get(ref)
+  if (current !== undefined && 'value' in current) {
+    return isEmptyControlValue(current.value)
+  }
+  const el: unknown = elementOf(ref)
+  if (
+    typeof HTMLElement !== 'undefined'
+    && el instanceof HTMLElement
+    && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement)
+  ) {
+    return isEmptyControlValue(el.value)
+  }
+  return false
+}
+
+function reconcileClearedHumanEdits(snapshot: readonly AgentComponent[] = agent.snapshot()): void {
+  if (humanEditedByRef.size === 0 && recentHumanChanges.length === 0) return
+  const byRef = new Map<string, AgentComponent>()
+  for (const entry of snapshot) {
+    byRef.set(entry.ref, entry)
+  }
+  const candidateRefs = new Set<string>()
+  for (const [ref, tracked] of humanEditedByRef.entries()) {
+    if (tracked.key === 'value') candidateRefs.add(ref)
+  }
+  for (const change of recentHumanChanges) {
+    if (change.key === 'value') candidateRefs.add(change.ref)
+  }
+  for (const ref of candidateRefs) {
+    if (isControlClearedInDomOrSnapshot(ref, byRef)) {
+      removeHumanEditTrackingForRef(ref, 'value')
+    }
+  }
+}
+
+function recordHumanChange(change: ObservedChange): void {
+  if (change.source === 'agent') return
+  if (change.key === 'value' && isEmptyControlValue(change.value)) {
+    removeHumanEditTrackingForRef(change.ref, 'value')
+    return
+  }
+  if (change.source === 'programmatic') return
+  upsertRecentHumanChange(change)
   if (change.key === 'value' || change.key === 'checked') {
     const label = change.label ?? change.ref
-    humanEditedByLabel.set(label.toLowerCase(), { ref: change.ref, value: change.value })
-    humanEditedByRef.set(change.ref, { label, value: change.value })
+    const previous = humanEditedByRef.get(change.ref)
+    if (previous !== undefined && previous.label.toLowerCase() !== label.toLowerCase()) {
+      const oldLabelKey = previous.label.toLowerCase()
+      if (humanEditedByLabel.get(oldLabelKey)?.ref === change.ref) {
+        humanEditedByLabel.delete(oldLabelKey)
+      }
+    }
+    humanEditedByLabel.set(label.toLowerCase(), { ref: change.ref, key: change.key, value: change.value })
+    humanEditedByRef.set(change.ref, { label, key: change.key, value: change.value })
   }
 }
 
@@ -441,7 +527,9 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
   async act(input, options) {
     const protect = options?.protectHumanEdits ?? true
     const blockedHumanEdits: Array<{ ref: string; label: string; attemptedValue: unknown; preservedValue: unknown }> = []
-    const snap = agent.snapshot().filter(entry => !entry.offPage)
+    const fullSnap = agent.snapshot()
+    reconcileClearedHumanEdits(fullSnap)
+    const snap = fullSnap.filter(entry => !entry.offPage)
     const confirmBeforeCount = confirmLog.length
 
     const normalizedSteps: typeof input.steps = []
@@ -501,7 +589,9 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
   },
   async stage(changes, options) {
     const protect = options?.protectHumanEdits ?? true
-    const snap = agent.snapshot().filter(entry => !entry.offPage)
+    const fullSnap = agent.snapshot()
+    reconcileClearedHumanEdits(fullSnap)
+    const snap = fullSnap.filter(entry => !entry.offPage)
     const skippedHumanEdited: Array<{ ref: string; label: string; attemptedValue: unknown; preservedValue: unknown }> = []
     const safeChanges: typeof changes = []
     for (const item of changes) {
@@ -530,15 +620,21 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
     return history.undoSource('agent')
   },
   drainHumanChanges() {
+    reconcileClearedHumanEdits()
     return recentHumanChanges.splice(0)
   },
   getHumanEditedLabels() {
+    reconcileClearedHumanEdits()
     return [...new Set([...humanEditedByRef.values()].map(v => v.label))]
   },
   clearHumanEdits() {
     recentHumanChanges.length = 0
     humanEditedByLabel.clear()
     humanEditedByRef.clear()
+  },
+  resetScope() {
+    this.clearHumanEdits()
+    history.clear()
   },
   setConfirmPolicy(mode: ConfirmPolicyMode) {
     confirmPolicy = mode
@@ -566,3 +662,7 @@ declare global {
 if (typeof window !== 'undefined') {
   window.__clinmeshAgent = clinmeshUiAgentBridge
 }
+
+registerSignOutCleanup(() => {
+  clinmeshUiAgentBridge.resetScope()
+})
