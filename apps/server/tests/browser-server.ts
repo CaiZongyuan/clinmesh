@@ -21,6 +21,9 @@ export async function startBrowserServer(webRoot: string, options: Partial<Pick<
     port: 0,
     fetch: request => runtime?.app.fetch(request) ?? new Response('Starting', { status: 503 }),
   })
+  if ('requestTimeout' in server) {
+    ;(server as { requestTimeout: number }).requestTimeout = 0
+  }
   const close = async () => {
     try {
       await new Promise<void>((resolve, reject) => {

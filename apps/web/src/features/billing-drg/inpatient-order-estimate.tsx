@@ -7,12 +7,13 @@ import { apiMutation } from '../../shell/api-client.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { formatFen } from '../../shell/workspace-format.ts'
+import { drgSimulationRefetchInterval } from './inpatient-drg-query.ts'
 
 /** 当前医嘱草稿的费用预计。首个结果的 fingerprint 作为开立依据；轮询发现依据变化即过期，须重新预计后才能按预计开立。 */
 export function useOrderEstimate({ scope, admissionId, draft, enabled, review, onReview }: { scope: readonly unknown[]; admissionId: string; draft: InpatientDrgSimulationInput | undefined; enabled: boolean;
   review: { fingerprint?: string | undefined; stale: boolean }; onReview(review: { fingerprint: string; stale: boolean }): void }) {
   const simulation = useQuery({ queryKey: [...scope, admissionId, 'order-drg-simulation', draft ?? null], enabled: enabled && draft !== undefined, retry: false,
-    refetchInterval: enabled ? 3_000 : false, refetchIntervalInBackground: false,
+    refetchInterval: drgSimulationRefetchInterval(enabled), refetchIntervalInBackground: false,
     queryFn: ({ signal }) => apiMutation(`/api/his/v1/inpatient/admissions/${admissionId}/drg/simulation`, inpatientDrgSimulationSchema, { input: draft }, { signal }) })
   const fingerprint = simulation.data?.fingerprint, accepted = review.fingerprint
   const stale = review.stale || accepted !== undefined && fingerprint !== undefined && fingerprint !== accepted

@@ -72,6 +72,208 @@ function inpatientLaboratoryBilling(
 
 const hsCtniConceptId = 'wst-886:2026:2100404B'
 const wst886System = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/wst-886-2026'
+const previewSyntheticLabDatasetReleaseId = 'laboratory-cn@preview-synthetic-v1'
+const previewSyntheticLabReferenceReleaseId = 'preview-synthetic-laboratory-baseline-v1'
+
+function syntheticPreviewTestRecord(input: {
+  readonly analyte: string
+  readonly alternateCodings: ReadonlyArray<{ readonly code: string; readonly system: 'http://loinc.org'; readonly version: string }>
+  readonly category: string
+  readonly code: string
+  readonly display: string
+  readonly precision: number
+  readonly rules: Array<{
+    readonly high?: number
+    readonly low?: number
+    readonly notes: string
+    readonly referenceKind: 'range' | 'upper-bound'
+    readonly sex: 'all' | 'female' | 'male'
+    readonly simulationHigh: number
+    readonly simulationLow: number
+  }>
+  readonly specimen: string
+  readonly unitCode: string
+}): ReferenceLaboratoryRecord {
+  const ruleMeta = {
+    sourceLocation: 'Preview 合成临床检验基线（WS/T 886-2026 编码校准）',
+    sourceStandard: 'ClinMesh Curated Baseline',
+    sourceType: 'project-curated' as const,
+    sourceVersion: '2026-11-26',
+  }
+  const conceptId = `wst-886:2026:${input.code}`
+  return {
+    concept: {
+      code: input.code,
+      display: input.display,
+      domain: 'laboratory',
+      id: conceptId,
+      sourceLocator: `clinmesh-curated:laboratory-cn:preview:${input.code}`,
+      status: 'active',
+      system: wst886System,
+      version: '2026',
+    },
+    definition: {
+      adultReferenceRules: input.rules.map(rule => ({
+        ...rule,
+        ...ruleMeta,
+      })),
+      alternateCodings: [...input.alternateCodings],
+      analyte: input.analyte,
+      category: input.category,
+      conceptId,
+      datasetReleaseId: previewSyntheticLabDatasetReleaseId,
+      healthyStrategy: 'uniform',
+      kind: 'laboratory-cn-test',
+      precision: input.precision,
+      resultKind: 'quantity',
+      scale: '定量',
+      sourceLocator: `clinmesh-curated:laboratory-cn:preview:${input.code}`,
+      sourceVersion: '2026',
+      specimen: input.specimen,
+      unit: { code: input.unitCode, display: input.unitCode, system: 'http://unitsofmeasure.org' },
+    },
+    panelMembers: [],
+    specimens: [],
+    units: [],
+  }
+}
+
+function syntheticPreviewBaselineRecords(): ReferenceLaboratoryRecord[] {
+  return [
+    syntheticHsCtniRecord(previewSyntheticLabDatasetReleaseId),
+    syntheticPreviewTestRecord({
+      analyte: 'D-二聚体',
+      alternateCodings: [{ code: '48065-7', system: 'http://loinc.org', version: '2.83' }],
+      category: '凝血检验',
+      code: '0501703A',
+      display: 'D-二聚体测定',
+      precision: 2,
+      rules: [{ high: 0.5, notes: '成人血浆参考上限', referenceKind: 'upper-bound', sex: 'all', simulationHigh: 0.5, simulationLow: 0.05 }],
+      specimen: '血浆',
+      unitCode: 'mg/L',
+    }),
+    syntheticPreviewTestRecord({
+      analyte: '低密度脂蛋白胆固醇 (LDL-C)',
+      alternateCodings: [
+        { code: '2089-1', system: 'http://loinc.org', version: '2.83' },
+        { code: '13457-7', system: 'http://loinc.org', version: '2.83' },
+      ],
+      category: '血脂检验',
+      code: '2000404A',
+      display: '低密度脂蛋白胆固醇测定',
+      precision: 2,
+      rules: [{ high: 3.4, notes: '成人血清合适上限', referenceKind: 'upper-bound', sex: 'all', simulationHigh: 3.4, simulationLow: 1.5 }],
+      specimen: '血清、血浆',
+      unitCode: 'mmol/L',
+    }),
+    syntheticPreviewTestRecord({
+      analyte: '总胆固醇 (TC)',
+      alternateCodings: [{ code: '2093-3', system: 'http://loinc.org', version: '2.83' }],
+      category: '血脂检验',
+      code: '2000104A',
+      display: '总胆固醇测定',
+      precision: 2,
+      rules: [{ high: 5.2, notes: '成人血清合适上限', referenceKind: 'upper-bound', sex: 'all', simulationHigh: 5.2, simulationLow: 3.1 }],
+      specimen: '血清、血浆',
+      unitCode: 'mmol/L',
+    }),
+    syntheticPreviewTestRecord({
+      analyte: '甘油三酯 (TG)',
+      alternateCodings: [{ code: '2571-8', system: 'http://loinc.org', version: '2.83' }],
+      category: '血脂检验',
+      code: '2000204A',
+      display: '甘油三酯测定',
+      precision: 2,
+      rules: [{ high: 1.7, notes: '成人血清合适上限', referenceKind: 'upper-bound', sex: 'all', simulationHigh: 1.7, simulationLow: 0.4 }],
+      specimen: '血清、血浆',
+      unitCode: 'mmol/L',
+    }),
+    syntheticPreviewTestRecord({
+      analyte: '高密度脂蛋白胆固醇 (HDL-C)',
+      alternateCodings: [{ code: '2085-9', system: 'http://loinc.org', version: '2.83' }],
+      category: '血脂检验',
+      code: '2000304A',
+      display: '高密度脂蛋白胆固醇测定',
+      precision: 2,
+      rules: [{ high: 2.0, low: 1.0, notes: '成人血清参考区间', referenceKind: 'range', sex: 'all', simulationHigh: 2.0, simulationLow: 1.0 }],
+      specimen: '血清、血浆',
+      unitCode: 'mmol/L',
+    }),
+    syntheticPreviewTestRecord({
+      analyte: '糖化血红蛋白 (HbA1c)',
+      alternateCodings: [{ code: '4548-4', system: 'http://loinc.org', version: '2.83' }],
+      category: '糖代谢检验',
+      code: '1100301A',
+      display: '糖化血红蛋白测定',
+      precision: 1,
+      rules: [{ high: 6.0, low: 4.0, notes: '成人全血参考区间', referenceKind: 'range', sex: 'all', simulationHigh: 6.0, simulationLow: 4.0 }],
+      specimen: '全血',
+      unitCode: '%',
+    }),
+    syntheticPreviewTestRecord({
+      analyte: '氨基末端脑利钠肽前体 (NT-proBNP)',
+      alternateCodings: [{ code: '33762-6', system: 'http://loinc.org', version: '2.83' }],
+      category: '心脏标志物',
+      code: '2100704A',
+      display: '氨基末端脑利钠肽前体测定',
+      precision: 0,
+      rules: [{ high: 125, notes: '成人静息排除心衰上限', referenceKind: 'upper-bound', sex: 'all', simulationHigh: 125, simulationLow: 15 }],
+      specimen: '血清、血浆',
+      unitCode: 'ng/L',
+    }),
+    syntheticPreviewTestRecord({
+      analyte: '促甲状腺激素 (TSH)',
+      alternateCodings: [{ code: '3016-3', system: 'http://loinc.org', version: '2.83' }],
+      category: '内分泌检验',
+      code: '1201004A',
+      display: '促甲状腺激素测定',
+      precision: 2,
+      rules: [{ high: 4.2, low: 0.27, notes: '成人血清参考区间', referenceKind: 'range', sex: 'all', simulationHigh: 4.2, simulationLow: 0.27 }],
+      specimen: '血清、血浆',
+      unitCode: 'mIU/L',
+    }),
+    syntheticPreviewTestRecord({
+      analyte: '血清肌酐 (SCr)',
+      alternateCodings: [
+        { code: '2160-0', system: 'http://loinc.org', version: '2.83' },
+        { code: '14682-9', system: 'http://loinc.org', version: '2.83' },
+      ],
+      category: '肾功能检验',
+      code: '1700404A',
+      display: '肌酐测定',
+      precision: 0,
+      rules: [
+        { high: 97, low: 57, notes: '成年男性参考区间', referenceKind: 'range', sex: 'male', simulationHigh: 97, simulationLow: 57 },
+        { high: 73, low: 41, notes: '成年女性参考区间', referenceKind: 'range', sex: 'female', simulationHigh: 73, simulationLow: 41 },
+        { high: 97, low: 41, notes: '成人通用参考区间', referenceKind: 'range', sex: 'all', simulationHigh: 97, simulationLow: 41 },
+      ],
+      specimen: '血清、血浆',
+      unitCode: 'umol/L',
+    }),
+    syntheticPreviewTestRecord({
+      analyte: '血清钾',
+      alternateCodings: [{ code: '2823-3', system: 'http://loinc.org', version: '2.83' }],
+      category: '电解质检验',
+      code: '1400605A',
+      display: '钾测定',
+      precision: 2,
+      rules: [{ high: 5.3, low: 3.5, notes: '成人血清参考区间', referenceKind: 'range', sex: 'all', simulationHigh: 5.3, simulationLow: 3.5 }],
+      specimen: '血清、血浆',
+      unitCode: 'mmol/L',
+    }),
+    syntheticPreviewTestRecord({
+      analyte: '血清钠',
+      alternateCodings: [{ code: '2951-2', system: 'http://loinc.org', version: '2.83' }],
+      category: '电解质检验',
+      code: '1400205A',
+      display: '钠测定',
+      precision: 1,
+      rules: [{ high: 147, low: 137, notes: '成人血清参考区间', referenceKind: 'range', sex: 'all', simulationHigh: 147, simulationLow: 137 }],
+      specimen: '血清、血浆',
+      unitCode: 'mmol/L',
+    }),
+  ]
+}
 
 function syntheticHsCtniRecord(datasetReleaseId: string): ReferenceLaboratoryRecord {
   const ruleMeta = {
@@ -397,7 +599,7 @@ export class LaboratoryServicePublisher {
     this.#catalogRepo.updateLabInpatientBillingBatch(updates)
   }
 
-  ensureDefaultServices(): void {
+  ensureDefaultServices(options: { readonly previewFallback?: boolean } = {}): void {
     const contexts = this.#workspaces.listActiveWorkspaces()
     for (const current of contexts) {
       const context: ActorContext = { ...current, actorId: 'actor-laboratory-defaults', roleCode: 'administrator' }
@@ -413,6 +615,11 @@ export class LaboratoryServicePublisher {
         if (records.length >= result.total || result.items.length === 0) break
         page += 1
       }
+      const usingPreviewFallback = records.length === 0 && options.previewFallback === true
+      if (usingPreviewFallback) {
+        records.push(...syntheticPreviewBaselineRecords())
+        referenceReleaseId = previewSyntheticLabReferenceReleaseId
+      }
       if (records.length === 0) continue
       const cardiacAnchor = records.find(record => (
         (record.concept.code === 'CN-LAB-CARDIAC' || record.concept.code === '2100404A')
@@ -422,7 +629,8 @@ export class LaboratoryServicePublisher {
         && !records.some(record => record.concept.id === hsCtniConceptId)) {
         records.push(syntheticHsCtniRecord(cardiacAnchor.definition.datasetReleaseId))
       }
-      const hasLoinc = this.#referenceData.searchLaboratoryCandidates(context, { page: 1, pageSize: 1, sourceDataset: 'loinc-zh-cn' }).total > 0
+      const hasLoinc = usingPreviewFallback
+        || this.#referenceData.searchLaboratoryCandidates(context, { page: 1, pageSize: 1, sourceDataset: 'loinc-zh-cn' }).total > 0
       const retired = hasLoinc ? [] : this.#catalogRepo.listActiveLoincLabServices(current.workspaceId, current.epoch)
       const input = { referenceReleaseId, policyVersion: laboratoryCnPublicationPolicyVersion, retired }
       const installed = this.#catalogRepo.listInstalledDefaultLabServices(
@@ -442,7 +650,9 @@ export class LaboratoryServicePublisher {
       }))
       const missing = records.filter(record => !installedIds.has(record.concept.id))
       if (missing.length === 0 && retired.length === 0) continue
-      const roots = missing.map(record => this.#resolveRoot(context, referenceReleaseId, record.concept.id))
+      const roots: ResolvedRoot[] = usingPreviewFallback
+        ? missing.map(record => ({ root: record, leaves: [record] }))
+        : missing.map(record => this.#resolveRoot(context, referenceReleaseId, record.concept.id))
       const drafts = this.#laboratoryCnServiceDrafts({ actorContext: context, referenceReleaseId }, roots)
       this.#commands.execute({
         context, contextRequirement: 'current', dataSchema: z.object({ serviceCount: z.number().int() }),

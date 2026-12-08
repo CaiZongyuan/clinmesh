@@ -249,6 +249,7 @@ async function requestApi<Result>(
   path: string,
   init: RequestInit,
   read: (response: Response) => Promise<Result>,
+  timeoutMs = 30_000,
 ): Promise<Result> {
   const notifyAuthenticationFailure = authenticationFailureHandler
   const requestAuthenticationRevision = authenticationRevision
@@ -264,7 +265,7 @@ async function requestApi<Result>(
   const timeout = setTimeout(() => {
     timedOut = true
     requestController.abort()
-  }, 30_000)
+  }, timeoutMs)
   try {
     const response = await fetch(resolveApiPath(path, init.method), { ...init, signal: requestController.signal })
     const result = await read(response)
@@ -373,6 +374,7 @@ export async function apiMutation<Schema extends z.ZodType>(
     idempotencyKey?: string
     method?: 'DELETE' | 'PATCH' | 'POST' | 'PUT'
     signal?: AbortSignal
+    timeoutMs?: number
   } = {},
 ): Promise<z.infer<Schema>> {
   const headers: Record<string, string> = {
@@ -389,7 +391,7 @@ export async function apiMutation<Schema extends z.ZodType>(
     headers,
     method: options.method ?? 'POST',
     ...(options.signal === undefined ? {} : { signal: options.signal }),
-  }, response => parseResponse(response, schema))
+  }, response => parseResponse(response, schema), options.timeoutMs)
 }
 
 export function getSession(signal?: AbortSignal): Promise<SessionContext> {
@@ -2124,7 +2126,7 @@ export function resetPreviewDemo(idempotencyKey: string) {
     '/api/sim/v1/preview/reset',
     previewDemoResetResponseSchema,
     {},
-    { idempotencyKey },
+    { idempotencyKey, timeoutMs: 120_000 },
   )
 }
 
@@ -2145,6 +2147,7 @@ export function runGovernanceExam(body: GovernanceExamRunRequest) {
     '/api/sim/v1/admin/governance/exam/run',
     governanceExamRunResponseSchema,
     body,
+    { timeoutMs: 120_000 },
   )
 }
 

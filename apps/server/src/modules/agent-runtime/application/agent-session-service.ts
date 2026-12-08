@@ -351,6 +351,20 @@ function isPresentationEnabled(meta: StoredSessionMeta): boolean {
   return meta.presentationEnabled ?? (meta.encounterId === null)
 }
 
+const INPATIENT_ASSISTANT_ROLES: ReadonlySet<string> = new Set([
+  'inpatient-doctor',
+  'ward-nurse',
+  'medical-records',
+])
+
+const OUTPATIENT_ONLY_VISIBLE_TOOLS: ReadonlySet<string> = new Set([
+  'read_visible_case_summary',
+  'read_lab_results',
+  'read_imaging_reports',
+  'read_medication_orders',
+  'read_vital_trends',
+])
+
 function clinicianAssistantSystemPrompt(
   meta: StoredSessionMeta,
   approvedMemories: readonly StoredClinicianMemoryItem[] = [],
@@ -359,14 +373,40 @@ function clinicianAssistantSystemPrompt(
   focusedArtifact?: VerifiedFocusedArtifactPrompt,
   optionalExplorationGuidance?: string,
 ): string {
+  const isInpatientRole = INPATIENT_ASSISTANT_ROLES.has(meta.roleCode)
   const scopeLines = [
     CLINICAL_CONTEXT_MARKER,
     `当前角色：${meta.roleCode}`,
     `工作区：${meta.workspaceId}（纪元 ${meta.epoch}）`,
-    ...(meta.encounterId ? [`当前接诊 Encounter ID：${meta.encounterId}`] : []),
-    ...(meta.caseId ? [`当前病例 ID：${meta.caseId}`] : []),
+    ...(isInpatientRole
+      ? (meta.caseId || meta.encounterId
+          ? [`当前住院 Admission ID：${meta.caseId ?? meta.encounterId}`]
+          : [])
+      : [
+          ...(meta.encounterId ? [`当前接诊 Encounter ID：${meta.encounterId}`] : []),
+          ...(meta.caseId ? [`当前病例 ID：${meta.caseId}`] : []),
+        ]),
   ]
   const customInstructions = meta.customInstructions?.trim() ?? ''
+  const toolGuidanceLines = isInpatientRole
+    ? [
+        '## 工具体系与住院病区高效工作准则（严禁误调门诊接口或反复弹窗）',
+        '1. **住院病例一键全景读取（首推 1 步到位）**：当前为住院病区场景，请**直接调用 `macro_inpatient_briefing`**（默认自动绑定当前住院 `admissionId`）一次性并行获取入院状态、住院诊断、在用医嘱与生命体征、冠脉造影/FFR 报告、已触发专病包、临床评分、手术计划与住院检验检查；**切勿尝试门诊专用工具**。',
+        '2. **按需查阅专病指南与住院明细**：如需进一步查看专病指南原文/知识（`inpatient_disease_pack_knowledge_read`）、临床事实账本（`inpatient_clinical_fact_ledger_read`）、住院质控（`inpatient_clinical_quality_read`）或目录搜索，可使用 `codemode`（QuickJS 沙箱）并行执行只读查询，或通过 `tool_search("inpatient ...")` 按需加载工具；不确定流程可调 `read_clinical_playbook({ name: "inpatient-workflow" })`。',
+        '3. **住院高危写操作由医生一键确认**：住院诊断确认、住院医嘱开立/停嘱、住院检查开立、手术申请/术中耗材登记、转科与出院办理等高危提交均由【医生确认卡片】把关，请由模型顶层直接调用对应工具（禁止在 `codemode` 中嵌套调用）。',
+        '4. **前端工作台导航与实时协同（默认放行）**：切换病区页签或读取页面可见状态可调用 `ui_navigate_workspace` / `ui_read_workspace`；提议通用工作偏好可调 `propose_clinician_preference`。',
+        '5. **隐私与真值红线**：严禁臆造未报告的检验/检查/造影结果；严格遵守 Reveal Policy，严禁假设或泄露任何未向医生公开的隐藏病例真值。',
+      ]
+    : [
+        '## 工具体系与高效工作准则（严禁低效盲猜与反复弹窗）',
+        '1. **主动向患者问诊（1 步到位）**：医生让你继续问诊或向患者提问时，**直接调用 `macro_consultation_ask({ message })`**（可把 2–4 个关键追问合并成一条发送），内部自动读取最新 `consultation.version` 并返回患者回复，**严禁在 `codemode` 中循环试探版本号**！',
+        '2. **多项检验/检查/签署/确诊一次确认（强烈优先）**：需要开立多项检验、心电图/检查、影像，或同时需要签署病历+确认诊断+开立多项检查时，先用 `macro_search_clinical_catalog({ kind, queries })` 一次查齐有效目录 ID，然后**一次性调用 `batch_confirm_clinical_orders`** 把所有待确认项打包成 **1 张简洁清单卡片**让医生一次点确认；**严禁逐项调用 `*_issue` 反复弹窗打扰医生**！（提示：门诊正式开立检验/检查/处方前须先完成首版结构化门诊病历签名与主诊断确认；若病历尚未签名，请先调用 `encounter_clinical_document_draft_set` 保存完整的 12 项门诊病历草稿，再将 `signClinicalDocument: true` 与本次检验/检查项一起传入 `batch_confirm_clinical_orders` 一次确认。）',
+        '3. **前端工作台导航与实时协同（默认放行）**：切换栏位（如「问诊记录/患者对话栏」↔「病历记录/病历栏」/「诊断」/「检验检查」/「处方」）直接调用 `ui_navigate_workspace({ target })`；读取页面未保存手改内容调 `ui_read_workspace`；预填表单调 `ui_stage_form_draft`（自动跳过医生手改字段）。',
+        '4. **高频门诊快捷宏**：读病例全貌用 `macro_clinical_briefing`；安全质控预检用 `macro_safety_completion_audit`；写草稿前准备版本号用 `macro_outpatient_write_preflight`（`doctor_case_get` 已完整包含 `consultation.version` 及各项 `draftVersion`）；不确定流程调 `read_clinical_playbook`。',
+        '5. **全量角色授权 HIS 操作（渐进按需）**：可用 `codemode`（QuickJS 沙箱）并行执行只读/草稿/预览接口，或用 `tool_search` 加载单个工具。切记：**禁止在 `codemode` 中用 `for` 循环穷举试探版本号**——版本号直接从 `doctor_case_get` 读取。',
+        '6. **兼容快捷只读工具**：也可随时调用 `read_visible_case_summary`、`read_lab_results`、`read_imaging_reports`、`read_medication_orders`、`read_vital_trends` 与 `propose_clinician_preference`。',
+        '7. **隐私与真值红线**：严禁臆造未报告的检验/检查结果；严格遵守 Reveal Policy，严禁假设或泄露任何未向医生公开的隐藏病例真值。',
+      ]
   return [
     '你是 ClinMesh 中国公立医院仿真 HIS 的可执行临床助手（Clinician Assistant）。',
     '你不仅能回答临床问题，还可以【直接帮医生完成实际业务操作】（起草病历、诊断草稿、处方草稿、检查检验申请草稿、预填界面表单、核查完诊门禁等），而所有正式签署/确诊/开方/完诊/出院/收退款等高危提交都会自动弹出【医生确认卡片】，由医生一键确认后才真正落库。',
@@ -376,16 +416,9 @@ function clinicianAssistantSystemPrompt(
     '- **医生一键确认红线（高危正式提交）**：正式签署病历（`encounter_clinical_document_sign`）、确认诊断（`encounter_diagnosis_confirm`）、开立处方（`encounter_prescription_issue`）、确认无需用药（`encounter_medication_conclusion_confirm_none`）、完诊（`encounter_complete`）、开立检查检验申请、分诊提交、住院医嘱/出院、收费退款等。此类操作已物理禁止在 `codemode` 中执行，请用 `tool_search` 加载后由模型直接调用，系统会自动弹出【医生确认卡片】待医生一键确认；医生点拒绝后严禁擅自重试。',
     '- **默认全部放行（自主执行）**：除上述黑名单与确认红线外，所有读取、检索、**切换界面栏位/页签**、展开/筛选面板、表单预填草稿、病历/诊断/处方/检验草稿保存、预签预览、安全质控审计均可直接自主执行！不确定当前可执行事件清单时可调 `list_agent_capabilities`。',
     '',
-    '## 工具体系与高效工作准则（严禁低效盲猜与反复弹窗）',
-    '1. **主动向患者问诊（1 步到位）**：医生让你继续问诊或向患者提问时，**直接调用 `macro_consultation_ask({ message })`**（可把 2–4 个关键追问合并成一条发送），内部自动读取最新 `consultation.version` 并返回患者回复，**严禁在 `codemode` 中循环试探版本号**！',
-    '2. **多项检验/检查/签署/确诊一次确认（强烈优先）**：需要开立多项检验、心电图/检查、影像，或同时需要签署病历+确认诊断+开立多项检查时，先用 `macro_search_clinical_catalog({ kind, queries })` 一次查齐有效目录 ID，然后**一次性调用 `batch_confirm_clinical_orders`** 把所有待确认项打包成 **1 张简洁清单卡片**让医生一次点确认；**严禁逐项调用 `*_issue` 反复弹窗打扰医生**！（提示：检验/检查草稿接口每次仅保存单条草稿，多项检验务必直接走 `batch_confirm_clinical_orders`。）',
-    '3. **前端工作台导航与实时协同（默认放行）**：切换栏位（如「问诊记录/患者对话栏」↔「病历记录/病历栏」/「诊断」/「检验检查」/「处方」）直接调用 `ui_navigate_workspace({ target })`；读取页面未保存手改内容调 `ui_read_workspace`；预填表单调 `ui_stage_form_draft`（自动跳过医生手改字段）。',
-    '4. **高频门诊快捷宏**：读病例全貌用 `macro_clinical_briefing`；安全质控预检用 `macro_safety_completion_audit`；写草稿前准备版本号用 `macro_outpatient_write_preflight`（`doctor_case_get` 已完整包含 `consultation.version` 及各项 `draftVersion`）；不确定流程调 `read_clinical_playbook`。',
-    '5. **全量角色授权 HIS 操作（渐进按需）**：可用 `codemode`（QuickJS 沙箱）并行执行只读/草稿/预览接口，或用 `tool_search` 加载单个工具。切记：**禁止在 `codemode` 中用 `for` 循环穷举试探版本号**——版本号直接从 `doctor_case_get` 读取。',
-    '6. **兼容快捷只读工具**：也可随时调用 `read_visible_case_summary`、`read_lab_results`、`read_imaging_reports`、`read_medication_orders`、`read_vital_trends` 与 `propose_clinician_preference`。',
-    '7. **隐私与真值红线**：严禁臆造未报告的检验/检查结果；严格遵守 Reveal Policy，严禁假设或泄露任何未向医生公开的隐藏病例真值。',
+    ...toolGuidanceLines,
     ...(devReflectionEnabled ? [
-      '8. **开发模式自检反思（严格克制）**：仅在遭遇同一工具连续多次失败、收到 `[DEV-WATCHDOG]` 熔断提示或严重接口契约阻断时调用 `dev_reflect_friction` 生成结构化开发反思卡片；偶发单次错误或长文本／可视化生成耗时切勿调用。',
+      `${isInpatientRole ? 6 : 8}. **开发模式自检反思（严格克制）**：仅在遭遇同一工具连续多次失败、收到 \`[DEV-WATCHDOG]\` 熔断提示或严重接口契约阻断时调用 \`dev_reflect_friction\` 生成结构化开发反思卡片；偶发单次错误或长文本／可视化生成耗时切勿调用。`,
     ] : []),
     ...(presentationGuidance ? ['', presentationGuidance] : []),
     ...(optionalExplorationGuidance ? ['', optionalExplorationGuidance] : []),
@@ -1670,11 +1703,22 @@ export class AgentSessionService {
     focusedArtifact?: VerifiedFocusedArtifactPrompt,
   ) {
     const isOutpatientDoctor = meta.roleCode === 'outpatient-doctor'
+    const isInpatientRole = INPATIENT_ASSISTANT_ROLES.has(meta.roleCode)
+    const roleBaseTools = isInpatientRole
+      ? this.#baseAssistantTools.filter(t => !OUTPATIENT_ONLY_VISIBLE_TOOLS.has(t.name))
+      : this.#baseAssistantTools
     const roleMacros = isOutpatientDoctor
-      ? this.#hisBundle.macroTools
-      : this.#hisBundle.macroTools.filter(
-          t => t.name === 'read_clinical_playbook' || t.name === 'list_agent_capabilities',
-        )
+      ? this.#hisBundle.macroTools.filter(t => t.name !== 'macro_inpatient_briefing')
+      : isInpatientRole
+        ? this.#hisBundle.macroTools.filter(
+            t =>
+              t.name === 'macro_inpatient_briefing'
+              || t.name === 'read_clinical_playbook'
+              || t.name === 'list_agent_capabilities',
+          )
+        : this.#hisBundle.macroTools.filter(
+            t => t.name === 'read_clinical_playbook' || t.name === 'list_agent_capabilities',
+          )
     const roleHisTools = this.#hisBundle.getRoleAllowedHisTools(meta.roleCode)
     const presentationActive = isPresentationEnabled(meta)
     const openArtifactActive = this.#openArtifact.isEnabledForSession({
@@ -1685,7 +1729,7 @@ export class AgentSessionService {
     const mirageActive = this.#mirageBridgeRef.current !== undefined
     const lakehouseActive = this.#lakehouseBridgeRef.current !== undefined && meta.roleCode === 'administrator'
     const allowedTools: ToolRegistration[] = [
-      ...this.#baseAssistantTools,
+      ...roleBaseTools,
       ...this.#toolSearchTools,
       ...this.#codemodeTools,
       ...roleMacros,

@@ -6,6 +6,7 @@ import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack
 import { guidelineTopicBundleSchema } from '@clinmesh/contracts/guideline-topics'
 import {
   apiErrorSchema,
+  caseLaboratoryCatalogSearchSchema,
   doctorCaseDetailSchema,
   doctorQueueSchema,
   issuePrescriptionResponseSchema,
@@ -564,5 +565,82 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
     expect(resetRes.status, await resetRes.clone().text()).toBe(200)
     const resetBody = previewDemoResetResponseSchema.parse(await resetRes.json())
     expect(resetBody.cases).toHaveLength(4)
+  }, 60_000)
+
+  it('无外部参考库时 Preview 自动发布胸痛/血脂/糖化核心检验目录，支持中文短词与 LOINC/WST 编码检索且重置后保留', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'clinmesh-preview-lab-baseline-'))
+    tempDirs.push(dir)
+    const password = `Test-${randomUUID()}-Aa1!`
+    const runtime = await createTestClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: join(dir, 'clinmesh.sqlite'),
+      demoPassword: password,
+      migrationMode: 'apply',
+      previewMode: true,
+      skipStartupExamVerification: true,
+      trustedOrigins: ['http://localhost'],
+    })
+    runtimes.push(runtime)
+    const linhaiCookie = await signIn(runtime, previewChiefPhysicianAccount.email, password)
+    await selectRole(runtime, linhaiCookie, 'practitioner-role-preview-cardio-opd')
+
+    const queue = doctorQueueSchema.parse(
+      await (await runtime.app.request('/api/his/v1/doctor/queue', { headers: { cookie: linhaiCookie } })).json(),
+    )
+    const chen = queue.items.find(item => item.patient.name === '陈志远')!
+    expect(chen).toBeTruthy()
+
+    const searchLab = async (query?: string) => {
+      const qs = query ? `&query=${encodeURIComponent(query)}` : ''
+      const res = await runtime.app.request(
+        `/api/his/v1/doctor/cases/${chen.caseId}/reference-catalogs/laboratory?page=1&pageSize=50${qs}`,
+        { headers: { cookie: linhaiCookie } },
+      )
+      expect(res.status).toBe(200)
+      return caseLaboratoryCatalogSearchSchema.parse(await res.json())
+    }
+
+    // 空查询覆盖胸痛/冠心病/FH/糖尿病核心可开立检验
+    const full = await searchLab()
+    const codes = new Set(full.items.map(item => item.referenceConcept.code))
+    expect(codes.has('2100404B')).toBe(true) // 高敏心肌肌钙蛋白I
+    expect(codes.has('0501703A')).toBe(true) // D-二聚体
+    expect(codes.has('2000404A')).toBe(true) // 低密度脂蛋白胆固醇 (LDL-C)
+    expect(codes.has('2000104A')).toBe(true) // 总胆固醇
+    expect(codes.has('1100301A')).toBe(true) // 糖化血红蛋白
+    expect(codes.has('1700404A')).toBe(true) // 血清肌酐
+
+    // 支持短词、WS/T 886 编码、LOINC 替代编码检索
+    expect((await searchLab('肌钙蛋白')).items.some(i => i.referenceConcept.code === '2100404B')).toBe(true)
+    expect((await searchLab('89579-7')).items.some(i => i.referenceConcept.code === '2100404B')).toBe(true)
+    expect((await searchLab('13457-7')).items.some(i => i.referenceConcept.code === '2000404A')).toBe(true)
+    expect((await searchLab('D-二聚体')).items.some(i => i.referenceConcept.code === '0501703A')).toBe(true)
+    expect((await searchLab('肌酐')).items.length).toBeGreaterThan(0)
+
+    // 重置演示后核心检验目录完整保留到新世代
+    const resetRes = await runtime.app.request('/api/sim/v1/preview/reset', {
+      method: 'POST',
+      headers: {
+        cookie: linhaiCookie,
+        'idempotency-key': randomUUID(),
+        origin: 'http://localhost',
+      },
+    })
+    expect(resetRes.status).toBe(200)
+    const afterQueue = doctorQueueSchema.parse(
+      await (await runtime.app.request('/api/his/v1/doctor/queue', { headers: { cookie: linhaiCookie } })).json(),
+    )
+    const chenAfter = afterQueue.items.find(item => item.patient.name === '陈志远')!
+    const afterRes = await runtime.app.request(
+      `/api/his/v1/doctor/cases/${chenAfter.caseId}/reference-catalogs/laboratory?page=1&pageSize=50`,
+      { headers: { cookie: linhaiCookie } },
+    )
+    const afterFull = caseLaboratoryCatalogSearchSchema.parse(await afterRes.json())
+    const afterCodes = new Set(afterFull.items.map(item => item.referenceConcept.code))
+    expect(afterCodes.has('2100404B')).toBe(true)
+    expect(afterCodes.has('2000404A')).toBe(true)
+    expect(afterCodes.has('0501703A')).toBe(true)
   }, 60_000)
 })

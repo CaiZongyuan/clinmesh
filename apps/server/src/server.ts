@@ -127,6 +127,10 @@ export function startServer(options: StartServerOptions) {
     hostname: options.hostname,
     port: options.port,
   })
+  // Disable Node's default 300s request timeout so long-lived clinician SSE event streams are never dropped mid-chunk.
+  if ('requestTimeout' in server) {
+    ;(server as HttpServer).requestTimeout = 0
+  }
 
   if (options.identity !== undefined && options.voice !== undefined) {
     options.voice.attachSttWebSocket?.(server as HttpServer, options.identity)

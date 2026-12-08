@@ -177,3 +177,38 @@ it('术后预计费用缺价或重新读取失败时不使用部分总额与旧�
   expect(header().textContent).not.toContain('¥12,000.00')
   expect(screen.queryByRole('img')).toBeNull()
 })
+
+it('分组规则未配置（409 DRG_RULES_NOT_CONFIGURED）时停止 3 秒轮询，不再持续刷屏请求', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  const simCalls: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    if (path.endsWith('/drg/simulation')) {
+      simCalls.push(path)
+      return Response.json(
+        { error: { code: 'DRG_RULES_NOT_CONFIGURED', message: '分组规则数据包未配置，无法推演' } },
+        { status: 409 },
+      )
+    }
+    if (path.endsWith('/surgeries')) {
+      return Response.json({ admissionId: admission.id, encounterVersion: '2', virtualTime: time, requests: [], executions: [], inProgress: [] })
+    }
+    if (path.endsWith('/drg/record-checks')) {
+      return Response.json(inpatientDrgRecordChecksSchema.parse({
+        admissionId: admission.id, encounterVersion: '2', fingerprint: 'a'.repeat(64), status: 'incomplete',
+        simulation: null, issues: [], sources: [], paymentStatus: 'unavailable', paymentMessage: '未配置', missing: ['未配置'],
+        costs: { ...costs, currentGrouping: null, currentPaymentReference: null, currentDifferenceFen: null, paymentStatus: 'unavailable' }, usage: [],
+      }))
+    }
+    return Response.json({ error: { code: 'NOT_FOUND', message: 'not found' } }, { status: 404 })
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  clients.push(client)
+  function Harness() {
+    const query = useInpatientDrgQuery({ admission, session, active: true })
+    return <InpatientDrgHeader admission={admission} session={session} query={query} locale="zh-CN" onOpenDrg={() => undefined} />
+  }
+  render(<QueryClientProvider client={client}><Harness /></QueryClientProvider>)
+  await waitFor(() => expect(simCalls).toHaveLength(1))
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+  expect(simCalls).toHaveLength(1)
+})

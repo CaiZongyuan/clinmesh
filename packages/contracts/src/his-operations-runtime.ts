@@ -370,6 +370,7 @@ const caseIdInputSchema = z.object({
 
 const caseLaboratoryCatalogSearchInputSchema = referenceCatalogSearchInputSchema.extend({
   caseId: caseIdInputSchema.shape.caseId,
+  query: z.string().trim().min(1).max(100).optional(),
 }).strict()
 
 const laboratoryServicePublicationJobInputSchema = z.object({

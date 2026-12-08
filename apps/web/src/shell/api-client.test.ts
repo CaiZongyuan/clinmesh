@@ -266,4 +266,27 @@ describe('Web API client errors', () => {
 
     await assertion
   })
+
+  it('allows long-running mutations to specify an extended timeoutMs beyond 30 seconds', async () => {
+    vi.useFakeTimers()
+    let finish: (response: Response) => void = () => undefined
+    vi.stubGlobal('fetch', vi.fn((_path: string, init: RequestInit) => new Promise<Response>((
+      resolve,
+      reject,
+    ) => {
+      finish = resolve
+      init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+    })))
+
+    const request = apiMutation(
+      '/api/sim/v1/admin/governance/exam/run',
+      z.object({ ok: z.literal(true) }),
+      {},
+      { timeoutMs: 120_000 },
+    )
+    await vi.advanceTimersByTimeAsync(45_000)
+    finish(Response.json({ ok: true }))
+
+    await expect(request).resolves.toEqual({ ok: true })
+  })
 })

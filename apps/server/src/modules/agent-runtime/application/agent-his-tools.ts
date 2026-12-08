@@ -139,8 +139,9 @@ const DOMAIN_PLAYBOOKS: Record<string, string> = {
   ].join('\n'),
   'inpatient-workflow': [
     '# 住院工作流自动化 Playbook',
-    '1. 使用 `tool_search` 或 `codemode`（`searchTools("inpatient ...")`）按需检索住院查询、草稿与医嘱工具。',
-    '2. 只读查询、草稿保存与费用推演/准备工具可自主执行；住院诊断确认、医嘱开立/校对/停嘱、发药给药执行、手术与高值耗材记录、住院检查开立/送检/取消、转科分床、出院清床、病案提交/审核/归档、医保核定及退费冲红均受统一 `Clinical Risk Tier` 确认红线保护，禁止在 `codemode` 中嵌套调用，必须由模型顶层调用以弹出【医生确认卡片】待人工确认后生效。',
+    '1. 首选调用 `macro_inpatient_briefing({})` 一次性并行读取当前住院患者的入院信息、诊断与在用医嘱、生命体征、冠脉造影/FFR 报告、已触发专病包、临床评分、手术计划与住院检验检查（默认自动使用当前会话绑定的 `admissionId`）。',
+    '2. 需要进一步查询专病指南/知识、事实账本、质控检查或住院医嘱目录时，使用 `codemode` 或 `tool_search("inpatient ...")` 按需加载住院工具（如 `inpatient_disease_pack_knowledge_read`、`inpatient_clinical_fact_ledger_read`、`inpatient_clinical_quality_read`）。',
+    '3. 只读查询、草稿保存与费用推演/准备工具可自主执行；住院诊断确认、医嘱开立/校对/停嘱、发药给药执行、手术与高值耗材记录、住院检查开立/送检/取消、转科分床、出院清床、病案提交/审核/归档、医保核定及退费冲红均受统一 `Clinical Risk Tier` 确认红线保护，禁止在 `codemode` 中嵌套调用，必须由模型顶层调用以弹出【医生确认卡片】待人工确认后生效。',
   ].join('\n'),
   'frontend-ui-collab': [
     '# 前端工作台导航与未保存表单协同 Playbook（默认放行制）',
@@ -878,17 +879,21 @@ const TECHNICAL_ARG_KEYS = new Set([
 
 const LAB_SHORT_QUERY_EXPANSIONS: Record<string, string> = {
   血脂: '胆固醇',
+  血脂四项: '胆固醇',
+  脂代谢: '胆固醇',
   肝功: '转氨酶',
-  肾功: '肌酐测定',
+  肝功能: '转氨酶',
+  肾功: '肌酐',
+  肾功能: '肌酐',
   血糖: '葡萄糖',
   糖化: '糖化血红蛋白',
   心梗: '肌钙蛋白',
   心肌酶: '肌酸激酶',
   凝血: '凝血酶原',
-  血常规: '白细胞计数',
+  血常规: '白细胞',
   甲功: '甲状腺',
-  电解质: '钾测定',
-  尿常规: '尿液分析',
+  电解质: '钾',
+  尿常规: '尿液',
 }
 
 function truncateText(text: string, maxLen = 72): string {
@@ -1614,6 +1619,65 @@ export function createProductionHisToolsBundle(
       },
     }),
     defineTool({
+      name: 'macro_inpatient_briefing',
+      description: '【住院工作流宏】一次性并行读取当前住院患者的入院信息、诊断/在用医嘱/生命体征、冠脉造影与 FFR 报告、已触发专病包、临床评分、手术计划与住院检验检查（住院场景首选，替代门诊只读工具）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          admissionId: { type: 'string', description: '住院 admissionId（可省略，默认取当前会话绑定的住院患者）' },
+        },
+        additionalProperties: false,
+      },
+      callers: ['model', 'tools'],
+      replay: 'safe',
+      execute: async (raw, api) => {
+        const auth = options.getAuthContext(api.conversationId)
+        if (auth === undefined) return authExpiredToolResult()
+        const args = (raw ?? {}) as { admissionId?: string }
+        const admissionId = args.admissionId ?? auth.caseId ?? auth.encounterId
+        if (!admissionId) {
+          return { isError: true, output: [{ type: 'text', text: '缺少 admissionId，请先在住院病区选中一位住院患者或传入 admissionId。' }] }
+        }
+        const slices: Array<{ key: string; opId: string }> = [
+          { key: 'admission', opId: 'inpatient.admission.read' },
+          { key: 'clinical', opId: 'inpatient.clinical.read' },
+          { key: 'angiographyReports', opId: 'inpatient.angiography-reports.read' },
+          { key: 'diseasePacks', opId: 'inpatient.disease-packs.read' },
+          { key: 'clinicalScores', opId: 'inpatient.clinical-scores.read' },
+          { key: 'surgeries', opId: 'inpatient.surgery.read' },
+          ...(auth.roleCode === 'inpatient-doctor' || auth.roleCode === 'ward-nurse'
+            ? [{ key: 'investigations', opId: 'inpatient.investigation.read' }]
+            : []),
+        ]
+        const settled = await Promise.allSettled(
+          slices.map(slice => executeHisOperation(api.conversationId, slice.opId, { admissionId })),
+        )
+        const result: Record<string, unknown> = { admissionId }
+        const errors: Record<string, string> = {}
+        for (let i = 0; i < slices.length; i += 1) {
+          const slice = slices[i]!
+          const outcome = settled[i]!
+          if (outcome.status === 'fulfilled') {
+            result[slice.key] = compactHisOperationOutput(slice.opId, outcome.value)
+          } else {
+            errors[slice.key] = outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)
+          }
+        }
+        if (result.admission === undefined && result.clinical === undefined) {
+          return {
+            isError: true,
+            output: [{ type: 'text', text: `无法读取住院患者 ${admissionId} 的病历资料：${Object.values(errors)[0] ?? '权限或住院记录不可用'}` }],
+          }
+        }
+        if (Object.keys(errors).length > 0) {
+          result.partialErrors = errors
+        }
+        return {
+          output: [{ type: 'text', text: JSON.stringify(result) }],
+        }
+      },
+    }),
+    defineTool({
       name: 'macro_safety_completion_audit',
       description: '【临床工作流宏】只读并行核查门诊完诊门禁、临床质控、专病评分、指南主题与医嘱组草稿适用性。',
       parameters: {
@@ -1909,7 +1973,7 @@ export function createProductionHisToolsBundle(
           queries: {
             type: 'array',
             items: { type: 'string' },
-            description: '可选关键词列表（功能检查/影像/病理留空可一次返回本院全部可用项目）',
+            description: '可选关键词列表（检验/功能检查/影像/病理留空可一次返回本院可用项目）',
           },
           caseId: { type: 'string' },
         },
@@ -1945,10 +2009,31 @@ export function createProductionHisToolsBundle(
 
           if (args.kind === 'laboratory') {
             if (!caseId) return { isError: true, output: [{ type: 'text', text: '缺少 caseId。' }] }
-            const keywords = queries.length > 0 ? queries : ['血常规', '肌钙蛋白', '肝功', '肾功']
+            if (queries.length === 0) {
+              const rawRes = await executeHisOperation(api.conversationId, 'doctor.case.laboratory-catalog.search', {
+                caseId,
+                page: 1,
+                pageSize: 30,
+              })
+              const compacted = compactHisOperationOutput('doctor.case.laboratory-catalog.search', rawRes) as {
+                total?: number
+                items?: unknown[]
+              }
+              return {
+                output: [{
+                  type: 'text',
+                  text: JSON.stringify({
+                    kind: 'laboratory',
+                    total: compacted.total ?? (compacted.items?.length ?? 0),
+                    items: compacted.items ?? [],
+                  }),
+                }],
+              }
+            }
             const results: Record<string, unknown> = {}
-            await Promise.all(keywords.map(async (kw) => {
-              const expanded = LAB_SHORT_QUERY_EXPANSIONS[kw] ?? (kw.length < 3 ? `${kw}测定` : kw)
+            let hadMiss = false
+            await Promise.all(queries.map(async (kw) => {
+              const expanded = LAB_SHORT_QUERY_EXPANSIONS[kw] ?? kw
               try {
                 const rawRes = await executeHisOperation(api.conversationId, 'doctor.case.laboratory-catalog.search', {
                   caseId,
@@ -1956,12 +2041,52 @@ export function createProductionHisToolsBundle(
                   page: 1,
                   pageSize: 8,
                 })
-                results[kw] = (compactHisOperationOutput('doctor.case.laboratory-catalog.search', rawRes) as { items?: unknown[] }).items ?? []
+                const items = (compactHisOperationOutput('doctor.case.laboratory-catalog.search', rawRes) as { items?: unknown[] }).items ?? []
+                if (items.length === 0) hadMiss = true
+                results[kw] = items
               } catch (err) {
+                hadMiss = true
                 results[kw] = { error: err instanceof Error ? err.message : String(err) }
               }
             }))
-            return { output: [{ type: 'text', text: JSON.stringify({ kind: 'laboratory', results }) }] }
+            let catalogSummary: { availableCatalogTotal: number; availableCatalogItems?: unknown[]; note?: string } | undefined
+            if (hadMiss) {
+              try {
+                const allRaw = await executeHisOperation(api.conversationId, 'doctor.case.laboratory-catalog.search', {
+                  caseId,
+                  page: 1,
+                  pageSize: 30,
+                })
+                const allCompacted = compactHisOperationOutput('doctor.case.laboratory-catalog.search', allRaw) as {
+                  total?: number
+                  items?: unknown[]
+                }
+                const total = allCompacted.total ?? (allCompacted.items?.length ?? 0)
+                catalogSummary = {
+                  availableCatalogTotal: total,
+                  ...(total <= 30
+                    ? {
+                        availableCatalogItems: allCompacted.items ?? [],
+                        note: '部分关键词未命中；已附本院当前全部可开立检验目录，未列入项代表本院暂未开展，请勿反复换词重试。',
+                      }
+                    : {
+                        note: '部分关键词未命中，可改用标准中文项目名或编码精准检索。',
+                      }),
+                }
+              } catch {
+                // Ignore catalog summary fallback failure.
+              }
+            }
+            return {
+              output: [{
+                type: 'text',
+                text: JSON.stringify({
+                  kind: 'laboratory',
+                  results,
+                  ...catalogSummary,
+                }),
+              }],
+            }
           }
 
           if (args.kind === 'diagnosis' || args.kind === 'medication') {
@@ -2105,6 +2230,78 @@ export function createProductionHisToolsBundle(
               if (fetched && typeof fetched === 'object') liveCase = fetched as Record<string, unknown>
             } catch {
               // continue with explicit names
+            }
+
+            const hasOutpatientOrderOrConclusion =
+              (input.examinationRequests?.length ?? 0) > 0
+              || (input.imagingRequests?.length ?? 0) > 0
+              || (input.laboratoryRequests?.length ?? 0) > 0
+              || (input.pathologyRequests?.length ?? 0) > 0
+              || input.issuePrescription === true
+              || Boolean(input.confirmNoMedicationReason)
+
+            if (liveCase !== null) {
+              const hasConsultation = liveCase.consultation !== undefined && liveCase.consultation !== null
+              const clinicalDocState = liveCase.clinicalDocument as {
+                draft?: unknown
+                signed?: unknown[]
+              } | undefined
+              const isDocSigned = (clinicalDocState?.signed?.length ?? 0) > 0
+              const hasDocDraft = clinicalDocState?.draft !== undefined && clinicalDocState?.draft !== null
+              const diagnosisState = liveCase.diagnosis as {
+                draft?: { entries?: unknown[] }
+                confirmation?: { entries?: Array<{ role?: string }> }
+              } | undefined
+              const hasConfirmedPrimaryDiagnosis = (diagnosisState?.confirmation?.entries ?? [])
+                .some(entry => entry.role === 'primary')
+              const hasDiagnosisDraft = (diagnosisState?.draft?.entries?.length ?? 0) > 0
+
+              if (input.signClinicalDocument && !isDocSigned && !hasDocDraft) {
+                return {
+                  isError: true,
+                  output: [{
+                    type: 'text',
+                    text: 'CLINICAL_DOCUMENT_DRAFT_MISSING: 当前病例尚未保存结构化门诊病历草稿，无法发起正式签署。请先调用 encounter_clinical_document_draft_set 保存完整的 12 项结构化门诊病历草稿，再调用 batch_confirm_clinical_orders({ signClinicalDocument: true, ... }) 与待开立检验/检查项合并为 1 张确认卡片。',
+                  }],
+                }
+              }
+              if (input.confirmDiagnosis && !hasConfirmedPrimaryDiagnosis && !hasDiagnosisDraft) {
+                return {
+                  isError: true,
+                  output: [{
+                    type: 'text',
+                    text: 'DIAGNOSIS_DRAFT_MISSING: 当前病例尚未保存临床诊断草稿，无法发起正式确认。请先调用 encounter_diagnosis_draft_set 保存主诊断草稿，再调用 batch_confirm_clinical_orders({ confirmDiagnosis: true, ... })。',
+                  }],
+                }
+              }
+              if (hasOutpatientOrderOrConclusion && hasConsultation && !isDocSigned && !input.signClinicalDocument) {
+                return {
+                  isError: true,
+                  output: [{
+                    type: 'text',
+                    text: hasDocDraft
+                      ? 'CLINICAL_DOCUMENT_UNSIGNED: 门诊正式开立检验/检查/处方或确认用药结论前，须先完成首版结构化门诊病历正式电子签名。当前病例已有病历草稿但尚未签署，请将 signClinicalDocument: true 与本次检验/检查项一并传入 batch_confirm_clinical_orders（合并为 1 张确认卡片，后端会按门禁顺序自动先签病历再开单）。'
+                      : 'CLINICAL_DOCUMENT_UNSIGNED: 门诊正式开立检验/检查/处方或确认用药结论前，须先完成首版结构化门诊病历正式电子签名。当前病例尚未起草和签署门诊病历；请先调用 encounter_clinical_document_draft_set 基于当前问诊、体征与诊断保存完整的 12 项结构化门诊病历草稿，再将 signClinicalDocument: true 与本次检验/检查项一并传入 batch_confirm_clinical_orders，由医生一键确认先签病历再开单。',
+                  }],
+                }
+              }
+              if (
+                hasOutpatientOrderOrConclusion
+                && hasConsultation
+                && !hasConfirmedPrimaryDiagnosis
+                && !input.confirmDiagnosis
+                && !input.signClinicalDocument
+              ) {
+                return {
+                  isError: true,
+                  output: [{
+                    type: 'text',
+                    text: hasDiagnosisDraft
+                      ? 'DIAGNOSIS_UNCONFIRMED: 门诊正式开立检验/检查/处方前须先确认至少一条有效主诊断。当前病例已有诊断草稿但尚未确认，请将 confirmDiagnosis: true 与本次待开立项一并传入 batch_confirm_clinical_orders。'
+                      : 'DIAGNOSIS_UNCONFIRMED: 门诊正式开立检验/检查/处方前须先确认至少一条有效主诊断。请先调用 encounter_diagnosis_draft_set 保存主诊断草稿，再将 confirmDiagnosis: true 与本次待开立项一并传入 batch_confirm_clinical_orders。',
+                  }],
+                }
+              }
             }
 
             if (input.signClinicalDocument) {

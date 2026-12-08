@@ -812,7 +812,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       scenarioRunId: 'scenario-run-1',
       workspaceId: 'workspace-demo',
     })
-    laboratoryServicePublisher.ensureDefaultServices()
+    laboratoryServicePublisher.ensureDefaultServices({ previewFallback: previewMode })
     laboratoryServicePublisher.ensureInpatientPrices()
     workflow.examination.ensureServices()
     workflow.imaging.ensureServices()

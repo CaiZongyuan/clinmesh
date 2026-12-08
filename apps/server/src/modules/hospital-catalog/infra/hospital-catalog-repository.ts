@@ -558,11 +558,14 @@ export class HospitalCatalogRepository {
     input: { readonly page: number; readonly pageSize: number; readonly query?: string | undefined },
   ): { readonly total: number; readonly rows: Array<{ config_json: string }> } {
     const terms = input.query?.trim().split(/\s+/).filter(Boolean) ?? []
-    const bindings = [workspaceId, epoch, ...terms.flatMap(term => [term, term, term])]
+    const bindings = [workspaceId, epoch, ...terms.flatMap(term => [term, term, term, term, term, term])]
     const searchCondition = terms.map(() => `AND (
       instr(lower(code), lower(?)) > 0
       OR instr(lower(name_zh), lower(?)) > 0
       OR instr(lower(name_en), lower(?)) > 0
+      OR instr(lower(coalesce(json_extract(config_json, '$.laboratoryService.referenceConcept.code'), '')), lower(?)) > 0
+      OR instr(lower(coalesce(json_extract(config_json, '$.laboratoryService.referenceConcept.display'), '')), lower(?)) > 0
+      OR instr(lower(coalesce(json_extract(config_json, '$.laboratoryService.reportDefinition.results'), '')), lower(?)) > 0
     )`).join(' ')
     const total = z.object({ count: z.number().int().nonnegative() }).parse(
       this.#database.driver.prepare(`

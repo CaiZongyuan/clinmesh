@@ -7,8 +7,21 @@ import { inpatientMaterialEstimatesSchema } from '@clinmesh/contracts/inpatient-
 import { inpatientSurgerySchema } from '@clinmesh/contracts/inpatient-surgery'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
-import { apiGet, apiMutation } from '../../shell/api-client.ts'
+import { ApiClientError, apiGet, apiMutation } from '../../shell/api-client.ts'
 import { inpatientScopeKey } from '../../shell/inpatient-scope.ts'
+
+const DRG_POLL_STOP_ERROR_CODES = new Set(['DRG_RULES_NOT_CONFIGURED'])
+
+export function drgSimulationRefetchInterval(enabled: boolean) {
+  return (query: { state: { error: Error | null } }): number | false => {
+    if (!enabled) return false
+    const error = query.state.error
+    if (error instanceof ApiClientError && DRG_POLL_STOP_ERROR_CODES.has(error.code)) {
+      return false
+    }
+    return 3_000
+  }
+}
 
 /** 患者头部和 DRG 页共用同一观察者；隐藏页只保留缓存，不进行轮询。 */
 export function useInpatientDrgQuery({ admission, session, active, draft, allowPlanSelection = true }: {
@@ -36,7 +49,7 @@ export function useInpatientDrgQuery({ admission, session, active, draft, allowP
   const grouping = useQuery({ queryKey: [...scope, 'drg-pregroup'], enabled: active && visible && archived, retry: false,
     queryFn: ({ signal }) => apiGet(`${path}/pregroup`, inpatientDrgPregroupResultSchema, signal) })
   const simulation = useQuery({ queryKey: [...scope, 'drg-simulation', simulationInput ?? null], enabled, retry: false,
-    refetchInterval: enabled ? 3_000 : false, refetchIntervalInBackground: false,
+    refetchInterval: drgSimulationRefetchInterval(enabled), refetchIntervalInBackground: false,
     queryFn: ({ signal }) => apiMutation(`${path}/simulation`, inpatientDrgSimulationSchema, { input: simulationInput ?? {} }, { signal }) })
   const checks = useQuery({ queryKey: [...scope, 'drg-record-checks'], enabled: active && visible && selectPlan && admission.status !== 'registered', retry: false,
     refetchInterval: enabled && selectPlan ? 3_000 : false, refetchIntervalInBackground: false,

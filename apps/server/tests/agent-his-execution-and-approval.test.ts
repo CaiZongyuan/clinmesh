@@ -2794,4 +2794,276 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(retryKeys[0]).toBeTruthy()
     expect(retryKeys[0]).toBe(retryKeys[1])
   })
+
+  it('macro_search_clinical_catalog(laboratory) supports short queries without appending 测定, lists full catalog on empty queries, and returns catalog overview on miss', async () => {
+    const { createProductionHisToolsBundle } = await import('../src/modules/agent-runtime/application/agent-his-tools.ts')
+    const sampleCatalog = [
+      { id: 'hospital-lab-pci-creatinine', code: 'PCI-LAB-CREATININE', nameZh: '肌酐（质量浓度）', doctorOrderable: true, allowedIndicationCodes: ['clinical-assessment'] },
+      { id: 'hospital-lab-pci-potassium', code: 'PCI-LAB-POTASSIUM', nameZh: '钾', doctorOrderable: true, allowedIndicationCodes: ['clinical-assessment'] },
+      { id: 'hospital-lab-ldl', code: 'CM-LAB-2000404A', nameZh: '低密度脂蛋白胆固醇测定', doctorOrderable: true, allowedIndicationCodes: ['clinical-evaluation'] },
+    ]
+    const seenQueries: Array<string | null> = []
+    const macroBundle = createProductionHisToolsBundle({
+      getDispatcher: () => ({
+        dispatch: async (req: Request) => {
+          const url = new URL(req.url)
+          if (url.pathname.endsWith('/reference-catalogs/laboratory')) {
+            const q = url.searchParams.get('query')
+            seenQueries.push(q)
+            const matched = !q
+              ? sampleCatalog
+              : sampleCatalog.filter(item => item.nameZh.includes(q) || item.code.toLowerCase().includes(q.toLowerCase()))
+            return new Response(JSON.stringify({ items: matched, total: matched.length, page: 1, pageSize: 30 }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            })
+          }
+          return new Response('{}', { status: 404 })
+        },
+      }),
+      getAuthContext: () => ({
+        cookie: 'session=ok',
+        origin: 'http://localhost',
+        roleCode: 'outpatient-doctor',
+        workspaceId: 'workspace-demo',
+        epoch: 'epoch-1',
+        caseId: 'case-lab-1',
+        encounterId: 'enc-lab-1',
+      }),
+      onMutationCommitted: async () => undefined,
+    })
+
+    const searchTool = macroBundle.macroTools.find(t => t.name === 'macro_search_clinical_catalog')!
+    const fakeApi = { conversationId: 91, taskId: 92, callId: 'call-lab-search' } as never
+
+    const readToolText = (res: { output?: Array<{ type: string; text?: string }> }): string => {
+      const first = res.output?.[0]
+      return first && typeof first.text === 'string' ? first.text : ''
+    }
+
+    // 1. Empty queries returns all orderable lab items directly
+    const emptyRes = await searchTool.execute({ kind: 'laboratory', queries: [] }, fakeApi, new AbortController().signal as never)
+    const emptyJson = JSON.parse(readToolText(emptyRes)) as { total: number; items: Array<{ id: string }> }
+    expect(emptyJson.total).toBe(3)
+    expect(emptyJson.items.map(i => i.id)).toContain('hospital-lab-pci-creatinine')
+
+    // 2. Short queries (肌酐 / 肾功 / 钾 / 血脂) match without broken 测定 suffix
+    seenQueries.length = 0
+    const shortRes = await searchTool.execute({ kind: 'laboratory', queries: ['肌酐', '肾功', '钾', '血脂'] }, fakeApi, new AbortController().signal as never)
+    const shortJson = JSON.parse(readToolText(shortRes)) as { results: Record<string, Array<{ id: string }>>; availableCatalogTotal?: number }
+    expect(seenQueries).not.toContain('肌酐测定')
+    expect(seenQueries).not.toContain('钾测定')
+    expect(shortJson.results['肌酐']?.some(i => i.id === 'hospital-lab-pci-creatinine')).toBe(true)
+    expect(shortJson.results['肾功']?.some(i => i.id === 'hospital-lab-pci-creatinine')).toBe(true)
+    expect(shortJson.results['钾']?.some(i => i.id === 'hospital-lab-pci-potassium')).toBe(true)
+    expect(shortJson.results['血脂']?.some(i => i.id === 'hospital-lab-ldl')).toBe(true)
+    expect(shortJson.availableCatalogTotal).toBeUndefined()
+
+    // 3. Missed keyword attaches availableCatalogTotal & availableCatalogItems so model stops blind-retrying
+    const missRes = await searchTool.execute({ kind: 'laboratory', queries: ['不存在的检验'] }, fakeApi, new AbortController().signal as never)
+    const missJson = JSON.parse(readToolText(missRes)) as {
+      results: Record<string, unknown[]>
+      availableCatalogTotal: number
+      availableCatalogItems: Array<{ id: string }>
+      note: string
+    }
+    expect(missJson.results['不存在的检验']).toEqual([])
+    expect(missJson.availableCatalogTotal).toBe(3)
+    expect(missJson.availableCatalogItems).toHaveLength(3)
+    expect(missJson.note).toContain('请勿反复换词重试')
+  })
+
+  it('batch_confirm_clinical_orders preflight rejects unsigned outpatient clinical document before parking an approval card', async () => {
+    let activeCaseId = ''
+    let activeEncounterId = ''
+    const observedErrors: string[] = []
+
+    const runtime = await createRuntime((context) => {
+      const toolResults = context.messages.filter(m => m.role === 'toolResult')
+      if (toolResults.length === 0) {
+        return fauxAssistantMessage([
+          fauxToolCall('batch_confirm_clinical_orders', {
+            title: '尝试未签病历直接批量开检验',
+            caseId: activeCaseId,
+            encounterId: activeEncounterId,
+            laboratoryRequests: [
+              {
+                catalogItemId: 'lab-synthetic-1',
+                serviceName: '超敏肌钙蛋白 I',
+                indicationCode: 'clinical-evaluation',
+              },
+            ],
+          }),
+        ], { stopReason: 'toolUse' })
+      }
+      if (toolResults.length === 1) {
+        const firstText = toolResults[0]!.content
+          .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+          .map(p => p.text)
+          .join('\n')
+        observedErrors.push(firstText)
+        return fauxAssistantMessage([
+          fauxToolCall('batch_confirm_clinical_orders', {
+            title: '尝试无草稿直接签病历',
+            caseId: activeCaseId,
+            encounterId: activeEncounterId,
+            signClinicalDocument: true,
+          }),
+        ], { stopReason: 'toolUse' })
+      }
+      const secondText = toolResults[1]!.content
+        .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+        .map(p => p.text)
+        .join('\n')
+      observedErrors.push(secondText)
+      return fauxAssistantMessage([fauxText('PREFLIGHT_VERIFIED')])
+    })
+
+    const started = await startDoctorVisit(runtime)
+    activeCaseId = started.outpatientCaseId
+    activeEncounterId = started.encounterId
+
+    const detail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${started.outpatientCaseId}`,
+      { headers: { cookie: started.doctorCookie } },
+    )).json())
+
+    const session = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { cookie: started.doctorCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: '批量开单前置病历门禁预检',
+        encounterId: started.encounterId,
+        caseId: started.outpatientCaseId,
+        patientId: detail.patient.id,
+      }),
+    })).json())
+    const sessionId = session.session.sessionId
+
+    const sendRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+      method: 'POST',
+      headers: {
+        cookie: started.doctorCookie,
+        origin,
+        'content-type': 'application/json',
+        [LLM_RUNTIME_HEADERS.mode]: 'mock',
+        [LLM_RUNTIME_HEADERS.provider]: 'mock',
+        [LLM_RUNTIME_HEADERS.modelId]: 'mock-clinmesh-v1',
+      },
+      body: JSON.stringify({ content: '帮我直接开肌钙蛋白' }),
+    })
+    expect(sendRes.status).toBe(202)
+
+    const done = await waitForCondition(
+      runtime,
+      started.doctorCookie,
+      sessionId,
+      d => d.session.status === 'idle' && d.messages.some(m => m.role === 'assistant'),
+      10_000,
+    )
+    expect(done.pendingApprovals ?? []).toHaveLength(0)
+    expect(observedErrors).toHaveLength(2)
+    expect(observedErrors[0]).toContain('CLINICAL_DOCUMENT_UNSIGNED')
+    expect(observedErrors[0]).toContain('encounter_clinical_document_draft_set')
+    expect(observedErrors[1]).toContain('CLINICAL_DOCUMENT_DRAFT_MISSING')
+  })
+
+  it('inpatient-doctor assistant exposes macro_inpatient_briefing and inpatient prompt while hiding outpatient-only visible read tools', async () => {
+    let capturedBriefingOutput = ''
+
+    const runtime = await createRuntime((context) => {
+      const toolResults = context.messages.filter(m => m.role === 'toolResult')
+      if (toolResults.length === 0) {
+        return fauxAssistantMessage([
+          fauxToolCall('macro_inpatient_briefing', {}),
+        ], { stopReason: 'toolUse' })
+      }
+      capturedBriefingOutput = toolResults[0]!.content
+        .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+        .map(p => p.text)
+        .join('\n')
+      return fauxAssistantMessage([fauxText('INPATIENT_BRIEFING_OK')])
+    })
+
+    const inpatientDoctorCookie = await signIn(
+      runtime,
+      'inpatient-doctor@demo.clinmesh.local',
+      'Synthetic-Demo-Password-2026!',
+      origin,
+    )
+    const admissionsRes = await runtime.app.request('/api/his/v1/inpatient/admissions', {
+      headers: { cookie: inpatientDoctorCookie },
+    })
+    expect(admissionsRes.status).toBe(200)
+    const admissionsJson = await admissionsRes.json() as { items: Array<{ id: string; patientId: string }> }
+    const firstAdmission = admissionsJson.items[0]
+
+    const sessionRes = await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: { cookie: inpatientDoctorCookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: '住院病区助手工具与提示词验证',
+        ...(firstAdmission ? { encounterId: firstAdmission.id, caseId: firstAdmission.id, patientId: firstAdmission.patientId } : {}),
+      }),
+    })
+    expect(sessionRes.status).toBe(201)
+    const session = agentSessionDetailSchema.parse(await sessionRes.json())
+    const sessionId = session.session.sessionId
+
+    const sendRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+      method: 'POST',
+      headers: {
+        cookie: inpatientDoctorCookie,
+        origin,
+        'content-type': 'application/json',
+        [LLM_RUNTIME_HEADERS.mode]: 'mock',
+        [LLM_RUNTIME_HEADERS.provider]: 'mock',
+        [LLM_RUNTIME_HEADERS.modelId]: 'mock-clinmesh-v1',
+      },
+      body: JSON.stringify({ content: '梳理当前住院患者情况' }),
+    })
+    expect(sendRes.status).toBe(202)
+
+    await waitForCondition(
+      runtime,
+      inpatientDoctorCookie,
+      sessionId,
+      d => d.session.status === 'idle' && d.messages.some(m => m.role === 'assistant'),
+      10_000,
+    )
+
+    const ctxRes = await runtime.app.request(`/api/agents/sessions/${sessionId}/context`, {
+      headers: { cookie: inpatientDoctorCookie },
+    })
+    expect(ctxRes.status).toBe(200)
+    const ctxJson = await ctxRes.json() as { latestCall: { id: string } | null }
+    expect(ctxJson.latestCall).not.toBeNull()
+    const callDetailRes = await runtime.app.request(
+      `/api/agents/sessions/${sessionId}/model-calls/${ctxJson.latestCall!.id}`,
+      { headers: { cookie: inpatientDoctorCookie } },
+    )
+    expect(callDetailRes.status).toBe(200)
+    const callDetailJson = await callDetailRes.json() as {
+      modelCall: { included: Array<{ kind: string; label: string; content: string }> }
+    }
+    const instructionsText = callDetailJson.modelCall.included
+      .filter(item => item.kind === 'INSTRUCTIONS')
+      .map(item => item.content)
+      .join('\n')
+    const toolDefLabels = callDetailJson.modelCall.included
+      .filter(item => item.kind === 'TOOL_DEFINITION')
+      .map(item => item.label)
+
+    expect(instructionsText).toContain('macro_inpatient_briefing')
+    expect(instructionsText).not.toContain('read_visible_case_summary')
+    expect(instructionsText).not.toContain('macro_consultation_ask')
+    expect(toolDefLabels).toContain('macro_inpatient_briefing')
+    expect(toolDefLabels).not.toContain('read_visible_case_summary')
+    expect(toolDefLabels).not.toContain('read_lab_results')
+    expect(toolDefLabels).not.toContain('macro_clinical_briefing')
+    expect(toolDefLabels).not.toContain('batch_confirm_clinical_orders')
+    if (firstAdmission) {
+      expect(capturedBriefingOutput).toContain(firstAdmission.id)
+    }
+  })
 })
