@@ -323,6 +323,42 @@ export const inboundFeedPullInputSchema = z.object({
 
 export type InboundFeedPullInput = z.infer<typeof inboundFeedPullInputSchema>
 
+const SEQUENCE_CURSOR_TOKEN_PATTERN = /^seq:(\d+)$/
+
+/**
+ * Decodes and validates a sequence continuation cursor token (`seq:<non-negative-integer>`).
+ */
+export function parseSequenceCursorToken(cursorToken: string): number {
+  const trimmed = cursorToken.trim()
+  const match = SEQUENCE_CURSOR_TOKEN_PATTERN.exec(trimmed)
+  if (match === null) {
+    throw new Error(`Invalid inbound feed cursorToken "${cursorToken}"; expected format "seq:<non-negative-integer>"`)
+  }
+  const sequence = Number(match[1])
+  if (!Number.isSafeInteger(sequence) || sequence < 0) {
+    throw new Error(`Invalid inbound feed cursorToken sequence "${cursorToken}"`)
+  }
+  return sequence
+}
+
+/**
+ * Resolves the effective `afterSequence` from `afterSequence` and/or `cursorToken`.
+ * Validates `cursorToken` whenever supplied and rejects conflicting values when both are given.
+ */
+export function resolveInboundFeedAfterSequence(
+  input: Pick<InboundFeedPullInput, 'afterSequence' | 'cursorToken'>,
+): number | undefined {
+  const cursorSequence = input.cursorToken === undefined
+    ? undefined
+    : parseSequenceCursorToken(input.cursorToken)
+  if (input.afterSequence !== undefined && cursorSequence !== undefined && input.afterSequence !== cursorSequence) {
+    throw new Error(
+      `Conflicting inbound feed continuation: afterSequence (${input.afterSequence}) does not match cursorToken (${input.cursorToken})`,
+    )
+  }
+  return input.afterSequence ?? cursorSequence
+}
+
 export const inboundAuthoritativeFetchInputSchema = z.object({
   sourceSystem: nonBlankStringSchema,
   sourceId: nonBlankStringSchema,

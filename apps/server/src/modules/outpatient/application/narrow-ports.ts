@@ -22,6 +22,7 @@ import {
   patientChannelOutboundCallInputSchema,
   patientEncounterAuthoritativeFetchResultSchema,
   patientEncounterFeedPullResultSchema,
+  resolveInboundFeedAfterSequence,
   type ExternalClinicalWriteCapabilities,
   type ExternalClinicalWriteDownstreamState,
   type ExternalClinicalWriteKind,
@@ -162,12 +163,13 @@ export function createInternalPatientEncounterFeedProvider(
     },
     async pullEvents(rawInput: InboundFeedPullInput): Promise<PatientEncounterFeedPullResult> {
       const input = inboundFeedPullInputSchema.parse(rawInput)
+      const effectiveAfterSequence = resolveInboundFeedAfterSequence(input)
       const scope = options.resolveScope?.()
       const nowIso = now().toISOString()
       const feed = scope === undefined
         ? { entries: [], hasMore: false, latestSequence: undefined }
         : options.fhir.listChangeFeed(scope, 'Encounter', {
-            afterSequence: input.afterSequence,
+            afterSequence: effectiveAfterSequence,
             fromSequence: input.fromSequence,
             toSequence: input.toSequence,
             limit: input.limit ?? 100,
@@ -477,9 +479,10 @@ export function createInternalExternalClinicalWriteProvider(
           reason: '当前内置临床写入提供方未开启状态流推送（supportsStatusPush=false）',
         })
       }
+      const effectiveAfterSequence = resolveInboundFeedAfterSequence(input)
       const sourceEvents = statusEvents.filter(event => event.sourceSystem === input.sourceSystem)
       const filtered = sourceEvents.filter((event) => {
-        if (input.afterSequence !== undefined && event.streamSequence <= input.afterSequence) return false
+        if (effectiveAfterSequence !== undefined && event.streamSequence <= effectiveAfterSequence) return false
         if (input.fromSequence !== undefined && event.streamSequence < input.fromSequence) return false
         if (input.toSequence !== undefined && event.streamSequence > input.toSequence) return false
         return true

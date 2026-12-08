@@ -7,6 +7,7 @@ import {
   inboundFeedHandshakeInputSchema,
   inboundFeedHandshakeResultSchema,
   inboundFeedPullInputSchema,
+  resolveInboundFeedAfterSequence,
   type CriticalAlertCurrentStatusResult,
   type CriticalAlertStatusEnvelope,
   type CriticalAlertStatusPayload,
@@ -148,10 +149,11 @@ export function createReferenceCriticalAlertStatusAdapter(
       if (fault !== undefined) {
         return criticalAlertStatusPollResultSchema.parse(faultToSyncQueryUnknown(fault))
       }
+      const effectiveAfterSequence = resolveInboundFeedAfterSequence(input)
       const filtered = stream.filter((env) => {
         if (env.sourceSystem !== input.sourceSystem) return false
         if (heartbeatInterrupted && env.eventKind === 'heartbeat') return false
-        if (input.afterSequence !== undefined && env.streamSequence <= input.afterSequence) return false
+        if (effectiveAfterSequence !== undefined && env.streamSequence <= effectiveAfterSequence) return false
         if (input.fromSequence !== undefined && env.streamSequence < input.fromSequence) return false
         if (input.toSequence !== undefined && env.streamSequence > input.toSequence) return false
         return true

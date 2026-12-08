@@ -11,6 +11,7 @@ import {
   outboundWriteReceiptLookupInputSchema,
   outboundWriteReceiptLookupResultSchema,
   outboundWriteSubmitResultSchema,
+  resolveInboundFeedAfterSequence,
   type ChargeCapturePort,
   type ChargeCaptureSubmitInput,
   type ExternalClinicalWriteCapabilities,
@@ -922,10 +923,11 @@ export function createReferenceExternalClinicalWriteAdapter(
           hasMore: false,
         })
       }
+      const effectiveAfterSequence = resolveInboundFeedAfterSequence(input)
       const filtered = statusStream.filter((env) => {
         if (env.sourceSystem !== input.sourceSystem) return false
         if (heartbeatInterrupted && env.eventKind === 'heartbeat') return false
-        if (input.afterSequence !== undefined && env.streamSequence <= input.afterSequence) return false
+        if (effectiveAfterSequence !== undefined && env.streamSequence <= effectiveAfterSequence) return false
         if (input.fromSequence !== undefined && env.streamSequence < input.fromSequence) return false
         if (input.toSequence !== undefined && env.streamSequence > input.toSequence) return false
         return true

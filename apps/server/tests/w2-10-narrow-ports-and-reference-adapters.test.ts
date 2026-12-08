@@ -1740,6 +1740,159 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       const repCats = repCatPull.events.filter(e => e.eventKind === 'event').map(e => `${e.payload.fillerReportNo}:${e.payload.category}`)
       expect(repCats).toEqual(['rep-cat-img:imaging', 'rep-cat-path:pathology', 'rep-cat-exam:examination'])
     }
+
+    // Populate structured observations from DiagnosticReport.result references in both pullEvents() and fetchById()
+    const obsCheckpoint = repCatPull.status === 'ready' ? repCatPull.latestSequence! : catCheckpointRep
+    const obsTroponin = runtime.fhir.create(scope, {
+      resourceType: 'Observation',
+      id: 'obs-trop-1',
+      status: 'final',
+      code: {
+        coding: [{ system: 'http://loinc.org', code: '49563-0', display: '高敏肌钙蛋白 I' }],
+        text: '高敏肌钙蛋白 I',
+      },
+      subject: { reference: `Patient/${patient.id}` },
+      valueQuantity: { value: 148.5, unit: 'ng/L' },
+      interpretation: [{ coding: [{ code: 'HH', system: 'http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation' }] }],
+      referenceRange: [{ low: { value: 0, unit: 'ng/L' }, high: { value: 19.8, unit: 'ng/L' }, text: '0-19.8 ng/L' }],
+    })
+    const obsNote = runtime.fhir.create(scope, {
+      resourceType: 'Observation',
+      id: 'obs-qual-1',
+      status: 'final',
+      code: {
+        coding: [{ system: 'http://loinc.org', code: 'QUAL-1', display: '标本外观' }],
+        text: '标本外观',
+      },
+      subject: { reference: `Patient/${patient.id}` },
+      valueString: '清亮无溶血',
+    })
+    runtime.fhir.create(scope, {
+      resourceType: 'DiagnosticReport',
+      id: 'rep-with-obs',
+      status: 'final',
+      category: [{ coding: [{ code: 'LAB', system: 'http://terminology.hl7.org/CodeSystem/v2-0074' }] }],
+      code: { coding: [{ code: 'LAB-TROP', display: '心肌损伤标志物' }], text: '心肌损伤标志物' },
+      subject: { reference: `Patient/${patient.id}` },
+      issued: '2026-12-08T09:20:00.000Z',
+      result: [
+        { reference: `Observation/${obsTroponin.id}` },
+        { reference: `Observation/${obsNote.id}` },
+      ],
+    })
+
+    const obsPull = await reportPort.pullEvents({ sourceSystem: 'internal-lis', afterSequence: obsCheckpoint })
+    expect(obsPull.status).toBe('ready')
+    if (obsPull.status === 'ready') {
+      const ev = obsPull.events.find(e => e.eventKind === 'event' && e.payload.fillerReportNo === 'rep-with-obs')
+      expect(ev?.eventKind).toBe('event')
+      if (ev?.eventKind === 'event') {
+        expect(ev.payload.observations).toEqual([
+          {
+            observationId: 'obs-trop-1',
+            codeSystem: 'http://loinc.org',
+            code: '49563-0',
+            display: '高敏肌钙蛋白 I',
+            valueQuantity: { value: 148.5, unit: 'ng/L' },
+            interpretation: 'HH',
+            referenceRangeText: '0-19.8 ng/L',
+            status: 'final',
+          },
+          {
+            observationId: 'obs-qual-1',
+            codeSystem: 'http://loinc.org',
+            code: 'QUAL-1',
+            display: '标本外观',
+            valueString: '清亮无溶血',
+            status: 'final',
+          },
+        ])
+      }
+    }
+
+    const obsFetch = await reportPort.fetchById({ sourceSystem: 'internal-lis', sourceId: 'rep-with-obs' })
+    expect(obsFetch.status).toBe('found')
+    if (obsFetch.status === 'found') {
+      expect(obsFetch.payload.observations).toHaveLength(2)
+      expect(obsFetch.payload.observations[0]).toMatchObject({
+        observationId: 'obs-trop-1',
+        code: '49563-0',
+        valueQuantity: { value: 148.5, unit: 'ng/L' },
+        interpretation: 'HH',
+        referenceRangeText: '0-19.8 ng/L',
+      })
+    }
+
+    // Cursor-based continuation (`cursorToken` without `afterSequence`) advances through pages across internal & reference feeds
+    const page1 = await reportPort.pullEvents({ sourceSystem: 'internal-lis', limit: 2 })
+    expect(page1.status).toBe('ready')
+    if (page1.status === 'ready') {
+      expect(page1.events).toHaveLength(2)
+      expect(page1.hasMore).toBe(true)
+      expect(page1.nextCursorToken).toMatch(/^seq:\d+$/)
+      const page2 = await reportPort.pullEvents({
+        sourceSystem: 'internal-lis',
+        cursorToken: page1.nextCursorToken,
+        limit: 2,
+      })
+      expect(page2.status).toBe('ready')
+      if (page2.status === 'ready') {
+        expect(page2.events.length).toBeGreaterThan(0)
+        expect(page2.events[0]!.sequence).toBe(page1.events[1]!.sequence + 1)
+      }
+    }
+    await expect(reportPort.pullEvents({
+      sourceSystem: 'internal-lis',
+      cursorToken: 'not-a-valid-cursor',
+    })).rejects.toThrow(/cursorToken/)
+
+    // Reference adapter cursor continuation
+    const refReport = createReferenceDiagnosticReportFeedAdapter({
+      defaultSourceSystem: 'his-lis',
+    })
+    refReport.emitReportRevision({
+      action: 'create',
+      sourceRevision: 'rev-1',
+      payload: {
+        sourceSystem: 'his-lis',
+        fillerReportNo: 'R-CUR-1',
+        externalPatientId: 'P-1',
+        category: 'laboratory',
+        reportStatus: 'final',
+        observations: [],
+      },
+    })
+    refReport.emitReportRevision({
+      action: 'create',
+      sourceRevision: 'rev-1',
+      payload: {
+        sourceSystem: 'his-lis',
+        fillerReportNo: 'R-CUR-2',
+        externalPatientId: 'P-1',
+        category: 'laboratory',
+        reportStatus: 'final',
+        observations: [],
+      },
+    })
+    const refPage1 = await refReport.pullEvents({ sourceSystem: 'his-lis', limit: 1 })
+    expect(refPage1.status).toBe('ready')
+    if (refPage1.status === 'ready') {
+      expect(refPage1.hasMore).toBe(true)
+      const refPage2 = await refReport.pullEvents({
+        sourceSystem: 'his-lis',
+        cursorToken: refPage1.nextCursorToken,
+        limit: 1,
+      })
+      expect(refPage2.status).toBe('ready')
+      if (refPage2.status === 'ready') {
+        expect(refPage2.hasMore).toBe(false)
+        expect(refPage2.events).toHaveLength(1)
+        expect(refPage2.events[0]?.eventKind).toBe('event')
+        if (refPage2.events[0]?.eventKind === 'event') {
+          expect(refPage2.events[0].payload.fillerReportNo).toBe('R-CUR-2')
+        }
+      }
+    }
   }, 30_000)
 
   it('reads all FHIR records beyond the 100-item page cap and resolves referenced Medication identities', async () => {

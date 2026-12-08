@@ -8,6 +8,7 @@ import {
   inboundFeedHandshakeInputSchema,
   inboundFeedHandshakeResultSchema,
   inboundFeedPullInputSchema,
+  resolveInboundFeedAfterSequence,
   serviceRequestAuthoritativeFetchResultSchema,
   serviceRequestFeedPullResultSchema,
   type CriticalAlertCurrentStatusResult,
@@ -21,6 +22,7 @@ import {
   type DiagnosticReportFeedPayload,
   type DiagnosticReportFeedPort,
   type DiagnosticReportFeedPullResult,
+  type DiagnosticReportObservationItem,
   type InboundAuthoritativeFetchInput,
   type InboundFeedHandshakeInput,
   type InboundFeedHandshakeResult,
@@ -225,6 +227,120 @@ function extractCriticalAlertFromReport(
   }
 }
 
+function extractResultObservationIds(resource: Record<string, unknown>): string[] {
+  if (!Array.isArray(resource.result)) return []
+  const ids: string[] = []
+  for (const item of resource.result) {
+    if (typeof item !== 'object' || item === null) continue
+    const id = extractRefId((item as { reference?: unknown }).reference, 'Observation')
+    if (id !== undefined) ids.push(id)
+  }
+  return ids
+}
+
+function formatReferenceRangeText(
+  ranges: unknown,
+): string | undefined {
+  if (!Array.isArray(ranges) || ranges.length === 0) return undefined
+  const first = ranges[0]
+  if (typeof first !== 'object' || first === null) return undefined
+  const range = first as {
+    text?: unknown
+    low?: { value?: unknown; unit?: unknown }
+    high?: { value?: unknown; unit?: unknown }
+  }
+  const explicitText = safeString(range.text)
+  if (explicitText !== undefined) return explicitText
+  const lowVal = typeof range.low?.value === 'number' && Number.isFinite(range.low.value) ? range.low.value : undefined
+  const highVal = typeof range.high?.value === 'number' && Number.isFinite(range.high.value) ? range.high.value : undefined
+  const unit = safeString(range.low?.unit) ?? safeString(range.high?.unit)
+  if (lowVal !== undefined && highVal !== undefined) {
+    return unit === undefined ? `${lowVal}-${highVal}` : `${lowVal}-${highVal} ${unit}`
+  }
+  if (lowVal !== undefined) {
+    return unit === undefined ? `>= ${lowVal}` : `>= ${lowVal} ${unit}`
+  }
+  if (highVal !== undefined) {
+    return unit === undefined ? `<= ${highVal}` : `<= ${highVal} ${unit}`
+  }
+  return undefined
+}
+
+function mapFhirObservationToFeedItem(
+  resource: Record<string, unknown>,
+): DiagnosticReportObservationItem | undefined {
+  const observationId = safeString(resource.id)
+  const codeObj = typeof resource.code === 'object' && resource.code !== null
+    ? resource.code as { coding?: Array<{ code?: unknown; display?: unknown; system?: unknown }>; text?: unknown }
+    : undefined
+  const firstCoding = codeObj?.coding?.[0]
+  const code = safeString(firstCoding?.code) ?? observationId
+  if (code === undefined) return undefined
+  const codeSystem = safeString(firstCoding?.system)
+  const display = safeString(firstCoding?.display) ?? safeString(codeObj?.text) ?? code
+
+  const rawQuantity = typeof resource.valueQuantity === 'object' && resource.valueQuantity !== null
+    ? resource.valueQuantity as { value?: unknown; unit?: unknown; code?: unknown }
+    : undefined
+  const valueQuantity = typeof rawQuantity?.value === 'number' && Number.isFinite(rawQuantity.value)
+    ? {
+        value: rawQuantity.value,
+        ...(safeString(rawQuantity.unit) ?? safeString(rawQuantity.code)
+          ? { unit: (safeString(rawQuantity.unit) ?? safeString(rawQuantity.code))! }
+          : {}),
+      }
+    : undefined
+  const valueString = typeof resource.valueString === 'string' ? resource.valueString : undefined
+
+  const firstInterp = Array.isArray(resource.interpretation)
+    ? resource.interpretation[0] as { coding?: Array<{ code?: unknown; display?: unknown }>; text?: unknown } | undefined
+    : undefined
+  const interpretation =
+    safeString(firstInterp?.coding?.[0]?.code)
+    ?? safeString(firstInterp?.coding?.[0]?.display)
+    ?? safeString(firstInterp?.text)
+
+  const referenceRangeText = formatReferenceRangeText(resource.referenceRange)
+
+  const rawStatus = safeString(resource.status)
+  const status: DiagnosticReportObservationItem['status'] =
+    rawStatus === 'registered'
+    || rawStatus === 'preliminary'
+    || rawStatus === 'final'
+    || rawStatus === 'amended'
+    || rawStatus === 'corrected'
+    || rawStatus === 'cancelled'
+    || rawStatus === 'entered-in-error'
+      ? rawStatus
+      : 'final'
+
+  return {
+    ...(observationId === undefined ? {} : { observationId }),
+    ...(codeSystem === undefined ? {} : { codeSystem }),
+    code,
+    display,
+    ...(valueQuantity === undefined ? {} : { valueQuantity }),
+    ...(valueString === undefined ? {} : { valueString }),
+    ...(interpretation === undefined ? {} : { interpretation }),
+    ...(referenceRangeText === undefined ? {} : { referenceRangeText }),
+    status,
+  }
+}
+
+function projectReportObservations(
+  resource: Record<string, unknown>,
+  observationsById: ReadonlyMap<string, Record<string, unknown>>,
+): DiagnosticReportObservationItem[] {
+  const items: DiagnosticReportObservationItem[] = []
+  for (const obsId of extractResultObservationIds(resource)) {
+    const obsRecord = observationsById.get(obsId)
+    if (obsRecord === undefined) continue
+    const mapped = mapFhirObservationToFeedItem(obsRecord)
+    if (mapped !== undefined) items.push(mapped)
+  }
+  return items
+}
+
 function toServiceRequestPayload(
   sourceSystem: string,
   resource: Record<string, unknown>,
@@ -299,12 +415,13 @@ export function createInternalServiceRequestFeedProvider(
     },
     async pullEvents(rawInput: InboundFeedPullInput): Promise<ServiceRequestFeedPullResult> {
       const input = inboundFeedPullInputSchema.parse(rawInput)
+      const effectiveAfterSequence = resolveInboundFeedAfterSequence(input)
       const scope = options.resolveScope?.()
       const nowIso = now().toISOString()
       const feed = scope === undefined
         ? { entries: [], hasMore: false, latestSequence: undefined }
         : options.fhir.listChangeFeed(scope, 'ServiceRequest', {
-            afterSequence: input.afterSequence,
+            afterSequence: effectiveAfterSequence,
             fromSequence: input.fromSequence,
             toSequence: input.toSequence,
             limit: input.limit ?? 100,
@@ -385,6 +502,7 @@ function toDiagnosticReportPayload(
   sourceSystem: string,
   resource: Record<string, unknown>,
   fallbackIso: string,
+  observationsById: ReadonlyMap<string, Record<string, unknown>>,
 ): { readonly payload: DiagnosticReportFeedPayload; readonly occurredAt: string } {
   const id = safeString(resource.id) ?? 'unknown-report'
   const subject = typeof resource.subject === 'object' && resource.subject !== null
@@ -430,7 +548,7 @@ function toDiagnosticReportPayload(
       sourceRevision: safeString(meta?.versionId) ?? '1',
       ...(issuedAt === undefined ? {} : { issuedAt }),
       ...(conclusionText === undefined ? {} : { conclusionText }),
-      observations: [],
+      observations: projectReportObservations(resource, observationsById),
     },
   }
 }
@@ -463,19 +581,36 @@ export function createInternalDiagnosticReportFeedProvider(
     },
     async pullEvents(rawInput: InboundFeedPullInput): Promise<DiagnosticReportFeedPullResult> {
       const input = inboundFeedPullInputSchema.parse(rawInput)
+      const effectiveAfterSequence = resolveInboundFeedAfterSequence(input)
       const scope = options.resolveScope?.()
       const nowIso = now().toISOString()
       const feed = scope === undefined
         ? { entries: [], hasMore: false, latestSequence: undefined }
         : options.fhir.listChangeFeed(scope, 'DiagnosticReport', {
-            afterSequence: input.afterSequence,
+            afterSequence: effectiveAfterSequence,
             fromSequence: input.fromSequence,
             toSequence: input.toSequence,
             limit: input.limit ?? 100,
           })
+      const observationIds: string[] = []
+      for (const entry of feed.entries) {
+        observationIds.push(...extractResultObservationIds(entry.resource as Record<string, unknown>))
+      }
+      const observationsById = scope === undefined || observationIds.length === 0
+        ? new Map<string, Record<string, unknown>>()
+        : new Map(
+            [...options.fhir.readBatch(scope, 'Observation', observationIds).entries()].map(
+              ([id, obs]) => [id, obs as Record<string, unknown>],
+            ),
+          )
       const events: DiagnosticReportFeedEnvelope[] = feed.entries.map((entry) => {
         const record = entry.resource as Record<string, unknown>
-        const { payload, occurredAt } = toDiagnosticReportPayload(input.sourceSystem, record, nowIso)
+        const { payload, occurredAt } = toDiagnosticReportPayload(
+          input.sourceSystem,
+          record,
+          nowIso,
+          observationsById,
+        )
         const postFinalRevision = payload.reportStatus === 'amended'
           || payload.reportStatus === 'corrected'
           || payload.reportStatus === 'appended'
@@ -537,7 +672,15 @@ export function createInternalDiagnosticReportFeedProvider(
       try {
         const resource = options.fhir.read(scope, 'DiagnosticReport', input.sourceId) as Record<string, unknown>
         const nowIso = now().toISOString()
-        const { payload } = toDiagnosticReportPayload(input.sourceSystem, resource, nowIso)
+        const obsIds = extractResultObservationIds(resource)
+        const observationsById = obsIds.length === 0
+          ? new Map<string, Record<string, unknown>>()
+          : new Map(
+              [...options.fhir.readBatch(scope, 'Observation', obsIds).entries()].map(
+                ([id, obs]) => [id, obs as Record<string, unknown>],
+              ),
+            )
+        const { payload } = toDiagnosticReportPayload(input.sourceSystem, resource, nowIso, observationsById)
         return diagnosticReportAuthoritativeFetchResultSchema.parse({
           status: 'found',
           provider: 'internal',
@@ -650,13 +793,14 @@ export function createInternalCriticalAlertStatusProvider(
     },
     async pollStatusUpdates(rawInput: InboundFeedPullInput): Promise<CriticalAlertStatusPollResult> {
       const input = inboundFeedPullInputSchema.parse(rawInput)
+      const effectiveAfterSequence = resolveInboundFeedAfterSequence(input)
       const scope = options.resolveScope?.()
       const nowIso = now().toISOString()
       const envelopes = scope === undefined
         ? []
         : collectCriticalAlertHistoryEnvelopes(options.fhir, scope, input.sourceSystem, nowIso)
       const filtered = envelopes.filter((env) => {
-        if (input.afterSequence !== undefined && env.streamSequence <= input.afterSequence) return false
+        if (effectiveAfterSequence !== undefined && env.streamSequence <= effectiveAfterSequence) return false
         if (input.fromSequence !== undefined && env.streamSequence < input.fromSequence) return false
         if (input.toSequence !== undefined && env.streamSequence > input.toSequence) return false
         return true

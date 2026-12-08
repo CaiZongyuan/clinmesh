@@ -7,6 +7,7 @@ import {
   inboundFeedPullInputSchema,
   patientEncounterAuthoritativeFetchResultSchema,
   patientEncounterFeedPullResultSchema,
+  resolveInboundFeedAfterSequence,
   serviceRequestAuthoritativeFetchResultSchema,
   serviceRequestFeedPullResultSchema,
   type DiagnosticReportFeedEnvelope,
@@ -237,6 +238,7 @@ function createProgrammableInboundFeedEngine<
         return options.parsePullResult(faultToSyncQueryUnknown(fault))
       }
 
+      const effectiveAfterSequence = resolveInboundFeedAfterSequence(input)
       const isRangeBackfill = input.fromSequence !== undefined || input.toSequence !== undefined
       const sourceEvents: InboundFeedEnvelope<TPortKey, TPayload>[] = isRangeBackfill
         ? [...backfillIndex.values()]
@@ -248,7 +250,7 @@ function createProgrammableInboundFeedEngine<
             if (env.sourceSystem !== input.sourceSystem) return false
             if (hiddenLiveSequences.has(env.sequence)) return false
             if (heartbeatInterrupted && env.eventKind === 'heartbeat') return false
-            if (input.afterSequence !== undefined && env.sequence <= input.afterSequence) return false
+            if (effectiveAfterSequence !== undefined && env.sequence <= effectiveAfterSequence) return false
             return true
           })
 
