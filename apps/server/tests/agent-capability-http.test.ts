@@ -16,6 +16,7 @@ import {
   createPatientResponseSchema,
   registrationCatalogSchema,
   registrationResponseSchema,
+  sessionContextSchema,
   triageResponseSchema,
 } from '@clinmesh/contracts/his'
 import {
@@ -1564,4 +1565,180 @@ describe('Agent Capability Grant HTTP authentication', () => {
       await rm(sharedDir, { force: true, recursive: true })
     }
   }, 30_000)
+
+  it('reads real workspace.world_mode from SQLite (without currentWorld override) for context endpoints and gateway enforcement', async () => {
+    const { password, runtime } = await createRuntime()
+    const [adminCookie, registrarCookie] = await Promise.all([
+      signIn(runtime, password, 'admin@demo.clinmesh.local'),
+      signIn(runtime, password, 'registrar@demo.clinmesh.local'),
+    ])
+    const adminHeaders = {
+      'content-type': 'application/json',
+      cookie: adminCookie,
+      origin: 'http://localhost',
+    }
+    const client = agentClientSchema.parse(await (await runtime.app.request('/api/agent/v1/clients', {
+      body: JSON.stringify({ name: 'Real workspace world mode test agent' }),
+      headers: { ...adminHeaders, 'idempotency-key': 'db-world-client-1' },
+      method: 'POST',
+    })).json())
+
+    const assistGrant = agentCapabilityGrantSchema.parse(await (await runtime.app.request('/api/agent/v1/grants', {
+      body: JSON.stringify({
+        agentClientId: client.agentClientId,
+        operationIds: ['admin.authored-case-pack.read'],
+        practitionerRoleId: 'practitioner-role-administrator',
+        purpose: 'assist',
+        ttlSeconds: 3_600,
+      }),
+      headers: { ...adminHeaders, 'idempotency-key': 'db-world-assist-grant-1' },
+      method: 'POST',
+    })).json())
+
+    const assistRegistrarGrant = agentCapabilityGrantSchema.parse(await (await runtime.app.request('/api/agent/v1/grants', {
+      body: JSON.stringify({
+        agentClientId: client.agentClientId,
+        operationIds: ['patient.search'],
+        practitionerRoleId: 'practitioner-role-registrar',
+        purpose: 'assist',
+        ttlSeconds: 3_600,
+      }),
+      headers: { ...adminHeaders, 'idempotency-key': 'db-world-assist-reg-grant-1' },
+      method: 'POST',
+    })).json())
+
+    const evalGrant = agentCapabilityGrantSchema.parse(await (await runtime.app.request('/api/agent/v1/grants', {
+      body: JSON.stringify({
+        agentClientId: client.agentClientId,
+        operationIds: ['patient.create', 'patient.search'],
+        practitionerRoleId: 'practitioner-role-registrar',
+        purpose: 'evaluation',
+        ttlSeconds: 3_600,
+      }),
+      headers: { ...adminHeaders, 'idempotency-key': 'db-world-eval-grant-1' },
+      method: 'POST',
+    })).json())
+
+    // In sandbox DB: context endpoints expose worldMode = 'sandbox' and agent purpose; sandbox-only route succeeds
+    expect(sessionContextSchema.parse(await (await runtime.app.request('/api/auth/context', {
+      headers: { cookie: adminCookie },
+    })).json()).worldMode).toBe('sandbox')
+
+    expect(agentCapabilityContextSchema.parse(await (await runtime.app.request('/api/agent/v1/context', {
+      headers: { authorization: `Bearer ${assistGrant.token}` },
+    })).json())).toMatchObject({
+      grant: { purpose: 'assist' },
+      purpose: 'assist',
+      worldMode: 'sandbox',
+    })
+
+    expect(agentCapabilityContextSchema.parse(await (await runtime.app.request('/api/agent/v1/context', {
+      headers: { authorization: `Bearer ${evalGrant.token}` },
+    })).json())).toMatchObject({
+      grant: { purpose: 'evaluation' },
+      purpose: 'evaluation',
+      worldMode: 'sandbox',
+    })
+
+    expect((await runtime.app.request('/api/sim/v1/synthetic-cases/authored-pack', {
+      headers: { authorization: `Bearer ${assistGrant.token}` },
+    })).status).toBe(200)
+
+    // Switch workspace.world_mode in SQLite directly to 'live' (NO currentWorld injection!)
+    runtime.database.driver.prepare(
+      "UPDATE workspace SET world_mode = 'live' WHERE workspace_id = 'workspace-demo'",
+    ).run()
+
+    // Context endpoints immediately reflect real workspace.world_mode = 'live'
+    expect(sessionContextSchema.parse(await (await runtime.app.request('/api/auth/context', {
+      headers: { cookie: adminCookie },
+    })).json()).worldMode).toBe('live')
+
+    expect(agentCapabilityContextSchema.parse(await (await runtime.app.request('/api/agent/v1/context', {
+      headers: { authorization: `Bearer ${assistGrant.token}` },
+    })).json())).toMatchObject({
+      grant: { purpose: 'assist' },
+      purpose: 'assist',
+      worldMode: 'live',
+    })
+
+    // Pre-existing evaluation grant is invalidated by real workspace.world_mode = 'live'
+    const liveEvalContext = await runtime.app.request('/api/agent/v1/context', {
+      headers: { authorization: `Bearer ${evalGrant.token}` },
+    })
+    expect(liveEvalContext.status).toBe(401)
+    expect(await parseApiError(liveEvalContext)).toMatchObject({
+      error: { code: 'AGENT_TOKEN_INVALID' },
+    })
+
+    // Server gateway rejects sandbox-only routes for BOTH human Cookie and assist Bearer token
+    for (const [label, headers] of [
+      ['human-admin', { cookie: adminCookie }],
+      ['agent-assist', { authorization: `Bearer ${assistGrant.token}` }],
+    ] as const) {
+      const denied = await runtime.app.request('/api/sim/v1/synthetic-cases/authored-pack', { headers })
+      expect(denied.status, label).toBe(403)
+      expect(await parseApiError(denied), label).toMatchObject({
+        error: { code: 'OPERATION_WORLD_NOT_ALLOWED' },
+      })
+    }
+
+    // Grant issuance enforces real workspace.world_mode = 'live'
+    const liveEvalMint = await runtime.app.request('/api/agent/v1/grants', {
+      body: JSON.stringify({
+        agentClientId: client.agentClientId,
+        operationIds: ['patient.search'],
+        practitionerRoleId: 'practitioner-role-registrar',
+        purpose: 'evaluation',
+        ttlSeconds: 3_600,
+      }),
+      headers: { ...adminHeaders, 'idempotency-key': 'db-world-live-eval-mint-1' },
+      method: 'POST',
+    })
+    expect(liveEvalMint.status).toBe(403)
+    expect(await parseApiError(liveEvalMint)).toMatchObject({
+      error: { code: 'EVALUATION_GRANT_NOT_ALLOWED' },
+    })
+
+    const liveSandboxOpMint = await runtime.app.request('/api/agent/v1/grants', {
+      body: JSON.stringify({
+        agentClientId: client.agentClientId,
+        operationIds: ['admin.authored-case-pack.read'],
+        practitionerRoleId: 'practitioner-role-administrator',
+        purpose: 'assist',
+        ttlSeconds: 3_600,
+      }),
+      headers: { ...adminHeaders, 'idempotency-key': 'db-world-live-sandbox-op-mint-1' },
+      method: 'POST',
+    })
+    expect(liveSandboxOpMint.status).toBe(403)
+    expect(await parseApiError(liveSandboxOpMint)).toMatchObject({
+      error: { code: 'OPERATION_WORLD_NOT_ALLOWED' },
+    })
+
+    // Live-allowed assist read and human write continue to succeed against real workspace.world_mode = 'live'
+    expect((await runtime.app.request('/api/his/v1/patients?query=SYN', {
+      headers: { authorization: `Bearer ${assistRegistrarGrant.token}` },
+    })).status).toBe(200)
+
+    const liveHumanCreate = await runtime.app.request('/api/his/v1/patients', {
+      body: JSON.stringify({
+        expectedVersions: {},
+        input: {
+          birthDate: '1990-01-12',
+          gender: 'male',
+          identifier: 'SYN-DB-WORLD-LIVE-001',
+          name: '合成真实库正式世界患者',
+        },
+      }),
+      headers: {
+        'content-type': 'application/json',
+        cookie: registrarCookie,
+        'idempotency-key': 'db-world-live-human-create-1',
+        origin: 'http://localhost',
+      },
+      method: 'POST',
+    })
+    expect(liveHumanCreate.status).toBe(200)
+  })
 })

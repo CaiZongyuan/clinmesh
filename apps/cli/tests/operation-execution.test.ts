@@ -1,8 +1,10 @@
+import type { AgentCapabilityGrantPurpose } from '@clinmesh/contracts/agent'
+import type { WorldMode } from '@clinmesh/contracts/his'
 import { describe, expect, it, vi } from 'vitest'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { runCli } from '../src/cli.ts'
+import { assertCliOperationPolicy, runCli } from '../src/cli.ts'
 import { createHttpExecutor } from '../src/http-executor.ts'
 
 function captureStream() {
@@ -10,6 +12,63 @@ function captureStream() {
   return {
     stream: { write: (chunk: string) => { value += chunk } },
     value: () => value,
+  }
+}
+
+function humanContext(worldMode: WorldMode = 'sandbox') {
+  return {
+    actor: {
+      actorId: 'actor-outpatient-doctor',
+      actorKind: 'human' as const,
+      epoch: 'epoch-1',
+      locationId: 'location-outpatient-doctor',
+      organizationId: 'organization-clinmesh',
+      practitionerId: 'practitioner-outpatient-doctor',
+      practitionerRoleId: 'practitioner-role-outpatient-doctor',
+      roleCode: 'outpatient-doctor' as const,
+      scenarioRunId: 'scenario-run-1',
+      workspaceId: 'workspace-demo',
+    },
+    availableRoles: [],
+    user: {
+      email: 'doctor@demo.clinmesh.local',
+      id: 'user-doctor',
+      name: '合成门诊医生',
+    },
+    worldMode,
+  }
+}
+
+function agentContext(input: {
+  readonly operationIds: readonly string[]
+  readonly purpose: AgentCapabilityGrantPurpose
+  readonly worldMode: WorldMode
+}) {
+  return {
+    actor: {
+      actorId: 'agent-actor-1',
+      epoch: 'epoch-1',
+      locationId: 'location-cashier',
+      organizationId: 'organization-clinmesh',
+      practitionerId: 'practitioner-cashier',
+      practitionerRoleId: 'practitioner-role-cashier',
+      roleCode: 'cashier' as const,
+      scenarioRunId: 'scenario-run-1',
+      workspaceId: 'workspace-demo',
+    },
+    agent: {
+      agentClientId: '11111111-1111-4111-8111-111111111111',
+      name: 'Synthetic CLI agent',
+    },
+    grant: {
+      expiresAt: '2026-12-08T01:00:00.000Z',
+      grantId: '22222222-2222-4222-8222-222222222222',
+      operationIds: [...input.operationIds],
+      policyVersion: 1,
+      purpose: input.purpose,
+    },
+    purpose: input.purpose,
+    worldMode: input.worldMode,
   }
 }
 
@@ -22,11 +81,11 @@ describe('catalog-backed operation execution', () => {
       allocations: charges.map((charge, index) => ({ ...charge, amountFen: index === 0 ? 800 : 8000, remainingFen: index === 0 ? 800 : 8000, status: 'ambiguous' })) }
     const allocationInput = { paymentId: 'original-payment', chargeItemId: 'imaging', amountFen: 500, expectedSourceVersion: 1, simulatorRule: 'success' }
     const cases = [
-      { command: ['payment', 'confirm-multi-charge'], input: { previewId: 'preview', commitToken: 'synthetic-reviewed-token', charges },
+      { id: 'payment.multi-charge.confirm', purpose: 'evaluation' as const, command: ['payment', 'confirm-multi-charge'], input: { previewId: 'preview', commitToken: 'synthetic-reviewed-token', charges },
         path: '/payments/preview/actions/confirm-multi-charge', body: { expectedVersions: versions, input: { commitToken: 'synthetic-reviewed-token' } }, data: payment },
-      { command: ['payment', 'recover-multi-charge'], input: { paymentId: 'original-payment', expectedPaymentVersion: 1, charges },
+      { id: 'payment.multi-charge.recover', purpose: 'evaluation' as const, command: ['payment', 'recover-multi-charge'], input: { paymentId: 'original-payment', expectedPaymentVersion: 1, charges },
         path: '/payments/original-payment/actions/recover-multi-charge', body: { expectedVersions: versions, input: { expectedPaymentVersion: 1 } }, data: payment },
-      { command: ['refund', 'preview-allocation'], input: { ...allocationInput, chargeVersion: 3 }, path: '/refunds/actions/preview-allocation',
+      { id: 'refund.allocation.preview', purpose: 'assist' as const, command: ['refund', 'preview-allocation'], input: { ...allocationInput, chargeVersion: 3 }, path: '/refunds/actions/preview-allocation',
         body: { expectedVersions: { 'ChargeItem/imaging': '3' }, input: allocationInput }, data: { previewId: 'refund-preview', commitToken: 'synthetic-reviewed-token',
           sourceId: 'original-payment', chargeItemId: 'imaging', amountFen: 500, refundableFen: 500, expectedSourceVersion: 1, expectedOutcome: 'success', expiresAt: '2026-11-10T00:05:00Z' } },
     ]
@@ -34,12 +93,13 @@ describe('catalog-backed operation execution', () => {
       const stdout = captureStream(), stderr = captureStream()
       const fetch = vi.fn().mockResolvedValue(Response.json({ auditId: 'audit', effects: [], requestId: 'request', warnings: [], data: scenario.data }))
       const execute = createHttpExecutor({ baseUrl: 'http://127.0.0.1:51868', credential: { kind: 'agent', token: 'cma_synthetic' }, fetch })
+      const readContext = async () => agentContext({ operationIds: [scenario.id], purpose: scenario.purpose, worldMode: 'sandbox' })
       const args = [...scenario.command, '--input', '-', '--idempotency-key', 'synthetic-original-key']
-      expect(await runCli(args, { stdout: stdout.stream, stderr: stderr.stream }, { authMode: 'agent', execute, readStdin: async () => JSON.stringify(scenario.input) })).toBe(0)
+      expect(await runCli(args, { stdout: stdout.stream, stderr: stderr.stream }, { authMode: 'agent', execute, readContext, readStdin: async () => JSON.stringify(scenario.input) })).toBe(0)
       const [url, request] = fetch.mock.calls[0]!
       expect(String(url)).toBe(`http://127.0.0.1:51868/api/his/v1${scenario.path}`)
       expect(JSON.parse(request.body)).toEqual(scenario.body)
-      expect(await runCli(args, { stdout: stdout.stream, stderr: stderr.stream }, { authMode: 'agent', execute,
+      expect(await runCli(args, { stdout: stdout.stream, stderr: stderr.stream }, { authMode: 'agent', execute, readContext,
         readStdin: async () => JSON.stringify({ ...scenario.input, allocations: [{ chargeItemId: 'imaging', amountFen: 1 }] }) })).toBe(2)
       expect(fetch).toHaveBeenCalledTimes(1)
     }
@@ -56,9 +116,10 @@ describe('catalog-backed operation execution', () => {
         totalFen: 8800, paidFen: 0, insuranceFen: 0, remainingFen: 8800, tenders: [{ method: 'cash', amountFen: 8800 }] },
     }))
     const execute = createHttpExecutor({ baseUrl: 'http://127.0.0.1:51868', credential: { kind: 'agent', token: 'cma_synthetic' }, fetch })
+    const readContext = async () => agentContext({ operationIds: ['payment.multi-charge.preview'], purpose: 'assist', worldMode: 'sandbox' })
     const input = { caseId: 'case', charges: [{ chargeItemId: 'lab', chargeVersion: 1 }, { chargeItemId: 'imaging', chargeVersion: 2 }], simulatorRule: 'success' }
     expect(await runCli(['payment', 'preview-multi-charge', '--input', '-', '--idempotency-key', 'multi-preview'],
-      { stdout: stdout.stream, stderr: stderr.stream }, { authMode: 'agent', execute, readStdin: async () => JSON.stringify(input) })).toBe(0)
+      { stdout: stdout.stream, stderr: stderr.stream }, { authMode: 'agent', execute, readContext, readStdin: async () => JSON.stringify(input) })).toBe(0)
     expect(stderr.value()).toBe('')
     expect(fetch).toHaveBeenCalledTimes(1)
     const [url, request] = fetch.mock.calls[0]!
@@ -68,7 +129,7 @@ describe('catalog-backed operation execution', () => {
     expect(JSON.parse(stdout.value())).toMatchObject({ ok: true, operation: { id: 'payment.multi-charge.preview' }, data: { data: { amountFen: 8800 } } })
     const invalid = { ...input, charges: input.charges.map(charge => ({ ...charge, amountFen: 1 })) }
     expect(await runCli(['payment', 'preview-multi-charge', '--input', '-', '--idempotency-key', 'multi-invalid'],
-      { stdout: stdout.stream, stderr: stderr.stream }, { authMode: 'agent', execute, readStdin: async () => JSON.stringify(invalid) })).toBe(2)
+      { stdout: stdout.stream, stderr: stderr.stream }, { authMode: 'agent', execute, readContext, readStdin: async () => JSON.stringify(invalid) })).toBe(2)
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
@@ -98,14 +159,19 @@ describe('catalog-backed operation execution', () => {
       const execute = createHttpExecutor({
         baseUrl: 'http://127.0.0.1:51868', credential: { kind: 'agent', token: 'cma_synthetic' }, fetch,
       })
+      const readContext = async () => agentContext({
+        operationIds: ['billing.case.get', 'payment.preview'],
+        purpose: 'assist',
+        worldMode: 'sandbox',
+      })
       expect(await runCli(['billing', 'case', 'get', '--case-id', 'case-1'],
-        { stdout: stdout.stream, stderr: stderr.stream }, { authMode: 'agent', execute })).toBe(0)
+        { stdout: stdout.stream, stderr: stderr.stream }, { authMode: 'agent', execute, readContext })).toBe(0)
       expect(JSON.parse(stdout.value())).toMatchObject({ data: { encounterId: 'encounter-1', charges } })
       for (const chargeItemId of ['charge-first', 'charge-second']) {
         expect(await runCli(['payment', 'preview', '--case-id', 'case-1', '--category', category,
           '--charge-item-id', chargeItemId, '--charge-version', '3', '--simulator-rule', 'success',
           '--idempotency-key', `preview-${chargeItemId}`],
-        { stdout: stdout.stream, stderr: stderr.stream }, { authMode: 'agent', execute })).toBe(0)
+        { stdout: stdout.stream, stderr: stderr.stream }, { authMode: 'agent', execute, readContext })).toBe(0)
       }
       expect(stderr.value()).toBe('')
       expect(fetch.mock.calls.slice(1).map(([url, request]) => ({
@@ -130,7 +196,11 @@ describe('catalog-backed operation execution', () => {
     const execute = createHttpExecutor({ baseUrl: 'http://127.0.0.1:51868', credential: { kind: 'agent', token: 'cma_synthetic' }, fetch })
     const result = await runCli(['refund', 'recover', '--refund-id', 'refund-1', '--expected-refund-version', '1',
       '--charge-item-id', 'charge-1', '--charge-version', '4', '--idempotency-key', 'refund-recovery-1'],
-    { stdout: stdout.stream, stderr: stderr.stream }, { authMode: 'agent', execute })
+    { stdout: stdout.stream, stderr: stderr.stream }, {
+      authMode: 'agent',
+      execute,
+      readContext: async () => agentContext({ operationIds: ['refund.recover'], purpose: 'evaluation', worldMode: 'sandbox' }),
+    })
     expect(result).toBe(0)
     expect(stderr.value()).toBe('')
     const [url, request] = fetch.mock.calls[0]!
@@ -144,7 +214,11 @@ describe('catalog-backed operation execution', () => {
     const fetch=vi.fn().mockResolvedValue(Response.json({auditId:'audit-1',effects:[],requestId:'request-1',warnings:[],data:{target:{kind:'outpatient',id:'case-1'},balance:{patientId:'patient-1',year:'2026',version:2,accountFen:0,eligibleFen:0,fundFen:0,outpatientEligibleFen:0,outpatientFundFen:0,inpatientEligibleFen:0,inpatientFundFen:0},activeSettlements:[],history:[]}}))
     const execute=createHttpExecutor({baseUrl:'http://127.0.0.1:51868',credential:{kind:'agent',token:'cma_synthetic'},fetch})
     const flags=action==='confirm'?['--preview-id','preview-1','--commit-token','synthetic-commit-token-1']:['--settlement-id','settlement-1','--expected-balance-version','1']
-    expect(await runCli(['insurance',action,'--kind','outpatient','--id','case-1',...flags,'--idempotency-key','original-insurance-key'],{stdout:stdout.stream,stderr:stderr.stream},{authMode:'agent',execute})).toBe(0)
+    expect(await runCli(['insurance',action,'--kind','outpatient','--id','case-1',...flags,'--idempotency-key','original-insurance-key'],{stdout:stdout.stream,stderr:stderr.stream},{
+      authMode:'agent',
+      execute,
+      readContext: async () => agentContext({ operationIds: [`insurance.${action}`], purpose: 'evaluation', worldMode: 'sandbox' }),
+    })).toBe(0)
     expect(stderr.value()).toBe('')
     const [url,request]=fetch.mock.calls[0]!
     expect(String(url)).toBe(`http://127.0.0.1:51868/api/his/v1/insurance/outpatient/case-1/${action}`)
@@ -168,7 +242,11 @@ describe('catalog-backed operation execution', () => {
     })
     const exitCode = await runCli(['billing', 'case', 'get', '--case-id', 'case-1', '--page', '2', '--page-size', '10'], {
       stdout: stdout.stream, stderr: stderr.stream,
-    }, { authMode: 'agent', execute })
+    }, {
+      authMode: 'agent',
+      execute,
+      readContext: async () => agentContext({ operationIds: ['billing.case.get'], purpose: 'assist', worldMode: 'sandbox' }),
+    })
     expect(exitCode).toBe(0)
     expect(stderr.value()).toBe('')
     expect(String(fetch.mock.calls[0]![0])).toBe('http://127.0.0.1:51868/api/his/v1/billing/cases/case-1?page=2&pageSize=10')
@@ -190,7 +268,11 @@ describe('catalog-backed operation execution', () => {
     const exitCode = await runCli([
       'payment', 'recover', '--payment-id', 'payment-1', '--charge-item-id', 'charge-1',
       '--charge-version', '3', '--expected-payment-version', '2', '--idempotency-key', 'recovery-1',
-    ], { stdout: stdout.stream, stderr: stderr.stream }, { authMode: 'agent', execute })
+    ], { stdout: stdout.stream, stderr: stderr.stream }, {
+      authMode: 'agent',
+      execute,
+      readContext: async () => agentContext({ operationIds: ['payment.recover'], purpose: 'evaluation', worldMode: 'sandbox' }),
+    })
     expect(exitCode).toBe(0)
     expect(stderr.value()).toBe('')
     const [url, request] = fetch.mock.calls[0]!
@@ -220,7 +302,10 @@ describe('catalog-backed operation execution', () => {
       '--case-id', 'case-1',
       '--query', '血常规',
       '--page', '2',
-    ], { stderr: stderr.stream, stdout: stdout.stream }, { execute })
+    ], { stderr: stderr.stream, stdout: stdout.stream }, {
+      execute,
+      readContext: async () => humanContext('sandbox'),
+    })
 
     expect(exitCode).toBe(0)
     expect(stderr.value()).toBe('')
@@ -256,7 +341,10 @@ describe('catalog-backed operation execution', () => {
       '糖尿病',
       '--page',
       '2',
-    ], { stderr: stderr.stream, stdout: stdout.stream }, { execute })
+    ], { stderr: stderr.stream, stdout: stdout.stream }, {
+      execute,
+      readContext: async () => humanContext('sandbox'),
+    })
 
     expect(exitCode).toBe(0)
     expect(stderr.value()).toBe('')
@@ -309,6 +397,7 @@ describe('catalog-backed operation execution', () => {
       ], { stderr: stderr.stream, stdout: stdout.stream }, {
         cwd: workspace,
         execute,
+        readContext: async () => humanContext('sandbox'),
       })
 
       expect(exitCode).toBe(0)
@@ -326,5 +415,240 @@ describe('catalog-backed operation execution', () => {
     } finally {
       await rm(workspace, { force: true, recursive: true })
     }
+  })
+
+  it('enforces local worldMode × identity × purpose pre-check matching server gateway without issuing business HTTP requests on rejection', async () => {
+    const diagnosisDraftInput = JSON.stringify({
+      encounterId: 'encounter-1',
+      encounterVersion: '3',
+      entries: [{ catalogItemId: 'diagnosis-1', role: 'primary' }],
+      expectedDraftVersion: 0,
+    })
+    const patientCreateInput = JSON.stringify({
+      birthDate: '1991-06-15',
+      gender: 'male',
+      identifier: 'SYN-MATRIX-001',
+      name: '合成矩阵患者',
+    })
+    const signCancelInput = JSON.stringify({
+      encounterId: 'encounter-1',
+      encounterVersion: '3',
+      previewId: 'preview-1',
+    })
+
+    const authoredPackSummary = {
+      cases: [{
+        case: null,
+        draftId: 'authored-case-1',
+        profileId: 'profile-1',
+        recommendedEntry: 'outpatient' as const,
+        sourceHash: 'a'.repeat(64),
+        title: '合成心血管病例',
+        titleEn: 'Synthetic cardiology case',
+      }],
+      name: '专病病例包',
+      nameEn: 'Authored Case Pack',
+      packageId: 'authored-case-pack-v1',
+      packageVersion: '1.0.0',
+      readyCount: 0,
+      totalCount: 1,
+    }
+
+    const operations = {
+      sandboxRead: {
+        args: ['admin', 'authored-case-pack', 'get'],
+        id: 'admin.authored-case-pack.read',
+        response: authoredPackSummary,
+        stdin: undefined,
+      },
+      sandboxWrite: {
+        args: ['admin', 'authored-case-pack', 'prepare', '--expected-epoch', 'epoch-1', '--idempotency-key', 'matrix-pack-prepare-1'],
+        id: 'admin.authored-case-pack.prepare',
+        response: {
+          auditId: 'audit-1',
+          data: authoredPackSummary,
+          effects: [],
+          requestId: 'request-1',
+          warnings: [],
+        },
+        stdin: undefined,
+      },
+      liveRead: {
+        args: ['patient', 'search', '--query', '合成患者'],
+        id: 'patient.search',
+        response: { items: [], page: 1, pageSize: 20, total: 0 },
+        stdin: undefined,
+      },
+      liveCommandAgentException: {
+        args: ['encounter', 'clinical-document', 'sign', 'cancel', '--input', '-', '--idempotency-key', 'matrix-sign-cancel-1'],
+        id: 'encounter.clinical-document.sign.cancel',
+        response: {
+          auditId: 'audit-1',
+          data: { previewId: 'preview-1' },
+          effects: [],
+          requestId: 'request-1',
+          warnings: [],
+        },
+        stdin: signCancelInput,
+      },
+      liveDraftHumanOnly: {
+        args: ['encounter', 'diagnosis', 'draft', 'set', '--input', '-', '--idempotency-key', 'matrix-draft-1'],
+        id: 'encounter.diagnosis.draft.set',
+        response: {
+          auditId: 'audit-1',
+          data: { draftVersion: 1 },
+          effects: [],
+          requestId: 'request-1',
+          warnings: [],
+        },
+        stdin: diagnosisDraftInput,
+      },
+      liveCommandHumanOnly: {
+        args: ['patient', 'create', '--input', '-', '--idempotency-key', 'matrix-patient-1'],
+        id: 'patient.create',
+        response: {
+          auditId: 'audit-1',
+          data: {
+            patient: {
+              id: 'patient-1',
+              identifier: 'SYN-MATRIX-001',
+              name: '合成矩阵患者',
+              synthetic: true,
+              versionId: '1',
+            },
+          },
+          effects: [],
+          requestId: 'request-1',
+          warnings: [],
+        },
+        stdin: patientCreateInput,
+      },
+    } as const
+
+    type MatrixCase = {
+      readonly authMode: 'agent' | 'human'
+      readonly expectedCode: 'ALLOW' | 'OPERATION_IDENTITY_NOT_ALLOWED' | 'OPERATION_WORLD_NOT_ALLOWED'
+      readonly granted?: boolean
+      readonly humanYes?: boolean
+      readonly opKey: keyof typeof operations
+      readonly purpose?: AgentCapabilityGrantPurpose
+      readonly worldMode: WorldMode
+    }
+
+    const matrix: readonly MatrixCase[] = [
+      // Human × sandbox
+      { worldMode: 'sandbox', authMode: 'human', opKey: 'sandboxRead', expectedCode: 'ALLOW' },
+      { worldMode: 'sandbox', authMode: 'human', opKey: 'sandboxWrite', expectedCode: 'ALLOW' },
+      { worldMode: 'sandbox', authMode: 'human', opKey: 'liveRead', expectedCode: 'ALLOW' },
+      { worldMode: 'sandbox', authMode: 'human', opKey: 'liveCommandAgentException', expectedCode: 'ALLOW' },
+      { worldMode: 'sandbox', authMode: 'human', opKey: 'liveDraftHumanOnly', expectedCode: 'ALLOW' },
+      { worldMode: 'sandbox', authMode: 'human', opKey: 'liveCommandHumanOnly', humanYes: true, expectedCode: 'ALLOW' },
+      // Human × live
+      { worldMode: 'live', authMode: 'human', opKey: 'sandboxRead', expectedCode: 'OPERATION_WORLD_NOT_ALLOWED' },
+      { worldMode: 'live', authMode: 'human', opKey: 'sandboxWrite', expectedCode: 'OPERATION_WORLD_NOT_ALLOWED' },
+      { worldMode: 'live', authMode: 'human', opKey: 'liveRead', expectedCode: 'ALLOW' },
+      { worldMode: 'live', authMode: 'human', opKey: 'liveCommandAgentException', expectedCode: 'ALLOW' },
+      { worldMode: 'live', authMode: 'human', opKey: 'liveDraftHumanOnly', expectedCode: 'ALLOW' },
+      { worldMode: 'live', authMode: 'human', opKey: 'liveCommandHumanOnly', humanYes: true, expectedCode: 'ALLOW' },
+      // Agent (assist) × sandbox
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'sandboxRead', expectedCode: 'ALLOW' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'sandboxWrite', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'liveRead', expectedCode: 'ALLOW' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'liveCommandAgentException', expectedCode: 'ALLOW' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'liveDraftHumanOnly', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'liveCommandHumanOnly', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+      // Agent (assist) × live
+      { worldMode: 'live', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'sandboxRead', expectedCode: 'OPERATION_WORLD_NOT_ALLOWED' },
+      { worldMode: 'live', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'sandboxWrite', expectedCode: 'OPERATION_WORLD_NOT_ALLOWED' },
+      { worldMode: 'live', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'liveRead', expectedCode: 'ALLOW' },
+      { worldMode: 'live', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'liveCommandAgentException', expectedCode: 'ALLOW' },
+      { worldMode: 'live', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'liveDraftHumanOnly', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+      { worldMode: 'live', authMode: 'agent', purpose: 'assist', granted: true, opKey: 'liveCommandHumanOnly', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+      // Agent (evaluation) × sandbox — allowed ONLY when allowlisted
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'sandboxRead', expectedCode: 'ALLOW' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'sandboxWrite', expectedCode: 'ALLOW' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: false, opKey: 'sandboxWrite', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveRead', expectedCode: 'ALLOW' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveCommandAgentException', expectedCode: 'ALLOW' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveDraftHumanOnly', expectedCode: 'ALLOW' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: false, opKey: 'liveDraftHumanOnly', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveCommandHumanOnly', expectedCode: 'ALLOW' },
+      { worldMode: 'sandbox', authMode: 'agent', purpose: 'evaluation', granted: false, opKey: 'liveCommandHumanOnly', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+      // Agent (evaluation) × live — sandbox-only rejected by world, all live ops rejected by identity
+      { worldMode: 'live', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'sandboxRead', expectedCode: 'OPERATION_WORLD_NOT_ALLOWED' },
+      { worldMode: 'live', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'sandboxWrite', expectedCode: 'OPERATION_WORLD_NOT_ALLOWED' },
+      { worldMode: 'live', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveRead', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+      { worldMode: 'live', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveCommandAgentException', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+      { worldMode: 'live', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveDraftHumanOnly', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+      { worldMode: 'live', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveCommandHumanOnly', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
+    ]
+
+    for (const testCase of matrix) {
+      const op = operations[testCase.opKey]
+      const label = `${testCase.worldMode} / ${testCase.authMode}${testCase.purpose ? `(${testCase.purpose}, granted=${testCase.granted})` : ''} / ${op.id}`
+      const stdout = captureStream()
+      const stderr = captureStream()
+      const fetch = vi.fn().mockResolvedValue(Response.json(op.response))
+      const execute = createHttpExecutor({
+        baseUrl: 'http://127.0.0.1:51868',
+        credential: testCase.authMode === 'human'
+          ? { cookie: 'better-auth.session_token=synthetic', kind: 'human' }
+          : { kind: 'agent', token: 'cma_synthetic' },
+        fetch,
+      })
+      const argv = [...op.args, ...(testCase.humanYes === true ? ['--yes'] : [])]
+      const exitCode = await runCli(argv, { stderr: stderr.stream, stdout: stdout.stream }, {
+        authMode: testCase.authMode,
+        execute,
+        readContext: async () => testCase.authMode === 'human'
+          ? humanContext(testCase.worldMode)
+          : agentContext({
+              operationIds: testCase.granted === true ? [op.id] : ['fhir.metadata.read'],
+              purpose: testCase.purpose ?? 'assist',
+              worldMode: testCase.worldMode,
+            }),
+        ...(op.stdin === undefined ? {} : { readStdin: async () => op.stdin }),
+      })
+
+      if (testCase.expectedCode === 'ALLOW') {
+        expect(exitCode, label).toBe(0)
+        expect(stderr.value(), label).toBe('')
+        expect(fetch, label).toHaveBeenCalledOnce()
+      } else {
+        expect(exitCode, label).toBe(3)
+        expect(stdout.value(), label).toBe('')
+        expect(fetch, label).not.toHaveBeenCalled()
+        expect(JSON.parse(stderr.value()), label).toMatchObject({
+          error: {
+            code: testCase.expectedCode,
+            operationId: op.id,
+            outcome: 'definitely_not_sent',
+            retryable: false,
+            type: 'authorization',
+          },
+          ok: false,
+          schemaVersion: 1,
+        })
+      }
+    }
+
+    // System-only operations are locally rejected for BOTH human and sandbox evaluation agent
+    const systemOnlyOperation = {
+      id: 'synthetic.system-only.report',
+      identities: ['system'] as const,
+      worlds: ['sandbox', 'live'] as const,
+    }
+    expect(() => assertCliOperationPolicy({
+      authMode: 'human',
+      operation: systemOnlyOperation,
+      worldMode: 'sandbox',
+    })).toThrow(/not allowed for human identity/)
+    expect(() => assertCliOperationPolicy({
+      authMode: 'agent',
+      grantOperationIds: ['synthetic.system-only.report'],
+      grantPurpose: 'evaluation',
+      operation: systemOnlyOperation,
+      worldMode: 'sandbox',
+    })).toThrow(/not allowed for evaluation Agent Grants/)
   })
 })

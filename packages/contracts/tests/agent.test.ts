@@ -91,10 +91,42 @@ describe('Agent Capability Grant contracts', () => {
       },
     }
     expect(agentCapabilityContextSchema.safeParse(contextBase).success).toBe(false)
-    expect(agentCapabilityContextSchema.parse({
+    expect(agentCapabilityContextSchema.safeParse({
       ...contextBase,
       grant: { ...contextBase.grant, purpose: 'evaluation' },
-    }).grant.purpose).toBe('evaluation')
+    }).success).toBe(false)
+    expect(agentCapabilityContextSchema.safeParse({
+      ...contextBase,
+      grant: { ...contextBase.grant, purpose: 'evaluation' },
+      purpose: 'evaluation',
+    }).success).toBe(false)
+    expect(agentCapabilityContextSchema.safeParse({
+      ...contextBase,
+      grant: { ...contextBase.grant, purpose: 'evaluation' },
+      purpose: 'assist',
+      worldMode: 'sandbox',
+    }).success).toBe(false)
+    expect(agentCapabilityContextSchema.safeParse({
+      ...contextBase,
+      grant: { ...contextBase.grant, purpose: 'evaluation' },
+      purpose: 'evaluation',
+      worldMode: 'staging',
+    }).success).toBe(false)
+    const parsedContext = agentCapabilityContextSchema.parse({
+      ...contextBase,
+      grant: { ...contextBase.grant, purpose: 'evaluation' },
+      purpose: 'evaluation',
+      worldMode: 'sandbox',
+    })
+    expect(parsedContext.grant.purpose).toBe('evaluation')
+    expect(parsedContext.purpose).toBe('evaluation')
+    expect(parsedContext.worldMode).toBe('sandbox')
+    expect(agentCapabilityContextSchema.parse({
+      ...contextBase,
+      grant: { ...contextBase.grant, purpose: 'assist' },
+      purpose: 'assist',
+      worldMode: 'live',
+    })).toMatchObject({ purpose: 'assist', worldMode: 'live' })
   })
 
   it('supports optional UUID agentGrantId on commandReceiptLookupSchema', () => {

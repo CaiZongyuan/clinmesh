@@ -1,6 +1,65 @@
+import type { AgentCapabilityGrantPurpose } from '@clinmesh/contracts/agent'
+import type { WorldMode } from '@clinmesh/contracts/his'
 import { describe, expect, it, vi } from 'vitest'
 import { runCli } from '../src/cli.ts'
 import { createHttpExecutor } from '../src/http-executor.ts'
+
+function makeHumanContext(worldMode: WorldMode = 'sandbox') {
+  return {
+    actor: {
+      actorId: 'actor-cashier',
+      actorKind: 'human' as const,
+      epoch: 'epoch-1',
+      locationId: 'location-cashier',
+      organizationId: 'organization-clinmesh',
+      practitionerId: 'practitioner-cashier',
+      practitionerRoleId: 'practitioner-role-cashier',
+      roleCode: 'cashier' as const,
+      scenarioRunId: 'scenario-run-1',
+      workspaceId: 'workspace-demo',
+    },
+    availableRoles: [],
+    user: {
+      email: 'cashier@demo.clinmesh.local',
+      id: 'user-cashier',
+      name: '合成收费员',
+    },
+    worldMode,
+  }
+}
+
+function makeAgentContext(input: {
+  readonly operationIds: readonly string[]
+  readonly purpose: AgentCapabilityGrantPurpose
+  readonly worldMode: WorldMode
+}) {
+  return {
+    actor: {
+      actorId: 'agent-actor-cashier',
+      epoch: 'epoch-1',
+      locationId: 'location-cashier',
+      organizationId: 'organization-clinmesh',
+      practitionerId: 'practitioner-cashier',
+      practitionerRoleId: 'practitioner-role-cashier',
+      roleCode: 'cashier' as const,
+      scenarioRunId: 'scenario-run-1',
+      workspaceId: 'workspace-demo',
+    },
+    agent: {
+      agentClientId: '11111111-1111-4111-8111-111111111111',
+      name: 'Synthetic inpatient finance agent',
+    },
+    grant: {
+      expiresAt: '2026-12-08T01:00:00.000Z',
+      grantId: '22222222-2222-4222-8222-222222222222',
+      operationIds: [...input.operationIds],
+      policyVersion: 1,
+      purpose: input.purpose,
+    },
+    purpose: input.purpose,
+    worldMode: input.worldMode,
+  }
+}
 
 function captureStream() {
   let value = ''
@@ -102,7 +161,12 @@ describe('住院财务 CLI 人工确认', () => {
         'inpatient', command, '--input', '-', '--idempotency-key', 'synthetic-finance-intent',
         ...(authMode === 'human' ? ['--yes'] : []),
       ], { stdout: stdout.stream, stderr: stderr.stream }, {
-        authMode, execute, readStdin: async () => JSON.stringify(input),
+        authMode,
+        execute,
+        readContext: async () => authMode === 'human'
+          ? makeHumanContext('sandbox')
+          : makeAgentContext({ operationIds: [id], purpose: 'evaluation', worldMode: 'sandbox' }),
+        readStdin: async () => JSON.stringify(input),
       })
 
       expect(exitCode).toBe(0)
@@ -132,11 +196,59 @@ describe('住院财务 CLI 人工确认', () => {
     const fetch = vi.fn().mockResolvedValue(Response.json(data))
     const execute = createHttpExecutor({ baseUrl: 'http://127.0.0.1:51868', credential: { kind: 'human', cookie: 'synthetic-session' }, fetch })
     const exitCode = await runCli(['inpatient', command, ...args], { stdout: captureStream().stream, stderr: stderr.stream }, {
-      authMode: 'human', execute,
+      authMode: 'human',
+      execute,
+      readContext: async () => makeHumanContext('sandbox'),
       readStdin: async () => JSON.stringify({ admissionId, kind: 'deposit', amountFen: 1000, tenders: [{ method: 'cash', amountFen: 1000 }], simulatorRule: 'success' }),
     })
     expect(exitCode).toBe(0)
     expect(stderr.value()).toBe('')
     expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { label: 'sandbox assist Grant', purpose: 'assist' as const, worldMode: 'sandbox' as const, includeOp: true },
+    { label: 'sandbox ungranted evaluation Grant', purpose: 'evaluation' as const, worldMode: 'sandbox' as const, includeOp: false },
+    { label: 'live assist Grant', purpose: 'assist' as const, worldMode: 'live' as const, includeOp: true },
+    { label: 'live evaluation Grant', purpose: 'evaluation' as const, worldMode: 'live' as const, includeOp: true },
+  ])('agent 模式在 $label 下本地拦截住院高危财务写操作，不发业务请求', async ({ purpose, worldMode, includeOp }) => {
+    for (const { command, id, input } of financialCommands) {
+      const stdout = captureStream()
+      const stderr = captureStream()
+      const fetch = vi.fn()
+      const execute = createHttpExecutor({
+        baseUrl: 'http://127.0.0.1:51868',
+        credential: { kind: 'agent', token: 'cma_synthetic' },
+        fetch,
+      })
+
+      const exitCode = await runCli([
+        'inpatient', command, '--input', '-', '--idempotency-key', 'synthetic-finance-blocked',
+      ], { stdout: stdout.stream, stderr: stderr.stream }, {
+        authMode: 'agent',
+        execute,
+        readContext: async () => makeAgentContext({
+          operationIds: includeOp ? [id] : ['inpatient.financial.read'],
+          purpose,
+          worldMode,
+        }),
+        readStdin: async () => JSON.stringify(input),
+      })
+
+      expect(exitCode, `${command}`).toBe(3)
+      expect(stdout.value(), `${command}`).toBe('')
+      expect(fetch, `${command}`).not.toHaveBeenCalled()
+      expect(JSON.parse(stderr.value()), `${command}`).toMatchObject({
+        ok: false,
+        error: {
+          code: 'OPERATION_IDENTITY_NOT_ALLOWED',
+          idempotencyKey: 'synthetic-finance-blocked',
+          operationId: id,
+          outcome: 'definitely_not_sent',
+          retryable: false,
+          type: 'authorization',
+        },
+      })
+    }
   })
 })

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { hisOperationIdSchema } from './his-operations-runtime.ts'
-import { roleCodeSchema } from './his.ts'
+import { roleCodeSchema, worldModeSchema } from './his.ts'
 
 export * from './doctor-history.ts'
 
@@ -92,4 +92,14 @@ export const agentCapabilityContextSchema = z.object({
     policyVersion: z.number().int().positive(),
     purpose: agentCapabilityGrantPurposeSchema,
   }).strict(),
-}).strict()
+  purpose: agentCapabilityGrantPurposeSchema,
+  worldMode: worldModeSchema,
+}).strict().superRefine((value, ctx) => {
+  if (value.purpose !== value.grant.purpose) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'Agent capability context purpose must match grant.purpose',
+      path: ['purpose'],
+    })
+  }
+})

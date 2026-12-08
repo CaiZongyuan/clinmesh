@@ -253,6 +253,8 @@ describe('IdentityService evaluation grant policy, context decoupling, and task 
         ],
         purpose: 'evaluation',
       },
+      purpose: 'evaluation',
+      worldMode: 'sandbox',
     })
 
     // Also succeeds when the server runs in live and operationIds[0] is sandbox-only on an assist grant
@@ -270,9 +272,13 @@ describe('IdentityService evaluation grant policy, context decoupling, and task 
     const liveContext = await liveIdentity.resolveAgentCapabilityContext(new Headers({
       authorization: `Bearer ${assistGrant.token}`,
     }))
-    expect(liveContext.grant).toMatchObject({
-      grantId: assistGrant.grantId,
+    expect(liveContext).toMatchObject({
+      grant: {
+        grantId: assistGrant.grantId,
+        purpose: 'assist',
+      },
       purpose: 'assist',
+      worldMode: 'live',
     })
 
     // An evaluation grant created in sandbox is reported as invalidated in live and rejected by /context
@@ -438,5 +444,65 @@ describe('IdentityService evaluation grant policy, context decoupling, and task 
       }
       expect(expectIdentityError('OPERATION_IDENTITY_NOT_ALLOWED', 403)(caught), operationId).toBe(true)
     }
+  })
+
+  it('reads workspace.world_mode directly from SQLite when currentWorld option is omitted', async () => {
+    const { adminHeaders, buildIdentity, client, runtime, signIn } = await createHarness()
+    const dbBackedIdentity = buildIdentity()
+    const doctorCookie = await signIn('doctor@demo.clinmesh.local')
+
+    const evalGrant = await dbBackedIdentity.createAgentGrant(adminHeaders, {
+      agentClientId: client.agentClientId,
+      operationIds: ['encounter.diagnosis.draft.set', 'reference.diagnoses.search'],
+      practitionerRoleId: 'practitioner-role-outpatient-doctor',
+      purpose: 'evaluation',
+      ttlSeconds: 3_600,
+    }, 'db-backed-eval-grant-1')
+    const assistGrant = await dbBackedIdentity.createAgentGrant(adminHeaders, {
+      agentClientId: client.agentClientId,
+      operationIds: ['admin.authored-case-pack.read', 'reference.diagnoses.search'],
+      practitionerRoleId: 'practitioner-role-administrator',
+      purpose: 'assist',
+      ttlSeconds: 3_600,
+    }, 'db-backed-assist-grant-1')
+
+    const evalActor = await dbBackedIdentity.resolveActorContext(
+      new Headers({ authorization: `Bearer ${evalGrant.token}` }),
+      'reference.diagnoses.search',
+    )
+    const doctorSessionSandbox = await dbBackedIdentity.resolveSessionContext(new Headers({ cookie: doctorCookie }))
+    expect(doctorSessionSandbox.worldMode).toBe('sandbox')
+    expect(dbBackedIdentity.modelTaskContextStatus(evalActor, ['encounter.diagnosis.draft.set'])).toBe('active')
+
+    runtime.database.driver.prepare(
+      "UPDATE workspace SET world_mode = 'live' WHERE workspace_id = 'workspace-demo'",
+    ).run()
+
+    const doctorSessionLive = await dbBackedIdentity.resolveSessionContext(new Headers({ cookie: doctorCookie }))
+    expect(doctorSessionLive.worldMode).toBe('live')
+    expect(dbBackedIdentity.modelTaskContextStatus(evalActor, ['encounter.diagnosis.draft.set'])).toBe('inactive')
+
+    const liveAssistContext = await dbBackedIdentity.resolveAgentCapabilityContext(new Headers({
+      authorization: `Bearer ${assistGrant.token}`,
+    }))
+    expect(liveAssistContext).toMatchObject({
+      grant: { grantId: assistGrant.grantId, purpose: 'assist' },
+      purpose: 'assist',
+      worldMode: 'live',
+    })
+
+    await expect(dbBackedIdentity.resolveActorContext(
+      new Headers({ authorization: `Bearer ${assistGrant.token}` }),
+      'admin.authored-case-pack.read',
+    )).rejects.toSatisfy(expectIdentityError('OPERATION_WORLD_NOT_ALLOWED', 403))
+
+    await expect(dbBackedIdentity.resolveActorContext(
+      adminHeaders,
+      'admin.authored-case-pack.read',
+    )).rejects.toSatisfy(expectIdentityError('OPERATION_WORLD_NOT_ALLOWED', 403))
+
+    await expect(dbBackedIdentity.resolveAgentCapabilityContext(new Headers({
+      authorization: `Bearer ${evalGrant.token}`,
+    }))).rejects.toSatisfy(expectIdentityError('AGENT_TOKEN_INVALID', 401))
   })
 })

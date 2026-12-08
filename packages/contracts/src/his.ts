@@ -21,6 +21,8 @@ import {
 
 export const actorKindSchema = z.enum(['human', 'agent', 'system'])
 
+export const worldModeSchema = z.enum(['sandbox', 'live'])
+
 export const roleCodeSchema = z.enum([
   'administrator',
   'cashier',
@@ -167,6 +169,7 @@ export const sessionContextSchema = z.object({
     id: z.string().min(1),
     name: z.string().min(1),
   }),
+  worldMode: worldModeSchema.optional(),
 })
 
 export const resetScenarioRequestSchema = z.object({
@@ -2688,6 +2691,7 @@ export const dispenseResponseSchema = commandResponseSchema(z.object({
 }))
 
 export type ActorKind = z.infer<typeof actorKindSchema>
+export type WorldMode = z.infer<typeof worldModeSchema>
 export type RoleCode = z.infer<typeof roleCodeSchema>
 export type SystemRoleCode = z.infer<typeof systemRoleCodeSchema>
 export type ImagingServiceSnapshot = z.infer<typeof imagingServiceSnapshotSchema>

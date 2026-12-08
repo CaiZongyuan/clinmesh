@@ -1,3 +1,5 @@
+import type { AgentCapabilityGrantPurpose } from '@clinmesh/contracts/agent'
+import type { WorldMode } from '@clinmesh/contracts/his'
 import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,6 +13,63 @@ function captureStream() {
   return {
     stream: { write: (chunk: string) => { value += chunk } },
     value: () => value,
+  }
+}
+
+function makeHumanContext(worldMode: WorldMode = 'sandbox') {
+  return {
+    actor: {
+      actorId: 'actor-administrator',
+      actorKind: 'human' as const,
+      epoch: 'epoch-1',
+      locationId: 'location-administrator',
+      organizationId: 'organization-clinmesh',
+      practitionerId: 'practitioner-administrator',
+      practitionerRoleId: 'practitioner-role-administrator',
+      roleCode: 'administrator' as const,
+      scenarioRunId: 'scenario-run-1',
+      workspaceId: 'workspace-demo',
+    },
+    availableRoles: [],
+    user: {
+      email: 'admin@demo.clinmesh.local',
+      id: 'user-administrator',
+      name: '合成管理员',
+    },
+    worldMode,
+  }
+}
+
+function makeAgentContext(input: {
+  readonly operationIds: readonly string[]
+  readonly purpose: AgentCapabilityGrantPurpose
+  readonly worldMode: WorldMode
+}) {
+  return {
+    actor: {
+      actorId: 'agent-actor-1',
+      epoch: 'epoch-1',
+      locationId: 'location-outpatient-doctor',
+      organizationId: 'organization-clinmesh',
+      practitionerId: 'practitioner-outpatient-doctor',
+      practitionerRoleId: 'practitioner-role-outpatient-doctor',
+      roleCode: 'outpatient-doctor' as const,
+      scenarioRunId: 'scenario-run-1',
+      workspaceId: 'workspace-demo',
+    },
+    agent: {
+      agentClientId: '11111111-1111-4111-8111-111111111111',
+      name: 'Synthetic CLI test agent',
+    },
+    grant: {
+      expiresAt: '2026-12-08T01:00:00.000Z',
+      grantId: '22222222-2222-4222-8222-222222222222',
+      operationIds: [...input.operationIds],
+      policyVersion: 1,
+      purpose: input.purpose,
+    },
+    purpose: input.purpose,
+    worldMode: input.worldMode,
   }
 }
 
@@ -311,6 +370,11 @@ describe('clinmesh error contract', () => {
     ], { stderr: stderr.stream, stdout: stdout.stream }, {
       authMode: 'agent',
       execute,
+      readContext: async () => makeAgentContext({
+        operationIds: ['encounter.diagnosis.draft.set'],
+        purpose: 'evaluation',
+        worldMode: 'sandbox',
+      }),
       readStdin: async () => JSON.stringify({
         encounterId: 'encounter-1',
         encounterVersion: '3',
@@ -369,6 +433,11 @@ describe('clinmesh error contract', () => {
     ], { stderr: stderr.stream, stdout: stdout.stream }, {
       authMode: 'agent',
       execute,
+      readContext: async () => makeAgentContext({
+        operationIds: ['encounter.diagnosis.draft.set'],
+        purpose: 'evaluation',
+        worldMode: 'sandbox',
+      }),
       readStdin: async () => JSON.stringify({
         encounterId: 'encounter-1',
         encounterVersion: '3',
@@ -418,6 +487,11 @@ describe('clinmesh error contract', () => {
     ], { stderr: stderr.stream, stdout: stdout.stream }, {
       authMode: 'agent',
       execute,
+      readContext: async () => makeAgentContext({
+        operationIds: ['encounter.diagnosis.draft.set'],
+        purpose: 'evaluation',
+        worldMode: 'sandbox',
+      }),
       readStdin: async () => JSON.stringify({
         encounterId: 'encounter-1',
         encounterVersion: '3',
@@ -436,6 +510,121 @@ describe('clinmesh error contract', () => {
         outcome: 'definitely_not_sent',
         retryable: false,
         type: 'authorization',
+      },
+      ok: false,
+    })
+  })
+
+  it('locally intercepts sandbox-only operations in an injected live world without sending business HTTP requests', async () => {
+    for (const authMode of ['human', 'agent'] as const) {
+      const stdout = captureStream()
+      const stderr = captureStream()
+      const execute = vi.fn()
+      const exitCode = await runCli([
+        'admin', 'authored-case-pack', 'get',
+      ], { stderr: stderr.stream, stdout: stdout.stream }, {
+        authMode,
+        execute,
+        readContext: async () => authMode === 'human'
+          ? makeHumanContext('live')
+          : makeAgentContext({
+              operationIds: ['admin.authored-case-pack.read'],
+              purpose: 'assist',
+              worldMode: 'live',
+            }),
+      })
+
+      expect(exitCode, authMode).toBe(3)
+      expect(stdout.value(), authMode).toBe('')
+      expect(execute, authMode).not.toHaveBeenCalled()
+      expect(JSON.parse(stderr.value()), authMode).toMatchObject({
+        error: {
+          code: 'OPERATION_WORLD_NOT_ALLOWED',
+          message: 'Operation admin.authored-case-pack.read is not available in the live world',
+          operationId: 'admin.authored-case-pack.read',
+          outcome: 'definitely_not_sent',
+          retryable: false,
+          type: 'authorization',
+        },
+        ok: false,
+        schemaVersion: 1,
+      })
+    }
+  })
+
+  it('locally intercepts disallowed Agent write identities without sending business HTTP requests', async () => {
+    const cases = [
+      { label: 'assist in sandbox', operationIds: ['encounter.diagnosis.draft.set'], purpose: 'assist' as const, worldMode: 'sandbox' as const },
+      { label: 'evaluation missing allowlist in sandbox', operationIds: ['patient.search'], purpose: 'evaluation' as const, worldMode: 'sandbox' as const },
+      { label: 'evaluation in injected live', operationIds: ['encounter.diagnosis.draft.set'], purpose: 'evaluation' as const, worldMode: 'live' as const },
+    ]
+    for (const testCase of cases) {
+      const stdout = captureStream()
+      const stderr = captureStream()
+      const execute = vi.fn()
+      const exitCode = await runCli([
+        'encounter', 'diagnosis', 'draft', 'set',
+        '--input', '-',
+        '--idempotency-key', 'local-identity-deny-1',
+      ], { stderr: stderr.stream, stdout: stdout.stream }, {
+        authMode: 'agent',
+        execute,
+        readContext: async () => makeAgentContext({
+          operationIds: testCase.operationIds,
+          purpose: testCase.purpose,
+          worldMode: testCase.worldMode,
+        }),
+        readStdin: async () => JSON.stringify({
+          encounterId: 'encounter-1',
+          encounterVersion: '3',
+          entries: [{ catalogItemId: 'diagnosis-1', role: 'primary' }],
+          expectedDraftVersion: 0,
+        }),
+      })
+
+      expect(exitCode, testCase.label).toBe(3)
+      expect(stdout.value(), testCase.label).toBe('')
+      expect(execute, testCase.label).not.toHaveBeenCalled()
+      expect(JSON.parse(stderr.value()), testCase.label).toMatchObject({
+        error: {
+          code: 'OPERATION_IDENTITY_NOT_ALLOWED',
+          idempotencyKey: 'local-identity-deny-1',
+          message: `Operation encounter.diagnosis.draft.set is not allowed for ${testCase.purpose} Agent Grants`,
+          operationId: 'encounter.diagnosis.draft.set',
+          outcome: 'definitely_not_sent',
+          retryable: false,
+          type: 'authorization',
+        },
+        ok: false,
+        schemaVersion: 1,
+      })
+    }
+  })
+
+  it('fails closed with protocol error when server context omits worldMode', async () => {
+    const stdout = captureStream()
+    const stderr = captureStream()
+    const execute = vi.fn()
+    const { worldMode: _omitted, ...legacyContext } = makeHumanContext('sandbox')
+
+    const exitCode = await runCli([
+      'patient', 'search', '--query', '合成患者',
+    ], { stderr: stderr.stream, stdout: stdout.stream }, {
+      authMode: 'human',
+      execute,
+      readContext: async () => legacyContext,
+    })
+
+    expect(exitCode).toBe(8)
+    expect(stdout.value()).toBe('')
+    expect(execute).not.toHaveBeenCalled()
+    expect(JSON.parse(stderr.value())).toMatchObject({
+      error: {
+        code: 'invalid_response',
+        operationId: 'patient.search',
+        outcome: 'definitely_not_sent',
+        retryable: false,
+        type: 'protocol',
       },
       ok: false,
     })

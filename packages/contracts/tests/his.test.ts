@@ -23,6 +23,7 @@ import {
   roleCodeSchema,
   sessionContextSchema,
   systemRoleCodeSchema,
+  worldModeSchema,
 } from '../src/his.ts'
 import { investigationResultContentSchema } from '../src/scenario.ts'
 
@@ -838,5 +839,18 @@ describe('HIS contracts', () => {
       ...baseSession,
       actor: { ...baseSession.actor, actorKind: 'human' as const },
     }).actor.actorKind).toBe('human')
+    expect(worldModeSchema.options).toEqual(['sandbox', 'live'])
+    expect(sessionContextSchema.parse({
+      ...baseSession,
+      worldMode: 'sandbox' as const,
+    }).worldMode).toBe('sandbox')
+    expect(sessionContextSchema.parse({
+      ...baseSession,
+      worldMode: 'live' as const,
+    }).worldMode).toBe('live')
+    expect(sessionContextSchema.safeParse({
+      ...baseSession,
+      worldMode: 'staging',
+    }).success).toBe(false)
   })
 })

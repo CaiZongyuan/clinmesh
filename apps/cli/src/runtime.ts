@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { CliDependencies } from './cli.ts'
+import { cliSessionContextSchema, type CliDependencies } from './cli.ts'
 import {
   createHttpExecutor,
   HttpOperationError,
@@ -96,32 +96,56 @@ export function createRuntimeDependencies(options: RuntimeOptions = {}): CliDepe
     authMode: agentContext ? 'agent' : 'human',
     fetch,
     profiles,
-    async readContext() {
-      if (!agentContext) {
-        throw runtimeError(
-          'agent.context.read',
-          'agent_context_inactive',
-          'config',
-          'Agent context is not active',
+    async readContext(readOptions) {
+      const operationId = readOptions?.operationId
+        ?? (agentContext ? 'agent.context.read' : 'auth.context.read')
+      if (agentContext) {
+        const { serverUrl, token } = agentCredential(operationId)
+        let response: Response
+        try {
+          response = await fetch(new URL('/api/agent/v1/context', serverUrl), {
+            headers: {
+              accept: 'application/json',
+              authorization: `Bearer ${token}`,
+            },
+            method: 'GET',
+          })
+        } catch (cause) {
+          throw transportError(operationId, false, undefined, cause)
+        }
+        return parseHttpResponse(
+          response,
+          agentCapabilityContextSchema,
+          operationId,
+          false,
         )
       }
-      const { serverUrl, token } = agentCredential('agent.context.read')
+      const profileName = readOptions?.profile ?? env.CLINMESH_PROFILE ?? 'default'
+      const profile = await profiles.load(profileName)
+      if (profile === undefined) {
+        throw runtimeError(
+          operationId,
+          'profile_not_found',
+          'config',
+          `Human profile not found: ${profileName}`,
+        )
+      }
       let response: Response
       try {
-        response = await fetch(new URL('/api/agent/v1/context', serverUrl), {
+        response = await fetch(new URL('/api/auth/context', profile.serverUrl), {
           headers: {
             accept: 'application/json',
-            authorization: `Bearer ${token}`,
+            cookie: profile.cookie,
           },
           method: 'GET',
         })
       } catch (cause) {
-        throw transportError('agent.context.read', false, undefined, cause)
+        throw transportError(operationId, false, undefined, cause)
       }
       return parseHttpResponse(
         response,
-        agentCapabilityContextSchema,
-        'agent.context.read',
+        cliSessionContextSchema,
+        operationId,
         false,
       )
     },

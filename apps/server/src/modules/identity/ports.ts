@@ -1,4 +1,4 @@
-import type { SessionContext } from '@clinmesh/contracts/his'
+import type { SessionContext, WorldMode } from '@clinmesh/contracts/his'
 import type {
   AgentCapabilityGrantPurpose,
   agentCapabilityContextSchema,
@@ -45,7 +45,10 @@ export {
   type SystemPrincipalDefinition,
 }
 
-export type ResolvedSessionContext = Omit<SessionContext, 'actor'> & { actor: ActorContext }
+export type ResolvedSessionContext = Omit<SessionContext, 'actor' | 'worldMode'> & {
+  actor: ActorContext
+  worldMode: WorldMode
+}
 
 export interface SeedSyntheticAccountsInput {
   password: string
