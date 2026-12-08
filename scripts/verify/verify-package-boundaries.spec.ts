@@ -1788,7 +1788,7 @@ export const drgModule = {
     )).toBe(true)
   })
 
-  it('blocks direct SQL access to scenario_epoch_state outside kernel/business-clock.ts while accepting explicit allowlisted files', () => {
+  it('blocks direct SQL access to scenario_epoch_state outside kernel/business-clock.ts and ratchets stale/duplicate allowlist entries', () => {
     expect([...SCENARIO_EPOCH_STATE_OWNER_FILES].toSorted()).toEqual([
       'apps/server/src/kernel/business-clock.ts',
       'apps/server/src/kernel/table-ownership.ts',
@@ -1819,7 +1819,44 @@ export function checkEpochSql(): string {
 export const testSql = 'SELECT virtual_time FROM scenario_epoch_state'
 `,
     })
-    expect(verifyPackageBoundaries(allowedFixture).errors).toEqual([])
+    // Without explicit allowlist (non-default fixture root), payment-cutover.ts is rejected.
+    expect(verifyPackageBoundaries(allowedFixture).errors.some(e =>
+      e.includes('apps/server/src/infrastructure/sqlite/payment-cutover.ts:3:')
+      && e.includes('scenario_epoch_state'),
+    )).toBe(true)
+    // With the explicit allowlist ratchet matching payment-cutover.ts, verification passes.
+    expect(verifyPackageBoundaries(allowedFixture, {
+      scenarioEpochStateSqlAllowlist: ['apps/server/src/infrastructure/sqlite/payment-cutover.ts'],
+    }).errors).toEqual([])
+
+    // Stale ratchet entry (file no longer queries scenario_epoch_state) fails closed.
+    const staleFixture = createFixture({
+      'apps/server/src/infrastructure/sqlite/payment-cutover.ts': `
+export function checkEpochSql(): string {
+  return 'SELECT 1 FROM workspace_epoch'
+}
+`,
+    })
+    const staleResult = verifyPackageBoundaries(staleFixture, {
+      scenarioEpochStateSqlAllowlist: ['apps/server/src/infrastructure/sqlite/payment-cutover.ts'],
+    })
+    expect(staleResult.errors.some(e =>
+      e.includes('stale scenario_epoch_state SQL allowlist entry')
+      && e.includes('apps/server/src/infrastructure/sqlite/payment-cutover.ts')
+      && e.includes('LEGACY_SCENARIO_EPOCH_STATE_SQL_ALLOWLIST'),
+    )).toBe(true)
+
+    // Duplicate ratchet entry fails closed.
+    const dupResult = verifyPackageBoundaries(allowedFixture, {
+      scenarioEpochStateSqlAllowlist: [
+        'apps/server/src/infrastructure/sqlite/payment-cutover.ts',
+        'apps/server/src/infrastructure/sqlite/payment-cutover.ts',
+      ],
+    })
+    expect(dupResult.errors.some(e =>
+      e.includes('duplicate scenario_epoch_state SQL allowlist entry')
+      && e.includes('apps/server/src/infrastructure/sqlite/payment-cutover.ts'),
+    )).toBe(true)
 
     const rejectedFixture = createFixture({
       'apps/server/src/infrastructure/sqlite/rogue-clock-reader.ts': `

@@ -1047,6 +1047,35 @@ function createScopedInTransactionHooks(
           }
         }
       }
+      if (prop === 'unregisterByModule') {
+        return (subscriberModuleId: Parameters<InTransactionHookRegistry['unregisterByModule']>[0]) => {
+          if (subscriberModuleId !== ownerModuleId) {
+            throw new InTransactionHookError(
+              'SUBSCRIBER_MISMATCH',
+              `Module "${ownerModuleId}" cannot unregister hooks for module "${String(subscriberModuleId)}"`,
+              {
+                subscriberModuleId: String(subscriberModuleId),
+              },
+            )
+          }
+          return registry.unregisterByModule(subscriberModuleId)
+        }
+      }
+      if (prop === 'undeclareModule') {
+        return (moduleId: Parameters<InTransactionHookRegistry['undeclareModule']>[0]) => {
+          if (moduleId !== ownerModuleId) {
+            throw new InTransactionHookError(
+              'SUBSCRIBER_MISMATCH',
+              `Module "${ownerModuleId}" cannot undeclare hooks for module "${String(moduleId)}"`,
+              {
+                publisherModuleId: String(moduleId),
+                subscriberModuleId: ownerModuleId,
+              },
+            )
+          }
+          return registry.undeclareModule(moduleId)
+        }
+      }
       const value: unknown = Reflect.get(registry, prop, registry)
       if (typeof value === 'function') {
         return (...args: unknown[]) => Reflect.apply(value as (...fnArgs: unknown[]) => unknown, registry, args)
@@ -1221,10 +1250,10 @@ function buildKernelServices(
   }
 
   if (commands !== undefined) {
-    if (options.businessClock !== undefined && options.businessClock !== commands.businessClock) {
+    if (businessClock !== undefined && businessClock !== commands.businessClock) {
       throw new Error('ModuleHost.boot received mismatched businessClock and commands.businessClock instances')
     }
-    if (options.inTransactionHooks !== undefined && options.inTransactionHooks !== commands.inTransactionHooks) {
+    if (inTransactionHooks !== undefined && inTransactionHooks !== commands.inTransactionHooks) {
       throw new Error('ModuleHost.boot received mismatched inTransactionHooks and commands.inTransactionHooks instances')
     }
   }
@@ -1783,6 +1812,23 @@ export class ModuleHost {
         if (prunedDuringResolve) continue
 
         const prunedIds = pruneUnsatisfiedModules(availableDefs, candidateIds, excluded)
+        const prunedSet = new Set<ClinMeshModuleId>(prunedIds)
+        for (const mandatoryId of mandatoryModuleIds) {
+          if (!prunedSet.has(mandatoryId)) {
+            const def = availableDefs.get(mandatoryId) ?? staticById.get(mandatoryId)
+            const missingDependencies = def === undefined
+              ? []
+              : def.requires.filter(dep => !prunedSet.has(dep))
+            throw new ModuleGraphError(
+              'MISSING_DEPENDENCY',
+              `Mandatory module "${mandatoryId}" lost required dependencies during safe-mode rollback: ${missingDependencies.join(', ') || 'unknown'}`,
+              {
+                moduleId: mandatoryId,
+                missingDependencies,
+              },
+            )
+          }
+        }
         const prunedDefs = prunedIds.map(id => availableDefs.get(id)!)
         const sorted = validateAndSortModules(prunedDefs, prunedIds, { worldMode })
 

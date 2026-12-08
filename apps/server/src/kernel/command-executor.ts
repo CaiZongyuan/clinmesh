@@ -441,7 +441,7 @@ export class CommandExecutor {
   ): CommandResponse<Data> | null {
     assertNotReenteringFromInTransactionHook(this.#database, invocation.operation, this.inTransactionHooks.isExecuting)
     const { context } = invocation
-    if (context.actorKind === 'system') {
+    if (context.actorKind === 'system' || systemRoleCodeSchema.safeParse(context.roleCode).success) {
       this.#authorizeSystemOperation?.({
         actor: context,
         operation: invocation.operation,
@@ -513,7 +513,7 @@ export class CommandExecutor {
   ): CommandResponse<Data> {
     assertNotReenteringFromInTransactionHook(this.#database, invocation.operation, this.inTransactionHooks.isExecuting)
     const { context } = invocation
-    if (context.actorKind === 'system') {
+    if (context.actorKind === 'system' || systemRoleCodeSchema.safeParse(context.roleCode).success) {
       this.#authorizeSystemOperation?.({
         actor: context,
         operation: invocation.operation,

@@ -28,6 +28,8 @@ import {
   PortRegistryError,
   RuntimeAssemblyStore,
   SqliteUnitOfWork,
+  VirtualBusinessClock,
+  WorkspaceRepository,
   WorldModeBootError,
   applyMigrations,
   createDefaultRuntimeAssemblyProfile,
@@ -52,6 +54,7 @@ import {
   type ModuleDefinition,
   type ModuleWorld,
   type RuntimeAssemblyProfile,
+  type UnitOfWork,
 } from '../src/kernel/index.ts'
 import { agentMirageModule } from '../src/modules/agent-mirage/module.ts'
 import { agentRuntimeModule } from '../src/modules/agent-runtime/module.ts'
@@ -3598,6 +3601,124 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
       })).rejects.toThrow('Partial startup handle failed mid-start')
       expect(stopCalls).toBe(1)
       expect(handleActive).toBe(false)
+
+      // 6. Scoped link proxy ALSO intercepts unregisterByModule() and undeclareModule() cross-module spoofing with SUBSCRIBER_MISMATCH.
+      await expect(ModuleHost.boot({
+        commands,
+        modules: [
+          stubModule('identity', { tier: 'core' }),
+          stubModule('billing', {
+            tier: 'domain',
+            requires: ['identity'],
+            publishesHooks: [billingHook],
+          }),
+          stubModule('inpatient', {
+            tier: 'domain',
+            requires: ['billing'],
+            subscribesHooks: [billingHook],
+            link(ctx) {
+              ctx.kernel.inTransactionHooks!.register(billingHook, {
+                subscriberModuleId: 'inpatient',
+                handler: () => undefined,
+              })
+            },
+          }),
+          stubModule('outpatient', {
+            tier: 'domain',
+            requires: ['inpatient'],
+            link(ctx) {
+              ctx.kernel.inTransactionHooks!.unregisterByModule('inpatient')
+            },
+          }),
+        ],
+      })).rejects.toSatisfy((error: unknown) => (
+        error instanceof InTransactionHookError
+        && error.code === 'SUBSCRIBER_MISMATCH'
+      ))
+
+      await expect(ModuleHost.boot({
+        commands,
+        modules: [
+          stubModule('identity', { tier: 'core' }),
+          stubModule('billing', {
+            tier: 'domain',
+            requires: ['identity'],
+            publishesHooks: [billingHook],
+          }),
+          stubModule('outpatient', {
+            tier: 'domain',
+            requires: ['billing'],
+            link(ctx) {
+              ctx.kernel.inTransactionHooks!.undeclareModule('billing')
+            },
+          }),
+        ],
+      })).rejects.toSatisfy((error: unknown) => (
+        error instanceof InTransactionHookError
+        && error.code === 'SUBSCRIBER_MISMATCH'
+      ))
+
+      // 7. buildKernelServices rejects mismatched businessClock / inTransactionHooks passed indirectly via unitOfWork vs unitOfWork.commands.
+      const workspaces = new WorkspaceRepository(db)
+      const mismatchedClockUow: UnitOfWork = {
+        database: db,
+        fhir,
+        workspaces,
+        commands,
+        businessClock: new VirtualBusinessClock(db),
+        inTransactionHooks: commands.inTransactionHooks,
+        inTransaction: () => db.driver.inTransaction,
+        runInTransaction: work => work(),
+      }
+      await expect(ModuleHost.boot({
+        unitOfWork: mismatchedClockUow,
+        modules: [stubModule('identity', { tier: 'core' })],
+      })).rejects.toThrow(/mismatched businessClock and commands\.businessClock/i)
+
+      const mismatchedHooksUow: UnitOfWork = {
+        database: db,
+        fhir,
+        workspaces,
+        commands,
+        businessClock: commands.businessClock,
+        inTransactionHooks: otherHooks,
+        inTransaction: () => db.driver.inTransaction,
+        runInTransaction: work => work(),
+      }
+      await expect(ModuleHost.boot({
+        unitOfWork: mismatchedHooksUow,
+        modules: [stubModule('identity', { tier: 'core' })],
+      })).rejects.toThrow(/mismatched inTransactionHooks and commands\.inTransactionHooks/i)
+
+      // 8. Safe-mode rollback fails closed with ModuleGraphError('MISSING_DEPENDENCY') if pruning a failed optional module
+      //    would drop a mandatory core/domain module.
+      const dir = makeTempDir('clinmesh-rollback-mandatory-pruned-')
+      const rollbackStore = new RuntimeAssemblyStore({ filePath: join(dir, 'runtime-assembly.json') })
+      rollbackStore.write(createDefaultRuntimeAssemblyProfile({
+        enabledModules: ['identity', 'inpatient', 'drg-cn'],
+        now: () => new Date('2026-12-08T04:00:00.000Z'),
+      }))
+      await expect(ModuleHost.boot({
+        assemblyStore: rollbackStore,
+        modules: [
+          stubModule('identity', { tier: 'core' }),
+          stubModule('inpatient', { tier: 'domain', requires: ['identity', 'drg-cn'] }),
+        ],
+        optionalLoader: new OptionalModuleLoader([
+          ['drg-cn', async () => stubModule('drg-cn', {
+            tier: 'optional',
+            requires: ['identity'],
+            register() {
+              throw new Error('Optional drg-cn failed during register')
+            },
+          })],
+        ]),
+      })).rejects.toSatisfy((error: unknown) => (
+        error instanceof ModuleGraphError
+        && error.code === 'MISSING_DEPENDENCY'
+        && error.moduleId === 'inpatient'
+        && error.missingDependencies?.includes('drg-cn') === true
+      ))
     } finally {
       db.close()
     }

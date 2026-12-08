@@ -1,6 +1,7 @@
 import { chmodSync, copyFileSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync as NodeDatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import Database from 'better-sqlite3'
 import { z } from 'zod'
@@ -107,6 +108,47 @@ interface SqliteFilesFingerprint {
 const PREFLIGHT_SNAPSHOT_MAX_ATTEMPTS = 5
 export const WORLD_PREFLIGHT_SNAPSHOT_DIR_PREFIX = '.clinmesh-world-preflight-'
 
+type NodeSqliteModule = {
+  readonly DatabaseSync: typeof NodeDatabaseSync
+}
+
+let cachedNodeSqliteModule: NodeSqliteModule | undefined
+
+function loadNodeSqliteModule(): NodeSqliteModule {
+  if (cachedNodeSqliteModule === undefined) {
+    const requireBuiltin = createRequire(import.meta.url)
+    const loaded: unknown = requireBuiltin('node:sqlite')
+    if (
+      typeof loaded !== 'object'
+      || loaded === null
+      || !('DatabaseSync' in loaded)
+      || typeof loaded.DatabaseSync !== 'function'
+    ) {
+      throw new Error('Node built-in node:sqlite module did not export DatabaseSync')
+    }
+    cachedNodeSqliteModule = loaded as NodeSqliteModule
+  }
+  return cachedNodeSqliteModule
+}
+
+function isPreflightSnapshotOwnerAlive(dirName: string): boolean {
+  const suffix = dirName.slice(WORLD_PREFLIGHT_SNAPSHOT_DIR_PREFIX.length)
+  const pidMatch = /^(\d+)-/.exec(suffix)
+  if (pidMatch === null) return false
+  const pid = Number.parseInt(pidMatch[1]!, 10)
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 2_147_483_647) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ESRCH') {
+      return false
+    }
+    // EPERM (or other non-ESRCH error) indicates the process exists under another UID -> treat as alive.
+    return true
+  }
+}
+
 function statOptionalFile(filePath: string): OptionalFileFingerprint | null {
   try {
     const stat = statSync(filePath, { bigint: true })
@@ -171,16 +213,17 @@ function copyOptionalSqliteSidecar(sourcePath: string, targetPath: string): bool
  * strictly zero writes or `-wal`/`-shm` sidecar creation in the original
  * database directory.
  *
- * - **Fast path (no `-wal` and no `-journal`)**: opens the original database file
- *   directly via Node's built-in `node:sqlite` (`DatabaseSync`) with URI
- *   `mode=ro&immutable=1`, verifies pre/post file stats are identical, and closes
- *   immediately — O(1), zero bytes copied, zero sidecars created, zero directory
- *   mtime modification, and zero `/tmp` exposure.
- * - **Sidecar fallback path (when `-wal` or `-journal` exists, or a concurrent
- *   write invalidated the fast path)**: copies any `-wal`/`-journal` sidecars and
- *   the main DB into a private `0700` sibling directory inside `dirname(databasePath)`
- *   (prefixed `.clinmesh-world-preflight-`, never `os.tmpdir()`) inside a stat-verified
- *   retry loop, reads without copying `-shm`, and deletes the directory in `finally`.
+ * - **Fast path (no non-empty `-wal` and no non-empty `-journal`)**: opens the
+ *   original database file directly via lazily loaded Node built-in `node:sqlite`
+ *   (`DatabaseSync`) with URI `mode=ro&immutable=1`, verifies pre/post file stats
+ *   are identical, and closes immediately — O(1), zero bytes copied, zero sidecars
+ *   created, zero directory mtime modification, and zero `/tmp` exposure.
+ * - **Sidecar fallback path (when a non-empty `-wal` or `-journal` exists, or a
+ *   concurrent write invalidated the fast path)**: copies any `-wal`/`-journal`
+ *   sidecars and the main DB into a private `0700` sibling directory inside
+ *   `dirname(databasePath)` (prefixed `.clinmesh-world-preflight-<pid>-`, never
+ *   `os.tmpdir()`) inside a stat-verified retry loop, reads without copying `-shm`,
+ *   and deletes the directory in `finally`.
  *
  * Returns `[]` when the `workspace` table does not exist yet and defaults rows on
  * pre-0135 schemas (missing `world_mode` column) to `'sandbox'`.
@@ -193,17 +236,20 @@ export function readWorkspaceWorldModesFromFileReadOnly(
 }> {
   const resolvedPath = resolve(databasePath)
   const fastBefore = captureSqliteFilesFingerprint(resolvedPath)
-  if (fastBefore.db !== null && fastBefore.wal === null && fastBefore.journal === null) {
+  const hasNonEmptyWal = fastBefore.wal !== null && fastBefore.wal.size > 0n
+  const hasNonEmptyJournal = fastBefore.journal !== null && fastBefore.journal.size > 0n
+  if (fastBefore.db !== null && !hasNonEmptyWal && !hasNonEmptyJournal) {
     const immutableUrl = pathToFileURL(resolvedPath)
     immutableUrl.searchParams.set('mode', 'ro')
     immutableUrl.searchParams.set('immutable', '1')
+    const { DatabaseSync } = loadNodeSqliteModule()
     let fastResult: Array<{
       readonly workspaceId: string
       readonly worldMode: WorkspaceWorldMode
     }> | undefined
     let fastError: unknown
     let hasFastError = false
-    let driver: DatabaseSync | undefined
+    let driver: NodeDatabaseSync | undefined
     try {
       driver = new DatabaseSync(immutableUrl.href, { readOnly: true })
       fastResult = queryWorkspaceWorldModesFromDriver(driver, { allowMissingTable: true })
@@ -221,9 +267,9 @@ export function readWorkspaceWorldModesFromFileReadOnly(
   }
 
   const dbDir = dirname(resolvedPath)
-  const tempDir = mkdtempSync(join(dbDir, WORLD_PREFLIGHT_SNAPSHOT_DIR_PREFIX))
-  chmodSync(tempDir, 0o700)
+  const tempDir = mkdtempSync(join(dbDir, `${WORLD_PREFLIGHT_SNAPSHOT_DIR_PREFIX}${process.pid}-`))
   try {
+    chmodSync(tempDir, 0o700)
     const snapshotPath = join(tempDir, 'preflight.sqlite')
     let hasRollbackJournal = false
     let capturedConsistentSnapshot = false
@@ -274,7 +320,8 @@ export function readWorkspaceWorldModesFromFileReadOnly(
 
 /**
  * Sweeps any leftover `.clinmesh-world-preflight-*` sibling directories inside
- * `dirname(databasePath)` left behind by a prior hard crash (e.g. `SIGKILL`).
+ * `dirname(databasePath)` left behind by a prior hard crash (e.g. `SIGKILL`),
+ * skipping directories owned by a still-alive PID (`.clinmesh-world-preflight-<pid>-*`).
  * Must only be called AFTER pre-boot world checks have succeeded so rejected
  * boots never mutate the database directory.
  */
@@ -290,7 +337,11 @@ export function cleanupStaleWorldPreflightSnapshots(databasePath: string): void 
     throw error
   }
   for (const entry of entries) {
-    if (entry.isDirectory() && entry.name.startsWith(WORLD_PREFLIGHT_SNAPSHOT_DIR_PREFIX)) {
+    if (
+      entry.isDirectory()
+      && entry.name.startsWith(WORLD_PREFLIGHT_SNAPSHOT_DIR_PREFIX)
+      && !isPreflightSnapshotOwnerAlive(entry.name)
+    ) {
       rmSync(join(dbDir, entry.name), { recursive: true, force: true })
     }
   }

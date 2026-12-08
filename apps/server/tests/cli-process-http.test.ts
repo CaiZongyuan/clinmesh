@@ -1145,7 +1145,7 @@ describe('clinmesh CLI process over real HTTP', () => {
     ]
     const authModes: readonly ('human' | 'agent')[] = ['human', 'agent']
     const grantPurposes: ReadonlyArray<AgentCapabilityGrantPurpose | undefined> = [undefined, 'assist', 'evaluation']
-    const allowlistStates: readonly boolean[] = [false, true]
+    const allowlistStates: readonly ('missing' | 'denied' | 'allowed')[] = ['missing', 'denied', 'allowed']
 
     const runCli = (input: Parameters<typeof assertCliOperationPolicy>[0]): string | null => {
       try {
@@ -1179,12 +1179,20 @@ describe('clinmesh CLI process over real HTTP', () => {
           }
           for (const authMode of authModes) {
             const purposes = authMode === 'human' ? ([undefined] as const) : grantPurposes
-            const allowlistedOptions = authMode === 'human' ? ([true] as const) : allowlistStates
+            const allowlistedOptions = authMode === 'human' ? (['allowed'] as const) : allowlistStates
             for (const grantPurpose of purposes) {
-              for (const allowlisted of allowlistedOptions) {
+              for (const allowlistState of allowlistedOptions) {
+                const cliGrantIds = allowlistState === 'missing'
+                  ? undefined
+                  : allowlistState === 'allowed'
+                    ? [operation.id]
+                    : []
+                const serverIsAllowlisted = allowlistState === 'missing'
+                  ? undefined
+                  : () => allowlistState === 'allowed'
                 const cliCode = runCli({
                   authMode,
-                  ...(authMode === 'agent' ? { grantOperationIds: allowlisted ? [operation.id] : [] } : {}),
+                  ...(authMode === 'agent' && cliGrantIds !== undefined ? { grantOperationIds: cliGrantIds } : {}),
                   ...(grantPurpose === undefined ? {} : { grantPurpose }),
                   operation,
                   worldMode,
@@ -1193,13 +1201,13 @@ describe('clinmesh CLI process over real HTTP', () => {
                   actorKind: authMode,
                   currentWorld: worldMode,
                   ...(grantPurpose === undefined ? {} : { grantPurpose }),
-                  ...(authMode === 'agent' ? { isAllowlisted: () => allowlisted } : {}),
+                  ...(authMode === 'agent' && serverIsAllowlisted !== undefined ? { isAllowlisted: serverIsAllowlisted } : {}),
                   operation,
                   roleCode: 'outpatient-doctor',
                 })
                 expect(
                   cliCode,
-                  `mismatch for world=${worldMode} opWorlds=${worlds.join(',')} identities=${identities.join(',')} auth=${authMode} purpose=${String(grantPurpose)} allowlisted=${String(allowlisted)}`,
+                  `mismatch for world=${worldMode} opWorlds=${worlds.join(',')} identities=${identities.join(',')} auth=${authMode} purpose=${String(grantPurpose)} allowlist=${allowlistState}`,
                 ).toBe(serverCode)
                 checked += 1
               }
@@ -1209,7 +1217,7 @@ describe('clinmesh CLI process over real HTTP', () => {
       }
     }
 
-    // 2 worldModes * 3 opWorldSets * 7 identitySets * (1 human + 3 purposes * 2 allowlisted) = 42 * 7 = 294 cases
-    expect(checked).toBe(294)
+    // 2 worldModes * 3 opWorldSets * 7 identitySets * (1 human + 3 purposes * 3 allowlistStates) = 42 * 10 = 420 cases
+    expect(checked).toBe(420)
   })
 })

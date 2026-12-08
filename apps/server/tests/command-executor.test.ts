@@ -1,7 +1,7 @@
 import { copyFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
   CommandConflictError,
@@ -925,6 +925,90 @@ describe('CommandExecutor', () => {
     }
     expect(authorizeCalls).toBe(0)
     expect(handlerCalls).toBe(0)
+
+    // 2b. Omitted actorKind + system roleCode, and spoofed actorKind: 'human' + system roleCode,
+    //     MUST also hit authorizeSystemOperation before BEGIN IMMEDIATE (closing actorKind bypasses).
+    const execSpy = vi.spyOn(database.driver, 'exec')
+    const omittedKindLisActor = {
+      ...repositoryContext,
+      actorId: 'actor-lis-system',
+      organizationId: 'organization-clinmesh',
+      roleCode: 'lis-system',
+      scenarioRunId: 'run-001',
+    }
+    const spoofedHumanLisActor = {
+      ...omittedKindLisActor,
+      actorKind: 'human' as const,
+    }
+
+    const bypassForbiddenCases = [
+      { actor: omittedKindLisActor, operation: 'outpatient.order.cancel', key: 'sys-authz-omit-deny-1' },
+      { actor: spoofedHumanLisActor, operation: 'laboratory-request.report', key: 'sys-authz-spoof-deny-1' },
+      { actor: spoofedHumanLisActor, operation: 'outpatient.order.cancel', key: 'sys-authz-spoof-deny-2' },
+    ] as const
+    for (const testCase of bypassForbiddenCases) {
+      execSpy.mockClear()
+      expect(() => executor.execute({
+        authorize: () => { authorizeCalls += 1 },
+        context: testCase.actor,
+        dataSchema: z.object({ ok: z.literal(true) }),
+        expectedVersions: {},
+        idempotencyKey: testCase.key,
+        input: {},
+        operation: testCase.operation,
+      }, () => {
+        handlerCalls += 1
+        return { data: { ok: true as const }, effects: [] }
+      })).toThrow(expect.toSatisfy((error: unknown) => (
+        error instanceof IdentityError
+        && error.code === 'SYSTEM_ACTOR_OPERATION_NOT_ALLOWED'
+        && error.status === 403
+      )))
+      expect(execSpy).not.toHaveBeenCalled()
+      expect(database.driver.inTransaction).toBe(false)
+    }
+    expect(authorizeCalls).toBe(0)
+    expect(handlerCalls).toBe(0)
+
+    // Omitted actorKind with a valid allowlisted LIS operation still succeeds (matches assertSystemActorOperationAllowed).
+    const omittedKindAllowed = executor.execute({
+      context: omittedKindLisActor,
+      dataSchema: z.object({ ok: z.literal(true) }),
+      expectedVersions: {},
+      idempotencyKey: 'sys-authz-omit-allow-1',
+      input: { requestId: 'req-omit-1' },
+      operation: 'laboratory-request.report',
+    }, () => ({
+      data: { ok: true as const },
+      effects: [],
+    }))
+    expect(omittedKindAllowed.data.ok).toBe(true)
+
+    // 2c. replayIfExists() rejects unauthorized system actors BEFORE BEGIN IMMEDIATE
+    //     (including spoofed actorKind: 'human' + system roleCode even when a receipt exists for that key!).
+    const replayForbiddenCases = [
+      { actor: lisActor, operation: 'outpatient.order.cancel', key: 'sys-replay-deny-1', input: {} },
+      { actor: omittedKindLisActor, operation: 'outpatient.order.cancel', key: 'sys-replay-deny-2', input: {} },
+      { actor: spoofedHumanLisActor, operation: 'laboratory-request.report', key: 'sys-authz-allow-1', input: { requestId: 'req-1' } },
+    ] as const
+    for (const testCase of replayForbiddenCases) {
+      execSpy.mockClear()
+      expect(() => executor.replayIfExists({
+        context: testCase.actor,
+        dataSchema: z.object({ ok: z.literal(true) }),
+        expectedVersions: {},
+        idempotencyKey: testCase.key,
+        input: testCase.input,
+        operation: testCase.operation,
+      })).toThrow(expect.toSatisfy((error: unknown) => (
+        error instanceof IdentityError
+        && error.code === 'SYSTEM_ACTOR_OPERATION_NOT_ALLOWED'
+        && error.status === 403
+      )))
+      expect(execSpy).not.toHaveBeenCalled()
+      expect(database.driver.inTransaction).toBe(false)
+    }
+    execSpy.mockRestore()
 
     // 3. Human actor with the same operation is unaffected by the system-actor allowlist.
     const humanRes = executor.execute({
