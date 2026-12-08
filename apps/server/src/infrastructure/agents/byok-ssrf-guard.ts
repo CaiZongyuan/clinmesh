@@ -411,6 +411,7 @@ export interface ByokSsrfGuard {
 
 export function createByokSsrfGuard(options: {
   allowPrivateHosts?: readonly string[] | undefined
+  assertDestinationAllowed?: ((url: URL) => void) | undefined
 } = {}): ByokSsrfGuard {
   const rules = compileAllowlist(options.allowPrivateHosts ?? [])
 
@@ -518,6 +519,7 @@ export function createByokSsrfGuard(options: {
 
     if (input instanceof Request) {
       currentUrl = assertSafeUrl(input.url)
+      options.assertDestinationAllowed?.(currentUrl)
       method = method ?? input.method
       if (init?.headers === undefined) {
         headers = new Headers(input.headers)
@@ -527,6 +529,7 @@ export function createByokSsrfGuard(options: {
       }
     } else {
       currentUrl = assertSafeUrl(input)
+      options.assertDestinationAllowed?.(currentUrl)
     }
 
     for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
@@ -563,6 +566,7 @@ export function createByokSsrfGuard(options: {
       let nextUrl: URL
       try {
         nextUrl = assertSafeUrl(new URL(location, currentUrl))
+        options.assertDestinationAllowed?.(nextUrl)
       } finally {
         await response.body?.cancel().catch(() => undefined)
       }

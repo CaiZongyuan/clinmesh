@@ -678,6 +678,9 @@ export class ClinMeshProviderRegistry {
     this.#localProviders = new LocalCliProviderStore(options.localProviders ?? { enabled: false })
     this.#ssrfGuard = createByokSsrfGuard({
       allowPrivateHosts: options.allowPrivateHosts ?? parseAllowPrivateHostsEnv(process.env.CLINMESH_LLM_ALLOW_PRIVATE_HOSTS),
+      assertDestinationAllowed: (url) => {
+        this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl: url.toString() })
+      },
     })
     this.#ephemeralBindingTtlMs = options.ephemeralBindingTtlMs ?? DEFAULT_EPHEMERAL_BINDING_TTL_MS
 
@@ -1944,8 +1947,14 @@ export class ClinMeshProviderRegistry {
       }
 
       const apiModule = streamApiForLocal(runtime.api)
+      const localFetch: typeof fetch | undefined = options?.fetch ?? (
+        this.#deploymentPolicy === undefined
+          ? undefined
+          : this.#createPolicyRedirectGuardedFetch()
+      )
       const streamOptions: SimpleStreamOptions = {
         ...options,
+        ...(localFetch === undefined ? {} : { fetch: localFetch }),
         ...(effectiveApiKey === undefined ? {} : { apiKey: effectiveApiKey }),
         ...(Object.keys(requestHeaders).length > 0 ? { headers: requestHeaders } : {}),
         timeoutMs: options?.timeoutMs ?? this.#serverDefault?.timeoutMs ?? 60_000,
@@ -1983,6 +1992,71 @@ export class ClinMeshProviderRegistry {
         streamSimple: dispatch,
       },
     })
+  }
+
+  #createPolicyRedirectGuardedFetch(): typeof fetch {
+    const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
+    const SENSITIVE_HEADERS = ['authorization', 'proxy-authorization', 'cookie', 'x-api-key', 'x-goog-api-key']
+    const MAX_REDIRECT_HOPS = 5
+
+    return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      let currentUrl = new URL(input instanceof Request ? input.url : input.toString())
+      let method = init?.method ?? (input instanceof Request ? input.method : undefined)
+      let headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+      let body = init?.body ?? (input instanceof Request && input.body !== null ? input.body : undefined)
+      const signal = init?.signal
+
+      this.#deploymentPolicy?.assertAllowed('local-cli-credentials')
+      this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl: currentUrl.toString() })
+
+      for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
+        const response = await globalThis.fetch(currentUrl, {
+          ...(method === undefined ? {} : { method }),
+          headers,
+          ...(body === undefined || body === null ? {} : { body }),
+          ...(signal === undefined || signal === null ? {} : { signal }),
+          redirect: 'manual',
+        })
+        if (!REDIRECT_STATUSES.has(response.status)) {
+          return response
+        }
+        const location = response.headers.get('location')
+        if (!location) {
+          return response
+        }
+        if (hop >= MAX_REDIRECT_HOPS) {
+          await response.body?.cancel().catch(() => undefined)
+          throw new DeploymentPolicyError({
+            policyKey: 'external-llm',
+            worldMode: this.#deploymentPolicy?.worldMode ?? 'live',
+            message: '模型请求重定向次数超过上限，已拦截。',
+          })
+        }
+        let nextUrl: URL
+        try {
+          nextUrl = new URL(location, currentUrl)
+          this.#deploymentPolicy?.assertAllowed('local-cli-credentials')
+          this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl: nextUrl.toString() })
+        } finally {
+          await response.body?.cancel().catch(() => undefined)
+        }
+        if (nextUrl.origin !== currentUrl.origin) {
+          for (const headerName of SENSITIVE_HEADERS) {
+            headers.delete(headerName)
+          }
+        }
+        if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === 'POST')) {
+          method = 'GET'
+          body = undefined
+        }
+        currentUrl = nextUrl
+      }
+      throw new DeploymentPolicyError({
+        policyKey: 'external-llm',
+        worldMode: this.#deploymentPolicy?.worldMode ?? 'live',
+        message: '模型请求重定向次数超过上限，已拦截。',
+      })
+    }) as typeof fetch
   }
 
   #createInjectedProvider() {

@@ -1,4 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -9,7 +11,9 @@ import {
   voiceCredentialUpsertResponseSchema,
 } from '@clinmesh/contracts/runtime-assembly'
 import { afterEach, describe, expect, it } from 'vitest'
+import { WebSocket } from 'ws'
 import { runCredentialsCli } from '../src/credentials-cli.ts'
+import { createByokSsrfGuard } from '../src/infrastructure/agents/byok-ssrf-guard.ts'
 import {
   CLINMESH_MODULE_CATALOG,
   CredentialStoreError,
@@ -37,7 +41,7 @@ import {
   classifyLlmError,
 } from '../src/infrastructure/agents/byok-provider-resolver.ts'
 import { IDENTITY_PORT, type IdentityPort } from '../src/modules/identity/index.ts'
-import { createVoiceModule } from '../src/modules/voice/index.ts'
+import { attachVoiceSttWebSocket, createVoiceModule, type VoicePort } from '../src/modules/voice/index.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
 
@@ -1116,6 +1120,146 @@ describe('W2-8 deployment policy, encrypted credential store, master key rotatio
       expect(runtime.dataGovernance.getDeploymentPolicy().policy.externalLlm).toBe(true)
     } finally {
       await runtime.close()
+    }
+  })
+
+  it('blocks 307 redirects from an approved on-prem endpoint to an unapproved public LLM endpoint when externalLlm is false', async () => {
+    const redirectServer = createServer((_req, res) => {
+      res.writeHead(307, { location: 'https://api.openai.com/v1/chat/completions' })
+      res.end()
+    })
+    await new Promise<void>(resolve => redirectServer.listen(0, '127.0.0.1', () => resolve()))
+    const port = (redirectServer.address() as AddressInfo).port
+    const onPremOrigin = `http://127.0.0.1:${port}`
+
+    const policy = new DeploymentPolicyService({
+      worldMode: 'live',
+      initialPolicy: {
+        ...createDefaultDeploymentPolicy('live'),
+        externalLlm: false,
+        byokModelKeys: true,
+      },
+      onPremLlmEndpoints: [`${onPremOrigin}/v1`],
+      allowPrivateHosts: [`127.0.0.1:${port}`],
+    })
+
+    const guard = createByokSsrfGuard({
+      allowPrivateHosts: [`127.0.0.1:${port}`],
+      assertDestinationAllowed: (url) => {
+        policy.assertLlmEndpointAllowed({ baseUrl: url.toString() })
+      },
+    })
+
+    try {
+      await expect(
+        guard.fetch(`${onPremOrigin}/v1/chat/completions`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ model: 'on-prem-1', messages: [{ role: 'user', content: 'PHI test' }] }),
+        }),
+      ).rejects.toThrow(DeploymentPolicyError)
+    } finally {
+      await guard.close()
+      await new Promise<void>(resolve => redirectServer.close(() => resolve()))
+    }
+  })
+
+  it('cancels an active /api/voice/stt WebSocket session and stops forwarding audio frames immediately when cloudAndBrowserVoice is revoked', async () => {
+    const policy = new DeploymentPolicyService({
+      worldMode: 'sandbox',
+      isDevelopmentMode: true,
+    })
+
+    let fedChunks = 0
+    let cancelCalls = 0
+    const stubVoice: VoicePort = {
+      getConfig: () => ({
+        sttProvider: 'paraformer-realtime-v2',
+        ttsProvider: 'sambert',
+        bailianConfigured: true,
+        serverTokenConfigured: true,
+        defaultVoice: 'sambert-zhishu-v1',
+        sampleRate: 16000,
+        voices: [],
+        policyDisabled: !policy.isAllowed('cloud-and-browser-voice'),
+      }),
+      synthesize: async () => ({ wav: new Uint8Array(), voice: 'sambert-zhishu-v1', rate: 1 }),
+      openSttSession: async ({ callbacks }) => {
+        queueMicrotask(() => callbacks.onReady())
+        return {
+          feedAudio: () => {
+            fedChunks += 1
+          },
+          commit: () => {},
+          close: () => {},
+          cancel: () => {
+            cancelCalls += 1
+          },
+        }
+      },
+    }
+
+    const stubIdentity = {
+      assertTrustedMutation: () => {},
+      resolveSessionContext: async () => ({
+        actor: { actorId: 'actor-doctor-1' },
+      }),
+    } as unknown as IdentityPort
+
+    const httpServer = createServer((_req, res) => {
+      res.writeHead(404)
+      res.end()
+    })
+    attachVoiceSttWebSocket(httpServer, {
+      identity: stubIdentity,
+      voice: stubVoice,
+      deploymentPolicy: policy,
+    })
+
+    await new Promise<void>(resolve => httpServer.listen(0, '127.0.0.1', () => resolve()))
+    const port = (httpServer.address() as AddressInfo).port
+
+    try {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/api/voice/stt`, {
+        headers: { origin: `http://127.0.0.1:${port}` },
+      })
+      const messages: Array<{ type?: string; code?: string }> = []
+      const closedPromise = new Promise<{ code: number }>((resolve) => {
+        ws.once('close', code => resolve({ code }))
+      })
+      const readyPromise = new Promise<void>((resolve, reject) => {
+        ws.on('message', (raw) => {
+          const parsed = JSON.parse(raw.toString()) as { type?: string; code?: string }
+          messages.push(parsed)
+          if (parsed.type === 'ready') resolve()
+        })
+        ws.once('error', reject)
+      })
+
+      await new Promise<void>((resolve, reject) => {
+        ws.once('open', () => resolve())
+        ws.once('error', reject)
+      })
+
+      ws.send(JSON.stringify({ type: 'start', mode: 'continuous', sampleRate: 16000 }))
+      await readyPromise
+
+      // 1. Before revocation: binary audio chunk is forwarded to upstream Paraformer session
+      ws.send(Buffer.from([1, 2, 3, 4]))
+      await new Promise(resolve => setTimeout(resolve, 40))
+      expect(fedChunks).toBe(1)
+
+      // 2. Revoke cloudAndBrowserVoice mid-session -> subsequent audio frame is NOT forwarded, session cancelled, WS closed 1008
+      policy.setPolicy({ ...policy.getPolicy(), cloudAndBrowserVoice: false })
+      ws.send(Buffer.from([5, 6, 7, 8]))
+
+      const closedEvent = await closedPromise
+      expect(closedEvent.code).toBe(1008)
+      expect(fedChunks).toBe(1)
+      expect(cancelCalls).toBe(1)
+      expect(messages.some(m => m.type === 'error' && m.code === DEPLOYMENT_POLICY_ERROR_CODE)).toBe(true)
+    } finally {
+      await new Promise<void>(resolve => httpServer.close(() => resolve()))
     }
   })
 })

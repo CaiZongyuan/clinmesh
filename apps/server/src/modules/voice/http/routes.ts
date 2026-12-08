@@ -208,6 +208,7 @@ function handleVoiceSttConnection(
   lease: SttConnectionLease,
   idleTimeoutMs: number,
   actorId: string,
+  deploymentPolicy?: DeploymentPolicyGuard | undefined,
 ): void {
   let activeSession: ParaformerSession | null = null
   let openingPromise: Promise<void> | null = null
@@ -269,6 +270,21 @@ function handleVoiceSttConnection(
     try { ws.close(wsCode, wsReason) } catch { /* ignore */ }
   }
 
+  const assertVoicePolicyActive = (): boolean => {
+    if (deploymentPolicy === undefined) return true
+    try {
+      deploymentPolicy.assertAllowed('cloud-and-browser-voice')
+      return true
+    } catch (error) {
+      const code = error instanceof DeploymentPolicyError ? error.code : 'DEPLOYMENT_POLICY_DISABLED'
+      const message = error instanceof Error
+        ? error.message
+        : 'Cloud voice and browser speech recognition are closed by deployment policy.'
+      closeWithError(code, message, 1008, 'deployment-policy-disabled')
+      return false
+    }
+  }
+
   const cleanup = () => {
     if (closed) {
       lease.release()
@@ -313,6 +329,7 @@ function handleVoiceSttConnection(
     if (closed) return
 
     if (isBinary) {
+      if (!assertVoicePolicyActive()) return
       const chunk = rawDataToUint8Array(data)
       const audioDecision = lease.consumeAudio(chunk.byteLength)
       if (!audioDecision.allowed) {
@@ -359,6 +376,7 @@ function handleVoiceSttConnection(
     resetIdleTimer()
     const message = parsed.data
     if (message.type === 'start') {
+      if (!assertVoicePolicyActive()) return
       teardownSession('cancel')
       const currentGen = generation
       const controller = new AbortController()
@@ -399,8 +417,13 @@ function handleVoiceSttConnection(
           session.cancel()
           return
         }
+        if (!assertVoicePolicyActive()) {
+          session.cancel()
+          return
+        }
         activeSession = session
         for (const chunk of pendingBinary) {
+          if (!assertVoicePolicyActive()) return
           session.feedAudio(chunk)
         }
         clearPendingBinary()
@@ -424,12 +447,13 @@ function handleVoiceSttConnection(
     }
 
     if (message.type === 'commit') {
+      if (!assertVoicePolicyActive()) return
       if (activeSession !== null) {
         activeSession.commit()
       } else if (openingPromise !== null) {
         const expectedGen = generation
         void openingPromise.then(() => {
-          if (!closed && expectedGen === generation && activeSession !== null) {
+          if (!closed && expectedGen === generation && activeSession !== null && assertVoicePolicyActive()) {
             activeSession.commit()
           }
         })
@@ -443,12 +467,13 @@ function handleVoiceSttConnection(
     }
 
     if (message.type === 'stop') {
+      if (!assertVoicePolicyActive()) return
       if (activeSession !== null) {
         activeSession.close()
       } else if (openingPromise !== null) {
         const expectedGen = generation
         void openingPromise.then(() => {
-          if (!closed && expectedGen === generation && activeSession !== null) {
+          if (!closed && expectedGen === generation && activeSession !== null && assertVoicePolicyActive()) {
             activeSession.close()
           }
         })
@@ -535,7 +560,14 @@ export function attachVoiceSttWebSocket(
 
       try {
         wss.handleUpgrade(request, socket, head, (ws) => {
-          handleVoiceSttConnection(ws, options.voice, lease, limiter.config.sttIdleTimeoutMs, actorId)
+          handleVoiceSttConnection(
+            ws,
+            options.voice,
+            lease,
+            limiter.config.sttIdleTimeoutMs,
+            actorId,
+            options.deploymentPolicy,
+          )
         })
       } catch {
         releaseSlot()
