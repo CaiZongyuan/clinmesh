@@ -15,12 +15,22 @@ import {
   type PaymentGatePolicyQueryInput,
   type PaymentGatePolicyQueryResult,
 } from '@clinmesh/contracts/narrow-ports'
-import { canonicalJsonHash } from '../../../kernel/index.ts'
+import { z } from 'zod'
+import { canonicalJsonHash, type RepositoryContext } from '../../../kernel/index.ts'
 import type { BillingRepository } from '../infra/billing-repository.ts'
+
+const releasePayloadSchema = z.object({
+  chargeItemId: z.string(),
+  paidFen: z.number().int().nonnegative().optional(),
+}).passthrough()
 
 export interface InternalPaymentGatePolicyProviderOptions {
   readonly defaultPolicy?: PaymentGatePolicy | undefined
   readonly billingRepository?: BillingRepository | undefined
+  readonly readInvestigationRequestState?: (
+    scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    requestId: string,
+  ) => { readonly status: string } | undefined
   readonly now?: (() => Date) | undefined
 }
 
@@ -88,9 +98,144 @@ export function createInternalPaymentGatePolicyProvider(
 
       const scope = { workspaceId: input.workspaceId, epoch: input.epoch }
       if (input.requestId !== undefined) {
+        const requestState = options.readInvestigationRequestState?.(scope, input.requestId)
         const investigationRow = options.billingRepository.findInvestigationBilling(scope, input.requestId)
         if (investigationRow !== undefined) {
-          if (investigationRow.released_at !== null || investigationRow.payment_policy === 'legacy-unbilled') {
+          const chargeRow = investigationRow.charge_item_id === null
+            ? undefined
+            : options.billingRepository.findChargeRecordByItemId(scope, investigationRow.charge_item_id)
+          const chargeBalance = chargeRow === undefined
+            ? undefined
+            : options.billingRepository.readOutpatientChargeBalance(scope, chargeRow.charge_item_id)
+          const chargeAdjustedOut = chargeRow !== undefined && chargeRow.total_fen > 0 && chargeRow.amount_fen <= 0
+          const chargeRefundedOrVoid = chargeRow !== undefined && (
+            chargeRow.status === 'refunded'
+            || chargeRow.status === 'aborted'
+            || chargeAdjustedOut
+          )
+          if (requestState?.status === 'cancelled' || chargeRefundedOrVoid) {
+            const wasPaidOrReleased = investigationRow.released_at !== null
+              || chargeRow?.status === 'paid'
+              || chargeRow?.status === 'refunded'
+              || chargeRefundedOrVoid
+            return paymentGatePolicyQueryResultSchema.parse({
+              status: 'ready',
+              provider: 'internal',
+              retrievedAt,
+              sourceSystem: 'clinmesh-billing',
+              data: {
+                policy: 'required',
+                gateDecision: 'block',
+                paymentStatus: wasPaidOrReleased ? 'refunded' : 'unpaid',
+                requiresLocalPayment: true,
+                ...(chargeRow !== undefined
+                  ? { chargeVersion: String(chargeRow.version) }
+                  : investigationRow.charge_version === null
+                    ? {}
+                    : { chargeVersion: String(investigationRow.charge_version) }),
+                reasonZh: requestState?.status === 'cancelled'
+                  ? '关联检查申请已取消，历史放行许可失效，拒绝放行'
+                  : '关联费用已冲减、退费或作废，拒绝放行',
+              },
+            })
+          }
+
+          if (chargeRow !== undefined && (chargeRow.status === 'ambiguous' || chargeRow.status === 'declined' || (chargeBalance?.unresolved ?? 0) > 0)) {
+            return paymentGatePolicyQueryResultSchema.parse({
+              status: 'ready',
+              provider: 'internal',
+              retrievedAt,
+              sourceSystem: 'clinmesh-billing',
+              data: {
+                policy: 'required',
+                gateDecision: 'block',
+                paymentStatus: 'unpaid',
+                requiresLocalPayment: true,
+                chargeVersion: String(chargeRow.version),
+                reasonZh: '关联费用处于未明或拒付状态，拒绝放行',
+              },
+            })
+          }
+
+          if (investigationRow.payment_policy === 'legacy-unbilled') {
+            return paymentGatePolicyQueryResultSchema.parse({
+              status: 'ready',
+              provider: 'internal',
+              retrievedAt,
+              sourceSystem: 'clinmesh-billing',
+              data: {
+                policy: 'required',
+                gateDecision: 'pass',
+                paymentStatus: 'exempted',
+                requiresLocalPayment: false,
+                reasonZh: '历史免计费检查策略，允许放行',
+              },
+            })
+          }
+
+          if (investigationRow.released_at !== null && investigationRow.release_json !== null) {
+            let releaseValid = false
+            let releaseRefunded = false
+            try {
+              const parsedRelease = releasePayloadSchema.safeParse(JSON.parse(investigationRow.release_json))
+              if (parsedRelease.success && parsedRelease.data.chargeItemId === investigationRow.charge_item_id) {
+                if (
+                  parsedRelease.data.paidFen !== undefined
+                  && parsedRelease.data.paidFen > 0
+                  && chargeBalance !== undefined
+                  && chargeBalance.paidFen < parsedRelease.data.paidFen
+                ) {
+                  releaseRefunded = true
+                } else {
+                  releaseValid = true
+                }
+              }
+            } catch {
+              releaseValid = false
+            }
+            if (releaseRefunded) {
+              return paymentGatePolicyQueryResultSchema.parse({
+                status: 'ready',
+                provider: 'internal',
+                retrievedAt,
+                sourceSystem: 'clinmesh-billing',
+                data: {
+                  policy: 'required',
+                  gateDecision: 'block',
+                  paymentStatus: 'refunded',
+                  requiresLocalPayment: true,
+                  ...(chargeRow !== undefined
+                    ? { chargeVersion: String(chargeRow.version) }
+                    : investigationRow.charge_version === null
+                      ? {}
+                      : { chargeVersion: String(investigationRow.charge_version) }),
+                  reasonZh: '关联费用放行后已发生退费，原放行许可失效，拒绝放行',
+                },
+              })
+            }
+            if (releaseValid) {
+              return paymentGatePolicyQueryResultSchema.parse({
+                status: 'ready',
+                provider: 'internal',
+                retrievedAt,
+                sourceSystem: 'clinmesh-billing',
+                data: {
+                  policy: 'required',
+                  gateDecision: 'pass',
+                  paymentStatus: 'paid',
+                  requiresLocalPayment: true,
+                  ...(chargeRow !== undefined
+                    ? { chargeVersion: String(chargeRow.version) }
+                    : investigationRow.charge_version === null
+                      ? {}
+                      : { chargeVersion: String(investigationRow.charge_version) }),
+                  reasonZh: '内置收费已完成结算放行',
+                },
+              })
+            }
+          }
+
+          if (chargeRow !== undefined && (chargeRow.status === 'paid' || chargeRow.status === 'billed')) {
             return paymentGatePolicyQueryResultSchema.parse({
               status: 'ready',
               provider: 'internal',
@@ -101,53 +246,10 @@ export function createInternalPaymentGatePolicyProvider(
                 gateDecision: 'pass',
                 paymentStatus: 'paid',
                 requiresLocalPayment: true,
-                ...(investigationRow.charge_version === null
-                  ? {}
-                  : { chargeVersion: String(investigationRow.charge_version) }),
-                reasonZh: '内置收费已完成结算放行',
+                chargeVersion: String(chargeRow.version),
+                reasonZh: '关联费用记录已缴费，允许放行',
               },
             })
-          }
-
-          if (investigationRow.charge_item_id !== null) {
-            const chargeRow = options.billingRepository.findChargeRecordByItemId(
-              scope,
-              investigationRow.charge_item_id,
-            )
-            if (chargeRow !== undefined) {
-              if (chargeRow.status === 'paid' || chargeRow.status === 'billed') {
-                return paymentGatePolicyQueryResultSchema.parse({
-                  status: 'ready',
-                  provider: 'internal',
-                  retrievedAt,
-                  sourceSystem: 'clinmesh-billing',
-                  data: {
-                    policy: 'required',
-                    gateDecision: 'pass',
-                    paymentStatus: 'paid',
-                    requiresLocalPayment: true,
-                    chargeVersion: String(chargeRow.version),
-                    reasonZh: '关联费用记录已缴费，允许放行',
-                  },
-                })
-              }
-              if (chargeRow.status === 'refunded' || chargeRow.status === 'aborted') {
-                return paymentGatePolicyQueryResultSchema.parse({
-                  status: 'ready',
-                  provider: 'internal',
-                  retrievedAt,
-                  sourceSystem: 'clinmesh-billing',
-                  data: {
-                    policy: 'required',
-                    gateDecision: 'block',
-                    paymentStatus: 'refunded',
-                    requiresLocalPayment: true,
-                    chargeVersion: String(chargeRow.version),
-                    reasonZh: '关联费用已退费或作废，拒绝放行',
-                  },
-                })
-              }
-            }
           }
         }
       }

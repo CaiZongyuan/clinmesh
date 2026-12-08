@@ -1040,6 +1040,7 @@ function collectCriticalAlertHistoryEnvelopes(
   repository?: Pick<DiagnosticsRepository, 'resolveReportCorrectionLineage'> | undefined,
 ): CriticalAlertStatusEnvelope[] {
   const envelopes: CriticalAlertStatusEnvelope[] = []
+  const activeCriticalByRootId = new Map<string, CriticalAlertStatusPayload>()
   let afterSequence: number | undefined
   while (true) {
     const page = fhir.listChangeFeed(scope, 'DiagnosticReport', {
@@ -1060,8 +1061,45 @@ function collectCriticalAlertHistoryEnvelopes(
     for (const entry of page.entries) {
       const record = entry.resource as Record<string, unknown>
       const lineage = repository?.resolveReportCorrectionLineage(scope, entry.resourceId)
-      const alert = extractCriticalAlertFromReport(record, sourceSystem, observationsById, lineage)
-      if (alert === undefined) continue
+      const rootId = lineage?.rootDiagnosticReportId ?? entry.resourceId
+      let alert = extractCriticalAlertFromReport(record, sourceSystem, observationsById, lineage)
+      if (alert === undefined) {
+        const previous = activeCriticalByRootId.get(rootId)
+        if (previous === undefined) continue
+        const meta = typeof record.meta === 'object' && record.meta !== null
+          ? record.meta as { versionId?: unknown }
+          : undefined
+        const parsedVersion = Number(safeString(meta?.versionId) ?? '1')
+        const rawVersion = lineage !== undefined
+          ? lineage.revisionNumber
+          : (Number.isInteger(parsedVersion) && parsedVersion > 0 ? parsedVersion : previous.diagnosticReportVersion + 1)
+        const nextSequence = Math.max(rawVersion, previous.stateSequence + 1)
+        const terminalState: CriticalAlertStatusPayload['state'] =
+          record.status === 'entered-in-error' ? 'entered-in-error' : 'cancelled'
+        alert = {
+          sourceSystem,
+          alertId: `internal-alert:${rootId}:v${nextSequence}`,
+          patientId: previous.patientId,
+          diagnosticReportId: rootId,
+          diagnosticReportVersion: Math.max(rawVersion, 1),
+          state: terminalState,
+          stateSequence: nextSequence,
+          severity: previous.severity,
+          summaryZh: terminalState === 'entered-in-error'
+            ? '原危急值报告已作废'
+            : '报告修订后结果不再属于危急值，原危急告警已取消',
+          readOnly: true,
+        }
+        activeCriticalByRootId.delete(rootId)
+      } else if (
+        alert.state === 'entered-in-error'
+        || alert.state === 'cancelled'
+        || alert.state === 'revoked'
+      ) {
+        activeCriticalByRootId.delete(rootId)
+      } else {
+        activeCriticalByRootId.set(rootId, alert)
+      }
       const occurredAt = safeString(record.issued) ?? entry.lastUpdated ?? fallbackIso
       const streamSequence = envelopes.length + 1
       envelopes.push({

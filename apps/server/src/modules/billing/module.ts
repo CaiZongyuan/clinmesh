@@ -449,6 +449,9 @@ export function createBillingModule(options: CreateBillingModuleOptions): Module
               createInternalPaymentGatePolicyProvider({
                 defaultPolicy: linkContext.paymentGatePolicy,
                 billingRepository,
+                readInvestigationRequestState: (scope, requestId) => (
+                  diagnosticsPeerRef?.readInvestigationRequestState(scope, requestId)
+                ),
                 now: clockNow,
               }),
               { providerModuleId: 'billing' },

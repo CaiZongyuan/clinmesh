@@ -2317,6 +2317,165 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       expect(currentAfterCorrection.data.alerts[0]!.summaryZh).toContain('7.2 mmol/L')
     }
 
+    // 2b. Correct report a second time (v3) to a NORMAL value -> stream emits terminal `cancelled` update and current status clears
+    const obsNormalV3 = runtime.fhir.create(primaryScope, {
+      resourceType: 'Observation',
+      id: 'obs-k-normal-v3',
+      status: 'final',
+      code: {
+        coding: [{ system: 'http://loinc.org', code: '2823-3', display: '血清钾' }],
+        text: '血清钾',
+      },
+      subject: { reference: `Patient/${patient.id}` },
+      valueQuantity: { value: 4.1, unit: 'mmol/L' },
+    })
+    const repNormalV3 = runtime.fhir.create(primaryScope, {
+      resourceType: 'DiagnosticReport',
+      id: 'rep-lineage-v3',
+      status: 'final',
+      category: [{ coding: [{ code: 'LAB', system: 'http://terminology.hl7.org/CodeSystem/v2-0074' }] }],
+      code: { coding: [{ code: 'BMP', display: '电解质' }], text: '电解质' },
+      subject: { reference: `Patient/${patient.id}` },
+      issued: '2026-12-08T08:30:00.000Z',
+      conclusion: '本报告为复测更正后的合成检验结果，指标在参考区间内。',
+      result: [{ reference: `Observation/${obsNormalV3.id}` }],
+    })
+    runtime.database.driver.prepare(`
+      INSERT INTO laboratory_report_revision (
+        workspace_id, epoch, revision_id, request_id, diagnostic_report_id,
+        revision_of_diagnostic_report_id, provenance_id, reason, corrected_by, corrected_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      primaryScope.workspaceId,
+      primaryScope.epoch,
+      'rev-lineage-2',
+      'lab-req-lineage-1',
+      repNormalV3.id,
+      repCorrected.id,
+      'prov-lineage-2',
+      '标本溶血复采后复测血钾恢复正常',
+      'actor-lab',
+      '2026-12-08T08:30:00.000Z',
+    )
+
+    const pollAfterNormalCorrection = await criticalPort.pollStatusUpdates({ sourceSystem: 'internal-lis', limit: 200 })
+    expect(pollAfterNormalCorrection.status).toBe('ready')
+    if (pollAfterNormalCorrection.status === 'ready') {
+      const rootStream = pollAfterNormalCorrection.events
+        .filter(e => e.eventKind === 'status')
+        .filter(e => e.entityId === `internal-alert:${repRoot.id}`)
+      expect(rootStream.map(e => `${e.stateSequence}:${e.payload.state}`)).toEqual([
+        '1:raised',
+        '2:raised',
+        '3:cancelled',
+      ])
+    }
+    const currentAfterNormalCorrection = await criticalPort.queryCurrentStatus({
+      workspaceId: primaryScope.workspaceId,
+      epoch: primaryScope.epoch,
+      patientId: patient.id,
+    })
+    expect(currentAfterNormalCorrection.status).toBe('ready')
+    if (currentAfterNormalCorrection.status === 'ready') {
+      expect(currentAfterNormalCorrection.data.alerts).toHaveLength(0)
+    }
+
+    // 2c. Payment gate revalidates cancellation & financial adjustment even when historical `released_at` remains populated
+    const paymentGatePort = runtime.moduleHost.ports.resolve(PAYMENT_GATE_POLICY_PORT)
+    const seedReleasedRequest = (reqId: string, reqStatus: string, chargeItemId: string, adjustFull: boolean) => {
+      runtime.database.driver.prepare(`
+        INSERT INTO laboratory_request (
+          workspace_id, epoch, request_id, case_id, request_kind, catalog_item_id, reference_json,
+          indication_code, service_request_id, execution_task_id,
+          status, version, authored_by, authored_at
+        ) VALUES (?, ?, ?, ?, 'laboratory', ?, '{}', 'routine', ?, ?, ?, 1, 'actor-doc', '2026-12-08T08:00:00.000Z')
+      `).run(
+        primaryScope.workspaceId,
+        primaryScope.epoch,
+        reqId,
+        lineageCaseId,
+        `lab-cat-${reqId}`,
+        `sr-${reqId}`,
+        `task-${reqId}`,
+        reqStatus,
+      )
+      runtime.database.driver.prepare(`
+        INSERT INTO charge_record (
+          workspace_id, epoch, charge_id, case_id, account_id, charge_item_id,
+          category, source_reference, description_zh, description_en,
+          quantity, unit_price_fen, total_fen, status, version, created_at
+        ) VALUES (?, ?, ?, ?, 'acc-lineage-1', ?, 'laboratory', ?, '电解质', 'BMP', 1, 5000, 5000, 'paid', 1, '2026-12-08T08:00:00.000Z')
+      `).run(
+        primaryScope.workspaceId,
+        primaryScope.epoch,
+        `chg-${reqId}`,
+        lineageCaseId,
+        chargeItemId,
+        `ServiceRequest/sr-${reqId}`,
+      )
+      runtime.database.driver.prepare(`
+        INSERT INTO outpatient_investigation_billing (
+          workspace_id, epoch, request_id, case_id, payment_policy, charge_item_id,
+          price_json, released_at, release_json
+        ) VALUES (?, ?, ?, ?, 'prepaid-v1', ?, '{"unitPriceFen":5000}', '2026-12-08T08:05:00.000Z', ?)
+      `).run(
+        primaryScope.workspaceId,
+        primaryScope.epoch,
+        reqId,
+        lineageCaseId,
+        chargeItemId,
+        JSON.stringify({ chargeItemId, chargeVersion: 1, paidFen: 0, insuranceFen: 0, amountFen: 5000 }),
+      )
+      if (adjustFull) {
+        runtime.database.driver.prepare(
+          'INSERT INTO financial_charge_adjustment VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        ).run(
+          primaryScope.workspaceId,
+          primaryScope.epoch,
+          `adj-${reqId}`,
+          chargeItemId,
+          5000,
+          '取消检查冲减全额费用',
+          '{}',
+          '2026-12-08T08:10:00.000Z',
+        )
+      }
+    }
+
+    seedReleasedRequest('lab-req-active-paid', 'accepted', 'ci-active-paid', false)
+    seedReleasedRequest('lab-req-cancelled-released', 'cancelled', 'ci-cancelled-released', false)
+    seedReleasedRequest('lab-req-adjusted-released', 'generation-failed', 'ci-adjusted-released', true)
+
+    expect(await paymentGatePort.evaluatePaymentGate({
+      workspaceId: primaryScope.workspaceId,
+      epoch: primaryScope.epoch,
+      patientId: patient.id,
+      requestId: 'lab-req-active-paid',
+    })).toMatchObject({
+      status: 'ready',
+      data: { policy: 'required', gateDecision: 'pass', paymentStatus: 'paid' },
+    })
+
+    expect(await paymentGatePort.evaluatePaymentGate({
+      workspaceId: primaryScope.workspaceId,
+      epoch: primaryScope.epoch,
+      patientId: patient.id,
+      requestId: 'lab-req-cancelled-released',
+    })).toMatchObject({
+      status: 'ready',
+      data: { policy: 'required', gateDecision: 'block', paymentStatus: 'refunded' },
+    })
+
+    expect(await paymentGatePort.evaluatePaymentGate({
+      workspaceId: primaryScope.workspaceId,
+      epoch: primaryScope.epoch,
+      patientId: patient.id,
+      requestId: 'lab-req-adjusted-released',
+    })).toMatchObject({
+      status: 'ready',
+      data: { policy: 'required', gateDecision: 'block', paymentStatus: 'refunded' },
+    })
+
     // 3. Multi-workspace database: omitting workspaceId fails closed with `unknown`; explicit workspaceId/epoch isolates each workspace
     const secondScope = { workspaceId: 'workspace-second-branch', epoch: 'epoch-branch-1' }
     workspaces.install({
