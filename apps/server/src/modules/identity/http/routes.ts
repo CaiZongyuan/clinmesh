@@ -6,6 +6,10 @@ import {
   createStaffAccountRequestSchema,
   staffActivationCompleteInputSchema,
 } from '@clinmesh/contracts/staff-accounts'
+import {
+  launchContextExchangeRequestSchema,
+  type LaunchRoleSelectionResponse,
+} from '@clinmesh/contracts/launch'
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
 import {
@@ -43,6 +47,70 @@ function staffAccountValidationErrorResponse(context: Context, error: z.ZodError
     }
   }
   return invalidInputResponse(context)
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('\'', '&#39;')
+}
+
+function renderRoleSelectionHtml(payload: LaunchRoleSelectionResponse): string {
+  const items = payload.candidates.map((candidate) => {
+    const labelParts = [
+      candidate.practitionerName,
+      candidate.roleCode,
+      candidate.departmentId,
+      candidate.locationName ?? candidate.wardId,
+    ]
+    return `<li><button type="submit" name="selectedPractitionerRoleId" value="${escapeHtml(candidate.practitionerRoleId)}">${escapeHtml(labelParts.join(' · '))}</button></li>`
+  }).join('')
+  return `<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8" /><title>选择执业岗位</title></head>
+<body>
+  <main>
+    <h1>请选择本次诊间拉起使用的执业岗位</h1>
+    <form method="POST" action="/api/his/v1/launch/context-exchange">
+      <input type="hidden" name="selectionToken" value="${escapeHtml(payload.selectionToken)}" />
+      <input type="hidden" name="displayMode" value="${escapeHtml(payload.displayMode)}" />
+      <ul>${items}</ul>
+    </form>
+  </main>
+</body>
+</html>`
+}
+
+async function parseLaunchExchangeRequestBody(context: Context): Promise<{
+  readonly isForm: boolean
+  readonly rawBody: Record<string, unknown>
+}> {
+  const contentType = context.req.header('content-type')?.toLowerCase() ?? ''
+  if (contentType.includes('application/x-www-form-urlencoded')) {
+    const text = await context.req.text()
+    const params = new URLSearchParams(text)
+    const rawBody: Record<string, unknown> = {}
+    for (const [key, value] of params.entries()) {
+      if (value.trim().length > 0) {
+        rawBody[key] = value
+      }
+    }
+    return { isForm: true, rawBody }
+  }
+  const parsed: unknown = await context.req.json()
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new SyntaxError('Launch context-exchange request body must be a JSON object')
+  }
+  return { isForm: false, rawBody: parsed as Record<string, unknown> }
+}
+
+function prefersHtmlResponse(headers: Headers): boolean {
+  const accept = headers.get('accept')?.toLowerCase() ?? ''
+  if (!accept.includes('text/html')) return false
+  return !accept.includes('application/json')
 }
 
 function identityErrorResponse(context: Context, error: unknown) {
@@ -234,6 +302,33 @@ export function createIdentityRouter(deps: { readonly identity: IdentityPort }):
       const input = staffActivationCompleteInputSchema.parse(await context.req.json())
       return context.json(await identity.completeStaffActivation(context.req.raw.headers, input))
     } catch (error) {
+      return identityErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/launch/context-exchange', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    context.header('Pragma', 'no-cache')
+    try {
+      const { isForm, rawBody } = await parseLaunchExchangeRequestBody(context)
+      const request = launchContextExchangeRequestSchema.parse(rawBody)
+      const result = await identity.exchangeLaunchContext({
+        headers: context.req.raw.headers,
+        request,
+        requestUrl: context.req.url,
+      })
+      context.header('Content-Security-Policy', result.cspFrameAncestors)
+      if (result.kind === 'role-selection-required') {
+        if (isForm && prefersHtmlResponse(context.req.raw.headers)) {
+          return context.html(renderRoleSelectionHtml(result.body), 200)
+        }
+        return context.json(result.body, 200)
+      }
+      context.header('Set-Cookie', result.setCookie)
+      context.header('Location', result.location)
+      return context.body(null, 303)
+    } catch (error) {
+      context.header('Content-Security-Policy', "frame-ancestors 'none'")
       return identityErrorResponse(context, error)
     }
   })

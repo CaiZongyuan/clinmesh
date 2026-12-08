@@ -149,7 +149,11 @@ export function createCommandReceiptsHandler(identity: IdentityPort, commands: C
   }
 }
 
-export function mountStaticWebAssets(app: Hono, webRoot: string): void {
+export function mountStaticWebAssets(
+  app: Hono,
+  webRoot: string,
+  launchFrameAncestors: readonly string[] = [],
+): void {
   app.use('/assets/*', async (context, next) => {
     await next()
     if (context.req.method === 'GET' || context.req.method === 'HEAD') {
@@ -164,8 +168,19 @@ export function mountStaticWebAssets(app: Hono, webRoot: string): void {
   })
   app.use('*', serveStatic({ root: webRoot, precompressed: true }))
   const serveEntryPoint = serveStatic({ root: webRoot, path: 'index.html' })
+  const entryPointFrameAncestorsCsp = launchFrameAncestors.length > 0
+    ? `frame-ancestors 'self' ${launchFrameAncestors.join(' ')}`
+    : "frame-ancestors 'self'"
   app.get('*', async (context, next) => {
     if (isServicePath(context.req.path) || extname(context.req.path) !== '') return context.notFound()
-    return (await serveEntryPoint(context, next)) ?? context.notFound()
+    const response = await serveEntryPoint(context, next)
+    if (response === undefined) return context.notFound()
+    const headers = new Headers(response.headers)
+    headers.set('Content-Security-Policy', entryPointFrameAncestorsCsp)
+    return new Response(response.body, {
+      headers,
+      status: response.status,
+      statusText: response.statusText,
+    })
   })
 }

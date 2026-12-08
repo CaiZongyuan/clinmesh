@@ -203,6 +203,15 @@ export type RedeemStaffActivationResult =
       }>
     }
 
+const activeUserMembershipRowSchema = z.object({
+  email: z.string().min(1),
+  membership_id: z.string().min(1),
+  user_id: z.string().min(1),
+  user_name: z.string().min(1),
+})
+
+export type ActiveUserMembershipRow = z.infer<typeof activeUserMembershipRowSchema>
+
 /**
  * Infrastructure SQLite repository for `identity`-owned tables ONLY.
  * Cross-owner tables (`workspace`, `scenario_run`, `fhir_resource`) are never
@@ -1271,5 +1280,95 @@ export class IdentityRepository {
       WHERE ${clauses.join(' AND ')}
       ORDER BY is_delegated_admin_grant ASC, role.active DESC, role.practitioner_role_id ASC
     `).all(...params))
+  }
+
+  findActiveUserMembershipByActorId(
+    workspaceId: string,
+    actorId: string,
+  ): ActiveUserMembershipRow | undefined {
+    return activeUserMembershipRowSchema.optional().parse(this.#database.driver.prepare(`
+      SELECT
+        membership.membership_id,
+        membership.user_id,
+        u.email,
+        u.name AS user_name
+      FROM workspace_membership AS membership
+      JOIN workspace_actor AS actor
+        ON actor.workspace_id = membership.workspace_id
+       AND actor.actor_id = membership.actor_id
+      JOIN user AS u
+        ON u.id = membership.user_id
+      WHERE membership.workspace_id = ?
+        AND membership.actor_id = ?
+        AND membership.status = 'active'
+        AND actor.kind = 'human'
+        AND actor.status = 'active'
+    `).get(workspaceId, actorId))
+  }
+
+  listActiveMembershipRolesForActor(
+    workspaceId: string,
+    actorId: string,
+  ): MembershipRoleRow[] {
+    return z.array(membershipRoleRowSchema).parse(this.#database.driver.prepare(`
+      SELECT
+        membership.actor_id,
+        membership.membership_id,
+        membership.workspace_id,
+        role.practitioner_role_id,
+        role.practitioner_id,
+        role.role_code,
+        role.organization_id,
+        role.location_id
+      FROM workspace_membership AS membership
+      JOIN workspace_actor AS actor
+        ON actor.workspace_id = membership.workspace_id
+       AND actor.actor_id = membership.actor_id
+      JOIN membership_practitioner_role AS granted
+        ON granted.membership_id = membership.membership_id
+       AND granted.workspace_id = membership.workspace_id
+      JOIN practitioner_role_binding AS role
+        ON role.workspace_id = granted.workspace_id
+       AND role.practitioner_role_id = granted.practitioner_role_id
+      WHERE membership.workspace_id = ?
+        AND membership.actor_id = ?
+        AND membership.status = 'active'
+        AND actor.kind = 'human'
+        AND actor.status = 'active'
+        AND role.active = 1
+      ORDER BY role.practitioner_role_id ASC
+    `).all(workspaceId, actorId))
+  }
+
+  consumeLaunchTicketJti(input: {
+    readonly issuer: string
+    readonly jti: string
+    readonly expiresAtIso: string
+    readonly consumedAtIso: string
+    readonly purgeBeforeIso?: string | undefined
+  }): boolean {
+    return this.#inWriteTransaction(() => {
+      if (input.purgeBeforeIso !== undefined) {
+        this.#database.driver.prepare(`
+          DELETE FROM launch_ticket_jti
+          WHERE expires_at < ?
+        `).run(input.purgeBeforeIso)
+      }
+      const result = this.#database.driver.prepare(`
+        INSERT INTO launch_ticket_jti (
+          issuer, jti, expires_at, consumed_at
+        ) VALUES (?, ?, ?, ?)
+        ON CONFLICT (issuer, jti) DO NOTHING
+      `).run(input.issuer, input.jti, input.expiresAtIso, input.consumedAtIso)
+      return result.changes === 1
+    })
+  }
+
+  purgeExpiredLaunchTicketJtis(cutoffIso: string): number {
+    const result = this.#database.driver.prepare(`
+      DELETE FROM launch_ticket_jti
+      WHERE expires_at < ?
+    `).run(cutoffIso)
+    return result.changes
   }
 }

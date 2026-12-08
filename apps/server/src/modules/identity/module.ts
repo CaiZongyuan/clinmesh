@@ -1,5 +1,6 @@
 import type { ContractModuleId } from '@clinmesh/contracts/runtime-assembly'
 import {
+  PATIENT_ENCOUNTER_FEED_PORT,
   STAFF_IDENTITY_PORT,
   WorldModeBootError,
   getTablesByOwner,
@@ -14,7 +15,10 @@ import { createInternalStaffIdentityProvider } from './application/staff-identit
 import { createIdentityRouter } from './http/routes.ts'
 import {
   IDENTITY_PORT,
+  OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT,
   type IdentityPort,
+  type LaunchConfig,
+  type OutpatientLaunchDirectIntakePort,
 } from './ports.ts'
 
 export interface CreateIdentityInjectedModuleOptions {
@@ -25,7 +29,9 @@ export interface CreateIdentitySelfAssembleModuleOptions {
   readonly authBaseUrl: string
   readonly authSecret: string
   readonly demoPassword?: string
+  readonly launch?: LaunchConfig
   readonly now?: () => Date
+  readonly outpatientLaunchDirectIntake?: OutpatientLaunchDirectIntakePort
   readonly passwordHasher?: BetterAuthPasswordHasher
   readonly seedWorkspaceId?: string
   readonly trustedOrigins: string[]
@@ -100,7 +106,11 @@ export function createIdentityModule(options: CreateIdentityModuleOptions): Modu
           commands: context.unitOfWork.commands,
           ...(context.deploymentPolicy === undefined ? {} : { deploymentPolicy: context.deploymentPolicy }),
           fhir: context.unitOfWork.fhir.forModule('identity'),
+          ...(options.launch === undefined ? {} : { launch: options.launch }),
           ...(options.now === undefined ? {} : { now: options.now }),
+          ...(options.outpatientLaunchDirectIntake === undefined
+            ? {}
+            : { outpatientLaunchDirectIntake: options.outpatientLaunchDirectIntake }),
           ...(options.passwordHasher === undefined ? {} : { passwordHasher: options.passwordHasher }),
           trustedOrigins: options.trustedOrigins,
           workspaces: context.unitOfWork.workspaces,
@@ -144,6 +154,14 @@ export function createIdentityModule(options: CreateIdentityModuleOptions): Modu
         },
         start(startContext) {
           assertLiveWorldHasActiveAdministrator(startContext, identity)
+          if (identity instanceof IdentityService) {
+            identity.attachLaunchPorts({
+              getOutpatientDirectIntakePort: () => startContext.ports.tryResolve(OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT),
+              getPatientEncounterFeedPort: () => startContext.ports.tryResolve(PATIENT_ENCOUNTER_FEED_PORT),
+              getStaffIdentityPort: () => startContext.ports.tryResolve(STAFF_IDENTITY_PORT),
+            })
+            identity.announceLaunchStartupStatus()
+          }
         },
         healthCheck: () => ({
           ok: true,
@@ -186,6 +204,14 @@ export const identityModule: ModuleDefinition = {
       },
       start(startContext) {
         assertLiveWorldHasActiveAdministrator(startContext, identity)
+        if (identity instanceof IdentityService) {
+          identity.attachLaunchPorts({
+            getOutpatientDirectIntakePort: () => startContext.ports.tryResolve(OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT),
+            getPatientEncounterFeedPort: () => startContext.ports.tryResolve(PATIENT_ENCOUNTER_FEED_PORT),
+            getStaffIdentityPort: () => startContext.ports.tryResolve(STAFF_IDENTITY_PORT),
+          })
+          identity.announceLaunchStartupStatus()
+        }
       },
       healthCheck: () => ({
         ok: true,

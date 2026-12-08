@@ -76,6 +76,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   agent_client: { owner: 'identity' },
   agent_grant_operation: { owner: 'identity' },
   auth_session_context: { owner: 'identity' },
+  launch_ticket_jti: { owner: 'identity' },
   membership_practitioner_role: { owner: 'identity' },
   practitioner_role_binding: { owner: 'identity' },
   session: { owner: 'identity' },

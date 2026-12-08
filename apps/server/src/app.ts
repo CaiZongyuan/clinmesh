@@ -91,7 +91,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   }
 
   if (options.webRoot !== undefined) {
-    mountStaticWebAssets(app, options.webRoot)
+    mountStaticWebAssets(app, options.webRoot, options.identity?.getLaunchFrameAncestors?.())
   }
 
   return app

@@ -67,6 +67,7 @@
     "./data-foundation": "./src/data-foundation.ts",
     "./inbound-reliability": "./src/inbound-reliability.ts",
     "./narrow-ports": "./src/narrow-ports.ts",
+    "./launch": "./src/launch.ts",
     "./runtime-assembly": "./src/runtime-assembly.ts",
     "./integration-assessment": "./src/integration-assessment.ts",
     "./staff-accounts": "./src/staff-accounts.ts"

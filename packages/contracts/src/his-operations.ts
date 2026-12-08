@@ -4062,6 +4062,12 @@ export const excludedHisRoutes = [
     path: '/api/his/v1/evaluation/agent-output-score',
     reason: '仅用于离线与仿真基准 Agent 输出双轨评测接口，不暴露为临床 CLI 命令或在线 Agent Grant',
   },
+  {
+    method: 'POST',
+    ownerModule: 'identity',
+    path: '/api/his/v1/launch/context-exchange',
+    reason: '院内诊间单点拉起票据兑换入口；凭签名短效票据签发临床会话 Cookie 并返回 303 重定向，不授予独立 CLI 或 Agent Grant 能力。',
+  },
 ] as const satisfies readonly ExcludedHisRoute[]
 
 const operationsById = new Map(hisOperationCatalog.map(operation => [operation.id, operation]))

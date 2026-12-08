@@ -54,6 +54,7 @@ async function main(): Promise<void> {
     inboundReliability: {
       deadLetterRetentionDays: config.inboundDeadLetterRetentionDays,
     },
+    ...(config.launch === undefined ? {} : { launch: config.launch }),
     pathologyAssetDirectory: resolve(config.pathologyAssetDirectory),
     pathologyCatalogDirectory: resolve(config.pathologyCatalogDirectory),
     localProviders: { enabled: config.localCliProvidersEnabled },

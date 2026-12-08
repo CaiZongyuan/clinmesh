@@ -12,6 +12,7 @@ import {
   type TelemetryLogLevel,
 } from './kernel/index.ts'
 import type { GuidelineDeploymentPolicy } from './modules/cds/index.ts'
+import type { LaunchConfig } from './modules/identity/index.ts'
 import type { ReferenceDatabaseVerifyMode } from './infrastructure/sqlite/reference-database.ts'
 import { isInMemorySqlitePath } from './infrastructure/sqlite/database.ts'
 import { parseAllowPrivateHostsEnv } from './infrastructure/agents/byok-ssrf-guard.ts'
@@ -94,6 +95,24 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_OTEL_EXPORTER_OTLP_ENDPOINT: httpUrlSchema.optional(),
   CLINMESH_OTEL_EXPORTER_OTLP_TIMEOUT_MS: boundedPositiveIntEnv(5_000, 100, 60_000),
   CLINMESH_OTEL_SERVICE_NAME: z.string().trim().min(1).max(128).default('clinmesh-server'),
+  CLINMESH_LAUNCH_ISSUERS: z.string().trim().min(1).optional(),
+  CLINMESH_LAUNCH_AUDIENCE: z.string().trim().min(1).optional(),
+  CLINMESH_LAUNCH_JWKS_URL: httpUrlSchema.optional(),
+  CLINMESH_LAUNCH_JWKS_FILE: z.string().trim().min(1).optional(),
+  CLINMESH_LAUNCH_JWKS_JSON: z.string().trim().min(1).optional(),
+  CLINMESH_LAUNCH_PUBLIC_KEY_FILE: z.string().trim().min(1).optional(),
+  CLINMESH_LAUNCH_PUBLIC_KEY_KID: z.string().trim().min(1).optional(),
+  CLINMESH_LAUNCH_PUBLIC_KEY_ALG: z.enum(['RS256', 'ES256']).optional(),
+  CLINMESH_LAUNCH_ALLOW_HMAC_DEGRADED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  CLINMESH_LAUNCH_HMAC_SECRET: z.string().trim().min(32).optional(),
+  CLINMESH_LAUNCH_HMAC_SECRET_FILE: z.string().trim().min(1).optional(),
+  CLINMESH_LAUNCH_FRAME_ANCESTORS: z.string().trim().min(1).optional(),
+  CLINMESH_LAUNCH_CLOCK_TOLERANCE_SECONDS: z.string()
+    .trim()
+    .regex(/^\d+$/)
+    .transform(Number)
+    .pipe(z.number().int().min(0).max(5))
+    .optional(),
   CLINMESH_PORT: z.string()
     .regex(/^\d+$/)
     .default('51868')
@@ -202,6 +221,28 @@ const serverEnvironmentSchema = z.object({
       path: ['CLINMESH_METRICS_PORT'],
     })
   }
+  const hasLaunchAsymmetricSource = environment.CLINMESH_LAUNCH_JWKS_URL !== undefined
+    || environment.CLINMESH_LAUNCH_JWKS_FILE !== undefined
+    || environment.CLINMESH_LAUNCH_JWKS_JSON !== undefined
+    || environment.CLINMESH_LAUNCH_PUBLIC_KEY_FILE !== undefined
+  if (
+    environment.CLINMESH_LAUNCH_ALLOW_HMAC_DEGRADED
+    && environment.CLINMESH_LAUNCH_HMAC_SECRET === undefined
+    && environment.CLINMESH_LAUNCH_HMAC_SECRET_FILE === undefined
+  ) {
+    context.addIssue({
+      code: 'custom',
+      message: 'CLINMESH_LAUNCH_ALLOW_HMAC_DEGRADED=true requires CLINMESH_LAUNCH_HMAC_SECRET or CLINMESH_LAUNCH_HMAC_SECRET_FILE',
+      path: ['CLINMESH_LAUNCH_HMAC_SECRET'],
+    })
+  }
+  if ((hasLaunchAsymmetricSource || environment.CLINMESH_LAUNCH_ALLOW_HMAC_DEGRADED) && environment.CLINMESH_LAUNCH_ISSUERS === undefined) {
+    context.addIssue({
+      code: 'custom',
+      message: 'Launch verification keys require CLINMESH_LAUNCH_ISSUERS to specify trusted issuers',
+      path: ['CLINMESH_LAUNCH_ISSUERS'],
+    })
+  }
 })
 
 export interface ServerConfig {
@@ -236,6 +277,7 @@ export interface ServerConfig {
   inboundDeadLetterRetentionDays: number
   imagingAssetDirectory: string
   imagingCatalogDirectory: string
+  launch?: LaunchConfig
   pathologyAssetDirectory: string
   pathologyCatalogDirectory: string
   localCliProvidersEnabled: boolean
@@ -335,6 +377,9 @@ export function readServerEnvironment(
     'CLINMESH_GUIDELINE_DATABASE_PATH',
     'CLINMESH_IMAGING_ASSET_DIRECTORY',
     'CLINMESH_IMAGING_CATALOG_DIRECTORY',
+    'CLINMESH_LAUNCH_HMAC_SECRET_FILE',
+    'CLINMESH_LAUNCH_JWKS_FILE',
+    'CLINMESH_LAUNCH_PUBLIC_KEY_FILE',
     'CLINMESH_PATHOLOGY_ASSET_DIRECTORY',
     'CLINMESH_PATHOLOGY_CATALOG_DIRECTORY',
     'CLINMESH_REFERENCE_DATABASE_PATH',
@@ -421,6 +466,63 @@ export function readServerConfig(
   const defaultVoice = parsed.BAILIAN_TTS_VOICE
   const hasVoiceConfig = Boolean(bailianToken || bailianWorkspace || bailianWsUrl || defaultVoice)
 
+  const launchIssuers = parsed.CLINMESH_LAUNCH_ISSUERS === undefined
+    ? []
+    : parsed.CLINMESH_LAUNCH_ISSUERS.split(',').map(item => item.trim()).filter(Boolean)
+  const launchFrameAncestors = parsed.CLINMESH_LAUNCH_FRAME_ANCESTORS === undefined
+    ? []
+    : parsed.CLINMESH_LAUNCH_FRAME_ANCESTORS.split(',').map(item => item.trim()).filter(Boolean)
+  const hasLaunchConfig = launchIssuers.length > 0
+    || parsed.CLINMESH_LAUNCH_JWKS_URL !== undefined
+    || parsed.CLINMESH_LAUNCH_JWKS_FILE !== undefined
+    || parsed.CLINMESH_LAUNCH_JWKS_JSON !== undefined
+    || parsed.CLINMESH_LAUNCH_PUBLIC_KEY_FILE !== undefined
+    || parsed.CLINMESH_LAUNCH_ALLOW_HMAC_DEGRADED
+    || launchFrameAncestors.length > 0
+  const launchConfig: LaunchConfig | undefined = hasLaunchConfig
+    ? {
+        allowedIssuers: launchIssuers,
+        audience: parsed.CLINMESH_LAUNCH_AUDIENCE ?? authBaseUrl,
+        ...(parsed.CLINMESH_LAUNCH_CLOCK_TOLERANCE_SECONDS === undefined
+          ? {}
+          : { clockToleranceSeconds: parsed.CLINMESH_LAUNCH_CLOCK_TOLERANCE_SECONDS }),
+        ...(parsed.CLINMESH_LAUNCH_JWKS_URL === undefined
+          ? {}
+          : { jwksUrl: parsed.CLINMESH_LAUNCH_JWKS_URL }),
+        ...(parsed.CLINMESH_LAUNCH_JWKS_FILE === undefined
+          ? {}
+          : { jwksFilePath: resolve(startDirectory, parsed.CLINMESH_LAUNCH_JWKS_FILE) }),
+        ...(parsed.CLINMESH_LAUNCH_JWKS_JSON === undefined
+          ? {}
+          : { jwks: JSON.parse(parsed.CLINMESH_LAUNCH_JWKS_JSON) as NonNullable<LaunchConfig['jwks']> }),
+        ...(parsed.CLINMESH_LAUNCH_PUBLIC_KEY_FILE === undefined
+          ? {}
+          : {
+              publicKeys: [{
+                ...(parsed.CLINMESH_LAUNCH_PUBLIC_KEY_KID === undefined
+                  ? {}
+                  : { kid: parsed.CLINMESH_LAUNCH_PUBLIC_KEY_KID }),
+                ...(parsed.CLINMESH_LAUNCH_PUBLIC_KEY_ALG === undefined
+                  ? {}
+                  : { alg: parsed.CLINMESH_LAUNCH_PUBLIC_KEY_ALG }),
+                key: readFileSync(resolve(startDirectory, parsed.CLINMESH_LAUNCH_PUBLIC_KEY_FILE), 'utf8'),
+              }],
+            }),
+        ...(parsed.CLINMESH_LAUNCH_ALLOW_HMAC_DEGRADED
+          ? {
+              allowHmacDegraded: true,
+              ...(parsed.CLINMESH_LAUNCH_HMAC_SECRET === undefined
+                ? {}
+                : { hmacSecret: parsed.CLINMESH_LAUNCH_HMAC_SECRET }),
+              ...(parsed.CLINMESH_LAUNCH_HMAC_SECRET_FILE === undefined
+                ? {}
+                : { hmacSecretFilePath: resolve(startDirectory, parsed.CLINMESH_LAUNCH_HMAC_SECRET_FILE) }),
+            }
+          : {}),
+        ...(launchFrameAncestors.length === 0 ? {} : { frameAncestors: launchFrameAncestors }),
+      }
+    : undefined
+
   return {
     ...(parsed.CLINMESH_MODEL_PRICING_PATH === undefined ? {} : {
       modelPricing: modelPricingConfigSchema.parse(JSON.parse(readFileSync(resolve(startDirectory, parsed.CLINMESH_MODEL_PRICING_PATH), 'utf8'))),
@@ -467,6 +569,7 @@ export function readServerConfig(
     inboundDeadLetterRetentionDays: parsed.CLINMESH_INBOUND_DEAD_LETTER_RETENTION_DAYS,
     imagingAssetDirectory: parsed.CLINMESH_IMAGING_ASSET_DIRECTORY ?? defaultImagingAssetDirectory,
     imagingCatalogDirectory: parsed.CLINMESH_IMAGING_CATALOG_DIRECTORY ?? defaultImagingCatalogDirectory,
+    ...(launchConfig === undefined ? {} : { launch: launchConfig }),
     pathologyAssetDirectory: parsed.CLINMESH_PATHOLOGY_ASSET_DIRECTORY ?? defaultPathologyAssetDirectory,
     pathologyCatalogDirectory: parsed.CLINMESH_PATHOLOGY_CATALOG_DIRECTORY ?? defaultPathologyCatalogDirectory,
     localCliProvidersEnabled: parsed.CLINMESH_LOCAL_CLI_PROVIDERS,
