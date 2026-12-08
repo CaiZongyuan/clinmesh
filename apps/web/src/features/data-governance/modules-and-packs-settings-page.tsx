@@ -2129,34 +2129,36 @@ export function ModulesAndPacksSettingsPage({
                                 </GuideHoverCard>
                               ) : null}
 
-                              <GuideHoverCard
-                                align="end"
-                                focusableChild
-                                guide={entry.canSwitch
-                                  ? PACK_STATUS_HOVER_GUIDES.applyAndNewEpochEnabled
-                                  : PACK_STATUS_HOVER_GUIDES.applyAndNewEpochDisabled}
-                                side="top"
-                                testId={`pack-apply-help-${entry.packId}-${entry.version}`}
-                                triggerLabel={zh ? `查看应用 ${entry.packId}@${entry.version} 并开启新 Epoch 说明` : `View apply and new Epoch guide for ${entry.packId}@${entry.version}`}
-                                zh={zh}
-                              >
-                                <Button
-                                  aria-label={zh
-                                    ? `应用 ${entry.packId}@${entry.version} 并开启新 Epoch`
-                                    : `Apply ${entry.packId}@${entry.version} and start new Epoch`}
-                                  data-agent-confirm={zh
-                                    ? `确认切换数据包 ${entry.packId}@${entry.version} 并热开启新 Epoch`
-                                    : `Confirm switching pack ${entry.packId}@${entry.version} and starting a new Epoch`}
-                                  disabled={!entry.canSwitch || applyAndNewEpochMutation.isPending}
-                                  onClick={() => setPendingApplyPack(entry)}
-                                  size="xs"
-                                  type="button"
-                                  variant={isActiveInWorkspace ? 'secondary' : 'default'}
+                              {session.worldMode !== 'live' && assemblyQuery.data?.desiredProfile.worldMode !== 'live' ? (
+                                <GuideHoverCard
+                                  align="end"
+                                  focusableChild
+                                  guide={entry.canSwitch
+                                    ? PACK_STATUS_HOVER_GUIDES.applyAndNewEpochEnabled
+                                    : PACK_STATUS_HOVER_GUIDES.applyAndNewEpochDisabled}
+                                  side="top"
+                                  testId={`pack-apply-help-${entry.packId}-${entry.version}`}
+                                  triggerLabel={zh ? `查看应用 ${entry.packId}@${entry.version} 并开启新 Epoch 说明` : `View apply and new Epoch guide for ${entry.packId}@${entry.version}`}
+                                  zh={zh}
                                 >
-                                  <PlayIcon aria-hidden="true" className="size-3" />
-                                  <span>{zh ? '应用并开启新 Epoch' : 'Apply & New Epoch'}</span>
-                                </Button>
-                              </GuideHoverCard>
+                                  <Button
+                                    aria-label={zh
+                                      ? `应用 ${entry.packId}@${entry.version} 并开启新 Epoch`
+                                      : `Apply ${entry.packId}@${entry.version} and start new Epoch`}
+                                    data-agent-confirm={zh
+                                      ? `确认切换数据包 ${entry.packId}@${entry.version} 并热开启新 Epoch`
+                                      : `Confirm switching pack ${entry.packId}@${entry.version} and starting a new Epoch`}
+                                    disabled={!entry.canSwitch || applyAndNewEpochMutation.isPending}
+                                    onClick={() => setPendingApplyPack(entry)}
+                                    size="xs"
+                                    type="button"
+                                    variant={isActiveInWorkspace ? 'secondary' : 'default'}
+                                  >
+                                    <PlayIcon aria-hidden="true" className="size-3" />
+                                    <span>{zh ? '应用并开启新 Epoch' : 'Apply & New Epoch'}</span>
+                                  </Button>
+                                </GuideHoverCard>
+                              ) : null}
                             </div>
                           </div>
                         )
@@ -2170,45 +2172,47 @@ export function ModulesAndPacksSettingsPage({
         </SettingsSection>
       </div>
 
-      {/* Confirm Apply & Start New Epoch Dialog */}
-      <AlertDialog
-        onOpenChange={(open) => {
-          if (!open) setPendingApplyPack(null)
-        }}
-        open={pendingApplyPack !== null}
-        pending={applyAndNewEpochMutation.isPending}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {zh ? '应用数据包并热开启新 Epoch' : 'Apply Pack & Start New Epoch'}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {pendingApplyPack
-                ? (zh
-                    ? `将在 ${workspaceScope} 切换至 ${pendingApplyPack.packId}@${pendingApplyPack.version}，并立即触发新 Epoch 热重置（无需重启服务）。当前 Epoch（${activeEpoch}）的数据与版本绑定保持冻结不变。`
-                    : `Switches ${workspaceScope} to ${pendingApplyPack.packId}@${pendingApplyPack.version} and immediately hot-resets a new Epoch without restarting the server. Current Epoch (${activeEpoch}) stays frozen.`)
-                : ''}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{zh ? '取消' : 'Cancel'}</AlertDialogCancel>
-            <AlertDialogAction
-              data-agent-confirm={zh ? '确认切换数据包并开启新 Epoch' : 'Confirm pack switch and new Epoch'}
-              disabled={applyAndNewEpochMutation.isPending || pendingApplyPack === null}
-              onClick={() => {
-                if (pendingApplyPack !== null) {
-                  applyAndNewEpochMutation.mutate(pendingApplyPack)
-                }
-              }}
-            >
-              {applyAndNewEpochMutation.isPending
-                ? (zh ? '正在应用并开启新 Epoch…' : 'Applying & starting Epoch…')
-                : (zh ? '确认应用并开启新 Epoch' : 'Confirm Apply & New Epoch')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {/* Confirm Apply & Start New Epoch Dialog (sandbox only) */}
+      {session.worldMode !== 'live' && assemblyQuery.data?.desiredProfile.worldMode !== 'live' ? (
+        <AlertDialog
+          onOpenChange={(open) => {
+            if (!open) setPendingApplyPack(null)
+          }}
+          open={pendingApplyPack !== null}
+          pending={applyAndNewEpochMutation.isPending}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {zh ? '应用数据包并热开启新 Epoch' : 'Apply Pack & Start New Epoch'}
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {pendingApplyPack
+                  ? (zh
+                      ? `将在 ${workspaceScope} 切换至 ${pendingApplyPack.packId}@${pendingApplyPack.version}，并立即触发新 Epoch 热重置（无需重启服务）。当前 Epoch（${activeEpoch}）的数据与版本绑定保持冻结不变。`
+                      : `Switches ${workspaceScope} to ${pendingApplyPack.packId}@${pendingApplyPack.version} and immediately hot-resets a new Epoch without restarting the server. Current Epoch (${activeEpoch}) stays frozen.`)
+                  : ''}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{zh ? '取消' : 'Cancel'}</AlertDialogCancel>
+              <AlertDialogAction
+                data-agent-confirm={zh ? '确认切换数据包并开启新 Epoch' : 'Confirm pack switch and new Epoch'}
+                disabled={applyAndNewEpochMutation.isPending || pendingApplyPack === null}
+                onClick={() => {
+                  if (pendingApplyPack !== null) {
+                    applyAndNewEpochMutation.mutate(pendingApplyPack)
+                  }
+                }}
+              >
+                {applyAndNewEpochMutation.isPending
+                  ? (zh ? '正在应用并开启新 Epoch…' : 'Applying & starting Epoch…')
+                  : (zh ? '确认应用并开启新 Epoch' : 'Confirm Apply & New Epoch')}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      ) : null}
 
       {/* Confirm Rollback Dialog */}
       <AlertDialog

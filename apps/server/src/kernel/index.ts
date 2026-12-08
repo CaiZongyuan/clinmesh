@@ -211,6 +211,25 @@ export {
 } from './capability-ports.ts'
 
 export {
+  LIVE_BASELINE_SCENARIO_ID,
+  LIVE_DEFAULT_ADMIN_DEPARTMENT_ID,
+  LIVE_DEFAULT_ADMIN_DEPARTMENT_NAME,
+  LIVE_DEFAULT_ADMIN_LOCATION_ID,
+  LIVE_DEFAULT_HOSPITAL_NAME,
+  LIVE_DEFAULT_HOSPITAL_ORGANIZATION_ID,
+  LIVE_DEFAULT_WORKSPACE_ID,
+  LIVE_DEFAULT_WORKSPACE_NAME,
+  LIVE_PERMANENT_EPOCH,
+  LIVE_PERMANENT_SCENARIO_RUN_ID,
+  LiveWorldInitError,
+  assertValidLiveInitPassword,
+  initializeLiveWorkspaceKernel,
+  type InitializeLiveWorkspaceKernelInput,
+  type InitializeLiveWorkspaceKernelResult,
+  type LiveWorldInitErrorCode,
+} from './live-world.ts'
+
+export {
   CAPABILITY_ACCESS_LEVELS,
   CAPABILITY_PORT_KEYS,
   CAPABILITY_PROVIDERS,

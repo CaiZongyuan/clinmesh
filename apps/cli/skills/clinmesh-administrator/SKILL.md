@@ -1,6 +1,6 @@
 ---
 name: clinmesh-administrator
-description: ClinMesh administrator CLI workflows for laboratory publication, hospital concept mapping proposals and review, fixed PCI patient preparation, and specialist Authored Case Pack preparation. Use for Laboratory Service configuration, terminology mapping queues and review, source or panel filtering, publication status, retries, job inspection, and preparing the fixed synthetic PCI patient or 5-case cardiorenal Authored Case Pack with active Personas; use scenario-data workflows for dynamic synthetic patient generation.
+description: ClinMesh administrator CLI workflows for laboratory publication, hospital concept mapping proposals and review, staff account creation and activation, fixed PCI patient preparation, and specialist Authored Case Pack preparation. Use for Laboratory Service configuration, terminology mapping queues and review, workspace staff onboarding, source or panel filtering, publication status, retries, job inspection, and preparing the fixed synthetic PCI patient or 5-case cardiorenal Authored Case Pack with active Personas; use scenario-data workflows for dynamic synthetic patient generation.
 ---
 
 # ClinMesh Administrator
@@ -127,3 +127,18 @@ clinmesh data remote discover <remote-id> --profile <name>
 ```
 
 数据包激活、切换与回滚严格遵循 **Epoch 版本冻结（Epoch Version Freeze）**：工作空间级切换仅记录为下次新 `Epoch` 生效（`effectiveFor: "next-epoch"`），绝不改写已激活或历史 `Epoch` 的快照与绑定；直接修改 `epoch:*` 作用域会返回 `EPOCH_BINDING_IMMUTABLE`。`pack push` 强制执行两区隐私隔离：含 `controlled-deidentified` 分类（或 `origin: deidentified-real` / `redistribution: false`）的病例包仅允许推送到 `private` 远程仓，推送到 `public` 远程仓会被拒绝并返回 `REMOTE_VISIBILITY_VIOLATION`。`pack export` 与 `pack import` 仅操作已校验的 `clinmesh.pack.v1` 内容寻址包（含 `manifest.json`、`checksums.json` 与去标识声明校验）；只读 `--pack-dir` 与 `--bundle-dir` 仅允许位于工作空间 `data/` 或运行时 `.data/` 根目录下，而 `pack export` 的 `--output-dir` 必须指向运行时 `.data/` 下的专用导出子目录（禁止指向 Zone 1 `data/`、`.data/` 根目录或 `packs/`、`blobs/`、`lake/` 等受保护存储目录），越界或重叠路径返回 `INVALID_PATH`。
+
+## 职工账号与一次性激活码（`identity.staff-account.*`）
+
+管理员可在 `sandbox` 与 `live` 两个世界通过统一入口查询工作空间职工清单、可选科室与病区，并为新职工创建账号与岗位绑定：
+
+```bash
+clinmesh admin staff-accounts list
+clinmesh admin staff-accounts create --input @staff-account.json --idempotency-key <key>
+clinmesh command receipt get --operation-id identity.staff-account.create --idempotency-key <key>
+```
+
+- `identity.staff-account.list`（`GET /api/his/v1/identity/staff-accounts`）为只读查询，返回当前医院本级机构、所有可选科室与病区以及职工激活状态。
+- `identity.staff-account.create`（`POST /api/his/v1/identity/staff-accounts`）在 `hisOperationCatalog` 中为 `risk: 'high-risk-write'`、`roles: ['administrator']`、`identities: ['human']`、`worlds: ['sandbox', 'live']`：**仅允许人类管理员执行，严禁任何 Agent 调用（含 `sandbox` 下的 `evaluation` 授权，CLI 本地预检以退出码 `3`、服务端授权签发与网关均以 `403 OPERATION_IDENTITY_NOT_ALLOWED` 拒绝）**；人类 CLI 执行必须显式传 `--yes`。
+- 所有岗位均必选所属科室 `departmentId`（选择医院本级机构表示“全院出诊”，支持在同一请求中配置多条岗位行以支持多科室执业）；住院医生（`inpatient-doctor`）与病区护士（`ward-nurse`）必选所属病区 `wardId`（缺省分别返回 `400 STAFF_DEPARTMENT_REQUIRED` / `400 STAFF_WARD_REQUIRED`）。
+- 创建成功响应仅一次返回 24 小时有效、单次消费的一次性激活码（系统不存储明文激活码，仅在 `verification` 表保存 SHA-256 哈希，回执与日志均不含明文激活码）。管理员将激活码交付职工后，由职工本人访问 `/activate` 自行设置至少 12 位密码（不设字符类别限制）完成激活；激活成功时原子删除哈希记录，重放返回 `400 ACTIVATION_CODE_INVALID`，超时返回 `410 ACTIVATION_CODE_EXPIRED`。

@@ -9,8 +9,13 @@ export {
 } from './domain/system-principals.ts'
 export {
   IdentityService,
+  countIdentityUsers,
+  hasActiveWorkspaceAdministrator,
+  provisionInitialAdministratorAccount,
   provisionWorkspaceDiagnosticSystemActors,
   type IdentityServiceOptions,
+  type ProvisionInitialAdministratorAccountInput,
+  type ProvisionedInitialAdministrator,
 } from './application/identity-service.ts'
 export {
   createInternalStaffIdentityProvider,

@@ -20,6 +20,7 @@ import {
   PillIcon,
   ReceiptTextIcon,
   StethoscopeIcon,
+  UsersIcon,
 } from 'lucide-react'
 
 export type WorkspaceTheme = 'system' | 'light' | 'dark'
@@ -51,6 +52,7 @@ export const settingsRoutes = [
   { key: 'modelsProvider', path: '/settings/models', icon: CpuIcon },
   { key: 'modelUsage', path: '/settings/model-usage', icon: ChartNoAxesCombinedIcon },
   { key: 'modulesAndPacks', path: '/settings/modules', icon: BlocksIcon },
+  { key: 'staffAccounts', path: '/settings/staff', icon: UsersIcon },
   { key: 'artifactRemotes', path: '/settings/remotes', icon: CloudUploadIcon },
   ...(import.meta.env.DEV
     ? ([
@@ -91,4 +93,15 @@ export const roleSections: Record<SessionContext['actor']['roleCode'], Workspace
   pharmacist: 'pharmacy',
   registrar: 'registration',
   'triage-nurse': 'triage',
+}
+
+export function resolveRoleHomePath(
+  roleCode: SessionContext['actor']['roleCode'],
+  worldMode?: SessionContext['worldMode'],
+): string {
+  if (worldMode === 'live' && roleCode === 'administrator') {
+    return '/settings/staff'
+  }
+  const roleSection = roleSections[roleCode]
+  return workspaceRoutes.find(route => route.key === roleSection)?.path ?? '/'
 }

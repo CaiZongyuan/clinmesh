@@ -5,7 +5,12 @@ import { z } from 'zod'
 import { modelUsagePolicyConfigSchema, type ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import { modelPricingConfigSchema, type ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import { sambertVoiceIdSchema, type SambertVoiceId } from '@clinmesh/contracts/voice'
-import type { TelemetryLogLevel } from './kernel/index.ts'
+import {
+  RuntimeAssemblyStore,
+  WorldModeBootError,
+  type ModuleWorld,
+  type TelemetryLogLevel,
+} from './kernel/index.ts'
 import type { GuidelineDeploymentPolicy } from './modules/cds/index.ts'
 import type { ReferenceDatabaseVerifyMode } from './infrastructure/sqlite/reference-database.ts'
 import { isInMemorySqlitePath } from './infrastructure/sqlite/database.ts'
@@ -63,7 +68,8 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_GUIDELINE_NON_COMMERCIAL_USE: guidelineNonCommercialUseSchema,
   CLINMESH_GUIDELINE_DEPLOYMENT_POLICY: guidelineDeploymentPolicySchema,
   CLINMESH_GUIDELINE_LOCAL_EVALUATION: guidelineLocalEvaluationSchema,
-  CLINMESH_DEMO_PASSWORD: z.string().min(12),
+  CLINMESH_DEMO_PASSWORD: z.string().optional(),
+  CLINMESH_RUNTIME_ASSEMBLY_PATH: z.string().trim().min(1).optional(),
   CLINMESH_DRG_RULES_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_DRG_RULES_REVIEW_PATH: z.string().trim().min(1).optional(),
   CLINMESH_HOST: z.string().trim().min(1).default('127.0.0.1'),
@@ -220,7 +226,8 @@ export interface ServerConfig {
   guidelineNonCommercialUse: boolean
   guidelineDeploymentPolicy: GuidelineDeploymentPolicy
   guidelineLocalEvaluation: boolean
-  demoPassword: string
+  demoPassword?: string
+  runtimeAssemblyPath?: string
   drgRulesDirectory?: string
   drgRulesReviewPath?: string
   hostname: string
@@ -327,6 +334,7 @@ export function readServerEnvironment(
     'CLINMESH_PATHOLOGY_ASSET_DIRECTORY',
     'CLINMESH_PATHOLOGY_CATALOG_DIRECTORY',
     'CLINMESH_REFERENCE_DATABASE_PATH',
+    'CLINMESH_RUNTIME_ASSEMBLY_PATH',
     'CLINMESH_VOICE_ENV_FILE',
     'CLINMESH_WEB_ROOT',
   ] as const) {
@@ -339,11 +347,45 @@ export function readServerEnvironment(
   return fromFile
 }
 
+function resolveConfiguredWorldMode(
+  parsed: z.infer<typeof serverEnvironmentSchema>,
+  startDirectory: string,
+  explicitWorldMode: ModuleWorld | undefined,
+): ModuleWorld {
+  if (explicitWorldMode !== undefined) return explicitWorldMode
+  const assemblyPath = parsed.CLINMESH_RUNTIME_ASSEMBLY_PATH !== undefined
+    ? resolve(startDirectory, parsed.CLINMESH_RUNTIME_ASSEMBLY_PATH)
+    : join(dirname(resolve(startDirectory, parsed.CLINMESH_DATABASE_PATH)), 'runtime-assembly.json')
+  if (!existsSync(assemblyPath)) return 'sandbox'
+  const profile = new RuntimeAssemblyStore({ filePath: assemblyPath }).read()
+  return profile?.worldMode ?? 'sandbox'
+}
+
 export function readServerConfig(
   environment: NodeJS.ProcessEnv,
   startDirectory: string = process.cwd(),
+  options: { readonly worldMode?: ModuleWorld } = {},
 ): ServerConfig {
   const parsed = serverEnvironmentSchema.parse(environment)
+  const worldMode = resolveConfiguredWorldMode(parsed, startDirectory, options.worldMode)
+  let demoPassword: string | undefined
+  if (worldMode === 'live') {
+    if (
+      Object.prototype.hasOwnProperty.call(environment, 'CLINMESH_DEMO_PASSWORD')
+      && environment.CLINMESH_DEMO_PASSWORD !== undefined
+    ) {
+      throw new WorldModeBootError(
+        'LIVE_DEMO_PASSWORD_FORBIDDEN',
+        '真实世界（live）禁止配置 CLINMESH_DEMO_PASSWORD 环境变量',
+        {
+          configuredWorldMode: 'live',
+          databaseWorldModes: [],
+        },
+      )
+    }
+  } else {
+    demoPassword = z.string().min(12).parse(parsed.CLINMESH_DEMO_PASSWORD)
+  }
   const referenceReleaseId = parsed.CLINMESH_REFERENCE_RELEASE_ID
     ?? findWorkspaceLockedReferenceReleaseId(startDirectory)
   const authBaseUrl = parsed.CLINMESH_PUBLIC_ORIGIN
@@ -409,7 +451,10 @@ export function readServerConfig(
     guidelineNonCommercialUse: parsed.CLINMESH_GUIDELINE_NON_COMMERCIAL_USE,
     guidelineDeploymentPolicy: parsed.CLINMESH_GUIDELINE_DEPLOYMENT_POLICY,
     guidelineLocalEvaluation: parsed.CLINMESH_GUIDELINE_LOCAL_EVALUATION,
-    demoPassword: parsed.CLINMESH_DEMO_PASSWORD,
+    ...(demoPassword === undefined ? {} : { demoPassword }),
+    ...(parsed.CLINMESH_RUNTIME_ASSEMBLY_PATH === undefined ? {} : {
+      runtimeAssemblyPath: parsed.CLINMESH_RUNTIME_ASSEMBLY_PATH,
+    }),
     ...(parsed.CLINMESH_DRG_RULES_DIRECTORY === undefined ? {} : {
       drgRulesDirectory: parsed.CLINMESH_DRG_RULES_DIRECTORY,
       drgRulesReviewPath: parsed.CLINMESH_DRG_RULES_REVIEW_PATH!,

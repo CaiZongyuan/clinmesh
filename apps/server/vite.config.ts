@@ -18,6 +18,7 @@ export default defineConfig({
       ],
       input: {
         'database-cli': 'src/database-cli.ts',
+        'live-init-cli': 'src/live-init-cli.ts',
         'drg-reference-sync': 'src/drg-reference-sync.ts',
         'guideline-prepare': 'src/guideline-prepare.ts',
         'guideline-package': 'src/guideline-package.ts',

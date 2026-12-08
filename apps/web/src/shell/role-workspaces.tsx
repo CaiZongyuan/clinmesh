@@ -33,6 +33,9 @@ export function RoleWorkspace({ activeSection, locale, session }: RoleWorkspaceP
     return <InpatientWorkspace session={session} locale={locale} />
   }
   if (session.actor.roleCode === 'administrator' && activeSection === 'scenarioData') {
+    if (session.worldMode === 'live') {
+      return <div />
+    }
     return <ScenarioDataWorkspace locale={locale} session={session} />
   }
   if (

@@ -11,10 +11,16 @@ import {
 import { z } from 'zod'
 import type { ActorContext, ClinMeshDatabase } from '../../../kernel/index.ts'
 import {
+  STAFF_ACTIVATION_IDENTIFIER_PREFIX,
   getOperationCatalogIndex,
   isOperationAuthorizedForActor,
   resolveIndexedOperation,
+  staffActivationIdentifier,
 } from '../domain/accounts.ts'
+import {
+  BETTER_AUTH_CREDENTIAL_PROVIDER_ID,
+  BETTER_AUTH_LOCAL_CREDENTIAL_ISSUER,
+} from './prehashed-demo-accounts.ts'
 import { DIAGNOSTIC_SYSTEM_PRINCIPALS } from '../domain/system-principals.ts'
 
 const agentClientRowSchema = z.object({
@@ -132,6 +138,70 @@ const userIdRowSchema = z.object({
 const countRowSchema = z.object({
   count: z.number().int().nonnegative(),
 })
+
+const staffActivationPayloadSchema = z.object({
+  kind: z.literal('staff-activation'),
+  userId: z.string().min(1),
+  workspaceId: z.string().min(1),
+  actorId: z.string().min(1),
+  membershipId: z.string().min(1),
+  practitionerId: z.string().min(1),
+}).strict()
+
+export type StaffActivationPayload = z.infer<typeof staffActivationPayloadSchema>
+
+const verificationRowSchema = z.object({
+  id: z.string().min(1),
+  value: z.string().min(1),
+  expires_at: z.number().int(),
+})
+
+const staffUserEmailRowSchema = z.object({
+  id: z.string().min(1),
+  email: z.string().min(1),
+  name: z.string().min(1),
+})
+
+const workspaceStaffRoleListRowSchema = z.object({
+  user_id: z.string().min(1),
+  actor_id: z.string().min(1),
+  email: z.string().min(1),
+  user_name: z.string().min(1),
+  membership_status: z.enum(['active', 'suspended']),
+  membership_created_at: z.string().min(1),
+  has_password: z.number().int(),
+  practitioner_id: z.string().min(1),
+  practitioner_role_id: z.string().min(1),
+  role_code: roleCodeSchema,
+  organization_id: z.string().min(1),
+  location_id: z.string().min(1),
+  is_delegated_admin_grant: z.number().int(),
+})
+
+export type WorkspaceStaffRoleListRow = z.infer<typeof workspaceStaffRoleListRowSchema>
+
+export interface StaffActivationRecord {
+  readonly id: string
+  readonly expiresAtMs: number
+  readonly payload: StaffActivationPayload
+}
+
+export type RedeemStaffActivationResult =
+  | { readonly status: 'invalid' }
+  | { readonly status: 'expired' }
+  | {
+      readonly status: 'activated'
+      readonly userId: string
+      readonly workspaceId: string
+      readonly email: string
+      readonly displayName: string
+      readonly roles: ReadonlyArray<{
+        readonly practitionerRoleId: string
+        readonly roleCode: z.infer<typeof roleCodeSchema>
+        readonly departmentId: string
+        readonly locationId: string
+      }>
+    }
 
 /**
  * Infrastructure SQLite repository for `identity`-owned tables ONLY.
@@ -475,10 +545,395 @@ export class IdentityRepository {
   findUserIdByEmail(email: string): string | undefined {
     const row = userIdRowSchema.optional().parse(
       this.#database.driver.prepare(
-        'SELECT id FROM user WHERE email = ?',
+        'SELECT id FROM user WHERE LOWER(email) = LOWER(?)',
       ).get(email),
     )
     return row?.id
+  }
+
+  hasActiveAdministrator(workspaceId: string): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1
+      FROM workspace_membership AS membership
+      JOIN workspace_actor AS actor
+        ON actor.workspace_id = membership.workspace_id
+       AND actor.actor_id = membership.actor_id
+       AND actor.kind = 'human'
+       AND actor.status = 'active'
+      JOIN user AS u
+        ON u.id = membership.user_id
+      JOIN account AS acct
+        ON acct.user_id = u.id
+       AND acct.provider_id = ?
+       AND acct.password IS NOT NULL
+       AND LENGTH(acct.password) > 0
+      JOIN membership_practitioner_role AS granted
+        ON granted.workspace_id = membership.workspace_id
+       AND granted.membership_id = membership.membership_id
+      JOIN practitioner_role_binding AS role
+        ON role.workspace_id = granted.workspace_id
+       AND role.practitioner_role_id = granted.practitioner_role_id
+       AND role.role_code = 'administrator'
+       AND role.active = 1
+      WHERE membership.workspace_id = ?
+        AND membership.status = 'active'
+      LIMIT 1
+    `).get(BETTER_AUTH_CREDENTIAL_PROVIDER_ID, workspaceId) !== undefined
+  }
+
+  createInitialAdministratorAccount(input: {
+    readonly accountRowId: string
+    readonly actorId: string
+    readonly createdAtIso: string
+    readonly displayName: string
+    readonly email: string
+    readonly locationId: string
+    readonly membershipId: string
+    readonly nowMs: number
+    readonly organizationId: string
+    readonly passwordHash: string
+    readonly practitionerId: string
+    readonly practitionerRoleId: string
+    readonly userId: string
+    readonly workspaceId: string
+  }): void {
+    this.#inWriteTransaction(() => {
+      this.#database.driver.prepare(`
+        INSERT INTO user (
+          id, name, email, email_verified, image, created_at, updated_at
+        ) VALUES (?, ?, ?, 1, NULL, ?, ?)
+      `).run(
+        input.userId,
+        input.displayName,
+        input.email.toLowerCase(),
+        input.nowMs,
+        input.nowMs,
+      )
+      this.#database.driver.prepare(`
+        INSERT INTO account (
+          id, issuer, account_id, provider_id, user_id, password, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        input.accountRowId,
+        BETTER_AUTH_LOCAL_CREDENTIAL_ISSUER,
+        input.userId,
+        BETTER_AUTH_CREDENTIAL_PROVIDER_ID,
+        input.userId,
+        input.passwordHash,
+        input.nowMs,
+        input.nowMs,
+      )
+      this.#database.driver.prepare(`
+        INSERT INTO practitioner_role_binding (
+          workspace_id, practitioner_role_id, practitioner_id, role_code,
+          organization_id, location_id, active
+        ) VALUES (?, ?, ?, 'administrator', ?, ?, 1)
+      `).run(
+        input.workspaceId,
+        input.practitionerRoleId,
+        input.practitionerId,
+        input.organizationId,
+        input.locationId,
+      )
+      this.#database.driver.prepare(`
+        INSERT INTO workspace_membership (
+          membership_id, workspace_id, user_id, actor_id, status, created_at
+        ) VALUES (?, ?, ?, ?, 'active', ?)
+      `).run(
+        input.membershipId,
+        input.workspaceId,
+        input.userId,
+        input.actorId,
+        input.createdAtIso,
+      )
+      this.#database.driver.prepare(`
+        INSERT INTO membership_practitioner_role (
+          membership_id, workspace_id, practitioner_role_id
+        ) VALUES (?, ?, ?)
+      `).run(
+        input.membershipId,
+        input.workspaceId,
+        input.practitionerRoleId,
+      )
+    })
+  }
+
+  createStaffAccountWithActivation(input: {
+    readonly accountRowId: string
+    readonly activationCodeHash: string
+    readonly activationExpiresAtMs: number
+    readonly actorId: string
+    readonly createdAtIso: string
+    readonly displayName: string
+    readonly email: string
+    readonly membershipId: string
+    readonly nowMs: number
+    readonly practitionerId: string
+    readonly roles: ReadonlyArray<{
+      readonly locationId: string
+      readonly organizationId: string
+      readonly practitionerRoleId: string
+      readonly roleCode: z.infer<typeof roleCodeSchema>
+    }>
+    readonly userId: string
+    readonly verificationId: string
+    readonly workspaceId: string
+  }): void {
+    this.#inWriteTransaction(() => {
+      this.#database.driver.prepare(`
+        INSERT INTO user (
+          id, name, email, email_verified, image, created_at, updated_at
+        ) VALUES (?, ?, ?, 0, NULL, ?, ?)
+      `).run(
+        input.userId,
+        input.displayName,
+        input.email.toLowerCase(),
+        input.nowMs,
+        input.nowMs,
+      )
+      this.#database.driver.prepare(`
+        INSERT INTO account (
+          id, issuer, account_id, provider_id, user_id, password, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
+      `).run(
+        input.accountRowId,
+        BETTER_AUTH_LOCAL_CREDENTIAL_ISSUER,
+        input.userId,
+        BETTER_AUTH_CREDENTIAL_PROVIDER_ID,
+        input.userId,
+        input.nowMs,
+        input.nowMs,
+      )
+      this.#database.driver.prepare(`
+        INSERT INTO workspace_membership (
+          membership_id, workspace_id, user_id, actor_id, status, created_at
+        ) VALUES (?, ?, ?, ?, 'active', ?)
+      `).run(
+        input.membershipId,
+        input.workspaceId,
+        input.userId,
+        input.actorId,
+        input.createdAtIso,
+      )
+      const insertRoleBinding = this.#database.driver.prepare(`
+        INSERT INTO practitioner_role_binding (
+          workspace_id, practitioner_role_id, practitioner_id, role_code,
+          organization_id, location_id, active
+        ) VALUES (?, ?, ?, ?, ?, ?, 1)
+      `)
+      const insertMembershipRole = this.#database.driver.prepare(`
+        INSERT INTO membership_practitioner_role (
+          membership_id, workspace_id, practitioner_role_id
+        ) VALUES (?, ?, ?)
+      `)
+      for (const role of input.roles) {
+        insertRoleBinding.run(
+          input.workspaceId,
+          role.practitionerRoleId,
+          input.practitionerId,
+          role.roleCode,
+          role.organizationId,
+          role.locationId,
+        )
+        insertMembershipRole.run(
+          input.membershipId,
+          input.workspaceId,
+          role.practitionerRoleId,
+        )
+      }
+      const payload: StaffActivationPayload = {
+        kind: 'staff-activation',
+        userId: input.userId,
+        workspaceId: input.workspaceId,
+        actorId: input.actorId,
+        membershipId: input.membershipId,
+        practitionerId: input.practitionerId,
+      }
+      this.#database.driver.prepare(`
+        INSERT INTO verification (
+          id, identifier, value, expires_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+      `).run(
+        input.verificationId,
+        staffActivationIdentifier(input.activationCodeHash),
+        JSON.stringify(payload),
+        input.activationExpiresAtMs,
+        input.nowMs,
+        input.nowMs,
+      )
+    })
+  }
+
+  findStaffActivationRecord(codeHash: string): StaffActivationRecord | undefined {
+    const row = verificationRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT id, value, expires_at
+        FROM verification
+        WHERE identifier = ?
+        LIMIT 1
+      `).get(staffActivationIdentifier(codeHash)),
+    )
+    if (row === undefined) return undefined
+    const parsed = staffActivationPayloadSchema.safeParse(JSON.parse(row.value))
+    if (!parsed.success) return undefined
+    return {
+      id: row.id,
+      expiresAtMs: row.expires_at,
+      payload: parsed.data,
+    }
+  }
+
+  redeemStaffActivationAtomically(input: {
+    readonly codeHash: string
+    readonly nowMs: number
+    readonly passwordHash: string
+  }): RedeemStaffActivationResult {
+    return this.#inWriteTransaction(() => {
+      const identifier = staffActivationIdentifier(input.codeHash)
+      const deletedRow = verificationRowSchema.optional().parse(
+        this.#database.driver.prepare(`
+          DELETE FROM verification
+          WHERE identifier = ? AND expires_at > ?
+          RETURNING id, value, expires_at
+        `).get(identifier, input.nowMs),
+      )
+      if (deletedRow === undefined) {
+        const expiredRow = verificationRowSchema.optional().parse(
+          this.#database.driver.prepare(`
+            SELECT id, value, expires_at
+            FROM verification
+            WHERE identifier = ?
+            LIMIT 1
+          `).get(identifier),
+        )
+        if (expiredRow !== undefined) {
+          return { status: 'expired' }
+        }
+        return { status: 'invalid' }
+      }
+      const payload = staffActivationPayloadSchema.parse(JSON.parse(deletedRow.value))
+      const accountUpdate = this.#database.driver.prepare(`
+        UPDATE account
+        SET password = ?, updated_at = ?
+        WHERE user_id = ? AND provider_id = ?
+      `).run(
+        input.passwordHash,
+        input.nowMs,
+        payload.userId,
+        BETTER_AUTH_CREDENTIAL_PROVIDER_ID,
+      )
+      if (accountUpdate.changes !== 1) {
+        throw new Error(`Credential account missing for user ${payload.userId}`)
+      }
+      this.#database.driver.prepare(`
+        UPDATE user
+        SET email_verified = 1, updated_at = ?
+        WHERE id = ?
+      `).run(input.nowMs, payload.userId)
+      const userRow = staffUserEmailRowSchema.parse(
+        this.#database.driver.prepare(`
+          SELECT id, email, name
+          FROM user
+          WHERE id = ?
+        `).get(payload.userId),
+      )
+      const roles = this.listMembershipRolesForUser(payload.userId)
+        .filter(role => role.workspace_id === payload.workspaceId)
+        .map(role => ({
+          practitionerRoleId: role.practitioner_role_id,
+          roleCode: role.role_code,
+          departmentId: role.organization_id,
+          locationId: role.location_id,
+        }))
+      return {
+        status: 'activated',
+        userId: userRow.id,
+        workspaceId: payload.workspaceId,
+        email: userRow.email,
+        displayName: userRow.name,
+        roles,
+      }
+    })
+  }
+
+  listWorkspaceStaffAccountRows(
+    workspaceId: string,
+    nowMs: number,
+  ): {
+    readonly rows: readonly WorkspaceStaffRoleListRow[]
+    readonly pendingActivationByUserId: ReadonlyMap<string, string>
+  } {
+    const rows = z.array(workspaceStaffRoleListRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT
+          membership.user_id,
+          membership.actor_id,
+          u.email,
+          u.name AS user_name,
+          membership.status AS membership_status,
+          membership.created_at AS membership_created_at,
+          CASE WHEN acct.password IS NOT NULL AND LENGTH(acct.password) > 0 THEN 1 ELSE 0 END AS has_password,
+          role.practitioner_id,
+          role.practitioner_role_id,
+          role.role_code,
+          role.organization_id,
+          role.location_id,
+          EXISTS (
+            SELECT 1
+            FROM membership_practitioner_role AS admin_granted
+            JOIN practitioner_role_binding AS admin_role
+              ON admin_role.workspace_id = admin_granted.workspace_id
+             AND admin_role.practitioner_role_id = admin_granted.practitioner_role_id
+            WHERE admin_granted.workspace_id = membership.workspace_id
+              AND admin_granted.membership_id = membership.membership_id
+              AND admin_role.role_code = 'administrator'
+              AND admin_role.practitioner_id != role.practitioner_id
+          ) AS is_delegated_admin_grant
+        FROM workspace_membership AS membership
+        JOIN workspace_actor AS actor
+          ON actor.workspace_id = membership.workspace_id
+         AND actor.actor_id = membership.actor_id
+         AND actor.kind = 'human'
+        JOIN user AS u
+          ON u.id = membership.user_id
+        LEFT JOIN account AS acct
+          ON acct.user_id = u.id
+         AND acct.provider_id = ?
+        JOIN membership_practitioner_role AS granted
+          ON granted.workspace_id = membership.workspace_id
+         AND granted.membership_id = membership.membership_id
+        JOIN practitioner_role_binding AS role
+          ON role.workspace_id = granted.workspace_id
+         AND role.practitioner_role_id = granted.practitioner_role_id
+         AND role.active = 1
+        WHERE membership.workspace_id = ?
+        ORDER BY membership.created_at ASC, u.email ASC, role.practitioner_role_id ASC
+      `).all(BETTER_AUTH_CREDENTIAL_PROVIDER_ID, workspaceId),
+    )
+
+    const pendingRows = z.array(verificationRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT id, value, expires_at
+        FROM verification
+        WHERE identifier LIKE ? AND expires_at > ?
+      `).all(`${STAFF_ACTIVATION_IDENTIFIER_PREFIX}%`, nowMs),
+    )
+    const pendingActivationByUserId = new Map<string, string>()
+    for (const pending of pendingRows) {
+      try {
+        const parsed = staffActivationPayloadSchema.safeParse(JSON.parse(pending.value))
+        if (!parsed.success || parsed.data.workspaceId !== workspaceId) continue
+        const expiresAtIso = new Date(pending.expires_at).toISOString()
+        const existing = pendingActivationByUserId.get(parsed.data.userId)
+        if (existing === undefined || expiresAtIso > existing) {
+          pendingActivationByUserId.set(parsed.data.userId, expiresAtIso)
+        }
+      } catch {
+        // 忽略非 JSON 或非职工激活格式的历史记录。
+      }
+    }
+
+    return { rows, pendingActivationByUserId }
   }
 
   #inWriteTransaction<T>(work: (abort: () => void) => T): T {

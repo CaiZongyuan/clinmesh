@@ -250,17 +250,22 @@ export function createHospitalCatalogModule(options: HospitalCatalogModuleOption
           }
         },
         start(startContext) {
+          // 真实世界（live）严禁执行任何合成医院机构、地点、执业资源或合成基线目录引导。
+          if (startContext.worldMode !== 'sandbox') return
           if (startContext.bootedModules.includes('case-simulation')) return
           if (isInjectedHospitalCatalogOptions(options) || options.bootstrapSliceBaseline !== true) return
           if (context.unitOfWork === undefined || catalogRepository === undefined) return
           const { database, fhir: rootFhir, workspaces } = context.unitOfWork
           const fhir = rootFhir.forModule('hospital-catalog')
-          const workspaceId = 'workspace-demo'
-          const wsState = workspaces.getWorkspaceState(workspaceId)
-          if (wsState === undefined || wsState.activeEpoch === null) return
-          const epoch = wsState.activeEpoch
           const clockState = new SqliteEpochClockStateStore(database)
-          if (!clockState.hasEpochState(workspaceId, epoch)) {
+          const sandboxWorkspaces = workspaces
+            .listActiveWorkspaces()
+            .filter(ws => workspaces.getWorkspaceState(ws.workspaceId)?.worldMode === 'sandbox')
+          if (sandboxWorkspaces.length === 0) return
+
+          for (const current of sandboxWorkspaces) {
+            const { workspaceId, epoch } = current
+            if (clockState.hasEpochState(workspaceId, epoch)) continue
             const virtualTime = (options.now ?? (() => new Date()))().toISOString()
             const scenarioRunId = workspaces.getActiveScenarioRunId(workspaceId, epoch) ?? 'scenario-run-1'
             const baseline = hospitalPackService.createBaselineForWorkspace(

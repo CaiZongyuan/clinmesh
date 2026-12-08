@@ -5,6 +5,7 @@ import { prescriptionConflictReasonSchema } from '@clinmesh/contracts/his'
 import { excludedHisRoutes, getHisOperation, hisOperationErrorSchema, listHisOperations } from '@clinmesh/contracts/his-operations'
 import { type Command, type Option } from 'commander'
 import { createCliProgram } from '../src/cli.ts'
+import { CliProblem, assertCliOperationPolicy } from '../src/operation-policy.ts'
 
 async function readFile(path: string, encoding: 'utf8') {
   return (await readTextFile(path, encoding)).replaceAll('\r\n', '\n')
@@ -1668,4 +1669,57 @@ it('documents mode: propose and the 5 hospital concept mapping operations across
   expect(adminSkill).toContain('CONCEPT_MAPPING_REVIEW_HUMAN_ONLY')
   expect(adminSkill).toContain('external-sync')
   expect(inpatientSkill).toContain('已批准的精确（`exact`）术语映射')
+})
+
+it('documents identity.staff-account.* under clinmesh-administrator and blocks all Agent calls (including sandbox evaluation Grants)', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const adminSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+
+  const listOp = getHisOperation('identity.staff-account.list')
+  expect(listOp.http).toMatchObject({ method: 'GET', path: '/api/his/v1/identity/staff-accounts' })
+  expect(listOp.risk).toBe('read')
+  expect(listOp.roles).toEqual(['administrator'])
+  expect(listOp.worlds).toEqual(['sandbox', 'live'])
+  expect(listOp.skill).toBe('clinmesh-administrator')
+  expect(listOp.ownerModule).toBe('identity')
+
+  const createOp = getHisOperation('identity.staff-account.create')
+  expect(createOp.http).toMatchObject({ method: 'POST', path: '/api/his/v1/identity/staff-accounts' })
+  expect(createOp.risk).toBe('high-risk-write')
+  expect(createOp.roles).toEqual(['administrator'])
+  expect(createOp.identities).toEqual(['human'])
+  expect(createOp.worlds).toEqual(['sandbox', 'live'])
+  expect(createOp.skill).toBe('clinmesh-administrator')
+  expect(createOp.ownerModule).toBe('identity')
+
+  const listLine = commandLines(adminSkill).find(line => line.startsWith('clinmesh admin staff-accounts list'))
+  expect(listLine).toBeDefined()
+  expect(inspectExample(program, listLine!).operation?.id).toBe('identity.staff-account.list')
+
+  const createLine = commandLines(adminSkill).find(line => line.startsWith('clinmesh admin staff-accounts create'))
+  expect(createLine).toBeDefined()
+  expect(inspectExample(program, createLine!).operation?.id).toBe('identity.staff-account.create')
+
+  expect(adminSkill).toContain('/api/his/v1/identity/staff-accounts')
+  expect(adminSkill).toContain('/activate')
+  expect(adminSkill).toContain('SHA-256')
+
+  // Even an explicit sandbox evaluation Grant MUST be rejected locally by CLI policy at exit code 3.
+  for (const purpose of ['assist', 'evaluation'] as const) {
+    let caught: unknown
+    try {
+      assertCliOperationPolicy({
+        authMode: 'agent',
+        grantOperationIds: ['identity.staff-account.create'],
+        grantPurpose: purpose,
+        operation: createOp,
+        worldMode: 'sandbox',
+      })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(CliProblem)
+    expect((caught as CliProblem).exitCode).toBe(3)
+    expect((caught as CliProblem).problem.code).toBe('OPERATION_IDENTITY_NOT_ALLOWED')
+  }
 })

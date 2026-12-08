@@ -2,6 +2,10 @@ import {
   createAgentCapabilityGrantInputSchema,
   createAgentClientInputSchema,
 } from '@clinmesh/contracts/agent'
+import {
+  createStaffAccountRequestSchema,
+  staffActivationCompleteInputSchema,
+} from '@clinmesh/contracts/staff-accounts'
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
 import {
@@ -19,6 +23,27 @@ import {
   requestIdempotencyKey,
 } from '../../../http/http-helpers.ts'
 import { IdentityError, type IdentityPort } from '../ports.ts'
+
+function staffAccountValidationErrorResponse(context: Context, error: z.ZodError) {
+  for (const issue of error.issues) {
+    if (issue.message.startsWith('STAFF_WARD_REQUIRED')) {
+      return context.json(
+        apiErrorBody(context, 'STAFF_WARD_REQUIRED', '住院医生与病区护士岗位必须选定所属病区'),
+        400,
+      )
+    }
+    if (
+      issue.message.startsWith('STAFF_DEPARTMENT_REQUIRED')
+      || issue.path.at(-1) === 'departmentId'
+    ) {
+      return context.json(
+        apiErrorBody(context, 'STAFF_DEPARTMENT_REQUIRED', '所有岗位均必须选定所属科室或医院本级机构'),
+        400,
+      )
+    }
+  }
+  return invalidInputResponse(context)
+}
 
 function identityErrorResponse(context: Context, error: unknown) {
   if (error instanceof SyntaxError || error instanceof z.ZodError) {
@@ -171,6 +196,42 @@ export function createIdentityRouter(deps: { readonly identity: IdentityPort }):
   router.get('/api/agent/v1/context', async (context) => {
     try {
       return context.json(await identity.resolveAgentCapabilityContext(context.req.raw.headers))
+    } catch (error) {
+      return identityErrorResponse(context, error)
+    }
+  })
+
+  router.get('/api/his/v1/identity/staff-accounts', async (context) => {
+    try {
+      return context.json(await identity.listStaffAccounts(context.req.raw.headers))
+    } catch (error) {
+      return identityErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/identity/staff-accounts', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      await identity.resolveActorContext(context.req.raw.headers, 'identity.staff-account.create')
+      const body = createStaffAccountRequestSchema.parse(await context.req.json())
+      return context.json(await identity.createStaffAccount(
+        context.req.raw.headers,
+        body.input,
+        requestIdempotencyKey(context),
+      ))
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return staffAccountValidationErrorResponse(context, error)
+      }
+      return identityErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/auth/staff-activation/complete', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const input = staffActivationCompleteInputSchema.parse(await context.req.json())
+      return context.json(await identity.completeStaffActivation(context.req.raw.headers, input))
     } catch (error) {
       return identityErrorResponse(context, error)
     }

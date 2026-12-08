@@ -221,6 +221,7 @@ export interface DataGovernanceServiceOptions extends DataFoundationAdapterOptio
   readonly initialEnabledModules?: readonly ClinMeshModuleId[]
   readonly initialWorldMode?: ModuleWorld
   readonly isPluginInstalled?: ((id: ClinMeshModuleId) => boolean) | undefined
+  readonly workspaceId?: string
   readonly onSupervisedRestart?: SupervisedRestartHandler
   /** When `false` (e.g. explicit slice boot), keeps the seeded initial profile in memory without persisting it to disk. */
   readonly persistInitialProfile?: boolean
@@ -228,6 +229,8 @@ export interface DataGovernanceServiceOptions extends DataFoundationAdapterOptio
 
 export class DataGovernanceService implements DataGovernancePort {
   readonly #adapter: DataFoundationAdapter
+  readonly #defaultWorkspaceId: string
+  readonly #defaultWorkspaceScope: string
   readonly #hospitalCatalog: HospitalCatalogPort
   readonly #isPluginInstalled: (id: ClinMeshModuleId) => boolean
   readonly #commands: CommandExecutor | undefined
@@ -244,6 +247,8 @@ export class DataGovernanceService implements DataGovernancePort {
   constructor(options: DataGovernanceServiceOptions) {
     this.#adapter = new DataFoundationAdapter(options)
     try {
+      this.#defaultWorkspaceId = options.workspaceId ?? 'workspace-demo'
+      this.#defaultWorkspaceScope = `workspace:${this.#defaultWorkspaceId}`
       this.#hospitalCatalog = options.hospitalCatalog
       this.#isPluginInstalled = options.isPluginInstalled ?? (() => true)
       this.#commands = options.commands
@@ -258,17 +263,19 @@ export class DataGovernanceService implements DataGovernancePort {
       ))
 
       // Initialize or read RuntimeAssemblyProfile snapshot at boot.
-      const activePack = this.#hospitalCatalog.getActivePack()
+      const activePack = this.#hospitalCatalog.getActivePack(this.#defaultWorkspaceId)
       const existingProfile = this.#adapter.assemblyStore.read()
       if (existingProfile !== undefined) {
         this.#activeBootProfile = existingProfile
       } else {
         const nowDate = this.#now()
         const nowIso = nowDate.toISOString()
+        const worldMode = options.initialWorldMode ?? 'sandbox'
         const seedModules = [...(options.initialEnabledModules ?? DEFAULT_ENABLED_MODULE_IDS)]
         const initialProfile = createDefaultRuntimeAssemblyProfile({
-          worldMode: options.initialWorldMode ?? 'sandbox',
-          capabilityScope: options.initialCapabilityScope ?? 'full-hospital',
+          worldMode,
+          capabilityScope: options.initialCapabilityScope
+            ?? (worldMode === 'live' ? 'specialist-lite' : 'full-hospital'),
           enabledModules: seedModules,
           paymentGatePolicy: 'required',
           ...(options.initialDeploymentPolicy === undefined ? {} : { deploymentPolicy: options.initialDeploymentPolicy }),
@@ -381,13 +388,13 @@ export class DataGovernanceService implements DataGovernancePort {
     const result = this.#adapter.syncWorkspaceCatalog()
     // Ensure default workspace has active pack bindings for bundled baseline layers if none recorded yet.
     const activeHospital = this.#adapter.catalog.listActivePacks({
-      scope: DEFAULT_WORKSPACE_SCOPE,
+      scope: this.#defaultWorkspaceScope,
       packKind: 'hospital-config-pack',
     })
     if (activeHospital.length === 0) {
-      const activePack = this.#hospitalCatalog.getActivePack('workspace-demo')
+      const activePack = this.#hospitalCatalog.getActivePack(this.#defaultWorkspaceId)
       this.#adapter.catalog.activatePack({
-        scope: DEFAULT_WORKSPACE_SCOPE,
+        scope: this.#defaultWorkspaceScope,
         packKind: 'hospital-config-pack',
         packId: activePack.packId,
         version: activePack.version,
@@ -407,16 +414,18 @@ export class DataGovernanceService implements DataGovernancePort {
         preferredAssetId: 'clinmesh-guidelines',
         notes: 'Initial workspace clinical knowledge package binding',
       },
-      {
-        packKind: 'case-pack',
-        preferredAssetId: 'clinmesh-authored-cases',
-        notes: 'Initial workspace authored case pack binding',
-      },
+      ...(this.#activeBootProfile.worldMode === 'live'
+        ? []
+        : [{
+            packKind: 'case-pack',
+            preferredAssetId: 'clinmesh-authored-cases',
+            notes: 'Initial workspace authored case pack binding',
+          }] as const),
     ] as const
 
     for (const seed of defaultLayerSeeds) {
       const existing = this.#adapter.catalog.listActivePacks({
-        scope: DEFAULT_WORKSPACE_SCOPE,
+        scope: this.#defaultWorkspaceScope,
         packKind: seed.packKind,
       })
       if (existing.length > 0) continue

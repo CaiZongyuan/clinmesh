@@ -750,13 +750,29 @@ export function createCaseSimulationModule(
             ? linkContext.ports.tryResolve(DIAGNOSTICS_PORT)
             : undefined
         },
-        start() {
+        start(startContext) {
+          if (startContext.worldMode !== 'sandbox') return
           patientPersonas.requeueInterrupted(new Date().toISOString())
-          scenario.ensureInitialEpoch({
-            epoch: 'epoch-1',
-            scenarioRunId: 'scenario-run-1',
-            workspaceId: 'workspace-demo',
-          })
+          const workspaces = context.unitOfWork?.workspaces ?? options.workspaceRepo
+          const activeSandboxWorkspaces = workspaces === undefined
+            ? []
+            : workspaces
+                .listActiveWorkspaces()
+                .filter(ws => workspaces.getWorkspaceState(ws.workspaceId)?.worldMode === 'sandbox')
+          const targets = activeSandboxWorkspaces.length > 0 && workspaces !== undefined
+            ? activeSandboxWorkspaces.map(ws => ({
+                epoch: ws.epoch,
+                scenarioRunId: workspaces.getActiveScenarioRunId(ws.workspaceId, ws.epoch) ?? 'scenario-run-1',
+                workspaceId: ws.workspaceId,
+              }))
+            : [{
+                epoch: 'epoch-1',
+                scenarioRunId: 'scenario-run-1',
+                workspaceId: 'workspace-demo',
+              }]
+          for (const target of targets) {
+            scenario.ensureInitialEpoch(target)
+          }
           labPublisher?.ensureDefaultServices()
           labPublisher?.ensureInpatientPrices()
           diagnosticsRef?.ensureBaselineServices?.()

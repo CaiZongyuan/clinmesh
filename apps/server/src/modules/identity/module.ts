@@ -1,6 +1,7 @@
 import type { ContractModuleId } from '@clinmesh/contracts/runtime-assembly'
 import {
   STAFF_IDENTITY_PORT,
+  WorldModeBootError,
   getTablesByOwner,
   shouldRegisterInternalCapabilityPort,
   type ModuleDefinition,
@@ -111,6 +112,28 @@ export function createIdentityModule(options: CreateIdentityModuleOptions): Modu
             }),
             { providerModuleId: 'identity' },
           )
+        },
+        start(startContext) {
+          if (startContext.worldMode !== 'live' || startContext.unitOfWork === undefined) return
+          const activeWorkspaces = startContext.unitOfWork.workspaces.listActiveWorkspaces()
+          const liveWorkspaces = activeWorkspaces.filter(ws => (
+            startContext.unitOfWork!.workspaces.getWorkspaceState(ws.workspaceId)?.worldMode === 'live'
+          ))
+          const missingAdmin = liveWorkspaces.length === 0
+            || !liveWorkspaces.every(ws => identity.hasActiveAdministrator(ws.workspaceId))
+          if (missingAdmin) {
+            throw new WorldModeBootError(
+              'LIVE_ADMINISTRATOR_REQUIRED',
+              '真实世界启动失败：缺少至少一个已激活的管理员账号，请先执行真实世界初始化命令',
+              {
+                configuredWorldMode: 'live',
+                databaseWorldModes: liveWorkspaces.map(ws => ({
+                  workspaceId: ws.workspaceId,
+                  worldMode: 'live' as const,
+                })),
+              },
+            )
+          }
         },
         healthCheck: () => ({
           ok: true,

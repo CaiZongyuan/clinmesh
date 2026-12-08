@@ -14,13 +14,18 @@ import { DAY_MS } from '../../shell/inpatient-scope.ts'
 import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
 import { WorkspaceCard } from '../../shell/workspace-card-layout.tsx'
 
-export function VirtualTimeControl({ locale, session }: { locale: WorkspaceLocale; session: SessionContext }): React.JSX.Element {
+export function VirtualTimeControl({ locale, session }: { locale: WorkspaceLocale; session: SessionContext }): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
+  const isLiveWorld = session.worldMode === 'live'
   const client = useQueryClient()
   const [target, setTarget] = useState('')
-  const scenario = useQuery({ queryKey: ['scenario', 'virtual-time'],
-    queryFn: ({ signal }) => apiGet('/api/sim/v1/scenario-runs/current', scenarioStateSchema, signal) })
+  const scenario = useQuery({
+    enabled: !isLiveWorld,
+    queryKey: ['scenario', 'virtual-time'],
+    queryFn: ({ signal }) => apiGet('/api/sim/v1/scenario-runs/current', scenarioStateSchema, signal),
+  })
   const write = useInpatientWriteIntent(session, async () => { await client.invalidateQueries() })
+  if (isLiveWorld) return null
   const normalizedTarget = target.trim().replace(' ', 'T')
   const advance = () => {
     if (scenario.data === undefined || !normalizedTarget) return

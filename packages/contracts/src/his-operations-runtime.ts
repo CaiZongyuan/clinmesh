@@ -130,6 +130,12 @@ import { inpatientDrgPayerReviewListSchema, inpatientDrgPayerReviewCreateInputSc
 import { inpatientPciDataSchema, inpatientPciDataPrepareRequestSchema, inpatientPciDataResponseSchema, pciCaseSourcePrepareRequestSchema, pciCaseSourceResponseSchema, authoredCasePackPrepareRequestSchema, authoredCasePackPrepareResponseSchema, authoredCasePackSummarySchema, startSyntheticInpatientCaseRequestSchema, startSyntheticInpatientCaseResponseSchema } from './inpatient-pci-data.ts'
 import { inpatientAngiographyReportsSchema } from './inpatient-angiography.ts'
 import { doctorCaseHistoryInputSchema, doctorCaseHistoryDetailInputSchema, doctorCaseHistorySchema, doctorCaseHistoryDetailSchema } from './doctor-history.ts'
+import {
+  createStaffAccountInputSchema,
+  createStaffAccountResponseSchema,
+  staffAccountListQuerySchema,
+  staffAccountListResponseSchema,
+} from './staff-accounts.ts'
 import { z } from 'zod'
 
 const admIdInput = z.object({ admissionId: z.string().min(1) }).strict()
@@ -1527,6 +1533,25 @@ const rawOperationRuntimeDefinitions = [
     id: 'identity-quarantine.confirm-merge',
     input: confirmIdentityQuarantineMergeInputSchema,
     output: confirmIdentityQuarantineMergeResponseSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/identity/staff-accounts',
+    },
+    id: 'identity.staff-account.list',
+    input: staffAccountListQuerySchema,
+    output: staffAccountListResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/identity/staff-accounts',
+      encodeBody: raw => ({ input: createStaffAccountInputSchema.parse(raw) }),
+    },
+    id: 'identity.staff-account.create',
+    input: createStaffAccountInputSchema,
+    output: createStaffAccountResponseSchema,
   },
   {
     http: {

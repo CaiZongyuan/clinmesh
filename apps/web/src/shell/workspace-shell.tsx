@@ -107,6 +107,7 @@ import {
   isPlatformSpaceSection,
   isSettingsSection,
   platformSpaceRoutes,
+  resolveRoleHomePath,
   roleSections,
   sectionToAppSpace,
   settingsRoutes,
@@ -123,6 +124,7 @@ export {
   isPlatformSpaceSection,
   isSettingsSection,
   platformSpaceRoutes,
+  resolveRoleHomePath,
   roleSections,
   sectionToAppSpace,
   settingsRoutes,
@@ -430,8 +432,11 @@ function UserMenu({
         })}
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
-          <DropdownMenuItem render={<Link to={workspaceRoutes.find(route => route.key === roleSections[session.actor.roleCode])?.path ?? '/'} />}>
-            <LayoutDashboardIcon aria-hidden="true" />{messages[roleSections[session.actor.roleCode]]}
+          <DropdownMenuItem render={<Link to={resolveRoleHomePath(session.actor.roleCode, session.worldMode)} />}>
+            <LayoutDashboardIcon aria-hidden="true" />
+            {session.worldMode === 'live' && session.actor.roleCode === 'administrator'
+              ? messages.staffAccounts
+              : messages[roleSections[session.actor.roleCode]]}
           </DropdownMenuItem>
           {chatEnabled ? (
             <DropdownMenuItem render={<Link to="/chat" />}>
@@ -810,7 +815,7 @@ export function WorkspaceShell({
 
   const mode = useWorkspaceMode(workspaceModeScope(session))
   const activeRoleSection = roleSections[session.actor.roleCode]
-  const clinicalHomePath = workspaceRoutes.find(route => route.key === activeRoleSection)?.path ?? '/'
+  const clinicalHomePath = resolveRoleHomePath(session.actor.roleCode, session.worldMode)
   const inpatientTitles: Partial<Record<SessionContext['actor']['roleCode'], string>> = {
     registrar: locale === 'zh-CN' ? '住院登记' : 'Inpatient registration',
     cashier: locale === 'zh-CN' ? '住院收费' : 'Inpatient billing',

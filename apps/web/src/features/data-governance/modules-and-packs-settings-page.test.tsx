@@ -689,4 +689,36 @@ describe('ModulesAndPacksSettingsPage', () => {
     expect(screen.getByText(/clinmesh data pack import/)).toBeTruthy()
     await user.unhover(disabledApplyHelp)
   })
+
+  it('hides the Apply & Start New Epoch control completely in live world mode', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, 'http://localhost')
+      if (url.pathname === '/api/assembly/v1/profile') {
+        const base = buildAssemblyProfile()
+        return Response.json({
+          ...base,
+          desiredProfile: {
+            ...base.desiredProfile,
+            worldMode: 'live',
+            capabilityScope: 'specialist-lite',
+          },
+        })
+      }
+      if (url.pathname === '/api/data/v1/packs') return Response.json(SAMPLE_PACKS)
+      if (url.pathname === '/api/data/v1/catalog/assets') return Response.json({ items: SAMPLE_ASSETS, total: SAMPLE_ASSETS.length })
+      throw new Error(`Unexpected request: ${url.pathname}`)
+    }))
+
+    renderPage({
+      session: {
+        ...makeSession('administrator'),
+        worldMode: 'live',
+      },
+    })
+
+    const packRow = await screen.findByTestId('pack-entry-cn-renhe-general-2026-12-01.r1')
+    expect(within(packRow).queryByRole('button', { name: /开启新 Epoch/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /开启新 Epoch/ })).toBeNull()
+    expect(screen.queryByText('应用并开启新 Epoch')).toBeNull()
+  })
 })

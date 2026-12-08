@@ -65,7 +65,8 @@
     "./voice": "./src/voice.ts",
     "./data-foundation": "./src/data-foundation.ts",
     "./narrow-ports": "./src/narrow-ports.ts",
-    "./runtime-assembly": "./src/runtime-assembly.ts"
+    "./runtime-assembly": "./src/runtime-assembly.ts",
+    "./staff-accounts": "./src/staff-accounts.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

@@ -41,6 +41,7 @@ export const hisOperationHandlerOwnerSchema = z.enum([
   'WorkflowService',
   'InsuranceService',
   'InpatientService',
+  'IdentityService',
   'LocalSourceIngestionService',
 ])
 export const hisOperationSkillSchema = z.enum([
@@ -582,6 +583,32 @@ const operationCliMetadataList = [
     risk: 'high-risk-write',
     roles: ['administrator', 'registrar'],
     summary: 'Confirm merging a quarantined external patient identity into a verified local Patient (birthDate mismatch forbidden) or reject as a distinct patient with mandatory audit note',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'staff-accounts', 'list'],
+    id: 'identity.staff-account.list',
+    mode: 'query',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'none',
+    },
+    risk: 'read',
+    roles: ['administrator'],
+    summary: 'List workspace staff accounts, activation states, selectable departments (including hospital-wide root), and inpatient wards',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'staff-accounts', 'create'],
+    id: 'identity.staff-account.create',
+    mode: 'command',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'high-risk-write',
+    roles: ['administrator'],
+    summary: 'Create a staff account with mandatory department scope (and mandatory ward for inpatient-doctor/ward-nurse) and issue a one-time 24-hour SHA-256-hashed activation code; human administrator only',
     version: 1,
   },
   {
@@ -3242,6 +3269,8 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'local-ingestion.batch.ingest': 'clinmesh-administrator',
   'identity-quarantine.list': 'clinmesh-registration',
   'identity-quarantine.confirm-merge': 'clinmesh-registration',
+  'identity.staff-account.list': 'clinmesh-administrator',
+  'identity.staff-account.create': 'clinmesh-administrator',
   'admin.pci-case.prepare': 'clinmesh-administrator',
   'admin.authored-case-pack.read': 'clinmesh-administrator',
   'admin.authored-case-pack.prepare': 'clinmesh-administrator',
@@ -3277,6 +3306,9 @@ function handlerOwnerFor(
   }
   if (operation.id.startsWith('insurance.')) return 'InsuranceService'
   if (operation.id.startsWith('registration.synthetic-case.')) return 'SyntheticCaseVisitService'
+  if (operation.id.startsWith('identity.')) {
+    return 'IdentityService'
+  }
   if (operation.id.startsWith('identity-quarantine.') || operation.id.startsWith('local-ingestion.')) {
     return 'LocalSourceIngestionService'
   }
@@ -3333,6 +3365,9 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   // data-governance
   'admin.deployment-policy.read': 'data-governance',
   'admin.deployment-policy.update': 'data-governance',
+  // identity
+  'identity.staff-account.list': 'identity',
+  'identity.staff-account.create': 'identity',
   // hospital-catalog
   'admin.laboratory-services.candidates.search': 'hospital-catalog',
   'admin.laboratory-services.publish': 'hospital-catalog',
@@ -3793,6 +3828,14 @@ const operationRoutes = hisOperationCatalog.map(operation => ({
       : segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
     .join('/')}$`),
 }))
+
+export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new Set([
+  'identity.staff-account.create',
+])
+
+export function isHumanOnlyNoAgentGrantOperation(operationId: string): boolean {
+  return HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS.has(operationId)
+}
 
 export function getHisOperation(id: string): HisOperationDefinition {
   const operation = operationsById.get(id)

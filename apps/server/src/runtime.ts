@@ -142,6 +142,7 @@ import {
   IDENTITY_PORT,
   assertSystemActorOperationAllowed,
   createIdentityModule,
+  hasActiveWorkspaceAdministrator,
   provisionWorkspaceDiagnosticSystemActors,
   type BetterAuthPasswordHasher,
   type IdentityPort,
@@ -269,7 +270,10 @@ export interface CreateClinMeshRuntimeOptions {
   guidelineNonCommercialUse?: boolean
   guidelineDeploymentPolicy?: GuidelineDeploymentPolicy
   guidelineLocalEvaluation?: boolean
-  demoPassword: string
+  /** 仅 sandbox 演示账号使用；真实世界（live）禁止配置。 */
+  demoPassword?: string | undefined
+  /** 内部/测试开关：在默认保留 LIVE_WORLD_NOT_YET_SUPPORTED 防护的前提下显式验证真实世界启动链路。 */
+  allowLiveWorldBoot?: boolean
   imagingAssetDirectory?: string
   imagingCatalogDirectory?: string
   pathologyAssetDirectory?: string
@@ -308,6 +312,7 @@ export interface ClinMeshSliceRuntime {
   readonly activeProfile: RuntimeAssemblyProfile
   readonly app: Hono
   readonly bootedModules: readonly ClinMeshModuleId[]
+  readonly businessClock: BusinessClock
   readonly commands: CommandExecutor
   readonly database: ClinMeshDatabase
   readonly dispatcher: OutboxDispatcher
@@ -596,27 +601,64 @@ export async function createClinMeshRuntime(
   }
 
   const configuredWorldMode: ModuleWorld = sliceAssembly?.worldMode ?? preBootProfile?.worldMode ?? 'sandbox'
+  const activeCapabilityScope: CapabilityScope = sliceMode
+    ? (sliceAssembly!.capabilityScope ?? 'specialist-lite')
+    : (preBootProfile?.capabilityScope ?? (configuredWorldMode === 'live' ? 'specialist-lite' : 'full-hospital'))
+  const demoPasswordConfigured = options.demoPassword !== undefined
+  const allowLiveWorldBoot = options.allowLiveWorldBoot === true
   const isMemoryDb = isInMemorySqlitePath(options.databasePath)
   const resolvedDatabasePath = isMemoryDb ? options.databasePath : resolve(options.databasePath)
 
   if (!isMemoryDb) {
     if (existsSync(resolvedDatabasePath)) {
+      const preBootWorkspaces = readWorkspaceWorldModesFromFileReadOnly(resolvedDatabasePath)
       assertBootWorldModeCompatible({
+        allowLiveWorldBoot,
+        configuredCapabilityScope: activeCapabilityScope,
         configuredWorldMode,
-        workspaces: readWorkspaceWorldModesFromFileReadOnly(resolvedDatabasePath),
+        demoPasswordConfigured,
+        workspaces: preBootWorkspaces,
       })
+      if (configuredWorldMode === 'live' && preBootWorkspaces.length === 0) {
+        throw new WorldModeBootError(
+          'LIVE_ADMINISTRATOR_REQUIRED',
+          '真实世界启动失败：数据库尚未完成初始化且缺少管理员账号，请先执行真实世界初始化命令',
+          {
+            configuredWorldMode: 'live',
+            databaseWorldModes: [],
+          },
+        )
+      }
     } else if (configuredWorldMode === 'live') {
       assertBootWorldModeCompatible({
+        allowLiveWorldBoot,
+        configuredCapabilityScope: activeCapabilityScope,
         configuredWorldMode,
+        demoPasswordConfigured,
         workspaces: [],
       })
+      throw new WorldModeBootError(
+        'LIVE_ADMINISTRATOR_REQUIRED',
+        '真实世界启动失败：数据库文件尚未初始化，请先执行真实世界初始化命令创建工作区与首位管理员',
+        {
+          configuredWorldMode: 'live',
+          databaseWorldModes: [],
+        },
+      )
     }
     cleanupStaleWorldPreflightSnapshots(resolvedDatabasePath)
-  } else if (configuredWorldMode === 'live' && options.migrationMode === 'apply') {
+  } else if (configuredWorldMode === 'live') {
     assertBootWorldModeCompatible({
+      allowLiveWorldBoot,
+      configuredCapabilityScope: activeCapabilityScope,
       configuredWorldMode,
+      demoPasswordConfigured,
       workspaces: [],
     })
+  }
+
+  if (configuredWorldMode === 'sandbox' && (options.demoPassword === undefined || options.demoPassword.length < 12)) {
+    throw new Error('SANDBOX_DEMO_PASSWORD_REQUIRED: sandbox world requires demoPassword of at least 12 characters')
   }
 
   const database = openClinMeshDatabase({
@@ -677,36 +719,62 @@ export async function createClinMeshRuntime(
     const workspaceRepo = new WorkspaceRepository(database)
     if (options.migrationMode === 'apply') {
       assertBootWorldModeCompatible({
+        allowLiveWorldBoot,
+        configuredCapabilityScope: activeCapabilityScope,
         configuredWorldMode,
+        demoPasswordConfigured,
         workspaces: workspaceRepo.listWorkspaceWorldModesPreMigration(),
       })
       applyMigrations(database)
     } else {
       verifyMigrations(database)
     }
+    const postMigrationWorkspaces = workspaceRepo.listWorkspaceWorldModes()
     assertBootWorldModeCompatible({
+      allowLiveWorldBoot,
+      configuredCapabilityScope: activeCapabilityScope,
       configuredWorldMode,
-      workspaces: workspaceRepo.listWorkspaceWorldModes(),
+      demoPasswordConfigured,
+      workspaces: postMigrationWorkspaces,
     })
 
     const clockOptions = options.now === undefined ? {} : { now: options.now }
-    if (workspaceRepo.getWorkspaceState('workspace-demo') === undefined) {
-      database.driver.transaction(() => {
-        workspaceRepo.install({
-          ...(options.now === undefined ? {} : { createdAt: options.now().toISOString() }),
-          epoch: 'epoch-1',
-          scenarioId: 'candidate-fever-outpatient-v3',
-          scenarioRunId: 'scenario-run-1',
-          workspaceId: 'workspace-demo',
-          workspaceName: '合成市立医院演示空间',
-          worldMode: configuredWorldMode,
-        })
-        provisionWorkspaceDiagnosticSystemActors(
-          database,
-          { workspaceId: 'workspace-demo' },
-          { workspaces: workspaceRepo, ...clockOptions },
+    let activeWorkspaceId: string
+    if (configuredWorldMode === 'live') {
+      const liveWorkspaces = workspaceRepo.listActiveWorkspaces().filter(ws => (
+        workspaceRepo.getWorkspaceState(ws.workspaceId)?.worldMode === 'live'
+      ))
+      if (liveWorkspaces.length !== 1 || !hasActiveWorkspaceAdministrator(database, liveWorkspaces[0]!.workspaceId)) {
+        throw new WorldModeBootError(
+          'LIVE_ADMINISTRATOR_REQUIRED',
+          '真实世界启动失败：缺少唯一已初始化的真实工作区或已激活的管理员账号，请先执行真实世界初始化命令',
+          {
+            configuredWorldMode: 'live',
+            databaseWorldModes: postMigrationWorkspaces,
+          },
         )
-      }).immediate()
+      }
+      activeWorkspaceId = liveWorkspaces[0]!.workspaceId
+    } else {
+      if (postMigrationWorkspaces.length === 0) {
+        database.driver.transaction(() => {
+          workspaceRepo.install({
+            ...(options.now === undefined ? {} : { createdAt: options.now().toISOString() }),
+            epoch: 'epoch-1',
+            scenarioId: 'candidate-fever-outpatient-v3',
+            scenarioRunId: 'scenario-run-1',
+            workspaceId: 'workspace-demo',
+            workspaceName: '合成市立医院演示空间',
+            worldMode: 'sandbox',
+          })
+          provisionWorkspaceDiagnosticSystemActors(
+            database,
+            { workspaceId: 'workspace-demo' },
+            { workspaces: workspaceRepo, ...clockOptions },
+          )
+        }).immediate()
+      }
+      activeWorkspaceId = workspaceRepo.listActiveWorkspaces()[0]?.workspaceId ?? 'workspace-demo'
     }
 
     // L0 kernel primitives ONLY — zero module services are constructed here.
@@ -739,7 +807,9 @@ export async function createClinMeshRuntime(
       }
       return { sqliteWalBytes, outboxBacklogCount }
     })
-    const businessClock = createBusinessClock({ mode: 'virtual', database })
+    const businessClock = configuredWorldMode === 'live'
+      ? createBusinessClock({ mode: 'wall', ...clockOptions })
+      : createBusinessClock({ mode: 'virtual', database })
     const inTransactionHooks = new InTransactionHookRegistry({ database })
     const fhir = new FhirRepository(database, {
       cursorSecret: options.cursorSecret,
@@ -797,10 +867,6 @@ export async function createClinMeshRuntime(
       ?? (isMemoryDb ? ephemeralDataDir! : dirname(resolvedDatabasePath))
     const resolvedCatalogDatabasePath = options.dataGovernance?.catalogDatabasePath
       ?? (isMemoryDb ? ':memory:' : join(resolvedRuntimeDataDir, 'clinmesh-catalog.sqlite'))
-
-    const activeCapabilityScope: CapabilityScope = sliceMode
-      ? (sliceAssembly!.capabilityScope ?? 'specialist-lite')
-      : (preBootProfile?.capabilityScope ?? 'full-hospital')
 
     const defaultSeedModules: ClinMeshModuleId[] = [
       ...getPresetDefaultEnabledModuleIds({
@@ -1057,7 +1123,9 @@ export async function createClinMeshRuntime(
         createIdentityModule({
           authBaseUrl: options.authBaseUrl,
           authSecret: options.authSecret,
-          demoPassword: options.demoPassword,
+          ...(configuredWorldMode === 'sandbox' && options.demoPassword !== undefined
+            ? { demoPassword: options.demoPassword, seedWorkspaceId: activeWorkspaceId }
+            : {}),
           ...(options.passwordHasher === undefined ? {} : { passwordHasher: options.passwordHasher }),
           trustedOrigins: options.trustedOrigins,
           ...clockOptions,
@@ -1072,7 +1140,7 @@ export async function createClinMeshRuntime(
             ? {}
             : { initialHospitalPackDir: options.dataGovernance.initialHospitalPackDir }),
           ...(catalogEnrichmentModel === undefined ? {} : { catalogEnrichmentModel }),
-          bootstrapSliceBaseline: !desiredEnabledModules.includes('case-simulation'),
+          bootstrapSliceBaseline: configuredWorldMode === 'sandbox' && !desiredEnabledModules.includes('case-simulation'),
           ...clockOptions,
         }),
         createDataGovernanceModule({
@@ -1081,6 +1149,7 @@ export async function createClinMeshRuntime(
           initialEnabledModules,
           initialWorldMode: configuredWorldMode,
           ...(options.deploymentPolicy === undefined ? {} : { initialDeploymentPolicy: options.deploymentPolicy }),
+          workspaceId: activeWorkspaceId,
           runtimeDataDir: resolvedRuntimeDataDir,
           catalogDatabasePath: resolvedCatalogDatabasePath,
           ...(isMemoryDb ? {} : { operationalDatabasePath: resolvedDatabasePath }),
@@ -1530,6 +1599,7 @@ export async function createClinMeshRuntime(
         activeProfile: hostRef.activeProfile,
         app,
         bootedModules: hostRef.bootedModules,
+        businessClock,
         close,
         commands,
         database,

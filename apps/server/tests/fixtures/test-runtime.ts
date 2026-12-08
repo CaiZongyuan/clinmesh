@@ -236,7 +236,7 @@ export async function createTestClinMeshRuntime(
     const resolvedPath = resolve(options.databasePath)
     mkdirSync(dirname(resolvedPath), { recursive: true })
     copyFileSync(templatePath, resolvedPath)
-    if (options.demoPassword !== TEMPLATE_DEMO_PASSWORD) {
+    if (options.demoPassword !== undefined && options.demoPassword !== TEMPLATE_DEMO_PASSWORD) {
       await rekeySeededTemplatePasswords(resolvedPath, options.demoPassword, passwordHasher)
     }
   } else if (canUseMigratedTemplate(options)) {

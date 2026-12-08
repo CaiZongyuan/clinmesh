@@ -286,6 +286,7 @@ export function isAppSectionEnabled(
     || section === 'modelsProvider'
     || section === 'modelUsage'
     || section === 'modulesAndPacks'
+    || section === 'staffAccounts'
     || section === 'artifactRemotes'
     || section === 'uiComponents'
     || section === 'devReflections'

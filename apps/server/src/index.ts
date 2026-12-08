@@ -15,6 +15,16 @@ async function main(): Promise<void> {
   const supervisedRestart = process.env.CLINMESH_SUPERVISED_RESTART === '1'
     ? createSupervisedRestartController()
     : undefined
+  const dataGovernanceOptions = {
+    ...(config.runtimeAssemblyPath === undefined ? {} : {
+      runtimeAssemblyPath: resolve(config.runtimeAssemblyPath),
+    }),
+    ...(supervisedRestart === undefined ? {} : {
+      onSupervisedRestart: () => {
+        supervisedRestart.schedule()
+      },
+    }),
+  }
   const runtime = await createClinMeshRuntime({
     ...(config.modelUsageControl === undefined ? {} : { modelUsageControl: config.modelUsageControl }),
     ...(config.modelPricing === undefined ? {} : { modelPricing: config.modelPricing }),
@@ -26,19 +36,15 @@ async function main(): Promise<void> {
     authSecret: config.authSecret,
     autoDispatchIntervalMs: 250,
     cursorSecret: config.cursorSecret,
-    ...(supervisedRestart === undefined ? {} : {
-      dataGovernance: {
-        onSupervisedRestart: () => {
-          supervisedRestart.schedule()
-        },
-      },
+    ...(Object.keys(dataGovernanceOptions).length === 0 ? {} : {
+      dataGovernance: dataGovernanceOptions,
     }),
     databasePath,
     guidelineDatabasePath: config.guidelineDatabasePath,
     guidelineNonCommercialUse: config.guidelineNonCommercialUse,
     guidelineDeploymentPolicy: config.guidelineDeploymentPolicy,
     guidelineLocalEvaluation: config.guidelineLocalEvaluation,
-    demoPassword: config.demoPassword,
+    ...(config.demoPassword === undefined ? {} : { demoPassword: config.demoPassword }),
     ...(config.drgRulesDirectory === undefined ? {} : {
       drgRulesDirectory: resolve(config.drgRulesDirectory),
       drgRulesReviewPath: resolve(config.drgRulesReviewPath!),

@@ -4,6 +4,7 @@ import { ModulesAndPacksSettingsPage } from '../data-governance/index.ts'
 import { AppearanceSettingsPage } from './appearance-settings-page.tsx'
 import { ModelUsageWorkspace } from './model-usage-workspace.tsx'
 import { ModelsSettingsPage } from './models-settings-page.tsx'
+import { StaffAccountsSettingsPage } from './staff-accounts-settings-page.tsx'
 import type { FontSizePreference } from '../../shell/preferences.ts'
 import {
   ArtifactRemotesSettingsSlot,
@@ -62,6 +63,10 @@ export function SettingsWorkspace({
 
   if (activeSection === 'modulesAndPacks') {
     return <ModulesAndPacksSettingsPage locale={locale} session={session} />
+  }
+
+  if (activeSection === 'staffAccounts') {
+    return <StaffAccountsSettingsPage locale={locale} session={session} />
   }
 
   if (activeSection === 'artifactRemotes') {

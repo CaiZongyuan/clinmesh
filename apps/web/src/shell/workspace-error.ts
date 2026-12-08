@@ -186,9 +186,22 @@ export function getWorkspaceErrorMessage(
   if (error.status === 401 || error.code === 'AUTHENTICATION_REQUIRED') {
     return messages.authenticationRequiredDescription
   }
+  if (error.code === 'OPERATION_IDENTITY_NOT_ALLOWED') {
+    return messages.operationIdentityNotAllowedDescription
+  }
   if (error.status === 403 || ['CSRF_FAILED', 'ROLE_NOT_ALLOWED'].includes(error.code)) {
     return messages.permissionDeniedDescription
   }
+  if (error.code === 'ACTIVATION_CODE_INVALID') return messages.activationCodeInvalidDescription
+  if (error.code === 'ACTIVATION_CODE_EXPIRED') return messages.activationCodeExpiredDescription
+  if (error.code === 'PASSWORD_TOO_SHORT') return messages.passwordTooShortDescription
+  if (error.code === 'PASSWORD_TOO_LONG') return messages.passwordTooLongDescription
+  if (error.code === 'STAFF_DEPARTMENT_REQUIRED') return messages.staffDepartmentRequiredDescription
+  if (error.code === 'STAFF_WARD_REQUIRED') return messages.staffWardRequiredDescription
+  if (error.code === 'STAFF_DEPARTMENT_NOT_FOUND') return messages.staffDepartmentNotFoundDescription
+  if (error.code === 'STAFF_WARD_NOT_FOUND') return messages.staffWardNotFoundDescription
+  if (error.code === 'STAFF_WARD_DEPARTMENT_MISMATCH') return messages.staffWardDepartmentMismatchDescription
+  if (error.code === 'STAFF_EMAIL_ALREADY_EXISTS') return messages.staffEmailAlreadyExistsDescription
   if (error.code === 'INSURANCE_PREVIEW_INVALID' || error.code === 'INSURANCE_PREVIEW_STALE') {
     return messages.insurancePreviewStaleDescription
   }

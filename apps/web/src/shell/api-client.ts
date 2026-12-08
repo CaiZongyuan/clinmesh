@@ -161,9 +161,19 @@ import {
   type DoctorPreparationSelection,
   type DoctorRecommendationKind,
 } from '@clinmesh/contracts/doctor-recommendations'
+import {
+  createStaffAccountResponseSchema,
+  staffAccountListResponseSchema,
+  staffActivationCompleteResponseSchema,
+  type CreateStaffAccountInput,
+  type StaffAccountListResponse,
+  type StaffActivationCompleteInput,
+  type StaffActivationCompleteResponse,
+} from '@clinmesh/contracts/staff-accounts'
 
 export { sessionQueryKey }
 export const workspaceClockQueryKey = ['workspace', 'clock'] as const
+export const staffAccountsQueryKey = ['identity', 'staff-accounts'] as const
 
 let configuredApiBasePath = ''
 let authenticationRevision = 0
@@ -2200,4 +2210,30 @@ export const runtimeBootedModulesQueryKey = ['runtime-booted-modules'] as const
 export async function getRuntimeBootedModules(signal?: AbortSignal): Promise<readonly string[]> {
   const payload = await apiGet('/api/his/v1/operations', runtimeOperationsSummarySchema, signal)
   return payload.bootedModules
+}
+
+export function listStaffAccounts(signal?: AbortSignal): Promise<StaffAccountListResponse> {
+  return apiGet('/api/his/v1/identity/staff-accounts', staffAccountListResponseSchema, signal)
+}
+
+export function createStaffAccount(
+  input: CreateStaffAccountInput,
+  idempotencyKey: string,
+) {
+  return apiMutation(
+    '/api/his/v1/identity/staff-accounts',
+    createStaffAccountResponseSchema,
+    { input },
+    { idempotencyKey },
+  )
+}
+
+export function completeStaffActivation(
+  input: StaffActivationCompleteInput,
+): Promise<StaffActivationCompleteResponse> {
+  return apiMutation(
+    '/api/auth/staff-activation/complete',
+    staffActivationCompleteResponseSchema,
+    input,
+  )
 }

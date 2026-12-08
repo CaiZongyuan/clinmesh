@@ -16,6 +16,7 @@
     "db:reindex": "tsx src/database-cli.ts reindex",
     "db:restore": "tsx src/database-cli.ts restore",
     "db:verify": "tsx src/database-cli.ts verify",
+    "live:init": "tsx src/live-init-cli.ts",
     "imaging": "tsx src/imaging-assets-cli.ts",
     "pathology": "tsx src/pathology-assets-cli.ts",
     "reference-db": "tsx src/reference-database-cli.ts",

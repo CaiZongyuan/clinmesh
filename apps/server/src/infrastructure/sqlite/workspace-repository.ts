@@ -613,6 +613,9 @@ export class WorkspaceRepository {
     readonly scenarioId: string
     readonly now: string
   }): void {
+    if (this.getWorkspaceState(input.workspaceId)?.worldMode === 'live') {
+      throw new WorkspaceContextError('Live workspace uses a single permanent Epoch and cannot switch Epochs')
+    }
     this.#database.driver.prepare(`
       INSERT INTO workspace_epoch (
         workspace_id, epoch, state, scenario_id, created_at, activated_at
@@ -636,6 +639,9 @@ export class WorkspaceRepository {
     readonly toEpoch: string
     readonly now: string
   }): void {
+    if (this.getWorkspaceState(input.workspaceId)?.worldMode === 'live') {
+      throw new WorkspaceContextError('Live workspace uses a single permanent Epoch and cannot switch Epochs')
+    }
     this.#database.driver.prepare(`
       UPDATE scenario_run
       SET status = 'closed', completed_at = ?
