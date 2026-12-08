@@ -1,7 +1,7 @@
 import type { ImagingExamCode, ImagingStudyView } from '@clinmesh/contracts/imaging'
 import { inpatientInvestigationAcknowledgeInputSchema } from '@clinmesh/contracts/inpatient-investigations'
 import type { PathologyExamCode, PathologySourceProcedure } from '@clinmesh/contracts/pathology'
-import type { ActorContext, CommandTransaction, DomainEventBus, OutboxHandlerInput, RepositoryContext } from '../../../kernel/index.ts'
+import type { ActorContext, CommandTransaction, OutboxHandlerInput, RepositoryContext } from '../../../kernel/index.ts'
 import {
   ImagingStudyReadError,
   type ClinicalRequestKind,
@@ -12,7 +12,6 @@ import {
   type SlideTilePosition,
 } from '../ports.ts'
 import type { ClinicalRequestKernel } from './clinical-request-kernel.ts'
-import type { DiagnosticsEventPublisher } from './diagnostics-events.ts'
 import type { ExaminationRequestService } from './examination-request-service.ts'
 import type { ImagingRequestService } from './imaging-request-service.ts'
 import type { ImagingStudyReader } from './imaging-study-reader.ts'
@@ -34,14 +33,13 @@ export interface DiagnosticsServiceOptions {
   readonly inpatientAngiography?: InpatientAngiography | undefined
   readonly outpatientHost: DiagnosticsOutpatientHostPort
   readonly externalResolvers: DiagnosticsExternalResolversPort
-  readonly events: DiagnosticsEventPublisher
 }
 
 /**
  * Facade implementing `DiagnosticsPort` for the L2 `diagnostics` module.
  * Coordinates shared `ClinicalRequestKernel`, outpatient laboratory, functional examination,
  * imaging request + study reader, pathology request + slide reader, and inpatient
- * investigations + coronary angiography, while publishing typed events on `DomainEventBus`.
+ * investigations + coronary angiography.
  */
 export class DiagnosticsService implements DiagnosticsPort {
   readonly #requests: ClinicalRequestKernel
@@ -55,7 +53,6 @@ export class DiagnosticsService implements DiagnosticsPort {
   readonly #inpatientAngiography: InpatientAngiography | undefined
   readonly #outpatientHost: DiagnosticsOutpatientHostPort
   readonly #externalResolvers: DiagnosticsExternalResolversPort
-  readonly #events: DiagnosticsEventPublisher
 
   constructor(options: DiagnosticsServiceOptions) {
     this.#requests = options.requests
@@ -69,19 +66,20 @@ export class DiagnosticsService implements DiagnosticsPort {
     this.#inpatientAngiography = options.inpatientAngiography
     this.#outpatientHost = options.outpatientHost
     this.#externalResolvers = options.externalResolvers
-    this.#events = options.events
   }
 
   get hasInpatientCapabilities(): boolean {
     return this.#inpatientInvestigations !== undefined && this.#inpatientAngiography !== undefined
   }
 
-  attachEventBus(eventBus: DomainEventBus): void {
-    this.#events.attach(eventBus)
+  imagingReadyExamCodes(): Promise<ReadonlySet<ImagingExamCode>> {
+    return this.#externalResolvers.imagingReadyExamCodes()
   }
 
-  detachEventBus(): void {
-    this.#events.detach()
+  ensureBaselineServices(): void {
+    this.#examination.ensureServices()
+    this.#imaging.ensureServices()
+    this.#pathology.ensureServices()
   }
 
   // ── Shared ClinicalRequestKernel helpers ────────────────────────────────────

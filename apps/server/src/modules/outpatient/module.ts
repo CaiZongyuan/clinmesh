@@ -1,34 +1,81 @@
+import { allocateRegistrationNumber } from '../../infrastructure/sqlite/registration-numbering.ts'
+import { WorkspaceRepository } from '../../infrastructure/sqlite/workspace-repository.ts'
 import {
+  AuditQuery,
   getTablesByOwner,
+  KERNEL_MODEL_EXECUTION_PORT,
+  ModuleDisabledError,
+  type KernelModelExecutionPort,
   type ModuleDefinition,
   type ModuleLinkContext,
+  type PortToken,
 } from '../../kernel/index.ts'
-import { BILLING_PORT } from '../billing/ports.ts'
-import { CDS_PORT } from '../cds/ports.ts'
 import {
+  BILLING_OUTPATIENT_PEER_PORT,
+  BILLING_PORT,
+  type BillingPort,
+} from '../billing/ports.ts'
+import {
+  CDS_OUTPATIENT_PEER_PORT,
+  CDS_PORT,
+  type CdsPort,
+} from '../cds/ports.ts'
+import {
+  CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT,
+  CLINICAL_EVIDENCE_PORT,
   OUTPATIENT_SUBJECT_RESOLVER_PORT,
   type OutpatientSubjectResolverPort,
 } from '../clinical-evidence/ports.ts'
-import { DIAGNOSTICS_PORT, DIAGNOSTICS_REPORT_PUBLISHED_HOOK } from '../diagnostics/ports.ts'
-import { HOSPITAL_CATALOG_PORT } from '../hospital-catalog/ports.ts'
+import {
+  DIAGNOSTICS_OUTPATIENT_PEER_PORT,
+  DIAGNOSTICS_PORT,
+  DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
+  type DiagnosticsPort,
+} from '../diagnostics/ports.ts'
+import {
+  HOSPITAL_CATALOG_PORT,
+  HOSPITAL_CATALOG_REPOSITORY_PORT,
+  REFERENCE_DATA_PORT,
+} from '../hospital-catalog/index.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
-import { PHARMACY_PORT } from '../pharmacy/ports.ts'
+import {
+  PHARMACY_OUTPATIENT_PEER_PORT,
+  PHARMACY_PORT,
+  type PharmacyPort,
+} from '../pharmacy/ports.ts'
+import { DoctorRecommendationsService } from './application/doctor-recommendations-service.ts'
+import { OutpatientCaseSourceService } from './application/outpatient-case-source-service.ts'
+import { OutpatientClinicalDocumentService } from './application/outpatient-clinical-document-service.ts'
+import { OutpatientConsultationService } from './application/outpatient-consultation-service.ts'
+import { OutpatientDiagnosisService } from './application/outpatient-diagnosis-service.ts'
+import { OutpatientRegistrationService } from './application/outpatient-registration-service.ts'
+import { OutpatientService } from './application/outpatient-service.ts'
+import { OutpatientTriageService } from './application/outpatient-triage-service.ts'
+import { OutpatientWorkflowContext } from './application/outpatient-workflow-context.ts'
+import { WorkflowError } from './domain/workflow-error.ts'
 import { createOutpatientRouter } from './http/routes.ts'
 import { OutpatientCaseRepository } from './infra/outpatient-case-repository.ts'
+import { OutpatientConsultationRepository } from './infra/outpatient-consultation-repository.ts'
+import { OutpatientDiagnosisRepository } from './infra/outpatient-diagnosis-repository.ts'
+import { OutpatientDocumentRepository } from './infra/outpatient-document-repository.ts'
 import {
-  OUTPATIENT_CONSULTATION_STARTED_EVENT,
-  OUTPATIENT_DIAGNOSIS_CONFIRMED_EVENT,
-  OUTPATIENT_DOCUMENT_SIGNED_EVENT,
-  OUTPATIENT_DOMAIN_EVENTS,
-  OUTPATIENT_ENCOUNTER_COMPLETED_EVENT,
+  OUTPATIENT_CONSULTATION_DIALOGUE_PORT,
+  OUTPATIENT_INPATIENT_PEER_PORT,
   OUTPATIENT_PORT,
-  OUTPATIENT_REGISTRATION_CREATED_EVENT,
-  OUTPATIENT_TRIAGE_RECORDED_EVENT,
+  OUTPATIENT_SCOPE_LOOKUP_PORT,
+  OUTPATIENT_SIMULATION_PORT,
+  type OutpatientCatalogPort,
+  type OutpatientExternalContextPort,
+  type OutpatientInpatientPeerPort,
   type OutpatientPort,
+  type OutpatientSimulationPort,
 } from './ports.ts'
 
 export interface CreateOutpatientModuleOptions {
-  readonly outpatient: OutpatientPort
+  /** Optional injected implementation for unit tests; omitted for normal 3-phase self-assembly. */
+  readonly outpatient?: OutpatientPort | undefined
+  readonly now?: (() => Date) | undefined
+  readonly tokenSecret?: string | undefined
 }
 
 const OUTPATIENT_OWNED_TABLES = getTablesByOwner('outpatient')
@@ -38,26 +85,46 @@ const OUTPATIENT_MODULE_METADATA = {
   layer: 2,
   tier: 'domain',
   worlds: ['sandbox', 'live'],
-  requires: ['identity', 'hospital-catalog', 'cds', 'diagnostics', 'pharmacy', 'billing'],
+  requires: ['identity', 'hospital-catalog', 'clinical-evidence'],
+  optionalConsumes: ['cds', 'diagnostics', 'pharmacy', 'billing', 'inpatient'],
   ownedTables: OUTPATIENT_OWNED_TABLES,
-  providesPorts: [OUTPATIENT_PORT, OUTPATIENT_SUBJECT_RESOLVER_PORT],
+  providesPorts: [
+    OUTPATIENT_PORT,
+    OUTPATIENT_SUBJECT_RESOLVER_PORT,
+    CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT,
+    BILLING_OUTPATIENT_PEER_PORT,
+    CDS_OUTPATIENT_PEER_PORT,
+    DIAGNOSTICS_OUTPATIENT_PEER_PORT,
+    PHARMACY_OUTPATIENT_PEER_PORT,
+    OUTPATIENT_SCOPE_LOOKUP_PORT,
+  ],
   consumesPorts: [
     IDENTITY_PORT,
     HOSPITAL_CATALOG_PORT,
-    CDS_PORT,
-    DIAGNOSTICS_PORT,
-    PHARMACY_PORT,
-    BILLING_PORT,
+    CLINICAL_EVIDENCE_PORT,
   ],
   subscribesHooks: [DIAGNOSTICS_REPORT_PUBLISHED_HOOK],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
+function createUnlinkedPortPlaceholder<T extends object>(token: PortToken<T>): T {
+  return new Proxy({} as T, {
+    get(_target, property) {
+      if (typeof property === 'symbol') return undefined
+      if (property === 'then') return undefined
+      return () => {
+        throw new ModuleDisabledError(
+          token.id,
+          token.owner,
+          `Outpatient optional port "${token.id}" (owned by "${token.owner ?? 'unknown'}") is disabled or not linked`,
+        )
+      }
+    },
+  })
+}
+
 function createOutpatientSubjectResolver(
-  context: Parameters<ModuleDefinition['register']>[0],
+  cases: OutpatientCaseRepository | undefined,
 ): OutpatientSubjectResolverPort {
-  const cases = context.unitOfWork === undefined
-    ? undefined
-    : new OutpatientCaseRepository(context.unitOfWork.database)
   return {
     resolveOutpatientSubject(scope, caseId) {
       if (cases === undefined) return undefined
@@ -80,32 +147,6 @@ function createOutpatientSubjectResolver(
   }
 }
 
-function registerOutpatientDomainEvents(
-  context: Parameters<ModuleDefinition['register']>[0],
-  outpatient: OutpatientPort,
-): void {
-  const registered = new Set(context.events.registeredKinds())
-  if (!registered.has(OUTPATIENT_REGISTRATION_CREATED_EVENT.kind)) {
-    context.events.registerEvent(OUTPATIENT_REGISTRATION_CREATED_EVENT)
-  }
-  if (!registered.has(OUTPATIENT_TRIAGE_RECORDED_EVENT.kind)) {
-    context.events.registerEvent(OUTPATIENT_TRIAGE_RECORDED_EVENT)
-  }
-  if (!registered.has(OUTPATIENT_CONSULTATION_STARTED_EVENT.kind)) {
-    context.events.registerEvent(OUTPATIENT_CONSULTATION_STARTED_EVENT)
-  }
-  if (!registered.has(OUTPATIENT_DOCUMENT_SIGNED_EVENT.kind)) {
-    context.events.registerEvent(OUTPATIENT_DOCUMENT_SIGNED_EVENT)
-  }
-  if (!registered.has(OUTPATIENT_DIAGNOSIS_CONFIRMED_EVENT.kind)) {
-    context.events.registerEvent(OUTPATIENT_DIAGNOSIS_CONFIRMED_EVENT)
-  }
-  if (!registered.has(OUTPATIENT_ENCOUNTER_COMPLETED_EVENT.kind)) {
-    context.events.registerEvent(OUTPATIENT_ENCOUNTER_COMPLETED_EVENT)
-  }
-  outpatient.attachEventBus(context.events)
-}
-
 function linkOutpatientHooks(
   context: ModuleLinkContext,
   outpatient: OutpatientPort,
@@ -116,6 +157,7 @@ function linkOutpatientHooks(
       'outpatient module requires kernel.inTransactionHooks during link() to subscribe to diagnostics.report-published',
     )
   }
+  if (!context.isModuleEnabled('diagnostics')) return
   inTransactionHooks.register(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
     subscriberModuleId: 'outpatient',
     handler: (payload, hookContext) => {
@@ -134,94 +176,571 @@ function linkOutpatientHooks(
   })
 }
 
-export function createOutpatientModule(options: CreateOutpatientModuleOptions): ModuleDefinition {
+export function createOutpatientModule(options: CreateOutpatientModuleOptions = {}): ModuleDefinition {
+  if (options.outpatient !== undefined) {
+    const injectedOutpatient = options.outpatient
+    return {
+      ...OUTPATIENT_MODULE_METADATA,
+      providesPorts: [OUTPATIENT_PORT, OUTPATIENT_SUBJECT_RESOLVER_PORT],
+      register(context) {
+        const cases = context.unitOfWork === undefined
+          ? undefined
+          : new OutpatientCaseRepository(context.unitOfWork.database)
+        context.ports.register(OUTPATIENT_PORT, injectedOutpatient, { providerModuleId: 'outpatient' })
+        context.ports.register(
+          OUTPATIENT_SUBJECT_RESOLVER_PORT,
+          createOutpatientSubjectResolver(cases),
+          { providerModuleId: 'outpatient' },
+        )
+        const identity = context.ports.resolve(IDENTITY_PORT)
+        context.ports.resolve(HOSPITAL_CATALOG_PORT)
+        context.ports.resolve(CLINICAL_EVIDENCE_PORT)
+        context.mountRoutes('/', createOutpatientRouter({
+          identity,
+          outpatient: injectedOutpatient,
+        }))
+        return {
+          healthCheck: () => ({
+            ok: true,
+            message: 'Outpatient module ready',
+            details: { ownedTableCount: OUTPATIENT_OWNED_TABLES.length },
+          }),
+        }
+      },
+      link(context) {
+        linkOutpatientHooks(context, injectedOutpatient)
+      },
+    }
+  }
+
   return {
     ...OUTPATIENT_MODULE_METADATA,
     register(context) {
-      context.ports.register(OUTPATIENT_PORT, options.outpatient, { providerModuleId: 'outpatient' })
+      const identity = context.ports.resolve(IDENTITY_PORT)
+      context.ports.resolve(HOSPITAL_CATALOG_PORT)
+      context.ports.resolve(CLINICAL_EVIDENCE_PORT)
+      const hospitalCatalog = context.ports.resolve(HOSPITAL_CATALOG_REPOSITORY_PORT)
+      const referenceData = context.ports.tryResolve(REFERENCE_DATA_PORT)
+
+      if (context.unitOfWork === undefined) {
+        throw new Error('outpatient module self-assembly requires kernel unitOfWork')
+      }
+      const { businessClock, commands, database, fhir } = context.unitOfWork
+      const workspaces = new WorkspaceRepository(database)
+      const auditQuery = new AuditQuery(database)
+
+      const cases = new OutpatientCaseRepository(database)
+      const consultations = new OutpatientConsultationRepository(database)
+      const diagnoses = new OutpatientDiagnosisRepository(database)
+      const documents = new OutpatientDocumentRepository(database)
+
+      let inpatientPeer: OutpatientInpatientPeerPort | undefined
+      let simulationPort: OutpatientSimulationPort | undefined
+      let modelExecution: KernelModelExecutionPort | undefined
+
+      const catalogPort: OutpatientCatalogPort = {
+        findActiveOutpatientItem(scope, itemId, kind) {
+          return hospitalCatalog.findActiveOutpatientCatalogItem(scope.workspaceId, scope.epoch, itemId, kind)
+        },
+        findOutpatientDepartmentCode(scope, departmentId) {
+          return hospitalCatalog.findOutpatientDepartmentCode(scope.workspaceId, scope.epoch, departmentId)
+        },
+        listActiveRegistrationItems(scope) {
+          return hospitalCatalog.listActiveRegistrationCatalogItems(scope.workspaceId, scope.epoch)
+        },
+        listOutpatientItemsByKindAndIds(scope, kind, ids) {
+          return hospitalCatalog.listOutpatientCatalogItemsByKindAndIds(scope.workspaceId, scope.epoch, kind, ids)
+        },
+        listActiveClinicalItems(scope) {
+          return hospitalCatalog.listActiveClinicalCatalogItems(scope.workspaceId, scope.epoch)
+        },
+        listActiveDiagnoses(scope) {
+          return hospitalCatalog.listActiveDiagnosesFull(scope.workspaceId, scope.epoch)
+        },
+        findActiveDiagnosisById(scope, itemId) {
+          return hospitalCatalog.findActiveDiagnosisById(scope.workspaceId, scope.epoch, itemId)
+        },
+        findDiagnosisByIdAnyStatus(scope, itemId) {
+          return hospitalCatalog.findDiagnosisByIdAnyStatus(scope.workspaceId, scope.epoch, itemId)
+        },
+        findDiagnosisItemIdByCode(scope, codeSystem, code) {
+          return hospitalCatalog.findDiagnosisItemIdByCode(scope.workspaceId, scope.epoch, codeSystem, code)
+        },
+        searchGeneralHospitalServices(scope, input) {
+          return hospitalCatalog.searchGeneralHospitalServices(scope.workspaceId, scope.epoch, input)
+        },
+        findActiveGeneralHospitalService(scope, serviceId) {
+          return hospitalCatalog.findActiveGeneralHospitalService(scope.workspaceId, scope.epoch, serviceId)
+        },
+        diagnosisReferenceById(actor, itemId) {
+          return referenceData?.diagnosisById(actor, itemId)
+        },
+        diagnosisReferenceByCode(actor, codeSystem, code) {
+          const itemId = hospitalCatalog.findDiagnosisItemIdByCode(actor.workspaceId, actor.epoch, codeSystem, code)
+          return itemId === undefined ? undefined : referenceData?.diagnosisById(actor, itemId)
+        },
+        medicationReferenceById(actor, productId) {
+          return referenceData?.medicationById(actor, productId)
+        },
+      }
+
+      const externalContext: OutpatientExternalContextPort = {
+        virtualTime(actor) {
+          const value = businessClock.tryNow({
+            workspaceId: actor.workspaceId,
+            epoch: actor.epoch,
+            scenarioRunId: actor.scenarioRunId,
+          })
+          if (value === undefined) {
+            throw new WorkflowError('WORKFLOW_CONFLICT', 'The active Scenario Run virtual time was not found')
+          }
+          return value
+        },
+        assertCurrentWorkspaceContext(actor) {
+          workspaces.assertCurrent(actor, actor.scenarioRunId)
+        },
+        assertActiveWorkspaceContext(actor) {
+          workspaces.assertActive(actor, actor.scenarioRunId)
+        },
+        readWorkspaceContextStatus(actor) {
+          return workspaces.readWorkspaceContextStatus(actor)
+        },
+        allocateRegistrationNumber(visitDate) {
+          return allocateRegistrationNumber(database, visitDate)
+        },
+        runImmediateTransaction<T>(work: () => T): T {
+          return database.driver.transaction(work).immediate()
+        },
+        runWithSavepoint<T>(name: string, work: () => T): T {
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+            throw new Error(`Invalid SQLite savepoint name: ${name}`)
+          }
+          database.driver.exec(`SAVEPOINT ${name}`)
+          try {
+            const result = work()
+            database.driver.exec(`RELEASE SAVEPOINT ${name}`)
+            return result
+          } catch (error) {
+            database.driver.exec(`ROLLBACK TO SAVEPOINT ${name}`)
+            database.driver.exec(`RELEASE SAVEPOINT ${name}`)
+            throw error
+          }
+        },
+        isInpatientCase(scope, caseId) {
+          return inpatientPeer?.isInpatientCase(scope, caseId) ?? false
+        },
+        hasPendingModelReplyWait(scope, attemptId) {
+          return modelExecution?.hasPendingModelReplyWait(scope, attemptId) ?? false
+        },
+        hasActiveInpatientWork(scope) {
+          return inpatientPeer?.hasActiveInpatientWork(scope) ?? false
+        },
+        markScenarioRunCompleted(actor, now) {
+          return workspaces.markScenarioRunCompleted(actor, now)
+        },
+        hasActiveInpatientAdmission(scope, patientId) {
+          return inpatientPeer?.hasActiveInpatientAdmission(scope, patientId) ?? false
+        },
+        readCasePersonaBinding(actor, sourceCaseId) {
+          return simulationPort?.readCasePersonaBinding(actor, sourceCaseId)
+        },
+        listDraftDeletionTraceRows(actor) {
+          return auditQuery.listDraftDeletionTraceRows(actor)
+        },
+        readOutpatientCaseSource(actor, caseId, patientId) {
+          if (simulationPort === undefined) return undefined
+          const current = cases.findCaseById(actor, caseId)
+          if (current === undefined) return undefined
+          if (patientId !== undefined && current.patient_id !== patientId) return undefined
+          const sourceCaseId = cases.findOutpatientCaseSourceId(actor, caseId)
+          return simulationPort.resolveMaterializedCaseSource(actor, {
+            outpatientCaseId: current.case_id,
+            encounterId: current.encounter_id,
+            patientId: current.patient_id,
+            ...(sourceCaseId === undefined ? {} : { sourceCaseId }),
+          })
+        },
+        readUniquePatientCaseSource(scope, patientId) {
+          if (inpatientPeer?.hasActiveInpatientAdmission(scope, patientId)) return undefined
+          return simulationPort?.readUniquePatientCaseSource(scope, patientId)
+        },
+        hasVisibleHistoryEntry(workspaceId, sourceCaseId, entryId) {
+          return simulationPort?.hasVisibleHistoryEntry(workspaceId, sourceCaseId, entryId) ?? false
+        },
+        listVisibleHistory(input) {
+          return simulationPort?.listVisibleHistory(input) ?? {
+            items: [],
+            page: input.page,
+            pageSize: input.pageSize,
+            total: 0,
+          }
+        },
+        readVisibleHistoryDetail(workspaceId, sourceCaseId, entryId) {
+          return simulationPort?.readVisibleHistoryDetail(workspaceId, sourceCaseId, entryId)
+        },
+        listVisibleHistoryDetails(workspaceId, sourceCaseId) {
+          return simulationPort?.listVisibleHistoryDetails(workspaceId, sourceCaseId) ?? []
+        },
+        listInpatientHistoryItems(actor, patientId) {
+          return inpatientPeer?.listInpatientHistoryItems(actor, patientId) ?? []
+        },
+        readInpatientHistoryDetail(actor, patientId, entryId) {
+          const detail = inpatientPeer?.readInpatientHistoryDetail(actor, patientId, entryId)
+          if (detail === undefined) {
+            throw new WorkflowError('WORKFLOW_CONFLICT', 'The authorized history entry was not found')
+          }
+          return detail
+        },
+        listSyntheticCaseReplays(actor) {
+          if (simulationPort === undefined) return []
+          const rows = simulationPort.listSyntheticCaseMaterializationReplays(actor)
+          return rows.flatMap(row => {
+            const visitMeta = cases.findCaseRegistrationVisitMeta(actor, row.outpatient_case_id, row.registration_id)
+            if (visitMeta === undefined) return []
+            return [{
+              brief_content_json: row.brief_content_json,
+              brief_revision: row.brief_revision,
+              case_id: row.case_id,
+              case_revision: row.case_revision,
+              demographics_json: row.demographics_json,
+              department_id: visitMeta.departmentId,
+              identity_json: row.identity_json,
+              location_id: visitMeta.locationId,
+              profile_id: row.profile_id,
+              profile_revision: row.profile_revision,
+              visit_type_id: visitMeta.visitTypeId,
+            }]
+          })
+        },
+        findSyntheticCaseInstance(workspaceId, caseId) {
+          return simulationPort?.findSyntheticCaseInstance(workspaceId, caseId)
+        },
+        hasSyntheticCaseMaterialization(workspaceId, caseId) {
+          return simulationPort?.hasSyntheticCaseMaterialization(workspaceId, caseId) ?? false
+        },
+        markSyntheticCaseStarted(input) {
+          return simulationPort?.markSyntheticCaseStarted(input) ?? false
+        },
+        insertSyntheticPatientMaterialization(scope, input) {
+          if (simulationPort === undefined) {
+            throw new ModuleDisabledError(
+              OUTPATIENT_SIMULATION_PORT.id,
+              'case-simulation',
+              'Synthetic patient materialization requires case-simulation',
+            )
+          }
+          simulationPort.insertSyntheticPatientMaterialization(scope, input)
+        },
+        insertSyntheticCaseMaterialization(actor, input) {
+          if (simulationPort === undefined) {
+            throw new ModuleDisabledError(
+              OUTPATIENT_SIMULATION_PORT.id,
+              'case-simulation',
+              'Synthetic case materialization requires case-simulation',
+            )
+          }
+          simulationPort.insertSyntheticCaseMaterialization(actor, input)
+        },
+      }
+
+      const workflowContext = new OutpatientWorkflowContext({
+        billing: createUnlinkedPortPlaceholder<BillingPort>(BILLING_PORT),
+        catalog: catalogPort,
+        cases,
+        cds: createUnlinkedPortPlaceholder<CdsPort>(CDS_PORT),
+        commands,
+        consultations,
+        diagnoses,
+        diagnostics: createUnlinkedPortPlaceholder<DiagnosticsPort>(DIAGNOSTICS_PORT),
+        documents,
+        externalContext,
+        fhir,
+        now: options.now ?? (() => new Date()),
+        pharmacy: createUnlinkedPortPlaceholder<PharmacyPort>(PHARMACY_PORT),
+        tokenSecret: options.tokenSecret ?? 'clinmesh-outpatient-token-secret',
+      })
+
+      const caseSources = new OutpatientCaseSourceService(workflowContext)
+      const clinicalDocuments = new OutpatientClinicalDocumentService({
+        context: workflowContext,
+        caseSources,
+      })
+      const diagnosisService = new OutpatientDiagnosisService(workflowContext)
+      const consultation = new OutpatientConsultationService({
+        context: workflowContext,
+        caseSources,
+        clinicalDocuments,
+        diagnoses: diagnosisService,
+      })
+      const registration = new OutpatientRegistrationService({
+        context: workflowContext,
+        caseSources,
+        onPersonaOpeningTurn: (actor, caseId, persona) => {
+          consultation.appendPersonaOpeningTurn(actor, caseId, persona)
+        },
+      })
+      const triage = new OutpatientTriageService(workflowContext)
+      const recommendations = new DoctorRecommendationsService({
+        context: workflowContext,
+        consultation,
+        diagnoses: diagnosisService,
+        contextStatus: (actor) => identity.doctorTaskContextStatus(actor),
+        investigationCatalogs: async (actor, caseId, kind) => {
+          if (kind === 'imaging') {
+            return { imaging: await workflowContext.diagnostics.imagingServiceCatalog(actor) }
+          }
+          return { pathology: await workflowContext.diagnostics.pathologyServiceCatalog(actor, caseId) }
+        },
+      })
+
+      const outpatient = new OutpatientService({
+        context: workflowContext,
+        caseSources,
+        registration,
+        triage,
+        consultation,
+        diagnoses: diagnosisService,
+        clinicalDocuments,
+        recommendations,
+      })
+
+      context.ports.register(OUTPATIENT_PORT, outpatient, { providerModuleId: 'outpatient' })
       context.ports.register(
         OUTPATIENT_SUBJECT_RESOLVER_PORT,
-        createOutpatientSubjectResolver(context),
+        createOutpatientSubjectResolver(cases),
+        { providerModuleId: 'outpatient' },
+      )
+      context.ports.register(
+        CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT,
+        {
+          assertRole: (actor, roles) => workflowContext.assertRole(actor, roles),
+          requireDoctorCase: (actor, caseId) => workflowContext.requireDoctorCase(actor, caseId),
+          assertCaseResponsibility: (actor, caseId) => workflowContext.assertCaseResponsibility(actor, caseId),
+          patientAllergyCodes: (actor, patientId) => workflowContext.patientAllergyCodes(actor, patientId),
+          virtualTime: (actor) => workflowContext.virtualTime(actor),
+        },
+        { providerModuleId: 'outpatient' },
+      )
+      context.ports.register(
+        BILLING_OUTPATIENT_PEER_PORT,
+        {
+          readCaseBinding: (scope, caseId) => cases.readBillingCaseBinding(scope, caseId),
+          readCaseBindingsByIds: (scope, caseIds) => cases.readBillingCaseBindingsByIds(scope, caseIds),
+          listCaseIdsForScenarioRun: (actor) => cases.listCaseIdsForScenarioRun(actor),
+          updateCaseStatusAwaitingPaymentFollowUp: (scope, input) => {
+            cases.updateCaseStatus(scope, {
+              caseId: input.caseId,
+              status: input.status,
+              updatedAt: input.updatedAt,
+            })
+          },
+          completeScenarioIfReady: (actor) => workflowContext.completeScenarioIfReady(actor).effects,
+        },
+        { providerModuleId: 'outpatient' },
+      )
+      context.ports.register(
+        CDS_OUTPATIENT_PEER_PORT,
+        {
+          assertRole: (actor, roles) => workflowContext.assertRole(actor, [...roles]),
+          assertCaseResponsibility: (actor, caseId) => workflowContext.assertCaseResponsibility(actor, caseId),
+          assertExpectedVersions: (expectedVersions, references) => (
+            workflowContext.assertExpectedVersions(expectedVersions, references)
+          ),
+          requireDoctorCase: (actor, caseId) => workflowContext.requireDoctorCase(actor, caseId),
+          caseByEncounter: (actor, encounterId) => {
+            const row = workflowContext.caseByEncounter(actor, encounterId)
+            return {
+              caseId: row.case_id,
+              encounterId: row.encounter_id,
+              patientId: row.patient_id,
+              status: row.status,
+            }
+          },
+          readCaseSnapshotFacts: (scope, caseId) => cases.readCaseSnapshotFacts(scope, caseId),
+          patientAllergyCodes: (actor, patientId) => workflowContext.patientAllergyCodes(actor, patientId),
+          confirmedDiagnosisCodes: (actor, caseId) => (
+            workflowContext.confirmedDiagnoses(actor, caseId)?.entries.map(entry => entry.code) ?? []
+          ),
+          virtualTime: (actor) => workflowContext.virtualTime(actor),
+          createConflictError: (code, message) => new WorkflowError(code, message),
+          readOutpatientTriageChiefComplaint: (scope, caseId) => cases.readTriageChiefComplaint(scope, caseId),
+          findOutpatientCaseByEncounter: (scope, encounterId) => {
+            const row = cases.findCaseByEncounter(scope, encounterId)
+            if (row === undefined) return undefined
+            return { case_id: row.case_id, encounter_id: row.encounter_id, patient_id: row.patient_id }
+          },
+          findOutpatientCaseById: (scope, caseId) => {
+            const row = cases.findCaseById(scope, caseId)
+            if (row === undefined) return undefined
+            return { encounter_id: row.encounter_id, patient_id: row.patient_id }
+          },
+        },
+        { providerModuleId: 'outpatient' },
+      )
+      context.ports.register(
+        DIAGNOSTICS_OUTPATIENT_PEER_PORT,
+        {
+          assertRole: (actor, roles) => workflowContext.assertRole(actor, [...roles]),
+          assertCaseResponsibility: (actor, caseId) => workflowContext.assertCaseResponsibility(actor, caseId),
+          assertExpectedVersions: (expectedVersions, references) => (
+            workflowContext.assertExpectedVersions(expectedVersions, references)
+          ),
+          assertDoctorCaseAccessible: (actor, caseId) => {
+            outpatient.doctorCaseDetail(actor, caseId)
+          },
+          requireDoctorCase: (actor, caseId) => workflowContext.requireDoctorCase(actor, caseId),
+          caseByEncounter: (actor, encounterId) => workflowContext.caseByEncounter(actor, encounterId),
+          hasConsultation: (actor, caseId) => workflowContext.hasConsultation(actor, caseId),
+          patientAllergyCodes: (actor, patientId) => workflowContext.patientAllergyCodes(actor, patientId),
+          catalogItem: (actor, itemId, kind) => workflowContext.catalogItem(actor, itemId, kind),
+          expectedVersionWorkflowError: (error, details) => workflowContext.expectedVersionWorkflowError(error, details),
+          readFirstVisitDraftVersion: (actor, caseId) => (
+            documents.findLegacyClinicalDraft(actor, caseId, 'first-visit')?.version
+          ),
+          markOutpatientCaseAwaitingLabPayment: (actor, caseId, serviceRequestId, now) => {
+            cases.markCaseAwaitingLabPayment(actor, caseId, serviceRequestId, now)
+          },
+          readOutpatientCaseForLegacyLis: (actor, caseId) => cases.readCaseForLegacyLis(actor, caseId),
+          markOutpatientCaseAwaitingRevisit: (actor, caseId, diagnosticReportId, revisitTaskId, now) => {
+            cases.markCaseAwaitingRevisit(actor, caseId, diagnosticReportId, revisitTaskId, now)
+          },
+          readLegacyCompletedCaseLaboratoryRefs: (actor, caseId) => (
+            cases.readLegacyCompletedCaseLaboratoryRefs(actor, caseId)
+          ),
+          hasReferenceLaboratoryItem: (actor, catalogItemId) => (
+            referenceData?.laboratoryById(actor, catalogItemId) !== undefined
+          ),
+          assertOutpatientOrderPrerequisites: (actor, caseId) => {
+            if (inpatientPeer?.isInpatientCase(actor, caseId)) return
+            workflowContext.assertOutpatientOrderPrerequisites(actor, caseId)
+          },
+        },
+        { providerModuleId: 'outpatient' },
+      )
+      context.ports.register(
+        PHARMACY_OUTPATIENT_PEER_PORT,
+        {
+          assertRole: (actor, roles) => workflowContext.assertRole(actor, [...roles]),
+          assertCaseResponsibility: (actor, caseId) => workflowContext.assertCaseResponsibility(actor, caseId),
+          assertExpectedVersions: (expectedVersions, references) => (
+            workflowContext.assertExpectedVersions(expectedVersions, references)
+          ),
+          assertNoLegacyPrescriptionOwner: (actor, caseId) => (
+            workflowContext.assertNoLegacyPrescriptionOwner(actor, caseId)
+          ),
+          assertOutpatientOrderPrerequisites: (actor, caseId) => {
+            if (inpatientPeer?.isInpatientCase(actor, caseId)) return
+            workflowContext.assertOutpatientOrderPrerequisites(actor, caseId)
+          },
+          requireDoctorCase: (actor, caseId) => workflowContext.requireDoctorCase(actor, caseId),
+          caseByEncounter: (actor, encounterId) => workflowContext.caseByEncounter(actor, encounterId),
+          readCaseById: (scope, caseId) => {
+            const row = cases.readBillingCaseBinding(scope, caseId)
+            if (row === undefined) return undefined
+            return {
+              case_id: row.caseId,
+              encounter_id: row.encounterId,
+              patient_id: row.patientId,
+              scenario_run_id: row.scenarioRunId,
+              status: row.status,
+            }
+          },
+          listPharmacyQueueCases: (scope, input) => cases.listPharmacyQueueCases(scope, input),
+          bindCasePrescriptionIfUnset: (scope, caseId, prescriptionId, updatedAt) => (
+            cases.bindPrescriptionIfUnset(scope, caseId, prescriptionId, updatedAt)
+          ),
+          markCaseCompletedIfAwaitingDispense: (scope, caseId, updatedAt) => {
+            cases.updateCaseStatus(scope, {
+              caseId,
+              status: 'completed',
+              updatedAt,
+              expectedStatus: 'awaiting-dispense',
+            })
+          },
+          confirmedDiagnoses: (actor, caseId) => workflowContext.confirmedDiagnoses(actor, caseId),
+          patientAllergyCodes: (actor, patientId) => workflowContext.patientAllergyCodes(actor, patientId),
+          patientAllergyWarnings: (actor, patientId) => workflowContext.patientAllergyWarnings(actor, patientId),
+          catalogItem: (actor, itemId, kind) => workflowContext.catalogItem(actor, itemId, kind),
+          referenceMedicationById: (actor, itemId) => catalogPort.medicationReferenceById?.(actor, itemId),
+          expectedVersionWorkflowError: (error, details) => workflowContext.expectedVersionWorkflowError(error, details),
+          completeScenarioIfReady: (actor, now) => workflowContext.completeScenarioIfReady(actor, now),
+        },
+        { providerModuleId: 'outpatient' },
+      )
+      context.ports.register(
+        OUTPATIENT_SCOPE_LOOKUP_PORT,
+        {
+          findCaseScopeByCaseId: (scope, caseId) => {
+            const row = cases.findCaseById(scope, caseId)
+            if (row === undefined) return undefined
+            return { caseId: row.case_id, encounterId: row.encounter_id, patientId: row.patient_id }
+          },
+          findCaseScopeByEncounterId: (scope, encounterId) => {
+            const row = cases.findCaseByEncounter(scope, encounterId)
+            if (row === undefined) return undefined
+            return { caseId: row.case_id, encounterId: row.encounter_id, patientId: row.patient_id }
+          },
+          findCaseScopeByServiceRequestId: (scope, serviceRequestId) => (
+            cases.findCaseScopeByServiceRequestId(scope, serviceRequestId)
+          ),
+          hasCaseForPatient: (scope, patientId) => cases.hasCaseForPatient(scope, patientId),
+          listResponsibleCaseIds: (scope, practitionerRoleId) => cases.listResponsibleCaseIds(scope, practitionerRoleId),
+        },
         { providerModuleId: 'outpatient' },
       )
 
-      const identity = context.ports.resolve(IDENTITY_PORT)
-      context.ports.resolve(HOSPITAL_CATALOG_PORT)
-      context.ports.resolve(CDS_PORT)
-      context.ports.resolve(DIAGNOSTICS_PORT)
-      context.ports.resolve(PHARMACY_PORT)
-      context.ports.resolve(BILLING_PORT)
-
-      registerOutpatientDomainEvents(context, options.outpatient)
-
       context.mountRoutes('/', createOutpatientRouter({
         identity,
-        outpatient: options.outpatient,
+        outpatient,
       }))
 
       return {
+        link(linkContext) {
+          workflowContext.attachPorts({
+            billing: linkContext.optionalPort(BILLING_PORT),
+            cds: linkContext.optionalPort(CDS_PORT),
+            diagnostics: linkContext.optionalPort(DIAGNOSTICS_PORT),
+            pharmacy: linkContext.optionalPort(PHARMACY_PORT),
+          })
+          inpatientPeer = linkContext.ports.tryResolve(OUTPATIENT_INPATIENT_PEER_PORT)
+          simulationPort = linkContext.ports.tryResolve(OUTPATIENT_SIMULATION_PORT)
+          modelExecution = linkContext.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT)
+          const consultationDialogue = linkContext.ports.tryResolve(OUTPATIENT_CONSULTATION_DIALOGUE_PORT)
+          if (consultationDialogue !== undefined) {
+            outpatient.attachConsultationDialogue(consultationDialogue)
+          } else if (!linkContext.isModuleEnabled('agent-runtime')) {
+            outpatient.attachConsultationDialogue({
+              ask() {
+                throw new ModuleDisabledError(
+                  OUTPATIENT_CONSULTATION_DIALOGUE_PORT.id,
+                  'agent-runtime',
+                  'Patient consultation dialogue requires disabled module "agent-runtime"',
+                )
+              },
+              retryReply() {
+                throw new ModuleDisabledError(
+                  OUTPATIENT_CONSULTATION_DIALOGUE_PORT.id,
+                  'agent-runtime',
+                  'Patient consultation dialogue requires disabled module "agent-runtime"',
+                )
+              },
+            })
+          }
+          linkOutpatientHooks(linkContext, outpatient)
+        },
         healthCheck: () => ({
           ok: true,
           message: 'Outpatient module ready',
-          details: {
-            ownedTableCount: OUTPATIENT_OWNED_TABLES.length,
-            domainEventCount: OUTPATIENT_DOMAIN_EVENTS.length,
-          },
+          details: { ownedTableCount: OUTPATIENT_OWNED_TABLES.length },
         }),
         close: () => {
-          options.outpatient.detachEventBus()
+          inpatientPeer = undefined
+          simulationPort = undefined
+          modelExecution = undefined
         },
       }
-    },
-    link(context) {
-      linkOutpatientHooks(context, options.outpatient)
     },
   }
 }
 
-export const outpatientModule: ModuleDefinition = {
-  ...OUTPATIENT_MODULE_METADATA,
-  register(context) {
-    if (!context.ports.has(OUTPATIENT_PORT)) {
-      throw new Error('outpatientModule requires createOutpatientModule({ outpatient }) to supply an OutpatientPort implementation')
-    }
-    const identity = context.ports.resolve(IDENTITY_PORT)
-    context.ports.resolve(HOSPITAL_CATALOG_PORT)
-    context.ports.resolve(CDS_PORT)
-    context.ports.resolve(DIAGNOSTICS_PORT)
-    context.ports.resolve(PHARMACY_PORT)
-    context.ports.resolve(BILLING_PORT)
-    const outpatient = context.ports.resolve(OUTPATIENT_PORT)
-    if (!context.ports.has(OUTPATIENT_SUBJECT_RESOLVER_PORT)) {
-      context.ports.register(
-        OUTPATIENT_SUBJECT_RESOLVER_PORT,
-        createOutpatientSubjectResolver(context),
-        { providerModuleId: 'outpatient' },
-      )
-    }
-
-    registerOutpatientDomainEvents(context, outpatient)
-
-    context.mountRoutes('/', createOutpatientRouter({
-      identity,
-      outpatient,
-    }))
-
-    return {
-      healthCheck: () => ({
-        ok: true,
-        message: 'Outpatient module ready',
-        details: {
-          ownedTableCount: OUTPATIENT_OWNED_TABLES.length,
-          domainEventCount: OUTPATIENT_DOMAIN_EVENTS.length,
-        },
-      }),
-      close: () => {
-        outpatient.detachEventBus()
-      },
-    }
-  },
-  link(context) {
-    linkOutpatientHooks(context, context.ports.resolve(OUTPATIENT_PORT))
-  },
-}
+export const outpatientModule: ModuleDefinition = createOutpatientModule()

@@ -10,7 +10,8 @@ import {
 } from './ports.ts'
 
 export interface CreateFhirInteropModuleOptions {
-  readonly fhir: FhirInteropPort | FhirInteropRuntime
+  /** Optional injected implementation for unit tests; omitted for normal 3-phase self-assembly. */
+  readonly fhir?: FhirInteropPort | FhirInteropRuntime | undefined
   readonly onAttach?: (port: FhirInteropPort) => void
   readonly onDetach?: () => void
 }
@@ -30,16 +31,32 @@ function toFhirInteropPort(input: FhirInteropPort | FhirInteropRuntime): FhirInt
   return 'capabilityStatement' in input ? input : new FhirInteropService(input)
 }
 
-export function createFhirInteropModule(options: CreateFhirInteropModuleOptions): ModuleDefinition {
+export function createFhirInteropModule(options: CreateFhirInteropModuleOptions = {}): ModuleDefinition {
   return {
     ...FHIR_INTEROP_MODULE_METADATA,
     register(context) {
-      context.ports.resolve(IDENTITY_PORT)
+      const identity = context.ports.resolve(IDENTITY_PORT)
       context.ports.resolve(HOSPITAL_CATALOG_PORT)
 
-      const fhirPort = toFhirInteropPort(options.fhir)
-      context.ports.register(FHIR_INTEROP_PORT, fhirPort, { providerModuleId: 'fhir-interop' })
+      let fhirPort: FhirInteropPort
+      if (options.fhir !== undefined) {
+        fhirPort = toFhirInteropPort(options.fhir)
+      } else {
+        const repository = context.fhir ?? context.unitOfWork?.fhir
+        if (repository === undefined) {
+          throw new Error('fhir-interop module self-assembly requires kernel fhir repository')
+        }
+        fhirPort = new FhirInteropService({
+          repository,
+          resolveContext: request => identity.resolveRequestActor(
+            request.headers,
+            request.method,
+            new URL(request.url).pathname,
+          ),
+        })
+      }
 
+      context.ports.register(FHIR_INTEROP_PORT, fhirPort, { providerModuleId: 'fhir-interop' })
       context.mountRoutes('/', createFhirInteropRouter({ fhir: fhirPort }))
       options.onAttach?.(fhirPort)
 
@@ -60,27 +77,4 @@ export function createFhirInteropModule(options: CreateFhirInteropModuleOptions)
   }
 }
 
-export const fhirInteropModule: ModuleDefinition = {
-  ...FHIR_INTEROP_MODULE_METADATA,
-  register(context) {
-    if (!context.ports.has(FHIR_INTEROP_PORT)) {
-      throw new Error('fhirInteropModule requires createFhirInteropModule({ fhir }) to supply a FhirInteropPort implementation')
-    }
-    context.ports.resolve(IDENTITY_PORT)
-    context.ports.resolve(HOSPITAL_CATALOG_PORT)
-    const fhir = context.ports.resolve(FHIR_INTEROP_PORT)
-
-    context.mountRoutes('/', createFhirInteropRouter({ fhir }))
-
-    return {
-      healthCheck: () => ({
-        ok: true,
-        message: 'FHIR R5 5.0.0 optional read-only interoperability module ready',
-        details: {
-          fhirVersion: '5.0.0',
-          readOnly: true,
-        },
-      }),
-    }
-  },
-}
+export const fhirInteropModule: ModuleDefinition = createFhirInteropModule()

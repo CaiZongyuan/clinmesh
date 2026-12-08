@@ -1,16 +1,35 @@
 import { getHisOperation } from '@clinmesh/contracts/his-operations'
-import type { ClinMeshDatabase } from '../kernel/index.ts'
+import {
+  CommandExecutor,
+  FhirRepository,
+  type ClinMeshDatabase,
+} from '../../../kernel/index.ts'
+import type { BillingScopeLookupPort } from '../../billing/ports.ts'
+import type { DiagnosticsScopeLookupPort } from '../../diagnostics/ports.ts'
+import type { InpatientScopeLookupPort } from '../../inpatient/ports.ts'
+import type { OutpatientScopeLookupPort } from '../../outpatient/ports.ts'
+import type { PharmacyScopeLookupPort } from '../../pharmacy/ports.ts'
 import type {
   AgentScopeResolverPort,
   EphemeralHisAuthContext,
   ResolvedPatientScope,
-} from '../modules/agent-runtime/index.ts'
+} from '../ports.ts'
 
 export type { ResolvedPatientScope }
 
 interface WorkspaceScope {
   readonly workspaceId: string
   readonly epoch: string
+}
+
+export interface AgentScopeLookupPorts {
+  readonly fhir: FhirRepository
+  readonly commands: CommandExecutor
+  readonly getOutpatient?: () => OutpatientScopeLookupPort | undefined
+  readonly getInpatient?: () => InpatientScopeLookupPort | undefined
+  readonly getDiagnostics?: () => DiagnosticsScopeLookupPort | undefined
+  readonly getPharmacy?: () => PharmacyScopeLookupPort | undefined
+  readonly getBilling?: () => BillingScopeLookupPort | undefined
 }
 
 const GLOBAL_FHIR_RESOURCE_TYPES = new Set([
@@ -120,91 +139,46 @@ function parseRefId(reference: unknown, expectedType: string): string | null {
 }
 
 function lookupOutpatientCaseByCaseId(
-  database: ClinMeshDatabase,
+  ports: AgentScopeLookupPorts,
   ws: WorkspaceScope,
   caseId: string,
 ): { caseId: string; encounterId: string; patientId: string } | null {
-  const row = database.driver.prepare(`
-    SELECT case_id, encounter_id, patient_id
-    FROM outpatient_case
-    WHERE workspace_id = ? AND epoch = ? AND case_id = ?
-  `).get(ws.workspaceId, ws.epoch, caseId) as
-    | { case_id: string; encounter_id: string; patient_id: string }
-    | undefined
-  if (row === undefined) return null
-  return {
-    caseId: row.case_id,
-    encounterId: row.encounter_id,
-    patientId: row.patient_id,
-  }
+  const row = ports.getOutpatient?.()?.findCaseScopeByCaseId(ws, caseId)
+  return row === undefined ? null : { caseId: row.caseId, encounterId: row.encounterId, patientId: row.patientId }
 }
 
 function lookupOutpatientCaseByEncounterId(
-  database: ClinMeshDatabase,
+  ports: AgentScopeLookupPorts,
   ws: WorkspaceScope,
   encounterId: string,
 ): { caseId: string; encounterId: string; patientId: string } | null {
-  const row = database.driver.prepare(`
-    SELECT case_id, encounter_id, patient_id
-    FROM outpatient_case
-    WHERE workspace_id = ? AND epoch = ? AND encounter_id = ?
-  `).get(ws.workspaceId, ws.epoch, encounterId) as
-    | { case_id: string; encounter_id: string; patient_id: string }
-    | undefined
-  if (row === undefined) return null
-  return {
-    caseId: row.case_id,
-    encounterId: row.encounter_id,
-    patientId: row.patient_id,
-  }
+  const row = ports.getOutpatient?.()?.findCaseScopeByEncounterId(ws, encounterId)
+  return row === undefined ? null : { caseId: row.caseId, encounterId: row.encounterId, patientId: row.patientId }
 }
 
 function lookupInpatientAdmission(
-  database: ClinMeshDatabase,
+  ports: AgentScopeLookupPorts,
   ws: WorkspaceScope,
   admissionId: string,
 ): { caseId: string; encounterId: string; patientId: string; sourceCaseId: string | null } | null {
-  const row = database.driver.prepare(`
-    SELECT admission_id, patient_id, source_case_id
-    FROM inpatient_admission
-    WHERE workspace_id = ? AND epoch = ? AND admission_id = ?
-  `).get(ws.workspaceId, ws.epoch, admissionId) as
-    | { admission_id: string; patient_id: string; source_case_id: string | null }
-    | undefined
-  if (row === undefined) return null
-  return {
-    caseId: row.admission_id,
-    encounterId: row.admission_id,
-    patientId: row.patient_id,
-    sourceCaseId: row.source_case_id,
+  const row = ports.getInpatient?.()?.findAdmissionPatientScope(ws, admissionId)
+  return row === undefined ? null : {
+    caseId: row.caseId,
+    encounterId: row.encounterId,
+    patientId: row.patientId,
+    sourceCaseId: row.sourceCaseId,
   }
 }
 
-function patientExists(database: ClinMeshDatabase, ws: WorkspaceScope, patientId: string): boolean {
-  const fhirRow = database.driver.prepare(`
-    SELECT 1 AS present
-    FROM fhir_resource
-    WHERE workspace_id = ? AND epoch = ? AND resource_type = 'Patient' AND resource_id = ? AND deleted = 0
-  `).get(ws.workspaceId, ws.epoch, patientId)
-  if (fhirRow !== undefined) return true
-  const outRow = database.driver.prepare(`
-    SELECT 1 AS present
-    FROM outpatient_case
-    WHERE workspace_id = ? AND epoch = ? AND patient_id = ?
-    LIMIT 1
-  `).get(ws.workspaceId, ws.epoch, patientId)
-  if (outRow !== undefined) return true
-  const inpRow = database.driver.prepare(`
-    SELECT 1 AS present
-    FROM inpatient_admission
-    WHERE workspace_id = ? AND epoch = ? AND patient_id = ?
-    LIMIT 1
-  `).get(ws.workspaceId, ws.epoch, patientId)
-  return inpRow !== undefined
+function patientExists(ports: AgentScopeLookupPorts, ws: WorkspaceScope, patientId: string): boolean {
+  if (ports.fhir.exists(ws, 'Patient', patientId)) return true
+  if (ports.getOutpatient?.()?.hasCaseForPatient(ws, patientId) === true) return true
+  if (ports.getInpatient?.()?.hasAdmissionForPatient(ws, patientId) === true) return true
+  return false
 }
 
 function extractFhirResourceScopeFromJson(
-  database: ClinMeshDatabase,
+  ports: AgentScopeLookupPorts,
   ws: WorkspaceScope,
   resourceType: string,
   resourceId: string,
@@ -251,12 +225,12 @@ function extractFhirResourceScopeFromJson(
   let caseId: string | null = null
 
   if (encounterId !== null) {
-    const outCase = lookupOutpatientCaseByEncounterId(database, ws, encounterId)
+    const outCase = lookupOutpatientCaseByEncounterId(ports, ws, encounterId)
     if (outCase !== null) {
       caseId = outCase.caseId
       patientId = patientId ?? outCase.patientId
     } else {
-      const adm = lookupInpatientAdmission(database, ws, encounterId)
+      const adm = lookupInpatientAdmission(ports, ws, encounterId)
       if (adm !== null) {
         caseId = adm.caseId
         patientId = patientId ?? adm.patientId
@@ -273,7 +247,7 @@ function extractFhirResourceScopeFromJson(
       if (match === null) return null
       const [, tType, tId] = match
       if (tType === undefined || tId === undefined) return null
-      const sub = lookupFhirResourceOwnership(database, ws, tType, tId, undefined, depth + 1)
+      const sub = lookupFhirResourceOwnership(ports, ws, tType, tId, undefined, depth + 1)
       if (sub === null || sub.patientId === null) return null
       targetScopes.push(sub)
     }
@@ -295,7 +269,7 @@ function extractFhirResourceScopeFromJson(
 }
 
 function lookupFhirResourceOwnership(
-  database: ClinMeshDatabase,
+  ports: AgentScopeLookupPorts,
   ws: WorkspaceScope,
   resourceType: string,
   resourceId: string,
@@ -303,53 +277,23 @@ function lookupFhirResourceOwnership(
   depth = 0,
 ): ResolvedPatientScope | null {
   if (resourceType === 'Patient') {
-    if (!patientExists(database, ws, resourceId)) return null
+    if (!patientExists(ports, ws, resourceId)) return null
     return { patientId: resourceId, encounterId: null, caseId: null }
   }
   if (resourceType === 'Encounter') {
-    const outCase = lookupOutpatientCaseByEncounterId(database, ws, resourceId)
+    const outCase = lookupOutpatientCaseByEncounterId(ports, ws, resourceId)
     if (outCase !== null) return outCase
-    const adm = lookupInpatientAdmission(database, ws, resourceId)
+    const adm = lookupInpatientAdmission(ports, ws, resourceId)
     if (adm !== null) return { patientId: adm.patientId, encounterId: adm.encounterId, caseId: adm.caseId }
   }
 
-  let row: { content_json: string } | undefined
-  if (versionId !== undefined) {
-    const parsedVersion = Number.parseInt(versionId, 10)
-    if (Number.isInteger(parsedVersion) && parsedVersion > 0) {
-      row = database.driver.prepare(`
-        SELECT content_json
-        FROM fhir_history
-        WHERE workspace_id = ? AND epoch = ? AND resource_type = ? AND resource_id = ? AND version_id = ?
-      `).get(ws.workspaceId, ws.epoch, resourceType, resourceId, parsedVersion) as { content_json: string } | undefined
-    }
-  } else {
-    row = database.driver.prepare(`
-      SELECT content_json
-      FROM fhir_resource
-      WHERE workspace_id = ? AND epoch = ? AND resource_type = ? AND resource_id = ?
-    `).get(ws.workspaceId, ws.epoch, resourceType, resourceId) as { content_json: string } | undefined
-    if (row === undefined) {
-      row = database.driver.prepare(`
-        SELECT content_json
-        FROM fhir_history
-        WHERE workspace_id = ? AND epoch = ? AND resource_type = ? AND resource_id = ?
-        ORDER BY version_id DESC
-        LIMIT 1
-      `).get(ws.workspaceId, ws.epoch, resourceType, resourceId) as { content_json: string } | undefined
-    }
-  }
-  if (row === undefined) return null
-  return extractFhirResourceScopeFromJson(database, ws, resourceType, resourceId, row.content_json, depth)
+  const rawJson = ports.fhir.readRawContentJson(ws, resourceType, resourceId, versionId)
+  if (rawJson === undefined) return null
+  return extractFhirResourceScopeFromJson(ports, ws, resourceType, resourceId, rawJson, depth)
 }
 
-/**
- * Authoritatively resolves and validates a clinician session's `(patientId, encounterId, caseId)`
- * binding against SQLite on session creation. Backfills missing tuple fields from authoritative
- * outpatient/inpatient records and fails closed on non-existent or conflicting combinations.
- */
-export function resolveAuthoritativeSessionScope(
-  database: ClinMeshDatabase,
+function resolveScopeWithPorts(
+  ports: AgentScopeLookupPorts,
   input: {
     workspaceId: string
     epoch: string
@@ -368,7 +312,7 @@ export function resolveAuthoritativeSessionScope(
   }
 
   if (reqCaseId !== null) {
-    const outCase = lookupOutpatientCaseByCaseId(database, ws, reqCaseId)
+    const outCase = lookupOutpatientCaseByCaseId(ports, ws, reqCaseId)
     if (outCase !== null) {
       if (reqEncounterId !== null && reqEncounterId !== outCase.encounterId) {
         throw new Error(`会话作用域冲突：caseId=${reqCaseId} 对应的 encounterId 为 ${outCase.encounterId}，与传入的 ${reqEncounterId} 不一致。`)
@@ -379,7 +323,7 @@ export function resolveAuthoritativeSessionScope(
       return outCase
     }
 
-    const admission = lookupInpatientAdmission(database, ws, reqCaseId)
+    const admission = lookupInpatientAdmission(ports, ws, reqCaseId)
     if (admission !== null) {
       if (reqEncounterId !== null && reqEncounterId !== admission.encounterId) {
         throw new Error(`会话作用域冲突：住院单 ${reqCaseId} 对应的 encounterId 为 ${admission.encounterId}，与传入的 ${reqEncounterId} 不一致。`)
@@ -398,7 +342,7 @@ export function resolveAuthoritativeSessionScope(
   }
 
   if (reqEncounterId !== null) {
-    const outCase = lookupOutpatientCaseByEncounterId(database, ws, reqEncounterId)
+    const outCase = lookupOutpatientCaseByEncounterId(ports, ws, reqEncounterId)
     if (outCase !== null) {
       if (reqPatientId !== null && reqPatientId !== outCase.patientId) {
         throw new Error(`会话作用域冲突：encounterId=${reqEncounterId} 对应的 patientId 为 ${outCase.patientId}，与传入的 ${reqPatientId} 不一致。`)
@@ -406,7 +350,7 @@ export function resolveAuthoritativeSessionScope(
       return outCase
     }
 
-    const admission = lookupInpatientAdmission(database, ws, reqEncounterId)
+    const admission = lookupInpatientAdmission(ports, ws, reqEncounterId)
     if (admission !== null) {
       if (reqPatientId !== null && reqPatientId !== admission.patientId) {
         throw new Error(`会话作用域冲突：住院单 ${reqEncounterId} 对应的 patientId 为 ${admission.patientId}，与传入的 ${reqPatientId} 不一致。`)
@@ -418,7 +362,7 @@ export function resolveAuthoritativeSessionScope(
       }
     }
 
-    const fhirEnc = lookupFhirResourceOwnership(database, ws, 'Encounter', reqEncounterId)
+    const fhirEnc = lookupFhirResourceOwnership(ports, ws, 'Encounter', reqEncounterId)
     if (fhirEnc !== null && fhirEnc.patientId !== null) {
       if (reqPatientId !== null && reqPatientId !== fhirEnc.patientId) {
         throw new Error(`会话作用域冲突：encounterId=${reqEncounterId} 对应的 patientId 为 ${fhirEnc.patientId}，与传入的 ${reqPatientId} 不一致。`)
@@ -433,8 +377,7 @@ export function resolveAuthoritativeSessionScope(
     throw new Error(`会话作用域无效：未找到对应的就诊记录（encounterId=${reqEncounterId}）。`)
   }
 
-  // Only patientId was supplied
-  if (!patientExists(database, ws, reqPatientId!)) {
+  if (!patientExists(ports, ws, reqPatientId!)) {
     throw new Error(`会话作用域无效：未找到对应的患者记录（patientId=${reqPatientId}）。`)
   }
   return {
@@ -445,7 +388,7 @@ export function resolveAuthoritativeSessionScope(
 }
 
 function enrichBoundScope(
-  database: ClinMeshDatabase | undefined,
+  ports: AgentScopeLookupPorts | undefined,
   auth: EphemeralHisAuthContext,
 ): ResolvedPatientScope {
   const initial: ResolvedPatientScope = {
@@ -453,7 +396,7 @@ function enrichBoundScope(
     encounterId: trimOrNull(auth.encounterId),
     caseId: trimOrNull(auth.caseId),
   }
-  if (database === undefined) return initial
+  if (ports === undefined) return initial
   if (initial.patientId !== null && initial.encounterId !== null && initial.caseId !== null) {
     return initial
   }
@@ -461,7 +404,7 @@ function enrichBoundScope(
     return initial
   }
   try {
-    return resolveAuthoritativeSessionScope(database, {
+    return resolveScopeWithPorts(ports, {
       workspaceId: auth.workspaceId,
       epoch: auth.epoch,
       ...initial,
@@ -500,70 +443,52 @@ function assertTargetMatchesBoundScope(
 }
 
 function resolveCaseOrAdmissionScope(
-  database: ClinMeshDatabase,
+  ports: AgentScopeLookupPorts,
   ws: WorkspaceScope,
   id: string,
 ): ResolvedPatientScope | null {
-  const outCase = lookupOutpatientCaseByCaseId(database, ws, id)
+  const outCase = lookupOutpatientCaseByCaseId(ports, ws, id)
   if (outCase !== null) return outCase
-  const adm = lookupInpatientAdmission(database, ws, id)
+  const adm = lookupInpatientAdmission(ports, ws, id)
   if (adm !== null) return { patientId: adm.patientId, encounterId: adm.encounterId, caseId: adm.caseId }
   return null
 }
 
 function lookupChargeRecordScope(
-  database: ClinMeshDatabase,
+  ports: AgentScopeLookupPorts,
   ws: WorkspaceScope,
   chargeItemId: string,
 ): ResolvedPatientScope | null {
-  const row = database.driver.prepare(`
-    SELECT case_id
-    FROM charge_record
-    WHERE workspace_id = ? AND epoch = ? AND charge_item_id = ?
-  `).get(ws.workspaceId, ws.epoch, chargeItemId) as { case_id: string } | undefined
-  if (row === undefined) return null
-  return resolveCaseOrAdmissionScope(database, ws, row.case_id)
+  const caseId = ports.getBilling?.()?.findChargeRecordCaseId(ws, chargeItemId)
+  if (caseId === undefined) return null
+  return resolveCaseOrAdmissionScope(ports, ws, caseId)
 }
 
 function lookupCollectionTransactionScope(
-  database: ClinMeshDatabase,
+  ports: AgentScopeLookupPorts,
   ws: WorkspaceScope,
   paymentId: string,
 ): ResolvedPatientScope | null {
-  const row = database.driver.prepare(`
-    SELECT owner_kind, owner_id, patient_id, encounter_id
-    FROM collection_transaction
-    WHERE workspace_id = ? AND epoch = ? AND payment_id = ?
-  `).get(ws.workspaceId, ws.epoch, paymentId) as
-    | { owner_kind: string; owner_id: string; patient_id: string; encounter_id: string }
-    | undefined
-  if (row !== undefined) {
-    const outCase = lookupOutpatientCaseByCaseId(database, ws, row.owner_id)
-      ?? lookupOutpatientCaseByEncounterId(database, ws, row.encounter_id)
-    if (outCase !== null) return outCase
-    const adm = lookupInpatientAdmission(database, ws, row.owner_id)
-      ?? lookupInpatientAdmission(database, ws, row.encounter_id)
-    if (adm !== null) return { patientId: adm.patientId, encounterId: adm.encounterId, caseId: adm.caseId }
-    return {
-      patientId: row.patient_id,
-      encounterId: row.encounter_id,
-      caseId: row.owner_id,
-    }
+  const found = ports.getBilling?.()?.findCollectionTransactionScope(ws, paymentId)
+  if (found === undefined) return null
+  if ('allocatedCaseId' in found) {
+    return lookupOutpatientCaseByCaseId(ports, ws, found.allocatedCaseId)
   }
-  const alloc = database.driver.prepare(`
-    SELECT case_id
-    FROM outpatient_payment_allocation
-    WHERE workspace_id = ? AND epoch = ? AND payment_id = ?
-    LIMIT 1
-  `).get(ws.workspaceId, ws.epoch, paymentId) as { case_id: string } | undefined
-  if (alloc !== undefined) {
-    return lookupOutpatientCaseByCaseId(database, ws, alloc.case_id)
+  const outCase = lookupOutpatientCaseByCaseId(ports, ws, found.ownerId)
+    ?? lookupOutpatientCaseByEncounterId(ports, ws, found.encounterId)
+  if (outCase !== null) return outCase
+  const adm = lookupInpatientAdmission(ports, ws, found.ownerId)
+    ?? lookupInpatientAdmission(ports, ws, found.encounterId)
+  if (adm !== null) return { patientId: adm.patientId, encounterId: adm.encounterId, caseId: adm.caseId }
+  return {
+    patientId: found.patientId,
+    encounterId: found.encounterId,
+    caseId: found.ownerId,
   }
-  return null
 }
 
 function assertSubResourceOwnership(
-  database: ClinMeshDatabase | undefined,
+  ports: AgentScopeLookupPorts | undefined,
   auth: EphemeralHisAuthContext,
   bound: ResolvedPatientScope,
   operationId: string,
@@ -571,14 +496,13 @@ function assertSubResourceOwnership(
 ): void {
   const ws: WorkspaceScope = { workspaceId: auth.workspaceId, epoch: auth.epoch }
 
-  const requireDb = (): ClinMeshDatabase => {
-    if (database === undefined) {
+  const requirePorts = (): AgentScopeLookupPorts => {
+    if (ports === undefined) {
       scopeConflict(`当前会话已绑定患者作用域，无法在无数据库上下文时验证子资源操作 ${operationId} 的归属。`)
     }
-    return database
+    return ports
   }
 
-  // 0. doctor.completed-cases.list (optional patientId -> must strictly match bound patient)
   if (operationId === 'doctor.completed-cases.list') {
     const requestedPatientId = trimOrNull(input.patientId)
     if (requestedPatientId === null || bound.patientId === null || requestedPatientId !== bound.patientId) {
@@ -587,137 +511,95 @@ function assertSubResourceOwnership(
     return
   }
 
-  // 1. prescription.withdraw
   if (operationId === 'prescription.withdraw') {
     const prescriptionId = trimOrNull(input.prescriptionId)
     if (prescriptionId === null) scopeConflict('prescription.withdraw 缺少 prescriptionId。')
-    const db = requireDb()
-    const row = db.driver.prepare(`
-      SELECT case_id FROM prescription
-      WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
-    `).get(ws.workspaceId, ws.epoch, prescriptionId) as { case_id: string } | undefined
-    const target = row === undefined ? null : lookupOutpatientCaseByCaseId(db, ws, row.case_id)
+    const p = requirePorts()
+    const caseId = p.getPharmacy?.()?.findPrescriptionCaseId(ws, prescriptionId)
+    const target = caseId === undefined ? null : lookupOutpatientCaseByCaseId(p, ws, caseId)
     assertTargetMatchesBoundScope(bound, target, `prescriptionId=${prescriptionId}`)
     return
   }
 
-  // 2. service.complete
   if (operationId === 'service.complete') {
     const serviceRequestId = trimOrNull(input.serviceRequestId)
     if (serviceRequestId === null) scopeConflict('service.complete 缺少 serviceRequestId。')
-    const db = requireDb()
-    const labRow = db.driver.prepare(`
-      SELECT case_id FROM laboratory_request
-      WHERE workspace_id = ? AND epoch = ? AND service_request_id = ?
-      LIMIT 1
-    `).get(ws.workspaceId, ws.epoch, serviceRequestId) as { case_id: string } | undefined
+    const p = requirePorts()
+    const labRow = p.getDiagnostics?.()?.findRequestScopeByServiceRequestId(ws, serviceRequestId)
     let target: ResolvedPatientScope | null = labRow === undefined
       ? null
-      : resolveCaseOrAdmissionScope(db, ws, labRow.case_id)
+      : resolveCaseOrAdmissionScope(p, ws, labRow.caseId)
     if (target === null) {
-      const caseRow = db.driver.prepare(`
-        SELECT case_id, encounter_id, patient_id FROM outpatient_case
-        WHERE workspace_id = ? AND epoch = ? AND service_request_id = ?
-        LIMIT 1
-      `).get(ws.workspaceId, ws.epoch, serviceRequestId) as
-        | { case_id: string; encounter_id: string; patient_id: string }
-        | undefined
+      const caseRow = p.getOutpatient?.()?.findCaseScopeByServiceRequestId(ws, serviceRequestId)
       if (caseRow !== undefined) {
-        target = { caseId: caseRow.case_id, encounterId: caseRow.encounter_id, patientId: caseRow.patient_id }
+        target = { caseId: caseRow.caseId, encounterId: caseRow.encounterId, patientId: caseRow.patientId }
       }
     }
     if (target === null) {
-      target = lookupFhirResourceOwnership(db, ws, 'ServiceRequest', serviceRequestId)
+      target = lookupFhirResourceOwnership(p, ws, 'ServiceRequest', serviceRequestId)
     }
     assertTargetMatchesBoundScope(bound, target, `serviceRequestId=${serviceRequestId}`)
     return
   }
 
-  // 3-17. 15 lab / exam / imaging / pathology cancel/retry/acknowledge/correct ops
   if (LAB_STYLE_REQUEST_OPS.has(operationId)) {
     const requestId = trimOrNull(input.requestId)
     if (requestId === null) scopeConflict(`${operationId} 缺少 requestId。`)
-    const db = requireDb()
-    const row = db.driver.prepare(`
-      SELECT case_id, diagnostic_report_id
-      FROM laboratory_request
-      WHERE workspace_id = ? AND epoch = ? AND request_id = ?
-    `).get(ws.workspaceId, ws.epoch, requestId) as
-      | { case_id: string; diagnostic_report_id: string | null }
-      | undefined
-    const target = row === undefined ? null : resolveCaseOrAdmissionScope(db, ws, row.case_id)
+    const p = requirePorts()
+    const row = p.getDiagnostics?.()?.findRequestScopeByRequestId(ws, requestId)
+    const target = row === undefined ? null : resolveCaseOrAdmissionScope(p, ws, row.caseId)
     assertTargetMatchesBoundScope(bound, target, `requestId=${requestId}`)
     const diagnosticReportId = trimOrNull(input.diagnosticReportId)
     if (diagnosticReportId !== null) {
-      const reportTarget = lookupFhirResourceOwnership(db, ws, 'DiagnosticReport', diagnosticReportId)
+      const reportTarget = lookupFhirResourceOwnership(p, ws, 'DiagnosticReport', diagnosticReportId)
       if (reportTarget !== null) {
         assertTargetMatchesBoundScope(bound, reportTarget, `diagnosticReportId=${diagnosticReportId}`)
-      } else if (row?.diagnostic_report_id !== diagnosticReportId) {
+      } else if (row?.diagnosticReportId !== diagnosticReportId) {
         scopeConflict(`diagnosticReportId=${diagnosticReportId} 未匹配当前患者或申请单。`)
       }
     }
     return
   }
 
-  // 18. payment.confirm
   if (operationId === 'payment.confirm') {
     const previewId = trimOrNull(input.previewId)
     const chargeItemId = trimOrNull(input.chargeItemId)
     if (previewId === null || chargeItemId === null) scopeConflict('payment.confirm 缺少 previewId 或 chargeItemId。')
-    const db = requireDb()
-    const previewRow = db.driver.prepare(`
-      SELECT case_id FROM payment_preview
-      WHERE workspace_id = ? AND epoch = ? AND preview_id = ?
-    `).get(ws.workspaceId, ws.epoch, previewId) as { case_id: string } | undefined
+    const p = requirePorts()
+    const previewCaseId = p.getBilling?.()?.findPaymentPreviewCaseId(ws, previewId)
     assertTargetMatchesBoundScope(
       bound,
-      previewRow === undefined ? null : lookupOutpatientCaseByCaseId(db, ws, previewRow.case_id),
+      previewCaseId === undefined ? null : lookupOutpatientCaseByCaseId(p, ws, previewCaseId),
       `previewId=${previewId}`,
     )
     assertTargetMatchesBoundScope(
       bound,
-      lookupChargeRecordScope(db, ws, chargeItemId),
+      lookupChargeRecordScope(p, ws, chargeItemId),
       `chargeItemId=${chargeItemId}`,
     )
     return
   }
 
-  // 19. payment.recover
   if (operationId === 'payment.recover') {
     const paymentId = trimOrNull(input.paymentId)
     const chargeItemId = trimOrNull(input.chargeItemId)
     if (paymentId === null || chargeItemId === null) scopeConflict('payment.recover 缺少 paymentId 或 chargeItemId。')
-    const db = requireDb()
-    assertTargetMatchesBoundScope(
-      bound,
-      lookupCollectionTransactionScope(db, ws, paymentId),
-      `paymentId=${paymentId}`,
-    )
-    assertTargetMatchesBoundScope(
-      bound,
-      lookupChargeRecordScope(db, ws, chargeItemId),
-      `chargeItemId=${chargeItemId}`,
-    )
+    const p = requirePorts()
+    assertTargetMatchesBoundScope(bound, lookupCollectionTransactionScope(p, ws, paymentId), `paymentId=${paymentId}`)
+    assertTargetMatchesBoundScope(bound, lookupChargeRecordScope(p, ws, chargeItemId), `chargeItemId=${chargeItemId}`)
     return
   }
 
-  // 20. payment.multi-charge.confirm
   if (operationId === 'payment.multi-charge.confirm') {
     const previewId = trimOrNull(input.previewId)
     if (previewId === null) scopeConflict('payment.multi-charge.confirm 缺少 previewId。')
-    const db = requireDb()
-    const previewRow = db.driver.prepare(`
-      SELECT case_id, patient_id, encounter_id
-      FROM multi_charge_payment_preview
-      WHERE workspace_id = ? AND epoch = ? AND preview_id = ?
-    `).get(ws.workspaceId, ws.epoch, previewId) as
-      | { case_id: string; patient_id: string; encounter_id: string }
-      | undefined
+    const p = requirePorts()
+    const previewRow = p.getBilling?.()?.findMultiChargePaymentPreviewScope(ws, previewId)
     assertTargetMatchesBoundScope(
       bound,
       previewRow === undefined
         ? null
-        : { caseId: previewRow.case_id, patientId: previewRow.patient_id, encounterId: previewRow.encounter_id },
+        : { caseId: previewRow.caseId, patientId: previewRow.patientId, encounterId: previewRow.encounterId },
       `previewId=${previewId}`,
     )
     const charges = Array.isArray(input.charges) ? input.charges : []
@@ -726,60 +608,48 @@ function assertSubResourceOwnership(
         ? trimOrNull((item as { chargeItemId?: unknown }).chargeItemId)
         : null
       if (cid === null) scopeConflict('payment.multi-charge.confirm 包含无效 chargeItemId。')
-      assertTargetMatchesBoundScope(bound, lookupChargeRecordScope(db, ws, cid), `chargeItemId=${cid}`)
+      assertTargetMatchesBoundScope(bound, lookupChargeRecordScope(p, ws, cid), `chargeItemId=${cid}`)
     }
     return
   }
 
-  // 21. payment.multi-charge.recover
   if (operationId === 'payment.multi-charge.recover') {
     const paymentId = trimOrNull(input.paymentId)
     if (paymentId === null) scopeConflict('payment.multi-charge.recover 缺少 paymentId。')
-    const db = requireDb()
-    assertTargetMatchesBoundScope(
-      bound,
-      lookupCollectionTransactionScope(db, ws, paymentId),
-      `paymentId=${paymentId}`,
-    )
+    const p = requirePorts()
+    assertTargetMatchesBoundScope(bound, lookupCollectionTransactionScope(p, ws, paymentId), `paymentId=${paymentId}`)
     const charges = Array.isArray(input.charges) ? input.charges : []
     for (const item of charges) {
       const cid = typeof item === 'object' && item !== null
         ? trimOrNull((item as { chargeItemId?: unknown }).chargeItemId)
         : null
       if (cid === null) scopeConflict('payment.multi-charge.recover 包含无效 chargeItemId。')
-      assertTargetMatchesBoundScope(bound, lookupChargeRecordScope(db, ws, cid), `chargeItemId=${cid}`)
+      assertTargetMatchesBoundScope(bound, lookupChargeRecordScope(p, ws, cid), `chargeItemId=${cid}`)
     }
     return
   }
 
-  // 22-25. insurance.get / preview / confirm / cancel
   if (INSURANCE_OPS.has(operationId)) {
     const kind = trimOrNull(input.kind)
     const id = trimOrNull(input.id)
     if (kind === null || id === null) scopeConflict(`${operationId} 缺少 kind 或 id。`)
-    const db = requireDb()
+    const p = requirePorts()
     let target: ResolvedPatientScope | null = null
     if (kind === 'outpatient') {
-      target = lookupOutpatientCaseByCaseId(db, ws, id)
+      target = lookupOutpatientCaseByCaseId(p, ws, id)
     } else if (kind === 'inpatient') {
-      const adm = lookupInpatientAdmission(db, ws, id)
+      const adm = lookupInpatientAdmission(p, ws, id)
       target = adm === null ? null : { patientId: adm.patientId, encounterId: adm.encounterId, caseId: adm.caseId }
     }
     assertTargetMatchesBoundScope(bound, target, `insurance(${kind}/${id})`)
     if (operationId === 'insurance.cancel') {
       const settlementId = trimOrNull(input.settlementId)
       if (settlementId !== null) {
-        const ev = db.driver.prepare(`
-          SELECT patient_id, target_kind, target_id
-          FROM insurance_event
-          WHERE workspace_id = ? AND epoch = ? AND event_id = ?
-        `).get(ws.workspaceId, ws.epoch, settlementId) as
-          | { patient_id: string; target_kind: string; target_id: string }
-          | undefined
-        if (ev === undefined || ev.target_kind !== kind || ev.target_id !== id) {
+        const ev = p.getBilling?.()?.findInsuranceEventScope(ws, settlementId)
+        if (ev === undefined || ev.targetKind !== kind || ev.targetId !== id) {
           scopeConflict(`insurance.cancel settlementId=${settlementId} 与当前患者目标不匹配。`)
         }
-        if (bound.patientId !== null && ev.patient_id !== bound.patientId) {
+        if (bound.patientId !== null && ev.patientId !== bound.patientId) {
           scopeConflict(`insurance.cancel settlementId=${settlementId} 归属其他患者。`)
         }
       }
@@ -787,87 +657,55 @@ function assertSubResourceOwnership(
     return
   }
 
-  // 26-27. refund.allocation.preview / refund.preview
   if (operationId === 'refund.allocation.preview' || operationId === 'refund.preview') {
     const paymentId = trimOrNull(input.paymentId)
     const chargeItemId = trimOrNull(input.chargeItemId)
     if (paymentId === null || chargeItemId === null) scopeConflict(`${operationId} 缺少 paymentId 或 chargeItemId。`)
-    const db = requireDb()
-    assertTargetMatchesBoundScope(
-      bound,
-      lookupCollectionTransactionScope(db, ws, paymentId),
-      `paymentId=${paymentId}`,
-    )
-    assertTargetMatchesBoundScope(
-      bound,
-      lookupChargeRecordScope(db, ws, chargeItemId),
-      `chargeItemId=${chargeItemId}`,
-    )
+    const p = requirePorts()
+    assertTargetMatchesBoundScope(bound, lookupCollectionTransactionScope(p, ws, paymentId), `paymentId=${paymentId}`)
+    assertTargetMatchesBoundScope(bound, lookupChargeRecordScope(p, ws, chargeItemId), `chargeItemId=${chargeItemId}`)
     return
   }
 
-  // 28. refund.confirm
   if (operationId === 'refund.confirm') {
     const previewId = trimOrNull(input.previewId)
     const chargeItemId = trimOrNull(input.chargeItemId)
     if (previewId === null || chargeItemId === null) scopeConflict('refund.confirm 缺少 previewId 或 chargeItemId。')
-    const db = requireDb()
-    const previewRow = db.driver.prepare(`
-      SELECT payment_id, charge_item_id
-      FROM outpatient_refund_preview
-      WHERE workspace_id = ? AND epoch = ? AND preview_id = ?
-    `).get(ws.workspaceId, ws.epoch, previewId) as
-      | { payment_id: string; charge_item_id: string }
-      | undefined
+    const p = requirePorts()
+    const previewRow = p.getBilling?.()?.findOutpatientRefundPreviewScope(ws, previewId)
     if (previewRow === undefined) {
       scopeConflict(`refund.confirm previewId=${previewId} 不存在或无权访问。`)
     }
     assertTargetMatchesBoundScope(
       bound,
-      lookupCollectionTransactionScope(db, ws, previewRow.payment_id),
-      `refundPreview(${previewId}).paymentId=${previewRow.payment_id}`,
+      lookupCollectionTransactionScope(p, ws, previewRow.paymentId),
+      `refundPreview(${previewId}).paymentId=${previewRow.paymentId}`,
     )
     assertTargetMatchesBoundScope(
       bound,
-      lookupChargeRecordScope(db, ws, previewRow.charge_item_id),
-      `refundPreview(${previewId}).chargeItemId=${previewRow.charge_item_id}`,
+      lookupChargeRecordScope(p, ws, previewRow.chargeItemId),
+      `refundPreview(${previewId}).chargeItemId=${previewRow.chargeItemId}`,
     )
-    assertTargetMatchesBoundScope(
-      bound,
-      lookupChargeRecordScope(db, ws, chargeItemId),
-      `chargeItemId=${chargeItemId}`,
-    )
+    assertTargetMatchesBoundScope(bound, lookupChargeRecordScope(p, ws, chargeItemId), `chargeItemId=${chargeItemId}`)
     return
   }
 
-  // 29. refund.recover
   if (operationId === 'refund.recover') {
     const refundId = trimOrNull(input.refundId)
     const chargeItemId = trimOrNull(input.chargeItemId)
     if (refundId === null || chargeItemId === null) scopeConflict('refund.recover 缺少 refundId 或 chargeItemId。')
-    const db = requireDb()
-    const refundRow = db.driver.prepare(`
-      SELECT owner_kind, owner_id, source_kind, source_id
-      FROM refund_transaction
-      WHERE workspace_id = ? AND epoch = ? AND refund_id = ?
-    `).get(ws.workspaceId, ws.epoch, refundId) as
-      | { owner_kind: string; owner_id: string; source_kind: string; source_id: string }
-      | undefined
+    const p = requirePorts()
+    const refundRow = p.getBilling?.()?.findRefundTransactionScope(ws, refundId)
     if (refundRow === undefined) {
       scopeConflict(`refund.recover refundId=${refundId} 不存在或无权访问。`)
     }
-    const ownerTarget = resolveCaseOrAdmissionScope(db, ws, refundRow.owner_id)
-      ?? lookupCollectionTransactionScope(db, ws, refundRow.source_id)
+    const ownerTarget = resolveCaseOrAdmissionScope(p, ws, refundRow.ownerId)
+      ?? lookupCollectionTransactionScope(p, ws, refundRow.sourceId)
     assertTargetMatchesBoundScope(bound, ownerTarget, `refundId=${refundId}`)
-    assertTargetMatchesBoundScope(
-      bound,
-      lookupChargeRecordScope(db, ws, chargeItemId),
-      `chargeItemId=${chargeItemId}`,
-    )
+    assertTargetMatchesBoundScope(bound, lookupChargeRecordScope(p, ws, chargeItemId), `chargeItemId=${chargeItemId}`)
     return
   }
 
-  // 30-32. fhir.resource.read / vread / history
   if (
     operationId === 'fhir.resource.read'
     || operationId === 'fhir.resource.vread'
@@ -881,16 +719,15 @@ function assertSubResourceOwnership(
     if (GLOBAL_FHIR_RESOURCE_TYPES.has(resourceType)) {
       return
     }
-    const db = requireDb()
+    const p = requirePorts()
     const versionId = operationId === 'fhir.resource.vread' ? (trimOrNull(input.versionId) ?? undefined) : undefined
-    const target = lookupFhirResourceOwnership(db, ws, resourceType, resourceId, versionId)
+    const target = lookupFhirResourceOwnership(p, ws, resourceType, resourceId, versionId)
     assertTargetMatchesBoundScope(bound, target, `${resourceType}/${resourceId}`, {
       allowPatientOnlyMatch: true,
     })
     return
   }
 
-  // 33. fhir.resource.search
   if (operationId === 'fhir.resource.search') {
     const resourceType = trimOrNull(input.resourceType)
     if (resourceType === null) scopeConflict('fhir.resource.search 缺少 resourceType。')
@@ -947,8 +784,8 @@ function assertSubResourceOwnership(
           scopeConflict(`当前会话已绑定就诊（encounterId=${bound.encounterId}），禁止检索 encounter=${searchedEncounterId}。`)
         }
       } else {
-        const db = requireDb()
-        const encTarget = lookupFhirResourceOwnership(db, ws, 'Encounter', searchedEncounterId)
+        const p = requirePorts()
+        const encTarget = lookupFhirResourceOwnership(p, ws, 'Encounter', searchedEncounterId)
         assertTargetMatchesBoundScope(bound, encTarget, `encounter=${searchedEncounterId}`)
       }
     }
@@ -959,14 +796,13 @@ function assertSubResourceOwnership(
     return
   }
 
-  // 34. command.receipt.get
   if (operationId === 'command.receipt.get') {
     const targetOpId = trimOrNull(input.operationId)
     const idempotencyKey = trimOrNull(input.idempotencyKey)
     if (targetOpId === null || idempotencyKey === null) {
       scopeConflict('command.receipt.get 缺少 operationId 或 idempotencyKey。')
     }
-    const db = requireDb()
+    const p = requirePorts()
     let commandOp = targetOpId
     try {
       const opDef = getHisOperation(targetOpId === 'synthetic-case.authored-pack.prepare' ? 'admin.authored-case-pack.prepare' : targetOpId)
@@ -981,49 +817,23 @@ function assertSubResourceOwnership(
       candidatePairs.push(['consultation.reply.accept', idempotencyKey])
     }
 
-    let matchedRow: { actor_id: string; operation: string; idempotency_key: string; response_json: string | null } | undefined
-    for (const [opName, key] of candidatePairs) {
-      const sql = auth.actorId
-        ? `SELECT actor_id, operation, idempotency_key, response_json
-           FROM command_receipt
-           WHERE workspace_id = ? AND epoch = ? AND actor_id = ? AND operation = ? AND idempotency_key = ?
-           LIMIT 1`
-        : `SELECT actor_id, operation, idempotency_key, response_json
-           FROM command_receipt
-           WHERE workspace_id = ? AND epoch = ? AND operation = ? AND idempotency_key = ?
-           LIMIT 1`
-      const args = auth.actorId
-        ? [ws.workspaceId, ws.epoch, auth.actorId, opName, key]
-        : [ws.workspaceId, ws.epoch, opName, key]
-      const row = db.driver.prepare(sql).get(...args) as
-        | { actor_id: string; operation: string; idempotency_key: string; response_json: string | null }
-        | undefined
-      if (row !== undefined) {
-        matchedRow = row
-        break
-      }
-    }
+    const matchedRow = p.commands.lookupCommandReceiptForScope(
+      ws,
+      auth.actorId ?? undefined,
+      candidatePairs,
+    )
 
     if (matchedRow === undefined) {
       scopeConflict(`当前会话已绑定患者作用域，无法验证回执（${targetOpId} / ${idempotencyKey}）归属当前患者，已按安全策略拦截。`)
     }
 
-    const effects = db.driver.prepare(`
-      SELECT kind, reference
-      FROM command_effect
-      WHERE workspace_id = ? AND epoch = ? AND actor_id = ? AND operation = ? AND idempotency_key = ?
-    `).all(ws.workspaceId, ws.epoch, matchedRow.actor_id, matchedRow.operation, matchedRow.idempotency_key) as Array<{
-      kind: string
-      reference: string
-    }>
-
     let verifiedOwnMatch = false
-    for (const effect of effects) {
+    for (const effect of matchedRow.effects) {
       const refMatch = /^([A-Z][A-Za-z]+)\/([A-Za-z0-9._-]+)$/.exec(effect.reference.trim())
       if (refMatch === null) continue
       const [, refType, refId] = refMatch
       if (refType === undefined || refId === undefined || GLOBAL_FHIR_RESOURCE_TYPES.has(refType)) continue
-      const refScope = lookupFhirResourceOwnership(db, ws, refType, refId)
+      const refScope = lookupFhirResourceOwnership(p, ws, refType, refId)
       if (refScope !== null) {
         assertTargetMatchesBoundScope(bound, refScope, `command_effect(${effect.reference})`, {
           allowPatientOnlyMatch: true,
@@ -1032,9 +842,9 @@ function assertSubResourceOwnership(
       }
     }
 
-    if (matchedRow.response_json !== null) {
+    if (matchedRow.responseJson !== null) {
       try {
-        const parsed = JSON.parse(matchedRow.response_json) as unknown
+        const parsed = JSON.parse(matchedRow.responseJson) as unknown
         const visit = (val: unknown, depth: number): void => {
           if (depth > 5 || val === null || val === undefined || typeof val !== 'object') return
           if (Array.isArray(val)) {
@@ -1091,8 +901,8 @@ function assertSubResourceOwnership(
   }
 }
 
-export function assertBoundPatientScopeForOperation(
-  database: ClinMeshDatabase | undefined,
+function assertScopeWithPorts(
+  ports: AgentScopeLookupPorts | undefined,
   auth: EphemeralHisAuthContext,
   operationId: string | undefined,
   rawArgs: unknown,
@@ -1107,7 +917,7 @@ export function assertBoundPatientScopeForOperation(
     scopeConflict(`当前会话已绑定单一患者作用域，禁止调用跨患者操作 ${operationId}。`)
   }
 
-  const bound = enrichBoundScope(database, auth)
+  const bound = enrichBoundScope(ports, auth)
   const ws: WorkspaceScope = { workspaceId: auth.workspaceId, epoch: auth.epoch }
 
   const inspectRecord = (record: Record<string, unknown>, depth: number): void => {
@@ -1136,10 +946,10 @@ export function assertBoundPatientScopeForOperation(
           scopeConflict(`当前会话已绑定患者作用域（${caseField}=${bound.caseId}），禁止跨患者读取或修改 ${caseField}=${value}。`)
         }
       } else {
-        if (database === undefined || bound.patientId === null) {
+        if (ports === undefined || bound.patientId === null) {
           scopeConflict(`当前会话仅绑定患者维度，无法验证 ${caseField}=${value} 归属当前患者。`)
         }
-        const resolved = resolveCaseOrAdmissionScope(database, ws, value)
+        const resolved = resolveCaseOrAdmissionScope(ports, ws, value)
         assertTargetMatchesBoundScope(bound, resolved, `${caseField}=${value}`)
       }
     }
@@ -1153,12 +963,12 @@ export function assertBoundPatientScopeForOperation(
           scopeConflict(`当前会话已绑定患者作用域（${encField}=${expectedEnc}），禁止跨患者读取或修改 ${encField}=${value}。`)
         }
       } else {
-        if (database === undefined || bound.patientId === null) {
+        if (ports === undefined || bound.patientId === null) {
           scopeConflict(`当前会话仅绑定患者维度，无法验证 ${encField}=${value} 归属当前患者。`)
         }
-        const resolved = lookupOutpatientCaseByEncounterId(database, ws, value)
-          ?? lookupInpatientAdmission(database, ws, value)
-          ?? lookupFhirResourceOwnership(database, ws, 'Encounter', value)
+        const resolved = lookupOutpatientCaseByEncounterId(ports, ws, value)
+          ?? lookupInpatientAdmission(ports, ws, value)
+          ?? lookupFhirResourceOwnership(ports, ws, 'Encounter', value)
         assertTargetMatchesBoundScope(bound, resolved, `${encField}=${value}`)
       }
     }
@@ -1177,15 +987,25 @@ export function assertBoundPatientScopeForOperation(
     const recordArgs = rawArgs !== null && rawArgs !== undefined && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
       ? (rawArgs as Record<string, unknown>)
       : {}
-    assertSubResourceOwnership(database, auth, bound, operationId, recordArgs)
+    assertSubResourceOwnership(ports, auth, bound, operationId, recordArgs)
   }
 }
 
-export function createAgentScopeResolver(database: ClinMeshDatabase): AgentScopeResolverPort {
+export function createAgentScopeResolverFromPorts(ports: AgentScopeLookupPorts): AgentScopeResolverPort {
   return {
-    resolveAuthoritativeSessionScope: input => resolveAuthoritativeSessionScope(database, input),
+    resolveAuthoritativeSessionScope: input => resolveScopeWithPorts(ports, input),
     assertBoundPatientScopeForOperation: (auth, operationId, rawArgs) => (
-      assertBoundPatientScopeForOperation(database, auth, operationId, rawArgs)
+      assertScopeWithPorts(ports, auth, operationId, rawArgs)
     ),
   }
+}
+
+/**
+ * Convenience helper for unit tests that only hold a `ClinMeshDatabase` without
+ * full `ModuleHost` port wiring (uses L0 `FhirRepository` + `CommandExecutor` only).
+ */
+export function createMinimalAgentScopeResolver(database: ClinMeshDatabase): AgentScopeResolverPort {
+  const fhir = new FhirRepository(database)
+  const commands = new CommandExecutor(database, fhir)
+  return createAgentScopeResolverFromPorts({ fhir, commands })
 }

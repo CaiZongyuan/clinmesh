@@ -25,6 +25,7 @@ import {
   type ClinMeshModuleId,
   type LastKnownGoodSnapshot,
   type RuntimeAssemblyProfile,
+  type RuntimeAssemblyStore,
 } from '../../kernel/index.ts'
 import {
   DataGovernanceError,
@@ -184,6 +185,8 @@ export interface DataGovernancePort {
   readonly packManager: DataPackManager
   readonly dataDir: string
   readonly runtimeDataDir: string
+  readonly assemblyStore?: RuntimeAssemblyStore | undefined
+  syncActiveBootState?(state: ActiveBootStateSyncInput): void
   syncCatalog(): SyncWorkspaceDataCatalogResult
   listAssets(filter?: CatalogAssetsQuery): CatalogAssetRecord[]
   inspectAsset(assetId: string, version?: string): AssetInspectionView

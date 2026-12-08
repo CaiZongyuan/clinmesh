@@ -1233,4 +1233,137 @@ export class BillingRepository {
       WHERE workspace_id = ? AND epoch = ? AND charge_id = ?
     `).run(status, context.workspaceId, context.epoch, chargeId)
   }
+
+  findChargeRecordCaseId(context: RepositoryContext, chargeItemId: string): string | undefined {
+    const row = z.object({ case_id: z.string() }).optional().parse(
+      this.database.driver.prepare(`
+        SELECT case_id FROM charge_record
+        WHERE workspace_id = ? AND epoch = ? AND charge_item_id = ?
+      `).get(context.workspaceId, context.epoch, chargeItemId),
+    )
+    return row?.case_id
+  }
+
+  findCollectionTransactionScope(
+    context: RepositoryContext,
+    paymentId: string,
+  ): {
+    readonly ownerKind: string
+    readonly ownerId: string
+    readonly patientId: string
+    readonly encounterId: string
+  } | { readonly allocatedCaseId: string } | undefined {
+    const row = z.object({
+      owner_kind: z.string(),
+      owner_id: z.string(),
+      patient_id: z.string(),
+      encounter_id: z.string(),
+    }).optional().parse(
+      this.database.driver.prepare(`
+        SELECT owner_kind, owner_id, patient_id, encounter_id
+        FROM collection_transaction
+        WHERE workspace_id = ? AND epoch = ? AND payment_id = ?
+      `).get(context.workspaceId, context.epoch, paymentId),
+    )
+    if (row !== undefined) {
+      return {
+        ownerKind: row.owner_kind,
+        ownerId: row.owner_id,
+        patientId: row.patient_id,
+        encounterId: row.encounter_id,
+      }
+    }
+    const alloc = z.object({ case_id: z.string() }).optional().parse(
+      this.database.driver.prepare(`
+        SELECT case_id FROM outpatient_payment_allocation
+        WHERE workspace_id = ? AND epoch = ? AND payment_id = ?
+        LIMIT 1
+      `).get(context.workspaceId, context.epoch, paymentId),
+    )
+    return alloc === undefined ? undefined : { allocatedCaseId: alloc.case_id }
+  }
+
+  findPaymentPreviewCaseId(context: RepositoryContext, previewId: string): string | undefined {
+    const row = z.object({ case_id: z.string() }).optional().parse(
+      this.database.driver.prepare(`
+        SELECT case_id FROM payment_preview
+        WHERE workspace_id = ? AND epoch = ? AND preview_id = ?
+      `).get(context.workspaceId, context.epoch, previewId),
+    )
+    return row?.case_id
+  }
+
+  findMultiChargePaymentPreviewScope(
+    context: RepositoryContext,
+    previewId: string,
+  ): { readonly caseId: string; readonly patientId: string; readonly encounterId: string } | undefined {
+    const row = z.object({
+      case_id: z.string(),
+      patient_id: z.string(),
+      encounter_id: z.string(),
+    }).optional().parse(
+      this.database.driver.prepare(`
+        SELECT case_id, patient_id, encounter_id
+        FROM multi_charge_payment_preview
+        WHERE workspace_id = ? AND epoch = ? AND preview_id = ?
+      `).get(context.workspaceId, context.epoch, previewId),
+    )
+    return row === undefined ? undefined : { caseId: row.case_id, patientId: row.patient_id, encounterId: row.encounter_id }
+  }
+
+  findInsuranceEventScope(
+    context: RepositoryContext,
+    eventId: string,
+  ): { readonly patientId: string; readonly targetKind: string; readonly targetId: string } | undefined {
+    const row = z.object({
+      patient_id: z.string(),
+      target_kind: z.string(),
+      target_id: z.string(),
+    }).optional().parse(
+      this.database.driver.prepare(`
+        SELECT patient_id, target_kind, target_id
+        FROM insurance_event
+        WHERE workspace_id = ? AND epoch = ? AND event_id = ?
+      `).get(context.workspaceId, context.epoch, eventId),
+    )
+    return row === undefined ? undefined : { patientId: row.patient_id, targetKind: row.target_kind, targetId: row.target_id }
+  }
+
+  findOutpatientRefundPreviewScope(
+    context: RepositoryContext,
+    previewId: string,
+  ): { readonly paymentId: string; readonly chargeItemId: string } | undefined {
+    const row = z.object({
+      payment_id: z.string(),
+      charge_item_id: z.string(),
+    }).optional().parse(
+      this.database.driver.prepare(`
+        SELECT payment_id, charge_item_id
+        FROM outpatient_refund_preview
+        WHERE workspace_id = ? AND epoch = ? AND preview_id = ?
+      `).get(context.workspaceId, context.epoch, previewId),
+    )
+    return row === undefined ? undefined : { paymentId: row.payment_id, chargeItemId: row.charge_item_id }
+  }
+
+  findRefundTransactionScope(
+    context: RepositoryContext,
+    refundId: string,
+  ): { readonly ownerKind: string; readonly ownerId: string; readonly sourceKind: string; readonly sourceId: string } | undefined {
+    const row = z.object({
+      owner_kind: z.string(),
+      owner_id: z.string(),
+      source_kind: z.string(),
+      source_id: z.string(),
+    }).optional().parse(
+      this.database.driver.prepare(`
+        SELECT owner_kind, owner_id, source_kind, source_id
+        FROM refund_transaction
+        WHERE workspace_id = ? AND epoch = ? AND refund_id = ?
+      `).get(context.workspaceId, context.epoch, refundId),
+    )
+    return row === undefined
+      ? undefined
+      : { ownerKind: row.owner_kind, ownerId: row.owner_id, sourceKind: row.source_kind, sourceId: row.source_id }
+  }
 }

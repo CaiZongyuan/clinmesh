@@ -1,9 +1,14 @@
 export {
+  CLINICAL_EVIDENCE_CDS_READ_PORT,
+  CLINICAL_EVIDENCE_DIAGNOSTICS_READ_PORT,
+  CLINICAL_EVIDENCE_INPATIENT_HOST_PORT,
+  CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT,
   CLINICAL_EVIDENCE_PORT,
   DISEASE_PACK_EXAM_SCORER_PORT,
   EXTERNAL_EVIDENCE_SOURCE_PORT,
   INPATIENT_SUBJECT_RESOLVER_PORT,
   OUTPATIENT_SUBJECT_RESOLVER_PORT,
+  PRIVATE_CLINICAL_OPERATORS_PORT,
   ClinicalFactLedgerError,
   DiseasePackExamGateError,
   DiseasePackRuntimeError,
@@ -12,6 +17,8 @@ export {
   LocalSourceIngestionError,
   createRequestScopedPassageVerifier,
   type ClinicalEvidenceActiveRuntimeSummary,
+  type ClinicalEvidenceCdsReadPort,
+  type ClinicalEvidenceDiagnosticsReadPort,
   type ClinicalEvidenceDiseasePackRegistryPort,
   type ClinicalEvidenceDiseasePackRuntimePort,
   type ClinicalEvidenceFactLedgerPort,
@@ -40,6 +47,8 @@ export {
   type InpatientSubjectResolverPort,
   type OutpatientSubjectResolution,
   type OutpatientSubjectResolverPort,
+  type PrivateClinicalOperator,
+  type PrivateClinicalOperatorsPort,
   type RequestGuidelineReadCache,
 } from './ports.ts'
 export {

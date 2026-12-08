@@ -1,17 +1,119 @@
+import type { ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
+import type { ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import {
+  ClinMeshProviderRegistry,
+  type CustomMockResponder,
+} from '../../infrastructure/agents/byok-provider-resolver.ts'
+import type { LocalCliProviderDiscoveryOptions } from '../../infrastructure/agents/local-cli-providers.ts'
+import {
+  OpenAIChatCompletionsClient,
+  type JsonChatCompletionsProvider,
+} from '../../infrastructure/ai/openai-chat-completions.ts'
+import {
+  applySqliteSynchronousMode,
+  type SqliteSynchronousMode,
+} from '../../infrastructure/sqlite/database.ts'
+import { OutboxRepository } from '../../infrastructure/sqlite/outbox-repository.ts'
+import {
+  createAttachablePort,
   getTablesByOwner,
+  KERNEL_MODEL_EXECUTION_PORT,
+  ModuleDisabledError,
+  type KernelModelExecutionPort,
   type ModuleDefinition,
 } from '../../kernel/index.ts'
+import { BILLING_SCOPE_LOOKUP_PORT, type BillingScopeLookupPort } from '../billing/ports.ts'
+import {
+  CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT,
+  CLINICAL_EVIDENCE_PORT,
+  type ClinicalEvidenceFactLedgerPort,
+  type ClinicalEvidenceOutpatientContext,
+} from '../clinical-evidence/ports.ts'
+import { DIAGNOSTICS_SCOPE_LOOKUP_PORT, type DiagnosticsScopeLookupPort } from '../diagnostics/ports.ts'
 import { HOSPITAL_CATALOG_PORT } from '../hospital-catalog/ports.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
-import { INPATIENT_PORT } from '../inpatient/ports.ts'
-import { OUTPATIENT_PORT } from '../outpatient/ports.ts'
+import { INPATIENT_SCOPE_LOOKUP_PORT, type InpatientScopeLookupPort } from '../inpatient/ports.ts'
+import {
+  OUTPATIENT_CONSULTATION_DIALOGUE_PORT,
+  OUTPATIENT_PORT,
+  OUTPATIENT_SCOPE_LOOKUP_PORT,
+  PATIENT_PERSONA_RESPONDER_PORT,
+  type OutpatientConsultationDialoguePort,
+  type OutpatientPort,
+  type OutpatientScopeLookupPort,
+  type PatientPersonaResponderPort,
+} from '../outpatient/ports.ts'
+import { PHARMACY_SCOPE_LOOKUP_PORT, type PharmacyScopeLookupPort } from '../pharmacy/ports.ts'
+import { createVisibleCaseReader } from './application/agent-clinical-reader.ts'
+import type { DevReflectionConfig } from './application/agent-dev-reflection.ts'
+import { AgentOutputScorerService } from './application/agent-output-scorer-service.ts'
+import { AgentRuntimeService } from './application/agent-runtime-service.ts'
+import { createAgentScopeResolverFromPorts } from './application/agent-scope-resolver.ts'
+import {
+  AgentSessionService,
+  type CodemodeRuntimeLoader,
+} from './application/agent-session-service.ts'
+import { ArtifactService } from './application/artifact-service.ts'
+import { ConsultationDialogueService } from './application/consultation-dialogue-service.ts'
+import { GenerationModelBinding } from './application/generation-model-binding.ts'
+import {
+  ModelTaskRecovery,
+  modelControlWaitingCount,
+} from './application/model-task-recovery.ts'
+import { ModelUsageService } from './application/model-usage-service.ts'
+import {
+  OpenArtifactService,
+  type OpenArtifactServiceOptions,
+} from './application/open-artifact-service.ts'
 import { createAgentRuntimeRouter } from './http/routes.ts'
-import { AGENT_RUNTIME_PORT, type AgentRuntimePort } from './ports.ts'
+import { ArtifactRepository } from './infra/artifact-repository.ts'
+import { ModelReplyWaitRepository } from './infra/model-reply-wait-repository.ts'
+import { ModelTaskRepository } from './infra/model-task-repository.ts'
+import {
+  AGENT_OUTPUT_TELEMETRY_PORT,
+  AGENT_RUNTIME_PORT,
+  modelTaskOutcomeUnknown,
+  ModelUsageControlError,
+  modelUsageControlFailure,
+  type AgentOutputTelemetryPort,
+  type AgentRuntimePort,
+  type ModelTaskWaitingReadPort,
+  type ModelUsageScopeReadPort,
+} from './ports.ts'
+
+export interface AgentRuntimeAiConfig {
+  readonly apiKey: string
+  readonly baseUrl: string
+  readonly briefModel?: string | undefined
+  readonly catalogEnrichmentModel?: string | undefined
+  readonly consultationModel?: string | undefined
+  readonly investigationModel?: string | undefined
+  readonly maxResponseBytes?: number | undefined
+  readonly timeoutMs?: number | undefined
+}
 
 export interface CreateAgentRuntimeModuleOptions {
-  readonly agentRuntime: AgentRuntimePort
-  readonly closeOnShutdown?: boolean
+  /** Optional injected implementation for unit tests; omitted for normal 3-phase self-assembly. */
+  readonly agentRuntime?: AgentRuntimePort | undefined
+  readonly closeOnShutdown?: boolean | undefined
+  readonly ai?: AgentRuntimeAiConfig | undefined
+  readonly chatCompletionsProvider?: JsonChatCompletionsProvider | undefined
+  readonly patientPersonaModel?: string | undefined
+  readonly consultationModel?: string | undefined
+  readonly investigationModel?: string | undefined
+  readonly modelUsageControl?: ModelUsagePolicyConfig | undefined
+  readonly modelPricing?: ModelPricingConfig | undefined
+  readonly mockResponder?: CustomMockResponder | undefined
+  readonly mockTokensPerSecond?: number | undefined
+  readonly localProviders?: LocalCliProviderDiscoveryOptions | undefined
+  readonly llmAllowPrivateHosts?: readonly string[] | undefined
+  readonly trustedOrigins?: readonly string[] | undefined
+  readonly openArtifact?: Omit<OpenArtifactServiceOptions, 'onReport'> | undefined
+  readonly devReflection?: DevReflectionConfig | undefined
+  readonly codemodeRuntimeLoader?: CodemodeRuntimeLoader | undefined
+  readonly databaseSynchronous?: SqliteSynchronousMode | undefined
+  readonly generationAbortController?: AbortController | undefined
+  readonly reportRuntimeError?: ((input: { readonly error: unknown; readonly scope: string }) => void) | undefined
 }
 
 const AGENT_RUNTIME_OWNED_TABLES = getTablesByOwner('agent-runtime')
@@ -21,45 +123,440 @@ const AGENT_RUNTIME_MODULE_METADATA = {
   layer: 4,
   tier: 'domain',
   worlds: ['sandbox', 'live'],
-  requires: ['identity', 'hospital-catalog', 'outpatient', 'inpatient'],
+  requires: ['identity', 'hospital-catalog'],
+  optionalConsumes: [
+    'clinical-evidence',
+    'cds',
+    'diagnostics',
+    'pharmacy',
+    'billing',
+    'outpatient',
+    'inpatient',
+    'lakehouse',
+  ],
   ownedTables: AGENT_RUNTIME_OWNED_TABLES,
-  providesPorts: [AGENT_RUNTIME_PORT],
-  consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT, OUTPATIENT_PORT, INPATIENT_PORT],
+  providesPorts: [
+    AGENT_RUNTIME_PORT,
+    KERNEL_MODEL_EXECUTION_PORT,
+    OUTPATIENT_CONSULTATION_DIALOGUE_PORT,
+  ],
+  consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
-export function createAgentRuntimeModule(options: CreateAgentRuntimeModuleOptions): ModuleDefinition {
+function createDisabledPortPlaceholder<T extends object>(portId: string, moduleId: string): T {
+  return new Proxy({} as T, {
+    get(_target, prop) {
+      if (typeof prop === 'symbol') return undefined
+      return () => {
+        throw new ModuleDisabledError(
+          portId,
+          moduleId,
+          `Agent runtime requires module "${moduleId}" for "${String(prop)}"`,
+        )
+      }
+    },
+  })
+}
+
+export function createAgentRuntimeModule(
+  options: CreateAgentRuntimeModuleOptions = {},
+): ModuleDefinition {
   const closeOnShutdown = options.closeOnShutdown ?? true
+
+  if (options.agentRuntime !== undefined) {
+    const injected = options.agentRuntime
+    return {
+      ...AGENT_RUNTIME_MODULE_METADATA,
+      providesPorts: [AGENT_RUNTIME_PORT],
+      async register(context) {
+        const identity = context.ports.resolve(IDENTITY_PORT)
+        context.ports.resolve(HOSPITAL_CATALOG_PORT)
+        context.ports.register(AGENT_RUNTIME_PORT, injected, {
+          providerModuleId: 'agent-runtime',
+        })
+        context.mountRoutes('/', createAgentRuntimeRouter({
+          identity,
+          agentRuntime: injected,
+        }))
+        return {
+          link(linkContext) {
+            injected.agentSessions.setActiveAssemblyFilter?.({
+              enabledModules: linkContext.bootedModules,
+              worldMode: linkContext.worldMode,
+            })
+          },
+          healthCheck: () => ({
+            ok: true,
+            message: 'Agent runtime module ready',
+            details: {
+              ownedTableCount: AGENT_RUNTIME_OWNED_TABLES.length,
+              artifactsEnabled: injected.artifacts !== undefined,
+              openArtifactEnabled: injected.openArtifact !== undefined,
+              modelUsageEnabled: injected.modelUsage !== undefined,
+            },
+          }),
+          shutdown: async () => {
+            if (closeOnShutdown) {
+              await injected.close()
+            }
+          },
+        }
+      },
+    }
+  }
+
   return {
     ...AGENT_RUNTIME_MODULE_METADATA,
-    register(context) {
-      context.ports.register(AGENT_RUNTIME_PORT, options.agentRuntime, {
+    async register(context) {
+      const identity = context.ports.resolve(IDENTITY_PORT)
+      context.ports.resolve(HOSPITAL_CATALOG_PORT)
+
+      const unitOfWork = context.unitOfWork
+      if (unitOfWork === undefined) {
+        throw new Error('agent-runtime module self-assembly requires kernel unitOfWork')
+      }
+
+      const { database, fhir, commands, workspaces, businessClock } = unitOfWork
+      const reportError = options.reportRuntimeError ?? (() => {})
+      const generationAbort = options.generationAbortController ?? new AbortController()
+      const outboxRepo = new OutboxRepository(database)
+      const modelTaskRepo = new ModelTaskRepository(database)
+      const modelReplyWaitRepo = new ModelReplyWaitRepository(database)
+
+      // Peer scope lookup refs bound in Phase 2 `link()` (zero cross-module raw SQL)
+      let outpatientScopeRef: OutpatientScopeLookupPort | undefined
+      let inpatientScopeRef: InpatientScopeLookupPort | undefined
+      let diagnosticsScopeRef: DiagnosticsScopeLookupPort | undefined
+      let pharmacyScopeRef: PharmacyScopeLookupPort | undefined
+      let billingScopeRef: BillingScopeLookupPort | undefined
+      let personaResponderRef: PatientPersonaResponderPort | undefined
+      let telemetryRef: AgentOutputTelemetryPort | undefined
+
+      const personaWaitingReaders: Array<(workspaceId: string) => readonly string[]> = []
+      const publicationWaitingReaders: Array<(workspaceId: string, epoch: string) => readonly string[]> = []
+
+      const modelUsageScopeReader: ModelUsageScopeReadPort = {
+        findActiveAdmissionScope(workspaceId, epoch, admissionId) {
+          const workspace = workspaces.getWorkspaceState(workspaceId)
+          if (workspace === undefined || workspace.activeEpoch !== epoch) return undefined
+          return inpatientScopeRef?.findAdmissionScope({ workspaceId, epoch }, admissionId)
+        },
+        listResponsibleOutpatientCaseIds(scope, practitionerRoleId) {
+          return outpatientScopeRef?.listResponsibleCaseIds(scope, practitionerRoleId) ?? []
+        },
+        listVisibleInpatientAdmissionIds(scope, filter) {
+          return inpatientScopeRef?.listAdmissionIdsForScope(scope, filter) ?? []
+        },
+      }
+
+      const modelUsage = new ModelUsageService(
+        database,
+        commands,
+        options.modelUsageControl,
+        options.modelPricing,
+        modelUsageScopeReader,
+      )
+
+      const unaccountedChatCompletions: JsonChatCompletionsProvider | undefined = options.chatCompletionsProvider
+        ?? (options.ai === undefined
+          ? undefined
+          : new OpenAIChatCompletionsClient({
+              apiKey: options.ai.apiKey,
+              baseUrl: options.ai.baseUrl,
+              ...(options.ai.maxResponseBytes === undefined ? {} : { maxResponseBytes: options.ai.maxResponseBytes }),
+              ...(options.ai.timeoutMs === undefined ? {} : { timeoutMs: options.ai.timeoutMs }),
+            }))
+
+      const chatCompletions: JsonChatCompletionsProvider | undefined = unaccountedChatCompletions === undefined
+        ? undefined
+        : {
+            ...(unaccountedChatCompletions.supportsUsageAccounting === undefined
+              ? {}
+              : { supportsUsageAccounting: unaccountedChatCompletions.supportsUsageAccounting }),
+            ...(unaccountedChatCompletions.supportsRequestControl === undefined
+              ? {}
+              : { supportsRequestControl: unaccountedChatCompletions.supportsRequestControl }),
+            ...(unaccountedChatCompletions.resolveModel === undefined
+              ? {}
+              : { resolveModel: (model, signal) => unaccountedChatCompletions.resolveModel!(model, signal) }),
+            completeJson: input => modelUsage.run(
+              input.usageContext?.workspaceId ?? 'workspace-demo',
+              input.signal,
+              signal => unaccountedChatCompletions.completeJson({ ...input, signal, usageRecorder: modelUsage }),
+            ),
+          }
+
+      const modelTasks = new ModelTaskRecovery(database, modelUsage)
+      const recoverableChatCompletions = chatCompletions === undefined ? undefined : modelTasks.provider(chatCompletions)
+      const models = new GenerationModelBinding(database, chatCompletions)
+
+      const aiTimeoutMs = options.ai?.timeoutMs ?? 60_000
+      const recommendationTimeoutMs = 2 * aiTimeoutMs
+      const patientPersonaModel = options.patientPersonaModel ?? options.ai?.briefModel
+      const consultationModel = options.consultationModel ?? options.ai?.consultationModel
+      const investigationModel = options.investigationModel ?? options.ai?.investigationModel
+      const recommendationModel = consultationModel ?? investigationModel ?? patientPersonaModel
+
+      const modelTaskWaitingReader: ModelTaskWaitingReadPort = {
+        getActiveEpoch: workspaceId => workspaces.getWorkspaceState(workspaceId)?.activeEpoch ?? undefined,
+        listActivePersonaJobIds: workspaceId => personaWaitingReaders.flatMap(reader => reader(workspaceId)),
+        listActivePublicationJobIds: (workspaceId, epoch) =>
+          publicationWaitingReaders.flatMap(reader => reader(workspaceId, epoch)),
+        listFailedOrClaimedOutboxEventIds: (workspaceId, epoch) =>
+          outboxRepo.listFailedOrClaimedEventIds(workspaceId, epoch),
+      }
+      modelUsage.setWaitingCount(workspaceId => (
+        modelControlWaitingCount(database, workspaceId, modelTaskWaitingReader)
+      ))
+
+      const serverDefaultModel = options.ai?.consultationModel ?? options.ai?.briefModel ?? options.ai?.investigationModel
+      const providerRegistry = new ClinMeshProviderRegistry({
+        ...(options.ai === undefined || serverDefaultModel === undefined
+          ? {}
+          : {
+              serverDefault: {
+                provider: 'openai-compatible',
+                baseUrl: options.ai.baseUrl,
+                apiKey: options.ai.apiKey,
+                defaultModel: serverDefaultModel,
+                ...(options.ai.consultationModel === undefined ? {} : { patientModel: options.ai.consultationModel }),
+                timeoutMs: options.ai.timeoutMs ?? 60_000,
+              },
+            }),
+        ...(recoverableChatCompletions === undefined ? {} : { injectedChatCompletions: recoverableChatCompletions }),
+        ...(options.mockResponder === undefined ? {} : { mockResponder: options.mockResponder }),
+        ...(options.mockTokensPerSecond === undefined ? {} : { mockTokensPerSecond: options.mockTokensPerSecond }),
+        ...(options.localProviders === undefined ? {} : { localProviders: options.localProviders }),
+        ...(options.llmAllowPrivateHosts === undefined ? {} : { allowPrivateHosts: options.llmAllowPrivateHosts }),
+        modelUsage,
+      })
+
+      const artifacts = new ArtifactService(new ArtifactRepository(database))
+      const openArtifact = new OpenArtifactService({
+        trustedOrigins: options.trustedOrigins,
+        onReport: (_scope, error) => reportError({ error, scope: 'agent-runtime' }),
+        ...options.openArtifact,
+      })
+
+      const attachableOutpatient = createAttachablePort<OutpatientPort>(
+        createDisabledPortPlaceholder<OutpatientPort>(OUTPATIENT_PORT.id, 'outpatient'),
+      )
+      const attachableFactLedger = createAttachablePort<Pick<ClinicalEvidenceFactLedgerPort, 'buildInternalLedger'>>(
+        createDisabledPortPlaceholder<Pick<ClinicalEvidenceFactLedgerPort, 'buildInternalLedger'>>(
+          CLINICAL_EVIDENCE_PORT.id,
+          'clinical-evidence',
+        ),
+      )
+      const attachableOutpatientContext = createAttachablePort<
+        Pick<ClinicalEvidenceOutpatientContext, 'assertCaseResponsibility' | 'requireDoctorCase' | 'virtualTime'>
+      >({
+        requireDoctorCase() {
+          throw new ModuleDisabledError(
+            CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT.id,
+            'outpatient',
+            'Outpatient module is disabled',
+          )
+        },
+        assertCaseResponsibility() {
+          throw new ModuleDisabledError(
+            CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT.id,
+            'outpatient',
+            'Outpatient module is disabled',
+          )
+        },
+        virtualTime: actor => businessClock.now(actor),
+      })
+
+      const visibleCaseReader = createVisibleCaseReader((actor, caseId) =>
+        attachableOutpatient.port.doctorCaseDetail(actor, caseId),
+      )
+
+      const scopeResolver = createAgentScopeResolverFromPorts({
+        fhir,
+        commands,
+        getOutpatient: () => outpatientScopeRef,
+        getInpatient: () => inpatientScopeRef,
+        getDiagnostics: () => diagnosticsScopeRef,
+        getPharmacy: () => pharmacyScopeRef,
+        getBilling: () => billingScopeRef,
+      })
+
+      const agentSessions = await AgentSessionService.open({
+        database,
+        providers: providerRegistry,
+        modelUsage,
+        artifacts,
+        openArtifact,
+        visibleCaseReader,
+        scopeResolver,
+        ...(options.devReflection === undefined ? {} : { devReflection: options.devReflection }),
+        ...(options.codemodeRuntimeLoader === undefined ? {} : { codemodeRuntimeLoader: options.codemodeRuntimeLoader }),
+        onReport: (_scope, error) => reportError({ error, scope: 'agent-runtime' }),
+      })
+
+      if (options.databaseSynchronous !== undefined) {
+        // pi-durable's SqliteStorage configures WAL/NORMAL on open; restore explicit test-only synchronous mode.
+        applySqliteSynchronousMode(database.driver, options.databaseSynchronous)
+      }
+
+      const consultationDialogue = new ConsultationDialogueService({
+        canResume: (workspaceId, taskId) => modelTasks.ready(workspaceId, taskId),
+        contextStatus: actor => identity.modelTaskContextStatus(actor, ['consultation.ask-question', 'consultation.reply.retry']),
+        database,
+        models,
+        personaResponder: () => personaResponderRef,
+        commands,
+        fhir,
+        agentSessions,
+        ...(consultationModel === undefined ? {} : { model: consultationModel }),
+        ...(recoverableChatCompletions === undefined ? {} : { provider: recoverableChatCompletions }),
+        workflow: attachableOutpatient.port,
+      })
+
+      const agentOutputScorer = new AgentOutputScorerService({
+        commands,
+        database,
+        factLedger: attachableFactLedger.port,
+        outpatientContext: attachableOutpatientContext.port,
+        readPort: {
+          findOutpatientCasePatientId: (scope, caseId) =>
+            outpatientScopeRef?.findCaseScopeByCaseId(scope, caseId)?.patientId,
+          findInpatientAdmissionScope(scope, admissionId) {
+            const patientScope = inpatientScopeRef?.findAdmissionPatientScope(scope, admissionId)
+            const wardScope = inpatientScopeRef?.findAdmissionScope(scope, admissionId)
+            if (patientScope === undefined || wardScope === undefined) return undefined
+            return {
+              organization_id: wardScope.organizationId,
+              patient_id: patientScope.patientId,
+              ward_id: wardScope.wardId,
+            }
+          },
+        },
+        telemetry: () => telemetryRef,
+      })
+
+      const agentRuntime = new AgentRuntimeService({
+        agentSessions,
+        agentOutputScorer,
+        artifacts,
+        openArtifact,
+        modelUsage,
+        consultationDialogue,
+        visibleCaseReader,
+      })
+
+      const kernelModelExecutionPort: KernelModelExecutionPort = {
+        hasPendingModelTaskStep: (workspaceId, taskId, epoch) =>
+          modelTaskRepo.hasPendingStep(workspaceId, taskId, epoch),
+        hasPendingModelReplyWait: (scope, attemptId) =>
+          modelReplyWaitRepo.hasPending(scope.workspaceId, scope.epoch, attemptId),
+        bindModel: (workspaceId, taskId, requestedModel, signal) =>
+          models.bind(workspaceId, taskId, requestedModel, signal),
+        deferOnError: (event, error, waitUntil) =>
+          modelTasks.defer(event, error, waitUntil === 'runtime-restart' ? 'runtime-restart' : undefined),
+        createMeteringUnavailableError: () => new ModelUsageControlError('MODEL_METERING_UNAVAILABLE', 'workspace'),
+        isOutcomeUnknown: error => modelTaskOutcomeUnknown(error),
+        usageControlFailure: error => modelUsageControlFailure(error),
+        generationModelBinding: models,
+        modelTaskRecovery: modelTasks,
+        modelUsageService: modelUsage,
+        rawChatCompletions: chatCompletions,
+        provider: recoverableChatCompletions,
+        recoverableChatCompletions,
+        model: recommendationModel,
+        recommendationModel,
+        investigationModel,
+        patientPersonaModel,
+        consultationModel,
+        aiTimeoutMs,
+        createRecommendationSignal: () => AbortSignal.any([generationAbort.signal, AbortSignal.timeout(recommendationTimeoutMs)]),
+        createGenerationSignal: (timeoutMs = aiTimeoutMs) =>
+          AbortSignal.any([generationAbort.signal, AbortSignal.timeout(timeoutMs)]),
+        automaticRetries: workspaceId => modelUsage.automaticRetries(workspaceId),
+        canResumeTask: (workspaceId, taskId) => modelTasks.claimable(workspaceId, taskId),
+        registerPersonaWaitingReader(reader) {
+          personaWaitingReaders.push(reader)
+        },
+        registerPublicationWaitingReader(reader) {
+          publicationWaitingReaders.push(reader)
+        },
+        subscribeModelUsage: listener => modelUsage.subscribe(listener),
+        wakePendingModelTasks: () => modelTasks.wake(),
+        compactModelUsage: () => {
+          modelUsage.compactUsage()
+        },
+      }
+
+      const consultationDialoguePort: OutpatientConsultationDialoguePort = {
+        ask: input => consultationDialogue.ask(input),
+        retryReply: input => consultationDialogue.retryReply(input),
+      }
+
+      context.ports.register(AGENT_RUNTIME_PORT, agentRuntime, { providerModuleId: 'agent-runtime' })
+      context.ports.register(KERNEL_MODEL_EXECUTION_PORT, kernelModelExecutionPort, {
+        providerModuleId: 'agent-runtime',
+      })
+      context.ports.register(OUTPATIENT_CONSULTATION_DIALOGUE_PORT, consultationDialoguePort, {
         providerModuleId: 'agent-runtime',
       })
 
-      const identity = context.ports.resolve(IDENTITY_PORT)
-      context.ports.resolve(HOSPITAL_CATALOG_PORT)
-      context.ports.resolve(OUTPATIENT_PORT)
-      context.ports.resolve(INPATIENT_PORT)
-
       context.mountRoutes('/', createAgentRuntimeRouter({
         identity,
-        agentRuntime: options.agentRuntime,
+        agentRuntime,
       }))
 
       return {
+        link(linkContext) {
+          agentSessions.setActiveAssemblyFilter({
+            enabledModules: linkContext.bootedModules,
+            worldMode: linkContext.worldMode,
+          })
+          attachableOutpatient.attach(linkContext.optionalPort(OUTPATIENT_PORT))
+          if (linkContext.isModuleEnabled('clinical-evidence')) {
+            const ce = linkContext.ports.tryResolve(CLINICAL_EVIDENCE_PORT)
+            if (ce !== undefined) {
+              attachableFactLedger.attach(ce.factLedger)
+            }
+          }
+          const outpatientCtx = linkContext.ports.tryResolve(CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT)
+          if (outpatientCtx !== undefined) {
+            attachableOutpatientContext.attach(outpatientCtx)
+          }
+          outpatientScopeRef = linkContext.ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)
+          inpatientScopeRef = linkContext.ports.tryResolve(INPATIENT_SCOPE_LOOKUP_PORT)
+          diagnosticsScopeRef = linkContext.ports.tryResolve(DIAGNOSTICS_SCOPE_LOOKUP_PORT)
+          pharmacyScopeRef = linkContext.ports.tryResolve(PHARMACY_SCOPE_LOOKUP_PORT)
+          billingScopeRef = linkContext.ports.tryResolve(BILLING_SCOPE_LOOKUP_PORT)
+          personaResponderRef = linkContext.ports.tryResolve(PATIENT_PERSONA_RESPONDER_PORT)
+          telemetryRef = linkContext.ports.tryResolve(AGENT_OUTPUT_TELEMETRY_PORT)
+        },
+        stop() {
+          generationAbort.abort()
+        },
         healthCheck: () => ({
           ok: true,
           message: 'Agent runtime module ready',
           details: {
             ownedTableCount: AGENT_RUNTIME_OWNED_TABLES.length,
-            artifactsEnabled: options.agentRuntime.artifacts !== undefined,
-            openArtifactEnabled: options.agentRuntime.openArtifact !== undefined,
-            modelUsageEnabled: options.agentRuntime.modelUsage !== undefined,
+            artifactsEnabled: agentRuntime.artifacts !== undefined,
+            openArtifactEnabled: agentRuntime.openArtifact !== undefined,
+            modelUsageEnabled: agentRuntime.modelUsage !== undefined,
           },
         }),
         shutdown: async () => {
+          generationAbort.abort()
+          attachableOutpatient.detach()
+          attachableFactLedger.detach()
+          attachableOutpatientContext.detach()
+          outpatientScopeRef = undefined
+          inpatientScopeRef = undefined
+          diagnosticsScopeRef = undefined
+          pharmacyScopeRef = undefined
+          billingScopeRef = undefined
+          personaResponderRef = undefined
+          telemetryRef = undefined
           if (closeOnShutdown) {
-            await options.agentRuntime.close()
+            await agentRuntime.close()
           }
         },
       }
@@ -67,37 +564,4 @@ export function createAgentRuntimeModule(options: CreateAgentRuntimeModuleOption
   }
 }
 
-export const agentRuntimeModule: ModuleDefinition = {
-  ...AGENT_RUNTIME_MODULE_METADATA,
-  register(context) {
-    if (!context.ports.has(AGENT_RUNTIME_PORT)) {
-      throw new Error('agentRuntimeModule requires createAgentRuntimeModule({ agentRuntime }) to supply an AgentRuntimePort implementation')
-    }
-    const identity = context.ports.resolve(IDENTITY_PORT)
-    context.ports.resolve(HOSPITAL_CATALOG_PORT)
-    context.ports.resolve(OUTPATIENT_PORT)
-    context.ports.resolve(INPATIENT_PORT)
-    const agentRuntime = context.ports.resolve(AGENT_RUNTIME_PORT)
-
-    context.mountRoutes('/', createAgentRuntimeRouter({
-      identity,
-      agentRuntime,
-    }))
-
-    return {
-      healthCheck: () => ({
-        ok: true,
-        message: 'Agent runtime module ready',
-        details: {
-          ownedTableCount: AGENT_RUNTIME_OWNED_TABLES.length,
-          artifactsEnabled: agentRuntime.artifacts !== undefined,
-          openArtifactEnabled: agentRuntime.openArtifact !== undefined,
-          modelUsageEnabled: agentRuntime.modelUsage !== undefined,
-        },
-      }),
-      shutdown: async () => {
-        await agentRuntime.close()
-      },
-    }
-  },
-}
+export const agentRuntimeModule: ModuleDefinition = createAgentRuntimeModule()

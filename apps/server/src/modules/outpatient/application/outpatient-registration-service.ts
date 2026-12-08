@@ -20,10 +20,6 @@ import {
   patientSummary,
 } from '../domain/outpatient-rules.ts'
 import { WorkflowError } from '../domain/workflow-error.ts'
-import {
-  OUTPATIENT_REGISTRATION_CREATED_EVENT,
-  type OutpatientRegistrationCreatedPayload,
-} from '../ports.ts'
 import type { OutpatientCaseSourceService } from './outpatient-case-source-service.ts'
 import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
 
@@ -215,8 +211,7 @@ export class OutpatientRegistrationService {
       visitTypeId: string
     }
   }) {
-    let createdPayload: OutpatientRegistrationCreatedPayload | undefined
-    const response = this.#context.commands.execute({
+    return this.#context.commands.execute({
       context: input.context,
       dataSchema: registrationResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -227,13 +222,8 @@ export class OutpatientRegistrationService {
       this.#context.assertRole(input.context, ['registrar'])
       this.#context.assertExpectedVersions(input.expectedVersions, [`Patient/${input.registration.patientId}`])
       const registered = this.#registerPatient(transaction, input.context, input.registration)
-      createdPayload = registered.eventPayload
       return { data: registered.data, effects: registered.effects }
     })
-    if (createdPayload !== undefined) {
-      this.#context.events.publish(OUTPATIENT_REGISTRATION_CREATED_EVENT, createdPayload, input.context)
-    }
-    return response
   }
 
   replaySyntheticCases(input: {
@@ -328,9 +318,6 @@ export class OutpatientRegistrationService {
       transaction,
       visitDate: input.visitDate,
       visitTypeId: input.visitTypeId,
-    })
-    transaction.onCommit(() => {
-      this.#context.events.publish(OUTPATIENT_REGISTRATION_CREATED_EVENT, materialized.eventPayload, input.context)
     })
     return {
       data: {
@@ -498,7 +485,6 @@ export class OutpatientRegistrationService {
         reference: `Patient/${patient.id}`,
         versionId: patient.meta?.versionId ?? '1',
       }, ...registered.effects],
-      eventPayload: registered.eventPayload,
     }
   }
 
@@ -645,15 +631,6 @@ export class OutpatientRegistrationService {
         reference: `${resource.resourceType}/${resource.id}`,
         versionId: resource.meta?.versionId ?? '1',
       })),
-      eventPayload: {
-        caseId,
-        registrationId,
-        registrationNumber,
-        patientId: patient.id,
-        encounterId,
-        departmentId: department.item_id,
-        visitDate: registration.visitDate,
-      },
       outpatientCaseId: caseId,
     }
   }

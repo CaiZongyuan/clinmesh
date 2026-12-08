@@ -55,7 +55,6 @@ import type {
 } from '../infra/diagnostics-repository.ts'
 import {
   DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
-  DIAGNOSTICS_REQUEST_CREATED_EVENT,
   type DiagnosticsCatalogRow,
   type DiagnosticsContextPort,
   type DiagnosticsOutpatientHostPort,
@@ -65,11 +64,7 @@ import {
   inpatientRequestOwnerFromPort,
 } from './clinical-request-context.ts'
 import type { ClinicalRequestKernel } from './clinical-request-kernel.ts'
-import {
-  createDiagnosticsWorkflowError,
-  type DiagnosticsEventPublisher,
-  type PendingDiagnosticsEvent,
-} from './diagnostics-events.ts'
+import { createDiagnosticsWorkflowError } from './diagnostics-events.ts'
 
 export { completedCaseInterpretation, laboratoryServiceCodings }
 
@@ -278,7 +273,6 @@ export interface OutpatientLaboratoryServiceOptions {
   readonly catalog: HospitalCatalogRepository
   readonly commands: CommandExecutor
   readonly contextPort: DiagnosticsContextPort
-  readonly events: DiagnosticsEventPublisher
   readonly fhir: FhirRepository
   readonly host: OutpatientLaboratoryHost
   readonly outpatientHost: DiagnosticsOutpatientHostPort
@@ -291,7 +285,6 @@ export class OutpatientLaboratoryService {
   readonly #catalog: HospitalCatalogRepository
   readonly #commands: CommandExecutor
   readonly #contextPort: DiagnosticsContextPort
-  readonly #events: DiagnosticsEventPublisher
   readonly #fhir: FhirRepository
   readonly #host: OutpatientLaboratoryHost
   readonly #outpatientHost: DiagnosticsOutpatientHostPort
@@ -303,7 +296,6 @@ export class OutpatientLaboratoryService {
     this.#catalog = options.catalog
     this.#commands = options.commands
     this.#contextPort = options.contextPort
-    this.#events = options.events
     this.#fhir = options.fhir
     this.#host = options.host
     this.#outpatientHost = options.outpatientHost
@@ -675,8 +667,7 @@ export class OutpatientLaboratoryService {
     expectedVersions: Record<string, string>
     idempotencyKey: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: issueLaboratoryRequestResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -692,9 +683,7 @@ export class OutpatientLaboratoryService {
         const outpatientCase = this.#outpatientHost.caseByEncounter(input.context, input.encounterId)
         this.#outpatientHost.assertCaseResponsibility(input.context, outpatientCase.case_id)
       },
-    }, transaction => this.applyIssueLaboratoryRequest(transaction, input, pendingEvents))
-    this.#events.flush(pendingEvents)
-    return response
+    }, transaction => this.applyIssueLaboratoryRequest(transaction, input))
   }
 
   applyIssueLaboratoryRequest(
@@ -708,7 +697,6 @@ export class OutpatientLaboratoryService {
       idempotencyKey: string
       supportingInfo?: Array<{ reference: { reference: string } }>
     },
-    pendingEvents?: PendingDiagnosticsEvent[],
   ) {
     const outpatientCase = this.#laboratoryRequestCaseForAction(
       input.context,
@@ -918,22 +906,6 @@ export class OutpatientLaboratoryService {
             laboratoryCoverage,
           ),
         })
-    this.#events.record(
-      pendingEvents,
-      DIAGNOSTICS_REQUEST_CREATED_EVENT,
-      {
-        requestId,
-        caseId: outpatientCase.case_id,
-        encounterId: input.encounterId,
-        kind: 'laboratory',
-        scope: isInpatient ? 'inpatient' : 'outpatient',
-        serviceRequestId,
-        executionTaskId: taskId,
-        catalogItemId: state.draft_catalog_item_id,
-        authoredBy,
-      },
-      { workspaceId: input.context.workspaceId, epoch: input.context.epoch, occurredAt: now },
-    )
     return {
       data: {
         caseId: outpatientCase.case_id,
@@ -975,7 +947,6 @@ export class OutpatientLaboratoryService {
     reasonCode: 'no-longer-needed'
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
     const execute = () => this.#commands.execute({
       authorize: () => {
         this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
@@ -1029,7 +1000,6 @@ export class OutpatientLaboratoryService {
           now: this.#contextPort.virtualTime(input.context),
           reasonCode: input.reasonCode,
         },
-        pendingEvents,
       )
       return {
         data: {
@@ -1059,9 +1029,7 @@ export class OutpatientLaboratoryService {
     })
 
     try {
-      const response = execute()
-      this.#events.flush(pendingEvents)
-      return response
+      return execute()
     } catch (error) {
       if (error instanceof ExpectedVersionConflictError) {
         const current = this.#repository.findLaboratoryRequestCommandRow(input.context, input.requestId)
@@ -1087,8 +1055,7 @@ export class OutpatientLaboratoryService {
     eventId: string
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: laboratoryRequestSystemResponseSchema,
       expectedVersions: {},
@@ -1111,7 +1078,6 @@ export class OutpatientLaboratoryService {
         input.context,
         request,
         this.#contextPort.virtualTime(input.context),
-        pendingEvents,
       )
       if (accepted.status === 'cancelled') {
         return {
@@ -1128,8 +1094,6 @@ export class OutpatientLaboratoryService {
         }],
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   startLaboratoryRequest(input: {
@@ -1137,8 +1101,7 @@ export class OutpatientLaboratoryService {
     eventId: string
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: laboratoryRequestSystemResponseSchema,
       expectedVersions: {},
@@ -1164,7 +1127,6 @@ export class OutpatientLaboratoryService {
           enqueueReport: this.#supportsLaboratoryReports(input.context, request.case_id),
           now: this.#contextPort.virtualTime(input.context),
         },
-        pendingEvents,
       )
       return {
         data: { requestId: request.request_id, status: 'in-progress' as const },
@@ -1175,8 +1137,6 @@ export class OutpatientLaboratoryService {
         }],
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   reportLaboratoryRequest(input: {
@@ -1195,8 +1155,7 @@ export class OutpatientLaboratoryService {
       source: 'adult-reference-baseline' | 'investigation-agent' | 'mixed' | 'synthea-exact' | 'case-truth-exact'
     }
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: laboratoryReportSystemResponseSchema,
       expectedVersions: {},
@@ -1470,7 +1429,6 @@ export class OutpatientLaboratoryService {
           serviceRequest,
           task,
         },
-        pendingEvents,
       )
       transaction.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
         kind: 'laboratory',
@@ -1543,8 +1501,6 @@ export class OutpatientLaboratoryService {
         })).concat(chargeEffects),
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   failLaboratoryResultGeneration(input: {
@@ -1553,8 +1509,7 @@ export class OutpatientLaboratoryService {
     eventId: string
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       dataSchema: laboratoryRequestSystemResponseSchema,
       expectedVersions: {},
@@ -1577,7 +1532,6 @@ export class OutpatientLaboratoryService {
         input.context,
         request,
         { error: input.error, now: this.#contextPort.virtualTime(input.context) },
-        pendingEvents,
       )
       if (failedTask === undefined) {
         return {
@@ -1594,8 +1548,6 @@ export class OutpatientLaboratoryService {
         }],
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   retryLaboratoryResultGeneration(input: {
@@ -1605,8 +1557,7 @@ export class OutpatientLaboratoryService {
     idempotencyKey: string
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       authorize: () => {
         this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
         const request = this.#repository.findLaboratoryRequestCommandRow(input.context, input.requestId)
@@ -1656,7 +1607,6 @@ export class OutpatientLaboratoryService {
         input.context,
         request,
         this.#contextPort.virtualTime(input.context),
-        pendingEvents,
       )
       const projected = this.laboratoryRequests(input.context, request.case_id)
         .find(item => item.id === request.request_id)
@@ -1676,8 +1626,6 @@ export class OutpatientLaboratoryService {
         }],
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   acknowledgeLaboratoryReport(input: {
@@ -1696,8 +1644,7 @@ export class OutpatientLaboratoryService {
     requestVersion: number
     status: 'acknowledged'
   }> {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       authorize: () => {
         this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
         const request = this.#repository.findLaboratoryRequestCommandRow(input.context, input.requestId)
@@ -1740,7 +1687,6 @@ export class OutpatientLaboratoryService {
           expectedRequestVersion: input.expectedRequestVersion,
           now: this.#contextPort.virtualTime(input.context),
         },
-        pendingEvents,
       )
       return {
         data: {
@@ -1761,8 +1707,6 @@ export class OutpatientLaboratoryService {
           : [],
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   correctLaboratoryReport(input: {
@@ -1783,7 +1727,6 @@ export class OutpatientLaboratoryService {
     requestVersion: number
     status: 'reported'
   }> {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
     const commandInput = {
       conclusion: input.conclusion,
       diagnosticReportId: input.diagnosticReportId,
@@ -1792,7 +1735,7 @@ export class OutpatientLaboratoryService {
       requestId: input.requestId,
       results: input.results,
     }
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       authorize: () => this.#outpatientHost.assertRole(input.context, ['administrator']),
       context: input.context,
       dataSchema: correctLaboratoryReportResponseSchema.shape.data,
@@ -2048,7 +1991,6 @@ export class OutpatientLaboratoryService {
           reason: input.reason,
           revisionOfDiagnosticReportId: input.diagnosticReportId,
         },
-        pendingEvents,
       )
       return {
         data: {
@@ -2070,8 +2012,6 @@ export class OutpatientLaboratoryService {
         })),
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   issueLaboratoryOrder(input: {

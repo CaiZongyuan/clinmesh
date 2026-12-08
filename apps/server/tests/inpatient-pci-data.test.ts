@@ -11,13 +11,12 @@ import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { fhirBundleSchema } from '@clinmesh/contracts/fhir'
 import { inpatientSurgeryCatalogSchema, inpatientSurgeryResponseSchema } from '@clinmesh/contracts/inpatient-surgery'
 import { inpatientInvestigationCatalogSchema } from '@clinmesh/contracts/inpatient-investigations'
-import { InpatientService } from '../src/composition/inpatient-service.ts'
-import { CommandExecutor, type ActorContext } from '../src/kernel/index.ts'
+import type { ActorContext } from '../src/kernel/index.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
 import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../src/modules/hospital-catalog/index.ts'
-import { pciDataPackage } from '../src/modules/case-simulation/index.ts'
+import { pciDataPackage } from '../src/modules/inpatient/index.ts'
 import { AuditQuery } from '../src/kernel/index.ts'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -43,8 +42,18 @@ async function setup(withReference = false) {
     ...(withReference ? { referenceDatabasePath, activeReferenceReleaseId: 'synthetic-pci-clinical' } : {}) }
   const runtime = await createClinMeshRuntime(options)
   cleanups.push(async () => { await runtime.close(); await rm(directory, { recursive: true }) })
-  const owner = new InpatientService(runtime.database, runtime.fhir, new CommandExecutor(runtime.database, runtime.fhir), runtime.referenceData, runtime.workflow)
-  const data = owner.pciData
+  const data = {
+    prepare: (context: ActorContext, raw: unknown, idempotencyKey: string) =>
+      runtime.inpatient.preparePciData(context, raw, idempotencyKey),
+    read: (context: ActorContext) => runtime.inpatient.readPciData(context),
+  }
+  const owner = {
+    virtualTime: (context: ActorContext) => runtime.workflow.businessClock.now({
+      workspaceId: context.workspaceId,
+      epoch: context.epoch,
+      scenarioRunId: context.scenarioRunId,
+    }),
+  }
   async function login(name: string) {
     const response = await runtime.app.request('/api/auth/sign-in/email', { method: 'POST', headers: { 'content-type': 'application/json', origin: 'http://localhost' },
       body: JSON.stringify({ email: `${name}@demo.clinmesh.local`, password }) })
@@ -295,8 +304,7 @@ describe('固定 PCI 数据公开 Command 与目录回读', () => {
     await s.runtime.close()
     const reopened = await createClinMeshRuntime(s.options)
     cleanups.push(() => reopened.close())
-    const data = new InpatientService(reopened.database, reopened.fhir, new CommandExecutor(reopened.database, reopened.fhir), reopened.referenceData, reopened.workflow).pciData
-    expect(data.prepare(admin.context, { expectedEpoch: admin.context.epoch }, 'pci-business-prepare')).toEqual(prepared)
-    expect(data.read(admin.context).installed.medications.find(item => item.catalogItemId === 'medication-pci-clopidogrel')!.lots[0]!.quantityOnHand).toBe(999)
+    expect(reopened.inpatient.preparePciData(admin.context, { expectedEpoch: admin.context.epoch }, 'pci-business-prepare')).toEqual(prepared)
+    expect(reopened.inpatient.readPciData(admin.context).installed.medications.find(item => item.catalogItemId === 'medication-pci-clopidogrel')!.lots[0]!.quantityOnHand).toBe(999)
   })
 })

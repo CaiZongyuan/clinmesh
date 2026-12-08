@@ -27,6 +27,10 @@ export interface InpatientCatalogSearchOwner {
 /** 共享目录候选按真实来源分别分页，写入身份只来自可用的院内配置。 */
 export class InpatientCatalogSearch {
   readonly #repository: HospitalCatalogRepository
+  #assertReadRoleOverride: ((context: ActorContext, roles: readonly string[]) => void) | undefined
+  #ordersMedicationsOverride:
+    | ((context: ActorContext, ids?: string[]) => ReadonlyArray<InpatientCatalogCandidate['medication']>)
+    | undefined
 
   constructor(readonly owner: InpatientCatalogSearchOwner) {
     if (owner.repository !== undefined) {
@@ -38,6 +42,16 @@ export class InpatientCatalogSearch {
     }
   }
 
+  attachReadRoleGuard(guard: ((context: ActorContext, roles: readonly string[]) => void) | undefined): void {
+    this.#assertReadRoleOverride = guard
+  }
+
+  attachOrdersMedicationsReader(
+    reader: ((context: ActorContext, ids?: string[]) => ReadonlyArray<InpatientCatalogCandidate['medication']>) | undefined,
+  ): void {
+    this.#ordersMedicationsOverride = reader
+  }
+
   search(context: ActorContext, raw: unknown) {
     const inTx = this.owner.inTransaction !== undefined
       ? this.owner.inTransaction()
@@ -46,7 +60,10 @@ export class InpatientCatalogSearch {
     let result: z.infer<typeof inpatientCatalogSearchSchema>
     let summary: unknown = { validInput: false }
     try {
-      this.owner.assertReadRole(context, ['inpatient-doctor'])
+      ;(this.#assertReadRoleOverride ?? ((ctx, roles) => this.owner.assertReadRole(ctx, roles)))(
+        context,
+        ['inpatient-doctor'],
+      )
       const input = inpatientCatalogSearchInputSchema.parse(raw)
       summary = {
         kind: input.kind,
@@ -152,7 +169,12 @@ export class InpatientCatalogSearch {
       catalogItemId: row.id,
       catalogVersion: row.version,
       ...(kind === 'medication'
-        ? { medication: this.owner.orders.medications(context, [row.id])[0]! }
+        ? {
+            medication: (
+              this.#ordersMedicationsOverride
+              ?? ((ctx, ids) => this.owner.orders.medications(ctx, ids))
+            )(context, [row.id])[0]!,
+          }
         : { laboratory: { indicationCodes: laboratory!.service!.allowedIndicationCodes, priceFen: laboratory!.priceFen! } }),
     }
   }

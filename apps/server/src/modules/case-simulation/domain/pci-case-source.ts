@@ -1,6 +1,6 @@
 import { canonicalJsonHash } from './canonical-json.ts'
 import type { SourcePatientArtifact } from './case-source-types.ts'
-import { pciDataPackage } from './pci-data.ts'
+import { pciDataPackage } from '../../inpatient/index.ts'
 
 export const PCI_CASE_SOURCE_PACKAGE = {
   id: 'clinmesh-inpatient-pci-case-source',

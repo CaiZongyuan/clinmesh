@@ -5,7 +5,6 @@ import type {
   ActorContext,
   CommandEffect,
   CommandTransaction,
-  DomainEventBus,
   InTransactionHookTransactionView,
   RepositoryContext,
 } from '../../../kernel/index.ts'
@@ -28,14 +27,12 @@ import type { OutpatientCaseSourceService } from './outpatient-case-source-servi
 import type { OutpatientClinicalDocumentService } from './outpatient-clinical-document-service.ts'
 import type { OutpatientConsultationService } from './outpatient-consultation-service.ts'
 import type { OutpatientDiagnosisService } from './outpatient-diagnosis-service.ts'
-import type { OutpatientEventPublisher } from './outpatient-events.ts'
 import type { OutpatientRegistrationService } from './outpatient-registration-service.ts'
 import type { OutpatientTriageService } from './outpatient-triage-service.ts'
 import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
 
 export interface OutpatientServiceOptions {
   readonly context: OutpatientWorkflowContext
-  readonly events: OutpatientEventPublisher
   readonly caseSources: OutpatientCaseSourceService
   readonly registration: OutpatientRegistrationService
   readonly triage: OutpatientTriageService
@@ -53,7 +50,6 @@ export interface OutpatientServiceOptions {
  */
 export class OutpatientService implements OutpatientPort {
   readonly context: OutpatientWorkflowContext
-  readonly events: OutpatientEventPublisher
   readonly caseSources: OutpatientCaseSourceService
   readonly registration: OutpatientRegistrationService
   readonly triage: OutpatientTriageService
@@ -65,7 +61,6 @@ export class OutpatientService implements OutpatientPort {
 
   constructor(options: OutpatientServiceOptions) {
     this.context = options.context
-    this.events = options.events
     this.caseSources = options.caseSources
     this.registration = options.registration
     this.triage = options.triage
@@ -74,14 +69,6 @@ export class OutpatientService implements OutpatientPort {
     this.clinicalDocuments = options.clinicalDocuments
     this.recommendations = options.recommendations
     this.#consultationDialogue = options.consultationDialogue
-  }
-
-  attachEventBus(eventBus: DomainEventBus): void {
-    this.events.attach(eventBus)
-  }
-
-  detachEventBus(): void {
-    this.events.detach()
   }
 
   attachConsultationDialogue(dialogue: OutpatientConsultationDialoguePort): void {

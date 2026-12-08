@@ -83,28 +83,15 @@ import {
   createIdentityModule,
 } from '../src/modules/identity/index.ts'
 import {
-  PHARMACY_DOMAIN_EVENTS,
-  PHARMACY_INPATIENT_EXECUTION_ADMINISTERED_EVENT,
-  PHARMACY_INPATIENT_EXECUTION_DISPENSED_EVENT,
-  PHARMACY_INPATIENT_ORDER_ISSUED_EVENT,
   PHARMACY_PORT,
-  PHARMACY_PRESCRIPTION_DISPENSED_EVENT,
-  PHARMACY_PRESCRIPTION_ISSUED_EVENT,
-  PHARMACY_PRESCRIPTION_WITHDRAWN_EVENT,
   createPharmacyModule,
-  type PharmacyInpatientExecutionAdministeredPayload,
-  type PharmacyInpatientExecutionDispensedPayload,
-  type PharmacyInpatientOrderIssuedPayload,
   type PharmacyPort,
-  type PharmacyPrescriptionDispensedPayload,
-  type PharmacyPrescriptionIssuedPayload,
-  type PharmacyPrescriptionWithdrawnPayload,
 } from '../src/modules/pharmacy/index.ts'
 import {
   createBillingContextAdapter,
   createBillingOutpatientContextAdapter,
   createBillingSimulatorAdapter,
-} from '../src/composition/billing-context-adapter.ts'
+} from './fixtures/billing-test-adapters.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { FinancialAcceptanceProvider } from './fixtures/complete-synthetic-outpatient.ts'
 import { signIn, startConsultationCase, StubSyntheaProvider } from './fixtures/consultation.ts'
@@ -170,8 +157,6 @@ function createStubDiagnosticsPort(): DiagnosticsPort {
     throw new Error('Stub DiagnosticsPort method not implemented for standalone boot test')
   }
   return {
-    attachEventBus: () => undefined,
-    detachEventBus: () => undefined,
     assertDoctorCaseAccessible: unsupported,
     openRequestStatuses: unsupported,
     registerOutpatientRequestContext: unsupported,
@@ -272,23 +257,11 @@ function createStubDiagnosticsPort(): DiagnosticsPort {
   }
 }
 
-function createStubPharmacyPort(): {
-  readonly port: PharmacyPort
-  readonly attachedCount: () => number
-  readonly detachedCount: () => number
-} {
-  let attached = 0
-  let detached = 0
+function createStubPharmacyPort(): PharmacyPort {
   const unsupported = () => {
     throw new Error('Stub PharmacyPort method not implemented for standalone boot test')
   }
-  const port: PharmacyPort = {
-    attachEventBus: () => {
-      attached += 1
-    },
-    detachEventBus: () => {
-      detached += 1
-    },
+  return {
     outpatientMedicationCatalogSlice: unsupported,
     doctorRecommendationMedications: unsupported,
     medicationConclusionState: unsupported,
@@ -352,11 +325,13 @@ function createStubPharmacyPort(): {
     insertInventoryLot: unsupported,
     listInpatientCatalogMedications: unsupported,
     listInpatientMedicationsForHistory: unsupported,
-  }
-  return {
-    port,
-    attachedCount: () => attached,
-    detachedCount: () => detached,
+    assertInpatientAdmitted: unsupported,
+    readInpatientOrderFacts: unsupported,
+    readInpatientOrderChargeFacts: unsupported,
+    readInpatientOrderDiagnosis: unsupported,
+    readInpatientOrdersCatalog: unsupported,
+    listPendingInpatientOrders: unsupported,
+    readInpatientOrderDependencyFacts: unsupported,
   }
 }
 
@@ -494,7 +469,7 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
     })
   })
 
-  it('enforces ModuleHost dependency rules (identity, hospital-catalog, billing, cds, diagnostics), registers PHARMACY_PORT & 6 domain events, and detaches cleanly on shutdown', async () => {
+  it('enforces ModuleHost dependency rules (identity, hospital-catalog, billing, cds, diagnostics), registers PHARMACY_PORT, and shuts down cleanly', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-m3-pharmacy-standalone-'))
     temporaryDirectories.push(directory)
     const database = openClinMeshDatabase({
@@ -583,7 +558,7 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
     })
     const cdsMod = createCdsModule({ cds: cdsStub })
     const diagnosticsMod = createDiagnosticsModule({ diagnostics: diagnosticsStub })
-    const pharmacyMod = createPharmacyModule({ pharmacy: pharmacyStub.port })
+    const pharmacyMod = createPharmacyModule({ pharmacy: pharmacyStub })
 
     // Missing any of the 5 dependencies rejects with ModuleGraphError
     await expect(ModuleHost.boot({
@@ -627,14 +602,7 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
       'pharmacy',
     ])
     expect(host.ports.resolve(CDS_PORT)).toBe(cdsStub)
-    expect(host.ports.resolve(PHARMACY_PORT)).toBe(pharmacyStub.port)
-    expect(pharmacyStub.attachedCount()).toBe(1)
-    expect(pharmacyStub.detachedCount()).toBe(0)
-
-    const registeredKinds = new Set(host.events.registeredKinds())
-    for (const descriptor of PHARMACY_DOMAIN_EVENTS) {
-      expect(registeredKinds.has(descriptor.kind)).toBe(true)
-    }
+    expect(host.ports.resolve(PHARMACY_PORT)).toBe(pharmacyStub)
 
     const health = await host.healthCheck()
     expect(health.ok).toBe(true)
@@ -642,54 +610,34 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
       ok: true,
       details: {
         ownedTableCount: 16,
-        domainEventCount: 6,
       },
     })
 
     await host.shutdown()
-    expect(pharmacyStub.detachedCount()).toBe(1)
   })
 
-  it('serves outpatient prescription, pharmacy queue, withdrawal, no-medication, and order-set HTTP routes via ModuleHost with CSRF and idempotent events', async () => {
+  it('serves outpatient prescription, pharmacy queue, withdrawal, no-medication, and order-set HTTP routes via ModuleHost with CSRF and idempotency', async () => {
     const { password, runtime } = await setupRuntime()
 
     // 1. Runtime booted pharmacy and DataGovernance profile reports it implemented
-    expect(runtime.moduleHost.bootedModules).toEqual([
-      'identity',
-      'hospital-catalog',
-      'data-governance',
+    expect([...runtime.moduleHost.bootedModules].toSorted()).toEqual([
+      'agent-runtime',
       'billing',
-      'clinical-evidence',
+      'case-simulation',
       'cds',
+      'clinical-evidence',
+      'data-governance',
       'diagnostics',
       'drg-cn',
-      'pharmacy',
-      'outpatient',
-      'inpatient',
-      'case-simulation',
-      'agent-runtime',
       'fhir-interop',
+      'hospital-catalog',
+      'identity',
+      'inpatient',
+      'outpatient',
+      'pharmacy',
       'voice',
     ])
     expect(runtime.moduleHost.ports.resolve(PHARMACY_PORT)).toBe(runtime.pharmacy)
-
-    const issuedEvents: PharmacyPrescriptionIssuedPayload[] = []
-    const dispensedEvents: PharmacyPrescriptionDispensedPayload[] = []
-    const withdrawnEvents: PharmacyPrescriptionWithdrawnPayload[] = []
-    const unsubIssued = runtime.moduleHost.events.subscribe(PHARMACY_PRESCRIPTION_ISSUED_EVENT, event => {
-      issuedEvents.push(event.payload)
-    })
-    const unsubDispensed = runtime.moduleHost.events.subscribe(PHARMACY_PRESCRIPTION_DISPENSED_EVENT, event => {
-      dispensedEvents.push(event.payload)
-    })
-    const unsubWithdrawn = runtime.moduleHost.events.subscribe(PHARMACY_PRESCRIPTION_WITHDRAWN_EVENT, event => {
-      withdrawnEvents.push(event.payload)
-    })
-    closeCallbacks.push(() => {
-      unsubIssued()
-      unsubDispensed()
-      unsubWithdrawn()
-    })
 
     const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
     const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local', password)
@@ -866,14 +814,6 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
     })
     expect(replayIssuedResp.status).toBe(200)
     expect(issuePrescriptionResponseSchema.parse(await replayIssuedResp.json())).toEqual(issuedPayload)
-    expect(issuedEvents).toHaveLength(1)
-    expect(issuedEvents[0]).toMatchObject({
-      prescriptionId: issuedRx.id,
-      caseId: case1.caseId,
-      encounterId: case1.encounterId,
-      itemCount: 1,
-      isExternal: false,
-    })
 
     // Complete encounter & settle medication payment so prescription enters pharmacy queue
     const detailBeforeComplete = doctorCaseDetailSchema.parse(
@@ -975,12 +915,6 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
     expect(dispenseResp.status, await dispenseResp.clone().text()).toBe(200)
     const dispensed = dispenseResponseSchema.parse(await dispenseResp.json()).data
     expect(dispensed.status).toBe('completed')
-    expect(dispensedEvents).toHaveLength(1)
-    expect(dispensedEvents[0]).toMatchObject({
-      prescriptionId: queueItem.prescriptionId,
-      caseId: case1.caseId,
-      status: 'completed',
-    })
 
     const completedQueue = pharmacyQueueSchema.parse(
       await (await runtime.app.request('/api/his/v1/pharmacy/queue?status=completed&pageSize=20', {
@@ -991,10 +925,6 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
 
     // 4. Case 2: Issue & Withdraw prescription + Confirm no-medication conclusion (on a fresh runtime)
     const second = await setupRuntime()
-    const unsubWithdrawn2 = second.runtime.moduleHost.events.subscribe(PHARMACY_PRESCRIPTION_WITHDRAWN_EVENT, event => {
-      withdrawnEvents.push(event.payload)
-    })
-    closeCallbacks.push(() => unsubWithdrawn2())
 
     const secondDoctorCookie = await signIn(second.runtime, 'doctor@demo.clinmesh.local', second.password)
     const started2 = await startConsultationCase(second.runtime, second.password)
@@ -1072,11 +1002,6 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
     expect(withdrawResp.status, await withdrawResp.clone().text()).toBe(200)
     const withdrawn = withdrawPrescriptionResponseSchema.parse(await withdrawResp.json()).data
     expect(withdrawn.status).toBe('withdrawn')
-    expect(withdrawnEvents).toHaveLength(1)
-    expect(withdrawnEvents[0]).toMatchObject({
-      prescriptionId: issued2.prescription.id,
-      caseId: started2.outpatientCaseId,
-    })
 
     const noMedResp = await second.runtime.app.request(
       `/api/his/v1/encounters/${started2.encounterId}/medication-conclusion/actions/confirm-no-medication`,
@@ -1097,24 +1022,6 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
 
   it('serves inpatient clinical catalog, order-set drafts, orders, verify, pharmacy queue, dispense, administer, service completion, PRN, and stop routes via ModuleHost', async () => {
     const { password, runtime } = await setupRuntime()
-
-    const orderIssuedEvents: PharmacyInpatientOrderIssuedPayload[] = []
-    const executionDispensedEvents: PharmacyInpatientExecutionDispensedPayload[] = []
-    const executionAdministeredEvents: PharmacyInpatientExecutionAdministeredPayload[] = []
-    const unsubOrder = runtime.moduleHost.events.subscribe(PHARMACY_INPATIENT_ORDER_ISSUED_EVENT, event => {
-      orderIssuedEvents.push(event.payload)
-    })
-    const unsubDisp = runtime.moduleHost.events.subscribe(PHARMACY_INPATIENT_EXECUTION_DISPENSED_EVENT, event => {
-      executionDispensedEvents.push(event.payload)
-    })
-    const unsubAdmin = runtime.moduleHost.events.subscribe(PHARMACY_INPATIENT_EXECUTION_ADMINISTERED_EVENT, event => {
-      executionAdministeredEvents.push(event.payload)
-    })
-    closeCallbacks.push(() => {
-      unsubOrder()
-      unsubDisp()
-      unsubAdmin()
-    })
 
     const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
     const doctorCookie = await signIn(runtime, 'inpatient-doctor@demo.clinmesh.local', password)
@@ -1210,19 +1117,11 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
     expect(issuedMedResp.status, await issuedMedResp.clone().text()).toBe(200)
     const issuedMedPayload = inpatientFullClinicalResponseSchema.parse(await issuedMedResp.json())
 
-    // Replay same key must NOT emit a second domain event
+    // Replay same key returns identical payload
     const replayMedResp = await postInpatient(doctorCookie, `${basePath}/orders/issue`, medIssueInput, medIssueKey)
     expect(replayMedResp.status).toBe(200)
     expect(inpatientFullClinicalResponseSchema.parse(await replayMedResp.json())).toEqual(issuedMedPayload)
-    expect(orderIssuedEvents).toHaveLength(1)
     const medOrder = issuedMedPayload.data.orders[0]!
-    expect(orderIssuedEvents[0]).toMatchObject({
-      orderId: medOrder.id,
-      admissionId: admission.id,
-      kind: 'medication',
-      duration: 'long',
-      catalogItemId: 'medication-acetaminophen',
-    })
 
     // Verify order
     const verifiedMedResp = await postInpatient(nurseCookie, `${basePath}/orders/verify`, {
@@ -1268,12 +1167,6 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
     const dispensedView = inpatientPharmacyResponseSchema.parse(await dispResp.json()).data
     const dispensedExec = dispensedView.executions.find(item => item.id === prnExecution.id)!
     expect(dispensedExec.status).toBe('dispensed')
-    expect(executionDispensedEvents).toHaveLength(1)
-    expect(executionDispensedEvents[0]).toMatchObject({
-      executionId: prnExecution.id,
-      orderId: medOrder.id,
-      admissionId: admission.id,
-    })
 
     // Administer execution
     const adminResp = await postInpatient(nurseCookie, `${basePath}/executions/administer`, {
@@ -1283,12 +1176,6 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
     expect(adminResp.status, await adminResp.clone().text()).toBe(200)
     const afterAdmin = inpatientFullClinicalResponseSchema.parse(await adminResp.json()).data
     expect(afterAdmin.executions.find(item => item.id === prnExecution.id)?.status).toBe('completed')
-    expect(executionAdministeredEvents).toHaveLength(1)
-    expect(executionAdministeredEvents[0]).toMatchObject({
-      executionId: prnExecution.id,
-      orderId: medOrder.id,
-      admissionId: admission.id,
-    })
 
     // Request stop & verify stop on the long-term PRN order
     const stopReqResp = await postInpatient(doctorCookie, `${basePath}/orders/request-stop`, {

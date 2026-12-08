@@ -4,16 +4,36 @@ import {
 } from '../../kernel/index.ts'
 import { HOSPITAL_CATALOG_PORT } from '../hospital-catalog/ports.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
+import {
+  DataGovernanceService,
+  type DataGovernanceServiceOptions,
+} from './application/data-governance-service.ts'
 import { createDataGovernanceRouter } from './http/routes.ts'
 import {
   DATA_GOVERNANCE_PORT,
   type DataGovernancePort,
 } from './ports.ts'
 
-export interface CreateDataGovernanceModuleOptions {
+export interface CreateDataGovernanceInjectedModuleOptions {
   readonly dataGovernance: DataGovernancePort
   readonly syncOnBoot?: boolean
   readonly closeOnShutdown?: boolean
+}
+
+export interface CreateDataGovernanceSelfAssembleModuleOptions
+  extends Omit<DataGovernanceServiceOptions, 'hospitalCatalog'> {
+  readonly syncOnBoot?: boolean
+  readonly closeOnShutdown?: boolean
+}
+
+export type CreateDataGovernanceModuleOptions =
+  | CreateDataGovernanceInjectedModuleOptions
+  | CreateDataGovernanceSelfAssembleModuleOptions
+
+function isInjectedDataGovernanceOptions(
+  options: CreateDataGovernanceModuleOptions,
+): options is CreateDataGovernanceInjectedModuleOptions {
+  return 'dataGovernance' in options && options.dataGovernance !== undefined
 }
 
 const DATA_GOVERNANCE_MODULE_METADATA = {
@@ -31,34 +51,46 @@ export function createDataGovernanceModule(options: CreateDataGovernanceModuleOp
   return {
     ...DATA_GOVERNANCE_MODULE_METADATA,
     register(context) {
-      context.ports.register(DATA_GOVERNANCE_PORT, options.dataGovernance, {
+      const identity = context.ports.resolve(IDENTITY_PORT)
+      const hospitalCatalog = context.ports.resolve(HOSPITAL_CATALOG_PORT)
+
+      const dataGovernance: DataGovernancePort = isInjectedDataGovernanceOptions(options)
+        ? options.dataGovernance
+        : new DataGovernanceService({
+            ...options,
+            hospitalCatalog,
+          })
+
+      context.ports.register(DATA_GOVERNANCE_PORT, dataGovernance, {
         providerModuleId: 'data-governance',
       })
 
-      // Ensure dependent L1 ports are resolved.
-      const identity = context.ports.resolve(IDENTITY_PORT)
-      context.ports.resolve(HOSPITAL_CATALOG_PORT)
-
-      if (options.syncOnBoot !== false) {
-        options.dataGovernance.syncCatalog()
-      }
-
       context.mountRoutes('/', createDataGovernanceRouter({
         identity,
-        dataGovernance: options.dataGovernance,
+        dataGovernance,
       }))
 
       return {
+        link(linkContext) {
+          if (dataGovernance instanceof DataGovernanceService) {
+            dataGovernance.setBootedModuleHostModules(linkContext.bootedModules)
+          }
+        },
+        start() {
+          if (options.syncOnBoot !== false) {
+            dataGovernance.syncCatalog()
+          }
+        },
         healthCheck: () => ({
           ok: true,
           message: 'Data governance catalog and assembly store ready',
           details: {
-            assetCount: options.dataGovernance.listAssets().length,
+            assetCount: dataGovernance.listAssets().length,
           },
         }),
         shutdown: () => {
           if (options.closeOnShutdown !== false) {
-            options.dataGovernance.close()
+            dataGovernance.close()
           }
         },
       }
@@ -71,7 +103,7 @@ export const dataGovernanceModule: ModuleDefinition = {
   register(context) {
     if (!context.ports.has(DATA_GOVERNANCE_PORT)) {
       throw new Error(
-        'dataGovernanceModule requires createDataGovernanceModule({ dataGovernance }) to supply a DataGovernancePort',
+        'dataGovernanceModule requires createDataGovernanceModule(...) to supply a DataGovernancePort',
       )
     }
     const identity = context.ports.resolve(IDENTITY_PORT)

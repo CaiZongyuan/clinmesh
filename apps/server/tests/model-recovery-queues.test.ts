@@ -3,10 +3,9 @@ import { CommandExecutor } from '../src/kernel/index.ts'
 import { ConsultationDialogueService } from '../src/modules/agent-runtime/index.ts'
 import { ModelTaskRecovery } from '../src/modules/agent-runtime/index.ts'
 import { ModelUsageControlError } from '../src/modules/agent-runtime/index.ts'
-import { WorkflowService } from '../src/composition/workflow-service.ts'
+import type { OutpatientPort } from '../src/modules/outpatient/ports.ts'
 import { openClinMeshDatabase, type ClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
-import { SyntheticCaseRepository } from '../src/infrastructure/sqlite/synthetic-case-repository.ts'
 
 const databases: ClinMeshDatabase[] = []
 afterEach(() => { vi.restoreAllMocks(); for (const database of databases.splice(0)) database.close() })
@@ -96,13 +95,14 @@ it('completes an answered reply behind a page of disabled-workspace waits withou
   const database = queueDatabase()
   const fhir = new FhirRepository(database)
   const commands = new CommandExecutor(database, fhir)
-  const workflow = new WorkflowService(database, fhir, commands, { tokenSecret: 'synthetic-queue-token-secret' })
-  vi.spyOn(workflow, 'authorizeConsultation').mockReturnValue('synthetic-case')
-  vi.spyOn(workflow, 'patientTurnAfter').mockImplementation(context => context.workspaceId === 'disabled' ? undefined : {
-    consultationVersion: 4, turn: { id: 'synthetic-answer', sequence: 4, speaker: 'patient', kind: 'text',
-      source: 'patient-agent', messageText: '站起来更晕。', recordedAt: '2026-10-21T00:00:00.000Z',
-      actorId: null, practitionerId: null, personaRevision: 1, reportReference: null },
-  })
+  const workflow = {
+    authorizeConsultation: () => 'synthetic-case',
+    patientTurnAfter: (context: { workspaceId: string }) => context.workspaceId === 'disabled' ? undefined : {
+      consultationVersion: 4, turn: { id: 'synthetic-answer', sequence: 4, speaker: 'patient' as const, kind: 'text' as const,
+        source: 'patient-agent' as const, messageText: '站起来更晕。', recordedAt: '2026-10-21T00:00:00.000Z',
+        actorId: null, practitionerId: null, personaRevision: 1, reportReference: null },
+    },
+  } as unknown as OutpatientPort
   const startedAt = new Date().toISOString()
   const deadline = new Date(Date.now() + 30_000).toISOString()
   for (let index = 0; index <= 100; index++) {
@@ -118,7 +118,7 @@ it('completes an answered reply behind a page of disabled-workspace waits withou
       .run(context.workspaceId, context.epoch, attemptId, deadline, JSON.stringify(input))
   }
   const dialogue = new ConsultationDialogueService({ database, fhir, commands, workflow,
-    cases: new SyntheticCaseRepository(database), canResume: workspaceId => workspaceId === 'enabled' })
+    canResume: workspaceId => workspaceId === 'enabled' })
   await dialogue.resumePending()
   expect(database.driver.prepare("SELECT status, started_at, deadline_at FROM consultation_reply_attempt WHERE workspace_id = 'enabled'").get())
     .toEqual({ status: 'succeeded', started_at: startedAt, deadline_at: deadline })

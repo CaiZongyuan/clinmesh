@@ -45,6 +45,23 @@ export class ModelTaskRepository {
     `).get(workspaceId, taskId) !== undefined
   }
 
+  hasPendingStep(workspaceId: string, taskId: string, epoch?: string): boolean {
+    if (epoch !== undefined) {
+      return this.#database.driver.prepare(`
+        SELECT 1 FROM model_task_step
+        WHERE workspace_id = ? AND epoch = ? AND task_id = ?
+          AND status IN ('unknown', 'dispatching')
+        LIMIT 1
+      `).get(workspaceId, epoch, taskId) !== undefined
+    }
+    return this.#database.driver.prepare(`
+      SELECT 1 FROM model_task_step
+      WHERE workspace_id = ? AND task_id = ?
+        AND status IN ('unknown', 'dispatching')
+      LIMIT 1
+    `).get(workspaceId, taskId) !== undefined
+  }
+
   hasRetryDisabledBlockedStep(workspaceId: string, taskId: string): boolean {
     return this.#database.driver.prepare(`
       SELECT 1 FROM model_task_step

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { globSync, readFileSync } from 'node:fs'
+import { existsSync, globSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -28,13 +28,7 @@ import {
 } from '@clinmesh/contracts/his'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
-  createBillingContextAdapter,
-  createBillingOutpatientContextAdapter,
-  createBillingSimulatorAdapter,
-} from '../src/composition/billing-context-adapter.ts'
-import {
   CommandExecutor,
-  DomainEventBus,
   FhirRepository,
   ModuleGraphError,
   ModuleHost,
@@ -79,30 +73,21 @@ import {
   createIdentityModule,
 } from '../src/modules/identity/index.ts'
 import {
-  OUTPATIENT_CONSULTATION_STARTED_EVENT,
-  OUTPATIENT_DIAGNOSIS_CONFIRMED_EVENT,
-  OUTPATIENT_DOCUMENT_SIGNED_EVENT,
-  OUTPATIENT_DOMAIN_EVENTS,
-  OUTPATIENT_ENCOUNTER_COMPLETED_EVENT,
   OUTPATIENT_PORT,
-  OUTPATIENT_REGISTRATION_CREATED_EVENT,
-  OUTPATIENT_TRIAGE_RECORDED_EVENT,
-  OutpatientEventPublisher,
   canTransitionOutpatientCase,
   createOutpatientModule,
   evaluateEncounterCompletionGate,
-  type OutpatientConsultationStartedPayload,
-  type OutpatientDiagnosisConfirmedPayload,
-  type OutpatientDocumentSignedPayload,
-  type OutpatientEncounterCompletedPayload,
   type OutpatientPort,
-  type OutpatientRegistrationCreatedPayload,
-  type OutpatientTriageRecordedPayload,
 } from '../src/modules/outpatient/index.ts'
 import {
   createPharmacyModule,
   type PharmacyPort,
 } from '../src/modules/pharmacy/index.ts'
+import {
+  createBillingContextAdapter,
+  createBillingOutpatientContextAdapter,
+  createBillingSimulatorAdapter,
+} from './fixtures/billing-test-adapters.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { FinancialAcceptanceProvider } from './fixtures/complete-synthetic-outpatient.ts'
 import { signIn, startConsultationCase, StubSyntheaProvider } from './fixtures/consultation.ts'
@@ -124,26 +109,8 @@ function createProxyStub<T extends object>(portName: string, overrides: Partial<
   })
 }
 
-function createStubOutpatientPort(): {
-  readonly port: OutpatientPort
-  readonly attachedCount: () => number
-  readonly detachedCount: () => number
-} {
-  let attached = 0
-  let detached = 0
-  const port = createProxyStub<OutpatientPort>('OutpatientPort', {
-    attachEventBus: () => {
-      attached += 1
-    },
-    detachEventBus: () => {
-      detached += 1
-    },
-  })
-  return {
-    port,
-    attachedCount: () => attached,
-    detachedCount: () => detached,
-  }
+function createStubOutpatientPort(): OutpatientPort {
+  return createProxyStub<OutpatientPort>('OutpatientPort')
 }
 
 function commandRequestInit(
@@ -197,7 +164,6 @@ describe('M3.5 Outpatient module', () => {
       'application/outpatient-clinical-document-service.ts',
       'application/outpatient-consultation-service.ts',
       'application/outpatient-diagnosis-service.ts',
-      'application/outpatient-events.ts',
       'application/outpatient-registration-service.ts',
       'application/outpatient-service.ts',
       'application/outpatient-triage-service.ts',
@@ -217,10 +183,8 @@ describe('M3.5 Outpatient module', () => {
       expect(files, `Expected decomposed file modules/outpatient/${required}`).toContain(required)
     }
 
-    // Composition workflow-service.ts is now a thin façade (< 1,000 lines, down from 4,746 lines!)
-    const legacyWorkflowSource = readFileSync(resolve(SERVER_SRC_DIR, 'composition/workflow-service.ts'), 'utf8')
-    expect(legacyWorkflowSource.split('\n').length).toBeLessThan(1_000)
-    expect(legacyWorkflowSource).not.toMatch(/\.prepare\s*\(/)
+    // Legacy composition/ directory is retired completely (zero composition/workflow-service.ts god class)
+    expect(existsSync(resolve(SERVER_SRC_DIR, 'composition'))).toBe(false)
 
     // Strict 27-table ownership (9 legacy consultation recording tables dropped in 0136)
     const ownedTables = getTablesByOwner('outpatient')
@@ -279,7 +243,7 @@ describe('M3.5 Outpatient module', () => {
       id: 'outpatient',
       layer: 2,
       tier: 'domain',
-      dependsOn: ['identity', 'hospital-catalog', 'cds', 'diagnostics', 'pharmacy', 'billing'],
+      dependsOn: ['identity', 'hospital-catalog', 'clinical-evidence'],
       implementedInModuleHost: true,
     })
   })
@@ -362,7 +326,7 @@ describe('M3.5 Outpatient module', () => {
     expect(ready.items.every(item => item.status === 'complete')).toBe(true)
   })
 
-  it('enforces ModuleHost dependency rules (identity, hospital-catalog, cds, diagnostics, pharmacy, billing), registers OUTPATIENT_PORT & 6 domain events, and detaches cleanly on shutdown', async () => {
+  it('enforces narrowed ModuleHost dependency rules (identity, hospital-catalog, clinical-evidence), allows booting without optional L2 peers, and registers OUTPATIENT_PORT', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-m3-outpatient-standalone-'))
     temporaryDirectories.push(directory)
     const database = openClinMeshDatabase({
@@ -435,14 +399,8 @@ describe('M3.5 Outpatient module', () => {
     const cdsStub = createProxyStub<CdsPort>('CdsPort', {
       guidelineTopics: createProxyStub<CdsPort['guidelineTopics']>('CdsGuidelineTopicPort'),
     })
-    const diagnosticsStub = createProxyStub<DiagnosticsPort>('DiagnosticsPort', {
-      attachEventBus: () => undefined,
-      detachEventBus: () => undefined,
-    })
-    const pharmacyStub = createProxyStub<PharmacyPort>('PharmacyPort', {
-      attachEventBus: () => undefined,
-      detachEventBus: () => undefined,
-    })
+    const diagnosticsStub = createProxyStub<DiagnosticsPort>('DiagnosticsPort')
+    const pharmacyStub = createProxyStub<PharmacyPort>('PharmacyPort')
     const outpatientStub = createStubOutpatientPort()
 
     const identityMod = createIdentityModule({ identity })
@@ -456,56 +414,64 @@ describe('M3.5 Outpatient module', () => {
         attachInpatientSubjectResolver: () => undefined,
         attachExternalVisibleHistoryReader: () => undefined,
         attachExamScorer: () => undefined,
+        setInpatientHost: () => undefined,
+        attachBaselineProvider: () => undefined,
       }),
     })
     const cdsMod = createCdsModule({ cds: cdsStub })
     const diagnosticsMod = createDiagnosticsModule({ diagnostics: diagnosticsStub })
     const pharmacyMod = createPharmacyModule({ pharmacy: pharmacyStub })
-    const outpatientMod = createOutpatientModule({ outpatient: outpatientStub.port })
+    const outpatientMod = createOutpatientModule({ outpatient: outpatientStub })
 
-    // Missing any of the required dependencies rejects with ModuleGraphError
-    const allDeps = [
+    // Missing any of the 3 hard dependencies rejects with ModuleGraphError
+    const requiredDeps = [
       { id: 'identity' as const, mod: identityMod },
       { id: 'hospital-catalog' as const, mod: catalogMod },
-      { id: 'billing' as const, mod: billingMod },
       { id: 'clinical-evidence' as const, mod: clinicalEvidenceMod },
-      { id: 'cds' as const, mod: cdsMod },
-      { id: 'diagnostics' as const, mod: diagnosticsMod },
-      { id: 'pharmacy' as const, mod: pharmacyMod },
     ]
-    for (const omitted of allDeps) {
-      const subset = allDeps.filter(item => item.id !== omitted.id)
+    for (const omitted of requiredDeps) {
+      const subset = requiredDeps.filter(item => item.id !== omitted.id)
       await expect(ModuleHost.boot({
+        allowDomainSubset: true,
         modules: [...subset.map(item => item.mod), outpatientMod],
         enabledModules: [...subset.map(item => item.id), 'outpatient'],
       })).rejects.toThrow(ModuleGraphError)
     }
 
-    // Clean boot with all dependencies in topological order
+    // Minimal outpatient-only slice boots cleanly WITHOUT billing, cds, diagnostics, or pharmacy
+    const minimalHost = await ModuleHost.boot({
+      allowDomainSubset: true,
+      commands,
+      modules: [identityMod, catalogMod, clinicalEvidenceMod, outpatientMod],
+      enabledModules: ['identity', 'hospital-catalog', 'clinical-evidence', 'outpatient'],
+    })
+    expect(minimalHost.bootedModules).toEqual([
+      'identity',
+      'hospital-catalog',
+      'clinical-evidence',
+      'outpatient',
+    ])
+    expect(minimalHost.ports.resolve(OUTPATIENT_PORT)).toBe(outpatientStub)
+    await minimalHost.shutdown()
+
+    // Clean boot with all optional L2 peers in topological order
     const host = await ModuleHost.boot({
       commands,
       modules: [identityMod, catalogMod, billingMod, clinicalEvidenceMod, cdsMod, diagnosticsMod, pharmacyMod, outpatientMod],
       enabledModules: ['identity', 'hospital-catalog', 'billing', 'clinical-evidence', 'cds', 'diagnostics', 'pharmacy', 'outpatient'],
     })
 
-    expect(host.bootedModules).toEqual([
-      'identity',
-      'hospital-catalog',
+    expect([...host.bootedModules].toSorted()).toEqual([
       'billing',
-      'clinical-evidence',
       'cds',
+      'clinical-evidence',
       'diagnostics',
-      'pharmacy',
+      'hospital-catalog',
+      'identity',
       'outpatient',
+      'pharmacy',
     ])
-    expect(host.ports.resolve(OUTPATIENT_PORT)).toBe(outpatientStub.port)
-    expect(outpatientStub.attachedCount()).toBe(1)
-    expect(outpatientStub.detachedCount()).toBe(0)
-
-    const registeredKinds = new Set(host.events.registeredKinds())
-    for (const descriptor of OUTPATIENT_DOMAIN_EVENTS) {
-      expect(registeredKinds.has(descriptor.kind)).toBe(true)
-    }
+    expect(host.ports.resolve(OUTPATIENT_PORT)).toBe(outpatientStub)
 
     const health = await host.healthCheck()
     expect(health.ok).toBe(true)
@@ -513,15 +479,13 @@ describe('M3.5 Outpatient module', () => {
       ok: true,
       details: {
         ownedTableCount: 27,
-        domainEventCount: 6,
       },
     })
 
     await host.shutdown()
-    expect(outpatientStub.detachedCount()).toBe(1)
   })
 
-  it('routes the full outpatient HTTP journey via ModuleHost (registration -> triage -> consultation -> structured clinical document sign -> diagnosis -> doctor recommendations -> 7-point completion gate -> completed history & revision) and publishes typed domain events', async () => {
+  it('routes the full outpatient HTTP journey via ModuleHost (registration -> triage -> consultation -> structured clinical document sign -> diagnosis -> doctor recommendations -> 7-point completion gate -> completed history & revision)', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-m3-outpatient-e2e-'))
     temporaryDirectories.push(directory)
     const password = 'outpatient-e2e-password-123'
@@ -541,50 +505,24 @@ describe('M3.5 Outpatient module', () => {
     closeCallbacks.push(() => runtime.close())
 
     // 1. Verify ModuleHost booted outpatient & DataGovernance profile reports it implemented
-    expect(runtime.moduleHost.bootedModules).toEqual([
-      'identity',
-      'hospital-catalog',
-      'data-governance',
+    expect([...runtime.moduleHost.bootedModules].toSorted()).toEqual([
+      'agent-runtime',
       'billing',
-      'clinical-evidence',
+      'case-simulation',
       'cds',
+      'clinical-evidence',
+      'data-governance',
       'diagnostics',
       'drg-cn',
-      'pharmacy',
-      'outpatient',
-      'inpatient',
-      'case-simulation',
-      'agent-runtime',
       'fhir-interop',
+      'hospital-catalog',
+      'identity',
+      'inpatient',
+      'outpatient',
+      'pharmacy',
       'voice',
     ])
     expect(runtime.moduleHost.ports.resolve(OUTPATIENT_PORT)).toBe(runtime.outpatient)
-
-    // Subscribe to all 6 typed outpatient domain events
-    const regEvents: OutpatientRegistrationCreatedPayload[] = []
-    const triageEvents: OutpatientTriageRecordedPayload[] = []
-    const startEvents: OutpatientConsultationStartedPayload[] = []
-    const docSignedEvents: OutpatientDocumentSignedPayload[] = []
-    const diagConfirmedEvents: OutpatientDiagnosisConfirmedPayload[] = []
-    const completedEvents: OutpatientEncounterCompletedPayload[] = []
-    runtime.moduleHost.events.subscribe(OUTPATIENT_REGISTRATION_CREATED_EVENT, event => {
-      regEvents.push(event.payload)
-    })
-    runtime.moduleHost.events.subscribe(OUTPATIENT_TRIAGE_RECORDED_EVENT, event => {
-      triageEvents.push(event.payload)
-    })
-    runtime.moduleHost.events.subscribe(OUTPATIENT_CONSULTATION_STARTED_EVENT, event => {
-      startEvents.push(event.payload)
-    })
-    runtime.moduleHost.events.subscribe(OUTPATIENT_DOCUMENT_SIGNED_EVENT, event => {
-      docSignedEvents.push(event.payload)
-    })
-    runtime.moduleHost.events.subscribe(OUTPATIENT_DIAGNOSIS_CONFIRMED_EVENT, event => {
-      diagConfirmedEvents.push(event.payload)
-    })
-    runtime.moduleHost.events.subscribe(OUTPATIENT_ENCOUNTER_COMPLETED_EVENT, event => {
-      completedEvents.push(event.payload)
-    })
 
     const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
     const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
@@ -659,12 +597,7 @@ describe('M3.5 Outpatient module', () => {
     )
     expect(registerResp.status, await registerResp.clone().text()).toBe(200)
     const registered = registrationResponseSchema.parse(await registerResp.json()).data
-    expect(regEvents).toHaveLength(1)
-    expect(regEvents[0]).toMatchObject({
-      encounterId: registered.encounterId,
-      patientId: createdPatient.id,
-      registrationId: registered.registrationId,
-    })
+    expect(registered.registrationId).toBeTruthy()
 
     // 4. Triage queue -> record triage
     const triageQueueResp = await runtime.app.request('/api/his/v1/triage/queue?status=pending&page=1&pageSize=20', {
@@ -705,12 +638,6 @@ describe('M3.5 Outpatient module', () => {
     )
     expect(triageResp.status).toBe(200)
     triageResponseSchema.parse(await triageResp.json())
-    expect(triageEvents).toHaveLength(1)
-    expect(triageEvents[0]).toMatchObject({
-      acuityCode: 'level-3',
-      caseId: triageItem!.caseId,
-      encounterId: registered.encounterId,
-    })
 
     // 5. Start consultation on walk-in case (verifies walk-in doctor workbench & start event)
     const doctorQueueResp = await runtime.app.request('/api/his/v1/doctor/queue?page=1&pageSize=20', {
@@ -736,11 +663,6 @@ describe('M3.5 Outpatient module', () => {
     )
     expect(walkinStartResp.status).toBe(200)
     startVisitResponseSchema.parse(await walkinStartResp.json())
-    expect(startEvents).toHaveLength(1)
-    expect(startEvents[0]).toMatchObject({
-      caseId: walkinCaseId,
-      encounterId: walkinDetail.encounter.id,
-    })
 
     // 6. Independent consultation case: 7-point completion gate -> structured clinical doc sign -> diagnosis -> recommendations -> completion -> history & revision
     const startedConsultation = await startConsultationCase(runtime, password)
@@ -813,14 +735,7 @@ describe('M3.5 Outpatient module', () => {
     )
     expect(signDocResp.status).toBe(200)
     const signedDoc = clinicalDocumentSignResponseSchema.parse(await signDocResp.json()).data
-    expect(docSignedEvents).toHaveLength(1)
-    expect(docSignedEvents[0]).toMatchObject({
-      caseId,
-      compositionId: signedDoc.compositionId,
-      documentId: signedDoc.documentId,
-      encounterId: detail.encounter.id,
-      kind: 'structured',
-    })
+    expect(signedDoc.compositionId).toBeTruthy()
 
     // 7. Diagnosis draft & confirm via outpatient routes + doctor recommendations batch confirmation & receipt
     const catalogResp = await runtime.app.request('/api/his/v1/catalogs/clinical', {
@@ -853,12 +768,7 @@ describe('M3.5 Outpatient module', () => {
     )
     expect(confirmDiagResp.status).toBe(200)
     const confirmedDiag = confirmDiagnosisResponseSchema.parse(await confirmDiagResp.json()).data
-    expect(diagConfirmedEvents).toHaveLength(1)
-    expect(diagConfirmedEvents[0]).toMatchObject({
-      caseId,
-      encounterId: detail.encounter.id,
-      entryCount: 1,
-    })
+    expect(confirmedDiag.diagnosisVersion).toBeGreaterThanOrEqual(1)
 
     // Doctor recommendations batch confirm (diagnosis) & confirmation receipt lookup via ModuleHost
     if (catalog.diagnoses.length > 1) {
@@ -942,11 +852,7 @@ describe('M3.5 Outpatient module', () => {
     )
     expect(completeResp.status).toBe(200)
     const completedResult = encounterCompletionResponseSchema.parse(await completeResp.json()).data
-    expect(completedEvents).toHaveLength(1)
-    expect(completedEvents[0]).toMatchObject({
-      caseId,
-      encounterId: detail.encounter.id,
-    })
+    expect(completedResult.encounterVersion).toBeTruthy()
 
     // 10. Completed cases list, completed case detail & post-completion clinical document revision
     const completedListResp = await runtime.app.request('/api/his/v1/doctor/completed-cases?page=1&pageSize=20', {
@@ -984,79 +890,5 @@ describe('M3.5 Outpatient module', () => {
     expect(reviseResp.status).toBe(200)
     const revised = clinicalDocumentRevisionResponseSchema.parse(await reviseResp.json()).data
     expect(revised.revisionNumber).toBe(2)
-  })
-
-  it('isolates throwing and rejecting subscribers in OutpatientEventPublisher without unhandled rejections or blocking subsequent subscribers', async () => {
-    const eventBus = new DomainEventBus()
-    const publisher = new OutpatientEventPublisher()
-    publisher.attach(eventBus)
-
-    const unhandledRejections: unknown[] = []
-    const onUnhandledRejection = (reason: unknown) => {
-      unhandledRejections.push(reason)
-    }
-    process.on('unhandledRejection', onUnhandledRejection)
-
-    try {
-      const received: Array<{ payload: OutpatientRegistrationCreatedPayload; workspaceId?: string; epoch?: string }> = []
-      eventBus.subscribe(OUTPATIENT_REGISTRATION_CREATED_EVENT, () => {
-        throw new Error('Sync outpatient subscriber failure')
-      })
-      eventBus.subscribe(OUTPATIENT_REGISTRATION_CREATED_EVENT, async () => {
-        await Promise.resolve()
-        throw new Error('Async outpatient subscriber failure')
-      })
-      eventBus.subscribe(OUTPATIENT_REGISTRATION_CREATED_EVENT, (event) => {
-        received.push({
-          payload: event.payload,
-          ...(event.workspaceId === undefined ? {} : { workspaceId: event.workspaceId }),
-          ...(event.epoch === undefined ? {} : { epoch: event.epoch }),
-        })
-      })
-
-      const payload1: OutpatientRegistrationCreatedPayload = {
-        registrationId: 'reg-iso-1',
-        registrationNumber: 'REG-ISO-001',
-        caseId: 'case-iso-1',
-        encounterId: 'enc-iso-1',
-        patientId: 'pat-iso-1',
-        departmentId: 'department-general-medicine',
-        visitDate: '2026-08-24',
-      }
-      const payload2: OutpatientRegistrationCreatedPayload = {
-        ...payload1,
-        registrationId: 'reg-iso-2',
-        caseId: 'case-iso-2',
-      }
-
-      publisher.publish(OUTPATIENT_REGISTRATION_CREATED_EVENT, payload1, {
-        workspaceId: 'ws-iso',
-        epoch: 'epoch-1',
-      })
-      publisher.publishAll([
-        {
-          event: OUTPATIENT_REGISTRATION_CREATED_EVENT,
-          payload: payload2,
-          meta: { workspaceId: 'ws-iso', epoch: 'epoch-2' },
-        },
-      ])
-      // Also guard against payload validation rejection in fire-and-forget publish
-      publisher.publish(
-        OUTPATIENT_REGISTRATION_CREATED_EVENT,
-        { invalid: true } as unknown as OutpatientRegistrationCreatedPayload,
-        { workspaceId: 'ws-iso', epoch: 'epoch-3' },
-      )
-
-      await new Promise(resolveTimer => setTimeout(resolveTimer, 20))
-
-      expect(received).toEqual([
-        { payload: payload1, workspaceId: 'ws-iso', epoch: 'epoch-1' },
-        { payload: payload2, workspaceId: 'ws-iso', epoch: 'epoch-2' },
-      ])
-      expect(unhandledRejections).toEqual([])
-    } finally {
-      process.off('unhandledRejection', onUnhandledRejection)
-      publisher.detach()
-    }
   })
 })

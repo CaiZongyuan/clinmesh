@@ -11,10 +11,6 @@ import {
   triageRecordContentSchema,
 } from '../domain/outpatient-rules.ts'
 import { WorkflowError } from '../domain/workflow-error.ts'
-import {
-  OUTPATIENT_TRIAGE_RECORDED_EVENT,
-  type OutpatientTriageRecordedPayload,
-} from '../ports.ts'
 import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
 
 /**
@@ -137,8 +133,7 @@ export class OutpatientTriageService {
     observationId: string
     status: 'awaiting-doctor'
   }> {
-    let eventPayload: OutpatientTriageRecordedPayload | undefined
-    const response = this.#context.commands.execute({
+    return this.#context.commands.execute({
       context: input.context,
       dataSchema: triageResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -224,13 +219,6 @@ export class OutpatientTriageService {
         doctorTaskId,
         updatedAt: now,
       })
-      eventPayload = {
-        caseId: outpatientCase.case_id,
-        encounterId: outpatientCase.encounter_id,
-        triageId,
-        acuityCode: input.triage.acuityCode,
-        doctorTaskId,
-      }
       return {
         data: {
           doctorTaskId,
@@ -252,9 +240,5 @@ export class OutpatientTriageService {
         })),
       }
     })
-    if (eventPayload !== undefined) {
-      this.#context.events.publish(OUTPATIENT_TRIAGE_RECORDED_EVENT, eventPayload, input.context)
-    }
-    return response
   }
 }

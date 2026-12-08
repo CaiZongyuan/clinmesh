@@ -54,6 +54,35 @@ export class InpatientRecordRepository {
     )
   }
 
+  findLatestArchiveForDrg(
+    context: Scope,
+    admissionId: string,
+  ): { drg_result_json: string | null; sources_hash: string; snapshot_json: string } | undefined {
+    return z.object({
+      drg_result_json: z.string().nullable(),
+      sources_hash: z.string(),
+      snapshot_json: z.string(),
+    }).optional().parse(
+      this.#database.driver.prepare(
+        'SELECT drg_result_json, sources_hash, snapshot_json FROM inpatient_record_archive WHERE workspace_id = ? AND epoch = ? AND admission_id = ? ORDER BY archive_id DESC LIMIT 1',
+      ).get(context.workspaceId, context.epoch, admissionId),
+    )
+  }
+
+  findLatestRevisionForDrg(
+    context: Scope,
+    admissionId: string,
+  ): { revision: number; snapshot_json: string } | undefined {
+    return z.object({
+      revision: z.number(),
+      snapshot_json: z.string(),
+    }).optional().parse(
+      this.#database.driver.prepare(
+        'SELECT revision, snapshot_json FROM inpatient_record_revision WHERE workspace_id = ? AND epoch = ? AND admission_id = ? ORDER BY revision DESC LIMIT 1',
+      ).get(context.workspaceId, context.epoch, admissionId),
+    )
+  }
+
   insertRevision(
     context: Scope,
     input: {

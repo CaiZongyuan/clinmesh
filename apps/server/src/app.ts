@@ -3,6 +3,7 @@ import type { HealthResponse } from '@clinmesh/contracts/health'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
+import { createHisOperationsListHandler } from './http/his-operations-handler.ts'
 import { apiErrorBody, applyWidgetRuntimeSecurityHeaders, ensureRequestCorrelationId, invalidInputResponse, requestCorrelationId } from './http/http-helpers.ts'
 import { CommandConflictError, CommandReceiptNotFoundError, ModuleDisabledError, WorkspaceContextError, readHisCommandReceipt, type CommandExecutor, type ModuleHost } from './kernel/index.ts'
 import type { FhirInteropRuntime } from './modules/fhir-interop/ports.ts'
@@ -92,6 +93,10 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       })
       return (await standaloneFhirApp).fetch(context.req.raw)
     })
+  }
+
+  if (options.identity !== undefined) {
+    app.get('/api/his/v1/operations', createHisOperationsListHandler(options.identity, options.moduleHost))
   }
 
   if (options.identity !== undefined && options.commands !== undefined) {

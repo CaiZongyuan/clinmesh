@@ -290,6 +290,19 @@ export class OutboxRepository {
     `).run(nextAttemptAt, workspaceId, epoch, eventId)
   }
 
+  findEventIdByDedupKey(
+    workspaceId: string,
+    epoch: string,
+    kind: string,
+    dedupKey: string,
+  ): string | undefined {
+    const row = this.#database.driver.prepare(`
+      SELECT event_id FROM outbox_event
+      WHERE workspace_id = ? AND epoch = ? AND kind = ? AND dedup_key = ?
+    `).get(workspaceId, epoch, kind, dedupKey) as { event_id: string } | undefined
+    return row?.event_id
+  }
+
   requeueTerminalEventByDedupKey(
     workspaceId: string,
     epoch: string,

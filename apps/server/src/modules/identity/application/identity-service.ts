@@ -957,6 +957,18 @@ export class IdentityService implements IdentityPort {
     })
   }
 
+  listBootstrapAccounts(): readonly {
+    readonly roleCode: string
+    readonly name: string
+    readonly practitionerId: string
+  }[] {
+    return syntheticAccounts.map(account => ({
+      roleCode: account.roleCode,
+      name: account.name,
+      practitionerId: account.practitionerId,
+    }))
+  }
+
   #assertHumanOperationAllowed(
     actor: ActorContext,
     operationId: string,

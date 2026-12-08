@@ -18,16 +18,12 @@ import {
   type FhirRepository,
 } from '../../../kernel/index.ts'
 import {
-  hasHiddenDiagnosisLeak,
-  type PersonaResource,
-  type SyntheticCaseRepository,
-} from '../../case-simulation/index.ts'
-import {
   ConsultationReplyAttempts,
   OutpatientConsultationRepository,
   WorkflowError,
   type ConsultationReplyAttempt,
   type OutpatientPort,
+  type PatientPersonaResponderPort,
 } from '../../outpatient/index.ts'
 import { ModelReplyWaitRepository } from '../infra/model-reply-wait-repository.ts'
 import {
@@ -123,7 +119,8 @@ function mapPiDurableErrorToDialogueError(errorMessage: string): ConsultationDia
 export class ConsultationDialogueService {
   readonly #commands: CommandExecutor
   readonly #fhir: FhirRepository
-  readonly #cases: SyntheticCaseRepository
+  #personaResponder: PatientPersonaResponderPort | undefined
+  readonly #resolvePersonaResponder: (() => PatientPersonaResponderPort | undefined) | undefined
   readonly #model: string | undefined
   readonly #models: GenerationModelBinding | undefined
   readonly #provider: JsonChatCompletionsProvider | undefined
@@ -139,7 +136,7 @@ export class ConsultationDialogueService {
 
   constructor(input: {
     database: ClinMeshDatabase
-    cases: SyntheticCaseRepository
+    personaResponder?: PatientPersonaResponderPort | (() => PatientPersonaResponderPort | undefined) | undefined
     commands: CommandExecutor
     fhir: FhirRepository
     model?: string
@@ -155,7 +152,11 @@ export class ConsultationDialogueService {
     this.#contextStatus = input.contextStatus ?? (() => 'active')
     this.#commands = input.commands
     this.#fhir = input.fhir
-    this.#cases = input.cases
+    if (typeof input.personaResponder === 'function') {
+      this.#resolvePersonaResponder = input.personaResponder
+    } else {
+      this.#personaResponder = input.personaResponder
+    }
     this.#model = input.model
     this.#models = input.models
     this.#provider = input.provider
@@ -173,6 +174,10 @@ export class ConsultationDialogueService {
 
   get configured(): boolean {
     return (this.#provider !== undefined && this.#model !== undefined) || this.#agentSessions !== undefined
+  }
+
+  attachPersonaResponder(responder: PatientPersonaResponderPort | undefined): void {
+    this.#personaResponder = responder
   }
 
   async close(): Promise<void> {
@@ -768,13 +773,8 @@ export class ConsultationDialogueService {
   }
 
   #leaksHiddenDiagnosis(context: ActorContext, syntheticCaseId: string, reply: string): boolean {
-    const truth = this.#cases.getTruthForSimulator(context.workspaceId, syntheticCaseId)
-    if (truth === undefined) return false
-    const visible = this.#cases.getVisibleResourcesForSimulator(context.workspaceId, syntheticCaseId)
-    return hasHiddenDiagnosisLeak(
-      reply,
-      truth.hiddenResources.map(item => item.resource as PersonaResource),
-      visible.map(item => item.resource as PersonaResource),
-    )
+    const responder = this.#personaResponder ?? this.#resolvePersonaResponder?.()
+    if (responder === undefined) return false
+    return responder.leaksHiddenDiagnosis(context, syntheticCaseId, reply)
   }
 }

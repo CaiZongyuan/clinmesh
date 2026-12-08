@@ -113,7 +113,7 @@ const CANONICAL_MODULE_METADATA: Readonly<Record<ClinMeshModuleId, CanonicalModu
     summary: 'Optional CHS-DRG 3.0 grouping rules and synthetic payment estimation module',
   },
   outpatient: {
-    dependsOn: ['identity', 'hospital-catalog', 'cds', 'diagnostics', 'pharmacy', 'billing'],
+    dependsOn: ['identity', 'hospital-catalog', 'clinical-evidence'],
     implementedInModuleHost: true,
     summary: 'Outpatient registration, triage, consultation, EMR, diagnoses, and visit completion gates',
   },
@@ -123,12 +123,12 @@ const CANONICAL_MODULE_METADATA: Readonly<Record<ClinMeshModuleId, CanonicalModu
     summary: 'Inpatient admission, ward/bed allocation, transfers, surgery/PCI workflows, discharge, and medical records',
   },
   'case-simulation': {
-    dependsOn: ['identity', 'hospital-catalog', 'data-governance', 'diagnostics', 'pharmacy', 'outpatient', 'inpatient'],
+    dependsOn: ['identity', 'hospital-catalog', 'data-governance', 'clinical-evidence'],
     implementedInModuleHost: true,
     summary: 'Golden Case / Case Pack materialization, Case Truth isolation, Patient Persona, Epoch reset, and simulators',
   },
   'agent-runtime': {
-    dependsOn: ['identity', 'hospital-catalog', 'outpatient', 'inpatient'],
+    dependsOn: ['identity', 'hospital-catalog'],
     implementedInModuleHost: true,
     summary: 'pi-durable assistant runtime, OperationClient tool projections, OpenArtifact, and patient dialogue agents',
   },

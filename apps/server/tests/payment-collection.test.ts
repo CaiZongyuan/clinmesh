@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { BillingRepository, PaymentCollection } from '../src/modules/billing/index.ts'
-import { createBillingContextAdapter, createBillingSimulatorAdapter } from '../src/composition/billing-context-adapter.ts'
+import { createBillingContextAdapter, createBillingSimulatorAdapter } from './fixtures/billing-test-adapters.ts'
 import { createBusinessClock } from '../src/kernel/index.ts'
 
 const createPaymentCollection = (database: Parameters<typeof createBillingContextAdapter>[0]) => new PaymentCollection({

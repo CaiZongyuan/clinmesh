@@ -19,7 +19,6 @@ import {
   assertRecordRevisionExpected,
   assertRecordSnapshotCoreComplete,
 } from '../domain/inpatient-rules.ts'
-import { INPATIENT_RECORD_ARCHIVED_EVENT } from '../ports.ts'
 import type { InpatientDischargeService } from './inpatient-discharge.ts'
 import type { InpatientSurgeryService } from './inpatient-surgery.ts'
 import type { InpatientTransfersService } from './inpatient-transfers.ts'
@@ -414,17 +413,7 @@ export class InpatientRecordsService {
 
   archive(context: ActorContext, raw: unknown, idempotencyKey: string) {
     const input = inpatientRecordArchiveInputSchema.parse(raw)
-    let archivedEventPayload: {
-      admissionId: string
-      archiveId: string
-      revision: number
-      reviewId: string
-      sourcesHash: string
-      archivedAt: string
-      hasFrozenDrg: boolean
-    } | undefined
-
-    const response = this.#unit.commands.execute({
+    return this.#unit.commands.execute({
       context,
       input,
       idempotencyKey,
@@ -488,24 +477,10 @@ export class InpatientRecordsService {
         drgResultJson,
       })
       this.#unit.admissionRepo.updateAdmissionRecordStatus(context, input.admissionId, 'archived')
-      archivedEventPayload = {
-        admissionId: input.admissionId,
-        archiveId: id,
-        revision: input.expectedRevision,
-        reviewId: review.id,
-        sourcesHash: input.expectedSourcesHash,
-        archivedAt,
-        hasFrozenDrg: drgResultJson !== null,
-      }
       return {
         data: this.#read(context, input.admissionId),
         effects: [{ kind: 'created' as const, reference: `InpatientRecordArchive/${id}`, versionId: '1' }],
       }
     })
-
-    if (archivedEventPayload !== undefined) {
-      this.#unit.events.publish(INPATIENT_RECORD_ARCHIVED_EVENT, archivedEventPayload, context)
-    }
-    return response
   }
 }

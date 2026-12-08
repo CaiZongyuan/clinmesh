@@ -68,21 +68,15 @@ export const LIVE_CAPABLE_SERVER_MODULES: ReadonlySet<string> = new Set<string>(
 )
 
 /**
- * Ratchet allowlist for legacy imports from live-capable server modules
- * (`agent-runtime`: 1 file) and `apps/server/src/composition/` (3 files)
- * into sandbox-only modules (`case-simulation`, `agent-mirage`).
- * Keyed as `<relPath> -> <targetModuleId>` so adding a second sandbox-only
- * target to an allowlisted file is still rejected.
+ * Ratchet allowlist for legacy imports from live-capable server modules into
+ * sandbox-only modules (`case-simulation`, `agent-mirage`).
+ * W2-2 (#744) completed full 17-module self-assembly, decomposed and deleted
+ * `apps/server/src/composition/`, and decoupled `agent-runtime` from
+ * `case-simulation`, tightening this ratchet permanently to 0 entries.
  *
- * Monotonic decrease only: new world-crossing imports fail verification,
- * and stale entries whose imports have been eliminated also fail.
+ * Monotonic decrease only: any new world-crossing import fails verification.
  */
-export const LEGACY_WORLD_IMPORT_ALLOWLIST: readonly string[] = [
-  'apps/server/src/composition/diagnostics-context-adapter.ts -> case-simulation',
-  'apps/server/src/composition/inpatient-context-adapter.ts -> case-simulation',
-  'apps/server/src/composition/workflow-service.ts -> case-simulation',
-  'apps/server/src/modules/agent-runtime/application/consultation-dialogue-service.ts -> case-simulation',
-] as const
+export const LEGACY_WORLD_IMPORT_ALLOWLIST: readonly string[] = [] as const
 
 /**
  * Kernel files authorized to reference `scenario_epoch_state`:
@@ -2269,7 +2263,15 @@ export function verifyPackageBoundaries(
   const retiredApplicationDir = resolve(rootDir, 'apps/server/src/application')
   if (existsSync(retiredApplicationDir)) {
     errors.push(
-      'apps/server/src/application: flat apps/server/src/application/ directory is retired (M4b) and must not exist; move kernel primitives to apps/server/src/kernel/, module logic to apps/server/src/modules/<id>/, or cross-module wiring to apps/server/src/composition/',
+      'apps/server/src/application: flat apps/server/src/application/ directory is retired (M4b) and must not exist; move kernel primitives to apps/server/src/kernel/ and module logic to apps/server/src/modules/<id>/',
+    )
+  }
+
+  // Retired apps/server/src/composition/ directory must not exist (catches empty dirs and non-TS files).
+  const retiredCompositionDir = resolve(rootDir, 'apps/server/src/composition')
+  if (existsSync(retiredCompositionDir)) {
+    errors.push(
+      'apps/server/src/composition: apps/server/src/composition/ directory is retired (W2-2) and must not exist; wire cross-module collaborations via ModuleHost.link() ports instead',
     )
   }
 
@@ -2668,7 +2670,13 @@ export function verifyPackageBoundaries(
     // forbid ANY file in apps/server/src/application/ and forbid deep module imports from non-module server files.
     if (relPath.startsWith('apps/server/src/application/')) {
       errors.push(
-        `${relPath}: flat apps/server/src/application/ directory is retired (M4b); move kernel primitives to apps/server/src/kernel/, module logic to apps/server/src/modules/<id>/, or cross-module wiring to apps/server/src/composition/`,
+        `${relPath}: flat apps/server/src/application/ directory is retired (M4b); move kernel primitives to apps/server/src/kernel/ and module logic to apps/server/src/modules/<id>/`,
+      )
+    }
+
+    if (relPath.startsWith('apps/server/src/composition/')) {
+      errors.push(
+        `${relPath}: apps/server/src/composition/ directory is retired (W2-2); wire cross-module collaborations via ModuleHost.link() ports instead`,
       )
     }
 

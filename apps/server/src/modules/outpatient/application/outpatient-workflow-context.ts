@@ -33,7 +33,6 @@ import type {
   OutpatientExternalContextPort,
 } from '../ports.ts'
 import { consultationReplyProjectionFromRepo } from './consultation-reply-attempts.ts'
-import type { OutpatientEventPublisher } from './outpatient-events.ts'
 
 export interface OutpatientWorkflowContextOptions {
   readonly billing: BillingPort
@@ -45,7 +44,6 @@ export interface OutpatientWorkflowContextOptions {
   readonly diagnoses: OutpatientDiagnosisRepository
   readonly diagnostics: DiagnosticsPort
   readonly documents: OutpatientDocumentRepository
-  readonly events: OutpatientEventPublisher
   readonly externalContext: OutpatientExternalContextPort
   readonly fhir: FhirRepository
   readonly now: () => Date
@@ -68,7 +66,6 @@ export class OutpatientWorkflowContext {
   readonly diagnoses: OutpatientDiagnosisRepository
   #diagnostics: DiagnosticsPort
   readonly documents: OutpatientDocumentRepository
-  readonly events: OutpatientEventPublisher
   readonly externalContext: OutpatientExternalContextPort
   readonly fhir: FhirRepository
   readonly now: () => Date
@@ -85,7 +82,6 @@ export class OutpatientWorkflowContext {
     this.diagnoses = options.diagnoses
     this.#diagnostics = options.diagnostics
     this.documents = options.documents
-    this.events = options.events
     this.externalContext = options.externalContext
     this.fhir = options.fhir
     this.now = options.now

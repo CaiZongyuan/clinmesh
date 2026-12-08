@@ -14,7 +14,6 @@ import type {
   ActorContext,
   CommandExecutor,
   CommandTransaction,
-  DomainEventBus,
 } from '../../../kernel/index.ts'
 import { InpatientError, type InpatientPort } from '../../inpatient/ports.ts'
 import type { OutpatientPort } from '../../outpatient/ports.ts'
@@ -22,7 +21,6 @@ import { SyntheticCaseVisitError } from '../domain/errors.ts'
 import type { PatientPersonaRepository } from '../infra/persona-repository.ts'
 import type { SyntheticCaseRepository } from '../infra/synthetic-case-repository.ts'
 import type { SyntheticPatientProfileRepository } from '../infra/synthetic-patient-profile-repository.ts'
-import { SYNTHETIC_CASE_STARTED_EVENT } from '../ports.ts'
 
 export { SyntheticCaseVisitError }
 
@@ -33,7 +31,6 @@ export class SyntheticCaseVisitService {
   readonly #inpatient: InpatientPort
   readonly #outpatient: OutpatientPort
   readonly #profiles: SyntheticPatientProfileRepository
-  #eventBus: DomainEventBus | undefined
 
   constructor(input: {
     briefs: PatientPersonaRepository
@@ -49,14 +46,6 @@ export class SyntheticCaseVisitService {
     this.#inpatient = input.inpatient
     this.#outpatient = input.outpatient
     this.#profiles = input.profiles
-  }
-
-  attachEventBus(eventBus: DomainEventBus): void {
-    this.#eventBus = eventBus
-  }
-
-  detachEventBus(): void {
-    this.#eventBus = undefined
   }
 
   listReadyForRegistration(input: {
@@ -85,8 +74,7 @@ export class SyntheticCaseVisitService {
     idempotencyKey: string
     request: z.infer<typeof startSyntheticCaseRequestSchema>
   }) {
-    let committed = false
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       contextRequirement: 'current',
       dataSchema: startSyntheticCaseResultSchema,
@@ -113,9 +101,6 @@ export class SyntheticCaseVisitService {
       },
     }, (transaction) => {
       const { brief, profile, syntheticCase } = this.#assets(input)
-      transaction.onCommit(() => {
-        committed = true
-      })
       return this.#outpatient.applyStartSyntheticCase(transaction, {
         brief,
         context: input.context,
@@ -134,20 +119,6 @@ export class SyntheticCaseVisitService {
         visitTypeId: input.request.visitTypeId,
       }))
     })
-    if (committed && this.#eventBus !== undefined) {
-      void this.#eventBus.emit(SYNTHETIC_CASE_STARTED_EVENT, {
-        workspaceId: input.context.workspaceId,
-        epoch: input.context.epoch,
-        syntheticCaseId: response.data.syntheticCaseId,
-        visitKind: 'outpatient',
-        patientId: response.data.patientId,
-        encounterId: response.data.encounterId,
-      }, {
-        metadata: { workspaceId: input.context.workspaceId, epoch: input.context.epoch },
-        isolateErrors: true,
-      })
-    }
-    return response
   }
 
   startInpatient(input: {
@@ -156,8 +127,7 @@ export class SyntheticCaseVisitService {
     idempotencyKey: string
     request: z.infer<typeof startSyntheticInpatientCaseRequestSchema>
   }) {
-    let emitted = false
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context: input.context,
       idempotencyKey: input.idempotencyKey,
       input: { caseId: input.caseId, ...input.request },
@@ -172,9 +142,6 @@ export class SyntheticCaseVisitService {
       },
     }, (transaction) => {
       const { brief, profile, syntheticCase } = this.#assets(input)
-      transaction.onCommit(() => {
-        emitted = true
-      })
       return this.#outpatient.applyStartSyntheticCase(transaction, {
         brief,
         profile,
@@ -191,20 +158,6 @@ export class SyntheticCaseVisitService {
         wardId: input.request.wardId,
       }))
     })
-    if (emitted && this.#eventBus !== undefined) {
-      void this.#eventBus.emit(SYNTHETIC_CASE_STARTED_EVENT, {
-        workspaceId: input.context.workspaceId,
-        epoch: input.context.epoch,
-        syntheticCaseId: response.data.syntheticCaseId,
-        visitKind: 'inpatient',
-        patientId: response.data.patientId,
-        encounterId: response.data.encounterId,
-      }, {
-        metadata: { workspaceId: input.context.workspaceId, epoch: input.context.epoch },
-        isolateErrors: true,
-      })
-    }
-    return response
   }
 
   replayInpatientCases(input: {

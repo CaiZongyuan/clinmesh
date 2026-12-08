@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import {
+  patientPersonaRevisionContentSchema,
   shanghaiBusinessDate,
   syntheticCaseInstanceSchema,
   syntheticCaseRegistrationListSchema,
@@ -9,6 +10,7 @@ import {
   syntheticSourceHistoryGroupListSchema,
   syntheticSourceHistoryListSchema,
   syntheticSourceResourceDetailSchema,
+  type PatientPersonaRevisionContent,
   type SyntheticCaseInstance,
   type SyntheticCaseRegistrationList,
   type SyntheticCaseRegistrationSummary,
@@ -830,6 +832,313 @@ export class SyntheticCaseRepository {
         ORDER BY vh.sequence ASC
       `).all(workspaceId, sourceCaseId),
     )
+  }
+
+  findMaterializationIdsForPatient(
+    context: { readonly workspaceId: string; readonly epoch: string },
+    patientId: string,
+    sourceEncounterId?: string,
+  ): string[] {
+    return z.array(z.object({ case_id: z.string() })).parse(
+      this.#database.driver.prepare(`
+        SELECT case_id FROM synthetic_case_materialization
+        WHERE workspace_id = ? AND epoch = ? AND patient_id = ?
+        ${sourceEncounterId === undefined ? '' : 'AND encounter_id = ?'}
+      `).all(
+        context.workspaceId,
+        context.epoch,
+        patientId,
+        ...(sourceEncounterId === undefined ? [] : [sourceEncounterId]),
+      ),
+    ).map(row => row.case_id)
+  }
+
+  readCasePersonaBinding(
+    context: { readonly workspaceId: string; readonly epoch: string },
+    sourceCaseId: string,
+  ): {
+    readonly content: PatientPersonaRevisionContent
+    readonly revision: number
+    readonly syntheticCaseId: string
+  } | undefined {
+    const row = z.object({
+      content_json: z.string(),
+      revision: z.number().int().positive(),
+      synthetic_case_id: z.string().min(1),
+    }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT brief.revision, brief.content_json, materialization.case_id AS synthetic_case_id
+        FROM synthetic_case_materialization AS materialization
+        JOIN patient_persona_revision AS brief
+          ON brief.workspace_id = materialization.workspace_id
+         AND brief.case_id = materialization.case_id
+         AND brief.revision = materialization.brief_revision
+        WHERE materialization.workspace_id = ? AND materialization.epoch = ? AND materialization.case_id = ?
+      `).get(context.workspaceId, context.epoch, sourceCaseId),
+    )
+    if (row === undefined) return undefined
+    return {
+      content: patientPersonaRevisionContentSchema.parse(JSON.parse(row.content_json) as unknown),
+      revision: row.revision,
+      syntheticCaseId: row.synthetic_case_id,
+    }
+  }
+
+  resolveMaterializedCaseSource(
+    context: { readonly workspaceId: string; readonly epoch: string },
+    input: {
+      readonly outpatientCaseId: string
+      readonly encounterId: string
+      readonly patientId: string
+      readonly sourceCaseId?: string | undefined
+    },
+  ): { readonly case_id: string; readonly brief_revision: number } | undefined {
+    return z.object({
+      case_id: z.string(),
+      brief_revision: z.number().int().positive(),
+    }).optional().parse(
+      input.sourceCaseId === undefined
+        ? this.#database.driver.prepare(`
+            SELECT m.case_id, m.brief_revision
+            FROM synthetic_case_materialization AS m
+            JOIN synthetic_patient_materialization AS patient
+              ON patient.workspace_id = m.workspace_id
+             AND patient.epoch = m.epoch
+             AND patient.profile_id = m.profile_id
+             AND patient.profile_revision = m.profile_revision
+             AND patient.patient_id = m.patient_id
+            JOIN synthetic_case_instance AS original
+              ON original.workspace_id = m.workspace_id
+             AND original.case_id = m.case_id
+             AND original.profile_id = m.profile_id
+             AND original.profile_revision = m.profile_revision
+             AND original.status != 'retired'
+            WHERE m.workspace_id = ? AND m.epoch = ? AND m.patient_id = ?
+              AND m.outpatient_case_id = ? AND m.encounter_id = ?
+          `).get(context.workspaceId, context.epoch, input.patientId, input.outpatientCaseId, input.encounterId)
+        : this.#database.driver.prepare(`
+            SELECT m.case_id, m.brief_revision
+            FROM synthetic_case_materialization AS m
+            JOIN synthetic_patient_materialization AS patient
+              ON patient.workspace_id = m.workspace_id
+             AND patient.epoch = m.epoch
+             AND patient.profile_id = m.profile_id
+             AND patient.profile_revision = m.profile_revision
+             AND patient.patient_id = m.patient_id
+            JOIN synthetic_case_instance AS original
+              ON original.workspace_id = m.workspace_id
+             AND original.case_id = m.case_id
+             AND original.profile_id = m.profile_id
+             AND original.profile_revision = m.profile_revision
+             AND original.status != 'retired'
+            WHERE m.workspace_id = ? AND m.epoch = ? AND m.patient_id = ? AND m.case_id = ?
+          `).get(context.workspaceId, context.epoch, input.patientId, input.sourceCaseId),
+    )
+  }
+
+  readUniquePatientCaseSource(
+    context: { readonly workspaceId: string; readonly epoch: string },
+    patientId: string,
+  ): { readonly case_id: string; readonly brief_revision: number } | undefined {
+    const sources = z.array(z.object({
+      case_id: z.string(),
+      brief_revision: z.number().int().positive(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT m.case_id, m.brief_revision
+        FROM synthetic_case_materialization AS m
+        JOIN synthetic_case_instance AS original
+          ON original.workspace_id = m.workspace_id
+         AND original.case_id = m.case_id
+         AND original.profile_id = m.profile_id
+         AND original.profile_revision = m.profile_revision
+         AND original.status != 'retired'
+        JOIN synthetic_patient_materialization AS patient
+          ON patient.workspace_id = m.workspace_id
+         AND patient.epoch = m.epoch
+         AND patient.profile_id = m.profile_id
+         AND patient.profile_revision = m.profile_revision
+         AND patient.patient_id = m.patient_id
+        WHERE m.workspace_id = ? AND m.epoch = ? AND m.patient_id = ?
+        ORDER BY m.case_id
+      `).all(context.workspaceId, context.epoch, patientId),
+    )
+    return sources.length === 1 ? sources[0] : undefined
+  }
+
+  hasVisibleHistoryEntry(workspaceId: string, sourceCaseId: string, entryId: string): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1 FROM synthetic_case_visible_history
+      WHERE workspace_id = ? AND case_id = ? AND source_reference = ?
+    `).get(workspaceId, sourceCaseId, entryId) !== undefined
+  }
+
+  readVisibleHistoryDetail(
+    workspaceId: string,
+    sourceCaseId: string,
+    entryId: string,
+  ): {
+    clinicalDate: string
+    resourceType: string
+    title: string
+    resource: unknown
+  } | undefined {
+    const item = z.object({
+      clinical_date: z.string(),
+      resource_type: z.string(),
+      title: z.string(),
+    }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT clinical_date, resource_type, title
+        FROM synthetic_case_visible_history
+        WHERE workspace_id = ? AND case_id = ? AND source_reference = ?
+      `).get(workspaceId, sourceCaseId, entryId),
+    )
+    if (item === undefined) return undefined
+    const detail = this.getVisibleResource(workspaceId, sourceCaseId, entryId)
+    if (detail === undefined) return undefined
+    return {
+      clinicalDate: item.clinical_date,
+      resourceType: item.resource_type,
+      title: item.title,
+      resource: detail.resource,
+    }
+  }
+
+  listVisibleHistoryDetails(
+    workspaceId: string,
+    sourceCaseId: string,
+  ): Array<{
+    clinicalDate: string
+    resourceType: string
+    title: string
+    sourceReference: string
+    resourceJson: string
+  }> {
+    return z.array(z.object({
+      clinical_date: z.string(),
+      resource_type: z.string(),
+      title: z.string(),
+      source_reference: z.string(),
+      resource_json: z.string(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT history.clinical_date, history.resource_type, history.title,
+          history.source_reference, resource.resource_json
+        FROM synthetic_case_visible_history AS history
+        LEFT JOIN synthetic_case_visible_resource AS resource
+          ON resource.workspace_id = history.workspace_id
+         AND resource.case_id = history.case_id
+         AND resource.source_reference = history.source_reference
+        WHERE history.workspace_id = ? AND history.case_id = ?
+        ORDER BY history.sequence
+      `).all(workspaceId, sourceCaseId),
+    ).map(row => ({
+      clinicalDate: row.clinical_date,
+      resourceType: row.resource_type,
+      title: row.title,
+      sourceReference: row.source_reference,
+      resourceJson: row.resource_json,
+    }))
+  }
+
+  listSyntheticCaseMaterializationReplays(
+    context: { readonly workspaceId: string; readonly epoch: string },
+  ): Array<{
+    readonly brief_content_json: string
+    readonly brief_revision: number
+    readonly case_id: string
+    readonly case_revision: number
+    readonly demographics_json: string
+    readonly identity_json: string
+    readonly outpatient_case_id: string
+    readonly profile_id: string
+    readonly profile_revision: number
+    readonly registration_id: string
+  }> {
+    return z.array(z.object({
+      brief_content_json: z.string().min(1),
+      brief_revision: z.number().int().positive(),
+      case_id: z.string().min(1),
+      case_revision: z.number().int().positive(),
+      demographics_json: z.string().min(1),
+      identity_json: z.string().min(1),
+      outpatient_case_id: z.string().min(1),
+      profile_id: z.string().min(1),
+      profile_revision: z.number().int().positive(),
+      registration_id: z.string().min(1),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT
+          materialization.case_id,
+          materialization.case_revision,
+          materialization.profile_id,
+          materialization.profile_revision,
+          materialization.brief_revision,
+          materialization.outpatient_case_id,
+          materialization.registration_id,
+          brief.content_json AS brief_content_json,
+          profile.identity_json,
+          profile.demographics_json
+        FROM synthetic_case_materialization AS materialization
+        JOIN synthetic_patient_profile_revision AS profile
+          ON profile.workspace_id = materialization.workspace_id
+         AND profile.profile_id = materialization.profile_id
+         AND profile.revision = materialization.profile_revision
+        JOIN patient_persona_revision AS brief
+          ON brief.workspace_id = materialization.workspace_id
+         AND brief.case_id = materialization.case_id
+         AND brief.revision = materialization.brief_revision
+        WHERE materialization.workspace_id = ? AND materialization.epoch = ?
+          AND materialization.outpatient_case_id IS NOT NULL
+          AND materialization.registration_id IS NOT NULL
+        ORDER BY materialization.created_at, materialization.case_id
+      `).all(context.workspaceId, context.epoch),
+    )
+  }
+
+  findSyntheticCaseInstanceSummary(
+    workspaceId: string,
+    caseIdValue: string,
+  ): {
+    readonly active_brief_revision: number | null
+    readonly profile_id: string
+    readonly profile_revision: number
+    readonly revision: number
+    readonly status: 'brief-pending' | 'brief-ready' | 'started' | 'completed' | 'retired'
+  } | undefined {
+    return z.object({
+      active_brief_revision: z.number().int().positive().nullable(),
+      profile_id: z.string().min(1),
+      profile_revision: z.number().int().positive(),
+      revision: z.number().int().positive(),
+      status: z.enum(['brief-pending', 'brief-ready', 'started', 'completed', 'retired']),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT profile_id, profile_revision, revision, status, active_brief_revision
+        FROM synthetic_case_instance
+        WHERE workspace_id = ? AND case_id = ?
+      `).get(workspaceId, caseIdValue),
+    )
+  }
+
+  hasSyntheticCaseMaterialization(workspaceId: string, caseIdValue: string): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1 AS present FROM synthetic_case_materialization
+      WHERE workspace_id = ? AND case_id = ?
+      LIMIT 1
+    `).get(workspaceId, caseIdValue) !== undefined
+  }
+
+  hasMaterializedSyntheticCaseInEpoch(
+    context: { readonly workspaceId: string; readonly epoch: string },
+    caseIdValue: string,
+  ): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1 FROM synthetic_case_materialization
+      WHERE workspace_id = ? AND epoch = ? AND (outpatient_case_id = ? OR encounter_id = ?)
+      LIMIT 1
+    `).get(context.workspaceId, context.epoch, caseIdValue, caseIdValue) !== undefined
   }
 
   #mapCase(row: z.infer<typeof caseRowSchema>): SyntheticCaseInstance {

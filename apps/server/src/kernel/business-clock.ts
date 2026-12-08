@@ -29,6 +29,7 @@ export interface SeedEpochClockStateInput {
   readonly virtualTime: string
   readonly initialStateHash: string
   readonly clockRevision?: number
+  readonly ensureScenarioDefinition?: boolean
 }
 
 export interface BusinessClockTickEvent {
@@ -274,6 +275,13 @@ export class SqliteEpochClockStateStore implements BusinessClockStateStore {
         'INVALID_CLOCK_CONFIG',
         `Invalid initial clockRevision "${String(clockRevision)}": must be a positive integer`,
       )
+    }
+    if (input.ensureScenarioDefinition === true) {
+      this.#database.driver.prepare(`
+        INSERT OR IGNORE INTO scenario_definition (
+          scenario_id, version, kind, schema_version
+        ) VALUES (?, '1.0.0', 'candidate', '1.0')
+      `).run(input.scenarioId)
     }
     this.#seedEpochStateStmt ??= this.#database.driver.prepare(`
       INSERT INTO scenario_epoch_state (

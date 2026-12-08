@@ -1,11 +1,14 @@
 import type { ModuleDefinition } from '../../kernel/index.ts'
+import { AGENT_RUNTIME_PORT, type AgentRuntimePort } from '../agent-runtime/ports.ts'
 import { DATA_GOVERNANCE_PORT } from '../data-governance/ports.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
+import { LakehouseService } from './application/lakehouse-service.ts'
 import { createLakehouseRouter } from './http/routes.ts'
 import { LAKEHOUSE_PORT, type LakehousePort } from './ports.ts'
 
 export interface CreateLakehouseModuleOptions {
-  readonly lakehouse: LakehousePort
+  /** Optional injected implementation for unit tests; omitted for normal 3-phase self-assembly. */
+  readonly lakehouse?: LakehousePort | undefined
   readonly onAttach?: (port: LakehousePort) => void
   readonly onDetach?: () => void
 }
@@ -21,23 +24,34 @@ const LAKEHOUSE_MODULE_METADATA = {
   consumesPorts: [IDENTITY_PORT, DATA_GOVERNANCE_PORT],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
-export function createLakehouseModule(options: CreateLakehouseModuleOptions): ModuleDefinition {
+export function createLakehouseModule(options: CreateLakehouseModuleOptions = {}): ModuleDefinition {
   return {
     ...LAKEHOUSE_MODULE_METADATA,
     register(context) {
       const identity = context.ports.resolve(IDENTITY_PORT)
-      context.ports.resolve(DATA_GOVERNANCE_PORT)
+      const dataGovernance = context.ports.resolve(DATA_GOVERNANCE_PORT)
 
-      context.ports.register(LAKEHOUSE_PORT, options.lakehouse, { providerModuleId: 'lakehouse' })
+      const lakehouse = options.lakehouse ?? new LakehouseService({ dataGovernance })
+
+      context.ports.register(LAKEHOUSE_PORT, lakehouse, { providerModuleId: 'lakehouse' })
       context.mountRoutes('/', createLakehouseRouter({
         identity,
-        lakehouse: options.lakehouse,
+        lakehouse,
       }))
-      options.onAttach?.(options.lakehouse)
+      options.onAttach?.(lakehouse)
+
+      let linkedAgentRuntime: AgentRuntimePort | undefined
 
       return {
+        link(linkContext) {
+          const agentRuntime = linkContext.ports.tryResolve(AGENT_RUNTIME_PORT)
+          if (agentRuntime !== undefined) {
+            agentRuntime.attachLakehouseBridge?.(lakehouse)
+            linkedAgentRuntime = agentRuntime
+          }
+        },
         healthCheck: async () => {
-          const status = await options.lakehouse.getStatus()
+          const status = await lakehouse.getStatus()
           return {
             ok: true,
             message: `Lakehouse ready (${status.engineMode}, DuckDB ${status.duckdbVersion})`,
@@ -51,7 +65,9 @@ export function createLakehouseModule(options: CreateLakehouseModuleOptions): Mo
         },
         shutdown: () => {
           try {
-            options.lakehouse.close()
+            linkedAgentRuntime?.attachLakehouseBridge?.(undefined)
+            linkedAgentRuntime = undefined
+            lakehouse.close()
           } finally {
             options.onDetach?.()
           }
@@ -61,38 +77,4 @@ export function createLakehouseModule(options: CreateLakehouseModuleOptions): Mo
   }
 }
 
-export const lakehouseModule: ModuleDefinition = {
-  ...LAKEHOUSE_MODULE_METADATA,
-  register(context) {
-    if (!context.ports.has(LAKEHOUSE_PORT)) {
-      throw new Error('lakehouseModule requires createLakehouseModule({ lakehouse }) to supply a LakehousePort')
-    }
-    const identity = context.ports.resolve(IDENTITY_PORT)
-    context.ports.resolve(DATA_GOVERNANCE_PORT)
-    const lakehouse = context.ports.resolve(LAKEHOUSE_PORT)
-
-    context.mountRoutes('/', createLakehouseRouter({
-      identity,
-      lakehouse,
-    }))
-
-    return {
-      healthCheck: async () => {
-        const status = await lakehouse.getStatus()
-        return {
-          ok: true,
-          message: `Lakehouse ready (${status.engineMode}, DuckDB ${status.duckdbVersion})`,
-          details: {
-            engineMode: status.engineMode,
-            duckdbVersion: status.duckdbVersion,
-            tableCount: status.tableCount,
-            snapshotCount: status.snapshotCount,
-          },
-        }
-      },
-      shutdown: () => {
-        lakehouse.close()
-      },
-    }
-  },
-}
+export const lakehouseModule: ModuleDefinition = createLakehouseModule()

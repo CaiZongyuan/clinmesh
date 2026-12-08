@@ -40,7 +40,6 @@ import type {
 } from '../infra/diagnostics-repository.ts'
 import {
   DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
-  DIAGNOSTICS_REQUEST_CREATED_EVENT,
   type DiagnosticsContextPort,
   type ExaminationResult,
 } from '../ports.ts'
@@ -49,11 +48,7 @@ import {
   inpatientRequestOwnerFromPort,
 } from './clinical-request-context.ts'
 import type { ClinicalRequestKernel } from './clinical-request-kernel.ts'
-import {
-  createDiagnosticsWorkflowError,
-  type DiagnosticsEventPublisher,
-  type PendingDiagnosticsEvent,
-} from './diagnostics-events.ts'
+import { createDiagnosticsWorkflowError } from './diagnostics-events.ts'
 
 export { examinationRequestPolicy, examinationServiceBaseline }
 export type { ExaminationResult }
@@ -114,7 +109,6 @@ export class ExaminationRequestService {
   readonly #catalog: HospitalCatalogRepository
   readonly #commands: CommandExecutor
   readonly #contextPort: DiagnosticsContextPort
-  readonly #events: DiagnosticsEventPublisher
   readonly #fhir: FhirRepository
   readonly #host: ExaminationRequestHost
   readonly #repository: DiagnosticsRepository
@@ -125,7 +119,6 @@ export class ExaminationRequestService {
     catalog: HospitalCatalogRepository
     commands: CommandExecutor
     contextPort: DiagnosticsContextPort
-    events: DiagnosticsEventPublisher
     fhir: FhirRepository
     host: ExaminationRequestHost
     repository: DiagnosticsRepository
@@ -135,7 +128,6 @@ export class ExaminationRequestService {
     this.#catalog = input.catalog
     this.#commands = input.commands
     this.#contextPort = input.contextPort
-    this.#events = input.events
     this.#fhir = input.fhir
     this.#host = input.host
     this.#repository = input.repository
@@ -361,8 +353,7 @@ export class ExaminationRequestService {
     /** 当前至少有一套已发布且已安装服务的检查；本院未开展的服务不能开立。 */
     readyExamCodes: ReadonlySet<ExaminationExamCode>
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute(
+    return this.#commands.execute(
       {
         context: input.context,
         dataSchema: issueExaminationRequestResponseSchema.shape.data,
@@ -380,10 +371,8 @@ export class ExaminationRequestService {
           this.#host.assertCaseResponsibility(input.context, outpatientCase.case_id)
         },
       },
-      transaction => this.applyIssue(transaction, input, pendingEvents),
+      transaction => this.applyIssue(transaction, input),
     )
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   applyIssue(
@@ -399,7 +388,6 @@ export class ExaminationRequestService {
       readyExamCodes: ReadonlySet<ExaminationExamCode>
       supportingInfo?: Array<{ reference: { reference: string } }>
     },
-    pendingEvents?: PendingDiagnosticsEvent[],
   ) {
     const outpatientCase = this.#caseForAction(input.context, input.encounterId)
     this.#host.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
@@ -533,22 +521,6 @@ export class ExaminationRequestService {
           ),
           now,
         })
-    this.#events.record(
-      pendingEvents,
-      DIAGNOSTICS_REQUEST_CREATED_EVENT,
-      {
-        requestId,
-        caseId: outpatientCase.case_id,
-        encounterId: input.encounterId,
-        kind: 'examination',
-        scope: isInpatient ? 'inpatient' : 'outpatient',
-        serviceRequestId: serviceRequest.id!,
-        executionTaskId: task.id!,
-        catalogItemId: service.id,
-        authoredBy,
-      },
-      { workspaceId: input.context.workspaceId, epoch: input.context.epoch, occurredAt: now },
-    )
     return {
       data: {
         caseId: outpatientCase.case_id,
@@ -568,9 +540,8 @@ export class ExaminationRequestService {
     reasonCode: 'no-longer-needed'
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
     try {
-      const response = this.#commands.execute(
+      return this.#commands.execute(
         {
           authorize: () => {
             this.#assertRole(input.context, ['outpatient-doctor'])
@@ -618,7 +589,6 @@ export class ExaminationRequestService {
               now: this.#host.virtualTime(input.context),
               reasonCode: input.reasonCode,
             },
-            pendingEvents,
           )
           return {
             data: { request: this.#projectedRequest(input.context, request.request_id) },
@@ -626,8 +596,6 @@ export class ExaminationRequestService {
           }
         },
       )
-      this.#events.flush(pendingEvents)
-      return response
     } catch (error) {
       if (!(error instanceof ExpectedVersionConflictError)) throw error
       throw this.#requests.relatedVersionConflict(
@@ -639,8 +607,7 @@ export class ExaminationRequestService {
   }
 
   accept(input: { context: ActorContext; eventId: string; requestId: string }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute(
+    return this.#commands.execute(
       {
         context: input.context,
         dataSchema: systemResponseSchema,
@@ -658,7 +625,6 @@ export class ExaminationRequestService {
           input.context,
           request,
           this.#host.virtualTime(input.context),
-          pendingEvents,
         )
         return accepted.status === 'cancelled'
           ? { data: { requestId: request.request_id, status: 'cancelled' as const }, effects: [] }
@@ -668,13 +634,10 @@ export class ExaminationRequestService {
             }
       },
     )
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   start(input: { context: ActorContext; eventId: string; requestId: string }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute(
+    return this.#commands.execute(
       {
         context: input.context,
         dataSchema: systemResponseSchema,
@@ -695,7 +658,6 @@ export class ExaminationRequestService {
             enqueueReport: true,
             now: this.#host.virtualTime(input.context),
           },
-          pendingEvents,
         )
         return {
           data: { requestId: request.request_id, status: 'in-progress' as const },
@@ -703,14 +665,11 @@ export class ExaminationRequestService {
         }
       },
     )
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   /** 在同一事务发布本院检查记录、报告、Provenance 与申请完成效果。 */
   report(input: { context: ActorContext; eventId: string; requestId: string; result: ExaminationResult }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute(
+    return this.#commands.execute(
       {
         context: input.context,
         dataSchema: reportSystemResponseSchema,
@@ -818,7 +777,6 @@ export class ExaminationRequestService {
             serviceRequest,
             task,
           },
-          pendingEvents,
         )
         transaction.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
           kind: 'examination',
@@ -844,13 +802,10 @@ export class ExaminationRequestService {
         }
       },
     )
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   fail(input: { context: ActorContext; error: { code: string; message: string }; eventId: string; requestId: string }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute(
+    return this.#commands.execute(
       {
         context: input.context,
         dataSchema: systemResponseSchema,
@@ -871,7 +826,6 @@ export class ExaminationRequestService {
             error: input.error,
             now: this.#host.virtualTime(input.context),
           },
-          pendingEvents,
         )
         return {
           data: { requestId: request.request_id, status: 'generation-failed' as const },
@@ -879,8 +833,6 @@ export class ExaminationRequestService {
         }
       },
     )
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   retry(input: {
@@ -890,8 +842,7 @@ export class ExaminationRequestService {
     idempotencyKey: string
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute(
+    return this.#commands.execute(
       {
         authorize: () => {
           this.#assertRole(input.context, ['outpatient-doctor'])
@@ -928,7 +879,6 @@ export class ExaminationRequestService {
           input.context,
           request,
           this.#host.virtualTime(input.context),
-          pendingEvents,
         )
         return {
           data: { request: this.#projectedRequest(input.context, request.request_id) },
@@ -936,8 +886,6 @@ export class ExaminationRequestService {
         }
       },
     )
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   acknowledge(input: {
@@ -948,8 +896,7 @@ export class ExaminationRequestService {
     idempotencyKey: string
     requestId: string
   }) {
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute(
+    return this.#commands.execute(
       {
         authorize: () => {
           this.#assertRole(input.context, ['outpatient-doctor'])
@@ -986,7 +933,6 @@ export class ExaminationRequestService {
             expectedRequestVersion: input.expectedRequestVersion,
             now: this.#host.virtualTime(input.context),
           },
-          pendingEvents,
         )
         return {
           data: {
@@ -1010,8 +956,6 @@ export class ExaminationRequestService {
         }
       },
     )
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   #assertRole(context: ActorContext, roles: readonly string[]): void {

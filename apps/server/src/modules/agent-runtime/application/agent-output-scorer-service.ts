@@ -14,13 +14,16 @@ import {
   type CommandExecutor,
   type RepositoryContext,
 } from '../../../kernel/index.ts'
-import type { ClinicalFactLedgerService } from '../../clinical-evidence/index.ts'
+import type {
+  ClinicalEvidenceFactLedgerPort,
+  ClinicalEvidenceOutpatientContext,
+} from '../../clinical-evidence/ports.ts'
 import { InpatientAdmissionRepository } from '../../inpatient/index.ts'
 import {
   OutpatientCaseRepository,
   WorkflowError,
-  type OutpatientWorkflowContext,
 } from '../../outpatient/index.ts'
+import type { AgentOutputTelemetryPort } from '../ports.ts'
 
 export class AgentOutputScorerServiceError extends Error {
   constructor(
@@ -55,12 +58,18 @@ export interface AgentOutputScorerReadPort {
   } | undefined
 }
 
+export type AgentOutputScorerOutpatientContext = Pick<
+  ClinicalEvidenceOutpatientContext,
+  'assertCaseResponsibility' | 'requireDoctorCase' | 'virtualTime'
+>
+
 export interface AgentOutputScorerServiceOptions {
   commands: CommandExecutor
   database: ClinMeshDatabase
-  factLedger: ClinicalFactLedgerService
-  outpatientContext: OutpatientWorkflowContext
-  readPort?: AgentOutputScorerReadPort
+  factLedger: Pick<ClinicalEvidenceFactLedgerPort, 'buildInternalLedger'>
+  outpatientContext: AgentOutputScorerOutpatientContext
+  readPort?: AgentOutputScorerReadPort | undefined
+  telemetry?: (() => AgentOutputTelemetryPort | undefined) | undefined
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -80,11 +89,12 @@ function unwrapScorerRequestPayload(rawBody: unknown): unknown {
 
 export class AgentOutputScorerService {
   readonly #commands: CommandExecutor
-  readonly #factLedger: ClinicalFactLedgerService
+  readonly #factLedger: Pick<ClinicalEvidenceFactLedgerPort, 'buildInternalLedger'>
   readonly #inpatientAdmissions: InpatientAdmissionRepository
-  readonly #outpatient: OutpatientWorkflowContext
+  readonly #outpatient: AgentOutputScorerOutpatientContext
   readonly #outpatientCases: OutpatientCaseRepository
   readonly #readPort: AgentOutputScorerReadPort | undefined
+  readonly #telemetry: (() => AgentOutputTelemetryPort | undefined) | undefined
   readonly #workspaces: WorkspaceRepository
 
   constructor(options: AgentOutputScorerServiceOptions) {
@@ -94,6 +104,7 @@ export class AgentOutputScorerService {
     this.#outpatient = options.outpatientContext
     this.#outpatientCases = new OutpatientCaseRepository(options.database)
     this.#readPort = options.readPort
+    this.#telemetry = options.telemetry
     this.#workspaces = new WorkspaceRepository(options.database)
   }
 
@@ -196,12 +207,32 @@ export class AgentOutputScorerService {
       )
 
       this.#commands.auditRead(context, 'evaluation.agent-output-score', auditInput, 'success')
+      this.#telemetry?.()?.record({
+        workspaceId: context.workspaceId,
+        epoch: context.epoch,
+        actorId: context.actorId,
+        operation: 'evaluation.agent-output-score',
+        outcome: 'success',
+        metadata: auditInput,
+      })
       return result
     } catch (error) {
       try {
         this.#commands.auditRead(context, 'evaluation.agent-output-score', auditInput, 'failed')
       } catch {
         // preserve original error
+      }
+      try {
+        this.#telemetry?.()?.record({
+          workspaceId: context.workspaceId,
+          epoch: context.epoch,
+          actorId: context.actorId,
+          operation: 'evaluation.agent-output-score',
+          outcome: 'failed',
+          metadata: auditInput,
+        })
+      } catch {
+        // telemetry is non-blocking
       }
       throw error
     }

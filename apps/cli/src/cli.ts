@@ -1,5 +1,7 @@
 import {
+  activeHisOperationsResponseSchema,
   getHisOperation,
+  type ActiveHisOperationsResponse,
   type HisOperationDefinition,
   listHisOperations,
 } from '@clinmesh/contracts/his-operations'
@@ -60,6 +62,7 @@ export interface CliDependencies {
   ) => Promise<unknown>
   fetch?: typeof globalThis.fetch
   profiles?: ProfileStore
+  readActiveOperations?: (options?: { profile?: string }) => Promise<ActiveHisOperationsResponse>
   readContext?: (options?: CliContextReadOptions) => Promise<unknown>
   readStdin?: () => Promise<string>
 }
@@ -610,11 +613,49 @@ export function createCliProgram(
     }
   })
 
+  const resolveActiveOperations = async (
+    profile: string | undefined,
+  ): Promise<ActiveHisOperationsResponse | undefined> => {
+    if (profile !== undefined) {
+      if (dependencies?.readActiveOperations !== undefined) {
+        return dependencies.readActiveOperations({ profile })
+      }
+      return humanQuery(
+        profile,
+        'operations.list',
+        '/api/his/v1/operations',
+        activeHisOperationsResponseSchema,
+        dependencies,
+      )
+    }
+    if (dependencies?.authMode === 'agent' && dependencies.readActiveOperations !== undefined) {
+      return dependencies.readActiveOperations()
+    }
+    return undefined
+  }
+
   const operations = program.command('operations').description('Inspect the HIS operation catalog')
   operations
     .command('list')
     .description('List available HIS operations')
-    .action(() => {
+    .option('--profile <name>', 'Query active callable operations from a connected server profile')
+    .action(async (...args: unknown[]) => {
+      const invoked = actionCommand(args, 'operations list')
+      const rawProfile = invoked.opts().profile
+      const profile = typeof rawProfile === 'string' ? z.string().min(1).parse(rawProfile) : undefined
+      const liveDiscovery = await resolveActiveOperations(profile)
+      if (liveDiscovery !== undefined) {
+        const activeIds = new Set(liveDiscovery.operations.map(op => op.id))
+        const filtered = listHisOperations()
+          .filter(op => activeIds.has(op.id))
+          .map(serializableOperation)
+        writeSuccess({
+          bootedModules: liveDiscovery.bootedModules,
+          operations: filtered,
+          worldMode: liveDiscovery.worldMode,
+        })
+        return
+      }
       writeSuccess({ operations: listHisOperations().map(serializableOperation) })
     })
 
@@ -992,8 +1033,25 @@ export function createCliProgram(
     .command('schema')
     .description('Show the machine-readable contract for one HIS operation')
     .argument('<operation-id>')
-    .action((operationId: string) => {
-      writeSuccess({ operation: operationSchema(getHisOperation(operationId)) })
+    .option('--profile <name>', 'Validate operation availability against a connected server profile')
+    .action(async (...args: unknown[]) => {
+      const operationId = String(args[0])
+      const invoked = actionCommand(args, 'operations schema')
+      const rawProfile = invoked.opts().profile
+      const profile = typeof rawProfile === 'string' ? z.string().min(1).parse(rawProfile) : undefined
+      const operation = getHisOperation(operationId)
+      const liveDiscovery = await resolveActiveOperations(profile)
+      if (liveDiscovery !== undefined && !liveDiscovery.operations.some(item => item.id === operation.id)) {
+        throw new CliProblem(3, {
+          code: 'MODULE_DISABLED',
+          message: `Operation ${operation.id} is unavailable because its owning module "${operation.ownerModule}" is disabled`,
+          operationId: operation.id,
+          outcome: 'definitely_not_sent',
+          retryable: false,
+          type: 'authorization',
+        })
+      }
+      writeSuccess({ operation: operationSchema(operation) })
     })
 
   registerDataCommands(program, {

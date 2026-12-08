@@ -17,11 +17,7 @@ import {
   resolveDoctorDiagnosisReference,
 } from '../domain/outpatient-rules.ts'
 import { WorkflowError } from '../domain/workflow-error.ts'
-import {
-  OUTPATIENT_DIAGNOSIS_CONFIRMED_EVENT,
-  type OutpatientDiagnosisConfirmedPayload,
-  type OutpatientInvestigationCatalogOfferings,
-} from '../ports.ts'
+import type { OutpatientInvestigationCatalogOfferings } from '../ports.ts'
 import type { OutpatientConsultationService } from './outpatient-consultation-service.ts'
 import type { OutpatientDiagnosisService } from './outpatient-diagnosis-service.ts'
 import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
@@ -167,8 +163,7 @@ export class DoctorRecommendationsService {
     const offerings = kind === 'imaging' || kind === 'pathology'
       ? await this.#resolveInitialOfferings(context, caseId, kind)
       : {}
-    let diagnosisConfirmedPayload: OutpatientDiagnosisConfirmedPayload | undefined
-    const response = this.#context.commands.execute({
+    return this.#context.commands.execute({
       context,
       operation: 'doctor.recommendations.confirm',
       contextRequirement: 'current',
@@ -262,7 +257,6 @@ export class DoctorRecommendationsService {
         encounterVersion = confirmed.data.encounterVersion
         recordIds.push(confirmed.data.confirmation.id)
         effects.push(...confirmed.effects)
-        diagnosisConfirmedPayload = confirmed.eventPayload
       } else if (kind === 'prescription') {
         this.#context.assertOutpatientOrderPrerequisites(context, caseId)
         const items = selections.flatMap(selection => (selection.kind !== 'prescription' ? [] : [{
@@ -432,9 +426,5 @@ export class DoctorRecommendationsService {
         ...(clinicalQuality === undefined ? {} : { clinicalQuality }),
       }
     })
-    if (diagnosisConfirmedPayload !== undefined) {
-      this.#context.events.publish(OUTPATIENT_DIAGNOSIS_CONFIRMED_EVENT, diagnosisConfirmedPayload, context)
-    }
-    return response
   }
 }

@@ -2,10 +2,16 @@ import { z } from 'zod'
 import { clinicalQualityCheckSchema } from './clinical-quality.ts'
 import { correlationIdSchema, roleCodeSchema, worldModeSchema } from './his.ts'
 import {
+  operationOwnerModuleSchema,
+  type OperationOwnerModule,
+} from './runtime-assembly.ts'
+import {
   clinicalDocumentOperationIds,
   hisOperationRuntimeCatalog,
   type HisOperationRuntimeDefinition,
 } from './his-operations-runtime.ts'
+
+export { operationOwnerModuleSchema, type OperationOwnerModule }
 
 export {
   commandReceiptLookupSchema,
@@ -69,6 +75,7 @@ export interface HisOperationDefinition extends HisOperationRuntimeDefinition {
   handlerOwner: z.infer<typeof hisOperationHandlerOwnerSchema>
   identities: ReadonlyArray<z.infer<typeof hisOperationIdentitySchema>>
   mode: z.infer<typeof hisOperationModeSchema>
+  ownerModule: OperationOwnerModule
   previewToken: 'none' | 'required'
   requirements: {
     expectedVersions: boolean
@@ -3152,6 +3159,285 @@ export function assertHisOperationIdentityInvariants(
   }
 }
 
+const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule>> = {
+  // kernel
+  'command.receipt.get': 'kernel',
+  // hospital-catalog
+  'admin.laboratory-services.candidates.search': 'hospital-catalog',
+  'admin.laboratory-services.publish': 'hospital-catalog',
+  'admin.laboratory-services.job.get': 'hospital-catalog',
+  'reference.diagnoses.search': 'hospital-catalog',
+  'reference.medications.search': 'hospital-catalog',
+  'reference.laboratory.search': 'hospital-catalog',
+  // clinical-evidence
+  'catalog.disease-packs.list': 'clinical-evidence',
+  'catalog.concept-vocabulary.read': 'clinical-evidence',
+  'local-ingestion.batch.ingest': 'clinical-evidence',
+  'identity-quarantine.list': 'clinical-evidence',
+  'identity-quarantine.confirm-merge': 'clinical-evidence',
+  'doctor.case.clinical-fact-ledger.read': 'clinical-evidence',
+  'doctor.case.clinical-fact-verification.record': 'clinical-evidence',
+  'doctor.case.disease-packs.read': 'clinical-evidence',
+  'doctor.case.disease-packs.toggle': 'clinical-evidence',
+  'doctor.case.disease-pack-task-readiness.read': 'clinical-evidence',
+  'doctor.case.disease-pack-task-facts.read': 'clinical-evidence',
+  'doctor.case.disease-pack-tools.authorize': 'clinical-evidence',
+  'doctor.case.disease-pack-knowledge.read': 'clinical-evidence',
+  'admin.disease-packs.exam.run': 'clinical-evidence',
+  'admin.disease-packs.activate': 'clinical-evidence',
+  'inpatient.clinical-fact-ledger.read': 'clinical-evidence',
+  'inpatient.clinical-fact-verification.record': 'clinical-evidence',
+  'inpatient.disease-packs.read': 'clinical-evidence',
+  'inpatient.disease-packs.toggle': 'clinical-evidence',
+  'inpatient.disease-pack-task-readiness.read': 'clinical-evidence',
+  'inpatient.disease-pack-task-facts.read': 'clinical-evidence',
+  'inpatient.disease-pack-tools.authorize': 'clinical-evidence',
+  'inpatient.disease-pack-knowledge.read': 'clinical-evidence',
+  // cds
+  'doctor.case.clinical-scores.read': 'cds',
+  'doctor.case.bedside-questionnaire.read': 'cds',
+  'doctor.case.bedside-questionnaire.record': 'cds',
+  'doctor.case.guideline-topics.read': 'cds',
+  'doctor.case.clinical-prompts.read': 'cds',
+  'doctor.case.clinical-prompts.dismiss': 'cds',
+  'encounter.risk-assessment.record': 'cds',
+  'encounter.clinical-quality.read': 'cds',
+  'inpatient.guideline-topics.read': 'cds',
+  'inpatient.vital-signs.record': 'cds',
+  'inpatient.risk-assessment.record': 'cds',
+  'inpatient.clinical-scores.read': 'cds',
+  'inpatient.bedside-questionnaire.read': 'cds',
+  'inpatient.bedside-questionnaire.record': 'cds',
+  'inpatient.clinical-quality.read': 'cds',
+  'inpatient.clinical-prompts.read': 'cds',
+  'inpatient.clinical-prompts.dismiss': 'cds',
+  // billing
+  'payment.multi-charge.confirm': 'billing',
+  'payment.multi-charge.recover': 'billing',
+  'payment.multi-charge.preview': 'billing',
+  'inpatient.financial.read': 'billing',
+  'inpatient.financial.adjust': 'billing',
+  'inpatient.financial.refund.preview': 'billing',
+  'inpatient.financial.refund.confirm': 'billing',
+  'inpatient.financial.refund.recover': 'billing',
+  'inpatient.financial.payment.preview': 'billing',
+  'inpatient.financial.payment.confirm': 'billing',
+  'inpatient.financial.payment.recover': 'billing',
+  'billing.queue.list': 'billing',
+  'billing.case.get': 'billing',
+  'insurance.get': 'billing',
+  'insurance.preview': 'billing',
+  'insurance.confirm': 'billing',
+  'insurance.cancel': 'billing',
+  'billing.refunds.get': 'billing',
+  'billing.charge.adjust': 'billing',
+  'refund.allocation.preview': 'billing',
+  'refund.preview': 'billing',
+  'refund.confirm': 'billing',
+  'refund.recover': 'billing',
+  'payment.preview': 'billing',
+  'payment.confirm': 'billing',
+  'payment.recover': 'billing',
+  'inpatient.financial.insurance.cancel': 'billing',
+  'inpatient.financial.insurance.preview': 'billing',
+  'inpatient.financial.insurance.confirm': 'billing',
+  'inpatient.material-estimate.read': 'billing',
+  'inpatient.material-estimate.request': 'billing',
+  'inpatient.material-estimate.cancel': 'billing',
+  'inpatient.material-estimate.save': 'billing',
+  'inpatient.material-estimate.confirm': 'billing',
+  'inpatient.payment.read': 'billing',
+  'inpatient.payment.preview': 'billing',
+  'inpatient.payment.confirm': 'billing',
+  'inpatient.payment.recover': 'billing',
+  'inpatient.refund.preview': 'billing',
+  'inpatient.refund.confirm': 'billing',
+  'inpatient.refund.recover': 'billing',
+  'inpatient.charges.read': 'billing',
+  'inpatient.charge.reverse': 'billing',
+  // diagnostics
+  'doctor.case.laboratory-catalog.search': 'diagnostics',
+  'encounter.laboratory-request.draft.set': 'diagnostics',
+  'encounter.laboratory-request.draft.delete': 'diagnostics',
+  'encounter.laboratory-request.issue': 'diagnostics',
+  'laboratory-request.cancel': 'diagnostics',
+  'laboratory-request.retry-generation': 'diagnostics',
+  'laboratory-report.acknowledge': 'diagnostics',
+  'laboratory-report.correct': 'diagnostics',
+  'doctor.case.examination-services.list': 'diagnostics',
+  'encounter.examination-request.draft.set': 'diagnostics',
+  'encounter.examination-request.draft.delete': 'diagnostics',
+  'encounter.examination-request.issue': 'diagnostics',
+  'examination-request.cancel': 'diagnostics',
+  'examination-request.retry': 'diagnostics',
+  'examination-report.acknowledge': 'diagnostics',
+  'doctor.case.imaging-services.list': 'diagnostics',
+  'encounter.imaging-request.draft.set': 'diagnostics',
+  'encounter.imaging-request.draft.delete': 'diagnostics',
+  'encounter.imaging-request.issue': 'diagnostics',
+  'imaging-request.cancel': 'diagnostics',
+  'imaging-request.retry': 'diagnostics',
+  'imaging-report.acknowledge': 'diagnostics',
+  'imaging-report.correct': 'diagnostics',
+  'doctor.case.pathology-services.list': 'diagnostics',
+  'encounter.pathology-request.draft.set': 'diagnostics',
+  'encounter.pathology-request.draft.delete': 'diagnostics',
+  'encounter.pathology-request.issue': 'diagnostics',
+  'pathology-request.cancel': 'diagnostics',
+  'pathology-request.retry': 'diagnostics',
+  'pathology-report.acknowledge': 'diagnostics',
+  'pathology-report.correct': 'diagnostics',
+  'inpatient.angiography-reports.read': 'diagnostics',
+  'inpatient.investigation.catalog': 'diagnostics',
+  'inpatient.investigation.read': 'diagnostics',
+  'inpatient.investigation.issue': 'diagnostics',
+  'inpatient.investigation.send': 'diagnostics',
+  'inpatient.investigation.cancel': 'diagnostics',
+  'inpatient.investigation.retry': 'diagnostics',
+  'inpatient.investigation.acknowledge': 'diagnostics',
+  // pharmacy
+  'catalog.order-set-templates.list': 'pharmacy',
+  'doctor.case.order-set-drafts.read': 'pharmacy',
+  'encounter.prescription.draft.set': 'pharmacy',
+  'encounter.prescription.draft.delete': 'pharmacy',
+  'encounter.prescription.issue': 'pharmacy',
+  'encounter.medication-conclusion.confirm-none': 'pharmacy',
+  'prescription.withdraw': 'pharmacy',
+  'pharmacy.queue.list': 'pharmacy',
+  'prescription.review': 'pharmacy',
+  'prescription.dispense': 'pharmacy',
+  'inpatient.pharmacy.list': 'pharmacy',
+  'inpatient.pharmacy.read': 'pharmacy',
+  'inpatient.clinical.catalog': 'pharmacy',
+  'inpatient.clinical.read': 'pharmacy',
+  'inpatient.order-set-drafts.read': 'pharmacy',
+  'inpatient.order.issue': 'pharmacy',
+  'inpatient.order.verify': 'pharmacy',
+  'inpatient.order.request-stop': 'pharmacy',
+  'inpatient.order.verify-stop': 'pharmacy',
+  'inpatient.execution.dispense': 'pharmacy',
+  'inpatient.execution.administer': 'pharmacy',
+  'inpatient.execution.complete': 'pharmacy',
+  'inpatient.execution.request-prn': 'pharmacy',
+  // drg-cn
+  'inpatient.drg.reservation.replace-batch': 'drg-cn',
+  'inpatient.drg.record-checks.read': 'drg-cn',
+  'inpatient.drg.record-checks.explanation.read': 'drg-cn',
+  'inpatient.drg.record-checks.explain': 'drg-cn',
+  'inpatient.drg.review.todo.act': 'drg-cn',
+  'inpatient.drg.review.handoff': 'drg-cn',
+  'inpatient.drg.review.read': 'drg-cn',
+  'inpatient.drg.pregroup': 'drg-cn',
+  'inpatient.drg.simulate': 'drg-cn',
+  'inpatient.drg.reservation.read': 'drg-cn',
+  'inpatient.drg.reservation.create': 'drg-cn',
+  'inpatient.drg.reservation.release': 'drg-cn',
+  'inpatient.drg.payer.review.preview': 'drg-cn',
+  'inpatient.drg.payer.review': 'drg-cn',
+  'inpatient.drg.payer.reviews': 'drg-cn',
+  // outpatient
+  'catalog.registration.read': 'outpatient',
+  'catalog.clinical.read': 'outpatient',
+  'catalog.services.search': 'outpatient',
+  'patient.search': 'outpatient',
+  'patient.create': 'outpatient',
+  'registration.list': 'outpatient',
+  'registration.create': 'outpatient',
+  'triage.queue.list': 'outpatient',
+  'triage.record': 'outpatient',
+  'doctor.queue.list': 'outpatient',
+  'doctor.case.history.search': 'outpatient',
+  'doctor.case.history.read': 'outpatient',
+  'doctor.completed-cases.list': 'outpatient',
+  'doctor.completed-cases.get': 'outpatient',
+  'doctor.case.get': 'outpatient',
+  'encounter.consultation.ask': 'outpatient',
+  'encounter.consultation.reply.retry': 'outpatient',
+  'encounter.completion.preview': 'outpatient',
+  'encounter.complete': 'outpatient',
+  'encounter.diagnosis.draft.set': 'outpatient',
+  'encounter.diagnosis.confirm': 'outpatient',
+  'encounter.clinical-document.draft.set': 'outpatient',
+  'encounter.clinical-document.sign.preview': 'outpatient',
+  'encounter.clinical-document.sign': 'outpatient',
+  'encounter.clinical-document.sign.cancel': 'outpatient',
+  'clinical-document.revise': 'outpatient',
+  'service.order': 'outpatient',
+  'service.complete': 'outpatient',
+  // inpatient
+  'inpatient.record.read': 'inpatient',
+  'inpatient.record.submit': 'inpatient',
+  'inpatient.record.review': 'inpatient',
+  'inpatient.record.archive': 'inpatient',
+  'inpatient.discharge.read': 'inpatient',
+  'inpatient.discharge.preview': 'inpatient',
+  'inpatient.discharge.issue': 'inpatient',
+  'inpatient.discharge.depart': 'inpatient',
+  'inpatient.discharge.recall': 'inpatient',
+  'inpatient.discharge.clear': 'inpatient',
+  'inpatient.discharge.settle': 'inpatient',
+  'inpatient.pci-selection.read': 'inpatient',
+  'inpatient.pci-selection.confirm': 'inpatient',
+  'inpatient.pci-selection.save': 'inpatient',
+  'inpatient.surgery.catalog': 'inpatient',
+  'inpatient.surgery.read': 'inpatient',
+  'inpatient.surgery.request': 'inpatient',
+  'inpatient.surgery.check-preop': 'inpatient',
+  'inpatient.surgery.confirm-consent': 'inpatient',
+  'inpatient.surgery.cancel': 'inpatient',
+  'inpatient.surgery.start': 'inpatient',
+  'inpatient.surgery.record-material': 'inpatient',
+  'inpatient.surgery.record-medication': 'inpatient',
+  'inpatient.surgery.correct-material': 'inpatient',
+  'inpatient.surgery.supplement-material': 'inpatient',
+  'inpatient.surgery.preview-completion': 'inpatient',
+  'inpatient.surgery.complete': 'inpatient',
+  'inpatient.surgery.execute': 'inpatient',
+  'inpatient.surgery.convert-to-pci': 'inpatient',
+  'inpatient.surgery.finalize-standby': 'inpatient',
+  'inpatient.transfer.catalog': 'inpatient',
+  'inpatient.transfer.read': 'inpatient',
+  'inpatient.transfer.incoming': 'inpatient',
+  'inpatient.transfer.request': 'inpatient',
+  'inpatient.transfer.handover': 'inpatient',
+  'inpatient.transfer.receive': 'inpatient',
+  'inpatient.transfer.cancel': 'inpatient',
+  'inpatient.pci-data.read': 'inpatient',
+  'inpatient.pci-data.prepare': 'inpatient',
+  'inpatient.catalog.search': 'inpatient',
+  'inpatient.diagnosis.confirm': 'inpatient',
+  'inpatient.catalog': 'inpatient',
+  'inpatient.admission.list': 'inpatient',
+  'inpatient.admission.read': 'inpatient',
+  'inpatient.admission.register': 'inpatient',
+  'inpatient.admission.receive': 'inpatient',
+  'inpatient.admission.move-bed': 'inpatient',
+  'inpatient.admission.swap-bed': 'inpatient',
+  'inpatient.referral.list': 'inpatient',
+  'inpatient.referral.issue': 'inpatient',
+  // case-simulation
+  'registration.synthetic-case.list': 'case-simulation',
+  'registration.synthetic-case.start': 'case-simulation',
+  'admin.pci-case.prepare': 'case-simulation',
+  'admin.authored-case-pack.read': 'case-simulation',
+  'admin.authored-case-pack.prepare': 'case-simulation',
+  'registration.synthetic-case.start-inpatient': 'case-simulation',
+  // fhir-interop
+  'fhir.metadata.read': 'fhir-interop',
+  'fhir.resource.read': 'fhir-interop',
+  'fhir.resource.vread': 'fhir-interop',
+  'fhir.resource.history': 'fhir-interop',
+  'fhir.resource.search': 'fhir-interop',
+}
+
+function ownerModuleFor(operationId: string): OperationOwnerModule {
+  const owner = OPERATION_OWNER_MODULE_BY_ID[operationId]
+  if (owner === undefined) {
+    throw new Error(`Missing ownerModule mapping for HIS operation: ${operationId}`)
+  }
+  return owner
+}
+
 export const hisOperationCatalog: readonly HisOperationDefinition[] = hisOperationRuntimeCatalog.map((runtime) => {
   const cli = cliMetadataById.get(runtime.id)
   if (cli === undefined) throw new Error(`Missing CLI metadata for HIS operation: ${runtime.id}`)
@@ -3179,6 +3465,7 @@ export const hisOperationCatalog: readonly HisOperationDefinition[] = hisOperati
     error: hisOperationErrorSchema,
     handlerOwner: handlerOwnerFor(runtime),
     identities,
+    ownerModule: ownerModuleFor(runtime.id),
     previewToken: runtime.id === clinicalDocumentOperationIds.sign
       || runtime.id === 'payment.confirm' || runtime.id === 'payment.multi-charge.confirm'
       || runtime.id === 'insurance.confirm' || runtime.id === 'refund.confirm'
@@ -3195,101 +3482,121 @@ export const hisOperationCatalog: readonly HisOperationDefinition[] = hisOperati
 
 export interface ExcludedHisRoute {
   method: HisOperationDefinition['http']['method']
+  ownerModule: OperationOwnerModule
   path: string
   reason: string
 }
 
 export const excludedHisRoutes = [
-  { method: 'GET', path: '/api/his/v1/inpatient/admissions/:admissionId/surgeries/request-reason',
+  { method: 'GET', ownerModule: 'kernel', path: '/api/his/v1/operations',
+    reason: '运行时可调用操作目录发现端点；由内核按已启动模块与当前世界动态投影，供 CLI 与能力发现同步，不授予独立 Agent Grant 能力。' },
+  { method: 'GET', ownerModule: 'inpatient', path: '/api/his/v1/inpatient/admissions/:admissionId/surgeries/request-reason',
     reason: '负责住院医生的登录会话读取申请理由草稿；不授予独立 CLI 或 Agent Grant 能力。' },
-  { method: 'POST', path: '/api/his/v1/inpatient/admissions/:admissionId/surgeries/request-reason',
+  { method: 'POST', ownerModule: 'inpatient', path: '/api/his/v1/inpatient/admissions/:admissionId/surgeries/request-reason',
     reason: '负责住院医生的登录会话按当前跟进授权准备申请理由草稿；不写正式申请，不提供独立 CLI 或 Agent Grant 授权。' },
-  { method: 'GET', path: '/api/his/v1/doctor/cases/:caseId/recommendations/:kind/confirmations/:idempotencyKey',
+  { method: 'GET', ownerModule: 'outpatient', path: '/api/his/v1/doctor/cases/:caseId/recommendations/:kind/confirmations/:idempotencyKey',
     reason: '医生 Session 按原病例、诊断、检查或处方类别和幂等键读取自己的确认回执，不授予独立 CLI 或 Agent Grant 能力。' },
-  { method: 'PUT', path: '/api/his/v1/encounters/:encounterId/clinical-document/visit-kind',
+  { method: 'PUT', ownerModule: 'outpatient', path: '/api/his/v1/encounters/:encounterId/clinical-document/visit-kind',
     reason: '负责医生首次签署前人工核实临床初诊或随访；Agent 仅读取规则结果，不授予分类写入。' },
   {
     method: 'POST',
+    ownerModule: 'outpatient',
     path: '/api/his/v1/doctor/cases/:caseId/recommendations/:kind/actions/confirm',
     reason: '医生页面显式确认选中准备项目，在单个受审计 Command 中校验资料及三类检查已审阅的服务与价目快照；只接受医生 Session，不提供独立 CLI 或 Agent Grant 授权，CLI 开单继续绑定已保存草稿。',
   },
   {
     method: 'POST',
+    ownerModule: 'outpatient',
     path: '/api/his/v1/encounters/:encounterId/actions/start-first-visit',
     reason: 'Legacy first-visit compatibility entrypoint',
   },
   {
     method: 'POST',
+    ownerModule: 'outpatient',
     path: '/api/his/v1/encounters/:encounterId/actions/start-revisit',
     reason: 'Legacy revisit compatibility entrypoint',
   },
   {
     method: 'PUT',
+    ownerModule: 'outpatient',
     path: '/api/his/v1/encounters/:encounterId/drafts/first-visit',
     reason: 'Superseded by independent diagnosis, laboratory, prescription, and clinical document drafts',
   },
   {
     method: 'PUT',
+    ownerModule: 'outpatient',
     path: '/api/his/v1/encounters/:encounterId/drafts/revisit',
     reason: 'Legacy combined revisit draft',
   },
   {
     method: 'POST',
+    ownerModule: 'outpatient',
     path: '/api/his/v1/encounters/:encounterId/actions/preview-sign',
     reason: 'Legacy combined revisit signing preview',
   },
   {
     method: 'POST',
+    ownerModule: 'outpatient',
     path: '/api/his/v1/encounters/:encounterId/actions/sign-and-complete',
     reason: 'Legacy combined signing and completion command',
   },
   {
     method: 'POST',
+    ownerModule: 'diagnostics',
     path: '/api/his/v1/encounters/:encounterId/actions/issue-laboratory-order',
     reason: 'Superseded by the independent laboratory request draft and issue lifecycle',
   },
   {
     method: 'GET',
+    ownerModule: 'diagnostics',
     path: '/api/his/v1/imaging-studies/:studyId',
     reason: 'Viewer transport for the human workspace; Agent tools and the CLI do not read images in this phase',
   },
   {
     method: 'GET',
+    ownerModule: 'diagnostics',
     path: '/api/his/v1/imaging-studies/:studyId/series/:seriesIndex/frames/:frameIndex/blocks/:blockIndex',
     reason: 'Binary pixel transport for the human viewer; Agent tools and the CLI do not read pixels in this phase',
   },
   {
     method: 'GET',
+    ownerModule: 'diagnostics',
     path: '/api/his/v1/imaging-studies/:studyId/series/:seriesIndex/levels/:level/tiles/:column/:row',
     reason: 'Binary slide tile transport for the human viewer; Agent tools and the CLI do not read pixels in this phase',
   },
   {
     method: 'POST',
+    ownerModule: 'clinical-evidence',
     path: '/api/his/v1/offline/knowledge-claims/draft-pipeline',
     reason: '仅用于离线知识治理与受控模型流制卡流水线，不暴露为临床 CLI 命令或在线 Agent 写知识工具',
   },
   {
     method: 'POST',
+    ownerModule: 'clinical-evidence',
     path: '/api/his/v1/offline/guidelines/diff-report',
     reason: '仅用于离线指南版本差异比对治理接口，不暴露为临床 CLI 命令或在线 Agent 写知识工具',
   },
   {
     method: 'POST',
+    ownerModule: 'clinical-evidence',
     path: '/api/his/v1/offline/guidelines/adjudicate-conflict',
     reason: '仅用于离线专家仲裁队列接口，不暴露为临床 CLI 命令或在线 Agent 写知识工具',
   },
   {
     method: 'POST',
+    ownerModule: 'clinical-evidence',
     path: '/api/his/v1/offline/concept-mappings/impact-report',
     reason: '仅用于离线概念映射降级影响评估治理接口，不暴露为临床 CLI 命令或在线 Agent 写知识工具',
   },
   {
     method: 'POST',
+    ownerModule: 'clinical-evidence',
     path: '/api/his/v1/offline/guidelines/search',
     reason: '仅用于离线/治理端指南全文检索与同义词扩展接口，临床运行时按受控专病知识检索暴露',
   },
   {
     method: 'POST',
+    ownerModule: 'agent-runtime',
     path: '/api/his/v1/evaluation/agent-output-score',
     reason: '仅用于离线与仿真基准 Agent 输出双轨评测接口，不暴露为临床 CLI 命令或在线 Agent Grant',
   },
@@ -3316,6 +3623,65 @@ export function getHisOperation(id: string): HisOperationDefinition {
 export function listHisOperations(): readonly HisOperationDefinition[] {
   return hisOperationCatalog
 }
+
+export interface ActiveHisOperationsFilter {
+  readonly enabledModules: ReadonlySet<string> | readonly string[]
+  readonly worldMode?: HisOperationWorld
+}
+
+export function isHisOperationEnabled(
+  operation: Pick<HisOperationDefinition, 'ownerModule' | 'worlds'>,
+  filter: ActiveHisOperationsFilter,
+): boolean {
+  if (filter.worldMode !== undefined && !operation.worlds.includes(filter.worldMode)) {
+    return false
+  }
+  if (operation.ownerModule === 'kernel') {
+    return true
+  }
+  const enabledSet = filter.enabledModules instanceof Set
+    ? filter.enabledModules
+    : new Set<string>(filter.enabledModules)
+  return enabledSet.has(operation.ownerModule)
+}
+
+export function listActiveHisOperations(
+  filter: ActiveHisOperationsFilter,
+): readonly HisOperationDefinition[] {
+  const enabledSet = filter.enabledModules instanceof Set
+    ? filter.enabledModules
+    : new Set<string>(filter.enabledModules)
+  return hisOperationCatalog.filter(operation => (
+    isHisOperationEnabled(operation, {
+      enabledModules: enabledSet,
+      ...(filter.worldMode === undefined ? {} : { worldMode: filter.worldMode }),
+    })
+  ))
+}
+
+export const activeHisOperationSummarySchema = z.object({
+  cliPath: z.array(z.string().min(1)).min(1),
+  handlerOwner: hisOperationHandlerOwnerSchema,
+  id: z.string().min(1),
+  identities: z.array(hisOperationIdentitySchema),
+  mode: hisOperationModeSchema,
+  ownerModule: operationOwnerModuleSchema,
+  previewToken: z.enum(['none', 'required']),
+  risk: hisOperationRiskSchema,
+  roles: z.array(roleCodeSchema),
+  skill: hisOperationSkillSchema,
+  summary: z.string(),
+  version: z.number().int().positive(),
+  worlds: z.array(hisOperationWorldSchema),
+}).strict()
+
+export const activeHisOperationsResponseSchema = z.object({
+  bootedModules: z.array(z.string().min(1)),
+  operations: z.array(activeHisOperationSummarySchema),
+  worldMode: hisOperationWorldSchema,
+}).strict()
+
+export type ActiveHisOperationsResponse = z.infer<typeof activeHisOperationsResponseSchema>
 
 export function matchHisOperation(
   method: string,

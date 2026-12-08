@@ -391,6 +391,7 @@ export interface InstallWorkspaceInput extends RepositoryContext {
   scenarioId: string
   scenarioRunId: string
   workspaceName: string
+  worldMode?: WorkspaceWorldMode
 }
 
 interface CurrentContextStatus {
@@ -409,15 +410,35 @@ export class WorkspaceRepository {
     this.#database = database
   }
 
+  ensureWorkspaceShell(input: {
+    readonly workspaceId: string
+    readonly workspaceName: string
+    readonly worldMode: WorkspaceWorldMode
+    readonly createdAt?: string
+  }): void {
+    const now = input.createdAt ?? new Date().toISOString()
+    this.#database.driver.prepare(`
+      INSERT OR IGNORE INTO workspace (workspace_id, name, active_epoch, created_at, world_mode)
+      VALUES (?, ?, NULL, ?, ?)
+    `).run(input.workspaceId, input.workspaceName, now, input.worldMode)
+  }
+
   install(input: InstallWorkspaceInput): void {
     const now = input.createdAt ?? new Date().toISOString()
     const ownsTransaction = !this.#database.driver.inTransaction
     if (ownsTransaction) this.#database.driver.exec('BEGIN IMMEDIATE')
     try {
-      this.#database.driver.prepare(`
-        INSERT INTO workspace (workspace_id, name, active_epoch, created_at)
-        VALUES (?, ?, NULL, ?)
-      `).run(input.workspaceId, input.workspaceName, now)
+      if (input.worldMode === undefined) {
+        this.#database.driver.prepare(`
+          INSERT OR IGNORE INTO workspace (workspace_id, name, active_epoch, created_at)
+          VALUES (?, ?, NULL, ?)
+        `).run(input.workspaceId, input.workspaceName, now)
+      } else {
+        this.#database.driver.prepare(`
+          INSERT OR IGNORE INTO workspace (workspace_id, name, active_epoch, created_at, world_mode)
+          VALUES (?, ?, NULL, ?, ?)
+        `).run(input.workspaceId, input.workspaceName, now, input.worldMode)
+      }
       this.#database.driver.prepare(`
         INSERT INTO workspace_epoch (
           workspace_id, epoch, state, scenario_id, created_at, activated_at
@@ -804,5 +825,65 @@ export class WorkspaceRepository {
       WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ? AND status = 'active'
     `).run(completedAt, context.workspaceId, context.epoch, context.scenarioRunId)
     return updated.changes > 0
+  }
+
+  listActiveWorkspaceEpochs(): Array<{ workspaceId: string; epoch: string }> {
+    return z.array(z.object({ workspaceId: z.string(), epoch: z.string() })).parse(
+      this.#database.driver.prepare(
+        'SELECT workspace_id AS workspaceId, active_epoch AS epoch FROM workspace WHERE active_epoch IS NOT NULL',
+      ).all(),
+    )
+  }
+
+  listActiveScenarioRunScopes(): Array<{ workspaceId: string; epoch: string }> {
+    return z.array(z.object({ workspaceId: z.string(), epoch: z.string() })).parse(
+      this.#database.driver.prepare(`
+        SELECT DISTINCT workspace_id AS workspaceId, epoch
+        FROM scenario_run
+        WHERE status = 'active'
+        ORDER BY workspace_id, epoch
+      `).all(),
+    )
+  }
+
+  readScenarioRunStatus(context: {
+    readonly workspaceId: string
+    readonly epoch: string
+    readonly scenarioRunId: string
+  }): 'active' | 'completed' | 'closed' {
+    return z.object({ status: z.enum(['active', 'completed', 'closed']) }).parse(
+      this.#database.driver.prepare(
+        'SELECT status FROM scenario_run WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ?',
+      ).get(context.workspaceId, context.epoch, context.scenarioRunId),
+    ).status
+  }
+
+  readWorkspaceContextStatus(context: {
+    readonly workspaceId: string
+    readonly epoch: string
+    readonly scenarioRunId: string
+  }): 'active' | 'inactive' | 'superseded' {
+    const row = z.object({
+      active_epoch: z.string().nullable(),
+      epoch_state: z.string().nullable(),
+      run_status: z.string().nullable(),
+    }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT workspace.active_epoch, epoch.state AS epoch_state, run.status AS run_status
+        FROM workspace
+        LEFT JOIN workspace_epoch AS epoch
+          ON epoch.workspace_id = workspace.workspace_id
+         AND epoch.epoch = ?
+        LEFT JOIN scenario_run AS run
+          ON run.workspace_id = workspace.workspace_id
+         AND run.epoch = ?
+         AND run.scenario_run_id = ?
+        WHERE workspace.workspace_id = ?
+      `).get(context.epoch, context.epoch, context.scenarioRunId, context.workspaceId),
+    )
+    if (row === undefined) return 'inactive'
+    if (row.active_epoch !== context.epoch) return 'superseded'
+    if (row.epoch_state === 'active' && row.run_status === 'active') return 'active'
+    return 'inactive'
   }
 }

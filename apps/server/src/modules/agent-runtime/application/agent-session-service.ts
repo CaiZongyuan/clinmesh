@@ -165,6 +165,7 @@ import {
   AgentSessionError,
   ArtifactServiceError,
   ModelUsageControlError,
+  type AgentActiveAssemblyFilter,
   type AgentLakehouseToolBridgePort,
   type AgentMirageToolBridgePort,
   type AgentScopeResolverPort,
@@ -1176,6 +1177,7 @@ export class AgentSessionService {
   readonly #httpDispatcherRef: { current?: InProcessHisDispatcher }
   readonly #mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined }
   readonly #lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined }
+  readonly #activeAssemblyFilterRef: { current?: AgentActiveAssemblyFilter | undefined }
   readonly #hisAuthByConversation: Map<number, TimedEphemeralHisAuthContext>
   readonly #hisAuthTtlMs: number
   readonly #activeActorByConversation: Map<number, string>
@@ -1216,6 +1218,7 @@ export class AgentSessionService {
     httpDispatcherRef: { current?: InProcessHisDispatcher },
     mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined },
     lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined },
+    activeAssemblyFilterRef: { current?: AgentActiveAssemblyFilter | undefined },
     hisAuthByConversation: Map<number, TimedEphemeralHisAuthContext>,
     hisAuthTtlMs: number,
     activeActorByConversation: Map<number, string>,
@@ -1248,6 +1251,7 @@ export class AgentSessionService {
     this.#httpDispatcherRef = httpDispatcherRef
     this.#mirageBridgeRef = mirageBridgeRef
     this.#lakehouseBridgeRef = lakehouseBridgeRef
+    this.#activeAssemblyFilterRef = activeAssemblyFilterRef
     this.#hisAuthByConversation = hisAuthByConversation
     this.#hisAuthTtlMs = hisAuthTtlMs
     this.#activeActorByConversation = activeActorByConversation
@@ -1269,6 +1273,7 @@ export class AgentSessionService {
       const httpDispatcherRef: { current?: InProcessHisDispatcher } = {}
       const mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined } = {}
       const lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined } = {}
+      const activeAssemblyFilterRef: { current?: AgentActiveAssemblyFilter | undefined } = {}
       const hisAuthByConversation = new Map<number, TimedEphemeralHisAuthContext>()
       const hisAuthTtlMs = options.hisAuthTtlMs ?? DEFAULT_HIS_AUTH_TTL_MS
       const activeActorByConversation = new Map<number, string>()
@@ -1366,6 +1371,8 @@ export class AgentSessionService {
       const hisBundle = createProductionHisToolsBundle({
         scopeResolver: options.scopeResolver,
         getDispatcher: () => httpDispatcherRef.current,
+        getEnabledModules: () => activeAssemblyFilterRef.current?.enabledModules,
+        getWorldMode: () => activeAssemblyFilterRef.current?.worldMode,
         getAuthContext: (conversationId) => {
           const entry = hisAuthByConversation.get(conversationId)
           if (entry === undefined) return undefined
@@ -1878,6 +1885,7 @@ export class AgentSessionService {
         httpDispatcherRef,
         mirageBridgeRef,
         lakehouseBridgeRef,
+        activeAssemblyFilterRef,
         hisAuthByConversation,
         hisAuthTtlMs,
         activeActorByConversation,
@@ -1905,6 +1913,18 @@ export class AgentSessionService {
 
   attachLakehouseBridge(bridge: AgentLakehouseToolBridgePort | undefined): void {
     this.#lakehouseBridgeRef.current = bridge
+  }
+
+  setActiveAssemblyFilter(filter: AgentActiveAssemblyFilter | undefined): void {
+    this.#activeAssemblyFilterRef.current = filter
+  }
+
+  getActiveAssemblyFilter(): AgentActiveAssemblyFilter | undefined {
+    return this.#activeAssemblyFilterRef.current
+  }
+
+  getRoleAllowedHisToolNames(roleCode: string): readonly string[] {
+    return this.#hisBundle.getRoleAllowedHisTools(roleCode).map(tool => tool.name)
   }
 
   #clinicianAgentConfig(

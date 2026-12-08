@@ -32,11 +32,7 @@ import type {
   DiagnosticsInpatientHostPort,
 } from '../ports.ts'
 import type { ClinicalRequestKernel } from './clinical-request-kernel.ts'
-import {
-  createDiagnosticsInpatientError,
-  type DiagnosticsEventPublisher,
-  type PendingDiagnosticsEvent,
-} from './diagnostics-events.ts'
+import { createDiagnosticsInpatientError } from './diagnostics-events.ts'
 import type { ExaminationRequestService } from './examination-request-service.ts'
 import type { ImagingRequestService } from './imaging-request-service.ts'
 import type { OutpatientLaboratoryService } from './outpatient-laboratory-service.ts'
@@ -45,7 +41,6 @@ export interface InpatientInvestigationsOptions {
   readonly catalog: HospitalCatalogRepository
   readonly commands: CommandExecutor
   readonly contextPort: DiagnosticsContextPort
-  readonly events: DiagnosticsEventPublisher
   readonly examination: ExaminationRequestService
   readonly imaging: ImagingRequestService
   readonly inpatientHost: DiagnosticsInpatientHostPort
@@ -59,7 +54,6 @@ export class InpatientInvestigations {
   readonly #catalog: HospitalCatalogRepository
   readonly #commands: CommandExecutor
   readonly #contextPort: DiagnosticsContextPort
-  readonly #events: DiagnosticsEventPublisher
   readonly #examination: ExaminationRequestService
   readonly #imaging: ImagingRequestService
   readonly #inpatientHost: DiagnosticsInpatientHostPort
@@ -71,7 +65,6 @@ export class InpatientInvestigations {
     this.#catalog = options.catalog
     this.#commands = options.commands
     this.#contextPort = options.contextPort
-    this.#events = options.events
     this.#examination = options.examination
     this.#imaging = options.imaging
     this.#inpatientHost = options.inpatientHost
@@ -210,8 +203,7 @@ export class InpatientInvestigations {
 
   issue(context: ActorContext, raw: unknown, idempotencyKey: string, ready: ReadonlySet<ImagingExamCode>) {
     const input = inpatientInvestigationIssueInputSchema.parse(raw)
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context,
       input,
       idempotencyKey,
@@ -273,7 +265,7 @@ export class InpatientInvestigations {
           idempotencyKey,
           readyExamCodes: new Set(['ecg-12-lead', 'tte']),
           ...(supportingInfo === undefined ? {} : { supportingInfo }),
-        }, pendingEvents)
+        })
         requestId = issued.data.request.id
         effects = issued.effects
         clinicalQuality = issued.clinicalQuality
@@ -297,7 +289,7 @@ export class InpatientInvestigations {
           idempotencyKey,
           readyExamCodes: ready,
           ...(supportingInfo === undefined ? {} : { supportingInfo }),
-        }, pendingEvents)
+        })
         requestId = issued.data.request.id
         effects = issued.effects
         clinicalQuality = issued.clinicalQuality
@@ -320,7 +312,7 @@ export class InpatientInvestigations {
           expectedVersions: versions,
           idempotencyKey,
           ...(supportingInfo === undefined ? {} : { supportingInfo }),
-        }, pendingEvents)
+        })
         requestId = issued.data.request.id
         effects = issued.effects
         clinicalQuality = issued.clinicalQuality
@@ -381,14 +373,11 @@ export class InpatientInvestigations {
         ...(clinicalQuality === undefined ? {} : { clinicalQuality }),
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   action(context: ActorContext, raw: unknown, idempotencyKey: string, action: 'send' | 'cancel' | 'retry') {
     const input = inpatientInvestigationActionInputSchema.parse(raw)
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context,
       input,
       idempotencyKey,
@@ -464,7 +453,6 @@ export class InpatientInvestigations {
           context,
           request,
           { expectedRequestVersion: input.expectedRequestVersion, now, reasonCode: 'no-longer-needed' },
-          pendingEvents,
         )
         effects = [cancelled.serviceRequest, cancelled.task].map(resource => ({
           kind: 'updated' as const,
@@ -481,19 +469,16 @@ export class InpatientInvestigations {
           )
         }
         this.#requests.assertRetryable(policy, context, request, input.expectedRequestVersion)
-        const updated = this.#requests.retryGeneration(policy, transaction, context, request, now, pendingEvents)
+        const updated = this.#requests.retryGeneration(policy, transaction, context, request, now)
         effects = [{ kind: 'updated', reference: `Task/${updated.id}`, versionId: updated.meta!.versionId! }]
       }
       return { data: this.read(context, input.admissionId), effects }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 
   acknowledge(context: ActorContext, raw: unknown, idempotencyKey: string, studyAvailable: boolean) {
     const input = inpatientInvestigationAcknowledgeInputSchema.parse(raw)
-    const pendingEvents: PendingDiagnosticsEvent[] = []
-    const response = this.#commands.execute({
+    return this.#commands.execute({
       context,
       input,
       idempotencyKey,
@@ -555,7 +540,6 @@ export class InpatientInvestigations {
             }
           },
         },
-        pendingEvents,
       )
       return {
         data: this.read(context, input.admissionId),
@@ -568,7 +552,5 @@ export class InpatientInvestigations {
           : [],
       }
     })
-    this.#events.flush(pendingEvents)
-    return response
   }
 }

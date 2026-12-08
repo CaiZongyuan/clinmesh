@@ -59,18 +59,9 @@ import {
 } from '../src/modules/billing/index.ts'
 import { CANONICAL_MODULE_CATALOG } from '../src/modules/data-governance/domain/schemas.ts'
 import {
-  DIAGNOSTICS_ANGIOGRAPHY_RECORDED_EVENT,
-  DIAGNOSTICS_DOMAIN_EVENTS,
   DIAGNOSTICS_PORT,
-  DIAGNOSTICS_REPORT_ACKNOWLEDGED_EVENT,
-  DIAGNOSTICS_REQUEST_CREATED_EVENT,
-  DIAGNOSTICS_REQUEST_STATUS_CHANGED_EVENT,
   createDiagnosticsModule,
-  type DiagnosticsAngiographyRecordedPayload,
   type DiagnosticsPort,
-  type DiagnosticsReportAcknowledgedPayload,
-  type DiagnosticsRequestCreatedPayload,
-  type DiagnosticsRequestStatusChangedPayload,
 } from '../src/modules/diagnostics/index.ts'
 import {
   HospitalPackService,
@@ -85,7 +76,7 @@ import {
   createBillingContextAdapter,
   createBillingOutpatientContextAdapter,
   createBillingSimulatorAdapter,
-} from '../src/composition/billing-context-adapter.ts'
+} from './fixtures/billing-test-adapters.ts'
 import type { createClinMeshRuntime } from '../src/runtime.ts'
 import {
   acuteBronchitis,
@@ -118,23 +109,11 @@ import {
 
 const SERVER_SRC_DIR = fileURLToPath(new URL('../src', import.meta.url))
 
-function createStubDiagnosticsPort(): {
-  readonly port: DiagnosticsPort
-  readonly attachedCount: () => number
-  readonly detachedCount: () => number
-} {
-  let attached = 0
-  let detached = 0
+function createStubDiagnosticsPort(): DiagnosticsPort {
   const unsupported = () => {
     throw new Error('Stub DiagnosticsPort method not implemented for standalone boot test')
   }
-  const port: DiagnosticsPort = {
-    attachEventBus: () => {
-      attached += 1
-    },
-    detachEventBus: () => {
-      detached += 1
-    },
+  return {
     assertDoctorCaseAccessible: unsupported,
     openRequestStatuses: unsupported,
     registerOutpatientRequestContext: unsupported,
@@ -233,11 +212,6 @@ function createStubDiagnosticsPort(): {
     reportPathologyRequest: unsupported,
     failPathologyRequest: unsupported,
   }
-  return {
-    port,
-    attachedCount: () => attached,
-    detachedCount: () => detached,
-  }
 }
 
 function extractSqlTableIdentifiers(source: string): string[] {
@@ -318,12 +292,12 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
       expect(source, `modules/diagnostics/${rel} must never import legacy src/application/`).not.toMatch(
         /\.\.\/\.\.\/application\//,
       )
-      expect(source, `modules/diagnostics/${rel} must never import outpatient/inpatient/pharmacy/drg-cn/cds`).not.toMatch(
-        /from\s+['"](?:\.\.\/)+(?:outpatient|inpatient|pharmacy|drg-cn|cds)(?:\/|$)/,
+      expect(source, `modules/diagnostics/${rel} must never import outpatient/inpatient/pharmacy/drg-cn`).not.toMatch(
+        /from\s+['"](?:\.\.\/)+(?:outpatient|inpatient|pharmacy|drg-cn)(?:\/|$)/,
       )
-      // Same-layer L2 -> L2 imports from billing must ONLY target ports.ts
-      expect(source, `modules/diagnostics/${rel} must only import billing via ports.ts`).not.toMatch(
-        /from\s+['"](?:\.\.\/)+billing\/(?!ports\.ts)/,
+      // Same-layer L2 -> L2 imports from billing/cds/clinical-evidence must ONLY target ports.ts
+      expect(source, `modules/diagnostics/${rel} must only import L2 peers via ports.ts`).not.toMatch(
+        /from\s+['"](?:\.\.\/)+(?:billing|cds|clinical-evidence)\/(?!ports\.ts)/,
       )
 
       if (rel.startsWith('domain/')) {
@@ -439,7 +413,7 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
       modules: [
         createHospitalCatalogModule({ hospitalPackService }),
         createBillingModule({ billing }),
-        createDiagnosticsModule({ diagnostics: stub.port }),
+        createDiagnosticsModule({ diagnostics: stub }),
       ],
       enabledModules: ['hospital-catalog', 'billing', 'diagnostics'],
     })).rejects.toThrow(ModuleGraphError)
@@ -449,7 +423,7 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
       modules: [
         createIdentityModule({ identity }),
         createBillingModule({ billing }),
-        createDiagnosticsModule({ diagnostics: stub.port }),
+        createDiagnosticsModule({ diagnostics: stub }),
       ],
       enabledModules: ['identity', 'billing', 'diagnostics'],
     })).rejects.toThrow(ModuleGraphError)
@@ -459,7 +433,7 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
       modules: [
         createIdentityModule({ identity }),
         createHospitalCatalogModule({ hospitalPackService }),
-        createDiagnosticsModule({ diagnostics: stub.port }),
+        createDiagnosticsModule({ diagnostics: stub }),
       ],
       enabledModules: ['identity', 'hospital-catalog', 'diagnostics'],
     })).rejects.toThrow(ModuleGraphError)
@@ -470,20 +444,13 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
         createIdentityModule({ identity }),
         createHospitalCatalogModule({ hospitalPackService }),
         createBillingModule({ billing }),
-        createDiagnosticsModule({ diagnostics: stub.port }),
+        createDiagnosticsModule({ diagnostics: stub }),
       ],
       enabledModules: ['identity', 'hospital-catalog', 'billing', 'diagnostics'],
     })
 
     expect(host.bootedModules).toEqual(['identity', 'hospital-catalog', 'billing', 'diagnostics'])
-    expect(host.ports.resolve(DIAGNOSTICS_PORT)).toBe(stub.port)
-    expect(stub.attachedCount()).toBe(1)
-    expect(stub.detachedCount()).toBe(0)
-
-    const registeredKinds = new Set(host.events.registeredKinds())
-    for (const descriptor of DIAGNOSTICS_DOMAIN_EVENTS) {
-      expect(registeredKinds.has(descriptor.kind)).toBe(true)
-    }
+    expect(host.ports.resolve(DIAGNOSTICS_PORT)).toBe(stub)
 
     const health = await host.healthCheck()
     expect(health.ok).toBe(true)
@@ -491,15 +458,13 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
       ok: true,
       details: {
         ownedTableCount: 19,
-        domainEventCount: 4,
       },
     })
 
     await host.shutdown()
-    expect(stub.detachedCount()).toBe(1)
   })
 
-  it('serves outpatient laboratory and functional examination HTTP routes via ModuleHost and emits commit-safe, idempotency-safe typed domain events', async () => {
+  it('serves outpatient laboratory and functional examination HTTP routes via ModuleHost with commit-safe idempotency', async () => {
     const baseBundle = caseBundle({
       gender: 'male',
       index: [{ ...acuteBronchitis, resourceType: 'Condition' }],
@@ -529,28 +494,6 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     temporaryDirectories.push(created.directory)
     runtimes.push(created.runtime)
     const { runtime } = created
-
-    const createdEvents: DiagnosticsRequestCreatedPayload[] = []
-    const statusEvents: DiagnosticsRequestStatusChangedPayload[] = []
-    const acknowledgedEvents: DiagnosticsReportAcknowledgedPayload[] = []
-
-    const unsubCreated = runtime.moduleHost.events.subscribe(
-      DIAGNOSTICS_REQUEST_CREATED_EVENT,
-      (event) => { createdEvents.push(event.payload) },
-    )
-    const unsubStatus = runtime.moduleHost.events.subscribe(
-      DIAGNOSTICS_REQUEST_STATUS_CHANGED_EVENT,
-      (event) => { statusEvents.push(event.payload) },
-    )
-    const unsubAck = runtime.moduleHost.events.subscribe(
-      DIAGNOSTICS_REPORT_ACKNOWLEDGED_EVENT,
-      (event) => { acknowledgedEvents.push(event.payload) },
-    )
-    closeCallbacks.push(() => {
-      unsubCreated()
-      unsubStatus()
-      unsubAck()
-    })
 
     const admin = await signIn(runtime)
     const actorContext = sessionContextSchema.parse(
@@ -667,7 +610,7 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
       }, 'PUT'),
     )).json())
 
-    // Trigger expected-version conflict before issue: must emit ZERO created events
+    // Trigger expected-version conflict before issue: rejected with 409
     const badIssue = await runtime.app.request(
       `/api/his/v1/encounters/${visit.encounterId}/laboratory-request/actions/issue`,
       mutation(visit.doctor, {
@@ -676,7 +619,6 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
       }),
     )
     expect(badIssue.status).toBe(409)
-    expect(createdEvents).toHaveLength(0)
 
     const issueKey = randomUUID()
     const issueInit = {
@@ -692,36 +634,23 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     )
     expect(issuedRes.status, await issuedRes.clone().text()).toBe(200)
     const issuedLab = issueLaboratoryRequestResponseSchema.parse(await issuedRes.json()).data.request
-    expect(createdEvents).toHaveLength(1)
-    expect(createdEvents[0]).toMatchObject({
-      requestId: issuedLab.id,
-      caseId: visit.outpatientCaseId,
-      encounterId: visit.encounterId,
-      kind: 'laboratory',
-      scope: 'outpatient',
-      catalogItemId: labService.id,
-    })
+    expect(issuedLab.catalogItemId).toBe(labService.id)
 
-    // Replay same idempotency key: must NOT emit a duplicate event
+    // Replay same idempotency key returns identical issued request
     const replayRes = await runtime.app.request(
       `/api/his/v1/encounters/${visit.encounterId}/laboratory-request/actions/issue`,
       { ...issueInit, headers: issueHeaders },
     )
     expect(replayRes.status).toBe(200)
-    expect(createdEvents).toHaveLength(1)
+    expect(issueLaboratoryRequestResponseSchema.parse(await replayRes.json()).data.request.id).toBe(issuedLab.id)
 
-    // Pay & dispatch laboratory report -> status_changed events + report acknowledgement + admin correction
+    // Pay & dispatch laboratory report -> report acknowledgement + admin correction
     await payOutpatientInvestigation(runtime, {
       caseId: visit.outpatientCaseId,
       category: 'laboratory',
       chargeItemId: issuedLab.billing!.chargeItemId,
     })
     while (await runtime.dispatcher.dispatchOnce() !== undefined) { /* publish laboratory report */ }
-
-    const labStatusHistory = statusEvents
-      .filter(event => event.requestId === issuedLab.id)
-      .map(event => event.toStatus)
-    expect(labStatusHistory).toContain('reported')
 
     const detailAfterLab = doctorCaseDetailSchema.parse(await (await runtime.app.request(
       `/api/his/v1/doctor/cases/${visit.outpatientCaseId}`,
@@ -743,23 +672,16 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     )
     expect(ackRes.status, await ackRes.clone().text()).toBe(200)
     const ackBody = acknowledgeLaboratoryReportResponseSchema.parse(await ackRes.json())
-    expect(acknowledgedEvents).toHaveLength(1)
-    expect(acknowledgedEvents[0]).toMatchObject({
-      requestId: reportedLab.id,
-      kind: 'laboratory',
-      diagnosticReportId: labReport.diagnosticReportId,
-    })
+    expect(ackBody.data.status).toBe('acknowledged')
 
-    // Idempotent replay of acknowledgement must not duplicate event
+    // Idempotent replay of acknowledgement returns same result
     const ackReplay = await runtime.app.request(
       `/api/his/v1/laboratory-requests/${reportedLab.id}/reports/${labReport.diagnosticReportId}/actions/acknowledge`,
       { ...ackInit, headers: ackHeaders },
     )
     expect(ackReplay.status).toBe(200)
-    expect(acknowledgedEvents).toHaveLength(1)
 
     // Admin report correction (executes directly under administrator role)
-    const statusCountBeforeCorrection = statusEvents.length
     const correctRes = await runtime.app.request(
       `/api/his/v1/laboratory-requests/${reportedLab.id}/reports/${labReport.diagnosticReportId}/actions/correct`,
       mutation(admin, {
@@ -775,12 +697,6 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
       }),
     )
     expect(correctRes.status, await correctRes.clone().text()).toBe(200)
-    expect(statusEvents.length).toBeGreaterThan(statusCountBeforeCorrection)
-    expect(statusEvents.at(-1)).toMatchObject({
-      requestId: reportedLab.id,
-      kind: 'laboratory',
-      toStatus: 'reported',
-    })
 
     // 3. Functional examination: services -> draft -> delete -> re-save -> issue -> dispatch -> acknowledge
     const examCatalogRes = await runtime.app.request(
@@ -834,7 +750,6 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     )
     expect(examIssuedRes.status, await examIssuedRes.clone().text()).toBe(200)
     const issuedExam = issueExaminationRequestResponseSchema.parse(await examIssuedRes.json()).data.request
-    expect(createdEvents.some(event => event.requestId === issuedExam.id && event.kind === 'examination')).toBe(true)
 
     await payOutpatientInvestigation(runtime, {
       caseId: visit.outpatientCaseId,
@@ -860,7 +775,6 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     )
     expect(examAckRes.status, await examAckRes.clone().text()).toBe(200)
     acknowledgeExaminationReportResponseSchema.parse(await examAckRes.json())
-    expect(acknowledgedEvents.some(event => event.requestId === reportedExam.id && event.kind === 'examination')).toBe(true)
   })
 
   it('serves imaging (request + study/pixel-block binary + admin preview) and pathology (request + slide/tile binary + admin preview) routes via ModuleHost', async () => {
@@ -874,13 +788,6 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     })], { persona: true })
     temporaryDirectories.push(imgCreated.directory)
     runtimes.push(imgCreated.runtime)
-
-    const imgEvents: string[] = []
-    const unsubImg = imgCreated.runtime.moduleHost.events.subscribe(
-      DIAGNOSTICS_REQUEST_CREATED_EVENT,
-      (event) => { imgEvents.push(`${event.payload.kind}:${event.payload.requestId}`) },
-    )
-    closeCallbacks.push(unsubImg)
 
     await installSyntheticImagingAssets({
       assetDirectory: imgCreated.assetDirectory,
@@ -953,7 +860,6 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
         input: { expectedDraftVersion: imgDraft.draftVersion },
       }),
     )).json()).data.request
-    expect(imgEvents).toContain(`imaging:${issuedImg.id}`)
 
     await payOutpatientInvestigation(imgCreated.runtime, {
       caseId: imgVisit.outpatientCaseId,
@@ -1006,13 +912,6 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     })], { persona: true })
     temporaryDirectories.push(pathCreated.directory)
     runtimes.push(pathCreated.runtime)
-
-    const pathEvents: string[] = []
-    const unsubPath = pathCreated.runtime.moduleHost.events.subscribe(
-      DIAGNOSTICS_REQUEST_CREATED_EVENT,
-      (event) => { pathEvents.push(`${event.payload.kind}:${event.payload.requestId}`) },
-    )
-    closeCallbacks.push(unsubPath)
 
     await installSyntheticPathologySlides({
       assetDirectory: pathCreated.pathologyAssetDirectory,
@@ -1072,7 +971,6 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
         input: { expectedDraftVersion: pathDraft.draftVersion },
       }),
     )).json()).data.request
-    expect(pathEvents).toContain(`pathology:${issuedPath.id}`)
 
     await payOutpatientInvestigation(pathCreated.runtime, {
       caseId: pathVisit.outpatientCaseId,
@@ -1149,15 +1047,6 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     temporaryDirectories.push(created.directory)
     runtimes.push(created.runtime)
     const { runtime } = created
-
-    const ipCreated: DiagnosticsRequestCreatedPayload[] = []
-    const ipStatus: DiagnosticsRequestStatusChangedPayload[] = []
-    const ipAck: DiagnosticsReportAcknowledgedPayload[] = []
-    closeCallbacks.push(
-      runtime.moduleHost.events.subscribe(DIAGNOSTICS_REQUEST_CREATED_EVENT, e => { ipCreated.push(e.payload) }),
-      runtime.moduleHost.events.subscribe(DIAGNOSTICS_REQUEST_STATUS_CHANGED_EVENT, e => { ipStatus.push(e.payload) }),
-      runtime.moduleHost.events.subscribe(DIAGNOSTICS_REPORT_ACKNOWLEDGED_EVENT, e => { ipAck.push(e.payload) }),
-    )
 
     const admin = await signIn(runtime)
     const context = sessionContextSchema.parse(
@@ -1260,9 +1149,6 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     expect(issueRes.status, await issueRes.clone().text()).toBe(200)
     const issuedState = inpatientInvestigationResponseSchema.parse(await issueRes.json()).data
     const req1 = issuedState.laboratoryRequests[0]!
-    expect(ipCreated.some(event =>
-      event.requestId === req1.id && event.scope === 'inpatient' && event.kind === 'laboratory',
-    )).toBe(true)
 
     // Send -> dispatch -> acknowledge
     const sendRes = await ipReq(nurse, `${admPath}/investigations/send`, {
@@ -1279,7 +1165,6 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     )
     const reportedReq1 = afterReport.laboratoryRequests.find(item => item.id === req1.id)!
     expect(reportedReq1.status).toBe('reported')
-    expect(ipStatus.some(event => event.requestId === req1.id && event.toStatus === 'reported')).toBe(true)
 
     const ackRes = await ipReq(doctor, `${admPath}/investigations/acknowledge`, {
       requestId: reportedReq1.id,
@@ -1290,7 +1175,6 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
       diagnosticReportVersion: reportedReq1.report!.diagnosticReportVersion,
     })
     expect(ackRes.status, await ackRes.clone().text()).toBe(200)
-    expect(ipAck.some(event => event.requestId === reportedReq1.id)).toBe(true)
 
     // Issue second investigation & cancel it
     const issue2Res = await ipReq(doctor, `${admPath}/investigations/issue`, {
@@ -1308,21 +1192,12 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
       taskVersion: req2.taskVersion,
     })
     expect(cancelRes.status, await cancelRes.clone().text()).toBe(200)
-    expect(ipStatus.some(event => event.requestId === req2.id && event.toStatus === 'cancelled')).toBe(true)
 
-    // 2. Inpatient coronary angiography: schedule + dispatch report + GET angiography-reports + domain event
+    // 2. Inpatient coronary angiography: schedule + dispatch report + GET angiography-reports
     const preparedPci = await preparePciPaymentDrgFixture()
     temporaryDirectories.push(preparedPci.directory)
     const pciFixture = await createPciPaymentDrgFixture(preparedPci)
     closeCallbacks.push(() => pciFixture.runtime.close())
-
-    const angioEvents: DiagnosticsAngiographyRecordedPayload[] = []
-    closeCallbacks.push(
-      pciFixture.runtime.moduleHost.events.subscribe(
-        DIAGNOSTICS_ANGIOGRAPHY_RECORDED_EVENT,
-        (event) => { angioEvents.push(event.payload) },
-      ),
-    )
 
     const stay = await pciFixture.preparePciAdmission([])
     const execution = await pciFixture.executeAngiography(stay)
@@ -1338,29 +1213,16 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
       status: 'final',
       targetSite: 'LAD 中段',
     })
-    expect(angioEvents.some(event =>
-      event.procedureId === execution.id
-      && event.status === 'final'
-      && event.reportId === angioBody.reports[0]!.id,
-    )).toBe(true)
 
     // Unauthorized role rejected
     expect((await pciFixture.request('cashier', `${stay.path}/angiography-reports`)).status).toBe(403)
   })
 
-  it('defers diagnostics.angiography.recorded via CommandTransaction.onCommit: emits zero events on rollback, one on commit, and zero duplicates on idempotent replay', async () => {
+  it('enforces transaction atomicity for scheduleInpatientAngiography: zero persisted rows or outbox on rollback, one on commit, and idempotent replay', async () => {
     const prepared = await preparePciPaymentDrgFixture()
     temporaryDirectories.push(prepared.directory)
     const pciFixture = await createPciPaymentDrgFixture(prepared)
     closeCallbacks.push(() => pciFixture.runtime.close())
-
-    const angioEvents: DiagnosticsAngiographyRecordedPayload[] = []
-    closeCallbacks.push(
-      pciFixture.runtime.moduleHost.events.subscribe(
-        DIAGNOSTICS_ANGIOGRAPHY_RECORDED_EVENT,
-        (event) => { angioEvents.push(event.payload) },
-      ),
-    )
 
     const stay = await pciFixture.preparePciAdmission([])
     const procedure = stay.catalog.procedures.find(item => item.coding.code === '88.5500')!
@@ -1393,7 +1255,6 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
       }),
     )
     const startedExecution = started.data.inProgress.find(item => item.requestId === requestId)!
-    expect(angioEvents).toHaveLength(0)
 
     const rawDoctor = sessionContextSchema.parse(
       await (await pciFixture.request('inpatient-doctor', '/api/auth/context')).json(),
@@ -1447,9 +1308,8 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     await new Promise(resolveImmediate => setImmediate(resolveImmediate))
     expect(countReports()).toBe(0)
     expect(countOutbox()).toBe(0)
-    expect(angioEvents).toHaveLength(0)
 
-    // 2. Clean commit -> persisted row + outbox entry + exactly 1 domain event
+    // 2. Clean commit -> persisted row + outbox entry
     const commitKey = `angio-commit-${randomUUID()}`
     const commitInvocation = {
       context: doctorContext,
@@ -1473,22 +1333,15 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     expect(committed.data).toEqual({ scheduled: true })
     expect(countReports()).toBe(1)
     expect(countOutbox()).toBe(1)
-    expect(angioEvents).toHaveLength(1)
-    expect(angioEvents[0]).toMatchObject({
-      admissionId: stay.admissionId,
-      procedureId: startedExecution.id,
-      status: 'processing',
-      version: 1,
-      issuedAt: null,
-    })
 
-    // 3. Idempotent replay with same key -> returns stored response with 0 additional deliveries
+    // 3. Idempotent replay with same key -> returns stored response without re-running handler
     const replayed = commands.execute(commitInvocation, () => {
       throw new Error('Idempotent replay must not re-run command handler')
     })
     await new Promise(resolveImmediate => setImmediate(resolveImmediate))
     expect(replayed.requestId).toBe(committed.requestId)
     expect(replayed.auditId).toBe(committed.auditId)
-    expect(angioEvents).toHaveLength(1)
+    expect(countReports()).toBe(1)
+    expect(countOutbox()).toBe(1)
   })
 })

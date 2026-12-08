@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-> 注：本记录第 1 节关于服务端 16 个模块目录及 `LEGACY_WORLD_IMPORT_ALLOWLIST`（7 条）基线的表述，已由[拆出 L2 `clinical-evidence` 模块、临床提示卡并入 `cds`、平台路由迁出 `/api/sim/v1` 与 26 个过渡例外清零](2026-12-08-clinical-evidence-extraction-and-zero-transition-exceptions.md)演进并部分取代（现行 `CLINMESH_MODULE_CATALOG` 为 17 个模块，`LEGACY_WORLD_IMPORT_ALLOWLIST` 已进一步收紧至 4 条；本记录确立的四组 L0 内核原语及三阶段装配契约继续有效）。
+> 注：本记录第 1 节关于服务端 16 个模块目录及 `LEGACY_WORLD_IMPORT_ALLOWLIST`（7 条）基线的表述，已由[拆出 L2 `clinical-evidence` 模块、临床提示卡并入 `cds`、平台路由迁出 `/api/sim/v1` 与 26 个过渡例外清零](2026-12-08-clinical-evidence-extraction-and-zero-transition-exceptions.md)演进并部分取代（`CLINMESH_MODULE_CATALOG` 扩展至 17 个模块，白名单收紧至 4 条），并进一步由[全量 17 模块自装配、组合层与零订阅事件总线退役、切片重载与操作面收缩](2026-12-08-full-module-self-assembly-and-slice-runtime.md)完成全量 17 模块自装配、`composition/` 与 `DomainEventBus` 退役、`LEGACY_WORLD_IMPORT_ALLOWLIST` 清零（0 条）以及 `createClinMeshRuntime` 显式切片重载与操作面收缩（本记录确立的四组 L0 内核原语及三阶段装配契约继续有效）。
 
 在[模块化单体垂直边界、单库表所有权与双轨包加载装配架构](2026-12-01-modular-monolith-boundaries-and-package-loading.md)与[模块目录单一真相源、幽灵依赖清理与跨模块／跨世界棘轮门禁](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)确立双层边界与双棘轮门禁后，服务端 L0 内核仍存在四项跨模块结构性耦合：
 

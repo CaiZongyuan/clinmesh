@@ -21,8 +21,10 @@ import {
 import {
   getHisOperation,
   hisOperationCatalog,
+  isHisOperationEnabled,
   type HisOperationDefinition,
 } from '@clinmesh/contracts/his-operations'
+import type { ContractModuleId, WorldMode } from '@clinmesh/contracts/runtime-assembly'
 import type {
   AgentUiBridgeAction,
   AgentUiBridgeRequest,
@@ -967,6 +969,10 @@ export interface HisToolsBundleOptions {
   readonly isCodeExecutionEnabled?: (workspaceId: string) => boolean
   readonly devReflection?: DevReflectionRuntime
   readonly scopeResolver?: AgentScopeResolverPort | undefined
+  readonly enabledModules?: readonly ContractModuleId[] | ReadonlySet<ContractModuleId> | undefined
+  readonly worldMode?: WorldMode | undefined
+  readonly getEnabledModules?: (() => readonly ContractModuleId[] | ReadonlySet<ContractModuleId> | undefined) | undefined
+  readonly getWorldMode?: (() => WorldMode | undefined) | undefined
 }
 
 export interface ExecuteHisOperationOptions {
@@ -1066,6 +1072,35 @@ function assertBoundPatientScope(
 export function createProductionHisToolsBundle(
   options: HisToolsBundleOptions,
 ): ProductionHisToolsBundle {
+  const resolveAssemblyFilter = () => {
+    const enabledModules = options.getEnabledModules?.() ?? options.enabledModules
+    const worldMode = options.getWorldMode?.() ?? options.worldMode
+    return { enabledModules, worldMode }
+  }
+
+  const matchesAssemblyFilter = (
+    op: HisOperationDefinition,
+    filter: {
+      readonly enabledModules: readonly ContractModuleId[] | ReadonlySet<ContractModuleId> | undefined
+      readonly worldMode: WorldMode | undefined
+    },
+  ): boolean => {
+    if (filter.enabledModules !== undefined) {
+      return isHisOperationEnabled(op, {
+        enabledModules: filter.enabledModules,
+        ...(filter.worldMode === undefined ? {} : { worldMode: filter.worldMode }),
+      })
+    }
+    if (filter.worldMode !== undefined) {
+      return (op.worlds as readonly string[]).includes(filter.worldMode)
+    }
+    return true
+  }
+
+  const isOperationActive = (op: HisOperationDefinition): boolean => (
+    matchesAssemblyFilter(op, resolveAssemblyFilter())
+  )
+
   const executeHisOperation = async (
     conversationId: number,
     operationId: string,
@@ -1081,6 +1116,9 @@ export function createProductionHisToolsBundle(
       throw new Error(formatAuthContextExpiredError())
     }
     const op = getHisOperation(operationId)
+    if (!isOperationActive(op)) {
+      throw new Error(`MODULE_DISABLED: 操作 ${op.id} 所属模块 "${op.ownerModule}" 当前未启用，不可调用。`)
+    }
     const input = op.input.parse(rawArgs ?? {}) as Record<string, unknown>
     try {
       assertBoundPatientScope(options.scopeResolver, auth, operationId, input)
@@ -1387,8 +1425,11 @@ export function createProductionHisToolsBundle(
     return details
   }
 
-  // Blacklist-first: exclude ONLY hard-blacklisted auth/agent ops; everything else in catalog is exposed
-  const exposableOps = hisOperationCatalog.filter(op => !isHardBlacklistedHisOperation(op))
+  // Blacklist-first: exclude hard-blacklisted auth/agent ops and operations whose owning module is disabled
+  const exposableOps = hisOperationCatalog.filter(op => (
+    !isHardBlacklistedHisOperation(op)
+    && matchesAssemblyFilter(op, { enabledModules: options.enabledModules, worldMode: options.worldMode })
+  ))
 
   const buckets: Record<string, ToolRegistration[]> = {
     clinical_case: [],
@@ -1398,6 +1439,7 @@ export function createProductionHisToolsBundle(
     finance: [],
   }
   const toolsByRole = new Map<string, ToolRegistration[]>()
+  const toolNameToOp = new Map<string, HisOperationDefinition>()
   const allCatalogTools: ToolRegistration[] = []
 
   const nsMeta: Record<string, { desc: string; instructions: string }> = {
@@ -1428,6 +1470,7 @@ export function createProductionHisToolsBundle(
     const schema = sanitizeJsonSchema(op.input)
     const needsApproval = requiresClinicianApproval(op)
     const toolName = hisOpToToolName(op.id)
+    toolNameToOp.set(toolName, op)
 
     type ApprovalCheckpoint = {
       approvalId: string
@@ -1787,8 +1830,11 @@ export function createProductionHisToolsBundle(
       execute: async (_raw, api) => {
         const auth = options.getAuthContext(api.conversationId)
         const codeExecutionEnabled = auth !== undefined && (options.isCodeExecutionEnabled?.(auth.workspaceId) ?? false)
+        const assemblyFilter = resolveAssemblyFilter()
         const manifest = buildRoleAgentCapabilitiesManifest(auth?.roleCode ?? 'outpatient-doctor', {
           codeExecutionEnabled,
+          ...(assemblyFilter.enabledModules === undefined ? {} : { enabledModules: assemblyFilter.enabledModules }),
+          ...(assemblyFilter.worldMode === undefined ? {} : { worldMode: assemblyFilter.worldMode }),
         })
         return {
           output: [{ type: 'text', text: JSON.stringify(manifest) }],
@@ -2848,7 +2894,15 @@ export function createProductionHisToolsBundle(
     allCatalogTools,
     macroTools,
     uiBridgeTools,
-    getRoleAllowedHisTools: (roleCode: string) => toolsByRole.get(roleCode) ?? [],
+    getRoleAllowedHisTools: (roleCode: string) => {
+      const roleTools = toolsByRole.get(roleCode) ?? []
+      const filter = resolveAssemblyFilter()
+      if (filter.enabledModules === undefined && filter.worldMode === undefined) return roleTools
+      return roleTools.filter(tool => {
+        const op = toolNameToOp.get(tool.name)
+        return op === undefined || matchesAssemblyFilter(op, filter)
+      })
+    },
     executeHisOperation,
   }
 }

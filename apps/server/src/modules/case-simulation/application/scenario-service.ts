@@ -18,7 +18,6 @@ import {
   type ClinMeshDatabase,
   type CommandResponse,
   type CommandTransaction,
-  type DomainEventBus,
   type EpochClockState,
   type FhirRepository,
 } from '../../../kernel/index.ts'
@@ -42,11 +41,7 @@ import {
   ScenarioRepository,
   type ScenarioDefinitionRecord,
 } from '../infra/scenario-repository.ts'
-import {
-  SCENARIO_EPOCH_RESET_EVENT,
-  SCENARIO_INSTALLED_EVENT,
-  type ScenarioState,
-} from '../ports.ts'
+import type { ScenarioState } from '../ports.ts'
 
 export { ScenarioError, type ScenarioState }
 
@@ -340,7 +335,6 @@ export class ScenarioService {
   readonly #workspaceRepo: WorkspaceRepository
   readonly #referenceReleaseId: string | undefined
   readonly #replaySyntheticCases: ((input: ReplaySyntheticCasesInput) => void) | undefined
-  #eventBus: DomainEventBus | undefined
 
   constructor(
     database: ClinMeshDatabase,
@@ -383,14 +377,6 @@ export class ScenarioService {
           ),
         }
     this.#replaySyntheticCases = options.replaySyntheticCases
-  }
-
-  attachEventBus(eventBus: DomainEventBus): void {
-    this.#eventBus = eventBus
-  }
-
-  detachEventBus(): void {
-    this.#eventBus = undefined
   }
 
   #resolveBaselineForNewEpoch(workspaceId: string): HospitalBaseline {
@@ -520,7 +506,6 @@ export class ScenarioService {
     idempotencyKey: string
     scenarioRunId: string
   }): CommandResponse<ScenarioState> {
-    let emitted = false
     const response = this.#commands.execute({
       context: input.context,
       contextRequirement: 'current',
@@ -562,7 +547,6 @@ export class ScenarioService {
           transaction,
         })
       }
-      emitted = true
       return transition
     })
     this.#hospitalCatalog?.bindEpochPack({
@@ -571,19 +555,6 @@ export class ScenarioService {
       activatedBy: input.context.actorId,
       ...(this.#referenceReleaseId === undefined ? {} : { referenceReleaseId: this.#referenceReleaseId }),
     })
-    if (emitted && this.#eventBus !== undefined) {
-      void this.#eventBus.emit(SCENARIO_EPOCH_RESET_EVENT, {
-        workspaceId: input.context.workspaceId,
-        fromEpoch: input.context.epoch,
-        toEpoch: response.data.epoch,
-        scenarioRunId: response.data.scenarioRunId,
-        scenarioId: response.data.scenarioId,
-        clearPatientLibrary: input.clearPatientLibrary === true,
-      }, {
-        metadata: { workspaceId: input.context.workspaceId, epoch: response.data.epoch },
-        isolateErrors: true,
-      })
-    }
     return response
   }
 
@@ -592,7 +563,6 @@ export class ScenarioService {
     idempotencyKey: string
     kind: keyof typeof installableScenarioBlueprints
   }): CommandResponse<ScenarioState> {
-    let emitted = false
     const response = this.#commands.execute({
       context: input.context,
       contextRequirement: 'current',
@@ -606,7 +576,6 @@ export class ScenarioService {
       if (input.context.roleCode !== 'administrator') {
         throw new ScenarioError('ROLE_NOT_ALLOWED', 'Only an administrator can install a Scenario')
       }
-      emitted = true
       return this.#transitionEpoch(input.context, installableScenarioBlueprints[input.kind])
     })
     this.#hospitalCatalog?.bindEpochPack({
@@ -615,19 +584,6 @@ export class ScenarioService {
       activatedBy: input.context.actorId,
       ...(this.#referenceReleaseId === undefined ? {} : { referenceReleaseId: this.#referenceReleaseId }),
     })
-    if (emitted && this.#eventBus !== undefined) {
-      void this.#eventBus.emit(SCENARIO_INSTALLED_EVENT, {
-        workspaceId: input.context.workspaceId,
-        fromEpoch: input.context.epoch,
-        toEpoch: response.data.epoch,
-        scenarioRunId: response.data.scenarioRunId,
-        scenarioId: response.data.scenarioId,
-        kind: input.kind,
-      }, {
-        metadata: { workspaceId: input.context.workspaceId, epoch: response.data.epoch },
-        isolateErrors: true,
-      })
-    }
     return response
   }
 

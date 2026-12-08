@@ -79,7 +79,7 @@ UK Biobank 的内容包括实际采集的检查结果、住院诊断、既往操
 
 | 项目 | 本地资料或核对问题 | UKB 公开证据 | 应采取的动作 |
 | --- | --- | --- | --- |
-| 肌酐 | [PCI 底稿](../../apps/server/src/modules/case-simulation/domain/pci-data.ts)的合成基线为 0.9 mg/dL，编码 2160-0 明确为质量浓度 | [30700](https://biobank.ndph.ox.ac.uk/showcase/field.cgi?id=30700)使用 umol/L，中位数 70.5，P10 为 54.9、P90 为 91.1；Notes 为 AU5800 酶法测量 | 先核实语义与换算规则；单位对齐前不直接比较 0.9 与 70.5。本次只确认单位差异，未完成换算规则的一手核验。 |
+| 肌酐 | [PCI 底稿](../../apps/server/src/modules/inpatient/domain/pci-data.ts)的合成基线为 0.9 mg/dL，编码 2160-0 明确为质量浓度 | [30700](https://biobank.ndph.ox.ac.uk/showcase/field.cgi?id=30700)使用 umol/L，中位数 70.5，P10 为 54.9、P90 为 91.1；Notes 为 AU5800 酶法测量 | 先核实语义与换算规则；单位对齐前不直接比较 0.9 与 70.5。本次只确认单位差异，未完成换算规则的一手核验。 |
 | 糖化血红蛋白 | [既有示例配置](../../apps/server/src/modules/hospital-catalog/infra/default-hospital-pack-accessors.ts)使用 %；这不代表当前每项已发布服务都用同一单位 | [30750](https://biobank.ndph.ox.ac.uk/showcase/field.cgi?id=30750)使用 mmol/mol，Notes 为 Bio-Rad VARIANT II Turbo 的 HPLC 测量 | 标记待单位对齐；不能直接把项目中的百分数与 UKB 数字比较。 |
 | 血糖 | 需要明确本地结果属于空腹还是随机测量 | [30740](https://biobank.ndph.ox.ac.uk/showcase/field.cgi?id=30740)使用 mmol/L，Notes 为己糖激酶法；所查字段页未声明空腹或禁食时长 | 记录采样条件尚不足，不能把该汇总直接标作空腹血糖参考。 |
 | LDL 胆固醇 | 本地结果须确认是直接测定还是计算结果 | [30780](https://biobank.ndph.ox.ac.uk/showcase/field.cgi?id=30780)为 LDL direct，单位 mmol/L，Notes 为 AU5800 enzymatic protective selection analysis | 记录直接测定的语义；本地采用计算 LDL 时需另行确认可比性，不能只凭中文名称相近判为同一测量。 |

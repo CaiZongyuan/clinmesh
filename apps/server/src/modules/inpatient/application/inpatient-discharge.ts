@@ -14,7 +14,6 @@ import { z } from 'zod'
 import type { ActorContext, CommandEffect } from '../../../kernel/index.ts'
 import { InpatientError } from '../domain/inpatient-error.ts'
 import { dischargeActionTransition } from '../domain/inpatient-rules.ts'
-import { INPATIENT_DISCHARGE_SETTLED_EVENT } from '../ports.ts'
 import type { InpatientSurgeryService } from './inpatient-surgery.ts'
 import type { InpatientTransfersService } from './inpatient-transfers.ts'
 import type { InpatientUnitContext } from './inpatient-unit-context.ts'
@@ -276,16 +275,7 @@ export class InpatientDischargeService {
 
   settle(context: ActorContext, raw: unknown, idempotencyKey: string) {
     const input = inpatientSettleInputSchema.parse(raw)
-    let settledPayload: {
-      admissionId: string
-      settlementId: string
-      chargesFen: number
-      depositFen: number
-      balanceFen: number
-      settledAt: string
-    } | undefined
-
-    const response = this.#unit.commands.execute({
+    return this.#unit.commands.execute({
       context,
       input,
       idempotencyKey,
@@ -342,20 +332,7 @@ export class InpatientDischargeService {
         { kind: 'updated', reference: `Account/${input.admissionId}`, versionId: updatedAccount.meta!.versionId! },
         { kind: 'updated', reference: `Encounter/${input.admissionId}`, versionId: updatedEncounter.meta!.versionId! },
       )
-      settledPayload = {
-        admissionId: input.admissionId,
-        settlementId: id,
-        chargesFen: preview.chargesFen,
-        depositFen: preview.depositFen,
-        balanceFen: preview.balanceFen,
-        settledAt: now,
-      }
       return { data: this.snapshot(context, input.admissionId), effects }
     })
-
-    if (settledPayload !== undefined) {
-      this.#unit.events.publish(INPATIENT_DISCHARGE_SETTLED_EVENT, settledPayload, context)
-    }
-    return response
   }
 }

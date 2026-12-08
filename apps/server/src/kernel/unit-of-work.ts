@@ -270,7 +270,7 @@ export class PortRegistry {
 
   register<T>(
     token: PortToken<T>,
-    implementation: T,
+    implementation: NoInfer<T>,
     options: { providerModuleId?: string } = {},
   ): void {
     if (this.#entries.has(token.id)) {

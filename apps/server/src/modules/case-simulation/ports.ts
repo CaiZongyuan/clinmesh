@@ -41,15 +41,13 @@ import type {
   SyntheticSourceHistoryGroupList,
   SyntheticSourceResourceDetail,
 } from '@clinmesh/contracts/scenario'
-import { z } from 'zod'
+import type { z } from 'zod'
 import type { JsonChatCompletionsProvider } from '../../infrastructure/ai/openai-chat-completions.ts'
 import {
   createPortToken,
-  defineDomainEvent,
   type ActorContext,
   type CommandResponse,
   type CommandTransaction,
-  type DomainEventBus,
   type OutboxHandlerInput,
   type OutboxHandlerResult,
 } from '../../kernel/index.ts'
@@ -137,64 +135,7 @@ export interface ScenarioState {
   workspaceId: string
 }
 
-// ── Typed Domain Events ─────────────────────────────────────────────────────
-
-export const scenarioEpochResetPayloadSchema = z.object({
-  workspaceId: z.string().min(1),
-  fromEpoch: z.string().min(1),
-  toEpoch: z.string().min(1),
-  scenarioRunId: z.string().min(1),
-  scenarioId: z.string().min(1),
-  clearPatientLibrary: z.boolean(),
-}).strict()
-
-export const scenarioInstalledPayloadSchema = z.object({
-  workspaceId: z.string().min(1),
-  fromEpoch: z.string().min(1),
-  toEpoch: z.string().min(1),
-  scenarioRunId: z.string().min(1),
-  scenarioId: z.string().min(1),
-  kind: z.enum(['candidate', 'density']),
-}).strict()
-
-export const syntheticCaseStartedPayloadSchema = z.object({
-  workspaceId: z.string().min(1),
-  epoch: z.string().min(1),
-  syntheticCaseId: z.string().min(1),
-  visitKind: z.enum(['outpatient', 'inpatient']),
-  patientId: z.string().min(1),
-  encounterId: z.string().min(1),
-}).strict()
-
-export type ScenarioEpochResetPayload = z.infer<typeof scenarioEpochResetPayloadSchema>
-export type ScenarioInstalledPayload = z.infer<typeof scenarioInstalledPayloadSchema>
-export type SyntheticCaseStartedPayload = z.infer<typeof syntheticCaseStartedPayloadSchema>
-
-export const SCENARIO_EPOCH_RESET_EVENT = defineDomainEvent(
-  'case-simulation.scenario.reset',
-  scenarioEpochResetPayloadSchema,
-  { producerModuleId: 'case-simulation' },
-)
-
-export const SCENARIO_INSTALLED_EVENT = defineDomainEvent(
-  'case-simulation.scenario.installed',
-  scenarioInstalledPayloadSchema,
-  { producerModuleId: 'case-simulation' },
-)
-
-export const SYNTHETIC_CASE_STARTED_EVENT = defineDomainEvent(
-  'case-simulation.synthetic-case.started',
-  syntheticCaseStartedPayloadSchema,
-  { producerModuleId: 'case-simulation' },
-)
-
-export const CASE_SIMULATION_DOMAIN_EVENTS = [
-  SCENARIO_EPOCH_RESET_EVENT,
-  SCENARIO_INSTALLED_EVENT,
-  SYNTHETIC_CASE_STARTED_EVENT,
-] as const
-
-// ── Narrow Injected AI / Model Governance Port (bridged until M4b) ──────────
+// ── Narrow Injected AI / Model Governance Port ──────────────────────────────
 
 export interface CaseSimulationAiPort {
   readonly chatCompletions?: JsonChatCompletionsProvider | undefined
@@ -218,9 +159,6 @@ export interface CaseSimulationAiPort {
 // ── Public CaseSimulationPort ───────────────────────────────────────────────
 
 export interface CaseSimulationPort {
-  attachEventBus(eventBus: DomainEventBus): void
-  detachEventBus(): void
-
   // Scenario lifecycle & virtual time
   ensureInitialEpoch(input: {
     epoch: string

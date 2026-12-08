@@ -13,17 +13,18 @@ import type {
   listIdentityQuarantineQuerySchema,
 } from '@clinmesh/contracts/local-source-ingestion'
 import type { z } from 'zod'
-import type { ActorContext } from '../../../kernel/index.ts'
-import { ClinicalFactLedgerError } from '../domain/errors.ts'
+import { ModuleDisabledError, type ActorContext } from '../../../kernel/index.ts'
 import type {
   ClinicalEvidenceFactQueryFilter,
   ClinicalEvidenceInpatientHost,
   ClinicalEvidencePort,
   DiseasePackExamScorerPort,
+  DiseasePackGoldenBaselineProvider,
   ExternalEvidenceSourcePort,
   ExternalVisibleHistoryReader,
   InpatientSubjectResolverPort,
   OutpatientSubjectResolverPort,
+  PrivateClinicalOperator,
 } from '../ports.ts'
 import type { ClinicalFactLedgerService } from './clinical-fact-ledger-service.ts'
 import type { DiseasePackExamService } from './disease-pack-exam-service.ts'
@@ -41,6 +42,7 @@ export interface ClinicalEvidenceServiceOptions {
   readonly knowledgeSemantics: KnowledgeSemanticService
   readonly externalEvidenceSource: ExternalEvidenceSourcePort
   readonly inpatientHost?: ClinicalEvidenceInpatientHost | undefined
+  readonly privateOperators?: readonly PrivateClinicalOperator[] | undefined
 }
 
 /**
@@ -55,6 +57,7 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
   readonly knowledgePipeline: KnowledgePipelineService
   readonly knowledgeSemantics: KnowledgeSemanticService
   readonly externalEvidenceSource: ExternalEvidenceSourcePort
+  readonly privateOperators: readonly PrivateClinicalOperator[]
   #inpatientHost: ClinicalEvidenceInpatientHost | undefined
 
   constructor(options: ClinicalEvidenceServiceOptions) {
@@ -65,6 +68,7 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
     this.knowledgePipeline = options.knowledgePipeline
     this.knowledgeSemantics = options.knowledgeSemantics
     this.externalEvidenceSource = options.externalEvidenceSource
+    this.privateOperators = Object.freeze([...(options.privateOperators ?? [])])
     this.#inpatientHost = options.inpatientHost
   }
 
@@ -74,10 +78,10 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
 
   #requireInpatientHost(): ClinicalEvidenceInpatientHost {
     if (this.#inpatientHost === undefined) {
-      throw new ClinicalFactLedgerError(
-        'INPATIENT_MODULE_UNAVAILABLE',
-        '住院模块未挂载，无法访问住院临床证据视图',
-        503,
+      throw new ModuleDisabledError(
+        'clinical-evidence.inpatientHost',
+        'inpatient',
+        '模块 "inpatient" 未启用，无法访问住院临床证据视图',
       )
     }
     return this.#inpatientHost
@@ -100,6 +104,10 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
 
   attachExamScorer(scorer: DiseasePackExamScorerPort | undefined): void {
     this.diseasePackExam.attachExamScorer(scorer)
+  }
+
+  attachBaselineProvider(provider: DiseasePackGoldenBaselineProvider | undefined): void {
+    this.diseasePackExam.attachBaselineProvider(provider)
   }
 
   verifyStartupActivePacks(): { readonly demotedPackIds: readonly string[]; readonly verifiedPackIds: readonly string[] } {

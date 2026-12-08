@@ -38,15 +38,12 @@ import {
   inpatientSurgeryResponseSchema,
   inpatientSurgerySchema,
 } from '@clinmesh/contracts/inpatient-surgery'
-import {
-  assertBoundPatientScopeForOperation,
-  resolveAuthoritativeSessionScope,
-} from '../src/composition/agent-scope-resolver.ts'
 import { createDevReflectionRuntime } from '../src/modules/agent-runtime/application/agent-dev-reflection.ts'
 import {
   APPROVAL_SUMMARY_MAP,
   APPROVAL_TITLE_MAP,
   canonicalIdempotencyInputHash,
+  createAgentScopeResolverFromPorts,
   createProductionHisToolsBundle,
   deriveDeterministicIdempotencyKey,
   formatApprovalSummary,
@@ -55,6 +52,39 @@ import {
   stripDynamicVersionFields,
   type EphemeralHisAuthContext,
 } from '../src/modules/agent-runtime/index.ts'
+import { BILLING_SCOPE_LOOKUP_PORT } from '../src/modules/billing/index.ts'
+import { DIAGNOSTICS_SCOPE_LOOKUP_PORT } from '../src/modules/diagnostics/index.ts'
+import { INPATIENT_SCOPE_LOOKUP_PORT } from '../src/modules/inpatient/index.ts'
+import { OUTPATIENT_SCOPE_LOOKUP_PORT } from '../src/modules/outpatient/index.ts'
+import { PHARMACY_SCOPE_LOOKUP_PORT } from '../src/modules/pharmacy/index.ts'
+
+function buildTestScopeResolver(runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>) {
+  return createAgentScopeResolverFromPorts({
+    fhir: runtime.fhir,
+    commands: runtime.commands,
+    getOutpatient: () => runtime.moduleHost.ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT),
+    getInpatient: () => runtime.moduleHost.ports.tryResolve(INPATIENT_SCOPE_LOOKUP_PORT),
+    getDiagnostics: () => runtime.moduleHost.ports.tryResolve(DIAGNOSTICS_SCOPE_LOOKUP_PORT),
+    getPharmacy: () => runtime.moduleHost.ports.tryResolve(PHARMACY_SCOPE_LOOKUP_PORT),
+    getBilling: () => runtime.moduleHost.ports.tryResolve(BILLING_SCOPE_LOOKUP_PORT),
+  })
+}
+
+function resolveAuthoritativeSessionScope(
+  runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>,
+  input: Parameters<ReturnType<typeof createAgentScopeResolverFromPorts>['resolveAuthoritativeSessionScope']>[0],
+) {
+  return buildTestScopeResolver(runtime).resolveAuthoritativeSessionScope(input)
+}
+
+function assertBoundPatientScopeForOperation(
+  runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>,
+  auth: EphemeralHisAuthContext,
+  operationId: string | undefined,
+  rawArgs: unknown,
+): void {
+  buildTestScopeResolver(runtime).assertBoundPatientScopeForOperation(auth, operationId, rawArgs)
+}
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import type { CustomMockResponder } from '../src/infrastructure/agents/byok-provider-resolver.ts'
 import type { JsonChatCompletionsProvider } from '../src/infrastructure/ai/openai-chat-completions.ts'
@@ -2364,7 +2394,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       encounterId: null,
       patientId: null,
     }
-    expect(resolveAuthoritativeSessionScope(runtime.database, {
+    expect(resolveAuthoritativeSessionScope(runtime, {
       workspaceId: 'workspace-demo',
       epoch: 'epoch-1',
       caseId: visitA.outpatientCaseId,
@@ -2376,13 +2406,13 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       patientId: patientA,
     })
     expect(() => assertBoundPatientScopeForOperation(
-      runtime.database,
+      runtime,
       partialAuthA,
       'patient.get',
       { patientId: patientB },
     )).toThrow(/AGENT_SCOPE_CONFLICT/)
     expect(() => assertBoundPatientScopeForOperation(
-      runtime.database,
+      runtime,
       partialAuthA,
       'encounter.consultation.get',
       { encounterId: visitB.encounterId },
@@ -2396,7 +2426,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       ['inpatient.admission.list', {}],
     ] as const) {
       expect(
-        () => assertBoundPatientScopeForOperation(runtime.database, partialAuthA, opId, args),
+        () => assertBoundPatientScopeForOperation(runtime, partialAuthA, opId, args),
         `Expected AGENT_SCOPE_CONFLICT for ${opId}`,
       ).toThrow(/AGENT_SCOPE_CONFLICT/)
     }
@@ -2520,13 +2550,13 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       ['pathology-report.correct', { requestId: 'req-pat-b-1' }],
     ] as const) {
       expect(
-        () => assertBoundPatientScopeForOperation(runtime.database, partialAuthA, opId, args),
+        () => assertBoundPatientScopeForOperation(runtime, partialAuthA, opId, args),
         `Expected AGENT_SCOPE_CONFLICT for clinical op ${opId}`,
       ).toThrow(/AGENT_SCOPE_CONFLICT/)
     }
     // Same-patient lab request IS allowed
     expect(() => assertBoundPatientScopeForOperation(
-      runtime.database,
+      runtime,
       partialAuthA,
       'laboratory-request.cancel',
       { requestId: 'req-pat-a-1' },
@@ -2549,13 +2579,13 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       ['refund.recover', { refundId: 'ref-pat-b-1', chargeItemId: 'ci-pat-b-1' }],
     ] as const) {
       expect(
-        () => assertBoundPatientScopeForOperation(runtime.database, partialAuthA, opId, args),
+        () => assertBoundPatientScopeForOperation(runtime, partialAuthA, opId, args),
         `Expected AGENT_SCOPE_CONFLICT for billing/insurance/refund op ${opId}`,
       ).toThrow(/AGENT_SCOPE_CONFLICT/)
     }
     // Same-patient insurance lookup IS allowed
     expect(() => assertBoundPatientScopeForOperation(
-      runtime.database,
+      runtime,
       partialAuthA,
       'insurance.get',
       { kind: 'outpatient', id: visitA.outpatientCaseId },
@@ -2573,18 +2603,18 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       ['fhir.resource.search', { resourceType: 'Patient', parameters: { name: '张' } }],
     ] as const) {
       expect(
-        () => assertBoundPatientScopeForOperation(runtime.database, partialAuthA, opId, args),
+        () => assertBoundPatientScopeForOperation(runtime, partialAuthA, opId, args),
         `Expected AGENT_SCOPE_CONFLICT for FHIR op ${opId}`,
       ).toThrow(/AGENT_SCOPE_CONFLICT/)
     }
     expect(() => assertBoundPatientScopeForOperation(
-      runtime.database,
+      runtime,
       partialAuthA,
       'fhir.resource.read',
       { resourceType: 'Patient', resourceId: patientA },
     )).not.toThrow()
     expect(() => assertBoundPatientScopeForOperation(
-      runtime.database,
+      runtime,
       partialAuthA,
       'fhir.resource.search',
       { resourceType: 'Observation', parameters: { patient: patientA } },
@@ -2592,7 +2622,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
 
     // 34th sub-resource op: command.receipt.get belonging to patientB MUST fail closed
     expect(() => assertBoundPatientScopeForOperation(
-      runtime.database,
+      runtime,
       partialAuthA,
       'command.receipt.get',
       { operationId: 'doctor.case.get', idempotencyKey: 'idem-pat-b-1' },
@@ -2606,12 +2636,12 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       ['doctor.completed-cases.list', { patientId: patientB }],
     ] as const) {
       expect(
-        () => assertBoundPatientScopeForOperation(runtime.database, partialAuthA, opId, args),
+        () => assertBoundPatientScopeForOperation(runtime, partialAuthA, opId, args),
         `Expected AGENT_SCOPE_CONFLICT for ${opId}`,
       ).toThrow(/AGENT_SCOPE_CONFLICT/)
     }
     expect(() => assertBoundPatientScopeForOperation(
-      runtime.database,
+      runtime,
       partialAuthA,
       'doctor.completed-cases.list',
       { patientId: patientA },
@@ -2662,31 +2692,31 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       patientId: patientA,
     }
     expect(() => assertBoundPatientScopeForOperation(
-      runtime.database,
+      runtime,
       inpatientAuthA,
       'laboratory-request.cancel',
       { requestId: 'req-inp-a-1' },
     )).not.toThrow()
     expect(() => assertBoundPatientScopeForOperation(
-      runtime.database,
+      runtime,
       inpatientAuthA,
       'imaging-report.acknowledge',
       { requestId: 'req-inp-a-1' },
     )).not.toThrow()
     expect(() => assertBoundPatientScopeForOperation(
-      runtime.database,
+      runtime,
       inpatientAuthA,
       'service.complete',
       { serviceRequestId: 'sr-inp-a-1' },
     )).not.toThrow()
     expect(() => assertBoundPatientScopeForOperation(
-      runtime.database,
+      runtime,
       inpatientAuthA,
       'laboratory-request.cancel',
       { requestId: 'req-inp-b-1' },
     )).toThrow(/AGENT_SCOPE_CONFLICT/)
     expect(() => assertBoundPatientScopeForOperation(
-      runtime.database,
+      runtime,
       inpatientAuthA,
       'service.complete',
       { serviceRequestId: 'sr-inp-b-1' },

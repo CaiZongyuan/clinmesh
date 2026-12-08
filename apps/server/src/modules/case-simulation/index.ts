@@ -1,7 +1,6 @@
 export {
   AuthoredCasePackCompileError,
   AuthoredCasePackError,
-  CASE_SIMULATION_DOMAIN_EVENTS,
   CASE_SIMULATION_PORT,
   GoldenCaseCompileError,
   ImagingPreparationError,
@@ -12,17 +11,11 @@ export {
   PatientPersonaError,
   PatientPersonaLeakError,
   PciCaseSourceError,
-  SCENARIO_EPOCH_RESET_EVENT,
-  SCENARIO_INSTALLED_EVENT,
-  SYNTHETIC_CASE_STARTED_EVENT,
   ScenarioDataError,
   ScenarioError,
   SyntheaIndexCaseError,
   SyntheaIndexCaseReferenceError,
   SyntheticCaseVisitError,
-  scenarioEpochResetPayloadSchema,
-  scenarioInstalledPayloadSchema,
-  syntheticCaseStartedPayloadSchema,
   type CaseSimulationAiPort,
   type CaseSimulationPort,
   type ImagingPreparationErrorCode,
@@ -32,11 +25,8 @@ export {
   type PathologyResultUnavailableReason,
   type PatientPersonaErrorCode,
   type ScenarioDataErrorCode,
-  type ScenarioEpochResetPayload,
   type ScenarioErrorCode,
-  type ScenarioInstalledPayload,
   type ScenarioState,
-  type SyntheticCaseStartedPayload,
   type SyntheticCaseVisitErrorCode,
 } from './ports.ts'
 
@@ -110,14 +100,14 @@ export {
   PCI_CASE_SOURCE_PACKAGE,
   buildFixedPciCaseSource,
 } from './domain/pci-case-source.ts'
-export { pciDataPackage } from './domain/pci-data.ts'
-export { pciPatientPersonaTemplate } from './domain/pci-patient-persona.ts'
 export {
+  pciDataPackage,
   pciEquivalentGroups,
   pciSelectionAlternatives,
   pciSelectionEvidence,
   pciSelectionEvidencePackage,
-} from './domain/pci-selection-evidence.ts'
+} from '../inpatient/index.ts'
+export { pciPatientPersonaTemplate } from './domain/pci-patient-persona.ts'
 export {
   authoredAngiographyTruthSchema,
   authoredAngiographyVesselSchema,

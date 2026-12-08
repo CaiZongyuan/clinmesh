@@ -4,38 +4,23 @@ import { dirname, join, resolve } from 'node:path'
 import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
 import type { ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import type { ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
-import { z } from 'zod'
+import type { Hono } from 'hono'
 import { createApp } from './app.ts'
-import { createAgentScopeResolver } from './composition/agent-scope-resolver.ts'
-import {
-  createDrgAuxiliaryTaskAdapter,
-  createDrgInpatientContextAdapter,
-  createDrgModelExecutionOptions,
-  createDrgRuntimeContextAdapter,
-} from './composition/billing-context-adapter.ts'
-import { createDiagnosticsExternalResolversAdapter } from './composition/diagnostics-context-adapter.ts'
-import { InpatientInsuranceSource } from './composition/inpatient-insurance-source.ts'
-import { InpatientService } from './composition/inpatient-service.ts'
-import { WorkflowService } from './composition/workflow-service.ts'
-import { ClinMeshProviderRegistry, type CustomMockResponder } from './infrastructure/agents/byok-provider-resolver.ts'
+import { createEphemeralExamHarness } from './dsap-exam-harness.ts'
+import type { CustomMockResponder } from './infrastructure/agents/byok-provider-resolver.ts'
 import type { LocalCliProviderDiscoveryOptions } from './infrastructure/agents/local-cli-providers.ts'
-import {
-  OpenAIChatCompletionsClient,
-  type JsonChatCompletionsProvider,
-} from './infrastructure/ai/openai-chat-completions.ts'
-import { ImagingAssetLibrary } from './infrastructure/imaging-assets/imaging-asset-library.ts'
-import { PathologyAssetLibrary } from './infrastructure/imaging-assets/pathology-asset-library.ts'
+import type { JsonChatCompletionsProvider } from './infrastructure/ai/openai-chat-completions.ts'
 import {
   applyMigrations,
-  applySqliteSynchronousMode,
   isInMemorySqlitePath,
   openClinMeshDatabase,
   verifyMigrations,
+  type ClinMeshDatabase,
   type SqliteSynchronousMode,
 } from './infrastructure/sqlite/database.ts'
 import { FhirRepository } from './infrastructure/sqlite/fhir-repository.ts'
 import { GuidelineCorpus } from './infrastructure/sqlite/guideline-corpus.ts'
-import { LaboratoryServicePublicationRepository } from './infrastructure/sqlite/laboratory-service-publication-repository.ts'
+import type { SqlitePerformanceObserver } from './infrastructure/sqlite/performance-observer.ts'
 import { SqliteReferenceDataRepository } from './infrastructure/sqlite/reference-data-repository.ts'
 import {
   openReferenceDatabase,
@@ -48,130 +33,140 @@ import {
   cleanupStaleWorldPreflightSnapshots,
   readWorkspaceWorldModesFromFileReadOnly,
 } from './infrastructure/sqlite/workspace-repository.ts'
-import type { SqlitePerformanceObserver } from './infrastructure/sqlite/performance-observer.ts'
 import type { ConnectVoiceUpstream, ServerVoiceConfig } from './infrastructure/voice/bailian-voice-config.ts'
 import type { VoiceRateLimitConfig } from './infrastructure/voice/voice-rate-limiter.ts'
 import {
   CommandExecutor,
   InTransactionHookRegistry,
+  KERNEL_MODEL_EXECUTION_PORT,
   ModuleHost,
   OptionalModuleLoader,
-  OutboxRepository,
   RuntimeAssemblyStore,
   SqliteUnitOfWork,
+  WorldModeBootError,
   assertBootWorldModeCompatible,
   createBusinessClock,
+  createDefaultRuntimeAssemblyProfile,
+  type ActorContext,
+  type BusinessClock,
+  type CapabilityScope,
   type ClinMeshModuleId,
+  type ExternalPortRegistration,
   type ModuleWorld,
   type OptionalModuleLoaderFn,
-  type OutboxHandlerInput,
-  type OutboxHandlerResult,
+  type OutboxDispatcher,
+  type OutboxHandler,
+  type OutboxMissingConsumerAuditEvent,
   type PortToken,
   type RuntimeAssemblyProfile,
 } from './kernel/index.ts'
+import type { AgentMiragePort } from './modules/agent-mirage/ports.ts'
 import {
-  AgentRuntimeService,
+  AGENT_RUNTIME_PORT,
   AgentSessionService,
-  ArtifactRepository,
   ArtifactService,
-  ConsultationDialogueService,
-  GenerationModelBinding,
-  ModelTaskRecovery,
-  ModelUsageService,
   OpenArtifactService,
   createAgentRuntimeModule,
   createOperationClient,
-  createVisibleCaseReader,
-  modelControlWaitingCount,
-  modelTaskOutcomeUnknown,
-  modelUsageControlFailure,
+  type AgentRuntimePort,
   type CodemodeRuntimeLoader,
   type DevReflectionConfig,
-  type ModelTaskWaitingReadPort,
-  type ModelUsageScopeReadPort,
   type OpenArtifactServiceOptions,
 } from './modules/agent-runtime/index.ts'
 import {
+  BILLING_PORT,
   createBillingModule,
-  type BillingService,
+  type BillingPort,
 } from './modules/billing/index.ts'
 import {
+  CASE_SIMULATION_PORT,
   CaseSimulationService,
-  CaseSourceResolutionService,
-  ExaminationResultResolver,
-  ImagingPreparationRepository,
-  ImagingPreparationService,
-  ImagingResultResolver,
-  InvestigationResultRepository,
-  InvestigationService,
-  PathologyPreparationRepository,
-  PathologyPreparationService,
-  PathologyResultResolver,
-  PatientPersonaRepository,
-  PatientPersonaService,
-  ScenarioDataService,
-  ScenarioGenerationJobRepository,
-  ScenarioService,
-  SyntheticCaseRepository,
-  SyntheticCaseVisitService,
-  SyntheticPatientProfileRepository,
-  createCaseSimulationGoldenBaselineProvider,
   createCaseSimulationModule,
-  syntheticNhcMedicalServiceSnapshot,
-  syntheticNhsaMedicationProductSnapshot,
-  syntheticWstValueSetSnapshot,
-  type CaseSimulationAiPort,
+  type CaseSimulationPort,
   type ScenarioGenerationProvider,
 } from './modules/case-simulation/index.ts'
 import {
+  CDS_PORT,
   CdsService,
   createCdsModule,
+  type CdsPort,
   type GuidelineDeploymentPolicy,
 } from './modules/cds/index.ts'
 import {
+  CLINICAL_EVIDENCE_PORT,
   ClinicalEvidenceService,
+  PRIVATE_CLINICAL_OPERATORS_PORT,
   createClinicalEvidenceModule,
+  type ClinicalEvidencePort,
+  type PrivateClinicalOperatorsPort,
 } from './modules/clinical-evidence/index.ts'
 import {
-  createDataGovernanceModule,
-  DataGovernanceService,
+  DATA_GOVERNANCE_PORT,
   DEFAULT_ENABLED_MODULE_IDS,
+  DataGovernanceService,
+  createDataGovernanceModule,
   type SupervisedRestartHandler,
 } from './modules/data-governance/index.ts'
 import {
-  DiagnosticsRepository,
+  DIAGNOSTICS_PORT,
   DiagnosticsService,
-  ImagingStudyReader,
-  PathologySlideReader,
   createDiagnosticsModule,
 } from './modules/diagnostics/index.ts'
-import type { AgentMiragePort } from './modules/agent-mirage/ports.ts'
 import type { DrgCnPort } from './modules/drg-cn/ports.ts'
 import type { FhirInteropPort } from './modules/fhir-interop/ports.ts'
-import type { LakehousePort } from './modules/lakehouse/ports.ts'
 import {
+  HOSPITAL_CATALOG_PORT,
+  LABORATORY_SERVICE_PUBLISHER_PORT,
+  REFERENCE_DATA_PORT,
   createHospitalCatalogModule,
-  HospitalPackService,
-  LaboratoryServicePublisher,
-  ReferenceDataService,
-  SqliteReferenceProvider,
   type CompiledHospitalPack,
+  type HospitalCatalogPort,
+  type LaboratoryServicePublisher,
+  type ReferenceDataService,
 } from './modules/hospital-catalog/index.ts'
 import {
+  IDENTITY_PORT,
   assertSystemActorOperationAllowed,
   createIdentityModule,
-  IdentityService,
   provisionWorkspaceDiagnosticSystemActors,
   type BetterAuthPasswordHasher,
+  type IdentityPort,
 } from './modules/identity/index.ts'
-import { createInpatientModule, InpatientAdmissionRepository } from './modules/inpatient/index.ts'
-import { createOutpatientModule, OutpatientCaseRepository } from './modules/outpatient/index.ts'
 import {
-  PharmacyService,
+  INPATIENT_PORT,
+  createInpatientModule,
+  type InpatientPort,
+} from './modules/inpatient/index.ts'
+import type { LakehousePort } from './modules/lakehouse/ports.ts'
+import {
+  OUTPATIENT_PORT,
+  OutpatientService,
+  createOutpatientModule,
+} from './modules/outpatient/index.ts'
+import {
+  PHARMACY_PORT,
   createPharmacyModule,
+  type PharmacyPort,
 } from './modules/pharmacy/index.ts'
 import type { VoicePort } from './modules/voice/ports.ts'
 import { reportRuntimeError } from './runtime-error-reporting.ts'
+
+export interface ExternalAdapterBinding<T = unknown> {
+  readonly token: PortToken<T>
+  readonly implementation: T
+  readonly providerModuleId?: string | undefined
+}
+
+export interface ClinMeshSliceAssemblyOptions {
+  /** Explicit module subset to boot via `ModuleHost` (core modules are always included). */
+  readonly enabledModules: readonly ClinMeshModuleId[]
+  readonly capabilityScope?: CapabilityScope | undefined
+  readonly worldMode?: ModuleWorld | undefined
+  readonly externalPorts?: readonly ExternalAdapterBinding[] | undefined
+  readonly externalAdapters?: readonly ExternalAdapterBinding[] | undefined
+  readonly externalOutboxHandlers?: Readonly<Record<string, OutboxHandler>> | undefined
+  readonly privateClinicalOperators?: PrivateClinicalOperatorsPort | undefined
+}
 
 export interface CreateClinMeshRuntimeOptions {
   modelUsageControl?: ModelUsagePolicyConfig
@@ -219,8 +214,8 @@ export interface CreateClinMeshRuntimeOptions {
   /** Test-only password hasher override; omitted in production and auth-security tests to preserve standard scrypt. */
   passwordHasher?: BetterAuthPasswordHasher
   /** Test-only baseline runtime factory override for DSAP golden baseline checks. */
-  createBaselineRuntime?: typeof createClinMeshRuntime
-  /** 显式覆盖本运行时启用的模块集合（用于控制如 `drg-cn` 等可选模块开关）。 */
+  createBaselineRuntime?: (options: CreateClinMeshRuntimeOptions) => Promise<ClinMeshFullRuntime>
+  /** 显式覆盖本运行时启用的可选模块集合（保留默认 full-hospital × sandbox 装配）。 */
   enabledModules?: readonly ClinMeshModuleId[]
   /** Test-only optional-module loader overrides (e.g. to exercise Safe-Mode Rollback on optional boot failure). */
   optionalModuleLoaders?: Partial<Record<'drg-cn' | 'voice' | 'fhir-interop' | 'lakehouse' | 'agent-mirage', OptionalModuleLoaderFn>>
@@ -270,8 +265,143 @@ export interface CreateClinMeshRuntimeOptions {
   webRoot?: string
 }
 
+export interface CreateClinMeshSliceRuntimeOptions extends Omit<CreateClinMeshRuntimeOptions, 'enabledModules'> {
+  readonly assembly: ClinMeshSliceAssemblyOptions
+}
+
+export interface ClinMeshSliceRuntime {
+  readonly activeProfile: RuntimeAssemblyProfile
+  readonly app: Hono
+  readonly bootedModules: readonly ClinMeshModuleId[]
+  readonly commands: CommandExecutor
+  readonly database: ClinMeshDatabase
+  readonly dispatcher: OutboxDispatcher
+  readonly dispatchPending: () => Promise<void>
+  readonly fhir: FhirRepository
+  readonly identity: IdentityPort
+  readonly inTransactionHooks: InTransactionHookRegistry
+  readonly moduleHost: ModuleHost
+  readonly worldMode: ModuleWorld
+  resolvePort<T>(token: PortToken<T>): T
+  tryResolvePort<T>(token: PortToken<T>): T | undefined
+  close(): Promise<void>
+}
+
+interface WorkflowCompatFacade {
+  readonly businessClock: BusinessClock
+  readonly clinicalFactLedger: ClinicalEvidenceService['factLedger']
+  readonly clinicalQuality: CdsService['clinicalQuality']
+  readonly clinicalScores: CdsService['clinicalScores']
+  readonly diseasePackExam: ClinicalEvidenceService['diseasePackExam']
+  readonly diseasePacks: ClinicalEvidenceService['diseasePacks']
+  readonly promptCards: NonNullable<CdsService['promptCards']>
+  readonly imaging: {
+    readonly accept: DiagnosticsService['acceptImagingRequest']
+    readonly start: DiagnosticsService['startImagingRequest']
+    readonly report: DiagnosticsService['reportImagingRequest']
+    readonly fail: DiagnosticsService['failImagingRequest']
+  }
+  readonly registrationCatalog: OutpatientService['registrationCatalog']
+  readonly clinicalCatalog: OutpatientService['clinicalCatalog']
+  readonly registrationQueue: OutpatientService['registrationQueue']
+  readonly createPatient: OutpatientService['createPatient']
+  readonly register: OutpatientService['register']
+  readonly recordTriage: OutpatientService['recordTriage']
+  readonly doctorCaseDetail: OutpatientService['doctorCaseDetail']
+  readonly doctorCaseHistory: OutpatientService['doctorCaseHistory']
+  readonly doctorCaseHistoryDetail: OutpatientService['doctorCaseHistoryDetail']
+  readonly doctorCompletedCases: OutpatientService['doctorCompletedCases']
+  readonly doctorCompletedCaseDetail: OutpatientService['doctorCompletedCaseDetail']
+  readonly doctorRecommendationHistory: OutpatientService['doctorRecommendationHistory']
+  readonly doctorRecommendationMedications: OutpatientService['doctorRecommendationMedications']
+  readonly appendDoctorConsultationTurn: OutpatientService['appendDoctorConsultationTurn']
+  readonly saveClinicalDocumentDraft: OutpatientService['saveClinicalDocumentDraft']
+  readonly previewStructuredClinicalDocumentSign: OutpatientService['previewStructuredClinicalDocumentSign']
+  readonly signStructuredClinicalDocument: OutpatientService['signStructuredClinicalDocument']
+  readonly reviseClinicalDocument: OutpatientService['reviseClinicalDocument']
+  readonly saveDiagnosisDraft: OutpatientService['saveDiagnosisDraft']
+  readonly confirmDiagnosis: OutpatientService['confirmDiagnosis']
+  readonly completeEncounter: OutpatientService['completeEncounter']
+  readonly saveLaboratoryRequestDraft: DiagnosticsService['saveLaboratoryRequestDraft']
+  readonly issueLaboratoryRequest: DiagnosticsService['issueLaboratoryRequest']
+  readonly acknowledgeLaboratoryReport: DiagnosticsService['acknowledgeLaboratoryReport']
+  readonly acceptLaboratoryRequest: DiagnosticsService['acceptLaboratoryRequest']
+  readonly startLaboratoryRequest: DiagnosticsService['startLaboratoryRequest']
+  readonly reportLaboratoryRequest: DiagnosticsService['reportLaboratoryRequest']
+  readonly correctLaboratoryReport: DiagnosticsService['correctLaboratoryReport']
+  readonly failLaboratoryResultGeneration: DiagnosticsService['failLaboratoryResultGeneration']
+  readonly processLisOrder: DiagnosticsService['processLisOrder']
+  readonly previewPayment: BillingPort['previewPayment']
+  readonly confirmPayment: BillingPort['confirmPayment']
+  readonly savePrescriptionDraft: PharmacyPort['savePrescriptionDraft']
+  readonly issuePrescription: PharmacyPort['issuePrescription']
+}
+
+export interface ClinMeshFullRuntime {
+  readonly agentMirage: AgentMiragePort | undefined
+  readonly agentRuntime: AgentRuntimePort
+  readonly agentSessions: AgentSessionService
+  readonly app: Hono
+  readonly artifacts: ArtifactService
+  readonly billing: BillingPort
+  readonly caseSimulation: CaseSimulationPort
+  readonly caseVisits: CaseSimulationService['caseVisits']
+  readonly cds: CdsPort
+  readonly clinicalEvidence: ClinicalEvidencePort
+  readonly close: () => Promise<void>
+  readonly commands: CommandExecutor
+  readonly dataGovernance: DataGovernanceService
+  readonly database: ClinMeshDatabase
+  readonly diagnostics: DiagnosticsService
+  readonly diseasePacks: ClinicalEvidenceService['diseasePacks']
+  readonly dispatchLaboratoryServicePublicationJobs: () => Promise<void>
+  readonly dispatchPatientPersonaJobs: () => Promise<void>
+  readonly dispatchPending: () => Promise<void>
+  readonly dispatcher: OutboxDispatcher
+  readonly doctorRecommendations: OutpatientService['recommendations']
+  readonly drgCn: DrgCnPort | undefined
+  readonly fhir: FhirRepository
+  readonly fhirInterop: FhirInteropPort | undefined
+  readonly hospitalCatalog: HospitalCatalogPort
+  readonly identity: IdentityPort
+  readonly imagingResults: CaseSimulationService['imagingResults']
+  readonly inTransactionHooks: InTransactionHookRegistry
+  readonly inpatient: InpatientPort
+  readonly investigation: CaseSimulationService['investigation']
+  readonly laboratoryServicePublisher: LaboratoryServicePublisher
+  readonly lakehouse: LakehousePort | undefined
+  readonly moduleHost: ModuleHost
+  readonly openArtifact: OpenArtifactService
+  readonly outpatient: OutpatientService
+  readonly patientPersona: CaseSimulationService['patientPersona']
+  readonly pharmacy: PharmacyPort
+  readonly referenceData: ReferenceDataService
+  readonly scenario: CaseSimulationService['scenario']
+  readonly scenarioData: CaseSimulationService['scenarioData']
+  readonly voice: VoicePort | undefined
+  readonly workflow: WorkflowCompatFacade
+}
+
+type OptionalModuleId = 'drg-cn' | 'voice' | 'fhir-interop' | 'lakehouse' | 'agent-mirage'
+
+function isOptionalModuleId(id: ClinMeshModuleId): id is OptionalModuleId {
+  return (
+    id === 'drg-cn'
+    || id === 'voice'
+    || id === 'fhir-interop'
+    || id === 'lakehouse'
+    || id === 'agent-mirage'
+  )
+}
+
+function isSliceRuntimeOptions(
+  options: CreateClinMeshRuntimeOptions | CreateClinMeshSliceRuntimeOptions,
+): options is CreateClinMeshSliceRuntimeOptions {
+  return 'assembly' in options && options.assembly !== undefined
+}
+
 function resolvePreBootRuntimeAssemblyPath(
-  options: CreateClinMeshRuntimeOptions,
+  options: CreateClinMeshRuntimeOptions | CreateClinMeshSliceRuntimeOptions,
 ): string | undefined {
   if (options.dataGovernance?.runtimeAssemblyPath !== undefined) {
     return resolve(options.dataGovernance.runtimeAssemblyPath)
@@ -285,7 +415,124 @@ function resolvePreBootRuntimeAssemblyPath(
   return join(dirname(resolve(options.databasePath)), 'runtime-assembly.json')
 }
 
-export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOptions) {
+function buildWorkflowCompatFacade(input: {
+  readonly businessClock: BusinessClock
+  readonly billing: BillingPort
+  readonly cds: CdsPort
+  readonly clinicalEvidence: ClinicalEvidencePort
+  readonly diagnostics: DiagnosticsService
+  readonly outpatient: OutpatientService
+  readonly pharmacy: PharmacyPort
+}): WorkflowCompatFacade {
+  const { businessClock, billing, cds, clinicalEvidence, diagnostics, outpatient, pharmacy } = input
+  if (!(clinicalEvidence instanceof ClinicalEvidenceService)) {
+    throw new Error('Default full-hospital runtime requires ClinicalEvidenceService')
+  }
+  if (!(cds instanceof CdsService) || cds.promptCards === undefined) {
+    throw new Error('Default full-hospital runtime requires CdsService with promptCards')
+  }
+  return {
+    businessClock,
+    clinicalFactLedger: clinicalEvidence.factLedger,
+    clinicalQuality: cds.clinicalQuality,
+    clinicalScores: cds.clinicalScores,
+    diseasePackExam: clinicalEvidence.diseasePackExam,
+    diseasePacks: clinicalEvidence.diseasePacks,
+    promptCards: cds.promptCards,
+    imaging: {
+      accept: req => diagnostics.acceptImagingRequest(req),
+      start: req => diagnostics.startImagingRequest(req),
+      report: req => diagnostics.reportImagingRequest(req),
+      fail: req => diagnostics.failImagingRequest(req),
+    },
+    registrationCatalog: ctx => outpatient.registrationCatalog(ctx),
+    clinicalCatalog: ctx => outpatient.clinicalCatalog(ctx),
+    registrationQueue: (ctx, pageSize, page) => outpatient.registrationQueue(ctx, pageSize, page),
+    createPatient: req => outpatient.createPatient(req),
+    register: req => outpatient.register(req),
+    recordTriage: req => outpatient.recordTriage(req),
+    doctorCaseDetail: (ctx, caseId) => outpatient.doctorCaseDetail(ctx, caseId),
+    doctorCaseHistory: (ctx, currentCaseId, query) => outpatient.doctorCaseHistory(ctx, currentCaseId, query),
+    doctorCaseHistoryDetail: (ctx, currentCaseId, query) => outpatient.doctorCaseHistoryDetail(ctx, currentCaseId, query),
+    doctorCompletedCases: (ctx, filters) => outpatient.doctorCompletedCases(ctx, filters),
+    doctorCompletedCaseDetail: (ctx, caseId) => outpatient.doctorCompletedCaseDetail(ctx, caseId),
+    doctorRecommendationHistory: (ctx, currentCaseId) => outpatient.doctorRecommendationHistory(ctx, currentCaseId),
+    doctorRecommendationMedications: ctx => outpatient.doctorRecommendationMedications(ctx),
+    appendDoctorConsultationTurn: req => outpatient.appendDoctorConsultationTurn(req),
+    saveClinicalDocumentDraft: req => outpatient.saveClinicalDocumentDraft(req),
+    previewStructuredClinicalDocumentSign: req => outpatient.previewStructuredClinicalDocumentSign(req),
+    signStructuredClinicalDocument: req => outpatient.signStructuredClinicalDocument(req),
+    reviseClinicalDocument: req => outpatient.reviseClinicalDocument(req),
+    saveDiagnosisDraft: req => outpatient.saveDiagnosisDraft(req),
+    confirmDiagnosis: req => outpatient.confirmDiagnosis(req),
+    completeEncounter: req => outpatient.completeEncounter(req),
+    saveLaboratoryRequestDraft: req => diagnostics.saveLaboratoryRequestDraft(req),
+    issueLaboratoryRequest: req => diagnostics.issueLaboratoryRequest(req),
+    acknowledgeLaboratoryReport: req => diagnostics.acknowledgeLaboratoryReport(req),
+    acceptLaboratoryRequest: req => diagnostics.acceptLaboratoryRequest(req),
+    startLaboratoryRequest: req => diagnostics.startLaboratoryRequest(req),
+    reportLaboratoryRequest: req => diagnostics.reportLaboratoryRequest(req),
+    correctLaboratoryReport: req => diagnostics.correctLaboratoryReport(req),
+    failLaboratoryResultGeneration: req => diagnostics.failLaboratoryResultGeneration(req),
+    processLisOrder: req => diagnostics.processLisOrder(req),
+    previewPayment: req => billing.previewPayment(req),
+    confirmPayment: req => billing.confirmPayment(req),
+    savePrescriptionDraft: req => pharmacy.savePrescriptionDraft(req),
+    issuePrescription: req => pharmacy.issuePrescription(req),
+  }
+}
+
+function recordMissingConsumerAudit(
+  commands: CommandExecutor,
+  event: OutboxMissingConsumerAuditEvent,
+): void {
+  const actor: ActorContext = {
+    actorId: 'system-outbox-dispatcher',
+    actorKind: 'system',
+    epoch: event.epoch,
+    locationId: 'location-system',
+    practitionerId: 'system-outbox-dispatcher',
+    practitionerRoleId: 'system-outbox-dispatcher',
+    roleCode: 'administrator',
+    scenarioRunId: event.scenarioRunId,
+    workspaceId: event.workspaceId,
+  }
+  const operation = event.outcome === 'routed-external'
+    ? 'outbox.missing-consumer.routed-external'
+    : 'outbox.missing-consumer.acknowledged-ignored'
+  commands.recordAuditEvent(
+    actor,
+    operation,
+    {
+      consumerModuleId: event.consumerModuleId,
+      eventId: event.eventId,
+      ...(event.externalPortKey === undefined ? {} : { externalPortKey: event.externalPortKey }),
+      kind: event.kind,
+      outcome: event.outcome,
+      reason: event.reason,
+      strategy: event.strategy,
+    },
+    'success',
+    {
+      action: 'E',
+      entityReference: `OutboxEvent/${event.eventId}`,
+      entityRole: 'outbox-missing-consumer-policy',
+      details: [
+        { type: 'kind', value: event.kind },
+        { type: 'consumerModuleId', value: event.consumerModuleId },
+        { type: 'strategy', value: event.strategy },
+        { type: 'outcome', value: event.outcome },
+        ...(event.externalPortKey === undefined ? [] : [{ type: 'externalPortKey', value: event.externalPortKey }]),
+      ],
+    },
+  )
+}
+
+export function createClinMeshRuntime(options: CreateClinMeshSliceRuntimeOptions): Promise<ClinMeshSliceRuntime>
+export function createClinMeshRuntime(options: CreateClinMeshRuntimeOptions): Promise<ClinMeshFullRuntime>
+export async function createClinMeshRuntime(
+  options: CreateClinMeshRuntimeOptions | CreateClinMeshSliceRuntimeOptions,
+): Promise<ClinMeshFullRuntime | ClinMeshSliceRuntime> {
   if (
     options.autoDispatchIntervalMs !== undefined
     && (!Number.isFinite(options.autoDispatchIntervalMs) || options.autoDispatchIntervalMs < 0)
@@ -295,13 +542,32 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     )
   }
 
+  const sliceMode = isSliceRuntimeOptions(options)
+  const sliceAssembly = sliceMode ? options.assembly : undefined
+
   // Strictly zero-write pre-boot check BEFORE opening or creating the SQLite database:
   // parse assembly profile read-only and enforce world-mode compatibility before any file creation or migration.
   const preBootAssemblyPath = resolvePreBootRuntimeAssemblyPath(options)
   const preBootProfile = preBootAssemblyPath === undefined
     ? undefined
     : new RuntimeAssemblyStore({ filePath: preBootAssemblyPath }).read()
-  const configuredWorldMode: ModuleWorld = preBootProfile?.worldMode ?? 'sandbox'
+
+  if (
+    preBootProfile !== undefined
+    && sliceAssembly?.worldMode !== undefined
+    && preBootProfile.worldMode !== sliceAssembly.worldMode
+  ) {
+    throw new WorldModeBootError(
+      'WORLD_MODE_MISMATCH',
+      `Slice assembly worldMode "${sliceAssembly.worldMode}" does not match persisted assembly profile worldMode "${preBootProfile.worldMode}"`,
+      {
+        configuredWorldMode: sliceAssembly.worldMode,
+        databaseWorldModes: [],
+      },
+    )
+  }
+
+  const configuredWorldMode: ModuleWorld = sliceAssembly?.worldMode ?? preBootProfile?.worldMode ?? 'sandbox'
   const isMemoryDb = isInMemorySqlitePath(options.databasePath)
   const resolvedDatabasePath = isMemoryDb ? options.databasePath : resolve(options.databasePath)
 
@@ -335,33 +601,39 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ? {}
       : { performanceObserver: options.performanceObserver }),
   })
+
   let referenceDatabase: ReferenceDatabase | undefined
   let guidelineCorpus: GuidelineCorpus | undefined
-  let providerRegistry: ClinMeshProviderRegistry | undefined
-  let openArtifact: OpenArtifactService | undefined
-  let agentSessions: AgentSessionService | undefined
-  let dataGovernance: DataGovernanceService | undefined
-  let billingRef: BillingService | undefined
-  let drgCnPortToken: PortToken<DrgCnPort> | undefined
-  let voicePortToken: PortToken<VoicePort> | undefined
-  let fhirInterop: FhirInteropPort | undefined
-  let lakehouse: LakehousePort | undefined
-  let agentMirage: AgentMiragePort | undefined
   let moduleHost: ModuleHost | undefined
   let ephemeralDataDir: string | undefined
-  let generationAbortRef: AbortController | undefined
   let stopKernelStartupTasks: (() => void) | undefined
   let closed = false
+  const generationAbort = new AbortController()
+  let drgCnPortToken: PortToken<DrgCnPort> | undefined
+  let voicePortToken: PortToken<VoicePort> | undefined
+  let fhirInteropPortToken: PortToken<FhirInteropPort> | undefined
+  let lakehousePortToken: PortToken<LakehousePort> | undefined
+  let agentMiragePortToken: PortToken<AgentMiragePort> | undefined
+
   const resolveDrgCn = (): DrgCnPort | undefined => (
     drgCnPortToken === undefined ? undefined : moduleHost?.ports.tryResolve(drgCnPortToken)
   )
   const resolveVoice = (): VoicePort | undefined => (
     voicePortToken === undefined ? undefined : moduleHost?.ports.tryResolve(voicePortToken)
   )
+  const resolveFhirInterop = (): FhirInteropPort | undefined => (
+    fhirInteropPortToken === undefined ? undefined : moduleHost?.ports.tryResolve(fhirInteropPortToken)
+  )
+  const resolveLakehouse = (): LakehousePort | undefined => (
+    lakehousePortToken === undefined ? undefined : moduleHost?.ports.tryResolve(lakehousePortToken)
+  )
+  const resolveAgentMirage = (): AgentMiragePort | undefined => (
+    agentMiragePortToken === undefined ? undefined : moduleHost?.ports.tryResolve(agentMiragePortToken)
+  )
+
   try {
     const workspaceRepo = new WorkspaceRepository(database)
     if (options.migrationMode === 'apply') {
-      // Pre-migration world check on open handle (covers in-memory/shared DBs as well as file DBs) before DDL runs.
       assertBootWorldModeCompatible({
         configuredWorldMode,
         workspaces: workspaceRepo.listWorkspaceWorldModesPreMigration(),
@@ -370,11 +642,11 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     } else {
       verifyMigrations(database)
     }
-    // Defense-in-depth post-migration world check before any workspace installation, seeding, or ModuleHost boot.
     assertBootWorldModeCompatible({
       configuredWorldMode,
       workspaces: workspaceRepo.listWorkspaceWorldModes(),
     })
+
     const clockOptions = options.now === undefined ? {} : { now: options.now }
     if (workspaceRepo.getWorkspaceState('workspace-demo') === undefined) {
       database.driver.transaction(() => {
@@ -385,6 +657,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           scenarioRunId: 'scenario-run-1',
           workspaceId: 'workspace-demo',
           workspaceName: '合成市立医院演示空间',
+          worldMode: configuredWorldMode,
         })
         provisionWorkspaceDiagnosticSystemActors(
           database,
@@ -393,6 +666,8 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         )
       }).immediate()
     }
+
+    // L0 kernel primitives ONLY — zero module services are constructed here.
     const businessClock = createBusinessClock({ mode: 'virtual', database })
     const inTransactionHooks = new InTransactionHookRegistry({ database })
     const fhir = new FhirRepository(database, {
@@ -407,6 +682,15 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       inTransactionHooks,
       ...clockOptions,
     })
+    const unitOfWork = new SqliteUnitOfWork({
+      businessClock,
+      commands,
+      database,
+      fhir,
+      inTransactionHooks,
+      workspaces: workspaceRepo,
+    })
+
     if (options.guidelineDatabasePath !== undefined && existsSync(options.guidelineDatabasePath)) {
       guidelineCorpus = new GuidelineCorpus({
         databasePath: options.guidelineDatabasePath,
@@ -432,27 +716,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     const referenceDataReader = referenceDatabase === undefined
       ? undefined
       : new SqliteReferenceDataRepository(referenceDatabase)
-    const referenceData = new ReferenceDataService(
-      referenceDataReader,
-      options.activeReferenceReleaseId,
-      (context, outcome, inventoryIds) => commands.auditRead(context, 'reference.offline-inventories.read', { inventoryIds }, outcome),
-    )
-    const referenceProvider = new SqliteReferenceProvider({
-      ...(referenceDataReader === undefined ? {} : { reader: referenceDataReader }),
-      ...(options.activeReferenceReleaseId === undefined ? {} : { defaultReleaseId: options.activeReferenceReleaseId }),
-    })
-    const hospitalCatalog = new HospitalPackService({
-      referenceProvider,
-      ...(referenceDataReader === undefined ? {} : { referenceDataReader }),
-      ...(options.activeReferenceReleaseId === undefined ? {} : { activeReferenceReleaseId: options.activeReferenceReleaseId }),
-      ...(options.dataGovernance?.initialHospitalPack === undefined
-        ? {}
-        : { initialPack: options.dataGovernance.initialHospitalPack }),
-      ...(options.dataGovernance?.initialHospitalPackDir === undefined
-        ? {}
-        : { initialPackDir: options.dataGovernance.initialHospitalPackDir }),
-      ...clockOptions,
-    })
+
     if (isMemoryDb && options.dataGovernance?.runtimeDataDir === undefined) {
       ephemeralDataDir = mkdtempSync(join(tmpdir(), 'clinmesh-data-gov-'))
     }
@@ -460,928 +724,337 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ?? (isMemoryDb ? ephemeralDataDir! : dirname(resolvedDatabasePath))
     const resolvedCatalogDatabasePath = options.dataGovernance?.catalogDatabasePath
       ?? (isMemoryDb ? ':memory:' : join(resolvedRuntimeDataDir, 'clinmesh-catalog.sqlite'))
+
     const defaultSeedModules: ClinMeshModuleId[] = [
       ...DEFAULT_ENABLED_MODULE_IDS,
       'drg-cn',
       'voice',
       'fhir-interop',
     ]
-    const initialEnabledModules: ClinMeshModuleId[] = options.enabledModules === undefined
-      ? defaultSeedModules
-      : [
-          ...DEFAULT_ENABLED_MODULE_IDS,
-          ...options.enabledModules.filter(
-            (id): id is 'drg-cn' | 'voice' | 'fhir-interop' | 'lakehouse' | 'agent-mirage' => (
-              id === 'drg-cn'
-              || id === 'voice'
-              || id === 'fhir-interop'
-              || id === 'lakehouse'
-              || id === 'agent-mirage'
-            ),
-          ),
-        ]
-    dataGovernance = new DataGovernanceService({
-      bootedModuleHostModules: [...DEFAULT_ENABLED_MODULE_IDS],
-      initialEnabledModules,
-      hospitalCatalog,
-      runtimeDataDir: resolvedRuntimeDataDir,
-      catalogDatabasePath: resolvedCatalogDatabasePath,
-      ...(isMemoryDb ? {} : { operationalDatabasePath: resolve(options.databasePath) }),
-      ...(options.dataGovernance?.allowedLocalRemoteRoots === undefined
-        ? {}
-        : { allowedLocalRemoteRoots: options.dataGovernance.allowedLocalRemoteRoots }),
-      ...(options.dataGovernance?.blobRootDir === undefined ? {} : { blobRootDir: options.dataGovernance.blobRootDir }),
-      ...(options.dataGovernance?.packsRootDir === undefined ? {} : { packsRootDir: options.dataGovernance.packsRootDir }),
-      ...(options.dataGovernance?.remoteCredentialsPath === undefined
-        ? {}
-        : { remoteCredentialsPath: options.dataGovernance.remoteCredentialsPath }),
-      ...(options.dataGovernance?.runtimeAssemblyPath === undefined
-        ? {}
-        : { runtimeAssemblyPath: options.dataGovernance.runtimeAssemblyPath }),
-      ...(options.dataGovernance?.repoRoot === undefined ? {} : { repoRoot: options.dataGovernance.repoRoot }),
-      ...(options.dataGovernance?.dataDir === undefined ? {} : { dataDir: options.dataGovernance.dataDir }),
-      ...(options.dataGovernance?.fetchImpl === undefined ? {} : { fetchImpl: options.dataGovernance.fetchImpl }),
-      ...(options.dataGovernance?.env === undefined ? {} : { env: options.dataGovernance.env }),
-      ...(options.dataGovernance?.onSupervisedRestart === undefined
-        ? {}
-        : { onSupervisedRestart: options.dataGovernance.onSupervisedRestart }),
-      ...clockOptions,
-    })
-    const persistedBootProfile = dataGovernance.getBootProfile()
-    const activeEnabledModules = options.enabledModules ?? persistedBootProfile.enabledModules
-    const drgCnEnabled = activeEnabledModules.includes('drg-cn')
-    const voiceEnabled = activeEnabledModules.includes('voice')
-    const fhirInteropEnabled = activeEnabledModules.includes('fhir-interop')
-    const lakehouseEnabled = activeEnabledModules.includes('lakehouse')
-    const agentMirageEnabled = activeEnabledModules.includes('agent-mirage')
-    const enabledModuleHostModules: ClinMeshModuleId[] = [
-      'identity',
-      'hospital-catalog',
-      'data-governance',
-      'billing',
-      'clinical-evidence',
-      'cds',
-      'diagnostics',
-      'pharmacy',
-      'outpatient',
-      'inpatient',
-      ...(drgCnEnabled ? (['drg-cn'] as const) : []),
-      'case-simulation',
-      'agent-runtime',
-      ...(voiceEnabled ? (['voice'] as const) : []),
-      ...(fhirInteropEnabled ? (['fhir-interop'] as const) : []),
-      ...(lakehouseEnabled ? (['lakehouse'] as const) : []),
-      ...(agentMirageEnabled ? (['agent-mirage'] as const) : []),
-    ]
-    dataGovernance.setBootedModuleHostModules(enabledModuleHostModules)
 
-    const diagnosticsRepo = new DiagnosticsRepository(database)
-    const generationJobs = new ScenarioGenerationJobRepository(database)
-    const syntheticPatientProfiles = new SyntheticPatientProfileRepository(database)
-    const syntheticCases = new SyntheticCaseRepository(database)
-    const patientPersonas = new PatientPersonaRepository(database, syntheticCases)
-    const investigationResults = new InvestigationResultRepository(database)
-    const caseSources = new CaseSourceResolutionService(database, {
-      diagnostics: diagnosticsRepo,
-      syntheticCases,
-    })
-    const laboratoryServicePublications = new LaboratoryServicePublicationRepository(database)
-    const outpatientCasesForUsage = new OutpatientCaseRepository(database)
-    const inpatientAdmissionsForUsage = new InpatientAdmissionRepository(database)
-    const modelUsageScopeReader: ModelUsageScopeReadPort = {
-      findActiveAdmissionScope(workspaceId, epoch, admissionId) {
-        const workspace = workspaceRepo.getWorkspaceState(workspaceId)
-        if (workspace === undefined || workspace.activeEpoch !== epoch) return undefined
-        return inpatientAdmissionsForUsage.findAdmissionScope({ workspaceId, epoch }, admissionId)
-      },
-      listResponsibleOutpatientCaseIds(context, practitionerRoleId) {
-        return outpatientCasesForUsage.listResponsibleCaseIds(context, practitionerRoleId)
-      },
-      listVisibleInpatientAdmissionIds(context, scope) {
-        return inpatientAdmissionsForUsage.listAdmissionIdsForScope(context, scope)
-      },
+    const legacyExplicitModules = sliceMode ? undefined : options.enabledModules
+    const initialEnabledModules: ClinMeshModuleId[] = sliceMode
+      ? [...new Set<ClinMeshModuleId>([
+          'identity',
+          'hospital-catalog',
+          'data-governance',
+          ...sliceAssembly!.enabledModules,
+        ])]
+      : legacyExplicitModules === undefined
+        ? defaultSeedModules
+        : [
+            ...DEFAULT_ENABLED_MODULE_IDS,
+            ...legacyExplicitModules.filter(isOptionalModuleId),
+          ]
+
+    const desiredEnabledModules: ClinMeshModuleId[] = sliceMode
+      ? initialEnabledModules
+      : legacyExplicitModules !== undefined
+        ? initialEnabledModules
+        : preBootProfile !== undefined
+          ? (
+              preBootProfile.enabledModules.includes('clinical-evidence')
+                ? [...preBootProfile.enabledModules]
+                : [...preBootProfile.enabledModules, 'clinical-evidence']
+            )
+          : defaultSeedModules
+
+    const activeCapabilityScope: CapabilityScope = sliceMode
+      ? (sliceAssembly!.capabilityScope ?? 'specialist-lite')
+      : (preBootProfile?.capabilityScope ?? 'full-hospital')
+
+    const bootProfileForHost: RuntimeAssemblyProfile = preBootProfile !== undefined && !sliceMode && legacyExplicitModules === undefined
+      ? {
+          ...preBootProfile,
+          enabledModules: desiredEnabledModules,
+        }
+      : createDefaultRuntimeAssemblyProfile({
+          worldMode: configuredWorldMode,
+          capabilityScope: activeCapabilityScope,
+          enabledModules: desiredEnabledModules,
+          ...(preBootProfile?.paymentGatePolicy === undefined ? {} : { paymentGatePolicy: preBootProfile.paymentGatePolicy }),
+          ...(preBootProfile?.capabilityBindings === undefined ? {} : { capabilityBindings: preBootProfile.capabilityBindings }),
+          ...(preBootProfile?.activatedPacks === undefined ? {} : { activatedPacks: preBootProfile.activatedPacks }),
+          ...(preBootProfile?.lastKnownGood === undefined ? {} : { lastKnownGood: preBootProfile.lastKnownGood }),
+          ...clockOptions,
+        })
+
+    const externalPorts: ExternalPortRegistration[] = []
+    if (sliceAssembly?.externalPorts !== undefined) {
+      for (const binding of sliceAssembly.externalPorts) {
+        externalPorts.push({
+          token: binding.token,
+          value: binding.implementation,
+          ...(binding.providerModuleId === undefined ? {} : { providerModuleId: binding.providerModuleId }),
+        })
+      }
     }
-    const modelUsage = new ModelUsageService(
-      database,
-      commands,
-      options.modelUsageControl,
-      options.modelPricing,
-      modelUsageScopeReader,
-    )
-    const unaccountedChatCompletions: JsonChatCompletionsProvider | undefined = options.chatCompletionsProvider
-      ?? (options.ai === undefined
-        ? undefined
-        : new OpenAIChatCompletionsClient({
-            apiKey: options.ai.apiKey,
-            baseUrl: options.ai.baseUrl,
-            maxResponseBytes: options.ai.maxResponseBytes,
-            timeoutMs: options.ai.timeoutMs,
-          }))
-    const chatCompletions: JsonChatCompletionsProvider | undefined = unaccountedChatCompletions === undefined ? undefined : {
-      ...(unaccountedChatCompletions.supportsUsageAccounting === undefined ? {} : { supportsUsageAccounting: unaccountedChatCompletions.supportsUsageAccounting }),
-      ...(unaccountedChatCompletions.supportsRequestControl === undefined ? {} : { supportsRequestControl: unaccountedChatCompletions.supportsRequestControl }),
-      ...(unaccountedChatCompletions.resolveModel === undefined ? {} : { resolveModel: (model, signal) => unaccountedChatCompletions.resolveModel!(model, signal) }),
-      completeJson: input => modelUsage.run(
-        input.usageContext?.workspaceId ?? 'workspace-demo',
-        input.signal,
-        signal => unaccountedChatCompletions.completeJson({ ...input, signal, usageRecorder: modelUsage }),
-      ),
+    if (sliceAssembly?.externalAdapters !== undefined) {
+      for (const binding of sliceAssembly.externalAdapters) {
+        externalPorts.push({
+          token: binding.token,
+          value: binding.implementation,
+          ...(binding.providerModuleId === undefined ? {} : { providerModuleId: binding.providerModuleId }),
+        })
+      }
     }
-    const modelTasks = new ModelTaskRecovery(database, modelUsage)
-    const recoverableChatCompletions = chatCompletions === undefined ? undefined : modelTasks.provider(chatCompletions)
-    const models = new GenerationModelBinding(database, chatCompletions)
+    if (
+      sliceAssembly?.privateClinicalOperators !== undefined
+      && !externalPorts.some(item => item.token.id === PRIVATE_CLINICAL_OPERATORS_PORT.id)
+    ) {
+      externalPorts.push({
+        token: PRIVATE_CLINICAL_OPERATORS_PORT,
+        value: sliceAssembly.privateClinicalOperators,
+        providerModuleId: 'external',
+      })
+    }
+
+    const aiTimeoutMs = options.ai?.timeoutMs ?? 60_000
+    const recommendationTimeoutMs = Math.max(aiTimeoutMs, 60_000)
     const patientPersonaModel = options.patientPersonaModel ?? options.ai?.briefModel
     const consultationModel = options.consultationModel ?? options.ai?.consultationModel
     const investigationModel = options.investigationModel ?? options.ai?.investigationModel
     const catalogEnrichmentModel = options.catalogEnrichmentModel ?? options.ai?.catalogEnrichmentModel
+    let workflowFacadeRef: WorkflowCompatFacade | undefined
 
-    let identity!: IdentityService
-    const caseSimulationAi: CaseSimulationAiPort = {
-      ...(recoverableChatCompletions === undefined ? {} : { chatCompletions: recoverableChatCompletions }),
-      bindModel: (workspaceId, taskId, requestedModel, signal) => (
-        models.bind(workspaceId, taskId, requestedModel, signal)
-      ),
-      canResumeTask: (workspaceId, taskId) => modelTasks.claimable(workspaceId, taskId),
-      deferOutboxOnError: (event, error) => modelTasks.defer(event, error),
-      automaticRetries: workspaceId => modelUsage.automaticRetries(workspaceId),
-      isModelTaskOutcomeUnknown: error => modelTaskOutcomeUnknown(error),
-      modelUsageControlFailure: error => modelUsageControlFailure(error),
-      contextStatus: context => identity.modelTaskContextStatus(context),
-    }
-
-    const investigation = new InvestigationService({
-      ai: caseSimulationAi,
-      cases: syntheticCases,
-      caseSources,
-      database,
-      diagnostics: diagnosticsRepo,
-      fhir,
-      ...(investigationModel === undefined ? {} : { model: investigationModel }),
-      profiles: syntheticPatientProfiles,
-      results: investigationResults,
-      workspaces: workspaceRepo,
-    })
-    const workflow: WorkflowService = new WorkflowService(database, fhir, commands, {
-      baselineProvider: createCaseSimulationGoldenBaselineProvider(
-        options.createBaselineRuntime ?? createClinMeshRuntime,
-      ),
-      businessClock,
-      deferExamScorerToModuleHost: true,
-      inTransactionHooks,
-      readInpatientInsuranceSource: (context, target) => {
-        if (target.kind !== 'inpatient') throw new Error('Expected an inpatient insurance source')
-        return inpatientInsurance.read(context, { kind: 'inpatient', id: target.id })
-      },
-      assertInpatientInsuranceChangeAllowed: (context, source) => inpatientInsurance.assertFirstSettlementWritable(context, source.target.id),
-      ...(options.diseasePackDirs === undefined ? {} : { diseasePackDirs: options.diseasePackDirs }),
-      ...(options.diseasePackDirRoot === undefined ? {} : { diseasePackDirRoot: options.diseasePackDirRoot }),
-      ...(options.diseasePacks === undefined ? {} : { diseasePacks: options.diseasePacks }),
-      ...(options.diseasePackVerifyFingerprint === undefined ? {} : { diseasePackVerifyFingerprint: options.diseasePackVerifyFingerprint }),
-      ...(options.hospitalOverlays === undefined ? {} : { hospitalOverlays: options.hospitalOverlays }),
-      ...(options.includeBuiltinDraftDiseasePacks === undefined ? {} : { includeBuiltinDraftDiseasePacks: options.includeBuiltinDraftDiseasePacks }),
-      ...(options.registeredClinicianReviewers === undefined ? {} : { registeredClinicianReviewers: options.registeredClinicianReviewers }),
-      ...(options.skipStartupExamVerification === undefined ? {} : { skipStartupExamVerification: options.skipStartupExamVerification }),
-      ...(guidelineCorpus === undefined ? {} : { guidelines: guidelineCorpus }),
-      investigation,
-      ...clockOptions,
-      referenceData,
-      tokenSecret: options.cursorSecret,
-    })
-    const inpatient = new InpatientService(
-      database,
-      fhir,
-      commands,
-      referenceData,
-      workflow,
-      null,
-      context => identity.modelTaskContextStatus(context),
-      (context, operations) => identity.modelTaskContextStatus(context, operations),
-      guidelineCorpus,
-    )
-    const billing = inpatient.billingService
-    billingRef = billing
-    workflow.clinicalScores.attachInpatientData(inpatient.cdsInpatientPort)
-    const cds = new CdsService({
-      clinicalData: workflow.cdsClinicalData,
-      clinicalQuality: workflow.clinicalQuality,
-      clinicalScores: workflow.clinicalScores,
-      fhir,
-      guidelineAdvice: inpatient.guidelineAdvice,
-      ...(guidelineCorpus === undefined ? {} : { guidelines: guidelineCorpus }),
-      inpatientData: inpatient.cdsInpatientPort,
-      promptCards: workflow.promptCards,
-    })
-    cds.setDiseasePacks(workflow.diseasePacks)
-    const inpatientInsurance = new InpatientInsuranceSource(inpatient)
-
-    let initialReferenceReleaseId = options.activeReferenceReleaseId
-    if (initialReferenceReleaseId === undefined) {
-      try {
-        initialReferenceReleaseId = referenceData.current().releaseId
-      } catch {
-        // Leave undefined when multiple or zero reference releases are mounted without an active release selection.
-      }
-    }
-    const scenario = new ScenarioService(
-      database,
-      fhir,
-      commands,
-      syntheticNhsaMedicationProductSnapshot,
-      syntheticNhcMedicalServiceSnapshot,
-      syntheticWstValueSetSnapshot,
-      {
-        businessClock,
-        hospitalCatalog,
-        workspaceRepository: workspaceRepo,
-        ...(initialReferenceReleaseId === undefined ? {} : { referenceReleaseId: initialReferenceReleaseId }),
-        replaySyntheticCases: (input) => {
-          workflow.replaySyntheticCases(input)
-          caseVisits.replayInpatientCases(input)
-        },
-      },
-    )
-    const laboratoryServicePublisher = new LaboratoryServicePublisher({
-      canResume: (workspaceId, taskId) => modelTasks.claimable(workspaceId, taskId),
-      contextStatus: context => identity.modelTaskContextStatus(context, ['admin.laboratory-services.publish']),
-      isModelTaskOutcomeUnknown: modelTaskOutcomeUnknown,
-      modelUsageControlFailure,
-      models,
-      commands,
-      database,
-      ...(catalogEnrichmentModel === undefined ? {} : { model: catalogEnrichmentModel }),
-      ...(recoverableChatCompletions === undefined ? {} : { provider: recoverableChatCompletions }),
-      publications: laboratoryServicePublications,
-      referenceData,
-      resolveVirtualTime: context => scenario.virtualTime(context),
-    })
-
-    // Legacy Synthea `scenario_generation_job` polling & boot requeue loop is retired.
-    patientPersonas.requeueInterrupted(new Date().toISOString())
-    laboratoryServicePublications.requeueInterrupted(new Date().toISOString())
-
-    const patientPersona = new PatientPersonaService({
-      ai: caseSimulationAi,
-      briefs: patientPersonas,
-      cases: syntheticCases,
-      commands,
-      ...(patientPersonaModel === undefined ? {} : { model: patientPersonaModel }),
-      profiles: syntheticPatientProfiles,
-    })
-    const imagingLibrary = new ImagingAssetLibrary({
-      assetDirectory: options.imagingAssetDirectory,
-      catalogDirectory: options.imagingCatalogDirectory,
-    })
-    const imagingPreparations = new ImagingPreparationRepository(database)
-    const imagingResults = new ImagingResultResolver({
-      cases: syntheticCases,
-      caseSources,
-      database,
-      diagnostics: diagnosticsRepo,
-      library: imagingLibrary,
-      preparations: imagingPreparations,
-    })
-    const imagingPreparation = new ImagingPreparationService({
-      cases: syntheticCases,
-      commands,
-      library: imagingLibrary,
-      preparations: imagingPreparations,
-      profiles: syntheticPatientProfiles,
-    })
-    // 病理素材包与放射素材包各自独立：任一目录缺失或损坏只影响自己的会诊与准备。
-    const pathologyLibrary = new PathologyAssetLibrary({
-      assetDirectory: options.pathologyAssetDirectory,
-      catalogDirectory: options.pathologyCatalogDirectory,
-    })
-    const pathologyPreparations = new PathologyPreparationRepository(database)
-    const pathologyResults = new PathologyResultResolver({
-      cases: syntheticCases,
-      caseSources,
-      database,
-      diagnostics: diagnosticsRepo,
-      library: pathologyLibrary,
-      preparations: pathologyPreparations,
-    })
-    const pathologyPreparation = new PathologyPreparationService({
-      cases: syntheticCases,
-      commands,
-      library: pathologyLibrary,
-      preparations: pathologyPreparations,
-      profiles: syntheticPatientProfiles,
-    })
-    const scenarioData = new ScenarioDataService({
-      personas: patientPersonas,
-      cases: syntheticCases,
-      commands,
-      jobs: generationJobs,
-      ...(options.syntheaProvider === undefined ? {} : { provider: options.syntheaProvider }),
-      profiles: syntheticPatientProfiles,
-      resolveInstalledPack: (packId, version) => dataGovernance!.resolveVerifiedInstalledPack(packId, version),
-      targets: {
-        generationHistoryYears: async target => target.kind === 'pathology-profile'
-          ? await pathologyPreparation.generationHistoryYears(target)
-          : undefined,
-        generationKeep: target => target.kind === 'pathology-profile'
-          ? pathologyPreparation.generationKeep(target)
-          : imagingPreparation.generationKeep(target),
-        generationTargetMet: (target, candidate) => target.kind === 'pathology-profile'
-          ? pathologyPreparation.generationTargetMet(target, candidate)
-          : imagingPreparation.generationTargetMet(target, candidate),
-        prepareBatch: (target, input) => target.kind === 'pathology-profile'
-          ? pathologyPreparation.prepareBatch(input)
-          : imagingPreparation.prepareBatch(input),
-      },
-    })
-    const caseVisits = new SyntheticCaseVisitService({
-      briefs: patientPersonas,
-      cases: syntheticCases,
-      commands,
-      inpatient: inpatient.moduleService,
-      outpatient: workflow.outpatientService,
-      profiles: syntheticPatientProfiles,
-    })
-    const examinationResults = new ExaminationResultResolver(database, {
-      cases: syntheticCases,
-      caseSources,
-      diagnostics: diagnosticsRepo,
-      fhir,
-      profiles: syntheticPatientProfiles,
-      snapshots: investigationResults,
-    })
-    const caseSimulation = new CaseSimulationService({
-      caseVisits,
-      examinationResults,
-      imagingPreparation,
-      imagingResults,
-      inpatient: inpatient.moduleService,
-      investigation,
-      pathologyPreparation,
-      pathologyResults,
-      patientPersona,
-      scenario,
-      scenarioData,
-    })
-
-    providerRegistry = new ClinMeshProviderRegistry({
-      ...(options.ai === undefined
-        ? {}
-        : {
-            serverDefault: {
-              provider: 'openai-compatible',
-              baseUrl: options.ai.baseUrl,
-              apiKey: options.ai.apiKey,
-              defaultModel: options.ai.consultationModel ?? options.ai.briefModel,
-              patientModel: options.ai.consultationModel,
-              timeoutMs: options.ai.timeoutMs,
-            },
-          }),
-      ...(recoverableChatCompletions === undefined ? {} : { injectedChatCompletions: recoverableChatCompletions }),
-      ...(options.mockResponder === undefined ? {} : { mockResponder: options.mockResponder }),
-      ...(options.mockTokensPerSecond === undefined ? {} : { mockTokensPerSecond: options.mockTokensPerSecond }),
-      ...(options.localProviders === undefined ? {} : { localProviders: options.localProviders }),
-      ...(options.llmAllowPrivateHosts === undefined ? {} : { allowPrivateHosts: options.llmAllowPrivateHosts }),
-      modelUsage,
-    })
-    const artifacts = new ArtifactService(new ArtifactRepository(database))
-    openArtifact = new OpenArtifactService({
-      trustedOrigins: options.trustedOrigins,
-      onReport: (_scope, error) => reportRuntimeError({ error, scope: 'agent-runtime' }),
-      ...options.openArtifact,
-    })
-    const visibleCaseReader = createVisibleCaseReader((actor, caseId) => workflow.outpatientService.doctorCaseDetail(actor, caseId))
-    const scopeResolver = createAgentScopeResolver(database)
-    agentSessions = await AgentSessionService.open({
-      database,
-      providers: providerRegistry,
-      modelUsage,
-      artifacts,
-      openArtifact,
-      visibleCaseReader,
-      scopeResolver,
-      ...(options.devReflection === undefined ? {} : { devReflection: options.devReflection }),
-      ...(options.codemodeRuntimeLoader === undefined ? {} : { codemodeRuntimeLoader: options.codemodeRuntimeLoader }),
-      onReport: (_scope, error) => reportRuntimeError({ error, scope: 'agent-runtime' }),
-    })
-    if (options.databaseSynchronous !== undefined) {
-      // pi-durable's SqliteStorage configures WAL/NORMAL on open; restore explicit test-only synchronous mode.
-      applySqliteSynchronousMode(database.driver, options.databaseSynchronous)
-    }
-    const consultationDialogue = new ConsultationDialogueService({
-      canResume: (workspaceId, taskId) => modelTasks.ready(workspaceId, taskId),
-      contextStatus: context => identity.modelTaskContextStatus(context, ['consultation.ask-question', 'consultation.reply.retry']),
-      database,
-      models,
-      cases: syntheticCases,
-      commands,
-      fhir,
-      agentSessions,
-      ...(consultationModel === undefined ? {} : { model: consultationModel }),
-      ...(recoverableChatCompletions === undefined ? {} : { provider: recoverableChatCompletions }),
-      workflow: workflow.outpatientService,
-    })
-    const agentRuntime = new AgentRuntimeService({
-      agentSessions,
-      agentOutputScorer: workflow.agentOutputScorer,
-      artifacts,
-      openArtifact,
-      modelUsage,
-      consultationDialogue,
-    })
-
-    scenario.ensureInitialEpoch({
-      epoch: 'epoch-1',
-      scenarioRunId: 'scenario-run-1',
-      workspaceId: 'workspace-demo',
-    })
-    laboratoryServicePublisher.ensureDefaultServices()
-    laboratoryServicePublisher.ensureInpatientPrices()
-    workflow.examination.ensureServices()
-    workflow.imaging.ensureServices()
-    workflow.pathology.ensureServices()
-
-    identity = new IdentityService(database, {
-      authBaseUrl: options.authBaseUrl,
-      authSecret: options.authSecret,
-      commands,
-      ...clockOptions,
-      ...(options.passwordHasher === undefined ? {} : { passwordHasher: options.passwordHasher }),
-      trustedOrigins: options.trustedOrigins,
-    })
-    await identity.seedSyntheticAccounts({
-      password: options.demoPassword,
-      workspaceId: 'workspace-demo',
-    })
-    const outboxRepo = new OutboxRepository(database)
-    const modelTaskWaitingReader: ModelTaskWaitingReadPort = {
-      getActiveEpoch: workspaceId => workspaceRepo.getWorkspaceState(workspaceId)?.activeEpoch ?? undefined,
-      listActivePersonaJobIds: workspaceId => caseSimulation.listActivePersonaJobIds(workspaceId),
-      listActivePublicationJobIds: (workspaceId, epoch) => (
-        laboratoryServicePublisher.listActivePublicationJobIds(workspaceId, epoch)
-      ),
-      listFailedOrClaimedOutboxEventIds: (workspaceId, epoch) => (
-        outboxRepo.listFailedOrClaimedEventIds(workspaceId, epoch)
-      ),
-    }
-    modelUsage.setWaitingCount(workspaceId => (
-      modelControlWaitingCount(database, workspaceId, modelTaskWaitingReader)
-    ))
-
-    const aiTimeoutMs = options.ai?.timeoutMs ?? 60_000
-    const recommendationTimeoutMs = 2 * aiTimeoutMs
-    const recommendationModel = consultationModel ?? investigationModel ?? patientPersonaModel
-    const doctorRecommendations = workflow.outpatientService.recommendations
-    doctorRecommendations.attachContextStatus(context => identity.doctorTaskContextStatus(context))
-    doctorRecommendations.attachInvestigationCatalogs(async (context, caseId, kind) => {
-      if (kind === 'imaging') return { imaging: workflow.imaging.serviceCatalog(context, await imagingLibrary.readyExamCodes()) }
-      const offering = await pathologyPreparation.offering(context, { outpatientCaseId: caseId })
-      return { pathology: workflow.pathology.serviceCatalog(context, offering.readyExamCodes, offering.sourceProcedures) }
-    })
-    workflow.outpatientService.attachConsultationDialogue(consultationDialogue)
-
-    const generationAbort = new AbortController()
-    generationAbortRef = generationAbort
-
-    const onDrgAgentAnalyze = async (event: OutboxHandlerInput): Promise<OutboxHandlerResult> => {
-      const modelOptions = {
-        models,
-        recovery: modelTasks,
-        signal: AbortSignal.any([generationAbort.signal, AbortSignal.timeout(recommendationTimeoutMs)]),
-        ...(recommendationModel === undefined ? {} : { model: recommendationModel }),
-        ...(recoverableChatCompletions === undefined ? {} : { provider: recoverableChatCompletions }),
-      }
-      const payload = z.object({ taskId: z.string() }).safeParse(event.payload)
-      if (payload.success) {
-        if (inpatient.surgeryRequestReasons.owns(event.workspaceId, event.epoch, payload.data.taskId)) {
-          return inpatient.surgeryRequestReasons.process(event, modelOptions)
-        }
-        if (inpatient.intraoperativeReviews.owns(event.workspaceId, event.epoch, payload.data.taskId)) {
-          return inpatient.intraoperativeReviews.process(event, modelOptions)
-        }
-      }
-      const activeDrgCn = resolveDrgCn()
-      if (activeDrgCn === undefined) return { status: 'completed' as const }
-      return activeDrgCn.processAgentEvent(event, createDrgModelExecutionOptions(modelOptions))
-    }
-
-    const unitOfWork = new SqliteUnitOfWork({
-      businessClock,
-      inTransactionHooks,
-      database,
-      fhir,
-      workspaces: workspaceRepo,
-      commands,
-      ...clockOptions,
-    })
     const optionalLoader = new OptionalModuleLoader([
-      ['drg-cn', async () => {
-        const { DRG_CN_PORT, createDrgCnModule } = await import('./modules/drg-cn/index.ts')
+      ['drg-cn', options.optionalModuleLoaders?.['drg-cn'] ?? (async () => {
+        const { createDrgCnModule, DRG_CN_PORT } = await import('./modules/drg-cn/index.ts')
         drgCnPortToken = DRG_CN_PORT
         return createDrgCnModule({
-          inpatientContext: createDrgInpatientContextAdapter(inpatient),
-          runtimeContext: createDrgRuntimeContextAdapter(database, fhir),
-          auxiliaryTasks: createDrgAuxiliaryTaskAdapter(inpatient),
           ...(options.drgRulesDirectory === undefined ? {} : { rulesDirectory: options.drgRulesDirectory }),
           ...(options.drgRulesReviewPath === undefined ? {} : { rulesReviewPath: options.drgRulesReviewPath }),
           ...(options.activeReferenceReleaseId === undefined ? {} : { activeReferenceReleaseId: options.activeReferenceReleaseId }),
-          onAttach: (service) => {
-            inpatient.attachDrgCn(service)
-          },
-          onDetach: () => {
-            inpatient.attachDrgCn(undefined)
-          },
         })
-      }],
-      ['voice', async () => {
-        const { VOICE_PORT, createVoiceModule } = await import('./modules/voice/index.ts')
+      })],
+      ['voice', options.optionalModuleLoaders?.voice ?? (async () => {
+        const { createVoiceModule, VOICE_PORT } = await import('./modules/voice/index.ts')
         voicePortToken = VOICE_PORT
         return createVoiceModule({
-          config: options.voice,
-          limits: options.voiceLimits,
-          connectUpstream: options.voiceConnectUpstream,
-          now: options.now,
+          ...(options.voice === undefined ? {} : { config: options.voice }),
+          ...(options.voiceLimits === undefined ? {} : { limits: options.voiceLimits }),
+          ...(options.voiceConnectUpstream === undefined ? {} : { connectUpstream: options.voiceConnectUpstream }),
+          ...clockOptions,
         })
-      }],
-      ['fhir-interop', async () => {
-        const { FhirInteropService, createFhirInteropModule } = await import('./modules/fhir-interop/index.ts')
-        const fhirService = new FhirInteropService({
-          repository: fhir,
-          resolveContext: request => identity.resolveRequestActor(
-            request.headers,
-            request.method,
-            new URL(request.url).pathname,
-          ),
-        })
-        return createFhirInteropModule({
-          fhir: fhirService,
-          onAttach: (port) => {
-            fhirInterop = port
-          },
-          onDetach: () => {
-            fhirInterop = undefined
-          },
-        })
-      }],
-      ['lakehouse', async () => {
-        const { LakehouseService, createLakehouseModule } = await import('./modules/lakehouse/index.ts')
-        const lakehouseService = new LakehouseService({
-          dataGovernance: dataGovernance!,
-        })
-        lakehouse = lakehouseService
-        return createLakehouseModule({
-          lakehouse: lakehouseService,
-          onAttach: (port) => {
-            lakehouse = port
-            agentRuntime.attachLakehouseBridge(port)
-          },
-          onDetach: () => {
-            if (lakehouse === lakehouseService) {
-              lakehouse = undefined
-            }
-            agentRuntime.attachLakehouseBridge(undefined)
-          },
-        })
-      }],
-      ['agent-mirage', async () => {
-        const { AgentMirageService, createAgentMirageModule } = await import('./modules/agent-mirage/index.ts')
-        const mirageService = new AgentMirageService({
-          dataGovernance: dataGovernance!,
-          visibleCaseReader,
+      })],
+      ['fhir-interop', options.optionalModuleLoaders?.['fhir-interop'] ?? (async () => {
+        const { createFhirInteropModule, FHIR_INTEROP_PORT } = await import('./modules/fhir-interop/index.ts')
+        fhirInteropPortToken = FHIR_INTEROP_PORT
+        return createFhirInteropModule()
+      })],
+      ['lakehouse', options.optionalModuleLoaders?.lakehouse ?? (async () => {
+        const { createLakehouseModule, LAKEHOUSE_PORT } = await import('./modules/lakehouse/index.ts')
+        lakehousePortToken = LAKEHOUSE_PORT
+        return createLakehouseModule()
+      })],
+      ['agent-mirage', options.optionalModuleLoaders?.['agent-mirage'] ?? (async () => {
+        const { createAgentMirageModule, AGENT_MIRAGE_PORT } = await import('./modules/agent-mirage/index.ts')
+        agentMiragePortToken = AGENT_MIRAGE_PORT
+        return createAgentMirageModule({
           authBaseUrl: options.authBaseUrl,
           trustedOrigins: options.trustedOrigins,
+          ...(guidelineCorpus === undefined ? {} : { guidelineCorpus }),
           ...clockOptions,
-          readReferenceSummary: (actor) => {
-            let current: ReturnType<typeof referenceData.current> | undefined
-            try {
-              current = referenceData.current()
-            } catch {
-              current = undefined
-            }
-            const activeHospitalPack = hospitalCatalog.getActivePack(actor.workspaceId)
-            return {
-              activeRelease: current === undefined ? null : {
-                releaseId: current.releaseId,
-                contentHash: current.contentHash,
-                schemaVersion: current.schemaVersion,
-                status: current.status,
-                createdAt: current.createdAt,
-                conceptCount: current.conceptCount,
-                medicationProductCount: current.medicationProductCount,
-                serviceCount: current.serviceCount,
-                valueSetEntryCount: current.valueSetEntryCount,
-                sourceCount: current.sourceCount,
-              },
-              hospitalPack: {
-                packId: activeHospitalPack.packId,
-                version: activeHospitalPack.version,
-                contentHash: activeHospitalPack.contentHash,
-              },
-              entries: [
-                ...syntheticNhsaMedicationProductSnapshot.slice(0, 100).map(item => ({
-                  id: item.id,
-                  domain: 'medication',
-                  code: item.code,
-                  name: item.genericName,
-                  summary: `${item.genericName} ${item.strength} (${item.dosageForm})`,
-                })),
-                ...syntheticNhcMedicalServiceSnapshot.slice(0, 100).map(item => ({
-                  id: item.id,
-                  domain: 'medical-service',
-                  code: item.code,
-                  name: item.display,
-                  summary: item.categoryCode,
-                })),
-              ],
-            }
-          },
-          readGuidelinesSummary: () => {
-            if (guidelineCorpus === undefined) return []
-            return guidelineCorpus.sources().map(entry => ({
-              id: entry.source.id,
-              title: entry.source.title,
-              publisher: entry.source.publisher,
-              version: entry.source.version,
-              status: entry.source.status,
-              passageCount: entry.passageCount,
-              terms: entry.source.topics.flatMap(topic => topic.terms),
-              summary: `${entry.source.title} (${entry.source.publisher}, v${entry.source.version}, ${entry.passageCount} passages)`,
-            }))
-          },
-          readCasesProjection: async (actor) => {
-            const caseItems: Array<{
-              readonly caseId: string
-              readonly title?: string
-              readonly packId?: string
-              readonly version?: string
-              readonly caseType?: string
-              readonly metadata?: Readonly<Record<string, unknown>>
-              readonly externalHistory?: readonly unknown[]
-              readonly patientPersonaSummary?: unknown
-            }> = []
-
-            if (actor.roleCode === 'registrar') {
-              const ready = caseSimulation.listReadyForRegistration({
-                context: actor,
-                page: 1,
-                pageSize: 50,
-              })
-              for (const item of ready.items) {
-                caseItems.push({
-                  caseId: item.caseId,
-                  title: item.name,
-                  caseType: item.caseType,
-                  metadata: {
-                    caseId: item.caseId,
-                    name: item.name,
-                    mrn: item.mrn,
-                    gender: item.gender,
-                    birthDate: item.birthDate,
-                    caseType: item.caseType,
-                    caseRevision: item.caseRevision,
-                  },
-                  externalHistory: [],
-                  patientPersonaSummary: {
-                    activeBriefRevision: item.activeBriefRevision,
-                    caseType: item.caseType,
-                  },
-                })
-              }
-            }
-
-            if (actor.roleCode === 'administrator') {
-              const packs = await dataGovernance!.listPacks({ packKind: 'case-pack' })
-              for (const pack of packs.installed) {
-                caseItems.push({
-                  caseId: `pack-${pack.packId}-${pack.version}`,
-                  packId: pack.packId,
-                  version: pack.version,
-                  title: pack.manifest.assetManifest.title,
-                  metadata: {
-                    packId: pack.packId,
-                    version: pack.version,
-                    packKind: pack.packKind,
-                    title: pack.manifest.assetManifest.title,
-                    createdAt: pack.manifest.createdAt,
-                    registered: pack.registered,
-                  },
-                  externalHistory: [],
-                  patientPersonaSummary: null,
-                })
-              }
-            }
-
-            return caseItems
-          },
-          recordAuditEvent: (event) => {
-            const safePayload = {
-              action: event.action,
-              actorId: event.actor.actorId,
-              roleCode: event.actor.roleCode,
-              workspaceId: event.actor.workspaceId,
-              epoch: event.actor.epoch,
-              operationId: event.operationId,
-              outcome: event.outcome,
-              risk: event.risk,
-              ...(event.status === undefined ? {} : { status: event.status }),
-              ...(event.approvalId === undefined ? {} : { approvalId: event.approvalId }),
-              ...(event.idempotencyKey === undefined ? {} : { idempotencyKey: event.idempotencyKey }),
-            }
-            const details: Array<{ readonly type: string; readonly value: string }> = [
-              { type: 'action', value: event.action },
-              { type: 'operationId', value: event.operationId },
-              { type: 'outcome', value: event.outcome },
-              { type: 'risk', value: event.risk },
-              ...(event.status === undefined ? [] : [{ type: 'status', value: String(event.status) }]),
-              ...(event.approvalId === undefined ? [] : [{ type: 'approvalId', value: event.approvalId }]),
-              ...(event.idempotencyKey === undefined ? [] : [{ type: 'idempotencyKey', value: event.idempotencyKey }]),
-            ]
-            commands.recordAuditEvent(
-              event.actor,
-              event.action,
-              safePayload,
-              event.outcome === 'executed' ? 'success' : 'failed',
-              {
-                action: event.risk === 'read' ? 'R' : 'E',
-                entityReference: `MirageOperation/${event.operationId}`,
-                entityRole: 'agent-mirage-operation',
-                details,
-              },
-            )
-          },
         })
-        agentMirage = mirageService
-        return createAgentMirageModule({
-          agentMirage: mirageService,
-          onAttach: (port) => {
-            agentMirage = port
-            agentRuntime.attachMirageBridge(port)
-          },
-          onDetach: () => {
-            if (agentMirage === mirageService) {
-              agentMirage = undefined
-            }
-            agentRuntime.attachMirageBridge(undefined)
-          },
-        })
-      }],
+      })],
     ])
-    if (options.optionalModuleLoaders !== undefined) {
-      for (const moduleId of ['drg-cn', 'voice', 'fhir-interop', 'lakehouse', 'agent-mirage'] as const) {
-        const override = options.optionalModuleLoaders[moduleId]
-        if (override !== undefined) {
-          optionalLoader.register(moduleId, override)
-        }
-      }
-    }
-    const imagingReader = new ImagingStudyReader({
-      library: imagingLibrary,
-      studyAccess: (context, studyId) => workflow.imaging.studyAccess(context, studyId),
-    })
-    const pathologyReader = new PathologySlideReader({
-      library: pathologyLibrary,
-      studyAccess: (context, studyId) => workflow.pathology.studyAccess(context, studyId),
-    })
-    const diagnostics = new DiagnosticsService({
-      requests: workflow.clinicalRequestKernel,
-      laboratory: workflow.laboratory,
-      examination: workflow.examination,
-      imaging: workflow.imaging,
-      imagingReader,
-      pathology: workflow.pathology,
-      pathologyReader,
-      inpatientInvestigations: inpatient.investigations,
-      inpatientAngiography: inpatient.angiography,
-      outpatientHost: workflow.diagnosticsOutpatientHost,
-      externalResolvers: createDiagnosticsExternalResolversAdapter({
-        imagingLibrary,
-        imagingResults,
-        pathologyPreparation,
-        pathologyResults,
-      }),
-      events: workflow.diagnosticsEvents,
-    })
-    workflow.orderSets.attachDependencies({
-      cds,
-      diagnostics,
-    })
-    const pharmacy = new PharmacyService({
-      events: workflow.pharmacyEvents,
-      inpatientOrders: inpatient.orders,
-      orderSets: workflow.orderSets,
-      outpatientPrescriptions: workflow.outpatientPrescriptions,
-    })
-    pharmacy.setDiseasePacks(workflow.diseasePacks)
-    const clinicalEvidence = new ClinicalEvidenceService({
-      factLedger: workflow.clinicalFactLedger,
-      localIngestion: workflow.localIngestion,
-      diseasePacks: workflow.diseasePacks,
-      diseasePackExam: workflow.diseasePackExam,
-      knowledgePipeline: workflow.knowledgePipeline,
-      knowledgeSemantics: workflow.knowledgeSemantics,
-      externalEvidenceSource: workflow.clinicalFactLedger.externalEvidenceSource,
-      inpatientHost: inpatient,
-    })
-    workflow.attachRuntimePorts({
-      billing,
-      cds,
-      diagnostics,
-      pharmacy,
-    })
-    const outpatient = workflow.outpatientService
-    inpatient.attachRuntimePorts({
-      billing,
-      cds,
-      diagnostics,
-      pharmacy,
-      outpatient,
-    })
-    workflow.attachInpatientPort(inpatient.moduleService)
-    const bootProfileForHost: RuntimeAssemblyProfile = options.enabledModules === undefined
-      ? (
-          persistedBootProfile.enabledModules.includes('clinical-evidence')
-            ? persistedBootProfile
-            : {
-                ...persistedBootProfile,
-                enabledModules: [
-                  ...persistedBootProfile.enabledModules,
-                  'clinical-evidence',
-                ],
-              }
-        )
-      : {
-          ...persistedBootProfile,
-          enabledModules: enabledModuleHostModules,
-        }
-    const persistBootToAssemblyStore = options.enabledModules === undefined
-      || options.dataGovernance?.runtimeAssemblyPath !== undefined
+
+    const runtimeAssemblyPath = options.dataGovernance?.runtimeAssemblyPath
+      ?? join(resolvedRuntimeDataDir, 'runtime-assembly.json')
+    const persistBootToAssemblyStore = !sliceMode
+      && (legacyExplicitModules === undefined || options.dataGovernance?.runtimeAssemblyPath !== undefined)
+    const bootAssemblyStore = persistBootToAssemblyStore
+      ? new RuntimeAssemblyStore({ filePath: runtimeAssemblyPath })
+      : undefined
+
+    const baselineRuntimeFactory: (opts: CreateClinMeshRuntimeOptions) => Promise<ClinMeshFullRuntime> =
+      options.createBaselineRuntime ?? ((opts: CreateClinMeshRuntimeOptions) => createClinMeshRuntime(opts))
+
     moduleHost = await ModuleHost.boot({
       modules: [
-        createIdentityModule({ identity }),
+        createIdentityModule({
+          authBaseUrl: options.authBaseUrl,
+          authSecret: options.authSecret,
+          demoPassword: options.demoPassword,
+          ...(options.passwordHasher === undefined ? {} : { passwordHasher: options.passwordHasher }),
+          trustedOrigins: options.trustedOrigins,
+          ...clockOptions,
+        }),
         createHospitalCatalogModule({
-          hospitalPackService: hospitalCatalog,
-          referenceData,
-          laboratoryServicePublisher,
+          ...(referenceDataReader === undefined ? {} : { referenceDataReader }),
+          ...(options.activeReferenceReleaseId === undefined ? {} : { activeReferenceReleaseId: options.activeReferenceReleaseId }),
+          ...(options.dataGovernance?.initialHospitalPack === undefined
+            ? {}
+            : { initialHospitalPack: options.dataGovernance.initialHospitalPack }),
+          ...(options.dataGovernance?.initialHospitalPackDir === undefined
+            ? {}
+            : { initialHospitalPackDir: options.dataGovernance.initialHospitalPackDir }),
+          ...(catalogEnrichmentModel === undefined ? {} : { catalogEnrichmentModel }),
+          bootstrapSliceBaseline: !desiredEnabledModules.includes('case-simulation'),
+          ...clockOptions,
         }),
         createDataGovernanceModule({
-          dataGovernance,
+          bootedModuleHostModules: desiredEnabledModules,
+          initialCapabilityScope: activeCapabilityScope,
+          initialEnabledModules,
+          initialWorldMode: configuredWorldMode,
+          runtimeDataDir: resolvedRuntimeDataDir,
+          catalogDatabasePath: resolvedCatalogDatabasePath,
+          ...(isMemoryDb ? {} : { operationalDatabasePath: resolvedDatabasePath }),
+          ...(options.dataGovernance?.allowedLocalRemoteRoots === undefined
+            ? {}
+            : { allowedLocalRemoteRoots: options.dataGovernance.allowedLocalRemoteRoots }),
+          ...(options.dataGovernance?.blobRootDir === undefined ? {} : { blobRootDir: options.dataGovernance.blobRootDir }),
+          ...(options.dataGovernance?.packsRootDir === undefined ? {} : { packsRootDir: options.dataGovernance.packsRootDir }),
+          ...(options.dataGovernance?.remoteCredentialsPath === undefined
+            ? {}
+            : { remoteCredentialsPath: options.dataGovernance.remoteCredentialsPath }),
+          ...(options.dataGovernance?.runtimeAssemblyPath === undefined
+            ? {}
+            : { runtimeAssemblyPath: options.dataGovernance.runtimeAssemblyPath }),
+          ...(options.dataGovernance?.repoRoot === undefined ? {} : { repoRoot: options.dataGovernance.repoRoot }),
+          ...(options.dataGovernance?.dataDir === undefined ? {} : { dataDir: options.dataGovernance.dataDir }),
+          ...(options.dataGovernance?.fetchImpl === undefined ? {} : { fetchImpl: options.dataGovernance.fetchImpl }),
+          ...(options.dataGovernance?.env === undefined ? {} : { env: options.dataGovernance.env }),
+          ...(options.dataGovernance?.onSupervisedRestart === undefined
+            ? {}
+            : { onSupervisedRestart: options.dataGovernance.onSupervisedRestart }),
           syncOnBoot: options.dataGovernance?.syncOnBoot ?? true,
-          closeOnShutdown: false,
-        }),
-        createBillingModule({
-          billing,
-          closeOnShutdown: false,
+          closeOnShutdown: true,
+          ...clockOptions,
         }),
         createClinicalEvidenceModule({
-          clinicalEvidence,
+          createExamHarness: createEphemeralExamHarness,
+          ...(options.diseasePacks === undefined ? {} : { diseasePacks: options.diseasePacks }),
+          ...(options.diseasePackDirs === undefined ? {} : { diseasePackDirs: options.diseasePackDirs }),
+          ...(options.diseasePackDirRoot === undefined ? {} : { diseasePackDirRoot: options.diseasePackDirRoot }),
+          ...(options.diseasePackVerifyFingerprint === undefined
+            ? {}
+            : { diseasePackVerifyFingerprint: options.diseasePackVerifyFingerprint }),
+          ...(guidelineCorpus === undefined ? {} : { guidelines: guidelineCorpus }),
+          ...(options.hospitalOverlays === undefined ? {} : { hospitalOverlays: options.hospitalOverlays }),
+          ...(options.includeBuiltinDraftDiseasePacks === undefined
+            ? {}
+            : { includeBuiltinDraftDiseasePacks: options.includeBuiltinDraftDiseasePacks }),
+          ...(options.registeredClinicianReviewers === undefined
+            ? {}
+            : { registeredClinicianReviewers: options.registeredClinicianReviewers }),
+          skipStartupExamVerification: options.skipStartupExamVerification === true,
+          tokenSecret: options.cursorSecret,
           verifyStartupActivePacks: !options.skipStartupExamVerification,
+          ...clockOptions,
         }),
-        createCdsModule({ cds }),
-        createDiagnosticsModule({ diagnostics }),
-        createPharmacyModule({ pharmacy }),
-        createOutpatientModule({ outpatient }),
-        createInpatientModule({
-          inpatient: inpatient.moduleService,
-          onDrgAgentAnalyze,
+        createCdsModule(guidelineCorpus === undefined ? {} : { guidelines: guidelineCorpus }),
+        createBillingModule({
+          tokenSecret: options.cursorSecret,
+          closeOnShutdown: true,
+          ...clockOptions,
         }),
+        createDiagnosticsModule({
+          ...(options.imagingAssetDirectory === undefined ? {} : { imagingAssetDirectory: options.imagingAssetDirectory }),
+          ...(options.imagingCatalogDirectory === undefined ? {} : { imagingCatalogDirectory: options.imagingCatalogDirectory }),
+          ...(options.pathologyAssetDirectory === undefined ? {} : { pathologyAssetDirectory: options.pathologyAssetDirectory }),
+          ...(options.pathologyCatalogDirectory === undefined ? {} : { pathologyCatalogDirectory: options.pathologyCatalogDirectory }),
+        }),
+        createPharmacyModule(),
+        createOutpatientModule({
+          tokenSecret: options.cursorSecret,
+          ...clockOptions,
+        }),
+        createInpatientModule(),
         createCaseSimulationModule({
-          ai: caseSimulationAi,
+          ...(options.activeReferenceReleaseId === undefined
+            ? {}
+            : { activeReferenceReleaseId: options.activeReferenceReleaseId }),
           aiTimeoutMs,
-          caseSimulation,
-          diagnosticsRepo,
+          createBaselineRuntime: baselineRuntimeFactory,
           generationAbortSignal: generationAbort.signal,
-          processLisOrder: input => workflow.processLisOrder(input),
+          ...(options.imagingAssetDirectory === undefined ? {} : { imagingAssetDirectory: options.imagingAssetDirectory }),
+          ...(options.imagingCatalogDirectory === undefined ? {} : { imagingCatalogDirectory: options.imagingCatalogDirectory }),
+          ...(investigationModel === undefined ? {} : { investigationModel }),
+          ...(options.pathologyAssetDirectory === undefined ? {} : { pathologyAssetDirectory: options.pathologyAssetDirectory }),
+          ...(options.pathologyCatalogDirectory === undefined ? {} : { pathologyCatalogDirectory: options.pathologyCatalogDirectory }),
+          ...(patientPersonaModel === undefined ? {} : { patientPersonaModel }),
+          ...(sliceAssembly === undefined
+            ? {
+                processLisOrder: req => {
+                  if (workflowFacadeRef !== undefined) {
+                    return workflowFacadeRef.processLisOrder(req)
+                  }
+                  if (moduleHost === undefined) {
+                    throw new Error('ModuleHost is not initialized')
+                  }
+                  return moduleHost.ports.resolve(DIAGNOSTICS_PORT).processLisOrder(req)
+                },
+              }
+            : {}),
+          ...(options.syntheaProvider === undefined ? {} : { syntheaProvider: options.syntheaProvider }),
           workspaceRepo,
         }),
         createAgentRuntimeModule({
-          agentRuntime,
-          closeOnShutdown: false,
+          ...(options.ai === undefined ? {} : { ai: options.ai }),
+          ...(options.chatCompletionsProvider === undefined
+            ? {}
+            : { chatCompletionsProvider: options.chatCompletionsProvider }),
+          ...(patientPersonaModel === undefined ? {} : { patientPersonaModel }),
+          ...(consultationModel === undefined ? {} : { consultationModel }),
+          ...(investigationModel === undefined ? {} : { investigationModel }),
+          ...(options.modelUsageControl === undefined ? {} : { modelUsageControl: options.modelUsageControl }),
+          ...(options.modelPricing === undefined ? {} : { modelPricing: options.modelPricing }),
+          ...(options.mockResponder === undefined ? {} : { mockResponder: options.mockResponder }),
+          ...(options.mockTokensPerSecond === undefined ? {} : { mockTokensPerSecond: options.mockTokensPerSecond }),
+          ...(options.localProviders === undefined ? {} : { localProviders: options.localProviders }),
+          ...(options.llmAllowPrivateHosts === undefined ? {} : { llmAllowPrivateHosts: options.llmAllowPrivateHosts }),
+          trustedOrigins: options.trustedOrigins,
+          ...(options.openArtifact === undefined ? {} : { openArtifact: options.openArtifact }),
+          ...(options.devReflection === undefined ? {} : { devReflection: options.devReflection }),
+          ...(options.codemodeRuntimeLoader === undefined
+            ? {}
+            : { codemodeRuntimeLoader: options.codemodeRuntimeLoader }),
+          ...(options.databaseSynchronous === undefined
+            ? {}
+            : { databaseSynchronous: options.databaseSynchronous }),
+          generationAbortController: generationAbort,
+          reportRuntimeError: ({ error, scope }) => reportRuntimeError({
+            error,
+            scope: scope === 'model-usage-retention' ? 'model-usage-retention' : 'outbox-dispatch',
+          }),
+          closeOnShutdown: true,
         }),
       ],
       optionalLoader,
-      ...(persistBootToAssemblyStore ? { assemblyStore: dataGovernance.assemblyStore } : {}),
+      ...(bootAssemblyStore === undefined ? {} : { assemblyStore: bootAssemblyStore }),
       profile: bootProfileForHost,
-      enabledModules: enabledModuleHostModules,
+      enabledModules: desiredEnabledModules,
+      allowDomainSubset: sliceMode || activeCapabilityScope === 'specialist-lite',
+      ...(externalPorts.length === 0 ? {} : { externalPorts }),
+      ...(sliceAssembly?.externalOutboxHandlers === undefined
+        ? {}
+        : { externalOutboxHandlers: sliceAssembly.externalOutboxHandlers }),
       worldMode: configuredWorldMode,
       unitOfWork,
       ...clockOptions,
     })
+
     if (moduleHost.bootedModules.includes('drg-cn') && drgCnPortToken === undefined) {
       drgCnPortToken = (await import('./modules/drg-cn/ports.ts')).DRG_CN_PORT
     }
     if (moduleHost.bootedModules.includes('voice') && voicePortToken === undefined) {
       voicePortToken = (await import('./modules/voice/ports.ts')).VOICE_PORT
     }
-    if (!moduleHost.bootedModules.includes('lakehouse') && lakehouse !== undefined) {
-      const staleLakehouse = lakehouse
-      lakehouse = undefined
-      agentRuntime.attachLakehouseBridge(undefined)
-      staleLakehouse.close()
+    if (moduleHost.bootedModules.includes('fhir-interop') && fhirInteropPortToken === undefined) {
+      fhirInteropPortToken = (await import('./modules/fhir-interop/ports.ts')).FHIR_INTEROP_PORT
     }
-    if (!moduleHost.bootedModules.includes('agent-mirage') && agentMirage !== undefined) {
-      const staleMirage = agentMirage
-      agentMirage = undefined
-      agentRuntime.attachMirageBridge(undefined)
-      staleMirage.close()
+    if (moduleHost.bootedModules.includes('lakehouse') && lakehousePortToken === undefined) {
+      lakehousePortToken = (await import('./modules/lakehouse/ports.ts')).LAKEHOUSE_PORT
     }
-    dataGovernance.syncActiveBootState({
+    if (moduleHost.bootedModules.includes('agent-mirage') && agentMiragePortToken === undefined) {
+      agentMiragePortToken = (await import('./modules/agent-mirage/ports.ts')).AGENT_MIRAGE_PORT
+    }
+
+    const identity = moduleHost.ports.resolve(IDENTITY_PORT)
+    const dataGovernance = moduleHost.ports.tryResolve(DATA_GOVERNANCE_PORT)
+    dataGovernance?.syncActiveBootState?.({
       activeProfile: moduleHost.activeProfile,
       bootedModules: moduleHost.bootedModules,
       safeMode: moduleHost.safeMode,
@@ -1394,13 +1067,21 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           }),
     })
 
+    const billing = moduleHost.ports.tryResolve(BILLING_PORT)
+    const agentRuntime = moduleHost.ports.tryResolve(AGENT_RUNTIME_PORT)
+    const caseSimulation = moduleHost.ports.tryResolve(CASE_SIMULATION_PORT)
+    const laboratoryServicePublisher = moduleHost.ports.tryResolve(LABORATORY_SERVICE_PUBLISHER_PORT)
+    const modelExec = moduleHost.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT)
+
     const dispatcher = moduleHost.outbox.createDispatcher(database, {
       leaseDurationMs: recommendationTimeoutMs + 5_000,
       leaseOwner: `runtime-${process.pid}`,
       maxAttempts: 3,
       ...clockOptions,
+      onMissingConsumerAudit: event => recordMissingConsumerAudit(commands, event),
       retryDelayMs: options.outboxRetryDelayMs ?? 250,
     })
+
     const dispatchCycles = new Map<string, Promise<number>>()
     let patientPersonaCycle: Promise<void> | undefined
     let laboratoryServicePublicationCycle: Promise<void> | undefined
@@ -1408,6 +1089,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     const lanes = [
       { id: 'business', concurrency: 2, filter: {} },
     ]
+
     const pumpSlot = (lane: typeof lanes[number], slot: number): Promise<number> => {
       const key = `${lane.id}:${slot}`
       const running = dispatchCycles.get(key)
@@ -1420,11 +1102,12 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       dispatchCycles.set(key, cycle)
       return cycle
     }
+
     const dispatchPending = async (): Promise<void> => {
       resolveDrgCn()?.refreshPendingReviews()
-      billing.refreshPendingMaterialEstimates()
-      modelTasks.wake()
-      const dialogueRecovery = consultationDialogue.resumePending()
+      billing?.refreshPendingMaterialEstimates()
+      modelExec?.wakePendingModelTasks?.()
+      const dialogueRecovery = agentRuntime?.consultationDialogue?.resumePending()
       for (let round = 0; !closed && round < 100; round += 1) {
         const counts = await Promise.all(lanes.map(lane => Promise.all(Array.from(
           { length: lane.concurrency },
@@ -1434,27 +1117,31 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       }
       await dialogueRecovery
     }
+
     const dispatchPatientPersonaJobs = (): Promise<void> => {
-      if (closed) return Promise.resolve()
+      if (closed || caseSimulation === undefined) return Promise.resolve()
       if (patientPersonaCycle !== undefined) return patientPersonaCycle
-      patientPersonaCycle = patientPersona.processNext(generationAbort.signal)
+      const cycle = caseSimulation.processNextPersonaJob(generationAbort.signal)
         .then(() => undefined)
         .finally(() => {
           patientPersonaCycle = undefined
         })
-      return patientPersonaCycle
+      patientPersonaCycle = cycle
+      return cycle
     }
+
     const dispatchLaboratoryServicePublicationJobs = (): Promise<void> => {
-      if (closed) return Promise.resolve()
+      if (closed || laboratoryServicePublisher === undefined) return Promise.resolve()
       if (laboratoryServicePublicationCycle !== undefined) {
         return laboratoryServicePublicationCycle
       }
-      laboratoryServicePublicationCycle = laboratoryServicePublisher.processNext(
+      const cycle = laboratoryServicePublisher.processNext(
         generationAbort.signal,
       ).then(() => undefined).finally(() => {
         laboratoryServicePublicationCycle = undefined
       })
-      return laboratoryServicePublicationCycle
+      laboratoryServicePublicationCycle = cycle
+      return cycle
     }
 
     const app = createApp({
@@ -1464,70 +1151,79 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       voice: resolveVoice(),
       ...(options.webRoot === undefined ? {} : { webRoot: options.webRoot }),
     })
+
     const operationClient = createOperationClient(request => Promise.resolve(app.fetch(request)))
-    agentRuntime.attachOperationClient(operationClient)
-    agentMirage?.attachOperationClient(operationClient)
-    stopKernelStartupTasks = moduleHost.startKernelTasks([
-      {
+    agentRuntime?.attachOperationClient(operationClient)
+    resolveAgentMirage()?.attachOperationClient(operationClient)
+
+    const kernelTasks: Array<{ readonly name: string; start(): (() => void) | undefined }> = []
+    if (modelExec?.subscribeModelUsage !== undefined) {
+      kernelTasks.push({
         name: 'model-usage-recovery-subscription',
-        start: () => modelUsage.subscribe(() => {
-          modelTasks.wake()
+        start: () => modelExec.subscribeModelUsage!(() => {
+          modelExec.wakePendingModelTasks?.()
           void dispatchPending().catch(error => reportRuntimeError({ error, scope: 'outbox-dispatch' }))
           void dispatchPatientPersonaJobs().catch(error => reportRuntimeError({ error, scope: 'patient-brief-dispatch' }))
           void dispatchLaboratoryServicePublicationJobs().catch(error => reportRuntimeError({ error, scope: 'laboratory-service-publication-dispatch' }))
         }),
-      },
-      ...(options.autoDispatchIntervalMs === undefined
-        ? []
-        : [
-            {
-              name: 'outbox-dispatch-timer',
-              start: () => {
-                const timer = setInterval(() => {
-                  modelTasks.wake()
-                  try {
-                    resolveDrgCn()?.refreshPendingReviews()
-                    billing.refreshPendingMaterialEstimates()
-                  } catch (error) {
-                    reportRuntimeError({ error, scope: 'outbox-dispatch' })
-                  }
-                  void consultationDialogue.resumePending().catch(error => reportRuntimeError({ error, scope: 'outbox-dispatch' }))
-                  for (const lane of lanes) {
-                    for (let slot = 0; slot < lane.concurrency; slot++) {
-                      if (dispatchCycles.has(`${lane.id}:${slot}`)) continue
-                      void pumpSlot(lane, slot).catch((error) => {
-                        reportRuntimeError({ error, scope: 'outbox-dispatch' })
-                      })
-                    }
-                  }
-                }, options.autoDispatchIntervalMs)
-                timer.unref()
-                return () => {
-                  clearInterval(timer)
-                }
-              },
-            },
-            {
-              name: 'laboratory-service-publication-timer',
-              start: () => {
-                const timer = setInterval(() => {
-                  void dispatchLaboratoryServicePublicationJobs().catch((error) => {
-                    reportRuntimeError({ error, scope: 'laboratory-service-publication-dispatch' })
-                  })
-                }, options.autoDispatchIntervalMs)
-                timer.unref()
-                return () => {
-                  clearInterval(timer)
-                }
-              },
-            },
-          ]),
-      {
+      })
+    }
+    if (options.autoDispatchIntervalMs !== undefined) {
+      const intervalMs = options.autoDispatchIntervalMs
+      kernelTasks.push({
+        name: 'outbox-dispatch-timer',
+        start: () => {
+          const timer = setInterval(() => {
+            modelExec?.wakePendingModelTasks?.()
+            try {
+              resolveDrgCn()?.refreshPendingReviews()
+              billing?.refreshPendingMaterialEstimates()
+            } catch (error) {
+              reportRuntimeError({ error, scope: 'outbox-dispatch' })
+            }
+            if (agentRuntime?.consultationDialogue !== undefined) {
+              void agentRuntime.consultationDialogue.resumePending().catch(error => reportRuntimeError({ error, scope: 'outbox-dispatch' }))
+            }
+            for (const lane of lanes) {
+              for (let slot = 0; slot < lane.concurrency; slot++) {
+                if (dispatchCycles.has(`${lane.id}:${slot}`)) continue
+                void pumpSlot(lane, slot).catch((error) => {
+                  reportRuntimeError({ error, scope: 'outbox-dispatch' })
+                })
+              }
+            }
+          }, intervalMs)
+          timer.unref()
+          return () => {
+            clearInterval(timer)
+          }
+        },
+      })
+      if (laboratoryServicePublisher !== undefined) {
+        kernelTasks.push({
+          name: 'laboratory-service-publication-timer',
+          start: () => {
+            const timer = setInterval(() => {
+              void dispatchLaboratoryServicePublicationJobs().catch((error) => {
+                reportRuntimeError({ error, scope: 'laboratory-service-publication-dispatch' })
+              })
+            }, intervalMs)
+            timer.unref()
+            return () => {
+              clearInterval(timer)
+            }
+          },
+        })
+      }
+    }
+    if (modelExec?.compactModelUsage !== undefined) {
+      const compactModelUsage = modelExec.compactModelUsage
+      kernelTasks.push({
         name: 'model-usage-retention-timer',
         start: () => {
           const timer = setInterval(() => {
             try {
-              modelUsage.compactUsage()
+              compactModelUsage()
             } catch (error) {
               reportRuntimeError({ error, scope: 'model-usage-retention' })
             }
@@ -1537,146 +1233,205 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
             clearInterval(timer)
           }
         },
-      },
-    ])
-    return {
-      agentMirage,
-      agentRuntime,
-      agentSessions,
-      artifacts,
-      openArtifact,
-      app,
-      close: (): Promise<void> => {
-        if (closePromise !== undefined) return closePromise
-        closed = true
-        let hasKernelStopError = false
-        let kernelStopError: unknown
+      })
+    }
+    if (kernelTasks.length > 0) {
+      stopKernelStartupTasks = moduleHost.startKernelTasks(kernelTasks)
+    }
+
+    const close = (): Promise<void> => {
+      if (closePromise !== undefined) return closePromise
+      closed = true
+      let hasKernelStopError = false
+      let kernelStopError: unknown
+      try {
+        stopKernelStartupTasks?.()
+      } catch (error) {
+        hasKernelStopError = true
+        kernelStopError = error
+      } finally {
+        stopKernelStartupTasks = undefined
+        generationAbort.abort()
+      }
+      closePromise = (async () => {
+        let hasTeardownError = false
+        let teardownError: unknown
         try {
-          stopKernelStartupTasks?.()
-        } catch (error) {
-          hasKernelStopError = true
-          kernelStopError = error
-        } finally {
-          stopKernelStartupTasks = undefined
-          generationAbort.abort()
-        }
-        closePromise = (async () => {
-          let hasTeardownError = false
-          let teardownError: unknown
           try {
+            await Promise.allSettled([
+              ...dispatchCycles.values(),
+              laboratoryServicePublicationCycle,
+              patientPersonaCycle,
+            ])
+          } finally {
             try {
-              await Promise.allSettled([
-                consultationDialogue.close(),
-                ...dispatchCycles.values(),
-                laboratoryServicePublicationCycle,
-                patientPersonaCycle,
-              ])
+              if (moduleHost !== undefined) {
+                const host = moduleHost
+                moduleHost = undefined
+                await host.shutdown()
+              }
             } finally {
               try {
-                await agentSessions?.close()
+                referenceDatabase?.close()
               } finally {
+                referenceDatabase = undefined
                 try {
-                  if (moduleHost !== undefined) {
-                    const host = moduleHost
-                    moduleHost = undefined
-                    await host.shutdown()
-                  }
+                  guidelineCorpus?.close()
                 } finally {
+                  guidelineCorpus = undefined
                   try {
-                    billing.close()
+                    database.close()
                   } finally {
-                    try {
-                      lakehouse?.close()
-                    } finally {
-                      lakehouse = undefined
+                    if (ephemeralDataDir !== undefined) {
+                      const dir = ephemeralDataDir
+                      ephemeralDataDir = undefined
                       try {
-                        agentMirage?.close()
-                      } finally {
-                        agentMirage = undefined
-                        try {
-                          dataGovernance?.close()
-                        } finally {
-                          dataGovernance = undefined
-                          try {
-                            referenceDatabase?.close()
-                          } finally {
-                            referenceDatabase = undefined
-                            try {
-                              guidelineCorpus?.close()
-                            } finally {
-                              guidelineCorpus = undefined
-                              try {
-                                database.close()
-                              } finally {
-                                if (ephemeralDataDir !== undefined) {
-                                  const dir = ephemeralDataDir
-                                  ephemeralDataDir = undefined
-                                  try {
-                                    rmSync(dir, { recursive: true, force: true })
-                                  } catch {
-                                    // Best-effort temp cleanup on Windows.
-                                  }
-                                }
-                              }
-                            }
-                          }
-                        }
+                        rmSync(dir, { recursive: true, force: true })
+                      } catch {
+                        // Best-effort temp cleanup.
                       }
                     }
                   }
                 }
               }
             }
-          } catch (error) {
-            hasTeardownError = true
-            teardownError = error
           }
-          if (hasKernelStopError && hasTeardownError) {
-            throw new AggregateError(
-              [kernelStopError, teardownError],
-              'Closing ClinMesh runtime encountered errors while stopping kernel tasks and tearing down runtime resources',
-            )
-          }
-          if (hasKernelStopError) throw kernelStopError
-          if (hasTeardownError) throw teardownError
-        })()
-        return closePromise
-      },
-      billing,
-      caseSimulation,
+        } catch (error) {
+          hasTeardownError = true
+          teardownError = error
+        }
+        if (hasKernelStopError && hasTeardownError) {
+          throw new AggregateError(
+            [kernelStopError, teardownError],
+            'Closing ClinMesh runtime encountered errors while stopping kernel tasks and tearing down runtime resources',
+          )
+        }
+        if (hasKernelStopError) throw kernelStopError
+        if (hasTeardownError) throw teardownError
+      })()
+      return closePromise
+    }
+
+    if (sliceMode) {
+      const hostRef = moduleHost
+      const sliceRuntime: ClinMeshSliceRuntime = {
+        activeProfile: hostRef.activeProfile,
+        app,
+        bootedModules: hostRef.bootedModules,
+        close,
+        commands,
+        database,
+        dispatcher,
+        dispatchPending,
+        fhir,
+        identity,
+        inTransactionHooks,
+        moduleHost: hostRef,
+        worldMode: hostRef.worldMode,
+        resolvePort: <T>(token: PortToken<T>): T => hostRef.ports.resolve(token),
+        tryResolvePort: <T>(token: PortToken<T>): T | undefined => hostRef.ports.tryResolve(token),
+      }
+      return sliceRuntime
+    }
+
+    // Default full-hospital × sandbox compatibility facade — all services resolved purely from ModuleHost ports.
+    const hospitalCatalog = moduleHost.ports.resolve(HOSPITAL_CATALOG_PORT)
+    const referenceData = moduleHost.ports.resolve(REFERENCE_DATA_PORT)
+    const resolvedLabPublisher = moduleHost.ports.resolve(LABORATORY_SERVICE_PUBLISHER_PORT)
+    const resolvedDataGovernance = moduleHost.ports.resolve(DATA_GOVERNANCE_PORT)
+    const clinicalEvidence = moduleHost.ports.resolve(CLINICAL_EVIDENCE_PORT)
+    const cds = moduleHost.ports.resolve(CDS_PORT)
+    const resolvedBilling = moduleHost.ports.resolve(BILLING_PORT)
+    const diagnostics = moduleHost.ports.resolve(DIAGNOSTICS_PORT)
+    const pharmacy = moduleHost.ports.resolve(PHARMACY_PORT)
+    const outpatient = moduleHost.ports.resolve(OUTPATIENT_PORT)
+    const inpatient = moduleHost.ports.resolve(INPATIENT_PORT)
+    const resolvedCaseSimulation = moduleHost.ports.resolve(CASE_SIMULATION_PORT)
+    const resolvedAgentRuntime = moduleHost.ports.resolve(AGENT_RUNTIME_PORT)
+
+    if (!(outpatient instanceof OutpatientService)) {
+      throw new Error('Default full-hospital runtime requires OutpatientService')
+    }
+    if (!(diagnostics instanceof DiagnosticsService)) {
+      throw new Error('Default full-hospital runtime requires DiagnosticsService')
+    }
+    if (!(clinicalEvidence instanceof ClinicalEvidenceService)) {
+      throw new Error('Default full-hospital runtime requires ClinicalEvidenceService')
+    }
+    if (!(resolvedCaseSimulation instanceof CaseSimulationService)) {
+      throw new Error('Default full-hospital runtime requires CaseSimulationService')
+    }
+    if (!(resolvedDataGovernance instanceof DataGovernanceService)) {
+      throw new Error('Default full-hospital runtime requires DataGovernanceService')
+    }
+    if (
+      !(resolvedAgentRuntime.agentSessions instanceof AgentSessionService)
+      || !(resolvedAgentRuntime.artifacts instanceof ArtifactService)
+      || !(resolvedAgentRuntime.openArtifact instanceof OpenArtifactService)
+    ) {
+      throw new Error('Default full-hospital runtime requires concrete AgentSessionService, ArtifactService, and OpenArtifactService')
+    }
+
+    const workflow = buildWorkflowCompatFacade({
+      businessClock,
+      billing: resolvedBilling,
       cds,
       clinicalEvidence,
+      diagnostics,
+      outpatient,
+      pharmacy,
+    })
+    workflowFacadeRef = workflow
+
+    return {
+      get agentMirage(): AgentMiragePort | undefined {
+        return resolveAgentMirage()
+      },
+      agentRuntime: resolvedAgentRuntime,
+      agentSessions: resolvedAgentRuntime.agentSessions,
+      app,
+      artifacts: resolvedAgentRuntime.artifacts,
+      billing: resolvedBilling,
+      caseSimulation: resolvedCaseSimulation,
+      caseVisits: resolvedCaseSimulation.caseVisits,
+      cds,
+      clinicalEvidence,
+      close,
       commands,
-      dataGovernance,
+      dataGovernance: resolvedDataGovernance,
       database,
       diagnostics,
-      diseasePacks: workflow.diseasePacks,
+      diseasePacks: clinicalEvidence.diseasePacks,
+      dispatchLaboratoryServicePublicationJobs,
+      dispatchPatientPersonaJobs,
+      dispatchPending,
+      dispatcher,
+      doctorRecommendations: outpatient.recommendations,
       get drgCn(): DrgCnPort | undefined {
         return resolveDrgCn()
       },
-      dispatchPending,
-      dispatchPatientPersonaJobs,
-      dispatchLaboratoryServicePublicationJobs,
-      dispatcher,
-      doctorRecommendations,
       fhir,
-      fhirInterop,
+      get fhirInterop(): FhirInteropPort | undefined {
+        return resolveFhirInterop()
+      },
       hospitalCatalog,
       identity,
-      imagingResults,
+      imagingResults: resolvedCaseSimulation.imagingResults,
       inTransactionHooks,
-      inpatient: inpatient.moduleService,
-      caseVisits,
-      investigation,
-      laboratoryServicePublisher,
-      lakehouse,
+      inpatient,
+      investigation: resolvedCaseSimulation.investigation,
+      laboratoryServicePublisher: resolvedLabPublisher,
+      get lakehouse(): LakehousePort | undefined {
+        return resolveLakehouse()
+      },
       moduleHost,
+      openArtifact: resolvedAgentRuntime.openArtifact,
       outpatient,
-      patientPersona,
+      patientPersona: resolvedCaseSimulation.patientPersona,
       pharmacy,
       referenceData,
-      scenario,
-      scenarioData,
+      scenario: resolvedCaseSimulation.scenario,
+      scenarioData: resolvedCaseSimulation.scenarioData,
       get voice(): VoicePort | undefined {
         return resolveVoice()
       },
@@ -1704,7 +1459,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         stopKernelStartupTasks = undefined
       })
       runCleanup(() => {
-        generationAbortRef?.abort()
+        generationAbort.abort()
       })
       await runAsyncCleanup(async () => {
         if (moduleHost !== undefined) {
@@ -1713,30 +1468,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           await host.shutdown()
         }
       })
-      runCleanup(() => {
-        billingRef?.close()
-      })
-      await runAsyncCleanup(async () => {
-        if (agentSessions !== undefined) {
-          await agentSessions.close()
-        } else {
-          openArtifact?.close()
-          await providerRegistry?.close()
-        }
-      })
     } finally {
-      runCleanup(() => {
-        lakehouse?.close()
-        lakehouse = undefined
-      })
-      runCleanup(() => {
-        agentMirage?.close()
-        agentMirage = undefined
-      })
-      runCleanup(() => {
-        dataGovernance?.close()
-        dataGovernance = undefined
-      })
       runCleanup(() => {
         referenceDatabase?.close()
         referenceDatabase = undefined

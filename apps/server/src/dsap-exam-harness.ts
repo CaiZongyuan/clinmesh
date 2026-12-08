@@ -2,10 +2,6 @@ import { randomUUID } from 'node:crypto'
 import { clinicalRiskAssessmentValuesSchema } from '@clinmesh/contracts/clinical-scores'
 import { z } from 'zod'
 import {
-  createClinicalFactLedgerReadAdapter,
-  createLocalSourceIngestionReadAdapter,
-} from './composition/dsap-read-adapter.ts'
-import {
   applyMigrations,
   CommandExecutor,
   createBusinessClock,
@@ -17,6 +13,7 @@ import {
 import {
   ClinicalFactLedgerService,
   LocalSourceIngestionService,
+  type ClinicalFactLedgerReadPort,
   type DsapOutpatientContext,
   type EphemeralExamHarness,
   type EphemeralExamHarnessOptions,
@@ -24,8 +21,19 @@ import {
   type EphemeralExamHarnessSubjectOptions,
   type EphemeralExamOutpatientCaseSnapshotFacts,
 } from './modules/clinical-evidence/index.ts'
-import { standardMedicationSafety } from './modules/hospital-catalog/index.ts'
-import { WorkflowError } from './modules/outpatient/index.ts'
+import { DiagnosticsRepository } from './modules/diagnostics/index.ts'
+import {
+  HospitalCatalogRepository,
+  standardMedicationSafety,
+} from './modules/hospital-catalog/index.ts'
+import {
+  InpatientAdmissionRepository,
+  InpatientSurgeryRepository,
+} from './modules/inpatient/index.ts'
+import {
+  OutpatientCaseRepository,
+  WorkflowError,
+} from './modules/outpatient/index.ts'
 
 const examTriageVitalSchema = z.object({
   bloodPressure: z.object({
@@ -272,19 +280,101 @@ export function createEphemeralExamHarness(
     }
   }
 
+  const catalogRepo = new HospitalCatalogRepository(db)
+  const outpatientCases = new OutpatientCaseRepository(db)
+  const inpatientAdmissions = new InpatientAdmissionRepository(db)
+  const inpatientSurgeries = new InpatientSurgeryRepository(db)
+  const diagnosticsRepo = new DiagnosticsRepository(db)
+
+  const factLedgerReadPort: ClinicalFactLedgerReadPort = {
+    listMedicationCatalogItems(scope) {
+      return catalogRepo.listMedicationCatalogItems(scope.workspaceId, scope.epoch).map(row => ({
+        item_id: row.item_id,
+        name_zh: row.name_zh,
+        config_json: row.config_json,
+      }))
+    },
+    findOutpatientCasePatientId: (scope, caseId) => outpatientCases.findCaseById(scope, caseId)?.patient_id,
+    findOutpatientCaseSourceId: (scope, caseId) => outpatientCases.findOutpatientCaseSourceId(scope, caseId),
+    findOutpatientCaseArrivedAt: (scope, caseId) => outpatientCases.findCaseArrivedAt(scope, caseId),
+    findInpatientAdmissionSourceCaseId: (scope, admissionId) =>
+      inpatientAdmissions.findAdmissionSourceCaseId(scope, admissionId),
+    listPatientAllergyHistoryRows: (scope, patientId) => fhir.listPatientAllergyHistoryRows(scope, patientId),
+    listActivePatientFhirHistoryRows: (scope, resourceType, patientId) =>
+      fhir.listActivePatientFhirHistoryRows(scope, resourceType, patientId),
+    listPatientLaboratoryRequests: (scope, patientId) =>
+      diagnosticsRepo.listPatientLaboratoryRequests(scope, patientId),
+    listPatientLaboratoryReportRevisions: (scope, patientId) =>
+      diagnosticsRepo.listPatientLaboratoryReportRevisions(scope, patientId),
+    listPatientInpatientVitalRevisions: (scope, patientId) =>
+      inpatientAdmissions.listPatientInpatientVitalRevisions(scope, patientId),
+    listClosedLabServiceRequestIds: (scope, patientId, asOf) =>
+      diagnosticsRepo.listClosedLabServiceRequestIds(scope, patientId, asOf),
+    listActiveLaboratoryPanelSnapshots: (scope, patientId) =>
+      diagnosticsRepo.listActiveLaboratoryPanelSnapshots(scope, patientId),
+    listPlannedInpatientSurgeries: (scope, patientId) =>
+      inpatientSurgeries.listPlannedInpatientSurgeries(scope, patientId),
+    listEffectiveInpatientDischarges: (scope, patientId, asOf) =>
+      inpatientAdmissions.listEffectiveInpatientDischarges(scope, patientId, asOf),
+    listPatientClinicalRiskAssessments(scope, patientId) {
+      const caseIds = new Set<string>(diagnosticsRepo.listPatientRequestCaseIds(scope, patientId))
+      for (const item of outpatientCases.listPatientOutpatientEncounters(scope, patientId)) {
+        caseIds.add(item.case_id)
+      }
+      for (const item of inpatientAdmissions.listPatientInpatientVitalRevisions(scope, patientId)) {
+        caseIds.add(item.admission_id)
+      }
+      const unique = [...caseIds]
+      if (unique.length === 0) return []
+      const placeholders = unique.map(() => '?').join(', ')
+      return z.array(z.object({
+        assessment_json: z.string().min(1),
+        case_id: z.string().min(1),
+        observation_id: z.string().min(1),
+        observation_version: z.string().min(1),
+        recorded_at: z.string().min(1),
+        revision: z.number().int().positive(),
+      }).strict()).parse(
+        db.driver.prepare(`
+          SELECT case_id, revision, assessment_json, observation_id, observation_version, recorded_at
+          FROM clinical_risk_assessment
+          WHERE workspace_id = ? AND epoch = ? AND case_id IN (${placeholders})
+          ORDER BY case_id ASC, revision ASC
+        `).all(scope.workspaceId, scope.epoch, ...unique),
+      )
+    },
+    listPatientBedsideQuestionnaireAnswers: (scope, patientId) =>
+      z.array(z.object({
+        answers_json: z.string().min(1),
+        recorded_at: z.string().min(1),
+        revision: z.number().int().positive(),
+        subject_id: z.string().min(1),
+        subject_kind: z.enum(['outpatient', 'inpatient']),
+      }).strict()).parse(
+        db.driver.prepare(`
+          SELECT subject_kind, subject_id, revision, answers_json, recorded_at
+          FROM bedside_questionnaire_answers
+          WHERE workspace_id = ? AND epoch = ? AND patient_id = ?
+          ORDER BY subject_kind ASC, subject_id ASC, revision ASC
+        `).all(scope.workspaceId, scope.epoch, patientId),
+      ),
+  }
+
   const factLedger = new ClinicalFactLedgerService({
     commands,
     database: db,
     fhir,
     outpatientContext: outpatient,
-    readPort: createClinicalFactLedgerReadAdapter(db),
+    readPort: factLedgerReadPort,
   })
   const localIngestion = new LocalSourceIngestionService({
     commands,
     database: db,
     fhir,
     outpatientContext: outpatient,
-    readPort: createLocalSourceIngestionReadAdapter(db),
+    readPort: {
+      listActivePatientRecords: scope => fhir.listActivePatientRecords(scope),
+    },
   })
   const scores = options.examScorer.createEphemeralScorer({
     commands,

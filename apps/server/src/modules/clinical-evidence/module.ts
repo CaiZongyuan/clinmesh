@@ -1,22 +1,101 @@
+import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
+import type { GuidelineCorpus } from '../../infrastructure/sqlite/guideline-corpus.ts'
 import {
+  AuditQuery,
+  ModuleDisabledError,
   getTablesByOwner,
+  type ActorContext,
   type ModuleDefinition,
 } from '../../kernel/index.ts'
-import { HOSPITAL_CATALOG_PORT } from '../hospital-catalog/ports.ts'
-import { IDENTITY_PORT } from '../identity/ports.ts'
-import { createClinicalEvidenceRouter } from './http/routes.ts'
 import {
+  HOSPITAL_CATALOG_PORT,
+  HOSPITAL_CATALOG_REPOSITORY_PORT,
+  REFERENCE_DATA_PORT,
+  type HospitalCatalogRepository,
+  type ReferenceDataService,
+} from '../hospital-catalog/index.ts'
+import { IDENTITY_PORT } from '../identity/ports.ts'
+import { ClinicalEvidenceService } from './application/clinical-evidence-service.ts'
+import {
+  ClinicalFactLedgerService,
+  type ClinicalFactLedgerReadPort,
+} from './application/clinical-fact-ledger-service.ts'
+import {
+  DiseasePackExamService,
+  type DiseasePackExamReadPort,
+  type EphemeralExamHarnessFactory,
+} from './application/disease-pack-exam-service.ts'
+import {
+  DiseasePackRegistry,
+  DiseasePackRuntimeService,
+  type DiseasePackRuntimeReadPort,
+} from './application/disease-pack-runtime-service.ts'
+import { createInternalExternalEvidenceSourceProvider } from './application/external-evidence-source.ts'
+import {
+  KnowledgePipelineService,
+  type KnowledgePipelineReadPort,
+} from './application/knowledge-pipeline-service.ts'
+import { KnowledgeSemanticService } from './application/knowledge-semantic-service.ts'
+import {
+  LocalSourceIngestionService,
+  type LocalSourceIngestionReadPort,
+} from './application/local-source-ingestion-service.ts'
+import { ClinicalFactLedgerError } from './domain/errors.ts'
+import { createClinicalEvidenceRouter } from './http/routes.ts'
+import { ClinicalEvidenceRepository } from './infra/clinical-evidence-repository.ts'
+import {
+  CLINICAL_EVIDENCE_CDS_READ_PORT,
+  CLINICAL_EVIDENCE_DIAGNOSTICS_READ_PORT,
+  CLINICAL_EVIDENCE_INPATIENT_HOST_PORT,
+  CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT,
   CLINICAL_EVIDENCE_PORT,
   DISEASE_PACK_EXAM_SCORER_PORT,
   EXTERNAL_EVIDENCE_SOURCE_PORT,
   INPATIENT_SUBJECT_RESOLVER_PORT,
   OUTPATIENT_SUBJECT_RESOLVER_PORT,
+  PRIVATE_CLINICAL_OPERATORS_PORT,
+  type ClinicalEvidenceCdsReadPort,
+  type ClinicalEvidenceDiagnosticsReadPort,
+  type ClinicalEvidenceOutpatientContext,
   type ClinicalEvidencePort,
+  type DiseasePackGoldenBaselineProvider,
+  type ExternalEvidenceSourcePort,
+  type InpatientSubjectResolverPort,
+  type OutpatientSubjectResolverPort,
+  type PrivateClinicalOperatorsPort,
 } from './ports.ts'
 
-export interface CreateClinicalEvidenceModuleOptions {
+export interface CreateClinicalEvidenceInjectedModuleOptions {
   readonly clinicalEvidence: ClinicalEvidencePort
   readonly verifyStartupActivePacks?: boolean | undefined
+}
+
+export interface CreateClinicalEvidenceSelfAssembleModuleOptions {
+  readonly baselineProvider?: DiseasePackGoldenBaselineProvider | undefined
+  readonly createExamHarness?: EphemeralExamHarnessFactory | undefined
+  readonly diseasePacks?: readonly unknown[] | undefined
+  readonly diseasePackDirs?: readonly string[] | undefined
+  readonly diseasePackDirRoot?: string | undefined
+  readonly diseasePackVerifyFingerprint?: boolean | undefined
+  readonly guidelines?: GuidelineCorpus | undefined
+  readonly hospitalOverlays?: readonly unknown[] | undefined
+  readonly includeBuiltinDraftDiseasePacks?: boolean | undefined
+  readonly now?: (() => Date) | undefined
+  readonly privateClinicalOperators?: PrivateClinicalOperatorsPort | undefined
+  readonly registeredClinicianReviewers?: readonly ClinicalReviewerRecord[] | undefined
+  readonly skipStartupExamVerification?: boolean | undefined
+  readonly tokenSecret: string
+  readonly verifyStartupActivePacks?: boolean | undefined
+}
+
+export type CreateClinicalEvidenceModuleOptions =
+  | CreateClinicalEvidenceInjectedModuleOptions
+  | CreateClinicalEvidenceSelfAssembleModuleOptions
+
+function isInjectedClinicalEvidenceOptions(
+  options: CreateClinicalEvidenceModuleOptions,
+): options is CreateClinicalEvidenceInjectedModuleOptions {
+  return 'clinicalEvidence' in options && options.clinicalEvidence !== undefined
 }
 
 const CLINICAL_EVIDENCE_MODULE_METADATA = {
@@ -25,7 +104,7 @@ const CLINICAL_EVIDENCE_MODULE_METADATA = {
   tier: 'domain',
   worlds: ['sandbox', 'live'],
   requires: ['identity', 'hospital-catalog'],
-  optionalConsumes: ['cds', 'outpatient', 'inpatient'],
+  optionalConsumes: ['cds', 'diagnostics', 'outpatient', 'inpatient'],
   ownedTables: getTablesByOwner('clinical-evidence'),
   providesPorts: [CLINICAL_EVIDENCE_PORT, EXTERNAL_EVIDENCE_SOURCE_PORT],
   consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT],
@@ -37,51 +116,345 @@ export function createClinicalEvidenceModule(
   return {
     ...CLINICAL_EVIDENCE_MODULE_METADATA,
     register(context) {
-      context.ports.register(CLINICAL_EVIDENCE_PORT, options.clinicalEvidence, {
-        providerModuleId: 'clinical-evidence',
-      })
-      context.ports.register(
-        EXTERNAL_EVIDENCE_SOURCE_PORT,
-        options.clinicalEvidence.externalEvidenceSource,
-        { providerModuleId: 'clinical-evidence' },
-      )
-
       const identity = context.ports.resolve(IDENTITY_PORT)
       context.ports.resolve(HOSPITAL_CATALOG_PORT)
 
+      let clinicalEvidence: ClinicalEvidencePort
+      let outpatientResolverRef: OutpatientSubjectResolverPort | undefined
+      let inpatientResolverRef: InpatientSubjectResolverPort | undefined
+      let diagnosticsReadRef: ClinicalEvidenceDiagnosticsReadPort | undefined
+      let cdsReadRef: ClinicalEvidenceCdsReadPort | undefined
+      let outpatientContextRef: ClinicalEvidenceOutpatientContext | undefined
+
+      if (isInjectedClinicalEvidenceOptions(options)) {
+        clinicalEvidence = options.clinicalEvidence
+      } else {
+        if (context.unitOfWork === undefined) {
+          throw new Error('clinical-evidence self-assembly requires ModuleHost kernel.unitOfWork')
+        }
+        const { database, fhir, commands, workspaces, businessClock } = context.unitOfWork
+        const auditQuery = new AuditQuery(database)
+        const evidenceRepo = new ClinicalEvidenceRepository(database)
+        const catalogRepo = context.ports.tryResolve(HOSPITAL_CATALOG_REPOSITORY_PORT) as HospitalCatalogRepository | undefined
+        const referenceData = context.ports.tryResolve(REFERENCE_DATA_PORT) as ReferenceDataService | undefined
+        const injectedPrivateOps = context.ports.tryResolve(PRIVATE_CLINICAL_OPERATORS_PORT)
+        const mergedPrivateOps = options.privateClinicalOperators ?? injectedPrivateOps
+        const now = options.now ?? (() => new Date())
+
+        const outpatientContext: ClinicalEvidenceOutpatientContext = {
+          assertRole(actor: ActorContext, roles: readonly string[]) {
+            if (outpatientContextRef !== undefined) {
+              outpatientContextRef.assertRole(actor, roles)
+              return
+            }
+            if (!roles.includes(actor.roleCode)) {
+              throw new ClinicalFactLedgerError(
+                'ROLE_NOT_ALLOWED',
+                `Role "${actor.roleCode}" is not permitted for this clinical evidence operation`,
+                403,
+              )
+            }
+          },
+          requireDoctorCase(actor: ActorContext, caseId: string) {
+            if (outpatientContextRef === undefined) {
+              throw new ModuleDisabledError('clinical-evidence.outpatientContext', 'outpatient')
+            }
+            outpatientContextRef.requireDoctorCase(actor, caseId)
+          },
+          assertCaseResponsibility(actor: ActorContext, caseId: string) {
+            if (outpatientContextRef === undefined) {
+              throw new ModuleDisabledError('clinical-evidence.outpatientContext', 'outpatient')
+            }
+            outpatientContextRef.assertCaseResponsibility(actor, caseId)
+          },
+          patientAllergyCodes(actor: ActorContext, patientId: string) {
+            if (outpatientContextRef !== undefined) {
+              return outpatientContextRef.patientAllergyCodes(actor, patientId)
+            }
+            return new Set<string>()
+          },
+          virtualTime(actor: ActorContext) {
+            if (outpatientContextRef !== undefined) {
+              return outpatientContextRef.virtualTime(actor)
+            }
+            return businessClock.tryNow({
+              workspaceId: actor.workspaceId,
+              epoch: actor.epoch,
+              scenarioRunId: actor.scenarioRunId,
+            }) ?? now().toISOString()
+          },
+        }
+
+        const factLedgerReadPort: ClinicalFactLedgerReadPort = {
+          listMedicationCatalogItems(scope) {
+            if (catalogRepo === undefined) return []
+            return catalogRepo.listMedicationCatalogItems(scope.workspaceId, scope.epoch).map(row => ({
+              item_id: row.item_id,
+              name_zh: row.name_zh,
+              config_json: row.config_json,
+            }))
+          },
+          findOutpatientCasePatientId(scope, caseId) {
+            return outpatientResolverRef?.resolveOutpatientSubject(scope, caseId)?.patientId
+          },
+          findOutpatientCaseSourceId(scope, caseId) {
+            return outpatientResolverRef?.resolveOutpatientSubject(scope, caseId)?.revisitSourceCaseId
+          },
+          findOutpatientCaseArrivedAt(scope, caseId) {
+            return outpatientResolverRef?.resolveOutpatientSubject(scope, caseId)?.arrivedAt
+          },
+          findInpatientAdmissionSourceCaseId(scope, admissionId) {
+            return inpatientResolverRef?.resolveInpatientSubject(scope, admissionId)?.sourceCaseId
+          },
+          listPatientAllergyHistoryRows(scope, patientId) {
+            return fhir.listPatientAllergyHistoryRows(scope, patientId)
+          },
+          listActivePatientFhirHistoryRows(scope, resourceType, patientId) {
+            return fhir.listActivePatientFhirHistoryRows(scope, resourceType, patientId)
+          },
+          listPatientLaboratoryRequests(scope, patientId) {
+            return [...(diagnosticsReadRef?.listPatientLaboratoryRequests(scope, patientId) ?? [])]
+          },
+          listPatientLaboratoryReportRevisions(scope, patientId) {
+            return [...(diagnosticsReadRef?.listPatientLaboratoryReportRevisions(scope, patientId) ?? [])]
+          },
+          listPatientInpatientVitalRevisions(scope, patientId) {
+            return [...(inpatientResolverRef?.listPatientInpatientVitalRevisions?.(scope, patientId) ?? [])]
+          },
+          listClosedLabServiceRequestIds(scope, patientId, asOf) {
+            return [...(diagnosticsReadRef?.listClosedLabServiceRequestIds(scope, patientId, asOf) ?? [])]
+          },
+          listActiveLaboratoryPanelSnapshots(scope, patientId) {
+            return [...(diagnosticsReadRef?.listActiveLaboratoryPanelSnapshots(scope, patientId) ?? [])]
+          },
+          listPlannedInpatientSurgeries(scope, patientId) {
+            return [...(inpatientResolverRef?.listPlannedInpatientSurgeries?.(scope, patientId) ?? [])]
+          },
+          listEffectiveInpatientDischarges(scope, patientId, asOf) {
+            return [...(inpatientResolverRef?.listEffectiveInpatientDischarges?.(scope, patientId, asOf) ?? [])]
+          },
+          listPatientClinicalRiskAssessments(scope, patientId) {
+            if (cdsReadRef === undefined) return []
+            const caseIds = new Set<string>(diagnosticsReadRef?.listPatientRequestCaseIds?.(scope, patientId) ?? [])
+            for (const item of outpatientResolverRef?.listPatientOutpatientEncounters(scope, patientId) ?? []) {
+              caseIds.add(item.case_id)
+            }
+            for (const item of inpatientResolverRef?.listPatientInpatientVitalRevisions?.(scope, patientId) ?? []) {
+              caseIds.add(item.admission_id)
+            }
+            if (caseIds.size === 0) return []
+            return [...cdsReadRef.listClinicalRiskAssessmentsByCaseIds(scope, [...caseIds])]
+          },
+          listPatientBedsideQuestionnaireAnswers(scope, patientId) {
+            return [...(cdsReadRef?.listPatientBedsideQuestionnaireAnswers(scope, patientId) ?? [])]
+          },
+        }
+
+        const localIngestionReadPort: LocalSourceIngestionReadPort = {
+          listActivePatientRecords(scope) {
+            return fhir.listActivePatientRecords(scope)
+          },
+        }
+
+        const diseasePackRuntimeReadPort: DiseasePackRuntimeReadPort = {
+          findLatestAuditIdByOperation(scope, operation) {
+            return auditQuery.findLatestAuditIdByOperation(scope, operation)
+          },
+          findOutpatientCasePatientId(scope, caseId) {
+            return outpatientResolverRef?.resolveOutpatientSubject(scope, caseId)?.patientId
+          },
+          findInpatientAdmissionPatientId(scope, admissionId) {
+            return inpatientResolverRef?.resolveInpatientSubject(scope, admissionId)?.patientId
+          },
+          listPatientInpatientDischarges(scope, patientId) {
+            return [...(inpatientResolverRef?.listPatientInpatientDischarges(scope, patientId) ?? [])]
+          },
+          listPatientOutpatientEncounters(scope, patientId) {
+            return [...(outpatientResolverRef?.listPatientOutpatientEncounters(scope, patientId) ?? [])]
+          },
+        }
+
+        const diseasePackExamReadPort: DiseasePackExamReadPort = {
+          listActivePersistedPackActivations() {
+            if (!evidenceRepo.hasDiseasePackRegistryActivationTable()) return []
+            const scopes = workspaces.listActiveScenarioRunScopes()
+            return scopes.flatMap(scope => evidenceRepo.listDiseasePackRegistryActivationsByScope(scope))
+              .toSorted((left, right) => left.pack_id.localeCompare(right.pack_id))
+          },
+        }
+
+        const knowledgePipelineReadPort: KnowledgePipelineReadPort = {
+          findInpatientAdmissionPatientId(scope, admissionId) {
+            return inpatientResolverRef?.resolveInpatientSubject(scope, admissionId)?.patientId
+          },
+        }
+
+        const externalEvidenceSource: ExternalEvidenceSourcePort =
+          context.ports.tryResolve(EXTERNAL_EVIDENCE_SOURCE_PORT)
+          ?? createInternalExternalEvidenceSourceProvider({ repository: evidenceRepo })
+
+        const clinicalFactLedger = new ClinicalFactLedgerService({
+          commands,
+          database,
+          externalEvidenceSource,
+          fhir,
+          outpatientContext,
+          readPort: factLedgerReadPort,
+        })
+        const localIngestion = new LocalSourceIngestionService({
+          commands,
+          database,
+          fhir,
+          outpatientContext,
+          readPort: localIngestionReadPort,
+        })
+        const combinedDiseasePacks = [
+          ...(options.diseasePacks ?? []),
+          ...(mergedPrivateOps?.diseasePacks ?? []),
+        ]
+        const combinedOverlays = [
+          ...(options.hospitalOverlays ?? []),
+          ...(mergedPrivateOps?.hospitalOverlays ?? []),
+        ]
+        const diseasePacks = new DiseasePackRuntimeService({
+          commands,
+          database,
+          factLedger: clinicalFactLedger,
+          fhir,
+          outpatientContext,
+          readPort: diseasePackRuntimeReadPort,
+          registry: new DiseasePackRegistry({
+            ...(options.includeBuiltinDraftDiseasePacks === undefined
+              ? {}
+              : { includeBuiltinDraftPacks: options.includeBuiltinDraftDiseasePacks }),
+            ...(combinedOverlays.length === 0 ? {} : { overlays: combinedOverlays }),
+            ...(options.diseasePackDirs === undefined ? {} : { packDirs: options.diseasePackDirs }),
+            ...(combinedDiseasePacks.length === 0 ? {} : { packs: combinedDiseasePacks }),
+            ...(options.diseasePackVerifyFingerprint === undefined
+              ? {}
+              : { verifyFingerprint: options.diseasePackVerifyFingerprint }),
+            ...(options.registeredClinicianReviewers === undefined
+              ? {}
+              : { registeredClinicianReviewers: options.registeredClinicianReviewers }),
+          }),
+        })
+        clinicalFactLedger.setActivePromptsResolver((actorContext, subject, baseLedger, asOf) => (
+          diseasePacks
+            .activeRuntimeSummaryForSubject(actorContext, subject, asOf, baseLedger)
+            .activeQuestionnaireItems
+            .map(item => ({
+              code: item.code,
+              labelZh: item.labelZh,
+              ...(item.unit === undefined ? {} : { unit: item.unit }),
+            }))
+        ))
+        const resolvedBaselineProvider = options.baselineProvider ?? mergedPrivateOps?.baselineProvider
+        const diseasePackExam = new DiseasePackExamService({
+          commands,
+          ...(resolvedBaselineProvider === undefined ? {} : { baselineProvider: resolvedBaselineProvider }),
+          ...(options.createExamHarness === undefined ? {} : { createExamHarness: options.createExamHarness }),
+          database,
+          diseasePacks,
+          now,
+          ...(options.diseasePackDirRoot === undefined ? {} : { packDirRoot: options.diseasePackDirRoot }),
+          readPort: diseasePackExamReadPort,
+          ...(referenceData === undefined ? {} : { referenceData }),
+          tokenSecret: options.tokenSecret,
+        })
+        const knowledgeSemantics = new KnowledgeSemanticService({
+          commands,
+          database,
+          diseasePacks,
+          factLedger: clinicalFactLedger,
+          fhir,
+          ...(options.guidelines === undefined ? {} : { guidelines: options.guidelines }),
+          outpatientContext,
+        })
+        const knowledgePipeline = new KnowledgePipelineService({
+          commands,
+          database,
+          diseasePacks,
+          factLedger: clinicalFactLedger,
+          ...(options.guidelines === undefined ? {} : { guidelines: options.guidelines }),
+          outpatientContext,
+          readPort: knowledgePipelineReadPort,
+          ...(options.registeredClinicianReviewers === undefined
+            ? {}
+            : { registeredReviewers: options.registeredClinicianReviewers }),
+        })
+        diseasePackExam.restorePersistedActivations()
+
+        clinicalEvidence = new ClinicalEvidenceService({
+          diseasePackExam,
+          diseasePacks,
+          externalEvidenceSource,
+          factLedger: clinicalFactLedger,
+          knowledgePipeline,
+          knowledgeSemantics,
+          localIngestion,
+          ...(mergedPrivateOps?.operators === undefined ? {} : { privateOperators: mergedPrivateOps.operators }),
+        })
+      }
+
+      context.ports.register(CLINICAL_EVIDENCE_PORT, clinicalEvidence, {
+        providerModuleId: 'clinical-evidence',
+      })
+      if (!context.ports.has(EXTERNAL_EVIDENCE_SOURCE_PORT)) {
+        context.ports.register(
+          EXTERNAL_EVIDENCE_SOURCE_PORT,
+          clinicalEvidence.externalEvidenceSource,
+          { providerModuleId: 'clinical-evidence' },
+        )
+      }
+
       context.mountRoutes('/', createClinicalEvidenceRouter({
         identity,
-        clinicalEvidence: options.clinicalEvidence,
+        clinicalEvidence,
       }))
 
       return {
         link(linkContext) {
-          options.clinicalEvidence.attachOutpatientSubjectResolver(
-            linkContext.ports.tryResolve(OUTPATIENT_SUBJECT_RESOLVER_PORT),
-          )
-          options.clinicalEvidence.attachInpatientSubjectResolver(
-            linkContext.ports.tryResolve(INPATIENT_SUBJECT_RESOLVER_PORT),
-          )
-          options.clinicalEvidence.attachExamScorer(
+          outpatientResolverRef = linkContext.ports.tryResolve(OUTPATIENT_SUBJECT_RESOLVER_PORT)
+          inpatientResolverRef = linkContext.ports.tryResolve(INPATIENT_SUBJECT_RESOLVER_PORT)
+          diagnosticsReadRef = linkContext.ports.tryResolve(CLINICAL_EVIDENCE_DIAGNOSTICS_READ_PORT)
+          cdsReadRef = linkContext.ports.tryResolve(CLINICAL_EVIDENCE_CDS_READ_PORT)
+          outpatientContextRef = linkContext.ports.tryResolve(CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT)
+          const inpatientHost = linkContext.ports.tryResolve(CLINICAL_EVIDENCE_INPATIENT_HOST_PORT)
+          if (inpatientHost !== undefined) {
+            clinicalEvidence.setInpatientHost?.(inpatientHost)
+          }
+          clinicalEvidence.attachOutpatientSubjectResolver(outpatientResolverRef)
+          clinicalEvidence.attachInpatientSubjectResolver(inpatientResolverRef)
+          clinicalEvidence.attachExamScorer(
             linkContext.ports.tryResolve(DISEASE_PACK_EXAM_SCORER_PORT),
           )
         },
         start() {
-          if (options.verifyStartupActivePacks === true) {
-            options.clinicalEvidence.verifyStartupActivePacks?.()
+          const shouldVerify = isInjectedClinicalEvidenceOptions(options)
+            ? options.verifyStartupActivePacks === true
+            : (options.verifyStartupActivePacks ?? (options.skipStartupExamVerification !== true))
+          if (shouldVerify) {
+            clinicalEvidence.verifyStartupActivePacks?.()
           }
         },
         shutdown() {
-          options.clinicalEvidence.attachOutpatientSubjectResolver(undefined)
-          options.clinicalEvidence.attachInpatientSubjectResolver(undefined)
-          options.clinicalEvidence.attachExamScorer(undefined)
+          outpatientResolverRef = undefined
+          inpatientResolverRef = undefined
+          diagnosticsReadRef = undefined
+          cdsReadRef = undefined
+          outpatientContextRef = undefined
+          clinicalEvidence.setInpatientHost?.(undefined)
+          clinicalEvidence.attachOutpatientSubjectResolver(undefined)
+          clinicalEvidence.attachInpatientSubjectResolver(undefined)
+          clinicalEvidence.attachExamScorer(undefined)
+          clinicalEvidence.attachBaselineProvider?.(undefined)
         },
         healthCheck: () => ({
           ok: true,
           message: 'Clinical Evidence module ready',
           details: {
-            externalEvidenceProvider: options.clinicalEvidence.externalEvidenceSource.provider,
-            registeredPackCount: options.clinicalEvidence.diseasePacks.registry.listEffective().length,
+            externalEvidenceProvider: clinicalEvidence.externalEvidenceSource.provider,
+            registeredPackCount: clinicalEvidence.diseasePacks.registry.listEffective().length,
           },
         }),
       }
@@ -94,7 +467,7 @@ export const clinicalEvidenceModule: ModuleDefinition = {
   register(context) {
     if (!context.ports.has(CLINICAL_EVIDENCE_PORT)) {
       throw new Error(
-        'clinicalEvidenceModule requires createClinicalEvidenceModule({ clinicalEvidence }) to supply a ClinicalEvidencePort implementation',
+        'clinicalEvidenceModule requires createClinicalEvidenceModule(...) to supply a ClinicalEvidencePort implementation',
       )
     }
     const identity = context.ports.resolve(IDENTITY_PORT)

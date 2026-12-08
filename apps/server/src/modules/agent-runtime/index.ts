@@ -1,4 +1,5 @@
 export {
+  AGENT_OUTPUT_TELEMETRY_PORT,
   AGENT_RUNTIME_PORT,
   AgentSessionError,
   ArtifactServiceError,
@@ -10,9 +11,12 @@ export {
   createOperationClient,
   modelTaskOutcomeUnknown,
   modelUsageControlFailure,
+  type AgentActiveAssemblyFilter,
   type AgentLakehouseToolBridgePort,
   type AgentMirageToolBridgePort,
   type AgentOutputScorerRouterPort,
+  type AgentOutputTelemetryEvent,
+  type AgentOutputTelemetryPort,
   type AgentRuntimePort,
   type AgentScopeResolverPort,
   type AgentSessionActor,
@@ -143,9 +147,16 @@ export {
 export {
   AgentOutputScorerService,
   AgentOutputScorerServiceError,
+  type AgentOutputScorerOutpatientContext,
   type AgentOutputScorerReadPort,
   type AgentOutputScorerServiceOptions,
 } from './application/agent-output-scorer-service.ts'
+export {
+  BOUND_SESSION_BLOCKED_CROSS_PATIENT_OPS,
+  createAgentScopeResolverFromPorts,
+  createMinimalAgentScopeResolver,
+  type AgentScopeLookupPorts,
+} from './application/agent-scope-resolver.ts'
 export {
   AgentDoc,
   AgentSessionService,

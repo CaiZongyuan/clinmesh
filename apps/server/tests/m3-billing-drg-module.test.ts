@@ -32,6 +32,7 @@ import {
   ModuleGraphError,
   ModuleHost,
   OptionalModuleLoader,
+  OutboxHandlerRegistry,
   PortRegistry,
   SqliteUnitOfWork,
   WorkspaceRepository,
@@ -84,7 +85,7 @@ import {
   createBillingOutpatientContextAdapter,
   createBillingSimulatorAdapter,
   createDrgRuntimeContextAdapter,
-} from '../src/composition/billing-context-adapter.ts'
+} from './fixtures/billing-test-adapters.ts'
 import {
   StubSyntheaProvider,
   persona,
@@ -271,8 +272,8 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       }
     }
 
-    // 3. Genuine lazy optional loading: runtime.ts, app.ts, composition/inpatient-service.ts have ZERO static runtime import of modules/drg-cn
-    for (const entry of ['runtime.ts', 'app.ts', 'composition/inpatient-service.ts']) {
+    // 3. Genuine lazy optional loading: runtime.ts, app.ts, modules/inpatient/module.ts have ZERO static runtime import of modules/drg-cn
+    for (const entry of ['runtime.ts', 'app.ts', 'modules/inpatient/module.ts']) {
       const source = readFileSync(resolve(SERVER_SRC_DIR, entry), 'utf8')
       expect(source, `${entry} must not have static value import of modules/drg-cn`).not.toMatch(
         /^\s*import\s+(?!type\b)[^;\n]*from\s+['"][^'"]*modules\/drg-cn/m,
@@ -460,7 +461,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
         inpatientContext: minimalInpatientContext,
         runtimeContext: createDrgRuntimeContextAdapter(database, fhir),
         rules: null,
-        onAttach: (service) => {
+        onAttach: (service: DrgCnService) => {
           attachedSelfAssembled = service
         },
         onDetach: () => {
@@ -584,8 +585,8 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'clinical-evidence',
       'cds',
       'diagnostics',
-      'pharmacy',
       'outpatient',
+      'pharmacy',
       'inpatient',
       'case-simulation',
       'agent-runtime',
@@ -630,8 +631,8 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'clinical-evidence',
       'cds',
       'diagnostics',
-      'pharmacy',
       'outpatient',
+      'pharmacy',
       'inpatient',
       'case-simulation',
       'agent-runtime',
@@ -991,8 +992,8 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'cds',
       'diagnostics',
       'drg-cn',
-      'pharmacy',
       'outpatient',
+      'pharmacy',
       'inpatient',
       'case-simulation',
       'agent-runtime',
@@ -1076,8 +1077,8 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'clinical-evidence',
       'cds',
       'diagnostics',
-      'pharmacy',
       'outpatient',
+      'pharmacy',
       'inpatient',
       'case-simulation',
       'agent-runtime',
@@ -1776,13 +1777,13 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       { providerModuleId: 'hospital-catalog' },
     )
     directPorts.register(BILLING_PORT, billing, { providerModuleId: 'billing' })
+    const directOutbox = new OutboxHandlerRegistry()
     const instance = await directDef.register({
       moduleId: 'drg-cn',
       worldMode: 'sandbox',
-      kernel: { outbox: {} as never },
+      kernel: { outbox: directOutbox },
       ports: directPorts,
-      events: {} as never,
-      outbox: {} as never,
+      outbox: directOutbox,
       mountRoutes: () => undefined,
       registerHealthCheck: () => undefined,
     })

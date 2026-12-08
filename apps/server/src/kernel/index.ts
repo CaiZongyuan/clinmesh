@@ -133,24 +133,24 @@ export {
 } from './in-transaction-hooks.ts'
 
 export {
-  DomainEventBus,
-  DomainEventBusError,
   OutboxHandlerRegistry,
   OutboxHandlerRegistryError,
-  defineDomainEvent,
   type CreateRegistryOutboxDispatcherOptions,
-  type DomainEventBusErrorCode,
-  type DomainEventBusOptions,
-  type DomainEventDescriptor,
-  type DomainEventDispatchError,
-  type DomainEventDispatchResult,
-  type DomainEventEnvelope,
-  type DomainEventHandler,
-  type DomainEventMetadata,
+  type OutboxDispatcherOptions,
+  type OutboxMissingConsumerAuditEvent,
+  type OutboxMissingConsumerPolicy,
+  type OutboxMissingConsumerStrategy,
   type RegisterOutboxHandlerOptions,
   type TypedOutboxHandler,
   type TypedOutboxHandlerInput,
-} from './event-bus.ts'
+} from './outbox-dispatcher.ts'
+
+export {
+  KERNEL_MODEL_EXECUTION_PORT,
+  createAttachablePort,
+  type KernelModelBoundRuntime,
+  type KernelModelExecutionPort,
+} from './model-execution-port.ts'
 
 export {
   CAPABILITY_ACCESS_LEVELS,
@@ -233,6 +233,7 @@ export {
   type ClinMeshModuleCatalogItem,
   type ClinMeshModuleId,
   type DisabledModuleRouteGuard,
+  type ExternalPortRegistration,
   type KernelStartupTask,
   type KernelStartupTaskStopFn,
   type ModuleDefinition,

@@ -45,7 +45,6 @@ import type {
   InpatientDrgBridgePort,
   InpatientExternalContextPort,
 } from '../ports.ts'
-import type { InpatientEventPublisher } from './inpatient-events.ts'
 
 const cachedSurgeryCatalogSchema = inpatientSurgeryCatalogSchema.pick({
   procedures: true,
@@ -66,7 +65,6 @@ export interface InpatientUnitContextDeps {
   readonly pharmacy: PharmacyPort
   readonly outpatient: OutpatientPort
   readonly external: InpatientExternalContextPort
-  readonly events: InpatientEventPublisher
   readonly estimateContextStatus: (
     context: ActorContext,
     operations: readonly string[],
@@ -95,7 +93,6 @@ export class InpatientUnitContext {
   readonly pharmacy: PharmacyPort
   readonly outpatient: OutpatientPort
   readonly external: InpatientExternalContextPort
-  readonly events: InpatientEventPublisher
   readonly estimateContextStatus: InpatientUnitContextDeps['estimateContextStatus']
   readonly catalogSearch: InpatientUnitContextDeps['catalogSearch']
   #drgBridge: InpatientDrgBridgePort | undefined
@@ -119,7 +116,6 @@ export class InpatientUnitContext {
     this.pharmacy = deps.pharmacy
     this.outpatient = deps.outpatient
     this.external = deps.external
-    this.events = deps.events
     this.estimateContextStatus = deps.estimateContextStatus
     this.catalogSearch = deps.catalogSearch
   }

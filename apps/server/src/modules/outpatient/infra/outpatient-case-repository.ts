@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { ClinMeshDatabase, RepositoryContext } from '../../../kernel/index.ts'
-import { caseEncounterRowSchema, type OutpatientCaseRow } from '../domain/outpatient-rules.ts'
+import { caseEncounterRowSchema, triageRecordContentSchema, type OutpatientCaseRow } from '../domain/outpatient-rules.ts'
 
 const activeOutpatientCaseRowSchema = z.object({
   case_id: z.string().min(1),
@@ -834,5 +834,381 @@ export class OutpatientCaseRepository {
       WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND prescription_id IS NULL
     `).run(prescriptionId, updatedAt, context.workspaceId, context.epoch, caseId)
     return result.changes === 1
+  }
+
+  // ── Peer-port own-table read helpers (billing / cds / diagnostics / pharmacy / agent-runtime / case-simulation) ──
+
+  readBillingCaseBinding(
+    context: RepositoryContext,
+    caseId: string,
+  ): {
+    readonly caseId: string
+    readonly patientId: string
+    readonly accountId: string
+    readonly encounterId: string
+    readonly status: string
+    readonly scenarioRunId: string
+    readonly prescriptionId: string | null
+    readonly serviceRequestId: string | null
+  } | undefined {
+    const row = z.object({
+      case_id: z.string(),
+      patient_id: z.string(),
+      account_id: z.string(),
+      encounter_id: z.string(),
+      status: z.string(),
+      scenario_run_id: z.string(),
+      prescription_id: z.string().nullable(),
+      service_request_id: z.string().nullable(),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT case_id, patient_id, account_id, encounter_id, status, scenario_run_id, prescription_id, service_request_id
+        FROM outpatient_case
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      `).get(context.workspaceId, context.epoch, caseId),
+    )
+    if (row === undefined) return undefined
+    return {
+      caseId: row.case_id,
+      patientId: row.patient_id,
+      accountId: row.account_id,
+      encounterId: row.encounter_id,
+      status: row.status,
+      scenarioRunId: row.scenario_run_id,
+      prescriptionId: row.prescription_id,
+      serviceRequestId: row.service_request_id,
+    }
+  }
+
+  readBillingCaseBindingsByIds(
+    context: RepositoryContext,
+    caseIds: readonly string[],
+  ): Map<string, {
+    readonly caseId: string
+    readonly patientId: string
+    readonly accountId: string
+    readonly encounterId: string
+    readonly status: string
+    readonly scenarioRunId: string
+    readonly prescriptionId: string | null
+    readonly serviceRequestId: string | null
+  }> {
+    const result = new Map<string, {
+      readonly caseId: string
+      readonly patientId: string
+      readonly accountId: string
+      readonly encounterId: string
+      readonly status: string
+      readonly scenarioRunId: string
+      readonly prescriptionId: string | null
+      readonly serviceRequestId: string | null
+    }>()
+    if (caseIds.length === 0) return result
+    const rows = z.array(z.object({
+      case_id: z.string(),
+      patient_id: z.string(),
+      account_id: z.string(),
+      encounter_id: z.string(),
+      status: z.string(),
+      scenario_run_id: z.string(),
+      prescription_id: z.string().nullable(),
+      service_request_id: z.string().nullable(),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT case_id, patient_id, account_id, encounter_id, status, scenario_run_id, prescription_id, service_request_id
+        FROM outpatient_case
+        WHERE workspace_id = ? AND epoch = ? AND case_id IN (${caseIds.map(() => '?').join(', ')})
+      `).all(context.workspaceId, context.epoch, ...caseIds),
+    )
+    for (const row of rows) {
+      result.set(row.case_id, {
+        caseId: row.case_id,
+        patientId: row.patient_id,
+        accountId: row.account_id,
+        encounterId: row.encounter_id,
+        status: row.status,
+        scenarioRunId: row.scenario_run_id,
+        prescriptionId: row.prescription_id,
+        serviceRequestId: row.service_request_id,
+      })
+    }
+    return result
+  }
+
+  listCaseIdsForScenarioRun(context: RepositoryContext & { readonly scenarioRunId: string }): string[] {
+    return z.array(z.object({ case_id: z.string() }).strict()).parse(
+      this.#database.driver.prepare(
+        'SELECT case_id FROM outpatient_case WHERE workspace_id = ? AND epoch = ? AND scenario_run_id = ?',
+      ).all(context.workspaceId, context.epoch, context.scenarioRunId),
+    ).map(row => row.case_id)
+  }
+
+  readTriageChiefComplaint(
+    context: RepositoryContext,
+    caseId: string,
+  ): { readonly chiefComplaint: string; readonly observationId: string | null; readonly observationVersion: string | null } | undefined {
+    const row = z.object({
+      observation_id: z.string().nullable(),
+      observation_version: z.string().nullable(),
+      vital_json: z.string(),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT vital_json, observation_id, observation_version
+        FROM triage_record
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+        LIMIT 1
+      `).get(context.workspaceId, context.epoch, caseId),
+    )
+    if (row === undefined) return undefined
+    const parsed = z.object({ chiefComplaint: z.string().optional() }).loose().safeParse(JSON.parse(row.vital_json))
+    return {
+      chiefComplaint: parsed.success ? (parsed.data.chiefComplaint ?? '') : '',
+      observationId: row.observation_id,
+      observationVersion: row.observation_version,
+    }
+  }
+
+  readCaseSnapshotFacts(
+    context: RepositoryContext,
+    caseId: string,
+  ): {
+    readonly caseId: string
+    readonly diagnosticReportId: string | null
+    readonly encounterId: string
+    readonly patientId: string
+    readonly triage: {
+      readonly bloodPressure: { readonly diastolicMmHg: number; readonly systolicMmHg: number }
+      readonly heightCm?: number | undefined
+      readonly observationId: string | null
+      readonly observationVersion: string | null
+      readonly oxygenSaturationPct: number
+      readonly pulseBpm: number
+      readonly recordedAt: string
+      readonly respirationBpm: number
+      readonly temperatureC: number
+      readonly weightKg?: number | undefined
+    } | null
+    readonly visitDate: string | null
+  } | undefined {
+    const row = z.object({
+      case_id: z.string(),
+      diagnostic_report_id: z.string().nullable(),
+      encounter_id: z.string(),
+      patient_id: z.string(),
+      triage_observation_id: z.string().nullable(),
+      triage_observation_version: z.string().nullable(),
+      triage_recorded_at: z.string().nullable(),
+      visit_date: z.string().nullable(),
+      vital_json: z.string().nullable(),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT outpatient_case.case_id, outpatient_case.patient_id, outpatient_case.encounter_id,
+          outpatient_case.diagnostic_report_id, registration.visit_date,
+          triage.vital_json, triage.recorded_at AS triage_recorded_at,
+          triage.observation_id AS triage_observation_id, triage.observation_version AS triage_observation_version
+        FROM outpatient_case
+        LEFT JOIN registration
+          ON registration.workspace_id = outpatient_case.workspace_id
+         AND registration.epoch = outpatient_case.epoch
+         AND registration.registration_id = outpatient_case.registration_id
+        LEFT JOIN triage_record AS triage
+          ON triage.workspace_id = outpatient_case.workspace_id
+         AND triage.epoch = outpatient_case.epoch
+         AND triage.case_id = outpatient_case.case_id
+        WHERE outpatient_case.workspace_id = ? AND outpatient_case.epoch = ? AND outpatient_case.case_id = ?
+      `).get(context.workspaceId, context.epoch, caseId),
+    )
+    if (row === undefined) return undefined
+    let triage = null
+    if (row.vital_json !== null && row.triage_recorded_at !== null) {
+      const parsed = triageRecordContentSchema.parse(JSON.parse(row.vital_json))
+      triage = {
+        bloodPressure: parsed.bloodPressure,
+        ...(parsed.heightCm === undefined ? {} : { heightCm: parsed.heightCm }),
+        observationId: row.triage_observation_id,
+        observationVersion: row.triage_observation_version,
+        oxygenSaturationPct: parsed.oxygenSaturationPct,
+        pulseBpm: parsed.pulseBpm,
+        recordedAt: row.triage_recorded_at,
+        respirationBpm: parsed.respirationBpm,
+        temperatureC: parsed.temperatureC,
+        ...(parsed.weightKg === undefined ? {} : { weightKg: parsed.weightKg }),
+      }
+    }
+    return {
+      caseId: row.case_id,
+      diagnosticReportId: row.diagnostic_report_id,
+      encounterId: row.encounter_id,
+      patientId: row.patient_id,
+      triage,
+      visitDate: row.visit_date,
+    }
+  }
+
+  listPharmacyQueueCases(
+    context: RepositoryContext,
+    input: {
+      readonly caseStatus: string
+      readonly prescriptionIds: readonly string[]
+      readonly page: number
+      readonly pageSize: number
+    },
+  ): {
+    readonly total: number
+    readonly rows: Array<{
+      readonly case_id: string
+      readonly case_status: string
+      readonly encounter_id: string
+      readonly patient_id: string
+      readonly prescription_id: string
+    }>
+  } {
+    if (input.prescriptionIds.length === 0) {
+      return { total: 0, rows: [] }
+    }
+    const placeholders = input.prescriptionIds.map(() => '?').join(', ')
+    const total = z.object({ count: z.number().int().nonnegative() }).strict().parse(
+      this.#database.driver.prepare(`
+        SELECT COUNT(*) AS count
+        FROM outpatient_case
+        WHERE workspace_id = ? AND epoch = ? AND status = ?
+          AND prescription_id IN (${placeholders})
+      `).get(context.workspaceId, context.epoch, input.caseStatus, ...input.prescriptionIds),
+    ).count
+    const rows = z.array(z.object({
+      case_id: z.string(),
+      case_status: z.string(),
+      encounter_id: z.string(),
+      patient_id: z.string(),
+      prescription_id: z.string(),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT case_id, encounter_id, patient_id, status AS case_status, prescription_id
+        FROM outpatient_case
+        WHERE workspace_id = ? AND epoch = ? AND status = ?
+          AND prescription_id IN (${placeholders})
+        ORDER BY updated_at, case_id
+        LIMIT ? OFFSET ?
+      `).all(
+        context.workspaceId,
+        context.epoch,
+        input.caseStatus,
+        ...input.prescriptionIds,
+        input.pageSize,
+        (input.page - 1) * input.pageSize,
+      ),
+    )
+    return { total, rows }
+  }
+
+  readCaseForLegacyLis(
+    context: RepositoryContext,
+    caseId: string,
+  ): {
+    case_id: string
+    diagnostic_report_id: string | null
+    encounter_id: string
+    patient_id: string
+    service_request_id: string | null
+    status: string
+  } | undefined {
+    return z.object({
+      case_id: z.string(),
+      diagnostic_report_id: z.string().nullable(),
+      encounter_id: z.string(),
+      patient_id: z.string(),
+      service_request_id: z.string().nullable(),
+      status: z.string(),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT case_id, patient_id, encounter_id, service_request_id, diagnostic_report_id, status
+        FROM outpatient_case
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      `).get(context.workspaceId, context.epoch, caseId),
+    )
+  }
+
+  readLegacyCompletedCaseLaboratoryRefs(
+    context: RepositoryContext,
+    caseId: string,
+  ): {
+    diagnostic_report_id: string | null
+    laboratory_task_id: string | null
+    service_request_id: string | null
+  } | undefined {
+    return z.object({
+      diagnostic_report_id: z.string().min(1).nullable(),
+      laboratory_task_id: z.string().min(1).nullable(),
+      service_request_id: z.string().min(1).nullable(),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT service_request_id, laboratory_task_id, diagnostic_report_id
+        FROM outpatient_case
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      `).get(context.workspaceId, context.epoch, caseId),
+    )
+  }
+
+  findCaseScopeByServiceRequestId(
+    context: RepositoryContext,
+    serviceRequestId: string,
+  ): { readonly caseId: string; readonly encounterId: string; readonly patientId: string } | undefined {
+    const row = z.object({
+      case_id: z.string(),
+      encounter_id: z.string(),
+      patient_id: z.string(),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT case_id, encounter_id, patient_id
+        FROM outpatient_case
+        WHERE workspace_id = ? AND epoch = ? AND service_request_id = ?
+        LIMIT 1
+      `).get(context.workspaceId, context.epoch, serviceRequestId),
+    )
+    return row === undefined
+      ? undefined
+      : { caseId: row.case_id, encounterId: row.encounter_id, patientId: row.patient_id }
+  }
+
+  hasCaseForPatient(context: RepositoryContext, patientId: string): boolean {
+    return this.#database.driver.prepare(`
+      SELECT 1 FROM outpatient_case
+      WHERE workspace_id = ? AND epoch = ? AND patient_id = ?
+      LIMIT 1
+    `).get(context.workspaceId, context.epoch, patientId) !== undefined
+  }
+
+  listCaseIdsForPatient(context: RepositoryContext, patientId: string): string[] {
+    return z.array(z.object({ case_id: z.string() }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT case_id FROM outpatient_case
+        WHERE workspace_id = ? AND epoch = ? AND patient_id = ?
+      `).all(context.workspaceId, context.epoch, patientId),
+    ).map(row => row.case_id)
+  }
+
+  findCaseRegistrationVisitMeta(
+    context: RepositoryContext,
+    caseId: string,
+    registrationId: string,
+  ): { readonly departmentId: string; readonly locationId: string; readonly visitTypeId: string } | undefined {
+    const row = z.object({
+      department_id: z.string().min(1),
+      location_id: z.string().min(1),
+      visit_type_id: z.string().min(1),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT oc.department_id, oc.location_id, reg.visit_type_id
+        FROM outpatient_case AS oc
+        JOIN registration AS reg
+          ON reg.workspace_id = oc.workspace_id
+         AND reg.epoch = oc.epoch
+         AND reg.registration_id = ?
+        WHERE oc.workspace_id = ? AND oc.epoch = ? AND oc.case_id = ?
+      `).get(registrationId, context.workspaceId, context.epoch, caseId),
+    )
+    return row === undefined
+      ? undefined
+      : { departmentId: row.department_id, locationId: row.location_id, visitTypeId: row.visit_type_id }
   }
 }

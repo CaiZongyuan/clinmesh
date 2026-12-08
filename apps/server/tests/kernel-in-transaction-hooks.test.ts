@@ -25,9 +25,9 @@ import {
   type InTransactionHookHandler,
   type ModuleDefinition,
 } from '../src/kernel/index.ts'
-import { WorkflowService } from '../src/composition/workflow-service.ts'
 import { BILLING_PORT, type BillingPort } from '../src/modules/billing/ports.ts'
 import { CDS_PORT, type CdsPort } from '../src/modules/cds/ports.ts'
+import { CLINICAL_EVIDENCE_PORT, type ClinicalEvidencePort } from '../src/modules/clinical-evidence/ports.ts'
 import {
   DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   createDiagnosticsModule,
@@ -740,30 +740,15 @@ describe('InTransactionHookRegistry & CommandExecutor integration', () => {
     })).toThrow(/mismatched/)
   })
 
-  it('mounts diagnostics -> outpatient report-published hook in ModuleHost link phase (not WorkflowService constructor) and cleans it up on shutdown', async () => {
+  it('mounts diagnostics -> outpatient report-published hook in ModuleHost link phase and cleans it up on shutdown', async () => {
     const harness = await createTestHarness(tempDirs)
     closeCallbacks.push(harness.close)
 
     expect(diagnosticsModule.publishesHooks).toContain(DIAGNOSTICS_REPORT_PUBLISHED_HOOK)
     expect(outpatientModule.subscribesHooks).toContain(DIAGNOSTICS_REPORT_PUBLISHED_HOOK)
-
-    // 1. Standalone WorkflowService still shares/validates inTransactionHooks without registering hooks itself.
-    const workflow = new WorkflowService(harness.database, harness.fhir, harness.commands, {
-      inTransactionHooks: harness.hooks,
-      skipStartupExamVerification: true,
-      tokenSecret: 'test-token-secret-for-tx-hooks-wiring',
-    })
-    expect(workflow.inTransactionHooks).toBe(harness.hooks)
     expect(harness.hooks.listRegistrations()).toEqual([])
 
-    // 非法传入不匹配的 inTransactionHooks 实例时必须立即拒绝。
-    expect(() => new WorkflowService(harness.database, harness.fhir, harness.commands, {
-      inTransactionHooks: new InTransactionHookRegistry({ database: harness.database }),
-      skipStartupExamVerification: true,
-      tokenSecret: 'test-token-secret-for-tx-hooks-wiring',
-    })).toThrow(/mismatched/)
-
-    // 2. ModuleHost mounts DIAGNOSTICS_REPORT_PUBLISHED_HOOK during outpatient's link() phase.
+    // ModuleHost mounts DIAGNOSTICS_REPORT_PUBLISHED_HOOK during outpatient's link() phase.
     const stubDep = <T>(
       id: ModuleDefinition['id'],
       requires: ModuleDefinition['requires'],
@@ -791,13 +776,8 @@ describe('InTransactionHookRegistry & CommandExecutor integration', () => {
       readonly reportReference: string
     }> = []
 
-    const diagnosticsStub = {
-      attachEventBus: () => undefined,
-      detachEventBus: () => undefined,
-    } as Partial<DiagnosticsPort> as DiagnosticsPort
+    const diagnosticsStub = {} as Partial<DiagnosticsPort> as DiagnosticsPort
     const outpatientStub = {
-      attachEventBus: () => undefined,
-      detachEventBus: () => undefined,
       appendReportCardTurn: (transaction, _context, caseId, input) => {
         appendedCards.push({
           hasTransaction: transaction !== undefined,
@@ -812,13 +792,14 @@ describe('InTransactionHookRegistry & CommandExecutor integration', () => {
       modules: [
         stubDep('identity', [], IDENTITY_PORT, {} as IdentityPort),
         stubDep('hospital-catalog', ['identity'], HOSPITAL_CATALOG_PORT, {} as HospitalCatalogPort),
+        stubDep('clinical-evidence', ['identity', 'hospital-catalog'], CLINICAL_EVIDENCE_PORT, {} as ClinicalEvidencePort),
         stubDep('billing', ['identity', 'hospital-catalog'], BILLING_PORT, {} as BillingPort),
-        stubDep('cds', ['identity', 'hospital-catalog'], CDS_PORT, {} as CdsPort),
+        stubDep('cds', ['identity', 'hospital-catalog', 'clinical-evidence'], CDS_PORT, {} as CdsPort),
         createDiagnosticsModule({ diagnostics: diagnosticsStub }),
         stubDep('pharmacy', ['identity', 'hospital-catalog', 'billing', 'cds', 'diagnostics'], PHARMACY_PORT, {} as PharmacyPort),
         createOutpatientModule({ outpatient: outpatientStub }),
       ],
-      enabledModules: ['identity', 'hospital-catalog', 'billing', 'cds', 'diagnostics', 'pharmacy', 'outpatient'],
+      enabledModules: ['identity', 'hospital-catalog', 'clinical-evidence', 'billing', 'cds', 'diagnostics', 'pharmacy', 'outpatient'],
       unitOfWork: harness.uow,
     })
 
