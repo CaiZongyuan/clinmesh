@@ -676,6 +676,7 @@ export interface BillingOutpatientPort {
   ): void
   hasBillableNonRegistrationCharge(context: RepositoryContext, caseId: string): boolean
   hasPendingCancellationRefunds(context: ActorContext): boolean
+  listInsuredPatientIds(context: RepositoryContext, patientIds: readonly string[]): ReadonlySet<string>
 }
 
 export interface BillingPort extends BillingInvestigationPort, BillingPharmacyPort, BillingOutpatientPort {

@@ -27,7 +27,7 @@ import { expect, test } from './fixtures.ts'
 import { selectInpatientStage, selectWorkspaceMode } from './inpatient-ui.ts'
 import { openQueue } from './queue-overlay.fixture.ts'
 import { diffPngBuffers } from './ui-parity-png.ts'
-import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { collapseFloatingConsultation, openFloatingConsultation, openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('../../..', import.meta.url)))
 const BASELINE_DIR = join(REPO_ROOT, '.baseline-ui')
@@ -511,9 +511,10 @@ test('UI/UX 视觉基线与计算样式指纹冻结/对比', async ({ page, brow
   await page.reload({ waitUntil: 'domcontentloaded' })
   await expect(page.getByRole('region', { name: '当前患者', exact: true })).toBeVisible()
 
-  // 医生工作台五页签（1440×900 Light）
-  await openWorkspaceTab(page, '问诊记录')
+  // 医生工作台：悬浮问诊展开态 + 四主页签（1440×900 Light）
+  await openFloatingConsultation(page)
   await captureAndVerify(page, 'doctor-tab-consultation-light-1440', report)
+  await collapseFloatingConsultation(page)
 
   await openWorkspaceTab(page, '病历记录')
   await captureAndVerify(page, 'doctor-tab-record-light-1440', report)

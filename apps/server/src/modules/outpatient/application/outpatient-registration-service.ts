@@ -16,7 +16,9 @@ import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import type { ActorContext, CommandEffect, CommandResponse, CommandTransaction } from '../../../kernel/index.ts'
 import {
+  classifyPayerTypeFromInsuranceDisplay,
   isRegistrationLocation,
+  patientPayerTypeExtensionUrl,
   patientSummary,
 } from '../domain/outpatient-rules.ts'
 import { WorkflowError } from '../domain/workflow-error.ts'
@@ -419,6 +421,9 @@ export class OutpatientRegistrationService {
       }, {
         url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/synthetic-case',
         valueString: input.caseId,
+      }, {
+        url: patientPayerTypeExtensionUrl,
+        valueCode: classifyPayerTypeFromInsuranceDisplay(input.profile.identity.insuranceDisplay),
       }],
       gender: input.profile.demographics.gender,
       id: uuidv7(),

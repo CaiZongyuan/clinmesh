@@ -632,6 +632,35 @@ export function createOutpatientExternalContextAdapter(
     insertSyntheticCaseMaterialization(context, input) {
       syntheticCases.insertOutpatientCaseMaterialization(context, input)
     },
+
+    listPatientInsuranceDisplays(context, patientIds) {
+      const unique = [...new Set(patientIds)]
+      if (unique.length === 0) return new Map()
+      const placeholders = unique.map(() => '?').join(', ')
+      const rows = z.array(z.object({
+        identity_json: z.string().min(1),
+        patient_id: z.string().min(1),
+      })).parse(
+        database.driver.prepare(`
+          SELECT materialization.patient_id, profile.identity_json
+          FROM synthetic_patient_materialization AS materialization
+          JOIN synthetic_patient_profile_revision AS profile
+            ON profile.workspace_id = materialization.workspace_id
+           AND profile.profile_id = materialization.profile_id
+           AND profile.revision = materialization.profile_revision
+          WHERE materialization.workspace_id = ? AND materialization.epoch = ?
+            AND materialization.patient_id IN (${placeholders})
+        `).all(context.workspaceId, context.epoch, ...unique),
+      )
+      const result = new Map<string, string>()
+      for (const row of rows) {
+        const parsed = z.object({ insuranceDisplay: z.string().optional() }).safeParse(JSON.parse(row.identity_json))
+        if (parsed.success && typeof parsed.data.insuranceDisplay === 'string' && parsed.data.insuranceDisplay.length > 0) {
+          result.set(row.patient_id, parsed.data.insuranceDisplay)
+        }
+      }
+      return result
+    },
   }
 }
 
@@ -727,6 +756,9 @@ export function createStandaloneOutpatientBillingPort(input: {
     },
     hasPendingCancellationRefunds(context) {
       return outpatientBilling.hasPendingCancellationRefunds(context)
+    },
+    listInsuredPatientIds(context, patientIds) {
+      return billingRepository.listInsuredPatientIds(context, patientIds)
     },
   })
 }

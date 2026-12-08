@@ -93,7 +93,7 @@ export function useDoctorCaseModel({
   }
   const sectionView = useWorkspaceCardView('doctor-case-section')
   const parsedSection = doctorCaseSectionSchema.safeParse(sectionView.tab)
-  const activeCaseSection = parsedSection.success ? parsedSection.data : 'record'
+  const activeCaseSection = parsedSection.success && parsedSection.data !== 'consultation' ? parsedSection.data : 'record'
   const setActiveCaseSection = useCallback((section: DoctorCaseSection) => sectionView.setTab(section), [sectionView.setTab])
   const [completionNavigate, setCompletionNavigate] = useState<((target: EncounterCompletionTarget) => void) | undefined>()
   const setCompletionNavigateStable = useCallback(

@@ -42,6 +42,7 @@ import {
   stubEmptyDoctorWorkspace,
   stubLaboratoryReportPolling,
   stubRecordingWorkspace,
+  openRoleConsultationWindow,
   openRoleWorkspaceTab,
   registerRoleWorkspaceDomHooks,
 } from './role-workspaces.fixture.ts'
@@ -147,8 +148,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     const banner = await screen.findByRole('region', { name: '当前患者' })
     expect(within(banner).queryByText('昨天傍晚开始发热，最高量到 38.7 °C。')).toBeNull()
     if (!hasTriage) expect(within(banner).getByText('主诉：未记录', { exact: true })).toBeTruthy()
-    await openRoleWorkspaceTab(user, '问诊记录')
-    const consultationRegion = screen.getByRole('region', { name: '问诊记录' })
+    const consultationRegion = await openRoleConsultationWindow(user)
     expect(within(consultationRegion).getByText('昨天傍晚开始发热，最高量到 38.7 °C。')).toBeTruthy()
     const composer = within(consultationRegion).getByRole('group', { name: '向患者提问' })
     await user.type(within(composer).getByRole('textbox', { name: '向患者提问' }), '除了发热，还有哪里不舒服？')
@@ -161,6 +161,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     await act(async () => releaseAnswer?.())
     expect(await screen.findByText('咽痛，吞咽时更明显，没有气促。')).toBeTruthy()
     expect(screen.getByText('昨天傍晚开始发热，最高量到 38.7 °C。')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
     await openRoleWorkspaceTab(user, '病历记录')
     const record = await screen.findByRole('region', { name: '结构化病历' })
     expect(record).toBeTruthy()
@@ -168,9 +169,9 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
       expect((within(record).getByLabelText('主诉') as HTMLTextAreaElement).value).toBe('')
       expect((within(record).getByLabelText('体格检查') as HTMLTextAreaElement).value).toBe('')
     }
-    expect(screen.queryByText('咽痛，吞咽时更明显，没有气促。')).toBeNull()
-    await openRoleWorkspaceTab(user, '问诊记录')
-    expect(await screen.findByText('咽痛，吞咽时更明显，没有气促。')).toBeTruthy()
+    expect(within(record).queryByText('咽痛，吞咽时更明显，没有气促。')).toBeNull()
+    const reopened = await openRoleConsultationWindow(user)
+    expect(await within(reopened).findByText('咽痛，吞咽时更明显，没有气促。')).toBeTruthy()
   })
 
   it('keeps the Consultation Record visible when a question version conflicts', async () => {
@@ -238,7 +239,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     const user = userEvent.setup()
     render(<WebApp />)
 
-    await openRoleWorkspaceTab(user, '问诊记录')
+    await openRoleConsultationWindow(user)
     await user.type(await screen.findByRole('textbox', { name: '向患者提问' }), question.text)
     await user.click(screen.getByRole('button', { name: '向患者提问' }))
 
@@ -335,7 +336,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     const user = userEvent.setup()
     render(<WebApp />)
 
-    await openRoleWorkspaceTab(user, '问诊记录')
+    await openRoleConsultationWindow(user)
     await user.type(await screen.findByRole('textbox', { name: '向患者提问' }), question.text)
     await user.click(screen.getByRole('button', { name: '向患者提问' }))
     expect(await screen.findByText('患者回答失败。重试将使用当前 ClinMesh 模型设置。')).toBeTruthy()

@@ -1,4 +1,4 @@
-import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { collapseFloatingConsultation, openFloatingConsultation, openWorkspaceTab } from './workspace-tabs.fixture.ts'
 import { expect, type Page } from '@playwright/test'
 import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
 
@@ -33,12 +33,13 @@ export async function runRecordingJourney(input: {
   const ask = async (stage: JourneyStage, fail = false) => {
     await input.stage(stage, fail)
     const previous = (await read()).consultation!.turns.length
-    await openWorkspaceTab(page, '问诊记录')
-    await page.getByRole('textbox', { name: '向患者提问', exact: true }).fill('请补充这次头晕的情况？')
-    await page.getByRole('button', { name: '向患者提问', exact: true }).click()
+    const consultation = await openFloatingConsultation(page)
+    await consultation.getByRole('textbox', { name: '向患者提问', exact: true }).fill('请补充这次头晕的情况？')
+    await consultation.getByRole('button', { name: '向患者提问', exact: true }).click()
     await expect.poll(async () => (await read()).consultation!.turns.length).toBe(previous + 2)
-    await expect(page.getByText(journeyReplies[stage], { exact: true })).toBeVisible()
+    await expect(consultation.getByText(journeyReplies[stage], { exact: true })).toBeVisible()
     if (stage === 'initial') await expect(page.getByRole('button', { name: '病历记录 · 有更新', exact: true })).toBeVisible()
+    await collapseFloatingConsultation(page)
     await openWorkspaceTab(page, '病历记录')
   }
   const reload = async () => {

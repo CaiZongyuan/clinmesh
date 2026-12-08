@@ -4,14 +4,15 @@ import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@clinmesh/ui/components/empty'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@clinmesh/ui/components/tooltip'
 import { CircleAlertIcon, StethoscopeIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { PaginationControls } from '../../shell/pagination-controls.tsx'
 import { QueuePatientRow } from '../../shell/queue-patient-row.tsx'
-import { RegistrationNumber } from '../../shell/registration-number.tsx'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
+import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
-import { doctorCaseStatusLabel } from './doctor-case-status.ts'
+import { doctorQueueStatusLabel } from './doctor-case-status.ts'
 import { patientAge } from './patient-summary.tsx'
 
 type WorkspaceMessages = ReturnType<typeof getWorkspaceMessages>
@@ -47,19 +48,52 @@ function DoctorCaseRow({ item, messages, onSelect, selected }: {
   const age = patientAge(item.patient.birthDate)
   const demographics = [item.patient.gender === undefined ? undefined : messages[`gender_${item.patient.gender}` as 'gender_male'],
     age === undefined ? undefined : messages.patientAge.replace('{age}', String(age))].filter(Boolean).join(' · ')
-  const acuity = item.triage?.acuityCode
-  const acuityLabel = acuity === 'level-1' ? messages.acuity_level1
-    : acuity === 'level-2' ? messages.acuity_level2
-      : acuity === 'level-3' ? messages.acuity_level3
-        : acuity === 'level-4' ? messages.acuity_level4 : acuity
-  const shortAcuity = acuityLabel?.split(' · ')[0]
   const chiefComplaint = item.presentation?.chiefComplaint ?? item.triage?.chiefComplaint ?? messages.triageNotRecorded
+  const arrivedDateTime = item.arrivedAt === undefined ? undefined : formatShanghaiMinute(item.arrivedAt)
+  const arrivedShortDateTime = arrivedDateTime?.slice(5)
+  const payerBadge = item.payerType === 'social-insurance'
+    ? <Badge className="h-4.5 px-1.5 py-0 text-[11px] leading-none" variant="info">{messages.payerSocialInsurance}</Badge>
+    : item.payerType === 'self-pay'
+      ? <Badge className="h-4.5 px-1.5 py-0 text-[11px] leading-none" variant="secondary">{messages.payerSelfPay}</Badge>
+      : null
+  const topRight = arrivedShortDateTime === undefined || item.arrivedAt === undefined ? undefined : (
+    <time className="shrink-0 font-mono text-[11px] leading-none font-normal tabular-nums text-muted-foreground" dateTime={item.arrivedAt} title={arrivedDateTime}>
+      {arrivedShortDateTime}
+    </time>
+  )
+  const statusBadge = (
+    <Badge className="h-4.5 px-1.5 py-0 text-[11px] leading-none" variant="outline">{doctorQueueStatusLabel(item.status, messages)}</Badge>
+  )
   return (
     <li aria-label={label} className="list-none [&_[data-selected]_.truncate]:font-semibold">
-      <QueuePatientRow selectionId={item.caseId} label={label} name={item.patient.name} demographics={demographics || undefined} selected={selected} onSelect={onSelect}
-        status={<span className="inline-flex max-w-full flex-wrap items-center justify-end gap-1">{shortAcuity === undefined ? null : <Badge title={acuityLabel} variant={acuity === 'level-1' || acuity === 'level-2' ? 'destructive' : acuity === 'level-3' ? 'warning' : 'outline'}>{shortAcuity}</Badge>}<Badge variant="outline">{doctorCaseStatusLabel(item.status, messages)}</Badge></span>}
-        description={<span className="block truncate">{chiefComplaint}</span>}
-        number={<RegistrationNumber messages={messages} registrationNumber={item.registrationNumber} hideLabel />} />
+      <QueuePatientRow
+        compact
+        selectionId={item.caseId}
+        label={label}
+        name={item.patient.name}
+        selected={selected}
+        onSelect={onSelect}
+        status={topRight}
+        secondary={(
+          <>
+            {demographics ? <span className="min-w-0 shrink-0">{demographics}</span> : null}
+            <span className="ml-auto inline-flex shrink-0 items-center gap-1">
+              {payerBadge}
+              {statusBadge}
+            </span>
+          </>
+        )}
+        description={(
+          <Tooltip>
+            <TooltipTrigger aria-label={chiefComplaint} render={<span className="block min-w-0 truncate" data-chief-complaint-summary="" />}>
+              {chiefComplaint}
+            </TooltipTrigger>
+            <TooltipContent className="max-w-xs whitespace-normal break-words leading-relaxed" role="tooltip" side="right">
+              {chiefComplaint}
+            </TooltipContent>
+          </Tooltip>
+        )}
+      />
     </li>
   )
 }
@@ -89,10 +123,10 @@ export function DoctorQueueModule({
 }): React.JSX.Element {
   return (
     <aside aria-label={messages.consultationQueue} className="flex h-full min-h-0 min-w-0 flex-col">
-      <div className="flex shrink-0 items-center gap-2 border-b p-2">
+      <div className="flex shrink-0 items-center gap-2 border-b pb-1.5">
         <div className="min-w-0 flex-1">{navigation}</div>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden py-2">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden pt-1.5">
         <section aria-labelledby="consultation-queue-heading" className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
             <h3 className="sr-only" id="consultation-queue-heading">{messages.consultationQueue}</h3>
             {queuePending ? <Skeleton className="h-44 w-full" /> : queueError !== null ? (
@@ -108,17 +142,19 @@ export function DoctorQueueModule({
               </Empty>
             ) : (
               <>
-                <ul data-workspace-queue-items="" className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto">
-                  {queueData.items.map(item => (
-                    <DoctorCaseRow
-                      item={item}
-                      key={item.caseId}
-                      messages={messages}
-                      onSelect={() => onSelectCase(item.caseId)}
-                      selected={item.caseId === activeCaseId}
-                    />
-                  ))}
-                </ul>
+                <TooltipProvider delay={150}>
+                  <ul data-workspace-queue-items="" className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto">
+                    {queueData.items.map(item => (
+                      <DoctorCaseRow
+                        item={item}
+                        key={item.caseId}
+                        messages={messages}
+                        onSelect={() => onSelectCase(item.caseId)}
+                        selected={item.caseId === activeCaseId}
+                      />
+                    ))}
+                  </ul>
+                </TooltipProvider>
                 <PaginationControls
                   messages={messages}
                   onPageChange={onQueuePageChange}
