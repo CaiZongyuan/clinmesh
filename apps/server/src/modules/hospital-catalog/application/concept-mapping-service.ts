@@ -653,8 +653,9 @@ export class ConceptMappingService implements ConceptMappingPort {
     scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     options?: { readonly hospitalId?: string },
   ): ConceptMapping[] {
+    const effectiveHospitalId = options?.hospitalId ?? this.#defaultHospitalId(scope.workspaceId)
     return this.#repository
-      .listAllForScope(scope, options)
+      .listAllForScope(scope, { hospitalId: effectiveHospitalId })
       .map(rowToConceptMapping)
   }
 
@@ -668,21 +669,16 @@ export class ConceptMappingService implements ConceptMappingPort {
       readonly sourceSystem?: string
     },
   ): HospitalConceptMappingRecord | undefined {
+    const effectiveHospitalId = input.hospitalId ?? this.#defaultHospitalId(scope.workspaceId)
     const candidates = this.#repository.listExactEligibleCandidatesBySource(scope, {
       ...(input.domain === undefined ? {} : { domain: input.domain }),
-      ...(input.hospitalId === undefined ? {} : { hospitalId: input.hospitalId }),
+      hospitalId: effectiveHospitalId,
       sourceCode: input.sourceCode,
       ...(input.sourceSystem === undefined ? {} : { sourceSystem: input.sourceSystem }),
     })
     if (candidates.length === 0) return undefined
 
-    const preferredHospitalId = input.hospitalId ?? this.#defaultHospitalId(scope.workspaceId)
-    const ordered = [
-      ...candidates.filter(row => row.hospital_id === preferredHospitalId),
-      ...candidates.filter(row => row.hospital_id !== preferredHospitalId),
-    ]
-
-    for (const row of ordered) {
+    for (const row of candidates) {
       const eligibility = evaluateConceptMappingEligibility(rowToConceptMapping(row), {
         asOfDate: input.asOfDate,
       })
@@ -706,24 +702,19 @@ export class ConceptMappingService implements ConceptMappingPort {
     },
   ): ReadonlyArray<HospitalConceptMappingRecord | undefined> {
     if (input.queries.length === 0) return []
-    const allCandidates = this.#repository.listExactEligibleCandidatesForScope(scope, {
+    const effectiveHospitalId = input.hospitalId ?? this.#defaultHospitalId(scope.workspaceId)
+    const candidates = this.#repository.listExactEligibleCandidatesForScope(scope, {
       ...(input.domain === undefined ? {} : { domain: input.domain }),
-      ...(input.hospitalId === undefined ? {} : { hospitalId: input.hospitalId }),
+      hospitalId: effectiveHospitalId,
     })
-    if (allCandidates.length === 0) {
+    if (candidates.length === 0) {
       return input.queries.map(() => undefined)
     }
-
-    const preferredHospitalId = input.hospitalId ?? this.#defaultHospitalId(scope.workspaceId)
-    const ordered = [
-      ...allCandidates.filter(row => row.hospital_id === preferredHospitalId),
-      ...allCandidates.filter(row => row.hospital_id !== preferredHospitalId),
-    ]
 
     // 按 sourceCode 与 (sourceSystem, sourceCode) 预索引，避免热路径对每条临床事实发起 N+1 查询。
     const byCode = new Map<string, HospitalConceptMappingRecord>()
     const bySystemAndCode = new Map<string, HospitalConceptMappingRecord>()
-    for (const row of ordered) {
+    for (const row of candidates) {
       const eligibility = evaluateConceptMappingEligibility(rowToConceptMapping(row), {
         asOfDate: input.asOfDate,
       })
@@ -754,9 +745,10 @@ export class ConceptMappingService implements ConceptMappingPort {
       readonly sourceSystem: string
     },
   ): boolean {
+    const effectiveHospitalId = input.hospitalId ?? this.#defaultHospitalId(scope.workspaceId)
     const candidates = this.#repository.listExactEligibleCandidatesBySource(scope, {
       domain: 'diagnosis',
-      ...(input.hospitalId === undefined ? {} : { hospitalId: input.hospitalId }),
+      hospitalId: effectiveHospitalId,
       sourceCode: input.sourceCode,
       sourceSystem: input.sourceSystem,
     })

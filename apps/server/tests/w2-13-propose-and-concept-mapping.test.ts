@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
 import {
+  CONCEPT_MAPPING_PORT,
   syntheticNhcMedicalServiceSnapshot,
   syntheticNhsaMedicationProductSnapshot,
   syntheticWstValueSetSnapshot,
@@ -1414,5 +1415,102 @@ describe('Preview W2-13：propose 操作模式、术语映射审核工作流与�
     expect(mappedFact).toBeDefined()
     expect(mappedFact!.mappingVersion).toBe('2.0.0')
     expect(mappedFact!.eligibleForScoringAndRedLine).toBe(true)
+  })
+
+  it('严格按当前有效医院过滤运行时术语映射，其他医院已批准映射绝不跨院生效', async () => {
+    const h = await createHarness()
+    const adminCookie = await h.login('admin')
+    const agentGrant = await h.createAgentGrant(adminCookie, {
+      name: '跨院隔离验证智能体',
+      operationIds: ['catalog.concept-mappings.list', 'catalog.concept-mappings.propose'],
+      practitionerRoleId: 'practitioner-role-administrator',
+      purpose: 'assist',
+    })
+    expect(agentGrant.response.status).toBe(200)
+
+    const otherHospitalId = 'hospital-other-branch-99'
+    const foreignLabCode = 'FOREIGN-LAB-CR-99'
+    const foreignLabSystem = 'urn:hosp:other:lis'
+    const foreignDxCode = 'FOREIGN-DX-CAD-99'
+    const foreignDxSystem = 'urn:hosp:other:dx'
+
+    const proposed = proposeHospitalConceptMappingsResponseSchema.parse(
+      await (await h.post({ token: agentGrant.token }, '/api/his/v1/catalogs/concept-mappings/proposals', {
+        input: {
+          items: [
+            {
+              domain: 'laboratory',
+              effectiveDate: '2026-08-24',
+              hospitalId: otherHospitalId,
+              mappingVersion: '1.0.0',
+              relation: 'exact',
+              sourceCode: foreignLabCode,
+              sourceDisplay: '外分院肌酐',
+              sourceSystem: foreignLabSystem,
+              targetConceptCode: '2160-0',
+            },
+            {
+              domain: 'diagnosis',
+              effectiveDate: '2026-08-24',
+              hospitalId: otherHospitalId,
+              mappingVersion: '1.0.0',
+              relation: 'exact',
+              sourceCode: foreignDxCode,
+              sourceDisplay: '外分院冠心病',
+              sourceSystem: foreignDxSystem,
+              targetConceptCode: 'coronary-artery-disease',
+            },
+          ],
+        },
+      })).json(),
+    ).data.items
+    expect(proposed).toHaveLength(2)
+
+    expect((await h.post({ cookie: adminCookie }, '/api/his/v1/catalogs/concept-mappings/actions/approve', {
+      input: { mappingIds: proposed.map(item => item.mappingId) },
+    })).status).toBe(200)
+
+    const scope = { epoch: 'epoch-1', workspaceId: 'workspace-demo' }
+    const asOfDate = '2026-08-24'
+    const conceptMappings = h.runtime.moduleHost.ports.resolve(CONCEPT_MAPPING_PORT)
+
+    // 未指定 hospitalId（即按当前活动医院解析）：不得命中其他医院的已批准映射
+    expect(conceptMappings.resolveApprovedExactTarget(scope, {
+      asOfDate,
+      sourceCode: foreignLabCode,
+      sourceSystem: foreignLabSystem,
+    })).toBeUndefined()
+    expect(conceptMappings.resolveApprovedExactTargets?.(scope, {
+      asOfDate,
+      queries: [{ sourceCode: foreignLabCode, sourceSystem: foreignLabSystem }],
+    })).toEqual([undefined])
+    expect(conceptMappings.hasApprovedExactDiagnosisMapping(scope, {
+      asOfDate,
+      sourceCode: foreignDxCode,
+      sourceSystem: foreignDxSystem,
+    })).toBe(false)
+    expect(conceptMappings.listConceptMappingsForVocabulary(scope).some(
+      m => m.sourceCode === foreignLabCode || m.sourceCode === foreignDxCode,
+    )).toBe(false)
+
+    // 显式指定目标医院 hospitalId 时可精确命中
+    expect(conceptMappings.resolveApprovedExactTarget(scope, {
+      asOfDate,
+      hospitalId: otherHospitalId,
+      sourceCode: foreignLabCode,
+      sourceSystem: foreignLabSystem,
+    })?.targetConceptCode).toBe('2160-0')
+    expect(conceptMappings.resolveApprovedExactTargets?.(scope, {
+      asOfDate,
+      hospitalId: otherHospitalId,
+      queries: [{ sourceCode: foreignLabCode, sourceSystem: foreignLabSystem }],
+    })?.[0]?.targetConceptCode).toBe('2160-0')
+    expect(conceptMappings.hasApprovedExactDiagnosisMapping(scope, {
+      asOfDate,
+      hospitalId: otherHospitalId,
+      sourceCode: foreignDxCode,
+      sourceSystem: foreignDxSystem,
+    })).toBe(true)
+    expect(conceptMappings.listConceptMappingsForVocabulary(scope, { hospitalId: otherHospitalId })).toHaveLength(2)
   })
 })

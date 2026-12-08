@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import {
+  applyApprovedExactConceptMappingToCandidate,
   evaluateClinicalFactLedger,
   formatShanghaiDateBucket,
   getPublicValidityDays,
@@ -798,5 +799,49 @@ describe('clinical-fact-ledger core transcription and evaluation', () => {
       }],
     })
     expect(external.find(fact => fact.category === 'medication')?.itemCode).toEqual({ code: 'CM-DRUG-WARFARIN', display: '华法林钠片', system: drugConcept })
+  })
+
+  it('applies canonical categoryHint when normalizing a locally coded blood-pressure Observation via approved exact mapping', () => {
+    const rawCandidates = transcribeLocalFhirFacts({
+      observations: [
+        {
+          code: { coding: [{ code: 'HOSP-LOCAL-SBP', display: '院内收缩压', system: 'urn:hosp:local:obs' }] },
+          effectiveDateTime: '2026-08-24T08:30:00+08:00',
+          id: 'obs-local-sbp-1',
+          issued: '2026-08-24T08:31:00+08:00',
+          status: 'final',
+          valueQuantity: { unit: 'mmHg', value: 128 },
+        },
+      ],
+    })
+    expect(rawCandidates).toHaveLength(1)
+    expect(rawCandidates[0]!.category).toBe('laboratory')
+
+    const mapped = applyApprovedExactConceptMappingToCandidate(rawCandidates[0]!, {
+      mappingVersion: '1.0.0',
+      targetConceptCode: '8480-6',
+    })
+    expect(mapped.category).toBe('vital-sign')
+    expect(mapped.itemCode).toEqual({
+      code: '8480-6',
+      display: '收缩压',
+      system: 'http://loinc.org',
+    })
+
+    const ledger = evaluateClinicalFactLedger({
+      candidates: [mapped],
+      evaluatedAsOf: '2026-08-24T10:00:00+08:00',
+      patientId: 'pat-1',
+      patientSex: 'male',
+      subjectId: 'case-1',
+      subjectKind: 'outpatient',
+    })
+    expect(ledger.facts[0]?.category).toBe('vital-sign')
+    expect(ledger.facts[0]?.eligibleForScoringAndRedLine).toBe(true)
+    const vitalTrigger = evaluatePackTrigger(
+      { category: 'vital-sign', itemCodes: ['8480-6'], kind: 'fact', presence: 'present', requireEligible: true },
+      ledger,
+    )
+    expect(vitalTrigger.matched).toBe(true)
   })
 })

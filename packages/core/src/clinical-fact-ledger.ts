@@ -761,6 +761,7 @@ export function applyApprovedExactConceptMappingToCandidate(
 
   return {
     ...candidate,
+    ...(spec?.categoryHint !== undefined ? { category: spec.categoryHint } : {}),
     itemCode: nextItemCode,
     mappingVersion: mapping.mappingVersion,
     method: spec?.method ?? candidate.method,
