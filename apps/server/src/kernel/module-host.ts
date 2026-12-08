@@ -1162,6 +1162,7 @@ export class ModuleHost {
   readonly activeProfile: RuntimeAssemblyProfile
 
   readonly #registered: readonly RegisteredModuleRecord[]
+  readonly #routes: BootAttemptResult['routes']
   readonly #healthChecks: ReadonlyMap<string, ModuleHealthCheck>
   readonly #inTransactionHooks?: InTransactionHookRegistry
   readonly #hookDisposers: Array<() => void>
@@ -1191,6 +1192,7 @@ export class ModuleHost {
     }
     this.activeProfile = params.activeProfile
     this.#registered = params.attempt.registered
+    this.#routes = Object.freeze([...params.attempt.routes])
     this.#healthChecks = params.attempt.healthChecks
     if (params.attempt.inTransactionHooks !== undefined) {
       this.#inTransactionHooks = params.attempt.inTransactionHooks
@@ -1748,7 +1750,10 @@ export class ModuleHost {
   mountRoutes(targetApp: Hono): void {
     if (targetApp === this.app || this.#mountedApps.has(targetApp)) return
     this.#mountedApps.add(targetApp)
-    targetApp.route('/', this.app)
+    for (const mount of this.#routes) {
+      targetApp.route(mount.basePath, mount.router)
+    }
+    mountDisabledModuleRouteGuards(targetApp, this.bootedModules)
   }
 
   /**

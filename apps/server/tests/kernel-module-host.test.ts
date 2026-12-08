@@ -2528,6 +2528,17 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
           message: expect.stringContaining('drg-cn'),
         },
       })
+      // Unexpected errors on mounted module routes MUST still reach createApp()'s handleAppError (structured JSON INTERNAL_ERROR).
+      const appBoomResponse = await app.request('/api/billing/boom')
+      expect(appBoomResponse.status).toBe(500)
+      const boomCorrelationId = appBoomResponse.headers.get('X-Correlation-Id')
+      expect(boomCorrelationId).toBeTruthy()
+      expect(await appBoomResponse.json()).toMatchObject({
+        error: {
+          code: 'INTERNAL_ERROR',
+          correlationId: boomCorrelationId,
+        },
+      })
     } finally {
       await host.shutdown()
     }
