@@ -4,6 +4,8 @@ Status: implemented
 
 ## Problem
 
+> 注：本记录第 3 节关于 `WorkflowService` 在构造期直接挂载 `DIAGNOSTICS_REPORT_PUBLISHED_HOOK` 订阅的表述，已由[ModuleHost 三阶段装配、延迟可选端口代理、世界校验与路由禁用守卫迁入](2026-12-08-module-host-three-phase-assembly.md)演进并部分取代（现行订阅统一由 [outpatient/module.ts](../../../../apps/server/src/modules/outpatient/module.ts) 在 `ModuleHost` `link(ctx)` 阶段经作用域化 `inTransactionHooks` 挂载，并在回滚或停机时自动逆序回收）。
+
 在模块化单体的跨模块协同中，存在需要在同一 SQLite 命令事务内保持原子一致的联动写入（例如医技检验报告发布时同步向门诊医患对话追加报告卡轮次）。此前这类联动依赖工作流组合层在构造期注入宿主回调函数（`reportPublished`）：
 
 1. **跨模块事务依赖不可见且缺乏边界治理**：构造期回调绕过模块声明元数据，静态边界脚本无法识别模块间的隐式同事务反向依赖或同层循环依赖。

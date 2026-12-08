@@ -5,12 +5,23 @@ import { VoiceService, type VoiceServiceOptions } from './application/voice-serv
 import { attachVoiceSttWebSocket, createVoiceRouter } from './http/routes.ts'
 import { VOICE_PORT, type VoicePort } from './ports.ts'
 
-export interface CreateVoiceModuleOptions extends VoiceServiceOptions {
-  /** Optional VoicePort override for tests; when omitted, `register()` instantiates `VoiceService`. */
-  readonly voice?: VoicePort
+export interface CreateVoiceSelfAssembleOptions extends VoiceServiceOptions {
+  readonly voice?: undefined
   readonly onAttach?: (port: VoicePort) => void
   readonly onDetach?: () => void
 }
+
+export interface CreateVoiceInjectedOptions {
+  readonly voice: VoicePort
+  readonly config?: undefined
+  readonly limits?: undefined
+  readonly connectUpstream?: undefined
+  readonly now?: undefined
+  readonly onAttach?: (port: VoicePort) => void
+  readonly onDetach?: () => void
+}
+
+export type CreateVoiceModuleOptions = CreateVoiceSelfAssembleOptions | CreateVoiceInjectedOptions
 
 const VOICE_MODULE_METADATA = {
   id: 'voice',
@@ -56,6 +67,7 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
       }))
       options.onAttach?.(boundVoice)
 
+      let closed = false
       return {
         healthCheck: () => {
           const config = boundVoice.getConfig()
@@ -70,6 +82,8 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
           }
         },
         close: () => {
+          if (closed) return
+          closed = true
           options.onDetach?.()
         },
       }

@@ -1,6 +1,7 @@
 import type { DrgRules } from '@clinmesh/contracts/drg'
 import { loadDrgRules, loadReviewedDrgRules } from '../../infrastructure/reference-data/drg-rules-package.ts'
 import {
+  FatalModuleConfigurationError,
   getTablesByOwner,
   type ActorContext,
   type ModuleDefinition,
@@ -59,15 +60,33 @@ const DRG_CN_MODULE_METADATA = {
 
 async function resolveDrgRules(options: CreateDrgCnSelfAssembleOptions): Promise<DrgRules | null> {
   if (options.rules !== undefined) return options.rules
-  if (options.rulesDirectory === undefined) return null
-  if (options.rulesReviewPath === undefined) {
-    return await loadDrgRules(options.rulesDirectory)
+  if (options.rulesDirectory === undefined) {
+    if (options.rulesReviewPath !== undefined) {
+      throw new FatalModuleConfigurationError(
+        'drg-cn',
+        'DRG rules configuration failed fail-closed validation: rulesReviewPath was configured without rulesDirectory',
+      )
+    }
+    return null
   }
-  return await loadReviewedDrgRules({
-    directory: options.rulesDirectory,
-    reviewPath: options.rulesReviewPath,
-    referenceReleaseId: options.activeReferenceReleaseId,
-  })
+  try {
+    if (options.rulesReviewPath === undefined) {
+      return await loadDrgRules(options.rulesDirectory)
+    }
+    return await loadReviewedDrgRules({
+      directory: options.rulesDirectory,
+      reviewPath: options.rulesReviewPath,
+      referenceReleaseId: options.activeReferenceReleaseId,
+    })
+  } catch (error) {
+    if (error instanceof FatalModuleConfigurationError) throw error
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new FatalModuleConfigurationError(
+      'drg-cn',
+      `DRG rules configuration failed fail-closed validation: ${detail}`,
+      { cause: error },
+    )
+  }
 }
 
 export function createDrgCnModule(options: CreateDrgCnModuleOptions): ModuleDefinition {
@@ -119,9 +138,13 @@ export function createDrgCnModule(options: CreateDrgCnModuleOptions): ModuleDefi
         }
       }
 
+      let billingAttached = false
+      let hostAttached = false
       try {
         billing.attachDrgReadPort(drgCn.materialEstimateReadPort)
+        billingAttached = true
         notifyAttach()
+        hostAttached = true
         context.ports.register(DRG_CN_PORT, drgCn, { providerModuleId: 'drg-cn' })
 
         if (identity !== undefined) {
@@ -131,15 +154,19 @@ export function createDrgCnModule(options: CreateDrgCnModuleOptions): ModuleDefi
           }))
         }
       } catch (error) {
-        try {
-          options.onDetach?.()
-        } catch {
-          // Preserve registration error while unwinding partial attachment.
+        if (hostAttached) {
+          try {
+            options.onDetach?.()
+          } catch {
+            // Preserve registration error while unwinding partial attachment.
+          }
         }
-        try {
-          billing.detachDrgReadPort()
-        } catch {
-          // Preserve registration error while unwinding partial attachment.
+        if (billingAttached) {
+          try {
+            billing.detachDrgReadPort()
+          } catch {
+            // Preserve registration error while unwinding partial attachment.
+          }
         }
         try {
           drgCn.close()
@@ -149,6 +176,7 @@ export function createDrgCnModule(options: CreateDrgCnModuleOptions): ModuleDefi
         throw error
       }
 
+      let closed = false
       return {
         healthCheck: () => ({
           ok: true,
@@ -159,6 +187,8 @@ export function createDrgCnModule(options: CreateDrgCnModuleOptions): ModuleDefi
           },
         }),
         close: () => {
+          if (closed) return
+          closed = true
           try {
             options.onDetach?.()
           } finally {
@@ -183,11 +213,25 @@ export const drgCnModule: ModuleDefinition = {
     context.ports.resolve(HOSPITAL_CATALOG_PORT)
     const billing = context.ports.resolve(BILLING_PORT)
     const drgCn = context.ports.resolve(DRG_CN_PORT)
-    billing.attachDrgReadPort(drgCn.materialEstimateReadPort)
-    const identity = context.ports.tryResolve(IDENTITY_PORT)
-    if (identity !== undefined) {
-      context.mountRoutes('/', createDrgCnRouter({ identity, drgCn }))
+    let billingAttached = false
+    try {
+      billing.attachDrgReadPort(drgCn.materialEstimateReadPort)
+      billingAttached = true
+      const identity = context.ports.tryResolve(IDENTITY_PORT)
+      if (identity !== undefined) {
+        context.mountRoutes('/', createDrgCnRouter({ identity, drgCn }))
+      }
+    } catch (error) {
+      if (billingAttached) {
+        try {
+          billing.detachDrgReadPort()
+        } catch {
+          // Preserve registration error while unwinding partial attachment.
+        }
+      }
+      throw error
     }
+    let closed = false
     return {
       healthCheck: () => ({
         ok: true,
@@ -198,6 +242,8 @@ export const drgCnModule: ModuleDefinition = {
         },
       }),
       close: () => {
+        if (closed) return
+        closed = true
         try {
           billing.detachDrgReadPort()
         } finally {

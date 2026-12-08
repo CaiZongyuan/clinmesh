@@ -261,6 +261,14 @@ export interface CreateClinMeshRuntimeOptions {
 }
 
 export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOptions) {
+  if (
+    options.autoDispatchIntervalMs !== undefined
+    && (!Number.isFinite(options.autoDispatchIntervalMs) || options.autoDispatchIntervalMs < 0)
+  ) {
+    throw new RangeError(
+      `Invalid autoDispatchIntervalMs (${String(options.autoDispatchIntervalMs)}): must be a non-negative finite number`,
+    )
+  }
   const database = openClinMeshDatabase({
     busyTimeoutMs: 5_000,
     databasePath: options.databasePath,
@@ -1530,67 +1538,73 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       close: (): Promise<void> => {
         if (closePromise !== undefined) return closePromise
         closed = true
+        let hasKernelStopError = false
         let kernelStopError: unknown
         try {
           stopKernelStartupTasks?.()
         } catch (error) {
+          hasKernelStopError = true
           kernelStopError = error
         } finally {
           stopKernelStartupTasks = undefined
           generationAbort.abort()
         }
         closePromise = (async () => {
+          let hasTeardownError = false
+          let teardownError: unknown
           try {
-            await Promise.allSettled([
-              consultationDialogue.close(),
-              ...dispatchCycles.values(),
-              laboratoryServicePublicationCycle,
-              patientPersonaCycle,
-            ])
-          } finally {
             try {
-              await agentSessions?.close()
+              await Promise.allSettled([
+                consultationDialogue.close(),
+                ...dispatchCycles.values(),
+                laboratoryServicePublicationCycle,
+                patientPersonaCycle,
+              ])
             } finally {
               try {
-                if (moduleHost !== undefined) {
-                  const host = moduleHost
-                  moduleHost = undefined
-                  await host.shutdown()
-                }
+                await agentSessions?.close()
               } finally {
                 try {
-                  billing.close()
+                  if (moduleHost !== undefined) {
+                    const host = moduleHost
+                    moduleHost = undefined
+                    await host.shutdown()
+                  }
                 } finally {
                   try {
-                    lakehouse?.close()
+                    billing.close()
                   } finally {
-                    lakehouse = undefined
                     try {
-                      agentMirage?.close()
+                      lakehouse?.close()
                     } finally {
-                      agentMirage = undefined
+                      lakehouse = undefined
                       try {
-                        dataGovernance?.close()
+                        agentMirage?.close()
                       } finally {
-                        dataGovernance = undefined
+                        agentMirage = undefined
                         try {
-                          referenceDatabase?.close()
+                          dataGovernance?.close()
                         } finally {
-                          referenceDatabase = undefined
+                          dataGovernance = undefined
                           try {
-                            guidelineCorpus?.close()
+                            referenceDatabase?.close()
                           } finally {
-                            guidelineCorpus = undefined
+                            referenceDatabase = undefined
                             try {
-                              database.close()
+                              guidelineCorpus?.close()
                             } finally {
-                              if (ephemeralDataDir !== undefined) {
-                                const dir = ephemeralDataDir
-                                ephemeralDataDir = undefined
-                                try {
-                                  rmSync(dir, { recursive: true, force: true })
-                                } catch {
-                                  // Best-effort temp cleanup on Windows.
+                              guidelineCorpus = undefined
+                              try {
+                                database.close()
+                              } finally {
+                                if (ephemeralDataDir !== undefined) {
+                                  const dir = ephemeralDataDir
+                                  ephemeralDataDir = undefined
+                                  try {
+                                    rmSync(dir, { recursive: true, force: true })
+                                  } catch {
+                                    // Best-effort temp cleanup on Windows.
+                                  }
                                 }
                               }
                             }
@@ -1602,8 +1616,18 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
                 }
               }
             }
+          } catch (error) {
+            hasTeardownError = true
+            teardownError = error
           }
-          if (kernelStopError !== undefined) throw kernelStopError
+          if (hasKernelStopError && hasTeardownError) {
+            throw new AggregateError(
+              [kernelStopError, teardownError],
+              'Closing ClinMesh runtime encountered errors while stopping kernel tasks and tearing down runtime resources',
+            )
+          }
+          if (hasKernelStopError) throw kernelStopError
+          if (hasTeardownError) throw teardownError
         })()
         return closePromise
       },

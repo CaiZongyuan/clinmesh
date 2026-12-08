@@ -177,6 +177,7 @@ export {
   CLINMESH_MODULE_CATALOG,
   CLINMESH_MODULE_CATALOG_BY_ID,
   CLINMESH_MODULE_IDS,
+  FatalModuleConfigurationError,
   MODULE_LAYER_MAP,
   ModuleDisabledError,
   ModuleGraphError,
@@ -195,6 +196,7 @@ export {
   type ClinMeshModuleId,
   type DisabledModuleRouteGuard,
   type KernelStartupTask,
+  type KernelStartupTaskStopFn,
   type ModuleDefinition,
   type ModuleGraphErrorCode,
   type ModuleHealthCheck,
@@ -212,6 +214,7 @@ export {
   type ModuleWorld,
   type OptionalModuleLoaderFn,
   type RouteMount,
+  type SyncKernelStartupResult,
   type ToggleOffValidationResult,
   type ValidateModulesOptions,
 } from './module-host.ts'

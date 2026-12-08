@@ -39,7 +39,6 @@ import { INPATIENT_PORT, type InpatientPort } from '../src/modules/inpatient/ind
 import { OUTPATIENT_PORT, type OutpatientPort } from '../src/modules/outpatient/index.ts'
 import {
   VOICE_PORT,
-  VoiceService,
   createVoiceModule,
   type VoicePort,
 } from '../src/modules/voice/index.ts'
@@ -422,14 +421,51 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
     voiceDetached = 0
     attachedVoicePort = undefined
 
-    // Explicit stub VoicePort override still works with createVoiceModule({ voice })
+    // Explicit stub VoicePort override still works with createVoiceModule({ voice }) and close() is idempotent
+    let customVoiceDetached = 0
+    const customVoiceDef = createVoiceModule({
+      voice: createStubVoicePort(),
+      onDetach: () => {
+        customVoiceDetached += 1
+      },
+    })
+    if (false as boolean) {
+      // @ts-expect-error CreateVoiceModuleOptions forbids mixing injected voice with self-assembly config
+      createVoiceModule({ voice: createStubVoicePort(), config: { defaultVoice: 'sambert-zhixiao-v1' } })
+    }
     const customVoiceHost = await ModuleHost.boot({
-      modules: [baseDeps[0]!, createVoiceModule({ voice: createStubVoicePort() })],
+      modules: [baseDeps[0]!, customVoiceDef],
       enabledModules: ['identity', 'voice'],
     })
     expect(customVoiceHost.ports.resolve(VOICE_PORT).getConfig().defaultVoice).toBe('sambert-zhixiao-v1')
     await customVoiceHost.shutdown()
-    void VoiceService
+    expect(customVoiceDetached).toBe(1)
+
+    // Calling returned ModuleInstance.close() repeatedly is strictly idempotent
+    let directVoiceDetached = 0
+    const directVoiceInstance = createVoiceModule({
+      voice: createStubVoicePort(),
+      onDetach: () => {
+        directVoiceDetached += 1
+      },
+    }).register({
+      moduleId: 'voice',
+      worldMode: 'sandbox',
+      kernel: { outbox: customVoiceHost.outbox },
+      ports: {
+        resolve: () => ({} as IdentityPort),
+        register: () => undefined,
+      } as never,
+      events: customVoiceHost.events,
+      outbox: customVoiceHost.outbox,
+      mountRoutes: () => undefined,
+      registerHealthCheck: () => undefined,
+    })
+    await Promise.resolve(directVoiceInstance).then((inst) => {
+      inst?.close?.()
+      inst?.close?.()
+    })
+    expect(directVoiceDetached).toBe(1)
 
     // Missing hospital-catalog -> optional fhir-interop fails with MISSING_DEPENDENCY
     await expect(ModuleHost.boot({

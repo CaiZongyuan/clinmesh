@@ -28,5 +28,7 @@ export {
 export {
   createVoiceModule,
   voiceModule,
+  type CreateVoiceInjectedOptions,
   type CreateVoiceModuleOptions,
+  type CreateVoiceSelfAssembleOptions,
 } from './module.ts'

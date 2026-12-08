@@ -11,6 +11,7 @@ import {
   CLINMESH_MODULE_IDS,
   DomainEventBus,
   DomainEventBusError,
+  FatalModuleConfigurationError,
   MODULE_LAYER_MAP,
   ModuleDisabledError,
   ModuleGraphError,
@@ -42,6 +43,7 @@ import {
   validateToggleOff,
   verifyTableOwnershipCoverage,
   type ClinMeshModuleId,
+  type KernelStartupTask,
   type ModuleDefinition,
   type ModuleWorld,
   type RuntimeAssemblyProfile,
@@ -2920,5 +2922,239 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
       },
     ])).toThrow(/after ModuleHost has shut down/)
     expect(lateStarted).toBe(false)
+  })
+
+  it('refuses boot fail-closed on FatalModuleConfigurationError from optional modules without Safe-Mode degradation and unwinds partial registrations in reverse order', async () => {
+    const dir = makeTempDir('clinmesh-fatal-config-error-')
+    const store = new RuntimeAssemblyStore({ filePath: join(dir, 'assembly.json') })
+    store.write({
+      schemaVersion: 1,
+      enabledModules: ['identity', 'billing', 'drg-cn'],
+      activatedPacks: {},
+      lastKnownGood: {
+        enabledModules: ['identity', 'billing'],
+        verifiedAt: '2026-12-08T00:00:00.000Z',
+      },
+      updatedAt: '2026-12-08T00:01:00.000Z',
+    })
+
+    const teardownEvents: string[] = []
+    const rootCause = new Error('DRG manifest sha256 mismatch')
+
+    // Case 1: FatalModuleConfigurationError thrown inside optional module register()
+    let registerErr: unknown
+    try {
+      await ModuleHost.boot({
+        assemblyStore: store,
+        modules: [
+          stubModule('identity', {
+            tier: 'core',
+            register() {
+              teardownEvents.push('register:identity')
+              return {
+                close() {
+                  teardownEvents.push('close:identity')
+                },
+              }
+            },
+          }),
+          stubModule('billing', {
+            tier: 'domain',
+            requires: ['identity'],
+            register() {
+              teardownEvents.push('register:billing')
+              return {
+                close() {
+                  teardownEvents.push('close:billing')
+                },
+              }
+            },
+          }),
+        ],
+        optionalLoader: new OptionalModuleLoader([
+          ['drg-cn', async () => stubModule('drg-cn', {
+            tier: 'optional',
+            requires: ['billing'],
+            register() {
+              teardownEvents.push('register:drg-cn')
+              throw new FatalModuleConfigurationError('drg-cn', 'Invalid DRG rules review', { cause: rootCause })
+            },
+          })],
+        ]),
+        enabledModules: ['identity', 'billing', 'drg-cn'],
+      })
+    } catch (error) {
+      registerErr = error
+    }
+
+    expect(registerErr).toBeInstanceOf(FatalModuleConfigurationError)
+    expect(registerErr).toMatchObject({
+      code: 'FATAL_MODULE_CONFIGURATION',
+      moduleId: 'drg-cn',
+      cause: rootCause,
+    })
+    expect(teardownEvents).toEqual([
+      'register:identity',
+      'register:billing',
+      'register:drg-cn',
+      'close:billing',
+      'close:identity',
+    ])
+
+    // Case 2: FatalModuleConfigurationError thrown during optionalLoader resolution also refuses boot without Safe Mode
+    await expect(ModuleHost.boot({
+      assemblyStore: store,
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('billing', { tier: 'domain', requires: ['identity'] }),
+      ],
+      optionalLoader: new OptionalModuleLoader([
+        ['drg-cn', async () => {
+          throw new FatalModuleConfigurationError('drg-cn', 'Invalid DRG rules during loader resolution', { cause: rootCause })
+        }],
+      ]),
+      enabledModules: ['identity', 'billing', 'drg-cn'],
+    })).rejects.toMatchObject({
+      name: 'FatalModuleConfigurationError',
+      code: 'FATAL_MODULE_CONFIGURATION',
+      moduleId: 'drg-cn',
+      cause: rootCause,
+    })
+  })
+
+  it('hardens startKernelTasks against async/thenable returns, invalid return types, reentrant shutdown(), and multi-error stopBatch() diagnostics', async () => {
+    const events: string[] = []
+    const host = await ModuleHost.boot({
+      modules: [stubModule('identity', { tier: 'core' })],
+      enabledModules: ['identity'],
+    })
+
+    // Compile-time type guard: async tasks and non-sync return types are rejected statically.
+    if (false as boolean) {
+      // @ts-expect-error async kernel startup task must be rejected at compile time
+      host.startKernelTasks([{ name: 'async-task', start: async () => undefined }])
+      // @ts-expect-error non-function/non-void return must be rejected at compile time
+      host.startKernelTasks([{ name: 'invalid-return', start: () => 123 }])
+      // @ts-expect-error direct KernelStartupTask annotation must reject async start()
+      const badDirectTask: KernelStartupTask = { name: 'direct-async', start: async () => undefined }
+      void badDirectTask
+    }
+
+    const unhandledRejections: unknown[] = []
+    const onUnhandled = (reason: unknown) => {
+      unhandledRejections.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+
+    try {
+      // 1. Runtime rejection of thenable / rejected Promise rolls back earlier tasks without UnhandledPromiseRejection.
+      const asyncRuntimeTasks = [
+        {
+          name: 'sync-first',
+          start: () => {
+            events.push('sync-first:start')
+            return () => { events.push('sync-first:stop') }
+          },
+        },
+        {
+          name: 'async-bad-task',
+          start: (() => Promise.reject(new Error('rejected async kernel task'))) as unknown as () => () => void,
+        },
+      ]
+      expect(() => host.startKernelTasks(asyncRuntimeTasks)).toThrow(
+        /Kernel startup task "async-bad-task" must be synchronous/,
+      )
+      expect(events).toEqual(['sync-first:start', 'sync-first:stop'])
+      await new Promise(resolveTick => setTimeout(resolveTick, 10))
+      expect(unhandledRejections).toEqual([])
+
+      // 2. Runtime rejection of invalid non-function/non-undefined return rolls back earlier tasks.
+      events.length = 0
+      const invalidReturnTasks = [
+        {
+          name: 'sync-before-invalid',
+          start: () => {
+            events.push('sync-before-invalid:start')
+            return () => { events.push('sync-before-invalid:stop') }
+          },
+        },
+        {
+          name: 'number-return-task',
+          start: (() => 42) as unknown as () => () => void,
+        },
+      ]
+      expect(() => host.startKernelTasks(invalidReturnTasks)).toThrow(
+        /Kernel startup task "number-return-task" must return a stop function or undefined/,
+      )
+      expect(events).toEqual(['sync-before-invalid:start', 'sync-before-invalid:stop'])
+
+      // 3. stopBatch() removes disposers from host Set and reports failing task names in AggregateError.
+      const errAlpha = new Error('alpha stop failure')
+      const errBeta = new Error('beta stop failure')
+      const stopFailingBatch = host.startKernelTasks([
+        {
+          name: 'timer-alpha',
+          start: () => () => {
+            events.push('timer-alpha:stop')
+            throw errAlpha
+          },
+        },
+        {
+          name: 'timer-beta',
+          start: () => () => {
+            events.push('timer-beta:stop')
+            throw errBeta
+          },
+        },
+      ])
+      events.length = 0
+      let batchError: unknown
+      try {
+        stopFailingBatch()
+      } catch (error) {
+        batchError = error
+      }
+      expect(batchError).toBeInstanceOf(AggregateError)
+      expect((batchError as AggregateError).message).toContain('timer-beta')
+      expect((batchError as AggregateError).message).toContain('timer-alpha')
+      expect((batchError as AggregateError).errors).toEqual([errBeta, errAlpha])
+      expect(events).toEqual(['timer-beta:stop', 'timer-alpha:stop'])
+
+      // Calling stopFailingBatch() again is a no-op, and subsequent shutdown() does NOT re-run removed disposers.
+      events.length = 0
+      expect(() => stopFailingBatch()).not.toThrow()
+      expect(events).toEqual([])
+
+      // 4. Reentrant shutdown() during startKernelTasks() unwinds started tasks in reverse and rejects.
+      let shutdownPromise: Promise<void> | undefined
+      expect(() => host.startKernelTasks([
+        {
+          name: 'before-reentrant-shutdown',
+          start: () => {
+            events.push('before-reentrant:start')
+            return () => { events.push('before-reentrant:stop') }
+          },
+        },
+        {
+          name: 'triggers-reentrant-shutdown',
+          start: () => {
+            events.push('triggers-reentrant:start')
+            shutdownPromise = host.shutdown()
+            return () => { events.push('triggers-reentrant:stop') }
+          },
+        },
+      ])).toThrow(/shut down during startup/)
+
+      await shutdownPromise
+      expect(events).toEqual([
+        'before-reentrant:start',
+        'triggers-reentrant:start',
+        'triggers-reentrant:stop',
+        'before-reentrant:stop',
+      ])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+      await host.shutdown()
+    }
   })
 })
