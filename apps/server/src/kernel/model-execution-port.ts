@@ -2,6 +2,29 @@ import type { JsonChatCompletionsProvider } from '../infrastructure/ai/openai-ch
 import type { OutboxHandlerInput, OutboxHandlerResult } from './outbox-dispatcher.ts'
 import { createPortToken } from './unit-of-work.ts'
 
+export const DEFAULT_AI_TIMEOUT_MS = 60_000
+export const OUTBOX_LEASE_BUFFER_MS = 5_000
+
+/**
+ * Single source of truth for the two-step recommendation / DRG analysis deadline
+ * derived from `aiTimeoutMs`.
+ */
+export function computeRecommendationTimeoutMs(
+  aiTimeoutMs: number = DEFAULT_AI_TIMEOUT_MS,
+): number {
+  return 2 * aiTimeoutMs
+}
+
+/**
+ * Single source of truth for the Outbox dispatcher lease duration, always exceeding
+ * `computeRecommendationTimeoutMs(aiTimeoutMs)` by `OUTBOX_LEASE_BUFFER_MS`.
+ */
+export function computeOutboxLeaseDurationMs(
+  aiTimeoutMs: number = DEFAULT_AI_TIMEOUT_MS,
+): number {
+  return computeRecommendationTimeoutMs(aiTimeoutMs) + OUTBOX_LEASE_BUFFER_MS
+}
+
 /**
  * L0 kernel-owned port token bridging optional model execution & task-recovery
  * primitives provided by L4 `agent-runtime` to lower-layer modules (`hospital-catalog`,

@@ -231,6 +231,8 @@ export interface DataGovernanceServiceOptions extends DataFoundationAdapterOptio
   readonly initialEnabledModules?: readonly ClinMeshModuleId[]
   readonly initialWorldMode?: ModuleWorld
   readonly onSupervisedRestart?: SupervisedRestartHandler
+  /** When `false` (e.g. explicit slice boot), keeps the seeded initial profile in memory without persisting it to disk. */
+  readonly persistInitialProfile?: boolean
 }
 
 export class DataGovernanceService implements DataGovernancePort {
@@ -282,7 +284,9 @@ export class DataGovernanceService implements DataGovernancePort {
           },
           now: () => nowDate,
         })
-        this.#activeBootProfile = this.#adapter.assemblyStore.write(initialProfile)
+        this.#activeBootProfile = options.persistInitialProfile === false
+          ? initialProfile
+          : this.#adapter.assemblyStore.write(initialProfile)
       }
     } catch (error) {
       this.#adapter.close()

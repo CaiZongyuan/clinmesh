@@ -146,7 +146,11 @@ export {
 } from './outbox-dispatcher.ts'
 
 export {
+  DEFAULT_AI_TIMEOUT_MS,
   KERNEL_MODEL_EXECUTION_PORT,
+  OUTBOX_LEASE_BUFFER_MS,
+  computeOutboxLeaseDurationMs,
+  computeRecommendationTimeoutMs,
   createAttachablePort,
   type KernelModelBoundRuntime,
   type KernelModelExecutionPort,

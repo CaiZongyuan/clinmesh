@@ -991,10 +991,12 @@ export interface ModuleHostBootOptions {
   readonly profile?: RuntimeAssemblyProfile | RuntimeAssemblyProfileV1
   readonly enabledModules?: readonly ClinMeshModuleId[]
   /**
-   * When `true` (or when the active profile uses `capabilityScope: 'specialist-lite'`),
-   * `ModuleHost.boot()` boots only `core` modules plus the explicitly requested
-   * subset of `domain`/`optional` modules rather than force-enabling every
-   * catalog `domain` module.
+   * Controls whether `ModuleHost.boot()` may boot only `core` modules plus the
+   * explicitly requested subset of `domain`/`optional` modules rather than
+   * force-enabling every catalog `domain` module.
+   * When omitted, defaults to `baseProfile.capabilityScope === 'specialist-lite'`.
+   * Explicit `false` forces all non-optional world-compatible modules to boot
+   * even if a persisted profile specifies `specialist-lite`.
    */
   readonly allowDomainSubset?: boolean
   readonly externalPorts?: readonly ExternalPortRegistration[]
@@ -1450,8 +1452,8 @@ export class ModuleHost {
       now,
     })
     const worldMode: ModuleWorld = options.worldMode ?? baseProfile.worldMode
-    const allowDomainSubset = options.allowDomainSubset === true
-      || baseProfile.capabilityScope === 'specialist-lite'
+    const allowDomainSubset = options.allowDomainSubset
+      ?? (baseProfile.capabilityScope === 'specialist-lite')
 
     const validatedDesired = explicitEnabledIds ?? validateExplicitModuleIds(baseProfile.enabledModules)
     const validatedDesiredSet = new Set<ClinMeshModuleId>(validatedDesired)

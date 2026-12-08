@@ -37,6 +37,7 @@ import type { ConnectVoiceUpstream, ServerVoiceConfig } from './infrastructure/v
 import type { VoiceRateLimitConfig } from './infrastructure/voice/voice-rate-limiter.ts'
 import {
   CommandExecutor,
+  DEFAULT_AI_TIMEOUT_MS,
   InTransactionHookRegistry,
   KERNEL_MODEL_EXECUTION_PORT,
   ModuleHost,
@@ -45,6 +46,7 @@ import {
   SqliteUnitOfWork,
   WorldModeBootError,
   assertBootWorldModeCompatible,
+  computeOutboxLeaseDurationMs,
   createBusinessClock,
   createDefaultRuntimeAssemblyProfile,
   type ActorContext,
@@ -811,8 +813,7 @@ export async function createClinMeshRuntime(
       })
     }
 
-    const aiTimeoutMs = options.ai?.timeoutMs ?? 60_000
-    const recommendationTimeoutMs = Math.max(aiTimeoutMs, 60_000)
+    const aiTimeoutMs = options.ai?.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS
     const patientPersonaModel = options.patientPersonaModel ?? options.ai?.briefModel
     const consultationModel = options.consultationModel ?? options.ai?.consultationModel
     const investigationModel = options.investigationModel ?? options.ai?.investigationModel
@@ -921,6 +922,7 @@ export async function createClinMeshRuntime(
           ...(options.dataGovernance?.onSupervisedRestart === undefined
             ? {}
             : { onSupervisedRestart: options.dataGovernance.onSupervisedRestart }),
+          persistInitialProfile: persistBootToAssemblyStore,
           syncOnBoot: options.dataGovernance?.syncOnBoot ?? true,
           closeOnShutdown: true,
           ...clockOptions,
@@ -1028,7 +1030,7 @@ export async function createClinMeshRuntime(
       ...(bootAssemblyStore === undefined ? {} : { assemblyStore: bootAssemblyStore }),
       profile: bootProfileForHost,
       enabledModules: desiredEnabledModules,
-      allowDomainSubset: sliceMode || activeCapabilityScope === 'specialist-lite',
+      allowDomainSubset: sliceMode,
       ...(externalPorts.length === 0 ? {} : { externalPorts }),
       ...(sliceAssembly?.externalOutboxHandlers === undefined
         ? {}
@@ -1076,7 +1078,7 @@ export async function createClinMeshRuntime(
     const modelExec = moduleHost.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT)
 
     const dispatcher = moduleHost.outbox.createDispatcher(database, {
-      leaseDurationMs: recommendationTimeoutMs + 5_000,
+      leaseDurationMs: computeOutboxLeaseDurationMs(aiTimeoutMs),
       leaseOwner: `runtime-${process.pid}`,
       maxAttempts: 3,
       ...clockOptions,

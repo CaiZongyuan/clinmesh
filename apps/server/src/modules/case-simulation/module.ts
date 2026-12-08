@@ -20,6 +20,7 @@ import {
   DIAGNOSTIC_SIMULATION_RESOLVER_PORT,
   DIAGNOSTICS_ASSET_LIBRARIES_PORT,
   DIAGNOSTICS_PORT,
+  DiagnosticsError,
   DiagnosticsRepository,
   type DiagnosticsAssetLibrariesPort,
   type DiagnosticsPort,
@@ -61,6 +62,10 @@ import {
   createCaseSimulationGoldenBaselineProvider,
   type DsapGoldenBaselineRuntimeFactory,
 } from './application/dsap-golden-baseline-runner.ts'
+import {
+  ImagingResultUnavailableError,
+  PathologyResultUnavailableError,
+} from './domain/errors.ts'
 import { ExaminationResultResolver } from './application/examination-result-resolver.ts'
 import { ImagingPreparationService } from './application/imaging-preparation-service.ts'
 import { ImagingResultResolver } from './application/imaging-result-resolver.ts'
@@ -462,7 +467,15 @@ export function createCaseSimulationModule(
           try {
             return { result: await imagingResults.resolveCorrection(workspaceId, epoch, requestId, reportRevision) }
           } catch (error) {
-            return { error }
+            return {
+              error: error instanceof ImagingResultUnavailableError
+                ? new DiagnosticsError(
+                    'WORKFLOW_CONFLICT',
+                    'The correction must use a reviewed report revision of the same imaging asset',
+                    409,
+                  )
+                : error,
+            }
           }
         },
         pathologyOffering: (actor, target) => pathologyPreparation.offering(actor, target),
@@ -472,7 +485,15 @@ export function createCaseSimulationModule(
           try {
             return { result: await pathologyResults.resolveCorrection(workspaceId, epoch, requestId, reportRevision) }
           } catch (error) {
-            return { error }
+            return {
+              error: error instanceof PathologyResultUnavailableError
+                ? new DiagnosticsError(
+                    'WORKFLOW_CONFLICT',
+                    'The correction must use a reviewed report revision of the same slide asset',
+                    409,
+                  )
+                : error,
+            }
           }
         },
         hasMaterializedSyntheticCase: (scope, caseId) => {

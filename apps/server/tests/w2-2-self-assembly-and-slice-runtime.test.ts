@@ -13,10 +13,14 @@ import { LEGACY_WORLD_IMPORT_ALLOWLIST, verifyPackageBoundaries } from '../../..
 import { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
 import {
   CommandExecutor,
+  DEFAULT_AI_TIMEOUT_MS,
   ModuleDisabledError,
   ModuleGraphError,
   ModuleHost,
+  OUTBOX_LEASE_BUFFER_MS,
   OptionalModuleLoader,
+  computeOutboxLeaseDurationMs,
+  computeRecommendationTimeoutMs,
   createDefaultRuntimeAssemblyProfile,
   type ModuleDefinition,
   type OutboxHandlerInput,
@@ -1101,5 +1105,109 @@ describe('W2-2: full 17-module self-assembly, slice runtime overload, Outbox mis
     expect(noDrgRow).toEqual({ status: 'completed', attempt: 1 })
     const noDrgAudits = assertAuditChainIntact(noDrgSlice)
     expect(noDrgAudits.some(row => row.operation === 'outbox.missing-consumer.acknowledged-ignored')).toBe(true)
+  }, 45_000)
+
+  it('keeps slice boots from poisoning disk runtime-assembly.json, boots full-runtime overload cleanly even over a persisted specialist-lite profile omitting cds, and aligns Outbox lease with the 2x recommendation deadline', async () => {
+    // 1. Codex P1 Part A: file-backed slice boot does NOT persist runtime-assembly.json to disk,
+    //    and subsequent default full-runtime boot on the same DB/data dir succeeds cleanly.
+    const sharedDir = await mkdtemp(join(tmpdir(), 'clinmesh-w2-2-slice-then-full-'))
+    cleanups.push(() => rm(sharedDir, { recursive: true, force: true }))
+    const sharedDbPath = join(sharedDir, 'clinmesh.sqlite')
+    const assemblyPath = join(sharedDir, 'runtime-assembly.json')
+
+    const slice = await createClinMeshRuntime({
+      ...baseSliceOptions(sharedDbPath),
+      dataGovernance: { runtimeDataDir: sharedDir, syncOnBoot: false },
+      assembly: {
+        capabilityScope: 'specialist-lite',
+        enabledModules: ['identity', 'hospital-catalog', 'data-governance', 'clinical-evidence', 'outpatient'],
+      },
+    })
+    try {
+      expect(slice.bootedModules).not.toContain('cds')
+      expect(existsSync(assemblyPath)).toBe(false)
+    } finally {
+      await slice.close()
+    }
+
+    const fixedNow = new Date('2026-12-08T08:00:00.000Z')
+    const fullAfterSlice = await createClinMeshRuntime({
+      ...baseSliceOptions(sharedDbPath),
+      dataGovernance: { runtimeDataDir: sharedDir, syncOnBoot: false },
+      now: () => fixedNow,
+    })
+    try {
+      expect(fullAfterSlice.moduleHost.bootedModules).toContain('cds')
+      expect(fullAfterSlice.cds).toBeDefined()
+      expect(existsSync(assemblyPath)).toBe(true)
+    } finally {
+      await fullAfterSlice.close()
+    }
+
+    // 2. Codex P1 Part B: even when a persisted specialist-lite profile omitting cds ALREADY
+    //    exists on disk, the default full-runtime overload still boots cleanly without crashing on CDS_PORT.
+    const persistedSliceProfile = createDefaultRuntimeAssemblyProfile({
+      worldMode: 'sandbox',
+      capabilityScope: 'specialist-lite',
+      enabledModules: ['identity', 'hospital-catalog', 'data-governance', 'clinical-evidence', 'outpatient'],
+      now: () => fixedNow,
+    })
+    await writeFile(assemblyPath, `${JSON.stringify(persistedSliceProfile, null, 2)}\n`, 'utf8')
+
+    const fullOverPersistedSlice = await createClinMeshRuntime({
+      ...baseSliceOptions(sharedDbPath),
+      dataGovernance: { runtimeDataDir: sharedDir, runtimeAssemblyPath: assemblyPath, syncOnBoot: false },
+      now: () => fixedNow,
+    })
+    cleanups.push(() => fullOverPersistedSlice.close())
+
+    expect(fullOverPersistedSlice.moduleHost.bootedModules).toContain('cds')
+    expect(fullOverPersistedSlice.moduleHost.bootedModules).toContain('billing')
+    expect(fullOverPersistedSlice.moduleHost.bootedModules).toContain('diagnostics')
+    expect(fullOverPersistedSlice.moduleHost.bootedModules).toContain('pharmacy')
+    expect(fullOverPersistedSlice.moduleHost.bootedModules).toContain('inpatient')
+    expect(fullOverPersistedSlice.moduleHost.bootedModules).toContain('case-simulation')
+    expect(fullOverPersistedSlice.moduleHost.bootedModules).toContain('agent-runtime')
+    expect(fullOverPersistedSlice.cds).toBeDefined()
+
+    // 3. Codex P2: recommendation deadline & Outbox lease share a single source of truth (120s deadline -> 125s lease by default).
+    expect(DEFAULT_AI_TIMEOUT_MS).toBe(60_000)
+    expect(OUTBOX_LEASE_BUFFER_MS).toBe(5_000)
+    expect(computeRecommendationTimeoutMs()).toBe(120_000)
+    expect(computeOutboxLeaseDurationMs()).toBe(125_000)
+    expect(computeRecommendationTimeoutMs(40_000)).toBe(80_000)
+    expect(computeOutboxLeaseDurationMs(40_000)).toBe(85_000)
+
+    const leaseDedupKey = `evt-lease-check-${randomUUID()}`
+    fullOverPersistedSlice.commands.execute({
+      context: {
+        actorId: 'actor-admin',
+        epoch: 'epoch-1',
+        roleCode: 'administrator',
+        scenarioRunId: 'scenario-run-1',
+        workspaceId: 'workspace-demo',
+      },
+      dataSchema: z.object({ ok: z.boolean() }),
+      expectedVersions: {},
+      idempotencyKey: `idem-${leaseDedupKey}`,
+      input: { leaseDedupKey },
+      operation: 'test.enqueue-lease-duration-check',
+    }, tx => {
+      tx.enqueue({
+        dedupKey: leaseDedupKey,
+        kind: 'test.lease.duration-check',
+        payload: {},
+      })
+      return { data: { ok: true }, effects: [] }
+    })
+    const leaseClaim = fullOverPersistedSlice.dispatcher.claimNext({
+      kinds: ['test.lease.duration-check'],
+    })
+    expect(leaseClaim).toBeDefined()
+    const leaseRow = fullOverPersistedSlice.database.driver.prepare(`
+      SELECT leased_until FROM outbox_event WHERE event_id = ?
+    `).get(leaseClaim!.eventId) as { leased_until: string | null } | undefined
+    expect(leaseRow?.leased_until).toBeTruthy()
+    expect(Date.parse(leaseRow!.leased_until!) - fixedNow.getTime()).toBe(125_000)
   }, 45_000)
 })

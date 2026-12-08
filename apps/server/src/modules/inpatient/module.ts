@@ -2,9 +2,10 @@ import { z } from 'zod'
 import { WorkspaceContextError } from '../../infrastructure/sqlite/workspace-repository.ts'
 import {
   CommandTransaction,
-  getTablesByOwner,
   KERNEL_MODEL_EXECUTION_PORT,
   ModuleDisabledError,
+  computeRecommendationTimeoutMs,
+  getTablesByOwner,
   type ActorContext,
   type FhirRepository,
   type KernelModelExecutionPort,
@@ -889,7 +890,7 @@ export function createInpatientModule(options: CreateInpatientModuleOptions = {}
                   isWorkspaceContextError: error => error instanceof WorkspaceContextError,
                   provider: exec.recoverableChatCompletions ?? exec.provider,
                   model: exec.recommendationModel ?? exec.model,
-                  signal: exec.createRecommendationSignal?.() ?? AbortSignal.timeout(120_000),
+                  signal: exec.createRecommendationSignal?.() ?? AbortSignal.timeout(computeRecommendationTimeoutMs(exec.aiTimeoutMs)),
                 }
                 const payload = z.object({ taskId: z.string() }).safeParse(event.payload)
                 if (payload.success) {

@@ -15,11 +15,13 @@ import {
 } from '../../infrastructure/sqlite/database.ts'
 import { OutboxRepository } from '../../infrastructure/sqlite/outbox-repository.ts'
 import {
+  DEFAULT_AI_TIMEOUT_MS,
+  KERNEL_MODEL_EXECUTION_PORT,
+  ModuleDisabledError,
+  computeRecommendationTimeoutMs,
   createAttachablePort,
   createDisabledPortProxy,
   getTablesByOwner,
-  KERNEL_MODEL_EXECUTION_PORT,
-  ModuleDisabledError,
   type KernelModelExecutionPort,
   type ModuleDefinition,
 } from '../../kernel/index.ts'
@@ -280,8 +282,8 @@ export function createAgentRuntimeModule(
       const recoverableChatCompletions = chatCompletions === undefined ? undefined : modelTasks.provider(chatCompletions)
       const models = new GenerationModelBinding(database, chatCompletions)
 
-      const aiTimeoutMs = options.ai?.timeoutMs ?? 60_000
-      const recommendationTimeoutMs = 2 * aiTimeoutMs
+      const aiTimeoutMs = options.ai?.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS
+      const recommendationTimeoutMs = computeRecommendationTimeoutMs(aiTimeoutMs)
       const patientPersonaModel = options.patientPersonaModel ?? options.ai?.briefModel
       const consultationModel = options.consultationModel ?? options.ai?.consultationModel
       const investigationModel = options.investigationModel ?? options.ai?.investigationModel
@@ -555,18 +557,21 @@ export function createAgentRuntimeModule(
         }),
         shutdown: async () => {
           generationAbort.abort()
-          attachableOutpatient.detach()
-          attachableFactLedger.detach()
-          attachableOutpatientContext.detach()
-          outpatientScopeRef = undefined
-          inpatientScopeRef = undefined
-          diagnosticsScopeRef = undefined
-          pharmacyScopeRef = undefined
-          billingScopeRef = undefined
-          personaResponderRef = undefined
-          telemetryRef = undefined
-          if (closeOnShutdown) {
-            await agentRuntime.close()
+          try {
+            if (closeOnShutdown) {
+              await agentRuntime.close()
+            }
+          } finally {
+            attachableOutpatient.detach()
+            attachableFactLedger.detach()
+            attachableOutpatientContext.detach()
+            outpatientScopeRef = undefined
+            inpatientScopeRef = undefined
+            diagnosticsScopeRef = undefined
+            pharmacyScopeRef = undefined
+            billingScopeRef = undefined
+            personaResponderRef = undefined
+            telemetryRef = undefined
           }
         },
       }
