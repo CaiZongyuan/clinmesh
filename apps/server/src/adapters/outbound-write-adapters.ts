@@ -132,10 +132,13 @@ export function createReferenceChargeCaptureAdapter(
       if (existing === undefined) {
         throw new Error(`No charge receipt entry found for idempotencyKey "${idempotencyKey}"`)
       }
+      const externalReceiptId = outcome.submitStatus === 'submitted'
+        ? (outcome.externalReceiptId ?? existing.externalReceiptId ?? `ext-charge-settled-${++seq}`)
+        : outcome.externalReceiptId
       ledger.set(idempotencyKey, {
         ...existing,
         state: outcome.submitStatus,
-        ...(outcome.externalReceiptId === undefined ? {} : { externalReceiptId: outcome.externalReceiptId }),
+        ...(externalReceiptId === undefined ? {} : { externalReceiptId }),
         ...(outcome.rejectionCode === undefined ? {} : { rejectionCode: outcome.rejectionCode }),
         ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
         recordedAt: now().toISOString(),
@@ -195,6 +198,17 @@ export function createReferenceChargeCaptureAdapter(
             reason: '计费请求处于对账冻结态，请先按原幂等键查询回执',
             reconciliationState: 'reconciliation-frozen',
             mustLookupByOriginalKey: true,
+          })
+        }
+        if (existing.state === 'rejected') {
+          return outboundWriteSubmitResultSchema.parse({
+            status: 'rejected',
+            provider: 'external-adapter',
+            idempotencyKey: input.idempotencyKey,
+            rejectionCode: existing.rejectionCode ?? 'REJECTED',
+            reason: existing.reason ?? '计费请求已被对端拒绝',
+            retryable: false,
+            reconciliationState: 'none',
           })
         }
       }
@@ -690,6 +704,17 @@ export function createReferenceExternalClinicalWriteAdapter(
             reason: '临床写入指令处于对账冻结态，请按原幂等键查询回执',
             reconciliationState: 'reconciliation-frozen',
             mustLookupByOriginalKey: true,
+          })
+        }
+        if (existing.state === 'rejected') {
+          return outboundWriteSubmitResultSchema.parse({
+            status: 'rejected',
+            provider: 'external-adapter',
+            idempotencyKey: input.idempotencyKey,
+            rejectionCode: existing.rejectionCode ?? 'REJECTED',
+            reason: existing.reason ?? '临床写入指令已被对端拒绝',
+            retryable: false,
+            reconciliationState: 'none',
           })
         }
       }

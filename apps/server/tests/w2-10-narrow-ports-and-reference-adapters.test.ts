@@ -794,6 +794,29 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       reconciliationState: 'reconciled',
     })
 
+    // Settling a pending charge as `submitted` without explicit receipt ID assigns one, lists it, and replays cleanly on retry
+    const pendingCharge = {
+      ...sampleCharge,
+      idempotencyKey: buildDeterministicIdempotencyKey(['charge', 'enc-1', 'item-2', 'v1']),
+    }
+    refCharge.faults.enqueueFault('submitCharge', { kind: 'ambiguous-write-pending' })
+    expect(await refCharge.submitCharge(pendingCharge)).toMatchObject({
+      status: 'unknown',
+      reconciliationState: 'reconciliation-frozen',
+    })
+    refCharge.settlePendingReceipt(pendingCharge.idempotencyKey, { submitStatus: 'submitted' })
+    const settledChargeReceipt = await refCharge.lookupReceipt({ idempotencyKey: pendingCharge.idempotencyKey })
+    expect(settledChargeReceipt.status).toBe('found')
+    if (settledChargeReceipt.status === 'found') {
+      expect(settledChargeReceipt.externalReceiptId).toMatch(/^ext-charge-settled-\d+$/)
+      expect(refCharge.listSubmittedCharges().some(c => c.idempotencyKey === pendingCharge.idempotencyKey)).toBe(true)
+      expect(await refCharge.submitCharge(pendingCharge)).toMatchObject({
+        status: 'submitted',
+        externalReceiptId: settledChargeReceipt.externalReceiptId,
+        replayed: true,
+      })
+    }
+
     // external-clinical-write: capabilities, 4-state submit (submitted / rejected / unknown / unsupported), receipt lookup with downstream status, and monotonic status-stream push + handshake
     const unconnectedWrite = createUnconnectedExternalClinicalWriteProvider()
     expect(await unconnectedWrite.getCapabilities()).toMatchObject({
