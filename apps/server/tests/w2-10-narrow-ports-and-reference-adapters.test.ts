@@ -2006,4 +2006,370 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       expect(currentCritical.data.alerts.map(a => a.diagnosticReportId)).toEqual(['rep-older-critical'])
     }
   }, 30_000)
+
+  it('derives structured lab critical alerts, projects application report-correction lineage, and binds multi-workspace feed scopes explicitly', async () => {
+    const dbPath = await makeTempDbPath('clinmesh-w2-10-critical-lineage-scope-')
+    const runtime = await createClinMeshRuntime(baseRuntimeOptions(dbPath))
+    cleanups.push(() => runtime.close())
+
+    const workspaces = new WorkspaceRepository(runtime.database)
+    const primary = workspaces.listActiveWorkspaceEpochs()[0]!
+    const primaryScope = { workspaceId: primary.workspaceId, epoch: primary.epoch }
+
+    // 1. Structured critical observation (`laboratory-critical-value` extension) with neutral conclusion
+    const patient = runtime.fhir.create(primaryScope, {
+      resourceType: 'Patient',
+      id: 'pat-struct-crit',
+      active: true,
+      name: [{ text: '结构化危急值与修订测试患者' }],
+    })
+    const obsCritV1 = runtime.fhir.create(primaryScope, {
+      resourceType: 'Observation',
+      id: 'obs-k-crit-v1',
+      status: 'final',
+      code: {
+        coding: [{ system: 'http://loinc.org', code: '2823-3', display: '血清钾' }],
+        text: '血清钾',
+      },
+      subject: { reference: `Patient/${patient.id}` },
+      valueQuantity: { value: 6.9, unit: 'mmol/L' },
+      extension: [
+        {
+          url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/laboratory-critical-value',
+          valueBoolean: true,
+        },
+      ],
+    })
+    const repRoot = runtime.fhir.create(primaryScope, {
+      resourceType: 'DiagnosticReport',
+      id: 'rep-lineage-root',
+      status: 'final',
+      category: [{ coding: [{ code: 'LAB', system: 'http://terminology.hl7.org/CodeSystem/v2-0074' }] }],
+      code: { coding: [{ code: 'BMP', display: '电解质' }], text: '电解质' },
+      subject: { reference: `Patient/${patient.id}` },
+      issued: '2026-12-08T08:00:00.000Z',
+      conclusion: '本报告为 ClinMesh 合成检验结果，仅用于仿真。',
+      result: [{ reference: `Observation/${obsCritV1.id}` }],
+    })
+
+    const criticalPort = runtime.moduleHost.ports.resolve(CRITICAL_ALERT_STATUS_PORT)
+    const reportPort = runtime.moduleHost.ports.resolve(DIAGNOSTIC_REPORT_FEED_PORT)
+    const srPort = runtime.moduleHost.ports.resolve(SERVICE_REQUEST_FEED_PORT)
+    const encounterPort = runtime.moduleHost.ports.resolve(PATIENT_ENCOUNTER_FEED_PORT)
+
+    const currentBeforeCorrection = await criticalPort.queryCurrentStatus({
+      workspaceId: primaryScope.workspaceId,
+      epoch: primaryScope.epoch,
+      patientId: patient.id,
+    })
+    expect(currentBeforeCorrection.status).toBe('ready')
+    if (currentBeforeCorrection.status === 'ready') {
+      expect(currentBeforeCorrection.data.alerts).toHaveLength(1)
+      expect(currentBeforeCorrection.data.alerts[0]).toMatchObject({
+        diagnosticReportId: repRoot.id,
+        diagnosticReportVersion: 1,
+        state: 'raised',
+        severity: 'critical',
+      })
+      expect(currentBeforeCorrection.data.alerts[0]!.summaryZh).toContain('血清钾 6.9 mmol/L')
+    }
+
+    const pollBeforeCorrection = await criticalPort.pollStatusUpdates({ sourceSystem: 'internal-lis' })
+    expect(pollBeforeCorrection.status).toBe('ready')
+    if (pollBeforeCorrection.status === 'ready') {
+      const matched = pollBeforeCorrection.events.find(
+        e => e.eventKind === 'status' && e.payload.diagnosticReportId === repRoot.id,
+      )
+      expect(matched?.eventKind).toBe('status')
+      if (matched?.eventKind === 'status') {
+        expect(matched.payload.summaryZh).toContain('血清钾 6.9 mmol/L')
+      }
+    }
+
+    // 2. Application-level report correction (`laboratory_report_revision` creates a new FHIR DiagnosticReport)
+    const departmentRow = runtime.database.driver.prepare(
+      'SELECT item_id FROM outpatient_catalog WHERE workspace_id = ? AND epoch = ? LIMIT 1',
+    ).get(primaryScope.workspaceId, primaryScope.epoch) as { item_id: string } | undefined
+    const scenarioRunRow = runtime.database.driver.prepare(
+      'SELECT scenario_run_id FROM scenario_run WHERE workspace_id = ? AND epoch = ? LIMIT 1',
+    ).get(primaryScope.workspaceId, primaryScope.epoch) as { scenario_run_id: string } | undefined
+    expect(departmentRow).toBeDefined()
+    expect(scenarioRunRow).toBeDefined()
+    const lineageCaseId = 'case-lineage-1'
+    runtime.database.driver.prepare(`
+      INSERT INTO outpatient_case (
+        workspace_id, epoch, case_id, scenario_run_id, patient_id, registration_id, encounter_id,
+        account_id, department_id, location_id, initial_task_id, status, version, arrived_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, 'reg-lineage-1', 'enc-lineage-1', 'acc-lineage-1', ?, 'loc-lineage-1', 'task-init-lineage-1', 'first-visit', 1, '2026-12-08T08:00:00.000Z', '2026-12-08T08:00:00.000Z')
+    `).run(
+      primaryScope.workspaceId,
+      primaryScope.epoch,
+      lineageCaseId,
+      scenarioRunRow!.scenario_run_id,
+      patient.id,
+      departmentRow!.item_id,
+    )
+    runtime.database.driver.prepare(`
+      INSERT INTO clinical_request_context (
+        workspace_id, epoch, case_id, outpatient_case_id, patient_id, encounter_id
+      ) VALUES (?, ?, ?, ?, ?, 'enc-lineage-1')
+    `).run(
+      primaryScope.workspaceId,
+      primaryScope.epoch,
+      lineageCaseId,
+      lineageCaseId,
+      patient.id,
+    )
+
+    const obsCritV2 = runtime.fhir.create(primaryScope, {
+      resourceType: 'Observation',
+      id: 'obs-k-crit-v2',
+      status: 'final',
+      code: {
+        coding: [{ system: 'http://loinc.org', code: '2823-3', display: '血清钾' }],
+        text: '血清钾',
+      },
+      subject: { reference: `Patient/${patient.id}` },
+      valueQuantity: { value: 7.2, unit: 'mmol/L' },
+      interpretation: [
+        { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation', code: 'HH' }] },
+      ],
+    })
+    const repCorrected = runtime.fhir.create(primaryScope, {
+      resourceType: 'DiagnosticReport',
+      id: 'rep-lineage-v2',
+      status: 'final',
+      category: [{ coding: [{ code: 'LAB', system: 'http://terminology.hl7.org/CodeSystem/v2-0074' }] }],
+      code: { coding: [{ code: 'BMP', display: '电解质' }], text: '电解质' },
+      subject: { reference: `Patient/${patient.id}` },
+      issued: '2026-12-08T08:15:00.000Z',
+      conclusion: '本报告为复测更正后的合成检验结果。',
+      result: [{ reference: `Observation/${obsCritV2.id}` }],
+    })
+    runtime.database.driver.prepare(`
+      INSERT INTO laboratory_request (
+        workspace_id, epoch, request_id, case_id, request_kind, catalog_item_id, reference_json,
+        indication_code, service_request_id, execution_task_id, diagnostic_report_id,
+        status, version, authored_by, authored_at, reported_at
+      ) VALUES (?, ?, ?, ?, 'laboratory', 'lab-bmp', '{}', 'routine', ?, ?, ?, 'reported', 2, 'actor-doc', '2026-12-08T08:00:00.000Z', '2026-12-08T08:15:00.000Z')
+    `).run(
+      primaryScope.workspaceId,
+      primaryScope.epoch,
+      'lab-req-lineage-1',
+      lineageCaseId,
+      'sr-lineage-1',
+      'task-lineage-1',
+      repCorrected.id,
+    )
+    runtime.database.driver.prepare(`
+      INSERT INTO laboratory_report_revision (
+        workspace_id, epoch, revision_id, request_id, diagnostic_report_id,
+        revision_of_diagnostic_report_id, provenance_id, reason, corrected_by, corrected_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      primaryScope.workspaceId,
+      primaryScope.epoch,
+      'rev-lineage-1',
+      'lab-req-lineage-1',
+      repCorrected.id,
+      repRoot.id,
+      'prov-lineage-1',
+      '标本复测更正血钾浓度',
+      'actor-lab',
+      '2026-12-08T08:15:00.000Z',
+    )
+
+    const lineagePull = await reportPort.pullEvents({ sourceSystem: 'internal-lis', limit: 200 })
+    expect(lineagePull.status).toBe('ready')
+    if (lineagePull.status === 'ready') {
+      const rootEvents = lineagePull.events.filter(
+        e => e.eventKind === 'event' && e.payload.fillerReportNo === repRoot.id,
+      )
+      expect(rootEvents).toHaveLength(2)
+      expect(rootEvents[0]?.eventKind === 'event' ? {
+        sourceRevision: rootEvents[0].revision?.sourceRevision,
+        reportStatus: rootEvents[0].payload.reportStatus,
+        postFinalRevision: rootEvents[0].revision?.postFinalRevision,
+      } : undefined).toEqual({
+        sourceRevision: '1',
+        reportStatus: 'final',
+        postFinalRevision: false,
+      })
+      expect(rootEvents[1]?.eventKind === 'event' ? {
+        action: rootEvents[1].revision?.action,
+        sourceRevision: rootEvents[1].revision?.sourceRevision,
+        supersedesSourceRevision: rootEvents[1].revision?.supersedesSourceRevision,
+        reportStatus: rootEvents[1].payload.reportStatus,
+        postFinalRevision: rootEvents[1].revision?.postFinalRevision,
+        value: rootEvents[1].payload.observations[0]?.valueQuantity?.value,
+      } : undefined).toEqual({
+        action: 'correct',
+        sourceRevision: '2',
+        supersedesSourceRevision: '1',
+        reportStatus: 'corrected',
+        postFinalRevision: true,
+        value: 7.2,
+      })
+    }
+
+    const authoritativeFetch = await reportPort.fetchById({
+      sourceSystem: 'internal-lis',
+      sourceId: repRoot.id,
+    })
+    expect(authoritativeFetch.status).toBe('found')
+    if (authoritativeFetch.status === 'found') {
+      expect(authoritativeFetch.sourceRevision).toBe('2')
+      expect(authoritativeFetch.revision?.supersedesSourceRevision).toBe('1')
+      expect(authoritativeFetch.revision?.postFinalRevision).toBe(true)
+      expect(authoritativeFetch.payload.fillerReportNo).toBe(repRoot.id)
+      expect(authoritativeFetch.payload.reportStatus).toBe('corrected')
+      expect(authoritativeFetch.payload.observations[0]?.valueQuantity?.value).toBe(7.2)
+    }
+
+    // Current critical status reflects only the authoritative latest revision (v2, 7.2 mmol/L), never duplicating superseded v1
+    const currentAfterCorrection = await criticalPort.queryCurrentStatus({
+      workspaceId: primaryScope.workspaceId,
+      epoch: primaryScope.epoch,
+      patientId: patient.id,
+    })
+    expect(currentAfterCorrection.status).toBe('ready')
+    if (currentAfterCorrection.status === 'ready') {
+      expect(currentAfterCorrection.data.alerts).toHaveLength(1)
+      expect(currentAfterCorrection.data.alerts[0]).toMatchObject({
+        diagnosticReportId: repRoot.id,
+        diagnosticReportVersion: 2,
+        stateSequence: 2,
+      })
+      expect(currentAfterCorrection.data.alerts[0]!.summaryZh).toContain('7.2 mmol/L')
+    }
+
+    // 3. Multi-workspace database: omitting workspaceId fails closed with `unknown`; explicit workspaceId/epoch isolates each workspace
+    const secondScope = { workspaceId: 'workspace-second-branch', epoch: 'epoch-branch-1' }
+    workspaces.install({
+      workspaceId: secondScope.workspaceId,
+      workspaceName: '分院测试工作区',
+      epoch: secondScope.epoch,
+      scenarioId: 'live-branch',
+      scenarioRunId: 'run-branch-1',
+      worldMode: 'live',
+    })
+    const secondPatient = runtime.fhir.create(secondScope, {
+      resourceType: 'Patient',
+      id: 'pat-branch-b',
+      active: true,
+      name: [{ text: '分院患者' }],
+    })
+    runtime.fhir.create(secondScope, {
+      resourceType: 'Encounter',
+      id: 'enc-branch-b',
+      status: 'in-progress',
+      subject: { reference: `Patient/${secondPatient.id}` },
+    })
+    runtime.fhir.create(secondScope, {
+      resourceType: 'ServiceRequest',
+      id: 'sr-branch-b',
+      status: 'active',
+      intent: 'order',
+      code: { concept: { coding: [{ code: 'CBC', display: '血常规' }], text: '血常规' } },
+      subject: { reference: `Patient/${secondPatient.id}` },
+      authoredOn: '2026-12-08T10:00:00.000Z',
+    })
+    const secondObs = runtime.fhir.create(secondScope, {
+      resourceType: 'Observation',
+      id: 'obs-branch-b',
+      status: 'final',
+      code: { coding: [{ code: '2345-7', display: '血糖' }], text: '血糖' },
+      subject: { reference: `Patient/${secondPatient.id}` },
+      valueQuantity: { value: 1.8, unit: 'mmol/L' },
+      extension: [
+        {
+          url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/laboratory-critical-value',
+          valueBoolean: true,
+        },
+      ],
+    })
+    runtime.fhir.create(secondScope, {
+      resourceType: 'DiagnosticReport',
+      id: 'rep-branch-b',
+      status: 'final',
+      code: { coding: [{ code: 'GLU', display: '血糖' }], text: '血糖' },
+      subject: { reference: `Patient/${secondPatient.id}` },
+      issued: '2026-12-08T10:05:00.000Z',
+      conclusion: '本报告为 ClinMesh 合成检验结果，仅用于仿真。',
+      result: [{ reference: `Observation/${secondObs.id}` }],
+    })
+
+    // Ambiguous scope without explicit workspaceId MUST fail closed across all 4 internal feed/status providers
+    for (const res of [
+      await encounterPort.handshake({ sourceSystem: 'internal-his' }),
+      await encounterPort.pullEvents({ sourceSystem: 'internal-his' }),
+      await encounterPort.fetchById({ sourceSystem: 'internal-his', sourceId: 'enc-branch-b' }),
+      await srPort.handshake({ sourceSystem: 'internal-lis' }),
+      await srPort.pullEvents({ sourceSystem: 'internal-lis' }),
+      await srPort.fetchById({ sourceSystem: 'internal-lis', sourceId: 'sr-branch-b' }),
+      await reportPort.handshake({ sourceSystem: 'internal-lis' }),
+      await reportPort.pullEvents({ sourceSystem: 'internal-lis' }),
+      await reportPort.fetchById({ sourceSystem: 'internal-lis', sourceId: 'rep-branch-b' }),
+      await criticalPort.handshake({ sourceSystem: 'internal-lis' }),
+      await criticalPort.pollStatusUpdates({ sourceSystem: 'internal-lis' }),
+    ]) {
+      expect(res).toMatchObject({
+        status: 'unknown',
+        provider: 'internal',
+        errorCode: 'invalid-response',
+        retryable: false,
+      })
+    }
+
+    // Nonexistent workspaceId fails closed with `unknown`
+    expect(await reportPort.pullEvents({
+      sourceSystem: 'internal-lis',
+      workspaceId: 'workspace-does-not-exist',
+    })).toMatchObject({ status: 'unknown', errorCode: 'invalid-response', retryable: false })
+
+    // Explicit workspaceId targets the second workspace cleanly
+    const encBranch = await encounterPort.pullEvents({
+      sourceSystem: 'internal-his',
+      workspaceId: secondScope.workspaceId,
+    })
+    expect(encBranch.status).toBe('ready')
+    if (encBranch.status === 'ready') {
+      expect(encBranch.events.filter(e => e.eventKind === 'event').map(e => e.payload.externalEncounterId)).toEqual([
+        'enc-branch-b',
+      ])
+    }
+
+    const srBranch = await srPort.pullEvents({
+      sourceSystem: 'internal-lis',
+      workspaceId: secondScope.workspaceId,
+      epoch: secondScope.epoch,
+    })
+    expect(srBranch.status).toBe('ready')
+    if (srBranch.status === 'ready') {
+      expect(srBranch.events.filter(e => e.eventKind === 'event').map(e => e.payload.placerOrderNo)).toEqual([
+        'sr-branch-b',
+      ])
+    }
+
+    const repBranch = await reportPort.fetchById({
+      sourceSystem: 'internal-lis',
+      sourceId: 'rep-branch-b',
+      workspaceId: secondScope.workspaceId,
+    })
+    expect(repBranch.status).toBe('found')
+    if (repBranch.status === 'found') {
+      expect(repBranch.payload.fillerReportNo).toBe('rep-branch-b')
+    }
+
+    const critBranch = await criticalPort.pollStatusUpdates({
+      sourceSystem: 'internal-lis',
+      workspaceId: secondScope.workspaceId,
+    })
+    expect(critBranch.status).toBe('ready')
+    if (critBranch.status === 'ready') {
+      const items = critBranch.events.filter(e => e.eventKind === 'status')
+      expect(items.map(e => e.payload.diagnosticReportId)).toEqual(['rep-branch-b'])
+      expect(items[0]!.payload.summaryZh).toContain('血糖 1.8 mmol/L')
+    }
+  }, 30_000)
 })

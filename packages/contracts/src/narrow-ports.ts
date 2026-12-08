@@ -281,6 +281,8 @@ export type InboundRevisionMetadata = z.infer<typeof inboundRevisionMetadataSche
 
 export const inboundFeedHandshakeInputSchema = z.object({
   sourceSystem: nonBlankStringSchema,
+  workspaceId: nonBlankStringSchema.optional(),
+  epoch: nonBlankStringSchema.optional(),
   cursorToken: nonBlankStringSchema.optional(),
   timeoutMs: z.number().int().positive().max(120_000).optional(),
 }).strict()
@@ -308,6 +310,8 @@ export type InboundFeedHandshakeResult = z.infer<typeof inboundFeedHandshakeResu
 
 export const inboundFeedPullInputSchema = z.object({
   sourceSystem: nonBlankStringSchema,
+  workspaceId: nonBlankStringSchema.optional(),
+  epoch: nonBlankStringSchema.optional(),
   cursorToken: nonBlankStringSchema.optional(),
   afterSequence: z.number().int().nonnegative().optional(),
   fromSequence: z.number().int().nonnegative().optional(),
@@ -362,6 +366,8 @@ export function resolveInboundFeedAfterSequence(
 export const inboundAuthoritativeFetchInputSchema = z.object({
   sourceSystem: nonBlankStringSchema,
   sourceId: nonBlankStringSchema,
+  workspaceId: nonBlankStringSchema.optional(),
+  epoch: nonBlankStringSchema.optional(),
   timeoutMs: z.number().int().positive().max(120_000).optional(),
 }).strict()
 

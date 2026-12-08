@@ -660,10 +660,22 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
             workspaceRepo: workspaces,
           })
 
-          const resolveActiveScope = () => {
+          const resolveActiveScope = (requested?: { readonly workspaceId?: string | undefined; readonly epoch?: string | undefined }) => {
+            if (requested?.workspaceId !== undefined && requested.epoch !== undefined) {
+              return { status: 'resolved' as const, scope: { workspaceId: requested.workspaceId, epoch: requested.epoch } }
+            }
             const active = workspaces.listActiveWorkspaceEpochs()
-            const first = active[0]
-            return first === undefined ? undefined : { workspaceId: first.workspaceId, epoch: first.epoch }
+            if (requested?.workspaceId !== undefined) {
+              const matched = active.find(item => item.workspaceId === requested.workspaceId)
+              return matched === undefined
+                ? { status: 'not-found' as const, workspaceId: requested.workspaceId }
+                : { status: 'resolved' as const, scope: { workspaceId: matched.workspaceId, epoch: matched.epoch } }
+            }
+            if (active.length === 0) return { status: 'empty' as const }
+            if (active.length > 1) {
+              return { status: 'ambiguous' as const, workspaceIds: active.map(item => item.workspaceId) }
+            }
+            return { status: 'resolved' as const, scope: { workspaceId: active[0]!.workspaceId, epoch: active[0]!.epoch } }
           }
 
           if (
@@ -689,7 +701,7 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
           ) {
             linkContext.ports.register(
               DIAGNOSTIC_REPORT_FEED_PORT,
-              createInternalDiagnosticReportFeedProvider({ fhir, resolveScope: resolveActiveScope }),
+              createInternalDiagnosticReportFeedProvider({ fhir, repository, resolveScope: resolveActiveScope }),
               { providerModuleId: 'diagnostics' },
             )
           }
@@ -703,7 +715,7 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
           ) {
             linkContext.ports.register(
               CRITICAL_ALERT_STATUS_PORT,
-              createInternalCriticalAlertStatusProvider({ fhir, resolveScope: resolveActiveScope }),
+              createInternalCriticalAlertStatusProvider({ fhir, repository, resolveScope: resolveActiveScope }),
               { providerModuleId: 'diagnostics' },
             )
           }

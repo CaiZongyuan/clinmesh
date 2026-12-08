@@ -127,11 +127,40 @@ function toEncounterPayload(
   }
 }
 
+export type EncounterFeedScopeResolution =
+  | { readonly status: 'resolved'; readonly scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'> }
+  | { readonly status: 'empty' }
+  | { readonly status: 'ambiguous'; readonly workspaceIds: readonly string[] }
+  | { readonly status: 'not-found'; readonly workspaceId: string; readonly epoch?: string | undefined }
+
+export type EncounterFeedScopeResolver = (
+  requested?: { readonly workspaceId?: string | undefined; readonly epoch?: string | undefined },
+) => EncounterFeedScopeResolution | Pick<RepositoryContext, 'workspaceId' | 'epoch'> | undefined
+
 export interface InternalPatientEncounterFeedProviderOptions {
   readonly fhir: FhirRepository
-  readonly resolveScope?: (() => Pick<RepositoryContext, 'workspaceId' | 'epoch'> | undefined) | undefined
+  readonly resolveScope?: EncounterFeedScopeResolver | undefined
   readonly now?: (() => Date) | undefined
   readonly heartbeatIntervalMs?: number | undefined
+}
+
+function normalizeEncounterScopeResolution(
+  resolveScope: EncounterFeedScopeResolver | undefined,
+  requested: { readonly workspaceId?: string | undefined; readonly epoch?: string | undefined },
+): EncounterFeedScopeResolution {
+  if (resolveScope === undefined) {
+    if (requested.workspaceId !== undefined && requested.epoch !== undefined) {
+      return {
+        status: 'resolved',
+        scope: { workspaceId: requested.workspaceId, epoch: requested.epoch },
+      }
+    }
+    return { status: 'empty' }
+  }
+  const raw = resolveScope(requested)
+  if (raw === undefined) return { status: 'empty' }
+  if ('status' in raw) return raw
+  return { status: 'resolved', scope: raw }
 }
 
 /**
@@ -149,6 +178,28 @@ export function createInternalPatientEncounterFeedProvider(
     provider: 'internal',
     async handshake(rawInput: InboundFeedHandshakeInput): Promise<InboundFeedHandshakeResult> {
       const input = inboundFeedHandshakeInputSchema.parse(rawInput)
+      const scopeRes = normalizeEncounterScopeResolution(options.resolveScope, {
+        workspaceId: input.workspaceId,
+        epoch: input.epoch,
+      })
+      if (scopeRes.status === 'ambiguous') {
+        return inboundFeedHandshakeResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `存在多个活跃工作区（${scopeRes.workspaceIds.join(', ')}），请显式传入 workspaceId 与 epoch`,
+        })
+      }
+      if (scopeRes.status === 'not-found') {
+        return inboundFeedHandshakeResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `未找到工作区 "${scopeRes.workspaceId}" 的活跃 Epoch`,
+        })
+      }
       return inboundFeedHandshakeResultSchema.parse({
         status: 'ready',
         provider: 'internal',
@@ -164,11 +215,32 @@ export function createInternalPatientEncounterFeedProvider(
     async pullEvents(rawInput: InboundFeedPullInput): Promise<PatientEncounterFeedPullResult> {
       const input = inboundFeedPullInputSchema.parse(rawInput)
       const effectiveAfterSequence = resolveInboundFeedAfterSequence(input)
-      const scope = options.resolveScope?.()
+      const scopeRes = normalizeEncounterScopeResolution(options.resolveScope, {
+        workspaceId: input.workspaceId,
+        epoch: input.epoch,
+      })
+      if (scopeRes.status === 'ambiguous') {
+        return patientEncounterFeedPullResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `存在多个活跃工作区（${scopeRes.workspaceIds.join(', ')}），请显式传入 workspaceId 与 epoch`,
+        })
+      }
+      if (scopeRes.status === 'not-found') {
+        return patientEncounterFeedPullResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `未找到工作区 "${scopeRes.workspaceId}" 的活跃 Epoch`,
+        })
+      }
       const nowIso = now().toISOString()
-      const feed = scope === undefined
+      const feed = scopeRes.status === 'empty'
         ? { entries: [], hasMore: false, latestSequence: undefined }
-        : options.fhir.listChangeFeed(scope, 'Encounter', {
+        : options.fhir.listChangeFeed(scopeRes.scope, 'Encounter', {
             afterSequence: effectiveAfterSequence,
             fromSequence: input.fromSequence,
             toSequence: input.toSequence,
@@ -208,8 +280,29 @@ export function createInternalPatientEncounterFeedProvider(
       rawInput: InboundAuthoritativeFetchInput,
     ): Promise<PatientEncounterAuthoritativeFetchResult> {
       const input = inboundAuthoritativeFetchInputSchema.parse(rawInput)
-      const scope = options.resolveScope?.()
-      if (scope === undefined) {
+      const scopeRes = normalizeEncounterScopeResolution(options.resolveScope, {
+        workspaceId: input.workspaceId,
+        epoch: input.epoch,
+      })
+      if (scopeRes.status === 'ambiguous') {
+        return patientEncounterAuthoritativeFetchResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `存在多个活跃工作区（${scopeRes.workspaceIds.join(', ')}），请显式传入 workspaceId 与 epoch`,
+        })
+      }
+      if (scopeRes.status === 'not-found') {
+        return patientEncounterAuthoritativeFetchResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `未找到工作区 "${scopeRes.workspaceId}" 的活跃 Epoch`,
+        })
+      }
+      if (scopeRes.status !== 'resolved') {
         return patientEncounterAuthoritativeFetchResultSchema.parse({
           status: 'not-found',
           provider: 'internal',
@@ -219,7 +312,7 @@ export function createInternalPatientEncounterFeedProvider(
         })
       }
       try {
-        const resource = options.fhir.read(scope, 'Encounter', input.sourceId) as Record<string, unknown>
+        const resource = options.fhir.read(scopeRes.scope, 'Encounter', input.sourceId) as Record<string, unknown>
         const nowIso = now().toISOString()
         const { payload } = toEncounterPayload(input.sourceSystem, resource, nowIso)
         const versionId = safeString((resource.meta as { versionId?: unknown } | undefined)?.versionId) ?? '1'

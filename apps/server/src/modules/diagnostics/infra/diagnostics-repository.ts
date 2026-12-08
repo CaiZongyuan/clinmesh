@@ -537,6 +537,119 @@ export class DiagnosticsRepository {
     )
   }
 
+  resolveReportCorrectionLineage(
+    context: RepoScope,
+    diagnosticReportId: string,
+  ): {
+    readonly diagnosticReportId: string
+    readonly rootDiagnosticReportId: string
+    readonly latestDiagnosticReportId: string
+    readonly revisionNumber: number
+    readonly supersedesDiagnosticReportId?: string | undefined
+    readonly supersedesRevisionNumber?: number | undefined
+    readonly isCorrected: boolean
+  } | undefined {
+    const labSeed = z.object({ request_id: z.string() }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT request_id
+        FROM laboratory_report_revision
+        WHERE workspace_id = ? AND epoch = ?
+          AND (diagnostic_report_id = ? OR revision_of_diagnostic_report_id = ?)
+        LIMIT 1
+      `).get(context.workspaceId, context.epoch, diagnosticReportId, diagnosticReportId),
+    )
+    if (labSeed !== undefined) {
+      const edges = z.array(z.object({
+        diagnostic_report_id: z.string(),
+        revision_of_diagnostic_report_id: z.string(),
+      }).strict()).parse(
+        this.#database.driver.prepare(`
+          SELECT diagnostic_report_id, revision_of_diagnostic_report_id
+          FROM laboratory_report_revision
+          WHERE workspace_id = ? AND epoch = ? AND request_id = ?
+          ORDER BY rowid ASC
+        `).all(context.workspaceId, context.epoch, labSeed.request_id),
+      )
+      const parentByChild = new Map<string, string>()
+      const childByParent = new Map<string, string>()
+      for (const edge of edges) {
+        parentByChild.set(edge.diagnostic_report_id, edge.revision_of_diagnostic_report_id)
+        childByParent.set(edge.revision_of_diagnostic_report_id, edge.diagnostic_report_id)
+      }
+      let root = diagnosticReportId
+      const seenBack = new Set<string>([root])
+      let revisionNumber = 1
+      while (parentByChild.has(root)) {
+        const prev = parentByChild.get(root)!
+        if (seenBack.has(prev)) break
+        seenBack.add(prev)
+        root = prev
+        revisionNumber += 1
+      }
+      let latest = diagnosticReportId
+      const seenForward = new Set<string>([latest])
+      while (childByParent.has(latest)) {
+        const next = childByParent.get(latest)!
+        if (seenForward.has(next)) break
+        seenForward.add(next)
+        latest = next
+      }
+      const parentId = parentByChild.get(diagnosticReportId)
+      return {
+        diagnosticReportId,
+        rootDiagnosticReportId: root,
+        latestDiagnosticReportId: latest,
+        revisionNumber,
+        ...(parentId === undefined ? {} : {
+          supersedesDiagnosticReportId: parentId,
+          supersedesRevisionNumber: revisionNumber - 1,
+        }),
+        isCorrected: parentId !== undefined,
+      }
+    }
+
+    for (const table of ['imaging_report_content', 'pathology_report_content'] as const) {
+      const seed = z.object({
+        request_id: z.string(),
+        report_revision: z.number().int().positive(),
+      }).strict().optional().parse(
+        this.#database.driver.prepare(`
+          SELECT request_id, report_revision
+          FROM ${table}
+          WHERE workspace_id = ? AND epoch = ? AND diagnostic_report_id = ?
+          LIMIT 1
+        `).get(context.workspaceId, context.epoch, diagnosticReportId),
+      )
+      if (seed === undefined) continue
+      const chain = z.array(z.object({
+        diagnostic_report_id: z.string(),
+        report_revision: z.number().int().positive(),
+      }).strict()).parse(
+        this.#database.driver.prepare(`
+          SELECT diagnostic_report_id, report_revision
+          FROM ${table}
+          WHERE workspace_id = ? AND epoch = ? AND request_id = ?
+          ORDER BY report_revision ASC
+        `).all(context.workspaceId, context.epoch, seed.request_id),
+      )
+      if (chain.length <= 1) return undefined
+      const currentIdx = chain.findIndex(item => item.diagnostic_report_id === diagnosticReportId)
+      const prev = currentIdx > 0 ? chain[currentIdx - 1] : undefined
+      return {
+        diagnosticReportId,
+        rootDiagnosticReportId: chain[0]!.diagnostic_report_id,
+        latestDiagnosticReportId: chain[chain.length - 1]!.diagnostic_report_id,
+        revisionNumber: seed.report_revision,
+        ...(prev === undefined ? {} : {
+          supersedesDiagnosticReportId: prev.diagnostic_report_id,
+          supersedesRevisionNumber: prev.report_revision,
+        }),
+        isCorrected: prev !== undefined,
+      }
+    }
+    return undefined
+  }
+
   insertReportRevision(
     context: RepoScope,
     input: {

@@ -38,15 +38,54 @@ import {
   type FhirRepository,
   type RepositoryContext,
 } from '../../../kernel/index.ts'
+import type { DiagnosticsRepository } from '../infra/diagnostics-repository.ts'
+
+export type FeedScopeRequest = {
+  readonly workspaceId?: string | undefined
+  readonly epoch?: string | undefined
+}
+
+export type FeedScopeResolution =
+  | { readonly status: 'resolved'; readonly scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'> }
+  | { readonly status: 'empty' }
+  | { readonly status: 'ambiguous'; readonly workspaceIds: readonly string[] }
+  | { readonly status: 'not-found'; readonly workspaceId: string; readonly epoch?: string | undefined }
+
+export type FeedScopeResolver = (
+  requested?: FeedScopeRequest,
+) => FeedScopeResolution | Pick<RepositoryContext, 'workspaceId' | 'epoch'> | undefined
 
 export interface InternalDiagnosticsFeedProviderOptions {
   readonly fhir: FhirRepository
-  readonly resolveScope?: (() => Pick<RepositoryContext, 'workspaceId' | 'epoch'> | undefined) | undefined
+  readonly repository?: Pick<DiagnosticsRepository, 'resolveReportCorrectionLineage'> | undefined
+  readonly resolveScope?: FeedScopeResolver | undefined
   readonly now?: (() => Date) | undefined
   readonly heartbeatIntervalMs?: number | undefined
 }
 
 const DEFAULT_INTERNAL_HEARTBEAT_MS = 30_000
+const LABORATORY_CRITICAL_VALUE_EXTENSION_URL =
+  'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/laboratory-critical-value'
+const CRITICAL_INTERPRETATION_CODES = new Set(['HH', 'LL', 'AA'])
+
+function normalizeScopeResolution(
+  resolveScope: FeedScopeResolver | undefined,
+  requested: FeedScopeRequest,
+): FeedScopeResolution {
+  if (resolveScope === undefined) {
+    if (requested.workspaceId !== undefined && requested.epoch !== undefined) {
+      return {
+        status: 'resolved',
+        scope: { workspaceId: requested.workspaceId, epoch: requested.epoch },
+      }
+    }
+    return { status: 'empty' }
+  }
+  const raw = resolveScope(requested)
+  if (raw === undefined) return { status: 'empty' }
+  if ('status' in raw) return raw
+  return { status: 'resolved', scope: raw }
+}
 
 function safeString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined
@@ -195,15 +234,81 @@ function resolveDiagnosticReportCategory(resource: Record<string, unknown>): Dia
   return matchedText !== undefined && matchedText !== 'procedure' ? matchedText : 'laboratory'
 }
 
+function isObservationMarkedCritical(observation: Record<string, unknown>): boolean {
+  if (Array.isArray(observation.extension)) {
+    for (const ext of observation.extension) {
+      if (typeof ext !== 'object' || ext === null) continue
+      const record = ext as { url?: unknown; valueBoolean?: unknown }
+      if (
+        (record.url === LABORATORY_CRITICAL_VALUE_EXTENSION_URL
+          || (typeof record.url === 'string' && record.url.includes('laboratory-critical-value')))
+        && record.valueBoolean === true
+      ) {
+        return true
+      }
+    }
+  }
+  if (Array.isArray(observation.interpretation)) {
+    for (const interp of observation.interpretation) {
+      if (typeof interp !== 'object' || interp === null) continue
+      const codings = (interp as { coding?: Array<{ code?: unknown }> }).coding
+      if (!Array.isArray(codings)) continue
+      for (const coding of codings) {
+        const code = safeString(coding.code)?.toUpperCase()
+        if (code !== undefined && CRITICAL_INTERPRETATION_CODES.has(code)) {
+          return true
+        }
+      }
+    }
+  }
+  return false
+}
+
+function summarizeCriticalObservation(observation: Record<string, unknown>): string {
+  const codeObj = typeof observation.code === 'object' && observation.code !== null
+    ? observation.code as { text?: unknown; coding?: Array<{ display?: unknown; code?: unknown }> }
+    : undefined
+  const label = safeString(codeObj?.text)
+    ?? safeString(codeObj?.coding?.[0]?.display)
+    ?? safeString(codeObj?.coding?.[0]?.code)
+    ?? safeString(observation.id)
+    ?? '检验项'
+  const qty = typeof observation.valueQuantity === 'object' && observation.valueQuantity !== null
+    ? observation.valueQuantity as { value?: unknown; unit?: unknown }
+    : undefined
+  if (typeof qty?.value === 'number' && Number.isFinite(qty.value)) {
+    const unit = safeString(qty.unit)
+    return unit === undefined ? `${label} ${qty.value}` : `${label} ${qty.value} ${unit}`
+  }
+  const str = safeString(observation.valueString)
+  return str === undefined ? label : `${label} ${str}`
+}
+
 function extractCriticalAlertFromReport(
   record: Record<string, unknown>,
   sourceSystem: string,
+  observationsById: ReadonlyMap<string, Record<string, unknown>>,
+  lineage?: DiagnosticReportLineage | undefined,
 ): CriticalAlertStatusPayload | undefined {
+  const criticalObsSummaries: string[] = []
+  for (const obsId of extractResultObservationIds(record)) {
+    const obs = observationsById.get(obsId)
+    if (obs !== undefined && isObservationMarkedCritical(obs)) {
+      criticalObsSummaries.push(summarizeCriticalObservation(obs))
+    }
+  }
   const conclusion = safeString(record.conclusion)
-  if (conclusion === undefined || (!conclusion.includes('危急') && !conclusion.toLowerCase().includes('critical'))) {
+  const conclusionMatches = conclusion !== undefined
+    && (conclusion.includes('危急') || conclusion.toLowerCase().includes('critical'))
+
+  if (criticalObsSummaries.length === 0 && !conclusionMatches) {
     return undefined
   }
+  const summaryZh = criticalObsSummaries.length > 0
+    ? `危急值：${criticalObsSummaries.join('；')}`
+    : conclusion!
   const id = safeString(record.id) ?? 'unknown-report'
+  const rootId = lineage?.rootDiagnosticReportId ?? id
   const subject = typeof record.subject === 'object' && record.subject !== null
     ? record.subject as { reference?: unknown }
     : undefined
@@ -212,17 +317,19 @@ function extractCriticalAlertFromReport(
     ? record.meta as { versionId?: unknown }
     : undefined
   const parsedVersion = Number(safeString(meta?.versionId) ?? '1')
-  const diagnosticReportVersion = Number.isInteger(parsedVersion) && parsedVersion > 0 ? parsedVersion : 1
+  const diagnosticReportVersion = lineage !== undefined
+    ? lineage.revisionNumber
+    : (Number.isInteger(parsedVersion) && parsedVersion > 0 ? parsedVersion : 1)
   return {
     sourceSystem,
-    alertId: `internal-alert:${id}:v${diagnosticReportVersion}`,
+    alertId: `internal-alert:${rootId}:v${diagnosticReportVersion}`,
     patientId,
-    diagnosticReportId: id,
+    diagnosticReportId: rootId,
     diagnosticReportVersion,
     state: record.status === 'entered-in-error' ? 'entered-in-error' : 'raised',
     stateSequence: diagnosticReportVersion,
     severity: 'critical',
-    summaryZh: conclusion,
+    summaryZh,
     readOnly: true,
   }
 }
@@ -401,6 +508,28 @@ export function createInternalServiceRequestFeedProvider(
     provider: 'internal',
     async handshake(rawInput: InboundFeedHandshakeInput): Promise<InboundFeedHandshakeResult> {
       const input = inboundFeedHandshakeInputSchema.parse(rawInput)
+      const scopeRes = normalizeScopeResolution(options.resolveScope, {
+        workspaceId: input.workspaceId,
+        epoch: input.epoch,
+      })
+      if (scopeRes.status === 'ambiguous') {
+        return inboundFeedHandshakeResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `存在多个活跃工作区（${scopeRes.workspaceIds.join(', ')}），请显式传入 workspaceId 与 epoch`,
+        })
+      }
+      if (scopeRes.status === 'not-found') {
+        return inboundFeedHandshakeResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `未找到工作区 "${scopeRes.workspaceId}" 的活跃 Epoch`,
+        })
+      }
       return inboundFeedHandshakeResultSchema.parse({
         status: 'ready',
         provider: 'internal',
@@ -416,11 +545,32 @@ export function createInternalServiceRequestFeedProvider(
     async pullEvents(rawInput: InboundFeedPullInput): Promise<ServiceRequestFeedPullResult> {
       const input = inboundFeedPullInputSchema.parse(rawInput)
       const effectiveAfterSequence = resolveInboundFeedAfterSequence(input)
-      const scope = options.resolveScope?.()
+      const scopeRes = normalizeScopeResolution(options.resolveScope, {
+        workspaceId: input.workspaceId,
+        epoch: input.epoch,
+      })
+      if (scopeRes.status === 'ambiguous') {
+        return serviceRequestFeedPullResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `存在多个活跃工作区（${scopeRes.workspaceIds.join(', ')}），请显式传入 workspaceId 与 epoch`,
+        })
+      }
+      if (scopeRes.status === 'not-found') {
+        return serviceRequestFeedPullResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `未找到工作区 "${scopeRes.workspaceId}" 的活跃 Epoch`,
+        })
+      }
       const nowIso = now().toISOString()
-      const feed = scope === undefined
+      const feed = scopeRes.status === 'empty'
         ? { entries: [], hasMore: false, latestSequence: undefined }
-        : options.fhir.listChangeFeed(scope, 'ServiceRequest', {
+        : options.fhir.listChangeFeed(scopeRes.scope, 'ServiceRequest', {
             afterSequence: effectiveAfterSequence,
             fromSequence: input.fromSequence,
             toSequence: input.toSequence,
@@ -460,8 +610,29 @@ export function createInternalServiceRequestFeedProvider(
       rawInput: InboundAuthoritativeFetchInput,
     ): Promise<ServiceRequestAuthoritativeFetchResult> {
       const input = inboundAuthoritativeFetchInputSchema.parse(rawInput)
-      const scope = options.resolveScope?.()
-      if (scope === undefined) {
+      const scopeRes = normalizeScopeResolution(options.resolveScope, {
+        workspaceId: input.workspaceId,
+        epoch: input.epoch,
+      })
+      if (scopeRes.status === 'ambiguous') {
+        return serviceRequestAuthoritativeFetchResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `存在多个活跃工作区（${scopeRes.workspaceIds.join(', ')}），请显式传入 workspaceId 与 epoch`,
+        })
+      }
+      if (scopeRes.status === 'not-found') {
+        return serviceRequestAuthoritativeFetchResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `未找到工作区 "${scopeRes.workspaceId}" 的活跃 Epoch`,
+        })
+      }
+      if (scopeRes.status !== 'resolved') {
         return serviceRequestAuthoritativeFetchResultSchema.parse({
           status: 'not-found',
           provider: 'internal',
@@ -471,7 +642,7 @@ export function createInternalServiceRequestFeedProvider(
         })
       }
       try {
-        const resource = options.fhir.read(scope, 'ServiceRequest', input.sourceId) as Record<string, unknown>
+        const resource = options.fhir.read(scopeRes.scope, 'ServiceRequest', input.sourceId) as Record<string, unknown>
         const nowIso = now().toISOString()
         const { payload } = toServiceRequestPayload(input.sourceSystem, resource, nowIso)
         return serviceRequestAuthoritativeFetchResultSchema.parse({
@@ -498,12 +669,27 @@ export function createInternalServiceRequestFeedProvider(
   }
 }
 
+type DiagnosticReportLineage = NonNullable<
+  ReturnType<DiagnosticsRepository['resolveReportCorrectionLineage']>
+>
+
 function toDiagnosticReportPayload(
   sourceSystem: string,
   resource: Record<string, unknown>,
   fallbackIso: string,
   observationsById: ReadonlyMap<string, Record<string, unknown>>,
-): { readonly payload: DiagnosticReportFeedPayload; readonly occurredAt: string } {
+  lineage?: DiagnosticReportLineage | undefined,
+): {
+  readonly payload: DiagnosticReportFeedPayload
+  readonly occurredAt: string
+  readonly revision: {
+    readonly action: 'create' | 'update' | 'amend' | 'correct' | 'append' | 'retract' | 'cancel'
+    readonly sourceRevision: string
+    readonly supersedesSourceRevision?: string | undefined
+    readonly sourceIssuedAt?: string | undefined
+    readonly postFinalRevision: boolean
+  }
+} {
   const id = safeString(resource.id) ?? 'unknown-report'
   const subject = typeof resource.subject === 'object' && resource.subject !== null
     ? resource.subject as { reference?: unknown }
@@ -513,7 +699,7 @@ function toDiagnosticReportPayload(
     : undefined
   const basedOn = Array.isArray(resource.basedOn) ? resource.basedOn[0] as { reference?: unknown } | undefined : undefined
   const rawStatus = safeString(resource.status)
-  const reportStatus: DiagnosticReportFeedPayload['reportStatus'] =
+  let reportStatus: DiagnosticReportFeedPayload['reportStatus'] =
     rawStatus === 'registered'
     || rawStatus === 'partial'
     || rawStatus === 'preliminary'
@@ -535,17 +721,59 @@ function toDiagnosticReportPayload(
   const serviceRequestId = extractRefId(basedOn?.reference, 'ServiceRequest')
   const conclusionText = safeString(resource.conclusion)
 
+  const fhirVersionNum = Number(safeString(meta?.versionId) ?? '1')
+  const fillerReportNo = lineage !== undefined ? lineage.rootDiagnosticReportId : id
+  const sourceRevision = lineage !== undefined
+    ? String(lineage.revisionNumber)
+    : safeString(meta?.versionId) ?? '1'
+  let supersedesSourceRevision: string | undefined
+  if (lineage?.isCorrected && lineage.supersedesRevisionNumber !== undefined) {
+    supersedesSourceRevision = String(lineage.supersedesRevisionNumber)
+    if (reportStatus === 'final' || reportStatus === 'modified') {
+      reportStatus = 'corrected'
+    }
+  } else if (Number.isInteger(fhirVersionNum) && fhirVersionNum > 1) {
+    supersedesSourceRevision = String(fhirVersionNum - 1)
+  }
+
+  const postFinalRevision =
+    lineage?.isCorrected === true
+    || reportStatus === 'amended'
+    || reportStatus === 'corrected'
+    || reportStatus === 'appended'
+    || reportStatus === 'entered-in-error'
+  const action: 'create' | 'update' | 'amend' | 'correct' | 'append' | 'retract' | 'cancel' =
+    reportStatus === 'amended'
+      ? 'amend'
+      : reportStatus === 'corrected' || lineage?.isCorrected === true
+        ? 'correct'
+        : reportStatus === 'appended'
+          ? 'append'
+          : reportStatus === 'entered-in-error'
+            ? 'retract'
+            : reportStatus === 'cancelled'
+              ? 'cancel'
+              : 'update'
+
   return {
     occurredAt,
+    revision: {
+      action,
+      sourceRevision,
+      ...(supersedesSourceRevision === undefined ? {} : { supersedesSourceRevision }),
+      ...(issuedAt === undefined ? {} : { sourceIssuedAt: issuedAt }),
+      postFinalRevision,
+    },
     payload: {
       sourceSystem,
-      fillerReportNo: id,
+      fillerReportNo,
       ...(serviceRequestId === undefined ? {} : { serviceRequestId }),
       externalPatientId: extractRefId(subject?.reference, 'Patient') ?? 'unknown-patient',
       ...(encounterId === undefined ? {} : { externalEncounterId: encounterId }),
       category: resolveDiagnosticReportCategory(resource),
       reportStatus,
-      sourceRevision: safeString(meta?.versionId) ?? '1',
+      sourceRevision,
+      ...(supersedesSourceRevision === undefined ? {} : { supersedesSourceRevision }),
       ...(issuedAt === undefined ? {} : { issuedAt }),
       ...(conclusionText === undefined ? {} : { conclusionText }),
       observations: projectReportObservations(resource, observationsById),
@@ -567,6 +795,28 @@ export function createInternalDiagnosticReportFeedProvider(
     provider: 'internal',
     async handshake(rawInput: InboundFeedHandshakeInput): Promise<InboundFeedHandshakeResult> {
       const input = inboundFeedHandshakeInputSchema.parse(rawInput)
+      const scopeRes = normalizeScopeResolution(options.resolveScope, {
+        workspaceId: input.workspaceId,
+        epoch: input.epoch,
+      })
+      if (scopeRes.status === 'ambiguous') {
+        return inboundFeedHandshakeResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `存在多个活跃工作区（${scopeRes.workspaceIds.join(', ')}），请显式传入 workspaceId 与 epoch`,
+        })
+      }
+      if (scopeRes.status === 'not-found') {
+        return inboundFeedHandshakeResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `未找到工作区 "${scopeRes.workspaceId}" 的活跃 Epoch`,
+        })
+      }
       return inboundFeedHandshakeResultSchema.parse({
         status: 'ready',
         provider: 'internal',
@@ -582,11 +832,32 @@ export function createInternalDiagnosticReportFeedProvider(
     async pullEvents(rawInput: InboundFeedPullInput): Promise<DiagnosticReportFeedPullResult> {
       const input = inboundFeedPullInputSchema.parse(rawInput)
       const effectiveAfterSequence = resolveInboundFeedAfterSequence(input)
-      const scope = options.resolveScope?.()
+      const scopeRes = normalizeScopeResolution(options.resolveScope, {
+        workspaceId: input.workspaceId,
+        epoch: input.epoch,
+      })
+      if (scopeRes.status === 'ambiguous') {
+        return diagnosticReportFeedPullResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `存在多个活跃工作区（${scopeRes.workspaceIds.join(', ')}），请显式传入 workspaceId 与 epoch`,
+        })
+      }
+      if (scopeRes.status === 'not-found') {
+        return diagnosticReportFeedPullResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `未找到工作区 "${scopeRes.workspaceId}" 的活跃 Epoch`,
+        })
+      }
       const nowIso = now().toISOString()
-      const feed = scope === undefined
+      const feed = scopeRes.status === 'empty'
         ? { entries: [], hasMore: false, latestSequence: undefined }
-        : options.fhir.listChangeFeed(scope, 'DiagnosticReport', {
+        : options.fhir.listChangeFeed(scopeRes.scope, 'DiagnosticReport', {
             afterSequence: effectiveAfterSequence,
             fromSequence: input.fromSequence,
             toSequence: input.toSequence,
@@ -596,50 +867,34 @@ export function createInternalDiagnosticReportFeedProvider(
       for (const entry of feed.entries) {
         observationIds.push(...extractResultObservationIds(entry.resource as Record<string, unknown>))
       }
-      const observationsById = scope === undefined || observationIds.length === 0
+      const observationsById = scopeRes.status !== 'resolved' || observationIds.length === 0
         ? new Map<string, Record<string, unknown>>()
         : new Map(
-            [...options.fhir.readBatch(scope, 'Observation', observationIds).entries()].map(
+            [...options.fhir.readBatch(scopeRes.scope, 'Observation', observationIds).entries()].map(
               ([id, obs]) => [id, obs as Record<string, unknown>],
             ),
           )
       const events: DiagnosticReportFeedEnvelope[] = feed.entries.map((entry) => {
         const record = entry.resource as Record<string, unknown>
-        const { payload, occurredAt } = toDiagnosticReportPayload(
+        const lineage = scopeRes.status === 'resolved'
+          ? options.repository?.resolveReportCorrectionLineage(scopeRes.scope, entry.resourceId)
+          : undefined
+        const { payload, occurredAt, revision } = toDiagnosticReportPayload(
           input.sourceSystem,
           record,
           nowIso,
           observationsById,
+          lineage,
         )
-        const postFinalRevision = payload.reportStatus === 'amended'
-          || payload.reportStatus === 'corrected'
-          || payload.reportStatus === 'appended'
-          || payload.reportStatus === 'entered-in-error'
-        const action = payload.reportStatus === 'amended'
-          ? 'amend'
-          : payload.reportStatus === 'corrected'
-            ? 'correct'
-            : payload.reportStatus === 'appended'
-              ? 'append'
-              : payload.reportStatus === 'entered-in-error'
-                ? 'retract'
-                : payload.reportStatus === 'cancelled'
-                  ? 'cancel'
-                  : 'update'
         return {
           portKey: 'diagnostic-report-feed',
           sourceSystem: input.sourceSystem,
-          messageId: `internal-report:${payload.fillerReportNo}:v${entry.versionId}:seq${entry.sequence}`,
+          messageId: `internal-report:${payload.fillerReportNo}:r${revision.sourceRevision}:seq${entry.sequence}`,
           sequence: entry.sequence,
           cursorToken: `seq:${entry.sequence}`,
           occurredAt,
           eventKind: 'event',
-          revision: {
-            action,
-            sourceRevision: String(entry.versionId),
-            ...(payload.issuedAt === undefined ? {} : { sourceIssuedAt: payload.issuedAt }),
-            postFinalRevision,
-          },
+          revision,
           payload,
         }
       })
@@ -659,8 +914,29 @@ export function createInternalDiagnosticReportFeedProvider(
       rawInput: InboundAuthoritativeFetchInput,
     ): Promise<DiagnosticReportAuthoritativeFetchResult> {
       const input = inboundAuthoritativeFetchInputSchema.parse(rawInput)
-      const scope = options.resolveScope?.()
-      if (scope === undefined) {
+      const scopeRes = normalizeScopeResolution(options.resolveScope, {
+        workspaceId: input.workspaceId,
+        epoch: input.epoch,
+      })
+      if (scopeRes.status === 'ambiguous') {
+        return diagnosticReportAuthoritativeFetchResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `存在多个活跃工作区（${scopeRes.workspaceIds.join(', ')}），请显式传入 workspaceId 与 epoch`,
+        })
+      }
+      if (scopeRes.status === 'not-found') {
+        return diagnosticReportAuthoritativeFetchResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `未找到工作区 "${scopeRes.workspaceId}" 的活跃 Epoch`,
+        })
+      }
+      if (scopeRes.status !== 'resolved') {
         return diagnosticReportAuthoritativeFetchResultSchema.parse({
           status: 'not-found',
           provider: 'internal',
@@ -670,23 +946,35 @@ export function createInternalDiagnosticReportFeedProvider(
         })
       }
       try {
-        const resource = options.fhir.read(scope, 'DiagnosticReport', input.sourceId) as Record<string, unknown>
+        const initialLineage = options.repository?.resolveReportCorrectionLineage(scopeRes.scope, input.sourceId)
+        const targetReportId = initialLineage?.latestDiagnosticReportId ?? input.sourceId
+        const effectiveLineage = targetReportId === input.sourceId
+          ? initialLineage
+          : options.repository?.resolveReportCorrectionLineage(scopeRes.scope, targetReportId)
+        const resource = options.fhir.read(scopeRes.scope, 'DiagnosticReport', targetReportId) as Record<string, unknown>
         const nowIso = now().toISOString()
         const obsIds = extractResultObservationIds(resource)
         const observationsById = obsIds.length === 0
           ? new Map<string, Record<string, unknown>>()
           : new Map(
-              [...options.fhir.readBatch(scope, 'Observation', obsIds).entries()].map(
+              [...options.fhir.readBatch(scopeRes.scope, 'Observation', obsIds).entries()].map(
                 ([id, obs]) => [id, obs as Record<string, unknown>],
               ),
             )
-        const { payload } = toDiagnosticReportPayload(input.sourceSystem, resource, nowIso, observationsById)
+        const { payload, revision } = toDiagnosticReportPayload(
+          input.sourceSystem,
+          resource,
+          nowIso,
+          observationsById,
+          effectiveLineage,
+        )
         return diagnosticReportAuthoritativeFetchResultSchema.parse({
           status: 'found',
           provider: 'internal',
           sourceSystem: input.sourceSystem,
           sourceId: input.sourceId,
-          sourceRevision: payload.sourceRevision ?? '1',
+          sourceRevision: revision.sourceRevision,
+          revision,
           retrievedAt: nowIso,
           payload,
         })
@@ -709,6 +997,7 @@ function extractInternalCriticalAlerts(
   fhir: FhirRepository,
   scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
   sourceSystem: string,
+  repository?: Pick<DiagnosticsRepository, 'resolveReportCorrectionLineage'> | undefined,
   patientIdFilter?: string,
 ): CriticalAlertStatusPayload[] {
   const params = new URLSearchParams()
@@ -716,9 +1005,26 @@ function extractInternalCriticalAlerts(
     params.set('patient', `Patient/${patientIdFilter}`)
   }
   const resources = fhir.searchAll(scope, 'DiagnosticReport', params)
+  const obsIds: string[] = []
+  for (const entry of resources) {
+    obsIds.push(...extractResultObservationIds(entry as Record<string, unknown>))
+  }
+  const observationsById = obsIds.length === 0
+    ? new Map<string, Record<string, unknown>>()
+    : new Map(
+        [...fhir.readBatch(scope, 'Observation', obsIds).entries()].map(
+          ([id, obs]) => [id, obs as Record<string, unknown>],
+        ),
+      )
   const alerts: CriticalAlertStatusPayload[] = []
   for (const entry of resources) {
-    const alert = extractCriticalAlertFromReport(entry as Record<string, unknown>, sourceSystem)
+    const record = entry as Record<string, unknown>
+    const reportId = safeString(record.id)
+    const lineage = reportId === undefined ? undefined : repository?.resolveReportCorrectionLineage(scope, reportId)
+    if (lineage !== undefined && lineage.latestDiagnosticReportId !== reportId) {
+      continue
+    }
+    const alert = extractCriticalAlertFromReport(record, sourceSystem, observationsById, lineage)
     if (alert !== undefined) {
       alerts.push(alert)
     }
@@ -731,6 +1037,7 @@ function collectCriticalAlertHistoryEnvelopes(
   scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
   sourceSystem: string,
   fallbackIso: string,
+  repository?: Pick<DiagnosticsRepository, 'resolveReportCorrectionLineage'> | undefined,
 ): CriticalAlertStatusEnvelope[] {
   const envelopes: CriticalAlertStatusEnvelope[] = []
   let afterSequence: number | undefined
@@ -739,9 +1046,21 @@ function collectCriticalAlertHistoryEnvelopes(
       afterSequence,
       limit: 200,
     })
+    const obsIds: string[] = []
+    for (const entry of page.entries) {
+      obsIds.push(...extractResultObservationIds(entry.resource as Record<string, unknown>))
+    }
+    const observationsById = obsIds.length === 0
+      ? new Map<string, Record<string, unknown>>()
+      : new Map(
+          [...fhir.readBatch(scope, 'Observation', obsIds).entries()].map(
+            ([id, obs]) => [id, obs as Record<string, unknown>],
+          ),
+        )
     for (const entry of page.entries) {
       const record = entry.resource as Record<string, unknown>
-      const alert = extractCriticalAlertFromReport(record, sourceSystem)
+      const lineage = repository?.resolveReportCorrectionLineage(scope, entry.resourceId)
+      const alert = extractCriticalAlertFromReport(record, sourceSystem, observationsById, lineage)
       if (alert === undefined) continue
       const occurredAt = safeString(record.issued) ?? entry.lastUpdated ?? fallbackIso
       const streamSequence = envelopes.length + 1
@@ -779,6 +1098,28 @@ export function createInternalCriticalAlertStatusProvider(
     provider: 'internal',
     async handshake(rawInput: InboundFeedHandshakeInput): Promise<InboundFeedHandshakeResult> {
       const input = inboundFeedHandshakeInputSchema.parse(rawInput)
+      const scopeRes = normalizeScopeResolution(options.resolveScope, {
+        workspaceId: input.workspaceId,
+        epoch: input.epoch,
+      })
+      if (scopeRes.status === 'ambiguous') {
+        return inboundFeedHandshakeResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `存在多个活跃工作区（${scopeRes.workspaceIds.join(', ')}），请显式传入 workspaceId 与 epoch`,
+        })
+      }
+      if (scopeRes.status === 'not-found') {
+        return inboundFeedHandshakeResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `未找到工作区 "${scopeRes.workspaceId}" 的活跃 Epoch`,
+        })
+      }
       return inboundFeedHandshakeResultSchema.parse({
         status: 'ready',
         provider: 'internal',
@@ -794,11 +1135,32 @@ export function createInternalCriticalAlertStatusProvider(
     async pollStatusUpdates(rawInput: InboundFeedPullInput): Promise<CriticalAlertStatusPollResult> {
       const input = inboundFeedPullInputSchema.parse(rawInput)
       const effectiveAfterSequence = resolveInboundFeedAfterSequence(input)
-      const scope = options.resolveScope?.()
+      const scopeRes = normalizeScopeResolution(options.resolveScope, {
+        workspaceId: input.workspaceId,
+        epoch: input.epoch,
+      })
+      if (scopeRes.status === 'ambiguous') {
+        return criticalAlertStatusPollResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `存在多个活跃工作区（${scopeRes.workspaceIds.join(', ')}），请显式传入 workspaceId 与 epoch`,
+        })
+      }
+      if (scopeRes.status === 'not-found') {
+        return criticalAlertStatusPollResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'invalid-response',
+          retryable: false,
+          reason: `未找到工作区 "${scopeRes.workspaceId}" 的活跃 Epoch`,
+        })
+      }
       const nowIso = now().toISOString()
-      const envelopes = scope === undefined
+      const envelopes = scopeRes.status === 'empty'
         ? []
-        : collectCriticalAlertHistoryEnvelopes(options.fhir, scope, input.sourceSystem, nowIso)
+        : collectCriticalAlertHistoryEnvelopes(options.fhir, scopeRes.scope, input.sourceSystem, nowIso, options.repository)
       const filtered = envelopes.filter((env) => {
         if (effectiveAfterSequence !== undefined && env.streamSequence <= effectiveAfterSequence) return false
         if (input.fromSequence !== undefined && env.streamSequence < input.fromSequence) return false
@@ -828,6 +1190,7 @@ export function createInternalCriticalAlertStatusProvider(
         options.fhir,
         { workspaceId: input.workspaceId, epoch: input.epoch },
         sourceSystem,
+        options.repository,
         input.patientId,
       )
       const alerts = input.alertId === undefined
