@@ -169,7 +169,9 @@ export type ImagingResultUnavailableReason =
 
 /** 一次检查无法从已核对素材取得结果；`reason` 只供管理员与日志使用，不进入临床读模型。 */
 export class ImagingResultUnavailableError extends Error {
+  readonly code = 'IMAGING_RESULT_UNAVAILABLE' as const
   readonly reason: ImagingResultUnavailableReason
+  readonly status = 409 as const
 
   constructor(reason: ImagingResultUnavailableReason) {
     super(`The imaging result is unavailable: ${reason}`)
@@ -187,7 +189,9 @@ export type PathologyResultUnavailableReason =
 
 /** 一次会诊无法从已核对的切片素材取得结果；`reason` 只供管理员与日志使用，不进入临床读模型。 */
 export class PathologyResultUnavailableError extends Error {
+  readonly code = 'PATHOLOGY_RESULT_UNAVAILABLE' as const
   readonly reason: PathologyResultUnavailableReason
+  readonly status = 409 as const
 
   constructor(reason: PathologyResultUnavailableReason) {
     super(`The pathology result is unavailable: ${reason}`)

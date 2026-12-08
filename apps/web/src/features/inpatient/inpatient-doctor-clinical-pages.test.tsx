@@ -90,7 +90,7 @@ function mount(page: 'orders' | 'investigations', { investigationFacts = investi
     if (path.includes('/order-set-templates') || path.includes('/order-set-drafts')) return Response.json({ items: [] })
     if (path.includes('/reference-catalogs/diagnoses?')) return Response.json({ page: 1, pageSize: 20, total: 1, releaseId: 'synthetic-release', items: [hypertension] })
     if (path.endsWith('/surgeries')) return Response.json({ admissionId: admission.id, encounterVersion: '2', virtualTime: '2026-08-24T09:00:00+08:00', requests: [], executions: [] })
-    if (path.endsWith('/scenario-runs/current')) return Response.json({ clinicalReview: null, epoch: 'epoch-1', initialStateHash: 'hash-1', kind: 'candidate', scenarioId: 'scenario-1', scenarioRunId: 'scenario-run-1', seed: 1, status: 'active', virtualTime: '2026-08-24T15:00:00+08:00', workspaceId: 'workspace-demo' })
+    if (path.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: '2026-08-24T15:00:00+08:00', revision: 1 })
     if (path.endsWith('/investigations')) return Response.json(investigationFacts)
     if (path.endsWith('/investigation-catalog')) return Response.json({ items: catalogItems })
     if (path.endsWith('/imaging-studies/study-1')) return Response.json({ available: imagingAvailable, examCode: 'chest-ct-plain', series: [], studyId: 'study-1' })

@@ -57,14 +57,11 @@ describe('ResearchSpace role visibility, empty analysis guard, and search deboun
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString()
       requestedUrls.push(url)
-      if (url.includes('/api/sim/v1/scenario-runs/current')) {
+      if (url.includes('/api/his/v1/workspace/clock')) {
         return new Response(JSON.stringify({
-          epoch: 'epoch-1',
-          scenarioId: 'cardiology-demo',
-          scenarioRunId: 'run-1',
-          status: 'active',
-          virtualTime: '2026-12-01T08:00:00Z',
-          workspaceId: 'ws-demo',
+          mode: 'virtual',
+          now: '2026-12-01T08:00:00Z',
+          revision: 1,
         }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
       return new Response(JSON.stringify({ items: [], page: 1, pageSize: 20, total: 0 }), {
@@ -89,6 +86,7 @@ describe('ResearchSpace role visibility, empty analysis guard, and search deboun
         const searchInput = screen.getByLabelText('筛选合成患者队列') as HTMLInputElement
         expect(searchInput.disabled).toBe(true)
         expect(requestedUrls.some(url => url.includes('/api/his/v1/patients'))).toBe(false)
+        expect(requestedUrls.some(url => url.includes('/api/sim/v1/'))).toBe(false)
       } finally {
         unmount()
         queryClient.clear()
@@ -102,14 +100,11 @@ describe('ResearchSpace role visibility, empty analysis guard, and search deboun
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString()
-      if (url.includes('/api/sim/v1/scenario-runs/current')) {
+      if (url.includes('/api/his/v1/workspace/clock')) {
         return new Response(JSON.stringify({
-          epoch: 'epoch-1',
-          scenarioId: 'cardiology-demo',
-          scenarioRunId: 'run-1',
-          status: 'active',
-          virtualTime: '2026-12-01T08:00:00Z',
-          workspaceId: 'ws-demo',
+          mode: 'virtual',
+          now: '2026-12-01T08:00:00Z',
+          revision: 1,
         }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
       if (url.includes('/api/his/v1/patients')) {

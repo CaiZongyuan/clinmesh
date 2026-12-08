@@ -338,7 +338,7 @@ describe('W2-2: full 17-module self-assembly, slice runtime overload, Outbox mis
     const routedSlice = await createClinMeshRuntime({
       ...baseSliceOptions(routedDb),
       assembly: {
-        enabledModules: ['identity', 'hospital-catalog', 'billing', 'diagnostics'],
+        enabledModules: ['identity', 'hospital-catalog', 'billing'],
         externalOutboxHandlers: {
           'laboratory.accept-request': async (event) => {
             externalReceived.push(event)
@@ -385,7 +385,38 @@ describe('W2-2: full 17-module self-assembly, slice runtime overload, Outbox mis
     const routedAudits = assertAuditChainIntact(routedSlice)
     expect(routedAudits.some(row => row.operation === 'outbox.missing-consumer.routed-external')).toBe(true)
 
-    // Part B: route-to-external-port WITHOUT external handler + ack-and-audit-ignored (drg-cn disabled)
+    // Also verify route-to-external-port WITHOUT an external handler attached (pharmacy disabled) acknowledges cleanly
+    const pharmacyDedupKey = `evt-no-consumer-pharmacy-${randomUUID()}`
+    routedExecutor.execute({
+      context: {
+        actorId: 'actor-doctor',
+        epoch: 'epoch-1',
+        roleCode: 'outpatient-doctor',
+        scenarioRunId: 'scenario-run-1',
+        workspaceId: 'workspace-demo',
+      },
+      dataSchema: z.object({ queued: z.boolean() }),
+      expectedVersions: {},
+      idempotencyKey: `idem-${pharmacyDedupKey}`,
+      input: { prescriptionId: 'rx-ignored-1' },
+      operation: 'test.enqueue-ignored-pharmacy',
+    }, tx => {
+      tx.enqueue({
+        dedupKey: pharmacyDedupKey,
+        kind: 'pharmacy.ready',
+        payload: { caseId: 'case-ignored-1', prescriptionId: 'rx-ignored-1' },
+      })
+      return { data: { queued: true }, effects: [] }
+    })
+    await routedSlice.dispatchPending()
+    const pharmacyAckRow = routedSlice.database.driver.prepare(`
+      SELECT status, attempt FROM outbox_event WHERE dedup_key = ?
+    `).get(pharmacyDedupKey) as { status: string; attempt: number }
+    expect(pharmacyAckRow).toEqual({ status: 'completed', attempt: 1 })
+    const routedAuditsAfterIgnore = assertAuditChainIntact(routedSlice)
+    expect(routedAuditsAfterIgnore.some(row => row.operation === 'outbox.missing-consumer.acknowledged-ignored')).toBe(true)
+
+    // Part B: ack-and-audit-ignored (inpatient enabled, drg-cn disabled)
     const ackDb = await makeTempDbPath('clinmesh-w2-2-outbox-ack-')
     const ackSlice = await createClinMeshRuntime({
       ...baseSliceOptions(ackDb),
@@ -409,7 +440,6 @@ describe('W2-2: full 17-module self-assembly, slice runtime overload, Outbox mis
     expect(ackSlice.bootedModules).not.toContain('drg-cn')
 
     const ackExecutor = new CommandExecutor(ackSlice.database, new FhirRepository(ackSlice.database))
-    const labDedupKey = `evt-no-consumer-lab-${randomUUID()}`
     const drgDedupKey = `evt-no-consumer-drg-${randomUUID()}`
     ackExecutor.execute({
       context: {
@@ -421,15 +451,10 @@ describe('W2-2: full 17-module self-assembly, slice runtime overload, Outbox mis
       },
       dataSchema: z.object({ queued: z.boolean() }),
       expectedVersions: {},
-      idempotencyKey: `idem-${labDedupKey}`,
-      input: { requestId: 'lab-ignored-1' },
+      idempotencyKey: `idem-${drgDedupKey}`,
+      input: { admissionId: 'adm-ignored-1' },
       operation: 'test.enqueue-ignored-events',
     }, tx => {
-      tx.enqueue({
-        dedupKey: labDedupKey,
-        kind: 'laboratory.accept-request',
-        payload: { requestId: 'lab-ignored-1' },
-      })
       tx.enqueue({
         dedupKey: drgDedupKey,
         kind: 'inpatient.drg.followup',
@@ -440,13 +465,13 @@ describe('W2-2: full 17-module self-assembly, slice runtime overload, Outbox mis
 
     await ackSlice.dispatchPending()
 
-    // Zero pending / failed / retry rows — both acknowledged cleanly on attempt 1!
+    // Zero pending / failed / retry rows — acknowledged cleanly on attempt 1!
     const ackRows = ackSlice.database.driver.prepare(`
       SELECT dedup_key, status, attempt FROM outbox_event
-      WHERE dedup_key IN (?, ?)
+      WHERE dedup_key = ?
       ORDER BY dedup_key ASC
-    `).all(labDedupKey, drgDedupKey) as Array<{ dedup_key: string; status: string; attempt: number }>
-    expect(ackRows).toHaveLength(2)
+    `).all(drgDedupKey) as Array<{ dedup_key: string; status: string; attempt: number }>
+    expect(ackRows).toHaveLength(1)
     for (const row of ackRows) {
       expect(row.status).toBe('completed')
       expect(row.attempt).toBe(1)
@@ -458,7 +483,7 @@ describe('W2-2: full 17-module self-assembly, slice runtime overload, Outbox mis
 
     const ackAudits = assertAuditChainIntact(ackSlice)
     const ignoredAudits = ackAudits.filter(row => row.operation === 'outbox.missing-consumer.acknowledged-ignored')
-    expect(ignoredAudits.length).toBeGreaterThanOrEqual(2)
+    expect(ignoredAudits.length).toBeGreaterThanOrEqual(1)
   })
 
   it('shrinks callable operation discovery (/api/his/v1/operations, /api/agents/capabilities, agent-his-tools) when modules are disabled', async () => {
@@ -966,11 +991,78 @@ describe('W2-2: full 17-module self-assembly, slice runtime overload, Outbox mis
     expect(withSimSlice.tryResolvePort(DIAGNOSTIC_SIMULATION_RESOLVER_PORT)).toBeDefined()
     expect(withSimSlice.tryResolvePort(PATIENT_PERSONA_RESPONDER_PORT)).toBeDefined()
 
-    // 4. Outbox externalPortKey routing ('service-request-feed') + inpatient.drg.agent.analyze atomic missing-consumer audit
+    // 4a. Outbox externalPortKey routing ('service-request-feed') when diagnostics is disabled
     const outboxPortKeyDb = await makeTempDbPath('clinmesh-w2-2-outbox-port-key-')
     const portKeyReceived: OutboxHandlerInput[] = []
     const portKeySlice = await createClinMeshRuntime({
       ...baseSliceOptions(outboxPortKeyDb),
+      assembly: {
+        enabledModules: [
+          'identity',
+          'hospital-catalog',
+          'clinical-evidence',
+          'cds',
+          'billing',
+          'outpatient',
+        ],
+        externalOutboxHandlers: {
+          'service-request-feed': async (event) => {
+            portKeyReceived.push(event)
+            return { status: 'completed' }
+          },
+        },
+      },
+    })
+    cleanups.push(() => portKeySlice.close())
+
+    expect(portKeySlice.bootedModules).not.toContain('diagnostics')
+    expect(portKeySlice.bootedModules).not.toContain('case-simulation')
+
+    const exec = new CommandExecutor(portKeySlice.database, new FhirRepository(portKeySlice.database))
+    const feedKey = `evt-port-key-${randomUUID()}`
+    exec.execute({
+      context: {
+        actorId: 'actor-doctor',
+        epoch: 'epoch-1',
+        roleCode: 'outpatient-doctor',
+        scenarioRunId: 'scenario-run-1',
+        workspaceId: 'workspace-demo',
+      },
+      dataSchema: z.object({ ok: z.boolean() }),
+      expectedVersions: {},
+      idempotencyKey: `idem-${feedKey}`,
+      input: { feedKey },
+      operation: 'test.enqueue-port-key',
+    }, tx => {
+      tx.enqueue({
+        dedupKey: feedKey,
+        kind: 'laboratory.accept-request',
+        payload: { requestId: 'lab-via-port-key-1' },
+      })
+      return { data: { ok: true }, effects: [] }
+    })
+
+    await portKeySlice.dispatchPending()
+
+    expect(portKeyReceived).toHaveLength(1)
+    expect(portKeyReceived[0]?.payload).toEqual({ requestId: 'lab-via-port-key-1' })
+
+    const feedOutboxRow = portKeySlice.database.driver.prepare(`
+      SELECT dedup_key, status, attempt FROM outbox_event WHERE dedup_key = ?
+    `).get(feedKey) as { dedup_key: string; status: string; attempt: number }
+    expect(feedOutboxRow).toEqual({ dedup_key: feedKey, status: 'completed', attempt: 1 })
+    const pendingBacklog = (portKeySlice.database.driver.prepare(`
+      SELECT COUNT(*) AS count FROM outbox_event WHERE status != 'completed'
+    `).get() as { count: number }).count
+    expect(pendingBacklog).toBe(0)
+
+    const auditRows = assertAuditChainIntact(portKeySlice)
+    expect(auditRows.some(row => row.operation === 'outbox.missing-consumer.routed-external')).toBe(true)
+
+    // 4b. inpatient.drg.agent.analyze atomic missing-consumer audit when agent-runtime & drg-cn are disabled
+    const drgAgentNoRuntimeDb = await makeTempDbPath('clinmesh-w2-2-drg-agent-no-runtime-')
+    const drgAgentNoRuntimeSlice = await createClinMeshRuntime({
+      ...baseSliceOptions(drgAgentNoRuntimeDb),
       assembly: {
         enabledModules: [
           'identity',
@@ -983,23 +1075,19 @@ describe('W2-2: full 17-module self-assembly, slice runtime overload, Outbox mis
           'outpatient',
           'inpatient',
         ],
-        externalOutboxHandlers: {
-          'service-request-feed': async (event) => {
-            portKeyReceived.push(event)
-            return { status: 'completed' }
-          },
-        },
       },
     })
-    cleanups.push(() => portKeySlice.close())
+    cleanups.push(() => drgAgentNoRuntimeSlice.close())
 
-    expect(portKeySlice.bootedModules).not.toContain('agent-runtime')
-    expect(portKeySlice.bootedModules).not.toContain('drg-cn')
+    expect(drgAgentNoRuntimeSlice.bootedModules).not.toContain('agent-runtime')
+    expect(drgAgentNoRuntimeSlice.bootedModules).not.toContain('drg-cn')
 
-    const exec = new CommandExecutor(portKeySlice.database, new FhirRepository(portKeySlice.database))
-    const feedKey = `evt-port-key-${randomUUID()}`
+    const drgExec = new CommandExecutor(
+      drgAgentNoRuntimeSlice.database,
+      new FhirRepository(drgAgentNoRuntimeSlice.database),
+    )
     const drgAgentKey = `evt-drg-agent-no-runtime-${randomUUID()}`
-    exec.execute({
+    drgExec.execute({
       context: {
         actorId: 'actor-doctor',
         epoch: 'epoch-1',
@@ -1009,15 +1097,10 @@ describe('W2-2: full 17-module self-assembly, slice runtime overload, Outbox mis
       },
       dataSchema: z.object({ ok: z.boolean() }),
       expectedVersions: {},
-      idempotencyKey: `idem-${feedKey}`,
-      input: { feedKey, drgAgentKey },
-      operation: 'test.enqueue-port-key-and-drg-agent',
+      idempotencyKey: `idem-${drgAgentKey}`,
+      input: { drgAgentKey },
+      operation: 'test.enqueue-drg-agent',
     }, tx => {
-      tx.enqueue({
-        dedupKey: feedKey,
-        kind: 'laboratory.accept-request',
-        payload: { requestId: 'lab-via-port-key-1' },
-      })
       tx.enqueue({
         dedupKey: drgAgentKey,
         kind: 'inpatient.drg.agent.analyze',
@@ -1026,29 +1109,19 @@ describe('W2-2: full 17-module self-assembly, slice runtime overload, Outbox mis
       return { data: { ok: true }, effects: [] }
     })
 
-    await portKeySlice.dispatchPending()
+    await drgAgentNoRuntimeSlice.dispatchPending()
 
-    expect(portKeyReceived).toHaveLength(1)
-    expect(portKeyReceived[0]?.payload).toEqual({ requestId: 'lab-via-port-key-1' })
-
-    const outboxRows = portKeySlice.database.driver.prepare(`
-      SELECT dedup_key, status, attempt FROM outbox_event
-      WHERE dedup_key IN (?, ?)
-      ORDER BY dedup_key ASC
-    `).all(feedKey, drgAgentKey) as Array<{ dedup_key: string; status: string; attempt: number }>
-    expect(outboxRows).toHaveLength(2)
-    for (const row of outboxRows) {
-      expect(row.status).toBe('completed')
-      expect(row.attempt).toBe(1)
-    }
-    const pendingBacklog = (portKeySlice.database.driver.prepare(`
+    const drgOutboxRow = drgAgentNoRuntimeSlice.database.driver.prepare(`
+      SELECT dedup_key, status, attempt FROM outbox_event WHERE dedup_key = ?
+    `).get(drgAgentKey) as { dedup_key: string; status: string; attempt: number }
+    expect(drgOutboxRow).toEqual({ dedup_key: drgAgentKey, status: 'completed', attempt: 1 })
+    const drgPendingBacklog = (drgAgentNoRuntimeSlice.database.driver.prepare(`
       SELECT COUNT(*) AS count FROM outbox_event WHERE status != 'completed'
     `).get() as { count: number }).count
-    expect(pendingBacklog).toBe(0)
+    expect(drgPendingBacklog).toBe(0)
 
-    const auditRows = assertAuditChainIntact(portKeySlice)
-    expect(auditRows.some(row => row.operation === 'outbox.missing-consumer.routed-external')).toBe(true)
-    expect(auditRows.some(row => row.operation === 'outbox.missing-consumer.acknowledged-ignored')).toBe(true)
+    const drgAuditRows = assertAuditChainIntact(drgAgentNoRuntimeSlice)
+    expect(drgAuditRows.some(row => row.operation === 'outbox.missing-consumer.acknowledged-ignored')).toBe(true)
 
     // 5. Slice WITH inpatient + agent-runtime but WITHOUT drg-cn -> DRG explanation task emits atomic missing-consumer audit (never silent)
     const noDrgDb = await makeTempDbPath('clinmesh-w2-2-drg-explain-no-drg-')

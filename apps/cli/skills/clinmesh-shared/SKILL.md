@@ -16,6 +16,7 @@ clinmesh auth login --profile <profile> --server-url <url> --email <email> --pas
 clinmesh auth status --profile <profile>
 clinmesh auth role use --profile <profile> --practitioner-role-id <role-id>
 clinmesh context show
+clinmesh workspace clock get
 ```
 
 Use local discovery before an unfamiliar call. `operations schema` owns flags, nested input, expected versions, risk and output; Skills do not cache those fields.

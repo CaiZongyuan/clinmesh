@@ -628,6 +628,7 @@ describe('CommandExecutor', () => {
       '0134_diagnostic-system-actors.sql',
       '0135_workspace-world-mode.sql',
       '0136_drop-legacy-audio-tables.sql',
+      '0137_drop-scenario-epoch-state-definition-fk.sql',
     ])
 
     const upgradedResult = executor.execute({

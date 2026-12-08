@@ -15,6 +15,10 @@ export {
   type ClinicalRequestPolicy,
   type ClinicalRequestRow,
   type ClinicalRequestStatus,
+  type DiagnosticExaminationSimulationOutcome,
+  type DiagnosticImagingSimulationOutcome,
+  type DiagnosticLaboratorySimulationOutcome,
+  type DiagnosticPathologySimulationOutcome,
   type DiagnosticsAssetLibrariesPort,
   type DiagnosticsCatalogRow,
   type DiagnosticsContextPort,
@@ -38,6 +42,7 @@ export {
   type ImagingResult,
   type ImagingStudyAccess,
   type ImagingStudyReadErrorCode,
+  type LaboratorySimulationResultSnapshot,
   type PathologyResult,
   type PathologyStudyAccess,
   type ReportAcknowledgement,
@@ -134,6 +139,12 @@ export {
   DiagnosticsService,
   type DiagnosticsServiceOptions,
 } from './application/diagnostics-service.ts'
+export {
+  DIAGNOSTICS_OUTBOX_HANDLER_KINDS,
+  registerDiagnosticsOutboxHandlers,
+  type DiagnosticsOutboxHandlerDeps,
+  type DiagnosticsOutboxHandlerKind,
+} from './application/diagnostics-outbox-handlers.ts'
 export {
   createDiagnosticsRouter,
   type DiagnosticsRouterDeps,

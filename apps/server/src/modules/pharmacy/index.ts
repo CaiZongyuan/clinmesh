@@ -98,6 +98,7 @@ export {
   type PrescriptionWithdrawalRow,
 } from './infra/pharmacy-repository.ts'
 export {
+  PHARMACY_OUTBOX_HANDLER_KINDS,
   createPharmacyModule,
   pharmacyModule,
   type CreatePharmacyModuleOptions,

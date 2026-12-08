@@ -424,7 +424,7 @@ export async function createPciPaymentDrgFixture(prepared: Awaited<ReturnType<ty
   }
   try {
     if (process.env.CLINMESH_TEST_REFERENCE_DATABASE) {
-      const releases = await read('admin', '/api/sim/v1/reference-data/releases', referenceDataReleaseListSchema)
+      const releases = await read('admin', '/api/his/v1/reference-data/releases', referenceDataReleaseListSchema)
       const active = releases.items.find(item => item.releaseId === options.activeReferenceReleaseId)
       assert.ok(active, 'The external reference release must be published')
       assert.equal(active.releaseId, 'clinmesh-cn-health-2026-09-15.r1', 'Full PCI acceptance requires the reviewed clinical release')

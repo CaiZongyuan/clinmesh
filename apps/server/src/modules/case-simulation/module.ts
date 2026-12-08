@@ -35,7 +35,7 @@ import {
   type LaboratoryServicePublisher,
   type ReferenceDataService,
 } from '../hospital-catalog/index.ts'
-import { IDENTITY_PORT } from '../identity/ports.ts'
+import { IdentityError, IDENTITY_PORT } from '../identity/ports.ts'
 import {
   INPATIENT_PORT,
   INPATIENT_SIMULATION_MATERIALIZATION_PORT,
@@ -62,25 +62,22 @@ import {
   createCaseSimulationGoldenBaselineProvider,
   type DsapGoldenBaselineRuntimeFactory,
 } from './application/dsap-golden-baseline-runner.ts'
-import {
-  ImagingResultUnavailableError,
-  PathologyResultUnavailableError,
-} from './domain/errors.ts'
 import { ExaminationResultResolver } from './application/examination-result-resolver.ts'
 import { ImagingPreparationService } from './application/imaging-preparation-service.ts'
 import { ImagingResultResolver } from './application/imaging-result-resolver.ts'
-import { InvestigationService } from './application/investigation-service.ts'
+import { InvestigationService, investigationFailure } from './application/investigation-service.ts'
 import { PathologyPreparationService } from './application/pathology-preparation-service.ts'
 import { PathologyResultResolver } from './application/pathology-result-resolver.ts'
 import { PatientPersonaService } from './application/patient-persona-service.ts'
 import { ScenarioDataService } from './application/scenario-data-service.ts'
 import { ScenarioService } from './application/scenario-service.ts'
-import {
-  registerSimulationOutboxHandlers,
-} from './application/simulation-outbox-handlers.ts'
 import { createSyntheticExternalVisibleHistoryReader } from './application/synthetic-external-evidence-reader.ts'
 import { SyntheticCaseVisitService } from './application/synthetic-case-visit-service.ts'
 import type { ScenarioGenerationProvider } from './domain/case-source-types.ts'
+import {
+  ImagingResultUnavailableError,
+  PathologyResultUnavailableError,
+} from './domain/errors.ts'
 import {
   syntheticNhcMedicalServiceSnapshot,
   syntheticWstValueSetSnapshot,
@@ -119,7 +116,6 @@ export interface CreateCaseSimulationModuleOptions {
   readonly pathologyAssetDirectory?: string | undefined
   readonly pathologyCatalogDirectory?: string | undefined
   readonly patientPersonaModel?: string | undefined
-  readonly processLisOrder?: Parameters<typeof registerSimulationOutboxHandlers>[1]['processLisOrder']
   readonly syntheaProvider?: ScenarioGenerationProvider | undefined
   readonly workspaceRepo?: WorkspaceRepository | undefined
 }
@@ -189,31 +185,10 @@ export function createCaseSimulationModule(
           caseSimulation: injected,
         }))
 
-        const diagnosticsRepo = options.diagnosticsRepo
-          ?? (context.unitOfWork === undefined ? undefined : new DiagnosticsRepository(context.unitOfWork.database))
-        const workspaceRepo = options.workspaceRepo
-          ?? context.unitOfWork?.workspaces
-          ?? (context.unitOfWork === undefined ? undefined : new WorkspaceRepository(context.unitOfWork.database))
         let linkedClinicalEvidence: ClinicalEvidencePort | undefined
-        let unregisterOutbox: Array<() => void> = []
 
         return {
           link(linkContext) {
-            const diagnostics = linkContext.isModuleEnabled('diagnostics')
-              ? linkContext.ports.tryResolve(DIAGNOSTICS_PORT)
-              : undefined
-            unregisterOutbox = registerSimulationOutboxHandlers(linkContext.outbox, {
-              ai: options.ai,
-              aiTimeoutMs: options.aiTimeoutMs,
-              caseSimulation: injected,
-              diagnostics,
-              diagnosticsRepo,
-              generationAbortSignal: options.generationAbortSignal,
-              identity,
-              pharmacyEnabled: linkContext.isModuleEnabled('pharmacy'),
-              processLisOrder: options.processLisOrder,
-              workspaceRepo,
-            })
             if (linkContext.unitOfWork !== undefined) {
               const reader = createSyntheticExternalVisibleHistoryReader(linkContext.unitOfWork.database)
               clinicalEvidence.attachExternalVisibleHistoryReader(reader)
@@ -225,12 +200,10 @@ export function createCaseSimulationModule(
             message: 'Case simulation module ready',
             details: {
               ownedTableCount: CASE_SIMULATION_OWNED_TABLES.length,
-              outboxHandlerCount: unregisterOutbox.length,
+              outboxHandlerCount: 0,
             },
           }),
           shutdown: () => {
-            for (const unregister of unregisterOutbox) unregister()
-            unregisterOutbox = []
             linkedClinicalEvidence?.attachExternalVisibleHistoryReader(undefined)
             linkedClinicalEvidence = undefined
           },
@@ -505,6 +478,109 @@ export function createCaseSimulationModule(
           syntheticCases.getTruthForSimulator(workspaceId, sourceCaseId),
         generationCapabilityForCase: (workspaceId, epoch, outpatientCaseId, concept) =>
           investigation.generationCapabilityForCase(workspaceId, epoch, outpatientCaseId, concept),
+        async resolveLaboratoryRequest({ event, generationAttempt, isCurrent, requestId, signal }) {
+          try {
+            const snapshot = await caseSimulation.resolveLaboratoryRequest(
+              event.workspaceId,
+              event.epoch,
+              requestId,
+              signal,
+              generationAttempt,
+            )
+            return {
+              kind: 'resolved',
+              ...(snapshot === undefined
+                ? {}
+                : {
+                    resultSnapshot: {
+                      content: snapshot.content,
+                      inputHash: snapshot.inputHash,
+                      ...(snapshot.provenance === undefined ? {} : { provenance: snapshot.provenance }),
+                      snapshotId: snapshot.snapshotId,
+                      source: snapshot.source,
+                    },
+                  }),
+            }
+          } catch (error) {
+            if (error instanceof IdentityError) throw error
+            if (!isCurrent()) return { kind: 'deferred', result: { status: 'completed' } }
+            const deferred = attachableAi.port.deferOutboxOnError?.(event, error)
+            if (deferred !== undefined) {
+              return {
+                kind: 'deferred',
+                result: deferred,
+                ...(deferred.status === 'ambiguous' ? { markAmbiguousFailed: true } : {}),
+              }
+            }
+            const failure = investigationFailure(error)
+            // 无底账或精确真值不兼容均无法通过自动重试恢复。
+            const allowAutomaticRetries = attachableAi.port.automaticRetries?.(event.workspaceId) ?? true
+            if (
+              failure.code !== 'INVESTIGATION_UNSUPPORTED'
+              && failure.code !== 'INVESTIGATION_TRUTH_INCOMPATIBLE'
+              && event.attempt < 3
+              && allowAutomaticRetries
+            ) {
+              return { kind: 'retryable' }
+            }
+            return { kind: 'failed', error: failure }
+          }
+        },
+        resolveExaminationRequest({ attempt, epoch, requestId, workspaceId }) {
+          try {
+            return {
+              kind: 'resolved',
+              result: caseSimulation.resolveExaminationRequest(workspaceId, epoch, requestId),
+            }
+          } catch (error) {
+            const failure = investigationFailure(error)
+            if (
+              !['INVESTIGATION_UNSUPPORTED', 'INVESTIGATION_TRUTH_INCOMPATIBLE', 'INVESTIGATION_OUTPUT_INVALID'].includes(failure.code)
+              && attempt < 3
+            ) {
+              return { kind: 'retryable' }
+            }
+            return { kind: 'failed', error: failure }
+          }
+        },
+        async resolveImagingRequest({ attempt, epoch, requestId, workspaceId }) {
+          try {
+            return {
+              kind: 'resolved',
+              result: await caseSimulation.resolveImagingRequest(workspaceId, epoch, requestId),
+            }
+          } catch (error) {
+            if (error instanceof IdentityError) throw error
+            // 未准备、未覆盖或素材不可用属于确定性失败，直接落为未取得结果；其他故障最多自动尝试三次。
+            const unavailable = error instanceof ImagingResultUnavailableError
+            if (!unavailable && attempt < 3) return { kind: 'retryable' }
+            return {
+              kind: 'failed',
+              error: unavailable
+                ? { code: 'IMAGING_RESULT_UNAVAILABLE', message: 'The imaging result is not available for this examination' }
+                : { code: 'IMAGING_RESULT_FAILED', message: 'The imaging result could not be produced' },
+            }
+          }
+        },
+        async resolvePathologyRequest({ attempt, epoch, requestId, workspaceId }) {
+          try {
+            return {
+              kind: 'resolved',
+              result: await caseSimulation.resolvePathologyRequest(workspaceId, epoch, requestId),
+            }
+          } catch (error) {
+            if (error instanceof IdentityError) throw error
+            // 与放射相同：未准备、未覆盖或切片不可用直接落为未取得结果；其他故障最多自动尝试三次。
+            const unavailable = error instanceof PathologyResultUnavailableError
+            if (!unavailable && attempt < 3) return { kind: 'retryable' }
+            return {
+              kind: 'failed',
+              error: unavailable
+                ? { code: 'PATHOLOGY_RESULT_UNAVAILABLE', message: 'The pathology result is not available for this consultation' }
+                : { code: 'PATHOLOGY_RESULT_FAILED', message: 'The pathology result could not be produced' },
+            }
+          }
+        },
       }
       context.ports.register(DIAGNOSTIC_SIMULATION_RESOLVER_PORT, diagnosticResolver, {
         providerModuleId: 'case-simulation',
@@ -584,7 +660,6 @@ export function createCaseSimulationModule(
       }))
 
       let diagnosticsRef: DiagnosticsPort | undefined
-      let unregisterOutbox: Array<() => void> = []
       let unregisterPersonaWaitingReader: (() => void) | undefined
 
       return {
@@ -628,19 +703,6 @@ export function createCaseSimulationModule(
           diagnosticsRef = linkContext.isModuleEnabled('diagnostics')
             ? linkContext.ports.tryResolve(DIAGNOSTICS_PORT)
             : undefined
-
-          unregisterOutbox = registerSimulationOutboxHandlers(linkContext.outbox, {
-            ai: attachableAi.port,
-            aiTimeoutMs: options.aiTimeoutMs ?? modelExec?.aiTimeoutMs,
-            caseSimulation,
-            diagnostics: diagnosticsRef,
-            diagnosticsRepo,
-            generationAbortSignal: options.generationAbortSignal,
-            identity,
-            pharmacyEnabled: linkContext.isModuleEnabled('pharmacy'),
-            processLisOrder: options.processLisOrder,
-            workspaceRepo,
-          })
         },
         start() {
           patientPersonas.requeueInterrupted(new Date().toISOString())
@@ -658,14 +720,12 @@ export function createCaseSimulationModule(
           message: 'Case simulation module ready',
           details: {
             ownedTableCount: CASE_SIMULATION_OWNED_TABLES.length,
-            outboxHandlerCount: unregisterOutbox.length,
+            outboxHandlerCount: 0,
           },
         }),
         shutdown: () => {
           unregisterPersonaWaitingReader?.()
           unregisterPersonaWaitingReader = undefined
-          for (const unregister of unregisterOutbox) unregister()
-          unregisterOutbox = []
           clinicalEvidence.attachExternalVisibleHistoryReader(undefined)
           if (options.createBaselineRuntime !== undefined) {
             clinicalEvidence.attachBaselineProvider?.(undefined)

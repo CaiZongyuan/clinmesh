@@ -238,7 +238,6 @@ export function createHospitalCatalogModule(options: HospitalCatalogModuleOption
                 deterministicSeed: 1,
                 virtualTime,
                 initialStateHash: 'slice-bootstrap',
-                ensureScenarioDefinition: true,
               })
               if (!fhir.exists(repoCtx, 'Organization', 'organization-clinmesh')) {
                 fhir.create(repoCtx, {

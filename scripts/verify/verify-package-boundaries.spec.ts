@@ -1096,14 +1096,18 @@ export const relVfs = vfs
       'case-simulation',
     ])
 
-    // Cross-module FK allowlist: W1-1 reclassified baseline of 57 constraints across 56 distinct table pairs
-    // (-3 L1 catalog -> kernel scenario_epoch_state, +1 kernel scenario_epoch_state -> case-simulation scenario_definition), zero duplicates.
+    // Cross-module FK allowlist: W2-4 (#745) tightened baseline from 57 to 54 constraints across 53 distinct table pairs
+    // (-1 dropped scenario_epoch_state -> scenario_definition, -2 billing/cds -> kernel clinical_request_context), zero duplicates.
     expect(new Set(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).size).toBe(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST.length)
-    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).toHaveLength(57)
+    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).toHaveLength(54)
     expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).not.toContain('diagnosis_catalog(workspace_id, epoch) -> scenario_epoch_state')
     expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).not.toContain('inpatient_surgery_catalog(workspace_id, epoch) -> scenario_epoch_state')
     expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).not.toContain('outpatient_catalog(workspace_id, epoch) -> scenario_epoch_state')
-    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).toContain('scenario_epoch_state(scenario_id) -> scenario_definition')
+    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).not.toContain('scenario_epoch_state(scenario_id) -> scenario_definition')
+    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).not.toContain('clinical_risk_assessment(workspace_id, epoch, case_id) -> clinical_request_context')
+    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).not.toContain('collection_transaction(workspace_id, epoch, owner_id, patient_id, encounter_id) -> clinical_request_context')
+    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).toContain('clinical_request_context(workspace_id, epoch, admission_id) -> inpatient_admission')
+    expect(LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST).toContain('clinical_request_context(workspace_id, epoch, outpatient_case_id) -> outpatient_case')
     const distinctTablePairs = new Set(
       LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST.map((entry) => {
         const match = /^([a-z0-9_]+)\([^)]+\) -> ([a-z0-9_]+)$/.exec(entry)
@@ -1111,7 +1115,7 @@ export const relVfs = vfs
         return `${match![1]} -> ${match![2]}`
       }),
     )
-    expect(distinctTablePairs.size).toBe(56)
+    expect(distinctTablePairs.size).toBe(53)
 
     // World import allowlist: W2-2 (#744) completed full 17-module self-assembly, deleted composition/,
     // and decoupled agent-runtime from case-simulation, tightening the ratchet permanently to 0 entries.

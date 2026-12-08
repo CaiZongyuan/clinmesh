@@ -115,19 +115,27 @@ export function createHospitalCatalogRouter(deps: HospitalCatalogRouterDeps): Ho
   const { identity, referenceData, laboratoryServicePublisher } = deps
 
   if (referenceData !== undefined) {
-    router.get('/api/sim/v1/reference-data/offline-inventories', async (context) => {
+    router.get('/api/his/v1/reference-data/offline-inventories', async (context) => {
       try {
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        return context.json(referenceData.offlineInventories(session.actor, context.req.query()))
+        const actor = await identity.resolveRequestActor(
+          context.req.raw.headers,
+          context.req.raw.method,
+          context.req.path,
+        )
+        return context.json(referenceData.offlineInventories(actor, context.req.query()))
       } catch (error) {
         return catalogErrorResponse(context, error)
       }
     })
 
-    router.get('/api/sim/v1/reference-data/releases', async (context) => {
+    router.get('/api/his/v1/reference-data/releases', async (context) => {
       try {
-        const session = await identity.resolveSessionContext(context.req.raw.headers)
-        return context.json(referenceData.list(session.actor))
+        const actor = await identity.resolveRequestActor(
+          context.req.raw.headers,
+          context.req.raw.method,
+          context.req.path,
+        )
+        return context.json(referenceData.list(actor))
       } catch (error) {
         return catalogErrorResponse(context, error)
       }

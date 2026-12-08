@@ -124,8 +124,11 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(248)
+    expect(operations).toHaveLength(251)
     expect(canonicalRoutes).toEqual(expect.arrayContaining([
+      'GET /api/his/v1/workspace/clock',
+      'GET /api/his/v1/reference-data/releases',
+      'GET /api/his/v1/reference-data/offline-inventories',
       'POST /api/his/v1/local-ingestion/batches',
       'GET /api/his/v1/doctor/cases/:caseId/clinical-prompts',
       'POST /api/his/v1/doctor/cases/:caseId/clinical-prompts/:cardId/dismiss',
@@ -210,9 +213,12 @@ describe('HIS operation route coverage', () => {
       entriesByRoute.set(entry.route, existing)
     }
 
-    // Local ingestion moved out of /api/sim/v1 into /api/his/v1/local-ingestion/* under clinical-evidence.
+    // Local ingestion & reference-data moved out of /api/sim/v1 into /api/his/v1/*.
     expect(
       allRegisteredRoutes.filter(entry => entry.route.includes('/api/sim/v1/local-ingestion')),
+    ).toEqual([])
+    expect(
+      allRegisteredRoutes.filter(entry => entry.route.includes('/api/sim/v1/reference-data')),
     ).toEqual([])
 
     // Covers /api/his/v1/*, /fhir/R5/*, and /api/sim/v1/* without prefix filtering

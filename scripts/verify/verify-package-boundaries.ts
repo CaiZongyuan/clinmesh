@@ -108,10 +108,9 @@ export const LEGACY_SCENARIO_EPOCH_STATE_SQL_ALLOWLIST: readonly string[] = [
  */
 export const LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST: readonly string[] = [
   'charge_record(workspace_id, epoch, case_id) -> outpatient_case',
+  // W2-4 (#745): `clinical_request_context` moved to `kernel`; its 2 outgoing FKs to outpatient/inpatient subjects remain explicit whitelist exceptions.
   'clinical_request_context(workspace_id, epoch, admission_id) -> inpatient_admission',
   'clinical_request_context(workspace_id, epoch, outpatient_case_id) -> outpatient_case',
-  'clinical_risk_assessment(workspace_id, epoch, case_id) -> clinical_request_context',
-  'collection_transaction(workspace_id, epoch, owner_id, patient_id, encounter_id) -> clinical_request_context',
   'inpatient_admission(workspace_id, epoch, source_case_id) -> synthetic_case_materialization',
   'inpatient_angiography_report(workspace_id, epoch, admission_id) -> inpatient_admission',
   'inpatient_angiography_report(workspace_id, epoch, procedure_id) -> inpatient_surgery_execution',
@@ -162,9 +161,6 @@ export const LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST: readonly string[] = [
   'payment_preview(workspace_id, epoch, case_id) -> outpatient_case',
   'prescription(workspace_id, epoch, case_id) -> outpatient_case',
   'prescription_draft_state(workspace_id, epoch, case_id) -> outpatient_case',
-  // W1-1 (#706): `scenario_epoch_state` moved from `case-simulation` to `kernel` as Business Clock state;
-  // this legacy FK to `case-simulation.scenario_definition` is reclassified here and scheduled for removal in W2 (#688).
-  'scenario_epoch_state(scenario_id) -> scenario_definition',
   'synthetic_case_materialization(workspace_id, epoch, outpatient_case_id) -> outpatient_case',
 ] as const
 

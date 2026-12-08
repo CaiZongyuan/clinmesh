@@ -50,8 +50,7 @@ function server(initial = pharmacyFacts()) {
     if (path === '/api/auth/sign-out') return Response.json({})
     if (path === '/api/auth/context') return Response.json(pharmacist)
     if (path.endsWith('/pharmacy/admissions')) return Response.json({ items: [facts.admission] })
-    if (path.endsWith('/scenario-runs/current')) return Response.json({ clinicalReview: null, epoch: 'epoch-1', initialStateHash: 'synthetic-hash',
-      kind: 'candidate', scenarioId: 'scenario-1', scenarioRunId: 'scenario-run-1', seed: 1, status: 'active', virtualTime, workspaceId: 'workspace-demo' })
+    if (path.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: virtualTime, revision: 1 })
     if (path.startsWith('/api/his/v1/command-receipts?')) {
       const query = new URL(path, 'https://example.test').searchParams
       const key = query.get('idempotencyKey')!

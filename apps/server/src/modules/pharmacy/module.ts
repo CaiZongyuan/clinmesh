@@ -1,7 +1,9 @@
+import { z } from 'zod'
 import {
   getTablesByOwner,
   ModuleDisabledError,
   type ModuleDefinition,
+  type OutboxHandlerRegistry,
 } from '../../kernel/index.ts'
 import {
   BILLING_PHARMACY_PEER_PORT,
@@ -49,6 +51,24 @@ export interface CreatePharmacyModuleOptions {
 
 const PHARMACY_OWNED_TABLES = getTablesByOwner('pharmacy')
 
+export const PHARMACY_OUTBOX_HANDLER_KINDS = ['pharmacy.ready'] as const
+
+const pharmacyReadyPayloadSchema = z.object({
+  caseId: z.string().min(1),
+  prescriptionId: z.string().min(1),
+})
+
+function registerPharmacyOutboxHandlers(registry: OutboxHandlerRegistry): Array<() => void> {
+  return [
+    registry.register({
+      kind: 'pharmacy.ready',
+      schema: pharmacyReadyPayloadSchema,
+      ownerModuleId: 'pharmacy',
+      handler: async () => ({ status: 'completed' }),
+    }),
+  ]
+}
+
 const PHARMACY_MODULE_METADATA = {
   id: 'pharmacy',
   layer: 2,
@@ -94,12 +114,23 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
           identity,
           pharmacy: injectedPharmacy,
         }))
+        let unregisterOutbox: Array<() => void> = []
         return {
+          link(linkContext) {
+            unregisterOutbox = registerPharmacyOutboxHandlers(linkContext.outbox)
+          },
           healthCheck: () => ({
             ok: true,
             message: 'Pharmacy module ready',
-            details: { ownedTableCount: PHARMACY_OWNED_TABLES.length },
+            details: {
+              ownedTableCount: PHARMACY_OWNED_TABLES.length,
+              outboxHandlerCount: unregisterOutbox.length,
+            },
           }),
+          shutdown: () => {
+            for (const unregister of unregisterOutbox) unregister()
+            unregisterOutbox = []
+          },
         }
       },
     }
@@ -445,6 +476,8 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
         pharmacy,
       }))
 
+      let unregisterOutbox: Array<() => void> = []
+
       return {
         link(linkContext) {
           outpatientPeer = linkContext.ports.tryResolve(PHARMACY_OUTPATIENT_PEER_PORT)
@@ -458,13 +491,19 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
           inpatientCatalogSearch?.attachOrdersMedicationsReader((actor, ids) => (
             inpatientOrders.medications(actor, ids)
           ))
+          unregisterOutbox = registerPharmacyOutboxHandlers(linkContext.outbox)
         },
         healthCheck: () => ({
           ok: true,
           message: 'Pharmacy module ready',
-          details: { ownedTableCount: PHARMACY_OWNED_TABLES.length },
+          details: {
+            ownedTableCount: PHARMACY_OWNED_TABLES.length,
+            outboxHandlerCount: unregisterOutbox.length,
+          },
         }),
         shutdown: () => {
+          for (const unregister of unregisterOutbox) unregister()
+          unregisterOutbox = []
           outpatientPeer = undefined
           inpatientPeer = undefined
           simulationPolicy = undefined

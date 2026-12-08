@@ -78,26 +78,26 @@ export const BILLING_OUTBOX_MISSING_CONSUMER_POLICIES: readonly OutboxMissingCon
   {
     kind: 'lis.process-order',
     ownerModuleId: 'billing',
-    consumerModuleId: 'case-simulation',
+    consumerModuleId: 'diagnostics',
     strategy: 'route-to-external-port',
     externalPortKey: 'service-request-feed',
-    reason: 'LIS simulator (case-simulation) is disabled; route to external service-request-feed or acknowledge without retry backlog',
+    reason: 'Diagnostics module is disabled; route to external service-request-feed or acknowledge without retry backlog',
   },
   {
     kind: 'pharmacy.ready',
     ownerModuleId: 'billing',
-    consumerModuleId: 'case-simulation',
+    consumerModuleId: 'pharmacy',
     strategy: 'route-to-external-port',
     externalPortKey: 'medication-list',
-    reason: 'Pharmacy simulator (case-simulation) is disabled; route to external medication-list or acknowledge without retry backlog',
+    reason: 'Pharmacy module is disabled; route to external medication-list or acknowledge without retry backlog',
   },
   ...(['laboratory', 'examination', 'imaging', 'pathology'] as const).map(kind => ({
     kind: `${kind}.accept-request`,
     ownerModuleId: 'billing',
-    consumerModuleId: 'case-simulation',
+    consumerModuleId: 'diagnostics',
     strategy: 'route-to-external-port' as const,
     externalPortKey: 'service-request-feed',
-    reason: `Diagnostic ${kind} simulator (case-simulation) is disabled; route to external service-request-feed or acknowledge without retry backlog`,
+    reason: `Diagnostics module is disabled for ${kind}; route to external service-request-feed or acknowledge without retry backlog`,
   })),
 ]
 

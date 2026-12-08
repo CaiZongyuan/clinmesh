@@ -1,6 +1,10 @@
 import { laboratoryRequestSchema } from '@clinmesh/contracts/his'
 import { z } from 'zod'
-import type { ClinMeshDatabase, RepositoryContext } from '../../../kernel/index.ts'
+import {
+  ClinicalRequestContextRepository,
+  type ClinMeshDatabase,
+  type RepositoryContext,
+} from '../../../kernel/index.ts'
 import {
   clinicalRequestStatusSchema,
   reportAcknowledgementRowSchema,
@@ -199,17 +203,12 @@ const EXAMINATION_REQUEST_SELECT = `
     request.generation_error_code, request.generation_error_message,
     request.service_request_id, request.execution_task_id, request.diagnostic_report_id,
     request.status, request.version, request.authored_by,
-    detail.exam_code, detail.indication,
-    clinical_request_context.patient_id, clinical_request_context.encounter_id
+    detail.exam_code, detail.indication
   FROM laboratory_request AS request
   JOIN examination_request_detail AS detail
     ON detail.workspace_id = request.workspace_id
    AND detail.epoch = request.epoch
    AND detail.request_id = request.request_id
-  JOIN clinical_request_context
-    ON clinical_request_context.workspace_id = request.workspace_id
-   AND clinical_request_context.epoch = request.epoch
-   AND clinical_request_context.case_id = request.case_id
 `
 
 const IMAGING_REQUEST_SELECT = `
@@ -217,17 +216,12 @@ const IMAGING_REQUEST_SELECT = `
     request.generation_error_code, request.generation_error_message,
     request.service_request_id, request.execution_task_id, request.diagnostic_report_id,
     request.status, request.version, request.authored_by,
-    detail.exam_code, detail.indication,
-    clinical_request_context.patient_id, clinical_request_context.encounter_id
+    detail.exam_code, detail.indication
   FROM laboratory_request AS request
   JOIN imaging_request_detail AS detail
     ON detail.workspace_id = request.workspace_id
    AND detail.epoch = request.epoch
    AND detail.request_id = request.request_id
-  JOIN clinical_request_context
-    ON clinical_request_context.workspace_id = request.workspace_id
-   AND clinical_request_context.epoch = request.epoch
-   AND clinical_request_context.case_id = request.case_id
 `
 
 const PATHOLOGY_REQUEST_SELECT = `
@@ -235,28 +229,26 @@ const PATHOLOGY_REQUEST_SELECT = `
     request.generation_error_code, request.generation_error_message,
     request.service_request_id, request.execution_task_id, request.diagnostic_report_id,
     request.status, request.version, request.authored_by,
-    detail.exam_code, detail.purpose, detail.source_procedure_json,
-    clinical_request_context.patient_id, clinical_request_context.encounter_id
+    detail.exam_code, detail.purpose, detail.source_procedure_json
   FROM laboratory_request AS request
   JOIN pathology_request_detail AS detail
     ON detail.workspace_id = request.workspace_id
    AND detail.epoch = request.epoch
    AND detail.request_id = request.request_id
-  JOIN clinical_request_context
-    ON clinical_request_context.workspace_id = request.workspace_id
-   AND clinical_request_context.epoch = request.epoch
-   AND clinical_request_context.case_id = request.case_id
 `
 
 /**
- * Infrastructure SQLite repository strictly scoped to the 19 tables owned by `diagnostics`
- * in `apps/server/src/kernel/table-ownership.ts`.
+ * Infrastructure SQLite repository strictly scoped to the 18 tables owned by `diagnostics`
+ * in `apps/server/src/kernel/table-ownership.ts`. Shared `clinical_request_context` access
+ * delegates to kernel-owned `ClinicalRequestContextRepository`.
  */
 export class DiagnosticsRepository {
   readonly #database: ClinMeshDatabase
+  readonly #requestContexts: ClinicalRequestContextRepository
 
   constructor(database: ClinMeshDatabase) {
     this.#database = database
+    this.#requestContexts = new ClinicalRequestContextRepository(database)
   }
 
   // ── Shared ClinicalRequestKernel queries ────────────────────────────────────
@@ -344,18 +336,28 @@ export class DiagnosticsRepository {
     requestId: string,
     caseId: string,
   ): { admission_id: string | null; sent_at: string | null } {
-    return z.object({
-      admission_id: z.string().nullable(),
+    const requestContext = this.#requestContexts.findByCaseId(context, caseId)
+    if (requestContext === undefined) {
+      return z.object({
+        admission_id: z.string().nullable(),
+        sent_at: z.iso.datetime({ offset: true }).nullable(),
+      }).parse(undefined)
+    }
+    if (requestContext.admission_id === null) {
+      return { admission_id: null, sent_at: null }
+    }
+    const row = z.object({
       sent_at: z.iso.datetime({ offset: true }).nullable(),
-    }).parse(
+    }).optional().parse(
       this.#database.driver.prepare(`
-        SELECT c.admission_id, i.sent_at FROM clinical_request_context c
-        LEFT JOIN inpatient_investigation i
-          ON i.workspace_id = c.workspace_id AND i.epoch = c.epoch
-          AND i.admission_id = c.admission_id AND i.request_id = ?
-        WHERE c.workspace_id = ? AND c.epoch = ? AND c.case_id = ?
-      `).get(requestId, context.workspaceId, context.epoch, caseId),
+        SELECT sent_at FROM inpatient_investigation
+        WHERE workspace_id = ? AND epoch = ? AND admission_id = ? AND request_id = ?
+      `).get(context.workspaceId, context.epoch, requestContext.admission_id, requestId),
     )
+    return {
+      admission_id: requestContext.admission_id,
+      sent_at: row?.sent_at ?? null,
+    }
   }
 
   markRequestAccepted(
@@ -741,8 +743,7 @@ export class DiagnosticsRepository {
   }
 
   findLaboratoryRequestCommandRow(context: RepoScope, requestId: string): LaboratoryRequestCommandRow | undefined {
-    return laboratoryRequestCommandRowSchema.optional().parse(
-      this.#database.driver.prepare(`
+    const raw = this.#database.driver.prepare(`
         SELECT laboratory_request.request_id, laboratory_request.case_id,
           laboratory_request.catalog_item_id, laboratory_request.indication_code,
           laboratory_request.reference_json, laboratory_request.service_snapshot_json,
@@ -751,17 +752,20 @@ export class DiagnosticsRepository {
           laboratory_request.generation_error_message,
           laboratory_request.service_request_id, laboratory_request.execution_task_id,
           laboratory_request.diagnostic_report_id, laboratory_request.status,
-          laboratory_request.version, laboratory_request.authored_by,
-          clinical_request_context.patient_id, clinical_request_context.encounter_id
+          laboratory_request.version, laboratory_request.authored_by
         FROM laboratory_request
-        JOIN clinical_request_context
-          ON clinical_request_context.workspace_id = laboratory_request.workspace_id
-         AND clinical_request_context.epoch = laboratory_request.epoch
-         AND clinical_request_context.case_id = laboratory_request.case_id
         WHERE laboratory_request.workspace_id = ? AND laboratory_request.epoch = ?
           AND laboratory_request.request_id = ? AND laboratory_request.request_kind = 'laboratory'
-      `).get(context.workspaceId, context.epoch, requestId),
-    )
+      `).get(context.workspaceId, context.epoch, requestId) as Record<string, unknown> | undefined
+    if (raw === undefined) return undefined
+    const caseId = typeof raw.case_id === 'string' ? raw.case_id : undefined
+    const requestContext = caseId === undefined ? undefined : this.#requestContexts.findByCaseId(context, caseId)
+    if (requestContext === undefined) return undefined
+    return laboratoryRequestCommandRowSchema.parse({
+      ...raw,
+      encounter_id: requestContext.encounter_id,
+      patient_id: requestContext.patient_id,
+    })
   }
 
   listLaboratoryRequestRows(context: RepoScope, caseId: string): LaboratoryRequestRow[] {
@@ -864,21 +868,34 @@ export class DiagnosticsRepository {
   }
 
   findExaminationRequestRow(context: RepoScope, requestId: string): ExaminationRequestRow | undefined {
-    return examinationRequestRowSchema.optional().parse(
-      this.#database.driver.prepare(`${EXAMINATION_REQUEST_SELECT}
+    const raw = this.#database.driver.prepare(`${EXAMINATION_REQUEST_SELECT}
         WHERE request.workspace_id = ? AND request.epoch = ? AND request.request_id = ?
           AND request.request_kind = 'examination'
-      `).get(context.workspaceId, context.epoch, requestId),
-    )
+      `).get(context.workspaceId, context.epoch, requestId) as Record<string, unknown> | undefined
+    if (raw === undefined || typeof raw.case_id !== 'string') return undefined
+    const requestContext = this.#requestContexts.findByCaseId(context, raw.case_id)
+    if (requestContext === undefined) return undefined
+    return examinationRequestRowSchema.parse({
+      ...raw,
+      encounter_id: requestContext.encounter_id,
+      patient_id: requestContext.patient_id,
+    })
   }
 
   listExaminationRequestRows(context: RepoScope, caseId: string): ExaminationRequestRow[] {
-    return z.array(examinationRequestRowSchema).parse(
-      this.#database.driver.prepare(`${EXAMINATION_REQUEST_SELECT}
+    const requestContext = this.#requestContexts.findByCaseId(context, caseId)
+    if (requestContext === undefined) return []
+    const rows = this.#database.driver.prepare(`${EXAMINATION_REQUEST_SELECT}
         WHERE request.workspace_id = ? AND request.epoch = ? AND request.case_id = ?
           AND request.request_kind = 'examination'
         ORDER BY julianday(request.authored_at), request.request_id
-      `).all(context.workspaceId, context.epoch, caseId),
+      `).all(context.workspaceId, context.epoch, caseId) as Array<Record<string, unknown>>
+    return z.array(examinationRequestRowSchema).parse(
+      rows.map(row => ({
+        ...row,
+        encounter_id: requestContext.encounter_id,
+        patient_id: requestContext.patient_id,
+      })),
     )
   }
 
@@ -1003,21 +1020,34 @@ export class DiagnosticsRepository {
   }
 
   findImagingRequestRow(context: RepoScope, requestId: string): ImagingRequestRow | undefined {
-    return imagingRequestRowSchema.optional().parse(
-      this.#database.driver.prepare(`${IMAGING_REQUEST_SELECT}
+    const raw = this.#database.driver.prepare(`${IMAGING_REQUEST_SELECT}
         WHERE request.workspace_id = ? AND request.epoch = ? AND request.request_id = ?
           AND request.request_kind = 'imaging'
-      `).get(context.workspaceId, context.epoch, requestId),
-    )
+      `).get(context.workspaceId, context.epoch, requestId) as Record<string, unknown> | undefined
+    if (raw === undefined || typeof raw.case_id !== 'string') return undefined
+    const requestContext = this.#requestContexts.findByCaseId(context, raw.case_id)
+    if (requestContext === undefined) return undefined
+    return imagingRequestRowSchema.parse({
+      ...raw,
+      encounter_id: requestContext.encounter_id,
+      patient_id: requestContext.patient_id,
+    })
   }
 
   listImagingRequestRows(context: RepoScope, caseId: string): ImagingRequestRow[] {
-    return z.array(imagingRequestRowSchema).parse(
-      this.#database.driver.prepare(`${IMAGING_REQUEST_SELECT}
+    const requestContext = this.#requestContexts.findByCaseId(context, caseId)
+    if (requestContext === undefined) return []
+    const rows = this.#database.driver.prepare(`${IMAGING_REQUEST_SELECT}
         WHERE request.workspace_id = ? AND request.epoch = ? AND request.case_id = ?
           AND request.request_kind = 'imaging'
         ORDER BY julianday(request.authored_at), request.request_id
-      `).all(context.workspaceId, context.epoch, caseId),
+      `).all(context.workspaceId, context.epoch, caseId) as Array<Record<string, unknown>>
+    return z.array(imagingRequestRowSchema).parse(
+      rows.map(row => ({
+        ...row,
+        encounter_id: requestContext.encounter_id,
+        patient_id: requestContext.patient_id,
+      })),
     )
   }
 
@@ -1057,30 +1087,24 @@ export class DiagnosticsRepository {
     context: RepoScope,
     studyId: string,
   ): {
-    admission_id: string | null
     asset_id: string
     asset_output_json: string
     case_id: string
     exam_code: 'chest-ct-plain' | 'chest-radiograph'
   } | undefined {
     return z.object({
-      admission_id: z.string().min(1).nullable(),
       asset_id: z.string().min(1),
       asset_output_json: z.string().min(1),
       case_id: z.string().min(1),
       exam_code: z.enum(['chest-ct-plain', 'chest-radiograph']),
     }).strict().optional().parse(
       this.#database.driver.prepare(`
-        SELECT ctx.admission_id, study.asset_id, study.asset_output_json, study.case_id, study.exam_code
+        SELECT study.asset_id, study.asset_output_json, study.case_id, study.exam_code
         FROM imaging_study AS study
         JOIN laboratory_request AS request
           ON request.workspace_id = study.workspace_id
          AND request.epoch = study.epoch
          AND request.request_id = study.request_id
-        JOIN clinical_request_context AS ctx
-          ON ctx.workspace_id = study.workspace_id
-         AND ctx.epoch = study.epoch
-         AND ctx.case_id = study.case_id
         WHERE study.workspace_id = ? AND study.epoch = ? AND study.study_id = ?
           AND request.status IN ('reported', 'acknowledged')
       `).get(context.workspaceId, context.epoch, studyId),
@@ -1252,21 +1276,34 @@ export class DiagnosticsRepository {
   }
 
   findPathologyRequestRow(context: RepoScope, requestId: string): PathologyRequestRow | undefined {
-    return pathologyRequestRowSchema.optional().parse(
-      this.#database.driver.prepare(`${PATHOLOGY_REQUEST_SELECT}
+    const raw = this.#database.driver.prepare(`${PATHOLOGY_REQUEST_SELECT}
         WHERE request.workspace_id = ? AND request.epoch = ? AND request.request_id = ?
           AND request.request_kind = 'pathology'
-      `).get(context.workspaceId, context.epoch, requestId),
-    )
+      `).get(context.workspaceId, context.epoch, requestId) as Record<string, unknown> | undefined
+    if (raw === undefined || typeof raw.case_id !== 'string') return undefined
+    const requestContext = this.#requestContexts.findByCaseId(context, raw.case_id)
+    if (requestContext === undefined) return undefined
+    return pathologyRequestRowSchema.parse({
+      ...raw,
+      encounter_id: requestContext.encounter_id,
+      patient_id: requestContext.patient_id,
+    })
   }
 
   listPathologyRequestRows(context: RepoScope, caseId: string): PathologyRequestRow[] {
-    return z.array(pathologyRequestRowSchema).parse(
-      this.#database.driver.prepare(`${PATHOLOGY_REQUEST_SELECT}
+    const requestContext = this.#requestContexts.findByCaseId(context, caseId)
+    if (requestContext === undefined) return []
+    const rows = this.#database.driver.prepare(`${PATHOLOGY_REQUEST_SELECT}
         WHERE request.workspace_id = ? AND request.epoch = ? AND request.case_id = ?
           AND request.request_kind = 'pathology'
         ORDER BY request.authored_at, request.request_id
-      `).all(context.workspaceId, context.epoch, caseId),
+      `).all(context.workspaceId, context.epoch, caseId) as Array<Record<string, unknown>>
+    return z.array(pathologyRequestRowSchema).parse(
+      rows.map(row => ({
+        ...row,
+        encounter_id: requestContext.encounter_id,
+        patient_id: requestContext.patient_id,
+      })),
     )
   }
 
@@ -1566,22 +1603,14 @@ export class DiagnosticsRepository {
     context: RepoScope,
     input: { caseId: string; patientId: string; encounterId: string },
   ): void {
-    this.#database.driver.prepare(`
-      INSERT INTO clinical_request_context (
-        workspace_id, epoch, case_id, outpatient_case_id, patient_id, encounter_id
-      ) VALUES (?, ?, ?, ?, ?, ?)
-    `).run(context.workspaceId, context.epoch, input.caseId, input.caseId, input.patientId, input.encounterId)
+    this.#requestContexts.insertOutpatientRequestContext(context, input)
   }
 
   insertInpatientRequestContext(
     context: RepoScope,
     input: { admissionId: string; patientId: string },
   ): void {
-    this.#database.driver.prepare(`
-      INSERT INTO clinical_request_context (
-        workspace_id, epoch, case_id, admission_id, patient_id, encounter_id
-      ) VALUES (?, ?, ?, ?, ?, ?)
-    `).run(context.workspaceId, context.epoch, input.admissionId, input.admissionId, input.patientId, input.admissionId)
+    this.#requestContexts.insertInpatientRequestContext(context, input)
   }
 
   hasUnsentInpatientInvestigations(context: RepoScope, admissionId: string): boolean {
@@ -1703,19 +1732,7 @@ export class DiagnosticsRepository {
     readonly patient_id: string
     readonly encounter_id: string
   } | undefined {
-    return z.object({
-      admission_id: z.string().min(1).nullable(),
-      case_id: z.string().min(1),
-      encounter_id: z.string().min(1),
-      outpatient_case_id: z.string().min(1).nullable(),
-      patient_id: z.string().min(1),
-    }).strict().optional().parse(
-      this.#database.driver.prepare(`
-        SELECT case_id, outpatient_case_id, admission_id, patient_id, encounter_id
-        FROM clinical_request_context
-        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
-      `).get(context.workspaceId, context.epoch, caseId),
-    )
+    return this.#requestContexts.findByCaseId(context, caseId)
   }
 
   isLaboratoryRequestInProgress(context: RepoScope, requestId: string): boolean {
@@ -1892,6 +1909,9 @@ export class DiagnosticsRepository {
     readonly request_id: string
     readonly service_request_id: string
   }> {
+    const caseIds = this.#requestContexts.listCaseIdsByPatientId(context, patientId)
+    if (caseIds.length === 0) return []
+    const placeholders = caseIds.map(() => '?').join(', ')
     return z.array(z.object({
       authored_at: z.string(),
       diagnostic_report_id: z.string().nullable(),
@@ -1901,12 +1921,8 @@ export class DiagnosticsRepository {
       this.#database.driver.prepare(`
         SELECT r.request_id, r.service_request_id, r.diagnostic_report_id, r.authored_at
         FROM laboratory_request AS r
-        JOIN clinical_request_context AS ctx
-          ON ctx.workspace_id = r.workspace_id
-         AND ctx.epoch = r.epoch
-         AND ctx.case_id = r.case_id
-        WHERE r.workspace_id = ? AND r.epoch = ? AND ctx.patient_id = ?
-      `).all(context.workspaceId, context.epoch, patientId),
+        WHERE r.workspace_id = ? AND r.epoch = ? AND r.case_id IN (${placeholders})
+      `).all(context.workspaceId, context.epoch, ...caseIds),
     )
   }
 
@@ -1918,6 +1934,9 @@ export class DiagnosticsRepository {
     readonly request_id: string
     readonly revision_of_diagnostic_report_id: string
   }> {
+    const caseIds = this.#requestContexts.listCaseIdsByPatientId(context, patientId)
+    if (caseIds.length === 0) return []
+    const placeholders = caseIds.map(() => '?').join(', ')
     return z.array(z.object({
       diagnostic_report_id: z.string(),
       request_id: z.string(),
@@ -1930,12 +1949,8 @@ export class DiagnosticsRepository {
           ON r.workspace_id = rev.workspace_id
          AND r.epoch = rev.epoch
          AND r.request_id = rev.request_id
-        JOIN clinical_request_context AS ctx
-          ON ctx.workspace_id = r.workspace_id
-         AND ctx.epoch = r.epoch
-         AND ctx.case_id = r.case_id
-        WHERE rev.workspace_id = ? AND rev.epoch = ? AND ctx.patient_id = ?
-      `).all(context.workspaceId, context.epoch, patientId),
+        WHERE rev.workspace_id = ? AND rev.epoch = ? AND r.case_id IN (${placeholders})
+      `).all(context.workspaceId, context.epoch, ...caseIds),
     )
   }
 
@@ -1944,13 +1959,14 @@ export class DiagnosticsRepository {
     patientId: string,
     asOf: string,
   ): string[] {
+    const caseIds = this.#requestContexts.listCaseIdsByPatientId(context, patientId)
+    if (caseIds.length === 0) return []
+    const placeholders = caseIds.map(() => '?').join(', ')
     return z.array(z.object({ service_request_id: z.string() }).strict()).parse(
       this.#database.driver.prepare(`
         SELECT r.service_request_id
         FROM laboratory_request AS r
-        JOIN clinical_request_context AS ctx
-          ON ctx.workspace_id = r.workspace_id AND ctx.epoch = r.epoch AND ctx.case_id = r.case_id
-        WHERE r.workspace_id = ? AND r.epoch = ? AND ctx.patient_id = ?
+        WHERE r.workspace_id = ? AND r.epoch = ? AND r.case_id IN (${placeholders})
           AND (
             r.status = 'cancelled'
             OR (
@@ -1958,7 +1974,7 @@ export class DiagnosticsRepository {
               AND (r.reported_at IS NULL OR julianday(r.reported_at) <= julianday(?))
             )
           )
-      `).all(context.workspaceId, context.epoch, patientId, asOf),
+      `).all(context.workspaceId, context.epoch, ...caseIds, asOf),
     ).map(row => row.service_request_id)
   }
 
@@ -1971,6 +1987,9 @@ export class DiagnosticsRepository {
     readonly service_request_id: string
     readonly service_snapshot_json: string
   }> {
+    const caseIds = this.#requestContexts.listCaseIdsByPatientId(context, patientId)
+    if (caseIds.length === 0) return []
+    const placeholders = caseIds.map(() => '?').join(', ')
     return z.array(z.object({
       authored_at: z.string(),
       request_kind: z.string(),
@@ -1980,41 +1999,29 @@ export class DiagnosticsRepository {
       this.#database.driver.prepare(`
         SELECT r.service_request_id, r.request_kind, r.authored_at, r.service_snapshot_json
         FROM laboratory_request AS r
-        JOIN clinical_request_context AS ctx
-          ON ctx.workspace_id = r.workspace_id AND ctx.epoch = r.epoch AND ctx.case_id = r.case_id
-        WHERE r.workspace_id = ? AND r.epoch = ? AND ctx.patient_id = ?
+        WHERE r.workspace_id = ? AND r.epoch = ? AND r.case_id IN (${placeholders})
           AND r.service_snapshot_json IS NOT NULL
           AND r.status NOT IN ('cancelled', 'reported', 'acknowledged')
           AND r.diagnostic_report_id IS NULL
-      `).all(context.workspaceId, context.epoch, patientId),
+      `).all(context.workspaceId, context.epoch, ...caseIds),
     )
   }
 
   listPatientRequestCaseIds(context: RepoScope, patientId: string): string[] {
-    return z.array(z.object({ case_id: z.string() }).strict()).parse(
-      this.#database.driver.prepare(`
-        SELECT DISTINCT case_id
-        FROM clinical_request_context
-        WHERE workspace_id = ? AND epoch = ? AND patient_id = ?
-      `).all(context.workspaceId, context.epoch, patientId),
-    ).map(row => row.case_id)
+    return this.#requestContexts.listCaseIdsByPatientId(context, patientId)
   }
 
   readPaymentOwnerIdentity(
     context: RepoScope,
     ownerId: string,
   ): { readonly patientId: string; readonly encounterId: string; readonly outpatientId: string | null } | undefined {
-    return z.object({
-      patientId: z.string(),
-      encounterId: z.string(),
-      outpatientId: z.string().nullable(),
-    }).strict().optional().parse(
-      this.#database.driver.prepare(`
-        SELECT patient_id AS patientId, encounter_id AS encounterId, outpatient_case_id AS outpatientId
-        FROM clinical_request_context
-        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
-      `).get(context.workspaceId, context.epoch, ownerId),
-    )
+    const row = this.#requestContexts.findByCaseId(context, ownerId)
+    if (row === undefined) return undefined
+    return {
+      patientId: row.patient_id,
+      encounterId: row.encounter_id,
+      outpatientId: row.outpatient_case_id,
+    }
   }
 
   readInvestigationRequestState(
@@ -2036,18 +2043,16 @@ export class DiagnosticsRepository {
   }
 
   readInvestigationRequestAdmissionId(context: RepoScope, requestId: string): string | null | undefined {
-    const row = z.object({ admission_id: z.string().nullable() }).strict().optional().parse(
+    const row = z.object({ case_id: z.string().min(1) }).strict().optional().parse(
       this.#database.driver.prepare(`
-        SELECT ctx.admission_id
-        FROM laboratory_request AS request
-        JOIN clinical_request_context AS ctx
-          ON ctx.workspace_id = request.workspace_id
-         AND ctx.epoch = request.epoch
-         AND ctx.case_id = request.case_id
-        WHERE request.workspace_id = ? AND request.epoch = ? AND request.request_id = ?
+        SELECT case_id
+        FROM laboratory_request
+        WHERE workspace_id = ? AND epoch = ? AND request_id = ?
       `).get(context.workspaceId, context.epoch, requestId),
     )
-    return row === undefined ? undefined : row.admission_id
+    if (row === undefined) return undefined
+    const requestContext = this.#requestContexts.findByCaseId(context, row.case_id)
+    return requestContext === undefined ? undefined : requestContext.admission_id
   }
 
   listCancelledInvestigationRequestIds(context: RepoScope): Set<string> {

@@ -23,6 +23,14 @@ export const actorKindSchema = z.enum(['human', 'agent', 'system'])
 
 export const worldModeSchema = z.enum(['sandbox', 'live'])
 
+export const businessClockModeSchema = z.enum(['virtual', 'wall'])
+
+export const workspaceClockSchema = z.object({
+  mode: businessClockModeSchema,
+  now: z.iso.datetime({ offset: true }),
+  revision: z.number().int().nonnegative(),
+}).strict()
+
 export const roleCodeSchema = z.enum([
   'administrator',
   'cashier',
@@ -2597,6 +2605,8 @@ export type PathologyReport = z.infer<typeof pathologyReportSchema>
 export type ApiConflict = z.infer<typeof apiConflictSchema>
 export type SessionContext = z.infer<typeof sessionContextSchema>
 export type SessionContextResponse = z.infer<typeof sessionContextResponseSchema>
+export type BusinessClockMode = z.infer<typeof businessClockModeSchema>
+export type WorkspaceClock = z.infer<typeof workspaceClockSchema>
 export type ScenarioState = z.infer<typeof scenarioStateSchema>
 export type PatientSummary = z.infer<typeof patientSummarySchema>
 export type ClinicalPresentation = z.infer<typeof clinicalPresentationSchema>

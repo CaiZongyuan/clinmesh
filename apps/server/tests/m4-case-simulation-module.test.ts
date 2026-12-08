@@ -48,7 +48,6 @@ import {
   CASE_SIMULATION_PORT,
   GoldenCaseCompileError,
   GoldenCaseCompiler,
-  SIMULATION_OUTBOX_HANDLER_KINDS,
   ScenarioDataError,
   buildFixedPciCaseSource,
   compileGoldenCase,
@@ -57,6 +56,8 @@ import {
   createCaseSimulationModule,
   type CaseSimulationPort,
 } from '../src/modules/case-simulation/index.ts'
+import { DIAGNOSTICS_OUTBOX_HANDLER_KINDS } from '../src/modules/diagnostics/index.ts'
+import { PHARMACY_OUTBOX_HANDLER_KINDS } from '../src/modules/pharmacy/index.ts'
 import {
   createClinicalEvidenceModule,
   createUnconnectedExternalEvidenceSourceProvider,
@@ -509,7 +510,8 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
       hookDb.close()
     }
 
-    // Full runtime also registers all 15 case-simulation handlers + inpatient.drg.agent.analyze
+    // Full runtime registers diagnostics (14) and pharmacy (1) outbox handlers under their own modules,
+    // plus inpatient.drg.agent.analyze under inpatient; case-simulation registers 0 outbox handlers.
     const { runtime } = await createRuntime()
     expect(runtime.moduleHost.bootedModules).toContain('case-simulation')
     const runtimeHealth = await runtime.moduleHost.healthCheck()
@@ -519,11 +521,14 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
       message: 'Case simulation module ready',
       details: {
         ownedTableCount: 21,
-        outboxHandlerCount: 15,
+        outboxHandlerCount: 0,
       },
     })
-    for (const kind of SIMULATION_OUTBOX_HANDLER_KINDS) {
-      expect(runtime.moduleHost.outbox.getOwner(kind)).toBe('case-simulation')
+    for (const kind of DIAGNOSTICS_OUTBOX_HANDLER_KINDS) {
+      expect(runtime.moduleHost.outbox.getOwner(kind)).toBe('diagnostics')
+    }
+    for (const kind of PHARMACY_OUTBOX_HANDLER_KINDS) {
+      expect(runtime.moduleHost.outbox.getOwner(kind)).toBe('pharmacy')
     }
     expect(runtime.moduleHost.outbox.getOwner('inpatient.drg.agent.analyze')).toBe('inpatient')
   })

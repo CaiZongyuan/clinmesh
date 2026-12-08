@@ -193,12 +193,10 @@ export class ImagingRequestService {
     this.#assertRole(context, ['outpatient-doctor', 'inpatient-doctor', 'ward-nurse'])
     const study = this.#repository.findPublishedImagingStudy(context, studyId)
     if (study === undefined) return undefined
-    if (study.admission_id === null) {
+    if (context.roleCode === 'outpatient-doctor') {
       this.#host.assertCaseResponsibility(context, study.case_id)
     } else {
-      const admission = ['inpatient-doctor', 'ward-nurse'].includes(context.roleCode)
-        ? this.#contextPort.readInpatientAdmissionOwner(context, study.case_id)
-        : undefined
+      const admission = this.#contextPort.readInpatientAdmissionOwner(context, study.case_id)
       if (
         admission === undefined
         || context.organizationId !== admission.organization_id

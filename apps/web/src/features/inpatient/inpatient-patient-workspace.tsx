@@ -9,7 +9,7 @@ import { inpatientMaterialReservationListSchema } from '@clinmesh/contracts/inpa
 import { inpatientSurgerySchema } from '@clinmesh/contracts/inpatient-surgery'
 import { inpatientTransfersSchema } from '@clinmesh/contracts/inpatient-transfer'
 import { inpatientStageSchema, type InpatientStage } from '@clinmesh/contracts/agent'
-import { scenarioStateSchema, type SessionContext } from '@clinmesh/contracts/his'
+import type { SessionContext } from '@clinmesh/contracts/his'
 import { inpatientCatalogSchema, type InpatientAdmission } from '@clinmesh/contracts/inpatient'
 import { z } from 'zod'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -49,7 +49,7 @@ import { pciSelectionProcedureCodes } from '@clinmesh/contracts/inpatient-pci-se
 import { useInpatientPciPreparation } from './inpatient-pci-preparation.ts'
 import type { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 import { isInpatientDraftSave } from '../../shell/inpatient-write-intent.ts'
-import { apiGet } from '../../shell/api-client.ts'
+import { apiGet, getWorkspaceClock, workspaceClockQueryKey } from '../../shell/api-client.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import { OrderComposerFooter } from '../../shell/order-composer-layout.tsx'
 import { formatFen, formatShanghaiMinute } from '../../shell/workspace-format.ts'
@@ -139,7 +139,7 @@ export function InpatientPatientWorkspace({ admission, admissions, catalog, allo
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/payments`, inpatientPaymentsSchema, signal) })
   const adjustments = useQuery({ queryKey: [...scope, admission.id, 'financial-adjustments'], enabled: cashier && settled,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/financial-adjustments`, inpatientFinancialSchema, signal) })
-  const scenario = useQuery({ queryKey: ['scenario', 'virtual-time'], queryFn: ({ signal }) => apiGet('/api/sim/v1/scenario-runs/current', scenarioStateSchema, signal), retry: false })
+  const clock = useQuery({ queryKey: workspaceClockQueryKey, queryFn: ({ signal }) => getWorkspaceClock(signal), retry: false })
   const identity = useQuery({ queryKey: [...scope, admission.patientId, 'patient-identity'], queryFn: ({ signal }) => apiGet(
     `/fhir/R5/Patient/${admission.patientId}`, patientIdentitySchema.refine(patient => patient.id === admission.patientId), signal) })
   const clinical = useQuery({ queryKey: [...scope, admission.id, 'clinical'], enabled: careOpen, queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/clinical`, inpatientFullClinicalSchema, signal) })
@@ -160,7 +160,7 @@ export function InpatientPatientWorkspace({ admission, admissions, catalog, allo
   const view = useWorkspaceCardView(id), chosen = inpatientStageSchema.safeParse(view.tab)
   // 与病案页同键，在医生打开病案页或已结算患者计算病案待办时读取，用于第一行写清提交、退回或等待审核并更新角标。
   const record = useQuery({ queryKey: [...scope, admission.id, 'record'], enabled: (doctor && (chosen.data === 'record' || (admission.financialStatus === 'settled' && admission.recordStatus === 'open'))) || admission.recordStatus === 'archived', queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/record`, inpatientRecordSchema, signal) })
-  const activity = { admission, role, ...(careOpen ? { clinical: clinical.data, investigations: investigations.data, surgery: surgery.data, transfers: transfers.data, review: surgeryReview.error === null ? surgeryReview.data : undefined } : {}), record: record.data, virtualTime: scenario.data?.virtualTime }
+  const activity = { admission, role, ...(careOpen ? { clinical: clinical.data, investigations: investigations.data, surgery: surgery.data, transfers: transfers.data, review: surgeryReview.error === null ? surgeryReview.data : undefined } : {}), record: record.data, virtualTime: clock.data?.now }
   const activeSurgeryPlans = (surgery.data?.requests ?? []).filter(plan => (['requested', 'ready'].includes(plan.status)
     || (plan.status === 'standby-pci' && plan.adHocPci?.status === 'converted'))
     && !surgery.data?.inProgress.some(execution => execution.requestId === plan.id))
@@ -179,7 +179,7 @@ export function InpatientPatientWorkspace({ admission, admissions, catalog, allo
   useRefetchDiseasePacksOnChange(diseasePackTarget, scope, canViewDiseasePacks ? active : '')
   const [usageOpen, setUsageOpen] = useState(false)
   const [usageTarget, setUsageTarget] = useState<{ taskId?: string | undefined; taskKind?: 'estimate' | 'followup' | 'explanation' | 'guideline' | undefined }>({})
-  const defaultReady = !scenario.isPending && (!careOpen || !clinical.isPending && !investigations.isPending && !surgery.isPending && (!allowTransfers || !transfers.isPending))
+  const defaultReady = !clock.isPending && (!careOpen || !clinical.isPending && !investigations.isPending && !surgery.isPending && (!allowTransfers || !transfers.isPending))
     && (!reviewNeeded || !surgeryReview.isPending)
   const setTab = view.setTab
   useEffect(() => {
@@ -211,8 +211,8 @@ export function InpatientPatientWorkspace({ admission, admissions, catalog, allo
       view.setTab(parsed.data)
     }
   }
-  const careDay = inpatientCareDay(admission, scenario.data?.virtualTime)
-  const age = scenario.data && identity.data?.birthDate ? patientAge(identity.data.birthDate, new Date(Date.parse(scenario.data.virtualTime) + 8 * 60 * 60 * 1000)) : undefined
+  const careDay = inpatientCareDay(admission, clock.data?.now)
+  const age = clock.data && identity.data?.birthDate ? patientAge(identity.data.birthDate, new Date(Date.parse(clock.data.now) + 8 * 60 * 60 * 1000)) : undefined
   const gender = identity.data?.gender === 'female' ? t('女', 'Female') : identity.data?.gender === 'male' ? t('男', 'Male') : identity.data?.gender === 'other' ? t('其他', 'Other') : t('性别未登记', 'Gender unavailable')
   const ward = catalog?.wards.find(item => item.id === admission.wardId), bed = catalog?.beds.find(item => item.id === (admission.bedId ?? admission.lastBedId))
   const bedDisplay = bed?.name ? (admission.status === 'cleared' ? t(`原 ${bed.name}`, `prev. ${bed.name}`) : bed.name) : (admission.status === 'cleared' ? t('已清床', 'Bed cleared') : t('未分床', 'Unassigned'))

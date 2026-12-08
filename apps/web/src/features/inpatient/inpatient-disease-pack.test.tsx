@@ -95,13 +95,13 @@ function mountInpatientPatient(options: {
   })
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } } })
   const scope = inpatientScopeKey(session)
-  const scenario = { clinicalReview: null, epoch: session.actor.epoch, initialStateHash: 's', kind: 'golden', scenarioId: 's', scenarioRunId: 'run-1', seed: 1, status: 'active', virtualTime: at, workspaceId: 'ws-1' }
+  const clock = { mode: 'virtual', now: at, revision: 1 } as const
   const identity = { birthDate: '1970-01-01', gender: 'male', id: 'pat-1', resourceType: 'Patient' }
   const clinical = inpatientFullClinicalSchema.parse({ admissionId: 'adm-1', charges: [], chargesFen: 0, diagnosis: { entries: [], revision: 0 }, dispenses: [], encounterVersion: '1', executions: [], orders: [] })
   const investigations = inpatientInvestigationsSchema.parse({ admissionId: 'adm-1', imagingRequests: [], laboratoryRequests: [], sent: [] })
   const surgery = inpatientSurgerySchema.parse({ admissionId: 'adm-1', encounterVersion: '1', executions: [], requests: [], virtualTime: at })
   const clinicalCatalog = inpatientFullCatalogSchema.parse({ diagnoses: [], medications: [], services: [] })
-  client.setQueryData(['scenario', 'virtual-time'], scenario)
+  client.setQueryData(['workspace', 'clock'], clock)
   client.setQueryData([...scope, 'clinical-catalog'], clinicalCatalog)
   client.setQueryData([...scope, 'pat-1', 'patient-identity'], identity)
   client.setQueryData([...scope, 'adm-1', 'clinical'], clinical)
@@ -133,7 +133,7 @@ function mountInpatientPatient(options: {
     if (url.endsWith('/clinical')) return Response.json(clinical)
     if (url.endsWith('/investigations')) return Response.json(investigations)
     if (url.endsWith('/surgeries')) return Response.json(surgery)
-    if (url.endsWith('/scenario-runs/current')) return Response.json(scenario)
+    if (url.endsWith('/workspace/clock')) return Response.json(clock)
     if (url.endsWith('/Patient/pat-1')) return Response.json(identity)
     if (url.endsWith('/clinical-catalog')) return Response.json(clinicalCatalog)
     return Response.json({})
@@ -227,7 +227,7 @@ describe('Inpatient DiseasePackPopover mounting, permissions & cache sync', () =
       if (url.endsWith('/inpatient/catalog')) return Response.json({ beds: [], wards: [{ id: 'ward-1', name: '合成病区', organizationId: 'org-1' }] })
       if (url.endsWith('/inpatient/transfer-catalog')) return Response.json({ beds: [], wards: [{ id: 'ward-1', name: '合成病区', organizationId: 'org-1' }] })
       if (url.endsWith('/inpatient/admissions')) return Response.json({ items: [] })
-      if (url.endsWith('/scenario-runs/current')) return Response.json({ clinicalReview: null, epoch: session.actor.epoch, initialStateHash: 's', kind: 'golden', scenarioId: 's', scenarioRunId: 'run-1', seed: 1, status: 'active', virtualTime: at, workspaceId: 'ws-1' })
+      if (url.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: at, revision: 1 })
       return Response.json({})
     }))
 

@@ -6,11 +6,11 @@ import { PathologyAssetLibrary } from '../../infrastructure/imaging-assets/patho
 import { WorkspaceRepository } from '../../infrastructure/sqlite/workspace-repository.ts'
 import {
   getTablesByOwner,
+  KERNEL_MODEL_EXECUTION_PORT,
   ModuleDisabledError,
   type ActorContext,
   type CommandEffect,
   type ModuleDefinition,
-  type OutboxMissingConsumerPolicy,
 } from '../../kernel/index.ts'
 import {
   BILLING_DIAGNOSTICS_PEER_PORT,
@@ -31,6 +31,7 @@ import { IDENTITY_PORT } from '../identity/ports.ts'
 import { inpatientRequestOwnerFromPort } from './application/clinical-request-context.ts'
 import { ClinicalRequestKernel } from './application/clinical-request-kernel.ts'
 import { DiagnosticsService } from './application/diagnostics-service.ts'
+import { registerDiagnosticsOutboxHandlers } from './application/diagnostics-outbox-handlers.ts'
 import { ExaminationRequestService } from './application/examination-request-service.ts'
 import { ImagingRequestService } from './application/imaging-request-service.ts'
 import { ImagingStudyReader } from './application/imaging-study-reader.ts'
@@ -63,38 +64,19 @@ import {
 export interface CreateDiagnosticsModuleOptions {
   /** Optional injected implementation for unit tests; omitted for normal 3-phase self-assembly. */
   readonly diagnostics?: DiagnosticsPort | undefined
+  readonly aiTimeoutMs?: number | undefined
+  readonly generationAbortSignal?: AbortSignal | undefined
   readonly imagingAssetDirectory?: string | undefined
   readonly imagingCatalogDirectory?: string | undefined
   readonly imagingLibrary?: ImagingAssetLibrary | undefined
   readonly pathologyAssetDirectory?: string | undefined
   readonly pathologyCatalogDirectory?: string | undefined
   readonly pathologyLibrary?: PathologyAssetLibrary | undefined
+  readonly processLisOrder?: DiagnosticsPort['processLisOrder'] | undefined
+  readonly workspaceRepo?: WorkspaceRepository | undefined
 }
 
 const DIAGNOSTICS_OWNED_TABLES = getTablesByOwner('diagnostics')
-
-const DIAGNOSTICS_OUTBOX_MISSING_CONSUMER_POLICIES: readonly OutboxMissingConsumerPolicy[] = [
-  'laboratory.accept-request',
-  'laboratory.start-request',
-  'laboratory.report-request',
-  'examination.accept-request',
-  'examination.start-request',
-  'examination.report-request',
-  'imaging.accept-request',
-  'imaging.start-request',
-  'imaging.report-request',
-  'pathology.accept-request',
-  'pathology.start-request',
-  'pathology.report-request',
-  'inpatient.angiography.report',
-].map((kind) => ({
-  kind,
-  ownerModuleId: 'diagnostics',
-  consumerModuleId: 'case-simulation',
-  strategy: 'route-to-external-port' as const,
-  externalPortKey: 'service-request-feed',
-  reason: 'LIS/RIS/PACS simulator consumer (case-simulation) is disabled; route to external service-request-feed or acknowledge without retry backlog',
-}))
 
 const DIAGNOSTICS_MODULE_METADATA = {
   id: 'diagnostics',
@@ -138,17 +120,40 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
         const identity = context.ports.resolve(IDENTITY_PORT)
         context.ports.resolve(HOSPITAL_CATALOG_PORT)
         context.ports.resolve(BILLING_PORT)
-        context.outbox.declareMissingConsumerPolicies(DIAGNOSTICS_OUTBOX_MISSING_CONSUMER_POLICIES)
         context.mountRoutes('/', createDiagnosticsRouter({
           identity,
           diagnostics: injectedDiagnostics,
+          worldMode: context.worldMode,
         }))
+        let simulationResolver: DiagnosticSimulationResolverPort | undefined
+        let unregisterOutbox: Array<() => void> = []
         return {
+          link(linkContext) {
+            simulationResolver = linkContext.ports.tryResolve(DIAGNOSTIC_SIMULATION_RESOLVER_PORT)
+            const modelExec = linkContext.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT)
+            unregisterOutbox = registerDiagnosticsOutboxHandlers(linkContext.outbox, {
+              aiTimeoutMs: options.aiTimeoutMs ?? modelExec?.aiTimeoutMs,
+              diagnostics: injectedDiagnostics,
+              generationAbortSignal: options.generationAbortSignal,
+              getSimulationResolver: () => simulationResolver,
+              identity,
+              processLisOrder: options.processLisOrder,
+              workspaceRepo: options.workspaceRepo,
+            })
+          },
           healthCheck: () => ({
             ok: true,
             message: 'Diagnostics module ready',
-            details: { ownedTableCount: DIAGNOSTICS_OWNED_TABLES.length },
+            details: {
+              ownedTableCount: DIAGNOSTICS_OWNED_TABLES.length,
+              outboxHandlerCount: unregisterOutbox.length,
+            },
           }),
+          shutdown: () => {
+            for (const unregister of unregisterOutbox) unregister()
+            unregisterOutbox = []
+            simulationResolver = undefined
+          },
         }
       },
     }
@@ -167,7 +172,7 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
         throw new Error('diagnostics module self-assembly requires kernel unitOfWork')
       }
       const { businessClock, commands, database, fhir } = context.unitOfWork
-      const workspaces = new WorkspaceRepository(database)
+      const workspaces = options.workspaceRepo ?? context.unitOfWork.workspaces ?? new WorkspaceRepository(database)
       const repository = new DiagnosticsRepository(database)
 
       const imagingLibrary = options.imagingLibrary ?? new ImagingAssetLibrary({
@@ -618,12 +623,13 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
         { providerModuleId: 'diagnostics' },
       )
 
-      context.outbox.declareMissingConsumerPolicies(DIAGNOSTICS_OUTBOX_MISSING_CONSUMER_POLICIES)
-
       context.mountRoutes('/', createDiagnosticsRouter({
         identity,
         diagnostics,
+        worldMode: context.worldMode,
       }))
+
+      let unregisterOutbox: Array<() => void> = []
 
       return {
         link(linkContext) {
@@ -633,6 +639,17 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
           outpatientPeer = linkContext.ports.tryResolve(DIAGNOSTICS_OUTPATIENT_PEER_PORT)
           inpatientPeer = linkContext.ports.tryResolve(DIAGNOSTICS_INPATIENT_PEER_PORT)
           simulationResolver = linkContext.ports.tryResolve(DIAGNOSTIC_SIMULATION_RESOLVER_PORT)
+          const modelExec = linkContext.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT)
+          unregisterOutbox = registerDiagnosticsOutboxHandlers(linkContext.outbox, {
+            aiTimeoutMs: options.aiTimeoutMs ?? modelExec?.aiTimeoutMs,
+            diagnostics,
+            diagnosticsRepo: repository,
+            generationAbortSignal: options.generationAbortSignal,
+            getSimulationResolver: () => simulationResolver,
+            identity,
+            processLisOrder: options.processLisOrder,
+            workspaceRepo: workspaces,
+          })
         },
         start() {
           examination.ensureServices()
@@ -642,9 +659,14 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
         healthCheck: () => ({
           ok: true,
           message: 'Diagnostics module ready',
-          details: { ownedTableCount: DIAGNOSTICS_OWNED_TABLES.length },
+          details: {
+            ownedTableCount: DIAGNOSTICS_OWNED_TABLES.length,
+            outboxHandlerCount: unregisterOutbox.length,
+          },
         }),
         shutdown: () => {
+          for (const unregister of unregisterOutbox) unregister()
+          unregisterOutbox = []
           cdsPort = undefined
           outpatientPeer = undefined
           inpatientPeer = undefined

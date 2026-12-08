@@ -29,7 +29,6 @@ export interface SeedEpochClockStateInput {
   readonly virtualTime: string
   readonly initialStateHash: string
   readonly clockRevision?: number
-  readonly ensureScenarioDefinition?: boolean
 }
 
 export interface BusinessClockTickEvent {
@@ -144,7 +143,6 @@ export class SqliteEpochClockStateStore implements BusinessClockStateStore {
   #readVirtualTimeByRunStmt: PreparedStatement | undefined
   #readClockRevisionByEpochStmt: PreparedStatement | undefined
   #readClockRevisionByRunStmt: PreparedStatement | undefined
-  #ensureScenarioDefinitionStmt: PreparedStatement | undefined
   #seedEpochStateStmt: PreparedStatement | undefined
   #updateVirtualTimeByEpochStmt: PreparedStatement | undefined
   #updateVirtualTimeByRunStmt: PreparedStatement | undefined
@@ -277,37 +275,22 @@ export class SqliteEpochClockStateStore implements BusinessClockStateStore {
         `Invalid initial clockRevision "${String(clockRevision)}": must be a positive integer`,
       )
     }
-    const writeRows = (): void => {
-      if (input.ensureScenarioDefinition === true) {
-        this.#ensureScenarioDefinitionStmt ??= this.#database.driver.prepare(`
-          INSERT OR IGNORE INTO scenario_definition (
-            scenario_id, version, kind, schema_version
-          ) VALUES (?, '1.0.0', 'candidate', '1.0')
-        `)
-        this.#ensureScenarioDefinitionStmt.run(input.scenarioId)
-      }
-      this.#seedEpochStateStmt ??= this.#database.driver.prepare(`
-        INSERT INTO scenario_epoch_state (
-          workspace_id, epoch, scenario_run_id, scenario_id, deterministic_seed,
-          virtual_time, clock_revision, initial_state_hash
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `)
-      this.#seedEpochStateStmt.run(
-        input.workspaceId,
-        input.epoch,
-        input.scenarioRunId,
-        input.scenarioId,
-        input.deterministicSeed,
-        virtualTimeResult.data,
-        clockRevision,
-        input.initialStateHash,
-      )
-    }
-    if (input.ensureScenarioDefinition === true && !this.#database.driver.inTransaction) {
-      this.#database.driver.transaction(writeRows).immediate()
-    } else {
-      writeRows()
-    }
+    this.#seedEpochStateStmt ??= this.#database.driver.prepare(`
+      INSERT INTO scenario_epoch_state (
+        workspace_id, epoch, scenario_run_id, scenario_id, deterministic_seed,
+        virtual_time, clock_revision, initial_state_hash
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `)
+    this.#seedEpochStateStmt.run(
+      input.workspaceId,
+      input.epoch,
+      input.scenarioRunId,
+      input.scenarioId,
+      input.deterministicSeed,
+      virtualTimeResult.data,
+      clockRevision,
+      input.initialStateHash,
+    )
   }
 
   updateVirtualTime(

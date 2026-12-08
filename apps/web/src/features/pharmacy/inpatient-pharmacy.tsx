@@ -2,7 +2,7 @@ import { formatMedicationRoute } from '@clinmesh/core/medication-safety'
 import { inpatientFrequencyLabel } from '../../shell/inpatient-labels.ts'
 import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
 import { inpatientPharmacyListSchema, inpatientPharmacySchema } from '@clinmesh/contracts/inpatient-clinical'
-import { scenarioStateSchema, type SessionContext } from '@clinmesh/contracts/his'
+import type { SessionContext } from '@clinmesh/contracts/his'
 import type { z } from 'zod'
 import { Alert, AlertDescription } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -12,7 +12,7 @@ import { Empty, EmptyHeader, EmptyTitle, EmptyDescription } from '@clinmesh/ui/c
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { apiGet } from '../../shell/api-client.ts'
+import { apiGet, getWorkspaceClock, workspaceClockQueryKey } from '../../shell/api-client.ts'
 import { InpatientDispenseBatch } from './inpatient-dispense-batch.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
@@ -78,8 +78,8 @@ export function InpatientPharmacy({ session, locale }: { session: SessionContext
   const data = selected?.data
   const selectedRead = data === undefined ? undefined : details.find(query => query.data?.admission.admissionId === data.admission.admissionId)
   const allergyReady = selectedRead?.isSuccess === true && !selectedRead.isFetching
-  const scenario = useQuery({ queryKey: ['scenario', 'virtual-time'], queryFn: ({ signal }) => apiGet('/api/sim/v1/scenario-runs/current', scenarioStateSchema, signal), retry: false })
-  const virtualNow = scenario.data !== undefined ? Date.parse(scenario.data.virtualTime) : undefined
+  const clock = useQuery({ queryKey: workspaceClockQueryKey, queryFn: ({ signal }) => getWorkspaceClock(signal), retry: false })
+  const virtualNow = clock.data !== undefined ? Date.parse(clock.data.now) : undefined
   const queueReady = admissions.isSuccess && details.every(query => query.isSuccess)
   const loading = admissions.isPending || details.some(query => query.isPending)
   const error = admissions.error ?? details.find(query => query.error)?.error ?? write.storageFailure ?? write.mutation.error

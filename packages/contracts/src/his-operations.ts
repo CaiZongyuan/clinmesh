@@ -217,6 +217,32 @@ const operationCliMetadataList = [
     version: 2,
   },
   {
+    cliPath: ['reference', 'releases', 'list'],
+    id: 'reference.releases.list',
+    mode: 'query',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'none',
+    },
+    risk: 'read',
+    roles: ['administrator'],
+    summary: '列出当前已挂载的离线参考数据发行版及其校验与来源摘要',
+    version: 1,
+  },
+  {
+    cliPath: ['reference', 'offline-inventories', 'list'],
+    id: 'reference.offline-inventories.list',
+    mode: 'query',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'none',
+    },
+    risk: 'read',
+    roles: ['administrator'],
+    summary: '分页读取离线核对清单摘要（例如 DRG 离线资料登记）',
+    version: 1,
+  },
+  {
     cliPath: ['admin', 'laboratory-services', 'candidates', 'search'],
     id: 'admin.laboratory-services.candidates.search',
     mode: 'query',
@@ -1602,6 +1628,19 @@ const operationCliMetadataList = [
     risk: 'high-risk-write',
     roles: ['pharmacist'],
     summary: 'Dispense a reviewed prescription from versioned inventory lots',
+    version: 1,
+  },
+  {
+    cliPath: ['workspace', 'clock', 'get'],
+    id: 'workspace.clock.read',
+    mode: 'query',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'none',
+    },
+    risk: 'read',
+    roles: roleCodeSchema.options,
+    summary: '读取当前工作区业务时钟的当前时间、版本与时钟模式',
     version: 1,
   },
   {
@@ -3001,6 +3040,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'catalog.services.search': 'clinmesh-doctor',
   [clinicalDocumentOperationIds.revise]: 'clinmesh-doctor',
   'command.receipt.get': 'clinmesh-shared',
+  'workspace.clock.read': 'clinmesh-shared',
   'doctor.case.get': 'clinmesh-doctor',
   'doctor.case.bedside-questionnaire.read': 'clinmesh-doctor',
   'doctor.case.bedside-questionnaire.record': 'clinmesh-doctor',
@@ -3099,6 +3139,8 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'reference.diagnoses.search': 'clinmesh-doctor',
   'reference.laboratory.search': 'clinmesh-doctor',
   'reference.medications.search': 'clinmesh-doctor',
+  'reference.offline-inventories.list': 'clinmesh-administrator',
+  'reference.releases.list': 'clinmesh-administrator',
   'registration.create': 'clinmesh-registration',
   'registration.list': 'clinmesh-registration',
   'registration.synthetic-case.list': 'clinmesh-registration',
@@ -3125,7 +3167,10 @@ function handlerOwnerFor(
   if (operation.id.startsWith('inpatient.')) return 'InpatientService'
   if (operation.http.path === '/fhir/R5/metadata') return 'FhirCapabilities'
   if (operation.http.path.startsWith('/fhir/R5/')) return 'FhirRepository'
-  if (operation.http.path.startsWith('/api/his/v1/reference-catalogs/')) {
+  if (
+    operation.http.path.startsWith('/api/his/v1/reference-catalogs/')
+    || operation.http.path.startsWith('/api/his/v1/reference-data/')
+  ) {
     return 'ReferenceDataService'
   }
   if (operation.http.path.startsWith('/api/his/v1/admin/laboratory-services/')) {
@@ -3162,6 +3207,7 @@ export function assertHisOperationIdentityInvariants(
 const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule>> = {
   // kernel
   'command.receipt.get': 'kernel',
+  'workspace.clock.read': 'kernel',
   // hospital-catalog
   'admin.laboratory-services.candidates.search': 'hospital-catalog',
   'admin.laboratory-services.publish': 'hospital-catalog',
@@ -3169,6 +3215,8 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'reference.diagnoses.search': 'hospital-catalog',
   'reference.medications.search': 'hospital-catalog',
   'reference.laboratory.search': 'hospital-catalog',
+  'reference.releases.list': 'hospital-catalog',
+  'reference.offline-inventories.list': 'hospital-catalog',
   // clinical-evidence
   'catalog.disease-packs.list': 'clinical-evidence',
   'catalog.concept-vocabulary.read': 'clinical-evidence',

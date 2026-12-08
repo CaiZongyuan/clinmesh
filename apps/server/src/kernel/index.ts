@@ -33,6 +33,12 @@ export {
 } from './canonical-json.ts'
 
 export {
+  ClinicalRequestContextRepository,
+  type ClinicalRequestContextRecord,
+  type ClinicalRequestContextScope,
+} from './clinical-request-context.ts'
+
+export {
   ageAt,
   resolvePatientGuidelinePopulation,
   type PatientGuidelinePopulation,

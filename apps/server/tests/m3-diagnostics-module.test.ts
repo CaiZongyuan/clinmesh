@@ -282,7 +282,7 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     }
 
     const ownedTables = getTablesByOwner('diagnostics')
-    expect(ownedTables).toHaveLength(19)
+    expect(ownedTables).toHaveLength(18)
     const ownedTableSet = new Set(ownedTables)
 
     for (const rel of files) {
@@ -457,7 +457,8 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     expect(health.checks.diagnostics).toMatchObject({
       ok: true,
       details: {
-        ownedTableCount: 19,
+        ownedTableCount: 18,
+        outboxHandlerCount: 14,
       },
     })
 

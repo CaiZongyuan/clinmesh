@@ -955,10 +955,26 @@ export async function createClinMeshRuntime(
           ...clockOptions,
         }),
         createDiagnosticsModule({
+          aiTimeoutMs,
+          generationAbortSignal: generationAbort.signal,
           ...(options.imagingAssetDirectory === undefined ? {} : { imagingAssetDirectory: options.imagingAssetDirectory }),
           ...(options.imagingCatalogDirectory === undefined ? {} : { imagingCatalogDirectory: options.imagingCatalogDirectory }),
           ...(options.pathologyAssetDirectory === undefined ? {} : { pathologyAssetDirectory: options.pathologyAssetDirectory }),
           ...(options.pathologyCatalogDirectory === undefined ? {} : { pathologyCatalogDirectory: options.pathologyCatalogDirectory }),
+          ...(sliceAssembly === undefined
+            ? {
+                processLisOrder: req => {
+                  if (workflowFacadeRef !== undefined) {
+                    return workflowFacadeRef.processLisOrder(req)
+                  }
+                  if (moduleHost === undefined) {
+                    throw new Error('ModuleHost is not initialized')
+                  }
+                  return moduleHost.ports.resolve(DIAGNOSTICS_PORT).processLisOrder(req)
+                },
+              }
+            : {}),
+          workspaceRepo,
         }),
         createPharmacyModule(),
         createOutpatientModule({
@@ -979,19 +995,6 @@ export async function createClinMeshRuntime(
           ...(options.pathologyAssetDirectory === undefined ? {} : { pathologyAssetDirectory: options.pathologyAssetDirectory }),
           ...(options.pathologyCatalogDirectory === undefined ? {} : { pathologyCatalogDirectory: options.pathologyCatalogDirectory }),
           ...(patientPersonaModel === undefined ? {} : { patientPersonaModel }),
-          ...(sliceAssembly === undefined
-            ? {
-                processLisOrder: req => {
-                  if (workflowFacadeRef !== undefined) {
-                    return workflowFacadeRef.processLisOrder(req)
-                  }
-                  if (moduleHost === undefined) {
-                    throw new Error('ModuleHost is not initialized')
-                  }
-                  return moduleHost.ports.resolve(DIAGNOSTICS_PORT).processLisOrder(req)
-                },
-              }
-            : {}),
           ...(options.syntheaProvider === undefined ? {} : { syntheaProvider: options.syntheaProvider }),
           workspaceRepo,
         }),
@@ -1149,6 +1152,7 @@ export async function createClinMeshRuntime(
     }
 
     const app = createApp({
+      businessClock,
       commands,
       identity,
       moduleHost,
