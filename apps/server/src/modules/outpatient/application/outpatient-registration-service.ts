@@ -17,7 +17,13 @@ import {
 } from '@clinmesh/contracts/scenario'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
-import type { ActorContext, CommandEffect, CommandResponse, CommandTransaction } from '../../../kernel/index.ts'
+import {
+  resolveActorKind,
+  type ActorContext,
+  type CommandEffect,
+  type CommandResponse,
+  type CommandTransaction,
+} from '../../../kernel/index.ts'
 import {
   isRegistrationLocation,
   patientSummary,
@@ -264,16 +270,25 @@ export class OutpatientRegistrationService {
       intakeSource: input.intake.intakeSource ?? 'direct-intake' as const,
     }
     const assertAuthorized = () => {
-      if (input.context.agentGrantId !== undefined) {
+      const actorKind = resolveActorKind(input.context)
+      if (actorKind === 'agent') {
         throw new WorkflowError('ROLE_NOT_ALLOWED', '门诊直入接诊不允许由智能体身份直接调用')
       }
-      const isSystem = input.context.actorKind === 'system'
+      const isSystem = actorKind === 'system'
       if (isSystem) {
         if (!DIRECT_INTAKE_SYSTEM_ROLES.has(input.context.roleCode)) {
           throw new WorkflowError('ROLE_NOT_ALLOWED', '当前系统主体未被授权执行门诊直入接诊')
         }
-      } else if (input.context.roleCode !== 'outpatient-doctor') {
-        throw new WorkflowError('ROLE_NOT_ALLOWED', '门诊直入接诊仅允许授权门诊医生或入站数据流系统主体调用')
+      } else {
+        if (input.context.roleCode !== 'outpatient-doctor') {
+          throw new WorkflowError('ROLE_NOT_ALLOWED', '门诊直入接诊仅允许授权门诊医生或入站数据流系统主体调用')
+        }
+        if (
+          intake.targetPractitionerRoleId !== undefined
+          && intake.targetPractitionerRoleId !== input.context.practitionerRoleId
+        ) {
+          throw new WorkflowError('ROLE_NOT_ALLOWED', '人类门诊医生不可代他人指定责任执业角色创建直入病例')
+        }
       }
       if (intake.intakeSource === 'external-sync' && !isSystem) {
         throw new WorkflowError('ROLE_NOT_ALLOWED', 'external-sync 外部同步直入接诊仅允许系统主体调用')
@@ -289,7 +304,6 @@ export class OutpatientRegistrationService {
       input: intake,
       operation: 'outpatient.case.direct-intake',
     }, transaction => {
-      assertAuthorized()
       this.#context.assertExpectedVersions(input.expectedVersions, [`Patient/${intake.patientId}`])
       const patient = transaction.fhir.read(input.context, 'Patient', intake.patientId)
       const department = this.#context.catalogItem(input.context, intake.departmentId, 'department')
@@ -468,7 +482,7 @@ export class OutpatientRegistrationService {
       }
       return targetPractitionerRoleId
     }
-    if (context.actorKind === 'system') {
+    if (resolveActorKind(context) === 'system') {
       throw new WorkflowError('WORKFLOW_CONFLICT', '系统主体执行直入接诊时必须显式指定目标责任执业角色')
     }
     return this.#context.requiredPractitionerRoleId(context)

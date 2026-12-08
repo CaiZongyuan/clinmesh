@@ -41,13 +41,19 @@ import {
 } from '../../../http/http-helpers.ts'
 import {
   CommandConflictError,
+  CommandReceiptNotFoundError,
   ExpectedVersionConflictError,
   FhirRepositoryError,
   WorkspaceContextError,
+  type ActorContext,
+  type CommandExecutor,
   type ModuleWorld,
 } from '../../../kernel/index.ts'
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
-import type { DiagnosticsPaymentGateRunner } from '../application/diagnostics-payment-gate.ts'
+import type {
+  DiagnosticsPaymentGateRunner,
+  DiagnosticsPaymentGateRunTarget,
+} from '../application/diagnostics-payment-gate.ts'
 import {
   DiagnosticsError,
   ImagingStudyReadError,
@@ -55,6 +61,7 @@ import {
 } from '../ports.ts'
 
 export interface DiagnosticsRouterDeps {
+  readonly commands?: CommandExecutor | undefined
   readonly identity: IdentityPort
   readonly diagnostics: DiagnosticsPort
   readonly runWithPaymentGate?: DiagnosticsPaymentGateRunner | undefined
@@ -165,9 +172,33 @@ function referenceCatalogQuery(context: Context): {
 
 export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
   const router = new Hono()
-  const { identity, diagnostics, worldMode = 'sandbox' } = deps
-  const runWithGate: DiagnosticsPaymentGateRunner = deps.runWithPaymentGate
-    ?? (async (_target, fn) => await fn())
+  const { commands, identity, diagnostics, worldMode = 'sandbox' } = deps
+  const runWithGate = async <T>(
+    target: DiagnosticsPaymentGateRunTarget & {
+      readonly actor: ActorContext
+      readonly idempotencyKey: string
+      readonly operation: string
+    },
+    fn: () => T | Promise<T>,
+  ): Promise<T> => {
+    // 幂等重放优先：若同一命令回执已提交，直接跳过外部异步门禁评估，交由 CommandExecutor 原样重放或校验负载冲突
+    if (commands !== undefined) {
+      try {
+        const receipt = commands.readReceipt(target.actor, target.operation, target.idempotencyKey)
+        if (receipt.status === 'completed') {
+          return await fn()
+        }
+      } catch (error) {
+        if (!(error instanceof CommandReceiptNotFoundError)) {
+          throw error
+        }
+      }
+    }
+    if (deps.runWithPaymentGate === undefined) {
+      return await fn()
+    }
+    return await deps.runWithPaymentGate(target, fn)
+  }
 
   const actor = (context: Context) => identity.resolveRequestActor(
     context.req.raw.headers,
@@ -231,8 +262,12 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
       const body = issueLaboratoryRequestRequestSchema.parse(await context.req.json())
       const actorContext = await actor(context)
       const encounterId = context.req.param('encounterId')
+      const key = idempotencyKey(context)
       return context.json(await runWithGate(
         {
+          actor: actorContext,
+          idempotencyKey: key,
+          operation: 'laboratory-request.issue',
           workspaceId: actorContext.workspaceId,
           epoch: actorContext.epoch,
           encounterId,
@@ -244,7 +279,7 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
           encounterId,
           expectedDraftVersion: body.input.expectedDraftVersion,
           expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
+          idempotencyKey: key,
         }),
       ))
     } catch (error) {
@@ -275,8 +310,12 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
       const body = retryLaboratoryResultGenerationRequestSchema.parse(await context.req.json())
       const actorContext = await actor(context)
       const requestId = context.req.param('requestId')
+      const key = idempotencyKey(context)
       return context.json(await runWithGate(
         {
+          actor: actorContext,
+          idempotencyKey: key,
+          operation: 'laboratory-request.retry-generation',
           workspaceId: actorContext.workspaceId,
           epoch: actorContext.epoch,
           requestId,
@@ -286,7 +325,7 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
           context: actorContext,
           expectedRequestVersion: body.input.expectedRequestVersion,
           expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
+          idempotencyKey: key,
           requestId,
         }),
       ))
@@ -356,8 +395,12 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
       }).parse(await context.req.json())
       const actorContext = await actor(context)
       const encounterId = context.req.param('encounterId')
+      const key = idempotencyKey(context)
       return context.json(await runWithGate(
         {
+          actor: actorContext,
+          idempotencyKey: key,
+          operation: 'encounter.issue-laboratory-order',
           workspaceId: actorContext.workspaceId,
           epoch: actorContext.epoch,
           encounterId,
@@ -369,7 +412,7 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
           encounterId,
           expectedDraftVersion: body.input.expectedDraftVersion,
           expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
+          idempotencyKey: key,
           indicationCode: body.input.indicationCode,
         }),
       ))
@@ -430,8 +473,12 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
       const body = issueExaminationRequestRequestSchema.parse(await context.req.json())
       const actorContext = await actor(context)
       const encounterId = context.req.param('encounterId')
+      const key = idempotencyKey(context)
       return context.json(await runWithGate(
         {
+          actor: actorContext,
+          idempotencyKey: key,
+          operation: 'examination-request.issue',
           workspaceId: actorContext.workspaceId,
           epoch: actorContext.epoch,
           encounterId,
@@ -443,7 +490,7 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
           encounterId,
           expectedDraftVersion: body.input.expectedDraftVersion,
           expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
+          idempotencyKey: key,
         }),
       ))
     } catch (error) {
@@ -474,8 +521,12 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
       const body = retryExaminationRequestRequestSchema.parse(await context.req.json())
       const actorContext = await actor(context)
       const requestId = context.req.param('requestId')
+      const key = idempotencyKey(context)
       return context.json(await runWithGate(
         {
+          actor: actorContext,
+          idempotencyKey: key,
+          operation: 'examination-request.retry',
           workspaceId: actorContext.workspaceId,
           epoch: actorContext.epoch,
           requestId,
@@ -485,7 +536,7 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
           context: actorContext,
           expectedRequestVersion: body.input.expectedRequestVersion,
           expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
+          idempotencyKey: key,
           requestId,
         }),
       ))
@@ -592,8 +643,12 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
       const body = issueImagingRequestRequestSchema.parse(await context.req.json())
       const actorContext = await actor(context)
       const encounterId = context.req.param('encounterId')
+      const key = idempotencyKey(context)
       return context.json(await runWithGate(
         {
+          actor: actorContext,
+          idempotencyKey: key,
+          operation: 'imaging-request.issue',
           workspaceId: actorContext.workspaceId,
           epoch: actorContext.epoch,
           encounterId,
@@ -605,7 +660,7 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
           encounterId,
           expectedDraftVersion: body.input.expectedDraftVersion,
           expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
+          idempotencyKey: key,
         }),
       ))
     } catch (error) {
@@ -636,8 +691,12 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
       const body = retryImagingRequestRequestSchema.parse(await context.req.json())
       const actorContext = await actor(context)
       const requestId = context.req.param('requestId')
+      const key = idempotencyKey(context)
       return context.json(await runWithGate(
         {
+          actor: actorContext,
+          idempotencyKey: key,
+          operation: 'imaging-request.retry',
           workspaceId: actorContext.workspaceId,
           epoch: actorContext.epoch,
           requestId,
@@ -647,7 +706,7 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
           context: actorContext,
           expectedRequestVersion: body.input.expectedRequestVersion,
           expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
+          idempotencyKey: key,
           requestId,
         }),
       ))
@@ -803,8 +862,12 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
       const body = issuePathologyRequestRequestSchema.parse(await context.req.json())
       const actorContext = await actor(context)
       const encounterId = context.req.param('encounterId')
+      const key = idempotencyKey(context)
       return context.json(await runWithGate(
         {
+          actor: actorContext,
+          idempotencyKey: key,
+          operation: 'pathology-request.issue',
           workspaceId: actorContext.workspaceId,
           epoch: actorContext.epoch,
           encounterId,
@@ -816,7 +879,7 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
           encounterId,
           expectedDraftVersion: body.input.expectedDraftVersion,
           expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
+          idempotencyKey: key,
         }),
       ))
     } catch (error) {
@@ -847,8 +910,12 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
       const body = retryPathologyRequestRequestSchema.parse(await context.req.json())
       const actorContext = await actor(context)
       const requestId = context.req.param('requestId')
+      const key = idempotencyKey(context)
       return context.json(await runWithGate(
         {
+          actor: actorContext,
+          idempotencyKey: key,
+          operation: 'pathology-request.retry',
           workspaceId: actorContext.workspaceId,
           epoch: actorContext.epoch,
           requestId,
@@ -858,7 +925,7 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
           context: actorContext,
           expectedRequestVersion: body.input.expectedRequestVersion,
           expectedVersions: body.expectedVersions,
-          idempotencyKey: idempotencyKey(context),
+          idempotencyKey: key,
           requestId,
         }),
       ))

@@ -254,7 +254,7 @@ export interface DataGovernanceServiceOptions extends DataFoundationAdapterOptio
   readonly onSupervisedRestart?: SupervisedRestartHandler
   /** Optional provider supplying real-time inbound port `syncStatus` (`'ok' | 'interrupted'`). */
   readonly portSyncStatusProvider?: (
-    scope?: { readonly workspaceId: string; readonly epoch: string },
+    scope: { readonly workspaceId: string; readonly epoch: string },
   ) => Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>
   /** When `false` (e.g. explicit slice boot), keeps the seeded initial profile in memory without persisting it to disk. */
   readonly persistInitialProfile?: boolean
@@ -277,7 +277,7 @@ export class DataGovernanceService implements DataGovernancePort {
   readonly #onSupervisedRestart: SupervisedRestartHandler | undefined
   readonly #now: () => Date
   #portSyncStatusProvider: (
-    (scope?: { readonly workspaceId: string; readonly epoch: string }) => Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>
+    (scope: { readonly workspaceId: string; readonly epoch: string }) => Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>
   ) | undefined
   #activeBootProfile: RuntimeAssemblyProfile
 
@@ -405,7 +405,7 @@ export class DataGovernanceService implements DataGovernancePort {
   }
 
   setPortSyncStatusProvider(
-    provider: ((scope?: { readonly workspaceId: string; readonly epoch: string }) => Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>) | undefined,
+    provider: ((scope: { readonly workspaceId: string; readonly epoch: string }) => Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>) | undefined,
   ): void {
     this.#portSyncStatusProvider = provider
   }
@@ -1009,7 +1009,7 @@ export class DataGovernanceService implements DataGovernancePort {
       desiredProfile,
       capabilityMatrix: buildCapabilityMatrix(
         this.#activeBootProfile.capabilityBindings,
-        this.#portSyncStatusProvider?.(scope),
+        scope === undefined ? undefined : this.#portSyncStatusProvider?.(scope),
       ),
       deploymentPolicy: this.#deploymentPolicy.getPolicy(),
       plugins: this.#buildPluginCapabilities(bootedSet),
@@ -1077,7 +1077,10 @@ export class DataGovernanceService implements DataGovernancePort {
       ? { workspaceId: options.workspaceId, epoch: options.epoch }
       : undefined
     return capabilityMatrixResponseSchema.parse({
-      items: buildCapabilityMatrix(effectiveBindings, this.#portSyncStatusProvider?.(scope)),
+      items: buildCapabilityMatrix(
+        effectiveBindings,
+        scope === undefined ? undefined : this.#portSyncStatusProvider?.(scope),
+      ),
       plugins: this.#buildPluginCapabilities(bootedSet),
       deploymentPolicy: this.#deploymentPolicy.toCapabilityMatrixItems(options),
       launchSignature: 'disabled',
@@ -1206,6 +1209,62 @@ export class DataGovernanceService implements DataGovernancePort {
     }
   }
 
+  #assertAssessmentWorkspaceMatches(
+    existing: IntegrationAssessmentDocument | undefined,
+    actorWorkspaceId: string,
+  ): void {
+    if (existing !== undefined && existing.workspaceId !== actorWorkspaceId) {
+      throw new DataGovernanceError(
+        'INTEGRATION_ASSESSMENT_WORKSPACE_MISMATCH',
+        `接入评估清单文件归属工作区 "${existing.workspaceId}" 与当前工作区 "${actorWorkspaceId}" 不一致，已拒绝读写`,
+        409,
+        {
+          documentWorkspaceId: existing.workspaceId,
+          actorWorkspaceId,
+        },
+      )
+    }
+  }
+
+  #withAssessmentDocumentCompensation<T>(
+    work: (storeTx: {
+      readonly readExisting: () => IntegrationAssessmentDocument | undefined
+      readonly writeDocument: (document: IntegrationAssessmentDocument) => void
+    }) => T,
+  ): T {
+    let wroteDocument = false
+    let hadExistingFile = false
+    let previousDocument: IntegrationAssessmentDocument | undefined
+
+    try {
+      return work({
+        readExisting: () => {
+          hadExistingFile = this.#adapter.integrationAssessmentStore.exists()
+          const existingDoc = hadExistingFile ? this.#adapter.integrationAssessmentStore.read() : undefined
+          previousDocument = existingDoc
+          return existingDoc
+        },
+        writeDocument: (document) => {
+          this.#adapter.integrationAssessmentStore.write(document)
+          wroteDocument = true
+        },
+      })
+    } catch (error) {
+      if (wroteDocument) {
+        try {
+          if (previousDocument !== undefined) {
+            this.#adapter.integrationAssessmentStore.write(previousDocument)
+          } else if (!hadExistingFile) {
+            this.#adapter.integrationAssessmentStore.removeIfExists()
+          }
+        } catch {
+          // 补偿失败时保留原始异常。
+        }
+      }
+      throw error
+    }
+  }
+
   getIntegrationAssessment(actor: ActorContext): IntegrationAssessmentStateResponse {
     if (actor.roleCode !== 'administrator') {
       throw new DataGovernanceError(
@@ -1215,6 +1274,7 @@ export class DataGovernanceService implements DataGovernancePort {
       )
     }
     const existing = this.#adapter.integrationAssessmentStore.read()
+    this.#assertAssessmentWorkspaceMatches(existing, actor.workspaceId)
     const draft = existing?.draft ?? null
     const confirmed = existing?.confirmed ?? null
     const hasUnconfirmedDraftChanges = draft !== null
@@ -1257,12 +1317,8 @@ export class DataGovernanceService implements DataGovernancePort {
       )
     }
 
-    let wroteDocument = false
-    let hadExistingFile = false
-    let previousDocument: IntegrationAssessmentDocument | undefined
-
-    try {
-      return this.#commands.execute({
+    return this.#withAssessmentDocumentCompensation(({ readExisting, writeDocument }) => (
+      this.#commands!.execute({
         context: actor,
         contextRequirement: 'current',
         dataSchema: proposeIntegrationAssessmentDataSchema,
@@ -1272,9 +1328,8 @@ export class DataGovernanceService implements DataGovernancePort {
         input,
         operation: 'admin.integration-assessment.propose',
       }, () => {
-        hadExistingFile = this.#adapter.integrationAssessmentStore.exists()
-        const existingDoc = hadExistingFile ? this.#adapter.integrationAssessmentStore.read() : undefined
-        previousDocument = existingDoc
+        const existingDoc = readExisting()
+        this.#assertAssessmentWorkspaceMatches(existingDoc, actor.workspaceId)
 
         const currentDraftRevision = existingDoc?.draft?.draftRevision ?? 0
         if (input.expectedDraftRevision !== undefined && input.expectedDraftRevision !== currentDraftRevision) {
@@ -1346,14 +1401,13 @@ export class DataGovernanceService implements DataGovernancePort {
         }
         const existingConfirmed = existingDoc?.confirmed ?? null
 
-        this.#adapter.integrationAssessmentStore.write({
+        writeDocument({
           schemaVersion: INTEGRATION_ASSESSMENT_SCHEMA_VERSION,
           workspaceId: actor.workspaceId,
           draft: nextDraft,
           confirmed: existingConfirmed,
           updatedAt: nowIso,
         })
-        wroteDocument = true
 
         return {
           data: {
@@ -1370,20 +1424,7 @@ export class DataGovernanceService implements DataGovernancePort {
           }],
         }
       })
-    } catch (error) {
-      if (wroteDocument) {
-        try {
-          if (previousDocument !== undefined) {
-            this.#adapter.integrationAssessmentStore.write(previousDocument)
-          } else if (!hadExistingFile) {
-            this.#adapter.integrationAssessmentStore.removeIfExists()
-          }
-        } catch {
-          // 补偿失败时保留原始异常。
-        }
-      }
-      throw error
-    }
+    ))
   }
 
   confirmIntegrationAssessment(
@@ -1413,12 +1454,8 @@ export class DataGovernanceService implements DataGovernancePort {
       )
     }
 
-    let wroteDocument = false
-    let hadExistingFile = false
-    let previousDocument: IntegrationAssessmentDocument | undefined
-
-    try {
-      return this.#commands.execute({
+    return this.#withAssessmentDocumentCompensation(({ readExisting, writeDocument }) => (
+      this.#commands!.execute({
         context: actor,
         contextRequirement: 'current',
         dataSchema: confirmIntegrationAssessmentDataSchema,
@@ -1428,9 +1465,8 @@ export class DataGovernanceService implements DataGovernancePort {
         input,
         operation: 'admin.integration-assessment.confirm',
       }, () => {
-        hadExistingFile = this.#adapter.integrationAssessmentStore.exists()
-        const existingDoc = hadExistingFile ? this.#adapter.integrationAssessmentStore.read() : undefined
-        previousDocument = existingDoc
+        const existingDoc = readExisting()
+        this.#assertAssessmentWorkspaceMatches(existingDoc, actor.workspaceId)
 
         if (existingDoc === undefined || existingDoc.draft === null) {
           throw new DataGovernanceError(
@@ -1464,14 +1500,13 @@ export class DataGovernanceService implements DataGovernancePort {
           confirmedAt: nowIso,
         }
 
-        this.#adapter.integrationAssessmentStore.write({
+        writeDocument({
           schemaVersion: INTEGRATION_ASSESSMENT_SCHEMA_VERSION,
           workspaceId: actor.workspaceId,
           draft: existingDoc.draft,
           confirmed: nextConfirmed,
           updatedAt: nowIso,
         })
-        wroteDocument = true
 
         return {
           data: {
@@ -1488,20 +1523,7 @@ export class DataGovernanceService implements DataGovernancePort {
           }],
         }
       })
-    } catch (error) {
-      if (wroteDocument) {
-        try {
-          if (previousDocument !== undefined) {
-            this.#adapter.integrationAssessmentStore.write(previousDocument)
-          } else if (!hadExistingFile) {
-            this.#adapter.integrationAssessmentStore.removeIfExists()
-          }
-        } catch {
-          // 补偿失败时保留原始异常。
-        }
-      }
-      throw error
-    }
+    ))
   }
 
   async probeIntegrationEndpoint(
@@ -1532,10 +1554,7 @@ export class DataGovernanceService implements DataGovernancePort {
       )
     }
 
-    // 1. 端点白名单、SSRF 与 W2-8 部署策略预检（拒绝时不发网络请求、不改草稿）
-    this.#integrationProber.resolveAndAuthorizeTarget(input)
-
-    // 2. 幂等重放优先：同一幂等键且入参一致时直接返回已持久回执，避免重复探测远端
+    // 1. 幂等重放优先：同一幂等键且入参一致时直接返回已持久回执，避免重复探测远端或受后续配置变更影响
     const replayed = this.#commands.replayIfExists({
       context: actor,
       dataSchema: probeIntegrationEndpointDataSchema,
@@ -1549,9 +1568,14 @@ export class DataGovernanceService implements DataGovernancePort {
       return replayed
     }
 
-    // 3. 如调用方传入 expectedDraftRevision，先校验草稿版本避免无效网络请求
+    // 2. 端点白名单、SSRF 与部署策略预检（拒绝时不发网络请求、不改草稿）
+    this.#integrationProber.resolveAndAuthorizeTarget(input)
+
+    // 3. 核对归属工作区与预期草稿修订号，避免无效网络请求与跨工作区串写
+    const existingPrecheck = this.#adapter.integrationAssessmentStore.read()
+    this.#assertAssessmentWorkspaceMatches(existingPrecheck, actor.workspaceId)
     if (input.expectedDraftRevision !== undefined) {
-      const currentDraftRevision = this.#adapter.integrationAssessmentStore.read()?.draft?.draftRevision ?? 0
+      const currentDraftRevision = existingPrecheck?.draft?.draftRevision ?? 0
       if (input.expectedDraftRevision !== currentDraftRevision) {
         throw new DataGovernanceError(
           'INTEGRATION_ASSESSMENT_DRAFT_CONFLICT',
@@ -1573,12 +1597,8 @@ export class DataGovernanceService implements DataGovernancePort {
     })
 
     // 5. 将结构化只读探测摘要原子写入评估清单草稿并落审计/回执（绝不修改已确认正式清单）
-    let wroteDocument = false
-    let hadExistingFile = false
-    let previousDocument: IntegrationAssessmentDocument | undefined
-
-    try {
-      return this.#commands.execute({
+    return this.#withAssessmentDocumentCompensation(({ readExisting, writeDocument }) => (
+      this.#commands!.execute({
         context: actor,
         contextRequirement: 'current',
         dataSchema: probeIntegrationEndpointDataSchema,
@@ -1588,9 +1608,8 @@ export class DataGovernanceService implements DataGovernancePort {
         input,
         operation: 'admin.integration-assessment.probe',
       }, () => {
-        hadExistingFile = this.#adapter.integrationAssessmentStore.exists()
-        const existingDoc = hadExistingFile ? this.#adapter.integrationAssessmentStore.read() : undefined
-        previousDocument = existingDoc
+        const existingDoc = readExisting()
+        this.#assertAssessmentWorkspaceMatches(existingDoc, actor.workspaceId)
 
         const currentDraftRevision = existingDoc?.draft?.draftRevision ?? 0
         if (input.expectedDraftRevision !== undefined && input.expectedDraftRevision !== currentDraftRevision) {
@@ -1642,14 +1661,13 @@ export class DataGovernanceService implements DataGovernancePort {
         }
         const existingConfirmed = existingDoc?.confirmed ?? null
 
-        this.#adapter.integrationAssessmentStore.write({
+        writeDocument({
           schemaVersion: INTEGRATION_ASSESSMENT_SCHEMA_VERSION,
           workspaceId: actor.workspaceId,
           draft: nextDraft,
           confirmed: existingConfirmed,
           updatedAt: nowIso,
         })
-        wroteDocument = true
 
         return {
           data: {
@@ -1667,20 +1685,7 @@ export class DataGovernanceService implements DataGovernancePort {
           }],
         }
       })
-    } catch (error) {
-      if (wroteDocument) {
-        try {
-          if (previousDocument !== undefined) {
-            this.#adapter.integrationAssessmentStore.write(previousDocument)
-          } else if (!hadExistingFile) {
-            this.#adapter.integrationAssessmentStore.removeIfExists()
-          }
-        } catch {
-          // 补偿失败时保留原始异常。
-        }
-      }
-      throw error
-    }
+    ))
   }
 
   updateAssemblyProfile(actorId: string, input: AssemblyProfileUpdateRequest): AssemblyProfileUpdateResult {

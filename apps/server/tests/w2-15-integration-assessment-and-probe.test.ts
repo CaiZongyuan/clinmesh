@@ -13,8 +13,19 @@ import {
 } from '@clinmesh/contracts/integration-assessment'
 import { createDefaultDeploymentPolicy } from '@clinmesh/contracts/runtime-assembly'
 import { afterEach, describe, expect, it } from 'vitest'
-import { AuditQuery, DEPLOYMENT_POLICY_ERROR_CODE, canonicalStateHash } from '../src/kernel/index.ts'
+import {
+  AuditQuery,
+  DEPLOYMENT_POLICY_ERROR_CODE,
+  DeploymentPolicyService,
+  canonicalStateHash,
+  createPrivateHostAllowlistMatcher,
+  isAlwaysForbiddenIp,
+  isHospitalIntranetUrl,
+  isRfc1918OrUlaPrivateIp,
+  parseIntegrationProbeEndpointsEnv,
+} from '../src/kernel/index.ts'
 import { IntegrationAssessmentStore } from '../src/modules/data-governance/infra/integration-assessment-store.ts'
+import { IntegrationEndpointProber } from '../src/modules/data-governance/infra/integration-endpoint-prober.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
 
@@ -980,5 +991,325 @@ describe('W2-15 hospital integration assessment checklist and guarded read-only 
     expect(conflictResp.status).toBe(409)
     expect(readFileSync(filePath, 'utf8')).toBe(snapshotBeforeConflict)
     expect(readdirSync(dir).filter(name => name.includes('.tmp-'))).toEqual([])
+  })
+
+  it('blocks IPv6-mapped/NAT64/6to4/CGNAT SSRF bypasses and never misclassifies fc*/fd* public domains as hospital intranet', async () => {
+    // 1. 位运算精确校验 IPv6 内嵌 IPv4 与禁段，不误判 fe8::1
+    for (const forbiddenIp of [
+      '::ffff:169.254.169.254',
+      '::ffff:a9fe:a9fe',
+      '::ffff:0:169.254.169.254',
+      '::169.254.169.254',
+      '64:ff9b::169.254.169.254',
+      '64:ff9b::a9fe:a9fe',
+      '2002:a9fe:a9fe::',
+      '100.64.0.1',
+      '::ffff:100.64.0.1',
+      '0.0.0.1',
+      '::',
+      'fe80::1',
+      'febf::1',
+      'fec0::1',
+      'ff02::1',
+    ]) {
+      expect(isAlwaysForbiddenIp(forbiddenIp), forbiddenIp).toBe(true)
+    }
+    expect(isAlwaysForbiddenIp('fe8::1')).toBe(false)
+    expect(isAlwaysForbiddenIp('10.10.0.10')).toBe(false)
+    expect(isAlwaysForbiddenIp('fd12:3456::1')).toBe(false)
+    expect(isAlwaysForbiddenIp('::1')).toBe(false)
+
+    // 2. parseIntegrationProbeEndpointsEnv 同步拒绝云元数据与 IPv6 内嵌禁址
+    for (const badEnv of [
+      'meta=http://169.254.169.254/latest',
+      'v6-dot=http://[::ffff:169.254.169.254]/latest',
+      'v6-hex=http://[::ffff:a9fe:a9fe]/latest',
+      'nat64=http://[64:ff9b::169.254.169.254]/latest',
+      'to6to4=http://[2002:a9fe:a9fe::]/latest',
+      'cgnat=http://100.64.0.1/health',
+      'metadata-host=http://metadata.google.internal/',
+    ]) {
+      expect(() => parseIntegrationProbeEndpointsEnv(badEnv), badEnv).toThrow(/forbidden/i)
+    }
+
+    // 3. fc*/fd* 公网域名绝不被 isRfc1918OrUlaPrivateIp 或 isHospitalIntranetUrl 误判为 ULA 院内网，且在 live 默认策略下被拒
+    const emptyMatcher = createPrivateHostAllowlistMatcher([])
+    const livePolicy = new DeploymentPolicyService({
+      worldMode: 'live',
+      isDevelopmentMode: false,
+    })
+    for (const evilDomain of ['https://fc.evil.com/fhir', 'https://fd-api.example.com/v1']) {
+      const parsed = new URL(evilDomain)
+      expect(isRfc1918OrUlaPrivateIp(parsed.hostname), evilDomain).toBe(false)
+      expect(isHospitalIntranetUrl(parsed, emptyMatcher), evilDomain).toBe(false)
+      expect(livePolicy.isIntegrationProbeAllowed({ url: evilDomain, endpointSource: 'integration-probe' }), evilDomain).toBe(false)
+      expect(() => livePolicy.assertIntegrationProbeAllowed({ url: evilDomain, endpointSource: 'integration-probe' })).toThrow(/部署策略关闭/)
+    }
+    expect(isRfc1918OrUlaPrivateIp('fd12:3456::1')).toBe(true)
+    expect(isRfc1918OrUlaPrivateIp('fc00::1')).toBe(true)
+    expect(isHospitalIntranetUrl(new URL('http://[fd12:3456::1]:8080/fhir'), emptyMatcher)).toBe(true)
+    expect(livePolicy.isIntegrationProbeAllowed({ url: 'http://[fd12:3456::1]:8080/fhir', endpointSource: 'integration-probe' })).toBe(true)
+
+    // 4. IntegrationEndpointProber 同步拒绝全部 IPv6 映射/NAT64/6to4 禁址（含直接目标与 302 重定向目标）
+    const prober = new IntegrationEndpointProber({
+      deploymentPolicy: livePolicy,
+      integrationProbeEndpoints: [
+        { endpointId: 'mapped-dot', baseUrl: 'http://[::ffff:169.254.169.254]' },
+        { endpointId: 'mapped-hex', baseUrl: 'http://[::ffff:a9fe:a9fe]' },
+        { endpointId: 'nat64', baseUrl: 'http://[64:ff9b::169.254.169.254]' },
+        { endpointId: 'to-6to4', baseUrl: 'http://[2002:a9fe:a9fe::]' },
+      ],
+    })
+    try {
+      for (const endpoint of [
+        'mapped-dot',
+        'mapped-hex',
+        'nat64',
+        'to-6to4',
+        'http://[::ffff:169.254.169.254]/latest',
+        'http://[::ffff:a9fe:a9fe]/latest',
+        'http://[64:ff9b::169.254.169.254]/latest',
+        'http://[2002:a9fe:a9fe::]/latest',
+      ]) {
+        expect(() => prober.resolveAndAuthorizeTarget({
+          endpoint,
+          method: 'GET',
+          timeoutMs: 1_000,
+        }), endpoint).toThrow(/禁止访问/)
+      }
+    } finally {
+      await prober.close()
+    }
+  })
+
+  it('rejects sensitive query params on explicit endpoint URLs, strips query strings on redirect persistence, enforces shared total timeout budget, validates workspace ownership, and replays probe receipts before preflight', async () => {
+    const dir = makeTempDir('clinmesh-w2-15-hardening-')
+    const redirectSecret = 'TOP_SECRET_REDIRECT_TOKEN_987654'
+    const querySecret = 'TOP_SECRET_API_KEY_123456'
+
+    const targetStub = await startControlledStubServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/fhir+json; fhirVersion=5.0' })
+      res.end(JSON.stringify({ ok: true }))
+    })
+    let slowHopsHit = 0
+    const primaryStub = await startControlledStubServer((req, res) => {
+      const reqPath = (req.url ?? '/').split('?')[0]!
+      if (reqPath === '/fhir/redirect-secret-query') {
+        res.writeHead(302, {
+          location: `${targetStub.baseUrl}/fhir/metadata?token=${redirectSecret}&safe=1`,
+        })
+        res.end()
+        return
+      }
+      if (reqPath === '/fhir/slow-hop-1') {
+        slowHopsHit += 1
+        setTimeout(() => {
+          res.writeHead(302, { location: `${primaryStub.baseUrl}/fhir/slow-hop-2` })
+          res.end()
+        }, 120)
+        return
+      }
+      if (reqPath === '/fhir/slow-hop-2') {
+        slowHopsHit += 1
+        setTimeout(() => {
+          res.writeHead(302, { location: `${primaryStub.baseUrl}/fhir/slow-hop-3` })
+          res.end()
+        }, 120)
+        return
+      }
+      if (reqPath === '/fhir/slow-hop-3') {
+        slowHopsHit += 1
+        setTimeout(() => {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end('{}')
+        }, 120)
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end('{"ok":true}')
+    })
+
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: ORIGIN,
+      authSecret: 'test-auth-secret-32-bytes-minimum-w215-05',
+      cursorSecret: 'test-cursor-secret-32-bytes-minimum-w215-05',
+      credentialMasterKey: MASTER_KEY,
+      databasePath: join(dir, 'clinmesh.sqlite'),
+      databaseSynchronous: 'NORMAL',
+      demoPassword: TEST_PASSWORD,
+      deploymentPolicy: {
+        ...createDefaultDeploymentPolicy('live', { isDevelopmentMode: false }),
+        remoteDistribution: true,
+      },
+      integrationProbeEndpoints: [
+        { endpointId: 'his-fhir', baseUrl: `${primaryStub.baseUrl}/fhir` },
+        { endpointId: 'his-target', baseUrl: `${targetStub.baseUrl}/fhir` },
+        {
+          endpointId: 'gated-replay-target',
+          baseUrl: `${targetStub.baseUrl}/gated`,
+          requiredPolicyKey: 'remote-distribution',
+        },
+      ],
+      migrationMode: 'apply',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: [ORIGIN],
+      dataGovernance: { runtimeDataDir: dir, syncOnBoot: false },
+    })
+    openRuntimes.push(runtime)
+
+    const adminCookie = await signIn(runtime.app, 'admin@demo.clinmesh.local')
+
+    // 1. 显式 endpoint URL 夹带 ?api_key=SECRET 被拒（400），零网络请求且不泄露 SECRET
+    const sensitiveUrlResp = await runtime.app.request('/api/his/v1/admin/integration-assessment/probe', {
+      method: 'POST',
+      headers: {
+        cookie: adminCookie,
+        'content-type': 'application/json',
+        'idempotency-key': 'w2-15-sensitive-query-1',
+        origin: ORIGIN,
+      },
+      body: JSON.stringify({
+        endpoint: `${primaryStub.baseUrl}/fhir/metadata?api_key=${querySecret}`,
+        method: 'GET',
+      }),
+    })
+    expect(sensitiveUrlResp.status).toBe(400)
+    const sensitiveErrText = await sensitiveUrlResp.text()
+    expect(sensitiveErrText).toContain('PROBE_SENSITIVE_QUERY_FORBIDDEN')
+    expect(sensitiveErrText).not.toContain(querySecret)
+    expect(primaryStub.requests).toHaveLength(0)
+
+    // 2. 302 重定向携带 ?token=SECRET 时，响应与持久化 JSON 均完全剥离查询串且不含 SECRET
+    const redirectProbeResp = await runtime.app.request('/api/his/v1/admin/integration-assessment/probe', {
+      method: 'POST',
+      headers: {
+        cookie: adminCookie,
+        'content-type': 'application/json',
+        'idempotency-key': 'w2-15-redirect-strip-query-1',
+        origin: ORIGIN,
+      },
+      body: JSON.stringify({
+        endpoint: 'his-fhir',
+        readOnlyPath: '/redirect-secret-query',
+        method: 'GET',
+      }),
+    })
+    expect(redirectProbeResp.status).toBe(200)
+    const redirectRawText = await redirectProbeResp.text()
+    expect(redirectRawText).not.toContain(redirectSecret)
+    expect(redirectRawText).not.toContain('?token=')
+    const redirectParsed = probeIntegrationEndpointResponseSchema.parse(JSON.parse(redirectRawText))
+    expect(redirectParsed.data.probe.endpointUrl).toBe(`${targetStub.baseUrl}/fhir/metadata`)
+    expect(redirectParsed.data.probe.endpointUrl).not.toContain('?')
+
+    const assessmentFilePath = join(dir, 'integration-assessment.json')
+    const persistedText = readFileSync(assessmentFilePath, 'utf8')
+    expect(persistedText).not.toContain(redirectSecret)
+    expect(persistedText).not.toContain('?token=')
+    expect(persistedText).not.toContain(querySecret)
+
+    // 3. 跨多跳重定向共享统一总超时预算（3 跳 × 120ms = 360ms > timeoutMs 220ms -> 判定超时而非放行至 4*220ms）
+    const timeoutStartMs = Date.now()
+    const timeoutProbeResp = await runtime.app.request('/api/his/v1/admin/integration-assessment/probe', {
+      method: 'POST',
+      headers: {
+        cookie: adminCookie,
+        'content-type': 'application/json',
+        'idempotency-key': 'w2-15-total-timeout-1',
+        origin: ORIGIN,
+      },
+      body: JSON.stringify({
+        endpoint: 'his-fhir',
+        readOnlyPath: '/slow-hop-1',
+        method: 'GET',
+        timeoutMs: 220,
+      }),
+    })
+    const timeoutElapsedMs = Date.now() - timeoutStartMs
+    expect(timeoutProbeResp.status).toBe(200)
+    const timeoutParsed = probeIntegrationEndpointResponseSchema.parse(await timeoutProbeResp.json())
+    expect(timeoutParsed.data.probe.reachable).toBe(false)
+    expect(timeoutParsed.data.probe.errorCode).toBe('PROBE_TIMEOUT')
+    expect(slowHopsHit).toBeLessThan(3)
+    expect(timeoutElapsedMs).toBeLessThan(650)
+
+    // 4. replayIfExists 优先于部署策略/白名单预检：先成功探测并提交回执，随后关闭 remoteDistribution 策略，
+    //    复用同一幂等键与入参仍原样重放既有回执且不再发起网络探测
+    const gatedReplayKey = 'w2-15-replay-before-policy-1'
+    const firstGatedResp = await runtime.app.request('/api/his/v1/admin/integration-assessment/probe', {
+      method: 'POST',
+      headers: {
+        cookie: adminCookie,
+        'content-type': 'application/json',
+        'idempotency-key': gatedReplayKey,
+        origin: ORIGIN,
+      },
+      body: JSON.stringify({
+        endpoint: 'gated-replay-target',
+        method: 'GET',
+      }),
+    })
+    expect(firstGatedResp.status).toBe(200)
+    const firstGated = probeIntegrationEndpointResponseSchema.parse(await firstGatedResp.json())
+    const targetCountAfterFirst = targetStub.requests.length
+
+    const disablePolicyResp = await runtime.app.request('/api/his/v1/admin/deployment-policy', {
+      method: 'PUT',
+      headers: {
+        cookie: adminCookie,
+        'content-type': 'application/json',
+        'idempotency-key': 'w2-15-disable-remote-dist-for-replay',
+        origin: ORIGIN,
+      },
+      body: JSON.stringify({ remoteDistribution: false }),
+    })
+    expect(disablePolicyResp.status).toBe(200)
+
+    const replayedGatedResp = await runtime.app.request('/api/his/v1/admin/integration-assessment/probe', {
+      method: 'POST',
+      headers: {
+        cookie: adminCookie,
+        'content-type': 'application/json',
+        'idempotency-key': gatedReplayKey,
+        origin: ORIGIN,
+      },
+      body: JSON.stringify({
+        endpoint: 'gated-replay-target',
+        method: 'GET',
+      }),
+    })
+    expect(replayedGatedResp.status).toBe(200)
+    expect(await replayedGatedResp.json()).toEqual(firstGated)
+    expect(targetStub.requests.length).toBe(targetCountAfterFirst)
+
+    // 5. 跨工作区文件归属校验：若磁盘 integration-assessment.json 属于另一 workspaceId，读与写均返回 409
+    const store = new IntegrationAssessmentStore({ filePath: assessmentFilePath })
+    const savedDoc = store.read()!
+    store.write({ ...savedDoc, workspaceId: 'workspace-other-tenant' })
+
+    const mismatchReadResp = await runtime.app.request('/api/his/v1/admin/integration-assessment', {
+      headers: { cookie: adminCookie },
+    })
+    expect(mismatchReadResp.status).toBe(409)
+    expect((await mismatchReadResp.json() as { error: { code: string } }).error.code).toBe(
+      'INTEGRATION_ASSESSMENT_WORKSPACE_MISMATCH',
+    )
+
+    const mismatchProposeResp = await runtime.app.request('/api/his/v1/admin/integration-assessment/proposals', {
+      method: 'POST',
+      headers: {
+        cookie: adminCookie,
+        'content-type': 'application/json',
+        'idempotency-key': 'w2-15-workspace-mismatch-propose',
+        origin: ORIGIN,
+      },
+      body: JSON.stringify({ hospitalNameZh: '不应覆盖他人工作区清单' }),
+    })
+    expect(mismatchProposeResp.status).toBe(409)
+    expect((await mismatchProposeResp.json() as { error: { code: string } }).error.code).toBe(
+      'INTEGRATION_ASSESSMENT_WORKSPACE_MISMATCH',
+    )
+    expect(store.read()?.workspaceId).toBe('workspace-other-tenant')
   })
 })

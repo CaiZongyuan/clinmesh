@@ -209,6 +209,7 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
         paymentGatePolicy: context.paymentGatePolicy,
       })
       const paymentGate = new DiagnosticsPaymentGate({
+        capabilityScope: context.capabilityScope,
         effectivePaymentGatePolicy,
         getBilling: () => billingPort,
         getPaymentGatePolicyPort: () => context.ports.tryResolve(PAYMENT_GATE_POLICY_PORT),
@@ -663,6 +664,7 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
       )
 
       context.mountRoutes('/', createDiagnosticsRouter({
+        commands,
         identity,
         diagnostics,
         runWithPaymentGate: (target, fn) => paymentGate.runWithEvaluatedGate(target, fn),

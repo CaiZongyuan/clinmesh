@@ -102,9 +102,9 @@ export type WorkspaceSystemActorId = (typeof WORKSPACE_SYSTEM_PRINCIPALS)[number
 /**
  * Inbound outpatient intake system principals allowed to invoke
  * `outpatient.case.direct-intake` (including `intakeSource: 'external-sync'`).
- * Provisioning of `actor-system-background` in `workspace_actor` belongs to a
- * subsequent wave; registering their policy definitions here enables immediate
- * CommandExecutor and Identity authorization checks.
+ * `actor-system-background` is provisioned for every workspace via
+ * `WORKSPACE_SYSTEM_PRINCIPALS`; registering outpatient intake policy
+ * definitions here enables CommandExecutor and Identity authorization checks.
  */
 export const OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS = [
   BACKGROUND_SYSTEM_PRINCIPAL,

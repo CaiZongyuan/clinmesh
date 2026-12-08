@@ -249,31 +249,34 @@ export class OutpatientConsultationService {
         requester: { reference: `PractitionerRole/${input.context.practitionerRoleId}` },
         owner: { reference: 'Organization/organization-clinmesh' },
       })
-      const chargeItem = transaction.fhir.create(input.context, {
-        resourceType: 'ChargeItem',
-        id: chargeItemId,
-        status: 'billable',
-        identifier: [{
-          system: 'https://caizongyuan.github.io/clinmesh/fhir/sid/charge-definition',
-          value: config.chargeDefinition.id,
-        }],
-        code: { text: service.name_zh },
-        subject: { reference: `Patient/${outpatientCase.patient_id}` },
-        encounter: { reference: `Encounter/${input.encounterId}` },
-        account: [{ reference: `Account/${outpatientCase.account_id}` }],
-        occurrenceDateTime: now,
-        quantity: { value: 1 },
-        unitPriceComponent: {
-          amount: {
-            currency: config.chargeDefinition.currency,
-            value: config.chargeDefinition.priceFen / 100,
-          },
-        },
-      }, { sourceModule: 'billing' })
+      const requiresLocalPayment = this.#context.requiresLocalPayment
+      const chargeItem = requiresLocalPayment
+        ? transaction.fhir.create(input.context, {
+            resourceType: 'ChargeItem',
+            id: chargeItemId,
+            status: 'billable',
+            identifier: [{
+              system: 'https://caizongyuan.github.io/clinmesh/fhir/sid/charge-definition',
+              value: config.chargeDefinition.id,
+            }],
+            code: { text: service.name_zh },
+            subject: { reference: `Patient/${outpatientCase.patient_id}` },
+            encounter: { reference: `Encounter/${input.encounterId}` },
+            account: [{ reference: `Account/${outpatientCase.account_id}` }],
+            occurrenceDateTime: now,
+            quantity: { value: 1 },
+            unitPriceComponent: {
+              amount: {
+                currency: config.chargeDefinition.currency,
+                value: config.chargeDefinition.priceFen / 100,
+              },
+            },
+          }, { sourceModule: 'billing' })
+        : undefined
       return {
         data: {
           chargeDefinitionId: config.chargeDefinition.id,
-          chargeItemId,
+          ...(requiresLocalPayment ? { chargeItemId } : {}),
           hospitalServiceId: service.service_id,
           nationalServiceId: config.nationalService.id,
           serviceRequestId,
@@ -281,10 +284,10 @@ export class OutpatientConsultationService {
           status: 'requested' as const,
           taskId,
           taskVersion: task.meta?.versionId ?? '1',
-          totalFen: config.chargeDefinition.priceFen,
+          totalFen: requiresLocalPayment ? config.chargeDefinition.priceFen : 0,
         },
         effects: [
-          ...[serviceRequest, task, chargeItem].map(resource => ({
+          ...[serviceRequest, task, ...(chargeItem === undefined ? [] : [chargeItem])].map(resource => ({
             kind: 'created' as const,
             reference: `${resource.resourceType}/${resource.id}`,
             versionId: resource.meta?.versionId ?? '1',
@@ -358,9 +361,10 @@ export class OutpatientConsultationService {
         status: 'completed',
         executionPeriod: { end: now },
       }, task.meta?.versionId ?? '1')
+      const hasChargeItem = transaction.fhir.tryRead(input.context, 'ChargeItem', chargeItemId) !== undefined
       return {
         data: {
-          chargeItemId,
+          ...(hasChargeItem ? { chargeItemId } : {}),
           serviceRequestId: input.serviceRequestId,
           serviceRequestVersion: completedRequest.meta?.versionId ?? '2',
           status: 'completed' as const,

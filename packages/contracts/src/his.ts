@@ -332,7 +332,7 @@ export const orderHospitalServiceRequestSchema = z.object({
 
 export const orderHospitalServiceResponseSchema = commandResponseSchema(z.object({
   chargeDefinitionId: z.string().min(1),
-  chargeItemId: z.string().min(1),
+  chargeItemId: z.string().min(1).optional(),
   hospitalServiceId: z.string().min(1),
   nationalServiceId: z.string().min(1),
   serviceRequestId: z.string().min(1),
@@ -349,7 +349,7 @@ export const completeHospitalServiceRequestSchema = z.object({
 }).strict()
 
 export const completeHospitalServiceResponseSchema = commandResponseSchema(z.object({
-  chargeItemId: z.string().min(1),
+  chargeItemId: z.string().min(1).optional(),
   serviceRequestId: z.string().min(1),
   serviceRequestVersion: z.string().regex(/^\d+$/),
   status: z.literal('completed'),

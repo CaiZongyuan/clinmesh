@@ -1,6 +1,10 @@
 import { lookup as dnsLookup, type LookupAddress, type LookupOptions } from 'node:dns'
 import { isIP } from 'node:net'
 import {
+  MAX_READ_ONLY_QUERY_PARAMS,
+  MAX_READ_ONLY_QUERY_VALUE_LENGTH,
+  READ_ONLY_QUERY_KEY_PATTERN,
+  SENSITIVE_QUERY_KEY_PATTERN,
   type AllowedProbeEndpointView,
   type IntegrationProbeEndpointSource,
   type IntegrationProbeHeadersSummary,
@@ -11,12 +15,15 @@ import { Agent, fetch as undiciFetch } from 'undici'
 import { v7 as uuidv7 } from 'uuid'
 import {
   createPrivateHostAllowlistMatcher,
+  effectivePort,
+  isAlwaysBlockedMetadataHost,
+  isAlwaysForbiddenIp,
+  isHospitalIntranetUrl,
   isPrivateOrNonPublicIp,
-  type PrivateHostAllowlistMatcher,
-} from '../../../infrastructure/agents/byok-ssrf-guard.ts'
-import {
+  stripIpv6Brackets,
   type DeploymentPolicyGuard,
   type IntegrationProbeEgressPolicyKey,
+  type PrivateHostAllowlistMatcher,
 } from '../../../kernel/index.ts'
 import { DataGovernanceError } from '../domain/schemas.ts'
 
@@ -41,23 +48,6 @@ const MAX_REDIRECT_HOPS = 3
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 const ORIGINAL_GLOBAL_FETCH = globalThis.fetch
 
-const ALWAYS_BLOCKED_METADATA_HOSTS = new Set([
-  'metadata',
-  'metadata.google.internal',
-  'metadata.goog',
-])
-
-function stripIpv6Brackets(host: string): string {
-  return host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host
-}
-
-function effectivePort(url: URL): number {
-  if (url.port.length > 0) {
-    return Number.parseInt(url.port, 10)
-  }
-  return url.protocol === 'https:' ? 443 : 80
-}
-
 function parseHttpUrlStrict(raw: string): URL | null {
   try {
     const parsed = new URL(raw.trim())
@@ -81,37 +71,48 @@ function isSameEndpointBase(candidate: URL, registered: NormalizedProbeEndpoint)
   return candidatePath.startsWith(`${registered.basePath}/`)
 }
 
-function isAlwaysForbiddenIp(rawIp: string): boolean {
-  const cleaned = stripIpv6Brackets(rawIp.trim().toLowerCase()).split('%')[0] ?? ''
-  const family = isIP(cleaned)
-  if (family === 4) {
-    const parts = cleaned.split('.').map(Number)
-    if (parts.length !== 4 || parts.some(part => !Number.isInteger(part) || part < 0 || part > 255)) {
-      return true
+function assertSafeReadOnlySearchParams(searchParams: URLSearchParams): void {
+  let count = 0
+  for (const [key, value] of searchParams.entries()) {
+    count += 1
+    if (count > MAX_READ_ONLY_QUERY_PARAMS) {
+      throw new DataGovernanceError(
+        'PROBE_INVALID_QUERY',
+        `只读探测 URL 查询参数数量不得超过 ${MAX_READ_ONLY_QUERY_PARAMS} 个`,
+        400,
+      )
     }
-    const [a, b] = parts as [number, number, number, number]
-    // 0.0.0.0/8 未指定地址、169.254.0.0/16 链路本地与云元数据、224.0.0.0/4 组播、240.0.0.0/4 保留地址
-    if (a === 0) return true
-    if (a === 169 && b === 254) return true
-    if (a >= 224) return true
-    return false
-  }
-  if (family === 6) {
-    // 屏蔽 ::、fe80::/10 链路本地、fec0::/10、ff00::/8 组播、以及映射到禁用 IPv4 的 ::ffff:...
-    if (cleaned === '::' || cleaned === '0:0:0:0:0:0:0:0') return true
-    if (/^fe[89ab]/i.test(cleaned) || /^fe[cdef]/i.test(cleaned) || /^ff/i.test(cleaned)) return true
-    const lastColon = cleaned.lastIndexOf(':')
-    if (lastColon >= 0 && cleaned.slice(lastColon + 1).includes('.')) {
-      return isAlwaysForbiddenIp(cleaned.slice(lastColon + 1))
+    if (!READ_ONLY_QUERY_KEY_PATTERN.test(key)) {
+      throw new DataGovernanceError(
+        'PROBE_INVALID_QUERY',
+        '只读探测 URL 查询参数名仅允许字母、数字与 _ . - 且长度不超过 64',
+        400,
+      )
     }
-    return false
+    if (value.length > MAX_READ_ONLY_QUERY_VALUE_LENGTH) {
+      throw new DataGovernanceError(
+        'PROBE_INVALID_QUERY',
+        `只读探测 URL 查询参数 "${key}" 长度超过上限（${MAX_READ_ONLY_QUERY_VALUE_LENGTH}）`,
+        400,
+      )
+    }
+    if (SENSITIVE_QUERY_KEY_PATTERN.test(key)) {
+      throw new DataGovernanceError(
+        'PROBE_SENSITIVE_QUERY_FORBIDDEN',
+        `只读探测 URL 禁止携带敏感查询参数名：${key}`,
+        400,
+      )
+    }
   }
-  return true
 }
 
-function isLoopbackHost(hostname: string): boolean {
-  const bare = stripIpv6Brackets(hostname.trim().toLowerCase()).replace(/\.$/, '')
-  return bare === 'localhost' || bare === '127.0.0.1' || bare === '::1'
+function sanitizeEndpointErrorLabel(rawEndpoint: string): string {
+  const parsed = parseHttpUrlStrict(rawEndpoint)
+  if (parsed !== null) {
+    return sanitizeObservedUrl(parsed)
+  }
+  const withoutQuery = rawEndpoint.split('?')[0]?.split('#')[0] ?? rawEndpoint
+  return withoutQuery.slice(0, 128)
 }
 
 function sanitizeHeaderValue(value: string | null, maxLength: number): string | null {
@@ -291,6 +292,7 @@ function sanitizeObservedUrl(url: URL): string {
   const clean = new URL(url.toString())
   clean.username = ''
   clean.password = ''
+  clean.search = ''
   clean.hash = ''
   return clean.toString()
 }
@@ -307,9 +309,9 @@ export interface IntegrationEndpointProberOptions {
 /**
  * 受控只读接口探测器：
  * 1. 仅允许命中服务端已登记端点白名单（支持端点 ID 或规范化基准 URL）；
- * 2. 严格仅发送 `GET` / `HEAD` 且零请求体，绝不回传或落盘响应正文、Cookie 或密钥头；
+ * 2. 严格仅发送 `GET` / `HEAD` 且零请求体，绝不回传或落盘响应正文、查询串、Cookie 或密钥头；
  * 3. 逐跳校验重定向与 DNS 解析，防 SSRF、防元数据访问、防跳出白名单；
- * 4. 初始目标与每一跳重定向均受 W2-8 `DeploymentPolicyGuard` 双重约束。
+ * 4. 初始目标与每一跳重定向均受部署策略（`DeploymentPolicyGuard`）双重约束。
  */
 export class IntegrationEndpointProber {
   readonly #deploymentPolicy: DeploymentPolicyGuard
@@ -358,19 +360,26 @@ export class IntegrationEndpointProber {
     if (matched === undefined) {
       explicitUrl = parseHttpUrlStrict(trimmed)
       if (explicitUrl !== null) {
+        this.#assertSafeUrl(explicitUrl)
         matched = this.#endpoints.find(entry => isSameEndpointBase(explicitUrl!, entry))
       }
     }
 
     if (matched === undefined) {
+      const explicitLabel = sanitizeEndpointErrorLabel(trimmed)
       throw new DataGovernanceError(
         'PROBE_ENDPOINT_NOT_ALLOWLISTED',
-        `目标端点 "${trimmed}" 未在服务端只读探测白名单中登记，已拒绝探测`,
+        `目标端点 "${explicitLabel}" 未在服务端只读探测白名单中登记，已拒绝探测`,
         403,
       )
     }
 
+    if (explicitUrl !== null) {
+      assertSafeReadOnlySearchParams(explicitUrl.searchParams)
+    }
+
     const targetUrl = joinReadOnlyTargetUrl(matched, explicitUrl, input.readOnlyPath, input.readOnlyQuery)
+    assertSafeReadOnlySearchParams(targetUrl.searchParams)
     if (!isSameEndpointBase(targetUrl, matched)) {
       throw new DataGovernanceError(
         'PROBE_ENDPOINT_NOT_ALLOWLISTED',
@@ -397,6 +406,7 @@ export class IntegrationEndpointProber {
     const { matched, targetUrl } = this.resolveAndAuthorizeTarget(input.request)
     const method: 'GET' | 'HEAD' = input.request.method === 'HEAD' ? 'HEAD' : 'GET'
     const startedMs = Date.now()
+    const deadlineMs = startedMs + input.request.timeoutMs
     const probeId = uuidv7()
 
     let currentUrl = targetUrl
@@ -405,10 +415,16 @@ export class IntegrationEndpointProber {
 
     try {
       for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
+        const remainingMs = deadlineMs - Date.now()
+        if (remainingMs <= 0) {
+          const timeoutError = new Error('Integration probe total timeout budget exceeded')
+          timeoutError.name = 'TimeoutError'
+          throw timeoutError
+        }
         const response = await this.#performReadOnlyFetch(
           currentUrl,
           currentMethod,
-          input.request.timeoutMs,
+          remainingMs,
         )
 
         if (!REDIRECT_STATUSES.has(response.status)) {
@@ -579,7 +595,7 @@ export class IntegrationEndpointProber {
       )
     }
     const bareHost = stripIpv6Brackets(parsed.hostname.trim().toLowerCase()).replace(/\.$/, '')
-    if (ALWAYS_BLOCKED_METADATA_HOSTS.has(bareHost)) {
+    if (isAlwaysBlockedMetadataHost(bareHost)) {
       throw new DataGovernanceError(
         'PROBE_SSRF_BLOCKED',
         `只读接口探测禁止访问云元数据或保留主机 "${bareHost}"`,
@@ -589,7 +605,7 @@ export class IntegrationEndpointProber {
     if (isIP(bareHost) !== 0 && isAlwaysForbiddenIp(bareHost)) {
       throw new DataGovernanceError(
         'PROBE_SSRF_BLOCKED',
-        `只读接口探测禁止访问链路本地、云元数据、组播或未指定地址 "${bareHost}"`,
+        `只读接口探测禁止访问链路本地、云元数据、CGNAT、组播或未指定地址 "${bareHost}"`,
         403,
       )
     }
@@ -607,9 +623,19 @@ export class IntegrationEndpointProber {
       callback: (err: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void,
     ): void => {
       const bareHost = stripIpv6Brackets(hostname.trim().toLowerCase()).replace(/\.$/, '')
-      const isExplicitIp = isIP(bareHost) !== 0
-      const syntheticUrl = new URL(`http://${hostname.includes(':') ? `[${bareHost}]` : bareHost}:${port}/`)
-      const hostAllowlistedPrivate = isExplicitIp || isLoopbackHost(bareHost) || privateMatcher(syntheticUrl)
+      if (isAlwaysBlockedMetadataHost(bareHost) || (isIP(bareHost) !== 0 && isAlwaysForbiddenIp(bareHost))) {
+        callback(
+          new DataGovernanceError(
+            'PROBE_SSRF_BLOCKED',
+            `只读接口探测禁止访问链路本地、云元数据、CGNAT、组播或未指定地址 "${bareHost}"`,
+            403,
+          ),
+          [],
+        )
+        return
+      }
+      const syntheticUrl = new URL(`http://${bareHost.includes(':') ? `[${bareHost}]` : bareHost}:${port}/`)
+      const hostAllowlistedPrivate = isHospitalIntranetUrl(syntheticUrl, privateMatcher)
 
       dnsLookup(hostname, { ...lookupOptions, all: true }, (err, addresses) => {
         if (err !== null) {

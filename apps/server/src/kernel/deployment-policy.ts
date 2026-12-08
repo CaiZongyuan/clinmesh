@@ -1,3 +1,4 @@
+import { isIP } from 'node:net'
 import {
   DEPLOYMENT_POLICY_ERROR_CODE,
   DEPLOYMENT_POLICY_KEYS,
@@ -10,10 +11,14 @@ import {
   type WorldMode,
 } from '@clinmesh/contracts/runtime-assembly'
 import {
-  isPrivateOrNonPublicIp,
   createPrivateHostAllowlistMatcher,
+  isAlwaysBlockedMetadataHost,
+  isAlwaysForbiddenIp,
+  isLoopbackHost,
+  isRfc1918OrUlaPrivateIp,
+  stripIpv6Brackets,
   type PrivateHostAllowlistMatcher,
-} from '../infrastructure/agents/byok-ssrf-guard.ts'
+} from './ip-address-guard.ts'
 import { createPortToken } from './unit-of-work.ts'
 
 declare const __CLINMESH_PRODUCTION_BUILD__: boolean | undefined
@@ -126,34 +131,6 @@ function isSameEndpointBase(candidate: string, registered: string): boolean {
   return left.path.startsWith(`${right.path}/`)
 }
 
-function isLoopbackHost(hostname: string): boolean {
-  const bare = hostname.startsWith('[') && hostname.endsWith(']')
-    ? hostname.slice(1, -1).toLowerCase()
-    : hostname.toLowerCase().replace(/\.$/, '')
-  return bare === 'localhost' || bare === '127.0.0.1' || bare === '::1'
-}
-
-function isRfc1918OrUlaPrivateIp(hostname: string): boolean {
-  const bare = hostname.startsWith('[') && hostname.endsWith(']')
-    ? hostname.slice(1, -1).toLowerCase()
-    : hostname.toLowerCase()
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(bare)
-  if (v4 !== null) {
-    const a = Number(v4[1])
-    const b = Number(v4[2])
-    const c = Number(v4[3])
-    const d = Number(v4[4])
-    if (a > 255 || b > 255 || c > 255 || d > 255) return false
-    // 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16（排除 169.254.0.0/16 云元数据与 0.0.0.0/8）
-    if (a === 10) return true
-    if (a === 172 && b >= 16 && b <= 31) return true
-    if (a === 192 && b === 168) return true
-    return false
-  }
-  // IPv6 ULA fc00::/7（排除 fe80::/10 链路本地）
-  return bare.startsWith('fc') || bare.startsWith('fd')
-}
-
 export function isHospitalIntranetUrl(
   parsed: URL,
   privateHostMatcher: PrivateHostAllowlistMatcher,
@@ -186,6 +163,15 @@ export function parseIntegrationProbeEndpointsEnv(raw: string | undefined): stri
     if (parsed === null || parsed.username.length > 0 || parsed.password.length > 0) {
       throw new Error(
         `CLINMESH_INTEGRATION_PROBE_ENDPOINTS entry "${entry}" must be a valid HTTP/HTTPS URL (or <id>=<url>) without embedded credentials`,
+      )
+    }
+    const bareHost = stripIpv6Brackets(parsed.hostname.trim().toLowerCase()).replace(/\.$/, '')
+    if (
+      isAlwaysBlockedMetadataHost(bareHost)
+      || (isIP(bareHost) !== 0 && isAlwaysForbiddenIp(bareHost))
+    ) {
+      throw new Error(
+        `CLINMESH_INTEGRATION_PROBE_ENDPOINTS entry "${entry}" targets a forbidden link-local, metadata, reserved, or unspecified address`,
       )
     }
   }
@@ -321,11 +307,6 @@ export class DeploymentPolicyService implements MutableDeploymentPolicyGuard {
     }
     if (isHospitalIntranetUrl(parsed, this.#privateHostMatcher)) {
       return 'intranet-only'
-    }
-    // 非院内网 / 非回环外部目标受部署出口策略约束（且防御公网地址冒充院内端点）
-    if (isPrivateOrNonPublicIp(parsed.hostname)) {
-      // 链路本地 / 元数据 / 保留段交由 SSRF 守卫拦截，不视为可放行院内目标
-      return input.endpointSource === 'on-prem-llm' ? 'external-llm' : 'remote-distribution'
     }
     return input.endpointSource === 'on-prem-llm' ? 'external-llm' : 'remote-distribution'
   }

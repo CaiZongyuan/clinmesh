@@ -482,7 +482,10 @@ export const confirmIntegrationAssessmentResponseSchema = commandResponseSchema(
 )
 export type ConfirmIntegrationAssessmentResponse = z.infer<typeof confirmIntegrationAssessmentResponseSchema>
 
-const SENSITIVE_QUERY_KEY_PATTERN = /(?:^|[_.-])(token|secret|password|passwd|pwd|api[_-]?key|access[_-]?key|auth|authorization|cookie|session|credential|signature|sig)(?:$|[_.-])/i
+export const SENSITIVE_QUERY_KEY_PATTERN = /(?:^|[_.-])(token|secret|password|passwd|pwd|api[_-]?key|access[_-]?key|auth|authorization|cookie|session|credential|signature|sig)(?:$|[_.-])/i
+export const READ_ONLY_QUERY_KEY_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/
+export const MAX_READ_ONLY_QUERY_PARAMS = 16
+export const MAX_READ_ONLY_QUERY_VALUE_LENGTH = 256
 
 function isSafeReadOnlySubpath(rawPath: string): boolean {
   if (rawPath.length === 0) return true
@@ -505,8 +508,8 @@ export const probeIntegrationEndpointInputSchema = z.object({
   endpoint: nonBlankStringSchema.max(512),
   readOnlyPath: z.string().trim().max(256).optional(),
   readOnlyQuery: z.record(
-    z.string().trim().regex(/^[A-Za-z0-9_.-]{1,64}$/, '只读查询参数名仅允许字母、数字与 _ . -'),
-    z.string().max(256),
+    z.string().trim().regex(READ_ONLY_QUERY_KEY_PATTERN, '只读查询参数名仅允许字母、数字与 _ . -'),
+    z.string().max(MAX_READ_ONLY_QUERY_VALUE_LENGTH),
   ).optional(),
   method: integrationProbeMethodSchema.default('GET'),
   portKey: capabilityPortKeySchema.optional(),
@@ -522,11 +525,11 @@ export const probeIntegrationEndpointInputSchema = z.object({
   }
   if (input.readOnlyQuery !== undefined) {
     const keys = Object.keys(input.readOnlyQuery)
-    if (keys.length > 16) {
+    if (keys.length > MAX_READ_ONLY_QUERY_PARAMS) {
       context.addIssue({
         code: 'custom',
         path: ['readOnlyQuery'],
-        message: 'readOnlyQuery 最多包含 16 个查询参数',
+        message: `readOnlyQuery 最多包含 ${MAX_READ_ONLY_QUERY_PARAMS} 个查询参数`,
       })
     }
     for (const key of keys) {

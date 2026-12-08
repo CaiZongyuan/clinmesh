@@ -31,9 +31,11 @@ import {
   restoreDatabase,
 } from '../src/infrastructure/sqlite/database.ts'
 import {
+  DIAGNOSTIC_REPORT_FEED_PORT,
   INBOUND_DEAD_LETTER_BLOB_PREFIX,
   InboundMessageProcessingError,
   InboundReliabilityError,
+  PATIENT_ENCOUNTER_FEED_PORT,
   WorkspaceRepository,
   assertInboundPipelinePortKey,
   buildDeadLetterBlobKey,
@@ -1454,5 +1456,322 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
     // Final check: ZERO raw sentinel in all accumulated logs & telemetry
     expect(JSON.stringify(capturedLogs)).not.toContain(rawSentinel)
     expect(JSON.stringify(capturedTelemetry)).not.toContain(rawSentinel)
+  }, 30_000)
+
+  it('prevents PII and raw error message leakage, recovers fetchById exceptions from retrying to open, enforces retry/backfill concurrency 409, honors autoBackfillGaps=false, and blocks agent actors and inactive runs', async () => {
+    const dir = await makeTempDir('clinmesh-w2-11-hardening-')
+    let currentNow = new Date('2026-12-08T10:00:00.000Z')
+    const { suite, dataDir, runtimePromise } = createSliceRuntimeWithReferenceAdapters({
+      dir,
+      now: () => currentNow,
+      retentionDays: 30,
+    })
+    const runtime = await runtimePromise
+    closeFns.push(() => runtime.close())
+    const adminCookie = await signIn(runtime)
+    const adminSession = await runtime.identity.resolveSessionContext(new Headers({ cookie: adminCookie }))
+    const blobStore = new LocalFsBlobStore(join(dataDir, 'blobs'))
+
+    const capturedLogs: Array<Readonly<Record<string, unknown>>> = []
+    const capturedTelemetry: InboundReliabilityTelemetryEvent[] = []
+    runtime.inboundReliability.setLogger({
+      info: entry => capturedLogs.push(entry),
+      warn: entry => capturedLogs.push(entry),
+      error: entry => capturedLogs.push(entry),
+    })
+    runtime.inboundReliability.setTelemetryObserver(event => capturedTelemetry.push(event))
+
+    // 1. patient-encounter-feed without sourceMessageId uses sha256 prefix, NEVER externalPatientId PII
+    const sensitivePatientId = 'SENSITIVE-EXT-PID-99887766'
+    runtime.inboundReliability.registerMessageHandler('patient-encounter-feed', () => ({
+      outcome: 'dead-letter',
+      failureKind: 'patient-unmatched',
+      failureSummary: '患者未命中主索引',
+    }), { sourceSystem: 'his-pii-guard' })
+
+    const rawEncounterPayload = JSON.stringify({
+      sourceSystem: 'his-pii-guard',
+      eventType: 'encounter-admitted',
+      externalPatientId: sensitivePatientId,
+      externalEncounterId: 'EXT-ENC-PII-001',
+      patientName: '张敏',
+      gender: 'female',
+      birthDate: '1988-02-02',
+      departmentCode: 'CARDIO',
+      departmentName: '心内科',
+      encounterClass: 'outpatient',
+      admittedAt: '2026-12-08T10:00:00.000Z',
+    })
+    const piiIngest = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: 'his-pii-guard',
+      rawPayload: rawEncounterPayload,
+    })
+    expect(piiIngest.outcome).toBe('dead-lettered')
+    expect(piiIngest.deadLetter?.sourceMessageId).toMatch(/^patient-encounter:sha256:[a-f0-9]{16}$/)
+    expect(piiIngest.deadLetter?.sourceMessageId).not.toContain(sensitivePatientId)
+    expect(JSON.stringify(capturedLogs)).not.toContain(sensitivePatientId)
+    expect(JSON.stringify(capturedTelemetry)).not.toContain(sensitivePatientId)
+
+    // 2. autoBackfillGaps: false in pollSource skips BOTH primary and ingestRawMessage secondary backfill
+    const encounterPort = runtime.moduleHost.ports.resolve(PATIENT_ENCOUNTER_FEED_PORT)
+    let encounterPullCalls = 0
+    const origEncounterPull = encounterPort.pullEvents.bind(encounterPort)
+    encounterPort.pullEvents = async (arg) => {
+      encounterPullCalls += 1
+      return origEncounterPull(arg)
+    }
+    runtime.inboundReliability.registerMessageHandler('patient-encounter-feed', () => ({
+      outcome: 'accepted',
+    }), { sourceSystem: 'his-no-backfill' })
+
+    // Seed sequence 1, then emit sequence 2 & 3, poll with afterSequence=1 returning ONLY seq 3 to simulate a gap
+    suite.patientEncounterFeed.emitEvent({
+      sourceSystem: 'his-no-backfill',
+      sourceId: 'EXT-ENC-NB-1',
+      payload: {
+        sourceSystem: 'his-no-backfill',
+        eventType: 'encounter-admitted',
+        externalPatientId: 'EXT-NB-1',
+        externalEncounterId: 'EXT-ENC-NB-1',
+        patientName: '合成患者甲',
+        gender: 'male',
+        birthDate: '1980-01-01',
+        departmentCode: 'CARDIO',
+        departmentName: '心内科',
+        encounterClass: 'outpatient',
+        admittedAt: '2026-12-08T10:00:00.000Z',
+      },
+    })
+    const pollInitial = await runtime.inboundReliability.pollSource({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: 'his-no-backfill',
+      autoBackfillGaps: false,
+    })
+    expect(pollInitial.processedCount).toBe(1)
+    expect(encounterPullCalls).toBe(1)
+
+    // Emit seq 2 and seq 3; mock pullEvents once to return only seq 3 (gap at seq 2)
+    suite.patientEncounterFeed.emitEvent({
+      sourceSystem: 'his-no-backfill',
+      sourceId: 'EXT-ENC-NB-2',
+      payload: {
+        sourceSystem: 'his-no-backfill',
+        eventType: 'encounter-admitted',
+        externalPatientId: 'EXT-NB-2',
+        externalEncounterId: 'EXT-ENC-NB-2',
+        patientName: '合成患者乙',
+        gender: 'female',
+        birthDate: '1981-01-01',
+        departmentCode: 'CARDIO',
+        departmentName: '心内科',
+        encounterClass: 'outpatient',
+        admittedAt: '2026-12-08T10:01:00.000Z',
+      },
+    })
+    const seq3Emitted = suite.patientEncounterFeed.emitEvent({
+      sourceSystem: 'his-no-backfill',
+      sourceId: 'EXT-ENC-NB-3',
+      payload: {
+        sourceSystem: 'his-no-backfill',
+        eventType: 'encounter-admitted',
+        externalPatientId: 'EXT-NB-3',
+        externalEncounterId: 'EXT-ENC-NB-3',
+        patientName: '合成患者丙',
+        gender: 'female',
+        birthDate: '1982-01-01',
+        departmentCode: 'CARDIO',
+        departmentName: '心内科',
+        encounterClass: 'outpatient',
+        admittedAt: '2026-12-08T10:02:00.000Z',
+      },
+    })
+    let gapPollPullCount = 0
+    encounterPort.pullEvents = async () => {
+      gapPollPullCount += 1
+      return {
+        status: 'ready',
+        provider: 'external-adapter',
+        sourceSystem: 'his-no-backfill',
+        events: [seq3Emitted],
+        hasMore: false,
+        latestSequence: seq3Emitted.sequence,
+      }
+    }
+    const pollNoBackfill = await runtime.inboundReliability.pollSource({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: 'his-no-backfill',
+      autoBackfillGaps: false,
+    })
+    expect(pollNoBackfill.gapDetected).toBe(true)
+    expect(pollNoBackfill.backfillTriggered).toBe(false)
+    expect(pollNoBackfill.processedCount).toBe(1)
+    // Only the initial pullEvents occurred; ZERO secondary backfill pullEvents inside ingestRawMessage!
+    expect(gapPollPullCount).toBe(1)
+
+    // 3. Unknown exception in backfill NEVER leaks raw error.message
+    const secretBackfillErr = 'SECRET_SQL_OR_PATIENT_DATA_MUST_NOT_LEAK'
+    encounterPort.pullEvents = async () => {
+      throw new TypeError(secretBackfillErr)
+    }
+    const failedBackfill = await runtime.inboundReliability.triggerBackfill({
+      context: adminSession.actor,
+      portKey: 'patient-encounter-feed',
+      sourceSystem: 'his-no-backfill',
+      idempotencyKey: randomUUID(),
+    })
+    expect(failedBackfill.data.outcome).toBe('failed')
+    expect(failedBackfill.data.errorSummary).toContain('TypeError')
+    expect(failedBackfill.data.errorSummary).not.toContain(secretBackfillErr)
+    expect(failedBackfill.data.cursor.lastErrorSummary).not.toContain(secretBackfillErr)
+
+    // 4. retryDeadLetter: fetchById throwing rolls back to 'open' (never stuck 'retrying'), increments attemptCount, extends retainUntil, and rejects concurrent retry with 409
+    const reportPort = runtime.moduleHost.ports.resolve(DIAGNOSTIC_REPORT_FEED_PORT)
+    const secretFetchErr = 'SECRET_UPSTREAM_AUTH_HEADER_LEAK'
+    let releaseFirstFetch!: () => void
+    let firstFetchStarted!: () => void
+    const firstFetchStartedPromise = new Promise<void>((resolveStarted) => {
+      firstFetchStarted = resolveStarted
+    })
+    const firstFetchGate = new Promise<void>((resolveGate) => {
+      releaseFirstFetch = resolveGate
+    })
+    let fetchAttempt = 0
+    reportPort.fetchById = async () => {
+      fetchAttempt += 1
+      if (fetchAttempt === 1) {
+        firstFetchStarted()
+        await firstFetchGate
+      }
+      throw new RangeError(secretFetchErr)
+    }
+
+    const dlThrowing = await runtime.inboundReliability.enqueueDeadLetter({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'lis-throw-test',
+      sourceMessageId: 'RPT-THROW-1',
+      failureKind: 'handler-error',
+      failureSummary: '初始处理异常',
+      rawPayload: '{"placeholder":true}',
+    })
+    const initialRetainUntil = dlThrowing.record.retainUntil
+    await blobStore.delete(dlThrowing.record.payloadBlobRef!)
+
+    // Advance time so retainUntil extension is strictly observable
+    currentNow = new Date('2026-12-09T10:00:00.000Z')
+
+    // Start first retry (pauses inside fetchById while row is claimed as 'retrying')
+    const firstRetryPromise = runtime.inboundReliability.retryDeadLetter({
+      context: adminSession.actor,
+      deadLetterId: dlThrowing.record.deadLetterId,
+      idempotencyKey: randomUUID(),
+    })
+    await firstFetchStartedPromise
+
+    // Second concurrent retry MUST fail with 409 DEAD_LETTER_RETRY_IN_PROGRESS
+    let concurrentRetryErr: unknown
+    try {
+      await runtime.inboundReliability.retryDeadLetter({
+        context: adminSession.actor,
+        deadLetterId: dlThrowing.record.deadLetterId,
+        idempotencyKey: randomUUID(),
+      })
+    } catch (error) {
+      concurrentRetryErr = error
+    }
+    expect(concurrentRetryErr).toBeInstanceOf(InboundReliabilityError)
+    expect((concurrentRetryErr as InboundReliabilityError).status).toBe(409)
+    expect((concurrentRetryErr as InboundReliabilityError).code).toBe('DEAD_LETTER_RETRY_IN_PROGRESS')
+
+    // Release first fetchById -> throws RangeError -> retryDeadLetter commits requeued ('open'), attemptCount=2, retainUntil extended, zero raw message leak!
+    releaseFirstFetch()
+    const requeuedResp = await firstRetryPromise
+    expect(requeuedResp.data.outcome).toBe('requeued')
+    expect(requeuedResp.data.deadLetter.status).toBe('open')
+    expect(requeuedResp.data.deadLetter.attemptCount).toBe(2)
+    expect(Date.parse(requeuedResp.data.deadLetter.retainUntil)).toBeGreaterThan(Date.parse(initialRetainUntil))
+    expect(requeuedResp.data.failureSummary).toContain('RangeError')
+    expect(requeuedResp.data.failureSummary).not.toContain(secretFetchErr)
+
+    // 5. Concurrent triggerBackfill for same (workspaceId, epoch, portKey, sourceSystem) rejects with 409 BACKFILL_ALREADY_IN_PROGRESS
+    let releaseBackfill!: () => void
+    let backfillStarted!: () => void
+    const backfillStartedPromise = new Promise<void>((r) => { backfillStarted = r })
+    const backfillGate = new Promise<void>((r) => { releaseBackfill = r })
+    encounterPort.pullEvents = async () => {
+      backfillStarted()
+      await backfillGate
+      return {
+        status: 'ready',
+        provider: 'external-adapter',
+        sourceSystem: 'his-no-backfill',
+        events: [],
+        hasMore: false,
+      }
+    }
+    const firstBackfillPromise = runtime.inboundReliability.triggerBackfill({
+      context: adminSession.actor,
+      portKey: 'patient-encounter-feed',
+      sourceSystem: 'his-no-backfill',
+      idempotencyKey: randomUUID(),
+    })
+    await backfillStartedPromise
+    let concurrentBackfillErr: unknown
+    try {
+      await runtime.inboundReliability.triggerBackfill({
+        context: adminSession.actor,
+        portKey: 'patient-encounter-feed',
+        sourceSystem: 'his-no-backfill',
+        idempotencyKey: randomUUID(),
+      })
+    } catch (error) {
+      concurrentBackfillErr = error
+    }
+    expect(concurrentBackfillErr).toBeInstanceOf(InboundReliabilityError)
+    expect((concurrentBackfillErr as InboundReliabilityError).status).toBe(409)
+    expect((concurrentBackfillErr as InboundReliabilityError).code).toBe('BACKFILL_ALREADY_IN_PROGRESS')
+    releaseBackfill()
+    await firstBackfillPromise
+
+    // 6. Agent actor kind is explicitly rejected on triggerBackfill & retryDeadLetter
+    await expect(runtime.inboundReliability.triggerBackfill({
+      context: { ...adminSession.actor, actorKind: 'agent', agentGrantId: 'grant-synthetic-agent' },
+      portKey: 'patient-encounter-feed',
+      sourceSystem: 'his-no-backfill',
+      idempotencyKey: randomUUID(),
+    })).rejects.toMatchObject({ code: 'OPERATION_IDENTITY_NOT_ALLOWED', status: 403 })
+
+    await expect(runtime.inboundReliability.retryDeadLetter({
+      context: { ...adminSession.actor, actorKind: 'agent', agentGrantId: 'grant-synthetic-agent' },
+      deadLetterId: dlThrowing.record.deadLetterId,
+      idempotencyKey: randomUUID(),
+    })).rejects.toMatchObject({ code: 'OPERATION_IDENTITY_NOT_ALLOWED', status: 403 })
+
+    // 7. listSources aggregates pending dead letters via LEFT JOIN GROUP BY cleanly
+    const listedSources = runtime.inboundReliability.listSources(
+      { workspaceId: 'workspace-demo', epoch: 'epoch-1' },
+    )
+    expect(listedSources.items.length).toBeGreaterThanOrEqual(1)
+
+    // 8. Inactive scenario run fails fast BEFORE mutating dead-letter status or calling external ports
+    const inactiveActor = { ...adminSession.actor, scenarioRunId: 'scenario-run-nonexistent' }
+    await expect(runtime.inboundReliability.retryDeadLetter({
+      context: inactiveActor,
+      deadLetterId: dlThrowing.record.deadLetterId,
+      idempotencyKey: randomUUID(),
+    })).rejects.toThrow(/not active/i)
+    expect(runtime.inboundReliability.getDeadLetter({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      deadLetterId: dlThrowing.record.deadLetterId,
+    })?.status).toBe('open')
   }, 30_000)
 })

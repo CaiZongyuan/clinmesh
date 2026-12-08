@@ -182,20 +182,22 @@
 
 ### 服务端端点白名单配置
 
-只读探测命令绝不接受任意未登记 URL，所有允许探测的端点必须在服务端环境变量或运行时配置中显式登记（支持 `<url>` 或 `<endpointId>=<url>` 逗号分隔，禁止在 URL 中内嵌用户名或口令）：
+只读探测命令绝不接受任意未登记 URL，所有允许探测的端点必须在服务端环境变量或运行时配置中显式登记（支持 `<url>` 或 `<endpointId>=<url>` 逗号分隔，禁止在 URL 中内嵌用户名或口令，并在解析启动时同步拒绝云元数据主机与链路本地／CGNAT／组播／未指定禁址）。若登记的院内端点使用**院内私网域名（FQDN，非 IP 字面量，例如 `lis.hosp.internal`）**，必须同时将该域名（或 `*.hosp.internal` / 精确 `host:port`）登记于 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS`，以便 SSRF 守卫将其与公网域名 DNS 重绑定区分开，并在 `live` 默认部署策略下识别为院内网（`intranet-only`）：
 
 ```dotenv
 CLINMESH_INTEGRATION_PROBE_ENDPOINTS=his-fhir=http://10.10.0.10:8080/fhir,lis-health=https://lis.hosp.internal/health
+# 院内私网 FQDN（非 IP 字面量）须同步登记于私网主机白名单
+CLINMESH_LLM_ALLOW_PRIVATE_HOSTS=lis.hosp.internal,*.hosp.internal
 # 也可复用已登记的院内推理端点白名单
 CLINMESH_ON_PREM_LLM_ENDPOINTS=http://10.10.0.20:8000/v1
 ```
 
 ### 双重拦截与零泄露边界
 
-1. **严格只读方法与窄入参**：仅允许 `GET` 与 `HEAD`，禁止请求体、禁止自定义敏感头、禁止路径穿越（`..`）以及携带 `token` / `secret` / `password` / `api_key` 等敏感键名的查询参数。
-2. **端点白名单与重定向防逃逸**：请求目标及每一跳 `301`/`302`/`303`/`307`/`308` 重定向目标（上限 3 跳）都必须命中服务端已登记白名单，且禁止访问云元数据与链路本地地址（`169.254.0.0/16`、`fe80::/10` 等）及公网域名 DNS 重绑定至私网地址；违规返回 `403 PROBE_ENDPOINT_NOT_ALLOWLISTED`、`403 PROBE_REDIRECT_NOT_ALLOWLISTED` 或 `403 PROBE_SSRF_BLOCKED`。
-3. **部署策略双重约束**：访问院内私网／回环白名单端点在真实世界（`live`）默认关闭外发策略时仍可正常探测；访问院外公网目标或标记了策略门的端点须经 `DeploymentPolicy` 放行，否则确定性拒绝并返回 `403 DEPLOYMENT_POLICY_DISABLED`。
-4. **零正文与零凭据落盘**：探测收到响应头后立即取消响应体流，仅将可达性、状态码、延迟、白名单非敏感头（`content-type`、`server`、`date`、`allow`、`cache-control`、`etag` 存在标记、`fhirVersion`）、时钟偏差推算值与非敏感能力标签写入评估清单草稿，不保留响应正文与任何凭据。
+1. **严格只读方法与窄入参**：仅允许 `GET` 与 `HEAD`，禁止请求体、禁止自定义敏感头、禁止路径穿越（`..`）以及在 `readOnlyQuery` 或显式端点 URL 查询串中携带 `token` / `secret` / `password` / `api_key` / `sig` 等敏感键名参数（参数数量与长度受统一上限约束）。
+2. **端点白名单、位运算 SSRF 守卫与重定向防逃逸**：请求目标及每一跳 `301`/`302`/`303`/`307`/`308` 重定向目标（上限 3 跳，跨全部跳共享同一个总 `timeoutMs` 预算）都必须命中服务端已登记白名单；共享位运算 IP 守卫无条件拦截云元数据、链路本地、CGNAT、组播与未指定地址（含 `169.254.0.0/16`、`0.0.0.0/8`、`100.64.0.0/10`、`::/128`、`fe80::/10`、`fec0::/10`、`ff00::/8` 及 `::ffff:0:0/96`、`::0:0/96`、`64:ff9b::/96`、`2002::/16` 等全部内嵌 IPv4 映射形式）以及未列入 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS` 的域名解析至私网地址；违规返回 `403 PROBE_ENDPOINT_NOT_ALLOWLISTED`、`403 PROBE_REDIRECT_NOT_ALLOWLISTED` 或 `403 PROBE_SSRF_BLOCKED`。
+3. **部署策略双重约束**：访问院内 RFC1918／ULA IP、回环地址或已登记在 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS` 中的院内域名端点在真实世界（`live`）默认关闭外发策略时仍可正常探测；访问院外公网目标或标记了策略门的端点须经 `DeploymentPolicy` 放行，否则确定性拒绝并返回 `403 DEPLOYMENT_POLICY_DISABLED`。
+4. **零正文、零查询串与零凭据落盘**：探测收到响应头后立即取消响应体流，落盘与响应中的 `endpointUrl` 一律剥离查询串（仅保留 `origin + pathname`），仅将可达性、状态码、延迟、白名单非敏感头（`content-type`、`server`、`date`、`allow`、`cache-control`、`etag` 存在标记、`fhirVersion`）、时钟偏差推算值与非敏感能力标签写入评估清单草稿，不保留响应正文、重定向查询参数与任何凭据。
 
 ## 5. 目录操作与 CLI 工作流
 

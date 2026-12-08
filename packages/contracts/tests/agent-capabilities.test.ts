@@ -56,9 +56,6 @@ const AUTONOMOUS_NON_DRAFT_WRITE_ALLOWLIST: Readonly<Record<string, readonly str
     'admin.pci-case.prepare',
     'inpatient.pci-data.prepare',
   ],
-  outpatientDirectIntake: [
-    'outpatient.case.direct-intake',
-  ],
   // 内核入站可靠性幂等恢复命令（仅限管理员或白名单系统主体，不含丢弃高危写）。
   inboundReliabilityRecovery: [
     'inbound.backfill.trigger',
@@ -213,7 +210,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       expect(classifyHisOperationPermission(op), id).toBe('confirm')
     }
 
-    // Human-only no-agent-grant governance operations MUST be hard-blacklisted ('deny')
+    // Human-only / no-agent-grant operations MUST be hard-blacklisted ('deny')
     // and completely excluded from built-in assistant manifests and external Grants (including sandbox evaluation).
     const humanOnlyBlacklistedHighRiskIds = [
       'catalog.concept-mappings.approve',
@@ -225,17 +222,34 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     const humanOnlyBlacklistedWriteIds = [
       'admin.integration-assessment.confirm',
     ] as const
+    const humanOrSystemNoAgentGrantWriteIds = [
+      'outpatient.case.direct-intake',
+    ] as const
     const allHumanOnlyBlacklistedIds = [
       ...humanOnlyBlacklistedHighRiskIds,
       ...humanOnlyBlacklistedWriteIds,
+      ...humanOrSystemNoAgentGrantWriteIds,
     ] as const
     expect([...HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS].toSorted()).toEqual(
       [...allHumanOnlyBlacklistedIds].toSorted(),
     )
+    const governanceBlacklistRule = AGENT_HARD_BLACKLIST_RULES.find(
+      rule => rule.id === 'deny.human-only-governance',
+    )
+    expect(governanceBlacklistRule).toBeDefined()
+    for (const id of HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS) {
+      expect(governanceBlacklistRule!.pattern).toContain(id)
+    }
+
     const adminManifest = buildRoleAgentCapabilitiesManifest('administrator')
     const adminManifestOpIds = new Set([
       ...adminManifest.confirmationOperations.map(item => item.operationId),
       ...adminManifest.sampleDefaultAllowedOperations.map(item => item.operationId),
+    ])
+    const doctorManifest = buildRoleAgentCapabilitiesManifest('outpatient-doctor')
+    const doctorManifestOpIds = new Set([
+      ...doctorManifest.confirmationOperations.map(item => item.operationId),
+      ...doctorManifest.sampleDefaultAllowedOperations.map(item => item.operationId),
     ])
     expect(adminManifest.counts.blacklistedOperations).toBeGreaterThanOrEqual(allHumanOnlyBlacklistedIds.length)
     for (const id of humanOnlyBlacklistedHighRiskIds) {
@@ -253,6 +267,14 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       expect(isHardBlacklistedHisOperation(op), id).toBe(true)
       expect(classifyHisOperationPermission(op), id).toBe('deny')
       expect(adminManifestOpIds.has(id), `${id} must not be exposed in administrator assistant manifest`).toBe(false)
+    }
+    for (const id of humanOrSystemNoAgentGrantWriteIds) {
+      const op = getHisOperation(id)
+      expect(op.risk, id).toBe('write')
+      expect(op.identities, id).toEqual(['human', 'system'])
+      expect(isHardBlacklistedHisOperation(op), id).toBe(true)
+      expect(classifyHisOperationPermission(op), id).toBe('deny')
+      expect(doctorManifestOpIds.has(id), `${id} must not be exposed in doctor assistant manifest`).toBe(false)
     }
 
     // Old ghost IDs must never exist in catalog

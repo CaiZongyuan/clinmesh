@@ -9,6 +9,7 @@ import type {
 } from '@clinmesh/contracts/narrow-ports'
 import type {
   ActorContext,
+  CapabilityScope,
   ClinicalRequestContextRepository,
   CommandEffect,
   CommandTransaction,
@@ -42,6 +43,7 @@ export type DiagnosticsPaymentGateRunner = <T>(
 ) => Promise<T>
 
 export interface DiagnosticsPaymentGateOptions {
+  readonly capabilityScope?: CapabilityScope | undefined
   readonly effectivePaymentGatePolicy: PaymentGatePolicy
   readonly getBilling: () => BillingInvestigationPort | undefined
   readonly getPaymentGatePolicyPort: () => PaymentGatePolicyPort | undefined
@@ -54,9 +56,11 @@ export interface DiagnosticsPaymentGateOptions {
  * - `billing` 启用时委托给 `BillingInvestigationPort`（`required` 走本地预付费，
  *   `external`/`waived` 由 `billing` 写无收费项放行记录并直接入队受理）；
  * - `billing` 关闭时绝不写收费表，不要求本院门诊价目，也不向 DTO 输出内置缴费状态；
- *   通过 `payment-gate-policy` 窄端口或装配生效策略判定放行或 fail-closed 拦截。
+ *   当 `capabilityScope === 'specialist-lite'` 或 `effectivePaymentGatePolicy === 'waived'` 时直接短路放行，
+ *   绝不调用外部 `payment-gate-policy` 端口；其余场景经 `payment-gate-policy` 窄端口或装配策略判定放行或 fail-closed 拦截。
  */
 export class DiagnosticsPaymentGate implements BillingInvestigationPort {
+  readonly #capabilityScope: CapabilityScope
   readonly #effectivePaymentGatePolicy: PaymentGatePolicy
   readonly #getBilling: () => BillingInvestigationPort | undefined
   readonly #getPaymentGatePolicyPort: () => PaymentGatePolicyPort | undefined
@@ -65,6 +69,7 @@ export class DiagnosticsPaymentGate implements BillingInvestigationPort {
   readonly #decisionStorage = new AsyncLocalStorage<EvaluatedPaymentGateDecision>()
 
   constructor(options: DiagnosticsPaymentGateOptions) {
+    this.#capabilityScope = options.capabilityScope ?? 'full-hospital'
     this.#effectivePaymentGatePolicy = options.effectivePaymentGatePolicy
     this.#getBilling = options.getBilling
     this.#getPaymentGatePolicyPort = options.getPaymentGatePolicyPort
@@ -244,6 +249,26 @@ export class DiagnosticsPaymentGate implements BillingInvestigationPort {
     return admissionId !== undefined && admissionId !== null
   }
 
+  #shouldShortCircuitExternalPaymentGate(): boolean {
+    return this.#capabilityScope === 'specialist-lite'
+      || this.#effectivePaymentGatePolicy === 'waived'
+  }
+
+  #shortCircuitDecision(): EvaluatedPaymentGateDecision {
+    if (this.#effectivePaymentGatePolicy === 'waived') {
+      return {
+        allowed: true,
+        policy: 'waived',
+        reasonZh: '收费门禁策略为 waived（免收），直接放行',
+      }
+    }
+    return {
+      allowed: true,
+      policy: 'external',
+      reasonZh: '专科轻切面（specialist-lite）不查询外部收费门禁，直接放行',
+    }
+  }
+
   #evaluateAssemblyPolicy(): EvaluatedPaymentGateDecision {
     if (this.#effectivePaymentGatePolicy === 'external') {
       return {
@@ -269,6 +294,9 @@ export class DiagnosticsPaymentGate implements BillingInvestigationPort {
   #resolveSyncDecision(): EvaluatedPaymentGateDecision {
     const stored = this.#decisionStorage.getStore()
     if (stored !== undefined) return stored
+    if (this.#shouldShortCircuitExternalPaymentGate()) {
+      return this.#shortCircuitDecision()
+    }
     const port = this.#getPaymentGatePolicyPort()
     if (port === undefined || port.provider === 'unconnected') {
       return this.#evaluateAssemblyPolicy()
@@ -283,6 +311,9 @@ export class DiagnosticsPaymentGate implements BillingInvestigationPort {
   async #evaluateAsyncDecision(
     target: DiagnosticsPaymentGateRunTarget,
   ): Promise<EvaluatedPaymentGateDecision> {
+    if (this.#shouldShortCircuitExternalPaymentGate()) {
+      return this.#shortCircuitDecision()
+    }
     const port = this.#getPaymentGatePolicyPort()
     if (port === undefined || port.provider === 'unconnected') {
       return this.#evaluateAssemblyPolicy()

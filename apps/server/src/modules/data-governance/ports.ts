@@ -290,7 +290,7 @@ export interface DataGovernancePort {
     readonly epoch?: string | undefined
   }): CapabilityMatrixResponse
   setPortSyncStatusProvider?(
-    provider: ((scope?: { readonly workspaceId: string; readonly epoch: string }) => Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>) | undefined,
+    provider: ((scope: { readonly workspaceId: string; readonly epoch: string }) => Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>) | undefined,
   ): void
   getDeploymentPolicy(): DeploymentPolicyResponse
   updateDeploymentPolicy(

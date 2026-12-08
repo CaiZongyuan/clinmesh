@@ -1028,8 +1028,8 @@ export interface OutpatientMedicationConclusionEvaluation {
 
 /**
  * 用药结论端口（由门诊模块定义）：
- * - W2 内置提供方覆盖“本院处方或无需用药”（药房关闭时无待发草稿且不强制阻断完诊）；
- * - 预留 W3 扩展点（`OUTPATIENT_MEDICATION_CONCLUSION_EXTENSION_PORT`），用于注入“已签批的外部临床指令”。
+ * - 内置提供方覆盖“本院处方或无需用药”（药房关闭时无待发草稿且不强制阻断完诊）；
+ * - 预留扩展点（`OUTPATIENT_MEDICATION_CONCLUSION_EXTENSION_PORT`），用于注入“已签批的外部临床指令”。
  */
 export interface OutpatientMedicationConclusionPort {
   evaluate(context: ActorContext, caseId: string): OutpatientMedicationConclusionEvaluation
@@ -1055,8 +1055,8 @@ export interface OutpatientReportClosureEvaluation {
 
 /**
  * 报告闭环扩展点端口（由门诊模块定义）：
- * - W2 内置提供方覆盖“报告已出且已阅”（检查检验模块关闭时默认放行）；
- * - 预留 W4 扩展点（`OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT`），用于注入“在途且已建检查结果闭环任务”。
+ * - 内置提供方覆盖“报告已出且已阅”（检查检验模块关闭时默认放行）；
+ * - 预留扩展点（`OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT`），用于注入“在途且已建检查结果闭环任务”。
  */
 export interface OutpatientReportClosurePort {
   evaluate(context: ActorContext, caseId: string): OutpatientReportClosureEvaluation
@@ -1075,7 +1075,7 @@ export const OUTPATIENT_MEDICATION_CONCLUSION_PORT = createPortToken<OutpatientM
   'outpatient.medication-conclusion',
   {
     owner: 'outpatient',
-    description: '门诊完诊用药结论判断端口（W2 内置本院处方/无需用药，预留 W3 外部签批指令扩展）',
+    description: '门诊完诊用药结论判断端口（内置本院处方/无需用药，预留外部签批指令扩展点）',
   },
 )
 
@@ -1083,7 +1083,7 @@ export const OUTPATIENT_MEDICATION_CONCLUSION_EXTENSION_PORT = createPortToken<O
   'outpatient.medication-conclusion.extension',
   {
     owner: 'outpatient',
-    description: '门诊用药结论扩展提供方端口（W3 外部已签批指令注入点）',
+    description: '门诊用药结论扩展提供方端口（外部已签批指令注入点）',
   },
 )
 
@@ -1091,7 +1091,7 @@ export const OUTPATIENT_REPORT_CLOSURE_PORT = createPortToken<OutpatientReportCl
   'outpatient.report-closure',
   {
     owner: 'outpatient',
-    description: '门诊完诊报告闭环判断端口（W2 内置报告已出且已阅，预留 W4 检查结果闭环任务扩展）',
+    description: '门诊完诊报告闭环判断端口（内置报告已出且已阅，预留在途检查结果闭环任务扩展点）',
   },
 )
 
@@ -1099,7 +1099,7 @@ export const OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT = createPortToken<Outpatie
   'outpatient.report-closure.extension',
   {
     owner: 'outpatient',
-    description: '门诊报告闭环扩展提供方端口（W4 在途检查闭环任务注入点）',
+    description: '门诊报告闭环扩展提供方端口（在途检查闭环任务注入点）',
   },
 )
 

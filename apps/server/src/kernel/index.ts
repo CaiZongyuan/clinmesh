@@ -315,6 +315,38 @@ export {
 } from './runtime-assembly.ts'
 
 export {
+  ALWAYS_BLOCKED_METADATA_HOSTS,
+  compileAllowlist,
+  createPrivateHostAllowlistMatcher,
+  effectivePort,
+  extractEmbeddedIpv4FromIpv6,
+  hostnameMatchesRules,
+  ipMatchesRules,
+  ipv4Mask,
+  ipv6Mask,
+  isAlwaysBlockedMetadataHost,
+  isAlwaysForbiddenIp,
+  isAlwaysForbiddenIpv4,
+  isBlockedSpecialHostname,
+  isIpv4InCidr,
+  isLoopbackHost,
+  isPrivateOrNonPublicIp,
+  isPrivateOrNonPublicIpv4,
+  isRfc1918OrUlaPrivateIp,
+  parseAllowPrivateHostsEnv,
+  parseIpv4ToUint32,
+  parseIpv6ToBigInt,
+  stripIpv6Brackets,
+  stripIpv6Zone,
+  uint32ToIpv4String,
+  type AllowlistRule,
+  type ParsedHostRule,
+  type ParsedIpv4Cidr,
+  type ParsedIpv6Cidr,
+  type PrivateHostAllowlistMatcher,
+} from './ip-address-guard.ts'
+
+export {
   DEPLOYMENT_POLICY_LABELS_ZH,
   DEPLOYMENT_POLICY_PORT,
   DeploymentPolicyError,

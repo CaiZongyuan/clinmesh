@@ -3988,6 +3988,7 @@ export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new 
   'catalog.concept-mappings.deprecate',
   'identity.staff-account.create',
   'inbound.dead-letter.discard',
+  'outpatient.case.direct-intake',
 ])
 
 export function isHumanOnlyNoAgentGrantOperation(operationId: string): boolean {

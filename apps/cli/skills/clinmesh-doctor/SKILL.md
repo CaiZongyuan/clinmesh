@@ -23,7 +23,7 @@ clinmesh encounter consultation ask --input @question.json --idempotency-key <ke
 clinmesh encounter consultation retry-reply --input @reply-retry.json --idempotency-key <retry-intent-key>
 ```
 
-门诊直入接诊（`outpatient.case.direct-intake`，`risk: 'write'`，`identities: ['human', 'system']`）供授权门诊医生（`outpatient-doctor`）或受控入站数据流系统主体在单事务内创建免挂号费挂号记录（含受控 `intakeSource`）、`Encounter`、`Account`、初始任务、动态绑定目标责任执业角色（`targetPractitionerRoleId`）的医生任务、内核 `clinical_request_context` 与初始问诊记录，直接进入 `awaiting-doctor` 或 `first-visit` 状态且绝不写收费表。`intakeSource: "external-sync"` 仅允许系统主体调用（人类门诊医生提交返回 `403 ROLE_NOT_ALLOWED`）；`direct-intake.json` 合成示例：
+门诊直入接诊（`outpatient.case.direct-intake`，`risk: 'write'`，`identities: ['human', 'system']`）供授权门诊医生（`outpatient-doctor`）或受控入站数据流系统主体在单事务内创建免挂号费挂号记录（含受控 `intakeSource`）、`Encounter`、`Account`、初始任务、动态绑定目标责任执业角色（`targetPractitionerRoleId`）的医生任务、内核 `clinical_request_context` 与初始问诊记录，直接进入 `awaiting-doctor` 或 `first-visit` 状态且绝不写收费表。该操作禁止向任何外部 Agent Grant（含 `sandbox evaluation`）或内置临床助手开放（返回 `403 OPERATION_IDENTITY_NOT_ALLOWED`）；人类门诊医生仅可为本人岗位创建直入病例，指定他人 `targetPractitionerRoleId` 或提交 `intakeSource: "external-sync"` 均返回 `403 ROLE_NOT_ALLOWED`；`direct-intake.json` 合成示例：
 
 ```json
 {

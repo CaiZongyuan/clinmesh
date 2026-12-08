@@ -59,9 +59,11 @@ import {
 import type { CapabilityPortKey, CapabilitySyncStatus } from '@clinmesh/contracts/runtime-assembly'
 import type { BlobStorePort } from '@clinmesh/data-foundation/storage'
 import { CAPABILITY_PORT_TOKENS } from './capability-ports.ts'
+import { safeTelemetryErrorCode, safeTelemetryErrorType } from './telemetry-attributes.ts'
 import type { ClinMeshTelemetry } from './telemetry.ts'
 import {
   CommandConflictError,
+  WorkspaceRepository,
   createPortToken,
   resolveActorKind,
   type ActorContext,
@@ -80,10 +82,14 @@ export const DEFAULT_INBOUND_HEARTBEAT_INTERVAL_MS = 30_000
 export const DEFAULT_INBOUND_HEARTBEAT_GRACE_MULTIPLIER = 2
 const MS_PER_DAY = 24 * 60 * 60 * 1_000
 const MAX_FAILURE_SUMMARY_LENGTH = 400
+const MAX_INBOUND_SOURCES_LIST_LIMIT = 500
+const MAX_STATUS_ENTITY_WATERMARKS = 10_000
 
 export type InboundReliabilityErrorCode =
+  | 'BACKFILL_ALREADY_IN_PROGRESS'
   | 'DEAD_LETTER_ALREADY_CLOSED'
   | 'DEAD_LETTER_NOT_FOUND'
+  | 'DEAD_LETTER_RETRY_IN_PROGRESS'
   | 'INBOUND_PORT_NOT_SUPPORTED'
   | 'INBOUND_PORT_UNAVAILABLE'
   | 'INBOUND_SYSTEM_ACTOR_RESOLVER_UNAVAILABLE'
@@ -515,6 +521,7 @@ export interface IngestRawMessageInput {
   readonly occurredAt?: string | undefined
   readonly signatureInput?: Omit<InboundCallbackSignatureInput, 'sourceSystem' | 'rawBody'> | undefined
   readonly isBackfill?: boolean | undefined
+  readonly autoBackfillGaps?: boolean | undefined
   readonly advanceCursorOnFailure?: boolean | undefined
 }
 
@@ -614,7 +621,7 @@ export interface InboundReliabilityPort {
     filter?: InboundSourcesListInput,
   ): InboundSourcesListResponse
   getPortSyncStatuses(
-    scope?: { readonly workspaceId: string; readonly epoch: string } | undefined,
+    scope: { readonly workspaceId: string; readonly epoch: string },
   ): Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>
   checkHeartbeatsAndBackfill(input: {
     readonly workspaceId: string
@@ -711,6 +718,10 @@ const cursorRowSchema = z.object({
 })
 
 type CursorRow = z.infer<typeof cursorRowSchema>
+
+const cursorWithPendingCountRowSchema = cursorRowSchema.extend({
+  pending_dead_letter_count: z.number().int().nonnegative(),
+})
 
 const deadLetterRowSchema = z.object({
   workspace_id: z.string(),
@@ -858,6 +869,7 @@ function parseInboundObjectForPort(
   decoded: unknown,
   fallbackMeta: {
     readonly sourceSystem: string
+    readonly payloadSha256: string
     readonly sourceMessageId?: string | undefined
     readonly sourceSequence?: number | undefined
     readonly occurredAt?: string | undefined
@@ -891,7 +903,8 @@ function parseInboundObjectForPort(
       parsed: {
         kind: 'data-event',
         sourceSystem: res.data.sourceSystem,
-        messageId: fallbackMeta.sourceMessageId ?? `patient-encounter:${res.data.externalPatientId}:${fallbackMeta.sourceSequence ?? 'raw'}`,
+        // 绝不拼接外部患者号等 PII，缺省报文编号统一由载荷 SHA-256 前缀派生
+        messageId: fallbackMeta.sourceMessageId ?? `patient-encounter:sha256:${fallbackMeta.payloadSha256.slice(0, 16)}`,
         sequence: fallbackMeta.sourceSequence,
         occurredAt: fallbackMeta.occurredAt,
         payload: res.data,
@@ -1081,6 +1094,7 @@ function extractRawEnvelopeMetadata(raw: unknown): {
 
 export class InboundReliabilityService implements InboundReliabilityPort {
   readonly #database: ClinMeshDatabase
+  readonly #workspaces: WorkspaceRepository
   readonly #commands: CommandExecutor
   readonly #blobStore: BlobStorePort
   readonly #now: () => Date
@@ -1095,10 +1109,12 @@ export class InboundReliabilityService implements InboundReliabilityPort {
   readonly #handlersBySource = new Map<string, InboundMessageHandler<unknown>>()
   readonly #heartbeatIntervalsBySource = new Map<string, number>()
   readonly #statusEntityWatermarks = new Map<string, number>()
-  readonly #inFlightBlobKeys = new Set<string>()
+  readonly #inFlightBlobRefCounts = new Map<string, number>()
+  readonly #inFlightBackfills = new Set<string>()
 
   constructor(options: InboundReliabilityServiceOptions) {
     this.#database = options.database
+    this.#workspaces = new WorkspaceRepository(options.database)
     this.#commands = options.commands
     this.#blobStore = options.blobStore
     this.#ports = options.ports
@@ -1174,6 +1190,44 @@ export class InboundReliabilityService implements InboundReliabilityPort {
     return `${workspaceId}\u0000${epoch}\u0000${portKey}\u0000${sourceSystem}\u0000${entityId}`
   }
 
+  #backfillLockKey(
+    workspaceId: string,
+    epoch: string,
+    portKey: InboundPipelinePortKey,
+    sourceSystem: string,
+  ): string {
+    return `${workspaceId}\u0000${epoch}\u0000${portKey}\u0000${sourceSystem}`
+  }
+
+  #acquireInFlightBlob(blobKey: string): void {
+    this.#inFlightBlobRefCounts.set(blobKey, (this.#inFlightBlobRefCounts.get(blobKey) ?? 0) + 1)
+  }
+
+  #releaseInFlightBlob(blobKey: string): void {
+    const count = this.#inFlightBlobRefCounts.get(blobKey)
+    if (count === undefined || count <= 1) {
+      this.#inFlightBlobRefCounts.delete(blobKey)
+      return
+    }
+    this.#inFlightBlobRefCounts.set(blobKey, count - 1)
+  }
+
+  #isBlobInFlight(blobKey: string): boolean {
+    return (this.#inFlightBlobRefCounts.get(blobKey) ?? 0) > 0
+  }
+
+  #setStatusEntityWatermark(key: string, stateSequence: number): void {
+    if (this.#statusEntityWatermarks.has(key)) {
+      this.#statusEntityWatermarks.delete(key)
+    } else if (this.#statusEntityWatermarks.size >= MAX_STATUS_ENTITY_WATERMARKS) {
+      const oldestKey = this.#statusEntityWatermarks.keys().next().value
+      if (oldestKey !== undefined) {
+        this.#statusEntityWatermarks.delete(oldestKey)
+      }
+    }
+    this.#statusEntityWatermarks.set(key, stateSequence)
+  }
+
   #computeRetainUntil(baseIso: string): string {
     const baseMs = Date.parse(baseIso)
     const effectiveBaseMs = Number.isFinite(baseMs) ? baseMs : this.#now().getTime()
@@ -1187,10 +1241,11 @@ export class InboundReliabilityService implements InboundReliabilityPort {
       // Telemetry observer errors must never break inbound reliability processing.
     }
     if (this.#logger !== undefined) {
+      const logEntry: Readonly<Record<string, unknown>> = Object.fromEntries(Object.entries(event))
       if (event.event === 'inbound.dead-letter.enqueued' || event.event === 'inbound.heartbeat.interrupted') {
-        this.#logger.warn?.(event as unknown as Record<string, unknown>)
+        this.#logger.warn?.(logEntry)
       } else {
-        this.#logger.info?.(event as unknown as Record<string, unknown>)
+        this.#logger.info?.(logEntry)
       }
     }
   }
@@ -1269,7 +1324,11 @@ export class InboundReliabilityService implements InboundReliabilityPort {
     return row.count
   }
 
-  #mapCursorRowToView(row: CursorRow, nowIso = this.#now().toISOString()): InboundFeedCursorView {
+  #mapCursorRowToView(
+    row: CursorRow,
+    nowIso = this.#now().toISOString(),
+    pendingDeadLetterCount?: number,
+  ): InboundFeedCursorView {
     return inboundFeedCursorViewSchema.parse({
       workspaceId: row.workspace_id,
       epoch: row.epoch,
@@ -1287,7 +1346,7 @@ export class InboundReliabilityService implements InboundReliabilityPort {
       backfillStartedAt: row.backfill_started_at,
       lastErrorSummary: row.last_error_summary,
       updatedAt: row.updated_at,
-      pendingDeadLetterCount: this.#countPendingDeadLettersForSource(
+      pendingDeadLetterCount: pendingDeadLetterCount ?? this.#countPendingDeadLettersForSource(
         row.workspace_id,
         row.epoch,
         row.port_key,
@@ -1599,29 +1658,38 @@ export class InboundReliabilityService implements InboundReliabilityPort {
   ): InboundSourcesListResponse {
     const parsedFilter = inboundSourcesListInputSchema.parse(filter ?? {})
     const nowIso = this.#now().toISOString()
-    const conditions: string[] = ['workspace_id = ?', 'epoch = ?']
+    const conditions: string[] = ['c.workspace_id = ?', 'c.epoch = ?']
     const params: unknown[] = [scope.workspaceId, scope.epoch]
     if (parsedFilter.portKey !== undefined) {
-      conditions.push('port_key = ?')
+      conditions.push('c.port_key = ?')
       params.push(parsedFilter.portKey)
     }
     if (parsedFilter.sourceSystem !== undefined) {
-      conditions.push('source_system = ?')
+      conditions.push('c.source_system = ?')
       params.push(parsedFilter.sourceSystem)
     }
-    const rows = z.array(cursorRowSchema).parse(
+    const rows = z.array(cursorWithPendingCountRowSchema).parse(
       this.#database.driver.prepare(`
-        SELECT workspace_id, epoch, port_key, source_system, subscription_status,
-               cursor_token, last_sequence, last_event_at, last_heartbeat_at,
-               gap_from_sequence, gap_to_sequence, backfill_status, backfill_started_at,
-               last_error_summary, updated_at
-        FROM inbound_feed_cursor
+        SELECT c.workspace_id, c.epoch, c.port_key, c.source_system, c.subscription_status,
+               c.cursor_token, c.last_sequence, c.last_event_at, c.last_heartbeat_at,
+               c.gap_from_sequence, c.gap_to_sequence, c.backfill_status, c.backfill_started_at,
+               c.last_error_summary, c.updated_at,
+               COUNT(d.dead_letter_id) AS pending_dead_letter_count
+        FROM inbound_feed_cursor AS c
+        LEFT JOIN inbound_dead_letter AS d
+          ON d.workspace_id = c.workspace_id
+         AND d.epoch = c.epoch
+         AND d.port_key = c.port_key
+         AND d.source_system = c.source_system
+         AND d.status IN ('open', 'retrying')
         WHERE ${conditions.join(' AND ')}
-        ORDER BY port_key ASC, source_system ASC
-      `).all(...params),
+        GROUP BY c.workspace_id, c.epoch, c.port_key, c.source_system
+        ORDER BY c.port_key ASC, c.source_system ASC
+        LIMIT ?
+      `).all(...params, MAX_INBOUND_SOURCES_LIST_LIMIT),
     )
 
-    const items = rows.map(row => this.#mapCursorRowToView(row, nowIso))
+    const items = rows.map(row => this.#mapCursorRowToView(row, nowIso, row.pending_dead_letter_count))
     const portSyncStatuses: Partial<Record<InboundPipelinePortKey, InboundStatusSyncStatus>> = {}
     for (const item of items) {
       const current = portSyncStatuses[item.portKey]
@@ -1639,32 +1707,21 @@ export class InboundReliabilityService implements InboundReliabilityPort {
   }
 
   getPortSyncStatuses(
-    scope?: { readonly workspaceId: string; readonly epoch: string } | undefined,
+    scope: { readonly workspaceId: string; readonly epoch: string },
   ): Partial<Record<CapabilityPortKey, CapabilitySyncStatus>> {
     const nowIso = this.#now().toISOString()
-    const rows = scope === undefined
-      ? z.array(cursorRowSchema).parse(
-          this.#database.driver.prepare(`
-            SELECT c.workspace_id, c.epoch, c.port_key, c.source_system, c.subscription_status,
-                   c.cursor_token, c.last_sequence, c.last_event_at, c.last_heartbeat_at,
-                   c.gap_from_sequence, c.gap_to_sequence, c.backfill_status, c.backfill_started_at,
-                   c.last_error_summary, c.updated_at
-            FROM inbound_feed_cursor AS c
-            JOIN workspace AS w ON w.workspace_id = c.workspace_id AND w.active_epoch = c.epoch
-            ORDER BY c.port_key ASC, c.source_system ASC
-          `).all(),
-        )
-      : z.array(cursorRowSchema).parse(
-          this.#database.driver.prepare(`
-            SELECT workspace_id, epoch, port_key, source_system, subscription_status,
-                   cursor_token, last_sequence, last_event_at, last_heartbeat_at,
-                   gap_from_sequence, gap_to_sequence, backfill_status, backfill_started_at,
-                   last_error_summary, updated_at
-            FROM inbound_feed_cursor
-            WHERE workspace_id = ? AND epoch = ?
-            ORDER BY port_key ASC, source_system ASC
-          `).all(scope.workspaceId, scope.epoch),
-        )
+    const rows = z.array(cursorRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT workspace_id, epoch, port_key, source_system, subscription_status,
+               cursor_token, last_sequence, last_event_at, last_heartbeat_at,
+               gap_from_sequence, gap_to_sequence, backfill_status, backfill_started_at,
+               last_error_summary, updated_at
+        FROM inbound_feed_cursor
+        WHERE workspace_id = ? AND epoch = ?
+        ORDER BY port_key ASC, source_system ASC
+        LIMIT ?
+      `).all(scope.workspaceId, scope.epoch, MAX_INBOUND_SOURCES_LIST_LIMIT),
+    )
 
     const statuses: Partial<Record<CapabilityPortKey, CapabilitySyncStatus>> = {}
     for (const row of rows) {
@@ -1946,6 +2003,7 @@ export class InboundReliabilityService implements InboundReliabilityPort {
         sourceMessageId: meta.sourceMessageId,
         sourceSequence: meta.sourceSequence,
         occurredAt: meta.occurredAt,
+        autoBackfillGaps: input.autoBackfillGaps,
         advanceCursorOnFailure: true,
       })
       if (result.outcome === 'accepted') {
@@ -2056,6 +2114,7 @@ export class InboundReliabilityService implements InboundReliabilityPort {
 
     const parsedResult = parseInboundObjectForPort(portKey, decoded, {
       sourceSystem: input.sourceSystem,
+      payloadSha256: sha256,
       sourceMessageId: effectiveMessageId,
       sourceSequence: effectiveSequence,
       occurredAt: input.occurredAt ?? rawMeta.occurredAt,
@@ -2121,7 +2180,7 @@ export class InboundReliabilityService implements InboundReliabilityPort {
         if (gapCheck.kind === 'duplicate-or-stale') {
           return { outcome: 'duplicate', payloadSha256: sha256 }
         }
-        if (gapCheck.kind === 'gap') {
+        if (gapCheck.kind === 'gap' && input.autoBackfillGaps !== false) {
           this.#upsertCursorRow({
             workspaceId: input.workspaceId,
             epoch: input.epoch,
@@ -2238,7 +2297,7 @@ export class InboundReliabilityService implements InboundReliabilityPort {
         input.sourceSystem,
         parsed.entityId,
       )
-      this.#statusEntityWatermarks.set(watermarkKey, parsed.stateSequence)
+      this.#setStatusEntityWatermark(watermarkKey, parsed.stateSequence)
     }
 
     // Advance cursor after successful / duplicate / ignored-stale processing when sequence is present.
@@ -2308,13 +2367,14 @@ export class InboundReliabilityService implements InboundReliabilityPort {
         workspaceId: input.workspaceId,
       })
     } catch (error) {
-      const summary = error instanceof Error
-        ? sanitizeFailureSummary(error.message, `系统主体 ${principalSpec.actorId} 解析或授权失败`)
-        : `系统主体 ${principalSpec.actorId} 解析或授权失败`
+      const errorType = safeTelemetryErrorType(error)
       return {
         outcome: 'dead-letter',
         failureKind: 'handler-error',
-        failureSummary: summary,
+        failureSummary: sanitizeFailureSummary(
+          `系统主体 ${principalSpec.actorId} 解析或授权失败（${errorType}）`,
+          `系统主体 ${principalSpec.actorId} 解析或授权失败`,
+        ),
       }
     }
 
@@ -2446,9 +2506,10 @@ export class InboundReliabilityService implements InboundReliabilityPort {
       return {
         outcome: 'dead-letter',
         failureKind: 'handler-error',
-        failureSummary: error instanceof Error
-          ? sanitizeFailureSummary(`处理器异常（${error.name}）`, '入站业务处理器执行异常')
-          : '入站业务处理器执行异常',
+        failureSummary: sanitizeFailureSummary(
+          `处理器异常（${safeTelemetryErrorType(error)}）`,
+          '入站业务处理器执行异常',
+        ),
       }
     }
   }
@@ -2475,12 +2536,17 @@ export class InboundReliabilityService implements InboundReliabilityPort {
 
     let newlyWrittenBlobKey: string | undefined
     let targetBlobRef: string | null = existingActive?.payload_blob_ref ?? null
+    const protectedExistingBlobKey = targetBlobRef ?? undefined
     const candidateDeadLetterId = existingActive?.dead_letter_id ?? uuidv7()
+
+    if (protectedExistingBlobKey !== undefined) {
+      this.#acquireInFlightBlob(protectedExistingBlobKey)
+    }
 
     // Ensure raw payload bytes are stored in BlobStorePort (NEVER SQLite).
     if (targetBlobRef === null) {
       const blobKey = buildDeadLetterBlobKey(candidateDeadLetterId, sha256)
-      this.#inFlightBlobKeys.add(blobKey)
+      this.#acquireInFlightBlob(blobKey)
       try {
         await this.#blobStore.put(blobKey, bytes, {
           contentType: 'application/octet-stream',
@@ -2489,7 +2555,10 @@ export class InboundReliabilityService implements InboundReliabilityPort {
         newlyWrittenBlobKey = blobKey
         targetBlobRef = blobKey
       } catch (error) {
-        this.#inFlightBlobKeys.delete(blobKey)
+        this.#releaseInFlightBlob(blobKey)
+        if (protectedExistingBlobKey !== undefined) {
+          this.#releaseInFlightBlob(protectedExistingBlobKey)
+        }
         throw error
       }
     }
@@ -2607,7 +2676,10 @@ export class InboundReliabilityService implements InboundReliabilityPort {
       throw error
     } finally {
       if (newlyWrittenBlobKey !== undefined) {
-        this.#inFlightBlobKeys.delete(newlyWrittenBlobKey)
+        this.#releaseInFlightBlob(newlyWrittenBlobKey)
+      }
+      if (protectedExistingBlobKey !== undefined) {
+        this.#releaseInFlightBlob(protectedExistingBlobKey)
       }
     }
 
@@ -2714,51 +2786,213 @@ export class InboundReliabilityService implements InboundReliabilityPort {
     readonly fromSequence?: number | undefined
     readonly toSequence?: number | undefined
     readonly sourceId?: string | undefined
+    readonly lockAlreadyHeld?: boolean | undefined
   }): Promise<InboundBackfillTriggerData> {
     const portKey = assertInboundPipelinePortKey(input.portKey)
-    const startedAt = this.#now().toISOString()
-    const existing = this.#readCursorRow(input.workspaceId, input.epoch, portKey, input.sourceSystem)
+    const lockKey = this.#backfillLockKey(input.workspaceId, input.epoch, portKey, input.sourceSystem)
+    let acquiredLock = false
+    if (input.lockAlreadyHeld !== true) {
+      if (this.#inFlightBackfills.has(lockKey)) {
+        const nowIso = this.#now().toISOString()
+        const existingRow = this.#readCursorRow(input.workspaceId, input.epoch, portKey, input.sourceSystem)
+          ?? this.#upsertCursorRow({
+            workspaceId: input.workspaceId,
+            epoch: input.epoch,
+            portKey,
+            sourceSystem: input.sourceSystem,
+            updatedAt: nowIso,
+          })
+        const mode: 'sequence-range' | 'fetch-by-id' | 'catch-up' =
+          input.sourceId !== undefined
+            ? 'fetch-by-id'
+            : (input.fromSequence !== undefined && input.toSequence !== undefined ? 'sequence-range' : 'catch-up')
+        return inboundBackfillTriggerDataSchema.parse({
+          portKey,
+          sourceSystem: input.sourceSystem,
+          mode,
+          outcome: 'failed',
+          processedCount: 0,
+          deadLetteredCount: 0,
+          duplicateOrStaleCount: 0,
+          cursor: this.#mapCursorRowToView(existingRow, nowIso),
+          errorSummary: '该数据源已有进行中的补拉任务，跳过重叠补拉',
+        })
+      }
+      this.#inFlightBackfills.add(lockKey)
+      acquiredLock = true
+    }
 
-    const effectiveFromSeq = input.fromSequence ?? (input.sourceId === undefined ? existing?.gap_from_sequence ?? undefined : undefined)
-    const effectiveToSeq = input.toSequence ?? (input.sourceId === undefined ? existing?.gap_to_sequence ?? undefined : undefined)
-    const mode: 'sequence-range' | 'fetch-by-id' | 'catch-up' =
-      input.sourceId !== undefined
-        ? 'fetch-by-id'
-        : (effectiveFromSeq !== undefined && effectiveToSeq !== undefined ? 'sequence-range' : 'catch-up')
+    try {
+      const startedAt = this.#now().toISOString()
+      const existing = this.#readCursorRow(input.workspaceId, input.epoch, portKey, input.sourceSystem)
 
-    // Mark backfill running (CHECK constraint requires backfill_started_at IS NOT NULL).
-    this.#upsertCursorRow({
-      workspaceId: input.workspaceId,
-      epoch: input.epoch,
-      portKey,
-      sourceSystem: input.sourceSystem,
-      backfillStatus: 'running',
-      backfillStartedAt: startedAt,
-      ...(effectiveFromSeq !== undefined && effectiveToSeq !== undefined
-        ? { gapFromSequence: effectiveFromSeq, gapToSequence: effectiveToSeq }
-        : {}),
-      updatedAt: startedAt,
-    })
+      const effectiveFromSeq = input.fromSequence ?? (input.sourceId === undefined ? existing?.gap_from_sequence ?? undefined : undefined)
+      const effectiveToSeq = input.toSequence ?? (input.sourceId === undefined ? existing?.gap_to_sequence ?? undefined : undefined)
+      const mode: 'sequence-range' | 'fetch-by-id' | 'catch-up' =
+        input.sourceId !== undefined
+          ? 'fetch-by-id'
+          : (effectiveFromSeq !== undefined && effectiveToSeq !== undefined ? 'sequence-range' : 'catch-up')
 
-    let processedCount = 0
-    let deadLetteredCount = 0
-    let duplicateOrStaleCount = 0
-
-    const finishFailed = (reason: string): InboundBackfillTriggerData => {
-      const failedAt = this.#now().toISOString()
-      const errorSummary = sanitizeFailureSummary(reason, '入站补拉失败')
-      // Preserve backfill_started_at and record error summary!
-      const failedCursor = this.#upsertCursorRow({
+      // Mark backfill running (CHECK constraint requires backfill_started_at IS NOT NULL).
+      this.#upsertCursorRow({
         workspaceId: input.workspaceId,
         epoch: input.epoch,
         portKey,
         sourceSystem: input.sourceSystem,
-        backfillStatus: 'failed',
+        backfillStatus: 'running',
         backfillStartedAt: startedAt,
-        lastErrorSummary: errorSummary,
-        updatedAt: failedAt,
+        ...(effectiveFromSeq !== undefined && effectiveToSeq !== undefined
+          ? { gapFromSequence: effectiveFromSeq, gapToSequence: effectiveToSeq }
+          : {}),
+        updatedAt: startedAt,
       })
-      const view = this.#mapCursorRowToView(failedCursor, failedAt)
+
+      let processedCount = 0
+      let deadLetteredCount = 0
+      let duplicateOrStaleCount = 0
+
+      const finishFailed = (reason: string): InboundBackfillTriggerData => {
+        const failedAt = this.#now().toISOString()
+        const errorSummary = sanitizeFailureSummary(reason, '入站补拉失败')
+        // Preserve backfill_started_at and record error summary!
+        const failedCursor = this.#upsertCursorRow({
+          workspaceId: input.workspaceId,
+          epoch: input.epoch,
+          portKey,
+          sourceSystem: input.sourceSystem,
+          backfillStatus: 'failed',
+          backfillStartedAt: startedAt,
+          lastErrorSummary: errorSummary,
+          updatedAt: failedAt,
+        })
+        const view = this.#mapCursorRowToView(failedCursor, failedAt)
+        this.#emitTelemetry({
+          event: 'inbound.backfill',
+          workspaceId: input.workspaceId,
+          epoch: input.epoch,
+          portKey,
+          sourceSystem: input.sourceSystem,
+          mode,
+          outcome: 'failed',
+          processedCount,
+          deadLetteredCount,
+          duplicateOrStaleCount,
+          errorSummary,
+          timestamp: failedAt,
+        })
+        return inboundBackfillTriggerDataSchema.parse({
+          portKey,
+          sourceSystem: input.sourceSystem,
+          mode,
+          outcome: 'failed',
+          processedCount,
+          deadLetteredCount,
+          duplicateOrStaleCount,
+          cursor: view,
+          errorSummary,
+        })
+      }
+
+      try {
+        if (mode === 'fetch-by-id' && input.sourceId !== undefined) {
+          const fetched = await this.#fetchAuthoritativeFromPort({
+            workspaceId: input.workspaceId,
+            epoch: input.epoch,
+            portKey,
+            sourceSystem: input.sourceSystem,
+            sourceId: input.sourceId,
+          })
+          if (fetched.status !== 'found') {
+            const reason = 'reason' in fetched && fetched.reason !== undefined
+              ? fetched.reason
+              : `按编号回查未获取到记录（${fetched.status}）`
+            return finishFailed(reason)
+          }
+          const rawJson = JSON.stringify(fetched.payload)
+          const result = await this.ingestRawMessage({
+            workspaceId: input.workspaceId,
+            epoch: input.epoch,
+            scenarioRunId: input.scenarioRunId,
+            portKey,
+            sourceSystem: input.sourceSystem,
+            rawPayload: rawJson,
+            sourceMessageId: fetched.sourceId,
+            occurredAt: fetched.retrievedAt,
+            isBackfill: true,
+          })
+          if (result.outcome === 'accepted') processedCount += 1
+          else if (result.outcome === 'dead-lettered') deadLetteredCount += 1
+          else duplicateOrStaleCount += 1
+        } else {
+          const pullResult = await this.#pullFromPort({
+            workspaceId: input.workspaceId,
+            epoch: input.epoch,
+            portKey,
+            sourceSystem: input.sourceSystem,
+            ...(mode === 'sequence-range'
+              ? { fromSequence: effectiveFromSeq, toSequence: effectiveToSeq }
+              : (existing?.last_sequence !== null && existing?.last_sequence !== undefined
+                  ? { afterSequence: existing.last_sequence }
+                  : {})),
+          })
+          if (pullResult.status !== 'ready') {
+            return finishFailed(pullResult.reason)
+          }
+          for (const rawEvent of pullResult.events) {
+            const meta = extractRawEnvelopeMetadata(rawEvent)
+            const result = await this.ingestRawMessage({
+              workspaceId: input.workspaceId,
+              epoch: input.epoch,
+              scenarioRunId: input.scenarioRunId,
+              portKey,
+              sourceSystem: input.sourceSystem,
+              rawPayload: JSON.stringify(rawEvent),
+              sourceMessageId: meta.sourceMessageId,
+              sourceSequence: meta.sourceSequence,
+              occurredAt: meta.occurredAt,
+              isBackfill: true,
+              advanceCursorOnFailure: true,
+            })
+            if (result.outcome === 'accepted') processedCount += 1
+            else if (result.outcome === 'dead-lettered') deadLetteredCount += 1
+            else duplicateOrStaleCount += 1
+          }
+        }
+      } catch (error) {
+        // 绝不透传或落盘未知异常的原始 error.message，仅记录受控错误类别与安全错误码
+        const errorType = safeTelemetryErrorType(error)
+        const errorCode = safeTelemetryErrorCode(error)
+        return finishFailed(
+          errorCode === undefined
+            ? `入站补拉执行异常（${errorType}）`
+            : `入站补拉执行异常（${errorType}:${errorCode}）`,
+        )
+      }
+
+      const completedAt = this.#now().toISOString()
+      const currentAfterEvents = this.#readCursorRow(input.workspaceId, input.epoch, portKey, input.sourceSystem)
+      const shouldClearGap = mode === 'sequence-range'
+        && effectiveFromSeq !== undefined
+        && effectiveToSeq !== undefined
+        && currentAfterEvents?.gap_from_sequence !== null
+        && currentAfterEvents?.gap_to_sequence !== null
+        && currentAfterEvents !== undefined
+        && effectiveFromSeq <= currentAfterEvents.gap_from_sequence
+        && effectiveToSeq >= currentAfterEvents.gap_to_sequence
+
+      const finalCursor = this.#upsertCursorRow({
+        workspaceId: input.workspaceId,
+        epoch: input.epoch,
+        portKey,
+        sourceSystem: input.sourceSystem,
+        backfillStatus: 'idle',
+        backfillStartedAt: null,
+        lastErrorSummary: null,
+        ...(shouldClearGap ? { gapFromSequence: null, gapToSequence: null } : {}),
+        updatedAt: completedAt,
+      })
+
+      const view = this.#mapCursorRowToView(finalCursor, completedAt)
       this.#emitTelemetry({
         event: 'inbound.backfill',
         workspaceId: input.workspaceId,
@@ -2766,149 +3000,41 @@ export class InboundReliabilityService implements InboundReliabilityPort {
         portKey,
         sourceSystem: input.sourceSystem,
         mode,
-        outcome: 'failed',
+        outcome: 'completed',
         processedCount,
         deadLetteredCount,
         duplicateOrStaleCount,
-        errorSummary,
-        timestamp: failedAt,
+        timestamp: completedAt,
       })
+
       return inboundBackfillTriggerDataSchema.parse({
         portKey,
         sourceSystem: input.sourceSystem,
         mode,
-        outcome: 'failed',
+        outcome: 'completed',
         processedCount,
         deadLetteredCount,
         duplicateOrStaleCount,
         cursor: view,
-        errorSummary,
       })
-    }
-
-    try {
-      if (mode === 'fetch-by-id' && input.sourceId !== undefined) {
-        const fetched = await this.#fetchAuthoritativeFromPort({
-          workspaceId: input.workspaceId,
-          epoch: input.epoch,
-          portKey,
-          sourceSystem: input.sourceSystem,
-          sourceId: input.sourceId,
-        })
-        if (fetched.status !== 'found') {
-          const reason = 'reason' in fetched && fetched.reason !== undefined
-            ? fetched.reason
-            : `按编号回查未获取到记录（${fetched.status}）`
-          return finishFailed(reason)
-        }
-        const rawJson = JSON.stringify(fetched.payload)
-        const result = await this.ingestRawMessage({
-          workspaceId: input.workspaceId,
-          epoch: input.epoch,
-          scenarioRunId: input.scenarioRunId,
-          portKey,
-          sourceSystem: input.sourceSystem,
-          rawPayload: rawJson,
-          sourceMessageId: fetched.sourceId,
-          occurredAt: fetched.retrievedAt,
-          isBackfill: true,
-        })
-        if (result.outcome === 'accepted') processedCount += 1
-        else if (result.outcome === 'dead-lettered') deadLetteredCount += 1
-        else duplicateOrStaleCount += 1
-      } else {
-        const pullResult = await this.#pullFromPort({
-          workspaceId: input.workspaceId,
-          epoch: input.epoch,
-          portKey,
-          sourceSystem: input.sourceSystem,
-          ...(mode === 'sequence-range'
-            ? { fromSequence: effectiveFromSeq, toSequence: effectiveToSeq }
-            : (existing?.last_sequence !== null && existing?.last_sequence !== undefined
-                ? { afterSequence: existing.last_sequence }
-                : {})),
-        })
-        if (pullResult.status !== 'ready') {
-          return finishFailed(pullResult.reason)
-        }
-        for (const rawEvent of pullResult.events) {
-          const meta = extractRawEnvelopeMetadata(rawEvent)
-          const result = await this.ingestRawMessage({
-            workspaceId: input.workspaceId,
-            epoch: input.epoch,
-            scenarioRunId: input.scenarioRunId,
-            portKey,
-            sourceSystem: input.sourceSystem,
-            rawPayload: JSON.stringify(rawEvent),
-            sourceMessageId: meta.sourceMessageId,
-            sourceSequence: meta.sourceSequence,
-            occurredAt: meta.occurredAt,
-            isBackfill: true,
-            advanceCursorOnFailure: true,
-          })
-          if (result.outcome === 'accepted') processedCount += 1
-          else if (result.outcome === 'dead-lettered') deadLetteredCount += 1
-          else duplicateOrStaleCount += 1
-        }
+    } finally {
+      if (acquiredLock) {
+        this.#inFlightBackfills.delete(lockKey)
       }
-    } catch (error) {
-      return finishFailed(error instanceof Error ? error.message : '入站补拉执行异常')
     }
-
-    const completedAt = this.#now().toISOString()
-    const currentAfterEvents = this.#readCursorRow(input.workspaceId, input.epoch, portKey, input.sourceSystem)
-    const shouldClearGap = mode === 'sequence-range'
-      && effectiveFromSeq !== undefined
-      && effectiveToSeq !== undefined
-      && currentAfterEvents?.gap_from_sequence !== null
-      && currentAfterEvents?.gap_to_sequence !== null
-      && currentAfterEvents !== undefined
-      && effectiveFromSeq <= currentAfterEvents.gap_from_sequence
-      && effectiveToSeq >= currentAfterEvents.gap_to_sequence
-
-    const finalCursor = this.#upsertCursorRow({
-      workspaceId: input.workspaceId,
-      epoch: input.epoch,
-      portKey,
-      sourceSystem: input.sourceSystem,
-      backfillStatus: 'idle',
-      backfillStartedAt: null,
-      lastErrorSummary: null,
-      ...(shouldClearGap ? { gapFromSequence: null, gapToSequence: null } : {}),
-      updatedAt: completedAt,
-    })
-
-    const view = this.#mapCursorRowToView(finalCursor, completedAt)
-    this.#emitTelemetry({
-      event: 'inbound.backfill',
-      workspaceId: input.workspaceId,
-      epoch: input.epoch,
-      portKey,
-      sourceSystem: input.sourceSystem,
-      mode,
-      outcome: 'completed',
-      processedCount,
-      deadLetteredCount,
-      duplicateOrStaleCount,
-      timestamp: completedAt,
-    })
-
-    return inboundBackfillTriggerDataSchema.parse({
-      portKey,
-      sourceSystem: input.sourceSystem,
-      mode,
-      outcome: 'completed',
-      processedCount,
-      deadLetteredCount,
-      duplicateOrStaleCount,
-      cursor: view,
-    })
   }
 
   #assertAdministratorOrSystem(context: ActorContext, operation: string): void {
     const actorKind = resolveActorKind(context)
     if (actorKind === 'system') {
       return
+    }
+    if (actorKind === 'agent') {
+      throw new InboundReliabilityError(
+        'OPERATION_IDENTITY_NOT_ALLOWED',
+        `Operation ${operation} is forbidden for agent identities; human administrator or allowlisted system principal required`,
+        403,
+      )
     }
     if (context.roleCode !== 'administrator') {
       throw new InboundReliabilityError(
@@ -2951,34 +3077,55 @@ export class InboundReliabilityService implements InboundReliabilityPort {
     if (replayed !== null) return replayed
 
     this.#assertAdministratorOrSystem(input.context, 'inbound.backfill.trigger')
+    this.#workspaces.assertActive(input.context, input.context.scenarioRunId)
 
-    const data = await this.#runBackfillInternal({
-      workspaceId: input.context.workspaceId,
-      epoch: input.context.epoch,
-      scenarioRunId: input.context.scenarioRunId,
+    const lockKey = this.#backfillLockKey(
+      input.context.workspaceId,
+      input.context.epoch,
       portKey,
-      sourceSystem: input.sourceSystem,
-      fromSequence: input.fromSequence,
-      toSequence: input.toSequence,
-      sourceId: input.sourceId,
-    })
+      input.sourceSystem,
+    )
+    if (this.#inFlightBackfills.has(lockKey)) {
+      throw new InboundReliabilityError(
+        'BACKFILL_ALREADY_IN_PROGRESS',
+        `Backfill for ${portKey}/${input.sourceSystem} is already in progress`,
+        409,
+      )
+    }
+    this.#inFlightBackfills.add(lockKey)
 
-    return this.#commands.execute({
-      authorize: () => this.#assertAdministratorOrSystem(input.context, 'inbound.backfill.trigger'),
-      context: input.context,
-      dataSchema: inboundBackfillTriggerDataSchema,
-      expectedVersions: {},
-      idempotencyKey: input.idempotencyKey,
-      input: commandInput,
-      operation: 'inbound.backfill.trigger',
-    }, () => ({
-      data,
-      effects: [{
-        kind: 'updated',
-        reference: `InboundFeedCursor/${portKey}/${input.sourceSystem}`,
-        versionId: '1',
-      }],
-    }))
+    try {
+      const data = await this.#runBackfillInternal({
+        workspaceId: input.context.workspaceId,
+        epoch: input.context.epoch,
+        scenarioRunId: input.context.scenarioRunId,
+        portKey,
+        sourceSystem: input.sourceSystem,
+        fromSequence: input.fromSequence,
+        toSequence: input.toSequence,
+        sourceId: input.sourceId,
+        lockAlreadyHeld: true,
+      })
+
+      return this.#commands.execute({
+        authorize: () => this.#assertAdministratorOrSystem(input.context, 'inbound.backfill.trigger'),
+        context: input.context,
+        dataSchema: inboundBackfillTriggerDataSchema,
+        expectedVersions: {},
+        idempotencyKey: input.idempotencyKey,
+        input: commandInput,
+        operation: 'inbound.backfill.trigger',
+      }, () => ({
+        data,
+        effects: [{
+          kind: 'updated',
+          reference: `InboundFeedCursor/${portKey}/${input.sourceSystem}`,
+          versionId: '1',
+        }],
+      }))
+    } finally {
+      this.#inFlightBackfills.delete(lockKey)
+    }
   }
 
   async retryDeadLetter(input: {
@@ -3006,6 +3153,7 @@ export class InboundReliabilityService implements InboundReliabilityPort {
     if (replayed !== null) return replayed
 
     this.#assertAdministratorOrSystem(input.context, 'inbound.dead-letter.retry')
+    this.#workspaces.assertActive(input.context, input.context.scenarioRunId)
 
     const existing = this.getDeadLetter({
       workspaceId: input.context.workspaceId,
@@ -3026,14 +3174,52 @@ export class InboundReliabilityService implements InboundReliabilityPort {
         409,
       )
     }
+    if (existing.status === 'retrying') {
+      throw new InboundReliabilityError(
+        'DEAD_LETTER_RETRY_IN_PROGRESS',
+        `Inbound dead letter "${input.deadLetterId}" is currently being retried`,
+        409,
+      )
+    }
 
-    // Mark as `retrying` (keeps row in partial index `status IN ('open', 'retrying')`).
-    this.#database.driver.prepare(`
+    // Atomic claim: only one caller may transition `open -> retrying`.
+    const claimResult = this.#database.driver.prepare(`
       UPDATE inbound_dead_letter
       SET status = 'retrying'
       WHERE workspace_id = ? AND epoch = ? AND dead_letter_id = ?
-        AND status IN ('open', 'retrying')
+        AND status = 'open'
     `).run(input.context.workspaceId, input.context.epoch, input.deadLetterId)
+    if (claimResult.changes !== 1) {
+      const latest = this.getDeadLetter({
+        workspaceId: input.context.workspaceId,
+        epoch: input.context.epoch,
+        deadLetterId: input.deadLetterId,
+      })
+      if (latest === undefined) {
+        throw new InboundReliabilityError(
+          'DEAD_LETTER_NOT_FOUND',
+          `Inbound dead letter "${input.deadLetterId}" was not found`,
+          404,
+        )
+      }
+      if (latest.status === 'resolved' || latest.status === 'discarded') {
+        throw new InboundReliabilityError(
+          'DEAD_LETTER_ALREADY_CLOSED',
+          `Inbound dead letter "${input.deadLetterId}" is already ${latest.status} and immutable`,
+          409,
+        )
+      }
+      throw new InboundReliabilityError(
+        'DEAD_LETTER_RETRY_IN_PROGRESS',
+        `Inbound dead letter "${input.deadLetterId}" is currently being retried`,
+        409,
+      )
+    }
+
+    const protectedBlobKey = existing.payloadBlobRef ?? undefined
+    if (protectedBlobKey !== undefined) {
+      this.#acquireInFlightBlob(protectedBlobKey)
+    }
 
     let recoverySource: 'blob' | 'fetch-by-id' | 'sequence-backfill' | 'unavailable' = 'unavailable'
     let recoveredBytes: Uint8Array | undefined
@@ -3043,242 +3229,279 @@ export class InboundReliabilityService implements InboundReliabilityPort {
     let recoveryFailureKind: InboundDeadLetterFailureKind = existing.failureKind
     let recoveryFailureSummary = '死信原文缺失且无法按编号或序号回查补拉'
 
-    // 1. Try reading retained raw payload from BlobStorePort.
-    if (existing.payloadBlobRef !== null) {
-      try {
-        const blobBytes = await this.#blobStore.get(existing.payloadBlobRef)
-        const computed = computePayloadSha256(blobBytes)
-        if (computed.sha256 === existing.payloadSha256.toLowerCase()) {
-          recoveredBytes = blobBytes
-          recoveredSha256 = computed.sha256
-          recoverySource = 'blob'
-          recoveredFromBlob = true
-        } else {
-          recoveryFailureSummary = '死信原文二进制校验哈希不匹配，尝试按编号补拉'
-        }
-      } catch (error) {
-        if (!isErrnoNotFound(error)) {
-          recoveryFailureSummary = '读取死信二进制原文失败，尝试按编号补拉'
-        }
-      }
-    }
-
-    // 2. Fallback to authoritative fetchById when blob is purged/missing (e.g. post-30d or backup restore).
-    if (recoverySource === 'unavailable' && isDataFeedPortKey(existing.portKey)) {
-      const lookupId = input.sourceId ?? existing.sourceMessageId ?? undefined
-      if (lookupId !== undefined) {
-        const fetched = await this.#fetchAuthoritativeFromPort({
-          workspaceId: existing.workspaceId,
-          epoch: existing.epoch,
-          portKey: existing.portKey,
-          sourceSystem: existing.sourceSystem,
-          sourceId: lookupId,
-        })
-        if (fetched.status === 'found') {
-          const serialized = JSON.stringify(fetched.payload)
-          const computed = computePayloadSha256(serialized)
-          recoveredBytes = computed.bytes
-          recoveredSha256 = computed.sha256
-          recoveredDecoded = fetched.payload
-          recoverySource = 'fetch-by-id'
-        }
-      }
-    }
-
-    // 3. Fallback to sequence range backfill if source_sequence is known and still unrecovered.
-    if (recoverySource === 'unavailable' && existing.sourceSequence !== null) {
-      const pulled = await this.#pullFromPort({
-        workspaceId: existing.workspaceId,
-        epoch: existing.epoch,
-        portKey: existing.portKey,
-        sourceSystem: existing.sourceSystem,
-        fromSequence: existing.sourceSequence,
-        toSequence: existing.sourceSequence,
-      })
-      if (pulled.status === 'ready') {
-        const matched = pulled.events.find((event) => {
-          const meta = extractRawEnvelopeMetadata(event)
-          return meta.sourceSequence === existing.sourceSequence
-        })
-        if (matched !== undefined) {
-          const serialized = JSON.stringify(matched)
-          const computed = computePayloadSha256(serialized)
-          recoveredBytes = computed.bytes
-          recoveredSha256 = computed.sha256
-          recoveredDecoded = matched
-          recoverySource = 'sequence-backfill'
-        }
-      }
-    }
-
-    // 4. Parse & process recovered payload through the inbound pipeline handler.
-    let retrySucceeded = false
-    if (existing.failureKind === 'signature-invalid' && recoverySource === 'blob') {
-      // Unverified raw callbacks cannot bypass signature verification by retrying from dead-letter blob.
-      recoveryFailureKind = 'signature-invalid'
-      recoveryFailureSummary = '签名校验失败的死信原文不可跳过验签直接重放'
-    } else if (recoverySource !== 'unavailable' && recoveredBytes !== undefined) {
-      if (recoveredFromBlob) {
-        const rawText = Buffer.from(recoveredBytes).toString('utf8')
+    let response: CommandResponse<InboundDeadLetterRetryData>
+    try {
+      // 1. Try reading retained raw payload from BlobStorePort.
+      if (existing.payloadBlobRef !== null) {
         try {
-          recoveredDecoded = JSON.parse(rawText) as unknown
-        } catch {
-          recoveryFailureKind = 'parse-error'
-          recoveryFailureSummary = '重试解析死信原始报文失败：不是合法 JSON'
-        }
-      }
-
-      if (recoveredDecoded !== undefined) {
-        const parsed = parseInboundObjectForPort(existing.portKey, recoveredDecoded, {
-          sourceSystem: existing.sourceSystem,
-          sourceMessageId: existing.sourceMessageId ?? undefined,
-          sourceSequence: existing.sourceSequence ?? undefined,
-        })
-        if (!parsed.ok) {
-          recoveryFailureKind = parsed.failureKind
-          recoveryFailureSummary = parsed.failureSummary
-        } else if (parsed.parsed.kind === 'handshake' || parsed.parsed.kind === 'heartbeat') {
-          retrySucceeded = true
-        } else {
-          const execResult = await this.#executeParsedEvent({
-            workspaceId: existing.workspaceId,
-            epoch: existing.epoch,
-            scenarioRunId: input.context.scenarioRunId,
-            portKey: existing.portKey,
-            sourceSystem: existing.sourceSystem,
-            messageId: parsed.parsed.messageId,
-            sequence: parsed.parsed.sequence,
-            occurredAt: parsed.parsed.occurredAt,
-            revision: parsed.parsed.kind === 'data-event' ? parsed.parsed.revision : undefined,
-            diagnosticCategory: parsed.parsed.kind === 'data-event' ? parsed.parsed.diagnosticCategory : undefined,
-            payload: parsed.parsed.payload,
-            payloadSha256: recoveredSha256,
-            rawBytes: recoveredBytes,
-            isRetry: true,
-            isBackfill: recoverySource !== 'blob',
-            deadLetterId: existing.deadLetterId,
-          })
-          if (execResult.outcome === 'dead-letter') {
-            recoveryFailureKind = execResult.failureKind
-            recoveryFailureSummary = execResult.failureSummary
+          const blobBytes = await this.#blobStore.get(existing.payloadBlobRef)
+          const computed = computePayloadSha256(blobBytes)
+          if (computed.sha256 === existing.payloadSha256.toLowerCase()) {
+            recoveredBytes = blobBytes
+            recoveredSha256 = computed.sha256
+            recoverySource = 'blob'
+            recoveredFromBlob = true
           } else {
-            retrySucceeded = true
+            recoveryFailureSummary = '死信原文二进制校验哈希不匹配，尝试按编号补拉'
+          }
+        } catch (error) {
+          if (!isErrnoNotFound(error)) {
+            recoveryFailureSummary = '读取死信二进制原文失败，尝试按编号补拉'
           }
         }
       }
+
+      // 2. Fallback to authoritative fetchById when blob is purged/missing (e.g. post-30d or backup restore).
+      if (recoverySource === 'unavailable' && isDataFeedPortKey(existing.portKey)) {
+        const lookupId = input.sourceId ?? existing.sourceMessageId ?? undefined
+        if (lookupId !== undefined) {
+          try {
+            const fetched = await this.#fetchAuthoritativeFromPort({
+              workspaceId: existing.workspaceId,
+              epoch: existing.epoch,
+              portKey: existing.portKey,
+              sourceSystem: existing.sourceSystem,
+              sourceId: lookupId,
+            })
+            if (fetched.status === 'found') {
+              const serialized = JSON.stringify(fetched.payload)
+              const computed = computePayloadSha256(serialized)
+              recoveredBytes = computed.bytes
+              recoveredSha256 = computed.sha256
+              recoveredDecoded = fetched.payload
+              recoverySource = 'fetch-by-id'
+            }
+          } catch (error) {
+            const errorType = safeTelemetryErrorType(error)
+            const errorCode = safeTelemetryErrorCode(error)
+            recoveryFailureKind = 'handler-error'
+            recoveryFailureSummary = errorCode === undefined
+              ? `按编号回查外部端口异常（${errorType}）`
+              : `按编号回查外部端口异常（${errorType}:${errorCode}）`
+          }
+        }
+      }
+
+      // 3. Fallback to sequence range backfill if source_sequence is known and still unrecovered.
+      if (recoverySource === 'unavailable' && existing.sourceSequence !== null) {
+        try {
+          const pulled = await this.#pullFromPort({
+            workspaceId: existing.workspaceId,
+            epoch: existing.epoch,
+            portKey: existing.portKey,
+            sourceSystem: existing.sourceSystem,
+            fromSequence: existing.sourceSequence,
+            toSequence: existing.sourceSequence,
+          })
+          if (pulled.status === 'ready') {
+            const matched = pulled.events.find((event) => {
+              const meta = extractRawEnvelopeMetadata(event)
+              return meta.sourceSequence === existing.sourceSequence
+            })
+            if (matched !== undefined) {
+              const serialized = JSON.stringify(matched)
+              const computed = computePayloadSha256(serialized)
+              recoveredBytes = computed.bytes
+              recoveredSha256 = computed.sha256
+              recoveredDecoded = matched
+              recoverySource = 'sequence-backfill'
+            }
+          }
+        } catch (error) {
+          const errorType = safeTelemetryErrorType(error)
+          const errorCode = safeTelemetryErrorCode(error)
+          recoveryFailureKind = 'handler-error'
+          recoveryFailureSummary = errorCode === undefined
+            ? `按序号补拉外部端口异常（${errorType}）`
+            : `按序号补拉外部端口异常（${errorType}:${errorCode}）`
+        }
+      }
+
+      // 4. Parse & process recovered payload through the inbound pipeline handler.
+      let retrySucceeded = false
+      if (existing.failureKind === 'signature-invalid' && recoverySource === 'blob') {
+        // Unverified raw callbacks cannot bypass signature verification by retrying from dead-letter blob.
+        recoveryFailureKind = 'signature-invalid'
+        recoveryFailureSummary = '签名校验失败的死信原文不可跳过验签直接重放'
+      } else if (recoverySource !== 'unavailable' && recoveredBytes !== undefined) {
+        if (recoveredFromBlob) {
+          const rawText = Buffer.from(recoveredBytes).toString('utf8')
+          try {
+            recoveredDecoded = JSON.parse(rawText) as unknown
+          } catch {
+            recoveryFailureKind = 'parse-error'
+            recoveryFailureSummary = '重试解析死信原始报文失败：不是合法 JSON'
+          }
+        }
+
+        if (recoveredDecoded !== undefined) {
+          const parsed = parseInboundObjectForPort(existing.portKey, recoveredDecoded, {
+            sourceSystem: existing.sourceSystem,
+            payloadSha256: recoveredSha256,
+            sourceMessageId: existing.sourceMessageId ?? undefined,
+            sourceSequence: existing.sourceSequence ?? undefined,
+          })
+          if (!parsed.ok) {
+            recoveryFailureKind = parsed.failureKind
+            recoveryFailureSummary = parsed.failureSummary
+          } else if (parsed.parsed.kind === 'handshake' || parsed.parsed.kind === 'heartbeat') {
+            retrySucceeded = true
+          } else {
+            const execResult = await this.#executeParsedEvent({
+              workspaceId: existing.workspaceId,
+              epoch: existing.epoch,
+              scenarioRunId: input.context.scenarioRunId,
+              portKey: existing.portKey,
+              sourceSystem: existing.sourceSystem,
+              messageId: parsed.parsed.messageId,
+              sequence: parsed.parsed.sequence,
+              occurredAt: parsed.parsed.occurredAt,
+              revision: parsed.parsed.kind === 'data-event' ? parsed.parsed.revision : undefined,
+              diagnosticCategory: parsed.parsed.kind === 'data-event' ? parsed.parsed.diagnosticCategory : undefined,
+              payload: parsed.parsed.payload,
+              payloadSha256: recoveredSha256,
+              rawBytes: recoveredBytes,
+              isRetry: true,
+              isBackfill: recoverySource !== 'blob',
+              deadLetterId: existing.deadLetterId,
+            })
+            if (execResult.outcome === 'dead-letter') {
+              recoveryFailureKind = execResult.failureKind
+              recoveryFailureSummary = execResult.failureSummary
+            } else {
+              retrySucceeded = true
+            }
+          }
+        }
+      }
+
+      // 5. Commit resolution or requeue atomically with CommandExecutor receipt & audit.
+      try {
+        response = this.#commands.execute({
+          authorize: () => this.#assertAdministratorOrSystem(input.context, 'inbound.dead-letter.retry'),
+          context: input.context,
+          dataSchema: inboundDeadLetterRetryDataSchema,
+          expectedVersions: {},
+          idempotencyKey: input.idempotencyKey,
+          input: commandInput,
+          operation: 'inbound.dead-letter.retry',
+        }, () => {
+          const currentRowRaw = this.#database.driver.prepare(`
+            SELECT workspace_id, epoch, dead_letter_id, port_key, source_system,
+                   source_message_id, source_sequence, failure_kind, failure_summary,
+                   payload_sha256, payload_blob_ref, retain_until, status, attempt_count,
+                   first_failed_at, last_failed_at, resolved_at, resolved_by_actor_id, resolution_note
+            FROM inbound_dead_letter
+            WHERE workspace_id = ? AND epoch = ? AND dead_letter_id = ?
+          `).get(input.context.workspaceId, input.context.epoch, input.deadLetterId)
+
+          if (currentRowRaw === undefined) {
+            throw new InboundReliabilityError(
+              'DEAD_LETTER_NOT_FOUND',
+              `Inbound dead letter "${input.deadLetterId}" was not found`,
+              404,
+            )
+          }
+          const currentRow = deadLetterRowSchema.parse(currentRowRaw)
+          if (currentRow.status === 'resolved' || currentRow.status === 'discarded') {
+            throw new InboundReliabilityError(
+              'DEAD_LETTER_ALREADY_CLOSED',
+              `Inbound dead letter "${input.deadLetterId}" is already ${currentRow.status} and immutable`,
+              409,
+            )
+          }
+
+          const nowIso = this.#now().toISOString()
+          const nextRetainUntil = this.#computeRetainUntil(nowIso)
+
+          if (retrySucceeded) {
+            const resolutionNote = input.note
+              ?? (recoverySource === 'blob'
+                ? '重试死信原文成功'
+                : `原文缺失，已通过 ${recoverySource} 回查补拉恢复成功`)
+            this.#database.driver.prepare(`
+              UPDATE inbound_dead_letter
+              SET status = 'resolved',
+                  resolved_at = ?,
+                  resolved_by_actor_id = ?,
+                  resolution_note = ?,
+                  retain_until = ?
+              WHERE workspace_id = ? AND epoch = ? AND dead_letter_id = ?
+                AND status IN ('open', 'retrying')
+            `).run(
+              nowIso,
+              input.context.actorId,
+              resolutionNote,
+              nextRetainUntil,
+              input.context.workspaceId,
+              input.context.epoch,
+              input.deadLetterId,
+            )
+          } else {
+            this.#database.driver.prepare(`
+              UPDATE inbound_dead_letter
+              SET status = 'open',
+                  attempt_count = attempt_count + 1,
+                  last_failed_at = ?,
+                  retain_until = ?,
+                  failure_kind = ?,
+                  failure_summary = ?
+              WHERE workspace_id = ? AND epoch = ? AND dead_letter_id = ?
+                AND status IN ('open', 'retrying')
+            `).run(
+              nowIso,
+              nextRetainUntil,
+              recoveryFailureKind,
+              sanitizeFailureSummary(recoveryFailureSummary, '死信重试失败'),
+              input.context.workspaceId,
+              input.context.epoch,
+              input.deadLetterId,
+            )
+          }
+
+          const updated = this.getDeadLetter({
+            workspaceId: input.context.workspaceId,
+            epoch: input.context.epoch,
+            deadLetterId: input.deadLetterId,
+          })!
+          const updatedView = mapDeadLetterRecordToView(updated)
+
+          const retryOutcome: 'resolved' | 'requeued' = retrySucceeded ? 'resolved' : 'requeued'
+
+          return {
+            data: {
+              deadLetter: updatedView,
+              outcome: retryOutcome,
+              recoverySource,
+              ...(retrySucceeded
+                ? {}
+                : {
+                    failureKind: recoveryFailureKind,
+                    failureSummary: updatedView.failureSummary,
+                  }),
+            },
+            effects: [{
+              kind: 'updated',
+              reference: `InboundDeadLetter/${input.deadLetterId}`,
+              versionId: String(updatedView.attemptCount + (retrySucceeded ? 1 : 0)),
+            }],
+          }
+        })
+      } catch (error) {
+        // 若提交阶段发生非预期异常，确保死信绝不永久滞留于 retrying 状态
+        this.#database.driver.prepare(`
+          UPDATE inbound_dead_letter
+          SET status = 'open'
+          WHERE workspace_id = ? AND epoch = ? AND dead_letter_id = ?
+            AND status = 'retrying'
+        `).run(input.context.workspaceId, input.context.epoch, input.deadLetterId)
+        throw error
+      }
+    } finally {
+      if (protectedBlobKey !== undefined) {
+        this.#releaseInFlightBlob(protectedBlobKey)
+      }
     }
-
-    // 5. Commit resolution or requeue atomically with CommandExecutor receipt & audit.
-    const response = this.#commands.execute({
-      authorize: () => this.#assertAdministratorOrSystem(input.context, 'inbound.dead-letter.retry'),
-      context: input.context,
-      dataSchema: inboundDeadLetterRetryDataSchema,
-      expectedVersions: {},
-      idempotencyKey: input.idempotencyKey,
-      input: commandInput,
-      operation: 'inbound.dead-letter.retry',
-    }, () => {
-      const currentRowRaw = this.#database.driver.prepare(`
-        SELECT workspace_id, epoch, dead_letter_id, port_key, source_system,
-               source_message_id, source_sequence, failure_kind, failure_summary,
-               payload_sha256, payload_blob_ref, retain_until, status, attempt_count,
-               first_failed_at, last_failed_at, resolved_at, resolved_by_actor_id, resolution_note
-        FROM inbound_dead_letter
-        WHERE workspace_id = ? AND epoch = ? AND dead_letter_id = ?
-      `).get(input.context.workspaceId, input.context.epoch, input.deadLetterId)
-
-      if (currentRowRaw === undefined) {
-        throw new InboundReliabilityError(
-          'DEAD_LETTER_NOT_FOUND',
-          `Inbound dead letter "${input.deadLetterId}" was not found`,
-          404,
-        )
-      }
-      const currentRow = deadLetterRowSchema.parse(currentRowRaw)
-      if (currentRow.status === 'resolved' || currentRow.status === 'discarded') {
-        throw new InboundReliabilityError(
-          'DEAD_LETTER_ALREADY_CLOSED',
-          `Inbound dead letter "${input.deadLetterId}" is already ${currentRow.status} and immutable`,
-          409,
-        )
-      }
-
-      const nowIso = this.#now().toISOString()
-      const nextRetainUntil = this.#computeRetainUntil(nowIso)
-
-      if (retrySucceeded) {
-        const resolutionNote = input.note
-          ?? (recoverySource === 'blob'
-            ? '重试死信原文成功'
-            : `原文缺失，已通过 ${recoverySource} 回查补拉恢复成功`)
-        this.#database.driver.prepare(`
-          UPDATE inbound_dead_letter
-          SET status = 'resolved',
-              resolved_at = ?,
-              resolved_by_actor_id = ?,
-              resolution_note = ?,
-              retain_until = ?
-          WHERE workspace_id = ? AND epoch = ? AND dead_letter_id = ?
-            AND status IN ('open', 'retrying')
-        `).run(
-          nowIso,
-          input.context.actorId,
-          resolutionNote,
-          nextRetainUntil,
-          input.context.workspaceId,
-          input.context.epoch,
-          input.deadLetterId,
-        )
-      } else {
-        this.#database.driver.prepare(`
-          UPDATE inbound_dead_letter
-          SET status = 'open',
-              attempt_count = attempt_count + 1,
-              last_failed_at = ?,
-              retain_until = ?,
-              failure_kind = ?,
-              failure_summary = ?
-          WHERE workspace_id = ? AND epoch = ? AND dead_letter_id = ?
-            AND status IN ('open', 'retrying')
-        `).run(
-          nowIso,
-          nextRetainUntil,
-          recoveryFailureKind,
-          sanitizeFailureSummary(recoveryFailureSummary, '死信重试失败'),
-          input.context.workspaceId,
-          input.context.epoch,
-          input.deadLetterId,
-        )
-      }
-
-      const updated = this.getDeadLetter({
-        workspaceId: input.context.workspaceId,
-        epoch: input.context.epoch,
-        deadLetterId: input.deadLetterId,
-      })!
-      const updatedView = mapDeadLetterRecordToView(updated)
-
-      const retryOutcome: 'resolved' | 'requeued' = retrySucceeded ? 'resolved' : 'requeued'
-
-      return {
-        data: {
-          deadLetter: updatedView,
-          outcome: retryOutcome,
-          recoverySource,
-          ...(retrySucceeded
-            ? {}
-            : {
-                failureKind: recoveryFailureKind,
-                failureSummary: updatedView.failureSummary,
-              }),
-        },
-        effects: [{
-          kind: 'updated',
-          reference: `InboundDeadLetter/${input.deadLetterId}`,
-          versionId: String(updatedView.attemptCount + (retrySucceeded ? 1 : 0)),
-        }],
-      }
-    })
 
     this.#emitTelemetry({
       event: 'inbound.dead-letter.retried',
@@ -3446,7 +3669,17 @@ export class InboundReliabilityService implements InboundReliabilityPort {
     const sweptHashes: string[] = []
 
     for (const row of dueRows) {
-      if (this.#inFlightBlobKeys.has(row.payload_blob_ref)) {
+      if (this.#isBlobInFlight(row.payload_blob_ref)) {
+        continue
+      }
+      // 删文件前复核数据库 retain_until <= now，防止临界点误删刚续期的死信原文
+      const stillExpired = this.#database.driver.prepare(`
+        SELECT 1 AS due
+        FROM inbound_dead_letter
+        WHERE workspace_id = ? AND epoch = ? AND dead_letter_id = ?
+          AND payload_blob_ref = ? AND retain_until <= ?
+      `).get(row.workspace_id, row.epoch, row.dead_letter_id, row.payload_blob_ref, nowIso)
+      if (stillExpired === undefined) {
         continue
       }
       // Step 1: Delete the binary blob FIRST; ENOENT (missing file) counts as success.
@@ -3510,7 +3743,16 @@ export class InboundReliabilityService implements InboundReliabilityPort {
       )
       const referencedKeys = new Set(referencedRows.map(item => item.payload_blob_ref))
       for (const entry of allDeadLetterBlobs) {
-        if (referencedKeys.has(entry.key) || this.#inFlightBlobKeys.has(entry.key)) {
+        if (referencedKeys.has(entry.key) || this.#isBlobInFlight(entry.key)) {
+          continue
+        }
+        const liveRef = this.#database.driver.prepare(`
+          SELECT 1 AS referenced
+          FROM inbound_dead_letter
+          WHERE payload_blob_ref = ?
+          LIMIT 1
+        `).get(entry.key)
+        if (liveRef !== undefined || this.#isBlobInFlight(entry.key)) {
           continue
         }
         try {
