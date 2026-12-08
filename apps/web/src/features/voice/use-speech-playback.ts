@@ -110,9 +110,9 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
   const ttsProviderRef = useRef(options.ttsProvider)
   const localeRef = useRef(options.locale)
   const policyDisabledRef = useRef(options.policyDisabled === true)
+  policyDisabledRef.current = options.policyDisabled === true
   useEffect(() => { ttsProviderRef.current = options.ttsProvider }, [options.ttsProvider])
   useEffect(() => { localeRef.current = options.locale }, [options.locale])
-  useEffect(() => { policyDisabledRef.current = options.policyDisabled === true }, [options.policyDisabled])
 
   const generationRef = useRef(0)
   const speakingIdRef = useRef<string | null>(null)
@@ -153,7 +153,7 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
 
     interrupt()
     const myGen = generationRef.current
-    const isCancelled = () => generationRef.current !== myGen
+    const isCancelled = () => generationRef.current !== myGen || policyDisabledRef.current
     const abortController = new AbortController()
     abortControllerRef.current = abortController
 
@@ -239,6 +239,13 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
     }
     await speak(id, text, speakOptions)
   }, [interrupt, speak])
+
+  useEffect(() => {
+    policyDisabledRef.current = options.policyDisabled === true
+    if (options.policyDisabled) {
+      interrupt()
+    }
+  }, [options.policyDisabled, interrupt])
 
   useEffect(() => {
     interrupt()

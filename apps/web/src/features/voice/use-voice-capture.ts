@@ -141,6 +141,8 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
   const localeRef = useRef(options.locale)
   const deviceIdRef = useRef(options.deviceId)
   const statusRef = useRef(status)
+  const policyDisabledRef = useRef(options.policyDisabled === true)
+  policyDisabledRef.current = options.policyDisabled === true
 
   useEffect(() => { onFinalRef.current = options.onFinal }, [options.onFinal])
   useEffect(() => { onSpeechStartRef.current = options.onSpeechStart }, [options.onSpeechStart])
@@ -235,7 +237,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
   }, [])
 
   const startWebSpeech = useCallback((mode: VoiceCaptureMode) => {
-    if (options.policyDisabled) {
+    if (policyDisabledRef.current) {
       setNeedsBailianConfig(false)
       setError(
         zh
@@ -379,7 +381,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
         }
         return
       }
-      if (webSpeechKeepAliveRef.current) {
+      if (webSpeechKeepAliveRef.current && !policyDisabledRef.current) {
         try {
           recognition.start()
         } catch {
@@ -403,7 +405,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
   }, [options.policyDisabled, teardownAll, zh])
 
   const startParaformer = useCallback(async (mode: VoiceCaptureMode) => {
-    if (options.policyDisabled) {
+    if (policyDisabledRef.current) {
       setNeedsBailianConfig(false)
       setError(
         zh
@@ -435,7 +437,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     const handleFailure = (message: string, allowWebSpeechFallback = false, suggestBailianConfig = false) => {
       if (sessionTokenRef.current !== token) return
       teardownAll('idle')
-      if (allowWebSpeechFallback && isWebSpeechSttSupported()) {
+      if (allowWebSpeechFallback && !policyDisabledRef.current && isWebSpeechSttSupported()) {
         startWebSpeech(mode)
         return
       }
@@ -444,7 +446,10 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     }
 
     ws.onopen = () => {
-      if (sessionTokenRef.current !== token) return
+      if (sessionTokenRef.current !== token || policyDisabledRef.current) {
+        teardownAll('idle')
+        return
+      }
       const workspace = settings.workspace.trim()
       ws.send(JSON.stringify({
         type: 'start',
@@ -456,14 +461,14 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
       void startPcm16Capture({
         deviceId: deviceIdRef.current ?? settings.selectedDeviceId,
         onChunk: (pcm16, rms) => {
-          if (sessionTokenRef.current !== token) return
+          if (sessionTokenRef.current !== token || policyDisabledRef.current) return
           setLevel(rms)
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(pcm16)
           }
         },
       }).then((handle) => {
-        if (sessionTokenRef.current !== token) {
+        if (sessionTokenRef.current !== token || policyDisabledRef.current) {
           handle.stop()
           return
         }
@@ -532,7 +537,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
         )
         handleFailure(
           msg.message,
-          !isPolicyBlocked && !options.policyDisabled && msg.code === 'VOICE_PROVIDER_UNCONFIGURED',
+          !isPolicyBlocked && !policyDisabledRef.current && msg.code === 'VOICE_PROVIDER_UNCONFIGURED',
           isConfigIssue,
         )
       }
@@ -701,6 +706,14 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     teardownAll('paused')
     setNotice(null)
   }, [teardownAll])
+
+  // Immediately tear down active capture when deployment policy revokes voice.
+  useEffect(() => {
+    policyDisabledRef.current = options.policyDisabled === true
+    if (options.policyDisabled) {
+      teardownAll('idle')
+    }
+  }, [options.policyDisabled, teardownAll])
 
   // Stop capture cleanly on encounter switch or unmount.
   useEffect(() => {

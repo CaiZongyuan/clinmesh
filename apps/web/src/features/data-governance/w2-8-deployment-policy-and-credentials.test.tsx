@@ -24,6 +24,7 @@ import {
 } from '../../shell/runtime-capabilities.ts'
 import { ModelsSettingsPage } from '../settings/models-settings-page.tsx'
 import { purgeLegacyVoiceCredentialsFromStorage } from '../voice/index.ts'
+import { useSpeechPlayback } from '../voice/use-speech-playback.ts'
 import { useVoiceCapture } from '../voice/use-voice-capture.ts'
 import { readVoiceSettings } from '../voice/voice-settings-storage.ts'
 import { ModulesAndPacksSettingsPage } from './modules-and-packs-settings-page.tsx'
@@ -109,6 +110,11 @@ function VoicePolicyHarness({ policyDisabled }: { policyDisabled: boolean }) {
     policyDisabled,
     onFinal: () => {},
   })
+  const playback = useSpeechPlayback({
+    ttsProvider: 'web-speech',
+    locale: 'zh-CN',
+    policyDisabled,
+  })
   return (
     <div>
       <Button
@@ -118,6 +124,15 @@ function VoicePolicyHarness({ policyDisabled }: { policyDisabled: boolean }) {
       >
         Start
       </Button>
+      <Button
+        data-testid="start-web-tts-btn"
+        onClick={() => { void playback.speak('msg-1', '请配合深呼吸检查。') }}
+        type="button"
+      >
+        Speak
+      </Button>
+      <span data-testid="voice-capture-status">{capture.status}</span>
+      <span data-testid="voice-playback-speaking">{playback.isSpeaking ? 'yes' : 'no'}</span>
       {capture.error ? <div data-testid="voice-capture-error">{capture.error}</div> : null}
     </div>
   )
@@ -464,5 +479,66 @@ describe('W2-8 browser credential purge, policy-closed UI, and admin settings pa
 
     const deleted = await deleteLlmCredential('openai-compatible')
     expect(deleted).toEqual({ deleted: true, provider: 'openai-compatible' })
+  })
+
+  it('tears down active Web Speech capture and playback immediately when policyDisabled flips to true and blocks onend restart', async () => {
+    let starts = 0
+    let aborts = 0
+    const captured: { onEnd: (() => void) | null } = { onEnd: null }
+    class FakeRecognition {
+      lang = ''
+      continuous = false
+      interimResults = false
+      onstart: (() => void) | null = null
+      onresult: (() => void) | null = null
+      onerror: (() => void) | null = null
+      onend: (() => void) | null = null
+      start() {
+        starts += 1
+        captured.onEnd = this.onend
+        this.onstart?.()
+      }
+      stop() {}
+      abort() {
+        aborts += 1
+      }
+    }
+    const cancelSpy = vi.fn()
+    const speakSpy = vi.fn()
+    class FakeUtterance {
+      lang = ''
+      rate = 1
+      onend: (() => void) | null = null
+      onerror: ((event: { error?: string }) => void) | null = null
+      constructor(public readonly text: string) {}
+    }
+    vi.stubGlobal('SpeechRecognition', FakeRecognition)
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance)
+    vi.stubGlobal('speechSynthesis', { speak: speakSpy, cancel: cancelSpy })
+
+    const view = render(<VoicePolicyHarness policyDisabled={false} />)
+    fireEvent.click(screen.getByTestId('start-web-speech-btn'))
+    expect(starts).toBe(1)
+    expect(screen.getByTestId('voice-capture-status').textContent).toBe('listening')
+
+    fireEvent.click(screen.getByTestId('start-web-tts-btn'))
+    expect(speakSpy).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('voice-playback-speaking').textContent).toBe('yes')
+
+    // Revoke policy while continuous recognition and playback are active
+    const savedOnEnd = captured.onEnd
+    view.rerender(<VoicePolicyHarness policyDisabled={true} />)
+
+    await waitFor(() => {
+      expect(aborts).toBe(1)
+      expect(screen.getByTestId('voice-capture-status').textContent).toBe('idle')
+      expect(screen.getByTestId('voice-playback-speaking').textContent).toBe('no')
+    })
+    expect(cancelSpy).toHaveBeenCalled()
+
+    // Even if a stale onend fires asynchronously, recognition MUST NOT restart
+    expect(savedOnEnd).not.toBeNull()
+    savedOnEnd?.()
+    expect(starts).toBe(1)
   })
 })
