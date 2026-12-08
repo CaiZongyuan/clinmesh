@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono'
+import { HTTPException } from 'hono/http-exception'
 import { apiErrorBody } from '../http/http-helpers.ts'
 import type { BusinessClock } from './business-clock.ts'
 import { DomainEventBus, OutboxHandlerRegistry } from './event-bus.ts'
@@ -1553,6 +1554,32 @@ export class ModuleHost {
       try {
         options.assemblyStore?.write(nextProfile)
         const app = options.app ?? new Hono()
+        if (options.app === undefined) {
+          app.onError((error, context) => {
+            if (error instanceof ModuleDisabledError) {
+              const body = apiErrorBody(context, error.code, error.message)
+              context.header('X-Correlation-Id', body.error.correlationId)
+              return context.json(body, error.status)
+            }
+            if (error instanceof HTTPException) {
+              return error.getResponse()
+            }
+            console.error(error)
+            return context.text('Internal Server Error', 500)
+          })
+        } else {
+          app.use('*', async (context, next) => {
+            await next()
+            if (context.error instanceof ModuleDisabledError) {
+              const error = context.error
+              context.error = undefined
+              const body = apiErrorBody(context, error.code, error.message)
+              context.res = context.json(body, error.status, {
+                'X-Correlation-Id': body.error.correlationId,
+              })
+            }
+          })
+        }
         for (const mount of attempt.routes) {
           app.route(mount.basePath, mount.router)
         }

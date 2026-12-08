@@ -2487,6 +2487,9 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
             let drgProxy!: { evaluate(): string }
             const router = new Hono()
             router.get('/estimate', c => c.json({ result: drgProxy.evaluate() }))
+            router.get('/boom', () => {
+              throw new Error('unexpected billing error')
+            })
             ctx.mountRoutes('/api/billing', router)
             return {
               link(linkCtx) {
@@ -2498,6 +2501,21 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
       ],
     })
     try {
+      // Serving host.app directly maps ModuleDisabledError to structured 503 while preserving default propagation for other errors.
+      const hostResponse = await host.app.request('/api/billing/estimate')
+      expect(hostResponse.status).toBe(503)
+      const hostCorrelationId = hostResponse.headers.get('X-Correlation-Id')
+      expect(hostCorrelationId).toBeTruthy()
+      expect(await hostResponse.json()).toMatchObject({
+        error: {
+          code: 'MODULE_DISABLED',
+          correlationId: hostCorrelationId,
+          message: expect.stringContaining('drg-cn'),
+        },
+      })
+      const hostBoomResponse = await host.app.request('/api/billing/boom')
+      expect(hostBoomResponse.status).toBe(500)
+
       const app = createApp({ moduleHost: host })
       const response = await app.request('/api/billing/estimate')
       expect(response.status).toBe(503)
