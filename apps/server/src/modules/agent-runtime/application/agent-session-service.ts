@@ -1225,6 +1225,7 @@ export class AgentSessionService {
   readonly #visibleCaseReader: VisibleCaseReader | undefined
   readonly #shutdown = new AbortController()
   readonly #activeWatchers = new Set<AbortController>()
+  #closing = false
   #closed = false
 
   private constructor(
@@ -2336,10 +2337,16 @@ export class AgentSessionService {
     return this.#openArtifact
   }
 
+  beginClose(): void {
+    if (this.#closing) return
+    this.#closing = true
+    this.#shutdown.abort()
+  }
+
   async close(): Promise<void> {
+    this.beginClose()
     if (this.#closed) return
     this.#closed = true
-    this.#shutdown.abort()
     for (const controller of this.#activeWatchers) {
       controller.abort()
     }
@@ -3661,7 +3668,7 @@ export class AgentSessionService {
   }
 
   async #ensureCodemodeRuntimeLoaded(): Promise<LoadedCodemodeRuntime> {
-    if (this.#closed) {
+    if (this.#closing) {
       throw new AgentSessionError('AGENT_SESSION_INVALID', '智能体运行时已关闭。', 409)
     }
     if (this.#codemodeRuntime !== undefined) {
@@ -3669,7 +3676,7 @@ export class AgentSessionService {
     }
     if (this.#codemodeLoadPromise === undefined) {
       const loadPromise = this.#codemodeRuntimeLoader().then(async (loaded) => {
-        if (this.#closed) {
+        if (this.#closing) {
           await loaded.close().catch(() => undefined)
           throw new AgentSessionError('AGENT_SESSION_INVALID', '智能体运行时已关闭。', 409)
         }
@@ -3692,7 +3699,7 @@ export class AgentSessionService {
     body: UpdateAgentExecutionPolicyRequest,
   ): Promise<AgentExecutionPolicy> {
     this.#assertAdministrator(actor, '仅管理员可修改工作区代码执行策略。')
-    if (this.#closed) {
+    if (this.#closing) {
       throw new AgentSessionError('AGENT_SESSION_INVALID', '智能体运行时已关闭。', 409)
     }
     const previous = this.#executionPolicyUpdateQueue.get(actor.workspaceId) ?? Promise.resolve()
@@ -3703,12 +3710,12 @@ export class AgentSessionService {
     this.#executionPolicyUpdateQueue.set(actor.workspaceId, currentTail)
     try {
       await previous
-      if (this.#closed) {
+      if (this.#closing) {
         throw new AgentSessionError('AGENT_SESSION_INVALID', '智能体运行时已关闭。', 409)
       }
       if (body.codeExecutionEnabled) {
         await this.#ensureCodemodeRuntimeLoaded()
-        if (this.#closed) {
+        if (this.#closing) {
           throw new AgentSessionError('AGENT_SESSION_INVALID', '智能体运行时已关闭。', 409)
         }
       }

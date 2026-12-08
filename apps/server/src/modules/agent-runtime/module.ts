@@ -400,6 +400,15 @@ export function createAgentRuntimeModule(
         onReport: (_scope, error) => reportError({ error, scope: 'agent-runtime' }),
       })
 
+      const onGenerationAbort = (): void => {
+        agentSessions.beginClose()
+      }
+      if (generationAbort.signal.aborted) {
+        agentSessions.beginClose()
+      } else {
+        generationAbort.signal.addEventListener('abort', onGenerationAbort, { once: true })
+      }
+
       if (options.databaseSynchronous !== undefined) {
         // pi-durable's SqliteStorage configures WAL/NORMAL on open; restore explicit test-only synchronous mode.
         applySqliteSynchronousMode(database.driver, options.databaseSynchronous)
@@ -586,6 +595,7 @@ export function createAgentRuntimeModule(
               await agentRuntime.close()
             }
           } finally {
+            generationAbort.signal.removeEventListener('abort', onGenerationAbort)
             attachableOutpatient.detach()
             attachableFactLedger.detach()
             attachableOutpatientContext.detach()
