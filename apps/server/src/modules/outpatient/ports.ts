@@ -70,6 +70,7 @@ import {
   type CommandResponse,
   type CommandTransaction,
   type DomainEventBus,
+  type InTransactionHookTransactionView,
   type RepositoryContext,
 } from '../../kernel/index.ts'
 import type { DoctorRecommendationMedicationCatalogItem } from '../pharmacy/ports.ts'
@@ -858,6 +859,12 @@ export interface OutpatientPort {
     context: ActorContext,
     now?: string,
   ): { status: 'active' | 'completed'; effects: CommandEffect[] }
+  appendReportCardTurn(
+    transaction: InTransactionHookTransactionView | undefined,
+    context: ActorContext,
+    caseId: string,
+    input: { reportName: string; reportReference: string },
+  ): void
   findResponsibleEncounterPatientId(
     context: RepositoryContext,
     encounterId: string,

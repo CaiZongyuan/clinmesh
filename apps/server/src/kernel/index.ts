@@ -194,6 +194,7 @@ export {
   type ClinMeshModuleCatalogItem,
   type ClinMeshModuleId,
   type DisabledModuleRouteGuard,
+  type KernelStartupTask,
   type ModuleDefinition,
   type ModuleGraphErrorCode,
   type ModuleHealthCheck,

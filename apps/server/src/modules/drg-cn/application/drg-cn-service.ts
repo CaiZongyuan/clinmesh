@@ -341,6 +341,10 @@ export class DrgCnService implements DrgCnPort {
     this.drgAgent.refreshPending(workspaceId, epoch, taskIds)
   }
 
+  refreshPendingReviews(workspaceId?: string, epoch?: string): void {
+    this.drgReview.refreshPending(workspaceId, epoch)
+  }
+
   close(): void {
     this.#unsubscribe()
     this.followup.close()

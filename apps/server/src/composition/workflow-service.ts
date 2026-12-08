@@ -37,14 +37,12 @@ import {
 } from '../modules/cds/index.ts'
 import {
   ClinicalRequestKernel,
-  DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   DiagnosticsEventPublisher,
   DiagnosticsRepository,
   ExaminationRequestService,
   ImagingRequestService,
   OutpatientLaboratoryService,
   PathologyRequestService,
-  diagnosticsModule,
   type DiagnosticsContextPort,
   type DiagnosticsOutpatientHostPort,
   type DiagnosticsPort,
@@ -70,7 +68,6 @@ import {
   OutpatientTriageService,
   OutpatientWorkflowContext,
   WorkflowError,
-  outpatientModule,
 } from '../modules/outpatient/index.ts'
 import {
   OrderSetDraftService,
@@ -137,8 +134,6 @@ export { WorkflowError } from '../modules/outpatient/index.ts'
  * and existing L2 sub-services (`cds`, `diagnostics`, `pharmacy`) until M3.6/M4 finish
  * migrating `inpatient` and `case-simulation`.
  */
-const workflowReportHookDisposers = new WeakMap<InTransactionHookRegistry, () => void>()
-
 export class WorkflowService {
   readonly refunds: OutpatientRefunds
   readonly insurance: InsuranceService
@@ -588,32 +583,6 @@ export class WorkflowService {
       clinicalDocuments,
       recommendations,
     })
-    // 在组合层接入内核同事务钩子注册表，挂载 diagnostics -> outpatient 报告发布钩子。
-    if (!this.inTransactionHooks.hasModuleDeclaration('diagnostics')) {
-      this.inTransactionHooks.declareModule(diagnosticsModule)
-    }
-    if (!this.inTransactionHooks.hasModuleDeclaration('outpatient')) {
-      this.inTransactionHooks.declareModule(outpatientModule)
-    }
-    this.inTransactionHooks.validateDeclarations()
-    workflowReportHookDisposers.get(this.inTransactionHooks)?.()
-    const disposeReportHook = this.inTransactionHooks.register(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
-      subscriberModuleId: 'outpatient',
-      handler: (payload, hookContext) => {
-        // 仅检验报告以报告卡形式注入门诊医患对话；功能检查、放射与病理报告不注入患者对话卡片。
-        if (payload.kind !== 'laboratory') return
-        this.outpatientService.appendReportCardTurn(
-          hookContext.transaction,
-          payload.context,
-          payload.caseId,
-          {
-            reportName: payload.reportName ?? '检验报告',
-            reportReference: payload.reportReference,
-          },
-        )
-      },
-    })
-    workflowReportHookDisposers.set(this.inTransactionHooks, disposeReportHook)
     this.diseasePackExam.restorePersistedActivations()
     if (!options.skipStartupExamVerification) {
       this.diseasePackExam.verifyStartupActivePacks()

@@ -1,6 +1,7 @@
 import {
   getTablesByOwner,
   type ModuleDefinition,
+  type ModuleLinkContext,
 } from '../../kernel/index.ts'
 import { BILLING_PORT } from '../billing/ports.ts'
 import { CDS_PORT } from '../cds/ports.ts'
@@ -72,6 +73,28 @@ function registerOutpatientDomainEvents(
   outpatient.attachEventBus(context.events)
 }
 
+function linkOutpatientHooks(
+  context: ModuleLinkContext,
+  outpatient: OutpatientPort,
+): void {
+  context.inTransactionHooks?.register(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+    subscriberModuleId: 'outpatient',
+    handler: (payload, hookContext) => {
+      // 仅检验报告以报告卡形式注入门诊医患对话；功能检查、放射与病理报告不注入患者对话卡片。
+      if (payload.kind !== 'laboratory') return
+      outpatient.appendReportCardTurn(
+        hookContext.transaction,
+        payload.context,
+        payload.caseId,
+        {
+          reportName: payload.reportName ?? '检验报告',
+          reportReference: payload.reportReference,
+        },
+      )
+    },
+  })
+}
+
 export function createOutpatientModule(options: CreateOutpatientModuleOptions): ModuleDefinition {
   return {
     ...OUTPATIENT_MODULE_METADATA,
@@ -101,10 +124,13 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions): 
             domainEventCount: OUTPATIENT_DOMAIN_EVENTS.length,
           },
         }),
-        shutdown: () => {
+        close: () => {
           options.outpatient.detachEventBus()
         },
       }
+    },
+    link(context) {
+      linkOutpatientHooks(context, options.outpatient)
     },
   }
 }
@@ -139,9 +165,12 @@ export const outpatientModule: ModuleDefinition = {
           domainEventCount: OUTPATIENT_DOMAIN_EVENTS.length,
         },
       }),
-      shutdown: () => {
+      close: () => {
         outpatient.detachEventBus()
       },
     }
+  },
+  link(context) {
+    linkOutpatientHooks(context, context.ports.resolve(OUTPATIENT_PORT))
   },
 }

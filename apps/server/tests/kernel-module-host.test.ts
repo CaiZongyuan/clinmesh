@@ -2791,4 +2791,134 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
       await liveRollbackHost.shutdown()
     }
   })
+
+  it('runs post-start kernel startup tasks with atomic rollback on failure, idempotent stop, and reverse shutdown before module teardown', async () => {
+    const events: string[] = []
+    const host = await ModuleHost.boot({
+      modules: [
+        stubModule('identity', {
+          tier: 'core',
+          register() {
+            events.push('identity:register')
+            return {
+              link() { events.push('identity:link') },
+              start() { events.push('identity:start') },
+              stop() { events.push('identity:stop') },
+              close() { events.push('identity:close') },
+            }
+          },
+        }),
+        stubModule('billing', {
+          tier: 'domain',
+          requires: ['identity'],
+          register() {
+            events.push('billing:register')
+            return {
+              link() { events.push('billing:link') },
+              start() { events.push('billing:start') },
+              stop() { events.push('billing:stop') },
+              close() { events.push('billing:close') },
+            }
+          },
+        }),
+      ],
+      enabledModules: ['identity', 'billing'],
+    })
+
+    // 1. Mid-way startup failure unwinds already-started kernel tasks in reverse order immediately.
+    expect(() => host.startKernelTasks([
+      {
+        name: 'task-a',
+        start: () => {
+          events.push('kernel:a:start')
+          return () => { events.push('kernel:a:stop') }
+        },
+      },
+      {
+        name: 'task-b',
+        start: () => {
+          events.push('kernel:b:start')
+          return () => { events.push('kernel:b:stop') }
+        },
+      },
+      {
+        name: 'task-fail',
+        start: () => {
+          events.push('kernel:fail:start')
+          throw new Error('kernel startup boom')
+        },
+      },
+    ])).toThrow('kernel startup boom')
+
+    expect(events).toEqual([
+      'identity:register',
+      'billing:register',
+      'identity:link',
+      'billing:link',
+      'identity:start',
+      'billing:start',
+      'kernel:a:start',
+      'kernel:b:start',
+      'kernel:fail:start',
+      'kernel:b:stop',
+      'kernel:a:stop',
+    ])
+
+    // 2. Healthy batches stop in reverse order via either the returned stop handle (idempotent) or host.shutdown() BEFORE module stop/close.
+    events.length = 0
+    const stopBatch1 = host.startKernelTasks([
+      {
+        name: 'timer-1',
+        start: () => {
+          events.push('timer-1:start')
+          return () => { events.push('timer-1:stop') }
+        },
+      },
+    ])
+    host.startKernelTasks([
+      {
+        name: 'timer-2',
+        start: () => {
+          events.push('timer-2:start')
+          return () => { events.push('timer-2:stop') }
+        },
+      },
+      {
+        name: 'timer-3',
+        start: () => {
+          events.push('timer-3:start')
+          return () => { events.push('timer-3:stop') }
+        },
+      },
+    ])
+
+    stopBatch1()
+    stopBatch1()
+    await host.shutdown()
+
+    expect(events).toEqual([
+      'timer-1:start',
+      'timer-2:start',
+      'timer-3:start',
+      'timer-1:stop',
+      'timer-3:stop',
+      'timer-2:stop',
+      'billing:stop',
+      'identity:stop',
+      'billing:close',
+      'identity:close',
+    ])
+
+    // 3. Starting kernel tasks after shutdown is rejected immediately without running any task.
+    let lateStarted = false
+    expect(() => host.startKernelTasks([
+      {
+        name: 'late-task',
+        start: () => {
+          lateStarted = true
+        },
+      },
+    ])).toThrow(/after ModuleHost has shut down/)
+    expect(lateStarted).toBe(false)
+  })
 })

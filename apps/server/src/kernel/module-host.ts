@@ -132,6 +132,11 @@ export interface ModuleStartContext {
   readonly fhir?: FhirRepository
 }
 
+export interface KernelStartupTask {
+  readonly name: string
+  start(): (() => void) | void
+}
+
 export interface ModuleInstance {
   readonly link?: (context: ModuleLinkContext) => Promise<void> | void
   readonly start?: (context: ModuleStartContext) => Promise<void> | void
@@ -1167,6 +1172,7 @@ export class ModuleHost {
   readonly #inTransactionHooks?: InTransactionHookRegistry
   readonly #hookDisposers: Array<() => void>
   readonly #declaredHookModuleIds: ClinMeshModuleId[]
+  readonly #kernelStopDisposers: Array<() => void> = []
   readonly #mountedApps = new WeakSet<Hono>()
   #shutdownCompleted = false
 
@@ -1791,18 +1797,95 @@ export class ModuleHost {
     }
   }
 
+  /**
+   * Starts kernel-owned background tasks (such as centralized dispatch/retention
+   * timers and recovery subscriptions) after all enabled modules have completed
+   * `register`, `link`, and `start`.
+   *
+   * If any task throws during `start()`, all previously started tasks in this
+   * batch are stopped immediately in reverse order before re-throwing.
+   * Returns an idempotent stop handle; any remaining active tasks are also
+   * stopped in reverse order at the start of `shutdown()`.
+   */
+  startKernelTasks(tasks: readonly KernelStartupTask[]): () => void {
+    if (this.#shutdownCompleted) {
+      throw new Error('Cannot start kernel tasks after ModuleHost has shut down')
+    }
+
+    const batchDisposers: Array<() => void> = []
+    const stopBatch = (): void => {
+      if (batchDisposers.length === 0) return
+      const disposers = batchDisposers.splice(0)
+      const errors: unknown[] = []
+      for (let index = disposers.length - 1; index >= 0; index -= 1) {
+        try {
+          disposers[index]?.()
+        } catch (error) {
+          errors.push(error)
+        }
+      }
+      if (errors.length === 1) {
+        throw errors[0]
+      }
+      if (errors.length > 1) {
+        throw new AggregateError(errors, `Stopping kernel startup tasks encountered ${errors.length} errors`)
+      }
+    }
+
+    try {
+      for (const task of tasks) {
+        const rawStop = task.start()
+        if (typeof rawStop === 'function') {
+          let stopped = false
+          const idempotentStop = (): void => {
+            if (stopped) return
+            stopped = true
+            rawStop()
+          }
+          batchDisposers.push(idempotentStop)
+        }
+      }
+    } catch (error) {
+      try {
+        stopBatch()
+      } catch {
+        // Preserve startup failure while unwinding already-started kernel tasks.
+      }
+      throw error
+    }
+
+    for (const disposer of batchDisposers) {
+      this.#kernelStopDisposers.push(disposer)
+    }
+
+    return stopBatch
+  }
+
   async shutdown(): Promise<void> {
     if (this.#shutdownCompleted) return
     this.#shutdownCompleted = true
-    const errors = await teardownBootRecords({
-      registered: this.#registered,
-      ports: this.ports,
-      events: this.events,
-      outbox: this.outbox,
-      ...(this.#inTransactionHooks === undefined ? {} : { inTransactionHooks: this.#inTransactionHooks }),
-      hookDisposers: this.#hookDisposers,
-      declaredHookModuleIds: this.#declaredHookModuleIds,
-    })
+    const errors: unknown[] = []
+    if (this.#kernelStopDisposers.length > 0) {
+      const kernelDisposers = this.#kernelStopDisposers.splice(0)
+      for (let index = kernelDisposers.length - 1; index >= 0; index -= 1) {
+        try {
+          kernelDisposers[index]?.()
+        } catch (error) {
+          errors.push(error)
+        }
+      }
+    }
+    errors.push(
+      ...(await teardownBootRecords({
+        registered: this.#registered,
+        ports: this.ports,
+        events: this.events,
+        outbox: this.outbox,
+        ...(this.#inTransactionHooks === undefined ? {} : { inTransactionHooks: this.#inTransactionHooks }),
+        hookDisposers: this.#hookDisposers,
+        declaredHookModuleIds: this.#declaredHookModuleIds,
+      })),
+    )
     if (errors.length === 1) {
       throw errors[0]
     }
