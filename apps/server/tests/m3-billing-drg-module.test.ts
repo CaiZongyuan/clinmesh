@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { globSync, readFileSync } from 'node:fs'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -21,14 +21,19 @@ import { inpatientMaterialEstimatesSchema } from '@clinmesh/contracts/inpatient-
 import { inpatientRecordSchema } from '@clinmesh/contracts/inpatient-record'
 import { insuranceStateSchema } from '@clinmesh/contracts/insurance'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AgentSessionService } from '../src/modules/agent-runtime/index.ts'
+import {
+  AgentSessionService,
+  ModelUsageService,
+} from '../src/modules/agent-runtime/index.ts'
 import {
   CommandExecutor,
+  FatalModuleConfigurationError,
   FhirRepository,
   ModuleGraphError,
   ModuleHost,
   OptionalModuleLoader,
   PortRegistry,
+  SqliteUnitOfWork,
   WorkspaceRepository,
   applyMigrations,
   getTableOwnership,
@@ -53,6 +58,7 @@ import {
   DrgCnService,
   createDrgCnModule,
   type DrgCnPort,
+  type DrgInpatientContextPort,
 } from '../src/modules/drg-cn/index.ts'
 import {
   HospitalPackService,
@@ -65,6 +71,8 @@ import {
 } from '../src/modules/identity/index.ts'
 import type { CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
+import { prepareDrgRulesPackage } from '../src/infrastructure/reference-data/drg-rules-prepare.ts'
+import { syntheticDrgIdentity, syntheticDrgSource } from './fixtures/drg-synthetic-program.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
 import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import {
@@ -75,6 +83,7 @@ import {
   createBillingContextAdapter,
   createBillingOutpatientContextAdapter,
   createBillingSimulatorAdapter,
+  createDrgRuntimeContextAdapter,
 } from '../src/composition/billing-context-adapter.ts'
 import {
   StubSyntheaProvider,
@@ -146,6 +155,7 @@ function createStubDrgCnPort(): {
     updateAuxiliaryAnalysis: unsupported,
     processAgentEvent: unsupported,
     refreshPending: () => undefined,
+    refreshPendingReviews: () => undefined,
     close: () => {
       closed += 1
     },
@@ -425,6 +435,83 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
     await hostWithDrg.shutdown()
     expect(attachedReadPort).toBeUndefined()
     expect(stubDrg.closedCount()).toBe(1)
+
+    // Self-assembled drg-cn instantiates real DrgCnService inside register() using kernel unitOfWork + BILLING_PORT
+    const uow = new SqliteUnitOfWork({ database, fhir, commands })
+    let attachedSelfAssembled: DrgCnService | undefined
+    let selfAssembledDetached = 0
+    const minimalInpatientContext = new Proxy(
+      {
+        listCompletedSurgeryAdmissions: () => [],
+      } as Partial<DrgInpatientContextPort>,
+      {
+        get(target, prop, receiver) {
+          if (Reflect.has(target, prop)) return Reflect.get(target, prop, receiver)
+          if (typeof prop === 'symbol') return undefined
+          return () => {
+            throw new Error(`Unexpected DrgInpatientContextPort.${String(prop)} call in standalone self-assembly test`)
+          }
+        },
+      },
+    ) as DrgInpatientContextPort
+
+    const selfAssemblyLoader = new OptionalModuleLoader([
+      ['drg-cn', async () => createDrgCnModule({
+        inpatientContext: minimalInpatientContext,
+        runtimeContext: createDrgRuntimeContextAdapter(database, fhir),
+        rules: null,
+        onAttach: (service) => {
+          attachedSelfAssembled = service
+        },
+        onDetach: () => {
+          selfAssembledDetached += 1
+        },
+      })],
+    ])
+
+    // Self-assembly without unitOfWork/commands fails cleanly inside register()
+    const noUowHost = await ModuleHost.boot({
+      modules: [
+        createIdentityModule({ identity }),
+        createHospitalCatalogModule({ hospitalPackService: hospitalCatalog }),
+        createBillingModule({ billing }),
+      ],
+      optionalLoader: selfAssemblyLoader,
+      enabledModules: ['identity', 'hospital-catalog', 'billing', 'drg-cn'],
+    })
+    expect(noUowHost.safeMode).toBe(true)
+    expect(noUowHost.lastBootRollback?.failedModuleId).toBe('drg-cn')
+    expect(noUowHost.bootedModules).toEqual(['identity', 'hospital-catalog'])
+    expect(noUowHost.ports.has(DRG_CN_PORT)).toBe(false)
+    expect(attachedSelfAssembled).toBeUndefined()
+    expect(attachedReadPort).toBeUndefined()
+    await noUowHost.shutdown()
+
+    // Self-assembly WITH unitOfWork boots cleanly, instantiates DrgCnService inside register(), and cleans up on shutdown
+    const selfAssembledHost = await ModuleHost.boot({
+      modules: [
+        createIdentityModule({ identity }),
+        createHospitalCatalogModule({ hospitalPackService: hospitalCatalog }),
+        createBillingModule({ billing }),
+      ],
+      optionalLoader: selfAssemblyLoader,
+      enabledModules: ['identity', 'hospital-catalog', 'billing', 'drg-cn'],
+      unitOfWork: uow,
+    })
+    expect(selfAssembledHost.safeMode).toBe(false)
+    expect(selfAssembledHost.bootedModules).toEqual(['identity', 'hospital-catalog', 'billing', 'drg-cn'])
+    const resolvedDrgCn = selfAssembledHost.ports.resolve(DRG_CN_PORT)
+    expect(resolvedDrgCn).toBeInstanceOf(DrgCnService)
+    expect(attachedSelfAssembled).toBe(resolvedDrgCn)
+    expect(attachedReadPort).toBe(resolvedDrgCn.materialEstimateReadPort)
+    const selfCloseSpy = vi.spyOn(resolvedDrgCn, 'close')
+    const selfRefreshSpy = vi.spyOn(resolvedDrgCn, 'refreshPending')
+
+    await selfAssembledHost.shutdown()
+    expect(selfAssembledDetached).toBe(1)
+    expect(attachedReadPort).toBeUndefined()
+    expect(selfCloseSpy).toHaveBeenCalledTimes(1)
+    expect(selfRefreshSpy).not.toHaveBeenCalled()
   })
 
   it('boots cleanly with optional drg-cn DISABLED: returns 503 MODULE_DISABLED on all DRG routes while full outpatient billing & inpatient admission/order/billing/material-estimate/discharge/archive flows succeed', async () => {
@@ -1065,6 +1152,45 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       expect(drgCloseSpy).toHaveBeenCalled()
       drgCloseSpy.mockRestore()
 
+      // Sub-case 3: Failure mid-way inside kernel post-start timer setup tears down earlier timers, usage subscription, moduleHost, drgCn & DB
+      const drgCloseSpy3 = vi.spyOn(DrgCnService.prototype, 'close')
+      let subscribeUnsubscribeCalls = 0
+      const realSubscribe = ModelUsageService.prototype.subscribe
+      const subscribeSpy = vi.spyOn(ModelUsageService.prototype, 'subscribe').mockImplementation(function (this: ModelUsageService, listener) {
+        const rawUnsub = realSubscribe.call(this, listener)
+        return () => {
+          subscribeUnsubscribeCalls += 1
+          rawUnsub()
+        }
+      })
+      let setIntervalAttempt = 0
+      setIntervalSpy.mockImplementation(((...args: Parameters<typeof setInterval>) => {
+        setIntervalAttempt += 1
+        if (setIntervalAttempt === 2) {
+          throw new Error('Simulated kernel timer startup failure')
+        }
+        const handle = realSetInterval(...args)
+        activeTimers.add(handle)
+        return handle
+      }) as typeof setInterval)
+
+      await expect(createClinMeshRuntime({
+        authBaseUrl: 'http://localhost',
+        authSecret: 'test-auth-secret-with-at-least-32-characters',
+        autoDispatchIntervalMs: 5,
+        cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+        databasePath: join(directory, 'boot-fail-3.sqlite'),
+        demoPassword: `Test-${randomUUID()}-Aa1!`,
+        migrationMode: 'apply',
+        trustedOrigins: ['http://localhost'],
+      })).rejects.toThrow('Simulated kernel timer startup failure')
+
+      expect(activeTimers.size).toBe(0)
+      expect(subscribeUnsubscribeCalls).toBe(1)
+      expect(drgCloseSpy3).toHaveBeenCalled()
+      subscribeSpy.mockRestore()
+      drgCloseSpy3.mockRestore()
+
       // Wait multiple autoDispatch intervals to confirm zero timer callbacks hit the closed DB
       await new Promise(resolveTimer => setTimeout(resolveTimer, 40))
       expect(consoleErrorSpy).not.toHaveBeenCalled()
@@ -1075,6 +1201,106 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       setIntervalSpy.mockRestore()
       clearIntervalSpy.mockRestore()
       consoleErrorSpy.mockRestore()
+    }
+  })
+
+  it('starts centralized timers and model-usage recovery subscription only after all enabled modules finish start() and preserves autoDispatchIntervalMs semantics', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-m3-post-start-timers-'))
+    temporaryDirectories.push(directory)
+
+    const lifecycleTrace: string[] = []
+    const activeTimers = new Set<ReturnType<typeof setInterval>>()
+    const realSetInterval = globalThis.setInterval
+    const realClearInterval = globalThis.clearInterval
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval').mockImplementation(((...args: Parameters<typeof setInterval>) => {
+      lifecycleTrace.push(`kernel:setInterval:${String(args[1])}`)
+      const handle = realSetInterval(...args)
+      activeTimers.add(handle)
+      return handle
+    }) as typeof setInterval)
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval').mockImplementation((handle) => {
+      if (handle !== undefined) activeTimers.delete(handle as ReturnType<typeof setInterval>)
+      realClearInterval(handle)
+    })
+    const realSubscribe = ModelUsageService.prototype.subscribe
+    const subscribeSpy = vi.spyOn(ModelUsageService.prototype, 'subscribe').mockImplementation(function (this: ModelUsageService, listener) {
+      lifecycleTrace.push('kernel:modelUsage.subscribe')
+      return realSubscribe.call(this, listener)
+    })
+
+    try {
+      // 1. With autoDispatchIntervalMs set: module register -> link -> start finish BEFORE subscription + all 3 centralized timers
+      const runtimeWithAutoDispatch = await createClinMeshRuntime({
+        authBaseUrl: 'http://localhost',
+        authSecret: 'test-auth-secret-with-at-least-32-characters',
+        autoDispatchIntervalMs: 25,
+        cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+        databasePath: join(directory, 'post-start-on.sqlite'),
+        demoPassword: `Test-${randomUUID()}-Aa1!`,
+        migrationMode: 'apply',
+        trustedOrigins: ['http://localhost'],
+        optionalModuleLoaders: {
+          voice: async () => {
+            const { createVoiceModule } = await import('../src/modules/voice/index.ts')
+            const base = createVoiceModule()
+            return {
+              ...base,
+              async register(ctx) {
+                lifecycleTrace.push('module:voice:register')
+                return await base.register(ctx)
+              },
+              link() {
+                lifecycleTrace.push('module:voice:link')
+              },
+              start() {
+                lifecycleTrace.push('module:voice:start')
+              },
+            }
+          },
+        },
+      })
+      runtimes.push(runtimeWithAutoDispatch)
+
+      expect(lifecycleTrace).toEqual([
+        'module:voice:register',
+        'module:voice:link',
+        'module:voice:start',
+        'kernel:modelUsage.subscribe',
+        'kernel:setInterval:25',
+        'kernel:setInterval:25',
+        'kernel:setInterval:3600000',
+      ])
+      expect(activeTimers.size).toBe(3)
+      expect(runtimeWithAutoDispatch.voice).toBeDefined()
+      await runtimeWithAutoDispatch.close()
+      runtimes.pop()
+      expect(activeTimers.size).toBe(0)
+
+      // 2. Without autoDispatchIntervalMs: only the retention compaction timer starts (exact existing semantics)
+      lifecycleTrace.length = 0
+      const runtimeManualDispatch = await createClinMeshRuntime({
+        authBaseUrl: 'http://localhost',
+        authSecret: 'test-auth-secret-with-at-least-32-characters',
+        cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+        databasePath: join(directory, 'post-start-manual.sqlite'),
+        demoPassword: `Test-${randomUUID()}-Aa1!`,
+        migrationMode: 'apply',
+        trustedOrigins: ['http://localhost'],
+      })
+      runtimes.push(runtimeManualDispatch)
+      expect(lifecycleTrace).toEqual([
+        'kernel:modelUsage.subscribe',
+        'kernel:setInterval:3600000',
+      ])
+      expect(activeTimers.size).toBe(1)
+      await runtimeManualDispatch.close()
+      runtimes.pop()
+      expect(activeTimers.size).toBe(0)
+    } finally {
+      for (const timer of activeTimers) realClearInterval(timer)
+      setIntervalSpy.mockRestore()
+      clearIntervalSpy.mockRestore()
+      subscribeSpy.mockRestore()
     }
   })
 
@@ -1231,6 +1457,428 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       registerSpy.mockRestore()
       drgCloseSpy.mockRestore()
       drgRefreshSpy.mockRestore()
+    }
+  })
+
+  it('loads explicit reviewed DRG rules in drg-cn self-assembly, refuses boot fail-closed on tampered review, and keeps partial failure & close() symmetrical', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-m3-drg-reviewed-rules-'))
+    temporaryDirectories.push(directory)
+
+    const drgRulesDirectory = join(directory, 'drg-rules')
+    await mkdir(drgRulesDirectory)
+    const groups = [
+      { level: 'MDC', code: 'MDCR', name: '合成系统', parentCode: null },
+      { level: 'ADRG', code: 'RA1', name: '合成高血压组', parentCode: 'MDCR' },
+      { level: 'DRG', code: 'RA15', name: '合成高血压组，不伴合并症或并发症', parentCode: 'RA1' },
+    ]
+    const jsText = syntheticDrgSource()
+    const complicationTables = { CC: {}, MCC: {}, CCE: {}, SS_VALID: [] }
+    const files = prepareDrgRulesPackage({
+      groups,
+      jsText,
+      complicationTables,
+      input: syntheticDrgIdentity(jsText, groups, complicationTables),
+      releaseId: 'synthetic-drg-module-test',
+      sourceVersion: 'synthetic-v2-module-test',
+    })
+    for (const [name, content] of Object.entries(files)) {
+      await writeFile(join(drgRulesDirectory, name), content)
+    }
+
+    const evidence = { status: 'verified', evidence: ['synthetic:module-test'] }
+    const validReviewPath = join(directory, 'drg-review-valid.json')
+    await writeFile(validReviewPath, JSON.stringify({
+      schemaVersion: 'clinmesh.drg-rules-review.v1',
+      scope: 'hospital-simulation',
+      releaseId: 'synthetic-drg-module-test',
+      sourceVersion: 'synthetic-v2-module-test',
+      manifestSha256: createHash('sha256').update(files['manifest.json']!).digest('hex'),
+      referenceReleaseId: 'synthetic-drg-module-test',
+      reviewedBy: 'synthetic-test-reviewer',
+      reviewedAt: '2026-10-26T00:00:00.000Z',
+      checks: {
+        usageTerms: evidence,
+        codingCompatibility: evidence,
+        sourceApplicability: evidence,
+        algorithmValidation: evidence,
+      },
+    }))
+
+    const tamperedReviewPath = join(directory, 'drg-review-tampered.json')
+    await writeFile(tamperedReviewPath, JSON.stringify({
+      schemaVersion: 'clinmesh.drg-rules-review.v1',
+      scope: 'hospital-simulation',
+      releaseId: 'synthetic-drg-module-test',
+      sourceVersion: 'synthetic-v2-module-test',
+      manifestSha256: '0'.repeat(64),
+      referenceReleaseId: 'synthetic-drg-module-test',
+      reviewedBy: 'synthetic-test-reviewer',
+      reviewedAt: '2026-10-26T00:00:00.000Z',
+      checks: {
+        usageTerms: evidence,
+        codingCompatibility: evidence,
+        sourceApplicability: evidence,
+        algorithmValidation: evidence,
+      },
+    }))
+
+    const database = openClinMeshDatabase({
+      busyTimeoutMs: 5_000,
+      databasePath: join(directory, 'standalone.sqlite'),
+    })
+    closeCallbacks.push(() => database.close())
+    applyMigrations(database)
+    new WorkspaceRepository(database).install({
+      epoch: 'epoch-1',
+      scenarioId: 'candidate-fever-outpatient-v3',
+      scenarioRunId: 'scenario-run-1',
+      workspaceId: 'workspace-demo',
+      workspaceName: 'DRG 规则包测试医院',
+    })
+    const fhir = new FhirRepository(database, {
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+    })
+    const commands = new CommandExecutor(database, fhir)
+    const uow = new SqliteUnitOfWork({ database, fhir, commands })
+    const identity = new IdentityService(database, {
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      commands,
+      trustedOrigins: ['http://localhost'],
+    })
+    const hospitalCatalog = new HospitalPackService({
+      referenceProvider: new SqliteReferenceProvider({}),
+    })
+    const billingRepository = new BillingRepository(database)
+    const contextPort = createBillingContextAdapter(database)
+    const outpatientContext = createBillingOutpatientContextAdapter(database)
+    const simulator = createBillingSimulatorAdapter(database)
+    const insurance = new InsuranceService({
+      repository: billingRepository,
+      contextPort,
+      commands,
+      options: {
+        readSource: () => {
+          throw new Error('Unused in reviewed DRG rules module test')
+        },
+      },
+    })
+    const outpatientRefunds = new OutpatientRefunds({
+      repository: billingRepository,
+      contextPort,
+      outpatientContext,
+      fhir,
+      commands,
+      ledger: new RefundLedger({ repository: billingRepository, simulator }),
+      payments: new PaymentLedger(billingRepository),
+      collections: new PaymentCollection({ repository: billingRepository, contextPort, simulator }),
+      investigationBilling: new OutpatientInvestigationBilling({ repository: billingRepository, outpatientContext }),
+      now: () => new Date('2026-08-24T09:00:00+08:00'),
+      virtualTime: () => '2026-08-24T09:00:00+08:00',
+      tokenSecret: 'test-cursor-secret-with-at-least-32-characters',
+    })
+    let attachedReadPort: DrgMaterialEstimateReadPort | undefined
+    const billing = new BillingService({
+      insurance,
+      outpatientRefunds,
+      onAttachDrgReadPort: (port) => {
+        attachedReadPort = port
+      },
+    })
+    const minimalInpatientContext = new Proxy(
+      { listCompletedSurgeryAdmissions: () => [] } as Partial<DrgInpatientContextPort>,
+      {
+        get(target, prop, receiver) {
+          if (Reflect.has(target, prop)) return Reflect.get(target, prop, receiver)
+          if (typeof prop === 'symbol') return undefined
+          return () => {
+            throw new Error(`Unexpected DrgInpatientContextPort.${String(prop)} call`)
+          }
+        },
+      },
+    ) as DrgInpatientContextPort
+
+    // 1. Valid reviewed DRG rules package loads cleanly in self-assembly and exposes rulesLoaded: true
+    let detachCalls = 0
+    const validHost = await ModuleHost.boot({
+      modules: [
+        createIdentityModule({ identity }),
+        createHospitalCatalogModule({ hospitalPackService: hospitalCatalog }),
+        createBillingModule({ billing, closeOnShutdown: false }),
+      ],
+      optionalLoader: new OptionalModuleLoader([
+        ['drg-cn', async () => createDrgCnModule({
+          inpatientContext: minimalInpatientContext,
+          runtimeContext: createDrgRuntimeContextAdapter(database, fhir),
+          rulesDirectory: drgRulesDirectory,
+          rulesReviewPath: validReviewPath,
+          activeReferenceReleaseId: 'synthetic-drg-module-test',
+          onDetach: () => {
+            detachCalls += 1
+          },
+        })],
+      ]),
+      enabledModules: ['identity', 'hospital-catalog', 'billing', 'drg-cn'],
+      unitOfWork: uow,
+    })
+    expect(validHost.safeMode).toBe(false)
+    expect(validHost.bootedModules).toEqual(['identity', 'hospital-catalog', 'billing', 'drg-cn'])
+    const resolvedDrg = validHost.ports.resolve(DRG_CN_PORT)
+    expect(resolvedDrg).toBeInstanceOf(DrgCnService)
+    expect(resolvedDrg.rules).not.toBeNull()
+    const validHealth = await validHost.healthCheck()
+    expect(validHealth.checks['drg-cn']).toMatchObject({
+      ok: true,
+      details: { rulesLoaded: true },
+    })
+    await validHost.shutdown()
+    expect(detachCalls).toBe(1)
+    expect(attachedReadPort).toBeUndefined()
+
+    // 2. Tampered review refuses standalone ModuleHost.boot fail-closed with FatalModuleConfigurationError (no Safe Mode!)
+    let tamperedBootError: unknown
+    try {
+      await ModuleHost.boot({
+        modules: [
+          createIdentityModule({ identity }),
+          createHospitalCatalogModule({ hospitalPackService: hospitalCatalog }),
+          createBillingModule({ billing, closeOnShutdown: false }),
+        ],
+        optionalLoader: new OptionalModuleLoader([
+          ['drg-cn', async () => createDrgCnModule({
+            inpatientContext: minimalInpatientContext,
+            runtimeContext: createDrgRuntimeContextAdapter(database, fhir),
+            rulesDirectory: drgRulesDirectory,
+            rulesReviewPath: tamperedReviewPath,
+            activeReferenceReleaseId: 'synthetic-drg-module-test',
+          })],
+        ]),
+        enabledModules: ['identity', 'hospital-catalog', 'billing', 'drg-cn'],
+        unitOfWork: uow,
+      })
+    } catch (error) {
+      tamperedBootError = error
+    }
+    expect(tamperedBootError).toBeInstanceOf(FatalModuleConfigurationError)
+    expect(tamperedBootError).toMatchObject({
+      code: 'FATAL_MODULE_CONFIGURATION',
+      moduleId: 'drg-cn',
+    })
+    expect((tamperedBootError as FatalModuleConfigurationError).cause).toBeInstanceOf(Error)
+    expect(attachedReadPort).toBeUndefined()
+
+    // 3. Explicit rulesReviewPath without rulesDirectory also refuses boot fail-closed
+    await expect(ModuleHost.boot({
+      modules: [
+        createIdentityModule({ identity }),
+        createHospitalCatalogModule({ hospitalPackService: hospitalCatalog }),
+        createBillingModule({ billing, closeOnShutdown: false }),
+      ],
+      optionalLoader: new OptionalModuleLoader([
+        ['drg-cn', async () => createDrgCnModule({
+          inpatientContext: minimalInpatientContext,
+          runtimeContext: createDrgRuntimeContextAdapter(database, fhir),
+          rulesReviewPath: validReviewPath,
+        })],
+      ]),
+      enabledModules: ['identity', 'hospital-catalog', 'billing', 'drg-cn'],
+      unitOfWork: uow,
+    })).rejects.toBeInstanceOf(FatalModuleConfigurationError)
+
+    // 4. Full createClinMeshRuntime with tampered drgRulesReviewPath refuses boot fail-closed with zero leaked timers
+    const activeTimers = new Set<ReturnType<typeof setInterval>>()
+    const realSetInterval = globalThis.setInterval
+    const realClearInterval = globalThis.clearInterval
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval').mockImplementation(((...args: Parameters<typeof setInterval>) => {
+      const handle = realSetInterval(...args)
+      activeTimers.add(handle)
+      return handle
+    }) as typeof setInterval)
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval').mockImplementation((handle) => {
+      if (handle !== undefined) activeTimers.delete(handle as ReturnType<typeof setInterval>)
+      realClearInterval(handle)
+    })
+    try {
+      await expect(createClinMeshRuntime({
+        activeReferenceReleaseId: 'synthetic-drg-module-test',
+        authBaseUrl: 'http://localhost',
+        authSecret: 'test-auth-secret-with-at-least-32-characters',
+        autoDispatchIntervalMs: 25,
+        cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+        databasePath: join(directory, 'tampered-runtime.sqlite'),
+        demoPassword: `Test-${randomUUID()}-Aa1!`,
+        drgRulesDirectory,
+        drgRulesReviewPath: tamperedReviewPath,
+        migrationMode: 'apply',
+        trustedOrigins: ['http://localhost'],
+      })).rejects.toMatchObject({
+        name: 'FatalModuleConfigurationError',
+        code: 'FATAL_MODULE_CONFIGURATION',
+        moduleId: 'drg-cn',
+      })
+      expect(activeTimers.size).toBe(0)
+    } finally {
+      for (const timer of activeTimers) realClearInterval(timer)
+      setIntervalSpy.mockRestore()
+      clearIntervalSpy.mockRestore()
+    }
+
+    // 5. Symmetrical partial-failure cleanup & idempotent close(): when attachDrgReadPort throws, neither onDetach nor detachDrgReadPort fires, while drgCn.close() runs
+    let partialDetachCalls = 0
+    const detachSpy = vi.spyOn(billing, 'detachDrgReadPort')
+    const attachThrowSpy = vi.spyOn(billing, 'attachDrgReadPort').mockImplementationOnce(() => {
+      throw new Error('Simulated attachDrgReadPort failure')
+    })
+    const stubDrg = createStubDrgCnPort()
+    const failingDef = createDrgCnModule({
+      drgCn: stubDrg.port,
+      onDetach: () => {
+        partialDetachCalls += 1
+      },
+    })
+    try {
+      const partialHost = await ModuleHost.boot({
+        modules: [
+          createIdentityModule({ identity }),
+          createHospitalCatalogModule({ hospitalPackService: hospitalCatalog }),
+          createBillingModule({ billing, closeOnShutdown: false }),
+        ],
+        optionalLoader: new OptionalModuleLoader([['drg-cn', async () => failingDef]]),
+        enabledModules: ['identity', 'hospital-catalog', 'billing', 'drg-cn'],
+      })
+      expect(partialHost.safeMode).toBe(true)
+      expect(partialDetachCalls).toBe(0)
+      expect(detachSpy).not.toHaveBeenCalled()
+      expect(stubDrg.closedCount()).toBe(1)
+      await partialHost.shutdown()
+    } finally {
+      attachThrowSpy.mockRestore()
+      detachSpy.mockRestore()
+    }
+
+    // Direct close() idempotency on returned ModuleInstance
+    const stubDrg2 = createStubDrgCnPort()
+    let idempotentDetachCalls = 0
+    const directDef = createDrgCnModule({
+      drgCn: stubDrg2.port,
+      onDetach: () => {
+        idempotentDetachCalls += 1
+      },
+    })
+    const directPorts = new PortRegistry()
+    directPorts.register(
+      (await import('../src/modules/hospital-catalog/ports.ts')).HOSPITAL_CATALOG_PORT,
+      {} as never,
+      { providerModuleId: 'hospital-catalog' },
+    )
+    directPorts.register(BILLING_PORT, billing, { providerModuleId: 'billing' })
+    const instance = await directDef.register({
+      moduleId: 'drg-cn',
+      worldMode: 'sandbox',
+      kernel: { outbox: {} as never },
+      ports: directPorts,
+      events: {} as never,
+      outbox: {} as never,
+      mountRoutes: () => undefined,
+      registerHealthCheck: () => undefined,
+    })
+    instance?.close?.()
+    instance?.close?.()
+    expect(idempotentDetachCalls).toBe(1)
+    expect(stubDrg2.closedCount()).toBe(1)
+  })
+
+  it('rejects negative, NaN, or infinite autoDispatchIntervalMs with RangeError and preserves dual errors in runtime.close()', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-m3-auto-dispatch-validation-'))
+    temporaryDirectories.push(directory)
+
+    const activeTimers = new Set<ReturnType<typeof setInterval>>()
+    const realSetInterval = globalThis.setInterval
+    const realClearInterval = globalThis.clearInterval
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval').mockImplementation(((...args: Parameters<typeof setInterval>) => {
+      const handle = realSetInterval(...args)
+      activeTimers.add(handle)
+      return handle
+    }) as typeof setInterval)
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval').mockImplementation((handle) => {
+      if (handle !== undefined) activeTimers.delete(handle as ReturnType<typeof setInterval>)
+      realClearInterval(handle)
+    })
+
+    try {
+      for (const invalidInterval of [-1, -100, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        await expect(createClinMeshRuntime({
+          authBaseUrl: 'http://localhost',
+          authSecret: 'test-auth-secret-with-at-least-32-characters',
+          autoDispatchIntervalMs: invalidInterval,
+          cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+          databasePath: join(directory, `invalid-${String(invalidInterval)}.sqlite`),
+          demoPassword: `Test-${randomUUID()}-Aa1!`,
+          migrationMode: 'apply',
+          trustedOrigins: ['http://localhost'],
+        })).rejects.toBeInstanceOf(RangeError)
+      }
+      expect(activeTimers.size).toBe(0)
+
+      // autoDispatchIntervalMs: 0 remains accepted (existing semantics)
+      const zeroRuntime = await createClinMeshRuntime({
+        authBaseUrl: 'http://localhost',
+        authSecret: 'test-auth-secret-with-at-least-32-characters',
+        autoDispatchIntervalMs: 0,
+        cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+        databasePath: join(directory, 'zero-interval.sqlite'),
+        demoPassword: `Test-${randomUUID()}-Aa1!`,
+        migrationMode: 'apply',
+        trustedOrigins: ['http://localhost'],
+      })
+      runtimes.push(zeroRuntime)
+      expect(activeTimers.size).toBe(3)
+      await zeroRuntime.close()
+      runtimes.pop()
+      expect(activeTimers.size).toBe(0)
+
+      // When BOTH stopKernelStartupTasks() and teardown throw during runtime.close(), AggregateError preserves both errors
+      const kernelStopErr = new Error('kernel-stop-boom')
+      const teardownErr = new Error('host-shutdown-boom')
+      const realStartKernelTasks = ModuleHost.prototype.startKernelTasks
+      const startKernelTasksSpy = vi.spyOn(ModuleHost.prototype, 'startKernelTasks').mockImplementationOnce(
+        function (this: ModuleHost, tasks) {
+          const stop = realStartKernelTasks.call(this, tasks)
+          return () => {
+            stop()
+            throw kernelStopErr
+          }
+        },
+      )
+      const dualErrRuntime = await createClinMeshRuntime({
+        authBaseUrl: 'http://localhost',
+        authSecret: 'test-auth-secret-with-at-least-32-characters',
+        cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+        databasePath: join(directory, 'dual-close-error.sqlite'),
+        demoPassword: `Test-${randomUUID()}-Aa1!`,
+        migrationMode: 'apply',
+        trustedOrigins: ['http://localhost'],
+      })
+      startKernelTasksSpy.mockRestore()
+      const realShutdown = dualErrRuntime.moduleHost.shutdown.bind(dualErrRuntime.moduleHost)
+      vi.spyOn(dualErrRuntime.moduleHost, 'shutdown').mockImplementationOnce(async () => {
+        await realShutdown()
+        throw teardownErr
+      })
+
+      let caughtCloseError: unknown
+      try {
+        await dualErrRuntime.close()
+      } catch (error) {
+        caughtCloseError = error
+      }
+      expect(caughtCloseError).toBeInstanceOf(AggregateError)
+      expect((caughtCloseError as AggregateError).errors).toEqual([kernelStopErr, teardownErr])
+      expect(activeTimers.size).toBe(0)
+    } finally {
+      for (const timer of activeTimers) realClearInterval(timer)
+      setIntervalSpy.mockRestore()
+      clearIntervalSpy.mockRestore()
     }
   })
 })

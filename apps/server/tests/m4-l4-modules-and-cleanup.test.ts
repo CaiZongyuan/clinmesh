@@ -202,6 +202,11 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
       )
     }
 
+    // 3b. Self-assembly pilot (W1-3b): runtime.ts must not instantiate VoiceService or DrgCnService directly
+    const runtimeSource = readFileSync(resolve(SERVER_SRC_DIR, 'runtime.ts'), 'utf8')
+    expect(runtimeSource).not.toMatch(/\bnew\s+VoiceService\s*\(/)
+    expect(runtimeSource).not.toMatch(/\bnew\s+DrgCnService\s*\(/)
+
     // 4. Kernel L0 contains moved primitives and ZERO imports from modules/** or retired application/**
     const kernelDir = resolve(SERVER_SRC_DIR, 'kernel')
     const kernelFiles = globSync('**/*.ts', { cwd: kernelDir }).map(f => f.replaceAll('\\', '/')).sort()
@@ -288,7 +293,7 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
       id: 'voice',
       layer: 4,
       tier: 'optional',
-      dependsOn: ['identity', 'agent-runtime'],
+      dependsOn: ['identity'],
       implementedInModuleHost: true,
     })
     expect(CANONICAL_MODULE_CATALOG.find(m => m.id === 'fhir-interop')).toMatchObject({
@@ -313,13 +318,31 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
     const agentModule = createAgentRuntimeModule({ agentRuntime: stubAgent.port })
     let voiceAttached = 0
     let voiceDetached = 0
+    let attachedVoicePort: VoicePort | undefined
     let fhirAttached = 0
     let fhirDetached = 0
+    const voiceSelfAssembledDef = createVoiceModule({
+      config: { defaultVoice: 'sambert-zhixiao-v1' },
+      onAttach: (port) => {
+        voiceAttached += 1
+        attachedVoicePort = port
+      },
+      onDetach: () => { voiceDetached += 1 },
+    })
+
+    // voice no longer depends on agent-runtime or consumes AGENT_RUNTIME_PORT
+    expect(voiceSelfAssembledDef.requires).toEqual(['identity'])
+    expect(voiceSelfAssembledDef.requires).not.toContain('agent-runtime')
+    expect(voiceSelfAssembledDef.consumesPorts).toEqual([IDENTITY_PORT])
+    expect(voiceSelfAssembledDef.consumesPorts).not.toContain(AGENT_RUNTIME_PORT)
 
     const optionalLoader = new OptionalModuleLoader([
       ['voice', async () => createVoiceModule({
-        voice: createStubVoicePort(),
-        onAttach: () => { voiceAttached += 1 },
+        config: { defaultVoice: 'sambert-zhixiao-v1' },
+        onAttach: (port) => {
+          voiceAttached += 1
+          attachedVoicePort = port
+        },
         onDetach: () => { voiceDetached += 1 },
       })],
       ['fhir-interop', async () => createFhirInteropModule({
@@ -362,15 +385,87 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
     const closedAfterLiveBoot = stubAgent.closedCount()
     expect(closedAfterLiveBoot).toBe(1)
 
-    // Missing agent-runtime -> optional voice fails with MISSING_DEPENDENCY
+    // Missing identity -> optional voice fails with MISSING_DEPENDENCY
     await expect(ModuleHost.boot({
-      modules: baseDeps,
+      modules: [],
       optionalLoader,
-      enabledModules: ['identity', 'hospital-catalog', 'outpatient', 'inpatient', 'case-simulation', 'voice'],
+      enabledModules: ['voice'],
     })).rejects.toMatchObject({
       name: 'ModuleGraphError',
       code: 'MISSING_DEPENDENCY',
+      moduleId: 'voice',
+      missingDependencies: ['identity'],
     } satisfies Partial<ModuleGraphError>)
+
+    // Voice self-assembles VoiceService inside register() and boots cleanly WITHOUT agent-runtime
+    const voiceOnlyHost = await ModuleHost.boot({
+      modules: [baseDeps[0]!],
+      optionalLoader,
+      enabledModules: ['identity', 'voice'],
+    })
+    expect(voiceOnlyHost.bootedModules).toEqual(['identity', 'voice'])
+    const selfAssembledVoice = voiceOnlyHost.ports.resolve(VOICE_PORT)
+    expect(selfAssembledVoice).toBe(attachedVoicePort)
+    expect(selfAssembledVoice.limiter).toBeDefined()
+    expect(selfAssembledVoice.attachSttWebSocket).toBeTypeOf('function')
+    expect(selfAssembledVoice.getConfig()).toMatchObject({
+      sttProvider: 'web-speech',
+      ttsProvider: 'web-speech',
+      bailianConfigured: false,
+      defaultVoice: 'sambert-zhixiao-v1',
+    })
+    expect(voiceAttached).toBe(1)
+    await voiceOnlyHost.shutdown()
+    expect(voiceDetached).toBe(1)
+    voiceAttached = 0
+    voiceDetached = 0
+    attachedVoicePort = undefined
+
+    // Explicit stub VoicePort override still works with createVoiceModule({ voice }) and close() is idempotent
+    let customVoiceDetached = 0
+    const customVoiceDef = createVoiceModule({
+      voice: createStubVoicePort(),
+      onDetach: () => {
+        customVoiceDetached += 1
+      },
+    })
+    if (false as boolean) {
+      // @ts-expect-error CreateVoiceModuleOptions forbids mixing injected voice with self-assembly config
+      createVoiceModule({ voice: createStubVoicePort(), config: { defaultVoice: 'sambert-zhixiao-v1' } })
+    }
+    const customVoiceHost = await ModuleHost.boot({
+      modules: [baseDeps[0]!, customVoiceDef],
+      enabledModules: ['identity', 'voice'],
+    })
+    expect(customVoiceHost.ports.resolve(VOICE_PORT).getConfig().defaultVoice).toBe('sambert-zhixiao-v1')
+    await customVoiceHost.shutdown()
+    expect(customVoiceDetached).toBe(1)
+
+    // Calling returned ModuleInstance.close() repeatedly is strictly idempotent
+    let directVoiceDetached = 0
+    const directVoiceInstance = createVoiceModule({
+      voice: createStubVoicePort(),
+      onDetach: () => {
+        directVoiceDetached += 1
+      },
+    }).register({
+      moduleId: 'voice',
+      worldMode: 'sandbox',
+      kernel: { outbox: customVoiceHost.outbox },
+      ports: {
+        resolve: () => ({} as IdentityPort),
+        register: () => undefined,
+      } as never,
+      events: customVoiceHost.events,
+      outbox: customVoiceHost.outbox,
+      mountRoutes: () => undefined,
+      registerHealthCheck: () => undefined,
+    })
+    await Promise.resolve(directVoiceInstance).then((inst) => {
+      inst?.close?.()
+      inst?.close?.()
+    })
+    expect(directVoiceDetached).toBe(1)
 
     // Missing hospital-catalog -> optional fhir-interop fails with MISSING_DEPENDENCY
     await expect(ModuleHost.boot({

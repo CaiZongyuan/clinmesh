@@ -348,6 +348,7 @@ export interface DrgCnPort {
 
   // Lifecycle
   refreshPending(workspaceId?: string, epoch?: string): void
+  refreshPendingReviews(workspaceId?: string, epoch?: string): void
   close(): void
 }
 

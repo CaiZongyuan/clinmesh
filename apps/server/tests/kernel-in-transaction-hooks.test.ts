@@ -10,24 +10,38 @@ import {
   FhirRepository,
   InTransactionHookError,
   InTransactionHookRegistry,
+  ModuleHost,
   OutboxRepository,
   SqliteUnitOfWork,
   WorkspaceRepository,
   applyMigrations,
   createInTransactionHookToken,
+  getClinMeshModuleCatalogEntry,
   isInTransactionHookExecuting,
   openClinMeshDatabase,
   type ActorContext,
   type ClinMeshDatabase,
   type InTransactionHookContext,
   type InTransactionHookHandler,
+  type ModuleDefinition,
 } from '../src/kernel/index.ts'
 import { WorkflowService } from '../src/composition/workflow-service.ts'
+import { BILLING_PORT, type BillingPort } from '../src/modules/billing/ports.ts'
+import { CDS_PORT, type CdsPort } from '../src/modules/cds/ports.ts'
 import {
   DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
+  createDiagnosticsModule,
   diagnosticsModule,
+  type DiagnosticsPort,
 } from '../src/modules/diagnostics/index.ts'
-import { outpatientModule } from '../src/modules/outpatient/index.ts'
+import { HOSPITAL_CATALOG_PORT, type HospitalCatalogPort } from '../src/modules/hospital-catalog/ports.ts'
+import { IDENTITY_PORT, type IdentityPort } from '../src/modules/identity/ports.ts'
+import {
+  createOutpatientModule,
+  outpatientModule,
+  type OutpatientPort,
+} from '../src/modules/outpatient/index.ts'
+import { PHARMACY_PORT, type PharmacyPort } from '../src/modules/pharmacy/ports.ts'
 
 const countRowSchema = z.object({ count: z.number().int().nonnegative() })
 const metadataRowSchema = z.object({ key: z.string(), value: z.string() })
@@ -726,25 +740,21 @@ describe('InTransactionHookRegistry & CommandExecutor integration', () => {
     })).toThrow(/mismatched/)
   })
 
-  it('wires diagnostics -> outpatient report-published hook declarations cleanly in WorkflowService', async () => {
+  it('mounts diagnostics -> outpatient report-published hook in ModuleHost link phase (not WorkflowService constructor) and cleans it up on shutdown', async () => {
     const harness = await createTestHarness(tempDirs)
     closeCallbacks.push(harness.close)
 
     expect(diagnosticsModule.publishesHooks).toContain(DIAGNOSTICS_REPORT_PUBLISHED_HOOK)
     expect(outpatientModule.subscribesHooks).toContain(DIAGNOSTICS_REPORT_PUBLISHED_HOOK)
 
+    // 1. Standalone WorkflowService still shares/validates inTransactionHooks without registering hooks itself.
     const workflow = new WorkflowService(harness.database, harness.fhir, harness.commands, {
       inTransactionHooks: harness.hooks,
       skipStartupExamVerification: true,
       tokenSecret: 'test-token-secret-for-tx-hooks-wiring',
     })
     expect(workflow.inTransactionHooks).toBe(harness.hooks)
-    expect(harness.hooks.listRegistrations()).toContainEqual({
-      hookId: DIAGNOSTICS_REPORT_PUBLISHED_HOOK.id,
-      publisherModuleId: 'diagnostics',
-      subscriberModuleId: 'outpatient',
-      subscriberLayer: 2,
-    })
+    expect(harness.hooks.listRegistrations()).toEqual([])
 
     // 非法传入不匹配的 inTransactionHooks 实例时必须立即拒绝。
     expect(() => new WorkflowService(harness.database, harness.fhir, harness.commands, {
@@ -753,18 +763,110 @@ describe('InTransactionHookRegistry & CommandExecutor integration', () => {
       tokenSecret: 'test-token-secret-for-tx-hooks-wiring',
     })).toThrow(/mismatched/)
 
-    // 在同一 CommandExecutor 上重复构造 WorkflowService 时不重复叠加 outpatient 监听者。
-    const secondWorkflow = new WorkflowService(harness.database, harness.fhir, harness.commands, {
-      inTransactionHooks: harness.hooks,
-      skipStartupExamVerification: true,
-      tokenSecret: 'test-token-secret-for-tx-hooks-wiring',
+    // 2. ModuleHost mounts DIAGNOSTICS_REPORT_PUBLISHED_HOOK during outpatient's link() phase.
+    const stubDep = <T>(
+      id: ModuleDefinition['id'],
+      requires: ModuleDefinition['requires'],
+      token: NonNullable<ModuleDefinition['providesPorts']>[number],
+      impl: T,
+    ): ModuleDefinition => {
+      const entry = getClinMeshModuleCatalogEntry(id)
+      return {
+        id,
+        layer: entry.layer,
+        tier: entry.tier,
+        worlds: entry.worlds,
+        requires,
+        providesPorts: [token],
+        register(ctx) {
+          ctx.ports.register(token, impl, { providerModuleId: id })
+        },
+      }
+    }
+
+    const appendedCards: Array<{
+      readonly hasTransaction: boolean
+      readonly caseId: string
+      readonly reportName: string
+      readonly reportReference: string
+    }> = []
+
+    const diagnosticsStub = {
+      attachEventBus: () => undefined,
+      detachEventBus: () => undefined,
+    } as Partial<DiagnosticsPort> as DiagnosticsPort
+    const outpatientStub = {
+      attachEventBus: () => undefined,
+      detachEventBus: () => undefined,
+      appendReportCardTurn: (transaction, _context, caseId, input) => {
+        appendedCards.push({
+          hasTransaction: transaction !== undefined,
+          caseId,
+          reportName: input.reportName,
+          reportReference: input.reportReference,
+        })
+      },
+    } satisfies Partial<OutpatientPort> as unknown as OutpatientPort
+
+    const host = await ModuleHost.boot({
+      modules: [
+        stubDep('identity', [], IDENTITY_PORT, {} as IdentityPort),
+        stubDep('hospital-catalog', ['identity'], HOSPITAL_CATALOG_PORT, {} as HospitalCatalogPort),
+        stubDep('billing', ['identity', 'hospital-catalog'], BILLING_PORT, {} as BillingPort),
+        stubDep('cds', ['identity', 'hospital-catalog'], CDS_PORT, {} as CdsPort),
+        createDiagnosticsModule({ diagnostics: diagnosticsStub }),
+        stubDep('pharmacy', ['identity', 'hospital-catalog', 'billing', 'cds', 'diagnostics'], PHARMACY_PORT, {} as PharmacyPort),
+        createOutpatientModule({ outpatient: outpatientStub }),
+      ],
+      enabledModules: ['identity', 'hospital-catalog', 'billing', 'cds', 'diagnostics', 'pharmacy', 'outpatient'],
+      unitOfWork: harness.uow,
     })
-    expect(secondWorkflow.inTransactionHooks).toBe(harness.hooks)
-    expect(
-      harness.hooks
-        .listRegistrations()
-        .filter(item => item.hookId === DIAGNOSTICS_REPORT_PUBLISHED_HOOK.id && item.subscriberModuleId === 'outpatient'),
-    ).toHaveLength(1)
+
+    expect(harness.hooks.listRegistrations()).toEqual([{
+      hookId: DIAGNOSTICS_REPORT_PUBLISHED_HOOK.id,
+      publisherModuleId: 'diagnostics',
+      subscriberModuleId: 'outpatient',
+      subscriberLayer: 2,
+    }])
+
+    // Laboratory report publishes inside a transaction -> invokes outpatient.appendReportCardTurn; non-laboratory ignored.
+    harness.commands.execute({
+      context: harness.context,
+      dataSchema: z.object({ ok: z.boolean() }),
+      expectedVersions: {},
+      idempotencyKey: 'link-hook-dispatch-001',
+      input: {},
+      operation: 'diagnostics.report.publish-test',
+    }, (transaction) => {
+      transaction.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+        context: harness.context,
+        caseId: 'case-lab-1',
+        kind: 'laboratory',
+        reportName: '血常规检验',
+        reportReference: 'DiagnosticReport/lab-1',
+      })
+      transaction.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+        context: harness.context,
+        caseId: 'case-img-1',
+        kind: 'imaging',
+        reportName: '胸部 CT',
+        reportReference: 'DiagnosticReport/img-1',
+      })
+      return { data: { ok: true }, effects: [] }
+    })
+
+    expect(appendedCards).toEqual([{
+      hasTransaction: true,
+      caseId: 'case-lab-1',
+      reportName: '血常规检验',
+      reportReference: 'DiagnosticReport/lab-1',
+    }])
+
+    // 3. host.shutdown() cleanly disposes the link-phase hook registration and undeclares both modules.
+    await host.shutdown()
+    expect(harness.hooks.listRegistrations()).toEqual([])
+    expect(harness.hooks.hasModuleDeclaration('diagnostics')).toBe(false)
+    expect(harness.hooks.hasModuleDeclaration('outpatient')).toBe(false)
   })
 
   it('allows acyclic nested hook publication (H_A -> H_B) and rejects active-hook reentrant cycles (H_A -> H_A and H_A -> H_B -> H_A) with full rollback', async () => {

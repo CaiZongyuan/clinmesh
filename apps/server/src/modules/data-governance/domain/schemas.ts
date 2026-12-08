@@ -127,7 +127,7 @@ const CANONICAL_MODULE_METADATA: Readonly<Record<ClinMeshModuleId, CanonicalModu
     summary: 'pi-durable assistant runtime, OperationClient tool projections, OpenArtifact, and patient dialogue agents',
   },
   voice: {
-    dependsOn: ['identity', 'agent-runtime'],
+    dependsOn: ['identity'],
     implementedInModuleHost: true,
     summary: 'Optional realtime speech STT/TTS proxy and Web Speech degradation module',
   },

@@ -1,25 +1,37 @@
 import type { Server as HttpServer } from 'node:http'
 import type { ModuleDefinition } from '../../kernel/index.ts'
-import { AGENT_RUNTIME_PORT } from '../agent-runtime/ports.ts'
 import { IDENTITY_PORT, type IdentityPort } from '../identity/ports.ts'
+import { VoiceService, type VoiceServiceOptions } from './application/voice-service.ts'
 import { attachVoiceSttWebSocket, createVoiceRouter } from './http/routes.ts'
 import { VOICE_PORT, type VoicePort } from './ports.ts'
 
-export interface CreateVoiceModuleOptions {
-  readonly voice: VoicePort
+export interface CreateVoiceSelfAssembleOptions extends VoiceServiceOptions {
+  readonly voice?: undefined
   readonly onAttach?: (port: VoicePort) => void
   readonly onDetach?: () => void
 }
+
+export interface CreateVoiceInjectedOptions {
+  readonly voice: VoicePort
+  readonly config?: undefined
+  readonly limits?: undefined
+  readonly connectUpstream?: undefined
+  readonly now?: undefined
+  readonly onAttach?: (port: VoicePort) => void
+  readonly onDetach?: () => void
+}
+
+export type CreateVoiceModuleOptions = CreateVoiceSelfAssembleOptions | CreateVoiceInjectedOptions
 
 const VOICE_MODULE_METADATA = {
   id: 'voice',
   layer: 4,
   tier: 'optional',
   worlds: ['sandbox', 'live'],
-  requires: ['identity', 'agent-runtime'],
+  requires: ['identity'],
   ownedTables: [] as readonly string[],
   providesPorts: [VOICE_PORT],
-  consumesPorts: [IDENTITY_PORT, AGENT_RUNTIME_PORT],
+  consumesPorts: [IDENTITY_PORT],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
 function bindVoicePort(voice: VoicePort): VoicePort {
@@ -35,14 +47,18 @@ function bindVoicePort(voice: VoicePort): VoicePort {
   }
 }
 
-export function createVoiceModule(options: CreateVoiceModuleOptions): ModuleDefinition {
+export function createVoiceModule(options: CreateVoiceModuleOptions = {}): ModuleDefinition {
   return {
     ...VOICE_MODULE_METADATA,
     register(context) {
       const identity = context.ports.resolve(IDENTITY_PORT)
-      context.ports.resolve(AGENT_RUNTIME_PORT)
-
-      const boundVoice = bindVoicePort(options.voice)
+      const rawVoice = options.voice ?? new VoiceService({
+        config: options.config,
+        limits: options.limits,
+        connectUpstream: options.connectUpstream,
+        now: options.now,
+      })
+      const boundVoice = bindVoicePort(rawVoice)
       context.ports.register(VOICE_PORT, boundVoice, { providerModuleId: 'voice' })
 
       context.mountRoutes('/', createVoiceRouter({
@@ -51,6 +67,7 @@ export function createVoiceModule(options: CreateVoiceModuleOptions): ModuleDefi
       }))
       options.onAttach?.(boundVoice)
 
+      let closed = false
       return {
         healthCheck: () => {
           const config = boundVoice.getConfig()
@@ -64,7 +81,9 @@ export function createVoiceModule(options: CreateVoiceModuleOptions): ModuleDefi
             },
           }
         },
-        shutdown: () => {
+        close: () => {
+          if (closed) return
+          closed = true
           options.onDetach?.()
         },
       }
@@ -75,12 +94,13 @@ export function createVoiceModule(options: CreateVoiceModuleOptions): ModuleDefi
 export const voiceModule: ModuleDefinition = {
   ...VOICE_MODULE_METADATA,
   register(context) {
-    if (!context.ports.has(VOICE_PORT)) {
-      throw new Error('voiceModule requires createVoiceModule({ voice }) to supply a VoicePort implementation')
-    }
     const identity = context.ports.resolve(IDENTITY_PORT)
-    context.ports.resolve(AGENT_RUNTIME_PORT)
-    const voice = context.ports.resolve(VOICE_PORT)
+    const voice = context.ports.has(VOICE_PORT)
+      ? context.ports.resolve(VOICE_PORT)
+      : bindVoicePort(new VoiceService())
+    if (!context.ports.has(VOICE_PORT)) {
+      context.ports.register(VOICE_PORT, voice, { providerModuleId: 'voice' })
+    }
 
     context.mountRoutes('/', createVoiceRouter({
       identity,

@@ -132,6 +132,30 @@ export interface ModuleStartContext {
   readonly fhir?: FhirRepository
 }
 
+export type KernelStartupTaskStopFn = () => void
+
+export type SyncKernelStartupResult<T> = T extends PromiseLike<unknown>
+  ? never
+  : T extends KernelStartupTaskStopFn | void
+    ? T
+    : never
+
+export interface KernelStartupTask<Result = KernelStartupTaskStopFn | undefined> {
+  readonly name: string
+  start(): SyncKernelStartupResult<Result>
+}
+
+type ValidateKernelStartupTasks<
+  Tasks extends readonly {
+    readonly name: string
+    start(): unknown
+  }[],
+> = {
+  readonly [K in keyof Tasks]: Tasks[K] extends { readonly name: string; start(): infer R }
+    ? { readonly name: string; start(): SyncKernelStartupResult<R> }
+    : never
+}
+
 export interface ModuleInstance {
   readonly link?: (context: ModuleLinkContext) => Promise<void> | void
   readonly start?: (context: ModuleStartContext) => Promise<void> | void
@@ -335,6 +359,24 @@ export class ModuleLoaderError extends Error {
     super(message)
     this.name = 'ModuleLoaderError'
     this.code = code
+    this.moduleId = moduleId
+  }
+}
+
+/**
+ * Thrown by a module (including `optional` modules) when explicit deployment or
+ * compliance configuration fails fail-closed verification (for example tampered
+ * or mismatched DRG review/rules packages). Unlike transient optional runtime
+ * errors, `FatalModuleConfigurationError` refuses boot rather than degrading to
+ * Safe Mode.
+ */
+export class FatalModuleConfigurationError extends Error {
+  readonly code = 'FATAL_MODULE_CONFIGURATION' as const
+  readonly moduleId: ClinMeshModuleId
+
+  constructor(moduleId: ClinMeshModuleId, message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'FatalModuleConfigurationError'
     this.moduleId = moduleId
   }
 }
@@ -894,6 +936,14 @@ function formatErrorReason(error: unknown): string {
   return text.length > 0 ? text : 'Unknown boot error'
 }
 
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === 'object' || typeof value === 'function')
+    && value !== null
+    && typeof (value as { then?: unknown }).then === 'function'
+  )
+}
+
 function validateExplicitModuleIds(rawIds: readonly string[]): ClinMeshModuleId[] {
   const result: ClinMeshModuleId[] = []
   const seen = new Set<string>()
@@ -1167,6 +1217,7 @@ export class ModuleHost {
   readonly #inTransactionHooks?: InTransactionHookRegistry
   readonly #hookDisposers: Array<() => void>
   readonly #declaredHookModuleIds: ClinMeshModuleId[]
+  readonly #kernelStopDisposers = new Set<() => void>()
   readonly #mountedApps = new WeakSet<Hono>()
   #shutdownCompleted = false
 
@@ -1244,7 +1295,11 @@ export class ModuleHost {
           resolvedCache.set(id, loaded)
           return loaded
         } catch (error) {
-          if (allowOptionalRollback) {
+          if (
+            allowOptionalRollback
+            && !(error instanceof ModuleGraphError)
+            && !(error instanceof FatalModuleConfigurationError)
+          ) {
             throw new OptionalModuleBootFailure(id, formatErrorReason(error), error)
           }
           throw error
@@ -1321,6 +1376,7 @@ export class ModuleHost {
           allowOptionalRollback
           && failingDefinition.tier === 'optional'
           && !(error instanceof ModuleGraphError)
+          && !(error instanceof FatalModuleConfigurationError)
         ) {
           throw new OptionalModuleBootFailure(failingDefinition.id, formatErrorReason(error), error)
         }
@@ -1646,6 +1702,9 @@ export class ModuleHost {
             }
             availableDefs.set(id, def)
           } catch (resolveError) {
+            if (resolveError instanceof FatalModuleConfigurationError) {
+              throw resolveError
+            }
             if (!mandatoryCoreSet.has(id) && resolveError instanceof OptionalModuleBootFailure) {
               excluded.add(id)
               prunedDuringResolve = true
@@ -1670,6 +1729,9 @@ export class ModuleHost {
         try {
           return await executeSortedBoot(sorted, true)
         } catch (attemptError) {
+          if (attemptError instanceof FatalModuleConfigurationError) {
+            throw attemptError
+          }
           if (attemptError instanceof OptionalModuleBootFailure) {
             excluded.add(attemptError.failedModuleId)
             candidateIds = prunedIds
@@ -1791,18 +1853,132 @@ export class ModuleHost {
     }
   }
 
+  /**
+   * Starts synchronous kernel-owned background tasks (such as centralized
+   * dispatch/retention timers and recovery subscriptions) after all enabled
+   * modules have completed `register`, `link`, and `start`.
+   *
+   * - Tasks must be synchronous and return either a stop function or `undefined`;
+   *   thenable or invalid return values fail closed.
+   * - If any task throws or `shutdown()` races during `start()`, all previously
+   *   started tasks in this batch are stopped immediately in reverse order before
+   *   re-throwing.
+   * - Returns an idempotent stop handle that also releases disposer references
+   *   from the host; any remaining active tasks are stopped in reverse order at
+   *   the start of `shutdown()`.
+   */
+  startKernelTasks<
+    const Tasks extends readonly {
+      readonly name: string
+      start(): unknown
+    }[],
+  >(
+    tasks: Tasks & ValidateKernelStartupTasks<NoInfer<Tasks>>,
+  ): () => void {
+    if (this.#shutdownCompleted) {
+      throw new Error('Cannot start kernel tasks after ModuleHost has shut down')
+    }
+
+    const batchEntries: Array<{ readonly name: string; readonly stop: () => void }> = []
+    const stopBatch = (): void => {
+      if (batchEntries.length === 0) return
+      const entries = batchEntries.splice(0)
+      const errors: unknown[] = []
+      const failedNames: string[] = []
+      for (let index = entries.length - 1; index >= 0; index -= 1) {
+        const entry = entries[index]
+        if (entry === undefined) continue
+        try {
+          entry.stop()
+        } catch (error) {
+          failedNames.push(entry.name)
+          errors.push(error)
+        }
+      }
+      if (errors.length === 1) {
+        throw errors[0]
+      }
+      if (errors.length > 1) {
+        throw new AggregateError(
+          errors,
+          `Stopping kernel startup tasks (${failedNames.join(', ')}) encountered ${errors.length} errors`,
+        )
+      }
+    }
+
+    try {
+      for (const task of tasks) {
+        const rawStop: unknown = task.start()
+        if (isThenable(rawStop)) {
+          // Consume potential rejection so an async task does not emit UnhandledPromiseRejection.
+          rawStop.then(undefined, () => undefined)
+          throw new TypeError(
+            `Kernel startup task "${task.name}" must be synchronous; Promise/thenable return values are forbidden`,
+          )
+        }
+        if (rawStop !== undefined && typeof rawStop !== 'function') {
+          throw new TypeError(
+            `Kernel startup task "${task.name}" must return a stop function or undefined (got ${typeof rawStop})`,
+          )
+        }
+        if (typeof rawStop === 'function') {
+          let stopFn: (() => void) | undefined = rawStop as () => void
+          const idempotentStop = (): void => {
+            const fn = stopFn
+            if (fn === undefined) return
+            stopFn = undefined
+            this.#kernelStopDisposers.delete(idempotentStop)
+            fn()
+          }
+          batchEntries.push({ name: task.name, stop: idempotentStop })
+        }
+      }
+
+      if (this.#shutdownCompleted) {
+        throw new Error('Cannot finish starting kernel tasks because ModuleHost shut down during startup')
+      }
+    } catch (error) {
+      try {
+        stopBatch()
+      } catch {
+        // Preserve startup failure while unwinding already-started kernel tasks.
+      }
+      throw error
+    }
+
+    for (const entry of batchEntries) {
+      this.#kernelStopDisposers.add(entry.stop)
+    }
+
+    return stopBatch
+  }
+
   async shutdown(): Promise<void> {
     if (this.#shutdownCompleted) return
     this.#shutdownCompleted = true
-    const errors = await teardownBootRecords({
-      registered: this.#registered,
-      ports: this.ports,
-      events: this.events,
-      outbox: this.outbox,
-      ...(this.#inTransactionHooks === undefined ? {} : { inTransactionHooks: this.#inTransactionHooks }),
-      hookDisposers: this.#hookDisposers,
-      declaredHookModuleIds: this.#declaredHookModuleIds,
-    })
+    const errors: unknown[] = []
+    if (this.#kernelStopDisposers.size > 0) {
+      const kernelDisposers = [...this.#kernelStopDisposers]
+      this.#kernelStopDisposers.clear()
+      for (let index = kernelDisposers.length - 1; index >= 0; index -= 1) {
+        try {
+          kernelDisposers[index]?.()
+        } catch (error) {
+          errors.push(error)
+        }
+      }
+    }
+    errors.push(
+      ...(await teardownBootRecords({
+        registered: this.#registered,
+        ports: this.ports,
+        events: this.events,
+        outbox: this.outbox,
+        ...(this.#inTransactionHooks === undefined ? {} : { inTransactionHooks: this.#inTransactionHooks }),
+        hookDisposers: this.#hookDisposers,
+        declaredHookModuleIds: this.#declaredHookModuleIds,
+      })),
+    )
     if (errors.length === 1) {
       throw errors[0]
     }

@@ -26,7 +26,6 @@ import {
 } from './infrastructure/ai/openai-chat-completions.ts'
 import { ImagingAssetLibrary } from './infrastructure/imaging-assets/imaging-asset-library.ts'
 import { PathologyAssetLibrary } from './infrastructure/imaging-assets/pathology-asset-library.ts'
-import { loadDrgRules, loadReviewedDrgRules } from './infrastructure/reference-data/drg-rules-package.ts'
 import {
   applyMigrations,
   applySqliteSynchronousMode,
@@ -60,6 +59,7 @@ import {
   type OptionalModuleLoaderFn,
   type OutboxHandlerInput,
   type OutboxHandlerResult,
+  type PortToken,
   type RuntimeAssemblyProfile,
 } from './kernel/index.ts'
 import {
@@ -135,7 +135,7 @@ import {
   createDiagnosticsModule,
 } from './modules/diagnostics/index.ts'
 import type { AgentMiragePort } from './modules/agent-mirage/ports.ts'
-import type { DrgCnService } from './modules/drg-cn/index.ts'
+import type { DrgCnPort } from './modules/drg-cn/ports.ts'
 import type { FhirInteropPort } from './modules/fhir-interop/ports.ts'
 import type { LakehousePort } from './modules/lakehouse/ports.ts'
 import {
@@ -261,6 +261,14 @@ export interface CreateClinMeshRuntimeOptions {
 }
 
 export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOptions) {
+  if (
+    options.autoDispatchIntervalMs !== undefined
+    && (!Number.isFinite(options.autoDispatchIntervalMs) || options.autoDispatchIntervalMs < 0)
+  ) {
+    throw new RangeError(
+      `Invalid autoDispatchIntervalMs (${String(options.autoDispatchIntervalMs)}): must be a non-negative finite number`,
+    )
+  }
   const database = openClinMeshDatabase({
     busyTimeoutMs: 5_000,
     databasePath: options.databasePath,
@@ -277,21 +285,23 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
   let openArtifact: OpenArtifactService | undefined
   let agentSessions: AgentSessionService | undefined
   let dataGovernance: DataGovernanceService | undefined
-  let inpatientRef: InpatientService | undefined
   let billingRef: BillingService | undefined
-  let drgCn: DrgCnService | undefined
-  let voice: VoicePort | undefined
+  let drgCnPortToken: PortToken<DrgCnPort> | undefined
+  let voicePortToken: PortToken<VoicePort> | undefined
   let fhirInterop: FhirInteropPort | undefined
   let lakehouse: LakehousePort | undefined
   let agentMirage: AgentMiragePort | undefined
   let moduleHost: ModuleHost | undefined
   let ephemeralDataDir: string | undefined
   let generationAbortRef: AbortController | undefined
-  let unsubscribeModelRecovery: (() => void) | undefined
-  let dispatchTimer: ReturnType<typeof setInterval> | undefined
-  let laboratoryServicePublicationTimer: ReturnType<typeof setInterval> | undefined
-  let modelUsageRetentionTimer: ReturnType<typeof setInterval> | undefined
+  let stopKernelStartupTasks: (() => void) | undefined
   let closed = false
+  const resolveDrgCn = (): DrgCnPort | undefined => (
+    drgCnPortToken === undefined ? undefined : moduleHost?.ports.tryResolve(drgCnPortToken)
+  )
+  const resolveVoice = (): VoicePort | undefined => (
+    voicePortToken === undefined ? undefined : moduleHost?.ports.tryResolve(voicePortToken)
+  )
   try {
     if (options.migrationMode === 'apply') applyMigrations(database)
     else verifyMigrations(database)
@@ -562,27 +572,17 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       referenceData,
       tokenSecret: options.cursorSecret,
     })
-    const drgRules = !drgCnEnabled || options.drgRulesDirectory === undefined
-      ? null
-      : options.drgRulesReviewPath === undefined
-        ? await loadDrgRules(options.drgRulesDirectory)
-        : await loadReviewedDrgRules({
-            directory: options.drgRulesDirectory,
-            reviewPath: options.drgRulesReviewPath,
-            referenceReleaseId: options.activeReferenceReleaseId,
-          })
     const inpatient = new InpatientService(
       database,
       fhir,
       commands,
       referenceData,
       workflow,
-      drgRules,
+      null,
       context => identity.modelTaskContextStatus(context),
       (context, operations) => identity.modelTaskContextStatus(context, operations),
       guidelineCorpus,
     )
-    inpatientRef = inpatient
     const billing = inpatient.billingService
     billingRef = billing
     workflow.clinicalScores.attachInpatientData(inpatient.cdsInpatientPort)
@@ -880,8 +880,9 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           return inpatient.intraoperativeReviews.process(event, modelOptions)
         }
       }
-      if (drgCn === undefined) return { status: 'completed' as const }
-      return drgCn.processAgentEvent(event, createDrgModelExecutionOptions(modelOptions))
+      const activeDrgCn = resolveDrgCn()
+      if (activeDrgCn === undefined) return { status: 'completed' as const }
+      return activeDrgCn.processAgentEvent(event, createDrgModelExecutionOptions(modelOptions))
     }
 
     const unitOfWork = new SqliteUnitOfWork({
@@ -895,49 +896,31 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     })
     const optionalLoader = new OptionalModuleLoader([
       ['drg-cn', async () => {
-        const { DrgCnService, createDrgCnModule } = await import('./modules/drg-cn/index.ts')
-        const createdDrgCn = new DrgCnService({
-          database,
-          commands,
+        const { DRG_CN_PORT, createDrgCnModule } = await import('./modules/drg-cn/index.ts')
+        drgCnPortToken = DRG_CN_PORT
+        return createDrgCnModule({
           inpatientContext: createDrgInpatientContextAdapter(inpatient),
           runtimeContext: createDrgRuntimeContextAdapter(database, fhir),
-          billing,
-          rules: drgRules,
-          followupContextStatus: context => identity.modelTaskContextStatus(context),
-          explanationContextStatus: (context, operations) => identity.modelTaskContextStatus(context, operations),
           auxiliaryTasks: createDrgAuxiliaryTaskAdapter(inpatient),
-        })
-        drgCn = createdDrgCn
-        return createDrgCnModule({
-          drgCn: createdDrgCn,
-          onAttach: () => {
-            drgCn = createdDrgCn
-            inpatient.attachDrgCn(createdDrgCn)
+          ...(options.drgRulesDirectory === undefined ? {} : { rulesDirectory: options.drgRulesDirectory }),
+          ...(options.drgRulesReviewPath === undefined ? {} : { rulesReviewPath: options.drgRulesReviewPath }),
+          ...(options.activeReferenceReleaseId === undefined ? {} : { activeReferenceReleaseId: options.activeReferenceReleaseId }),
+          onAttach: (service) => {
+            inpatient.attachDrgCn(service)
           },
           onDetach: () => {
             inpatient.attachDrgCn(undefined)
-            if (drgCn === createdDrgCn) {
-              drgCn = undefined
-            }
           },
         })
       }],
       ['voice', async () => {
-        const { VoiceService, createVoiceModule } = await import('./modules/voice/index.ts')
-        const voiceService = new VoiceService({
+        const { VOICE_PORT, createVoiceModule } = await import('./modules/voice/index.ts')
+        voicePortToken = VOICE_PORT
+        return createVoiceModule({
           config: options.voice,
           limits: options.voiceLimits,
           connectUpstream: options.voiceConnectUpstream,
           now: options.now,
-        })
-        return createVoiceModule({
-          voice: voiceService,
-          onAttach: (port) => {
-            voice = port
-          },
-          onDetach: () => {
-            voice = undefined
-          },
         })
       }],
       ['fhir-interop', async () => {
@@ -1369,14 +1352,11 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       unitOfWork,
       ...clockOptions,
     })
-    if (!moduleHost.bootedModules.includes('drg-cn') && drgCn !== undefined) {
-      const staleDrgCn = drgCn
-      drgCn = undefined
-      try {
-        inpatient.attachDrgCn(undefined)
-      } finally {
-        staleDrgCn.close()
-      }
+    if (moduleHost.bootedModules.includes('drg-cn') && drgCnPortToken === undefined) {
+      drgCnPortToken = (await import('./modules/drg-cn/ports.ts')).DRG_CN_PORT
+    }
+    if (moduleHost.bootedModules.includes('voice') && voicePortToken === undefined) {
+      voicePortToken = (await import('./modules/voice/ports.ts')).VOICE_PORT
     }
     if (!moduleHost.bootedModules.includes('lakehouse') && lakehouse !== undefined) {
       const staleLakehouse = lakehouse
@@ -1430,7 +1410,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       return cycle
     }
     const dispatchPending = async (): Promise<void> => {
-      drgCn?.drgReview.refreshPending()
+      resolveDrgCn()?.refreshPendingReviews()
       billing.refreshPendingMaterialEstimates()
       modelTasks.wake()
       const dialogueRecovery = consultationDialogue.resumePending()
@@ -1470,53 +1450,84 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       commands,
       identity,
       moduleHost,
-      voice,
+      voice: resolveVoice(),
       ...(options.webRoot === undefined ? {} : { webRoot: options.webRoot }),
     })
     const operationClient = createOperationClient(request => Promise.resolve(app.fetch(request)))
     agentRuntime.attachOperationClient(operationClient)
     agentMirage?.attachOperationClient(operationClient)
-    unsubscribeModelRecovery = modelUsage.subscribe(() => {
-      modelTasks.wake()
-      void dispatchPending().catch(error => reportRuntimeError({ error, scope: 'outbox-dispatch' }))
-      void dispatchPatientPersonaJobs().catch(error => reportRuntimeError({ error, scope: 'patient-brief-dispatch' }))
-      void dispatchLaboratoryServicePublicationJobs().catch(error => reportRuntimeError({ error, scope: 'laboratory-service-publication-dispatch' }))
-    })
-    if (options.autoDispatchIntervalMs !== undefined) {
-      dispatchTimer = setInterval(() => {
-        modelTasks.wake()
-        try {
-          drgCn?.drgReview.refreshPending()
-          billing.refreshPendingMaterialEstimates()
-        } catch (error) {
-          reportRuntimeError({ error, scope: 'outbox-dispatch' })
-        }
-        void consultationDialogue.resumePending().catch(error => reportRuntimeError({ error, scope: 'outbox-dispatch' }))
-        for (const lane of lanes) {
-          for (let slot = 0; slot < lane.concurrency; slot++) {
-            if (dispatchCycles.has(`${lane.id}:${slot}`)) continue
-            void pumpSlot(lane, slot).catch((error) => {
-              reportRuntimeError({ error, scope: 'outbox-dispatch' })
-            })
+    stopKernelStartupTasks = moduleHost.startKernelTasks([
+      {
+        name: 'model-usage-recovery-subscription',
+        start: () => modelUsage.subscribe(() => {
+          modelTasks.wake()
+          void dispatchPending().catch(error => reportRuntimeError({ error, scope: 'outbox-dispatch' }))
+          void dispatchPatientPersonaJobs().catch(error => reportRuntimeError({ error, scope: 'patient-brief-dispatch' }))
+          void dispatchLaboratoryServicePublicationJobs().catch(error => reportRuntimeError({ error, scope: 'laboratory-service-publication-dispatch' }))
+        }),
+      },
+      ...(options.autoDispatchIntervalMs === undefined
+        ? []
+        : [
+            {
+              name: 'outbox-dispatch-timer',
+              start: () => {
+                const timer = setInterval(() => {
+                  modelTasks.wake()
+                  try {
+                    resolveDrgCn()?.refreshPendingReviews()
+                    billing.refreshPendingMaterialEstimates()
+                  } catch (error) {
+                    reportRuntimeError({ error, scope: 'outbox-dispatch' })
+                  }
+                  void consultationDialogue.resumePending().catch(error => reportRuntimeError({ error, scope: 'outbox-dispatch' }))
+                  for (const lane of lanes) {
+                    for (let slot = 0; slot < lane.concurrency; slot++) {
+                      if (dispatchCycles.has(`${lane.id}:${slot}`)) continue
+                      void pumpSlot(lane, slot).catch((error) => {
+                        reportRuntimeError({ error, scope: 'outbox-dispatch' })
+                      })
+                    }
+                  }
+                }, options.autoDispatchIntervalMs)
+                timer.unref()
+                return () => {
+                  clearInterval(timer)
+                }
+              },
+            },
+            {
+              name: 'laboratory-service-publication-timer',
+              start: () => {
+                const timer = setInterval(() => {
+                  void dispatchLaboratoryServicePublicationJobs().catch((error) => {
+                    reportRuntimeError({ error, scope: 'laboratory-service-publication-dispatch' })
+                  })
+                }, options.autoDispatchIntervalMs)
+                timer.unref()
+                return () => {
+                  clearInterval(timer)
+                }
+              },
+            },
+          ]),
+      {
+        name: 'model-usage-retention-timer',
+        start: () => {
+          const timer = setInterval(() => {
+            try {
+              modelUsage.compactUsage()
+            } catch (error) {
+              reportRuntimeError({ error, scope: 'model-usage-retention' })
+            }
+          }, 60 * 60 * 1000)
+          timer.unref()
+          return () => {
+            clearInterval(timer)
           }
-        }
-      }, options.autoDispatchIntervalMs)
-      dispatchTimer.unref()
-      laboratoryServicePublicationTimer = setInterval(() => {
-        void dispatchLaboratoryServicePublicationJobs().catch((error) => {
-          reportRuntimeError({ error, scope: 'laboratory-service-publication-dispatch' })
-        })
-      }, options.autoDispatchIntervalMs)
-      laboratoryServicePublicationTimer.unref()
-    }
-    modelUsageRetentionTimer = setInterval(() => {
-      try {
-        modelUsage.compactUsage()
-      } catch (error) {
-        reportRuntimeError({ error, scope: 'model-usage-retention' })
-      }
-    }, 60 * 60 * 1000)
-    modelUsageRetentionTimer.unref()
+        },
+      },
+    ])
     return {
       agentMirage,
       agentRuntime,
@@ -1527,47 +1538,41 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       close: (): Promise<void> => {
         if (closePromise !== undefined) return closePromise
         closed = true
-        if (modelUsageRetentionTimer !== undefined) {
-          clearInterval(modelUsageRetentionTimer)
-          modelUsageRetentionTimer = undefined
+        let hasKernelStopError = false
+        let kernelStopError: unknown
+        try {
+          stopKernelStartupTasks?.()
+        } catch (error) {
+          hasKernelStopError = true
+          kernelStopError = error
+        } finally {
+          stopKernelStartupTasks = undefined
+          generationAbort.abort()
         }
-        if (dispatchTimer !== undefined) {
-          clearInterval(dispatchTimer)
-          dispatchTimer = undefined
-        }
-        if (laboratoryServicePublicationTimer !== undefined) {
-          clearInterval(laboratoryServicePublicationTimer)
-          laboratoryServicePublicationTimer = undefined
-        }
-        generationAbort.abort()
-        unsubscribeModelRecovery?.()
-        unsubscribeModelRecovery = undefined
         closePromise = (async () => {
+          let hasTeardownError = false
+          let teardownError: unknown
           try {
-            await Promise.allSettled([
-              consultationDialogue.close(),
-              ...dispatchCycles.values(),
-              laboratoryServicePublicationCycle,
-              patientPersonaCycle,
-            ])
-          } finally {
             try {
-              await agentSessions?.close()
+              await Promise.allSettled([
+                consultationDialogue.close(),
+                ...dispatchCycles.values(),
+                laboratoryServicePublicationCycle,
+                patientPersonaCycle,
+              ])
             } finally {
               try {
-                inpatient.attachDrgCn(undefined)
-                drgCn?.close()
-                drgCn = undefined
+                await agentSessions?.close()
               } finally {
                 try {
-                  billing.close()
+                  if (moduleHost !== undefined) {
+                    const host = moduleHost
+                    moduleHost = undefined
+                    await host.shutdown()
+                  }
                 } finally {
                   try {
-                    if (moduleHost !== undefined) {
-                      const host = moduleHost
-                      moduleHost = undefined
-                      await host.shutdown()
-                    }
+                    billing.close()
                   } finally {
                     try {
                       lakehouse?.close()
@@ -1611,7 +1616,18 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
                 }
               }
             }
+          } catch (error) {
+            hasTeardownError = true
+            teardownError = error
           }
+          if (hasKernelStopError && hasTeardownError) {
+            throw new AggregateError(
+              [kernelStopError, teardownError],
+              'Closing ClinMesh runtime encountered errors while stopping kernel tasks and tearing down runtime resources',
+            )
+          }
+          if (hasKernelStopError) throw kernelStopError
+          if (hasTeardownError) throw teardownError
         })()
         return closePromise
       },
@@ -1622,7 +1638,9 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       database,
       diagnostics,
       diseasePacks: workflow.diseasePacks,
-      drgCn,
+      get drgCn(): DrgCnPort | undefined {
+        return resolveDrgCn()
+      },
       dispatchPending,
       dispatchPatientPersonaJobs,
       dispatchLaboratoryServicePublicationJobs,
@@ -1646,7 +1664,9 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       referenceData,
       scenario,
       scenarioData,
-      voice,
+      get voice(): VoicePort | undefined {
+        return resolveVoice()
+      },
       workflow,
     }
   } catch (error) {
@@ -1667,39 +1687,11 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     }
     try {
       runCleanup(() => {
-        if (modelUsageRetentionTimer !== undefined) {
-          clearInterval(modelUsageRetentionTimer)
-          modelUsageRetentionTimer = undefined
-        }
-      })
-      runCleanup(() => {
-        if (dispatchTimer !== undefined) {
-          clearInterval(dispatchTimer)
-          dispatchTimer = undefined
-        }
-      })
-      runCleanup(() => {
-        if (laboratoryServicePublicationTimer !== undefined) {
-          clearInterval(laboratoryServicePublicationTimer)
-          laboratoryServicePublicationTimer = undefined
-        }
-      })
-      runCleanup(() => {
-        unsubscribeModelRecovery?.()
-        unsubscribeModelRecovery = undefined
+        stopKernelStartupTasks?.()
+        stopKernelStartupTasks = undefined
       })
       runCleanup(() => {
         generationAbortRef?.abort()
-      })
-      runCleanup(() => {
-        inpatientRef?.attachDrgCn(undefined)
-      })
-      runCleanup(() => {
-        drgCn?.close()
-        drgCn = undefined
-      })
-      runCleanup(() => {
-        billingRef?.close()
       })
       await runAsyncCleanup(async () => {
         if (moduleHost !== undefined) {
@@ -1707,6 +1699,9 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
           moduleHost = undefined
           await host.shutdown()
         }
+      })
+      runCleanup(() => {
+        billingRef?.close()
       })
       await runAsyncCleanup(async () => {
         if (agentSessions !== undefined) {
