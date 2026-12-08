@@ -348,6 +348,7 @@ export interface InternalExternalClinicalWriteProviderOptions {
   readonly supportsStatusPush?: boolean | undefined
   readonly heartbeatIntervalMs?: number | undefined
   readonly maxBatchSize?: number | undefined
+  readonly initialPatientVersions?: Readonly<Record<string, number>> | undefined
   readonly now?: (() => Date) | undefined
 }
 
@@ -389,6 +390,7 @@ export function createInternalExternalClinicalWriteProvider(
   const maxBatchSize = options.maxBatchSize ?? 20
   const now = options.now ?? (() => new Date())
   const receipts = new Map<string, StoredInternalWriteReceipt>()
+  const patientVersions = new Map<string, number>(Object.entries(options.initialPatientVersions ?? {}))
   const statusEvents: ExternalClinicalWriteStatusEnvelope[] = []
   let sequence = 0
   let streamSequence = 0
@@ -418,6 +420,16 @@ export function createInternalExternalClinicalWriteProvider(
           provider: 'internal',
           idempotencyKey: input.idempotencyKey,
           reason: `当前内置临床写入提供方不支持指令类型 "${input.writeKind}"`,
+          reconciliationState: 'none',
+        })
+      }
+
+      if (input.replacesExternalId !== undefined && !supportsRevision) {
+        return outboundWriteSubmitResultSchema.parse({
+          status: 'unsupported',
+          provider: 'internal',
+          idempotencyKey: input.idempotencyKey,
+          reason: '当前内置临床写入提供方不支持回写修订（supportsRevision=false）',
           reconciliationState: 'none',
         })
       }
@@ -458,6 +470,24 @@ export function createInternalExternalClinicalWriteProvider(
         })
       }
 
+      const currentVersion = patientVersions.get(input.patientId)
+      if (
+        supportsExpectedVersion
+        && currentVersion !== undefined
+        && input.expectedVersion !== undefined
+        && input.expectedVersion !== currentVersion
+      ) {
+        return outboundWriteSubmitResultSchema.parse({
+          status: 'rejected',
+          provider: 'internal',
+          idempotencyKey: input.idempotencyKey,
+          rejectionCode: 'EXPECTED_VERSION_MISMATCH',
+          reason: `目标患者上下文版本冲突（期望 ${input.expectedVersion}，当前 ${currentVersion}）`,
+          retryable: false,
+          reconciliationState: 'none',
+        })
+      }
+
       sequence += 1
       const recordedAt = now().toISOString()
       const externalReceiptId = `internal-clinical-write-${sequence}`
@@ -475,6 +505,12 @@ export function createInternalExternalClinicalWriteProvider(
         patientId: input.patientId,
         downstreamStatus: initialDownstreamStatus,
       })
+      if (supportsExpectedVersion) {
+        const baseVersion = currentVersion ?? input.expectedVersion
+        if (baseVersion !== undefined) {
+          patientVersions.set(input.patientId, baseVersion + 1)
+        }
+      }
 
       if (supportsStatusPush) {
         streamSequence += 1

@@ -831,9 +831,35 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       stepIndex: 0,
       writeKind: 'clinical-note-draft',
       patientId: 'patient-1',
+      expectedVersion: 1,
       approvedByActorId: 'actor-doc-1',
       approvedAt: '2026-12-08T10:05:00Z',
       payload: { note: '门诊初诊病历草稿' },
+    })).toMatchObject({ status: 'submitted', provider: 'internal' })
+    // Enforces expectedVersion concurrency when supportsExpectedVersion is advertised (1 -> 2)
+    const internalWriteStaleKey = buildDeterministicIdempotencyKey(['internal-cs', 'cs-0', 'step', '1-stale'])
+    expect(await internalWriteNoPush.submitCommand({
+      idempotencyKey: internalWriteStaleKey,
+      changesetId: 'cs-0',
+      stepIndex: 1,
+      writeKind: 'clinical-note-draft',
+      patientId: 'patient-1',
+      expectedVersion: 1,
+      approvedByActorId: 'actor-doc-1',
+      approvedAt: '2026-12-08T10:05:30Z',
+      payload: { note: '并发陈旧版本病历草稿' },
+    })).toMatchObject({ status: 'rejected', provider: 'internal', rejectionCode: 'EXPECTED_VERSION_MISMATCH' })
+    const internalWriteFreshKey = buildDeterministicIdempotencyKey(['internal-cs', 'cs-0', 'step', '1-fresh'])
+    expect(await internalWriteNoPush.submitCommand({
+      idempotencyKey: internalWriteFreshKey,
+      changesetId: 'cs-0',
+      stepIndex: 1,
+      writeKind: 'clinical-note-draft',
+      patientId: 'patient-1',
+      expectedVersion: 2,
+      approvedByActorId: 'actor-doc-1',
+      approvedAt: '2026-12-08T10:05:45Z',
+      payload: { note: '最新期望版本病历草稿' },
     })).toMatchObject({ status: 'submitted', provider: 'internal' })
     expect(await internalWriteNoPush.lookupReceipt({ idempotencyKey: internalWriteKey })).toMatchObject({
       status: 'found',
@@ -2315,6 +2341,7 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
     if (currentBeforeCorrection.status === 'ready') {
       expect(currentBeforeCorrection.data.alerts).toHaveLength(1)
       expect(currentBeforeCorrection.data.alerts[0]).toMatchObject({
+        alertId: `internal-alert:${repRoot.id}`,
         diagnosticReportId: repRoot.id,
         diagnosticReportVersion: 1,
         state: 'raised',
@@ -2475,16 +2502,18 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       expect(authoritativeFetch.payload.observations[0]?.valueQuantity?.value).toBe(7.2)
     }
 
-    // Current critical status reflects only the authoritative latest revision (v2, 7.2 mmol/L), never duplicating superseded v1
+    // Current critical status keeps the SAME stable alertId across revisions so alertId-filtered queries resolve v2
     const currentAfterCorrection = await criticalPort.queryCurrentStatus({
       workspaceId: primaryScope.workspaceId,
       epoch: primaryScope.epoch,
       patientId: patient.id,
+      alertId: `internal-alert:${repRoot.id}`,
     })
     expect(currentAfterCorrection.status).toBe('ready')
     if (currentAfterCorrection.status === 'ready') {
       expect(currentAfterCorrection.data.alerts).toHaveLength(1)
       expect(currentAfterCorrection.data.alerts[0]).toMatchObject({
+        alertId: `internal-alert:${repRoot.id}`,
         diagnosticReportId: repRoot.id,
         diagnosticReportVersion: 2,
         stateSequence: 2,
@@ -2539,10 +2568,10 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       const rootStream = pollAfterNormalCorrection.events
         .filter(e => e.eventKind === 'status')
         .filter(e => e.entityId === `internal-alert:${repRoot.id}`)
-      expect(rootStream.map(e => `${e.stateSequence}:${e.payload.state}`)).toEqual([
-        '1:raised',
-        '2:raised',
-        '3:cancelled',
+      expect(rootStream.map(e => `${e.payload.alertId}:${e.stateSequence}:${e.payload.state}`)).toEqual([
+        `internal-alert:${repRoot.id}:1:raised`,
+        `internal-alert:${repRoot.id}:2:raised`,
+        `internal-alert:${repRoot.id}:3:cancelled`,
       ])
     }
     const currentAfterNormalCorrection = await criticalPort.queryCurrentStatus({

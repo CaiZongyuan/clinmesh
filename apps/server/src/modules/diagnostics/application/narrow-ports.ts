@@ -322,7 +322,7 @@ function extractCriticalAlertFromReport(
     : (Number.isInteger(parsedVersion) && parsedVersion > 0 ? parsedVersion : 1)
   return {
     sourceSystem,
-    alertId: `internal-alert:${rootId}:v${diagnosticReportVersion}`,
+    alertId: `internal-alert:${rootId}`,
     patientId,
     diagnosticReportId: rootId,
     diagnosticReportVersion,
@@ -1078,7 +1078,7 @@ function collectCriticalAlertHistoryEnvelopes(
           record.status === 'entered-in-error' ? 'entered-in-error' : 'cancelled'
         alert = {
           sourceSystem,
-          alertId: `internal-alert:${rootId}:v${nextSequence}`,
+          alertId: `internal-alert:${rootId}`,
           patientId: previous.patientId,
           diagnosticReportId: rootId,
           diagnosticReportVersion: Math.max(rawVersion, 1),
@@ -1105,7 +1105,7 @@ function collectCriticalAlertHistoryEnvelopes(
       envelopes.push({
         portKey: 'critical-alert-status',
         sourceSystem,
-        messageId: `internal-critical:${alert.alertId}:seq${streamSequence}`,
+        messageId: `internal-critical:${alert.alertId}:v${alert.stateSequence}:seq${streamSequence}`,
         streamSequence,
         cursorToken: `seq:${streamSequence}`,
         occurredAt,
