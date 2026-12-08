@@ -17,7 +17,7 @@ import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
 import { fhirBundleSchema, fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { AuditQuery, WorkspaceRepository } from '../src/kernel/index.ts'
+import { AuditQuery, WorkspaceRepository, commandRequestHash } from '../src/kernel/index.ts'
 import { ModelTaskOutcomeUnknownError } from '../src/modules/agent-runtime/index.ts'
 import {
   IdentityError,
@@ -906,6 +906,63 @@ describe('System principals, background auto-reporting, and administrator report
       response: labCorrection,
       status: 'completed',
     })
+    // Pre-W1-5 legacy receipt hashed with `lis-system` replays cleanly on identical admin retry,
+    // while reusing the key with a different payload still fails with 409 IDEMPOTENCY_KEY_REUSED.
+    const adminActorCtx = await created.runtime.identity.resolveAdministratorActor(
+      new Headers({ cookie: adminCookie }),
+      'POST',
+      `/api/his/v1/laboratory-requests/${labReq.id}/reports/${labReq.report!.diagnosticReportId}/actions/correct`,
+    )
+    const legacyLabHash = commandRequestHash({
+      context: { ...adminActorCtx, roleCode: 'lis-system' },
+      expectedVersions: {
+        [`DiagnosticReport/${labReq.report!.diagnosticReportId}`]: labReq.report!.diagnosticReportVersion,
+      },
+      input: {
+        conclusion: '管理员复核后白细胞计数在参考范围内。',
+        diagnosticReportId: labReq.report!.diagnosticReportId,
+        expectedRequestVersion: labReq.version,
+        reason: '核对仪器原始值更正',
+        requestId: labReq.id,
+        results: labReq.report!.results.map(result => ({
+          code: result.code,
+          value: result.code === '6690-2' ? 7.2 : result.value,
+        })),
+      },
+      operation: 'laboratory-report.correct',
+    })
+    created.runtime.database.driver.prepare(`
+      UPDATE command_receipt SET request_hash = ?
+      WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND actor_id = 'actor-administrator'
+        AND operation = 'laboratory-report.correct' AND idempotency_key = ?
+    `).run(legacyLabHash, labCorrectKey)
+    const labLegacyReplayRes = await created.runtime.app.request(
+      `/api/his/v1/laboratory-requests/${labReq.id}/reports/${labReq.report!.diagnosticReportId}/actions/correct`,
+      labCorrectInit,
+    )
+    expect(labLegacyReplayRes.status).toBe(200)
+    expect(correctLaboratoryReportResponseSchema.parse(await labLegacyReplayRes.json())).toEqual(labCorrection)
+    const labLegacyConflictRes = await created.runtime.app.request(
+      `/api/his/v1/laboratory-requests/${labReq.id}/reports/${labReq.report!.diagnosticReportId}/actions/correct`,
+      {
+        ...labCorrectInit,
+        body: JSON.stringify({
+          expectedVersions: {
+            [`DiagnosticReport/${labReq.report!.diagnosticReportId}`]: labReq.report!.diagnosticReportVersion,
+          },
+          input: {
+            conclusion: '篡改后的检验结论',
+            expectedRequestVersion: labReq.version,
+            reason: '不同更正理由',
+            results: labReq.report!.results.map(result => ({
+              code: result.code,
+              value: result.code === '6690-2' ? 7.2 : result.value,
+            })),
+          },
+        }),
+      },
+    )
+    expect(labLegacyConflictRes.status).toBe(409)
 
     // Publish a second reviewed report revision for the same imaging asset before administrator correction
     await installSyntheticImagingAssets({
@@ -1001,6 +1058,32 @@ describe('System principals, background auto-reporting, and administrator report
       response: imgCorrection,
       status: 'completed',
     })
+    // Pre-W1-5 legacy receipt hashed with `ris-system` replays cleanly on identical admin retry
+    const legacyImgHash = commandRequestHash({
+      context: { ...adminActorCtx, roleCode: 'ris-system' },
+      expectedVersions: {
+        [`DiagnosticReport/${imgReq.report!.diagnosticReportId}`]: imgReq.report!.diagnosticReportVersion,
+      },
+      input: {
+        diagnosticReportId: imgReq.report!.diagnosticReportId,
+        expectedRequestVersion: imgReq.version,
+        reason: '管理员更正影像报告措辞',
+        reportRevision: 2,
+        requestId: imgReq.id,
+      },
+      operation: 'imaging-report.correct',
+    })
+    created.runtime.database.driver.prepare(`
+      UPDATE command_receipt SET request_hash = ?
+      WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND actor_id = 'actor-administrator'
+        AND operation = 'imaging-report.correct' AND idempotency_key = ?
+    `).run(legacyImgHash, imgCorrectKey)
+    const imgLegacyReplayRes = await created.runtime.app.request(
+      `/api/his/v1/imaging-requests/${imgReq.id}/reports/${imgReq.report!.diagnosticReportId}/actions/correct`,
+      imgCorrectInit,
+    )
+    expect(imgLegacyReplayRes.status).toBe(200)
+    expect(correctImagingReportResponseSchema.parse(await imgLegacyReplayRes.json())).toEqual(imgCorrection)
     // Service-level imaging report correction rejects ris-system directly (accepts administrator only)
     await expect(created.runtime.diagnostics.correctImagingReport({
       context: {
@@ -1160,6 +1243,37 @@ describe('System principals, background auto-reporting, and administrator report
       response: pathCorrection,
       status: 'completed',
     })
+    // Pre-W1-5 legacy receipt hashed with `pathology-system` replays cleanly on identical admin retry
+    const pathAdminActorCtx = await pathCreated.runtime.identity.resolveAdministratorActor(
+      new Headers({ cookie: pathAdmin }),
+      'POST',
+      `/api/his/v1/pathology-requests/${pathReq.id}/reports/${pathReq.report!.diagnosticReportId}/actions/correct`,
+    )
+    const legacyPathHash = commandRequestHash({
+      context: { ...pathAdminActorCtx, roleCode: 'pathology-system' },
+      expectedVersions: {
+        [`DiagnosticReport/${pathReq.report!.diagnosticReportId}`]: pathReq.report!.diagnosticReportVersion,
+      },
+      input: {
+        diagnosticReportId: pathReq.report!.diagnosticReportId,
+        expectedRequestVersion: pathReq.version,
+        reason: '管理员更正病理镜下所见措辞',
+        reportRevision: 2,
+        requestId: pathReq.id,
+      },
+      operation: 'pathology-report.correct',
+    })
+    pathCreated.runtime.database.driver.prepare(`
+      UPDATE command_receipt SET request_hash = ?
+      WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND actor_id = 'actor-administrator'
+        AND operation = 'pathology-report.correct' AND idempotency_key = ?
+    `).run(legacyPathHash, pathCorrectKey)
+    const pathLegacyReplayRes = await pathCreated.runtime.app.request(
+      `/api/his/v1/pathology-requests/${pathReq.id}/reports/${pathReq.report!.diagnosticReportId}/actions/correct`,
+      pathCorrectInit,
+    )
+    expect(pathLegacyReplayRes.status).toBe(200)
+    expect(correctPathologyReportResponseSchema.parse(await pathLegacyReplayRes.json())).toEqual(pathCorrection)
     // Service-level pathology report correction rejects pathology-system directly (accepts administrator only)
     await expect(pathCreated.runtime.diagnostics.correctPathologyReport({
       context: {

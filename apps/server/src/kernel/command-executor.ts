@@ -137,6 +137,8 @@ export interface CommandInvocation<Input, Data> {
   idempotencyScope?: 'epoch' | 'workspace'
   idempotencyKey: string
   input: Input
+  /** 仅用于重放升级前以旧请求哈希写入的已提交回执（新写入始终记录当前 `commandRequestHash`）。 */
+  legacyRequestHashes?: readonly string[]
   mapExpectedVersionConflict?: (error: ExpectedVersionConflictError) => Error
   operation: string
   replay?: 'reject' | 'return'
@@ -391,7 +393,7 @@ export class CommandExecutor {
   replayIfExists<Input, Data>(
     invocation: Pick<
       CommandInvocation<Input, Data>,
-      'context' | 'dataSchema' | 'expectedVersions' | 'idempotencyKey' | 'idempotencyScope' | 'input' | 'operation' | 'replay'
+      'context' | 'dataSchema' | 'expectedVersions' | 'idempotencyKey' | 'idempotencyScope' | 'input' | 'legacyRequestHashes' | 'operation' | 'replay'
     >,
   ): CommandResponse<Data> | null {
     const { context } = invocation
@@ -431,7 +433,10 @@ export class CommandExecutor {
         this.#database.driver.exec('COMMIT')
         return null
       }
-      if (existing.request_hash !== requestHash) {
+      if (
+        existing.request_hash !== requestHash
+        && !(invocation.legacyRequestHashes?.includes(existing.request_hash) ?? false)
+      ) {
         throw new CommandConflictError('The idempotency key was already used with a different payload')
       }
       if (existing.status !== 'completed' || existing.response_json === null) {
@@ -498,7 +503,10 @@ export class CommandExecutor {
               AND operation = ? AND idempotency_key = ?
           `).get(...receiptKey) as ReceiptRow | undefined
       if (existing !== undefined) {
-        if (existing.request_hash !== requestHash) {
+        if (
+          existing.request_hash !== requestHash
+          && !(invocation.legacyRequestHashes?.includes(existing.request_hash) ?? false)
+        ) {
           throw new CommandConflictError('The idempotency key was already used with a different payload')
         }
         if (existing.status !== 'completed' || existing.response_json === null) {

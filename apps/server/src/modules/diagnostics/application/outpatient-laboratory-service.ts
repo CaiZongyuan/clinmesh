@@ -22,6 +22,7 @@ import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import {
   ExpectedVersionConflictError,
+  commandRequestHash,
   provenanceAgents,
   type ActorContext,
   type CommandEffect,
@@ -1789,20 +1790,31 @@ export class OutpatientLaboratoryService {
     status: 'reported'
   }> {
     const pendingEvents: PendingDiagnosticsEvent[] = []
+    const commandInput = {
+      conclusion: input.conclusion,
+      diagnosticReportId: input.diagnosticReportId,
+      expectedRequestVersion: input.expectedRequestVersion,
+      reason: input.reason,
+      requestId: input.requestId,
+      results: input.results,
+    }
     const response = this.#commands.execute({
       authorize: () => this.#outpatientHost.assertRole(input.context, ['administrator']),
       context: input.context,
       dataSchema: correctLaboratoryReportResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
       idempotencyKey: input.idempotencyKey,
-      input: {
-        conclusion: input.conclusion,
-        diagnosticReportId: input.diagnosticReportId,
-        expectedRequestVersion: input.expectedRequestVersion,
-        reason: input.reason,
-        requestId: input.requestId,
-        results: input.results,
-      },
+      input: commandInput,
+      ...(input.context.roleCode === 'administrator'
+        ? {
+            legacyRequestHashes: [commandRequestHash({
+              context: { ...input.context, roleCode: 'lis-system' },
+              expectedVersions: input.expectedVersions,
+              input: commandInput,
+              operation: 'laboratory-report.correct',
+            })],
+          }
+        : {}),
       mapExpectedVersionConflict: error => this.#outpatientHost.expectedVersionWorkflowError(error, {
         code: 'LABORATORY_REQUEST_VERSION_CONFLICT',
         currentStatus: this.#laboratoryReportConflictStatus(
