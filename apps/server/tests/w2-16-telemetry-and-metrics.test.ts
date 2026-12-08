@@ -1216,4 +1216,227 @@ describe('Preview W2-16: OpenTelemetry instrumentation, allowlist telemetry comp
     // 确认 CAPABILITY_PORT_TOKENS 与 CAPABILITY_PORT_KEYS 1:1 完整覆盖。
     expect(Object.keys(CAPABILITY_PORT_TOKENS).toSorted()).toEqual([...CAPABILITY_PORT_KEYS].toSorted())
   }, 30_000)
+
+  it('wires W2-11 InboundReliabilityService events into W2-16 ClinMeshTelemetry spans, metrics, and logs with zero raw payload leakage', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-w2-16-w2-11-inbound-otel-'))
+    directories.push(directory)
+
+    const SENTINEL_INBOUND_PHI = 'SENTINEL_INBOUND_RAW_PATIENT_DIAGNOSIS_9928'
+    const INBOUND_SENTINELS = [...ALL_SENTINELS, SENTINEL_INBOUND_PHI] as const
+
+    const spanExporter = new InMemorySpanExporter()
+    const logCapture = createLogCapture()
+    const telemetry = createClinMeshTelemetry({
+      serviceName: 'clinmesh-inbound-otel-test',
+      worldMode: 'sandbox',
+      logLevel: 'debug',
+      logDestination: logCapture.destination,
+      spanExporters: [spanExporter],
+      useSimpleSpanProcessor: true,
+    })
+    closeCallbacks.push(() => telemetry.close())
+
+    let currentNow = new Date('2026-12-08T10:00:00.000Z')
+    const password = `Synthetic-${randomUUID()}-Aa1!`
+    const runtime = await createTestClinMeshRuntime({
+      authBaseUrl: ORIGIN,
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: join(directory, 'clinmesh.sqlite'),
+      demoPassword: password,
+      migrationMode: 'apply',
+      now: () => currentNow,
+      telemetry,
+      trustedOrigins: [ORIGIN],
+      inboundReliability: {
+        defaultHeartbeatIntervalMs: 30_000,
+        heartbeatGraceMultiplier: 2,
+      },
+    })
+    closeCallbacks.push(() => runtime.close())
+
+    let shouldFailHandler = false
+    runtime.inboundReliability.registerMessageHandler('diagnostic-report-feed', () => {
+      if (shouldFailHandler) {
+        throw new Error(`下游解析失败：${SENTINEL_INBOUND_PHI}`)
+      }
+      return { outcome: 'accepted' as const }
+    })
+
+    spanExporter.reset()
+    // 1. 正常入站消息处理 -> 产出 stage=ingest, outcome=accepted span 与指标
+    const accepted = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'lis-otel',
+      sourceMessageId: 'msg-otel-ok-1',
+      sourceSequence: 1,
+      rawPayload: JSON.stringify({
+        sourceSystem: 'lis-otel',
+        fillerReportNo: 'RPT-OTEL-1',
+        externalPatientId: 'EXT-OTEL-P1',
+        category: 'laboratory',
+        reportStatus: 'final',
+        issuedAt: '2026-12-08T10:00:00.000Z',
+        conclusionText: SENTINEL_INBOUND_PHI,
+        observations: [],
+      }),
+    })
+    expect(accepted.outcome).toBe('accepted')
+
+    // 2. 处理失败入死信 -> 产出 stage=dead_letter_enqueue, outcome=enqueued span 与指标
+    shouldFailHandler = true
+    const failedForRetry = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'lis-otel',
+      sourceMessageId: 'msg-otel-dlq-retry',
+      sourceSequence: 2,
+      rawPayload: JSON.stringify({
+        sourceSystem: 'lis-otel',
+        fillerReportNo: 'RPT-OTEL-2',
+        externalPatientId: 'EXT-OTEL-P1',
+        category: 'laboratory',
+        reportStatus: 'final',
+        issuedAt: '2026-12-08T10:00:00.000Z',
+        conclusionText: `${SENTINEL_INBOUND_PHI}-retry`,
+        observations: [],
+      }),
+    })
+    expect(failedForRetry.outcome).toBe('dead-lettered')
+    const retryDlId = failedForRetry.deadLetter!.deadLetterId
+
+    // 3. 第二条失败入死信供丢弃
+    const failedForDiscard = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'lis-otel',
+      sourceMessageId: 'msg-otel-dlq-discard',
+      sourceSequence: 3,
+      rawPayload: JSON.stringify({
+        sourceSystem: 'lis-otel',
+        fillerReportNo: 'RPT-OTEL-3',
+        externalPatientId: 'EXT-OTEL-P1',
+        category: 'laboratory',
+        reportStatus: 'final',
+        issuedAt: '2026-12-08T10:00:00.000Z',
+        conclusionText: `${SENTINEL_INBOUND_PHI}-discard`,
+        observations: [],
+      }),
+    })
+    expect(failedForDiscard.outcome).toBe('dead-lettered')
+    const discardDlId = failedForDiscard.deadLetter!.deadLetterId
+
+    // 4. 重试第一条死信成功 -> 产出 stage=dead_letter_retry, outcome=resolved span 与指标
+    shouldFailHandler = false
+    const adminCookie = await (async () => {
+      const signInRes = await runtime.app.request('/api/auth/sign-in/email', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: ORIGIN },
+        body: JSON.stringify({ email: 'admin@demo.clinmesh.local', password }),
+      })
+      expect(signInRes.status).toBe(200)
+      return signInRes.headers.get('set-cookie')!.split(';', 1)[0]!
+    })()
+    const adminSession = await runtime.identity.resolveSessionContext(new Headers({ cookie: adminCookie }))
+    const retried = await runtime.inboundReliability.retryDeadLetter({
+      context: adminSession.actor,
+      deadLetterId: retryDlId,
+      idempotencyKey: randomUUID(),
+    })
+    expect(retried.data.outcome).toBe('resolved')
+
+    // 5. 人类管理员丢弃第二条死信 -> 产出 stage=dead_letter_discard, outcome=discarded span 与指标
+    const discarded = runtime.inboundReliability.discardDeadLetter({
+      context: adminSession.actor,
+      deadLetterId: discardDlId,
+      idempotencyKey: randomUUID(),
+      resolutionNote: '已由院内 LIS 确认作废',
+    })
+    expect(discarded.data.deadLetter.status).toBe('discarded')
+
+    // 6. 心跳超时 -> 产出 stage=heartbeat, outcome=interrupted span 与指标
+    await runtime.inboundReliability.recordHeartbeat({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'lis-otel',
+      heartbeatAt: currentNow.toISOString(),
+    })
+    currentNow = new Date(currentNow.getTime() + 120_000)
+    await runtime.inboundReliability.checkHeartbeatsAndBackfill({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+    })
+
+    // 7. 保留期清扫 -> 产出 stage=dead_letter_sweep span 与指标
+    await runtime.inboundReliability.sweepExpiredDeadLetterPayloads()
+
+    await telemetry.forceFlush()
+    const inboundSpans = spanExporter.getFinishedSpans().filter(
+      span => span.name === TELEMETRY_SPAN_NAMES.inboundPipeline,
+    )
+    expect(inboundSpans.some(span => (
+      span.attributes[TELEMETRY_ATTRIBUTES.inboundPortKey] === 'diagnostic-report-feed'
+      && span.attributes[TELEMETRY_ATTRIBUTES.inboundStage] === 'ingest'
+      && span.attributes[TELEMETRY_ATTRIBUTES.inboundOutcome] === 'accepted'
+    ))).toBe(true)
+    expect(inboundSpans.some(span => (
+      span.attributes[TELEMETRY_ATTRIBUTES.inboundStage] === 'dead_letter_enqueue'
+      && span.attributes[TELEMETRY_ATTRIBUTES.inboundDeadLetterId] === retryDlId
+      && span.attributes[TELEMETRY_ATTRIBUTES.inboundOutcome] === 'enqueued'
+    ))).toBe(true)
+    expect(inboundSpans.some(span => (
+      span.attributes[TELEMETRY_ATTRIBUTES.inboundStage] === 'dead_letter_retry'
+      && span.attributes[TELEMETRY_ATTRIBUTES.inboundDeadLetterId] === retryDlId
+      && span.attributes[TELEMETRY_ATTRIBUTES.inboundOutcome] === 'resolved'
+    ))).toBe(true)
+    expect(inboundSpans.some(span => (
+      span.attributes[TELEMETRY_ATTRIBUTES.inboundStage] === 'dead_letter_discard'
+      && span.attributes[TELEMETRY_ATTRIBUTES.inboundDeadLetterId] === discardDlId
+      && span.attributes[TELEMETRY_ATTRIBUTES.inboundOutcome] === 'discarded'
+    ))).toBe(true)
+    expect(inboundSpans.some(span => (
+      span.attributes[TELEMETRY_ATTRIBUTES.inboundStage] === 'heartbeat'
+      && span.attributes[TELEMETRY_ATTRIBUTES.inboundOutcome] === 'interrupted'
+    ))).toBe(true)
+    expect(inboundSpans.some(span => (
+      span.attributes[TELEMETRY_ATTRIBUTES.inboundStage] === 'dead_letter_sweep'
+    ))).toBe(true)
+
+    // 校验 100% 白名单与零原文泄漏（spans + logs + Prometheus 指标）
+    for (const span of inboundSpans) {
+      for (const key of Object.keys(span.attributes)) {
+        expect(ALLOWLISTED_SPAN_ATTRIBUTE_KEYS.has(key), `Non-allowlisted inbound span key: ${key}`).toBe(true)
+      }
+      expect(span.events).toEqual([])
+      const serialized = JSON.stringify({ name: span.name, attributes: span.attributes, status: span.status })
+      for (const sentinel of INBOUND_SENTINELS) {
+        expect(serialized).not.toContain(sentinel)
+      }
+    }
+    for (let index = 0; index < logCapture.records.length; index += 1) {
+      for (const key of Object.keys(logCapture.records[index]!)) {
+        expect(ALLOWLISTED_LOG_FIELDS.has(key), `Non-allowlisted inbound log key: ${key}`).toBe(true)
+      }
+      for (const sentinel of INBOUND_SENTINELS) {
+        expect(logCapture.lines[index]!).not.toContain(sentinel)
+      }
+    }
+
+    const promText = telemetry.metrics.renderPrometheus()
+    // 1 条直入成功 + 1 条死信重试成功 = 2 条 ingest accepted
+    expect(promText).toContain('clinmesh_inbound_events_total{port_key="diagnostic-report-feed",stage="ingest",outcome="accepted"} 2')
+    expect(promText).toContain('clinmesh_inbound_events_total{port_key="diagnostic-report-feed",stage="dead_letter_enqueue",outcome="enqueued"} 2')
+    expect(promText).toContain('clinmesh_inbound_events_total{port_key="diagnostic-report-feed",stage="dead_letter_retry",outcome="resolved"} 1')
+    expect(promText).toContain('clinmesh_inbound_events_total{port_key="diagnostic-report-feed",stage="dead_letter_discard",outcome="discarded"} 1')
+    expect(promText).toContain('clinmesh_inbound_events_total{port_key="diagnostic-report-feed",stage="heartbeat",outcome="interrupted"} 1')
+    expect(promText).toContain('clinmesh_inbound_events_total{port_key="all",stage="dead_letter_sweep",outcome="completed"} 1')
+    for (const sentinel of INBOUND_SENTINELS) {
+      expect(promText).not.toContain(sentinel)
+    }
+  }, 30_000)
 })

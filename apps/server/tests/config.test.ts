@@ -116,6 +116,7 @@ describe('Node.js server configuration', () => {
       // 影像素材默认位置：清单在仓库 data/imaging 目录，像素安装在 .data 下。
       imagingAssetDirectory: defaultImagingAssetDirectory,
       imagingCatalogDirectory: defaultImagingCatalogDirectory,
+      inboundDeadLetterRetentionDays: 30,
       integrationProbeEndpoints: [],
       llmAllowPrivateHosts: [],
       localCliProvidersEnabled: false,

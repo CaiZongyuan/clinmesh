@@ -184,7 +184,7 @@ clinmesh command receipt get --operation-id inbound.dead-letter.discard --idempo
 - `admin.integration-assessment.read`（`mode: 'query'`、`risk: 'read'`、`GET /api/his/v1/admin/integration-assessment`）：查询当前工作区接入评估清单草稿、已确认正式版本、未确认变更状态及服务端已登记的白名单只读探测端点摘要。
 - `admin.integration-assessment.propose`（`mode: 'propose'`、`risk: 'write'`、`identities: ['agent', 'human']`、`worlds: ['sandbox', 'live']`、`POST /api/his/v1/admin/integration-assessment/proposals`）：起草或按端口增量更新评估清单草稿（仅改草稿并留幂等回执与审计，绝不修改已确认正式清单；人类与 `assist` Agent Grant 在双世界均可调用，但禁止在只读 `codemode` 中编排）。
 - `admin.integration-assessment.probe`（`mode: 'propose'`、`risk: 'write'`、`identities: ['agent', 'human']`、`worlds: ['sandbox', 'live']`、`POST /api/his/v1/admin/integration-assessment/probe`）：严格仅对服务端配置中已登记白名单端点（`CLINMESH_INTEGRATION_PROBE_ENDPOINTS` / `CLINMESH_ON_PREM_LLM_ENDPOINTS`）发起 `GET` / `HEAD` 无请求体只读探测，受 W2-8 部署策略与服务端端点白名单双重约束并逐跳校验重定向与防 SSRF，将不含敏感正文与密钥的结构化摘要（可达性、状态码、延迟、白名单响应头摘要、实测时钟偏差与能力标签）写入评估清单草稿。
-- `admin.integration-assessment.confirm`（`mode: 'command'`、`risk: 'write'`、`identities: ['human']`、`roles: ['administrator']`、`worlds: ['sandbox', 'live']`、`POST /api/his/v1/admin/integration-assessment/actions/confirm`）：仅允许管理员人类按 `--expected-draft-revision` 正式确认评估清单并生成不可变确认版本与审计记录，智能体不可确认。
+- `admin.integration-assessment.confirm`（`mode: 'command'`、`risk: 'write'`、`identities: ['human']`、`roles: ['administrator']`、`worlds: ['sandbox', 'live']`、`POST /api/his/v1/admin/integration-assessment/actions/confirm`）：仅允许管理员人类按 `--expected-draft-revision` 正式确认评估清单并生成不可变确认版本与审计记录，严禁任何 Agent Grant 下发或调用（含 `sandbox` `evaluation` 授权，CLI 预检与服务端均以 `403 OPERATION_IDENTITY_NOT_ALLOWED` 拒绝）。
 
 ```bash
 clinmesh admin integration-assessment get

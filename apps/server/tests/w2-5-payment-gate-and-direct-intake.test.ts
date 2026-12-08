@@ -461,6 +461,11 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
           'ci-0140', '{"priceFen":3000}', NULL, NULL
         )
       `).run()
+      database.driver.prepare(`
+        INSERT INTO workspace_actor (workspace_id, actor_id, kind, status, created_at)
+        VALUES ('ws-0140', 'actor-system-background', 'system', 'active', ?)
+        ON CONFLICT (workspace_id, actor_id) DO NOTHING
+      `).run(fixedTimestamp)
     }
 
     const preDir = join(dir, 'pre-0140')
@@ -575,7 +580,7 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
     seedPre0140State(legacyDb)
 
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [TARGET_MIGRATION],
+      applied: [TARGET_MIGRATION, '0141_inbound-reliability-and-system-background.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDb.diagnostics().foreignKeys).toBe(true)

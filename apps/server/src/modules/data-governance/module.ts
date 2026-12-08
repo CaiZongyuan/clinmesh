@@ -123,6 +123,12 @@ export const dataGovernanceModule: ModuleDefinition = {
       credentials: context.credentials,
     }))
     return {
+      link(linkContext) {
+        const inboundReliability = linkContext.kernel.inboundReliability
+        if (inboundReliability !== undefined) {
+          dataGovernance.setPortSyncStatusProvider?.(scope => inboundReliability.getPortSyncStatuses(scope))
+        }
+      },
       healthCheck: () => ({
         ok: true,
         message: 'Data governance catalog ready',

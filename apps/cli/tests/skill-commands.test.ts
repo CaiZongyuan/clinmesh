@@ -1727,9 +1727,11 @@ it('documents identity.staff-account.* under clinmesh-administrator and blocks a
   // for all human-only no-agent-grant operations.
   for (const op of [
     createOp,
+    getHisOperation('admin.integration-assessment.confirm'),
     getHisOperation('catalog.concept-mappings.approve'),
     getHisOperation('catalog.concept-mappings.reject'),
     getHisOperation('catalog.concept-mappings.deprecate'),
+    getHisOperation('inbound.dead-letter.discard'),
   ]) {
     for (const purpose of ['assist', 'evaluation'] as const) {
       let caught: unknown

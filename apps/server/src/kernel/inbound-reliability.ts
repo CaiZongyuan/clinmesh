@@ -59,6 +59,7 @@ import {
 import type { CapabilityPortKey, CapabilitySyncStatus } from '@clinmesh/contracts/runtime-assembly'
 import type { BlobStorePort } from '@clinmesh/data-foundation/storage'
 import { CAPABILITY_PORT_TOKENS } from './capability-ports.ts'
+import type { ClinMeshTelemetry } from './telemetry.ts'
 import {
   CommandConflictError,
   createPortToken,
@@ -3542,5 +3543,183 @@ export class InboundReliabilityService implements InboundReliabilityPort {
     })
 
     return summary
+  }
+}
+
+/**
+ * 将内核入站可靠性事件桥接到 OpenTelemetry span、Prometheus 指标与脱敏结构化日志。
+ * 严格遵循零原文原则：仅转发端口键、来源系统、死信编号与报文 SHA-256 哈希。
+ */
+export function createInboundReliabilityTelemetryObserver(
+  telemetry: ClinMeshTelemetry,
+): InboundReliabilityTelemetryObserver {
+  return (event: InboundReliabilityTelemetryEvent): void => {
+    switch (event.event) {
+      case 'inbound.message.processed': {
+        telemetry.runInboundPipelineSpan(
+          {
+            portKey: event.portKey,
+            sourceSystem: event.sourceSystem,
+            stage: 'ingest',
+            ...(event.sourceMessageId === undefined ? {} : { messageId: event.sourceMessageId }),
+            ...(event.sourceSequence === undefined ? {} : { sequence: event.sourceSequence }),
+            payloadSha256: event.payloadSha256,
+            workspaceId: event.workspaceId,
+            epoch: event.epoch,
+          },
+          (recordMeta) => {
+            recordMeta({ outcome: event.outcome })
+          },
+        )
+        break
+      }
+      case 'inbound.dead-letter.enqueued': {
+        telemetry.runInboundPipelineSpan(
+          {
+            portKey: event.portKey,
+            sourceSystem: event.sourceSystem,
+            stage: 'dead_letter_enqueue',
+            ...(event.sourceMessageId === undefined ? {} : { messageId: event.sourceMessageId }),
+            ...(event.sourceSequence === undefined ? {} : { sequence: event.sourceSequence }),
+            deadLetterId: event.deadLetterId,
+            payloadSha256: event.payloadSha256,
+            failureKind: event.failureKind,
+            workspaceId: event.workspaceId,
+            epoch: event.epoch,
+          },
+          (recordMeta) => {
+            recordMeta({
+              outcome: event.isDuplicateFailure ? 'deduplicated' : 'enqueued',
+              deadLetterId: event.deadLetterId,
+              failureKind: event.failureKind,
+            })
+          },
+        )
+        break
+      }
+      case 'inbound.dead-letter.retried': {
+        telemetry.runInboundPipelineSpan(
+          {
+            portKey: event.portKey,
+            sourceSystem: event.sourceSystem,
+            stage: 'dead_letter_retry',
+            deadLetterId: event.deadLetterId,
+            payloadSha256: event.payloadSha256,
+            workspaceId: event.workspaceId,
+            epoch: event.epoch,
+          },
+          (recordMeta) => {
+            recordMeta({
+              outcome: event.outcome,
+              deadLetterId: event.deadLetterId,
+            })
+          },
+        )
+        break
+      }
+      case 'inbound.dead-letter.discarded': {
+        telemetry.runInboundPipelineSpan(
+          {
+            portKey: event.portKey,
+            sourceSystem: event.sourceSystem,
+            stage: 'dead_letter_discard',
+            deadLetterId: event.deadLetterId,
+            payloadSha256: event.payloadSha256,
+            workspaceId: event.workspaceId,
+            epoch: event.epoch,
+          },
+          (recordMeta) => {
+            recordMeta({
+              outcome: 'discarded',
+              deadLetterId: event.deadLetterId,
+            })
+          },
+        )
+        break
+      }
+      case 'inbound.dead-letter.retention-sweep': {
+        telemetry.runInboundPipelineSpan(
+          {
+            portKey: 'all',
+            sourceSystem: 'retention-sweeper',
+            stage: 'dead_letter_sweep',
+          },
+          (recordMeta) => {
+            recordMeta({
+              outcome: event.failedCount > 0 ? 'partial_failure' : 'completed',
+              itemCount: event.sweptCount,
+            })
+          },
+        )
+        break
+      }
+      case 'inbound.backfill': {
+        telemetry.runInboundPipelineSpan(
+          {
+            portKey: event.portKey,
+            sourceSystem: event.sourceSystem,
+            stage: 'backfill',
+            workspaceId: event.workspaceId,
+            epoch: event.epoch,
+          },
+          (recordMeta) => {
+            recordMeta({
+              outcome: event.outcome,
+              itemCount: event.processedCount,
+            })
+          },
+        )
+        break
+      }
+      case 'inbound.gap-detected': {
+        telemetry.runInboundPipelineSpan(
+          {
+            portKey: event.portKey,
+            sourceSystem: event.sourceSystem,
+            stage: 'backfill',
+            sequence: event.gapFromSequence,
+            workspaceId: event.workspaceId,
+            epoch: event.epoch,
+          },
+          (recordMeta) => {
+            recordMeta({
+              outcome: 'gap_detected',
+              itemCount: Math.max(0, event.gapToSequence - event.gapFromSequence + 1),
+            })
+          },
+        )
+        break
+      }
+      case 'inbound.handshake': {
+        telemetry.runInboundPipelineSpan(
+          {
+            portKey: event.portKey,
+            sourceSystem: event.sourceSystem,
+            stage: 'heartbeat',
+            workspaceId: event.workspaceId,
+            epoch: event.epoch,
+          },
+          (recordMeta) => {
+            recordMeta({ outcome: `handshake_${event.subscriptionStatus}` })
+          },
+        )
+        break
+      }
+      case 'inbound.heartbeat.interrupted': {
+        telemetry.runInboundPipelineSpan(
+          {
+            portKey: event.portKey,
+            sourceSystem: event.sourceSystem,
+            stage: 'heartbeat',
+            workspaceId: event.workspaceId,
+            epoch: event.epoch,
+          },
+          (recordMeta) => {
+            recordMeta({ outcome: 'interrupted' })
+          },
+        )
+        break
+      }
+    }
   }
 }

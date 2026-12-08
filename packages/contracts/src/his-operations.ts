@@ -3982,10 +3982,12 @@ const operationRoutes = hisOperationCatalog.map(operation => ({
 }))
 
 export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new Set([
+  'admin.integration-assessment.confirm',
   'catalog.concept-mappings.approve',
   'catalog.concept-mappings.reject',
   'catalog.concept-mappings.deprecate',
   'identity.staff-account.create',
+  'inbound.dead-letter.discard',
 ])
 
 export function isHumanOnlyNoAgentGrantOperation(operationId: string): boolean {

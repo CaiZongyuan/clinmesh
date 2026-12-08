@@ -58,6 +58,7 @@ import {
   createClinMeshTelemetry,
   createDefaultInternalCapabilityBindings,
   createDefaultRuntimeAssemblyProfile,
+  createInboundReliabilityTelemetryObserver,
   getPresetDefaultEnabledModuleIds,
   isOptionalPluginModuleId,
   isServerDevelopmentMode,
@@ -908,13 +909,20 @@ export async function createClinMeshRuntime(
       ...(options.inboundReliability?.heartbeatGraceMultiplier === undefined
         ? {}
         : { heartbeatGraceMultiplier: options.inboundReliability.heartbeatGraceMultiplier }),
-      ...(options.inboundReliability?.telemetryObserver === undefined
-        ? {}
-        : { telemetryObserver: options.inboundReliability.telemetryObserver }),
       ...(options.inboundReliability?.logger === undefined
         ? {}
         : { logger: options.inboundReliability.logger }),
     })
+    const kernelInboundTelemetryObserver = createInboundReliabilityTelemetryObserver(telemetry)
+    const customInboundTelemetryObserver = options.inboundReliability?.telemetryObserver
+    inboundReliability.setTelemetryObserver(
+      customInboundTelemetryObserver === undefined
+        ? kernelInboundTelemetryObserver
+        : (event) => {
+            kernelInboundTelemetryObserver(event)
+            customInboundTelemetryObserver(event)
+          },
+    )
 
     const defaultSeedModules: ClinMeshModuleId[] = [
       ...getPresetDefaultEnabledModuleIds({

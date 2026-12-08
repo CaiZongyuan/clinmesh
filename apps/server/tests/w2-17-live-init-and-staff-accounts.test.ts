@@ -183,15 +183,28 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
       'actor-lis-system',
       'actor-ris-system',
       'actor-pathology-system',
+      'actor-system-background',
     ])
     expect(JSON.stringify(result)).not.toContain(simpleTwelveCharPassword)
 
-    // Verify DB contents: zero plaintext password, zero synthetic accounts, single live workspace
+    // Verify DB contents: zero plaintext password, zero synthetic accounts, single live workspace, and system-background actor provisioned
     const db = openClinMeshDatabase({ databasePath: dbPath, busyTimeoutMs: 5_000 })
     try {
       assertZeroPlaintextInEntireSqlite(db, simpleTwelveCharPassword)
       const workspaces = new WorkspaceRepository(db).listWorkspaceWorldModes()
       expect(workspaces).toEqual([{ workspaceId: 'workspace-live', worldMode: 'live' }])
+      const systemActors = db.driver.prepare(`
+        SELECT actor_id, kind, status
+        FROM workspace_actor
+        WHERE workspace_id = ? AND kind = 'system'
+        ORDER BY actor_id ASC
+      `).all('workspace-live')
+      expect(systemActors).toEqual([
+        { actor_id: 'actor-lis-system', kind: 'system', status: 'active' },
+        { actor_id: 'actor-pathology-system', kind: 'system', status: 'active' },
+        { actor_id: 'actor-ris-system', kind: 'system', status: 'active' },
+        { actor_id: 'actor-system-background', kind: 'system', status: 'active' },
+      ])
       const userCount = z.object({ count: z.number() }).parse(
         db.driver.prepare('SELECT COUNT(*) AS count FROM user').get(),
       ).count

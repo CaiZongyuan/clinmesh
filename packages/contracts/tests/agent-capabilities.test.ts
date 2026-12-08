@@ -59,9 +59,10 @@ const AUTONOMOUS_NON_DRAFT_WRITE_ALLOWLIST: Readonly<Record<string, readonly str
   outpatientDirectIntake: [
     'outpatient.case.direct-intake',
   ],
-  // 非临床的院内接入评估清单确认：仅限人类管理员按草稿修订号确认（智能体仅能通过 propose 起草/探测）。
-  integrationAssessmentGovernance: [
-    'admin.integration-assessment.confirm',
+  // 内核入站可靠性幂等恢复命令（仅限管理员或白名单系统主体，不含丢弃高危写）。
+  inboundReliabilityRecovery: [
+    'inbound.backfill.trigger',
+    'inbound.dead-letter.retry',
   ],
 }
 
@@ -212,26 +213,42 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       expect(classifyHisOperationPermission(op), id).toBe('confirm')
     }
 
-    // Human-only no-agent-grant high-risk governance operations MUST be hard-blacklisted ('deny')
-    // and completely excluded from built-in assistant manifests and external Grants.
+    // Human-only no-agent-grant governance operations MUST be hard-blacklisted ('deny')
+    // and completely excluded from built-in assistant manifests and external Grants (including sandbox evaluation).
     const humanOnlyBlacklistedHighRiskIds = [
       'catalog.concept-mappings.approve',
       'catalog.concept-mappings.reject',
       'catalog.concept-mappings.deprecate',
       'identity.staff-account.create',
+      'inbound.dead-letter.discard',
+    ] as const
+    const humanOnlyBlacklistedWriteIds = [
+      'admin.integration-assessment.confirm',
+    ] as const
+    const allHumanOnlyBlacklistedIds = [
+      ...humanOnlyBlacklistedHighRiskIds,
+      ...humanOnlyBlacklistedWriteIds,
     ] as const
     expect([...HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS].toSorted()).toEqual(
-      [...humanOnlyBlacklistedHighRiskIds].toSorted(),
+      [...allHumanOnlyBlacklistedIds].toSorted(),
     )
     const adminManifest = buildRoleAgentCapabilitiesManifest('administrator')
     const adminManifestOpIds = new Set([
       ...adminManifest.confirmationOperations.map(item => item.operationId),
       ...adminManifest.sampleDefaultAllowedOperations.map(item => item.operationId),
     ])
-    expect(adminManifest.counts.blacklistedOperations).toBeGreaterThanOrEqual(humanOnlyBlacklistedHighRiskIds.length)
+    expect(adminManifest.counts.blacklistedOperations).toBeGreaterThanOrEqual(allHumanOnlyBlacklistedIds.length)
     for (const id of humanOnlyBlacklistedHighRiskIds) {
       const op = getHisOperation(id)
       expect(op.risk, id).toBe('high-risk-write')
+      expect(op.identities, id).toEqual(['human'])
+      expect(isHardBlacklistedHisOperation(op), id).toBe(true)
+      expect(classifyHisOperationPermission(op), id).toBe('deny')
+      expect(adminManifestOpIds.has(id), `${id} must not be exposed in administrator assistant manifest`).toBe(false)
+    }
+    for (const id of humanOnlyBlacklistedWriteIds) {
+      const op = getHisOperation(id)
+      expect(op.risk, id).toBe('write')
       expect(op.identities, id).toEqual(['human'])
       expect(isHardBlacklistedHisOperation(op), id).toBe(true)
       expect(classifyHisOperationPermission(op), id).toBe('deny')

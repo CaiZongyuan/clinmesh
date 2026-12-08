@@ -362,6 +362,7 @@ export {
   assertInboundPipelinePortKey,
   buildDeadLetterBlobKey,
   computePayloadSha256,
+  createInboundReliabilityTelemetryObserver,
   isInboundPipelinePortKey,
   resolveInboundSystemPrincipal,
   type DiagnosticReportCategory,

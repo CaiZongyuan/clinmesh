@@ -1003,8 +1003,21 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
     expect(telemetryEvents.filter(e => e.event === 'inbound.heartbeat.interrupted')).toHaveLength(2)
 
     // Still interrupted until a fresh heartbeat arrives (0-heartbeat backfill MUST NOT falsely clear interrupted!)
-    expect(await fetchCapabilitySyncStatus('critical-alert-status')).toBe('interrupted')
-    expect(await fetchCapabilitySyncStatus('external-clinical-write')).toBe('interrupted')
+    // Also verify W2-8 extended fields (plugins, deploymentPolicy, launchSignature) coexist with W2-11 syncStatus.
+    const interruptedCapRes = await runtime.app.request('/api/assembly/v1/capabilities', {
+      headers: { cookie: adminCookie },
+    })
+    expect(interruptedCapRes.status).toBe(200)
+    const interruptedCapabilities = capabilityMatrixResponseSchema.parse(await interruptedCapRes.json())
+    expect(interruptedCapabilities.plugins.length).toBeGreaterThan(0)
+    expect(interruptedCapabilities.deploymentPolicy.length).toBeGreaterThan(0)
+    expect(interruptedCapabilities.launchSignature).toBe('disabled')
+    expect(
+      interruptedCapabilities.items.find(item => item.portKey === 'critical-alert-status')?.syncStatus,
+    ).toBe('interrupted')
+    expect(
+      interruptedCapabilities.items.find(item => item.portKey === 'external-clinical-write')?.syncStatus,
+    ).toBe('interrupted')
 
     // Emit fresh heartbeats and poll -> syncStatus recovers to 'ok' in real time!
     suite.criticalAlertStatus.emitHeartbeat(currentNow.toISOString())
@@ -1072,8 +1085,9 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
       ttlSeconds: 3_600,
     }, randomUUID())
 
-    // Evaluation grant in sandbox world attempting to include discard (note: catalog restricts discard to human!)
-    const evalGrant = await runtime.identity.createAgentGrant(adminHeaders, {
+    // Evaluation grant in sandbox world attempting to include discard MUST be rejected at grant issuance time
+    // because inbound.dead-letter.discard is in HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS!
+    await expect(runtime.identity.createAgentGrant(adminHeaders, {
       agentClientId: agentClient.agentClientId,
       operationIds: [
         'inbound.sources.list',
@@ -1081,6 +1095,20 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
         'inbound.backfill.trigger',
         'inbound.dead-letter.retry',
         'inbound.dead-letter.discard',
+      ],
+      practitionerRoleId: adminPractitionerRoleId!,
+      purpose: 'evaluation',
+      ttlSeconds: 3_600,
+    }, randomUUID())).rejects.toThrow(IdentityError)
+
+    // Evaluation grant with the remaining inbound ops succeeds, but attempting HTTP discard is rejected (403)
+    const evalGrant = await runtime.identity.createAgentGrant(adminHeaders, {
+      agentClientId: agentClient.agentClientId,
+      operationIds: [
+        'inbound.sources.list',
+        'inbound.dead-letters.list',
+        'inbound.backfill.trigger',
+        'inbound.dead-letter.retry',
       ],
       practitionerRoleId: adminPractitionerRoleId!,
       purpose: 'evaluation',

@@ -123,7 +123,7 @@ export type InboundPipelineStage =
   | 'dead_letter_sweep'
 
 export interface InboundPipelineSpanInput {
-  readonly portKey: CapabilityPortKey
+  readonly portKey: CapabilityPortKey | 'all'
   readonly sourceSystem: string
   readonly stage: InboundPipelineStage
   readonly messageId?: string | undefined

@@ -275,7 +275,7 @@ describe('W2-15 hospital integration assessment checklist and guarded read-only 
     expect(proposed.data.hasUnconfirmedDraftChanges).toBe(true)
     expect(proposed.auditId).toBeTruthy()
 
-    // Agent cannot confirm (assist grant rejected by gateway, evaluation grant rejected by service)
+    // Agent cannot confirm (assist grant rejected by gateway; evaluation grant issuance itself is blocked by HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS)
     const agentConfirmAttempt = await runtime.app.request('/api/his/v1/admin/integration-assessment/actions/confirm', {
       method: 'POST',
       headers: {
@@ -288,21 +288,67 @@ describe('W2-15 hospital integration assessment checklist and guarded read-only 
     expect(agentConfirmAttempt.status).toBe(403)
     expect((await agentConfirmAttempt.json() as { error: { code: string } }).error.code).toBe('OPERATION_NOT_ALLOWED')
 
-    const evalToken = await createAgentGrantToken(runtime.app, adminCookie, {
-      operationIds: ['admin.integration-assessment.confirm'],
+    // Issuing ANY Agent Grant (including sandbox evaluation) for admin.integration-assessment.confirm MUST be rejected with 403 OPERATION_IDENTITY_NOT_ALLOWED
+    const adminCtx = sessionContextResponseSchema.parse(
+      await (await runtime.app.request('/api/auth/context', { headers: { cookie: adminCookie } })).json(),
+    )
+    const evalClientRes = await runtime.app.request('/api/agent/v1/clients', {
+      method: 'POST',
+      headers: {
+        cookie: adminCookie,
+        origin: ORIGIN,
+        'content-type': 'application/json',
+        'idempotency-key': `w2-15-eval-client-${Math.random().toString(36).slice(2)}`,
+      },
+      body: JSON.stringify({ name: 'w2-15-eval-deny-client' }),
+    })
+    expect(evalClientRes.status).toBe(200)
+    const evalClient = agentClientSchema.parse(await evalClientRes.json())
+    const deniedEvalGrantRes = await runtime.app.request('/api/agent/v1/grants', {
+      method: 'POST',
+      headers: {
+        cookie: adminCookie,
+        origin: ORIGIN,
+        'content-type': 'application/json',
+        'idempotency-key': `w2-15-eval-grant-deny-${Math.random().toString(36).slice(2)}`,
+      },
+      body: JSON.stringify({
+        agentClientId: evalClient.agentClientId,
+        operationIds: ['admin.integration-assessment.confirm'],
+        practitionerRoleId: adminCtx.actor.practitionerRoleId,
+        purpose: 'evaluation',
+        ttlSeconds: 3600,
+      }),
+    })
+    expect(deniedEvalGrantRes.status).toBe(403)
+    expect((await deniedEvalGrantRes.json() as { error: { code: string } }).error.code).toBe('OPERATION_IDENTITY_NOT_ALLOWED')
+
+    // Even with a valid sandbox evaluation grant on propose/read, HTTP confirm is blocked (403) and direct service guard also rejects agent actor
+    const evalReadToken = await createAgentGrantToken(runtime.app, adminCookie, {
+      operationIds: ['admin.integration-assessment.read', 'admin.integration-assessment.propose'],
       purpose: 'evaluation',
     })
     const evalConfirmAttempt = await runtime.app.request('/api/his/v1/admin/integration-assessment/actions/confirm', {
       method: 'POST',
       headers: {
-        authorization: `Bearer ${evalToken}`,
+        authorization: `Bearer ${evalReadToken}`,
         'content-type': 'application/json',
         'idempotency-key': 'w2-15-eval-confirm-denied',
       },
       body: JSON.stringify({ expectedDraftRevision: 1 }),
     })
     expect(evalConfirmAttempt.status).toBe(403)
-    expect((await evalConfirmAttempt.json() as { error: { code: string } }).error.code).toBe('OPERATION_IDENTITY_NOT_ALLOWED')
+    expect((await evalConfirmAttempt.json() as { error: { code: string } }).error.code).toBe('OPERATION_NOT_ALLOWED')
+    const adminSession = await runtime.identity.resolveSessionContext(new Headers({ cookie: adminCookie }))
+    expect(() => runtime.dataGovernance.confirmIntegrationAssessment(
+      {
+        ...adminSession.actor,
+        actorKind: 'agent',
+        agentGrantId: 'grant-synthetic-agent',
+      },
+      { expectedDraftRevision: 1 },
+      'w2-15-direct-agent-confirm-denied',
+    )).toThrow(/human administrators/i)
 
     // Human administrator updates draft incrementally (revision 2)
     const adminProposeResp = await runtime.app.request('/api/his/v1/admin/integration-assessment/proposals', {
