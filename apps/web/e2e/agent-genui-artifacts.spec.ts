@@ -134,6 +134,7 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
   const exportTempDir = await mkdtemp(join(tmpdir(), 'clinmesh-offline-export-e2e-'))
 
   const server = await startBrowserServer(webRoot, {
+    extraEnabledModules: ['collaboration-canvas'],
     syntheaProvider: new StubSyntheaProvider(),
     mockTokensPerSecond: 100_000,
     chatCompletionsProvider: {
@@ -170,7 +171,6 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
         mockMode: true,
         provider: 'openai-compatible',
         baseUrl: '',
-        apiKey: '',
         showLiveThinking: true,
         assistant: { modelId: 'clinmesh-mock', reasoningEffort: 'low', thinkingMode: 'auto', localProviderId: null },
         patient: { modelId: 'clinmesh-mock', reasoningEffort: 'off', thinkingMode: 'auto', localProviderId: null },

@@ -32,13 +32,17 @@ import {
   startOpenArtifactDaemon,
   stopOpenArtifactDaemon,
   updateOpenArtifactConfig,
-} from '../assistant/index.ts'
+} from './open-artifact-api.ts'
 import {
   SettingsCard,
   SettingsRow,
   SettingsScopeBadge,
   SettingsSection,
 } from '../../shell/settings-layout.tsx'
+import {
+  isDeploymentPolicyAllowedInMatrix,
+  useRuntimeCapabilities,
+} from '../../shell/runtime-capabilities.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
 function serviceStateBadge(state: OpenArtifactDaemonState, zh: boolean): {
@@ -75,6 +79,9 @@ export function OpenArtifactSettingsPage({
     queryKey: ['open-artifact-status'],
     queryFn: ({ signal }) => getOpenArtifactStatus(signal),
   })
+  const capabilitiesQuery = useRuntimeCapabilities()
+  const pluginWriteAllowed = isDeploymentPolicyAllowedInMatrix(capabilitiesQuery.data, 'plugin-write-business-db')
+  const localFileExportAllowed = isDeploymentPolicyAllowedInMatrix(capabilitiesQuery.data, 'local-file-export')
 
   useEffect(() => {
     if (statusQuery.data?.config) {
@@ -196,6 +203,30 @@ export function OpenArtifactSettingsPage({
           </AlertDescription>
         </Alert>
 
+        {!pluginWriteAllowed ? (
+          <Alert data-testid="canvas-write-policy-blocked-alert">
+            <ShieldAlertIcon aria-hidden="true" />
+            <AlertTitle>{zh ? '插件写出业务库已被部署策略关闭' : 'Plugin write-out closed by deployment policy'}</AlertTitle>
+            <AlertDescription className="text-xs">
+              {zh
+                ? '插件把数据写出业务库已被部署策略关闭，协作画布启用与本地编辑服务启动入口已禁灰。如需使用，请联系管理员在「模块与数据包 → 部署策略」中开启。'
+                : 'Plugin write-out of business DB is closed by deployment policy. Enabling Canvas and starting the local editing service are disabled.'}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        {!localFileExportAllowed ? (
+          <Alert data-testid="canvas-export-policy-blocked-alert">
+            <ShieldAlertIcon aria-hidden="true" />
+            <AlertTitle>{zh ? '画布导出已被部署策略关闭' : 'Canvas export closed by deployment policy'}</AlertTitle>
+            <AlertDescription className="text-xs">
+              {zh
+                ? '导出到本机文件已被部署策略关闭，当前岗位无法导出或在新标签页打开协作画布文件。'
+                : 'Local file export is closed by deployment policy; exporting or opening Canvas files externally is disabled for this role.'}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
         {notice ? (
           <Alert data-testid="open-artifact-settings-notice">
             <CheckCircle2Icon aria-hidden="true" />
@@ -238,7 +269,11 @@ export function OpenArtifactSettingsPage({
                     aria-label={zh ? '启用协作画布' : 'Enable Canvas'}
                     checked={draft.enabled}
                     data-testid="oa-toggle-enabled"
-                    onCheckedChange={checked => setDraft(curr => (curr ? { ...curr, enabled: checked } : curr))}
+                    disabled={!pluginWriteAllowed && !draft.enabled}
+                    onCheckedChange={checked => {
+                      if (checked && !pluginWriteAllowed) return
+                      setDraft(curr => (curr ? { ...curr, enabled: checked } : curr))
+                    }}
                   />
                 </SettingsRow>
 
@@ -297,9 +332,12 @@ export function OpenArtifactSettingsPage({
                   </Button>
                   <Button
                     data-testid="oa-save-config"
-                    disabled={!isDirty || saveConfigMutation.isPending}
+                    disabled={!isDirty || saveConfigMutation.isPending || (draft.enabled && !pluginWriteAllowed)}
                     onClick={() => saveConfigMutation.mutate(draft)}
                     size="sm"
+                    title={draft.enabled && !pluginWriteAllowed
+                      ? (zh ? '插件把数据写出业务库已被部署策略关闭' : 'Plugin write-out is closed by deployment policy')
+                      : undefined}
                     type="button"
                   >
                     <SaveIcon aria-hidden="true" className="size-3.5" />
@@ -327,9 +365,12 @@ export function OpenArtifactSettingsPage({
                     {stateMeta ? <Badge variant={stateMeta.variant}>{stateMeta.label}</Badge> : null}
                     <Button
                       data-testid="oa-start-daemon"
-                      disabled={serviceBusy || !status.runtimeAvailable}
+                      disabled={serviceBusy || !status.runtimeAvailable || !pluginWriteAllowed}
                       onClick={() => startDaemonMutation.mutate()}
                       size="xs"
+                      title={pluginWriteAllowed
+                        ? undefined
+                        : (zh ? '插件把数据写出业务库已被部署策略关闭' : 'Plugin write-out is closed by deployment policy')}
                       type="button"
                       variant={status.daemonState === 'connected' ? 'outline' : 'default'}
                     >
@@ -337,9 +378,12 @@ export function OpenArtifactSettingsPage({
                       <span>{zh ? '启动服务' : 'Start'}</span>
                     </Button>
                     <Button
-                      disabled={serviceBusy || status.daemonState !== 'connected'}
+                      disabled={serviceBusy || status.daemonState !== 'connected' || !pluginWriteAllowed}
                       onClick={() => restartDaemonMutation.mutate()}
                       size="xs"
+                      title={pluginWriteAllowed
+                        ? undefined
+                        : (zh ? '插件把数据写出业务库已被部署策略关闭' : 'Plugin write-out is closed by deployment policy')}
                       type="button"
                       variant="outline"
                     >

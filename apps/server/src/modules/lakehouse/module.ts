@@ -1,6 +1,6 @@
 import type { ModuleDefinition } from '../../kernel/index.ts'
 import { AGENT_RUNTIME_PORT, type AgentRuntimePort } from '../agent-runtime/ports.ts'
-import { DATA_GOVERNANCE_PORT } from '../data-governance/ports.ts'
+import { DATA_GOVERNANCE_PORT, REMOTE_DISTRIBUTION_PORT } from '../data-governance/ports.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
 import { LakehouseService } from './application/lakehouse-service.ts'
 import { createLakehouseRouter } from './http/routes.ts'
@@ -19,7 +19,7 @@ const LAKEHOUSE_MODULE_METADATA = {
   tier: 'optional',
   worlds: ['sandbox', 'live'],
   requires: ['data-governance'],
-  optionalConsumes: ['agent-runtime'],
+  optionalConsumes: ['remote-distribution', 'agent-runtime'],
   ownedTables: [] as readonly string[],
   providesPorts: [LAKEHOUSE_PORT],
   consumesPorts: [IDENTITY_PORT, DATA_GOVERNANCE_PORT],
@@ -45,6 +45,9 @@ export function createLakehouseModule(options: CreateLakehouseModuleOptions = {}
 
       return {
         link(linkContext) {
+          if (lakehouse instanceof LakehouseService) {
+            lakehouse.attachRemoteDistribution(linkContext.ports.tryResolve(REMOTE_DISTRIBUTION_PORT))
+          }
           const agentRuntime = linkContext.ports.tryResolve(AGENT_RUNTIME_PORT)
           if (agentRuntime !== undefined) {
             agentRuntime.attachLakehouseBridge?.(lakehouse)

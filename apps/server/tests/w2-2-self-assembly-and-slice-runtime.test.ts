@@ -597,7 +597,7 @@ describe('W2-2: full 17-module self-assembly, slice runtime overload, Outbox mis
       ['agent-runtime (model-usage)', 'GET', '/api/model-usage/summary'],
       ['agent-runtime (artifacts root)', 'GET', '/api/artifacts'],
       ['agent-runtime (artifacts item)', 'GET', '/api/artifacts/art-1'],
-      ['agent-runtime (open-artifact)', 'GET', '/api/open-artifact/status'],
+      ['collaboration-canvas (open-artifact)', 'GET', '/api/open-artifact/status'],
       ['agent-runtime (evaluation)', 'POST', '/api/his/v1/evaluation/agent-output-score'],
       ['voice', 'GET', '/api/voice/config'],
       ['fhir-interop', 'GET', '/fhir/R5/metadata'],
@@ -615,7 +615,7 @@ describe('W2-2: full 17-module self-assembly, slice runtime overload, Outbox mis
     const mountedPrefixes = coreSlice.moduleHost.disabledRouteGuards.map(g => `${g.moduleId}:${g.prefix}`)
     expect(mountedPrefixes).toContain('agent-runtime:/api/model-usage/*')
     expect(mountedPrefixes).toContain('agent-runtime:/api/artifacts')
-    expect(mountedPrefixes).toContain('agent-runtime:/api/open-artifact/*')
+    expect(mountedPrefixes).toContain('collaboration-canvas:/api/open-artifact')
     expect(mountedPrefixes).toContain('diagnostics:/api/sim/v1/admin/imaging-assets/*')
 
     // Part B: Slice safe-mode rollback must NEVER resurrect unrequested domain modules from persisted lastKnownGood

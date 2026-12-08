@@ -708,10 +708,18 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
       })
       expect(doctorCapResp.status).toBe(200)
       const doctorCapRaw = await doctorCapResp.json() as Record<string, unknown>
-      expect(Object.keys(doctorCapRaw)).toEqual(['items'])
+      expect(Object.keys(doctorCapRaw).toSorted()).toEqual([
+        'deploymentPolicy',
+        'items',
+        'launchSignature',
+        'plugins',
+      ])
       const doctorCap = capabilityMatrixResponseSchema.parse(doctorCapRaw)
       expect(doctorCap.items).toHaveLength(11)
       expect(doctorCap.items.map(item => item.portKey)).toEqual([...CAPABILITY_PORT_KEYS])
+      expect(doctorCap.plugins.length).toBeGreaterThanOrEqual(5)
+      expect(doctorCap.deploymentPolicy).toHaveLength(8)
+      expect(doctorCap.launchSignature).toBe('disabled')
       for (const item of doctorCap.items) {
         expect(Object.keys(item).toSorted()).toEqual([
           'accessLevel',

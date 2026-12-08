@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
 import type { SessionContext } from '@clinmesh/contracts/his'
+import {
+  CAPABILITY_PORT_KEYS,
+  DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+  DEPLOYMENT_POLICY_KEYS,
+  type CapabilityMatrixResponse,
+  type DeploymentPolicyKey,
+} from '@clinmesh/contracts/runtime-assembly'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -13,7 +20,7 @@ import type {
   PackListView,
   RedactedRemoteView,
   RemoteUpsertInput,
-} from './schemas.ts'
+} from '../../features/data-governance/schemas.ts'
 
 function makeAdminSession(): SessionContext {
   return {
@@ -103,6 +110,35 @@ const EMPTY_PACKS: PackListView = {
   ],
 }
 
+function buildCapabilitiesMatrix(
+  overrides: Partial<Record<DeploymentPolicyKey, boolean>> = {},
+): CapabilityMatrixResponse {
+  return {
+    items: CAPABILITY_PORT_KEYS.map(portKey => ({
+      portKey,
+      provider: 'internal',
+      accessLevel: 'full-internal',
+      readOnly: false,
+      sourceLabelZh: DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+    })),
+    plugins: [
+      { moduleId: 'drg-cn', enabled: true },
+      { moduleId: 'remote-distribution', enabled: true },
+      { moduleId: 'voice', enabled: true },
+      { moduleId: 'fhir-interop', enabled: true },
+      { moduleId: 'collaboration-canvas', enabled: false },
+      { moduleId: 'imaging-viewer', enabled: true },
+      { moduleId: 'lakehouse', enabled: false },
+      { moduleId: 'agent-mirage', enabled: false },
+    ],
+    deploymentPolicy: DEPLOYMENT_POLICY_KEYS.map(item => ({
+      item,
+      allowed: overrides[item] ?? true,
+    })),
+    launchSignature: 'disabled',
+  }
+}
+
 function renderRemotesPage() {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -170,6 +206,7 @@ describe('ArtifactRemotesSettingsPage', () => {
         remotes.push(saved)
         return Response.json(saved, { status: 201 })
       }
+      if (url.pathname === '/api/assembly/v1/capabilities') return Response.json(buildCapabilitiesMatrix())
       if (url.pathname === '/api/data/v1/packs') return Response.json(EMPTY_PACKS)
       if (url.pathname === '/api/data/v1/catalog/assets') return Response.json({ items: [SYNTHETIC_ASSET], total: 1 })
       throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url.pathname}`)
@@ -285,6 +322,7 @@ describe('ArtifactRemotesSettingsPage', () => {
       const url = new URL(String(input), 'http://localhost')
       calls.push(`${init?.method ?? 'GET'} ${url.pathname}`)
 
+      if (url.pathname === '/api/assembly/v1/capabilities') return Response.json(buildCapabilitiesMatrix())
       if (url.pathname === '/api/data/v1/remotes') return Response.json({ items: remotes, total: remotes.length })
       if (url.pathname === '/api/data/v1/packs') return Response.json(EMPTY_PACKS)
       if (url.pathname === '/api/data/v1/catalog/assets') {
@@ -438,6 +476,7 @@ describe('ArtifactRemotesSettingsPage', () => {
 
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/assembly/v1/capabilities') return Response.json(buildCapabilitiesMatrix())
       if (url.pathname === '/api/data/v1/remotes') return Response.json({ items: remotes, total: 1 })
       if (url.pathname === '/api/data/v1/packs') return Response.json(EMPTY_PACKS)
       if (url.pathname === '/api/data/v1/catalog/assets') return Response.json({ items: [SYNTHETIC_ASSET], total: 1 })
@@ -510,6 +549,7 @@ describe('ArtifactRemotesSettingsPage', () => {
 
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/assembly/v1/capabilities') return Response.json(buildCapabilitiesMatrix())
       if (url.pathname === '/api/data/v1/remotes' && (!init?.method || init.method === 'GET')) {
         return Response.json({ items: remotes, total: remotes.length })
       }
@@ -596,5 +636,73 @@ describe('ArtifactRemotesSettingsPage', () => {
       expect(screen.queryByTestId('discovered-packs-list')).toBeNull()
       expect(screen.queryByTestId('discovered-pack-cn-renhe-general-2026-12-01.r1')).toBeNull()
     })
+  })
+
+  it('disables push and pull buttons and shows deployment-policy-closed notices when remote-distribution policy is closed', async () => {
+    const remotes: RedactedRemoteView[] = [
+      {
+        remote: {
+          id: 'local-private',
+          label: 'Local Private',
+          kind: 'local',
+          visibility: 'private',
+          rootDir: '.data/remotes/private',
+        },
+        hasCredentials: false,
+      },
+    ]
+    const discovered: DiscoveredPackRecord[] = [
+      {
+        remoteId: 'local-private',
+        remoteLabel: 'Local Private',
+        remoteKind: 'local',
+        remoteVisibility: 'private',
+        packId: 'cn-renhe-general',
+        version: '2026-12-01.r1',
+        packKind: 'hospital-config-pack',
+        manifestSha256: 'e'.repeat(64),
+        installed: false,
+      },
+    ]
+    const mutationCalls: string[] = []
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/assembly/v1/capabilities') {
+        return Response.json(buildCapabilitiesMatrix({ 'remote-distribution': false }))
+      }
+      if (url.pathname === '/api/data/v1/remotes') return Response.json({ items: remotes, total: remotes.length })
+      if (url.pathname === '/api/data/v1/packs') return Response.json(EMPTY_PACKS)
+      if (url.pathname === '/api/data/v1/catalog/assets') return Response.json({ items: [SYNTHETIC_ASSET], total: 1 })
+      if (url.pathname === '/api/data/v1/remotes/local-private/packs') {
+        return Response.json({ items: discovered, total: discovered.length })
+      }
+      if (url.pathname.endsWith('/push') || url.pathname.endsWith('/pull')) {
+        mutationCalls.push(`${init?.method ?? 'GET'} ${url.pathname}`)
+        return Response.json({}, { status: 403 })
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url.pathname}`)
+    }))
+
+    const user = userEvent.setup({ delay: null })
+    renderRemotesPage()
+
+    const pushBanner = await screen.findByTestId('remote-push-policy-disabled-alert')
+    expect(pushBanner.textContent).toContain('已被部署策略关闭')
+    const pullBanner = await screen.findByTestId('remote-pull-policy-disabled-alert')
+    expect(pullBanner.textContent).toContain('已被部署策略关闭')
+
+    const pushBtn = screen.getByTestId('push-pack-submit-btn') as HTMLButtonElement
+    expect(pushBtn.disabled).toBe(true)
+    expect(pushBtn.title).toContain('已被部署策略关闭')
+
+    await user.click(screen.getByTestId('discover-remote-versions-btn'))
+    const pullBtn = await screen.findByTestId('pull-pack-cn-renhe-general-2026-12-01.r1') as HTMLButtonElement
+    expect(pullBtn.disabled).toBe(true)
+    expect(pullBtn.title).toContain('已被部署策略关闭')
+
+    fireEvent.click(pushBtn)
+    fireEvent.click(pullBtn)
+    expect(mutationCalls).toEqual([])
   })
 })

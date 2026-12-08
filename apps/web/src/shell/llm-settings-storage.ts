@@ -27,7 +27,6 @@ const storedLlmSettingsSchema = z.object({
   mockMode: z.boolean(),
   provider: llmProviderKindSchema.exclude(['mock']),
   baseUrl: z.string().max(500),
-  apiKey: z.string().max(500),
   showLiveThinking: z.boolean().default(false),
   patient: storedAgentConfigSchema,
   assistant: storedAgentConfigSchema,
@@ -52,7 +51,6 @@ export const DEFAULT_LLM_SETTINGS: StoredLlmSettings = {
   mockMode: false,
   provider: 'openai-compatible',
   baseUrl: DEFAULT_PROVIDER_BASE_URLS['openai-compatible'],
-  apiKey: '',
   showLiveThinking: false,
   patient: {
     modelId: DEFAULT_PROVIDER_MODELS['openai-compatible'],
@@ -71,18 +69,81 @@ export const DEFAULT_LLM_SETTINGS: StoredLlmSettings = {
 let cachedRaw: string | null | undefined
 let cachedSnapshot: StoredLlmSettings = DEFAULT_LLM_SETTINGS
 
+function stripLegacySecretFields(raw: string): { sanitizedRaw: string; hadSecret: boolean; parsed: StoredLlmSettings | null } {
+  const json: unknown = JSON.parse(raw)
+  if (typeof json !== 'object' || json === null || Array.isArray(json)) {
+    return { sanitizedRaw: raw, hadSecret: false, parsed: null }
+  }
+  const record = { ...(json as Record<string, unknown>) }
+  const hadSecret = 'apiKey' in record || 'api_key' in record || 'secret' in record
+  if (hadSecret) {
+    delete record.apiKey
+    delete record.api_key
+    delete record.secret
+  }
+  const parsed = storedLlmSettingsSchema.safeParse(record)
+  if (!parsed.success) {
+    return { sanitizedRaw: raw, hadSecret, parsed: null }
+  }
+  return {
+    sanitizedRaw: JSON.stringify(parsed.data),
+    hadSecret,
+    parsed: parsed.data,
+  }
+}
+
+export function purgeLegacyLlmCredentialsFromStorage(storage: Storage | undefined): boolean {
+  if (storage === undefined) return false
+  let changed = false
+  try {
+    const raw = storage.getItem(LLM_SETTINGS_STORAGE_KEY)
+    if (raw !== null) {
+      const result = stripLegacySecretFields(raw)
+      if (result.hadSecret) {
+        if (result.parsed !== null) {
+          storage.setItem(LLM_SETTINGS_STORAGE_KEY, result.sanitizedRaw)
+        } else {
+          storage.removeItem(LLM_SETTINGS_STORAGE_KEY)
+        }
+        changed = true
+      }
+    }
+  } catch {
+    // Ignore restricted browser storage.
+  }
+  if (changed) {
+    cachedRaw = undefined
+  }
+  return changed
+}
+
 export function readLlmSettings(): StoredLlmSettings {
   if (typeof window === 'undefined') return DEFAULT_LLM_SETTINGS
   try {
     const raw = window.localStorage.getItem(LLM_SETTINGS_STORAGE_KEY)
     if (raw === cachedRaw) return cachedSnapshot
-    cachedRaw = raw
     if (raw === null) {
+      cachedRaw = null
       cachedSnapshot = DEFAULT_LLM_SETTINGS
       return cachedSnapshot
     }
-    const parsed = storedLlmSettingsSchema.safeParse(JSON.parse(raw))
-    cachedSnapshot = parsed.success ? parsed.data : DEFAULT_LLM_SETTINGS
+    const result = stripLegacySecretFields(raw)
+    if (result.hadSecret) {
+      try {
+        if (result.parsed !== null) {
+          window.localStorage.setItem(LLM_SETTINGS_STORAGE_KEY, result.sanitizedRaw)
+          cachedRaw = result.sanitizedRaw
+        } else {
+          window.localStorage.removeItem(LLM_SETTINGS_STORAGE_KEY)
+          cachedRaw = null
+        }
+      } catch {
+        cachedRaw = raw
+      }
+    } else {
+      cachedRaw = raw
+    }
+    cachedSnapshot = result.parsed ?? DEFAULT_LLM_SETTINGS
     return cachedSnapshot
   } catch {
     return DEFAULT_LLM_SETTINGS
@@ -92,10 +153,11 @@ export function readLlmSettings(): StoredLlmSettings {
 export function writeLlmSettings(next: StoredLlmSettings): void {
   if (typeof window === 'undefined') return
   try {
-    const serialized = JSON.stringify(next)
+    const sanitized = storedLlmSettingsSchema.parse(next)
+    const serialized = JSON.stringify(sanitized)
     window.localStorage.setItem(LLM_SETTINGS_STORAGE_KEY, serialized)
     cachedRaw = serialized
-    cachedSnapshot = next
+    cachedSnapshot = sanitized
     window.dispatchEvent(new CustomEvent(LLM_SETTINGS_CHANGE_EVENT))
   } catch {
     // Ignore storage quota or private browsing write restrictions.
@@ -158,18 +220,27 @@ export function buildLlmRequestHeaders(
       [LLM_RUNTIME_HEADERS.thinkingMode]: roleConfig.thinkingMode,
     }
   }
-  const trimmedKey = settings.apiKey.trim()
-  if (trimmedKey.length === 0) {
+  const trimmedBaseUrl = settings.baseUrl.trim()
+  const trimmedModel = roleConfig.modelId.trim()
+  const defaultRoleConfig = DEFAULT_LLM_SETTINGS[role]
+  const isAllDefaults = settings.provider === DEFAULT_LLM_SETTINGS.provider
+    && (trimmedBaseUrl.length === 0 || trimmedBaseUrl === DEFAULT_PROVIDER_BASE_URLS[settings.provider])
+    && (trimmedModel.length === 0 || trimmedModel === defaultRoleConfig.modelId)
+    && roleConfig.reasoningEffort === defaultRoleConfig.reasoningEffort
+    && roleConfig.thinkingMode === defaultRoleConfig.thinkingMode
+
+  if (isAllDefaults) {
     return {}
   }
-  const trimmedBaseUrl = settings.baseUrl.trim()
-  const trimmedModel = roleConfig.modelId.trim() || DEFAULT_PROVIDER_MODELS[settings.provider]
+
+  const effectiveModel = trimmedModel || DEFAULT_PROVIDER_MODELS[settings.provider]
+  const includeCustomBaseUrl = trimmedBaseUrl.length > 0
+    && trimmedBaseUrl !== DEFAULT_PROVIDER_BASE_URLS[settings.provider]
   return {
     [LLM_RUNTIME_HEADERS.mode]: 'live',
     [LLM_RUNTIME_HEADERS.provider]: settings.provider,
-    ...(trimmedBaseUrl.length > 0 ? { [LLM_RUNTIME_HEADERS.baseUrl]: trimmedBaseUrl } : {}),
-    [LLM_RUNTIME_HEADERS.modelId]: trimmedModel,
-    [LLM_RUNTIME_HEADERS.apiKey]: trimmedKey,
+    ...(includeCustomBaseUrl ? { [LLM_RUNTIME_HEADERS.baseUrl]: trimmedBaseUrl } : {}),
+    [LLM_RUNTIME_HEADERS.modelId]: effectiveModel,
     [LLM_RUNTIME_HEADERS.reasoningEffort]: roleConfig.reasoningEffort,
     [LLM_RUNTIME_HEADERS.thinkingMode]: roleConfig.thinkingMode,
   }

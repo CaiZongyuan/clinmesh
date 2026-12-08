@@ -53,22 +53,22 @@ import {
   AssistantTurnView,
   ClinicianApprovalCard,
   ContextInspectorOverlay,
-  dismissOpenArtifactWake,
   GenerativeWidgetCard,
-  getOpenArtifactStatus,
   loadDevReflectionCard,
-  OpenArtifactCard,
-  OpenArtifactFrame,
-  openOpenArtifact,
   PendingUiBridgeBanner,
   RetryCountdownBanner,
   searchAgentSessions,
-  subscribeOpenArtifactEvents,
   updateAgentSession,
   useClinicianChatController,
-  type OpenArtifactCardTarget,
 } from '../../features/assistant/index.ts'
 import { useLlmSettings } from '../llm-settings-storage.ts'
+import {
+  CollaborationCanvasCardSlot,
+  CollaborationCanvasFrameSlot,
+  useIsPluginEnabled,
+  usePluginRegistry,
+  type OpenArtifactCardTarget,
+} from '../plugin-registry.tsx'
 import { SectionErrorBoundary } from '../runtime-error-boundary.tsx'
 import {
   WorkspaceHeaderActions,
@@ -174,6 +174,8 @@ export function ChatSpace({
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const queryClient = useQueryClient()
+  const pluginRegistry = usePluginRegistry()
+  const canvasPluginEnabled = useIsPluginEnabled('collaboration-canvas')
   const consumeHandoff = useChatHandoffStore(s => s.consumeHandoff)
   const llmSettings = useLlmSettings()
 
@@ -390,16 +392,24 @@ export function ChatSpace({
 
   const openArtifactStatusQuery = useQuery({
     queryKey: ['open-artifact-status'],
-    queryFn: ({ signal }) => getOpenArtifactStatus(signal),
+    enabled: canvasPluginEnabled,
+    queryFn: async ({ signal }) => {
+      const plugin = await pluginRegistry.loadPlugin('collaboration-canvas')
+      if (plugin === null) return null
+      return await plugin.getOpenArtifactStatus(signal)
+    },
     staleTime: 30_000,
     retry: false,
   })
-  const openArtifactEnabled = openArtifactStatusQuery.data?.config.enabled === true
+  const openArtifactEnabled = canvasPluginEnabled && openArtifactStatusQuery.data?.config.enabled === true
 
   const handleOpenOpenArtifact = useCallback(async (target: OpenArtifactCardTarget) => {
+    if (!canvasPluginEnabled) return
     setActiveArtifact(null)
     try {
-      const opened = await openOpenArtifact(target.artifactId)
+      const plugin = await pluginRegistry.loadPlugin('collaboration-canvas')
+      if (plugin === null) return
+      const opened = await plugin.openOpenArtifact(target.artifactId)
       setActiveOpenArtifact({
         artifactId: opened.artifact.id,
         url: opened.artifact.url,
@@ -426,7 +436,7 @@ export function ChatSpace({
           : (zh ? '无法打开协作画布编辑器，请检查本地编辑服务状态。' : 'Unable to open Canvas editor. Please check the local editing service.'),
       )
     }
-  }, [flashNotice, openArtifactStatusQuery.data?.embedOrigins, zh])
+  }, [canvasPluginEnabled, flashNotice, openArtifactStatusQuery.data?.embedOrigins, pluginRegistry, zh])
 
   // Apply any cross-space handoff draft, scope, instructions, or focused artifact
   useEffect(() => {
@@ -701,8 +711,13 @@ export function ChatSpace({
   }, [sessionArtifacts.length, toggleArtifactPanel])
 
   const dismissWakeMutation = useMutation({
-    mutationFn: ({ sessionId, wakeId }: { sessionId: string; wakeId: string }) =>
-      dismissOpenArtifactWake(sessionId, wakeId),
+    mutationFn: async ({ sessionId, wakeId }: { sessionId: string; wakeId: string }) => {
+      const plugin = await pluginRegistry.loadPlugin('collaboration-canvas')
+      if (plugin === null) {
+        throw new Error(zh ? '协作画布插件未启用' : 'Collaboration canvas plugin is disabled')
+      }
+      return await plugin.dismissOpenArtifactWake(sessionId, wakeId)
+    },
     onSuccess: (detail) => {
       applySessionDetailSnapshot(detail)
     },
@@ -712,27 +727,36 @@ export function ChatSpace({
   // Subscribe to Open Artifact host.open & artifact-changed events only when studio is enabled
   useEffect(() => {
     if (!openArtifactEnabled) return
-    return subscribeOpenArtifactEvents({
-      onEvent: (event) => {
-        if (event.type === 'host-open') {
-          if (effectivePresentationEnabled && (event.sessionId === null || event.sessionId === selectedSessionId)) {
-            setActiveArtifact(null)
-            setActiveOpenArtifact({
-              artifactId: event.artifactId,
-              url: event.url,
-              viewUrl: event.viewUrl,
-              title: event.title,
-              artifactType: event.artifactType ?? 'artifact',
-              embedOrigins: event.embedOrigins,
-            })
+    let disposed = false
+    let unsubscribe: (() => void) | undefined
+    void pluginRegistry.loadPlugin('collaboration-canvas').then((plugin) => {
+      if (disposed || plugin === null) return
+      unsubscribe = plugin.subscribeOpenArtifactEvents({
+        onEvent: (event) => {
+          if (event.type === 'host-open') {
+            if (effectivePresentationEnabled && (event.sessionId === null || event.sessionId === selectedSessionId)) {
+              setActiveArtifact(null)
+              setActiveOpenArtifact({
+                artifactId: event.artifactId,
+                url: event.url,
+                viewUrl: event.viewUrl,
+                title: event.title,
+                artifactType: event.artifactType ?? 'artifact',
+                embedOrigins: event.embedOrigins,
+              })
+            }
+          } else if (event.type === 'artifact-changed') {
+            void queryClient.invalidateQueries({ queryKey: ['open-artifact-status'] })
+            void queryClient.invalidateQueries({ queryKey: ['open-artifact-list'] })
           }
-        } else if (event.type === 'artifact-changed') {
-          void queryClient.invalidateQueries({ queryKey: ['open-artifact-status'] })
-          void queryClient.invalidateQueries({ queryKey: ['open-artifact-list'] })
-        }
-      },
+        },
+      })
     })
-  }, [effectivePresentationEnabled, openArtifactEnabled, queryClient, selectedSessionId])
+    return () => {
+      disposed = true
+      unsubscribe?.()
+    }
+  }, [effectivePresentationEnabled, openArtifactEnabled, pluginRegistry, queryClient, selectedSessionId])
 
   const isHeroStage = groupedMessages.length === 0
     && pendingApprovals.length === 0
@@ -1285,7 +1309,7 @@ export function ChatSpace({
                             }
                             if (block.type === 'open-artifact') {
                               return (
-                                <OpenArtifactCard
+                                <CollaborationCanvasCardSlot
                                   active={activeOpenArtifact?.artifactId === block.artifactId}
                                   block={block}
                                   onOpen={target => { void handleOpenOpenArtifact(target) }}
@@ -1575,7 +1599,7 @@ export function ChatSpace({
           testId="open-artifact-error-boundary"
           variant="panel"
         >
-          <OpenArtifactFrame
+          <CollaborationCanvasFrameSlot
             artifactId={activeOpenArtifact.artifactId}
             artifactType={activeOpenArtifact.artifactType}
             embedOrigins={activeOpenArtifact.embedOrigins}

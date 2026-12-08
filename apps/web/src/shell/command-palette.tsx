@@ -30,6 +30,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { useAppearance } from './appearance-context.tsx'
+import { usePluginRegistry } from './plugin-registry.tsx'
 import { SETTINGS_SEARCH_INDEX } from './settings-layout.tsx'
 import { useSpaceNavigationStore } from './space-navigation-store.ts'
 import type { WorkspaceLocale } from './workspace-i18n.ts'
@@ -50,6 +51,8 @@ export function GlobalCommandPalette({
   onToggleAssistant?: (() => void) | undefined
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
+  const pluginRegistry = usePluginRegistry()
+  const lakehouseEnabled = pluginRegistry.isEnabled('lakehouse')
   const [query, setQuery] = useState('')
   const [subpage, setSubpage] = useState<'root' | 'themes'>('root')
   const recentVisits = useSpaceNavigationStore(s => s.recentVisits)
@@ -114,6 +117,7 @@ export function GlobalCommandPalette({
     onNavigate('/agents')
   })
   useShortcut('alt+4', event => {
+    if (!lakehouseEnabled) return
     event.preventDefault()
     onNavigate('/research')
   })
@@ -246,16 +250,18 @@ export function GlobalCommandPalette({
                   <CommandItemText>{zh ? '前往个人智能体工作台' : 'Go to Personal Agent Workbench'}</CommandItemText>
                   <CommandShortcut shortcut="alt+3" />
                 </CommandItem>
-                <CommandItem
-                  keywords={['research', 'cohort', 'evaluation', '科研', '队列', '病例']}
-                  label={zh ? '前往临床科研空间' : 'Go to Clinical Research'}
-                  onSelect={() => { onNavigate('/research'); closePalette() }}
-                  value="space:research"
-                >
-                  <MicroscopeIcon aria-hidden="true" className="size-4 text-muted-foreground" />
-                  <CommandItemText>{zh ? '前往临床科研空间' : 'Go to Clinical Research'}</CommandItemText>
-                  <CommandShortcut shortcut="alt+4" />
-                </CommandItem>
+                {lakehouseEnabled ? (
+                  <CommandItem
+                    keywords={['research', 'cohort', 'evaluation', '科研', '队列', '病例']}
+                    label={zh ? '前往临床科研空间' : 'Go to Clinical Research'}
+                    onSelect={() => { onNavigate('/research'); closePalette() }}
+                    value="space:research"
+                  >
+                    <MicroscopeIcon aria-hidden="true" className="size-4 text-muted-foreground" />
+                    <CommandItemText>{zh ? '前往临床科研空间' : 'Go to Clinical Research'}</CommandItemText>
+                    <CommandShortcut shortcut="alt+4" />
+                  </CommandItem>
+                ) : null}
               </CommandGroup>
 
               <CommandSeparator />
@@ -329,7 +335,9 @@ export function GlobalCommandPalette({
 
               <CommandGroup>
                 <CommandGroupLabel>{zh ? '设置直达' : 'Settings'}</CommandGroupLabel>
-                {SETTINGS_SEARCH_INDEX.map(entry => (
+                {SETTINGS_SEARCH_INDEX.filter(entry => (
+                  entry.requiredPlugin === undefined || pluginRegistry.isEnabled(entry.requiredPlugin)
+                )).map(entry => (
                   <CommandItem
                     key={entry.id}
                     keywords={[...entry.keywords, entry.titleZh, entry.titleEn]}

@@ -207,6 +207,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
   readonly supportsRequestControl = true
   readonly supportsUsageAccounting = true
   readonly #apiKey: string
+  readonly #assertEndpointAllowed: (() => void) | undefined
   readonly #endpoint: URL
   readonly #fetch: CompletionFetch
   readonly #jsonSchemaRejectedModels = new Set<string>()
@@ -216,6 +217,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
 
   constructor(options: {
     apiKey: string
+    assertEndpointAllowed?: () => void
     baseUrl: string
     fetch?: CompletionFetch
     maxRequestBytes?: number
@@ -230,6 +232,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
     endpoint.search = ''
     endpoint.hash = ''
     this.#apiKey = z.string().min(1).parse(options.apiKey)
+    this.#assertEndpointAllowed = options.assertEndpointAllowed
     this.#endpoint = endpoint
     this.#fetch = options.fetch ?? globalThis.fetch
     this.#maxRequestBytes = options.maxRequestBytes ?? 256 * 1024
@@ -264,6 +267,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
     let attempts = 0
     const responseContents = new WeakMap<Response, string>()
     const request = async (payload: unknown): Promise<Response> => {
+      invokeChatCompletionRequestControl(this.#assertEndpointAllowed)
       if (attempts >= (input.maxAttempts ?? 3)) {
         throw new ChatCompletionsError('AI_RESPONSE_INVALID', 'The structured response attempt budget was exhausted')
       }

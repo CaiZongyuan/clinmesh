@@ -21,6 +21,7 @@ import {
   type ActorContext,
   type ClinMeshDatabase,
   type CommandExecutor,
+  type DeploymentPolicyGuard,
 } from '../../../kernel/index.ts'
 import {
   DEFAULT_DEMO_PASSWORD,
@@ -85,6 +86,7 @@ export interface IdentityServiceOptions {
   authBaseUrl: string
   authSecret: string
   commands: CommandExecutor
+  deploymentPolicy?: DeploymentPolicyGuard | undefined
   /** Optional test-only world override; when omitted, world mode is read from `workspace.world_mode`. */
   currentWorld?: HisOperationWorld
   fhir?: FhirRepository
@@ -134,6 +136,7 @@ export class IdentityService implements IdentityPort {
   readonly auth: ReturnType<typeof createBetterAuth>
   readonly #catalogHash: string
   readonly #commands: CommandExecutor
+  readonly #deploymentPolicy: DeploymentPolicyGuard | undefined
   readonly #currentWorldOverride: HisOperationWorld | undefined
   readonly #fhir: FhirRepository
   readonly #hasCustomPasswordHasher: boolean
@@ -150,6 +153,7 @@ export class IdentityService implements IdentityPort {
     this.#workspaces = options.workspaces ?? new WorkspaceRepository(database)
     this.#fhir = options.fhir ?? new FhirRepository(database, options.now === undefined ? {} : { now: options.now })
     this.#commands = options.commands
+    this.#deploymentPolicy = options.deploymentPolicy
     this.#currentWorldOverride = options.currentWorld
     this.#hasCustomPasswordHasher = options.passwordHasher !== undefined
     this.#operations = options.operations
@@ -288,6 +292,7 @@ export class IdentityService implements IdentityPort {
 
   async createAgentGrant(headers: Headers, input: CreateAgentGrantInput, idempotencyKey: string) {
     const session = await this.#administratorSession(headers)
+    this.#deploymentPolicy?.assertAllowed('external-agent-grants')
     const clientStatus = this.#repository.getAgentClientStatus(session.actor.workspaceId, input.agentClientId)
     if (clientStatus === undefined) {
       throw new IdentityError('AGENT_CLIENT_NOT_FOUND', 'The Agent Client was not found')

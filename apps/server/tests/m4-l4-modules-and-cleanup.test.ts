@@ -12,6 +12,7 @@ import {
   OptionalModuleLoader,
   getClinMeshModuleCatalogEntry,
   getTablesByOwner,
+  NON_OPTIONAL_MODULE_IDS,
   type FhirRepository,
   type ModuleDefinition,
 } from '../src/kernel/index.ts'
@@ -25,7 +26,6 @@ import {
 import { CASE_SIMULATION_PORT, type CaseSimulationPort } from '../src/modules/case-simulation/index.ts'
 import {
   CANONICAL_MODULE_CATALOG,
-  DEFAULT_ENABLED_MODULE_IDS,
 } from '../src/modules/data-governance/index.ts'
 import {
   FHIR_INTEROP_PORT,
@@ -533,7 +533,7 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
       databasePath: join(dir, 'hospital.sqlite'),
       demoPassword: password,
-      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn', 'fhir-interop'],
+      enabledModules: [...NON_OPTIONAL_MODULE_IDS, 'drg-cn', 'fhir-interop'],
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
       voice: {
@@ -575,7 +575,7 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
       databasePath: join(dir, 'hospital.sqlite'),
       demoPassword: password,
-      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn', 'voice'],
+      enabledModules: [...NON_OPTIONAL_MODULE_IDS, 'drg-cn', 'voice'],
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
     })
@@ -678,10 +678,12 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
     expect(artifactsResp.status).toBe(200)
     expect(await artifactsResp.json()).toMatchObject({ items: [], total: 0 })
 
+    // collaboration-canvas is an optional plugin default-OFF in sandbox × full-hospital
     const openArtifactResp = await runtime.app.request('/api/open-artifact/status', {
       headers: { cookie: doctorCookie },
     })
-    expect(openArtifactResp.status).toBe(200)
+    expect(openArtifactResp.status).toBe(503)
+    expect(await openArtifactResp.json()).toMatchObject({ error: { code: 'MODULE_DISABLED' } })
 
     // 3. Explicit OperationClient routes through in-process Hono app
     const opClient = createOperationClient(req => Promise.resolve(runtime.app.fetch(req)))

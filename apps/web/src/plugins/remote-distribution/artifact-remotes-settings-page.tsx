@@ -60,6 +60,10 @@ import {
 import { useEffect, useMemo, useState } from 'react'
 import { ApiClientError } from '../../shell/api-client.ts'
 import {
+  isDeploymentPolicyAllowedInMatrix,
+  useRuntimeCapabilities,
+} from '../../shell/runtime-capabilities.ts'
+import {
   SettingsCard,
   SettingsScopeBadge,
   SettingsSection,
@@ -70,6 +74,7 @@ import {
   dataGovernanceQueryKeys,
   deleteArtifactRemote,
   discoverRemotePacks,
+  evaluateRemotePushGuard,
   getCatalogAssets,
   getDataPacks,
   listArtifactRemotes,
@@ -77,15 +82,12 @@ import {
   pushPackToRemote,
   testArtifactRemote,
   upsertArtifactRemote,
-} from './api.ts'
-import type {
-  DiscoveredPackRecord,
-  PackKind,
-  RedactedRemoteView,
-  RemoteCredentialInput,
-  RemoteTestResult,
-} from './schemas.ts'
-import { evaluateRemotePushGuard } from './topology.ts'
+  type DiscoveredPackRecord,
+  type PackKind,
+  type RedactedRemoteView,
+  type RemoteCredentialInput,
+  type RemoteTestResult,
+} from '../../features/data-governance/index.ts'
 
 type RemoteKind = ArtifactRemoteConfig['kind']
 
@@ -269,6 +271,12 @@ export function ArtifactRemotesSettingsPage({
     queryFn: ({ signal }) => getCatalogAssets(signal),
     enabled: isAdmin,
   })
+
+  const capabilitiesQuery = useRuntimeCapabilities(isAdmin)
+  const remoteDistributionAllowed = isDeploymentPolicyAllowedInMatrix(
+    capabilitiesQuery.data,
+    'remote-distribution',
+  )
 
   const activeDiscoveryRemoteId = discoverTriggeredRemoteId !== null && discoverTriggeredRemoteId === selectedBrowseRemoteId
     ? discoverTriggeredRemoteId
@@ -927,6 +935,18 @@ export function ArtifactRemotesSettingsPage({
               </div>
 
               {/* Live Two-Zone Visibility Guard Warning */}
+              {!remoteDistributionAllowed ? (
+                <Alert data-testid="remote-push-policy-disabled-alert">
+                  <ShieldAlertIcon aria-hidden="true" />
+                  <AlertTitle>{zh ? '远端分发推送与拉取已被部署策略关闭' : 'Remote distribution closed by deployment policy'}</AlertTitle>
+                  <AlertDescription>
+                    {zh
+                      ? '当前部署策略禁止向远端仓库推送数据包，推送按钮已禁灰。如需推送，请管理员在「模块与数据包 → 部署策略」中开启「远端分发推送与拉取」。'
+                      : 'Pushing packs to artifact remotes is closed by deployment policy. Enable "Remote distribution push/pull" in Deployment Policy to allow pushing.'}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+
               {pushGuard.visibilityViolation ? (
                 <Alert data-testid="remote-visibility-guard-alert" variant="destructive">
                   <ShieldAlertIcon aria-hidden="true" />
@@ -994,13 +1014,14 @@ export function ArtifactRemotesSettingsPage({
                   data-agent-confirm={zh ? '确认推送数据包至远端仓库' : 'Confirm pushing data pack to artifact remote'}
                   data-testid="push-pack-submit-btn"
                   disabled={
-                    selectedPushPack === undefined
+                    !remoteDistributionAllowed
+                    || selectedPushPack === undefined
                     || selectedPushRemoteView === undefined
                     || !pushGuard.allowed
                     || pushMutation.isPending
                   }
                   onClick={() => {
-                    if (!selectedPushPack || !selectedPushRemoteView) return
+                    if (!remoteDistributionAllowed || !selectedPushPack || !selectedPushRemoteView) return
                     setPushError(null)
                     setPushSuccess(null)
                     pushMutation.mutate({
@@ -1010,6 +1031,9 @@ export function ArtifactRemotesSettingsPage({
                     })
                   }}
                   size="sm"
+                  title={remoteDistributionAllowed
+                    ? undefined
+                    : (zh ? '远端分发推送与拉取已被部署策略关闭' : 'Remote distribution push/pull is closed by deployment policy')}
                   type="button"
                   variant="default"
                 >
@@ -1081,6 +1105,18 @@ export function ArtifactRemotesSettingsPage({
                   </span>
                 </Button>
               </div>
+
+              {!remoteDistributionAllowed ? (
+                <Alert data-testid="remote-pull-policy-disabled-alert">
+                  <ShieldAlertIcon aria-hidden="true" />
+                  <AlertTitle>{zh ? '远端分发推送与拉取已被部署策略关闭' : 'Remote distribution closed by deployment policy'}</AlertTitle>
+                  <AlertDescription>
+                    {zh
+                      ? '当前部署策略禁止从远端仓库拉取数据包，拉取按钮已禁灰。如需拉取，请管理员在「模块与数据包 → 部署策略」中开启「远端分发推送与拉取」。'
+                      : 'Pulling packs from artifact remotes is closed by deployment policy. Enable "Remote distribution push/pull" in Deployment Policy to allow pulling.'}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
 
               {pullError ? (
                 <Alert variant="destructive">
@@ -1157,9 +1193,15 @@ export function ArtifactRemotesSettingsPage({
                         <Button
                           aria-label={zh ? `拉取并校验 ${item.packId}@${item.version}` : `Pull and verify ${item.packId}@${item.version}`}
                           data-testid={`pull-pack-${item.packId}-${item.version}`}
-                          disabled={pullMutation.isPending}
-                          onClick={() => pullMutation.mutate(item)}
+                          disabled={!remoteDistributionAllowed || pullMutation.isPending}
+                          onClick={() => {
+                            if (!remoteDistributionAllowed) return
+                            pullMutation.mutate(item)
+                          }}
                           size="xs"
+                          title={remoteDistributionAllowed
+                            ? undefined
+                            : (zh ? '远端分发推送与拉取已被部署策略关闭' : 'Remote distribution push/pull is closed by deployment policy')}
                           type="button"
                           variant={item.installed ? 'outline' : 'default'}
                         >

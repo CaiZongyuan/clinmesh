@@ -2,7 +2,7 @@ import { InpatientInvestigationSend } from './inpatient-investigation-send.tsx'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { InpatientItemRow } from '../../shell/inpatient-layout.tsx'
 import { goldenCaseUnprepopulatedErrorMessage, laboratoryGenerationErrorMessage } from './laboratory-generation-error.ts'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { z } from 'zod'
 import { PlusIcon } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
@@ -14,6 +14,7 @@ import { Alert, AlertDescription } from '@clinmesh/ui/components/alert'
 import { Button } from '@clinmesh/ui/components/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@clinmesh/ui/components/dialog'
 import { apiGet, getImagingStudy, getImagingStudyBlock } from '../../shell/api-client.ts'
+import { ImagingViewerSlot, useIsPluginEnabled } from '../../shell/plugin-registry.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import type { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
@@ -33,9 +34,9 @@ type Props={admission:InpatientAdmission;session:SessionContext;locale:Workspace
 type InvestigationRequest = z.infer<typeof inpatientInvestigationsSchema>['laboratoryRequests'][number] | ImagingRequest | ExaminationRequest
 type Report = NonNullable<InvestigationRequest['report']>
 const reportKey = (admissionId: string, report: Report) => `${admissionId}:${report.diagnosticReportId}:${report.diagnosticReportVersion}`
-const ImagingViewer=lazy(()=>import('./imaging/imaging-viewer.tsx').then(module=>({default:module.ImagingViewer})))
 
 export function InpatientInvestigations({admission,session,locale,write,onOpenStage,active=true}:Props) {
+  const imagingViewerEnabled = useIsPluginEnabled('imaging-viewer')
   const zh=locale==='zh-CN',t=(cn:string,en:string)=>zh?cn:en,doctor=session.actor.roleCode==='inpatient-doctor',nurse=session.actor.roleCode==='ward-nurse',messages=getWorkspaceMessages(locale)
   const key=['inpatient',session.user.id,session.actor]
   const scope=['inpatient',session.actor.workspaceId,session.actor.epoch,session.actor.practitionerRoleId]
@@ -60,7 +61,7 @@ export function InpatientInvestigations({admission,session,locale,write,onOpenSt
       const isAngio = kind === 'imaging' && 'service' in request && (request.service.name.includes('造影') || request.service.code.toLowerCase().includes('angio'))
       const renderRow = (imageActions?: ReactNode, imageContent?: ReactNode) => <InpatientItemRow key={request.id} title={nameOf(request)} complete={request.status === 'acknowledged'}
         badge={<span className="text-xs text-muted-foreground">{kind==='examination'?t('功能检查','Functional examination'):kind==='imaging'?t('检查','Imaging'):t('检验','Laboratory')}</span>}
-        metadata={<>{sendMetadata}{request.surgeryExecutionId ? <span>{t('术后复查 · ', 'Postoperative recheck · ')}{surgery.data?.executions.find(item => item.id === request.surgeryExecutionId)?.actualProcedure.coding.display ?? t('已关联手术', 'Linked procedure')}</span> : null}{request.report ? <>{!doctor || request.status === 'acknowledged' ? <ReportSummary report={request.report} locale={locale} compact={doctor} /> : null}{'studyId' in request.report && request.status === 'reported' && !shownReports.has(reportKey(admission.id, request.report)) ? <span>{t('先查看影像，再已阅', 'View images before acknowledging')}</span> : null}<span>{t('签发 ', 'Issued ')}{formatClinicalDateTime(request.report.issuedAt, locale)}</span></> : null}</>}
+        metadata={<>{sendMetadata}{request.surgeryExecutionId ? <span>{t('术后复查 · ', 'Postoperative recheck · ')}{surgery.data?.executions.find(item => item.id === request.surgeryExecutionId)?.actualProcedure.coding.display ?? t('已关联手术', 'Linked procedure')}</span> : null}{request.report ? <>{!doctor || request.status === 'acknowledged' ? <ReportSummary report={request.report} locale={locale} compact={doctor} /> : null}{imagingViewerEnabled && 'studyId' in request.report && request.status === 'reported' && !shownReports.has(reportKey(admission.id, request.report)) ? <span>{t('先查看影像，再已阅', 'View images before acknowledging')}</span> : null}<span>{t('签发 ', 'Issued ')}{formatClinicalDateTime(request.report.issuedAt, locale)}</span></> : null}</>}
         actions={<><Badge variant={request.status==='reported'||request.status==='generation-failed'?'warning':'outline'}>{status(request.status,sent)}</Badge>
           {sendChoice}
           {imageActions}
@@ -78,7 +79,7 @@ export function InpatientInvestigations({admission,session,locale,write,onOpenSt
         </div></details>:null}
         {imageContent}
       </InpatientItemRow>
-      return kind === 'imaging' && 'service' in request && request.report
+      return imagingViewerEnabled && kind === 'imaging' && 'service' in request && request.report
         ? <InpatientImage key={`${reportKey(admission.id, request.report)}:${request.status}`} admissionId={admission.id} request={request} locale={locale} scope={key} onShown={markShown}>{renderRow}</InpatientImage>
         : renderRow()
   }
@@ -137,7 +138,7 @@ function InpatientImage({admissionId,request,locale,scope,onShown,children}:{adm
   </>
   const viewer = <>
     {study.error?<Alert variant="destructive"><AlertDescription>{getWorkspaceErrorMessage(study.error,getWorkspaceMessages(locale))}</AlertDescription></Alert>:null}
-    {open&&source?<Suspense fallback={<p>{zh?'正在加载影像':'Loading images'}</p>}><ImagingViewer key={studyId} locale={locale} source={source} onFrameShown={()=>{ setShown(true) }}/></Suspense>:null}
+    {open&&source?<ImagingViewerSlot key={studyId} locale={locale} source={source} onFrameShown={()=>{ setShown(true) }}/>:null}
   </>
   return children(actions, viewer)
 }

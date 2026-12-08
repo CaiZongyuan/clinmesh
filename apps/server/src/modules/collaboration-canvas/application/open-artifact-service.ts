@@ -9,70 +9,55 @@ import {
   type OpenArtifactHostOpenEvent,
   type OpenArtifactListResponse,
   type OpenArtifactOpenResponse,
-  type OpenArtifactPendingWake,
   type OpenArtifactSseEvent,
   type OpenArtifactStatusResponse,
   type OpenArtifactSummary,
   type OpenArtifactTypeInfo,
+  type OpenArtifactWakeAnswer,
+  type OpenArtifactWakeDeliverParams,
   type UpdateOpenArtifactConfigRequest,
   type UpdateOpenArtifactMetadataRequest,
 } from '@clinmesh/contracts/open-artifact'
-import { defineDoc } from '@earendil-works/pi-durable'
-import {
-  createHarness,
-  ensureDaemon,
-  openArtifactHome,
-  readDaemon,
-  type ArtifactReport,
-  type Harness,
-  type HarnessOptions,
-  type OpenRequest,
-  type WakeAnswer,
+import type {
+  ArtifactReport,
+  Harness,
+  HarnessOptions,
+  OpenRequest,
+  WakeAnswer,
 } from '@open-artifact/harness-kit'
-import {
-  LIBRARY_ROUTES,
-  type DaemonState,
-  type SessionParams,
-  type SessionStatus,
-  type ToolCallResult,
-  type WakeDeliverParams,
+import type {
+  DaemonState,
+  SessionParams,
+  SessionStatus,
+  ToolCallResult,
+  WakeDeliverParams,
 } from '@open-artifact/protocol'
 import { z } from 'zod'
-
-export type StoredOpenArtifactConfigDoc = {
-  overrides: OpenArtifactConfig | null
-  updatedAt: string | null
-}
-
-export const ClinMeshOpenArtifactConfigDoc = defineDoc<StoredOpenArtifactConfigDoc>({
-  kind: 'clinmesh.open_artifact_config',
-  version: 1,
-  scope: 'session',
-  initial: () => ({
-    overrides: null,
-    updatedAt: null,
-  }),
-  checkpointWhen: () => true,
-})
-
-export type StoredOpenArtifactPendingWakesDoc = {
-  items: OpenArtifactPendingWake[]
-}
-
-export const ClinMeshOpenArtifactPendingWakesDoc = defineDoc<StoredOpenArtifactPendingWakesDoc>({
-  kind: 'clinmesh.open_artifact_pending_wakes',
-  version: 1,
-  scope: 'conversation',
-  history: 'latest',
-  fork: 'initial',
-  initial: () => ({ items: [] }),
-  checkpointWhen: () => true,
-})
-
+import type { DeploymentPolicyGuard } from '../../../kernel/index.ts'
 import { OpenArtifactServiceError, type OpenArtifactOwnerScope } from '../ports.ts'
 import { assertSafeOpenArtifactToolArgs } from '../domain/open-artifact-tools.ts'
+import {
+  assertCollaborationCanvasExportAllowed,
+  assertCollaborationCanvasWriteOutAllowed,
+} from './canvas-egress.ts'
 
 export { assertSafeOpenArtifactToolArgs, OpenArtifactServiceError, type OpenArtifactOwnerScope }
+
+type OpenArtifactHarnessKitModule = typeof import('@open-artifact/harness-kit')
+type OpenArtifactProtocolModule = typeof import('@open-artifact/protocol')
+
+let cachedHarnessKit: Promise<OpenArtifactHarnessKitModule> | undefined
+let cachedProtocol: Promise<OpenArtifactProtocolModule> | undefined
+
+function loadHarnessKit(): Promise<OpenArtifactHarnessKitModule> {
+  cachedHarnessKit ??= import('@open-artifact/harness-kit')
+  return cachedHarnessKit
+}
+
+function loadProtocol(): Promise<OpenArtifactProtocolModule> {
+  cachedProtocol ??= import('@open-artifact/protocol')
+  return cachedProtocol
+}
 
 export interface OpenArtifactServiceOptions {
   readonly enabled?: boolean | undefined
@@ -84,7 +69,8 @@ export interface OpenArtifactServiceOptions {
   readonly trustedOrigins?: readonly string[] | undefined
   readonly daemonBin?: string | undefined
   readonly harnessOverrides?: Partial<HarnessOptions> | undefined
-  readonly onWake?: ((params: WakeDeliverParams) => WakeAnswer | Promise<WakeAnswer>) | undefined
+  readonly deploymentPolicy?: DeploymentPolicyGuard | undefined
+  readonly onWake?: ((params: OpenArtifactWakeDeliverParams) => OpenArtifactWakeAnswer | Promise<OpenArtifactWakeAnswer>) | undefined
   readonly onReport?: ((kind: string, error: unknown) => void) | undefined
 }
 
@@ -416,14 +402,16 @@ export function buildDefaultOpenArtifactConfig(options: OpenArtifactServiceOptio
 export class OpenArtifactService {
   readonly #defaults: OpenArtifactConfig
   #config: OpenArtifactConfig
-  readonly #home: string
+  readonly #homeOverride: string | undefined
+  #resolvedHome: string | undefined
   readonly #workspaceDir: string
   readonly #trustedOrigins: string[]
   readonly #daemonBin: string | undefined
   readonly #bundledRuntime: BundledOpenArtifactRuntime | null
   readonly #harnessOverrides: Partial<HarnessOptions> | undefined
+  readonly #deploymentPolicy: DeploymentPolicyGuard | undefined
   readonly #onReport: ((kind: string, error: unknown) => void) | undefined
-  #wakeHandler: ((params: WakeDeliverParams) => WakeAnswer | Promise<WakeAnswer>) | undefined
+  #wakeHandler: ((params: OpenArtifactWakeDeliverParams) => OpenArtifactWakeAnswer | Promise<OpenArtifactWakeAnswer>) | undefined
 
   #harness: Harness | null = null
   #connecting: Promise<Harness> | null = null
@@ -441,7 +429,8 @@ export class OpenArtifactService {
     this.#defaults = buildDefaultOpenArtifactConfig(options)
     this.#config = { ...this.#defaults }
     this.#daemonState = this.#config.enabled ? 'stopped' : 'disabled'
-    this.#home = options.home ?? openArtifactHome()
+    this.#homeOverride = options.home
+    this.#resolvedHome = options.home
     this.#workspaceDir = resolve(
       options.workspaceDir ?? join(DEFAULT_REPO_ROOT, '.data', 'open-artifact-workspace'),
     )
@@ -456,12 +445,20 @@ export class OpenArtifactService {
     this.#daemonBin = options.daemonBin ?? process.env.OPEN_ARTIFACT_DAEMON_BIN?.trim() ?? undefined
     this.#bundledRuntime = discoverBundledOpenArtifactRuntime()
     this.#harnessOverrides = options.harnessOverrides
+    this.#deploymentPolicy = options.deploymentPolicy
     this.#wakeHandler = options.onWake
     this.#onReport = options.onReport
   }
 
-  setWakeHandler(handler: (params: WakeDeliverParams) => WakeAnswer | Promise<WakeAnswer>): void {
+  setWakeHandler(handler: (params: OpenArtifactWakeDeliverParams) => OpenArtifactWakeAnswer | Promise<OpenArtifactWakeAnswer>): void {
     this.#wakeHandler = handler
+  }
+
+  async #resolveHome(): Promise<string> {
+    if (this.#resolvedHome !== undefined) return this.#resolvedHome
+    const kit = await loadHarnessKit()
+    this.#resolvedHome = this.#homeOverride ?? kit.openArtifactHome()
+    return this.#resolvedHome
   }
 
   getConfig(): OpenArtifactConfig {
@@ -485,6 +482,9 @@ export class OpenArtifactService {
     isClinicalDrawer?: boolean
   }): boolean {
     if (!this.#config.enabled) return false
+    if (this.#deploymentPolicy !== undefined && !this.#deploymentPolicy.isAllowed('plugin-write-business-db')) {
+      return false
+    }
     if (!options.presentationEnabled) return false
     if (options.isClinicalDrawer && !this.#config.allowInClinicalDrawer) return false
     return true
@@ -522,6 +522,9 @@ export class OpenArtifactService {
   }
 
   applyConfig(patch: UpdateOpenArtifactConfigRequest): OpenArtifactConfig {
+    if (patch.enabled === true) {
+      assertCollaborationCanvasWriteOutAllowed({ operation: 'config.enable' }, this.#deploymentPolicy)
+    }
     const prevEnabled = this.#config.enabled
     const prevRemote = this.#config.allowRemoteTypes
     this.#config = {
@@ -572,7 +575,8 @@ export class OpenArtifactService {
 
   async #fallbackEmbedOriginsFromDaemon(): Promise<void> {
     try {
-      const daemon = await readDaemon(this.#home)
+      const kit = await loadHarnessKit()
+      const daemon = await kit.readDaemon(await this.#resolveHome())
       if (daemon?.url) {
         const origin = extractHttpOrigin(daemon.url)
         if (origin !== null) {
@@ -635,7 +639,9 @@ export class OpenArtifactService {
             }
           : undefined
 
-        const harness = await createHarness({
+        const kit = await loadHarnessKit()
+        const home = await this.#resolveHome()
+        const harness = await kit.createHarness({
           harness: OPEN_ARTIFACT_HARNESS_NAME,
           agentName: 'ClinMesh Assistant',
           commands: ['open-artifact'],
@@ -655,16 +661,16 @@ export class OpenArtifactService {
             mode: 'frame',
             remote: this.#config.allowRemoteTypes ? 'allow' : 'deny',
           },
-          home: this.#home,
+          home,
           autoStart: startIfStopped && this.#config.autoStart,
           ...(runtime ? { runtime } : {}),
           ...(this.#daemonBin ? { daemon: { bin: this.#daemonBin } } : {}),
           log: (line) => {
             this.#onReport?.('open-artifact:log', line)
           },
-          wake: async (params) => {
+          wake: async (params: WakeDeliverParams) => {
             if (!this.#wakeHandler) return 'failed'
-            return this.#wakeHandler(params)
+            return (await this.#wakeHandler(params)) as WakeAnswer
           },
           open: (request: OpenRequest) => {
             const artifactId = extractArtifactIdFromUrl(request.url)
@@ -689,7 +695,7 @@ export class OpenArtifactService {
           if (state === 'connected') {
             this.#daemonState = 'connected'
             this.#daemonError = null
-            void readDaemon(this.#home)
+            void kit.readDaemon(home)
               .then((daemon) => {
                 this.#daemonUrl = daemon?.url ?? this.#daemonUrl
               })
@@ -731,7 +737,7 @@ export class OpenArtifactService {
         await harness.ready()
         this.#harness = harness
         this.#daemonState = 'connected'
-        const daemon = await readDaemon(this.#home)
+        const daemon = await kit.readDaemon(home)
         this.#daemonUrl = daemon?.url ?? null
         await this.#refreshEmbedOrigins(harness)
 
@@ -762,6 +768,7 @@ export class OpenArtifactService {
   }
 
   async startDaemon(): Promise<OpenArtifactStatusResponse> {
+    assertCollaborationCanvasWriteOutAllowed({ operation: 'daemon.start' }, this.#deploymentPolicy)
     if (!this.#config.enabled) {
       this.applyConfig({ enabled: true })
     }
@@ -790,13 +797,15 @@ export class OpenArtifactService {
   }
 
   async restartDaemon(): Promise<OpenArtifactStatusResponse> {
+    assertCollaborationCanvasWriteOutAllowed({ operation: 'daemon.restart' }, this.#deploymentPolicy)
     if (!this.#config.enabled) {
       this.applyConfig({ enabled: true })
     }
     const harness = await this.#ensureConnected(true)
     await harness.daemon.restart()
     await this.#refreshEmbedOrigins(harness)
-    const daemon = await readDaemon(this.#home)
+    const kit = await loadHarnessKit()
+    const daemon = await kit.readDaemon(await this.#resolveHome())
     this.#daemonUrl = daemon?.url ?? null
     this.#daemonState = 'connected'
     this.#daemonError = null
@@ -995,6 +1004,19 @@ export class OpenArtifactService {
     owner: OpenArtifactOwnerScope,
   ): Promise<ToolCallResult> {
     assertSafeOpenArtifactToolArgs(toolName, args)
+    const toolAction = typeof args.action === 'string' ? args.action.trim().toLowerCase() : 'publish'
+    const callName = typeof args.name === 'string' ? args.name.trim().toLowerCase() : ''
+    if (toolAction === 'export' || (toolAction === 'call' && callName.includes('export'))) {
+      assertCollaborationCanvasExportAllowed({
+        operation: 'tool.export',
+        roleCode: owner.roleCode,
+      }, this.#deploymentPolicy)
+    } else {
+      assertCollaborationCanvasWriteOutAllowed({
+        operation: 'tool.call',
+        roleCode: owner.roleCode,
+      }, this.#deploymentPolicy)
+    }
 
     const targetUrl = typeof args.url === 'string' && args.url.trim().length > 0
       ? args.url.trim()
@@ -1029,7 +1051,9 @@ export class OpenArtifactService {
   }
 
   async #readDaemonStateOrStart(startIfStopped: boolean): Promise<Pick<DaemonState, 'url' | 'token'> | null> {
-    const existing = await readDaemon(this.#home)
+    const kit = await loadHarnessKit()
+    const home = await this.#resolveHome()
+    const existing = await kit.readDaemon(home)
     if (existing?.url && existing.token) {
       return existing
     }
@@ -1043,8 +1067,8 @@ export class OpenArtifactService {
           ...(this.#bundledRuntime.protocols ? { protocols: this.#bundledRuntime.protocols } : {}),
         }
       : undefined
-    return ensureDaemon({
-      home: this.#home,
+    return kit.ensureDaemon({
+      home,
       ...(runtime ? { runtime } : {}),
       ...(this.#daemonBin ? { bin: this.#daemonBin } : {}),
     })
@@ -1183,14 +1207,15 @@ export class OpenArtifactService {
     if (!this.#config.enabled) {
       return { types: [], artifacts: [], embedOrigins: [] }
     }
-    const daemon = await readDaemon(this.#home)
+    const [kit, protocol, home] = await Promise.all([loadHarnessKit(), loadProtocol(), this.#resolveHome()])
+    const daemon = await kit.readDaemon(home)
     if (!daemon) {
       return { types: [], artifacts: [], embedOrigins: this.getEmbedOrigins() }
     }
     try {
       const [listRes, typesRes] = await Promise.all([
-        this.#libraryJson(LIBRARY_ROUTES.artifacts, libraryArtifactsResponseSchema),
-        this.#libraryJson(LIBRARY_ROUTES.types, libraryTypesResponseSchema),
+        this.#libraryJson(protocol.LIBRARY_ROUTES.artifacts, libraryArtifactsResponseSchema),
+        this.#libraryJson(protocol.LIBRARY_ROUTES.types, libraryTypesResponseSchema),
       ])
       const artifacts = listRes.artifacts.map(a => this.#mapArtifactView(a))
       const types = typesRes.types
@@ -1207,7 +1232,8 @@ export class OpenArtifactService {
   }
 
   async getStatus(): Promise<OpenArtifactStatusResponse> {
-    const existing = await readDaemon(this.#home)
+    const kit = await loadHarnessKit()
+    const existing = await kit.readDaemon(await this.#resolveHome())
     const validExistingOrigin = existing?.url ? extractHttpOrigin(existing.url) : null
     const safeExistingUrl = validExistingOrigin !== null && existing?.url ? existing.url : null
     if (this.#config.enabled && this.#harness === null) {
@@ -1244,12 +1270,13 @@ export class OpenArtifactService {
       return null
     }
     const startIfStopped = options.startIfStopped ?? false
+    const [kit, protocol, home] = await Promise.all([loadHarnessKit(), loadProtocol(), this.#resolveHome()])
     if (!startIfStopped) {
-      const daemon = await readDaemon(this.#home)
+      const daemon = await kit.readDaemon(home)
       if (!daemon) return null
     }
     try {
-      const detail = await this.#libraryJson(LIBRARY_ROUTES.artifact, libraryArtifactViewSchema, {
+      const detail = await this.#libraryJson(protocol.LIBRARY_ROUTES.artifact, libraryArtifactViewSchema, {
         query: { id },
         startIfStopped,
       })
@@ -1262,14 +1289,22 @@ export class OpenArtifactService {
     }
   }
 
-  async openArtifact(id: string): Promise<OpenArtifactOpenResponse> {
+  async openArtifact(
+    id: string,
+    options?: { readonly roleCode?: string | undefined },
+  ): Promise<OpenArtifactOpenResponse> {
+    assertCollaborationCanvasExportAllowed({
+      operation: 'artifact.open',
+      roleCode: options?.roleCode,
+    }, this.#deploymentPolicy)
+    const protocol = await loadProtocol()
     const harness = await this.#ensureConnected(true)
     await this.#refreshEmbedOrigins(harness)
-    const opened = await this.#libraryJson(LIBRARY_ROUTES.open, libraryOpenResponseSchema, {
+    const opened = await this.#libraryJson(protocol.LIBRARY_ROUTES.open, libraryOpenResponseSchema, {
       body: { id, host: false },
       startIfStopped: true,
     })
-    const detail = await this.#libraryJson(LIBRARY_ROUTES.artifact, libraryArtifactViewSchema, {
+    const detail = await this.#libraryJson(protocol.LIBRARY_ROUTES.artifact, libraryArtifactViewSchema, {
       query: { id },
       startIfStopped: true,
     })
@@ -1293,8 +1328,10 @@ export class OpenArtifactService {
     id: string,
     patch: UpdateOpenArtifactMetadataRequest,
   ): Promise<OpenArtifactSummary> {
+    assertCollaborationCanvasWriteOutAllowed({ operation: 'artifact.update-metadata' }, this.#deploymentPolicy)
+    const protocol = await loadProtocol()
     await this.#ensureConnected(true)
-    const updated = await this.#libraryJson(LIBRARY_ROUTES.update, libraryArtifactViewSchema, {
+    const updated = await this.#libraryJson(protocol.LIBRARY_ROUTES.update, libraryArtifactViewSchema, {
       body: {
         id,
         ...(patch.title !== undefined ? { title: patch.title } : {}),
@@ -1306,19 +1343,30 @@ export class OpenArtifactService {
   }
 
   async deleteArtifact(id: string): Promise<{ deleted: true; id: string }> {
+    assertCollaborationCanvasWriteOutAllowed({ operation: 'artifact.delete' }, this.#deploymentPolicy)
+    const protocol = await loadProtocol()
     await this.#ensureConnected(true)
-    await this.#libraryJson(LIBRARY_ROUTES.delete, libraryDeleteResponseSchema, {
+    await this.#libraryJson(protocol.LIBRARY_ROUTES.delete, libraryDeleteResponseSchema, {
       body: { id },
       startIfStopped: true,
     })
     return { deleted: true, id }
   }
 
-  async fetchArtifactThumbnail(id: string, version?: string): Promise<{ bytes: Uint8Array; contentType: string } | null> {
+  async fetchArtifactThumbnail(
+    id: string,
+    version?: string,
+    options?: { readonly roleCode?: string | undefined },
+  ): Promise<{ bytes: Uint8Array; contentType: string } | null> {
+    assertCollaborationCanvasExportAllowed({
+      operation: 'artifact.thumbnail',
+      roleCode: options?.roleCode,
+    }, this.#deploymentPolicy)
     if (!this.#config.enabled) return null
+    const protocol = await loadProtocol()
     let resp: Response
     try {
-      resp = await this.#libraryRequest(LIBRARY_ROUTES.thumbnail, {
+      resp = await this.#libraryRequest(protocol.LIBRARY_ROUTES.thumbnail, {
         query: { id, v: version },
         startIfStopped: false,
       })
@@ -1360,10 +1408,13 @@ export class OpenArtifactService {
       if (existsSync(refDir)) dirs.push(refDir)
       dirs.push(this.#bundledRuntime.dir)
     }
-    const sharedRuntimeDir = join(this.#home, 'runtime')
-    if (existsSync(sharedRuntimeDir)) dirs.push(sharedRuntimeDir)
-    const installedTypesDir = join(this.#home, 'types')
-    if (existsSync(installedTypesDir)) dirs.push(installedTypesDir)
+    const resolvedHome = this.#resolvedHome
+    if (resolvedHome !== undefined) {
+      const sharedRuntimeDir = join(resolvedHome, 'runtime')
+      if (existsSync(sharedRuntimeDir)) dirs.push(sharedRuntimeDir)
+      const installedTypesDir = join(resolvedHome, 'types')
+      if (existsSync(installedTypesDir)) dirs.push(installedTypesDir)
+    }
     return dirs
   }
 
@@ -1511,6 +1562,11 @@ export class OpenArtifactService {
     owner: OpenArtifactOwnerScope | string,
   ): Promise<{ path: string; bytes: number; notifiedDaemon: boolean }> {
     const sessionId = typeof owner === 'string' ? owner : owner.sessionId
+    const roleCode = typeof owner === 'string' ? undefined : owner.roleCode
+    assertCollaborationCanvasWriteOutAllowed({
+      operation: 'artifact.write-file',
+      roleCode,
+    }, this.#deploymentPolicy)
     await this.#syncTrackedRootsForOwner(owner)
     const bytes = Buffer.byteLength(content, 'utf8')
     if (bytes > MAX_WORKSPACE_FILE_BYTES) {

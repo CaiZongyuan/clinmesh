@@ -278,7 +278,7 @@ describe('M5: Phase 1 End-to-End Data Governance Vertical Slice (DuckLake + SQL 
         allowedLocalRemoteRoots: [sharedRemoteRoot],
       },
       demoPassword: passwordA,
-      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn', 'voice', 'fhir-interop', 'lakehouse'],
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'lakehouse', 'remote-distribution'],
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
     })
@@ -488,6 +488,7 @@ describe('M5: Phase 1 End-to-End Data Governance Vertical Slice (DuckLake + SQL 
         allowedLocalRemoteRoots: [sharedRemoteRoot],
       },
       demoPassword: passwordB,
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'remote-distribution'],
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
     })
@@ -792,7 +793,7 @@ describe('M5: Phase 1 End-to-End Data Governance Vertical Slice (DuckLake + SQL 
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
       databasePath: join(dirA, 'hospital.sqlite'),
       demoPassword: passwordA,
-      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn', 'voice', 'fhir-interop', 'lakehouse'],
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'lakehouse', 'remote-distribution'],
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
     })
@@ -1194,7 +1195,7 @@ describe('M5: Phase 1 End-to-End Data Governance Vertical Slice (DuckLake + SQL 
           syncOnBoot: true,
         },
         demoPassword: `Test-${randomUUID()}-Aa1!`,
-        enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn', 'voice', 'fhir-interop', 'lakehouse'],
+        enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'lakehouse', 'remote-distribution'],
         migrationMode: 'apply',
         trustedOrigins: ['http://localhost'],
       }),
@@ -1221,7 +1222,7 @@ describe('M5: Phase 1 End-to-End Data Governance Vertical Slice (DuckLake + SQL 
         runtimeDataDir: join(dir, 'runtime-data'),
       },
       demoPassword: password,
-      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'drg-cn', 'voice', 'fhir-interop', 'lakehouse'],
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'lakehouse', 'remote-distribution'],
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
     })

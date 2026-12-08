@@ -58,11 +58,12 @@ export function ConsultationPage({
 }): React.JSX.Element {
   const [message, setMessage] = useState('')
   const voiceSettings = useVoiceSettings()
-  const { config: voiceConfig } = useVoiceConfig()
+  const { config: voiceConfig, policyDisabled: voicePolicyDisabled } = useVoiceConfig()
   const speech = useSpeechPlayback({
     ttsProvider: voiceConfig.ttsProvider,
     locale,
     resetKey: caseId,
+    policyDisabled: voicePolicyDisabled,
   })
 
   const lastTextTurn = consultation.turns.findLast(turn => turn.kind === 'text')
@@ -207,6 +208,7 @@ export function ConsultationPage({
             onFinalTranscript={handleVoiceTranscript}
             onInterruptSpeech={speech.interrupt}
             onSpeechStart={speech.interrupt}
+            policyDisabled={voicePolicyDisabled}
             speechError={speech.error}
             sttProvider={voiceConfig.sttProvider}
             ttsProvider={voiceConfig.ttsProvider}

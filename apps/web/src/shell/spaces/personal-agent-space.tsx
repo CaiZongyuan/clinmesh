@@ -24,20 +24,14 @@ import {
   DownloadIcon,
   ExternalLinkIcon,
   EyeIcon,
-  LayersIcon,
   LayoutGridIcon,
   ListIcon,
   MicroscopeIcon,
-  PinIcon,
-  PlayIcon,
   PlusIcon,
-  RefreshCwIcon,
   SearchIcon,
-  SettingsIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
   SparklesIcon,
-  SquareIcon,
   StethoscopeIcon,
   Trash2Icon,
 } from 'lucide-react'
@@ -57,18 +51,15 @@ import {
   listClinicianMemories,
   updateClinicianMemory,
 } from '../../features/assistant/index.ts'
-import {
-  deleteOpenArtifact,
-  formatOpenArtifactTypeLabel,
-  getOpenArtifactStatus,
-  OPEN_ARTIFACT_TYPE_CATALOG,
-  openArtifactThumbnailUrl,
-  startOpenArtifactDaemon,
-  stopOpenArtifactDaemon,
-  updateOpenArtifactMetadata,
-} from '../../features/assistant/index.ts'
-import { openArtifactTypeIcon } from '../../features/assistant/index.ts'
 import { useLlmSettings } from '../llm-settings-storage.ts'
+import {
+  CollaborationCanvasPersonalTabSlot,
+  useIsPluginEnabled,
+} from '../plugin-registry.tsx'
+import {
+  isDeploymentPolicyAllowedInMatrix,
+  useRuntimeCapabilities,
+} from '../runtime-capabilities.ts'
 import type { WorkspaceLocale } from '../workspace-i18n.ts'
 import { useChatHandoffStore } from './chat-handoff.ts'
 
@@ -135,8 +126,14 @@ export function PersonalAgentSpace({
   const zh = locale === 'zh-CN'
   const queryClient = useQueryClient()
   const llmSettings = useLlmSettings()
+  const canvasPluginEnabled = useIsPluginEnabled('collaboration-canvas')
   const setChatHandoff = useChatHandoffStore(s => s.setHandoff)
   const [tab, setTab] = useState<AgentTab>('profiles')
+  useEffect(() => {
+    if (!canvasPluginEnabled && tab === 'open-artifact') {
+      setTab('profiles')
+    }
+  }, [canvasPluginEnabled, tab])
   const [newMemoryText, setNewMemoryText] = useState('')
   const [artifactSearch, setArtifactSearch] = useState('')
   const [debouncedArtifactSearch, setDebouncedArtifactSearch] = useState('')
@@ -148,6 +145,12 @@ export function PersonalAgentSpace({
     title: string
   } | null>(null)
   const [exportingId, setExportingId] = useState<string | null>(null)
+  const [exportPolicyError, setExportPolicyError] = useState<string | null>(null)
+  const runtimeCapabilitiesQuery = useRuntimeCapabilities()
+  const localFileExportAllowed = isDeploymentPolicyAllowedInMatrix(
+    runtimeCapabilitiesQuery.data,
+    'local-file-export',
+  )
 
   useEffect(() => {
     const trimmed = artifactSearch.trim()
@@ -206,42 +209,6 @@ export function PersonalAgentSpace({
     enabled: tab === 'skills',
   })
 
-  const openArtifactStatusQuery = useQuery({
-    queryKey: ['open-artifact-status'],
-    queryFn: ({ signal }) => getOpenArtifactStatus(signal),
-    staleTime: 15_000,
-    retry: false,
-  })
-
-  const startOpenArtifactMutation = useMutation({
-    mutationFn: () => startOpenArtifactDaemon(),
-    onSuccess: (data) => {
-      queryClient.setQueryData(['open-artifact-status'], data)
-    },
-  })
-
-  const stopOpenArtifactMutation = useMutation({
-    mutationFn: () => stopOpenArtifactDaemon(),
-    onSuccess: (data) => {
-      queryClient.setQueryData(['open-artifact-status'], data)
-    },
-  })
-
-  const pinOpenArtifactMutation = useMutation({
-    mutationFn: ({ id, pinned }: { id: string; pinned: boolean }) =>
-      updateOpenArtifactMetadata(id, { pinned }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['open-artifact-status'] })
-    },
-  })
-
-  const deleteOpenArtifactMutation = useMutation({
-    mutationFn: (id: string) => deleteOpenArtifact(id),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['open-artifact-status'] })
-    },
-  })
-
   const createMemoryMutation = useMutation({
     mutationFn: (content: string) =>
       createClinicianMemory({ content, status: 'approved' }),
@@ -272,8 +239,6 @@ export function PersonalAgentSpace({
   const artifacts = artifactsQuery.data?.items ?? []
   const artifactTotal = artifactsQuery.data?.total ?? 0
   const capabilities = capabilitiesQuery.data ?? null
-  const oaStatus = openArtifactStatusQuery.data ?? null
-  const oaArtifacts = oaStatus?.artifacts ?? []
 
   const launchAgentInChat = (options: {
     draft?: string
@@ -309,6 +274,11 @@ export function PersonalAgentSpace({
   }
 
   const handleExportArtifactCard = async (item: ArtifactSummary) => {
+    if (!localFileExportAllowed) {
+      setExportPolicyError(zh ? '导出到本机文件已被部署策略关闭。' : 'Local file export is closed by deployment policy.')
+      return
+    }
+    setExportPolicyError(null)
     setExportingId(item.artifactId)
     try {
       const detail = await getArtifactDetail(item.artifactId)
@@ -348,11 +318,11 @@ export function PersonalAgentSpace({
             <ToggleGroupItem value="artifacts">
               {zh ? `我的产物 (${artifactTotal})` : `Artifacts (${artifactTotal})`}
             </ToggleGroupItem>
-            <ToggleGroupItem data-testid="agents-tab-open-artifact" value="open-artifact">
-              {zh
-                ? `协作画布${oaArtifacts.length > 0 ? ` (${oaArtifacts.length})` : ''}`
-                : `Canvas${oaArtifacts.length > 0 ? ` (${oaArtifacts.length})` : ''}`}
-            </ToggleGroupItem>
+            {canvasPluginEnabled ? (
+              <ToggleGroupItem data-testid="agents-tab-open-artifact" value="open-artifact">
+                {zh ? '协作画布' : 'Canvas'}
+              </ToggleGroupItem>
+            ) : null}
             <ToggleGroupItem value="memory">
               {zh ? `偏好记忆 (${memories.length})` : `Memory (${memories.length})`}
             </ToggleGroupItem>
@@ -602,6 +572,22 @@ export function PersonalAgentSpace({
                 </div>
               </div>
 
+              {(!localFileExportAllowed || exportPolicyError !== null) ? (
+                <Alert data-testid="personal-artifacts-export-policy-disabled-alert">
+                  <ShieldAlertIcon aria-hidden="true" />
+                  <AlertTitle>
+                    {zh ? '导出到本机文件已被部署策略关闭' : 'Local file export is closed by deployment policy'}
+                  </AlertTitle>
+                  <AlertDescription className="text-xs">
+                    {exportPolicyError ?? (
+                      zh
+                        ? '当前部署策略未向本岗位开放将临床产物导出到本机文件，卡片与表格中的导出按钮已禁用。'
+                        : 'Current deployment policy disallows exporting clinical artifacts to local files for this role; export actions are disabled.'
+                    )}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+
               {artifactsQuery.isError ? (
                 <Alert variant="destructive">
                   <CircleAlertIcon aria-hidden="true" />
@@ -686,10 +672,16 @@ export function PersonalAgentSpace({
                           </Button>
                           <div className="flex items-center gap-1">
                             <Button
-                              aria-label={zh ? `离线导出 ${item.title}` : `Export ${item.title}`}
-                              disabled={exportingId === item.artifactId}
+                              aria-label={localFileExportAllowed
+                                ? (zh ? `离线导出 ${item.title}` : `Export ${item.title}`)
+                                : (zh ? `导出到本机文件已被部署策略关闭：${item.title}` : `Local file export closed by deployment policy: ${item.title}`)}
+                              data-testid={`artifact-grid-export-btn-${item.artifactId}`}
+                              disabled={exportingId === item.artifactId || !localFileExportAllowed}
                               onClick={() => { void handleExportArtifactCard(item) }}
                               size="icon-xs"
+                              title={localFileExportAllowed
+                                ? undefined
+                                : (zh ? '导出到本机文件已被部署策略关闭' : 'Local file export is closed by deployment policy')}
                               type="button"
                               variant="ghost"
                             >
@@ -753,9 +745,13 @@ export function PersonalAgentSpace({
                                   {zh ? '预览' : 'Preview'}
                                 </Button>
                                 <Button
-                                  disabled={exportingId === item.artifactId}
+                                  data-testid={`artifact-table-export-btn-${item.artifactId}`}
+                                  disabled={exportingId === item.artifactId || !localFileExportAllowed}
                                   onClick={() => { void handleExportArtifactCard(item) }}
                                   size="xs"
+                                  title={localFileExportAllowed
+                                    ? undefined
+                                    : (zh ? '导出到本机文件已被部署策略关闭' : 'Local file export is closed by deployment policy')}
                                   type="button"
                                   variant="ghost"
                                 >
@@ -781,291 +777,8 @@ export function PersonalAgentSpace({
             </div>
           ) : null}
 
-          {tab === 'open-artifact' ? (
-            <div className="flex flex-col gap-5" data-testid="open-artifact-studio-panel">
-              {/* Canvas Status & Lifecycle Bar */}
-              <Card>
-                <CardHeader>
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="flex items-start gap-2.5">
-                      <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-info/10 text-info">
-                        <LayersIcon aria-hidden="true" className="size-4" />
-                      </span>
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <CardTitle className="text-sm">
-                            {zh ? '协作画布' : 'Canvas'}
-                          </CardTitle>
-                          <Badge
-                            variant={
-                              oaStatus?.daemonState === 'connected'
-                                ? 'default'
-                                : oaStatus?.daemonState === 'error'
-                                  ? 'destructive'
-                                  : 'secondary'
-                            }
-                          >
-                            {oaStatus?.daemonState === 'connected'
-                              ? (zh ? '运行中' : 'Running')
-                              : oaStatus?.daemonState === 'connecting'
-                                ? (zh ? '启动中…' : 'Starting…')
-                                : oaStatus?.daemonState === 'stopped'
-                                  ? (zh ? '已启用（未启动）' : 'Enabled (Stopped)')
-                                  : oaStatus?.daemonState === 'error'
-                                    ? (zh ? '服务异常' : 'Error')
-                                    : (zh ? '默认关闭' : 'Disabled')}
-                          </Badge>
-                        </div>
-                        <CardDescription className="mt-1 text-xs">
-                          {zh
-                            ? '支持演示文稿 (PPTX)、电子表格 (XLSX)、协同文档 (Word/PDF)、数据看板、无限白板等 9 种可在线编辑、批注与导出的交互文件。'
-                            : 'Create, edit, comment on, and export 9 interactive document types including Slides, Sheets, Docs, Dashboards, and Whiteboards.'}
-                        </CardDescription>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {oaStatus?.daemonState !== 'connected' ? (
-                        <Button
-                          data-testid="studio-enable-start"
-                          disabled={startOpenArtifactMutation.isPending || oaStatus?.runtimeAvailable === false}
-                          onClick={() => startOpenArtifactMutation.mutate()}
-                          size="xs"
-                          type="button"
-                        >
-                          <PlayIcon aria-hidden="true" className="size-3" />
-                          <span>{zh ? '启用并启动' : 'Enable & Start'}</span>
-                        </Button>
-                      ) : (
-                        <Button
-                          disabled={stopOpenArtifactMutation.isPending}
-                          onClick={() => stopOpenArtifactMutation.mutate()}
-                          size="xs"
-                          type="button"
-                          variant="outline"
-                        >
-                          <SquareIcon aria-hidden="true" className="size-3" />
-                          <span>{zh ? '停止服务' : 'Stop service'}</span>
-                        </Button>
-                      )}
-                      <Button
-                        disabled={openArtifactStatusQuery.isFetching}
-                        onClick={() => { void openArtifactStatusQuery.refetch() }}
-                        size="icon-xs"
-                        title={zh ? '刷新状态与文件列表' : 'Refresh status'}
-                        type="button"
-                        variant="ghost"
-                      >
-                        <RefreshCwIcon aria-hidden="true" className={openArtifactStatusQuery.isFetching ? 'size-3.5 animate-spin' : 'size-3.5'} />
-                      </Button>
-                      <Button
-                        onClick={() => onNavigate('/settings/developer/canvas')}
-                        size="xs"
-                        type="button"
-                        variant="outline"
-                      >
-                        <SettingsIcon aria-hidden="true" className="size-3" />
-                        <span>{zh ? '画布设置' : 'Settings'}</span>
-                      </Button>
-                    </div>
-                  </div>
-                </CardHeader>
-                {(startOpenArtifactMutation.isError || oaStatus?.daemonError) ? (
-                  <CardContent className="pt-0">
-                    <Alert variant="destructive">
-                      <CircleAlertIcon aria-hidden="true" />
-                      <AlertDescription className="text-xs">
-                        {startOpenArtifactMutation.error instanceof Error
-                          ? startOpenArtifactMutation.error.message
-                          : oaStatus?.daemonError}
-                      </AlertDescription>
-                    </Alert>
-                  </CardContent>
-                ) : null}
-              </Card>
-
-              {/* 9 Built-in Type Quick Launchers */}
-              <div className="flex flex-col gap-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-xs font-semibold text-foreground">
-                    {zh ? '9 种交互文档（在全屏聊天中创建并分屏实时编辑）' : '9 Interactive Document Types (Create & Edit in Chat)'}
-                  </h3>
-                  <span className="text-[11px] text-muted-foreground">
-                    {zh ? '仅个人空间可用 · 严禁写入真实患者隐私' : 'Personal space only · never enter real PHI'}
-                  </span>
-                </div>
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                  {OPEN_ARTIFACT_TYPE_CATALOG.map(typeItem => {
-                    const TypeIcon = openArtifactTypeIcon(typeItem.id)
-                    return (
-                      <Card
-                        className="flex flex-col justify-between transition-colors hover:border-info/40"
-                        data-testid={`oa-type-card-${typeItem.id}`}
-                        key={typeItem.id}
-                      >
-                        <CardHeader className="pb-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">
-                              <span className="flex size-7 items-center justify-center rounded-md border bg-info/10 text-info">
-                                <TypeIcon aria-hidden="true" className="size-3.5" />
-                              </span>
-                              <CardTitle className="text-xs font-semibold">
-                                {zh ? typeItem.zhLabel : typeItem.enLabel}
-                              </CardTitle>
-                            </div>
-                            <Badge className="h-4 px-1.5 font-mono text-[10px]" variant="outline">
-                              {typeItem.exportLabel}
-                            </Badge>
-                          </div>
-                        </CardHeader>
-                        <CardContent className="flex flex-1 flex-col gap-2.5 pt-0 text-[11px] text-muted-foreground">
-                          <p className="leading-relaxed">
-                            {zh ? typeItem.zhDescription : typeItem.enDescription}
-                          </p>
-                          <div className="mt-auto flex items-center justify-end pt-1">
-                            <Button
-                              onClick={() => {
-                                if (!oaStatus?.config.enabled) {
-                                  void startOpenArtifactMutation.mutateAsync().catch(() => undefined)
-                                }
-                                launchAgentInChat({
-                                  presentationEnabled: true,
-                                  draft: zh ? typeItem.zhPrompt : typeItem.enPrompt,
-                                })
-                              }}
-                              size="xs"
-                              type="button"
-                              variant="outline"
-                            >
-                              <PlusIcon aria-hidden="true" className="size-3" />
-                              <span>{zh ? '新建' : 'Create'}</span>
-                            </Button>
-                          </div>
-                        </CardContent>
-                      </Card>
-                    )
-                  })}
-                </div>
-              </div>
-
-              {/* Local Canvas File Library */}
-              <div className="flex flex-col gap-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-xs font-semibold text-foreground">
-                    {zh ? `本地画布文件 (${oaArtifacts.length})` : `Local Canvas Files (${oaArtifacts.length})`}
-                  </h3>
-                </div>
-                {!oaStatus?.config.enabled ? (
-                  <Card className="border-dashed">
-                    <CardContent className="flex flex-col items-center gap-2 py-8 text-center text-xs text-muted-foreground">
-                      <p>
-                        {zh
-                          ? '协作画布当前默认关闭，点击上方「启用并启动」后即可查看本机已创建的演示文稿、表格、文档与白板文件。'
-                          : 'Canvas is disabled by default. Click "Enable & Start" above to browse local slides, sheets, docs, and whiteboards.'}
-                      </p>
-                    </CardContent>
-                  </Card>
-                ) : oaArtifacts.length === 0 ? (
-                  <Card className="border-dashed">
-                    <CardContent className="flex flex-col items-center gap-2 py-8 text-center text-xs text-muted-foreground">
-                      <p>
-                        {zh
-                          ? '尚无协作画布文件。选择上方任意类型卡即可在全屏聊天中创建并实时编辑。'
-                          : 'No Canvas files yet. Pick any type card above to create one in Chat.'}
-                      </p>
-                    </CardContent>
-                  </Card>
-                ) : (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                    {oaArtifacts.map(item => {
-                      const ItemIcon = openArtifactTypeIcon(item.type)
-                      return (
-                        <Card className="flex flex-col overflow-hidden" key={item.id}>
-                          <div className="relative flex aspect-[2/1] w-full items-center justify-center overflow-hidden border-b bg-muted/40">
-                            {item.hasThumbnail ? (
-                              <img
-                                alt={item.title}
-                                className="size-full object-cover"
-                                src={openArtifactThumbnailUrl(item.id, item.thumbnailStamp)}
-                              />
-                            ) : (
-                              <span className="flex size-10 items-center justify-center rounded-lg border bg-background text-info">
-                                <ItemIcon aria-hidden="true" className="size-5" />
-                              </span>
-                            )}
-                            <Badge className="absolute top-2 right-2 bg-background/90 text-[10px]" variant="outline">
-                              {formatOpenArtifactTypeLabel(item.type, zh)}
-                            </Badge>
-                          </div>
-                          <CardContent className="flex flex-1 flex-col gap-2 p-3">
-                            <div className="flex items-start justify-between gap-2">
-                              <span className="line-clamp-2 text-xs font-semibold text-foreground">
-                                {item.title}
-                              </span>
-                              {item.pinned ? (
-                                <Badge className="h-4 shrink-0 px-1 text-[10px]" variant="secondary">
-                                  {zh ? '置顶' : 'Pinned'}
-                                </Badge>
-                              ) : null}
-                            </div>
-                            <div className="text-[11px] text-muted-foreground">
-                              {item.updatedAt ? formatRelativeTime(item.updatedAt, zh) : ''}
-                            </div>
-                            <div className="mt-auto flex items-center justify-between gap-1 border-t pt-2">
-                              <div className="flex items-center gap-1">
-                                <Button
-                                  aria-label={item.pinned ? (zh ? '取消置顶' : 'Unpin') : (zh ? '置顶' : 'Pin')}
-                                  disabled={pinOpenArtifactMutation.isPending}
-                                  onClick={() => pinOpenArtifactMutation.mutate({ id: item.id, pinned: !item.pinned })}
-                                  size="icon-xs"
-                                  type="button"
-                                  variant={item.pinned ? 'secondary' : 'ghost'}
-                                >
-                                  <PinIcon aria-hidden="true" className="size-3" />
-                                </Button>
-                                <Button
-                                  aria-label={zh ? `删除 ${item.title}` : `Delete ${item.title}`}
-                                  disabled={deleteOpenArtifactMutation.isPending}
-                                  onClick={() => deleteOpenArtifactMutation.mutate(item.id)}
-                                  size="icon-xs"
-                                  type="button"
-                                  variant="ghost"
-                                >
-                                  <Trash2Icon aria-hidden="true" className="size-3" />
-                                </Button>
-                              </div>
-                              <Button
-                                onClick={() => {
-                                  setChatHandoff({
-                                    sessionId: item.sessionId,
-                                    draft: null,
-                                    presentationEnabled: true,
-                                    openArtifactTarget: {
-                                      artifactId: item.id,
-                                      url: item.url,
-                                      viewUrl: item.viewUrl,
-                                      title: item.title,
-                                      artifactType: item.type,
-                                    },
-                                  })
-                                  onNavigate('/chat')
-                                }}
-                                size="xs"
-                                type="button"
-                                variant="outline"
-                              >
-                                <ExternalLinkIcon aria-hidden="true" className="size-3" />
-                                <span>{zh ? '在聊天中编辑' : 'Edit in Chat'}</span>
-                              </Button>
-                            </div>
-                          </CardContent>
-                        </Card>
-                      )
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
+          {tab === 'open-artifact' && canvasPluginEnabled ? (
+            <CollaborationCanvasPersonalTabSlot locale={locale} onNavigate={onNavigate} />
           ) : null}
 
           {tab === 'memory' ? (

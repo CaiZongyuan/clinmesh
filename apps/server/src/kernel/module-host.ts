@@ -8,6 +8,17 @@ import { apiErrorBody } from '../http/http-helpers.ts'
 import type { BusinessClock } from './business-clock.ts'
 import { registerUnconnectedCapabilityPortDefaults } from './capability-ports.ts'
 import {
+  CredentialStoreError,
+  SERVER_CREDENTIAL_STORE_PORT,
+  type ServerCredentialStorePort,
+} from './credential-store.ts'
+import {
+  DEPLOYMENT_POLICY_PORT,
+  DeploymentPolicyService,
+  type DeploymentPolicyGuard,
+  type MutableDeploymentPolicyGuard,
+} from './deployment-policy.ts'
+import {
   OutboxHandlerRegistry,
   type OutboxHandler,
 } from './outbox-dispatcher.ts'
@@ -20,16 +31,25 @@ import {
   CLINMESH_MODULE_CATALOG,
   CLINMESH_MODULE_CATALOG_BY_ID,
   CLINMESH_MODULE_IDS,
+  DEFAULT_ENABLED_MODULE_IDS,
+  FULL_HOSPITAL_DEFAULT_OPTIONAL_MODULE_IDS,
   MODULE_LAYER_MAP,
+  NON_OPTIONAL_MODULE_IDS,
+  OPTIONAL_PLUGIN_MODULE_IDS,
+  SPECIALIST_LITE_DEFAULT_OPTIONAL_MODULE_IDS,
   clinMeshModuleIdSchema,
   getClinMeshModuleCatalogEntry,
+  getPresetDefaultEnabledModuleIds,
   isClinMeshModuleId,
+  isOptionalPluginModuleId,
+  type AssemblyPresetId,
   type ClinMeshModuleCatalogEntry,
   type ClinMeshModuleCatalogItem,
   type ClinMeshModuleId,
   type ModuleLayer,
   type ModuleTier,
   type ModuleWorld,
+  type OptionalPluginModuleId,
 } from './module-catalog.ts'
 import {
   WorldModeBootError,
@@ -39,6 +59,7 @@ import {
   type BootRollbackRecord,
   type CapabilityBindings,
   type CapabilityScope,
+  type DeploymentPolicyKey,
   type PaymentGatePolicy,
   type RuntimeAssemblyProfile,
   type RuntimeAssemblyProfileV1,
@@ -58,16 +79,25 @@ export {
   CLINMESH_MODULE_CATALOG,
   CLINMESH_MODULE_CATALOG_BY_ID,
   CLINMESH_MODULE_IDS,
+  DEFAULT_ENABLED_MODULE_IDS,
+  FULL_HOSPITAL_DEFAULT_OPTIONAL_MODULE_IDS,
   MODULE_LAYER_MAP,
+  NON_OPTIONAL_MODULE_IDS,
+  OPTIONAL_PLUGIN_MODULE_IDS,
+  SPECIALIST_LITE_DEFAULT_OPTIONAL_MODULE_IDS,
   clinMeshModuleIdSchema,
   getClinMeshModuleCatalogEntry,
+  getPresetDefaultEnabledModuleIds,
   isClinMeshModuleId,
+  isOptionalPluginModuleId,
+  type AssemblyPresetId,
   type ClinMeshModuleCatalogEntry,
   type ClinMeshModuleCatalogItem,
   type ClinMeshModuleId,
   type ModuleLayer,
   type ModuleTier,
   type ModuleWorld,
+  type OptionalPluginModuleId,
 }
 
 export interface ModuleHealthStatus {
@@ -91,6 +121,8 @@ export interface DisabledModuleRouteGuard {
 
 export interface ModuleKernelServices {
   readonly businessClock?: BusinessClock
+  readonly deploymentPolicy?: MutableDeploymentPolicyGuard
+  readonly credentials?: ServerCredentialStorePort
   readonly inTransactionHooks?: InTransactionHookRegistry
   readonly commands?: CommandExecutor
   readonly unitOfWork?: UnitOfWork
@@ -109,6 +141,8 @@ export interface ModuleRegistrationContext {
   readonly outbox: OutboxHandlerRegistry
   readonly unitOfWork?: UnitOfWork
   readonly businessClock?: BusinessClock
+  readonly deploymentPolicy?: MutableDeploymentPolicyGuard
+  readonly credentials?: ServerCredentialStorePort
   readonly inTransactionHooks?: InTransactionHookRegistry
   readonly commands?: CommandExecutor
   readonly fhir?: FhirRepository
@@ -128,6 +162,8 @@ export interface ModuleLinkContext {
   readonly outbox: OutboxHandlerRegistry
   readonly unitOfWork?: UnitOfWork
   readonly businessClock?: BusinessClock
+  readonly deploymentPolicy?: MutableDeploymentPolicyGuard
+  readonly credentials?: ServerCredentialStorePort
   readonly inTransactionHooks?: InTransactionHookRegistry
   readonly commands?: CommandExecutor
   readonly fhir?: FhirRepository
@@ -148,6 +184,8 @@ export interface ModuleStartContext {
   readonly outbox: OutboxHandlerRegistry
   readonly unitOfWork?: UnitOfWork
   readonly businessClock?: BusinessClock
+  readonly deploymentPolicy?: MutableDeploymentPolicyGuard
+  readonly credentials?: ServerCredentialStorePort
   readonly inTransactionHooks?: InTransactionHookRegistry
   readonly commands?: CommandExecutor
   readonly fhir?: FhirRepository
@@ -394,6 +432,7 @@ export class ModuleGraphError extends Error {
 
 export type ModuleLoaderErrorCode =
   | 'MODULE_NOT_WHITELISTED'
+  | 'PLUGIN_NOT_INSTALLED'
   | 'INVALID_MODULE_ID'
   | 'MODULE_ID_MISMATCH'
   | 'MODULE_TIER_INVALID'
@@ -430,21 +469,39 @@ export class FatalModuleConfigurationError extends Error {
 
 export type OptionalModuleLoaderFn = () => Promise<ModuleDefinition>
 
+export interface OptionalModuleLoaderRegistration {
+  readonly load: OptionalModuleLoaderFn
+  readonly isInstalled?: (() => boolean) | undefined
+}
+
+export type OptionalModuleLoaderEntry =
+  | readonly [ClinMeshModuleId, OptionalModuleLoaderFn]
+  | readonly [ClinMeshModuleId, OptionalModuleLoaderRegistration]
+
 /**
  * Static whitelist loader for lazy dynamic `import()` of heavy optional modules
- * (`drg-cn`, `voice`, `lakehouse`, `agent-mirage`, etc.). Never scans arbitrary
- * filesystem directories or loads unknown plugin paths.
+ * (`drg-cn`, `remote-distribution`, `voice`, `fhir-interop`, `collaboration-canvas`,
+ * `imaging-viewer`, `lakehouse`, `agent-mirage`). Never scans arbitrary filesystem
+ * directories or loads unknown plugin paths.
  */
 export class OptionalModuleLoader {
-  readonly #loaders = new Map<ClinMeshModuleId, OptionalModuleLoaderFn>()
+  readonly #loaders = new Map<ClinMeshModuleId, OptionalModuleLoaderRegistration>()
 
-  constructor(entries: ReadonlyArray<readonly [ClinMeshModuleId, OptionalModuleLoaderFn]> = []) {
-    for (const [id, loader] of entries) {
-      this.register(id, loader)
+  constructor(entries: ReadonlyArray<OptionalModuleLoaderEntry> = []) {
+    for (const [id, entry] of entries) {
+      if (typeof entry === 'function') {
+        this.register(id, entry)
+      } else {
+        this.register(id, entry.load, { isInstalled: entry.isInstalled })
+      }
     }
   }
 
-  register(id: ClinMeshModuleId, loader: OptionalModuleLoaderFn): void {
+  register(
+    id: ClinMeshModuleId,
+    loader: OptionalModuleLoaderFn,
+    options?: { readonly isInstalled?: (() => boolean) | undefined },
+  ): void {
     if (!isClinMeshModuleId(id)) {
       throw new ModuleLoaderError(
         'INVALID_MODULE_ID',
@@ -452,11 +509,21 @@ export class OptionalModuleLoader {
         `Cannot register unknown module id "${String(id)}" in OptionalModuleLoader`,
       )
     }
-    this.#loaders.set(id, loader)
+    this.#loaders.set(id, {
+      load: loader,
+      ...(options?.isInstalled === undefined ? {} : { isInstalled: options.isInstalled }),
+    })
   }
 
   has(id: string): boolean {
     return isClinMeshModuleId(id) && this.#loaders.has(id)
+  }
+
+  isInstalled(id: string): boolean {
+    if (!isClinMeshModuleId(id)) return false
+    const entry = this.#loaders.get(id)
+    if (entry === undefined) return false
+    return entry.isInstalled === undefined ? true : entry.isInstalled()
   }
 
   listWhitelisted(): ClinMeshModuleId[] {
@@ -471,15 +538,22 @@ export class OptionalModuleLoader {
         `Unknown module id "${String(id)}"`,
       )
     }
-    const loader = this.#loaders.get(id)
-    if (loader === undefined) {
+    const entry = this.#loaders.get(id)
+    if (entry === undefined) {
       throw new ModuleLoaderError(
         'MODULE_NOT_WHITELISTED',
         id,
         `Optional module "${id}" is not registered in the static whitelist loader`,
       )
     }
-    const definition = await loader()
+    if (entry.isInstalled !== undefined && !entry.isInstalled()) {
+      throw new ModuleLoaderError(
+        'PLUGIN_NOT_INSTALLED',
+        id,
+        `Optional plugin "${id}" is not installed on this server`,
+      )
+    }
+    const definition = await entry.load()
     if (definition.id !== id) {
       throw new ModuleLoaderError(
         'MODULE_ID_MISMATCH',
@@ -931,7 +1005,6 @@ const DISABLED_DOMAIN_EXTRA_PREFIXES: Readonly<Partial<Record<ClinMeshModuleId, 
     '/api/model-usage/*',
     '/api/artifacts',
     '/api/artifacts/*',
-    '/api/open-artifact/*',
     '/api/his/v1/evaluation/*',
   ],
   diagnostics: [
@@ -959,6 +1032,10 @@ export function mountDisabledModuleRouteGuards(
     if (bootedSet.has(mod.id)) continue
     for (const prefix of mod.disabledRoutePrefixes) {
       targetApp.all(prefix, context => disabledModuleResponse(context, mod.id, mod.tier))
+      if (!prefix.endsWith('/*')) {
+        const wildcard = `${prefix.replace(/\/+$/, '')}/*`
+        targetApp.all(wildcard, context => disabledModuleResponse(context, mod.id, mod.tier))
+      }
       mounted.push({ moduleId: mod.id, prefix })
     }
     for (const extraPrefix of DISABLED_DOMAIN_EXTRA_PREFIXES[mod.id] ?? []) {
@@ -1014,6 +1091,8 @@ export interface ModuleHostBootOptions {
   readonly worldMode?: ModuleWorld
   readonly unitOfWork?: UnitOfWork
   readonly businessClock?: BusinessClock
+  readonly deploymentPolicy?: MutableDeploymentPolicyGuard
+  readonly credentials?: ServerCredentialStorePort
   readonly inTransactionHooks?: InTransactionHookRegistry
   readonly commands?: CommandExecutor
   readonly fhir?: FhirRepository
@@ -1336,6 +1415,7 @@ function pruneUnsatisfiedModules(
 function buildKernelServices(
   options: ModuleHostBootOptions,
   outbox: OutboxHandlerRegistry,
+  resolvedDeploymentPolicy: MutableDeploymentPolicyGuard,
 ): ModuleKernelServices {
   const unitOfWork = options.unitOfWork
   const commands = options.commands ?? unitOfWork?.commands
@@ -1371,6 +1451,8 @@ function buildKernelServices(
 
   return Object.freeze({
     ...(businessClock === undefined ? {} : { businessClock }),
+    deploymentPolicy: resolvedDeploymentPolicy,
+    ...(options.credentials === undefined ? {} : { credentials: options.credentials }),
     ...(inTransactionHooks === undefined ? {} : { inTransactionHooks }),
     ...(commands === undefined ? {} : { commands }),
     ...(unitOfWork === undefined ? {} : { unitOfWork }),
@@ -1505,6 +1587,7 @@ export class ModuleHost {
             allowOptionalRollback
             && !(error instanceof ModuleGraphError)
             && !(error instanceof FatalModuleConfigurationError)
+            && !(error instanceof ModuleLoaderError && error.code === 'PLUGIN_NOT_INSTALLED')
           ) {
             throw new OptionalModuleBootFailure(id, formatErrorReason(error), error)
           }
@@ -1524,6 +1607,18 @@ export class ModuleHost {
       allowOptionalRollback: boolean,
     ): Promise<BootAttemptResult> => {
       const ports = new PortRegistry()
+      const resolvedDeploymentPolicy = options.deploymentPolicy ?? new DeploymentPolicyService({
+        worldMode,
+        initialPolicy: baseProfile.deploymentPolicy,
+      })
+      ports.register(DEPLOYMENT_POLICY_PORT, resolvedDeploymentPolicy, {
+        providerModuleId: 'kernel',
+      })
+      if (options.credentials !== undefined) {
+        ports.register(SERVER_CREDENTIAL_STORE_PORT, options.credentials, {
+          providerModuleId: 'kernel',
+        })
+      }
       if (options.externalPorts !== undefined) {
         for (const externalPort of options.externalPorts) {
           ports.register(externalPort.token, externalPort.value, {
@@ -1537,7 +1632,7 @@ export class ModuleHost {
           outbox.registerExternalRouteHandler(key, handler)
         }
       }
-      const kernel = buildKernelServices(options, outbox)
+      const kernel = buildKernelServices(options, outbox, resolvedDeploymentPolicy)
       const hookDisposers: Array<() => void> = []
       const declaredHookModuleIds: ClinMeshModuleId[] = []
       const routes: RouteMount[] = []
@@ -1551,6 +1646,8 @@ export class ModuleHost {
       const sharedKernelProps = {
         ...(kernel.unitOfWork === undefined ? {} : { unitOfWork: kernel.unitOfWork }),
         ...(kernel.businessClock === undefined ? {} : { businessClock: kernel.businessClock }),
+        ...(kernel.deploymentPolicy === undefined ? {} : { deploymentPolicy: kernel.deploymentPolicy }),
+        ...(kernel.credentials === undefined ? {} : { credentials: kernel.credentials }),
         ...(kernel.inTransactionHooks === undefined ? {} : { inTransactionHooks: kernel.inTransactionHooks }),
         ...(kernel.commands === undefined ? {} : { commands: kernel.commands }),
         ...(kernel.fhir === undefined ? {} : { fhir: kernel.fhir }),
@@ -2010,6 +2107,7 @@ export class ModuleHost {
         enabledModules: bootedIds,
         paymentGatePolicy: baseProfile.paymentGatePolicy,
         capabilityBindings: baseProfile.capabilityBindings,
+        ...(baseProfile.deploymentPolicy === undefined ? {} : { deploymentPolicy: baseProfile.deploymentPolicy }),
         activatedPacks: baseProfile.activatedPacks,
         lastKnownGood: {
           enabledModules: bootedIds,
@@ -2042,6 +2140,7 @@ export class ModuleHost {
         enabledModules: fallbackBootedIds,
         paymentGatePolicy: baseProfile.paymentGatePolicy,
         capabilityBindings: baseProfile.capabilityBindings,
+        ...(baseProfile.deploymentPolicy === undefined ? {} : { deploymentPolicy: baseProfile.deploymentPolicy }),
         activatedPacks: baseProfile.activatedPacks,
         ...(baseProfile.lastKnownGood === undefined ? {} : { lastKnownGood: baseProfile.lastKnownGood }),
         lastBootRollback: rollbackRecord,
@@ -2232,5 +2331,38 @@ export class ModuleHost {
     if (errors.length > 1) {
       throw new AggregateError(errors, `ModuleHost shutdown encountered ${errors.length} errors`)
     }
+  }
+}
+
+export interface LiveModuleCredentialReadinessOptions {
+  readonly moduleId: ClinMeshModuleId
+  readonly featureName: string
+  readonly policyKey: DeploymentPolicyKey
+  readonly startContext: ModuleStartContext
+  readonly credentials?: ServerCredentialStorePort | undefined
+  readonly deploymentPolicy?: DeploymentPolicyGuard | undefined
+}
+
+/**
+ * `live` 模式下需解密服务端凭据的模块启动前守卫：对应策略已启用或凭据文件已存在时，
+ * 验证主密钥已配置且可解密全部条目，否则抛出 `FatalModuleConfigurationError` 阻断启动。
+ */
+export function assertLiveModuleCredentialsReady(options: LiveModuleCredentialReadinessOptions): void {
+  const credentials = options.credentials ?? options.startContext.credentials
+  const policy = options.deploymentPolicy ?? options.startContext.deploymentPolicy
+  if (
+    options.startContext.worldMode !== 'live'
+    || credentials === undefined
+    || (policy?.isAllowed(options.policyKey) !== true && !credentials.exists())
+  ) {
+    return
+  }
+  try {
+    credentials.assertReadyForDecryption(options.featureName)
+  } catch (error) {
+    if (error instanceof CredentialStoreError) {
+      throw new FatalModuleConfigurationError(options.moduleId, error.message, { cause: error })
+    }
+    throw error
   }
 }

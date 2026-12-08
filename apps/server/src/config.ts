@@ -9,6 +9,7 @@ import type { GuidelineDeploymentPolicy } from './modules/cds/index.ts'
 import type { ReferenceDatabaseVerifyMode } from './infrastructure/sqlite/reference-database.ts'
 import { isInMemorySqlitePath } from './infrastructure/sqlite/database.ts'
 import { parseAllowPrivateHostsEnv } from './infrastructure/agents/byok-ssrf-guard.ts'
+import { parseOnPremLlmEndpointsEnv } from './kernel/deployment-policy.ts'
 import {
   DEFAULT_VOICE_RATE_LIMIT_CONFIG,
   type VoiceRateLimitConfig,
@@ -49,6 +50,9 @@ const serverEnvironmentSchema = z.object({
     .refine(value => Number(value) >= 100 && Number(value) <= 10 * 60 * 1_000)
     .optional(),
   CLINMESH_AUTH_SECRET: z.string().min(32),
+  CLINMESH_CREDENTIAL_MASTER_KEY: z.string().min(32).optional(),
+  CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS: z.string().min(32).optional(),
+  CLINMESH_CREDENTIALS_PATH: z.string().trim().min(1).optional(),
   CLINMESH_CURSOR_SECRET: z.string().min(32),
   CLINMESH_DATABASE_PATH: z.string().trim().min(1).refine(
     value => !isInMemorySqlitePath(value),
@@ -68,6 +72,7 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_PATHOLOGY_CATALOG_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_LOCAL_CLI_PROVIDERS: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
   CLINMESH_LLM_ALLOW_PRIVATE_HOSTS: z.string().trim().optional(),
+  CLINMESH_ON_PREM_LLM_ENDPOINTS: z.string().trim().optional(),
   CLINMESH_PORT: z.string()
     .regex(/^\d+$/)
     .default('51868')
@@ -186,6 +191,9 @@ export interface ServerConfig {
   }
   authBaseUrl: string
   authSecret: string
+  credentialMasterKey?: string
+  credentialMasterKeyPrevious?: string
+  credentialsPath?: string
   cursorSecret: string
   databasePath: string
   guidelineDatabasePath: string
@@ -202,6 +210,7 @@ export interface ServerConfig {
   pathologyCatalogDirectory: string
   localCliProvidersEnabled: boolean
   llmAllowPrivateHosts: string[]
+  onPremLlmEndpoints: string[]
   port: number
   referenceDatabasePath?: string
   referenceReleaseId?: string
@@ -272,6 +281,7 @@ export function readServerEnvironment(
   const fromFile: NodeJS.ProcessEnv = parseEnv(readFileSync(environmentFile, 'utf8'))
   const environmentDirectory = dirname(environmentFile)
   for (const name of [
+    'CLINMESH_CREDENTIALS_PATH',
     'CLINMESH_DATABASE_PATH',
     'CLINMESH_DRG_RULES_DIRECTORY',
     'CLINMESH_DRG_RULES_REVIEW_PATH',
@@ -356,6 +366,9 @@ export function readServerConfig(
         }),
     authBaseUrl,
     authSecret: parsed.CLINMESH_AUTH_SECRET,
+    ...(parsed.CLINMESH_CREDENTIAL_MASTER_KEY === undefined ? {} : { credentialMasterKey: parsed.CLINMESH_CREDENTIAL_MASTER_KEY }),
+    ...(parsed.CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS === undefined ? {} : { credentialMasterKeyPrevious: parsed.CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS }),
+    ...(parsed.CLINMESH_CREDENTIALS_PATH === undefined ? {} : { credentialsPath: parsed.CLINMESH_CREDENTIALS_PATH }),
     cursorSecret: parsed.CLINMESH_CURSOR_SECRET,
     databasePath: parsed.CLINMESH_DATABASE_PATH,
     guidelineDatabasePath: parsed.CLINMESH_GUIDELINE_DATABASE_PATH ?? defaultGuidelineDatabasePath,
@@ -374,6 +387,7 @@ export function readServerConfig(
     pathologyCatalogDirectory: parsed.CLINMESH_PATHOLOGY_CATALOG_DIRECTORY ?? defaultPathologyCatalogDirectory,
     localCliProvidersEnabled: parsed.CLINMESH_LOCAL_CLI_PROVIDERS,
     llmAllowPrivateHosts: parseAllowPrivateHostsEnv(parsed.CLINMESH_LLM_ALLOW_PRIVATE_HOSTS),
+    onPremLlmEndpoints: parseOnPremLlmEndpointsEnv(parsed.CLINMESH_ON_PREM_LLM_ENDPOINTS),
     port: parsed.CLINMESH_PORT,
     ...(parsed.CLINMESH_REFERENCE_DATABASE_PATH === undefined
       ? {}

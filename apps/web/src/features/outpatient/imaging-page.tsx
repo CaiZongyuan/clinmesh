@@ -27,7 +27,11 @@ import {
   runWithAdministratorRole,
   sessionQueryKey,
 } from '../../shell/api-client.ts'
-import { ImagingViewer, type ImagingViewerSource } from '../diagnostics/index.ts'
+import {
+  ImagingViewerSlot,
+  useIsPluginEnabled,
+  type ImagingViewerSource,
+} from '../../shell/plugin-registry.tsx'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { DoctorDraftEditorScope, DoctorDraftField as Field, useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
@@ -195,9 +199,10 @@ function ImagingRequestItem({ actions, active, locale, readOnly: _readOnly, requ
   selectedReportId?: string | undefined
 }) {
   const zh = locale === 'zh-CN'
+  const imagingViewerEnabled = useIsPluginEnabled('imaging-viewer')
   const { onChanged, onInsertSummary, view } = actions
   const [summaryInsertion, setSummaryInsertion] = useState<ImagingSummaryInsertion>()
-  const viewerOpen = active && view.isOpen(request.id)
+  const viewerOpen = imagingViewerEnabled && active && view.isOpen(request.id)
   const diagnosticReportId = request.report?.diagnosticReportId
   const studyId = request.report?.studyId
   const study = useQuery({
@@ -233,9 +238,11 @@ function ImagingRequestItem({ actions, active, locale, readOnly: _readOnly, requ
         <>
           <ReportText locale={locale} report={request.report} />
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <Button onClick={() => view.setOpen(request.id, !viewerOpen)} size="sm" variant="outline">
-              {viewerOpen ? (zh ? '收起影像' : 'Hide images') : (zh ? '打开影像' : 'Open images')}
-            </Button>
+            {imagingViewerEnabled ? (
+              <Button onClick={() => view.setOpen(request.id, !viewerOpen)} size="sm" variant="outline">
+                {viewerOpen ? (zh ? '收起影像' : 'Hide images') : (zh ? '打开影像' : 'Open images')}
+              </Button>
+            ) : null}
             {onInsertSummary === undefined ? null : (
               <Button onClick={() => setSummaryInsertion(onInsertSummary(request, request.report!))} size="sm" variant="outline">
                 {zh ? '摘要插入病历' : 'Insert summary into record'}
@@ -264,7 +271,7 @@ function ImagingRequestItem({ actions, active, locale, readOnly: _readOnly, requ
             </Alert>
           ) : (
             <div className="mt-2">
-              <ImagingViewer key={studyId} locale={locale} onFrameShown={handleFrameShown} source={source} />
+              <ImagingViewerSlot key={studyId} locale={locale} onFrameShown={handleFrameShown} source={source} />
             </div>
           )}
           {request.previousReports.length === 0 ? null : (

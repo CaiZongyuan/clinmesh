@@ -22,7 +22,11 @@ import {
   isTrustedEmbedUrl,
 } from './open-artifact-api.ts'
 import { openArtifactTypeIcon } from './open-artifact-card.tsx'
-import { useArtifactPanelWidth } from './artifact-panel.tsx'
+import { useArtifactPanelWidth } from '../../features/assistant/index.ts'
+import {
+  isDeploymentPolicyAllowedInMatrix,
+  useRuntimeCapabilities,
+} from '../../shell/runtime-capabilities.ts'
 
 export interface OpenArtifactFrameProps {
   artifactId: string
@@ -73,6 +77,8 @@ export function OpenArtifactFrame({
   const [pendingUnsavedAction, setPendingUnsavedAction] = useState<'close' | 'refresh' | null>(null)
   const [frameError, setFrameError] = useState<string | null>(null)
   const [refreshNonce, setRefreshNonce] = useState(0)
+  const capabilitiesQuery = useRuntimeCapabilities()
+  const localFileExportAllowed = isDeploymentPolicyAllowedInMatrix(capabilitiesQuery.data, 'local-file-export')
 
   const trusted = isTrustedEmbedUrl(viewUrl, embedOrigins)
   const Icon = openArtifactTypeIcon(resolvedType)
@@ -145,7 +151,7 @@ export function OpenArtifactFrame({
       url: viewUrl,
       harness: OPEN_ARTIFACT_HARNESS_NAME,
       agentName: agentNameRef.current,
-      toolbar: true,
+      toolbar: localFileExportAllowed,
       switcher: true,
       theme: { scheme: readHostColorScheme() },
       onReady: (info) => {
@@ -191,7 +197,7 @@ export function OpenArtifactFrame({
       view.destroy()
       embeddedRef.current = null
     }
-  }, [artifactId, refreshNonce, trusted, viewUrl])
+  }, [artifactId, localFileExportAllowed, refreshNonce, trusted, viewUrl])
 
   return (
     <aside
@@ -282,10 +288,19 @@ export function OpenArtifactFrame({
             ) : null}
             {trusted ? (
               <Button
-                aria-label={zh ? '在新标签页打开' : 'Open in new tab'}
-                onClick={() => window.open(viewUrl, '_blank', 'noopener,noreferrer')}
+                aria-label={localFileExportAllowed
+                  ? (zh ? '在新标签页打开' : 'Open in new tab')
+                  : (zh ? '导出到本机文件已被部署策略关闭' : 'Local file export is closed by deployment policy')}
+                data-testid="open-artifact-open-external-btn"
+                disabled={!localFileExportAllowed}
+                onClick={() => {
+                  if (!localFileExportAllowed) return
+                  window.open(viewUrl, '_blank', 'noopener,noreferrer')
+                }}
                 size="icon-xs"
-                title={zh ? '在新标签页打开' : 'Open in new tab'}
+                title={localFileExportAllowed
+                  ? (zh ? '在新标签页打开' : 'Open in new tab')
+                  : (zh ? '导出到本机文件已被部署策略关闭' : 'Local file export is closed by deployment policy')}
                 type="button"
                 variant="ghost"
               >
@@ -331,6 +346,19 @@ export function OpenArtifactFrame({
                   : (zh ? '仍然关闭' : 'Close anyway')}
               </Button>
             </div>
+          </div>
+        ) : null}
+
+        {!localFileExportAllowed ? (
+          <div className="border-b px-3 py-2">
+            <Alert data-testid="open-artifact-export-policy-banner">
+              <ShieldAlertIcon aria-hidden="true" />
+              <AlertDescription className="text-xs">
+                {zh
+                  ? '导出到本机文件已被部署策略关闭，已禁灰新标签页与画布导出入口。'
+                  : 'Local file export is closed by deployment policy; external view and canvas export are disabled.'}
+              </AlertDescription>
+            </Alert>
           </div>
         ) : null}
 

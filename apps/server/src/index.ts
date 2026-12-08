@@ -49,6 +49,12 @@ async function main(): Promise<void> {
     pathologyCatalogDirectory: resolve(config.pathologyCatalogDirectory),
     localProviders: { enabled: config.localCliProvidersEnabled },
     llmAllowPrivateHosts: config.llmAllowPrivateHosts,
+    onPremLlmEndpoints: config.onPremLlmEndpoints,
+    ...(config.credentialMasterKey === undefined ? {} : { credentialMasterKey: config.credentialMasterKey }),
+    ...(config.credentialMasterKeyPrevious === undefined
+      ? {}
+      : { credentialMasterKeyPrevious: config.credentialMasterKeyPrevious }),
+    ...(config.credentialsPath === undefined ? {} : { credentialsPath: config.credentialsPath }),
     migrationMode: 'verify',
     ...(config.referenceDatabasePath === undefined
       ? {}

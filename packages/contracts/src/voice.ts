@@ -120,6 +120,8 @@ export const voiceConfigResponseSchema = z.object({
   ttsProvider: voiceTtsProviderSchema,
   bailianConfigured: z.boolean(),
   serverTokenConfigured: z.boolean(),
+  storedCredentialConfigured: z.boolean().optional(),
+  policyDisabled: z.boolean().optional(),
   defaultVoice: sambertVoiceIdSchema,
   sampleRate: z.literal(VOICE_SAMPLE_RATE),
   voices: z.array(voiceOptionSchema),

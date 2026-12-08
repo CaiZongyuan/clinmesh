@@ -7,12 +7,14 @@ import { z } from 'zod'
 import {
   CommandConflictError,
   CommandReceiptNotFoundError,
+  DeploymentPolicyError,
   ExpectedVersionConflictError,
   FhirRepositoryError,
   WorkspaceContextError,
 } from '../../../kernel/index.ts'
 import {
   apiErrorBody,
+  deploymentPolicyErrorResponse,
   invalidInputResponse,
   requestIdempotencyKey,
 } from '../../../http/http-helpers.ts'
@@ -24,6 +26,9 @@ function identityErrorResponse(context: Context, error: unknown) {
   }
   if (error instanceof IdentityError || error instanceof CommandReceiptNotFoundError) {
     return context.json(apiErrorBody(context, error.code, error.message), error.status)
+  }
+  if (error instanceof DeploymentPolicyError) {
+    return deploymentPolicyErrorResponse(context, error)
   }
   if (
     error instanceof CommandConflictError

@@ -9,6 +9,7 @@ import {
   resolveBailianCredentials,
   VoiceServiceError,
   type ConnectVoiceUpstream,
+  type ResolvedBailianCredentials,
   type ServerVoiceConfig,
   type VoiceCredentialOverrides,
 } from '../../../infrastructure/voice/bailian-voice-config.ts'
@@ -22,6 +23,10 @@ import {
   VoiceRateLimiter,
   type VoiceRateLimitConfig,
 } from '../../../infrastructure/voice/voice-rate-limiter.ts'
+import type {
+  DeploymentPolicyGuard,
+  ServerCredentialStorePort,
+} from '../../../kernel/index.ts'
 import { buildVoiceConfigResponse, resolveVoiceSynthesisPlan } from '../domain/voice-policy.ts'
 import type { SynthesizedSpeechResult, VoicePort } from '../ports.ts'
 
@@ -31,6 +36,8 @@ export interface VoiceServiceOptions {
   config?: ServerVoiceConfig | undefined
   limits?: Partial<VoiceRateLimitConfig> | undefined
   connectUpstream?: ConnectVoiceUpstream | undefined
+  deploymentPolicy?: DeploymentPolicyGuard | undefined
+  credentials?: ServerCredentialStorePort | undefined
   now?: (() => Date) | undefined
 }
 
@@ -38,11 +45,15 @@ export class VoiceService implements VoicePort {
   readonly limiter: VoiceRateLimiter
   readonly #config: ServerVoiceConfig | undefined
   readonly #connectUpstream: ConnectVoiceUpstream
+  readonly #deploymentPolicy: DeploymentPolicyGuard | undefined
+  readonly #credentials: ServerCredentialStorePort | undefined
   readonly #now: () => Date
 
   constructor(options: VoiceServiceOptions = {}) {
     this.#config = options.config
     this.#connectUpstream = options.connectUpstream ?? connectDashScopeWebSocket
+    this.#deploymentPolicy = options.deploymentPolicy
+    this.#credentials = options.credentials
     this.#now = options.now ?? (() => new Date())
     this.limiter = new VoiceRateLimiter({
       config: options.limits,
@@ -50,14 +61,81 @@ export class VoiceService implements VoicePort {
     })
   }
 
+  #resolveEffectiveOverrides(
+    overrides?: VoiceCredentialOverrides,
+  ): { readonly overrides: VoiceCredentialOverrides | undefined; readonly usesByok: boolean; readonly storedConfigured: boolean } {
+    const headerApiKey = overrides?.apiKey?.trim()
+    if (headerApiKey !== undefined && headerApiKey.length > 0) {
+      return {
+        overrides,
+        usesByok: true,
+        storedConfigured: false,
+      }
+    }
+    const actorId = overrides?.actorId?.trim()
+    if (actorId !== undefined && actorId.length > 0 && this.#credentials !== undefined) {
+      const stored = this.#credentials.getVoiceCredential(actorId)
+      if (stored !== undefined) {
+        return {
+          overrides: {
+            actorId,
+            apiKey: stored.apiKey,
+            workspace: overrides?.workspace ?? stored.workspace,
+          },
+          usesByok: true,
+          storedConfigured: true,
+        }
+      }
+    }
+    return {
+      overrides,
+      usesByok: false,
+      storedConfigured: false,
+    }
+  }
+
+  #resolveCredentialsForExecution(
+    overrides?: VoiceCredentialOverrides,
+  ): ResolvedBailianCredentials | null {
+    this.#deploymentPolicy?.assertAllowed('cloud-and-browser-voice')
+    const effective = this.#resolveEffectiveOverrides(overrides)
+    if (effective.usesByok) {
+      this.#deploymentPolicy?.assertAllowed('byok-model-keys')
+    }
+    return resolveBailianCredentials(this.#config, effective.overrides)
+  }
+
   getConfig(overrides?: VoiceCredentialOverrides): VoiceConfigResponse {
+    const voiceAllowed = this.#deploymentPolicy?.isAllowed('cloud-and-browser-voice') ?? true
+    const byokAllowed = this.#deploymentPolicy?.isAllowed('byok-model-keys') ?? true
     const serverTokenConfigured = (this.#config?.bailianToken?.trim().length ?? 0) > 0
-    const resolved = resolveBailianCredentials(this.#config, overrides)
-    return buildVoiceConfigResponse({
+
+    let storedConfigured = false
+    let effectiveOverrides = overrides
+    if (voiceAllowed && byokAllowed) {
+      const resolvedEffective = this.#resolveEffectiveOverrides(overrides)
+      storedConfigured = resolvedEffective.storedConfigured
+      effectiveOverrides = resolvedEffective.overrides
+    } else if (!byokAllowed && overrides !== undefined) {
+      effectiveOverrides = {
+        ...(overrides.actorId === undefined ? {} : { actorId: overrides.actorId }),
+        ...(overrides.workspace === undefined ? {} : { workspace: overrides.workspace }),
+      }
+    }
+
+    const resolved = voiceAllowed
+      ? resolveBailianCredentials(this.#config, effectiveOverrides)
+      : null
+    const base = buildVoiceConfigResponse({
       bailianConfigured: resolved !== null,
       serverTokenConfigured,
       defaultVoice: defaultSambertVoiceOf(this.#config),
     })
+    return {
+      ...base,
+      ...(storedConfigured ? { storedCredentialConfigured: true } : {}),
+      ...(!voiceAllowed ? { policyDisabled: true } : {}),
+    }
   }
 
   async synthesize(
@@ -65,11 +143,11 @@ export class VoiceService implements VoicePort {
     overrides?: VoiceCredentialOverrides,
     signal?: AbortSignal,
   ): Promise<SynthesizedSpeechResult> {
-    const credentials = resolveBailianCredentials(this.#config, overrides)
+    const credentials = this.#resolveCredentialsForExecution(overrides)
     if (credentials === null) {
       throw new VoiceServiceError(
         'VOICE_PROVIDER_UNCONFIGURED',
-        'Bailian voice token is not configured. Set BAILIAN_TOKEN on the server or provide a browser-local key in Settings > Models.',
+        'Bailian voice token is not configured. Set BAILIAN_TOKEN on the server or save a voice key in Settings > Models.',
         503,
       )
     }
@@ -101,7 +179,7 @@ export class VoiceService implements VoicePort {
     callbacks: ParaformerSessionCallbacks
     signal?: AbortSignal | undefined
   }): Promise<ParaformerSession> {
-    const credentials = resolveBailianCredentials(this.#config, input.overrides)
+    const credentials = this.#resolveCredentialsForExecution(input.overrides)
     if (credentials === null) {
       throw new VoiceServiceError(
         'VOICE_PROVIDER_UNCONFIGURED',

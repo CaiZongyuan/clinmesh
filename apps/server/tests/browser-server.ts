@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { serve } from '@hono/node-server'
+import { getPresetDefaultEnabledModuleIds, type ClinMeshModuleId } from '../src/kernel/index.ts'
 import { type CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
@@ -11,8 +12,10 @@ export async function startBrowserServer(webRoot: string, options: Partial<Pick<
   'activeReferenceReleaseId' | 'referenceDatabasePath' | 'guidelineDatabasePath' | 'guidelineLocalEvaluation' | 'syntheaProvider' | 'chatCompletionsProvider'
   | 'consultationModel' | 'patientPersonaModel' | 'trustedOrigins' | 'autoDispatchIntervalMs' | 'modelPricing' | 'drgRulesDirectory'
   | 'imagingAssetDirectory' | 'imagingCatalogDirectory' | 'pathologyAssetDirectory' | 'pathologyCatalogDirectory' | 'localProviders'
-  | 'mockResponder' | 'mockTokensPerSecond'
->> = {}) {
+  | 'mockResponder' | 'mockTokensPerSecond' | 'enabledModules' | 'deploymentPolicy'
+>> & {
+  readonly extraEnabledModules?: readonly ClinMeshModuleId[] | undefined
+} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-e2e-server-'))
   let runtime: Awaited<ReturnType<typeof createTestClinMeshRuntime>> | undefined
   const server = serve({
@@ -37,8 +40,23 @@ export async function startBrowserServer(webRoot: string, options: Partial<Pick<
     if (address === null || typeof address === 'string') throw new Error('Missing browser server address')
     const origin = `http://127.0.0.1:${address.port}`
     const password = `Synthetic-${randomUUID()}-Aa1!`
+    const { extraEnabledModules, ...passThroughOptions } = options
+    const resolvedEnabledModules = passThroughOptions.enabledModules ?? (
+      extraEnabledModules === undefined
+        ? undefined
+        : [
+            ...new Set<ClinMeshModuleId>([
+              ...getPresetDefaultEnabledModuleIds({
+                worldMode: 'sandbox',
+                capabilityScope: 'full-hospital',
+              }),
+              ...extraEnabledModules,
+            ]),
+          ]
+    )
     const runtimeOptions: CreateClinMeshRuntimeOptions = {
-      ...options,
+      ...passThroughOptions,
+      ...(resolvedEnabledModules === undefined ? {} : { enabledModules: resolvedEnabledModules }),
       ...(options.chatCompletionsProvider === undefined ? {} : {
         chatCompletionsProvider: options.chatCompletionsProvider,
         consultationModel: options.consultationModel ?? 'synthetic-consultation',

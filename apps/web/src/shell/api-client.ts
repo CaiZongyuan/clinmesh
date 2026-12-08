@@ -2176,3 +2176,15 @@ export function confirmInsurance(target: InsuranceTarget, input: {previewId:stri
 export function cancelInsurance(target: InsuranceTarget, input: {settlementId:string;expectedBalanceVersion:number}, key: string) {
   return apiMutation('/api/his/v1/insurance/'+target.kind+'/'+encodeURIComponent(target.id)+'/cancel',insuranceResponseSchema,{input,expectedVersions:{}},{idempotencyKey:key})
 }
+
+const runtimeOperationsSummarySchema = z.object({
+  bootedModules: z.array(z.string()),
+  worldMode: z.enum(['sandbox', 'live']).optional(),
+})
+
+export const runtimeBootedModulesQueryKey = ['runtime-booted-modules'] as const
+
+export async function getRuntimeBootedModules(signal?: AbortSignal): Promise<readonly string[]> {
+  const payload = await apiGet('/api/his/v1/operations', runtimeOperationsSummarySchema, signal)
+  return payload.bootedModules
+}

@@ -6,7 +6,10 @@ import './shell/agent-presence-overlay.css'
 import './shell/clinical-document-updates.css'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
+import { purgeLegacyBrowserCredentials } from './shell/runtime-capabilities.ts'
 import { WebApp } from './shell/web-app.tsx'
+
+purgeLegacyBrowserCredentials()
 
 const root = document.getElementById('root')
 if (root === null) throw new Error('ClinMesh web root element is missing.')

@@ -19,6 +19,7 @@ test('Step 3.5: default theme parity, Left Primary Rail multi-space switching, R
   })
 
   const server = await startBrowserServer(webRoot, {
+    extraEnabledModules: ['lakehouse', 'collaboration-canvas'],
     syntheaProvider: new StubSyntheaProvider(),
     chatCompletionsProvider: {
       async completeJson(input) {

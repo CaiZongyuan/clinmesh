@@ -15,6 +15,10 @@ import {
   XIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  isDeploymentPolicyAllowedInMatrix,
+  useRuntimeCapabilities,
+} from '../../shell/runtime-capabilities.ts'
 import { MarkdownRenderer } from './markdown-renderer.tsx'
 import {
   getArtifactDetail,
@@ -184,6 +188,8 @@ export function ArtifactPanel({
   const [copied, setCopied] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [runtimeError, setRuntimeError] = useState<string | null>(null)
+  const capabilitiesQuery = useRuntimeCapabilities()
+  const localFileExportAllowed = isDeploymentPolicyAllowedInMatrix(capabilitiesQuery.data, 'local-file-export')
 
   useEffect(() => {
     setPreviewVersionId(initialVersionId)
@@ -292,6 +298,10 @@ export function ArtifactPanel({
 
   const handleDownload = async () => {
     if (!artifact || !activeVersion) return
+    if (!localFileExportAllowed) {
+      setRuntimeError(zh ? '导出到本机文件已被部署策略关闭。' : 'Local file export is closed by deployment policy.')
+      return
+    }
     setExporting(true)
     try {
       await exportArtifactToOfflineFile({
@@ -385,11 +395,16 @@ export function ArtifactPanel({
           </Button>
 
           <Button
-            aria-label={zh ? '离线导出文件' : 'Export offline file'}
+            aria-label={localFileExportAllowed
+              ? (zh ? '离线导出文件' : 'Export offline file')
+              : (zh ? '导出到本机文件已被部署策略关闭' : 'Local file export closed by deployment policy')}
             className="h-7 px-1.5"
-            disabled={!artifact || !activeVersion || exporting}
+            disabled={!artifact || !activeVersion || exporting || !localFileExportAllowed}
             onClick={() => { void handleDownload() }}
             size="xs"
+            title={localFileExportAllowed
+              ? undefined
+              : (zh ? '导出到本机文件已被部署策略关闭' : 'Local file export closed by deployment policy')}
             type="button"
             variant="ghost"
           >

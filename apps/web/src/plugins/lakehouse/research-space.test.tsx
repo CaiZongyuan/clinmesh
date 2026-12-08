@@ -1,10 +1,51 @@
 // @vitest-environment jsdom
 import type { SessionContext } from '@clinmesh/contracts/his'
+import {
+  CAPABILITY_PORT_KEYS,
+  DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+  DEPLOYMENT_POLICY_ERROR_CODE,
+  DEPLOYMENT_POLICY_KEYS,
+  type CapabilityMatrixResponse,
+  type DeploymentPolicyKey,
+} from '@clinmesh/contracts/runtime-assembly'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { useChatHandoffStore } from './chat-handoff.ts'
+import { useChatHandoffStore } from '../../shell/spaces/chat-handoff.ts'
+import {
+  ClinicalResearchExportPolicyError,
+  assertClinicalResearchCsvExportAllowed,
+} from './clinical-research-egress.ts'
 import { ResearchSpace } from './research-space.tsx'
+
+function buildCapabilityMatrix(
+  overrides: Partial<Record<DeploymentPolicyKey, boolean>> = {},
+): CapabilityMatrixResponse {
+  return {
+    items: CAPABILITY_PORT_KEYS.map(portKey => ({
+      portKey,
+      provider: 'internal',
+      accessLevel: 'full-internal',
+      readOnly: false,
+      sourceLabelZh: DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+    })),
+    plugins: [
+      { moduleId: 'drg-cn', enabled: true },
+      { moduleId: 'remote-distribution', enabled: false },
+      { moduleId: 'voice', enabled: true },
+      { moduleId: 'fhir-interop', enabled: true },
+      { moduleId: 'collaboration-canvas', enabled: false },
+      { moduleId: 'imaging-viewer', enabled: true },
+      { moduleId: 'lakehouse', enabled: true },
+      { moduleId: 'agent-mirage', enabled: false },
+    ],
+    deploymentPolicy: DEPLOYMENT_POLICY_KEYS.map(item => ({
+      item,
+      allowed: overrides[item] ?? true,
+    })),
+    launchSignature: 'disabled',
+  }
+}
 
 function buildSession(roleCode: SessionContext['actor']['roleCode']): SessionContext {
   return {
@@ -100,6 +141,9 @@ describe('ResearchSpace role visibility, empty analysis guard, and search deboun
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/api/assembly/v1/capabilities')) {
+        return Response.json(buildCapabilityMatrix())
+      }
       if (url.includes('/api/his/v1/workspace/clock')) {
         return new Response(JSON.stringify({
           mode: 'virtual',
@@ -195,6 +239,112 @@ describe('ResearchSpace role visibility, empty analysis guard, and search deboun
     } finally {
       unmount()
       queryClient.clear()
+    }
+  })
+
+  it('guards clinical-research CSV export via local-file-export deployment policy (disabled vs role-allowlisted)', async () => {
+    const blockedMatrix = buildCapabilityMatrix({ 'local-file-export': false })
+    const allowedMatrix = buildCapabilityMatrix({ 'local-file-export': true })
+
+    // 1. Direct egress helper throws deterministic error when closed or matrix is unavailable, and succeeds when allowed
+    expect(() => assertClinicalResearchCsvExportAllowed({
+      roleCode: 'cashier',
+      capabilities: undefined,
+    })).toThrowError(ClinicalResearchExportPolicyError)
+    expect(() => assertClinicalResearchCsvExportAllowed({
+      roleCode: 'cashier',
+      capabilities: blockedMatrix,
+    })).toThrowError(ClinicalResearchExportPolicyError)
+    try {
+      assertClinicalResearchCsvExportAllowed({
+        roleCode: 'cashier',
+        capabilities: blockedMatrix,
+      })
+    } catch (error) {
+      expect(error).toBeInstanceOf(ClinicalResearchExportPolicyError)
+      expect((error as ClinicalResearchExportPolicyError).code).toBe(DEPLOYMENT_POLICY_ERROR_CODE)
+      expect((error as ClinicalResearchExportPolicyError).policyKey).toBe('local-file-export')
+      expect((error as Error).message).toContain('已被部署策略关闭')
+    }
+
+    expect(() => assertClinicalResearchCsvExportAllowed({
+      roleCode: 'outpatient-doctor',
+      capabilities: allowedMatrix,
+    })).not.toThrow()
+
+    // 2. UI disables CSV export button and shows "已被部署策略关闭" when capability matrix disallows local-file-export
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-csv')
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    let currentMatrix = blockedMatrix
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/api/assembly/v1/capabilities')) {
+        return Response.json(currentMatrix)
+      }
+      if (url.includes('/api/sim/v1/scenario-runs/current')) {
+        return Response.json({
+          epoch: 'epoch-1',
+          scenarioId: 'cardiology-demo',
+          scenarioRunId: 'run-1',
+          status: 'active',
+          virtualTime: '2026-12-01T08:00:00Z',
+          workspaceId: 'ws-demo',
+        })
+      }
+      if (url.includes('/api/his/v1/patients')) {
+        return Response.json({
+          items: [{
+            id: 'pat-1',
+            identifier: 'MRN-001',
+            name: '合成张三丰',
+            gender: 'male',
+            birthDate: '1970-05-12',
+            synthetic: true as const,
+            versionId: '1',
+          }],
+          page: 1,
+          pageSize: 20,
+          total: 1,
+        })
+      }
+      return Response.json({}, { status: 404 })
+    })
+
+    const blockedView = renderResearchSpace('cashier')
+    try {
+      const alert = await screen.findByTestId('research-export-policy-disabled-alert')
+      expect(alert.textContent).toContain('已被部署策略关闭')
+
+      await waitFor(() => {
+        expect((screen.getByTestId('research-analyze-in-chat-btn') as HTMLButtonElement).disabled).toBe(false)
+      })
+      const exportBtn = screen.getByTestId('research-export-csv-btn') as HTMLButtonElement
+      expect(exportBtn.disabled).toBe(true)
+      expect(exportBtn.title).toContain('已被部署策略关闭')
+      fireEvent.click(exportBtn)
+      expect(createObjectUrlSpy).not.toHaveBeenCalled()
+    } finally {
+      blockedView.unmount()
+      blockedView.queryClient.clear()
+    }
+
+    // 3. When role is allowed in capability matrix (e.g., outpatient-doctor in localFileExportAllowedRoles), CSV export succeeds
+    currentMatrix = allowedMatrix
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    const allowedView = renderResearchSpace('outpatient-doctor')
+    try {
+      await waitFor(() => {
+        expect((screen.getByTestId('research-export-csv-btn') as HTMLButtonElement).disabled).toBe(false)
+      })
+      expect(screen.queryByTestId('research-export-policy-disabled-alert')).toBeNull()
+      fireEvent.click(screen.getByTestId('research-export-csv-btn'))
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1)
+      expect(clickSpy).toHaveBeenCalledTimes(1)
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:mock-csv')
+    } finally {
+      allowedView.unmount()
+      allowedView.queryClient.clear()
     }
   })
 })

@@ -24,6 +24,7 @@ import {
 } from '../src/modules/hospital-catalog/index.ts'
 import { ScenarioService } from '../src/modules/case-simulation/index.ts'
 import { CommandExecutor } from '../src/kernel/command-executor.ts'
+import { DEFAULT_ENABLED_MODULE_IDS } from '../src/kernel/index.ts'
 import { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
 import { applyMigrations, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
@@ -152,6 +153,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       'case-simulation',
       'agent-runtime',
       'fhir-interop',
+      'imaging-viewer',
       'voice',
     ])
 
@@ -278,7 +280,9 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
   })
 
   it('serves /api/data/v1/* catalog sync (all 7 classes), remote CRUD without secret leakage, local push/pull round-trip & visibility gate', async () => {
-    const { directory, password, runtime } = await createTestRuntime('clinmesh-m2-data-api-')
+    const { directory, password, runtime } = await createTestRuntime('clinmesh-m2-data-api-', {
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'remote-distribution'],
+    })
     const adminCookie = await signIn(runtime, password, 'admin@demo.clinmesh.local')
     const doctorCookie = await signIn(runtime, password, 'doctor@demo.clinmesh.local')
 
@@ -591,9 +595,10 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       'case-simulation',
       'agent-runtime',
       'fhir-interop',
+      'imaging-viewer',
       'voice',
     ])
-    expect(initial.availableModules).toHaveLength(17)
+    expect(initial.availableModules).toHaveLength(20)
 
     // 2. Toggle-off blocked with dependentChains when trying to disable `billing` while `inpatient`/`outpatient` remain enabled
     const blockedToggleResp = await runtime.app.request('/api/assembly/v1/profile', {
@@ -1121,7 +1126,9 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
   })
 
   it('rejects remote credential kind mismatch atomically without leaving partial rows in catalog_remote', async () => {
-    const { password, runtime } = await createTestRuntime('clinmesh-m2-remote-atomic-')
+    const { password, runtime } = await createTestRuntime('clinmesh-m2-remote-atomic-', {
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'remote-distribution'],
+    })
     const adminCookie = await signIn(runtime, password, 'admin@demo.clinmesh.local')
 
     const mismatchResp = await runtime.app.request('/api/data/v1/remotes', {
@@ -1153,7 +1160,9 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
   })
 
   it('rejects packDir and bundleDir outside allowed workspace/runtime roots with 400 INVALID_PATH', async () => {
-    const { directory, password, runtime } = await createTestRuntime('clinmesh-m2-path-containment-')
+    const { directory, password, runtime } = await createTestRuntime('clinmesh-m2-path-containment-', {
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'remote-distribution'],
+    })
     const adminCookie = await signIn(runtime, password, 'admin@demo.clinmesh.local')
 
     const outsideDir = await mkdtemp(join(tmpdir(), 'clinmesh-outside-root-'))
@@ -1254,7 +1263,9 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
   })
 
   it('pushes registered local v2 hospital pack from its storage.uri (not v1 workspace dir) and pulls back cleanly', async () => {
-    const { directory, password, runtime } = await createTestRuntime('clinmesh-m2-push-v2-')
+    const { directory, password, runtime } = await createTestRuntime('clinmesh-m2-push-v2-', {
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'remote-distribution'],
+    })
     const adminCookie = await signIn(runtime, password, 'admin@demo.clinmesh.local')
 
     const packV2Dir = join(directory, 'cn-renhe-general-v2-push')
@@ -1314,6 +1325,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
 
     // Pull into a brand-new runtime against the same local remote (allowlisted as shared NAS root) -> must compile as v2.5.0 with 345 fen price
     const fresh = await createTestRuntime('clinmesh-m2-pull-v2-', {
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'remote-distribution'],
       dataGovernance: {
         allowedLocalRemoteRoots: [localRemoteRoot],
       },
@@ -1633,6 +1645,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
     await writeFile(nonDirEnvParent, 'regular file', 'utf8')
 
     const { directory, password, runtime } = await createTestRuntime('clinmesh-m2-remote-containment-', {
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'remote-distribution'],
       dataGovernance: {
         allowedLocalRemoteRoots: [allowedNasBase],
         // Include an invalid child-of-regular-file entry ahead of envNasBase to verify one broken entry does not break `.data/` or subsequent allowlisted roots

@@ -83,21 +83,14 @@ import {
   type UpdateClinicianMemoryRequest,
 } from '@clinmesh/contracts/agent-sessions'
 import {
+  parseVerifiedOpenArtifactReceipt,
+  type OpenArtifactConfig,
+  type OpenArtifactPendingWake,
   type OpenArtifactStatusResponse,
+  type OpenArtifactWakeAnswer,
+  type OpenArtifactWakeDeliverParams,
   type UpdateOpenArtifactConfigRequest,
 } from '@clinmesh/contracts/open-artifact'
-import type { WakeAnswer } from '@open-artifact/harness-kit'
-import type { WakeDeliverParams } from '@open-artifact/protocol'
-import {
-  ClinMeshOpenArtifactConfigDoc,
-  ClinMeshOpenArtifactPendingWakesDoc,
-  OpenArtifactService,
-} from './open-artifact-service.ts'
-import {
-  createOpenArtifactToolsBundle,
-  parseVerifiedOpenArtifactReceipt,
-  type OpenArtifactToolsBundle,
-} from '../domain/open-artifact-tools.ts'
 import {
   ARTIFACT_MAX_CONTENT_BYTES,
   ARTIFACT_MAX_TITLE_LENGTH,
@@ -132,7 +125,12 @@ import {
 } from '../domain/agent-presentation-tools.ts'
 import { ArtifactService } from './artifact-service.ts'
 import { ArtifactRepository } from '../infra/artifact-repository.ts'
-import type { ActorContext, ClinMeshDatabase } from '../../../kernel/index.ts'
+import {
+  DeploymentPolicyError,
+  type ActorContext,
+  type ClinMeshDatabase,
+  type DeploymentPolicyGuard,
+} from '../../../kernel/index.ts'
 import { BetterSqliteAdapter } from '../../../infrastructure/agents/better-sqlite-adapter.ts'
 import {
   classifyLlmError,
@@ -165,7 +163,11 @@ import {
   AgentSessionError,
   ArtifactServiceError,
   ModelUsageControlError,
+  OpenArtifactServiceError,
   type AgentActiveAssemblyFilter,
+  type AgentCollaborationCanvasBridgePort,
+  type AgentCollaborationCanvasServicePort,
+  type AgentCollaborationCanvasToolsBundle,
   type AgentLakehouseToolBridgePort,
   type AgentMirageToolBridgePort,
   type AgentScopeResolverPort,
@@ -1084,12 +1086,43 @@ interface TimedEphemeralHisAuthContext {
   readonly boundAt: number
 }
 
+export type StoredOpenArtifactConfigDoc = {
+  overrides: OpenArtifactConfig | null
+  updatedAt: string | null
+}
+
+export const ClinMeshOpenArtifactConfigDoc = defineDoc<StoredOpenArtifactConfigDoc>({
+  kind: 'clinmesh.open_artifact_config',
+  version: 1,
+  scope: 'session',
+  initial: () => ({
+    overrides: null,
+    updatedAt: null,
+  }),
+  checkpointWhen: () => true,
+})
+
+export type StoredOpenArtifactPendingWakesDoc = {
+  items: OpenArtifactPendingWake[]
+}
+
+export const ClinMeshOpenArtifactPendingWakesDoc = defineDoc<StoredOpenArtifactPendingWakesDoc>({
+  kind: 'clinmesh.open_artifact_pending_wakes',
+  version: 1,
+  scope: 'conversation',
+  history: 'latest',
+  fork: 'initial',
+  initial: () => ({ items: [] }),
+  checkpointWhen: () => true,
+})
+
 export interface AgentSessionServiceOptions {
   database: ClinMeshDatabase
   providers: ClinMeshProviderRegistry
+  deploymentPolicy?: DeploymentPolicyGuard
   modelUsage?: ModelUsageMeterPort
   artifacts?: ArtifactService
-  openArtifact?: OpenArtifactService
+  collaborationCanvasBridge?: AgentCollaborationCanvasBridgePort
   visibleCaseReader?: VisibleCaseSummaryReader
   scopeResolver?: AgentScopeResolverPort
   devReflection?: DevReflectionConfig
@@ -1155,9 +1188,10 @@ export class AgentSessionService {
   readonly #harness: Harness
   readonly #adapter: BetterSqliteAdapter
   readonly #providers: ClinMeshProviderRegistry
+  readonly #deploymentPolicy: DeploymentPolicyGuard | undefined
   readonly #modelUsage: ModelUsageMeterPort | undefined
   readonly #artifacts: ArtifactService
-  readonly #openArtifact: OpenArtifactService
+  #openArtifact: AgentCollaborationCanvasServicePort | undefined
   readonly #usageRetryMeteringExtension: Extension
   readonly #assistantExtension: Extension
   readonly #baseAssistantExtensions: readonly Extension[]
@@ -1170,7 +1204,8 @@ export class AgentSessionService {
   #codemodeLoadPromise: Promise<LoadedCodemodeRuntime> | undefined
   readonly #hisBundle: ProductionHisToolsBundle
   readonly #presentationBundle: PresentationToolsBundle
-  readonly #openArtifactBundle: OpenArtifactToolsBundle
+  #openArtifactBundle: AgentCollaborationCanvasToolsBundle | undefined
+  #installedOpenArtifactExtension = false
   readonly #optionalExplorationBundle: OptionalExplorationToolsBundle
   readonly #devReflection: DevReflectionRuntime | undefined
   readonly #devReflectionDocs: DevReflectionDocs | undefined
@@ -1190,6 +1225,7 @@ export class AgentSessionService {
   readonly #visibleCaseReader: VisibleCaseReader | undefined
   readonly #shutdown = new AbortController()
   readonly #activeWatchers = new Set<AbortController>()
+  #closing = false
   #closed = false
 
   private constructor(
@@ -1198,9 +1234,9 @@ export class AgentSessionService {
     harness: Harness,
     adapter: BetterSqliteAdapter,
     providers: ClinMeshProviderRegistry,
+    deploymentPolicy: DeploymentPolicyGuard | undefined,
     modelUsage: ModelUsageMeterPort | undefined,
     artifacts: ArtifactService,
-    openArtifact: OpenArtifactService,
     usageRetryMeteringExtension: Extension,
     assistantExtension: Extension,
     baseAssistantExtensions: readonly Extension[],
@@ -1211,7 +1247,6 @@ export class AgentSessionService {
     initialCodemodeRuntime: LoadedCodemodeRuntime | undefined,
     hisBundle: ProductionHisToolsBundle,
     presentationBundle: PresentationToolsBundle,
-    openArtifactBundle: OpenArtifactToolsBundle,
     optionalExplorationBundle: OptionalExplorationToolsBundle,
     devReflection: DevReflectionRuntime | undefined,
     devReflectionDocs: DevReflectionDocs | undefined,
@@ -1231,9 +1266,10 @@ export class AgentSessionService {
     this.#harness = harness
     this.#adapter = adapter
     this.#providers = providers
+    this.#deploymentPolicy = deploymentPolicy
     this.#modelUsage = modelUsage
     this.#artifacts = artifacts
-    this.#openArtifact = openArtifact
+    this.#openArtifact = undefined
     this.#usageRetryMeteringExtension = usageRetryMeteringExtension
     this.#assistantExtension = assistantExtension
     this.#baseAssistantExtensions = baseAssistantExtensions
@@ -1244,7 +1280,7 @@ export class AgentSessionService {
     this.#codemodeRuntime = initialCodemodeRuntime
     this.#hisBundle = hisBundle
     this.#presentationBundle = presentationBundle
-    this.#openArtifactBundle = openArtifactBundle
+    this.#openArtifactBundle = undefined
     this.#optionalExplorationBundle = optionalExplorationBundle
     this.#devReflection = devReflection
     this.#devReflectionDocs = devReflectionDocs
@@ -1268,7 +1304,6 @@ export class AgentSessionService {
       const storage = await SqliteStorage.open(adapter, { prefix: 'pi_' })
       const registry = createRegistry()
       const artifacts = options.artifacts ?? new ArtifactService(new ArtifactRepository(options.database))
-      const openArtifact = options.openArtifact ?? new OpenArtifactService({ onReport: options.onReport })
 
       const httpDispatcherRef: { current?: InProcessHisDispatcher } = {}
       const mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined } = {}
@@ -1345,25 +1380,6 @@ export class AgentSessionService {
             encounterId: meta.encounterId,
             caseId: meta.caseId,
             patientId: meta.patientId,
-          }
-        },
-      })
-
-      const openArtifactBundle = createOpenArtifactToolsBundle({
-        openArtifact,
-        resolveSessionContext: async (conversationId) => {
-          if (harnessRef === undefined) return undefined
-          const meta = await harnessRef.snapshot(ClinMeshSessionMetaDoc, conversationId, BACKGROUND_CONTEXT)
-          if (meta === undefined || meta.deleted) return undefined
-          const actingActorId = activeActorByConversation.get(conversationId) ?? meta.actorId
-          if (!actingActorId) return undefined
-          return {
-            sessionId: meta.sessionId,
-            actorId: actingActorId,
-            workspaceId: meta.workspaceId,
-            kind: meta.kind,
-            presentationEnabled: isPresentationEnabled(meta),
-            isClinicalDrawer: meta.encounterId !== null,
           }
         },
       })
@@ -1775,7 +1791,6 @@ export class AgentSessionService {
     for (const ext of [
       ...baseAssistantExtensions,
       presentationBundle.extension,
-      openArtifactBundle.extension,
       optionalExplorationBundle.mirageExtension,
       optionalExplorationBundle.lakehouseExtension,
     ]) {
@@ -1820,10 +1835,6 @@ export class AgentSessionService {
         devReflection.updateSettings(savedReflectionConfig.overrides)
       }
     }
-    const savedOpenArtifactConfig = await harness.snapshot(ClinMeshOpenArtifactConfigDoc, BACKGROUND_CONTEXT)
-    if (savedOpenArtifactConfig?.overrides !== null && savedOpenArtifactConfig?.overrides !== undefined) {
-      openArtifact.applyConfig(savedOpenArtifactConfig.overrides)
-    }
     const savedExecutionPolicy = await harness.snapshot(ClinMeshExecutionPolicyConfigDoc, BACKGROUND_CONTEXT)
     const rawByWorkspace = savedExecutionPolicy?.byWorkspace
     if (
@@ -1865,9 +1876,9 @@ export class AgentSessionService {
         harness,
         adapter,
         options.providers,
+        options.deploymentPolicy,
         options.modelUsage,
         artifacts,
-        openArtifact,
         usageRetryMeteringExtension,
         assistantExtension,
         baseAssistantExtensions,
@@ -1878,7 +1889,6 @@ export class AgentSessionService {
         initialCodemodeRuntime,
         hisBundle,
         presentationBundle,
-        openArtifactBundle,
         optionalExplorationBundle,
         devReflection,
         devReflectionDocs,
@@ -1893,7 +1903,9 @@ export class AgentSessionService {
         activeActorRolesByConversation,
         options.visibleCaseReader,
       )
-      openArtifact.setWakeHandler(params => service.handleOpenArtifactWake(params))
+      if (options.collaborationCanvasBridge !== undefined) {
+        await service.attachCollaborationCanvasBridge(options.collaborationCanvasBridge)
+      }
       return service
     } catch (error) {
       await harnessRef?.close(BACKGROUND_CONTEXT).catch(() => undefined)
@@ -1913,6 +1925,49 @@ export class AgentSessionService {
 
   attachLakehouseBridge(bridge: AgentLakehouseToolBridgePort | undefined): void {
     this.#lakehouseBridgeRef.current = bridge
+  }
+
+  async attachCollaborationCanvasBridge(
+    bridge: AgentCollaborationCanvasBridgePort | undefined,
+  ): Promise<void> {
+    if (bridge === undefined) {
+      this.#openArtifact = undefined
+      this.#openArtifactBundle = undefined
+      return
+    }
+    const bundle = bridge.createToolsBundle(async (conversationId) => {
+      const meta = await this.#harness.snapshot(ClinMeshSessionMetaDoc, conversationId, BACKGROUND_CONTEXT)
+      if (meta === undefined || meta.deleted) return undefined
+      const actingActorId = this.#activeActorByConversation.get(conversationId) ?? meta.actorId
+      if (!actingActorId) return undefined
+      return {
+        sessionId: meta.sessionId,
+        actorId: actingActorId,
+        workspaceId: meta.workspaceId,
+        roleCode: meta.roleCode,
+        kind: meta.kind,
+        presentationEnabled: isPresentationEnabled(meta),
+        isClinicalDrawer: meta.encounterId !== null,
+      }
+    })
+    if (!this.#installedOpenArtifactExtension) {
+      this.#registry.install(bundle.extension)
+      this.#installedOpenArtifactExtension = true
+    }
+    this.#openArtifact = bridge.service
+    this.#openArtifactBundle = bundle
+    const savedOpenArtifactConfig = await this.#harness.snapshot(ClinMeshOpenArtifactConfigDoc, BACKGROUND_CONTEXT)
+    if (savedOpenArtifactConfig?.overrides !== null && savedOpenArtifactConfig?.overrides !== undefined) {
+      try {
+        bridge.service.applyConfig(savedOpenArtifactConfig.overrides)
+      } catch (error) {
+        if (!(error instanceof DeploymentPolicyError)) {
+          throw error
+        }
+        // 部署策略已收紧关闭画布写库时，保持画布停用状态，避免启动阶段回滚崩溃。
+      }
+    }
+    bridge.service.setWakeHandler(params => this.handleOpenArtifactWake(params))
   }
 
   setActiveAssemblyFilter(filter: AgentActiveAssemblyFilter | undefined): void {
@@ -1940,10 +1995,12 @@ export class AgentSessionService {
         )
     const roleHisTools = this.#hisBundle.getRoleAllowedHisTools(meta.roleCode)
     const presentationActive = isPresentationEnabled(meta)
-    const openArtifactActive = this.#openArtifact.isEnabledForSession({
-      presentationEnabled: presentationActive,
-      isClinicalDrawer: meta.encounterId !== null,
-    })
+    const openArtifactActive = this.#openArtifact !== undefined
+      && this.#openArtifactBundle !== undefined
+      && this.#openArtifact.isEnabledForSession({
+        presentationEnabled: presentationActive,
+        isClinicalDrawer: meta.encounterId !== null,
+      })
     const modelReflectionActive = !IS_PRODUCTION_BUILD && this.#devReflection?.isModelSelfReflectionActive() === true
     const mirageActive = this.#mirageBridgeRef.current !== undefined
     const lakehouseActive = this.#lakehouseBridgeRef.current !== undefined && meta.roleCode === 'administrator'
@@ -1956,7 +2013,7 @@ export class AgentSessionService {
       ...this.#hisBundle.uiBridgeTools,
       ...(modelReflectionActive && this.#devReflection !== undefined ? this.#devReflection.tools : []),
       ...(presentationActive ? this.#presentationBundle.tools : []),
-      ...(openArtifactActive ? this.#openArtifactBundle.tools : []),
+      ...(openArtifactActive && this.#openArtifactBundle !== undefined ? this.#openArtifactBundle.tools : []),
       ...(mirageActive ? this.#optionalExplorationBundle.mirageTools : []),
       ...(lakehouseActive ? this.#optionalExplorationBundle.lakehouseTools : []),
       ...roleHisTools,
@@ -1965,14 +2022,14 @@ export class AgentSessionService {
       ...this.#baseAssistantExtensions,
       ...(codeExecutionActive ? [this.#codemodeRuntime!.extension] : []),
       ...(presentationActive ? [this.#presentationBundle.extension] : []),
-      ...(openArtifactActive ? [this.#openArtifactBundle.extension] : []),
+      ...(openArtifactActive && this.#openArtifactBundle !== undefined ? [this.#openArtifactBundle.extension] : []),
       ...(mirageActive ? [this.#optionalExplorationBundle.mirageExtension] : []),
       ...(lakehouseActive ? [this.#optionalExplorationBundle.lakehouseExtension] : []),
     ]
     const combinedPresentationGuidance = presentationActive
       ? [
           this.#presentationBundle.systemPromptGuidance,
-          ...(openArtifactActive ? [this.#openArtifactBundle.systemPromptGuidance] : []),
+          ...(openArtifactActive && this.#openArtifactBundle !== undefined ? [this.#openArtifactBundle.systemPromptGuidance] : []),
         ].join('\n\n')
       : undefined
     const optionalExplorationGuidance = buildOptionalExplorationGuidance({
@@ -2107,7 +2164,7 @@ export class AgentSessionService {
   ): Promise<{ providerSessionId: string; bindingToken: string } | null> {
     const providerSessionId = await this.#ensureProviderSessionId(conversation)
     if (this.#providers.hasEphemeralBinding(providerSessionId)) return null
-    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers, { actorId: actor.actorId })
     if (resolved === null) return null
     this.#assertSafeByokConfig(resolved)
 
@@ -2276,14 +2333,20 @@ export class AgentSessionService {
     return this.#activeActorRolesByConversation.size
   }
 
-  get openArtifact(): OpenArtifactService {
+  get openArtifact(): AgentCollaborationCanvasServicePort | undefined {
     return this.#openArtifact
   }
 
+  beginClose(): void {
+    if (this.#closing) return
+    this.#closing = true
+    this.#shutdown.abort()
+  }
+
   async close(): Promise<void> {
+    this.beginClose()
     if (this.#closed) return
     this.#closed = true
-    this.#shutdown.abort()
     for (const controller of this.#activeWatchers) {
       controller.abort()
     }
@@ -2295,7 +2358,7 @@ export class AgentSessionService {
     this.#lastTurnModelBySession.clear()
     this.#queuedBindingBySubmission.clear()
     await this.#providers.close()
-    this.#openArtifact.close()
+    this.#openArtifact?.close()
     await this.#harness.close(BACKGROUND_CONTEXT)
     const pendingCodemodeLoad = this.#codemodeLoadPromise
     this.#codemodeLoadPromise = undefined
@@ -2539,7 +2602,7 @@ export class AgentSessionService {
     await conversation.abort(BACKGROUND_CONTEXT).catch(() => undefined)
     this.#devReflection?.clearConversation(conversation.id)
     this.#lastTurnModelBySession.delete(sessionId)
-    void this.#openArtifact.detachSession(sessionId).catch(() => undefined)
+    void this.#openArtifact?.detachSession(sessionId).catch(() => undefined)
     await this.#harness.commit(async (tx) => {
       const meta = await tx.doc(ClinMeshSessionMetaDoc, conversation.id)
       meta.deleted = true
@@ -2624,7 +2687,7 @@ export class AgentSessionService {
     if (this.#compactingConversations.has(conversation.id)) {
       throw new AgentSessionError('AGENT_SESSION_BUSY', '上下文正在压缩中，请等待压缩完成后再发送消息。', 409)
     }
-    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers, { actorId: actor.actorId })
     if (resolved === null) {
       throw new AgentSessionError(
         'LLM_PROVIDER_UNCONFIGURED',
@@ -2707,12 +2770,12 @@ export class AgentSessionService {
       if (!isBusy) {
         this.#devReflection?.startTurn(conversation.id)
       }
-      const openArtifactActive = this.#openArtifact.isEnabledForSession({
+      const openArtifactActive = this.#openArtifact?.isEnabledForSession({
         presentationEnabled: isPresentationEnabled(metaWithActor),
         isClinicalDrawer: metaWithActor.encounterId !== null,
-      })
+      }) === true
       if (openArtifactActive && !isBusy) {
-        void this.#openArtifact.attachSession(metaWithActor.sessionId, metaWithActor.title, 'running').catch(() => undefined)
+        void this.#openArtifact?.attachSession(metaWithActor.sessionId, metaWithActor.title, 'running').catch(() => undefined)
       }
 
       try {
@@ -2763,14 +2826,14 @@ export class AgentSessionService {
             if (openArtifactActive) {
               const liveAfter = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT).catch(() => undefined)
               if (liveAfter?.run === undefined) {
-                void this.#openArtifact.setSessionStatus(metaWithActor.sessionId, 'idle').catch(() => undefined)
+                void this.#openArtifact?.setSessionStatus(metaWithActor.sessionId, 'idle').catch(() => undefined)
               }
             }
           })
       } catch (error) {
         this.#providers.releaseTurn(providerSessionId, bindingToken)
         if (openArtifactActive && !isBusy) {
-          void this.#openArtifact.setSessionStatus(metaWithActor.sessionId, 'idle').catch(() => undefined)
+          void this.#openArtifact?.setSessionStatus(metaWithActor.sessionId, 'idle').catch(() => undefined)
         }
         if (error instanceof ConversationBusy) {
           throw new AgentSessionError('AGENT_SESSION_BUSY', '助手正在生成回复，请等待完成或先停止生成。', 409)
@@ -2816,7 +2879,7 @@ export class AgentSessionService {
     headers: Headers,
   ): Promise<AgentSessionDetail> {
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
-    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers, { actorId: actor.actorId })
     if (resolved === null) {
       throw new AgentSessionError(
         'LLM_PROVIDER_UNCONFIGURED',
@@ -2950,7 +3013,7 @@ export class AgentSessionService {
     signal?: AbortSignal,
   ): Promise<SideChatResponse> {
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
-    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers, { actorId: actor.actorId })
     if (resolved === null) {
       throw new AgentSessionError(
         'LLM_PROVIDER_UNCONFIGURED',
@@ -3043,7 +3106,7 @@ export class AgentSessionService {
     headers: Headers,
     signal?: AbortSignal,
   ): Promise<SideChatResponse> {
-    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers, { actorId: actor.actorId })
     if (resolved === null) {
       throw new AgentSessionError(
         'LLM_PROVIDER_UNCONFIGURED',
@@ -3266,6 +3329,7 @@ export class AgentSessionService {
     actor: ActorContext,
     sessionId: string,
   ): Promise<ExportAgentSessionResponse> {
+    this.#deploymentPolicy?.assertAllowed('local-file-export', { roleCode: actor.roleCode })
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
     const detail = await this.#buildDetail(conversation)
     const lines: string[] = [
@@ -3604,7 +3668,7 @@ export class AgentSessionService {
   }
 
   async #ensureCodemodeRuntimeLoaded(): Promise<LoadedCodemodeRuntime> {
-    if (this.#closed) {
+    if (this.#closing) {
       throw new AgentSessionError('AGENT_SESSION_INVALID', '智能体运行时已关闭。', 409)
     }
     if (this.#codemodeRuntime !== undefined) {
@@ -3612,7 +3676,7 @@ export class AgentSessionService {
     }
     if (this.#codemodeLoadPromise === undefined) {
       const loadPromise = this.#codemodeRuntimeLoader().then(async (loaded) => {
-        if (this.#closed) {
+        if (this.#closing) {
           await loaded.close().catch(() => undefined)
           throw new AgentSessionError('AGENT_SESSION_INVALID', '智能体运行时已关闭。', 409)
         }
@@ -3635,7 +3699,7 @@ export class AgentSessionService {
     body: UpdateAgentExecutionPolicyRequest,
   ): Promise<AgentExecutionPolicy> {
     this.#assertAdministrator(actor, '仅管理员可修改工作区代码执行策略。')
-    if (this.#closed) {
+    if (this.#closing) {
       throw new AgentSessionError('AGENT_SESSION_INVALID', '智能体运行时已关闭。', 409)
     }
     const previous = this.#executionPolicyUpdateQueue.get(actor.workspaceId) ?? Promise.resolve()
@@ -3646,12 +3710,12 @@ export class AgentSessionService {
     this.#executionPolicyUpdateQueue.set(actor.workspaceId, currentTail)
     try {
       await previous
-      if (this.#closed) {
+      if (this.#closing) {
         throw new AgentSessionError('AGENT_SESSION_INVALID', '智能体运行时已关闭。', 409)
       }
       if (body.codeExecutionEnabled) {
         await this.#ensureCodemodeRuntimeLoaded()
-        if (this.#closed) {
+        if (this.#closing) {
           throw new AgentSessionError('AGENT_SESSION_INVALID', '智能体运行时已关闭。', 409)
         }
       }
@@ -3709,60 +3773,71 @@ export class AgentSessionService {
     return next
   }
 
+  #requireOpenArtifact(): AgentCollaborationCanvasServicePort {
+    if (this.#openArtifact === undefined) {
+      throw new OpenArtifactServiceError('MODULE_DISABLED', '协作画布插件未启用。', 503)
+    }
+    return this.#openArtifact
+  }
+
   async updateOpenArtifactConfig(
     actor: ActorContext,
     patch: UpdateOpenArtifactConfigRequest,
   ): Promise<OpenArtifactStatusResponse> {
     this.#assertAdministrator(actor, '仅管理员可修改全局协作画布配置。')
-    const next = this.#openArtifact.applyConfig(patch)
+    const openArtifact = this.#requireOpenArtifact()
+    const next = openArtifact.applyConfig(patch)
     await this.#harness.commit(async (tx) => {
       const doc = await tx.doc(ClinMeshOpenArtifactConfigDoc)
       doc.overrides = { ...next }
       doc.updatedAt = new Date().toISOString()
     }, BACKGROUND_CONTEXT)
-    return this.#openArtifact.getStatus()
+    return openArtifact.getStatus()
   }
 
   async resetOpenArtifactConfig(actor: ActorContext): Promise<OpenArtifactStatusResponse> {
     this.#assertAdministrator(actor, '仅管理员可重置全局协作画布配置。')
-    this.#openArtifact.resetConfig()
+    const openArtifact = this.#requireOpenArtifact()
+    openArtifact.resetConfig()
     await this.#harness.commit(async (tx) => {
       const doc = await tx.doc(ClinMeshOpenArtifactConfigDoc)
       doc.overrides = null
       doc.updatedAt = new Date().toISOString()
     }, BACKGROUND_CONTEXT)
-    return this.#openArtifact.getStatus()
+    return openArtifact.getStatus()
   }
 
   async startOpenArtifactDaemon(actor: ActorContext): Promise<OpenArtifactStatusResponse> {
     this.#assertAdministrator(actor, '仅管理员可启动全局协作画布守护进程。')
-    if (!this.#openArtifact.isEnabled()) {
-      const next = this.#openArtifact.applyConfig({ enabled: true })
+    const openArtifact = this.#requireOpenArtifact()
+    if (!openArtifact.isEnabled()) {
+      const next = openArtifact.applyConfig({ enabled: true })
       await this.#harness.commit(async (tx) => {
         const doc = await tx.doc(ClinMeshOpenArtifactConfigDoc)
         doc.overrides = { ...next }
         doc.updatedAt = new Date().toISOString()
       }, BACKGROUND_CONTEXT)
     }
-    return this.#openArtifact.startDaemon()
+    return openArtifact.startDaemon()
   }
 
   async stopOpenArtifactDaemon(actor: ActorContext): Promise<OpenArtifactStatusResponse> {
     this.#assertAdministrator(actor, '仅管理员可停止全局协作画布守护进程。')
-    return this.#openArtifact.stopDaemon()
+    return this.#requireOpenArtifact().stopDaemon()
   }
 
   async restartOpenArtifactDaemon(actor: ActorContext): Promise<OpenArtifactStatusResponse> {
     this.#assertAdministrator(actor, '仅管理员可重启全局协作画布守护进程。')
-    if (!this.#openArtifact.isEnabled()) {
-      const next = this.#openArtifact.applyConfig({ enabled: true })
+    const openArtifact = this.#requireOpenArtifact()
+    if (!openArtifact.isEnabled()) {
+      const next = openArtifact.applyConfig({ enabled: true })
       await this.#harness.commit(async (tx) => {
         const doc = await tx.doc(ClinMeshOpenArtifactConfigDoc)
         doc.overrides = { ...next }
         doc.updatedAt = new Date().toISOString()
       }, BACKGROUND_CONTEXT)
     }
-    return this.#openArtifact.restartDaemon()
+    return openArtifact.restartDaemon()
   }
 
   async dismissPendingOpenArtifactWake(
@@ -3790,7 +3865,8 @@ export class AgentSessionService {
     }
   }
 
-  async handleOpenArtifactWake(params: WakeDeliverParams): Promise<WakeAnswer> {
+  async handleOpenArtifactWake(params: OpenArtifactWakeDeliverParams): Promise<OpenArtifactWakeAnswer> {
+    if (this.#openArtifact === undefined) return 'failed'
     const sessionId = params.session?.trim()
     if (!sessionId) return 'failed'
     const index = await this.#harness.snapshot(ClinMeshSessionIndexDoc, BACKGROUND_CONTEXT)
@@ -3865,23 +3941,27 @@ export class AgentSessionService {
 
     const lastModel = this.#lastTurnModelBySession.get(sessionId)
     let resolved: ResolvedTurnConfig | null = null
-    if (lastModel?.mode === 'mock') {
-      const wakeHeaders = new Headers()
-      wakeHeaders.set(LLM_RUNTIME_HEADERS.mode, 'mock')
-      wakeHeaders.set(LLM_RUNTIME_HEADERS.modelId, lastModel.modelId)
-      wakeHeaders.set(LLM_RUNTIME_HEADERS.reasoningEffort, lastModel.thinkingLevel)
-      wakeHeaders.set(LLM_RUNTIME_HEADERS.thinkingMode, lastModel.thinkingMode)
-      resolved = this.#providers.resolveTurnConfig('assistant', wakeHeaders)
-    } else if (lastModel?.mode === 'server') {
-      const wakeHeaders = new Headers()
-      if (lastModel.provider !== undefined) wakeHeaders.set(LLM_RUNTIME_HEADERS.provider, lastModel.provider)
-      if (lastModel.baseUrl !== undefined) wakeHeaders.set(LLM_RUNTIME_HEADERS.baseUrl, lastModel.baseUrl)
-      wakeHeaders.set(LLM_RUNTIME_HEADERS.modelId, lastModel.modelId)
-      wakeHeaders.set(LLM_RUNTIME_HEADERS.reasoningEffort, lastModel.thinkingLevel)
-      wakeHeaders.set(LLM_RUNTIME_HEADERS.thinkingMode, lastModel.thinkingMode)
-      resolved = this.#providers.resolveTurnConfig('assistant', wakeHeaders)
-    } else if (lastModel === undefined) {
-      resolved = this.#providers.resolveTurnConfig('assistant', new Headers())
+    try {
+      if (lastModel?.mode === 'mock') {
+        const wakeHeaders = new Headers()
+        wakeHeaders.set(LLM_RUNTIME_HEADERS.mode, 'mock')
+        wakeHeaders.set(LLM_RUNTIME_HEADERS.modelId, lastModel.modelId)
+        wakeHeaders.set(LLM_RUNTIME_HEADERS.reasoningEffort, lastModel.thinkingLevel)
+        wakeHeaders.set(LLM_RUNTIME_HEADERS.thinkingMode, lastModel.thinkingMode)
+        resolved = this.#providers.resolveTurnConfig('assistant', wakeHeaders, { actorId: meta.actorId })
+      } else if (lastModel?.mode === 'server') {
+        const wakeHeaders = new Headers()
+        if (lastModel.provider !== undefined) wakeHeaders.set(LLM_RUNTIME_HEADERS.provider, lastModel.provider)
+        if (lastModel.baseUrl !== undefined) wakeHeaders.set(LLM_RUNTIME_HEADERS.baseUrl, lastModel.baseUrl)
+        wakeHeaders.set(LLM_RUNTIME_HEADERS.modelId, lastModel.modelId)
+        wakeHeaders.set(LLM_RUNTIME_HEADERS.reasoningEffort, lastModel.thinkingLevel)
+        wakeHeaders.set(LLM_RUNTIME_HEADERS.thinkingMode, lastModel.thinkingMode)
+        resolved = this.#providers.resolveTurnConfig('assistant', wakeHeaders, { actorId: meta.actorId })
+      } else if (lastModel === undefined) {
+        resolved = this.#providers.resolveTurnConfig('assistant', new Headers(), { actorId: meta.actorId })
+      }
+    } catch {
+      return 'failed'
     }
 
     if (resolved !== null) {
@@ -3939,7 +4019,7 @@ export class AgentSessionService {
           ...this.#clinicianAgentConfig(meta, approvedMemories),
         }, BACKGROUND_CONTEXT)
         attachedAsRunning = true
-        await this.#openArtifact.attachSession(sessionId, meta.title, 'running').catch(() => undefined)
+        await this.#openArtifact?.attachSession(sessionId, meta.title, 'running').catch(() => undefined)
         const submission = await conversation.submit({
           type: 'input',
           content: messageText,
@@ -3957,7 +4037,7 @@ export class AgentSessionService {
           .finally(() => {
             this.#queuedBindingBySubmission.delete(submission.id)
             this.#providers.releaseTurn(activeProviderSessionId, activeBindingToken)
-            void this.#openArtifact.setSessionStatus(sessionId, 'idle').catch(() => undefined)
+            void this.#openArtifact?.setSessionStatus(sessionId, 'idle').catch(() => undefined)
           })
         return 'resumed'
       } catch {
@@ -3965,7 +4045,7 @@ export class AgentSessionService {
           this.#providers.releaseTurn(providerSessionId, bindingToken)
         }
         if (attachedAsRunning) {
-          void this.#openArtifact.setSessionStatus(sessionId, 'idle').catch(() => undefined)
+          void this.#openArtifact?.setSessionStatus(sessionId, 'idle').catch(() => undefined)
         }
         return 'failed'
       } finally {
@@ -4008,7 +4088,7 @@ export class AgentSessionService {
         throw new AgentSessionError('AGENT_SESSION_RETRY_UNAVAILABLE', '当前会话没有可重试的用户消息。', 409)
       }
 
-      const resolved = this.#providers.resolveTurnConfig('assistant', headers)
+      const resolved = this.#providers.resolveTurnConfig('assistant', headers, { actorId: actor.actorId })
       if (resolved === null) {
         throw new AgentSessionError(
           'LLM_PROVIDER_UNCONFIGURED',
@@ -4071,12 +4151,12 @@ export class AgentSessionService {
       this.#lastTurnModelBySession.set(meta.sessionId, toNonSecretTurnMetadata(resolved, headers))
       this.#bindEphemeralHisAuth(conversation.id, meta, headers)
       this.#devReflection?.startTurn(conversation.id)
-      const openArtifactActive = this.#openArtifact.isEnabledForSession({
+      const openArtifactActive = this.#openArtifact?.isEnabledForSession({
         presentationEnabled: isPresentationEnabled(meta),
         isClinicalDrawer: meta.encounterId !== null,
-      })
+      }) === true
       if (openArtifactActive) {
-        void this.#openArtifact.attachSession(meta.sessionId, meta.title, 'running').catch(() => undefined)
+        void this.#openArtifact?.attachSession(meta.sessionId, meta.title, 'running').catch(() => undefined)
       }
 
       try {
@@ -4108,13 +4188,13 @@ export class AgentSessionService {
             this.#queuedBindingBySubmission.delete(submission.id)
             this.#providers.releaseTurn(providerSessionId, bindingToken)
             if (openArtifactActive) {
-              void this.#openArtifact.setSessionStatus(meta.sessionId, 'idle').catch(() => undefined)
+              void this.#openArtifact?.setSessionStatus(meta.sessionId, 'idle').catch(() => undefined)
             }
           })
       } catch (error) {
         this.#providers.releaseTurn(providerSessionId, bindingToken)
         if (openArtifactActive) {
-          void this.#openArtifact.setSessionStatus(meta.sessionId, 'idle').catch(() => undefined)
+          void this.#openArtifact?.setSessionStatus(meta.sessionId, 'idle').catch(() => undefined)
         }
         if (error instanceof ConversationBusy) {
           throw new AgentSessionError('AGENT_SESSION_BUSY', '助手正在生成回复，请稍后重试。', 409)

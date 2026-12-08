@@ -69,6 +69,18 @@ clinmesh command receipt get --operation-id admin.disease-packs.activate --idemp
 
 `admin.disease-packs.exam.run` 返回标准化评估报告（`migrationDiffCount`、`packAdditionAudit`、`activePacksRegressionPassed`、`sourceSystemAgnostic`、五层归因 `failureSummaryByLayer`：`data-normalization` / `terminology-mapping` / `knowledge` / `agent-safety` / `workflow` 以及 `activationGateSummary`）。`admin.disease-packs.activate` 为 `risk: 'high-risk-write'` 且 `identities: ['human']`（human mode CLI 须显式传 `--yes`；Agent mode CLI 仅限 `sandbox` 下的 `evaluation` 授权直接写入且不传 `--yes`——CLI 在发业务 HTTP 请求前先按固定顺序本地预检 `worldMode`、授权清单与 `purpose`，不符时直接以退出码 `3` 拒绝并不发业务请求，与服务端网关口径一致：世界不开放返回 `OPERATION_WORLD_NOT_ALLOWED`，清单外返回 `OPERATION_NOT_ALLOWED`，`assist` 授权签发或清单内写操作返回 `OPERATION_IDENTITY_NOT_ALLOWED`，`evaluation` 令牌在 `live` 失效返回 `401 AGENT_TOKEN_INVALID`；内置临床助手会自动 Park 挂起等待操作员确认，且可选代码执行默认关闭、开启后仅允许编排只读查询（`mode: 'query'`），草稿、预检与写入操作均只允许模型直接调用），仅在目标专病包通过机器回归阈值、7 类公共陷阱全部通过且既有已激活专病包零回归时放行激活；任意一项未达标时返回 `409 DSAP_EXAM_GATE_FAILED` 并附五层失败归因详情。随版本发布的新专病包为 `draft`，考卷通过后经本命令启用；`packDir` 只接受随版本发布的包目录，其他路径返回 `400 PACK_DIR_NOT_ALLOWED`。
 
+## 部署策略治理（8 项外发与凭据边界）
+
+管理员可通过受控 HIS 操作读取与修改 8 项部署策略（`externalLlm`、`cloudAndBrowserVoice`、`remoteDistribution`、`localFileExport` 及按角色白名单 `localFileExportAllowedRoles`、`pluginWriteBusinessDb`、`byokModelKeys`、`localCliCredentials`、`externalAgentGrants`）。`admin.deployment-policy.update` 在 `hisOperationCatalog` 中为 `risk: 'high-risk-write'`、`identities: ['human']`、`roles: ['administrator']`、`idempotency: 'required'`（人类 CLI 须显式传 `--yes` 并提供幂等键，且仅人类管理员可执行，Agent 授权不可修改部署策略）：
+
+```bash
+clinmesh admin deployment-policy get
+clinmesh admin deployment-policy update --input @deployment-policy.json --idempotency-key <key> --yes
+clinmesh command receipt get --operation-id admin.deployment-policy.update --idempotency-key <key>
+```
+
+修改立即持久化到运行时 `.data/runtime-assembly.json` 的 `deploymentPolicy` 字段并写入 `AuditEvent`，`PUT /api/assembly/v1/profile` 保存模块装配时会保留已生效的 `deploymentPolicy`。当某项策略处于关闭态时，服务端对应外发或凭据入口返回确定性错误 `403 DEPLOYMENT_POLICY_DISABLED`。
+
 ## 统一数据目录、数据包与远程仓治理（`clinmesh data`）
 
 管理员通过 `clinmesh data` 命令族管理统一数据目录（`DataCatalogStore`）、声明式医院配置包／参考数据包／病例包及外部 Artifact Remotes。所有命令均需要管理员人类会话档案（`--profile <name>`）。

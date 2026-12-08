@@ -52,7 +52,7 @@ import {
 } from './assistant-turn-components.tsx'
 import { ContextInspectorOverlay } from './context-inspector-overlay.tsx'
 import { GenerativeWidgetCard } from './generative-widget.tsx'
-import { OpenArtifactCard } from './open-artifact-card.tsx'
+import { CollaborationCanvasCardSlot } from '../../shell/plugin-registry.tsx'
 import { useClinicianChatController } from './use-clinician-chat-controller.ts'
 import './assistant-panel.css'
 
@@ -1221,7 +1221,7 @@ export function ClinicianAssistantSidebar({
                           }
                           if (block.type === 'open-artifact') {
                             return (
-                              <OpenArtifactCard
+                              <CollaborationCanvasCardSlot
                                 block={block}
                                 onOpenInFullChat={(target) => {
                                   useChatHandoffStore.getState().setHandoff({

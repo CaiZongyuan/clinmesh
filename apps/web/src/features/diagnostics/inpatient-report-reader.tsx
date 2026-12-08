@@ -11,17 +11,20 @@ import { Field, FieldLabel } from '@clinmesh/ui/components/field'
 import { Input } from '@clinmesh/ui/components/input'
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { useQueries, useQuery } from '@tanstack/react-query'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiClientError, getImagingStudy, getImagingStudyBlock, newIdempotencyKey } from '../../shell/api-client.ts'
+import {
+  ImagingViewerSlot,
+  useIsPluginEnabled,
+  type ImagingViewerSource,
+} from '../../shell/plugin-registry.tsx'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
-import type { ImagingViewerSource } from './imaging/imaging-viewer.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import { InpatientReportBody } from './inpatient-report-body.tsx'
 import type { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 import { reportDraftKey, reportIdentity, reportRecords, reportScope, reportSnapshot, ReportSelectionLimit, sameReport, useInpatientReportDrafts,
   type ReportRecord, type ReportRow } from './inpatient-report-reader-drafts.ts'
-const ImagingViewer = lazy(() => import('./imaging/imaging-viewer.tsx').then(module => ({ default: module.ImagingViewer })))
 export type InpatientReportReaderProps = { admission: InpatientAdmission; session: SessionContext; locale: WorkspaceLocale;
   write: ReturnType<typeof useInpatientWriteIntent>; data: z.infer<typeof inpatientInvestigationsSchema>;
   refresh: () => Promise<z.infer<typeof inpatientInvestigationsSchema> | undefined>; loading: boolean }
@@ -29,16 +32,17 @@ export function InpatientReportReader(props: InpatientReportReaderProps) {
   return <ReportReaderSession key={reportDraftKey(reportScope(props.session, props.admission.patientId, props.admission.id))} {...props} />
 }
 function ReportPreview({ record, locale, onReady }: { record: ReportRecord; locale: WorkspaceLocale; onReady: (ready: boolean) => void }) {
-  const report = record.request.report, studyId = report && 'studyId' in report ? report.studyId : undefined
+  const imagingViewerEnabled = useIsPluginEnabled('imaging-viewer')
+  const report = record.request.report, studyId = imagingViewerEnabled && report && 'studyId' in report ? report.studyId : undefined
   const study = useQuery({ enabled: studyId !== undefined, gcTime: 0, queryKey: ['inpatient-reader-study', studyId ?? 'none'], queryFn: ({ signal }) => getImagingStudy(studyId!, signal) })
   const source = useMemo<ImagingViewerSource | undefined>(() => study.data === undefined || studyId === undefined ? undefined
     : { study: study.data, loadBlock: (path, signal) => getImagingStudyBlock(studyId, path, signal) }, [study.data, studyId])
   const shown = useRef(false)
   useEffect(() => {
-    if (report && 'results' in report) onReady(true)
+    if (report && ('results' in report || studyId === undefined)) onReady(true)
     else if (study.isError || study.data?.available !== true) { shown.current = false; onReady(false) }
     else if (shown.current) onReady(true)
-  }, [report, study.isError, study.data?.available, onReady])
+  }, [report, studyId, study.isError, study.data?.available, onReady])
   const frameShown = useCallback(() => { shown.current = true; onReady(study.data?.available === true && !study.isError) }, [onReady, study.data?.available, study.isError])
   if (!report) return null
   return <article aria-label={locale === 'zh-CN' ? '当前报告全文' : 'Current full report'} className="min-w-0 space-y-3">
@@ -47,7 +51,7 @@ function ReportPreview({ record, locale, onReady }: { record: ReportRecord; loca
     {record.request.previousReports.length > 0 ? <details><summary>{locale === 'zh-CN' ? '既往报告修订' : 'Previous report revisions'}</summary>{record.request.previousReports.map(previous => <section className="space-y-2 border-t pt-2" key={previous.diagnosticReportId}><InpatientReportBody report={previous} locale={locale} /></section>)}</details> : null}
     {studyId === undefined ? null : study.isPending ? <p role="status">{locale === 'zh-CN' ? '正在读取影像' : 'Loading images'}</p>
       : study.isError || !source || !source.study.available ? <Alert variant="destructive"><AlertTitle>{locale === 'zh-CN' ? '影像暂不可读' : 'Images unavailable'}</AlertTitle><AlertDescription>{locale === 'zh-CN' ? '请重新读取影像；成功显示首帧后才能选择已阅。' : 'Reload the images. A frame must display successfully before acknowledgement can be selected.'}<Button variant="outline" size="sm" disabled={study.isFetching} onClick={() => { void study.refetch() }}>{locale === 'zh-CN' ? '重新读取影像' : 'Reload images'}</Button></AlertDescription></Alert>
-        : <Suspense fallback={<p>{locale === 'zh-CN' ? '正在加载影像' : 'Loading images'}</p>}><ImagingViewer key={`${studyId}:${source.study.available}`} locale={locale} source={source} onFrameShown={frameShown} /></Suspense>}
+        : <ImagingViewerSlot key={`${studyId}:${source.study.available}`} locale={locale} source={source} onFrameShown={frameShown} />}
   </article>
 }
 const messageCopy = {
@@ -61,6 +65,7 @@ const messageCopy = {
 const outcomeCopy = { success: ['已确认已阅', 'Acknowledged'], rejected: ['未完成，请重新核对', 'Not completed; review again'], unknown: ['结果待查明，后续项目已停止', 'Result unknown; subsequent items stopped'], waiting: ['尚未办理', 'Not yet processed'] } as const
 function recordId(record: ReportRecord) { return `${record.kind}:${record.request.id}` }
 function ReportReaderSession({ admission, session, locale, write, data, refresh, loading }: InpatientReportReaderProps) {
+  const imagingViewerEnabled = useIsPluginEnabled('imaging-viewer')
   const text = (copy: readonly [string, string]) => copy[locale === 'zh-CN' ? 0 : 1]
   const canRecover = session.actor.roleCode === 'inpatient-doctor'
   const submissionReason = !canRecover ? text(['当前岗位不能确认住院报告已阅。', 'Your current role cannot acknowledge inpatient reports.'])
@@ -71,10 +76,12 @@ function ReportReaderSession({ admission, session, locale, write, data, refresh,
   const [query, setQuery] = useState(''), [page, setPage] = useState(0), [filter, setFilter] = useState<'all' | 'unread' | 'progress'>('all')
   const [review, setReview] = useState<ReportRow[] | null>(null), [discard, setDiscard] = useState(false)
   // Keep only already displayed studies observed while switching reports. Metadata cannot grant reading eligibility.
-  const displayedStudies = records.flatMap(record => {
-    const current = reportSnapshot(record, admission.id), report = record.request.report
-    return open && current && ready.has(reportIdentity(current)) && report && 'studyId' in report ? [{ identity: reportIdentity(current), studyId: report.studyId }] : []
-  })
+  const displayedStudies = imagingViewerEnabled
+    ? records.flatMap(record => {
+        const current = reportSnapshot(record, admission.id), report = record.request.report
+        return open && current && ready.has(reportIdentity(current)) && report && 'studyId' in report ? [{ identity: reportIdentity(current), studyId: report.studyId }] : []
+      })
+    : []
   const studyStates = useQueries({ queries: displayedStudies.map(item => ({ queryKey: ['inpatient-reader-study', item.studyId],
     queryFn: ({ signal }: { signal: AbortSignal }) => getImagingStudy(item.studyId, signal), gcTime: 0 })) })
   const unavailable = displayedStudies.filter((_, index) => studyStates[index]?.isError || studyStates[index]?.data?.available !== true).map(item => item.identity)

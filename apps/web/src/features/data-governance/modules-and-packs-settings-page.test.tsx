@@ -5,6 +5,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { runtimeBootedModulesQueryKey } from '../../shell/api-client.ts'
+import { dataGovernanceQueryKeys } from './api.ts'
 import { ModulesAndPacksSettingsPage } from './modules-and-packs-settings-page.tsx'
 import {
   CAPABILITY_PORT_KEYS,
@@ -481,6 +483,7 @@ describe('ModulesAndPacksSettingsPage', () => {
       throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url.pathname}`)
     }))
 
+    const invalidateSpy = vi.spyOn(QueryClient.prototype, 'invalidateQueries')
     const user = userEvent.setup()
     renderPage({ healthPollIntervalMs: 10, healthPollTimeoutMs: 2_000 })
 
@@ -489,13 +492,16 @@ describe('ModulesAndPacksSettingsPage', () => {
     expect(safeModeBanner.textContent).toContain('lakehouse')
     expect(safeModeBanner.textContent).toContain('DuckDB binding load failed')
 
-    // Trigger supervised restart -> polls /api/health until recovered & invalidates assembly query
+    // Trigger supervised restart -> polls /api/health until recovered & invalidates assembly/booted-modules/capabilities queries
     await user.click(screen.getByTestId('safe-restart-server-btn'))
 
     await waitFor(() => {
       expect(screen.getByText('服务已安全重启并恢复就绪')).toBeTruthy()
     })
     expect(healthChecks).toBeGreaterThanOrEqual(2)
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: runtimeBootedModulesQueryKey })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: dataGovernanceQueryKeys.capabilities })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: dataGovernanceQueryKeys.assemblyProfile })
 
     // Transition (a): save a second optional module change (`voice` OFF) -> banner transitions back to warning "已保存，待重启生效"
     const voiceSwitch = screen.getByTestId('module-switch-voice')
@@ -648,10 +654,10 @@ describe('ModulesAndPacksSettingsPage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    // 1. Hover over module title (lakehouse) -> displays DuckLake tables & admin usage guide
+    // 1. Hover over module title (lakehouse) -> displays Clinical Research / DuckLake tables & admin usage guide
     const lakehouseHelp = await screen.findByTestId('module-help-lakehouse')
     await user.hover(lakehouseHelp)
-    expect(await screen.findByText('DuckLake 科研湖仓分析（L4 Optional · 默认关闭）')).toBeTruthy()
+    expect(await screen.findByText('临床科研（含 DuckLake 湖仓 · L4 Optional · 默认关闭）')).toBeTruthy()
     expect(screen.getByText(/patient_demographics \/ clinical_encounters/)).toBeTruthy()
     await user.unhover(lakehouseHelp)
 

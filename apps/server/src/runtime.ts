@@ -38,11 +38,14 @@ import type { VoiceRateLimitConfig } from './infrastructure/voice/voice-rate-lim
 import {
   CommandExecutor,
   DEFAULT_AI_TIMEOUT_MS,
+  DeploymentPolicyService,
   InTransactionHookRegistry,
   KERNEL_MODEL_EXECUTION_PORT,
   ModuleHost,
+  NON_OPTIONAL_MODULE_IDS,
   OptionalModuleLoader,
   RuntimeAssemblyStore,
+  ServerCredentialStore,
   SqliteUnitOfWork,
   WorldModeBootError,
   assertBootWorldModeCompatible,
@@ -50,15 +53,23 @@ import {
   createBusinessClock,
   createDefaultInternalCapabilityBindings,
   createDefaultRuntimeAssemblyProfile,
+  getPresetDefaultEnabledModuleIds,
+  isOptionalPluginModuleId,
+  isServerDevelopmentMode,
+  resolveDeploymentPolicy,
   type ActorContext,
   type BusinessClock,
   type CapabilityBindings,
   type CapabilityScope,
   type ClinMeshModuleId,
+  type DeploymentPolicy,
   type ExternalAdapterBinding,
   type ExternalPortRegistration,
+  type ModuleDefinition,
   type ModuleWorld,
+  type OptionalModuleLoaderEntry,
   type OptionalModuleLoaderFn,
+  type OptionalPluginModuleId,
   type OutboxDispatcher,
   type OutboxHandler,
   type OutboxMissingConsumerAuditEvent,
@@ -66,18 +77,15 @@ import {
   type PortToken,
   type RuntimeAssemblyProfile,
 } from './kernel/index.ts'
-import type { AgentMiragePort } from './modules/agent-mirage/ports.ts'
 import {
   AGENT_RUNTIME_PORT,
   AgentSessionService,
   ArtifactService,
-  OpenArtifactService,
   createAgentRuntimeModule,
   createOperationClient,
   type AgentRuntimePort,
   type CodemodeRuntimeLoader,
   type DevReflectionConfig,
-  type OpenArtifactServiceOptions,
 } from './modules/agent-runtime/index.ts'
 import {
   BILLING_PORT,
@@ -108,7 +116,6 @@ import {
 } from './modules/clinical-evidence/index.ts'
 import {
   DATA_GOVERNANCE_PORT,
-  DEFAULT_ENABLED_MODULE_IDS,
   DataGovernanceService,
   createDataGovernanceModule,
   type SupervisedRestartHandler,
@@ -118,8 +125,6 @@ import {
   DiagnosticsService,
   createDiagnosticsModule,
 } from './modules/diagnostics/index.ts'
-import type { DrgCnPort } from './modules/drg-cn/ports.ts'
-import type { FhirInteropPort } from './modules/fhir-interop/ports.ts'
 import {
   HOSPITAL_CATALOG_PORT,
   LABORATORY_SERVICE_PUBLISHER_PORT,
@@ -143,7 +148,6 @@ import {
   createInpatientModule,
   type InpatientPort,
 } from './modules/inpatient/index.ts'
-import type { LakehousePort } from './modules/lakehouse/ports.ts'
 import {
   OUTPATIENT_PORT,
   OutpatientService,
@@ -154,7 +158,21 @@ import {
   createPharmacyModule,
   type PharmacyPort,
 } from './modules/pharmacy/index.ts'
-import type { VoicePort } from './modules/voice/ports.ts'
+import {
+  isOptionalPluginInstalled,
+  loadOptionalPluginEntry,
+} from './optional-plugin-loader.ts'
+import type {
+  RuntimeAgentMirageHandle,
+  RuntimeCollaborationCanvasHandle,
+  RuntimeCollaborationCanvasOptions,
+  RuntimeDrgCnHandle,
+  RuntimeFhirInteropHandle,
+  RuntimeImagingViewerHandle,
+  RuntimeLakehouseHandle,
+  RuntimeRemoteDistributionHandle,
+  RuntimeVoiceHandle,
+} from './optional-plugin-ports.ts'
 import { reportRuntimeError } from './runtime-error-reporting.ts'
 
 export type { ExternalAdapterBinding }
@@ -178,8 +196,16 @@ export interface CreateClinMeshRuntimeOptions {
   devReflection?: DevReflectionConfig
   /** Test-only lazy codemode runtime loader override. */
   codemodeRuntimeLoader?: CodemodeRuntimeLoader
-  openArtifact?: OpenArtifactServiceOptions
+  openArtifact?: RuntimeCollaborationCanvasOptions
+  /** Optional directory override for checking/loading optional plugins (used by plugin deletability tests). */
+  pluginsRootDir?: string
   llmAllowPrivateHosts?: readonly string[]
+  deploymentPolicy?: DeploymentPolicy
+  onPremLlmEndpoints?: readonly string[]
+  credentialMasterKey?: string
+  credentialMasterKeyPrevious?: string
+  credentialsPath?: string
+  isDevelopmentMode?: boolean
   activeReferenceReleaseId?: string
   ai?: {
     apiKey: string
@@ -222,7 +248,7 @@ export interface CreateClinMeshRuntimeOptions {
   /** 显式覆盖本运行时启用的可选模块集合（保留默认 full-hospital × sandbox 装配）。 */
   enabledModules?: readonly ClinMeshModuleId[]
   /** Test-only optional-module loader overrides (e.g. to exercise Safe-Mode Rollback on optional boot failure). */
-  optionalModuleLoaders?: Partial<Record<'drg-cn' | 'voice' | 'fhir-interop' | 'lakehouse' | 'agent-mirage', OptionalModuleLoaderFn>>
+  optionalModuleLoaders?: Partial<Record<OptionalPluginModuleId, OptionalModuleLoaderFn>>
   diseasePackDirs?: readonly string[]
   /** Root that admin exam run and activation `packDir` must resolve under; tests point it at their temp directory. */
   diseasePackDirRoot?: string
@@ -342,7 +368,7 @@ interface WorkflowCompatFacade {
 }
 
 export interface ClinMeshFullRuntime {
-  readonly agentMirage: AgentMiragePort | undefined
+  readonly agentMirage: RuntimeAgentMirageHandle | undefined
   readonly agentRuntime: AgentRuntimePort
   readonly agentSessions: AgentSessionService
   readonly app: Hono
@@ -353,6 +379,7 @@ export interface ClinMeshFullRuntime {
   readonly cds: CdsPort
   readonly clinicalEvidence: ClinicalEvidencePort
   readonly close: () => Promise<void>
+  readonly collaborationCanvas: RuntimeCollaborationCanvasHandle | undefined
   readonly commands: CommandExecutor
   readonly dataGovernance: DataGovernanceService
   readonly database: ClinMeshDatabase
@@ -363,39 +390,29 @@ export interface ClinMeshFullRuntime {
   readonly dispatchPending: () => Promise<void>
   readonly dispatcher: OutboxDispatcher
   readonly doctorRecommendations: OutpatientService['recommendations']
-  readonly drgCn: DrgCnPort | undefined
+  readonly drgCn: RuntimeDrgCnHandle | undefined
   readonly fhir: FhirRepository
-  readonly fhirInterop: FhirInteropPort | undefined
+  readonly fhirInterop: RuntimeFhirInteropHandle | undefined
   readonly hospitalCatalog: HospitalCatalogPort
   readonly identity: IdentityPort
   readonly imagingResults: CaseSimulationService['imagingResults']
+  readonly imagingViewer: RuntimeImagingViewerHandle | undefined
   readonly inTransactionHooks: InTransactionHookRegistry
   readonly inpatient: InpatientPort
   readonly investigation: CaseSimulationService['investigation']
   readonly laboratoryServicePublisher: LaboratoryServicePublisher
-  readonly lakehouse: LakehousePort | undefined
+  readonly lakehouse: RuntimeLakehouseHandle | undefined
   readonly moduleHost: ModuleHost
-  readonly openArtifact: OpenArtifactService
+  readonly openArtifact: RuntimeCollaborationCanvasHandle | undefined
   readonly outpatient: OutpatientService
   readonly patientPersona: CaseSimulationService['patientPersona']
   readonly pharmacy: PharmacyPort
   readonly referenceData: ReferenceDataService
+  readonly remoteDistribution: RuntimeRemoteDistributionHandle | undefined
   readonly scenario: CaseSimulationService['scenario']
   readonly scenarioData: CaseSimulationService['scenarioData']
-  readonly voice: VoicePort | undefined
+  readonly voice: RuntimeVoiceHandle | undefined
   readonly workflow: WorkflowCompatFacade
-}
-
-type OptionalModuleId = 'drg-cn' | 'voice' | 'fhir-interop' | 'lakehouse' | 'agent-mirage'
-
-function isOptionalModuleId(id: ClinMeshModuleId): id is OptionalModuleId {
-  return (
-    id === 'drg-cn'
-    || id === 'voice'
-    || id === 'fhir-interop'
-    || id === 'lakehouse'
-    || id === 'agent-mirage'
-  )
 }
 
 function isSliceRuntimeOptions(
@@ -613,25 +630,37 @@ export async function createClinMeshRuntime(
   let stopKernelStartupTasks: (() => void) | undefined
   let closed = false
   const generationAbort = new AbortController()
-  let drgCnPortToken: PortToken<DrgCnPort> | undefined
-  let voicePortToken: PortToken<VoicePort> | undefined
-  let fhirInteropPortToken: PortToken<FhirInteropPort> | undefined
-  let lakehousePortToken: PortToken<LakehousePort> | undefined
-  let agentMiragePortToken: PortToken<AgentMiragePort> | undefined
+  let drgCnPortToken: PortToken<RuntimeDrgCnHandle> | undefined
+  let remoteDistributionPortToken: PortToken<RuntimeRemoteDistributionHandle> | undefined
+  let voicePortToken: PortToken<RuntimeVoiceHandle> | undefined
+  let fhirInteropPortToken: PortToken<RuntimeFhirInteropHandle> | undefined
+  let collaborationCanvasPortToken: PortToken<RuntimeCollaborationCanvasHandle> | undefined
+  let imagingViewerPortToken: PortToken<RuntimeImagingViewerHandle> | undefined
+  let lakehousePortToken: PortToken<RuntimeLakehouseHandle> | undefined
+  let agentMiragePortToken: PortToken<RuntimeAgentMirageHandle> | undefined
 
-  const resolveDrgCn = (): DrgCnPort | undefined => (
+  const resolveDrgCn = (): RuntimeDrgCnHandle | undefined => (
     drgCnPortToken === undefined ? undefined : moduleHost?.ports.tryResolve(drgCnPortToken)
   )
-  const resolveVoice = (): VoicePort | undefined => (
+  const resolveRemoteDistribution = (): RuntimeRemoteDistributionHandle | undefined => (
+    remoteDistributionPortToken === undefined ? undefined : moduleHost?.ports.tryResolve(remoteDistributionPortToken)
+  )
+  const resolveVoice = (): RuntimeVoiceHandle | undefined => (
     voicePortToken === undefined ? undefined : moduleHost?.ports.tryResolve(voicePortToken)
   )
-  const resolveFhirInterop = (): FhirInteropPort | undefined => (
+  const resolveFhirInterop = (): RuntimeFhirInteropHandle | undefined => (
     fhirInteropPortToken === undefined ? undefined : moduleHost?.ports.tryResolve(fhirInteropPortToken)
   )
-  const resolveLakehouse = (): LakehousePort | undefined => (
+  const resolveCollaborationCanvas = (): RuntimeCollaborationCanvasHandle | undefined => (
+    collaborationCanvasPortToken === undefined ? undefined : moduleHost?.ports.tryResolve(collaborationCanvasPortToken)
+  )
+  const resolveImagingViewer = (): RuntimeImagingViewerHandle | undefined => (
+    imagingViewerPortToken === undefined ? undefined : moduleHost?.ports.tryResolve(imagingViewerPortToken)
+  )
+  const resolveLakehouse = (): RuntimeLakehouseHandle | undefined => (
     lakehousePortToken === undefined ? undefined : moduleHost?.ports.tryResolve(lakehousePortToken)
   )
-  const resolveAgentMirage = (): AgentMiragePort | undefined => (
+  const resolveAgentMirage = (): RuntimeAgentMirageHandle | undefined => (
     agentMiragePortToken === undefined ? undefined : moduleHost?.ports.tryResolve(agentMiragePortToken)
   )
 
@@ -729,11 +758,15 @@ export async function createClinMeshRuntime(
     const resolvedCatalogDatabasePath = options.dataGovernance?.catalogDatabasePath
       ?? (isMemoryDb ? ':memory:' : join(resolvedRuntimeDataDir, 'clinmesh-catalog.sqlite'))
 
+    const activeCapabilityScope: CapabilityScope = sliceMode
+      ? (sliceAssembly!.capabilityScope ?? 'specialist-lite')
+      : (preBootProfile?.capabilityScope ?? 'full-hospital')
+
     const defaultSeedModules: ClinMeshModuleId[] = [
-      ...DEFAULT_ENABLED_MODULE_IDS,
-      'drg-cn',
-      'voice',
-      'fhir-interop',
+      ...getPresetDefaultEnabledModuleIds({
+        worldMode: configuredWorldMode,
+        capabilityScope: activeCapabilityScope,
+      }),
     ]
 
     const legacyExplicitModules = sliceMode ? undefined : options.enabledModules
@@ -747,8 +780,10 @@ export async function createClinMeshRuntime(
       : legacyExplicitModules === undefined
         ? defaultSeedModules
         : [
-            ...DEFAULT_ENABLED_MODULE_IDS,
-            ...legacyExplicitModules.filter(isOptionalModuleId),
+            ...new Set<ClinMeshModuleId>([
+              ...NON_OPTIONAL_MODULE_IDS,
+              ...legacyExplicitModules.filter(isOptionalPluginModuleId),
+            ]),
           ]
 
     const desiredEnabledModules: ClinMeshModuleId[] = sliceMode
@@ -763,10 +798,6 @@ export async function createClinMeshRuntime(
             )
           : defaultSeedModules
 
-    const activeCapabilityScope: CapabilityScope = sliceMode
-      ? (sliceAssembly!.capabilityScope ?? 'specialist-lite')
-      : (preBootProfile?.capabilityScope ?? 'full-hospital')
-
     const effectivePaymentGatePolicy = sliceAssembly?.paymentGatePolicy ?? preBootProfile?.paymentGatePolicy
     const effectiveCapabilityBindings: CapabilityBindings | undefined =
       sliceAssembly?.capabilityBindings !== undefined
@@ -776,10 +807,18 @@ export async function createClinMeshRuntime(
           }
         : preBootProfile?.capabilityBindings
 
+    const runtimeDevelopmentMode = options.isDevelopmentMode ?? isServerDevelopmentMode()
+    const effectiveInitialDeploymentPolicy: DeploymentPolicy = options.deploymentPolicy
+      ?? resolveDeploymentPolicy(preBootProfile?.deploymentPolicy, configuredWorldMode, {
+        isDevelopmentMode: runtimeDevelopmentMode,
+      })
+
+    const profileDeploymentPolicy = options.deploymentPolicy ?? preBootProfile?.deploymentPolicy
     const bootProfileForHost: RuntimeAssemblyProfile = preBootProfile !== undefined && !sliceMode && legacyExplicitModules === undefined
       ? {
           ...preBootProfile,
           enabledModules: desiredEnabledModules,
+          ...(options.deploymentPolicy === undefined ? {} : { deploymentPolicy: options.deploymentPolicy }),
         }
       : createDefaultRuntimeAssemblyProfile({
           worldMode: configuredWorldMode,
@@ -791,8 +830,28 @@ export async function createClinMeshRuntime(
           ...(!sliceMode && preBootProfile?.lastKnownGood !== undefined
             ? { lastKnownGood: preBootProfile.lastKnownGood }
             : {}),
+          ...(profileDeploymentPolicy === undefined ? {} : { deploymentPolicy: profileDeploymentPolicy }),
           ...clockOptions,
         })
+
+    const deploymentPolicyService = new DeploymentPolicyService({
+      worldMode: configuredWorldMode,
+      isDevelopmentMode: runtimeDevelopmentMode,
+      initialPolicy: effectiveInitialDeploymentPolicy,
+      ...(options.onPremLlmEndpoints === undefined ? {} : { onPremLlmEndpoints: options.onPremLlmEndpoints }),
+      ...(options.llmAllowPrivateHosts === undefined ? {} : { allowPrivateHosts: options.llmAllowPrivateHosts }),
+    })
+
+    const credentialStore = new ServerCredentialStore({
+      worldMode: configuredWorldMode,
+      runtimeDataDir: resolvedRuntimeDataDir,
+      ...(options.credentialsPath === undefined ? {} : { filePath: options.credentialsPath }),
+      ...(options.credentialMasterKey === undefined ? {} : { masterKey: options.credentialMasterKey }),
+      ...(options.credentialMasterKeyPrevious === undefined
+        ? {}
+        : { previousMasterKeys: [options.credentialMasterKeyPrevious] }),
+      ...clockOptions,
+    })
 
     const externalPorts: ExternalPortRegistration[] = []
     if (sliceAssembly?.externalPorts !== undefined) {
@@ -831,46 +890,115 @@ export async function createClinMeshRuntime(
     const catalogEnrichmentModel = options.catalogEnrichmentModel ?? options.ai?.catalogEnrichmentModel
     let workflowFacadeRef: WorkflowCompatFacade | undefined
 
+    const pluginLocationOptions = options.pluginsRootDir === undefined
+      ? {}
+      : { pluginsRootDir: options.pluginsRootDir }
+
+    const isPluginAvailable = (id: OptionalPluginModuleId): boolean => (
+      options.optionalModuleLoaders?.[id] !== undefined
+      || isOptionalPluginInstalled(id, pluginLocationOptions)
+    )
+
+    const registerOptionalPlugin = (
+      id: OptionalPluginModuleId,
+      defaultLoad: OptionalModuleLoaderFn,
+    ): OptionalModuleLoaderEntry => {
+      const override = options.optionalModuleLoaders?.[id]
+      if (override !== undefined) {
+        return [id, { load: override, isInstalled: () => true }]
+      }
+      return [id, {
+        load: defaultLoad,
+        isInstalled: () => isOptionalPluginInstalled(id, pluginLocationOptions),
+      }]
+    }
+
     const optionalLoader = new OptionalModuleLoader([
-      ['drg-cn', options.optionalModuleLoaders?.['drg-cn'] ?? (async () => {
-        const { createDrgCnModule, DRG_CN_PORT } = await import('./modules/drg-cn/index.ts')
-        drgCnPortToken = DRG_CN_PORT
-        return createDrgCnModule({
+      registerOptionalPlugin('drg-cn', async () => {
+        const mod = await loadOptionalPluginEntry<{
+          createDrgCnModule: (opts?: Record<string, unknown>) => ModuleDefinition
+          DRG_CN_PORT: PortToken<RuntimeDrgCnHandle>
+        }>('drg-cn', pluginLocationOptions)
+        drgCnPortToken = mod.DRG_CN_PORT
+        return mod.createDrgCnModule({
           ...(options.drgRulesDirectory === undefined ? {} : { rulesDirectory: options.drgRulesDirectory }),
           ...(options.drgRulesReviewPath === undefined ? {} : { rulesReviewPath: options.drgRulesReviewPath }),
           ...(options.activeReferenceReleaseId === undefined ? {} : { activeReferenceReleaseId: options.activeReferenceReleaseId }),
         })
-      })],
-      ['voice', options.optionalModuleLoaders?.voice ?? (async () => {
-        const { createVoiceModule, VOICE_PORT } = await import('./modules/voice/index.ts')
-        voicePortToken = VOICE_PORT
-        return createVoiceModule({
+      }),
+      registerOptionalPlugin('remote-distribution', async () => {
+        const mod = await loadOptionalPluginEntry<{
+          createRemoteDistributionModule: () => ModuleDefinition
+          REMOTE_DISTRIBUTION_PORT: PortToken<RuntimeRemoteDistributionHandle>
+        }>('remote-distribution', pluginLocationOptions)
+        remoteDistributionPortToken = mod.REMOTE_DISTRIBUTION_PORT
+        return mod.createRemoteDistributionModule()
+      }),
+      registerOptionalPlugin('voice', async () => {
+        const mod = await loadOptionalPluginEntry<{
+          createVoiceModule: (opts?: Record<string, unknown>) => ModuleDefinition
+          VOICE_PORT: PortToken<RuntimeVoiceHandle>
+        }>('voice', pluginLocationOptions)
+        voicePortToken = mod.VOICE_PORT
+        return mod.createVoiceModule({
           ...(options.voice === undefined ? {} : { config: options.voice }),
           ...(options.voiceLimits === undefined ? {} : { limits: options.voiceLimits }),
           ...(options.voiceConnectUpstream === undefined ? {} : { connectUpstream: options.voiceConnectUpstream }),
           ...clockOptions,
         })
-      })],
-      ['fhir-interop', options.optionalModuleLoaders?.['fhir-interop'] ?? (async () => {
-        const { createFhirInteropModule, FHIR_INTEROP_PORT } = await import('./modules/fhir-interop/index.ts')
-        fhirInteropPortToken = FHIR_INTEROP_PORT
-        return createFhirInteropModule()
-      })],
-      ['lakehouse', options.optionalModuleLoaders?.lakehouse ?? (async () => {
-        const { createLakehouseModule, LAKEHOUSE_PORT } = await import('./modules/lakehouse/index.ts')
-        lakehousePortToken = LAKEHOUSE_PORT
-        return createLakehouseModule()
-      })],
-      ['agent-mirage', options.optionalModuleLoaders?.['agent-mirage'] ?? (async () => {
-        const { createAgentMirageModule, AGENT_MIRAGE_PORT } = await import('./modules/agent-mirage/index.ts')
-        agentMiragePortToken = AGENT_MIRAGE_PORT
-        return createAgentMirageModule({
+      }),
+      registerOptionalPlugin('fhir-interop', async () => {
+        const mod = await loadOptionalPluginEntry<{
+          createFhirInteropModule: () => ModuleDefinition
+          FHIR_INTEROP_PORT: PortToken<RuntimeFhirInteropHandle>
+        }>('fhir-interop', pluginLocationOptions)
+        fhirInteropPortToken = mod.FHIR_INTEROP_PORT
+        return mod.createFhirInteropModule()
+      }),
+      registerOptionalPlugin('collaboration-canvas', async () => {
+        const mod = await loadOptionalPluginEntry<{
+          createCollaborationCanvasModule: (opts?: Record<string, unknown>) => ModuleDefinition
+          COLLABORATION_CANVAS_PORT: PortToken<RuntimeCollaborationCanvasHandle>
+        }>('collaboration-canvas', pluginLocationOptions)
+        collaborationCanvasPortToken = mod.COLLABORATION_CANVAS_PORT
+        return mod.createCollaborationCanvasModule({
+          trustedOrigins: options.trustedOrigins,
+          ...(options.openArtifact === undefined ? {} : { openArtifact: options.openArtifact }),
+          reportRuntimeError: ({ error, scope }: { readonly error: unknown; readonly scope: string }) => reportRuntimeError({
+            error,
+            scope: scope === 'model-usage-retention' ? 'model-usage-retention' : 'outbox-dispatch',
+          }),
+        })
+      }),
+      registerOptionalPlugin('imaging-viewer', async () => {
+        const mod = await loadOptionalPluginEntry<{
+          createImagingViewerModule: () => ModuleDefinition
+          IMAGING_VIEWER_PORT: PortToken<RuntimeImagingViewerHandle>
+        }>('imaging-viewer', pluginLocationOptions)
+        imagingViewerPortToken = mod.IMAGING_VIEWER_PORT
+        return mod.createImagingViewerModule()
+      }),
+      registerOptionalPlugin('lakehouse', async () => {
+        const mod = await loadOptionalPluginEntry<{
+          createLakehouseModule: () => ModuleDefinition
+          LAKEHOUSE_PORT: PortToken<RuntimeLakehouseHandle>
+        }>('lakehouse', pluginLocationOptions)
+        lakehousePortToken = mod.LAKEHOUSE_PORT
+        return mod.createLakehouseModule()
+      }),
+      registerOptionalPlugin('agent-mirage', async () => {
+        const mod = await loadOptionalPluginEntry<{
+          createAgentMirageModule: (opts?: Record<string, unknown>) => ModuleDefinition
+          AGENT_MIRAGE_PORT: PortToken<RuntimeAgentMirageHandle>
+        }>('agent-mirage', pluginLocationOptions)
+        agentMiragePortToken = mod.AGENT_MIRAGE_PORT
+        return mod.createAgentMirageModule({
           authBaseUrl: options.authBaseUrl,
           trustedOrigins: options.trustedOrigins,
           ...(guidelineCorpus === undefined ? {} : { guidelineCorpus }),
           ...clockOptions,
         })
-      })],
+      }),
     ])
 
     const runtimeAssemblyPath = options.dataGovernance?.runtimeAssemblyPath
@@ -912,6 +1040,7 @@ export async function createClinMeshRuntime(
           initialCapabilityScope: activeCapabilityScope,
           initialEnabledModules,
           initialWorldMode: configuredWorldMode,
+          ...(options.deploymentPolicy === undefined ? {} : { initialDeploymentPolicy: options.deploymentPolicy }),
           runtimeDataDir: resolvedRuntimeDataDir,
           catalogDatabasePath: resolvedCatalogDatabasePath,
           ...(isMemoryDb ? {} : { operationalDatabasePath: resolvedDatabasePath }),
@@ -934,6 +1063,7 @@ export async function createClinMeshRuntime(
             ? {}
             : { onSupervisedRestart: options.dataGovernance.onSupervisedRestart }),
           persistInitialProfile: persistBootToAssemblyStore,
+          isPluginInstalled: id => (isOptionalPluginModuleId(id) ? isPluginAvailable(id) : true),
           syncOnBoot: options.dataGovernance?.syncOnBoot ?? true,
           closeOnShutdown: true,
           ...clockOptions,
@@ -1024,7 +1154,6 @@ export async function createClinMeshRuntime(
           ...(options.localProviders === undefined ? {} : { localProviders: options.localProviders }),
           ...(options.llmAllowPrivateHosts === undefined ? {} : { llmAllowPrivateHosts: options.llmAllowPrivateHosts }),
           trustedOrigins: options.trustedOrigins,
-          ...(options.openArtifact === undefined ? {} : { openArtifact: options.openArtifact }),
           ...(options.devReflection === undefined ? {} : { devReflection: options.devReflection }),
           ...(options.codemodeRuntimeLoader === undefined
             ? {}
@@ -1051,23 +1180,34 @@ export async function createClinMeshRuntime(
         : { externalOutboxHandlers: sliceAssembly.externalOutboxHandlers }),
       worldMode: configuredWorldMode,
       unitOfWork,
+      deploymentPolicy: deploymentPolicyService,
+      credentials: credentialStore,
       ...clockOptions,
     })
 
     if (moduleHost.bootedModules.includes('drg-cn') && drgCnPortToken === undefined) {
-      drgCnPortToken = (await import('./modules/drg-cn/ports.ts')).DRG_CN_PORT
+      drgCnPortToken = (await loadOptionalPluginEntry<{ DRG_CN_PORT: PortToken<RuntimeDrgCnHandle> }>('drg-cn', pluginLocationOptions)).DRG_CN_PORT
+    }
+    if (moduleHost.bootedModules.includes('remote-distribution') && remoteDistributionPortToken === undefined) {
+      remoteDistributionPortToken = (await loadOptionalPluginEntry<{ REMOTE_DISTRIBUTION_PORT: PortToken<RuntimeRemoteDistributionHandle> }>('remote-distribution', pluginLocationOptions)).REMOTE_DISTRIBUTION_PORT
     }
     if (moduleHost.bootedModules.includes('voice') && voicePortToken === undefined) {
-      voicePortToken = (await import('./modules/voice/ports.ts')).VOICE_PORT
+      voicePortToken = (await loadOptionalPluginEntry<{ VOICE_PORT: PortToken<RuntimeVoiceHandle> }>('voice', pluginLocationOptions)).VOICE_PORT
     }
     if (moduleHost.bootedModules.includes('fhir-interop') && fhirInteropPortToken === undefined) {
-      fhirInteropPortToken = (await import('./modules/fhir-interop/ports.ts')).FHIR_INTEROP_PORT
+      fhirInteropPortToken = (await loadOptionalPluginEntry<{ FHIR_INTEROP_PORT: PortToken<RuntimeFhirInteropHandle> }>('fhir-interop', pluginLocationOptions)).FHIR_INTEROP_PORT
+    }
+    if (moduleHost.bootedModules.includes('collaboration-canvas') && collaborationCanvasPortToken === undefined) {
+      collaborationCanvasPortToken = (await loadOptionalPluginEntry<{ COLLABORATION_CANVAS_PORT: PortToken<RuntimeCollaborationCanvasHandle> }>('collaboration-canvas', pluginLocationOptions)).COLLABORATION_CANVAS_PORT
+    }
+    if (moduleHost.bootedModules.includes('imaging-viewer') && imagingViewerPortToken === undefined) {
+      imagingViewerPortToken = (await loadOptionalPluginEntry<{ IMAGING_VIEWER_PORT: PortToken<RuntimeImagingViewerHandle> }>('imaging-viewer', pluginLocationOptions)).IMAGING_VIEWER_PORT
     }
     if (moduleHost.bootedModules.includes('lakehouse') && lakehousePortToken === undefined) {
-      lakehousePortToken = (await import('./modules/lakehouse/ports.ts')).LAKEHOUSE_PORT
+      lakehousePortToken = (await loadOptionalPluginEntry<{ LAKEHOUSE_PORT: PortToken<RuntimeLakehouseHandle> }>('lakehouse', pluginLocationOptions)).LAKEHOUSE_PORT
     }
     if (moduleHost.bootedModules.includes('agent-mirage') && agentMiragePortToken === undefined) {
-      agentMiragePortToken = (await import('./modules/agent-mirage/ports.ts')).AGENT_MIRAGE_PORT
+      agentMiragePortToken = (await loadOptionalPluginEntry<{ AGENT_MIRAGE_PORT: PortToken<RuntimeAgentMirageHandle> }>('agent-mirage', pluginLocationOptions)).AGENT_MIRAGE_PORT
     }
 
     const identity = moduleHost.ports.resolve(IDENTITY_PORT)
@@ -1386,9 +1526,8 @@ export async function createClinMeshRuntime(
     if (
       !(resolvedAgentRuntime.agentSessions instanceof AgentSessionService)
       || !(resolvedAgentRuntime.artifacts instanceof ArtifactService)
-      || !(resolvedAgentRuntime.openArtifact instanceof OpenArtifactService)
     ) {
-      throw new Error('Default full-hospital runtime requires concrete AgentSessionService, ArtifactService, and OpenArtifactService')
+      throw new Error('Default full-hospital runtime requires concrete AgentSessionService and ArtifactService')
     }
 
     const workflow = buildWorkflowCompatFacade({
@@ -1403,7 +1542,7 @@ export async function createClinMeshRuntime(
     workflowFacadeRef = workflow
 
     return {
-      get agentMirage(): AgentMiragePort | undefined {
+      get agentMirage(): RuntimeAgentMirageHandle | undefined {
         return resolveAgentMirage()
       },
       agentRuntime: resolvedAgentRuntime,
@@ -1416,6 +1555,9 @@ export async function createClinMeshRuntime(
       cds,
       clinicalEvidence,
       close,
+      get collaborationCanvas(): RuntimeCollaborationCanvasHandle | undefined {
+        return resolveCollaborationCanvas()
+      },
       commands,
       dataGovernance: resolvedDataGovernance,
       database,
@@ -1426,32 +1568,40 @@ export async function createClinMeshRuntime(
       dispatchPending,
       dispatcher,
       doctorRecommendations: outpatient.recommendations,
-      get drgCn(): DrgCnPort | undefined {
+      get drgCn(): RuntimeDrgCnHandle | undefined {
         return resolveDrgCn()
       },
       fhir,
-      get fhirInterop(): FhirInteropPort | undefined {
+      get fhirInterop(): RuntimeFhirInteropHandle | undefined {
         return resolveFhirInterop()
       },
       hospitalCatalog,
       identity,
       imagingResults: resolvedCaseSimulation.imagingResults,
+      get imagingViewer(): RuntimeImagingViewerHandle | undefined {
+        return resolveImagingViewer()
+      },
       inTransactionHooks,
       inpatient,
       investigation: resolvedCaseSimulation.investigation,
       laboratoryServicePublisher: resolvedLabPublisher,
-      get lakehouse(): LakehousePort | undefined {
+      get lakehouse(): RuntimeLakehouseHandle | undefined {
         return resolveLakehouse()
       },
       moduleHost,
-      openArtifact: resolvedAgentRuntime.openArtifact,
+      get openArtifact(): RuntimeCollaborationCanvasHandle | undefined {
+        return resolveCollaborationCanvas()
+      },
       outpatient,
       patientPersona: resolvedCaseSimulation.patientPersona,
       pharmacy,
       referenceData,
+      get remoteDistribution(): RuntimeRemoteDistributionHandle | undefined {
+        return resolveRemoteDistribution()
+      },
       scenario: resolvedCaseSimulation.scenario,
       scenarioData: resolvedCaseSimulation.scenarioData,
-      get voice(): VoicePort | undefined {
+      get voice(): RuntimeVoiceHandle | undefined {
         return resolveVoice()
       },
       workflow,

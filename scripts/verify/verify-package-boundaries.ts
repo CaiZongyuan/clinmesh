@@ -67,6 +67,12 @@ export const LIVE_CAPABLE_SERVER_MODULES: ReadonlySet<string> = new Set<string>(
     .map(entry => entry.id),
 )
 
+export const OPTIONAL_SERVER_MODULES: ReadonlySet<string> = new Set<string>(
+  CLINMESH_MODULE_CATALOG
+    .filter(entry => entry.tier === 'optional')
+    .map(entry => entry.id),
+)
+
 /**
  * Ratchet allowlist for legacy imports from live-capable server modules into
  * sandbox-only modules (`case-simulation`, `agent-mirage`).
@@ -176,6 +182,13 @@ export const WEB_FEATURE_IDS: ReadonlySet<string> = new Set([
   'voice',
   'settings',
   'data-governance',
+])
+
+export const WEB_PLUGIN_IDS: ReadonlySet<string> = new Set([
+  'collaboration-canvas',
+  'remote-distribution',
+  'imaging-viewer',
+  'lakehouse',
 ])
 
 export interface ExtractedImport {
@@ -621,6 +634,18 @@ export function matchForbiddenHospitalProtocolDependency(
     }
   }
   return undefined
+}
+
+function isOpenArtifactSpecifier(spec: string): boolean {
+  return spec.startsWith('@open-artifact/')
+}
+
+function isOpenSeadragonSpecifier(spec: string): boolean {
+  return spec === 'openseadragon' || spec.startsWith('openseadragon/')
+}
+
+function isDuckDbSpecifier(spec: string): boolean {
+  return spec.startsWith('@duckdb/')
 }
 
 function resolveRelativeTarget(
@@ -1846,6 +1871,15 @@ function parseWebFeaturePath(relPath: string): { featureId: string; rest: string
   return { featureId, rest }
 }
 
+function parseWebPluginPath(relPath: string): { pluginId: string; rest: string } | undefined {
+  const match = /^apps\/web\/src\/plugins\/([^/]+)\/(.+)$/.exec(relPath)
+  if (match === null) return undefined
+  const pluginId = match[1]
+  const rest = match[2]
+  if (pluginId === undefined || rest === undefined) return undefined
+  return { pluginId, rest }
+}
+
 function isTestFile(relPath: string): boolean {
   return /\.(?:test|spec|test-fixture|test-support|browser\.fixture)\.[cm]?tsx?$/.test(relPath)
 }
@@ -2509,6 +2543,7 @@ export function verifyPackageBoundaries(
     const isWebSource = relPath.startsWith('apps/web/src/')
     const isWebShell = relPath.startsWith('apps/web/src/shell/')
     const webFeature = parseWebFeaturePath(relPath)
+    const webPlugin = parseWebPluginPath(relPath)
 
     if (
       !isContracts
@@ -2777,33 +2812,68 @@ export function verifyPackageBoundaries(
       )
     }
 
-    // 5b. Lazy-isolation rule for optional Mirage integration inside apps/server/src/**:
-    // outside apps/server/src/modules/agent-mirage/**, forbid non-type imports of
-    // `@clinmesh/agent-mirage` or `@struktoai/mirage-*`, and forbid static non-type
-    // imports of `modules/agent-mirage/**` (only lazy dynamic import in runtime.ts allowed).
-    if (
-      relPath.startsWith('apps/server/src/')
-      && !relPath.startsWith('apps/server/src/modules/agent-mirage/')
-    ) {
+    // 5b. Optional plugin isolation rules inside apps/server/src/** (W2-7):
+    // - Plugin-only external packages (`@open-artifact/*`, `@clinmesh/agent-mirage`, `@struktoai/mirage-*`, `@duckdb/*`)
+    //   may only be imported inside their owning optional plugin directory.
+    // - Core/domain modules, kernel, non-module server files, and sibling plugins must NEVER statically import
+    //   any optional plugin module directory (`apps/server/src/modules/<optional>/**`). On-demand loading goes
+    //   exclusively through `optional-plugin-loader.ts` (`import.meta.glob` + filesystem fallback).
+    if (relPath.startsWith('apps/server/src/') && !isTestFile(relPath)) {
       for (const imp of signals.imports) {
-        if (imp.isTypeOnly) continue
+        if (!relPath.startsWith('apps/server/src/modules/agent-mirage/') && !imp.isTypeOnly) {
+          if (
+            isWorkspacePackageSpecifier(imp.specifier, 'agent-mirage')
+            || isMirageSpecifier(imp.specifier)
+          ) {
+            errors.push(
+              `${relPath}:${imp.line}: server code outside modules/agent-mirage/ must not import "${imp.specifier}" directly (keep Mirage isolated behind lazy OptionalModuleLoader in modules/agent-mirage/)`,
+            )
+            continue
+          }
+        }
+        if (!relPath.startsWith('apps/server/src/modules/collaboration-canvas/')) {
+          if (isOpenArtifactSpecifier(imp.specifier)) {
+            errors.push(
+              `${relPath}:${imp.line}: server code outside modules/collaboration-canvas/ must not import "${imp.specifier}" (keep @open-artifact/* isolated inside optional plugin modules/collaboration-canvas/)`,
+            )
+            continue
+          }
+        }
+        if (!relPath.startsWith('apps/server/src/modules/lakehouse/') && !imp.isTypeOnly) {
+          if (isDuckDbSpecifier(imp.specifier)) {
+            errors.push(
+              `${relPath}:${imp.line}: server code outside modules/lakehouse/ must not import "${imp.specifier}" (keep DuckDB isolated inside optional plugin modules/lakehouse/)`,
+            )
+            continue
+          }
+        }
+
+        const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (resolved === undefined) continue
+        const targetModule = parseServerModulePath(resolved)
+        if (targetModule === undefined || !OPTIONAL_SERVER_MODULES.has(targetModule.moduleId)) {
+          continue
+        }
+        if (serverModule?.moduleId === targetModule.moduleId) {
+          continue
+        }
+        // Avoid duplicate error reporting when the world-import boundary already governs live -> sandbox-only optional imports.
         if (
-          isWorkspacePackageSpecifier(imp.specifier, 'agent-mirage')
-          || isMirageSpecifier(imp.specifier)
+          serverModule !== undefined
+          && LIVE_CAPABLE_SERVER_MODULES.has(serverModule.moduleId)
+          && SANDBOX_ONLY_SERVER_MODULES.has(targetModule.moduleId)
         ) {
+          continue
+        }
+        if (targetModule.moduleId === 'agent-mirage' && relPath === 'apps/server/src/runtime.ts' && imp.isDynamic) {
           errors.push(
-            `${relPath}:${imp.line}: server code outside modules/agent-mirage/ must not import "${imp.specifier}" directly (keep Mirage isolated behind lazy OptionalModuleLoader in modules/agent-mirage/)`,
+            `${relPath}:${imp.line}: optional plugin "agent-mirage" must be loaded via optional-plugin-loader.ts instead of direct import("${imp.specifier}") in runtime.ts`,
           )
           continue
         }
-        const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
-        if (resolved?.startsWith('apps/server/src/modules/agent-mirage/') === true) {
-          if (!imp.isDynamic || relPath !== 'apps/server/src/runtime.ts') {
-            errors.push(
-              `${relPath}:${imp.line}: optional L4 module "agent-mirage" must only be loaded via lazy dynamic import('./modules/agent-mirage/index.ts') in runtime.ts (got "${imp.specifier}")`,
-            )
-          }
-        }
+        errors.push(
+          `${relPath}:${imp.line}: importing optional plugin "${targetModule.moduleId}" (${resolved}) from outside modules/${targetModule.moduleId}/ is forbidden (use optional-plugin-loader.ts and consumer-owned ports so plugins remain deletable)`,
+        )
       }
     }
 
@@ -3104,6 +3174,54 @@ export function verifyPackageBoundaries(
           }
         } else if (resolved.startsWith('apps/web/src/shell/') && resolved !== relPath) {
           addEdge(webShellFeatureGraph, relPath, resolved)
+        }
+      }
+    }
+
+    // 7b. Web optional plugin isolation rules (W2-7):
+    // - Only registered plugins in WEB_PLUGIN_IDS may exist under apps/web/src/plugins/<id>/.
+    // - Shell, core features, and other plugins must NEVER statically/directly import apps/web/src/plugins/<id>/**
+    //   (lazy discovery goes solely through `import.meta.glob` in shell/plugin-registry.tsx).
+    // - Heavy plugin-only dependencies (`openseadragon`, `@open-artifact/*`) must stay strictly inside their owning plugin.
+    if (webPlugin !== undefined) {
+      if (!WEB_PLUGIN_IDS.has(webPlugin.pluginId)) {
+        errors.push(
+          `${relPath}: unknown web plugin "${webPlugin.pluginId}" is not registered in WEB_PLUGIN_IDS`,
+        )
+      }
+      if (!isTestFile(relPath)) {
+        for (const imp of signals.imports) {
+          const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+          if (resolved === undefined) continue
+          const targetFeature = parseWebFeaturePath(resolved)
+          if (targetFeature !== undefined && targetFeature.rest !== 'index.ts' && targetFeature.rest !== 'types.ts') {
+            errors.push(
+              `${relPath}:${imp.line}: deep import from web plugin "${webPlugin.pluginId}" into feature "${targetFeature.featureId}/${targetFeature.rest}" is forbidden (only "index.ts" or "types.ts" may be imported)`,
+            )
+          }
+        }
+      }
+    }
+
+    if (isWebSource && !isTestFile(relPath)) {
+      for (const imp of signals.imports) {
+        if (webPlugin?.pluginId !== 'imaging-viewer' && isOpenSeadragonSpecifier(imp.specifier)) {
+          errors.push(
+            `${relPath}:${imp.line}: web code outside plugins/imaging-viewer/ must not import "${imp.specifier}" (keep OpenSeadragon isolated in the lazy imaging-viewer plugin)`,
+          )
+        }
+        if (webPlugin?.pluginId !== 'collaboration-canvas' && isOpenArtifactSpecifier(imp.specifier)) {
+          errors.push(
+            `${relPath}:${imp.line}: web code outside plugins/collaboration-canvas/ must not import "${imp.specifier}" (keep @open-artifact/* isolated in the lazy collaboration-canvas plugin)`,
+          )
+        }
+        const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (resolved === undefined) continue
+        const targetPlugin = parseWebPluginPath(resolved)
+        if (targetPlugin !== undefined && targetPlugin.pluginId !== webPlugin?.pluginId) {
+          errors.push(
+            `${relPath}:${imp.line}: direct import of web plugin "${targetPlugin.pluginId}" (${resolved}) from outside plugins/${targetPlugin.pluginId}/ is forbidden (use shell/plugin-registry.tsx lazy slots)`,
+          )
         }
       }
     }

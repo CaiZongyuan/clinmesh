@@ -11,6 +11,12 @@ import type {
 } from '@clinmesh/contracts/agent-sessions'
 import { LLM_RUNTIME_HEADERS } from '@clinmesh/contracts/agent-sessions'
 import type { SessionContext } from '@clinmesh/contracts/his'
+import {
+  CAPABILITY_PORT_KEYS,
+  DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+  DEPLOYMENT_POLICY_KEYS,
+  type CapabilityMatrixResponse,
+} from '@clinmesh/contracts/runtime-assembly'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -37,6 +43,30 @@ declare global {
 }
 
 const agent = createAgent()
+
+function buildAllowedCapabilities(): CapabilityMatrixResponse {
+  return {
+    items: CAPABILITY_PORT_KEYS.map(portKey => ({
+      portKey,
+      provider: 'internal',
+      accessLevel: 'full-internal',
+      readOnly: false,
+      sourceLabelZh: DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+    })),
+    plugins: [
+      { moduleId: 'drg-cn', enabled: true },
+      { moduleId: 'remote-distribution', enabled: false },
+      { moduleId: 'voice', enabled: true },
+      { moduleId: 'fhir-interop', enabled: true },
+      { moduleId: 'collaboration-canvas', enabled: false },
+      { moduleId: 'imaging-viewer', enabled: true },
+      { moduleId: 'lakehouse', enabled: false },
+      { moduleId: 'agent-mirage', enabled: false },
+    ],
+    deploymentPolicy: DEPLOYMENT_POLICY_KEYS.map(item => ({ item, allowed: true })),
+    launchSignature: 'disabled',
+  }
+}
 
 function createTestQueryClient() {
   return new QueryClient({
@@ -309,6 +339,30 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
           serverDefaultModel: null,
         })
       }
+      if (url.pathname === '/api/assembly/v1/capabilities') {
+        return Response.json(buildAllowedCapabilities())
+      }
+      if (url.pathname === '/api/settings/v1/credentials') {
+        return Response.json({
+          llm: {
+            'openai-compatible': { provider: 'openai-compatible', configured: false, keyPreview: null, baseUrl: null, updatedAt: null },
+            anthropic: { provider: 'anthropic', configured: false, keyPreview: null, baseUrl: null, updatedAt: null },
+            gemini: { provider: 'gemini', configured: false, keyPreview: null, baseUrl: null, updatedAt: null },
+          },
+          voice: { configured: false, keyPreview: null, workspace: null, updatedAt: null },
+        })
+      }
+      if (url.pathname === '/api/voice/config') {
+        return Response.json({
+          sttProvider: 'web-speech',
+          ttsProvider: 'web-speech',
+          bailianConfigured: false,
+          serverTokenConfigured: false,
+          defaultVoice: 'sambert-zhixiao-v1',
+          sampleRate: 16000,
+          voices: [],
+        })
+      }
       if (url.pathname === '/api/agents/providers/catalog') {
         return Response.json(sampleCatalogResponse)
       }
@@ -326,8 +380,9 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     }))
 
     renderWithRouter(<ModelsSettingsPage locale="zh-CN" />)
-    const apiKeyInput = await screen.findByLabelText('API Key（仅存本机浏览器）')
+    const apiKeyInput = await screen.findByLabelText('API Key（服务端加密存储）')
     await user.type(apiKeyInput, 'sk-local-secret-value-12345')
+    expect(window.localStorage.getItem('clinmesh.llm-settings:v1') ?? '').not.toContain('sk-local-secret-value-12345')
 
     const snapshot = agent.snapshot().filter(entry => !entry.offPage && entry.component !== 'more')
     expect(snapshot.length).toBeGreaterThan(0)
@@ -748,6 +803,9 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
           query: '血常规',
           matches: [{ session: sessionDetail.session, snippet: '建议复查血常规', matchedIn: 'message' }],
         })
+      }
+      if (url.pathname === '/api/assembly/v1/capabilities') {
+        return Response.json(buildAllowedCapabilities())
       }
       if (url.pathname === '/api/agents/sessions/asess-2/export') {
         return Response.json({
@@ -1244,13 +1302,12 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     expect(screen.getByText('切换工作区栏位与界面导航')).toBeTruthy()
   })
 
-  it('forwards assistant LLM runtime headers on resolveAgentApproval and submitAgentUiBridgeResult wake endpoints', async () => {
+  it('forwards non-secret assistant LLM runtime headers (and never browser apiKey) on resolveAgentApproval and submitAgentUiBridgeResult wake endpoints', async () => {
     writeLlmSettings({
       ...DEFAULT_LLM_SETTINGS,
       mockMode: false,
       provider: 'openai-compatible',
       baseUrl: 'https://api.example.invalid/v1',
-      apiKey: 'sk-wake-forward-test-1234',
       assistant: {
         ...DEFAULT_LLM_SETTINGS.assistant,
         modelId: 'gpt-4.1-mini',
@@ -1313,8 +1370,9 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     for (const entry of capturedHeaders) {
       expect(entry.headers.get(LLM_RUNTIME_HEADERS.mode)).toBe('live')
       expect(entry.headers.get(LLM_RUNTIME_HEADERS.provider)).toBe('openai-compatible')
+      expect(entry.headers.get(LLM_RUNTIME_HEADERS.baseUrl)).toBe('https://api.example.invalid/v1')
       expect(entry.headers.get(LLM_RUNTIME_HEADERS.modelId)).toBe('gpt-4.1-mini')
-      expect(entry.headers.get(LLM_RUNTIME_HEADERS.apiKey)).toBe('sk-wake-forward-test-1234')
+      expect(entry.headers.get(LLM_RUNTIME_HEADERS.apiKey)).toBeNull()
       expect(entry.headers.get(LLM_RUNTIME_HEADERS.reasoningEffort)).toBe('medium')
     }
   })

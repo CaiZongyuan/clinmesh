@@ -38,6 +38,29 @@ export function apiErrorBody(
   }
 }
 
+export interface DeploymentPolicyErrorLike {
+  readonly code: string
+  readonly message: string
+  readonly status: 403
+  readonly policyKey: string
+  readonly worldMode: string
+  readonly roleCode?: string | undefined
+}
+
+export function deploymentPolicyErrorResponse(
+  context: Context,
+  error: DeploymentPolicyErrorLike,
+) {
+  return context.json(
+    apiErrorBody(context, error.code, error.message, undefined, undefined, undefined, {
+      policyKey: error.policyKey,
+      worldMode: error.worldMode,
+      ...(error.roleCode === undefined ? {} : { roleCode: error.roleCode }),
+    }),
+    error.status,
+  )
+}
+
 export function invalidInputResponse(context: Context, message = 'The request is invalid') {
   return context.json(apiErrorBody(context, 'INVALID_INPUT', message), 400)
 }

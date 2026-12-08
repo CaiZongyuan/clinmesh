@@ -80,6 +80,7 @@ import { AgentPresenceOverlay } from './agent-presence-overlay.tsx'
 import { ClinicianAssistantSidebar } from '../features/assistant/index.ts'
 import { GlobalCommandPalette } from './command-palette.tsx'
 import { useLlmSettings } from './llm-settings-storage.ts'
+import { useIsPluginEnabled, usePluginRegistry } from './plugin-registry.tsx'
 import { ResponsiveSidebarProvider } from './responsive-sidebar.tsx'
 import { SectionErrorBoundary } from './runtime-error-boundary.tsx'
 import { SETTINGS_SEARCH_INDEX } from './settings-layout.tsx'
@@ -349,6 +350,7 @@ function UserMenu({
   const activeRoleLabel = activeRole === undefined
     ? messages[roleMessageKeys[session.actor.roleCode]]
     : actingPractitionerLabel(activeRole, messages)
+  const lakehouseEnabled = useIsPluginEnabled('lakehouse')
 
   return (
     <DropdownMenu>
@@ -419,9 +421,11 @@ function UserMenu({
           <DropdownMenuItem render={<Link to="/agents" />}>
             <BotIcon aria-hidden="true" />{messages.agentsSpace}
           </DropdownMenuItem>
-          <DropdownMenuItem render={<Link to="/research" />}>
-            <MicroscopeIcon aria-hidden="true" />{messages.researchSpace}
-          </DropdownMenuItem>
+          {lakehouseEnabled ? (
+            <DropdownMenuItem render={<Link to="/research" />}>
+              <MicroscopeIcon aria-hidden="true" />{messages.researchSpace}
+            </DropdownMenuItem>
+          ) : null}
           <DropdownMenuItem render={<Link to="/settings" />}><SettingsIcon aria-hidden="true" />{messages.settings}</DropdownMenuItem>
           {settingsMode ? <SettingsNavigationItem label={messages.settingsNavigation} /> : null}
         </DropdownMenuGroup>
@@ -520,19 +524,23 @@ function SettingsSidebarSearch({
   onSelect: (path: string, anchor?: string) => void
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
+  const pluginRegistry = usePluginRegistry()
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase()
     if (q.length === 0) return []
     return SETTINGS_SEARCH_INDEX.filter(item =>
-      item.titleZh.toLowerCase().includes(q)
-      || item.titleEn.toLowerCase().includes(q)
-      || item.sectionZh.toLowerCase().includes(q)
-      || item.sectionEn.toLowerCase().includes(q)
-      || item.keywords.some(k => k.toLowerCase().includes(q)),
+      (item.requiredPlugin === undefined || pluginRegistry.isEnabled(item.requiredPlugin))
+      && (
+        item.titleZh.toLowerCase().includes(q)
+        || item.titleEn.toLowerCase().includes(q)
+        || item.sectionZh.toLowerCase().includes(q)
+        || item.sectionEn.toLowerCase().includes(q)
+        || item.keywords.some(k => k.toLowerCase().includes(q))
+      ),
     )
-  }, [query])
+  }, [pluginRegistry, query])
 
   const openMatch = (index: number) => {
     const chosen = matches[index]
@@ -662,11 +670,14 @@ function CompactSpaceSheet({
   onOpenCommandPalette: () => void
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
+  const lakehouseEnabled = useIsPluginEnabled('lakehouse')
   const items: Array<{ id: AppSpaceId; label: string; icon: typeof StethoscopeIcon }> = [
     { id: 'clinical', label: zh ? '临床工作台' : 'Clinical Workbench', icon: StethoscopeIcon },
     { id: 'chat', label: zh ? '全屏聊天' : 'Chat', icon: MessageSquareIcon },
     { id: 'agents', label: zh ? '个人智能体' : 'Personal Agents', icon: BotIcon },
-    { id: 'research', label: zh ? '临床科研' : 'Clinical Research', icon: MicroscopeIcon },
+    ...(lakehouseEnabled
+      ? [{ id: 'research' as const, label: zh ? '临床科研' : 'Clinical Research', icon: MicroscopeIcon }]
+      : []),
     { id: 'settings', label: zh ? '设置中心' : 'Settings', icon: SettingsIcon },
   ]
   return (
@@ -736,6 +747,15 @@ export function WorkspaceShell({
   const messages = getWorkspaceMessages(locale)
   const zh = locale === 'zh-CN'
   const navigate = useNavigate()
+  const remoteDistributionEnabled = useIsPluginEnabled('remote-distribution')
+  const collaborationCanvasEnabled = useIsPluginEnabled('collaboration-canvas')
+  const visibleDeveloperSettingsRoutes = useMemo(
+    () => settingsRoutes.filter(item => (
+      DEVELOPER_SETTINGS_KEYS.has(item.key)
+      && (item.key !== 'openArtifactStudio' || collaborationCanvasEnabled)
+    )),
+    [collaborationCanvasEnabled],
+  )
   const llmSettings = useLlmSettings()
   const { appearance, setRailMode } = useAppearance()
   const spaceLastUrls = useSpaceNavigationStore(s => s.spaceLastUrls)
@@ -1068,7 +1088,10 @@ export function WorkspaceShell({
                       <SidebarGroupLabel>{messages.settings}</SidebarGroupLabel>
                       <SidebarGroupContent>
                         <SidebarMenu>
-                          {settingsRoutes.filter(item => !DEVELOPER_SETTINGS_KEYS.has(item.key)).map(item => (
+                          {settingsRoutes.filter(item => (
+                            !DEVELOPER_SETTINGS_KEYS.has(item.key)
+                            && (item.key !== 'artifactRemotes' || remoteDistributionEnabled)
+                          )).map(item => (
                             <SidebarMenuItem key={item.key}>
                               <SidebarMenuButton
                                 aria-current={item.key === activeSection ? 'page' : undefined}
@@ -1084,26 +1107,28 @@ export function WorkspaceShell({
                         </SidebarMenu>
                       </SidebarGroupContent>
                     </SidebarGroup>
-                    <SidebarGroup>
-                      <SidebarGroupLabel>{messages.developer}</SidebarGroupLabel>
-                      <SidebarGroupContent>
-                        <SidebarMenu>
-                          {settingsRoutes.filter(item => DEVELOPER_SETTINGS_KEYS.has(item.key)).map(item => (
-                            <SidebarMenuItem key={item.key}>
-                              <SidebarMenuButton
-                                aria-current={item.key === activeSection ? 'page' : undefined}
-                                isActive={item.key === activeSection}
-                                render={<Link to={item.path} />}
-                                tooltip={resolveSectionLabel(item.key, locale, messages)}
-                              >
-                                <item.icon aria-hidden="true" />
-                                <span>{resolveSectionLabel(item.key, locale, messages)}</span>
-                              </SidebarMenuButton>
-                            </SidebarMenuItem>
-                          ))}
-                        </SidebarMenu>
-                      </SidebarGroupContent>
-                    </SidebarGroup>
+                    {visibleDeveloperSettingsRoutes.length > 0 ? (
+                      <SidebarGroup>
+                        <SidebarGroupLabel>{messages.developer}</SidebarGroupLabel>
+                        <SidebarGroupContent>
+                          <SidebarMenu>
+                            {visibleDeveloperSettingsRoutes.map(item => (
+                              <SidebarMenuItem key={item.key}>
+                                <SidebarMenuButton
+                                  aria-current={item.key === activeSection ? 'page' : undefined}
+                                  isActive={item.key === activeSection}
+                                  render={<Link to={item.path} />}
+                                  tooltip={resolveSectionLabel(item.key, locale, messages)}
+                                >
+                                  <item.icon aria-hidden="true" />
+                                  <span>{resolveSectionLabel(item.key, locale, messages)}</span>
+                                </SidebarMenuButton>
+                              </SidebarMenuItem>
+                            ))}
+                          </SidebarMenu>
+                        </SidebarGroupContent>
+                      </SidebarGroup>
+                    ) : null}
                   </nav>
                 </SidebarContent>
                 <SidebarFooter className="border-t pt-2">

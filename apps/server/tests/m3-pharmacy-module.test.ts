@@ -632,6 +632,7 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
       'fhir-interop',
       'hospital-catalog',
       'identity',
+      'imaging-viewer',
       'inpatient',
       'outpatient',
       'pharmacy',

@@ -31,6 +31,10 @@ import {
   updateAgentSession,
 } from './agent-sessions-api.ts'
 import { ApiClientError } from '../../shell/api-client.ts'
+import {
+  isDeploymentPolicyAllowedInMatrix,
+  useRuntimeCapabilities,
+} from '../../shell/runtime-capabilities.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import {
@@ -791,8 +795,20 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     onError: (error) => setActionError(mapError(error)),
   })
 
+  const capabilitiesQuery = useRuntimeCapabilities()
+  const localFileExportAllowed = isDeploymentPolicyAllowedInMatrix(capabilitiesQuery.data, 'local-file-export')
+
   const exportMutation = useMutation({
-    mutationFn: (sessionId: string) => exportAgentSession(sessionId),
+    mutationFn: async (sessionId: string) => {
+      if (!localFileExportAllowed) {
+        throw new ApiClientError(
+          403,
+          'DEPLOYMENT_POLICY_DISABLED',
+          zh ? '导出到本机文件已被部署策略关闭。' : 'Local file export is closed by deployment policy.',
+        )
+      }
+      return exportAgentSession(sessionId)
+    },
     onSuccess: async (result) => {
       setActionError(null)
       try {

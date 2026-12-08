@@ -49,6 +49,16 @@ AND workflow state and target references
 - read-only/hidden 边界由服务端路由和 Repository 强制，不能只靠前端隐藏。
 - 当前没有 break-glass；未来模拟时必须使用独立 Command、理由、短有效期和高等级审计。
 
+### 8 项部署策略、服务端加密凭据与能力矩阵
+
+v2 运行装配配置（`.data/runtime-assembly.json`，`schemaVersion: 2`）支持可选 `deploymentPolicy` 字段统一管控 8 项外发与凭据边界：`external-llm`（调用院外大模型）、`cloud-and-browser-voice`（云语音与浏览器内置语音识别）、`remote-distribution`（远端分发推送与拉取）、`local-file-export`（导出到本机文件，支持 `localFileExportAllowedRoles` 按角色例外白名单）、`plugin-write-business-db`（插件把数据写出业务库）、`byok-model-keys`（自带模型密钥 BYOK）、`local-cli-credentials`（读取本机命令行工具凭证）、`external-agent-grants`（签发外部智能体授权）。缺省时按运行世界应用默认策略：`live` 全部关闭；`sandbox` 全部开启，其中 `local-cli-credentials` 仅在开发模式下默认开启。
+
+管理员人类可通过 HIS Operation Catalog 的 `admin.deployment-policy.read`（`GET /api/his/v1/admin/deployment-policy`）与 `admin.deployment-policy.update`（`PUT /api/his/v1/admin/deployment-policy`，`risk: 'high-risk-write'`、`identities: ['human']`、`roles: ['administrator']`、`idempotency: 'required'`）读取与修改策略，写入经 `CommandExecutor` 留存审计并持久化到 `runtime-assembly.json`；`PUT /api/assembly/v1/profile` 保存模块装配时会保留既有 `deploymentPolicy`。策略关闭时服务端返回确定性错误 `403 DEPLOYMENT_POLICY_DISABLED`，前端界面展示“已被部署策略关闭”并禁用对应入口（包括在 `cloud-and-browser-voice` 关闭时同时拦截阿里云百炼云语音与浏览器内置 `SpeechRecognition`/`speechSynthesis`）；关闭 `external-llm` 时仍允许访问服务端登记的院内推理端点（`CLINMESH_ON_PREM_LLM_ENDPOINTS`），同时保留原有 SSRF 地址白名单护栏（`ByokSsrfGuard`）。
+
+浏览器不再在 `localStorage` 或 `sessionStorage` 存放模型或语音 API Key，前端升级启动时自动清除旧存储中的历史密钥。前端录入的个人模型/语音密钥通过 `/api/settings/v1/credentials/*` 提交到服务端独立加密凭据文件（默认 `.data/server-credentials.enc.json`，AES-256-GCM，独立于业务 SQLite 与 `runtime-assembly.json`），日志、遥测与错误信息绝不泄露明文密钥。主密钥由 `CLINMESH_CREDENTIAL_MASTER_KEY` 提供：`sandbox` 未提供时自动生成 `0600` `.data/.dev-credential-master-key` 供本机开发；`live` 缺失主密钥时拒绝启动需要解密的模块（`CREDENTIAL_MASTER_KEY_REQUIRED`）。轮换主密钥时同时提供 `CLINMESH_CREDENTIAL_MASTER_KEY`（新密钥，负责所有新写入）与 `CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS`（旧密钥，按条目 `keyVersion` 解密旧数据），并执行 `pnpm credentials:reencrypt` 全量重加密后移除旧密钥；主密钥与密文不匹配时返回确定性错误 `CREDENTIAL_MASTER_KEY_MISMATCH`，绝不静默丢弃既有凭据。
+
+`GET /api/assembly/v1/capabilities` 对全体已登录职工返回最小只读能力矩阵 `{ items, plugins, deploymentPolicy, launchSignature }`：`items` 保留 11 项业务端口并支持可选 `syncStatus`（`'ok' | 'interrupted'`），`plugins` 动态由模块目录中 `tier: 'optional'` 的条目生成，`deploymentPolicy` 返回当前角色的 8 项策略生效态，`launchSignature` 当前固定为 `'disabled'`，全程不暴露任何配置细节或密钥。
+
 ### Provenance、AuditEvent 和日志
 
 Audit Event、Provenance、Action Trace 和应用日志职责分开：Provenance 记录某个资源版本由谁、代表谁、通过什么活动生成；AuditEvent 记录谁在何时访问或操作了什么及结果；Action Trace 记录某个 Scenario Run 的观察、Command 尝试、结果和 Effect 顺序，用于重放与过程分析；应用日志用于排障和性能，不承载完整医疗审计。

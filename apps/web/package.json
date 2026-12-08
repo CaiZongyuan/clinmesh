@@ -29,7 +29,6 @@
     "@clinmesh/ui": "workspace:*",
     "@dicebear/core": "9.4.2",
     "@dicebear/lorelei": "9.4.2",
-    "@open-artifact/harness-kit": "catalog:",
     "@tanstack/react-query": "catalog:",
     "@tanstack/react-router": "catalog:",
     "@ui-sdk/core": "catalog:",
@@ -47,6 +46,9 @@
     "react-dom": "catalog:",
     "zod": "catalog:",
     "zustand": "catalog:"
+  },
+  "optionalDependencies": {
+    "@open-artifact/harness-kit": "catalog:"
   },
   "devDependencies": {
     "@tailwindcss/vite": "catalog:",

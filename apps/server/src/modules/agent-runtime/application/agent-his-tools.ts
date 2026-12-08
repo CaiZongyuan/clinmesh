@@ -763,6 +763,7 @@ export const APPROVAL_TITLE_MAP: Readonly<Record<string, string>> = {
   'inpatient.disease-packs.toggle': '手动切换住院患者专病包启停状态',
   'doctor.case.clinical-prompts.dismiss': '带理由忽略门诊临床提示卡或排雷项',
   'inpatient.clinical-prompts.dismiss': '带理由忽略住院临床提示卡或排雷项',
+  'admin.deployment-policy.update': '修改部署策略（8 项外发与凭据控制）',
 }
 
 export const APPROVAL_SUMMARY_MAP: Readonly<Record<string, string>> = {
@@ -799,6 +800,7 @@ export const APPROVAL_SUMMARY_MAP: Readonly<Record<string, string>> = {
   'prescription.review': '药师审核通过已缴费处方，进入待调剂发药状态。',
   'prescription.dispense': '按版本化库存批次正式发药并扣减库存。',
   'admin.laboratory-services.publish': '发布显式选定的医院检验服务目录及合成医保覆盖配置。',
+  'admin.deployment-policy.update': '以管理员身份修改运行时 8 项部署外发与凭据策略并记录审计日志。',
   'payment.confirm': '按已冻结预览确认单笔收费并释放关联检查。',
   'payment.recover': '按原交易与版本查询并落库未知结果的单笔收费。',
   'payment.multi-charge.confirm': '按冻结预览一次性确认多费用合并收款与逐项分配。',

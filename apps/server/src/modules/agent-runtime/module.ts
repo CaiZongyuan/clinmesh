@@ -18,12 +18,15 @@ import {
   DEFAULT_AI_TIMEOUT_MS,
   KERNEL_MODEL_EXECUTION_PORT,
   ModuleDisabledError,
+  assertLiveModuleCredentialsReady,
   computeRecommendationTimeoutMs,
   createAttachablePort,
   createDisabledPortProxy,
   getTablesByOwner,
+  type DeploymentPolicyGuard,
   type KernelModelExecutionPort,
   type ModuleDefinition,
+  type ServerCredentialStorePort,
 } from '../../kernel/index.ts'
 import {
   BILLING_SCOPE_LOOKUP_PORT,
@@ -67,10 +70,6 @@ import {
   modelControlWaitingCount,
 } from './application/model-task-recovery.ts'
 import { ModelUsageService } from './application/model-usage-service.ts'
-import {
-  OpenArtifactService,
-  type OpenArtifactServiceOptions,
-} from './application/open-artifact-service.ts'
 import { createAgentRuntimeRouter } from './http/routes.ts'
 import { ArtifactRepository } from './infra/artifact-repository.ts'
 import { ModelReplyWaitRepository } from './infra/model-reply-wait-repository.ts'
@@ -113,8 +112,9 @@ export interface CreateAgentRuntimeModuleOptions {
   readonly mockTokensPerSecond?: number | undefined
   readonly localProviders?: LocalCliProviderDiscoveryOptions | undefined
   readonly llmAllowPrivateHosts?: readonly string[] | undefined
+  readonly deploymentPolicy?: DeploymentPolicyGuard | undefined
+  readonly credentials?: ServerCredentialStorePort | undefined
   readonly trustedOrigins?: readonly string[] | undefined
-  readonly openArtifact?: Omit<OpenArtifactServiceOptions, 'onReport'> | undefined
   readonly devReflection?: DevReflectionConfig | undefined
   readonly codemodeRuntimeLoader?: CodemodeRuntimeLoader | undefined
   readonly databaseSynchronous?: SqliteSynchronousMode | undefined
@@ -172,6 +172,9 @@ export function createAgentRuntimeModule(
         context.mountRoutes('/', createAgentRuntimeRouter({
           identity,
           agentRuntime: injected,
+          ...(options.deploymentPolicy ?? context.deploymentPolicy
+            ? { deploymentPolicy: options.deploymentPolicy ?? context.deploymentPolicy }
+            : {}),
         }))
         return {
           link(linkContext) {
@@ -212,6 +215,8 @@ export function createAgentRuntimeModule(
       }
 
       const { database, fhir, commands, workspaces, businessClock } = unitOfWork
+      const deploymentPolicy = options.deploymentPolicy ?? context.deploymentPolicy
+      const credentials = options.credentials ?? context.credentials
       const reportError = options.reportRuntimeError ?? (() => {})
       const generationAbort = options.generationAbortController ?? new AbortController()
       const outboxRepo = new OutboxRepository(database)
@@ -258,6 +263,15 @@ export function createAgentRuntimeModule(
           : new OpenAIChatCompletionsClient({
               apiKey: options.ai.apiKey,
               baseUrl: options.ai.baseUrl,
+              ...(deploymentPolicy === undefined
+                ? {}
+                : {
+                    assertEndpointAllowed: () => {
+                      deploymentPolicy.assertLlmEndpointAllowed({
+                        baseUrl: options.ai!.baseUrl,
+                      })
+                    },
+                  }),
               ...(options.ai.maxResponseBytes === undefined ? {} : { maxResponseBytes: options.ai.maxResponseBytes }),
               ...(options.ai.timeoutMs === undefined ? {} : { timeoutMs: options.ai.timeoutMs }),
             }))
@@ -323,15 +337,12 @@ export function createAgentRuntimeModule(
         ...(options.mockTokensPerSecond === undefined ? {} : { mockTokensPerSecond: options.mockTokensPerSecond }),
         ...(options.localProviders === undefined ? {} : { localProviders: options.localProviders }),
         ...(options.llmAllowPrivateHosts === undefined ? {} : { allowPrivateHosts: options.llmAllowPrivateHosts }),
+        ...(deploymentPolicy === undefined ? {} : { deploymentPolicy }),
+        ...(credentials === undefined ? {} : { credentials }),
         modelUsage,
       })
 
       const artifacts = new ArtifactService(new ArtifactRepository(database))
-      const openArtifact = new OpenArtifactService({
-        trustedOrigins: options.trustedOrigins,
-        onReport: (_scope, error) => reportError({ error, scope: 'agent-runtime' }),
-        ...options.openArtifact,
-      })
 
       const attachableOutpatient = createAttachablePort<OutpatientPort>(
         createDisabledPortPlaceholder<OutpatientPort>(OUTPATIENT_PORT.id, 'outpatient'),
@@ -379,15 +390,24 @@ export function createAgentRuntimeModule(
       const agentSessions = await AgentSessionService.open({
         database,
         providers: providerRegistry,
+        ...(deploymentPolicy === undefined ? {} : { deploymentPolicy }),
         modelUsage,
         artifacts,
-        openArtifact,
         visibleCaseReader,
         scopeResolver,
         ...(options.devReflection === undefined ? {} : { devReflection: options.devReflection }),
         ...(options.codemodeRuntimeLoader === undefined ? {} : { codemodeRuntimeLoader: options.codemodeRuntimeLoader }),
         onReport: (_scope, error) => reportError({ error, scope: 'agent-runtime' }),
       })
+
+      const onGenerationAbort = (): void => {
+        agentSessions.beginClose()
+      }
+      if (generationAbort.signal.aborted) {
+        agentSessions.beginClose()
+      } else {
+        generationAbort.signal.addEventListener('abort', onGenerationAbort, { once: true })
+      }
 
       if (options.databaseSynchronous !== undefined) {
         // pi-durable's SqliteStorage configures WAL/NORMAL on open; restore explicit test-only synchronous mode.
@@ -449,7 +469,6 @@ export function createAgentRuntimeModule(
         agentSessions,
         agentOutputScorer,
         artifacts,
-        openArtifact,
         modelUsage,
         consultationDialogue,
         visibleCaseReader,
@@ -518,6 +537,7 @@ export function createAgentRuntimeModule(
       context.mountRoutes('/', createAgentRuntimeRouter({
         identity,
         agentRuntime,
+        ...(deploymentPolicy === undefined ? {} : { deploymentPolicy }),
       }))
 
       return {
@@ -545,6 +565,16 @@ export function createAgentRuntimeModule(
           personaResponderRef = linkContext.ports.tryResolve(PATIENT_PERSONA_RESPONDER_PORT)
           telemetryRef = linkContext.ports.tryResolve(AGENT_OUTPUT_TELEMETRY_PORT)
         },
+        start(startContext) {
+          assertLiveModuleCredentialsReady({
+            moduleId: 'agent-runtime',
+            featureName: 'agent-runtime module',
+            policyKey: 'byok-model-keys',
+            startContext,
+            credentials: options.credentials,
+            deploymentPolicy: options.deploymentPolicy,
+          })
+        },
         stop() {
           generationAbort.abort()
         },
@@ -565,6 +595,7 @@ export function createAgentRuntimeModule(
               await agentRuntime.close()
             }
           } finally {
+            generationAbort.signal.removeEventListener('abort', onGenerationAbort)
             attachableOutpatient.detach()
             attachableFactLedger.detach()
             attachableOutpatientContext.detach()

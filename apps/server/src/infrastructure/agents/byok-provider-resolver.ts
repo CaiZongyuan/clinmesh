@@ -50,7 +50,12 @@ import {
   type ModelUsageOutcome,
   type ModelUsageReservationBoundary,
 } from '@clinmesh/contracts/model-usage'
-import type { ActorContext } from '../../kernel/index.ts'
+import {
+  DeploymentPolicyError,
+  type ActorContext,
+  type DeploymentPolicyGuard,
+  type ServerCredentialStorePort,
+} from '../../kernel/index.ts'
 import {
   ModelUsageControlError,
   type ModelUsageMeterPort,
@@ -327,6 +332,9 @@ export function classifyLlmError(message: string): { code: string; message: stri
     if (lower.includes(controlCode.toLowerCase())) {
       return { code: controlCode, message }
     }
+  }
+  if (lower.includes('deployment_policy_disabled')) {
+    return { code: 'DEPLOYMENT_POLICY_DISABLED', message }
   }
   if (lower.includes('llm_ssrf_blocked')) {
     return { code: 'LLM_SSRF_BLOCKED', message }
@@ -631,6 +639,8 @@ export class ClinMeshProviderRegistry {
   readonly #localProviders: LocalCliProviderStore
   readonly #ssrfGuard: ByokSsrfGuard
   readonly #modelUsage: ModelUsageMeterPort | undefined
+  readonly #deploymentPolicy: DeploymentPolicyGuard | undefined
+  readonly #credentials: ServerCredentialStorePort | undefined
   readonly #ephemeralBindingTtlMs: number
   readonly #ephemeralBySession = new Map<string, EphemeralTurnBinding[]>()
   readonly #selectedTokenBySession = new Map<string, string | null>()
@@ -651,6 +661,8 @@ export class ClinMeshProviderRegistry {
     serverDefault?: ServerDefaultLlmConfig
     injectedChatCompletions?: JsonChatCompletionsProvider
     modelUsage?: ModelUsageMeterPort
+    deploymentPolicy?: DeploymentPolicyGuard
+    credentials?: ServerCredentialStorePort
     mockTokensPerSecond?: number
     mockResponder?: CustomMockResponder
     localProviders?: LocalCliProviderDiscoveryOptions
@@ -660,10 +672,15 @@ export class ClinMeshProviderRegistry {
     this.#serverDefault = options.serverDefault
     this.#injectedChatCompletions = options.injectedChatCompletions
     this.#modelUsage = options.modelUsage
+    this.#deploymentPolicy = options.deploymentPolicy
+    this.#credentials = options.credentials
     this.#customMockResponder = options.mockResponder
     this.#localProviders = new LocalCliProviderStore(options.localProviders ?? { enabled: false })
     this.#ssrfGuard = createByokSsrfGuard({
       allowPrivateHosts: options.allowPrivateHosts ?? parseAllowPrivateHostsEnv(process.env.CLINMESH_LLM_ALLOW_PRIVATE_HOSTS),
+      assertDestinationAllowed: (url) => {
+        this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl: url.toString() })
+      },
     })
     this.#ephemeralBindingTtlMs = options.ephemeralBindingTtlMs ?? DEFAULT_EPHEMERAL_BINDING_TTL_MS
 
@@ -804,11 +821,18 @@ export class ClinMeshProviderRegistry {
   }
 
   get localProvidersEnabled(): boolean {
+    if (this.#deploymentPolicy !== undefined && !this.#deploymentPolicy.isAllowed('local-cli-credentials')) {
+      return false
+    }
     return this.#localProviders.enabled
   }
 
   getCatalog(options: { force?: boolean; includeLocalProviders?: boolean } = {}): LlmProviderCatalogResponse {
-    if (options.includeLocalProviders === false || !this.#localProviders.enabled) {
+    if (
+      options.includeLocalProviders === false
+      || !this.#localProviders.enabled
+      || (this.#deploymentPolicy !== undefined && !this.#deploymentPolicy.isAllowed('local-cli-credentials'))
+    ) {
       return {
         discoveryEnabled: false,
         scannedAt: new Date().toISOString(),
@@ -842,6 +866,7 @@ export class ClinMeshProviderRegistry {
     role: LlmAgentRole,
     headers?: Headers | Record<string, string | undefined>,
     options: {
+      actorId?: string
       injectedInvocation?: () => Promise<string>
       defaultModelOverride?: string
       allowLocalProviders?: boolean
@@ -866,6 +891,7 @@ export class ClinMeshProviderRegistry {
     }
 
     if (parsed.mode === 'local' && parsed.localProviderId !== undefined) {
+      this.#deploymentPolicy?.assertAllowed('local-cli-credentials')
       if (options.allowLocalProviders === false || !this.#localProviders.enabled) return null
       const runtime = this.#localProviders.resolveModelRuntime(parsed.localProviderId, parsed.modelId)
       if (runtime === null) return null
@@ -875,6 +901,7 @@ export class ClinMeshProviderRegistry {
           return lower === 'authorization' || lower === 'x-api-key'
         }))
       if (!hasAuth) return null
+      this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl: runtime.baseUrl })
       return {
         internalProviderId: INTERNAL_PROVIDER_IDS.local,
         publicProvider: runtime.providerId,
@@ -891,8 +918,17 @@ export class ClinMeshProviderRegistry {
       }
     }
 
-    if (parsed.apiKey !== undefined) {
-      const publicProvider: Exclude<LlmProviderKind, 'mock'> = parsed.provider ?? 'openai-compatible'
+    const candidateByokProvider: Exclude<LlmProviderKind, 'mock'> = parsed.provider ?? 'openai-compatible'
+    const storedByok = parsed.apiKey === undefined && options.actorId !== undefined && this.#credentials !== undefined
+      ? this.#credentials.getLlmCredential(options.actorId, candidateByokProvider)
+      : undefined
+    const effectiveByokKey = parsed.apiKey ?? storedByok?.apiKey
+
+    if (effectiveByokKey !== undefined) {
+      this.#deploymentPolicy?.assertAllowed('byok-model-keys')
+      const publicProvider = candidateByokProvider
+      const effectiveBaseUrl = parsed.baseUrl ?? storedByok?.baseUrl ?? defaultBaseUrlForProvider(publicProvider)
+      this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl: effectiveBaseUrl })
       const modelId = parsed.modelId ?? (
         publicProvider === 'anthropic'
           ? 'claude-sonnet-4-5'
@@ -906,8 +942,8 @@ export class ClinMeshProviderRegistry {
         modelId,
         thinkingLevel,
         thinkingMode,
-        baseUrl: parsed.baseUrl ?? defaultBaseUrlForProvider(publicProvider),
-        apiKey: parsed.apiKey,
+        baseUrl: effectiveBaseUrl,
+        apiKey: effectiveByokKey,
         isMock: false,
         isInjected: false,
         isByok: true,
@@ -936,6 +972,9 @@ export class ClinMeshProviderRegistry {
         if (parsed.baseUrl !== undefined && !isSameConfiguredBaseUrl(parsed.baseUrl, this.#serverDefault.baseUrl)) {
           return null
         }
+        this.#deploymentPolicy?.assertLlmEndpointAllowed({
+          baseUrl: this.#serverDefault.baseUrl,
+        })
         return {
           internalProviderId: internalProviderIdFor(publicProvider),
           publicProvider,
@@ -1308,6 +1347,7 @@ export class ClinMeshProviderRegistry {
     }
 
     if (effectiveMode === 'local') {
+      this.#deploymentPolicy?.assertAllowed('local-cli-credentials')
       if (options.allowLocalProviders === false || !this.#localProviders.enabled) {
         return {
           ok: false,
@@ -1340,6 +1380,7 @@ export class ClinMeshProviderRegistry {
           message: `未找到可用的本地 CLI 凭证（${localProviderId}），请检查本机 ~/.pi、~/.claude 或 ~/.codex 配置。`,
         }
       }
+      this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl: runtime.baseUrl })
       const probeSessionId = `probe-local:${Date.now()}:${Math.random().toString(36).slice(2)}`
       const usage = buildProbeUsage(probeSessionId, false)
       const config: ResolvedTurnConfig = {
@@ -1437,13 +1478,19 @@ export class ClinMeshProviderRegistry {
       : 'openai-compatible'
     const callerApiKey = parsedHeaders.apiKey?.trim()
     const hasCallerApiKey = callerApiKey !== undefined && callerApiKey.length > 0
-    const requestedBaseUrl = request.baseUrl?.trim() || parsedHeaders.baseUrl?.trim() || undefined
+    const storedCredential = !hasCallerApiKey && options.usageActor !== undefined && this.#credentials !== undefined
+      ? this.#credentials.getLlmCredential(options.usageActor.actorId, liveProvider)
+      : undefined
+    const isByok = hasCallerApiKey || storedCredential !== undefined
+    const requestedBaseUrl = request.baseUrl?.trim() || parsedHeaders.baseUrl?.trim() || storedCredential?.baseUrl?.trim() || undefined
 
     let apiKey: string | undefined
     let baseUrl: string
-    if (hasCallerApiKey) {
-      apiKey = callerApiKey
+    if (isByok) {
+      this.#deploymentPolicy?.assertAllowed('byok-model-keys')
+      apiKey = hasCallerApiKey ? callerApiKey : storedCredential!.apiKey
       baseUrl = requestedBaseUrl ?? defaultBaseUrlForProvider(liveProvider)
+      this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl })
     } else if (liveProvider === this.#serverDefault?.provider && this.#serverDefault.apiKey.trim().length > 0) {
       if (requestedBaseUrl !== undefined && !isSameConfiguredBaseUrl(requestedBaseUrl, this.#serverDefault.baseUrl)) {
         return {
@@ -1455,11 +1502,15 @@ export class ClinMeshProviderRegistry {
           message: '使用自定义 Base URL 时必须同时提供对应的 API Key，不能复用服务端默认密钥。',
         }
       }
+      this.#deploymentPolicy?.assertLlmEndpointAllowed({
+        baseUrl: this.#serverDefault.baseUrl,
+      })
       apiKey = this.#serverDefault.apiKey
       baseUrl = this.#serverDefault.baseUrl
     } else {
       apiKey = undefined
-      baseUrl = defaultBaseUrlForProvider(liveProvider)
+      baseUrl = requestedBaseUrl ?? defaultBaseUrlForProvider(liveProvider)
+      this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl })
     }
 
     if (apiKey === undefined || apiKey.trim().length === 0) {
@@ -1485,7 +1536,7 @@ export class ClinMeshProviderRegistry {
       }
     }
     const probeSessionId = `probe:${Date.now()}:${Math.random().toString(36).slice(2)}`
-    const usage = buildProbeUsage(probeSessionId, hasCallerApiKey)
+    const usage = buildProbeUsage(probeSessionId, isByok)
     const config: ResolvedTurnConfig = {
       internalProviderId: internalProviderIdFor(liveProvider),
       publicProvider: liveProvider,
@@ -1496,7 +1547,7 @@ export class ClinMeshProviderRegistry {
       apiKey,
       isMock: false,
       isInjected: false,
-      isByok: hasCallerApiKey,
+      isByok,
       role: 'assistant',
       ...(usage === undefined ? {} : { usage }),
     }
@@ -1784,6 +1835,18 @@ export class ClinMeshProviderRegistry {
       }
 
       try {
+        if (binding?.config.isByok === true) {
+          this.#deploymentPolicy?.assertAllowed('byok-model-keys')
+        }
+        this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl: resolvedBaseUrl })
+      } catch (error) {
+        const message = error instanceof DeploymentPolicyError
+          ? `${error.code}: ${error.message}`
+          : `DEPLOYMENT_POLICY_DISABLED: ${error instanceof Error ? error.message : String(error)}`
+        return this.#immediateErrorStream(model, message)
+      }
+
+      try {
         this.#ssrfGuard.assertSafeUrl(resolvedBaseUrl)
       } catch (error) {
         const message = error instanceof ByokSsrfError
@@ -1847,6 +1910,16 @@ export class ClinMeshProviderRegistry {
         )
       }
 
+      try {
+        this.#deploymentPolicy?.assertAllowed('local-cli-credentials')
+        this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl: runtime.baseUrl })
+      } catch (error) {
+        const message = error instanceof DeploymentPolicyError
+          ? `${error.code}: ${error.message}`
+          : `DEPLOYMENT_POLICY_DISABLED: ${error instanceof Error ? error.message : String(error)}`
+        return this.#immediateErrorStream(model, message)
+      }
+
       const concreteModel = buildDynamicModel(INTERNAL_PROVIDER_IDS.local, model.id, {
         api: runtime.api,
         baseUrl: runtime.baseUrl,
@@ -1874,8 +1947,14 @@ export class ClinMeshProviderRegistry {
       }
 
       const apiModule = streamApiForLocal(runtime.api)
+      const localFetch: typeof fetch | undefined = options?.fetch ?? (
+        this.#deploymentPolicy === undefined
+          ? undefined
+          : this.#createPolicyRedirectGuardedFetch()
+      )
       const streamOptions: SimpleStreamOptions = {
         ...options,
+        ...(localFetch === undefined ? {} : { fetch: localFetch }),
         ...(effectiveApiKey === undefined ? {} : { apiKey: effectiveApiKey }),
         ...(Object.keys(requestHeaders).length > 0 ? { headers: requestHeaders } : {}),
         timeoutMs: options?.timeoutMs ?? this.#serverDefault?.timeoutMs ?? 60_000,
@@ -1913,6 +1992,71 @@ export class ClinMeshProviderRegistry {
         streamSimple: dispatch,
       },
     })
+  }
+
+  #createPolicyRedirectGuardedFetch(): typeof fetch {
+    const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
+    const SENSITIVE_HEADERS = ['authorization', 'proxy-authorization', 'cookie', 'x-api-key', 'x-goog-api-key']
+    const MAX_REDIRECT_HOPS = 5
+
+    return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      let currentUrl = new URL(input instanceof Request ? input.url : input.toString())
+      let method = init?.method ?? (input instanceof Request ? input.method : undefined)
+      let headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+      let body = init?.body ?? (input instanceof Request && input.body !== null ? input.body : undefined)
+      const signal = init?.signal
+
+      this.#deploymentPolicy?.assertAllowed('local-cli-credentials')
+      this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl: currentUrl.toString() })
+
+      for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
+        const response = await globalThis.fetch(currentUrl, {
+          ...(method === undefined ? {} : { method }),
+          headers,
+          ...(body === undefined || body === null ? {} : { body }),
+          ...(signal === undefined || signal === null ? {} : { signal }),
+          redirect: 'manual',
+        })
+        if (!REDIRECT_STATUSES.has(response.status)) {
+          return response
+        }
+        const location = response.headers.get('location')
+        if (!location) {
+          return response
+        }
+        if (hop >= MAX_REDIRECT_HOPS) {
+          await response.body?.cancel().catch(() => undefined)
+          throw new DeploymentPolicyError({
+            policyKey: 'external-llm',
+            worldMode: this.#deploymentPolicy?.worldMode ?? 'live',
+            message: '模型请求重定向次数超过上限，已拦截。',
+          })
+        }
+        let nextUrl: URL
+        try {
+          nextUrl = new URL(location, currentUrl)
+          this.#deploymentPolicy?.assertAllowed('local-cli-credentials')
+          this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl: nextUrl.toString() })
+        } finally {
+          await response.body?.cancel().catch(() => undefined)
+        }
+        if (nextUrl.origin !== currentUrl.origin) {
+          for (const headerName of SENSITIVE_HEADERS) {
+            headers.delete(headerName)
+          }
+        }
+        if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === 'POST')) {
+          method = 'GET'
+          body = undefined
+        }
+        currentUrl = nextUrl
+      }
+      throw new DeploymentPolicyError({
+        policyKey: 'external-llm',
+        worldMode: this.#deploymentPolicy?.worldMode ?? 'live',
+        message: '模型请求重定向次数超过上限，已拦截。',
+      })
+    }) as typeof fetch
   }
 
   #createInjectedProvider() {

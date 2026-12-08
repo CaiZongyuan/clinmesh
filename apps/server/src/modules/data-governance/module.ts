@@ -59,6 +59,8 @@ export function createDataGovernanceModule(options: CreateDataGovernanceModuleOp
         : new DataGovernanceService({
             ...options,
             hospitalCatalog,
+            ...(context.commands === undefined ? {} : { commands: context.commands }),
+            ...(context.deploymentPolicy === undefined ? {} : { deploymentPolicy: context.deploymentPolicy }),
           })
 
       context.ports.register(DATA_GOVERNANCE_PORT, dataGovernance, {
@@ -68,6 +70,8 @@ export function createDataGovernanceModule(options: CreateDataGovernanceModuleOp
       context.mountRoutes('/', createDataGovernanceRouter({
         identity,
         dataGovernance,
+        deploymentPolicy: context.deploymentPolicy,
+        credentials: context.credentials,
       }))
 
       return {
@@ -108,7 +112,12 @@ export const dataGovernanceModule: ModuleDefinition = {
     }
     const identity = context.ports.resolve(IDENTITY_PORT)
     const dataGovernance = context.ports.resolve(DATA_GOVERNANCE_PORT)
-    context.mountRoutes('/', createDataGovernanceRouter({ identity, dataGovernance }))
+    context.mountRoutes('/', createDataGovernanceRouter({
+      identity,
+      dataGovernance,
+      deploymentPolicy: context.deploymentPolicy,
+      credentials: context.credentials,
+    }))
     return {
       healthCheck: () => ({
         ok: true,

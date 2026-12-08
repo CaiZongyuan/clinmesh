@@ -56,15 +56,22 @@ import type {
 } from '@clinmesh/contracts/model-usage'
 import type { ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import type {
+  OpenArtifactConfig,
   OpenArtifactListResponse,
   OpenArtifactOpenResponse,
   OpenArtifactSseEvent,
   OpenArtifactStatusResponse,
   OpenArtifactSummary,
+  OpenArtifactWakeAnswer,
+  OpenArtifactWakeDeliverParams,
   UpdateOpenArtifactConfigRequest,
   UpdateOpenArtifactMetadataRequest,
 } from '@clinmesh/contracts/open-artifact'
-import type { ToolCallResult } from '@open-artifact/protocol'
+import type {
+  ConversationId,
+  Extension,
+  ToolRegistration,
+} from '@earendil-works/pi-durable'
 import type {
   retryConsultationReplyResponseSchema,
   sendConsultationMessageResponseSchema,
@@ -120,6 +127,7 @@ export interface OpenArtifactOwnerScope {
   readonly actorId: string
   readonly sessionId: string
   readonly workspaceId?: string | undefined
+  readonly roleCode?: string | undefined
 }
 
 export interface ArtifactSessionScope {
@@ -468,7 +476,7 @@ export interface OpenArtifactToolPort {
     toolName: 'Artifact' | 'ArtifactData' | 'ArtifactComments',
     args: Record<string, unknown>,
     owner: OpenArtifactOwnerScope,
-  ): Promise<ToolCallResult>
+  ): Promise<unknown>
   listArtifactFiles(
     dirPath: string,
     owner?: OpenArtifactOwnerScope,
@@ -482,6 +490,45 @@ export interface OpenArtifactToolPort {
     content: string,
     owner: OpenArtifactOwnerScope | string,
   ): Promise<{ path: string; bytes: number; notifiedDaemon: boolean }>
+}
+
+export interface AgentCollaborationCanvasSessionContext {
+  readonly sessionId: string
+  readonly actorId: string
+  readonly workspaceId?: string | undefined
+  readonly roleCode?: string | undefined
+  readonly kind: 'clinician-assistant' | 'patient-agent'
+  readonly presentationEnabled: boolean
+  readonly isClinicalDrawer: boolean
+}
+
+export interface AgentCollaborationCanvasToolsBundle {
+  readonly extension: Extension
+  readonly tools: readonly ToolRegistration[]
+  readonly systemPromptGuidance: string
+}
+
+export interface AgentCollaborationCanvasServicePort extends OpenArtifactRouterPort {
+  isEnabled(): boolean
+  applyConfig(patch: UpdateOpenArtifactConfigRequest): OpenArtifactConfig
+  resetConfig(): OpenArtifactConfig
+  startDaemon(): Promise<OpenArtifactStatusResponse>
+  stopDaemon(): Promise<OpenArtifactStatusResponse>
+  restartDaemon(): Promise<OpenArtifactStatusResponse>
+  setWakeHandler(
+    handler: (params: OpenArtifactWakeDeliverParams) => OpenArtifactWakeAnswer | Promise<OpenArtifactWakeAnswer>,
+  ): void
+  attachSession(sessionId: string, title?: string, status?: 'idle' | 'running' | 'waiting' | 'error'): Promise<void>
+  setSessionStatus(sessionId: string, status: 'idle' | 'running' | 'waiting' | 'error'): Promise<void>
+  detachSession(sessionId: string): Promise<void>
+  close(): void
+}
+
+export interface AgentCollaborationCanvasBridgePort {
+  readonly service: AgentCollaborationCanvasServicePort
+  createToolsBundle(
+    resolveSessionContext: (conversationId: ConversationId) => Promise<AgentCollaborationCanvasSessionContext | undefined>,
+  ): AgentCollaborationCanvasToolsBundle
 }
 
 export interface AgentMirageToolBridgePort {
@@ -663,6 +710,7 @@ export interface AgentSessionsRouterPort {
   attachHttpDispatcher(dispatcher: OperationClient): void
   attachMirageBridge?(bridge: AgentMirageToolBridgePort | undefined): void
   attachLakehouseBridge?(bridge: AgentLakehouseToolBridgePort | undefined): void
+  attachCollaborationCanvasBridge?(bridge: AgentCollaborationCanvasBridgePort | undefined): Promise<void> | void
   setActiveAssemblyFilter?(filter: AgentActiveAssemblyFilter | undefined): void
   getActiveAssemblyFilter?(): AgentActiveAssemblyFilter | undefined
   getRoleAllowedHisToolNames?(roleCode: string): readonly string[]
@@ -712,10 +760,17 @@ export interface OpenArtifactRouterPort extends OpenArtifactToolPort {
   getStatus(): Promise<OpenArtifactStatusResponse>
   getArtifactSummary(artifactId: string, options?: { startIfStopped?: boolean }): Promise<OpenArtifactSummary | null>
   listArtifactsAndTypes(): Promise<OpenArtifactListResponse>
-  openArtifact(artifactId: string): Promise<OpenArtifactOpenResponse>
+  openArtifact(
+    artifactId: string,
+    options?: { readonly roleCode?: string | undefined },
+  ): Promise<OpenArtifactOpenResponse>
   updateArtifactMetadata(artifactId: string, patch: UpdateOpenArtifactMetadataRequest): Promise<OpenArtifactSummary>
   deleteArtifact(artifactId: string): Promise<{ deleted: true; id: string }>
-  fetchArtifactThumbnail(artifactId: string, version?: string): Promise<{ bytes: Uint8Array; contentType: string } | null>
+  fetchArtifactThumbnail(
+    artifactId: string,
+    version?: string,
+    options?: { readonly roleCode?: string | undefined },
+  ): Promise<{ bytes: Uint8Array; contentType: string } | null>
   subscribe(listener: (event: OpenArtifactSseEvent) => void): () => void
 }
 
@@ -784,6 +839,7 @@ export interface AgentRuntimePort {
   attachOperationClient(client: OperationClient): void
   attachMirageBridge?(bridge: AgentMirageToolBridgePort | undefined): void
   attachLakehouseBridge?(bridge: AgentLakehouseToolBridgePort | undefined): void
+  attachCollaborationCanvasBridge?(bridge: AgentCollaborationCanvasBridgePort | undefined): Promise<void> | void
   close(): Promise<void>
 }
 

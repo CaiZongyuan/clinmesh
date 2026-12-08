@@ -63,6 +63,7 @@ export function createIdentityModule(options: CreateIdentityModuleOptions): Modu
           authBaseUrl: options.authBaseUrl,
           authSecret: options.authSecret,
           commands: context.unitOfWork.commands,
+          ...(context.deploymentPolicy === undefined ? {} : { deploymentPolicy: context.deploymentPolicy }),
           ...(options.now === undefined ? {} : { now: options.now }),
           ...(options.passwordHasher === undefined ? {} : { passwordHasher: options.passwordHasher }),
           trustedOrigins: options.trustedOrigins,

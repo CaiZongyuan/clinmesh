@@ -5,24 +5,37 @@ import {
 } from '@clinmesh/contracts/data-foundation'
 import { z } from 'zod'
 import {
+  CLINMESH_MODULE_CATALOG,
   DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
+  DeploymentPolicyService,
   ModuleGraphError,
   buildCapabilityMatrix,
   capabilityMatrixResponseSchema,
   createDefaultRuntimeAssemblyProfile,
+  deploymentPolicyResponseSchema,
   diffAssemblyChanges,
+  resolveActorKind,
+  resolveDeploymentPolicy,
   validateAndSortModules,
   validateToggleOff,
   type ActivatedPacks,
+  type ActorContext,
   type BootRollbackRecord,
   type CapabilityBindings,
   type CapabilityMatrixResponse,
+  type CapabilityPluginStatus,
   type CapabilityPortKey,
   type CapabilityScope,
   type ClinMeshModuleId,
+  type CommandExecutor,
+  type DeploymentPolicy,
+  type DeploymentPolicyResponse,
   type ModuleDefinition,
   type ModuleWorld,
+  type MutableDeploymentPolicyGuard,
   type RuntimeAssemblyProfile,
+  type UpdateDeploymentPolicyRequest,
+  type UpdateDeploymentPolicyResponse,
 } from '../../../kernel/index.ts'
 import type { HospitalCatalogPort } from '../../hospital-catalog/ports.ts'
 import {
@@ -39,9 +52,6 @@ import {
   type PackRollbackRequest,
   type PackSwitchRequest,
   type PackVerifyRequest,
-  type RemotePullRequest,
-  type RemotePushRequest,
-  type RemoteUpsertRequest,
 } from '../domain/schemas.ts'
 import {
   DataFoundationAdapter,
@@ -59,8 +69,7 @@ import type {
   AssetSchemaView,
   DataGovernancePort,
   PackListView,
-  RedactedRemoteView,
-  RemoteTestResult,
+  RemoteDistributionHostSupport,
   SupervisedRestartHandler,
 } from '../ports.ts'
 
@@ -151,28 +160,6 @@ function rethrowMappedAdapterError(error: unknown): never {
   throw error
 }
 
-function sanitizeRemoteTestError(error: unknown): string {
-  if (error instanceof Error) {
-    const message = error.message
-    if (message.startsWith('INVALID_PATH:')) {
-      return 'Local remote rootDir is outside allowed directories or targets a protected path'
-    }
-    if (message.startsWith('MISSING_REMOTE_CREDENTIALS:') || message.startsWith('INVALID_REMOTE_CREDENTIAL:')) {
-      return 'Missing or invalid remote credentials'
-    }
-    if (message.startsWith('REMOTE_VISIBILITY_VIOLATION:')) {
-      return 'Remote visibility policy rejected operation'
-    }
-    if ('code' in error && typeof (error as { code?: unknown }).code === 'string') {
-      const code = (error as { code: string }).code
-      if (code === 'ENOENT' || code === 'EACCES' || code === 'ENOTDIR') {
-        return 'Remote storage location is unavailable or inaccessible'
-      }
-    }
-  }
-  return 'Remote connectivity test failed'
-}
-
 function parsePackReference(
   ref: string,
   slot: string,
@@ -226,10 +213,14 @@ function updateActivatedPackSlot(
 
 export interface DataGovernanceServiceOptions extends DataFoundationAdapterOptions {
   readonly hospitalCatalog: HospitalCatalogPort
+  readonly commands?: CommandExecutor
+  readonly deploymentPolicy?: MutableDeploymentPolicyGuard
+  readonly initialDeploymentPolicy?: DeploymentPolicy
   readonly bootedModuleHostModules?: readonly ClinMeshModuleId[]
   readonly initialCapabilityScope?: CapabilityScope
   readonly initialEnabledModules?: readonly ClinMeshModuleId[]
   readonly initialWorldMode?: ModuleWorld
+  readonly isPluginInstalled?: ((id: ClinMeshModuleId) => boolean) | undefined
   readonly onSupervisedRestart?: SupervisedRestartHandler
   /** When `false` (e.g. explicit slice boot), keeps the seeded initial profile in memory without persisting it to disk. */
   readonly persistInitialProfile?: boolean
@@ -238,6 +229,9 @@ export interface DataGovernanceServiceOptions extends DataFoundationAdapterOptio
 export class DataGovernanceService implements DataGovernancePort {
   readonly #adapter: DataFoundationAdapter
   readonly #hospitalCatalog: HospitalCatalogPort
+  readonly #isPluginInstalled: (id: ClinMeshModuleId) => boolean
+  readonly #commands: CommandExecutor | undefined
+  readonly #deploymentPolicy: MutableDeploymentPolicyGuard
   #bootedModuleHostModules: readonly ClinMeshModuleId[]
   #safeMode = false
   #safeModeReason: string | undefined
@@ -251,6 +245,8 @@ export class DataGovernanceService implements DataGovernancePort {
     this.#adapter = new DataFoundationAdapter(options)
     try {
       this.#hospitalCatalog = options.hospitalCatalog
+      this.#isPluginInstalled = options.isPluginInstalled ?? (() => true)
+      this.#commands = options.commands
       this.#bootedModuleHostModules = [...(options.bootedModuleHostModules ?? ['identity', 'hospital-catalog', 'data-governance'])]
       this.#onSupervisedRestart = options.onSupervisedRestart
       this.#now = options.now ?? (() => new Date())
@@ -275,6 +271,7 @@ export class DataGovernanceService implements DataGovernancePort {
           capabilityScope: options.initialCapabilityScope ?? 'full-hospital',
           enabledModules: seedModules,
           paymentGatePolicy: 'required',
+          ...(options.initialDeploymentPolicy === undefined ? {} : { deploymentPolicy: options.initialDeploymentPolicy }),
           activatedPacks: {
             hospitalConfig: `${activePack.packId}@${activePack.version}`,
           },
@@ -287,6 +284,22 @@ export class DataGovernanceService implements DataGovernancePort {
         this.#activeBootProfile = options.persistInitialProfile === false
           ? initialProfile
           : this.#adapter.assemblyStore.write(initialProfile)
+      }
+
+      this.#deploymentPolicy = options.deploymentPolicy ?? new DeploymentPolicyService({
+        worldMode: this.#activeBootProfile.worldMode,
+        initialPolicy: options.initialDeploymentPolicy ?? this.#activeBootProfile.deploymentPolicy,
+      })
+      if (
+        options.deploymentPolicy !== undefined
+        && this.#activeBootProfile.deploymentPolicy !== undefined
+        && options.initialDeploymentPolicy === undefined
+      ) {
+        this.#deploymentPolicy.setPolicy(resolveDeploymentPolicy(
+          this.#activeBootProfile.deploymentPolicy,
+          this.#activeBootProfile.worldMode,
+          { isDevelopmentMode: this.#deploymentPolicy.isDevelopmentMode },
+        ))
       }
     } catch (error) {
       this.#adapter.close()
@@ -302,6 +315,21 @@ export class DataGovernanceService implements DataGovernancePort {
     return this.#adapter.assemblyStore
   }
 
+  get remoteHost(): RemoteDistributionHostSupport {
+    return {
+      credentialStore: this.#adapter.credentialStore,
+      assertWritableLocalRemoteRootDir: rootDir => this.#adapter.assertWritableLocalRemoteRootDir(rootDir),
+      assertContainedPath: (candidatePath, fieldName) => this.#adapter.assertContainedPath(candidatePath, fieldName),
+      resolveInstalledBundleDir: (packId, version) => this.#adapter.resolveInstalledBundleDir(packId, version),
+      resolveHospitalPackSourceDir: (packId, version, storageUri) => (
+        this.#adapter.resolveHospitalPackSourceDir(packId, version, storageUri)
+      ),
+      withTemporaryPackBundle: (input, work) => this.#adapter.withTemporaryPackBundle(input, work),
+      createRemoteAdapter: remote => this.#adapter.createRemoteAdapter(remote),
+      redactCredential,
+    }
+  }
+
   syncActiveBootState(state: ActiveBootStateSyncInput): void {
     this.#activeBootProfile = state.activeProfile
     this.#bootedModuleHostModules = [...state.bootedModules]
@@ -311,6 +339,11 @@ export class DataGovernanceService implements DataGovernancePort {
     this.#failedModules = state.failedModules !== undefined
       ? [...state.failedModules]
       : (state.lastBootRollback === undefined ? [] : [state.lastBootRollback.failedModuleId])
+    this.#deploymentPolicy.setPolicy(resolveDeploymentPolicy(
+      state.activeProfile.deploymentPolicy,
+      state.activeProfile.worldMode,
+      { isDevelopmentMode: this.#deploymentPolicy.isDevelopmentMode },
+    ))
   }
 
   setBootedModuleHostModules(modules: readonly ClinMeshModuleId[]): void {
@@ -870,201 +903,6 @@ export class DataGovernanceService implements DataGovernancePort {
     }
   }
 
-  async listRemotes(): Promise<RedactedRemoteView[]> {
-    const remotes = this.#adapter.catalog.listRemotes()
-    const results: RedactedRemoteView[] = []
-    for (const remote of remotes) {
-      const credential = remote.kind === 's3' || remote.kind === 'huggingface'
-        ? await this.#adapter.credentialStore.get(remote.id, remote.kind)
-        : undefined
-      results.push({
-        remote,
-        hasCredentials: credential !== undefined,
-        ...(credential === undefined ? {} : { redactedCredentials: redactCredential(credential) }),
-      })
-    }
-    return results
-  }
-
-  async upsertRemote(input: RemoteUpsertRequest): Promise<RedactedRemoteView> {
-    // Validate credential/remote kind compatibility BEFORE any write to SQLite so mismatches leave zero rows.
-    if (input.credentials !== undefined && input.remote.kind !== input.credentials.kind) {
-      throw new DataGovernanceError(
-        'REMOTE_CREDENTIAL_KIND_MISMATCH',
-        `Credential kind "${input.credentials.kind}" does not match remote kind "${input.remote.kind}"`,
-        400,
-      )
-    }
-    try {
-      const remoteToSave = input.remote.kind === 'local'
-        ? {
-            ...input.remote,
-            rootDir: this.#adapter.assertWritableLocalRemoteRootDir(input.remote.rootDir),
-          }
-        : input.remote
-      const previousRemote = this.#adapter.catalog.getRemote(remoteToSave.id)
-      const saved = this.#adapter.catalog.upsertRemote(remoteToSave)
-      if (input.credentials !== undefined) {
-        try {
-          await this.#adapter.credentialStore.set(saved.id, input.credentials)
-        } catch (credError) {
-          // Roll back catalog_remote mutation if credential storage fails.
-          if (previousRemote === undefined) {
-            this.#adapter.catalog.deleteRemote(saved.id)
-          } else {
-            this.#adapter.catalog.upsertRemote(previousRemote)
-          }
-          throw credError
-        }
-      }
-      const credential = saved.kind === 's3' || saved.kind === 'huggingface'
-        ? await this.#adapter.credentialStore.get(saved.id, saved.kind)
-        : undefined
-      return {
-        remote: saved,
-        hasCredentials: credential !== undefined,
-        ...(credential === undefined ? {} : { redactedCredentials: redactCredential(credential) }),
-      }
-    } catch (error) {
-      rethrowMappedAdapterError(error)
-    }
-  }
-
-  async deleteRemote(remoteId: string): Promise<{ readonly deleted: boolean; readonly remoteId: string }> {
-    const deletedRemote = this.#adapter.catalog.deleteRemote(remoteId)
-    const deletedCred = await this.#adapter.credentialStore.delete(remoteId)
-    return {
-      deleted: deletedRemote || deletedCred,
-      remoteId,
-    }
-  }
-
-  async testRemote(remoteId: string): Promise<RemoteTestResult> {
-    const remote = this.#adapter.catalog.getRemote(remoteId)
-    if (remote === undefined) {
-      throw new DataGovernanceError('REMOTE_NOT_FOUND', `Remote "${remoteId}" was not found`, 404)
-    }
-    const startedAt = Date.now()
-    try {
-      const adapter = await this.#adapter.createRemoteAdapter(remote)
-      const packs = await adapter.listPacks()
-      return {
-        ok: true,
-        remoteId: remote.id,
-        kind: remote.kind,
-        visibility: remote.visibility,
-        packCount: packs.length,
-        latencyMs: Math.max(0, Date.now() - startedAt),
-      }
-    } catch (error) {
-      return {
-        ok: false,
-        remoteId: remote.id,
-        kind: remote.kind,
-        visibility: remote.visibility,
-        latencyMs: Math.max(0, Date.now() - startedAt),
-        error: sanitizeRemoteTestError(error),
-      }
-    }
-  }
-
-  async listRemotePacks(remoteId: string) {
-    try {
-      return await this.#adapter.packManager.discoverPacks(remoteId)
-    } catch (error) {
-      rethrowMappedAdapterError(error)
-    }
-  }
-
-  async pushPack(remoteId: string, input: RemotePushRequest) {
-    try {
-      if (input.bundleDir !== undefined) {
-        const containedBundleDir = this.#adapter.assertContainedPath(input.bundleDir, 'bundleDir')
-        const published = await this.#adapter.packManager.publishToRemote({
-          remoteId,
-          bundleDir: containedBundleDir,
-        })
-        return {
-          remoteId,
-          packId: published.manifest.packId,
-          version: published.manifest.version,
-          packKind: published.manifest.packKind,
-          assetId: published.assetRecord.assetId,
-        }
-      }
-
-      const packId = input.packId!
-      const version = input.version!
-      const installedBundle = this.#adapter.resolveInstalledBundleDir(packId, version)
-      if (installedBundle !== undefined) {
-        const published = await this.#adapter.packManager.publishToRemote({
-          remoteId,
-          bundleDir: installedBundle,
-        })
-        return {
-          remoteId,
-          packId: published.manifest.packId,
-          version: published.manifest.version,
-          packKind: published.manifest.packKind,
-          assetId: published.assetRecord.assetId,
-        }
-      }
-
-      const assetRecord = this.#adapter.catalog.getAsset(packId, version)
-      if (assetRecord !== undefined && assetRecord.manifest.packKind === 'hospital-config-pack') {
-        const sourceDir = this.#adapter.resolveHospitalPackSourceDir(
-          packId,
-          version,
-          assetRecord.manifest.storage.uri,
-        )
-        if (sourceDir !== undefined) {
-          const published = await this.#adapter.withTemporaryPackBundle(
-            {
-              sourceDir,
-              packId,
-              version,
-              assetManifest: assetRecord.manifest,
-            },
-            bundleDir => this.#adapter.packManager.publishToRemote({ remoteId, bundleDir }),
-          )
-          return {
-            remoteId,
-            packId: published.manifest.packId,
-            version: published.manifest.version,
-            packKind: published.manifest.packKind,
-            assetId: published.assetRecord.assetId,
-          }
-        }
-      }
-
-      throw new DataGovernanceError(
-        'PACK_NOT_FOUND',
-        `Pack ${packId}@${version} was not found locally for pushing`,
-        404,
-      )
-    } catch (error) {
-      rethrowMappedAdapterError(error)
-    }
-  }
-
-  async pullPack(remoteId: string, input: RemotePullRequest) {
-    try {
-      const installed = await this.#adapter.packManager.installFromRemote({
-        remoteId,
-        packId: input.packId,
-        version: input.version,
-        ...(input.downloadMedia === undefined ? {} : { downloadMedia: input.downloadMedia }),
-      })
-      if (installed.packKind === 'hospital-config-pack') {
-        // Pre-compile and cache newly installed hospital configuration pack.
-        this.#hospitalCatalog.getCompiledPack(installed.packId, installed.version)
-      }
-      return installed
-    } catch (error) {
-      rethrowMappedAdapterError(error)
-    }
-  }
-
   getAssemblyProfile(): AssemblyProfileView {
     const desiredProfile = this.#adapter.assemblyStore.read() ?? this.#activeBootProfile
     const diff = diffAssemblyChanges(this.#activeBootProfile, desiredProfile)
@@ -1086,6 +924,7 @@ export class DataGovernanceService implements DataGovernancePort {
       requiredBy: [...(reverseMap.get(entry.id) ?? [])].toSorted(),
       booted: bootedSet.has(entry.id),
       enabled: desiredSet.has(entry.id),
+      installed: entry.tier === 'optional' ? this.#isPluginInstalled(entry.id) : true,
       pendingRestart: activeSet.has(entry.id) !== desiredSet.has(entry.id),
     }))
 
@@ -1105,6 +944,9 @@ export class DataGovernanceService implements DataGovernancePort {
       bootedModuleHostModules: [...this.#bootedModuleHostModules],
       desiredProfile,
       capabilityMatrix: buildCapabilityMatrix(this.#activeBootProfile.capabilityBindings),
+      deploymentPolicy: this.#deploymentPolicy.getPolicy(),
+      plugins: this.#buildPluginCapabilities(bootedSet),
+      launchSignature: 'disabled',
       pendingRestart: diff.requiresRestart,
       restartRequired: diff.requiresRestart,
       diff,
@@ -1120,7 +962,16 @@ export class DataGovernanceService implements DataGovernancePort {
     }
   }
 
-  getCapabilities(): CapabilityMatrixResponse {
+  #buildPluginCapabilities(bootedSet: ReadonlySet<ClinMeshModuleId>): CapabilityPluginStatus[] {
+    return CLINMESH_MODULE_CATALOG
+      .filter(entry => entry.tier === 'optional')
+      .map(entry => ({
+        moduleId: entry.id,
+        enabled: bootedSet.has(entry.id),
+      }))
+  }
+
+  getCapabilities(options: { readonly roleCode?: string | undefined } = {}): CapabilityMatrixResponse {
     const bootedSet = new Set<ClinMeshModuleId>(this.#bootedModuleHostModules)
     const effectiveBindings: CapabilityBindings = {}
     const internalOwnersByPort: Readonly<Record<CapabilityPortKey, readonly ClinMeshModuleId[]>> = {
@@ -1153,7 +1004,132 @@ export class DataGovernanceService implements DataGovernancePort {
     }
     return capabilityMatrixResponseSchema.parse({
       items: buildCapabilityMatrix(effectiveBindings),
+      plugins: this.#buildPluginCapabilities(bootedSet),
+      deploymentPolicy: this.#deploymentPolicy.toCapabilityMatrixItems(options),
+      launchSignature: 'disabled',
     })
+  }
+
+  getDeploymentPolicy(): DeploymentPolicyResponse {
+    const desired = this.#adapter.assemblyStore.read() ?? this.#activeBootProfile
+    return deploymentPolicyResponseSchema.parse({
+      worldMode: this.#activeBootProfile.worldMode,
+      policy: this.#deploymentPolicy.getPolicy(),
+      isCustom: desired.deploymentPolicy !== undefined,
+      updatedAt: desired.updatedAt,
+    })
+  }
+
+  updateDeploymentPolicy(
+    actor: ActorContext,
+    input: UpdateDeploymentPolicyRequest,
+    idempotencyKey: string,
+  ): UpdateDeploymentPolicyResponse {
+    if (actor.roleCode !== 'administrator') {
+      throw new DataGovernanceError(
+        'ROLE_NOT_ALLOWED',
+        'Only an administrator can update deployment policy',
+        403,
+      )
+    }
+    if (resolveActorKind(actor) !== 'human') {
+      throw new DataGovernanceError(
+        'OPERATION_IDENTITY_NOT_ALLOWED',
+        'Deployment policy updates are restricted to human administrators',
+        403,
+      )
+    }
+    if (this.#commands === undefined) {
+      throw new DataGovernanceError(
+        'COMMAND_EXECUTOR_UNAVAILABLE',
+        'CommandExecutor is required to audit deployment policy updates',
+        500,
+      )
+    }
+
+    let wroteProfile = false
+    let hadExistingFile = false
+    let previousDiskProfile: RuntimeAssemblyProfile | undefined
+
+    try {
+      return this.#commands.execute({
+        context: actor,
+        contextRequirement: 'current',
+        dataSchema: deploymentPolicyResponseSchema,
+        expectedVersions: {},
+        idempotencyScope: 'workspace',
+        idempotencyKey,
+        input,
+        operation: 'admin.deployment-policy.update',
+      }, (tx) => {
+        const currentDesired = this.#adapter.assemblyStore.read() ?? this.#activeBootProfile
+        const previousPolicy = this.#deploymentPolicy.getPolicy()
+        hadExistingFile = this.#adapter.assemblyStore.exists()
+        previousDiskProfile = hadExistingFile ? currentDesired : undefined
+        const nowIso = this.#now().toISOString()
+
+        const mergedPolicy: DeploymentPolicy = resolveDeploymentPolicy(
+          {
+            externalLlm: input.externalLlm ?? previousPolicy.externalLlm,
+            cloudAndBrowserVoice: input.cloudAndBrowserVoice ?? previousPolicy.cloudAndBrowserVoice,
+            remoteDistribution: input.remoteDistribution ?? previousPolicy.remoteDistribution,
+            localFileExport: input.localFileExport ?? previousPolicy.localFileExport,
+            localFileExportAllowedRoles: input.localFileExportAllowedRoles ?? previousPolicy.localFileExportAllowedRoles,
+            pluginWriteBusinessDb: input.pluginWriteBusinessDb ?? previousPolicy.pluginWriteBusinessDb,
+            byokModelKeys: input.byokModelKeys ?? previousPolicy.byokModelKeys,
+            localCliCredentials: input.localCliCredentials ?? previousPolicy.localCliCredentials,
+            externalAgentGrants: input.externalAgentGrants ?? previousPolicy.externalAgentGrants,
+          },
+          this.#activeBootProfile.worldMode,
+          { isDevelopmentMode: this.#deploymentPolicy.isDevelopmentMode },
+        )
+
+        const nextProfile: RuntimeAssemblyProfile = {
+          ...currentDesired,
+          schemaVersion: 2,
+          worldMode: this.#activeBootProfile.worldMode,
+          deploymentPolicy: mergedPolicy,
+          updatedAt: nowIso,
+        }
+
+        const saved = this.#adapter.assemblyStore.write(nextProfile)
+        wroteProfile = true
+        tx.onCommit(() => {
+          this.#activeBootProfile = {
+            ...this.#activeBootProfile,
+            deploymentPolicy: mergedPolicy,
+            updatedAt: saved.updatedAt,
+          }
+          this.#deploymentPolicy.setPolicy(mergedPolicy)
+        })
+        return {
+          data: {
+            worldMode: this.#activeBootProfile.worldMode,
+            policy: mergedPolicy,
+            isCustom: true,
+            updatedAt: saved.updatedAt,
+          },
+          effects: [{
+            kind: 'updated' as const,
+            reference: 'RuntimeAssembly/deployment-policy',
+            versionId: saved.updatedAt,
+          }],
+        }
+      })
+    } catch (error) {
+      if (wroteProfile) {
+        try {
+          if (previousDiskProfile !== undefined) {
+            this.#adapter.assemblyStore.write(previousDiskProfile)
+          } else if (!hadExistingFile) {
+            this.#adapter.assemblyStore.removeIfExists()
+          }
+        } catch {
+          // Preserve original error.
+        }
+      }
+      throw error
+    }
   }
 
   updateAssemblyProfile(actorId: string, input: AssemblyProfileUpdateRequest): AssemblyProfileUpdateResult {
@@ -1243,6 +1219,37 @@ export class DataGovernanceService implements DataGovernancePort {
           unimplementedModules: unimplementedEnabledModules.map(entry => entry.id),
         },
       )
+    }
+
+    // Reject enabling optional plugins whose module directory is not installed on disk.
+    const missingOptionalPlugins = CANONICAL_MODULE_CATALOG.filter(
+      entry => entry.tier === 'optional' && nextEnabledSet.has(entry.id) && !this.#isPluginInstalled(entry.id),
+    )
+    if (missingOptionalPlugins.length > 0) {
+      const firstMissing = missingOptionalPlugins[0]!
+      throw new DataGovernanceError(
+        'PLUGIN_NOT_INSTALLED',
+        `Optional plugin "${firstMissing.id}" is not installed on this server and cannot be enabled`,
+        400,
+        {
+          targetId: firstMissing.id,
+          missingPlugins: missingOptionalPlugins.map(entry => entry.id),
+        },
+      )
+    }
+
+    // 校验待开启插件所需的部署策略前提（例如 collaboration-canvas 需允许 plugin-write-business-db）。
+    const currentDesiredSet = new Set<ClinMeshModuleId>(currentDesired.enabledModules)
+    for (const entry of CLINMESH_MODULE_CATALOG) {
+      if (
+        entry.requiredDeploymentPolicies !== undefined
+        && nextEnabledSet.has(entry.id)
+        && !currentDesiredSet.has(entry.id)
+      ) {
+        for (const policyKey of entry.requiredDeploymentPolicies) {
+          this.#deploymentPolicy.assertAllowed(policyKey, { detail: entry.id })
+        }
+      }
     }
 
     // Validate complete enabled topology DAG.
@@ -1348,6 +1355,7 @@ export class DataGovernanceService implements DataGovernancePort {
       enabledModules: nextEnabledModules,
       paymentGatePolicy: currentDesired.paymentGatePolicy,
       capabilityBindings: currentDesired.capabilityBindings,
+      ...(currentDesired.deploymentPolicy === undefined ? {} : { deploymentPolicy: currentDesired.deploymentPolicy }),
       activatedPacks: nextActivatedPacks,
       ...(currentDesired.lastKnownGood === undefined ? {} : { lastKnownGood: currentDesired.lastKnownGood }),
       ...(currentDesired.lastBootRollback === undefined ? {} : { lastBootRollback: currentDesired.lastBootRollback }),

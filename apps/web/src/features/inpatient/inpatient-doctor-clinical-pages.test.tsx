@@ -14,8 +14,9 @@ import { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 import { InpatientActionOutlet, InpatientActionProvider } from '../../shell/inpatient-workspace-actions.tsx'
 import { signOut } from '../../shell/api-client.ts'
 import { createDraftDiscard } from '../../shell/draft-discard.ts'
+import { PluginRegistryProvider } from '../../shell/plugin-registry.tsx'
 
-vi.mock('../diagnostics/imaging/imaging-viewer.tsx', () => ({ ImagingViewer: ({ onFrameShown }: { onFrameShown?: () => void }) => <button onClick={onFrameShown}>确认合成帧已显示</button> }))
+vi.mock('../../plugins/imaging-viewer/imaging-viewer.tsx', () => ({ ImagingViewer: ({ onFrameShown }: { onFrameShown?: () => void }) => <button onClick={onFrameShown}>确认合成帧已显示</button> }))
 
 const session: SessionContext = {
   actor: { actorId: 'actor-doctor', workspaceId: 'workspace-demo', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1', practitionerId: 'doctor-1', practitionerRoleId: 'role-doctor', roleCode: 'inpatient-doctor' },
@@ -96,11 +97,32 @@ function mount(page: 'orders' | 'investigations', { investigationFacts = investi
     if (path.endsWith('/imaging-studies/study-1')) return Response.json({ available: imagingAvailable, examCode: 'chest-ct-plain', series: [], studyId: 'study-1' })
     throw new Error(`Unexpected read ${path}`)
   }))
-  const mounted = render(<QueryClientProvider client={client}><Subject /></QueryClientProvider>)
+  const mounted = render(
+    <QueryClientProvider client={client}>
+      <PluginRegistryProvider enabledModules={['imaging-viewer']}>
+        <Subject />
+      </PluginRegistryProvider>
+    </QueryClientProvider>,
+  )
   return {
     ...mounted, writes,
-    changeActive: (active: boolean) => mounted.rerender(<QueryClientProvider client={client}><Subject active={active} /></QueryClientProvider>),
-    changeAdmission: (currentAdmission: typeof admission, next: typeof investigationFacts) => { investigationFacts = next; mounted.rerender(<QueryClientProvider client={client}><Subject currentAdmission={currentAdmission} /></QueryClientProvider>) },
+    changeActive: (active: boolean) => mounted.rerender(
+      <QueryClientProvider client={client}>
+        <PluginRegistryProvider enabledModules={['imaging-viewer']}>
+          <Subject active={active} />
+        </PluginRegistryProvider>
+      </QueryClientProvider>,
+    ),
+    changeAdmission: (currentAdmission: typeof admission, next: typeof investigationFacts) => {
+      investigationFacts = next
+      mounted.rerender(
+        <QueryClientProvider client={client}>
+          <PluginRegistryProvider enabledModules={['imaging-viewer']}>
+            <Subject currentAdmission={currentAdmission} />
+          </PluginRegistryProvider>
+        </QueryClientProvider>,
+      )
+    },
     refreshInvestigations: async (next: typeof investigationFacts) => { investigationFacts = next; await client.invalidateQueries({ queryKey: ['inpatient'] }) },
     refreshClinical: async (next: typeof clinicalFacts) => { clinicalFacts = next; await client.invalidateQueries({ queryKey: ['inpatient'] }) }
   }

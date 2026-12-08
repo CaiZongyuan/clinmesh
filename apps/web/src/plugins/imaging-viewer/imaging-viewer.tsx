@@ -1,16 +1,12 @@
-import type { ImagingSeriesView, ImagingStudyView } from '@clinmesh/contracts/imaging'
+import type { ImagingSeriesView } from '@clinmesh/contracts/imaging'
 import { Button } from '@clinmesh/ui/components/button'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { SectionErrorBoundary } from '../../../shell/runtime-error-boundary.tsx'
-import type { WorkspaceLocale } from '../../../shell/workspace-i18n.ts'
+import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
+import type { ImagingViewerSource } from '../../shell/plugin-contracts.ts'
+import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { imagingEngines, type ImagingEngine } from './imaging-engines.ts'
 
-/** 阅片器的像素来源：一次检查的读取描述，加上读取一个像素块的函数。 */
-export interface ImagingViewerSource {
-  /** `path` 是相对检查的像素块路径（如 `series/0/frames/3/blocks/0`），由序列 `kind` 对应的引擎生成。 */
-  loadBlock(path: string, signal: AbortSignal): Promise<Uint8Array>
-  study: ImagingStudyView
-}
+export type { ImagingViewerSource }
 
 /**
  * 阅片外壳：检查与序列导航、全屏与返回、像素不可用时的提示。具体渲染由引擎完成；

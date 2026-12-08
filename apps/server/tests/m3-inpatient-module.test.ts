@@ -449,6 +449,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       'fhir-interop',
       'hospital-catalog',
       'identity',
+      'imaging-viewer',
       'inpatient',
       'outpatient',
       'pharmacy',

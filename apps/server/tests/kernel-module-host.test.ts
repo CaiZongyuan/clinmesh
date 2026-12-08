@@ -58,6 +58,7 @@ import { agentRuntimeModule } from '../src/modules/agent-runtime/module.ts'
 import { billingModule } from '../src/modules/billing/module.ts'
 import { caseSimulationModule } from '../src/modules/case-simulation/module.ts'
 import { cdsModule } from '../src/modules/cds/module.ts'
+import { collaborationCanvasModule } from '../src/modules/collaboration-canvas/module.ts'
 import {
   CLINICAL_EVIDENCE_PORT,
   type ClinicalEvidencePort,
@@ -74,10 +75,12 @@ import { fhirInteropModule } from '../src/modules/fhir-interop/module.ts'
 import { hospitalCatalogModule } from '../src/modules/hospital-catalog/module.ts'
 import { HOSPITAL_CATALOG_PORT, type HospitalCatalogPort } from '../src/modules/hospital-catalog/ports.ts'
 import { identityModule } from '../src/modules/identity/module.ts'
+import { imagingViewerModule } from '../src/modules/imaging-viewer/module.ts'
 import { IDENTITY_PORT, type IdentityPort } from '../src/modules/identity/ports.ts'
 import { inpatientModule } from '../src/modules/inpatient/module.ts'
 import { lakehouseModule } from '../src/modules/lakehouse/module.ts'
 import { createOutpatientModule, outpatientModule } from '../src/modules/outpatient/module.ts'
+import { remoteDistributionModule } from '../src/modules/remote-distribution/module.ts'
 import type { OutpatientPort } from '../src/modules/outpatient/ports.ts'
 import { pharmacyModule } from '../src/modules/pharmacy/module.ts'
 import { voiceModule } from '../src/modules/voice/module.ts'
@@ -1488,8 +1491,8 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
 })
 
 describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
-  it('declares all 17 L1-L4 modules with canonical layers, tiers, worlds, experimental flag, and disabled route prefixes', () => {
-    expect(CLINMESH_MODULE_CATALOG).toHaveLength(17)
+  it('declares all 20 L1-L4 modules with canonical layers, tiers, worlds, experimental flag, and disabled route prefixes', () => {
+    expect(CLINMESH_MODULE_CATALOG).toHaveLength(20)
     expect(CLINMESH_MODULE_CATALOG.map(entry => entry.id)).toEqual([
       'identity',
       'hospital-catalog',
@@ -1500,12 +1503,15 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       'pharmacy',
       'billing',
       'drg-cn',
+      'remote-distribution',
       'outpatient',
       'inpatient',
       'case-simulation',
       'agent-runtime',
       'voice',
       'fhir-interop',
+      'collaboration-canvas',
+      'imaging-viewer',
       'lakehouse',
       'agent-mirage',
     ])
@@ -1524,6 +1530,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       'pharmacy',
       'billing',
       'drg-cn',
+      'remote-distribution',
       'outpatient',
       'inpatient',
     ])
@@ -1534,6 +1541,8 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       'agent-runtime',
       'voice',
       'fhir-interop',
+      'collaboration-canvas',
+      'imaging-viewer',
       'lakehouse',
       'agent-mirage',
     ])
@@ -1545,8 +1554,11 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
     ])
     expect(CLINMESH_MODULE_CATALOG.filter(entry => entry.tier === 'optional').map(entry => entry.id)).toEqual([
       'drg-cn',
+      'remote-distribution',
       'voice',
       'fhir-interop',
+      'collaboration-canvas',
+      'imaging-viewer',
       'lakehouse',
       'agent-mirage',
     ])
@@ -1554,7 +1566,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       'agent-mirage',
     ])
 
-    // Only case-simulation and agent-mirage are sandbox-only; the remaining 15 support sandbox + live.
+    // Only case-simulation and agent-mirage are sandbox-only; the remaining 18 support sandbox + live.
     expect(
       CLINMESH_MODULE_CATALOG
         .filter(entry => !entry.worlds.includes('live'))
@@ -1573,8 +1585,11 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
     expect(byId.get('drg-cn')?.disabledRoutePrefixes).toEqual([
       '/api/his/v1/inpatient/admissions/:admissionId/drg/*',
     ])
+    expect(byId.get('remote-distribution')?.disabledRoutePrefixes).toEqual(['/api/data/v1/remotes'])
     expect(byId.get('voice')?.disabledRoutePrefixes).toEqual(['/api/voice/*'])
     expect(byId.get('fhir-interop')?.disabledRoutePrefixes).toEqual(['/fhir/R5/*'])
+    expect(byId.get('collaboration-canvas')?.disabledRoutePrefixes).toEqual(['/api/open-artifact'])
+    expect(byId.get('imaging-viewer')?.disabledRoutePrefixes).toEqual([])
     expect(byId.get('lakehouse')?.disabledRoutePrefixes).toEqual(['/api/data/v1/lakehouse/*'])
     expect(byId.get('agent-mirage')?.disabledRoutePrefixes).toEqual(['/api/agent/mirage/*'])
 
@@ -1607,12 +1622,15 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       pharmacyModule,
       billingModule,
       drgCnModule,
+      remoteDistributionModule,
       outpatientModule,
       inpatientModule,
       caseSimulationModule,
       agentRuntimeModule,
       voiceModule,
       fhirInteropModule,
+      collaborationCanvasModule,
+      imagingViewerModule,
       lakehouseModule,
       agentMirageModule,
     ]
@@ -1637,7 +1655,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
     }).success).toBe(false)
   })
 
-  it('mounts all 5 disabled optional module 503 guards directly in ModuleHost (and app.ts delegates without iterating catalog)', async () => {
+  it('mounts all 7 disabled optional module 503 guards directly in ModuleHost (and app.ts delegates without iterating catalog)', async () => {
     const appSource = readFileSync(
       resolve(fileURLToPath(new URL('../src/app.ts', import.meta.url))),
       'utf8',
@@ -1653,18 +1671,23 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       expect([...new Set(hostWithoutOptional.disabledRouteGuards.map(guard => guard.moduleId))]).toEqual([
         'diagnostics',
         'drg-cn',
+        'remote-distribution',
         'case-simulation',
         'agent-runtime',
         'voice',
         'fhir-interop',
+        'collaboration-canvas',
         'lakehouse',
         'agent-mirage',
       ])
 
       const disabledSamples: ReadonlyArray<readonly [ClinMeshModuleId, string]> = [
         ['drg-cn', '/api/his/v1/inpatient/admissions/adm-1/drg/review'],
+        ['remote-distribution', '/api/data/v1/remotes'],
+        ['remote-distribution', '/api/data/v1/remotes/local-dev/packs'],
         ['voice', '/api/voice/config'],
         ['fhir-interop', '/fhir/R5/metadata'],
+        ['collaboration-canvas', '/api/open-artifact/status'],
         ['lakehouse', '/api/data/v1/lakehouse/status'],
         ['agent-mirage', '/api/agent/mirage/v1/status'],
       ]

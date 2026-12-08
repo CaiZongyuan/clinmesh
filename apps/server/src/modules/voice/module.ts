@@ -1,5 +1,10 @@
 import type { Server as HttpServer } from 'node:http'
-import type { ModuleDefinition } from '../../kernel/index.ts'
+import {
+  assertLiveModuleCredentialsReady,
+  type DeploymentPolicyGuard,
+  type ModuleDefinition,
+  type ServerCredentialStorePort,
+} from '../../kernel/index.ts'
 import { IDENTITY_PORT, type IdentityPort } from '../identity/ports.ts'
 import { VoiceService, type VoiceServiceOptions } from './application/voice-service.ts'
 import { attachVoiceSttWebSocket, createVoiceRouter } from './http/routes.ts'
@@ -16,6 +21,8 @@ export interface CreateVoiceInjectedOptions {
   readonly config?: undefined
   readonly limits?: undefined
   readonly connectUpstream?: undefined
+  readonly deploymentPolicy?: DeploymentPolicyGuard | undefined
+  readonly credentials?: ServerCredentialStorePort | undefined
   readonly now?: undefined
   readonly onAttach?: (port: VoicePort) => void
   readonly onDetach?: () => void
@@ -34,7 +41,10 @@ const VOICE_MODULE_METADATA = {
   consumesPorts: [IDENTITY_PORT],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
-function bindVoicePort(voice: VoicePort): VoicePort {
+function bindVoicePort(
+  voice: VoicePort,
+  deploymentPolicy?: DeploymentPolicyGuard,
+): VoicePort {
   if (voice.attachSttWebSocket !== undefined) return voice
   return {
     limiter: voice.limiter,
@@ -42,7 +52,7 @@ function bindVoicePort(voice: VoicePort): VoicePort {
     synthesize: (request, overrides, signal) => voice.synthesize(request, overrides, signal),
     openSttSession: input => voice.openSttSession(input),
     attachSttWebSocket: (server: HttpServer, identity: IdentityPort) => (
-      attachVoiceSttWebSocket(server, { identity, voice })
+      attachVoiceSttWebSocket(server, { identity, voice, deploymentPolicy })
     ),
   }
 }
@@ -56,9 +66,11 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
         config: options.config,
         limits: options.limits,
         connectUpstream: options.connectUpstream,
+        deploymentPolicy: options.deploymentPolicy ?? context.deploymentPolicy,
+        credentials: options.credentials ?? context.credentials,
         now: options.now,
       })
-      const boundVoice = bindVoicePort(rawVoice)
+      const boundVoice = bindVoicePort(rawVoice, options.deploymentPolicy ?? context.deploymentPolicy)
       context.ports.register(VOICE_PORT, boundVoice, { providerModuleId: 'voice' })
 
       context.mountRoutes('/', createVoiceRouter({
@@ -69,6 +81,16 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
 
       let closed = false
       return {
+        start(startContext) {
+          assertLiveModuleCredentialsReady({
+            moduleId: 'voice',
+            featureName: 'voice module',
+            policyKey: 'cloud-and-browser-voice',
+            startContext,
+            credentials: options.credentials,
+            deploymentPolicy: options.deploymentPolicy,
+          })
+        },
         healthCheck: () => {
           const config = boundVoice.getConfig()
           return {
@@ -108,6 +130,14 @@ export const voiceModule: ModuleDefinition = {
     }))
 
     return {
+      start(startContext) {
+        assertLiveModuleCredentialsReady({
+          moduleId: 'voice',
+          featureName: 'voice module',
+          policyKey: 'cloud-and-browser-voice',
+          startContext,
+        })
+      },
       healthCheck: () => {
         const config = voice.getConfig()
         return {
