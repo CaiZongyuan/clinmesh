@@ -233,7 +233,17 @@ export function createLazyOptionalPortProxy<T extends object>(
       if (target !== undefined) {
         const value: unknown = Reflect.get(target, prop, target)
         if (typeof value === 'function') {
-          return (...args: unknown[]) => Reflect.apply(value as (...fnArgs: unknown[]) => unknown, target, args)
+          return (...args: unknown[]) => {
+            const current = ports.tryResolve(token)
+            if (current === undefined) {
+              throw new ModuleDisabledError(token.id, resolvedModuleId)
+            }
+            const currentMethod: unknown = Reflect.get(current, prop, current)
+            if (typeof currentMethod !== 'function') {
+              throw new TypeError(`Optional port "${token.id}" property "${String(prop)}" is no longer callable`)
+            }
+            return Reflect.apply(currentMethod as (...fnArgs: unknown[]) => unknown, current, args)
+          }
         }
         return value
       }
@@ -259,7 +269,10 @@ export function createLazyOptionalPortProxy<T extends object>(
     },
     getOwnPropertyDescriptor(_stub, prop) {
       const target = ports.tryResolve(token)
-      return target === undefined ? undefined : Reflect.getOwnPropertyDescriptor(target, prop)
+      if (target === undefined) return undefined
+      const descriptor = Reflect.getOwnPropertyDescriptor(target, prop)
+      if (descriptor === undefined) return undefined
+      return descriptor.configurable ? descriptor : { ...descriptor, configurable: true }
     },
   })
 }
@@ -412,12 +425,15 @@ function indexDefinitions(definitions: readonly ModuleDefinition[]): Map<ClinMes
 
 function indexPortProviders(
   definitions: readonly ModuleDefinition[],
-): Map<string, ModuleDefinition> {
-  const map = new Map<string, ModuleDefinition>()
+): Map<string, ModuleDefinition[]> {
+  const map = new Map<string, ModuleDefinition[]>()
   for (const definition of definitions) {
     for (const token of definition.providesPorts ?? []) {
-      if (!map.has(token.id)) {
-        map.set(token.id, definition)
+      const list = map.get(token.id)
+      if (list !== undefined) {
+        list.push(definition)
+      } else {
+        map.set(token.id, [definition])
       }
     }
   }
@@ -558,6 +574,8 @@ export function validateAndSortModules(
       }
     }
 
+    const modSupportsLive = mod.worlds.includes('live')
+
     for (const depId of mod.requires) {
       if (!isClinMeshModuleId(depId)) {
         throw new ModuleGraphError(
@@ -565,6 +583,16 @@ export function validateAndSortModules(
           `Module "${mod.id}" requires unknown module id "${String(depId)}"`,
           { moduleId: mod.id },
         )
+      }
+      if (modSupportsLive) {
+        const depWorlds = byId.get(depId)?.worlds ?? getClinMeshModuleCatalogEntry(depId).worlds
+        if (!depWorlds.includes('live')) {
+          throw new ModuleGraphError(
+            'CROSS_WORLD_DEPENDENCY',
+            `Live-capable module "${mod.id}" cannot require sandbox-only module "${depId}"`,
+            { moduleId: mod.id, targetModuleId: depId },
+          )
+        }
       }
     }
 
@@ -577,21 +605,12 @@ export function validateAndSortModules(
       )
     }
 
-    const modSupportsLive = mod.worlds.includes('live')
-
     for (const depId of mod.requires) {
       const dep = byId.get(depId)!
       if (dep.layer > mod.layer) {
         throw new ModuleGraphError(
           'LAYER_VIOLATION',
           `Module "${mod.id}" (L${mod.layer}) cannot require higher-layer module "${dep.id}" (L${dep.layer})`,
-          { moduleId: mod.id, targetModuleId: dep.id },
-        )
-      }
-      if (modSupportsLive && !dep.worlds.includes('live')) {
-        throw new ModuleGraphError(
-          'CROSS_WORLD_DEPENDENCY',
-          `Live-capable module "${mod.id}" cannot require sandbox-only module "${dep.id}"`,
           { moduleId: mod.id, targetModuleId: dep.id },
         )
       }
@@ -630,13 +649,14 @@ export function validateAndSortModules(
             )
           }
         }
-        const provider = portProviders.get(token.id)
-        if (provider !== undefined && !provider.worlds.includes('live')) {
-          throw new ModuleGraphError(
-            'CROSS_WORLD_DEPENDENCY',
-            `Live-capable module "${mod.id}" cannot consume port "${token.id}" provided by sandbox-only module "${provider.id}"`,
-            { moduleId: mod.id, targetModuleId: provider.id, portId: token.id },
-          )
+        for (const provider of portProviders.get(token.id) ?? []) {
+          if (!provider.worlds.includes('live')) {
+            throw new ModuleGraphError(
+              'CROSS_WORLD_DEPENDENCY',
+              `Live-capable module "${mod.id}" cannot consume port "${token.id}" provided by sandbox-only module "${provider.id}"`,
+              { moduleId: mod.id, targetModuleId: provider.id, portId: token.id },
+            )
+          }
         }
       }
     }
@@ -898,8 +918,62 @@ interface BootAttemptResult {
   readonly ports: PortRegistry
   readonly events: DomainEventBus
   readonly outbox: OutboxHandlerRegistry
+  readonly inTransactionHooks?: InTransactionHookRegistry
+  readonly hookDisposers: Array<() => void>
+  readonly declaredHookModuleIds: ClinMeshModuleId[]
   readonly routes: readonly RouteMount[]
   readonly healthChecks: ReadonlyMap<string, ModuleHealthCheck>
+}
+
+function createScopedInTransactionHooks(
+  target: InTransactionHookRegistry,
+  hookDisposers: Array<() => void>,
+  declaredHookModuleIds: ClinMeshModuleId[],
+): InTransactionHookRegistry {
+  const declareWithTracking = (declaration: Parameters<InTransactionHookRegistry['declareModule']>[0]): void => {
+    const alreadyDeclared = isClinMeshModuleId(declaration.id)
+      && target.hasModuleDeclaration(declaration.id)
+    target.declareModule(declaration)
+    if (!alreadyDeclared && isClinMeshModuleId(declaration.id)) {
+      declaredHookModuleIds.push(declaration.id)
+    }
+  }
+
+  return new Proxy(target, {
+    get(registry, prop) {
+      if (prop === 'register') {
+        return (
+          token: Parameters<InTransactionHookRegistry['register']>[0],
+          options: Parameters<InTransactionHookRegistry['register']>[1],
+        ) => {
+          const rawDisposer = registry.register(token, options)
+          let disposed = false
+          const idempotentDisposer = () => {
+            if (disposed) return
+            disposed = true
+            rawDisposer()
+          }
+          hookDisposers.push(idempotentDisposer)
+          return idempotentDisposer
+        }
+      }
+      if (prop === 'declareModule') {
+        return declareWithTracking
+      }
+      if (prop === 'declareModules') {
+        return (declarations: Parameters<InTransactionHookRegistry['declareModules']>[0]) => {
+          for (const declaration of declarations) {
+            declareWithTracking(declaration)
+          }
+        }
+      }
+      const value: unknown = Reflect.get(registry, prop, registry)
+      if (typeof value === 'function') {
+        return (...args: unknown[]) => Reflect.apply(value as (...fnArgs: unknown[]) => unknown, registry, args)
+      }
+      return value
+    },
+  })
 }
 
 async function stopStartedReverse(records: readonly RegisteredModuleRecord[]): Promise<unknown[]> {
@@ -908,12 +982,19 @@ async function stopStartedReverse(records: readonly RegisteredModuleRecord[]): P
     const record = records[index]
     if (record === undefined || !record.started || record.stopped) continue
     record.stopped = true
-    const stopFns = new Set<() => Promise<void> | void>()
-    if (record.instance.stop !== undefined) stopFns.add(record.instance.stop)
-    if (record.definition.stop !== undefined) stopFns.add(record.definition.stop)
-    for (const stopFn of stopFns) {
+    const seen = new Set<() => Promise<void> | void>()
+    if (record.instance.stop !== undefined) {
+      seen.add(record.instance.stop)
       try {
-        await stopFn()
+        await record.instance.stop()
+      } catch (error) {
+        errors.push(error)
+      }
+    }
+    if (record.definition.stop !== undefined && !seen.has(record.definition.stop)) {
+      seen.add(record.definition.stop)
+      try {
+        await record.definition.stop()
       } catch (error) {
         errors.push(error)
       }
@@ -928,13 +1009,27 @@ async function closeRegisteredReverse(records: readonly RegisteredModuleRecord[]
     const record = records[index]
     if (record === undefined || record.closed) continue
     record.closed = true
-    const closeFns = new Set<() => Promise<void> | void>()
-    if (record.instance.close !== undefined) closeFns.add(record.instance.close)
-    if (record.definition.close !== undefined) closeFns.add(record.definition.close)
-    if (record.instance.shutdown !== undefined) closeFns.add(record.instance.shutdown)
-    for (const closeFn of closeFns) {
+    const seen = new Set<() => Promise<void> | void>()
+    if (record.instance.close !== undefined) {
+      seen.add(record.instance.close)
       try {
-        await closeFn()
+        await record.instance.close()
+      } catch (error) {
+        errors.push(error)
+      }
+    }
+    if (record.definition.close !== undefined && !seen.has(record.definition.close)) {
+      seen.add(record.definition.close)
+      try {
+        await record.definition.close()
+      } catch (error) {
+        errors.push(error)
+      }
+    }
+    if (record.instance.shutdown !== undefined && !seen.has(record.instance.shutdown)) {
+      seen.add(record.instance.shutdown)
+      try {
+        await record.instance.shutdown()
       } catch (error) {
         errors.push(error)
       }
@@ -948,13 +1043,47 @@ async function teardownBootRecords(params: {
   readonly ports: PortRegistry
   readonly events: DomainEventBus
   readonly outbox: OutboxHandlerRegistry
+  readonly inTransactionHooks?: InTransactionHookRegistry
+  readonly hookDisposers?: Array<() => void>
+  readonly declaredHookModuleIds?: ClinMeshModuleId[]
 }): Promise<unknown[]> {
-  const stopErrors = await stopStartedReverse(params.registered)
-  const closeErrors = await closeRegisteredReverse(params.registered)
+  const errors: unknown[] = []
+  errors.push(...(await stopStartedReverse(params.registered)))
+
+  if (params.hookDisposers !== undefined && params.hookDisposers.length > 0) {
+    const disposers = params.hookDisposers.splice(0)
+    for (let index = disposers.length - 1; index >= 0; index -= 1) {
+      try {
+        disposers[index]?.()
+      } catch (error) {
+        errors.push(error)
+      }
+    }
+  }
+
+  errors.push(...(await closeRegisteredReverse(params.registered)))
+
+  if (
+    params.inTransactionHooks !== undefined
+    && params.declaredHookModuleIds !== undefined
+    && params.declaredHookModuleIds.length > 0
+  ) {
+    const declaredIds = params.declaredHookModuleIds.splice(0)
+    for (let index = declaredIds.length - 1; index >= 0; index -= 1) {
+      const moduleId = declaredIds[index]
+      if (moduleId === undefined) continue
+      try {
+        params.inTransactionHooks.undeclareModule(moduleId)
+      } catch (error) {
+        errors.push(error)
+      }
+    }
+  }
+
   params.ports.clear()
   params.events.clear()
   params.outbox.clear()
-  return [...stopErrors, ...closeErrors]
+  return errors
 }
 
 function pruneUnsatisfiedModules(
@@ -1033,6 +1162,10 @@ export class ModuleHost {
 
   readonly #registered: readonly RegisteredModuleRecord[]
   readonly #healthChecks: ReadonlyMap<string, ModuleHealthCheck>
+  readonly #inTransactionHooks?: InTransactionHookRegistry
+  readonly #hookDisposers: Array<() => void>
+  readonly #declaredHookModuleIds: ClinMeshModuleId[]
+  readonly #mountedApps = new WeakSet<Hono>()
   #shutdownCompleted = false
 
   private constructor(params: {
@@ -1058,6 +1191,11 @@ export class ModuleHost {
     this.activeProfile = params.activeProfile
     this.#registered = params.attempt.registered
     this.#healthChecks = params.attempt.healthChecks
+    if (params.attempt.inTransactionHooks !== undefined) {
+      this.#inTransactionHooks = params.attempt.inTransactionHooks
+    }
+    this.#hookDisposers = params.attempt.hookDisposers
+    this.#declaredHookModuleIds = params.attempt.declaredHookModuleIds
   }
 
   static async boot(options: ModuleHostBootOptions): Promise<ModuleHost> {
@@ -1125,6 +1263,11 @@ export class ModuleHost {
       const events = new DomainEventBus({ now })
       const outbox = new OutboxHandlerRegistry()
       const kernel = buildKernelServices(options, outbox)
+      const hookDisposers: Array<() => void> = []
+      const declaredHookModuleIds: ClinMeshModuleId[] = []
+      const scopedLinkHooks = kernel.inTransactionHooks === undefined
+        ? undefined
+        : createScopedInTransactionHooks(kernel.inTransactionHooks, hookDisposers, declaredHookModuleIds)
       const routes: RouteMount[] = []
       const healthChecks = new Map<string, ModuleHealthCheck>()
       const registered: RegisteredModuleRecord[] = []
@@ -1141,13 +1284,33 @@ export class ModuleHost {
         ...(kernel.fhir === undefined ? {} : { fhir: kernel.fhir }),
       }
 
+      const linkKernel: ModuleKernelServices = scopedLinkHooks === undefined
+        ? kernel
+        : Object.freeze({
+            ...kernel,
+            inTransactionHooks: scopedLinkHooks,
+          })
+
+      const linkKernelProps = {
+        ...sharedKernelProps,
+        ...(scopedLinkHooks === undefined ? {} : { inTransactionHooks: scopedLinkHooks }),
+      }
+
       const failPhase = async (
         failingDefinition: ModuleDefinition,
         error: unknown,
       ): Promise<never> => {
-        await teardownBootRecords({ registered, ports, events, outbox })
+        await teardownBootRecords({
+          registered,
+          ports,
+          events,
+          outbox,
+          ...(kernel.inTransactionHooks === undefined ? {} : { inTransactionHooks: kernel.inTransactionHooks }),
+          hookDisposers,
+          declaredHookModuleIds,
+        })
         for (const def of sorted) {
-          if (def.tier === 'optional') {
+          if (def.tier === 'optional' && !staticById.has(def.id)) {
             resolvedCache.delete(def.id)
           }
         }
@@ -1236,6 +1399,7 @@ export class ModuleHost {
                 ...(definition.publishesHooks === undefined ? {} : { publishesHooks: definition.publishesHooks }),
                 ...(definition.subscribesHooks === undefined ? {} : { subscribesHooks: definition.subscribesHooks }),
               })
+              declaredHookModuleIds.push(definition.id)
             } catch (error) {
               await failPhase(definition, error)
             }
@@ -1252,11 +1416,11 @@ export class ModuleHost {
           moduleId: definition.id,
           worldMode,
           bootedModules: sortedIds,
-          kernel,
+          kernel: linkKernel,
           ports,
           events,
           outbox,
-          ...sharedKernelProps,
+          ...linkKernelProps,
           isModuleEnabled(targetId: ClinMeshModuleId): boolean {
             return sortedIdSet.has(targetId)
           },
@@ -1264,28 +1428,59 @@ export class ModuleHost {
             token: PortToken<T>,
             portOptions?: { readonly moduleId?: ClinMeshModuleId },
           ): T {
-            const ownerCandidate = portOptions?.moduleId
-              ?? (token.owner !== undefined && isClinMeshModuleId(token.owner) ? token.owner : undefined)
-              ?? portProviders.get(token.id)?.id
-            if (definition.worlds.includes('live') && ownerCandidate !== undefined) {
-              const targetWorlds = sortedById.get(ownerCandidate)?.worlds
-                ?? getClinMeshModuleCatalogEntry(ownerCandidate).worlds
-              if (!targetWorlds.includes('live')) {
-                throw new ModuleGraphError(
-                  'CROSS_WORLD_DEPENDENCY',
-                  `Live-capable module "${definition.id}" cannot acquire optional port "${token.id}" owned by sandbox-only module "${ownerCandidate}"`,
-                  {
-                    moduleId: definition.id,
-                    targetModuleId: ownerCandidate,
-                    portId: token.id,
-                  },
-                )
+            if (portOptions?.moduleId !== undefined && !isClinMeshModuleId(portOptions.moduleId)) {
+              throw new ModuleGraphError(
+                'UNKNOWN_MODULE',
+                `Module "${definition.id}" passed unknown moduleId "${String(portOptions.moduleId)}" to optionalPort("${token.id}")`,
+                {
+                  moduleId: definition.id,
+                  portId: token.id,
+                },
+              )
+            }
+
+            const candidateIds = new Set<ClinMeshModuleId>()
+            if (portOptions?.moduleId !== undefined) {
+              candidateIds.add(portOptions.moduleId)
+            }
+            if (token.owner !== undefined && isClinMeshModuleId(token.owner)) {
+              candidateIds.add(token.owner)
+            }
+            for (const provider of portProviders.get(token.id) ?? []) {
+              candidateIds.add(provider.id)
+            }
+            const registeredProviderId = ports.getMetadata(token)?.providerModuleId
+            if (registeredProviderId !== undefined && isClinMeshModuleId(registeredProviderId)) {
+              candidateIds.add(registeredProviderId)
+            }
+
+            if (definition.worlds.includes('live')) {
+              for (const candidateId of candidateIds) {
+                const targetWorlds = sortedById.get(candidateId)?.worlds
+                  ?? getClinMeshModuleCatalogEntry(candidateId).worlds
+                if (!targetWorlds.includes('live')) {
+                  throw new ModuleGraphError(
+                    'CROSS_WORLD_DEPENDENCY',
+                    `Live-capable module "${definition.id}" cannot acquire optional port "${token.id}" owned by sandbox-only module "${candidateId}"`,
+                    {
+                      moduleId: definition.id,
+                      targetModuleId: candidateId,
+                      portId: token.id,
+                    },
+                  )
+                }
               }
             }
+
+            const primaryOwner = portOptions?.moduleId
+              ?? (token.owner !== undefined && isClinMeshModuleId(token.owner) ? token.owner : undefined)
+              ?? (registeredProviderId !== undefined && isClinMeshModuleId(registeredProviderId) ? registeredProviderId : undefined)
+              ?? portProviders.get(token.id)?.[0]?.id
+
             return createLazyOptionalPortProxy(
               ports,
               token,
-              ownerCandidate === undefined ? undefined : { moduleId: ownerCandidate },
+              primaryOwner === undefined ? undefined : { moduleId: primaryOwner },
             )
           },
           registerHealthCheck(name: string, check: ModuleHealthCheck) {
@@ -1341,6 +1536,9 @@ export class ModuleHost {
         ports,
         events,
         outbox,
+        ...(kernel.inTransactionHooks === undefined ? {} : { inTransactionHooks: kernel.inTransactionHooks }),
+        hookDisposers,
+        declaredHookModuleIds,
         routes,
         healthChecks,
       }
@@ -1375,6 +1573,9 @@ export class ModuleHost {
           ports: attempt.ports,
           events: attempt.events,
           outbox: attempt.outbox,
+          ...(attempt.inTransactionHooks === undefined ? {} : { inTransactionHooks: attempt.inTransactionHooks }),
+          hookDisposers: attempt.hookDisposers,
+          declaredHookModuleIds: attempt.declaredHookModuleIds,
         })
         throw error
       }
@@ -1398,8 +1599,22 @@ export class ModuleHost {
         let prunedDuringResolve = false
 
         for (const id of candidateIds) {
+          if (
+            !mandatoryCoreSet.has(id)
+            && !staticById.has(id)
+            && !getClinMeshModuleCatalogEntry(id).worlds.includes(worldMode)
+          ) {
+            excluded.add(id)
+            prunedDuringResolve = true
+            continue
+          }
           try {
             const def = await resolveSingleDefinition(id, true)
+            if (!mandatoryCoreSet.has(id) && !def.worlds.includes(worldMode)) {
+              excluded.add(id)
+              prunedDuringResolve = true
+              continue
+            }
             availableDefs.set(id, def)
           } catch (resolveError) {
             if (!mandatoryCoreSet.has(id) && resolveError instanceof OptionalModuleBootFailure) {
@@ -1501,8 +1716,11 @@ export class ModuleHost {
   /**
    * Mounts this host's sub-application (including all enabled module routes
    * and 503 `MODULE_DISABLED` guards for disabled modules) onto `targetApp`.
+   * Self-mounting and repeated mounts onto the same Hono instance are no-ops.
    */
   mountRoutes(targetApp: Hono): void {
+    if (targetApp === this.app || this.#mountedApps.has(targetApp)) return
+    this.#mountedApps.add(targetApp)
     targetApp.route('/', this.app)
   }
 
@@ -1549,6 +1767,9 @@ export class ModuleHost {
       ports: this.ports,
       events: this.events,
       outbox: this.outbox,
+      ...(this.#inTransactionHooks === undefined ? {} : { inTransactionHooks: this.#inTransactionHooks }),
+      hookDisposers: this.#hookDisposers,
+      declaredHookModuleIds: this.#declaredHookModuleIds,
     })
     if (errors.length === 1) {
       throw errors[0]

@@ -1867,6 +1867,33 @@ const MODULE_WORLDS_BY_ID: ReadonlyMap<string, readonly string[]> = new Map(
   CLINMESH_MODULE_CATALOG.map(entry => [entry.id, entry.worlds]),
 )
 
+const MODULE_DEFINITION_STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
+  'worlds',
+  'layer',
+  'tier',
+  'requires',
+  'optionalConsumes',
+  'ownedTables',
+  'providesPorts',
+  'consumesPorts',
+  'publishesHooks',
+  'subscribesHooks',
+  'register',
+  'link',
+  'start',
+  'stop',
+  'close',
+])
+
+type StaticPropNameResult =
+  | { readonly kind: 'known'; readonly name: string }
+  | { readonly kind: 'dynamic' }
+
+type ResolvedObjectPropResult =
+  | { readonly kind: 'found'; readonly expr: ts.Expression }
+  | { readonly kind: 'opaque'; readonly node: ts.Node; readonly reason: string }
+  | { readonly kind: 'missing' }
+
 function verifyModuleWorldsConsistency(
   serverSourceFiles: ReadonlyMap<string, ts.SourceFile>,
   errors: string[],
@@ -1911,36 +1938,170 @@ function verifyModuleWorldsConsistency(
       return undefined
     }
 
+    const resolveStaticPropName = (name: ts.PropertyName): StaticPropNameResult => {
+      if (ts.isComputedPropertyName(name)) {
+        const computed = resolveStaticString(name.expression, new Set())
+        return computed === undefined
+          ? { kind: 'dynamic' }
+          : { kind: 'known', name: computed }
+      }
+      const key = getPropertyKeyName(name)
+      return key === undefined
+        ? { kind: 'dynamic' }
+        : { kind: 'known', name: key }
+    }
+
     const resolveObjectPropExpr = (
       expr: ts.Expression,
       propName: string,
       visited: Set<string>,
-    ): ts.Expression | undefined => {
+      options: { readonly failOnOpaque: boolean },
+    ): ResolvedObjectPropResult => {
       const unwrapped = unwrapExpression(expr)
       if (ts.isIdentifier(unwrapped)) {
         const key = `${unwrapped.text}:${propName}`
-        if (visited.has(key)) return undefined
+        if (visited.has(key)) return { kind: 'missing' }
         const init = topLevelConsts.get(unwrapped.text)
-        if (init === undefined) return undefined
+        if (init === undefined) {
+          return options.failOnOpaque
+            ? {
+                kind: 'opaque',
+                node: unwrapped,
+                reason: `spread target "${unwrapped.text}" cannot be statically analyzed`,
+              }
+            : { kind: 'missing' }
+        }
         visited.add(key)
-        return resolveObjectPropExpr(init, propName, visited)
+        return resolveObjectPropExpr(init, propName, visited, options)
       }
       if (ts.isObjectLiteralExpression(unwrapped)) {
         for (let i = unwrapped.properties.length - 1; i >= 0; i -= 1) {
           const prop = unwrapped.properties[i]!
-          if (ts.isPropertyAssignment(prop) && getPropertyKeyName(prop.name) === propName) {
-            return prop.initializer
+          if (ts.isPropertyAssignment(prop)) {
+            const resolvedName = resolveStaticPropName(prop.name)
+            if (resolvedName.kind === 'dynamic') {
+              if (options.failOnOpaque) {
+                return {
+                  kind: 'opaque',
+                  node: prop,
+                  reason: 'computed property key is not statically analyzable',
+                }
+              }
+              continue
+            }
+            if (resolvedName.name === propName) {
+              return { kind: 'found', expr: prop.initializer }
+            }
+            continue
           }
-          if (ts.isShorthandPropertyAssignment(prop) && prop.name.text === propName) {
-            return prop.name
+          if (ts.isShorthandPropertyAssignment(prop)) {
+            if (prop.name.text === propName) {
+              return { kind: 'found', expr: prop.name }
+            }
+            continue
+          }
+          if (
+            ts.isGetAccessorDeclaration(prop)
+            || ts.isSetAccessorDeclaration(prop)
+            || ts.isMethodDeclaration(prop)
+          ) {
+            const resolvedName = resolveStaticPropName(prop.name)
+            if (resolvedName.kind === 'dynamic') {
+              if (options.failOnOpaque) {
+                return {
+                  kind: 'opaque',
+                  node: prop,
+                  reason: 'computed accessor or method key is not statically analyzable',
+                }
+              }
+              continue
+            }
+            if (resolvedName.name === propName) {
+              return {
+                kind: 'opaque',
+                node: prop,
+                reason: `"${propName}" must be a static property value, not an accessor or method`,
+              }
+            }
+            continue
           }
           if (ts.isSpreadAssignment(prop)) {
-            const fromSpread = resolveObjectPropExpr(prop.expression, propName, visited)
-            if (fromSpread !== undefined) return fromSpread
+            const fromSpread = resolveObjectPropExpr(
+              prop.expression,
+              propName,
+              new Set(visited),
+              options,
+            )
+            if (fromSpread.kind === 'found' || fromSpread.kind === 'opaque') {
+              return fromSpread
+            }
+          }
+        }
+        return { kind: 'missing' }
+      }
+      return options.failOnOpaque
+        ? {
+            kind: 'opaque',
+            node: unwrapped,
+            reason: 'spread expression is not statically analyzable',
+          }
+        : { kind: 'missing' }
+    }
+
+    const hasModuleDefinitionStructure = (
+      expr: ts.Expression,
+      visited: Set<string>,
+    ): boolean => {
+      const unwrapped = unwrapExpression(expr)
+      if (ts.isIdentifier(unwrapped)) {
+        if (visited.has(unwrapped.text)) return false
+        const init = topLevelConsts.get(unwrapped.text)
+        if (init === undefined) return false
+        visited.add(unwrapped.text)
+        return hasModuleDefinitionStructure(init, visited)
+      }
+      if (!ts.isObjectLiteralExpression(unwrapped)) return false
+      for (const prop of unwrapped.properties) {
+        if (
+          ts.isPropertyAssignment(prop)
+          || ts.isGetAccessorDeclaration(prop)
+          || ts.isSetAccessorDeclaration(prop)
+          || ts.isMethodDeclaration(prop)
+        ) {
+          const resolvedName = resolveStaticPropName(prop.name)
+          if (resolvedName.kind === 'known' && MODULE_DEFINITION_STRUCTURAL_KEYS.has(resolvedName.name)) {
+            return true
+          }
+        } else if (ts.isShorthandPropertyAssignment(prop)) {
+          if (MODULE_DEFINITION_STRUCTURAL_KEYS.has(prop.name.text)) {
+            return true
+          }
+        } else if (ts.isSpreadAssignment(prop)) {
+          if (hasModuleDefinitionStructure(prop.expression, new Set(visited))) {
+            return true
           }
         }
       }
-      return undefined
+      return false
+    }
+
+    const hasOwnWorldsMember = (obj: ts.ObjectLiteralExpression): boolean => {
+      for (const prop of obj.properties) {
+        if (
+          ts.isPropertyAssignment(prop)
+          || ts.isGetAccessorDeclaration(prop)
+          || ts.isSetAccessorDeclaration(prop)
+          || ts.isMethodDeclaration(prop)
+        ) {
+          const resolvedName = resolveStaticPropName(prop.name)
+          if (resolvedName.kind === 'known' && resolvedName.name === 'worlds') {
+            return true
+          }
+        } else if (ts.isShorthandPropertyAssignment(prop) && prop.name.text === 'worlds') {
+          return true
+        }
+      }
+      return false
     }
 
     const resolveStaticStringArray = (
@@ -1977,19 +2138,18 @@ function verifyModuleWorldsConsistency(
 
     const visit = (node: ts.Node): void => {
       if (ts.isObjectLiteralExpression(node)) {
-        const idExpr = resolveObjectPropExpr(node, 'id', new Set())
-        const idValue = idExpr === undefined ? undefined : resolveStaticString(idExpr, new Set())
-        const hasOwnWorldsProp = node.properties.some(prop => (
-          (ts.isPropertyAssignment(prop) && getPropertyKeyName(prop.name) === 'worlds')
-          || (ts.isShorthandPropertyAssignment(prop) && prop.name.text === 'worlds')
-        ))
+        const idResult = resolveObjectPropExpr(node, 'id', new Set(), { failOnOpaque: false })
+        const idValue = idResult.kind === 'found' ? resolveStaticString(idResult.expr, new Set()) : undefined
+        const hasOwnWorlds = hasOwnWorldsMember(node)
+        const isDefinitionCandidate = hasOwnWorlds
+          || (idValue === serverModule.moduleId && hasModuleDefinitionStructure(node, new Set()))
 
-        if (idValue === serverModule.moduleId || hasOwnWorldsProp) {
+        if (isDefinitionCandidate) {
           if (idValue === serverModule.moduleId) {
             foundModuleDefinition = true
           }
-          const worldsExpr = resolveObjectPropExpr(node, 'worlds', new Set())
-          if (worldsExpr === undefined) {
+          const worldsResult = resolveObjectPropExpr(node, 'worlds', new Set(), { failOnOpaque: true })
+          if (worldsResult.kind === 'missing') {
             const line = getLineNumber(sourceFile, node.getStart(sourceFile))
             const key = `missing:${line}`
             if (!reportedKeys.has(key)) {
@@ -1998,9 +2158,18 @@ function verifyModuleWorldsConsistency(
                 `${relPath}:${line}: module "${serverModule.moduleId}" definition must statically declare "worlds" matching CLINMESH_MODULE_CATALOG ([${expectedWorlds.join(', ')}])`,
               )
             }
+          } else if (worldsResult.kind === 'opaque') {
+            const opaqueLine = getLineNumber(sourceFile, worldsResult.node.getStart(sourceFile))
+            const key = `opaque:${opaqueLine}`
+            if (!reportedKeys.has(key)) {
+              reportedKeys.add(key)
+              errors.push(
+                `${relPath}:${opaqueLine}: module "${serverModule.moduleId}" "worlds" cannot be statically verified (${worldsResult.reason}); must be a static string-literal array matching CLINMESH_MODULE_CATALOG ([${expectedWorlds.join(', ')}])`,
+              )
+            }
           } else {
-            const worldsLine = getLineNumber(sourceFile, worldsExpr.getStart(sourceFile))
-            const actualWorlds = resolveStaticStringArray(worldsExpr, new Set())
+            const worldsLine = getLineNumber(sourceFile, worldsResult.expr.getStart(sourceFile))
+            const actualWorlds = resolveStaticStringArray(worldsResult.expr, new Set())
             if (actualWorlds === undefined) {
               const key = `nonstatic:${worldsLine}`
               if (!reportedKeys.has(key)) {

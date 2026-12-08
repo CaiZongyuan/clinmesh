@@ -1634,6 +1634,14 @@ export const agentMirageModule = {
   worlds: ['sandbox'],
 } as const
 `,
+      // Non-definition helper literal inside a valid module.ts MUST NOT falsely trigger missing-worlds error
+      'apps/server/src/modules/inpatient/module.ts': `
+export const helperStatus = { id: 'inpatient', status: 'ok' } as const
+export const inpatientModule = {
+  id: 'inpatient',
+  worlds: ['sandbox', 'live'],
+} as const
+`,
     })
     expect(verifyPackageBoundaries(validFixture).errors).toEqual([])
 
@@ -1686,10 +1694,48 @@ export const agentMirageModule = {
   worlds: ['sandbox', 'sandbox'],
 } as const
 `,
+      // Opaque trailing spread fails closed (cannot bypass earlier valid META)
+      'apps/server/src/modules/voice/overrides.ts': `
+export const VOICE_OVERRIDE = { worlds: ['sandbox'] } as const
+`,
+      'apps/server/src/modules/voice/module.ts': `
+import { VOICE_OVERRIDE } from './overrides.ts'
+const VOICE_META = {
+  id: 'voice',
+  worlds: ['sandbox', 'live'],
+} as const
+export const voiceModule = { ...VOICE_META, ...VOICE_OVERRIDE }
+`,
+      // Static computed key ['worlds'] is evaluated and fails on mismatch
+      'apps/server/src/modules/lakehouse/module.ts': `
+export const lakehouseModule = {
+  id: 'lakehouse',
+  ['worlds']: ['sandbox'],
+} as const
+`,
+      // Dynamic computed key fails closed
+      'apps/server/src/modules/diagnostics/module.ts': `
+function dynamicKey(): string { return 'worlds' }
+const DIAG_META = {
+  id: 'diagnostics',
+  worlds: ['sandbox', 'live'],
+} as const
+export const diagnosticsModule = {
+  ...DIAG_META,
+  [dynamicKey()]: ['sandbox'],
+}
+`,
+      // Getter accessor for worlds fails closed
+      'apps/server/src/modules/drg-cn/module.ts': `
+export const drgModule = {
+  id: 'drg-cn',
+  get worlds() { return ['sandbox', 'live'] },
+}
+`,
     })
 
     const invalidResult = verifyPackageBoundaries(invalidFixture)
-    expect(invalidResult.errors).toHaveLength(6)
+    expect(invalidResult.errors).toHaveLength(10)
     expect(invalidResult.errors.some(e =>
       e.includes('modules/billing/module.ts:4:')
       && e.includes('declares worlds [sandbox]')
@@ -1717,6 +1763,26 @@ export const agentMirageModule = {
       e.includes('modules/agent-mirage/module.ts:4:')
       && e.includes('declares worlds [sandbox, sandbox]')
       && e.includes('expected [sandbox]'),
+    )).toBe(true)
+    expect(invalidResult.errors.some(e =>
+      e.includes('modules/voice/module.ts:7:')
+      && e.includes('cannot be statically verified')
+      && e.includes('VOICE_OVERRIDE'),
+    )).toBe(true)
+    expect(invalidResult.errors.some(e =>
+      e.includes('modules/lakehouse/module.ts:4:')
+      && e.includes('declares worlds [sandbox]')
+      && e.includes('expected [sandbox, live]'),
+    )).toBe(true)
+    expect(invalidResult.errors.some(e =>
+      e.includes('modules/diagnostics/module.ts:9:')
+      && e.includes('cannot be statically verified')
+      && e.includes('computed property key'),
+    )).toBe(true)
+    expect(invalidResult.errors.some(e =>
+      e.includes('modules/drg-cn/module.ts:4:')
+      && e.includes('cannot be statically verified')
+      && e.includes('accessor or method'),
     )).toBe(true)
   })
 })

@@ -2309,4 +2309,457 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
     expect(sandboxHost.bootedModules).toEqual(['identity', 'case-simulation', 'agent-runtime', 'agent-mirage'])
     await sandboxHost.shutdown()
   })
+
+  it('cleans up scoped link-phase inTransactionHooks and newly declared modules on Safe-Mode rollback and shutdown without disturbing pre-existing external hooks', async () => {
+    const db = openClinMeshDatabase({ databasePath: ':memory:', busyTimeoutMs: 5_000 })
+    const dir = makeTempDir('clinmesh-scoped-hooks-')
+    try {
+      applyMigrations(db)
+      const uow = new SqliteUnitOfWork({ database: db })
+      uow.workspaces.install({
+        workspaceId: 'ws-scoped-hooks',
+        epoch: 'epoch-1',
+        scenarioId: 'scenario-1',
+        scenarioRunId: 'run-1',
+        workspaceName: 'Scoped Hooks Test Workspace',
+      })
+
+      const externalHook = createInTransactionHookToken<{ tag: string }>('diagnostics.external-pre', {
+        publisherModuleId: 'diagnostics',
+      })
+      const billingHook = createInTransactionHookToken<{ tag: string }>('billing.link-scoped', {
+        publisherModuleId: 'billing',
+      })
+
+      const observed: string[] = []
+      // Pre-existing external composition-layer declarations & registration (must survive rollback AND host.shutdown()).
+      uow.inTransactionHooks.declareModules([
+        { id: 'diagnostics', layer: 2, publishesHooks: [externalHook] },
+        { id: 'outpatient', layer: 2, subscribesHooks: [externalHook] },
+      ])
+      uow.inTransactionHooks.register(externalHook, {
+        subscriberModuleId: 'outpatient',
+        handler: payload => { observed.push(`external:${payload.tag}`) },
+      })
+
+      const store = new RuntimeAssemblyStore({ filePath: join(dir, 'scoped-hooks.json') })
+      store.write({
+        schemaVersion: 1,
+        enabledModules: ['identity', 'billing', 'inpatient', 'drg-cn'],
+        activatedPacks: {},
+        lastKnownGood: {
+          enabledModules: ['identity', 'billing', 'inpatient'],
+          verifiedAt: '2026-12-08T01:00:00.000Z',
+        },
+        updatedAt: '2026-12-08T01:01:00.000Z',
+      })
+
+      const optionalLoader = new OptionalModuleLoader([
+        ['drg-cn', async () => stubModule('drg-cn', {
+          tier: 'optional',
+          requires: ['billing'],
+          subscribesHooks: [billingHook],
+          register() {
+            return {
+              link(ctx) {
+                ctx.inTransactionHooks!.register(billingHook, {
+                  subscriberModuleId: 'drg-cn',
+                  handler: payload => { observed.push(`drg-zombie:${payload.tag}`) },
+                })
+              },
+              start() {
+                throw new Error('DRG engine crashed in start')
+              },
+            }
+          },
+        })],
+      ])
+
+      const safeHost = await ModuleHost.boot({
+        unitOfWork: uow,
+        assemblyStore: store,
+        optionalLoader,
+        modules: [
+          stubModule('identity', { tier: 'core' }),
+          stubModule('billing', {
+            tier: 'domain',
+            requires: ['identity'],
+            publishesHooks: [billingHook],
+          }),
+          stubModule('inpatient', {
+            tier: 'domain',
+            requires: ['billing'],
+            subscribesHooks: [billingHook],
+            register() {
+              return {
+                link(ctx) {
+                  ctx.kernel.inTransactionHooks!.register(billingHook, {
+                    subscriberModuleId: 'inpatient',
+                    handler: payload => { observed.push(`inpatient:${payload.tag}`) },
+                  })
+                },
+              }
+            },
+          }),
+        ],
+      })
+
+      expect(safeHost.safeMode).toBe(true)
+      expect(safeHost.bootedModules).toEqual(['identity', 'billing', 'inpatient'])
+      expect(uow.inTransactionHooks.hasModuleDeclaration('drg-cn')).toBe(false)
+      expect(uow.inTransactionHooks.listenerCount(billingHook)).toBe(1)
+
+      // Publish both hooks: external fires once, surviving inpatient fires ONCE (no duplicate from failed attempt), drg-cn zombie does NOT fire!
+      uow.runInTransaction(() => {
+        uow.inTransactionHooks.publish(externalHook, { tag: 'after-rollback' })
+        uow.inTransactionHooks.publish(billingHook, { tag: 'after-rollback' })
+      })
+      expect(observed).toEqual([
+        'external:after-rollback',
+        'inpatient:after-rollback',
+      ])
+
+      // After host.shutdown(): host-wired hooks & newly declared modules are removed, external hook & declarations remain intact.
+      await safeHost.shutdown()
+      expect(uow.inTransactionHooks.listenerCount(billingHook)).toBe(0)
+      expect(uow.inTransactionHooks.hasModuleDeclaration('billing')).toBe(false)
+      expect(uow.inTransactionHooks.hasModuleDeclaration('inpatient')).toBe(false)
+      expect(uow.inTransactionHooks.hasModuleDeclaration('diagnostics')).toBe(true)
+      expect(uow.inTransactionHooks.hasModuleDeclaration('outpatient')).toBe(true)
+
+      observed.length = 0
+      uow.runInTransaction(() => {
+        uow.inTransactionHooks.publish(externalHook, { tag: 'after-shutdown' })
+      })
+      expect(observed).toEqual(['external:after-shutdown'])
+    } finally {
+      db.close()
+    }
+  })
+
+  it('handles frozen ports without Proxy invariant violations, re-resolves detached methods on unregister, and maps ModuleDisabledError to HTTP 503 in createApp', async () => {
+    interface FrozenVoicePort {
+      readonly engine: string
+      ping(n: number): number
+    }
+
+    const frozenToken = createPortToken<FrozenVoicePort>('voice.frozen', { owner: 'voice' })
+    const registry = new PortRegistry()
+    const frozenTarget: FrozenVoicePort = Object.freeze({
+      engine: 'bailian-realtime',
+      ping(n: number): number {
+        return n * 3
+      },
+    })
+    registry.register(frozenToken, frozenTarget, { providerModuleId: 'voice' })
+
+    const proxy = createLazyOptionalPortProxy(registry, frozenToken)
+    expect(Object.keys(proxy)).toEqual(['engine', 'ping'])
+    expect({ ...proxy }).toMatchObject({ engine: 'bailian-realtime' })
+    expect(Object.getOwnPropertyDescriptor(proxy, 'engine')).toMatchObject({
+      configurable: true,
+      value: 'bailian-realtime',
+    })
+
+    // Destructured method works while registered, then deterministically throws MODULE_DISABLED after unregister!
+    const { ping } = proxy
+    expect(ping(4)).toBe(12)
+
+    registry.unregister(frozenToken)
+    expect(() => ping(4)).toThrow(ModuleDisabledError)
+    expect(() => ping(4)).toThrow(expect.objectContaining({
+      code: 'MODULE_DISABLED',
+      status: 503,
+      moduleId: 'voice',
+      portId: 'voice.frozen',
+    }))
+
+    // createApp({ moduleHost }) maps a route throwing ModuleDisabledError to structured 503 + matching X-Correlation-Id.
+    const disabledDrgToken = createPortToken<{ evaluate(): string }>('drg-cn.eval', { owner: 'drg-cn' })
+    const host = await ModuleHost.boot({
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('billing', {
+          tier: 'domain',
+          requires: ['identity'],
+          optionalConsumes: ['drg-cn'],
+          register(ctx) {
+            let drgProxy!: { evaluate(): string }
+            const router = new Hono()
+            router.get('/estimate', c => c.json({ result: drgProxy.evaluate() }))
+            ctx.mountRoutes('/api/billing', router)
+            return {
+              link(linkCtx) {
+                drgProxy = linkCtx.optionalPort(disabledDrgToken)
+              },
+            }
+          },
+        }),
+      ],
+    })
+    try {
+      const app = createApp({ moduleHost: host })
+      const response = await app.request('/api/billing/estimate')
+      expect(response.status).toBe(503)
+      const headerCorrelationId = response.headers.get('X-Correlation-Id')
+      expect(headerCorrelationId).toBeTruthy()
+      expect(await response.json()).toMatchObject({
+        error: {
+          code: 'MODULE_DISABLED',
+          correlationId: headerCorrelationId,
+          message: expect.stringContaining('drg-cn'),
+        },
+      })
+    } finally {
+      await host.shutdown()
+    }
+  })
+
+  it('preserves static optional lastKnownGood modules during rollback and preserves this binding on stop/close/shutdown', async () => {
+    const dir = makeTempDir('clinmesh-static-opt-this-')
+    const store = new RuntimeAssemblyStore({ filePath: join(dir, 'static-opt.json') })
+    store.write({
+      schemaVersion: 1,
+      enabledModules: ['identity', 'voice', 'lakehouse'],
+      activatedPacks: {},
+      lastKnownGood: {
+        enabledModules: ['identity', 'voice'],
+        verifiedAt: '2026-12-08T02:00:00.000Z',
+      },
+      updatedAt: '2026-12-08T02:01:00.000Z',
+    })
+
+    const lifecycleLog: string[] = []
+    class StatefulInstance {
+      readonly #name: string
+      constructor(name: string) {
+        this.#name = name
+      }
+
+      start(): void {
+        lifecycleLog.push(`start:${this.#name}`)
+      }
+
+      stop(): void {
+        lifecycleLog.push(`stop:${this.#name}`)
+      }
+
+      close(): void {
+        lifecycleLog.push(`close:${this.#name}`)
+      }
+    }
+
+    class LegacyShutdownInstance {
+      readonly #name: string
+      constructor(name: string) {
+        this.#name = name
+      }
+
+      shutdown(): void {
+        lifecycleLog.push(`shutdown:${this.#name}`)
+      }
+    }
+
+    const optionalLoader = new OptionalModuleLoader([
+      ['lakehouse', async () => stubModule('lakehouse', {
+        tier: 'optional',
+        requires: ['identity'],
+        register() {
+          return {
+            start() {
+              throw new Error('Lakehouse warehouse unavailable')
+            },
+          }
+        },
+      })],
+    ])
+
+    const safeHost = await ModuleHost.boot({
+      assemblyStore: store,
+      optionalLoader,
+      // `voice` is provided statically (NOT in optionalLoader) and MUST survive Safe-Mode rollback!
+      modules: [
+        stubModule('identity', {
+          tier: 'core',
+          register: () => new StatefulInstance('identity'),
+        }),
+        stubModule('voice', {
+          tier: 'optional',
+          requires: ['identity'],
+          register: () => new LegacyShutdownInstance('voice'),
+        }),
+      ],
+    })
+
+    expect(safeHost.safeMode).toBe(true)
+    expect(safeHost.bootedModules).toEqual(['identity', 'voice'])
+    expect(lifecycleLog).toEqual([
+      'start:identity',
+      'stop:identity',
+      'shutdown:voice',
+      'close:identity',
+      'start:identity',
+    ])
+
+    lifecycleLog.length = 0
+    await safeHost.shutdown()
+    expect(lifecycleLog).toEqual([
+      'stop:identity',
+      'shutdown:voice',
+      'close:identity',
+    ])
+  })
+
+  it('hardens optionalPort cross-world checks, prioritizes CROSS_WORLD_DEPENDENCY over MISSING_DEPENDENCY, prunes sandbox lastKnownGood in live mode, and keeps mountRoutes idempotent & self-mount-safe', async () => {
+    const simOwnedPort = createPortToken<{ sim(): void }>('case-simulation.hardened', { owner: 'case-simulation' })
+    const unownedRegisteredPort = createPortToken<{ run(): void }>('shared.unowned-sim-registered')
+
+    // 1. Passing a live `moduleId` override cannot bypass `token.owner` sandbox check!
+    await expect(ModuleHost.boot({
+      worldMode: 'sandbox',
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('billing', {
+          tier: 'domain',
+          requires: ['identity'],
+          link(ctx) {
+            ctx.optionalPort(simOwnedPort, { moduleId: 'billing' })
+          },
+        }),
+      ],
+    })).rejects.toMatchObject({
+      name: 'ModuleGraphError',
+      code: 'CROSS_WORLD_DEPENDENCY',
+      moduleId: 'billing',
+      targetModuleId: 'case-simulation',
+      portId: 'case-simulation.hardened',
+    })
+
+    // 2. Passing an unknown `moduleId` to optionalPort() throws UNKNOWN_MODULE.
+    await expect(ModuleHost.boot({
+      worldMode: 'sandbox',
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('billing', {
+          tier: 'domain',
+          requires: ['identity'],
+          link(ctx) {
+            ctx.optionalPort(unownedRegisteredPort, { moduleId: 'bogus-mod' as ClinMeshModuleId })
+          },
+        }),
+      ],
+    })).rejects.toMatchObject({
+      name: 'ModuleGraphError',
+      code: 'UNKNOWN_MODULE',
+      moduleId: 'billing',
+      portId: 'shared.unowned-sim-registered',
+    })
+
+    // 3. Unowned token registered at runtime with sandbox `providerModuleId` (and not declared in providesPorts) is still caught!
+    await expect(ModuleHost.boot({
+      worldMode: 'sandbox',
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('case-simulation', {
+          tier: 'domain',
+          requires: ['identity'],
+          register(ctx) {
+            ctx.ports.register(unownedRegisteredPort, { run: () => undefined }, { providerModuleId: 'case-simulation' })
+          },
+        }),
+        stubModule('billing', {
+          tier: 'domain',
+          requires: ['identity'],
+          link(ctx) {
+            ctx.optionalPort(unownedRegisteredPort)
+          },
+        }),
+      ],
+    })).rejects.toMatchObject({
+      name: 'ModuleGraphError',
+      code: 'CROSS_WORLD_DEPENDENCY',
+      moduleId: 'billing',
+      targetModuleId: 'case-simulation',
+      portId: 'shared.unowned-sim-registered',
+    })
+
+    // 4. Live-capable module requiring disabled/absent sandbox-only module reports CROSS_WORLD_DEPENDENCY before MISSING_DEPENDENCY.
+    expect(() => validateAndSortModules(
+      [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('agent-runtime', { tier: 'domain', requires: ['identity', 'case-simulation'] }),
+      ],
+      ['identity', 'agent-runtime'],
+      { worldMode: 'live' },
+    )).toThrow(expect.objectContaining({
+      code: 'CROSS_WORLD_DEPENDENCY',
+      moduleId: 'agent-runtime',
+      targetModuleId: 'case-simulation',
+    }))
+
+    // 5. Under worldMode: 'live', Safe-Mode rollback prunes sandbox-only lastKnownGood entries without loading agent-mirage.
+    const dir = makeTempDir('clinmesh-live-rollback-')
+    const store = new RuntimeAssemblyStore({ filePath: join(dir, 'live-rollback.json') })
+    store.write({
+      schemaVersion: 1,
+      enabledModules: ['identity', 'billing', 'voice'],
+      activatedPacks: {},
+      lastKnownGood: {
+        enabledModules: ['identity', 'billing', 'case-simulation', 'agent-mirage'],
+        verifiedAt: '2026-12-08T03:00:00.000Z',
+      },
+      updatedAt: '2026-12-08T03:01:00.000Z',
+    })
+    const mirageLoaderSpy = vi.fn(async () => stubModule('agent-mirage', { tier: 'optional', requires: ['identity'] }))
+    const liveLoader = new OptionalModuleLoader([
+      ['agent-mirage', mirageLoaderSpy],
+      ['voice', async () => stubModule('voice', {
+        tier: 'optional',
+        requires: ['identity'],
+        register() {
+          return {
+            start() {
+              throw new Error('Voice upstream failed in live')
+            },
+          }
+        },
+      })],
+    ])
+
+    const liveRollbackHost = await ModuleHost.boot({
+      worldMode: 'live',
+      assemblyStore: store,
+      optionalLoader: liveLoader,
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('billing', {
+          tier: 'domain',
+          requires: ['identity'],
+          register(ctx) {
+            const router = new Hono()
+            router.get('/ok', c => c.json({ live: true }))
+            ctx.mountRoutes('/api/billing', router)
+          },
+        }),
+        stubModule('case-simulation', { tier: 'domain', requires: ['identity'] }),
+      ],
+    })
+    try {
+      expect(liveRollbackHost.safeMode).toBe(true)
+      expect(liveRollbackHost.worldMode).toBe('live')
+      expect(liveRollbackHost.bootedModules).toEqual(['identity', 'billing'])
+      expect(mirageLoaderSpy).not.toHaveBeenCalled()
+
+      // 6. Self-mount and repeated mountRoutes() onto the same target Hono are safe no-ops.
+      liveRollbackHost.mountRoutes(liveRollbackHost.app)
+      const targetApp = new Hono()
+      liveRollbackHost.mountRoutes(targetApp)
+      liveRollbackHost.mountRoutes(targetApp)
+      const okResp = await targetApp.request('/api/billing/ok')
+      expect(okResp.status).toBe(200)
+      expect(await okResp.json()).toEqual({ live: true })
+    } finally {
+      await liveRollbackHost.shutdown()
+    }
+  })
 })

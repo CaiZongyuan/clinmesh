@@ -4,7 +4,7 @@ import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
 import { apiErrorBody, applyWidgetRuntimeSecurityHeaders, ensureRequestCorrelationId, invalidInputResponse, requestCorrelationId } from './http/http-helpers.ts'
-import { CommandConflictError, CommandReceiptNotFoundError, WorkspaceContextError, readHisCommandReceipt, type CommandExecutor, type ModuleHost } from './kernel/index.ts'
+import { CommandConflictError, CommandReceiptNotFoundError, ModuleDisabledError, WorkspaceContextError, readHisCommandReceipt, type CommandExecutor, type ModuleHost } from './kernel/index.ts'
 import type { FhirInteropRuntime } from './modules/fhir-interop/ports.ts'
 import { createIdentityRouter, IdentityError } from './modules/identity/index.ts'
 import type { IdentityPort } from './modules/identity/ports.ts'
@@ -33,6 +33,10 @@ function isServicePath(path: string): boolean {
 
 function handleAppError(error: unknown, context: Context) {
   const correlationId = requestCorrelationIds.get(context.req.raw) ?? requestCorrelationId(context)
+  if (error instanceof ModuleDisabledError) {
+    context.header('X-Correlation-Id', correlationId)
+    return context.json(apiErrorBody(context, error.code, error.message), error.status)
+  }
   reportRuntimeError({
     correlationId,
     error,

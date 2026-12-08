@@ -309,6 +309,18 @@ export class PortRegistry {
     return this.#entries.has(id)
   }
 
+  getMetadata(tokenOrId: PortToken<unknown> | string): RegisteredPortMetadata | undefined {
+    const id = typeof tokenOrId === 'string' ? tokenOrId : tokenOrId.id
+    const entry = this.#entries.get(id)
+    if (entry === undefined) return undefined
+    return {
+      id: entry.token.id,
+      ...(entry.token.owner === undefined ? {} : { owner: entry.token.owner }),
+      ...(entry.token.description === undefined ? {} : { description: entry.token.description }),
+      ...(entry.providerModuleId === undefined ? {} : { providerModuleId: entry.providerModuleId }),
+    }
+  }
+
   unregister(tokenOrId: PortToken<unknown> | string): boolean {
     const id = typeof tokenOrId === 'string' ? tokenOrId : tokenOrId.id
     return this.#entries.delete(id)

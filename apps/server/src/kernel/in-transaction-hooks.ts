@@ -738,6 +738,36 @@ export class InTransactionHookRegistry {
     return removed
   }
 
+  /** 移除指定模块的钩子发布／订阅声明，并清理与其关联的残留监听条目。 */
+  undeclareModule(moduleId: ClinMeshModuleId): boolean {
+    if (!this.#declaredModules.has(moduleId)) {
+      return false
+    }
+    for (const [hookId, entries] of this.#registrationsByHookId) {
+      const next: RegisteredHookEntry[] = []
+      for (const entry of entries) {
+        if (entry.subscriberModuleId === moduleId || entry.publisherModuleId === moduleId) {
+          entry.active = false
+        } else {
+          next.push(entry)
+        }
+      }
+      if (next.length === 0) {
+        this.#registrationsByHookId.delete(hookId)
+      } else if (next.length !== entries.length) {
+        this.#registrationsByHookId.set(hookId, next)
+      }
+    }
+    this.#declaredModules.delete(moduleId)
+    this.#declaredSubscribesByModule.delete(moduleId)
+    for (const [hookId, token] of this.#declaredPublishedTokens) {
+      if (token.publisherModuleId === moduleId) {
+        this.#declaredPublishedTokens.delete(hookId)
+      }
+    }
+    return true
+  }
+
   listenerCount(tokenOrId?: InTransactionHookToken<unknown> | string): number {
     if (tokenOrId !== undefined) {
       const hookId = typeof tokenOrId === 'string' ? tokenOrId : tokenOrId.id
