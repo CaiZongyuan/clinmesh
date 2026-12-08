@@ -562,6 +562,42 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       payload: { reportStatus: 'entered-in-error' },
     })
 
+    // Multi-source isolation: another source system reusing the SAME `sourceId` ('RPT-2026-01') MUST NOT overwrite or mix history
+    reportFeed.emitReportRevision({
+      sourceSystem: 'lis-branch-b',
+      action: 'create',
+      sourceRevision: 'b-rev-1',
+      payload: {
+        sourceSystem: 'lis-branch-b',
+        fillerReportNo: 'RPT-2026-01',
+        externalPatientId: 'EXT-P2',
+        category: 'laboratory',
+        reportStatus: 'final',
+        issuedAt: '2026-12-08T10:09:00Z',
+        observations: [],
+      },
+    })
+    expect(await reportFeed.fetchById({ sourceSystem: 'lis-main', sourceId: 'RPT-2026-01' })).toMatchObject({
+      status: 'found',
+      sourceSystem: 'lis-main',
+      sourceRevision: 'rev-3',
+      payload: { externalPatientId: 'EXT-P1', reportStatus: 'entered-in-error' },
+    })
+    expect(await reportFeed.fetchById({ sourceSystem: 'lis-branch-b', sourceId: 'RPT-2026-01' })).toMatchObject({
+      status: 'found',
+      sourceSystem: 'lis-branch-b',
+      sourceRevision: 'b-rev-1',
+      payload: { externalPatientId: 'EXT-P2', reportStatus: 'final' },
+    })
+    expect(reportFeed.getAuthoritativeHistory('RPT-2026-01', 'lis-main').map(h => h.sourceRevision)).toEqual([
+      'rev-1',
+      'rev-2',
+      'rev-3',
+    ])
+    expect(reportFeed.getAuthoritativeHistory('RPT-2026-01', 'lis-branch-b').map(h => h.sourceRevision)).toEqual([
+      'b-rev-1',
+    ])
+
     // Heartbeat interruption simulation
     reportFeed.emitHeartbeat({ occurredAt: '2026-12-08T10:00:00Z' })
     expect(isInboundHeartbeatTimedOut({
@@ -654,6 +690,32 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       expect(okStatus.data.alerts).toHaveLength(1)
       expect(okStatus.data.alerts[0]?.state).toBe('acknowledged')
       expect(okStatus.data.alerts[0]?.stateSequence).toBe(2)
+    }
+
+    // Multi-source isolation: another sourceSystem reusing alertId 'ALERT-1' preserves independent stateSequence & snapshot
+    const otherSourceAlert = refAlerts.emitStatusUpdate({
+      sourceSystem: 'lis-branch-b',
+      alertId: 'ALERT-1',
+      patientId: 'patient-2',
+      diagnosticReportId: 'RPT-B1',
+      diagnosticReportVersion: 1,
+      state: 'raised',
+      stateSequence: 1,
+      severity: 'critical',
+      summaryZh: '分院血钾 6.6 mmol/L',
+      readOnly: true,
+    })
+    expect(otherSourceAlert.applied).toBe('advance')
+    const mainOnly = await refAlerts.queryCurrentStatus({
+      workspaceId: 'ws-1',
+      epoch: 'epoch-1',
+      sourceSystem: 'lis-alerts',
+    })
+    expect(mainOnly.status).toBe('ready')
+    if (mainOnly.status === 'ready') {
+      expect(mainOnly.data.alerts).toHaveLength(1)
+      expect(mainOnly.data.alerts[0]?.patientId).toBe('patient-1')
+      expect(mainOnly.data.alerts[0]?.state).toBe('acknowledged')
     }
 
     // Heartbeat stops -> syncStatus transitions to `interrupted`

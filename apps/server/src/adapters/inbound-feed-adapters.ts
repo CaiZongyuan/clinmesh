@@ -64,17 +64,17 @@ export interface ProgrammableInboundFeedController<
     readonly occurredAt?: string | undefined
   }): InboundFeedEnvelope<TPortKey, TPayload>
   /** Schedules a duplicate copy of an existing event sequence into the live pull stream. */
-  injectDuplicateSequence(sequence: number): void
+  injectDuplicateSequence(sequence: number, sourceSystem?: string): void
   /** Hides specified sequence numbers from normal `afterSequence` pull while keeping them available for `fromSequence..toSequence` backfill and `fetchById`. */
-  hideSequencesFromLivePull(sequences: readonly number[]): void
+  hideSequencesFromLivePull(sequences: readonly number[], sourceSystem?: string): void
   /** Restores hidden sequences (e.g. after simulating a gap). */
-  clearHiddenSequences(): void
+  clearHiddenSequences(sourceSystem?: string): void
   /** Enqueues an out-of-order envelope (e.g. an older revision arriving later). */
   appendRawEnvelope(envelope: InboundFeedEnvelope<TPortKey, TPayload>): void
   setHeartbeatInterrupted(interrupted: boolean): void
   isHeartbeatInterrupted(): boolean
   getLastHeartbeatAt(): string | null
-  getAuthoritativeHistory(sourceId: string): readonly AuthoritativeRecordEntry<TPayload>[]
+  getAuthoritativeHistory(sourceId: string, sourceSystem?: string): readonly AuthoritativeRecordEntry<TPayload>[]
 }
 
 interface FeedEngineOptions<TPortKey extends InboundDataFeedPortKey, TPayload> {
@@ -101,12 +101,31 @@ function createProgrammableInboundFeedEngine<
   const faults = new ProgrammableFaultController()
 
   const liveStream: InboundFeedEnvelope<TPortKey, TPayload>[] = []
-  const backfillIndex = new Map<number, InboundFeedEnvelope<TPortKey, TPayload>>()
-  const hiddenLiveSequences = new Set<number>()
+  const backfillIndexBySource = new Map<string, Map<number, InboundFeedEnvelope<TPortKey, TPayload>>>()
+  const hiddenLiveSequencesBySource = new Map<string, Set<number>>()
+  const nextSeqBySource = new Map<string, number>()
   const authoritativeLatest = new Map<string, AuthoritativeRecordEntry<TPayload>>()
   const authoritativeHistory = new Map<string, AuthoritativeRecordEntry<TPayload>[]>()
 
-  let nextSeq = 0
+  const makeAuthoritativeKey = (sourceSystem: string, sourceId: string): string =>
+    JSON.stringify([sourceSystem, sourceId])
+  const getBackfillIndex = (sourceSystem: string): Map<number, InboundFeedEnvelope<TPortKey, TPayload>> => {
+    let map = backfillIndexBySource.get(sourceSystem)
+    if (map === undefined) {
+      map = new Map<number, InboundFeedEnvelope<TPortKey, TPayload>>()
+      backfillIndexBySource.set(sourceSystem, map)
+    }
+    return map
+  }
+  const getHiddenSequences = (sourceSystem: string): Set<number> => {
+    let set = hiddenLiveSequencesBySource.get(sourceSystem)
+    if (set === undefined) {
+      set = new Set<number>()
+      hiddenLiveSequencesBySource.set(sourceSystem, set)
+    }
+    return set
+  }
+
   let heartbeatInterrupted = false
   let lastHeartbeatAt: string | null = null
 
@@ -116,9 +135,10 @@ function createProgrammableInboundFeedEngine<
     faults,
     emitEvent(input): InboundFeedEnvelope<TPortKey, TPayload> {
       const sourceSystem = input.sourceSystem ?? options.defaultSourceSystem
-      const sequence = input.sequence ?? (nextSeq + 1)
-      if (sequence > nextSeq) {
-        nextSeq = sequence
+      const currentSeq = nextSeqBySource.get(sourceSystem) ?? 0
+      const sequence = input.sequence ?? (currentSeq + 1)
+      if (sequence > currentSeq) {
+        nextSeqBySource.set(sourceSystem, sequence)
       }
       const occurredAt = input.occurredAt ?? now().toISOString()
       const envelope: InboundFeedEnvelope<TPortKey, TPayload> = {
@@ -133,7 +153,7 @@ function createProgrammableInboundFeedEngine<
         payload: input.payload,
       }
       liveStream.push(envelope)
-      backfillIndex.set(sequence, envelope)
+      getBackfillIndex(sourceSystem).set(sequence, envelope)
 
       if (input.updateAuthoritative !== false) {
         const entry: AuthoritativeRecordEntry<TPayload> = {
@@ -143,12 +163,13 @@ function createProgrammableInboundFeedEngine<
           ...(input.revision === undefined ? {} : { revision: input.revision }),
           payload: input.payload,
         }
-        authoritativeLatest.set(input.sourceId, entry)
-        const history = authoritativeHistory.get(input.sourceId)
+        const key = makeAuthoritativeKey(sourceSystem, input.sourceId)
+        authoritativeLatest.set(key, entry)
+        const history = authoritativeHistory.get(key)
         if (history !== undefined) {
           history.push(entry)
         } else {
-          authoritativeHistory.set(input.sourceId, [entry])
+          authoritativeHistory.set(key, [entry])
         }
       }
 
@@ -156,8 +177,8 @@ function createProgrammableInboundFeedEngine<
     },
     emitHeartbeat(input): InboundFeedEnvelope<TPortKey, TPayload> {
       const sourceSystem = input?.sourceSystem ?? options.defaultSourceSystem
-      const sequence = nextSeq + 1
-      nextSeq = sequence
+      const sequence = (nextSeqBySource.get(sourceSystem) ?? 0) + 1
+      nextSeqBySource.set(sourceSystem, sequence)
       const occurredAt = input?.occurredAt ?? now().toISOString()
       const envelope: InboundFeedEnvelope<TPortKey, TPayload> = {
         portKey: options.portKey,
@@ -172,24 +193,30 @@ function createProgrammableInboundFeedEngine<
       if (!heartbeatInterrupted) {
         lastHeartbeatAt = occurredAt
         liveStream.push(envelope)
-        backfillIndex.set(sequence, envelope)
+        getBackfillIndex(sourceSystem).set(sequence, envelope)
       }
       return envelope
     },
-    injectDuplicateSequence(sequence: number): void {
-      const existing = backfillIndex.get(sequence)
+    injectDuplicateSequence(sequence: number, sourceSystem?: string): void {
+      const targetSystem = sourceSystem ?? options.defaultSourceSystem
+      const existing = backfillIndexBySource.get(targetSystem)?.get(sequence)
       if (existing === undefined) {
-        throw new Error(`Cannot inject duplicate for unknown sequence ${sequence}`)
+        throw new Error(`Cannot inject duplicate for unknown sequence ${sequence} in sourceSystem "${targetSystem}"`)
       }
       liveStream.push({ ...existing })
     },
-    hideSequencesFromLivePull(sequences: readonly number[]): void {
+    hideSequencesFromLivePull(sequences: readonly number[], sourceSystem?: string): void {
+      const set = getHiddenSequences(sourceSystem ?? options.defaultSourceSystem)
       for (const seq of sequences) {
-        hiddenLiveSequences.add(seq)
+        set.add(seq)
       }
     },
-    clearHiddenSequences(): void {
-      hiddenLiveSequences.clear()
+    clearHiddenSequences(sourceSystem?: string): void {
+      if (sourceSystem === undefined) {
+        hiddenLiveSequencesBySource.clear()
+        return
+      }
+      hiddenLiveSequencesBySource.delete(sourceSystem)
     },
     appendRawEnvelope(envelope: InboundFeedEnvelope<TPortKey, TPayload>): void {
       liveStream.push(envelope)
@@ -203,8 +230,9 @@ function createProgrammableInboundFeedEngine<
     getLastHeartbeatAt(): string | null {
       return lastHeartbeatAt
     },
-    getAuthoritativeHistory(sourceId: string): readonly AuthoritativeRecordEntry<TPayload>[] {
-      return [...(authoritativeHistory.get(sourceId) ?? [])]
+    getAuthoritativeHistory(sourceId: string, sourceSystem?: string): readonly AuthoritativeRecordEntry<TPayload>[] {
+      const key = makeAuthoritativeKey(sourceSystem ?? options.defaultSourceSystem, sourceId)
+      return [...(authoritativeHistory.get(key) ?? [])]
     },
     async handshake(rawInput: InboundFeedHandshakeInput): Promise<InboundFeedHandshakeResult> {
       const input = inboundFeedHandshakeInputSchema.parse(rawInput)
@@ -216,6 +244,7 @@ function createProgrammableInboundFeedEngine<
       if (!heartbeatInterrupted) {
         lastHeartbeatAt = handshookAt
       }
+      const sourceLatestSeq = nextSeqBySource.get(input.sourceSystem) ?? 0
       return inboundFeedHandshakeResultSchema.parse({
         status: 'ready',
         provider: 'external-adapter',
@@ -224,7 +253,7 @@ function createProgrammableInboundFeedEngine<
         heartbeatIntervalMs,
         supportsFetchById: true,
         supportsSequenceBackfill: true,
-        ...(nextSeq > 0 ? { latestSequence: nextSeq } : {}),
+        ...(sourceLatestSeq > 0 ? { latestSequence: sourceLatestSeq } : {}),
         ...(input.cursorToken === undefined ? {} : { cursorToken: input.cursorToken }),
         handshookAt,
       })
@@ -240,15 +269,15 @@ function createProgrammableInboundFeedEngine<
 
       const effectiveAfterSequence = resolveInboundFeedAfterSequence(input)
       const isRangeBackfill = input.fromSequence !== undefined || input.toSequence !== undefined
+      const hiddenForSource = hiddenLiveSequencesBySource.get(input.sourceSystem)
       const sourceEvents: InboundFeedEnvelope<TPortKey, TPayload>[] = isRangeBackfill
-        ? [...backfillIndex.values()]
-            .filter(env => env.sourceSystem === input.sourceSystem)
+        ? [...(backfillIndexBySource.get(input.sourceSystem)?.values() ?? [])]
             .filter(env => input.fromSequence === undefined || env.sequence >= input.fromSequence)
             .filter(env => input.toSequence === undefined || env.sequence <= input.toSequence)
             .toSorted((left, right) => left.sequence - right.sequence)
         : liveStream.filter((env) => {
             if (env.sourceSystem !== input.sourceSystem) return false
-            if (hiddenLiveSequences.has(env.sequence)) return false
+            if (hiddenForSource?.has(env.sequence) === true) return false
             if (heartbeatInterrupted && env.eventKind === 'heartbeat') return false
             if (effectiveAfterSequence !== undefined && env.sequence <= effectiveAfterSequence) return false
             return true
@@ -257,13 +286,14 @@ function createProgrammableInboundFeedEngine<
       const limit = input.limit ?? 100
       const page = sourceEvents.slice(0, limit)
       const last = page[page.length - 1]
+      const sourceLatestSeq = nextSeqBySource.get(input.sourceSystem) ?? 0
       return options.parsePullResult({
         status: 'ready',
         provider: 'external-adapter',
         sourceSystem: input.sourceSystem,
         events: page,
         ...(last === undefined ? {} : { nextCursorToken: `seq:${last.sequence}` }),
-        ...(nextSeq > 0 ? { latestSequence: nextSeq } : {}),
+        ...(sourceLatestSeq > 0 ? { latestSequence: sourceLatestSeq } : {}),
         hasMore: sourceEvents.length > page.length,
       })
     },
@@ -275,8 +305,8 @@ function createProgrammableInboundFeedEngine<
       if (fault !== undefined) {
         return options.parseFetchResult(faultToSyncQueryUnknown(fault))
       }
-      const entry = authoritativeLatest.get(input.sourceId)
-      if (entry === undefined || entry.sourceSystem !== input.sourceSystem) {
+      const entry = authoritativeLatest.get(makeAuthoritativeKey(input.sourceSystem, input.sourceId))
+      if (entry === undefined) {
         return options.parseFetchResult({
           status: 'not-found',
           provider: 'external-adapter',

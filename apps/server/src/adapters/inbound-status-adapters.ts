@@ -56,8 +56,10 @@ export function createReferenceCriticalAlertStatusAdapter(
   const faults = new ProgrammableFaultController()
 
   const stream: CriticalAlertStatusEnvelope[] = []
-  const currentByAlertId = new Map<string, CriticalAlertStatusPayload>()
-  let streamSeq = 0
+  const currentBySourceAndAlert = new Map<string, CriticalAlertStatusPayload>()
+  const streamSeqBySource = new Map<string, number>()
+  const makeAlertKey = (sourceSystem: string, alertId: string): string =>
+    JSON.stringify([sourceSystem, alertId])
   let heartbeatInterrupted = false
   let lastHeartbeatAt: string | null = now().toISOString()
 
@@ -66,12 +68,13 @@ export function createReferenceCriticalAlertStatusAdapter(
     provider: 'external-adapter',
     faults,
     emitStatusUpdate(payload, emitOptions) {
-      streamSeq += 1
+      const streamSeq = (streamSeqBySource.get(payload.sourceSystem) ?? 0) + 1
+      streamSeqBySource.set(payload.sourceSystem, streamSeq)
       const occurredAt = emitOptions?.occurredAt ?? now().toISOString()
       const envelope: CriticalAlertStatusEnvelope = {
         portKey: 'critical-alert-status',
         sourceSystem: payload.sourceSystem,
-        messageId: emitOptions?.messageId ?? `alert:${payload.alertId}:seq-${payload.stateSequence}:s${streamSeq}`,
+        messageId: emitOptions?.messageId ?? `alert:${payload.sourceSystem}:${payload.alertId}:seq-${payload.stateSequence}:s${streamSeq}`,
         streamSequence: streamSeq,
         cursorToken: `seq:${streamSeq}`,
         occurredAt,
@@ -82,23 +85,25 @@ export function createReferenceCriticalAlertStatusAdapter(
       }
       stream.push(envelope)
 
-      const existing = currentByAlertId.get(payload.alertId)
+      const key = makeAlertKey(payload.sourceSystem, payload.alertId)
+      const existing = currentBySourceAndAlert.get(key)
       const comparison = compareMonotonicStateSequence(
         existing?.stateSequence ?? null,
         payload.stateSequence,
       )
       if (comparison === 'advance') {
-        currentByAlertId.set(payload.alertId, payload)
+        currentBySourceAndAlert.set(key, payload)
       }
       return { envelope, applied: comparison }
     },
     emitHeartbeat(occurredAt?: string): CriticalAlertStatusEnvelope {
-      streamSeq += 1
+      const streamSeq = (streamSeqBySource.get(defaultSourceSystem) ?? 0) + 1
+      streamSeqBySource.set(defaultSourceSystem, streamSeq)
       const ts = occurredAt ?? now().toISOString()
       const envelope: CriticalAlertStatusEnvelope = {
         portKey: 'critical-alert-status',
         sourceSystem: defaultSourceSystem,
-        messageId: `alert-hb:${streamSeq}`,
+        messageId: `alert-hb:${defaultSourceSystem}:${streamSeq}`,
         streamSequence: streamSeq,
         cursorToken: `seq:${streamSeq}`,
         occurredAt: ts,
@@ -130,6 +135,7 @@ export function createReferenceCriticalAlertStatusAdapter(
       if (!heartbeatInterrupted) {
         lastHeartbeatAt = handshookAt
       }
+      const sourceLatestSeq = streamSeqBySource.get(input.sourceSystem) ?? 0
       return inboundFeedHandshakeResultSchema.parse({
         status: 'ready',
         provider: 'external-adapter',
@@ -138,7 +144,7 @@ export function createReferenceCriticalAlertStatusAdapter(
         heartbeatIntervalMs,
         supportsFetchById: false,
         supportsSequenceBackfill: true,
-        ...(streamSeq > 0 ? { latestSequence: streamSeq } : {}),
+        ...(sourceLatestSeq > 0 ? { latestSequence: sourceLatestSeq } : {}),
         ...(input.cursorToken === undefined ? {} : { cursorToken: input.cursorToken }),
         handshookAt,
       })
@@ -161,13 +167,14 @@ export function createReferenceCriticalAlertStatusAdapter(
       const limit = input.limit ?? 100
       const page = filtered.slice(0, limit)
       const last = page[page.length - 1]
+      const sourceLatestSeq = streamSeqBySource.get(input.sourceSystem) ?? 0
       return criticalAlertStatusPollResultSchema.parse({
         status: 'ready',
         provider: 'external-adapter',
         sourceSystem: input.sourceSystem,
         events: page,
         ...(last === undefined ? {} : { nextCursorToken: `seq:${last.streamSequence}` }),
-        ...(streamSeq > 0 ? { latestSequence: streamSeq } : {}),
+        ...(sourceLatestSeq > 0 ? { latestSequence: sourceLatestSeq } : {}),
         hasMore: filtered.length > page.length,
       })
     },
@@ -187,7 +194,7 @@ export function createReferenceCriticalAlertStatusAdapter(
             now: nowIso,
             heartbeatIntervalMs,
           })
-      const alerts = [...currentByAlertId.values()].filter((alert) => {
+      const alerts = [...currentBySourceAndAlert.values()].filter((alert) => {
         if (input.sourceSystem !== undefined && alert.sourceSystem !== input.sourceSystem) return false
         if (input.patientId !== undefined && alert.patientId !== input.patientId) return false
         if (input.alertId !== undefined && alert.alertId !== input.alertId) return false
