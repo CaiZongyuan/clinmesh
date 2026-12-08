@@ -141,6 +141,20 @@ describe('table-ownership manifest', () => {
       expect(getTableOwner(retiredTable)).toBeUndefined()
       expect(getTablesByOwner('agent-runtime')).not.toContain(retiredTable)
     }
+    for (const retiredAudioTable of [
+      'clinical_document_agent_content',
+      'consultation_history_addition',
+      'consultation_history_addition_batch',
+      'consultation_recording',
+      'consultation_recording_batch',
+      'consultation_recording_candidate_failure',
+      'consultation_recording_job',
+      'consultation_recording_source',
+      'consultation_recording_verification',
+    ]) {
+      expect(getTableOwner(retiredAudioTable)).toBeUndefined()
+      expect(getTablesByOwner('outpatient')).not.toContain(retiredAudioTable)
+    }
     expect(getTableOwner('nonexistent_table_xyz')).toBeUndefined()
 
     // Reconciled table ownership assignments

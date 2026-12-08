@@ -1656,7 +1656,7 @@ export class OutpatientClinicalDocumentService {
       ) {
         throw new WorkflowError(
           'WORKFLOW_CONFLICT',
-          'Consultation or source snapshot changed; cancel preparation and create a fresh preview',
+          'Consultation or clinical history context snapshot changed; cancel preparation and create a fresh preview',
         )
       }
       if (JSON.stringify(previewDocument) !== JSON.stringify(document)) {

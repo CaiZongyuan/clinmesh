@@ -41,7 +41,7 @@ import {
   documentQualityFetch,
   stubEmptyDoctorWorkspace,
   stubLaboratoryReportPolling,
-  stubRecordingWorkspace,
+  stubDoctorDocumentWorkspace,
   openRoleWorkspaceTab,
   registerRoleWorkspaceDomHooks,
 } from './role-workspaces.fixture.ts'
@@ -304,7 +304,6 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
             ...(failed && !recovered ? { replyAttempt: { doctorTurnId: doctorTurn.id, status: 'failed',
               startedAt: '2026-09-16T09:00:00.000Z', deadlineAt: '2026-09-16T09:00:30.000Z', errorCode: 'AI_AUTH_FAILED' } } : {}),
           },
-          consultationRecording: { hasSavedDraft: true, version: 1, status: 'idle', additions: [] },
           encounter: { id: 'encounter-direct', status: 'in-progress', versionId: '1' },
           patient,
           presentation: virtualPatientPresentation,
@@ -657,7 +656,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
       }
 
   it('saves the manual indication from a Reference-only laboratory directory instead of restoring the persisted indication', async () => {
-    stubRecordingWorkspace('pause')
+    stubDoctorDocumentWorkspace()
     const originalFetch = globalThis.fetch
     const service = { ...laboratoryTestCatalog.items[0]!, allowedIndicationCodes: ['fever', 'clinical-evaluation'] }
     let indicationCode = 'fever'
@@ -666,16 +665,16 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     vi.stubGlobal('fetch', vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
       const path = new URL(String(request), 'http://localhost').pathname
       if (path.endsWith('/reference-catalogs/laboratory')) return Response.json({ items: [service], ...pagination(1) })
-      if (path === '/api/his/v1/encounters/encounter-recording/laboratory-request/draft') {
+      if (path === '/api/his/v1/encounters/encounter-doc/laboratory-request/draft') {
         const body = JSON.parse(String(init?.body))
         expect(init?.method).toBe('PUT')
         saves.push(body)
         indicationCode = body.input.indicationCode
         draftVersion += 1
-        return Response.json(commandResponse({ caseId: 'case-recording', draftVersion }))
+        return Response.json(commandResponse({ caseId: 'case-doc', draftVersion }))
       }
       const response = await originalFetch(request, init)
-      if (path !== '/api/his/v1/doctor/cases/case-recording') return response
+      if (path !== '/api/his/v1/doctor/cases/case-doc') return response
       return Response.json({ ...await response.json(), laboratoryRequests: { draftVersion, reportingSupported: true, requests: [],
         draft: { catalogItemId: service.id, indicationCode, laboratoryService: service } } })
     }))

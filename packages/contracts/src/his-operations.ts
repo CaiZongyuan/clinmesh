@@ -566,7 +566,7 @@ const operationCliMetadataList = [
     },
     risk: 'read',
     roles: ['outpatient-doctor'],
-    summary: 'Read the active doctor case with its current Registration registrationNumber (null when unrecorded), incomplete draft, examinationRequests and consultationRecording with hasSavedDraft, persistent control version, progress, sourceResults, safe recording failures, fragment ownership and fact-level sources; consultation.replyAttempt exposes executing, blocked, succeeded, failed or unknown with the original deadline and safe error code, including MODEL_CONTROL_BLOCKED, CONSULTATION_CASE_NOT_FOUND and CONSULTATION_PERSONA_OUTDATED; a blocked reply retains the saved question and resumes only while valid within its original deadline, while unknown requests require an explicit clinician retry; source validation precedes persistence, source meaning and recording changes are checked by existing qualityControl; legacy verification counts are zero and issues empty; presentation is null when no triage record exists and exposes optional vitalSigns.weightKg and heightCm; clinicalHistory.requiredFields, reason and showByDefault expose the shared menstrualHistory and obstetricHistory policy with the clinician-confirmed visitKind, which Agents may read but cannot change; qualityControl binds current twelve-field content and saved evidence to nonblocking completion and verification prompts; laboratory service definitions expose optional specimenContainer metadata plus criticalMinimum/criticalMaximum bounds, and quantitative report results expose optional critical flags; prescription draft and issued items expose required routeCode and optional administration instructions, and issued prescriptions expose optional authoredByName plus item strength, packageDescription and unit',
+    summary: 'Read the active doctor case with its current Registration registrationNumber (null when unrecorded), incomplete draft and examinationRequests; consultation.replyAttempt exposes executing, blocked, succeeded, failed or unknown with the original deadline and safe error code, including MODEL_CONTROL_BLOCKED, CONSULTATION_CASE_NOT_FOUND and CONSULTATION_PERSONA_OUTDATED; a blocked reply retains the saved question and resumes only while valid within its original deadline, while unknown requests require an explicit clinician retry; presentation is null when no triage record exists and exposes optional vitalSigns.weightKg and heightCm; clinicalHistory.requiredFields, reason and showByDefault expose the shared menstrualHistory and obstetricHistory policy with the clinician-confirmed visitKind, which Agents may read but cannot change; qualityControl binds current twelve-field content and saved evidence to nonblocking completion and verification prompts; laboratory service definitions expose optional specimenContainer metadata plus criticalMinimum/criticalMaximum bounds, and quantitative report results expose optional critical flags; prescription draft and issued items expose required routeCode and optional administration instructions, and issued prescriptions expose optional authoredByName plus item strength, packageDescription and unit',
     version: 23,
   },
   {
@@ -923,7 +923,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor'],
-    summary: 'Prepare a version-bound signing preview even without automatic recording, including doctor-only cases without a Consultation; freeze recording and bind the Consultation or source snapshot; cancel preparation to recover unfinished sources. Include nonblocking quality prompts and pending, stale or failed check status; clinicalHistory.requiredFields requires nonblank menstrualHistory and obstetricHistory only for confirmed applicable specialty initial visits (WORKFLOW_CONFLICT with reason CLINICAL_HISTORY_REQUIRED)',
+    summary: 'Prepare a version-bound signing preview binding the current draft, Consultation snapshot and clinical history context, including doctor-only cases without a Consultation; cancel an unconsumed preparation to return to editing. Include nonblocking quality prompts and pending, stale or failed check status; clinicalHistory.requiredFields requires nonblank menstrualHistory and obstetricHistory only for confirmed applicable specialty initial visits (WORKFLOW_CONFLICT with reason CLINICAL_HISTORY_REQUIRED)',
     version: 6,
   },
   {
@@ -936,7 +936,7 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
-    summary: 'Sign an unchanged structured document even without automatic recording; reject a changed Consultation or source snapshot; automatic recording needs no human acknowledgement; completeness, responsibility, preview token and version checks still apply; clinicalHistory.requiredFields requires nonblank menstrualHistory and obstetricHistory only for confirmed applicable specialty initial visits (WORKFLOW_CONFLICT with reason CLINICAL_HISTORY_REQUIRED)',
+    summary: 'Sign an unchanged structured document from an active version-bound preview; reject a changed Consultation or clinical history context snapshot; completeness, responsibility, preview token and version checks still apply; clinicalHistory.requiredFields requires nonblank menstrualHistory and obstetricHistory only for confirmed applicable specialty initial visits (WORKFLOW_CONFLICT with reason CLINICAL_HISTORY_REQUIRED)',
     version: 5,
   },
   {
@@ -948,7 +948,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: true, idempotency: 'required' },
     risk: 'write',
     roles: ['outpatient-doctor'],
-    summary: 'Cancel an unconsumed signing preparation, including expired previews; a valid cancel-only Agent Grant authorizes recovery of unfinished patient/doctor/report recording without clearing an explicit pause or failed sources; re-read the case before retrying or signing',
+    summary: 'Cancel an unconsumed signing preparation, including expired previews; a valid cancel-only Agent Grant authorizes cancelling an unsigned preparation so the clinician can return to editing and prepare a fresh preview after re-reading the case',
     version: 2,
   },
   {

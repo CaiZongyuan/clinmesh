@@ -178,7 +178,6 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   inpatient_guideline_advice: { owner: 'cds' },
 
   // L2: outpatient (registration, triage, consultation, structured clinical docs, recommendations, outpatient diagnosis)
-  clinical_document_agent_content: { owner: 'outpatient' },
   clinical_document_draft: { owner: 'outpatient' },
   clinical_document_quality: { owner: 'outpatient' },
   clinical_document_quality_review: { owner: 'outpatient' },
@@ -186,14 +185,6 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   clinical_draft: { owner: 'outpatient' },
   clinical_sign_preview: { owner: 'outpatient' },
   consultation: { owner: 'outpatient' },
-  consultation_history_addition: { owner: 'outpatient' },
-  consultation_history_addition_batch: { owner: 'outpatient' },
-  consultation_recording: { owner: 'outpatient' },
-  consultation_recording_batch: { owner: 'outpatient' },
-  consultation_recording_candidate_failure: { owner: 'outpatient' },
-  consultation_recording_job: { owner: 'outpatient' },
-  consultation_recording_source: { owner: 'outpatient' },
-  consultation_recording_verification: { owner: 'outpatient' },
   consultation_reply_attempt: { owner: 'outpatient' },
   consultation_reply_intent: { owner: 'outpatient' },
   consultation_turn: { owner: 'outpatient' },

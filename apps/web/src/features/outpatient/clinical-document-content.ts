@@ -37,7 +37,7 @@ export function createWorkingClinicalDocument(detail: DoctorCaseDetail): Clinica
   const persisted = detail.clinicalDocument?.draft
     ?? detail.clinicalDocument?.signed.at(-1)?.content
   if (persisted !== undefined) {
-    const document: ClinicalDocumentContent = {
+    return {
       allergyHistory: persisted.allergyHistory,
       assessment: persisted.assessment,
       auxiliaryExamination: persisted.auxiliaryExamination,
@@ -51,15 +51,6 @@ export function createWorkingClinicalDocument(detail: DoctorCaseDetail): Clinica
       physicalExamination: persisted.physicalExamination,
       priorMedicalHistory: persisted.priorMedicalHistory,
     }
-    // Automatic writes can precede the first explicit save and leave prefilled fields empty in storage.
-    if (detail.clinicalDocument?.draft !== undefined && detail.consultationRecording?.hasSavedDraft === false) {
-      const automaticFields = new Set<keyof ClinicalDocumentContent>(detail.consultationRecording.additions
-        .filter(addition => addition.status === 'applied').map(addition => addition.field))
-      for (const field of Object.keys(document) as Array<keyof ClinicalDocumentContent>) {
-        if (!automaticFields.has(field) && !document[field]) document[field] = prefill[field] ?? ''
-      }
-    }
-    return document
   }
   return prefill
 }

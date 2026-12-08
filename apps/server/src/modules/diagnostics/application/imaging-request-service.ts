@@ -1113,21 +1113,6 @@ export class ImagingRequestService {
     return response
   }
 
-  publishedReportText(context: ActorContext, caseId: string, diagnosticReportId: string) {
-    const content = this.#reportContent(context, diagnosticReportId)
-    if (content.case_id !== caseId) {
-      throw createDiagnosticsWorkflowError(
-        this.#contextPort,
-        'WORKFLOW_CONFLICT',
-        'The imaging report does not belong to the recording case',
-      )
-    }
-    return {
-      text: [`检查方法：\n${content.technique}`, `影像所见：\n${content.findings}`, `诊断意见：\n${content.impression}`].join('\n'),
-      reportContentHash: content.report_content_sha256,
-    }
-  }
-
   #assertRole(context: ActorContext, roles: readonly string[]): void {
     if (!roles.includes(context.roleCode)) {
       throw createDiagnosticsWorkflowError(

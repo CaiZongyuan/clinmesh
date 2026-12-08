@@ -176,7 +176,7 @@ describe('M3.5 Outpatient module', () => {
     }
   })
 
-  it('keeps modules/outpatient/domain pure, enforces 36-table SQL ownership in infra/ only, forbids reverse/legacy imports, and decomposes workflow-service.ts', () => {
+  it('keeps modules/outpatient/domain pure, enforces 27-table SQL ownership in infra/ only, forbids reverse/legacy imports, and decomposes workflow-service.ts', () => {
     const outpatientDir = resolve(SERVER_SRC_DIR, 'modules/outpatient')
     const files = globSync('**/*.ts', { cwd: outpatientDir })
       .map(item => item.replaceAll('\\', '/'))
@@ -217,9 +217,9 @@ describe('M3.5 Outpatient module', () => {
     expect(legacyWorkflowSource.split('\n').length).toBeLessThan(1_000)
     expect(legacyWorkflowSource).not.toMatch(/\.prepare\s*\(/)
 
-    // Strict 36-table ownership
+    // Strict 27-table ownership (9 legacy consultation recording tables dropped in 0136)
     const ownedTables = getTablesByOwner('outpatient')
-    expect(ownedTables).toHaveLength(36)
+    expect(ownedTables).toHaveLength(27)
     const ownedTableSet = new Set(ownedTables)
 
     const sqlTableRegex = /(?<!\bDO\s)\b(?:FROM|JOIN|INTO|UPDATE)\s+([a-z][a-z0-9_]*)\b/gi
@@ -495,7 +495,7 @@ describe('M3.5 Outpatient module', () => {
     expect(health.checks['outpatient']).toMatchObject({
       ok: true,
       details: {
-        ownedTableCount: 36,
+        ownedTableCount: 27,
         domainEventCount: 6,
       },
     })

@@ -208,8 +208,8 @@ async function setup(options: { withCardiologyLabs?: boolean; withDialogue?: boo
           dialogueInputs.push({ systemPrompt: input.systemPrompt, userPayload: input.userPayload })
           return { content: JSON.stringify({ reply: '医生您好，我胸口闷痛一阵一阵的，走路快了更明显。' }), model: input.model }
         }
-        if (options.withDialogue && (input.usageContext?.stage === 'recording' || input.schemaName === 'clinical_document_quality' || input.schemaName === 'clinical_document_quality_verification')) {
-          return { content: JSON.stringify(input.schemaName.startsWith('clinical_document_quality') ? { issues: [], agentFactChecks: [], recordingChecks: [] } : { changes: [], additions: [] }), model: input.model }
+        if (options.withDialogue && (input.schemaName === 'clinical_document_quality' || input.schemaName === 'clinical_document_quality_verification')) {
+          return { content: JSON.stringify({ issues: [], agentFactChecks: [] }), model: input.model }
         }
         unexpectedModelCalls.push(input.schemaName)
         throw new Error(`专病合成病例包确定性路径不应调用模型: ${input.schemaName}`)

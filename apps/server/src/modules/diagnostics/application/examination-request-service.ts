@@ -50,7 +50,6 @@ import {
 } from './clinical-request-context.ts'
 import type { ClinicalRequestKernel } from './clinical-request-kernel.ts'
 import {
-  canonicalJsonHash,
   createDiagnosticsWorkflowError,
   type DiagnosticsEventPublisher,
   type PendingDiagnosticsEvent,
@@ -1013,18 +1012,6 @@ export class ExaminationRequestService {
     )
     this.#events.flush(pendingEvents)
     return response
-  }
-
-  publishedReportText(context: ActorContext, caseId: string, diagnosticReportId: string) {
-    const row = this.#reportContent(context, diagnosticReportId)
-    if (row.case_id !== caseId) {
-      throw createDiagnosticsWorkflowError(this.#contextPort, 'WORKFLOW_CONFLICT', '功能检查报告不属于该病例')
-    }
-    const report = this.#reportVersions(context, row.request_id, diagnosticReportId)[0]!
-    return {
-      text: [report.technique, report.findings, report.impression].join('\n'),
-      reportContentHash: canonicalJsonHash(JSON.parse(row.content_json)),
-    }
   }
 
   #assertRole(context: ActorContext, roles: readonly string[]): void {

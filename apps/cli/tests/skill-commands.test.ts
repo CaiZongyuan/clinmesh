@@ -665,9 +665,11 @@ it('keeps signing review and cancellation examples aligned with the narrow opera
   const commit = getHisOperation('encounter.clinical-document.sign')
   expect(commit.input.safeParse({ encounterId: 'synthetic', encounterVersion: '3', previewId: 'preview', commitToken: 'synthetic-commit-token', }).success).toBe(true)
   expect(reference).not.toContain('consultationReviewed')
-  expect(reference).toContain('consultationRecording.signingPreparation')
-  expect(reference).toContain('even without automatic recording')
-  expect(getHisOperation('encounter.clinical-document.sign.preview').summary).toContain('even without automatic recording')
+  expect(reference).not.toContain('consultationRecording')
+  expect(reference).not.toContain('automatic recording')
+  expect(skill).not.toContain('automatic recording')
+  expect(getHisOperation('encounter.clinical-document.sign.preview').summary).not.toContain('automatic recording')
+  expect(getHisOperation('doctor.case.get').summary).not.toContain('consultationRecording')
 })
 
 function commandLines(markdown: string): string[] {

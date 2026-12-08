@@ -881,9 +881,8 @@ describe('Consultation free dialogue HTTP contract', () => {
     const runtime = await createRuntimeWithProvider({ completeJson: async input => {
       if (input.schemaName === 'patient_persona') return { content: JSON.stringify(persona), model: input.model }
       if (input.schemaName === 'clinical_document_quality' || input.schemaName === 'clinical_document_quality_verification') {
-        return { content: JSON.stringify({ issues: [], agentFactChecks: [], recordingChecks: [] }), model: input.model }
+        return { content: JSON.stringify({ issues: [], agentFactChecks: [] }), model: input.model }
       }
-      if (input.usageContext?.stage === 'recording') return { content: JSON.stringify({ additions: [] }), model: input.model }
       dialogueInputs.push(input)
       resolveGeneration()
       return answer

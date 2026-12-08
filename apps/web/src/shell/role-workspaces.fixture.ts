@@ -1,6 +1,5 @@
 import { cleanup, screen, within } from '@testing-library/react'
 import type {
-  ClinicalDocumentContent,
   DoctorCaseDetail,
   DoctorCompletedCaseDetail,
   DoctorCompletedCaseList,
@@ -11,7 +10,7 @@ import type {
   ScenarioGenerationRequest,
   SyntheticPatientProfile,
 } from '@clinmesh/contracts/scenario'
-import { cancelClinicalDocumentSignRequestSchema, encounterCompletionItemCodeSchema, saveClinicalDocumentDraftRequestSchema } from '@clinmesh/contracts/his'
+import { encounterCompletionItemCodeSchema } from '@clinmesh/contracts/his'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, vi } from 'vitest'
 
@@ -985,138 +984,57 @@ export function stubDoctorCompletedCaseLibrary(options: {
   }))
 }
 
-export function stubRecordingWorkspace(action: 'activate' | 'pause' | 'resume' | 'backfill' | 'retry', additionalCase = false) {
-  const initialVersion = action === 'backfill' || action === 'activate' ? 0 : 2
-  let caseStatus: DoctorCaseDetail['status'] = 'first-visit'
-  let recording: NonNullable<DoctorCaseDetail['consultationRecording']> = {
-    hasSavedDraft: true, failures: [], version: initialVersion, paused: action === 'resume', processedCount: 0,
-    remainingCount: action === 'pause' ? 0 : 1, failedCount: action === 'retry' ? 1 : 0,
-    status: action === 'activate' ? 'idle' : action === 'pause' ? 'updated' : action === 'resume' ? 'paused' : action === 'retry' ? 'failed' : 'backfill',
-    additions: [],
+export function stubDoctorDocumentWorkspace() {
+  const patient = {
+    birthDate: '1988-03-16',
+    gender: 'female',
+    id: 'patient-doc',
+    identifier: 'CM-SYN-DOC',
+    name: '合成病史患者',
+    synthetic: true,
+    versionId: '1',
   }
-  let readFailure: number | undefined
-  let failedReads = 0
-  let readInterceptor: ((response: Response, signal: AbortSignal | null | undefined) => Promise<Response>) | undefined
-  let controlInterceptor: ((response: Response) => Promise<Response>) | undefined
-  let signingInterceptor: ((action: 'preview' | 'cancel', response: Response) => Promise<Response>) | undefined
-  const cancellations: string[] = []
-  const cancellationReceipts = new Map<string, string>()
-  let document: ClinicalDocumentContent = { ...structuredClinicalDocument }
-  let draftVersion = 1
-  const savedDocuments: ClinicalDocumentContent[] = []
-  const savedDraftInputs: Array<ReturnType<typeof saveClinicalDocumentDraftRequestSchema.parse>['input']> = []
-  const controls: Array<{ action: string; expectedRecordingVersion: number }> = []
-  let turns: NonNullable<DoctorCaseDetail['consultation']>['turns'] = []
-  const patient = { birthDate: '1988-03-16', gender: 'female', id: 'patient-recording',
-    identifier: 'CM-SYN-RECORDING', name: '合成病史患者', synthetic: true, versionId: '1' }
   const detail = () => ({
     registrationNumber: null,
-    allergies: [], caseId: 'case-recording', consultation: { turns, version: 1 },
-    consultationRecording: action === 'activate' && recording.version === 0 ? undefined : recording,
-    clinicalDocument: { draft: { ...document, version: draftVersion, updatedAt: '2026-10-08T09:00:00+08:00' }, signed: [] },
-    encounter: { id: 'encounter-recording', status: 'in-progress', versionId: '1' },
-    patient, presentation: doctorPresentation, priorFacts: [], status: caseStatus,
-    taskId: 'task-recording', taskVersion: '1',
+    allergies: [],
+    caseId: 'case-doc',
+    consultation: { turns: [], version: 1 },
+    clinicalDocument: { draft: { ...structuredClinicalDocument, version: 1, updatedAt: '2026-10-08T09:00:00+08:00' }, signed: [] },
+    encounter: { id: 'encounter-doc', status: 'in-progress', versionId: '1' },
+    patient,
+    presentation: doctorPresentation,
+    priorFacts: [],
+    status: 'first-visit' as const,
+    taskId: 'task-doc',
+    taskVersion: '1',
   })
-  vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
+  vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL) => {
     const path = new URL(String(input), 'http://localhost').pathname
     if (path === '/api/auth/context') return Response.json(doctorSession)
-    if (path === '/api/his/v1/catalogs/clinical') return Response.json({ diagnoses: [], laboratory: [], medications: [],
-      prescriptionConclusionSupported: true })
-    if (path === '/api/his/v1/doctor/queue') return Response.json({
-      items: [{ registrationNumber: null, caseId: 'case-recording', encounterId: 'encounter-recording', encounterVersion: '1',
-        patient, presentation: doctorPresentation, status: caseStatus, taskId: 'task-recording', taskVersion: '1' },
-        ...(additionalCase ? [{ registrationNumber: null, caseId: 'case-other', encounterId: 'encounter-other', encounterVersion: '1',
-          patient: { ...patient, id: 'patient-other', name: '合成其他患者' }, presentation: doctorPresentation,
-          status: 'first-visit', taskId: 'task-other', taskVersion: '1' }] : [])],
-      ...pagination(additionalCase ? 2 : 1),
+    if (path === '/api/his/v1/catalogs/clinical') return Response.json({
+      diagnoses: [],
+      laboratory: [],
+      medications: [],
+      prescriptionConclusionSupported: true,
     })
-    if (path === '/api/his/v1/doctor/cases/case-other') return Response.json({ ...detail(), caseId: 'case-other',
-      patient: { ...patient, id: 'patient-other', name: '合成其他患者' },
-      encounter: { id: 'encounter-other', status: 'in-progress', versionId: '1' }, consultationRecording: undefined,
-      taskId: 'task-other' })
-    if (path === '/api/his/v1/encounters/encounter-other/completion') return Response.json(completionPreview('encounter-other'))
-    if (path === '/api/his/v1/doctor/cases/case-recording') {
-      if (readInterceptor !== undefined) {
-        const intercept = readInterceptor
-        readInterceptor = undefined
-        return intercept(Response.json(detail()), init?.signal)
-      }
-      if (readFailure !== undefined) {
-        failedReads += 1
-        return Response.json({ error: { code: readFailure === 403 ? 'ROLE_NOT_ALLOWED' : 'SERVICE_UNAVAILABLE',
-          message: 'Synthetic read failure' } }, { status: readFailure })
-      }
-      return Response.json(detail())
-    }
-    if (path === '/api/his/v1/encounters/encounter-recording/clinical-document/draft') {
-      const request = saveClinicalDocumentDraftRequestSchema.parse(JSON.parse(String(init?.body)))
-      savedDraftInputs.push(request.input)
-      expect(request.expectedVersions).toEqual({ 'Encounter/encounter-recording': '1' })
-      expect(request.input.expectedDraftVersion).toBe(draftVersion)
-      document = request.input.document
-      savedDocuments.push(document)
-      draftVersion += 1
-      recording = { ...recording, hasSavedDraft: true }
-      return Response.json(commandResponse({ caseId: 'case-recording', draftVersion }))
-    }
-    if (path === '/api/his/v1/encounters/encounter-recording/completion') {
-      return Response.json(completionPreview('encounter-recording'))
-    }
-    if (path === '/api/his/v1/encounters/encounter-recording/actions/start-first-visit') {
-      caseStatus = 'first-visit'
-      return Response.json(commandResponse({ encounterVersion: '1', status: caseStatus, taskVersion: '1' }))
-    }
-    if (path === '/api/his/v1/encounters/encounter-recording/clinical-document/actions/preview-sign') {
-      const previewId = 'sign-recording-preview'
-      const expiresAt = new Date(Date.now() + 300_000).toISOString()
-      recording = { ...recording, signingPreparation: { active: true, expiresAt, previewId } }
-      const response = Response.json(commandResponse({ previewId, expiresAt,
-        document: { content: document, version: draftVersion }, commitToken: 'synthetic-sign-commit-token' }))
-      return signingInterceptor === undefined ? response : signingInterceptor('preview', response)
-    }
-    if (path === '/api/his/v1/encounters/encounter-recording/clinical-document/actions/cancel-sign') {
-      const request = cancelClinicalDocumentSignRequestSchema.parse(JSON.parse(String(init?.body)))
-      cancellations.push(request.input.previewId)
-      const key = new Headers(init?.headers).get('idempotency-key')!
-      if (cancellationReceipts.get(key) !== request.input.previewId) {
-        if (recording.signingPreparation?.previewId !== request.input.previewId) {
-          return Response.json({ error: { code: 'WORKFLOW_CONFLICT',
-            message: 'The signing preparation is no longer available' } }, { status: 409 })
-        }
-        const { signingPreparation: _preparation, ...remaining } = recording
-        recording = remaining
-        cancellationReceipts.set(key, request.input.previewId)
-      }
-      const response = Response.json(commandResponse({ previewId: request.input.previewId }))
-      return signingInterceptor === undefined ? response : signingInterceptor('cancel', response)
-    }
+    if (path === '/api/his/v1/doctor/queue') return Response.json({
+      items: [{
+        registrationNumber: null,
+        caseId: 'case-doc',
+        encounterId: 'encounter-doc',
+        encounterVersion: '1',
+        patient,
+        presentation: doctorPresentation,
+        status: 'first-visit',
+        taskId: 'task-doc',
+        taskVersion: '1',
+      }],
+      ...pagination(1),
+    })
+    if (path === '/api/his/v1/doctor/cases/case-doc') return Response.json(detail())
+    if (path === '/api/his/v1/encounters/encounter-doc/completion') return Response.json(completionPreview('encounter-doc'))
     throw new Error(`Unexpected request: ${path}`)
   }))
-  return {
-    controls, initialVersion, savedDocuments, savedDraftInputs, cancellations,
-    setCaseStatus: (status: DoctorCaseDetail['status']) => { caseStatus = status },
-    recordAddition: (text: string) => {
-      document = { ...document, historyOfPresentIllness: `${document.historyOfPresentIllness}\n${text}` }
-      draftVersion += 1
-      recording = { ...recording, status: 'updated', additions: [...recording.additions, {
-        id: 'recorded-append', field: 'historyOfPresentIllness', sourceTurnId: 'patient-turn-append',
-        quote: '夜间也会头晕。', relation: 'addition', status: 'applied',
-        ownership: 'automatic', currentText: text,
-      }] }
-    },
-    interceptSigning: (intercept: NonNullable<typeof signingInterceptor>) => { signingInterceptor = intercept },
-    interceptControl: (intercept: NonNullable<typeof controlInterceptor>) => { controlInterceptor = intercept },
-    updateRecording: (facts: Partial<NonNullable<DoctorCaseDetail['consultationRecording']>>) => { recording = { ...recording, ...facts } },
-    updateDraft: (content: ClinicalDocumentContent) => { document = content; draftVersion += 1 },
-    addHistoricalTurn: () => { turns = [{ id: 'legacy-patient-turn', kind: 'text', messageText: '头晕三天。',
-      actorId: null, practitionerId: null, personaRevision: 1, recordedAt: '2026-10-08T09:00:00+08:00',
-      reportReference: null, sequence: 1, source: 'patient-agent', speaker: 'patient' }] },
-    failedReads: () => failedReads,
-    interceptNextRead: (intercept: NonNullable<typeof readInterceptor>) => { readInterceptor = intercept },
-    failReads: (status: number | undefined) => { readFailure = status },
-    finish: () => { readFailure = undefined; recording = { ...recording, status: 'updated', processedCount: 1, remainingCount: 0 } },
-  }
 }
 
 export async function openRoleWorkspaceTab(user: ReturnType<typeof userEvent.setup>, name: string) {
