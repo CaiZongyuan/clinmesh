@@ -5,10 +5,8 @@ import {
 import { isDeploymentPolicyAllowedInMatrix } from '../../shell/runtime-capabilities.ts'
 
 export interface ClinicalResearchCsvExportContext {
-  readonly workspaceId: string
   readonly roleCode: string
-  readonly rowCount: number
-  readonly capabilities?: CapabilityMatrixResponse | undefined
+  readonly capabilities: CapabilityMatrixResponse | undefined
 }
 
 export class ClinicalResearchExportPolicyError extends Error {

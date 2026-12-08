@@ -8,6 +8,7 @@ import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ImagingPage, useImagingViewState, type ImagingPageActions } from './imaging-page.tsx'
 import { sessionQueryKey } from '../../shell/api-client.ts'
+import { PluginRegistryProvider } from '../../shell/plugin-registry.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
 const ctService: ImagingServiceSnapshot = {
@@ -136,7 +137,16 @@ function stubFetch(handler: (call: Call) => Response | Promise<Response>): Call[
 
 function renderPage(element: React.JSX.Element) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return { ...render(<QueryClientProvider client={client}>{element}</QueryClientProvider>), client }
+  return {
+    ...render(
+      <QueryClientProvider client={client}>
+        <PluginRegistryProvider enabledModules={['imaging-viewer']}>
+          {element}
+        </PluginRegistryProvider>
+      </QueryClientProvider>,
+    ),
+    client,
+  }
 }
 
 /** 像医生工作台一样由调用方持有阅片状态。 */

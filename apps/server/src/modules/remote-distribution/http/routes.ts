@@ -1,7 +1,7 @@
 import { safeSingleSegmentIdSchema } from '@clinmesh/contracts/data-foundation'
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
-import { apiErrorBody, invalidInputResponse } from '../../../http/http-helpers.ts'
+import { apiErrorBody, deploymentPolicyErrorResponse, invalidInputResponse } from '../../../http/http-helpers.ts'
 import { DeploymentPolicyError } from '../../../kernel/index.ts'
 import {
   DataGovernanceError,
@@ -40,18 +40,7 @@ function remoteDistributionErrorResponse(
     return context.json(apiErrorBody(context, error.code, error.message), error.status)
   }
   if (error instanceof DeploymentPolicyError) {
-    const base = apiErrorBody(context, error.code, error.message)
-    return context.json({
-      ...base,
-      error: {
-        ...base.error,
-        details: {
-          policyKey: error.policyKey,
-          worldMode: error.worldMode,
-          ...(error.roleCode === undefined ? {} : { roleCode: error.roleCode }),
-        },
-      },
-    }, error.status)
+    return deploymentPolicyErrorResponse(context, error)
   }
   if (error instanceof DataGovernanceError) {
     const base = apiErrorBody(context, error.code, error.message)

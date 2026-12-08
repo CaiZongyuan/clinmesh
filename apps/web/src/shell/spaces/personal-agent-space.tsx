@@ -56,6 +56,10 @@ import {
   CollaborationCanvasPersonalTabSlot,
   useIsPluginEnabled,
 } from '../plugin-registry.tsx'
+import {
+  isDeploymentPolicyAllowedInMatrix,
+  useRuntimeCapabilities,
+} from '../runtime-capabilities.ts'
 import type { WorkspaceLocale } from '../workspace-i18n.ts'
 import { useChatHandoffStore } from './chat-handoff.ts'
 
@@ -141,6 +145,12 @@ export function PersonalAgentSpace({
     title: string
   } | null>(null)
   const [exportingId, setExportingId] = useState<string | null>(null)
+  const [exportPolicyError, setExportPolicyError] = useState<string | null>(null)
+  const runtimeCapabilitiesQuery = useRuntimeCapabilities()
+  const localFileExportAllowed = isDeploymentPolicyAllowedInMatrix(
+    runtimeCapabilitiesQuery.data,
+    'local-file-export',
+  )
 
   useEffect(() => {
     const trimmed = artifactSearch.trim()
@@ -264,6 +274,11 @@ export function PersonalAgentSpace({
   }
 
   const handleExportArtifactCard = async (item: ArtifactSummary) => {
+    if (!localFileExportAllowed) {
+      setExportPolicyError(zh ? '导出到本机文件已被部署策略关闭。' : 'Local file export is closed by deployment policy.')
+      return
+    }
+    setExportPolicyError(null)
     setExportingId(item.artifactId)
     try {
       const detail = await getArtifactDetail(item.artifactId)
@@ -557,6 +572,22 @@ export function PersonalAgentSpace({
                 </div>
               </div>
 
+              {(!localFileExportAllowed || exportPolicyError !== null) ? (
+                <Alert data-testid="personal-artifacts-export-policy-disabled-alert">
+                  <ShieldAlertIcon aria-hidden="true" />
+                  <AlertTitle>
+                    {zh ? '导出到本机文件已被部署策略关闭' : 'Local file export is closed by deployment policy'}
+                  </AlertTitle>
+                  <AlertDescription className="text-xs">
+                    {exportPolicyError ?? (
+                      zh
+                        ? '当前部署策略未向本岗位开放将临床产物导出到本机文件，卡片与表格中的导出按钮已禁用。'
+                        : 'Current deployment policy disallows exporting clinical artifacts to local files for this role; export actions are disabled.'
+                    )}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+
               {artifactsQuery.isError ? (
                 <Alert variant="destructive">
                   <CircleAlertIcon aria-hidden="true" />
@@ -641,10 +672,16 @@ export function PersonalAgentSpace({
                           </Button>
                           <div className="flex items-center gap-1">
                             <Button
-                              aria-label={zh ? `离线导出 ${item.title}` : `Export ${item.title}`}
-                              disabled={exportingId === item.artifactId}
+                              aria-label={localFileExportAllowed
+                                ? (zh ? `离线导出 ${item.title}` : `Export ${item.title}`)
+                                : (zh ? `导出到本机文件已被部署策略关闭：${item.title}` : `Local file export closed by deployment policy: ${item.title}`)}
+                              data-testid={`artifact-grid-export-btn-${item.artifactId}`}
+                              disabled={exportingId === item.artifactId || !localFileExportAllowed}
                               onClick={() => { void handleExportArtifactCard(item) }}
                               size="icon-xs"
+                              title={localFileExportAllowed
+                                ? undefined
+                                : (zh ? '导出到本机文件已被部署策略关闭' : 'Local file export is closed by deployment policy')}
                               type="button"
                               variant="ghost"
                             >
@@ -708,9 +745,13 @@ export function PersonalAgentSpace({
                                   {zh ? '预览' : 'Preview'}
                                 </Button>
                                 <Button
-                                  disabled={exportingId === item.artifactId}
+                                  data-testid={`artifact-table-export-btn-${item.artifactId}`}
+                                  disabled={exportingId === item.artifactId || !localFileExportAllowed}
                                   onClick={() => { void handleExportArtifactCard(item) }}
                                   size="xs"
+                                  title={localFileExportAllowed
+                                    ? undefined
+                                    : (zh ? '导出到本机文件已被部署策略关闭' : 'Local file export is closed by deployment policy')}
                                   type="button"
                                   variant="ghost"
                                 >

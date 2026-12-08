@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { SessionContext } from '@clinmesh/contracts/his'
+import { roleCodeSchema, type SessionContext } from '@clinmesh/contracts/his'
 import {
   CAPABILITY_PORT_KEYS,
   DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
@@ -10,6 +10,7 @@ import {
 import { Button } from '@clinmesh/ui/components/button'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_LLM_SETTINGS,
@@ -17,10 +18,12 @@ import {
 } from '../../shell/llm-settings-storage.ts'
 import {
   deleteLlmCredential,
+  isDeploymentPolicyAllowedInMatrix,
   purgeLegacyBrowserCredentials,
   saveLlmCredential,
 } from '../../shell/runtime-capabilities.ts'
 import { ModelsSettingsPage } from '../settings/models-settings-page.tsx'
+import { purgeLegacyVoiceCredentialsFromStorage } from '../voice/index.ts'
 import { useVoiceCapture } from '../voice/use-voice-capture.ts'
 import { readVoiceSettings } from '../voice/voice-settings-storage.ts'
 import { ModulesAndPacksSettingsPage } from './modules-and-packs-settings-page.tsx'
@@ -156,6 +159,23 @@ describe('W2-8 browser credential purge, policy-closed UI, and admin settings pa
     expect(readLlmSettings().mockMode).toBe(true)
     expect(readVoiceSettings().workspace).toBe('ws-clinic')
     expect(readVoiceSettings().autoSpeakPatient).toBe(false)
+
+    // Verify Zod-validated voice purge also invalidates in-memory cache and drops schema-invalid secret records
+    expect(typeof purgeLegacyVoiceCredentialsFromStorage).toBe('function')
+    window.localStorage.setItem('clinmesh.voice-settings:v1', JSON.stringify({
+      apiKey: 'sk-corrupt-schema-voice-secret',
+      speechRate: 99,
+    }))
+    const secondPurge = purgeLegacyBrowserCredentials()
+    expect(secondPurge.cleaned).toBe(true)
+    expect(window.localStorage.getItem('clinmesh.voice-settings:v1')).toBeNull()
+    expect(readVoiceSettings().workspace).toBe('')
+    expect(readVoiceSettings().speechRate).toBe(1)
+
+    // Fail-closed capability matrix: undefined matrix must return false for all 8 deployment policy keys
+    for (const key of DEPLOYMENT_POLICY_KEYS) {
+      expect(isDeploymentPolicyAllowedInMatrix(undefined, key)).toBe(false)
+    }
   })
 
   it('blocks browser SpeechRecognition and shows deployment-policy-closed indicators on Voice and Models settings when policies are closed', async () => {
@@ -239,6 +259,18 @@ describe('W2-8 browser credential purge, policy-closed UI, and admin settings pa
     expect(screen.getByTestId('voice-policy-disabled-badge').textContent).toContain('已被部署策略关闭')
     expect((screen.getByTestId('llm-save-credential-btn') as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByTestId('voice-save-credential-btn') as HTMLButtonElement).disabled).toBe(true)
+
+    // Credential forms and buttons are hard-blacklisted from @ui-sdk/react agent snapshot and carry confirm markers
+    expect(screen.getByTestId('llm-credential-form').hasAttribute('data-agent-hidden')).toBe(true)
+    expect(screen.getByTestId('llm-save-credential-btn').hasAttribute('data-agent-hidden')).toBe(true)
+    expect(screen.getByTestId('llm-save-credential-btn').hasAttribute('data-agent-confirm')).toBe(true)
+    expect(screen.getByTestId('voice-credential-form').hasAttribute('data-agent-hidden')).toBe(true)
+    expect(screen.getByTestId('voice-save-credential-btn').hasAttribute('data-agent-hidden')).toBe(true)
+    expect(screen.getByTestId('voice-save-credential-btn').hasAttribute('data-agent-confirm')).toBe(true)
+    const snapshot = createAgent().snapshot()
+    expect(
+      snapshot.some(entry => entry.label?.includes('加密保存到服务端') === true || entry.label?.includes('清除密钥') === true),
+    ).toBe(false)
   })
 
   it('renders 8 deployment policy items and the extended capability matrix on the admin settings page and saves audited policy updates', async () => {
@@ -371,9 +403,15 @@ describe('W2-8 browser credential purge, policy-closed UI, and admin settings pa
     const canvasSwitch = screen.getByTestId('module-switch-collaboration-canvas') as HTMLButtonElement
     expect(canvasSwitch.getAttribute('aria-disabled') === 'true' || canvasSwitch.disabled).toBe(true)
 
-    // Toggle external-llm OFF, add doctor role export override, and save via audited PUT
+    // All 10 contract system roles (including cashier, registrar, triage-nurse) render in export allowlist UI
+    for (const roleCode of roleCodeSchema.options) {
+      expect(screen.getByTestId(`deployment-policy-export-role-${roleCode}`)).toBeTruthy()
+    }
+
+    // Toggle external-llm OFF, add doctor + cashier role export overrides, and save via audited PUT
     fireEvent.click(screen.getByTestId('deployment-policy-switch-external-llm'))
     fireEvent.click(screen.getByTestId('deployment-policy-export-role-outpatient-doctor'))
+    fireEvent.click(screen.getByTestId('deployment-policy-export-role-cashier'))
     const saveBtn = screen.getByTestId('save-deployment-policy-btn')
     expect(saveBtn.getAttribute('data-agent-confirm')).toBeTruthy()
     fireEvent.click(saveBtn)
@@ -382,7 +420,7 @@ describe('W2-8 browser credential purge, policy-closed UI, and admin settings pa
     expect(putPolicyCalls[0]!.idempotencyKey).toBeTruthy()
     expect(putPolicyCalls[0]!.body).toMatchObject({
       externalLlm: false,
-      localFileExportAllowedRoles: ['outpatient-doctor'],
+      localFileExportAllowedRoles: ['outpatient-doctor', 'cashier'],
     })
     expect(await screen.findByTestId('deployment-policy-save-notice')).toBeTruthy()
   })

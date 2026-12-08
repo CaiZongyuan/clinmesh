@@ -547,4 +547,177 @@ describe('W2-7 × W2-8 插件出口部署策略接线与 8 插件能力矩阵端
       await rebooted.close()
     }
   })
+
+  it('画布唤醒轮次透传 meta.actorId 解析服务端加密 BYOK 凭据（首轮与 server 模式续轮均生效）', async () => {
+    const dir = makeTempDir('clinmesh-batch-b-canvas-wake-byok-')
+    const encryptedApiKey = 'sk-canvas-wake-encrypted-887766'
+    const capturedAuthHeaders: string[] = []
+    const originalFetch = globalThis.fetch
+
+    const canvasWorkspaceDir = join(dir, 'canvas-workspace')
+    mkdirSync(canvasWorkspaceDir, { recursive: true })
+    const runtime = await createClinMeshRuntime({
+      ...TEST_AUTH_DEFAULTS,
+      databasePath: ':memory:',
+      enabledModules: ['collaboration-canvas'],
+      openArtifact: {
+        enabled: true,
+        autoStart: false,
+        workspaceDir: canvasWorkspaceDir,
+      },
+      deploymentPolicy: {
+        ...createDefaultDeploymentPolicy('sandbox', { isDevelopmentMode: true }),
+        pluginWriteBusinessDb: true,
+        byokModelKeys: true,
+        externalLlm: true,
+      },
+      dataGovernance: { runtimeDataDir: dir },
+    })
+
+    try {
+      const doctorCookie = await signIn(runtime.app, 'doctor@demo.clinmesh.local')
+
+      // 1. 医生保存服务端加密 BYOK 凭据（无服务端默认 AI 配置）
+      const saveCredResp = await runtime.app.request('/api/settings/v1/credentials/llm', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          cookie: doctorCookie,
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({
+          provider: 'openai-compatible',
+          apiKey: encryptedApiKey,
+          baseUrl: 'https://llm.wake-regression.invalid/v1',
+        }),
+      })
+      expect(saveCredResp.status).toBe(200)
+
+      // 2. 创建支持协作画布的临床助手会话（presentationEnabled: true）
+      const createSessionResp = await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: doctorCookie,
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({
+          title: '画布唤醒 BYOK 回归',
+          presentationEnabled: true,
+        }),
+      })
+      expect(createSessionResp.status).toBe(201)
+      const createdSession = await createSessionResp.json() as { session: { sessionId: string } }
+      const wakeSessionId = createdSession.session.sessionId
+      expect(wakeSessionId).toBeTruthy()
+
+      // 3. 拦截发往加密 BYOK 端点的 SSE 补全请求，记录 Authorization 请求头
+      const makeSseResponse = (replyText: string) => {
+        const chunk1 = JSON.stringify({
+          id: 'chatcmpl-wake-1',
+          object: 'chat.completion.chunk',
+          created: Math.floor(Date.now() / 1000),
+          model: 'gpt-4.1-mini',
+          choices: [{ index: 0, delta: { role: 'assistant', content: replyText }, finish_reason: null }],
+        })
+        const chunk2 = JSON.stringify({
+          id: 'chatcmpl-wake-1',
+          object: 'chat.completion.chunk',
+          created: Math.floor(Date.now() / 1000),
+          model: 'gpt-4.1-mini',
+          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
+        })
+        return new Response(`data: ${chunk1}\n\ndata: ${chunk2}\n\ndata: [DONE]\n\n`, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      }
+
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        if (url.startsWith('https://llm.wake-regression.invalid/')) {
+          const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+          const auth = headers.get('authorization') ?? ''
+          capturedAuthHeaders.push(auth)
+          return makeSseResponse('已通过服务端加密凭据响应画布唤醒。')
+        }
+        return originalFetch(input, init)
+      }) as typeof fetch
+
+      const waitForSessionIdle = async (expectedMinMessages: number) => {
+        const deadline = Date.now() + 8_000
+        while (Date.now() < deadline) {
+          const detailResp = await runtime.app.request(`/api/agents/sessions/${wakeSessionId}`, {
+            headers: { cookie: doctorCookie },
+          })
+          const detail = await detailResp.json() as {
+            isRunning: boolean
+            messages: Array<{ role: string }>
+          }
+          if (!detail.isRunning && detail.messages.length >= expectedMinMessages) {
+            return detail
+          }
+          await new Promise(resolve => setTimeout(resolve, 40))
+        }
+        throw new Error('Timed out waiting for open-artifact wake turn to settle')
+      }
+
+      const wakePayload = (text: string) => ({
+        session: wakeSessionId,
+        workspace: dir,
+        artifact: 'open-artifact://artifact/art-wake-byok',
+        artifactId: 'art-wake-byok',
+        text,
+        source: {
+          kind: 'open-artifact' as const,
+          artifactId: 'art-wake-byok',
+          url: 'open-artifact://artifact/art-wake-byok',
+          title: '随访协作画布',
+          root: dir,
+          viewUrl: 'http://127.0.0.1/a/art-wake-byok',
+          threads: [],
+          requests: [],
+          summary: 'owner comment',
+          reason: 'comment' as const,
+          from: { kind: 'owner' as const },
+        },
+      })
+
+      // 4. 首次画布唤醒（lastModel === undefined 分支）必须透传 actorId 并取回加密凭据
+      const firstWake = await runtime.agentSessions.handleOpenArtifactWake(wakePayload('请根据最新检验更新画布结论'))
+      expect(firstWake).toBe('resumed')
+      await waitForSessionIdle(2)
+      expect(capturedAuthHeaders).toEqual([`Bearer ${encryptedApiKey}`])
+
+      // 5. 先用服务端加密 BYOK 走一轮普通消息（将 lastModel 缓存为 mode: 'server'），再次触发画布唤醒
+      const normalTurnResp = await runtime.app.request(`/api/agents/sessions/${wakeSessionId}/messages`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: doctorCookie,
+          origin: 'http://localhost',
+          'x-clinmesh-llm-provider': 'openai-compatible',
+          'x-clinmesh-llm-model-id': 'gpt-4.1-mini',
+        },
+        body: JSON.stringify({ content: '补充记录血压趋势' }),
+      })
+      expect(normalTurnResp.status).toBe(202)
+      await waitForSessionIdle(4)
+      expect(capturedAuthHeaders).toHaveLength(2)
+
+      // 6. 二次画布唤醒（lastModel.mode === 'server' 分支）同样必须透传 actorId 取回加密凭据
+      const secondWake = await runtime.agentSessions.handleOpenArtifactWake(wakePayload('请把血压趋势同步至画布摘要'))
+      expect(secondWake).toBe('resumed')
+      await waitForSessionIdle(6)
+      expect(capturedAuthHeaders).toEqual([
+        `Bearer ${encryptedApiKey}`,
+        `Bearer ${encryptedApiKey}`,
+        `Bearer ${encryptedApiKey}`,
+      ])
+    } finally {
+      globalThis.fetch = originalFetch
+      await runtime.close()
+    }
+  })
 })

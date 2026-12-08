@@ -232,12 +232,7 @@ export class RemoteDistributionService implements RemoteDistributionPort {
   }
 
   async pushPack(remoteId: string, input: RemotePushRequest) {
-    assertRemoteDistributionPushAllowed({
-      remoteId,
-      packId: input.packId,
-      version: input.version,
-      bundleDir: input.bundleDir,
-    }, this.#deploymentPolicy)
+    assertRemoteDistributionPushAllowed({ remoteId }, this.#deploymentPolicy)
     const host = this.#requireRemoteHost()
     try {
       if (input.bundleDir !== undefined) {
@@ -310,12 +305,7 @@ export class RemoteDistributionService implements RemoteDistributionPort {
   }
 
   async pullPack(remoteId: string, input: RemotePullRequest): Promise<InstalledPackRecord> {
-    assertRemoteDistributionPullAllowed({
-      remoteId,
-      packId: input.packId,
-      version: input.version,
-      downloadMedia: input.downloadMedia,
-    }, this.#deploymentPolicy)
+    assertRemoteDistributionPullAllowed({ remoteId }, this.#deploymentPolicy)
     try {
       const installed = await this.#dataGovernance.packManager.installFromRemote({
         remoteId,

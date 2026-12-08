@@ -12,6 +12,7 @@ import {
   CAPABILITY_ACCESS_LEVELS,
   CAPABILITY_PORT_KEYS,
   CAPABILITY_PROVIDERS,
+  CONTRACT_MODULE_IDS,
   DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
   DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
   DEPLOYMENT_POLICY_KEYS,
@@ -58,28 +59,7 @@ import {
 } from '@clinmesh/contracts/runtime-assembly'
 import { z } from 'zod'
 
-export const clinMeshModuleIdSchema = z.enum([
-  'identity',
-  'hospital-catalog',
-  'data-governance',
-  'clinical-evidence',
-  'cds',
-  'diagnostics',
-  'pharmacy',
-  'billing',
-  'drg-cn',
-  'remote-distribution',
-  'outpatient',
-  'inpatient',
-  'case-simulation',
-  'agent-runtime',
-  'voice',
-  'fhir-interop',
-  'collaboration-canvas',
-  'imaging-viewer',
-  'lakehouse',
-  'agent-mirage',
-])
+export const clinMeshModuleIdSchema = z.enum(CONTRACT_MODULE_IDS)
 
 export type ClinMeshModuleId = z.infer<typeof clinMeshModuleIdSchema>
 
@@ -137,6 +117,7 @@ export {
   CAPABILITY_ACCESS_LEVELS,
   CAPABILITY_PORT_KEYS,
   CAPABILITY_PROVIDERS,
+  CONTRACT_MODULE_IDS,
   DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
   DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
   DEPLOYMENT_POLICY_KEYS,

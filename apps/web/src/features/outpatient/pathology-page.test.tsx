@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useImagingViewState } from './imaging-page.tsx'
 import { PathologyPage, type PathologyPageActions } from './pathology-page.tsx'
+import { PluginRegistryProvider } from '../../shell/plugin-registry.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
 // 切片引擎依赖真实 canvas，在浏览器合同测试中验证；这里用替身表达“切片已成功显示”。
@@ -140,8 +141,23 @@ function stubFetch(handler: (call: Call) => Response): Call[] {
 
 function renderPage(element: React.JSX.Element) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const rendered = render(<QueryClientProvider client={client}>{element}</QueryClientProvider>)
-  return { ...rendered, rerenderPage: (next: React.JSX.Element) => rendered.rerender(<QueryClientProvider client={client}>{next}</QueryClientProvider>) }
+  const rendered = render(
+    <QueryClientProvider client={client}>
+      <PluginRegistryProvider enabledModules={['imaging-viewer']}>
+        {element}
+      </PluginRegistryProvider>
+    </QueryClientProvider>,
+  )
+  return {
+    ...rendered,
+    rerenderPage: (next: React.JSX.Element) => rendered.rerender(
+      <QueryClientProvider client={client}>
+        <PluginRegistryProvider enabledModules={['imaging-viewer']}>
+          {next}
+        </PluginRegistryProvider>
+      </QueryClientProvider>,
+    ),
+  }
 }
 
 /** 像医生工作台一样由调用方持有阅片状态。 */

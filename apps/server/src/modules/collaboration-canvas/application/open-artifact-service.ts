@@ -1009,14 +1009,11 @@ export class OpenArtifactService {
     if (toolAction === 'export' || (toolAction === 'call' && callName.includes('export'))) {
       assertCollaborationCanvasExportAllowed({
         operation: 'tool.export',
-        sessionId: owner.sessionId,
         roleCode: owner.roleCode,
       }, this.#deploymentPolicy)
     } else {
       assertCollaborationCanvasWriteOutAllowed({
         operation: 'tool.call',
-        sessionId: owner.sessionId,
-        toolName,
         roleCode: owner.roleCode,
       }, this.#deploymentPolicy)
     }
@@ -1298,7 +1295,6 @@ export class OpenArtifactService {
   ): Promise<OpenArtifactOpenResponse> {
     assertCollaborationCanvasExportAllowed({
       operation: 'artifact.open',
-      artifactId: id,
       roleCode: options?.roleCode,
     }, this.#deploymentPolicy)
     const protocol = await loadProtocol()
@@ -1332,7 +1328,7 @@ export class OpenArtifactService {
     id: string,
     patch: UpdateOpenArtifactMetadataRequest,
   ): Promise<OpenArtifactSummary> {
-    assertCollaborationCanvasWriteOutAllowed({ operation: 'artifact.update-metadata', artifactId: id }, this.#deploymentPolicy)
+    assertCollaborationCanvasWriteOutAllowed({ operation: 'artifact.update-metadata' }, this.#deploymentPolicy)
     const protocol = await loadProtocol()
     await this.#ensureConnected(true)
     const updated = await this.#libraryJson(protocol.LIBRARY_ROUTES.update, libraryArtifactViewSchema, {
@@ -1347,7 +1343,7 @@ export class OpenArtifactService {
   }
 
   async deleteArtifact(id: string): Promise<{ deleted: true; id: string }> {
-    assertCollaborationCanvasWriteOutAllowed({ operation: 'artifact.delete', artifactId: id }, this.#deploymentPolicy)
+    assertCollaborationCanvasWriteOutAllowed({ operation: 'artifact.delete' }, this.#deploymentPolicy)
     const protocol = await loadProtocol()
     await this.#ensureConnected(true)
     await this.#libraryJson(protocol.LIBRARY_ROUTES.delete, libraryDeleteResponseSchema, {
@@ -1364,7 +1360,6 @@ export class OpenArtifactService {
   ): Promise<{ bytes: Uint8Array; contentType: string } | null> {
     assertCollaborationCanvasExportAllowed({
       operation: 'artifact.thumbnail',
-      artifactId: id,
       roleCode: options?.roleCode,
     }, this.#deploymentPolicy)
     if (!this.#config.enabled) return null
@@ -1570,7 +1565,6 @@ export class OpenArtifactService {
     const roleCode = typeof owner === 'string' ? undefined : owner.roleCode
     assertCollaborationCanvasWriteOutAllowed({
       operation: 'artifact.write-file',
-      sessionId,
       roleCode,
     }, this.#deploymentPolicy)
     await this.#syncTrackedRootsForOwner(owner)

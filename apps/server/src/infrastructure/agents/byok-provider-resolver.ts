@@ -51,7 +51,6 @@ import {
   type ModelUsageReservationBoundary,
 } from '@clinmesh/contracts/model-usage'
 import {
-  DeploymentPolicyError,
   type ActorContext,
   type DeploymentPolicyGuard,
   type ServerCredentialStorePort,
@@ -968,7 +967,6 @@ export class ClinMeshProviderRegistry {
         }
         this.#deploymentPolicy?.assertLlmEndpointAllowed({
           baseUrl: this.#serverDefault.baseUrl,
-          isRegisteredServerDefault: true,
         })
         return {
           internalProviderId: internalProviderIdFor(publicProvider),
@@ -1499,20 +1497,13 @@ export class ClinMeshProviderRegistry {
       }
       this.#deploymentPolicy?.assertLlmEndpointAllowed({
         baseUrl: this.#serverDefault.baseUrl,
-        isRegisteredServerDefault: true,
       })
       apiKey = this.#serverDefault.apiKey
       baseUrl = this.#serverDefault.baseUrl
     } else {
       apiKey = undefined
       baseUrl = requestedBaseUrl ?? defaultBaseUrlForProvider(liveProvider)
-      if (this.#deploymentPolicy !== undefined && !this.#deploymentPolicy.isLlmEndpointAllowed({ baseUrl })) {
-        throw new DeploymentPolicyError({
-          policyKey: 'external-llm',
-          worldMode: this.#deploymentPolicy.worldMode,
-          message: '调用院外大模型已被部署策略关闭，仅允许访问服务端登记的院内推理端点。',
-        })
-      }
+      this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl })
     }
 
     if (apiKey === undefined || apiKey.trim().length === 0) {

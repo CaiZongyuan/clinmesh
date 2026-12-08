@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
 import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
+import {
+  CAPABILITY_PORT_KEYS,
+  DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+  DEPLOYMENT_POLICY_KEYS,
+  type CapabilityMatrixResponse,
+} from '@clinmesh/contracts/runtime-assembly'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
@@ -10,7 +16,9 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { runtimeCapabilityQueryKeys } from '../../shell/runtime-capabilities.ts'
 import { AssistantComposer } from '../assistant/assistant-composer.tsx'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { ConsultationPage } from '../outpatient/consultation-page.tsx'
@@ -74,15 +82,48 @@ class MockSpeechSynthesisUtterance {
   }
 }
 
-function renderWithQuery(ui: React.ReactElement) {
+function buildAllowedCapabilities(): CapabilityMatrixResponse {
+  return {
+    items: CAPABILITY_PORT_KEYS.map(portKey => ({
+      portKey,
+      provider: 'internal',
+      accessLevel: 'full-internal',
+      readOnly: false,
+      sourceLabelZh: DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+    })),
+    plugins: [
+      { moduleId: 'drg-cn', enabled: true },
+      { moduleId: 'remote-distribution', enabled: false },
+      { moduleId: 'voice', enabled: true },
+      { moduleId: 'fhir-interop', enabled: true },
+      { moduleId: 'collaboration-canvas', enabled: false },
+      { moduleId: 'imaging-viewer', enabled: true },
+      { moduleId: 'lakehouse', enabled: false },
+      { moduleId: 'agent-mirage', enabled: false },
+    ],
+    deploymentPolicy: DEPLOYMENT_POLICY_KEYS.map(item => ({ item, allowed: true })),
+    launchSignature: 'disabled',
+  }
+}
+
+function createVoiceTestQueryClient() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  return render(
-    <QueryClientProvider client={queryClient}>
-      {ui}
-    </QueryClientProvider>,
-  )
+  queryClient.setQueryData(runtimeCapabilityQueryKeys.capabilities, buildAllowedCapabilities())
+  return queryClient
+}
+
+function renderWithQuery(ui: React.ReactElement) {
+  const queryClient = createVoiceTestQueryClient()
+  return {
+    ...render(
+      <QueryClientProvider client={queryClient}>
+        {ui}
+      </QueryClientProvider>,
+    ),
+    queryClient,
+  }
 }
 
 function buildConsultation(
@@ -126,6 +167,12 @@ beforeEach(() => {
 
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : input.toString()
+    if (url.includes('/api/assembly/v1/capabilities')) {
+      return new Response(JSON.stringify(buildAllowedCapabilities()), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
     if (url.includes('/api/voice/config')) {
       return new Response(JSON.stringify({
         sttProvider: 'web-speech',
@@ -230,7 +277,7 @@ describe('ConsultationPage voice bar & patient TTS playback', () => {
       '昨晚还有点发烧，大概三十八度二。',
       '2026-11-28T08:02:00Z',
     )
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const queryClient = createVoiceTestQueryClient()
     rerender(
       <QueryClientProvider client={queryClient}>
         <ConsultationPage
@@ -392,15 +439,10 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
         }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
       if (url.includes('/api/assembly/v1/capabilities')) {
-        return new Response(JSON.stringify({
-          items: [],
-          plugins: [],
-          deploymentPolicy: [
-            { item: 'cloud-and-browser-voice', allowed: true },
-            { item: 'byok-model-keys', allowed: true },
-          ],
-          launchSignature: 'disabled',
-        }), { status: 200, headers: { 'content-type': 'application/json' } })
+        return new Response(JSON.stringify(buildAllowedCapabilities()), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
       }
       return new Response(JSON.stringify({
         sttProvider: 'web-speech',
@@ -416,6 +458,15 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
     renderWithQuery(<VoiceSettingsCard locale="zh-CN" />)
     const tokenInput = screen.getByLabelText(/阿里云百炼 API Key/i)
     expect(tokenInput.hasAttribute('data-agent-secret')).toBe(true)
+    expect(tokenInput.hasAttribute('data-agent-hidden')).toBe(true)
+    expect(screen.getByTestId('voice-credential-form').hasAttribute('data-agent-hidden')).toBe(true)
+    const saveBtn = screen.getByTestId('voice-save-credential-btn')
+    expect(saveBtn.hasAttribute('data-agent-hidden')).toBe(true)
+    expect(saveBtn.hasAttribute('data-agent-confirm')).toBe(true)
+    const snapshot = createAgent().snapshot()
+    expect(
+      snapshot.some(entry => entry.label?.includes('加密保存到服务端') === true || entry.label?.includes('清除密钥') === true),
+    ).toBe(false)
 
     // Without token configured, preview falls back cleanly to browser Web Speech synthesis
     fireEvent.click(screen.getByTestId('voice-test-tts-btn'))
@@ -424,9 +475,12 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
     // Typing and submitting sends key to server credential store and never writes to localStorage
     fireEvent.change(tokenInput, { target: { value: 'sk-local-voice-test' } })
     expect(window.localStorage.getItem('clinmesh.voice-settings:v1') ?? '').not.toContain('sk-local-voice-test')
-    fireEvent.click(screen.getByTestId('voice-save-credential-btn'))
+    fireEvent.click(saveBtn)
     await waitFor(() => expect(savedBodies).toEqual([{ apiKey: 'sk-local-voice-test' }]))
     expect(await screen.findByText(/百炼 API Key 已加密写入服务端独立凭据文件/)).toBeTruthy()
+    const deleteBtn = await screen.findByTestId('voice-delete-credential-btn')
+    expect(deleteBtn.hasAttribute('data-agent-hidden')).toBe(true)
+    expect(deleteBtn.hasAttribute('data-agent-confirm')).toBe(true)
     expect(window.localStorage.getItem('clinmesh.voice-settings:v1') ?? '').not.toContain('sk-local-voice-test')
   })
 
@@ -630,7 +684,7 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
   })
 
   it('navigates voice settings error links via TanStack Router without full-page hard reload', async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const queryClient = createVoiceTestQueryClient()
     const rootRoute = createRootRoute({ component: Outlet })
     const homeRoute = createRoute({
       getParentRoute: () => rootRoute,

@@ -20,27 +20,7 @@ import { QueryClient, QueryClientContext, useQuery } from '@tanstack/react-query
 import { useContext } from 'react'
 import { apiGet, apiMutation } from './api-client.ts'
 import { purgeLegacyLlmCredentialsFromStorage } from './llm-settings-storage.ts'
-
-const VOICE_SETTINGS_STORAGE_KEY = 'clinmesh.voice-settings:v1'
-
-function purgeLegacyVoiceCredentialsInShell(storage: Storage | undefined): boolean {
-  if (storage === undefined) return false
-  try {
-    const raw = storage.getItem(VOICE_SETTINGS_STORAGE_KEY)
-    if (raw === null) return false
-    const parsed: unknown = JSON.parse(raw)
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false
-    const record = { ...(parsed as Record<string, unknown>) }
-    if (!('apiKey' in record || 'api_key' in record || 'token' in record)) return false
-    delete record.apiKey
-    delete record.api_key
-    delete record.token
-    storage.setItem(VOICE_SETTINGS_STORAGE_KEY, JSON.stringify(record))
-    return true
-  } catch {
-    return false
-  }
-}
+import { purgeLegacyVoiceCredentialsFromStorage } from './voice-settings-storage.ts'
 
 export const runtimeCapabilityQueryKeys = {
   capabilities: ['runtime', 'capabilities'] as const,
@@ -78,8 +58,8 @@ export function purgeLegacyBrowserCredentials(): { readonly cleaned: boolean } {
   if (typeof window === 'undefined') return { cleaned: false }
   const cleanedLocalLlm = purgeLegacyLlmCredentialsFromStorage(window.localStorage)
   const cleanedSessionLlm = purgeLegacyLlmCredentialsFromStorage(window.sessionStorage)
-  const cleanedLocalVoice = purgeLegacyVoiceCredentialsInShell(window.localStorage)
-  const cleanedSessionVoice = purgeLegacyVoiceCredentialsInShell(window.sessionStorage)
+  const cleanedLocalVoice = purgeLegacyVoiceCredentialsFromStorage(window.localStorage)
+  const cleanedSessionVoice = purgeLegacyVoiceCredentialsFromStorage(window.sessionStorage)
   const removedStandalone = purgeStandaloneLegacySecretKeys(window.localStorage)
     + purgeStandaloneLegacySecretKeys(window.sessionStorage)
   return {
@@ -114,9 +94,9 @@ export function isDeploymentPolicyAllowedInMatrix(
   matrix: CapabilityMatrixResponse | undefined,
   key: DeploymentPolicyKey,
 ): boolean {
-  if (matrix === undefined) return true
+  if (matrix === undefined) return false
   const entry = matrix.deploymentPolicy.find(item => item.item === key)
-  return entry?.allowed ?? true
+  return entry?.allowed ?? false
 }
 
 export function getServerCredentialsStatus(

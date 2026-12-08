@@ -1,7 +1,6 @@
 import type { Server as HttpServer } from 'node:http'
 import {
-  CredentialStoreError,
-  FatalModuleConfigurationError,
+  assertLiveModuleCredentialsReady,
   type DeploymentPolicyGuard,
   type ModuleDefinition,
   type ServerCredentialStorePort,
@@ -83,22 +82,14 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
       let closed = false
       return {
         start(startContext) {
-          const credentials = options.credentials ?? startContext.credentials
-          const policy = options.deploymentPolicy ?? startContext.deploymentPolicy
-          if (
-            startContext.worldMode === 'live'
-            && credentials !== undefined
-            && (policy?.isAllowed('cloud-and-browser-voice') === true || credentials.exists())
-          ) {
-            try {
-              credentials.assertReadyForDecryption('voice module')
-            } catch (error) {
-              if (error instanceof CredentialStoreError) {
-                throw new FatalModuleConfigurationError('voice', error.message, { cause: error })
-              }
-              throw error
-            }
-          }
+          assertLiveModuleCredentialsReady({
+            moduleId: 'voice',
+            featureName: 'voice module',
+            policyKey: 'cloud-and-browser-voice',
+            startContext,
+            credentials: options.credentials,
+            deploymentPolicy: options.deploymentPolicy,
+          })
         },
         healthCheck: () => {
           const config = boundVoice.getConfig()
@@ -139,6 +130,14 @@ export const voiceModule: ModuleDefinition = {
     }))
 
     return {
+      start(startContext) {
+        assertLiveModuleCredentialsReady({
+          moduleId: 'voice',
+          featureName: 'voice module',
+          policyKey: 'cloud-and-browser-voice',
+          startContext,
+        })
+      },
       healthCheck: () => {
         const config = voice.getConfig()
         return {

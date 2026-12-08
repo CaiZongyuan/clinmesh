@@ -383,6 +383,26 @@ function isBlockedSpecialHostname(rawHostname: string): boolean {
   return false
 }
 
+export type PrivateHostAllowlistMatcher = (url: URL) => boolean
+
+/**
+ * 将 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS` 白名单条目编译为统一的 URL 主机/IP/CIDR/端口匹配器，
+ * 供 SSRF 守卫与部署策略校验共用同一套精确匹配语义。
+ */
+export function createPrivateHostAllowlistMatcher(
+  entries: readonly string[],
+): PrivateHostAllowlistMatcher {
+  const rules = compileAllowlist(entries)
+  if (rules.length === 0) {
+    return () => false
+  }
+  return (url: URL) => {
+    const port = effectivePort(url)
+    const bareHost = stripIpv6Brackets(url.hostname)
+    return hostnameMatchesRules(bareHost, port, rules)
+  }
+}
+
 export interface ByokSsrfGuard {
   readonly assertSafeUrl: (rawUrl: string | URL) => URL
   readonly fetch: FetchFunction

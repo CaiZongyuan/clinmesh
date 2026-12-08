@@ -14,6 +14,7 @@ import {
 } from '../../../kernel/index.ts'
 import {
   apiErrorBody,
+  deploymentPolicyErrorResponse,
   invalidInputResponse,
   requestIdempotencyKey,
 } from '../../../http/http-helpers.ts'
@@ -27,17 +28,7 @@ function identityErrorResponse(context: Context, error: unknown) {
     return context.json(apiErrorBody(context, error.code, error.message), error.status)
   }
   if (error instanceof DeploymentPolicyError) {
-    const base = apiErrorBody(context, error.code, error.message)
-    return context.json({
-      ...base,
-      error: {
-        ...base.error,
-        details: {
-          policyKey: error.policyKey,
-          worldMode: error.worldMode,
-        },
-      },
-    }, error.status)
+    return deploymentPolicyErrorResponse(context, error)
   }
   if (
     error instanceof CommandConflictError

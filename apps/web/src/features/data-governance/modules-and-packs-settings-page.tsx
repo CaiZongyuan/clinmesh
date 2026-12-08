@@ -1,4 +1,4 @@
-import type { RoleCode, SessionContext } from '@clinmesh/contracts/his'
+import { roleCodeSchema, type RoleCode, type SessionContext } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import {
   AlertDialog,
@@ -43,6 +43,7 @@ import {
   resetScenario,
   sessionQueryKey,
 } from '../../shell/api-client.ts'
+import { getRuntimeCapabilities } from '../../shell/runtime-capabilities.ts'
 import {
   SettingsCard,
   SettingsScopeBadge,
@@ -56,7 +57,6 @@ import {
   getCatalogAssets,
   getDataPacks,
   getDeploymentPolicy,
-  getRuntimeCapabilitiesMatrix,
   requestAssemblyRestart,
   rollbackDataPack,
   switchDataPack,
@@ -268,15 +268,29 @@ const DEPLOYMENT_POLICY_ITEMS_META: readonly {
   },
 ]
 
-const EXPORT_OVERRIDE_ROLES: readonly { readonly code: RoleCode; readonly labelZh: string; readonly labelEn: string }[] = [
-  { code: 'administrator', labelZh: '管理员', labelEn: 'Administrator' },
-  { code: 'outpatient-doctor', labelZh: '门诊医生', labelEn: 'Outpatient Doctor' },
-  { code: 'inpatient-doctor', labelZh: '住院医生', labelEn: 'Inpatient Doctor' },
-  { code: 'ward-nurse', labelZh: '病区护士', labelEn: 'Ward Nurse' },
-  { code: 'medical-records', labelZh: '病案室', labelEn: 'Medical Records' },
-  { code: 'medical-insurance', labelZh: '医保办', labelEn: 'Medical Insurance' },
-  { code: 'pharmacist', labelZh: '药师', labelEn: 'Pharmacist' },
-]
+const EXPORT_OVERRIDE_ROLE_LABELS: Readonly<
+  Record<RoleCode, { readonly labelZh: string; readonly labelEn: string }>
+> = {
+  administrator: { labelZh: '管理员', labelEn: 'Administrator' },
+  cashier: { labelZh: '收费员', labelEn: 'Cashier' },
+  'outpatient-doctor': { labelZh: '门诊医生', labelEn: 'Outpatient Doctor' },
+  'inpatient-doctor': { labelZh: '住院医生', labelEn: 'Inpatient Doctor' },
+  'ward-nurse': { labelZh: '病区护士', labelEn: 'Ward Nurse' },
+  'medical-records': { labelZh: '病案室', labelEn: 'Medical Records' },
+  'medical-insurance': { labelZh: '医保办', labelEn: 'Medical Insurance' },
+  pharmacist: { labelZh: '药师', labelEn: 'Pharmacist' },
+  registrar: { labelZh: '挂号员', labelEn: 'Registrar' },
+  'triage-nurse': { labelZh: '分诊护士', labelEn: 'Triage Nurse' },
+}
+
+const EXPORT_OVERRIDE_ROLES: readonly {
+  readonly code: RoleCode
+  readonly labelZh: string
+  readonly labelEn: string
+}[] = roleCodeSchema.options.map(code => ({
+  code,
+  ...EXPORT_OVERRIDE_ROLE_LABELS[code],
+}))
 
 function sameDeploymentPolicy(left: DeploymentPolicy, right: DeploymentPolicy): boolean {
   const leftRoles = [...new Set(left.localFileExportAllowedRoles)].toSorted()
@@ -461,7 +475,7 @@ export function ModulesAndPacksSettingsPage({
 
   const capabilitiesQuery = useQuery({
     queryKey: dataGovernanceQueryKeys.capabilities,
-    queryFn: ({ signal }) => getRuntimeCapabilitiesMatrix(signal),
+    queryFn: ({ signal }) => getRuntimeCapabilities(signal),
     enabled: isAdmin,
     retry: false,
   })

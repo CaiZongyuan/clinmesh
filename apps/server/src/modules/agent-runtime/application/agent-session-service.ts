@@ -3934,23 +3934,27 @@ export class AgentSessionService {
 
     const lastModel = this.#lastTurnModelBySession.get(sessionId)
     let resolved: ResolvedTurnConfig | null = null
-    if (lastModel?.mode === 'mock') {
-      const wakeHeaders = new Headers()
-      wakeHeaders.set(LLM_RUNTIME_HEADERS.mode, 'mock')
-      wakeHeaders.set(LLM_RUNTIME_HEADERS.modelId, lastModel.modelId)
-      wakeHeaders.set(LLM_RUNTIME_HEADERS.reasoningEffort, lastModel.thinkingLevel)
-      wakeHeaders.set(LLM_RUNTIME_HEADERS.thinkingMode, lastModel.thinkingMode)
-      resolved = this.#providers.resolveTurnConfig('assistant', wakeHeaders)
-    } else if (lastModel?.mode === 'server') {
-      const wakeHeaders = new Headers()
-      if (lastModel.provider !== undefined) wakeHeaders.set(LLM_RUNTIME_HEADERS.provider, lastModel.provider)
-      if (lastModel.baseUrl !== undefined) wakeHeaders.set(LLM_RUNTIME_HEADERS.baseUrl, lastModel.baseUrl)
-      wakeHeaders.set(LLM_RUNTIME_HEADERS.modelId, lastModel.modelId)
-      wakeHeaders.set(LLM_RUNTIME_HEADERS.reasoningEffort, lastModel.thinkingLevel)
-      wakeHeaders.set(LLM_RUNTIME_HEADERS.thinkingMode, lastModel.thinkingMode)
-      resolved = this.#providers.resolveTurnConfig('assistant', wakeHeaders)
-    } else if (lastModel === undefined) {
-      resolved = this.#providers.resolveTurnConfig('assistant', new Headers())
+    try {
+      if (lastModel?.mode === 'mock') {
+        const wakeHeaders = new Headers()
+        wakeHeaders.set(LLM_RUNTIME_HEADERS.mode, 'mock')
+        wakeHeaders.set(LLM_RUNTIME_HEADERS.modelId, lastModel.modelId)
+        wakeHeaders.set(LLM_RUNTIME_HEADERS.reasoningEffort, lastModel.thinkingLevel)
+        wakeHeaders.set(LLM_RUNTIME_HEADERS.thinkingMode, lastModel.thinkingMode)
+        resolved = this.#providers.resolveTurnConfig('assistant', wakeHeaders, { actorId: meta.actorId })
+      } else if (lastModel?.mode === 'server') {
+        const wakeHeaders = new Headers()
+        if (lastModel.provider !== undefined) wakeHeaders.set(LLM_RUNTIME_HEADERS.provider, lastModel.provider)
+        if (lastModel.baseUrl !== undefined) wakeHeaders.set(LLM_RUNTIME_HEADERS.baseUrl, lastModel.baseUrl)
+        wakeHeaders.set(LLM_RUNTIME_HEADERS.modelId, lastModel.modelId)
+        wakeHeaders.set(LLM_RUNTIME_HEADERS.reasoningEffort, lastModel.thinkingLevel)
+        wakeHeaders.set(LLM_RUNTIME_HEADERS.thinkingMode, lastModel.thinkingMode)
+        resolved = this.#providers.resolveTurnConfig('assistant', wakeHeaders, { actorId: meta.actorId })
+      } else if (lastModel === undefined) {
+        resolved = this.#providers.resolveTurnConfig('assistant', new Headers(), { actorId: meta.actorId })
+      }
+    } catch {
+      return 'failed'
     }
 
     if (resolved !== null) {

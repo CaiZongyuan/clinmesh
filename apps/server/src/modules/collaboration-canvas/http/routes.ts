@@ -8,7 +8,7 @@ import {
 import { Hono, type Context } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { z } from 'zod'
-import { apiErrorBody, invalidInputResponse } from '../../../http/http-helpers.ts'
+import { apiErrorBody, deploymentPolicyErrorResponse, invalidInputResponse } from '../../../http/http-helpers.ts'
 import {
   DeploymentPolicyError,
   type DeploymentPolicyGuard,
@@ -40,18 +40,7 @@ function collaborationCanvasErrorResponse(
     return context.json(apiErrorBody(context, error.code, error.message), error.status)
   }
   if (error instanceof DeploymentPolicyError) {
-    const base = apiErrorBody(context, error.code, error.message)
-    return context.json({
-      ...base,
-      error: {
-        ...base.error,
-        details: {
-          policyKey: error.policyKey,
-          worldMode: error.worldMode,
-          ...(error.roleCode === undefined ? {} : { roleCode: error.roleCode }),
-        },
-      },
-    }, error.status)
+    return deploymentPolicyErrorResponse(context, error)
   }
   if (error instanceof AgentSessionError) {
     return context.json(apiErrorBody(context, error.code, error.message), error.status)
@@ -224,7 +213,6 @@ export function createCollaborationCanvasRouter(deps: CollaborationCanvasRouterD
       const id = openArtifactIdParamSchema.parse(context.req.param('id'))
       assertCollaborationCanvasExportAllowed({
         operation: 'artifact.open',
-        artifactId: id,
         roleCode: actor.roleCode,
       }, deploymentPolicy)
       await assertArtifactOwned(actor, id, { startIfStopped: true })
@@ -243,7 +231,6 @@ export function createCollaborationCanvasRouter(deps: CollaborationCanvasRouterD
       const patch = updateOpenArtifactMetadataRequestSchema.parse(await context.req.json())
       assertCollaborationCanvasWriteOutAllowed({
         operation: 'artifact.update-metadata',
-        artifactId: id,
         roleCode: actor.roleCode,
       }, deploymentPolicy)
       await assertArtifactOwned(actor, id, { startIfStopped: true })
@@ -262,7 +249,6 @@ export function createCollaborationCanvasRouter(deps: CollaborationCanvasRouterD
       const id = openArtifactIdParamSchema.parse(context.req.param('id'))
       assertCollaborationCanvasWriteOutAllowed({
         operation: 'artifact.delete',
-        artifactId: id,
         roleCode: actor.roleCode,
       }, deploymentPolicy)
       await assertArtifactOwned(actor, id, { startIfStopped: true })
@@ -279,7 +265,6 @@ export function createCollaborationCanvasRouter(deps: CollaborationCanvasRouterD
       const version = context.req.query('v')
       assertCollaborationCanvasExportAllowed({
         operation: 'artifact.thumbnail',
-        artifactId: id,
         roleCode: actor.roleCode,
       }, deploymentPolicy)
       await assertArtifactOwned(actor, id, { startIfStopped: false })

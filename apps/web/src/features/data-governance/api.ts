@@ -1,9 +1,9 @@
 import { apiGet, apiMutation } from '../../shell/api-client.ts'
+import { runtimeCapabilityQueryKeys } from '../../shell/runtime-capabilities.ts'
 import {
   assemblyProfileUpdateResultSchema,
   assemblyProfileViewSchema,
   assemblyRestartResultSchema,
-  capabilityMatrixResponseSchema,
   catalogAssetsResponseSchema,
   catalogSyncResponseSchema,
   deploymentPolicyResponseSchema,
@@ -23,7 +23,6 @@ import {
   type AssemblyProfileUpdateResult,
   type AssemblyProfileView,
   type AssemblyRestartResult,
-  type CapabilityMatrixResponse,
   type CatalogAssetRecord,
   type ClinMeshModuleId,
   type DeploymentPolicyResponse,
@@ -44,7 +43,7 @@ export const dataGovernanceQueryKeys = {
   all: ['data-governance'] as const,
   assemblyProfile: ['data-governance', 'assembly-profile'] as const,
   deploymentPolicy: ['data-governance', 'deployment-policy'] as const,
-  capabilities: ['runtime', 'capabilities'] as const,
+  capabilities: runtimeCapabilityQueryKeys.capabilities,
   packs: (scope?: string) => ['data-governance', 'packs', scope ?? 'all'] as const,
   catalogAssets: ['data-governance', 'catalog-assets'] as const,
   remotes: ['data-governance', 'remotes'] as const,
@@ -72,10 +71,6 @@ export function updateDeploymentPolicy(
       idempotencyKey,
     },
   )
-}
-
-export function getRuntimeCapabilitiesMatrix(signal?: AbortSignal): Promise<CapabilityMatrixResponse> {
-  return apiGet('/api/assembly/v1/capabilities', capabilityMatrixResponseSchema, signal)
 }
 
 export function updateAssemblyProfile(input: {

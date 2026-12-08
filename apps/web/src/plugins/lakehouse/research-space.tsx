@@ -161,9 +161,7 @@ export function ResearchSpace({
     if (searchPending || rowsToExport.length === 0) return
     try {
       assertClinicalResearchCsvExportAllowed({
-        workspaceId: session.actor.workspaceId,
         roleCode: session.actor.roleCode,
-        rowCount: rowsToExport.length,
         capabilities: capabilitiesQuery.data,
       })
     } catch (error) {

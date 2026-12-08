@@ -11,6 +11,12 @@ import type {
   SyntheticPatientProfile,
 } from '@clinmesh/contracts/scenario'
 import { encounterCompletionItemCodeSchema } from '@clinmesh/contracts/his'
+import {
+  CAPABILITY_PORT_KEYS,
+  DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+  DEPLOYMENT_POLICY_KEYS,
+  type CapabilityMatrixResponse,
+} from '@clinmesh/contracts/runtime-assembly'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, vi } from 'vitest'
 
@@ -344,8 +350,39 @@ export const prerequisiteSatisfiedOutpatientSlice = {
   },
 }
 
+const defaultSandboxCapabilities: CapabilityMatrixResponse = {
+  items: CAPABILITY_PORT_KEYS.map(portKey => ({
+    portKey,
+    provider: 'internal',
+    accessLevel: 'full-internal',
+    readOnly: false,
+    sourceLabelZh: DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+  })),
+  plugins: [
+    { moduleId: 'drg-cn', enabled: true },
+    { moduleId: 'remote-distribution', enabled: false },
+    { moduleId: 'voice', enabled: true },
+    { moduleId: 'fhir-interop', enabled: true },
+    { moduleId: 'collaboration-canvas', enabled: false },
+    { moduleId: 'imaging-viewer', enabled: true },
+    { moduleId: 'lakehouse', enabled: false },
+    { moduleId: 'agent-mirage', enabled: false },
+  ],
+  deploymentPolicy: DEPLOYMENT_POLICY_KEYS.map(item => ({ item, allowed: true })),
+  launchSignature: 'disabled',
+}
+
 export function documentQualityFetch(implementation: typeof fetch) {
-  return vi.fn(implementation)
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const pathname = new URL(
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+      'http://localhost',
+    ).pathname
+    if (pathname === '/api/assembly/v1/capabilities') {
+      return Response.json(defaultSandboxCapabilities)
+    }
+    return implementation(input, init)
+  })
 }
 
 export function createMediaQueryList(media: string): MediaQueryList {

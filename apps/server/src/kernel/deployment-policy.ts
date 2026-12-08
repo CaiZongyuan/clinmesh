@@ -9,8 +9,10 @@ import {
   type DeploymentPolicyKey,
   type WorldMode,
 } from '@clinmesh/contracts/runtime-assembly'
-import { isIP } from 'node:net'
-import { isPrivateOrNonPublicIp } from '../infrastructure/agents/byok-ssrf-guard.ts'
+import {
+  createPrivateHostAllowlistMatcher,
+  type PrivateHostAllowlistMatcher,
+} from '../infrastructure/agents/byok-ssrf-guard.ts'
 import { createPortToken } from './unit-of-work.ts'
 
 declare const __CLINMESH_PRODUCTION_BUILD__: boolean | undefined
@@ -87,20 +89,29 @@ export function assertDeploymentPolicyAllowed(
   })
 }
 
-function normalizeBaseUrl(rawUrl: string): { readonly origin: string; readonly path: string; readonly host: string } | null {
+function parseHttpBaseUrl(rawUrl: string): URL | null {
   try {
     const parsed = new URL(rawUrl.trim())
-    const path = parsed.pathname.replace(/\/+$/, '')
-    const host = parsed.hostname.startsWith('[') && parsed.hostname.endsWith(']')
-      ? parsed.hostname.slice(1, -1).toLowerCase()
-      : parsed.hostname.toLowerCase()
-    return {
-      origin: parsed.origin.toLowerCase(),
-      path,
-      host,
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null
     }
+    return parsed
   } catch {
     return null
+  }
+}
+
+function normalizeBaseUrl(rawUrl: string): { readonly origin: string; readonly path: string; readonly host: string } | null {
+  const parsed = parseHttpBaseUrl(rawUrl)
+  if (parsed === null) return null
+  const path = parsed.pathname.replace(/\/+$/, '')
+  const host = parsed.hostname.startsWith('[') && parsed.hostname.endsWith(']')
+    ? parsed.hostname.slice(1, -1).toLowerCase()
+    : parsed.hostname.toLowerCase()
+  return {
+    origin: parsed.origin.toLowerCase(),
+    path,
+    host,
   }
 }
 
@@ -114,18 +125,11 @@ function isSameEndpointBase(candidate: string, registered: string): boolean {
   return left.path.startsWith(`${right.path}/`)
 }
 
-function isPrivateOrInternalHost(hostname: string): boolean {
+function isLoopbackHost(hostname: string): boolean {
   const bare = hostname.startsWith('[') && hostname.endsWith(']')
     ? hostname.slice(1, -1).toLowerCase()
     : hostname.toLowerCase().replace(/\.$/, '')
-  if (isIP(bare) !== 0) {
-    return isPrivateOrNonPublicIp(bare)
-  }
-  return bare === 'localhost'
-    || bare === 'localhost.localdomain'
-    || bare.endsWith('.localhost')
-    || bare.endsWith('.local')
-    || bare.endsWith('.internal')
+  return bare === 'localhost' || bare === '127.0.0.1' || bare === '::1'
 }
 
 export function parseOnPremLlmEndpointsEnv(raw: string | undefined): string[] {
@@ -138,7 +142,6 @@ export function parseOnPremLlmEndpointsEnv(raw: string | undefined): string[] {
 
 export interface LlmEndpointPolicyInput {
   readonly baseUrl: string
-  readonly isRegisteredServerDefault?: boolean | undefined
 }
 
 export interface DeploymentPolicyGuard {
@@ -160,7 +163,6 @@ export interface DeploymentPolicyServiceOptions {
   readonly worldMode: WorldMode
   readonly initialPolicy?: DeploymentPolicy | undefined
   readonly isDevelopmentMode?: boolean | undefined
-  readonly serverDefaultLlmBaseUrl?: string | undefined
   readonly onPremLlmEndpoints?: readonly string[] | undefined
   readonly allowPrivateHosts?: readonly string[] | undefined
 }
@@ -173,19 +175,17 @@ export interface DeploymentPolicyServiceOptions {
 export class DeploymentPolicyService implements MutableDeploymentPolicyGuard {
   readonly worldMode: WorldMode
   readonly isDevelopmentMode: boolean
-  readonly #serverDefaultLlmBaseUrl: string | undefined
   readonly #onPremLlmEndpoints: readonly string[]
-  readonly #hasPrivateHostAllowlist: boolean
+  readonly #privateHostMatcher: PrivateHostAllowlistMatcher
   #policy: DeploymentPolicy
 
   constructor(options: DeploymentPolicyServiceOptions) {
     this.worldMode = options.worldMode
     this.isDevelopmentMode = options.isDevelopmentMode ?? isServerDevelopmentMode()
-    this.#serverDefaultLlmBaseUrl = options.serverDefaultLlmBaseUrl?.trim() || undefined
     this.#onPremLlmEndpoints = (options.onPremLlmEndpoints ?? [])
       .map(entry => entry.trim())
       .filter(entry => entry.length > 0)
-    this.#hasPrivateHostAllowlist = (options.allowPrivateHosts ?? []).length > 0
+    this.#privateHostMatcher = createPrivateHostAllowlistMatcher(options.allowPrivateHosts ?? [])
     this.#policy = resolveDeploymentPolicy(options.initialPolicy, options.worldMode, {
       isDevelopmentMode: this.isDevelopmentMode,
     })
@@ -220,23 +220,18 @@ export class DeploymentPolicyService implements MutableDeploymentPolicyGuard {
       return true
     }
     const candidate = input.baseUrl.trim()
-    if (candidate.length === 0) return false
+    const parsed = parseHttpBaseUrl(candidate)
+    if (parsed === null) return false
 
     if (this.#onPremLlmEndpoints.some(registered => isSameEndpointBase(candidate, registered))) {
       return true
     }
 
-    if (
-      this.#serverDefaultLlmBaseUrl !== undefined
-      && isSameEndpointBase(candidate, this.#serverDefaultLlmBaseUrl)
-    ) {
-      const parsed = normalizeBaseUrl(candidate)
-      if (parsed !== null && (isPrivateOrInternalHost(parsed.host) || this.#hasPrivateHostAllowlist)) {
-        return true
-      }
+    if (isLoopbackHost(parsed.hostname)) {
+      return true
     }
 
-    return false
+    return this.#privateHostMatcher(parsed)
   }
 
   assertLlmEndpointAllowed(input: LlmEndpointPolicyInput): void {

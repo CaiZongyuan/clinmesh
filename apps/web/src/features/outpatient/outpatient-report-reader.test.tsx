@@ -6,6 +6,7 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { getDoctorCase, signOut } from '../../shell/api-client.ts'
+import { PluginRegistryProvider } from '../../shell/plugin-registry.tsx'
 import { OutpatientReportReader } from './outpatient-report-reader.tsx'
 
 vi.setConfig({ testTimeout: 15_000 })
@@ -80,7 +81,16 @@ function Harness({ boundSession = session, locale = 'zh-CN' as 'zh-CN' | 'en-US'
 }
 function mount(boundSession = session, locale: 'zh-CN' | 'en-US' = 'zh-CN') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  return { ...render(<QueryClientProvider client={client}><Harness boundSession={boundSession} locale={locale} /></QueryClientProvider>), client }
+  return {
+    ...render(
+      <QueryClientProvider client={client}>
+        <PluginRegistryProvider enabledModules={['imaging-viewer']}>
+          <Harness boundSession={boundSession} locale={locale} />
+        </PluginRegistryProvider>
+      </QueryClientProvider>,
+    ),
+    client,
+  }
 }
 async function readAndSelect(user: ReturnType<typeof userEvent.setup>, indices = [1, 2, 3]) {
   for (const n of indices) {

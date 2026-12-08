@@ -7,16 +7,10 @@ import type { DeploymentPolicyGuard } from '../../../kernel/index.ts'
 
 export interface RemoteDistributionPushContext {
   readonly remoteId: string
-  readonly packId?: string | undefined
-  readonly version?: string | undefined
-  readonly bundleDir?: string | undefined
 }
 
 export interface RemoteDistributionPullContext {
   readonly remoteId: string
-  readonly packId: string
-  readonly version: string
-  readonly downloadMedia?: boolean | undefined
 }
 
 /**

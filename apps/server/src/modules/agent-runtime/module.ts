@@ -15,11 +15,10 @@ import {
 } from '../../infrastructure/sqlite/database.ts'
 import { OutboxRepository } from '../../infrastructure/sqlite/outbox-repository.ts'
 import {
-  CredentialStoreError,
   DEFAULT_AI_TIMEOUT_MS,
-  FatalModuleConfigurationError,
   KERNEL_MODEL_EXECUTION_PORT,
   ModuleDisabledError,
+  assertLiveModuleCredentialsReady,
   computeRecommendationTimeoutMs,
   createAttachablePort,
   createDisabledPortProxy,
@@ -270,7 +269,6 @@ export function createAgentRuntimeModule(
                     assertEndpointAllowed: () => {
                       deploymentPolicy.assertLlmEndpointAllowed({
                         baseUrl: options.ai!.baseUrl,
-                        isRegisteredServerDefault: true,
                       })
                     },
                   }),
@@ -559,22 +557,14 @@ export function createAgentRuntimeModule(
           telemetryRef = linkContext.ports.tryResolve(AGENT_OUTPUT_TELEMETRY_PORT)
         },
         start(startContext) {
-          const activeCredentials = options.credentials ?? startContext.credentials
-          const activePolicy = options.deploymentPolicy ?? startContext.deploymentPolicy
-          if (
-            startContext.worldMode === 'live'
-            && activeCredentials !== undefined
-            && (activePolicy?.isAllowed('byok-model-keys') === true || activeCredentials.exists())
-          ) {
-            try {
-              activeCredentials.assertReadyForDecryption('agent-runtime module')
-            } catch (error) {
-              if (error instanceof CredentialStoreError) {
-                throw new FatalModuleConfigurationError('agent-runtime', error.message, { cause: error })
-              }
-              throw error
-            }
-          }
+          assertLiveModuleCredentialsReady({
+            moduleId: 'agent-runtime',
+            featureName: 'agent-runtime module',
+            policyKey: 'byok-model-keys',
+            startContext,
+            credentials: options.credentials,
+            deploymentPolicy: options.deploymentPolicy,
+          })
         },
         stop() {
           generationAbort.abort()

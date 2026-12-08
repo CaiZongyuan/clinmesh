@@ -4,7 +4,14 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import userEvent from '@testing-library/user-event'
 import { WIDGET_RUNTIME_VERSION } from '@clinmesh/contracts/artifacts'
 import type { SessionContext } from '@clinmesh/contracts/his'
+import {
+  CAPABILITY_PORT_KEYS,
+  DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+  DEPLOYMENT_POLICY_KEYS,
+  type CapabilityMatrixResponse,
+} from '@clinmesh/contracts/runtime-assembly'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { runtimeCapabilityQueryKeys } from '../../shell/runtime-capabilities.ts'
 import {
   buildOfflineStandaloneHtml,
   sanitizeSvgForStandaloneExport,
@@ -40,10 +47,35 @@ afterEach(() => {
   resetInlineWidgetFramePoolForTest()
 })
 
+function buildAllowedCapabilities(): CapabilityMatrixResponse {
+  return {
+    items: CAPABILITY_PORT_KEYS.map(portKey => ({
+      portKey,
+      provider: 'internal',
+      accessLevel: 'full-internal',
+      readOnly: false,
+      sourceLabelZh: DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+    })),
+    plugins: [
+      { moduleId: 'drg-cn', enabled: true },
+      { moduleId: 'remote-distribution', enabled: false },
+      { moduleId: 'voice', enabled: true },
+      { moduleId: 'fhir-interop', enabled: true },
+      { moduleId: 'collaboration-canvas', enabled: true },
+      { moduleId: 'imaging-viewer', enabled: true },
+      { moduleId: 'lakehouse', enabled: false },
+      { moduleId: 'agent-mirage', enabled: false },
+    ],
+    deploymentPolicy: DEPLOYMENT_POLICY_KEYS.map(item => ({ item, allowed: true })),
+    launchSignature: 'disabled',
+  }
+}
+
 function renderWithQuery(ui: React.ReactElement) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
+  queryClient.setQueryData(runtimeCapabilityQueryKeys.capabilities, buildAllowedCapabilities())
   return render(
     <QueryClientProvider client={queryClient}>
       {ui}
@@ -641,7 +673,7 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
     // OpenArtifactCard click callback in chat
     const user = userEvent.setup()
     const onOpen = vi.fn()
-    render(
+    renderWithQuery(
       <OpenArtifactCard
         block={{
           type: 'open-artifact',
@@ -687,6 +719,12 @@ describe('Slice B frontend: runtime protocol, LRU pool, offline export, widgets,
 
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost')
+      if (url.pathname === '/api/assembly/v1/capabilities') {
+        return new Response(JSON.stringify(buildAllowedCapabilities()), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
       if (url.pathname === '/api/open-artifact/status') {
         return new Response(JSON.stringify(makeStatus()), { status: 200, headers: { 'content-type': 'application/json' } })
       }

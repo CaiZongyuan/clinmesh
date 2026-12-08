@@ -8,12 +8,14 @@ import { apiErrorBody } from '../http/http-helpers.ts'
 import type { BusinessClock } from './business-clock.ts'
 import { registerUnconnectedCapabilityPortDefaults } from './capability-ports.ts'
 import {
+  CredentialStoreError,
   SERVER_CREDENTIAL_STORE_PORT,
   type ServerCredentialStorePort,
 } from './credential-store.ts'
 import {
   DEPLOYMENT_POLICY_PORT,
   DeploymentPolicyService,
+  type DeploymentPolicyGuard,
   type MutableDeploymentPolicyGuard,
 } from './deployment-policy.ts'
 import {
@@ -57,6 +59,7 @@ import {
   type BootRollbackRecord,
   type CapabilityBindings,
   type CapabilityScope,
+  type DeploymentPolicyKey,
   type PaymentGatePolicy,
   type RuntimeAssemblyProfile,
   type RuntimeAssemblyProfileV1,
@@ -2328,5 +2331,38 @@ export class ModuleHost {
     if (errors.length > 1) {
       throw new AggregateError(errors, `ModuleHost shutdown encountered ${errors.length} errors`)
     }
+  }
+}
+
+export interface LiveModuleCredentialReadinessOptions {
+  readonly moduleId: ClinMeshModuleId
+  readonly featureName: string
+  readonly policyKey: DeploymentPolicyKey
+  readonly startContext: ModuleStartContext
+  readonly credentials?: ServerCredentialStorePort | undefined
+  readonly deploymentPolicy?: DeploymentPolicyGuard | undefined
+}
+
+/**
+ * `live` 模式下需解密服务端凭据的模块启动前守卫：对应策略已启用或凭据文件已存在时，
+ * 验证主密钥已配置且可解密全部条目，否则抛出 `FatalModuleConfigurationError` 阻断启动。
+ */
+export function assertLiveModuleCredentialsReady(options: LiveModuleCredentialReadinessOptions): void {
+  const credentials = options.credentials ?? options.startContext.credentials
+  const policy = options.deploymentPolicy ?? options.startContext.deploymentPolicy
+  if (
+    options.startContext.worldMode !== 'live'
+    || credentials === undefined
+    || (policy?.isAllowed(options.policyKey) !== true && !credentials.exists())
+  ) {
+    return
+  }
+  try {
+    credentials.assertReadyForDecryption(options.featureName)
+  } catch (error) {
+    if (error instanceof CredentialStoreError) {
+      throw new FatalModuleConfigurationError(options.moduleId, error.message, { cause: error })
+    }
+    throw error
   }
 }

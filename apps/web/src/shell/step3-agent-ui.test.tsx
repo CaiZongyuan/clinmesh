@@ -11,6 +11,12 @@ import type {
 } from '@clinmesh/contracts/agent-sessions'
 import { LLM_RUNTIME_HEADERS } from '@clinmesh/contracts/agent-sessions'
 import type { SessionContext } from '@clinmesh/contracts/his'
+import {
+  CAPABILITY_PORT_KEYS,
+  DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+  DEPLOYMENT_POLICY_KEYS,
+  type CapabilityMatrixResponse,
+} from '@clinmesh/contracts/runtime-assembly'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -37,6 +43,30 @@ declare global {
 }
 
 const agent = createAgent()
+
+function buildAllowedCapabilities(): CapabilityMatrixResponse {
+  return {
+    items: CAPABILITY_PORT_KEYS.map(portKey => ({
+      portKey,
+      provider: 'internal',
+      accessLevel: 'full-internal',
+      readOnly: false,
+      sourceLabelZh: DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+    })),
+    plugins: [
+      { moduleId: 'drg-cn', enabled: true },
+      { moduleId: 'remote-distribution', enabled: false },
+      { moduleId: 'voice', enabled: true },
+      { moduleId: 'fhir-interop', enabled: true },
+      { moduleId: 'collaboration-canvas', enabled: false },
+      { moduleId: 'imaging-viewer', enabled: true },
+      { moduleId: 'lakehouse', enabled: false },
+      { moduleId: 'agent-mirage', enabled: false },
+    ],
+    deploymentPolicy: DEPLOYMENT_POLICY_KEYS.map(item => ({ item, allowed: true })),
+    launchSignature: 'disabled',
+  }
+}
 
 function createTestQueryClient() {
   return new QueryClient({
@@ -310,21 +340,7 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
         })
       }
       if (url.pathname === '/api/assembly/v1/capabilities') {
-        return Response.json({
-          items: [],
-          plugins: [],
-          deploymentPolicy: [
-            { item: 'external-llm', allowed: true },
-            { item: 'cloud-and-browser-voice', allowed: true },
-            { item: 'remote-distribution', allowed: true },
-            { item: 'local-file-export', allowed: true },
-            { item: 'plugin-write-business-db', allowed: true },
-            { item: 'byok-model-keys', allowed: true },
-            { item: 'local-cli-credentials', allowed: true },
-            { item: 'external-agent-grants', allowed: true },
-          ],
-          launchSignature: 'disabled',
-        })
+        return Response.json(buildAllowedCapabilities())
       }
       if (url.pathname === '/api/settings/v1/credentials') {
         return Response.json({
@@ -787,6 +803,9 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
           query: '血常规',
           matches: [{ session: sessionDetail.session, snippet: '建议复查血常规', matchedIn: 'message' }],
         })
+      }
+      if (url.pathname === '/api/assembly/v1/capabilities') {
+        return Response.json(buildAllowedCapabilities())
       }
       if (url.pathname === '/api/agents/sessions/asess-2/export') {
         return Response.json({

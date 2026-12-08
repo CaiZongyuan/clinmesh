@@ -798,10 +798,6 @@ export async function createClinMeshRuntime(
             )
           : defaultSeedModules
 
-    const activeCapabilityScope: CapabilityScope = sliceMode
-      ? (sliceAssembly!.capabilityScope ?? 'specialist-lite')
-      : (preBootProfile?.capabilityScope ?? 'full-hospital')
-
     const effectivePaymentGatePolicy = sliceAssembly?.paymentGatePolicy ?? preBootProfile?.paymentGatePolicy
     const effectiveCapabilityBindings: CapabilityBindings | undefined =
       sliceAssembly?.capabilityBindings !== undefined
@@ -842,7 +838,6 @@ export async function createClinMeshRuntime(
       worldMode: configuredWorldMode,
       isDevelopmentMode: runtimeDevelopmentMode,
       initialPolicy: effectiveInitialDeploymentPolicy,
-      ...(options.ai?.baseUrl === undefined ? {} : { serverDefaultLlmBaseUrl: options.ai.baseUrl }),
       ...(options.onPremLlmEndpoints === undefined ? {} : { onPremLlmEndpoints: options.onPremLlmEndpoints }),
       ...(options.llmAllowPrivateHosts === undefined ? {} : { allowPrivateHosts: options.llmAllowPrivateHosts }),
     })

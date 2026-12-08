@@ -19,12 +19,10 @@ export const WEB_PLUGIN_IDS = [
 export type WebPluginId = (typeof WEB_PLUGIN_IDS)[number]
 
 /**
- * Default enabled plugin set matching `sandbox × full-hospital` preset when
- * runtime assembly metadata has not yet been fetched (or in isolated tests).
+ * Fail-closed empty default plugin set before runtime `bootedModules` resolves,
+ * ensuring disabled plugins (including `imaging-viewer`) never load on first paint.
  */
-export const DEFAULT_WEB_ENABLED_PLUGINS: readonly WebPluginId[] = [
-  'imaging-viewer',
-] as const
+export const DEFAULT_WEB_ENABLED_PLUGINS: readonly WebPluginId[] = [] as const
 
 /** 阅片器的像素来源：一次检查的读取描述，加上读取一个像素块的函数。 */
 export interface ImagingViewerSource {

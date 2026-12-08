@@ -141,6 +141,9 @@ describe('ResearchSpace role visibility, empty analysis guard, and search deboun
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/api/assembly/v1/capabilities')) {
+        return Response.json(buildCapabilityMatrix())
+      }
       if (url.includes('/api/his/v1/workspace/clock')) {
         return new Response(JSON.stringify({
           mode: 'virtual',
@@ -243,18 +246,18 @@ describe('ResearchSpace role visibility, empty analysis guard, and search deboun
     const blockedMatrix = buildCapabilityMatrix({ 'local-file-export': false })
     const allowedMatrix = buildCapabilityMatrix({ 'local-file-export': true })
 
-    // 1. Direct egress helper throws deterministic error when closed and succeeds when allowed
+    // 1. Direct egress helper throws deterministic error when closed or matrix is unavailable, and succeeds when allowed
     expect(() => assertClinicalResearchCsvExportAllowed({
-      workspaceId: 'ws-demo',
       roleCode: 'cashier',
-      rowCount: 1,
+      capabilities: undefined,
+    })).toThrowError(ClinicalResearchExportPolicyError)
+    expect(() => assertClinicalResearchCsvExportAllowed({
+      roleCode: 'cashier',
       capabilities: blockedMatrix,
     })).toThrowError(ClinicalResearchExportPolicyError)
     try {
       assertClinicalResearchCsvExportAllowed({
-        workspaceId: 'ws-demo',
         roleCode: 'cashier',
-        rowCount: 1,
         capabilities: blockedMatrix,
       })
     } catch (error) {
@@ -265,9 +268,7 @@ describe('ResearchSpace role visibility, empty analysis guard, and search deboun
     }
 
     expect(() => assertClinicalResearchCsvExportAllowed({
-      workspaceId: 'ws-demo',
       roleCode: 'outpatient-doctor',
-      rowCount: 1,
       capabilities: allowedMatrix,
     })).not.toThrow()
 

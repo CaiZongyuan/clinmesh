@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { PluginRegistryProvider } from '../../shell/plugin-registry.tsx'
 import { ImagingCoveragePanel, PatientImagingPreparation } from './imaging-preparation.tsx'
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
@@ -57,7 +58,13 @@ function commandResponse(data: unknown) {
 
 function renderWithQueries(element: React.JSX.Element) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<QueryClientProvider client={client}>{element}</QueryClientProvider>)
+  return render(
+    <QueryClientProvider client={client}>
+      <PluginRegistryProvider enabledModules={['imaging-viewer']}>
+        {element}
+      </PluginRegistryProvider>
+    </QueryClientProvider>,
+  )
 }
 
 describe('administrator imaging preparation panels', () => {

@@ -141,6 +141,108 @@ describe('W2-8 deployment policy, encrypted credential store, master key rotatio
     }
   })
 
+  it('enforces exact allowPrivateHosts, CIDR, host:port, and loopback matching when externalLlm is false without allowing public endpoints', async () => {
+    const exactHostGuard = new DeploymentPolicyService({
+      worldMode: 'live',
+      isDevelopmentMode: false,
+      allowPrivateHosts: ['10.10.0.5'],
+    })
+
+    // Whitelisted private IP is allowed; public cloud LLM and non-whitelisted private/metadata IPs are rejected
+    expect(exactHostGuard.isLlmEndpointAllowed({ baseUrl: 'http://10.10.0.5:8000/v1' })).toBe(true)
+    expect(() => exactHostGuard.assertLlmEndpointAllowed({ baseUrl: 'http://10.10.0.5:8000/v1' })).not.toThrow()
+
+    expect(exactHostGuard.isLlmEndpointAllowed({ baseUrl: 'https://api.openai.com/v1' })).toBe(false)
+    expect(() => exactHostGuard.assertLlmEndpointAllowed({ baseUrl: 'https://api.openai.com/v1' })).toThrowError(DeploymentPolicyError)
+    try {
+      exactHostGuard.assertLlmEndpointAllowed({ baseUrl: 'https://api.openai.com/v1' })
+    } catch (error) {
+      expect(error).toBeInstanceOf(DeploymentPolicyError)
+      expect((error as DeploymentPolicyError).code).toBe(DEPLOYMENT_POLICY_ERROR_CODE)
+      expect((error as DeploymentPolicyError).status).toBe(403)
+      expect((error as DeploymentPolicyError).policyKey).toBe('external-llm')
+    }
+
+    expect(exactHostGuard.isLlmEndpointAllowed({ baseUrl: 'http://10.10.0.99:8000/v1' })).toBe(false)
+    expect(() => exactHostGuard.assertLlmEndpointAllowed({ baseUrl: 'http://10.10.0.99:8000/v1' })).toThrowError(DeploymentPolicyError)
+    expect(exactHostGuard.isLlmEndpointAllowed({ baseUrl: 'http://169.254.169.254/v1' })).toBe(false)
+
+    // Loopback endpoints remain allowed under externalLlm: false
+    expect(exactHostGuard.isLlmEndpointAllowed({ baseUrl: 'http://localhost:11434/v1' })).toBe(true)
+    expect(exactHostGuard.isLlmEndpointAllowed({ baseUrl: 'http://127.0.0.1:8000/v1' })).toBe(true)
+    expect(exactHostGuard.isLlmEndpointAllowed({ baseUrl: 'http://[::1]:8000/v1' })).toBe(true)
+
+    // Non-HTTP protocols and invalid URLs are rejected
+    expect(exactHostGuard.isLlmEndpointAllowed({ baseUrl: 'ftp://localhost/v1' })).toBe(false)
+    expect(exactHostGuard.isLlmEndpointAllowed({ baseUrl: 'not-a-url' })).toBe(false)
+
+    // CIDR and explicit host:port rules match precisely
+    const cidrAndPortGuard = new DeploymentPolicyService({
+      worldMode: 'live',
+      isDevelopmentMode: false,
+      allowPrivateHosts: ['10.10.0.0/24', 'vllm.hosp.internal:8000'],
+    })
+    expect(cidrAndPortGuard.isLlmEndpointAllowed({ baseUrl: 'http://10.10.0.42:8000/v1' })).toBe(true)
+    expect(cidrAndPortGuard.isLlmEndpointAllowed({ baseUrl: 'http://10.10.1.42:8000/v1' })).toBe(false)
+    expect(cidrAndPortGuard.isLlmEndpointAllowed({ baseUrl: 'http://vllm.hosp.internal:8000/v1' })).toBe(true)
+    expect(cidrAndPortGuard.isLlmEndpointAllowed({ baseUrl: 'http://vllm.hosp.internal:9000/v1' })).toBe(false)
+    expect(cidrAndPortGuard.isLlmEndpointAllowed({ baseUrl: 'https://api.openai.com/v1' })).toBe(false)
+
+    // Even when runtime is configured with a public server-default AI baseUrl alongside llmAllowPrivateHosts,
+    // externalLlm: false must still block the public server-default endpoint
+    const dir = makeTempDir('clinmesh-w2-8-private-host-bypass-')
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-32-bytes-minimum-w28-live',
+      cursorSecret: 'test-cursor-secret-32-bytes-minimum-w28-live',
+      databasePath: ':memory:',
+      databaseSynchronous: 'NORMAL',
+      credentialMasterKey: MASTER_KEY_V1,
+      deploymentPolicy: createDefaultDeploymentPolicy('live', { isDevelopmentMode: false }),
+      llmAllowPrivateHosts: ['10.10.0.5'],
+      ai: {
+        apiKey: 'sk-server-public-key',
+        baseUrl: 'https://api.openai.com/v1',
+        briefModel: 'gpt-4.1-mini',
+        consultationModel: 'gpt-4.1-mini',
+        investigationModel: 'gpt-4.1-mini',
+        maxResponseBytes: 1_048_576,
+        timeoutMs: 30_000,
+      },
+      demoPassword: TEST_PASSWORD,
+      migrationMode: 'apply',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: ['http://localhost'],
+      dataGovernance: { runtimeDataDir: dir, syncOnBoot: false },
+    })
+    try {
+      const runtimePolicy = runtime.moduleHost.ports.resolve(DEPLOYMENT_POLICY_PORT)
+      expect(runtimePolicy.isLlmEndpointAllowed({ baseUrl: 'https://api.openai.com/v1' })).toBe(false)
+      expect(runtimePolicy.isLlmEndpointAllowed({ baseUrl: 'http://10.10.0.5:8000/v1' })).toBe(true)
+      expect(runtimePolicy.isLlmEndpointAllowed({ baseUrl: 'http://10.10.0.99:8000/v1' })).toBe(false)
+
+      const doctorCookie = await signIn(runtime.app, 'doctor@demo.clinmesh.local')
+      const probePublicServerDefaultResp = await runtime.app.request('/api/agents/providers/test', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: doctorCookie,
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({
+          mode: 'live',
+          provider: 'openai-compatible',
+          modelId: 'gpt-4.1-mini',
+        }),
+      })
+      expect(probePublicServerDefaultResp.status).toBe(403)
+      expect((await probePublicServerDefaultResp.json() as { error: { code: string } }).error.code).toBe(DEPLOYMENT_POLICY_ERROR_CODE)
+    } finally {
+      await runtime.close()
+    }
+  })
+
   it('encrypts credentials in a separate file, rotates master keys with reencrypt CLI, rejects mismatches without dropping data, and fails closed in live without master key', async () => {
     const sandboxDir = makeTempDir('clinmesh-w2-8-cred-sandbox-')
     const llmSecret = 'sk-super-secret-llm-credential-99887766'

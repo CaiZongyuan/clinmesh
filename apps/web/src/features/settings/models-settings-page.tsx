@@ -574,7 +574,7 @@ export function ModelsSettingsPage({
                   </FieldDescription>
                 </Field>
 
-                <Field>
+                <Field data-agent-hidden="" data-testid="llm-credential-form">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <FieldLabel htmlFor="llm-api-key-input">
                       {zh ? 'API Key（服务端加密存储）' : 'API Key (Server Encrypted)'}
@@ -599,6 +599,7 @@ export function ModelsSettingsPage({
                       autoComplete="off"
                       autoCorrect="off"
                       className="min-w-[14rem] flex-1"
+                      data-agent-hidden=""
                       data-agent-secret=""
                       disabled={settings.mockMode || !byokAllowed || saveLlmCredentialMutation.isPending}
                       id="llm-api-key-input"
@@ -621,6 +622,7 @@ export function ModelsSettingsPage({
                         ? (zh ? '隐藏 API Key' : 'Hide API key')
                         : (zh ? '显示 API Key' : 'Show API key')}
                       aria-pressed={showApiKey}
+                      data-agent-hidden=""
                       disabled={settings.mockMode || !byokAllowed}
                       onClick={() => setShowApiKey(prev => !prev)}
                       size="icon"
@@ -630,6 +632,8 @@ export function ModelsSettingsPage({
                       {showApiKey ? <EyeOffIcon aria-hidden="true" /> : <EyeIcon aria-hidden="true" />}
                     </Button>
                     <Button
+                      data-agent-confirm={zh ? '确认将模型 API Key 加密保存到服务端' : 'Confirm encrypting and saving model API key to server'}
+                      data-agent-hidden=""
                       data-testid="llm-save-credential-btn"
                       disabled={settings.mockMode || !byokAllowed || apiKeyDraft.trim().length === 0 || saveLlmCredentialMutation.isPending}
                       onClick={() => saveLlmCredentialMutation.mutate()}
@@ -643,6 +647,8 @@ export function ModelsSettingsPage({
                     </Button>
                     {activeStoredCredential?.configured ? (
                       <Button
+                        data-agent-confirm={zh ? '确认清除服务端已保存的模型 API Key' : 'Confirm clearing stored model API key from server'}
+                        data-agent-hidden=""
                         data-testid="llm-delete-credential-btn"
                         disabled={deleteLlmCredentialMutation.isPending}
                         onClick={() => deleteLlmCredentialMutation.mutate()}

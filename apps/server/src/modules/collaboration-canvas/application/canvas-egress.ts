@@ -15,9 +15,6 @@ export interface CollaborationCanvasWriteOutContext {
     | 'artifact.update-metadata'
     | 'artifact.delete'
   readonly roleCode?: string | undefined
-  readonly sessionId?: string | undefined
-  readonly artifactId?: string | undefined
-  readonly toolName?: string | undefined
 }
 
 export interface CollaborationCanvasExportContext {
@@ -26,8 +23,6 @@ export interface CollaborationCanvasExportContext {
     | 'artifact.thumbnail'
     | 'tool.export'
   readonly roleCode?: string | undefined
-  readonly artifactId?: string | undefined
-  readonly sessionId?: string | undefined
 }
 
 /**
@@ -39,7 +34,7 @@ export function assertCollaborationCanvasWriteOutAllowed(
 ): void {
   deploymentPolicy?.assertAllowed('plugin-write-business-db', {
     ...(context.roleCode === undefined ? {} : { roleCode: context.roleCode }),
-    detail: 'collaboration-canvas',
+    detail: `collaboration-canvas:${context.operation}`,
   })
 }
 
@@ -52,6 +47,6 @@ export function assertCollaborationCanvasExportAllowed(
 ): void {
   deploymentPolicy?.assertAllowed('local-file-export', {
     ...(context.roleCode === undefined ? {} : { roleCode: context.roleCode }),
-    detail: 'collaboration-canvas',
+    detail: `collaboration-canvas:${context.operation}`,
   })
 }

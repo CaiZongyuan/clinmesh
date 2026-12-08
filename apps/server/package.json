@@ -52,9 +52,6 @@
     "@earendil-works/pi-durable": "1.7.0",
     "@earendil-works/pi-schema": "1.7.0",
     "@hono/node-server": "catalog:",
-    "@open-artifact/cli": "catalog:",
-    "@open-artifact/harness-kit": "catalog:",
-    "@open-artifact/protocol": "catalog:",
     "better-auth": "1.7.1",
     "better-sqlite3": "13.0.3",
     "csv-parse": "6.1.0",
@@ -70,6 +67,11 @@
     "uuid": "13.0.0",
     "ws": "8.23.0",
     "zod": "catalog:"
+  },
+  "optionalDependencies": {
+    "@open-artifact/cli": "catalog:",
+    "@open-artifact/harness-kit": "catalog:",
+    "@open-artifact/protocol": "catalog:"
   },
   "devDependencies": {
     "@clinmesh/web": "workspace:*",

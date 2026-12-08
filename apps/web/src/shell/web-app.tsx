@@ -166,7 +166,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
       : roleSection
 
   return (
-    <PluginRegistryProvider enabledModules={bootedModulesQuery.data}>
+    <PluginRegistryProvider enabledModules={bootedModulesQuery.data ?? []}>
       <WorkspaceShell
         activeSection={effectiveSection}
         locale={preferences.locale}

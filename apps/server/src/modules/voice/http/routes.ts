@@ -10,6 +10,7 @@ import { WebSocket, WebSocketServer } from 'ws'
 import { z } from 'zod'
 import {
   apiErrorBody,
+  deploymentPolicyErrorResponse,
   invalidInputResponse,
 } from '../../../http/http-helpers.ts'
 import { extractVoiceCredentialOverrides } from '../../../infrastructure/voice/bailian-voice-config.ts'
@@ -46,17 +47,7 @@ function voiceErrorResponse(
     return context.json(apiErrorBody(context, error.code, error.message), error.status)
   }
   if (error instanceof DeploymentPolicyError) {
-    const base = apiErrorBody(context, error.code, error.message)
-    return context.json({
-      ...base,
-      error: {
-        ...base.error,
-        details: {
-          policyKey: error.policyKey,
-          worldMode: error.worldMode,
-        },
-      },
-    }, error.status)
+    return deploymentPolicyErrorResponse(context, error)
   }
   throw error
 }

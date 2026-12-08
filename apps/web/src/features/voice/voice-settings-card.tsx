@@ -223,7 +223,7 @@ export function VoiceSettingsCard({ locale }: { locale: WorkspaceLocale }): Reac
         </FieldSet>
 
         <FieldGroup className="gap-3">
-          <Field>
+          <Field data-agent-hidden="" data-testid="voice-credential-form">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <FieldLabel htmlFor="voice-bailian-token-input">
                 {zh ? '阿里云百炼 API Key（服务端加密存储，可选 BYOK）' : 'Alibaba Bailian API Key (Server Encrypted, optional BYOK)'}
@@ -241,6 +241,7 @@ export function VoiceSettingsCard({ locale }: { locale: WorkspaceLocale }): Reac
                 autoComplete="off"
                 autoCorrect="off"
                 className="min-w-[14rem] flex-1"
+                data-agent-hidden=""
                 data-agent-secret=""
                 disabled={policyDisabled || !byokAllowed || saveKeyMutation.isPending}
                 id="voice-bailian-token-input"
@@ -262,6 +263,7 @@ export function VoiceSettingsCard({ locale }: { locale: WorkspaceLocale }): Reac
                   ? (zh ? '隐藏百炼 API Key' : 'Hide Bailian API key')
                   : (zh ? '显示百炼 API Key' : 'Show Bailian API key')}
                 aria-pressed={showToken}
+                data-agent-hidden=""
                 disabled={policyDisabled || !byokAllowed}
                 onClick={() => setShowToken(prev => !prev)}
                 size="icon"
@@ -271,6 +273,8 @@ export function VoiceSettingsCard({ locale }: { locale: WorkspaceLocale }): Reac
                 {showToken ? <EyeOffIcon aria-hidden="true" /> : <EyeIcon aria-hidden="true" />}
               </Button>
               <Button
+                data-agent-confirm={zh ? '确认将百炼语音 API Key 加密保存到服务端' : 'Confirm encrypting and saving Bailian voice API key to server'}
+                data-agent-hidden=""
                 data-testid="voice-save-credential-btn"
                 disabled={policyDisabled || !byokAllowed || tokenDraft.trim().length === 0 || saveKeyMutation.isPending}
                 onClick={() => saveKeyMutation.mutate()}
@@ -284,6 +288,8 @@ export function VoiceSettingsCard({ locale }: { locale: WorkspaceLocale }): Reac
               </Button>
               {voiceCredential?.configured ? (
                 <Button
+                  data-agent-confirm={zh ? '确认清除服务端已保存的百炼语音 API Key' : 'Confirm clearing stored Bailian voice API key from server'}
+                  data-agent-hidden=""
                   data-testid="voice-delete-credential-btn"
                   disabled={deleteKeyMutation.isPending}
                   onClick={() => deleteKeyMutation.mutate()}

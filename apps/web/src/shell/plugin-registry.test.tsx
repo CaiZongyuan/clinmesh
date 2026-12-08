@@ -1,8 +1,14 @@
 // @vitest-environment jsdom
 import type { SessionContext } from '@clinmesh/contracts/his'
+import {
+  CAPABILITY_PORT_KEYS,
+  DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+  DEPLOYMENT_POLICY_KEYS,
+  type CapabilityMatrixResponse,
+} from '@clinmesh/contracts/runtime-assembly'
 import { TooltipProvider } from '@clinmesh/ui/components/tooltip'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ImagingRequestList, useImagingViewState } from '../features/outpatient/imaging-page.tsx'
@@ -14,6 +20,7 @@ import {
   ArtifactRemotesSettingsSlot,
   ClinicalResearchSpaceSlot,
   CollaborationCanvasSettingsSlot,
+  DEFAULT_WEB_ENABLED_PLUGINS,
   ImagingViewerSlot,
   PluginRegistryProvider,
   listInstalledWebPlugins,
@@ -113,6 +120,16 @@ describe('Frontend PluginRegistry & lazy plugin slots (W2-7)', () => {
       'lakehouse',
       'remote-distribution',
     ])
+  })
+
+  it('defaults to fail-closed empty plugin list before bootedModules resolves so imaging-viewer never loads prematurely', () => {
+    expect(DEFAULT_WEB_ENABLED_PLUGINS).toEqual([])
+    renderWithProviders(
+      <PluginRegistryProvider>
+        <ImagingReportHarness />
+      </PluginRegistryProvider>,
+    )
+    expect(screen.queryByRole('button', { name: /打开影像|Open images/ })).toBeNull()
   })
 
   it('renders imaging report text without viewer button or study fetch when imaging-viewer plugin is disabled', () => {
@@ -239,9 +256,36 @@ describe('Frontend PluginRegistry & lazy plugin slots (W2-7)', () => {
     const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-csv')
     const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    const allowedCapabilities: CapabilityMatrixResponse = {
+      items: CAPABILITY_PORT_KEYS.map(portKey => ({
+        portKey,
+        provider: 'internal',
+        accessLevel: 'full-internal',
+        readOnly: false,
+        sourceLabelZh: DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+      })),
+      plugins: [
+        { moduleId: 'drg-cn', enabled: true },
+        { moduleId: 'remote-distribution', enabled: false },
+        { moduleId: 'voice', enabled: true },
+        { moduleId: 'fhir-interop', enabled: true },
+        { moduleId: 'collaboration-canvas', enabled: false },
+        { moduleId: 'imaging-viewer', enabled: false },
+        { moduleId: 'lakehouse', enabled: true },
+        { moduleId: 'agent-mirage', enabled: false },
+      ],
+      deploymentPolicy: DEPLOYMENT_POLICY_KEYS.map(item => ({ item, allowed: true })),
+      launchSignature: 'disabled',
+    }
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/api/assembly/v1/capabilities')) {
+        return new Response(JSON.stringify(allowedCapabilities), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
       if (url.includes('/api/sim/v1/scenario-runs/current')) {
         return new Response(JSON.stringify({
           epoch: 'epoch-1',
@@ -279,13 +323,13 @@ describe('Frontend PluginRegistry & lazy plugin slots (W2-7)', () => {
     )
 
     await screen.findByText('MRN-001')
-    const exportBtn = await screen.findByTestId('research-export-csv-btn')
+    const exportBtn = await screen.findByTestId('research-export-csv-btn') as HTMLButtonElement
+    await waitFor(() => expect(exportBtn.disabled).toBe(false))
     await user.click(exportBtn)
 
     expect(egressSpy).toHaveBeenCalledWith({
-      workspaceId: 'ws-demo',
       roleCode: 'outpatient-doctor',
-      rowCount: 1,
+      capabilities: allowedCapabilities,
     })
     expect(createObjectUrlSpy).toHaveBeenCalledTimes(1)
     expect(revokeObjectUrlSpy).toHaveBeenCalledTimes(1)

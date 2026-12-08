@@ -13,6 +13,7 @@ import { InpatientReportReader } from './inpatient-report-reader.tsx'
 import { InpatientWriteRecovery } from '../../shell/inpatient-write-recovery.tsx'
 import { createDraftDiscard } from '../../shell/draft-discard.ts'
 import { hideUnknownDraftAtLogout } from '../../shell/inpatient-draft-test-support.ts'
+import { PluginRegistryProvider } from '../../shell/plugin-registry.tsx'
 
 vi.setConfig({ testTimeout: 15_000 })
 const session: SessionContext = { actor: { actorId: 'actor-doctor', workspaceId: 'workspace-demo', epoch: 'epoch-1',
@@ -88,8 +89,24 @@ function Harness({ boundSession = session, stay = admission, locale = 'zh-CN' as
 }
 function mount(boundSession = session, stay = admission, locale: 'zh-CN' | 'en-US' = 'zh-CN') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  const view = render(<QueryClientProvider client={client}><Harness boundSession={boundSession} stay={stay} locale={locale} /></QueryClientProvider>)
-  return { ...view, client, change: (nextSession = boundSession, nextStay = stay, nextLocale = locale) => view.rerender(<QueryClientProvider client={client}><Harness boundSession={nextSession} stay={nextStay} locale={nextLocale} /></QueryClientProvider>) }
+  const view = render(
+    <QueryClientProvider client={client}>
+      <PluginRegistryProvider enabledModules={['imaging-viewer']}>
+        <Harness boundSession={boundSession} stay={stay} locale={locale} />
+      </PluginRegistryProvider>
+    </QueryClientProvider>,
+  )
+  return {
+    ...view,
+    client,
+    change: (nextSession = boundSession, nextStay = stay, nextLocale = locale) => view.rerender(
+      <QueryClientProvider client={client}>
+        <PluginRegistryProvider enabledModules={['imaging-viewer']}>
+          <Harness boundSession={nextSession} stay={nextStay} locale={nextLocale} />
+        </PluginRegistryProvider>
+      </QueryClientProvider>,
+    ),
+  }
 }
 async function readAndSelect(user: ReturnType<typeof userEvent.setup>, indices = [1, 2, 3]) {
   for (const n of indices) { await user.click(screen.getByRole('button', { name: `打开报告：合成检验${n}` })); await user.click(screen.getByRole('checkbox', { name: `选择已阅：合成检验${n}` })) }
