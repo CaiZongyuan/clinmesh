@@ -14,7 +14,7 @@ Status: implemented
 
 ## Decision
 
-在 L0 内核建立同事务钩子注册表原语，并在静态门禁与运行期执行一致的声明完整性、跨层方向与同层无环规则：
+在 L0 内核建立同事务钩子注册表原语，并在静态门禁与运行期执行一致的声明完整性、跨层方向与同层无环规则（整体 L0 内核原语脉络汇总于[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)）：
 
 1. **内核同事务钩子原语（[in-transaction-hooks.ts](../../../../apps/server/src/kernel/in-transaction-hooks.ts)）**：
    - 提供 `createInTransactionHookToken(id, { publisherModuleId, description? })` 声明强类型令牌，强制绑定 `CLINMESH_MODULE_CATALOG` 中的唯一发布模块。

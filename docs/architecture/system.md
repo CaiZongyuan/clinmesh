@@ -15,7 +15,7 @@ React 19 SPA (apps/web: shell/ + 11 features/* · @ui-sdk/react · AppRail · �
    +-- /api/his/v1/* ------------ 显式业务 Query / Command API
    +-- /api/sim/v1/* ------------ 场景、时钟、黄金病例包与管理员重置 API
    +-- /api/data/v1/* ----------- 资产目录、Pack 生命周期、远端分发与可选 DuckLake 湖仓 API
-   +-- /api/assembly/v1/* ------- Runtime Assembly Profile、模块开关与受管安全重启 API
+   +-- /api/assembly/v1/* ------- Runtime Assembly Profile v2、11 端口能力矩阵、模块开关与受管安全重启 API
    +-- /api/auth/* -------------- Web 会话与十岗位上下文
    +-- /api/agents/* ------------ pi-durable 双智能体会话、SSE、能力清单、审批与 UI 桥接 API
    +-- /api/agent/mirage/v1/* --- 可选 Mirage 只读 VFS 探索与虚拟 CLI API（可选模块 agent-mirage）
@@ -23,7 +23,7 @@ React 19 SPA (apps/web: shell/ + 11 features/* · @ui-sdk/react · AppRail · �
    +-- /api/agent/v1/* ---------- Agent Client 与 Capability Grant 管理 API（供 CLI 使用）
             |
             v
-     ModuleHost (16 个 L1–L4 模块，显式 PortRegistry / DomainEventBus) -> 薄 kernel (CommandExecutor / UnitOfWork)
+     ModuleHost (register→link→start · 16 模块 · Port / 同事务钩子 / Outbox) -> 薄 kernel (CommandExecutor / UnitOfWork / BusinessClock)
                                                                                  |
                       +-----------------------------------+----------------------+-------------------+
                       v                                   v                      v                   v
@@ -78,17 +78,17 @@ React 19 SPA (apps/web: shell/ + 11 features/* · @ui-sdk/react · AppRail · �
 
 ### 模块化单体
 
-系统采用双层单进程模块化单体（6 个共享 `packages/*` DAG + 后端薄 `apps/server/src/kernel/` 与 L1–L4 共 16 个规范模块），不拆微服务；模块间仅经公开 `index.ts`、`ports.ts` 显式同步 Port 或类型化 `DomainEventBus` / Outbox 交互，Operational SQLite 实行 100% 一表一主所有权，由 TypeScript AST 静态依赖与 SQL 扫描门禁（`pnpm verify:boundaries`）强制守卫，详见[模块化单体与双轨包加载决策](../decisions/implemented/architecture/2026-12-01-modular-monolith-boundaries-and-package-loading.md)：
+系统采用双层单进程模块化单体（6 个共享 `packages/*` DAG + 后端薄 `apps/server/src/kernel/` 与 L1–L4 共 16 个规范模块），不拆微服务；模块间仅经公开 `index.ts`、`ports.ts` 显式同步 Port、内核 `InTransactionHookRegistry` 同事务钩子或类型化 `DomainEventBus` / Outbox 交互，Operational SQLite 实行 100% 一表一主所有权，由 TypeScript AST 静态依赖、SQL 扫描、跨模块外键／跨世界导入棘轮与同事务钩子方向门禁（`pnpm verify:boundaries`）强制守卫，详见[模块化单体与双轨包加载决策](../decisions/implemented/architecture/2026-12-01-modular-monolith-boundaries-and-package-loading.md)与[W1 L0 内核原语总览](../decisions/implemented/architecture/2026-12-08-w1-l0-kernel-primitives-overview.md)：
 
 ```text
 L4 智能交互与可选适配层：agent-runtime · optional(voice / fhir-interop / lakehouse / agent-mirage)
 L3 仿真与病例编排层：    case-simulation
 L2 临床核心层：          cds · diagnostics · pharmacy · billing · optional(drg-cn) · outpatient · inpatient
 L1 基础与配置层：        identity · hospital-catalog · data-governance
-L0 薄技术内核 (kernel/)：UnitOfWork · CommandExecutor · FhirRepository · DomainEventBus · Outbox · table-ownership · ModuleHost
+L0 薄技术内核 (kernel/)：UnitOfWork · CommandExecutor · FhirRepository · BusinessClock · InTransactionHookRegistry · DomainEventBus · Outbox · table-ownership · ModuleCatalog · RuntimeAssemblyStore · ModuleHost
 ```
 
-`ModuleHost` 启动时按 `.data/runtime-assembly.json` 对模块依赖图做拓扑排序校验；`core`/`domain` 模块在设置页与服务端均锁定为 ON，仅 5 个已接入 `ModuleHost` 的 `optional` 模块（`drg-cn`、`voice`、`fhir-interop`、`lakehouse`、`agent-mirage`）支持切换并按静态显式白名单懒加载（禁用时路由统一返回 `503 MODULE_DISABLED`）。修改模块开关后在受管运行器下经 `exit code 75` 安全重启并由 Windows Job Object 仅重启服务端；若新启用可选模块装配失败，自动回滚至 `last-known-good` 快照降级启动。
+启动入口在打开或创建 SQLite 与执行迁移之前，先只读解析 `.data/runtime-assembly.json`（`Runtime Assembly Profile` v2，内存读兼容历史 v1）并与库内不可变 `workspace.world_mode` 做世界一致性校验：不一致以 `WORLD_MODE_MISMATCH` 拒绝，空库或已有 `live` 库以 `worldMode: 'live'` 启动以 `LIVE_WORLD_NOT_YET_SUPPORTED` 拒绝，均不进入安全模式且对数据库与配置文件零写入。`ModuleHost` 依据 `CLINMESH_MODULE_CATALOG`、硬前置 `requires` / 可选协作 `optionalConsumes` 与 `worlds` 做拓扑与世界一致性校验，按 `register → link → start` 三阶段装配（含延迟可选端口代理、`outpatient` 在 `link` 期挂载同事务钩子、`voice`/`drg-cn` 自装配及全部模块 `start` 后统一开启同步内核任务），并由宿主统一挂载未启用可选模块的 `503 MODULE_DISABLED` 路由守卫。现行状态下，`core` 与运行期必选 `domain` 模块在设置页与服务端均锁定为 ON，仅 5 个已接入 `ModuleHost` 的 `optional` 模块（`drg-cn`、`voice`、`fhir-interop`、`lakehouse`、`agent-mirage`）支持切换并按静态显式白名单懒加载；`/api/assembly/v1/profile`（仅管理员）与 `/api/assembly/v1/capabilities`（全体已登录职工）统一暴露 11 端口只读能力矩阵。修改模块开关后在受管运行器下经 `exit code 75` 安全重启并由 Windows Job Object 仅重启服务端；若新启用可选模块装配失败，自动回滚至 `last-known-good` 快照降级启动。
 
 <a id="32-多种-adapter一个业务内核"></a>
 
@@ -98,7 +98,7 @@ L0 薄技术内核 (kernel/)：UnitOfWork · CommandExecutor · FhirRepository �
 | --- | --- | --- | --- |
 | FHIR R5 REST（可选 `fhir-interop`） | 标准客户端、集成测试 | 标准资源读取、查询和历史 | 只读互操作面，不是业务写入口 |
 | HIS / Sim Command API | Web 工作台、内部编排 | 医院业务聚合查询与受控状态变迁 | 是 |
-| 数据治理与装配 API（`/api/data/v1/*` · `/api/assembly/v1/*`） | 管理员设置页、`clinmesh data` CLI | Data Catalog、Pack 生命周期、远端推送拉取、可选 DuckLake 湖仓与模块装配 | 管理员控制面；不旁路临床状态机 |
+| 数据治理与装配 API（`/api/data/v1/*` · `/api/assembly/v1/*`） | 管理员设置页、全体已登录职工（`/capabilities`）、`clinmesh data` CLI | Data Catalog、Pack 生命周期、远端推送拉取、可选 DuckLake 湖仓、Runtime Assembly Profile v2 与 11 端口只读能力矩阵 | 管理员控制面（`/capabilities` 为全员只读矩阵）；不旁路临床状态机 |
 | 内置 Agent Sessions API（`/api/agents/*`） | Web 内置临床助手、全屏聊天与个人智能体空间 | `pi-durable` 持久会话、SSE 推送、黑名单默认放行工具投影、UI 桥接与高危审批 | adapter；正式写入仍调用 HIS Command |
 | 可选 Mirage 探索 API（`/api/agent/mirage/v1/*`） | 可选 `@clinmesh/agent-mirage` 探索会话 | 6 个只读 VFS 挂载（硬隐藏 `Case Truth`）与虚拟 `clinmesh` CLI | adapter；POSIX 写禁止，业务写入路由回 `OperationClient` / `CommandExecutor` |
 | 语音服务 API（`/api/voice/*`，可选 `voice`） | 门诊问诊与助手输入框 | 阿里云百炼 Paraformer 实时 STT（WebSocket）与 Sambert TTS | 交互适配层；转写文本仅入草稿，不直接写病历 |
@@ -154,17 +154,17 @@ operational SQLite 启用 `foreign_keys = ON`、`journal_mode = WAL` 和 `busy_t
 └── .agents/                 # 本机开发 skills（不纳入 Git）
 ```
 
-后端由薄 `src/kernel/` 与 16 个自包含 `src/modules/<id>/` 组成（原平铺 `src/application/` 与 `apps/web/src/app/` 均已退役并由 `verify-package-boundaries.ts` 禁止回流，[app.ts](../../apps/server/src/app.ts) 收敛为极薄 HTTP 与路由挂载入口，未启用模块的 `503 MODULE_DISABLED` 路由守卫统一由 `ModuleHost` 挂载）：`kernel` 提供 `SqliteUnitOfWork`、`CommandExecutor`、`FhirRepository`、`DomainEventBus`、`OutboxDispatcher`、`PortRegistry`、`table-ownership.ts`、`RuntimeAssemblyStore` 与 `ModuleHost`；L1 模块 `identity`、`hospital-catalog`（含 `HospitalPackService` 与 `ReferenceProviderPort`）与 `data-governance` 承载认证、本院配置包与数据目录/Pack/装配控制面；L2 临床模块 `cds`、`diagnostics`、`pharmacy`、`billing`、可选 `drg-cn`、`outpatient`（原门诊主干及拆分专项服务）与 `inpatient` 仅通过显式 Port 与共享事务协同，消除循环引用；L3 `case-simulation` 拥有来源中性 `GoldenCaseCompiler`、`CasePackMaterializerService`、`ScenarioService`、Persona 与模拟器；L4 `agent-runtime` 拥有 `pi-durable` 会话、工具投影、Artifacts、模型用量与反思闭环，并与 4 个可选模块 `voice`、`fhir-interop`、`lakehouse`、`agent-mirage` 解耦装配。
+后端由薄 `src/kernel/` 与 16 个自包含 `src/modules/<id>/` 组成（原平铺 `src/application/` 与 `apps/web/src/app/` 均已退役并由 `verify-package-boundaries.ts` 禁止回流，[app.ts](../../apps/server/src/app.ts) 收敛为极薄 HTTP 与路由挂载入口，未启用模块的 `503 MODULE_DISABLED` 路由守卫统一由 `ModuleHost` 挂载）：`kernel` 提供 `SqliteUnitOfWork`、`CommandExecutor`、`FhirRepository`、`BusinessClock`（持有 `scenario_epoch_state` 与提交后 `DueScanner`）、`InTransactionHookRegistry`、`DomainEventBus`、`OutboxDispatcher`、`PortRegistry`、`table-ownership.ts`、`CLINMESH_MODULE_CATALOG`、`RuntimeAssemblyStore`（Profile v2 与世界锁校验）与三阶段 `ModuleHost`；L1 模块 `identity`、`hospital-catalog`（含 `HospitalPackService` 与 `ReferenceProviderPort`）与 `data-governance` 承载认证与系统主体解析、本院配置包及数据目录/Pack/装配控制面；L2 临床模块 `cds`、`diagnostics`、`pharmacy`、`billing`、可选 `drg-cn`、`outpatient`（原门诊主干及拆分专项服务）与 `inpatient` 仅通过显式 Port、同事务钩子与共享事务协同，消除循环引用；L3 `case-simulation` 拥有来源中性 `GoldenCaseCompiler`、`CasePackMaterializerService`、`ScenarioService`、Persona 与模拟器；L4 `agent-runtime` 拥有 `pi-durable` 会话、工具投影、Artifacts、模型用量与反思闭环，并与 4 个可选模块 `voice`、`fhir-interop`、`lakehouse`、`agent-mirage` 解耦装配。
 
-模块依赖方向由 AST 静态门禁强制守卫：模块间只能导入目标模块的 `index.ts` 与 `ports.ts`；`modules/*/domain/` 禁止导入 Hono、React、SQLite/Drizzle 驱动或环境变量；SQL 扫描拒绝跨模块访问非己有表；`@clinmesh/data-foundation` 零依赖 Mirage、Hono 或 React；前端 `apps/web/src/features/*` 与共享包约束见[前端架构](frontend-architecture.md)。
+模块依赖方向由 AST 静态门禁强制守卫：模块间只能导入目标模块的 `index.ts` 与 `ports.ts`；`modules/*/domain/` 禁止导入 Hono、React、SQLite/Drizzle 驱动或环境变量；SQL 扫描拒绝跨模块访问非己有表，跨模块 SQLite 外键棘轮、跨世界导入棘轮、`module.ts` `worlds` 与 `CLINMESH_MODULE_CATALOG` 一致性及同事务钩子跨层方向／同层无环规则均纳入 `pnpm verify:boundaries`；`@clinmesh/data-foundation` 零依赖 Mirage、Hono 或 React；前端 `apps/web/src/features/*` 与共享包约束见[前端架构](frontend-architecture.md)。
 
 ## 领域边界
 
 | 领域 | 主要职责 | 权威模型 | 当前状态 |
 | --- | --- | --- | --- |
-| Identity & Access（`identity`） | Web 用户、十岗位上下文、Workspace Membership、Agent Client/Grant、会话与策略 | 关系表 + Better Auth | 已实现 |
-| Data Governance & Assembly（`data-governance` / `@clinmesh/data-foundation`） | 统一 Data Catalog SQLite、Asset/Contract/Pack 契约、Local/S3/R2/HF/HTTPS 离仓分发、可选 `lakehouse`、Runtime Assembly Profile 与受管重启回退 | Catalog SQLite + 可选 DuckLake / BlobStore + `.data/runtime-assembly.json` | 已实现 |
-| Workspace & Simulation（`case-simulation`） | 来源中性 `Case Source -> Golden Case / Case Pack -> Case Run`、隔离、虚拟时钟、Case Truth、Persona、Investigation Snapshot、Action Trace 与 Epoch 重放 | 领域表 + 私有 Case Store | 已实现 |
+| Identity & Access（`identity`） | Web 用户、十岗位上下文、`ActorContext.actorKind` 与 3 个已落库医技系统主体（`resolveSystemActor`）、Workspace Membership、Agent Client/Grant、会话与策略 | 关系表 + Better Auth | 已实现 |
+| Data Governance & Assembly（`data-governance` / `@clinmesh/data-foundation`） | 统一 Data Catalog SQLite、Asset/Contract/Pack 契约、Local/S3/R2/HF/HTTPS 离仓分发、可选 `lakehouse`、Runtime Assembly Profile v2、11 端口能力矩阵与受管重启回退 | Catalog SQLite + 可选 DuckLake / BlobStore + `.data/runtime-assembly.json` | 已实现 |
+| Workspace & Simulation（`case-simulation`） | 来源中性 `Case Source -> Golden Case / Case Pack -> Case Run`、隔离、虚拟时钟编排（底层时钟状态由内核 `BusinessClock` 持有）、Case Truth、Persona、Investigation Snapshot、Action Trace 与 Epoch 重放 | 领域表 + 私有 Case Store | 已实现 |
 | Organization & Catalog（`hospital-catalog`） | 声明式 `Hospital Configuration Pack`（`cn-renhe-general`）、Epoch 版本冻结、科室/病区/诊室/床位/目录与 `ReferenceProviderPort` | FHIR native + 床位互斥表 + Reference/Guideline SQLite | 已实现 |
 | Patient & Visit（`outpatient` / `inpatient`） | 患者标识、门诊持久挂号、住院登记入科、转床转科、候诊与岗位工作队列 | Patient/Encounter/Task 为 FHIR native；挂号与住院聚合为 domain native | 已实现 |
 | Clinical Ordering & Execution（`outpatient` / `inpatient` / `pharmacy` / `diagnostics`） | 门诊诊断/检查/处方、住院诊断/长期与临时医嘱/护士校对与给药、手术计划与同台 PCI 耗材核实 | FHIR native + Task + domain native 聚合 | 已实现 |

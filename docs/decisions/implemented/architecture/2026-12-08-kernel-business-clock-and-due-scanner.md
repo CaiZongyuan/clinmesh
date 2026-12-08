@@ -12,7 +12,7 @@ Status: implemented
 
 ## Decision
 
-在 L0 内核确立唯一的业务时间与到期扫描器原语，并更新 [模块目录单一真相源、幽灵依赖清理与跨模块／跨世界棘轮门禁](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md) 中的跨模块外键基线计数（关联提案见 [可组合纵向切片与三层开源边界](../../../decisions/proposed/architecture/2026-12-06-composable-vertical-slices-and-three-tier-oss-boundary.md)）：
+在 L0 内核确立唯一的业务时间与到期扫描器原语，并更新 [模块目录单一真相源、幽灵依赖清理与跨模块／跨世界棘轮门禁](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md) 中的跨模块外键基线计数（整体 L0 内核原语脉络汇总于[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)，关联提案见 [可组合纵向切片与三层开源边界](../../../decisions/proposed/architecture/2026-12-06-composable-vertical-slices-and-three-tier-oss-boundary.md)）：
 
 1. **内核 `BusinessClock` 原语与双模式合同（[business-clock.ts](../../../../apps/server/src/kernel/business-clock.ts)）**：
    - 统一暴露 `mode`（`'virtual' | 'wall'`）、`now(context)`、`tryNow(context)`、`revision(context)`、`advanceTo(context, targetIso)`、`onTick(listener)` 与 `registerDueScanner(scanner)`。
