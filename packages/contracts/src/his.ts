@@ -19,6 +19,8 @@ import {
   referenceMedicationCatalogItemSchema,
 } from './reference-data.ts'
 
+export const actorKindSchema = z.enum(['human', 'agent', 'system'])
+
 export const roleCodeSchema = z.enum([
   'administrator',
   'cashier',
@@ -30,6 +32,16 @@ export const roleCodeSchema = z.enum([
   'pharmacist',
   'registrar',
   'triage-nurse',
+])
+
+export const systemRoleCodeSchema = z.enum([
+  'system-background',
+  'lis-system',
+  'ris-system',
+  'pathology-system',
+  'previsit-intake-system',
+  'followup-care-system',
+  'patient-channel-system',
 ])
 
 export const correlationIdSchema = z.uuid()
@@ -131,6 +143,7 @@ const paginationShape = {
 export const sessionContextSchema = z.object({
   actor: z.object({
     actorId: z.string().min(1),
+    actorKind: actorKindSchema.optional(),
     epoch: z.string().min(1),
     locationId: z.string().min(1).optional(),
     organizationId: z.string().min(1).optional(),
@@ -2674,7 +2687,9 @@ export const dispenseResponseSchema = commandResponseSchema(z.object({
   status: z.enum(['completed', 'partial']),
 }))
 
+export type ActorKind = z.infer<typeof actorKindSchema>
 export type RoleCode = z.infer<typeof roleCodeSchema>
+export type SystemRoleCode = z.infer<typeof systemRoleCodeSchema>
 export type ImagingServiceSnapshot = z.infer<typeof imagingServiceSnapshotSchema>
 export type ImagingRequest = z.infer<typeof imagingRequestSchema>
 export type ImagingReport = z.infer<typeof imagingReportSchema>

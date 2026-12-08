@@ -458,8 +458,10 @@ operations:
       anchor: "受控不可变报告修订"
     sourceRefs:
       - path: apps/server/src/modules/diagnostics/application/outpatient-laboratory-service.ts
+      - path: apps/server/src/modules/diagnostics/http/routes.ts
     testRefs:
       - apps/server/tests/outpatient-report-acknowledgement-http.test.ts
+      - apps/server/tests/system-principals-http.test.ts
 
   - ontologyId: BEH-RX-ISSUE
     operationId: encounter.prescription.issue
@@ -943,8 +945,10 @@ roles:
     visibility: public
     sourceRefs:
       - path: apps/server/src/kernel/outbox-dispatcher.ts
+      - path: apps/server/src/modules/identity/domain/system-principals.ts
     testRefs:
       - apps/server/tests/outpatient-investigation-lifecycle-http.test.ts
+      - apps/server/tests/system-principals-http.test.ts
 
 screens:
   - ontologyId: SCR-REGISTRAR-WORKBENCH

@@ -122,7 +122,7 @@ roles:
       - PERM-ADMIN-REPORT-CORRECT
     dataScope: ALL
     abacCondition: workspace_id == actor.workspaceId && epoch == actor.epoch && actor.hasRole("administrator")
-    description: 对应 ClinMesh roleCode=administrator，可经受信入口以受控系统上下文执行报告更正并完整留痕原操作者身份。
+    description: 对应 ClinMesh roleCode=administrator，可经受信入口以管理员本人及 administrator 角色直接执行报告更正并完整留痕原操作者身份与命令回执。
   - id: ROLE-LIS-SYSTEM
     name: LIS 受控系统执行岗位
     code: lis-system

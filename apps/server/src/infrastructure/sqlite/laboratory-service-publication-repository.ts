@@ -1,4 +1,5 @@
 import {
+  actorKindSchema,
   laboratoryServicePublicationJobSchema,
   type LaboratoryServicePublicationJob,
 } from '@clinmesh/contracts/his'
@@ -13,6 +14,7 @@ import { QueuedJobScan } from './queued-job-scan.ts'
 
 const actorContextSchema = z.object({
   actorId: z.string().min(1),
+  actorKind: actorKindSchema.optional(),
   agentGrantId: z.uuid().optional(),
   epoch: z.string().min(1),
   locationId: z.string().min(1).optional(),
@@ -66,6 +68,7 @@ function parseActorContext(value: string): ActorContext {
   const context = actorContextSchema.parse(JSON.parse(value))
   return {
     actorId: context.actorId,
+    ...(context.actorKind === undefined ? {} : { actorKind: context.actorKind }),
     ...(context.agentGrantId === undefined ? {} : { agentGrantId: context.agentGrantId }),
     epoch: context.epoch,
     roleCode: context.roleCode,

@@ -10,6 +10,7 @@ export interface AuditEventView {
   operation: string
   outcome: string
   previousHash: string
+  roleCode: string
   sequence: number
 }
 
@@ -21,6 +22,7 @@ const auditLogRowSchema = z.object({
   operation: z.string(),
   outcome: z.string(),
   previous_hash: z.string(),
+  role_code: z.string(),
   sequence: z.number().int(),
 })
 
@@ -33,7 +35,7 @@ export class AuditQuery {
 
   list(context: RepositoryContext): AuditEventView[] {
     const rows = z.array(auditLogRowSchema).parse(this.#database.driver.prepare(`
-      SELECT audit_id, sequence, previous_hash, current_hash, actor_id, agent_grant_id, operation, outcome
+      SELECT audit_id, sequence, previous_hash, current_hash, actor_id, agent_grant_id, role_code, operation, outcome
       FROM audit_log
       WHERE workspace_id = ? AND epoch = ?
       ORDER BY sequence
@@ -46,6 +48,7 @@ export class AuditQuery {
       operation: row.operation,
       outcome: row.outcome,
       previousHash: row.previous_hash,
+      roleCode: row.role_code,
       sequence: row.sequence,
     }))
   }

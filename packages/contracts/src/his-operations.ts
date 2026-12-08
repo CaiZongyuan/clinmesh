@@ -1052,7 +1052,7 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['administrator'],
-    summary: 'Correct the latest laboratory report through the controlled LIS actor',
+    summary: 'Correct the latest laboratory report as an administrator',
     version: 1,
   },
   {

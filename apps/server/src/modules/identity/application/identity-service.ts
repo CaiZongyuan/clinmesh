@@ -35,6 +35,7 @@ import {
   parseBearerAgentToken,
   syntheticAccounts,
 } from '../domain/accounts.ts'
+import { assertSystemPrincipalOperationAllowed } from '../domain/system-principals.ts'
 import {
   createBetterAuth,
   type BetterAuthPasswordHasher,
@@ -53,9 +54,32 @@ import {
 import type {
   CreateAgentGrantInput,
   IdentityPort,
+  ProvisionDiagnosticSystemActorsInput,
+  ResolveSystemActorInput,
   ResolvedSessionContext,
   SeedSyntheticAccountsInput,
 } from '../ports.ts'
+
+/**
+ * Reusable workspace initialization primitive that idempotently provisions the
+ * three diagnostic system principals (`actor-lis-system`, `actor-ris-system`,
+ * `actor-pathology-system`) as active `workspace_actor(kind = 'system')` rows.
+ * Reused by sandbox workspace installation and future W2 `live` init commands.
+ */
+export function provisionWorkspaceDiagnosticSystemActors(
+  database: ClinMeshDatabase,
+  input: ProvisionDiagnosticSystemActorsInput,
+  options: { readonly now?: () => Date; readonly workspaces?: WorkspaceRepository } = {},
+): void {
+  const workspaces = options.workspaces ?? new WorkspaceRepository(database)
+  const createdAt = input.createdAt
+    ?? workspaces.getWorkspaceState(input.workspaceId)?.createdAt
+    ?? (options.now ?? (() => new Date()))().toISOString()
+  new IdentityRepository(database).ensureDiagnosticSystemActors({
+    createdAt,
+    workspaceId: input.workspaceId,
+  })
+}
 
 export interface IdentityServiceOptions {
   authBaseUrl: string
@@ -463,6 +487,40 @@ export class IdentityService implements IdentityPort {
     return actor
   }
 
+  resolveSystemActor(input: ResolveSystemActorInput): ActorContext {
+    const actorRow = this.#repository.findWorkspaceActor(input.workspaceId, input.actorId)
+    if (actorRow === undefined || actorRow.kind !== 'system' || actorRow.status !== 'active') {
+      throw new IdentityError(
+        'SYSTEM_ACTOR_NOT_ACTIVE',
+        `System actor ${input.actorId} is not active in workspace ${input.workspaceId}`,
+      )
+    }
+    const definition = assertSystemPrincipalOperationAllowed({
+      actorId: input.actorId,
+      operation: input.operation,
+      resource: input.resource,
+    })
+    return {
+      actorId: definition.actorId,
+      actorKind: 'system',
+      epoch: input.epoch,
+      organizationId: definition.organizationId,
+      roleCode: definition.roleCode,
+      scenarioRunId: input.scenarioRunId,
+      workspaceId: input.workspaceId,
+    }
+  }
+
+  provisionDiagnosticSystemActors(input: ProvisionDiagnosticSystemActorsInput): void {
+    const createdAt = input.createdAt
+      ?? this.#workspaces.getWorkspaceState(input.workspaceId)?.createdAt
+      ?? this.#now().toISOString()
+    this.#repository.ensureDiagnosticSystemActors({
+      createdAt,
+      workspaceId: input.workspaceId,
+    })
+  }
+
   async resolveAgentCapabilityContext(headers: Headers) {
     const token = parseBearerAgentToken(headers.get('authorization'))
     if (token === undefined) {
@@ -628,6 +686,7 @@ export class IdentityService implements IdentityPort {
       }),
       workspaceId: input.workspaceId,
     })
+    this.provisionDiagnosticSystemActors({ workspaceId: input.workspaceId })
   }
 
   async selectRole(headers: Headers, practitionerRoleId: string): Promise<ResolvedSessionContext> {
@@ -716,6 +775,7 @@ export class IdentityService implements IdentityPort {
     return {
       actor: {
         actorId: selectedRole.actorId,
+        actorKind: 'human',
         epoch: selectedRole.epoch,
         locationId: selectedRole.locationId,
         organizationId: selectedRole.organizationId,
@@ -825,6 +885,7 @@ export class IdentityService implements IdentityPort {
   #agentActorContext(row: ActiveAgentTokenRow): ActorContext {
     return {
       actorId: row.actor_id,
+      actorKind: 'agent',
       agentGrantId: row.grant_id,
       epoch: row.epoch,
       locationId: row.location_id,

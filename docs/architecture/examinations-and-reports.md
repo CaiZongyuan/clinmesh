@@ -20,7 +20,7 @@
 
 ### 受控 LIS 执行、真值单位换算与失败关闭边界
 
-进入受理队列的检验申请由持久 outbox 绑定受控系统角色 `lis-system` 依次将申请与执行 `Task` 推进至 `accepted` 与 `in-progress`。报告执行器对暂时性故障或可恢复输出异常执行最多三次有界尝试（前两次保持 `in-progress`，第三次写入 `generation-failed`）；病例精确真值与报告定义单位不兼容或缺少必要结果底账属于确定性错误，首次即写入 `generation-failed` 且拒绝人工重试（可恢复故障允许原责任医生在冻结服务与报告定义上发起新的一轮三次尝试）。
+进入受理队列的检验申请由持久 outbox 经身份层显式系统主体入口校验 `actor-lis-system`（`workspace_actor.kind = 'system'`、`status = 'active'` 及进程内操作与资源白名单）并以受控系统角色 `lis-system` 依次将申请与执行 `Task` 推进至 `accepted` 与 `in-progress`（审计记录与 `Provenance` 均按对应系统主体与系统角色落库；放射与病理分别经 `actor-ris-system` / `ris-system` 与 `actor-pathology-system` / `pathology-system` 遵循同一规则）。报告执行器对暂时性故障或可恢复输出异常执行最多三次有界尝试（前两次保持 `in-progress`，第三次写入 `generation-failed`）；病例精确真值与报告定义单位不兼容或缺少必要结果底账属于确定性错误，首次即写入 `generation-failed` 且拒绝人工重试（可恢复故障允许原责任医生在冻结服务与报告定义上发起新的一轮三次尝试）。
 
 检验发布基线支持成人参考范围与定量危急值阈值判定（报告叶子节点输出可选布尔 `critical` 供界面紧凑标记“危急值”，同时保持标准三态 `interpretation` 不变），并对 `Case Truth` 执行受控确定性单位换算，无法精确换算时严格失败关闭而不猜测数值。执行成功后在同一事务原子创建一份 `Specimen`、每个报告叶子一条 `Observation`、一份 `DiagnosticReport` 与 `Provenance`，完成 `ServiceRequest`、执行 `Task` 与领域申请；重复 outbox 投递幂等返回已关联快照，报告读模型始终从已签发 FHIR 资源还原而不依赖当前目录模板重建。服务发布与换算边界见[实验室服务发布与基线决策](../decisions/implemented/architecture/2026-09-01-laboratory-service-publication.md)与[检验真值单位换算决策](../decisions/implemented/bug-fix/2026-10-16-laboratory-truth-unit-conversion.md)。
 
@@ -73,6 +73,6 @@
 
 ### 受控不可变报告修订
 
-报告更正仅允许登录会话具备 `administrator` 能力的受信入口发起，由服务端绑定为受控系统执行上下文（如 `lis-system`），同时在回执与 `AuditEvent` 中完整保留操作者当前的 `Practitioner`、`Practitioner Role` 与 `Location`（普通临床账户与请求体严禁伪造系统角色；已归档住院病例受归档写锁保护而拒绝更正）。
+报告更正仅允许当前激活岗位为 `administrator` 的受信入口发起，服务端不再将其改写为 `lis-system` / `ris-system` / `pathology-system` 等系统角色，而是直接以管理员本人及 `administrator` 角色执行并在回执、`AuditEvent` 与 `Provenance` 中完整保留操作者当前的 `Practitioner`、`Practitioner Role`、`Location` 与 `administrator` 角色（管理员可按本人身份查询该命令回执），同时保持更正后报告资源结构（分类、编码与执行科室快照）不变（普通临床账户与请求体严禁伪造系统角色；已归档住院病例受归档写锁保护而拒绝更正）。
 
 更正请求校验申请当前处于 `reported` 或 `acknowledged`、申请 expected version 与原 `DiagnosticReport` expected version：检验更正要求提供更正原因、结论以及覆盖原报告全部结果编码且无重复的完整数值集合；放射与病理更正仅允许从同一影像／切片素材下另一份已预先核对发布的报告修订版本中选择，严禁自由改写文本或替换像素素材。每次更正均为 `DiagnosticReport`（及检验的全部 `Observation`）分配全新的 logical ID，保留原报告与原 `Report Acknowledgement` 历史只读可查，创建以标准 `Provenance.entity.role=revision` 引用被替代报告的新 `Provenance`（不在 R5 `DiagnosticReport` 上伪造非标准 `relatesTo` 字段），并在领域修订表通过 latest-only 唯一约束维护线性替代链。更正提交后，申请指向新报告版本并回退至 `reported`、清空当前已阅投影，临床责任医生必须对新报告版本重新阅读并确认已阅。

@@ -106,6 +106,7 @@ export type IdentityErrorCode =
   | 'OPERATION_NOT_ALLOWED'
   | 'OPERATION_WORLD_NOT_ALLOWED'
   | 'ROLE_NOT_ALLOWED'
+  | 'SYSTEM_ACTOR_NOT_ACTIVE'
 
 export class IdentityError extends Error {
   readonly code: IdentityErrorCode

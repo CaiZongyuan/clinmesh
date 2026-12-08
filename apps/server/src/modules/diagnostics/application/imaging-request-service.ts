@@ -19,6 +19,7 @@ import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import {
   ExpectedVersionConflictError,
+  commandRequestHash,
   provenanceAgents,
   type ActorContext,
   type CommandEffect,
@@ -993,19 +994,30 @@ export class ImagingRequestService {
     resolution: { result: ImagingResult } | { error: unknown }
   }) {
     const pendingEvents: PendingDiagnosticsEvent[] = []
+    const commandInput = {
+      diagnosticReportId: input.diagnosticReportId,
+      expectedRequestVersion: input.expectedRequestVersion,
+      reason: input.reason,
+      reportRevision: input.reportRevision,
+      requestId: input.requestId,
+    }
     const response = this.#commands.execute({
-      authorize: () => this.#assertRole(input.context, ['ris-system']),
+      authorize: () => this.#assertRole(input.context, ['administrator']),
       context: input.context,
       dataSchema: correctImagingReportResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
       idempotencyKey: input.idempotencyKey,
-      input: {
-        diagnosticReportId: input.diagnosticReportId,
-        expectedRequestVersion: input.expectedRequestVersion,
-        reason: input.reason,
-        reportRevision: input.reportRevision,
-        requestId: input.requestId,
-      },
+      input: commandInput,
+      ...(input.context.roleCode === 'administrator'
+        ? {
+            legacyRequestHashes: [commandRequestHash({
+              context: { ...input.context, roleCode: 'ris-system' },
+              expectedVersions: input.expectedVersions,
+              input: commandInput,
+              operation: 'imaging-report.correct',
+            })],
+          }
+        : {}),
       operation: 'imaging-report.correct',
     }, (transaction) => {
       if ('error' in input.resolution) throw input.resolution.error

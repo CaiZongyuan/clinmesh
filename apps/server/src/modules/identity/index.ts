@@ -3,7 +3,12 @@ export {
   computeOperationCatalogHash,
 } from './domain/accounts.ts'
 export {
+  assertSystemPrincipalOperationAllowed,
+  getSystemPrincipalDefinition,
+} from './domain/system-principals.ts'
+export {
   IdentityService,
+  provisionWorkspaceDiagnosticSystemActors,
   type IdentityServiceOptions,
 } from './application/identity-service.ts'
 export type { BetterAuthPasswordHasher } from './infra/better-auth-adapter.ts'
@@ -15,14 +20,19 @@ export {
 } from './module.ts'
 export {
   DEFAULT_DEMO_PASSWORD,
+  DIAGNOSTIC_SYSTEM_PRINCIPALS,
   IDENTITY_PORT,
   IdentityError,
   syntheticAccounts,
   type CreateAgentGrantInput,
+  type DiagnosticSystemActorId,
   type IdentityErrorCode,
   type IdentityPort,
+  type ProvisionDiagnosticSystemActorsInput,
+  type ResolveSystemActorInput,
   type ResolvedSessionContext,
   type SeedSyntheticAccountsInput,
   type SyntheticAccountDefinition,
   type SyntheticAccountEmail,
+  type SystemPrincipalDefinition,
 } from './ports.ts'

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import { clinicalQualityReceiptSchema, type ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
+import { systemRoleCodeSchema, type ActorKind } from '@clinmesh/contracts/his'
 import { getHisOperation } from '@clinmesh/contracts/his-operations'
 import { isSupportedResourceType } from '../fhir/capabilities.ts'
 import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
@@ -22,6 +23,7 @@ import {
 
 export interface ActorContext extends RepositoryContext {
   actorId: string
+  actorKind?: ActorKind | undefined
   agentGrantId?: string
   locationId?: string
   organizationId?: string
@@ -31,10 +33,15 @@ export interface ActorContext extends RepositoryContext {
   scenarioRunId: string
 }
 
+export function resolveActorKind(context: Pick<ActorContext, 'actorKind'>): ActorKind {
+  return context.actorKind ?? 'human'
+}
+
 const actorIdentifierSystem = 'https://caizongyuan.github.io/clinmesh/identifier/actor'
 const agentGrantExtensionUrl = 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/agent-grant-id'
 const practitionerIdentifierSystem = 'https://caizongyuan.github.io/clinmesh/identifier/practitioner'
 const practitionerRoleSystem = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/practitioner-role'
+const systemRoleSystem = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/system-role'
 
 function authenticatedActorAgent(context: ActorContext) {
   return {
@@ -71,17 +78,41 @@ function actingPractitionerRole(context: ActorContext) {
   }
 }
 
+function nonPractitionerActorRole(context: ActorContext) {
+  if (resolveActorKind(context) === 'system' || systemRoleCodeSchema.safeParse(context.roleCode).success) {
+    return {
+      coding: [{
+        code: context.roleCode,
+        display: context.roleCode,
+        system: systemRoleSystem,
+      }],
+      text: context.roleCode,
+    }
+  }
+  return { text: context.roleCode }
+}
+
 export function provenanceAgents(context: ActorContext, responsibility: string) {
-  return [authenticatedActorAgent(context), ...(context.practitionerId === undefined
-    ? []
-    : [{
-        type: { text: 'Acting practitioner' },
-        role: [actingPractitionerRole(context), { text: responsibility }],
-        who: { reference: `Practitioner/${context.practitionerId}` },
-        ...(context.organizationId === undefined
-          ? {}
-          : { onBehalfOf: { reference: `Organization/${context.organizationId}` } }),
-      }])]
+  if (context.practitionerId === undefined) {
+    return [{
+      ...authenticatedActorAgent(context),
+      role: [nonPractitionerActorRole(context), { text: responsibility }],
+      ...(context.organizationId === undefined
+        ? {}
+        : { onBehalfOf: { reference: `Organization/${context.organizationId}` } }),
+    }]
+  }
+  return [
+    authenticatedActorAgent(context),
+    {
+      type: { text: 'Acting practitioner' },
+      role: [actingPractitionerRole(context), { text: responsibility }],
+      who: { reference: `Practitioner/${context.practitionerId}` },
+      ...(context.organizationId === undefined
+        ? {}
+        : { onBehalfOf: { reference: `Organization/${context.organizationId}` } }),
+    },
+  ]
 }
 
 export interface CommandEffect {
@@ -113,6 +144,8 @@ export interface CommandInvocation<Input, Data> {
   idempotencyScope?: 'epoch' | 'workspace'
   idempotencyKey: string
   input: Input
+  /** 仅用于重放升级前以旧请求哈希写入的已提交回执（新写入始终记录当前 `commandRequestHash`）。 */
+  legacyRequestHashes?: readonly string[]
   mapExpectedVersionConflict?: (error: ExpectedVersionConflictError) => Error
   operation: string
   replay?: 'reject' | 'return'
@@ -395,7 +428,7 @@ export class CommandExecutor {
   replayIfExists<Input, Data>(
     invocation: Pick<
       CommandInvocation<Input, Data>,
-      'context' | 'dataSchema' | 'expectedVersions' | 'idempotencyKey' | 'idempotencyScope' | 'input' | 'operation' | 'replay'
+      'context' | 'dataSchema' | 'expectedVersions' | 'idempotencyKey' | 'idempotencyScope' | 'input' | 'legacyRequestHashes' | 'operation' | 'replay'
     >,
   ): CommandResponse<Data> | null {
     assertNotReenteringFromInTransactionHook(this.#database, invocation.operation, this.inTransactionHooks.isExecuting)
@@ -436,7 +469,10 @@ export class CommandExecutor {
         this.#database.driver.exec('COMMIT')
         return null
       }
-      if (existing.request_hash !== requestHash) {
+      if (
+        existing.request_hash !== requestHash
+        && !(invocation.legacyRequestHashes?.includes(existing.request_hash) ?? false)
+      ) {
         throw new CommandConflictError('The idempotency key was already used with a different payload')
       }
       if (existing.status !== 'completed' || existing.response_json === null) {
@@ -504,7 +540,10 @@ export class CommandExecutor {
               AND operation = ? AND idempotency_key = ?
           `).get(...receiptKey) as ReceiptRow | undefined
       if (existing !== undefined) {
-        if (existing.request_hash !== requestHash) {
+        if (
+          existing.request_hash !== requestHash
+          && !(invocation.legacyRequestHashes?.includes(existing.request_hash) ?? false)
+        ) {
           throw new CommandConflictError('The idempotency key was already used with a different payload')
         }
         if (existing.status !== 'completed' || existing.response_json === null) {
@@ -871,12 +910,16 @@ export class CommandExecutor {
           display: outcome === 'success' ? 'Success' : 'Serious failure',
         },
       },
-      agent: [{
-        ...authenticatedActorAgent(context),
-        requestor: true,
-      }, ...(context.practitionerId === undefined
-        ? []
+      agent: context.practitionerId === undefined
+        ? [{
+            ...authenticatedActorAgent(context),
+            role: [nonPractitionerActorRole(context)],
+            requestor: true,
+          }]
         : [{
+            ...authenticatedActorAgent(context),
+            requestor: true,
+          }, {
             type: { text: 'Acting practitioner' },
             role: [actingPractitionerRole(context)],
             who: {
@@ -886,7 +929,7 @@ export class CommandExecutor {
               },
             },
             requestor: false,
-          }])],
+          }],
       source: {
         observer: {
           identifier: {

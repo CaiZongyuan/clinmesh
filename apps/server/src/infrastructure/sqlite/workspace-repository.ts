@@ -5,6 +5,7 @@ import type { RepositoryContext } from './fhir-repository.ts'
 const workspaceStateRowSchema = z.object({
   workspace_id: z.string(),
   active_epoch: z.string().nullable(),
+  created_at: z.string(),
   policy_version: z.number().int(),
 })
 
@@ -39,6 +40,7 @@ const workspaceRoleResourceRowSchema = z.object({
 })
 
 export interface InstallWorkspaceInput extends RepositoryContext {
+  createdAt?: string
   scenarioId: string
   scenarioRunId: string
   workspaceName: string
@@ -61,8 +63,9 @@ export class WorkspaceRepository {
   }
 
   install(input: InstallWorkspaceInput): void {
-    const now = new Date().toISOString()
-    this.#database.driver.exec('BEGIN IMMEDIATE')
+    const now = input.createdAt ?? new Date().toISOString()
+    const ownsTransaction = !this.#database.driver.inTransaction
+    if (ownsTransaction) this.#database.driver.exec('BEGIN IMMEDIATE')
     try {
       this.#database.driver.prepare(`
         INSERT INTO workspace (workspace_id, name, active_epoch, created_at)
@@ -85,9 +88,11 @@ export class WorkspaceRepository {
         INSERT INTO audit_head (workspace_id, epoch, sequence, hash)
         VALUES (?, ?, 0, ?)
       `).run(input.workspaceId, input.epoch, '0'.repeat(64))
-      this.#database.driver.exec('COMMIT')
+      if (ownsTransaction) this.#database.driver.exec('COMMIT')
     } catch (error) {
-      this.#database.driver.exec('ROLLBACK')
+      if (ownsTransaction && this.#database.driver.inTransaction) {
+        this.#database.driver.exec('ROLLBACK')
+      }
       throw error
     }
   }
@@ -143,10 +148,11 @@ export class WorkspaceRepository {
   getWorkspaceState(workspaceId: string): {
     readonly workspaceId: string
     readonly activeEpoch: string | null
+    readonly createdAt: string
     readonly policyVersion: number
   } | undefined {
     const raw = this.#database.driver.prepare(`
-      SELECT workspace_id, active_epoch, policy_version
+      SELECT workspace_id, active_epoch, created_at, policy_version
       FROM workspace
       WHERE workspace_id = ?
     `).get(workspaceId)
@@ -155,6 +161,7 @@ export class WorkspaceRepository {
     return {
       workspaceId: row.workspace_id,
       activeEpoch: row.active_epoch,
+      createdAt: row.created_at,
       policyVersion: row.policy_version,
     }
   }

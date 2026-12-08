@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  actorKindSchema,
   caseLaboratoryCatalogSearchSchema,
   completedCaseLaboratoryRequestSchema,
   clinicalCatalogSchema,
@@ -19,6 +20,9 @@ import {
   laboratoryServiceSnapshotSchema,
   prescriptionDraftContentSchema,
   publishLaboratoryServicesRequestSchema,
+  roleCodeSchema,
+  sessionContextSchema,
+  systemRoleCodeSchema,
 } from '../src/his.ts'
 import { investigationResultContentSchema } from '../src/scenario.ts'
 
@@ -792,5 +796,47 @@ describe('HIS contracts', () => {
       ...request,
       correctionSupported: true,
     }).correctionSupported).toBe(true)
+  })
+
+  it('defines actorKind and 7 system roles strictly separate from human RoleCode', () => {
+    expect(actorKindSchema.options).toEqual(['human', 'agent', 'system'])
+    expect(systemRoleCodeSchema.options).toEqual([
+      'system-background',
+      'lis-system',
+      'ris-system',
+      'pathology-system',
+      'previsit-intake-system',
+      'followup-care-system',
+      'patient-channel-system',
+    ])
+    const humanRoles = new Set<string>(roleCodeSchema.options)
+    for (const systemRole of systemRoleCodeSchema.options) {
+      expect(humanRoles.has(systemRole), systemRole).toBe(false)
+      expect(roleCodeSchema.safeParse(systemRole).success, systemRole).toBe(false)
+      expect(systemRoleCodeSchema.parse(systemRole)).toBe(systemRole)
+    }
+    for (const humanRole of roleCodeSchema.options) {
+      expect(systemRoleCodeSchema.safeParse(humanRole).success, humanRole).toBe(false)
+    }
+    const baseSession = {
+      actor: {
+        actorId: 'actor-administrator',
+        epoch: 'epoch-1',
+        roleCode: 'administrator' as const,
+        scenarioRunId: 'scenario-run-1',
+        workspaceId: 'workspace-demo',
+      },
+      availableRoles: [],
+      user: {
+        email: 'admin@example.com',
+        id: 'user-admin',
+        name: '管理员',
+      },
+    }
+    expect(sessionContextSchema.parse(baseSession).actor.actorKind).toBeUndefined()
+    expect(sessionContextSchema.parse({
+      ...baseSession,
+      actor: { ...baseSession.actor, actorKind: 'human' as const },
+    }).actor.actorKind).toBe('human')
   })
 })

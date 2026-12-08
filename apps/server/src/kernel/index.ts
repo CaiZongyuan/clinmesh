@@ -77,6 +77,7 @@ export {
   openClinMeshDatabase,
   provenanceAgents,
   readHisCommandReceipt,
+  resolveActorKind,
   verifyMigrations,
   type ActorContext,
   type ClaimOptions,

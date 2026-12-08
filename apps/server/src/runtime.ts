@@ -149,6 +149,7 @@ import {
 import {
   createIdentityModule,
   IdentityService,
+  provisionWorkspaceDiagnosticSystemActors,
   type BetterAuthPasswordHasher,
 } from './modules/identity/index.ts'
 import { createInpatientModule, InpatientAdmissionRepository } from './modules/inpatient/index.ts'
@@ -295,16 +296,24 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     if (options.migrationMode === 'apply') applyMigrations(database)
     else verifyMigrations(database)
     const workspaceRepo = new WorkspaceRepository(database)
-    if (workspaceRepo.getWorkspaceState('workspace-demo') === undefined) {
-      workspaceRepo.install({
-        epoch: 'epoch-1',
-        scenarioId: 'candidate-fever-outpatient-v3',
-        scenarioRunId: 'scenario-run-1',
-        workspaceId: 'workspace-demo',
-        workspaceName: '合成市立医院演示空间',
-      })
-    }
     const clockOptions = options.now === undefined ? {} : { now: options.now }
+    if (workspaceRepo.getWorkspaceState('workspace-demo') === undefined) {
+      database.driver.transaction(() => {
+        workspaceRepo.install({
+          ...(options.now === undefined ? {} : { createdAt: options.now().toISOString() }),
+          epoch: 'epoch-1',
+          scenarioId: 'candidate-fever-outpatient-v3',
+          scenarioRunId: 'scenario-run-1',
+          workspaceId: 'workspace-demo',
+          workspaceName: '合成市立医院演示空间',
+        })
+        provisionWorkspaceDiagnosticSystemActors(
+          database,
+          { workspaceId: 'workspace-demo' },
+          { workspaces: workspaceRepo, ...clockOptions },
+        )
+      }).immediate()
+    }
     const businessClock = createBusinessClock({ mode: 'virtual', database })
     const inTransactionHooks = new InTransactionHookRegistry({ database })
     const fhir = new FhirRepository(database, {
