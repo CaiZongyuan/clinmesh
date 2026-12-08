@@ -9,7 +9,7 @@ import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { diseasePackSlugSchema } from '@clinmesh/contracts/disease-pack'
 import { dsapExamRunResponseSchema } from '@clinmesh/contracts/disease-pack-exam'
-import { DiseasePackRegistry, resolveServerPackageAsset } from './modules/case-simulation/index.ts'
+import { DiseasePackRegistry, resolveServerPackageAsset } from './modules/clinical-evidence/index.ts'
 import { createClinMeshRuntime } from './runtime.ts'
 
 const lockedGuidelineSourcesSchema = z.object({

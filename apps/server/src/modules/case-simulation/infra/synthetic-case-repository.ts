@@ -800,6 +800,38 @@ export class SyntheticCaseRepository {
     }))
   }
 
+  listVisibleHistoryWithResources(
+    workspaceId: string,
+    sourceCaseId: string,
+  ): Array<{
+    readonly clinical_date: string
+    readonly resource_json: string
+    readonly resource_type: string
+    readonly sequence: number
+    readonly source_reference: string
+    readonly title: string
+  }> {
+    return z.array(z.object({
+      clinical_date: z.string(),
+      resource_json: z.string(),
+      resource_type: z.string(),
+      sequence: z.number().int(),
+      source_reference: z.string(),
+      title: z.string(),
+    }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT vh.sequence, vh.source_reference, vh.resource_type, vh.clinical_date, vh.title, vr.resource_json
+        FROM synthetic_case_visible_history AS vh
+        JOIN synthetic_case_visible_resource AS vr
+          ON vr.workspace_id = vh.workspace_id
+         AND vr.case_id = vh.case_id
+         AND vr.source_reference = vh.source_reference
+        WHERE vh.workspace_id = ? AND vh.case_id = ?
+        ORDER BY vh.sequence ASC
+      `).all(workspaceId, sourceCaseId),
+    )
+  }
+
   #mapCase(row: z.infer<typeof caseRowSchema>): SyntheticCaseInstance {
     return syntheticCaseInstanceSchema.parse({
       activeBriefRevision: row.active_brief_revision,

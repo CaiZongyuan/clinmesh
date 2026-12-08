@@ -2,6 +2,7 @@ export {
   CDS_GUIDELINE_TOPIC_PORT,
   CDS_PORT,
   CdsDomainError,
+  ClinicalPromptCardError,
   ClinicalQualityError,
   ClinicalQualityReadError,
   type CdsActiveRuntimeSummary,
@@ -31,6 +32,8 @@ export {
   type CdsPort,
   type CdsReadInpatientQualityInput,
   type CdsReadOutpatientQualityInput,
+  type ClinicalPromptCardInpatientHost,
+  type ClinicalPromptCardReadPort,
   type GuidelineTopicSourceReadResult,
   type InpatientFullClinicalData,
   type OutpatientRiskAssessmentData,
@@ -106,6 +109,16 @@ export {
   listRegisteredGuidelineTopicEntries,
   readGuidelineTopicSource,
 } from './application/guideline-topic-service.ts'
+export {
+  ClinicalPromptCardRepository,
+  type PromptCardDismissalRow,
+  type PromptCardSnapshotRow,
+} from './infra/clinical-prompt-card-repository.ts'
+export {
+  ClinicalPromptCardService,
+  parsePromptReadQuery,
+  type ClinicalPromptCardServiceOptions,
+} from './application/clinical-prompt-card-service.ts'
 export {
   ClinicalScoreService,
   type ClinicalScoreServiceOptions,

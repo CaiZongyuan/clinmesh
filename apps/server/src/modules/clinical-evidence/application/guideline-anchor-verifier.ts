@@ -1,7 +1,7 @@
 import type { KnowledgeAnchorCitation } from '@clinmesh/contracts/knowledge-claims'
 import type { KnowledgePassageVerifier } from '@clinmesh/core/knowledge-claims'
 import type { GuidelineCorpus } from '../../../infrastructure/sqlite/guideline-corpus.ts'
-import type { GuidelinePatientPopulation } from '../../cds/index.ts'
+import type { PatientGuidelinePopulation } from '../../../kernel/index.ts'
 
 export type RequestGuidelineReadCache = Map<string, ReturnType<GuidelineCorpus['readReferences']>>
 
@@ -13,7 +13,7 @@ export type RequestGuidelineReadCache = Map<string, ReturnType<GuidelineCorpus['
 export function createRequestScopedPassageVerifier(options: {
   cache?: RequestGuidelineReadCache | undefined
   guidelines: GuidelineCorpus | undefined
-  population: GuidelinePatientPopulation
+  population: PatientGuidelinePopulation
 }): KnowledgePassageVerifier {
   const readCache = options.cache ?? new Map<string, ReturnType<GuidelineCorpus['readReferences']>>()
   return (anchor: KnowledgeAnchorCitation) => {

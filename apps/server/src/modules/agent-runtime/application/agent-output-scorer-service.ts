@@ -14,7 +14,7 @@ import {
   type CommandExecutor,
   type RepositoryContext,
 } from '../../../kernel/index.ts'
-import type { ClinicalFactLedgerService } from '../../case-simulation/index.ts'
+import type { ClinicalFactLedgerService } from '../../clinical-evidence/index.ts'
 import { InpatientAdmissionRepository } from '../../inpatient/index.ts'
 import {
   OutpatientCaseRepository,

@@ -7,12 +7,17 @@ import {
 } from '../../kernel/index.ts'
 import { BILLING_PORT } from '../billing/ports.ts'
 import { CDS_PORT } from '../cds/ports.ts'
+import {
+  INPATIENT_SUBJECT_RESOLVER_PORT,
+  type InpatientSubjectResolverPort,
+} from '../clinical-evidence/ports.ts'
 import { DIAGNOSTICS_PORT } from '../diagnostics/ports.ts'
 import { HOSPITAL_CATALOG_PORT } from '../hospital-catalog/ports.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
 import { OUTPATIENT_PORT } from '../outpatient/ports.ts'
 import { PHARMACY_PORT } from '../pharmacy/ports.ts'
 import { createInpatientRouter } from './http/routes.ts'
+import { InpatientAdmissionRepository } from './infra/inpatient-admission-repository.ts'
 import {
   INPATIENT_ADMISSION_CREATED_EVENT,
   INPATIENT_DISCHARGE_SETTLED_EVENT,
@@ -46,7 +51,7 @@ const INPATIENT_MODULE_METADATA = {
     'outpatient',
   ],
   ownedTables: INPATIENT_OWNED_TABLES,
-  providesPorts: [INPATIENT_PORT],
+  providesPorts: [INPATIENT_PORT, INPATIENT_SUBJECT_RESOLVER_PORT],
   consumesPorts: [
     IDENTITY_PORT,
     HOSPITAL_CATALOG_PORT,
@@ -57,6 +62,31 @@ const INPATIENT_MODULE_METADATA = {
     OUTPATIENT_PORT,
   ],
 } as const satisfies Omit<ModuleDefinition, 'register'>
+
+function createInpatientSubjectResolver(
+  context: Parameters<ModuleDefinition['register']>[0],
+): InpatientSubjectResolverPort {
+  const admissions = context.unitOfWork === undefined
+    ? undefined
+    : new InpatientAdmissionRepository(context.unitOfWork.database)
+  return {
+    resolveInpatientSubject(scope, admissionId) {
+      if (admissions === undefined) return undefined
+      const row = admissions.findAdmission(scope, admissionId)
+      if (row === undefined) return undefined
+      const sourceCaseId = admissions.findAdmissionSourceCaseId(scope, admissionId)
+      return {
+        admissionId: row.admission_id,
+        patientId: row.patient_id,
+        ...(sourceCaseId === undefined ? {} : { sourceCaseId }),
+      }
+    },
+    listPatientInpatientDischarges(scope, patientId) {
+      if (admissions === undefined) return []
+      return admissions.listPatientInpatientDischarges(scope, patientId)
+    },
+  }
+}
 
 function registerInpatientDomainEvents(
   context: Parameters<ModuleDefinition['register']>[0],
@@ -86,6 +116,11 @@ export function createInpatientModule(options: CreateInpatientModuleOptions): Mo
     ...INPATIENT_MODULE_METADATA,
     register(context) {
       context.ports.register(INPATIENT_PORT, options.inpatient, { providerModuleId: 'inpatient' })
+      context.ports.register(
+        INPATIENT_SUBJECT_RESOLVER_PORT,
+        createInpatientSubjectResolver(context),
+        { providerModuleId: 'inpatient' },
+      )
 
       const identity = context.ports.resolve(IDENTITY_PORT)
       context.ports.resolve(HOSPITAL_CATALOG_PORT)
@@ -144,6 +179,13 @@ export const inpatientModule: ModuleDefinition = {
     context.ports.resolve(BILLING_PORT)
     context.ports.resolve(OUTPATIENT_PORT)
     const inpatient = context.ports.resolve(INPATIENT_PORT)
+    if (!context.ports.has(INPATIENT_SUBJECT_RESOLVER_PORT)) {
+      context.ports.register(
+        INPATIENT_SUBJECT_RESOLVER_PORT,
+        createInpatientSubjectResolver(context),
+        { providerModuleId: 'inpatient' },
+      )
+    }
 
     registerInpatientDomainEvents(context, inpatient)
 

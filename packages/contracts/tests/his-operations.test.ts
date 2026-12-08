@@ -814,7 +814,7 @@ describe('HIS operation catalog', () => {
     }
 
     expect(counts).toEqual({
-      'clinmesh-administrator': 8,
+      'clinmesh-administrator': 9,
       'clinmesh-billing': 18,
       'clinmesh-doctor': 80,
       'clinmesh-fhir': 5,
@@ -1413,6 +1413,21 @@ it('publishes narrow read-only order set template and draft operations without r
   })
   expect(packPrepare.http.encodeBody?.({ expectedEpoch: 'epoch-1' })).toEqual({ input: { expectedEpoch: 'epoch-1' } })
   expect(packPrepare.input.safeParse({ expectedEpoch: 'epoch-1', rawBundle: {} }).success).toBe(false)
+  const localBatchIngest = getHisOperation('local-ingestion.batch.ingest')
+  expect(localBatchIngest).toMatchObject({
+    cliPath: ['local-ingestion', 'batch', 'ingest'],
+    commandOperation: 'local-ingestion.batch.ingest',
+    handlerOwner: 'LocalSourceIngestionService',
+    http: { method: 'POST', path: '/api/his/v1/local-ingestion/batches' },
+    identities: ['human'],
+    mode: 'command',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    risk: 'high-risk-write',
+    roles: ['administrator'],
+    skill: 'clinmesh-administrator',
+    version: 1,
+    worlds: ['sandbox', 'live'],
+  })
 })
 
 it('marks inpatient fact verification, disease-pack toggle, and prompt dismiss operations with expectedVersions false', () => {

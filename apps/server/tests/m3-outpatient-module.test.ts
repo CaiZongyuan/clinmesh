@@ -59,6 +59,11 @@ import {
   createCdsModule,
   type CdsPort,
 } from '../src/modules/cds/index.ts'
+import {
+  createClinicalEvidenceModule,
+  createUnconnectedExternalEvidenceSourceProvider,
+  type ClinicalEvidencePort,
+} from '../src/modules/clinical-evidence/index.ts'
 import { CANONICAL_MODULE_CATALOG } from '../src/modules/data-governance/domain/schemas.ts'
 import {
   createDiagnosticsModule,
@@ -443,16 +448,27 @@ describe('M3.5 Outpatient module', () => {
     const identityMod = createIdentityModule({ identity })
     const catalogMod = createHospitalCatalogModule({ hospitalPackService })
     const billingMod = createBillingModule({ billing })
+    const clinicalEvidenceMod = createClinicalEvidenceModule({
+      clinicalEvidence: createProxyStub<ClinicalEvidencePort>('ClinicalEvidencePort', {
+        externalEvidenceSource: createUnconnectedExternalEvidenceSourceProvider(),
+        diseasePacks: { registry: { listEffective: () => [] } } as unknown as ClinicalEvidencePort['diseasePacks'],
+        attachOutpatientSubjectResolver: () => undefined,
+        attachInpatientSubjectResolver: () => undefined,
+        attachExternalVisibleHistoryReader: () => undefined,
+        attachExamScorer: () => undefined,
+      }),
+    })
     const cdsMod = createCdsModule({ cds: cdsStub })
     const diagnosticsMod = createDiagnosticsModule({ diagnostics: diagnosticsStub })
     const pharmacyMod = createPharmacyModule({ pharmacy: pharmacyStub })
     const outpatientMod = createOutpatientModule({ outpatient: outpatientStub.port })
 
-    // Missing any of the 6 required dependencies rejects with ModuleGraphError
+    // Missing any of the required dependencies rejects with ModuleGraphError
     const allDeps = [
       { id: 'identity' as const, mod: identityMod },
       { id: 'hospital-catalog' as const, mod: catalogMod },
       { id: 'billing' as const, mod: billingMod },
+      { id: 'clinical-evidence' as const, mod: clinicalEvidenceMod },
       { id: 'cds' as const, mod: cdsMod },
       { id: 'diagnostics' as const, mod: diagnosticsMod },
       { id: 'pharmacy' as const, mod: pharmacyMod },
@@ -465,17 +481,18 @@ describe('M3.5 Outpatient module', () => {
       })).rejects.toThrow(ModuleGraphError)
     }
 
-    // Clean boot with all 6 dependencies in topological order
+    // Clean boot with all dependencies in topological order
     const host = await ModuleHost.boot({
       commands,
-      modules: [identityMod, catalogMod, billingMod, cdsMod, diagnosticsMod, pharmacyMod, outpatientMod],
-      enabledModules: ['identity', 'hospital-catalog', 'billing', 'cds', 'diagnostics', 'pharmacy', 'outpatient'],
+      modules: [identityMod, catalogMod, billingMod, clinicalEvidenceMod, cdsMod, diagnosticsMod, pharmacyMod, outpatientMod],
+      enabledModules: ['identity', 'hospital-catalog', 'billing', 'clinical-evidence', 'cds', 'diagnostics', 'pharmacy', 'outpatient'],
     })
 
     expect(host.bootedModules).toEqual([
       'identity',
       'hospital-catalog',
       'billing',
+      'clinical-evidence',
       'cds',
       'diagnostics',
       'pharmacy',
@@ -529,6 +546,7 @@ describe('M3.5 Outpatient module', () => {
       'hospital-catalog',
       'data-governance',
       'billing',
+      'clinical-evidence',
       'cds',
       'diagnostics',
       'drg-cn',

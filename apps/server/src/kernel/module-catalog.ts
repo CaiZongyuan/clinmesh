@@ -38,6 +38,13 @@ const CLINMESH_MODULE_CATALOG_ENTRIES = [
     disabledRoutePrefixes: [],
   },
   {
+    id: 'clinical-evidence',
+    layer: 2,
+    tier: 'domain',
+    worlds: ['sandbox', 'live'],
+    disabledRoutePrefixes: [],
+  },
+  {
     id: 'cds',
     layer: 2,
     tier: 'domain',

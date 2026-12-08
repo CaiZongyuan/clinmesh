@@ -47,6 +47,12 @@ import {
   type CdsOutpatientDataPort,
 } from '../src/modules/cds/index.ts'
 import {
+  DISEASE_PACK_EXAM_SCORER_PORT,
+  createClinicalEvidenceModule,
+  createUnconnectedExternalEvidenceSourceProvider,
+  type ClinicalEvidencePort,
+} from '../src/modules/clinical-evidence/index.ts'
+import {
   HospitalPackService,
   SqliteReferenceProvider,
   createHospitalCatalogModule,
@@ -91,6 +97,7 @@ describe('M3.1 L2 Clinical Decision Support (modules/cds) vertical module', () =
     const files = globSync('**/*.ts', { cwd: cdsDir }).map(rel => rel.replaceAll('\\', '/')).toSorted()
     expect(files).toEqual(expect.arrayContaining([
       'application/cds-service.ts',
+      'application/clinical-prompt-card-service.ts',
       'application/clinical-quality-service.ts',
       'application/clinical-score-service.ts',
       'application/guideline-topic-service.ts',
@@ -101,6 +108,7 @@ describe('M3.1 L2 Clinical Decision Support (modules/cds) vertical module', () =
       'http/routes.ts',
       'index.ts',
       'infra/cds-repository.ts',
+      'infra/clinical-prompt-card-repository.ts',
       'module.ts',
       'ports.ts',
     ]))
@@ -111,9 +119,9 @@ describe('M3.1 L2 Clinical Decision Support (modules/cds) vertical module', () =
       /inpatient-orders\.ts/,
       /inpatient-medication-config\.ts/,
       /scenario-data\/standard-medications\.ts/,
-      /\.\.\/\.\.\/(?:outpatient|inpatient|pharmacy|diagnostics)(?:\/|$)/,
-      /\.\.\/(?:outpatient|inpatient|pharmacy|diagnostics)(?:\/|$)/,
-      /\/application\/(?!cds-service|clinical-quality-service|clinical-score-service|guideline-topic-service|inpatient-guideline-advice)/,
+      /\.\.\/\.\.\/(?:outpatient|inpatient|pharmacy|diagnostics|case-simulation)(?:\/|$)/,
+      /\.\.\/(?:outpatient|inpatient|pharmacy|diagnostics|case-simulation)(?:\/|$)/,
+      /\/application\/(?!cds-service|clinical-prompt-card-service|clinical-quality-service|clinical-score-service|guideline-topic-service|inpatient-guideline-advice)/,
     ]
 
     for (const rel of files) {
@@ -217,26 +225,46 @@ describe('M3.1 L2 Clinical Decision Support (modules/cds) vertical module', () =
       fhir,
     })
 
-    // Missing L1 dependency hospital-catalog must be rejected by ModuleHost
+    const clinicalEvidenceStub = {
+      externalEvidenceSource: createUnconnectedExternalEvidenceSourceProvider(),
+      diseasePacks: { registry: { listEffective: () => [] } },
+      attachOutpatientSubjectResolver: () => undefined,
+      attachInpatientSubjectResolver: () => undefined,
+      attachExternalVisibleHistoryReader: () => undefined,
+      attachExamScorer: () => undefined,
+    } as unknown as ClinicalEvidencePort
+
+    // Missing L1 dependency hospital-catalog or L2 clinical-evidence must be rejected by ModuleHost
     await expect(ModuleHost.boot({
       modules: [createIdentityModule({ identity }), createCdsModule({ cds })],
       enabledModules: ['identity', 'cds'],
     })).rejects.toThrow(ModuleGraphError)
 
-    // Booting with identity + hospital-catalog + cds succeeds cleanly without outpatient/inpatient
-    const host = await ModuleHost.boot({
+    await expect(ModuleHost.boot({
       modules: [
         createIdentityModule({ identity }),
         createHospitalCatalogModule({ hospitalPackService }),
         createCdsModule({ cds }),
       ],
       enabledModules: ['identity', 'hospital-catalog', 'cds'],
+    })).rejects.toThrow(ModuleGraphError)
+
+    // Booting with identity + hospital-catalog + clinical-evidence + cds succeeds cleanly without outpatient/inpatient
+    const host = await ModuleHost.boot({
+      modules: [
+        createIdentityModule({ identity }),
+        createHospitalCatalogModule({ hospitalPackService }),
+        createClinicalEvidenceModule({ clinicalEvidence: clinicalEvidenceStub }),
+        createCdsModule({ cds }),
+      ],
+      enabledModules: ['identity', 'hospital-catalog', 'clinical-evidence', 'cds'],
     })
     closeCallbacks.push(() => host.shutdown())
 
-    expect(host.bootedModules).toEqual(['identity', 'hospital-catalog', 'cds'])
+    expect(host.bootedModules).toEqual(['identity', 'hospital-catalog', 'clinical-evidence', 'cds'])
     expect(host.ports.resolve(CDS_PORT)).toBe(cds)
     expect(host.ports.resolve(CDS_GUIDELINE_TOPIC_PORT).listTopicDefinitions()).toHaveLength(6)
+    expect(host.ports.has(DISEASE_PACK_EXAM_SCORER_PORT)).toBe(true)
     const health = await host.healthCheck()
     expect(health.ok).toBe(true)
     expect(health.checks.cds).toMatchObject({
@@ -341,6 +369,7 @@ describe('M3.1 L2 Clinical Decision Support (modules/cds) vertical module', () =
       'hospital-catalog',
       'data-governance',
       'billing',
+      'clinical-evidence',
       'cds',
       'diagnostics',
       'drg-cn',
@@ -372,6 +401,7 @@ describe('M3.1 L2 Clinical Decision Support (modules/cds) vertical module', () =
       'hospital-catalog',
       'data-governance',
       'billing',
+      'clinical-evidence',
       'cds',
       'diagnostics',
       'drg-cn',

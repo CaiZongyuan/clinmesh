@@ -33,6 +33,7 @@ import {
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import {
+  canonicalJsonHash,
   FhirRepositoryError,
   type ActorContext,
   type ClinMeshDatabase,
@@ -40,24 +41,14 @@ import {
   type FhirRepository,
   type RepositoryContext,
 } from '../../../kernel/index.ts'
-import { canonicalJsonHash } from '../domain/canonical-json.ts'
+import { LocalSourceIngestionError } from '../domain/errors.ts'
 import {
-  DsapRepository,
+  ClinicalEvidenceRepository,
   type LocalIngestionQuarantineRow,
-} from '../infra/dsap-repository.ts'
+} from '../infra/clinical-evidence-repository.ts'
 import type { DsapOutpatientContext } from '../ports.ts'
 
-export class LocalSourceIngestionError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-    readonly status: 400 | 403 | 404 | 409 | 422,
-    readonly reason?: string,
-  ) {
-    super(message)
-    this.name = 'LocalSourceIngestionError'
-  }
-}
+export { LocalSourceIngestionError }
 
 const fhirPatientContentSchema = z.object({
   id: z.string(),
@@ -183,14 +174,14 @@ export interface LocalSourceIngestionServiceOptions {
  */
 export class LocalSourceIngestionService {
   readonly #commands: CommandExecutor
-  readonly #dsap: DsapRepository
+  readonly #evidence: ClinicalEvidenceRepository
   readonly #fhir: FhirRepository
   readonly #outpatient: DsapOutpatientContext
   readonly #readPort: LocalSourceIngestionReadPort | undefined
 
   constructor(options: LocalSourceIngestionServiceOptions) {
     this.#commands = options.commands
-    this.#dsap = new DsapRepository(options.database)
+    this.#evidence = new ClinicalEvidenceRepository(options.database)
     this.#fhir = options.fhir
     this.#outpatient = options.outpatientContext
     this.#readPort = options.readPort
@@ -209,7 +200,7 @@ export class LocalSourceIngestionService {
       expectedVersions: {},
       idempotencyKey: input.idempotencyKey,
       input: parsedBody,
-      operation: 'sim.local-ingestion.batch.ingest',
+      operation: 'local-ingestion.batch.ingest',
     }, () => {
       const now = this.#outpatient.virtualTime(input.context)
       const isSimLisV2 = 'patient_ref' in parsedBody
@@ -218,7 +209,7 @@ export class LocalSourceIngestionService {
       const ingestedAt = now
       const patientRef = isSimLisV2 ? parsedBody.patient_ref : parsedBody.patientRef
 
-      const existingBatch = this.#dsap.findLocalIngestionBatch(input.context, parsedBody.batchId)
+      const existingBatch = this.#evidence.findLocalIngestionBatch(input.context, parsedBody.batchId)
 
       if (existingBatch) {
         if (
@@ -247,7 +238,7 @@ export class LocalSourceIngestionService {
             409,
           )
         }
-        this.#dsap.insertLocalIngestionBatch(input.context, {
+        this.#evidence.insertLocalIngestionBatch(input.context, {
           batchId: parsedBody.batchId,
           createdAt: ingestedAt,
           expectedCount: parsedBody.expectedItemCount,
@@ -256,7 +247,7 @@ export class LocalSourceIngestionService {
         })
       }
 
-      const existingQuarantine = this.#dsap.findLocalIngestionQuarantineByExternalKey(
+      const existingQuarantine = this.#evidence.findLocalIngestionQuarantineByExternalKey(
         input.context,
         parsedBody.batchId,
         sourceSystemId,
@@ -285,7 +276,7 @@ export class LocalSourceIngestionService {
           localPatients,
           confidenceThreshold: DEFAULT_PATIENT_MATCH_CONFIDENCE_THRESHOLD,
         })
-        this.#dsap.insertLocalIngestionQuarantine(input.context, {
+        this.#evidence.insertLocalIngestionQuarantine(input.context, {
           batchId: parsedBody.batchId,
           candidateId: identityCandidate.candidateId,
           confidenceScore: identityCandidate.confidenceScore,
@@ -336,14 +327,14 @@ export class LocalSourceIngestionService {
 
       for (const normalized of normalizedRecords) {
         const ingestionRecordId = `${parsedBody.batchId}::${sourceSystemId}::${normalized.externalReportId}::v${normalized.version}`
-        if (this.#dsap.hasLocalIngestionRecord(input.context, ingestionRecordId)) {
+        if (this.#evidence.hasLocalIngestionRecord(input.context, ingestionRecordId)) {
           throw new LocalSourceIngestionError(
             'INGESTION_RECORD_DUPLICATE',
             `Duplicate ingestion record ${ingestionRecordId} in batch ${parsedBody.batchId}`,
             409,
           )
         }
-        this.#dsap.insertLocalIngestionRecord(input.context, {
+        this.#evidence.insertLocalIngestionRecord(input.context, {
           batchId: parsedBody.batchId,
           candidateId: identityCandidate.candidateId,
           fhirObservationJson: JSON.stringify(normalized.observation),
@@ -355,19 +346,19 @@ export class LocalSourceIngestionService {
         })
       }
 
-      const totalCount = this.#dsap.countLocalIngestionRecordsByBatch(input.context, parsedBody.batchId)
+      const totalCount = this.#evidence.countLocalIngestionRecordsByBatch(input.context, parsedBody.batchId)
       const complete = isBatchComplete(parsedBody.expectedItemCount, totalCount)
       const nextStatus = complete ? 'complete' : 'incomplete'
       const completedAt = complete ? ingestedAt : null
 
-      this.#dsap.updateLocalIngestionBatchProgress(input.context, {
+      this.#evidence.updateLocalIngestionBatchProgress(input.context, {
         batchId: parsedBody.batchId,
         completedAt,
         receivedCount: totalCount,
         status: nextStatus,
       })
 
-      const updatedBatch = this.#dsap.findLocalIngestionBatch(input.context, parsedBody.batchId)
+      const updatedBatch = this.#evidence.findLocalIngestionBatch(input.context, parsedBody.batchId)
       if (updatedBatch === undefined) {
         throw new Error(`Expected updated local ingestion batch ${parsedBody.batchId}`)
       }
@@ -418,12 +409,12 @@ export class LocalSourceIngestionService {
     try {
       assertRole(context, QUARANTINE_ALLOWED_ROLES)
 
-      const rows = this.#dsap.listLocalIngestionQuarantines(context, {
+      const rows = this.#evidence.listLocalIngestionQuarantines(context, {
         batchId: query.batchId,
         resolutionStatus: query.resolutionStatus,
         sourceSystemId: query.sourceSystemId,
       })
-      const pendingTotal = this.#dsap.countPendingLocalIngestionQuarantines(context)
+      const pendingTotal = this.#evidence.countPendingLocalIngestionQuarantines(context)
 
       const items = rows.map(mapQuarantineRow)
       const response = listIdentityQuarantineResponseSchema.parse({
@@ -460,7 +451,7 @@ export class LocalSourceIngestionService {
       input: { candidateId: input.candidateId, ...parsedBody },
       operation: 'identity-quarantine.confirm-merge',
     }, () => {
-      const row = this.#dsap.findLocalIngestionQuarantineById(input.context, input.candidateId)
+      const row = this.#evidence.findLocalIngestionQuarantineById(input.context, input.candidateId)
       if (!row) {
         throw new LocalSourceIngestionError(
           'IDENTITY_QUARANTINE_NOT_FOUND',
@@ -529,7 +520,7 @@ export class LocalSourceIngestionService {
           )
         }
 
-        this.#dsap.confirmLocalIngestionQuarantineMerge(input.context, {
+        this.#evidence.confirmLocalIngestionQuarantineMerge(input.context, {
           candidateId: input.candidateId,
           note: parsedBody.auditNote,
           resolvedAt,
@@ -538,14 +529,14 @@ export class LocalSourceIngestionService {
           targetPatientId,
         })
 
-        const records = this.#dsap.listLocalIngestionRecordsByCandidate(input.context, input.candidateId)
+        const records = this.#evidence.listLocalIngestionRecordsByCandidate(input.context, input.candidateId)
         for (const rec of records) {
           const parsedObs = fhirResourceSchema.parse(JSON.parse(rec.fhir_observation_json))
           const updatedObs = {
             ...parsedObs,
             subject: { reference: `Patient/${targetPatientId}` },
           }
-          this.#dsap.updateLocalIngestionRecordPatientAndObservation(
+          this.#evidence.updateLocalIngestionRecordPatientAndObservation(
             input.context,
             rec.ingestion_record_id,
             targetPatientId,
@@ -553,16 +544,16 @@ export class LocalSourceIngestionService {
           )
         }
 
-        const completeBatchIds = this.#dsap.listCompleteBatchIdsForCandidate(input.context, input.candidateId)
+        const completeBatchIds = this.#evidence.listCompleteBatchIdsForCandidate(input.context, input.candidateId)
         const projectedEffects = completeBatchIds.flatMap(batchId => (
           this.#projectBatchRecordsToFhir(input.context, batchId, { candidateId: input.candidateId })
         ))
 
-        const updatedRow = this.#dsap.findLocalIngestionQuarantineById(input.context, input.candidateId)
+        const updatedRow = this.#evidence.findLocalIngestionQuarantineById(input.context, input.candidateId)
         if (updatedRow === undefined) {
           throw new Error(`Expected updated identity quarantine candidate ${input.candidateId}`)
         }
-        const releasedCount = this.#dsap.countReleasedRecordsForCandidate(input.context, input.candidateId)
+        const releasedCount = this.#evidence.countReleasedRecordsForCandidate(input.context, input.candidateId)
 
         return {
           data: {
@@ -580,16 +571,16 @@ export class LocalSourceIngestionService {
         }
       }
 
-      this.#dsap.rejectLocalIngestionQuarantineDistinct(input.context, {
+      this.#evidence.rejectLocalIngestionQuarantineDistinct(input.context, {
         candidateId: input.candidateId,
         note: parsedBody.auditNote,
         resolvedAt,
         resolvedByActorId: input.context.actorId,
         resolvedByPractitionerId: input.context.practitionerId ?? null,
       })
-      this.#dsap.clearLocalIngestionRecordPatientByCandidate(input.context, input.candidateId)
+      this.#evidence.clearLocalIngestionRecordPatientByCandidate(input.context, input.candidateId)
 
-      const updatedRow = this.#dsap.findLocalIngestionQuarantineById(input.context, input.candidateId)
+      const updatedRow = this.#evidence.findLocalIngestionQuarantineById(input.context, input.candidateId)
       if (updatedRow === undefined) {
         throw new Error(`Expected updated identity quarantine candidate ${input.candidateId}`)
       }
@@ -611,7 +602,7 @@ export class LocalSourceIngestionService {
   }
 
   #loadLocalPatientIndex(context: RepositoryContext): LocalPatientIndexEntry[] {
-    const linkedRows = this.#dsap.listLinkedExternalPatientIds(context)
+    const linkedRows = this.#evidence.listLinkedExternalPatientIds(context)
 
     const linksByPatient = new Map<string, Array<{ sourceSystemId: string; externalPatientId: string }>>()
     for (const link of linkedRows) {
@@ -671,7 +662,7 @@ export class LocalSourceIngestionService {
     batchId: string,
     options?: { candidateId?: string },
   ): Array<{ kind: 'created' | 'updated'; reference: string; versionId: string }> {
-    const rows = this.#dsap.listProjectableIngestionRecords(context, batchId, options?.candidateId)
+    const rows = this.#evidence.listProjectableIngestionRecords(context, batchId, options?.candidateId)
 
     const effects: Array<{ kind: 'created' | 'updated'; reference: string; versionId: string }> = []
     for (const row of rows) {
@@ -725,7 +716,7 @@ export class LocalSourceIngestionService {
             versionId: committedVersionId,
           },
         }
-        this.#dsap.updateLocalIngestionRecordObservationJson(
+        this.#evidence.updateLocalIngestionRecordObservationJson(
           context,
           row.ingestion_record_id,
           JSON.stringify(alignedObs),

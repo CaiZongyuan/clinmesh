@@ -1,0 +1,111 @@
+export {
+  CLINICAL_EVIDENCE_PORT,
+  DISEASE_PACK_EXAM_SCORER_PORT,
+  EXTERNAL_EVIDENCE_SOURCE_PORT,
+  INPATIENT_SUBJECT_RESOLVER_PORT,
+  OUTPATIENT_SUBJECT_RESOLVER_PORT,
+  ClinicalFactLedgerError,
+  DiseasePackExamGateError,
+  DiseasePackRuntimeError,
+  KnowledgePipelineError,
+  KnowledgeSemanticError,
+  LocalSourceIngestionError,
+  createRequestScopedPassageVerifier,
+  type ClinicalEvidenceActiveRuntimeSummary,
+  type ClinicalEvidenceDiseasePackRegistryPort,
+  type ClinicalEvidenceDiseasePackRuntimePort,
+  type ClinicalEvidenceFactLedgerPort,
+  type ClinicalEvidenceFactQueryFilter,
+  type ClinicalEvidenceInpatientHost,
+  type ClinicalEvidenceInpatientOrderFact,
+  type ClinicalEvidenceOutpatientContext,
+  type ClinicalEvidencePort,
+  type ClinicalEvidenceRouterPort,
+  type DiseasePackExamScorerPort,
+  type DiseasePackGoldenBaselineProvider,
+  type DsapInpatientHost,
+  type DsapInpatientOrderFact,
+  type DsapOutpatientContext,
+  type ExternalEvidenceQueryInput,
+  type ExternalEvidenceQueryResult,
+  type ExternalEvidenceSourcePort,
+  type ExternalIngestedObservationRecord,
+  type ExternalVisibleHistoryReader,
+  type ExternalVisibleHistoryRecord,
+  type InpatientSubjectResolution,
+  type InpatientSubjectResolverPort,
+  type OutpatientSubjectResolution,
+  type OutpatientSubjectResolverPort,
+  type RequestGuidelineReadCache,
+} from './ports.ts'
+export {
+  ClinicalEvidenceService,
+  type ClinicalEvidenceServiceOptions,
+} from './application/clinical-evidence-service.ts'
+export {
+  ClinicalFactLedgerService,
+  buildFactQueryFromHttp,
+  parseClinicalFactLedgerFilterParams,
+  type ActivePackPromptsResolver,
+  type ClinicalFactLedgerQueryOptions,
+  type ClinicalFactLedgerReadPort,
+  type ClinicalFactLedgerServiceOptions,
+} from './application/clinical-fact-ledger-service.ts'
+export {
+  DiseasePackExamService,
+  type DiseasePackExamReadPort,
+  type DiseasePackExamServiceOptions,
+  type EphemeralExamHarness,
+  type EphemeralExamHarnessFactory,
+  type EphemeralExamHarnessOptions,
+  type EphemeralExamHarnessSubject,
+  type EphemeralExamHarnessSubjectOptions,
+} from './application/disease-pack-exam-service.ts'
+export {
+  DiseasePackRegistry,
+  DiseasePackRuntimeService,
+  computeDiseasePackFingerprint,
+  discoverDefaultDiseasePackDirs,
+  resolveServerPackageAsset,
+  type DiseasePackRuntimeReadPort,
+  type DiseasePackRuntimeServiceOptions,
+} from './application/disease-pack-runtime-service.ts'
+export {
+  createInternalExternalEvidenceSourceProvider,
+  createUnconnectedExternalEvidenceSourceProvider,
+} from './application/external-evidence-source.ts'
+export {
+  KnowledgePipelineService,
+  type KnowledgePipelineReadPort,
+  type KnowledgePipelineServiceOptions,
+} from './application/knowledge-pipeline-service.ts'
+export {
+  KnowledgeSemanticService,
+} from './application/knowledge-semantic-service.ts'
+export {
+  LocalSourceIngestionService,
+  type LocalSourceIngestionReadPort,
+  type LocalSourceIngestionServiceOptions,
+} from './application/local-source-ingestion-service.ts'
+export {
+  ClinicalEvidenceRepository,
+  type ClinicalFactVerificationDbRow,
+  type DiseasePackExitStateRow,
+  type DiseasePackOverrideRow,
+  type EligibleIngestedRecordRow,
+  type LinkedExternalIdRow,
+  type LocalIngestionBatchRow,
+  type LocalIngestionQuarantineRow,
+  type LocalIngestionRecordProjectRow,
+  type LocalIngestionRecordSubjectRow,
+  type PersistedPackActivationRow,
+} from './infra/clinical-evidence-repository.ts'
+export {
+  createClinicalEvidenceRouter,
+  type ClinicalEvidenceRouterDeps,
+} from './http/routes.ts'
+export {
+  clinicalEvidenceModule,
+  createClinicalEvidenceModule,
+  type CreateClinicalEvidenceModuleOptions,
+} from './module.ts'

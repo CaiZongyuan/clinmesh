@@ -21,7 +21,7 @@ import {
 import { mergeThreeLayerConceptVocabulary, resolveLedgerFactsForConcept } from '@clinmesh/core/concept-vocabulary'
 import { evaluatePackTrigger, validateAndParseDiseasePack } from '@clinmesh/core/disease-pack'
 import { countOnlineKnowledgeAndVocabularyWriteTools } from '@clinmesh/core/knowledge-pipeline'
-import { computeDiseasePackFingerprint } from '../src/modules/case-simulation/index.ts'
+import { computeDiseasePackFingerprint } from '../src/modules/clinical-evidence/index.ts'
 import type { GuidelineDocument } from '../src/modules/cds/index.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
 import { createPciPaymentDrgFixture, preparePciPaymentDrgFixture } from './fixtures/pci-payment-drg.ts'

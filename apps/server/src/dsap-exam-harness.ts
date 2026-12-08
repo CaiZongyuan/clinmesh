@@ -22,7 +22,7 @@ import {
   type EphemeralExamHarnessOptions,
   type EphemeralExamHarnessSubject,
   type EphemeralExamHarnessSubjectOptions,
-} from './modules/case-simulation/index.ts'
+} from './modules/clinical-evidence/index.ts'
 import {
   CdsRepository,
   ClinicalScoreService,

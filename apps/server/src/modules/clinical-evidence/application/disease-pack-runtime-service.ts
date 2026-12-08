@@ -50,33 +50,27 @@ import {
 import { toFactVersionRefs } from '@clinmesh/core/clinical-prompt-cards'
 import {
   AuditQuery,
+  canonicalJsonHash,
   type ActorContext,
   type ClinMeshDatabase,
   type CommandExecutor,
   type FhirRepository,
   type RepositoryContext,
 } from '../../../kernel/index.ts'
-import { InpatientAdmissionRepository } from '../../inpatient/index.ts'
-import { OutpatientCaseRepository, WorkflowError } from '../../outpatient/index.ts'
-import { canonicalJsonHash } from '../domain/canonical-json.ts'
+import { DiseasePackRuntimeError } from '../domain/errors.ts'
 import {
-  DsapRepository,
+  ClinicalEvidenceRepository,
   type DiseasePackOverrideRow,
-} from '../infra/dsap-repository.ts'
-import type { DsapInpatientHost, DsapOutpatientContext } from '../ports.ts'
+} from '../infra/clinical-evidence-repository.ts'
+import type {
+  DsapInpatientHost,
+  DsapOutpatientContext,
+  InpatientSubjectResolverPort,
+  OutpatientSubjectResolverPort,
+} from '../ports.ts'
 import type { ClinicalFactLedgerService } from './clinical-fact-ledger-service.ts'
 
-export class DiseasePackRuntimeError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-    readonly status: 400 | 403 | 404 | 409 = 409,
-    readonly reason?: string,
-  ) {
-    super(message)
-    this.name = 'DiseasePackRuntimeError'
-  }
-}
+export { DiseasePackRuntimeError }
 
 const fhirEncounterRefResourceSchema = z.object({
   encounter: z.object({ reference: z.string().optional() }).loose().optional(),
@@ -489,7 +483,9 @@ export interface DiseasePackRuntimeServiceOptions {
   database: ClinMeshDatabase
   factLedger: ClinicalFactLedgerService
   fhir: FhirRepository
+  inpatientSubjectResolver?: InpatientSubjectResolverPort
   outpatientContext: DsapOutpatientContext
+  outpatientSubjectResolver?: OutpatientSubjectResolverPort
   readPort?: DiseasePackRuntimeReadPort
   registry?: DiseasePackRegistry
 }
@@ -498,31 +494,39 @@ export class DiseasePackRuntimeService {
   readonly registry: DiseasePackRegistry
   readonly #auditQuery: AuditQuery
   readonly #commands: CommandExecutor
-  readonly #dsap: DsapRepository
+  readonly #evidence: ClinicalEvidenceRepository
   readonly #factLedger: ClinicalFactLedgerService
   readonly #fhir: FhirRepository
-  readonly #inpatientAdmissions: InpatientAdmissionRepository
+  #inpatientSubjectResolver: InpatientSubjectResolverPort | undefined
   readonly #outpatient: DsapOutpatientContext
-  readonly #outpatientCases: OutpatientCaseRepository
+  #outpatientSubjectResolver: OutpatientSubjectResolverPort | undefined
   readonly #readPort: DiseasePackRuntimeReadPort | undefined
 
   constructor(options: DiseasePackRuntimeServiceOptions) {
     this.#auditQuery = new AuditQuery(options.database)
     this.#commands = options.commands
-    this.#dsap = new DsapRepository(options.database)
+    this.#evidence = new ClinicalEvidenceRepository(options.database)
     this.#factLedger = options.factLedger
     this.#fhir = options.fhir
-    this.#inpatientAdmissions = new InpatientAdmissionRepository(options.database)
+    this.#inpatientSubjectResolver = options.inpatientSubjectResolver
     this.#outpatient = options.outpatientContext
-    this.#outpatientCases = new OutpatientCaseRepository(options.database)
+    this.#outpatientSubjectResolver = options.outpatientSubjectResolver
     this.#readPort = options.readPort
     this.registry = options.registry ?? new DiseasePackRegistry()
+  }
+
+  attachOutpatientSubjectResolver(resolver: OutpatientSubjectResolverPort | undefined): void {
+    this.#outpatientSubjectResolver = resolver
+  }
+
+  attachInpatientSubjectResolver(resolver: InpatientSubjectResolverPort | undefined): void {
+    this.#inpatientSubjectResolver = resolver
   }
 
   listCatalog(context: ActorContext): DiseasePackCatalogList {
     try {
       if (!['administrator', 'outpatient-doctor', 'inpatient-doctor', 'ward-nurse', 'medical-records'].includes(context.roleCode)) {
-        throw new WorkflowError('ROLE_NOT_ALLOWED', '当前岗位无权读取已注册专病包目录')
+        throw new DiseasePackRuntimeError('ROLE_NOT_ALLOWED', '当前岗位无权读取已注册专病包目录', 403)
       }
       const catalog = this.registry.listCatalogSummaries()
       this.#commands.auditRead(context, 'catalog.disease-packs.list', {}, 'success')
@@ -852,7 +856,7 @@ export class DiseasePackRuntimeService {
     const hasNonDraft = effectiveList.some(entry => entry.pack.manifest.status !== 'draft')
     const hasEnabledOverride = hasNonDraft
       ? true
-      : this.#dsap.hasEnabledPackOverride(input.context, input.subjectKind, input.subjectId)
+      : this.#evidence.hasEnabledPackOverride(input.context, input.subjectKind, input.subjectId)
     if (!hasEnabledOverride) return
 
     const patientId = input.subjectKind === 'outpatient'
@@ -1163,11 +1167,11 @@ export class DiseasePackRuntimeService {
     }
 
     if (body.overrideMode === 'auto') {
-      this.#dsap.deletePackOverride(context, subject.kind, subject.id, packId)
-      this.#dsap.deletePackExitState(context, subject.kind, subject.id, packId)
+      this.#evidence.deletePackOverride(context, subject.kind, subject.id, packId)
+      this.#evidence.deletePackExitState(context, subject.kind, subject.id, packId)
     } else {
       if (existing === undefined) {
-        this.#dsap.insertPackOverride(context, {
+        this.#evidence.insertPackOverride(context, {
           note: body.note ?? null,
           overrideMode: body.overrideMode,
           packId,
@@ -1177,7 +1181,7 @@ export class DiseasePackRuntimeService {
           updatedByActorId: context.actorId,
         })
       } else {
-        this.#dsap.updatePackOverride(context, {
+        this.#evidence.updatePackOverride(context, {
           note: body.note ?? null,
           overrideMode: body.overrideMode,
           packId,
@@ -1188,7 +1192,7 @@ export class DiseasePackRuntimeService {
         })
       }
       if (body.overrideMode === 'enabled') {
-        this.#dsap.markPackExitReEnabled(context, {
+        this.#evidence.markPackExitReEnabled(context, {
           packId,
           reEnabledAt: now,
           reEnabledByActorId: context.actorId,
@@ -1225,14 +1229,14 @@ export class DiseasePackRuntimeService {
     currentStageId: string,
     recordedAt: string,
   ): void {
-    const latestToStageId = this.#dsap.findLatestPackStageAuditToStageId(
+    const latestToStageId = this.#evidence.findLatestPackStageAuditToStageId(
       context,
       subject.kind,
       subject.id,
       packId,
     )
     if (latestToStageId !== currentStageId) {
-      this.#dsap.insertPackStageAudit(context, {
+      this.#evidence.insertPackStageAudit(context, {
         auditId: uuidv7(),
         fromStageId: latestToStageId ?? null,
         packId,
@@ -1353,7 +1357,7 @@ export class DiseasePackRuntimeService {
     subjectId: string,
     packId: string,
   ): void {
-    this.#dsap.markPackExitSummaryDelivered(context, subjectKind, subjectId, packId)
+    this.#evidence.markPackExitSummaryDelivered(context, subjectKind, subjectId, packId)
   }
 
   #resolveActivationWithExit(
@@ -1394,7 +1398,7 @@ export class DiseasePackRuntimeService {
       const exitEval = evaluatePackExit(effective, ledger, evalOptions)
       if (exitEval.exited) {
         const isHistoricalAsOf = parseIsoTimestampMs(asOf) === null || isBeforeCutoff(asOf, this.#outpatient.virtualTime(context))
-        if (!this.#dsap.isInTransaction() && !isHistoricalAsOf && existingExit?.status !== 'exited') {
+        if (!this.#evidence.isInTransaction() && !isHistoricalAsOf && existingExit?.status !== 'exited') {
           this.#persistExitedState(context, subject, packId, exitEval, asOf)
         }
         return {
@@ -1429,7 +1433,7 @@ export class DiseasePackRuntimeService {
       subjectKind: subject.kind,
     }, 'success')
     const latestAuditId = this.#findLatestAuditId(context, 'disease-pack.exit')
-    this.#dsap.upsertPackExitStateExited(context, {
+    this.#evidence.upsertPackExitStateExited(context, {
       auditId: latestAuditId,
       exitCriterionId: criterionId,
       exitReasonZh: reasonZh,
@@ -1528,7 +1532,7 @@ export class DiseasePackRuntimeService {
     subjectId: string,
     packId: string,
   ) {
-    return this.#dsap.findPackExitState(context, subjectKind, subjectId, packId)
+    return this.#evidence.findPackExitState(context, subjectKind, subjectId, packId)
   }
 
   #loadOverride(
@@ -1538,7 +1542,7 @@ export class DiseasePackRuntimeService {
     packId: string,
     asOf?: string,
   ) {
-    const row = this.#dsap.findPackOverride(context, subjectKind, subjectId, packId)
+    const row = this.#evidence.findPackOverride(context, subjectKind, subjectId, packId)
     if (row === undefined) return undefined
     if (asOf !== undefined && !isAtOrBeforeCutoff(row.updated_at, asOf)) {
       return undefined
@@ -1563,18 +1567,16 @@ export class DiseasePackRuntimeService {
     context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
     caseId: string,
   ): string | undefined {
-    return this.#readPort !== undefined
-      ? this.#readPort.findOutpatientCasePatientId(context, caseId)
-      : this.#outpatientCases.findCaseById(context, caseId)?.patient_id
+    return this.#outpatientSubjectResolver?.resolveOutpatientSubject(context, caseId)?.patientId
+      ?? this.#readPort?.findOutpatientCasePatientId(context, caseId)
   }
 
   #findInpatientAdmissionPatientId(
     context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
     admissionId: string,
   ): string | undefined {
-    return this.#readPort !== undefined
-      ? this.#readPort.findInpatientAdmissionPatientId(context, admissionId)
-      : this.#inpatientAdmissions.findAdmission(context, admissionId)?.patient_id
+    return this.#inpatientSubjectResolver?.resolveInpatientSubject(context, admissionId)?.patientId
+      ?? this.#readPort?.findInpatientAdmissionPatientId(context, admissionId)
   }
 
   readOutpatientPatientId(context: ActorContext, caseId: string): string {
@@ -1616,12 +1618,16 @@ export class DiseasePackRuntimeService {
         cursor = bundle.nextCursor
       }
     }
-    const dischargeRows = this.#readPort?.listPatientInpatientDischarges(context, patientId) ?? []
+    const dischargeRows = this.#inpatientSubjectResolver?.listPatientInpatientDischarges(context, patientId)
+      ?? this.#readPort?.listPatientInpatientDischarges(context, patientId)
+      ?? []
     for (const row of dischargeRows) {
       map[row.event_id] = `Admission/${row.admission_id}`
       map[`DischargeEvent/${row.event_id}`] = `Admission/${row.admission_id}`
     }
-    const outpatientRows = this.#readPort?.listPatientOutpatientEncounters(context, patientId) ?? []
+    const outpatientRows = this.#outpatientSubjectResolver?.listPatientOutpatientEncounters(context, patientId)
+      ?? this.#readPort?.listPatientOutpatientEncounters(context, patientId)
+      ?? []
     for (const row of outpatientRows) {
       map[`outpatient-encounter-context:${row.case_id}`] = `Encounter/${row.encounter_id}`
       map[`EncounterContext/outpatient-encounter-context:${row.case_id}`] = `Encounter/${row.encounter_id}`

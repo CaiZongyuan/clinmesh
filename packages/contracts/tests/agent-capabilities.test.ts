@@ -166,6 +166,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'triage.record',
       'admin.laboratory-services.publish',
       'admin.disease-packs.activate',
+      'local-ingestion.batch.ingest',
       'identity-quarantine.confirm-merge',
       'doctor.case.clinical-fact-verification.record',
       'inpatient.clinical-fact-verification.record',

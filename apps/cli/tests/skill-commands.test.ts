@@ -1550,3 +1550,19 @@ it('documents worldMode, purpose context fields, and CLI local 3-step pre-check 
     expect(content, `${skillName} must document exit code 3 local rejection`).toMatch(/exit code `3`|退出码 `3`/)
   }
 })
+
+it('documents local-ingestion.batch.ingest under clinmesh-administrator on /api/his/v1/local-ingestion/batches', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const adminSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+  const ingestOp = getHisOperation('local-ingestion.batch.ingest')
+  expect(ingestOp.http).toMatchObject({ method: 'POST', path: '/api/his/v1/local-ingestion/batches' })
+  expect(ingestOp.risk).toBe('high-risk-write')
+  expect(ingestOp.worlds).toEqual(['sandbox', 'live'])
+  expect(ingestOp.skill).toBe('clinmesh-administrator')
+
+  const ingestLine = commandLines(adminSkill).find(line => line.startsWith('clinmesh local-ingestion batch ingest'))
+  expect(ingestLine).toBeDefined()
+  expect(inspectExample(program, ingestLine!).operation?.id).toBe('local-ingestion.batch.ingest')
+  expect(adminSkill).toContain('/api/his/v1/local-ingestion/batches')
+  expect(adminSkill).not.toContain('/api/sim/v1/local-ingestion/batches')
+})

@@ -746,4 +746,24 @@ export class InpatientAdmissionRepository {
       `).all(context.workspaceId, context.epoch),
     ).map(row => row.admission_id)
   }
+
+  listPatientInpatientDischarges(
+    context: Scope,
+    patientId: string,
+  ): Array<{ admission_id: string; event_id: string }> {
+    return z.array(z.object({
+      admission_id: z.string(),
+      event_id: z.string(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT de.event_id, de.admission_id
+        FROM inpatient_discharge_event de
+        JOIN inpatient_admission ia
+          ON ia.workspace_id = de.workspace_id
+         AND ia.epoch = de.epoch
+         AND ia.admission_id = de.admission_id
+        WHERE de.workspace_id = ? AND de.epoch = ? AND ia.patient_id = ?
+      `).all(context.workspaceId, context.epoch, patientId),
+    )
+  }
 }

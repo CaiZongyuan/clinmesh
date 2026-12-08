@@ -50,6 +50,18 @@ export const MODULE_HOVER_GUIDES: Readonly<Record<ClinMeshModuleId, StructuredHo
     howToUseZh: '系统必需底座（锁定开启）。通过本页、「远端分发仓库」页及 `clinmesh data` CLI 操作。',
     howToUseEn: 'Mandatory core module (locked ON). Controlled via this page, Artifact Remotes, and `clinmesh data` CLI.',
   },
+  'clinical-evidence': {
+    titleZh: '临床证据、专病包与本地摄取（L2 Domain）',
+    titleEn: 'Clinical Evidence, Disease Packs & Local Ingestion (L2 Domain)',
+    summaryZh: '承载临床事实总账、外院资料核实、专病包注册/激活/离线机考门禁、院内多源本地批次摄取与跨系统认人隔离区。',
+    summaryEn: 'Owns the Clinical Fact Ledger, external verification, Disease Pack registry/exam gate, local batch ingestion, and identity quarantine.',
+    exampleLabelZh: '典型场景',
+    exampleLabelEn: 'Example',
+    exampleCodeZh: 'Clinical Fact Ledger /api/his/v1/local-ingestion/batches、专病包考卷门禁与外院核实',
+    exampleCodeEn: 'Clinical Fact Ledger, /api/his/v1/local-ingestion/batches, Disease Pack exam gate',
+    howToUseZh: '标准运行域（锁定开启），同时支持 sandbox 与 live 世界，并为 `cds` 提供单向证据底层。',
+    howToUseEn: 'Required runtime domain (locked ON) across sandbox and live worlds, providing one-way evidence foundations to `cds`.',
+  },
   cds: {
     titleZh: '临床决策支持与质控（L2 Domain）',
     titleEn: 'Clinical Decision Support & Quality (L2 Domain)',

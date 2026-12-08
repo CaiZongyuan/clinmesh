@@ -19,7 +19,8 @@ import { validateAndParseDiseasePack } from '@clinmesh/core/disease-pack'
 import { createDiseasePackExamReadAdapter } from '../src/composition/dsap-read-adapter.ts'
 import { createEphemeralExamHarness } from '../src/dsap-exam-harness.ts'
 import { CommandExecutor } from '../src/kernel/index.ts'
-import { DiseasePackExamService, computeDiseasePackFingerprint } from '../src/modules/case-simulation/index.ts'
+import { createCaseSimulationGoldenBaselineProvider } from '../src/modules/case-simulation/index.ts'
+import { DiseasePackExamService, computeDiseasePackFingerprint } from '../src/modules/clinical-evidence/index.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { createPciPaymentDrgFixture, parsePciResponse, preparePciPaymentDrgFixture, type PciPaymentDrgFixture } from './fixtures/pci-payment-drg.ts'
 import { payOutpatientInvestigation } from './fixtures/pay-outpatient-investigation.ts'
@@ -133,13 +134,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     expect(report.sourceSystemAgnostic.inspectedSourceSystems).toEqual(
       expect.arrayContaining(['clinmesh-his-fhir', 'clinmesh-sim-lis-v2']),
     )
-    expect(['git-commit-audit', 'static-source-scan']).toContain(report.packAdditionAudit.measurementBasis)
-    if (report.packAdditionAudit.measurementBasis === 'git-commit-audit') {
-      expect(report.packAdditionAudit.auditedCommitSha).toMatch(/^[0-9a-f]{40}$/)
-      expect(report.packAdditionAudit.legacyCleanupFiles).toEqual([
-        'apps/server/src/application/guideline-topic-registry.ts',
-      ])
-    }
+    expect(report.packAdditionAudit.measurementBasis).toBe('static-source-scan')
     expect(report.packAdditionAudit.packDataFileCount).toBeGreaterThan(0)
     expect(report.packAdditionAudit.platformChangesZero).toBe(true)
     expect(report.packAdditionAudit.platformCodeChangedFiles).toEqual([])
@@ -642,7 +637,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
 
     const dirtyExamService = new DiseasePackExamService({
       commands: new CommandExecutor(fixture.runtime.database, fixture.runtime.fhir),
-      createBaselineRuntime: createClinMeshRuntime,
+      baselineProvider: createCaseSimulationGoldenBaselineProvider(createClinMeshRuntime),
       createExamHarness: createEphemeralExamHarness,
       database: fixture.runtime.database,
       diseasePacks: fixture.runtime.diseasePacks,
@@ -727,7 +722,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
         },
       }),
       commands: new CommandExecutor(fixture.runtime.database, fixture.runtime.fhir),
-      createBaselineRuntime: createClinMeshRuntime,
+      baselineProvider: createCaseSimulationGoldenBaselineProvider(createClinMeshRuntime),
       createExamHarness: createEphemeralExamHarness,
       database: fixture.runtime.database,
       diseasePacks: fixture.runtime.workflow.diseasePacks,

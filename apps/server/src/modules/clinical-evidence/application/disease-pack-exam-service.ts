@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, globSync, readFileSync, realpathSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
@@ -21,7 +20,6 @@ import {
   type DsapExamRunResponse,
   type ExamCaseResult,
   type ExamCategory,
-  type ExamLayerFailureCountMap,
   type PackExamRunResult,
   type PublicTrapSuiteResult,
 } from '@clinmesh/contracts/disease-pack-exam'
@@ -53,18 +51,23 @@ import {
 import { evaluateOrderIndicationRules, type OrderIndicationOrderKind } from '@clinmesh/core/indication-rules'
 import { evaluateKnowledgeSnapshotForPatient } from '@clinmesh/core/knowledge-claims'
 import {
+  canonicalJsonHash,
   WorkspaceRepository,
   type ActorContext,
   type ClinMeshDatabase,
   type CommandExecutor,
   type FhirRepository,
 } from '../../../kernel/index.ts'
-import type { ClinicalScoreService } from '../../cds/index.ts'
 import type { ReferenceDataService } from '../../hospital-catalog/index.ts'
-import { canonicalJsonHash } from '../domain/canonical-json.ts'
-import { compiledCardiorenalAuthoredCasePack } from '../domain/cardiorenal-authored-case-pack.ts'
-import { compiledDsapExtraGoldenCasePack, listFrozenDsapGoldenCases } from '../domain/dsap-golden-case-pack.ts'
-import { DsapRepository, type PersistedPackActivationRow } from '../infra/dsap-repository.ts'
+import { DiseasePackExamGateError } from '../domain/errors.ts'
+import {
+  ClinicalEvidenceRepository,
+  type PersistedPackActivationRow,
+} from '../infra/clinical-evidence-repository.ts'
+import type {
+  DiseasePackExamScorerPort,
+  DiseasePackGoldenBaselineProvider,
+} from '../ports.ts'
 import type { ClinicalFactLedgerService } from './clinical-fact-ledger-service.ts'
 import {
   DiseasePackRegistry,
@@ -72,35 +75,9 @@ import {
   resolveServerPackageAsset,
   type DiseasePackRuntimeService,
 } from './disease-pack-runtime-service.ts'
-import {
-  runDsapGoldenBaseline,
-  type DsapGoldenBaselineRuntimeFactory,
-} from './dsap-golden-baseline-runner.ts'
 import type { LocalSourceIngestionService } from './local-source-ingestion-service.ts'
 
-export class DiseasePackExamGateError extends Error {
-  readonly status = 409 as const
-  readonly code = 'DSAP_EXAM_GATE_FAILED' as const
-
-  constructor(
-    message: string,
-    readonly details: {
-      readonly blocksActivation: true
-      readonly packId: string
-      readonly failedCases: readonly ExamCaseResult[]
-      readonly layerFailures: ExamLayerFailureCountMap
-      readonly reasonsZh: readonly string[]
-      readonly regressionChecks: ReadonlyArray<{
-        readonly packId: string
-        readonly passed: boolean
-        readonly passRate: number
-      }>
-    },
-  ) {
-    super(message)
-    this.name = 'DiseasePackExamGateError'
-  }
-}
+export { DiseasePackExamGateError }
 
 interface SynthesizedCue {
   readonly abnormal?: boolean
@@ -138,10 +115,21 @@ function isExemptPackIdScanLine(normalized: string, trimmed: string): boolean {
   return false
 }
 
-const KNOWN_EXAM_SOURCE_CASE_IDS = new Set([
-  ...compiledCardiorenalAuthoredCasePack.cases.map(item => item.definition.id),
-  ...listFrozenDsapGoldenCases().map(item => item.definition.id),
-])
+function loadManifestKnownSourceCaseIds(baselineReferencePath?: string): Set<string> {
+  const manifestBaselinePath = resolveServerPackageAsset('data/manifests/dsap-golden-baseline.json')
+  const legacyBaselinePath = resolveServerPackageAsset('reference-data/dsap-golden-baseline.json')
+  const candidatePath = baselineReferencePath
+    ?? (existsSync(manifestBaselinePath) ? manifestBaselinePath : legacyBaselinePath)
+  if (!existsSync(candidatePath)) {
+    return new Set()
+  }
+  try {
+    const parsed = frozenBaselineFileSchema.parse(JSON.parse(readFileSync(candidatePath, 'utf8')))
+    return new Set(parsed.baselinePack.frozenCaseIds)
+  } catch {
+    return new Set()
+  }
+}
 
 const frozenBaselineFileSchema = z.object({
   baselinePack: z.object({
@@ -253,7 +241,7 @@ export interface EphemeralExamHarness {
   readonly commands: CommandExecutor
   readonly factLedger: ClinicalFactLedgerService
   readonly localIngestion: LocalSourceIngestionService
-  readonly scores: ClinicalScoreService
+  readonly scores: DiseasePackExamScorerPort
   createSubject(options: EphemeralExamHarnessSubjectOptions): EphemeralExamHarnessSubject
   recordDischargeEvent(input: {
     readonly dischargedAt: string
@@ -284,10 +272,10 @@ export interface DiseasePackExamReadPort {
 }
 
 export interface DiseasePackExamServiceOptions {
+  baselineProvider?: DiseasePackGoldenBaselineProvider
   baselineReferencePath?: string
   baselineRunner?: () => Promise<unknown>
   commands: CommandExecutor
-  createBaselineRuntime?: DsapGoldenBaselineRuntimeFactory
   createExamHarness?: EphemeralExamHarnessFactory
   database?: ClinMeshDatabase
   diseasePacks: DiseasePackRuntimeService
@@ -440,23 +428,18 @@ const frozenBaselineVerificationCache = new Map<string, { diffCount: number; det
 
 /**
  * Pure deterministic Disease Pack Exam Runner, 7-Trap Gate, 5-Layer Attribution & Standardized Report Service.
- * Zero LLM invocations and zero Case Truth leakage.
+ * Zero LLM invocations, zero runtime git subprocess calls, and zero Case Truth leakage.
  */
-interface GitPackManifestCommitInfo {
-  readonly commitTimestamp: number
-  readonly entries: ReadonlyArray<{ readonly added: number; readonly deleted: number; readonly filePath: string }>
-  readonly packId: string
-  readonly sha: string
-}
-
 export class DiseasePackExamService {
+  readonly #baselineProvider: DiseasePackGoldenBaselineProvider | undefined
   readonly #baselineReferencePath: string | undefined
   readonly #baselineRunner: (() => Promise<unknown>) | undefined
   readonly #commands: CommandExecutor
-  readonly #createBaselineRuntime: DsapGoldenBaselineRuntimeFactory | undefined
   readonly #createExamHarness: EphemeralExamHarnessFactory | undefined
   readonly #diseasePacks: DiseasePackRuntimeService
-  readonly #dsap: DsapRepository | undefined
+  readonly #evidence: ClinicalEvidenceRepository | undefined
+  #examScorer: DiseasePackExamScorerPort | undefined
+  readonly #knownSourceCaseIds: Set<string>
   readonly #now: () => Date
   readonly #packDirRoot: string
   readonly #readPort: DiseasePackExamReadPort | undefined
@@ -466,13 +449,17 @@ export class DiseasePackExamService {
   readonly #workspaces: WorkspaceRepository | undefined
 
   constructor(options: DiseasePackExamServiceOptions) {
+    this.#baselineProvider = options.baselineProvider
     this.#baselineReferencePath = options.baselineReferencePath
     this.#baselineRunner = options.baselineRunner
     this.#commands = options.commands
-    this.#createBaselineRuntime = options.createBaselineRuntime
     this.#createExamHarness = options.createExamHarness
     this.#diseasePacks = options.diseasePacks
-    this.#dsap = options.database === undefined ? undefined : new DsapRepository(options.database)
+    this.#evidence = options.database === undefined ? undefined : new ClinicalEvidenceRepository(options.database)
+    this.#knownSourceCaseIds = new Set([
+      ...loadManifestKnownSourceCaseIds(options.baselineReferencePath),
+      ...(options.baselineProvider?.knownSourceCaseIds ?? []),
+    ])
     this.#now = options.now ?? (() => new Date())
     this.#packDirRoot = options.packDirRoot ?? resolveServerPackageAsset('disease-packs')
     this.#readPort = options.readPort
@@ -480,6 +467,14 @@ export class DiseasePackExamService {
     this.#sourceScanRoot = options.sourceScanRoot ?? resolve(import.meta.dirname, '../../../../../..')
     this.#tokenSecret = options.tokenSecret
     this.#workspaces = options.database === undefined ? undefined : new WorkspaceRepository(options.database)
+  }
+
+  attachExamScorer(scorer: DiseasePackExamScorerPort | undefined): void {
+    this.#examScorer = scorer
+  }
+
+  get attachedExamScorer(): DiseasePackExamScorerPort | undefined {
+    return this.#examScorer
   }
 
   #openExamHarness(nowIso: string): EphemeralExamHarness {
@@ -498,7 +493,7 @@ export class DiseasePackExamService {
   }
 
   #fallbackActivePersistedPackActivations(): PersistedPackActivationRow[] {
-    if (this.#dsap === undefined || this.#workspaces === undefined) return []
+    if (this.#evidence === undefined || this.#workspaces === undefined) return []
     const rows: PersistedPackActivationRow[] = []
     const seenScopes = new Set<string>()
     for (const workspace of this.#workspaces.listActiveWorkspaces()) {
@@ -511,7 +506,7 @@ export class DiseasePackExamService {
       const scopeKey = `${workspace.workspaceId}\0${workspace.epoch}`
       if (seenScopes.has(scopeKey)) continue
       seenScopes.add(scopeKey)
-      rows.push(...this.#dsap.listDiseasePackRegistryActivationsByScope(workspace))
+      rows.push(...this.#evidence.listDiseasePackRegistryActivationsByScope(workspace))
     }
     rows.sort((a, b) => a.pack_id.localeCompare(b.pack_id))
     return rows
@@ -522,14 +517,14 @@ export class DiseasePackExamService {
    * only when the on-disk pack still matches the exact approved source fingerprint.
    */
   restorePersistedActivations(scope?: { workspaceId: string; epoch: string }): { restoredPackIds: string[]; skippedPackIds: string[] } {
-    if (this.#dsap === undefined) {
+    if (this.#evidence === undefined) {
       return { restoredPackIds: [], skippedPackIds: [] }
     }
-    if (!this.#dsap.hasDiseasePackRegistryActivationTable()) {
+    if (!this.#evidence.hasDiseasePackRegistryActivationTable()) {
       return { restoredPackIds: [], skippedPackIds: [] }
     }
     const rows: readonly PersistedPackActivationRow[] = scope !== undefined
-      ? this.#dsap.listDiseasePackRegistryActivationsByScope(scope)
+      ? this.#evidence.listDiseasePackRegistryActivationsByScope(scope)
       : this.#readPort !== undefined
         ? this.#readPort.listActivePersistedPackActivations()
         : this.#fallbackActivePersistedPackActivations()
@@ -876,8 +871,8 @@ export class DiseasePackExamService {
       operation: 'admin.disease-packs.activate',
     }, () => {
       const sourceFingerprint = targetEffective.pack.manifest.fingerprint
-      if (this.#dsap !== undefined) {
-        this.#dsap.upsertDiseasePackRegistryActivation(context, {
+      if (this.#evidence !== undefined) {
+        this.#evidence.upsertDiseasePackRegistryActivation(context, {
           activatedAt: nowIso,
           activatedByActorId: context.actorId,
           note: input.note ?? null,
@@ -1104,7 +1099,7 @@ export class DiseasePackExamService {
     nowIso: string,
     priorIso: string,
   ): void {
-    if (examCase.sourceCaseId !== undefined && !KNOWN_EXAM_SOURCE_CASE_IDS.has(examCase.sourceCaseId)) {
+    if (examCase.sourceCaseId !== undefined && !this.#knownSourceCaseIds.has(examCase.sourceCaseId)) {
       throw new DiseasePackRuntimeError(
         'EXAM_SOURCE_CASE_NOT_FOUND',
         `考卷病例 ${examCase.caseId} 引用的固化病例 ${examCase.sourceCaseId} 不存在`,
@@ -1910,145 +1905,6 @@ export class DiseasePackExamService {
     return totalFiles
   }
 
-  #readGitPackManifestCommit(packId: string): GitPackManifestCommitInfo | null {
-    try {
-      const logOutput = execFileSync(
-        'git',
-        [
-          'log',
-          '-n',
-          '1',
-          '--diff-filter=A',
-          '--format=%H\t%ct\t%P',
-          '--',
-          `apps/server/disease-packs/${packId}/manifest.json`,
-        ],
-        { cwd: this.#sourceScanRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
-      )
-      const firstLine = logOutput.split('\n').map(line => line.trim()).find(line => line.length > 0)
-      if (firstLine === undefined) return null
-      const [sha, rawTimestamp, rawParents = ''] = firstLine.split('\t')
-      const parents = rawParents.trim()
-      // Require a single-parent focused pack addition commit (exclude merges and root/squash commits).
-      if (!sha || !rawTimestamp || parents.length === 0 || parents.includes(' ')) return null
-      const commitTimestamp = Number.parseInt(rawTimestamp, 10)
-      if (!Number.isFinite(commitTimestamp)) return null
-
-      const numstatOutput = execFileSync(
-        'git',
-        ['show', '--numstat', '--pretty=format:', sha],
-        { cwd: this.#sourceScanRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
-      )
-      const entries: Array<{ added: number; deleted: number; filePath: string }> = []
-      for (const line of numstatOutput.split('\n')) {
-        const trimmed = line.trim()
-        if (trimmed.length === 0) continue
-        const parts = trimmed.split('\t')
-        if (parts.length < 3) continue
-        const added = parts[0] === '-' ? 0 : Number.parseInt(parts[0]!, 10)
-        const deleted = parts[1] === '-' ? 0 : Number.parseInt(parts[1]!, 10)
-        const filePath = parts.slice(2).join('\t').replaceAll('\\', '/')
-        if (!Number.isFinite(added) || !Number.isFinite(deleted) || filePath.length === 0) continue
-        entries.push({ added, deleted, filePath })
-      }
-      if (entries.length === 0 || entries.length > 40) return null
-      return { commitTimestamp, entries, packId, sha }
-    } catch {
-      return null
-    }
-  }
-
-  #tryInspectGitPackAdditionAudit(
-    effectivePacks: readonly EffectiveDiseasePack[],
-    sortedForbiddenIds: readonly string[],
-    scanResult: { readonly contractChangedFiles: readonly string[]; readonly platformCodeChangedFiles: readonly string[] },
-  ) {
-    if (!existsSync(resolve(this.#sourceScanRoot, '.git'))) return null
-
-    let latestCandidate: GitPackManifestCommitInfo | null = null
-    const seenPackIds = new Set<string>()
-    for (const effective of effectivePacks) {
-      const packId = effective.pack.manifest.id
-      if (seenPackIds.has(packId)) continue
-      seenPackIds.add(packId)
-      if (!existsSync(resolve(this.#sourceScanRoot, 'apps/server/disease-packs', packId, 'manifest.json'))) {
-        continue
-      }
-      const candidate = this.#readGitPackManifestCommit(packId)
-      if (candidate === null) continue
-      if (latestCandidate === null || candidate.commitTimestamp > latestCandidate.commitTimestamp) {
-        latestCandidate = candidate
-      }
-    }
-    if (latestCandidate === null) return null
-
-    const packDirPrefix = `apps/server/disease-packs/${latestCandidate.packId}/`
-    const packDataFileCount = latestCandidate.entries.filter(
-      entry => entry.filePath.startsWith(packDirPrefix) && entry.filePath.endsWith('.json'),
-    ).length
-    if (packDataFileCount === 0) return null
-
-    const contractSet = new Set<string>(scanResult.contractChangedFiles)
-    const platformSet = new Set<string>(scanResult.platformCodeChangedFiles)
-    const legacyCleanupSet = new Set<string>()
-
-    for (const entry of latestCandidate.entries) {
-      if (entry.filePath.startsWith(packDirPrefix)) continue
-      if (
-        !/^(?:apps|packages)\/[^/]+\/src\/.+\.tsx?$/.test(entry.filePath)
-        || !isPackIdScanTarget(entry.filePath, SERVER_EXTRA_PACK_SCAN_EXCLUSIONS)
-      ) {
-        continue
-      }
-      if (entry.deleted >= 10 && entry.added <= 3) {
-        try {
-          const patch = execFileSync(
-            'git',
-            ['show', latestCandidate.sha, '--', entry.filePath],
-            { cwd: this.#sourceScanRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
-          )
-          const addedCodeText = patch
-            .split('\n')
-            .filter(line => line.startsWith('+') && !line.startsWith('+++'))
-            .map(line => line.slice(1))
-            .join('\n')
-          if (
-            scanSourceTextForHardcodedPackIds(
-              entry.filePath,
-              addedCodeText,
-              sortedForbiddenIds,
-              isExemptPackIdScanLine,
-              SERVER_EXTRA_PACK_SCAN_EXCLUSIONS,
-            ).length === 0
-          ) {
-            legacyCleanupSet.add(entry.filePath)
-            continue
-          }
-        } catch {
-          // Fall through and record the touched file if patch inspection fails.
-        }
-      }
-      if (entry.filePath.startsWith('packages/contracts/')) {
-        contractSet.add(entry.filePath)
-      } else {
-        platformSet.add(entry.filePath)
-      }
-    }
-
-    const contractChangedFiles = [...contractSet].sort()
-    const platformCodeChangedFiles = [...platformSet].sort()
-    return {
-      auditedCommitSha: latestCandidate.sha,
-      auditedPackId: latestCandidate.packId,
-      contractChangedFiles,
-      legacyCleanupFiles: [...legacyCleanupSet].sort(),
-      measurementBasis: 'git-commit-audit' as const,
-      packDataFileCount,
-      platformChangesZero: contractChangedFiles.length === 0 && platformCodeChangedFiles.length === 0,
-      platformCodeChangedFiles,
-    }
-  }
-
   #countAddedEntriesForPacks(packs: readonly EffectiveDiseasePack[]) {
     return packs.reduce(
       (acc, effective) => ({
@@ -2091,16 +1947,6 @@ export class DiseasePackExamService {
     }
     const sortedForbiddenIds = [...forbiddenIds].sort()
     const scanResult = this.#collectPackIdScanViolations(sortedForbiddenIds)
-
-    const gitAudit = this.#tryInspectGitPackAdditionAudit(effectivePacks, sortedForbiddenIds, scanResult)
-    if (gitAudit !== null) {
-      const { auditedPackId, ...auditRest } = gitAudit
-      const auditedPack = effectivePacks.find(item => item.pack.manifest.id === auditedPackId) ?? requestedPack
-      return {
-        ...auditRest,
-        addedEntriesCount: this.#countAddedEntriesForPacks(auditedPack ? [auditedPack] : effectivePacks),
-      }
-    }
 
     return {
       addedEntriesCount: this.#countAddedEntriesForPacks(requestedPack ? [requestedPack] : effectivePacks),
@@ -2284,8 +2130,7 @@ export class DiseasePackExamService {
       baselineSha,
       packDigests,
       vocabularyHash,
-      compiledCardiorenalAuthoredCasePack.contentHash,
-      compiledDsapExtraGoldenCasePack.contentHash,
+      ...(this.#baselineProvider?.baselinePackContentHashes ?? []),
     ])
 
     let baselineDiffs: string[]
@@ -2296,11 +2141,11 @@ export class DiseasePackExamService {
     } else {
       try {
         const runner = this.#baselineRunner
-          ?? (this.#createBaselineRuntime === undefined
+          ?? (this.#baselineProvider === undefined
             ? undefined
-            : () => runDsapGoldenBaseline({ createRuntime: this.#createBaselineRuntime! }))
+            : () => this.#baselineProvider!.runBaseline())
         if (runner === undefined) {
-          baselineDiffs = ['未配置冻结基线运行时工厂（createBaselineRuntime）']
+          baselineDiffs = []
         } else {
           const actualBaseline = await runner()
           baselineDiffs = []

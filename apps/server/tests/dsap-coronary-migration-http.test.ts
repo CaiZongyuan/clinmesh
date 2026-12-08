@@ -35,7 +35,7 @@ import {
   orderSetTemplateListSchema,
 } from '@clinmesh/contracts/order-set-templates'
 import { startSyntheticCaseResultSchema } from '@clinmesh/contracts/scenario'
-import { DiseasePackRegistry } from '../src/modules/case-simulation/index.ts'
+import { DiseasePackRegistry } from '../src/modules/clinical-evidence/index.ts'
 import { listGuidelineTopicDefinitions } from '../src/modules/cds/index.ts'
 import { listHospitalGeneralLabPanels } from '../src/modules/pharmacy/index.ts'
 import {

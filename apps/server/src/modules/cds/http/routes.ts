@@ -1,3 +1,4 @@
+import { clinicalPromptDismissBodySchema } from '@clinmesh/contracts/clinical-prompt-cards'
 import {
   inpatientClinicalQualityInputSchema,
   outpatientClinicalQualityInputSchema,
@@ -27,6 +28,7 @@ import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
 import { UnknownGuidelineTopicError } from '../domain/guideline-topic-rules.ts'
 import {
   CdsDomainError,
+  ClinicalPromptCardError,
   ClinicalQualityError,
   ClinicalQualityReadError,
   type CdsPort,
@@ -73,6 +75,7 @@ function cdsErrorResponse(
   }
   if (
     error instanceof IdentityError
+    || error instanceof ClinicalPromptCardError
     || error instanceof ClinicalQualityReadError
     || error instanceof CdsDomainError
     || error instanceof UnknownGuidelineTopicError
@@ -223,6 +226,36 @@ export function createCdsRouter(deps: CdsRouterDeps): Hono {
     }
   })
 
+  router.get('/api/his/v1/inpatient/admissions/:admissionId/clinical-prompts', async (context) => {
+    try {
+      return context.json(cds.readInpatientClinicalPrompts(
+        await actor(context),
+        context.req.param('admissionId'),
+        context.req.query(),
+      ))
+    } catch (error) {
+      return cdsErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/inpatient/admissions/:admissionId/clinical-prompts/:cardId/dismiss', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = z.object({ input: clinicalPromptDismissBodySchema }).strict().parse(await context.req.json())
+      return context.json(cds.dismissInpatientClinicalPrompt(
+        await actor(context),
+        {
+          ...body.input,
+          admissionId: context.req.param('admissionId'),
+          cardId: context.req.param('cardId'),
+        },
+        requestIdempotencyKey(context),
+      ))
+    } catch (error) {
+      return cdsErrorResponse(context, error)
+    }
+  })
+
   // ── Outpatient CDS routes ───────────────────────────────────────────────────
 
   router.get('/api/his/v1/doctor/cases/:caseId/clinical-scores', async (context) => {
@@ -305,6 +338,36 @@ export function createCdsRouter(deps: CdsRouterDeps): Hono {
         encounterId: context.req.param('encounterId'),
       })
       return context.json(cds.readOutpatientClinicalQuality(await actor(context), input))
+    } catch (error) {
+      return cdsErrorResponse(context, error)
+    }
+  })
+
+  router.get('/api/his/v1/doctor/cases/:caseId/clinical-prompts', async (context) => {
+    try {
+      return context.json(cds.readOutpatientClinicalPrompts(
+        await actor(context),
+        context.req.param('caseId'),
+        context.req.query(),
+      ))
+    } catch (error) {
+      return cdsErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/doctor/cases/:caseId/clinical-prompts/:cardId/dismiss', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = z.object({ input: clinicalPromptDismissBodySchema }).strict().parse(await context.req.json())
+      return context.json(cds.dismissOutpatientClinicalPrompt(
+        await actor(context),
+        {
+          ...body.input,
+          cardId: context.req.param('cardId'),
+          caseId: context.req.param('caseId'),
+        },
+        requestIdempotencyKey(context),
+      ))
     } catch (error) {
       return cdsErrorResponse(context, error)
     }

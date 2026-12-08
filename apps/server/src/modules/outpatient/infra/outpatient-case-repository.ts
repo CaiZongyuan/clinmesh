@@ -98,6 +98,32 @@ export class OutpatientCaseRepository {
     )
   }
 
+  findCaseArrivedAt(context: RepositoryContext, caseId: string): string | undefined {
+    return z.object({ arrived_at: z.string() }).optional().parse(
+      this.#database.driver.prepare(`
+        SELECT arrived_at
+        FROM outpatient_case
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      `).get(context.workspaceId, context.epoch, caseId),
+    )?.arrived_at
+  }
+
+  listPatientOutpatientEncounters(
+    context: RepositoryContext,
+    patientId: string,
+  ): Array<{ case_id: string; encounter_id: string }> {
+    return z.array(z.object({
+      case_id: z.string(),
+      encounter_id: z.string(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT case_id, encounter_id
+        FROM outpatient_case
+        WHERE workspace_id = ? AND epoch = ? AND patient_id = ?
+      `).all(context.workspaceId, context.epoch, patientId),
+    )
+  }
+
   findCaseByEncounter(context: RepositoryContext, encounterId: string): OutpatientCaseRow | undefined {
     return caseEncounterRowSchema.optional().parse(
       this.#database.driver.prepare(`

@@ -6,7 +6,7 @@
 
 ## 执行摘要
 
-ClinMesh 不是生产医院信息平台，也不是完整 FHIR Server 产品。它用可重复、可审计的医院仿真场景，让人类岗位在单实例多空间 Web 工作台（`apps/web`：`shell/` + 11 个 `features/*`）、内置 `pi-durable` 临床助手经 `@ui-sdk/react` 原位协作与审批门禁、可选 `@clinmesh/agent-mirage` 只读 VFS 探索与虚拟 CLI、以及任务 Agent 经 `clinmesh` CLI 完成同一套中国公立医院业务交接。当前发布覆盖双层模块化单体边界（6 个共享包 + 服务端薄 `kernel/` 与 L1–L4 共 16 个规范模块）、多岗位普通门诊闭环、住院全链路（登记入科、床位、医嘱与给药、按采血管合管送检、手术与同台造影转 PCI、台内基数用药与耗材核实、出区结算清床与召回、病案首页归档、CHS-DRG 分组推演与医保办模拟核定）、统一数据底座与黄金病例治理（`Data Catalog SQLite`、声明式医院配置包与 `Epoch` 版本冻结、可选 `DuckLake` 湖仓与 `clinmesh.pack.v1` 离仓分发）、内置 `pi-durable` 临床助手、阿里云百炼语音交互、Agent CLI、门诊业务本体切片及 Rspress 交互式文档门户。
+ClinMesh 不是生产医院信息平台，也不是完整 FHIR Server 产品。它用可重复、可审计的医院仿真场景，让人类岗位在单实例多空间 Web 工作台（`apps/web`：`shell/` + 11 个 `features/*`）、内置 `pi-durable` 临床助手经 `@ui-sdk/react` 原位协作与审批门禁、可选 `@clinmesh/agent-mirage` 只读 VFS 探索与虚拟 CLI、以及任务 Agent 经 `clinmesh` CLI 完成同一套中国公立医院业务交接。当前发布覆盖双层模块化单体边界（6 个共享包 + 服务端薄 `kernel/` 与 L1–L4 共 17 个规范模块）、多岗位普通门诊闭环、住院全链路（登记入科、床位、医嘱与给药、按采血管合管送检、手术与同台造影转 PCI、台内基数用药与耗材核实、出区结算清床与召回、病案首页归档、CHS-DRG 分组推演与医保办模拟核定）、统一数据底座与黄金病例治理（`Data Catalog SQLite`、声明式医院配置包与 `Epoch` 版本冻结、可选 `DuckLake` 湖仓与 `clinmesh.pack.v1` 离仓分发）、内置 `pi-durable` 临床助手、阿里云百炼语音交互、Agent CLI、门诊业务本体切片及 Rspress 交互式文档门户。
 
 ```text
 React 19 SPA (apps/web: shell/ + 11 features/* · @ui-sdk/react · AppRail · 临床助手 · 语音 · 模块/数据包设置)
@@ -78,7 +78,7 @@ React 19 SPA (apps/web: shell/ + 11 features/* · @ui-sdk/react · AppRail · �
 
 ### 模块化单体
 
-系统采用双层单进程模块化单体（6 个共享 `packages/*` DAG + 后端薄 `apps/server/src/kernel/` 与 L1–L4 共 16 个规范模块），不拆微服务；模块间仅经公开 `index.ts`、`ports.ts` 显式同步 Port、内核 `InTransactionHookRegistry` 同事务钩子或类型化 `DomainEventBus` / Outbox 交互，Operational SQLite 实行 100% 一表一主所有权，由 TypeScript AST 静态依赖、SQL 扫描、跨模块外键／跨世界导入棘轮与同事务钩子方向门禁（`pnpm verify:boundaries`）强制守卫，详见[模块化单体与双轨包加载决策](../decisions/implemented/architecture/2026-12-01-modular-monolith-boundaries-and-package-loading.md)与[W1 L0 内核原语总览](../decisions/implemented/architecture/2026-12-08-w1-l0-kernel-primitives-overview.md)：
+系统采用双层单进程模块化单体（6 个共享 `packages/*` DAG + 后端薄 `apps/server/src/kernel/` 与 L1–L4 共 17 个规范模块），不拆微服务；模块间仅经公开 `index.ts`、`ports.ts` 显式同步 Port、内核 `InTransactionHookRegistry` 同事务钩子或类型化 `DomainEventBus` / Outbox 交互，Operational SQLite 实行 100% 一表一主所有权，由 TypeScript AST 静态依赖、SQL 扫描、跨模块外键／跨世界导入棘轮与同事务钩子方向门禁（`pnpm verify:boundaries`）强制守卫，详见[模块化单体与双轨包加载决策](../decisions/implemented/architecture/2026-12-01-modular-monolith-boundaries-and-package-loading.md)与[W1 L0 内核原语总览](../decisions/implemented/architecture/2026-12-08-w1-l0-kernel-primitives-overview.md)：
 
 ```text
 L4 智能交互与可选适配层：agent-runtime · optional(voice / fhir-interop / lakehouse / agent-mirage)
@@ -138,7 +138,7 @@ operational SQLite 启用 `foreign_keys = ON`、`journal_mode = WAL` 和 `busy_t
 .
 ├── apps/
 │   ├── web/                 # Vite + React 19 多空间工作台：共享 shell/ + 11 个按域对齐的 features/*
-│   ├── server/              # Hono 模块化单体：薄 src/kernel/ + L1–L4 共 16 个 src/modules/* + drizzle/ + config/drg/
+│   ├── server/              # Hono 模块化单体：薄 src/kernel/ + L1–L4 共 17 个 src/modules/* + drizzle/ + config/drg/
 │   ├── cli/                 # Catalog 驱动的 HIS/FHIR/data CLI、凭据 adapter 与 skills/ 九个 clinmesh-* 运行时 Skills
 │   └── docs/                # Rspress 交互式文档门户、公开投影白名单（public-manifest.ts）与 scripts/ 投影校验脚本
 ├── packages/
@@ -154,7 +154,7 @@ operational SQLite 启用 `foreign_keys = ON`、`journal_mode = WAL` 和 `busy_t
 └── .agents/                 # 本机开发 skills（不纳入 Git）
 ```
 
-后端由薄 `src/kernel/` 与 16 个自包含 `src/modules/<id>/` 组成（原平铺 `src/application/` 与 `apps/web/src/app/` 均已退役并由 `verify-package-boundaries.ts` 禁止回流，[app.ts](../../apps/server/src/app.ts) 收敛为极薄 HTTP 与路由挂载入口，未启用模块的 `503 MODULE_DISABLED` 路由守卫统一由 `ModuleHost` 挂载）：`kernel` 提供 `SqliteUnitOfWork`、`CommandExecutor`、`FhirRepository`、`BusinessClock`（持有 `scenario_epoch_state` 与提交后 `DueScanner`）、`InTransactionHookRegistry`、`DomainEventBus`、`OutboxDispatcher`、`PortRegistry`、`table-ownership.ts`、`CLINMESH_MODULE_CATALOG`、`RuntimeAssemblyStore`（Profile v2 与世界锁校验）与三阶段 `ModuleHost`；L1 模块 `identity`、`hospital-catalog`（含 `HospitalPackService` 与 `ReferenceProviderPort`）与 `data-governance` 承载认证与系统主体解析、本院配置包及数据目录/Pack/装配控制面；L2 临床模块 `cds`、`diagnostics`、`pharmacy`、`billing`、可选 `drg-cn`、`outpatient`（原门诊主干及拆分专项服务）与 `inpatient` 仅通过显式 Port、同事务钩子与共享事务协同，消除循环引用；L3 `case-simulation` 拥有来源中性 `GoldenCaseCompiler`、`CasePackMaterializerService`、`ScenarioService`、Persona 与模拟器；L4 `agent-runtime` 拥有 `pi-durable` 会话、工具投影、Artifacts、模型用量与反思闭环，并与 4 个可选模块 `voice`、`fhir-interop`、`lakehouse`、`agent-mirage` 解耦装配。
+后端由薄 `src/kernel/` 与 17 个自包含 `src/modules/<id>/` 组成（原平铺 `src/application/` 与 `apps/web/src/app/` 均已退役并由 `verify-package-boundaries.ts` 禁止回流，[app.ts](../../apps/server/src/app.ts) 收敛为极薄 HTTP 与路由挂载入口，未启用模块的 `503 MODULE_DISABLED` 路由守卫统一由 `ModuleHost` 挂载）：`kernel` 提供 `SqliteUnitOfWork`、`CommandExecutor`、`FhirRepository`、`BusinessClock`（持有 `scenario_epoch_state` 与提交后 `DueScanner`）、`InTransactionHookRegistry`、`DomainEventBus`、`OutboxDispatcher`、`PortRegistry`、`table-ownership.ts`、`CLINMESH_MODULE_CATALOG`、`RuntimeAssemblyStore`（Profile v2 与世界锁校验）与三阶段 `ModuleHost`；L1 模块 `identity`、`hospital-catalog`（含 `HospitalPackService` 与 `ReferenceProviderPort`）与 `data-governance` 承载认证与系统主体解析、本院配置包及数据目录/Pack/装配控制面；L2 临床模块 `clinical-evidence`（临床事实总账、外院核实、专病包注册／离线考卷门禁与本地批次摄取／认人隔离区，定义 `external-evidence-source` 与主体解析端口）、`cds`（临床评分、质控、离线指南与临床提示卡，单向依赖 `clinical-evidence` 并经端口提供考卷算分）、`diagnostics`、`pharmacy`、`billing`、可选 `drg-cn`、`outpatient`（原门诊主干及拆分专项服务）与 `inpatient` 仅通过显式 Port、同事务钩子与共享事务协同，消除循环引用；L3 `case-simulation` 拥有来源中性 `GoldenCaseCompiler`、`CasePackMaterializerService`、`ScenarioService`、Persona 与模拟器；L4 `agent-runtime` 拥有 `pi-durable` 会话、工具投影、Artifacts、模型用量与反思闭环，并与 4 个可选模块 `voice`、`fhir-interop`、`lakehouse`、`agent-mirage` 解耦装配。
 
 模块依赖方向由 AST 静态门禁强制守卫：模块间只能导入目标模块的 `index.ts` 与 `ports.ts`；`modules/*/domain/` 禁止导入 Hono、React、SQLite/Drizzle 驱动或环境变量；SQL 扫描拒绝跨模块访问非己有表，跨模块 SQLite 外键棘轮、跨世界导入棘轮、`module.ts` `worlds` 与 `CLINMESH_MODULE_CATALOG` 一致性及同事务钩子跨层方向／同层无环规则均纳入 `pnpm verify:boundaries`；`@clinmesh/data-foundation` 零依赖 Mirage、Hono 或 React；前端 `apps/web/src/features/*` 与共享包约束见[前端架构](frontend-architecture.md)。
 

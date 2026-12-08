@@ -1,12 +1,12 @@
 # 系统架构
 
-ClinMesh 是面向 Agent 的中国公立医院仿真 HIS，采用单进程 TypeScript 模块化单体架构：共享 6 个单向 DAG 工作区包（`contracts`、`core`、`ontology`、`ui`、`data-foundation` 与可选 `agent-mirage`），后端收敛为薄 `kernel/` 与 L1–L4 共 16 个规范模块（由 `ModuleHost` 装配、全表单主所有权门禁守卫），前端交付单实例多空间 Web 工作台（`shell/` + 11 个按域对齐的 `features/*`，内置 `pi-durable` 临床助手、`@ui-sdk/react` 原位协作、语音交互与模块/数据包设置）及 `clinmesh` Agent CLI。人类岗位、内置临床助手、可选 Mirage 只读探索与任务 Agent 复用同一业务内核，当前范围与边界见[系统范围与拓扑](architecture/system.md#1-背景与目标)及[当前实现状态](architecture/system.md#15-首期实现状态)。
+ClinMesh 是面向 Agent 的中国公立医院仿真 HIS，采用单进程 TypeScript 模块化单体架构：共享 6 个单向 DAG 工作区包（`contracts`、`core`、`ontology`、`ui`、`data-foundation` 与可选 `agent-mirage`），后端收敛为薄 `kernel/` 与 L1–L4 共 17 个规范模块（由 `ModuleHost` 装配、全表单主所有权门禁守卫），前端交付单实例多空间 Web 工作台（`shell/` + 11 个按域对齐的 `features/*`，内置 `pi-durable` 临床助手、`@ui-sdk/react` 原位协作、语音交互与模块/数据包设置）及 `clinmesh` Agent CLI。人类岗位、内置临床助手、可选 Mirage 只读探索与任务 Agent 复用同一业务内核，当前范围与边界见[系统范围与拓扑](architecture/system.md#1-背景与目标)及[当前实现状态](architecture/system.md#15-首期实现状态)。
 
 ## 按任务查找合同
 
 | 任务 | 详细 owner |
 | --- | --- |
-| 确认系统定位、双层模块化单体边界、16 个服务端模块、`ModuleHost` 装配与跨领域保证 | [系统范围与拓扑](architecture/system.md) |
+| 确认系统定位、双层模块化单体边界、17 个服务端模块、`ModuleHost` 装配与跨领域保证 | [系统范围与拓扑](architecture/system.md) |
 | 修改 FHIR 能力、资源映射、术语、Search 或 HIS Command 接口 | [FHIR 与 Command 合同](architecture/fhir-and-commands.md) |
 | 修改内置 `pi-durable` 临床助手、能力策略、UI 桥接、审批门禁、可选 Mirage 探索或 Agent CLI | [Agent 接入与能力边界](architecture/agent-integration.md) |
 | 查看临床闭环总览、跨岗位交接路由或集中办理私稿与逐项原回执恢复 | [临床业务流程](architecture/clinical-workflows.md) |

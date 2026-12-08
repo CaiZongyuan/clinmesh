@@ -82,10 +82,15 @@ const CANONICAL_MODULE_METADATA: Readonly<Record<ClinMeshModuleId, CanonicalModu
     implementedInModuleHost: true,
     summary: 'Unified DataCatalogStore, pack lifecycle management, remotes, and Runtime Assembly Profile governance',
   },
-  cds: {
+  'clinical-evidence': {
     dependsOn: ['identity', 'hospital-catalog'],
     implementedInModuleHost: true,
-    summary: 'Clinical decision support, deterministic clinical quality checks, and offline guideline retrieval',
+    summary: 'Clinical Fact Ledger & external verification, Disease Pack registry/activation/exam harness, local ingestion, and identity quarantine',
+  },
+  cds: {
+    dependsOn: ['identity', 'hospital-catalog', 'clinical-evidence'],
+    implementedInModuleHost: true,
+    summary: 'Clinical decision support, clinical prompt cards, deterministic clinical quality checks, and offline guideline retrieval',
   },
   diagnostics: {
     dependsOn: ['identity', 'hospital-catalog', 'billing'],
