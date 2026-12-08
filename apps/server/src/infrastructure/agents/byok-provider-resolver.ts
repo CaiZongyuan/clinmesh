@@ -1075,7 +1075,14 @@ export class ClinMeshProviderRegistry {
     this.#sessionUsageFallback.set(providerSessionId, usage)
   }
 
-  setNextRequestUsageKind(providerSessionId: string, kind: ModelUsageAttempt['kind']): void {
+  setNextRequestUsageKind(
+    providerSessionId: string,
+    kind: ModelUsageAttempt['kind'] | undefined,
+  ): void {
+    if (kind === undefined) {
+      this.#nextRequestKindBySession.delete(providerSessionId)
+      return
+    }
     this.#nextRequestKindBySession.set(providerSessionId, kind)
   }
 

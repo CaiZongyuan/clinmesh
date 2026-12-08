@@ -1541,15 +1541,15 @@ export class AgentSessionService {
                   liveState?.run?.inputs ?? [],
                 )
                 const isRetry = (liveState?.generation?.attempt ?? 1) > 1
-                const requestKind = isRetry ? 'rate-limit-retry' : 'initial'
-                options.providers.setNextRequestUsageKind(providerDoc.sessionId, requestKind)
+                const requestKindOverride = isRetry ? 'rate-limit-retry' : undefined
+                options.providers.setNextRequestUsageKind(providerDoc.sessionId, requestKindOverride)
                 if (meta !== undefined) {
                   const activeActor = activeActorContextByConversation.get(api.conversationId)
                   const actorId = activeActor?.actorId ?? meta.actorId ?? undefined
                   const practitionerRoleId = activeActor?.practitionerRoleId ?? meta.practitionerRoleId ?? undefined
                   options.providers.setSessionUsageFallback(providerDoc.sessionId, {
                     feature: meta.kind === 'patient-agent' ? 'patient_dialogue_reply' : 'clinician_assistant',
-                    kind: requestKind,
+                    kind: requestKindOverride ?? 'initial',
                     context: {
                       workspaceId: meta.workspaceId,
                       epoch: meta.epoch,
