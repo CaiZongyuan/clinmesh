@@ -80,14 +80,88 @@ export const bootRollbackRecordSchema = z.object({
   attemptedModules: z.array(clinMeshModuleIdSchema),
 })
 
-export const runtimeAssemblyProfileSchema = z.object({
-  schemaVersion: z.literal(1),
+export const CAPABILITY_PORT_KEYS = [
+  'staff-identity',
+  'patient-encounter-feed',
+  'service-request-feed',
+  'diagnostic-report-feed',
+  'critical-alert-status',
+  'medication-list',
+  'payment-gate-policy',
+  'charge-capture',
+  'external-clinical-write',
+  'external-evidence-source',
+  'patient-channel',
+] as const
+
+export const capabilityPortKeySchema = z.enum(CAPABILITY_PORT_KEYS)
+export type CapabilityPortKey = z.infer<typeof capabilityPortKeySchema>
+
+export const worldModeSchema = z.enum(['sandbox', 'live'])
+export type WorldMode = z.infer<typeof worldModeSchema>
+
+export const capabilityScopeSchema = z.enum(['full-hospital', 'specialist-lite'])
+export type CapabilityScope = z.infer<typeof capabilityScopeSchema>
+
+export const paymentGatePolicySchema = z.enum(['required', 'external', 'waived'])
+export type PaymentGatePolicy = z.infer<typeof paymentGatePolicySchema>
+
+export const capabilityProviderSchema = z.enum(['internal', 'external-adapter', 'unconnected'])
+export type CapabilityProvider = z.infer<typeof capabilityProviderSchema>
+
+export const capabilityAccessLevelSchema = z.enum([
+  'L0.5-upload',
+  'L1-readonly',
+  'L2-context-launch',
+  'L3-controlled-write',
+  'full-internal',
+])
+export type CapabilityAccessLevel = z.infer<typeof capabilityAccessLevelSchema>
+
+export const capabilityBindingSchema = z.object({
+  provider: capabilityProviderSchema,
+  accessLevel: capabilityAccessLevelSchema,
+  sourceLabelZh: z.string(),
+})
+
+export type CapabilityBinding = z.infer<typeof capabilityBindingSchema>
+
+export const capabilityBindingsSchema = z.partialRecord(capabilityPortKeySchema, capabilityBindingSchema)
+
+export type CapabilityBindings = z.infer<typeof capabilityBindingsSchema>
+
+export const capabilityMatrixItemSchema = z.object({
+  portKey: capabilityPortKeySchema,
+  provider: capabilityProviderSchema,
+  accessLevel: capabilityAccessLevelSchema,
+  readOnly: z.boolean(),
+  sourceLabelZh: z.string(),
+})
+
+export type CapabilityMatrixItem = z.infer<typeof capabilityMatrixItemSchema>
+
+export const capabilityMatrixResponseSchema = z.object({
+  items: z.array(capabilityMatrixItemSchema).length(CAPABILITY_PORT_KEYS.length),
+})
+
+export type CapabilityMatrixResponse = z.infer<typeof capabilityMatrixResponseSchema>
+
+export const runtimeAssemblyProfileV2Schema = z.object({
+  schemaVersion: z.literal(2),
+  worldMode: worldModeSchema,
+  capabilityScope: capabilityScopeSchema,
   enabledModules: z.array(clinMeshModuleIdSchema),
+  paymentGatePolicy: paymentGatePolicySchema.default('required'),
+  capabilityBindings: capabilityBindingsSchema,
   activatedPacks: activatedPacksSchema,
   lastKnownGood: lastKnownGoodSnapshotSchema.optional(),
   lastBootRollback: bootRollbackRecordSchema.optional(),
   updatedAt: z.string(),
 })
+
+export const runtimeAssemblyProfileSchema = runtimeAssemblyProfileV2Schema
+
+export type RuntimeAssemblyProfile = z.infer<typeof runtimeAssemblyProfileSchema>
 
 export const packChangeSchema = z.object({
   slot: z.enum([
@@ -115,6 +189,7 @@ export const assemblyProfileViewSchema = z.object({
   activeModules: z.array(clinMeshModuleIdSchema),
   bootedModuleHostModules: z.array(clinMeshModuleIdSchema),
   desiredProfile: runtimeAssemblyProfileSchema,
+  capabilityMatrix: z.array(capabilityMatrixItemSchema).length(CAPABILITY_PORT_KEYS.length),
   pendingRestart: z.boolean(),
   restartRequired: z.boolean().optional(),
   diff: assemblyChangeDiffSchema,

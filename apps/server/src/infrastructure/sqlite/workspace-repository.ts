@@ -1,13 +1,227 @@
+import { copyFileSync, mkdtempSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import Database from 'better-sqlite3'
 import { z } from 'zod'
 import type { ClinMeshDatabase } from './database.ts'
 import type { RepositoryContext } from './fhir-repository.ts'
+
+const workspaceWorldModeSchema = z.enum(['sandbox', 'live'])
+
+export type WorkspaceWorldMode = z.infer<typeof workspaceWorldModeSchema>
 
 const workspaceStateRowSchema = z.object({
   workspace_id: z.string(),
   active_epoch: z.string().nullable(),
   created_at: z.string(),
   policy_version: z.number().int(),
+  world_mode: workspaceWorldModeSchema,
 })
+
+const legacyWorkspaceStateRowSchema = z.object({
+  workspace_id: z.string(),
+  active_epoch: z.string().nullable(),
+  created_at: z.string(),
+  policy_version: z.number().int(),
+})
+
+const workspaceWorldModeRowSchema = z.object({
+  workspace_id: z.string(),
+  world_mode: workspaceWorldModeSchema,
+})
+
+const legacyWorkspaceIdRowSchema = z.object({
+  workspace_id: z.string(),
+})
+
+const MISSING_WORLD_MODE_COLUMN_PATTERN = /no such column:\s*world_mode/i
+const MISSING_WORKSPACE_TABLE_PATTERN = /no such table:\s*workspace/i
+
+function isMissingWorldModeColumnError(error: unknown): boolean {
+  return error instanceof Error && MISSING_WORLD_MODE_COLUMN_PATTERN.test(error.message)
+}
+
+function isMissingWorkspaceTableError(error: unknown): boolean {
+  return error instanceof Error && MISSING_WORKSPACE_TABLE_PATTERN.test(error.message)
+}
+
+function queryWorkspaceWorldModesFromDriver(
+  driver: Database.Database,
+  options: { readonly allowMissingTable?: boolean } = {},
+): Array<{
+  readonly workspaceId: string
+  readonly worldMode: WorkspaceWorldMode
+}> {
+  try {
+    const rows = driver.prepare(`
+      SELECT workspace_id, world_mode
+      FROM workspace
+      ORDER BY workspace_id
+    `).all()
+    return z.array(workspaceWorldModeRowSchema).parse(rows).map(row => ({
+      workspaceId: row.workspace_id,
+      worldMode: row.world_mode,
+    }))
+  } catch (error) {
+    if (options.allowMissingTable === true && isMissingWorkspaceTableError(error)) {
+      return []
+    }
+    if (isMissingWorldModeColumnError(error)) {
+      const legacyRows = driver.prepare(`
+        SELECT workspace_id
+        FROM workspace
+        ORDER BY workspace_id
+      `).all()
+      return z.array(legacyWorkspaceIdRowSchema).parse(legacyRows).map(row => ({
+        workspaceId: row.workspace_id,
+        worldMode: 'sandbox' as const,
+      }))
+    }
+    throw error
+  }
+}
+
+interface OptionalFileFingerprint {
+  readonly dev: bigint
+  readonly ino: bigint
+  readonly size: bigint
+  readonly mtimeNs: bigint
+  readonly ctimeNs: bigint
+}
+
+interface SqliteFilesFingerprint {
+  readonly db: OptionalFileFingerprint | null
+  readonly wal: OptionalFileFingerprint | null
+  readonly journal: OptionalFileFingerprint | null
+}
+
+const PREFLIGHT_SNAPSHOT_MAX_ATTEMPTS = 5
+
+function statOptionalFile(filePath: string): OptionalFileFingerprint | null {
+  try {
+    const stat = statSync(filePath, { bigint: true })
+    return {
+      dev: stat.dev,
+      ino: stat.ino,
+      size: stat.size,
+      mtimeNs: stat.mtimeNs,
+      ctimeNs: stat.ctimeNs,
+    }
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') {
+      return null
+    }
+    throw error
+  }
+}
+
+function captureSqliteFilesFingerprint(databasePath: string): SqliteFilesFingerprint {
+  return {
+    db: statOptionalFile(databasePath),
+    wal: statOptionalFile(`${databasePath}-wal`),
+    journal: statOptionalFile(`${databasePath}-journal`),
+  }
+}
+
+function fileFingerprintsEqual(
+  left: OptionalFileFingerprint | null,
+  right: OptionalFileFingerprint | null,
+): boolean {
+  if (left === null || right === null) return left === right
+  return left.dev === right.dev
+    && left.ino === right.ino
+    && left.size === right.size
+    && left.mtimeNs === right.mtimeNs
+    && left.ctimeNs === right.ctimeNs
+}
+
+function sqliteFilesFingerprintsEqual(
+  left: SqliteFilesFingerprint,
+  right: SqliteFilesFingerprint,
+): boolean {
+  return fileFingerprintsEqual(left.db, right.db)
+    && fileFingerprintsEqual(left.wal, right.wal)
+    && fileFingerprintsEqual(left.journal, right.journal)
+}
+
+function copyOptionalSqliteSidecar(sourcePath: string, targetPath: string): boolean {
+  try {
+    copyFileSync(sourcePath, targetPath)
+    return true
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') {
+      return false
+    }
+    throw error
+  }
+}
+
+/**
+ * Reads all `workspace` world modes from an existing SQLite database file with
+ * strictly zero writes or `-wal`/`-shm` sidecar creation in the original
+ * database directory. Copies any `-wal` / `-journal` sidecar and the main file
+ * into an isolated temporary directory inside a stat-verified retry loop so a
+ * concurrent checkpoint or write between copies is detected and retried cleanly
+ * (never copying `-shm`, so SQLite rebuilds the WAL index inside the temporary
+ * directory from committed WAL frames), then deletes the temporary directory on
+ * exit. Returns `[]` when the `workspace` table does not exist yet and defaults
+ * rows on pre-0135 schemas (missing `world_mode` column) to `'sandbox'`.
+ */
+export function readWorkspaceWorldModesFromFileReadOnly(
+  databasePath: string,
+): Array<{
+  readonly workspaceId: string
+  readonly worldMode: WorkspaceWorldMode
+}> {
+  const tempDir = mkdtempSync(join(tmpdir(), 'clinmesh-world-preflight-'))
+  try {
+    const snapshotPath = join(tempDir, 'preflight.sqlite')
+    let hasRollbackJournal = false
+    let capturedConsistentSnapshot = false
+
+    for (let attempt = 0; attempt < PREFLIGHT_SNAPSHOT_MAX_ATTEMPTS; attempt += 1) {
+      rmSync(snapshotPath, { force: true })
+      rmSync(`${snapshotPath}-wal`, { force: true })
+      rmSync(`${snapshotPath}-shm`, { force: true })
+      rmSync(`${snapshotPath}-journal`, { force: true })
+
+      const before = captureSqliteFilesFingerprint(databasePath)
+      // Copy sidecars before the main file and re-stat all three files after
+      // copying so a concurrent WAL checkpoint (including TRUNCATE) cannot drop
+      // committed WAL frames silently.
+      copyOptionalSqliteSidecar(`${databasePath}-wal`, `${snapshotPath}-wal`)
+      hasRollbackJournal = copyOptionalSqliteSidecar(
+        `${databasePath}-journal`,
+        `${snapshotPath}-journal`,
+      )
+      copyFileSync(databasePath, snapshotPath)
+      const after = captureSqliteFilesFingerprint(databasePath)
+
+      if (sqliteFilesFingerprintsEqual(before, after)) {
+        capturedConsistentSnapshot = true
+        break
+      }
+    }
+
+    if (!capturedConsistentSnapshot) {
+      throw new Error(
+        `Unable to acquire a consistent read-only snapshot of SQLite database "${databasePath}" after ${PREFLIGHT_SNAPSHOT_MAX_ATTEMPTS} attempts due to concurrent writes or WAL checkpoints.`,
+      )
+    }
+
+    const driver = new Database(snapshotPath, {
+      readonly: !hasRollbackJournal,
+      fileMustExist: true,
+    })
+    try {
+      return queryWorkspaceWorldModesFromDriver(driver, { allowMissingTable: true })
+    } finally {
+      driver.close()
+    }
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true })
+  }
+}
 
 const scenarioRunIdRowSchema = z.object({
   scenario_run_id: z.string(),
@@ -150,20 +364,54 @@ export class WorkspaceRepository {
     readonly activeEpoch: string | null
     readonly createdAt: string
     readonly policyVersion: number
+    readonly worldMode: WorkspaceWorldMode
   } | undefined {
-    const raw = this.#database.driver.prepare(`
-      SELECT workspace_id, active_epoch, created_at, policy_version
-      FROM workspace
-      WHERE workspace_id = ?
-    `).get(workspaceId)
-    if (raw === undefined) return undefined
-    const row = workspaceStateRowSchema.parse(raw)
-    return {
-      workspaceId: row.workspace_id,
-      activeEpoch: row.active_epoch,
-      createdAt: row.created_at,
-      policyVersion: row.policy_version,
+    try {
+      const raw = this.#database.driver.prepare(`
+        SELECT workspace_id, active_epoch, created_at, policy_version, world_mode
+        FROM workspace
+        WHERE workspace_id = ?
+      `).get(workspaceId)
+      if (raw === undefined) return undefined
+      const row = workspaceStateRowSchema.parse(raw)
+      return {
+        workspaceId: row.workspace_id,
+        activeEpoch: row.active_epoch,
+        createdAt: row.created_at,
+        policyVersion: row.policy_version,
+        worldMode: row.world_mode,
+      }
+    } catch (error) {
+      if (!isMissingWorldModeColumnError(error)) throw error
+      const raw = this.#database.driver.prepare(`
+        SELECT workspace_id, active_epoch, created_at, policy_version
+        FROM workspace
+        WHERE workspace_id = ?
+      `).get(workspaceId)
+      if (raw === undefined) return undefined
+      const row = legacyWorkspaceStateRowSchema.parse(raw)
+      return {
+        workspaceId: row.workspace_id,
+        activeEpoch: row.active_epoch,
+        createdAt: row.created_at,
+        policyVersion: row.policy_version,
+        worldMode: 'sandbox',
+      }
     }
+  }
+
+  listWorkspaceWorldModes(): Array<{
+    readonly workspaceId: string
+    readonly worldMode: WorkspaceWorldMode
+  }> {
+    return queryWorkspaceWorldModesFromDriver(this.#database.driver)
+  }
+
+  listWorkspaceWorldModesPreMigration(): Array<{
+    readonly workspaceId: string
+    readonly worldMode: WorkspaceWorldMode
+  }> {
+    return queryWorkspaceWorldModesFromDriver(this.#database.driver, { allowMissingTable: true })
   }
 
   isEpochActive(workspaceId: string, epoch: string): boolean {

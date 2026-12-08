@@ -290,6 +290,19 @@ export function createDataGovernanceRouter(deps: DataGovernanceRouterDeps): Hono
 
   // ── Runtime Assembly Profile APIs ───────────────────────────────────────────
 
+  router.get('/api/assembly/v1/capabilities', async (context) => {
+    try {
+      await identity.resolveRequestActor(
+        context.req.raw.headers,
+        context.req.raw.method,
+        context.req.path,
+      )
+      return context.json(dataGovernance.getCapabilities())
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error)
+    }
+  })
+
   router.get('/api/assembly/v1/profile', async (context) => {
     try {
       await requireAdministrator(identity, context)

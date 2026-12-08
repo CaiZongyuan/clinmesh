@@ -24,6 +24,7 @@ import {
   PortRegistryError,
   RuntimeAssemblyStore,
   SqliteUnitOfWork,
+  WorldModeBootError,
   applyMigrations,
   createDefaultRuntimeAssemblyProfile,
   createInTransactionHookToken,
@@ -482,8 +483,7 @@ describe('DomainEventBus and OutboxHandlerRegistry', () => {
 
 describe('RuntimeAssemblyStore, replaceFileSync, and diffAssemblyChanges', () => {
   it('validates module IDs strictly against clinMeshModuleIdSchema and supports activatedPacks.environmentBundle', () => {
-    const valid = runtimeAssemblyProfileSchema.parse({
-      schemaVersion: 1,
+    const valid = createDefaultRuntimeAssemblyProfile({
       enabledModules: ['identity', 'billing'],
       activatedPacks: {
         environmentBundle: 'bundle-cardiology-v1',
@@ -499,8 +499,9 @@ describe('RuntimeAssemblyStore, replaceFileSync, and diffAssemblyChanges', () =>
         rolledBackAt: '2026-12-01T11:01:00.000Z',
         attemptedModules: ['identity', 'agent-mirage'],
       },
-      updatedAt: '2026-12-01T11:01:00.000Z',
+      now: () => new Date('2026-12-01T11:01:00.000Z'),
     })
+    expect(valid.schemaVersion).toBe(2)
     expect(valid.activatedPacks.environmentBundle).toBe('bundle-cardiology-v1')
 
     // Unknown or blank module IDs MUST fail schema validation in every module ID slot.
@@ -651,8 +652,7 @@ describe('RuntimeAssemblyStore, replaceFileSync, and diffAssemblyChanges', () =>
   })
 
   it('classifies code module changes as requiresRestart and pack/environmentBundle changes as hotApplicableOnNewEpoch', () => {
-    const base: RuntimeAssemblyProfile = runtimeAssemblyProfileSchema.parse({
-      schemaVersion: 1,
+    const base: RuntimeAssemblyProfile = createDefaultRuntimeAssemblyProfile({
       enabledModules: ['identity', 'billing'],
       activatedPacks: {
         environmentBundle: 'bundle-v1',
@@ -660,7 +660,7 @@ describe('RuntimeAssemblyStore, replaceFileSync, and diffAssemblyChanges', () =>
         reference: 'ref-v1',
         casePacks: ['case-a', 'case-b'],
       },
-      updatedAt: '2026-12-01T11:00:00.000Z',
+      now: () => new Date('2026-12-01T11:00:00.000Z'),
     })
 
     // Identical sets (even reordered) produce zero changes.
@@ -1245,16 +1245,14 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
     const store = new RuntimeAssemblyStore({ filePath: join(dir, 'runtime-assembly.json') })
 
     // lastKnownGood contains identity (core), lakehouse (optional), and agent-mirage (optional, depends on lakehouse).
-    store.write({
-      schemaVersion: 1,
+    store.write(createDefaultRuntimeAssemblyProfile({
       enabledModules: ['identity', 'lakehouse', 'agent-mirage'],
-      activatedPacks: {},
       lastKnownGood: {
         enabledModules: ['identity', 'lakehouse', 'agent-mirage'],
         verifiedAt: '2026-12-01T13:30:00.000Z',
       },
-      updatedAt: '2026-12-01T13:30:00.000Z',
-    })
+      now: () => new Date('2026-12-01T13:30:00.000Z'),
+    }))
 
     const modules: ModuleDefinition[] = [
       stubModule('identity', { tier: 'core' }),
@@ -1290,16 +1288,14 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
 
     // Sub-case B: lakehouse fails during register() -> agent-mirage pruned cleanly while unrelated domain module stays up!
     const storeB = new RuntimeAssemblyStore({ filePath: join(dir, 'runtime-assembly-b.json') })
-    storeB.write({
-      schemaVersion: 1,
+    storeB.write(createDefaultRuntimeAssemblyProfile({
       enabledModules: ['identity', 'billing', 'lakehouse', 'agent-mirage'],
-      activatedPacks: {},
       lastKnownGood: {
         enabledModules: ['identity', 'billing', 'lakehouse', 'agent-mirage'],
         verifiedAt: '2026-12-01T13:30:00.000Z',
       },
-      updatedAt: '2026-12-01T13:30:00.000Z',
-    })
+      now: () => new Date('2026-12-01T13:30:00.000Z'),
+    }))
 
     const loaderFailOnRegister = new OptionalModuleLoader([
       ['lakehouse', async () => stubModule('lakehouse', {
@@ -1335,12 +1331,10 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
     const dir = makeTempDir('clinmesh-rollback-load-')
     const store = new RuntimeAssemblyStore({ filePath: join(dir, 'runtime-assembly.json') })
 
-    store.write({
-      schemaVersion: 1,
+    store.write(createDefaultRuntimeAssemblyProfile({
       enabledModules: ['identity', 'billing', 'lakehouse'],
-      activatedPacks: {},
-      updatedAt: '2026-12-01T14:00:00.000Z',
-    })
+      now: () => new Date('2026-12-01T14:00:00.000Z'),
+    }))
 
     const modules: ModuleDefinition[] = [
       stubModule('identity', { tier: 'core' }),
@@ -2029,16 +2023,14 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
       }),
     ]
 
-    storeLink.write({
-      schemaVersion: 1,
+    storeLink.write(createDefaultRuntimeAssemblyProfile({
       enabledModules: ['identity', 'billing', 'drg-cn'],
-      activatedPacks: {},
       lastKnownGood: {
         enabledModules: ['identity', 'billing'],
         verifiedAt: '2026-12-08T00:00:00.000Z',
       },
-      updatedAt: '2026-12-08T00:01:00.000Z',
-    })
+      now: () => new Date('2026-12-08T00:01:00.000Z'),
+    }))
 
     const loaderFailInLink = new OptionalModuleLoader([
       ['drg-cn', async () => stubModule('drg-cn', {
@@ -2094,16 +2086,14 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
     // Sub-case B: optional module fails in `start` -> already-started core/domain stop in reverse order before close, then rollback boots cleanly!
     const storeStart = new RuntimeAssemblyStore({ filePath: join(dir, 'start-rollback.json') })
     const startEvents: string[] = []
-    storeStart.write({
-      schemaVersion: 1,
+    storeStart.write(createDefaultRuntimeAssemblyProfile({
       enabledModules: ['identity', 'billing', 'voice'],
-      activatedPacks: {},
       lastKnownGood: {
         enabledModules: ['identity', 'billing'],
         verifiedAt: '2026-12-08T00:00:00.000Z',
       },
-      updatedAt: '2026-12-08T00:03:00.000Z',
-    })
+      now: () => new Date('2026-12-08T00:03:00.000Z'),
+    }))
 
     const loaderFailInStart = new OptionalModuleLoader([
       ['voice', async () => stubModule('voice', {
@@ -2345,16 +2335,14 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
       })
 
       const store = new RuntimeAssemblyStore({ filePath: join(dir, 'scoped-hooks.json') })
-      store.write({
-        schemaVersion: 1,
+      store.write(createDefaultRuntimeAssemblyProfile({
         enabledModules: ['identity', 'billing', 'inpatient', 'drg-cn'],
-        activatedPacks: {},
         lastKnownGood: {
           enabledModules: ['identity', 'billing', 'inpatient'],
           verifiedAt: '2026-12-08T01:00:00.000Z',
         },
-        updatedAt: '2026-12-08T01:01:00.000Z',
-      })
+        now: () => new Date('2026-12-08T01:01:00.000Z'),
+      }))
 
       const optionalLoader = new OptionalModuleLoader([
         ['drg-cn', async () => stubModule('drg-cn', {
@@ -2549,16 +2537,14 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
   it('preserves static optional lastKnownGood modules during rollback and preserves this binding on stop/close/shutdown', async () => {
     const dir = makeTempDir('clinmesh-static-opt-this-')
     const store = new RuntimeAssemblyStore({ filePath: join(dir, 'static-opt.json') })
-    store.write({
-      schemaVersion: 1,
+    store.write(createDefaultRuntimeAssemblyProfile({
       enabledModules: ['identity', 'voice', 'lakehouse'],
-      activatedPacks: {},
       lastKnownGood: {
         enabledModules: ['identity', 'voice'],
         verifiedAt: '2026-12-08T02:00:00.000Z',
       },
-      updatedAt: '2026-12-08T02:01:00.000Z',
-    })
+      now: () => new Date('2026-12-08T02:01:00.000Z'),
+    }))
 
     const lifecycleLog: string[] = []
     class StatefulInstance {
@@ -2731,16 +2717,15 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
     // 5. Under worldMode: 'live', Safe-Mode rollback prunes sandbox-only lastKnownGood entries without loading agent-mirage.
     const dir = makeTempDir('clinmesh-live-rollback-')
     const store = new RuntimeAssemblyStore({ filePath: join(dir, 'live-rollback.json') })
-    store.write({
-      schemaVersion: 1,
+    store.write(createDefaultRuntimeAssemblyProfile({
+      worldMode: 'live',
       enabledModules: ['identity', 'billing', 'voice'],
-      activatedPacks: {},
       lastKnownGood: {
         enabledModules: ['identity', 'billing', 'case-simulation', 'agent-mirage'],
         verifiedAt: '2026-12-08T03:00:00.000Z',
       },
-      updatedAt: '2026-12-08T03:01:00.000Z',
-    })
+      now: () => new Date('2026-12-08T03:01:00.000Z'),
+    }))
     const mirageLoaderSpy = vi.fn(async () => stubModule('agent-mirage', { tier: 'optional', requires: ['identity'] }))
     const liveLoader = new OptionalModuleLoader([
       ['agent-mirage', mirageLoaderSpy],
@@ -2927,16 +2912,14 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
   it('refuses boot fail-closed on FatalModuleConfigurationError from optional modules without Safe-Mode degradation and unwinds partial registrations in reverse order', async () => {
     const dir = makeTempDir('clinmesh-fatal-config-error-')
     const store = new RuntimeAssemblyStore({ filePath: join(dir, 'assembly.json') })
-    store.write({
-      schemaVersion: 1,
+    store.write(createDefaultRuntimeAssemblyProfile({
       enabledModules: ['identity', 'billing', 'drg-cn'],
-      activatedPacks: {},
       lastKnownGood: {
         enabledModules: ['identity', 'billing'],
         verifiedAt: '2026-12-08T00:00:00.000Z',
       },
-      updatedAt: '2026-12-08T00:01:00.000Z',
-    })
+      now: () => new Date('2026-12-08T00:01:00.000Z'),
+    }))
 
     const teardownEvents: string[] = []
     const rootCause = new Error('DRG manifest sha256 mismatch')
@@ -3025,16 +3008,14 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
     // `lastKnownGood` which includes `drg-cn`; `FatalModuleConfigurationError` inside rollback `register()`
     // MUST still propagate fail-closed instead of degrading to core-only Safe Mode.
     const rollbackStore = new RuntimeAssemblyStore({ filePath: join(dir, 'rollback-fatal.json') })
-    rollbackStore.write({
-      schemaVersion: 1,
+    rollbackStore.write(createDefaultRuntimeAssemblyProfile({
       enabledModules: ['identity', 'billing', 'drg-cn', 'voice'],
-      activatedPacks: {},
       lastKnownGood: {
         enabledModules: ['identity', 'billing', 'drg-cn'],
         verifiedAt: '2026-12-08T00:00:00.000Z',
       },
-      updatedAt: '2026-12-08T00:00:00.000Z',
-    })
+      now: () => new Date('2026-12-08T00:00:00.000Z'),
+    }))
     await expect(ModuleHost.boot({
       assemblyStore: rollbackStore,
       modules: [
@@ -3219,5 +3200,138 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
       process.off('unhandledRejection', onUnhandled)
       await host.shutdown()
     }
+  })
+
+  it('preserves non-default v2 profile fields across normal boot and Safe-Mode rollback, and fails closed on options.worldMode mismatch', async () => {
+    const dir = makeTempDir('clinmesh-host-v2-fields-')
+    const filePath = join(dir, 'runtime-assembly.json')
+    const store = new RuntimeAssemblyStore({ filePath })
+    const customBindings = {
+      'staff-identity': {
+        provider: 'external-adapter' as const,
+        accessLevel: 'L2-context-launch' as const,
+        sourceLabelZh: '院内 SSO 拉起',
+      },
+      'diagnostic-report-feed': {
+        provider: 'external-adapter' as const,
+        accessLevel: 'L1-readonly' as const,
+        sourceLabelZh: '院内 LIS 只读回传',
+      },
+      'external-clinical-write': {
+        provider: 'external-adapter' as const,
+        accessLevel: 'L3-controlled-write' as const,
+        sourceLabelZh: '院内 HIS 受控回写',
+      },
+    }
+    const seeded = createDefaultRuntimeAssemblyProfile({
+      worldMode: 'sandbox',
+      capabilityScope: 'specialist-lite',
+      paymentGatePolicy: 'external',
+      capabilityBindings: customBindings,
+      enabledModules: ['identity', 'billing'],
+      lastKnownGood: {
+        enabledModules: ['identity', 'billing'],
+        verifiedAt: '2026-12-08T01:00:00.000Z',
+      },
+      now: () => new Date('2026-12-08T01:05:00.000Z'),
+    })
+    store.write(seeded)
+
+    // 1. Normal boot preserves non-default v2 fields (`specialist-lite`, `external`, custom bindings).
+    const normalHost = await ModuleHost.boot({
+      assemblyStore: store,
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('billing', { tier: 'domain', requires: ['identity'] }),
+      ],
+      now: () => new Date('2026-12-08T01:10:00.000Z'),
+    })
+    try {
+      expect(normalHost.worldMode).toBe('sandbox')
+      expect(normalHost.activeProfile.capabilityScope).toBe('specialist-lite')
+      expect(normalHost.activeProfile.paymentGatePolicy).toBe('external')
+      expect(normalHost.activeProfile.capabilityBindings).toEqual(customBindings)
+      expect(store.read()).toMatchObject({
+        schemaVersion: 2,
+        worldMode: 'sandbox',
+        capabilityScope: 'specialist-lite',
+        paymentGatePolicy: 'external',
+        capabilityBindings: customBindings,
+      })
+    } finally {
+      await normalHost.shutdown()
+    }
+
+    // 2. Safe-Mode rollback ALSO preserves non-default v2 fields.
+    store.update(current => ({
+      ...current,
+      enabledModules: ['identity', 'billing', 'voice'],
+      updatedAt: '2026-12-08T01:15:00.000Z',
+    }))
+    const rollbackHost = await ModuleHost.boot({
+      assemblyStore: store,
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('billing', { tier: 'domain', requires: ['identity'] }),
+      ],
+      optionalLoader: new OptionalModuleLoader([
+        ['voice', async () => stubModule('voice', {
+          tier: 'optional',
+          requires: ['identity'],
+          register() {
+            throw new Error('voice adapter failed during boot')
+          },
+        })],
+      ]),
+      now: () => new Date('2026-12-08T01:20:00.000Z'),
+    })
+    try {
+      expect(rollbackHost.safeMode).toBe(true)
+      expect(rollbackHost.bootedModules).toEqual(['identity', 'billing'])
+      expect(rollbackHost.activeProfile.capabilityScope).toBe('specialist-lite')
+      expect(rollbackHost.activeProfile.paymentGatePolicy).toBe('external')
+      expect(rollbackHost.activeProfile.capabilityBindings).toEqual(customBindings)
+      expect(store.read()).toMatchObject({
+        schemaVersion: 2,
+        worldMode: 'sandbox',
+        capabilityScope: 'specialist-lite',
+        paymentGatePolicy: 'external',
+        capabilityBindings: customBindings,
+      })
+    } finally {
+      await rollbackHost.shutdown()
+    }
+
+    // 3. Explicit `options.worldMode` disagreeing with persisted `assemblyStore` fails closed with WORLD_MODE_MISMATCH (no Safe Mode, no disk overwrite).
+    const beforeMismatchDisk = readFileSync(filePath, 'utf8')
+    await expect(ModuleHost.boot({
+      assemblyStore: store,
+      worldMode: 'live',
+      modules: [
+        stubModule('identity', { tier: 'core' }),
+        stubModule('billing', { tier: 'domain', requires: ['identity'] }),
+      ],
+    })).rejects.toSatisfy((error: unknown) => (
+      error instanceof WorldModeBootError
+      && error.code === 'WORLD_MODE_MISMATCH'
+      && error.configuredWorldMode === 'sandbox'
+    ))
+    expect(readFileSync(filePath, 'utf8')).toBe(beforeMismatchDisk)
+
+    // 4. Explicit `options.worldMode` disagreeing with explicit `options.profile` ALSO fails closed with WORLD_MODE_MISMATCH.
+    await expect(ModuleHost.boot({
+      profile: createDefaultRuntimeAssemblyProfile({
+        worldMode: 'live',
+        capabilityScope: 'specialist-lite',
+        enabledModules: ['identity'],
+        now: () => new Date('2026-12-08T01:25:00.000Z'),
+      }),
+      worldMode: 'sandbox',
+      modules: [stubModule('identity', { tier: 'core' })],
+    })).rejects.toSatisfy((error: unknown) => (
+      error instanceof WorldModeBootError
+      && error.code === 'WORLD_MODE_MISMATCH'
+      && error.configuredWorldMode === 'live'
+    ))
   })
 })

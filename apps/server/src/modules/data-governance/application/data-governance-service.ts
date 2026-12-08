@@ -6,11 +6,15 @@ import {
 import { z } from 'zod'
 import {
   ModuleGraphError,
+  buildCapabilityMatrix,
+  capabilityMatrixResponseSchema,
+  createDefaultRuntimeAssemblyProfile,
   diffAssemblyChanges,
   validateAndSortModules,
   validateToggleOff,
   type ActivatedPacks,
   type BootRollbackRecord,
+  type CapabilityMatrixResponse,
   type ClinMeshModuleId,
   type ModuleDefinition,
   type RuntimeAssemblyProfile,
@@ -254,11 +258,14 @@ export class DataGovernanceService implements DataGovernancePort {
       if (existingProfile !== undefined) {
         this.#activeBootProfile = existingProfile
       } else {
-        const nowIso = this.#now().toISOString()
+        const nowDate = this.#now()
+        const nowIso = nowDate.toISOString()
         const seedModules = [...(options.initialEnabledModules ?? DEFAULT_ENABLED_MODULE_IDS)]
-        const initialProfile: RuntimeAssemblyProfile = {
-          schemaVersion: 1,
+        const initialProfile = createDefaultRuntimeAssemblyProfile({
+          worldMode: 'sandbox',
+          capabilityScope: 'full-hospital',
           enabledModules: seedModules,
+          paymentGatePolicy: 'required',
           activatedPacks: {
             hospitalConfig: `${activePack.packId}@${activePack.version}`,
           },
@@ -266,8 +273,8 @@ export class DataGovernanceService implements DataGovernancePort {
             enabledModules: seedModules,
             verifiedAt: nowIso,
           },
-          updatedAt: nowIso,
-        }
+          now: () => nowDate,
+        })
         this.#activeBootProfile = this.#adapter.assemblyStore.write(initialProfile)
       }
     } catch (error) {
@@ -1048,7 +1055,7 @@ export class DataGovernanceService implements DataGovernancePort {
   }
 
   getAssemblyProfile(): AssemblyProfileView {
-    const desiredProfile = this.#adapter.assemblyStore.readOrDefault(this.#activeBootProfile.enabledModules)
+    const desiredProfile = this.#adapter.assemblyStore.read() ?? this.#activeBootProfile
     const diff = diffAssemblyChanges(this.#activeBootProfile, desiredProfile)
     const activeSet = new Set<ClinMeshModuleId>(this.#activeBootProfile.enabledModules)
     const bootedSet = new Set<ClinMeshModuleId>(this.#bootedModuleHostModules)
@@ -1086,6 +1093,7 @@ export class DataGovernanceService implements DataGovernancePort {
       activeModules: [...this.#activeBootProfile.enabledModules],
       bootedModuleHostModules: [...this.#bootedModuleHostModules],
       desiredProfile,
+      capabilityMatrix: buildCapabilityMatrix(this.#activeBootProfile.capabilityBindings),
       pendingRestart: diff.requiresRestart,
       restartRequired: diff.requiresRestart,
       diff,
@@ -1101,8 +1109,37 @@ export class DataGovernanceService implements DataGovernancePort {
     }
   }
 
+  getCapabilities(): CapabilityMatrixResponse {
+    return capabilityMatrixResponseSchema.parse({
+      items: buildCapabilityMatrix(this.#activeBootProfile.capabilityBindings),
+    })
+  }
+
   updateAssemblyProfile(actorId: string, input: AssemblyProfileUpdateRequest): AssemblyProfileUpdateResult {
-    const currentDesired = this.#adapter.assemblyStore.readOrDefault(this.#activeBootProfile.enabledModules)
+    const currentDesired = this.#adapter.assemblyStore.read() ?? this.#activeBootProfile
+    const lockedWorldMode = this.#activeBootProfile.worldMode
+    if (input.worldMode !== undefined && input.worldMode !== lockedWorldMode) {
+      throw new DataGovernanceError(
+        'WORLD_MODE_IMMUTABLE',
+        `Runtime worldMode is locked to "${lockedWorldMode}" and cannot be changed to "${input.worldMode}"`,
+        409,
+        {
+          currentWorldMode: lockedWorldMode,
+          requestedWorldMode: input.worldMode,
+        },
+      )
+    }
+    if (currentDesired.worldMode !== lockedWorldMode) {
+      throw new DataGovernanceError(
+        'WORLD_MODE_IMMUTABLE',
+        `Persisted assembly profile worldMode "${currentDesired.worldMode}" does not match locked runtime worldMode "${lockedWorldMode}"`,
+        409,
+        {
+          currentWorldMode: lockedWorldMode,
+          persistedWorldMode: currentDesired.worldMode,
+        },
+      )
+    }
     const nextEnabledModules = [...new Set(input.enabledModules)] as ClinMeshModuleId[]
     const nextEnabledSet = new Set<ClinMeshModuleId>(nextEnabledModules)
 
@@ -1264,8 +1301,12 @@ export class DataGovernanceService implements DataGovernancePort {
     }
 
     const nextProfile: RuntimeAssemblyProfile = {
-      schemaVersion: 1,
+      schemaVersion: 2,
+      worldMode: lockedWorldMode,
+      capabilityScope: currentDesired.capabilityScope,
       enabledModules: nextEnabledModules,
+      paymentGatePolicy: currentDesired.paymentGatePolicy,
+      capabilityBindings: currentDesired.capabilityBindings,
       activatedPacks: nextActivatedPacks,
       ...(currentDesired.lastKnownGood === undefined ? {} : { lastKnownGood: currentDesired.lastKnownGood }),
       ...(currentDesired.lastBootRollback === undefined ? {} : { lastBootRollback: currentDesired.lastBootRollback }),
@@ -1326,7 +1367,7 @@ export class DataGovernanceService implements DataGovernancePort {
         command: 'pnpm dev:server',
       }
     }
-    const desiredProfile = this.#adapter.assemblyStore.readOrDefault(this.#activeBootProfile.enabledModules)
+    const desiredProfile = this.#adapter.assemblyStore.read() ?? this.#activeBootProfile
     await this.#onSupervisedRestart({
       requestedBy: actorId,
       profile: desiredProfile,
@@ -1430,9 +1471,10 @@ export class DataGovernanceService implements DataGovernancePort {
     writeProfile: (profile: RuntimeAssemblyProfile) => RuntimeAssemblyProfile = profile =>
       this.#adapter.assemblyStore.write(profile),
   ): void {
-    const current = this.#adapter.assemblyStore.readOrDefault(this.#activeBootProfile.enabledModules)
+    const current = this.#adapter.assemblyStore.read() ?? this.#activeBootProfile
     writeProfile({
       ...current,
+      worldMode: this.#activeBootProfile.worldMode,
       activatedPacks: updateActivatedPackSlot(current.activatedPacks, packKind, packId, version),
       updatedAt: this.#now().toISOString(),
     })

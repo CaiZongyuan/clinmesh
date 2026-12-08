@@ -20,6 +20,8 @@ import {
   createPortToken,
   type AssemblyChangeDiff,
   type BootRollbackRecord,
+  type CapabilityMatrixItem,
+  type CapabilityMatrixResponse,
   type ClinMeshModuleId,
   type LastKnownGoodSnapshot,
   type RuntimeAssemblyProfile,
@@ -110,6 +112,7 @@ export interface AssemblyProfileView {
   readonly activeModules: readonly ClinMeshModuleId[]
   readonly bootedModuleHostModules: readonly ClinMeshModuleId[]
   readonly desiredProfile: RuntimeAssemblyProfile
+  readonly capabilityMatrix: readonly CapabilityMatrixItem[]
   readonly pendingRestart: boolean
   readonly restartRequired: boolean
   readonly diff: AssemblyChangeDiff
@@ -217,6 +220,7 @@ export interface DataGovernancePort {
   }>
   pullPack(remoteId: string, input: RemotePullRequest): Promise<InstalledPackRecord>
   getAssemblyProfile(): AssemblyProfileView
+  getCapabilities(): CapabilityMatrixResponse
   updateAssemblyProfile(actorId: string, input: AssemblyProfileUpdateRequest): AssemblyProfileUpdateResult
   requestRestart(actorId: string): Promise<AssemblyRestartResult>
   close(): void

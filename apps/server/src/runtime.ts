@@ -29,6 +29,7 @@ import { PathologyAssetLibrary } from './infrastructure/imaging-assets/pathology
 import {
   applyMigrations,
   applySqliteSynchronousMode,
+  isInMemorySqlitePath,
   openClinMeshDatabase,
   verifyMigrations,
   type SqliteSynchronousMode,
@@ -43,7 +44,10 @@ import {
   type ReferenceDatabase,
   type ReferenceDatabaseVerifyMode,
 } from './infrastructure/sqlite/reference-database.ts'
-import { WorkspaceRepository } from './infrastructure/sqlite/workspace-repository.ts'
+import {
+  WorkspaceRepository,
+  readWorkspaceWorldModesFromFileReadOnly,
+} from './infrastructure/sqlite/workspace-repository.ts'
 import type { SqlitePerformanceObserver } from './infrastructure/sqlite/performance-observer.ts'
 import type { ConnectVoiceUpstream, ServerVoiceConfig } from './infrastructure/voice/bailian-voice-config.ts'
 import type { VoiceRateLimitConfig } from './infrastructure/voice/voice-rate-limiter.ts'
@@ -53,9 +57,12 @@ import {
   ModuleHost,
   OptionalModuleLoader,
   OutboxRepository,
+  RuntimeAssemblyStore,
   SqliteUnitOfWork,
+  assertBootWorldModeCompatible,
   createBusinessClock,
   type ClinMeshModuleId,
+  type ModuleWorld,
   type OptionalModuleLoaderFn,
   type OutboxHandlerInput,
   type OutboxHandlerResult,
@@ -260,6 +267,21 @@ export interface CreateClinMeshRuntimeOptions {
   webRoot?: string
 }
 
+function resolvePreBootRuntimeAssemblyPath(
+  options: CreateClinMeshRuntimeOptions,
+): string | undefined {
+  if (options.dataGovernance?.runtimeAssemblyPath !== undefined) {
+    return resolve(options.dataGovernance.runtimeAssemblyPath)
+  }
+  if (options.dataGovernance?.runtimeDataDir !== undefined) {
+    return join(resolve(options.dataGovernance.runtimeDataDir), 'runtime-assembly.json')
+  }
+  if (isInMemorySqlitePath(options.databasePath)) {
+    return undefined
+  }
+  return join(dirname(resolve(options.databasePath)), 'runtime-assembly.json')
+}
+
 export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOptions) {
   if (
     options.autoDispatchIntervalMs !== undefined
@@ -269,6 +291,36 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       `Invalid autoDispatchIntervalMs (${String(options.autoDispatchIntervalMs)}): must be a non-negative finite number`,
     )
   }
+
+  // Strictly zero-write pre-boot check BEFORE opening or creating the SQLite database:
+  // parse assembly profile read-only and enforce world-mode compatibility before any file creation or migration.
+  const preBootAssemblyPath = resolvePreBootRuntimeAssemblyPath(options)
+  const preBootProfile = preBootAssemblyPath === undefined
+    ? undefined
+    : new RuntimeAssemblyStore({ filePath: preBootAssemblyPath }).read()
+  const configuredWorldMode: ModuleWorld = preBootProfile?.worldMode ?? 'sandbox'
+  const isMemoryDb = isInMemorySqlitePath(options.databasePath)
+  const resolvedDatabasePath = isMemoryDb ? options.databasePath : resolve(options.databasePath)
+
+  if (!isMemoryDb) {
+    if (existsSync(resolvedDatabasePath)) {
+      assertBootWorldModeCompatible({
+        configuredWorldMode,
+        workspaces: readWorkspaceWorldModesFromFileReadOnly(resolvedDatabasePath),
+      })
+    } else if (configuredWorldMode === 'live') {
+      assertBootWorldModeCompatible({
+        configuredWorldMode,
+        workspaces: [],
+      })
+    }
+  } else if (configuredWorldMode === 'live' && options.migrationMode === 'apply') {
+    assertBootWorldModeCompatible({
+      configuredWorldMode,
+      workspaces: [],
+    })
+  }
+
   const database = openClinMeshDatabase({
     busyTimeoutMs: 5_000,
     databasePath: options.databasePath,
@@ -303,9 +355,22 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     voicePortToken === undefined ? undefined : moduleHost?.ports.tryResolve(voicePortToken)
   )
   try {
-    if (options.migrationMode === 'apply') applyMigrations(database)
-    else verifyMigrations(database)
     const workspaceRepo = new WorkspaceRepository(database)
+    if (options.migrationMode === 'apply') {
+      // Pre-migration world check on open handle (covers in-memory/shared DBs as well as file DBs) before DDL runs.
+      assertBootWorldModeCompatible({
+        configuredWorldMode,
+        workspaces: workspaceRepo.listWorkspaceWorldModesPreMigration(),
+      })
+      applyMigrations(database)
+    } else {
+      verifyMigrations(database)
+    }
+    // Defense-in-depth post-migration world check before any workspace installation, seeding, or ModuleHost boot.
+    assertBootWorldModeCompatible({
+      configuredWorldMode,
+      workspaces: workspaceRepo.listWorkspaceWorldModes(),
+    })
     const clockOptions = options.now === undefined ? {} : { now: options.now }
     if (workspaceRepo.getWorkspaceState('workspace-demo') === undefined) {
       database.driver.transaction(() => {
@@ -381,12 +446,11 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         : { initialPackDir: options.dataGovernance.initialHospitalPackDir }),
       ...clockOptions,
     })
-    const isMemoryDb = options.databasePath === ':memory:'
     if (isMemoryDb && options.dataGovernance?.runtimeDataDir === undefined) {
       ephemeralDataDir = mkdtempSync(join(tmpdir(), 'clinmesh-data-gov-'))
     }
     const resolvedRuntimeDataDir = options.dataGovernance?.runtimeDataDir
-      ?? (isMemoryDb ? ephemeralDataDir! : dirname(resolve(options.databasePath)))
+      ?? (isMemoryDb ? ephemeralDataDir! : dirname(resolvedDatabasePath))
     const resolvedCatalogDatabasePath = options.dataGovernance?.catalogDatabasePath
       ?? (isMemoryDb ? ':memory:' : join(resolvedRuntimeDataDir, 'clinmesh-catalog.sqlite'))
     const defaultSeedModules: ClinMeshModuleId[] = [
@@ -1349,6 +1413,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...(persistBootToAssemblyStore ? { assemblyStore: dataGovernance.assemblyStore } : {}),
       profile: bootProfileForHost,
       enabledModules: enabledModuleHostModules,
+      worldMode: configuredWorldMode,
       unitOfWork,
       ...clockOptions,
     })
