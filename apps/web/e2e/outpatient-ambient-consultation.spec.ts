@@ -49,6 +49,24 @@ test('outpatient ambient consultation copilot incrementally updates EMR, protect
     await ambientToggle.click()
     await expect(ambientToggle).toHaveAttribute('aria-pressed', 'true')
 
+    // Verify narrow sidebar width (320px) keeps header title, icon actions, and ambient bar non-overlapping
+    const resizer = sidebar.getByRole('separator', { name: '调整临床助手侧栏宽度' })
+    await resizer.focus()
+    for (let i = 0; i < 4; i += 1) {
+      await page.keyboard.press('ArrowRight')
+    }
+    const titleBox = await sidebar.getByTestId('assistant-session-title').boundingBox()
+    const actionsBox = await sidebar.getByTestId('assistant-header-actions').boundingBox()
+    const ambientBarBox = await sidebar.getByTestId('assistant-ambient-bar').boundingBox()
+    const ambientToggleBox = await ambientToggle.boundingBox()
+    expect(titleBox).not.toBeNull()
+    expect(actionsBox).not.toBeNull()
+    expect(ambientBarBox).not.toBeNull()
+    expect(ambientToggleBox).not.toBeNull()
+    expect(titleBox!.x + titleBox!.width).toBeLessThanOrEqual(actionsBox!.x + 1)
+    expect(ambientBarBox!.y).toBeGreaterThanOrEqual(actionsBox!.y + actionsBox!.height - 1)
+    expect(ambientToggleBox!.x + ambientToggleBox!.width).toBeLessThanOrEqual(ambientBarBox!.x + ambientBarBox!.width + 1)
+
     // 4. Record baseline EMR fields and manually edit allergyHistory to verify clinician-edit protection
     const hpiTextarea = page.locator('[data-clinical-document-field="historyOfPresentIllness"] textarea')
     const physicalExamTextarea = page.locator('[data-clinical-document-field="physicalExamination"] textarea')

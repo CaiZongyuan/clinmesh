@@ -1085,7 +1085,7 @@ export function ClinicianAssistantSidebar({
 
       <aside
         aria-label={zh ? '临床助手侧栏' : 'Clinician Assistant sidebar'}
-        className="cm-assistant-sidebar"
+        className="cm-assistant-sidebar @container/assistant-sidebar max-w-full"
         data-agent-hidden=""
         data-clinmesh-assistant-sidebar=""
         data-wide={wideMode ? 'true' : 'false'}
@@ -1143,7 +1143,7 @@ export function ClinicianAssistantSidebar({
 
         {/* Single calm 48px Claude Desktop-style header */}
         <header className="flex h-12 shrink-0 items-center justify-between gap-1.5 border-b border-border px-3">
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
             {isRunning ? (
               <span
                 aria-hidden="true"
@@ -1153,8 +1153,8 @@ export function ClinicianAssistantSidebar({
             ) : (
               <BotIcon aria-hidden="true" className="size-4 shrink-0 text-foreground/80" />
             )}
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 items-center gap-1.5">
                 <span
                   className={isRunning && assistantUx.ongoingIndicator === 'shimmer'
                     ? 'cm-ongoing-title-shimmer truncate text-sm font-semibold'
@@ -1171,47 +1171,16 @@ export function ClinicianAssistantSidebar({
               </div>
             </div>
             {activeEncounter.patientName ? (
-              <Badge className="max-w-20 shrink-0 truncate text-[0.6875rem]" variant="secondary">
+              <Badge
+                className="hidden max-w-20 shrink-0 truncate text-[0.6875rem] @[390px]/assistant-sidebar:inline-flex"
+                variant="secondary"
+              >
                 {activeEncounter.patientName}
               </Badge>
             ) : null}
           </div>
 
-          <div className="flex shrink-0 items-center gap-0.5">
-            {session.actor.roleCode === 'outpatient-doctor' ? (
-              <Button
-                aria-label={ambientEnabled
-                  ? (zh ? '关闭随问诊自动记录病历' : 'Disable ambient consultation charting')
-                  : (zh ? '开启随问诊自动记录病历' : 'Enable ambient consultation charting')}
-                aria-pressed={ambientEnabled}
-                className={ambientEnabled
-                  ? 'h-7 gap-1 rounded-full border-info/50 bg-info/10 px-2 text-[0.6875rem] text-info hover:bg-info/15 hover:text-info'
-                  : 'h-7 gap-1 rounded-full px-2 text-[0.6875rem] text-muted-foreground'}
-                data-ambient-active={ambientActive ? 'true' : 'false'}
-                data-ambient-enabled={ambientEnabled ? 'true' : 'false'}
-                data-testid="assistant-ambient-toggle"
-                onClick={() => {
-                  const next = !ambientEnabled
-                  setAmbientEnabled(next)
-                  flashNotice(next
-                    ? (zh ? '已开启随问诊自动记录病历与推荐' : 'Ambient consultation charting enabled')
-                    : (zh ? '已暂停随问诊自动记录' : 'Ambient consultation charting paused'))
-                }}
-                size="xs"
-                title={zh
-                  ? '开启后每轮医患问诊结束自动增量记录病历草稿（保护医生手改、不自动签署）并给出下一步推荐'
-                  : 'Automatically drafts EMR updates after each patient reply without overwriting clinician edits'}
-                type="button"
-                variant={ambientEnabled ? 'outline' : 'ghost'}
-              >
-                <RadioIcon
-                  aria-hidden="true"
-                  className={ambientActive ? 'size-3 animate-pulse text-info' : 'size-3'}
-                />
-                <span>{ambientActive ? (zh ? '记录中…' : 'Syncing…') : (zh ? '自动记录' : 'Ambient')}</span>
-              </Button>
-            ) : null}
-
+          <div className="flex shrink-0 items-center gap-0.5" data-testid="assistant-header-actions">
             <AssistantCapabilitiesMenu roleCode={session.actor.roleCode} zh={zh} />
 
             <AssistantPreferencesMenu
@@ -1304,6 +1273,67 @@ export function ClinicianAssistantSidebar({
             </Button>
           </div>
         </header>
+
+        {session.actor.roleCode === 'outpatient-doctor' ? (
+          <div
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/20 px-3 py-1.5"
+            data-testid="assistant-ambient-bar"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-xs">
+              <RadioIcon
+                aria-hidden="true"
+                className={ambientActive
+                  ? 'size-3.5 shrink-0 animate-pulse text-info'
+                  : ambientEnabled
+                    ? 'size-3.5 shrink-0 text-info'
+                    : 'size-3.5 shrink-0 text-muted-foreground'}
+              />
+              <span className="truncate font-medium text-foreground/90">
+                {zh ? '随问诊自动记录' : 'Ambient charting'}
+              </span>
+              <span className="hidden truncate text-[0.6875rem] text-muted-foreground @[370px]/assistant-sidebar:inline">
+                {ambientActive
+                  ? (zh ? '同步病历与建议中…' : 'Syncing EMR & actions…')
+                  : ambientEnabled
+                    ? (zh ? '保护手改 · 不自动签署' : 'Edits protected')
+                    : (zh ? '已暂停' : 'Paused')}
+              </span>
+            </div>
+            <Button
+              aria-label={ambientEnabled
+                ? (zh ? '关闭随问诊自动记录病历' : 'Disable ambient consultation charting')
+                : (zh ? '开启随问诊自动记录病历' : 'Enable ambient consultation charting')}
+              aria-pressed={ambientEnabled}
+              className={ambientEnabled
+                ? 'h-6 shrink-0 gap-1 rounded-full border-info/50 bg-info/10 px-2 text-[0.6875rem] text-info hover:bg-info/15 hover:text-info'
+                : 'h-6 shrink-0 gap-1 rounded-full px-2 text-[0.6875rem] text-muted-foreground'}
+              data-ambient-active={ambientActive ? 'true' : 'false'}
+              data-ambient-enabled={ambientEnabled ? 'true' : 'false'}
+              data-testid="assistant-ambient-toggle"
+              onClick={() => {
+                const next = !ambientEnabled
+                setAmbientEnabled(next)
+                flashNotice(next
+                  ? (zh ? '已开启随问诊自动记录病历与推荐' : 'Ambient consultation charting enabled')
+                  : (zh ? '已暂停随问诊自动记录' : 'Ambient consultation charting paused'))
+              }}
+              size="xs"
+              title={zh
+                ? '开启后每轮医患问诊结束自动增量记录病历草稿（保护医生手改、不自动签署）并给出下一步推荐'
+                : 'Automatically drafts EMR updates after each patient reply without overwriting clinician edits'}
+              type="button"
+              variant={ambientEnabled ? 'outline' : 'ghost'}
+            >
+              <span>
+                {ambientActive
+                  ? (zh ? '记录中…' : 'Syncing…')
+                  : ambientEnabled
+                    ? (zh ? '已开启' : 'On')
+                    : (zh ? '已关闭' : 'Off')}
+              </span>
+            </Button>
+          </div>
+        ) : null}
 
         <AssistantSpecialtyDock
           context={specialtyContext}
