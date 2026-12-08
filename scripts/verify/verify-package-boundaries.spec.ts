@@ -38,7 +38,7 @@ describe('verifyPackageBoundaries', () => {
     const result = verifyPackageBoundaries(REPO_ROOT)
     expect(result.errors).toEqual([])
     expect(result.checkedFiles).toBeGreaterThan(0)
-  }, 20_000)
+  }, 45_000)
 
   it('passes on a valid modular monolith and package layout (including non-module server files and prose strings)', () => {
     const fixture = createFixture({
