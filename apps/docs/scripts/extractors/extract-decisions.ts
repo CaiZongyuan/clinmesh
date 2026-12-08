@@ -144,10 +144,10 @@ const SECTION_SLOT_BY_HEADING: Readonly<Record<string, SectionSlot>> = {
 const SECTION_BUDGET: Readonly<
   Record<SectionSlot, { readonly summaryMax: number; readonly maxPoints: number; readonly pointMax: number }>
 > = {
-  problem: { summaryMax: 240, maxPoints: 2, pointMax: 145 },
-  decision: { summaryMax: 160, maxPoints: 4, pointMax: 140 },
-  alternatives: { summaryMax: 130, maxPoints: 3, pointMax: 125 },
-  consequences: { summaryMax: 170, maxPoints: 3, pointMax: 125 },
+  problem: { summaryMax: 200, maxPoints: 2, pointMax: 120 },
+  decision: { summaryMax: 140, maxPoints: 3, pointMax: 120 },
+  alternatives: { summaryMax: 110, maxPoints: 2, pointMax: 105 },
+  consequences: { summaryMax: 140, maxPoints: 2, pointMax: 105 },
 }
 
 interface ModuleCatalogEntry {
