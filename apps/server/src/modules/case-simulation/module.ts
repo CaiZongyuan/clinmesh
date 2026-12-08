@@ -163,6 +163,124 @@ function createDisabledPortPlaceholder<T extends object>(portId: string, moduleI
   return createDisabledPortProxy<T>(portId, moduleId)
 }
 
+function createDiagnosticReportResolvers(
+  caseSimulation: CaseSimulationPort,
+  getAi?: () => CaseSimulationAiPort | undefined,
+): Pick<
+  DiagnosticSimulationResolverPort,
+  | 'resolveLaboratoryRequest'
+  | 'resolveExaminationRequest'
+  | 'resolveImagingRequest'
+  | 'resolvePathologyRequest'
+> {
+  return {
+    async resolveLaboratoryRequest({ event, generationAttempt, isCurrent, requestId, signal }) {
+      try {
+        const snapshot = await caseSimulation.resolveLaboratoryRequest(
+          event.workspaceId,
+          event.epoch,
+          requestId,
+          signal,
+          generationAttempt,
+        )
+        return {
+          kind: 'resolved',
+          ...(snapshot === undefined
+            ? {}
+            : {
+                resultSnapshot: {
+                  content: snapshot.content,
+                  inputHash: snapshot.inputHash,
+                  ...(snapshot.provenance === undefined ? {} : { provenance: snapshot.provenance }),
+                  snapshotId: snapshot.snapshotId,
+                  source: snapshot.source,
+                },
+              }),
+        }
+      } catch (error) {
+        if (error instanceof IdentityError) throw error
+        if (!isCurrent()) return { kind: 'deferred', result: { status: 'completed' } }
+        const ai = getAi?.()
+        const deferred = ai?.deferOutboxOnError?.(event, error)
+        if (deferred !== undefined) {
+          return {
+            kind: 'deferred',
+            result: deferred,
+            ...(deferred.status === 'ambiguous' ? { markAmbiguousFailed: true } : {}),
+          }
+        }
+        const failure = investigationFailure(error)
+        // 无底账或精确真值不兼容均无法通过自动重试恢复。
+        const allowAutomaticRetries = ai?.automaticRetries?.(event.workspaceId) ?? true
+        if (
+          failure.code !== 'INVESTIGATION_UNSUPPORTED'
+          && failure.code !== 'INVESTIGATION_TRUTH_INCOMPATIBLE'
+          && event.attempt < 3
+          && allowAutomaticRetries
+        ) {
+          return { kind: 'retryable' }
+        }
+        return { kind: 'failed', error: failure }
+      }
+    },
+    resolveExaminationRequest({ attempt, epoch, requestId, workspaceId }) {
+      try {
+        return {
+          kind: 'resolved',
+          result: caseSimulation.resolveExaminationRequest(workspaceId, epoch, requestId),
+        }
+      } catch (error) {
+        const failure = investigationFailure(error)
+        if (
+          !['INVESTIGATION_UNSUPPORTED', 'INVESTIGATION_TRUTH_INCOMPATIBLE', 'INVESTIGATION_OUTPUT_INVALID'].includes(failure.code)
+          && attempt < 3
+        ) {
+          return { kind: 'retryable' }
+        }
+        return { kind: 'failed', error: failure }
+      }
+    },
+    async resolveImagingRequest({ attempt, epoch, requestId, workspaceId }) {
+      try {
+        return {
+          kind: 'resolved',
+          result: await caseSimulation.resolveImagingRequest(workspaceId, epoch, requestId),
+        }
+      } catch (error) {
+        if (error instanceof IdentityError) throw error
+        // 未准备、未覆盖或素材不可用属于确定性失败，直接落为未取得结果；其他故障最多自动尝试三次。
+        const unavailable = error instanceof ImagingResultUnavailableError
+        if (!unavailable && attempt < 3) return { kind: 'retryable' }
+        return {
+          kind: 'failed',
+          error: unavailable
+            ? { code: 'IMAGING_RESULT_UNAVAILABLE', message: 'The imaging result is not available for this examination' }
+            : { code: 'IMAGING_RESULT_FAILED', message: 'The imaging result could not be produced' },
+        }
+      }
+    },
+    async resolvePathologyRequest({ attempt, epoch, requestId, workspaceId }) {
+      try {
+        return {
+          kind: 'resolved',
+          result: await caseSimulation.resolvePathologyRequest(workspaceId, epoch, requestId),
+        }
+      } catch (error) {
+        if (error instanceof IdentityError) throw error
+        // 与放射相同：未准备、未覆盖或切片不可用直接落为未取得结果；其他故障最多自动尝试三次。
+        const unavailable = error instanceof PathologyResultUnavailableError
+        if (!unavailable && attempt < 3) return { kind: 'retryable' }
+        return {
+          kind: 'failed',
+          error: unavailable
+            ? { code: 'PATHOLOGY_RESULT_UNAVAILABLE', message: 'The pathology result is not available for this consultation' }
+            : { code: 'PATHOLOGY_RESULT_FAILED', message: 'The pathology result could not be produced' },
+        }
+      }
+    },
+  }
+}
+
 export function createCaseSimulationModule(
   options: CreateCaseSimulationModuleOptions = {},
 ): ModuleDefinition {
@@ -170,7 +288,7 @@ export function createCaseSimulationModule(
     const injected = options.caseSimulation
     return {
       ...CASE_SIMULATION_MODULE_METADATA,
-      providesPorts: [CASE_SIMULATION_PORT],
+      providesPorts: [CASE_SIMULATION_PORT, DIAGNOSTIC_SIMULATION_RESOLVER_PORT],
       register(context) {
         const identity = context.ports.resolve(IDENTITY_PORT)
         context.ports.resolve(HOSPITAL_CATALOG_PORT)
@@ -178,6 +296,35 @@ export function createCaseSimulationModule(
         const clinicalEvidence = context.ports.resolve(CLINICAL_EVIDENCE_PORT)
 
         context.ports.register(CASE_SIMULATION_PORT, injected, {
+          providerModuleId: 'case-simulation',
+        })
+        const injectedResolver: DiagnosticSimulationResolverPort = {
+          imagingStudyAvailable: async () => false,
+          imagingResolveCorrection: async () => ({
+            error: new DiagnosticsError(
+              'WORKFLOW_CONFLICT',
+              'The correction must use a reviewed report revision of the same imaging asset',
+              409,
+            ),
+          }),
+          pathologyOffering: async () => ({
+            readyExamCodes: new Set(),
+            sourceProcedures: new Map(),
+          }),
+          pathologyStudyAvailable: async () => false,
+          pathologyResolveCorrection: async () => ({
+            error: new DiagnosticsError(
+              'WORKFLOW_CONFLICT',
+              'The correction must use a reviewed report revision of the same slide asset',
+              409,
+            ),
+          }),
+          hasMaterializedSyntheticCase: () => false,
+          readScenarioHiddenFact: () => undefined,
+          readSyntheticCaseTruthForSimulator: () => undefined,
+          ...createDiagnosticReportResolvers(injected, () => options.ai),
+        }
+        context.ports.register(DIAGNOSTIC_SIMULATION_RESOLVER_PORT, injectedResolver, {
           providerModuleId: 'case-simulation',
         })
         context.mountRoutes('/', createCaseSimulationRouter({
@@ -478,109 +625,7 @@ export function createCaseSimulationModule(
           syntheticCases.getTruthForSimulator(workspaceId, sourceCaseId),
         generationCapabilityForCase: (workspaceId, epoch, outpatientCaseId, concept) =>
           investigation.generationCapabilityForCase(workspaceId, epoch, outpatientCaseId, concept),
-        async resolveLaboratoryRequest({ event, generationAttempt, isCurrent, requestId, signal }) {
-          try {
-            const snapshot = await caseSimulation.resolveLaboratoryRequest(
-              event.workspaceId,
-              event.epoch,
-              requestId,
-              signal,
-              generationAttempt,
-            )
-            return {
-              kind: 'resolved',
-              ...(snapshot === undefined
-                ? {}
-                : {
-                    resultSnapshot: {
-                      content: snapshot.content,
-                      inputHash: snapshot.inputHash,
-                      ...(snapshot.provenance === undefined ? {} : { provenance: snapshot.provenance }),
-                      snapshotId: snapshot.snapshotId,
-                      source: snapshot.source,
-                    },
-                  }),
-            }
-          } catch (error) {
-            if (error instanceof IdentityError) throw error
-            if (!isCurrent()) return { kind: 'deferred', result: { status: 'completed' } }
-            const deferred = attachableAi.port.deferOutboxOnError?.(event, error)
-            if (deferred !== undefined) {
-              return {
-                kind: 'deferred',
-                result: deferred,
-                ...(deferred.status === 'ambiguous' ? { markAmbiguousFailed: true } : {}),
-              }
-            }
-            const failure = investigationFailure(error)
-            // 无底账或精确真值不兼容均无法通过自动重试恢复。
-            const allowAutomaticRetries = attachableAi.port.automaticRetries?.(event.workspaceId) ?? true
-            if (
-              failure.code !== 'INVESTIGATION_UNSUPPORTED'
-              && failure.code !== 'INVESTIGATION_TRUTH_INCOMPATIBLE'
-              && event.attempt < 3
-              && allowAutomaticRetries
-            ) {
-              return { kind: 'retryable' }
-            }
-            return { kind: 'failed', error: failure }
-          }
-        },
-        resolveExaminationRequest({ attempt, epoch, requestId, workspaceId }) {
-          try {
-            return {
-              kind: 'resolved',
-              result: caseSimulation.resolveExaminationRequest(workspaceId, epoch, requestId),
-            }
-          } catch (error) {
-            const failure = investigationFailure(error)
-            if (
-              !['INVESTIGATION_UNSUPPORTED', 'INVESTIGATION_TRUTH_INCOMPATIBLE', 'INVESTIGATION_OUTPUT_INVALID'].includes(failure.code)
-              && attempt < 3
-            ) {
-              return { kind: 'retryable' }
-            }
-            return { kind: 'failed', error: failure }
-          }
-        },
-        async resolveImagingRequest({ attempt, epoch, requestId, workspaceId }) {
-          try {
-            return {
-              kind: 'resolved',
-              result: await caseSimulation.resolveImagingRequest(workspaceId, epoch, requestId),
-            }
-          } catch (error) {
-            if (error instanceof IdentityError) throw error
-            // 未准备、未覆盖或素材不可用属于确定性失败，直接落为未取得结果；其他故障最多自动尝试三次。
-            const unavailable = error instanceof ImagingResultUnavailableError
-            if (!unavailable && attempt < 3) return { kind: 'retryable' }
-            return {
-              kind: 'failed',
-              error: unavailable
-                ? { code: 'IMAGING_RESULT_UNAVAILABLE', message: 'The imaging result is not available for this examination' }
-                : { code: 'IMAGING_RESULT_FAILED', message: 'The imaging result could not be produced' },
-            }
-          }
-        },
-        async resolvePathologyRequest({ attempt, epoch, requestId, workspaceId }) {
-          try {
-            return {
-              kind: 'resolved',
-              result: await caseSimulation.resolvePathologyRequest(workspaceId, epoch, requestId),
-            }
-          } catch (error) {
-            if (error instanceof IdentityError) throw error
-            // 与放射相同：未准备、未覆盖或切片不可用直接落为未取得结果；其他故障最多自动尝试三次。
-            const unavailable = error instanceof PathologyResultUnavailableError
-            if (!unavailable && attempt < 3) return { kind: 'retryable' }
-            return {
-              kind: 'failed',
-              error: unavailable
-                ? { code: 'PATHOLOGY_RESULT_UNAVAILABLE', message: 'The pathology result is not available for this consultation' }
-                : { code: 'PATHOLOGY_RESULT_FAILED', message: 'The pathology result could not be produced' },
-            }
-          }
-        },
+        ...createDiagnosticReportResolvers(caseSimulation, () => attachableAi.port),
       }
       context.ports.register(DIAGNOSTIC_SIMULATION_RESOLVER_PORT, diagnosticResolver, {
         providerModuleId: 'case-simulation',
