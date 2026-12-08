@@ -183,7 +183,7 @@ clinmesh pathology-report correct --input @pathology-correction.json --idempoten
 }
 ```
 
-`familyHistory`（家族史）与 `allergyHistory`（过敏史）各最多 4,000 字，可缺失或留空，表示未记录，签署不要求补齐。读取旧草稿或文书时保留缺失状态；不得自动填“无”。新患者自述直接记录到这两个字段，旧条目保留持久 field。过敏史文本不创建正式 AllergyIntolerance，也不替代正式用药过敏校验。保存和修订完整文书时保留当前两字段；清空使用空字符串。
+`familyHistory`（家族史）与 `allergyHistory`（过敏史）各最多 4,000 字，可缺失或留空，表示未记录，签署不要求补齐。读取旧草稿或文书时保留缺失状态；不得自动填“无”。医生可将患者自述直接记录到这两个字段。过敏史文本不创建正式 AllergyIntolerance，也不替代正式用药过敏校验。保存和修订完整文书时保留当前两字段；清空使用空字符串。
 
 Use independent lifecycle Commands. A document preview binds the current draft and versions; sign from that preview, and revise a signed document by creating a new revision. While the Encounter remains `in-progress` after initial signing, `encounter.clinical-document.draft.set` (version 7) saves post-sign revision drafts (such as auxiliary examination summaries or updated assessment/disposition/follow-up) without revoking initial signing eligibility; any uncommitted field difference relative to the latest signed Composition blocks `encounter.complete` under `no-pending-drafts` until committed via `clinical-document.revise` (version 4) or reverted to the latest signed content. Document signing never completes the Encounter. Read the completion preview, resolve every blocking condition, then submit Encounter Completion with the current Encounter version. Do not use combined revisit, combined signing/completion or old laboratory-order entrypoints.
 

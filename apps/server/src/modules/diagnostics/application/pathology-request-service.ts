@@ -1148,26 +1148,6 @@ export class PathologyRequestService {
     return response
   }
 
-  publishedReportText(context: ActorContext, caseId: string, diagnosticReportId: string) {
-    const content = this.#reportContent(context, diagnosticReportId)
-    if (content.case_id !== caseId) {
-      throw createDiagnosticsWorkflowError(
-        this.#contextPort,
-        'WORKFLOW_CONFLICT',
-        'The pathology report does not belong to the recording case',
-      )
-    }
-    return {
-      text: [
-        `镜下所见：\n${content.microscopy}`,
-        `病理诊断：\n${content.diagnosis}`,
-        `免疫组化：\n${content.immunohistochemistry}`,
-        `备注：\n${content.note}`,
-      ].join('\n'),
-      reportContentHash: content.report_content_sha256,
-    }
-  }
-
   #assertRole(context: ActorContext, roles: readonly string[]): void {
     if (!roles.includes(context.roleCode)) {
       throw createDiagnosticsWorkflowError(

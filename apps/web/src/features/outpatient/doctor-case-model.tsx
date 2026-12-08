@@ -144,9 +144,7 @@ export function useDoctorCaseModel({
   const [workingClinicalDocuments, setWorkingClinicalDocuments] = useState<
     Record<string, ClinicalDocumentContent>
   >({})
-  const clinicalDocumentBaselines = useRef<Record<string, {
-    document: ClinicalDocumentContent
-  }>>({})
+  const clinicalDocumentBaselines = useRef<Record<string, ClinicalDocumentContent>>({})
   const [agentDraftHydrationRevisions, setAgentDraftHydrationRevisions] = useState<
     Record<string, DoctorAgentDraftHydrationRevisions>
   >({})
@@ -370,15 +368,13 @@ export function useDoctorCaseModel({
     if (currentDetail === undefined) return
     const next = createWorkingClinicalDocument(currentDetail)
     const previous = clinicalDocumentBaselines.current[currentDetail.caseId]
-    clinicalDocumentBaselines.current[currentDetail.caseId] = {
-      document: next,
-    }
+    clinicalDocumentBaselines.current[currentDetail.caseId] = next
     setWorkingClinicalDocuments(current => {
       const working = current[currentDetail.caseId]
       const merged = { ...next }
       if (working !== undefined && previous !== undefined) {
         for (const field of Object.keys(next) as Array<keyof ClinicalDocumentContent>) {
-          merged[field] = mergeDocumentText(previous.document[field] ?? '', working[field] ?? '', next[field] ?? '')
+          merged[field] = mergeDocumentText(previous[field] ?? '', working[field] ?? '', next[field] ?? '')
         }
       }
       return {

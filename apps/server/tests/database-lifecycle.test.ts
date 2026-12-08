@@ -3090,6 +3090,7 @@ describe('SQLite lifecycle', () => {
       })
       expect(querySchemaObjects(legacyDb, 'table', retiredTables)).toEqual([])
       expect(querySchemaObjects(legacyDb, 'index', retiredIndexes)).toEqual([])
+      expect(legacyDb.diagnostics().foreignKeys).toBe(true)
       expect(legacyDb.driver.pragma('foreign_key_check')).toEqual([])
       expect(legacyDb.diagnostics().integrity).toBe('ok')
       expect(readConsultationTurns(legacyDb)).toEqual(expectedTurns)

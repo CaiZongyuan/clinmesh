@@ -183,10 +183,7 @@ class CliE2eChatProvider implements JsonChatCompletionsProvider {
 
   async completeJson(input: JsonChatCompletionInput) {
     if (input.schemaName === 'clinical_document_quality' || input.schemaName === 'clinical_document_quality_verification') {
-      return { content: JSON.stringify({ issues: [], agentFactChecks: [], recordingChecks: [] }), model: input.model }
-    }
-    if (input.usageContext?.stage === 'recording') {
-      return { content: JSON.stringify({ additions: [] }), model: input.model }
+      return { content: JSON.stringify({ issues: [], agentFactChecks: [] }), model: input.model }
     }
     this.requests.push(input)
     const output = this.#outputs.shift()
