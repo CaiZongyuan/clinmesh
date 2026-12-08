@@ -22,11 +22,24 @@ import {
   hisOperationCatalog,
   type HisOperationDefinition,
 } from '@clinmesh/contracts/his-operations'
-import type {
-  AgentUiBridgeAction,
-  AgentUiBridgeRequest,
+import {
+  ambientClinicalDocumentFieldKeySchema,
+  ambientSuggestedActionSchema,
+  type AgentUiBridgeAction,
+  type AgentUiBridgeRequest,
+  type AmbientClinicalDocumentFieldKey,
 } from '@clinmesh/contracts/agent-sessions'
 import type { DevReflectionRuntime } from './agent-dev-reflection.ts'
+import {
+  ClinMeshAmbientStateDoc,
+  patchClinicalDocumentDraftViaAdapter,
+  toStoredAmbientSuggestedAction,
+  type AmbientTurnRuntimeTracker,
+} from './ambient-consultation-service.ts'
+import {
+  AMBIENT_FORBIDDEN_CATALOG_OPERATION_IDS,
+  isAmbientForbiddenTool,
+} from '../domain/ambient-consultation.ts'
 import type {
   AgentScopeResolverPort,
   EphemeralHisAuthContext,
@@ -932,6 +945,7 @@ export interface HisToolsBundleOptions {
   readonly onMutationCommitted: (conversationId: number, operationId: string) => Promise<void>
   readonly devReflection?: DevReflectionRuntime
   readonly scopeResolver?: AgentScopeResolverPort | undefined
+  readonly ambientTracker?: AmbientTurnRuntimeTracker | undefined
 }
 
 export interface ExecuteHisOperationOptions {
@@ -1424,7 +1438,30 @@ export function createProductionHisToolsBundle(
             }
           }
         }
+        if (api.wake === undefined && options.ambientTracker?.isAmbientTurn(api.conversationId)) {
+          if (AMBIENT_FORBIDDEN_CATALOG_OPERATION_IDS.has(op.id)) {
+            const guidance = op.id === 'encounter.clinical-document.draft.set'
+              ? '请改用 macro_clinical_document_patch_draft 增量更新病历草稿（以自动执行手改保护、体格检查防杜撰、签后锁定与字段溯源）。'
+              : '请改用 emit_clinical_suggestions 输出 kind="ask-patient" 推荐追问芯片交由医生点击发送。'
+            return {
+              isError: true,
+              output: [{
+                type: 'text',
+                text: `AMBIENT_TURN_FORBIDDEN: 伴随自动记录回合禁止直接调用 ${op.id}。${guidance}`,
+              }],
+            }
+          }
+        }
         if (needsApproval) {
+          if (api.wake === undefined && options.ambientTracker?.isAmbientTurn(api.conversationId)) {
+            return {
+              isError: true,
+              output: [{
+                type: 'text',
+                text: `AMBIENT_TURN_FORBIDDEN: 伴随自动记录回合禁止直接触发高危写入确认（${op.id}）。请改用 emit_clinical_suggestions 输出推荐操作芯片，由医生主动点击后再确认。`,
+              }],
+            }
+          }
           if (api.wake === undefined) {
             // Park until the clinician explicitly approves or rejects in the sidebar!
             const approvalId = `appr-${randomUUID().slice(0, 12)}`
@@ -1830,6 +1867,15 @@ export function createProductionHisToolsBundle(
       callers: ['model', 'tools'],
       replay: 'unsafe',
       execute: async (raw, api) => {
+        if (options.ambientTracker?.isAmbientTurn(api.conversationId)) {
+          return {
+            isError: true,
+            output: [{
+              type: 'text',
+              text: 'AMBIENT_TURN_FORBIDDEN: 伴随自动记录回合禁止自动向患者发问（防止医患循环）。请改用 emit_clinical_suggestions 输出 kind="ask-patient" 的推荐追问芯片交由医生点击发送。',
+            }],
+          }
+        }
         const auth = options.getAuthContext(api.conversationId)
         if (auth === undefined) return authExpiredToolResult()
         const args = (raw ?? {}) as { message?: string; caseId?: string; encounterId?: string }
@@ -2206,6 +2252,15 @@ export function createProductionHisToolsBundle(
         callers: ['model'],
         replay: 'unsafe',
         execute: async (raw, api: ToolExecutionApi<JsonValue, BatchCheckpoint>, context) => {
+          if (api.wake === undefined && options.ambientTracker?.isAmbientTurn(api.conversationId)) {
+            return {
+              isError: true,
+              output: [{
+                type: 'text',
+                text: 'AMBIENT_TURN_FORBIDDEN: 伴随自动记录回合禁止自动弹出批量高危确认卡片。请改用 emit_clinical_suggestions 输出 kind="assistant-action" 推荐操作芯片，由医生点击后再发起确认。',
+              }],
+            }
+          }
           const input = (raw ?? {}) as BatchConfirmInput
 
           if (api.wake === undefined) {
@@ -2795,6 +2850,199 @@ export function createProductionHisToolsBundle(
         },
       })
     })(),
+    (() => {
+      const patchFieldProperties = Object.fromEntries(
+        ambientClinicalDocumentFieldKeySchema.options.map(field => [field, { type: 'string' }]),
+      )
+      const patchObjectSchema = z.object({
+        chiefComplaint: z.string().optional(),
+        historyOfPresentIllness: z.string().optional(),
+        priorMedicalHistory: z.string().optional(),
+        menstrualHistory: z.string().optional(),
+        obstetricHistory: z.string().optional(),
+        familyHistory: z.string().optional(),
+        allergyHistory: z.string().optional(),
+        physicalExamination: z.string().optional(),
+        auxiliaryExamination: z.string().optional(),
+        assessment: z.string().optional(),
+        disposition: z.string().optional(),
+        followUp: z.string().optional(),
+      }).strict()
+      const macroPatchArgsSchema = z.object({
+        caseId: z.string().min(1).optional(),
+        encounterId: z.string().min(1).optional(),
+        patch: patchObjectSchema,
+        mode: z.enum(['merge', 'replace']).optional(),
+        sourceTurnId: z.string().min(1).optional(),
+        sourceTurnSequence: z.number().int().positive().optional(),
+        roundNumber: z.number().int().positive().optional(),
+        humanEditedFields: z.array(ambientClinicalDocumentFieldKeySchema).max(12).optional(),
+      }).strict()
+
+      return defineTool({
+        name: 'macro_clinical_document_patch_draft',
+        description: '【门诊病历增量补丁宏】仅按新增/细化的病历字段增量更新当前门诊 12 字段病历草稿。自动读取最新版本与分诊基线、跳过医生手改字段、硬拦截体格检查臆测写入，并记录字段级问诊原话溯源。',
+        parameters: {
+          type: 'object',
+          properties: {
+            caseId: { type: 'string', description: '可选，默认使用当前绑定病例' },
+            encounterId: { type: 'string', description: '可选，默认使用当前绑定接诊' },
+            patch: {
+              type: 'object',
+              description: '仅传入本轮有新增或修订的病历字段键值对（如 historyOfPresentIllness、allergyHistory、familyHistory、priorMedicalHistory、assessment 等；严禁传 physicalExamination）',
+              properties: patchFieldProperties,
+              additionalProperties: false,
+            },
+            mode: {
+              type: 'string',
+              enum: ['merge', 'replace'],
+              description: '默认 merge（在保留既有非占位正文的前提下增量补充），仅需整体重写单字段时传 replace',
+            },
+            sourceTurnId: { type: 'string', description: '触发本次提取的患者问诊轮次 ID（用于病历字段溯源定位原话）' },
+            sourceTurnSequence: { type: 'number', description: '触发本次提取的问诊轮次序号' },
+            roundNumber: { type: 'number', description: '当前问诊轮次编号（从 1 开始）' },
+            humanEditedFields: {
+              type: 'array',
+              items: {
+                type: 'string',
+                enum: [...ambientClinicalDocumentFieldKeySchema.options],
+              },
+              description: '可选，附加需要跳过保护的医生手改字段列表',
+            },
+          },
+          required: ['patch'],
+          additionalProperties: false,
+        },
+        callers: ['model', 'tools'],
+        replay: 'unsafe',
+        execute: async (raw, api, context) => {
+          const auth = options.getAuthContext(api.conversationId)
+          if (auth === undefined) return authExpiredToolResult()
+          const parsedArgs = macroPatchArgsSchema.safeParse(raw)
+          if (!parsedArgs.success) {
+            return {
+              isError: true,
+              output: [{ type: 'text', text: `INVALID_PATCH_ARGS: ${parsedArgs.error.issues[0]?.message ?? '参数格式无效'}` }],
+            }
+          }
+          const args = parsedArgs.data
+          try {
+            assertBoundPatientScope(options.scopeResolver, auth, undefined, args)
+          } catch (error) {
+            return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
+          }
+          const activeMeta = options.ambientTracker?.getActiveMeta(api.conversationId) ?? null
+          const caseId = args.caseId ?? activeMeta?.caseId ?? auth.caseId
+          const encounterId = args.encounterId ?? activeMeta?.encounterId ?? auth.encounterId
+          if (!caseId) {
+            return { isError: true, output: [{ type: 'text', text: '缺少 caseId，无法增量更新病历草稿。' }] }
+          }
+          const mergedHumanEdited = new Set<AmbientClinicalDocumentFieldKey>([
+            ...(activeMeta?.humanEditedFields ?? []),
+            ...(args.humanEditedFields ?? []),
+          ])
+          try {
+            const result = await patchClinicalDocumentDraftViaAdapter({
+              conversationId: api.conversationId,
+              taskId: api.taskId,
+              callId: api.callId,
+              caseId,
+              encounterId: encounterId ?? undefined,
+              patch: args.patch,
+              mode: args.mode,
+              sourceTurnId: args.sourceTurnId ?? activeMeta?.latestPatientTurnId,
+              sourceTurnSequence: args.sourceTurnSequence ?? activeMeta?.turnSequenceTo,
+              roundNumber: args.roundNumber ?? activeMeta?.roundNumber,
+              humanEditedFields: [...mergedHumanEdited],
+              allowAfterSign: activeMeta === null,
+              executeHisOperation,
+              deriveIdempotencyKey: ({ encounterId: encId, expectedDraftVersion, document }) => deriveDeterministicIdempotencyKey({
+                operationId: 'encounter.clinical-document.draft.set',
+                conversationId: api.conversationId,
+                taskId: api.taskId,
+                callId: api.callId,
+                stepKey: 'ambient-doc-patch',
+                canonicalInputHash: canonicalIdempotencyInputHash({
+                  encounterId: encId,
+                  expectedDraftVersion,
+                  document,
+                }),
+              }),
+              recordFieldProvenance: async (entries) => {
+                await api.commit(async (tx) => {
+                  const doc = await tx.doc(ClinMeshAmbientStateDoc, api.conversationId)
+                  const nextProv = { ...doc.fieldProvenance }
+                  for (const entry of entries) {
+                    nextProv[entry.field] = entry
+                  }
+                  doc.fieldProvenance = nextProv
+                  doc.lastSyncedAt = new Date().toISOString()
+                }, context)
+              },
+            })
+            return {
+              isError: !result.ok && result.code !== 'CLINICAL_DOCUMENT_ALREADY_SIGNED' && result.code !== 'PHYSICAL_EXAM_SOURCE_NOT_ALLOWED',
+              output: [{ type: 'text', text: JSON.stringify(result) }],
+              structuredOutput: toJsonValue(result),
+            }
+          } catch (error) {
+            return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
+          }
+        },
+      })
+    })(),
+    defineTool({
+      name: 'emit_clinical_suggestions',
+      description: '【结构化临床推荐芯片】在右侧助手回复下方输出 1–6 条可点击的下一步临床推荐（ask-patient 推荐追问、assistant-action 推荐临床操作、inspect-record 定位病历或指南），不直接执行任何高危写入。',
+      parameters: {
+        type: 'object',
+        properties: {
+          suggestions: {
+            type: 'array',
+            maxItems: 6,
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                kind: { type: 'string', enum: ['ask-patient', 'assistant-action', 'inspect-record'] },
+                label: { type: 'string' },
+                question: { type: 'string' },
+                reason: { type: 'string' },
+                prompt: { type: 'string' },
+                requiresConfirmationHint: { type: 'boolean' },
+                target: { type: 'string', enum: ['record', 'diagnosis', 'laboratory', 'prescription', 'guidelines'] },
+                field: { type: 'string' },
+              },
+              required: ['id', 'kind', 'label'],
+            },
+          },
+        },
+        required: ['suggestions'],
+        additionalProperties: false,
+      },
+      callers: ['model', 'tools'],
+      replay: 'safe',
+      execute: async (raw, api, context) => {
+        const rawList = Array.isArray((raw as { suggestions?: unknown })?.suggestions)
+          ? (raw as { suggestions: unknown[] }).suggestions
+          : []
+        const valid = rawList
+          .map(item => ambientSuggestedActionSchema.safeParse(item))
+          .filter((res): res is { success: true; data: z.infer<typeof ambientSuggestedActionSchema> } => res.success)
+          .map(res => res.data)
+          .slice(0, 6)
+        await api.commit(async (tx) => {
+          const doc = await tx.doc(ClinMeshAmbientStateDoc, api.conversationId)
+          doc.latestSuggestedActions = valid.map(toStoredAmbientSuggestedAction)
+          doc.lastSyncedAt = new Date().toISOString()
+        }, context)
+        const payload = { ok: true, count: valid.length, suggestions: valid }
+        return {
+          output: [{ type: 'text', text: JSON.stringify(payload) }],
+          structuredOutput: toJsonValue(payload),
+        }
+      },
+    }),
   ]
 
   const macroExtension = defineExtension({
@@ -2817,6 +3065,15 @@ export function createProductionHisToolsBundle(
     callers: ['model'],
     replay: 'unsafe',
     execute: async (rawArgs, api: ToolExecutionApi<JsonValue, UiCheckpoint>, context) => {
+      if (api.wake === undefined && isAmbientForbiddenTool(name) && options.ambientTracker?.isAmbientTurn(api.conversationId)) {
+        return {
+          isError: true,
+          output: [{
+            type: 'text',
+            text: `AMBIENT_TURN_FORBIDDEN: 伴随自动记录回合禁止调用 ${name} 切换或操控工作台界面（避免抢夺医生焦点）。请使用 macro_clinical_document_patch_draft 与 emit_clinical_suggestions。`,
+          }],
+        }
+      }
       if (api.wake === undefined) {
         const requestId = `uibr-${randomUUID().slice(0, 12)}`
         const nowMs = api.now()

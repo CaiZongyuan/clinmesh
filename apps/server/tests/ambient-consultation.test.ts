@@ -1,0 +1,636 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  fauxAssistantMessage,
+  fauxText,
+  fauxToolCall,
+} from '@earendil-works/pi-ai'
+import {
+  agentSessionDetailSchema,
+  LLM_RUNTIME_HEADERS,
+  resolveAmbientFieldProvenanceResponseSchema,
+  triggerAmbientConsultationResponseSchema,
+} from '@clinmesh/contracts/agent-sessions'
+import { doctorCaseDetailSchema } from '@clinmesh/contracts/his'
+import type { CustomMockResponder } from '../src/infrastructure/agents/byok-provider-resolver.ts'
+import type { JsonChatCompletionsProvider } from '../src/infrastructure/ai/openai-chat-completions.ts'
+import {
+  applyAmbientClinicalDocumentPatch,
+  buildBaselineClinicalDocumentFromCase,
+  encodeAmbientEventPrompt,
+  extractSuggestedActionsFromToolOutput,
+  isAmbientEventPromptText,
+  parseAmbientEventTriggerMeta,
+} from '../src/modules/agent-runtime/domain/ambient-consultation.ts'
+import { fetchAmbientSpecialtySummaryLines } from '../src/modules/agent-runtime/application/ambient-consultation-service.ts'
+import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
+import {
+  persona,
+  signIn,
+  startConsultationCase,
+  StubSyntheaProvider,
+} from './fixtures/consultation.ts'
+
+const origin = 'http://localhost'
+const runtimes: Array<Awaited<ReturnType<typeof createClinMeshRuntime>>> = []
+const directories: string[] = []
+
+afterEach(async () => {
+  await Promise.all(runtimes.splice(0).map(r => r.close()))
+  await Promise.all(directories.splice(0).map(d => rm(d, { recursive: true, force: true })))
+})
+
+const personaProvider: JsonChatCompletionsProvider = {
+  async completeJson(input) {
+    if (input.schemaName === 'patient_dialogue_reply') {
+      return {
+        content: JSON.stringify({
+          reply: '头晕已经三天了，站起来的时候更明显，有时候眼前发黑，对青霉素不过敏。',
+        }),
+        model: 'synthetic-consultation',
+      }
+    }
+    return { content: JSON.stringify(persona), model: 'synthetic-persona' }
+  },
+}
+
+async function createRuntime(mockResponder?: CustomMockResponder) {
+  const dir = await mkdtemp(join(tmpdir(), 'clinmesh-ambient-'))
+  directories.push(dir)
+  const runtime = await createClinMeshRuntime({
+    authBaseUrl: origin,
+    authSecret: 'test-auth-secret-with-at-least-32-characters',
+    chatCompletionsProvider: personaProvider,
+    consultationModel: 'synthetic-consultation',
+    cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+    databasePath: join(dir, 'clinmesh.sqlite'),
+    demoPassword: 'Synthetic-Demo-Password-2026!',
+    migrationMode: 'apply',
+    ...(mockResponder ? { mockResponder } : {}),
+    mockTokensPerSecond: 10_000,
+    outboxRetryDelayMs: 0,
+    patientPersonaModel: 'synthetic-persona',
+    syntheaProvider: new StubSyntheaProvider(),
+    trustedOrigins: [origin],
+  })
+  runtimes.push(runtime)
+  return runtime
+}
+
+function mockHeaders(cookie: string): Record<string, string> {
+  return {
+    cookie,
+    origin,
+    'content-type': 'application/json',
+    [LLM_RUNTIME_HEADERS.mode]: 'mock',
+    [LLM_RUNTIME_HEADERS.modelId]: 'clinmesh-mock-v1',
+  }
+}
+
+async function waitForSessionIdle(
+  runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>,
+  cookie: string,
+  sessionId: string,
+  timeoutMs = 10_000,
+) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const resp = await runtime.app.request(`/api/agents/sessions/${sessionId}`, {
+      headers: { cookie },
+    })
+    expect(resp.status).toBe(200)
+    const detail = agentSessionDetailSchema.parse(await resp.json())
+    if (detail.session.status !== 'running' && detail.ambientState?.active !== true) {
+      return detail
+    }
+    await new Promise(resolve => setTimeout(resolve, 40))
+  }
+  throw new Error(`Timed out waiting for agent session ${sessionId} to become idle`)
+}
+
+async function prepareOutpatientConsultation(runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>) {
+  const started = await startConsultationCase(runtime, 'Synthetic-Demo-Password-2026!', origin)
+  const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local', 'Synthetic-Demo-Password-2026!', origin)
+
+  const initialResp = await runtime.app.request(`/api/his/v1/doctor/cases/${started.outpatientCaseId}`, {
+    headers: { cookie },
+  })
+  const initialCase = doctorCaseDetailSchema.parse(await initialResp.json())
+
+  const startResp = await runtime.app.request(
+    `/api/his/v1/encounters/${initialCase.encounter.id}/actions/start-first-visit`,
+    {
+      method: 'POST',
+      headers: {
+        cookie,
+        origin,
+        'content-type': 'application/json',
+        'idempotency-key': randomUUID(),
+      },
+      body: JSON.stringify({
+        expectedVersions: {
+          [`Encounter/${initialCase.encounter.id}`]: initialCase.encounter.versionId,
+          [`Task/${initialCase.taskId}`]: initialCase.taskVersion,
+        },
+        input: {},
+      }),
+    },
+  )
+  expect(startResp.status, await startResp.clone().text()).toBe(200)
+
+  const afterStartResp = await runtime.app.request(`/api/his/v1/doctor/cases/${started.outpatientCaseId}`, {
+    headers: { cookie },
+  })
+  const activeCase = doctorCaseDetailSchema.parse(await afterStartResp.json())
+
+  // Ask patient one clinical question so a real patient reply turn exists
+  const askResp = await runtime.app.request(
+    `/api/his/v1/encounters/${activeCase.encounter.id}/actions/ask-consultation-question`,
+    {
+      method: 'POST',
+      headers: {
+        cookie,
+        origin,
+        'content-type': 'application/json',
+        'idempotency-key': randomUUID(),
+      },
+      body: JSON.stringify({
+        expectedVersions: {
+          [`Encounter/${activeCase.encounter.id}`]: activeCase.encounter.versionId,
+          [`Task/${activeCase.taskId}`]: activeCase.taskVersion,
+        },
+        input: {
+          expectedConsultationVersion: activeCase.consultation!.version,
+          message: '您头晕大概持续几天了，起身时会更明显吗？有没有药物过敏？',
+        },
+      }),
+    },
+  )
+  expect(askResp.status, await askResp.clone().text()).toBe(200)
+
+  const afterAskResp = await runtime.app.request(`/api/his/v1/doctor/cases/${started.outpatientCaseId}`, {
+    headers: { cookie },
+  })
+  const caseAfterAsk = doctorCaseDetailSchema.parse(await afterAskResp.json())
+  const latestPatientTurn = caseAfterAsk.consultation!.turns.findLast(
+    t => t.speaker === 'patient' && t.kind === 'text',
+  )
+  expect(latestPatientTurn).toBeDefined()
+
+  const createSessResp = await runtime.app.request('/api/agents/sessions', {
+    method: 'POST',
+    headers: mockHeaders(cookie),
+    body: JSON.stringify({
+      title: `${caseAfterAsk.patient.name} · 门诊伴随记录`,
+      encounterId: caseAfterAsk.encounter.id,
+      caseId: caseAfterAsk.caseId,
+      patientId: caseAfterAsk.patient.id,
+      patientName: caseAfterAsk.patient.name,
+      presentationEnabled: false,
+    }),
+  })
+  expect(createSessResp.status).toBe(201)
+  const session = agentSessionDetailSchema.parse(await createSessResp.json())
+
+  return {
+    cookie,
+    caseDetail: caseAfterAsk,
+    latestPatientTurn: latestPatientTurn!,
+    sessionId: session.session.sessionId,
+  }
+}
+
+describe('Ambient consultation pure domain logic', () => {
+  it('round-trips ambient prompt markers cleanly', () => {
+    const meta = {
+      kind: 'ambient-consultation' as const,
+      turnSequenceFrom: 2,
+      turnSequenceTo: 3,
+      roundNumber: 2,
+      previewText: '站起来头晕加重',
+    }
+    const encoded = encodeAmbientEventPrompt(meta, '新增问诊上下文正文')
+    expect(isAmbientEventPromptText(encoded)).toBe(true)
+    const parsed = parseAmbientEventTriggerMeta(encoded)
+    expect(parsed?.meta).toEqual(meta)
+    expect(parsed?.body).toBe('新增问诊上下文正文')
+    expect(parseAmbientEventTriggerMeta('普通医生提问')).toBeNull()
+  })
+
+  it('preserves triage baseline vitals, protects human edits, and blocks physicalExamination fabrication', () => {
+    const baseline = buildBaselineClinicalDocumentFromCase({
+      caseId: 'case-1',
+      presentation: {
+        chiefComplaint: '头晕3天',
+        summary: '分诊记录：头晕3天',
+        vitalSigns: {
+          temperatureC: 36.7,
+          pulseBpm: 82,
+          respirationBpm: 18,
+          bloodPressure: { systolicMmHg: 118, diastolicMmHg: 74 },
+          oxygenSaturationPct: 98,
+        },
+      },
+      priorFacts: [{ code: 'htn', display: '高血压病史' }],
+    })
+    expect(baseline.physicalExamination).toContain('T 36.7 °C')
+    expect(baseline.physicalExamination).toContain('BP 118/74 mmHg')
+    expect(baseline.priorMedicalHistory).toContain('高血压病史')
+
+    const result = applyAmbientClinicalDocumentPatch({
+      baseDocument: baseline,
+      patch: {
+        historyOfPresentIllness: '站立时头晕加重，偶伴黑矇。',
+        allergyHistory: '否认药物过敏。',
+        physicalExamination: '双肺呼吸音清，心律齐。',
+      },
+      humanEditedFields: ['allergyHistory'],
+    })
+
+    expect(result.appliedFields).toEqual(['historyOfPresentIllness'])
+    expect(result.skippedHumanEditedFields).toEqual(['allergyHistory'])
+    expect(result.blockedFields).toHaveLength(1)
+    expect(result.blockedFields[0]?.code).toBe('PHYSICAL_EXAM_SOURCE_NOT_ALLOWED')
+    expect(result.nextDocument.physicalExamination).toBe(baseline.physicalExamination)
+    expect(result.nextDocument.allergyHistory).toBe('')
+    expect(result.nextDocument.historyOfPresentIllness).toContain('站立时头晕加重')
+  })
+
+  it('extracts valid suggested actions from tool outputs and ignores invalid entries', () => {
+    const output = JSON.stringify({
+      ok: true,
+      suggestions: [
+        { id: 's1', kind: 'ask-patient', label: '追问晕厥', question: '有没有晕倒过？' },
+        { id: 'bad', kind: 'ask-patient', label: '缺少问题字段' },
+        { id: 's2', kind: 'inspect-record', label: '核对现病史', target: 'record', field: 'historyOfPresentIllness' },
+      ],
+    })
+    const extracted = extractSuggestedActionsFromToolOutput(output)
+    expect(extracted).toHaveLength(2)
+    expect(extracted.map(a => a.id)).toEqual(['s1', 's2'])
+  })
+
+  it('parses canonical specialty packs, complete clinical scores, and active rule-out prompt cards accurately', async () => {
+    const lines = await fetchAmbientSpecialtySummaryLines(1, 'case-spec-1', async (_convId, opId) => {
+      if (opId === 'doctor.case.disease-packs.read') {
+        return {
+          subjectKind: 'outpatient',
+          subjectId: 'case-spec-1',
+          packs: [
+            {
+              packId: 'acs-chest-pain',
+              packVersion: '1.0.0',
+              titleZh: '急性冠脉综合征（胸痛）',
+              titleEn: 'ACS Chest Pain',
+              packType: 'management',
+              activationStatus: 'active',
+              activationReason: 'auto-matched',
+              currentStageId: 'triage-rule-out',
+              exited: false,
+              manualOverride: null,
+              stages: [
+                { id: 'triage-rule-out', titleZh: '急诊排雷期', taskIds: [], topicIds: [] },
+              ],
+              readinessTasks: [],
+              missingFactCount: 1,
+            },
+            {
+              packId: 'dm-inactive',
+              packVersion: '1.0.0',
+              titleZh: '非激活专病',
+              titleEn: 'Inactive Pack',
+              packType: 'management',
+              activationStatus: 'inactive',
+              activationReason: 'none',
+              currentStageId: null,
+              exited: false,
+              manualOverride: null,
+              stages: [],
+              readinessTasks: [],
+              missingFactCount: 0,
+            },
+          ],
+        }
+      }
+      if (opId === 'doctor.case.clinical-scores.read') {
+        return {
+          subjectKind: 'outpatient',
+          subjectId: 'case-spec-1',
+          scores: [
+            {
+              id: 'grace-score',
+              titleZh: 'GRACE 评分',
+              titleEn: 'GRACE Score',
+              status: 'complete',
+              value: 142,
+              unit: '分',
+              tierCode: 'high',
+              tierLabelZh: '高危',
+              tierLabelEn: 'High risk',
+              components: [],
+              sourceFactIds: [],
+            },
+          ],
+        }
+      }
+      if (opId === 'doctor.case.clinical-prompts.read') {
+        return {
+          subjectKind: 'outpatient',
+          subjectId: 'case-spec-1',
+          timing: 'encounter-open',
+          cards: [
+            {
+              cardId: 'card-rule-out-1',
+              category: 'rule-out-checklist',
+              indicator: 'warning',
+              blockingTier: 'alert',
+              deliveryMode: 'display',
+              status: 'active',
+              summary: '胸痛高危排雷清单',
+              detail: '需优先完善心电图与肌钙蛋白。',
+              knowledgeSnapshotVersion: '1.0.0',
+              knowledgeStatus: 'curated',
+              packId: 'acs-chest-pain',
+              packVersion: '1.0.0',
+              ruleId: 'rule-1',
+              timing: 'encounter-open',
+              source: { kind: 'disease-pack', labelZh: '胸痛专病包', topicId: 'acs-topic' },
+              ruleOutItems: [
+                { code: 'ecg', labelZh: '12导联心电图', status: 'not-ordered' },
+                { code: 'trop', labelZh: '高敏肌钙蛋白', status: 'ordered' },
+              ],
+            },
+          ],
+        }
+      }
+      return {}
+    })
+
+    const joined = lines.join('\n')
+    expect(joined).toContain('急性冠脉综合征（胸痛）（急诊排雷期）')
+    expect(joined).not.toContain('非激活专病')
+    expect(joined).toContain('GRACE 评分 142 分（高危）')
+    expect(joined).toContain('12导联心电图')
+    expect(joined).not.toContain('高敏肌钙蛋白')
+  })
+})
+
+describe('Ambient consultation HTTP & runtime guarantees', () => {
+  it('incrementally updates EMR draft with provenance, emits suggestions, deduplicates by watermark, and supports accept/revert', async () => {
+    const runtime = await createRuntime()
+    const { cookie, caseDetail, latestPatientTurn, sessionId } = await prepareOutpatientConsultation(runtime)
+    const initialVitals = `T ${caseDetail.presentation!.vitalSigns.temperatureC} °C`
+
+    // 1. Trigger ambient consultation event using built-in defaultMockAssistantMessage
+    const triggerResp = await runtime.app.request(`/api/agents/sessions/${sessionId}/ambient-events`, {
+      method: 'POST',
+      headers: mockHeaders(cookie),
+      body: JSON.stringify({
+        caseId: caseDetail.caseId,
+        encounterId: caseDetail.encounter.id,
+        latestTurnSequence: latestPatientTurn.sequence,
+        humanEditedFields: ['allergyHistory'],
+        unsavedFieldPreviews: { allergyHistory: '医生手录过敏史' },
+      }),
+    })
+    expect(triggerResp.status).toBe(202)
+    const triggerBody = triggerAmbientConsultationResponseSchema.parse(await triggerResp.json())
+    expect(triggerBody.outcome).toBe('submitted')
+
+    const settled = await waitForSessionIdle(runtime, cookie, sessionId)
+    expect(settled.ambientState?.lastProcessedTurnSequence).toBe(latestPatientTurn.sequence)
+    expect(settled.mutationVersion).toBeGreaterThanOrEqual(1)
+
+    // Verify clean projection: ambient user turn has triggerMeta and NEVER exposes raw HTML comment marker
+    const ambientUserMsg = settled.messages.find(m => m.role === 'user' && m.triggerMeta !== undefined)
+    expect(ambientUserMsg).toBeDefined()
+    expect(ambientUserMsg!.triggerMeta?.kind).toBe('ambient-consultation')
+    const userText = ambientUserMsg!.blocks.filter(b => b.type === 'text').map(b => b.text).join('\n')
+    expect(userText).not.toContain('<!--CLINMESH_AMBIENT_EVENT')
+
+    // Verify actionable suggestions projected onto assistant turn & ambientState
+    const assistantMsg = settled.messages.find(m => m.role === 'assistant' && (m.suggestedActions?.length ?? 0) > 0)
+    expect(assistantMsg).toBeDefined()
+    expect(settled.ambientState?.latestSuggestedActions.length).toBeGreaterThan(0)
+
+    // Verify left EMR draft updated & objective triage vitals preserved & humanEditedFields untouched
+    const updatedCaseResp = await runtime.app.request(`/api/his/v1/doctor/cases/${caseDetail.caseId}`, {
+      headers: { cookie },
+    })
+    const updatedCase = doctorCaseDetailSchema.parse(await updatedCaseResp.json())
+    expect(updatedCase.clinicalDocument?.draft).toBeDefined()
+    expect(updatedCase.clinicalDocument!.draft!.physicalExamination).toContain(initialVitals)
+    expect(updatedCase.clinicalDocument!.draft!.allergyHistory).toBe('')
+
+    const hpiProv = settled.ambientState?.fieldProvenance.historyOfPresentIllness
+    expect(hpiProv).toBeDefined()
+    expect(hpiProv?.status).toBe('active')
+    expect(hpiProv?.sourceTurnId).toBe(latestPatientTurn.id)
+    expect(hpiProv?.sourceTurnSequence).toBe(latestPatientTurn.sequence)
+
+    // 2. Watermark deduplication: re-sending same latestTurnSequence skips without running LLM
+    const dupResp = await runtime.app.request(`/api/agents/sessions/${sessionId}/ambient-events`, {
+      method: 'POST',
+      headers: mockHeaders(cookie),
+      body: JSON.stringify({
+        caseId: caseDetail.caseId,
+        encounterId: caseDetail.encounter.id,
+        latestTurnSequence: latestPatientTurn.sequence,
+      }),
+    })
+    expect(dupResp.status).toBe(200)
+    const dupBody = triggerAmbientConsultationResponseSchema.parse(await dupResp.json())
+    expect(dupBody.outcome).toBe('skipped_up_to_date')
+
+    // 3. Inline provenance revert restores previousValue and increments mutationVersion
+    const preRevertMutationVersion = settled.mutationVersion ?? 0
+    const revertResp = await runtime.app.request(`/api/agents/sessions/${sessionId}/ambient-provenance`, {
+      method: 'POST',
+      headers: mockHeaders(cookie),
+      body: JSON.stringify({
+        field: 'historyOfPresentIllness',
+        action: 'revert',
+      }),
+    })
+    expect(revertResp.status).toBe(200)
+    const revertBody = resolveAmbientFieldProvenanceResponseSchema.parse(await revertResp.json())
+    expect(revertBody.action).toBe('revert')
+    expect(revertBody.revertedValue).toBe(hpiProv!.previousValue)
+    expect(revertBody.detail.ambientState?.fieldProvenance.historyOfPresentIllness?.status).toBe('reverted')
+    expect(revertBody.detail.mutationVersion ?? 0).toBeGreaterThan(preRevertMutationVersion)
+
+    const revertedCaseResp = await runtime.app.request(`/api/his/v1/doctor/cases/${caseDetail.caseId}`, {
+      headers: { cookie },
+    })
+    const revertedCase = doctorCaseDetailSchema.parse(await revertedCaseResp.json())
+    expect(revertedCase.clinicalDocument!.draft!.historyOfPresentIllness).toBe(hpiProv!.previousValue)
+  }, 30_000)
+
+  it('enforces Ambient Safety Fence (blocks high-risk-write, macro_consultation_ask, and physicalExamination fabrication)', async () => {
+    let step = 0
+    let targetEncounterId = ''
+    let targetTaskId = ''
+    const toolResultsSeen: string[] = []
+    const runtime = await createRuntime((context) => {
+      const toolResults = context.messages.filter(m => m.role === 'toolResult')
+      for (const msg of toolResults) {
+        const resultText = msg.content
+          .filter(c => c.type === 'text')
+          .map(c => c.text)
+          .join('\n')
+        const entry = `${msg.toolName}:${resultText}`
+        if (!toolResultsSeen.includes(entry)) toolResultsSeen.push(entry)
+      }
+      step += 1
+      if (step === 1) {
+        // First discover deferred catalog tools so step 2 tests real execute() fence on catalog tools too
+        return fauxAssistantMessage([
+          fauxToolCall('tool_search', { query: 'encounter_consultation_ask' }),
+          fauxToolCall('tool_search', { query: 'encounter_clinical_document_draft_set' }),
+        ], { stopReason: 'toolUse' })
+      }
+      if (step === 2) {
+        return fauxAssistantMessage([
+          fauxToolCall('macro_consultation_ask', {
+            message: '不应被调用的循环追问',
+          }),
+          fauxToolCall('encounter_consultation_ask', {
+            encounterId: targetEncounterId,
+            encounterVersion: '1',
+            expectedConsultationVersion: 1,
+            taskId: targetTaskId,
+            taskVersion: '1',
+            message: '绕过宏的直接目录提问',
+          }),
+          fauxToolCall('encounter_clinical_document_draft_set', {
+            encounterId: targetEncounterId,
+            encounterVersion: '1',
+            expectedDraftVersion: 0,
+            document: {
+              chiefComplaint: '绕过补丁宏',
+              historyOfPresentIllness: '绕过补丁宏',
+              physicalExamination: '绕过体格检查拦截',
+              assessment: '绕过',
+              disposition: '',
+              followUp: '',
+            },
+          }),
+          fauxToolCall('batch_confirm_clinical_orders', {
+            signClinicalDocument: true,
+          }),
+          fauxToolCall('macro_clinical_document_patch_draft', {
+            patch: {
+              physicalExamination: '双肺呼吸音清，无干湿啰音（禁止杜撰）',
+              assessment: '待进一步评估体位性头晕',
+            },
+          }),
+        ], { stopReason: 'toolUse' })
+      }
+      return fauxAssistantMessage([fauxText('已完成安全护栏验证。')])
+    })
+
+    const { cookie, caseDetail, latestPatientTurn, sessionId } = await prepareOutpatientConsultation(runtime)
+    targetEncounterId = caseDetail.encounter.id
+    targetTaskId = caseDetail.taskId
+    const initialTurnCount = caseDetail.consultation!.turns.length
+
+    const triggerResp = await runtime.app.request(`/api/agents/sessions/${sessionId}/ambient-events`, {
+      method: 'POST',
+      headers: mockHeaders(cookie),
+      body: JSON.stringify({
+        caseId: caseDetail.caseId,
+        encounterId: caseDetail.encounter.id,
+        latestTurnSequence: latestPatientTurn.sequence,
+      }),
+    })
+    expect(triggerResp.status).toBe(202)
+
+    const settled = await waitForSessionIdle(runtime, cookie, sessionId)
+    expect(settled.pendingApprovals).toHaveLength(0)
+
+    // Verify forbidden tools returned AMBIENT_TURN_FORBIDDEN & physicalExamination returned PHYSICAL_EXAM_SOURCE_NOT_ALLOWED
+    const allToolOutput = toolResultsSeen.join('\n')
+    expect(allToolOutput).toContain('macro_consultation_ask:AMBIENT_TURN_FORBIDDEN')
+    expect(allToolOutput).toContain('encounter_consultation_ask:AMBIENT_TURN_FORBIDDEN')
+    expect(allToolOutput).toContain('encounter_clinical_document_draft_set:AMBIENT_TURN_FORBIDDEN')
+    expect(allToolOutput).toContain('batch_confirm_clinical_orders:AMBIENT_TURN_FORBIDDEN')
+    expect(allToolOutput).toContain('PHYSICAL_EXAM_SOURCE_NOT_ALLOWED')
+
+    // Verify no extra consultation turn was sent to patient and physicalExamination was NOT overwritten
+    const afterCaseResp = await runtime.app.request(`/api/his/v1/doctor/cases/${caseDetail.caseId}`, {
+      headers: { cookie },
+    })
+    const afterCase = doctorCaseDetailSchema.parse(await afterCaseResp.json())
+    expect(afterCase.consultation!.turns.length).toBe(initialTurnCount)
+    expect(afterCase.clinicalDocument?.draft?.physicalExamination).not.toContain('双肺呼吸音清')
+    expect(afterCase.clinicalDocument?.draft?.assessment).toContain('待进一步评估体位性头晕')
+  })
+
+  it('queues ambient event non-blockingly via followUp when clinician assistant is busy on a manual turn', async () => {
+    let releaseManualTurn!: () => void
+    const manualGate = new Promise<void>(resolve => { releaseManualTurn = resolve })
+    let manualStarted!: () => void
+    const manualStartedPromise = new Promise<void>(resolve => { manualStarted = resolve })
+
+    const runtime = await createRuntime(async (context) => {
+      const lastMsg = context.messages[context.messages.length - 1]
+      const text = lastMsg?.role === 'user' && typeof lastMsg.content === 'string'
+        ? lastMsg.content
+        : ''
+      if (text.includes('手动临床分析任务')) {
+        manualStarted()
+        await manualGate
+        return fauxAssistantMessage([fauxText('手动分析已完成。')])
+      }
+      if (text.includes('<!--CLINMESH_AMBIENT_EVENT:')) {
+        return fauxAssistantMessage([
+          fauxToolCall('emit_clinical_suggestions', {
+            suggestions: [
+              { id: 'queued-sug-1', kind: 'ask-patient', label: '追问起身黑矇', question: '起身时眼前发黑持续多久？' },
+            ],
+          }),
+        ], { stopReason: 'toolUse' })
+      }
+      return fauxAssistantMessage([fauxText('排队伴随同步已完成。')])
+    })
+
+    const { cookie, caseDetail, latestPatientTurn, sessionId } = await prepareOutpatientConsultation(runtime)
+
+    try {
+      // Start a blocking manual turn
+      const sendResp = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+        method: 'POST',
+        headers: mockHeaders(cookie),
+        body: JSON.stringify({ content: '请先执行手动临床分析任务' }),
+      })
+      expect(sendResp.status).toBe(202)
+      await manualStartedPromise
+
+      // Trigger ambient event while manual turn is still running -> must queue as followUp
+      const triggerResp = await runtime.app.request(`/api/agents/sessions/${sessionId}/ambient-events`, {
+        method: 'POST',
+        headers: mockHeaders(cookie),
+        body: JSON.stringify({
+          caseId: caseDetail.caseId,
+          encounterId: caseDetail.encounter.id,
+          latestTurnSequence: latestPatientTurn.sequence,
+        }),
+      })
+      expect(triggerResp.status).toBe(202)
+      const triggerBody = triggerAmbientConsultationResponseSchema.parse(await triggerResp.json())
+      expect(triggerBody.outcome).toBe('queued')
+
+      // Release manual turn -> both manual turn and queued ambient followUp complete cleanly
+      releaseManualTurn()
+      const settled = await waitForSessionIdle(runtime, cookie, sessionId)
+      expect(settled.ambientState?.lastProcessedTurnSequence).toBe(latestPatientTurn.sequence)
+      expect(settled.messages.some(m => m.blocks.some(b => b.type === 'text' && b.text.includes('手动分析已完成')))).toBe(true)
+      expect(settled.ambientState?.latestSuggestedActions.some(a => a.id === 'queued-sug-1')).toBe(true)
+    } finally {
+      releaseManualTurn()
+    }
+  })
+})

@@ -9,10 +9,12 @@ import {
   resolveAccessibleDoctorSessionRoles,
   resolveAgentApprovalRequestSchema,
   resolveAgentDevReflectionRequestSchema,
+  resolveAmbientFieldProvenanceRequestSchema,
   sendAgentMessageRequestSchema,
   sideChatRequestSchema,
   submitAgentUiBridgeResultRequestSchema,
   testLlmProviderRequestSchema,
+  triggerAmbientConsultationRequestSchema,
   updateAgentDevReflectionSettingsRequestSchema,
   updateClinicianMemoryRequestSchema,
   type AgentSessionSseEvent,
@@ -791,6 +793,42 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
       return context.json(result)
     } catch (error) {
       return agentRuntimeErrorResponse(context, error, 'The dev reflection action payload is invalid')
+    }
+  })
+
+  router.post('/api/agents/sessions/:sessionId/ambient-events', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveAgentActor(context)
+      const body = triggerAmbientConsultationRequestSchema.parse(await context.req.json())
+      const result = await agentSessions.triggerAmbientConsultationEvent(
+        actor,
+        context.req.param('sessionId'),
+        body,
+        context.req.raw.headers,
+      )
+      return context.json(result, result.outcome === 'submitted' || result.outcome === 'queued' ? 202 : 200)
+    } catch (error) {
+      return agentRuntimeErrorResponse(context, error, 'The ambient consultation event payload is invalid')
+    }
+  })
+
+  router.post('/api/agents/sessions/:sessionId/ambient-provenance', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await resolveAgentActor(context)
+      const body = resolveAmbientFieldProvenanceRequestSchema.parse(await context.req.json())
+      const result = await agentSessions.resolveAmbientFieldProvenance(
+        actor,
+        context.req.param('sessionId'),
+        body,
+        context.req.raw.headers,
+      )
+      return context.json(result)
+    } catch (error) {
+      return agentRuntimeErrorResponse(context, error, 'The ambient field provenance payload is invalid')
     }
   })
 

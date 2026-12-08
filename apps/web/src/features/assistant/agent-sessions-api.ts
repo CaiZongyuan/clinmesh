@@ -16,10 +16,12 @@ import {
   llmProviderStatusResponseSchema,
   modelCallDetailResponseSchema,
   resolveAgentDevReflectionResponseSchema,
+  resolveAmbientFieldProvenanceResponseSchema,
   searchAgentSessionsResponseSchema,
   sessionContextResponseSchema,
   sideChatResponseSchema,
   testLlmProviderResponseSchema,
+  triggerAmbientConsultationResponseSchema,
   type AgentSessionDetail,
   type AgentSessionSseEvent,
   type CompactAgentSessionRequest,
@@ -30,10 +32,12 @@ import {
   type ResetAgentSessionRequest,
   type ResolveAgentApprovalRequest,
   type ResolveAgentDevReflectionRequest,
+  type ResolveAmbientFieldProvenanceRequest,
   type SendAgentMessageRequest,
   type SideChatRequest,
   type SubmitAgentUiBridgeResultRequest,
   type TestLlmProviderRequest,
+  type TriggerAmbientConsultationRequest,
   type UpdateAgentDevReflectionSettingsRequest,
   type UpdateClinicianMemoryRequest,
 } from '@clinmesh/contracts/agent-sessions'
@@ -170,6 +174,31 @@ export function sendAgentMessage(sessionId: string, input: SendAgentMessageReque
     {
       extraHeaders: buildLlmRequestHeaders('assistant'),
     },
+  )
+}
+
+export function triggerAmbientConsultationEvent(
+  sessionId: string,
+  input: TriggerAmbientConsultationRequest,
+) {
+  return apiMutation(
+    `/api/agents/sessions/${encodeURIComponent(sessionId)}/ambient-events`,
+    triggerAmbientConsultationResponseSchema,
+    input,
+    {
+      extraHeaders: buildLlmRequestHeaders('assistant'),
+    },
+  )
+}
+
+export function resolveAmbientFieldProvenance(
+  sessionId: string,
+  input: ResolveAmbientFieldProvenanceRequest,
+) {
+  return apiMutation(
+    `/api/agents/sessions/${encodeURIComponent(sessionId)}/ambient-provenance`,
+    resolveAmbientFieldProvenanceResponseSchema,
+    input,
   )
 }
 
@@ -432,6 +461,7 @@ export function applyAgentSessionSseEvent(
         ...(event.pendingOpenArtifactWakes !== undefined
           ? { pendingOpenArtifactWakes: event.pendingOpenArtifactWakes }
           : {}),
+        ...(event.ambientState !== undefined ? { ambientState: event.ambientState } : {}),
         ...(event.mutationVersion !== undefined ? { mutationVersion: event.mutationVersion } : {}),
       }
     }

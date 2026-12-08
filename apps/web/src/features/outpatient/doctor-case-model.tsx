@@ -55,6 +55,7 @@ import {
   withdrawPrescription
 } from '../../shell/api-client.ts'
 import { useWorkspaceCardView } from '../../shell/workspace-card-layout.tsx'
+import { useConsultationAmbientStore } from '../../shell/consultation-ambient-store.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { invalidateDiseasePackSubjectQueries } from '../cds/index.ts'
 import type { ReferenceCatalogSearches } from './catalog-picker-dialogs.tsx'
@@ -769,7 +770,10 @@ export function useDoctorCaseModel({
       }, newIdempotencyKey())
     },
     onError: async (_error, variables) => refreshCaseById(variables.caseId),
-    onSuccess: async (_response, variables) => refreshCaseById(variables.caseId),
+    onSuccess: async (_response, variables) => {
+      useConsultationAmbientStore.getState().clearHumanEditedFields(variables.caseId)
+      await refreshCaseById(variables.caseId)
+    },
   })
   const prepareClinicalDocumentSign = useMutation({
     mutationFn: async ({ caseId, document }: {
@@ -791,7 +795,10 @@ export function useDoctorCaseModel({
       }, newIdempotencyKey())
     },
     onError: async (_error, variables) => refreshCaseById(variables.caseId),
-    onSuccess: async (_response, variables) => refreshCaseById(variables.caseId),
+    onSuccess: async (_response, variables) => {
+      useConsultationAmbientStore.getState().clearHumanEditedFields(variables.caseId)
+      await refreshCaseById(variables.caseId)
+    },
   })
   const cancelClinicalDocumentSign = useMutation({
     mutationFn: ({ caseId, previewId }: { caseId: string; previewId: string }) => {
@@ -838,6 +845,7 @@ export function useDoctorCaseModel({
     },
     onError: async (_error, variables) => refreshCaseById(variables.caseId),
     onSuccess: async (_response, variables) => {
+      useConsultationAmbientStore.getState().clearHumanEditedFields(variables.caseId)
       setWorkingClinicalDocuments(({ [variables.caseId]: _cleared, ...rest }) => rest)
       prepareClinicalDocumentSign.reset()
       await refreshCaseById(variables.caseId)

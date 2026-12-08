@@ -11,7 +11,7 @@
 临床助手实行「**黑名单 + 高危确认红线，其余默认放行**」（`blacklist-default-allow`）策略，并在助手标题栏的“能力与边界”菜单动态呈现 `GET /api/agents/capabilities` 返回的当前岗位实时清单：
 
 - **硬黑名单（永久禁止）**：`auth.*`（认证与切岗）、`agent.*`（会话与模型密钥管理）、`[data-agent-hidden]`（未公开 `Case Truth` 与助手侧栏自身控件）、`[data-agent-secret]`（密码与 API Key 字段）。
-- **默认放行**：当前岗位授权范围内的临床数据读取、工作区页签切换与页面读取、未保存表单草稿预填与服务端草稿保存、预签／完诊质控核验、QuickJS `codemode` 并行只读／草稿编排、`tool_search` 按需工具发现及五大确定性临床宏。
+- **默认放行**：当前岗位授权范围内的临床数据读取、工作区页签切换与页面读取、未保存表单草稿预填与服务端草稿保存、预签／完诊质控核验、QuickJS `codemode` 并行只读／草稿编排、`tool_search` 按需工具发现及确定性临床宏。
 - **高危确认红线（一键审批）**：严格以 `hisOperationCatalog` 的 `risk: 'high-risk-write'` 为全系统唯一 `Clinical Risk Tier` 真源（与 human mode CLI `--yes` 共享同一分级，覆盖门诊病历签署/诊断确诊/检查检验开立/处方签发/完诊、分诊记录、管理员目录发布以及住院医嘱开立与停嘱/发药给药/手术全链路与耗材/冲正/住院检查/转科分床/出院结算/病案归档/DRG 核定等全部不可逆正式写入），调用时一律经 `pi-durable` Park 挂起等待登录医生一键审批，且物理排除出 QuickJS `codemode` 沙箱（详见[双轨高危审批与单一风险真源决策](../decisions/implemented/architecture/2026-11-30-clinician-assistant-approval-and-risk-tier.md)）。
 
 <a id="医生诊疗栏目与-tool-发布"></a>
@@ -24,7 +24,7 @@
 | --- | --- | --- | --- |
 | 感知与只读核查（`perceive`） | `ui_read_workspace`、`macro_clinical_briefing`、`doctor_case_get`、各类只读临床查询 | 默认放行 | 读取当前工作区控件、未保存人工输入、病例摘要、报告文字、生命体征、指南专题与确定性评分；永不返回 `Case Truth` 或影像／切片像素 |
 | 界面导航（`navigate`） | `ui_navigate_workspace`、`ui_act_workspace` | 默认放行 | 在问诊、病历、诊断、检验检查、处方及住院各阶段页签间切换与展开面板 |
-| 草稿起草与问诊（`draft`） | `ui_stage_form_draft`、`macro_consultation_ask`、各类 `*.draft.set` 工具 | 默认放行 | 自动起草结构化病历、诊断、处方与检查申请草稿或预填未保存表单（避开医生手改字段）；`macro_consultation_ask` 封装一步虚拟患者问诊 |
+| 草稿起草与问诊（`draft`） | `ui_stage_form_draft`、`macro_consultation_ask`、`macro_clinical_document_patch_draft`、`emit_clinical_suggestions`、各类 `*.draft.set` 工具 | 默认放行 | 自动起草或随问诊增量更新结构化病历、诊断、处方与检查申请草稿，产出可执行追问与后续操作建议卡片（自动避开医生手改字段且禁止根据口头对话杜撰体格检查）；`macro_consultation_ask` 封装一步虚拟患者问诊 |
 | 沙箱编排与目录发现（`compute`） | `codemode`、`tool_search`、`read_clinical_playbook`、`list_agent_capabilities`、`macro_search_clinical_catalog`、`macro_outpatient_write_preflight` | 默认放行 | 在 QuickJS 沙箱中并行执行只读／草稿／预览查询、按岗位延迟检索 `hisOperationCatalog` 并查阅精简 `Clinical Playbook` |
 | 预签与完诊核验（`verify`） | `macro_safety_completion_audit`、`encounter_clinical_document_sign_preview`、`encounter_completion_preview`、`encounter_clinical_quality_read` | 默认放行 | 核查首版病历签署前提、七项完诊阻断项、双层事中临床质控与风险评分 |
 | 高危正式提交（`approval`） | `batch_confirm_clinical_orders`、病历签署、诊断确诊、处方／医嘱签发、完诊、出院与收退款 | 一键确认 | 自动经 `pi-durable` Park 挂起并渲染结构化临床确认卡片（展示操作摘要、关键业务明细与参数预览），等待登录医生批准后提交共享 Command |
@@ -34,7 +34,7 @@
 
 关键运行时约束：
 
-- **医生手改保护与非破坏草稿**：助手通过 `@ui-sdk/react` 写入 `Staged Draft` 前先感知页面当前值，支持独立撤销助手来源修改，不静默抹除医生正在编辑的内容；草稿保存不等同于正式临床签发。
+- **医生手改保护与非破坏草稿**：助手通过 `@ui-sdk/react` 写入 `Staged Draft` 或在门诊「随问诊记录」伴随模式下增量更新病历草稿前，均严格跳过医生未保存手改字段，禁止根据口头问诊杜撰 `体格检查`，并在字段标题栏提供「定位原话 / 确认 / 撤回」溯源控制；草稿保存不等同于正式临床签发，伴随轮次内物理禁止触发任何高危审批或自动向患者发问。
 - **零像素阅片门禁**：助手只读取已签发报告文字，返回载荷不含素材 ID、来源 UID 或像素；放射影像或病理切片仍须由医生在浏览器阅片器中实际渲染后确认已阅。
 - **多任务并发控制**：助手运行期间，用户可在输入框选择转向（`steer`）或排队追加（`followUp`），也可随时撤回排队消息或一键停止当前生成与挂起的 UI／审批等待。
 

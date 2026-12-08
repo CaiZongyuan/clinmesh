@@ -94,6 +94,8 @@ function createStubAgentRuntimePort(): { port: AgentRuntimePort; closedCount: ()
       updateClinicianSession: async () => { throw new Error('stub') },
       deleteClinicianSession: async () => undefined,
       sendClinicianMessage: async () => { throw new Error('stub') },
+      triggerAmbientConsultationEvent: async () => { throw new Error('stub') },
+      resolveAmbientFieldProvenance: async () => { throw new Error('stub') },
       recallQueuedClinicianInput: async () => ({}),
       compactClinicianSession: async () => { throw new Error('stub') },
       resetClinicianSession: async () => { throw new Error('stub') },

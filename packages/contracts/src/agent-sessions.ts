@@ -339,6 +339,79 @@ export const modelCallDetailResponseSchema = z.object({
 }).strict()
 export type ModelCallDetailResponse = z.infer<typeof modelCallDetailResponseSchema>
 
+export const ambientClinicalDocumentFieldKeySchema = z.enum([
+  'chiefComplaint',
+  'historyOfPresentIllness',
+  'priorMedicalHistory',
+  'menstrualHistory',
+  'obstetricHistory',
+  'familyHistory',
+  'allergyHistory',
+  'physicalExamination',
+  'auxiliaryExamination',
+  'assessment',
+  'disposition',
+  'followUp',
+])
+export type AmbientClinicalDocumentFieldKey = z.infer<typeof ambientClinicalDocumentFieldKeySchema>
+
+export const ambientFieldProvenanceSchema = z.object({
+  field: ambientClinicalDocumentFieldKeySchema,
+  sourceTurnId: z.string().min(1),
+  sourceTurnSequence: z.number().int().positive(),
+  roundNumber: z.number().int().positive(),
+  previousValue: z.string(),
+  appliedValue: z.string(),
+  updatedAt: z.string().min(1),
+  status: z.enum(['active', 'accepted', 'reverted']),
+}).strict()
+export type AmbientFieldProvenance = z.infer<typeof ambientFieldProvenanceSchema>
+
+export const ambientSuggestedActionSchema = z.discriminatedUnion('kind', [
+  z.object({
+    id: z.string().min(1).max(120),
+    kind: z.literal('ask-patient'),
+    label: z.string().min(1).max(80),
+    question: z.string().min(1).max(600),
+    reason: z.string().max(240).optional(),
+  }).strict(),
+  z.object({
+    id: z.string().min(1).max(120),
+    kind: z.literal('assistant-action'),
+    label: z.string().min(1).max(80),
+    prompt: z.string().min(1).max(1_000),
+    requiresConfirmationHint: z.boolean().optional(),
+  }).strict(),
+  z.object({
+    id: z.string().min(1).max(120),
+    kind: z.literal('inspect-record'),
+    label: z.string().min(1).max(80),
+    target: z.enum(['record', 'diagnosis', 'laboratory', 'prescription', 'guidelines']),
+    field: ambientClinicalDocumentFieldKeySchema.optional(),
+  }).strict(),
+])
+export type AmbientSuggestedAction = z.infer<typeof ambientSuggestedActionSchema>
+
+export const ambientTriggerMetaSchema = z.object({
+  kind: z.literal('ambient-consultation'),
+  turnSequenceFrom: z.number().int().positive(),
+  turnSequenceTo: z.number().int().positive(),
+  roundNumber: z.number().int().positive(),
+  previewText: z.string().max(240),
+}).strict()
+export type AmbientTriggerMeta = z.infer<typeof ambientTriggerMetaSchema>
+
+export const ambientConsultationStateSchema = z.object({
+  active: z.boolean(),
+  lastProcessedTurnSequence: z.number().int().nonnegative(),
+  pendingTurnSequence: z.number().int().nonnegative().nullable(),
+  lastSyncedAt: z.string().nullable(),
+  recordLockedAfterSign: z.boolean(),
+  fieldProvenance: z.record(z.string(), ambientFieldProvenanceSchema),
+  latestSuggestedActions: z.array(ambientSuggestedActionSchema),
+}).strict()
+export type AmbientConsultationState = z.infer<typeof ambientConsultationStateSchema>
+
 export const agentSessionMessageSchema = z.object({
   id: z.string().min(1),
   entryId: z.number().int().positive().nullable(),
@@ -357,6 +430,8 @@ export const agentSessionMessageSchema = z.object({
   modelCallId: z.string().min(1).nullable().optional(),
   isCompactionSummary: z.boolean().optional(),
   isResetBoundary: z.boolean().optional(),
+  triggerMeta: ambientTriggerMetaSchema.optional(),
+  suggestedActions: z.array(ambientSuggestedActionSchema).optional(),
 }).strict()
 export type AgentSessionMessage = z.infer<typeof agentSessionMessageSchema>
 
@@ -575,9 +650,46 @@ export const agentSessionDetailSchema = z.object({
   pendingUiRequests: z.array(agentUiBridgeRequestSchema).optional(),
   devReflections: z.array(agentDevReflectionSchema).optional(),
   pendingOpenArtifactWakes: z.array(openArtifactPendingWakeSchema).optional(),
+  ambientState: ambientConsultationStateSchema.optional(),
   mutationVersion: z.number().int().nonnegative().optional(),
 }).strict()
 export type AgentSessionDetail = z.infer<typeof agentSessionDetailSchema>
+
+export const triggerAmbientConsultationRequestSchema = z.object({
+  caseId: z.string().min(1),
+  encounterId: z.string().min(1),
+  latestTurnSequence: z.number().int().positive(),
+  humanEditedFields: z.array(ambientClinicalDocumentFieldKeySchema).max(12).optional(),
+  unsavedFieldPreviews: z.record(z.string(), z.string().max(4_000)).optional(),
+}).strict()
+export type TriggerAmbientConsultationRequest = z.infer<typeof triggerAmbientConsultationRequestSchema>
+
+export const triggerAmbientConsultationResponseSchema = z.object({
+  outcome: z.enum([
+    'submitted',
+    'queued',
+    'skipped_up_to_date',
+    'skipped_completed',
+    'skipped_busy_compacting',
+  ]),
+  lastProcessedTurnSequence: z.number().int().nonnegative(),
+  detail: agentSessionDetailSchema,
+}).strict()
+export type TriggerAmbientConsultationResponse = z.infer<typeof triggerAmbientConsultationResponseSchema>
+
+export const resolveAmbientFieldProvenanceRequestSchema = z.object({
+  field: ambientClinicalDocumentFieldKeySchema,
+  action: z.enum(['accept', 'revert']),
+}).strict()
+export type ResolveAmbientFieldProvenanceRequest = z.infer<typeof resolveAmbientFieldProvenanceRequestSchema>
+
+export const resolveAmbientFieldProvenanceResponseSchema = z.object({
+  field: ambientClinicalDocumentFieldKeySchema,
+  action: z.enum(['accept', 'revert']),
+  revertedValue: z.string().optional(),
+  detail: agentSessionDetailSchema,
+}).strict()
+export type ResolveAmbientFieldProvenanceResponse = z.infer<typeof resolveAmbientFieldProvenanceResponseSchema>
 
 export const resolveAgentDevReflectionResponseSchema = z.object({
   reflection: agentDevReflectionSchema,
@@ -809,6 +921,7 @@ export const agentSessionSseStatusPatchEventSchema = z.object({
   pendingUiRequests: z.array(agentUiBridgeRequestSchema).optional(),
   devReflections: z.array(agentDevReflectionSchema).optional(),
   pendingOpenArtifactWakes: z.array(openArtifactPendingWakeSchema).optional(),
+  ambientState: ambientConsultationStateSchema.optional(),
   mutationVersion: z.number().int().nonnegative().optional(),
 }).strict()
 export type AgentSessionSseStatusPatchEvent = z.infer<typeof agentSessionSseStatusPatchEventSchema>

@@ -6,6 +6,7 @@ import type {
   AgentRetryState,
   AgentSessionMessage,
   AgentUiBridgeRequest,
+  AmbientSuggestedAction,
 } from '@clinmesh/contracts/agent-sessions'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
@@ -33,6 +34,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { MarkdownRenderer } from './markdown-renderer.tsx'
 import { AgentContentRenderer } from './agent-content-renderer.tsx'
+import { AmbientSuggestionChips, AmbientTimelineBanner } from './ambient-suggestion-chips.tsx'
 import {
   AssistantWaitingLine,
   type AssistantWaitingPhase,
@@ -101,6 +103,11 @@ export function groupConversationMessages(
         tokensPerSecond: msg.tokensPerSecond ?? prev.tokensPerSecond ?? null,
         usage: msg.usage ?? prev.usage ?? null,
         modelCallId: msg.modelCallId ?? prev.modelCallId ?? null,
+        ...(msg.suggestedActions !== undefined && msg.suggestedActions.length > 0
+          ? { suggestedActions: msg.suggestedActions }
+          : prev.suggestedActions !== undefined && prev.suggestedActions.length > 0
+            ? { suggestedActions: prev.suggestedActions }
+            : {}),
       }
       continue
     }
@@ -537,6 +544,7 @@ export interface AssistantTurnViewProps {
   onEditAndBranch?: ((message: AgentSessionMessage) => void) | undefined
   onSubmitInlineEdit?: ((message: AgentSessionMessage, nextText: string) => void) | undefined
   onTextSelection?: ((selectedText: string) => void) | undefined
+  onAmbientAction?: ((action: AmbientSuggestedAction) => void) | undefined
   renderExtensionBlock?: ((block: AgentContentBlock) => React.ReactNode) | undefined
   zh: boolean
 }
@@ -575,6 +583,7 @@ export function AssistantTurnView({
   onEditAndBranch,
   onSubmitInlineEdit,
   onTextSelection,
+  onAmbientAction,
   renderExtensionBlock,
   zh,
 }: AssistantTurnViewProps): React.JSX.Element {
@@ -606,6 +615,18 @@ export function AssistantTurnView({
   }
 
   if (message.role === 'user') {
+    if (message.triggerMeta !== undefined) {
+      return (
+        <div
+          className="w-full"
+          data-ambient-trigger="true"
+          data-role="user"
+          data-turn-anchor={message.id}
+        >
+          <AmbientTimelineBanner meta={message.triggerMeta} zh={zh} />
+        </div>
+      )
+    }
     const enterClass = isNewlySentUser && ux.messageEnter !== 'off'
       ? (ux.messageEnter === 'flight' ? ' cm-user-enter-flight' : ' cm-user-enter-grow')
       : ''
@@ -866,6 +887,15 @@ export function AssistantTurnView({
         <p className="rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
           {message.errorMessage}
         </p>
+      ) : null}
+
+      {!message.streaming && message.suggestedActions !== undefined && message.suggestedActions.length > 0 && onAmbientAction !== undefined ? (
+        <AmbientSuggestionChips
+          actions={message.suggestedActions}
+          disabled={isRunning}
+          onSelect={onAmbientAction}
+          zh={zh}
+        />
       ) : null}
 
       {!message.streaming ? (

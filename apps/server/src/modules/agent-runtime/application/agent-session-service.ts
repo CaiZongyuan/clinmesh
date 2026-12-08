@@ -72,12 +72,16 @@ import {
   type ResolveAgentApprovalRequest,
   type ResolveAgentDevReflectionRequest,
   type ResolveAgentDevReflectionResponse,
+  type ResolveAmbientFieldProvenanceRequest,
+  type ResolveAmbientFieldProvenanceResponse,
   type SearchAgentSessionsResponse,
   type SendAgentMessageRequest,
   type SessionContextResponse,
   type SideChatRequest,
   type SideChatResponse,
   type SubmitAgentUiBridgeResultRequest,
+  type TriggerAmbientConsultationRequest,
+  type TriggerAmbientConsultationResponse,
   type UpdateAgentDevReflectionSettingsRequest,
   type UpdateClinicianMemoryRequest,
 } from '@clinmesh/contracts/agent-sessions'
@@ -123,6 +127,21 @@ import {
   type EphemeralHisAuthContext,
   type ProductionHisToolsBundle,
 } from './agent-his-tools.ts'
+import {
+  AmbientTurnRuntimeTracker,
+  ClinMeshAmbientStateDoc,
+  fetchAmbientSpecialtySummaryLines,
+  toPublicAmbientConsultationState,
+  type StoredAmbientTurnMeta,
+} from './ambient-consultation-service.ts'
+import {
+  ambientCaseProjectionSchema,
+  buildAmbientDeltaContextPrompt,
+  buildBaselineClinicalDocumentFromCase,
+  extractSuggestedActionsFromToolOutput,
+  isAmbientEventPromptText,
+  parseAmbientEventTriggerMeta,
+} from '../domain/ambient-consultation.ts'
 import {
   createPresentationToolsBundle,
   foldPresentationToolArgumentsForTrace,
@@ -402,7 +421,7 @@ function clinicianAssistantSystemPrompt(
         '1. **主动向患者问诊（1 步到位）**：医生让你继续问诊或向患者提问时，**直接调用 `macro_consultation_ask({ message })`**（可把 2–4 个关键追问合并成一条发送），内部自动读取最新 `consultation.version` 并返回患者回复，**严禁在 `codemode` 中循环试探版本号**！',
         '2. **多项检验/检查/签署/确诊一次确认（强烈优先）**：需要开立多项检验、心电图/检查、影像，或同时需要签署病历+确认诊断+开立多项检查时，先用 `macro_search_clinical_catalog({ kind, queries })` 一次查齐有效目录 ID，然后**一次性调用 `batch_confirm_clinical_orders`** 把所有待确认项打包成 **1 张简洁清单卡片**让医生一次点确认；**严禁逐项调用 `*_issue` 反复弹窗打扰医生**！（提示：门诊正式开立检验/检查/处方前须先完成首版结构化门诊病历签名与主诊断确认；若病历尚未签名，请先调用 `encounter_clinical_document_draft_set` 保存完整的 12 项门诊病历草稿，再将 `signClinicalDocument: true` 与本次检验/检查项一起传入 `batch_confirm_clinical_orders` 一次确认。）',
         '3. **前端工作台导航与实时协同（默认放行）**：切换栏位（如「问诊记录/患者对话栏」↔「病历记录/病历栏」/「诊断」/「检验检查」/「处方」）直接调用 `ui_navigate_workspace({ target })`；读取页面未保存手改内容调 `ui_read_workspace`；预填表单调 `ui_stage_form_draft`（自动跳过医生手改字段）。',
-        '4. **高频门诊快捷宏**：读病例全貌用 `macro_clinical_briefing`；安全质控预检用 `macro_safety_completion_audit`；写草稿前准备版本号用 `macro_outpatient_write_preflight`（`doctor_case_get` 已完整包含 `consultation.version` 及各项 `draftVersion`）；不确定流程调 `read_clinical_playbook`。',
+        '4. **高频门诊快捷宏**：读病例全貌用 `macro_clinical_briefing`；安全质控预检用 `macro_safety_completion_audit`；写草稿前准备版本号用 `macro_outpatient_write_preflight`（`doctor_case_get` 已完整包含 `consultation.version` 及各项 `draftVersion`）；**增量更新病历草稿优先用 `macro_clinical_document_patch_draft`**（仅传有变化的字段，自动保护医生手改与客观体征，禁止编造 `physicalExamination`）；输出可点击下一步推荐动作调 `emit_clinical_suggestions`；不确定流程调 `read_clinical_playbook`。',
         '5. **全量角色授权 HIS 操作（渐进按需）**：可用 `codemode`（QuickJS 沙箱）并行执行只读/草稿/预览接口，或用 `tool_search` 加载单个工具。切记：**禁止在 `codemode` 中用 `for` 循环穷举试探版本号**——版本号直接从 `doctor_case_get` 读取。',
         '6. **兼容快捷只读工具**：也可随时调用 `read_visible_case_summary`、`read_lab_results`、`read_imaging_reports`、`read_medication_orders`、`read_vital_trends` 与 `propose_clinician_preference`。',
         '7. **隐私与真值红线**：严禁臆造未报告的检验/检查结果；严格遵守 Reveal Policy，严禁假设或泄露任何未向医生公开的隐藏病例真值。',
@@ -829,16 +848,23 @@ function projectCommittedEntries(
     if (UserEntry.is(entry)) {
       const text = extractUserText(entry.model)
       const ts = entry.model?.[0]?.timestamp ?? Date.now()
+      const ambientParsed = parseAmbientEventTriggerMeta(text)
       hasUserMessage = true
       committedMessages.push({
         id: `entry-${entry.id}`,
         entryId: entry.id,
         role: 'user',
         createdAt: new Date(ts).toISOString(),
-        blocks: [{ type: 'text', text }],
+        blocks: [{
+          type: 'text',
+          text: ambientParsed !== null
+            ? `同步第 ${ambientParsed.meta.roundNumber} 轮问诊：${ambientParsed.meta.previewText}`
+            : text,
+        }],
         stopReason: null,
         errorMessage: null,
         streaming: false,
+        ...(ambientParsed !== null ? { triggerMeta: ambientParsed.meta } : {}),
       })
       continue
     }
@@ -849,6 +875,14 @@ function projectCommittedEntries(
         sessionId,
         isStreamingMessage: false,
       })
+      let suggestedActions: ReturnType<typeof extractSuggestedActionsFromToolOutput> | undefined
+      for (const part of assistantMsg.content) {
+        if (part.type === 'toolCall' && part.name === 'emit_clinical_suggestions') {
+          const res = toolResultsByCallId.get(part.id)
+          const parsed = extractSuggestedActionsFromToolOutput(res?.output)
+          if (parsed.length > 0) suggestedActions = parsed
+        }
+      }
       const matchedCall = matchCallForAssistantMessage(assistantMsg, modelCalls, usedCallIds)
       const baseMessage: AgentSessionMessage = {
         id: `entry-${entry.id}`,
@@ -866,6 +900,7 @@ function projectCommittedEntries(
         tokensPerSecond: matchedCall?.tokensPerSecond ?? null,
         usage: matchedCall?.usage ?? null,
         modelCallId: matchedCall?.id ?? null,
+        ...(suggestedActions !== undefined ? { suggestedActions } : {}),
       }
       const messageIndex = committedMessages.length
       committedMessages.push(baseMessage)
@@ -993,10 +1028,14 @@ function projectQueuedInputs(inbox: InboxState | undefined): AgentQueuedInput[] 
   const queued: AgentQueuedInput[] = []
   for (const item of inbox.items) {
     if (item.mode === 'steer' || item.mode === 'followUp') {
+      const rawContent = extractInboxContentText(item.content)
+      const ambientParsed = parseAmbientEventTriggerMeta(rawContent)
       queued.push({
         submissionId: item.id,
         mode: item.mode,
-        content: extractInboxContentText(item.content),
+        content: ambientParsed !== null
+          ? `同步第 ${ambientParsed.meta.roundNumber} 轮问诊：${ambientParsed.meta.previewText}`
+          : rawContent,
       })
     }
   }
@@ -1119,6 +1158,7 @@ export class AgentSessionService {
   readonly #openArtifactBundle: OpenArtifactToolsBundle
   readonly #optionalExplorationBundle: OptionalExplorationToolsBundle
   readonly #devReflection: DevReflectionRuntime
+  readonly #ambientTracker: AmbientTurnRuntimeTracker
   readonly #httpDispatcherRef: { current?: InProcessHisDispatcher }
   readonly #mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined }
   readonly #lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined }
@@ -1153,6 +1193,7 @@ export class AgentSessionService {
     openArtifactBundle: OpenArtifactToolsBundle,
     optionalExplorationBundle: OptionalExplorationToolsBundle,
     devReflection: DevReflectionRuntime,
+    ambientTracker: AmbientTurnRuntimeTracker,
     httpDispatcherRef: { current?: InProcessHisDispatcher },
     mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined },
     lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined },
@@ -1179,6 +1220,7 @@ export class AgentSessionService {
     this.#openArtifactBundle = openArtifactBundle
     this.#optionalExplorationBundle = optionalExplorationBundle
     this.#devReflection = devReflection
+    this.#ambientTracker = ambientTracker
     this.#httpDispatcherRef = httpDispatcherRef
     this.#mirageBridgeRef = mirageBridgeRef
     this.#lakehouseBridgeRef = lakehouseBridgeRef
@@ -1208,6 +1250,7 @@ export class AgentSessionService {
       const activeActorContextByConversation = new Map<number, ActorContext>()
       const activeActorRolesByConversation = new Map<number, readonly string[]>()
       const devReflection = createDevReflectionRuntime(options.devReflection)
+      const ambientTracker = new AmbientTurnRuntimeTracker()
 
       const optionalExplorationBundle = createOptionalExplorationToolsBundle({
         mirageBridgeRef,
@@ -1296,6 +1339,7 @@ export class AgentSessionService {
           return entry.context
         },
         devReflection,
+        ambientTracker,
         onMutationCommitted: async (conversationId) => {
           if (harnessRef === undefined) return
           const conv = await harnessRef.conversation(conversationId as ConversationId, BACKGROUND_CONTEXT)
@@ -1458,6 +1502,42 @@ export class AgentSessionService {
               }
               const meta = await api.snapshot(ClinMeshSessionMetaDoc, api.conversationId, context)
               if (meta?.kind !== 'clinician-assistant') return undefined
+              const ambientDoc = await api.snapshot(ClinMeshAmbientStateDoc, api.conversationId, context)
+              const activeInputIds = liveState?.run?.inputs ?? []
+              const matchedAmbientRuns = (ambientDoc?.activeRuns ?? []).filter(run =>
+                activeInputIds.some(id => Number(id) === run.submissionId),
+              )
+              if (activeInputIds.length > 0 && matchedAmbientRuns.length === activeInputIds.length) {
+                ambientTracker.setActiveTurn(api.conversationId, matchedAmbientRuns[matchedAmbientRuns.length - 1]!)
+              } else {
+                const lastUserMessage = [...request.messages].reverse().find(m => m.role === 'user')
+                const lastUserText = lastUserMessage === undefined
+                  ? ''
+                  : typeof lastUserMessage.content === 'string'
+                    ? lastUserMessage.content
+                    : lastUserMessage.content
+                        .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+                        .map(p => p.text)
+                        .join('\n')
+                if (isAmbientEventPromptText(lastUserText) && activeInputIds.length === 0) {
+                  ambientTracker.setActiveTurn(
+                    api.conversationId,
+                    ambientDoc?.activeRuns[ambientDoc.activeRuns.length - 1] ?? {
+                      submissionId: 0,
+                      caseId: meta.caseId ?? '',
+                      encounterId: meta.encounterId ?? '',
+                      turnSequenceFrom: 1,
+                      turnSequenceTo: Math.max(1, ambientDoc?.pendingTurnSequence ?? ambientDoc?.lastProcessedTurnSequence ?? 1),
+                      roundNumber: 1,
+                      latestPatientTurnId: 'turn-latest',
+                      humanEditedFields: [],
+                      recordLockedAfterSign: ambientDoc?.recordLockedAfterSign ?? false,
+                    },
+                  )
+                } else {
+                  ambientTracker.setActiveTurn(api.conversationId, null)
+                }
+              }
               const agentState = await api.snapshot(AgentDoc, api.conversationId, context)
               const activeTurn = options.providers.peekActiveTurnConfig(providerDoc?.sessionId)
               const modelRef = activeTurn !== undefined
@@ -1666,6 +1746,7 @@ export class AgentSessionService {
         openArtifactBundle,
         optionalExplorationBundle,
         devReflection,
+        ambientTracker,
         httpDispatcherRef,
         mirageBridgeRef,
         lakehouseBridgeRef,
@@ -1962,6 +2043,7 @@ export class AgentSessionService {
 
   #clearConversationRuntimeBindings(conversationId: ConversationId, providerSessionId: string | undefined): void {
     this.#hisAuthByConversation.delete(conversationId)
+    this.#ambientTracker.clearConversation(conversationId)
     this.#activeActorByConversation.delete(conversationId)
     this.#activeActorContextByConversation.delete(conversationId)
     this.#activeActorRolesByConversation.delete(conversationId)
@@ -2450,6 +2532,324 @@ export class AgentSessionService {
     }
 
     return this.#buildDetail(conversation)
+  }
+
+  async triggerAmbientConsultationEvent(
+    actor: AgentSessionActor,
+    sessionId: string,
+    input: TriggerAmbientConsultationRequest,
+    headers: Headers,
+  ): Promise<TriggerAmbientConsultationResponse> {
+    const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
+    if (meta.roleCode !== 'outpatient-doctor') {
+      throw new AgentSessionError('AGENT_SESSION_FORBIDDEN', '仅门诊医生会话支持问诊无感伴随记录。', 403)
+    }
+    if (
+      (meta.caseId !== null && meta.caseId !== input.caseId)
+      || (meta.encounterId !== null && meta.encounterId !== input.encounterId)
+    ) {
+      throw new AgentSessionError('AGENT_SESSION_FORBIDDEN', '伴随事件病例与当前会话绑定范围不一致。', 403)
+    }
+    if (this.#compactingConversations.has(conversation.id)) {
+      const ambientDoc = await this.#harness.snapshot(ClinMeshAmbientStateDoc, conversation.id, BACKGROUND_CONTEXT)
+      return {
+        outcome: 'skipped_busy_compacting',
+        lastProcessedTurnSequence: ambientDoc?.lastProcessedTurnSequence ?? 0,
+        detail: await this.#buildDetail(conversation),
+      }
+    }
+
+    const resolved = this.#providers.resolveTurnConfig('assistant', headers)
+    if (resolved === null) {
+      throw new AgentSessionError(
+        'LLM_PROVIDER_UNCONFIGURED',
+        '未配置模型 API Key。请前往“设置 -> 模型与服务商”填写 API Key，或显式开启“演示 / Mock 模式”。',
+        503,
+      )
+    }
+    this.#assertSafeByokConfig(resolved)
+
+    const metaWithActor: StoredSessionMeta = {
+      ...meta,
+      actorId: actor.actorId,
+      caseId: meta.caseId ?? input.caseId,
+      encounterId: meta.encounterId ?? input.encounterId,
+    }
+    this.#bindEphemeralHisAuth(conversation.id, metaWithActor, headers)
+
+    const rawCasePayload = await this.#hisBundle.executeHisOperation(
+      conversation.id,
+      'doctor.case.get',
+      { caseId: input.caseId },
+    )
+    const parsedCase = ambientCaseProjectionSchema.safeParse(rawCasePayload)
+    if (!parsedCase.success) {
+      throw new AgentSessionError('AGENT_SESSION_INVALID', '当前门诊病例快照格式异常，无法同步伴随记录。', 400)
+    }
+    const rawCase = parsedCase.data
+
+    if (rawCase.encounter?.status !== 'in-progress') {
+      const ambientDoc = await this.#harness.snapshot(ClinMeshAmbientStateDoc, conversation.id, BACKGROUND_CONTEXT)
+      return {
+        outcome: 'skipped_completed',
+        lastProcessedTurnSequence: ambientDoc?.lastProcessedTurnSequence ?? 0,
+        detail: await this.#buildDetail(conversation),
+      }
+    }
+
+    const ambientBefore = await this.#harness.snapshot(ClinMeshAmbientStateDoc, conversation.id, BACKGROUND_CONTEXT)
+    const effectiveWatermark = Math.max(
+      ambientBefore?.lastProcessedTurnSequence ?? 0,
+      ambientBefore?.pendingTurnSequence ?? 0,
+    )
+    const allTextTurns = (rawCase.consultation?.turns ?? []).filter(turn => turn.kind === 'text')
+    const newTurns = allTextTurns.filter(
+      turn => turn.sequence > effectiveWatermark && turn.sequence <= input.latestTurnSequence,
+    )
+    const latestNewPatientTurn = [...newTurns].reverse().find(turn => turn.speaker === 'patient')
+    if (latestNewPatientTurn === undefined) {
+      return {
+        outcome: 'skipped_up_to_date',
+        lastProcessedTurnSequence: ambientBefore?.lastProcessedTurnSequence ?? 0,
+        detail: await this.#buildDetail(conversation),
+      }
+    }
+
+    const roundNumber = Math.max(
+      1,
+      allTextTurns.filter(turn => turn.speaker === 'patient' && turn.sequence <= latestNewPatientTurn.sequence).length,
+    )
+    const recordLockedAfterSign = (rawCase.clinicalDocument?.signed?.length ?? 0) > 0
+    const currentDocument = buildBaselineClinicalDocumentFromCase(rawCase)
+    const specialtySummaryLines = await fetchAmbientSpecialtySummaryLines(
+      conversation.id,
+      input.caseId,
+      (convId, opId, rawArgs, opts) => this.#hisBundle.executeHisOperation(convId, opId, rawArgs, opts),
+    )
+    const patientName = rawCase.patient?.name ?? meta.patientName ?? '患者'
+    const humanEditedFields = input.humanEditedFields ?? []
+    const { prompt } = buildAmbientDeltaContextPrompt({
+      caseId: input.caseId,
+      encounterId: rawCase.encounter?.id ?? input.encounterId,
+      patientName,
+      newTurns,
+      roundNumber,
+      currentDocument,
+      recordLockedAfterSign,
+      humanEditedFields,
+      unsavedFieldPreviews: input.unsavedFieldPreviews,
+      specialtySummaryLines,
+    })
+
+    let outcome: 'submitted' | 'queued' = 'submitted'
+    this.#beginSubmitting(conversation.id)
+    try {
+      const liveBeforeSubmit = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT)
+      if (this.#compactingConversations.has(conversation.id) || (liveBeforeSubmit?.compactions?.length ?? 0) > 0) {
+        return {
+          outcome: 'skipped_busy_compacting',
+          lastProcessedTurnSequence: ambientBefore?.lastProcessedTurnSequence ?? 0,
+          detail: await this.#buildDetail(conversation),
+        }
+      }
+      const isBusy = liveBeforeSubmit?.run !== undefined
+      outcome = isBusy ? 'queued' : 'submitted'
+
+      const providerSessionId = await this.#ensureProviderSessionId(conversation)
+      const approvedMemories = await this.#approvedMemoriesFor(actor)
+      const bindingToken = this.#providers.bindTurn(providerSessionId, resolved)
+      this.#activeActorByConversation.set(conversation.id, actor.actorId)
+      this.#activeActorContextByConversation.set(conversation.id, actor)
+      if (actor.accessibleRoleCodes !== undefined && actor.accessibleRoleCodes.length > 0) {
+        this.#activeActorRolesByConversation.set(conversation.id, actor.accessibleRoleCodes)
+      } else {
+        this.#activeActorRolesByConversation.delete(conversation.id)
+      }
+      this.#lastTurnModelBySession.set(meta.sessionId, toNonSecretTurnMetadata(resolved, headers))
+      this.#bindEphemeralHisAuth(conversation.id, metaWithActor, headers)
+
+      try {
+        if (!isBusy) {
+          await conversation.configure({
+            model: { provider: resolved.internalProviderId, modelId: resolved.modelId },
+            thinkingLevel: resolved.thinkingLevel,
+            ...this.#clinicianAgentConfig(metaWithActor, approvedMemories),
+          }, BACKGROUND_CONTEXT)
+        }
+
+        await conversation.commit(async (tx) => {
+          const doc = await tx.doc(ClinMeshSessionMetaDoc, conversation.id)
+          if (doc.actorId !== actor.actorId) {
+            throw new AgentSessionError('AGENT_SESSION_FORBIDDEN', '无权向属于其他账号的助手会话发送伴随事件。', 403)
+          }
+          if (doc.title === '新临床助手对话' || doc.title === '新对话') {
+            doc.title = `${patientName} · 门诊伴随记录`
+          }
+          doc.updatedAt = new Date().toISOString()
+        }, BACKGROUND_CONTEXT)
+
+        const submission = await conversation.submit({
+          type: 'input',
+          content: prompt,
+          whenBusy: 'followUp',
+        }, BACKGROUND_CONTEXT)
+
+        const turnMeta: StoredAmbientTurnMeta = {
+          submissionId: submission.id,
+          caseId: input.caseId,
+          encounterId: rawCase.encounter?.id ?? input.encounterId,
+          turnSequenceFrom: newTurns[0]!.sequence,
+          turnSequenceTo: latestNewPatientTurn.sequence,
+          roundNumber,
+          latestPatientTurnId: latestNewPatientTurn.id,
+          humanEditedFields: [...humanEditedFields],
+          recordLockedAfterSign,
+        }
+        await conversation.commit(async (tx) => {
+          const doc = await tx.doc(ClinMeshAmbientStateDoc, conversation.id)
+          doc.pendingTurnSequence = Math.max(doc.pendingTurnSequence ?? 0, turnMeta.turnSequenceTo)
+          doc.recordLockedAfterSign = recordLockedAfterSign
+          doc.activeRuns = [
+            ...doc.activeRuns.filter(r => r.submissionId !== submission.id).slice(-7),
+            turnMeta,
+          ]
+        }, BACKGROUND_CONTEXT)
+        if (!isBusy) {
+          this.#ambientTracker.setActiveTurn(conversation.id, turnMeta)
+        }
+
+        this.#providers.associateSubmission(providerSessionId, bindingToken, submission.id)
+        this.#queuedBindingBySubmission.set(submission.id, { providerSessionId, bindingToken })
+
+        const clearActiveTrackerIfMatching = () => {
+          const currentActive = this.#ambientTracker.getActiveMeta(conversation.id)
+          if (currentActive?.submissionId === submission.id || currentActive?.submissionId === 0) {
+            this.#ambientTracker.setActiveTurn(conversation.id, null)
+          }
+        }
+
+        void submission.wait(BACKGROUND_CONTEXT)
+          .then(
+            async () => {
+              clearActiveTrackerIfMatching()
+              await conversation.commit(async (tx) => {
+                const doc = await tx.doc(ClinMeshAmbientStateDoc, conversation.id)
+                doc.lastProcessedTurnSequence = Math.max(doc.lastProcessedTurnSequence, turnMeta.turnSequenceTo)
+                doc.activeRuns = doc.activeRuns.filter(r => r.submissionId !== submission.id)
+                doc.pendingTurnSequence = doc.activeRuns.length > 0
+                  ? Math.max(...doc.activeRuns.map(r => r.turnSequenceTo))
+                  : null
+                doc.lastSyncedAt = new Date().toISOString()
+              }, BACKGROUND_CONTEXT).catch(() => undefined)
+            },
+            async () => {
+              clearActiveTrackerIfMatching()
+              await conversation.commit(async (tx) => {
+                const doc = await tx.doc(ClinMeshAmbientStateDoc, conversation.id)
+                doc.activeRuns = doc.activeRuns.filter(r => r.submissionId !== submission.id)
+                doc.pendingTurnSequence = doc.activeRuns.length > 0
+                  ? Math.max(...doc.activeRuns.map(r => r.turnSequenceTo))
+                  : null
+              }, BACKGROUND_CONTEXT).catch(() => undefined)
+            },
+          )
+          .finally(async () => {
+            this.#queuedBindingBySubmission.delete(submission.id)
+            this.#providers.releaseTurn(providerSessionId, bindingToken)
+            clearActiveTrackerIfMatching()
+            const nextQueued = this.#providers.peekNextQueuedTurnConfig(providerSessionId)
+            if (nextQueued !== undefined) {
+              await conversation.configure({
+                model: { provider: nextQueued.internalProviderId, modelId: nextQueued.modelId },
+                thinkingLevel: nextQueued.thinkingLevel,
+              }, BACKGROUND_CONTEXT).catch(() => undefined)
+            }
+          })
+      } catch (error) {
+        this.#providers.releaseTurn(providerSessionId, bindingToken)
+        throw error
+      }
+    } finally {
+      this.#endSubmitting(conversation.id)
+    }
+
+    const detail = await this.#buildDetail(conversation)
+    return {
+      outcome,
+      lastProcessedTurnSequence: detail.ambientState?.lastProcessedTurnSequence ?? 0,
+      detail,
+    }
+  }
+
+  async resolveAmbientFieldProvenance(
+    actor: AgentSessionActor,
+    sessionId: string,
+    input: ResolveAmbientFieldProvenanceRequest,
+    headers: Headers,
+  ): Promise<ResolveAmbientFieldProvenanceResponse> {
+    const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
+    const ambientDoc = await this.#harness.snapshot(ClinMeshAmbientStateDoc, conversation.id, BACKGROUND_CONTEXT)
+    const entry = ambientDoc?.fieldProvenance[input.field]
+    if (entry === undefined) {
+      throw new AgentSessionError('AGENT_SESSION_INVALID', '未找到该字段的自动病历更新记录。', 400)
+    }
+
+    let revertedValue: string | undefined
+    if (input.action === 'revert') {
+      if (!meta.caseId || !meta.encounterId) {
+        throw new AgentSessionError('AGENT_SESSION_INVALID', '当前会话未绑定门诊病例，无法撤回病历字段。', 400)
+      }
+      this.#bindEphemeralHisAuth(conversation.id, { ...meta, actorId: actor.actorId }, headers)
+      const rawCasePayload = await this.#hisBundle.executeHisOperation(
+        conversation.id,
+        'doctor.case.get',
+        { caseId: meta.caseId },
+      )
+      const parsedCase = ambientCaseProjectionSchema.safeParse(rawCasePayload)
+      if (!parsedCase.success) {
+        throw new AgentSessionError('AGENT_SESSION_INVALID', '无法读取当前病例快照，无法撤回草稿字段。', 400)
+      }
+      const rawCase = parsedCase.data
+      if (rawCase.encounter?.status !== 'in-progress' || (rawCase.clinicalDocument?.signed?.length ?? 0) > 0) {
+        throw new AgentSessionError('AGENT_SESSION_BUSY', '病历已签署或就诊已结束，无法撤回草稿字段。', 409)
+      }
+      const nextDocument = buildBaselineClinicalDocumentFromCase(rawCase)
+      revertedValue = entry.previousValue
+      nextDocument[input.field] = entry.previousValue
+      await this.#hisBundle.executeHisOperation(
+        conversation.id,
+        'encounter.clinical-document.draft.set',
+        {
+          encounterId: rawCase.encounter.id ?? meta.encounterId,
+          encounterVersion: rawCase.encounter.versionId,
+          expectedDraftVersion: rawCase.clinicalDocument?.draft?.version ?? 0,
+          document: nextDocument,
+        },
+        { idempotencyKey: `cm-amb-revert-${conversation.id}-${input.field}-${randomUUID().slice(0, 8)}` },
+      )
+    }
+
+    await conversation.commit(async (tx) => {
+      const doc = await tx.doc(ClinMeshAmbientStateDoc, conversation.id)
+      const current = doc.fieldProvenance[input.field]
+      if (current !== undefined) {
+        doc.fieldProvenance = {
+          ...doc.fieldProvenance,
+          [input.field]: {
+            ...current,
+            status: input.action === 'accept' ? 'accepted' : 'reverted',
+          },
+        }
+      }
+    }, BACKGROUND_CONTEXT)
+
+    const detail = await this.#buildDetail(conversation)
+    return {
+      field: input.field,
+      action: input.action,
+      ...(revertedValue === undefined ? {} : { revertedValue }),
+      detail,
+    }
   }
 
   async recallQueuedClinicianInput(
@@ -2982,6 +3382,11 @@ export class AgentSessionService {
       await conversation.abort(BACKGROUND_CONTEXT)
     } finally {
       this.#clearConversationRuntimeBindings(conversation.id, providerDoc?.sessionId)
+      await conversation.commit(async (tx) => {
+        const doc = await tx.doc(ClinMeshAmbientStateDoc, conversation.id)
+        doc.activeRuns = []
+        doc.pendingTurnSequence = null
+      }, BACKGROUND_CONTEXT).catch(() => undefined)
     }
     return this.#buildDetail(conversation)
   }
@@ -3595,13 +4000,14 @@ export class AgentSessionService {
       watchController.abort()
     }
 
-    type CustomDocKind = 'meta' | 'contextSnapshots' | 'approvals' | 'uiBridge' | 'reflections' | 'pendingWakes'
+    type CustomDocKind = 'meta' | 'contextSnapshots' | 'approvals' | 'uiBridge' | 'reflections' | 'pendingWakes' | 'ambient'
     const META_KIND = ClinMeshSessionMetaDoc.definition.kind
     const CONTEXT_KIND = ClinMeshContextSnapshotsDoc.definition.kind
     const APPROVALS_KIND = ClinMeshPendingApprovalsDoc.definition.kind
     const UI_BRIDGE_KIND = ClinMeshUiBridgeDoc.definition.kind
     const REFLECTIONS_KIND = ClinMeshDevReflectionsDoc.definition.kind
     const PENDING_WAKES_KIND = ClinMeshOpenArtifactPendingWakesDoc.definition.kind
+    const AMBIENT_KIND = ClinMeshAmbientStateDoc.definition.kind
 
     let cachedMeta: StoredSessionMeta | undefined
     let cachedSnapDoc: StoredContextSnapshotsDoc | undefined
@@ -3609,6 +4015,7 @@ export class AgentSessionService {
     let cachedUiBridgeDoc: DocState<typeof ClinMeshUiBridgeDoc> | undefined
     let cachedReflectionsDoc: DocState<typeof ClinMeshDevReflectionsDoc> | undefined
     let cachedPendingWakesDoc: DocState<typeof ClinMeshOpenArtifactPendingWakesDoc> | undefined
+    let cachedAmbientDoc: DocState<typeof ClinMeshAmbientStateDoc> | undefined
 
     const bufferedDocs = new Map<CustomDocKind, { retired: boolean; value: unknown }>()
     const dirtyCustomDocs = new Set<CustomDocKind>()
@@ -3653,6 +4060,9 @@ export class AgentSessionService {
           break
         case 'pendingWakes':
           cachedPendingWakesDoc = retired ? undefined : (value as DocState<typeof ClinMeshOpenArtifactPendingWakesDoc>)
+          break
+        case 'ambient':
+          cachedAmbientDoc = retired ? undefined : (value as DocState<typeof ClinMeshAmbientStateDoc>)
           break
       }
     }
@@ -3704,6 +4114,10 @@ export class AgentSessionService {
         pendingUiRequests: cachedUiBridgeDoc?.requests ?? [],
         pendingOpenArtifactWakes: cachedPendingWakesDoc?.items ?? [],
         devReflections: (cachedReflectionsDoc?.items ?? []).filter(item => item.status !== 'dismissed'),
+        ambientState: toPublicAmbientConsultationState(
+          cachedAmbientDoc,
+          this.#ambientTracker.isAmbientTurn(conversation.id),
+        ),
         mutationVersion: cachedApprovalsDoc?.mutationVersion ?? 0,
       }
     }
@@ -3749,6 +4163,14 @@ export class AgentSessionService {
         ...(dirty.has('pendingWakes')
           ? { pendingOpenArtifactWakes: cachedPendingWakesDoc?.items ?? [] }
           : {}),
+        ...(dirty.has('ambient')
+          ? {
+              ambientState: toPublicAmbientConsultationState(
+                cachedAmbientDoc,
+                this.#ambientTracker.isAmbientTurn(conversation.id),
+              ),
+            }
+          : {}),
       }
       onEvent(patch)
     }
@@ -3767,6 +4189,8 @@ export class AgentSessionService {
           return 'reflections'
         case PENDING_WAKES_KIND:
           return 'pendingWakes'
+        case AMBIENT_KIND:
+          return 'ambient'
         default:
           return null
       }
@@ -3812,6 +4236,7 @@ export class AgentSessionService {
         initialUiBridgeDoc,
         initialReflectionsDoc,
         initialPendingWakesDoc,
+        initialAmbientDoc,
         watch,
       ] = await Promise.all([
         this.#harness.snapshot(ClinMeshSessionMetaDoc, conversation.id, BACKGROUND_CONTEXT),
@@ -3820,6 +4245,7 @@ export class AgentSessionService {
         this.#harness.snapshot(ClinMeshUiBridgeDoc, conversation.id, BACKGROUND_CONTEXT),
         this.#harness.snapshot(ClinMeshDevReflectionsDoc, conversation.id, BACKGROUND_CONTEXT),
         this.#harness.snapshot(ClinMeshOpenArtifactPendingWakesDoc, conversation.id, BACKGROUND_CONTEXT),
+        this.#harness.snapshot(ClinMeshAmbientStateDoc, conversation.id, BACKGROUND_CONTEXT),
         conversation.watch(watchContext, {
           min: SESSION_HISTORY_WINDOW_LIMIT,
           max: SESSION_HISTORY_WINDOW_LIMIT,
@@ -3836,6 +4262,7 @@ export class AgentSessionService {
       cachedUiBridgeDoc = initialUiBridgeDoc
       cachedReflectionsDoc = initialReflectionsDoc
       cachedPendingWakesDoc = initialPendingWakesDoc
+      cachedAmbientDoc = initialAmbientDoc
       for (const [kind, entry] of bufferedDocs) {
         applyDocValue(kind, entry.value, entry.retired)
       }
@@ -4377,6 +4804,7 @@ export class AgentSessionService {
       uiBridgeDoc,
       reflectionsDoc,
       pendingWakesDoc,
+      ambientDoc,
       latestEntries,
     ] = await Promise.all([
       this.#harness.snapshot(ClinMeshSessionMetaDoc, conversation.id, BACKGROUND_CONTEXT),
@@ -4387,6 +4815,7 @@ export class AgentSessionService {
       this.#harness.snapshot(ClinMeshUiBridgeDoc, conversation.id, BACKGROUND_CONTEXT),
       this.#harness.snapshot(ClinMeshDevReflectionsDoc, conversation.id, BACKGROUND_CONTEXT),
       this.#harness.snapshot(ClinMeshOpenArtifactPendingWakesDoc, conversation.id, BACKGROUND_CONTEXT),
+      this.#harness.snapshot(ClinMeshAmbientStateDoc, conversation.id, BACKGROUND_CONTEXT),
       this.#loadLatestEntries(conversation),
     ])
     if (meta === undefined) {
@@ -4407,6 +4836,10 @@ export class AgentSessionService {
       pendingUiRequests: uiBridgeDoc?.requests ?? [],
       pendingOpenArtifactWakes: pendingWakesDoc?.items ?? [],
       devReflections: (reflectionsDoc?.items ?? []).filter(item => item.status !== 'dismissed'),
+      ambientState: toPublicAmbientConsultationState(
+        ambientDoc,
+        this.#ambientTracker.isAmbientTurn(conversation.id),
+      ),
       mutationVersion: approvalsDoc?.mutationVersion ?? 0,
     }
   }

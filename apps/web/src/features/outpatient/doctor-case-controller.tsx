@@ -1,7 +1,12 @@
 import { cn } from '@clinmesh/ui/lib/utils'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { getDoctorQueue, getDoctorCompletedCases } from '../../shell/api-client.ts'
+import {
+  ambientClinicalDocumentFieldKeySchema,
+  type AgentSessionDetail,
+  type AmbientClinicalDocumentFieldKey,
+} from '@clinmesh/contracts/agent-sessions'
 import {
   type DoctorQueueView
 } from '@clinmesh/contracts/his'
@@ -38,6 +43,10 @@ import { useFloatingConsultationStore } from './floating-consultation-store.ts'
 import { insertImagingReportSummary } from './imaging-report-summary.ts'
 import { DoctorCaseDetailRegion, DoctorWorkspaceLayout } from './responsive-layout.tsx'
 import { useActiveEncounterStore } from '../../shell/active-encounter-context.tsx'
+import {
+  agentSessionDetailQueryKey,
+  useConsultationAmbientStore,
+} from '../../shell/consultation-ambient-store.ts'
 
 export function DoctorWorkspace(props: DoctorWorkspaceProps): React.JSX.Element {
   const actor = props.session.actor
@@ -196,8 +205,10 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
   useEffect(() => { setCompletionReview(undefined) }, [pageScope])
   const [consultationPillHost, setConsultationPillHost] = useState<HTMLDivElement | null>(null)
   const floatingConsultationExpanded = useFloatingConsultationStore(state => state.expanded)
+  const queryClient = useQueryClient()
   const setActiveEncounter = useActiveEncounterStore(state => state.setActiveEncounter)
   const clearActiveEncounter = useActiveEncounterStore(state => state.clearActiveEncounter)
+  const pendingAskRequest = useConsultationAmbientStore(state => state.pendingAskRequest)
   useEffect(() => {
     const active = detail.data
     if (active === undefined) {
@@ -214,6 +225,22 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
     })
   }, [clearActiveEncounter, detail.data, pageScope, setActiveEncounter])
   useEffect(() => () => clearActiveEncounter(), [clearActiveEncounter])
+  useEffect(() => {
+    const active = detail.data
+    if (pendingAskRequest === null || active === undefined || pendingAskRequest.caseId !== active.caseId) return
+    useConsultationAmbientStore.getState().consumeAskPatientRequest(pendingAskRequest.nonce)
+    if (active.consultation === undefined || active.encounter.status !== 'in-progress' || active.status === 'awaiting-doctor') {
+      return
+    }
+    const lastTextTurn = active.consultation.turns.findLast(turn => turn.kind === 'text')
+    const unanswered = lastTextTurn?.speaker === 'doctor'
+    if (!askQuestion.isPending && !unanswered) {
+      askQuestion.mutate({ caseId: active.caseId, message: pendingAskRequest.question })
+    } else {
+      useFloatingConsultationStore.getState().setDraft(active.caseId, pendingAskRequest.question)
+      useFloatingConsultationStore.getState().setExpanded(true)
+    }
+  }, [askQuestion, detail.data, pendingAskRequest])
   const completionSignature = stableViewKey(completion.data ?? {})
   // The completion trigger remounts when the review bar closes; focus it once it is back.
   const restoreCompletionTrigger = useRef(false)
@@ -647,11 +674,50 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
               locale={locale}
               messages={messages}
               onClinicalDocumentChange={document => {
+                const previousDoc = workingClinicalDocuments[detail.data.caseId]
+                  ?? createWorkingClinicalDocument(detail.data)
+                const ambientStore = useConsultationAmbientStore.getState()
+                const activeSessionId = ambientStore.activeSessionIdByCaseId[detail.data.caseId] ?? null
+                const cachedAmbient = activeSessionId !== null
+                  ? queryClient.getQueryData<AgentSessionDetail>(agentSessionDetailQueryKey(activeSessionId))?.ambientState
+                  : undefined
+                for (const field of ambientClinicalDocumentFieldKeySchema.options) {
+                  if ((previousDoc[field] ?? '') !== (document[field] ?? '')) {
+                    ambientStore.markHumanEditedField(detail.data.caseId, field, document[field] ?? '')
+                    const activeProv = cachedAmbient?.fieldProvenance[field]
+                    if (activeProv !== undefined && activeProv.status === 'active') {
+                      ambientStore.requestResolveProvenance(
+                        detail.data.caseId,
+                        field,
+                        'accept',
+                        undefined,
+                        activeProv.updatedAt,
+                      )
+                    }
+                  }
+                }
                 clinicalDocumentUpdates.onEdit(detail.data.caseId, document)
                 setWorkingClinicalDocuments(current => ({
                   ...current,
                   [detail.data.caseId]: document,
                 }))
+              }}
+              onRevertAmbientField={(field: AmbientClinicalDocumentFieldKey, previousValue: string, updatedAt?: string) => {
+                const baseDoc = workingClinicalDocuments[detail.data.caseId]
+                  ?? createWorkingClinicalDocument(detail.data)
+                const nextDocument = { ...baseDoc, [field]: previousValue }
+                clinicalDocumentUpdates.onEdit(detail.data.caseId, nextDocument)
+                setWorkingClinicalDocuments(current => ({
+                  ...current,
+                  [detail.data.caseId]: nextDocument,
+                }))
+                useConsultationAmbientStore.getState().requestResolveProvenance(
+                  detail.data.caseId,
+                  field,
+                  'revert',
+                  previousValue,
+                  updatedAt,
+                )
               }}
               onIndicationChange={setIndicationCode}
               onCorrectionNavigationHandled={onCorrectionNavigationHandled}

@@ -8,6 +8,7 @@ import {
   ChevronUpIcon,
   EyeIcon,
   GripHorizontalIcon,
+  LoaderCircleIcon,
   Maximize2Icon,
   MessagesSquareIcon,
   MicIcon,
@@ -17,6 +18,11 @@ import {
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import {
+  scheduleTransientDomHighlight,
+  useCaseAmbientState,
+  useConsultationAmbientStore,
+} from '../../shell/consultation-ambient-store.ts'
 import { useVoiceCapture, useVoiceConfig, useVoiceSettings } from '../voice/index.ts'
 import { ConsultationPage, type ConsultationPageAction } from './consultation-page.tsx'
 import {
@@ -55,6 +61,7 @@ function readViewport(): ViewportSize {
 
 function ConsultationCollapsedPill({
   action,
+  ambientSyncing = false,
   caseId,
   consultation,
   documentUpdateCount,
@@ -66,6 +73,7 @@ function ConsultationCollapsedPill({
   readOnly,
 }: {
   action: ConsultationPageAction
+  ambientSyncing?: boolean
   caseId: string
   consultation: NonNullable<DoctorCaseDetail['consultation']>
   documentUpdateCount: number
@@ -182,6 +190,12 @@ function ConsultationCollapsedPill({
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
+        {ambientSyncing && !readOnly ? (
+          <Badge className="shrink-0 gap-1" data-consultation-ambient-syncing="" variant="info">
+            <LoaderCircleIcon aria-hidden="true" className="size-3 animate-spin" />
+            <span>{zh ? '助手记录中…' : 'Recording…'}</span>
+          </Badge>
+        ) : null}
         {documentUpdateCount > 0 ? (
           <Button
             aria-label={zh ? `查看 ${documentUpdateCount} 项自动病历更新` : `View ${documentUpdateCount} clinical record updates`}
@@ -282,6 +296,34 @@ export function FloatingConsultationWidget({
   const setSnap = useFloatingConsultationStore(state => state.setSnap)
   const setRect = useFloatingConsultationStore(state => state.setRect)
   const setDraft = useFloatingConsultationStore(state => state.setDraft)
+  const { ambientSyncing } = useCaseAmbientState(caseId)
+  const locateTurnRequest = useConsultationAmbientStore(state => state.locateTurnRequest)
+  const flashTurnTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (locateTurnRequest === null || locateTurnRequest.caseId !== caseId) return
+    useConsultationAmbientStore.getState().clearLocateTurnRequest(locateTurnRequest.nonce)
+    setExpanded(true)
+    const targetTurnId = locateTurnRequest.turnId
+    scheduleTransientDomHighlight({
+      timerRef: flashTurnTimerRef,
+      setActive: () => useConsultationAmbientStore.getState().setFlashingTurn(caseId, targetTurnId),
+      clearActive: () => useConsultationAmbientStore.getState().setFlashingTurn(caseId, null),
+      resolveElement: () => {
+        const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(targetTurnId)
+          : targetTurnId.replace(/"/g, '\\"')
+        return document.querySelector<HTMLElement>(`[data-agent-consultation-message="${escaped}"]`)
+      },
+    })
+  }, [caseId, locateTurnRequest, setExpanded])
+
+  useEffect(() => () => {
+    if (flashTurnTimerRef.current !== null) {
+      window.clearTimeout(flashTurnTimerRef.current)
+      flashTurnTimerRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -374,6 +416,7 @@ export function FloatingConsultationWidget({
   const collapsedPill = (
     <ConsultationCollapsedPill
       action={action}
+      ambientSyncing={ambientSyncing}
       caseId={caseId}
       consultation={consultation}
       documentUpdateCount={documentUpdateCount}
@@ -433,6 +476,11 @@ export function FloatingConsultationWidget({
               </span>
               {action.pending || replyExecuting ? (
                 <Badge className="shrink-0" variant="info">{zh ? '回复中…' : 'Replying…'}</Badge>
+              ) : ambientSyncing && !readOnly ? (
+                <Badge className="shrink-0 gap-1" data-consultation-ambient-syncing="" variant="info">
+                  <LoaderCircleIcon aria-hidden="true" className="size-3 animate-spin" />
+                  <span>{zh ? '助手记录中…' : 'Recording…'}</span>
+                </Badge>
               ) : unanswered ? (
                 <Badge className="shrink-0" variant="warning">{zh ? '待处理' : 'Pending'}</Badge>
               ) : readOnly ? (

@@ -5,6 +5,7 @@ import type {
   SearchAgentSessionsResponse,
 } from '@clinmesh/contracts/agent-sessions'
 import type { QueryClient } from '@tanstack/react-query'
+import { agentSessionDetailQueryKey } from '../../shell/consultation-ambient-store.ts'
 import { mergeNewerSessionDetail } from './agent-sessions-api.ts'
 
 export const AGENT_SESSIONS_QUERY_ROOT = 'agent-sessions' as const
@@ -75,7 +76,7 @@ export const agentQueryKeys = {
   sessionDetailsRoot: () => [AGENT_SESSIONS_QUERY_ROOT, 'detail'] as const,
 
   sessionDetail: (sessionId: string | null) =>
-    [AGENT_SESSIONS_QUERY_ROOT, 'detail', sessionId] as const,
+    agentSessionDetailQueryKey(sessionId),
 
   sessionContextPrefix: (sessionId: string | null) =>
     [AGENT_SESSIONS_QUERY_ROOT, 'context', sessionId] as const,

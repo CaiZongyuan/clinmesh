@@ -1,5 +1,5 @@
 import type { AgentActivityEventCategory } from '@clinmesh/contracts/agent-capabilities'
-import type { AgentUiBridgeRequest } from '@clinmesh/contracts/agent-sessions'
+import type { AgentUiBridgeRequest, AmbientSuggestedAction } from '@clinmesh/contracts/agent-sessions'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -23,6 +23,7 @@ import {
   MessageSquarePlusIcon,
   Minimize2Icon,
   PanelRightCloseIcon,
+  RadioIcon,
   SettingsIcon,
   SparklesIcon,
   Undo2Icon,
@@ -31,12 +32,20 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useActiveEncounterStore } from '../../shell/active-encounter-context.tsx'
 import { useAgentPresenceStore, type AgentPresenceRect } from '../../shell/agent-presence-store.ts'
+import {
+  readCachedDoctorCaseDetail,
+  resolveConsultationAmbientEnabled,
+  useConsultationAmbientStore,
+} from '../../shell/consultation-ambient-store.ts'
 import { useLlmSettings } from '../../shell/llm-settings-storage.ts'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
 import { useChatHandoffStore } from '../../shell/spaces/chat-handoff.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { isAgentSessionQueryKey } from './agent-query-keys.ts'
-import { submitAgentUiBridgeResult } from './agent-sessions-api.ts'
+import {
+  resolveAmbientFieldProvenance,
+  submitAgentUiBridgeResult,
+} from './agent-sessions-api.ts'
 import { ArtifactCard } from './artifact-card.tsx'
 import { ArtifactPanel } from './artifact-panel.tsx'
 import { AssistantCapabilitiesMenu } from './assistant-capabilities-menu.tsx'
@@ -59,6 +68,7 @@ import { ContextInspectorOverlay } from './context-inspector-overlay.tsx'
 import { GenerativeWidgetCard } from './generative-widget.tsx'
 import { OpenArtifactCard } from './open-artifact-card.tsx'
 import { useClinicianChatController } from './use-clinician-chat-controller.ts'
+import { useConsultationAmbientBridge } from './use-consultation-ambient-bridge.ts'
 import './assistant-panel.css'
 
 const WIDTH_STORAGE_KEY = 'clinmesh.assistant.sidebarWidth.v1'
@@ -416,6 +426,19 @@ function describeToolPresence(toolName: string, zh: boolean): {
   if (toolName === 'ui_undo_agent_edits') {
     return { phase: 'revert', headline: zh ? '正在撤销助手填写内容' : 'Reverting assistant edits' }
   }
+  if (toolName === 'macro_clinical_document_patch_draft') {
+    return {
+      phase: 'draft',
+      headline: zh ? '正在随问诊增量更新病历草稿' : 'Updating medical record draft from consultation',
+      sectionHint: '病历记录',
+    }
+  }
+  if (toolName === 'emit_clinical_suggestions') {
+    return {
+      phase: 'compute',
+      headline: zh ? '正在整理下一步临床推荐动作' : 'Preparing clinical next-step suggestions',
+    }
+  }
   if (toolName.includes('clinical_document')) {
     return {
       phase: toolName.includes('preview') ? 'verify' : toolName.endsWith('_sign') ? 'approval' : 'draft',
@@ -564,11 +587,18 @@ export function ClinicianAssistantSidebar({
     session,
   })
 
+  const ambientOverride = useConsultationAmbientStore(state => state.ambientOverride)
+  const ambientPreferenceEnabled = session.actor.roleCode === 'outpatient-doctor'
+    && resolveConsultationAmbientEnabled(ambientOverride, session.previewMode)
+
   const controller = useClinicianChatController({
     locale,
     session,
     listEncounterId: activeEncounter.encounterId,
     open,
+    keepSessionListEnabled: ambientPreferenceEnabled
+      && activeEncounter.targetKind !== 'inpatient'
+      && activeEncounter.encounterId !== null,
     defaultPresentationEnabled: false,
     clinicalEntitiesMode: 'workbench',
     newSessionScope,
@@ -625,6 +655,7 @@ export function ClinicianAssistantSidebar({
   const {
     activeDetail,
     activeTurnId,
+    applySessionDetailSnapshot,
     assistantUx,
     attachedEntities,
     autoCompactEnabled,
@@ -682,10 +713,13 @@ export function ClinicianAssistantSidebar({
     sendDirect,
     sendMutation,
     sessions,
+    sessionsQuery,
     setAttachedEntities,
     setComposerText,
+    setComposingNewSession,
     setQuotedText,
     setSelectedPassage,
+    setSelectedSessionId,
     setStatusNotice,
     showSettingsLink,
     startNewDraftSession,
@@ -694,6 +728,89 @@ export function ClinicianAssistantSidebar({
     updateSettingsMutation,
     userTurns,
   } = controller
+
+  const [guidelineDrawerNonce, setGuidelineDrawerNonce] = useState(0)
+  const setAmbientEnabled = useConsultationAmbientStore(state => state.setAmbientEnabled)
+  const { ambientEnabled, ambientActive } = useConsultationAmbientBridge({
+    session,
+    activeCaseId: activeEncounter.targetKind === 'inpatient' ? null : activeEncounter.caseId,
+    activeDetail,
+    selectedSessionId,
+    sessions,
+    sessionsLoaded: !sessionsQuery.isPending,
+    onSessionReady: (detail) => {
+      applySessionDetailSnapshot(detail, { insertIfMissing: true, mergeNewer: true })
+      setComposingNewSession(false)
+      setSelectedSessionId(detail.session.sessionId)
+    },
+    onAmbientNotice: (message) => flashNotice(message),
+  })
+
+  const handleAmbientAction = useCallback((action: AmbientSuggestedAction) => {
+    const targetCaseId = activeEncounter.caseId
+    if (action.kind === 'ask-patient') {
+      if (targetCaseId !== null) {
+        const cachedCase = readCachedDoctorCaseDetail(queryClient, session.actor, targetCaseId)
+        const lastTextTurn = cachedCase?.consultation?.turns.findLast(turn => turn.kind === 'text')
+        const willFillDraftOnly = lastTextTurn?.speaker === 'doctor'
+        useConsultationAmbientStore.getState().requestAskPatient(targetCaseId, action.question)
+        flashNotice(
+          willFillDraftOnly
+            ? (zh ? `当前患者回复中，已将推荐追问填入草稿：${action.label}` : `Patient reply pending — filled consultation draft: ${action.label}`)
+            : (zh ? `已发送推荐追问：${action.label}` : `Sent follow-up question: ${action.label}`),
+        )
+      }
+      return
+    }
+    if (action.kind === 'assistant-action') {
+      sendDirect(action.prompt)
+      return
+    }
+    if (action.kind === 'inspect-record') {
+      if (action.target === 'guidelines') {
+        setGuidelineDrawerNonce(current => current + 1)
+        return
+      }
+      if (targetCaseId !== null) {
+        useConsultationAmbientStore.getState().requestLocateTarget(targetCaseId, action.target, action.field)
+      }
+    }
+  }, [activeEncounter.caseId, flashNotice, queryClient, sendDirect, session.actor, zh])
+
+  // Process inline EMR provenance accept / revert requests emitted from the outpatient workspace
+  // without importing assistant HTTP modules from features/outpatient.
+  const pendingProvenanceAction = useConsultationAmbientStore(state => state.pendingProvenanceAction)
+  useEffect(() => {
+    if (pendingProvenanceAction === null) return
+    const action = pendingProvenanceAction
+    useConsultationAmbientStore.getState().consumeResolveProvenance(action.nonce)
+    const targetSessionId = useConsultationAmbientStore.getState().activeSessionIdByCaseId[action.caseId]
+      ?? selectedSessionId
+    if (targetSessionId === null) return
+    void resolveAmbientFieldProvenance(targetSessionId, {
+      field: action.field,
+      action: action.action,
+    })
+      .then((res) => {
+        applySessionDetailSnapshot(res.detail, { insertIfMissing: true, mergeNewer: true })
+        useConsultationAmbientStore.getState().clearOptimisticProvenanceOverride(action.caseId, action.field)
+        if (action.action === 'revert') {
+          void queryClient.invalidateQueries({
+            predicate: query => !isAgentSessionQueryKey(query.queryKey),
+          })
+          flashNotice(zh ? '已撤回该字段自动病历写入' : 'Reverted auto-recorded clinical field')
+        }
+      })
+      .catch(() => {
+        useConsultationAmbientStore.getState().clearOptimisticProvenanceOverride(action.caseId, action.field)
+        if (action.action === 'revert') {
+          void queryClient.invalidateQueries({
+            predicate: query => !isAgentSessionQueryKey(query.queryKey),
+          })
+          flashNotice(zh ? '撤回自动病历失败，请检查当前病历状态' : 'Failed to revert auto-recorded field')
+        }
+      })
+  }, [applySessionDetailSnapshot, flashNotice, pendingProvenanceAction, queryClient, selectedSessionId, zh])
 
   // Close overlays automatically if sidebar collapses.
   useEffect(() => {
@@ -1061,6 +1178,40 @@ export function ClinicianAssistantSidebar({
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5">
+            {session.actor.roleCode === 'outpatient-doctor' ? (
+              <Button
+                aria-label={ambientEnabled
+                  ? (zh ? '关闭随问诊自动记录病历' : 'Disable ambient consultation charting')
+                  : (zh ? '开启随问诊自动记录病历' : 'Enable ambient consultation charting')}
+                aria-pressed={ambientEnabled}
+                className={ambientEnabled
+                  ? 'h-7 gap-1 rounded-full border-info/50 bg-info/10 px-2 text-[0.6875rem] text-info hover:bg-info/15 hover:text-info'
+                  : 'h-7 gap-1 rounded-full px-2 text-[0.6875rem] text-muted-foreground'}
+                data-ambient-active={ambientActive ? 'true' : 'false'}
+                data-ambient-enabled={ambientEnabled ? 'true' : 'false'}
+                data-testid="assistant-ambient-toggle"
+                onClick={() => {
+                  const next = !ambientEnabled
+                  setAmbientEnabled(next)
+                  flashNotice(next
+                    ? (zh ? '已开启随问诊自动记录病历与推荐' : 'Ambient consultation charting enabled')
+                    : (zh ? '已暂停随问诊自动记录' : 'Ambient consultation charting paused'))
+                }}
+                size="xs"
+                title={zh
+                  ? '开启后每轮医患问诊结束自动增量记录病历草稿（保护医生手改、不自动签署）并给出下一步推荐'
+                  : 'Automatically drafts EMR updates after each patient reply without overwriting clinician edits'}
+                type="button"
+                variant={ambientEnabled ? 'outline' : 'ghost'}
+              >
+                <RadioIcon
+                  aria-hidden="true"
+                  className={ambientActive ? 'size-3 animate-pulse text-info' : 'size-3'}
+                />
+                <span>{ambientActive ? (zh ? '记录中…' : 'Syncing…') : (zh ? '自动记录' : 'Ambient')}</span>
+              </Button>
+            ) : null}
+
             <AssistantCapabilitiesMenu roleCode={session.actor.roleCode} zh={zh} />
 
             <AssistantPreferencesMenu
@@ -1154,7 +1305,11 @@ export function ClinicianAssistantSidebar({
           </div>
         </header>
 
-        <AssistantSpecialtyDock context={specialtyContext} zh={zh} />
+        <AssistantSpecialtyDock
+          context={specialtyContext}
+          openGuidelineNonce={guidelineDrawerNonce}
+          zh={zh}
+        />
 
         {/* Continuous Claude Desktop-style conversation stream */}
         <div className="relative flex min-h-0 flex-1 flex-col">
@@ -1214,6 +1369,7 @@ export function ClinicianAssistantSidebar({
                         isNewlySentUser={message.id === recentSentUserId}
                         isRunning={isRunning}
                         message={message}
+                        onAmbientAction={handleAmbientAction}
                         onEditAndBranch={handleEditAndBranch}
                         onSubmitInlineEdit={handleSubmitInlineEdit}
                         onForkAtEntry={(entryId) => {

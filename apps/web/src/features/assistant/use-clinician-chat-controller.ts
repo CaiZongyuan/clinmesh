@@ -110,6 +110,8 @@ export interface UseClinicianChatControllerOptions {
   readonly listEncounterId?: string | null | undefined
   /** Whether the surface is currently open/visible (sidebar passes `open`, `/chat` passes `true`). */
   readonly open: boolean
+  /** Keep the encounter session list loaded in background when ambient recording is enabled. */
+  readonly keepSessionListEnabled?: boolean | undefined
   /** Default `presentationEnabled` for brand-new draft sessions (`false` in sidebar, `true` in `/chat`). */
   readonly defaultPresentationEnabled: boolean
   /**
@@ -190,6 +192,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     session,
     listEncounterId,
     open,
+    keepSessionListEnabled = false,
     defaultPresentationEnabled,
     clinicalEntitiesMode,
     newSessionScope,
@@ -372,7 +375,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const sessionsQuery = useQuery({
     queryKey: sessionsQueryKey,
     queryFn: ({ signal }) => listAgentSessions(listEncounterId, signal),
-    enabled: open || selectedSessionId !== null,
+    enabled: open || selectedSessionId !== null || keepSessionListEnabled,
     refetchInterval: pollBackgroundRunningSessions ? backgroundPollInterval : false,
   })
 

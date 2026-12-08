@@ -1,3 +1,7 @@
+import type {
+  AmbientClinicalDocumentFieldKey,
+  AmbientFieldProvenance,
+} from '@clinmesh/contracts/agent-sessions'
 import type { ClinicalDocumentContent, ClinicalHistoryRequirements, DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import {
@@ -25,11 +29,17 @@ import {
   ClipboardPenIcon,
   FileSignatureIcon,
   RefreshCwIcon,
+  SparklesIcon,
+  Undo2Icon,
 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
+import {
+  useCaseAmbientState,
+  useConsultationAmbientStore,
+} from '../../shell/consultation-ambient-store.ts'
 import { hasClinicalDocumentContentDifference } from './clinical-document-content.ts'
 import { ClinicalVisitKindControl, type ClinicalVisitKindAction } from './clinical-visit-kind-control.tsx'
 import { ClinicalDocumentUpdateControl, type ClinicalDocumentUpdates } from './clinical-document-updates.tsx'
@@ -102,6 +112,7 @@ export function ClinicalDocumentPage({
   locale,
   messages,
   onDocumentChange,
+  onRevertAmbientField,
   workingDocument,
   hideInlineActions = false,
   defaultRevisionOpen = true,
@@ -115,6 +126,7 @@ export function ClinicalDocumentPage({
   locale: WorkspaceLocale
   messages: ReturnType<typeof getWorkspaceMessages>
   onDocumentChange: (document: ClinicalDocumentContent) => void
+  onRevertAmbientField?: ((field: AmbientClinicalDocumentFieldKey, previousValue: string, updatedAt?: string) => void) | undefined
   workingDocument: ClinicalDocumentContent
   hideInlineActions?: boolean | undefined
   defaultRevisionOpen?: boolean | undefined
@@ -146,6 +158,8 @@ export function ClinicalDocumentPage({
     if (openRevisionRequest > 0) setRevisionOpen(true)
   }, [openRevisionRequest])
   const root = useRef<HTMLElement>(null)
+  const { fieldProvenance } = useCaseAmbientState(detail.caseId)
+  const flashingField = useConsultationAmbientStore(state => state.flashingFieldByCaseId[detail.caseId] ?? null)
 
   if (
     signedDocuments.length === 0
@@ -372,12 +386,17 @@ export function ClinicalDocumentPage({
             }}
           >
             <ClinicalRecordEditor
+              caseId={detail.caseId}
+              fieldProvenance={fieldProvenance}
+              flashingField={flashingField}
               historyRequirements={detail.clinicalHistory}
               disabled={preparing || cancelPending}
               content={workingDocument}
               idPrefix={`clinical-record-${detail.caseId}`}
+              locale={locale}
               messages={messages}
               onChange={onDocumentChange}
+              onRevertAmbientField={onRevertAmbientField}
               updates={updates}
             />
             {hideInlineActions ? null : <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-3">
@@ -580,15 +599,34 @@ interface EditorFieldSpec {
   fullSpan?: boolean | undefined
 }
 
-function ClinicalRecordEditor({ content, disabled, idPrefix, messages, onChange, updates, historyRequirements }: {
+function ClinicalRecordEditor({
+  caseId,
+  content,
+  disabled,
+  fieldProvenance,
+  flashingField,
+  idPrefix,
+  locale,
+  messages,
+  onChange,
+  onRevertAmbientField,
+  updates,
+  historyRequirements,
+}: {
+  caseId: string
+  fieldProvenance?: Record<string, AmbientFieldProvenance> | undefined
+  flashingField?: AmbientClinicalDocumentFieldKey | null | undefined
   historyRequirements: ClinicalHistoryRequirements | undefined
   content: ClinicalDocumentContent
   disabled: boolean
   idPrefix: string
+  locale: WorkspaceLocale
   messages: ReturnType<typeof getWorkspaceMessages>
   onChange: (document: ClinicalDocumentContent) => void
+  onRevertAmbientField?: ((field: AmbientClinicalDocumentFieldKey, previousValue: string, updatedAt?: string) => void) | undefined
   updates: ClinicalDocumentUpdates | undefined
 }): React.JSX.Element {
+  const zh = locale === 'zh-CN'
   const leadingFields: EditorFieldSpec[] = [
     { field: 'chiefComplaint', label: messages.chiefComplaint, maxLength: 1_000, multiline: false, fullSpan: true },
     { field: 'historyOfPresentIllness', label: messages.historyOfPresentIllness, maxLength: 5_000, multiline: true },
@@ -614,8 +652,20 @@ function ClinicalRecordEditor({ content, disabled, idPrefix, messages, onChange,
     const optional = field === 'familyHistory' || field === 'allergyHistory'
       || reproductiveHistory && !isReproductiveHistoryRequired(historyRequirements, field)
     const trailing = field === 'obstetricHistory' ? collapseAction : null
+    const prov = fieldProvenance?.[field]
+    const activeProv = !disabled && prov !== undefined && prov.status === 'active' ? prov : undefined
+    const isFlashing = flashingField === field
     return (
-      <Field key={field} data-clinical-document-field={field} className={cn('flex flex-col gap-1.5', fullSpan && 'col-span-full')}>
+      <Field
+        key={field}
+        data-ambient-field-highlighted={isFlashing ? 'true' : undefined}
+        data-clinical-document-field={field}
+        className={cn(
+          'flex flex-col gap-1.5',
+          fullSpan && 'col-span-full',
+          isFlashing && '-m-1.5 rounded-md bg-info/5 p-1.5 ring-2 ring-info/70 transition-all',
+        )}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2 in-data-[agent-draft-source]:pe-14">
           <ClinicalFieldLabel
             htmlFor={id}
@@ -623,8 +673,62 @@ function ClinicalRecordEditor({ content, disabled, idPrefix, messages, onChange,
             muted={reproductiveHistory && historyRequirements?.showByDefault === false}
             required={!optional}
           />
-          {updates?.fields[field] !== undefined || trailing != null ? (
-            <div className="flex items-center gap-1.5">
+          {updates?.fields[field] !== undefined || activeProv !== undefined || trailing != null ? (
+            <div className="flex flex-wrap items-center gap-1">
+              {activeProv !== undefined ? (
+                <div
+                  className="inline-flex items-center gap-0.5 rounded-full border border-info/30 bg-info/10 px-1 py-0.5"
+                  data-testid={`emr-provenance-bar-${field}`}
+                >
+                  <Button
+                    className="h-5 gap-1 rounded-full px-1.5 text-[11px] font-medium text-info hover:bg-info/15 hover:text-info"
+                    data-testid={`emr-provenance-locate-${field}`}
+                    onClick={() => useConsultationAmbientStore.getState().requestLocateTurn(caseId, activeProv.sourceTurnId)}
+                    size="xs"
+                    title={zh ? `定位至第 ${activeProv.roundNumber} 轮患者原话` : `Jump to patient round #${activeProv.roundNumber}`}
+                    type="button"
+                    variant="ghost"
+                  >
+                    <SparklesIcon aria-hidden="true" className="size-3" />
+                    <span>
+                      {zh
+                        ? `第 ${activeProv.roundNumber} 轮 · 定位原话`
+                        : `Round ${activeProv.roundNumber} · Source`}
+                    </span>
+                  </Button>
+                  <Button
+                    aria-label={zh ? `确认保留「${label}」自动记录` : `Accept auto-recorded ${label}`}
+                    className="size-5 rounded-full p-0 text-success hover:bg-success/15 hover:text-success"
+                    data-testid={`emr-provenance-accept-${field}`}
+                    onClick={() => useConsultationAmbientStore.getState().requestResolveProvenance(caseId, field, 'accept', undefined, activeProv.updatedAt)}
+                    size="xs"
+                    title={zh ? '确认保留' : 'Accept'}
+                    type="button"
+                    variant="ghost"
+                  >
+                    <CheckIcon aria-hidden="true" className="size-3" />
+                  </Button>
+                  <Button
+                    aria-label={zh ? `撤回「${label}」自动记录` : `Revert auto-recorded ${label}`}
+                    className="h-5 gap-0.5 rounded-full px-1.5 text-[11px] text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                    data-testid={`emr-provenance-revert-${field}`}
+                    onClick={() => {
+                      if (onRevertAmbientField !== undefined) {
+                        onRevertAmbientField(field, activeProv.previousValue, activeProv.updatedAt)
+                      } else {
+                        useConsultationAmbientStore.getState().requestResolveProvenance(caseId, field, 'revert', activeProv.previousValue, activeProv.updatedAt)
+                      }
+                    }}
+                    size="xs"
+                    title={zh ? '撤回为自动记录前内容' : 'Revert to previous content'}
+                    type="button"
+                    variant="ghost"
+                  >
+                    <Undo2Icon aria-hidden="true" className="size-3" />
+                    <span>{zh ? '撤回' : 'Revert'}</span>
+                  </Button>
+                </div>
+              ) : null}
               {updates?.fields[field] === undefined ? null : <span className="clinical-document-update-label" role="status">{messages.clinicalDocumentFieldUpdated}</span>}
               {trailing}
             </div>

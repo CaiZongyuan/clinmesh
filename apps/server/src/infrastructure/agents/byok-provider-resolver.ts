@@ -24,11 +24,14 @@ import * as openaiCodexResponsesApi from '@earendil-works/pi-ai/api/openai-codex
 import * as openaiCompletionsApi from '@earendil-works/pi-ai/api/openai-completions'
 import * as openaiResponsesApi from '@earendil-works/pi-ai/api/openai-responses'
 import {
+  ambientTriggerMetaSchema,
   LLM_RUNTIME_HEADERS,
   llmModeSchema,
   llmProviderKindSchema,
   llmReasoningEffortSchema,
   llmThinkingModeSchema,
+  type AmbientClinicalDocumentFieldKey,
+  type AmbientSuggestedAction,
   type LlmAgentRole,
   type LlmCatalogApi,
   type LlmMode,
@@ -415,6 +418,159 @@ function defaultMockAssistantMessage(
   }
 
   const hasToolResult = hasToolResultInLatestTurn(context)
+
+  if (userText.startsWith('<!--CLINMESH_AMBIENT_EVENT:')) {
+    const endIdx = userText.indexOf('-->', '<!--CLINMESH_AMBIENT_EVENT:'.length)
+    const metaParsed = endIdx > 0
+      ? ambientTriggerMetaSchema.safeParse((() => {
+          try {
+            return JSON.parse(userText.slice('<!--CLINMESH_AMBIENT_EVENT:'.length, endIdx)) as unknown
+          } catch {
+            return null
+          }
+        })())
+      : null
+    if (metaParsed?.success) {
+      const meta = metaParsed.data
+      const body = userText.slice(endIdx + 3)
+      const isLocked = body.includes('首版病历已签署')
+      let latestPatientText = meta.previewText
+      let sourceTurnId = `turn-seq-${meta.turnSequenceTo}`
+      let sourceTurnSequence = meta.turnSequenceTo
+      for (const match of body.matchAll(/\[seq=(\d+)\s+id=([^\]]+)\]\s+患者\([^)]*\):\s*(.+)/g)) {
+        sourceTurnSequence = Number(match[1]) || meta.turnSequenceTo
+        sourceTurnId = match[2] ?? sourceTurnId
+        latestPatientText = match[3] ?? latestPatientText
+      }
+
+      if (!hasToolResult) {
+        const patch: Partial<Record<AmbientClinicalDocumentFieldKey, string>> = {}
+        if (!isLocked) {
+          if (/过敏|皮疹|青霉素|头孢/.test(latestPatientText)) {
+            patch.allergyHistory = /没|无|否认/.test(latestPatientText)
+              ? `患者自述否认已知药物及食物过敏史（${latestPatientText.slice(0, 60)}）。`
+              : `患者自述过敏史线索：${latestPatientText.slice(0, 120)}。`
+          }
+          if (/父亲|母亲|父母|家族|遗传|支架|早发/.test(latestPatientText)) {
+            patch.familyHistory = `患者自述家族史：${latestPatientText.slice(0, 140)}。`
+          }
+          if (/头晕|头痛|发热|发烧|咳嗽|腹痛|恶心|呕吐|乏力|黑矇|眼前发黑|胸痛|胸闷|闷痛|放射|冷汗|压榨|发紧|胸骨|气短|心悸|昨天|今天|天了|小时|分钟|持续|不舒服|明显|加重/.test(latestPatientText)) {
+            patch.historyOfPresentIllness = `问诊补充（第 ${meta.roundNumber} 轮）：${latestPatientText.slice(0, 180)}。`
+          }
+          if (/阿司匹林|氨氯地平|二甲双胍|他汀|胰岛素|平时.*吃|没.*吃药|用药|高血压|糖尿病/.test(latestPatientText)) {
+            patch.priorMedicalHistory = `问诊补充既往用药与病史：${latestPatientText.slice(0, 160)}。`
+          }
+          if (Object.keys(patch).length === 0) {
+            patch.historyOfPresentIllness = `问诊补充（第 ${meta.roundNumber} 轮）：患者自述“${latestPatientText.slice(0, 140)}”。`
+          }
+          if (body.includes('评估(assessment): 【未填】')) {
+            patch.assessment = '结合主诉与最新问诊补充，待完善鉴别诊断与必要客观检查。'
+          }
+        }
+
+        const suggestions: AmbientSuggestedAction[] = []
+        if (body.includes('过敏史(allergyHistory): 【未填】') && !patch.allergyHistory) {
+          suggestions.push({
+            id: `ask-allergy-r${meta.roundNumber}`,
+            kind: 'ask-patient',
+            label: '追问药物过敏史',
+            question: '您平时对青霉素、头孢、造影剂或其他药物、食物有过敏史吗？',
+            reason: '处方与造影检查前需核实过敏史。',
+          })
+        } else if (body.includes('家族史(familyHistory): 【未填】') && !patch.familyHistory) {
+          suggestions.push({
+            id: `ask-family-r${meta.roundNumber}`,
+            kind: 'ask-patient',
+            label: '追问早发心血管家族史',
+            question: '您父母或兄弟姐妹有没有早发冠心病、心梗、高血压或高血脂病史？',
+            reason: '有助于早发冠心病与血脂异常分层。',
+          })
+        } else {
+          suggestions.push({
+            id: `ask-followup-r${meta.roundNumber}`,
+            kind: 'ask-patient',
+            label: '追问诱因与诊前用药',
+            question: '症状在活动后是否加重、休息后能否缓解？今天来院前有没有自行服药？',
+            reason: '补充现病史诱因及诊前用药核对。',
+          })
+        }
+
+        const firstField = Object.keys(patch)[0] as AmbientClinicalDocumentFieldKey | undefined
+        suggestions.push(
+          {
+            id: `act-draft-plan-r${meta.roundNumber}`,
+            kind: 'assistant-action',
+            label: '起草诊断并列出优先检查',
+            prompt: '请结合当前问诊记录、分诊体征与活跃专病包，帮我起草初步门诊诊断草稿并列出下一步优先检查项目（高危提交待我确认）。',
+            requiresConfirmationHint: true,
+          },
+          {
+            id: `inspect-record-r${meta.roundNumber}`,
+            kind: 'inspect-record',
+            label: '查看病历更新',
+            target: 'record',
+            ...(firstField ? { field: firstField } : {}),
+          },
+        )
+
+        const parts = [
+          fauxThinking(`正在根据第 ${meta.roundNumber} 轮新增问诊对话增量更新病历草稿并生成下一步临床建议。`),
+          ...(Object.keys(patch).length > 0
+            ? [fauxToolCall('macro_clinical_document_patch_draft', {
+                patch,
+                sourceTurnId,
+                sourceTurnSequence,
+                roundNumber: meta.roundNumber,
+              })]
+            : []),
+          fauxToolCall('emit_clinical_suggestions', {
+            suggestions: JSON.parse(JSON.stringify(suggestions)),
+          }),
+        ]
+        return fauxAssistantMessage(parts, { stopReason: 'toolUse' })
+      }
+
+      const patchResultMsg = context.messages.findLast(
+        m => m.role === 'toolResult' && m.toolName === 'macro_clinical_document_patch_draft',
+      )
+      const patchResultText = patchResultMsg?.role === 'toolResult'
+        ? patchResultMsg.content
+            .filter((c): c is { type: 'text'; text: string } => c.type === 'text')
+            .map(c => c.text)
+            .join('\n')
+        : ''
+      let appliedLabels: string[] = []
+      let skippedLabels: string[] = []
+      try {
+        const parsedRes = JSON.parse(patchResultText) as {
+          appliedLabelsZh?: string[]
+          skippedHumanEditedFields?: string[]
+        }
+        appliedLabels = Array.isArray(parsedRes.appliedLabelsZh) ? parsedRes.appliedLabelsZh : []
+        skippedLabels = Array.isArray(parsedRes.skippedHumanEditedFields) ? parsedRes.skippedHumanEditedFields : []
+      } catch {
+        // fallback below
+      }
+      const lines: string[] = isLocked
+        ? [
+            `已同步第 ${meta.roundNumber} 轮问诊（首版病历已签署，保持原正文不变）。`,
+            `- **患者最新要点**：${latestPatientText.slice(0, 100)}`,
+          ]
+        : [
+            appliedLabels.length > 0
+              ? `已自动同步第 ${meta.roundNumber} 轮问诊，增量更新病历 **${appliedLabels.length} 项**（${appliedLabels.join('、')}）。`
+              : `已同步第 ${meta.roundNumber} 轮问诊，当前病历字段无需覆写。`,
+            ...(skippedLabels.length > 0
+              ? [`- **医生手改已保护**：跳过 ${skippedLabels.join('、')}，未覆盖您的手工编辑。`]
+              : []),
+            '- 可在左侧病历核对、定位原话或一键撤回，也可直接点击下方推荐动作继续诊疗。',
+          ]
+      return fauxAssistantMessage([
+        fauxThinking('已完成增量病历草稿同步与推荐动作生成。'),
+        fauxText(lines.join('\n')),
+      ])
+    }
+  }
   const systemTools = context.messages
     .flatMap(m => (m.role === 'system' && m.toolsAdded ? m.toolsAdded : []))
     .map(t => t.name)

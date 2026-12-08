@@ -30,6 +30,8 @@ const STATIC_TOOL_LABELS: Readonly<Record<string, BilingualLabel>> = {
   macro_search_clinical_catalog: { zh: '检索医院诊断/药品/检查目录', en: 'Search clinical catalogs' },
   macro_outpatient_write_preflight: { zh: '核验门诊开立前置条件', en: 'Run outpatient write preflight' },
   macro_safety_completion_audit: { zh: '执行完诊与质控安全审计', en: 'Run safety & completion audit' },
+  macro_clinical_document_patch_draft: { zh: '增量更新门诊病历草稿', en: 'Patch outpatient medical record draft' },
+  emit_clinical_suggestions: { zh: '生成下一步临床推荐', en: 'Emit next-step clinical suggestions' },
   batch_confirm_clinical_orders: {
     zh: '批量确认高危临床提交',
     en: 'Batch confirm clinical orders',

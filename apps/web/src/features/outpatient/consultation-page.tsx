@@ -1,7 +1,12 @@
+import {
+  ambientClinicalDocumentFieldKeySchema,
+  type AmbientClinicalDocumentFieldKey,
+} from '@clinmesh/contracts/agent-sessions'
 import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Bubble, BubbleContent } from '@clinmesh/ui/components/bubble'
 import { Button } from '@clinmesh/ui/components/button'
+import { cn } from '@clinmesh/ui/lib/utils'
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@clinmesh/ui/components/empty'
 import { Field, FieldGroup, FieldLabel } from '@clinmesh/ui/components/field'
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupText, InputGroupTextarea } from '@clinmesh/ui/components/input-group'
@@ -26,6 +31,17 @@ import { useVoiceSettings } from '../voice/index.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { formatClinicalTime } from '../../shell/clinical-date-time.ts'
+import {
+  useCaseAmbientState,
+  useConsultationAmbientStore,
+} from '../../shell/consultation-ambient-store.ts'
+
+function ambientFieldLabel(
+  field: AmbientClinicalDocumentFieldKey,
+  messages: ReturnType<typeof getWorkspaceMessages>,
+): string {
+  return messages[field]
+}
 
 export interface ConsultationPageAction {
   error: Error | null
@@ -102,6 +118,8 @@ export function ConsultationPage({
   }
   const voiceSettings = useVoiceSettings()
   const { config: voiceConfig } = useVoiceConfig()
+  const { fieldProvenance } = useCaseAmbientState(caseId)
+  const flashingTurnId = useConsultationAmbientStore(state => state.flashingTurnByCaseId[caseId] ?? null)
   const speech = useSpeechPlayback({
     ttsProvider: voiceConfig.ttsProvider,
     locale,
@@ -182,6 +200,13 @@ export function ConsultationPage({
                 </MessageScrollerItem>
               ) : consultation.turns.map((turn, index) => {
                 const isThisTurnSpeaking = speech.speakingId === turn.id
+                const isHighlighted = flashingTurnId === turn.id
+                const linkedFields: AmbientClinicalDocumentFieldKey[] = turn.speaker === 'patient' && turn.kind === 'text' && fieldProvenance !== undefined
+                  ? ambientClinicalDocumentFieldKeySchema.options.filter(fieldKey => {
+                      const prov = fieldProvenance[fieldKey]
+                      return prov !== undefined && prov.status === 'active' && prov.sourceTurnId === turn.id
+                    })
+                  : []
                 return (
                   <MessageScrollerItem key={turn.id} messageId={turn.id}>
                     <Message align={turn.speaker === 'doctor' ? 'end' : 'start'}>
@@ -213,7 +238,13 @@ export function ConsultationPage({
                             </Button>
                           ) : null}
                         </MessageHeader>
-                        <Bubble data-agent-consultation-message={turn.kind === 'text' ? turn.id : undefined} align={turn.speaker === 'doctor' ? 'end' : 'start'} variant={turn.speaker === 'doctor' ? 'default' : 'muted'}>
+                        <Bubble
+                          align={turn.speaker === 'doctor' ? 'end' : 'start'}
+                          className={cn(isHighlighted && 'rounded-xl ring-2 ring-info/80 ring-offset-1 transition-shadow')}
+                          data-agent-consultation-message={turn.kind === 'text' ? turn.id : undefined}
+                          data-ambient-turn-highlighted={isHighlighted ? 'true' : undefined}
+                          variant={turn.speaker === 'doctor' ? 'default' : 'muted'}
+                        >
                           <BubbleContent>
                             <p className="whitespace-pre-wrap">{turn.messageText}</p>
                             {turn.kind === 'report-card' ? (
@@ -223,6 +254,27 @@ export function ConsultationPage({
                             ) : null}
                           </BubbleContent>
                         </Bubble>
+                        {linkedFields.length > 0 ? (
+                          <div className="mt-1 flex flex-wrap items-center gap-1">
+                            {linkedFields.map(fieldKey => (
+                              <Button
+                                className="h-5 gap-1 rounded-full border border-info/30 bg-info/10 px-2 text-[11px] font-medium text-info hover:bg-info/15 hover:text-info"
+                                data-testid={`consultation-turn-written-field-${fieldKey}`}
+                                key={fieldKey}
+                                onClick={() => useConsultationAmbientStore.getState().requestLocateTarget(caseId, 'record', fieldKey)}
+                                size="xs"
+                                type="button"
+                                variant="ghost"
+                              >
+                                <span>
+                                  {locale === 'zh-CN'
+                                    ? `← 已写入 ${ambientFieldLabel(fieldKey, messages)}`
+                                    : `← Written to ${ambientFieldLabel(fieldKey, messages)}`}
+                                </span>
+                              </Button>
+                            ))}
+                          </div>
+                        ) : null}
                       </MessageContent>
                     </Message>
                   </MessageScrollerItem>

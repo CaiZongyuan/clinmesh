@@ -14,12 +14,16 @@ import type {
   ResolveAgentApprovalRequest,
   ResolveAgentDevReflectionRequest,
   ResolveAgentDevReflectionResponse,
+  ResolveAmbientFieldProvenanceRequest,
+  ResolveAmbientFieldProvenanceResponse,
   SearchAgentSessionsResponse,
   SendAgentMessageRequest,
   SessionContextResponse,
   SideChatRequest,
   SideChatResponse,
   SubmitAgentUiBridgeResultRequest,
+  TriggerAmbientConsultationRequest,
+  TriggerAmbientConsultationResponse,
   UpdateAgentDevReflectionSettingsRequest,
   UpdateClinicianMemoryRequest,
   AgentSessionDetail,
@@ -586,6 +590,18 @@ export interface AgentSessionsRouterPort {
   updateClinicianSession(actor: AgentSessionActor, sessionId: string, body: RenameAgentSessionRequest): Promise<AgentSessionSummary>
   deleteClinicianSession(actor: AgentSessionActor, sessionId: string): Promise<void>
   sendClinicianMessage(actor: AgentSessionActor, sessionId: string, body: SendAgentMessageRequest, headers: Headers): Promise<AgentSessionDetail>
+  triggerAmbientConsultationEvent(
+    actor: AgentSessionActor,
+    sessionId: string,
+    body: TriggerAmbientConsultationRequest,
+    headers: Headers,
+  ): Promise<TriggerAmbientConsultationResponse>
+  resolveAmbientFieldProvenance(
+    actor: AgentSessionActor,
+    sessionId: string,
+    body: ResolveAmbientFieldProvenanceRequest,
+    headers: Headers,
+  ): Promise<ResolveAmbientFieldProvenanceResponse>
   recallQueuedClinicianInput(actor: AgentSessionActor, sessionId: string, submissionId: number): Promise<unknown>
   compactClinicianSession(actor: AgentSessionActor, sessionId: string, body: CompactAgentSessionRequest, headers: Headers): Promise<AgentSessionDetail>
   resetClinicianSession(actor: AgentSessionActor, sessionId: string, body: ResetAgentSessionRequest): Promise<AgentSessionDetail>

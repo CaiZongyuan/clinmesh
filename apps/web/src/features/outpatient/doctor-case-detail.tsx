@@ -1,6 +1,7 @@
 import { ExaminationPage } from './examination-page.tsx'
 import { resolveOutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 import { doctorCaseSectionSchema, type DoctorCaseSection } from '@clinmesh/contracts/agent'
+import type { AmbientClinicalDocumentFieldKey } from '@clinmesh/contracts/agent-sessions'
 import type { MedicationRoute } from '@clinmesh/contracts/medication-safety'
 import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
 import {
@@ -47,6 +48,10 @@ import { type ConsultationPageAction } from './consultation-page.tsx'
 import { DiagnosisPage, type DiagnosisPageActions } from './diagnosis-page.tsx'
 import { FloatingConsultationWidget } from './floating-consultation-widget.tsx'
 import { useFloatingConsultationStore } from './floating-consultation-store.ts'
+import {
+  scheduleTransientDomHighlight,
+  useConsultationAmbientStore,
+} from '../../shell/consultation-ambient-store.ts'
 import { doctorCaseStatusLabel } from './doctor-case-status.ts'
 import { caseDetailSectionByCompletionTarget, caseInvestigationRequests, encounterCompletionTargetElementIds, ErrorAlert, usesStructuredClinicalDocument, type DoctorAgentDraftHydrationRevisions, type InvestigationCategory, type InvestigationView } from './doctor-case-support.tsx'
 import { DoctorDraftScope, DoctorDraftField as Field } from './doctor-draft-fields.tsx'
@@ -96,6 +101,7 @@ export function CaseDetail({
   locale,
   messages,
   onClinicalDocumentChange,
+  onRevertAmbientField,
   onIssueOrder,
   onIndicationChange,
   onCorrectionNavigationHandled,
@@ -155,6 +161,7 @@ export function CaseDetail({
   locale: WorkspaceLocale
   messages: ReturnType<typeof getWorkspaceMessages>
   onClinicalDocumentChange: (document: ClinicalDocumentContent) => void
+  onRevertAmbientField?: ((field: AmbientClinicalDocumentFieldKey, previousValue: string, updatedAt?: string) => void) | undefined
   onIssueOrder: () => void
   onIndicationChange: (value: string) => void
   onCorrectionNavigationHandled: () => void
@@ -234,6 +241,33 @@ export function CaseDetail({
     target: EncounterCompletionTarget
   }>()
   const detailRoot = useRef<HTMLDivElement>(null)
+  const flashFieldTimerRef = useRef<number | null>(null)
+  const locateTargetRequest = useConsultationAmbientStore(state => state.locateTargetRequest)
+  useEffect(() => {
+    if (locateTargetRequest === null || locateTargetRequest.caseId !== detail.caseId) return
+    useConsultationAmbientStore.getState().clearLocateTargetRequest(locateTargetRequest.nonce)
+    const targetSection: DoctorCaseSection = locateTargetRequest.target === 'guidelines'
+      ? 'record'
+      : locateTargetRequest.target
+    setActiveSection(targetSection)
+    const targetField = locateTargetRequest.field
+    if (targetField !== undefined) {
+      scheduleTransientDomHighlight({
+        timerRef: flashFieldTimerRef,
+        setActive: () => useConsultationAmbientStore.getState().setFlashingField(detail.caseId, targetField),
+        clearActive: () => useConsultationAmbientStore.getState().setFlashingField(detail.caseId, null),
+        resolveElement: () => detailRoot.current?.querySelector<HTMLElement>(
+          `[data-clinical-document-field="${targetField}"]`,
+        ),
+      })
+    }
+  }, [detail.caseId, locateTargetRequest, setActiveSection])
+  useEffect(() => () => {
+    if (flashFieldTimerRef.current !== null) {
+      window.clearTimeout(flashFieldTimerRef.current)
+      flashFieldTimerRef.current = null
+    }
+  }, [])
   const correctionNavigationKey = useRef<string | undefined>(undefined)
   const navigateInvestigationTarget = useCallback((target: EncounterCompletionTarget): void => {
     if (target === 'laboratory' || target === 'imaging' || target === 'pathology' || target === 'examination') {
@@ -564,6 +598,7 @@ export function CaseDetail({
                     locale={locale}
                     messages={messages}
                     onDocumentChange={onClinicalDocumentChange}
+                    onRevertAmbientField={onRevertAmbientField}
                     workingDocument={workingClinicalDocument}
                   />
                 )}

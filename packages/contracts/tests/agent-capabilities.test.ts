@@ -74,8 +74,10 @@ const AUTONOMOUS_NON_DRAFT_WRITE_ALLOWLIST: Readonly<Record<string, readonly str
 const KNOWN_NON_CATALOG_AGENT_TOOLS = new Set([
   'batch_confirm_clinical_orders',
   'codemode',
+  'emit_clinical_suggestions',
   'list_agent_capabilities',
   'macro_clinical_briefing',
+  'macro_clinical_document_patch_draft',
   'macro_consultation_ask',
   'macro_outpatient_write_preflight',
   'macro_safety_completion_audit',

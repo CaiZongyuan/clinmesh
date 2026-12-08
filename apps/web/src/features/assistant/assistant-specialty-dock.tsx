@@ -18,7 +18,7 @@ import {
   CircleAlertIcon,
   StethoscopeIcon,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { ActiveEncounterContext } from '../../shell/active-encounter-context.tsx'
 import {
   getClinicalScores,
@@ -168,15 +168,23 @@ function factRowClasses(tone: AssistantSpecialtyFactRow['tone']): string {
 
 export function AssistantSpecialtyDock({
   context,
+  openGuidelineNonce = 0,
   zh,
 }: {
   context: AssistantSpecialtyContextData
+  openGuidelineNonce?: number | undefined
   zh: boolean
 }): React.JSX.Element | null {
   const expanded = useSpaceNavigationStore(s => s.specialtyDockExpanded)
   const setExpanded = useSpaceNavigationStore(s => s.setSpecialtyDockExpanded)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (openGuidelineNonce > 0 && context.enabled) {
+      setDrawerOpen(true)
+    }
+  }, [context.enabled, openGuidelineNonce])
 
   if (!context.enabled) return null
 
