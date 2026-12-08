@@ -1047,48 +1047,53 @@ export class DataGovernanceService implements DataGovernancePort {
       )
     }
 
-    return this.#commands.execute({
-      context: actor,
-      contextRequirement: 'current',
-      dataSchema: deploymentPolicyResponseSchema,
-      expectedVersions: {},
-      idempotencyScope: 'workspace',
-      idempotencyKey,
-      input,
-      operation: 'admin.deployment-policy.update',
-    }, (tx) => {
-      const currentDesired = this.#adapter.assemblyStore.read() ?? this.#activeBootProfile
-      const previousPolicy = this.#deploymentPolicy.getPolicy()
-      const hadExistingFile = this.#adapter.assemblyStore.exists()
-      const previousDiskProfile = hadExistingFile ? currentDesired : undefined
-      const nowIso = this.#now().toISOString()
+    let wroteProfile = false
+    let hadExistingFile = false
+    let previousDiskProfile: RuntimeAssemblyProfile | undefined
 
-      const mergedPolicy: DeploymentPolicy = resolveDeploymentPolicy(
-        {
-          externalLlm: input.externalLlm ?? previousPolicy.externalLlm,
-          cloudAndBrowserVoice: input.cloudAndBrowserVoice ?? previousPolicy.cloudAndBrowserVoice,
-          remoteDistribution: input.remoteDistribution ?? previousPolicy.remoteDistribution,
-          localFileExport: input.localFileExport ?? previousPolicy.localFileExport,
-          localFileExportAllowedRoles: input.localFileExportAllowedRoles ?? previousPolicy.localFileExportAllowedRoles,
-          pluginWriteBusinessDb: input.pluginWriteBusinessDb ?? previousPolicy.pluginWriteBusinessDb,
-          byokModelKeys: input.byokModelKeys ?? previousPolicy.byokModelKeys,
-          localCliCredentials: input.localCliCredentials ?? previousPolicy.localCliCredentials,
-          externalAgentGrants: input.externalAgentGrants ?? previousPolicy.externalAgentGrants,
-        },
-        this.#activeBootProfile.worldMode,
-        { isDevelopmentMode: this.#deploymentPolicy.isDevelopmentMode },
-      )
+    try {
+      return this.#commands.execute({
+        context: actor,
+        contextRequirement: 'current',
+        dataSchema: deploymentPolicyResponseSchema,
+        expectedVersions: {},
+        idempotencyScope: 'workspace',
+        idempotencyKey,
+        input,
+        operation: 'admin.deployment-policy.update',
+      }, (tx) => {
+        const currentDesired = this.#adapter.assemblyStore.read() ?? this.#activeBootProfile
+        const previousPolicy = this.#deploymentPolicy.getPolicy()
+        hadExistingFile = this.#adapter.assemblyStore.exists()
+        previousDiskProfile = hadExistingFile ? currentDesired : undefined
+        const nowIso = this.#now().toISOString()
 
-      const nextProfile: RuntimeAssemblyProfile = {
-        ...currentDesired,
-        schemaVersion: 2,
-        worldMode: this.#activeBootProfile.worldMode,
-        deploymentPolicy: mergedPolicy,
-        updatedAt: nowIso,
-      }
+        const mergedPolicy: DeploymentPolicy = resolveDeploymentPolicy(
+          {
+            externalLlm: input.externalLlm ?? previousPolicy.externalLlm,
+            cloudAndBrowserVoice: input.cloudAndBrowserVoice ?? previousPolicy.cloudAndBrowserVoice,
+            remoteDistribution: input.remoteDistribution ?? previousPolicy.remoteDistribution,
+            localFileExport: input.localFileExport ?? previousPolicy.localFileExport,
+            localFileExportAllowedRoles: input.localFileExportAllowedRoles ?? previousPolicy.localFileExportAllowedRoles,
+            pluginWriteBusinessDb: input.pluginWriteBusinessDb ?? previousPolicy.pluginWriteBusinessDb,
+            byokModelKeys: input.byokModelKeys ?? previousPolicy.byokModelKeys,
+            localCliCredentials: input.localCliCredentials ?? previousPolicy.localCliCredentials,
+            externalAgentGrants: input.externalAgentGrants ?? previousPolicy.externalAgentGrants,
+          },
+          this.#activeBootProfile.worldMode,
+          { isDevelopmentMode: this.#deploymentPolicy.isDevelopmentMode },
+        )
 
-      try {
+        const nextProfile: RuntimeAssemblyProfile = {
+          ...currentDesired,
+          schemaVersion: 2,
+          worldMode: this.#activeBootProfile.worldMode,
+          deploymentPolicy: mergedPolicy,
+          updatedAt: nowIso,
+        }
+
         const saved = this.#adapter.assemblyStore.write(nextProfile)
+        wroteProfile = true
         tx.onCommit(() => {
           this.#activeBootProfile = {
             ...this.#activeBootProfile,
@@ -1110,17 +1115,21 @@ export class DataGovernanceService implements DataGovernancePort {
             versionId: saved.updatedAt,
           }],
         }
-      } catch (error) {
-        if (previousDiskProfile !== undefined) {
-          try {
+      })
+    } catch (error) {
+      if (wroteProfile) {
+        try {
+          if (previousDiskProfile !== undefined) {
             this.#adapter.assemblyStore.write(previousDiskProfile)
-          } catch {
-            // Preserve original error.
+          } else if (!hadExistingFile) {
+            this.#adapter.assemblyStore.removeIfExists()
           }
+        } catch {
+          // Preserve original error.
         }
-        throw error
       }
-    })
+      throw error
+    }
   }
 
   updateAssemblyProfile(actorId: string, input: AssemblyProfileUpdateRequest): AssemblyProfileUpdateResult {

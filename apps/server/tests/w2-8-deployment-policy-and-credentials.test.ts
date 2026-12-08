@@ -32,6 +32,10 @@ import {
   updateDeploymentPolicyResponseSchema,
   type DeploymentPolicy,
 } from '../src/kernel/index.ts'
+import {
+  ClinMeshProviderRegistry,
+  classifyLlmError,
+} from '../src/infrastructure/agents/byok-provider-resolver.ts'
 import { IDENTITY_PORT, type IdentityPort } from '../src/modules/identity/index.ts'
 import { createVoiceModule } from '../src/modules/voice/index.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
@@ -897,6 +901,219 @@ describe('W2-8 deployment policy, encrypted credential store, master key rotatio
       expect(voiceCredentialDeleteResponseSchema.parse(await deleteVoiceResp.json())).toEqual({
         deleted: true,
       })
+    } finally {
+      await runtime.close()
+    }
+  })
+
+  it('rechecks deployment policy before each upstream LLM dispatch (BYOK, external LLM, and local CLI) even after a turn is already bound', async () => {
+    const policy = new DeploymentPolicyService({
+      worldMode: 'sandbox',
+      isDevelopmentMode: true,
+    })
+
+    const fakeHome = makeTempDir('clinmesh-w2-8-midturn-home-')
+    mkdirSync(join(fakeHome, '.pi', 'agent'), { recursive: true })
+    writeFileSync(
+      join(fakeHome, '.pi', 'agent', 'models.json'),
+      JSON.stringify({
+        providers: {
+          'local-pi': {
+            name: 'Local Pi',
+            baseUrl: 'https://api.openai.com/v1',
+            api: 'openai-completions',
+            apiKey: 'sk-local-midturn-test-1234',
+            models: [{ id: 'gpt-4.1-mini', name: 'Local Pi Mini', reasoning: false, contextWindow: 128_000, maxTokens: 4_096 }],
+          },
+        },
+      }),
+      'utf8',
+    )
+
+    let upstreamFetchCalls = 0
+    const forbiddenFetch: typeof fetch = async () => {
+      upstreamFetchCalls += 1
+      throw new Error('Upstream fetch must not be invoked after deployment policy revocation')
+    }
+
+    const providers = new ClinMeshProviderRegistry({
+      deploymentPolicy: policy,
+      localProviders: {
+        enabled: true,
+        homeDir: fakeHome,
+        env: {},
+      },
+    })
+
+    try {
+      const byokConfig = providers.resolveTurnConfig('assistant', {
+        'x-clinmesh-llm-provider': 'openai-compatible',
+        'x-clinmesh-llm-base-url': 'https://api.openai.com/v1',
+        'x-clinmesh-llm-model': 'gpt-4.1-mini',
+        'x-clinmesh-llm-api-key': 'sk-byok-midturn-key-1234',
+      })
+      expect(byokConfig).not.toBeNull()
+      providers.bindTurn('session-byok', byokConfig!)
+
+      const localConfig = providers.resolveTurnConfig('assistant', {
+        'x-clinmesh-llm-mode': 'local',
+        'x-clinmesh-llm-local-provider': 'pi:local-pi',
+        'x-clinmesh-llm-model': 'gpt-4.1-mini',
+      })
+      expect(localConfig).not.toBeNull()
+      providers.bindTurn('session-local', localConfig!)
+
+      const readTerminalError = async (sessionId: string, config: NonNullable<typeof byokConfig>): Promise<string> => {
+        const model = {
+          id: config.modelId,
+          name: config.modelId,
+          api: 'openai-completions' as const,
+          provider: config.internalProviderId,
+          baseUrl: config.baseUrl ?? 'https://api.openai.com/v1',
+          reasoning: false,
+          input: ['text' as const],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 128_000,
+          maxTokens: 4_096,
+        }
+        const stream = providers.models.streamSimple(
+          model,
+          {
+            messages: [{ role: 'user', content: 'next tool step', timestamp: Date.now() }],
+          },
+          { sessionId, fetch: forbiddenFetch },
+        )
+        let errorMessage = ''
+        for await (const event of stream) {
+          if (event.type === 'error') {
+            errorMessage = event.error.errorMessage ?? ''
+          }
+        }
+        return errorMessage
+      }
+
+      // 1. Revoke byokModelKeys mid-turn -> BYOK dispatch fails closed without hitting upstream fetch
+      policy.setPolicy({ ...policy.getPolicy(), byokModelKeys: false })
+      const byokRevokedError = await readTerminalError('session-byok', byokConfig!)
+      expect(byokRevokedError).toContain(DEPLOYMENT_POLICY_ERROR_CODE)
+      expect(classifyLlmError(byokRevokedError).code).toBe(DEPLOYMENT_POLICY_ERROR_CODE)
+
+      // 2. Re-enable byokModelKeys but revoke externalLlm -> BYOK external endpoint still blocked
+      policy.setPolicy({ ...policy.getPolicy(), byokModelKeys: true, externalLlm: false })
+      const externalRevokedError = await readTerminalError('session-byok', byokConfig!)
+      expect(externalRevokedError).toContain(DEPLOYMENT_POLICY_ERROR_CODE)
+
+      // 3. Local CLI dispatch fails when externalLlm is false, and also when localCliCredentials is false
+      const localExternalRevokedError = await readTerminalError('session-local', localConfig!)
+      expect(localExternalRevokedError).toContain(DEPLOYMENT_POLICY_ERROR_CODE)
+
+      policy.setPolicy({ ...policy.getPolicy(), externalLlm: true, localCliCredentials: false })
+      const localCredsRevokedError = await readTerminalError('session-local', localConfig!)
+      expect(localCredsRevokedError).toContain(DEPLOYMENT_POLICY_ERROR_CODE)
+
+      expect(upstreamFetchCalls).toBe(0)
+    } finally {
+      await providers.close()
+    }
+  })
+
+  it('restores or removes runtime-assembly.json when enclosing CommandExecutor fails after policy file write', async () => {
+    const dir = makeTempDir('clinmesh-w2-8-policy-rollback-')
+    const dbPath = join(dir, 'clinmesh.sqlite')
+    const assemblyPath = join(dir, 'runtime-assembly.json')
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-32-bytes-minimum-w28-rb',
+      cursorSecret: 'test-cursor-secret-32-bytes-minimum-w28-rb',
+      databasePath: dbPath,
+      databaseSynchronous: 'NORMAL',
+      demoPassword: TEST_PASSWORD,
+      migrationMode: 'apply',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: ['http://localhost'],
+      dataGovernance: {
+        runtimeDataDir: dir,
+        runtimeAssemblyPath: assemblyPath,
+        syncOnBoot: false,
+      },
+    })
+
+    try {
+      const adminCookie = await signIn(runtime.app, 'admin@demo.clinmesh.local')
+
+      // Case 1: No runtime-assembly.json existed beforehand -> post-handler SQLite receipt failure removes newly written file
+      rmSync(assemblyPath, { force: true })
+      expect(existsSync(assemblyPath)).toBe(false)
+      runtime.database.driver.exec(`
+        CREATE TRIGGER test_fail_policy_receipt
+        BEFORE INSERT ON audit_log
+        WHEN NEW.operation = 'admin.deployment-policy.update' AND NEW.outcome = 'success'
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated-audit-commit-failure');
+        END;
+      `)
+
+      const failedFirstResp = await runtime.app.request('/api/his/v1/admin/deployment-policy', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          'idempotency-key': 'rollback-no-prior-file-1',
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({ externalLlm: false }),
+      })
+      expect(failedFirstResp.status).toBe(500)
+      expect(existsSync(assemblyPath)).toBe(false)
+      expect(runtime.dataGovernance.getDeploymentPolicy().policy.externalLlm).toBe(true)
+
+      // Drop trigger, persist a valid baseline policy file, then trigger failure again -> disk restores previous policy
+      runtime.database.driver.exec('DROP TRIGGER test_fail_policy_receipt;')
+      const baselineResp = await runtime.app.request('/api/his/v1/admin/deployment-policy', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          'idempotency-key': 'rollback-baseline-1',
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({ remoteDistribution: false }),
+      })
+      expect(baselineResp.status).toBe(200)
+      expect(existsSync(assemblyPath)).toBe(true)
+      const baselineOnDisk = JSON.parse(readFileSync(assemblyPath, 'utf8')) as {
+        deploymentPolicy: { remoteDistribution: boolean; externalLlm: boolean }
+      }
+      expect(baselineOnDisk.deploymentPolicy.remoteDistribution).toBe(false)
+      expect(baselineOnDisk.deploymentPolicy.externalLlm).toBe(true)
+
+      runtime.database.driver.exec(`
+        CREATE TRIGGER test_fail_policy_receipt
+        BEFORE INSERT ON audit_log
+        WHEN NEW.operation = 'admin.deployment-policy.update' AND NEW.outcome = 'success'
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated-audit-commit-failure-2');
+        END;
+      `)
+      const failedSecondResp = await runtime.app.request('/api/his/v1/admin/deployment-policy', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          'idempotency-key': 'rollback-with-prior-file-1',
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({ externalLlm: false, remoteDistribution: true }),
+      })
+      expect(failedSecondResp.status).toBe(500)
+      const restoredOnDisk = JSON.parse(readFileSync(assemblyPath, 'utf8')) as {
+        deploymentPolicy: { remoteDistribution: boolean; externalLlm: boolean }
+      }
+      expect(restoredOnDisk.deploymentPolicy.remoteDistribution).toBe(false)
+      expect(restoredOnDisk.deploymentPolicy.externalLlm).toBe(true)
+      expect(runtime.dataGovernance.getDeploymentPolicy().policy.remoteDistribution).toBe(false)
+      expect(runtime.dataGovernance.getDeploymentPolicy().policy.externalLlm).toBe(true)
     } finally {
       await runtime.close()
     }

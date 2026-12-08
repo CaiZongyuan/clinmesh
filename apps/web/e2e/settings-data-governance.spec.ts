@@ -10,7 +10,9 @@ test('M6a: Settings Modules & Data Packs (topology guard, save + restart banner,
     if (msg.type() === 'error') consoleErrors.push(msg.text())
   })
 
-  const server = await startBrowserServer(webRoot)
+  const server = await startBrowserServer(webRoot, {
+    extraEnabledModules: ['remote-distribution'],
+  })
 
   try {
     // Register a controlled-deidentified / deidentified-real Case Pack in Data Catalog

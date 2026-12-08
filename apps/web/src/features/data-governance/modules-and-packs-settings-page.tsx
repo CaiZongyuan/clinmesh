@@ -41,6 +41,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ApiClientError,
   resetScenario,
+  runtimeBootedModulesQueryKey,
   sessionQueryKey,
 } from '../../shell/api-client.ts'
 import { getRuntimeCapabilities } from '../../shell/runtime-capabilities.ts'
@@ -606,8 +607,10 @@ export function ModulesAndPacksSettingsPage({
           if (sawRestartCycle || healthPollIntervalMs <= 50) {
             await Promise.all([
               queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.assemblyProfile }),
+              queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.capabilities }),
               queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.packs('all') }),
               queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.catalogAssets }),
+              queryClient.invalidateQueries({ queryKey: runtimeBootedModulesQueryKey }),
               queryClient.invalidateQueries({ queryKey: sessionQueryKey }),
             ])
             if (!pollCancelledRef.current) {

@@ -51,6 +51,7 @@ import {
   type ModelUsageReservationBoundary,
 } from '@clinmesh/contracts/model-usage'
 import {
+  DeploymentPolicyError,
   type ActorContext,
   type DeploymentPolicyGuard,
   type ServerCredentialStorePort,
@@ -331,6 +332,9 @@ export function classifyLlmError(message: string): { code: string; message: stri
     if (lower.includes(controlCode.toLowerCase())) {
       return { code: controlCode, message }
     }
+  }
+  if (lower.includes('deployment_policy_disabled')) {
+    return { code: 'DEPLOYMENT_POLICY_DISABLED', message }
   }
   if (lower.includes('llm_ssrf_blocked')) {
     return { code: 'LLM_SSRF_BLOCKED', message }
@@ -1828,6 +1832,18 @@ export class ClinMeshProviderRegistry {
       }
 
       try {
+        if (binding?.config.isByok === true) {
+          this.#deploymentPolicy?.assertAllowed('byok-model-keys')
+        }
+        this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl: resolvedBaseUrl })
+      } catch (error) {
+        const message = error instanceof DeploymentPolicyError
+          ? `${error.code}: ${error.message}`
+          : `DEPLOYMENT_POLICY_DISABLED: ${error instanceof Error ? error.message : String(error)}`
+        return this.#immediateErrorStream(model, message)
+      }
+
+      try {
         this.#ssrfGuard.assertSafeUrl(resolvedBaseUrl)
       } catch (error) {
         const message = error instanceof ByokSsrfError
@@ -1889,6 +1905,16 @@ export class ClinMeshProviderRegistry {
             ? 'AGENT_AUTH_CONTEXT_EXPIRED: 本地 CLI 模型运行态绑定已过期或因服务重启失效，请重新发送消息或点击“重试”恢复。'
             : 'LLM_PROVIDER_UNCONFIGURED: 本地 CLI 服务商未绑定当前请求，请在模型选择器中重新选择模型。',
         )
+      }
+
+      try {
+        this.#deploymentPolicy?.assertAllowed('local-cli-credentials')
+        this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl: runtime.baseUrl })
+      } catch (error) {
+        const message = error instanceof DeploymentPolicyError
+          ? `${error.code}: ${error.message}`
+          : `DEPLOYMENT_POLICY_DISABLED: ${error instanceof Error ? error.message : String(error)}`
+        return this.#immediateErrorStream(model, message)
       }
 
       const concreteModel = buildDynamicModel(INTERNAL_PROVIDER_IDS.local, model.id, {
