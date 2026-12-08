@@ -2607,6 +2607,50 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       expect(currentAfterNormalCorrection.data.alerts).toHaveLength(0)
     }
 
+    // 2b-ii. Cancelling a critical DiagnosticReport while keeping its critical Observation reference maps to terminal `cancelled`
+    const repToCancel = runtime.fhir.create(primaryScope, {
+      resourceType: 'DiagnosticReport',
+      id: 'rep-crit-cancel',
+      status: 'final',
+      category: [{ coding: [{ code: 'LAB', system: 'http://terminology.hl7.org/CodeSystem/v2-0074' }] }],
+      code: { coding: [{ code: 'BMP', display: '电解质' }], text: '电解质' },
+      subject: { reference: `Patient/${patient.id}` },
+      issued: '2026-12-08T08:40:00.000Z',
+      conclusion: '本报告为 ClinMesh 合成检验结果，仅用于仿真。',
+      result: [{ reference: `Observation/${obsCritV1.id}` }],
+    })
+    runtime.fhir.update(primaryScope, {
+      ...repToCancel,
+      status: 'cancelled',
+      issued: '2026-12-08T08:45:00.000Z',
+    }, '1')
+    const pollAfterCancel = await criticalPort.pollStatusUpdates({ sourceSystem: 'internal-lis', limit: 200 })
+    expect(pollAfterCancel.status).toBe('ready')
+    if (pollAfterCancel.status === 'ready') {
+      const cancelStream = pollAfterCancel.events
+        .filter(e => e.eventKind === 'status')
+        .filter(e => e.entityId === `internal-alert:${repToCancel.id}`)
+      expect(cancelStream.map(e => `${e.stateSequence}:${e.payload.state}`)).toEqual([
+        '1:raised',
+        '2:cancelled',
+      ])
+    }
+    const currentAfterCancel = await criticalPort.queryCurrentStatus({
+      workspaceId: primaryScope.workspaceId,
+      epoch: primaryScope.epoch,
+      patientId: patient.id,
+      alertId: `internal-alert:${repToCancel.id}`,
+    })
+    expect(currentAfterCancel.status).toBe('ready')
+    if (currentAfterCancel.status === 'ready') {
+      expect(currentAfterCancel.data.alerts).toHaveLength(1)
+      expect(currentAfterCancel.data.alerts[0]).toMatchObject({
+        alertId: `internal-alert:${repToCancel.id}`,
+        state: 'cancelled',
+        stateSequence: 2,
+      })
+    }
+
     // 2c. Payment gate revalidates cancellation & financial adjustment even when historical `released_at` remains populated
     const paymentGatePort = runtime.moduleHost.ports.resolve(PAYMENT_GATE_POLICY_PORT)
     const seedReleasedRequest = (reqId: string, reqStatus: string, chargeItemId: string, adjustFull: boolean) => {

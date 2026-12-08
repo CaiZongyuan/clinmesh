@@ -326,7 +326,11 @@ function extractCriticalAlertFromReport(
     patientId,
     diagnosticReportId: rootId,
     diagnosticReportVersion,
-    state: record.status === 'entered-in-error' ? 'entered-in-error' : 'raised',
+    state: record.status === 'entered-in-error'
+      ? 'entered-in-error'
+      : record.status === 'cancelled'
+        ? 'cancelled'
+        : 'raised',
     stateSequence: diagnosticReportVersion,
     severity: 'critical',
     summaryZh,
