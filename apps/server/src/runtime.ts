@@ -53,9 +53,12 @@ import {
   ModuleHost,
   OptionalModuleLoader,
   OutboxRepository,
+  RuntimeAssemblyStore,
   SqliteUnitOfWork,
+  assertBootWorldModeCompatible,
   createBusinessClock,
   type ClinMeshModuleId,
+  type ModuleWorld,
   type OptionalModuleLoaderFn,
   type OutboxHandlerInput,
   type OutboxHandlerResult,
@@ -260,6 +263,21 @@ export interface CreateClinMeshRuntimeOptions {
   webRoot?: string
 }
 
+function resolvePreBootRuntimeAssemblyPath(
+  options: CreateClinMeshRuntimeOptions,
+): string | undefined {
+  if (options.dataGovernance?.runtimeAssemblyPath !== undefined) {
+    return resolve(options.dataGovernance.runtimeAssemblyPath)
+  }
+  if (options.dataGovernance?.runtimeDataDir !== undefined) {
+    return join(resolve(options.dataGovernance.runtimeDataDir), 'runtime-assembly.json')
+  }
+  if (options.databasePath === ':memory:') {
+    return undefined
+  }
+  return join(dirname(resolve(options.databasePath)), 'runtime-assembly.json')
+}
+
 export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOptions) {
   if (
     options.autoDispatchIntervalMs !== undefined
@@ -306,6 +324,15 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
     if (options.migrationMode === 'apply') applyMigrations(database)
     else verifyMigrations(database)
     const workspaceRepo = new WorkspaceRepository(database)
+    const preBootAssemblyPath = resolvePreBootRuntimeAssemblyPath(options)
+    const preBootProfile = preBootAssemblyPath === undefined
+      ? undefined
+      : new RuntimeAssemblyStore({ filePath: preBootAssemblyPath }).read()
+    const configuredWorldMode: ModuleWorld = preBootProfile?.worldMode ?? 'sandbox'
+    assertBootWorldModeCompatible({
+      configuredWorldMode,
+      workspaces: workspaceRepo.listWorkspaceWorldModes(),
+    })
     const clockOptions = options.now === undefined ? {} : { now: options.now }
     if (workspaceRepo.getWorkspaceState('workspace-demo') === undefined) {
       database.driver.transaction(() => {
@@ -1349,6 +1376,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...(persistBootToAssemblyStore ? { assemblyStore: dataGovernance.assemblyStore } : {}),
       profile: bootProfileForHost,
       enabledModules: enabledModuleHostModules,
+      worldMode: configuredWorldMode,
       unitOfWork,
       ...clockOptions,
     })

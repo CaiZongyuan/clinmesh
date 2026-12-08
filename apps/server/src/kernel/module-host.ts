@@ -21,9 +21,11 @@ import {
 } from './module-catalog.ts'
 import {
   createDefaultRuntimeAssemblyProfile,
-  runtimeAssemblyProfileSchema,
+  parseRuntimeAssemblyProfile,
+  runtimeAssemblyProfileV2Schema,
   type BootRollbackRecord,
   type RuntimeAssemblyProfile,
+  type RuntimeAssemblyProfileV1,
   type RuntimeAssemblyStore,
 } from './runtime-assembly.ts'
 import { getTableOwnership } from './table-ownership.ts'
@@ -888,7 +890,7 @@ export interface ModuleHostBootOptions {
   readonly modules: readonly ModuleDefinition[]
   readonly optionalLoader?: OptionalModuleLoader
   readonly assemblyStore?: RuntimeAssemblyStore
-  readonly profile?: RuntimeAssemblyProfile
+  readonly profile?: RuntimeAssemblyProfile | RuntimeAssemblyProfileV1
   readonly enabledModules?: readonly ClinMeshModuleId[]
   readonly worldMode?: ModuleWorld
   readonly unitOfWork?: UnitOfWork
@@ -1254,7 +1256,6 @@ export class ModuleHost {
 
   static async boot(options: ModuleHostBootOptions): Promise<ModuleHost> {
     const now = options.now ?? (() => new Date())
-    const worldMode: ModuleWorld = options.worldMode ?? 'sandbox'
     const staticById = indexDefinitions(options.modules)
     const mandatoryCoreIds = options.modules
       .filter(mod => mod.tier === 'core')
@@ -1267,11 +1268,13 @@ export class ModuleHost {
 
     const storedProfile = options.assemblyStore?.read()
     const baseProfile = options.profile !== undefined
-      ? runtimeAssemblyProfileSchema.parse(options.profile)
+      ? parseRuntimeAssemblyProfile(options.profile)
       : (storedProfile ?? createDefaultRuntimeAssemblyProfile({
+          worldMode: options.worldMode ?? 'sandbox',
           enabledModules: explicitEnabledIds ?? options.modules.map(mod => mod.id),
           now,
         }))
+    const worldMode: ModuleWorld = options.worldMode ?? baseProfile.worldMode
 
     const validatedDesired = explicitEnabledIds ?? validateExplicitModuleIds(baseProfile.enabledModules)
     const desiredIds = [...new Set<ClinMeshModuleId>([
@@ -1763,9 +1766,13 @@ export class ModuleHost {
       const bootedIds = attempt.sorted.map(mod => mod.id)
       const verifiedAt = now().toISOString()
 
-      const nextProfile: RuntimeAssemblyProfile = runtimeAssemblyProfileSchema.parse({
-        schemaVersion: 1,
+      const nextProfile: RuntimeAssemblyProfile = runtimeAssemblyProfileV2Schema.parse({
+        schemaVersion: 2,
+        worldMode,
+        capabilityScope: baseProfile.capabilityScope,
         enabledModules: bootedIds,
+        paymentGatePolicy: baseProfile.paymentGatePolicy,
+        capabilityBindings: baseProfile.capabilityBindings,
         activatedPacks: baseProfile.activatedPacks,
         lastKnownGood: {
           enabledModules: bootedIds,
@@ -1791,9 +1798,13 @@ export class ModuleHost {
       const fallbackAttempt = await bootRollbackFallback(error)
       const fallbackBootedIds = fallbackAttempt.sorted.map(mod => mod.id)
 
-      const rolledBackProfile: RuntimeAssemblyProfile = runtimeAssemblyProfileSchema.parse({
-        schemaVersion: 1,
+      const rolledBackProfile: RuntimeAssemblyProfile = runtimeAssemblyProfileV2Schema.parse({
+        schemaVersion: 2,
+        worldMode,
+        capabilityScope: baseProfile.capabilityScope,
         enabledModules: fallbackBootedIds,
+        paymentGatePolicy: baseProfile.paymentGatePolicy,
+        capabilityBindings: baseProfile.capabilityBindings,
         activatedPacks: baseProfile.activatedPacks,
         ...(baseProfile.lastKnownGood === undefined ? {} : { lastKnownGood: baseProfile.lastKnownGood }),
         lastBootRollback: rollbackRecord,

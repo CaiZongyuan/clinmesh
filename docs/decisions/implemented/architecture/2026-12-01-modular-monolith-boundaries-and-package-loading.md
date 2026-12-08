@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-> 注：本记录关于模块清单静态分布与第 4 节早期 AST 门禁范围的条款，已由[模块目录单一真相源、幽灵依赖清理与跨模块／跨世界棘轮门禁](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)扩展并部分取代（现行实现统一由 `CLINMESH_MODULE_CATALOG` 派生模块元数据、移除 `agent-mirage` 幽灵依赖，并在 `pnpm verify:boundaries` 新增跨模块 SQLite 外键棘轮与跨世界导入棘轮门禁）；第 1、3 节关于 `ModuleDefinition` 单一 `dependsOn`、单阶段 `register()` 装配及 `app.ts` 挂载 `503 MODULE_DISABLED` 守卫的表述，已由[ModuleHost 三阶段装配、延迟可选端口代理、世界校验与路由禁用守卫迁入](2026-12-08-module-host-three-phase-assembly.md)演进并部分取代（现行 `ModuleDefinition` 拆分为 `requires` / `optionalConsumes` 并声明 `worlds`，`ModuleHost` 执行 `register → link → start` 三阶段装配并统一挂载禁用模块 `503 MODULE_DISABLED` 路由守卫）。本记录确立的双层模块化单体拓扑、单库表所有权、双轨包管理与 `last-known-good` 受管安全重启决策继续有效。
+> 注：本记录关于模块清单静态分布与第 4 节早期 AST 门禁范围的条款，已由[模块目录单一真相源、幽灵依赖清理与跨模块／跨世界棘轮门禁](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)扩展并部分取代（现行实现统一由 `CLINMESH_MODULE_CATALOG` 派生模块元数据、移除 `agent-mirage` 幽灵依赖，并在 `pnpm verify:boundaries` 新增跨模块 SQLite 外键棘轮与跨世界导入棘轮门禁）；第 1、3 节关于 `ModuleDefinition` 单一 `dependsOn`、单阶段 `register()` 装配及 `app.ts` 挂载 `503 MODULE_DISABLED` 守卫的表述，已由[ModuleHost 三阶段装配、延迟可选端口代理、世界校验与路由禁用守卫迁入](2026-12-08-module-host-three-phase-assembly.md)演进并部分取代（现行 `ModuleDefinition` 拆分为 `requires` / `optionalConsumes` 并声明 `worlds`，`ModuleHost` 执行 `register → link → start` 三阶段装配并统一挂载禁用模块 `503 MODULE_DISABLED` 路由守卫）；第 3 节关于 v1 `Runtime Assembly Profile` 的表述已由[Runtime Assembly Profile v2、workspace.world_mode 启动前世界校验与能力矩阵](2026-12-08-runtime-assembly-profile-v2-and-world-mode-lock.md)演进并部分取代（现行装配配置为 v2 并读兼容 v1、`workspace.world_mode` 在启动前只读校验并输出 11 端口能力矩阵，核心与必选领域模块仍锁定常驻开启）。本记录确立的双层模块化单体拓扑、单库表所有权、双轨包管理与 `last-known-good` 受管安全重启决策继续有效。
 
 在早期演进中，ClinMesh 虽在[系统范围与拓扑](../../../architecture/system.md#31-模块化单体)声明采用模块化单体，但源码层尚未形成可机械守卫的真实模块边界：
 

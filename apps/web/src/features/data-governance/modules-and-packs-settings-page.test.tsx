@@ -6,7 +6,14 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ModulesAndPacksSettingsPage } from './modules-and-packs-settings-page.tsx'
-import type { AssemblyProfileView, CatalogAssetRecord, PackListView } from './schemas.ts'
+import {
+  CAPABILITY_PORT_KEYS,
+  type AssemblyProfileView,
+  type CapabilityBindings,
+  type CapabilityMatrixItem,
+  type CatalogAssetRecord,
+  type PackListView,
+} from './schemas.ts'
 
 function makeSession(roleCode: SessionContext['actor']['roleCode'] = 'administrator'): SessionContext {
   return {
@@ -73,6 +80,25 @@ const DEFAULT_ACTIVE_MODULES: AssemblyProfileView['activeModules'] = [
   'fhir-interop',
 ]
 
+const DEFAULT_CAPABILITY_BINDINGS: CapabilityBindings = Object.fromEntries(
+  CAPABILITY_PORT_KEYS.map(portKey => [
+    portKey,
+    {
+      provider: 'internal' as const,
+      accessLevel: 'full-internal' as const,
+      sourceLabelZh: 'ClinMesh 内置模块',
+    },
+  ]),
+)
+
+const DEFAULT_CAPABILITY_MATRIX: CapabilityMatrixItem[] = CAPABILITY_PORT_KEYS.map(portKey => ({
+  portKey,
+  provider: 'internal' as const,
+  accessLevel: 'full-internal' as const,
+  readOnly: false,
+  sourceLabelZh: 'ClinMesh 内置模块',
+}))
+
 function buildAssemblyProfile(overrides: Partial<AssemblyProfileView> = {}): AssemblyProfileView {
   const activeModules = overrides.activeModules ?? DEFAULT_ACTIVE_MODULES
   const desiredEnabled = overrides.desiredProfile?.enabledModules ?? activeModules
@@ -86,8 +112,12 @@ function buildAssemblyProfile(overrides: Partial<AssemblyProfileView> = {}): Ass
     activeModules,
     bootedModuleHostModules: activeModules,
     desiredProfile: {
-      schemaVersion: 1,
+      schemaVersion: 2,
+      worldMode: 'sandbox',
+      capabilityScope: 'full-hospital',
       enabledModules: desiredEnabled,
+      paymentGatePolicy: 'required',
+      capabilityBindings: DEFAULT_CAPABILITY_BINDINGS,
       activatedPacks: { hospitalConfig: 'cn-renhe-general@2026-12-01.r1' },
       lastKnownGood: {
         enabledModules: activeModules,
@@ -96,6 +126,7 @@ function buildAssemblyProfile(overrides: Partial<AssemblyProfileView> = {}): Ass
       updatedAt: '2026-12-02T02:00:00.000Z',
       ...overrides.desiredProfile,
     },
+    capabilityMatrix: overrides.capabilityMatrix ?? DEFAULT_CAPABILITY_MATRIX,
     pendingRestart: overrides.pendingRestart ?? requiresRestart,
     restartRequired: overrides.restartRequired ?? requiresRestart,
     diff: overrides.diff ?? {
@@ -383,8 +414,12 @@ describe('ModulesAndPacksSettingsPage', () => {
       if (url.pathname === '/api/assembly/v1/profile' && (!init?.method || init.method === 'GET')) {
         return Response.json(buildAssemblyProfile({
           desiredProfile: {
-            schemaVersion: 1,
+            schemaVersion: 2,
+            worldMode: 'sandbox',
+            capabilityScope: 'full-hospital',
             enabledModules: desiredModules,
+            paymentGatePolicy: 'required',
+            capabilityBindings: DEFAULT_CAPABILITY_BINDINGS,
             activatedPacks: { hospitalConfig: 'cn-renhe-general@2026-12-01.r1' },
             updatedAt: '2026-12-02T02:00:00.000Z',
           },
@@ -412,8 +447,12 @@ describe('ModulesAndPacksSettingsPage', () => {
         const nextView = buildAssemblyProfile({
           activeModules: activeNow,
           desiredProfile: {
-            schemaVersion: 1,
+            schemaVersion: 2,
+            worldMode: 'sandbox',
+            capabilityScope: 'full-hospital',
             enabledModules: desiredModules,
+            paymentGatePolicy: 'required',
+            capabilityBindings: DEFAULT_CAPABILITY_BINDINGS,
             activatedPacks: { hospitalConfig: 'cn-renhe-general@2026-12-01.r1' },
             updatedAt: '2026-12-02T02:05:00.000Z',
           },

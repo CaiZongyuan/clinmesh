@@ -2,11 +2,32 @@ import { z } from 'zod'
 import type { ClinMeshDatabase } from './database.ts'
 import type { RepositoryContext } from './fhir-repository.ts'
 
+const workspaceWorldModeSchema = z.enum(['sandbox', 'live'])
+
+export type WorkspaceWorldMode = z.infer<typeof workspaceWorldModeSchema>
+
 const workspaceStateRowSchema = z.object({
   workspace_id: z.string(),
   active_epoch: z.string().nullable(),
   created_at: z.string(),
   policy_version: z.number().int(),
+  world_mode: workspaceWorldModeSchema,
+})
+
+const legacyWorkspaceStateRowSchema = z.object({
+  workspace_id: z.string(),
+  active_epoch: z.string().nullable(),
+  created_at: z.string(),
+  policy_version: z.number().int(),
+})
+
+const workspaceWorldModeRowSchema = z.object({
+  workspace_id: z.string(),
+  world_mode: workspaceWorldModeSchema,
+})
+
+const tableInfoColumnSchema = z.object({
+  name: z.string(),
 })
 
 const scenarioRunIdRowSchema = z.object({
@@ -57,9 +78,22 @@ export class WorkspaceContextError extends Error {
 
 export class WorkspaceRepository {
   readonly #database: ClinMeshDatabase
+  #worldModeColumnPresent = false
 
   constructor(database: ClinMeshDatabase) {
     this.#database = database
+  }
+
+  #hasWorldModeColumn(): boolean {
+    if (this.#worldModeColumnPresent) return true
+    const columns = z.array(tableInfoColumnSchema).parse(
+      this.#database.driver.prepare('PRAGMA table_info("workspace")').all(),
+    )
+    if (columns.some(column => column.name === 'world_mode')) {
+      this.#worldModeColumnPresent = true
+      return true
+    }
+    return false
   }
 
   install(input: InstallWorkspaceInput): void {
@@ -150,20 +184,53 @@ export class WorkspaceRepository {
     readonly activeEpoch: string | null
     readonly createdAt: string
     readonly policyVersion: number
+    readonly worldMode: WorkspaceWorldMode
   } | undefined {
+    if (this.#hasWorldModeColumn()) {
+      const raw = this.#database.driver.prepare(`
+        SELECT workspace_id, active_epoch, created_at, policy_version, world_mode
+        FROM workspace
+        WHERE workspace_id = ?
+      `).get(workspaceId)
+      if (raw === undefined) return undefined
+      const row = workspaceStateRowSchema.parse(raw)
+      return {
+        workspaceId: row.workspace_id,
+        activeEpoch: row.active_epoch,
+        createdAt: row.created_at,
+        policyVersion: row.policy_version,
+        worldMode: row.world_mode,
+      }
+    }
     const raw = this.#database.driver.prepare(`
       SELECT workspace_id, active_epoch, created_at, policy_version
       FROM workspace
       WHERE workspace_id = ?
     `).get(workspaceId)
     if (raw === undefined) return undefined
-    const row = workspaceStateRowSchema.parse(raw)
+    const row = legacyWorkspaceStateRowSchema.parse(raw)
     return {
       workspaceId: row.workspace_id,
       activeEpoch: row.active_epoch,
       createdAt: row.created_at,
       policyVersion: row.policy_version,
+      worldMode: 'sandbox',
     }
+  }
+
+  listWorkspaceWorldModes(): Array<{
+    readonly workspaceId: string
+    readonly worldMode: WorkspaceWorldMode
+  }> {
+    const rows = this.#database.driver.prepare(`
+      SELECT workspace_id, world_mode
+      FROM workspace
+      ORDER BY workspace_id
+    `).all()
+    return z.array(workspaceWorldModeRowSchema).parse(rows).map(row => ({
+      workspaceId: row.workspace_id,
+      worldMode: row.world_mode,
+    }))
   }
 
   isEpochActive(workspaceId: string, epoch: string): boolean {

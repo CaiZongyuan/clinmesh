@@ -9,6 +9,7 @@ import { z } from 'zod'
 import {
   CLINMESH_MODULE_CATALOG,
   clinMeshModuleIdSchema,
+  moduleWorldSchema,
   type ClinMeshModuleId,
   type ModuleLayer,
   type ModuleTier,
@@ -273,6 +274,7 @@ export const remotePullRequestSchema = z.object({
 }).strict()
 
 export const assemblyProfileUpdateRequestSchema = z.object({
+  worldMode: moduleWorldSchema.optional(),
   enabledModules: z.array(clinMeshModuleIdSchema).min(1),
   activatedPacks: z.object({
     environmentBundle: nonBlankString.optional(),
