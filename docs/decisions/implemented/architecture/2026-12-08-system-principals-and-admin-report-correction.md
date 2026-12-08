@@ -12,7 +12,7 @@ Status: implemented
 
 ## Decision
 
-部分取代[门诊完诊七项门禁、报告已阅与受控不可变修订](../feature/2026-08-25-encounter-completion-policy.md)中关于报告更正改写为 `lis-system` 执行者的归属约定（现行行为与接口合同归[安全与可靠性](../../../architecture/security-and-reliability.md)及[检查、检验与报告](../../../architecture/examinations-and-reports.md)拥有），落地以下四项设计：
+部分取代[门诊完诊七项门禁、报告已阅与受控不可变修订](../feature/2026-08-25-encounter-completion-policy.md)中关于报告更正改写为 `lis-system` 执行者的归属约定（现行行为与接口合同归[安全与可靠性](../../../architecture/security-and-reliability.md)及[检查、检验与报告](../../../architecture/examinations-and-reports.md)拥有，整体 L0 内核原语脉络汇总于[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)），落地以下四项设计：
 
 1. **契约层主体类型与独立系统角色枚举**：
    - 在 [his.ts](../../../../packages/contracts/src/his.ts) 新增 `actorKindSchema`（`'human' | 'agent' | 'system'`）及独立于 10 岗位 `roleCodeSchema` 的 7 值 `systemRoleCodeSchema`（`system-background`、`lis-system`、`ris-system`、`pathology-system`、`previsit-intake-system`、`followup-care-system`、`patient-channel-system`），并在 `sessionContextSchema.shape.actor` 中声明可选 `actorKind`。

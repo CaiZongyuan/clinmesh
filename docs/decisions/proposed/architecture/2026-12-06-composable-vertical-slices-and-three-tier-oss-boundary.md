@@ -14,7 +14,8 @@ ClinMesh 正在演进下一代医院智能体系统（`Preview` 版本），用�
 
 ### 与既有决策的演进及取代关系
 
-- 部分更新[模块化单体边界与包加载决策](../../implemented/architecture/2026-12-01-modular-monolith-boundaries-and-package-loading.md)（解除“领域模块锁定常驻开启”限制以支持专科轻量切片，并以 L0 同事务钩子替代零订阅 `DomainEventBus`）；
+- 本提案中的 L0 内核底座原语已作为 W1 阶段先行交付并归档为已实现决策，详见[W1 L0 内核原语总览](../../implemented/architecture/2026-12-08-w1-l0-kernel-primitives-overview.md)（涵盖三阶段 `ModuleHost` 装配、两轴 `Runtime Assembly Profile` v2 与 11 端口能力矩阵、建库锁定的 `workspace.world_mode` 启动前零写入校验、系统主体原语、`BusinessClock` 及同事务钩子方向门禁）；解除“领域模块锁定常驻开启”以支持 `specialist-lite` 切片及开放 `live` 世界运行仍留在本提案后续演进范围内；
+- 部分更新[模块化单体边界与包加载决策](../../implemented/architecture/2026-12-01-modular-monolith-boundaries-and-package-loading.md)（其中单阶段装配、单一 `dependsOn`、`app.ts` 路由守卫与 v1 运行装配配置已由上述 W1 已实现决策部分取代；解除“领域模块锁定常驻开启”限制以支持专科轻量切片、以及以 L0 同事务钩子替代零订阅 `DomainEventBus` 仍待后续落地）；
 - 计划部分更新[Open Artifact 集成决策](../../implemented/architecture/2026-11-30-open-artifact-harness-integration.md)（协作画布迁出为独立的可选插件模块，依赖改为可选、核心不引用；默认关闭的产品行为不变）；
 - 衔接[后端操作面投影与渐进引导提案](./2026-11-28-backend-operation-projections-and-progressive-guidance.md)的目录收口规则；在对应实施 PR 合入前，上述 `implemented` 决策仍为当前已交付合同。
 

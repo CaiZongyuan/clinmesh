@@ -13,7 +13,7 @@ Status: implemented
 
 ## Decision
 
-部分取代[模块化单体垂直边界、单库表所有权与双轨包加载装配架构](2026-12-01-modular-monolith-boundaries-and-package-loading.md)第 3 节中关于 v1 `Runtime Assembly Profile` 的表述（原有 `core` 与运行期必选 `domain` 模块锁定常驻开启的约束保持不变），并与[ModuleHost 三阶段装配、延迟可选端口代理、世界校验与路由禁用守卫迁入](2026-12-08-module-host-three-phase-assembly.md)衔接，在内核装配、SQLite 迁移、启动入口、数据治理控制面与前端设置页同步落地四项变更：
+部分取代[模块化单体垂直边界、单库表所有权与双轨包加载装配架构](2026-12-01-modular-monolith-boundaries-and-package-loading.md)第 3 节中关于 v1 `Runtime Assembly Profile` 的表述（原有 `core` 与运行期必选 `domain` 模块锁定常驻开启的约束保持不变），并与[ModuleHost 三阶段装配、延迟可选端口代理、世界校验与路由禁用守卫迁入](2026-12-08-module-host-three-phase-assembly.md)及[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)衔接，在内核装配、SQLite 迁移、启动入口、数据治理控制面与前端设置页同步落地四项变更：
 
 1. **`Runtime Assembly Profile` v2 Schema 与 v1 读兼容**：
    - 在 [runtime-assembly.ts](../../../../apps/server/src/kernel/runtime-assembly.ts) 定义 11 个窄端口键枚举 `capabilityPortKeySchema`（`staff-identity`、`patient-encounter-feed`、`service-request-feed`、`diagnostic-report-feed`、`critical-alert-status`、`medication-list`、`payment-gate-policy`、`charge-capture`、`external-clinical-write`、`external-evidence-source`、`patient-channel`）及严格校验的 `runtimeAssemblyProfileV2Schema`（`schemaVersion: 2`、`worldMode`、`capabilityScope`、`enabledModules`、`paymentGatePolicy` 默认 `'required'`、`capabilityBindings`、`activatedPacks`、`lastKnownGood`、`lastBootRollback`、`updatedAt`）。
