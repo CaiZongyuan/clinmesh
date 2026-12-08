@@ -35,11 +35,27 @@ export function createInternalStaffIdentityProvider(
         externalStaffId: input.externalStaffId,
       })
 
-      const filteredRows = input.requestedRoleCode === undefined
+      const roleFilteredRows = input.requestedRoleCode === undefined
         ? rows
         : rows.filter(row => row.role_code === input.requestedRoleCode)
 
-      if (filteredRows.length === 0) {
+      const explicitlyMatchedAccount = (row: (typeof rows)[number]): boolean => {
+        if (input.actorId !== undefined || input.email !== undefined) return true
+        if (input.externalStaffId !== undefined) {
+          const ext = input.externalStaffId.trim()
+          if (row.actor_id === ext || row.email.toLowerCase() === ext.toLowerCase()) {
+            return true
+          }
+        }
+        return false
+      }
+
+      // Exclude delegated administrator grants when resolving a practitioner by practitionerId / externalStaffId
+      const ownershipRows = roleFilteredRows.filter(
+        row => row.is_delegated_admin_grant === 0 || explicitlyMatchedAccount(row),
+      )
+
+      if (ownershipRows.length === 0) {
         return staffIdentityQueryResultSchema.parse({
           status: 'ready',
           provider: 'internal',
@@ -52,8 +68,19 @@ export function createInternalStaffIdentityProvider(
         })
       }
 
-      const primary = filteredRows[0]!
-      const staffRoles = filteredRows
+      const distinctActorIds = [...new Set(ownershipRows.map(row => row.actor_id))]
+      if (distinctActorIds.length > 1) {
+        return staffIdentityQueryResultSchema.parse({
+          status: 'unknown',
+          provider: 'internal',
+          errorCode: 'conflict',
+          retryable: false,
+          reason: `职工身份查询命中多个归属主体（${distinctActorIds.join(', ')}），拒绝歧义映射`,
+        })
+      }
+
+      const primary = ownershipRows[0]!
+      const staffRoles = ownershipRows
         .filter(row => row.actor_id === primary.actor_id)
         .map(row => ({
           practitionerRoleId: row.practitioner_role_id,

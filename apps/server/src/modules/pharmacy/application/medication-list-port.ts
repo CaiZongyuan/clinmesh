@@ -167,7 +167,15 @@ export function createInternalMedicationListProvider(
           referencedMedications,
         )
         if (mapped === undefined) continue
-        if (!includeStopped && (mapped.status === 'stopped' || mapped.status === 'cancelled' || mapped.status === 'entered-in-error')) {
+        if (
+          !includeStopped
+          && (
+            mapped.status === 'completed'
+            || mapped.status === 'stopped'
+            || mapped.status === 'cancelled'
+            || mapped.status === 'entered-in-error'
+          )
+        ) {
           continue
         }
         medications.push(mapped)

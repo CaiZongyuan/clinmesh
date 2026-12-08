@@ -1945,6 +1945,17 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       })
     }
 
+    // Completed temporary inpatient medication order MUST be excluded from active default snapshot
+    runtime.fhir.create(scope, {
+      resourceType: 'MedicationRequest',
+      id: 'med-completed-temp',
+      status: 'completed',
+      intent: 'order',
+      subject: { reference: `Patient/${patient.id}` },
+      medication: { concept: { coding: [{ code: 'TEMP-DONE', display: '已执行临时医嘱' }] } },
+      authoredOn: '2026-12-08T09:00:00.000Z',
+    })
+
     const medPort = runtime.moduleHost.ports.resolve(MEDICATION_LIST_PORT)
     const activeOnly = await medPort.queryActiveMedications({
       workspaceId: scope.workspaceId,
@@ -1970,7 +1981,7 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
     })
     expect(withStopped.status).toBe('ready')
     if (withStopped.status === 'ready') {
-      expect(withStopped.data.medications).toHaveLength(106)
+      expect(withStopped.data.medications).toHaveLength(107)
     }
 
     // Internal provider explicitly rejects unsupported historical `asOf` queries rather than mislabeling current state
@@ -2001,6 +2012,16 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
             stoppedAt: '2026-12-05T08:00:00.000Z',
           },
           {
+            medicationOrderId: 'rx-completed-temp',
+            sourceSystem: 'his-rx',
+            sourceOrigin: 'external-his',
+            medicationCode: 'FURO-20',
+            medicationDisplay: '呋塞米注射液 20mg（临时已执行）',
+            status: 'completed',
+            authoredOn: '2026-12-01T09:00:00.000Z',
+            stoppedAt: '2026-12-01T10:00:00.000Z',
+          },
+          {
             medicationOrderId: 'rx-created-later',
             sourceSystem: 'his-rx',
             sourceOrigin: 'external-his',
@@ -2012,6 +2033,16 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
         ],
       },
     })
+    // Current default snapshot excludes completed temporary orders as well as stopped orders
+    const refCurrentActive = await refTimedMeds.queryActiveMedications({
+      workspaceId: scope.workspaceId,
+      epoch: scope.epoch,
+      patientId: 'pat-hist',
+    })
+    expect(refCurrentActive.status).toBe('ready')
+    if (refCurrentActive.status === 'ready') {
+      expect(refCurrentActive.data.medications.map(m => m.medicationOrderId)).toEqual(['rx-created-later'])
+    }
     const histSnapshot = await refTimedMeds.queryActiveMedications({
       workspaceId: scope.workspaceId,
       epoch: scope.epoch,
@@ -2475,6 +2506,74 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
       status: 'ready',
       data: { policy: 'required', gateDecision: 'block', paymentStatus: 'refunded' },
     })
+
+    // 2d. Staff identity resolves clinician ownership separately from delegated administrator role grants
+    const staffPort = runtime.moduleHost.ports.resolve(STAFF_IDENTITY_PORT)
+    const clinicianRow = runtime.database.driver.prepare(`
+      SELECT membership.actor_id, role.practitioner_id, u.name AS user_name
+      FROM workspace_membership AS membership
+      JOIN user AS u ON u.id = membership.user_id
+      JOIN membership_practitioner_role AS granted
+        ON granted.workspace_id = membership.workspace_id
+       AND granted.membership_id = membership.membership_id
+      JOIN practitioner_role_binding AS role
+        ON role.workspace_id = granted.workspace_id
+       AND role.practitioner_role_id = granted.practitioner_role_id
+      WHERE membership.workspace_id = ?
+        AND membership.membership_id != 'membership-administrator'
+        AND role.role_code = 'outpatient-doctor'
+      LIMIT 1
+    `).get(primaryScope.workspaceId) as { actor_id: string; practitioner_id: string; user_name: string } | undefined
+    expect(clinicianRow).toBeDefined()
+
+    const byPractitioner = await staffPort.resolveStaffIdentity({
+      workspaceId: primaryScope.workspaceId,
+      epoch: primaryScope.epoch,
+      practitionerId: clinicianRow!.practitioner_id,
+    })
+    expect(byPractitioner.status).toBe('ready')
+    if (byPractitioner.status === 'ready') {
+      expect(byPractitioner.data.matched).toBe(true)
+      expect(byPractitioner.data.staff?.actorId).toBe(clinicianRow!.actor_id)
+      expect(byPractitioner.data.staff?.displayName).toBe(clinicianRow!.user_name)
+    }
+
+    const byExternalId = await staffPort.resolveStaffIdentity({
+      workspaceId: primaryScope.workspaceId,
+      epoch: primaryScope.epoch,
+      externalStaffId: clinicianRow!.practitioner_id,
+    })
+    expect(byExternalId.status).toBe('ready')
+    if (byExternalId.status === 'ready') {
+      expect(byExternalId.data.matched).toBe(true)
+      expect(byExternalId.data.staff?.actorId).toBe(clinicianRow!.actor_id)
+    }
+
+    // Explicit administrator lookup resolves the administrator's own practitioner identity first
+    const adminRow = runtime.database.driver.prepare(`
+      SELECT membership.actor_id, role.practitioner_id
+      FROM workspace_membership AS membership
+      JOIN membership_practitioner_role AS granted
+        ON granted.workspace_id = membership.workspace_id
+       AND granted.membership_id = membership.membership_id
+      JOIN practitioner_role_binding AS role
+        ON role.workspace_id = granted.workspace_id
+       AND role.practitioner_role_id = granted.practitioner_role_id
+      WHERE membership.workspace_id = ?
+        AND role.role_code = 'administrator'
+      LIMIT 1
+    `).get(primaryScope.workspaceId) as { actor_id: string; practitioner_id: string } | undefined
+    expect(adminRow).toBeDefined()
+    const byAdminActor = await staffPort.resolveStaffIdentity({
+      workspaceId: primaryScope.workspaceId,
+      epoch: primaryScope.epoch,
+      actorId: adminRow!.actor_id,
+    })
+    expect(byAdminActor.status).toBe('ready')
+    if (byAdminActor.status === 'ready') {
+      expect(byAdminActor.data.staff?.actorId).toBe(adminRow!.actor_id)
+      expect(byAdminActor.data.staff?.practitionerId).toBe(adminRow!.practitioner_id)
+    }
 
     // 3. Multi-workspace database: omitting workspaceId fails closed with `unknown`; explicit workspaceId/epoch isolates each workspace
     const secondScope = { workspaceId: 'workspace-second-branch', epoch: 'epoch-branch-1' }

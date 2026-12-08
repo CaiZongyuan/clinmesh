@@ -113,6 +113,7 @@ const staffLookupRowSchema = z.object({
   actor_id: z.string().min(1),
   actor_status: z.enum(['active', 'disabled', 'suspended']),
   email: z.string().min(1),
+  is_delegated_admin_grant: z.number().int(),
   location_id: z.string().min(1),
   organization_id: z.string().min(1),
   practitioner_id: z.string().min(1),
@@ -765,7 +766,18 @@ export class IdentityRepository {
         role.role_code,
         role.organization_id,
         role.location_id,
-        role.active AS role_active
+        role.active AS role_active,
+        EXISTS (
+          SELECT 1
+          FROM membership_practitioner_role AS admin_granted
+          JOIN practitioner_role_binding AS admin_role
+            ON admin_role.workspace_id = admin_granted.workspace_id
+           AND admin_role.practitioner_role_id = admin_granted.practitioner_role_id
+          WHERE admin_granted.workspace_id = membership.workspace_id
+            AND admin_granted.membership_id = membership.membership_id
+            AND admin_role.role_code = 'administrator'
+            AND admin_role.practitioner_id != role.practitioner_id
+        ) AS is_delegated_admin_grant
       FROM workspace_membership AS membership
       JOIN workspace_actor AS actor
         ON actor.workspace_id = membership.workspace_id
@@ -779,7 +791,7 @@ export class IdentityRepository {
         ON role.workspace_id = granted.workspace_id
        AND role.practitioner_role_id = granted.practitioner_role_id
       WHERE ${clauses.join(' AND ')}
-      ORDER BY role.active DESC, role.practitioner_role_id ASC
+      ORDER BY is_delegated_admin_grant ASC, role.active DESC, role.practitioner_role_id ASC
     `).all(...params))
   }
 }

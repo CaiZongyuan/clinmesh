@@ -202,14 +202,19 @@ export function createReferenceMedicationListAdapter(
           if (Date.parse(item.authoredOn) > asOfMs) {
             continue
           }
-          if (item.status === 'stopped' || item.status === 'cancelled' || item.status === 'entered-in-error') {
+          if (
+            item.status === 'completed'
+            || item.status === 'stopped'
+            || item.status === 'cancelled'
+            || item.status === 'entered-in-error'
+          ) {
             if (item.stoppedAt === undefined) {
               return medicationListQueryResultSchema.parse({
                 status: 'unknown',
                 provider: 'external-adapter',
                 errorCode: 'invalid-response',
                 retryable: false,
-                reason: `参考适配器记录 "${item.medicationOrderId}" 缺少 stoppedAt，无法确定 asOf=${input.asOf} 时刻是否已停用`,
+                reason: `参考适配器记录 "${item.medicationOrderId}" 缺少 stoppedAt，无法确定 asOf=${input.asOf} 时刻是否已结束`,
               })
             }
             if (Date.parse(item.stoppedAt) > asOfMs) {
@@ -227,7 +232,12 @@ export function createReferenceMedicationListAdapter(
         if (!includePatientSupplied && item.sourceOrigin === 'patient-supplied') return false
         if (
           !includeStopped
-          && (item.status === 'stopped' || item.status === 'cancelled' || item.status === 'entered-in-error')
+          && (
+            item.status === 'completed'
+            || item.status === 'stopped'
+            || item.status === 'cancelled'
+            || item.status === 'entered-in-error'
+          )
         ) {
           return false
         }
