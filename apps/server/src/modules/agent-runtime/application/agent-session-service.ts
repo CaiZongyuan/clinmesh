@@ -1157,6 +1157,7 @@ export class AgentSessionService {
   readonly #modelUsage: ModelUsageMeterPort | undefined
   readonly #artifacts: ArtifactService
   readonly #openArtifact: OpenArtifactService
+  readonly #usageRetryMeteringExtension: Extension
   readonly #assistantExtension: Extension
   readonly #baseAssistantExtensions: readonly Extension[]
   readonly #baseAssistantTools: readonly ToolRegistration[]
@@ -1198,6 +1199,7 @@ export class AgentSessionService {
     modelUsage: ModelUsageMeterPort | undefined,
     artifacts: ArtifactService,
     openArtifact: OpenArtifactService,
+    usageRetryMeteringExtension: Extension,
     assistantExtension: Extension,
     baseAssistantExtensions: readonly Extension[],
     baseAssistantTools: readonly ToolRegistration[],
@@ -1229,6 +1231,7 @@ export class AgentSessionService {
     this.#modelUsage = modelUsage
     this.#artifacts = artifacts
     this.#openArtifact = openArtifact
+    this.#usageRetryMeteringExtension = usageRetryMeteringExtension
     this.#assistantExtension = assistantExtension
     this.#baseAssistantExtensions = baseAssistantExtensions
     this.#baseAssistantTools = baseAssistantTools
@@ -1519,19 +1522,15 @@ export class AgentSessionService {
 
     const pendingCalls = new Map<string, PendingModelCallCapture>()
 
-    const assistantExtension = defineExtension({
-      name: 'clinmesh-assistant',
-      tools: [
-        readVisibleCaseSummaryTool,
-        readLabResultsTool,
-        readImagingReportsTool,
-        readMedicationOrdersTool,
-        readVitalTrendsTool,
-        proposeClinicianPreferenceTool,
-      ],
+    // Lightweight, zero-tool extension installed on EVERY pi-durable conversation (clinician assistant,
+    // manual/auto compaction, wake paths, and Patient Agent) so submission binding, automatic-retry
+    // `kind: 'rate-limit-retry'` propagation, and crash-recovery usage fallbacks can never be bypassed.
+    const usageRetryMeteringExtension = defineExtension({
+      name: 'clinmesh-usage-retry-metering',
+      tools: [],
       hooks: [
         hook(GenerationTask, {
-          beforeRequest: async (request, api, context) => {
+          beforeRequest: async (_request, api, context) => {
             try {
               const providerDoc = await api.snapshot(ProviderDoc, api.conversationId, context)
               const liveState = await api.snapshot(LiveDoc, api.conversationId, context)
@@ -1569,7 +1568,70 @@ export class AgentSessionService {
                   })
                 }
               }
+            } catch (error) {
+              options.onReport?.('usage-retry-metering:beforeRequest', error)
+            }
+            return undefined
+          },
+        }),
+        hook(CompactionTask, {
+          beforeCompact: async (compaction, api, context) => {
+            try {
+              const providerDoc = await api.snapshot(ProviderDoc, api.conversationId, context)
+              const meta = await api.snapshot(ClinMeshSessionMetaDoc, api.conversationId, context)
+              if (providerDoc?.sessionId !== undefined && meta !== undefined) {
+                const activeActor = activeActorContextByConversation.get(api.conversationId)
+                const actorId = activeActor?.actorId ?? meta.actorId ?? undefined
+                const practitionerRoleId = activeActor?.practitionerRoleId ?? meta.practitionerRoleId ?? undefined
+                const activeTurn = options.providers.peekActiveTurnConfig(providerDoc.sessionId)
+                const baseStage = compaction.reason === 'manual' ? 'compact' : 'auto-compact'
+                const stage = activeTurn?.isByok ? `byok:${baseStage}` : baseStage
+                options.providers.setPendingCompactionUsage(providerDoc.sessionId, {
+                  feature: 'clinician_assistant_compaction',
+                  kind: 'initial',
+                  context: {
+                    workspaceId: meta.workspaceId,
+                    epoch: meta.epoch,
+                    taskId: meta.sessionId,
+                    ...(actorId === undefined ? {} : { actorId }),
+                    ...(practitionerRoleId === undefined ? {} : { practitionerRoleId }),
+                    ...(meta.caseId === null ? {} : { caseId: meta.caseId }),
+                    ...(meta.encounterId === null ? {} : { encounterId: meta.encounterId }),
+                    stage,
+                    trigger: compaction.reason === 'manual' ? 'manual' : 'automatic',
+                    sources: [
+                      { kind: 'turn', id: meta.sessionId, relationship: 'trigger' },
+                      ...(meta.caseId ? [{ kind: 'case' as const, id: meta.caseId, relationship: 'evidence' as const }] : []),
+                    ],
+                  },
+                })
+              }
+            } catch (error) {
+              options.onReport?.('usage-retry-metering:beforeCompact', error)
+            }
+            return undefined
+          },
+        }),
+      ],
+    })
+
+    const assistantExtension = defineExtension({
+      name: 'clinmesh-assistant',
+      tools: [
+        readVisibleCaseSummaryTool,
+        readLabResultsTool,
+        readImagingReportsTool,
+        readMedicationOrdersTool,
+        readVitalTrendsTool,
+        proposeClinicianPreferenceTool,
+      ],
+      hooks: [
+        hook(GenerationTask, {
+          beforeRequest: async (request, api, context) => {
+            try {
+              const meta = await api.snapshot(ClinMeshSessionMetaDoc, api.conversationId, context)
               if (meta?.kind !== 'clinician-assistant') return undefined
+              const providerDoc = await api.snapshot(ProviderDoc, api.conversationId, context)
               const agentState = await api.snapshot(AgentDoc, api.conversationId, context)
               const activeTurn = options.providers.peekActiveTurnConfig(providerDoc?.sessionId)
               const modelRef = activeTurn !== undefined
@@ -1658,37 +1720,10 @@ export class AgentSessionService {
         }),
         hook(CompactionTask, {
           beforeCompact: async (compaction, api, context) => {
+            if (harnessRef === undefined) return undefined
             try {
-              const providerDoc = await api.snapshot(ProviderDoc, api.conversationId, context)
               const meta = await api.snapshot(ClinMeshSessionMetaDoc, api.conversationId, context)
-              if (providerDoc?.sessionId !== undefined && meta !== undefined) {
-                const activeActor = activeActorContextByConversation.get(api.conversationId)
-                const actorId = activeActor?.actorId ?? meta.actorId ?? undefined
-                const practitionerRoleId = activeActor?.practitionerRoleId ?? meta.practitionerRoleId ?? undefined
-                const activeTurn = options.providers.peekActiveTurnConfig(providerDoc.sessionId)
-                const baseStage = compaction.reason === 'manual' ? 'compact' : 'auto-compact'
-                const stage = activeTurn?.isByok ? `byok:${baseStage}` : baseStage
-                options.providers.setPendingCompactionUsage(providerDoc.sessionId, {
-                  feature: 'clinician_assistant_compaction',
-                  kind: 'initial',
-                  context: {
-                    workspaceId: meta.workspaceId,
-                    epoch: meta.epoch,
-                    taskId: meta.sessionId,
-                    ...(actorId === undefined ? {} : { actorId }),
-                    ...(practitionerRoleId === undefined ? {} : { practitionerRoleId }),
-                    ...(meta.caseId === null ? {} : { caseId: meta.caseId }),
-                    ...(meta.encounterId === null ? {} : { encounterId: meta.encounterId }),
-                    stage,
-                    trigger: compaction.reason === 'manual' ? 'manual' : 'automatic',
-                    sources: [
-                      { kind: 'turn', id: meta.sessionId, relationship: 'trigger' },
-                      ...(meta.caseId ? [{ kind: 'case' as const, id: meta.caseId, relationship: 'evidence' as const }] : []),
-                    ],
-                  },
-                })
-              }
-              if (harnessRef === undefined || meta?.kind !== 'clinician-assistant') return undefined
+              if (meta?.kind !== 'clinician-assistant') return undefined
               const removedItems = buildIncludedItemsFromRequestMessages(compaction.messages)
               const reclaimedTokens = removedItems.reduce((sum, item) => sum + estimateTextTokens(item.content), 0)
               await harnessRef.commit(async (tx) => {
@@ -1722,6 +1757,7 @@ export class AgentSessionService {
     ]
     const toolSearchExtension = createToolSearchExtension()
     const baseAssistantExtensions: readonly Extension[] = [
+      usageRetryMeteringExtension,
       assistantExtension,
       toolSearchExtension,
       hisBundle.macroExtension,
@@ -1745,7 +1781,7 @@ export class AgentSessionService {
         models: () => options.providers.models,
         registry,
         settings: {
-          extensions: [],
+          extensions: [usageRetryMeteringExtension],
           compaction: {
             ...DEFAULT_COMPACTION_POLICY,
             enabled: true,
@@ -1825,6 +1861,7 @@ export class AgentSessionService {
         options.modelUsage,
         artifacts,
         openArtifact,
+        usageRetryMeteringExtension,
         assistantExtension,
         baseAssistantExtensions,
         baseAssistantTools,
@@ -2813,7 +2850,7 @@ export class AgentSessionService {
         await conversation.configure({
           model: { provider: resolved.internalProviderId, modelId: resolved.modelId },
           thinkingLevel: 'off',
-          extensions: [this.#assistantExtension],
+          extensions: [this.#usageRetryMeteringExtension, this.#assistantExtension],
           instructions: clinicianAssistantSystemPrompt(meta, approvedMemories),
           // Manual /compact allows compacting shorter active transcripts too, while preserving
           // the full clinician session extensions/tools/thinking/compaction policy right after completion.
@@ -4517,7 +4554,7 @@ export class AgentSessionService {
     const conversation = await this.#harness.createConversation({
       ownership: { kind: 'ownerless' },
       agent: {
-        extensions: [],
+        extensions: [this.#usageRetryMeteringExtension],
         tools: [],
       },
       init: async (tx, conversationId) => {
@@ -4614,7 +4651,7 @@ export class AgentSessionService {
           modelId: input.turnConfig.modelId,
         },
         thinkingLevel: input.turnConfig.thinkingLevel,
-        extensions: [],
+        extensions: [this.#usageRetryMeteringExtension],
         tools: [],
         instructions: input.systemPrompt,
       }, BACKGROUND_CONTEXT)

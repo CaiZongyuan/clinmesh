@@ -1372,4 +1372,80 @@ describe('W2-9 (#743): dev-only tools isolation & unified ModelUsageService ledg
     expect(afterAbortOverview.totals.reservedTokens).toBe(0)
     expect(afterAbortOverview.totals.reservedCny).toBe(0)
   })
+
+  it('blocks BYOK Patient Agent automatic retries with MODEL_RETRY_DISABLED when automaticRetries is false', async () => {
+    let serverHits = 0
+    const flakyPatientServer = createServer((_req, res) => {
+      serverHits += 1
+      res.statusCode = 500
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ error: { message: 'Temporary 500 server_busy upstream error' } }))
+    })
+    await new Promise<void>(resolve => flakyPatientServer.listen(0, '127.0.0.1', () => resolve()))
+    dispose.push(() => new Promise<void>(resolve => flakyPatientServer.close(() => resolve())))
+    const addr = flakyPatientServer.address()
+    if (addr === null || typeof addr === 'string') throw new Error('Expected TCP port')
+    const baseUrl = `http://127.0.0.1:${addr.port}/v1`
+
+    const runtime = await setupRuntime({
+      llmAllowPrivateHosts: ['127.0.0.1'],
+      syntheaProvider: new StubSyntheaProvider(),
+      patientPersonaModel: 'synthetic-persona',
+      chatCompletionsProvider: {
+        completeJson: async () => ({ content: JSON.stringify(persona), model: 'synthetic-persona' }),
+      },
+    })
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const startedCase = await startConsultationCase(runtime, demoPassword, origin)
+
+    await updateWorkspaceControl(runtime, adminCookie, { enabled: true, automaticRetries: false })
+
+    const consultRes = await runtime.app.request(
+      `/api/his/v1/encounters/${startedCase.encounterId}/actions/ask-consultation-question`,
+      {
+        method: 'POST',
+        headers: {
+          cookie: doctorCookie,
+          origin,
+          'content-type': 'application/json',
+          'idempotency-key': randomUUID(),
+          [LLM_RUNTIME_HEADERS.mode]: 'live',
+          [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
+          [LLM_RUNTIME_HEADERS.baseUrl]: baseUrl,
+          [LLM_RUNTIME_HEADERS.modelId]: 'gpt-4.1-mini',
+          [LLM_RUNTIME_HEADERS.apiKey]: 'sk-patient-retry-policy-key',
+        },
+        body: JSON.stringify({
+          expectedVersions: {
+            [`Encounter/${startedCase.encounterId}`]: startedCase.encounterVersion,
+            [`Task/${startedCase.doctorTaskId}`]: '1',
+          },
+          input: {
+            expectedConsultationVersion: 2,
+            message: '请问症状是从什么时候开始的？',
+          },
+        }),
+      },
+    )
+    expect(consultRes.status).toBe(409)
+    expect(((await consultRes.json()) as { error: { code: string } }).error.code).toBe('MODEL_CONTROL_BLOCKED')
+    // Attempt 1 failed with HTTP 500; attempt 2 was blocked before reaching upstream!
+    expect(serverHits).toBe(1)
+
+    const list = modelUsageListSchema.parse(await (await runtime.app.request('/api/model-usage/requests?limit=20', {
+      headers: { cookie: adminCookie },
+    })).json())
+    const patientAttempts = list.items.filter(item => item.feature === 'patient_dialogue_reply')
+    expect(patientAttempts).toHaveLength(1)
+    expect(patientAttempts[0]?.status).toBe('failed')
+    expect(patientAttempts[0]?.kind).toBe('initial')
+
+    const control = modelUsageControlSchema.parse(await (await runtime.app.request('/api/model-usage/control', {
+      headers: { cookie: adminCookie },
+    })).json())
+    expect(control.workspace.reserved).toBe(0)
+    expect(control.workspace.tokensReserved).toBe(0)
+    expect(control.lastRejection?.code).toBe('MODEL_RETRY_DISABLED')
+  })
 })
