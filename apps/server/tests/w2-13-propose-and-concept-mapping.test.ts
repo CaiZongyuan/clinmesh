@@ -1632,5 +1632,36 @@ describe('Preview W2-13：propose 操作模式、术语映射审核工作流与�
       asOfDate: '2026-09-01',
       queries: [{ sourceCode, sourceSystem }],
     })?.[0]?.mappingId).toBe(v2.mappingId)
+
+    // 3. 在切换日前（2026-08-27）发现尚在有效窗口内的计划作废旧映射有误，允许立即作废并立刻停止生效
+    await advanceTime(h, adminCookie, '2026-08-26T09:00:00+08:00', '2026-08-27T09:00:00+08:00')
+    const immediateDeprecate = await h.post(
+      { cookie: adminCookie },
+      '/api/his/v1/catalogs/concept-mappings/actions/deprecate',
+      { input: { mappingIds: [v1.mappingId], reason: '切换前发现旧映射存在错误，需立即停用' } },
+    )
+    expect(immediateDeprecate.status).toBe(200)
+    const immediateDeprecated = deprecateHospitalConceptMappingsResponseSchema.parse(await immediateDeprecate.json())
+    expect(immediateDeprecated.data.items[0]!.deprecatedAt).toMatch(/^2026-08-27T/)
+
+    // 2026-08-27 当日旧映射立即失效，且重复作废已被 409 拒绝；2026-08-26 历史回看仍保留
+    expect(conceptMappings.resolveApprovedExactTarget(scope, {
+      asOfDate: '2026-08-27',
+      sourceCode,
+      sourceSystem,
+    })).toBeUndefined()
+    expect(conceptMappings.resolveApprovedExactTarget(scope, {
+      asOfDate: '2026-08-26',
+      sourceCode,
+      sourceSystem,
+    })?.mappingId).toBe(v1.mappingId)
+
+    const duplicateDeprecate = await h.post(
+      { cookie: adminCookie },
+      '/api/his/v1/catalogs/concept-mappings/actions/deprecate',
+      { input: { mappingIds: [v1.mappingId], reason: '重复作废应拒绝' } },
+    )
+    expect(duplicateDeprecate.status).toBe(409)
+    expect((await duplicateDeprecate.json()).error.code).toBe('CONCEPT_MAPPING_STATE_CONFLICT')
   })
 })

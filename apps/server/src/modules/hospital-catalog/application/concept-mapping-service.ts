@@ -448,14 +448,16 @@ export class ConceptMappingService implements ConceptMappingPort {
             )
           }
 
+          const todayShanghai = toShanghaiCalendarDate(nowIso)
+          const supersededDeprecatedAt = row.effective_date > todayShanghai
+            ? `${row.effective_date}T00:00:00+08:00`
+            : nowIso
+          const cutoffDate = toShanghaiCalendarDate(supersededDeprecatedAt)
+
           let effectiveSupersedesId = row.supersedes_mapping_id
           if (existingApproved !== undefined) {
             // 同事务先作废旧批准行再批准新行；若新改版生效日期晚于当天，将旧行作废时间对齐至新改版生效零点，
             // 保证新改版生效前旧映射持续可用，生效日起无缝切换且无空窗期。
-            const todayShanghai = toShanghaiCalendarDate(nowIso)
-            const supersededDeprecatedAt = row.effective_date > todayShanghai
-              ? `${row.effective_date}T00:00:00+08:00`
-              : nowIso
             this.#repository.markDeprecated({
               deprecatedAt: supersededDeprecatedAt,
               epoch: context.epoch,
@@ -475,6 +477,29 @@ export class ConceptMappingService implements ConceptMappingPort {
               && this.#repository.findBySupersedesMappingId(context, existingApproved.mapping_id) === undefined
             ) {
               effectiveSupersedesId = existingApproved.mapping_id
+            }
+          }
+
+          // 若同键存在尚未到达原定切换日的计划作废旧行，且新改版生效更早，则收紧其作废截点以防重叠生效。
+          for (const priorDeprecated of this.#repository.listDeprecatedByMappingKey(context, key)) {
+            if (priorDeprecated.mapping_id === existingApproved?.mapping_id) continue
+            if (
+              priorDeprecated.deprecated_at !== null
+              && toShanghaiCalendarDate(priorDeprecated.deprecated_at) > cutoffDate
+            ) {
+              this.#repository.markDeprecated({
+                deprecatedAt: supersededDeprecatedAt,
+                epoch: context.epoch,
+                mappingId: priorDeprecated.mapping_id,
+                notesZh: combineNotes(priorDeprecated.notes_zh, `原定切换窗口已随改版映射 ${mappingId} 收紧`),
+                updatedAt: nowIso,
+                workspaceId: context.workspaceId,
+              })
+              effects.push({
+                kind: 'updated',
+                reference: `HospitalConceptMapping/${priorDeprecated.mapping_id}`,
+                versionId: '2',
+              })
             }
           }
 
@@ -608,6 +633,7 @@ export class ConceptMappingService implements ConceptMappingPort {
       }, () => {
         this.#assertUniqueMappingIds(input.mappingIds)
         const nowIso = normalizeUtcIso(this.#resolveVirtualTime(context))
+        const todayShanghai = toShanghaiCalendarDate(nowIso)
         const deprecatedItems: HospitalConceptMappingRecord[] = []
         const effects: CommandEffect[] = []
 
@@ -616,10 +642,13 @@ export class ConceptMappingService implements ConceptMappingPort {
           if (row === undefined) {
             throw new ConceptMappingError('CONCEPT_MAPPING_NOT_FOUND', `未找到术语映射 ${mappingId}`, 404)
           }
-          if (row.review_status !== 'approved') {
+          const isScheduledDeprecatedStillActive = row.review_status === 'deprecated'
+            && row.deprecated_at !== null
+            && toShanghaiCalendarDate(row.deprecated_at) > todayShanghai
+          if (row.review_status !== 'approved' && !isScheduledDeprecatedStillActive) {
             throw new ConceptMappingError(
               'CONCEPT_MAPPING_STATE_CONFLICT',
-              `术语映射 ${mappingId} 当前状态为 ${row.review_status}，仅已批准记录可作废`,
+              `术语映射 ${mappingId} 当前状态为 ${row.review_status}，仅已批准或尚未到达计划切换日的记录可作废`,
               409,
             )
           }

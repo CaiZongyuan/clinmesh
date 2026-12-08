@@ -265,6 +265,23 @@ export class ConceptMappingRepository {
     return raw === undefined ? undefined : hospitalConceptMappingRowSchema.parse(raw)
   }
 
+  listDeprecatedByMappingKey(
+    scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    key: MappingKey,
+  ): HospitalConceptMappingRow[] {
+    return z.array(hospitalConceptMappingRowSchema).parse(
+      this.#database.driver
+        .prepare(`
+          SELECT * FROM hospital_concept_mapping
+          WHERE workspace_id = ? AND epoch = ?
+            AND hospital_id = ? AND source_system = ? AND source_code = ? AND target_concept_code = ?
+            AND review_status = 'deprecated'
+            AND deprecated_at IS NOT NULL
+        `)
+        .all(scope.workspaceId, scope.epoch, key.hospitalId, key.sourceSystem, key.sourceCode, key.targetConceptCode),
+    )
+  }
+
   findBySupersedesMappingId(
     scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     supersedesMappingId: string,
