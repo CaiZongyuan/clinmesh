@@ -59,6 +59,18 @@ function fileFingerprint(filePath: string): { readonly sha256: string; readonly 
   }
 }
 
+function snapshotDirectoryFiles(dirPath: string): Readonly<Record<string, { readonly sha256: string; readonly mtimeMs: number }>> {
+  const entries = readdirSync(dirPath, { withFileTypes: true })
+    .filter(entry => entry.isFile())
+    .map(entry => entry.name)
+    .sort()
+  const snapshot: Record<string, { readonly sha256: string; readonly mtimeMs: number }> = {}
+  for (const name of entries) {
+    snapshot[name] = fileFingerprint(join(dirPath, name))
+  }
+  return snapshot
+}
+
 function snapshotDatabaseState(databasePath: string): {
   readonly canonicalHash: string
   readonly tableCounts: Readonly<Record<string, number>>
@@ -348,6 +360,8 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
       }
     }
     const beforeMissing = snapshotDatabaseState(dbPathMissing)
+    const dirMissingBefore = snapshotDirectoryFiles(dirLiveDbMissingFile)
+    expect(Object.keys(dirMissingBefore)).toEqual(['clinmesh.sqlite'])
     expect(existsSync(assemblyPathMissing)).toBe(false)
 
     await expect(createClinMeshRuntime({
@@ -374,6 +388,9 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
       && error.databaseWorldModes[0]?.workspaceId === 'ws-hospital-prod'
     ))
 
+    expect(snapshotDirectoryFiles(dirLiveDbMissingFile)).toEqual(dirMissingBefore)
+    expect(existsSync(`${dbPathMissing}-wal`)).toBe(false)
+    expect(existsSync(`${dbPathMissing}-shm`)).toBe(false)
     expect(snapshotDatabaseState(dbPathMissing)).toEqual(beforeMissing)
     expect(existsSync(assemblyPathMissing)).toBe(false)
     expect(existsSync(catalogPathMissing)).toBe(false)
@@ -893,6 +910,8 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
       }
     }
     writeFileSync(pre0135AssemblyPath, liveConfigText, 'utf8')
+    const pre0135DirBefore = snapshotDirectoryFiles(dirPre0135)
+    expect(Object.keys(pre0135DirBefore)).toEqual(['clinmesh.sqlite', 'runtime-assembly.json'])
     const pre0135DbFpBefore = fileFingerprint(pre0135DbPath)
     const pre0135AssemblyFpBefore = fileFingerprint(pre0135AssemblyPath)
 
@@ -920,7 +939,10 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
       && error.databaseWorldModes[0]?.worldMode === 'sandbox'
     ))
 
-    // Exact physical file bytes and mtimeMs MUST be identical (0135 never applied, zero bytes written).
+    // Exact directory entries (zero -wal/-shm sidecars created) and physical file bytes/mtimeMs MUST be identical.
+    expect(snapshotDirectoryFiles(dirPre0135)).toEqual(pre0135DirBefore)
+    expect(existsSync(`${pre0135DbPath}-wal`)).toBe(false)
+    expect(existsSync(`${pre0135DbPath}-shm`)).toBe(false)
     expect(fileFingerprint(pre0135DbPath)).toEqual(pre0135DbFpBefore)
     expect(fileFingerprint(pre0135AssemblyPath)).toEqual(pre0135AssemblyFpBefore)
     expect(existsSync(pre0135CatalogPath)).toBe(false)
@@ -935,6 +957,100 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
         verifyDb.close()
       }
     }
+
+    // 4. Uncheckpointed committed WAL frames (live workspace row present ONLY in -wal, both with live writer
+    //    and crash-leftover -wal without -shm) are still detected by pre-boot check with ZERO mutations in the DB directory.
+    const dirUncheckpointedWal = makeTempDir('clinmesh-uncheckpointed-wal-')
+    const walDbPath = join(dirUncheckpointedWal, 'clinmesh.sqlite')
+    const walAssemblyPath = join(dirUncheckpointedWal, 'runtime-assembly.json')
+    const crashDir = makeTempDir('clinmesh-crash-wal-only-')
+    const crashDbPath = join(crashDir, 'clinmesh.sqlite')
+    const crashAssemblyPath = join(crashDir, 'runtime-assembly.json')
+    const sandboxConfigText = `${JSON.stringify(createDefaultRuntimeAssemblyProfile({
+      worldMode: 'sandbox',
+      capabilityScope: 'full-hospital',
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS],
+      now: () => new Date('2026-12-08T02:00:00.000Z'),
+    }), null, 2)}\n`
+    writeFileSync(walAssemblyPath, sandboxConfigText, 'utf8')
+    writeFileSync(crashAssemblyPath, sandboxConfigText, 'utf8')
+
+    const writerDb = openClinMeshDatabase({ databasePath: walDbPath, busyTimeoutMs: 5_000 })
+    try {
+      applyMigrations(writerDb)
+      writerDb.driver.pragma('wal_autocheckpoint = 0')
+      writerDb.driver.pragma('wal_checkpoint(TRUNCATE)')
+      writerDb.driver.prepare(`
+        INSERT INTO workspace (workspace_id, name, active_epoch, created_at, world_mode)
+        VALUES ('ws-wal-live-only', '未检查点 WAL 真实世界', NULL, '2026-12-08T02:00:00.000Z', 'live')
+      `).run()
+      expect(existsSync(`${walDbPath}-wal`)).toBe(true)
+      expect(statSync(`${walDbPath}-wal`).size).toBeGreaterThan(0)
+
+      // Snapshot a crash-leftover DB + -wal (explicitly WITHOUT -shm) before closing writer.
+      copyFileSync(walDbPath, crashDbPath)
+      copyFileSync(`${walDbPath}-wal`, `${crashDbPath}-wal`)
+
+      const walDirBefore = snapshotDirectoryFiles(dirUncheckpointedWal)
+      await expect(createClinMeshRuntime({
+        authBaseUrl: 'http://localhost',
+        authSecret: 'test-auth-secret-32-bytes-minimum-w14',
+        cursorSecret: 'test-cursor-secret-32-bytes-minimum-w14',
+        databasePath: walDbPath,
+        dataGovernance: {
+          runtimeDataDir: dirUncheckpointedWal,
+          runtimeAssemblyPath: walAssemblyPath,
+          syncOnBoot: false,
+        },
+        demoPassword: TEST_PASSWORD,
+        migrationMode: 'apply',
+        passwordHasher: FAST_TEST_PASSWORD_HASHER,
+        skipStartupExamVerification: true,
+        trustedOrigins: ['http://localhost'],
+      })).rejects.toSatisfy((error: unknown) => (
+        error instanceof WorldModeBootError
+        && error.code === 'WORLD_MODE_MISMATCH'
+        && error.configuredWorldMode === 'sandbox'
+        && error.databaseWorldModes.length === 1
+        && error.databaseWorldModes[0]?.workspaceId === 'ws-wal-live-only'
+        && error.databaseWorldModes[0]?.worldMode === 'live'
+      ))
+      expect(snapshotDirectoryFiles(dirUncheckpointedWal)).toEqual(walDirBefore)
+    } finally {
+      writerDb.close()
+    }
+
+    const crashDirBefore = snapshotDirectoryFiles(crashDir)
+    expect(Object.keys(crashDirBefore)).toEqual([
+      'clinmesh.sqlite',
+      'clinmesh.sqlite-wal',
+      'runtime-assembly.json',
+    ])
+    await expect(createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-32-bytes-minimum-w14',
+      cursorSecret: 'test-cursor-secret-32-bytes-minimum-w14',
+      databasePath: crashDbPath,
+      dataGovernance: {
+        runtimeDataDir: crashDir,
+        runtimeAssemblyPath: crashAssemblyPath,
+        syncOnBoot: false,
+      },
+      demoPassword: TEST_PASSWORD,
+      migrationMode: 'apply',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: ['http://localhost'],
+    })).rejects.toSatisfy((error: unknown) => (
+      error instanceof WorldModeBootError
+      && error.code === 'WORLD_MODE_MISMATCH'
+      && error.configuredWorldMode === 'sandbox'
+      && error.databaseWorldModes.length === 1
+      && error.databaseWorldModes[0]?.workspaceId === 'ws-wal-live-only'
+      && error.databaseWorldModes[0]?.worldMode === 'live'
+    ))
+    expect(snapshotDirectoryFiles(crashDir)).toEqual(crashDirBefore)
+    expect(existsSync(`${crashDbPath}-shm`)).toBe(false)
   })
 
   it('preserves non-default v2 fields on PUT (including missing-file fallback), anchors immutability to booted worldMode, rejects disallowed keys, and rejects Agent/malformed Bearer on /capabilities', async () => {

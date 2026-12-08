@@ -1,3 +1,6 @@
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { z } from 'zod'
 import type { ClinMeshDatabase } from './database.ts'
@@ -78,9 +81,25 @@ function queryWorkspaceWorldModesFromDriver(
   }
 }
 
+function copyOptionalSqliteSidecar(sourcePath: string, targetPath: string): boolean {
+  try {
+    copyFileSync(sourcePath, targetPath)
+    return true
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') {
+      return false
+    }
+    throw error
+  }
+}
+
 /**
- * Opens an existing SQLite database file strictly read-only (zero writes, zero
- * WAL/journal mutation, zero PRAGMAs) and reads all `workspace` world modes.
+ * Reads all `workspace` world modes from an existing SQLite database file with
+ * strictly zero writes or `-wal`/`-shm` sidecar creation in the original
+ * database directory. Copies the main file plus any `-wal` / `-journal` sidecar
+ * into an isolated temporary directory before querying (never copying `-shm`,
+ * so SQLite rebuilds the WAL index cleanly inside the temporary directory from
+ * any committed WAL frames), then deletes the temporary directory on exit.
  * Returns `[]` when the `workspace` table does not exist yet and defaults rows
  * on pre-0135 schemas (missing `world_mode` column) to `'sandbox'`.
  */
@@ -90,11 +109,26 @@ export function readWorkspaceWorldModesFromFileReadOnly(
   readonly workspaceId: string
   readonly worldMode: WorkspaceWorldMode
 }> {
-  const driver = new Database(databasePath, { readonly: true, fileMustExist: true })
+  const tempDir = mkdtempSync(join(tmpdir(), 'clinmesh-world-preflight-'))
   try {
-    return queryWorkspaceWorldModesFromDriver(driver, { allowMissingTable: true })
+    const snapshotPath = join(tempDir, 'preflight.sqlite')
+    copyFileSync(databasePath, snapshotPath)
+    copyOptionalSqliteSidecar(`${databasePath}-wal`, `${snapshotPath}-wal`)
+    const hasRollbackJournal = copyOptionalSqliteSidecar(
+      `${databasePath}-journal`,
+      `${snapshotPath}-journal`,
+    )
+    const driver = new Database(snapshotPath, {
+      readonly: !hasRollbackJournal,
+      fileMustExist: true,
+    })
+    try {
+      return queryWorkspaceWorldModesFromDriver(driver, { allowMissingTable: true })
+    } finally {
+      driver.close()
+    }
   } finally {
-    driver.close()
+    rmSync(tempDir, { recursive: true, force: true })
   }
 }
 
