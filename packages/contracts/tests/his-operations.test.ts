@@ -36,6 +36,21 @@ describe('HIS operation catalog', () => {
     for (const expectedReservationVersion of [0, -1, 1.5, '2'])
       expect(operation.input.safeParse({ ...original, expectedReservationVersion }).success).toBe(false)
     expect(operation.version).toBe(7)
+    for (const [id, method, path] of [
+      ['inpatient.drg.reservation.read', 'GET', '/api/his/v1/inpatient/admissions/:admissionId/material-reservations'],
+      ['inpatient.drg.reservation.create', 'POST', '/api/his/v1/inpatient/admissions/:admissionId/material-reservations'],
+      ['inpatient.drg.reservation.replace-batch', 'POST', '/api/his/v1/inpatient/admissions/:admissionId/material-reservations/replace-batch'],
+      ['inpatient.drg.reservation.release', 'POST', '/api/his/v1/inpatient/admissions/:admissionId/material-reservations/:reservationId/release'],
+    ] as const) {
+      const op = getHisOperation(id)
+      expect(op.ownerModule, id).toBe('billing')
+      expect(op.http.method, id).toBe(method)
+      expect(op.http.path, id).toBe(path)
+    }
+    expect(matchHisOperation('GET', '/api/his/v1/inpatient/admissions/adm-1/drg/reservations')).toBeUndefined()
+    expect(matchHisOperation('POST', '/api/his/v1/inpatient/admissions/adm-1/drg/reservations')).toBeUndefined()
+    expect(matchHisOperation('POST', '/api/his/v1/inpatient/admissions/adm-1/drg/reservations/replace-batch')).toBeUndefined()
+    expect(matchHisOperation('POST', '/api/his/v1/inpatient/admissions/adm-1/drg/reservations/res-1/release')).toBeUndefined()
   })
   it('结算后收退确认声明原预览token，恢复只接受原尝试及版本', () => {
     for (const kind of ['refund', 'payment']) {

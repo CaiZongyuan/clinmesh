@@ -12,6 +12,7 @@ import { skipToken, useQueries, useQuery, useQueryClient } from '@tanstack/react
 import { useEffect, useRef, useState } from 'react'
 import { RefreshCwIcon } from 'lucide-react'
 import { ApiClientError, apiGet } from '../../shell/api-client.ts'
+import { isModuleDisabledError, useModuleEnabled } from '../../shell/module-availability.ts'
 import { inpatientScopeKey } from '../../shell/inpatient-scope.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -54,8 +55,9 @@ export function InpatientInsuranceReview(props: InsuranceReviewProps): React.JSX
 
 function InsuranceReview({ session, locale }: InsuranceReviewProps): React.JSX.Element {
   const zh = locale === 'zh-CN', t = (cn: string, en: string) => zh ? cn : en
+  const drgEnabled = useModuleEnabled('drg-cn', session)
   const client = useQueryClient(), scope = inpatientScopeKey(session)
-  const admissions = useQuery({ queryKey: [...scope, 'admissions'], queryFn: ({ signal }) => apiGet('/api/his/v1/inpatient/admissions', inpatientListSchema, signal) })
+  const admissions = useQuery({ queryKey: [...scope, 'admissions'], enabled: drgEnabled, queryFn: ({ signal }) => apiGet('/api/his/v1/inpatient/admissions', inpatientListSchema, signal) })
   const [view, setView] = useState<{ selectedId: string | null | undefined; requestedPage: number; selectPending: boolean }>({ selectedId: undefined, requestedPage: 1, selectPending: false })
   const [checking, setChecking] = useState(false), [choices, setChoices] = useState<Partial<Record<string, Choice>>>({})
   const mounted = useRef(true), currentId = useRef<string | undefined>(undefined), inFlight = useRef(false)
@@ -66,7 +68,7 @@ function InsuranceReview({ session, locale }: InsuranceReviewProps): React.JSX.E
   const page = Math.min(requestedPage, pageCount)
   const pageItems = archived.slice((page - 1) * RECORDS_PER_PAGE, page * RECORDS_PER_PAGE)
   const hasNextPage = page < pageCount
-  const assessments = useQueries({ queries: pageItems.map(item => ({ queryKey: [...scope, item.id, 'drg-payer-reviews'], retry: false,
+  const assessments = useQueries({ queries: pageItems.map(item => ({ queryKey: [...scope, item.id, 'drg-payer-reviews'], enabled: drgEnabled, retry: false,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${item.id}/drg/payer-reviews`, inpatientDrgPayerReviewListSchema, signal) })) })
   const unassessed = pageItems.filter((_item, index) => assessments[index]?.isSuccess && assessments[index]?.data?.reviews.length === 0)
   const assessed = pageItems.filter((_item, index) => assessments[index]?.isSuccess && (assessments[index]?.data?.reviews.length ?? 0) > 0)
@@ -165,8 +167,15 @@ function InsuranceReview({ session, locale }: InsuranceReviewProps): React.JSX.E
       : continuation.page < pageCount ? <Button variant="outline" disabled={write.blocked || checking} onClick={() => changePage(continuation.page + 1, true)}>{t('继续下一页', 'Continue to next page')}</Button> : null}
     {choice?.reselect ? <Button variant="outline" disabled={write.blocked || checking} onClick={() => void verifyNext()}>{t('刷新队列并重选下一份', 'Refresh and choose the next record')}</Button> : null}
   </div> : null
-  const selectedCase = useQuery({ queryKey: [...scope, selected?.id, 'drg-payer-preview'], retry: false,
+  const selectedCase = useQuery({ queryKey: [...scope, selected?.id, 'drg-payer-preview'], enabled: drgEnabled, retry: false,
     queryFn: selected ? ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${selected.id}/drg/payer-review-preview`, inpatientDrgPayerReviewPreviewSchema, signal) : skipToken })
+  if (!drgEnabled || isModuleDisabledError(queueError) || isModuleDisabledError(selectedCase.error)) {
+    return <section aria-label={t('医保办核定工作台', 'Insurance assessment workspace')} className="p-6">
+      <WorkspaceCard title={<h2>{t('医保办核定不可用', 'Insurance assessment unavailable')}</h2>}>
+        <p role="status" className="text-sm text-muted-foreground">{t('当前运行配置未启用 CHS-DRG 模块，医保核定工作台已自动停用；可在设置中心启用后重启生效。', 'The optional CHS-DRG module is disabled in the active runtime profile. Enable it in Settings and restart to use insurance assessment.')}</p>
+      </WorkspaceCard>
+    </section>
+  }
   const headerInput = selectedCase.error === null ? selectedCase.data?.caseSummary.groupingInput : undefined
   const gender = headerInput?.gender === 'female' ? t('女', 'Female') : headerInput?.gender === 'male' ? t('男', 'Male') : t('性别未记录', 'Gender unavailable')
   let emptyTitle = t('等待病案归档', 'Awaiting archived records')

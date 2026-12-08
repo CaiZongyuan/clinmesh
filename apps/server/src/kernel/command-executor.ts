@@ -3,7 +3,8 @@ import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import { clinicalQualityReceiptSchema, type ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
 import { systemRoleCodeSchema, type ActorKind } from '@clinmesh/contracts/his'
-import { getHisOperation } from '@clinmesh/contracts/his-operations'
+import { getHisOperation, listHisOperations } from '@clinmesh/contracts/his-operations'
+import type { OperationOwnerModule } from '@clinmesh/contracts/runtime-assembly'
 import { isSupportedResourceType } from '../fhir/capabilities.ts'
 import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
 import {
@@ -149,8 +150,14 @@ export interface CommandInvocation<Input, Data> {
   mapExpectedVersionConflict?: (error: ExpectedVersionConflictError) => Error
   operation: string
   replay?: 'reject' | 'return'
+  /** 非操作目录内部命令可显式声明 FHIR 写入归属模块；目录操作默认自动绑定其 `ownerModule`。 */
+  sourceModule?: OperationOwnerModule
   storedResponse?: (response: CommandResponse<Data>) => unknown
 }
+
+const OPERATION_OWNER_MODULE_MAP: ReadonlyMap<string, OperationOwnerModule> = new Map(
+  listHisOperations().map(operation => [operation.id, operation.ownerModule] as const),
+)
 
 interface EnqueueInput {
   dedupKey: string
@@ -759,10 +766,14 @@ export class CommandExecutor {
       }
 
       const onCommitCallbacks: Array<() => void> = []
+      const operationOwnerModule = invocation.sourceModule ?? OPERATION_OWNER_MODULE_MAP.get(invocation.operation)
+      const transactionFhir = operationOwnerModule === undefined
+        ? this.#fhir
+        : this.#fhir.forModule(operationOwnerModule)
       const result = handler(
         new CommandTransaction(
           this.#database,
-          this.#fhir,
+          transactionFhir,
           context,
           this.#now,
           callback => {
@@ -1097,7 +1108,7 @@ export class CommandExecutor {
         })),
         ...extraEntities,
       ],
-    })
+    }, { sourceModule: 'kernel' })
   }
 
   #appendTrace(

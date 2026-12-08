@@ -570,7 +570,7 @@ export class OutpatientRegistrationService {
       occurrenceDateTime: now,
       quantity: { value: 1 },
       unitPriceComponent: { amount: { currency: 'CNY', value: visitType.price_fen / 100 } },
-    })
+    }, { sourceModule: 'billing' })
     this.#context.cases.insertOutpatientCase(context, {
       caseId,
       patientId: patient.id,

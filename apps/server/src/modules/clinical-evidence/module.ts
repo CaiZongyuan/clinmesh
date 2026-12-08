@@ -136,7 +136,8 @@ export function createClinicalEvidenceModule(
         if (context.unitOfWork === undefined) {
           throw new Error('clinical-evidence self-assembly requires ModuleHost kernel.unitOfWork')
         }
-        const { database, fhir, commands, workspaces, businessClock } = context.unitOfWork
+        const { database, fhir: rootFhir, commands, workspaces, businessClock } = context.unitOfWork
+        const fhir = rootFhir.forModule('clinical-evidence')
         const auditQuery = new AuditQuery(database)
         const evidenceRepo = new ClinicalEvidenceRepository(database)
         const catalogRepo = context.ports.tryResolve(HOSPITAL_CATALOG_REPOSITORY_PORT) as HospitalCatalogRepository | undefined

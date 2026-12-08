@@ -266,7 +266,7 @@ export class OutpatientConsultationService {
             value: config.chargeDefinition.priceFen / 100,
           },
         },
-      })
+      }, { sourceModule: 'billing' })
       return {
         data: {
           chargeDefinitionId: config.chargeDefinition.id,

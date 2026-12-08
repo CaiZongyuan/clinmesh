@@ -7,6 +7,7 @@ import type { inpatientSurgeryRequestSchema } from '@clinmesh/contracts/inpatien
 import type { z } from 'zod'
 import { apiGet } from '../../shell/api-client.ts'
 import { inpatientScopeKey } from '../../shell/inpatient-scope.ts'
+import { pollUnlessModuleDisabled } from '../../shell/module-availability.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
 export function useInpatientPciPreparation({ admission, session, plans, allPlans = plans, locale }: {
@@ -19,10 +20,10 @@ export function useInpatientPciPreparation({ admission, session, plans, allPlans
   const scope = [...inpatientScopeKey(session), admission.id], path = `/api/his/v1/inpatient/admissions/${admission.id}`
   const selection = useQuery({ queryKey: [...scope, 'pci-selection'], enabled, retry: false,
     queryFn: ({ signal }) => apiGet(`${path}/pci-selection`, inpatientPciSelectionSchema, signal),
-    refetchInterval: enabled ? 3_000 : false, refetchIntervalInBackground: false })
+    refetchInterval: pollUnlessModuleDisabled(enabled, 3_000), refetchIntervalInBackground: false })
   const estimates = useQuery({ queryKey: [...scope, 'material-estimates'], enabled: estimatesEnabled, retry: false,
     queryFn: ({ signal }) => apiGet(`${path}/material-estimates`, inpatientMaterialEstimatesSchema, signal),
-    refetchInterval: estimatesEnabled ? 3_000 : false, refetchIntervalInBackground: false })
+    refetchInterval: pollUnlessModuleDisabled(estimatesEnabled, 3_000), refetchIntervalInBackground: false })
   const estimateStatus = (status: InpatientMaterialEstimate['status'] | undefined, selReady: boolean) => status === undefined ? (selReady ? t('待你确认', 'Awaiting confirmation') : t('等选型', 'Awaiting selection')) : {
     incomplete: selReady ? t('待你确认', 'Awaiting confirmation') : t('等选型', 'Awaiting selection'),
     queued: t('生成中', 'Generating'),

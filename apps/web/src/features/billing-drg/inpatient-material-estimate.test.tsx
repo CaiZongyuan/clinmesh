@@ -66,7 +66,7 @@ function reads(estimate = ready) {
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     requests.push(`${init?.method ?? 'GET'} ${path}`)
     if (path.endsWith('/material-estimates')) return Response.json(inpatientMaterialEstimatesSchema.parse({ admissionId: admission.id, estimates: [estimate], unprepared: [] }))
-    if (path.endsWith('/drg/reservations')) return Response.json(emptyReservations)
+    if (path.endsWith('/material-reservations')) return Response.json(emptyReservations)
     throw new Error(`Unexpected request ${path}`)
   }))
   return requests
@@ -78,7 +78,7 @@ it('报告带入参数与待确认清单同屏展示，一次确认只派发整�
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/api/auth/context') return Response.json(session)
     if (path.endsWith('/material-estimates')) return Response.json({ admissionId: admission.id, estimates: [current], unprepared: [] })
-    if (path.endsWith('/drg/reservations')) return Response.json(emptyReservations)
+    if (path.endsWith('/material-reservations')) return Response.json(emptyReservations)
     if (path.endsWith('/pci-selection')) return Response.json(pciSelection)
     if (path.endsWith('/angiography-reports')) return Response.json({ admissionId: admission.id, reports: [angiographyReport] })
     if (path.endsWith('/material-estimates/confirm')) {
@@ -113,7 +113,7 @@ it('人工修订报告参数只保存草稿，原报告原值仍可核对且旧�
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/api/auth/context') return Response.json(session)
     if (path.endsWith('/material-estimates')) return Response.json({ admissionId: admission.id, estimates: [ready], unprepared: [] })
-    if (path.endsWith('/drg/reservations')) return Response.json(emptyReservations)
+    if (path.endsWith('/material-reservations')) return Response.json(emptyReservations)
     if (path.endsWith('/pci-selection')) return Response.json(selection)
     if (path.endsWith('/angiography-reports')) return Response.json({ admissionId: admission.id, reports: [angiographyReport] })
     if (path.endsWith('/pci-selection/save')) {
@@ -160,7 +160,7 @@ it('报告缺少测量时保持空值并说明缺项，不从支架目录补出�
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (init?.method === 'POST') posts.push(path)
     if (path.endsWith('/material-estimates')) return Response.json({ admissionId: admission.id, estimates: [incomplete], unprepared: [] })
-    if (path.endsWith('/drg/reservations')) return Response.json(emptyReservations)
+    if (path.endsWith('/material-reservations')) return Response.json(emptyReservations)
     if (path.endsWith('/pci-selection')) return Response.json({ ...pciSelection, drafts: [partialDraft] })
     if (path.endsWith('/angiography-reports')) return Response.json({ admissionId: admission.id, reports: [{ ...angiographyReport, status: 'partial', measurements: partialDraft.parameters.measurements, missing }] })
     throw new Error(`Unexpected request ${path}`)
@@ -181,7 +181,7 @@ it('其他会话更新选型草稿时保留人工输入，显示最新值并要�
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/api/auth/context') return Response.json(session)
     if (path.endsWith('/material-estimates')) return Response.json({ admissionId: admission.id, estimates: [ready], unprepared: [] })
-    if (path.endsWith('/drg/reservations')) return Response.json(emptyReservations)
+    if (path.endsWith('/material-reservations')) return Response.json(emptyReservations)
     if (path.endsWith('/pci-selection')) return Response.json(selection)
     if (path.endsWith('/angiography-reports')) return Response.json({ admissionId: admission.id, reports: [angiographyReport] })
     if (path.endsWith('/pci-selection/save')) {
@@ -294,7 +294,7 @@ it.each(['首次生成', '其他会话保存', '重新预计完成', '其他会�
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/api/auth/context') return Response.json(session)
     if (path.endsWith('/material-estimates')) return Response.json({ admissionId: admission.id, estimates: [current], unprepared: [] })
-    if (path.endsWith('/drg/reservations')) return Response.json(emptyReservations)
+    if (path.endsWith('/material-reservations')) return Response.json(emptyReservations)
     if (path.endsWith('/material-estimates/save')) {
       const { input } = JSON.parse(String(init?.body))
       posts.push(input)
@@ -336,7 +336,7 @@ it('编辑自动合并保存后重新挂载恢复手改内容，保存不创建�
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/api/auth/context') return Response.json(session)
     if (path.endsWith('/material-estimates')) return Response.json({ admissionId: admission.id, estimates: [current], unprepared: [] })
-    if (path.endsWith('/drg/reservations')) return Response.json(emptyReservations)
+    if (path.endsWith('/material-reservations')) return Response.json(emptyReservations)
     if (path.endsWith('/material-estimates/save')) {
       const { input } = JSON.parse(String(init?.body)); posts.push({ path, input })
       current = inpatientMaterialEstimateSchema.parse({ ...current, draft: { ...current.draft!, items: input.items,
@@ -367,7 +367,7 @@ it('保存期间继续输入时同步回执的新修订、依据和分析关联�
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/api/auth/context') return Response.json(session)
     if (path.endsWith('/material-estimates')) return Response.json({ admissionId: admission.id, estimates: [current], unprepared: [] })
-    if (path.endsWith('/drg/reservations')) return Response.json(emptyReservations)
+    if (path.endsWith('/material-reservations')) return Response.json(emptyReservations)
     if (path.endsWith('/material-estimates/save')) {
       const { input } = JSON.parse(String(init?.body)); posts.push(input)
       if (posts.length === 1) { started(); await held }
@@ -396,7 +396,7 @@ it('晚到的新预计作为候选差异展示，保留当前手改和焦点，�
   let current = ready
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
     if (path.endsWith('/material-estimates')) return Response.json({ admissionId: admission.id, estimates: [current], unprepared: [] })
-    if (path.endsWith('/drg/reservations')) return Response.json(emptyReservations)
+    if (path.endsWith('/material-reservations')) return Response.json(emptyReservations)
     throw new Error(`Unexpected request ${path}`)
   }))
   const { client } = mount(), user = userEvent.setup()
@@ -422,7 +422,7 @@ it('保存回执晚于外部依据更新时保留本地输入，不把外部变�
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/api/auth/context') return Response.json(session)
     if (path.endsWith('/material-estimates')) return Response.json({ admissionId: admission.id, estimates: [current], unprepared: [] })
-    if (path.endsWith('/drg/reservations')) return Response.json(emptyReservations)
+    if (path.endsWith('/material-reservations')) return Response.json(emptyReservations)
     if (path.endsWith('/material-estimates/save')) {
       const { input } = JSON.parse(String(init?.body)); posts.push(input); started(); await held
       return Response.json({ data: { ...ready, draft: { ...ready.draft!, revision: 2, note: input.note } },
@@ -460,7 +460,7 @@ it.each([false, true])('修改后一次确认先保存，再原子确认完整�
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/api/auth/context') return Response.json(session)
     if (path.endsWith('/material-estimates')) return Response.json({ admissionId: admission.id, estimates: [current], unprepared: [] })
-    if (path.endsWith('/drg/reservations')) return Response.json(reservations)
+    if (path.endsWith('/material-reservations')) return Response.json(reservations)
     if (path.endsWith('/material-estimates/save')) {
       const { input } = JSON.parse(String(init?.body)); posts.push({ path, input })
       const basisFingerprint = normalized ? 'b'.repeat(64) : current.basisFingerprint
@@ -500,7 +500,7 @@ it('确认前保存发现费用变化时撤销旧审阅，先显示新费用再�
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/api/auth/context') return Response.json(session)
     if (path.endsWith('/material-estimates')) return Response.json({ admissionId: admission.id, estimates: [current], unprepared: [] })
-    if (path.endsWith('/drg/reservations')) return Response.json(emptyReservations)
+    if (path.endsWith('/material-reservations')) return Response.json(emptyReservations)
     if (path.endsWith('/material-estimates/save')) {
       const { input } = JSON.parse(String(init?.body)); posts.push('save')
       current = inpatientMaterialEstimateSchema.parse({ ...current, costs: { ...costs, fingerprint: 'e'.repeat(64),
@@ -555,7 +555,7 @@ it('原预留集合更新后取消旧审阅，医生重新核对才能确认', a
   let reservations = emptyReservations
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
     if (path.endsWith('/material-estimates')) return Response.json({ admissionId: admission.id, estimates: [ready], unprepared: [] })
-    if (path.endsWith('/drg/reservations')) return Response.json(reservations)
+    if (path.endsWith('/material-reservations')) return Response.json(reservations)
     throw new Error(`Unexpected request ${path}`)
   }))
   const view = mount(), user = userEvent.setup()
@@ -618,7 +618,7 @@ it('自动保存进行中继续编辑，旧保存回执只推进版本并保留�
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/api/auth/context') return Response.json(session)
     if (path.endsWith('/material-estimates')) return Response.json({ admissionId: admission.id, estimates: [current], unprepared: [] })
-    if (path.endsWith('/drg/reservations')) return Response.json(emptyReservations)
+    if (path.endsWith('/material-reservations')) return Response.json(emptyReservations)
     if (path.endsWith('/material-estimates/save')) {
       const { input } = JSON.parse(String(init?.body)); posts.push(input)
       if (posts.length === 1) { started(); await held }
@@ -647,7 +647,7 @@ it('依据变化后保留旧工作稿，显式核对才按新依据保存，旧�
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/api/auth/context') return Response.json(session)
     if (path.endsWith('/material-estimates')) return Response.json({ admissionId: admission.id, estimates: [stale], unprepared: [] })
-    if (path.endsWith('/drg/reservations')) return Response.json(emptyReservations)
+    if (path.endsWith('/material-reservations')) return Response.json(emptyReservations)
     if (path.endsWith('/material-estimates/save')) {
       const { input } = JSON.parse(String(init?.body)); posts.push(input)
       stale = inpatientMaterialEstimateSchema.parse({ ...stale, draft: { ...stale.draft!, revision: 2, basisFingerprint: 'b'.repeat(64), analysisId: null } })
@@ -693,7 +693,7 @@ it('确认前自动保存仍在途时切换病例，晚到保存不继续提交�
     if (path === '/api/auth/context') return Response.json(session)
     if (path.includes('/admission-2/')) return Response.json(path.endsWith('/material-estimates') ? { admissionId: 'admission-2', estimates: [], unprepared: [] } : { ...emptyReservations, admissionId: 'admission-2' })
     if (path.endsWith('/material-estimates')) return Response.json({ admissionId: admission.id, estimates: [ready], unprepared: [] })
-    if (path.endsWith('/drg/reservations')) return Response.json(emptyReservations)
+    if (path.endsWith('/material-reservations')) return Response.json(emptyReservations)
     if (path.endsWith('/material-estimates/save')) {
       posts.push(path); const { input } = JSON.parse(String(init?.body)); started(); await held
       return Response.json({ data: { ...ready, draft: { ...ready.draft!, revision: 2, items: input.items, note: input.note } }, auditId: 'audit-save', requestId: 'request-save', effects: [], warnings: [] })
@@ -720,7 +720,7 @@ it.each([false, true])('确认前保存期间隐藏页签，晚到回执保留�
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/api/auth/context') return Response.json(session)
     if (path.endsWith('/material-estimates')) return Response.json({ admissionId: admission.id, estimates: [current], unprepared: [] })
-    if (path.endsWith('/drg/reservations')) return Response.json(emptyReservations)
+    if (path.endsWith('/material-reservations')) return Response.json(emptyReservations)
     if (path.endsWith('/material-estimates/save')) {
       posts.push('save'); const { input } = JSON.parse(String(init?.body)); started(); await held
       current = inpatientMaterialEstimateSchema.parse({ ...ready, draft: { ...ready.draft!, revision: 2, note: input.note } })
@@ -756,7 +756,7 @@ it('页签隐藏时保留未保存输入，停止查询与自动保存，重新�
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/api/auth/context') return Response.json(session)
     if (path.endsWith('/material-estimates')) { gets.push(path); return Response.json({ admissionId: admission.id, estimates: [current], unprepared: [] }) }
-    if (path.endsWith('/drg/reservations')) { gets.push(path); return Response.json(emptyReservations) }
+    if (path.endsWith('/material-reservations')) { gets.push(path); return Response.json(emptyReservations) }
     if (path.endsWith('/material-estimates/save')) {
       const { input } = JSON.parse(String(init?.body)); posts.push(input)
       current = inpatientMaterialEstimateSchema.parse({ ...ready, draft: { ...ready.draft!, revision: 2, note: input.note } })
@@ -785,7 +785,7 @@ it('会话校验等待期间隐藏再进入页签，不发送旧确认且保留�
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/api/auth/context') { started(); await held; return Response.json(session) }
     if (path.endsWith('/material-estimates')) return Response.json({ admissionId: admission.id, estimates: [ready], unprepared: [] })
-    if (path.endsWith('/drg/reservations')) return Response.json(emptyReservations)
+    if (path.endsWith('/material-reservations')) return Response.json(emptyReservations)
     if (init?.method === 'POST') {
       posts.push(path)
       return Response.json({ data: ready, auditId: 'audit-confirm', requestId: 'request-confirm', effects: [], warnings: [] })

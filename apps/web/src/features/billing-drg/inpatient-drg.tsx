@@ -15,6 +15,7 @@ import { Field, FieldGroup, FieldLabel } from '@clinmesh/ui/components/field'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ApiClientError } from '../../shell/api-client.ts'
+import { isModuleDisabledError } from '../../shell/module-availability.ts'
 import type { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -26,7 +27,7 @@ export type DrgEvaluationState = { fingerprint: string | null; stale: boolean; r
 type Props = { admission: InpatientAdmission; session: SessionContext; locale: WorkspaceLocale; write: ReturnType<typeof useInpatientWriteIntent> }
 
 export function DrgError({ error, locale }: { error: Error | null; locale: WorkspaceLocale }): React.JSX.Element | null {
-  if (error === null) return null
+  if (error === null || isModuleDisabledError(error)) return null
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
   const code = error instanceof ApiClientError ? error.code : ''
   const message = code === 'DRG_RULES_NOT_CONFIGURED' ? t('尚未配置分组规则，暂不能评估；临床诊疗仍可继续。', 'Grouping rules are not configured. Clinical care can continue.')
@@ -54,7 +55,7 @@ export function InpatientDrgPanel({ admission, session, locale, write, draft, on
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
   const localQuery = useInpatientDrgQuery({ admission, session, active: active && sharedQuery === undefined, draft,
     allowPlanSelection: onReview === undefined })
-  const { scope, archived, visible, enabled, allowPlanSelection, surgery, plans, primarySurgeryRequestId,
+  const { drgDisabled, scope, archived, visible, enabled, allowPlanSelection, surgery, plans, primarySurgeryRequestId,
     setSelectedPlanId, simulationInput, grouping, simulation, checks, projectedCosts, materialProjectionIncomplete } = sharedQuery ?? localQuery
   const evaluationKey = JSON.stringify([...scope, simulationInput ?? null])
   const currentKey = useRef(evaluationKey)
@@ -83,6 +84,11 @@ export function InpatientDrgPanel({ admission, session, locale, write, draft, on
   useLayoutEffect(() => { setTurnSlot(host.current?.closest('.clinmesh-inpatient-stage')?.querySelector<HTMLElement>('[data-slot="inpatient-turn-extra"]') ?? null) }, [])
   const updatedAt = data ? new Date(data.evaluatedAt).toLocaleTimeString(locale, { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false }) : null
   const refresh = <Button variant="link" size="sm" className="h-auto px-0 text-xs text-info" disabled={(archived ? grouping.isFetching : simulation.isFetching) || admission.status === 'registered'} onClick={() => void recalculate()}>{archived ? t('刷新固定结果', 'Refresh fixed result') : t('重新计算', 'Recalculate')}</Button>
+  if (drgDisabled) {
+    return <section ref={host} aria-label={t('DRG 预分组', 'DRG and charge estimate')} className="rounded-md border bg-muted/20 p-4 text-sm text-muted-foreground">
+      <p role="status">{t('当前运行配置未启用 CHS-DRG 预分组模块，住院诊疗、手术与耗材预留可正常使用。', 'The optional CHS-DRG module is disabled in the active runtime profile. Inpatient care, surgery, and material reservations remain available.')}</p>
+    </section>
+  }
   return <section ref={host} aria-label={t('DRG 预分组', 'DRG and charge estimate')} className="flex flex-col gap-3">
     {!archived && turnSlot ? createPortal(<span className="ml-2 inline-flex items-center gap-2 text-xs font-normal text-muted-foreground">{updatedAt ? `· ${updatedAt} ${t('已更新', 'updated')}` : null}{refresh}</span>, turnSlot)
       : <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">

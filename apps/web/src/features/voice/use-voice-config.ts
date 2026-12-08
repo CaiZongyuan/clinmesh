@@ -1,3 +1,4 @@
+import type { SessionContext } from '@clinmesh/contracts/his'
 import {
   CURATED_SAMBERT_VOICES,
   DEFAULT_SAMBERT_VOICE,
@@ -5,6 +6,7 @@ import {
   type VoiceConfigResponse,
 } from '@clinmesh/contracts/voice'
 import { useQuery } from '@tanstack/react-query'
+import { isModuleDisabledError, useModuleEnabled } from '../../shell/module-availability.ts'
 import {
   isDeploymentPolicyAllowedInMatrix,
   useRuntimeCapabilities,
@@ -24,22 +26,27 @@ export const FALLBACK_VOICE_CONFIG: VoiceConfigResponse = {
   voices: [...CURATED_SAMBERT_VOICES],
 }
 
-export function useVoiceConfig() {
+export function useVoiceConfig(session?: Pick<SessionContext, 'enabledModules'> | null) {
   const settings = useVoiceSettings()
+  const voiceEnabled = useModuleEnabled('voice', session)
   const workspace = settings.workspace.trim()
-  const capabilitiesQuery = useRuntimeCapabilities()
+  const capabilitiesQuery = useRuntimeCapabilities(voiceEnabled)
 
   const query = useQuery({
     queryKey: ['voice-config', workspace],
     queryFn: ({ signal }) => getVoiceConfig(signal, settings),
+    enabled: voiceEnabled,
     staleTime: 60_000,
     retry: false,
   })
 
+  const moduleDisabled = !voiceEnabled || isModuleDisabledError(query.error)
   const policyDisabled = query.data?.policyDisabled === true
     || !isDeploymentPolicyAllowedInMatrix(capabilitiesQuery.data, 'cloud-and-browser-voice')
 
-  const baseConfig = query.data ?? FALLBACK_VOICE_CONFIG
+  const baseConfig = moduleDisabled || query.isPending
+    ? FALLBACK_VOICE_CONFIG
+    : (query.data ?? FALLBACK_VOICE_CONFIG)
   const config: VoiceConfigResponse = policyDisabled
     ? { ...baseConfig, policyDisabled: true }
     : baseConfig
@@ -47,6 +54,7 @@ export function useVoiceConfig() {
   return {
     ...query,
     config,
+    moduleDisabled,
     policyDisabled,
   }
 }

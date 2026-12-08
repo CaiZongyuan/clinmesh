@@ -51,6 +51,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { formatMedicationRoute } from '@clinmesh/core/medication-safety'
 import { isSamePlannedProcedure } from '@clinmesh/core/inpatient-surgery-notes'
 import { ApiClientError, apiGet } from '../../shell/api-client.ts'
+import { isModuleDisabledError, pollUnlessModuleDisabled } from '../../shell/module-availability.ts'
 import { extractClinicalQualityError, InpatientClinicalQualityBanner } from '../cds/index.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import { formatFen, formatShanghaiMinute } from '../../shell/workspace-format.ts'
@@ -97,7 +98,7 @@ export function InpatientSurgery({ admission, session, locale, write, active = t
   const scope = ['inpatient', session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId]
   const surgery = useQuery({ queryKey: [...scope, admission.id, 'surgeries'], enabled: active, queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/surgeries`, inpatientSurgerySchema, signal) })
   const catalog = useQuery({ queryKey: [...scope, 'surgery-catalog'], enabled: active && (doctor || nurse), queryFn: ({ signal }) => apiGet('/api/his/v1/inpatient/surgery-catalog', inpatientSurgeryCatalogSchema, signal) })
-  const reservations = useQuery({ queryKey: [...scope, admission.id, 'drg-reservations'], enabled: active && doctor, queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/drg/reservations`, inpatientMaterialReservationListSchema, signal) })
+  const reservations = useQuery({ queryKey: [...scope, admission.id, 'drg-reservations'], enabled: active && doctor, queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/material-reservations`, inpatientMaterialReservationListSchema, signal) })
   const [surgeryType, setSurgeryType] = useState<SurgeryType>('elective')
   const [procedureId, setProcedureId] = useState<string | null>(null), [plannedFor, setPlannedFor] = useState(''), [reason, setReason] = useState('')
   const [standbyAdHocPci, setStandbyAdHocPci] = useState(false)
@@ -242,7 +243,7 @@ export function InpatientSurgery({ admission, session, locale, write, active = t
     queryKey: [...scope, admission.id, subpath],
     enabled: active && preopActive && enabled,
     retry: false,
-    refetchInterval: pollActive ? 3_000 : false,
+    refetchInterval: pollUnlessModuleDisabled(pollActive, 3_000),
     refetchIntervalInBackground: false,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/${subpath}`, schema, signal),
   })
@@ -251,7 +252,7 @@ export function InpatientSurgery({ admission, session, locale, write, active = t
     queryKey: [...scope, admission.id, 'material-estimates'],
     enabled: active && doctor && pendingPlans.length > 0 && (running.length === 0 || otherPlansOpen),
     retry: false,
-    refetchInterval: pollActive ? 3_000 : false,
+    refetchInterval: pollUnlessModuleDisabled(pollActive, 3_000),
     refetchIntervalInBackground: false,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/material-estimates`, inpatientMaterialEstimatesSchema, signal),
   })
@@ -266,7 +267,7 @@ export function InpatientSurgery({ admission, session, locale, write, active = t
     enabled: active && (doctor || nurse || medicalRecords) && hasCoronaryProcedure,
     retry: false,
     refetchInterval: (query) => {
-      if (!active) return false
+      if (!active || isModuleDisabledError(query.state.error)) return false
       if (pollActive && isPci) return 3_000
       if (admission.status !== 'admitted' || admission.recordStatus === 'archived') return false
       const reports = query.state.data?.reports

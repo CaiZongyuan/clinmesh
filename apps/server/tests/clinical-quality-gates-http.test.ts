@@ -1136,7 +1136,7 @@ describe('Two-tier clinical quality gates HTTP integration', () => {
         note: '拟确认耗材测试门禁',
       }),
     )).data
-    const resList = await fixture.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+    const resList = await fixture.read('inpatient-doctor', `${stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
     const bypassAttempt = await fixture.request('inpatient-doctor', `${stay.path}/material-estimates/confirm`, {
       requestId: stay.requestId,
       expectedVersion: savedEst.version,
@@ -1353,7 +1353,7 @@ describe('Two-tier clinical quality gates HTTP integration', () => {
         note: '已有历史确认后再次修改未确认选型草稿验证门禁',
       }),
     )).data
-    const resAfterPriorConfirm = await fixture.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+    const resAfterPriorConfirm = await fixture.read('inpatient-doctor', `${stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
     const bypassAfterPriorConfirm = await fixture.request('inpatient-doctor', `${stay.path}/material-estimates/confirm`, {
       requestId: newReq.id,
       expectedVersion: savedEstAfterPriorConfirm.version,

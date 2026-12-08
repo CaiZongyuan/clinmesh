@@ -165,7 +165,7 @@ describe('同台造影转 PCI（Ad-hoc PCI）工作台交互', () => {
       if (path.endsWith('/api/auth/context')) return Response.json(session)
       if (path.endsWith('/surgery-catalog')) return Response.json(catalogResponse)
       if (path.endsWith('/clinical')) return Response.json(clinicalResponse)
-      if (path.endsWith('/drg/reservations')) return Response.json({ admissionId: admission.id, encounterVersion: '2', reservationSets: [], reservations: [] })
+      if (path.endsWith('/material-reservations')) return Response.json({ admissionId: admission.id, encounterVersion: '2', reservationSets: [], reservations: [] })
       if (path.endsWith('/material-estimates')) return Response.json({ admissionId: admission.id, estimates: [], unprepared: [] })
       if (path.endsWith('/angiography-reports')) return Response.json({ admissionId: admission.id, reports: [] })
       if (path.endsWith('/surgeries/request') && init?.method === 'POST') {
@@ -347,7 +347,7 @@ describe('同台造影转 PCI（Ad-hoc PCI）工作台交互', () => {
     const { rerender } = renderSurgery(async (path, init) => {
       if (path.endsWith('/api/auth/context')) return Response.json(session)
       if (path.endsWith('/surgery-catalog')) return Response.json(catalogResponse)
-      if (path.endsWith('/drg/reservations')) return Response.json({ admissionId: admission.id, encounterVersion: '2', reservationSets: [], reservations: [] })
+      if (path.endsWith('/material-reservations')) return Response.json({ admissionId: admission.id, encounterVersion: '2', reservationSets: [], reservations: [] })
       if (path.endsWith('/angiography-reports')) {
         return Response.json({
           admissionId: admission.id,
@@ -592,7 +592,7 @@ describe('同台造影转 PCI（Ad-hoc PCI）工作台交互', () => {
     renderSurgery(async (path, init) => {
       if (path.endsWith('/api/auth/context')) return Response.json(session)
       if (path.endsWith('/surgery-catalog')) return Response.json(catalogResponse)
-      if (path.endsWith('/drg/reservations')) {
+      if (path.endsWith('/material-reservations')) {
         return Response.json({
           admissionId: admission.id,
           encounterVersion: '2',

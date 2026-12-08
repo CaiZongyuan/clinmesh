@@ -35,7 +35,7 @@ function mount(options: { locale?: WorkspaceLocale; materials?: typeof materials
     if (custom) return custom
     if (path.endsWith('/surgeries')) return Response.json({ admissionId: admission.id, encounterVersion: '1', virtualTime: time, requests: [plan], executions: [], inProgress: [] })
     if (path.endsWith('/surgery-catalog')) return Response.json({ procedures: [procedure], materials: options.materials ?? materials })
-    if (path.endsWith('/drg/reservations')) return Response.json({ admissionId: admission.id, encounterVersion: '1', reservations: options.reservations?.() ?? [], reservationSets: [] })
+    if (path.endsWith('/material-reservations')) return Response.json({ admissionId: admission.id, encounterVersion: '1', reservations: options.reservations?.() ?? [], reservationSets: [] })
     throw new Error(`Unexpected ${path}`)
   }))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } }); clients.push(client)
@@ -301,8 +301,8 @@ it('释放保留逐项原预留和最终理由，审阅后资料变化拦截整�
   await user.click(screen.getByRole('button', { name: '确认释放所选预留' }))
   await waitFor(() => expect(posts).toHaveLength(2))
   expect(posts.map(post => [post.path, post.body.input.expectedReservationVersion, post.body.input.reason])).toEqual(expect.arrayContaining([
-    ['/api/his/v1/inpatient/admissions/admission-1/drg/reservations/reservation-1/release', 5, '手术方案调整释放'],
-    ['/api/his/v1/inpatient/admissions/admission-1/drg/reservations/reservation-2/release', 4, '单项余量无需备用'],
+    ['/api/his/v1/inpatient/admissions/admission-1/material-reservations/reservation-1/release', 5, '手术方案调整释放'],
+    ['/api/his/v1/inpatient/admissions/admission-1/material-reservations/reservation-2/release', 4, '单项余量无需备用'],
   ]))
 })
 

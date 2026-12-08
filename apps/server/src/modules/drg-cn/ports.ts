@@ -23,7 +23,6 @@ import type {
 import type {
   InpatientDrgSimulation,
   InpatientDrgSimulationInput,
-  InpatientMaterialReservationList,
 } from '@clinmesh/contracts/inpatient-drg-simulation'
 import type {
   inpatientRecordSchema,
@@ -227,7 +226,7 @@ export interface DrgCnPort {
   readonly rules: DrgRules | null
   readonly materialEstimateReadPort: DrgMaterialEstimateReadPort
 
-  // Core DRG pregrouping, simulation, reservations & payer review
+  // Core DRG pregrouping, simulation & payer review
   readPregroup(context: ActorContext, admissionId: string): InpatientDrgPregroupResult
   pregroup(context: ActorContext, admissionId: string): InpatientDrgPregroupResult
   readSimulation(
@@ -248,10 +247,6 @@ export interface DrgCnPort {
   ): void
   freezeForArchive(recordRevision: number, snapshot: InpatientRecordSnapshot): string | null
   paymentReference(result: DrgGroupingResult): InpatientDrgSimulation['paymentReference']
-  readReservations(context: ActorContext, admissionId: string): InpatientMaterialReservationList
-  createReservation(context: ActorContext, raw: unknown, idempotencyKey: string): CommandResponse<InpatientMaterialReservationList>
-  batchReservations(context: ActorContext, raw: unknown, idempotencyKey: string): CommandResponse<InpatientMaterialReservationList>
-  releaseReservation(context: ActorContext, raw: unknown, idempotencyKey: string): CommandResponse<InpatientMaterialReservationList>
   readPayerReviewPreview(context: ActorContext, admissionId: string): InpatientDrgPayerReviewPreview
   payerReview(context: ActorContext, raw: unknown, idempotencyKey: string): CommandResponse<InpatientDrgPayerReviewList>
   readPayerReviews(context: ActorContext, admissionId: string): InpatientDrgPayerReviewList

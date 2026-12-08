@@ -37,7 +37,7 @@ function ReservationWorkspace(props: Props): React.JSX.Element {
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
   const scope = ['inpatient', session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId, admission.id]
   const path = `/api/his/v1/inpatient/admissions/${admission.id}`
-  const list = useQuery({ enabled: active, queryKey: [...scope, 'drg-reservations'], queryFn: ({ signal }) => apiGet(`${path}/drg/reservations`, inpatientMaterialReservationListSchema, signal) })
+  const list = useQuery({ enabled: active, queryKey: [...scope, 'drg-reservations'], queryFn: ({ signal }) => apiGet(`${path}/material-reservations`, inpatientMaterialReservationListSchema, signal) })
   const catalog = useQuery({ enabled: active, queryKey: [...scope, 'surgery-catalog'], queryFn: ({ signal }) => apiGet('/api/his/v1/inpatient/surgery-catalog', inpatientSurgeryCatalogSchema, signal) })
   const surgery = useQuery({ enabled: active, queryKey: [...scope, 'surgeries'], queryFn: ({ signal }) => apiGet(`${path}/surgeries`, inpatientSurgerySchema, signal) })
   const queries = [list, catalog, surgery], error = queries.find(query => query.isError)?.error

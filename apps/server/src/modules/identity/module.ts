@@ -1,3 +1,4 @@
+import type { ContractModuleId } from '@clinmesh/contracts/runtime-assembly'
 import {
   STAFF_IDENTITY_PORT,
   getTablesByOwner,
@@ -48,6 +49,12 @@ const IDENTITY_MODULE_METADATA = {
   providesPorts: [IDENTITY_PORT],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
+function syncBootedModules(identity: IdentityPort, bootedModules: readonly ContractModuleId[]): void {
+  if (identity instanceof IdentityService || Object.hasOwn(identity, 'setBootedModules')) {
+    identity.setBootedModules?.(bootedModules)
+  }
+}
+
 export function createIdentityModule(options: CreateIdentityModuleOptions): ModuleDefinition {
   return {
     ...IDENTITY_MODULE_METADATA,
@@ -85,6 +92,7 @@ export function createIdentityModule(options: CreateIdentityModuleOptions): Modu
       const clockNow = !isInjectedIdentityOptions(options) ? options.now : undefined
       return {
         link(linkContext) {
+          syncBootedModules(identity, linkContext.bootedModules)
           if (
             staffRepo === undefined ||
             !shouldRegisterInternalCapabilityPort({
@@ -126,6 +134,7 @@ export const identityModule: ModuleDefinition = {
       : new IdentityRepository(context.unitOfWork.database)
     return {
       link(linkContext) {
+        syncBootedModules(identity, linkContext.bootedModules)
         if (
           staffRepo === undefined ||
           !shouldRegisterInternalCapabilityPort({

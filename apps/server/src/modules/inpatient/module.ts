@@ -304,7 +304,8 @@ export function createInpatientModule(options: CreateInpatientModuleOptions = {}
       const surgeryRepo = new InpatientSurgeryRepository(unitOfWork.database)
       const recordRepo = new InpatientRecordRepository(unitOfWork.database)
 
-      const { database, fhir, commands, workspaces, businessClock } = unitOfWork
+      const { database, fhir: rootFhir, commands, workspaces, businessClock } = unitOfWork
+      const fhir = rootFhir.forModule('inpatient')
       const catalogRepository = context.ports.resolve(HOSPITAL_CATALOG_REPOSITORY_PORT) as HospitalCatalogRepository
       const referenceData = context.ports.resolve(REFERENCE_DATA_PORT) as ReferenceDataService
       const inpatientCatalogSearch = context.ports.tryResolve(INPATIENT_CATALOG_SEARCH_PORT) as InpatientCatalogSearch | undefined

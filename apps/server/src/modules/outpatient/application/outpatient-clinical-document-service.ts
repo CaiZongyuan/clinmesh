@@ -867,7 +867,7 @@ export class OutpatientClinicalDocumentService {
             }
           : {}),
         totalPriceComponent: { amount: { currency: 'CNY', value: medicationTotalFen / 100 } },
-      })
+      }, { sourceModule: 'billing' })
       const compositionId = uuidv7()
       const composition = transaction.fhir.createImmutable(input.context, {
         resourceType: 'Composition',

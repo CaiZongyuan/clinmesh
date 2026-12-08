@@ -32,5 +32,5 @@ test('模型结果未知显示原尝试恢复入口，刷新与只读浏览均�
   await openEstimatePatient(page, app, 'ward-nurse')
   await expect(panel).toHaveCount(0)
   expect(app.modelFeatures).toEqual(['inpatient_drg_recommendation'])
-  expect((await app.fixture.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)).reservations).toEqual([])
+  expect((await app.fixture.read('inpatient-doctor', `${stay.path}/material-reservations`, inpatientMaterialReservationListSchema)).reservations).toEqual([])
 })

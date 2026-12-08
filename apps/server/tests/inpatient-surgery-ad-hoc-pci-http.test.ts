@@ -165,7 +165,7 @@ describe('同台冠脉造影直接转 PCI（Ad-hoc PCI）HTTP 与真实 SQLite �
     const cagResList = (
       await parsePciResponse(
         commandResponseSchema(inpatientMaterialReservationListSchema),
-        await fixture.request('inpatient-doctor', `${stay.path}/drg/reservations`, {
+        await fixture.request('inpatient-doctor', `${stay.path}/material-reservations`, {
           encounterVersion: encForRes.admission.versionId,
           materialId: catheterMat.id,
           catalogVersion: catheterMat.version,
@@ -338,7 +338,7 @@ describe('同台冠脉造影直接转 PCI（Ad-hoc PCI）HTTP 与真实 SQLite �
         }),
       )
     ).data
-    const resListBeforeConfirm = await fixture.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+    const resListBeforeConfirm = await fixture.read('inpatient-doctor', `${stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
     const resSetFp = resListBeforeConfirm.reservationSets.find(item => item.requestId === req.id)!.fingerprint
     await parsePciResponse(
       inpatientMaterialEstimateResponseSchema,
@@ -353,7 +353,7 @@ describe('同台冠脉造影直接转 PCI（Ad-hoc PCI）HTTP 与真实 SQLite �
         reason: '医生核对同台 PCI 耗材并预留',
       }),
     )
-    const resAfterConfirm = await fixture.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+    const resAfterConfirm = await fixture.read('inpatient-doctor', `${stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
     const adHocReservations = resAfterConfirm.reservations.filter(
       item => item.requestId === req.id && item.surgeryStage === 'ad-hoc-pci' && item.status === 'reserved',
     )
@@ -927,7 +927,7 @@ describe('同台冠脉造影直接转 PCI（Ad-hoc PCI）HTTP 与真实 SQLite �
     const ffrRes = (
       await parsePciResponse(
         commandResponseSchema(inpatientMaterialReservationListSchema),
-        await fixture.request('inpatient-doctor', `${stay.path}/drg/reservations`, {
+        await fixture.request('inpatient-doctor', `${stay.path}/material-reservations`, {
           encounterVersion: encFfr.admission.versionId,
           materialId: stentMat.id,
           catalogVersion: stentMat.version,
@@ -961,7 +961,7 @@ describe('同台冠脉造影直接转 PCI（Ad-hoc PCI）HTTP 与真实 SQLite �
     expect(closedFfrReq.status).toBe('completed')
     expect(closedFfrReq.adHocPci?.status).toBe('cancelled')
     expect(closedFfrReq.standbyFinalization?.note).toBe('复评 FFR 0.86 及斑块稳定性，改行强化药物保守治疗')
-    const afterAbandonRes = await fixture.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+    const afterAbandonRes = await fixture.read('inpatient-doctor', `${stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
     expect(afterAbandonRes.reservations.find(item => item.id === ffrRes.id)?.status).toBe('released')
     const afterAbandonEst = await fixture.read('inpatient-doctor', `${stay.path}/material-estimates`, inpatientMaterialEstimatesSchema)
     expect(
@@ -1044,7 +1044,7 @@ describe('同台冠脉造影直接转 PCI（Ad-hoc PCI）HTTP 与真实 SQLite �
         )
         .run(scope.workspaceId, scope.epoch, now)
 
-      expect(applyMigrations(db).applied).toEqual([migrationFile, '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql', '0133_agent-grant-purpose.sql', '0134_diagnostic-system-actors.sql', '0135_workspace-world-mode.sql', '0136_drop-legacy-audio-tables.sql', '0137_drop-scenario-epoch-state-definition-fk.sql'])
+      expect(applyMigrations(db).applied).toEqual([migrationFile, '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql', '0133_agent-grant-purpose.sql', '0134_diagnostic-system-actors.sql', '0135_workspace-world-mode.sql', '0136_drop-legacy-audio-tables.sql', '0137_drop-scenario-epoch-state-definition-fk.sql', '0138_fhir-resource-source-module.sql'])
       expect(db.driver.pragma('foreign_key_check')).toEqual([])
 
       expect(

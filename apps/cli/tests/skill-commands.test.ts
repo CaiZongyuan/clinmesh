@@ -147,6 +147,19 @@ it('DRG示例绑定预览指纹，写入结果保留可恢复的Command回执', 
   expect(getHisOperation('inpatient.drg.payer.review.preview').version).toBe(2)
   expect(payer.version).toBe(4)
   expect(getHisOperation('inpatient.drg.payer.reviews').version).toBe(2)
+  // 耗材预留四条操作归属 billing，路径迁至 /material-reservations，关闭可选 drg-cn 后仍可用。
+  for (const [id, path] of [
+    ['inpatient.drg.reservation.read', '/api/his/v1/inpatient/admissions/:admissionId/material-reservations'],
+    ['inpatient.drg.reservation.create', '/api/his/v1/inpatient/admissions/:admissionId/material-reservations'],
+    ['inpatient.drg.reservation.replace-batch', '/api/his/v1/inpatient/admissions/:admissionId/material-reservations/replace-batch'],
+    ['inpatient.drg.reservation.release', '/api/his/v1/inpatient/admissions/:admissionId/material-reservations/:reservationId/release'],
+  ] as const) {
+    const reservationOp = getHisOperation(id)
+    expect(reservationOp.ownerModule, id).toBe('billing')
+    expect(reservationOp.http.path, id).toBe(path)
+  }
+  expect(skill).toContain('/material-reservations')
+  expect(skill).toContain('关闭可选 `drg-cn` 模块后仍正常可用')
 })
 
 it('术中逐笔示例绑定同一手术、预留版本与不可改写的更正来源', async () => {

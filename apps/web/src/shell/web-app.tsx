@@ -47,6 +47,7 @@ import {
 } from './api-client.ts'
 import { AppearanceProvider } from './appearance-context.tsx'
 import { loadDevComponentCatalog, SettingsWorkspace } from '../features/settings/index.ts'
+import { isAppSectionEnabled, useModuleAvailabilityStore } from './module-availability.ts'
 import {
   ClinicalResearchSpaceSlot,
   PluginRegistryProvider,
@@ -77,6 +78,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [highlightAnchor, setHighlightAnchor] = useState<string | null>(null)
+  const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
 
   const session = useQuery({
     queryFn: ({ signal }) => getSession(signal),
@@ -90,6 +92,12 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
     retry: false,
     staleTime: 60_000,
   })
+  const pluginEnabledModules = useMemo(() => {
+    const source = bootedModulesQuery.data ?? session.data?.enabledModules ?? []
+    if (runtimeDisabled.length === 0) return source
+    const disabledSet = new Set<string>(runtimeDisabled)
+    return source.filter(id => !disabledSet.has(id))
+  }, [bootedModulesQuery.data, runtimeDisabled, session.data?.enabledModules])
   const roleChange = useMutation({
     mutationFn: selectRole,
     onSuccess: async nextSession => {
@@ -164,9 +172,11 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
     : activeSection === roleSection
       ? activeSection
       : roleSection
+  const sectionEnabled = isAppSectionEnabled(effectiveSection, session.data.enabledModules, runtimeDisabled)
+  const zh = preferences.locale === 'zh-CN'
 
   return (
-    <PluginRegistryProvider enabledModules={bootedModulesQuery.data ?? []}>
+    <PluginRegistryProvider enabledModules={pluginEnabledModules}>
       <WorkspaceShell
         activeSection={effectiveSection}
         locale={preferences.locale}
@@ -194,7 +204,28 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
             <AlertDescription>{getWorkspaceErrorMessage(signOutRequest.error, messages)}</AlertDescription>
           </Alert>
         ) : null}
-        {isSettingsSection(effectiveSection) ? (
+        {!sectionEnabled ? (
+          <section className="mx-auto flex w-full max-w-lg flex-col justify-center gap-3 p-6">
+            <Card>
+              <CardHeader>
+                <CardTitle>{zh ? '所属模块当前未启用' : 'Module disabled'}</CardTitle>
+                <CardDescription>
+                  {zh
+                    ? '该工作空间或设置页所属模块在当前运行配置中未启用，可在「设置 → 模块与数据包」启用并重启生效。'
+                    : 'The module backing this workspace or settings section is disabled in the active runtime profile.'}
+                </CardDescription>
+              </CardHeader>
+              <CardFooter className="gap-2">
+                <Button onClick={() => handleJump(clinicalHomePath)} size="sm" type="button" variant="outline">
+                  {zh ? '返回临床工作台' : 'Back to clinical workbench'}
+                </Button>
+                <Button onClick={() => handleJump('/settings/modules')} size="sm" type="button">
+                  {zh ? '前往模块设置' : 'Open module settings'}
+                </Button>
+              </CardFooter>
+            </Card>
+          </section>
+        ) : isSettingsSection(effectiveSection) ? (
           <SettingsWorkspace
             activeSection={effectiveSection}
             fontSize={preferences.fontSize}

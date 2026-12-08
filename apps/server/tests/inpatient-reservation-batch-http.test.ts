@@ -20,7 +20,7 @@ async function setupBatch() {
   expect(planned.status).toBe(200)
   const surgery = inpatientSurgeryResponseSchema.parse(await planned.json()).data
   const requestId = surgery.requests[0]!.id
-  const read = async () => inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())
+  const read = async () => inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())
   const initialReservations = await read()
   const input = { encounterVersion: surgery.encounterVersion, requestId, expectedRequestVersion: 1,
     items: [
@@ -28,7 +28,7 @@ async function setupBatch() {
       { materialId: 'hospital-material-guidewire', catalogVersion: 1, quantity: 1, reason: '医生核对合成备用导丝' },
     ], expectedReservationFingerprint: initialReservations.reservationSets.find(set => set.requestId === requestId)!.fingerprint,
     reason: '医生整批确认合成耗材预留' }
-  const batch = (value: unknown = input, key = randomUUID()) => s.request(s.doctor, `${s.path}/drg/reservations/replace-batch`, value, key)
+  const batch = (value: unknown = input, key = randomUUID()) => s.request(s.doctor, `${s.path}/material-reservations/replace-batch`, value, key)
   return { ...s, input, read, batch }
 }
 
@@ -52,7 +52,7 @@ it('一次确认整份预留清单，推演归集目录金额且不产生实际�
 it('再次确认须完整审阅原预留，原子替换且不释放其他计划或未绑定的预留', async () => {
   const s = await setupBatch()
   const first = responseSchema.parse(await (await s.batch()).json()).data
-  const unbound = responseSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`, {
+  const unbound = responseSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`, {
     encounterVersion: first.encounterVersion, materialId: 'hospital-material-balloon', catalogVersion: 1, quantity: 1,
     reason: '另一用途的未绑定预留，不参与本计划调整',
   })).json()).data.reservations.find(item => item.requestId === undefined)!
@@ -63,7 +63,7 @@ it('再次确认须完整审阅原预留，原子替换且不释放其他计划�
     plannedFor: surgery.virtualTime, reason: '另一独立造影计划' })
   expect(other.status).toBe(200)
   const otherPlan = inpatientSurgeryResponseSchema.parse(await other.json()).data.requests.find(item => item.id !== s.input.requestId)!
-  const otherReservation = responseSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`, {
+  const otherReservation = responseSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`, {
     encounterVersion: first.encounterVersion, requestId: otherPlan.id, materialId: 'hospital-material-catheter', catalogVersion: 1,
     quantity: 3, reason: '另一计划已审阅预留，不参与本批处理',
   })).json()).data.reservations.find(item => item.requestId === otherPlan.id)!
@@ -124,7 +124,7 @@ it('审阅后新增或释放预留会使原集合失效，重新核对后才能�
   const s = await setupBatch()
   const first = responseSchema.parse(await (await s.batch()).json()).data
   const firstFingerprint = first.reservationSets.find(set => set.requestId === s.input.requestId)!.fingerprint
-  const added = await s.request(s.doctor, `${s.path}/drg/reservations`, {
+  const added = await s.request(s.doctor, `${s.path}/material-reservations`, {
     encounterVersion: first.encounterVersion, requestId: s.input.requestId,
     materialId: 'hospital-material-catheter', catalogVersion: 1, quantity: 1, reason: '其他会话单项新增',
   })
@@ -134,7 +134,7 @@ it('审阅后新增或释放预留会使原集合失效，重新核对后才能�
   expect(addedFingerprint).not.toBe(firstFingerprint)
   expect((await s.batch({ ...s.input, expectedReservationFingerprint: firstFingerprint })).status).toBe(409)
   expect(await s.read()).toEqual(afterAdd)
-  expect((await s.request(s.doctor, `${s.path}/drg/reservations/${first.reservations[0]!.id}/release`, {
+  expect((await s.request(s.doctor, `${s.path}/material-reservations/${first.reservations[0]!.id}/release`, {
     encounterVersion: first.encounterVersion, reason: '其他会话释放旧项',
   })).status).toBe(200)
   const afterRelease = await s.read()
@@ -186,7 +186,7 @@ it('重复确认与丢回执恢复复用同一结果，同库重启不叠加预�
 
 it('失权、已取消或已开始的计划不能整批确认，已有材料使用保持原样', async () => {
   const s = await setupBatch()
-  expect((await s.request(s.nurse, `${s.path}/drg/reservations/replace-batch`, s.input)).status).toBe(403)
+  expect((await s.request(s.nurse, `${s.path}/material-reservations/replace-batch`, s.input)).status).toBe(403)
   const reserved = responseSchema.parse(await (await s.batch()).json()).data
   const expectedReservationFingerprint = reserved.reservationSets.find(set => set.requestId === s.input.requestId)!.fingerprint
   const prepared = await s.request(s.nurse, `${s.path}/surgeries/check-preop`, {

@@ -268,7 +268,7 @@ export async function createPciPaymentDrgFixture(prepared: Awaited<ReturnType<ty
       const material = catalog.materials.find(item => item.id === materialId)
       assert.ok(material, `missing executable synthetic material ${materialId}`)
       const current = await read('inpatient-doctor', path, inpatientDetailSchema)
-      const result = await parsePciResponse(reservationResponse, await request('inpatient-doctor', `${path}/drg/reservations`, {
+      const result = await parsePciResponse(reservationResponse, await request('inpatient-doctor', `${path}/material-reservations`, {
         encounterVersion: current.admission.versionId, materialId, catalogVersion: material.version, quantity: 1, requestId: planned.id, reason: '合成PCI院内耗材预留' }))
       reservations = result.data.reservations
     }

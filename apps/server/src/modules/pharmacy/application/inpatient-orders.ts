@@ -1413,7 +1413,7 @@ export class InpatientOrders {
         this.#inpatient.assertRole(context, ['inpatient-doctor'])
         this.#inpatient.admissionBinding(context, input.admissionId)
       },
-    }, () => {
+    }, transaction => {
       this.#inpatient.assertNotArchived(context, input.admissionId)
       const admission = this.#inpatient.readAdmissionDetail(context, input.admissionId)
       if (!['admitted', 'discharge-pending', 'departed', 'cleared'].includes(admission.status)) {
@@ -1435,9 +1435,9 @@ export class InpatientOrders {
       const now = this.#context.virtualTime(context)
       const effects: CommandEffect[] = []
       for (const entry of previous.entries) {
-        const existing = this.#fhir.read(context, 'Condition', entry.conditionId)
+        const existing = transaction.fhir.read(context, 'Condition', entry.conditionId)
         const { clinicalStatus: _status, ...rest } = existing
-        const updated = this.#fhir.update(
+        const updated = transaction.fhir.update(
           context,
           {
             ...rest,
@@ -1458,7 +1458,7 @@ export class InpatientOrders {
         readonly ordinal: number
       }> = []
       const encounterDiagnoses = selected.map((entry, index) => {
-        const condition = this.#fhir.create(context, {
+        const condition = transaction.fhir.create(context, {
           resourceType: 'Condition',
           id: uuidv7(),
           category: [{ coding: [{ system: 'http://terminology.hl7.org/CodeSystem/condition-category', code: 'encounter-diagnosis' }] }],
@@ -1508,8 +1508,8 @@ export class InpatientOrders {
         recordedAt: now,
         entries: recordedEntries,
       })
-      const encounter = this.#fhir.read(context, 'Encounter', admission.id)
-      const updated = this.#fhir.update(context, { ...encounter, diagnosis: encounterDiagnoses }, input.encounterVersion)
+      const encounter = transaction.fhir.read(context, 'Encounter', admission.id)
+      const updated = transaction.fhir.update(context, { ...encounter, diagnosis: encounterDiagnoses }, input.encounterVersion)
       effects.push({ kind: 'updated', reference: `Encounter/${admission.id}`, versionId: updated.meta!.versionId! })
       return { data: this.read(context, admission.id), effects }
     })

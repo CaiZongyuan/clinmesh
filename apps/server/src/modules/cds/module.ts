@@ -105,7 +105,8 @@ export function createCdsModule(options: CreateCdsModuleOptions = {}): ModuleDef
         if (context.unitOfWork === undefined) {
           throw new Error('cds self-assembly requires ModuleHost kernel.unitOfWork')
         }
-        const { database, fhir, commands, businessClock } = context.unitOfWork
+        const { database, fhir: rootFhir, commands, businessClock } = context.unitOfWork
+        const fhir = rootFhir.forModule('cds')
         const auditQuery = new AuditQuery(database)
         cdsRepo = new CdsRepository(database)
         const catalogRepo = context.ports.tryResolve(HOSPITAL_CATALOG_REPOSITORY_PORT) as HospitalCatalogRepository | undefined

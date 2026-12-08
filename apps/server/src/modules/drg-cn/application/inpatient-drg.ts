@@ -12,17 +12,13 @@ import {
   inpatientDrgSimulationSchema,
   type InpatientDrgSimulation,
   type InpatientDrgSimulationInput,
-  type InpatientMaterialReservationBatchInput,
-  type InpatientMaterialReservationList,
 } from '@clinmesh/contracts/inpatient-drg-simulation'
 import { inpatientRecordSnapshotSchema } from '@clinmesh/contracts/inpatient-record'
 import type { SurgeryExecutionStage } from '@clinmesh/contracts/inpatient-surgery'
 import { v7 as uuidv7 } from 'uuid'
 import type { z } from 'zod'
-import type { ActorContext, CommandEffect, CommandExecutor } from '../../../kernel/index.ts'
+import type { ActorContext, CommandExecutor } from '../../../kernel/index.ts'
 import type {
-  BillingInpatientOrderFacts,
-  BillingPlannedMaterialInput,
   BillingPort,
   InpatientSurgeryView,
 } from '../../billing/ports.ts'
@@ -94,62 +90,6 @@ export class InpatientDrg {
     }
     this.deps.commands.auditRead(context, operation, { admissionId }, 'success')
     return result
-  }
-
-  readReservations(context: ActorContext, admissionId: string): InpatientMaterialReservationList {
-    return this.deps.billing.readReservations(context, admissionId)
-  }
-
-  reservations(context: ActorContext, admissionId: string): InpatientMaterialReservationList {
-    return this.deps.billing.reservations(context, admissionId)
-  }
-
-  createReservation(context: ActorContext, raw: unknown, idempotencyKey: string) {
-    return this.deps.billing.createReservation(context, raw, idempotencyKey)
-  }
-
-  batchReservations(context: ActorContext, raw: unknown, idempotencyKey: string) {
-    return this.deps.billing.batchReservations(context, raw, idempotencyKey)
-  }
-
-  replaceReservationsInTransaction(
-    context: ActorContext,
-    input: InpatientMaterialReservationBatchInput,
-    effects: CommandEffect[],
-  ): InpatientMaterialReservationList {
-    return this.deps.billing.replaceReservationsInTransaction(context, input, effects)
-  }
-
-  releaseReservation(context: ActorContext, raw: unknown, idempotencyKey: string) {
-    return this.deps.billing.releaseReservation(context, raw, idempotencyKey)
-  }
-
-  releaseStageReservationsInTransaction(
-    context: ActorContext,
-    admissionId: string,
-    requestId: string,
-    stage: SurgeryExecutionStage,
-    releaseReason: string,
-    effects: CommandEffect[],
-  ): void {
-    this.deps.billing.releaseStageReservationsInTransaction(
-      context,
-      admissionId,
-      requestId,
-      stage,
-      releaseReason,
-      effects,
-    )
-  }
-
-  costProjection(
-    context: ActorContext,
-    admissionId: string,
-    draft?: InpatientDrgSimulationInput,
-    planned?: BillingPlannedMaterialInput,
-    loaded?: { facts: BillingInpatientOrderFacts; surgery: InpatientSurgeryView },
-  ) {
-    return this.deps.billing.costProjection(context, admissionId, draft, planned, loaded)
   }
 
   readPregroup(context: ActorContext, admissionId: string): InpatientDrgPregroupResult {

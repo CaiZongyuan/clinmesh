@@ -2047,6 +2047,7 @@ export class OutpatientLaboratoryService {
         indicationCode: input.indicationCode,
       },
       operation: 'encounter.issue-laboratory-order',
+      sourceModule: 'diagnostics',
     }, transaction => {
       this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
       const outpatientCase = this.#outpatientHost.caseByEncounter(input.context, input.encounterId)
@@ -2088,8 +2089,6 @@ export class OutpatientLaboratoryService {
           'The laboratory request is contraindicated',
         )
       }
-      const encounter = transaction.fhir.read(input.context, 'Encounter', input.encounterId)
-      const task = transaction.fhir.read(input.context, 'Task', outpatientCase.doctor_task_id)
       const serviceRequestId = uuidv7()
       const chargeItemId = uuidv7()
       const chargeId = uuidv7()
@@ -2122,28 +2121,7 @@ export class OutpatientLaboratoryService {
         occurrenceDateTime: now,
         quantity: { value: 1 },
         unitPriceComponent: { amount: { currency: 'CNY', value: catalog.price_fen / 100 } },
-      })
-      const updatedEncounter = transaction.fhir.update(input.context, {
-        ...encounter,
-        status: 'in-progress',
-        extension: [
-          ...(Array.isArray(encounter.extension) ? encounter.extension : []),
-          {
-            url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/workflow-phase',
-            valueCode: 'awaiting-lab-payment',
-          },
-        ],
-      }, encounter.meta?.versionId ?? '1')
-      const completedTask = transaction.fhir.update(input.context, {
-        ...task,
-        status: 'completed',
-        executionPeriod: {
-          ...((typeof task.executionPeriod === 'object' && task.executionPeriod !== null)
-            ? task.executionPeriod as Record<string, unknown>
-            : {}),
-          end: now,
-        },
-      }, task.meta?.versionId ?? '1')
+      }, { sourceModule: 'billing' })
       this.#billing.recordLegacyOutpatientLaboratoryCharge(input.context, {
         chargeId,
         caseId: outpatientCase.case_id,
@@ -2161,11 +2139,15 @@ export class OutpatientLaboratoryService {
           readConfigInsuranceCoverage(catalog.config_json),
         ),
       })
-      this.#outpatientHost.markOutpatientCaseAwaitingLabPayment(
+      const { completedTask, updatedEncounter } = this.#outpatientHost.markOutpatientCaseAwaitingLabPayment(
         input.context,
-        outpatientCase.case_id,
-        serviceRequestId,
-        now,
+        {
+          caseId: outpatientCase.case_id,
+          doctorTaskId: outpatientCase.doctor_task_id,
+          encounterId: input.encounterId,
+          now,
+          serviceRequestId,
+        },
       )
       return {
         data: {
@@ -2211,6 +2193,7 @@ export class OutpatientLaboratoryService {
       idempotencyKey: input.eventId,
       input: input.payload,
       operation: 'lis.process-order',
+      sourceModule: 'diagnostics',
     }, transaction => {
       this.#outpatientHost.assertRole(input.context, ['lis-system'])
       const outpatientCase = this.#outpatientHost.readOutpatientCaseForLegacyLis(
@@ -2328,33 +2311,6 @@ export class OutpatientLaboratoryService {
         ...serviceRequest,
         status: 'completed',
       }, serviceRequest.meta?.versionId ?? '1')
-      const encounter = transaction.fhir.read(input.context, 'Encounter', input.payload.encounterId)
-      const updatedEncounter = transaction.fhir.update(input.context, {
-        ...encounter,
-        status: 'in-progress',
-        extension: [
-          ...(Array.isArray(encounter.extension) ? encounter.extension : []),
-          {
-            url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/workflow-phase',
-            valueCode: 'awaiting-revisit',
-          },
-        ],
-      }, encounter.meta?.versionId ?? '1')
-      const revisitTask = transaction.fhir.create(input.context, {
-        resourceType: 'Task',
-        id: revisitTaskId,
-        status: 'requested',
-        intent: 'order',
-        code: { text: 'Outpatient revisit after final laboratory report' },
-        for: { reference: `Patient/${input.payload.patientId}` },
-        focus: { reference: `Encounter/${input.payload.encounterId}` },
-        owner: { reference: 'PractitionerRole/practitioner-role-outpatient-doctor' },
-        authoredOn: now,
-        input: [{
-          type: { text: 'Diagnostic report' },
-          valueReference: { reference: `DiagnosticReport/${diagnosticReportId}` },
-        }],
-      })
       transaction.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
         kind: 'laboratory',
         context: input.context,
@@ -2362,12 +2318,16 @@ export class OutpatientLaboratoryService {
         reportReference: `DiagnosticReport/${diagnosticReportId}/_history/1`,
         reportName: '呼吸道病原体检验报告',
       })
-      this.#outpatientHost.markOutpatientCaseAwaitingRevisit(
+      const { revisitTask, updatedEncounter } = this.#outpatientHost.markOutpatientCaseAwaitingRevisit(
         input.context,
-        input.payload.caseId,
-        diagnosticReportId,
-        revisitTaskId,
-        now,
+        {
+          caseId: input.payload.caseId,
+          diagnosticReportId,
+          encounterId: input.payload.encounterId,
+          now,
+          patientId: input.payload.patientId,
+          revisitTaskId,
+        },
       )
       const created = [specimen, influenzaObservation, bloodObservation, report, revisitTask]
       const updated = [completedRequest, updatedEncounter]

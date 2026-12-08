@@ -80,13 +80,13 @@ async function save(s: Awaited<ReturnType<typeof setup>>, reason: string) {
 }
 
 async function reservationFingerprint(s: Awaited<ReturnType<typeof setup>>, requestId: string) {
-  const list = await s.fixture.read('inpatient-doctor', `${s.stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+  const list = await s.fixture.read('inpatient-doctor', `${s.stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
   return list.reservationSets.find(set => set.requestId === requestId)!.fingerprint
 }
 
 async function confirmEstimate(s: Awaited<ReturnType<typeof setup>>) {
   const state = (await s.read()).estimates[0]!
-  const reservations = await s.fixture.read('inpatient-doctor', `${s.stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+  const reservations = await s.fixture.read('inpatient-doctor', `${s.stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
   const input = { requestId: state.requestId, expectedVersion: state.version, expectedDraftRevision: state.draft!.revision,
     expectedBasisFingerprint: state.basisFingerprint, expectedRequestVersion: state.requestVersion,
     encounterVersion: reservations.encounterVersion, expectedReservationFingerprint: await reservationFingerprint(s, state.requestId), reason: '医生确认本手术完整清单' }
@@ -104,9 +104,9 @@ it('一次确认的PCI清单术后核查不依赖跟进', async () => {
   await s.fixture.runtime.dispatchPending()
   const confirmed = await confirmEstimate(s)
   expect(s.calls).toHaveLength(2)
-  const reservations = await s.fixture.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+  const reservations = await s.fixture.read('inpatient-doctor', `${stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
   const unused = reservations.reservations.find(item => item.materialId === 'hospital-material-pci-balloon')!
-  expect((await s.fixture.request('inpatient-doctor', `${stay.path}/drg/reservations/${unused.id}/release`, {
+  expect((await s.fixture.request('inpatient-doctor', `${stay.path}/material-reservations/${unused.id}/release`, {
     encounterVersion: reservations.encounterVersion, reason: '术前核实不使用该球囊，原确认保留',
   })).status).toBe(200)
   const input = await s.fixture.pciExecutionInput({ ...stay, reservations: reservations.reservations.filter(item => item.id !== unused.id) })
@@ -160,7 +160,7 @@ it('确认快照写入失败使整批预留和确认一起回滚，已知失败�
     BEGIN SELECT RAISE(ABORT,'synthetic confirmation snapshot failure'); END`)
   expect((await s.fixture.request('inpatient-doctor', `${s.stay.path}/material-estimates/confirm`, input, key)).status).toBe(500)
   expect((await s.read()).estimates[0]).toMatchObject({ draft: { confirmedRevision: null }, planBasis: { status: 'missing', history: [] } })
-  expect((await s.fixture.read('inpatient-doctor', `${s.stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)).reservations).toEqual([])
+  expect((await s.fixture.read('inpatient-doctor', `${s.stay.path}/material-reservations`, inpatientMaterialReservationListSchema)).reservations).toEqual([])
   expect((await s.fixture.request('inpatient-doctor', `/api/his/v1/command-receipts?operationId=inpatient.material-estimate.confirm&idempotencyKey=${key}`)).status).toBe(404)
   s.fixture.runtime.database.driver.exec('DROP TRIGGER fail_plan_snapshot')
   expect((await s.fixture.request('inpatient-doctor', `${s.stay.path}/material-estimates/confirm`, input, key)).status).toBe(200)
@@ -174,7 +174,7 @@ it('旧库只有确认标记而缺原快照时明确待核实，不用当前工�
   await s.fixture.restart()
   expect((await s.read()).estimates[0]).toMatchObject({ draft: { confirmedRevision: 1, items: [{ quantity: 2 }] },
     planBasis: { status: 'unverifiable', effectiveReference: null, history: [] } })
-  expect((await s.fixture.read('inpatient-doctor', `${s.stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)).reservations)
+  expect((await s.fixture.read('inpatient-doctor', `${s.stay.path}/material-reservations`, inpatientMaterialReservationListSchema)).reservations)
     .toMatchObject([{ quantity: 2 }])
 })
 
@@ -216,7 +216,7 @@ it('已确认清单只绑定原手术，另一手术的未确认草稿和单项�
   })).status).toBe(200)
   await s.fixture.runtime.dispatchPending()
   expect((await s.read()).estimates.find(item => item.requestId === second.id)).toMatchObject({ draft: { confirmedRevision: null }, planBasis: { status: 'missing' } })
-  expect((await s.fixture.request('inpatient-doctor', `${stay.path}/drg/reservations`, {
+  expect((await s.fixture.request('inpatient-doctor', `${stay.path}/material-reservations`, {
     encounterVersion: s.stay.encounterVersion, requestId: second.id,
     materialId: 'hospital-material-pci-guidewire', catalogVersion: 1, quantity: 1, reason: '单项预算预留不等于临床清单确认',
   })).status).toBe(200)
@@ -232,13 +232,13 @@ it('审阅后的整批预留可替换超过二十条的旧记录，确认只提�
   const s = await setup(); await plan(s); await s.fixture.runtime.dispatchPending()
   const edited = await save(s, '医生核对全部旧预留后整体替换')
   for (let index = 0; index < 31; index++) {
-    const created = await s.fixture.request('inpatient-doctor', `${s.stay.path}/drg/reservations`, {
+    const created = await s.fixture.request('inpatient-doctor', `${s.stay.path}/material-reservations`, {
       encounterVersion: s.stay.encounterVersion, requestId: edited.requestId,
       materialId: 'hospital-material-catheter', catalogVersion: 1, quantity: 1, reason: '逐项保存的合成旧预留',
     })
     expect(created.status).toBe(200)
   }
-  const reviewed = await s.fixture.read('inpatient-doctor', `${s.stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+  const reviewed = await s.fixture.read('inpatient-doctor', `${s.stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
   expect(reviewed.reservations).toHaveLength(31)
   const input = { requestId: edited.requestId, expectedVersion: edited.version, expectedDraftRevision: edited.draft!.revision,
     expectedBasisFingerprint: edited.basisFingerprint, expectedRequestVersion: edited.requestVersion,
@@ -263,7 +263,7 @@ it('审阅后的整批预留可替换超过二十条的旧记录，确认只提�
   const replay = await s.fixture.request('inpatient-doctor', `${s.stay.path}/material-estimates/confirm`, input, key)
   expect(replay.status).toBe(200)
   expect(inpatientMaterialEstimateResponseSchema.parse(await replay.json())).toEqual(receipt)
-  const replaced = await s.fixture.read('inpatient-doctor', `${s.stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+  const replaced = await s.fixture.read('inpatient-doctor', `${s.stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
   expect(replaced.reservations.filter(item => item.status === 'released')).toHaveLength(31)
   expect(replaced.reservations.filter(item => item.status === 'reserved')).toMatchObject([{ requestId: edited.requestId, quantity: 2 }])
   expect((await s.fixture.read('cashier', `${s.stay.path}/charges`, inpatientChargesSchema)).charges).toEqual([])
@@ -349,7 +349,7 @@ it('保存双根导管造影计划即自动预计一次，刷新复用且不启�
   expect((await s.read()).estimates[0]).toEqual(first)
   await s.fixture.runtime.dispatchPending()
   expect(s.calls.map(call => call.feature)).toEqual(['inpatient_drg_recommendation', 'inpatient_drg_verification'])
-  expect((await s.fixture.read('inpatient-doctor', `${s.stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)).reservations).toEqual([])
+  expect((await s.fixture.read('inpatient-doctor', `${s.stay.path}/material-reservations`, inpatientMaterialReservationListSchema)).reservations).toEqual([])
   expect((await s.fixture.read('cashier', `${s.stay.path}/charges`, inpatientChargesSchema)).charges).toEqual([])
 })
 
@@ -387,7 +387,7 @@ it('当前工作稿一次原子确认预留，丢回执以原键恢复；再次�
   const key = randomUUID(), response = await s.fixture.request('inpatient-doctor', `${s.stay.path}/material-estimates/confirm`, input, key)
   expect(response.status).toBe(200)
   const receipt = inpatientMaterialEstimateResponseSchema.parse(await response.json())
-  const reservations = await s.fixture.read('inpatient-doctor', `${s.stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+  const reservations = await s.fixture.read('inpatient-doctor', `${s.stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
   expect(reservations.reservations).toMatchObject([{ quantity: 2, priceFen: 5000, unit: '根', status: 'reserved', requestId: edited.requestId }])
   await s.fixture.restart()
   const replay = await s.fixture.request('inpatient-doctor', `${s.stay.path}/material-estimates/confirm`, input, key)
@@ -395,15 +395,15 @@ it('当前工作稿一次原子确认预留，丢回执以原键恢复；再次�
   expect(inpatientMaterialEstimateResponseSchema.parse(await replay.json())).toEqual(receipt)
   expect((await s.fixture.request('inpatient-doctor', `${s.stay.path}/material-estimates/confirm`, input)).status).toBe(409)
   expect((await s.fixture.read('cashier', `${s.stay.path}/charges`, inpatientChargesSchema)).charges).toEqual([])
-  expect((await s.fixture.read('inpatient-doctor', `${s.stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)).reservations).toEqual(reservations.reservations)
+  expect((await s.fixture.read('inpatient-doctor', `${s.stay.path}/material-reservations`, inpatientMaterialReservationListSchema)).reservations).toEqual(reservations.reservations)
   const revised = await save(s, '医生重新审阅同计划整批替换，不能叠加金额')
   const replacementInput = { ...input, expectedDraftRevision: revised.draft!.revision }
   expect((await s.fixture.request('inpatient-doctor', `${s.stay.path}/material-estimates/confirm`, replacementInput)).status).toBe(409)
-  expect((await s.fixture.read('inpatient-doctor', `${s.stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)).reservations).toEqual(reservations.reservations)
+  expect((await s.fixture.read('inpatient-doctor', `${s.stay.path}/material-reservations`, inpatientMaterialReservationListSchema)).reservations).toEqual(reservations.reservations)
   expect((await s.fixture.request('inpatient-doctor', `${s.stay.path}/material-estimates/confirm`, { ...replacementInput,
     expectedReservationFingerprint: reservations.reservationSets.find(set => set.requestId === edited.requestId)!.fingerprint,
   })).status).toBe(200)
-  const replaced = await s.fixture.read('inpatient-doctor', `${s.stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+  const replaced = await s.fixture.read('inpatient-doctor', `${s.stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
   expect(replaced.reservations.filter(item => item.status === 'reserved')).toMatchObject([{ quantity: 2, priceFen: 5000 }])
   expect(replaced.reservations.filter(item => item.status === 'released')).toHaveLength(1)
   const basis = (await s.read()).estimates[0]!.planBasis!
@@ -554,7 +554,7 @@ it.each(['错误数量', '混入PCI材料', '独立核验拒绝'] as const)('%s�
     encounterVersion: s.stay.encounterVersion, expectedReservationFingerprint: await reservationFingerprint(s, state.requestId), reason: '使用已核验院内方案',
   })
   expect(response.status).toBe(200)
-  expect((await s.fixture.read('inpatient-doctor', `${s.stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)).reservations)
+  expect((await s.fixture.read('inpatient-doctor', `${s.stay.path}/material-reservations`, inpatientMaterialReservationListSchema)).reservations)
     .toMatchObject([{ materialId: 'hospital-material-catheter', quantity: 2 }])
 })
 
@@ -631,7 +631,7 @@ it('在途取消使晚到结果停止发布，人工工作稿不被后台结果�
     const cancelled = (await s.read()).estimates[0]!
     expect(cancelled).toMatchObject({ status: 'cancelled', analysis: null, draft: saved.draft })
     expect(s.calls).toHaveLength(1)
-    expect((await s.fixture.read('inpatient-doctor', `${s.stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)).reservations).toEqual([])
+    expect((await s.fixture.read('inpatient-doctor', `${s.stay.path}/material-reservations`, inpatientMaterialReservationListSchema)).reservations).toEqual([])
   } finally { release(); await running }
 })
 
@@ -696,7 +696,7 @@ it('造影完成后护士读取历史预计说明生命周期停止，不误报�
   expect(surgery.requests.find(item => item.id === planned.id)?.status).toBe('completed')
   expect((await s.fixture.read('inpatient-doctor', '/api/auth/context', sessionContextSchema)).actor).toEqual(doctor.actor)
   const charges = await s.fixture.read('cashier', `${s.stay.path}/charges`, inpatientChargesSchema)
-  const reservations = await s.fixture.read('ward-nurse', `${s.stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+  const reservations = await s.fixture.read('ward-nurse', `${s.stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
   for (let read = 0; read < 2; read++) {
     const historical = await s.fixture.read('ward-nurse', `${s.stay.path}/material-estimates`, inpatientMaterialEstimatesSchema)
     expect(historical.estimates[0]).toMatchObject({ status: 'stale', draft: original.draft, analysis: original.analysis,
@@ -706,7 +706,7 @@ it('造影完成后护士读取历史预计说明生命周期停止，不误报�
   expect(s.calls).toHaveLength(2)
   expect(await s.fixture.read('inpatient-doctor', `${s.stay.path}/surgeries`, inpatientSurgerySchema)).toEqual(surgery)
   expect(await s.fixture.read('cashier', `${s.stay.path}/charges`, inpatientChargesSchema)).toEqual(charges)
-  expect(await s.fixture.read('ward-nurse', `${s.stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)).toEqual(reservations)
+  expect(await s.fixture.read('ward-nurse', `${s.stay.path}/material-reservations`, inpatientMaterialReservationListSchema)).toEqual(reservations)
 })
 
 it('造影计划取消后护士读取历史预计说明计划已取消，不误报授权失效或恢复模型任务', async () => {
@@ -722,7 +722,7 @@ it('造影计划取消后护士读取历史预计说明计划已取消，不误�
   await s.fixture.runtime.dispatchPending()
   expect(s.calls).toHaveLength(2)
   expect((await s.fixture.read('cashier', `${s.stay.path}/charges`, inpatientChargesSchema)).charges).toEqual([])
-  expect((await s.fixture.read('ward-nurse', `${s.stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)).reservations).toEqual([])
+  expect((await s.fixture.read('ward-nurse', `${s.stay.path}/material-reservations`, inpatientMaterialReservationListSchema)).reservations).toEqual([])
 })
 
 it('转科后目标病区护士和病案按当前读权限读取历史预计与工作稿，原科医生仍被拒绝', async () => {
@@ -780,7 +780,7 @@ it('接近支付参考的等效建议由同组规则筛选，九成边界前为�
     // 固定合成备用项目的价格是测试输入；行为与金额只通过公开 HTTP 回读核对。
     s.fixture.runtime.database.driver.prepare("UPDATE inpatient_surgery_catalog SET snapshot_json=json_set(snapshot_json,'$.chargeDefinition.priceFen',?) WHERE item_id='hospital-material-balloon'").run(extra)
     const admission = (await s.fixture.read('inpatient-doctor', stay.path, inpatientDetailSchema)).admission
-    expect((await s.fixture.request('inpatient-doctor', `${stay.path}/drg/reservations`, { encounterVersion: admission.versionId,
+    expect((await s.fixture.request('inpatient-doctor', `${stay.path}/material-reservations`, { encounterVersion: admission.versionId,
       materialId: 'hospital-material-balloon', catalogVersion: 1, quantity: 1, reason: '独立合成备用用量',
     })).status).toBe(200)
     const current = (await s.read()).estimates[0]!
@@ -788,9 +788,9 @@ it('接近支付参考的等效建议由同组规则筛选，九成边界前为�
     if (expected) expect(current.equivalentSuggestions[0]).toMatchObject({ groupId: 'synthetic-pci-stent-3.0x18',
       from: { id: 'hospital-material-pci-stent' }, to: { id: 'hospital-material-pci-stent-equivalent-b' }, quantity: 1,
       unitSavingsFen: 20000, totalSavingsFen: 20000, beforeTotalFen: 314598 + extra, afterTotalFen: 294598 + extra, paymentReferenceFen: 1200000 })
-    const list = await s.fixture.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+    const list = await s.fixture.read('inpatient-doctor', `${stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
     const reservation = list.reservations.find(item => item.materialId === 'hospital-material-balloon' && item.status === 'reserved')!
-    expect((await s.fixture.request('inpatient-doctor', `${stay.path}/drg/reservations/${reservation.id}/release`, { encounterVersion: list.encounterVersion, reason: '结束本项合成边界验证' })).status).toBe(200)
+    expect((await s.fixture.request('inpatient-doctor', `${stay.path}/material-reservations/${reservation.id}/release`, { encounterVersion: list.encounterVersion, reason: '结束本项合成边界验证' })).status).toBe(200)
   }
 })
 
@@ -799,7 +799,7 @@ it('人工采用等效候选只改产品并保存同数量工作稿，换回恢�
   expect((await s.fixture.request('inpatient-doctor', `${stay.path}/pci-selection/confirm`, { expectedVersion: 0, parameters: { ...pciAgentParameters, requestId: stay.requestId } })).status).toBe(200)
   await s.fixture.runtime.dispatchPending()
   const admission = (await s.fixture.read('inpatient-doctor', stay.path, inpatientDetailSchema)).admission
-  expect((await s.fixture.request('inpatient-doctor', `${stay.path}/drg/reservations`, { encounterVersion: admission.versionId,
+  expect((await s.fixture.request('inpatient-doctor', `${stay.path}/material-reservations`, { encounterVersion: admission.versionId,
     materialId: 'hospital-material-balloon', catalogVersion: 1, quantity: 20, reason: '独立合成备用方案' })).status).toBe(200)
   const original = (await s.read()).estimates[0]!
   expect(original.equivalentSuggestions).toHaveLength(1)
@@ -824,7 +824,7 @@ it('人工采用等效候选只改产品并保存同数量工作稿，换回恢�
   await change('hospital-material-pci-stent', 'hospital-material-pci-stent-equivalent-b')
   const confirmed = await confirmEstimate(s)
   expect(confirmed.materialDraftDeltaFen).toBeNull()
-  const list = await s.fixture.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+  const list = await s.fixture.read('inpatient-doctor', `${stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
   const own = list.reservations.filter(item => item.requestId === stay.requestId && item.status === 'reserved')
   expect(own).toHaveLength(4)
   expect(own.map(item => item.quantity)).toEqual([1, 1, 1, 1])
@@ -859,7 +859,7 @@ it('两份明确草稿合并才达到九成时，候选与模型费用使用同�
   const next = inpatientSurgeryResponseSchema.parse(await nextResponse.json()).data.requests.find(item => item.id !== stay.requestId)!
   s.fixture.runtime.database.driver.prepare("UPDATE inpatient_surgery_catalog SET snapshot_json=json_set(snapshot_json,'$.chargeDefinition.priceFen',450804) WHERE item_id='hospital-material-balloon'").run()
   admission = (await s.fixture.read('inpatient-doctor', stay.path, inpatientDetailSchema)).admission
-  expect((await s.fixture.request('inpatient-doctor', `${stay.path}/drg/reservations`, { encounterVersion: admission.versionId,
+  expect((await s.fixture.request('inpatient-doctor', `${stay.path}/material-reservations`, { encounterVersion: admission.versionId,
     materialId: 'hospital-material-balloon', catalogVersion: 1, quantity: 1, reason: '独立合成备用预留，用于九成边界' })).status).toBe(200)
   const onlyFirst = (await s.read()).estimates.find(item => item.requestId === stay.requestId)!
   expect(onlyFirst.costs!.components.projectedTotalFen).toBe(953402)

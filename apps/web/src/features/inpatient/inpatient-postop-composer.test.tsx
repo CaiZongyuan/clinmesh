@@ -396,7 +396,7 @@ describe('手术停续策略与术后医嘱重整前端组件', () => {
         }))
       }
       if (path.endsWith('/clinical')) return Response.json(clinicalFixture)
-      if (path.endsWith('/drg/reservations')) return Response.json({ admissionId: admission.id, encounterVersion: '4', reservationSets: [], reservations: [] })
+      if (path.endsWith('/material-reservations')) return Response.json({ admissionId: admission.id, encounterVersion: '4', reservationSets: [], reservations: [] })
       if (path.endsWith('/material-estimates')) return Response.json({ admissionId: admission.id, estimates: [], unprepared: [] })
       if (path.endsWith('/surgeries/request') && init?.method === 'POST') {
         const body = JSON.parse(String(init.body)) as { input: Record<string, unknown> }

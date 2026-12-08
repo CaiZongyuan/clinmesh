@@ -17,11 +17,19 @@ export {
   type OpenDatabaseOptions,
 } from '../infrastructure/sqlite/database.ts'
 export {
+  FHIR_LEGACY_SOURCE_MODULE,
+  FHIR_RESOURCE_OWNER_MODULES,
   FhirRepository,
   FhirRepositoryError,
+  isModuleAuthorizedForLegacyFhirResource,
   type FhirChangeFeedPage,
   type FhirChangeLogEntry,
+  type FhirCrossModuleWriteDetails,
+  type FhirRepositoryErrorCode,
+  type FhirRepositoryOptions,
   type FhirSearchPage,
+  type FhirSourceModule,
+  type FhirWriteOptions,
   type RepositoryContext,
 } from '../infrastructure/sqlite/fhir-repository.ts'
 export {

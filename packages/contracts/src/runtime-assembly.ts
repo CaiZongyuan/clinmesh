@@ -1,7 +1,24 @@
 import { z } from 'zod'
 import { commandResponseSchema, roleCodeSchema, worldModeSchema, type RoleCode, type WorldMode } from './his.ts'
+import {
+  CONTRACT_MODULE_IDS,
+  contractModuleIdSchema,
+  OPERATION_OWNER_MODULES,
+  operationOwnerModuleSchema,
+  type ContractModuleId,
+  type OperationOwnerModule,
+} from './module-ids.ts'
 
-export { worldModeSchema, type WorldMode }
+export {
+  CONTRACT_MODULE_IDS,
+  contractModuleIdSchema,
+  OPERATION_OWNER_MODULES,
+  operationOwnerModuleSchema,
+  worldModeSchema,
+  type ContractModuleId,
+  type OperationOwnerModule,
+  type WorldMode,
+}
 
 const nonBlankStringSchema = z.string().trim().min(1)
 
@@ -212,36 +229,6 @@ export const CAPABILITY_PORT_KEYS = [
   'external-evidence-source',
   'patient-channel',
 ] as const
-
-export const CONTRACT_MODULE_IDS = [
-  'identity',
-  'hospital-catalog',
-  'data-governance',
-  'clinical-evidence',
-  'cds',
-  'diagnostics',
-  'pharmacy',
-  'billing',
-  'drg-cn',
-  'remote-distribution',
-  'outpatient',
-  'inpatient',
-  'case-simulation',
-  'agent-runtime',
-  'voice',
-  'fhir-interop',
-  'collaboration-canvas',
-  'imaging-viewer',
-  'lakehouse',
-  'agent-mirage',
-] as const
-
-export const contractModuleIdSchema = z.enum(CONTRACT_MODULE_IDS)
-export type ContractModuleId = z.infer<typeof contractModuleIdSchema>
-
-export const OPERATION_OWNER_MODULES = ['kernel', ...CONTRACT_MODULE_IDS] as const
-export const operationOwnerModuleSchema = z.enum(OPERATION_OWNER_MODULES)
-export type OperationOwnerModule = z.infer<typeof operationOwnerModuleSchema>
 
 export const capabilityPortKeySchema = z.enum(CAPABILITY_PORT_KEYS)
 export type CapabilityPortKey = z.infer<typeof capabilityPortKeySchema>

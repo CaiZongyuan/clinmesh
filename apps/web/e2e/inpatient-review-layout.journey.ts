@@ -17,7 +17,7 @@ export async function runInpatientReviewLayout(page: Page, app: { origin: string
     surgeonPractitionerId: 'practitioner-inpatient-doctor', anesthesiaMethod: 'local-infiltration', preopOrderPolicy: 'continue-active',
     plannedFor: '2026-08-24T15:00:00+08:00', reason: '合成布局复核手术' })).status()).toBe(200)
   const request = inpatientSurgerySchema.parse(await (await subject.api.get(`${subject.path}/surgeries`)).json()).requests[0]!
-  expect((await subject.api.post(`${subject.path}/drg/reservations`, { encounterVersion: (await clinical()).encounterVersion,
+  expect((await subject.api.post(`${subject.path}/material-reservations`, { encounterVersion: (await clinical()).encounterVersion,
     requestId: request.id, materialId: 'hospital-material-stent', catalogVersion: 1, quantity: 1, reason: '合成布局复核已确认耗材' })).status()).toBe(200)
   expect((await subject.api.post(`${subject.path}/orders/issue`, { encounterVersion: (await clinical()).encounterVersion, duration: 'temporary',
     selection: { kind: 'medication', catalogItemId: 'medication-amlodipine', catalogVersion: 1, doseText: '5 mg', doseQuantity: 1, frequencyCode: 'QD', routeCode: 'PO' } })).status()).toBe(200)

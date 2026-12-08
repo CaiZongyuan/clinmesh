@@ -24,10 +24,10 @@ import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup() })
 const reads = [
-  { suffix: 'pregroup', operation: 'inpatient.drg.pregroup', catalogOperation: 'inpatient.drg.pregroup' },
-  { suffix: 'simulation', operation: 'inpatient.drg.simulate', catalogOperation: 'inpatient.drg.simulate', input: { medications: [], services: [] } },
-  { suffix: 'reservations', operation: 'inpatient.drg.reservations.read', catalogOperation: 'inpatient.drg.reservation.read' },
-  { suffix: 'payer-reviews', operation: 'inpatient.drg.payer-reviews.read', catalogOperation: 'inpatient.drg.payer.reviews' },
+  { pathSuffix: 'drg/pregroup', operation: 'inpatient.drg.pregroup', catalogOperation: 'inpatient.drg.pregroup' },
+  { pathSuffix: 'drg/simulation', operation: 'inpatient.drg.simulate', catalogOperation: 'inpatient.drg.simulate', input: { medications: [], services: [] } },
+  { pathSuffix: 'material-reservations', operation: 'inpatient.drg.reservations.read', catalogOperation: 'inpatient.drg.reservation.read' },
+  { pathSuffix: 'drg/payer-reviews', operation: 'inpatient.drg.payer-reviews.read', catalogOperation: 'inpatient.drg.payer.reviews' },
 ]
 
 async function setup() {
@@ -125,7 +125,7 @@ async function submitRecord(s: Awaited<ReturnType<typeof setup>>) {
 describe('DRG 读取公共 HTTP 审计', () => {
   it('耗材预留读取通过公开 AuditEvent 追溯且不改变临床版本', async () => {
     const s = await setup()
-    const response = await s.request(s.doctor, `${s.path}/drg/reservations`)
+    const response = await s.request(s.doctor, `${s.path}/material-reservations`)
     expect(response.status).toBe(200)
     const result = inpatientMaterialReservationListSchema.parse(await response.json())
     expect(result).toEqual({ admissionId: s.admission.id, encounterVersion: s.admission.versionId, reservations: [], reservationSets: [] })
@@ -157,15 +157,15 @@ describe('DRG 读取公共 HTTP 审计', () => {
 
   it('四类读取的越岗拒绝均有失败审计，医保办不能读取医生推演或耗材预留', async () => {
     const s = await setup(), insurance = await s.login('medical-insurance')
-    for (const { suffix, catalogOperation, input } of reads) {
-      const response = await s.request(s.registrar, `${s.path}/drg/${suffix}`, input)
+    for (const { pathSuffix, catalogOperation, input } of reads) {
+      const response = await s.request(s.registrar, `${s.path}/${pathSuffix}`, input)
       expect(response.status).toBe(403)
       expect(apiErrorSchema.parse(await response.json()).error.code).toBe('ROLE_NOT_ALLOWED')
       expect(await s.audits(catalogOperation)).toEqual([expect.objectContaining({ action: 'R', outcome: { code: { code: '8' } } })])
     }
-    for (const { suffix, catalogOperation, input } of reads.filter(read => ['simulation', 'reservations'].includes(read.suffix))) {
+    for (const { pathSuffix, catalogOperation, input } of reads.filter(read => ['drg/simulation', 'material-reservations'].includes(read.pathSuffix))) {
       const previous = await s.audits(catalogOperation)
-      const response = await s.request(insurance, `${s.path}/drg/${suffix}`, input)
+      const response = await s.request(insurance, `${s.path}/${pathSuffix}`, input)
       expect(response.status).toBe(403)
       expect(apiErrorSchema.parse(await response.json()).error.code).toBe('ROLE_NOT_ALLOWED')
       expect(await s.audits(catalogOperation)).toEqual([...previous, expect.objectContaining({ action: 'R', outcome: { code: { code: '8' } } })])
@@ -179,14 +179,14 @@ describe('DRG 读取公共 HTTP 审计', () => {
     s.runtime.database.driver.exec(`CREATE TEMP TRIGGER reject_drg_read_audit BEFORE INSERT ON audit_log
       WHEN NEW.operation IN ('inpatient.drg.pregroup','inpatient.drg.simulate','inpatient.drg.reservations.read','inpatient.drg.payer-reviews.read','inpatient.drg.reservation.read','inpatient.drg.payer.reviews')
       BEGIN SELECT RAISE(ABORT,'synthetic read audit unavailable'); END`)
-    for (const { suffix, operation, input } of reads) {
-      const cookie = suffix === 'payer-reviews' ? insurance : s.doctor
-      const response = await s.request(cookie, `${s.path}/drg/${suffix}`, input)
+    for (const { pathSuffix, operation, input } of reads) {
+      const cookie = pathSuffix === 'drg/payer-reviews' ? insurance : s.doctor
+      const response = await s.request(cookie, `${s.path}/${pathSuffix}`, input)
       expect(response.status).toBe(500)
       const error = apiErrorSchema.parse(await response.json())
       expect(error.error.code).toBe('INTERNAL_ERROR')
       expect(await s.audits(operation)).toEqual([])
-      const denied = await s.request(s.registrar, `${s.path}/drg/${suffix}`, input)
+      const denied = await s.request(s.registrar, `${s.path}/${pathSuffix}`, input)
       expect(denied.status).toBe(403)
       expect(apiErrorSchema.parse(await denied.json()).error.code).toBe('ROLE_NOT_ALLOWED')
     }
@@ -199,13 +199,13 @@ describe('DRG 读取公共 HTTP 审计', () => {
     const admission = inpatientCommandResponseSchema.parse(await received.json()).data.admission
     const catalog = inpatientSurgeryCatalogSchema.parse(await (await s.request(s.doctor, '/api/his/v1/inpatient/surgery-catalog')).json())
     const material = catalog.materials.find(item => 'chargeDefinition' in item)!
-    const created = await s.request(s.doctor, `${s.path}/drg/reservations`, { encounterVersion: admission.versionId,
+    const created = await s.request(s.doctor, `${s.path}/material-reservations`, { encounterVersion: admission.versionId,
       materialId: material.id, catalogVersion: material.version, quantity: 1, reason: '合成预留验证' })
     expect(created.status).toBe(200)
     const resultSchema = commandResponseSchema(inpatientMaterialReservationListSchema)
     const reserved = resultSchema.parse(await created.json()).data
     expect(reserved.reservations[0]?.status).toBe('reserved')
-    const released = await s.request(s.doctor, `${s.path}/drg/reservations/${reserved.reservations[0]!.id}/release`, {
+    const released = await s.request(s.doctor, `${s.path}/material-reservations/${reserved.reservations[0]!.id}/release`, {
       encounterVersion: reserved.encounterVersion, reason: '合成释放验证' })
     expect(released.status).toBe(200)
     expect(resultSchema.parse(await released.json()).data.reservations[0]?.status).toBe('released')

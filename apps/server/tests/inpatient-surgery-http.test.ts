@@ -188,7 +188,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
 
   it('术后补登记显式消耗有效预留，沿冻结价格且不重新占用已释放预留', async () => {
     const s = await setup(), prepared = inpatientSurgerySchema.parse(await readySurgery(s, false)), request = prepared.requests[0]!
-    const created = await s.request(s.doctor, `${s.path}/drg/reservations`, { encounterVersion: prepared.encounterVersion,
+    const created = await s.request(s.doctor, `${s.path}/material-reservations`, { encounterVersion: prepared.encounterVersion,
       requestId: request.id, materialId: 'hospital-material-balloon', catalogVersion: 1, quantity: 3, reason: '合成预留三只球囊' })
     expect(created.status).toBe(200)
     const reserved = inpatientMaterialReservationListSchema.parse((await created.json()).data).reservations[0]!
@@ -209,7 +209,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
       const rejected = await s.request(s.doctor, `${s.path}/surgeries/supplement-material`, { ...input, expectedCharge: { ...input.expectedCharge, [field]: value } })
       expect(rejected.status).toBe(409)
       expect(inpatientChargesSchema.parse(await (await s.request(s.cashier, `${s.path}/charges`)).json()).chargesFen).toBe(200000)
-      expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json()).reservations[0]).toEqual(reserved)
+      expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json()).reservations[0]).toEqual(reserved)
       s.runtime.database.driver.prepare("UPDATE inpatient_surgery_catalog SET snapshot_json=json_set(snapshot_json,?,?) WHERE item_id='hospital-material-balloon'")
         .run(`$.chargeDefinition.${field}`, input.expectedCharge[field])
     }
@@ -219,18 +219,18 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     expect(response.status, await response.clone().text()).toBe(200)
     const supplemented = inpatientSurgeryResponseSchema.parse(await response.json()).data
     expect(supplemented.executions[0]!.materials[0]).toMatchObject({ quantity: 1, amountFen: 40000 })
-    let reservations = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())
+    let reservations = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())
     expect(reservations.reservations[0]).toMatchObject({ status: 'reserved', consumedQuantity: 1, remainingQuantity: 2, version: reserved.version + 1 })
-    expect((await s.request(s.doctor, `${s.path}/drg/reservations/${reserved.id}/release`, {
+    expect((await s.request(s.doctor, `${s.path}/material-reservations/${reserved.id}/release`, {
       encounterVersion: reservations.encounterVersion, reason: '合成关闭剩余预留' })).status).toBe(200)
-    reservations = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())
+    reservations = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())
     const released = reservations.reservations[0]!, current = { ...input, expectedRequestVersion: supplemented.requests[0]!.version,
       material: { ...input.material, expectedReservationVersion: released.version } }
     expect((await s.request(s.doctor, `${s.path}/surgeries/supplement-material`, current)).status).toBe(409)
     const additional = await s.request(s.doctor, `${s.path}/surgeries/supplement-material`, { ...current,
       material: { materialId: reserved.materialId, catalogVersion: 1, quantity: 1 }, expectedCharge: { ...input.expectedCharge, priceFen: 50000 } })
     expect(additional.status).toBe(200)
-    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json()).reservations[0]).toEqual(released)
+    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json()).reservations[0]).toEqual(released)
     expect(inpatientChargesSchema.parse(await (await s.request(s.cashier, `${s.path}/charges`)).json()).chargesFen).toBe(290000)
   })
 
@@ -247,11 +247,11 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
 
   it('同耗材的两笔原使用分别更正，共用预留变化后拒绝旧依据并保留首笔结果', async () => {
     const s = await setup(), prepared = inpatientSurgerySchema.parse(await readySurgery(s, false)), request = prepared.requests[0]!
-    const reservationResponse = await s.request(s.doctor, `${s.path}/drg/reservations`, { encounterVersion: prepared.encounterVersion,
+    const reservationResponse = await s.request(s.doctor, `${s.path}/material-reservations`, { encounterVersion: prepared.encounterVersion,
       requestId: request.id, materialId: 'hospital-material-stent', catalogVersion: 1, quantity: 4, reason: '合成同台两笔分别使用' })
     expect(reservationResponse.status).toBe(200)
     const reservationId = commandResponseSchema(inpatientMaterialReservationListSchema).parse(await reservationResponse.json()).data.reservations[0]!.id
-    const readReservation = async () => inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json()).reservations.find(item => item.id === reservationId)!
+    const readReservation = async () => inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json()).reservations.find(item => item.id === reservationId)!
     let state = inpatientSurgeryResponseSchema.parse(await (await s.request(s.doctor, `${s.path}/surgeries/start`, {
       requestId: request.id, expectedRequestVersion: request.version, procedureId: 'hospital-surgery-4', catalogVersion: 1, note: '合成分笔使用开始',
     })).json()).data
@@ -397,21 +397,21 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
   it('两项释放中的第二项版本过期时整台无部分变更；重新预览后仅释放明确两项，第三项保留', async () => {
     const s = await setup(), ready = await readySurgery(s, false), row = ready.requests[0]
     for (const materialId of ['hospital-material-stent', 'hospital-material-balloon', 'hospital-material-catheter']) {
-      expect((await s.request(s.doctor, `${s.path}/drg/reservations`, { encounterVersion: ready.encounterVersion,
+      expect((await s.request(s.doctor, `${s.path}/material-reservations`, { encounterVersion: ready.encounterVersion,
         requestId: row.id, materialId, catalogVersion: 1, quantity: 3, reason: '合成三项剩余预留' })).status).toBe(200)
     }
     let state = inpatientSurgeryResponseSchema.parse(await (await s.request(s.doctor, `${s.path}/surgeries/start`, {
       requestId: row.id, expectedRequestVersion: row.version, procedureId: 'hospital-surgery-4', catalogVersion: 1, note: '合成开始双材核实',
     })).json()).data
     for (const materialId of ['hospital-material-stent', 'hospital-material-balloon']) {
-      const reservation = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())
+      const reservation = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())
         .reservations.find(item => item.materialId === materialId)!
       state = inpatientSurgeryResponseSchema.parse(await (await s.request(s.doctor, `${s.path}/surgeries/record-material`, {
         requestId: row.id, expectedRequestVersion: state.requests[0]!.version, executionId: state.inProgress[0]!.id, note: '合成已用一件',
         material: { materialId, catalogVersion: 1, quantity: 1, reservationId: reservation.id, expectedReservationVersion: reservation.version },
       })).json()).data
     }
-    const reservations = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())
+    const reservations = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())
     const execution = state.inProgress[0]!, selected = reservations.reservations.filter(item => item.materialId !== 'hospital-material-catheter')
     const common = { requestId: row.id, expectedRequestVersion: state.requests[0]!.version, executionId: execution.id, note: '合成明确释放支架与球囊，导管保留' }
     const draft = { finalMaterials: execution.materialHistory.map(use => ({ materialId: use.item.id, catalogVersion: 1, quantity: use.quantity,
@@ -425,14 +425,14 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     expect(stale.status).toBe(409)
     expect(apiErrorSchema.parse(await stale.json()).error.code).toBe('INPATIENT_SURGERY_REVIEW_CONFLICT')
     expect(inpatientSurgerySchema.parse(await (await s.request(s.doctor, `${s.path}/surgeries`)).json())).toEqual(state)
-    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())).toEqual(reservations)
+    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())).toEqual(reservations)
     expect(inpatientChargesSchema.parse(await (await s.request(s.cashier, `${s.path}/charges`)).json())).toEqual(charges)
     const refreshed = await previewCompletion(s, { ...common, ...draft }), key = randomUUID()
     const input = { ...common, reconciliation: { ...draft, expectedFingerprint: refreshed.fingerprint } }
     const response = await s.request(s.doctor, `${s.path}/surgeries/complete`, input, key)
     expect(response.status).toBe(200)
     const receipt = inpatientSurgeryResponseSchema.parse(await response.json())
-    const after = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())
+    const after = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())
     for (const item of selected) expect(after.reservations.find(value => value.id === item.id)).toMatchObject({ status: 'released', consumedQuantity: 1, remainingQuantity: 0 })
     const unselected = reservations.reservations.find(item => item.materialId === 'hospital-material-catheter')!
     expect(after.reservations.find(item => item.id === unselected.id)).toEqual(unselected)
@@ -457,7 +457,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     expect(response.status).toBe(200)
     expect(inpatientSurgeryResponseSchema.parse(await response.json()).data.executions[0]!.materialHistory).toEqual(execution.materialHistory)
     expect(inpatientChargesSchema.parse(await (await s.request(s.cashier, `${s.path}/charges`)).json()).chargesFen).toBe(440000)
-    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json()).reservations[0])
+    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json()).reservations[0])
       .toMatchObject({ status: 'reserved', consumedQuantity: 3, remainingQuantity: 2 })
   })
   it('同一耗尽预留跨冻结依据先减后增，按净量核实且整笔失败不留部分更正', async () => {
@@ -477,7 +477,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     expect((await s.request(s.doctor, `${s.path}/surgeries/complete`, input, key)).status).toBe(500)
     expect(inpatientSurgerySchema.parse(await (await s.request(s.doctor, `${s.path}/surgeries`)).json())).toEqual(state)
     expect(inpatientChargesSchema.parse(await (await s.request(s.cashier, `${s.path}/charges`)).json())).toEqual(beforeCharges)
-    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json()).reservations[0]).toEqual(reservation)
+    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json()).reservations[0]).toEqual(reservation)
     s.runtime.database.driver.exec('DROP TRIGGER fail_snapshot_completion')
     const response = await s.request(s.doctor, `${s.path}/surgeries/complete`, input, key)
     expect(response.status).toBe(200)
@@ -487,7 +487,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     expect(completed.materialHistory.find(use => use.id === execution.materials[0]!.id)).toEqual(execution.materialHistory[0])
     expect(completed.materialHistory.find(use => use.id === execution.materials[1]!.id)!.correction).not.toBeNull()
     expect(inpatientChargesSchema.parse(await (await s.request(s.cashier, `${s.path}/charges`)).json()).chargesFen).toBe(440000)
-    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json()).reservations[0])
+    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json()).reservations[0])
       .toMatchObject({ status: 'replaced', consumedQuantity: 3, remainingQuantity: 0, releaseReason: common.note })
     expect(await (await s.request(s.doctor, `${s.path}/surgeries/complete`, input, key)).json()).toEqual(receipt)
   })
@@ -508,7 +508,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
       expect(apiErrorSchema.parse(await response.json()).error.code).toBe('INPATIENT_SURGERY_REVIEW_CONFLICT')
     }
     expect(inpatientSurgerySchema.parse(await (await s.request(s.doctor, `${s.path}/surgeries`)).json())).toEqual(state)
-    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json()).reservations[0]).toEqual(reservation)
+    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json()).reservations[0]).toEqual(reservation)
     expect(inpatientChargesSchema.parse(await (await s.request(s.cashier, `${s.path}/charges`)).json()).chargesFen).toBe(240000)
   })
   it.each([
@@ -530,7 +530,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     expect(completed.materials.reduce((sum, use) => sum + use.quantity, 0)).toBe(consumed)
     expect(completed.materialHistory.every(use => use.quantity > 0)).toBe(true)
     expect(inpatientChargesSchema.parse(await (await s.request(s.cashier, `${s.path}/charges`)).json()).chargesFen).toBe(totalFen)
-    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json()).reservations[0])
+    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json()).reservations[0])
       .toMatchObject({ status: consumed === 5 ? 'replaced' : 'reserved', consumedQuantity: consumed, remainingQuantity: 5 - consumed, releaseReason: null })
   })
   it.each([0, 2])('无逐笔事件时核实最终 %i 件，预览后只提交实际差额并恢复原回执', async quantity => {
@@ -560,9 +560,9 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
   it.each([0, 1, 3])('已有更正后按净实际量核实最终 %i 件，未选预留保留', async quantity => {
     const s = await setup(), prepared = await readySurgery(s, false), row = prepared.requests[0]
     for (const materialId of ['hospital-material-stent', 'hospital-material-balloon'])
-      expect((await s.request(s.doctor, `${s.path}/drg/reservations`, { encounterVersion: prepared.encounterVersion,
+      expect((await s.request(s.doctor, `${s.path}/material-reservations`, { encounterVersion: prepared.encounterVersion,
         requestId: row.id, materialId, catalogVersion: 1, quantity: 5, reason: '合成原计划预留' })).status).toBe(200)
-    let reservations = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())
+    let reservations = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())
     const reserved = reservations.reservations.find(item => item.materialId === 'hospital-material-stent')!
     let state = inpatientSurgeryResponseSchema.parse(await (await s.request(s.doctor, `${s.path}/surgeries/start`, {
       requestId: row.id, expectedRequestVersion: row.version, procedureId: 'hospital-surgery-4', catalogVersion: 1, note: '合成开始',
@@ -572,13 +572,13 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
       requestId: row.id, expectedRequestVersion: state.requests[0]!.version, executionId, note: '原误录三枚',
       material: { materialId: reserved.materialId, catalogVersion: 1, quantity: 3, reservationId: reserved.id, expectedReservationVersion: reserved.version },
     })).json()).data
-    reservations = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())
+    reservations = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())
     state = inpatientSurgeryResponseSchema.parse(await (await s.request(s.doctor, `${s.path}/surgeries/correct-material`, {
       requestId: row.id, expectedRequestVersion: state.requests[0]!.version, executionId, note: '已更正为两枚', materialUseId: state.inProgress[0]!.materials[0]!.id,
       replacement: { materialId: reserved.materialId, catalogVersion: 1, quantity: 2, reservationId: reserved.id,
         expectedReservationVersion: reservations.reservations.find(item => item.id === reserved.id)!.version },
     })).json()).data
-    reservations = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())
+    reservations = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())
     const visible = reservations.reservations.find(item => item.id === reserved.id)!, other = reservations.reservations.find(item => item.id !== reserved.id)!
     const common = { requestId: row.id, expectedRequestVersion: state.requests[0]!.version, executionId, note: '核实最终用量' }
     const draft = { finalMaterials: [{ materialId: reserved.materialId, catalogVersion: 1, quantity,
@@ -601,7 +601,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     const receipt = inpatientSurgeryResponseSchema.parse(await completed.json()), result = receipt.data.executions[0]!
     expect(result.materials.reduce((sum, item) => sum + item.quantity, 0)).toBe(quantity)
     expect(result.materialHistory[0]).toEqual(state.inProgress[0]!.materialHistory[0])
-    const after = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())
+    const after = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())
     expect(after.reservations.find(item => item.id === reserved.id)).toMatchObject({ status: 'reserved', consumedQuantity: quantity, remainingQuantity: 5 - quantity })
     expect(after.reservations.find(item => item.id === other.id)).toEqual(other)
     expect(receipt.warnings.join(' ')).toContain(other.id)
@@ -611,9 +611,9 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     const s = await setup(), prepared = await readySurgery(s, false), row = prepared.requests[0]
     const another = (await readySurgery(s, false)).requests.find((item: { id: string }) => item.id !== row.id)
     for (const requestId of [row.id, row.id, another.id, undefined])
-      expect((await s.request(s.doctor, `${s.path}/drg/reservations`, { encounterVersion: prepared.encounterVersion,
+      expect((await s.request(s.doctor, `${s.path}/material-reservations`, { encounterVersion: prepared.encounterVersion,
         ...(requestId ? { requestId } : {}), materialId: 'hospital-material-stent', catalogVersion: 1, quantity: 3, reason: '合成多候选隔离' })).status).toBe(200)
-    const reservations = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())
+    const reservations = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())
     const selected = reservations.reservations.find(item => item.requestId === row.id)!, cross = reservations.reservations.find(item => item.requestId === another.id)!
     const running = inpatientSurgeryResponseSchema.parse(await (await s.request(s.doctor, `${s.path}/surgeries/start`, {
       requestId: row.id, expectedRequestVersion: row.version, procedureId: 'hospital-surgery-4', catalogVersion: 1, note: '合成开始',
@@ -639,7 +639,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     s.runtime.database.driver.exec("CREATE TRIGGER fail_final_surgery BEFORE INSERT ON inpatient_charge WHEN NEW.kind='surgery' BEGIN SELECT RAISE(ABORT,'synthetic final failure'); END;")
     expect((await s.request(s.doctor, `${s.path}/surgeries/complete`, input, key)).status).toBe(500)
     expect(inpatientSurgerySchema.parse(await (await s.request(s.doctor, `${s.path}/surgeries`)).json())).toEqual(running)
-    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())).toEqual(reservations)
+    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())).toEqual(reservations)
     expect(inpatientChargesSchema.parse(await (await s.request(s.cashier, `${s.path}/charges`)).json()).charges).toEqual([])
     expect((await s.request(s.doctor, `/api/his/v1/command-receipts?operationId=inpatient.surgery.complete&idempotencyKey=${key}`)).status).toBe(404)
     s.runtime.database.driver.exec('DROP TRIGGER fail_final_surgery')
@@ -648,7 +648,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     const result = inpatientSurgeryResponseSchema.parse(await completed.json())
     const recovered = await (await s.request(s.doctor, `/api/his/v1/command-receipts?operationId=inpatient.surgery.complete&idempotencyKey=${key}`)).json()
     expect(recovered.response).toEqual(result)
-    const after = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())
+    const after = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())
     expect(after.reservations.find(item => item.id === selected.id)).toMatchObject({ status: 'released', consumedQuantity: 1, remainingQuantity: 0, priceFen: 80000 })
     for (const item of reservations.reservations.filter(item => item.id !== selected.id)) expect(after.reservations.find(value => value.id === item.id)).toEqual(item)
     expect(inpatientChargesSchema.parse(await (await s.request(s.cashier, `${s.path}/charges`)).json()).chargesFen).toBe(280000)
@@ -684,9 +684,9 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
   it('旧预留缺少快照时只沿原使用恢复依据，无使用依据不按现行目录猜单位', async () => {
     const s = await setup(), prepared = await readySurgery(s, false), row = prepared.requests[0]
     for (const materialId of ['hospital-material-stent', 'hospital-material-balloon'])
-      expect((await s.request(s.doctor, `${s.path}/drg/reservations`, { encounterVersion: prepared.encounterVersion,
+      expect((await s.request(s.doctor, `${s.path}/material-reservations`, { encounterVersion: prepared.encounterVersion,
         requestId: row.id, materialId, catalogVersion: 1, quantity: 3, reason: '合成历史预留依据' })).status).toBe(200)
-    const reserved = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json()).reservations
+    const reserved = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json()).reservations
       .find(item => item.materialId === 'hospital-material-stent')!
     let state = inpatientSurgeryResponseSchema.parse(await (await s.request(s.doctor, `${s.path}/surgeries/start`, {
       requestId: row.id, expectedRequestVersion: row.version, procedureId: 'hospital-surgery-4', catalogVersion: 1, note: '合成历史开始',
@@ -696,7 +696,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
       material: { materialId: reserved.materialId, catalogVersion: 1, quantity: 2, reservationId: reserved.id, expectedReservationVersion: reserved.version },
     })).json()).data
     s.runtime.database.driver.exec("UPDATE inpatient_material_reservation SET material_snapshot_json=NULL; UPDATE inpatient_surgery_catalog SET snapshot_json=json_set(snapshot_json,'$.chargeDefinition.unit','盒') WHERE item_id IN ('hospital-material-stent','hospital-material-balloon')")
-    const historical = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json()).reservations
+    const historical = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json()).reservations
     expect(historical.find(item => item.id === reserved.id)).toMatchObject({ unit: '个', priceFen: 80000 })
     expect(historical.find(item => item.materialId === 'hospital-material-balloon')).toMatchObject({ unit: null, specification: null })
     const preview = await previewCompletion(s, { requestId: row.id, expectedRequestVersion: state.requests[0]!.version, executionId: state.inProgress[0]!.id,
@@ -708,7 +708,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
   })
   it('旧已完成且全耗尽的预留升级后继续关闭，历史用量、费用与回执不改写', async () => {
     const s = await setup(), prepared = await readySurgery(s, false), row = prepared.requests[0]
-    const reserved = commandResponseSchema(inpatientMaterialReservationListSchema).parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`, {
+    const reserved = commandResponseSchema(inpatientMaterialReservationListSchema).parse(await (await s.request(s.doctor, `${s.path}/material-reservations`, {
       encounterVersion: prepared.encounterVersion, requestId: row.id, materialId: 'hospital-material-stent', catalogVersion: 1, quantity: 2, reason: '合成旧版全量预留',
     })).json()).data.reservations[0]!
     const key = randomUUID(), input = { requestId: row.id, expectedRequestVersion: row.version, procedureId: 'hospital-surgery-4', catalogVersion: 1,
@@ -724,7 +724,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
       method: input === undefined ? 'GET' : 'POST', headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': idempotencyKey },
       ...(input === undefined ? {} : { body: JSON.stringify({ input }) }),
     })
-    const migrated = inpatientMaterialReservationListSchema.parse(await (await invoke(s.doctor, `${s.path}/drg/reservations`)).json()).reservations[0]!
+    const migrated = inpatientMaterialReservationListSchema.parse(await (await invoke(s.doctor, `${s.path}/material-reservations`)).json()).reservations[0]!
     expect(migrated).toMatchObject({ status: 'replaced', consumedQuantity: 2, remainingQuantity: 0, releaseReason: expect.stringContaining('历史手术已完成') })
     expect(inpatientSurgerySchema.parse(await (await invoke(s.doctor, `${s.path}/surgeries`)).json())).toEqual(receipt.data)
     expect(inpatientChargesSchema.parse(await (await invoke(s.cashier, `${s.path}/charges`)).json())).toEqual(fees)
@@ -733,12 +733,12 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
       executionId: receipt.data.executions[0]!.id, materialUseId: receipt.data.executions[0]!.materials[0]!.id, note: '合成升级后减少为一枚',
       replacement: { materialId: reserved.materialId, catalogVersion: 1, quantity: 1, reservationId: reserved.id, expectedReservationVersion: migrated.version } })
     expect(corrected.status).toBe(200)
-    expect(inpatientMaterialReservationListSchema.parse(await (await invoke(s.doctor, `${s.path}/drg/reservations`)).json()).reservations[0])
+    expect(inpatientMaterialReservationListSchema.parse(await (await invoke(s.doctor, `${s.path}/material-reservations`)).json()).reservations[0])
       .toMatchObject({ status: 'released', consumedQuantity: 1, remainingQuantity: 0 })
   })
   it('按当前可见版本更正同一部分预留，旧版本失败不改变用量和费用', async () => {
     const s = await setup(), prepared = inpatientSurgerySchema.parse(await readySurgery(s, false)), request = prepared.requests[0]!
-    const reserved = await s.request(s.doctor, `${s.path}/drg/reservations`, { encounterVersion: prepared.encounterVersion,
+    const reserved = await s.request(s.doctor, `${s.path}/material-reservations`, { encounterVersion: prepared.encounterVersion,
       requestId: request.id, materialId: 'hospital-material-stent', catalogVersion: 1, quantity: 2, reason: '合成部分使用更正对照' })
     expect(reserved.status).toBe(200)
     const reservation = commandResponseSchema(inpatientMaterialReservationListSchema).parse(await reserved.json()).data.reservations[0]!
@@ -749,7 +749,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
       material: { materialId: reservation.materialId, catalogVersion: reservation.catalogVersion, quantity: 1,
         reservationId: reservation.id, expectedReservationVersion: reservation.version },
     })).json()).data
-    const visible = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json()).reservations[0]!
+    const visible = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json()).reservations[0]!
     const input = { requestId: request.id, expectedRequestVersion: recorded.requests[0]!.version,
       executionId: recorded.inProgress[0]!.id, materialUseId: recorded.inProgress[0]!.materials[0]!.id, note: '核实并更正原使用说明',
       replacement: { materialId: visible.materialId, catalogVersion: visible.catalogVersion, quantity: 1,
@@ -760,7 +760,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     })
     expect(stale.status).toBe(409)
     expect(apiErrorSchema.parse(await stale.json()).error.code).toBe('INPATIENT_RESERVATION_CONFLICT')
-    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json()).reservations[0]).toEqual(visible)
+    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json()).reservations[0]).toEqual(visible)
     const corrected = await s.request(s.doctor, `${s.path}/surgeries/correct-material`, input)
     expect(corrected.status).toBe(200)
     const result = inpatientSurgeryResponseSchema.parse(await corrected.json()).data.inProgress[0]!
@@ -768,14 +768,14 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     expect(result.materials[0]!.id).not.toBe(input.materialUseId)
     expect(result.materialHistory).toHaveLength(2)
     expect(result.materialHistory.map((item: { recordingKind: string }) => item.recordingKind)).toEqual(['initial', 'initial'])
-    const after = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json()).reservations[0]!
+    const after = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json()).reservations[0]!
     expect(after).toMatchObject({ status: 'reserved', quantity: 2, consumedQuantity: 1, remainingQuantity: 1 })
     expect(after.version).toBeGreaterThan(visible.version)
     expect(inpatientChargesSchema.parse(await (await s.request(s.cashier, `${s.path}/charges`)).json()).chargesFen).toBe(80000)
   })
   it('术中单笔实际使用只记本笔费用，保留部分预留且不提前完成手术', async () => {
     const s = await setup(), prepared = inpatientSurgerySchema.parse(await readySurgery(s, false)), request = prepared.requests[0]!
-    const reservation = await s.request(s.doctor, `${s.path}/drg/reservations`, { encounterVersion: prepared.encounterVersion,
+    const reservation = await s.request(s.doctor, `${s.path}/material-reservations`, { encounterVersion: prepared.encounterVersion,
       requestId: request.id, materialId: 'hospital-material-stent', catalogVersion: 1, quantity: 2, reason: '合成术前两枚预留' })
     expect(reservation.status).toBe(200)
     const reserved = (await reservation.json()).data.reservations[0]
@@ -793,7 +793,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     expect(result.data.requests[0].status).toBe('ready')
     expect(result.data.executions).toEqual([])
     expect(result.data.inProgress[0].materials).toEqual([expect.objectContaining({ quantity: 1, amountFen: 80000 })])
-    const remaining = (await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json()).reservations[0]
+    const remaining = (await (await s.request(s.doctor, `${s.path}/material-reservations`)).json()).reservations[0]
     expect(remaining).toMatchObject({ status: 'reserved', quantity: 2, consumedQuantity: 1, remainingQuantity: 1, version: 2 })
     const charges = inpatientChargesSchema.parse(await (await s.request(s.cashier, `${s.path}/charges`)).json())
     expect(charges.chargesFen).toBe(80000)
@@ -831,10 +831,10 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
   it('旧完成输入只追加一次术式费并保留全部未选预留，同键重放保持兼容', async () => {
     const s = await setup(), prepared = await readySurgery(s, false), request = prepared.requests[0]
     for (const [materialId, requestId] of [['hospital-material-stent', request.id], ['hospital-material-balloon', undefined]] as const) {
-      expect((await s.request(s.doctor, `${s.path}/drg/reservations`, { encounterVersion: prepared.encounterVersion,
+      expect((await s.request(s.doctor, `${s.path}/material-reservations`, { encounterVersion: prepared.encounterVersion,
         ...(requestId === undefined ? {} : { requestId }), materialId, catalogVersion: 1, quantity: 2, reason: '合成手术及后续治疗预留' })).status).toBe(200)
     }
-    const reservations = (await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json()).reservations
+    const reservations = (await (await s.request(s.doctor, `${s.path}/material-reservations`)).json()).reservations
     const reserved = reservations.find((item: { materialId: string }) => item.materialId === 'hospital-material-stent')
     const started = await s.request(s.doctor, `${s.path}/surgeries/start`, { requestId: request.id, expectedRequestVersion: request.version,
       procedureId: 'hospital-surgery-4', catalogVersion: 1, note: '合成完成病例开始' })
@@ -857,7 +857,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     expect(fees.chargesFen).toBe(280000)
     expect(fees.charges.filter(charge => charge.kind === 'surgery')).toHaveLength(1)
     expect(fees.charges.filter(charge => charge.kind === 'material')).toHaveLength(1)
-    const after = (await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json()).reservations
+    const after = (await (await s.request(s.doctor, `${s.path}/material-reservations`)).json()).reservations
     expect(after.find((item: { id: string }) => item.id === reserved.id)).toMatchObject({ status: 'reserved', consumedQuantity: 1, remainingQuantity: 1 })
     expect(after.find((item: { materialId: string }) => item.materialId === 'hospital-material-balloon')).toMatchObject({ status: 'reserved', consumedQuantity: 0, remainingQuantity: 2 })
     expect((await (await s.request(s.doctor, `/fhir/R5/Procedure/${executionId}`)).json()).status).toBe('completed')
@@ -866,13 +866,13 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
   it.each([1, 2])('术后沿用原预留更正 %i 件使用，保留原关闭边界与费用历史', async quantity => {
     const s = await setup(), prepared = inpatientSurgerySchema.parse(await readySurgery(s, false)), request = prepared.requests[0]!
     for (const materialId of ['hospital-material-stent', 'hospital-material-balloon']) {
-      expect((await s.request(s.doctor, `${s.path}/drg/reservations`, { encounterVersion: prepared.encounterVersion,
+      expect((await s.request(s.doctor, `${s.path}/material-reservations`, { encounterVersion: prepared.encounterVersion,
         requestId: request.id, materialId, catalogVersion: 1, quantity: 2, reason: '合成术后同预留更正' })).status).toBe(200)
     }
-    const reserved = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())
+    const reserved = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())
       .reservations.find(item => item.materialId === 'hospital-material-stent')!
     const otherRequest = inpatientSurgerySchema.parse(await readySurgery(s, false)).requests.find(item => item.id !== request.id)!
-    const otherReserved = await s.request(s.doctor, `${s.path}/drg/reservations`, { encounterVersion: prepared.encounterVersion,
+    const otherReserved = await s.request(s.doctor, `${s.path}/material-reservations`, { encounterVersion: prepared.encounterVersion,
       requestId: otherRequest.id, materialId: 'hospital-material-stent', catalogVersion: 1, quantity: 2, reason: '合成其他手术专用预留' })
     expect(otherReserved.status).toBe(200)
     const started = inpatientSurgeryResponseSchema.parse(await (await s.request(s.doctor, `${s.path}/surgeries/start`, {
@@ -882,7 +882,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
       material: { materialId: reserved.materialId, catalogVersion: reserved.catalogVersion, quantity,
         reservationId: reserved.id, expectedReservationVersion: reserved.version }, note: '合成原实际使用' })).json()).data
     const common = { requestId: request.id, expectedRequestVersion: recorded.requests[0]!.version, executionId: recorded.inProgress[0]!.id, note: '合成明确关闭原预留' }
-    const currentReservations = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())
+    const currentReservations = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())
     const visibleReservation = currentReservations.reservations.find(item => item.id === reserved.id)!
     const draft = { finalMaterials: [{ materialId: reserved.materialId, catalogVersion: 1, quantity, materialUseIds: recorded.inProgress[0]!.materials.map(item => item.id),
       reservationId: reserved.id, expectedReservationVersion: visibleReservation.version }],
@@ -890,7 +890,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     const preview = await previewCompletion(s, { ...common, ...draft })
     const completed = inpatientSurgeryResponseSchema.parse(await (await s.request(s.doctor, `${s.path}/surgeries/complete`, {
       ...common, reconciliation: { ...draft, expectedFingerprint: preview.fingerprint } })).json()).data
-    const beforeReservations = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())
+    const beforeReservations = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())
     const visible = beforeReservations.reservations.find(item => item.id === reserved.id)!
     const unrelated = beforeReservations.reservations.find(item => item.materialId === 'hospital-material-balloon')!
     const otherReservation = beforeReservations.reservations.find(item => item.requestId === otherRequest.id)!
@@ -913,7 +913,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     }
     expect(inpatientChargesSchema.parse(await (await s.request(s.cashier, `${s.path}/charges`)).json())).toEqual(beforeFees)
     expect(inpatientSurgerySchema.parse(await (await s.request(s.doctor, `${s.path}/surgeries`)).json())).toEqual(completed)
-    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())).toEqual(beforeReservations)
+    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())).toEqual(beforeReservations)
     const corrected = await s.request(s.doctor, `${s.path}/surgeries/correct-material`, input, key)
     expect(corrected.status).toBe(200)
     const receipt = inpatientSurgeryResponseSchema.parse(await corrected.json()), result = receipt.data.executions[0]!
@@ -924,7 +924,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     expect(result.materialHistory).toHaveLength(2)
     expect(result.materialHistory.find(item => item.id === result.materials[0]!.id)?.reservationId).toBe(reserved.id)
     expect(result.materialHistory.find(item => item.id === original.id)?.correction?.replacementMaterialUseId).toBe(result.materials[0]!.id)
-    const after = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())
+    const after = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())
     expect(after.reservations.find(item => item.id === reserved.id)).toMatchObject({ status: quantity === 2 ? 'replaced' : 'released',
       consumedQuantity: quantity, remainingQuantity: 0, version: visible.version + 2 })
     expect(after.reservations.find(item => item.id === unrelated.id)).toEqual(unrelated)
@@ -936,7 +936,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
       requestId: request.id, expectedRequestVersion: receipt.data.requests[0]!.version, executionId: execution.id,
       materialUseId: result.materials[0]!.id, note: '合成核实该使用应取消' })).json()).data
     expect(removed.executions[0]!.materials).toEqual([])
-    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())
+    expect(inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())
       .reservations.find(item => item.id === reserved.id)).toMatchObject({ status: 'released', consumedQuantity: 0, remainingQuantity: 0 })
     expect(inpatientChargesSchema.parse(await (await s.request(s.cashier, `${s.path}/charges`)).json()).chargesFen).toBe(200000)
   })
@@ -982,7 +982,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     expect((await s.request(s.doctor, `${s.path}/surgeries/execute`, { requestId: request.id, expectedRequestVersion: common.expectedRequestVersion,
       procedureId: 'hospital-surgery-4', catalogVersion: 1, note: '拒绝已开始手术被一口气重做', materials: [] })).status).toBe(409)
     expect((await s.request(s.doctor, `${s.path}/surgeries/cancel`, { requestId: request.id, expectedRequestVersion: common.expectedRequestVersion, note: '不能取消实际已开始手术' })).status).toBe(409)
-    const reserved = await s.request(s.doctor, `${s.path}/drg/reservations`, { encounterVersion: running.encounterVersion, requestId: request.id,
+    const reserved = await s.request(s.doctor, `${s.path}/material-reservations`, { encounterVersion: running.encounterVersion, requestId: request.id,
       materialId: material.materialId, catalogVersion: 1, quantity: 1, reason: '合成有界预留' })
     const reservation = (await reserved.json()).data.reservations[0]
     const selected = { ...material, reservationId: reservation.id, expectedReservationVersion: reservation.version }
@@ -994,7 +994,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     const receipt = await first.json()
     expect(await (await s.request(s.doctor, `${s.path}/surgeries/record-material`, { ...common, material: selected }, key)).json()).toEqual(receipt)
     expect(inpatientChargesSchema.parse(await (await s.request(s.cashier, `${s.path}/charges`)).json()).chargesFen).toBe(80000)
-    const currentReservation = (await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json()).reservations[0]
+    const currentReservation = (await (await s.request(s.doctor, `${s.path}/material-reservations`)).json()).reservations[0]
     expect(currentReservation).toMatchObject({ status: 'replaced', consumedQuantity: 1, remainingQuantity: 0, version: 2 })
     for (const action of ['start', 'record-material', 'correct-material', 'complete']) {
       expect((await s.runtime.app.request(`${s.path}/surgeries/${action}`, { method: 'POST', headers: {
@@ -1431,13 +1431,13 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
 
     // 1. 整台记录（execute）：术式偏离、遗留本台预留、含无本台预留耗材均拒绝空说明；术式一致且整笔消耗本台全部预留免填通过
     const batchReq = await prep('hospital-surgery-4', '合成整台免填与拦截测试')
-    expect((await s.request(s.doctor, `${s.path}/drg/reservations`, {
+    expect((await s.request(s.doctor, `${s.path}/material-reservations`, {
       encounterVersion: s.admission.versionId, requestId: batchReq.id, materialId: 'hospital-material-stent', catalogVersion: 1, quantity: 2, reason: '合成整台双支架预留',
     })).status).toBe(200)
-    expect((await s.request(s.doctor, `${s.path}/drg/reservations`, {
+    expect((await s.request(s.doctor, `${s.path}/material-reservations`, {
       encounterVersion: s.admission.versionId, materialId: 'hospital-material-balloon', catalogVersion: 1, quantity: 1, reason: '合成住院通用球囊预留',
     })).status).toBe(200)
-    const allReservations = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json()).reservations
+    const allReservations = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json()).reservations
     const batchRes = allReservations.find(item => item.requestId === batchReq.id)!
     const generalRes = allReservations.find(item => item.requestId === undefined)!
 
@@ -1472,11 +1472,11 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
 
     // 2. 逐笔路径（start / record-material / preview-completion / complete）
     const stepReq = await prep('hospital-surgery-1', '合成逐笔常规与偏差测试')
-    expect((await s.request(s.doctor, `${s.path}/drg/reservations`, {
+    expect((await s.request(s.doctor, `${s.path}/material-reservations`, {
       encounterVersion: (await (await s.request(s.doctor, `${s.path}/surgeries`)).json()).encounterVersion,
       requestId: stepReq.id, materialId: 'hospital-material-stent', catalogVersion: 1, quantity: 1, reason: '合成术前单支架预留',
     })).status).toBe(200)
-    const stepRes = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json())
+    const stepRes = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json())
       .reservations.find(item => item.requestId === stepReq.id)!
 
     const badStart = await s.request(s.doctor, `${s.path}/surgeries/start`, {
@@ -1643,7 +1643,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     // 3. 已确认 InpatientMaterialPlan：覆盖 execute 缺项拦截、complete 少用拦截与术中已解释多用免填
     const planReq = await makeReady('确认术前耗材清单分支', 'hospital-surgery-8')
     const encounterVersion = inpatientSurgerySchema.parse(await (await s.request(s.doctor, `${s.path}/surgeries`)).json()).encounterVersion
-    const stentResResp = await s.request(s.doctor, `${s.path}/drg/reservations`, {
+    const stentResResp = await s.request(s.doctor, `${s.path}/material-reservations`, {
       encounterVersion, requestId: planReq.id, materialId: 'hospital-material-stent', catalogVersion: 1, quantity: 1, reason: '清单支架预留',
     })
     expect(stentResResp.status).toBe(200)
@@ -2163,7 +2163,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
         VALUES(?,?,'guide-1','adm-1','pci-stent','req-inflight',1,'{}','{}','f2','automatic','succeeded',?)
       `).run(scope.workspaceId, scope.epoch, now)
 
-      expect(applyMigrations(db).applied).toEqual([migrationFile, '0121_surgery-medications-and-nursing.sql', '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql', '0133_agent-grant-purpose.sql', '0134_diagnostic-system-actors.sql', '0135_workspace-world-mode.sql', '0136_drop-legacy-audio-tables.sql', '0137_drop-scenario-epoch-state-definition-fk.sql'])
+      expect(applyMigrations(db).applied).toEqual([migrationFile, '0121_surgery-medications-and-nursing.sql', '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql', '0133_agent-grant-purpose.sql', '0134_diagnostic-system-actors.sql', '0135_workspace-world-mode.sql', '0136_drop-legacy-audio-tables.sql', '0137_drop-scenario-epoch-state-definition-fk.sql', '0138_fhir-resource-source-module.sql'])
       expect(db.driver.pragma('foreign_key_check')).toEqual([])
       const migratedRows = z.array(z.object({
         request_id: z.string(),
@@ -2406,7 +2406,7 @@ async function readySurgery(s: Awaited<ReturnType<typeof setup>>, complete = tru
 
 async function surgeryWithDistinctReservationSnapshots(quantity = 5) {
   const s = await setup(), prepared = await readySurgery(s, false), request = prepared.requests[0]
-  const reserved = await s.request(s.doctor, `${s.path}/drg/reservations`, { encounterVersion: prepared.encounterVersion,
+  const reserved = await s.request(s.doctor, `${s.path}/material-reservations`, { encounterVersion: prepared.encounterVersion,
     requestId: request.id, materialId: 'hospital-material-stent', catalogVersion: 1, quantity, reason: '合成分次消耗预留' })
   expect(reserved.status).toBe(200)
   let reservation = inpatientMaterialReservationListSchema.parse((await reserved.json()).data).reservations[0]!
@@ -2421,7 +2421,7 @@ async function surgeryWithDistinctReservationSnapshots(quantity = 5) {
         reservationId: reservation.id, expectedReservationVersion: reservation.version } })
     expect(response.status).toBe(200)
     state = inpatientSurgeryResponseSchema.parse(await response.json()).data
-    reservation = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json()).reservations[0]!
+    reservation = inpatientMaterialReservationListSchema.parse(await (await s.request(s.doctor, `${s.path}/material-reservations`)).json()).reservations[0]!
   }
   expect(state.inProgress[0]!.materials.map(use => use.quantity)).toEqual([1, 2])
   expect(state.inProgress[0]!.materials[0]!.item.display).not.toBe(state.inProgress[0]!.materials[1]!.item.display)

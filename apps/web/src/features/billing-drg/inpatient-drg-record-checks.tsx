@@ -12,6 +12,11 @@ import { Spinner } from '@clinmesh/ui/components/spinner'
 import { useQuery } from '@tanstack/react-query'
 import { CheckCircle2Icon, ChevronRightIcon, CircleIcon } from 'lucide-react'
 import { apiGet } from '../../shell/api-client.ts'
+import {
+  isModuleDisabledError,
+  pollUnlessModuleDisabled,
+  useModuleEnabled,
+} from '../../shell/module-availability.ts'
 import type { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -59,15 +64,19 @@ function formatCheckSourceDisplay(source: InpatientDrgRecordChecks['sources'][nu
   }
 }
 
-export function InpatientDrgRecordChecksPanel({ admission, session, locale, active, followOn, onOpenRecord, query: sharedQuery }: Props): React.JSX.Element {
+export function InpatientDrgRecordChecksPanel({ admission, session, locale, active, followOn, onOpenRecord, query: sharedQuery }: Props): React.JSX.Element | null {
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
+  const drgEnabled = useModuleEnabled('drg-cn', session)
+  const localActive = active && drgEnabled && sharedQuery === undefined
   const localQuery = useQuery({ queryKey: ['inpatient', session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId, admission.id, 'drg-record-checks'],
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/drg/record-checks`, inpatientDrgRecordChecksSchema, signal),
-    enabled: active && sharedQuery === undefined, refetchInterval: active && sharedQuery === undefined ? 3_000 : false, refetchIntervalInBackground: false, retry: false })
+    enabled: localActive, refetchInterval: pollUnlessModuleDisabled(localActive, 3_000), refetchIntervalInBackground: false, retry: false })
   const query = sharedQuery ?? localQuery
+  const explanationActive = active && drgEnabled && session.actor.roleCode === 'inpatient-doctor'
   const explanation = useQuery({ queryKey: ['inpatient', session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId, admission.id, 'drg-explanation'],
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/drg/record-checks/explanation`, inpatientDrgExplanationSchema, signal),
-    enabled: active && session.actor.roleCode === 'inpatient-doctor', refetchInterval: active && session.actor.roleCode === 'inpatient-doctor' ? 3_000 : false, refetchIntervalInBackground: false, retry: false })
+    enabled: explanationActive, refetchInterval: pollUnlessModuleDisabled(explanationActive, 3_000), refetchIntervalInBackground: false, retry: false })
+  if (!drgEnabled || isModuleDisabledError(query.error)) return null
   const data = query.error === null ? query.data : undefined
   const verifiedObservations = data !== undefined && explanation.error === null && explanation.data?.status === 'succeeded' && explanation.data.fingerprint === data.fingerprint
     ? explanation.data.result?.observations

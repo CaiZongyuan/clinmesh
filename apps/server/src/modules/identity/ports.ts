@@ -1,4 +1,5 @@
 import type { SessionContext, WorldMode } from '@clinmesh/contracts/his'
+import type { ContractModuleId } from '@clinmesh/contracts/runtime-assembly'
 import type {
   AgentCapabilityGrantPurpose,
   agentCapabilityContextSchema,
@@ -105,6 +106,7 @@ export interface IdentityPort {
   seedSyntheticAccounts(input: SeedSyntheticAccountsInput): Promise<void>
   selectRole(headers: Headers, practitionerRoleId: string): Promise<ResolvedSessionContext>
   resolveSessionContext(headers: Headers): Promise<ResolvedSessionContext>
+  setBootedModules?(modules: readonly ContractModuleId[]): void
   listBootstrapAccounts?(): readonly {
     readonly roleCode: string
     readonly name: string

@@ -82,7 +82,7 @@ export async function runPciBrowserJourney(page: Page, app: PciBrowserApp, open:
   expect(pci.actualProcedure.coding.code).toBe('36.0700')
   expect(pci.materials).toHaveLength(4)
   expect(executionPosts).toBe(1)
-  const reservations = await s.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+  const reservations = await s.read('inpatient-doctor', `${stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
   const pciReservations = reservations.reservations.filter(item => item.requestId === stay.requestId)
   expect(pciReservations).toHaveLength(4)
   expect(pciReservations.every(item => item.status === 'replaced' && item.replacedByMaterialUseId !== undefined)).toBe(true)

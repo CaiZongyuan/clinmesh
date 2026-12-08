@@ -83,6 +83,8 @@ function mountInpatientPatient(options: {
     outstandingFen: 0,
     patientId: 'pat-1',
     patientName: '合成住院患者',
+    patientGender: 'male',
+    patientBirthDate: '1970-01-01',
     recordStatus: options.recordStatus ?? 'open',
     registeredAt: at,
     status: options.status ?? 'admitted',
@@ -96,14 +98,12 @@ function mountInpatientPatient(options: {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } } })
   const scope = inpatientScopeKey(session)
   const clock = { mode: 'virtual', now: at, revision: 1 } as const
-  const identity = { birthDate: '1970-01-01', gender: 'male', id: 'pat-1', resourceType: 'Patient' }
   const clinical = inpatientFullClinicalSchema.parse({ admissionId: 'adm-1', charges: [], chargesFen: 0, diagnosis: { entries: [], revision: 0 }, dispenses: [], encounterVersion: '1', executions: [], orders: [] })
   const investigations = inpatientInvestigationsSchema.parse({ admissionId: 'adm-1', imagingRequests: [], laboratoryRequests: [], sent: [] })
   const surgery = inpatientSurgerySchema.parse({ admissionId: 'adm-1', encounterVersion: '1', executions: [], requests: [], virtualTime: at })
   const clinicalCatalog = inpatientFullCatalogSchema.parse({ diagnoses: [], medications: [], services: [] })
   client.setQueryData(['workspace', 'clock'], clock)
   client.setQueryData([...scope, 'clinical-catalog'], clinicalCatalog)
-  client.setQueryData([...scope, 'pat-1', 'patient-identity'], identity)
   client.setQueryData([...scope, 'adm-1', 'clinical'], clinical)
   client.setQueryData([...scope, 'adm-1', 'investigations'], investigations)
   client.setQueryData([...scope, 'adm-1', 'surgeries'], surgery)
@@ -134,7 +134,6 @@ function mountInpatientPatient(options: {
     if (url.endsWith('/investigations')) return Response.json(investigations)
     if (url.endsWith('/surgeries')) return Response.json(surgery)
     if (url.endsWith('/workspace/clock')) return Response.json(clock)
-    if (url.endsWith('/Patient/pat-1')) return Response.json(identity)
     if (url.endsWith('/clinical-catalog')) return Response.json(clinicalCatalog)
     return Response.json({})
   }))

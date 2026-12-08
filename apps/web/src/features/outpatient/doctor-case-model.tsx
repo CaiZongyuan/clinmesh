@@ -57,6 +57,7 @@ import {
   withdrawPrescription
 } from '../../shell/api-client.ts'
 import { useWorkspaceCardView } from '../../shell/workspace-card-layout.tsx'
+import { isModuleDisabledError } from '../../shell/module-availability.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { invalidateDiseasePackSubjectQueries } from '../cds/index.ts'
 import type { ReferenceCatalogSearches } from './catalog-picker-dialogs.tsx'
@@ -128,14 +129,14 @@ export function useDoctorCaseModel({
   const queue = useQuery({
     queryFn: ({ signal }) => getDoctorQueue(signal, page),
     queryKey: queueKey,
-    refetchInterval: query => query.state.data?.items.some(item => item.status === 'awaiting-report') === true
+    refetchInterval: query => !isModuleDisabledError(query.state.error) && query.state.data?.items.some(item => item.status === 'awaiting-report') === true
       ? 1_500
       : false,
   })
   const visibleQueue = useQuery({
     queryFn: ({ signal }) => getDoctorQueue(signal, page, queueView),
     queryKey: ['doctor-queue', ...scope, queueView, page],
-    refetchInterval: query => query.state.data?.items.some(item => item.status === 'awaiting-report') === true
+    refetchInterval: query => !isModuleDisabledError(query.state.error) && query.state.data?.items.some(item => item.status === 'awaiting-report') === true
       ? 1_500
       : false,
   })
@@ -201,7 +202,7 @@ export function useDoctorCaseModel({
     queryFn: ({ signal }) => getDoctorCase(activeCaseId ?? '', signal),
     queryKey: detailKey,
     // 检验、放射与病理申请在后台执行：有申请尚未出结果时持续刷新，报告到达后页面自行更新。
-    refetchInterval: query => selectedCase?.status === 'awaiting-report'
+    refetchInterval: query => !isModuleDisabledError(query.state.error) && (selectedCase?.status === 'awaiting-report'
       || (
         query.state.data?.laboratoryRequests?.reportingSupported === true
         && query.state.data.laboratoryRequests.requests.some(isAwaitingResult)
@@ -210,7 +211,7 @@ export function useDoctorCaseModel({
       || query.state.data?.imagingRequests?.requests.some(isAwaitingResult) === true
       || query.state.data?.pathologyRequests?.requests.some(isAwaitingResult) === true
       || query.state.data?.consultation?.replyAttempt?.status === 'executing'
-      || query.state.data?.consultation?.replyAttempt?.status === 'blocked'
+      || query.state.data?.consultation?.replyAttempt?.status === 'blocked')
       ? 1_500
       : false,
   })

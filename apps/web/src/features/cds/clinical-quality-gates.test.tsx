@@ -717,7 +717,7 @@ describe('Clinical quality gates Web UI & AgentReviewProvider contracts', () => 
         }))
       }
       if (url.endsWith('/surgery-catalog')) return Response.json({ procedures: [pciProcedure], materials: [] })
-      if (url.endsWith('/drg/reservations')) return Response.json({ admissionId: sampleAdmission.id, encounterVersion: sampleAdmission.versionId, reservations: [], reservationSets: [] })
+      if (url.endsWith('/material-reservations')) return Response.json({ admissionId: sampleAdmission.id, encounterVersion: sampleAdmission.versionId, reservations: [], reservationSets: [] })
       if (url.endsWith('/pci-selection') && (!init?.method || init.method === 'GET')) return Response.json(currentSelection)
       if (url.endsWith('/angiography-reports')) return Response.json(inpatientAngiographyReportsSchema.parse({ admissionId: sampleAdmission.id, reports: [report] }))
       if (url.endsWith('/material-estimates')) return Response.json(inpatientMaterialEstimatesSchema.parse({ admissionId: sampleAdmission.id, estimates: [], unprepared: [] }))

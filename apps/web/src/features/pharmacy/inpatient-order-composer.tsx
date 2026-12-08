@@ -21,6 +21,7 @@ import { InpatientOrderPicker, type InpatientOrderPick } from './inpatient-order
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { ApiClientError, newIdempotencyKey } from '../../shell/api-client.ts'
+import { useModuleEnabled } from '../../shell/module-availability.ts'
 import type { OrderSetDraft } from '@clinmesh/contracts/order-set-templates'
 import { ClinicalQualityBanner } from '../cds/index.ts'
 import { InpatientCommandRejection, OriginalContinuationUnreadable, type useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
@@ -49,6 +50,7 @@ type Props = {
 export function InpatientOrderComposer(props: Props) {
   const { open, onOpenChange, session, admission, encounterVersion, diagnosed, medications = [], services, surgeries, locale, write, loading, catalogError, onReload, onSyncOrderSetInvestigations } = props
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en, messages = getWorkspaceMessages(locale), formId = useId()
+  const drgEnabled = useModuleEnabled('drg-cn', session)
   const [loaded] = useState(() => {
     try {
       return { draft: readOrderDraft(session, admission), error: false }
@@ -89,7 +91,7 @@ export function InpatientOrderComposer(props: Props) {
     if (!orderSelection(row)) return t('请核对每次剂量、频次和给药途径', 'Check the dose, frequency and route')
     if (row.pick.kind === 'service' && !services.some(item => item.id === row.pick.item.id && item.version === row.pick.item.version)) return t('目录已变化，请移除后重新选择', 'Catalog changed; remove and select again')
     if (row.surgeryExecutionId && !surgeries.some(item => item.id === row.surgeryExecutionId)) return t('关联手术已变化，请重新核对', 'Review the linked procedure')
-    if (row.estimate && (row.estimate.stale || !row.estimate.fingerprint || readyEstimates[row.id] !== row.estimate.fingerprint)) return t('请完成费用预计或重新预计', 'Complete or refresh the charge estimate')
+    if (drgEnabled && row.estimate && (row.estimate.stale || !row.estimate.fingerprint || readyEstimates[row.id] !== row.estimate.fingerprint)) return t('请完成费用预计或重新预计', 'Complete or refresh the charge estimate')
     return undefined
   }
   const add = (pick: InpatientOrderPick | null) => {
@@ -115,7 +117,7 @@ export function InpatientOrderComposer(props: Props) {
         if (!selection) break
         const attempt: OrderAttempt = row.attempt ?? { idempotencyKey: newIdempotencyKey(), input: { admissionId: admission.id, encounterVersion,
           duration: row.duration, selection, ...(row.surgeryExecutionId ? { surgeryExecutionId: row.surgeryExecutionId } : {}),
-          ...(row.estimate?.fingerprint ? { expectedDrgFingerprint: row.estimate.fingerprint } : {}),
+          ...(drgEnabled && row.estimate?.fingerprint ? { expectedDrgFingerprint: row.estimate.fingerprint } : {}),
           ...(overrideForRow?.rowId === row.id ? { clinicalOverride: overrideForRow.clinicalOverride } : {}) } }
         const beforeAttempt = current.current
         if (!update(row.id, { attempt, error: undefined })) {
@@ -236,8 +238,8 @@ export function InpatientOrderComposer(props: Props) {
                   <Field><FieldLabel htmlFor={`${formId}-${row.id}-inst`}>{t('给药说明', 'Instructions')}</FieldLabel><Input id={`${formId}-${row.id}-inst`} disabled={locked} value={row.instructions ?? ''} maxLength={240} onChange={event => edit({ instructions: event.currentTarget.value || undefined })} /></Field>
                 </> : <p className="text-xs text-muted-foreground">{t('每次 1 次 · 频次不适用', 'One per execution · frequency not applicable')}</p>}
                 <Field><FieldLabel htmlFor={`${formId}-${row.id}-surgery`}>{t('术后医嘱关联手术', 'Postoperative procedure')}</FieldLabel><WorkspaceSelect id={`${formId}-${row.id}-surgery`} disabled={locked || !surgeries.length} value={row.surgeryExecutionId ?? ''} items={[{ value: '', label: t('不关联（普通医嘱）', 'None (regular order)') }, ...surgeries.map(item => ({ value: item.id, label: `${item.actualProcedure.coding.code} · ${item.actualProcedure.coding.display}` }))]} onValueChange={value => edit({ surgeryExecutionId: value || undefined })} /></Field>
-                <Button size="sm" variant="outline" disabled={locked || !orderSelection(row)} onClick={() => update(row.id, { estimate: row.estimate ? undefined : { generation: newIdempotencyKey(), stale: false } })}>{row.estimate ? t('收起费用预计', 'Hide estimate') : t('费用预计', 'Estimate charges')}</Button>
-                {row.estimate ? <InpatientOrderRowEstimate row={row} session={session} admissionId={admission.id} locale={locale} enabled={!locked && props.active} onUpdate={update} onReady={estimateReady} /> : null}
+                {drgEnabled ? <Button size="sm" variant="outline" disabled={locked || !orderSelection(row)} onClick={() => update(row.id, { estimate: row.estimate ? undefined : { generation: newIdempotencyKey(), stale: false } })}>{row.estimate ? t('收起费用预计', 'Hide estimate') : t('费用预计', 'Estimate charges')}</Button> : null}
+                {drgEnabled && row.estimate ? <InpatientOrderRowEstimate row={row} session={session} admissionId={admission.id} locale={locale} enabled={!locked && props.active} onUpdate={update} onReady={estimateReady} /> : null}
                 {problem(row) ? <p className="text-xs text-destructive">{problem(row)}</p> : null}
                 {row.error && typeof row.error !== 'string' && row.error.clinicalQuality !== undefined && !row.attempt ? (
                   <ClinicalQualityBanner

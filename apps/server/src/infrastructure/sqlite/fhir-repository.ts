@@ -7,6 +7,10 @@ import {
   fhirResourceSchema,
   type FhirResource,
 } from '@clinmesh/contracts/fhir'
+import {
+  operationOwnerModuleSchema,
+  type OperationOwnerModule,
+} from '@clinmesh/contracts/runtime-assembly'
 import { z } from 'zod'
 import type { ClinMeshDatabase } from './database.ts'
 import {
@@ -16,21 +20,70 @@ import {
   isSupportedSearchParameter,
 } from '../../fhir/capabilities.ts'
 
+export const FHIR_LEGACY_SOURCE_MODULE = 'legacy' as const
+
+export type FhirSourceModule = OperationOwnerModule | typeof FHIR_LEGACY_SOURCE_MODULE
+
+export const FHIR_RESOURCE_OWNER_MODULES: Readonly<Record<string, readonly OperationOwnerModule[]>> = Object.freeze({
+  Patient: ['outpatient', 'inpatient', 'case-simulation', 'identity', 'clinical-evidence'],
+  AllergyIntolerance: ['outpatient', 'inpatient', 'clinical-evidence'],
+  Condition: ['outpatient', 'inpatient', 'clinical-evidence', 'case-simulation'],
+  Encounter: ['outpatient', 'inpatient'],
+  Task: ['outpatient', 'inpatient', 'diagnostics', 'pharmacy'],
+  Account: ['outpatient', 'inpatient', 'billing'],
+  ChargeItem: ['billing'],
+  Observation: ['outpatient', 'inpatient', 'diagnostics', 'cds', 'clinical-evidence'],
+  ServiceRequest: ['outpatient', 'inpatient', 'diagnostics', 'pharmacy'],
+  Specimen: ['diagnostics'],
+  DiagnosticReport: ['diagnostics', 'clinical-evidence'],
+  MedicationRequest: ['pharmacy'],
+  MedicationDispense: ['pharmacy'],
+  MedicationAdministration: ['pharmacy'],
+  Procedure: ['inpatient'],
+  Organization: ['hospital-catalog', 'identity', 'inpatient', 'case-simulation'],
+  Location: ['hospital-catalog', 'identity', 'inpatient', 'case-simulation'],
+  Practitioner: ['hospital-catalog', 'identity', 'inpatient', 'case-simulation'],
+  PractitionerRole: ['hospital-catalog', 'identity', 'inpatient', 'case-simulation'],
+  Medication: ['hospital-catalog', 'pharmacy', 'inpatient', 'case-simulation'],
+  Composition: ['outpatient', 'inpatient'],
+  Bundle: ['outpatient', 'inpatient'],
+  Provenance: ['outpatient', 'inpatient', 'diagnostics', 'cds', 'clinical-evidence', 'pharmacy', 'billing'],
+  InventoryItem: ['pharmacy'],
+  AuditEvent: ['kernel'],
+  ImagingStudy: ['diagnostics'],
+})
+
+/** 判定给定模块是否具备对 `'legacy'` 存量 FHIR 资源行执行归属接管与更新的权限。 */
+export function isModuleAuthorizedForLegacyFhirResource(
+  resourceType: string,
+  moduleId: OperationOwnerModule,
+): boolean {
+  const allowed = FHIR_RESOURCE_OWNER_MODULES[resourceType]
+  return allowed !== undefined && allowed.includes(moduleId)
+}
+
 export interface RepositoryContext {
   epoch: string
   workspaceId: string
 }
 
-interface FhirRepositoryOptions {
+export interface FhirRepositoryOptions {
   cursorSecret?: string
   now?: () => Date
+  sourceModule?: OperationOwnerModule
+}
+
+export interface FhirWriteOptions {
+  readonly sourceModule?: OperationOwnerModule
 }
 
 interface StoredResourceRow {
   content_json: string
+  deleted?: number
   last_updated: string
   owner_kind: FhirResourceOwnerKind
   resource_id: string
+  source_module?: string
   version_id: number
 }
 
@@ -66,14 +119,40 @@ const searchCursorSchema = z.object({
 
 type SearchCursor = z.infer<typeof searchCursorSchema>
 
-export class FhirRepositoryError extends Error {
-  readonly code: 'CONFLICT' | 'INVALID' | 'NOT_FOUND' | 'NOT_SUPPORTED'
+export type FhirRepositoryErrorCode =
+  | 'CONFLICT'
+  | 'CROSS_MODULE_WRITE_FORBIDDEN'
+  | 'INVALID'
+  | 'NOT_FOUND'
+  | 'NOT_SUPPORTED'
 
-  constructor(code: 'CONFLICT' | 'INVALID' | 'NOT_FOUND' | 'NOT_SUPPORTED', message: string) {
+export interface FhirCrossModuleWriteDetails {
+  readonly existingSourceModule: FhirSourceModule
+  readonly resourceId: string
+  readonly resourceType: string
+  readonly writerModule: OperationOwnerModule
+}
+
+export class FhirRepositoryError extends Error {
+  readonly code: FhirRepositoryErrorCode
+  readonly details: FhirCrossModuleWriteDetails | undefined
+
+  constructor(
+    code: FhirRepositoryErrorCode,
+    message: string,
+    details?: FhirCrossModuleWriteDetails,
+  ) {
     super(message)
     this.name = 'FhirRepositoryError'
     this.code = code
+    this.details = details
   }
+}
+
+function normalizeStoredSourceModule(raw: string | undefined): FhirSourceModule {
+  if (raw === undefined || raw === FHIR_LEGACY_SOURCE_MODULE) return FHIR_LEGACY_SOURCE_MODULE
+  const parsed = operationOwnerModuleSchema.safeParse(raw)
+  return parsed.success ? parsed.data : FHIR_LEGACY_SOURCE_MODULE
 }
 
 function contentHash(content: string): string {
@@ -112,30 +191,58 @@ function localReferences(value: unknown): string[] {
 export class FhirRepository {
   readonly #cursorSecret: string | undefined
   readonly #database: ClinMeshDatabase
+  #hasSourceModuleCol = false
   readonly #now: () => Date
+  readonly #sourceModule: OperationOwnerModule | undefined
 
   constructor(database: ClinMeshDatabase, options: FhirRepositoryOptions = {}) {
     this.#database = database
     this.#cursorSecret = options.cursorSecret
     this.#now = options.now ?? (() => new Date())
+    this.#sourceModule = options.sourceModule
   }
 
-  create(context: RepositoryContext, input: FhirResource): FhirResource {
-    return this.#create(context, input, 'fhir-native')
+  get sourceModule(): OperationOwnerModule | undefined {
+    return this.#sourceModule
   }
 
-  createProjection(context: RepositoryContext, input: FhirResource): FhirResource {
-    return this.#create(context, input, 'domain-projection')
+  /** 返回绑定到指定写入模块作用域的视图，共享底层连接与时钟。 */
+  forModule(moduleId: OperationOwnerModule): FhirRepository {
+    if (this.#sourceModule === moduleId) return this
+    return new FhirRepository(this.#database, {
+      ...(this.#cursorSecret === undefined ? {} : { cursorSecret: this.#cursorSecret }),
+      now: this.#now,
+      sourceModule: moduleId,
+    })
   }
 
-  createImmutable(context: RepositoryContext, input: FhirResource): FhirResource {
-    return this.#create(context, input, 'fhir-native-immutable')
+  readSourceModule(
+    context: RepositoryContext,
+    resourceType: string,
+    resourceId: string,
+  ): FhirSourceModule | undefined {
+    const row = this.#currentRow(context, resourceType, resourceId)
+    if (row === undefined) return undefined
+    return normalizeStoredSourceModule(row.source_module)
+  }
+
+  create(context: RepositoryContext, input: FhirResource, options?: FhirWriteOptions): FhirResource {
+    return this.#create(context, input, 'fhir-native', options)
+  }
+
+  createProjection(context: RepositoryContext, input: FhirResource, options?: FhirWriteOptions): FhirResource {
+    return this.#create(context, input, 'domain-projection', options)
+  }
+
+  createImmutable(context: RepositoryContext, input: FhirResource, options?: FhirWriteOptions): FhirResource {
+    return this.#create(context, input, 'fhir-native-immutable', options)
   }
 
   #create(
     context: RepositoryContext,
     input: FhirResource,
     ownerKind: FhirResourceOwnerKind,
+    options?: FhirWriteOptions,
   ): FhirResource {
     const resource = fhirResourceSchema.parse(input)
     if (getResourceOwnership(resource.resourceType) !== ownerKind) {
@@ -144,27 +251,38 @@ export class FhirRepository {
         `${resource.resourceType} cannot be created through the ${ownerKind} write path`,
       )
     }
-    const existing = this.#currentRow(context, resource.resourceType, resource.id)
-    if (existing !== undefined) {
+    const existing = this.#existingRow(context, resource.resourceType, resource.id)
+    if (existing !== undefined && existing.deleted === 0) {
       throw new FhirRepositoryError('CONFLICT', `${resource.resourceType}/${resource.id} already exists`)
     }
-    return this.#write(context, resource, 1, ownerKind)
+    const writerModule = options?.sourceModule ?? this.#sourceModule
+    const targetSourceModule: FhirSourceModule = existing === undefined
+      ? (writerModule ?? FHIR_LEGACY_SOURCE_MODULE)
+      : this.#assertCrossModuleWriteAllowed(
+          resource.resourceType,
+          resource.id,
+          normalizeStoredSourceModule(existing.source_module),
+          writerModule,
+        )
+    return this.#write(context, resource, 1, ownerKind, targetSourceModule)
   }
 
   update(
     context: RepositoryContext,
     input: FhirResource,
     expectedVersion: string,
+    options?: FhirWriteOptions,
   ): FhirResource {
-    return this.#update(context, input, expectedVersion, 'fhir-native')
+    return this.#update(context, input, expectedVersion, 'fhir-native', options)
   }
 
   updateProjection(
     context: RepositoryContext,
     input: FhirResource,
     expectedVersion: string,
+    options?: FhirWriteOptions,
   ): FhirResource {
-    return this.#update(context, input, expectedVersion, 'domain-projection')
+    return this.#update(context, input, expectedVersion, 'domain-projection', options)
   }
 
   #update(
@@ -172,6 +290,7 @@ export class FhirRepository {
     input: FhirResource,
     expectedVersion: string,
     ownerKind: FhirResourceOwnerKind,
+    options?: FhirWriteOptions,
   ): FhirResource {
     const resource = fhirResourceSchema.parse(input)
     const existing = this.#currentRow(context, resource.resourceType, resource.id)
@@ -184,10 +303,79 @@ export class FhirRepository {
         `${resource.resourceType}/${resource.id} is owned by ${existing.owner_kind}`,
       )
     }
+    const existingSourceModule = normalizeStoredSourceModule(existing.source_module)
+    if (
+      this.#sourceModule !== undefined
+      && options?.sourceModule !== undefined
+      && options.sourceModule !== this.#sourceModule
+    ) {
+      throw new FhirRepositoryError(
+        'CROSS_MODULE_WRITE_FORBIDDEN',
+        `Module "${this.#sourceModule}" cannot impersonate "${options.sourceModule}" when updating ${resource.resourceType}/${resource.id}`,
+        {
+          existingSourceModule,
+          resourceId: resource.id,
+          resourceType: resource.resourceType,
+          writerModule: this.#sourceModule,
+        },
+      )
+    }
+    const writerModule = this.#sourceModule ?? options?.sourceModule
+    const nextSourceModule = this.#assertCrossModuleWriteAllowed(
+      resource.resourceType,
+      resource.id,
+      existingSourceModule,
+      writerModule,
+    )
     if (String(existing.version_id) !== expectedVersion) {
       throw new FhirRepositoryError('CONFLICT', `Expected version ${expectedVersion} but found ${existing.version_id}`)
     }
-    return this.#write(context, resource, existing.version_id + 1, ownerKind)
+    return this.#write(context, resource, existing.version_id + 1, ownerKind, nextSourceModule)
+  }
+
+  #assertCrossModuleWriteAllowed(
+    resourceType: string,
+    resourceId: string,
+    existingSourceModule: FhirSourceModule,
+    writerModule: OperationOwnerModule | undefined,
+  ): FhirSourceModule {
+    if (writerModule === undefined) return existingSourceModule
+    if (existingSourceModule === writerModule) return writerModule
+    if (existingSourceModule === FHIR_LEGACY_SOURCE_MODULE) {
+      if (isModuleAuthorizedForLegacyFhirResource(resourceType, writerModule)) {
+        return writerModule
+      }
+      throw new FhirRepositoryError(
+        'CROSS_MODULE_WRITE_FORBIDDEN',
+        `Module "${writerModule}" is not authorized to claim legacy ${resourceType}/${resourceId}`,
+        {
+          existingSourceModule,
+          resourceId,
+          resourceType,
+          writerModule,
+        },
+      )
+    }
+    throw new FhirRepositoryError(
+      'CROSS_MODULE_WRITE_FORBIDDEN',
+      `Module "${writerModule}" cannot overwrite ${resourceType}/${resourceId} owned by "${existingSourceModule}"`,
+      {
+        existingSourceModule,
+        resourceId,
+        resourceType,
+        writerModule,
+      },
+    )
+  }
+
+  #hasSourceModuleColumn(): boolean {
+    if (this.#hasSourceModuleCol) return true
+    const columns = this.#database.driver.prepare('PRAGMA table_info(fhir_resource)').all() as Array<{ name: string }>
+    if (columns.some(column => column.name === 'source_module')) {
+      this.#hasSourceModuleCol = true
+      return true
+    }
+    return false
   }
 
   read(context: RepositoryContext, resourceType: string, resourceId: string): FhirResource {
@@ -887,8 +1075,9 @@ export class FhirRepository {
     resourceType: string,
     resourceId: string,
   ): StoredResourceRow | undefined {
+    const sourceModuleSelect = this.#hasSourceModuleColumn() ? ', source_module' : ''
     return this.#database.driver.prepare(`
-      SELECT content_json, last_updated, owner_kind, resource_id, version_id
+      SELECT content_json, deleted, last_updated, owner_kind, resource_id, version_id${sourceModuleSelect}
       FROM fhir_resource
       WHERE workspace_id = ?
         AND epoch = ?
@@ -898,11 +1087,28 @@ export class FhirRepository {
     `).get(context.workspaceId, context.epoch, resourceType, resourceId) as StoredResourceRow | undefined
   }
 
+  #existingRow(
+    context: RepositoryContext,
+    resourceType: string,
+    resourceId: string,
+  ): StoredResourceRow | undefined {
+    const sourceModuleSelect = this.#hasSourceModuleColumn() ? ', source_module' : ''
+    return this.#database.driver.prepare(`
+      SELECT content_json, deleted, last_updated, owner_kind, resource_id, version_id${sourceModuleSelect}
+      FROM fhir_resource
+      WHERE workspace_id = ?
+        AND epoch = ?
+        AND resource_type = ?
+        AND resource_id = ?
+    `).get(context.workspaceId, context.epoch, resourceType, resourceId) as StoredResourceRow | undefined
+  }
+
   #write(
     context: RepositoryContext,
     resource: FhirResource,
     versionId: number,
     ownerKind: FhirResourceOwnerKind,
+    sourceModule: FhirSourceModule,
   ): FhirResource {
     const committed = fhirResourceSchema.parse({
       ...resource,
@@ -924,6 +1130,7 @@ export class FhirRepository {
       content,
       contentHash(content),
     ] as const
+    const hasSourceModule = this.#hasSourceModuleColumn()
 
     const ownsTransaction = !this.#database.driver.inTransaction
     if (ownsTransaction) this.#database.driver.exec('BEGIN IMMEDIATE')
@@ -934,20 +1141,38 @@ export class FhirRepository {
           last_updated, owner_kind, content_json, content_hash
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(...parameters)
-      this.#database.driver.prepare(`
-        INSERT INTO fhir_resource (
-          workspace_id, epoch, resource_type, resource_id, version_id,
-          last_updated, owner_kind, content_json, content_hash
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (workspace_id, epoch, resource_type, resource_id)
-        DO UPDATE SET
-          version_id = excluded.version_id,
-          last_updated = excluded.last_updated,
-          owner_kind = excluded.owner_kind,
-          deleted = 0,
-          content_json = excluded.content_json,
-          content_hash = excluded.content_hash
-      `).run(...parameters)
+      if (hasSourceModule) {
+        this.#database.driver.prepare(`
+          INSERT INTO fhir_resource (
+            workspace_id, epoch, resource_type, resource_id, version_id,
+            last_updated, owner_kind, content_json, content_hash, source_module
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT (workspace_id, epoch, resource_type, resource_id)
+          DO UPDATE SET
+            version_id = excluded.version_id,
+            last_updated = excluded.last_updated,
+            owner_kind = excluded.owner_kind,
+            deleted = 0,
+            content_json = excluded.content_json,
+            content_hash = excluded.content_hash,
+            source_module = excluded.source_module
+        `).run(...parameters, sourceModule)
+      } else {
+        this.#database.driver.prepare(`
+          INSERT INTO fhir_resource (
+            workspace_id, epoch, resource_type, resource_id, version_id,
+            last_updated, owner_kind, content_json, content_hash
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT (workspace_id, epoch, resource_type, resource_id)
+          DO UPDATE SET
+            version_id = excluded.version_id,
+            last_updated = excluded.last_updated,
+            owner_kind = excluded.owner_kind,
+            deleted = 0,
+            content_json = excluded.content_json,
+            content_hash = excluded.content_hash
+        `).run(...parameters)
+      }
       this.#assertLocalReferences(context, committed)
       this.#replaceSearchIndexes(context, committed)
       if (ownsTransaction) this.#database.driver.exec('COMMIT')

@@ -165,7 +165,7 @@ test('实际手术显式引用治疗预留并替换，正式费用与预留不�
     procedureId: procedure.id, catalogVersion: procedure.version, surgeryType: 'elective', locationId: 'location-catheterization-lab',
     surgeonPractitionerId: 'practitioner-inpatient-doctor', anesthesiaMethod: 'local-infiltration', preopOrderPolicy: 'continue-active',
     plannedFor: '2026-08-24T15:00:00+08:00', reason: '合成预留替换验证' })).json()).data.requests[0]!
-  expect((await s.api.post(`${s.path}/drg/reservations`, { encounterVersion: clinical.encounterVersion, materialId: material.id, catalogVersion: material.version,
+  expect((await s.api.post(`${s.path}/material-reservations`, { encounterVersion: clinical.encounterVersion, materialId: material.id, catalogVersion: material.version,
     quantity: 2, requestId: requested.id, reason: '合成明确替换预留' })).status()).toBe(200)
   expect((await s.api.post(`${s.path}/surgeries/confirm-consent`, {
     requestId: requested.id, expectedRequestVersion: requested.version, expectedDiagnosisRevision: clinical.diagnosis.revision,
@@ -193,7 +193,7 @@ test('实际手术显式引用治疗预留并替换，正式费用与预留不�
   const done = page.getByRole('region', { name: '最终耗材', exact: true })
   await expect(done).toContainText(procedure.coding.code)
   await expect(done).toContainText(procedure.coding.display)
-  expect(inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/drg/reservations`)).json()).reservations[0]!.status).toBe('replaced')
+  expect(inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/material-reservations`)).json()).reservations[0]!.status).toBe('replaced')
   const simulation = inpatientDrgSimulationSchema.parse(await (await s.api.post(`${s.path}/drg/simulation`, {})).json())
   expect(simulation.reserved.items).toEqual([])
   expect(simulation.formal.items.filter(item => item.kind === 'material')).toHaveLength(1)

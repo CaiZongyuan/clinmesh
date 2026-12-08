@@ -102,6 +102,9 @@ export function getWorkspaceErrorTitle(
   if (error.status === 401) return messages.authenticationRequired
   if (error.status === 403) return messages.permissionDenied
   if (error.status === 409) return messages.operationConflict
+  if (error.status === 503 && error.code === 'MODULE_DISABLED') {
+    return messages === getWorkspaceMessages('zh-CN') ? '所属模块未启用' : 'Module disabled'
+  }
   return fallback
 }
 
@@ -164,6 +167,11 @@ export function getWorkspaceErrorMessage(
   fallback = messages.serviceErrorDescription,
 ): string {
   if (!(error instanceof ApiClientError)) return fallback
+  if (error.status === 503 && error.code === 'MODULE_DISABLED') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '该功能所属模块当前未启用，可在设置中心启用后重启生效。'
+      : 'The module for this feature is disabled in the active runtime profile.'
+  }
   if (error.code === 'CLINICAL_DOCUMENT_UNSIGNED') return messages.outpatientOrderGate_documentUnsigned
   if (error.code === 'DIAGNOSIS_UNCONFIRMED') return messages.outpatientOrderGate_diagnosisUnconfirmed
   if (error.reason === 'CLINICAL_HISTORY_REQUIRED') return messages.clinicalHistoryRequiredError

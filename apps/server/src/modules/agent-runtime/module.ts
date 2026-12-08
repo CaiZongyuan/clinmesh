@@ -214,7 +214,8 @@ export function createAgentRuntimeModule(
         throw new Error('agent-runtime module self-assembly requires kernel unitOfWork')
       }
 
-      const { database, fhir, commands, workspaces, businessClock } = unitOfWork
+      const { database, fhir: rootFhir, commands, workspaces, businessClock } = unitOfWork
+      const fhir = rootFhir.forModule('agent-runtime')
       const deploymentPolicy = options.deploymentPolicy ?? context.deploymentPolicy
       const credentials = options.credentials ?? context.credentials
       const reportError = options.reportRuntimeError ?? (() => {})

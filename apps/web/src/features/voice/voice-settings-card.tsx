@@ -1,3 +1,4 @@
+import type { SessionContext } from '@clinmesh/contracts/his'
 import { CURATED_SAMBERT_VOICES, type SambertVoiceId } from '@clinmesh/contracts/voice'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -51,12 +52,18 @@ const SPEECH_RATE_OPTIONS = [
   { value: '1.3', labelZh: '1.3x（快速）', labelEn: '1.3x (Fast)' },
 ] as const
 
-export function VoiceSettingsCard({ locale }: { locale: WorkspaceLocale }): React.JSX.Element {
+export function VoiceSettingsCard({
+  locale,
+  session,
+}: {
+  locale: WorkspaceLocale
+  session?: Pick<SessionContext, 'enabledModules'> | null | undefined
+}): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
   const queryClient = useQueryClient()
   const settings = useVoiceSettings()
-  const { config, policyDisabled } = useVoiceConfig()
-  const capabilitiesQuery = useRuntimeCapabilities()
+  const { config, moduleDisabled, policyDisabled } = useVoiceConfig(session)
+  const capabilitiesQuery = useRuntimeCapabilities(!moduleDisabled)
   const byokAllowed = isDeploymentPolicyAllowedInMatrix(capabilitiesQuery.data, 'byok-model-keys')
 
   const [tokenDraft, setTokenDraft] = useState('')
@@ -66,6 +73,7 @@ export function VoiceSettingsCard({ locale }: { locale: WorkspaceLocale }): Reac
   const credentialsQuery = useQuery({
     queryKey: runtimeCapabilityQueryKeys.credentials,
     queryFn: ({ signal }) => getServerCredentialsStatus(signal),
+    enabled: !moduleDisabled,
     retry: false,
   })
 
@@ -128,6 +136,8 @@ export function VoiceSettingsCard({ locale }: { locale: WorkspaceLocale }): Reac
     resetKey: 'voice-settings-test',
     policyDisabled,
   })
+
+  if (moduleDisabled) return null
 
   const voiceItems = [
     {

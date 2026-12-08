@@ -1030,7 +1030,7 @@ export class ScenarioService {
           location: { reference: `Location/${lot.locationId}` },
         },
         productReference: { reference: `Medication/${lot.medicationId}` },
-      })
+      }, { sourceModule: 'pharmacy' })
     }
     if (input.blueprint.kind !== 'density') return
     for (let index = 1; index <= 120; index += 1) {

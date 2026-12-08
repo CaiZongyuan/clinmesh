@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { RoleCode } from '@clinmesh/contracts/his'
+import type { ContractModuleId } from '@clinmesh/contracts/runtime-assembly'
 import {
   matchHisOperation,
   type HisOperationDefinition,
@@ -134,6 +135,7 @@ function extractLocationName(resource: Record<string, unknown> | undefined): str
 
 export class IdentityService implements IdentityPort {
   readonly auth: ReturnType<typeof createBetterAuth>
+  #bootedModules: readonly ContractModuleId[] | undefined = undefined
   readonly #catalogHash: string
   readonly #commands: CommandExecutor
   readonly #deploymentPolicy: DeploymentPolicyGuard | undefined
@@ -825,6 +827,7 @@ export class IdentityService implements IdentityPort {
           practitionerId: role.practitionerId,
           practitionerName: role.practitionerName,
         })),
+      ...(this.#bootedModules === undefined ? {} : { enabledModules: [...this.#bootedModules] }),
       user: {
         email: authSession.user.email,
         id: authSession.user.id,
@@ -832,6 +835,10 @@ export class IdentityService implements IdentityPort {
       },
       worldMode: this.#resolveWorldMode(selectedRole.worldMode),
     }
+  }
+
+  setBootedModules(modules: readonly ContractModuleId[]): void {
+    this.#bootedModules = [...modules]
   }
 
   #agentClient(row: AgentClientRow) {

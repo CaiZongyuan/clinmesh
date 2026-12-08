@@ -194,9 +194,13 @@ function canonicalize(value: unknown): unknown {
 }
 
 function canonicalFhirRows(database: ClinMeshDatabase, table: 'fhir_history' | 'fhir_resource') {
+  const hasSourceModule = table === 'fhir_resource' && (
+    database.driver.prepare('PRAGMA table_info(fhir_resource)').all() as Array<{ name: string }>
+  ).some(column => column.name === 'source_module')
+  const sourceModuleSelect = hasSourceModule ? ', source_module' : ''
   const rows = database.driver.prepare(`
     SELECT workspace_id, epoch, resource_type, resource_id, version_id,
-      owner_kind, deleted, content_json
+      owner_kind, deleted, content_json${sourceModuleSelect}
     FROM ${table}
     ORDER BY workspace_id, epoch, resource_type, resource_id, version_id
   `).all() as Array<{
@@ -206,6 +210,7 @@ function canonicalFhirRows(database: ClinMeshDatabase, table: 'fhir_history' | '
     owner_kind: string
     resource_id: string
     resource_type: string
+    source_module?: string
     version_id: number
     workspace_id: string
   }>
@@ -216,6 +221,7 @@ function canonicalFhirRows(database: ClinMeshDatabase, table: 'fhir_history' | '
     resource: canonicalize(fhirResourceSchema.parse(JSON.parse(row.content_json))),
     resourceId: row.resource_id,
     resourceType: row.resource_type,
+    ...(table === 'fhir_resource' ? { sourceModule: row.source_module ?? 'legacy' } : {}),
     versionId: row.version_id,
     workspaceId: row.workspace_id,
   }))

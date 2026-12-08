@@ -9,6 +9,11 @@ import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { apiGet, apiMutation } from '../../shell/api-client.ts'
 import { inpatientScopeKey } from '../../shell/inpatient-scope.ts'
+import {
+  isModuleDisabledError,
+  pollUnlessModuleDisabled,
+  useModuleEnabled,
+} from '../../shell/module-availability.ts'
 
 /** 患者头部和 DRG 页共用同一观察者；隐藏页只保留缓存，不进行轮询。 */
 export function useInpatientDrgQuery({ admission, session, active, draft, allowPlanSelection = true }: {
@@ -23,24 +28,29 @@ export function useInpatientDrgQuery({ admission, session, active, draft, allowP
     document.addEventListener('visibilitychange', update)
     return () => document.removeEventListener('visibilitychange', update)
   }, [])
-  const enabled = active && visible && !archived && admission.status !== 'registered'
+  const drgEnabled = useModuleEnabled('drg-cn', session)
+  const enabled = active && visible && drgEnabled && !archived && admission.status !== 'registered'
   const selectPlan = allowPlanSelection && draft === undefined && !archived
   const surgery = useQuery({ queryKey: [...scope, 'surgeries'], enabled: enabled && selectPlan,
-    refetchInterval: enabled && selectPlan ? 3_000 : false, refetchIntervalInBackground: false,
+    refetchInterval: pollUnlessModuleDisabled(enabled && selectPlan, 3_000), refetchIntervalInBackground: false,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/surgeries`, inpatientSurgerySchema, signal) })
   const plans = (surgery.data?.requests ?? []).filter(item => item.status === 'requested' || item.status === 'ready'
     || (item.status === 'standby-pci' && item.adHocPci?.status === 'converted'))
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null)
   const primarySurgeryRequestId = selectPlan && plans.length > 1 && plans.some(item => item.id === selectedPlanId) ? selectedPlanId : null
   const simulationInput = draft ?? (primarySurgeryRequestId === null ? undefined : { medications: [], services: [], primarySurgeryRequestId })
-  const grouping = useQuery({ queryKey: [...scope, 'drg-pregroup'], enabled: active && visible && archived, retry: false,
+  const grouping = useQuery({ queryKey: [...scope, 'drg-pregroup'], enabled: active && visible && drgEnabled && archived, retry: false,
     queryFn: ({ signal }) => apiGet(`${path}/pregroup`, inpatientDrgPregroupResultSchema, signal) })
   const simulation = useQuery({ queryKey: [...scope, 'drg-simulation', simulationInput ?? null], enabled, retry: false,
-    refetchInterval: enabled ? 3_000 : false, refetchIntervalInBackground: false,
+    refetchInterval: pollUnlessModuleDisabled(enabled, 3_000), refetchIntervalInBackground: false,
     queryFn: ({ signal }) => apiMutation(`${path}/simulation`, inpatientDrgSimulationSchema, { input: simulationInput ?? {} }, { signal }) })
-  const checks = useQuery({ queryKey: [...scope, 'drg-record-checks'], enabled: active && visible && selectPlan && admission.status !== 'registered', retry: false,
-    refetchInterval: enabled && selectPlan ? 3_000 : false, refetchIntervalInBackground: false,
+  const checks = useQuery({ queryKey: [...scope, 'drg-record-checks'], enabled: active && visible && drgEnabled && selectPlan && admission.status !== 'registered', retry: false,
+    refetchInterval: pollUnlessModuleDisabled(enabled && selectPlan, 3_000), refetchIntervalInBackground: false,
     queryFn: ({ signal }) => apiGet(`${path}/record-checks`, inpatientDrgRecordChecksSchema, signal) })
+  const drgDisabled = !drgEnabled
+    || isModuleDisabledError(simulation.error)
+    || isModuleDisabledError(grouping.error)
+    || isModuleDisabledError(checks.error)
   // 术前准备拥有读取；这里只订阅同一缓存，避免另一组轮询。
   const estimates = useQuery({ queryKey: [...scope, 'material-estimates'], enabled: false,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/material-estimates`, inpatientMaterialEstimatesSchema, signal) })
@@ -83,7 +93,7 @@ export function useInpatientDrgQuery({ admission, session, active, draft, allowP
     currentDifferenceFen: materialProjectionIncomplete || data.paymentReference === null ? null : data.paymentReference.referenceFen - components.projectedTotalFen,
     projectedDifferenceFen: materialProjectionIncomplete || plannedReference === null ? null : plannedReference.referenceFen - components.projectedTotalFen,
   } : referenceCosts
-  return { materialProjectionIncomplete, projectedCosts, scope, path, archived, visible, enabled, allowPlanSelection: selectPlan, surgery, plans, primarySurgeryRequestId,
+  return { drgDisabled, materialProjectionIncomplete, projectedCosts, scope, path, archived, visible, enabled, allowPlanSelection: selectPlan, surgery, plans, primarySurgeryRequestId,
     setSelectedPlanId, simulationInput, grouping, simulation, checks }
 }
 

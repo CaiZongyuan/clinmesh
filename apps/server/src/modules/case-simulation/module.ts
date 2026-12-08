@@ -372,7 +372,8 @@ export function createCaseSimulationModule(
         throw new Error('case-simulation module self-assembly requires kernel unitOfWork')
       }
 
-      const { database, fhir, commands, businessClock } = unitOfWork
+      const { database, fhir: rootFhir, commands, businessClock } = unitOfWork
+      const fhir = rootFhir.forModule('case-simulation')
       const workspaceRepo = options.workspaceRepo ?? unitOfWork.workspaces
       const hospitalCatalogRepo = context.ports.tryResolve(HOSPITAL_CATALOG_REPOSITORY_PORT) as HospitalCatalogRepository | undefined
       const referenceData = context.ports.tryResolve(REFERENCE_DATA_PORT) as ReferenceDataService | undefined

@@ -213,7 +213,8 @@ export function createHospitalCatalogModule(options: HospitalCatalogModuleOption
           if (startContext.bootedModules.includes('case-simulation')) return
           if (isInjectedHospitalCatalogOptions(options) || options.bootstrapSliceBaseline !== true) return
           if (context.unitOfWork === undefined || catalogRepository === undefined) return
-          const { database, fhir, workspaces } = context.unitOfWork
+          const { database, fhir: rootFhir, workspaces } = context.unitOfWork
+          const fhir = rootFhir.forModule('hospital-catalog')
           const workspaceId = 'workspace-demo'
           const wsState = workspaces.getWorkspaceState(workspaceId)
           if (wsState === undefined || wsState.activeEpoch === null) return

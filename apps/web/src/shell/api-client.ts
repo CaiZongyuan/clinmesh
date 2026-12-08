@@ -148,6 +148,12 @@ import {
 } from '@clinmesh/contracts/reference-data'
 import { z } from 'zod'
 import { buildLlmRequestHeaders } from './llm-settings-storage.ts'
+import {
+  isModuleDisabledError,
+  markModuleDisabledFromError,
+  sessionQueryKey,
+  syncSessionEnabledModules,
+} from './module-availability.ts'
 import { runSignOutCleanups } from './sign-out-cleanup.ts'
 import {
   confirmDoctorPreparationRequestSchema,
@@ -156,7 +162,7 @@ import {
   type DoctorRecommendationKind,
 } from '@clinmesh/contracts/doctor-recommendations'
 
-export const sessionQueryKey = ['session-context'] as const
+export { sessionQueryKey }
 export const workspaceClockQueryKey = ['workspace', 'clock'] as const
 
 let configuredApiBasePath = ''
@@ -265,6 +271,9 @@ async function requestApi<Result>(
       throw new ApiClientError(0, 'REQUEST_CANCELLED', 'The ClinMesh request was cancelled')
     }
     if (error instanceof ApiClientError) {
+      if (isModuleDisabledError(error)) {
+        markModuleDisabledFromError(error, path)
+      }
       if (error.status === 401 && requestAuthenticationRevision === authenticationRevision && path.startsWith('/api/')
         && path !== '/api/auth/context' && path !== '/api/auth/sign-in/email') {
         notifyAuthenticationFailure?.(error)
@@ -379,8 +388,10 @@ export async function apiMutation<Schema extends z.ZodType>(
   }, response => parseResponse(response, schema))
 }
 
-export function getSession(signal?: AbortSignal): Promise<SessionContext> {
-  return apiGet('/api/auth/context', sessionContextSchema, signal)
+export async function getSession(signal?: AbortSignal): Promise<SessionContext> {
+  const session = await apiGet('/api/auth/context', sessionContextSchema, signal)
+  syncSessionEnabledModules(session.enabledModules)
+  return session
 }
 
 export async function signIn(email: string, password: string): Promise<void> {
@@ -396,12 +407,14 @@ export async function signOut(): Promise<void> {
   runSignOutCleanups()
 }
 
-export function selectRole(practitionerRoleId: string): Promise<SessionContext> {
-  return apiMutation(
+export async function selectRole(practitionerRoleId: string): Promise<SessionContext> {
+  const session = await apiMutation(
     '/api/auth/role',
     sessionContextSchema,
     { practitionerRoleId },
   )
+  syncSessionEnabledModules(session.enabledModules)
+  return session
 }
 
 let administratorRoleQueue: Promise<void> = Promise.resolve()

@@ -26,12 +26,12 @@ export async function prepareReservationBatchPatient(page: Page, app: Parameters
   }
   const requestId = await plan('hospital-surgery-4', '合成当前计划连续维护')
   const otherRequestId = await plan('hospital-surgery-1', '合成另一计划保持预留')
-  const reserved = await s.api.post(`${s.path}/drg/reservations`, {
+  const reserved = await s.api.post(`${s.path}/material-reservations`, {
     encounterVersion: (await read()).encounterVersion, requestId: otherRequestId,
     materialId: 'hospital-material-catheter', catalogVersion: 1, quantity: 1, reason: '合成另一计划独立余量',
   })
   expect(reserved.status()).toBe(200)
-  const reservations = inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/drg/reservations`)).json())
+  const reservations = inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/material-reservations`)).json())
   const otherReservation = reservations.reservations.find(row => row.requestId === otherRequestId)!
   return { ...s, requestId, otherRequestId, otherReservation }
 }
@@ -60,7 +60,7 @@ async function openMaintenance(page: Page, s: Patient, open: () => Promise<void>
 
 export async function runReservationBatchJourney(page: Page, s: Patient, open: () => Promise<void>, step: Step = async () => {},
   { damageReleaseDraft = false }: { damageReleaseDraft?: boolean } = {}) {
-  const read = async () => inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/drg/reservations`)).json())
+  const read = async () => inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/material-reservations`)).json())
   const auditCount = async (operation: string) => {
     const entries = []
     let total: number | undefined
@@ -110,7 +110,7 @@ export async function runReservationBatchJourney(page: Page, s: Patient, open: (
   await step('关闭与刷新保留两条未提交输入，共同理由和逐项覆盖分别核对')
   let createPosts = 0, releasePosts = 0
   const createKeys: string[] = [], releaseKeys: string[] = []
-  await page.route(`**${s.path}/drg/reservations`, async route => {
+  await page.route(`**${s.path}/material-reservations`, async route => {
     if (route.request().method() !== 'POST') { await route.continue(); return }
     createPosts += 1
     createKeys.push(route.request().headers()['idempotency-key']!)
@@ -155,7 +155,7 @@ export async function runReservationBatchJourney(page: Page, s: Patient, open: (
   for (const display of displays) await release.getByRole('checkbox', { name: `选择${display}`, exact: true }).check()
   await release.getByLabel('释放预留共同理由', { exact: true }).fill('合成共同释放：当前手术计划调整')
   await release.getByLabel(`逐项理由 ${displays[1]}`, { exact: true }).fill('合成球囊释放逐项覆盖')
-  await page.route(`**${s.path}/drg/reservations/*/release`, async route => {
+  await page.route(`**${s.path}/material-reservations/*/release`, async route => {
     releasePosts += 1
     releaseKeys.push(route.request().headers()['idempotency-key']!)
     const input = z.object({ input: z.object({ expectedReservationVersion: z.number().int().positive() }) }).parse(route.request().postDataJSON()).input
