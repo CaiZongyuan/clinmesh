@@ -9,6 +9,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@clinmesh/ui/c
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@clinmesh/ui/components/table'
 import { ApiClientError } from '../../shell/api-client.ts'
+import { pollUnlessModuleDisabled, useModuleEnabled } from '../../shell/module-availability.ts'
 import { getModelUsageOverview, getModelUsageRequests, getModelUsageRetention } from '../settings/index.ts'
 import { modelUsageMessages } from '../settings/index.ts'
 import { ModelUsageCorrections } from '../settings/index.ts'
@@ -74,17 +75,19 @@ export function InpatientDrgUsagePanel({ admissionId, taskId, stageTaskId, sessi
   const canCorrectUsage = !readOnly && (session.actor.roleCode === 'administrator' || session.availableRoles.some(role => role.code === 'administrator'))
   const detailId = useId()
   const scope = [...inpatientScopeKey(session), admissionId, 'drg-model-usage', taskId ?? 'all', session.user.id, session.actor.actorId, session.actor.roleCode]
+  const agentEnabled = useModuleEnabled('agent-runtime', session)
+  const pollActive = active && agentEnabled
   const filters = { caseId: admissionId, ...(taskId ? { taskId } : {}), offset: 0, limit: 25 }
-  const poll = { enabled: active, refetchInterval: active ? 3_000 : false, refetchIntervalInBackground: false, retry: false } as const
+  const poll = { enabled: pollActive, refetchInterval: pollUnlessModuleDisabled(pollActive, 3_000), refetchIntervalInBackground: false, retry: false } as const
   const overview = useQuery({ queryKey: [...scope, 'overview'], queryFn: ({ signal }) => getModelUsageOverview(filters, signal), ...poll })
   const stageOverview = useQuery({ queryKey: [...scope, 'stages', stageTaskId],
     queryFn: ({ signal }) => getModelUsageOverview({ ...filters, taskId: stageTaskId }, signal), ...poll,
-    enabled: active && stagesOpen && taskId === undefined && stageTaskId !== undefined,
-    refetchInterval: active && stagesOpen ? 3_000 : false })
+    enabled: pollActive && stagesOpen && taskId === undefined && stageTaskId !== undefined,
+    refetchInterval: pollUnlessModuleDisabled(pollActive && stagesOpen, 3_000) })
   const requests = useQuery({ queryKey: [...scope, 'requests', offset],
-    queryFn: ({ signal }) => getModelUsageRequests({ ...filters, offset }, signal), ...poll, enabled: active && expanded })
+    queryFn: ({ signal }) => getModelUsageRequests({ ...filters, offset }, signal), ...poll, enabled: pollActive && expanded })
   const retention = useQuery({ queryKey: ['model-usage', 'retention', session.actor.workspaceId, session.user.id, session.actor.roleCode],
-    queryFn: ({ signal }) => getModelUsageRetention(signal), enabled: active, retry: false })
+    queryFn: ({ signal }) => getModelUsageRetention(signal), enabled: pollActive, retry: false })
   const correction = requests.data?.items.find(item => item.id === correctionId)
   const numberFormat = new Intl.NumberFormat(locale, { maximumFractionDigits: 6 })
   const currencyFormat = new Intl.NumberFormat(locale, { style: 'currency', currency: 'CNY', maximumFractionDigits: 6 })

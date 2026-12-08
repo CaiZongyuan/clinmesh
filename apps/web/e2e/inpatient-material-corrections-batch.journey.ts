@@ -30,7 +30,7 @@ export async function prepareMaterialCorrectionsBatchPatient(page: Page, app: Pa
   expect(initial.executions[0]!.materialHistory.map(use => [use.item.id, use.quantity])).toEqual([
     ['hospital-material-stent', 2], ['hospital-material-balloon', 1],
   ])
-  const reservations = inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/drg/reservations`)).json())
+  const reservations = inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/material-reservations`)).json())
   await s.api.login('cashier')
   const initialCharges = inpatientChargesSchema.parse(await (await s.api.get(`${s.path}/charges`)).json())
   expect(initialCharges.chargesFen).toBe(328000)
@@ -155,7 +155,7 @@ export async function runMaterialCorrectionsBatchJourney(page: Page, s: Patient,
   expect(originalStent).toMatchObject({ quantity: 2, reservationId: s.stentReservation.id, correction: { note: commonReason } })
   expect(originalStent.correction!.replacementMaterialUseId).toBe(execution.materials[0]!.id)
   expect(originalBalloon).toMatchObject({ quantity: 1, reservationId: null, correction: { note: balloonReason, replacementMaterialUseId: null } })
-  const reservations = inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/drg/reservations`)).json())
+  const reservations = inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/material-reservations`)).json())
   expect(reservations.reservations.find(row => row.id === s.stentReservation.id)).toMatchObject({ consumedQuantity: 1, remainingQuantity: 1, status: 'reserved' })
   expect(reservations.reservations.find(row => row.id === s.balloonReservation.id)).toEqual(s.balloonReservation)
   const audits = await auditCount() - beforeAudit

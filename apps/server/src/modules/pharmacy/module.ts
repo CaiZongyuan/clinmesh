@@ -154,7 +154,8 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
       if (context.unitOfWork === undefined) {
         throw new Error('pharmacy module self-assembly requires kernel unitOfWork')
       }
-      const { businessClock, commands, database, fhir } = context.unitOfWork
+      const { businessClock, commands, database, fhir: rootFhir } = context.unitOfWork
+      const fhir = rootFhir.forModule('pharmacy')
       const repository = new PharmacyRepository(database)
 
       let outpatientPeer: PharmacyOutpatientContextPort | undefined

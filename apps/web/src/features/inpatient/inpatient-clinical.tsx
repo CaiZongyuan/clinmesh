@@ -18,6 +18,7 @@ import { useQuery } from '@tanstack/react-query'
 import { PlusIcon } from 'lucide-react'
 import { useState } from 'react'
 import { ApiClientError, apiGet, getWorkspaceClock, workspaceClockQueryKey } from '../../shell/api-client.ts'
+import { pollUnlessModuleDisabled } from '../../shell/module-availability.ts'
 import { InpatientDiagnosisEditor } from './inpatient-diagnosis-editor.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
@@ -64,7 +65,7 @@ export function InpatientClinical({ admission, investigations, session, locale, 
   const clinical = useQuery({
     queryKey: [...scope, admission.id, 'clinical'],
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/clinical`, inpatientFullClinicalSchema, signal),
-    refetchInterval: pollScoresInputs ? 3_000 : false,
+    refetchInterval: pollUnlessModuleDisabled(pollScoresInputs, 3_000),
     refetchIntervalInBackground: false,
   })
   const clock = useQuery({ queryKey: workspaceClockQueryKey, enabled: nurse,
@@ -74,14 +75,14 @@ export function InpatientClinical({ admission, investigations, session, locale, 
     queryKey: [...scope, admission.id, 'surgeries'],
     enabled: (doctor || (nurse && scoresOpen)) && view === 'orders',
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/surgeries`, inpatientSurgerySchema, signal),
-    refetchInterval: pollScoresInputs ? 3_000 : false,
+    refetchInterval: pollUnlessModuleDisabled(pollScoresInputs, 3_000),
     refetchIntervalInBackground: false,
   })
   const investigationsQuery = useQuery({
     queryKey: [...scope, admission.id, 'investigations'],
     enabled: (doctor || nurse) && pollScoresInputs,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/investigations`, inpatientInvestigationsSchema, signal),
-    refetchInterval: pollScoresInputs ? 3_000 : false,
+    refetchInterval: pollUnlessModuleDisabled(pollScoresInputs, 3_000),
     refetchIntervalInBackground: false,
   })
   const effectiveInvestigations = investigationsQuery.data ?? investigations

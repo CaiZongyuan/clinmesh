@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import {
+  approveHospitalConceptMappingsInputSchema,
   conceptMappingEligibilitySchema,
   conceptMappingSchema,
   conceptNodeSchema,
   conceptVocabularyCatalogResponseSchema,
   conceptVocabularySchema,
+  deprecateHospitalConceptMappingsInputSchema,
+  hospitalConceptMappingListQuerySchema,
+  hospitalConceptMappingListResponseSchema,
+  proposeHospitalConceptMappingsInputSchema,
+  rejectHospitalConceptMappingsInputSchema,
 } from '../src/concept-vocabulary.ts'
 import {
   SIMULATION_TRIAL_DISCLAIMER_ZH,
@@ -57,6 +63,78 @@ describe('concept-vocabulary and knowledge-claims contracts', () => {
       version: '1.0.0',
     })
     expect(proposed.reviewerId).toBeNull()
+
+    expect(() => conceptMappingSchema.parse({
+      effectiveDate: '2026-01-01',
+      id: 'map-rejected-no-reviewer',
+      relation: 'exact',
+      reviewStatus: 'rejected',
+      reviewerId: null,
+      sourceCode: 'SYN-04',
+      sourceDisplay: '合成项目4',
+      sourceSystem: 'urn:clinmesh:test',
+      targetConceptCode: '2160-0',
+      version: '1.0.0',
+    })).toThrow()
+
+    const rejected = conceptMappingSchema.parse({
+      effectiveDate: '2026-01-01',
+      id: 'map-rejected-valid',
+      relation: 'exact',
+      reviewStatus: 'rejected',
+      reviewerId: 'rev-admin-1',
+      sourceCode: 'SYN-04',
+      sourceDisplay: '合成项目4',
+      sourceSystem: 'urn:clinmesh:test',
+      targetConceptCode: '2160-0',
+      version: '1.0.0',
+    })
+    expect(rejected.reviewStatus).toBe('rejected')
+
+    const historicalDeprecated = conceptMappingSchema.parse({
+      approvedAt: '2026-06-05T02:00:00Z',
+      deprecatedAt: '2026-08-10T02:00:00Z',
+      effectiveDate: '2026-06-01',
+      id: 'map-historical',
+      relation: 'exact',
+      reviewStatus: 'deprecated',
+      reviewerId: 'rev-admin-1',
+      sourceCode: 'SYN-05',
+      sourceDisplay: '合成项目5',
+      sourceSystem: 'urn:clinmesh:test',
+      targetConceptCode: '2160-0',
+      version: '1.0.0',
+    })
+    expect(historicalDeprecated.approvedAt).toBe('2026-06-05T02:00:00Z')
+    expect(historicalDeprecated.deprecatedAt).toBe('2026-08-10T02:00:00Z')
+
+    // approvedAt forbidden on proposed/rejected; deprecatedAt forbidden on approved
+    expect(() => conceptMappingSchema.parse({
+      approvedAt: '2026-06-05T02:00:00Z',
+      effectiveDate: '2026-06-01',
+      id: 'map-bad-approved-at',
+      relation: 'exact',
+      reviewStatus: 'rejected',
+      reviewerId: 'rev-admin-1',
+      sourceCode: 'SYN-06',
+      sourceDisplay: '合成项目6',
+      sourceSystem: 'urn:clinmesh:test',
+      targetConceptCode: '2160-0',
+      version: '1.0.0',
+    })).toThrow()
+    expect(() => conceptMappingSchema.parse({
+      deprecatedAt: '2026-08-10T02:00:00Z',
+      effectiveDate: '2026-06-01',
+      id: 'map-bad-deprecated-at',
+      relation: 'exact',
+      reviewStatus: 'approved',
+      reviewerId: 'rev-admin-1',
+      sourceCode: 'SYN-07',
+      sourceDisplay: '合成项目7',
+      sourceSystem: 'urn:clinmesh:test',
+      targetConceptCode: '2160-0',
+      version: '1.0.0',
+    })).toThrow()
   })
 
   it('rejects extra unknown keys on strict concept and knowledge schemas', () => {
@@ -102,6 +180,12 @@ describe('concept-vocabulary and knowledge-claims contracts', () => {
     expect(() => z.toJSONSchema(conceptVocabularySchema)).not.toThrow()
     expect(() => z.toJSONSchema(conceptMappingEligibilitySchema)).not.toThrow()
     expect(() => z.toJSONSchema(conceptVocabularyCatalogResponseSchema)).not.toThrow()
+    expect(() => z.toJSONSchema(hospitalConceptMappingListQuerySchema)).not.toThrow()
+    expect(() => z.toJSONSchema(hospitalConceptMappingListResponseSchema)).not.toThrow()
+    expect(() => z.toJSONSchema(proposeHospitalConceptMappingsInputSchema)).not.toThrow()
+    expect(() => z.toJSONSchema(approveHospitalConceptMappingsInputSchema)).not.toThrow()
+    expect(() => z.toJSONSchema(rejectHospitalConceptMappingsInputSchema)).not.toThrow()
+    expect(() => z.toJSONSchema(deprecateHospitalConceptMappingsInputSchema)).not.toThrow()
     expect(() => z.toJSONSchema(knowledgeClaimSchema)).not.toThrow()
     expect(() => z.toJSONSchema(knowledgeSnapshotSchema)).not.toThrow()
     expect(() => z.toJSONSchema(diseasePackKnowledgeEvaluationSchema)).not.toThrow()

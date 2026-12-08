@@ -1,4 +1,5 @@
 import type { ClinicalOverrideInput, ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
+import type { FhirResource } from '@clinmesh/contracts/fhir'
 import type {
   acknowledgeExaminationReportResponseSchema,
   acknowledgeImagingReportResponseSchema,
@@ -336,18 +337,32 @@ export interface DiagnosticsOutpatientHostPort {
   readFirstVisitDraftVersion(context: ActorContext, caseId: string): number | undefined
   markOutpatientCaseAwaitingLabPayment(
     context: ActorContext,
-    caseId: string,
-    serviceRequestId: string,
-    now: string,
-  ): void
+    input: {
+      readonly caseId: string
+      readonly doctorTaskId: string
+      readonly encounterId: string
+      readonly now: string
+      readonly serviceRequestId: string
+    },
+  ): {
+    readonly completedTask: FhirResource
+    readonly updatedEncounter: FhirResource
+  }
   readOutpatientCaseForLegacyLis(context: ActorContext, caseId: string): DiagnosticsLegacyLisCaseRow | undefined
   markOutpatientCaseAwaitingRevisit(
     context: ActorContext,
-    caseId: string,
-    diagnosticReportId: string,
-    revisitTaskId: string,
-    now: string,
-  ): void
+    input: {
+      readonly caseId: string
+      readonly diagnosticReportId: string
+      readonly encounterId: string
+      readonly now: string
+      readonly patientId: string
+      readonly revisitTaskId: string
+    },
+  ): {
+    readonly revisitTask: FhirResource
+    readonly updatedEncounter: FhirResource
+  }
   readLegacyCompletedCaseLaboratoryRefs(
     context: ActorContext,
     caseId: string,

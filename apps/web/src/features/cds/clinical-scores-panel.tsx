@@ -20,6 +20,7 @@ import type { useInpatientWriteIntent } from '../../shell/inpatient-write-intent
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { pollUnlessModuleDisabled } from '../../shell/module-availability.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 
 type Write = ReturnType<typeof useInpatientWriteIntent>
@@ -307,7 +308,7 @@ export function OutpatientClinicalScoresDisclosure({
     enabled: open,
     queryFn: ({ signal }) => getOutpatientClinicalScores(caseId, signal),
     queryKey: scoresKey,
-    refetchInterval: open && !readOnly ? 3_000 : false,
+    refetchInterval: pollUnlessModuleDisabled(open && !readOnly, 3_000),
     refetchIntervalInBackground: false,
   })
   const saveRisk = useMutation({
@@ -508,7 +509,7 @@ export function InpatientVitalsAndScoresDisclosure({
     enabled: scoresOpen,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${encodeURIComponent(admissionId)}/clinical-scores`, clinicalScoreBundleSchema, signal),
     queryKey: scoresKey,
-    refetchInterval: scoresOpen && active && !archived ? 3_000 : false,
+    refetchInterval: pollUnlessModuleDisabled(scoresOpen && active && !archived, 3_000),
     refetchIntervalInBackground: false,
   })
 

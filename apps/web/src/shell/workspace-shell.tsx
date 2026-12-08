@@ -80,6 +80,14 @@ import { AgentPresenceOverlay } from './agent-presence-overlay.tsx'
 import { ClinicianAssistantSidebar } from '../features/assistant/index.ts'
 import { GlobalCommandPalette } from './command-palette.tsx'
 import { useLlmSettings } from './llm-settings-storage.ts'
+import {
+  isRoleEnabled,
+  isSettingsSearchItemEnabled,
+  isSettingsSectionEnabled,
+  isSpaceEnabled,
+  useModuleAvailabilityStore,
+  useModuleEnabled,
+} from './module-availability.ts'
 import { useIsPluginEnabled, usePluginRegistry } from './plugin-registry.tsx'
 import { ResponsiveSidebarProvider } from './responsive-sidebar.tsx'
 import { SectionErrorBoundary } from './runtime-error-boundary.tsx'
@@ -99,6 +107,7 @@ import {
   isPlatformSpaceSection,
   isSettingsSection,
   platformSpaceRoutes,
+  resolveRoleHomePath,
   roleSections,
   sectionToAppSpace,
   settingsRoutes,
@@ -115,6 +124,7 @@ export {
   isPlatformSpaceSection,
   isSettingsSection,
   platformSpaceRoutes,
+  resolveRoleHomePath,
   roleSections,
   sectionToAppSpace,
   settingsRoutes,
@@ -341,16 +351,26 @@ function UserMenu({
 }): React.JSX.Element {
   const { allThemes, activeTheme, resolvedColorMode, setTheme } = useAppearance()
   const zh = locale === 'zh-CN'
+  const lakehouseEnabled = useIsPluginEnabled('lakehouse')
+  const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
+  const chatEnabled = isSpaceEnabled('chat', session.enabledModules, runtimeDisabled)
+  const agentsEnabled = isSpaceEnabled('agents', session.enabledModules, runtimeDisabled)
+  const researchEnabled = lakehouseEnabled && isSpaceEnabled('research', session.enabledModules, runtimeDisabled)
   const activeRole = session.availableRoles.find(role => role.id === session.actor.practitionerRoleId)
   const people = new Map<string, SessionContext['availableRoles'][number]>()
   for (const role of session.availableRoles) {
+    if (
+      role.id !== session.actor.practitionerRoleId
+      && !isRoleEnabled(role.code, session.enabledModules, runtimeDisabled)
+    ) {
+      continue
+    }
     const key = `${role.practitionerId}/${role.code}`
     if (!people.has(key) || role.id === session.actor.practitionerRoleId) people.set(key, role)
   }
   const activeRoleLabel = activeRole === undefined
     ? messages[roleMessageKeys[session.actor.roleCode]]
     : actingPractitionerLabel(activeRole, messages)
-  const lakehouseEnabled = useIsPluginEnabled('lakehouse')
 
   return (
     <DropdownMenu>
@@ -412,16 +432,23 @@ function UserMenu({
         })}
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
-          <DropdownMenuItem render={<Link to={workspaceRoutes.find(route => route.key === roleSections[session.actor.roleCode])?.path ?? '/'} />}>
-            <LayoutDashboardIcon aria-hidden="true" />{messages[roleSections[session.actor.roleCode]]}
+          <DropdownMenuItem render={<Link to={resolveRoleHomePath(session.actor.roleCode, session.worldMode)} />}>
+            <LayoutDashboardIcon aria-hidden="true" />
+            {session.worldMode === 'live' && session.actor.roleCode === 'administrator'
+              ? messages.staffAccounts
+              : messages[roleSections[session.actor.roleCode]]}
           </DropdownMenuItem>
-          <DropdownMenuItem render={<Link to="/chat" />}>
-            <MessageSquareIcon aria-hidden="true" />{messages.chatSpace}
-          </DropdownMenuItem>
-          <DropdownMenuItem render={<Link to="/agents" />}>
-            <BotIcon aria-hidden="true" />{messages.agentsSpace}
-          </DropdownMenuItem>
-          {lakehouseEnabled ? (
+          {chatEnabled ? (
+            <DropdownMenuItem render={<Link to="/chat" />}>
+              <MessageSquareIcon aria-hidden="true" />{messages.chatSpace}
+            </DropdownMenuItem>
+          ) : null}
+          {agentsEnabled ? (
+            <DropdownMenuItem render={<Link to="/agents" />}>
+              <BotIcon aria-hidden="true" />{messages.agentsSpace}
+            </DropdownMenuItem>
+          ) : null}
+          {researchEnabled ? (
             <DropdownMenuItem render={<Link to="/research" />}>
               <MicroscopeIcon aria-hidden="true" />{messages.researchSpace}
             </DropdownMenuItem>
@@ -518,20 +545,24 @@ function StandaloneDisplayButton({ locale }: { locale: WorkspaceLocale }) {
 
 function SettingsSidebarSearch({
   locale,
+  session,
   onSelect,
 }: {
   locale: WorkspaceLocale
+  session: SessionContext
   onSelect: (path: string, anchor?: string) => void
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const pluginRegistry = usePluginRegistry()
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
+  const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase()
     if (q.length === 0) return []
     return SETTINGS_SEARCH_INDEX.filter(item =>
       (item.requiredPlugin === undefined || pluginRegistry.isEnabled(item.requiredPlugin))
+      && isSettingsSearchItemEnabled(item, session.enabledModules, runtimeDisabled)
       && (
         item.titleZh.toLowerCase().includes(q)
         || item.titleEn.toLowerCase().includes(q)
@@ -540,7 +571,7 @@ function SettingsSidebarSearch({
         || item.keywords.some(k => k.toLowerCase().includes(q))
       ),
     )
-  }, [pluginRegistry, query])
+  }, [pluginRegistry, query, runtimeDisabled, session.enabledModules])
 
   const openMatch = (index: number) => {
     const chosen = matches[index]
@@ -659,6 +690,7 @@ function CompactSpaceSheet({
   onOpenChange,
   activeSpace,
   locale,
+  session,
   onSelectSpace,
   onOpenCommandPalette,
 }: {
@@ -666,12 +698,14 @@ function CompactSpaceSheet({
   onOpenChange: (open: boolean) => void
   activeSpace: AppSpaceId
   locale: WorkspaceLocale
+  session: SessionContext
   onSelectSpace: (space: AppSpaceId) => void
   onOpenCommandPalette: () => void
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const lakehouseEnabled = useIsPluginEnabled('lakehouse')
-  const items: Array<{ id: AppSpaceId; label: string; icon: typeof StethoscopeIcon }> = [
+  const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
+  const allItems: Array<{ id: AppSpaceId; label: string; icon: typeof StethoscopeIcon }> = [
     { id: 'clinical', label: zh ? '临床工作台' : 'Clinical Workbench', icon: StethoscopeIcon },
     { id: 'chat', label: zh ? '全屏聊天' : 'Chat', icon: MessageSquareIcon },
     { id: 'agents', label: zh ? '个人智能体' : 'Personal Agents', icon: BotIcon },
@@ -680,6 +714,7 @@ function CompactSpaceSheet({
       : []),
     { id: 'settings', label: zh ? '设置中心' : 'Settings', icon: SettingsIcon },
   ]
+  const items = allItems.filter(item => isSpaceEnabled(item.id, session.enabledModules, runtimeDisabled))
   return (
     <Sheet onOpenChange={onOpenChange} open={open}>
       <SheetContent className="w-64 p-0" side="left">
@@ -749,13 +784,6 @@ export function WorkspaceShell({
   const navigate = useNavigate()
   const remoteDistributionEnabled = useIsPluginEnabled('remote-distribution')
   const collaborationCanvasEnabled = useIsPluginEnabled('collaboration-canvas')
-  const visibleDeveloperSettingsRoutes = useMemo(
-    () => settingsRoutes.filter(item => (
-      DEVELOPER_SETTINGS_KEYS.has(item.key)
-      && (item.key !== 'openArtifactStudio' || collaborationCanvasEnabled)
-    )),
-    [collaborationCanvasEnabled],
-  )
   const llmSettings = useLlmSettings()
   const { appearance, setRailMode } = useAppearance()
   const spaceLastUrls = useSpaceNavigationStore(s => s.spaceLastUrls)
@@ -765,10 +793,29 @@ export function WorkspaceShell({
   const [assistantRunning, setAssistantRunning] = useState(false)
   const [commandOpen, setCommandOpen] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
+  const agentRuntimeEnabled = useModuleEnabled('agent-runtime', session)
+  const modelsSettingsEnabled = isSettingsSectionEnabled('modelsProvider', session.enabledModules, runtimeDisabled)
+  const primarySettingsRoutes = useMemo(
+    () => settingsRoutes.filter(item =>
+      !DEVELOPER_SETTINGS_KEYS.has(item.key)
+      && (item.key !== 'artifactRemotes' || remoteDistributionEnabled)
+      && isSettingsSectionEnabled(item.key, session.enabledModules, runtimeDisabled),
+    ),
+    [remoteDistributionEnabled, runtimeDisabled, session.enabledModules],
+  )
+  const visibleDeveloperSettingsRoutes = useMemo(
+    () => settingsRoutes.filter(item =>
+      DEVELOPER_SETTINGS_KEYS.has(item.key)
+      && (item.key !== 'openArtifactStudio' || collaborationCanvasEnabled)
+      && isSettingsSectionEnabled(item.key, session.enabledModules, runtimeDisabled),
+    ),
+    [collaborationCanvasEnabled, runtimeDisabled, session.enabledModules],
+  )
 
   const mode = useWorkspaceMode(workspaceModeScope(session))
   const activeRoleSection = roleSections[session.actor.roleCode]
-  const clinicalHomePath = workspaceRoutes.find(route => route.key === activeRoleSection)?.path ?? '/'
+  const clinicalHomePath = resolveRoleHomePath(session.actor.roleCode, session.worldMode)
   const inpatientTitles: Partial<Record<SessionContext['actor']['roleCode'], string>> = {
     registrar: locale === 'zh-CN' ? '住院登记' : 'Inpatient registration',
     cashier: locale === 'zh-CN' ? '住院收费' : 'Inpatient billing',
@@ -870,7 +917,7 @@ export function WorkspaceShell({
         <WorkspaceHeaderFlowSlot />
         <div className="ml-auto flex shrink-0 items-center gap-1">
           <WorkspaceHeaderActionsSlot />
-          {llmSettings.mockMode ? (
+          {llmSettings.mockMode && modelsSettingsEnabled ? (
             <Link
               aria-label={locale === 'zh-CN' ? '当前为 Mock 模式，点击前往模型设置' : 'Mock Mode active, open Models settings'}
               className="inline-flex items-center"
@@ -882,7 +929,7 @@ export function WorkspaceShell({
               </Badge>
             </Link>
           ) : null}
-          {clinicalMode ? (
+          {clinicalMode && agentRuntimeEnabled ? (
             <Button
               aria-expanded={assistantOpen}
               aria-label={locale === 'zh-CN'
@@ -962,8 +1009,9 @@ export function WorkspaceShell({
       locale={locale}
       onNavigate={handleNavigate}
       onOpenChange={setCommandOpen}
-      onToggleAssistant={clinicalMode ? () => setAssistantOpen(open => !open) : undefined}
+      onToggleAssistant={clinicalMode && agentRuntimeEnabled ? () => setAssistantOpen(open => !open) : undefined}
       open={commandOpen}
+      session={session}
     />
   )
 
@@ -975,6 +1023,7 @@ export function WorkspaceShell({
       onOpenCommandPalette={() => setCommandOpen(true)}
       onSelectSpace={handleSelectSpace}
       open={mobileNavOpen}
+      session={session}
     />
   )
 
@@ -989,6 +1038,7 @@ export function WorkspaceShell({
               locale={locale}
               onOpenCommandPalette={() => setCommandOpen(true)}
               onSelectSpace={handleSelectSpace}
+              session={session}
             />
             <div
               className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background md:my-1.5 md:mr-1.5 md:rounded-xl md:border md:border-border/80 md:shadow-2xs"
@@ -996,14 +1046,14 @@ export function WorkspaceShell({
             >
               <NavigationProgress sectionKey={activeSection} />
               <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                {clinicalMode ? (
+                {clinicalMode && agentRuntimeEnabled ? (
                   <SectionErrorBoundary locale={locale} resetKey={activeSection} variant="silent">
                     <AgentPresenceOverlay locale={locale} />
                   </SectionErrorBoundary>
                 ) : null}
                 {content}
               </main>
-              {clinicalMode ? (
+              {clinicalMode && agentRuntimeEnabled ? (
                 <SectionErrorBoundary
                   agentHidden
                   className={assistantOpen ? 'w-80 shrink-0 border-l bg-card' : undefined}
@@ -1043,6 +1093,7 @@ export function WorkspaceShell({
             locale={locale}
             onOpenCommandPalette={() => setCommandOpen(true)}
             onSelectSpace={handleSelectSpace}
+            session={session}
           />
           <div
             className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background md:my-1.5 md:mr-1.5 md:rounded-xl md:border md:border-border/80 md:shadow-2xs"
@@ -1082,16 +1133,13 @@ export function WorkspaceShell({
                   />
                 </SidebarHeader>
                 <SidebarContent className="pt-2">
-                  <SettingsSidebarSearch locale={locale} onSelect={handleNavigate} />
+                  <SettingsSidebarSearch locale={locale} onSelect={handleNavigate} session={session} />
                   <nav aria-label={messages.settingsNavigation}>
                     <SidebarGroup>
                       <SidebarGroupLabel>{messages.settings}</SidebarGroupLabel>
                       <SidebarGroupContent>
                         <SidebarMenu>
-                          {settingsRoutes.filter(item => (
-                            !DEVELOPER_SETTINGS_KEYS.has(item.key)
-                            && (item.key !== 'artifactRemotes' || remoteDistributionEnabled)
-                          )).map(item => (
+                          {primarySettingsRoutes.map(item => (
                             <SidebarMenuItem key={item.key}>
                               <SidebarMenuButton
                                 aria-current={item.key === activeSection ? 'page' : undefined}

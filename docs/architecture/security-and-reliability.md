@@ -101,7 +101,7 @@ hash chain 只能提供防篡改线索，不能在单一管理员控制的 demo 
 
 成功 Command 响应返回 `requestId` 和 `auditId`，持久表通过 Workspace/Epoch、Scenario Run、idempotency key、Audit ID、Action Trace ID 和 outbox event ID 建立关联。内置临床助手的高危审批记录与提交的正式 Command 通过同一 `requestId` 与 `auditId` 衔接。CLI 在结构化错误中保留服务端 correlation ID，但该 ID 不表示 Command 已经提交，写操作的恢复仍以 idempotency key、ambiguous outcome 和 receipt 为准。`/api/health` 只报告服务状态与 FHIR 版本。
 
-首期没有生产 metrics exporter、分布式 trace、成功 request log 或管理仪表盘，因此不宣称在线采集 API latency、SQLite busy/transaction duration、Search 规模或 outbox backlog 指标。独立 performance runner 可以在临时 sandbox 重复执行固定工作负载并输出分位数、SQL/存储和 Trace 指标，但不改变生产请求或持久化路径。任何后续日志或指标都不得把患者姓名、身份信息、完整临床正文、token 或自由文本作为标签。
+服务端已接入 OpenTelemetry SDK、Pino 结构化脱敏日志与 Prometheus 指标导出，覆盖 HTTP 请求生命周期、SQLite Command 事务、Outbox 派发与全部 11 类院内集成窄端口调用（含可选 `OTEL_EXPORTER_OTLP_ENDPOINT` OTLP/HTTP 导出）。Prometheus `/metrics` 仅在独立监听器提供（默认绑定 `127.0.0.1`），主业务服务端口对 `/metrics` 与 `/metrics/*` 确定返回 `404`；当前不内置管理监控仪表盘，独立 performance runner 仍在临时 sandbox 重复执行固定工作负载并输出分位数、SQL/存储与 Trace 基线而不改变生产持久化路径。所有日志、Span 属性与指标标签均须执行字段脱敏，严禁写入患者姓名、身份信息、完整临床正文、token（含 `cma_` / `cmact_` 与 `activationCode`）或自由文本。详见[OpenTelemetry 埋点与独立指标监听器决策记录](../decisions/implemented/architecture/2026-12-08-opentelemetry-instrumentation-and-metrics-listener.md)。
 
 ### 模型用量查询
 

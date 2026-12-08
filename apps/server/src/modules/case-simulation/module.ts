@@ -372,7 +372,8 @@ export function createCaseSimulationModule(
         throw new Error('case-simulation module self-assembly requires kernel unitOfWork')
       }
 
-      const { database, fhir, commands, businessClock } = unitOfWork
+      const { database, fhir: rootFhir, commands, businessClock } = unitOfWork
+      const fhir = rootFhir.forModule('case-simulation')
       const workspaceRepo = options.workspaceRepo ?? unitOfWork.workspaces
       const hospitalCatalogRepo = context.ports.tryResolve(HOSPITAL_CATALOG_REPOSITORY_PORT) as HospitalCatalogRepository | undefined
       const referenceData = context.ports.tryResolve(REFERENCE_DATA_PORT) as ReferenceDataService | undefined
@@ -749,13 +750,29 @@ export function createCaseSimulationModule(
             ? linkContext.ports.tryResolve(DIAGNOSTICS_PORT)
             : undefined
         },
-        start() {
+        start(startContext) {
+          if (startContext.worldMode !== 'sandbox') return
           patientPersonas.requeueInterrupted(new Date().toISOString())
-          scenario.ensureInitialEpoch({
-            epoch: 'epoch-1',
-            scenarioRunId: 'scenario-run-1',
-            workspaceId: 'workspace-demo',
-          })
+          const workspaces = context.unitOfWork?.workspaces ?? options.workspaceRepo
+          const activeSandboxWorkspaces = workspaces === undefined
+            ? []
+            : workspaces
+                .listActiveWorkspaces()
+                .filter(ws => workspaces.getWorkspaceState(ws.workspaceId)?.worldMode === 'sandbox')
+          const targets = activeSandboxWorkspaces.length > 0 && workspaces !== undefined
+            ? activeSandboxWorkspaces.map(ws => ({
+                epoch: ws.epoch,
+                scenarioRunId: workspaces.getActiveScenarioRunId(ws.workspaceId, ws.epoch) ?? 'scenario-run-1',
+                workspaceId: ws.workspaceId,
+              }))
+            : [{
+                epoch: 'epoch-1',
+                scenarioRunId: 'scenario-run-1',
+                workspaceId: 'workspace-demo',
+              }]
+          for (const target of targets) {
+            scenario.ensureInitialEpoch(target)
+          }
           labPublisher?.ensureDefaultServices()
           labPublisher?.ensureInpatientPrices()
           diagnosticsRef?.ensureBaselineServices?.()

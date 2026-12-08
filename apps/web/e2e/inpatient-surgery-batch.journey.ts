@@ -41,7 +41,7 @@ export async function prepareSurgeryBatchPatient(page: Page, app: Parameters<typ
     [completionRequestId, 'hospital-material-stent', 3, '合成第二台支架备用'],
     [completionRequestId, 'hospital-material-balloon', 3, '合成第二台球囊备用'],
   ] as const) {
-    expect((await s.api.post(`${s.path}/drg/reservations`, { encounterVersion: (await read()).encounterVersion,
+    expect((await s.api.post(`${s.path}/material-reservations`, { encounterVersion: (await read()).encounterVersion,
       requestId, materialId, catalogVersion: 1, quantity, reason })).status()).toBe(200)
   }
   return { ...s, batchRequestId, completionRequestId }
@@ -118,9 +118,9 @@ export async function runSurgeryBatchConflictJourney(page: Page, s: Patient, ope
   await openSurgeryBatchPatient(page, s, open)
   const { batch } = await fillSurgeryBatch(page, step)
   const before = inpatientSurgerySchema.parse(await (await s.api.get(`${s.path}/surgeries`)).json())
-  const reservations = inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/drg/reservations`)).json())
+  const reservations = inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/material-reservations`)).json())
   const reserved = reservations.reservations.find(row => row.requestId === s.batchRequestId)!
-  expect((await s.api.post(`${s.path}/drg/reservations/${reserved.id}/release`, {
+  expect((await s.api.post(`${s.path}/material-reservations/${reserved.id}/release`, {
     encounterVersion: reservations.encounterVersion, reason: '合成另一操作台已释放所选预留',
   })).status()).toBe(200)
   await s.api.login('cashier')
@@ -300,7 +300,7 @@ export async function runSurgeryBatchJourney(page: Page, s: Patient, open: () =>
   expect(Object.fromEntries(completed.materials.map(row => [row.item.id, row.quantity]))).toEqual({
     'hospital-material-stent': 1, 'hospital-material-balloon': 1, 'hospital-material-suture': 2, 'hospital-material-catheter': 1,
   })
-  const reservations = inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/drg/reservations`)).json()).reservations
+  const reservations = inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/material-reservations`)).json()).reservations
   expect(reservations.find(row => row.requestId === s.completionRequestId && row.materialId === 'hospital-material-stent'))
     .toMatchObject({ status: 'released', consumedQuantity: 1, remainingQuantity: 0 })
   expect(reservations.find(row => row.requestId === s.completionRequestId && row.materialId === 'hospital-material-balloon'))

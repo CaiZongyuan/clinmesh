@@ -7,6 +7,7 @@ import {
   type ModuleDefinition,
 } from '../../kernel/index.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
+import { ConceptMappingService } from './application/concept-mapping-service.ts'
 import { HospitalPackService } from './application/hospital-pack-service.ts'
 import { InpatientCatalogSearch } from './application/inpatient-catalog-search.ts'
 import {
@@ -20,6 +21,7 @@ import {
 } from './domain/medical-service-snapshot.ts'
 import { syntheticNhsaMedicationProductSnapshot } from './domain/medication-product-snapshot.ts'
 import { createHospitalCatalogRouter } from './http/routes.ts'
+import { ConceptMappingRepository } from './infra/concept-mapping-repository.ts'
 import { HospitalCatalogRepository } from './infra/hospital-catalog-repository.ts'
 import { SqliteReferenceProvider } from './infra/sqlite-reference-provider.ts'
 import {
@@ -29,9 +31,11 @@ import {
   REFERENCE_DATA_PORT,
 } from './port-tokens.ts'
 import {
+  CONCEPT_MAPPING_PORT,
   HOSPITAL_CATALOG_PORT,
   REFERENCE_PROVIDER_PORT,
   type CompiledHospitalPack,
+  type ConceptMappingPort,
   type ReferenceDataReader,
 } from './ports.ts'
 
@@ -39,6 +43,7 @@ export interface HospitalCatalogInjectedModuleOptions {
   readonly hospitalPackService: HospitalPackService
   readonly referenceData?: ReferenceDataService
   readonly laboratoryServicePublisher?: LaboratoryServicePublisher
+  readonly conceptMappings?: ConceptMappingPort
 }
 
 export interface HospitalCatalogSelfAssembleModuleOptions {
@@ -80,6 +85,7 @@ export function createHospitalCatalogModule(options: HospitalCatalogModuleOption
       let hospitalPackService: HospitalPackService
       let referenceData: ReferenceDataService | undefined
       let laboratoryServicePublisher: LaboratoryServicePublisher | undefined
+      let conceptMappings: ConceptMappingPort | undefined
       let catalogRepository: HospitalCatalogRepository | undefined
       let inpatientCatalogSearch: InpatientCatalogSearch | undefined
 
@@ -87,8 +93,24 @@ export function createHospitalCatalogModule(options: HospitalCatalogModuleOption
         hospitalPackService = options.hospitalPackService
         referenceData = options.referenceData
         laboratoryServicePublisher = options.laboratoryServicePublisher
+        conceptMappings = options.conceptMappings
         if (context.unitOfWork !== undefined) {
           catalogRepository = new HospitalCatalogRepository(context.unitOfWork.database)
+          if (conceptMappings === undefined) {
+            const { database, commands, businessClock, workspaces } = context.unitOfWork
+            conceptMappings = new ConceptMappingService({
+              commands,
+              hospitalCatalog: hospitalPackService,
+              ...(referenceData === undefined ? {} : { referenceData }),
+              repository: new ConceptMappingRepository(database),
+              resolveVirtualTime: actorContext => businessClock.tryNow({
+                workspaceId: actorContext.workspaceId,
+                epoch: actorContext.epoch,
+                scenarioRunId: actorContext.scenarioRunId,
+              }) ?? new Date().toISOString(),
+              workspaces,
+            })
+          }
         }
       } else {
         if (context.unitOfWork === undefined) {
@@ -117,6 +139,18 @@ export function createHospitalCatalogModule(options: HospitalCatalogModuleOption
         })
         const publications = new LaboratoryServicePublicationRepository(database)
         publications.requeueInterrupted((options.now ?? (() => new Date()))().toISOString())
+        conceptMappings = new ConceptMappingService({
+          commands,
+          hospitalCatalog: hospitalPackService,
+          referenceData,
+          repository: new ConceptMappingRepository(database),
+          resolveVirtualTime: actorContext => businessClock.tryNow({
+            workspaceId: actorContext.workspaceId,
+            epoch: actorContext.epoch,
+            scenarioRunId: actorContext.scenarioRunId,
+          }) ?? (options.now ?? (() => new Date()))().toISOString(),
+          workspaces: context.unitOfWork.workspaces,
+        })
         laboratoryServicePublisher = new LaboratoryServicePublisher({
           catalogRepository,
           commands,
@@ -173,11 +207,17 @@ export function createHospitalCatalogModule(options: HospitalCatalogModuleOption
           providerModuleId: 'hospital-catalog',
         })
       }
+      if (conceptMappings !== undefined) {
+        context.ports.register(CONCEPT_MAPPING_PORT, conceptMappings, {
+          providerModuleId: 'hospital-catalog',
+        })
+      }
 
       const router = createHospitalCatalogRouter({
         identity,
         ...(referenceData === undefined ? {} : { referenceData }),
         ...(laboratoryServicePublisher === undefined ? {} : { laboratoryServicePublisher }),
+        ...(conceptMappings === undefined ? {} : { conceptMappings }),
       })
       context.mountRoutes('/', router)
 
@@ -210,16 +250,22 @@ export function createHospitalCatalogModule(options: HospitalCatalogModuleOption
           }
         },
         start(startContext) {
+          // 真实世界（live）严禁执行任何合成医院机构、地点、执业资源或合成基线目录引导。
+          if (startContext.worldMode !== 'sandbox') return
           if (startContext.bootedModules.includes('case-simulation')) return
           if (isInjectedHospitalCatalogOptions(options) || options.bootstrapSliceBaseline !== true) return
           if (context.unitOfWork === undefined || catalogRepository === undefined) return
-          const { database, fhir, workspaces } = context.unitOfWork
-          const workspaceId = 'workspace-demo'
-          const wsState = workspaces.getWorkspaceState(workspaceId)
-          if (wsState === undefined || wsState.activeEpoch === null) return
-          const epoch = wsState.activeEpoch
+          const { database, fhir: rootFhir, workspaces } = context.unitOfWork
+          const fhir = rootFhir.forModule('hospital-catalog')
           const clockState = new SqliteEpochClockStateStore(database)
-          if (!clockState.hasEpochState(workspaceId, epoch)) {
+          const sandboxWorkspaces = workspaces
+            .listActiveWorkspaces()
+            .filter(ws => workspaces.getWorkspaceState(ws.workspaceId)?.worldMode === 'sandbox')
+          if (sandboxWorkspaces.length === 0) return
+
+          for (const current of sandboxWorkspaces) {
+            const { workspaceId, epoch } = current
+            if (clockState.hasEpochState(workspaceId, epoch)) continue
             const virtualTime = (options.now ?? (() => new Date()))().toISOString()
             const scenarioRunId = workspaces.getActiveScenarioRunId(workspaceId, epoch) ?? 'scenario-run-1'
             const baseline = hospitalPackService.createBaselineForWorkspace(

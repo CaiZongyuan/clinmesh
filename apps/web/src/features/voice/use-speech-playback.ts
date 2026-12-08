@@ -1,5 +1,6 @@
 import type { SambertVoiceId, VoiceTtsProvider } from '@clinmesh/contracts/voice'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { isModuleDisabledError } from '../../shell/module-availability.ts'
 import { VoiceApiError, splitIntoSpeechChunks, synthesizeSpeechWav } from './voice-api.ts'
 import { readVoiceSettings } from './voice-settings-storage.ts'
 
@@ -201,6 +202,9 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
             wavBlob = await pendingBlobPromise!
           } catch (err) {
             if (isCancelled()) return
+            if (isModuleDisabledError(err)) {
+              return
+            }
             if (err instanceof VoiceApiError && err.code === 'DEPLOYMENT_POLICY_DISABLED') {
               throw err
             }

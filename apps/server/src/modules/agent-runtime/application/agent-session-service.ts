@@ -129,6 +129,7 @@ import {
   DeploymentPolicyError,
   type ActorContext,
   type ClinMeshDatabase,
+  type ClinMeshTelemetry,
   type DeploymentPolicyGuard,
 } from '../../../kernel/index.ts'
 import { BetterSqliteAdapter } from '../../../infrastructure/agents/better-sqlite-adapter.ts'
@@ -1128,6 +1129,7 @@ export interface AgentSessionServiceOptions {
   devReflection?: DevReflectionConfig
   codemodeRuntimeLoader?: CodemodeRuntimeLoader
   hisAuthTtlMs?: number
+  telemetry?: ClinMeshTelemetry
   onReport?: (message: string, error: unknown) => void
 }
 
@@ -1223,6 +1225,7 @@ export class AgentSessionService {
   readonly #compactingConversations = new Set<ConversationId>()
   readonly #submittingCounts = new Map<ConversationId, number>()
   readonly #visibleCaseReader: VisibleCaseReader | undefined
+  readonly #telemetry: ClinMeshTelemetry | undefined
   readonly #shutdown = new AbortController()
   readonly #activeWatchers = new Set<AbortController>()
   #closing = false
@@ -1260,6 +1263,7 @@ export class AgentSessionService {
     activeActorContextByConversation: Map<number, ActorContext>,
     activeActorRolesByConversation: Map<number, readonly string[]>,
     visibleCaseReader: VisibleCaseReader | undefined,
+    telemetry: ClinMeshTelemetry | undefined,
   ) {
     this.#scopeResolver = scopeResolver
     this.#registry = registry
@@ -1294,6 +1298,7 @@ export class AgentSessionService {
     this.#activeActorContextByConversation = activeActorContextByConversation
     this.#activeActorRolesByConversation = activeActorRolesByConversation
     this.#visibleCaseReader = visibleCaseReader
+    this.#telemetry = telemetry
   }
 
   static async open(options: AgentSessionServiceOptions): Promise<AgentSessionService> {
@@ -1400,6 +1405,7 @@ export class AgentSessionService {
         },
         isCodeExecutionEnabled: workspaceId => executionPolicyByWorkspace.get(workspaceId)?.codeExecutionEnabled === true,
         ...(devReflection === undefined ? {} : { devReflection }),
+        ...(options.telemetry === undefined ? {} : { telemetry: options.telemetry }),
         onMutationCommitted: async (conversationId) => {
           if (harnessRef === undefined) return
           const conv = await harnessRef.conversation(conversationId as ConversationId, BACKGROUND_CONTEXT)
@@ -1902,6 +1908,7 @@ export class AgentSessionService {
         activeActorContextByConversation,
         activeActorRolesByConversation,
         options.visibleCaseReader,
+        options.telemetry,
       )
       if (options.collaborationCanvasBridge !== undefined) {
         await service.attachCollaborationCanvasBridge(options.collaborationCanvasBridge)
@@ -2698,6 +2705,7 @@ export class AgentSessionService {
     this.#assertSafeByokConfig(resolved)
     this.#assertModelAdmissible(actor.workspaceId, resolved)
 
+    const submitTurn = async (): Promise<AgentSessionDetail> => {
     let verifiedFocusedArtifact: VerifiedFocusedArtifactPrompt | undefined
     if (
       isPresentationEnabled(meta)
@@ -2845,6 +2853,23 @@ export class AgentSessionService {
     }
 
     return this.#buildDetail(conversation)
+    }
+
+    if (this.#telemetry === undefined) {
+      return submitTurn()
+    }
+    return this.#telemetry.runAgentInvocationSpan(
+      {
+        operation: 'invoke_agent',
+        sessionId: meta.sessionId,
+        sessionKind: meta.kind,
+        provider: resolved.publicProvider,
+        model: resolved.modelId,
+        workspaceId: actor.workspaceId,
+        epoch: actor.epoch,
+      },
+      submitTurn,
+    )
   }
 
   async recallQueuedClinicianInput(
@@ -2893,84 +2918,103 @@ export class AgentSessionService {
     if (this.#compactingConversations.has(conversation.id) || this.#isSubmitting(conversation.id)) {
       throw new AgentSessionError('AGENT_SESSION_BUSY', '助手正在生成回复或压缩上下文，请等待完成。', 409)
     }
-    this.#compactingConversations.add(conversation.id)
 
-    try {
-      const liveBefore = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT)
-      if (
-        this.#isSubmitting(conversation.id)
-        || liveBefore?.run !== undefined
-        || (liveBefore?.compactions?.length ?? 0) > 0
-      ) {
-        throw new AgentSessionError('AGENT_SESSION_BUSY', '助手正在生成回复或压缩上下文，请等待完成或先停止生成。', 409)
-      }
-
-      const previousAgent = await this.#harness.snapshot(AgentDoc, conversation.id, BACKGROUND_CONTEXT)
-      const previousThinkingLevel = previousAgent?.thinkingLevel ?? resolved.thinkingLevel
-      const previousModel = previousAgent?.model ?? {
-        provider: resolved.internalProviderId,
-        modelId: resolved.modelId,
-      }
-
-      const providerSessionId = await this.#ensureProviderSessionId(conversation)
-      const approvedMemories = await this.#approvedMemoriesFor(actor)
-      const resolvedWithUsage = this.#withUsageBinding(
-        resolved,
-        this.#buildClinicianUsageBinding({
-          meta,
-          actor,
-          resolved,
-          feature: 'clinician_assistant_compaction',
-          stage: 'compact',
-        }),
-      )
-      this.#providers.consumeLastControlError(providerSessionId)
-      const bindingToken = this.#providers.bindTurn(providerSessionId, resolvedWithUsage)
-      let configuredForCompact = false
+    const runCompaction = async (): Promise<AgentSessionDetail> => {
+      this.#compactingConversations.add(conversation.id)
 
       try {
-        configuredForCompact = true
-        await conversation.configure({
-          model: { provider: resolved.internalProviderId, modelId: resolved.modelId },
-          thinkingLevel: 'off',
-          extensions: [this.#usageRetryMeteringExtension, this.#assistantExtension],
-          instructions: clinicianAssistantSystemPrompt(meta, approvedMemories),
-          // Manual /compact allows compacting shorter active transcripts too, while preserving
-          // the full clinician session extensions/tools/thinking/compaction policy right after completion.
-          compaction: {
-            ...DEFAULT_COMPACTION_POLICY,
-            enabled: meta.autoCompact ?? true,
-            keepRecentTokens: 0,
-          },
-        }, BACKGROUND_CONTEXT)
+        const liveBefore = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT)
+        if (
+          this.#isSubmitting(conversation.id)
+          || liveBefore?.run !== undefined
+          || (liveBefore?.compactions?.length ?? 0) > 0
+        ) {
+          throw new AgentSessionError('AGENT_SESSION_BUSY', '助手正在生成回复或压缩上下文，请等待完成或先停止生成。', 409)
+        }
 
-        const taskId = await conversation.compact(input.instructions, BACKGROUND_CONTEXT)
-        await this.#harness.waitForTask(taskId, BACKGROUND_CONTEXT)
-        const controlError = this.#providers.consumeLastControlError(providerSessionId)
-        if (controlError !== undefined) throw controlError
-      } finally {
-        if (configuredForCompact) {
-          const latestMeta = (await this.#harness.snapshot(ClinMeshSessionMetaDoc, conversation.id, BACKGROUND_CONTEXT).catch(() => undefined)) ?? meta
-          const restoredConfig = this.#clinicianAgentConfig(latestMeta, approvedMemories)
+        const previousAgent = await this.#harness.snapshot(AgentDoc, conversation.id, BACKGROUND_CONTEXT)
+        const previousThinkingLevel = previousAgent?.thinkingLevel ?? resolved.thinkingLevel
+        const previousModel = previousAgent?.model ?? {
+          provider: resolved.internalProviderId,
+          modelId: resolved.modelId,
+        }
+
+        const providerSessionId = await this.#ensureProviderSessionId(conversation)
+        const approvedMemories = await this.#approvedMemoriesFor(actor)
+        const resolvedWithUsage = this.#withUsageBinding(
+          resolved,
+          this.#buildClinicianUsageBinding({
+            meta,
+            actor,
+            resolved,
+            feature: 'clinician_assistant_compaction',
+            stage: 'compact',
+          }),
+        )
+        this.#providers.consumeLastControlError(providerSessionId)
+        const bindingToken = this.#providers.bindTurn(providerSessionId, resolvedWithUsage)
+        let configuredForCompact = false
+
+        try {
+          configuredForCompact = true
           await conversation.configure({
-            model: previousModel,
-            thinkingLevel: previousThinkingLevel,
-            ...restoredConfig,
+            model: { provider: resolved.internalProviderId, modelId: resolved.modelId },
+            thinkingLevel: 'off',
+            extensions: [this.#usageRetryMeteringExtension, this.#assistantExtension],
+            instructions: clinicianAssistantSystemPrompt(meta, approvedMemories),
+            // Manual /compact allows compacting shorter active transcripts too, while preserving
+            // the full clinician session extensions/tools/thinking/compaction policy right after completion.
             compaction: {
               ...DEFAULT_COMPACTION_POLICY,
-              enabled: latestMeta.autoCompact ?? true,
+              enabled: meta.autoCompact ?? true,
+              keepRecentTokens: 0,
             },
-          }, BACKGROUND_CONTEXT).catch(() => undefined)
+          }, BACKGROUND_CONTEXT)
+
+          const taskId = await conversation.compact(input.instructions, BACKGROUND_CONTEXT)
+          await this.#harness.waitForTask(taskId, BACKGROUND_CONTEXT)
+          const controlError = this.#providers.consumeLastControlError(providerSessionId)
+          if (controlError !== undefined) throw controlError
+        } finally {
+          if (configuredForCompact) {
+            const latestMeta = (await this.#harness.snapshot(ClinMeshSessionMetaDoc, conversation.id, BACKGROUND_CONTEXT).catch(() => undefined)) ?? meta
+            const restoredConfig = this.#clinicianAgentConfig(latestMeta, approvedMemories)
+            await conversation.configure({
+              model: previousModel,
+              thinkingLevel: previousThinkingLevel,
+              ...restoredConfig,
+              compaction: {
+                ...DEFAULT_COMPACTION_POLICY,
+                enabled: latestMeta.autoCompact ?? true,
+              },
+            }, BACKGROUND_CONTEXT).catch(() => undefined)
+          }
+          this.#providers.clearPendingCompactionUsage(providerSessionId)
+          this.#providers.consumeLastControlError(providerSessionId)
+          this.#providers.releaseTurn(providerSessionId, bindingToken)
         }
-        this.#providers.clearPendingCompactionUsage(providerSessionId)
-        this.#providers.consumeLastControlError(providerSessionId)
-        this.#providers.releaseTurn(providerSessionId, bindingToken)
+      } finally {
+        this.#compactingConversations.delete(conversation.id)
       }
-    } finally {
-      this.#compactingConversations.delete(conversation.id)
+
+      return this.#buildDetail(conversation)
     }
 
-    return this.#buildDetail(conversation)
+    if (this.#telemetry === undefined) {
+      return runCompaction()
+    }
+    return this.#telemetry.runAgentInvocationSpan(
+      {
+        operation: 'compaction',
+        sessionId: meta.sessionId,
+        sessionKind: meta.kind,
+        provider: resolved.publicProvider,
+        model: resolved.modelId,
+        workspaceId: actor.workspaceId,
+        epoch: actor.epoch,
+      },
+      runCompaction,
+    )
   }
 
   async resetClinicianSession(

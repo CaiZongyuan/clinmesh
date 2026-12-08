@@ -1,3 +1,4 @@
+import type { SessionContext } from '@clinmesh/contracts/his'
 import {
   Command,
   CommandDialog,
@@ -30,6 +31,13 @@ import {
 } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { useAppearance } from './appearance-context.tsx'
+import {
+  isPathEnabled,
+  isSettingsSearchItemEnabled,
+  isSpaceEnabled,
+  useActiveEnabledModules,
+  useModuleAvailabilityStore,
+} from './module-availability.ts'
 import { usePluginRegistry } from './plugin-registry.tsx'
 import { SETTINGS_SEARCH_INDEX } from './settings-layout.tsx'
 import { useSpaceNavigationStore } from './space-navigation-store.ts'
@@ -39,6 +47,7 @@ export function GlobalCommandPalette({
   open,
   onOpenChange,
   locale,
+  session,
   clinicalHomePath,
   onNavigate,
   onToggleAssistant,
@@ -46,6 +55,7 @@ export function GlobalCommandPalette({
   open: boolean
   onOpenChange: (open: boolean) => void
   locale: WorkspaceLocale
+  session?: Pick<SessionContext, 'enabledModules'> | null | undefined
   clinicalHomePath: string
   onNavigate: (path: string, anchor?: string) => void
   onToggleAssistant?: (() => void) | undefined
@@ -56,6 +66,19 @@ export function GlobalCommandPalette({
   const [query, setQuery] = useState('')
   const [subpage, setSubpage] = useState<'root' | 'themes'>('root')
   const recentVisits = useSpaceNavigationStore(s => s.recentVisits)
+  const enabledModules = useActiveEnabledModules(session)
+  const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
+  const chatEnabled = isSpaceEnabled('chat', enabledModules, runtimeDisabled)
+  const agentsEnabled = isSpaceEnabled('agents', enabledModules, runtimeDisabled)
+  const researchEnabled = lakehouseEnabled && isSpaceEnabled('research', enabledModules, runtimeDisabled)
+  const visibleRecentVisits = recentVisits
+    .slice(1)
+    .filter(visit => isPathEnabled(visit.path, enabledModules, runtimeDisabled))
+    .slice(0, 3)
+  const visibleSettingsEntries = SETTINGS_SEARCH_INDEX.filter(entry =>
+    (entry.requiredPlugin === undefined || pluginRegistry.isEnabled(entry.requiredPlugin))
+    && isSettingsSearchItemEnabled(entry, enabledModules, runtimeDisabled),
+  )
   const {
     appearance,
     resolvedColorMode,
@@ -109,15 +132,17 @@ export function GlobalCommandPalette({
     onNavigate(clinicalHomePath)
   })
   useShortcut('alt+2', event => {
+    if (!chatEnabled) return
     event.preventDefault()
     onNavigate('/chat')
   })
   useShortcut('alt+3', event => {
+    if (!agentsEnabled) return
     event.preventDefault()
     onNavigate('/agents')
   })
   useShortcut('alt+4', event => {
-    if (!lakehouseEnabled) return
+    if (!researchEnabled) return
     event.preventDefault()
     onNavigate('/research')
   })
@@ -196,11 +221,11 @@ export function GlobalCommandPalette({
             </CommandGroup>
           ) : (
             <>
-              {recentVisits.length > 1 && query.trim().length === 0 ? (
+              {visibleRecentVisits.length > 0 && query.trim().length === 0 ? (
                 <>
                   <CommandGroup>
                     <CommandGroupLabel>{zh ? '最近访问' : 'Recent'}</CommandGroupLabel>
-                    {recentVisits.slice(1, 4).map(visit => (
+                    {visibleRecentVisits.map(visit => (
                       <CommandItem
                         key={`recent:${visit.path}`}
                         keywords={[visit.path, visit.labelZh, visit.labelEn]}
@@ -230,27 +255,31 @@ export function GlobalCommandPalette({
                   <CommandItemText>{zh ? '前往临床工作台' : 'Go to Clinical Workbench'}</CommandItemText>
                   <CommandShortcut shortcut="alt+1" />
                 </CommandItem>
-                <CommandItem
-                  keywords={['chat', 'conversation', 'pi-durable', '聊天', '对话']}
-                  label={zh ? '前往全屏聊天页' : 'Go to Chat Space'}
-                  onSelect={() => { onNavigate('/chat'); closePalette() }}
-                  value="space:chat"
-                >
-                  <MessageSquareIcon aria-hidden="true" className="size-4 text-muted-foreground" />
-                  <CommandItemText>{zh ? '前往全屏聊天页' : 'Go to Chat Space'}</CommandItemText>
-                  <CommandShortcut shortcut="alt+2" />
-                </CommandItem>
-                <CommandItem
-                  keywords={['agent', 'memory', 'skills', '个人', '智能体', '记忆']}
-                  label={zh ? '前往个人智能体工作台' : 'Go to Personal Agent Workbench'}
-                  onSelect={() => { onNavigate('/agents'); closePalette() }}
-                  value="space:agents"
-                >
-                  <BotIcon aria-hidden="true" className="size-4 text-muted-foreground" />
-                  <CommandItemText>{zh ? '前往个人智能体工作台' : 'Go to Personal Agent Workbench'}</CommandItemText>
-                  <CommandShortcut shortcut="alt+3" />
-                </CommandItem>
-                {lakehouseEnabled ? (
+                {chatEnabled ? (
+                  <CommandItem
+                    keywords={['chat', 'conversation', 'pi-durable', '聊天', '对话']}
+                    label={zh ? '前往全屏聊天页' : 'Go to Chat Space'}
+                    onSelect={() => { onNavigate('/chat'); closePalette() }}
+                    value="space:chat"
+                  >
+                    <MessageSquareIcon aria-hidden="true" className="size-4 text-muted-foreground" />
+                    <CommandItemText>{zh ? '前往全屏聊天页' : 'Go to Chat Space'}</CommandItemText>
+                    <CommandShortcut shortcut="alt+2" />
+                  </CommandItem>
+                ) : null}
+                {agentsEnabled ? (
+                  <CommandItem
+                    keywords={['agent', 'memory', 'skills', '个人', '智能体', '记忆']}
+                    label={zh ? '前往个人智能体工作台' : 'Go to Personal Agent Workbench'}
+                    onSelect={() => { onNavigate('/agents'); closePalette() }}
+                    value="space:agents"
+                  >
+                    <BotIcon aria-hidden="true" className="size-4 text-muted-foreground" />
+                    <CommandItemText>{zh ? '前往个人智能体工作台' : 'Go to Personal Agent Workbench'}</CommandItemText>
+                    <CommandShortcut shortcut="alt+3" />
+                  </CommandItem>
+                ) : null}
+                {researchEnabled ? (
                   <CommandItem
                     keywords={['research', 'cohort', 'evaluation', '科研', '队列', '病例']}
                     label={zh ? '前往临床科研空间' : 'Go to Clinical Research'}
@@ -335,9 +364,7 @@ export function GlobalCommandPalette({
 
               <CommandGroup>
                 <CommandGroupLabel>{zh ? '设置直达' : 'Settings'}</CommandGroupLabel>
-                {SETTINGS_SEARCH_INDEX.filter(entry => (
-                  entry.requiredPlugin === undefined || pluginRegistry.isEnabled(entry.requiredPlugin)
-                )).map(entry => (
+                {visibleSettingsEntries.map(entry => (
                   <CommandItem
                     key={entry.id}
                     keywords={[...entry.keywords, entry.titleZh, entry.titleEn]}

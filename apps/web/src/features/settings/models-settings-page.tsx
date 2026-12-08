@@ -49,6 +49,7 @@ import {
   useLlmSettings,
   type LiveLlmProviderKind,
 } from '../../shell/llm-settings-storage.ts'
+import { isModuleDisabledError, useModuleEnabled } from '../../shell/module-availability.ts'
 import {
   deleteLlmCredential,
   getServerCredentialsStatus,
@@ -95,6 +96,7 @@ export function ModelsSettingsPage({
   const queryClient = useQueryClient()
   const settings = useLlmSettings()
   const isAdministrator = session?.actor.roleCode === 'administrator'
+  const agentRuntimeEnabled = useModuleEnabled('agent-runtime', session)
   const workspaceId = session?.actor.workspaceId
   const [apiKeyDraft, setApiKeyDraft] = useState('')
   const [showApiKey, setShowApiKey] = useState(false)
@@ -164,7 +166,7 @@ export function ModelsSettingsPage({
   const executionPolicyQuery = useQuery({
     queryKey: agentQueryKeys.executionPolicy(workspaceId),
     queryFn: ({ signal }) => getAgentExecutionPolicy(signal),
-    enabled: isAdministrator,
+    enabled: agentRuntimeEnabled && isAdministrator,
     retry: false,
   })
 
@@ -189,11 +191,13 @@ export function ModelsSettingsPage({
   const serverStatus = useQuery({
     queryKey: agentQueryKeys.llmProviderStatus(),
     queryFn: ({ signal }) => getLlmProviderStatus(signal),
+    enabled: agentRuntimeEnabled,
   })
 
   const providerCatalog = useQuery({
     queryKey: agentQueryKeys.llmProviderCatalog(),
     queryFn: ({ signal }) => getLlmProviderCatalog({ signal }),
+    enabled: agentRuntimeEnabled,
     staleTime: 30_000,
     retry: false,
   })
@@ -323,7 +327,7 @@ export function ModelsSettingsPage({
     }))
   }
 
-  const executionPolicyLoadError = executionPolicyQuery.isError
+  const executionPolicyLoadError = executionPolicyQuery.isError && !isModuleDisabledError(executionPolicyQuery.error)
     ? (executionPolicyQuery.error instanceof Error
         ? executionPolicyQuery.error.message
         : (zh ? '无法读取工作区代码执行策略，请稍后重试。' : 'Failed to load workspace code execution policy.'))
@@ -331,8 +335,10 @@ export function ModelsSettingsPage({
 
   return (
     <WorkspaceCardLayout id="settings-models-provider" locale={locale}>
-      <section aria-labelledby="settings-models-heading" className="max-w-3xl space-y-4">
-        <WorkspaceCard
+      <section aria-labelledby={agentRuntimeEnabled ? 'settings-models-heading' : undefined} className="max-w-3xl space-y-4">
+        {agentRuntimeEnabled ? (
+          <>
+            <WorkspaceCard
           title={(
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 id="settings-models-heading">
@@ -1036,8 +1042,10 @@ export function ModelsSettingsPage({
             </WorkspaceCard>
           </div>
         ) : null}
+          </>
+        ) : null}
 
-        <VoiceSettingsCard locale={locale} />
+        <VoiceSettingsCard locale={locale} session={session} />
       </section>
     </WorkspaceCardLayout>
   )

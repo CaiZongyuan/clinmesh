@@ -151,7 +151,8 @@ export function createBillingModule(options: CreateBillingModuleOptions): Module
         if (context.unitOfWork === undefined) {
           throw new Error('billing self-assembly requires ModuleHost kernel.unitOfWork')
         }
-        const { database, fhir, commands, workspaces, businessClock } = context.unitOfWork
+        const { database, fhir: rootFhir, commands, workspaces, businessClock } = context.unitOfWork
+        const fhir = rootFhir.forModule('billing')
         const now = options.now ?? (() => new Date())
         billingRepository = new BillingRepository(database)
         const inpatientRepository = new InpatientBillingRepository(database)
@@ -249,6 +250,7 @@ export function createBillingModule(options: CreateBillingModuleOptions): Module
         const outpatientInvestigationBilling = new OutpatientInvestigationBilling({
           repository: billingRepository,
           outpatientContext: billingOutpatientContext,
+          fhir,
           ledger,
         })
 

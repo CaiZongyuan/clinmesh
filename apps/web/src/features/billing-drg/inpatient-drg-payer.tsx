@@ -12,6 +12,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { inpatientAdmissionConditionLabel, inpatientDepartureLabel } from '../../shell/inpatient-labels.ts'
 import { apiGet } from '../../shell/api-client.ts'
+import { isModuleDisabledError, useModuleEnabled } from '../../shell/module-availability.ts'
 import { DrgError } from './inpatient-drg.tsx'
 import { DrgGroupingEvidence, DrgSummaryFacts, drgGroupingStatusLabel } from './inpatient-drg-summary.tsx'
 import { RefreshCwIcon } from 'lucide-react'
@@ -29,15 +30,16 @@ export function InpatientDrgPayer({ admission, session, locale, write, onBeforeR
   admission: InpatientAdmission; session: SessionContext; locale: WorkspaceLocale; write: ReturnType<typeof useInpatientWriteIntent>; onBeforeReview?: (command: ReviewQueueCommand) => boolean; continuation?: React.ReactNode; queueReady?: boolean
 }): React.JSX.Element {
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
+  const drgEnabled = useModuleEnabled('drg-cn', session)
   const scope = ['inpatient', session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId, admission.id]
   const archived = admission.recordStatus === 'archived'
   const insurer = session.actor.roleCode === 'medical-insurance'
   const path = `/api/his/v1/inpatient/admissions/${admission.id}/drg`
-  const grouping = useQuery({ queryKey: [...scope, 'drg-pregroup'], enabled: archived, retry: false,
+  const grouping = useQuery({ queryKey: [...scope, 'drg-pregroup'], enabled: drgEnabled && archived, retry: false,
     queryFn: ({ signal }) => apiGet(`${path}/pregroup`, inpatientDrgPregroupResultSchema, signal) })
-  const reviews = useQuery({ queryKey: [...scope, 'drg-payer-reviews'], retry: false,
+  const reviews = useQuery({ queryKey: [...scope, 'drg-payer-reviews'], enabled: drgEnabled, retry: false,
     queryFn: ({ signal }) => apiGet(`${path}/payer-reviews`, inpatientDrgPayerReviewListSchema, signal) })
-  const preview = useQuery({ queryKey: [...scope, 'drg-payer-preview'], enabled: archived && insurer, retry: false,
+  const preview = useQuery({ queryKey: [...scope, 'drg-payer-preview'], enabled: drgEnabled && archived && insurer, retry: false,
     queryFn: ({ signal }) => apiGet(`${path}/payer-review-preview`, inpatientDrgPayerReviewPreviewSchema, signal) })
   const draft = useInpatientReviewDraft(session, admission.patientId, admission.id, 'payer')
   const { reason, setReason } = draft
@@ -74,6 +76,11 @@ export function InpatientDrgPayer({ admission, session, locale, write, onBeforeR
     t('超支部分属合理冠脉介入耗材，按标准核定', 'Overrun due to reasonable PCI consumables; approved per standard'),
     t('编码与病案首页一致，复核通过', 'Coding matches medical record front page; review passed'),
   ]
+  if (!drgEnabled || isModuleDisabledError(grouping.error) || isModuleDisabledError(reviews.error) || isModuleDisabledError(preview.error)) {
+    return <section aria-label={t('医保办 DRG 复核', 'DRG payer review')} className="rounded-md border bg-muted/20 p-4 text-sm text-muted-foreground">
+      <p role="status">{t('当前运行配置未启用 CHS-DRG 模块，医保核定不可用。', 'The optional CHS-DRG module is disabled in the active runtime profile.')}</p>
+    </section>
+  }
   return <section aria-label={t('医保办 DRG 复核', 'DRG payer review')} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
     {!archived ? <Alert><AlertDescription>{t('病案尚未归档，归档后才能读取固定分组并模拟核定。', 'Archive the medical record before reviewing fixed grouping and simulating assessment.')}</AlertDescription></Alert> : null}
     {(completedHere || (hasReviews && !reassessing)) && !review ? <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-success/30 bg-success/10 px-3 py-2 text-sm font-medium text-success">

@@ -62,11 +62,13 @@ export function RiskBadge({
 export function ModeBadge({ mode }: { readonly mode: OperationMode }): React.JSX.Element {
   const variant = mode === 'command'
     ? 'secondary'
-    : mode === 'preview'
-      ? 'info'
-      : mode === 'draft'
-        ? 'outline'
-        : 'ghost'
+    : mode === 'propose'
+      ? 'warning'
+      : mode === 'preview'
+        ? 'info'
+        : mode === 'draft'
+          ? 'outline'
+          : 'ghost'
   return (
     <Badge variant={variant} className="border border-border/60 font-mono text-[11px]">
       {mode}

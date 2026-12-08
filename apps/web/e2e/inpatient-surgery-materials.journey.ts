@@ -68,8 +68,8 @@ export async function preparePostoperativeMaterialsPatient(page: Page, app: Para
     requestId: request.id, expectedRequestVersion: request.version, procedureId: 'hospital-surgery-1', catalogVersion: 1,
     materials: [], note: '合成已完成手术，术后发现漏记球囊',
   })).json()).data.executions[0]!
-  const reservations = inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/drg/reservations`)).json()), reservation = reservations.reservations[0]!
-  expect((await s.api.post(`${s.path}/drg/reservations/${reservation.id}/release`, { encounterVersion: reservations.encounterVersion, reason: '合成手术结束释放备用预留' })).status()).toBe(200)
+  const reservations = inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/material-reservations`)).json()), reservation = reservations.reservations[0]!
+  expect((await s.api.post(`${s.path}/material-reservations/${reservation.id}/release`, { encounterVersion: reservations.encounterVersion, reason: '合成手术结束释放备用预留' })).status()).toBe(200)
   return { ...s, completed }
 }
 
@@ -171,7 +171,7 @@ export async function prepareSurgeryMaterialsPatient(page: Page, app: Parameters
     requestId: requested.id, expectedRequestVersion: checked.version, expectedDiagnosisRevision,
     signerRole: 'patient', signerName: s.name, patientChoice: 'agree', note: '合成签署已确认',
   })).status()).toBe(200)
-  expect((await s.api.post(`${s.path}/drg/reservations`, { encounterVersion: surgery.encounterVersion,
+  expect((await s.api.post(`${s.path}/material-reservations`, { encounterVersion: surgery.encounterVersion,
     requestId: requested.id, materialId: 'hospital-material-stent', catalogVersion: 1, quantity: 2, reason: '合成两枚支架备用' })).status()).toBe(200)
   return s
 }
@@ -192,7 +192,7 @@ export async function runSurgeryMaterialsJourney(page: Page, s: Patient, open: (
   await expect(panel).toContainText('手术进行中')
   await panel.getByRole('button', { name: '用 2 个 合成演示冠脉支架', exact: true }).click()
   await expect(panel.getByRole('row', { name: '合成演示冠脉支架 × 2个', exact: true })).toBeVisible()
-  const consumed = inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/drg/reservations`)).json()).reservations[0]!
+  const consumed = inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/material-reservations`)).json()).reservations[0]!
   expect(consumed).toMatchObject({ consumedQuantity: 2, remainingQuantity: 0, status: 'replaced' })
   expect(inpatientSurgerySchema.parse(await (await s.api.get(`${s.path}/surgeries`)).json()).executions).toEqual([])
   await panel.getByRole('button', { name: '更正 合成演示冠脉支架 × 2', exact: true }).click()
@@ -205,7 +205,7 @@ export async function runSurgeryMaterialsJourney(page: Page, s: Patient, open: (
   await panel.getByRole('button', { name: '集中核对更正', exact: true }).click()
   await panel.getByRole('region', { name: '更正核对清单', exact: true }).getByRole('button', { name: '确认更正', exact: true }).click()
   await expect.poll(async () => inpatientSurgerySchema.parse(await (await s.api.get(`${s.path}/surgeries`)).json()).inProgress[0]?.materialHistory.length).toBe(2)
-  const correctedReservation = inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/drg/reservations`)).json()).reservations[0]!
+  const correctedReservation = inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/material-reservations`)).json()).reservations[0]!
   expect(correctedReservation).toMatchObject({ consumedQuantity: 1, remainingQuantity: 1, status: 'reserved' })
   await expect(panel.getByRole('button', { name: '用 1 个 合成演示冠脉支架', exact: true })).toBeEnabled()
   await panel.getByRole('button', { name: '登记计划外的其他耗材', exact: true }).click()
@@ -251,12 +251,12 @@ export async function prepareFinalMaterialsPatient(page: Page, app: Parameters<t
   const s = await prepareSurgeryMaterialsPatient(page, app)
   let state = inpatientSurgerySchema.parse(await (await s.api.get(`${s.path}/surgeries`)).json())
   const request = state.requests[0]!
-  expect((await s.api.post(`${s.path}/drg/reservations`, { encounterVersion: state.encounterVersion, requestId: request.id,
+  expect((await s.api.post(`${s.path}/material-reservations`, { encounterVersion: state.encounterVersion, requestId: request.id,
     materialId: 'hospital-material-balloon', catalogVersion: 1, quantity: 2, reason: '合成未选备用球囊' })).status()).toBe(200)
   state = inpatientSurgeryResponseSchema.parse(await (await s.api.post(`${s.path}/surgeries/start`, { requestId: request.id,
     expectedRequestVersion: request.version, procedureId: 'hospital-surgery-1', catalogVersion: 1, note: '合成最终总量核实开始' })).json()).data
   for (const materialId of ['hospital-material-stent', 'hospital-material-balloon']) {
-    const reservation = inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/drg/reservations`)).json()).reservations.find(item => item.materialId === materialId)!
+    const reservation = inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/material-reservations`)).json()).reservations.find(item => item.materialId === materialId)!
     state = inpatientSurgeryResponseSchema.parse(await (await s.api.post(`${s.path}/surgeries/record-material`, {
       requestId: request.id, expectedRequestVersion: state.requests[0]!.version, executionId: state.inProgress[0]!.id, note: '合成核实前逐笔记录',
       material: { materialId, catalogVersion: 1, quantity: materialId === 'hospital-material-stent' ? 2 : 1,
@@ -324,7 +324,7 @@ export async function runFinalMaterialsJourney(page: Page, s: Patient, open: () 
   expect(final.executions[0]!.materials.map(item => [item.item.id, item.quantity])).toEqual([
     ['hospital-material-stent', 1], ['hospital-material-suture', 1],
   ])
-  const reservationList = inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/drg/reservations`)).json())
+  const reservationList = inpatientMaterialReservationListSchema.parse(await (await s.api.get(`${s.path}/material-reservations`)).json())
   expect(reservationList.reservations.find(item => item.materialId === 'hospital-material-balloon')).toMatchObject({ status: 'reserved', remainingQuantity: 2 })
   expect(reservationList.reservations.find(item => item.materialId === 'hospital-material-stent')).toMatchObject({ status: 'released', consumedQuantity: 1 })
   const simulation = inpatientDrgSimulationSchema.parse(await (await s.api.post(`${s.path}/drg/simulation`, {})).json())

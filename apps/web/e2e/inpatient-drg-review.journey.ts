@@ -33,7 +33,7 @@ export async function prepareDrgReviewBrowser(app: PciBrowserApp) {
   })
   expect(savedResponse.status).toBe(200)
   const saved = inpatientMaterialEstimateResponseSchema.parse(await savedResponse.json()).data
-  const reservations = await f.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+  const reservations = await f.read('inpatient-doctor', `${stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
   const reservationSet = reservations.reservationSets.find(set => set.requestId === stay.requestId)!
   const confirmed = await f.request('inpatient-doctor', `${stay.path}/material-estimates/confirm`, {
     requestId: stay.requestId,
@@ -46,7 +46,7 @@ export async function prepareDrgReviewBrowser(app: PciBrowserApp) {
     reason: '合成浏览器人工术前计划确认',
   })
   expect(confirmed.status).toBe(200); inpatientMaterialEstimateResponseSchema.parse(await confirmed.json())
-  const confirmedReservations = (await f.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema))
+  const confirmedReservations = (await f.read('inpatient-doctor', `${stay.path}/material-reservations`, inpatientMaterialReservationListSchema))
     .reservations.filter(item => item.requestId === stay.requestId && item.status === 'reserved')
   const executionInput = await f.pciExecutionInput({ ...stay, reservations: confirmedReservations })
   const result = await f.request('inpatient-doctor', `${stay.path}/surgeries/execute`, { ...executionInput,

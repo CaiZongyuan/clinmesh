@@ -1,6 +1,9 @@
 import type { AgentCapabilityGrantPurpose } from '@clinmesh/contracts/agent'
 import type { WorldMode } from '@clinmesh/contracts/his'
-import type { HisOperationDefinition } from '@clinmesh/contracts/his-operations'
+import {
+  isHumanOnlyNoAgentGrantOperation,
+  type HisOperationDefinition,
+} from '@clinmesh/contracts/his-operations'
 
 export class CliProblem extends Error {
   readonly exitCode: number
@@ -76,7 +79,8 @@ export function assertCliOperationPolicy(input: {
     return
   }
   const purpose = grantPurpose ?? 'assist'
-  const identityAllowed = !(purpose === 'evaluation' && worldMode !== 'sandbox')
+  const identityAllowed = !isHumanOnlyNoAgentGrantOperation(operation.id)
+    && !(purpose === 'evaluation' && worldMode !== 'sandbox')
     && (
       operation.identities.includes('agent')
       || (purpose === 'evaluation' && worldMode === 'sandbox' && operation.identities.includes('human'))

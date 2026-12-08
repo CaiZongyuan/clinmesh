@@ -1,3 +1,4 @@
+import type { SessionContext } from '@clinmesh/contracts/his'
 import type { AppSpaceId } from '@clinmesh/ui/appearance'
 import { Button } from '@clinmesh/ui/components/button'
 import { Kbd } from '@clinmesh/ui/components/kbd'
@@ -18,6 +19,11 @@ import {
 import clinmeshMarkUrl from '../assets/clinmesh-mark.webp'
 import { useAppearance } from './appearance-context.tsx'
 import { useAssistantUxPreferences } from '../features/assistant/index.ts'
+import {
+  isSpaceEnabled,
+  useActiveEnabledModules,
+  useModuleAvailabilityStore,
+} from './module-availability.ts'
 import { useIsPluginEnabled } from './plugin-registry.tsx'
 import type { WorkspaceLocale } from './workspace-i18n.ts'
 
@@ -73,12 +79,14 @@ const MAIN_SPACE_ITEMS: readonly RailItemDef[] = [
 export function AppRail({
   activeSpace,
   locale,
+  session,
   assistantRunning = false,
   onSelectSpace,
   onOpenCommandPalette,
 }: {
   activeSpace: AppSpaceId
   locale: WorkspaceLocale
+  session?: Pick<SessionContext, 'enabledModules'> | null | undefined
   assistantRunning?: boolean
   onSelectSpace: (space: AppSpaceId) => void
   onOpenCommandPalette: () => void
@@ -86,6 +94,12 @@ export function AppRail({
   const zh = locale === 'zh-CN'
   const lakehouseEnabled = useIsPluginEnabled('lakehouse')
   const assistantUx = useAssistantUxPreferences()
+  const enabledModules = useActiveEnabledModules(session)
+  const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
+  const visibleSpaceItems = MAIN_SPACE_ITEMS.filter(item =>
+    isSpaceEnabled(item.id, enabledModules, runtimeDisabled)
+    && (item.id !== 'research' || lakehouseEnabled),
+  )
   const {
     appearance,
     resolvedColorMode,
@@ -155,7 +169,7 @@ export function AppRail({
 
       {/* Main Top-Level Spaces */}
       <div className={expanded ? 'flex w-full flex-col gap-1' : 'flex w-full flex-col items-center gap-1'}>
-        {MAIN_SPACE_ITEMS.filter(item => item.id !== 'research' || lakehouseEnabled).map(item => {
+        {visibleSpaceItems.map(item => {
           const active = activeSpace === item.id
           const fullLabel = zh ? item.fullZh : item.fullEn
           const shortLabel = zh ? item.shortZh : item.shortEn

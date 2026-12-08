@@ -1,3 +1,13 @@
+import type {
+  ApproveHospitalConceptMappingsResponse,
+  ConceptDomain,
+  ConceptMapping,
+  DeprecateHospitalConceptMappingsResponse,
+  HospitalConceptMappingListResponse,
+  HospitalConceptMappingRecord,
+  ProposeHospitalConceptMappingsResponse,
+  RejectHospitalConceptMappingsResponse,
+} from '@clinmesh/contracts/concept-vocabulary'
 import type { DataCatalogStore } from '@clinmesh/data-foundation/catalog'
 import type { ReferenceProviderPort } from '@clinmesh/data-foundation/packs'
 import type {
@@ -11,7 +21,11 @@ import type {
   ReferenceMedicationProduct,
   ReferenceValueSetEntry,
 } from '@clinmesh/contracts/reference-data'
-import { createPortToken } from '../../kernel/index.ts'
+import {
+  createPortToken,
+  type ActorContext,
+  type RepositoryContext,
+} from '../../kernel/index.ts'
 import type {
   CompiledHospitalPack,
   HospitalBaseline,
@@ -94,6 +108,74 @@ export class LaboratoryServicePublisherError extends Error {
   }
 }
 
+export type ConceptMappingErrorCode =
+  | 'CONCEPT_MAPPING_DOMAIN_MISMATCH'
+  | 'CONCEPT_MAPPING_NOT_FOUND'
+  | 'CONCEPT_MAPPING_PENDING_CONFLICT'
+  | 'CONCEPT_MAPPING_REVIEW_HUMAN_ONLY'
+  | 'CONCEPT_MAPPING_REVISION_CONFLICT'
+  | 'CONCEPT_MAPPING_SELF_REVIEW_FORBIDDEN'
+  | 'CONCEPT_MAPPING_SOURCE_KIND_FORBIDDEN'
+  | 'CONCEPT_MAPPING_STATE_CONFLICT'
+  | 'INVALID_INPUT'
+  | 'ROLE_NOT_ALLOWED'
+
+export class ConceptMappingError extends Error {
+  readonly code: ConceptMappingErrorCode
+  readonly status: 400 | 403 | 404 | 409
+
+  constructor(code: ConceptMappingErrorCode, message: string, status: 400 | 403 | 404 | 409) {
+    super(message)
+    this.name = 'ConceptMappingError'
+    this.code = code
+    this.status = status
+  }
+}
+
+export interface ConceptMappingPort {
+  list(context: ActorContext, rawQuery: unknown): HospitalConceptMappingListResponse
+  propose(context: ActorContext, rawInput: unknown, idempotencyKey: string): ProposeHospitalConceptMappingsResponse
+  approve(context: ActorContext, rawInput: unknown, idempotencyKey: string): ApproveHospitalConceptMappingsResponse
+  reject(context: ActorContext, rawInput: unknown, idempotencyKey: string): RejectHospitalConceptMappingsResponse
+  deprecate(context: ActorContext, rawInput: unknown, idempotencyKey: string): DeprecateHospitalConceptMappingsResponse
+  listConceptMappingsForVocabulary(
+    scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    options?: { readonly hospitalId?: string },
+  ): ConceptMapping[]
+  resolveApprovedExactTarget(
+    scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    input: {
+      readonly asOfDate: string
+      readonly domain?: ConceptDomain
+      readonly hospitalId?: string
+      readonly sourceCode: string
+      readonly sourceSystem?: string
+    },
+  ): HospitalConceptMappingRecord | undefined
+  resolveApprovedExactTargets?(
+    scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    input: {
+      readonly asOfDate: string
+      readonly domain?: ConceptDomain
+      readonly hospitalId?: string
+      readonly queries: ReadonlyArray<{
+        readonly sourceCode: string
+        readonly sourceSystem?: string
+      }>
+    },
+  ): ReadonlyArray<HospitalConceptMappingRecord | undefined>
+  hasApprovedExactDiagnosisMapping(
+    scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    input: {
+      readonly asOfDate: string
+      readonly hospitalId?: string
+      readonly sourceCode: string
+      readonly sourceSystem: string
+    },
+  ): boolean
+  registerStandardDiagnosisConceptChecker?(checker: ((code: string) => boolean) | undefined): void
+}
+
 export interface EpochPackBinding {
   readonly scope: string
   readonly workspaceId: string
@@ -167,4 +249,9 @@ export const HOSPITAL_CATALOG_PORT = createPortToken<HospitalCatalogPort>('hospi
 export const REFERENCE_PROVIDER_PORT = createPortToken<ReferenceProviderPort>('hospital-catalog.reference-provider', {
   owner: 'hospital-catalog',
   description: 'Decoupled ReferenceProviderPort backed by SQLite reference data or built-in fixtures',
+})
+
+export const CONCEPT_MAPPING_PORT = createPortToken<ConceptMappingPort>('hospital-catalog.concept-mappings', {
+  owner: 'hospital-catalog',
+  description: 'Hospital concept mapping governance, proposal/review workflow, and approved-exact runtime resolution',
 })

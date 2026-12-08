@@ -79,13 +79,15 @@ export function operationOutcome(code: string, diagnostics: string) {
   }
 }
 
-export function fhirErrorStatus(code: string): 400 | 404 | 412 {
+export function fhirErrorStatus(code: string): 400 | 403 | 404 | 412 {
+  if (code === 'CROSS_MODULE_WRITE_FORBIDDEN') return 403
   if (code === 'NOT_FOUND') return 404
   if (code === 'CONFLICT') return 412
   return 400
 }
 
 export function fhirIssueCode(code: string): string {
+  if (code === 'CROSS_MODULE_WRITE_FORBIDDEN') return 'forbidden'
   if (code === 'NOT_SUPPORTED') return 'not-supported'
   if (code === 'NOT_FOUND') return 'not-found'
   if (code === 'CONFLICT') return 'conflict'

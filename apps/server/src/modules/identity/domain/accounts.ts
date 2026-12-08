@@ -1,10 +1,15 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import type { AgentCapabilityGrantPurpose } from '@clinmesh/contracts/agent'
 import {
+  isHumanOnlyNoAgentGrantOperation,
   listHisOperations,
   type HisOperationDefinition,
   type HisOperationWorld,
 } from '@clinmesh/contracts/his-operations'
+import {
+  STAFF_PASSWORD_MAX_LENGTH,
+  STAFF_PASSWORD_MIN_LENGTH,
+} from '@clinmesh/contracts/staff-accounts'
 import { z } from 'zod'
 
 /**
@@ -95,7 +100,12 @@ export const syntheticAccounts = [
 export type SyntheticAccountDefinition = (typeof syntheticAccounts)[number]
 export type SyntheticAccountEmail = SyntheticAccountDefinition['email']
 
+export const STAFF_ACTIVATION_TTL_MS = 24 * 60 * 60 * 1_000
+export const STAFF_ACTIVATION_IDENTIFIER_PREFIX = 'staff-activation:'
+
 export type IdentityErrorCode =
+  | 'ACTIVATION_CODE_EXPIRED'
+  | 'ACTIVATION_CODE_INVALID'
   | 'AGENT_CLIENT_NOT_FOUND'
   | 'AGENT_GRANT_NOT_FOUND'
   | 'AGENT_TOKEN_INVALID'
@@ -105,23 +115,78 @@ export type IdentityErrorCode =
   | 'OPERATION_IDENTITY_NOT_ALLOWED'
   | 'OPERATION_NOT_ALLOWED'
   | 'OPERATION_WORLD_NOT_ALLOWED'
+  | 'PASSWORD_TOO_LONG'
+  | 'PASSWORD_TOO_SHORT'
   | 'ROLE_NOT_ALLOWED'
+  | 'STAFF_DEPARTMENT_NOT_FOUND'
+  | 'STAFF_DEPARTMENT_REQUIRED'
+  | 'STAFF_EMAIL_ALREADY_EXISTS'
+  | 'STAFF_WARD_DEPARTMENT_MISMATCH'
+  | 'STAFF_WARD_NOT_FOUND'
+  | 'STAFF_WARD_REQUIRED'
   | 'SYSTEM_ACTOR_NOT_ACTIVE'
   | 'SYSTEM_ACTOR_OPERATION_NOT_ALLOWED'
 
 export class IdentityError extends Error {
   readonly code: IdentityErrorCode
-  readonly status: 401 | 403 | 404
+  readonly status: 400 | 401 | 403 | 404 | 409 | 410
 
   constructor(code: IdentityErrorCode, message: string) {
     super(message)
     this.name = 'IdentityError'
     this.code = code
-    this.status = code === 'AUTHENTICATION_REQUIRED' || code === 'AGENT_TOKEN_INVALID'
-      ? 401
-      : code === 'AGENT_CLIENT_NOT_FOUND' || code === 'AGENT_GRANT_NOT_FOUND'
-        ? 404
-        : 403
+    if (code === 'AUTHENTICATION_REQUIRED' || code === 'AGENT_TOKEN_INVALID') {
+      this.status = 401
+    } else if (
+      code === 'AGENT_CLIENT_NOT_FOUND'
+      || code === 'AGENT_GRANT_NOT_FOUND'
+      || code === 'STAFF_DEPARTMENT_NOT_FOUND'
+      || code === 'STAFF_WARD_NOT_FOUND'
+    ) {
+      this.status = 404
+    } else if (code === 'STAFF_EMAIL_ALREADY_EXISTS') {
+      this.status = 409
+    } else if (code === 'ACTIVATION_CODE_EXPIRED') {
+      this.status = 410
+    } else if (
+      code === 'ACTIVATION_CODE_INVALID'
+      || code === 'PASSWORD_TOO_SHORT'
+      || code === 'PASSWORD_TOO_LONG'
+      || code === 'STAFF_DEPARTMENT_REQUIRED'
+      || code === 'STAFF_WARD_REQUIRED'
+      || code === 'STAFF_WARD_DEPARTMENT_MISMATCH'
+    ) {
+      this.status = 400
+    } else {
+      this.status = 403
+    }
+  }
+}
+
+export function generateStaffActivationCode(): string {
+  return `cmact_${randomBytes(24).toString('hex')}`
+}
+
+export function hashStaffActivationCode(activationCode: string): string {
+  return createHash('sha256').update(activationCode.trim()).digest('hex')
+}
+
+export function staffActivationIdentifier(codeHash: string): string {
+  return `${STAFF_ACTIVATION_IDENTIFIER_PREFIX}${codeHash}`
+}
+
+export function assertValidStaffPassword(password: string): void {
+  if (password.length < STAFF_PASSWORD_MIN_LENGTH) {
+    throw new IdentityError(
+      'PASSWORD_TOO_SHORT',
+      `密码长度不能少于 ${STAFF_PASSWORD_MIN_LENGTH} 位`,
+    )
+  }
+  if (password.length > STAFF_PASSWORD_MAX_LENGTH) {
+    throw new IdentityError(
+      'PASSWORD_TOO_LONG',
+      `密码长度不能超过 ${STAFF_PASSWORD_MAX_LENGTH} 位`,
+    )
   }
 }
 
@@ -219,10 +284,11 @@ export function hashAgentToken(token: string): string {
 }
 
 export function isAgentGrantOperationIdentityAllowed(
-  operation: Pick<HisOperationDefinition, 'identities'>,
+  operation: Pick<HisOperationDefinition, 'id' | 'identities'>,
   purpose: AgentCapabilityGrantPurpose,
   currentWorld: HisOperationWorld,
 ): boolean {
+  if (isHumanOnlyNoAgentGrantOperation(operation.id)) return false
   if (operation.identities.includes('agent')) return true
   return purpose === 'evaluation'
     && currentWorld === 'sandbox'
@@ -286,7 +352,7 @@ export function isOperationAuthorizedForActor(input: {
   readonly actorKind: 'agent' | 'human'
   readonly currentWorld: HisOperationWorld
   readonly grantPurpose?: AgentCapabilityGrantPurpose
-  readonly operation: Pick<HisOperationDefinition, 'identities' | 'roles' | 'worlds'>
+  readonly operation: Pick<HisOperationDefinition, 'id' | 'identities' | 'roles' | 'worlds'>
   readonly roleCode: string
 }): boolean {
   if (!input.operation.worlds.includes(input.currentWorld)) return false

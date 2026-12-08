@@ -244,7 +244,7 @@ describe('Preview W2-4: simulation decoupling, background processors, business c
     seedDeterministicState(legacyDb)
 
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [targetMigration],
+      applied: [targetMigration, '0138_fhir-resource-source-module.sql', '0139_hospital-concept-mapping.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDb.diagnostics().foreignKeys).toBe(true)

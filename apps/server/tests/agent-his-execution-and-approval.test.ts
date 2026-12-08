@@ -10,6 +10,7 @@ import {
 } from '@earendil-works/pi-ai'
 import {
   agentCapabilitiesManifestSchema,
+  isHardBlacklistedHisOperation,
   isHisOperationCallableFromCodeExecution,
   requiresClinicianConfirmation,
 } from '@clinmesh/contracts/agent-capabilities'
@@ -1113,7 +1114,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(seenKeys[2]).not.toBe(seenKeys[0])
   })
 
-  it('keeps zero ghost operation IDs in agent-his-tools approval maps and restricts codemode callers strictly to read-only query ops', () => {
+  it('keeps zero ghost operation IDs in agent-his-tools approval maps and restricts codemode callers strictly to read-only query ops', async () => {
     const catalogById = new Map(hisOperationCatalog.map(op => [op.id, op]))
 
     for (const opId of Object.keys(APPROVAL_TITLE_MAP)) {
@@ -1132,6 +1133,10 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
 
     for (const op of hisOperationCatalog) {
       const tool = toolByName.get(hisOpToToolName(op.id))
+      if (isHardBlacklistedHisOperation(op)) {
+        expect(tool, `hard-blacklisted op ${op.id} must NOT be exposed as an agent tool`).toBeUndefined()
+        continue
+      }
       expect(tool, `missing tool for ${op.id}`).toBeDefined()
       if (op.risk === 'high-risk-write') {
         expect(APPROVAL_TITLE_MAP[op.id], `missing explicit approval title for ${op.id}`).toBeTruthy()
@@ -1142,6 +1147,42 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       const expectedCallers = isHisOperationCallableFromCodeExecution(op) ? ['model', 'tools'] : ['model']
       expect(tool!.callers, `callers mismatch for ${op.id} (${op.mode}/${op.risk})`).toEqual(expectedCallers)
     }
+
+    // Defensive check: executeHisOperation MUST reject hard-blacklisted human-only operations before dispatching HTTP.
+    let dispatchCount = 0
+    const guardedBundle = createProductionHisToolsBundle({
+      getDispatcher: () => ({
+        dispatch: async () => {
+          dispatchCount += 1
+          return Response.json({})
+        },
+      }),
+      getAuthContext: () => ({
+        cookie: 'better-auth.session_token=synthetic',
+        origin: 'http://localhost',
+        roleCode: 'administrator',
+        workspaceId: 'workspace-demo',
+        epoch: 'epoch-1',
+        caseId: null,
+        encounterId: null,
+      }),
+      onMutationCommitted: async () => undefined,
+    })
+    for (const blockedOpId of [
+      'identity.staff-account.create',
+      'catalog.concept-mappings.approve',
+      'catalog.concept-mappings.reject',
+      'catalog.concept-mappings.deprecate',
+    ]) {
+      expect(
+        guardedBundle.getRoleAllowedHisTools('administrator').some(t => t.name === hisOpToToolName(blockedOpId)),
+        `${blockedOpId} must not appear in administrator assistant tools`,
+      ).toBe(false)
+      await expect(
+        guardedBundle.executeHisOperation(1, blockedOpId, {}),
+      ).rejects.toThrow(/OPERATION_IDENTITY_NOT_ALLOWED/)
+    }
+    expect(dispatchCount).toBe(0)
 
     const macroByName = new Map(bundle.macroTools.map(tool => [tool.name, tool]))
     for (const modelOnlyMacro of [

@@ -29,7 +29,7 @@ import {
   type RouterHistory,
   useNavigate,
 } from '@tanstack/react-router'
-import { CircleAlertIcon, LogInIcon } from 'lucide-react'
+import { CircleAlertIcon, KeyRoundIcon, LogInIcon } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import clinmeshMarkUrl from '../assets/clinmesh-mark.webp'
 import clinmeshWordmarkUrl from '../assets/clinmesh-wordmark.webp'
@@ -47,6 +47,7 @@ import {
 } from './api-client.ts'
 import { AppearanceProvider } from './appearance-context.tsx'
 import { loadDevComponentCatalog, SettingsWorkspace } from '../features/settings/index.ts'
+import { isAppSectionEnabled, useModuleAvailabilityStore } from './module-availability.ts'
 import {
   ClinicalResearchSpaceSlot,
   PluginRegistryProvider,
@@ -55,6 +56,7 @@ import { WebPreferencesProvider, useWebPreferences } from './preferences-context
 import { readWebPreferences, writeWebPreferences } from './preferences.ts'
 import { RoleWorkspace } from './role-workspaces.tsx'
 import { RuntimeErrorBoundary } from './runtime-error-boundary.tsx'
+import { StaffActivationPage } from './staff-activation-page.tsx'
 import { ChatSpace } from './spaces/chat-space.tsx'
 import { PersonalAgentSpace } from './spaces/personal-agent-space.tsx'
 import { WebRuntimeProvider, type WebRuntimeOptions } from './web-runtime.tsx'
@@ -65,6 +67,7 @@ import {
   isPlatformSpaceSection,
   isSettingsSection,
   platformSpaceRoutes,
+  resolveRoleHomePath,
   roleSections,
   settingsRoutes,
   WorkspaceShell,
@@ -77,6 +80,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [highlightAnchor, setHighlightAnchor] = useState<string | null>(null)
+  const runtimeDisabled = useModuleAvailabilityStore(state => state.disabledModules)
 
   const session = useQuery({
     queryFn: ({ signal }) => getSession(signal),
@@ -90,6 +94,12 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
     retry: false,
     staleTime: 60_000,
   })
+  const pluginEnabledModules = useMemo(() => {
+    const source = bootedModulesQuery.data ?? session.data?.enabledModules ?? []
+    if (runtimeDisabled.length === 0) return source
+    const disabledSet = new Set<string>(runtimeDisabled)
+    return source.filter(id => !disabledSet.has(id))
+  }, [bootedModulesQuery.data, runtimeDisabled, session.data?.enabledModules])
   const roleChange = useMutation({
     mutationFn: selectRole,
     onSuccess: async nextSession => {
@@ -97,9 +107,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
         predicate: query => query.queryKey[0] !== sessionQueryKey[0],
       })
       queryClient.setQueryData(sessionQueryKey, nextSession)
-      const nextSection = roleSections[nextSession.actor.roleCode]
-      const nextRoute = workspaceRoutes.find(route => route.key === nextSection)
-      await navigate({ replace: true, to: nextRoute?.path ?? '/' })
+      await navigate({ replace: true, to: resolveRoleHomePath(nextSession.actor.roleCode, nextSession.worldMode) })
     },
   })
   const signOutRequest = useMutation({
@@ -113,15 +121,20 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
     },
   })
   const roleCode = session.data?.actor.roleCode
+  const worldMode = session.data?.worldMode
 
   useEffect(() => {
     if (roleCode === undefined) return
     if (isSettingsSection(activeSection) || isPlatformSpaceSection(activeSection)) return
+    if (worldMode === 'live' && roleCode === 'administrator') {
+      void navigate({ replace: true, to: '/settings/staff' })
+      return
+    }
     const roleSection = roleSections[roleCode]
     if (activeSection === roleSection) return
     const roleRoute = workspaceRoutes.find(route => route.key === roleSection)
     void navigate({ replace: true, to: roleRoute?.path ?? '/' })
-  }, [activeSection, navigate, roleCode])
+  }, [activeSection, navigate, roleCode, worldMode])
 
   useEffect(() => {
     document.documentElement.lang = preferences.locale
@@ -158,15 +171,19 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   }
 
   const roleSection = roleSections[session.data.actor.roleCode]
-  const clinicalHomePath = workspaceRoutes.find(route => route.key === roleSection)?.path ?? '/'
+  const clinicalHomePath = resolveRoleHomePath(session.data.actor.roleCode, session.data.worldMode)
   const effectiveSection: AppSection = isSettingsSection(activeSection) || isPlatformSpaceSection(activeSection)
     ? activeSection
-    : activeSection === roleSection
-      ? activeSection
-      : roleSection
+    : session.data.worldMode === 'live' && session.data.actor.roleCode === 'administrator'
+      ? 'staffAccounts'
+      : activeSection === roleSection
+        ? activeSection
+        : roleSection
+  const sectionEnabled = isAppSectionEnabled(effectiveSection, session.data.enabledModules, runtimeDisabled)
+  const zh = preferences.locale === 'zh-CN'
 
   return (
-    <PluginRegistryProvider enabledModules={bootedModulesQuery.data ?? []}>
+    <PluginRegistryProvider enabledModules={pluginEnabledModules}>
       <WorkspaceShell
         activeSection={effectiveSection}
         locale={preferences.locale}
@@ -194,7 +211,28 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
             <AlertDescription>{getWorkspaceErrorMessage(signOutRequest.error, messages)}</AlertDescription>
           </Alert>
         ) : null}
-        {isSettingsSection(effectiveSection) ? (
+        {!sectionEnabled ? (
+          <section className="mx-auto flex w-full max-w-lg flex-col justify-center gap-3 p-6">
+            <Card>
+              <CardHeader>
+                <CardTitle>{zh ? '所属模块当前未启用' : 'Module disabled'}</CardTitle>
+                <CardDescription>
+                  {zh
+                    ? '该工作空间或设置页所属模块在当前运行配置中未启用，可在「设置 → 模块与数据包」启用并重启生效。'
+                    : 'The module backing this workspace or settings section is disabled in the active runtime profile.'}
+                </CardDescription>
+              </CardHeader>
+              <CardFooter className="gap-2">
+                <Button onClick={() => handleJump(clinicalHomePath)} size="sm" type="button" variant="outline">
+                  {zh ? '返回临床工作台' : 'Back to clinical workbench'}
+                </Button>
+                <Button onClick={() => handleJump('/settings/modules')} size="sm" type="button">
+                  {zh ? '前往模块设置' : 'Open module settings'}
+                </Button>
+              </CardFooter>
+            </Card>
+          </section>
+        ) : isSettingsSection(effectiveSection) ? (
           <SettingsWorkspace
             activeSection={effectiveSection}
             fontSize={preferences.fontSize}
@@ -239,6 +277,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
 
 function SignInScreen({ locale }: { locale: 'en-US' | 'zh-CN' }): React.JSX.Element {
   const messages = getWorkspaceMessages(locale)
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -311,8 +350,17 @@ function SignInScreen({ locale }: { locale: 'en-US' | 'zh-CN' }): React.JSX.Elem
             </FieldGroup>
           </form>
         </CardContent>
-        <CardFooter>
-          <Button className="ml-auto" disabled={mutation.isPending} form="clinmesh-sign-in" type="submit">
+        <CardFooter className="flex items-center justify-between gap-2">
+          <Button
+            onClick={() => void navigate({ to: '/activate' })}
+            size="sm"
+            type="button"
+            variant="ghost"
+          >
+            <KeyRoundIcon data-icon="inline-start" />
+            {locale === 'zh-CN' ? '使用激活码激活' : 'Activate account'}
+          </Button>
+          <Button disabled={mutation.isPending} form="clinmesh-sign-in" type="submit">
             <LogInIcon data-icon="inline-start" />
             {mutation.isPending ? messages.signingIn : messages.signIn}
           </Button>
@@ -351,6 +399,12 @@ const legacyCanvasSettingsRoute = createRoute({
   path: '/settings/developer/open-artifact',
 })
 
+const staffActivationRoute = createRoute({
+  component: () => <StaffActivationPage />,
+  getParentRoute: () => rootRoute,
+  path: '/activate',
+})
+
 const LazyDevComponentCatalog = import.meta.env.DEV && loadDevComponentCatalog !== null
   ? lazy(loadDevComponentCatalog)
   : null
@@ -379,6 +433,7 @@ const routeTree = rootRoute.addChildren([
   ...platformSpaceRouteTree,
   ...settingsRouteTree,
   legacyCanvasSettingsRoute,
+  staffActivationRoute,
   ...devOnlyRoutes,
 ])
 

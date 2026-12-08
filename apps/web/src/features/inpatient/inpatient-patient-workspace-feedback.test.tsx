@@ -26,7 +26,7 @@ function fixture(mode: 'receive' | 'draft' | 'clock' | 'usage' | 'follow-stop' |
     scenarioRunId: 'feedback-run', practitionerRoleId: doctor ? 'feedback-doctor-role' : 'feedback-nurse-role', roleCode: doctor ? 'inpatient-doctor' : 'ward-nurse' },
     user: { id: 'feedback-user', name: '合成工作人员', email: 'feedback@example.test' }, availableRoles: [] }
   const admissions = ['A', 'B'].map(suffix => inpatientAdmissionSchema.parse({ id: `admission-${suffix}`, patientId: `patient-${suffix}`,
-    patientName: `合成患者 ${suffix}`, inpatientNumber: `ZY-${suffix}`, admissionRoute: 'direct', wardId: 'feedback-ward', organizationId: 'feedback-hospital',
+    patientName: `合成患者 ${suffix}`, patientGender: 'female', patientBirthDate: '1980-01-01', inpatientNumber: `ZY-${suffix}`, admissionRoute: 'direct', wardId: 'feedback-ward', organizationId: 'feedback-hospital',
     status: doctor && mode !== 'registered-doctor' ? 'admitted' : 'registered', financialStatus: 'open', recordStatus: archived ? 'archived' : 'open', registeredAt: time, depositFen: 0, chargesFen: 0, outstandingFen: 0, versionId: '1' }))
   const catalog = inpatientCatalogSchema.parse({ wards: [{ id: 'feedback-ward', name: '合成病区', organizationId: 'feedback-hospital' }],
     beds: [{ id: 'feedback-bed', wardId: 'feedback-ward', roomId: 'feedback-room', name: '合成床位', dailyPriceFen: 1000 }] })
@@ -39,16 +39,13 @@ function fixture(mode: 'receive' | 'draft' | 'clock' | 'usage' | 'follow-stop' |
   client.setQueryData([...scope, 'clinical-catalog'], clinicalCatalog)
   reads.set('/api/his/v1/inpatient/clinical-catalog', clinicalCatalog)
   for (const admission of admissions) {
-    const identity = { resourceType: 'Patient', id: admission.patientId, gender: 'female', birthDate: '1980-01-01' }
     const clinical = inpatientFullClinicalSchema.parse({ admissionId: admission.id, encounterVersion: '1', diagnosis: { revision: 0, entries: [] },
       orders: [], executions: [], dispenses: [], charges: [], chargesFen: 0 })
     const investigations = inpatientInvestigationsSchema.parse({ admissionId: admission.id, laboratoryRequests: [], imagingRequests: [], sent: [] })
     const surgery = inpatientSurgerySchema.parse({ admissionId: admission.id, encounterVersion: '1', virtualTime: time, requests: [], executions: [] })
-    client.setQueryData([...scope, admission.patientId, 'patient-identity'], identity)
     client.setQueryData([...scope, admission.id, 'clinical'], clinical)
     client.setQueryData([...scope, admission.id, 'investigations'], investigations)
     client.setQueryData([...scope, admission.id, 'surgeries'], surgery)
-    reads.set(`/fhir/R5/Patient/${admission.patientId}`, identity)
     reads.set(`/api/his/v1/inpatient/admissions/${admission.id}/clinical`, clinical)
     reads.set(`/api/his/v1/inpatient/admissions/${admission.id}/investigations`, investigations)
     reads.set(`/api/his/v1/inpatient/admissions/${admission.id}/surgeries`, surgery)
@@ -158,4 +155,13 @@ it('不带 admissionId 的全局时钟命令保持当前页面的完成反馈合
   await f.user.click(screen.getByRole('button', { name: '切到合成患者 B' }))
   await finish(f)
   expect(await screen.findByText('已推进时间 · 合成患者 B')).toBeTruthy()
+})
+
+it('住院患者头直接读取住院 API 字段展示性别与年龄，不请求 /fhir/R5/*', () => {
+  const f = fixture()
+  const header = screen.getByRole('region', { name: '当前住院患者' })
+  expect(header.textContent).toContain('合成患者 A')
+  expect(header.textContent).toContain('女 · 46 岁')
+  expect(within(header).queryByRole('alert')).toBeNull()
+  expect(f.requested.some(url => url.pathname.startsWith('/fhir/R5/'))).toBe(false)
 })

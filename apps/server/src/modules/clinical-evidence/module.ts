@@ -10,9 +10,11 @@ import {
   type ModuleDefinition,
 } from '../../kernel/index.ts'
 import {
+  CONCEPT_MAPPING_PORT,
   HOSPITAL_CATALOG_PORT,
   HOSPITAL_CATALOG_REPOSITORY_PORT,
   REFERENCE_DATA_PORT,
+  type ConceptMappingPort,
   type HospitalCatalogRepository,
   type ReferenceDataService,
 } from '../hospital-catalog/index.ts'
@@ -124,6 +126,7 @@ export function createClinicalEvidenceModule(
 
       let clinicalEvidence: ClinicalEvidencePort
       let selfAssembledService: ClinicalEvidenceService | undefined
+      let conceptMappingsRef: ConceptMappingPort | undefined
       let outpatientResolverRef: OutpatientSubjectResolverPort | undefined
       let inpatientResolverRef: InpatientSubjectResolverPort | undefined
       let diagnosticsReadRef: ClinicalEvidenceDiagnosticsReadPort | undefined
@@ -136,10 +139,13 @@ export function createClinicalEvidenceModule(
         if (context.unitOfWork === undefined) {
           throw new Error('clinical-evidence self-assembly requires ModuleHost kernel.unitOfWork')
         }
-        const { database, fhir, commands, workspaces, businessClock } = context.unitOfWork
+        const { database, fhir: rootFhir, commands, workspaces, businessClock } = context.unitOfWork
+        const fhir = rootFhir.forModule('clinical-evidence')
         const auditQuery = new AuditQuery(database)
         const evidenceRepo = new ClinicalEvidenceRepository(database)
         const catalogRepo = context.ports.tryResolve(HOSPITAL_CATALOG_REPOSITORY_PORT) as HospitalCatalogRepository | undefined
+        const conceptMappings = context.ports.tryResolve(CONCEPT_MAPPING_PORT)
+        conceptMappingsRef = conceptMappings
         const referenceData = context.ports.tryResolve(REFERENCE_DATA_PORT) as ReferenceDataService | undefined
         const injectedPrivateOps = context.ports.tryResolve(PRIVATE_CLINICAL_OPERATORS_PORT)
         const mergedPrivateOps = options.privateClinicalOperators ?? injectedPrivateOps
@@ -293,13 +299,17 @@ export function createClinicalEvidenceModule(
           },
         }
 
+        const injectedExternalEvidenceSource = context.ports.tryResolve(EXTERNAL_EVIDENCE_SOURCE_PORT)
+        // 不在注册前提前无 accessLevel 包裹；统一交由 PortRegistry 注册边界按 capabilityBindings 注入 accessLevel 与遥测包装。
         const externalEvidenceSource: ExternalEvidenceSourcePort =
-          context.ports.has(EXTERNAL_EVIDENCE_SOURCE_PORT)
-            ? context.ports.resolve(EXTERNAL_EVIDENCE_SOURCE_PORT)
-            : createInternalExternalEvidenceSourceProvider({ repository: evidenceRepo })
+          injectedExternalEvidenceSource
+          ?? createInternalExternalEvidenceSourceProvider({
+            repository: evidenceRepo,
+          })
 
         const clinicalFactLedger = new ClinicalFactLedgerService({
           commands,
+          ...(conceptMappings === undefined ? {} : { conceptMappings }),
           database,
           externalEvidenceSource,
           fhir,
@@ -323,6 +333,7 @@ export function createClinicalEvidenceModule(
         ]
         const diseasePacks = new DiseasePackRuntimeService({
           commands,
+          ...(conceptMappings === undefined ? {} : { conceptMappings }),
           database,
           factLedger: clinicalFactLedger,
           fhir,
@@ -366,8 +377,15 @@ export function createClinicalEvidenceModule(
           ...(referenceData === undefined ? {} : { referenceData }),
           tokenSecret: options.tokenSecret,
         })
+        conceptMappings?.registerStandardDiagnosisConceptChecker?.(code => (
+          diseasePacks.registry.listEffective().some(entry => (
+            (entry.pack.conceptVocabulary?.nodes.some(node => node.domain === 'diagnosis' && node.code === code) ?? false)
+            || (entry.hospitalOverlay?.conceptVocabulary?.nodes.some(node => node.domain === 'diagnosis' && node.code === code) ?? false)
+          ))
+        ))
         const knowledgeSemantics = new KnowledgeSemanticService({
           commands,
+          ...(conceptMappings === undefined ? {} : { conceptMappings }),
           database,
           diseasePacks,
           factLedger: clinicalFactLedger,
@@ -457,6 +475,8 @@ export function createClinicalEvidenceModule(
           }
         },
         shutdown() {
+          conceptMappingsRef?.registerStandardDiagnosisConceptChecker?.(undefined)
+          conceptMappingsRef = undefined
           outpatientResolverRef = undefined
           inpatientResolverRef = undefined
           diagnosticsReadRef = undefined

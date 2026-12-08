@@ -72,7 +72,7 @@ function ProgressLine({ progress, locale, onOpenDrg }: { progress: ReturnType<ty
 export function InpatientDrgHeader({ admission, session, query, locale, onOpenDrg }: {
   admission: InpatientAdmission; session: SessionContext; query: InpatientDrgQuery; locale: WorkspaceLocale; onOpenDrg(): void
 }) {
-  if (session.actor.roleCode !== 'inpatient-doctor') return null
+  if (session.actor.roleCode !== 'inpatient-doctor' || query.drgDisabled) return null
   if (query.archived && query.grouping.data && !query.grouping.error) {
     const grouping = query.grouping.data.result, reference = query.grouping.data.paymentEstimate?.referenceFen ?? null, total = admission.chargesFen
     return <ProgressLine locale={locale} onOpenDrg={onOpenDrg} progress={{ projected: false, pendingMainProcedure: false, grouping, spent: total, total, reference,

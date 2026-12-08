@@ -259,6 +259,26 @@ export class ReferenceDataService {
     return this.#reader?.conceptById?.(releaseId, 'diagnosis', conceptId)
   }
 
+  /** 判断编码是否属于当前启用参考发行版中的有效诊断概念（不依赖固定编码前缀）。 */
+  hasActiveDiagnosisCode(code: string): boolean {
+    if (this.#reader === undefined) return false
+    let release: ReferenceDataReleaseSummary
+    try {
+      release = this.#catalogRelease()
+    } catch {
+      return false
+    }
+    const direct = this.#reader.conceptById?.(release.releaseId, 'diagnosis', code)
+    if (direct?.status === 'active') return true
+    if (this.#reader.searchConcepts === undefined) return false
+    const searched = this.#reader.searchConcepts(release.releaseId, 'diagnosis', {
+      page: 1,
+      pageSize: 50,
+      query: code,
+    })
+    return searched.items.some(item => item.status === 'active' && (item.code === code || item.id === code))
+  }
+
   laboratoryById(context: ActorContext, conceptId: string): ReferenceConcept | undefined {
     this.#assertCatalogReader(context)
     const release = this.#catalogRelease()

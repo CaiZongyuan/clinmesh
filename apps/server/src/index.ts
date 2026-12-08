@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readServerConfig, readServerEnvironment } from './config.ts'
 import { createClinMeshRuntime } from './runtime.ts'
-import { createSupervisedRestartController, startServer } from './server.ts'
+import { createSupervisedRestartController, startMetricsServer, startServer } from './server.ts'
 
 async function main(): Promise<void> {
   const moduleDirectory = dirname(fileURLToPath(import.meta.url))
@@ -15,6 +15,16 @@ async function main(): Promise<void> {
   const supervisedRestart = process.env.CLINMESH_SUPERVISED_RESTART === '1'
     ? createSupervisedRestartController()
     : undefined
+  const dataGovernanceOptions = {
+    ...(config.runtimeAssemblyPath === undefined ? {} : {
+      runtimeAssemblyPath: resolve(config.runtimeAssemblyPath),
+    }),
+    ...(supervisedRestart === undefined ? {} : {
+      onSupervisedRestart: () => {
+        supervisedRestart.schedule()
+      },
+    }),
+  }
   const runtime = await createClinMeshRuntime({
     ...(config.modelUsageControl === undefined ? {} : { modelUsageControl: config.modelUsageControl }),
     ...(config.modelPricing === undefined ? {} : { modelPricing: config.modelPricing }),
@@ -26,19 +36,15 @@ async function main(): Promise<void> {
     authSecret: config.authSecret,
     autoDispatchIntervalMs: 250,
     cursorSecret: config.cursorSecret,
-    ...(supervisedRestart === undefined ? {} : {
-      dataGovernance: {
-        onSupervisedRestart: () => {
-          supervisedRestart.schedule()
-        },
-      },
+    ...(Object.keys(dataGovernanceOptions).length === 0 ? {} : {
+      dataGovernance: dataGovernanceOptions,
     }),
     databasePath,
     guidelineDatabasePath: config.guidelineDatabasePath,
     guidelineNonCommercialUse: config.guidelineNonCommercialUse,
     guidelineDeploymentPolicy: config.guidelineDeploymentPolicy,
     guidelineLocalEvaluation: config.guidelineLocalEvaluation,
-    demoPassword: config.demoPassword,
+    ...(config.demoPassword === undefined ? {} : { demoPassword: config.demoPassword }),
     ...(config.drgRulesDirectory === undefined ? {} : {
       drgRulesDirectory: resolve(config.drgRulesDirectory),
       drgRulesReviewPath: resolve(config.drgRulesReviewPath!),
@@ -63,6 +69,7 @@ async function main(): Promise<void> {
           referenceDatabaseVerifyMode: config.referenceVerifyMode,
         }),
     trustedOrigins: config.trustedOrigins,
+    telemetry: config.telemetry,
     ...(config.voice === undefined ? {} : { voice: config.voice }),
     voiceLimits: config.voiceLimits,
     webRoot,
@@ -74,11 +81,61 @@ async function main(): Promise<void> {
     port: config.port,
     voice: runtime.voice,
   })
-  supervisedRestart?.bind({ server, runtime })
+  const metricsServer = config.metrics.enabled
+    ? startMetricsServer({
+        hostname: config.metrics.hostname,
+        port: config.metrics.port,
+        telemetry: runtime.telemetry,
+      })
+    : undefined
+  supervisedRestart?.bind({
+    server,
+    ...(metricsServer === undefined ? {} : { extraServers: [metricsServer] }),
+    runtime,
+  })
+
+  let runtimeClosed = false
+  const closeRuntimeOnce = async (): Promise<void> => {
+    if (runtimeClosed || supervisedRestart?.isRestarting() === true) return
+    runtimeClosed = true
+    if (metricsServer !== undefined) {
+      await new Promise<void>((resolveClose) => {
+        try {
+          if (metricsServer.listening) {
+            metricsServer.close(() => {
+              resolveClose()
+            })
+          } else {
+            metricsServer.close()
+            resolveClose()
+          }
+        } catch {
+          resolveClose()
+        }
+      })
+    }
+    await runtime.close()
+  }
+
+  let shuttingDown = false
+  const shutdown = (): void => {
+    if (shuttingDown || supervisedRestart?.isRestarting() === true) return
+    shuttingDown = true
+    metricsServer?.close()
+    if (server.listening) {
+      server.close()
+    } else {
+      server.close(() => {
+        void closeRuntimeOnce().catch(() => {
+          console.error('ClinMesh runtime shutdown failed')
+        })
+      })
+    }
+  }
 
   server.once('close', () => {
     if (supervisedRestart?.isRestarting() === true) return
-    void runtime.close().catch(() => {
+    void closeRuntimeOnce().catch(() => {
       console.error('ClinMesh runtime shutdown failed')
     })
   })
@@ -89,10 +146,17 @@ async function main(): Promise<void> {
     console.info(`ClinMesh listening on http://${config.hostname}:${port}`)
   })
 
-  const shutdown = (): void => {
-    if (supervisedRestart?.isRestarting() === true) return
-    server.close()
-  }
+  metricsServer?.once('listening', () => {
+    const address = metricsServer.address()
+    const port = typeof address === 'object' && address !== null ? address.port : config.metrics.port
+    console.info(`ClinMesh metrics listening on http://${config.metrics.hostname}:${port}/metrics`)
+  })
+
+  metricsServer?.on('error', (error: unknown) => {
+    console.error('ClinMesh metrics server error:', error)
+    process.exitCode = 1
+    shutdown()
+  })
 
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)

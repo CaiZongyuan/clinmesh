@@ -688,13 +688,18 @@ function normalizeDateToken(rawDate: string | undefined): string | undefined {
 
 /**
  * Evaluate runtime eligibility of a SKOS concept mapping.
- * Only `approved` + `exact` mappings within `effectiveDate` participate in scoring or red-line gates.
+ * Only `approved` + `exact` mappings within `effectiveDate` participate in scoring, red-line gates,
+ * fact ledger canonicalization, or formal coding pass-through.
+ * When `approvedAt` / `deprecatedAt` are supplied alongside `asOfDate`, historical eligibility is
+ * evaluated over `[max(effectiveDate, approvedDate), deprecatedDate)`.
  */
 export function evaluateConceptMappingEligibility(
   mapping: ConceptMapping,
   options?: { asOfDate?: string },
 ): ConceptMappingEligibility {
   const asOfDate = normalizeDateToken(options?.asOfDate)
+  const approvedDate = normalizeDateToken(mapping.approvedAt)
+  const deprecatedDate = normalizeDateToken(mapping.deprecatedAt)
   const base = {
     effectiveDate: mapping.effectiveDate,
     mappingId: mapping.id,
@@ -702,6 +707,16 @@ export function evaluateConceptMappingEligibility(
     reviewStatus: mapping.reviewStatus,
     sourceCode: mapping.sourceCode,
     targetConceptCode: mapping.targetConceptCode,
+  }
+
+  if (mapping.reviewStatus === 'rejected') {
+    return {
+      ...base,
+      eligibleForScoreAndRedLine: false,
+      explanationZh: '映射已驳回（rejected），不参与临床算分、红线拦截或提示',
+      reasonCode: 'MAPPING_REJECTED',
+      usableForHint: false,
+    }
   }
 
   if (asOfDate !== undefined && mapping.effectiveDate > asOfDate) {
@@ -714,7 +729,13 @@ export function evaluateConceptMappingEligibility(
     }
   }
 
-  if (mapping.reviewStatus === 'deprecated') {
+  const historicallyActiveWhileDeprecated = mapping.reviewStatus === 'deprecated'
+    && asOfDate !== undefined
+    && deprecatedDate !== undefined
+    && deprecatedDate > asOfDate
+    && approvedDate !== undefined
+
+  if (mapping.reviewStatus === 'deprecated' && !historicallyActiveWhileDeprecated) {
     return {
       ...base,
       eligibleForScoreAndRedLine: false,
@@ -724,11 +745,25 @@ export function evaluateConceptMappingEligibility(
     }
   }
 
-  if (mapping.reviewStatus !== 'approved' || mapping.reviewerId === null || mapping.reviewerId.trim().length === 0) {
+  if (
+    (mapping.reviewStatus !== 'approved' && !historicallyActiveWhileDeprecated)
+    || mapping.reviewerId === null
+    || mapping.reviewerId.trim().length === 0
+  ) {
     return {
       ...base,
       eligibleForScoreAndRedLine: false,
       explanationZh: `映射状态为 ${mapping.reviewStatus}，未获临床审核批准（approved），不可参与算分、红线拦截或提示`,
+      reasonCode: 'MAPPING_NOT_APPROVED',
+      usableForHint: false,
+    }
+  }
+
+  if (asOfDate !== undefined && approvedDate !== undefined && approvedDate > asOfDate) {
+    return {
+      ...base,
+      eligibleForScoreAndRedLine: false,
+      explanationZh: `映射在评估日期 ${asOfDate} 尚未获临床审核批准（批准日期 ${approvedDate}），不可参与算分、红线拦截或提示`,
       reasonCode: 'MAPPING_NOT_APPROVED',
       usableForHint: false,
     }

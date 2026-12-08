@@ -234,7 +234,7 @@ export const runtimeAssemblyProfileV1Schema = z.object({
 
 export type RuntimeAssemblyProfileV1 = z.infer<typeof runtimeAssemblyProfileV1Schema>
 
-export const runtimeAssemblyProfileV2Schema = z.object({
+const runtimeAssemblyProfileV2BaseSchema = z.object({
   schemaVersion: z.literal(2),
   worldMode: worldModeSchema,
   capabilityScope: capabilityScopeSchema,
@@ -247,6 +247,16 @@ export const runtimeAssemblyProfileV2Schema = z.object({
   lastBootRollback: bootRollbackRecordSchema.optional(),
   updatedAt: z.iso.datetime({ offset: true }),
 }).strict()
+
+export const runtimeAssemblyProfileV2Schema = runtimeAssemblyProfileV2BaseSchema.superRefine((profile, ctx) => {
+  if (profile.worldMode === 'live' && profile.capabilityScope === 'full-hospital') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['capabilityScope'],
+      message: 'LIVE_FULL_HOSPITAL_NOT_ALLOWED: worldMode "live" only supports capabilityScope "specialist-lite"',
+    })
+  }
+})
 
 export type RuntimeAssemblyProfileV2 = z.infer<typeof runtimeAssemblyProfileV2Schema>
 
@@ -280,11 +290,25 @@ export function parseRuntimeAssemblyProfile(input: unknown): RuntimeAssemblyProf
   ) {
     return upgradeRuntimeAssemblyProfileV1ToV2(runtimeAssemblyProfileV1Schema.parse(input))
   }
-  return runtimeAssemblyProfileV2Schema.parse(input)
+  const base = runtimeAssemblyProfileV2BaseSchema.parse(input)
+  if (base.worldMode === 'live' && base.capabilityScope === 'full-hospital') {
+    throw new WorldModeBootError(
+      'LIVE_FULL_HOSPITAL_NOT_ALLOWED',
+      'Configured runtime assembly profile cannot combine worldMode "live" with capabilityScope "full-hospital"; live world only supports "specialist-lite"',
+      {
+        configuredWorldMode: 'live',
+        databaseWorldModes: [],
+      },
+    )
+  }
+  return base
 }
 
 export type WorldModeBootErrorCode =
   | 'WORLD_MODE_MISMATCH'
+  | 'LIVE_FULL_HOSPITAL_NOT_ALLOWED'
+  | 'LIVE_DEMO_PASSWORD_FORBIDDEN'
+  | 'LIVE_ADMINISTRATOR_REQUIRED'
   | 'LIVE_WORLD_NOT_YET_SUPPORTED'
 
 export interface WorkspaceWorldModeEntry {
@@ -317,9 +341,18 @@ export class WorldModeBootError extends Error {
 
 export function assertBootWorldModeCompatible(input: {
   readonly configuredWorldMode: ModuleWorld
+  readonly configuredCapabilityScope?: CapabilityScope
+  readonly demoPasswordConfigured?: boolean
+  readonly allowLiveWorldBoot?: boolean
   readonly workspaces: readonly WorkspaceWorldModeEntry[]
 }): void {
-  const { configuredWorldMode, workspaces } = input
+  const {
+    configuredWorldMode,
+    configuredCapabilityScope,
+    demoPasswordConfigured,
+    allowLiveWorldBoot,
+    workspaces,
+  } = input
   const mismatched = workspaces.filter(ws => ws.worldMode !== configuredWorldMode)
   if (mismatched.length > 0) {
     const summary = workspaces.map(ws => `${ws.workspaceId}=${ws.worldMode}`).join(', ')
@@ -333,13 +366,46 @@ export function assertBootWorldModeCompatible(input: {
     )
   }
 
-  if (configuredWorldMode === 'live') {
+  if (configuredWorldMode === 'live' && configuredCapabilityScope === 'full-hospital') {
+    throw new WorldModeBootError(
+      'LIVE_FULL_HOSPITAL_NOT_ALLOWED',
+      'Configured runtime assembly cannot combine worldMode "live" with capabilityScope "full-hospital"; live world only supports "specialist-lite"',
+      {
+        configuredWorldMode,
+        databaseWorldModes: workspaces,
+      },
+    )
+  }
+
+  if (configuredWorldMode === 'live' && allowLiveWorldBoot !== true) {
     const message = workspaces.length === 0
       ? 'Configured runtime assembly worldMode "live" is not yet supported on an empty database'
       : `Database and runtime assembly worldMode "live" is not yet supported (${workspaces.map(ws => ws.workspaceId).join(', ')})`
     throw new WorldModeBootError(
       'LIVE_WORLD_NOT_YET_SUPPORTED',
       message,
+      {
+        configuredWorldMode,
+        databaseWorldModes: workspaces,
+      },
+    )
+  }
+
+  if (configuredWorldMode === 'live' && demoPasswordConfigured === true) {
+    throw new WorldModeBootError(
+      'LIVE_DEMO_PASSWORD_FORBIDDEN',
+      'CLINMESH_DEMO_PASSWORD must not be configured when booting in worldMode "live"',
+      {
+        configuredWorldMode,
+        databaseWorldModes: workspaces,
+      },
+    )
+  }
+
+  if (configuredWorldMode === 'live' && workspaces.length > 1) {
+    throw new WorldModeBootError(
+      'WORLD_MODE_MISMATCH',
+      `Live world supports only a single workspace per node (found ${workspaces.map(ws => ws.workspaceId).join(', ')})`,
       {
         configuredWorldMode,
         databaseWorldModes: workspaces,
@@ -386,10 +452,13 @@ export function createDefaultRuntimeAssemblyProfile(
   } = {},
 ): RuntimeAssemblyProfile {
   const now = (options.now ?? (() => new Date()))().toISOString()
+  const worldMode = options.worldMode ?? 'sandbox'
+  const capabilityScope = options.capabilityScope
+    ?? (worldMode === 'live' ? 'specialist-lite' : 'full-hospital')
   return runtimeAssemblyProfileV2Schema.parse({
     schemaVersion: 2,
-    worldMode: options.worldMode ?? 'sandbox',
-    capabilityScope: options.capabilityScope ?? 'full-hospital',
+    worldMode,
+    capabilityScope,
     enabledModules: [...new Set(options.enabledModules ?? [])],
     paymentGatePolicy: options.paymentGatePolicy ?? 'required',
     capabilityBindings: options.capabilityBindings ?? createDefaultInternalCapabilityBindings(),

@@ -58,7 +58,7 @@ export function ConsultationPage({
 }): React.JSX.Element {
   const [message, setMessage] = useState('')
   const voiceSettings = useVoiceSettings()
-  const { config: voiceConfig, policyDisabled: voicePolicyDisabled } = useVoiceConfig()
+  const { config: voiceConfig, moduleDisabled: voiceModuleDisabled, policyDisabled: voicePolicyDisabled } = useVoiceConfig()
   const speech = useSpeechPlayback({
     ttsProvider: voiceConfig.ttsProvider,
     locale,
@@ -95,14 +95,14 @@ export function ConsultationPage({
       known.add(turn.id)
     }
     const latestNew = newlyArrivedPatientTurns.at(-1)
-    if (latestNew !== undefined && voiceSettings.autoSpeakPatient && !readOnly) {
+    if (latestNew !== undefined && !voiceModuleDisabled && !voicePolicyDisabled && voiceSettings.autoSpeakPatient && !readOnly) {
       void speakRef.current(latestNew.id, latestNew.messageText, {
         patientGender,
         patientBirthDate,
         silentOnUnsupported: true,
       })
     }
-  }, [caseId, consultation.turns, patientBirthDate, patientGender, readOnly, voiceSettings.autoSpeakPatient])
+  }, [caseId, consultation.turns, patientBirthDate, patientGender, readOnly, voiceModuleDisabled, voicePolicyDisabled, voiceSettings.autoSpeakPatient])
 
   const handleVoiceTranscript = (transcript: string) => {
     const cleaned = transcript.trim()
@@ -139,7 +139,7 @@ export function ConsultationPage({
                         <MessageHeader className="flex flex-wrap items-center gap-2">
                           <span>{turn.speaker === 'doctor' ? messages.doctorQuestion : patientName}</span>
                           <time className="text-xs font-normal text-muted-foreground">{formatClinicalTime(turn.recordedAt, locale)}</time>
-                          {turn.speaker === 'patient' && turn.kind === 'text' ? (
+                          {!voiceModuleDisabled && turn.speaker === 'patient' && turn.kind === 'text' ? (
                             <Button
                               aria-label={isThisTurnSpeaking
                                 ? (locale === 'zh-CN' ? `停止朗读第 ${index + 1} 条患者回复` : `Stop reading patient reply #${index + 1}`)
@@ -200,19 +200,21 @@ export function ConsultationPage({
       </MessageScrollerProvider>
       {readOnly ? null : (
         <div className="flex shrink-0 flex-col gap-2">
-          <ConsultationVoiceBar
-            caseId={caseId}
-            disabled={false}
-            isSpeaking={speech.isSpeaking}
-            locale={locale}
-            onFinalTranscript={handleVoiceTranscript}
-            onInterruptSpeech={speech.interrupt}
-            onSpeechStart={speech.interrupt}
-            policyDisabled={voicePolicyDisabled}
-            speechError={speech.error}
-            sttProvider={voiceConfig.sttProvider}
-            ttsProvider={voiceConfig.ttsProvider}
-          />
+          {voiceModuleDisabled ? null : (
+            <ConsultationVoiceBar
+              caseId={caseId}
+              disabled={false}
+              isSpeaking={speech.isSpeaking}
+              locale={locale}
+              onFinalTranscript={handleVoiceTranscript}
+              onInterruptSpeech={speech.interrupt}
+              onSpeechStart={speech.interrupt}
+              policyDisabled={voicePolicyDisabled}
+              speechError={speech.error}
+              sttProvider={voiceConfig.sttProvider}
+              ttsProvider={voiceConfig.ttsProvider}
+            />
+          )}
           <form
             className="shrink-0"
             onSubmit={event => {

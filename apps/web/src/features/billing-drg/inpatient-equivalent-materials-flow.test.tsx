@@ -52,7 +52,7 @@ function fixture(held = false, unpriced = false, oldReservationBasis = false, re
     if (path.endsWith('/surgeries')) return Response.json({ admissionId: admission.id, encounterVersion: '1', virtualTime: time, requests: plans, executions: [], inProgress: [] })
     if (path.endsWith('/surgery-catalog')) return Response.json({ procedures: [procedure], materials: [from, to] })
     if (path.endsWith('/pci-selection')) return Response.json(selection)
-    if (path.endsWith('/drg/reservations')) return Response.json({ admissionId: admission.id, encounterVersion: '1', reservations: [], reservationSets: plans.map(plan => ({ requestId: plan.id, fingerprint: 'b'.repeat(64) })) })
+    if (path.endsWith('/material-reservations')) return Response.json({ admissionId: admission.id, encounterVersion: '1', reservations: [], reservationSets: plans.map(plan => ({ requestId: plan.id, fingerprint: 'b'.repeat(64) })) })
     if (path.endsWith('/material-estimates')) return readFailsAfterSave && posts.length > 0
       ? Response.json({ error: { code: 'SYNTHETIC_READ_FAILED', message: '合成清单回读失败' } }, { status: 503 }) : Response.json(estimates)
     if (path.endsWith('/material-estimates/confirm')) {

@@ -47,8 +47,18 @@ import {
   listIdentityQuarantineResponseSchema,
 } from './local-source-ingestion.ts'
 import {
+  approveHospitalConceptMappingsInputSchema,
+  approveHospitalConceptMappingsResponseSchema,
   conceptVocabularyCatalogQuerySchema,
   conceptVocabularyCatalogResponseSchema,
+  deprecateHospitalConceptMappingsInputSchema,
+  deprecateHospitalConceptMappingsResponseSchema,
+  hospitalConceptMappingListQuerySchema,
+  hospitalConceptMappingListResponseSchema,
+  proposeHospitalConceptMappingsInputSchema,
+  proposeHospitalConceptMappingsResponseSchema,
+  rejectHospitalConceptMappingsInputSchema,
+  rejectHospitalConceptMappingsResponseSchema,
 } from './concept-vocabulary.ts'
 import {
   diseasePackKnowledgeEvaluationSchema,
@@ -120,6 +130,12 @@ import { inpatientDrgPayerReviewListSchema, inpatientDrgPayerReviewCreateInputSc
 import { inpatientPciDataSchema, inpatientPciDataPrepareRequestSchema, inpatientPciDataResponseSchema, pciCaseSourcePrepareRequestSchema, pciCaseSourceResponseSchema, authoredCasePackPrepareRequestSchema, authoredCasePackPrepareResponseSchema, authoredCasePackSummarySchema, startSyntheticInpatientCaseRequestSchema, startSyntheticInpatientCaseResponseSchema } from './inpatient-pci-data.ts'
 import { inpatientAngiographyReportsSchema } from './inpatient-angiography.ts'
 import { doctorCaseHistoryInputSchema, doctorCaseHistoryDetailInputSchema, doctorCaseHistorySchema, doctorCaseHistoryDetailSchema } from './doctor-history.ts'
+import {
+  createStaffAccountInputSchema,
+  createStaffAccountResponseSchema,
+  staffAccountListQuerySchema,
+  staffAccountListResponseSchema,
+} from './staff-accounts.ts'
 import { z } from 'zod'
 
 const admIdInput = z.object({ admissionId: z.string().min(1) }).strict()
@@ -810,6 +826,18 @@ const bodyEncoders = {
   'admin.laboratory-services.publish': (rawInput: unknown) => ({
     input: publishLaboratoryServicesOperationInputSchema.parse(rawInput),
   }),
+  'catalog.concept-mappings.approve': (rawInput: unknown) => ({
+    input: approveHospitalConceptMappingsInputSchema.parse(rawInput),
+  }),
+  'catalog.concept-mappings.deprecate': (rawInput: unknown) => ({
+    input: deprecateHospitalConceptMappingsInputSchema.parse(rawInput),
+  }),
+  'catalog.concept-mappings.propose': (rawInput: unknown) => ({
+    input: proposeHospitalConceptMappingsInputSchema.parse(rawInput),
+  }),
+  'catalog.concept-mappings.reject': (rawInput: unknown) => ({
+    input: rejectHospitalConceptMappingsInputSchema.parse(rawInput),
+  }),
   'patient.create': (rawInput: unknown) => commandBody(
     {},
     patientCreateInputSchema.parse(rawInput),
@@ -1371,6 +1399,51 @@ const rawOperationRuntimeDefinitions = [
   {
     http: {
       method: 'GET',
+      path: '/api/his/v1/catalogs/concept-mappings',
+    },
+    id: 'catalog.concept-mappings.list',
+    input: hospitalConceptMappingListQuerySchema,
+    output: hospitalConceptMappingListResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/catalogs/concept-mappings/proposals',
+    },
+    id: 'catalog.concept-mappings.propose',
+    input: proposeHospitalConceptMappingsInputSchema,
+    output: proposeHospitalConceptMappingsResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/catalogs/concept-mappings/actions/approve',
+    },
+    id: 'catalog.concept-mappings.approve',
+    input: approveHospitalConceptMappingsInputSchema,
+    output: approveHospitalConceptMappingsResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/catalogs/concept-mappings/actions/reject',
+    },
+    id: 'catalog.concept-mappings.reject',
+    input: rejectHospitalConceptMappingsInputSchema,
+    output: rejectHospitalConceptMappingsResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/catalogs/concept-mappings/actions/deprecate',
+    },
+    id: 'catalog.concept-mappings.deprecate',
+    input: deprecateHospitalConceptMappingsInputSchema,
+    output: deprecateHospitalConceptMappingsResponseSchema,
+  },
+  {
+    http: {
+      method: 'GET',
       path: '/api/his/v1/patients',
     },
     id: 'patient.search',
@@ -1460,6 +1533,25 @@ const rawOperationRuntimeDefinitions = [
     id: 'identity-quarantine.confirm-merge',
     input: confirmIdentityQuarantineMergeInputSchema,
     output: confirmIdentityQuarantineMergeResponseSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/identity/staff-accounts',
+    },
+    id: 'identity.staff-account.list',
+    input: staffAccountListQuerySchema,
+    output: staffAccountListResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/identity/staff-accounts',
+      encodeBody: raw => ({ input: createStaffAccountInputSchema.parse(raw) }),
+    },
+    id: 'identity.staff-account.create',
+    input: createStaffAccountInputSchema,
+    output: createStaffAccountResponseSchema,
   },
   {
     http: {
@@ -2076,7 +2168,7 @@ const rawOperationRuntimeDefinitions = [
   admOp('inpatient.material-estimate.cancel', '/material-estimates/cancel', inpatientMaterialEstimateRequestInputSchema, inpatientMaterialEstimateResponseSchema),
   admOp('inpatient.material-estimate.save', '/material-estimates/save', inpatientMaterialEstimateSaveInputSchema, inpatientMaterialEstimateResponseSchema),
   admOp('inpatient.material-estimate.confirm', '/material-estimates/confirm', inpatientMaterialEstimateConfirmInputSchema, inpatientMaterialEstimateResponseSchema),
-  admOp('inpatient.drg.reservation.replace-batch', '/drg/reservations/replace-batch', inpatientMaterialReservationBatchInputSchema, commandResponseSchema(inpatientMaterialReservationListSchema)),
+  admOp('inpatient.drg.reservation.replace-batch', '/material-reservations/replace-batch', inpatientMaterialReservationBatchInputSchema, commandResponseSchema(inpatientMaterialReservationListSchema)),
   admQuery('inpatient.drg.record-checks.read', '/drg/record-checks', inpatientDrgRecordChecksSchema),
   admQuery('inpatient.drg.record-checks.explanation.read', '/drg/record-checks/explanation', inpatientDrgExplanationSchema),
   admOp('inpatient.drg.record-checks.explain', '/drg/record-checks/explain', inpatientDrgExplainInputSchema, inpatientDrgExplanationResponseSchema),
@@ -2090,11 +2182,11 @@ const rawOperationRuntimeDefinitions = [
     input:inpatientDrgSimulationRequestSchema,
     output:inpatientDrgSimulationSchema,
   },
-  admQuery('inpatient.drg.reservation.read', '/drg/reservations', inpatientMaterialReservationListSchema),
-  admOp('inpatient.drg.reservation.create', '/drg/reservations', inpatientMaterialReservationCreateInputSchema, commandResponseSchema(inpatientMaterialReservationListSchema)),
+  admQuery('inpatient.drg.reservation.read', '/material-reservations', inpatientMaterialReservationListSchema),
+  admOp('inpatient.drg.reservation.create', '/material-reservations', inpatientMaterialReservationCreateInputSchema, commandResponseSchema(inpatientMaterialReservationListSchema)),
   {
     id:'inpatient.drg.reservation.release',
-    http:{method:'POST',path:'/api/his/v1/inpatient/admissions/:admissionId/drg/reservations/:reservationId/release',encodeBody:raw=>{const {admissionId:_id,reservationId:_rid,...input}=inpatientMaterialReservationReleaseInputSchema.parse(raw);return {input}}},
+    http:{method:'POST',path:'/api/his/v1/inpatient/admissions/:admissionId/material-reservations/:reservationId/release',encodeBody:raw=>{const {admissionId:_id,reservationId:_rid,...input}=inpatientMaterialReservationReleaseInputSchema.parse(raw);return {input}}},
     input:inpatientMaterialReservationReleaseInputSchema,
     output:commandResponseSchema(inpatientMaterialReservationListSchema),
   },

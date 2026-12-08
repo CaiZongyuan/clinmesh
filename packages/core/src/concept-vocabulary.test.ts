@@ -638,4 +638,120 @@ describe('concept-vocabulary core engine', () => {
       }],
     })).toThrow(ConceptVocabularyError)
   })
+
+  it('recognizes rejected mappings and evaluates historical as-of-date eligibility via approvedAt and deprecatedAt', () => {
+    const rejected = evaluateConceptMappingEligibility({
+      effectiveDate: '2026-06-01',
+      id: 'map-rejected',
+      relation: 'exact',
+      reviewStatus: 'rejected',
+      reviewerId: 'rev-admin-1',
+      sourceCode: 'HOSP-REJ-01',
+      sourceDisplay: '已驳回本地编码',
+      sourceSystem: 'urn:hosp:local',
+      targetConceptCode: '2160-0',
+      version: '1.0.0',
+    }, { asOfDate: '2026-08-24' })
+    expect(rejected).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_REJECTED',
+      reviewStatus: 'rejected',
+      usableForHint: false,
+    })
+
+    const historicalMapping = {
+      approvedAt: '2026-06-05T02:00:00Z',
+      deprecatedAt: '2026-08-10T02:00:00Z',
+      effectiveDate: '2026-06-01',
+      id: 'map-hist-v1',
+      relation: 'exact' as const,
+      reviewStatus: 'deprecated' as const,
+      reviewerId: 'rev-admin-1',
+      sourceCode: 'HOSP-HIST-01',
+      sourceDisplay: '历史版本肌酐',
+      sourceSystem: 'urn:hosp:local',
+      targetConceptCode: '2160-0',
+      version: '1.0.0',
+    }
+
+    // Before effectiveDate -> MAPPING_NOT_EFFECTIVE
+    expect(evaluateConceptMappingEligibility(historicalMapping, { asOfDate: '2026-05-31' })).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_NOT_EFFECTIVE',
+      usableForHint: false,
+    })
+    // Between effectiveDate and approvedAt -> MAPPING_NOT_APPROVED
+    expect(evaluateConceptMappingEligibility(historicalMapping, { asOfDate: '2026-06-03' })).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_NOT_APPROVED',
+      usableForHint: false,
+    })
+    // Within [approvedAt, deprecatedAt) -> ELIGIBLE_EXACT
+    expect(evaluateConceptMappingEligibility(historicalMapping, { asOfDate: '2026-06-05' })).toMatchObject({
+      eligibleForScoreAndRedLine: true,
+      reasonCode: 'ELIGIBLE_EXACT',
+      usableForHint: true,
+    })
+    expect(evaluateConceptMappingEligibility(historicalMapping, { asOfDate: '2026-08-09' })).toMatchObject({
+      eligibleForScoreAndRedLine: true,
+      reasonCode: 'ELIGIBLE_EXACT',
+      usableForHint: true,
+    })
+    // On or after deprecatedAt -> MAPPING_DEPRECATED
+    expect(evaluateConceptMappingEligibility(historicalMapping, { asOfDate: '2026-08-10' })).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_DEPRECATED',
+      usableForHint: false,
+    })
+    // Omitting asOfDate evaluates current state -> MAPPING_DEPRECATED
+    expect(evaluateConceptMappingEligibility(historicalMapping)).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_DEPRECATED',
+      usableForHint: false,
+    })
+
+    // Currently approved mapping with approvedAt later than asOfDate is not yet approved historically
+    const newlyApproved = {
+      approvedAt: '2026-08-20T01:00:00Z',
+      effectiveDate: '2026-08-01',
+      id: 'map-new-v2',
+      relation: 'exact' as const,
+      reviewStatus: 'approved' as const,
+      reviewerId: 'rev-admin-2',
+      sourceCode: 'HOSP-HIST-01',
+      sourceDisplay: '新版肌酐',
+      sourceSystem: 'urn:hosp:local',
+      targetConceptCode: '2160-0',
+      version: '2.0.0',
+    }
+    expect(evaluateConceptMappingEligibility(newlyApproved, { asOfDate: '2026-08-15' })).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_NOT_APPROVED',
+      usableForHint: false,
+    })
+    expect(evaluateConceptMappingEligibility(newlyApproved, { asOfDate: '2026-08-20' })).toMatchObject({
+      eligibleForScoreAndRedLine: true,
+      reasonCode: 'ELIGIBLE_EXACT',
+      usableForHint: true,
+    })
+
+    // Static mapping without approvedAt/deprecatedAt preserves static effectiveDate behavior
+    const staticDeprecated = {
+      effectiveDate: '2026-06-01',
+      id: 'map-static-dep',
+      relation: 'exact' as const,
+      reviewStatus: 'deprecated' as const,
+      reviewerId: 'rev-static',
+      sourceCode: 'HOSP-STATIC-01',
+      sourceDisplay: '静态废弃映射',
+      sourceSystem: 'urn:hosp:local',
+      targetConceptCode: '2160-0',
+      version: '1.0.0',
+    }
+    expect(evaluateConceptMappingEligibility(staticDeprecated, { asOfDate: '2026-07-01' })).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_DEPRECATED',
+      usableForHint: false,
+    })
+  })
 })

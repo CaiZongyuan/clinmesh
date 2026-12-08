@@ -116,6 +116,15 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchItem[] = [
     keywords: ['module', 'assembly', 'restart', 'safe mode', 'pack', 'epoch', 'drg', 'lakehouse', 'voice', '模块', '重启', '数据包', '安全模式'],
   },
   {
+    id: 'staff-accounts',
+    path: '/settings/staff',
+    titleZh: '职工账号、科室病区与一次性激活码',
+    titleEn: 'Staff Accounts, Department/Ward & One-Time Activation',
+    sectionZh: '职工账号',
+    sectionEn: 'Staff Accounts',
+    keywords: ['staff', 'account', 'activation', 'department', 'ward', 'role', '职工', '账号', '激活', '科室', '病区', '全院出诊'],
+  },
+  {
     id: 'artifact-remotes',
     path: '/settings/remotes',
     requiredPlugin: 'remote-distribution',

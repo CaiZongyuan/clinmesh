@@ -124,6 +124,34 @@ describe('Performance contract', () => {
     }], baseline)).toThrow('required query plan')
   })
 
+  it('enforces the hot-path zero-LLM structural budget when maximumLlmCalls is configured', () => {
+    const baseline = {
+      schemaVersion: '1',
+      workloads: {
+        'catalog-search-http': {
+          maximumBusyCount: 0,
+          maximumDatabaseGrowthBytes: 8_192,
+          maximumErrorCount: 0,
+          maximumLlmCalls: 0,
+          maximumQueriesPerIteration: 2,
+          maximumRetryCount: 0,
+          maximumRowsWrittenPerIteration: 0,
+          maximumStatementsPerIteration: 2,
+          maximumTraceBytesPerIteration: 0,
+          maximumTraceRowsPerIteration: 0,
+          maximumWritesPerIteration: 0,
+          minimumRowsWrittenPerIteration: 0,
+        },
+      },
+    } as const
+
+    expect(() => assertPerformanceBaseline([{ ...workload, llmCallCount: 0 }], baseline)).not.toThrow()
+    expect(() => assertPerformanceBaseline([workload], baseline)).toThrow('did not report its LLM call count')
+    expect(() => assertPerformanceBaseline([{ ...workload, llmCallCount: 1 }], baseline)).toThrow(
+      'catalog-search-http exceeded its LLM-call budget: 1 > 0',
+    )
+  })
+
   it('counts every persisted Action Trace text field as UTF-8 bytes', () => {
     const driver = new Database(':memory:')
     driver.exec(`

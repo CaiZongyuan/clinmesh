@@ -834,10 +834,15 @@ export function ModulesAndPacksSettingsPage({
     onSuccess: async (res) => {
       setPendingRollbackPack(null)
       setPackActionError(null)
+      const liveWorld = session.worldMode === 'live' || assemblyQuery.data?.desiredProfile.worldMode === 'live'
       setPackActionNotice(
-        zh
-          ? `已将工作区 ${res.activation.packId} 回滚至 ${res.activation.version}（将于下一 Epoch 生效）。`
-          : `Rolled back workspace ${res.activation.packId} to ${res.activation.version} (effective on next Epoch).`,
+        liveWorld
+          ? (zh
+              ? `已将工作区 ${res.activation.packId} 的目标绑定回滚至 ${res.activation.version}（真实世界运行在单一常驻 Epoch 下，变更将于受控维护重启后生效）。`
+              : `Rolled back workspace binding for ${res.activation.packId} to ${res.activation.version} (live world runs on a single persistent Epoch; effective after controlled maintenance restart).`)
+          : (zh
+              ? `已将工作区 ${res.activation.packId} 回滚至 ${res.activation.version}（将于下一 Epoch 生效）。`
+              : `Rolled back workspace ${res.activation.packId} to ${res.activation.version} (effective on next Epoch).`),
       )
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: dataGovernanceQueryKeys.packs('all') }),
@@ -902,6 +907,7 @@ export function ModulesAndPacksSettingsPage({
 
   const activeEpoch = session.actor.epoch
   const currentEpochScope = `epoch:${session.actor.workspaceId}:${activeEpoch}`
+  const isLiveWorld = session.worldMode === 'live' || assemblyQuery.data?.desiredProfile.worldMode === 'live'
 
   const packGroups = useMemo(() => {
     const installed = packsQuery.data?.installed ?? []
@@ -1863,17 +1869,29 @@ export function ModulesAndPacksSettingsPage({
         >
           <Alert data-testid="epoch-immutability-callout">
             <ShieldCheckIcon aria-hidden="true" className="text-info" />
-            <AlertTitle>{zh ? 'Epoch 版本冻结与状态说明' : 'Epoch Version Freeze & Status Guide'}</AlertTitle>
+            <AlertTitle>
+              {isLiveWorld
+                ? (zh ? '真实世界单一常驻 Epoch 与数据包说明' : 'Live World Single Persistent Epoch & Pack Guide')
+                : (zh ? 'Epoch 版本冻结与状态说明' : 'Epoch Version Freeze & Status Guide')}
+            </AlertTitle>
             <AlertDescription className="space-y-1.5">
               <p>
-                {zh
-                  ? `当前运行中 Epoch（${activeEpoch}）已永久冻结其医院配置与参考数据版本，任何切换操作都不会篡改历史 Epoch 数据。点击“应用并开启新 Epoch”会将版本写入 ${workspaceScope} 并立即热重置出新 Epoch。`
-                  : `Active Epoch (${activeEpoch}) is permanently frozen and immutable. "Apply & Start New Epoch" binds the selected pack at ${workspaceScope} and starts a fresh Epoch hot without restarting the server.`}
+                {isLiveWorld
+                  ? (zh
+                      ? `当前处于真实世界（live）单一常驻 Epoch（${activeEpoch}），不支持热切、开启新 Epoch 或重置清空。数据包版本变更与回滚仅更新 ${workspaceScope} 工作区目标绑定，供受控维护窗口重启后生效，不会篡改已有真实业务记录。`
+                      : `Live world runs on a single persistent Epoch (${activeEpoch}) and does not support hot Epoch switching or reset. Pack updates and rollbacks only record target bindings at ${workspaceScope} for controlled maintenance restart without mutating historical clinical records.`)
+                  : (zh
+                      ? `当前运行中 Epoch（${activeEpoch}）已永久冻结其医院配置与参考数据版本，任何切换操作都不会篡改历史 Epoch 数据。点击“应用并开启新 Epoch”会将版本写入 ${workspaceScope} 并立即热重置出新 Epoch。`
+                      : `Active Epoch (${activeEpoch}) is permanently frozen and immutable. "Apply & Start New Epoch" binds the selected pack at ${workspaceScope} and starts a fresh Epoch hot without restarting the server.`)}
               </p>
               <p className="text-[11px] text-muted-foreground">
-                {zh
-                  ? '状态速览：“工作区活跃”表示下次新 Epoch 的目标版本，“工作区未绑定”表示按需选配且尚未绑定；“已安装本地包”与“声明式配置”支持 SHA-256 校验与热切，“目录已登记”为系统从仓内锁文件登记的内置元数据（尚非本地 clinmesh.pack.v1 便携包）。悬停在任意标题、状态徽章或按钮上可查看数据示例与详细用法。'
-                  : 'Legend: "Workspace" marks the target version for the next Epoch; "Unbound" means no workspace target is pinned yet (optional layers bind on demand). "Installed bundle" and "Declarative" support SHA-256 verification and hot switching, while "Catalog manifest" entries are built-in metadata records. Hover over any heading, badge, or button for examples and usage.'}
+                {isLiveWorld
+                  ? (zh
+                      ? '状态速览：“工作区活跃”表示当前工作区登记的目标数据包版本，“工作区未绑定”表示按需选配且尚未绑定；“已安装本地包”与“声明式配置”支持 SHA-256 校验，“目录已登记”为系统从仓内锁文件登记的内置元数据（尚非本地 clinmesh.pack.v1 便携包）。悬停在任意标题、状态徽章或按钮上可查看数据示例与详细用法。'
+                      : 'Legend: "Workspace" marks the target pack version recorded for this workspace; "Unbound" means no workspace target is pinned yet (optional layers bind on demand). "Installed bundle" and "Declarative" support SHA-256 verification, while "Catalog manifest" entries are built-in metadata records. Hover over any heading, badge, or button for examples and usage.')
+                  : (zh
+                      ? '状态速览：“工作区活跃”表示下次新 Epoch 的目标版本，“工作区未绑定”表示按需选配且尚未绑定；“已安装本地包”与“声明式配置”支持 SHA-256 校验与热切，“目录已登记”为系统从仓内锁文件登记的内置元数据（尚非本地 clinmesh.pack.v1 便携包）。悬停在任意标题、状态徽章或按钮上可查看数据示例与详细用法。'
+                      : 'Legend: "Workspace" marks the target version for the next Epoch; "Unbound" means no workspace target is pinned yet (optional layers bind on demand). "Installed bundle" and "Declarative" support SHA-256 verification and hot switching, while "Catalog manifest" entries are built-in metadata records. Hover over any heading, badge, or button for examples and usage.')}
               </p>
             </AlertDescription>
           </Alert>
@@ -2129,34 +2147,36 @@ export function ModulesAndPacksSettingsPage({
                                 </GuideHoverCard>
                               ) : null}
 
-                              <GuideHoverCard
-                                align="end"
-                                focusableChild
-                                guide={entry.canSwitch
-                                  ? PACK_STATUS_HOVER_GUIDES.applyAndNewEpochEnabled
-                                  : PACK_STATUS_HOVER_GUIDES.applyAndNewEpochDisabled}
-                                side="top"
-                                testId={`pack-apply-help-${entry.packId}-${entry.version}`}
-                                triggerLabel={zh ? `查看应用 ${entry.packId}@${entry.version} 并开启新 Epoch 说明` : `View apply and new Epoch guide for ${entry.packId}@${entry.version}`}
-                                zh={zh}
-                              >
-                                <Button
-                                  aria-label={zh
-                                    ? `应用 ${entry.packId}@${entry.version} 并开启新 Epoch`
-                                    : `Apply ${entry.packId}@${entry.version} and start new Epoch`}
-                                  data-agent-confirm={zh
-                                    ? `确认切换数据包 ${entry.packId}@${entry.version} 并热开启新 Epoch`
-                                    : `Confirm switching pack ${entry.packId}@${entry.version} and starting a new Epoch`}
-                                  disabled={!entry.canSwitch || applyAndNewEpochMutation.isPending}
-                                  onClick={() => setPendingApplyPack(entry)}
-                                  size="xs"
-                                  type="button"
-                                  variant={isActiveInWorkspace ? 'secondary' : 'default'}
+                              {!isLiveWorld ? (
+                                <GuideHoverCard
+                                  align="end"
+                                  focusableChild
+                                  guide={entry.canSwitch
+                                    ? PACK_STATUS_HOVER_GUIDES.applyAndNewEpochEnabled
+                                    : PACK_STATUS_HOVER_GUIDES.applyAndNewEpochDisabled}
+                                  side="top"
+                                  testId={`pack-apply-help-${entry.packId}-${entry.version}`}
+                                  triggerLabel={zh ? `查看应用 ${entry.packId}@${entry.version} 并开启新 Epoch 说明` : `View apply and new Epoch guide for ${entry.packId}@${entry.version}`}
+                                  zh={zh}
                                 >
-                                  <PlayIcon aria-hidden="true" className="size-3" />
-                                  <span>{zh ? '应用并开启新 Epoch' : 'Apply & New Epoch'}</span>
-                                </Button>
-                              </GuideHoverCard>
+                                  <Button
+                                    aria-label={zh
+                                      ? `应用 ${entry.packId}@${entry.version} 并开启新 Epoch`
+                                      : `Apply ${entry.packId}@${entry.version} and start new Epoch`}
+                                    data-agent-confirm={zh
+                                      ? `确认切换数据包 ${entry.packId}@${entry.version} 并热开启新 Epoch`
+                                      : `Confirm switching pack ${entry.packId}@${entry.version} and starting a new Epoch`}
+                                    disabled={!entry.canSwitch || applyAndNewEpochMutation.isPending}
+                                    onClick={() => setPendingApplyPack(entry)}
+                                    size="xs"
+                                    type="button"
+                                    variant={isActiveInWorkspace ? 'secondary' : 'default'}
+                                  >
+                                    <PlayIcon aria-hidden="true" className="size-3" />
+                                    <span>{zh ? '应用并开启新 Epoch' : 'Apply & New Epoch'}</span>
+                                  </Button>
+                                </GuideHoverCard>
+                              ) : null}
                             </div>
                           </div>
                         )
@@ -2170,45 +2190,47 @@ export function ModulesAndPacksSettingsPage({
         </SettingsSection>
       </div>
 
-      {/* Confirm Apply & Start New Epoch Dialog */}
-      <AlertDialog
-        onOpenChange={(open) => {
-          if (!open) setPendingApplyPack(null)
-        }}
-        open={pendingApplyPack !== null}
-        pending={applyAndNewEpochMutation.isPending}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {zh ? '应用数据包并热开启新 Epoch' : 'Apply Pack & Start New Epoch'}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {pendingApplyPack
-                ? (zh
-                    ? `将在 ${workspaceScope} 切换至 ${pendingApplyPack.packId}@${pendingApplyPack.version}，并立即触发新 Epoch 热重置（无需重启服务）。当前 Epoch（${activeEpoch}）的数据与版本绑定保持冻结不变。`
-                    : `Switches ${workspaceScope} to ${pendingApplyPack.packId}@${pendingApplyPack.version} and immediately hot-resets a new Epoch without restarting the server. Current Epoch (${activeEpoch}) stays frozen.`)
-                : ''}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{zh ? '取消' : 'Cancel'}</AlertDialogCancel>
-            <AlertDialogAction
-              data-agent-confirm={zh ? '确认切换数据包并开启新 Epoch' : 'Confirm pack switch and new Epoch'}
-              disabled={applyAndNewEpochMutation.isPending || pendingApplyPack === null}
-              onClick={() => {
-                if (pendingApplyPack !== null) {
-                  applyAndNewEpochMutation.mutate(pendingApplyPack)
-                }
-              }}
-            >
-              {applyAndNewEpochMutation.isPending
-                ? (zh ? '正在应用并开启新 Epoch…' : 'Applying & starting Epoch…')
-                : (zh ? '确认应用并开启新 Epoch' : 'Confirm Apply & New Epoch')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {/* Confirm Apply & Start New Epoch Dialog (sandbox only) */}
+      {!isLiveWorld ? (
+        <AlertDialog
+          onOpenChange={(open) => {
+            if (!open) setPendingApplyPack(null)
+          }}
+          open={pendingApplyPack !== null}
+          pending={applyAndNewEpochMutation.isPending}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {zh ? '应用数据包并热开启新 Epoch' : 'Apply Pack & Start New Epoch'}
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {pendingApplyPack
+                  ? (zh
+                      ? `将在 ${workspaceScope} 切换至 ${pendingApplyPack.packId}@${pendingApplyPack.version}，并立即触发新 Epoch 热重置（无需重启服务）。当前 Epoch（${activeEpoch}）的数据与版本绑定保持冻结不变。`
+                      : `Switches ${workspaceScope} to ${pendingApplyPack.packId}@${pendingApplyPack.version} and immediately hot-resets a new Epoch without restarting the server. Current Epoch (${activeEpoch}) stays frozen.`)
+                  : ''}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{zh ? '取消' : 'Cancel'}</AlertDialogCancel>
+              <AlertDialogAction
+                data-agent-confirm={zh ? '确认切换数据包并开启新 Epoch' : 'Confirm pack switch and new Epoch'}
+                disabled={applyAndNewEpochMutation.isPending || pendingApplyPack === null}
+                onClick={() => {
+                  if (pendingApplyPack !== null) {
+                    applyAndNewEpochMutation.mutate(pendingApplyPack)
+                  }
+                }}
+              >
+                {applyAndNewEpochMutation.isPending
+                  ? (zh ? '正在应用并开启新 Epoch…' : 'Applying & starting Epoch…')
+                  : (zh ? '确认应用并开启新 Epoch' : 'Confirm Apply & New Epoch')}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      ) : null}
 
       {/* Confirm Rollback Dialog */}
       <AlertDialog
@@ -2225,9 +2247,13 @@ export function ModulesAndPacksSettingsPage({
             </AlertDialogTitle>
             <AlertDialogDescription>
               {pendingRollbackPack
-                ? (zh
-                    ? `将把工作区 ${pendingRollbackPack.packId} 从 ${pendingRollbackPack.version} 回滚至 ${pendingRollbackPack.previousVersion ?? '上一版本'}，并于下一次新 Epoch 生效。`
-                    : `Rolls back workspace ${pendingRollbackPack.packId} from ${pendingRollbackPack.version} to ${pendingRollbackPack.previousVersion ?? 'previous version'} for the next Epoch.`)
+                ? (isLiveWorld
+                    ? (zh
+                        ? `将把工作区 ${pendingRollbackPack.packId} 的目标绑定从 ${pendingRollbackPack.version} 回滚至 ${pendingRollbackPack.previousVersion ?? '上一版本'}。真实世界运行在单一常驻 Epoch（${activeEpoch}）下，不会切换或重置当前 Epoch；变更将于受控维护重启后生效。`
+                        : `Rolls back workspace target binding for ${pendingRollbackPack.packId} from ${pendingRollbackPack.version} to ${pendingRollbackPack.previousVersion ?? 'previous version'}. Live world runs on a single persistent Epoch (${activeEpoch}) and does not switch or reset Epochs; changes take effect after controlled maintenance restart.`)
+                    : (zh
+                        ? `将把工作区 ${pendingRollbackPack.packId} 从 ${pendingRollbackPack.version} 回滚至 ${pendingRollbackPack.previousVersion ?? '上一版本'}，并于下一次新 Epoch 生效。`
+                        : `Rolls back workspace ${pendingRollbackPack.packId} from ${pendingRollbackPack.version} to ${pendingRollbackPack.previousVersion ?? 'previous version'} for the next Epoch.`))
                 : ''}
             </AlertDialogDescription>
           </AlertDialogHeader>

@@ -6,7 +6,10 @@ import { Hono, type Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { apiErrorBody } from '../http/http-helpers.ts'
 import type { BusinessClock } from './business-clock.ts'
-import { registerUnconnectedCapabilityPortDefaults } from './capability-ports.ts'
+import {
+  instrumentCapabilityPortByToken,
+  registerUnconnectedCapabilityPortDefaults,
+} from './capability-ports.ts'
 import {
   CredentialStoreError,
   SERVER_CREDENTIAL_STORE_PORT,
@@ -66,6 +69,7 @@ import {
   type RuntimeAssemblyStore,
 } from './runtime-assembly.ts'
 import { getTableOwnership } from './table-ownership.ts'
+import type { ClinMeshTelemetry } from './telemetry.ts'
 import {
   PortRegistry,
   PortRegistryError,
@@ -128,6 +132,7 @@ export interface ModuleKernelServices {
   readonly unitOfWork?: UnitOfWork
   readonly outbox: OutboxHandlerRegistry
   readonly fhir?: FhirRepository
+  readonly telemetry?: ClinMeshTelemetry
 }
 
 export interface ModuleRegistrationContext {
@@ -146,6 +151,7 @@ export interface ModuleRegistrationContext {
   readonly inTransactionHooks?: InTransactionHookRegistry
   readonly commands?: CommandExecutor
   readonly fhir?: FhirRepository
+  readonly telemetry?: ClinMeshTelemetry
   mountRoutes(basePath: string, router: Hono): void
   registerHealthCheck(name: string, check: ModuleHealthCheck): void
 }
@@ -167,6 +173,7 @@ export interface ModuleLinkContext {
   readonly inTransactionHooks?: InTransactionHookRegistry
   readonly commands?: CommandExecutor
   readonly fhir?: FhirRepository
+  readonly telemetry?: ClinMeshTelemetry
   isModuleEnabled(moduleId: ClinMeshModuleId): boolean
   optionalPort<T extends object>(
     token: PortToken<T>,
@@ -189,6 +196,7 @@ export interface ModuleStartContext {
   readonly inTransactionHooks?: InTransactionHookRegistry
   readonly commands?: CommandExecutor
   readonly fhir?: FhirRepository
+  readonly telemetry?: ClinMeshTelemetry
 }
 
 export type KernelStartupTaskStopFn = () => void
@@ -1096,6 +1104,7 @@ export interface ModuleHostBootOptions {
   readonly inTransactionHooks?: InTransactionHookRegistry
   readonly commands?: CommandExecutor
   readonly fhir?: FhirRepository
+  readonly telemetry?: ClinMeshTelemetry
   readonly app?: Hono
   readonly now?: () => Date
 }
@@ -1424,6 +1433,7 @@ function buildKernelServices(
     ?? unitOfWork?.inTransactionHooks
     ?? commands?.inTransactionHooks
   const fhir = options.fhir ?? unitOfWork?.fhir
+  const telemetry = options.telemetry ?? unitOfWork?.telemetry
 
   if (unitOfWork !== undefined) {
     if (options.businessClock !== undefined && options.businessClock !== unitOfWork.businessClock) {
@@ -1458,6 +1468,7 @@ function buildKernelServices(
     ...(unitOfWork === undefined ? {} : { unitOfWork }),
     outbox,
     ...(fhir === undefined ? {} : { fhir }),
+    ...(telemetry === undefined ? {} : { telemetry }),
   })
 }
 
@@ -1606,7 +1617,19 @@ export class ModuleHost {
       sorted: readonly ModuleDefinition[],
       allowOptionalRollback: boolean,
     ): Promise<BootAttemptResult> => {
-      const ports = new PortRegistry()
+      const frozenCapabilityBindings: CapabilityBindings = Object.freeze({
+        ...baseProfile.capabilityBindings,
+      })
+      const resolvedTelemetry = options.telemetry ?? options.unitOfWork?.telemetry
+      const ports = new PortRegistry(
+        resolvedTelemetry === undefined
+          ? undefined
+          : {
+              transformOnRegister: (token, implementation) => (
+                instrumentCapabilityPortByToken(token, implementation, resolvedTelemetry, frozenCapabilityBindings)
+              ),
+            },
+      )
       const resolvedDeploymentPolicy = options.deploymentPolicy ?? new DeploymentPolicyService({
         worldMode,
         initialPolicy: baseProfile.deploymentPolicy,
@@ -1651,6 +1674,7 @@ export class ModuleHost {
         ...(kernel.inTransactionHooks === undefined ? {} : { inTransactionHooks: kernel.inTransactionHooks }),
         ...(kernel.commands === undefined ? {} : { commands: kernel.commands }),
         ...(kernel.fhir === undefined ? {} : { fhir: kernel.fhir }),
+        ...(kernel.telemetry === undefined ? {} : { telemetry: kernel.telemetry }),
       }
 
       const failPhase = async (
@@ -1682,9 +1706,6 @@ export class ModuleHost {
       }
 
       // Phase 1: register (in `requires` topological order)
-      const frozenCapabilityBindings: CapabilityBindings = Object.freeze({
-        ...baseProfile.capabilityBindings,
-      })
       for (const definition of sorted) {
         const registerContext: ModuleRegistrationContext = Object.freeze({
           moduleId: definition.id,

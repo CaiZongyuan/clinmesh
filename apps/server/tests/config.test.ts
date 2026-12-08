@@ -119,10 +119,23 @@ describe('Node.js server configuration', () => {
       llmAllowPrivateHosts: [],
       localCliProvidersEnabled: false,
       onPremLlmEndpoints: [],
+      metrics: {
+        enabled: true,
+        hostname: '127.0.0.1',
+        port: 9464,
+      },
       pathologyAssetDirectory: defaultPathologyAssetDirectory,
       pathologyCatalogDirectory: defaultPathologyCatalogDirectory,
       port: 51868,
       referenceVerifyMode: 'metadata',
+      telemetry: {
+        logLevel: 'info',
+        otlp: {
+          enabled: false,
+          timeoutMs: 5_000,
+        },
+        serviceName: 'clinmesh-server',
+      },
       trustedOrigins: ['http://127.0.0.1:51868', 'http://127.0.0.1:51888'],
       voiceLimits: DEFAULT_VOICE_RATE_LIMIT_CONFIG,
     })
@@ -355,5 +368,69 @@ describe('Node.js server configuration', () => {
         CLINMESH_DATABASE_PATH: invalidPath,
       })).toThrow(/in-memory SQLite|:memory:/i)
     }
+  })
+
+  it('keeps OTLP export disabled by default and isolates standalone /metrics port from CLINMESH_PORT', () => {
+    const baseEnvironment = {
+      CLINMESH_AUTH_SECRET: 'auth-secret-with-at-least-32-characters',
+      CLINMESH_CURSOR_SECRET: 'cursor-secret-with-at-least-32-characters',
+      CLINMESH_DATABASE_PATH: '/var/lib/clinmesh/clinmesh.sqlite',
+      CLINMESH_DEMO_PASSWORD: 'Synthetic-password-2026!',
+    }
+    const defaults = readServerConfig(baseEnvironment, '/clinmesh-config-test-isolated')
+    expect(defaults.telemetry.otlp.enabled).toBe(false)
+    expect(defaults.metrics).toEqual({
+      enabled: true,
+      hostname: '127.0.0.1',
+      port: 9464,
+    })
+
+    // Setting an endpoint alone does not silently turn OTLP export on.
+    const endpointOnly = readServerConfig({
+      ...baseEnvironment,
+      CLINMESH_OTEL_EXPORTER_OTLP_ENDPOINT: 'http://10.10.0.10:4318/v1/traces',
+    }, '/clinmesh-config-test-isolated')
+    expect(endpointOnly.telemetry.otlp.enabled).toBe(false)
+
+    // Explicit opt-in enables OTLP and allows rebinding /metrics to a hospital intranet address.
+    const enabled = readServerConfig({
+      ...baseEnvironment,
+      CLINMESH_OTEL_EXPORTER_OTLP_ENABLED: 'true',
+      CLINMESH_OTEL_EXPORTER_OTLP_ENDPOINT: 'http://10.10.0.10:4318/v1/traces',
+      CLINMESH_OTEL_EXPORTER_OTLP_TIMEOUT_MS: '8000',
+      CLINMESH_OTEL_SERVICE_NAME: 'clinmesh-hospital-node',
+      CLINMESH_LOG_LEVEL: 'warn',
+      CLINMESH_METRICS_HOST: '10.10.0.25',
+      CLINMESH_METRICS_PORT: '19464',
+    }, '/clinmesh-config-test-isolated')
+    expect(enabled.telemetry).toEqual({
+      logLevel: 'warn',
+      otlp: {
+        enabled: true,
+        endpoint: 'http://10.10.0.10:4318/v1/traces',
+        timeoutMs: 8_000,
+      },
+      serviceName: 'clinmesh-hospital-node',
+    })
+    expect(enabled.metrics).toEqual({
+      enabled: true,
+      hostname: '10.10.0.25',
+      port: 19464,
+    })
+
+    // Rejects binding /metrics on the same port as the main business HTTP server.
+    expect(() => readServerConfig({
+      ...baseEnvironment,
+      CLINMESH_PORT: '51868',
+      CLINMESH_METRICS_PORT: '51868',
+    }, '/clinmesh-config-test-isolated')).toThrow(/CLINMESH_METRICS_PORT/)
+
+    // Allowing same port number only when metrics listener is explicitly disabled.
+    expect(readServerConfig({
+      ...baseEnvironment,
+      CLINMESH_PORT: '51868',
+      CLINMESH_METRICS_ENABLED: 'false',
+      CLINMESH_METRICS_PORT: '51868',
+    }, '/clinmesh-config-test-isolated').metrics.enabled).toBe(false)
   })
 })

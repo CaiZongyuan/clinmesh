@@ -1,6 +1,6 @@
 ---
 name: clinmesh-administrator
-description: ClinMesh administrator CLI workflows for laboratory publication, fixed PCI patient preparation, and specialist Authored Case Pack preparation. Use for Laboratory Service configuration, source or panel filtering, publication status, retries, job inspection, and preparing the fixed synthetic PCI patient or 5-case cardiorenal Authored Case Pack with active Personas; use scenario-data workflows for dynamic synthetic patient generation.
+description: ClinMesh administrator CLI workflows for laboratory publication, hospital concept mapping proposals and review, staff account creation and activation, fixed PCI patient preparation, and specialist Authored Case Pack preparation. Use for Laboratory Service configuration, terminology mapping queues and review, workspace staff onboarding, source or panel filtering, publication status, retries, job inspection, and preparing the fixed synthetic PCI patient or 5-case cardiorenal Authored Case Pack with active Personas; use scenario-data workflows for dynamic synthetic patient generation.
 ---
 
 # ClinMesh Administrator
@@ -56,6 +56,29 @@ clinmesh command receipt get --operation-id local-ingestion.batch.ingest --idemp
 
 批量接入后的认人隔离区审阅与人工并档入口位于 [登记工作流](../clinmesh-registration/SKILL.md#本院跨系统患者认人隔离区)，管理员与登记员均可在核对出生日期与身份证件后确认合并或拒绝为不同患者；未达完整批次或仍待审阅的记录不会进入临床事实台账、Agent 摘要或评分计算。
 
+## 院内术语映射与审核工作流（`catalog concept-mappings`）
+
+医院本地编码到标准概念的映射通过 `hospital_concept_mapping` 表与 5 项目录操作治理：
+
+- `catalog.concept-mappings.list`（`mode: 'query'`、`risk: 'read'`、`GET /api/his/v1/catalogs/concept-mappings`）：查询映射列表与待审队列（支持 `--review-queue-only`、`--review-status`、`--domain`、`--source-kind`、`--as-of` 按判断日期回看历史资格）。
+- `catalog.concept-mappings.propose`（`mode: 'propose'`、`risk: 'write'`、`identities: ['agent', 'human']`、`worlds: ['sandbox', 'live']`、`POST /api/his/v1/catalogs/concept-mappings/proposals`）：仅创建 `proposed` 待审项，不改变任何已生效映射或临床行为；支持单条与批量提出（人类 `manual`、智能体 `agent-proposal`、医院术语外部同步 `external-sync` 并保留医院侧 `externalReviewerId` 作参考）；经 `CommandExecutor` 执行并保留幂等回执与审计；`assist` Agent Grant 在 `sandbox` 与 `live` 双世界均可直接调用（无需 `--yes`），但禁止在只读 `codemode` 中编排。
+- `catalog.concept-mappings.approve` / `catalog.concept-mappings.reject` / `catalog.concept-mappings.deprecate`（`mode: 'command'`、`risk: 'high-risk-write'`、`identities: ['human']`、`roles: ['administrator']`、`worlds: ['sandbox', 'live']`）：仅限 `administrator` 岗位人类执行（human CLI 须传 `--yes`），严禁暴露给内置助手或任何外部 Agent Grant（含 `sandbox` 下的 `evaluation` 授权，CLI 本地预检以退出码 `3`、服务端授权签发与网关均以 `403 OPERATION_IDENTITY_NOT_ALLOWED` 拒绝；业务层保留 `CONCEPT_MAPPING_REVIEW_HUMAN_ONLY` 纵深防御），且禁止自审（操作网关与数据库约束双防，返回 `CONCEPT_MAPPING_SELF_REVIEW_FORBIDDEN`）。
+
+仅当 `reviewStatus = 'approved'`、`relation = 'exact'` 且 `effectiveDate <= 判断日期`（并在按 `approvedAt` / `deprecatedAt` 回看历史判断日期时处于生效窗口内）的映射才参与临床事实总账规范化、专病评分、红线拦截与住院诊断正式编码放行；`close` / `broader` / `narrower` 只作提示。驳回进入 `rejected` 终态；作废进入 `deprecated` 终态并保留 `approvedAt` 供历史回看。改版须提出新行走审核，批准新行时在同一事务内先原子作废同映射键下旧 `approved` 行；外部同步（`external-sync`）以 `proposed` 入库，支持成批审核通过或驳回。
+
+```bash
+clinmesh catalog concept-mappings list --review-queue-only
+clinmesh catalog concept-mappings list --domain diagnosis --as-of 2026-08-24
+clinmesh catalog concept-mappings propose --input @concept-mappings-propose.json --idempotency-key <key>
+clinmesh catalog concept-mappings approve --input @concept-mappings-approve.json --idempotency-key <key> --yes
+clinmesh catalog concept-mappings reject --input @concept-mappings-reject.json --idempotency-key <key> --yes
+clinmesh catalog concept-mappings deprecate --input @concept-mappings-deprecate.json --idempotency-key <key> --yes
+clinmesh command receipt get --operation-id catalog.concept-mappings.propose --idempotency-key <key>
+clinmesh command receipt get --operation-id catalog.concept-mappings.approve --idempotency-key <key>
+```
+
+常见冲突与恢复：`CONCEPT_MAPPING_PENDING_CONFLICT`（409）表示同映射键已存在待审项；`CONCEPT_MAPPING_REVISION_CONFLICT`（409）表示被取代旧行已非当前生效版本，须刷新列表后重新提出改版；`CONCEPT_MAPPING_STATE_CONFLICT`（409）表示目标记录状态不允许当前流转；传输结果未知时沿原 `operation-id` 与原 `idempotency-key` 先查询 `command receipt get`。
+
 ## 专病包回归考卷与上线激活门禁
 
 管理员可使用纯机器离线回归考卷与 7 类公共陷阱套件验证任意专病包（零模型调用、零 `Case Truth` 泄漏），并在上线激活前强制执行机器门禁（主观草稿评分 `agent-output-scorer` 不参与上线门禁决策）：
@@ -104,3 +127,18 @@ clinmesh data remote discover <remote-id> --profile <name>
 ```
 
 数据包激活、切换与回滚严格遵循 **Epoch 版本冻结（Epoch Version Freeze）**：工作空间级切换仅记录为下次新 `Epoch` 生效（`effectiveFor: "next-epoch"`），绝不改写已激活或历史 `Epoch` 的快照与绑定；直接修改 `epoch:*` 作用域会返回 `EPOCH_BINDING_IMMUTABLE`。`pack push` 强制执行两区隐私隔离：含 `controlled-deidentified` 分类（或 `origin: deidentified-real` / `redistribution: false`）的病例包仅允许推送到 `private` 远程仓，推送到 `public` 远程仓会被拒绝并返回 `REMOTE_VISIBILITY_VIOLATION`。`pack export` 与 `pack import` 仅操作已校验的 `clinmesh.pack.v1` 内容寻址包（含 `manifest.json`、`checksums.json` 与去标识声明校验）；只读 `--pack-dir` 与 `--bundle-dir` 仅允许位于工作空间 `data/` 或运行时 `.data/` 根目录下，而 `pack export` 的 `--output-dir` 必须指向运行时 `.data/` 下的专用导出子目录（禁止指向 Zone 1 `data/`、`.data/` 根目录或 `packs/`、`blobs/`、`lake/` 等受保护存储目录），越界或重叠路径返回 `INVALID_PATH`。
+
+## 职工账号与一次性激活码（`identity.staff-account.*`）
+
+管理员可在 `sandbox` 与 `live` 两个世界通过统一入口查询工作空间职工清单、可选科室与病区，并为新职工创建账号与岗位绑定：
+
+```bash
+clinmesh admin staff-accounts list
+clinmesh admin staff-accounts create --input @staff-account.json --idempotency-key <key> --yes
+clinmesh command receipt get --operation-id identity.staff-account.create --idempotency-key <key>
+```
+
+- `identity.staff-account.list`（`GET /api/his/v1/identity/staff-accounts`）为只读查询，返回当前医院本级机构、所有可选科室与病区以及职工激活状态。
+- `identity.staff-account.create`（`POST /api/his/v1/identity/staff-accounts`）在 `hisOperationCatalog` 中为 `risk: 'high-risk-write'`、`roles: ['administrator']`、`identities: ['human']`、`worlds: ['sandbox', 'live']`：**仅允许人类管理员执行，严禁任何 Agent 调用（含 `sandbox` 下的 `evaluation` 授权，CLI 本地预检以退出码 `3`、服务端授权签发与网关均以 `403 OPERATION_IDENTITY_NOT_ALLOWED` 拒绝）**；人类 CLI 执行必须显式传 `--yes`。
+- 所有岗位均必选所属科室 `departmentId`（选择医院本级机构表示“全院出诊”，支持在同一请求中配置多条岗位行以支持多科室执业）；住院医生（`inpatient-doctor`）与病区护士（`ward-nurse`）必选所属病区 `wardId`（缺省分别返回 `400 STAFF_DEPARTMENT_REQUIRED` / `400 STAFF_WARD_REQUIRED`）。
+- 创建成功响应仅一次返回 24 小时有效、单次消费的一次性激活码（系统不存储明文激活码，仅在 `verification` 表保存 SHA-256 哈希，回执与日志均不含明文激活码）。管理员将激活码交付职工后，由职工本人访问 `/activate` 自行设置至少 12 位密码（不设字符类别限制）完成激活；激活成功时原子删除哈希记录，重放返回 `400 ACTIVATION_CODE_INVALID`，超时返回 `410 ACTIVATION_CODE_EXPIRED`。

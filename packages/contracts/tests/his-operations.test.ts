@@ -36,6 +36,21 @@ describe('HIS operation catalog', () => {
     for (const expectedReservationVersion of [0, -1, 1.5, '2'])
       expect(operation.input.safeParse({ ...original, expectedReservationVersion }).success).toBe(false)
     expect(operation.version).toBe(7)
+    for (const [id, method, path] of [
+      ['inpatient.drg.reservation.read', 'GET', '/api/his/v1/inpatient/admissions/:admissionId/material-reservations'],
+      ['inpatient.drg.reservation.create', 'POST', '/api/his/v1/inpatient/admissions/:admissionId/material-reservations'],
+      ['inpatient.drg.reservation.replace-batch', 'POST', '/api/his/v1/inpatient/admissions/:admissionId/material-reservations/replace-batch'],
+      ['inpatient.drg.reservation.release', 'POST', '/api/his/v1/inpatient/admissions/:admissionId/material-reservations/:reservationId/release'],
+    ] as const) {
+      const op = getHisOperation(id)
+      expect(op.ownerModule, id).toBe('billing')
+      expect(op.http.method, id).toBe(method)
+      expect(op.http.path, id).toBe(path)
+    }
+    expect(matchHisOperation('GET', '/api/his/v1/inpatient/admissions/adm-1/drg/reservations')).toBeUndefined()
+    expect(matchHisOperation('POST', '/api/his/v1/inpatient/admissions/adm-1/drg/reservations')).toBeUndefined()
+    expect(matchHisOperation('POST', '/api/his/v1/inpatient/admissions/adm-1/drg/reservations/replace-batch')).toBeUndefined()
+    expect(matchHisOperation('POST', '/api/his/v1/inpatient/admissions/adm-1/drg/reservations/res-1/release')).toBeUndefined()
   })
   it('结算后收退确认声明原预览token，恢复只接受原尝试及版本', () => {
     for (const kind of ['refund', 'payment']) {
@@ -187,6 +202,31 @@ describe('HIS operation catalog', () => {
         cliPath: 'catalog concept-vocabulary get',
         id: 'catalog.concept-vocabulary.read',
         roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor', 'ward-nurse', 'medical-records'],
+      },
+      {
+        cliPath: 'catalog concept-mappings list',
+        id: 'catalog.concept-mappings.list',
+        roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor', 'ward-nurse', 'medical-records'],
+      },
+      {
+        cliPath: 'catalog concept-mappings propose',
+        id: 'catalog.concept-mappings.propose',
+        roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor', 'medical-records'],
+      },
+      {
+        cliPath: 'catalog concept-mappings approve',
+        id: 'catalog.concept-mappings.approve',
+        roles: ['administrator'],
+      },
+      {
+        cliPath: 'catalog concept-mappings reject',
+        id: 'catalog.concept-mappings.reject',
+        roles: ['administrator'],
+      },
+      {
+        cliPath: 'catalog concept-mappings deprecate',
+        id: 'catalog.concept-mappings.deprecate',
+        roles: ['administrator'],
       },
     ])
   })
@@ -824,7 +864,7 @@ describe('HIS operation catalog', () => {
     }
 
     expect(counts).toEqual({
-      'clinmesh-administrator': 13,
+      'clinmesh-administrator': 20,
       'clinmesh-billing': 18,
       'clinmesh-doctor': 80,
       'clinmesh-fhir': 5,
@@ -888,7 +928,7 @@ describe('HIS operation catalog', () => {
       for (const identity of operation.identities) {
         expect(hisOperationIdentitySchema.safeParse(identity).success, `${operation.id}: ${identity}`).toBe(true)
       }
-      if (operation.mode === 'query' || operation.mode === 'preview') {
+      if (operation.mode === 'query' || operation.mode === 'preview' || operation.mode === 'propose') {
         expect(operation.identities, operation.id).toEqual(['agent', 'human'])
       } else if (operation.id === clinicalDocumentOperationIds.cancelSign) {
         expect(operation.identities, operation.id).toEqual(['agent', 'human'])
@@ -912,7 +952,7 @@ describe('HIS operation catalog', () => {
     ).toEqual([clinicalDocumentOperationIds.cancelSign])
     expect(
       operations
-        .filter(operation => operation.mode === 'query' || operation.mode === 'preview')
+        .filter(operation => operation.mode === 'query' || operation.mode === 'preview' || operation.mode === 'propose')
         .every(operation => operation.identities.includes('agent')),
     ).toBe(true)
 
@@ -1036,6 +1076,53 @@ describe('HIS operation catalog', () => {
       mode: 'command',
       risk: 'high-risk-write',
     })).not.toThrow()
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.mapping.propose',
+      identities: ['agent', 'human'],
+      mode: 'propose',
+      requirements: { expectedVersions: false, idempotency: 'required' },
+      risk: 'write',
+      worlds: ['sandbox', 'live'],
+    })).not.toThrow()
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.mapping.propose-bad-risk',
+      identities: ['agent', 'human'],
+      mode: 'propose',
+      risk: 'high-risk-write',
+    })).toThrow(/must declare risk 'write'/)
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.mapping.propose-no-agent',
+      identities: ['human'],
+      mode: 'propose',
+      risk: 'write',
+    })).toThrow(/must allow agent identity/)
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.mapping.propose-system',
+      identities: ['agent', 'human', 'system'],
+      mode: 'propose',
+      risk: 'write',
+    })).toThrow(/cannot allow system identity/)
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.mapping.propose-single-world',
+      identities: ['agent', 'human'],
+      mode: 'propose',
+      risk: 'write',
+      worlds: ['sandbox'],
+    })).toThrow(/must allow both sandbox and live worlds/)
+
+    expect(() => assertHisOperationIdentityInvariants({
+      id: 'synthetic.mapping.propose-no-idempotency',
+      identities: ['agent', 'human'],
+      mode: 'propose',
+      requirements: { expectedVersions: false, idempotency: 'none' },
+      risk: 'write',
+      worlds: ['sandbox', 'live'],
+    })).toThrow(/must require idempotency/)
   })
 })
 

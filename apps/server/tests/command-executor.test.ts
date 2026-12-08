@@ -629,6 +629,8 @@ describe('CommandExecutor', () => {
       '0135_workspace-world-mode.sql',
       '0136_drop-legacy-audio-tables.sql',
       '0137_drop-scenario-epoch-state-definition-fk.sql',
+      '0138_fhir-resource-source-module.sql',
+      '0139_hospital-concept-mapping.sql',
     ])
 
     const upgradedResult = executor.execute({

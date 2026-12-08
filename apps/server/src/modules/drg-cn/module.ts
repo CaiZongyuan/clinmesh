@@ -171,11 +171,12 @@ export function createDrgCnModule(options: CreateDrgCnModuleOptions = {}): Modul
         }
       } else {
         const database = context.unitOfWork?.database
-        const fhir = context.fhir ?? context.unitOfWork?.fhir
+        const rootFhir = context.fhir ?? context.unitOfWork?.fhir
         const commands = context.commands ?? context.unitOfWork?.commands
-        if (database === undefined || commands === undefined || fhir === undefined) {
+        if (database === undefined || commands === undefined || rootFhir === undefined) {
           throw new Error('drg-cn module self-assembly requires kernel unitOfWork (database, fhir) and commands')
         }
+        const fhir = rootFhir.forModule('drg-cn')
         const rules = await resolveDrgRules(options)
         const outboxRepo = new OutboxRepository(database)
 

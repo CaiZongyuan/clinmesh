@@ -354,11 +354,13 @@ describe('Workspace optional read-only code execution policy (Issue #702)', () =
             fauxToolCall('list_agent_capabilities', {}),
             fauxToolCall('codemode', {
               code: `
-                const [caseDetail, catalog] = await Promise.all([
+                const [caseDetail, catalog, mappingsList] = await Promise.all([
                   tools.doctor_case_get({ caseId: ${JSON.stringify(targetCaseId)} }),
                   tools.catalog_clinical_read({}),
+                  tools.catalog_concept_mappings_list({ reviewQueueOnly: true }),
                 ]);
                 const forbiddenNames = [
+                  'catalog_concept_mappings_propose',
                   'encounter_clinical_document_draft_set',
                   'encounter_diagnosis_draft_set',
                   'encounter_completion_preview',
@@ -386,6 +388,7 @@ describe('Workspace optional read-only code execution policy (Issue #702)', () =
                 return {
                   patientName: caseDetail.patient?.name,
                   diagnosisCatalogCount: catalog.diagnoses?.length ?? 0,
+                  conceptMappingListTotal: mappingsList.total ?? -1,
                   catalogMacroExposed: 'macro_search_clinical_catalog' in tools,
                   checks,
                 };
@@ -459,8 +462,10 @@ describe('Workspace optional read-only code execution policy (Issue #702)', () =
     expect(listCapResultText).toContain('"codeExecutionEnabled":true')
     expect(listCapResultText).toContain('"codemode"')
     expect(codemodeResultText).toContain('张琴')
+    expect(codemodeResultText).toContain('"conceptMappingListTotal":0')
     expect(codemodeResultText).toContain('"catalogMacroExposed":true')
     for (const forbidden of [
+      'catalog_concept_mappings_propose',
       'encounter_clinical_document_draft_set',
       'encounter_diagnosis_draft_set',
       'encounter_completion_preview',

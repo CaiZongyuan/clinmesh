@@ -5,11 +5,15 @@ export {
   REFERENCE_DATA_PORT,
 } from './port-tokens.ts'
 export {
+  CONCEPT_MAPPING_PORT,
+  ConceptMappingError,
   HOSPITAL_CATALOG_PORT,
   LaboratoryServicePublisherError,
   REFERENCE_PROVIDER_PORT,
   ReferenceDataError,
   type CompiledHospitalPack,
+  type ConceptMappingErrorCode,
+  type ConceptMappingPort,
   type EpochPackBinding,
   type HospitalBaseline,
   type HospitalCatalogPort,
@@ -142,8 +146,20 @@ export {
   syntheticInpatientSurgeryCatalog,
   syntheticPciDrgPaymentParameters,
 } from './infra/default-hospital-pack-accessors.ts'
+export {
+  ConceptMappingRepository,
+  mapRowToConceptMappingRecord,
+  type HospitalConceptMappingRow,
+  type InsertHospitalConceptMappingRow,
+  type ListHospitalConceptMappingsFilter,
+  type MappingKey,
+} from './infra/concept-mapping-repository.ts'
 export { HospitalCatalogRepository } from './infra/hospital-catalog-repository.ts'
 export { SqliteReferenceProvider } from './infra/sqlite-reference-provider.ts'
+export {
+  ConceptMappingService,
+  type ConceptMappingServiceOptions,
+} from './application/concept-mapping-service.ts'
 export {
   HospitalPackService,
   epochPackScope,

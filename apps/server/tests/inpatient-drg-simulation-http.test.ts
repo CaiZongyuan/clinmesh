@@ -320,7 +320,7 @@ describe('住院 DRG 处方推演公共 HTTP', () => {
       procedureId: procedure.id, catalogVersion: procedure.version, surgeryType: 'elective', locationId: 'location-catheterization-lab',
       surgeonPractitionerId: 'practitioner-inpatient-doctor', anesthesiaMethod: 'local-infiltration', preopOrderPolicy: 'continue-active',
       plannedFor: '2026-08-24T15:00:00+08:00', reason: '合成PCI实施' })).json()).data.requests[0]
-    const reserved = await s.request(s.doctor, `${s.path}/drg/reservations`, { encounterVersion: (await (await s.request(s.doctor, s.path)).json()).admission.versionId,
+    const reserved = await s.request(s.doctor, `${s.path}/material-reservations`, { encounterVersion: (await (await s.request(s.doctor, s.path)).json()).admission.versionId,
       materialId: material.id, catalogVersion: material.version, quantity: 2, requestId: request.id, reason: 'PCI耗材预留' })
     expect(reserved.status).toBe(200)
     const reservation = (await reserved.json()).data.reservations[0]
@@ -353,17 +353,17 @@ describe('住院 DRG 处方推演公共 HTTP', () => {
     const record = await (await s.request(s.doctor, `${s.path}/record`)).json()
     expect((await s.request(s.doctor, `${s.path}/record/submit`, { expectedRevision: 0, expectedSourcesHash: record.sourcesHash,
       mainProcedureExecutionId: execution.id, clinicalOverride: pciDischargeOverride })).status).toBe(200)
-    const replaced = (await (await s.request(s.doctor, `${s.path}/drg/reservations`)).json()).reservations[0]
+    const replaced = (await (await s.request(s.doctor, `${s.path}/material-reservations`)).json()).reservations[0]
     expect(replaced).toMatchObject({ status: 'replaced', replacedByMaterialUseId: expect.any(String) })
     simulated = await (await s.request(s.doctor, `${s.path}/drg/simulation`, {})).json()
     expect(simulated.reserved.items).toEqual([])
     expect(simulated.formal.items.filter((item: { kind: string }) => item.kind === 'material')).toEqual([
       { kind: 'material', id: expect.any(String), display: material.display, quantity: 2, estimatedFen: material.chargeDefinition.priceFen * 2 }])
     expect(simulated.grouping.formal).toMatchObject({ status: 'grouped', drgCode: 'RA25' })
-    const released = await s.request(s.doctor, `${s.path}/drg/reservations/${reservation.id}/release`, { encounterVersion: (await (await s.request(s.doctor, s.path)).json()).admission.versionId, reason: '重复释放重验' })
+    const released = await s.request(s.doctor, `${s.path}/material-reservations/${reservation.id}/release`, { encounterVersion: (await (await s.request(s.doctor, s.path)).json()).admission.versionId, reason: '重复释放重验' })
     expect(released.status).toBe(409)
     expect((await released.json()).error.code).toBe('INPATIENT_RESERVATION_CONFLICT')
-    expect((await s.request(s.cashier, `${s.path}/drg/reservations`, { encounterVersion: '1', materialId: material.id,
+    expect((await s.request(s.cashier, `${s.path}/material-reservations`, { encounterVersion: '1', materialId: material.id,
       catalogVersion: material.version, quantity: 1, reason: '越岗验证' })).status).toBe(403)
   })
 

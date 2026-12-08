@@ -461,16 +461,18 @@ export function AssistantComposer({
       ) : null}
 
       {/* Voice Dictation Live Preview / Error Banner */}
-      <AssistantDictationBanner
-        error={dictation.error}
-        interimText={dictation.interimText}
-        isListening={dictation.isListening}
-        level={dictation.level}
-        needsBailianConfig={dictation.needsBailianConfig}
-        onDismissError={dictation.clearError}
-        onStop={dictation.stop}
-        zh={zh}
-      />
+      {dictation.moduleDisabled ? null : (
+        <AssistantDictationBanner
+          error={dictation.error}
+          interimText={dictation.interimText}
+          isListening={dictation.isListening}
+          level={dictation.level}
+          needsBailianConfig={dictation.needsBailianConfig}
+          onDismissError={dictation.clearError}
+          onStop={dictation.stop}
+          zh={zh}
+        />
+      )}
 
       {/* Main Composer Frame (explicitly outside InputGroup so Popover portals keep focus cleanly) */}
       <div className="cm-composer-stack" data-composer-variant={variant}>
@@ -674,12 +676,14 @@ export function AssistantComposer({
                 <AtSignIcon aria-hidden="true" className="size-3.5" />
               </Button>
             ) : null}
-            <AssistantVoiceDictateButton
-              disabled={sendPending}
-              isListening={dictation.isListening}
-              onToggle={dictation.toggleDictation}
-              zh={zh}
-            />
+            {dictation.moduleDisabled ? null : (
+              <AssistantVoiceDictateButton
+                disabled={sendPending}
+                isListening={dictation.isListening}
+                onToggle={dictation.toggleDictation}
+                zh={zh}
+              />
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-1">

@@ -1,4 +1,11 @@
 import {
+  approveHospitalConceptMappingsInputSchema,
+  deprecateHospitalConceptMappingsInputSchema,
+  hospitalConceptMappingListQuerySchema,
+  proposeHospitalConceptMappingsInputSchema,
+  rejectHospitalConceptMappingsInputSchema,
+} from '@clinmesh/contracts/concept-vocabulary'
+import {
   laboratoryServiceCandidateSearchInputSchema,
   laboratoryServicePublicationJobSchema,
   publishLaboratoryServicesRequestSchema,
@@ -19,7 +26,12 @@ import {
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
 import type { LaboratoryServicePublisher } from '../application/laboratory-service-publisher.ts'
 import type { ReferenceDataService } from '../application/reference-data-service.ts'
-import { LaboratoryServicePublisherError, ReferenceDataError } from '../ports.ts'
+import {
+  ConceptMappingError,
+  LaboratoryServicePublisherError,
+  ReferenceDataError,
+  type ConceptMappingPort,
+} from '../ports.ts'
 
 const referenceCatalogQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -78,6 +90,41 @@ function parseLaboratoryServiceCandidateQuery(context: Context) {
   }
 }
 
+const conceptMappingListQueryHttpSchema = z.object({
+  asOf: z.string().optional(),
+  domain: z.string().optional(),
+  hospitalId: z.string().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+  reviewQueueOnly: z.enum(['false', 'true']).transform(value => value === 'true').optional(),
+  reviewStatus: z.string().optional(),
+  sourceCode: z.string().optional(),
+  sourceKind: z.string().optional(),
+  sourceSystem: z.string().optional(),
+  targetConceptCode: z.string().optional(),
+}).strict()
+
+const conceptMappingProposeRequestSchema = z.object({
+  input: proposeHospitalConceptMappingsInputSchema,
+}).strict()
+
+const conceptMappingApproveRequestSchema = z.object({
+  input: approveHospitalConceptMappingsInputSchema,
+}).strict()
+
+const conceptMappingRejectRequestSchema = z.object({
+  input: rejectHospitalConceptMappingsInputSchema,
+}).strict()
+
+const conceptMappingDeprecateRequestSchema = z.object({
+  input: deprecateHospitalConceptMappingsInputSchema,
+}).strict()
+
+function parseConceptMappingListQuery(context: Context) {
+  const coerced = conceptMappingListQueryHttpSchema.parse(context.req.query())
+  return hospitalConceptMappingListQuerySchema.parse(coerced)
+}
+
 function catalogErrorResponse(
   context: Context,
   error: unknown,
@@ -90,6 +137,7 @@ function catalogErrorResponse(
     error instanceof IdentityError
     || error instanceof ReferenceDataError
     || error instanceof LaboratoryServicePublisherError
+    || error instanceof ConceptMappingError
   ) {
     return context.json(apiErrorBody(context, error.code, error.message), error.status)
   }
@@ -108,11 +156,12 @@ export interface HospitalCatalogRouterDeps {
   readonly identity: IdentityPort
   readonly referenceData?: ReferenceDataService
   readonly laboratoryServicePublisher?: LaboratoryServicePublisher
+  readonly conceptMappings?: ConceptMappingPort
 }
 
 export function createHospitalCatalogRouter(deps: HospitalCatalogRouterDeps): Hono {
   const router = new Hono()
-  const { identity, referenceData, laboratoryServicePublisher } = deps
+  const { identity, referenceData, laboratoryServicePublisher, conceptMappings } = deps
 
   if (referenceData !== undefined) {
     router.get('/api/his/v1/reference-data/offline-inventories', async (context) => {
@@ -233,6 +282,85 @@ export function createHospitalCatalogRouter(deps: HospitalCatalogRouterDeps): Ho
         ))
       } catch (error) {
         return catalogErrorResponse(context, error)
+      }
+    })
+  }
+
+  if (conceptMappings !== undefined) {
+    const resolveActor = (context: Context) => identity.resolveRequestActor(
+      context.req.raw.headers,
+      context.req.raw.method,
+      context.req.path,
+    )
+
+    router.get('/api/his/v1/catalogs/concept-mappings', async (context) => {
+      try {
+        return context.json(conceptMappings.list(
+          await resolveActor(context),
+          parseConceptMappingListQuery(context),
+        ))
+      } catch (error) {
+        return catalogErrorResponse(context, error)
+      }
+    })
+
+    router.post('/api/his/v1/catalogs/concept-mappings/proposals', async (context) => {
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const actor = await resolveActor(context)
+        const request = conceptMappingProposeRequestSchema.parse(await context.req.json())
+        return context.json(conceptMappings.propose(
+          actor,
+          request.input,
+          requestIdempotencyKey(context),
+        ))
+      } catch (error) {
+        return catalogErrorResponse(context, error, '术语映射提议请求参数无效')
+      }
+    })
+
+    router.post('/api/his/v1/catalogs/concept-mappings/actions/approve', async (context) => {
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const actor = await resolveActor(context)
+        const request = conceptMappingApproveRequestSchema.parse(await context.req.json())
+        return context.json(conceptMappings.approve(
+          actor,
+          request.input,
+          requestIdempotencyKey(context),
+        ))
+      } catch (error) {
+        return catalogErrorResponse(context, error, '术语映射批准请求参数无效')
+      }
+    })
+
+    router.post('/api/his/v1/catalogs/concept-mappings/actions/reject', async (context) => {
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const actor = await resolveActor(context)
+        const request = conceptMappingRejectRequestSchema.parse(await context.req.json())
+        return context.json(conceptMappings.reject(
+          actor,
+          request.input,
+          requestIdempotencyKey(context),
+        ))
+      } catch (error) {
+        return catalogErrorResponse(context, error, '术语映射驳回请求参数无效')
+      }
+    })
+
+    router.post('/api/his/v1/catalogs/concept-mappings/actions/deprecate', async (context) => {
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const actor = await resolveActor(context)
+        const request = conceptMappingDeprecateRequestSchema.parse(await context.req.json())
+        return context.json(conceptMappings.deprecate(
+          actor,
+          request.input,
+          requestIdempotencyKey(context),
+        ))
+      } catch (error) {
+        return catalogErrorResponse(context, error, '术语映射作废请求参数无效')
       }
     })
   }

@@ -204,7 +204,7 @@ export async function runSurgeryFlowJourney(page: Page, app: PciAiBrowserApp, in
     await expect(wire).toContainText('多 1')
     const saved = (await f.read('inpatient-doctor', `${stay.path}/surgeries`, inpatientSurgerySchema)).inProgress.find(item => item.requestId === planned.id)!
     expect(saved.materialHistory).toEqual([expect.objectContaining({ quantity: 1, note: expect.stringContaining('按计划') }), expect.objectContaining({ quantity: 1, note: '分支保护', reservationId: null })])
-    const reservations = await f.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+    const reservations = await f.read('inpatient-doctor', `${stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
     expect(reservations.reservations.find(item => item.requestId === planned.id && item.materialId === 'hospital-material-pci-guidewire')).toMatchObject({ consumedQuantity: 1, remainingQuantity: 0 })
     const simulation = inpatientDrgSimulationSchema.parse(await (await f.request('inpatient-doctor', `${stay.path}/drg/simulation`, {})).json())
     await expect(page.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组', exact: true })).toContainText(`已用 ${money(simulation.formal.chargesFen)}`)

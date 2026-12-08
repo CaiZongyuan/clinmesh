@@ -36,6 +36,7 @@ import {
   useRuntimeCapabilities,
 } from '../../shell/runtime-capabilities.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
+import { isModuleDisabledError } from '../../shell/module-availability.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import {
   agentQueryKeys,
@@ -362,8 +363,8 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
 
   // Poll session list every 3.5s ONLY when a non-selected background session is running.
   const backgroundPollInterval = useCallback(
-    (query: { state: { data?: ListAgentSessionsResponse | undefined } }): number | false => {
-      if (!pollBackgroundRunningSessions) return false
+    (query: { state: { data?: ListAgentSessionsResponse | undefined; error?: unknown } }): number | false => {
+      if (!pollBackgroundRunningSessions || isModuleDisabledError(query.state.error)) return false
       const hasOtherRunning = query.state.data?.sessions.some(
         item => item.status === 'running' && item.sessionId !== selectedSessionId,
       )

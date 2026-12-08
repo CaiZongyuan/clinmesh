@@ -3,7 +3,8 @@ import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import { clinicalQualityReceiptSchema, type ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
 import { systemRoleCodeSchema, type ActorKind } from '@clinmesh/contracts/his'
-import { getHisOperation } from '@clinmesh/contracts/his-operations'
+import { getHisOperation, listHisOperations } from '@clinmesh/contracts/his-operations'
+import type { OperationOwnerModule } from '@clinmesh/contracts/runtime-assembly'
 import { isSupportedResourceType } from '../fhir/capabilities.ts'
 import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
 import {
@@ -20,6 +21,7 @@ import {
   type InTransactionHookToken,
   type InTransactionHookTransactionView,
 } from './in-transaction-hooks.ts'
+import type { ClinMeshTelemetry, CommandSpanOutcome } from './telemetry.ts'
 
 export interface ActorContext extends RepositoryContext {
   actorId: string
@@ -149,8 +151,14 @@ export interface CommandInvocation<Input, Data> {
   mapExpectedVersionConflict?: (error: ExpectedVersionConflictError) => Error
   operation: string
   replay?: 'reject' | 'return'
+  /** 非操作目录内部命令可显式声明 FHIR 写入归属模块；目录操作默认自动绑定其 `ownerModule`。 */
+  sourceModule?: OperationOwnerModule
   storedResponse?: (response: CommandResponse<Data>) => unknown
 }
+
+const OPERATION_OWNER_MODULE_MAP: ReadonlyMap<string, OperationOwnerModule> = new Map(
+  listHisOperations().map(operation => [operation.id, operation.ownerModule] as const),
+)
 
 interface EnqueueInput {
   dedupKey: string
@@ -168,6 +176,7 @@ export interface CommandExecutorOptions {
   businessClock?: BusinessClock
   inTransactionHooks?: InTransactionHookRegistry
   now?: () => Date
+  telemetry?: ClinMeshTelemetry
 }
 
 interface ReceiptRow {
@@ -346,6 +355,7 @@ export class CommandExecutor {
   readonly #database: ClinMeshDatabase
   readonly #fhir: FhirRepository
   readonly #now: () => Date
+  readonly #telemetry: ClinMeshTelemetry | undefined
   readonly #workspaces: WorkspaceRepository
 
   constructor(
@@ -365,6 +375,7 @@ export class CommandExecutor {
     this.#database = database
     this.#fhir = fhir
     this.#now = options.now ?? (() => new Date())
+    this.#telemetry = options.telemetry
     this.#workspaces = new WorkspaceRepository(database)
   }
 
@@ -633,6 +644,28 @@ export class CommandExecutor {
     invocation: CommandInvocation<Input, Data>,
     handler: (transaction: CommandTransaction) => CommandHandlerResult<Data>,
   ): CommandResponse<Data> {
+    if (this.#telemetry === undefined) {
+      return this.#executeCommand(invocation, handler)
+    }
+    const { context } = invocation
+    return this.#telemetry.runCommandSpan(
+      {
+        operation: invocation.operation,
+        actorKind: resolveActorKind(context),
+        roleCode: context.roleCode,
+        workspaceId: context.workspaceId,
+        epoch: context.epoch,
+        idempotencyScope: invocation.idempotencyScope ?? 'epoch',
+      },
+      recordOutcome => this.#executeCommand(invocation, handler, recordOutcome),
+    )
+  }
+
+  #executeCommand<Input, Data>(
+    invocation: CommandInvocation<Input, Data>,
+    handler: (transaction: CommandTransaction) => CommandHandlerResult<Data>,
+    recordOutcome?: (outcome: CommandSpanOutcome) => void,
+  ): CommandResponse<Data> {
     assertNotReenteringFromInTransactionHook(this.#database, invocation.operation, this.inTransactionHooks.isExecuting)
     const { context } = invocation
     if (context.actorKind === 'system' || systemRoleCodeSchema.safeParse(context.roleCode).success) {
@@ -702,6 +735,14 @@ export class CommandExecutor {
           tickScopeOpen = false
           virtualClock!.commitTransactionTickScope({ isolateErrors: true })
         }
+        recordOutcome?.({
+          outcome: 'replayed',
+          replay: true,
+          requestId: response.requestId,
+          auditId: response.auditId,
+          effectCount: response.effects.length,
+          warningCount: response.warnings.length,
+        })
         return response
       }
 
@@ -759,10 +800,14 @@ export class CommandExecutor {
       }
 
       const onCommitCallbacks: Array<() => void> = []
+      const operationOwnerModule = invocation.sourceModule ?? OPERATION_OWNER_MODULE_MAP.get(invocation.operation)
+      const transactionFhir = operationOwnerModule === undefined
+        ? this.#fhir
+        : this.#fhir.forModule(operationOwnerModule)
       const result = handler(
         new CommandTransaction(
           this.#database,
-          this.#fhir,
+          transactionFhir,
           context,
           this.#now,
           callback => {
@@ -838,6 +883,14 @@ export class CommandExecutor {
         // Best-effort notifications cannot turn a committed Command into a failure.
         try { listener(context, result.effects) } catch { /* Queries recover missed notifications. */ }
       }
+      recordOutcome?.({
+        outcome: 'committed',
+        replay: false,
+        requestId,
+        auditId,
+        effectCount: result.effects.length,
+        warningCount: response.warnings.length,
+      })
       return response
     } catch (error) {
       if (this.#database.driver.inTransaction) this.#database.driver.exec('ROLLBACK')
@@ -1097,7 +1150,7 @@ export class CommandExecutor {
         })),
         ...extraEntities,
       ],
-    })
+    }, { sourceModule: 'kernel' })
   }
 
   #appendTrace(

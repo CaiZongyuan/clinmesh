@@ -195,7 +195,7 @@ export async function preparePciThroughPages(page: Page, app: PciBrowserApp, ope
   }
   await page.getByRole('button', { name: '确认手术耗材', exact: true }).click()
   await expect(stepTwo).toContainText('已为本计划预留')
-  const reservations = (await s.read('inpatient-doctor', `${path}/drg/reservations`, inpatientMaterialReservationListSchema)).reservations
+  const reservations = (await s.read('inpatient-doctor', `${path}/material-reservations`, inpatientMaterialReservationListSchema)).reservations
   const pciReservations = reservations.filter(item => item.requestId === planned.id)
   expect(pciReservations).toHaveLength(4)
   expect(reservations.filter(item => item.requestId !== planned.id)).toEqual([expect.objectContaining({

@@ -17,6 +17,7 @@ import type { CdsPort } from '../../cds/ports.ts'
 import type { DiagnosticsPort } from '../../diagnostics/ports.ts'
 import {
   readMaterialSnapshot,
+  type ConceptMappingPort,
   type HospitalCatalogRepository,
   type ReferenceDataService,
 } from '../../hospital-catalog/index.ts'
@@ -58,6 +59,7 @@ export interface InpatientUnitContextDeps {
   readonly fhir: FhirRepository
   readonly commands: CommandExecutor
   readonly catalogRepository: HospitalCatalogRepository
+  readonly conceptMappings?: Pick<ConceptMappingPort, 'hasApprovedExactDiagnosisMapping'> | undefined
   readonly referenceData: Pick<ReferenceDataService, 'diagnosisInRelease'>
   readonly billing: BillingPort
   readonly cds: CdsPort
@@ -86,6 +88,7 @@ export class InpatientUnitContext {
   readonly fhir: FhirRepository
   readonly commands: CommandExecutor
   readonly catalogRepository: HospitalCatalogRepository
+  readonly conceptMappings: Pick<ConceptMappingPort, 'hasApprovedExactDiagnosisMapping'> | undefined
   readonly referenceData: Pick<ReferenceDataService, 'diagnosisInRelease'>
   readonly billing: BillingPort
   readonly cds: CdsPort
@@ -109,6 +112,7 @@ export class InpatientUnitContext {
     this.fhir = deps.fhir
     this.commands = deps.commands
     this.catalogRepository = deps.catalogRepository
+    this.conceptMappings = deps.conceptMappings
     this.referenceData = deps.referenceData
     this.billing = deps.billing
     this.cds = deps.cds

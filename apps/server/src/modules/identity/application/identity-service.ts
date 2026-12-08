@@ -1,10 +1,29 @@
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { hashPassword } from 'better-auth/crypto'
 import type { RoleCode } from '@clinmesh/contracts/his'
+import type { ContractModuleId } from '@clinmesh/contracts/runtime-assembly'
 import {
   matchHisOperation,
   type HisOperationDefinition,
   type HisOperationWorld,
 } from '@clinmesh/contracts/his-operations'
+import {
+  createStaffAccountInputSchema,
+  createStaffAccountResponseDataSchema,
+  isInpatientWardRequiredRole,
+  staffAccountListResponseSchema,
+  staffActivationCompleteInputSchema,
+  staffActivationCompleteResponseSchema,
+  type CreateStaffAccountInput,
+  type CreateStaffAccountResponse,
+  type StaffAccountListResponse,
+  type StaffAccountRoleBinding,
+  type StaffAccountSummary,
+  type StaffActivationCompleteInput,
+  type StaffActivationCompleteResponse,
+  type StaffDepartmentOption,
+  type StaffWardOption,
+} from '@clinmesh/contracts/staff-accounts'
 import {
   agentCapabilityContextSchema,
   agentCapabilityGrantListSchema,
@@ -27,11 +46,15 @@ import {
   DEFAULT_DEMO_PASSWORD,
   DOCTOR_TASK_CONTEXT_OPERATIONS,
   IdentityError,
+  STAFF_ACTIVATION_TTL_MS,
   assertOperationGatewayPolicy,
+  assertValidStaffPassword,
   computeOperationCatalogHash,
   evaluateAgentGrantStatus,
+  generateStaffActivationCode,
   getOperationCatalogIndex,
   hashAgentToken,
+  hashStaffActivationCode,
   isAgentGrantOperationIdentityAllowed,
   parseBearerAgentToken,
   syntheticAccounts,
@@ -80,6 +103,81 @@ export function provisionWorkspaceDiagnosticSystemActors(
     createdAt,
     workspaceId: input.workspaceId,
   })
+}
+
+export function hasActiveWorkspaceAdministrator(
+  database: ClinMeshDatabase,
+  workspaceId: string,
+): boolean {
+  return new IdentityRepository(database).hasActiveAdministrator(workspaceId)
+}
+
+export function countIdentityUsers(database: ClinMeshDatabase): number {
+  return new IdentityRepository(database).countUsers()
+}
+
+export interface ProvisionInitialAdministratorAccountInput {
+  readonly createdAtIso: string
+  readonly displayName: string
+  readonly email: string
+  readonly locationId: string
+  readonly nowMs: number
+  readonly organizationId: string
+  readonly passwordHash: string
+  readonly practitionerId: string
+  readonly practitionerRoleId: string
+  readonly workspaceId: string
+}
+
+export interface ProvisionedInitialAdministrator {
+  readonly userId: string
+  readonly actorId: string
+  readonly membershipId: string
+  readonly practitionerId: string
+  readonly practitionerRoleId: string
+  readonly email: string
+  readonly displayName: string
+}
+
+/**
+ * 为真实世界初始化原子落库首位人类管理员账号与岗位绑定。
+ * 调用方须先通过 Better Auth 密码哈希器生成 `passwordHash`，绝不向数据库写入明文密码。
+ */
+export function provisionInitialAdministratorAccount(
+  database: ClinMeshDatabase,
+  input: ProvisionInitialAdministratorAccountInput,
+): ProvisionedInitialAdministrator {
+  const repository = new IdentityRepository(database)
+  const normalizedEmail = input.email.trim().toLowerCase()
+  const userId = randomUUID()
+  const accountRowId = randomUUID()
+  const actorId = `actor-admin-${randomUUID()}`
+  const membershipId = `membership-admin-${randomUUID()}`
+  repository.createInitialAdministratorAccount({
+    accountRowId,
+    actorId,
+    createdAtIso: input.createdAtIso,
+    displayName: input.displayName.trim(),
+    email: normalizedEmail,
+    locationId: input.locationId,
+    membershipId,
+    nowMs: input.nowMs,
+    organizationId: input.organizationId,
+    passwordHash: input.passwordHash,
+    practitionerId: input.practitionerId,
+    practitionerRoleId: input.practitionerRoleId,
+    userId,
+    workspaceId: input.workspaceId,
+  })
+  return {
+    userId,
+    actorId,
+    membershipId,
+    practitionerId: input.practitionerId,
+    practitionerRoleId: input.practitionerRoleId,
+    email: normalizedEmail,
+    displayName: input.displayName.trim(),
+  }
 }
 
 export interface IdentityServiceOptions {
@@ -132,8 +230,37 @@ function extractLocationName(resource: Record<string, unknown> | undefined): str
   return typeof resource.name === 'string' && resource.name.length > 0 ? resource.name : null
 }
 
+function extractOrganizationReferenceId(reference: unknown): string | undefined {
+  if (typeof reference !== 'object' || reference === null || !('reference' in reference)) return undefined
+  const value = (reference as { reference?: unknown }).reference
+  if (typeof value !== 'string') return undefined
+  const match = /^Organization\/([A-Za-z0-9.-]{1,64})$/.exec(value)
+  return match?.[1]
+}
+
+function extractLocationPhysicalTypeCodes(resource: Record<string, unknown>): string[] {
+  const form = resource.form
+  if (typeof form !== 'object' || form === null || !('coding' in form)) return []
+  const coding = (form as { coding?: unknown }).coding
+  if (!Array.isArray(coding)) return []
+  const codes: string[] = []
+  for (const item of coding) {
+    if (typeof item === 'object' && item !== null && 'code' in item) {
+      const code = (item as { code?: unknown }).code
+      if (typeof code === 'string' && code.length > 0) codes.push(code)
+    }
+  }
+  return codes
+}
+
+function defaultDepartmentWorkspaceLocationId(departmentId: string): string {
+  const hash = createHash('sha256').update(departmentId).digest('hex').slice(0, 16)
+  return `loc-org-${hash}`
+}
+
 export class IdentityService implements IdentityPort {
   readonly auth: ReturnType<typeof createBetterAuth>
+  #bootedModules: readonly ContractModuleId[] | undefined = undefined
   readonly #catalogHash: string
   readonly #commands: CommandExecutor
   readonly #deploymentPolicy: DeploymentPolicyGuard | undefined
@@ -143,6 +270,7 @@ export class IdentityService implements IdentityPort {
   readonly #now: () => Date
   readonly #operations: readonly HisOperationDefinition[] | undefined
   readonly #operationsById: ReadonlyMap<string, HisOperationDefinition>
+  readonly #passwordHasher: BetterAuthPasswordHasher | undefined
   readonly #repository: IdentityRepository
   readonly #trustedOrigin: string
   readonly #trustedOrigins: Set<string>
@@ -156,6 +284,7 @@ export class IdentityService implements IdentityPort {
     this.#deploymentPolicy = options.deploymentPolicy
     this.#currentWorldOverride = options.currentWorld
     this.#hasCustomPasswordHasher = options.passwordHasher !== undefined
+    this.#passwordHasher = options.passwordHasher
     this.#operations = options.operations
     this.#operationsById = getOperationCatalogIndex(options.operations).byId
     this.#catalogHash = computeOperationCatalogHash(options.operations)
@@ -825,12 +954,459 @@ export class IdentityService implements IdentityPort {
           practitionerId: role.practitionerId,
           practitionerName: role.practitionerName,
         })),
+      ...(this.#bootedModules === undefined ? {} : { enabledModules: [...this.#bootedModules] }),
       user: {
         email: authSession.user.email,
         id: authSession.user.id,
         name: authSession.user.name,
       },
       worldMode: this.#resolveWorldMode(selectedRole.worldMode),
+    }
+  }
+
+  setBootedModules(modules: readonly ContractModuleId[]): void {
+    this.#bootedModules = [...modules]
+  }
+
+  hasActiveAdministrator(workspaceId: string): boolean {
+    return this.#repository.hasActiveAdministrator(workspaceId)
+  }
+
+  async listStaffAccounts(headers: Headers): Promise<StaffAccountListResponse> {
+    const actor = await this.resolveActorContext(headers, 'identity.staff-account.list')
+    const catalog = this.#loadWorkspaceOrganizationsAndLocations({
+      workspaceId: actor.workspaceId,
+      epoch: actor.epoch,
+    })
+    const { rows, pendingActivationByUserId } = this.#repository.listWorkspaceStaffAccountRows(
+      actor.workspaceId,
+      Math.trunc(this.#now().getTime()),
+    )
+
+    const grouped = new Map<string, {
+      userId: string
+      actorId: string
+      practitionerId: string
+      email: string
+      displayName: string
+      activated: boolean
+      pendingActivationExpiresAt?: string
+      status: 'active' | 'suspended'
+      createdAt: string
+      roles: StaffAccountRoleBinding[]
+    }>()
+
+    for (const row of rows) {
+      if (row.is_delegated_admin_grant === 1) continue
+      const department = catalog.organizationsById.get(row.organization_id)
+      const ward = catalog.wardsById.get(row.location_id)
+      const location = catalog.locationsById.get(row.location_id)
+      const isHospitalWide = department !== undefined
+        ? department.isHospitalRoot
+        : row.organization_id === catalog.hospitalOrganizationId
+      const roleBinding: StaffAccountRoleBinding = {
+        practitionerRoleId: row.practitioner_role_id,
+        roleCode: row.role_code,
+        departmentId: row.organization_id,
+        ...(department === undefined ? {} : { departmentName: department.name }),
+        isHospitalWide,
+        ...(ward === undefined ? {} : { wardId: ward.id, wardName: ward.name }),
+        locationId: row.location_id,
+        ...(location === undefined ? {} : { locationName: location.name }),
+      }
+      const existing = grouped.get(row.user_id)
+      if (existing === undefined) {
+        const activated = row.has_password === 1
+        const pendingExpiresAt = activated ? undefined : pendingActivationByUserId.get(row.user_id)
+        grouped.set(row.user_id, {
+          userId: row.user_id,
+          actorId: row.actor_id,
+          practitionerId: row.practitioner_id,
+          email: row.email,
+          displayName: row.user_name,
+          activated,
+          ...(pendingExpiresAt === undefined ? {} : { pendingActivationExpiresAt: pendingExpiresAt }),
+          status: row.membership_status,
+          createdAt: row.membership_created_at,
+          roles: [roleBinding],
+        })
+      } else {
+        existing.roles.push(roleBinding)
+      }
+    }
+
+    const items: StaffAccountSummary[] = [...grouped.values()]
+    return staffAccountListResponseSchema.parse({
+      hospitalOrganizationId: catalog.hospitalOrganizationId,
+      departments: catalog.departments,
+      wards: catalog.wards,
+      items,
+    })
+  }
+
+  async createStaffAccount(
+    headers: Headers,
+    rawInput: CreateStaffAccountInput,
+    idempotencyKey: string,
+    resolvedActor?: ActorContext,
+  ): Promise<CreateStaffAccountResponse> {
+    this.assertTrustedMutation(headers)
+    const actor = resolvedActor ?? await this.resolveActorContext(headers, 'identity.staff-account.create')
+    if (actor.actorKind !== 'human') {
+      throw new IdentityError(
+        'OPERATION_IDENTITY_NOT_ALLOWED',
+        '创建职工账号仅允许人类管理员执行，禁止任何 Agent 调用',
+      )
+    }
+    if (actor.roleCode !== 'administrator') {
+      throw new IdentityError('ROLE_NOT_ALLOWED', '创建职工账号需要 administrator 岗位')
+    }
+    const input = createStaffAccountInputSchema.parse(rawInput)
+
+    const repoCtx = { workspaceId: actor.workspaceId, epoch: actor.epoch }
+    const catalog = this.#loadWorkspaceOrganizationsAndLocations(repoCtx)
+    const resolvedAssignments = input.roleAssignments.map((assignment) => {
+      const department = catalog.organizationsById.get(assignment.departmentId)
+      if (department === undefined) {
+        throw new IdentityError(
+          'STAFF_DEPARTMENT_NOT_FOUND',
+          `未找到所属科室或机构 ${assignment.departmentId}`,
+        )
+      }
+      if (isInpatientWardRequiredRole(assignment.roleCode) && assignment.wardId === undefined) {
+        throw new IdentityError(
+          'STAFF_WARD_REQUIRED',
+          `岗位 ${assignment.roleCode} 必须选定所属病区`,
+        )
+      }
+      let ward: StaffWardOption | undefined
+      let locationId: string
+      let locationName: string
+      let needsCreateWorkspaceLocation = false
+      if (assignment.wardId !== undefined) {
+        ward = catalog.wardsById.get(assignment.wardId)
+        if (ward === undefined) {
+          throw new IdentityError(
+            'STAFF_WARD_NOT_FOUND',
+            `未找到所属病区 ${assignment.wardId}`,
+          )
+        }
+        if (
+          !department.isHospitalRoot
+          && ward.departmentId !== null
+          && ward.departmentId !== department.id
+        ) {
+          throw new IdentityError(
+            'STAFF_WARD_DEPARTMENT_MISMATCH',
+            `病区 ${ward.name}（${ward.id}）不属于所选科室 ${department.name}（${department.id}）`,
+          )
+        }
+        locationId = ward.id
+        locationName = ward.name
+      } else {
+        const existingWorkspaceLocation = catalog.workspaceLocationByOrgId.get(department.id)
+        if (existingWorkspaceLocation !== undefined) {
+          locationId = existingWorkspaceLocation.id
+          locationName = existingWorkspaceLocation.name
+        } else {
+          locationId = defaultDepartmentWorkspaceLocationId(department.id)
+          locationName = `${department.name}工作区`
+          needsCreateWorkspaceLocation = true
+        }
+      }
+      return {
+        department,
+        locationId,
+        locationName,
+        needsCreateWorkspaceLocation,
+        roleCode: assignment.roleCode,
+        ward,
+      }
+    })
+
+    return this.#commands.execute({
+      context: actor,
+      dataSchema: createStaffAccountResponseDataSchema,
+      expectedVersions: {},
+      idempotencyKey,
+      input,
+      operation: 'identity.staff-account.create',
+      replay: 'reject',
+      // 严禁将明文一次性激活码写入 command_receipt。
+      storedResponse: response => ({
+        ...response,
+        data: {
+          userId: response.data.userId,
+          actorId: response.data.actorId,
+          practitionerId: response.data.practitionerId,
+          email: response.data.email,
+          displayName: response.data.displayName,
+          activationExpiresAt: response.data.activationExpiresAt,
+          roles: response.data.roles,
+        },
+      }),
+    }, (transaction) => {
+      if (this.#repository.findUserIdByEmail(input.email) !== undefined) {
+        throw new IdentityError('STAFF_EMAIL_ALREADY_EXISTS', `邮箱 ${input.email} 已被现有账号占用`)
+      }
+      const now = this.#now()
+      const nowMs = Math.trunc(now.getTime())
+      const createdAtIso = now.toISOString()
+      const activationExpiresAtMs = nowMs + STAFF_ACTIVATION_TTL_MS
+      const activationExpiresAt = new Date(activationExpiresAtMs).toISOString()
+      const activationCode = generateStaffActivationCode()
+      const activationCodeHash = hashStaffActivationCode(activationCode)
+
+      const userId = randomUUID()
+      const accountRowId = randomUUID()
+      const verificationId = randomUUID()
+      const actorId = `actor-staff-${randomUUID()}`
+      const membershipId = `membership-staff-${randomUUID()}`
+      const practitionerId = `practitioner-${randomUUID()}`
+
+      const createdLocationIds = new Set<string>()
+      const effects: Array<{ kind: 'created'; reference: string; versionId: string }> = []
+
+      for (const assignment of resolvedAssignments) {
+        if (
+          assignment.needsCreateWorkspaceLocation
+          && !createdLocationIds.has(assignment.locationId)
+          && !transaction.fhir.exists(repoCtx, 'Location', assignment.locationId)
+        ) {
+          transaction.fhir.create(repoCtx, {
+            resourceType: 'Location',
+            id: assignment.locationId,
+            status: 'active',
+            name: assignment.locationName,
+            managingOrganization: { reference: `Organization/${assignment.department.id}` },
+          })
+          createdLocationIds.add(assignment.locationId)
+          effects.push({
+            kind: 'created',
+            reference: `Location/${assignment.locationId}`,
+            versionId: '1',
+          })
+        }
+      }
+
+      transaction.fhir.create(repoCtx, {
+        resourceType: 'Practitioner',
+        id: practitionerId,
+        active: true,
+        name: [{ text: input.displayName }],
+      })
+      effects.push({
+        kind: 'created',
+        reference: `Practitioner/${practitionerId}`,
+        versionId: '1',
+      })
+
+      const createdRoles: Array<{
+        readonly practitionerRoleId: string
+        readonly roleCode: RoleCode
+        readonly organizationId: string
+        readonly locationId: string
+        readonly binding: StaffAccountRoleBinding
+      }> = resolvedAssignments.map((assignment) => {
+        const practitionerRoleId = `pr-${randomUUID()}`
+        transaction.fhir.create(repoCtx, {
+          resourceType: 'PractitionerRole',
+          id: practitionerRoleId,
+          active: true,
+          practitioner: { reference: `Practitioner/${practitionerId}` },
+          organization: { reference: `Organization/${assignment.department.id}` },
+          code: [{ text: assignment.roleCode }],
+          location: [{ reference: `Location/${assignment.locationId}` }],
+        })
+        effects.push({
+          kind: 'created',
+          reference: `PractitionerRole/${practitionerRoleId}`,
+          versionId: '1',
+        })
+        return {
+          practitionerRoleId,
+          roleCode: assignment.roleCode,
+          organizationId: assignment.department.id,
+          locationId: assignment.locationId,
+          binding: {
+            practitionerRoleId,
+            roleCode: assignment.roleCode,
+            departmentId: assignment.department.id,
+            departmentName: assignment.department.name,
+            isHospitalWide: assignment.department.isHospitalRoot,
+            ...(assignment.ward === undefined ? {} : {
+              wardId: assignment.ward.id,
+              wardName: assignment.ward.name,
+            }),
+            locationId: assignment.locationId,
+            locationName: assignment.locationName,
+          },
+        }
+      })
+
+      this.#repository.createStaffAccountWithActivation({
+        accountRowId,
+        activationCodeHash,
+        activationExpiresAtMs,
+        actorId,
+        createdAtIso,
+        displayName: input.displayName,
+        email: input.email,
+        membershipId,
+        nowMs,
+        practitionerId,
+        roles: createdRoles.map(role => ({
+          locationId: role.locationId,
+          organizationId: role.organizationId,
+          practitionerRoleId: role.practitionerRoleId,
+          roleCode: role.roleCode,
+        })),
+        userId,
+        verificationId,
+        workspaceId: actor.workspaceId,
+      })
+
+      return {
+        data: {
+          userId,
+          actorId,
+          practitionerId,
+          email: input.email,
+          displayName: input.displayName,
+          activationCode,
+          activationExpiresAt,
+          roles: createdRoles.map(role => role.binding),
+        },
+        effects,
+      }
+    })
+  }
+
+  async completeStaffActivation(
+    headers: Headers,
+    rawInput: StaffActivationCompleteInput,
+  ): Promise<StaffActivationCompleteResponse> {
+    this.assertTrustedMutation(headers)
+    const input = staffActivationCompleteInputSchema.parse(rawInput)
+    // 先校验密码长度再核销激活码，避免用户输入过短密码白白消耗一次性激活码。
+    assertValidStaffPassword(input.password)
+
+    const codeHash = hashStaffActivationCode(input.activationCode)
+    const nowMs = Math.trunc(this.#now().getTime())
+    const previewRecord = this.#repository.findStaffActivationRecord(codeHash)
+    if (previewRecord === undefined) {
+      throw new IdentityError('ACTIVATION_CODE_INVALID', '激活码无效或已被使用')
+    }
+    if (previewRecord.expiresAtMs <= nowMs) {
+      throw new IdentityError('ACTIVATION_CODE_EXPIRED', '激活码已过期，请联系管理员重新签发')
+    }
+
+    const passwordHash = this.#passwordHasher !== undefined
+      ? await this.#passwordHasher.hash(input.password)
+      : await hashPassword(input.password)
+
+    const redeemed = this.#repository.redeemStaffActivationAtomically({
+      codeHash,
+      nowMs: Math.trunc(this.#now().getTime()),
+      passwordHash,
+    })
+    if (redeemed.status === 'invalid') {
+      throw new IdentityError('ACTIVATION_CODE_INVALID', '激活码无效或已被使用')
+    }
+    if (redeemed.status === 'expired') {
+      throw new IdentityError('ACTIVATION_CODE_EXPIRED', '激活码已过期，请联系管理员重新签发')
+    }
+    return staffActivationCompleteResponseSchema.parse({
+      activated: true,
+      email: redeemed.email,
+      displayName: redeemed.displayName,
+      workspaceId: redeemed.workspaceId,
+      roles: redeemed.roles,
+    })
+  }
+
+  #loadWorkspaceOrganizationsAndLocations(repoCtx: {
+    readonly workspaceId: string
+    readonly epoch: string
+  }): {
+    readonly hospitalOrganizationId: string | null
+    readonly organizationsById: ReadonlyMap<string, StaffDepartmentOption>
+    readonly departments: readonly StaffDepartmentOption[]
+    readonly wardsById: ReadonlyMap<string, StaffWardOption>
+    readonly wards: readonly StaffWardOption[]
+    readonly locationsById: ReadonlyMap<string, { readonly id: string; readonly name: string }>
+    readonly workspaceLocationByOrgId: ReadonlyMap<string, { readonly id: string; readonly name: string }>
+  } {
+    const organizationsById = new Map<string, StaffDepartmentOption>()
+    let hospitalOrganizationId: string | null = null
+
+    for (const resource of this.#fhir.listActiveByType(repoCtx, 'Organization')) {
+      const record = resource as Record<string, unknown>
+      if (record.active === false) continue
+      const id = resource.id
+      const name = typeof record.name === 'string' && record.name.trim().length > 0
+        ? record.name.trim()
+        : id
+      const parentOrganizationId = extractOrganizationReferenceId(record.partOf)
+      const isHospitalRoot = parentOrganizationId === undefined
+      if (isHospitalRoot && hospitalOrganizationId === null) {
+        hospitalOrganizationId = id
+      }
+      organizationsById.set(id, {
+        id,
+        name,
+        isHospitalRoot,
+        ...(parentOrganizationId === undefined ? {} : { parentOrganizationId }),
+      })
+    }
+
+    const departments = [...organizationsById.values()].toSorted((left, right) => {
+      if (left.isHospitalRoot !== right.isHospitalRoot) return left.isHospitalRoot ? -1 : 1
+      return left.name.localeCompare(right.name, 'zh-CN') || left.id.localeCompare(right.id)
+    })
+
+    const wardsById = new Map<string, StaffWardOption>()
+    const locationsById = new Map<string, { readonly id: string; readonly name: string }>()
+    const workspaceLocationByOrgId = new Map<string, { readonly id: string; readonly name: string }>()
+
+    for (const resource of this.#fhir.listActiveByType(repoCtx, 'Location')) {
+      const record = resource as Record<string, unknown>
+      if (record.status === 'inactive') continue
+      const id = resource.id
+      const name = typeof record.name === 'string' && record.name.trim().length > 0
+        ? record.name.trim()
+        : id
+      locationsById.set(id, { id, name })
+
+      const physicalCodes = extractLocationPhysicalTypeCodes(record)
+      const managingOrgId = extractOrganizationReferenceId(record.managingOrganization) ?? null
+      if (physicalCodes.includes('wa')) {
+        const department = managingOrgId === null ? undefined : organizationsById.get(managingOrgId)
+        wardsById.set(id, {
+          id,
+          name,
+          departmentId: managingOrgId,
+          ...(department === undefined ? {} : { departmentName: department.name }),
+        })
+      } else if (!physicalCodes.includes('ro') && !physicalCodes.includes('bd') && managingOrgId !== null) {
+        if (!workspaceLocationByOrgId.has(managingOrgId)) {
+          workspaceLocationByOrgId.set(managingOrgId, { id, name })
+        }
+      }
+    }
+
+    const wards = [...wardsById.values()].toSorted((left, right) => (
+      left.name.localeCompare(right.name, 'zh-CN') || left.id.localeCompare(right.id)
+    ))
+
+    return {
+      hospitalOrganizationId,
+      organizationsById,
+      departments,
+      wardsById,
+      wards,
+      locationsById,
+      workspaceLocationByOrgId,
     }
   }
 

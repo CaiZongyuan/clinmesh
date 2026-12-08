@@ -1,4 +1,12 @@
 import type { SessionContext, WorldMode } from '@clinmesh/contracts/his'
+import type { ContractModuleId } from '@clinmesh/contracts/runtime-assembly'
+import type {
+  CreateStaffAccountInput,
+  CreateStaffAccountResponse,
+  StaffAccountListResponse,
+  StaffActivationCompleteInput,
+  StaffActivationCompleteResponse,
+} from '@clinmesh/contracts/staff-accounts'
 import type {
   AgentCapabilityGrantPurpose,
   agentCapabilityContextSchema,
@@ -105,6 +113,19 @@ export interface IdentityPort {
   seedSyntheticAccounts(input: SeedSyntheticAccountsInput): Promise<void>
   selectRole(headers: Headers, practitionerRoleId: string): Promise<ResolvedSessionContext>
   resolveSessionContext(headers: Headers): Promise<ResolvedSessionContext>
+  setBootedModules?(modules: readonly ContractModuleId[]): void
+  listStaffAccounts(headers: Headers): Promise<StaffAccountListResponse>
+  createStaffAccount(
+    headers: Headers,
+    input: CreateStaffAccountInput,
+    idempotencyKey: string,
+    actor?: ActorContext,
+  ): Promise<CreateStaffAccountResponse>
+  completeStaffActivation(
+    headers: Headers,
+    input: StaffActivationCompleteInput,
+  ): Promise<StaffActivationCompleteResponse>
+  hasActiveAdministrator(workspaceId: string): boolean
   listBootstrapAccounts?(): readonly {
     readonly roleCode: string
     readonly name: string

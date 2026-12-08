@@ -107,7 +107,7 @@ describe('同一次合成冠心病 PCI 的支付、待遇与 DRG 联合验收', 
     expect(mismatchedReservation.status).toBe(409)
     expect(apiErrorSchema.parse(await mismatchedReservation.json()).error.code).toBe('INPATIENT_RESERVATION_CONFLICT')
     expect((await s.read('inpatient-doctor', `${path}/clinical`, inpatientFullClinicalSchema)).charges).toEqual([])
-    expect((await s.read('inpatient-doctor', `${path}/drg/reservations`, inpatientMaterialReservationListSchema)).reservations).toEqual(stay.reservations)
+    expect((await s.read('inpatient-doctor', `${path}/material-reservations`, inpatientMaterialReservationListSchema)).reservations).toEqual(stay.reservations)
     const otherReady = (await s.read('inpatient-doctor', `${path}/surgeries`, inpatientSurgerySchema)).requests.find(item => item.id === otherPlan.id)!
     await parsePciResponse(inpatientSurgeryResponseSchema, await s.request('inpatient-doctor', `${path}/surgeries/cancel`, {
       requestId: otherPlan.id, expectedRequestVersion: otherReady.version, note: '取消未实施的合成冲突计划' }))
@@ -188,7 +188,7 @@ describe('同一次合成冠心病 PCI 的支付、待遇与 DRG 联合验收', 
     expect(clinical.charges.filter(charge => charge.kind === 'laboratory')).toHaveLength(9)
     expect(clinical.charges.filter(charge => charge.kind === 'surgery')).toHaveLength(2)
     expect(clinical.charges.filter(charge => charge.kind === 'service')).toHaveLength(2)
-    const replaced = await s.read('inpatient-doctor', `${path}/drg/reservations`, inpatientMaterialReservationListSchema)
+    const replaced = await s.read('inpatient-doctor', `${path}/material-reservations`, inpatientMaterialReservationListSchema)
     expect(replaced.reservations.every(item => item.status === 'replaced' && item.replacedByMaterialUseId !== undefined)).toBe(true)
     const actual = await parsePciResponse(inpatientDrgSimulationSchema, await s.request('inpatient-doctor', `${path}/drg/simulation`, {}))
     expect(actual.reserved.items).toEqual([])

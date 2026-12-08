@@ -21,6 +21,7 @@ export interface InpatientActivity {
   transfers?: z.infer<typeof inpatientTransfersSchema> | undefined
   record?: z.infer<typeof inpatientRecordSchema> | undefined
   virtualTime?: string | undefined
+  drgEnabled?: boolean | undefined
 }
 
 function recordSubmissionPending(record: z.infer<typeof inpatientRecordSchema> | undefined): boolean {
@@ -119,7 +120,7 @@ export function inpatientStageTabs(input: InpatientActivity, allowTransfers: boo
     if (doctor && input.admission.recordStatus === 'archived') return stage.value === 'record'
     if (stage.value === 'admission') return input.role !== 'medical-records'
     if (stage.value === 'record') return clinical || input.role === 'medical-records'
-    if (stage.value === 'drg') return doctor
+    if (stage.value === 'drg') return doctor && input.drgEnabled !== false
     if (stage.value === 'fees' || stage.value === 'discharge') return input.role === 'cashier' || clinical
     return clinical && (stage.value !== 'transfer' || allowTransfers)
   }).map(stage => {

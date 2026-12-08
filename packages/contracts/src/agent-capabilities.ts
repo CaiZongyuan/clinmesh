@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   hisOperationCatalog,
   isHisOperationEnabled,
+  isHumanOnlyNoAgentGrantOperation,
   type HisOperationDefinition,
 } from './his-operations.ts'
 import type { ContractModuleId, WorldMode } from './runtime-assembly.ts'
@@ -92,6 +93,15 @@ export const AGENT_HARD_BLACKLIST_RULES: readonly AgentBlacklistRule[] = [
     titleEn: 'Assistant session & provider key admin',
     reasonZh: '禁止助手自我修改模型配置、API Key 或跨会话读取其他接诊记录。',
     reasonEn: 'Prevents the assistant from altering provider keys, model config, or accessing other sessions.',
+  },
+  {
+    id: 'deny.human-only-governance',
+    surface: 'backend',
+    pattern: 'identity.staff-account.create | catalog.concept-mappings.{approve,reject,deprecate}',
+    titleZh: '纯人类限定账号签发与术语映射审核操作',
+    titleEn: 'Human-only staff provisioning & terminology review operations',
+    reasonZh: '创建职工账号（含一次性明文激活码）与院内术语映射批准/驳回/作废仅限人类管理员直接执行，禁止暴露给内置助手或任何外部 Agent Grant（含 sandbox evaluation），杜绝智能体审核与明文激活码写入对话存储或模型上下文。',
+    reasonEn: 'Staff account creation (issuing one-time plaintext activation codes) and hospital concept mapping approval/rejection/deprecation are restricted exclusively to human administrators and excluded from both built-in assistant tools and external Agent Grants.',
   },
   {
     id: 'deny.hidden-truth',
@@ -201,12 +211,14 @@ export const AGENT_ACTIVITY_EVENT_CATALOG: readonly AgentEventDefinition[] = [
 ]
 
 export function isHardBlacklistedHisOperation(op: Pick<HisOperationDefinition, 'id'>): boolean {
-  return op.id.startsWith('auth.') || op.id.startsWith('agent.')
+  return op.id.startsWith('auth.')
+    || op.id.startsWith('agent.')
+    || isHumanOnlyNoAgentGrantOperation(op.id)
 }
 
 /**
  * Optional code execution is strictly limited to non-blacklisted read-only catalog queries (`mode: 'query'`).
- * Drafts, previews, commands, and non-catalog write tools remain model-direct only.
+ * Drafts, previews, proposals (`mode: 'propose'`), commands, and non-catalog write tools remain model-direct only.
  */
 export function isHisOperationCallableFromCodeExecution(
   op: Pick<HisOperationDefinition, 'id' | 'mode' | 'risk'>,
@@ -246,8 +258,8 @@ const CODE_EXECUTION_ENABLED_COMPUTE_EVENT: AgentEventDefinition = {
   permission: 'allow',
   titleZh: '按需工具发现与只读代码执行',
   titleEn: 'Tool discovery & optional read-only code execution',
-  descriptionZh: '按需检索全量角色授权 HIS 操作、查阅临床 Playbook；已开启工作区可选只读代码执行，仅允许并行编排只读查询（mode: query），草稿、预检与高危写入均仅由模型直接调用。',
-  descriptionEn: 'Discover deferred role-authorized HIS operations and consult clinical playbooks; optional read-only code execution is enabled for parallel query (mode: query) orchestration only, while drafts, previews, and writes remain model-direct.',
+  descriptionZh: '按需检索全量角色授权 HIS 操作、查阅临床 Playbook；已开启工作区可选只读代码执行，仅允许并行编排只读查询（mode: query），草稿、预检、提议（mode: propose）与高危写入均仅由模型直接调用。',
+  descriptionEn: 'Discover deferred role-authorized HIS operations and consult clinical playbooks; optional read-only code execution is enabled for parallel query (mode: query) orchestration only, while drafts, previews, proposals (mode: propose), and writes remain model-direct.',
   visualMode: 'region-glow',
   tools: ['codemode', 'tool_search', 'read_clinical_playbook', 'list_agent_capabilities', 'macro_outpatient_write_preflight', 'macro_search_clinical_catalog'],
 }

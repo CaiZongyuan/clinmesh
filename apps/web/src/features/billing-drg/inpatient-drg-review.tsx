@@ -16,6 +16,11 @@ import { inpatientSurgerySchema } from '@clinmesh/contracts/inpatient-surgery'
 import { inpatientMaterialReservationListSchema } from '@clinmesh/contracts/inpatient-drg-simulation'
 import { postoperativeDispositionNote } from './inpatient-surgery-notes.ts'
 import { apiGet } from '../../shell/api-client.ts'
+import {
+  isModuleDisabledError,
+  pollUnlessModuleDisabled,
+  useModuleEnabled,
+} from '../../shell/module-availability.ts'
 import type { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 import { formatFen, formatShanghaiMinute } from '../../shell/workspace-format.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -29,8 +34,10 @@ type Props = { admission: InpatientAdmission; session: SessionContext; locale: W
   write: ReturnType<typeof useInpatientWriteIntent>; active?: boolean; compact?: boolean; showPrimaryAction?: boolean; requestId?: string | undefined; onOpenRecord?: ((target: DrgRecordTarget) => void) | undefined }
 
 /** 折叠保留处置稿；患者或行动上下文变化必须换编辑器实例。 */
-export function InpatientDrgReviewDisclosure(props: Props): React.JSX.Element {
+export function InpatientDrgReviewDisclosure(props: Props): React.JSX.Element | null {
+  const drgEnabled = useModuleEnabled('drg-cn', props.session)
   const [open, setOpen] = useState(false), [visited, setVisited] = useState(false)
+  if (!drgEnabled) return null
   const actor = props.session.actor
   const editorKey = JSON.stringify([props.session.user.id, actor.actorId, actor.workspaceId, actor.epoch, actor.scenarioRunId,
     actor.practitionerRoleId, actor.roleCode, actor.organizationId, actor.locationId, actor.practitionerId, props.admission.id])
@@ -43,24 +50,26 @@ export function InpatientDrgReviewDisclosure(props: Props): React.JSX.Element {
   </details>
 }
 
-export function InpatientDrgReviewPanel({ admission, session, locale, write, active = true, compact = false, showPrimaryAction = false, onOpenRecord, requestId }: Props): React.JSX.Element {
+export function InpatientDrgReviewPanel({ admission, session, locale, write, active = true, compact = false, showPrimaryAction = false, onOpenRecord, requestId }: Props): React.JSX.Element | null {
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
+  const drgEnabled = useModuleEnabled('drg-cn', session)
   const financial = session.actor.roleCode === 'cashier', [notes, setNotes] = useState<Record<string, string>>({}), [handoff, setHandoff] = useState('')
   const [historyOpen, setHistoryOpen] = useState(false), [sourceId, setSourceId] = useState<string | null>(null), [editingTodo, setEditingTodo] = useState<string | null>(null)
   useLayoutEffect(() => { if (!active) { setHistoryOpen(false); setSourceId(null); setEditingTodo(null) } }, [active])
-  const review = useQuery({ queryKey: ['inpatient', session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId, admission.id, 'drg-review'], enabled: active,
+  const reviewActive = active && drgEnabled
+  const review = useQuery({ queryKey: ['inpatient', session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId, admission.id, 'drg-review'], enabled: reviewActive,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/drg/review`, inpatientDrgReviewSchema, signal),
-    refetchInterval: active ? 3_000 : false, refetchIntervalInBackground: false, retry: false })
+    refetchInterval: pollUnlessModuleDisabled(reviewActive, 3_000), refetchIntervalInBackground: false, retry: false })
   const raw = review.error === null ? review.data : undefined
   const data = raw && requestId ? { ...raw, todos: raw.todos.filter(item => item.requestId === requestId), resolvedTodos: raw.resolvedTodos.filter(item => item.requestId === requestId),
     comparisons: raw.comparisons.filter(item => item.requestId === requestId), planBases: raw.planBases.filter(item => item.requestId === requestId) } : raw
   const openTodos = data?.todos.filter(todo => todo.status === 'pending' || todo.status === 'in-progress') ?? []
   const scope = ['inpatient', session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId, admission.id]
   const doctor = session.actor.roleCode === 'inpatient-doctor'
-  const surgeries = useQuery({ queryKey: [...scope, 'surgeries'], enabled: active && doctor, retry: false,
+  const surgeries = useQuery({ queryKey: [...scope, 'surgeries'], enabled: reviewActive && doctor, retry: false,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/surgeries`, inpatientSurgerySchema, signal) })
-  const reservations = useQuery({ queryKey: [...scope, 'drg-reservations'], enabled: active && doctor, retry: false,
-    queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/drg/reservations`, inpatientMaterialReservationListSchema, signal) })
+  const reservations = useQuery({ queryKey: [...scope, 'drg-reservations'], enabled: reviewActive && doctor, retry: false,
+    queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/material-reservations`, inpatientMaterialReservationListSchema, signal) })
   const noteFor = (todo: z.infer<typeof inpatientDrgReviewTodoSchema>, disposition: 'confirm' | 'follow-up' = 'confirm') => notes[todo.id]
     ?? (doctor && todo.status === 'in-progress' ? todo.reason : null)
     ?? (doctor ? postoperativeDispositionNote(todo, surgeries.data?.executions ?? [], reservations.data?.reservations ?? [], locale, disposition) : '')
@@ -105,6 +114,7 @@ export function InpatientDrgReviewPanel({ admission, session, locale, write, act
   }
   const compactClinical = compact && doctor
   const ownTodos = openTodos.filter(todo => todo.ownerRole === session.actor.roleCode)
+  if (!drgEnabled || isModuleDisabledError(review.error)) return null
   const canConfirmAll = doctor && !readonly && ownTodos.length > 0
   const modelStatus = data?.model ? data.model.current ? t('术后分析可查看', 'Postoperative analysis available')
     : data.model.status === 'unknown' ? t('AI请求结果未知，保留待核查，不自动重发。', 'AI outcome unknown; awaiting investigation without automatic resubmission.')

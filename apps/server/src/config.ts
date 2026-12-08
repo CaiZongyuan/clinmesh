@@ -5,6 +5,12 @@ import { z } from 'zod'
 import { modelUsagePolicyConfigSchema, type ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import { modelPricingConfigSchema, type ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import { sambertVoiceIdSchema, type SambertVoiceId } from '@clinmesh/contracts/voice'
+import {
+  RuntimeAssemblyStore,
+  WorldModeBootError,
+  type ModuleWorld,
+  type TelemetryLogLevel,
+} from './kernel/index.ts'
 import type { GuidelineDeploymentPolicy } from './modules/cds/index.ts'
 import type { ReferenceDatabaseVerifyMode } from './infrastructure/sqlite/reference-database.ts'
 import { isInMemorySqlitePath } from './infrastructure/sqlite/database.ts'
@@ -62,7 +68,8 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_GUIDELINE_NON_COMMERCIAL_USE: guidelineNonCommercialUseSchema,
   CLINMESH_GUIDELINE_DEPLOYMENT_POLICY: guidelineDeploymentPolicySchema,
   CLINMESH_GUIDELINE_LOCAL_EVALUATION: guidelineLocalEvaluationSchema,
-  CLINMESH_DEMO_PASSWORD: z.string().min(12),
+  CLINMESH_DEMO_PASSWORD: z.string().optional(),
+  CLINMESH_RUNTIME_ASSEMBLY_PATH: z.string().trim().min(1).optional(),
   CLINMESH_DRG_RULES_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_DRG_RULES_REVIEW_PATH: z.string().trim().min(1).optional(),
   CLINMESH_HOST: z.string().trim().min(1).default('127.0.0.1'),
@@ -73,6 +80,18 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_LOCAL_CLI_PROVIDERS: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
   CLINMESH_LLM_ALLOW_PRIVATE_HOSTS: z.string().trim().optional(),
   CLINMESH_ON_PREM_LLM_ENDPOINTS: z.string().trim().optional(),
+  CLINMESH_LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'silent']).default('info'),
+  CLINMESH_METRICS_ENABLED: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
+  CLINMESH_METRICS_HOST: z.string().trim().min(1).default('127.0.0.1'),
+  CLINMESH_METRICS_PORT: z.string()
+    .regex(/^\d+$/)
+    .default('9464')
+    .transform(Number)
+    .pipe(z.number().int().min(1).max(65_535)),
+  CLINMESH_OTEL_EXPORTER_OTLP_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  CLINMESH_OTEL_EXPORTER_OTLP_ENDPOINT: httpUrlSchema.optional(),
+  CLINMESH_OTEL_EXPORTER_OTLP_TIMEOUT_MS: boundedPositiveIntEnv(5_000, 100, 60_000),
+  CLINMESH_OTEL_SERVICE_NAME: z.string().trim().min(1).max(128).default('clinmesh-server'),
   CLINMESH_PORT: z.string()
     .regex(/^\d+$/)
     .default('51868')
@@ -174,6 +193,13 @@ const serverEnvironmentSchema = z.object({
       path: ['CLINMESH_AI_BASE_URL'],
     })
   }
+  if (environment.CLINMESH_METRICS_ENABLED && environment.CLINMESH_METRICS_PORT === environment.CLINMESH_PORT) {
+    context.addIssue({
+      code: 'custom',
+      message: 'CLINMESH_METRICS_PORT must differ from CLINMESH_PORT so /metrics stays isolated from the main business port',
+      path: ['CLINMESH_METRICS_PORT'],
+    })
+  }
 })
 
 export interface ServerConfig {
@@ -200,7 +226,8 @@ export interface ServerConfig {
   guidelineNonCommercialUse: boolean
   guidelineDeploymentPolicy: GuidelineDeploymentPolicy
   guidelineLocalEvaluation: boolean
-  demoPassword: string
+  demoPassword?: string
+  runtimeAssemblyPath?: string
   drgRulesDirectory?: string
   drgRulesReviewPath?: string
   hostname: string
@@ -211,10 +238,24 @@ export interface ServerConfig {
   localCliProvidersEnabled: boolean
   llmAllowPrivateHosts: string[]
   onPremLlmEndpoints: string[]
+  metrics: {
+    enabled: boolean
+    hostname: string
+    port: number
+  }
   port: number
   referenceDatabasePath?: string
   referenceReleaseId?: string
   referenceVerifyMode: ReferenceDatabaseVerifyMode
+  telemetry: {
+    logLevel: TelemetryLogLevel
+    otlp: {
+      enabled: boolean
+      endpoint?: string
+      timeoutMs: number
+    }
+    serviceName: string
+  }
   trustedOrigins: string[]
   voice?: {
     bailianToken?: string
@@ -293,6 +334,7 @@ export function readServerEnvironment(
     'CLINMESH_PATHOLOGY_ASSET_DIRECTORY',
     'CLINMESH_PATHOLOGY_CATALOG_DIRECTORY',
     'CLINMESH_REFERENCE_DATABASE_PATH',
+    'CLINMESH_RUNTIME_ASSEMBLY_PATH',
     'CLINMESH_VOICE_ENV_FILE',
     'CLINMESH_WEB_ROOT',
   ] as const) {
@@ -305,11 +347,45 @@ export function readServerEnvironment(
   return fromFile
 }
 
+function resolveConfiguredWorldMode(
+  parsed: z.infer<typeof serverEnvironmentSchema>,
+  startDirectory: string,
+  explicitWorldMode: ModuleWorld | undefined,
+): ModuleWorld {
+  if (explicitWorldMode !== undefined) return explicitWorldMode
+  const assemblyPath = parsed.CLINMESH_RUNTIME_ASSEMBLY_PATH !== undefined
+    ? resolve(startDirectory, parsed.CLINMESH_RUNTIME_ASSEMBLY_PATH)
+    : join(dirname(resolve(startDirectory, parsed.CLINMESH_DATABASE_PATH)), 'runtime-assembly.json')
+  if (!existsSync(assemblyPath)) return 'sandbox'
+  const profile = new RuntimeAssemblyStore({ filePath: assemblyPath }).read()
+  return profile?.worldMode ?? 'sandbox'
+}
+
 export function readServerConfig(
   environment: NodeJS.ProcessEnv,
   startDirectory: string = process.cwd(),
+  options: { readonly worldMode?: ModuleWorld } = {},
 ): ServerConfig {
   const parsed = serverEnvironmentSchema.parse(environment)
+  const worldMode = resolveConfiguredWorldMode(parsed, startDirectory, options.worldMode)
+  let demoPassword: string | undefined
+  if (worldMode === 'live') {
+    if (
+      Object.prototype.hasOwnProperty.call(environment, 'CLINMESH_DEMO_PASSWORD')
+      && environment.CLINMESH_DEMO_PASSWORD !== undefined
+    ) {
+      throw new WorldModeBootError(
+        'LIVE_DEMO_PASSWORD_FORBIDDEN',
+        '真实世界（live）禁止配置 CLINMESH_DEMO_PASSWORD 环境变量',
+        {
+          configuredWorldMode: 'live',
+          databaseWorldModes: [],
+        },
+      )
+    }
+  } else {
+    demoPassword = z.string().min(12).parse(parsed.CLINMESH_DEMO_PASSWORD)
+  }
   const referenceReleaseId = parsed.CLINMESH_REFERENCE_RELEASE_ID
     ?? findWorkspaceLockedReferenceReleaseId(startDirectory)
   const authBaseUrl = parsed.CLINMESH_PUBLIC_ORIGIN
@@ -375,7 +451,10 @@ export function readServerConfig(
     guidelineNonCommercialUse: parsed.CLINMESH_GUIDELINE_NON_COMMERCIAL_USE,
     guidelineDeploymentPolicy: parsed.CLINMESH_GUIDELINE_DEPLOYMENT_POLICY,
     guidelineLocalEvaluation: parsed.CLINMESH_GUIDELINE_LOCAL_EVALUATION,
-    demoPassword: parsed.CLINMESH_DEMO_PASSWORD,
+    ...(demoPassword === undefined ? {} : { demoPassword }),
+    ...(parsed.CLINMESH_RUNTIME_ASSEMBLY_PATH === undefined ? {} : {
+      runtimeAssemblyPath: parsed.CLINMESH_RUNTIME_ASSEMBLY_PATH,
+    }),
     ...(parsed.CLINMESH_DRG_RULES_DIRECTORY === undefined ? {} : {
       drgRulesDirectory: parsed.CLINMESH_DRG_RULES_DIRECTORY,
       drgRulesReviewPath: parsed.CLINMESH_DRG_RULES_REVIEW_PATH!,
@@ -388,12 +467,28 @@ export function readServerConfig(
     localCliProvidersEnabled: parsed.CLINMESH_LOCAL_CLI_PROVIDERS,
     llmAllowPrivateHosts: parseAllowPrivateHostsEnv(parsed.CLINMESH_LLM_ALLOW_PRIVATE_HOSTS),
     onPremLlmEndpoints: parseOnPremLlmEndpointsEnv(parsed.CLINMESH_ON_PREM_LLM_ENDPOINTS),
+    metrics: {
+      enabled: parsed.CLINMESH_METRICS_ENABLED,
+      hostname: parsed.CLINMESH_METRICS_HOST,
+      port: parsed.CLINMESH_METRICS_PORT,
+    },
     port: parsed.CLINMESH_PORT,
     ...(parsed.CLINMESH_REFERENCE_DATABASE_PATH === undefined
       ? {}
       : { referenceDatabasePath: parsed.CLINMESH_REFERENCE_DATABASE_PATH }),
     ...(referenceReleaseId === undefined ? {} : { referenceReleaseId }),
     referenceVerifyMode: parsed.CLINMESH_REFERENCE_VERIFY_MODE,
+    telemetry: {
+      logLevel: parsed.CLINMESH_LOG_LEVEL,
+      otlp: {
+        enabled: parsed.CLINMESH_OTEL_EXPORTER_OTLP_ENABLED,
+        ...(parsed.CLINMESH_OTEL_EXPORTER_OTLP_ENDPOINT === undefined
+          ? {}
+          : { endpoint: parsed.CLINMESH_OTEL_EXPORTER_OTLP_ENDPOINT }),
+        timeoutMs: parsed.CLINMESH_OTEL_EXPORTER_OTLP_TIMEOUT_MS,
+      },
+      serviceName: parsed.CLINMESH_OTEL_SERVICE_NAME,
+    },
     trustedOrigins,
     ...(hasVoiceConfig
       ? {

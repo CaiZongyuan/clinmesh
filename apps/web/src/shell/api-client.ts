@@ -148,6 +148,12 @@ import {
 } from '@clinmesh/contracts/reference-data'
 import { z } from 'zod'
 import { buildLlmRequestHeaders } from './llm-settings-storage.ts'
+import {
+  isModuleDisabledError,
+  markModuleDisabledFromError,
+  sessionQueryKey,
+  syncSessionEnabledModules,
+} from './module-availability.ts'
 import { runSignOutCleanups } from './sign-out-cleanup.ts'
 import {
   confirmDoctorPreparationRequestSchema,
@@ -155,9 +161,19 @@ import {
   type DoctorPreparationSelection,
   type DoctorRecommendationKind,
 } from '@clinmesh/contracts/doctor-recommendations'
+import {
+  createStaffAccountResponseSchema,
+  staffAccountListResponseSchema,
+  staffActivationCompleteResponseSchema,
+  type CreateStaffAccountInput,
+  type StaffAccountListResponse,
+  type StaffActivationCompleteInput,
+  type StaffActivationCompleteResponse,
+} from '@clinmesh/contracts/staff-accounts'
 
-export const sessionQueryKey = ['session-context'] as const
+export { sessionQueryKey }
 export const workspaceClockQueryKey = ['workspace', 'clock'] as const
+export const staffAccountsQueryKey = ['identity', 'staff-accounts'] as const
 
 let configuredApiBasePath = ''
 let authenticationRevision = 0
@@ -265,6 +281,9 @@ async function requestApi<Result>(
       throw new ApiClientError(0, 'REQUEST_CANCELLED', 'The ClinMesh request was cancelled')
     }
     if (error instanceof ApiClientError) {
+      if (isModuleDisabledError(error)) {
+        markModuleDisabledFromError(error, path)
+      }
       if (error.status === 401 && requestAuthenticationRevision === authenticationRevision && path.startsWith('/api/')
         && path !== '/api/auth/context' && path !== '/api/auth/sign-in/email') {
         notifyAuthenticationFailure?.(error)
@@ -379,8 +398,10 @@ export async function apiMutation<Schema extends z.ZodType>(
   }, response => parseResponse(response, schema))
 }
 
-export function getSession(signal?: AbortSignal): Promise<SessionContext> {
-  return apiGet('/api/auth/context', sessionContextSchema, signal)
+export async function getSession(signal?: AbortSignal): Promise<SessionContext> {
+  const session = await apiGet('/api/auth/context', sessionContextSchema, signal)
+  syncSessionEnabledModules(session.enabledModules)
+  return session
 }
 
 export async function signIn(email: string, password: string): Promise<void> {
@@ -396,12 +417,14 @@ export async function signOut(): Promise<void> {
   runSignOutCleanups()
 }
 
-export function selectRole(practitionerRoleId: string): Promise<SessionContext> {
-  return apiMutation(
+export async function selectRole(practitionerRoleId: string): Promise<SessionContext> {
+  const session = await apiMutation(
     '/api/auth/role',
     sessionContextSchema,
     { practitionerRoleId },
   )
+  syncSessionEnabledModules(session.enabledModules)
+  return session
 }
 
 let administratorRoleQueue: Promise<void> = Promise.resolve()
@@ -2187,4 +2210,30 @@ export const runtimeBootedModulesQueryKey = ['runtime-booted-modules'] as const
 export async function getRuntimeBootedModules(signal?: AbortSignal): Promise<readonly string[]> {
   const payload = await apiGet('/api/his/v1/operations', runtimeOperationsSummarySchema, signal)
   return payload.bootedModules
+}
+
+export function listStaffAccounts(signal?: AbortSignal): Promise<StaffAccountListResponse> {
+  return apiGet('/api/his/v1/identity/staff-accounts', staffAccountListResponseSchema, signal)
+}
+
+export function createStaffAccount(
+  input: CreateStaffAccountInput,
+  idempotencyKey: string,
+) {
+  return apiMutation(
+    '/api/his/v1/identity/staff-accounts',
+    createStaffAccountResponseSchema,
+    { input },
+    { idempotencyKey },
+  )
+}
+
+export function completeStaffActivation(
+  input: StaffActivationCompleteInput,
+): Promise<StaffActivationCompleteResponse> {
+  return apiMutation(
+    '/api/auth/staff-activation/complete',
+    staffActivationCompleteResponseSchema,
+    input,
+  )
 }

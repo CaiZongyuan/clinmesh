@@ -180,7 +180,8 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
       if (context.unitOfWork === undefined) {
         throw new Error('diagnostics module self-assembly requires kernel unitOfWork')
       }
-      const { businessClock, commands, database, fhir } = context.unitOfWork
+      const { businessClock, commands, database, fhir: rootFhir } = context.unitOfWork
+      const fhir = rootFhir.forModule('diagnostics')
       const workspaces = options.workspaceRepo ?? context.unitOfWork.workspaces ?? new WorkspaceRepository(database)
       const repository = new DiagnosticsRepository(database)
 
@@ -311,16 +312,16 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
         readFirstVisitDraftVersion(actor, caseId) {
           return outpatientPeer?.readFirstVisitDraftVersion(actor, caseId)
         },
-        markOutpatientCaseAwaitingLabPayment(actor, caseId, serviceRequestId, now) {
-          requireOutpatientPeer('markOutpatientCaseAwaitingLabPayment')
-            .markOutpatientCaseAwaitingLabPayment(actor, caseId, serviceRequestId, now)
+        markOutpatientCaseAwaitingLabPayment(actor, input) {
+          return requireOutpatientPeer('markOutpatientCaseAwaitingLabPayment')
+            .markOutpatientCaseAwaitingLabPayment(actor, input)
         },
         readOutpatientCaseForLegacyLis(actor, caseId) {
           return outpatientPeer?.readOutpatientCaseForLegacyLis(actor, caseId)
         },
-        markOutpatientCaseAwaitingRevisit(actor, caseId, diagnosticReportId, revisitTaskId, now) {
-          requireOutpatientPeer('markOutpatientCaseAwaitingRevisit')
-            .markOutpatientCaseAwaitingRevisit(actor, caseId, diagnosticReportId, revisitTaskId, now)
+        markOutpatientCaseAwaitingRevisit(actor, input) {
+          return requireOutpatientPeer('markOutpatientCaseAwaitingRevisit')
+            .markOutpatientCaseAwaitingRevisit(actor, input)
         },
         readLegacyCompletedCaseLaboratoryRefs(actor, caseId) {
           return outpatientPeer?.readLegacyCompletedCaseLaboratoryRefs(actor, caseId)

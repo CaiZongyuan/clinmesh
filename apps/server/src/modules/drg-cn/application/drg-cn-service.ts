@@ -160,22 +160,6 @@ export class DrgCnService implements DrgCnPort {
     return this.drg.paymentReference(result)
   }
 
-  readReservations(context: ActorContext, admissionId: string) {
-    return this.drg.readReservations(context, admissionId)
-  }
-
-  createReservation(context: ActorContext, raw: unknown, idempotencyKey: string) {
-    return this.drg.createReservation(context, raw, idempotencyKey)
-  }
-
-  batchReservations(context: ActorContext, raw: unknown, idempotencyKey: string) {
-    return this.drg.batchReservations(context, raw, idempotencyKey)
-  }
-
-  releaseReservation(context: ActorContext, raw: unknown, idempotencyKey: string) {
-    return this.drg.releaseReservation(context, raw, idempotencyKey)
-  }
-
   readPayerReviewPreview(context: ActorContext, admissionId: string) {
     return this.drg.readPayerReviewPreview(context, admissionId)
   }

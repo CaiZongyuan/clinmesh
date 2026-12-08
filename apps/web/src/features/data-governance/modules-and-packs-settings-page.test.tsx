@@ -689,4 +689,47 @@ describe('ModulesAndPacksSettingsPage', () => {
     expect(screen.getByText(/clinmesh data pack import/)).toBeTruthy()
     await user.unhover(disabledApplyHelp)
   })
+
+  it('hides the Apply & Start New Epoch control completely in live world mode and renders single persistent Epoch copy in callout and rollback dialog', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, 'http://localhost')
+      if (url.pathname === '/api/assembly/v1/profile') {
+        const base = buildAssemblyProfile()
+        return Response.json({
+          ...base,
+          desiredProfile: {
+            ...base.desiredProfile,
+            worldMode: 'live',
+            capabilityScope: 'specialist-lite',
+          },
+        })
+      }
+      if (url.pathname === '/api/data/v1/packs') return Response.json(SAMPLE_PACKS)
+      if (url.pathname === '/api/data/v1/catalog/assets') return Response.json({ items: SAMPLE_ASSETS, total: SAMPLE_ASSETS.length })
+      throw new Error(`Unexpected request: ${url.pathname}`)
+    }))
+
+    const user = userEvent.setup()
+    renderPage({
+      session: {
+        ...makeSession('administrator'),
+        worldMode: 'live',
+      },
+    })
+
+    const packRow = await screen.findByTestId('pack-entry-cn-renhe-general-2026-12-01.r1')
+    expect(within(packRow).queryByRole('button', { name: /开启新 Epoch/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /开启新 Epoch/ })).toBeNull()
+    expect(screen.queryByText('应用并开启新 Epoch')).toBeNull()
+
+    const callout = screen.getByTestId('epoch-immutability-callout')
+    expect(callout.textContent).toContain('单一常驻 Epoch')
+    expect(callout.textContent).not.toContain('应用并开启新 Epoch')
+
+    // Opening rollback modal in live mode uses single persistent Epoch copy rather than "下一次新 Epoch"
+    await user.click(within(packRow).getByRole('button', { name: '回滚 cn-renhe-general 至上一版本' }))
+    const rollbackDialog = await screen.findByRole('alertdialog')
+    expect(rollbackDialog.textContent).toContain('单一常驻 Epoch')
+    expect(rollbackDialog.textContent).not.toContain('下一次新 Epoch')
+  })
 })

@@ -57,6 +57,7 @@ import {
   type FhirRepository,
   type RepositoryContext,
 } from '../../../kernel/index.ts'
+import type { ConceptMappingPort } from '../../hospital-catalog/index.ts'
 import { DiseasePackRuntimeError } from '../domain/errors.ts'
 import {
   ClinicalEvidenceRepository,
@@ -69,6 +70,7 @@ import type {
   OutpatientSubjectResolverPort,
 } from '../ports.ts'
 import type { ClinicalFactLedgerService } from './clinical-fact-ledger-service.ts'
+import { mergePersistedHospitalConceptMappings } from './hospital-concept-mapping-merge.ts'
 
 export { DiseasePackRuntimeError }
 
@@ -480,6 +482,7 @@ export interface DiseasePackRuntimeReadPort {
 
 export interface DiseasePackRuntimeServiceOptions {
   commands: CommandExecutor
+  conceptMappings?: Pick<ConceptMappingPort, 'listConceptMappingsForVocabulary'>
   database: ClinMeshDatabase
   factLedger: ClinicalFactLedgerService
   fhir: FhirRepository
@@ -494,6 +497,7 @@ export class DiseasePackRuntimeService {
   readonly registry: DiseasePackRegistry
   readonly #auditQuery: AuditQuery
   readonly #commands: CommandExecutor
+  readonly #conceptMappings: Pick<ConceptMappingPort, 'listConceptMappingsForVocabulary'> | undefined
   readonly #evidence: ClinicalEvidenceRepository
   readonly #factLedger: ClinicalFactLedgerService
   readonly #fhir: FhirRepository
@@ -505,6 +509,7 @@ export class DiseasePackRuntimeService {
   constructor(options: DiseasePackRuntimeServiceOptions) {
     this.#auditQuery = new AuditQuery(options.database)
     this.#commands = options.commands
+    this.#conceptMappings = options.conceptMappings
     this.#evidence = new ClinicalEvidenceRepository(options.database)
     this.#factLedger = options.factLedger
     this.#fhir = options.fhir
@@ -642,7 +647,7 @@ export class DiseasePackRuntimeService {
         { id: caseId, kind: 'outpatient', patientId: caseRow.patient_id },
         { asOf, includeSuperseded: false },
       )
-      const vocabulary = this.#resolvePackVocabulary(effective)
+      const vocabulary = this.#resolvePackVocabulary(effective, context)
       const readiness = diseasePackTaskReadinessResultSchema.parse(
         evaluateTaskReadiness(effective, taskId, ledger, { asOf, vocabulary }),
       )
@@ -672,7 +677,7 @@ export class DiseasePackRuntimeService {
         { id: admissionId, kind: 'inpatient', patientId: binding.patientId },
         { asOf, includeSuperseded: false },
       )
-      const vocabulary = this.#resolvePackVocabulary(effective)
+      const vocabulary = this.#resolvePackVocabulary(effective, context)
       const readiness = diseasePackTaskReadinessResultSchema.parse(
         evaluateTaskReadiness(effective, taskId, ledger, { asOf, vocabulary }),
       )
@@ -702,7 +707,7 @@ export class DiseasePackRuntimeService {
         { id: caseId, kind: 'outpatient', patientId: caseRow.patient_id },
         { asOf, includeSuperseded: false },
       )
-      const response = this.#buildTaskFactsResponse(effective, taskId, ledger, asOf)
+      const response = this.#buildTaskFactsResponse(context, effective, taskId, ledger, asOf)
       this.#commands.auditRead(context, 'doctor.case.disease-pack-task-facts.read', auditInput, 'success')
       return response
     } catch (error) {
@@ -729,7 +734,7 @@ export class DiseasePackRuntimeService {
         { id: admissionId, kind: 'inpatient', patientId: binding.patientId },
         { asOf, includeSuperseded: false },
       )
-      const response = this.#buildTaskFactsResponse(effective, taskId, ledger, asOf)
+      const response = this.#buildTaskFactsResponse(context, effective, taskId, ledger, asOf)
       inpatient.commands.auditRead(context, 'inpatient.disease-pack-task-facts.read', auditInput, 'success')
       return response
     } catch (error) {
@@ -765,7 +770,7 @@ export class DiseasePackRuntimeService {
     }
 
     const effective = this.registry.getEffective(input.packId)
-    const vocabulary = this.#resolvePackVocabulary(effective)
+    const vocabulary = this.#resolvePackVocabulary(effective, input.context)
     const subject = { id: input.subjectId, kind: input.subjectKind, patientId }
     const ledger = this.#factLedger.buildInternalLedger(input.context, subject, { asOf, includeSuperseded: false })
     const encounterMap = this.#resolveEncounterMap(input.context, patientId)
@@ -874,7 +879,7 @@ export class DiseasePackRuntimeService {
     const activeEntries: EffectiveDiseasePack[] = []
     for (const effective of effectiveList) {
       const override = this.#loadOverride(input.context, input.subjectKind, input.subjectId, effective.pack.manifest.id, asOf)
-      const vocabulary = this.#resolvePackVocabulary(effective)
+      const vocabulary = this.#resolvePackVocabulary(effective, input.context)
       const activation = this.#resolveActivationWithExit(
         input.context,
         subject,
@@ -978,7 +983,7 @@ export class DiseasePackRuntimeService {
 
     for (const effective of effectiveList) {
       const override = this.#loadOverride(input.context, input.subjectKind, input.subjectId, effective.pack.manifest.id, asOf)
-      const vocabulary = this.#resolvePackVocabulary(effective)
+      const vocabulary = this.#resolvePackVocabulary(effective, input.context)
       const activation = this.#resolveActivationWithExit(
         input.context,
         subject,
@@ -1091,7 +1096,7 @@ export class DiseasePackRuntimeService {
       const taskIds = matchingTaskIdsByPack.get(entry.pack.manifest.id)
       if (!taskIds) continue
       const override = this.#loadOverride(context, 'inpatient', admissionId, entry.pack.manifest.id, asOf)
-      const vocabulary = this.#resolvePackVocabulary(entry)
+      const vocabulary = this.#resolvePackVocabulary(entry, context)
       const activation = evaluatePackActivation(entry, ledger, {
         asOf,
         encounterIdByRecordId: encounterMap,
@@ -1118,18 +1123,44 @@ export class DiseasePackRuntimeService {
     }
   }
 
-  #resolvePackVocabulary(effective: EffectiveDiseasePack): ConceptVocabulary {
-    return this.registry.resolvePackVocabulary(effective)
+  resolvePackVocabularyForContext(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    effective: EffectiveDiseasePack,
+  ): ConceptVocabulary {
+    const base = this.registry.resolvePackVocabulary(effective)
+    const merged = mergePersistedHospitalConceptMappings({
+      baseHospitalLayer: effective.hospitalOverlay?.conceptVocabulary,
+      conceptMappings: this.#conceptMappings,
+      context,
+      knownNodeCodes: new Set(base.nodes.map(node => node.code)),
+    })
+    if (!merged.changed || merged.hospitalLayer === undefined) {
+      return base
+    }
+    return resolveEffectiveConceptVocabulary({
+      hospitalLayer: merged.hospitalLayer,
+      ...(effective.pack.conceptVocabulary === undefined ? {} : { packLayer: effective.pack.conceptVocabulary }),
+    })
+  }
+
+  #resolvePackVocabulary(
+    effective: EffectiveDiseasePack,
+    context?: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+  ): ConceptVocabulary {
+    return context === undefined
+      ? this.registry.resolvePackVocabulary(effective)
+      : this.resolvePackVocabularyForContext(context, effective)
   }
 
   #buildTaskFactsResponse(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     effective: EffectiveDiseasePack,
     taskId: string,
     ledger: ClinicalFactLedger,
     asOf: string,
   ): DiseasePackTaskFactsResponse {
     try {
-      const vocabulary = this.#resolvePackVocabulary(effective)
+      const vocabulary = this.#resolvePackVocabulary(effective, context)
       const readiness = evaluateTaskReadiness(effective, taskId, ledger, { asOf, vocabulary })
       const scopedLedger = filterLedgerForTaskView(effective, taskId, ledger)
       const declaredItemCodes = collectDeclaredTaskItemCodes(effective, taskId)
@@ -1454,7 +1485,7 @@ export class DiseasePackRuntimeService {
     override: DiseasePackOverrideRow | undefined,
     asOf: string,
   ): DiseasePackRuntimeEntry {
-    const vocabulary = this.#resolvePackVocabulary(effective)
+    const vocabulary = this.#resolvePackVocabulary(effective, context)
     const evalOptions = {
       asOf,
       encounterIdByRecordId: encounterMap,

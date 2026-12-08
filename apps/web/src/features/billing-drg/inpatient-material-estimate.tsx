@@ -17,6 +17,7 @@ import { Field, FieldGroup, FieldLabel, FieldLegend, FieldSet } from '@clinmesh/
 import { Input } from '@clinmesh/ui/components/input'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { apiGet } from '../../shell/api-client.ts'
+import { pollUnlessModuleDisabled } from '../../shell/module-availability.ts'
 import { inpatientScopeKey } from '../../shell/inpatient-scope.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import { formatFen } from '../../shell/workspace-format.ts'
@@ -65,19 +66,20 @@ export function InpatientMaterialEstimates({ admission, session, locale, write, 
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const isCurrent = () => alive.current && active && latestContext.current.version === contextVersion
+  const pollActive = active && admission.status === 'admitted' && admission.recordStatus !== 'archived'
   const query = useQuery({ queryKey: [...scope, 'material-estimates'], retry: false, enabled: active,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/material-estimates`, inpatientMaterialEstimatesSchema, signal),
-    refetchInterval: active && admission.status === 'admitted' && admission.recordStatus !== 'archived' ? 3_000 : false, refetchIntervalInBackground: false })
+    refetchInterval: pollUnlessModuleDisabled(pollActive, 3_000), refetchIntervalInBackground: false })
   const reservations = useQuery({ queryKey: [...scope, 'drg-reservations'], retry: false, enabled: active,
-    queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/drg/reservations`, inpatientMaterialReservationListSchema, signal) })
+    queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/material-reservations`, inpatientMaterialReservationListSchema, signal) })
   const hasPciPlan = requests?.some(request => pciSelectionProcedureCodes.includes(request.plannedProcedure.coding.code)
     || (request.status === 'standby-pci' && request.adHocPci?.status === 'converted' && pciSelectionProcedureCodes.includes(request.adHocPci.procedure.coding.code))) ?? false
   const selection = useQuery({ queryKey: [...scope, 'pci-selection'], retry: false, enabled: active && hasPciPlan,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/pci-selection`, inpatientPciSelectionSchema, signal),
-    refetchInterval: active && admission.status === 'admitted' && admission.recordStatus !== 'archived' ? 3_000 : false, refetchIntervalInBackground: false })
+    refetchInterval: pollUnlessModuleDisabled(pollActive, 3_000), refetchIntervalInBackground: false })
   const reports = useQuery({ queryKey: [...scope, 'angiography-reports'], retry: false, enabled: active && hasPciPlan,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/angiography-reports`, inpatientAngiographyReportsSchema, signal),
-    refetchInterval: active && admission.status === 'admitted' && admission.recordStatus !== 'archived' ? 3_000 : false, refetchIntervalInBackground: false })
+    refetchInterval: pollUnlessModuleDisabled(pollActive, 3_000), refetchIntervalInBackground: false })
   const editable = active && session.actor.roleCode === 'inpatient-doctor' && admission.status === 'admitted' && admission.recordStatus !== 'archived'
   const command = write.pending?.command ?? write.mutation.variables
   const error = query.error ?? reservations.error ?? selection.error ?? reports.error ?? ((command?.operation.startsWith('inpatient.material-estimate.') || command?.operation === 'inpatient.pci-selection.save')

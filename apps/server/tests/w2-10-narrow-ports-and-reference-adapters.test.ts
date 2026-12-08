@@ -51,6 +51,8 @@ import {
   createUnconnectedPaymentGatePolicyProvider,
   createUnconnectedServiceRequestFeedProvider,
   createUnconnectedStaffIdentityProvider,
+  getUnderlyingCapabilityPort,
+  isCapabilityPortInstrumented,
   type PortToken,
 } from '../src/kernel/index.ts'
 import {
@@ -1669,17 +1671,23 @@ describe('W2-10: 11 narrow capability ports, built-in providers, and programmabl
     })
     cleanups.push(() => sliceExt.close())
 
-    expect(sliceExt.resolvePort(STAFF_IDENTITY_PORT)).toBe(suite.staffIdentity)
-    expect(sliceExt.resolvePort(PATIENT_ENCOUNTER_FEED_PORT)).toBe(suite.patientEncounterFeed)
-    expect(sliceExt.resolvePort(SERVICE_REQUEST_FEED_PORT)).toBe(suite.serviceRequestFeed)
-    expect(sliceExt.resolvePort(DIAGNOSTIC_REPORT_FEED_PORT)).toBe(suite.diagnosticReportFeed)
-    expect(sliceExt.resolvePort(CRITICAL_ALERT_STATUS_PORT)).toBe(suite.criticalAlertStatus)
-    expect(sliceExt.resolvePort(MEDICATION_LIST_PORT)).toBe(suite.medicationList)
-    expect(sliceExt.resolvePort(PAYMENT_GATE_POLICY_PORT)).toBe(suite.paymentGatePolicy)
-    expect(sliceExt.resolvePort(CHARGE_CAPTURE_PORT)).toBe(suite.chargeCapture)
-    expect(sliceExt.resolvePort(EXTERNAL_CLINICAL_WRITE_PORT)).toBe(suite.externalClinicalWrite)
-    expect(sliceExt.resolvePort(EXTERNAL_EVIDENCE_SOURCE_PORT)).toBe(suite.externalEvidenceSource)
-    expect(sliceExt.resolvePort(PATIENT_CHANNEL_PORT)).toBe(suite.patientChannel)
+    for (const [token, expectedAdapter] of [
+      [STAFF_IDENTITY_PORT, suite.staffIdentity],
+      [PATIENT_ENCOUNTER_FEED_PORT, suite.patientEncounterFeed],
+      [SERVICE_REQUEST_FEED_PORT, suite.serviceRequestFeed],
+      [DIAGNOSTIC_REPORT_FEED_PORT, suite.diagnosticReportFeed],
+      [CRITICAL_ALERT_STATUS_PORT, suite.criticalAlertStatus],
+      [MEDICATION_LIST_PORT, suite.medicationList],
+      [PAYMENT_GATE_POLICY_PORT, suite.paymentGatePolicy],
+      [CHARGE_CAPTURE_PORT, suite.chargeCapture],
+      [EXTERNAL_CLINICAL_WRITE_PORT, suite.externalClinicalWrite],
+      [EXTERNAL_EVIDENCE_SOURCE_PORT, suite.externalEvidenceSource],
+      [PATIENT_CHANNEL_PORT, suite.patientChannel],
+    ] as const) {
+      const resolved = sliceExt.resolvePort(token as PortToken<object>)
+      expect(isCapabilityPortInstrumented(resolved), token.id).toBe(true)
+      expect(getUnderlyingCapabilityPort(resolved), token.id).toBe(expectedAdapter)
+    }
 
     const injectedMeds = await sliceExt.resolvePort(MEDICATION_LIST_PORT).queryActiveMedications({
       workspaceId: 'workspace-demo',

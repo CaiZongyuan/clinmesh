@@ -53,6 +53,7 @@ import {
 import {
   DeploymentPolicyError,
   type ActorContext,
+  type ClinMeshTelemetry,
   type DeploymentPolicyGuard,
   type ServerCredentialStorePort,
 } from '../../kernel/index.ts'
@@ -641,6 +642,7 @@ export class ClinMeshProviderRegistry {
   readonly #modelUsage: ModelUsageMeterPort | undefined
   readonly #deploymentPolicy: DeploymentPolicyGuard | undefined
   readonly #credentials: ServerCredentialStorePort | undefined
+  readonly #telemetry: ClinMeshTelemetry | undefined
   readonly #ephemeralBindingTtlMs: number
   readonly #ephemeralBySession = new Map<string, EphemeralTurnBinding[]>()
   readonly #selectedTokenBySession = new Map<string, string | null>()
@@ -663,6 +665,7 @@ export class ClinMeshProviderRegistry {
     modelUsage?: ModelUsageMeterPort
     deploymentPolicy?: DeploymentPolicyGuard
     credentials?: ServerCredentialStorePort
+    telemetry?: ClinMeshTelemetry
     mockTokensPerSecond?: number
     mockResponder?: CustomMockResponder
     localProviders?: LocalCliProviderDiscoveryOptions
@@ -674,6 +677,7 @@ export class ClinMeshProviderRegistry {
     this.#modelUsage = options.modelUsage
     this.#deploymentPolicy = options.deploymentPolicy
     this.#credentials = options.credentials
+    this.#telemetry = options.telemetry
     this.#customMockResponder = options.mockResponder
     this.#localProviders = new LocalCliProviderStore(options.localProviders ?? { enabled: false })
     this.#ssrfGuard = createByokSsrfGuard({
@@ -2203,6 +2207,10 @@ export class ClinMeshProviderRegistry {
         input.openUpstream(input.options?.signal),
         input.secrets,
         sessionId,
+        {
+          provider: input.providerLabel,
+          requestModel: input.model.id,
+        },
       )
     }
 
@@ -2252,13 +2260,36 @@ export class ClinMeshProviderRegistry {
     }
 
     const modelUsage = this.#modelUsage
+    const inferenceSpan = this.#telemetry?.startAgentInferenceSpan({
+      provider: input.providerLabel,
+      requestModel: input.model.id,
+      ...(usageBinding.context.taskId === undefined ? {} : { sessionId: usageBinding.context.taskId }),
+      modelUsageAttemptId: attemptId,
+      workspaceId: usageBinding.context.workspaceId,
+      epoch: usageBinding.context.epoch,
+    })
     const stream = createAssistantMessageEventStream()
     const startedAt = Date.now()
     let recordedTtft = false
+    let recordedTtftMs: number | undefined
     let settled = false
-    const settleOnce = (outcome: ModelUsageOutcome): void => {
+    const settleOnce = (
+      outcome: ModelUsageOutcome,
+      spanMeta: { readonly finishReason?: string | undefined; readonly error?: unknown } = {},
+    ): void => {
       if (settled) return
       settled = true
+      const inputTokens = outcome.usage.inputTokens ?? undefined
+      const outputTokens = outcome.usage.outputTokens ?? undefined
+      inferenceSpan?.finish({
+        outcome: outcome.status,
+        ...(outcome.actualModel === undefined ? {} : { responseModel: outcome.actualModel }),
+        ...(spanMeta.finishReason === undefined ? {} : { finishReason: spanMeta.finishReason }),
+        ...(inputTokens === undefined ? {} : { inputTokens }),
+        ...(outputTokens === undefined ? {} : { outputTokens }),
+        ...(recordedTtftMs === undefined ? {} : { ttftMs: recordedTtftMs }),
+        ...(spanMeta.error === undefined ? {} : { error: spanMeta.error }),
+      })
       try {
         modelUsage.settle(attemptId, outcome)
       } catch {
@@ -2293,7 +2324,8 @@ export class ClinMeshProviderRegistry {
             && (event.type === 'text_delta' || event.type === 'thinking_delta' || event.type === 'toolcall_delta')
           ) {
             recordedTtft = true
-            this.#lastTtftBySession.set(sessionId, Math.max(0, Date.now() - startedAt))
+            recordedTtftMs = Math.max(0, Date.now() - startedAt)
+            this.#lastTtftBySession.set(sessionId, recordedTtftMs)
           }
           if (event.type === 'error') {
             const safeErrorMessage = event.error.errorMessage === undefined
@@ -2315,6 +2347,8 @@ export class ClinMeshProviderRegistry {
               dispatch: 'dispatched',
               usage: piAiUsageToModelTokenUsage(sanitized.usage),
               ...(actualModel === undefined ? {} : { actualModel }),
+            }, {
+              finishReason: sanitized.stopReason,
             })
             stream.push({ type: 'error', reason: event.reason, error: sanitized })
             stream.end(sanitized)
@@ -2327,6 +2361,8 @@ export class ClinMeshProviderRegistry {
               dispatch: 'dispatched',
               usage: piAiUsageToModelTokenUsage(event.message.usage),
               ...(actualModel === undefined ? {} : { actualModel }),
+            }, {
+              finishReason: event.message.stopReason,
             })
             stream.push(event)
             stream.end(event.message)
@@ -2360,7 +2396,7 @@ export class ClinMeshProviderRegistry {
           status: activeSignal.aborted ? 'cancelled' : 'unknown',
           dispatch: 'unknown',
           usage: unknownModelTokenUsage,
-        })
+        }, { error })
         const fallback: AssistantMessage = {
           role: 'assistant',
           content: [],
@@ -2389,10 +2425,19 @@ export class ClinMeshProviderRegistry {
     upstream: AssistantMessageEventStream,
     secrets: readonly string[],
     sessionId?: string,
+    telemetryMeta?: { readonly provider: string; readonly requestModel: string },
   ): AssistantMessageEventStream {
+    const inferenceSpan = telemetryMeta === undefined
+      ? undefined
+      : this.#telemetry?.startAgentInferenceSpan({
+          provider: telemetryMeta.provider,
+          requestModel: telemetryMeta.requestModel,
+          ...(sessionId === undefined ? {} : { sessionId }),
+        })
     const stream = createAssistantMessageEventStream()
     const startedAt = Date.now()
     let recordedTtft = false
+    let recordedTtftMs: number | undefined
     void (async () => {
       try {
         for await (const event of upstream) {
@@ -2402,7 +2447,8 @@ export class ClinMeshProviderRegistry {
             && (event.type === 'text_delta' || event.type === 'thinking_delta' || event.type === 'toolcall_delta')
           ) {
             recordedTtft = true
-            this.#lastTtftBySession.set(sessionId, Math.max(0, Date.now() - startedAt))
+            recordedTtftMs = Math.max(0, Date.now() - startedAt)
+            this.#lastTtftBySession.set(sessionId, recordedTtftMs)
           }
           if (event.type === 'error') {
             const sanitized: AssistantMessage = {
@@ -2411,18 +2457,38 @@ export class ClinMeshProviderRegistry {
                 ? {}
                 : { errorMessage: redactLlmSecrets(event.error.errorMessage, secrets) }),
             }
+            const usage = piAiUsageToModelTokenUsage(sanitized.usage)
+            inferenceSpan?.finish({
+              outcome: event.reason === 'aborted' || sanitized.stopReason === 'aborted' ? 'cancelled' : 'failed',
+              responseModel: parseSafeActualModel(sanitized.model),
+              finishReason: sanitized.stopReason,
+              ...(usage.inputTokens === null ? {} : { inputTokens: usage.inputTokens }),
+              ...(usage.outputTokens === null ? {} : { outputTokens: usage.outputTokens }),
+              ...(recordedTtftMs === undefined ? {} : { ttftMs: recordedTtftMs }),
+            })
             stream.push({ type: 'error', reason: event.reason, error: sanitized })
             stream.end(sanitized)
             return
           }
           if (event.type === 'done') {
+            const usage = piAiUsageToModelTokenUsage(event.message.usage)
+            inferenceSpan?.finish({
+              outcome: 'succeeded',
+              responseModel: parseSafeActualModel(event.message.model),
+              finishReason: event.message.stopReason,
+              ...(usage.inputTokens === null ? {} : { inputTokens: usage.inputTokens }),
+              ...(usage.outputTokens === null ? {} : { outputTokens: usage.outputTokens }),
+              ...(recordedTtftMs === undefined ? {} : { ttftMs: recordedTtftMs }),
+            })
             stream.push(event)
             stream.end(event.message)
             return
           }
           stream.push(event)
         }
+        inferenceSpan?.finish({ outcome: 'unknown' })
       } catch (error) {
+        inferenceSpan?.finish({ outcome: 'failed', error })
         const safeText = redactLlmSecrets(error instanceof Error ? error.message : String(error), secrets)
         const fallback: AssistantMessage = {
           role: 'assistant',

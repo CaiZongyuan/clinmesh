@@ -133,7 +133,7 @@ export async function runPciAiJourney(page: Page, app: PciAiBrowserApp) {
   ])
   expect(confirmation.status()).toBe(200)
   await expect.poll(async () => (await selection()).confirmation?.parameters.requestId).toBe(planned.id)
-  const reservations = await f.read('inpatient-doctor', `${stay.path}/drg/reservations`, inpatientMaterialReservationListSchema)
+  const reservations = await f.read('inpatient-doctor', `${stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
   expect(reservations.reservations.filter(item => item.requestId === planned.id && item.status === 'reserved')).toHaveLength(4)
   expect(writes.filter(path => path.endsWith('/material-estimates/confirm'))).toHaveLength(confirmationsBefore + 1)
   expect(writes.filter(path => path.endsWith('/pci-selection/confirm'))).toHaveLength(0)

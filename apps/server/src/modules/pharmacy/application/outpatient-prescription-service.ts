@@ -1038,7 +1038,7 @@ export class OutpatientPrescriptionService {
             }
           : {}),
         totalPriceComponent: { amount: { currency: 'CNY', value: medicationTotalFen / 100 } },
-      })
+      }, { sourceModule: 'billing' })
       this.#billing.recordOutpatientPrescriptionCharge(input.context, {
         chargeId,
         caseId: outpatientCase.case_id,

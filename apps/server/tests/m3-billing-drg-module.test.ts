@@ -122,10 +122,6 @@ function createStubDrgCnPort(): {
     assertOrderReview: unsupported,
     freezeForArchive: () => null,
     paymentReference: () => null,
-    readReservations: unsupported,
-    createReservation: unsupported,
-    batchReservations: unsupported,
-    releaseReservation: unsupported,
     readPayerReviewPreview: unsupported,
     payerReview: unsupported,
     readPayerReviews: unsupported,
@@ -772,7 +768,6 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       { method: 'GET', cookie: inpatientDoctor, path: `${admissionPath}/drg/review` },
       { method: 'GET', cookie: inpatientDoctor, path: `${admissionPath}/drg/record-checks` },
       { method: 'GET', cookie: inpatientDoctor, path: `${admissionPath}/drg/record-checks/explanation` },
-      { method: 'GET', cookie: inpatientDoctor, path: `${admissionPath}/drg/reservations` },
       { method: 'GET', cookie: medicalInsurance, path: `${admissionPath}/drg/payer-review-preview` },
       { method: 'GET', cookie: medicalInsurance, path: `${admissionPath}/drg/payer-reviews` },
     ]
@@ -852,6 +847,13 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       await (await runtime.app.request(`${admissionPath}/material-estimates`, { headers: { cookie: inpatientDoctor } })).json(),
     )
     expect(materialEstimates.admissionId).toBe(admissionId)
+
+    // Billing-owned inpatient material reservations work cleanly without drg-cn
+    const reservationsResp = await runtime.app.request(`${admissionPath}/material-reservations`, {
+      headers: { cookie: inpatientDoctor },
+    })
+    expect(reservationsResp.status).toBe(200)
+    expect(await reservationsResp.json()).toMatchObject({ admissionId, reservations: [] })
 
     // Discharge -> depart -> settle -> clear -> record submit/review/archive (drg_result_json = null)
     const dischargeIssued = inpatientDischargeResponseSchema.parse(

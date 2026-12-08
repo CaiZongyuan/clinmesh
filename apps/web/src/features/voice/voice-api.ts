@@ -4,6 +4,7 @@ import {
   type VoiceConfigResponse,
   type VoiceSynthesizeRequest,
 } from '@clinmesh/contracts/voice'
+import { isModuleDisabledError, markModuleDisabled } from '../../shell/module-availability.ts'
 import { buildVoiceRequestHeaders, readVoiceSettings, type StoredVoiceSettings } from './voice-settings-storage.ts'
 
 export class VoiceApiError extends Error {
@@ -23,7 +24,9 @@ async function parseErrorResponse(response: Response): Promise<VoiceApiError> {
     const json = await response.json() as { error?: { code?: unknown; message?: unknown } }
     const code = typeof json.error?.code === 'string' ? json.error.code : 'VOICE_REQUEST_FAILED'
     const message = typeof json.error?.message === 'string' ? json.error.message : `Voice request failed (${response.status})`
-    return new VoiceApiError(code, message, response.status)
+    const error = new VoiceApiError(code, message, response.status)
+    if (isModuleDisabledError(error)) markModuleDisabled('voice')
+    return error
   } catch {
     return new VoiceApiError('VOICE_REQUEST_FAILED', `Voice request failed (${response.status})`, response.status)
   }

@@ -14,6 +14,7 @@ import { shanghaiBusinessDate } from '@clinmesh/contracts/scenario'
 import {
   evaluateConceptMappingEligibility,
   expandSearchQueryWithApprovedSynonyms,
+  PUBLIC_CONCEPT_VOCABULARY,
   resolveEffectiveConceptVocabulary,
 } from '@clinmesh/core/concept-vocabulary'
 import {
@@ -30,11 +31,14 @@ import {
   type ClinMeshDatabase,
   type CommandExecutor,
   type FhirRepository,
+  type RepositoryContext,
 } from '../../../kernel/index.ts'
+import type { ConceptMappingPort } from '../../hospital-catalog/index.ts'
 import { KnowledgeSemanticError } from '../domain/errors.ts'
 import type { DsapInpatientHost, DsapOutpatientContext } from '../ports.ts'
 import type { ClinicalFactLedgerService } from './clinical-fact-ledger-service.ts'
 import type { DiseasePackRuntimeService } from './disease-pack-runtime-service.ts'
+import { mergePersistedHospitalConceptMappings } from './hospital-concept-mapping-merge.ts'
 import {
   createRequestScopedPassageVerifier,
   type RequestGuidelineReadCache,
@@ -93,6 +97,7 @@ function resolveAsOfDate(rawAsOf: string | undefined, fallbackVirtualTime: strin
 /** Read-only service for 3-layer concept vocabulary resolution and knowledge snapshot evaluation. */
 export class KnowledgeSemanticService {
   readonly #commands: CommandExecutor
+  readonly #conceptMappings: Pick<ConceptMappingPort, 'listConceptMappingsForVocabulary'> | undefined
   readonly #diseasePacks: DiseasePackRuntimeService
   readonly #factLedger: ClinicalFactLedgerService
   readonly #fhir: FhirRepository
@@ -102,6 +107,7 @@ export class KnowledgeSemanticService {
 
   constructor(options: {
     commands: CommandExecutor
+    conceptMappings?: Pick<ConceptMappingPort, 'listConceptMappingsForVocabulary'>
     database: ClinMeshDatabase
     diseasePacks: DiseasePackRuntimeService
     factLedger: ClinicalFactLedgerService
@@ -110,12 +116,33 @@ export class KnowledgeSemanticService {
     outpatientContext: DsapOutpatientContext
   }) {
     this.#commands = options.commands
+    this.#conceptMappings = options.conceptMappings
     this.#diseasePacks = options.diseasePacks
     this.#factLedger = options.factLedger
     this.#fhir = options.fhir
     this.#guidelines = options.guidelines
     this.#outpatient = options.outpatientContext
     this.#workspaces = new WorkspaceRepository(options.database)
+  }
+
+  #mergePersistedHospitalMappings(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    baseHospitalLayer: ConceptVocabulary | undefined,
+    packLayer: ConceptVocabulary | undefined,
+    hospitalId?: string,
+  ): ConceptVocabulary | undefined {
+    const knownNodeCodes = new Set<string>([
+      ...PUBLIC_CONCEPT_VOCABULARY.nodes.map(node => node.code),
+      ...(packLayer?.nodes.map(node => node.code) ?? []),
+      ...(baseHospitalLayer?.nodes.map(node => node.code) ?? []),
+    ])
+    return mergePersistedHospitalConceptMappings({
+      baseHospitalLayer,
+      conceptMappings: this.#conceptMappings,
+      context,
+      ...(hospitalId === undefined ? {} : { hospitalId }),
+      knownNodeCodes,
+    }).hospitalLayer
   }
 
   readConceptVocabularyCatalog(
@@ -160,13 +187,18 @@ export class KnowledgeSemanticService {
             version: [...new Set(packLayers.map(item => `${item.packId}@${item.vocabulary.version}`))].join('+'),
           }
 
-      const combinedHospitalLayer: ConceptVocabulary | undefined = hospitalLayers.length === 0
-        ? undefined
-        : {
-            mappings: hospitalLayers.flatMap(item => item.hospitalOverlay!.conceptVocabulary!.mappings),
-            nodes: hospitalLayers.flatMap(item => item.hospitalOverlay!.conceptVocabulary!.nodes),
-            version: [...new Set(hospitalLayers.map(item => `${item.hospitalOverlay!.hospitalId}@${item.hospitalOverlay!.conceptVocabulary!.version}`))].join('+'),
-          }
+      const combinedHospitalLayer = this.#mergePersistedHospitalMappings(
+        context,
+        hospitalLayers.length === 0
+          ? undefined
+          : {
+              mappings: hospitalLayers.flatMap(item => item.hospitalOverlay!.conceptVocabulary!.mappings),
+              nodes: hospitalLayers.flatMap(item => item.hospitalOverlay!.conceptVocabulary!.nodes),
+              version: [...new Set(hospitalLayers.map(item => `${item.hospitalOverlay!.hospitalId}@${item.hospitalOverlay!.conceptVocabulary!.version}`))].join('+'),
+            },
+        combinedPackLayer,
+        query.hospitalId,
+      )
 
       const mergedVocabulary = resolveEffectiveConceptVocabulary({
         ...(combinedHospitalLayer === undefined ? {} : { hospitalLayer: combinedHospitalLayer }),
@@ -289,10 +321,15 @@ export class KnowledgeSemanticService {
       includeSuperseded: false,
     })
     const encounterMap = this.#diseasePacks.resolvePatientEncounterMap(input.context, input.subject.patientId)
+    const effectiveHospitalLayer = this.#mergePersistedHospitalMappings(
+      input.context,
+      effective.hospitalOverlay?.conceptVocabulary,
+      effective.pack.conceptVocabulary,
+    )
     const vocabulary = resolveEffectiveConceptVocabulary({
-      ...(effective.hospitalOverlay?.conceptVocabulary === undefined
+      ...(effectiveHospitalLayer === undefined
         ? {}
-        : { hospitalLayer: effective.hospitalOverlay.conceptVocabulary }),
+        : { hospitalLayer: effectiveHospitalLayer }),
       ...(effective.pack.conceptVocabulary === undefined
         ? {}
         : { packLayer: effective.pack.conceptVocabulary }),

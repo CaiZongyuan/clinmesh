@@ -220,7 +220,8 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       if (context.unitOfWork === undefined) {
         throw new Error('outpatient module self-assembly requires kernel unitOfWork')
       }
-      const { businessClock, commands, database, fhir } = context.unitOfWork
+      const { businessClock, commands, database, fhir: rootFhir } = context.unitOfWork
+      const fhir = rootFhir.forModule('outpatient')
       const workspaces = new WorkspaceRepository(database)
       const auditQuery = new AuditQuery(database)
 
@@ -598,12 +599,64 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           readFirstVisitDraftVersion: (actor, caseId) => (
             documents.findLegacyClinicalDraft(actor, caseId, 'first-visit')?.version
           ),
-          markOutpatientCaseAwaitingLabPayment: (actor, caseId, serviceRequestId, now) => {
-            cases.markCaseAwaitingLabPayment(actor, caseId, serviceRequestId, now)
+          markOutpatientCaseAwaitingLabPayment: (actor, input) => {
+            const encounter = fhir.read(actor, 'Encounter', input.encounterId)
+            const task = fhir.read(actor, 'Task', input.doctorTaskId)
+            const updatedEncounter = fhir.update(actor, {
+              ...encounter,
+              status: 'in-progress',
+              extension: [
+                ...(Array.isArray(encounter.extension) ? encounter.extension : []),
+                {
+                  url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/workflow-phase',
+                  valueCode: 'awaiting-lab-payment',
+                },
+              ],
+            }, encounter.meta?.versionId ?? '1')
+            const completedTask = fhir.update(actor, {
+              ...task,
+              status: 'completed',
+              executionPeriod: {
+                ...((typeof task.executionPeriod === 'object' && task.executionPeriod !== null)
+                  ? task.executionPeriod as Record<string, unknown>
+                  : {}),
+                end: input.now,
+              },
+            }, task.meta?.versionId ?? '1')
+            cases.markCaseAwaitingLabPayment(actor, input.caseId, input.serviceRequestId, input.now)
+            return { completedTask, updatedEncounter }
           },
           readOutpatientCaseForLegacyLis: (actor, caseId) => cases.readCaseForLegacyLis(actor, caseId),
-          markOutpatientCaseAwaitingRevisit: (actor, caseId, diagnosticReportId, revisitTaskId, now) => {
-            cases.markCaseAwaitingRevisit(actor, caseId, diagnosticReportId, revisitTaskId, now)
+          markOutpatientCaseAwaitingRevisit: (actor, input) => {
+            const encounter = fhir.read(actor, 'Encounter', input.encounterId)
+            const updatedEncounter = fhir.update(actor, {
+              ...encounter,
+              status: 'in-progress',
+              extension: [
+                ...(Array.isArray(encounter.extension) ? encounter.extension : []),
+                {
+                  url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/workflow-phase',
+                  valueCode: 'awaiting-revisit',
+                },
+              ],
+            }, encounter.meta?.versionId ?? '1')
+            const revisitTask = fhir.create(actor, {
+              resourceType: 'Task',
+              id: input.revisitTaskId,
+              status: 'requested',
+              intent: 'order',
+              code: { text: 'Outpatient revisit after final laboratory report' },
+              for: { reference: `Patient/${input.patientId}` },
+              focus: { reference: `Encounter/${input.encounterId}` },
+              owner: { reference: 'PractitionerRole/practitioner-role-outpatient-doctor' },
+              authoredOn: input.now,
+              input: [{
+                type: { text: 'Diagnostic report' },
+                valueReference: { reference: `DiagnosticReport/${input.diagnosticReportId}` },
+              }],
+            })
+            cases.markCaseAwaitingRevisit(actor, input.caseId, input.diagnosticReportId, input.revisitTaskId, input.now)
+            return { revisitTask, updatedEncounter }
           },
           readLegacyCompletedCaseLaboratoryRefs: (actor, caseId) => (
             cases.readLegacyCompletedCaseLaboratoryRefs(actor, caseId)

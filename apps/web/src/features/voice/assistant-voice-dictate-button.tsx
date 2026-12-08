@@ -17,14 +17,14 @@ export function useAssistantDictation({
   disabled,
   onAppendTranscript,
 }: UseAssistantDictationOptions) {
-  const { config, policyDisabled } = useVoiceConfig()
+  const { config, moduleDisabled, policyDisabled } = useVoiceConfig()
   const settings = useVoiceSettings()
 
   const capture = useVoiceCapture({
     sttProvider: config.sttProvider,
     locale: zh ? 'zh-CN' : 'en-US',
     deviceId: settings.selectedDeviceId,
-    disabled,
+    disabled: disabled || moduleDisabled,
     policyDisabled,
     onFinal: onAppendTranscript,
   })
@@ -43,8 +43,11 @@ export function useAssistantDictation({
 
   return {
     ...capture,
+    moduleDisabled,
+    policyDisabled,
     sttProvider: config.sttProvider,
     toggleDictation: () => {
+      if (moduleDisabled || policyDisabled) return
       if (capture.isListening) capture.stop()
       else void capture.startContinuous()
     },

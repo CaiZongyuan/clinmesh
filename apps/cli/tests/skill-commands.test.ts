@@ -5,6 +5,7 @@ import { prescriptionConflictReasonSchema } from '@clinmesh/contracts/his'
 import { excludedHisRoutes, getHisOperation, hisOperationErrorSchema, listHisOperations } from '@clinmesh/contracts/his-operations'
 import { type Command, type Option } from 'commander'
 import { createCliProgram } from '../src/cli.ts'
+import { CliProblem, assertCliOperationPolicy } from '../src/operation-policy.ts'
 
 async function readFile(path: string, encoding: 'utf8') {
   return (await readTextFile(path, encoding)).replaceAll('\r\n', '\n')
@@ -147,6 +148,19 @@ it('DRG示例绑定预览指纹，写入结果保留可恢复的Command回执', 
   expect(getHisOperation('inpatient.drg.payer.review.preview').version).toBe(2)
   expect(payer.version).toBe(4)
   expect(getHisOperation('inpatient.drg.payer.reviews').version).toBe(2)
+  // 耗材预留四条操作归属 billing，路径迁至 /material-reservations，关闭可选 drg-cn 后仍可用。
+  for (const [id, path] of [
+    ['inpatient.drg.reservation.read', '/api/his/v1/inpatient/admissions/:admissionId/material-reservations'],
+    ['inpatient.drg.reservation.create', '/api/his/v1/inpatient/admissions/:admissionId/material-reservations'],
+    ['inpatient.drg.reservation.replace-batch', '/api/his/v1/inpatient/admissions/:admissionId/material-reservations/replace-batch'],
+    ['inpatient.drg.reservation.release', '/api/his/v1/inpatient/admissions/:admissionId/material-reservations/:reservationId/release'],
+  ] as const) {
+    const reservationOp = getHisOperation(id)
+    expect(reservationOp.ownerModule, id).toBe('billing')
+    expect(reservationOp.http.path, id).toBe(path)
+  }
+  expect(skill).toContain('/material-reservations')
+  expect(skill).toContain('关闭可选 `drg-cn` 模块后仍正常可用')
 })
 
 it('术中逐笔示例绑定同一手术、预留版本与不可改写的更正来源', async () => {
@@ -1489,7 +1503,7 @@ it('documents sandbox evaluation-only Agent direct-write boundaries across all 8
 
   // Verify tightened catalog invariants align with documented Skill rules
   for (const operation of listHisOperations()) {
-    if (operation.mode === 'query' || operation.mode === 'preview') {
+    if (operation.mode === 'query' || operation.mode === 'preview' || operation.mode === 'propose') {
       expect(operation.identities, operation.id).toEqual(['agent', 'human'])
     } else if (operation.id === 'encounter.clinical-document.sign.cancel') {
       expect(operation.identities, operation.id).toEqual(['agent', 'human'])
@@ -1609,4 +1623,112 @@ it('documents workspace.clock.read in clinmesh-shared and reference-data catalog
   }
 
   expect(adminSkill).not.toContain('/api/sim/v1/reference-data/')
+})
+
+it('documents mode: propose and the 5 hospital concept mapping operations across clinmesh-shared and clinmesh-administrator', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const sharedSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-shared/SKILL.md'), 'utf8')
+  const adminSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+  const inpatientSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-inpatient/SKILL.md'), 'utf8')
+
+  expect(sharedSkill).toContain("mode: 'propose'")
+  expect(sharedSkill).toContain('proposals (`mode: \'propose\'`)')
+
+  const expectedExamples = [
+    ['clinmesh catalog concept-mappings list --review-queue-only', 'catalog.concept-mappings.list', 'query', 'read'],
+    ['clinmesh catalog concept-mappings propose --input @concept-mappings-propose.json --idempotency-key <key>', 'catalog.concept-mappings.propose', 'propose', 'write'],
+    ['clinmesh catalog concept-mappings approve --input @concept-mappings-approve.json --idempotency-key <key> --yes', 'catalog.concept-mappings.approve', 'command', 'high-risk-write'],
+    ['clinmesh catalog concept-mappings reject --input @concept-mappings-reject.json --idempotency-key <key> --yes', 'catalog.concept-mappings.reject', 'command', 'high-risk-write'],
+    ['clinmesh catalog concept-mappings deprecate --input @concept-mappings-deprecate.json --idempotency-key <key> --yes', 'catalog.concept-mappings.deprecate', 'command', 'high-risk-write'],
+  ] as const
+
+  const lines = commandLines(adminSkill)
+  for (const [example, opId, expectedMode, expectedRisk] of expectedExamples) {
+    expect(lines, `Missing CLI example in clinmesh-administrator: ${example}`).toContain(example)
+    const inspected = inspectExample(program, example)
+    expect(inspected.operation?.id).toBe(opId)
+    expect(inspected.operation?.mode).toBe(expectedMode)
+    expect(inspected.operation?.risk).toBe(expectedRisk)
+    expect(inspected.operation?.skill).toBe('clinmesh-administrator')
+    expect(inspected.operation?.worlds).toEqual(['sandbox', 'live'])
+  }
+
+  expect(getHisOperation('catalog.concept-mappings.propose').identities).toEqual(['agent', 'human'])
+  for (const reviewOpId of [
+    'catalog.concept-mappings.approve',
+    'catalog.concept-mappings.reject',
+    'catalog.concept-mappings.deprecate',
+  ] as const) {
+    const op = getHisOperation(reviewOpId)
+    expect(op.identities).toEqual(['human'])
+    expect(op.roles).toEqual(['administrator'])
+    expect(op.risk).toBe('high-risk-write')
+  }
+
+  expect(adminSkill).toContain('CONCEPT_MAPPING_SELF_REVIEW_FORBIDDEN')
+  expect(adminSkill).toContain('CONCEPT_MAPPING_REVIEW_HUMAN_ONLY')
+  expect(adminSkill).toContain('external-sync')
+  expect(inpatientSkill).toContain('已批准的精确（`exact`）术语映射')
+})
+
+it('documents identity.staff-account.* under clinmesh-administrator and blocks all Agent calls (including sandbox evaluation Grants)', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const adminSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+
+  const listOp = getHisOperation('identity.staff-account.list')
+  expect(listOp.http).toMatchObject({ method: 'GET', path: '/api/his/v1/identity/staff-accounts' })
+  expect(listOp.risk).toBe('read')
+  expect(listOp.roles).toEqual(['administrator'])
+  expect(listOp.worlds).toEqual(['sandbox', 'live'])
+  expect(listOp.skill).toBe('clinmesh-administrator')
+  expect(listOp.ownerModule).toBe('identity')
+
+  const createOp = getHisOperation('identity.staff-account.create')
+  expect(createOp.http).toMatchObject({ method: 'POST', path: '/api/his/v1/identity/staff-accounts' })
+  expect(createOp.risk).toBe('high-risk-write')
+  expect(createOp.roles).toEqual(['administrator'])
+  expect(createOp.identities).toEqual(['human'])
+  expect(createOp.worlds).toEqual(['sandbox', 'live'])
+  expect(createOp.skill).toBe('clinmesh-administrator')
+  expect(createOp.ownerModule).toBe('identity')
+
+  const listLine = commandLines(adminSkill).find(line => line.startsWith('clinmesh admin staff-accounts list'))
+  expect(listLine).toBeDefined()
+  expect(inspectExample(program, listLine!).operation?.id).toBe('identity.staff-account.list')
+
+  const createLine = commandLines(adminSkill).find(line => line.startsWith('clinmesh admin staff-accounts create'))
+  expect(createLine).toBeDefined()
+  expect(createLine).toContain('--yes')
+  expect(inspectExample(program, createLine!).operation?.id).toBe('identity.staff-account.create')
+
+  expect(adminSkill).toContain('/api/his/v1/identity/staff-accounts')
+  expect(adminSkill).toContain('/activate')
+  expect(adminSkill).toContain('SHA-256')
+
+  // Even an explicit sandbox evaluation Grant MUST be rejected locally by CLI policy at exit code 3
+  // for all human-only no-agent-grant operations.
+  for (const op of [
+    createOp,
+    getHisOperation('catalog.concept-mappings.approve'),
+    getHisOperation('catalog.concept-mappings.reject'),
+    getHisOperation('catalog.concept-mappings.deprecate'),
+  ]) {
+    for (const purpose of ['assist', 'evaluation'] as const) {
+      let caught: unknown
+      try {
+        assertCliOperationPolicy({
+          authMode: 'agent',
+          grantOperationIds: [op.id],
+          grantPurpose: purpose,
+          operation: op,
+          worldMode: 'sandbox',
+        })
+      } catch (error) {
+        caught = error
+      }
+      expect(caught, `${op.id} (${purpose})`).toBeInstanceOf(CliProblem)
+      expect((caught as CliProblem).exitCode, `${op.id} (${purpose})`).toBe(3)
+      expect((caught as CliProblem).problem.code, `${op.id} (${purpose})`).toBe('OPERATION_IDENTITY_NOT_ALLOWED')
+    }
+  }
 })

@@ -2,15 +2,21 @@ import { describe, expect, it } from 'vitest'
 import * as agentCapabilities from '@clinmesh/contracts/agent-capabilities'
 import {
   AGENT_ACTIVITY_EVENT_CATALOG,
+  AGENT_HARD_BLACKLIST_RULES,
   agentCapabilitiesManifestSchema,
   buildRoleAgentCapabilitiesManifest,
   classifyHisOperationPermission,
+  isHardBlacklistedHisOperation,
   isHisOperationCallableFromCodeExecution,
   requiresClinicianConfirmation,
   toAgentHisToolName,
 } from '@clinmesh/contracts/agent-capabilities'
 import { roleCodeSchema } from '@clinmesh/contracts/his'
-import { getHisOperation, hisOperationCatalog } from '@clinmesh/contracts/his-operations'
+import {
+  HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS,
+  getHisOperation,
+  hisOperationCatalog,
+} from '@clinmesh/contracts/his-operations'
 
 /**
  * Explicit allowlist of non-draft / non-preview `risk: 'write'` operations that may run
@@ -81,10 +87,14 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
 
     for (const op of hisOperationCatalog) {
       expect(requiresClinicianConfirmation(op), op.id).toBe(op.risk === 'high-risk-write')
-      expect(classifyHisOperationPermission(op), op.id).toBe(
-        op.risk === 'high-risk-write' ? 'confirm' : 'allow',
-      )
+      const expectedTier = isHardBlacklistedHisOperation(op)
+        ? 'deny'
+        : op.risk === 'high-risk-write'
+          ? 'confirm'
+          : 'allow'
+      expect(classifyHisOperationPermission(op), op.id).toBe(expectedTier)
     }
+    expect(AGENT_HARD_BLACKLIST_RULES.some(rule => rule.id === 'deny.human-only-governance')).toBe(true)
   })
 
   it('contains zero ghost operation IDs or ghost tool names across manifests and event catalogs', () => {
@@ -195,6 +205,32 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       expect(classifyHisOperationPermission(op), id).toBe('confirm')
     }
 
+    // Human-only no-agent-grant high-risk governance operations MUST be hard-blacklisted ('deny')
+    // and completely excluded from built-in assistant manifests and external Grants.
+    const humanOnlyBlacklistedHighRiskIds = [
+      'catalog.concept-mappings.approve',
+      'catalog.concept-mappings.reject',
+      'catalog.concept-mappings.deprecate',
+      'identity.staff-account.create',
+    ] as const
+    expect([...HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS].toSorted()).toEqual(
+      [...humanOnlyBlacklistedHighRiskIds].toSorted(),
+    )
+    const adminManifest = buildRoleAgentCapabilitiesManifest('administrator')
+    const adminManifestOpIds = new Set([
+      ...adminManifest.confirmationOperations.map(item => item.operationId),
+      ...adminManifest.sampleDefaultAllowedOperations.map(item => item.operationId),
+    ])
+    expect(adminManifest.counts.blacklistedOperations).toBeGreaterThanOrEqual(humanOnlyBlacklistedHighRiskIds.length)
+    for (const id of humanOnlyBlacklistedHighRiskIds) {
+      const op = getHisOperation(id)
+      expect(op.risk, id).toBe('high-risk-write')
+      expect(op.identities, id).toEqual(['human'])
+      expect(isHardBlacklistedHisOperation(op), id).toBe(true)
+      expect(classifyHisOperationPermission(op), id).toBe('deny')
+      expect(adminManifestOpIds.has(id), `${id} must not be exposed in administrator assistant manifest`).toBe(false)
+    }
+
     // Old ghost IDs must never exist in catalog
     for (const ghostId of [
       'inpatient.orders.issue',
@@ -206,17 +242,28 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     }
   })
 
-  it('locks every default-allowed non-draft/non-preview write operation to the explicit audited allowlist', () => {
+  it('locks every default-allowed non-draft/non-preview/non-propose write operation to the explicit audited allowlist and enforces propose invariants', () => {
     const allowlistedIds = Object.values(AUTONOMOUS_NON_DRAFT_WRITE_ALLOWLIST).flat().toSorted()
     const uniqueAllowlisted = [...new Set(allowlistedIds)]
     expect(uniqueAllowlisted).toEqual(allowlistedIds)
 
     const actualAllowedNonDraftWrites = hisOperationCatalog
-      .filter(op => op.mode !== 'draft' && op.mode !== 'preview' && op.risk !== 'read' && classifyHisOperationPermission(op) === 'allow')
+      .filter(op => op.mode !== 'draft' && op.mode !== 'preview' && op.mode !== 'propose' && op.risk !== 'read' && classifyHisOperationPermission(op) === 'allow')
       .map(op => op.id)
       .toSorted()
 
     expect(actualAllowedNonDraftWrites).toEqual(allowlistedIds)
+
+    const proposeOps = hisOperationCatalog.filter(op => op.mode === 'propose')
+    expect(proposeOps.map(op => op.id)).toContain('catalog.concept-mappings.propose')
+    for (const op of proposeOps) {
+      expect(op.risk, op.id).toBe('write')
+      expect(op.identities, op.id).toEqual(['agent', 'human'])
+      expect(op.worlds, op.id).toEqual(['sandbox', 'live'])
+      expect(op.requirements.idempotency, op.id).toBe('required')
+      expect(classifyHisOperationPermission(op), op.id).toBe('allow')
+      expect(isHisOperationCallableFromCodeExecution(op), op.id).toBe(false)
+    }
   })
 
   it('defaults codeExecutionEnabled to false with zero codemode exposure, and exposes read-only codemode only when enabled', () => {
@@ -244,7 +291,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     expect(queryOps.length).toBeGreaterThan(0)
 
     for (const op of hisOperationCatalog) {
-      const expected = !op.id.startsWith('auth.') && !op.id.startsWith('agent.') && op.mode === 'query' && op.risk === 'read'
+      const expected = !isHardBlacklistedHisOperation(op) && op.mode === 'query' && op.risk === 'read'
       expect(isHisOperationCallableFromCodeExecution(op), `${op.id} (${op.mode}/${op.risk})`).toBe(expected)
     }
 
@@ -256,6 +303,8 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'encounter.consultation.ask',
       ['encounter', 'clinical-document', 'sign'].join('.'),
       'encounter.complete',
+      'catalog.concept-mappings.propose',
+      'catalog.concept-mappings.approve',
     ]) {
       expect(isHisOperationCallableFromCodeExecution(getHisOperation(excludedId)), excludedId).toBe(false)
     }
