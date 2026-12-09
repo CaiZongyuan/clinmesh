@@ -83,7 +83,6 @@ export const DEFAULT_INBOUND_HEARTBEAT_GRACE_MULTIPLIER = 2
 const MS_PER_DAY = 24 * 60 * 60 * 1_000
 const MAX_FAILURE_SUMMARY_LENGTH = 400
 const MAX_INBOUND_SOURCES_LIST_LIMIT = 500
-const MAX_STATUS_ENTITY_WATERMARKS = 10_000
 
 export type InboundReliabilityErrorCode =
   | 'BACKFILL_ALREADY_IN_PROGRESS'
@@ -1108,7 +1107,6 @@ export class InboundReliabilityService implements InboundReliabilityPort {
   readonly #handlersByPort = new Map<InboundPipelinePortKey, InboundMessageHandler<unknown>>()
   readonly #handlersBySource = new Map<string, InboundMessageHandler<unknown>>()
   readonly #heartbeatIntervalsBySource = new Map<string, number>()
-  readonly #statusEntityWatermarks = new Map<string, number>()
   readonly #inFlightBlobRefCounts = new Map<string, number>()
   readonly #inFlightBackfills = new Set<string>()
 
@@ -1180,16 +1178,6 @@ export class InboundReliabilityService implements InboundReliabilityPort {
     return `${workspaceId}\u0000${epoch}\u0000${portKey}\u0000${sourceSystem}`
   }
 
-  #statusEntityKey(
-    workspaceId: string,
-    epoch: string,
-    portKey: InboundPipelinePortKey,
-    sourceSystem: string,
-    entityId: string,
-  ): string {
-    return `${workspaceId}\u0000${epoch}\u0000${portKey}\u0000${sourceSystem}\u0000${entityId}`
-  }
-
   #backfillLockKey(
     workspaceId: string,
     epoch: string,
@@ -1216,16 +1204,60 @@ export class InboundReliabilityService implements InboundReliabilityPort {
     return (this.#inFlightBlobRefCounts.get(blobKey) ?? 0) > 0
   }
 
-  #setStatusEntityWatermark(key: string, stateSequence: number): void {
-    if (this.#statusEntityWatermarks.has(key)) {
-      this.#statusEntityWatermarks.delete(key)
-    } else if (this.#statusEntityWatermarks.size >= MAX_STATUS_ENTITY_WATERMARKS) {
-      const oldestKey = this.#statusEntityWatermarks.keys().next().value
-      if (oldestKey !== undefined) {
-        this.#statusEntityWatermarks.delete(oldestKey)
-      }
-    }
-    this.#statusEntityWatermarks.set(key, stateSequence)
+  #readStatusEntityWatermark(input: {
+    readonly workspaceId: string
+    readonly epoch: string
+    readonly portKey: InboundPipelinePortKey
+    readonly sourceSystem: string
+    readonly entityId: string
+  }): number | null {
+    const row = this.#database.driver.prepare(`
+      SELECT state_sequence
+      FROM inbound_status_watermark
+      WHERE workspace_id = ?
+        AND epoch = ?
+        AND port_key = ?
+        AND source_system = ?
+        AND entity_id = ?
+    `).get(
+      input.workspaceId,
+      input.epoch,
+      input.portKey,
+      input.sourceSystem,
+      input.entityId,
+    ) as { state_sequence: number } | undefined
+    return row?.state_sequence ?? null
+  }
+
+  #recordStatusEntityWatermark(input: {
+    readonly workspaceId: string
+    readonly epoch: string
+    readonly portKey: InboundPipelinePortKey
+    readonly sourceSystem: string
+    readonly entityId: string
+    readonly stateSequence: number
+    readonly updatedAt?: string | undefined
+  }): void {
+    // 持久化单调前进实体状态水位，确保进程重启后入站与死信重试仍能拒绝落后状态。
+    const nowIso = input.updatedAt ?? this.#now().toISOString()
+    this.#database.driver.prepare(`
+      INSERT INTO inbound_status_watermark (
+        workspace_id, epoch, port_key, source_system, entity_id, state_sequence, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (workspace_id, epoch, port_key, source_system, entity_id)
+      DO UPDATE SET
+        state_sequence = excluded.state_sequence,
+        updated_at = excluded.updated_at
+      WHERE excluded.state_sequence > inbound_status_watermark.state_sequence
+    `).run(
+      input.workspaceId,
+      input.epoch,
+      input.portKey,
+      input.sourceSystem,
+      input.entityId,
+      input.stateSequence,
+      nowIso,
+    )
   }
 
   #computeRetainUntil(baseIso: string): string {
@@ -1461,10 +1493,30 @@ export class InboundReliabilityService implements InboundReliabilityPort {
     const nowIso = this.#now().toISOString()
     let nextSequence = existing?.last_sequence ?? null
     let nextToken = existing?.cursor_token ?? null
-    if (input.sequence !== undefined && (nextSequence === null || input.sequence > nextSequence)) {
-      nextSequence = input.sequence
-      nextToken = input.cursorToken ?? `seq:${input.sequence}`
-    } else if (input.cursorToken !== undefined && nextToken === null) {
+    let gapUpdate: { gapFromSequence: number | null; gapToSequence: number | null } | undefined
+
+    const existingGapFrom = existing?.gap_from_sequence ?? null
+    const existingGapTo = existing?.gap_to_sequence ?? null
+    const hasExistingGap = existingGapFrom !== null && existingGapTo !== null
+
+    // 若存在未恢复的前置缺口（gap_from_sequence < sequence），严禁越过缺口推进 last_sequence，
+    // 防止局部补拉或乱序报文抬高水位后把未恢复的前段缺口误判为重复消息。
+    const blockedByEarlierGap =
+      input.sequence !== undefined
+      && hasExistingGap
+      && input.sequence > existingGapFrom
+
+    if (input.sequence !== undefined && !blockedByEarlierGap) {
+      if (nextSequence === null || input.sequence > nextSequence) {
+        nextSequence = input.sequence
+        nextToken = input.cursorToken ?? `seq:${input.sequence}`
+      }
+      if (hasExistingGap && input.sequence === existingGapFrom) {
+        gapUpdate = existingGapFrom < existingGapTo
+          ? { gapFromSequence: existingGapFrom + 1, gapToSequence: existingGapTo }
+          : { gapFromSequence: null, gapToSequence: null }
+      }
+    } else if (input.cursorToken !== undefined && nextToken === null && !blockedByEarlierGap) {
       nextToken = input.cursorToken
     }
     return this.#upsertCursorRow({
@@ -1477,6 +1529,7 @@ export class InboundReliabilityService implements InboundReliabilityPort {
       lastSequence: nextSequence,
       lastEventAt: input.occurredAt ?? nowIso,
       ...(input.heartbeatAt === undefined ? {} : { lastHeartbeatAt: input.heartbeatAt }),
+      ...(gapUpdate === undefined ? {} : gapUpdate),
       updatedAt: nowIso,
     })
   }
@@ -2183,13 +2236,19 @@ export class InboundReliabilityService implements InboundReliabilityPort {
           return { outcome: 'duplicate', payloadSha256: sha256 }
         }
         if (gapCheck.kind === 'gap' && input.autoBackfillGaps !== false) {
+          const unionGapFrom = existingCursor.gap_from_sequence !== null
+            ? Math.min(existingCursor.gap_from_sequence, gapCheck.gapFromSequence)
+            : gapCheck.gapFromSequence
+          const unionGapTo = existingCursor.gap_to_sequence !== null
+            ? Math.max(existingCursor.gap_to_sequence, gapCheck.gapToSequence)
+            : gapCheck.gapToSequence
           this.#upsertCursorRow({
             workspaceId: input.workspaceId,
             epoch: input.epoch,
             portKey,
             sourceSystem: input.sourceSystem,
-            gapFromSequence: gapCheck.gapFromSequence,
-            gapToSequence: gapCheck.gapToSequence,
+            gapFromSequence: unionGapFrom,
+            gapToSequence: unionGapTo,
             updatedAt: nowIso,
           })
           this.#emitTelemetry({
@@ -2229,16 +2288,15 @@ export class InboundReliabilityService implements InboundReliabilityPort {
       }
     }
 
-    // 4. Status stream monotonic stateSequence guard (forward-only, never rolls back).
+    // 4. Status stream monotonic stateSequence guard (forward-only, never rolls back, persisted in SQLite).
     if (parsed.kind === 'status-event') {
-      const watermarkKey = this.#statusEntityKey(
-        input.workspaceId,
-        input.epoch,
+      const currentStateSeq = this.#readStatusEntityWatermark({
+        workspaceId: input.workspaceId,
+        epoch: input.epoch,
         portKey,
-        input.sourceSystem,
-        parsed.entityId,
-      )
-      const currentStateSeq = this.#statusEntityWatermarks.get(watermarkKey) ?? null
+        sourceSystem: input.sourceSystem,
+        entityId: parsed.entityId,
+      })
       const comparison = compareMonotonicStateSequence(currentStateSeq, parsed.stateSequence)
       if (comparison === 'duplicate' || comparison === 'regressed') {
         this.#advanceCursorAfterSequence({
@@ -2292,14 +2350,15 @@ export class InboundReliabilityService implements InboundReliabilityPort {
     }
 
     if (parsed.kind === 'status-event' && execution.outcome === 'accepted') {
-      const watermarkKey = this.#statusEntityKey(
-        input.workspaceId,
-        input.epoch,
+      this.#recordStatusEntityWatermark({
+        workspaceId: input.workspaceId,
+        epoch: input.epoch,
         portKey,
-        input.sourceSystem,
-        parsed.entityId,
-      )
-      this.#setStatusEntityWatermark(watermarkKey, parsed.stateSequence)
+        sourceSystem: input.sourceSystem,
+        entityId: parsed.entityId,
+        stateSequence: parsed.stateSequence,
+        updatedAt: nowIso,
+      })
     }
 
     // Advance cursor after successful / duplicate / ignored-stale processing when sequence is present.
@@ -2840,6 +2899,22 @@ export class InboundReliabilityService implements InboundReliabilityPort {
           : (effectiveFromSeq !== undefined && effectiveToSeq !== undefined ? 'sequence-range' : 'catch-up')
 
       // Mark backfill running (CHECK constraint requires backfill_started_at IS NOT NULL).
+      // 若游标已登记更宽缺口，局部补拉启动时绝不缩小或覆盖原缺口，仅在无既有缺口且目标超出当前水位时登记。
+      const existingGapFrom = existing?.gap_from_sequence ?? null
+      const existingGapTo = existing?.gap_to_sequence ?? null
+      const hasExistingGap = existingGapFrom !== null && existingGapTo !== null
+      const startupGapUpdate =
+        effectiveFromSeq !== undefined && effectiveToSeq !== undefined
+          ? (hasExistingGap
+              ? {
+                  gapFromSequence: Math.min(existingGapFrom, effectiveFromSeq),
+                  gapToSequence: Math.max(existingGapTo, effectiveToSeq),
+                }
+              : (existing?.last_sequence === null || existing?.last_sequence === undefined || effectiveToSeq > existing.last_sequence
+                  ? { gapFromSequence: effectiveFromSeq, gapToSequence: effectiveToSeq }
+                  : {}))
+          : {}
+
       this.#upsertCursorRow({
         workspaceId: input.workspaceId,
         epoch: input.epoch,
@@ -2847,9 +2922,7 @@ export class InboundReliabilityService implements InboundReliabilityPort {
         sourceSystem: input.sourceSystem,
         backfillStatus: 'running',
         backfillStartedAt: startedAt,
-        ...(effectiveFromSeq !== undefined && effectiveToSeq !== undefined
-          ? { gapFromSequence: effectiveFromSeq, gapToSequence: effectiveToSeq }
-          : {}),
+        ...startupGapUpdate,
         updatedAt: startedAt,
       })
 
@@ -2901,6 +2974,7 @@ export class InboundReliabilityService implements InboundReliabilityPort {
 
       let paginationExhausted = false
       let nextFromSeq = effectiveFromSeq
+      let maxObservedBackfillSeq: number | undefined
       const updateRemainingGap = (nextFrom: number | undefined): void => {
         if (
           mode === 'sequence-range'
@@ -2909,22 +2983,32 @@ export class InboundReliabilityService implements InboundReliabilityPort {
           && nextFrom <= effectiveToSeq
         ) {
           const latestRow = this.#readCursorRow(input.workspaceId, input.epoch, portKey, input.sourceSystem)
-          const preservedTo = latestRow?.gap_to_sequence !== null && latestRow?.gap_to_sequence !== undefined
-            ? Math.max(latestRow.gap_to_sequence, effectiveToSeq)
-            : effectiveToSeq
-          const preservedFrom = latestRow?.gap_from_sequence !== null && latestRow?.gap_from_sequence !== undefined
-            ? (effectiveFromSeq !== undefined && effectiveFromSeq <= latestRow.gap_from_sequence
-                ? Math.max(latestRow.gap_from_sequence, nextFrom)
-                : latestRow.gap_from_sequence)
-            : nextFrom
-          if (preservedFrom <= preservedTo) {
+          const curGapFrom = latestRow?.gap_from_sequence ?? null
+          const curGapTo = latestRow?.gap_to_sequence ?? null
+          if (curGapFrom !== null && curGapTo !== null) {
+            const preservedTo = Math.max(curGapTo, effectiveToSeq)
+            const preservedFrom = effectiveFromSeq !== undefined && effectiveFromSeq <= curGapFrom
+              ? Math.max(curGapFrom, nextFrom)
+              : curGapFrom
+            if (preservedFrom <= preservedTo) {
+              this.#upsertCursorRow({
+                workspaceId: input.workspaceId,
+                epoch: input.epoch,
+                portKey,
+                sourceSystem: input.sourceSystem,
+                gapFromSequence: preservedFrom,
+                gapToSequence: preservedTo,
+                updatedAt: this.#now().toISOString(),
+              })
+            }
+          } else if (latestRow?.last_sequence === null || latestRow?.last_sequence === undefined || effectiveToSeq > latestRow.last_sequence) {
             this.#upsertCursorRow({
               workspaceId: input.workspaceId,
               epoch: input.epoch,
               portKey,
               sourceSystem: input.sourceSystem,
-              gapFromSequence: preservedFrom,
-              gapToSequence: preservedTo,
+              gapFromSequence: nextFrom,
+              gapToSequence: effectiveToSeq,
               updatedAt: this.#now().toISOString(),
             })
           }
@@ -2999,8 +3083,13 @@ export class InboundReliabilityService implements InboundReliabilityPort {
             let pageMaxSeq: number | undefined
             for (const rawEvent of pullResult.events) {
               const meta = extractRawEnvelopeMetadata(rawEvent)
-              if (meta.sourceSequence !== undefined && (pageMaxSeq === undefined || meta.sourceSequence > pageMaxSeq)) {
-                pageMaxSeq = meta.sourceSequence
+              if (meta.sourceSequence !== undefined) {
+                if (pageMaxSeq === undefined || meta.sourceSequence > pageMaxSeq) {
+                  pageMaxSeq = meta.sourceSequence
+                }
+                if (maxObservedBackfillSeq === undefined || meta.sourceSequence > maxObservedBackfillSeq) {
+                  maxObservedBackfillSeq = meta.sourceSequence
+                }
               }
               const result = await this.ingestRawMessage({
                 workspaceId: input.workspaceId,
@@ -3023,14 +3112,23 @@ export class InboundReliabilityService implements InboundReliabilityPort {
 
             const returnedCursorToken = pullResult.nextCursorToken
             if (returnedCursorToken !== undefined) {
-              this.#upsertCursorRow({
-                workspaceId: input.workspaceId,
-                epoch: input.epoch,
-                portKey,
-                sourceSystem: input.sourceSystem,
-                cursorToken: returnedCursorToken,
-                updatedAt: this.#now().toISOString(),
-              })
+              const rowForToken = this.#readCursorRow(input.workspaceId, input.epoch, portKey, input.sourceSystem)
+              const hasEarlierUncoveredGap =
+                mode === 'sequence-range'
+                && effectiveFromSeq !== undefined
+                && rowForToken?.gap_from_sequence !== null
+                && rowForToken?.gap_from_sequence !== undefined
+                && rowForToken.gap_from_sequence < effectiveFromSeq
+              if (!hasEarlierUncoveredGap) {
+                this.#upsertCursorRow({
+                  workspaceId: input.workspaceId,
+                  epoch: input.epoch,
+                  portKey,
+                  sourceSystem: input.sourceSystem,
+                  cursorToken: returnedCursorToken,
+                  updatedAt: this.#now().toISOString(),
+                })
+              }
             }
 
             if (pullResult.hasMore !== true) {
@@ -3085,15 +3183,47 @@ export class InboundReliabilityService implements InboundReliabilityPort {
 
       const completedAt = this.#now().toISOString()
       const currentAfterEvents = this.#readCursorRow(input.workspaceId, input.epoch, portKey, input.sourceSystem)
-      const shouldClearGap = paginationExhausted
+      const curGapFrom = currentAfterEvents?.gap_from_sequence ?? null
+      const curGapTo = currentAfterEvents?.gap_to_sequence ?? null
+      let finalGapUpdate: { gapFromSequence: number | null; gapToSequence: number | null } | undefined
+      let finalSequenceUpdate: { lastSequence: number; cursorToken: string } | undefined
+
+      if (
+        paginationExhausted
         && mode === 'sequence-range'
         && effectiveFromSeq !== undefined
         && effectiveToSeq !== undefined
-        && currentAfterEvents?.gap_from_sequence !== null
-        && currentAfterEvents?.gap_to_sequence !== null
-        && currentAfterEvents !== undefined
-        && effectiveFromSeq <= currentAfterEvents.gap_from_sequence
-        && effectiveToSeq >= currentAfterEvents.gap_to_sequence
+      ) {
+        if (curGapFrom !== null && curGapTo !== null) {
+          if (effectiveFromSeq <= curGapFrom && effectiveToSeq >= curGapTo) {
+            // 本次补拉完整覆盖剩余缺口：清除缺口，并按已确认上界安全推进 last_sequence。
+            finalGapUpdate = { gapFromSequence: null, gapToSequence: null }
+            const targetSeq = maxObservedBackfillSeq !== undefined
+              ? Math.max(maxObservedBackfillSeq, effectiveToSeq)
+              : effectiveToSeq
+            if (currentAfterEvents?.last_sequence === null || currentAfterEvents?.last_sequence === undefined || targetSeq > currentAfterEvents.last_sequence) {
+              finalSequenceUpdate = { lastSequence: targetSeq, cursorToken: `seq:${targetSeq}` }
+            }
+          } else if (effectiveFromSeq <= curGapFrom && effectiveToSeq >= curGapFrom && effectiveToSeq < curGapTo) {
+            // 仅覆盖缺口前缀：将缺口起点前移至 effectiveToSeq + 1，last_sequence 最多推进至 effectiveToSeq（严格小于剩余缺口起点）。
+            finalGapUpdate = { gapFromSequence: effectiveToSeq + 1, gapToSequence: curGapTo }
+            const targetSeq = effectiveToSeq
+            if (currentAfterEvents?.last_sequence === null || currentAfterEvents?.last_sequence === undefined || targetSeq > currentAfterEvents.last_sequence) {
+              finalSequenceUpdate = { lastSequence: targetSeq, cursorToken: `seq:${targetSeq}` }
+            }
+          } else if (effectiveFromSeq > curGapFrom && effectiveFromSeq <= curGapTo && effectiveToSeq >= curGapTo) {
+            // 仅覆盖缺口后缀：收窄缺口上界至 effectiveFromSeq - 1，且严禁推进 last_sequence 越过未恢复前段。
+            finalGapUpdate = { gapFromSequence: curGapFrom, gapToSequence: effectiveFromSeq - 1 }
+          }
+          // 若仅覆盖缺口中间子区间（effectiveFromSeq > curGapFrom && effectiveToSeq < curGapTo）或不相交：
+          // 保留原缺口与 last_sequence 不动，防止丢失前段或后段未恢复区间。
+        } else if (
+          maxObservedBackfillSeq !== undefined
+          && (currentAfterEvents?.last_sequence === null || currentAfterEvents?.last_sequence === undefined || maxObservedBackfillSeq > currentAfterEvents.last_sequence)
+        ) {
+          finalSequenceUpdate = { lastSequence: maxObservedBackfillSeq, cursorToken: `seq:${maxObservedBackfillSeq}` }
+        }
+      }
 
       const finalCursor = this.#upsertCursorRow({
         workspaceId: input.workspaceId,
@@ -3103,7 +3233,8 @@ export class InboundReliabilityService implements InboundReliabilityPort {
         backfillStatus: 'idle',
         backfillStartedAt: null,
         lastErrorSummary: null,
-        ...(shouldClearGap ? { gapFromSequence: null, gapToSequence: null } : {}),
+        ...(finalGapUpdate === undefined ? {} : finalGapUpdate),
+        ...(finalSequenceUpdate === undefined ? {} : finalSequenceUpdate),
         updatedAt: completedAt,
       })
 
@@ -3463,18 +3594,16 @@ export class InboundReliabilityService implements InboundReliabilityPort {
           } else if (parsed.parsed.kind === 'handshake' || parsed.parsed.kind === 'heartbeat') {
             retrySucceeded = true
           } else {
-            // 与正常入站路径共享同一状态流单调水位守卫：防止落后状态死信重放覆盖更新状态，并在重试成功后推进水位。
+            // 与正常入站路径共享同一持久化状态流单调水位守卫：防止重启后或落后状态死信重放覆盖更新状态，并在重试成功后推进水位。
             let skippedStaleStatus = false
-            let statusWatermarkKey: string | undefined
             if (parsed.parsed.kind === 'status-event') {
-              statusWatermarkKey = this.#statusEntityKey(
-                existing.workspaceId,
-                existing.epoch,
-                existing.portKey,
-                existing.sourceSystem,
-                parsed.parsed.entityId,
-              )
-              const currentStateSeq = this.#statusEntityWatermarks.get(statusWatermarkKey) ?? null
+              const currentStateSeq = this.#readStatusEntityWatermark({
+                workspaceId: existing.workspaceId,
+                epoch: existing.epoch,
+                portKey: existing.portKey,
+                sourceSystem: existing.sourceSystem,
+                entityId: parsed.parsed.entityId,
+              })
               const comparison = compareMonotonicStateSequence(currentStateSeq, parsed.parsed.stateSequence)
               if (comparison === 'duplicate' || comparison === 'regressed') {
                 skippedStaleStatus = true
@@ -3510,10 +3639,16 @@ export class InboundReliabilityService implements InboundReliabilityPort {
                 retrySucceeded = true
                 if (
                   parsed.parsed.kind === 'status-event'
-                  && statusWatermarkKey !== undefined
                   && execResult.outcome === 'accepted'
                 ) {
-                  this.#setStatusEntityWatermark(statusWatermarkKey, parsed.parsed.stateSequence)
+                  this.#recordStatusEntityWatermark({
+                    workspaceId: existing.workspaceId,
+                    epoch: existing.epoch,
+                    portKey: existing.portKey,
+                    sourceSystem: existing.sourceSystem,
+                    entityId: parsed.parsed.entityId,
+                    stateSequence: parsed.parsed.stateSequence,
+                  })
                 }
               }
             }

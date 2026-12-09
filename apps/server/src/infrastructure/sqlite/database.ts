@@ -233,6 +233,7 @@ export const NON_AUTHORITATIVE_STATE_TABLES: ReadonlySet<string> = new Set([
   'fhir_sp_string',
   'inbound_dead_letter',
   'inbound_feed_cursor',
+  'inbound_status_watermark',
   'runtime_metadata',
   'schema_migration',
 ])

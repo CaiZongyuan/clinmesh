@@ -75,6 +75,21 @@ CREATE INDEX inbound_dead_letter_retention_idx
   ON inbound_dead_letter (retain_until, workspace_id, epoch)
   WHERE payload_blob_ref IS NOT NULL;
 
+CREATE TABLE inbound_status_watermark (
+  workspace_id TEXT NOT NULL,
+  epoch TEXT NOT NULL,
+  port_key TEXT NOT NULL CHECK (port_key IN (
+    'critical-alert-status', 'external-clinical-write'
+  )),
+  source_system TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  state_sequence INTEGER NOT NULL CHECK (state_sequence >= 0),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, epoch, port_key, source_system, entity_id),
+  FOREIGN KEY (workspace_id, epoch)
+    REFERENCES workspace_epoch (workspace_id, epoch) ON DELETE RESTRICT
+) STRICT;
+
 INSERT INTO workspace_actor (workspace_id, actor_id, kind, status, created_at)
 SELECT workspace_id, 'actor-system-background', 'system', 'active', created_at
 FROM workspace

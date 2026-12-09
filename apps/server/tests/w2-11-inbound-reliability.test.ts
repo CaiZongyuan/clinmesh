@@ -150,10 +150,13 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
     // 1. Table ownership & non-authoritative exclusion
     expect(getTableOwner('inbound_feed_cursor')).toBe('kernel')
     expect(getTableOwner('inbound_dead_letter')).toBe('kernel')
+    expect(getTableOwner('inbound_status_watermark')).toBe('kernel')
     expect(getTablesByOwner('kernel')).toContain('inbound_feed_cursor')
     expect(getTablesByOwner('kernel')).toContain('inbound_dead_letter')
+    expect(getTablesByOwner('kernel')).toContain('inbound_status_watermark')
     expect(NON_AUTHORITATIVE_STATE_TABLES.has('inbound_feed_cursor')).toBe(true)
     expect(NON_AUTHORITATIVE_STATE_TABLES.has('inbound_dead_letter')).toBe(true)
+    expect(NON_AUTHORITATIVE_STATE_TABLES.has('inbound_status_watermark')).toBe(true)
 
     const dir = await makeTempDir('clinmesh-w2-11-migration-0141-')
     const preDir = join(dir, 'pre-0141')
@@ -366,7 +369,14 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
     `, '2027-02-01T00:00:00.000Z'))
       .toContain('inbound_dead_letter_retention_idx')
 
-    // CRITICAL: Mutating inbound_feed_cursor and inbound_dead_letter MUST NOT change canonicalStateHash!
+    // Mutate inbound_status_watermark too and verify canonicalStateHash invariance
+    freshDb.driver.prepare(`
+      INSERT INTO inbound_status_watermark (
+        workspace_id, epoch, port_key, source_system, entity_id, state_sequence, updated_at
+      ) VALUES ('ws-alpha', 'epoch-a', 'critical-alert-status', 'lis-prod', 'ALERT-HASH-1', 42, ?)
+    `).run(tsA)
+
+    // CRITICAL: Mutating inbound_feed_cursor, inbound_dead_letter, and inbound_status_watermark MUST NOT change canonicalStateHash!
     expect(canonicalStateHash(freshDb)).toBe(freshHash)
     freshDb.close()
 
@@ -2056,5 +2066,282 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
     })
     expect(staleAfterRetry.outcome).toBe('ignored-stale')
     expect(appliedStatusSeqs).toEqual([2, 3])
+  }, 30_000)
+
+  it('局部补拉保留已有缺口未覆盖区间且不越过前置缺口推进水位，状态流实体水位经重启持久化防旧状态回放', async () => {
+    const dir = await makeTempDir('clinmesh-w2-11-partial-gap-restart-')
+    const dbPath = join(dir, 'his.sqlite')
+    const dataDir = join(dir, 'data')
+    const suite = createReferenceNarrowPortAdapterSuite({ now: () => new Date('2026-12-08T14:00:00.000Z') })
+    const bootRuntime = () => createClinMeshRuntime({
+      authBaseUrl: ORIGIN,
+      authSecret: 'synthetic-w2-11-inbound-reliability-secret-0123456789',
+      cursorSecret: 'synthetic-w2-11-cursor-secret-0123456789',
+      dataGovernance: {
+        blobRootDir: join(dataDir, 'blobs'),
+        catalogDatabasePath: join(dataDir, 'catalog.sqlite'),
+        packsRootDir: join(dataDir, 'packs'),
+        remoteCredentialsPath: join(dataDir, 'remote-credentials.json'),
+        runtimeAssemblyPath: join(dataDir, 'runtime-assembly.json'),
+        syncOnBoot: false,
+      },
+      databasePath: dbPath,
+      demoPassword: TEST_PASSWORD,
+      migrationMode: 'apply',
+      now: () => new Date('2026-12-08T14:00:00.000Z'),
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      trustedOrigins: [ORIGIN],
+      assembly: {
+        capabilityScope: 'specialist-lite',
+        enabledModules: [
+          'identity',
+          'hospital-catalog',
+          'clinical-evidence',
+          'cds',
+          'outpatient',
+          'agent-runtime',
+        ],
+        externalPorts: suite.bindings,
+      },
+    })
+    const runtime1 = await bootRuntime()
+    let runtime1Closed = false
+    closeFns.push(() => { if (!runtime1Closed) runtime1.close() })
+
+    const adminCookie = await signIn(runtime1)
+    const adminSession = await runtime1.identity.resolveSessionContext(new Headers({ cookie: adminCookie }))
+
+    // 1. Seed existing wide gap [2, 99] with last_sequence = 1
+    const gapSource = 'his-partial-gap-src'
+    const receivedSeqs: number[] = []
+    runtime1.inboundReliability.registerMessageHandler('patient-encounter-feed', (ctx) => {
+      if (ctx.sequence !== undefined) receivedSeqs.push(ctx.sequence)
+      return { outcome: 'accepted' }
+    }, { sourceSystem: gapSource })
+
+    const makeEncounterEvent = (seq: number) => ({
+      ...suite.patientEncounterFeed.emitEvent({
+        sourceSystem: gapSource,
+        sourceId: `EXT-PARTIAL-${seq}`,
+        payload: {
+          sourceSystem: gapSource,
+          eventType: 'encounter-admitted',
+          externalEncounterId: `EXT-E-${seq}`,
+          externalPatientId: `EXT-P-${seq}`,
+          patientName: '局部补拉测试',
+          gender: 'female',
+          birthDate: '1988-05-05',
+          departmentCode: 'CARD',
+          departmentName: '心内科',
+          encounterClass: 'outpatient',
+          admittedAt: `2026-12-08T14:0${seq % 10}:00.000Z`,
+        },
+      }),
+      sequence: seq,
+    })
+
+    // Deliver sequence 1 -> establishes last_sequence = 1
+    const first = await runtime1.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: gapSource,
+      rawPayload: JSON.stringify(makeEncounterEvent(1)),
+    })
+    expect(first.outcome).toBe('accepted')
+
+    // Force wide gap [2, 99] in cursor
+    runtime1.database.driver.prepare(`
+      UPDATE inbound_feed_cursor
+      SET gap_from_sequence = 2, gap_to_sequence = 99
+      WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1'
+        AND port_key = 'patient-encounter-feed' AND source_system = ?
+    `).run(gapSource)
+
+    let failPull = false
+    const encounterPort = runtime1.moduleHost.ports.resolve(PATIENT_ENCOUNTER_FEED_PORT)
+    encounterPort.pullEvents = async (input) => {
+      if (failPull) {
+        return { status: 'unknown', provider: 'external-adapter', reason: '模拟局部补拉失败', retryable: true }
+      }
+      const from = input.fromSequence ?? 1
+      const to = input.toSequence ?? from
+      const events = []
+      for (let s = from; s <= to; s += 1) {
+        events.push(makeEncounterEvent(s))
+      }
+      return {
+        status: 'ready',
+        provider: 'external-adapter',
+        retrievedAt: '2026-12-08T14:01:00.000Z',
+        sourceSystem: gapSource,
+        events,
+        nextCursorToken: `partial-cur-${to}`,
+        hasMore: false,
+      }
+    }
+
+    // 1a. Interior partial backfill [20, 30] MUST keep gap=[2, 99] AND last_sequence=1!
+    const interiorBf = await runtime1.inboundReliability.triggerBackfill({
+      context: adminSession.actor,
+      portKey: 'patient-encounter-feed',
+      sourceSystem: gapSource,
+      fromSequence: 20,
+      toSequence: 30,
+      idempotencyKey: randomUUID(),
+    })
+    expect(interiorBf.data.outcome).toBe('completed')
+    expect(interiorBf.data.processedCount).toBe(11)
+    expect(interiorBf.data.cursor.gapFromSequence).toBe(2)
+    expect(interiorBf.data.cursor.gapToSequence).toBe(99)
+    expect(interiorBf.data.cursor.lastSequence).toBe(1)
+
+    // Subsequent normal push for seq=2 MUST NOT be treated as duplicate and advances to lastSequence=2, gap=[3, 99]
+    const pushSeq2 = await runtime1.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: gapSource,
+      rawPayload: JSON.stringify(makeEncounterEvent(2)),
+    })
+    expect(pushSeq2.outcome).toBe('accepted')
+    const afterPush2 = runtime1.inboundReliability.getCursor({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: gapSource,
+    })
+    expect(afterPush2?.lastSequence).toBe(2)
+    expect(afterPush2?.gapFromSequence).toBe(3)
+    expect(afterPush2?.gapToSequence).toBe(99)
+
+    // 1b. Failing interior partial backfill [40, 50] MUST preserve [3, 99] intact
+    failPull = true
+    const failedInteriorBf = await runtime1.inboundReliability.triggerBackfill({
+      context: adminSession.actor,
+      portKey: 'patient-encounter-feed',
+      sourceSystem: gapSource,
+      fromSequence: 40,
+      toSequence: 50,
+      idempotencyKey: randomUUID(),
+    })
+    expect(failedInteriorBf.data.outcome).toBe('failed')
+    expect(failedInteriorBf.data.cursor.gapFromSequence).toBe(3)
+    expect(failedInteriorBf.data.cursor.gapToSequence).toBe(99)
+    expect(failedInteriorBf.data.cursor.lastSequence).toBe(2)
+    failPull = false
+
+    // 1c. Suffix partial backfill [90, 99] shrinks gap to [3, 89] without jumping last_sequence
+    const suffixBf = await runtime1.inboundReliability.triggerBackfill({
+      context: adminSession.actor,
+      portKey: 'patient-encounter-feed',
+      sourceSystem: gapSource,
+      fromSequence: 90,
+      toSequence: 99,
+      idempotencyKey: randomUUID(),
+    })
+    expect(suffixBf.data.outcome).toBe('completed')
+    expect(suffixBf.data.cursor.gapFromSequence).toBe(3)
+    expect(suffixBf.data.cursor.gapToSequence).toBe(89)
+    expect(suffixBf.data.cursor.lastSequence).toBe(2)
+
+    // 1d. Prefix partial backfill [3, 10] shrinks gap to [11, 89] and safely advances last_sequence to 10
+    const prefixBf = await runtime1.inboundReliability.triggerBackfill({
+      context: adminSession.actor,
+      portKey: 'patient-encounter-feed',
+      sourceSystem: gapSource,
+      fromSequence: 3,
+      toSequence: 10,
+      idempotencyKey: randomUUID(),
+    })
+    expect(prefixBf.data.outcome).toBe('completed')
+    expect(prefixBf.data.cursor.gapFromSequence).toBe(11)
+    expect(prefixBf.data.cursor.gapToSequence).toBe(89)
+    expect(prefixBf.data.cursor.lastSequence).toBe(10)
+
+    // 2. Persistent status watermark across full runtime restart
+    const restartSource = 'alert-restart-wm-src'
+    runtime1.inboundReliability.registerMessageHandler('critical-alert-status', (ctx) => {
+      const stateSeq = (ctx.payload as { stateSequence: number }).stateSequence
+      if (stateSeq === 1) {
+        return { outcome: 'dead-letter', failureKind: 'handler-error', failureSummary: '模拟状态1失败' }
+      }
+      return { outcome: 'accepted' }
+    }, { sourceSystem: restartSource })
+
+    const makeRestartStatus = (seq: number, stateSequence: number, state: 'raised' | 'acknowledged') => ({
+      ...suite.criticalAlertStatus.emitStatusUpdate({
+        sourceSystem: restartSource,
+        alertId: 'ALERT-RESTART-01',
+        patientId: 'patient-1',
+        diagnosticReportId: 'RPT-RESTART-01',
+        diagnosticReportVersion: 1,
+        state,
+        stateSequence,
+        severity: 'critical',
+        summaryZh: '重启水位测试',
+        ...(state === 'acknowledged'
+          ? { acknowledgedByStaffId: 'DOC-1', acknowledgedAt: '2026-12-08T14:02:00.000Z' }
+          : {}),
+        readOnly: true,
+      }).envelope,
+      streamSequence: seq,
+    })
+
+    const deadStatus1 = await runtime1.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: restartSource,
+      rawPayload: JSON.stringify(makeRestartStatus(1, 1, 'raised')),
+    })
+    expect(deadStatus1.outcome).toBe('dead-lettered')
+    expect(deadStatus1.deadLetter?.failureKind).toBe('handler-error')
+    const staleDeadLetterId = deadStatus1.deadLetter!.deadLetterId
+
+    const okStatus2 = await runtime1.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: restartSource,
+      rawPayload: JSON.stringify(makeRestartStatus(2, 2, 'acknowledged')),
+    })
+    expect(okStatus2.outcome).toBe('accepted')
+
+    // Simulate full process restart: close runtime1 and boot fresh runtime2 against same dbPath/dataDir
+    runtime1.close()
+    runtime1Closed = true
+
+    const runtime2 = await bootRuntime()
+    closeFns.push(() => runtime2.close())
+
+    const restartedHandlerSeqs: number[] = []
+    runtime2.inboundReliability.registerMessageHandler('critical-alert-status', (ctx) => {
+      restartedHandlerSeqs.push((ctx.payload as { stateSequence: number }).stateSequence)
+      return { outcome: 'accepted' }
+    }, { sourceSystem: restartSource })
+
+    const adminCookie2 = await signIn(runtime2)
+    const adminSession2 = await runtime2.identity.resolveSessionContext(new Headers({ cookie: adminCookie2 }))
+
+    // Retrying dead-lettered stateSequence=1 AFTER restart MUST read persisted watermark=2 and skip handler!
+    const retryAfterRestart = await runtime2.inboundReliability.retryDeadLetter({
+      context: adminSession2.actor,
+      deadLetterId: staleDeadLetterId,
+      idempotencyKey: randomUUID(),
+    })
+    expect(retryAfterRestart.data.outcome).toBe('resolved')
+    expect(restartedHandlerSeqs).toEqual([])
+
+    // Fresh stale push after restart MUST also be ignored-stale
+    const stalePushAfterRestart = await runtime2.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: restartSource,
+      rawPayload: JSON.stringify(makeRestartStatus(3, 1, 'raised')),
+    })
+    expect(stalePushAfterRestart.outcome).toBe('ignored-stale')
+    expect(restartedHandlerSeqs).toEqual([])
   }, 30_000)
 })
