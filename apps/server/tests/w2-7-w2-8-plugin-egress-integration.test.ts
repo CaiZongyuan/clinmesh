@@ -10,7 +10,7 @@ import {
   capabilityMatrixResponseSchema,
   createDefaultDeploymentPolicy,
 } from '../src/kernel/index.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createClinMeshRuntimeWithTestRoleClient as createClinMeshRuntime } from './fixtures/request-role.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
 
 const TEST_PASSWORD = 'synthetic-batch-b-password'

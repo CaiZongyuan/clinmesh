@@ -44,11 +44,17 @@ import { CANONICAL_MODULE_CATALOG } from '../src/modules/data-governance/index.t
 import { DIAGNOSTIC_SIMULATION_RESOLVER_PORT } from '../src/modules/diagnostics/index.ts'
 import { OUTPATIENT_PORT, PATIENT_PERSONA_RESPONDER_PORT } from '../src/modules/outpatient/index.ts'
 import {
-  createClinMeshRuntime,
-  createClinMeshServerRuntime,
+  createClinMeshServerRuntime as createRawClinMeshServerRuntime,
   type ClinMeshSliceRuntime,
 } from '../src/runtime.ts'
+import {
+  createClinMeshRuntimeWithTestRoleClient as createClinMeshRuntime,
+  withTestPractitionerRoleClient,
+} from './fixtures/request-role.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
+
+const createClinMeshServerRuntime: typeof createRawClinMeshServerRuntime = async options =>
+  withTestPractitionerRoleClient(await createRawClinMeshServerRuntime(options))
 
 const SERVER_SRC_DIR = fileURLToPath(new URL('../src', import.meta.url))
 const REPO_ROOT = resolve(SERVER_SRC_DIR, '../../..')

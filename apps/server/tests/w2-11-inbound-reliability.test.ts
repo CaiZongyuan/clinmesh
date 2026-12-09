@@ -56,10 +56,8 @@ import {
   WORKSPACE_SYSTEM_PRINCIPALS,
   provisionWorkspaceSystemActors,
 } from '../src/modules/identity/index.ts'
-import {
-  createClinMeshRuntime,
-  type ClinMeshSliceRuntime,
-} from '../src/runtime.ts'
+import type { ClinMeshSliceRuntime } from '../src/runtime.ts'
+import { createClinMeshRuntimeWithTestRoleClient as createClinMeshRuntime } from './fixtures/request-role.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
 
 const DRIZZLE_DIR = fileURLToPath(new URL('../drizzle', import.meta.url))
@@ -1121,10 +1119,14 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
     const dlId = enqueued.record.deadLetterId
 
     // Create admin-scoped assist Agent Grant and sandbox evaluation Agent Grant
-    const adminHeaders = new Headers({ cookie: adminCookie, origin: ORIGIN })
     const adminSession = await runtime.identity.resolveSessionContext(new Headers({ cookie: adminCookie }))
     const adminPractitionerRoleId = adminSession.actor.practitionerRoleId
     expect(adminPractitionerRoleId).toBeTruthy()
+    const adminHeaders = new Headers({
+      cookie: adminCookie,
+      origin: ORIGIN,
+      'x-clinmesh-practitioner-role': adminPractitionerRoleId!,
+    })
     const agentClient = await runtime.identity.createAgentClient(
       adminHeaders,
       { name: 'Inbound Ops Test Agent' },

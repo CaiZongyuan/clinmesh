@@ -26,7 +26,7 @@ import {
 } from '../src/kernel/index.ts'
 import { IntegrationAssessmentStore } from '../src/modules/data-governance/infra/integration-assessment-store.ts'
 import { IntegrationEndpointProber } from '../src/modules/data-governance/infra/integration-endpoint-prober.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createClinMeshRuntimeWithTestRoleClient as createClinMeshRuntime } from './fixtures/request-role.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
 
 const ORIGIN = 'http://localhost'

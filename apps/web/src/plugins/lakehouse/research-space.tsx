@@ -11,6 +11,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { CircleAlertIcon, DownloadIcon, InfoIcon, RefreshCwIcon, SearchIcon, SparklesIcon } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { getSyntheticPatientProfiles, getWorkspaceClock, searchPatients, workspaceClockQueryKey } from '../../shell/api-client.ts'
+import { buildPractitionerRoleHeader } from '../../shell/page-practitioner-role.ts'
 import { runtimeCapabilityQueryKeys, useRuntimeCapabilities } from '../../shell/runtime-capabilities.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, ROLE_MESSAGE_KEYS, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -178,6 +179,7 @@ export function ResearchSpace({
         headers: {
           accept: 'text/csv, application/json',
           'content-type': 'application/json',
+          ...buildPractitionerRoleHeader(session.actor.practitionerRoleId),
         },
         body: JSON.stringify({ rows: rowsToExport }),
       })

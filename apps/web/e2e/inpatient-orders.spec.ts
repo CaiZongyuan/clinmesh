@@ -1,6 +1,7 @@
 import { selectWorkspaceMode, selectInpatientStage } from './inpatient-ui.ts'
 import { randomUUID } from 'node:crypto'
 import { expect, test } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { inpatientFullClinicalSchema, inpatientPharmacySchema, inpatientPharmacyResponseSchema, inpatientChargesResponseSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { createPatientResponseSchema, sessionContextSchema } from '@clinmesh/contracts/his'
@@ -17,9 +18,11 @@ test('住院有序诊断、医嘱执行与冲正在版本冲突及丢回执后�
   }
   await page.goto(`${browserApp.origin}/registration`)
   await login('registrar', true)
-  const request = async (path: string, input: unknown) => page.request.post(`${browserApp.origin}${path}`, { headers: { origin: browserApp.origin, 'idempotency-key': randomUUID() }, data: { input } })
+  const request = async (path: string, input: unknown) => page.request.post(`${browserApp.origin}${path}`, {
+    headers: { origin: browserApp.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, browserApp.origin)) }, data: { input },
+  })
   const patient = createPatientResponseSchema.parse(await (await page.request.post(`${browserApp.origin}/api/his/v1/patients`, {
-    headers: { origin: browserApp.origin, 'idempotency-key': randomUUID() }, data: { expectedVersions: {}, input: { name: '合成住院用药患者', gender: 'female', birthDate: '1980-01-01', identifier: `SYN-${randomUUID()}` } },
+    headers: { origin: browserApp.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, browserApp.origin)) }, data: { expectedVersions: {}, input: { name: '合成住院用药患者', gender: 'female', birthDate: '1980-01-01', identifier: `SYN-${randomUUID()}` } },
   })).json()).data.patient
   const session = sessionContextSchema.parse(await (await page.request.get(`${browserApp.origin}/api/auth/context`)).json())
   const admission = inpatientCommandResponseSchema.parse(await (await request('/api/his/v1/inpatient/admissions', { expectedEpoch: session.actor.epoch,
@@ -225,11 +228,11 @@ test('诊断提交成功但回读失败后，新编辑不会被旧成功状态�
     headers: { origin }, data: { email: `${actor}@demo.clinmesh.local`, password: browserApp.password },
   })).status()).toBe(200)
   const post = async (path: string, input: unknown) => page.request.post(`${origin}${path}`, {
-    headers: { origin, 'idempotency-key': randomUUID() }, data: { input },
+    headers: { origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, origin)) }, data: { input },
   })
   await login('registrar')
   const patient = createPatientResponseSchema.parse(await (await page.request.post(`${origin}/api/his/v1/patients`, {
-    headers: { origin, 'idempotency-key': randomUUID() }, data: { expectedVersions: {}, input: { name: '合成诊断回读故障患者', gender: 'female', birthDate: '1980-01-01', identifier: `SYN-${randomUUID()}` } },
+    headers: { origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, origin)) }, data: { expectedVersions: {}, input: { name: '合成诊断回读故障患者', gender: 'female', birthDate: '1980-01-01', identifier: `SYN-${randomUUID()}` } },
   })).json()).data.patient
   const session = sessionContextSchema.parse(await (await page.request.get(`${origin}/api/auth/context`)).json())
   const admission = inpatientCommandResponseSchema.parse(await (await post('/api/his/v1/inpatient/admissions', {

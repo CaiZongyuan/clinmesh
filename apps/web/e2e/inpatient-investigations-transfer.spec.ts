@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { test, expect } from './inpatient-investigation.fixture.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { selectInpatientStage } from './inpatient-ui.ts'
 import { addSecondaryInpatientWard } from '../../server/tests/fixtures/inpatient-secondary-ward.ts'
 import { randomUUID } from 'node:crypto'
@@ -15,8 +16,8 @@ test('住院头部仅摘要两项真实检验，仍提示后续异常并可进�
   const login = async (role: string) => expect((await page.request.post(`${browserApp.origin}/api/auth/sign-in/email`, {
     headers: { origin: browserApp.origin }, data: { email: `${role}@demo.clinmesh.local`, password: browserApp.password },
   })).status()).toBe(200)
-  const post = (path: string, input: unknown) => page.request.post(`${browserApp.origin}${path}`, {
-    headers: { origin: browserApp.origin, 'idempotency-key': randomUUID() }, data: { input },
+  const post = async (path: string, input: unknown) => page.request.post(`${browserApp.origin}${path}`, {
+    headers: { origin: browserApp.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, browserApp.origin)) }, data: { input },
   })
   await login('registrar')
   const encounter = fhirResourceSchema.parse(await (await page.request.get(`${browserApp.origin}/fhir/R5/Encounter/${source.encounterId}`)).json())
@@ -87,7 +88,7 @@ test('住院检验丢回执恢复、护士送检和转科三方交接通过真�
     await page.getByRole('button',{name:'登录',exact:true}).click()
     await expect(page.getByRole('button',{name:'用户菜单'})).toBeVisible()
   }
-  const post=(path:string,input:unknown)=>page.request.post(`${browserApp.origin}${path}`,{headers:{origin:browserApp.origin,'idempotency-key':randomUUID()},data:{input}})
+  const post=async(path:string,input:unknown)=>page.request.post(`${browserApp.origin}${path}`,{headers:{origin:browserApp.origin,'idempotency-key':randomUUID(),...(await currentRoleHeader(page,browserApp.origin))},data:{input}})
   await page.setViewportSize({width:390,height:900})
   await page.goto(`${browserApp.origin}/registration`)
   await login('registrar',true)
@@ -190,7 +191,8 @@ test('住院检验丢回执恢复、护士送检和转科三方交接通过真�
   await selectInpatientStage(page, "转科交接")
   await page.getByRole('button',{name:'完成原科交接',exact:true}).click()
   await expect(page.getByRole('region',{name:'住院转科',exact:true})).toContainText('待目标科接收')
-  expect((await page.request.post(`${browserApp.origin}/api/auth/role`,{headers:{origin:browserApp.origin},data:{practitionerRoleId:'practitioner-role-ward-nurse-surgery'}})).status()).toBe(200)
+  expect((await page.request.post(`${browserApp.origin}/api/auth/role`,{headers:{origin:browserApp.origin,...(await currentRoleHeader(page,browserApp.origin))},data:{practitionerRoleId:'practitioner-role-ward-nurse-surgery'}})).status()).toBe(200)
+  await page.evaluate(() => { window.name = '' })
   await page.reload()
   const incoming=page.getByRole('region',{name:'待接收转科',exact:true})
   await expect(incoming).toContainText(admission.patientName)

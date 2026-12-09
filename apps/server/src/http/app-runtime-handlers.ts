@@ -14,7 +14,7 @@ import {
   type ClinMeshTelemetry,
   type CommandExecutor,
 } from '../kernel/index.ts'
-import { IdentityError } from '../modules/identity/index.ts'
+import { IdentityError, bindHttpRequestMeta } from '../modules/identity/index.ts'
 import type { IdentityPort } from '../modules/identity/ports.ts'
 import { reportRuntimeError } from '../runtime-error-reporting.ts'
 import {
@@ -62,6 +62,10 @@ export function createRequestContextMiddleware(telemetry?: ClinMeshTelemetry): M
   return async (context, next) => {
     const correlationId = ensureRequestCorrelationId(context)
     requestCorrelationIds.set(context.req.raw, correlationId)
+    bindHttpRequestMeta(context.req.raw.headers, {
+      method: context.req.raw.method,
+      pathname: context.req.path,
+    })
     if (telemetry === undefined) {
       await next()
       context.header('X-Correlation-Id', correlationId)

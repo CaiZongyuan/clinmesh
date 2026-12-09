@@ -44,6 +44,7 @@ import {
   listIdentityQuarantineResponseSchema,
 } from '@clinmesh/contracts/local-source-ingestion'
 import { createEphemeralExamHarness } from '../src/dsap-exam-harness.ts'
+import { practitionerRoleHeader, rememberCookiePractitionerRole } from './fixtures/request-role.ts'
 import { Hono } from 'hono'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
@@ -451,7 +452,9 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
         body: JSON.stringify({ email, password }),
       })
       expect(res.status, await res.clone().text()).toBe(200)
-      return res.headers.getSetCookie().map(c => c.split(';')[0]!).join('; ')
+      const cookie = res.headers.getSetCookie().map(c => c.split(';')[0]!).join('; ')
+      await rememberCookiePractitionerRole({ app }, cookie)
+      return cookie
     }
     const adminCookie = await signIn('admin@demo.clinmesh.local')
     const doctorCookie = await signIn('doctor@demo.clinmesh.local')
@@ -629,6 +632,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
           cookie,
           ...(withIdempotency ? { 'idempotency-key': `idem-${randomUUID()}` } : {}),
           origin: ORIGIN,
+          ...practitionerRoleHeader(cookie),
         },
         body: JSON.stringify(body),
       })

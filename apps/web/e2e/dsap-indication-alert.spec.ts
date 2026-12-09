@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs'
 import type { Locator, Page } from '@playwright/test'
 import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
 import { expect, openDsapScenario, selectDsapPatient, test } from './dsap.fixture.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
 /*
@@ -120,7 +121,7 @@ test('放射检查待开具行：行下显示缺项待补，不影响勾选', as
   const detail = await (await page.request.get(`${dsapApp.origin}/api/his/v1/doctor/cases/${chestWallPainLowRisk.caseId}`)).json()
   const saved = await page.request.put(`${dsapApp.origin}/api/his/v1/encounters/${chestWallPainLowRisk.encounterId}/imaging-request/draft`, {
     data: { expectedVersions: { [`Encounter/${chestWallPainLowRisk.encounterId}`]: detail.encounter.versionId }, input: { expectedDraftVersion: detail.imagingRequests?.draftVersion ?? 0, indication: '胸壁疼痛，评估', serviceId } },
-    headers: { 'idempotency-key': 'dsap-indication-alert-imaging', origin: dsapApp.origin },
+    headers: { 'idempotency-key': 'dsap-indication-alert-imaging', origin: dsapApp.origin, ...(await currentRoleHeader(page, dsapApp.origin)) },
   })
   expect(saved.status(), await saved.text()).toBe(200)
   await selectDsapPatient(page, chestWallPainLowRisk)

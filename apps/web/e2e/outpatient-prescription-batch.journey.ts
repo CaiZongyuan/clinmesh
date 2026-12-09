@@ -4,6 +4,7 @@ import { confirmDoctorPreparationRequestSchema, confirmDoctorPreparationResponse
 import { clinicalCatalogSchema, doctorCaseDetailSchema } from '@clinmesh/contracts/his'
 import { closeQueue, expectConsultationStarted, openQueue } from './queue-overlay.fixture.ts'
 import { signInitialOutpatientRecordAndRefresh } from './outpatient-order-gate.fixture.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
 export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, consultationCase, step = async () => {} }: {
@@ -106,7 +107,7 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
   await expect(pending.getByRole('checkbox')).toHaveCount(2)
   const before = await readCase()
   const changed = await page.request.post(`${browserApp.origin}/api/his/v1/doctor/cases/${consultationCase.outpatientCaseId}/recommendations/diagnosis/actions/confirm`, {
-    headers: { origin: browserApp.origin, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+    headers: { origin: browserApp.origin, 'content-type': 'application/json', 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, browserApp.origin)) },
     data: confirmDoctorPreparationRequestSchema.parse({ expectedVersions: { [`Encounter/${before.encounter.id}`]: before.encounter.versionId },
       input: { expectedDraftVersion: before.diagnosis?.draftVersion ?? 0,
         selections: [{ kind: 'diagnosis', source: 'manual', catalogItemId: influenza.id, role: 'primary', note: '合成复核：流感伴呼吸道表现。' }] } }),

@@ -108,6 +108,7 @@ describe('IdentityService evaluation grant policy, context decoupling, and task 
     const adminHeaders = new Headers({
       cookie: adminCookie,
       origin: 'http://localhost',
+      'x-clinmesh-practitioner-role': 'practitioner-role-administrator',
     })
     const client = await identity.createAgentClient(
       adminHeaders,
@@ -398,12 +399,18 @@ describe('IdentityService evaluation grant policy, context decoupling, and task 
 
     // Matching-role human Cookie -> 403 OPERATION_IDENTITY_NOT_ALLOWED
     await expect(
-      identity.resolveActorContext(new Headers({ cookie: registrarCookie }), 'patient.create'),
+      identity.resolveActorContext(new Headers({
+        cookie: registrarCookie,
+        'x-clinmesh-practitioner-role': 'practitioner-role-registrar',
+      }), 'patient.create'),
     ).rejects.toSatisfy(expectIdentityError('OPERATION_IDENTITY_NOT_ALLOWED', 403))
 
     // Wrong-role human Cookie -> STILL 403 OPERATION_IDENTITY_NOT_ALLOWED (Step 3 precedes Step 4 Role)
     await expect(
-      identity.resolveActorContext(new Headers({ cookie: doctorCookie }), 'patient.create'),
+      identity.resolveActorContext(new Headers({
+        cookie: doctorCookie,
+        'x-clinmesh-practitioner-role': 'practitioner-role-outpatient-doctor',
+      }), 'patient.create'),
     ).rejects.toSatisfy(expectIdentityError('OPERATION_IDENTITY_NOT_ALLOWED', 403))
 
     // Evaluation Agent with injected system-only allowlist row -> 403 OPERATION_IDENTITY_NOT_ALLOWED

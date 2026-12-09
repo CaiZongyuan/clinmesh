@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { PRACTITIONER_ROLE_HEADER } from '@clinmesh/contracts/his'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import type { AssistantMessage, Message, ModelThinkingLevel, ToolResultMessage } from '@earendil-works/pi-ai'
 import {
@@ -2068,11 +2069,17 @@ export class AgentSessionService {
     }
   }
 
-  #bindEphemeralHisAuth(conversationId: number, meta: StoredSessionMeta, headers: Headers): void {
+  #bindEphemeralHisAuth(
+    conversationId: number,
+    meta: StoredSessionMeta,
+    headers: Headers,
+    actorPractitionerRoleId?: string,
+  ): void {
     const now = Date.now()
     this.#pruneExpiredHisAuth(now)
     const cookie = headers.get('cookie')?.trim()
     const authorization = headers.get('authorization')?.trim()
+    const practitionerRoleId = actorPractitionerRoleId?.trim() || headers.get(PRACTITIONER_ROLE_HEADER)?.trim()
     const originHeader = headers.get('origin')?.trim()
     const hostHeader = headers.get('host')?.trim()
     const origin = originHeader && originHeader.startsWith('http')
@@ -2085,6 +2092,7 @@ export class AgentSessionService {
       context: {
         ...(cookie ? { cookie } : {}),
         ...(authorization ? { authorization } : {}),
+        ...(practitionerRoleId ? { practitionerRoleId } : {}),
         origin,
         roleCode: meta.roleCode,
         workspaceId: meta.workspaceId,
@@ -2258,7 +2266,7 @@ export class AgentSessionService {
     } else {
       this.#activeActorRolesByConversation.delete(conversation.id)
     }
-    this.#bindEphemeralHisAuth(conversation.id, meta, headers)
+    this.#bindEphemeralHisAuth(conversation.id, meta, headers, actor.practitionerRoleId)
     const wakeBinding = await this.#bindWakeProviderIfNeeded(conversation, meta, actor, headers)
 
     try {
@@ -2774,7 +2782,7 @@ export class AgentSessionService {
         this.#activeActorRolesByConversation.delete(conversation.id)
       }
       this.#lastTurnModelBySession.set(meta.sessionId, toNonSecretTurnMetadata(resolved, headers))
-      this.#bindEphemeralHisAuth(conversation.id, metaWithActor, headers)
+      this.#bindEphemeralHisAuth(conversation.id, metaWithActor, headers, actor.practitionerRoleId)
       if (!isBusy) {
         this.#devReflection?.startTurn(conversation.id)
       }
@@ -4193,7 +4201,7 @@ export class AgentSessionService {
         this.#activeActorRolesByConversation.delete(conversation.id)
       }
       this.#lastTurnModelBySession.set(meta.sessionId, toNonSecretTurnMetadata(resolved, headers))
-      this.#bindEphemeralHisAuth(conversation.id, meta, headers)
+      this.#bindEphemeralHisAuth(conversation.id, meta, headers, actor.practitionerRoleId)
       this.#devReflection?.startTurn(conversation.id)
       const openArtifactActive = this.#openArtifact?.isEnabledForSession({
         presentationEnabled: isPresentationEnabled(meta),

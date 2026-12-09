@@ -524,6 +524,7 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
       const adminHeaders = {
         cookie: adminLogin.cookie,
         origin: ORIGIN,
+        'x-clinmesh-practitioner-role': init.admin.practitionerRoleId,
       }
 
       const contextResp = await runtime.app.fetch(new Request(`${ORIGIN}/api/auth/context`, {
@@ -879,6 +880,7 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
           origin: ORIGIN,
           'content-type': 'application/json',
           'idempotency-key': 'k-non-admin',
+          'x-clinmesh-practitioner-role': staffContext.availableRoles[0]!.id,
         },
         body: JSON.stringify({
           input: {
@@ -944,7 +946,11 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
     try {
       const adminLogin = await signInAs(runtime.app, 'admin@demo.clinmesh.local', DEMO_PASSWORD)
       expect(adminLogin.status).toBe(200)
-      const adminHeaders = { cookie: adminLogin.cookie, origin: ORIGIN }
+      const adminHeaders = {
+        cookie: adminLogin.cookie,
+        origin: ORIGIN,
+        'x-clinmesh-practitioner-role': 'practitioner-role-administrator',
+      }
 
       // Even in sandbox, an evaluation Agent Grant MUST NOT allow identity.staff-account.create!
       const clientResp = await runtime.app.fetch(new Request(`${ORIGIN}/api/agent/v1/clients`, {

@@ -7,7 +7,6 @@ import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ImagingPage, useImagingViewState, type ImagingPageActions } from './imaging-page.tsx'
-import { sessionQueryKey } from '../../shell/api-client.ts'
 import { PluginRegistryProvider } from '../../shell/plugin-registry.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
@@ -95,21 +94,6 @@ const adminAsDoctorSession: SessionContext = {
     },
   ],
 }
-function sessionForRole(practitionerRoleId: string): SessionContext {
-  const role = adminAsDoctorSession.availableRoles.find(item => item.id === practitionerRoleId)
-  if (role === undefined) throw new Error(`Unknown role ${practitionerRoleId}`)
-  return {
-    ...adminAsDoctorSession,
-    actor: {
-      ...adminAsDoctorSession.actor,
-      locationId: role.locationId,
-      organizationId: role.organizationId,
-      practitionerId: role.practitionerId,
-      practitionerRoleId: role.id,
-      roleCode: role.code,
-    },
-  }
-}
 const actionContext = { session: actionSession, caseId: 'case-1', patientId: 'patient-1', encounterId: 'encounter-1', patientName: '合成检查患者', onChanged: () => undefined }
 function actionCase(kind: 'imaging' | 'pathology', requests: ImagingRequest[] | PathologyRequest[]) {
   return { registrationNumber: null, allergies: [], caseId: 'case-1', consultation: { turns: [], version: 1 },
@@ -121,7 +105,7 @@ function actionCase(kind: 'imaging' | 'pathology', requests: ImagingRequest[] | 
 
 interface Call { body: unknown; method: string; path: string }
 
-function stubFetch(handler: (call: Call) => Response | Promise<Response>): Call[] {
+function stubFetch(handler: (call: Call, headers: Headers) => Response | Promise<Response>): Call[] {
   const calls: Call[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const call = {
@@ -130,7 +114,7 @@ function stubFetch(handler: (call: Call) => Response | Promise<Response>): Call[
       path: new URL(String(input), 'http://localhost').pathname,
     }
     calls.push(call)
-    return handler(call)
+    return handler(call, new Headers(init?.headers))
   }))
   return calls
 }
@@ -622,16 +606,16 @@ describe('doctor imaging page', () => {
   })
 
   it('inserts the report summary on request and lets an administrator reissue the report from a reviewed revision', async () => {
-    let activeRoleCode: SessionContext['actor']['roleCode'] = 'outpatient-doctor'
-    const calls = stubFetch(({ body, method, path }) => {
+    const roleHeaders: Array<string | null> = []
+    const calls = stubFetch(({ method, path }, headers) => {
       if (path.endsWith('/imaging-services')) return Response.json(services)
-      if (method === 'POST' && path === '/api/auth/role') {
-        const next = sessionForRole((body as { practitionerRoleId: string }).practitionerRoleId)
-        activeRoleCode = next.actor.roleCode
-        return Response.json(next)
+      if (path === '/api/auth/role') {
+        throw new Error('Imaging report correction must not mutate shared session role')
       }
       if (method === 'POST' && path.endsWith('/actions/correct')) {
-        if (activeRoleCode !== 'administrator') {
+        const requestRoleId = headers.get('X-ClinMesh-Practitioner-Role')
+        roleHeaders.push(requestRoleId)
+        if (requestRoleId !== 'practitioner-role-administrator') {
           return Response.json({ error: { code: 'ROLE_NOT_ALLOWED', message: 'An administrator role is required' } }, { status: 403 })
         }
         return Response.json(commandResponse({
@@ -676,13 +660,8 @@ describe('doctor imaging page', () => {
     await user.click(submit)
     await waitFor(() => expect(onChanged).toHaveBeenCalled())
     expect(within(item).queryByText('报告未更正')).toBeNull()
-    expect(activeRoleCode).toBe('outpatient-doctor')
+    expect(roleHeaders).toEqual(['practitioner-role-administrator'])
     expect(calls.filter(call => call.method === 'POST')).toEqual([
-      {
-        body: { practitionerRoleId: 'practitioner-role-administrator' },
-        method: 'POST',
-        path: '/api/auth/role',
-      },
       {
         body: {
           expectedVersions: { 'DiagnosticReport/report-1': '1' },
@@ -691,32 +670,23 @@ describe('doctor imaging page', () => {
         method: 'POST',
         path: '/api/his/v1/imaging-requests/request-1/reports/report-1/actions/correct',
       },
-      {
-        body: { practitionerRoleId: 'practitioner-role-outpatient-doctor' },
-        method: 'POST',
-        path: '/api/auth/role',
-      },
     ])
   })
 
-  it('restores the doctor role and displays the error when imaging report correction fails', async () => {
-    let activeRoleCode: SessionContext['actor']['roleCode'] = 'outpatient-doctor'
-    const calls = stubFetch(({ body, method, path }) => {
+  it('keeps the page role intact and displays the error when imaging report correction fails', async () => {
+    const roleHeaders: Array<string | null> = []
+    const calls = stubFetch(({ method, path }, headers) => {
       if (path.endsWith('/imaging-services')) return Response.json(services)
-      if (method === 'POST' && path === '/api/auth/role') {
-        const next = sessionForRole((body as { practitionerRoleId: string }).practitionerRoleId)
-        activeRoleCode = next.actor.roleCode
-        return Response.json(next)
+      if (path === '/api/auth/role') {
+        throw new Error('Imaging report correction must not mutate shared session role')
       }
       if (method === 'POST' && path.endsWith('/actions/correct')) {
+        roleHeaders.push(headers.get('X-ClinMesh-Practitioner-Role'))
         return Response.json({ error: { code: 'CONFLICT', message: '报告版本已过期' } }, { status: 409 })
       }
       return new Response('{}', { status: 404 })
     })
-    const onChangedRoles: Array<SessionContext['actor']['roleCode']> = []
-    const onChanged = vi.fn(() => {
-      onChangedRoles.push(activeRoleCode)
-    })
+    const onChanged = vi.fn()
     const user = userEvent.setup()
     renderPage(
       <Page
@@ -736,10 +706,8 @@ describe('doctor imaging page', () => {
     expect(await within(item).findByText('报告未更正')).toBeTruthy()
     expect(within(item).getByRole('alert').textContent).toContain('当前业务状态或前置条件不满足')
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1))
-    expect(onChangedRoles).toEqual(['outpatient-doctor'])
-    expect(activeRoleCode).toBe('outpatient-doctor')
+    expect(roleHeaders).toEqual(['practitioner-role-administrator'])
     expect(calls.filter(call => call.method === 'POST').map(call => ({ body: call.body, path: call.path }))).toEqual([
-      { body: { practitionerRoleId: 'practitioner-role-administrator' }, path: '/api/auth/role' },
       {
         body: {
           expectedVersions: { 'DiagnosticReport/report-1': '1' },
@@ -747,15 +715,19 @@ describe('doctor imaging page', () => {
         },
         path: '/api/his/v1/imaging-requests/request-1/reports/report-1/actions/correct',
       },
-      { body: { practitionerRoleId: 'practitioner-role-outpatient-doctor' }, path: '/api/auth/role' },
     ])
   })
 
-  it('does not submit imaging correction when switching to administrator fails', async () => {
-    const calls = stubFetch(({ method, path }) => {
+  it('displays permission error when administrator header role is rejected by server', async () => {
+    const roleHeaders: Array<string | null> = []
+    const calls = stubFetch(({ method, path }, headers) => {
       if (path.endsWith('/imaging-services')) return Response.json(services)
-      if (method === 'POST' && path === '/api/auth/role') {
-        return Response.json({ error: { code: 'ROLE_NOT_ALLOWED', message: '无法切换至管理员岗位' } }, { status: 403 })
+      if (path === '/api/auth/role') {
+        throw new Error('Imaging report correction must not mutate shared session role')
+      }
+      if (method === 'POST' && path.endsWith('/actions/correct')) {
+        roleHeaders.push(headers.get('X-ClinMesh-Practitioner-Role'))
+        return Response.json({ error: { code: 'ROLE_NOT_ALLOWED', message: '无法使用管理员岗位' } }, { status: 403 })
       }
       return new Response('{}', { status: 404 })
     })
@@ -778,45 +750,29 @@ describe('doctor imaging page', () => {
 
     expect(await within(item).findByText('报告未更正')).toBeTruthy()
     expect(within(item).getByRole('alert').textContent).toContain('请切换到有权限的岗位后重试')
-    expect(calls.filter(call => call.method === 'POST')).toEqual([
-      { body: { practitionerRoleId: 'practitioner-role-administrator' }, method: 'POST', path: '/api/auth/role' },
-    ])
+    expect(roleHeaders).toEqual(['practitioner-role-administrator'])
+    expect(calls.filter(call => call.method === 'POST')).toHaveLength(1)
   })
 
-  it('invalidates sessionQueryKey and surfaces the error when restoring the doctor role fails after correction', async () => {
-    let roleCallCount = 0
-    stubFetch(({ body, method, path }) => {
+  it('rejects locally without sending a request when session has no administrator role', async () => {
+    const calls = stubFetch(({ path }) => {
       if (path.endsWith('/imaging-services')) return Response.json(services)
-      if (method === 'POST' && path === '/api/auth/role') {
-        roleCallCount += 1
-        if (roleCallCount === 1) {
-          return Response.json(sessionForRole((body as { practitionerRoleId: string }).practitionerRoleId))
-        }
-        return Response.json({ error: { code: 'INTERNAL_ERROR', message: '恢复医生岗位失败' } }, { status: 500 })
-      }
-      if (method === 'POST' && path.endsWith('/actions/correct')) {
-        return Response.json(commandResponse({
-          diagnosticReportId: 'report-2',
-          previousDiagnosticReportId: 'report-1',
-          provenanceId: 'provenance-2',
-          requestId: 'request-1',
-          requestVersion: 5,
-          status: 'reported',
-        }))
-      }
       return new Response('{}', { status: 404 })
     })
+    const doctorOnlySession: SessionContext = {
+      ...adminAsDoctorSession,
+      availableRoles: adminAsDoctorSession.availableRoles.filter(role => role.code !== 'administrator'),
+    }
     const onChanged = vi.fn()
     const user = userEvent.setup()
-    const { client } = renderPage(
+    renderPage(
       <Page
         canCorrect
         onChanged={onChanged}
-        session={adminAsDoctorSession}
+        session={doctorOnlySession}
         state={{ draftVersion: 2, requests: [request({ report })] }}
       />,
     )
-    const invalidateSpy = vi.spyOn(client, 'invalidateQueries')
 
     const item = (await within(screen.getByRole('region', { name: '放射申请详情' })).findByText('胸部 CT 平扫')).closest('li')!
     await user.click(within(item).getByText('更正报告（管理员）'))
@@ -825,8 +781,8 @@ describe('doctor imaging page', () => {
     await user.click(within(item).getByRole('button', { name: '提交更正' }))
 
     expect(await within(item).findByText('报告未更正')).toBeTruthy()
-    expect(within(item).getByRole('alert').textContent).toContain('服务暂时无法完成请求')
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: sessionQueryKey })
+    expect(within(item).getByRole('alert').textContent).toContain('请切换到有权限的岗位后重试')
+    expect(calls.filter(call => call.method === 'POST')).toEqual([])
   })
 
   it('keeps unavailable reports readable without a separate acknowledgement write and offers recovery for a failed examination', async () => {

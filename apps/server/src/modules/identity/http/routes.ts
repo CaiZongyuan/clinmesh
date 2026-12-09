@@ -26,6 +26,7 @@ import {
   invalidInputResponse,
   requestIdempotencyKey,
 } from '../../../http/http-helpers.ts'
+import { requiresPractitionerRoleHeader } from '../domain/request-practitioner-role.ts'
 import { IdentityError, type IdentityPort } from '../ports.ts'
 
 function staffAccountValidationErrorResponse(context: Context, error: z.ZodError) {
@@ -180,7 +181,9 @@ export function createIdentityRouter(deps: { readonly identity: IdentityPort }):
 
   router.get('/api/auth/context', async (context) => {
     try {
-      return context.json(await identity.resolveSessionContext(context.req.raw.headers))
+      return context.json(await identity.resolveSessionContext(context.req.raw.headers, {
+        requirePractitionerRoleHeader: false,
+      }))
     } catch (error) {
       return identityErrorResponse(context, error)
     }
@@ -367,7 +370,19 @@ export function createIdentityRouter(deps: { readonly identity: IdentityPort }):
     }
   })
 
-  router.all('/api/auth/*', context => identity.handle(context.req.raw))
+  router.all('/api/auth/*', async (context) => {
+    if (requiresPractitionerRoleHeader(context.req.raw.method, context.req.path)) {
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        await identity.resolveSessionContext(context.req.raw.headers, {
+          requirePractitionerRoleHeader: true,
+        })
+      } catch (error) {
+        return identityErrorResponse(context, error)
+      }
+    }
+    return identity.handle(context.req.raw)
+  })
 
   return router
 }

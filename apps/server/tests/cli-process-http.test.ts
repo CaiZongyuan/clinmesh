@@ -371,6 +371,7 @@ describe('clinmesh CLI process over real HTTP', () => {
       'content-type': 'application/json',
       cookie,
       origin: serverOrigin,
+      'x-clinmesh-practitioner-role': 'practitioner-role-administrator',
     }
     const clientResponse = await fetch(`${serverOrigin}/api/agent/v1/clients`, {
       body: JSON.stringify({ name: 'CLI process registrar' }),
@@ -569,6 +570,7 @@ describe('clinmesh CLI process over real HTTP', () => {
       'content-type': 'application/json',
       cookie,
       origin: serverOrigin,
+      'x-clinmesh-practitioner-role': 'practitioner-role-administrator',
     }
     const adminContext = (await runtime.identity.resolveSessionContext(new Headers({ cookie }))).actor
     await runtime.scenarioData.enqueueGeneration({

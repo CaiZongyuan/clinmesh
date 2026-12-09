@@ -58,6 +58,19 @@ export const systemRoleCodeSchema = z.enum([
 
 export const correlationIdSchema = z.uuid()
 
+/** 请求级执业岗位固定 HTTP 请求头，携带发起页面的执业岗位编号（`practitionerRoleId`）。 */
+export const PRACTITIONER_ROLE_HEADER = 'X-ClinMesh-Practitioner-Role' as const
+
+export const PRACTITIONER_ROLE_REQUIRED_ERROR_CODE = 'PRACTITIONER_ROLE_REQUIRED' as const
+
+export const PRACTITIONER_ROLE_ERROR_CODES = [
+  PRACTITIONER_ROLE_REQUIRED_ERROR_CODE,
+  'ROLE_NOT_ALLOWED',
+] as const
+
+export const practitionerRoleErrorCodeSchema = z.enum(PRACTITIONER_ROLE_ERROR_CODES)
+export type PractitionerRoleErrorCode = z.infer<typeof practitionerRoleErrorCodeSchema>
+
 export const apiConflictSchema = z.object({
   currentStatus: z.enum([
     'accepted',

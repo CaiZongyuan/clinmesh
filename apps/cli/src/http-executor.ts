@@ -1,11 +1,11 @@
 import type { ClinicalQualityCheck } from '@clinmesh/contracts/clinical-quality'
 import { getHisOperation } from '@clinmesh/contracts/his-operations'
-import { apiErrorSchema, correlationIdSchema } from '@clinmesh/contracts/his'
+import { PRACTITIONER_ROLE_HEADER, apiErrorSchema, correlationIdSchema } from '@clinmesh/contracts/his'
 import { operationOutcomeSchema } from '@clinmesh/contracts/fhir'
 import { z } from 'zod'
 
 export type HttpCredential =
-  | { cookie: string; kind: 'human' }
+  | { cookie: string; kind: 'human'; practitionerRoleId?: string | undefined }
   | { kind: 'agent'; token: string }
 
 interface HttpExecutorOptions {
@@ -288,6 +288,12 @@ export function createHttpExecutor(options: HttpExecutorOptions) {
     const headers: Record<string, string> = { accept: 'application/json' }
     if (options.credential.kind === 'human') {
       headers.cookie = options.credential.cookie
+      if (
+        options.credential.practitionerRoleId !== undefined
+        && options.credential.practitionerRoleId.length > 0
+      ) {
+        headers[PRACTITIONER_ROLE_HEADER] = options.credential.practitionerRoleId
+      }
     } else {
       headers.authorization = `Bearer ${options.credential.token}`
     }

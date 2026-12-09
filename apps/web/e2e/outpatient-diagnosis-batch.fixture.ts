@@ -7,6 +7,7 @@ import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
 import { test as base } from './fixtures.ts'
 import { closeQueue, expectConsultationStarted, openQueue } from './queue-overlay.fixture.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
 export const test = base.extend<{ consultationCase: Awaited<ReturnType<typeof startConsultationCase>> }>({
@@ -131,7 +132,7 @@ export async function runOutpatientDiagnosisBatchJourney({ page, browserApp, con
     }
     const detail = await readCase()
     const saved = await page.request.put(`${browserApp.origin}/api/his/v1/encounters/${detail.encounter.id}/diagnosis/draft`, {
-      headers: { origin: browserApp.origin, 'idempotency-key': randomUUID() },
+      headers: { origin: browserApp.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, browserApp.origin)) },
       data: { expectedVersions: { [`Encounter/${detail.encounter.id}`]: detail.encounter.versionId }, input: {
         expectedDraftVersion: detail.diagnosis?.draftVersion ?? 0,
         entries: original.input.selections.map(selection => {

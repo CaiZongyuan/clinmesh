@@ -15,7 +15,7 @@ import type { FhirInteropRuntime } from '../ports.ts'
 
 function fhirErrorResponse(context: Context, error: unknown) {
   if (error instanceof IdentityError) {
-    const code = error.status === 401 ? 'login' : 'forbidden'
+    const code = error.status === 400 ? 'required' : error.status === 401 ? 'login' : 'forbidden'
     return context.json(operationOutcome(code, error.message), error.status, {
       'Content-Type': 'application/fhir+json',
     })

@@ -18,6 +18,7 @@ import {
   requiresClinicianConfirmation,
   toAgentHisToolName,
 } from '@clinmesh/contracts/agent-capabilities'
+import { PRACTITIONER_ROLE_HEADER } from '@clinmesh/contracts/his'
 import {
   getHisOperation,
   hisOperationCatalog,
@@ -1145,6 +1146,9 @@ export function createProductionHisToolsBundle(
 
       const headers = new Headers({ accept: 'application/json' })
       if (auth.cookie) headers.set('cookie', auth.cookie)
+      if (auth.cookie && auth.practitionerRoleId) {
+        headers.set(PRACTITIONER_ROLE_HEADER, auth.practitionerRoleId)
+      }
       if (auth.authorization) headers.set('authorization', auth.authorization)
       if (op.requirements.idempotency === 'required') {
         const explicitKey = typeof execOptions === 'string'

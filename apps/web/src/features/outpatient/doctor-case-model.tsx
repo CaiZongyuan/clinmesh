@@ -38,7 +38,7 @@ import {
   previewStructuredClinicalDocumentSign,
   retryConsultationReply,
   reviseStructuredClinicalDocument,
-  runWithAdministratorRole,
+  resolveAdministratorRoleId,
   saveClinicalDocumentDraft,
   saveDiagnosisDraft,
   saveFirstVisitDraft,
@@ -49,7 +49,6 @@ import {
   searchReferenceLaboratory,
   searchReferenceMedications,
   sendConsultationMessage,
-  sessionQueryKey,
   signClinicalDocument,
   signStructuredClinicalDocument,
   startFirstVisit,
@@ -700,17 +699,14 @@ export function useDoctorCaseModel({
     }) => {
       if (request.report === undefined) throw new Error(messages.consultationUnavailable)
       const targetReport = request.report
-      return runWithAdministratorRole(
-        session,
-        () => correctLaboratoryReport({
-          ...input,
-          diagnosticReportId: targetReport.diagnosticReportId,
-          diagnosticReportVersion: targetReport.diagnosticReportVersion,
-          requestId: request.id,
-          requestVersion: request.version,
-        }, newIdempotencyKey()),
-        () => queryClient.invalidateQueries({ queryKey: sessionQueryKey }),
-      )
+      const administratorRoleId = resolveAdministratorRoleId(session)
+      return correctLaboratoryReport({
+        ...input,
+        diagnosticReportId: targetReport.diagnosticReportId,
+        diagnosticReportVersion: targetReport.diagnosticReportVersion,
+        requestId: request.id,
+        requestVersion: request.version,
+      }, newIdempotencyKey(), { practitionerRoleId: administratorRoleId })
     },
     onError: async (_error, variables) => {
       await Promise.all([

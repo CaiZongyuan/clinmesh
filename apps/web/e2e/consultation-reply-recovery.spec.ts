@@ -121,7 +121,11 @@ test('keeps an accepted patient answer running after reload and joins it from th
     await expect(panel.getByText('什么时候晕？', { exact: true })).toHaveCount(1)
     await expect(panel.getByRole('button', { name: '重试患者回答', exact: true })).toHaveCount(0)
     const replay = await page.request.post(ask.url(), {
-      headers: { origin: server.origin, 'idempotency-key': ask.headers()['idempotency-key']! },
+      headers: {
+        origin: server.origin,
+        'idempotency-key': ask.headers()['idempotency-key']!,
+        'x-clinmesh-practitioner-role': ask.headers()['x-clinmesh-practitioner-role']!,
+      },
       data: ask.postDataJSON(),
     })
     expect(replay.status()).toBe(200)

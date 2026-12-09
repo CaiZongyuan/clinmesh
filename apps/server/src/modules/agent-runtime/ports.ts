@@ -93,6 +93,7 @@ export interface EphemeralHisAuthContext {
   readonly cookie?: string
   readonly authorization?: string
   readonly origin: string
+  readonly practitionerRoleId?: string
   readonly roleCode: string
   readonly workspaceId: string
   readonly epoch: string

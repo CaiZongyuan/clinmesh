@@ -45,8 +45,15 @@ import {
 import { DEFAULT_ENABLED_MODULE_IDS } from '../src/modules/data-governance/index.ts'
 import { IDENTITY_PORT, type IdentityPort } from '../src/modules/identity/index.ts'
 import { attachVoiceSttWebSocket, createVoiceModule, type VoicePort } from '../src/modules/voice/index.ts'
-import { createClinMeshRuntime, createClinMeshServerRuntime } from '../src/runtime.ts'
+import { createClinMeshServerRuntime as createRawClinMeshServerRuntime } from '../src/runtime.ts'
+import {
+  createClinMeshRuntimeWithTestRoleClient as createClinMeshRuntime,
+  withTestPractitionerRoleClient,
+} from './fixtures/request-role.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
+
+const createClinMeshServerRuntime: typeof createRawClinMeshServerRuntime = async options =>
+  withTestPractitionerRoleClient(await createRawClinMeshServerRuntime(options))
 
 const TEST_PASSWORD = 'synthetic-w2-8-password'
 const MASTER_KEY_V1 = 'clinmesh-master-key-v1-at-least-32-chars-0001'

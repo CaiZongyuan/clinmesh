@@ -15,6 +15,7 @@ import { persona, startConsultationCase, StubSyntheaProvider } from '../../serve
 import { sourceArtifactHash } from '../../server/src/modules/case-simulation/index.ts'
 import { runReferenceDatabaseCli } from '../../server/src/reference-database-cli.ts'
 import { expect } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { openQueue } from './queue-overlay.fixture.ts'
 import { selectInpatientStage } from './inpatient-ui.ts'
 
@@ -89,8 +90,8 @@ export async function prepareInvestigationSendBatchPatient(page: Page, app: Awai
     headers: { origin: app.origin }, data: { email: `${role}@demo.clinmesh.local`, password: app.password },
   })).status()).toBe(200)
   const get = (path: string) => page.request.get(app.origin + path)
-  const post = (path: string, input: unknown, patient = false) => page.request.post(app.origin + path, {
-    headers: { origin: app.origin, 'idempotency-key': randomUUID() }, data: { input, ...(patient ? { expectedVersions: {} } : {}) },
+  const post = async (path: string, input: unknown, patient = false) => page.request.post(app.origin + path, {
+    headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, app.origin)) }, data: { input, ...(patient ? { expectedVersions: {} } : {}) },
   })
   const register = async (patient: { id: string; version: string }, bedId: string) => {
     const session = sessionContextSchema.parse(await (await get('/api/auth/context')).json())

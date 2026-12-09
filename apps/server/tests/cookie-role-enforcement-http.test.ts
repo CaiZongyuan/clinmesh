@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { apiErrorSchema } from '@clinmesh/contracts/his'
+import { PRACTITIONER_ROLE_HEADER, apiErrorSchema } from '@clinmesh/contracts/his'
 import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AuditQuery } from '../src/kernel/index.ts'
@@ -173,6 +173,7 @@ describe('Cookie session role enforcement and active administrator check', () =>
         cookie: registrarCookie,
         'idempotency-key': createKey,
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-registrar',
       },
       method: 'POST',
     })
@@ -262,12 +263,13 @@ describe('Cookie session role enforcement and active administrator check', () =>
     const { password, runtime } = await createTestRuntime('clinmesh-admin-active-role-')
     const adminCookie = await signIn(runtime, password, 'admin@demo.clinmesh.local')
 
-    const selectRole = (practitionerRoleId: string) => runtime.app.request('/api/auth/role', {
+    const selectRole = (practitionerRoleId: string, currentHeaderRoleId = 'practitioner-role-administrator') => runtime.app.request('/api/auth/role', {
       body: JSON.stringify({ practitionerRoleId }),
       headers: {
         'content-type': 'application/json',
         cookie: adminCookie,
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: currentHeaderRoleId,
       },
       method: 'POST',
     })
@@ -275,13 +277,14 @@ describe('Cookie session role enforcement and active administrator check', () =>
     // Switch admin account's active role to outpatient-doctor (administrator remains in availableRoles)
     expect((await selectRole('practitioner-role-outpatient-doctor')).status).toBe(200)
 
-    // Catalog admin route must reject with 403 ROLE_NOT_ALLOWED
+    // Catalog admin route with doctor request role must reject with 403 ROLE_NOT_ALLOWED
     const catalogAdminDenied = await runtime.app.request('/api/his/v1/admin/disease-packs/exam/run', {
       body: JSON.stringify({}),
       headers: {
         'content-type': 'application/json',
         cookie: adminCookie,
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-outpatient-doctor',
       },
       method: 'POST',
     })
@@ -308,6 +311,7 @@ describe('Cookie session role enforcement and active administrator check', () =>
           cookie: adminCookie,
           'idempotency-key': `lab-correct-denied-${randomUUID()}`,
           origin: 'http://localhost',
+          [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-outpatient-doctor',
         },
         method: 'POST',
       },
@@ -320,7 +324,10 @@ describe('Cookie session role enforcement and active administrator check', () =>
     // Non-catalog path through resolveAdministratorActor must also reject with 403 ROLE_NOT_ALLOWED
     await expect(
       runtime.identity.resolveAdministratorActor(
-        new Headers({ cookie: adminCookie }),
+        new Headers({
+          cookie: adminCookie,
+          [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-outpatient-doctor',
+        }),
         'POST',
         '/api/internal/non-catalog-admin',
       ),
@@ -331,7 +338,7 @@ describe('Cookie session role enforcement and active administrator check', () =>
     ))
 
     // Switch active role back to administrator -> succeeds
-    expect((await selectRole('practitioner-role-administrator')).status).toBe(200)
+    expect((await selectRole('practitioner-role-administrator', 'practitioner-role-outpatient-doctor')).status).toBe(200)
 
     const catalogAdminAllowed = await runtime.app.request('/api/his/v1/admin/disease-packs/exam/run', {
       body: JSON.stringify({}),
@@ -339,13 +346,17 @@ describe('Cookie session role enforcement and active administrator check', () =>
         'content-type': 'application/json',
         cookie: adminCookie,
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
       },
       method: 'POST',
     })
     expect(catalogAdminAllowed.status).toBe(200)
 
     const resolvedNonCatalogAdmin = await runtime.identity.resolveAdministratorActor(
-      new Headers({ cookie: adminCookie }),
+      new Headers({
+        cookie: adminCookie,
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
+      }),
       'POST',
       '/api/internal/non-catalog-admin',
     )

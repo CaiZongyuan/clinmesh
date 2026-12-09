@@ -22,6 +22,7 @@ import { prepareDrgRulesPackage } from '../../src/infrastructure/reference-data/
 import { runReferenceDatabaseCli } from '../../src/reference-database-cli.ts'
 import { syntheticNhsaMedicationProductSnapshot } from '../../src/modules/hospital-catalog/index.ts'
 import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../../src/modules/hospital-catalog/index.ts'
+import { practitionerRoleHeader, rememberCookiePractitionerRole } from './request-role.ts'
 import {
   createTestClinMeshRuntime,
   createWorkerTemplateCache,
@@ -187,12 +188,14 @@ export async function createPciPaymentDrgFixture(prepared: Awaited<ReturnType<ty
       body: JSON.stringify({ email: `${role}@demo.clinmesh.local`, password }) })
     assert.equal(response.status, 200)
     const cookie = response.headers.get('set-cookie')!.split(';', 1)[0]!
+    await rememberCookiePractitionerRole(runtime, cookie)
     cookies.set(role, cookie)
     return cookie
   }
   async function requestRaw(role: string, path: string, body: unknown, method = 'POST', key = randomUUID()) {
-    return runtime.app.request(path, { method, headers: { cookie: await login(role), origin: 'http://localhost',
-      'content-type': 'application/json', 'idempotency-key': key }, body: JSON.stringify(body) })
+    const cookie = await login(role)
+    return runtime.app.request(path, { method, headers: { cookie, origin: 'http://localhost',
+      'content-type': 'application/json', 'idempotency-key': key, ...practitionerRoleHeader(cookie) }, body: JSON.stringify(body) })
   }
   async function request(role: string, path: string, input?: unknown, key = randomUUID(), expectedVersions?: Record<string, string>) {
     return input === undefined ? runtime.app.request(path, { headers: { cookie: await login(role) } })

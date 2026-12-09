@@ -28,7 +28,7 @@ import {
   DEFAULT_ENABLED_MODULE_IDS,
 } from '../src/modules/data-governance/index.ts'
 import { LAKEHOUSE_PORT } from '../src/modules/lakehouse/ports.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createClinMeshRuntimeWithTestRoleClient as createClinMeshRuntime } from './fixtures/request-role.ts'
 
 const SERVER_SRC_DIR = fileURLToPath(new URL('../src', import.meta.url))
 

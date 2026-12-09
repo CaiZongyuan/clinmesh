@@ -1,6 +1,7 @@
 import { confirmDoctorPreparationResponseSchema } from '@clinmesh/contracts/doctor-recommendations'
 import { test as base, expect } from './fixtures.ts'
 import { openDoctorFirstVisit, readDoctorBillingCase, startInvestigationBillingServer } from './investigation-billing.fixture.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
 const test = base.extend<{ imagingServer: Awaited<ReturnType<typeof startInvestigationBillingServer>> }>({
@@ -15,7 +16,7 @@ for (const outcome of ['success', 'failure'] as const) {
     await openDoctorFirstVisit(page, server)
     const initial = await readDoctorBillingCase(page, server)
     const saved = await page.request.put(`${server.origin}/api/his/v1/encounters/${initial.encounter.id}/imaging-request/draft`, {
-      headers: { 'idempotency-key': `synthetic-discard-${outcome}`, origin: server.origin },
+      headers: { 'idempotency-key': `synthetic-discard-${outcome}`, origin: server.origin, ...(await currentRoleHeader(page, server.origin)) },
       data: { expectedVersions: { [`Encounter/${initial.encounter.id}`]: initial.encounter.versionId },
         input: { expectedDraftVersion: initial.imagingRequests!.draftVersion, serviceId: 'imaging-chest-ct-plain', indication: '合成检查指征' } },
     })

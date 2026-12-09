@@ -10,6 +10,7 @@ import {
 import type { createClinMeshRuntime } from '../../src/runtime.ts'
 import type { JsonChatCompletionInput, JsonChatCompletionsProvider } from '../../src/infrastructure/ai/openai-chat-completions.ts'
 import { persona, signIn, startConsultationCase } from './consultation.ts'
+import { practitionerRoleHeader } from './request-role.ts'
 
 /** Only synthetic model output; every clinical and money transition below uses public HTTP. */
 export class FinancialAcceptanceProvider implements JsonChatCompletionsProvider {
@@ -32,7 +33,7 @@ export async function completeSyntheticOutpatient(runtime: Awaited<ReturnType<ty
   const reference = `Encounter/${started.encounterId}`
   let encounterVersion = started.encounterVersion
   async function command(cookie: string, path: string, input: unknown, expectedVersions: Record<string, string> = { [reference]: encounterVersion }, method = 'POST') {
-    const response = await runtime.app.request(path, { method, headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+    const response = await runtime.app.request(path, { method, headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID(), ...practitionerRoleHeader(cookie) },
       body: JSON.stringify({ expectedVersions, input }) })
     expect(response.status, JSON.stringify(await response.clone().json())).toBe(200)
     return response
