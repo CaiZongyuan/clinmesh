@@ -123,7 +123,13 @@ function deriveSyntheticChecksumsForPack(pack: DiseasePack): DiseasePackFileChec
  * 含算子或任意临床内容变化均不会命中历史 v1 指纹。
  */
 export function computeLegacyV1DiseasePackFingerprint(pack: DiseasePack): string | null {
-  if (pack.manifest.operators.length > 0) {
+  if (
+    pack.manifest.operators.length > 0
+    || (pack.preVisitQuestions !== undefined && pack.preVisitQuestions.length > 0)
+    || (pack.followUpProtocols !== undefined && pack.followUpProtocols.length > 0)
+    || (pack.summaryBlocks !== undefined && pack.summaryBlocks.length > 0)
+    || (pack.safetyDeclarations !== undefined && pack.safetyDeclarations.length > 0)
+  ) {
     return null
   }
   const v1Manifest = {

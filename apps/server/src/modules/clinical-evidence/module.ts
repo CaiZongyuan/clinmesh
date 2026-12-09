@@ -34,6 +34,9 @@ import {
 } from './application/clinical-fact-ledger-service.ts'
 import { ClinicalFindingLinkService } from './application/clinical-finding-link-service.ts'
 import {
+  createDiseasePackDeclarationReadPort,
+} from './application/disease-pack-declaration-read-service.ts'
+import {
   DiseasePackExamService,
   type DiseasePackExamReadPort,
   type EphemeralExamHarnessFactory,
@@ -72,6 +75,7 @@ import {
   CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT,
   CLINICAL_EVIDENCE_PORT,
   CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK,
+  DISEASE_PACK_DECLARATION_READ_PORT,
   DISEASE_PACK_EXAM_SCORER_PORT,
   INPATIENT_SUBJECT_RESOLVER_PORT,
   OUTPATIENT_SUBJECT_RESOLVER_PORT,
@@ -80,6 +84,7 @@ import {
   type ClinicalEvidenceDiagnosticsReadPort,
   type ClinicalEvidenceOutpatientContext,
   type ClinicalEvidencePort,
+  type DiseasePackDeclarationReadPort,
   type DiseasePackGoldenBaselineProvider,
   type ExternalEvidenceSourcePort,
   type InpatientSubjectResolverPort,
@@ -201,6 +206,36 @@ function registerDiagnosticReportFeedInboundHandler(
   )
 }
 
+const EMPTY_DECLARATION_READ_PORT: DiseasePackDeclarationReadPort = Object.freeze({
+  findTriggerCandidates: () => Object.freeze([]),
+  getDeclaration: () => undefined,
+  listEnabledDeclarations: () => Object.freeze([]),
+})
+
+function resolveDeclarationReadPort(clinicalEvidence: ClinicalEvidencePort): DiseasePackDeclarationReadPort {
+  const candidate = (clinicalEvidence as { packDeclarations?: unknown }).packDeclarations
+  if (typeof candidate === 'object' && candidate !== null) {
+    return candidate as DiseasePackDeclarationReadPort
+  }
+  const diseasePacks = (clinicalEvidence as { diseasePacks?: unknown }).diseasePacks
+  if (typeof diseasePacks === 'object' && diseasePacks !== null) {
+    const registry = (diseasePacks as { registry?: unknown }).registry
+    if (
+      typeof registry === 'object'
+      && registry !== null
+      && typeof (registry as { listEffective?: unknown }).listEffective === 'function'
+      && typeof (registry as { getEffective?: unknown }).getEffective === 'function'
+      && typeof (registry as { hasPack?: unknown }).hasPack === 'function'
+      && typeof (registry as { resolvePackVocabulary?: unknown }).resolvePackVocabulary === 'function'
+    ) {
+      return createDiseasePackDeclarationReadPort({
+        registry: registry as ClinicalEvidencePort['diseasePacks']['registry'],
+      })
+    }
+  }
+  return EMPTY_DECLARATION_READ_PORT
+}
+
 const CLINICAL_EVIDENCE_MODULE_METADATA = {
   id: 'clinical-evidence',
   layer: 2,
@@ -209,7 +244,7 @@ const CLINICAL_EVIDENCE_MODULE_METADATA = {
   requires: ['identity', 'hospital-catalog'],
   optionalConsumes: ['cds', 'diagnostics', 'outpatient', 'inpatient'],
   ownedTables: getTablesByOwner('clinical-evidence'),
-  providesPorts: [CLINICAL_EVIDENCE_PORT],
+  providesPorts: [CLINICAL_EVIDENCE_PORT, DISEASE_PACK_DECLARATION_READ_PORT],
   consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT],
   publishesHooks: [CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK],
 } as const satisfies Omit<ModuleDefinition, 'register'>
@@ -554,6 +589,11 @@ export function createClinicalEvidenceModule(
       context.ports.register(CLINICAL_EVIDENCE_PORT, clinicalEvidence, {
         providerModuleId: 'clinical-evidence',
       })
+      context.ports.register(
+        DISEASE_PACK_DECLARATION_READ_PORT,
+        resolveDeclarationReadPort(clinicalEvidence),
+        { providerModuleId: 'clinical-evidence' },
+      )
 
       context.mountRoutes('/', createClinicalEvidenceRouter({
         identity,
@@ -655,6 +695,13 @@ export const clinicalEvidenceModule: ModuleDefinition = {
     const identity = context.ports.resolve(IDENTITY_PORT)
     context.ports.resolve(HOSPITAL_CATALOG_PORT)
     const clinicalEvidence = context.ports.resolve(CLINICAL_EVIDENCE_PORT)
+    if (!context.ports.has(DISEASE_PACK_DECLARATION_READ_PORT)) {
+      context.ports.register(
+        DISEASE_PACK_DECLARATION_READ_PORT,
+        resolveDeclarationReadPort(clinicalEvidence),
+        { providerModuleId: 'clinical-evidence' },
+      )
+    }
 
     context.mountRoutes('/', createClinicalEvidenceRouter({
       identity,

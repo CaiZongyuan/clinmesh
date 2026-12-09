@@ -21,6 +21,7 @@ import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
 import type {
   DeduplicatedQuestionnaireItem,
+  DiseasePackDeclaration,
   DiseasePackDegradationState,
   DiseasePackRuntimeEntry,
   EffectiveDiseasePack,
@@ -736,9 +737,50 @@ export interface ClinicalEvidenceRouterPort {
   searchGuidelinesWithSynonyms(context: ActorContext, rawBody: unknown): unknown
 }
 
+export type DiseasePackDeclarationScope =
+  | { readonly kind: 'hospital' }
+  | { readonly kind: 'department'; readonly departmentCode: string }
+
+export interface DiseasePackDeclarationContext {
+  readonly workspaceId: string
+  readonly epoch: string
+}
+
+export interface DiseasePackTriggerCandidate {
+  readonly packId: string
+  readonly version: string
+  readonly matchedTriggerIds: readonly string[]
+}
+
+export interface DiseasePackDeclarationReadPort {
+  /** 按包 ID 与版本读取完整声明；版本不存在返回 undefined */
+  getDeclaration(packId: string, version: string): DiseasePackDeclaration | undefined
+  /** 列出某范围已启用包的声明 */
+  listEnabledDeclarations(
+    context: DiseasePackDeclarationContext,
+    scope: DiseasePackDeclarationScope,
+  ): readonly DiseasePackDeclaration[]
+  /** 按主诉文本或事实概念查询命中触发条件的候选包；只用于诊前追加问题与提示，不建立绑定 */
+  findTriggerCandidates(input: {
+    readonly context: DiseasePackDeclarationContext
+    readonly scope: DiseasePackDeclarationScope
+    readonly conceptCodes?: readonly string[]
+    readonly chiefComplaintText?: string
+  }): readonly DiseasePackTriggerCandidate[]
+}
+
+export const DISEASE_PACK_DECLARATION_READ_PORT = createPortToken<DiseasePackDeclarationReadPort>(
+  'clinical-evidence.disease-pack-declaration-read',
+  {
+    owner: 'clinical-evidence',
+    description: 'Read-only Disease Pack declaration port returning immutable snapshots and deterministic trigger candidates',
+  },
+)
+
 export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
   readonly factLedger: ClinicalEvidenceFactLedgerPort
   readonly diseasePacks: ClinicalEvidenceDiseasePackRuntimePort
+  readonly packDeclarations: DiseasePackDeclarationReadPort
   readonly externalEvidenceSource: ExternalEvidenceSourcePort
   executePackOperator(input: ExecuteDiseasePackOperatorInput): Promise<PlatformOperatorResult>
   setExternalEvidenceSource?(source: ExternalEvidenceSourcePort): void

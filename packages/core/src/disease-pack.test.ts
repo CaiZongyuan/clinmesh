@@ -1073,4 +1073,29 @@ describe('disease-pack contracts, validator, overlay & runtime evaluators', () =
     expect(invalidRes.active).toBe(false)
     expect(invalidRes.activationStatus).toBe('inactive')
   })
+
+  it('rejects packs with invalid W5-1b declaration sections with PACK_SCHEMA_INVALID', () => {
+    try {
+      validateAndParseDiseasePack(sampleFullPack({
+        preVisitQuestions: [
+          {
+            conceptCode: 'R07',
+            id: 'q-leaks-title',
+            promptZh: '您是否曾被诊断为合成测试专病包相关疾病？',
+            quickOptions: [
+              { id: 'yes', labelZh: '有', mappedPresence: 'present' },
+              { id: 'cant-recall', labelZh: '记不清', mappedPresence: 'unknown', unknownKind: 'cannot-recall' },
+              { id: 'not-tested', labelZh: '没查过', mappedPresence: 'unknown', unknownKind: 'not-tested' },
+            ],
+            triggerAnchors: [{ category: 'diagnosis', codePrefixes: ['SYN-DX'] }],
+            visitKinds: ['first-visit'],
+          },
+        ],
+      }))
+      expect.unreachable()
+    } catch (err) {
+      expect(err).toBeInstanceOf(DiseasePackValidationError)
+      expect((err as DiseasePackValidationError).code).toBe('PACK_SCHEMA_INVALID')
+    }
+  })
 })

@@ -70,10 +70,80 @@ import {
   type ScorableFact,
 } from './disease-pack-operators.ts'
 import {
+  DEFAULT_DISEASE_PACK_APPLICABILITY,
+  DISEASE_PACK_EXCLUSIVE_SLOTS,
+  DISEASE_PACK_RELATION_KINDS,
+  crossPeriodLesionComparisonSummaryBlockSchema,
+  diseasePackApplicabilitySchema,
+  diseasePackAutoActivateOnSchema,
+  diseasePackExclusiveSlotSchema,
+  diseasePackFollowUpProtocolSchema,
+  diseasePackFollowUpProtocolsSectionSchema,
+  diseasePackPreVisitQuestionSchema,
+  diseasePackPreVisitQuestionsSectionSchema,
+  diseasePackRelationKindSchema,
+  diseasePackRelationSchema,
+  diseasePackSafetyDeclarationSchema,
+  diseasePackSafetyDeclarationsSectionSchema,
+  diseasePackSummaryBlockSchema,
+  diseasePackSummaryBlocksSectionSchema,
+  doesSafetyDeclarationAnchorMatchClaim,
+  extractPackForbiddenDiseaseNameTerms,
+  findPreVisitDiseaseNameLeak,
+  followUpAbnormalityOperatorSchema,
+  followUpAbnormalityRuleSchema,
+  followUpAbnormalitySeveritySchema,
+  followUpCandidateTimepointSchema,
+  followUpCollectionItemKindSchema,
+  followUpCollectionItemSchema,
+  followUpEducationNodeSchema,
+  followUpEscalationThresholdSchema,
+  followUpExitConditionSchema,
+  followUpReferralConditionSchema,
+  indexKnowledgeClaimAnchors,
+  keyMetricsAndScoresSummaryBlockSchema,
+  multiTimepointTrendSummaryBlockSchema,
+  preVisitMappedPresenceSchema,
+  preVisitQuickOptionSchema,
+  preVisitUnknownKindSchema,
+  preVisitVisitKindSchema,
+  safetyContraindicationDeclarationSchema,
+  safetyForbiddenActionDeclarationSchema,
+  safetyNumericTargetDeclarationSchema,
+  safetyRedLineThresholdDeclarationSchema,
+  summaryBlockMetricInputSchema,
+  summaryBlockOperatorRefSchema,
+  type DiseasePackApplicability,
+  type DiseasePackAutoActivateOn,
+  type DiseasePackExclusiveSlot,
+  type DiseasePackFollowUpProtocol,
+  type DiseasePackPreVisitQuestion,
+  type DiseasePackRelation,
+  type DiseasePackRelationKind,
+  type DiseasePackSafetyDeclaration,
+  type DiseasePackSummaryBlock,
+  type FollowUpAbnormalityOperator,
+  type FollowUpAbnormalityRule,
+  type FollowUpAbnormalitySeverity,
+  type FollowUpCandidateTimepoint,
+  type FollowUpCollectionItem,
+  type FollowUpCollectionItemKind,
+  type FollowUpEducationNode,
+  type FollowUpEscalationThreshold,
+  type FollowUpExitCondition,
+  type FollowUpReferralCondition,
+  type PreVisitMappedPresence,
+  type PreVisitQuickOption,
+  type PreVisitUnknownKind,
+  type PreVisitVisitKind,
+} from './disease-pack-declarations.ts'
+import {
   diseasePackRegexPatternSchema,
   diseasePackSha256Schema,
   diseasePackSlugSchema,
   diseasePackTimestampFieldSchema,
+  diseasePackTriggerAnchorSchema,
+  diseasePackTriggerAnchorsSchema,
   diseasePackTriggerNodeSchema,
   type DiseasePackAllOfTriggerNode,
   type DiseasePackAnyOfTriggerNode,
@@ -82,6 +152,7 @@ import {
   type DiseasePackSequenceTriggerNode,
   type DiseasePackSlug,
   type DiseasePackTimestampField,
+  type DiseasePackTriggerAnchor,
   type DiseasePackTriggerNode,
 } from './disease-pack-triggers.ts'
 import { clinicalPromptFactVersionRefSchema } from './clinical-prompt-cards.ts'
@@ -97,18 +168,53 @@ import {
 import { isoCalendarDateSchema } from './pack-source.ts'
 
 export {
+  DEFAULT_DISEASE_PACK_APPLICABILITY,
+  DISEASE_PACK_EXCLUSIVE_SLOTS,
+  DISEASE_PACK_RELATION_KINDS,
+  crossPeriodLesionComparisonSummaryBlockSchema,
+  diseasePackApplicabilitySchema,
+  diseasePackAutoActivateOnSchema,
   diseasePackDegradationStateSchema,
   diseasePackDegradedOperatorSchema,
+  diseasePackExclusiveSlotSchema,
+  diseasePackFollowUpProtocolSchema,
+  diseasePackFollowUpProtocolsSectionSchema,
   diseasePackOperatorDeclarationSchema,
   diseasePackOperatorFailureReasonSchema,
+  diseasePackPreVisitQuestionSchema,
+  diseasePackPreVisitQuestionsSectionSchema,
+  diseasePackRelationKindSchema,
+  diseasePackRelationSchema,
+  diseasePackSafetyDeclarationSchema,
+  diseasePackSafetyDeclarationsSectionSchema,
   diseasePackSha256Schema,
   diseasePackSlugSchema,
+  diseasePackSummaryBlockSchema,
+  diseasePackSummaryBlocksSectionSchema,
   diseasePackTimestampFieldSchema,
+  diseasePackTriggerAnchorSchema,
+  diseasePackTriggerAnchorsSchema,
   diseasePackTriggerNodeSchema,
+  doesSafetyDeclarationAnchorMatchClaim,
+  extractPackForbiddenDiseaseNameTerms,
+  findPreVisitDiseaseNameLeak,
+  followUpAbnormalityOperatorSchema,
+  followUpAbnormalityRuleSchema,
+  followUpAbnormalitySeveritySchema,
+  followUpCandidateTimepointSchema,
+  followUpCollectionItemKindSchema,
+  followUpCollectionItemSchema,
+  followUpEducationNodeSchema,
+  followUpEscalationThresholdSchema,
+  followUpExitConditionSchema,
+  followUpReferralConditionSchema,
   formatOperatorVersionKey,
+  indexKnowledgeClaimAnchors,
   isOperatorVersionLockCompatible,
+  keyMetricsAndScoresSummaryBlockSchema,
   lesionCorrespondencePairSchema,
   lesionCorrespondenceRelationSchema,
+  multiTimepointTrendSummaryBlockSchema,
   OPERATOR_VERSION_LOCK_POLICY,
   operatorEntryFilePathSchema,
   operatorParamDeclarationSchema,
@@ -132,19 +238,49 @@ export {
   platformOperatorTrendResultSchema,
   platformOperatorUnavailableReasonSchema,
   platformOperatorUnavailableResultSchema,
+  preVisitMappedPresenceSchema,
+  preVisitQuickOptionSchema,
+  preVisitUnknownKindSchema,
+  preVisitVisitKindSchema,
+  safetyContraindicationDeclarationSchema,
+  safetyForbiddenActionDeclarationSchema,
+  safetyNumericTargetDeclarationSchema,
+  safetyRedLineThresholdDeclarationSchema,
   scorableFactSchema,
+  summaryBlockMetricInputSchema,
+  summaryBlockOperatorRefSchema,
   type DiseasePackAllOfTriggerNode,
   type DiseasePackAnyOfTriggerNode,
+  type DiseasePackApplicability,
+  type DiseasePackAutoActivateOn,
   type DiseasePackDegradationState,
   type DiseasePackDegradedOperator,
+  type DiseasePackExclusiveSlot,
   type DiseasePackFactTriggerNode,
+  type DiseasePackFollowUpProtocol,
   type DiseasePackNotTriggerNode,
   type DiseasePackOperatorDeclaration,
   type DiseasePackOperatorFailureReason,
+  type DiseasePackPreVisitQuestion,
+  type DiseasePackRelation,
+  type DiseasePackRelationKind,
+  type DiseasePackSafetyDeclaration,
   type DiseasePackSequenceTriggerNode,
   type DiseasePackSlug,
+  type DiseasePackSummaryBlock,
   type DiseasePackTimestampField,
+  type DiseasePackTriggerAnchor,
   type DiseasePackTriggerNode,
+  type FollowUpAbnormalityOperator,
+  type FollowUpAbnormalityRule,
+  type FollowUpAbnormalitySeverity,
+  type FollowUpCandidateTimepoint,
+  type FollowUpCollectionItem,
+  type FollowUpCollectionItemKind,
+  type FollowUpEducationNode,
+  type FollowUpEscalationThreshold,
+  type FollowUpExitCondition,
+  type FollowUpReferralCondition,
   type LesionCorrespondencePair,
   type LesionCorrespondenceRelation,
   type OperatorParamDeclaration,
@@ -166,6 +302,10 @@ export {
   type PlatformOperatorTrendResult,
   type PlatformOperatorUnavailableReason,
   type PlatformOperatorUnavailableResult,
+  type PreVisitMappedPresence,
+  type PreVisitQuickOption,
+  type PreVisitUnknownKind,
+  type PreVisitVisitKind,
   type ScorableFact,
 }
 
@@ -187,6 +327,10 @@ export const DISEASE_PACK_DATA_SECTION_FILENAMES = [
   'data/recognition-card.json',
   'data/vocabulary.json',
   'data/knowledge.json',
+  'data/pre-visit-questions.json',
+  'data/follow-up-protocols.json',
+  'data/summary-blocks.json',
+  'data/safety-declarations.json',
 ] as const
 export type DiseasePackDataSectionFilename = (typeof DISEASE_PACK_DATA_SECTION_FILENAMES)[number]
 
@@ -242,7 +386,17 @@ export const diseasePackReferenceDependencySchema = z.object({
 export type DiseasePackReferenceDependency = z.infer<typeof diseasePackReferenceDependencySchema>
 
 export const diseasePackManifestSchema = z.object({
+  applicability: diseasePackApplicabilitySchema.default({
+    autoActivateOn: {
+      completedProcedureCodePrefixes: [],
+      confirmedDiagnosisCodePrefixes: [],
+      hospitalEnrollmentTags: [],
+    },
+    departmentCodes: [],
+    specialtyClinicCodes: [],
+  }),
   dependencies: z.array(diseasePackDependencySchema).max(32).default([]),
+  exclusiveSlots: z.array(diseasePackExclusiveSlotSchema).max(3).default([]),
   formatVersion: z.literal(DISEASE_PACK_FORMAT_VERSION),
   id: diseasePackSlugSchema,
   operators: z.array(diseasePackOperatorDeclarationSchema).max(64).default([]),
@@ -250,6 +404,7 @@ export const diseasePackManifestSchema = z.object({
   platformVersionRange: z.string().trim().min(1).max(64),
   publisher: z.string().trim().min(1).max(128),
   referenceDataDependencies: z.array(diseasePackReferenceDependencySchema).max(32).default([]),
+  relations: z.array(diseasePackRelationSchema).max(32).default([]),
   signingKeyId: z.string().trim().min(1).max(128).nullable(),
   specialty: diseasePackSlugSchema,
   status: diseasePackStatusSchema,
@@ -279,6 +434,38 @@ export const diseasePackManifestSchema = z.object({
       })
     }
     seenEntryFiles.add(op.entryFile)
+  }
+
+  const seenSlots = new Set<string>()
+  for (const slot of manifest.exclusiveSlots) {
+    if (seenSlots.has(slot)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Duplicate exclusiveSlot '${slot}' in manifest`,
+        path: ['exclusiveSlots'],
+      })
+    }
+    seenSlots.add(slot)
+  }
+
+  const seenRelations = new Set<string>()
+  for (const relation of manifest.relations) {
+    if (relation.targetPackId === manifest.id) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Pack '${manifest.id}' cannot declare a '${relation.kind}' relation to itself`,
+        path: ['relations'],
+      })
+    }
+    const relKey = `${relation.kind}:${relation.targetPackId}`
+    if (seenRelations.has(relKey)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Duplicate pack relation '${relKey}' in manifest`,
+        path: ['relations'],
+      })
+    }
+    seenRelations.add(relKey)
   }
 })
 export type DiseasePackManifest = z.infer<typeof diseasePackManifestSchema>
@@ -614,24 +801,6 @@ export const diseasePackToolPolicySchema = z.object({
   forbiddenActions: z.array(boundedCode).max(64).default([]),
 }).strict()
 
-export const diseasePackTriggerAnchorSchema = z.object({
-  category: clinicalFactCategorySchema.optional(),
-  codePrefixes: z.array(boundedCode).min(1).max(64).optional(),
-  conceptCodes: z.array(boundedCode).min(1).max(64).optional(),
-}).strict().superRefine((anchor, ctx) => {
-  const hasCodes = anchor.conceptCodes !== undefined && anchor.conceptCodes.length > 0
-  const hasPrefixes = anchor.codePrefixes !== undefined && anchor.codePrefixes.length > 0
-  if (!hasCodes && !hasPrefixes) {
-    ctx.addIssue({
-      code: 'custom',
-      message: 'Trigger anchor must declare at least one conceptCodes or codePrefixes entry',
-    })
-  }
-})
-export type DiseasePackTriggerAnchor = z.infer<typeof diseasePackTriggerAnchorSchema>
-
-export const diseasePackTriggerAnchorsSchema = z.array(diseasePackTriggerAnchorSchema).min(1).max(32)
-
 export const diseasePackTriggerRuleSchema = z.object({
   anchors: diseasePackTriggerAnchorsSchema.optional(),
   condition: diseasePackTriggerNodeSchema,
@@ -689,10 +858,14 @@ export const diseasePackKnowledgeSectionSchema = z.object({
 export const DISEASE_PACK_DATA_SECTION_SCHEMAS = {
   'data/clinical.json': diseasePackClinicalSectionSchema,
   'data/exam-suite.json': diseasePackExamSuiteSectionSchema,
+  'data/follow-up-protocols.json': diseasePackFollowUpProtocolsSectionSchema,
   'data/knowledge.json': diseasePackKnowledgeSectionSchema,
+  'data/pre-visit-questions.json': diseasePackPreVisitQuestionsSectionSchema,
   'data/readiness.json': diseasePackReadinessSectionSchema,
   'data/recognition-card.json': diseasePackRecognitionCardSectionSchema,
+  'data/safety-declarations.json': diseasePackSafetyDeclarationsSectionSchema,
   'data/stages.json': diseasePackStagesSectionSchema,
+  'data/summary-blocks.json': diseasePackSummaryBlocksSectionSchema,
   'data/triggers.json': diseasePackTriggersSectionSchema,
   'data/vocabulary.json': diseasePackVocabularySectionSchema,
 } as const satisfies Record<DiseasePackDataSectionFilename, z.ZodTypeAny>
@@ -702,6 +875,7 @@ export const diseasePackSchema = z.object({
   confusablePacks: z.array(diseasePackConfusablePackSchema).max(32).optional(),
   examSuite: diseasePackExamSuiteSchema,
   exitCriteria: z.array(diseasePackExitCriterionSchema).max(32).optional(),
+  followUpProtocols: z.array(diseasePackFollowUpProtocolSchema).max(16).optional(),
   formulaRefs: z.array(diseasePackFormulaRefSchema).max(32).default([]),
   guidelineTopics: z.array(diseasePackGuidelineTopicSchema).max(32).optional(),
   inapplicablePopulations: z.array(diseasePackInapplicablePopulationSchema).max(32).default([]),
@@ -710,13 +884,16 @@ export const diseasePackSchema = z.object({
   manifest: diseasePackManifestSchema,
   orderSets: z.array(diseasePackOrderSetSchema).max(32).optional(),
   pointScales: z.array(diseasePackPointScaleSchema).max(16).optional(),
+  preVisitQuestions: z.array(diseasePackPreVisitQuestionSchema).max(64).optional(),
   qualityTightenings: diseasePackQualityTighteningsSchema.default({ redLineRules: [], validityOverrides: [] }),
   questionnaireItems: z.array(diseasePackQuestionnaireItemSchema).max(64).optional(),
   readinessTasks: z.array(diseasePackReadinessTaskSchema).max(32).default([]),
   recognitionCard: diseasePackRecognitionCardSchema.optional(),
   riskTags: z.array(diseasePackRiskTagSchema).max(32).optional(),
   ruleOutChecklist: z.array(diseasePackRuleOutItemSchema).max(32).optional(),
+  safetyDeclarations: z.array(diseasePackSafetyDeclarationSchema).max(128).optional(),
   stages: z.array(diseasePackStageSchema).max(32).default([]),
+  summaryBlocks: z.array(diseasePackSummaryBlockSchema).max(32).optional(),
   toolPolicy: diseasePackToolPolicySchema,
   triggers: z.array(diseasePackTriggerRuleSchema).min(1).max(32),
 }).strict().superRefine((pack, ctx) => {
@@ -744,8 +921,138 @@ export const diseasePackSchema = z.object({
       })
     }
   }
+
+  if (pack.preVisitQuestions !== undefined && pack.preVisitQuestions.length > 0) {
+    const forbiddenTerms = extractPackForbiddenDiseaseNameTerms({
+      recognitionDiseaseNameZh: pack.recognitionCard?.diseaseNameZh,
+      recognitionTitleZh: pack.recognitionCard?.titleZh,
+      titleEn: pack.manifest.titleEn,
+      titleZh: pack.manifest.titleZh,
+    })
+    const seenQuestionIds = new Set<string>()
+    for (let index = 0; index < pack.preVisitQuestions.length; index += 1) {
+      const question = pack.preVisitQuestions[index]!
+      if (seenQuestionIds.has(question.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Duplicate pre-visit question id '${question.id}'`,
+          path: ['preVisitQuestions', index, 'id'],
+        })
+      }
+      seenQuestionIds.add(question.id)
+
+      const promptLeak = findPreVisitDiseaseNameLeak(question.promptZh, forbiddenTerms)
+      if (promptLeak !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Pre-visit question '${question.id}' promptZh must remain neutral and must not contain pack disease name or title '${promptLeak}'`,
+          path: ['preVisitQuestions', index, 'promptZh'],
+        })
+      }
+      for (let optIndex = 0; optIndex < question.quickOptions.length; optIndex += 1) {
+        const option = question.quickOptions[optIndex]!
+        const optionLeak = findPreVisitDiseaseNameLeak(option.labelZh, forbiddenTerms)
+        if (optionLeak !== undefined) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `Pre-visit question '${question.id}' quickOption '${option.id}' must remain neutral and must not contain pack disease name or title '${optionLeak}'`,
+            path: ['preVisitQuestions', index, 'quickOptions', optIndex, 'labelZh'],
+          })
+        }
+      }
+    }
+  }
+
+  if (pack.followUpProtocols !== undefined && pack.followUpProtocols.length > 0) {
+    const stageIds = new Set(pack.stages.map(stage => stage.id))
+    const seenProtocolIds = new Set<string>()
+    for (let index = 0; index < pack.followUpProtocols.length; index += 1) {
+      const protocol = pack.followUpProtocols[index]!
+      if (seenProtocolIds.has(protocol.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Duplicate follow-up protocol id '${protocol.id}'`,
+          path: ['followUpProtocols', index, 'id'],
+        })
+      }
+      seenProtocolIds.add(protocol.id)
+
+      if (stageIds.size > 0) {
+        for (const stageId of protocol.applicableStageIds) {
+          if (!stageIds.has(stageId)) {
+            ctx.addIssue({
+              code: 'custom',
+              message: `Follow-up protocol '${protocol.id}' references unknown stageId '${stageId}'`,
+              path: ['followUpProtocols', index, 'applicableStageIds'],
+            })
+          }
+        }
+      }
+    }
+  }
+
+  if (pack.summaryBlocks !== undefined && pack.summaryBlocks.length > 0) {
+    const seenBlockIds = new Set<string>()
+    for (let index = 0; index < pack.summaryBlocks.length; index += 1) {
+      const block = pack.summaryBlocks[index]!
+      if (seenBlockIds.has(block.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Duplicate summary block id '${block.id}'`,
+          path: ['summaryBlocks', index, 'id'],
+        })
+      }
+      seenBlockIds.add(block.id)
+    }
+  }
+
+  if (pack.safetyDeclarations !== undefined && pack.safetyDeclarations.length > 0) {
+    const claimAnchors = indexKnowledgeClaimAnchors(pack.knowledgeSnapshots)
+    const seenSafetyIds = new Set<string>()
+    for (let index = 0; index < pack.safetyDeclarations.length; index += 1) {
+      const declaration = pack.safetyDeclarations[index]!
+      if (seenSafetyIds.has(declaration.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Duplicate safety declaration id '${declaration.id}'`,
+          path: ['safetyDeclarations', index, 'id'],
+        })
+      }
+      seenSafetyIds.add(declaration.id)
+
+      const knownAnchors = claimAnchors.get(declaration.citationClaimId)
+      if (knownAnchors === undefined || knownAnchors.length === 0) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Safety declaration '${declaration.id}' references unknown knowledge claim '${declaration.citationClaimId}'`,
+          path: ['safetyDeclarations', index, 'citationClaimId'],
+        })
+        continue
+      }
+      const matchesAnyAnchor = knownAnchors.some(claimAnchor =>
+        doesSafetyDeclarationAnchorMatchClaim(declaration.anchor, claimAnchor),
+      )
+      if (!matchesAnyAnchor) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Safety declaration '${declaration.id}' anchor does not match any anchor of knowledge claim '${declaration.citationClaimId}'`,
+          path: ['safetyDeclarations', index, 'anchor'],
+        })
+      }
+    }
+  }
 })
 export type DiseasePack = z.infer<typeof diseasePackSchema>
+
+export const diseasePackDeclarationSchema = z.object({
+  contentHash: diseasePackSha256Schema,
+  followUpProtocols: z.array(diseasePackFollowUpProtocolSchema),
+  manifest: diseasePackManifestSchema,
+  preVisitQuestions: z.array(diseasePackPreVisitQuestionSchema),
+  safetyDeclarations: z.array(diseasePackSafetyDeclarationSchema),
+  summaryBlocks: z.array(diseasePackSummaryBlockSchema),
+}).strict()
+export type DiseasePackDeclaration = z.infer<typeof diseasePackDeclarationSchema>
 
 export const hospitalOverlayLocalizationsSchema = z.object({
   approvers: z.array(z.object({

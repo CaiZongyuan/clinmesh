@@ -146,3 +146,21 @@ export const diseasePackTriggerNodeSchema: z.ZodType<DiseasePackTriggerNode> = z
     }).strict(),
   ]),
 )
+
+export const diseasePackTriggerAnchorSchema = z.object({
+  category: clinicalFactCategorySchema.optional(),
+  codePrefixes: z.array(boundedCode).min(1).max(64).optional(),
+  conceptCodes: z.array(boundedCode).min(1).max(64).optional(),
+}).strict().superRefine((anchor, ctx) => {
+  const hasCodes = anchor.conceptCodes !== undefined && anchor.conceptCodes.length > 0
+  const hasPrefixes = anchor.codePrefixes !== undefined && anchor.codePrefixes.length > 0
+  if (!hasCodes && !hasPrefixes) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'Trigger anchor must declare at least one conceptCodes or codePrefixes entry',
+    })
+  }
+})
+export type DiseasePackTriggerAnchor = z.infer<typeof diseasePackTriggerAnchorSchema>
+
+export const diseasePackTriggerAnchorsSchema = z.array(diseasePackTriggerAnchorSchema).min(1).max(32)
