@@ -86,14 +86,14 @@
       "maximumBusyCount": 0,
       "maximumDatabaseGrowthBytes": 5242880,
       "maximumErrorCount": 0,
-      "maximumQueriesPerIteration": 219,
+      "maximumQueriesPerIteration": 223,
       "maximumRetryCount": 0,
-      "maximumRowsWrittenPerIteration": 536,
-      "maximumStatementsPerIteration": 863,
+      "maximumRowsWrittenPerIteration": 544,
+      "maximumStatementsPerIteration": 877,
       "maximumTraceBytesPerIteration": 256,
       "maximumTraceRowsPerIteration": 1,
-      "maximumWritesPerIteration": 642,
-      "minimumRowsWrittenPerIteration": 536
+      "maximumWritesPerIteration": 652,
+      "minimumRowsWrittenPerIteration": 544
     },
     "trace-control-sqlite": {
       "maximumBusyCount": 0,
