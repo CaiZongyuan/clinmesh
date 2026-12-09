@@ -279,7 +279,6 @@ export interface CreateClinMeshRuntimeOptions {
   /** Root that admin exam run and activation `packDir` must resolve under; tests point it at their temp directory. */
   diseasePackDirRoot?: string
   diseasePacks?: readonly unknown[]
-  diseasePackVerifyFingerprint?: boolean
   hospitalOverlays?: readonly unknown[]
   includeBuiltinDraftDiseasePacks?: boolean
   registeredClinicianReviewers?: readonly ClinicalReviewerRecord[]
@@ -1380,9 +1379,6 @@ async function bootClinMeshRuntime(
           ...(options.diseasePacks === undefined ? {} : { diseasePacks: options.diseasePacks }),
           ...(options.diseasePackDirs === undefined ? {} : { diseasePackDirs: options.diseasePackDirs }),
           ...(options.diseasePackDirRoot === undefined ? {} : { diseasePackDirRoot: options.diseasePackDirRoot }),
-          ...(options.diseasePackVerifyFingerprint === undefined
-            ? {}
-            : { diseasePackVerifyFingerprint: options.diseasePackVerifyFingerprint }),
           ...(guidelineCorpus === undefined ? {} : { guidelines: guidelineCorpus }),
           ...(options.hospitalOverlays === undefined ? {} : { hospitalOverlays: options.hospitalOverlays }),
           ...(options.includeBuiltinDraftDiseasePacks === undefined

@@ -1,0 +1,32 @@
+{
+  "files": [
+    {
+      "path": "data/clinical.json",
+      "sha256": "f9f113755a80c9b9ef5c641074255854cdb67babe8405a0ab66d7771e0bae379"
+    },
+    {
+      "path": "data/exam-suite.json",
+      "sha256": "5f1c2675d02307fdd02b926761d8981ceb4bb46482223a910bdde1a67989973a"
+    },
+    {
+      "path": "data/knowledge.json",
+      "sha256": "0c5691595982f729998c54664316a8ca8e5cb1e0857e6cbd8f73152bb52bde6c"
+    },
+    {
+      "path": "data/readiness.json",
+      "sha256": "a8a633db47c57b23da223b2c19e44d37c05eb4655cc7479524efaa5bf8c2ae96"
+    },
+    {
+      "path": "data/stages.json",
+      "sha256": "e99a0d0e2d98782764848dca91cf7ee237a466771c086e140f204d801792c524"
+    },
+    {
+      "path": "data/triggers.json",
+      "sha256": "fad5d7a5fe8ae550aa5afbec74a8304053c549cc8462b5f89c0c4c369f6ee62a"
+    },
+    {
+      "path": "data/vocabulary.json",
+      "sha256": "ec5a3162c028da2c4b1e5fc44895fc5fd3ab8be17b1466f9c0083dec0477680f"
+    }
+  ]
+}

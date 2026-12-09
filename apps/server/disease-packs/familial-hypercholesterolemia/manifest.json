@@ -1,13 +1,32 @@
 {
   "dependencies": [],
-  "fingerprint": "3e5020c9117c6ddf291404ede2b5b42daf3c6c3b5a81b88f1dc30ae48b8523d3",
+  "formatVersion": 2,
   "id": "familial-hypercholesterolemia",
+  "operators": [],
   "packType": "recognition",
+  "platformVersionRange": ">=0.1.0",
+  "publisher": "clinmesh-official",
+  "referenceDataDependencies": [],
+  "signingKeyId": null,
   "specialty": "cardiology",
   "status": "active",
   "supportedTasks": [
     "early-phenotype-recognition",
     "fh-workup-referral"
+  ],
+  "terminologyDependencies": [
+    {
+      "id": "icd10-cn",
+      "versionRange": ">=2026"
+    },
+    {
+      "id": "loinc",
+      "versionRange": ">=2.77"
+    },
+    {
+      "id": "wst-886-2026",
+      "versionRange": ">=2026"
+    }
   ],
   "titleEn": "Familial Hypercholesterolemia Recognition Pack",
   "titleZh": "家族性高胆固醇血症（FH）识别专病包",

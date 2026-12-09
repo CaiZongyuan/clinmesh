@@ -62,7 +62,6 @@ const coronaryPack = <P extends { packId: string }>(bundle: { packs: ReadonlyArr
 type Runtime = Awaited<ReturnType<typeof createClinMeshRuntime>>
 
 const demoPassword = 'Synthetic-Demo-Password-2026!'
-const SHA_A = 'a'.repeat(64)
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -444,9 +443,9 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     expect(pregPrompts.cards.some(c => c.category === 'missing-fact')).toBe(false)
     expect(pregPrompts.cards.some(c => ['recommendation', 'order-set-risk', 'guideline-advice'].includes(c.category))).toBe(false)
 
-    // Verify coronary-cad clinical.json on disk declares ZERO pointScales (Pending Item #0)
+    // Verify coronary-cad data/clinical.json on disk declares ZERO pointScales (Pending Item #0)
     const coronaryClinical = JSON.parse(
-      await readFile(resolve(import.meta.dirname, '../disease-packs/coronary-cad/clinical.json'), 'utf8'),
+      await readFile(resolve(import.meta.dirname, '../disease-packs/coronary-cad/data/clinical.json'), 'utf8'),
     ) as { pointScales?: unknown[] }
     expect(coronaryClinical.pointScales ?? []).toEqual([])
 
@@ -768,12 +767,18 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       knowledgeSnapshots: [],
       manifest: {
         dependencies: [],
-        fingerprint: SHA_A,
+        formatVersion: 2,
         id: 'synthetic-scale-alpha',
+        operators: [],
         packType: 'full',
+        platformVersionRange: '>=0.1.0 <2.0.0',
+        publisher: 'clinmesh-synthetic-test',
+        referenceDataDependencies: [],
+        signingKeyId: null,
         specialty: 'synthetic',
         status: 'active',
         supportedTasks: ['pci-preop-guideline-advice'],
+        terminologyDependencies: [],
         titleEn: 'Synthetic Scale Alpha',
         titleZh: '合成低危评分甲包',
         version: '1.0.0',
@@ -880,12 +885,18 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       knowledgeSnapshots: [],
       manifest: {
         dependencies: [],
-        fingerprint: SHA_A,
+        formatVersion: 2,
         id: 'synthetic-diff-beta',
+        operators: [],
         packType: 'full',
+        platformVersionRange: '>=0.1.0 <2.0.0',
+        publisher: 'clinmesh-synthetic-test',
+        referenceDataDependencies: [],
+        signingKeyId: null,
         specialty: 'synthetic',
         status: 'active',
         supportedTasks: ['pci-preop-guideline-advice'],
+        terminologyDependencies: [],
         titleEn: 'Synthetic Diff Beta',
         titleZh: '合成鉴别乙包',
         version: '1.0.0',
@@ -935,7 +946,6 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       databasePath: join(directory, 'syn.sqlite'),
       demoPassword,
       diseasePacks: [packAlpha, packBeta],
-      diseasePackVerifyFingerprint: false,
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
     })
@@ -1079,12 +1089,18 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       knowledgeSnapshots: [],
       manifest: {
         dependencies: [],
-        fingerprint: SHA_A,
+        formatVersion: 2,
         id: 'synthetic-rec-override-pack',
+        operators: [],
         packType: 'full',
+        platformVersionRange: '>=0.1.0 <2.0.0',
+        publisher: 'clinmesh-synthetic-test',
+        referenceDataDependencies: [],
+        signingKeyId: null,
         specialty: 'synthetic',
         status: 'active',
         supportedTasks: ['pci-preop-guideline-advice'],
+        terminologyDependencies: [],
         titleEn: 'Synthetic Recommendation Override Pack',
         titleZh: '合成推荐越权检验包',
         version: '1.0.0',
@@ -1126,7 +1142,6 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       databasePath: join(directory, 'rec-ov.sqlite'),
       demoPassword,
       diseasePacks: [packIndication],
-      diseasePackVerifyFingerprint: false,
       migrationMode: 'apply',
       referenceDatabasePath,
       trustedOrigins: ['http://localhost'],
@@ -1648,12 +1663,18 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
         knowledgeSnapshots: [],
         manifest: {
           dependencies: [],
-          fingerprint: 'a'.repeat(64),
+          formatVersion: 2,
           id: 'synthetic-img-path-override-pack',
+          operators: [],
           packType: 'full',
+          platformVersionRange: '>=0.1.0 <2.0.0',
+          publisher: 'clinmesh-synthetic-test',
+          referenceDataDependencies: [],
+          signingKeyId: null,
           specialty: 'synthetic',
           status: 'active',
           supportedTasks: ['pci-preop-guideline-advice'],
+          terminologyDependencies: [],
           titleEn: 'Synthetic Imaging Pathology Override Pack',
           titleZh: '合成影像病理推荐越权包',
           version: '1.0.0',
@@ -1720,7 +1741,6 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
         databasePath: join(directory, 'operational.sqlite'),
         demoPassword,
         diseasePacks: [packIndication],
-        diseasePackVerifyFingerprint: false,
         imagingAssetDirectory,
         imagingCatalogDirectory,
         investigationModel: 'fake-investigation-model',

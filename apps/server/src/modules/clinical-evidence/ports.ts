@@ -496,8 +496,13 @@ export interface ClinicalEvidenceFactLedgerPort {
 
 export interface ClinicalEvidenceDiseasePackRegistryPort {
   listEffective(): readonly EffectiveDiseasePack[]
-  getEffective(packId: string): EffectiveDiseasePack
-  hasPack(packId: string): boolean
+  getEffective(packId: string, version?: string): EffectiveDiseasePack
+  getOrComputeDerived?<T>(
+    namespace: string,
+    effective: EffectiveDiseasePack,
+    compute: (effective: EffectiveDiseasePack) => T,
+  ): T
+  hasPack(packId: string, version?: string): boolean
   resolvePackVocabulary(effective: EffectiveDiseasePack): ConceptVocabulary
 }
 

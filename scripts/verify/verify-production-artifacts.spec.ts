@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -17,11 +18,99 @@ function createFixture(files: Record<string, string>): string {
   return root
 }
 
+function buildValidV2RecognitionPackFiles(
+  packId = 'sample-pack',
+  overrides?: {
+    manifestOverrides?: Record<string, unknown>
+    omitSection?: string
+    triggersOverride?: Record<string, unknown>
+  },
+): Record<string, string> {
+  const prefix = `apps/server/dist/disease-packs/${packId}`
+  const dataSections: Record<string, string> = {
+    'data/clinical.json': `${JSON.stringify({
+      toolPolicy: { allowedTools: ['outpatient.disease-packs.read'], forbiddenActions: [] },
+    }, null, 2)}\n`,
+    'data/exam-suite.json': `${JSON.stringify({
+      examSuite: {
+        cases: [{
+          caseId: 'sample-pos-1',
+          expectedActive: true,
+          facts: [{ category: 'diagnosis', code: 'I25.1', display: '冠心病' }],
+          titleZh: '正例',
+        }],
+        passThreshold: 1,
+      },
+    }, null, 2)}\n`,
+    'data/recognition-card.json': `${JSON.stringify({
+      recognitionCard: {
+        differentialPackIds: [],
+        escalationGuidanceZh: '提示进一步专科评估',
+        id: `${packId}-card`,
+        summaryZh: '测试识别包摘要',
+        titleZh: '测试识别包',
+      },
+    }, null, 2)}\n`,
+    'data/triggers.json': `${JSON.stringify(overrides?.triggersOverride ?? {
+      inapplicablePopulations: [],
+      triggers: [{
+        anchors: [{ category: 'diagnosis', conceptCodes: ['I25.1'] }],
+        condition: {
+          category: 'diagnosis',
+          itemCodes: ['I25.1'],
+          kind: 'fact',
+          presence: 'present',
+          requireEligible: true,
+        },
+        descriptionZh: '测试触发',
+        id: 'sample-dx-trigger',
+      }],
+    }, null, 2)}\n`,
+  }
+  if (overrides?.omitSection !== undefined) {
+    delete dataSections[overrides.omitSection]
+  }
+  const checksumFiles = Object.entries(dataSections)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([path, content]) => ({
+      path,
+      sha256: createHash('sha256').update(content, 'utf8').digest('hex'),
+    }))
+  const manifest: Record<string, unknown> = {
+    dependencies: [],
+    formatVersion: 2,
+    id: packId,
+    operators: [],
+    packType: 'recognition',
+    platformVersionRange: '>=0.1.0 <2.0.0',
+    publisher: 'clinmesh-official',
+    referenceDataDependencies: [],
+    signingKeyId: null,
+    specialty: 'cardiology',
+    status: 'draft',
+    supportedTasks: ['early-triage-recognition'],
+    terminologyDependencies: [],
+    titleEn: 'Sample Official Pack',
+    titleZh: '示例官方识别包',
+    version: '1.0.0',
+    ...overrides?.manifestOverrides,
+  }
+  const files: Record<string, string> = {
+    [`${prefix}/manifest.json`]: `${JSON.stringify(manifest, null, 2)}\n`,
+    [`${prefix}/checksums.json`]: `${JSON.stringify({ files: checksumFiles }, null, 2)}\n`,
+  }
+  for (const [relPath, content] of Object.entries(dataSections)) {
+    files[`${prefix}/${relPath}`] = content
+  }
+  return files
+}
+
 function cleanFixtureFiles(): Record<string, string> {
   return {
     'apps/server/package.json': JSON.stringify({ name: '@clinmesh/server', dependencies: { hono: '4.13.3' } }),
     'apps/web/package.json': JSON.stringify({ name: '@clinmesh/web', dependencies: { react: '19.2.3' } }),
     'apps/server/dist/index.js': 'export const app = () => "/api/agents/sessions";\n',
+    ...buildValidV2RecognitionPackFiles('sample-pack'),
     'apps/web/dist/index.html': '<!doctype html><html><body><script src="/assets/main.js"></script></body></html>\n',
     'apps/web/dist/assets/main.js': 'export const routes = ["/", "/settings", "/settings/developer/canvas"];\n',
   }
@@ -39,7 +128,60 @@ describe('verifyProductionArtifacts', () => {
     const result = verifyProductionArtifacts(root)
 
     expect(result.violations).toEqual([])
-    expect(result.scannedFiles).toEqual({ server: 1, web: 2 })
+    expect(result.scannedFiles).toEqual({ server: 7, web: 2 })
+  })
+
+  it('rejects missing, schema-invalid, tampered, or key-leaking shipped official disease packs in server dist', () => {
+    const missingPacksRoot = createFixture({
+      'apps/server/package.json': JSON.stringify({ name: '@clinmesh/server' }),
+      'apps/web/package.json': JSON.stringify({ name: '@clinmesh/web' }),
+      'apps/server/dist/index.js': 'export const ok = true;\n',
+      'apps/web/dist/index.html': '<!doctype html><html></html>\n',
+      'apps/web/dist/assets/main.js': 'export const ok = true;\n',
+    })
+    const missingResult = verifyProductionArtifacts(missingPacksRoot)
+    expect(missingResult.violations.some(v => v.category === 'missing-official-disease-packs')).toBe(true)
+
+    const tamperedRoot = createFixture({
+      ...cleanFixtureFiles(),
+      'apps/server/dist/disease-packs/sample-pack/data/triggers.json': '{"triggers":["tampered"]}\n',
+    })
+    const tamperedResult = verifyProductionArtifacts(tamperedRoot)
+    expect(tamperedResult.violations.some(v => v.category === 'invalid-official-disease-pack' && v.detail.includes('文件校验和不符'))).toBe(true)
+
+    // Missing publisher must be rejected via real v2 manifest schema
+    const missingPublisherPack = buildValidV2RecognitionPackFiles('sample-pack')
+    const badManifest = JSON.parse(missingPublisherPack['apps/server/dist/disease-packs/sample-pack/manifest.json']!) as Record<string, unknown>
+    delete badManifest.publisher
+    missingPublisherPack['apps/server/dist/disease-packs/sample-pack/manifest.json'] = `${JSON.stringify(badManifest, null, 2)}\n`
+    const missingPublisherResult = verifyProductionArtifacts(createFixture({
+      ...cleanFixtureFiles(),
+      ...missingPublisherPack,
+    }))
+    expect(missingPublisherResult.violations.some(v => v.category === 'invalid-official-disease-pack' && v.detail.includes('publisher'))).toBe(true)
+
+    // Missing required data section (recognition-card.json) must be rejected
+    const missingSectionBase = cleanFixtureFiles()
+    delete missingSectionBase['apps/server/dist/disease-packs/sample-pack/data/recognition-card.json']
+    const missingSectionResult = verifyProductionArtifacts(createFixture({
+      ...missingSectionBase,
+      ...buildValidV2RecognitionPackFiles('sample-pack', { omitSection: 'data/recognition-card.json' }),
+    }))
+    expect(missingSectionResult.violations.some(v => v.category === 'invalid-official-disease-pack')).toBe(true)
+
+    // Empty triggers list must be rejected
+    const emptyTriggersResult = verifyProductionArtifacts(createFixture({
+      ...cleanFixtureFiles(),
+      ...buildValidV2RecognitionPackFiles('sample-pack', { triggersOverride: { triggers: [] } }),
+    }))
+    expect(emptyTriggersResult.violations.some(v => v.category === 'invalid-official-disease-pack' && v.detail.includes('triggers'))).toBe(true)
+
+    // Private key file inside shipped pack must be rejected
+    const keyLeakResult = verifyProductionArtifacts(createFixture({
+      ...cleanFixtureFiles(),
+      'apps/server/dist/disease-packs/sample-pack/signing.pem': 'FAKE-KEY\n',
+    }))
+    expect(keyLeakResult.violations.some(v => v.category === 'forbidden-private-key')).toBe(true)
   })
 
   it('fails closed when server or web dist directories or entrypoints are missing', () => {

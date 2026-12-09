@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -88,7 +88,8 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
     if (options.withSyntheticPack) {
       prepared.options.diseasePackDirs = [options.syntheticPackDir ?? SYNTHETIC_PACK_DIR]
-      if (options.syntheticPackDir !== undefined) prepared.options.diseasePackVerifyFingerprint = false
+    // All pack directories are always checksum-verified by default; no bypass switch exists.
+    if (options.syntheticPackDir !== undefined) prepared.options.diseasePackDirs = [options.syntheticPackDir]
       prepared.options.registeredClinicianReviewers = [{
         licenseVerified: true,
         nameZh: '合成测试审核人',
@@ -680,9 +681,16 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     const futurePackDir = await mkdtemp(join(tmpdir(), 'clinmesh-future-knowledge-'))
     cleanups.push(() => rm(futurePackDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, futurePackDir, { recursive: true })
-    const knowledgePath = join(futurePackDir, 'knowledge.json')
+    const knowledgePath = join(futurePackDir, 'data', 'knowledge.json')
     const knowledge = await readFile(knowledgePath, 'utf8')
-    await writeFile(knowledgePath, knowledge.replaceAll(/"effectiveFrom": "[^"]+"/g, '"effectiveFrom": "2026-12-01T00:00:00Z"'))
+    const updatedKnowledge = knowledge.replaceAll(/"effectiveFrom": "[^"]+"/g, '"effectiveFrom": "2026-12-01T00:00:00Z"')
+    await writeFile(knowledgePath, updatedKnowledge)
+    const checksumsPath = join(futurePackDir, 'checksums.json')
+    const checksums = JSON.parse(await readFile(checksumsPath, 'utf8')) as { files: Array<{ path: string; sha256: string }> }
+    const newSha = createHash('sha256').update(updatedKnowledge, 'utf8').digest('hex')
+    checksums.files = checksums.files.map(entry =>
+      entry.path === 'data/knowledge.json' ? { ...entry, sha256: newSha } : entry)
+    await writeFile(checksumsPath, `${JSON.stringify(checksums, null, 2)}\n`)
     const { fixture } = await setupFixture({ syntheticPackDir: futurePackDir, withGuidelineCorpus: true, withSyntheticPack: true })
     const visit = await createOutpatientVisit(fixture, 'PCI 术后门诊复诊二级预防评估')
     insertCondition(fixture, {

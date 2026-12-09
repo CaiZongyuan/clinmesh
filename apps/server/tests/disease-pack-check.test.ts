@@ -1,10 +1,9 @@
+import { createHash } from 'node:crypto'
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { validateAndParseDiseasePack } from '@clinmesh/core/disease-pack'
 import { inspectDiseasePackDirectory, readLockedGuidelineSources } from '../src/disease-pack-check.ts'
-import { computeDiseasePackFingerprint } from '../src/modules/clinical-evidence/index.ts'
 
 const SYNTHETIC_PACK_DIR = resolve(import.meta.dirname, 'fixtures/disease-packs/synthetic-test-syndrome-pack')
 const MANIFESTS_DIR = resolve(import.meta.dirname, '../../../data/manifests')
@@ -19,18 +18,29 @@ async function readJson(path: string): Promise<Record<string, unknown>> {
   return JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>
 }
 
-async function copySyntheticPack(mutate: (files: Record<string, Record<string, unknown>>) => void, refingerprint = true) {
+async function copySyntheticPack(mutate: (files: Record<string, Record<string, unknown>>) => void, updateChecksums = true) {
   const dir = await mkdtemp(join(tmpdir(), 'clinmesh-pack-check-'))
   directories.push(dir)
   await cp(SYNTHETIC_PACK_DIR, dir, { recursive: true })
   const files: Record<string, Record<string, unknown>> = { 'manifest.json': await readJson(join(dir, 'manifest.json')) }
-  for (const name of SPLIT_FILES) files[name] = await readJson(join(dir, name))
+  for (const name of SPLIT_FILES) files[name] = await readJson(join(dir, 'data', name))
   mutate(files)
-  if (refingerprint) {
-    const parsed = validateAndParseDiseasePack(Object.assign({ manifest: files['manifest.json'] }, ...SPLIT_FILES.map(name => files[name])))
-    files['manifest.json']!.fingerprint = computeDiseasePackFingerprint(parsed as unknown as { manifest: Record<string, unknown> })
+  await writeFile(join(dir, 'manifest.json'), `${JSON.stringify(files['manifest.json'], null, 2)}\n`)
+  const checksumFiles: Array<{ path: string; sha256: string }> = []
+  for (const name of [...SPLIT_FILES].sort((a, b) => a.localeCompare(b))) {
+    const serialized = `${JSON.stringify(files[name], null, 2)}\n`
+    await writeFile(join(dir, 'data', name), serialized)
+    checksumFiles.push({
+      path: `data/${name}`,
+      sha256: createHash('sha256').update(serialized, 'utf8').digest('hex'),
+    })
   }
-  for (const [name, content] of Object.entries(files)) await writeFile(join(dir, name), `${JSON.stringify(content, null, 2)}\n`)
+  if (updateChecksums) {
+    await writeFile(
+      join(dir, 'checksums.json'),
+      `${JSON.stringify({ files: checksumFiles }, null, 2)}\n`,
+    )
+  }
   return dir
 }
 
@@ -47,10 +57,10 @@ describe('disease pack authoring check', () => {
 
   it('accepts a draft pack whose guideline references match the locked guideline release', async () => {
     const dir = await copySyntheticPack(asDraft)
-    expect(inspectDiseasePackDirectory(dir, { isNewPack: true, knownGuidelineSources })).toEqual({
-      packId: 'synthetic-test-syndrome',
-      problems: [],
-    })
+    const result = inspectDiseasePackDirectory(dir, { isNewPack: true, knownGuidelineSources })
+    expect(result.packId).toBe('synthetic-test-syndrome')
+    expect(result.problems).toEqual([])
+    expect(result.contentHash).toMatch(/^[a-f0-9]{64}$/)
   })
 
   it('rejects a new pack shipped as active because startup would activate it without approval', async () => {
@@ -63,14 +73,18 @@ describe('disease pack authoring check', () => {
     expect(inspectDiseasePackDirectory(dir, { isNewPack: false, knownGuidelineSources }).problems).toEqual([])
   })
 
-  it('reports the expected fingerprint when manifest.fingerprint is stale', async () => {
-    const dir = await copySyntheticPack(files => {
-      asDraft(files)
-      files['manifest.json']!.titleZh = '改过标题但没更新指纹'
-    }, false)
+  it('reports checksum mismatch when a data file changes without updating checksums.json', async () => {
+    const dir = await copySyntheticPack(asDraft, true)
+    const stagesPath = join(dir, 'data', 'stages.json')
+    const stagesJson = await readJson(stagesPath)
+    stagesJson.stages = (stagesJson.stages as Array<Record<string, unknown>>).map((stage, idx) =>
+      idx === 0 ? { ...stage, titleZh: '改过阶段标题但未更新校验和' } : stage)
+    await writeFile(stagesPath, `${JSON.stringify(stagesJson, null, 2)}\n`)
     const result = inspectDiseasePackDirectory(dir, { isNewPack: true, knownGuidelineSources })
     expect(result.problems).toHaveLength(1)
-    expect(result.problems[0]).toMatch(/fingerprint mismatch: expected [a-f0-9]{64}/)
+    expect(result.problems[0]).toContain('data/stages.json')
+    expect(result.problems[0]).toContain('文件校验和不符')
+    expect(result.problems[0]).toMatch(/expected [a-f0-9]{64}, actual [a-f0-9]{64}/)
   })
 
   it('rejects guideline references whose source or file fingerprint is not in the locked release', async () => {

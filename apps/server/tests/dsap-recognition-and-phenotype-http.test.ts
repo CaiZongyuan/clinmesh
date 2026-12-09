@@ -45,10 +45,7 @@ import { SYNTHETIC_PHENOTYPE_KB, matchPhenotypeCandidates } from '@clinmesh/core
 import {
   listFrozenDsapGoldenCases,
 } from '../src/modules/case-simulation/index.ts'
-import {
-  DiseasePackRegistry,
-  computeDiseasePackFingerprint,
-} from '../src/modules/clinical-evidence/index.ts'
+import { DiseasePackRegistry } from '../src/modules/clinical-evidence/index.ts'
 import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
@@ -379,7 +376,7 @@ describe('DSAP FH Recognition Pack & Cross-Time Phenotype Matcher HTTP', () => {
     expect(effective).toBeDefined()
     expect(effective!.pack.manifest.packType).toBe('recognition')
     expect(effective!.pack.manifest.status).toBe('active')
-    expect(computeDiseasePackFingerprint(effective!.pack)).toMatch(/^[a-f0-9]{64}$/)
+    expect(effective!.contentHash).toMatch(/^[a-f0-9]{64}$/)
 
     const catalogRes = await ready.app.request('/api/his/v1/catalogs/disease-packs', {
       headers: { cookie: cookies.doctor },
@@ -393,7 +390,8 @@ describe('DSAP FH Recognition Pack & Cross-Time Phenotype Matcher HTTP', () => {
     const fhCatalog = catalog.items.find(item => item.id === 'familial-hypercholesterolemia')!
     expect(fhCatalog.packType).toBe('recognition')
     expect(fhCatalog.status).toBe('active')
-    expect(fhCatalog.fingerprint).toBe(effective!.pack.manifest.fingerprint)
+    expect(fhCatalog.fingerprint).toBe(effective!.contentHash)
+    expect(fhCatalog.contentHash).toBe(effective!.contentHash)
   })
 
   it('activates familial-hypercholesterolemia ONLY on fh-premature-cad-clue-v1 and stays inactive across all other 9 frozen golden cases', async () => {

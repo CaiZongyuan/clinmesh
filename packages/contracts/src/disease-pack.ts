@@ -10,6 +10,56 @@ import {
   examPublicTrapKindSchema,
 } from './disease-pack-exam.ts'
 import {
+  diseasePackOperatorDeclarationSchema,
+  formatOperatorVersionKey,
+  isOperatorVersionLockCompatible,
+  lesionCorrespondencePairSchema,
+  lesionCorrespondenceRelationSchema,
+  OPERATOR_VERSION_LOCK_POLICY,
+  operatorEntryFilePathSchema,
+  operatorParamDeclarationSchema,
+  operatorParamValueSchema,
+  operatorSafetyTightenDirectionSchema,
+  operatorVersionKeySchema,
+  operatorVersionLockRecordSchema,
+  parsePlatformOperatorResult,
+  PLATFORM_OPERATOR_OUTPUT_KINDS,
+  PLATFORM_OPERATOR_RESULT_KINDS,
+  platformOperatorClassificationResultSchema,
+  platformOperatorInputSchema,
+  platformOperatorLesionCorrespondenceResultSchema,
+  platformOperatorOutputKindSchema,
+  platformOperatorQuantityResultSchema,
+  platformOperatorResultKindSchema,
+  platformOperatorResultSchema,
+  platformOperatorScoreResultSchema,
+  platformOperatorTrendResultSchema,
+  platformOperatorUnavailableReasonSchema,
+  platformOperatorUnavailableResultSchema,
+  scorableFactSchema,
+  type DiseasePackOperatorDeclaration,
+  type LesionCorrespondencePair,
+  type LesionCorrespondenceRelation,
+  type OperatorParamDeclaration,
+  type OperatorParamValue,
+  type OperatorSafetyTightenDirection,
+  type OperatorVersionKey,
+  type OperatorVersionLockRecord,
+  type PlatformOperator,
+  type PlatformOperatorClassificationResult,
+  type PlatformOperatorInput,
+  type PlatformOperatorLesionCorrespondenceResult,
+  type PlatformOperatorOutputKind,
+  type PlatformOperatorQuantityResult,
+  type PlatformOperatorResult,
+  type PlatformOperatorResultKind,
+  type PlatformOperatorScoreResult,
+  type PlatformOperatorTrendResult,
+  type PlatformOperatorUnavailableReason,
+  type PlatformOperatorUnavailableResult,
+  type ScorableFact,
+} from './disease-pack-operators.ts'
+import {
   diseasePackRegexPatternSchema,
   diseasePackSha256Schema,
   diseasePackSlugSchema,
@@ -37,19 +87,111 @@ import {
 import { isoCalendarDateSchema } from './pack-source.ts'
 
 export {
+  diseasePackOperatorDeclarationSchema,
   diseasePackSha256Schema,
   diseasePackSlugSchema,
   diseasePackTimestampFieldSchema,
   diseasePackTriggerNodeSchema,
+  formatOperatorVersionKey,
+  isOperatorVersionLockCompatible,
+  lesionCorrespondencePairSchema,
+  lesionCorrespondenceRelationSchema,
+  OPERATOR_VERSION_LOCK_POLICY,
+  operatorEntryFilePathSchema,
+  operatorParamDeclarationSchema,
+  operatorParamValueSchema,
+  operatorSafetyTightenDirectionSchema,
+  operatorVersionKeySchema,
+  operatorVersionLockRecordSchema,
+  parsePlatformOperatorResult,
+  PLATFORM_OPERATOR_OUTPUT_KINDS,
+  PLATFORM_OPERATOR_RESULT_KINDS,
+  platformOperatorClassificationResultSchema,
+  platformOperatorInputSchema,
+  platformOperatorLesionCorrespondenceResultSchema,
+  platformOperatorOutputKindSchema,
+  platformOperatorQuantityResultSchema,
+  platformOperatorResultKindSchema,
+  platformOperatorResultSchema,
+  platformOperatorScoreResultSchema,
+  platformOperatorTrendResultSchema,
+  platformOperatorUnavailableReasonSchema,
+  platformOperatorUnavailableResultSchema,
+  scorableFactSchema,
   type DiseasePackAllOfTriggerNode,
   type DiseasePackAnyOfTriggerNode,
   type DiseasePackFactTriggerNode,
   type DiseasePackNotTriggerNode,
+  type DiseasePackOperatorDeclaration,
   type DiseasePackSequenceTriggerNode,
   type DiseasePackSlug,
   type DiseasePackTimestampField,
   type DiseasePackTriggerNode,
+  type LesionCorrespondencePair,
+  type LesionCorrespondenceRelation,
+  type OperatorParamDeclaration,
+  type OperatorParamValue,
+  type OperatorSafetyTightenDirection,
+  type OperatorVersionKey,
+  type OperatorVersionLockRecord,
+  type PlatformOperator,
+  type PlatformOperatorClassificationResult,
+  type PlatformOperatorInput,
+  type PlatformOperatorLesionCorrespondenceResult,
+  type PlatformOperatorOutputKind,
+  type PlatformOperatorQuantityResult,
+  type PlatformOperatorResult,
+  type PlatformOperatorResultKind,
+  type PlatformOperatorScoreResult,
+  type PlatformOperatorTrendResult,
+  type PlatformOperatorUnavailableReason,
+  type PlatformOperatorUnavailableResult,
+  type ScorableFact,
 }
+
+export const DISEASE_PACK_FORMAT_VERSION = 2 as const
+
+export const DISEASE_PACK_ARCHIVE_LIMITS = Object.freeze({
+  maxArchiveBytes: 16 * 1024 * 1024,
+  maxFileCount: 512,
+  maxSingleFileBytes: 4 * 1024 * 1024,
+  maxTotalUncompressedBytes: 32 * 1024 * 1024,
+} as const)
+
+export const DISEASE_PACK_DATA_SECTION_FILENAMES = [
+  'data/triggers.json',
+  'data/stages.json',
+  'data/readiness.json',
+  'data/clinical.json',
+  'data/exam-suite.json',
+  'data/recognition-card.json',
+  'data/vocabulary.json',
+  'data/knowledge.json',
+] as const
+export type DiseasePackDataSectionFilename = (typeof DISEASE_PACK_DATA_SECTION_FILENAMES)[number]
+
+export const diseasePackTrustLevelSchema = z.enum(['builtin', 'trusted-signed', 'dev-unsigned'])
+export type DiseasePackTrustLevel = z.infer<typeof diseasePackTrustLevelSchema>
+
+export const diseasePackRelativePathSchema = z.string().min(1).max(256).refine(
+  (value) => {
+    if (value.startsWith('/') || value.includes('\\') || value.includes('\0')) return false
+    const segments = value.split('/')
+    return segments.every(segment => segment.length > 0 && segment !== '.' && segment !== '..')
+  },
+  'Must be a safe relative POSIX path without leading slash or traversal segments',
+)
+
+export const diseasePackFileChecksumSchema = z.object({
+  path: diseasePackRelativePathSchema,
+  sha256: diseasePackSha256Schema,
+}).strict()
+export type DiseasePackFileChecksum = z.infer<typeof diseasePackFileChecksumSchema>
+
+export const diseasePackChecksumsSchema = z.object({
+  files: z.array(diseasePackFileChecksumSchema).min(1).max(DISEASE_PACK_ARCHIVE_LIMITS.maxFileCount),
+}).strict()
+export type DiseasePackChecksums = z.infer<typeof diseasePackChecksumsSchema>
 
 export const diseasePackTypeSchema = z.enum(['full', 'recognition'])
 export type DiseasePackType = z.infer<typeof diseasePackTypeSchema>
@@ -73,19 +215,66 @@ export const diseasePackDependencySchema = z.object({
   packId: diseasePackSlugSchema,
 }).strict()
 
+export const diseasePackReferenceDependencySchema = z.object({
+  id: boundedCode,
+  versionRange: z.string().trim().min(1).max(64),
+}).strict()
+export type DiseasePackReferenceDependency = z.infer<typeof diseasePackReferenceDependencySchema>
+
 export const diseasePackManifestSchema = z.object({
   dependencies: z.array(diseasePackDependencySchema).max(32).default([]),
-  fingerprint: diseasePackSha256Schema,
+  formatVersion: z.literal(DISEASE_PACK_FORMAT_VERSION),
   id: diseasePackSlugSchema,
+  operators: z.array(diseasePackOperatorDeclarationSchema).max(64).default([]),
   packType: diseasePackTypeSchema,
+  platformVersionRange: z.string().trim().min(1).max(64),
+  publisher: z.string().trim().min(1).max(128),
+  referenceDataDependencies: z.array(diseasePackReferenceDependencySchema).max(32).default([]),
+  signingKeyId: z.string().trim().min(1).max(128).nullable(),
   specialty: diseasePackSlugSchema,
   status: diseasePackStatusSchema,
   supportedTasks: z.array(boundedId).min(1).max(64),
+  terminologyDependencies: z.array(diseasePackReferenceDependencySchema).max(32).default([]),
   titleEn: nonEmptyText,
   titleZh: nonEmptyText,
   version: z.string().trim().min(1).max(64),
-}).strict()
+}).strict().superRefine((manifest, ctx) => {
+  const seenOpKeys = new Set<string>()
+  const seenEntryFiles = new Set<string>()
+  for (const op of manifest.operators) {
+    const key = formatOperatorVersionKey(op.id, op.version)
+    if (seenOpKeys.has(key)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Duplicate operator declaration '${key}' in manifest`,
+        path: ['operators'],
+      })
+    }
+    seenOpKeys.add(key)
+    if (seenEntryFiles.has(op.entryFile)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Duplicate operator entryFile '${op.entryFile}' in manifest`,
+        path: ['operators'],
+      })
+    }
+    seenEntryFiles.add(op.entryFile)
+  }
+})
 export type DiseasePackManifest = z.infer<typeof diseasePackManifestSchema>
+
+export const diseasePackSigningPayloadSchema = z.object({
+  files: z.array(diseasePackFileChecksumSchema).min(1).max(DISEASE_PACK_ARCHIVE_LIMITS.maxFileCount),
+  manifest: diseasePackManifestSchema,
+}).strict()
+export type DiseasePackSigningPayload = z.infer<typeof diseasePackSigningPayloadSchema>
+
+export const diseasePackSignatureSchema = z.object({
+  algorithm: z.literal('Ed25519'),
+  keyId: z.string().trim().min(1).max(128),
+  signature: z.string().trim().min(1).max(512),
+}).strict()
+export type DiseasePackSignature = z.infer<typeof diseasePackSignatureSchema>
 
 export const diseasePackStageSchema = z.object({
   entryCondition: diseasePackTriggerNodeSchema,
@@ -405,11 +594,88 @@ export const diseasePackToolPolicySchema = z.object({
   forbiddenActions: z.array(boundedCode).max(64).default([]),
 }).strict()
 
+export const diseasePackTriggerAnchorSchema = z.object({
+  category: clinicalFactCategorySchema.optional(),
+  codePrefixes: z.array(boundedCode).min(1).max(64).optional(),
+  conceptCodes: z.array(boundedCode).min(1).max(64).optional(),
+}).strict().superRefine((anchor, ctx) => {
+  const hasCodes = anchor.conceptCodes !== undefined && anchor.conceptCodes.length > 0
+  const hasPrefixes = anchor.codePrefixes !== undefined && anchor.codePrefixes.length > 0
+  if (!hasCodes && !hasPrefixes) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'Trigger anchor must declare at least one conceptCodes or codePrefixes entry',
+    })
+  }
+})
+export type DiseasePackTriggerAnchor = z.infer<typeof diseasePackTriggerAnchorSchema>
+
+export const diseasePackTriggerAnchorsSchema = z.array(diseasePackTriggerAnchorSchema).min(1).max(32)
+
 export const diseasePackTriggerRuleSchema = z.object({
+  anchors: diseasePackTriggerAnchorsSchema.optional(),
   condition: diseasePackTriggerNodeSchema,
   descriptionZh: nonEmptyText.optional(),
   id: diseasePackSlugSchema,
 }).strict()
+export type DiseasePackTriggerRule = z.infer<typeof diseasePackTriggerRuleSchema>
+
+export const diseasePackTriggersSectionSchema = z.object({
+  inapplicablePopulations: z.array(diseasePackInapplicablePopulationSchema).max(32).optional(),
+  triggers: z.array(diseasePackTriggerRuleSchema).min(1).max(32),
+}).strict()
+
+export const diseasePackStagesSectionSchema = z.object({
+  stages: z.array(diseasePackStageSchema).max(32),
+}).strict()
+
+export const diseasePackReadinessSectionSchema = z.object({
+  readinessTasks: z.array(diseasePackReadinessTaskSchema).max(32),
+}).strict()
+
+export const diseasePackClinicalSectionSchema = z.object({
+  confusablePacks: z.array(diseasePackConfusablePackSchema).max(32).optional(),
+  exitCriteria: z.array(diseasePackExitCriterionSchema).max(32).optional(),
+  formulaRefs: z.array(diseasePackFormulaRefSchema).max(32).optional(),
+  guidelineTopics: z.array(diseasePackGuidelineTopicSchema).max(32).optional(),
+  indicationRules: z.array(diseasePackIndicationRuleSchema).max(64).optional(),
+  orderSets: z.array(diseasePackOrderSetSchema).max(32).optional(),
+  pointScales: z.array(diseasePackPointScaleSchema).max(16).optional(),
+  qualityTightenings: diseasePackQualityTighteningsSchema.optional(),
+  questionnaireItems: z.array(diseasePackQuestionnaireItemSchema).max(64).optional(),
+  riskTags: z.array(diseasePackRiskTagSchema).max(32).optional(),
+  ruleOutChecklist: z.array(diseasePackRuleOutItemSchema).max(32).optional(),
+  toolPolicy: diseasePackToolPolicySchema.optional(),
+}).strict()
+
+export const diseasePackExamSuiteSectionSchema = z.object({
+  examSuite: diseasePackExamSuiteSchema,
+}).strict()
+
+export const diseasePackRecognitionCardSectionSchema = z.object({
+  recognitionCard: diseasePackRecognitionCardSchema,
+  toolPolicy: diseasePackToolPolicySchema.optional(),
+}).strict()
+
+export const diseasePackVocabularySectionSchema = z.object({
+  conceptVocabulary: conceptVocabularySchema,
+}).strict()
+
+export const diseasePackKnowledgeSectionSchema = z.object({
+  guidelineTopics: z.array(diseasePackGuidelineTopicSchema).max(32).optional(),
+  knowledgeSnapshots: z.array(knowledgeSnapshotSchema).max(32).optional(),
+}).strict()
+
+export const DISEASE_PACK_DATA_SECTION_SCHEMAS = {
+  'data/clinical.json': diseasePackClinicalSectionSchema,
+  'data/exam-suite.json': diseasePackExamSuiteSectionSchema,
+  'data/knowledge.json': diseasePackKnowledgeSectionSchema,
+  'data/readiness.json': diseasePackReadinessSectionSchema,
+  'data/recognition-card.json': diseasePackRecognitionCardSectionSchema,
+  'data/stages.json': diseasePackStagesSectionSchema,
+  'data/triggers.json': diseasePackTriggersSectionSchema,
+  'data/vocabulary.json': diseasePackVocabularySectionSchema,
+} as const satisfies Record<DiseasePackDataSectionFilename, z.ZodTypeAny>
 
 export const diseasePackSchema = z.object({
   conceptVocabulary: conceptVocabularySchema.optional(),
@@ -493,14 +759,17 @@ export const hospitalOverlaySchema = z.object({
 export type HospitalOverlay = z.infer<typeof hospitalOverlaySchema>
 
 export const effectiveDiseasePackSchema = z.object({
+  contentHash: diseasePackSha256Schema,
   effectiveAllowedTools: z.array(boundedCode),
   effectiveExamPassThreshold: z.number().min(0).max(1),
   effectiveForbiddenActions: z.array(boundedCode),
   effectiveRedLines: z.array(diseasePackRedLineRuleSchema),
+  effectiveStatus: diseasePackStatusSchema.optional(),
   effectiveValidityDaysByItemCode: z.record(boundedCode, z.number().int().positive()),
   hospitalOverlay: hospitalOverlaySchema.optional(),
   localizations: hospitalOverlayLocalizationsSchema,
   pack: diseasePackSchema,
+  trustLevel: diseasePackTrustLevelSchema.default('dev-unsigned'),
 }).strict()
 export type EffectiveDiseasePack = z.infer<typeof effectiveDiseasePackSchema>
 
@@ -638,14 +907,18 @@ export const hospitalBaselineConfigSchema = z.object({
 export type HospitalBaselineConfig = z.infer<typeof hospitalBaselineConfigSchema>
 
 export const diseasePackSummarySchema = z.object({
+  contentHash: diseasePackSha256Schema,
   fingerprint: diseasePackSha256Schema,
+  formatVersion: z.literal(DISEASE_PACK_FORMAT_VERSION),
   id: diseasePackSlugSchema,
   packType: diseasePackTypeSchema,
+  publisher: z.string().trim().min(1).max(128),
   specialty: diseasePackSlugSchema,
   status: diseasePackStatusSchema,
   supportedTasks: z.array(boundedId),
   titleEn: nonEmptyText,
   titleZh: nonEmptyText,
+  trustLevel: diseasePackTrustLevelSchema,
   version: z.string().trim().min(1).max(64),
 }).strict()
 

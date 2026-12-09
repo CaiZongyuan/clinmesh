@@ -181,7 +181,10 @@ function clinicalEvidenceErrorResponse(
   if (error instanceof SyntaxError || error instanceof z.ZodError) {
     return invalidInputResponse(context, invalidInputMessage)
   }
-  if (error instanceof DiseasePackValidationError || error instanceof ConceptVocabularyError) {
+  if (error instanceof DiseasePackValidationError) {
+    return context.json(apiErrorBody(context, error.code, error.message), error.status)
+  }
+  if (error instanceof ConceptVocabularyError) {
     return context.json(apiErrorBody(context, error.code, error.message), 400)
   }
   if (error instanceof KnowledgeClaimError) {

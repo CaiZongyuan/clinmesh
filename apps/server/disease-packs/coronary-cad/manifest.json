@@ -1,8 +1,18 @@
 {
   "dependencies": [],
-  "fingerprint": "d375a2b5dc5a5769ef4be6118ec72f9e597988c5a0520ddb63a945ceb130c51d",
+  "formatVersion": 2,
   "id": "coronary-cad",
+  "operators": [],
   "packType": "full",
+  "platformVersionRange": ">=0.1.0",
+  "publisher": "clinmesh-official",
+  "referenceDataDependencies": [
+    {
+      "id": "guideline-release",
+      "versionRange": ">=2026"
+    }
+  ],
+  "signingKeyId": null,
   "specialty": "cardiology",
   "status": "active",
   "supportedTasks": [
@@ -13,6 +23,24 @@
     "contrast-kidney-hydration",
     "cad-dapt-and-secondary-prevention",
     "followup-review"
+  ],
+  "terminologyDependencies": [
+    {
+      "id": "icd10-cn",
+      "versionRange": ">=2026"
+    },
+    {
+      "id": "icd9-cm3-cn",
+      "versionRange": ">=2026"
+    },
+    {
+      "id": "loinc",
+      "versionRange": ">=2.77"
+    },
+    {
+      "id": "wst-886-2026",
+      "versionRange": ">=2026"
+    }
   ],
   "titleEn": "Coronary Artery Disease & PCI Pathway",
   "titleZh": "冠心病与冠脉介入专病包",

@@ -6,8 +6,6 @@ import { PUBLIC_CONCEPT_VOCABULARY } from '../src/concept-vocabulary.ts'
 import { DiseasePackValidationError, validateAndParseDiseasePack } from '../src/disease-pack.ts'
 import { evaluateOrderIndicationRules } from '../src/indication-rules.ts'
 
-const SHA_A = 'a'.repeat(64)
-
 function makeFact(overrides: Partial<ClinicalFact> = {}): ClinicalFact {
   return {
     abnormal: false,
@@ -147,12 +145,18 @@ function makeIndicationPack(overrides: Record<string, unknown> = {}) {
     knowledgeSnapshots: [],
     manifest: {
       dependencies: [],
-      fingerprint: SHA_A,
+      formatVersion: 2,
       id: 'synthetic-indication-pack',
+      operators: [],
       packType: 'full',
+      platformVersionRange: '>=0.1.0',
+      publisher: 'clinmesh-test',
+      referenceDataDependencies: [],
+      signingKeyId: null,
       specialty: 'synthetic',
       status: 'active',
       supportedTasks: ['pci-preop-guideline-advice'],
+      terminologyDependencies: [],
       titleEn: 'Synthetic Indication Pack',
       titleZh: '合成适应症核验包',
       version: '1.0.0',
@@ -323,12 +327,18 @@ describe('evaluateOrderIndicationRules', () => {
     const retiredPack = makeIndicationPack({
       manifest: {
         dependencies: [],
-        fingerprint: SHA_A,
+        formatVersion: 2,
         id: 'retired-pack',
+        operators: [],
         packType: 'full',
+        platformVersionRange: '>=0.1.0',
+        publisher: 'clinmesh-test',
+        referenceDataDependencies: [],
+        signingKeyId: null,
         specialty: 'synthetic',
         status: 'retired',
         supportedTasks: ['pci-preop-guideline-advice'],
+        terminologyDependencies: [],
         titleEn: 'Retired Pack',
         titleZh: '退役包',
         version: '1.0.0',

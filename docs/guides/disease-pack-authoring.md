@@ -40,7 +40,7 @@
 
 规则只能读取[临床事实总账](../architecture/clinical-decision-support.md#只读按需的临床事实总账与受审计核实)中的结构化事实（`diagnosis`、`laboratory`、`examination`、`vital-sign`、`medication`、`procedure`、`bedside-questionnaire`）。逐条规则确认：
 
-- **编码**：从已有包的 `triggers.json` 与 `exam-suite.json`、`apps/server/src/modules/case-simulation/domain/` 的合成病例中找同类事实的编码先例；诊断用 ICD-10，检验列出 LOINC 与本院编码。
+- **编码**：从已有包的 `data/triggers.json` 与 `data/exam-suite.json`、`apps/server/src/modules/case-simulation/domain/` 的合成病例中找同类事实的编码先例；诊断用 ICD-10，检验列出 LOINC 与本院编码。
 - **只在病历文字里的信息**（如“既往无出血史”“无家族史”）：规则看不见，提示卡写成“请核实……”，不写成“已排除”。
 - **编码先例要核对目录**：合成病例中的本院编码可能有误（如 [#678](https://github.com/CaiZongyuan/clinmesh/issues/678)），以本院目录的名称与单位为准；检验规则同时写 `unit`，避免同一编码下的错标数据误命中。
 - **建议检查能否开立**：按[部署指南](deployment.md)准备 `.env` 与参考库后运行 `pnpm dev:server`，在仓库内用 `pnpm clinmesh <命令>` 调用 CLI，登录见 `apps/cli/skills/clinmesh-shared/SKILL.md`。用 `pnpm clinmesh operations list` 中的 `catalog.*` 与 `reference.*` 查本院目录与参考编码，搜索词至少 3 个字符（“PT”“凝血”等短词改用全称）。目录中没有的项目照常写编码，平台会在提示卡上显示不可开立原因并建议转诊。
@@ -55,15 +55,18 @@
 
 ### 5. 写包
 
-以最接近的已有包为模板：识别包的 `triggers.json`、`recognition-card.json` 与 `exam-suite.json` 参照 `familial-hypercholesterolemia`，`knowledge.json` 参照 `t2dm-renal-care`（`familial-hypercholesterolemia` 没有 `knowledge.json`，其 `vocabulary.json` 含平台内置的 `approved` 映射，不要照抄）；完整包参照 `coronary-cad` 或 `t2dm-renal-care`。
+专病包统一采用 v2 制品目录布局（目录与 `tar.gz` 归档形态完全一致）：顶层仅包含 `manifest.json`、`checksums.json`，数据段统一放在 `data/` 下（按段拆分：`triggers.json`、`stages.json`、`readiness.json`、`clinical.json`、`exam-suite.json`、`recognition-card.json`、`vocabulary.json`、`knowledge.json`），可选 `operators/*.js` 仅限已在 `manifest.operators` 中声明且核验 SHA-256 的预编译单文件算子，可选 `signature.json` 用于外部包签名（内置官方包不带私钥或签名文件）。包内严禁夹带院内叠覆文件（如 `hospital-overlay.json`、`overlay.json`）或未列于 `checksums.json` 的散落文件。
 
-- `manifest.json`：`status` 写 `draft`，`version` 用日期加修订号。`fingerprint` 先保留任意值，第 6 步的检查会报出期望值，回填后重跑。
-- `triggers.json`：触发与不适用人群条件写成 `fact` / `allOf` / `anyOf` / `not` / `sequence` 节点，`itemCodes` 列出第 3 步核对的全部编码；带 `withinDays` 时必须写 `timestampField`。
-- `recognition-card.json`（识别包）：`suggestedWorkupItems` 每项写明 `purposeZh`，文案区分“规则已看到的事实”与“请医生核实的事项”。
-- `knowledge.json`：在 `knowledgeSnapshots` 中写专题与原子主张，`anchor` 与 `references` 填第 2 步的 `sourceId`、`sha256`、`page`、逐字片段与 `locator`（如 `PDF 物理第 9 页`），状态按“边界”一节。`effectiveFrom` 不得晚于运行环境的当前（仿真）时间，否则知识在此之前不生效。
-- `exam-suite.json`：每例在包内写 `patient` 与 `facts`（`encounterSlot`、`ageDays`、编码、数值与单位），省略 `sourceCaseId`。至少覆盖正例、反例、不适用人群与一个混杂陷阱（如同一检验因其他原因异常）；至少一个正例写 `expectedKnowledgeClaimValid: true`，让考卷核验知识引用；`passThreshold` 写 `1`。
+以最接近的已有包为模板：识别包的 `data/triggers.json`、`data/recognition-card.json` 与 `data/exam-suite.json` 参照 `familial-hypercholesterolemia`，`data/knowledge.json` 参照 `t2dm-renal-care`（`familial-hypercholesterolemia` 没有 `data/knowledge.json`，其 `data/vocabulary.json` 含平台内置的 `approved` 映射，不要照抄）；完整包参照 `coronary-cad` 或 `t2dm-renal-care`。
 
-完成标准：第 4 步确认的每条规则与每个考卷病例都已落到文件中。
+- `manifest.json`：必须声明 `formatVersion: 2`、`id`、`version`（日期加修订号）、`publisher`、`signingKeyId`（仓内内置官方包填 `null`）、`platformVersionRange`（如 `>=0.1.0 <2.0.0`）、`terminologyDependencies`、`referenceDataDependencies`、`dependencies`、`packType`、`specialty`、`status`（新包写 `draft`）、`supportedTasks`、`titleEn`、`titleZh` 与 `operators`。整包身份由平台基于 `canonicalJson({ manifest, files })` 自动计算 `contentHash`，不再手填 `manifest.fingerprint`。
+- `checksums.json`：按 `{ "files": [{ "path": "data/...", "sha256": "..." }] }` 登记 `data/*.json` 与已声明 `operators/*.js` 的精确相对路径及 UTF-8 原字节 SHA-256。修改任何数据文件后必须同步更新对应文件的 SHA-256：未列于 `checksums.json` 的散落文件、非法路径或越界脚本以 `PACK_ARCHIVE_REJECTED`（422）拒绝，已登记文件缺失或 SHA-256 不符以 `PACK_SIGNATURE_INVALID`（422）拒绝（完整格式与门禁口径见[临床决策支持与质控](../architecture/clinical-decision-support.md#纯数据专病包格式三层叠覆与受控运行时)）。
+- `data/triggers.json`：触发与不适用人群条件写成 `fact` / `allOf` / `anyOf` / `not` / `sequence` 节点，`itemCodes` 列出第 3 步核对的全部编码；带 `withinDays` 时必须写 `timestampField`。每条触发规则须提供可索引的 `anchors`（精确编码或受控前缀），由规则确定性提取或显式声明；无法提取锚点的通配触发条件会被 schema 拒绝。数据段均按严格 schema 校验（拒绝未定义额外字段），医学自然语言文本中的 `=>`、`function(` 等写法不再触发字符串级代码误拦截。
+- `data/recognition-card.json`（识别包）：`suggestedWorkupItems` 每项写明 `purposeZh`，文案区分“规则已看到的事实”与“请医生核实的事项”。
+- `data/knowledge.json`：在 `knowledgeSnapshots` 中写专题与原子主张，`anchor` 与 `references` 填第 2 步的 `sourceId`、`sha256`、`page`、逐字片段与 `locator`（如 `PDF 物理第 9 页`），状态按“边界”一节。`effectiveFrom` 不得晚于运行环境的当前（仿真）时间，否则知识在此之前不生效。
+- `data/exam-suite.json`：每例在包内写 `patient` 与 `facts`（`encounterSlot`、`ageDays`、编码、数值与单位），省略 `sourceCaseId`。至少覆盖正例、反例、不适用人群与一个混杂陷阱（如同一检验因其他原因异常）；至少一个正例写 `expectedKnowledgeClaimValid: true`，让考卷核验知识引用；`passThreshold` 写 `1`。
+
+完成标准：第 4 步确认的每条规则与每个考卷病例都已落到 v2 布局文件中，且 `checksums.json` 已同步更新。
 
 ### 6. 校验
 
@@ -73,7 +76,7 @@ git status -s
 git diff --stat <PR 基线分支>...HEAD
 ```
 
-检查命令依次校验：加载与指纹、相对 `origin/main` 新增的包必须为 `draft`、知识引用在锁定指南库中且文件指纹一致；随后用临时库启动运行时跑全部包考卷、7 类公共陷阱与冻结基线。按输出中的 `problems`、`failedCases` 与 `migrationDiffDetails` 修改包，失败原因指向规则本身时回到第 4 步与人确认。
+检查命令依次校验：v2 目录布局、`checksums.json` 逐文件 SHA-256 与整包 `contentHash` 计算、相对 `origin/main` 新增的包必须为 `draft`、知识引用在锁定指南库中且文件指纹一致；随后用临时库启动运行时跑全部包考卷、7 类公共陷阱与冻结基线。按输出中的 `problems`、`failedCases` 与 `migrationDiffDetails` 修改包，失败原因指向规则本身时回到第 4 步与人确认。
 
 `<PR 基线分支>` 通常是 `origin/main`；基于未合并分支开包时用该分支。新建目录提交前不出现在 `git diff` 中，用 `git status -s` 确认。
 

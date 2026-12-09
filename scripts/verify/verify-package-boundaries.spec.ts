@@ -2245,4 +2245,40 @@ export const ok = loaders
     })
     expect(verifyPackageBoundaries(goodFixture).errors).toEqual([])
   })
+
+  it('forbids any server runtime module from importing disease pack files or dynamically loading non-literal scripts, while allowing optional-plugin-loader (W5-1a)', () => {
+    const badFixture = createFixture({
+      'apps/server/disease-packs/demo-pack/operators/calc.js': 'export default function() { return 1 }\n',
+      'apps/server/src/modules/clinical-evidence/application/bad-import.ts': `
+import calc from '../../../../disease-packs/demo-pack/operators/calc.js'
+export const x = calc
+`,
+      'apps/server/src/modules/clinical-evidence/application/bad-dynamic.ts': `
+export async function loadOp(p: string) {
+  return import(p)
+}
+`,
+      'apps/server/src/modules/cds/application/bad-non-ce-dynamic.ts': `
+export async function loadExternalOp(p: string) {
+  return import(p)
+}
+`,
+      'apps/server/src/modules/pharmacy/application/bad-non-ce-pack-import.ts': `
+export async function loadPackScript() {
+  return import('../../../../disease-packs/demo-pack/operators/calc.js')
+}
+`,
+      'apps/server/src/optional-plugin-loader.ts': `
+export async function loadAllowlistedPlugin(url: string) {
+  return import(url)
+}
+`,
+    })
+    const result = verifyPackageBoundaries(badFixture)
+    expect(result.errors.some(e => e.includes('bad-import.ts') && e.includes('never import disease pack'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-dynamic.ts') && e.includes('never dynamically import'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-non-ce-dynamic.ts') && e.includes('never dynamically import'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-non-ce-pack-import.ts') && e.includes('never import disease pack'))).toBe(true)
+    expect(result.errors.some(e => e.includes('optional-plugin-loader.ts'))).toBe(false)
+  })
 })

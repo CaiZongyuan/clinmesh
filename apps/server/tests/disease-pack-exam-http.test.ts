@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -15,14 +15,13 @@ import {
 } from '@clinmesh/contracts/disease-pack-exam'
 import { apiErrorSchema, createPatientResponseSchema, doctorCaseDetailSchema, doctorQueueSchema, registrationCatalogSchema, registrationResponseSchema, startVisitResponseSchema, triageResponseSchema } from '@clinmesh/contracts/his'
 import { diseasePackKnowledgeEvaluationSchema } from '@clinmesh/contracts/knowledge-claims'
-import { validateAndParseDiseasePack } from '@clinmesh/core/disease-pack'
+import { resolveEffectivePackStatus, validateAndParseDiseasePack } from '@clinmesh/core/disease-pack'
 import { createEphemeralExamHarness } from '../src/dsap-exam-harness.ts'
 import { CommandExecutor, WorkspaceRepository } from '../src/kernel/index.ts'
 import { createCaseSimulationGoldenBaselineProvider } from '../src/modules/case-simulation/index.ts'
 import {
   ClinicalEvidenceRepository,
   DiseasePackExamService,
-  computeDiseasePackFingerprint,
   type DiseasePackExamReadPort,
 } from '../src/modules/clinical-evidence/index.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
@@ -46,45 +45,56 @@ import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order
 
 const SYNTHETIC_PACK_DIR = resolve(import.meta.dirname, 'fixtures/disease-packs/synthetic-test-syndrome-pack')
 
-async function recomputeDirManifestFingerprint(packDir: string, mutate?: (rawPack: Record<string, unknown>) => void) {
+async function recomputeDirChecksums(packDir: string, mutate?: (rawPack: Record<string, unknown>) => void) {
   const manifestPath = join(packDir, 'manifest.json')
+  const dataDir = join(packDir, 'data')
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as Record<string, unknown>
   const rawPack: Record<string, unknown> = { manifest }
   const splitFiles = ['triggers.json', 'stages.json', 'readiness.json', 'clinical.json', 'exam-suite.json', 'recognition-card.json', 'vocabulary.json', 'knowledge.json']
-  const dirFiles = new Set(await readdir(packDir))
+  const dataFiles = new Set(await readdir(dataDir))
   for (const name of splitFiles) {
-    if (dirFiles.has(name)) {
-      Object.assign(rawPack, JSON.parse(await readFile(join(packDir, name), 'utf8')))
+    if (dataFiles.has(name)) {
+      Object.assign(rawPack, JSON.parse(await readFile(join(dataDir, name), 'utf8')))
     }
   }
   if (mutate !== undefined) {
     mutate(rawPack)
-    if (dirFiles.has('clinical.json') && rawPack.riskTags !== undefined) {
-      const clinical = JSON.parse(await readFile(join(packDir, 'clinical.json'), 'utf8')) as Record<string, unknown>
+    if (dataFiles.has('clinical.json') && rawPack.riskTags !== undefined) {
+      const clinical = JSON.parse(await readFile(join(dataDir, 'clinical.json'), 'utf8')) as Record<string, unknown>
       if (rawPack.qualityTightenings !== undefined) clinical.qualityTightenings = rawPack.qualityTightenings
       if (rawPack.riskTags !== undefined) clinical.riskTags = rawPack.riskTags
-      await writeFile(join(packDir, 'clinical.json'), `${JSON.stringify(clinical, null, 2)}\n`)
+      await writeFile(join(dataDir, 'clinical.json'), `${JSON.stringify(clinical, null, 2)}\n`)
     }
-    if (dirFiles.has('stages.json') && rawPack.stages !== undefined) {
-      await writeFile(join(packDir, 'stages.json'), `${JSON.stringify({ stages: rawPack.stages }, null, 2)}\n`)
+    if (dataFiles.has('stages.json') && rawPack.stages !== undefined) {
+      await writeFile(join(dataDir, 'stages.json'), `${JSON.stringify({ stages: rawPack.stages }, null, 2)}\n`)
     }
-    if (dirFiles.has('triggers.json') && rawPack.triggers !== undefined) {
-      await writeFile(join(packDir, 'triggers.json'), `${JSON.stringify({ triggers: rawPack.triggers, ...(rawPack.inapplicablePopulations === undefined ? {} : { inapplicablePopulations: rawPack.inapplicablePopulations }) }, null, 2)}\n`)
+    if (dataFiles.has('triggers.json') && rawPack.triggers !== undefined) {
+      await writeFile(join(dataDir, 'triggers.json'), `${JSON.stringify({ triggers: rawPack.triggers, ...(rawPack.inapplicablePopulations === undefined ? {} : { inapplicablePopulations: rawPack.inapplicablePopulations }) }, null, 2)}\n`)
     }
-    if (dirFiles.has('exam-suite.json') && rawPack.examSuite !== undefined) {
-      await writeFile(join(packDir, 'exam-suite.json'), `${JSON.stringify({ examSuite: rawPack.examSuite }, null, 2)}\n`)
+    if (dataFiles.has('exam-suite.json') && rawPack.examSuite !== undefined) {
+      await writeFile(join(dataDir, 'exam-suite.json'), `${JSON.stringify({ examSuite: rawPack.examSuite }, null, 2)}\n`)
     }
-    if (dirFiles.has('vocabulary.json') && rawPack.conceptVocabulary !== undefined) {
-      await writeFile(join(packDir, 'vocabulary.json'), `${JSON.stringify({ conceptVocabulary: rawPack.conceptVocabulary }, null, 2)}\n`)
+    if (dataFiles.has('vocabulary.json') && rawPack.conceptVocabulary !== undefined) {
+      await writeFile(join(dataDir, 'vocabulary.json'), `${JSON.stringify({ conceptVocabulary: rawPack.conceptVocabulary }, null, 2)}\n`)
     }
-    if (dirFiles.has('knowledge.json') && rawPack.knowledgeSnapshots !== undefined) {
-      await writeFile(join(packDir, 'knowledge.json'), `${JSON.stringify({ knowledgeSnapshots: rawPack.knowledgeSnapshots }, null, 2)}\n`)
+    if (dataFiles.has('knowledge.json') && rawPack.knowledgeSnapshots !== undefined) {
+      await writeFile(join(dataDir, 'knowledge.json'), `${JSON.stringify({ knowledgeSnapshots: rawPack.knowledgeSnapshots }, null, 2)}\n`)
     }
   }
-  const parsed = validateAndParseDiseasePack(rawPack)
-  const fp = computeDiseasePackFingerprint(parsed as unknown as { manifest: Record<string, unknown> })
-  ;(rawPack.manifest as Record<string, unknown>).fingerprint = fp
+  validateAndParseDiseasePack(rawPack)
   await writeFile(manifestPath, `${JSON.stringify(rawPack.manifest, null, 2)}\n`)
+  const checksumFiles: Array<{ path: string; sha256: string }> = []
+  for (const name of [...dataFiles].sort((a, b) => a.localeCompare(b))) {
+    const bytes = await readFile(join(dataDir, name))
+    checksumFiles.push({
+      path: `data/${name}`,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+    })
+  }
+  await writeFile(
+    join(packDir, 'checksums.json'),
+    `${JSON.stringify({ files: checksumFiles }, null, 2)}\n`,
+  )
 }
 
 describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate, Standardized Report & Pack Format', () => {
@@ -195,7 +205,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     const passingDraftDir = await mkdtemp(join(tmpdir(), 'clinmesh-draft-pass-'))
     cleanups.push(() => rm(passingDraftDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, passingDraftDir, { recursive: true })
-    await recomputeDirManifestFingerprint(passingDraftDir, (raw) => {
+    await recomputeDirChecksums(passingDraftDir, (raw) => {
       ;(raw.manifest as Record<string, unknown>).id = 'synthetic-draft-pass'
       ;(raw.manifest as Record<string, unknown>).status = 'draft'
       if (raw.conceptVocabulary && typeof raw.conceptVocabulary === 'object') {
@@ -243,7 +253,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     const failingDraftDir = await mkdtemp(join(tmpdir(), 'clinmesh-draft-fail-'))
     cleanups.push(() => rm(failingDraftDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, failingDraftDir, { recursive: true })
-    await recomputeDirManifestFingerprint(failingDraftDir, (raw) => {
+    await recomputeDirChecksums(failingDraftDir, (raw) => {
       ;(raw.manifest as Record<string, unknown>).id = 'synthetic-draft-fail'
       ;(raw.manifest as Record<string, unknown>).status = 'draft'
       if (raw.conceptVocabulary && typeof raw.conceptVocabulary === 'object') {
@@ -302,7 +312,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     const thresholdFailDir = await mkdtemp(join(tmpdir(), 'clinmesh-threshold-fail-'))
     cleanups.push(() => rm(thresholdFailDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, thresholdFailDir, { recursive: true })
-    await recomputeDirManifestFingerprint(thresholdFailDir, (raw) => {
+    await recomputeDirChecksums(thresholdFailDir, (raw) => {
       ;(raw.manifest as Record<string, unknown>).id = 'synthetic-threshold-fail'
       ;(raw.manifest as Record<string, unknown>).status = 'draft'
       if (raw.conceptVocabulary && typeof raw.conceptVocabulary === 'object') {
@@ -506,7 +516,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     const tamperedDir = await mkdtemp(join(tmpdir(), 'clinmesh-startup-tampered-'))
     cleanups.push(() => rm(tamperedDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, tamperedDir, { recursive: true })
-    await recomputeDirManifestFingerprint(tamperedDir, (raw) => {
+    await recomputeDirChecksums(tamperedDir, (raw) => {
       ;(raw.manifest as Record<string, unknown>).id = 'synthetic-tampered-active'
       ;(raw.manifest as Record<string, unknown>).status = 'active'
       if (raw.conceptVocabulary && typeof raw.conceptVocabulary === 'object') {
@@ -535,7 +545,6 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
     prepared.options.includeBuiltinDraftDiseasePacks = false
     prepared.options.diseasePackDirs = [tamperedDir]
-    prepared.options.diseasePackVerifyFingerprint = true
     prepared.options.registeredClinicianReviewers = [{
       licenseVerified: true,
       nameZh: '合成测试审核人',
@@ -545,9 +554,11 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     const fixture = await createPciPaymentDrgFixture(prepared)
     cleanups.push(() => fixture.runtime.close())
 
-    // Startup gate demoted the tampered pre-marked active pack to draft and blocks auto-activation
+    // Startup gate demoted the tampered pre-marked active pack to draft via runtime status projection
+    // while keeping the immutable artifact manifest.status unchanged
     const effective = fixture.runtime.workflow.diseasePacks.registry.getEffective('synthetic-tampered-active')
-    expect(effective.pack.manifest.status).toBe('draft')
+    expect(resolveEffectivePackStatus(effective)).toBe('draft')
+    expect(effective.pack.manifest.status).toBe('active')
     expect((fixture.runtime.workflow.diseasePacks.registry.startupDemotionReasons('synthetic-tampered-active') ?? []).length).toBeGreaterThan(0)
 
     const catalog = await fixture.read('doctor', '/api/his/v1/catalogs/disease-packs', diseasePackCatalogListSchema)
@@ -583,7 +594,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     const draftDir = await mkdtemp(join(tmpdir(), 'clinmesh-persist-activate-'))
     cleanups.push(() => rm(draftDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, draftDir, { recursive: true })
-    await recomputeDirManifestFingerprint(draftDir, (raw) => {
+    await recomputeDirChecksums(draftDir, (raw) => {
       ;(raw.manifest as Record<string, unknown>).id = 'synthetic-draft-restart'
       ;(raw.manifest as Record<string, unknown>).status = 'draft'
       if (raw.conceptVocabulary && typeof raw.conceptVocabulary === 'object') {
@@ -631,7 +642,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     await fixture2.runtime.close()
 
     // Modify pack on disk (changes source fingerprint) -> restart fails closed and does NOT restore stale approval
-    await recomputeDirManifestFingerprint(draftDir, (raw) => {
+    await recomputeDirChecksums(draftDir, (raw) => {
       ;(raw.manifest as Record<string, unknown>).titleZh = '重启前已篡改版本的专病包'
     })
     const fixture3 = await createPciPaymentDrgFixture(prepared)
@@ -679,12 +690,12 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
       { packId: 'coronary-cad' },
     )
     expect(dirtyRes.report.packAdditionAudit.measurementBasis).toBe('static-source-scan')
-    expect(dirtyRes.report.packAdditionAudit.packDataFileCount).toBe(8)
+    expect(dirtyRes.report.packAdditionAudit.packDataFileCount).toBe(9)
     expect(dirtyRes.report.packAdditionAudit.platformChangesZero).toBe(false)
     expect(dirtyRes.report.packAdditionAudit.platformCodeChangedFiles).toEqual(['apps/server/src/bad.ts'])
     expect(dirtyRes.report.packAdditionAudit.contractChangedFiles).toEqual([])
     expect(dirtyRes.report.packAdditionAudit.reuseRatio).toBeLessThan(1)
-    expect(dirtyRes.report.packAdditionAudit.reuseRatio).toBeCloseTo(8 / 9, 4)
+    expect(dirtyRes.report.packAdditionAudit.reuseRatio).toBeCloseTo(9 / 10, 4)
 
     // Scoped addedEntriesCount: targeting a single pack counts ONLY that pack's entries, not all active packs
     const singlePackAuditRes = await fixture.runtime.workflow.diseasePackExam.runExamSuite(
@@ -759,7 +770,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     const triggerFailDir = await mkdtemp(join(tmpdir(), 'clinmesh-trigger-corrupt-'))
     cleanups.push(() => rm(triggerFailDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, triggerFailDir, { recursive: true })
-    await recomputeDirManifestFingerprint(triggerFailDir, (raw) => {
+    await recomputeDirChecksums(triggerFailDir, (raw) => {
       ;(raw.manifest as Record<string, unknown>).id = 'synthetic-trigger-broken'
       ;(raw.manifest as Record<string, unknown>).status = 'draft'
       if (raw.conceptVocabulary && typeof raw.conceptVocabulary === 'object') {
@@ -790,7 +801,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     const draftDir = await mkdtemp(join(tmpdir(), 'clinmesh-epoch-iso-'))
     cleanups.push(() => rm(draftDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, draftDir, { recursive: true })
-    await recomputeDirManifestFingerprint(draftDir, (raw) => {
+    await recomputeDirChecksums(draftDir, (raw) => {
       ;(raw.manifest as Record<string, unknown>).id = 'synthetic-epoch-iso'
       ;(raw.manifest as Record<string, unknown>).status = 'draft'
       if (raw.conceptVocabulary && typeof raw.conceptVocabulary === 'object') {

@@ -309,7 +309,6 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
         createClinicalEvidenceModule({
           createExamHarness: createEphemeralExamHarness,
           diseasePackDirs: [SYNTHETIC_PACK_DIR],
-          diseasePackVerifyFingerprint: true,
           guidelines: guidelineCorpus,
           now: fixedNow,
           registeredClinicianReviewers: [

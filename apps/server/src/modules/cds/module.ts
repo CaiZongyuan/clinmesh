@@ -323,6 +323,7 @@ export function createCdsModule(options: CreateCdsModuleOptions = {}): ModuleDef
           clinicalData,
           clinicalQuality,
           clinicalScores,
+          diseasePacks: clinicalEvidence.diseasePacks,
           fhir,
           guidelineAdvice,
           ...(options.guidelines === undefined ? {} : { guidelines: options.guidelines }),
@@ -385,7 +386,7 @@ export function createCdsModule(options: CreateCdsModuleOptions = {}): ModuleDef
           ok: true,
           message: 'Clinical Decision Support module ready',
           details: {
-            guidelineTopicCount: listGuidelineTopicDefinitions().length,
+            guidelineTopicCount: listGuidelineTopicDefinitions(clinicalEvidence.diseasePacks.registry).length,
           },
         }),
       }
@@ -401,7 +402,7 @@ export const cdsModule: ModuleDefinition = {
     }
     const identity = context.ports.resolve(IDENTITY_PORT)
     context.ports.resolve(HOSPITAL_CATALOG_PORT)
-    context.ports.resolve(CLINICAL_EVIDENCE_PORT)
+    const clinicalEvidence = context.ports.resolve(CLINICAL_EVIDENCE_PORT)
     const cds = context.ports.resolve(CDS_PORT)
     if (!context.ports.has(DISEASE_PACK_EXAM_SCORER_PORT)) {
       context.ports.register(DISEASE_PACK_EXAM_SCORER_PORT, createCdsExamScorerPort(cds), {
@@ -414,7 +415,7 @@ export const cdsModule: ModuleDefinition = {
         ok: true,
         message: 'Clinical Decision Support module ready',
         details: {
-          guidelineTopicCount: listGuidelineTopicDefinitions().length,
+          guidelineTopicCount: listGuidelineTopicDefinitions(clinicalEvidence.diseasePacks.registry).length,
         },
       }),
     }

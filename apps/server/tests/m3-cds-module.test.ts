@@ -48,6 +48,7 @@ import {
 } from '../src/modules/cds/index.ts'
 import {
   DISEASE_PACK_EXAM_SCORER_PORT,
+  DiseasePackRegistry,
   createClinicalEvidenceModule,
   createUnconnectedExternalEvidenceSourceProvider,
   type ClinicalEvidencePort,
@@ -219,21 +220,22 @@ describe('M3.1 L2 Clinical Decision Support (modules/cds) vertical module', () =
       repository,
       scores,
     })
-    const cds = new CdsService({
-      clinicalData: emptyClinicalData,
-      clinicalQuality: quality,
-      clinicalScores: scores,
-      fhir,
-    })
-
     const clinicalEvidenceStub = {
       externalEvidenceSource: createUnconnectedExternalEvidenceSourceProvider(),
-      diseasePacks: { registry: { listEffective: () => [] } },
+      diseasePacks: { registry: new DiseasePackRegistry() },
       attachOutpatientSubjectResolver: () => undefined,
       attachInpatientSubjectResolver: () => undefined,
       attachExternalVisibleHistoryReader: () => undefined,
       attachExamScorer: () => undefined,
     } as unknown as ClinicalEvidencePort
+
+    const cds = new CdsService({
+      clinicalData: emptyClinicalData,
+      clinicalQuality: quality,
+      clinicalScores: scores,
+      diseasePacks: clinicalEvidenceStub.diseasePacks,
+      fhir,
+    })
 
     // Missing L1 dependency hospital-catalog or L2 clinical-evidence must be rejected by ModuleHost
     await expect(ModuleHost.boot({

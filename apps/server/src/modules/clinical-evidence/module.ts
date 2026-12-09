@@ -96,7 +96,6 @@ export interface CreateClinicalEvidenceSelfAssembleModuleOptions {
   readonly diseasePacks?: readonly unknown[] | undefined
   readonly diseasePackDirs?: readonly string[] | undefined
   readonly diseasePackDirRoot?: string | undefined
-  readonly diseasePackVerifyFingerprint?: boolean | undefined
   readonly guidelines?: GuidelineCorpus | undefined
   readonly hospitalOverlays?: readonly unknown[] | undefined
   readonly includeBuiltinDraftDiseasePacks?: boolean | undefined
@@ -465,9 +464,6 @@ export function createClinicalEvidenceModule(
             ...(combinedOverlays.length === 0 ? {} : { overlays: combinedOverlays }),
             ...(options.diseasePackDirs === undefined ? {} : { packDirs: options.diseasePackDirs }),
             ...(combinedDiseasePacks.length === 0 ? {} : { packs: combinedDiseasePacks }),
-            ...(options.diseasePackVerifyFingerprint === undefined
-              ? {}
-              : { verifyFingerprint: options.diseasePackVerifyFingerprint }),
             ...(options.registeredClinicianReviewers === undefined
               ? {}
               : { registeredClinicianReviewers: options.registeredClinicianReviewers }),

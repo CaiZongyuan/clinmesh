@@ -1,0 +1,20 @@
+{
+  "files": [
+    {
+      "path": "data/exam-suite.json",
+      "sha256": "71b1f462d849a23343bed4f7be1f01cd1450aeb3dd562171a3a7041f0900409f"
+    },
+    {
+      "path": "data/recognition-card.json",
+      "sha256": "0f268047bfe1f907df93608a15abfa5947a98336f276604e6702e877ae7f38cd"
+    },
+    {
+      "path": "data/triggers.json",
+      "sha256": "ef1af0b4a4553c57a1502c8a324437bdf5621a5cdb6730041aaf62167af1dabb"
+    },
+    {
+      "path": "data/vocabulary.json",
+      "sha256": "1d8dc05d2493f09041d6b40cfa23b319947317f2294a15be9fc20c08283024a9"
+    }
+  ]
+}

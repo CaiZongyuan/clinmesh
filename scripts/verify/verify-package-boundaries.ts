@@ -191,6 +191,11 @@ export const WEB_PLUGIN_IDS: ReadonlySet<string> = new Set([
   'lakehouse',
 ])
 
+/** 仅允许经受控校验的可信内部加载入口使用非字面量动态 `import(...)`；其余服务端源码禁止动态导入以杜绝执行专病包算子脚本。 */
+const ALLOWED_SERVER_NON_LITERAL_DYNAMIC_IMPORT_FILES = new Set([
+  'apps/server/src/optional-plugin-loader.ts',
+])
+
 export interface ExtractedImport {
   readonly specifier: string
   readonly isTypeOnly: boolean
@@ -213,6 +218,7 @@ export interface SourceSignals {
   readonly imports: readonly ExtractedImport[]
   readonly accesses: readonly SourceAccessSignal[]
   readonly stringLiterals: readonly SourceStringLiteral[]
+  readonly nonLiteralDynamicImportLines: readonly number[]
 }
 
 export interface ParsedOwnershipManifest {
@@ -338,6 +344,7 @@ function extractSourceSignalsFromAst(
   const imports: ExtractedImport[] = []
   const accesses: SourceAccessSignal[] = []
   const stringLiterals: SourceStringLiteral[] = []
+  const nonLiteralDynamicImportLines: number[] = []
 
   const visit = (node: ts.Node): void => {
     if (ts.isImportDeclaration(node)) {
@@ -403,14 +410,17 @@ function extractSourceSignalsFromAst(
     ) {
       const firstArg = node.arguments[0]
       if (firstArg !== undefined) {
+        const line = getLineNumber(sourceFile, node.getStart(sourceFile))
         const specifier = extractStringFromExpression(firstArg)
         if (specifier !== undefined) {
           imports.push({
             specifier,
             isTypeOnly: false,
             isDynamic: true,
-            line: getLineNumber(sourceFile, node.getStart(sourceFile)),
+            line,
           })
+        } else {
+          nonLiteralDynamicImportLines.push(line)
         }
       }
     }
@@ -524,7 +534,7 @@ function extractSourceSignalsFromAst(
   }
 
   visit(sourceFile)
-  return { imports, accesses, stringLiterals }
+  return { imports, accesses, stringLiterals, nonLiteralDynamicImportLines }
 }
 
 function isHonoSpecifier(spec: string): boolean {
@@ -2886,6 +2896,16 @@ export function verifyPackageBoundaries(
         || /^packages\/[^/]+\/src\//.test(relPath))
       && !isTestFile(relPath)
     ) {
+      if (
+        relPath.startsWith('apps/server/src/')
+        && !ALLOWED_SERVER_NON_LITERAL_DYNAMIC_IMPORT_FILES.has(relPath)
+      ) {
+        for (const line of signals.nonLiteralDynamicImportLines) {
+          errors.push(
+            `${relPath}:${line}: server runtime must never dynamically import non-literal module specifiers (only explicit allowlisted loaders may do so); pack operator scripts must only be read as bytes`,
+          )
+        }
+      }
       for (const imp of signals.imports) {
         if (isWorkspacePackageSpecifier(imp.specifier, 'docs')) {
           errors.push(
@@ -2894,6 +2914,27 @@ export function verifyPackageBoundaries(
           continue
         }
         const resolved = resolveRelativeTarget(relPath, imp.specifier, knownFiles)
+        if (
+          relPath.startsWith('apps/server/src/')
+          && (
+            /(?:^|\/)disease-packs\//.test(imp.specifier)
+            || (resolved !== undefined && (resolved === 'apps/server/disease-packs' || resolved.startsWith('apps/server/disease-packs/')))
+          )
+        ) {
+          errors.push(
+            `${relPath}:${imp.line}: server runtime must never import disease pack files or operator scripts directly ("${imp.specifier}")`,
+          )
+          continue
+        }
+        if (
+          relPath.startsWith('apps/server/src/modules/clinical-evidence/')
+          && imp.isDynamic
+        ) {
+          errors.push(
+            `${relPath}:${imp.line}: clinical-evidence must never dynamically import modules ("${imp.specifier}"); pack operator scripts must only be read as bytes`,
+          )
+          continue
+        }
         if (resolved === undefined) continue
         if (resolved === 'apps/server/benchmarks' || resolved.startsWith('apps/server/benchmarks/')) {
           errors.push(

@@ -36,13 +36,49 @@
   ],
   "triggers": [
     {
+      "anchors": [
+        {
+          "category": "bedside-questionnaire",
+          "conceptCodes": [
+            "family-history-premature-cad"
+          ]
+        },
+        {
+          "category": "diagnosis",
+          "codePrefixes": [
+            "Z82.4",
+            "I20",
+            "I21",
+            "I22",
+            "I23",
+            "I24",
+            "I25"
+          ]
+        },
+        {
+          "category": "laboratory",
+          "conceptCodes": [
+            "13457-7",
+            "2000404A",
+            "2089-1",
+            "18262-6",
+            "1700303A"
+          ]
+        }
+      ],
       "condition": {
         "kind": "allOf",
         "nodes": [
           {
             "first": {
               "category": "laboratory",
-              "itemCodes": ["13457-7", "2000404A", "2089-1", "18262-6", "1700303A"],
+              "itemCodes": [
+                "13457-7",
+                "2000404A",
+                "2089-1",
+                "18262-6",
+                "1700303A"
+              ],
               "kind": "fact",
               "maxValue": 20,
               "minValue": 4.9,
@@ -54,7 +90,13 @@
             "requireDistinctEncounters": true,
             "then": {
               "category": "laboratory",
-              "itemCodes": ["13457-7", "2000404A", "2089-1", "18262-6", "1700303A"],
+              "itemCodes": [
+                "13457-7",
+                "2000404A",
+                "2089-1",
+                "18262-6",
+                "1700303A"
+              ],
               "kind": "fact",
               "maxValue": 20,
               "minValue": 4.9,
@@ -76,7 +118,9 @@
               },
               {
                 "category": "bedside-questionnaire",
-                "itemCodes": ["family-history-premature-cad"],
+                "itemCodes": [
+                  "family-history-premature-cad"
+                ],
                 "kind": "fact",
                 "presence": "present",
                 "requireEligible": true
@@ -96,6 +140,36 @@
       "id": "fh-longitudinal-ldl-and-cad-or-fhx"
     },
     {
+      "anchors": [
+        {
+          "category": "bedside-questionnaire",
+          "conceptCodes": [
+            "family-history-premature-cad"
+          ]
+        },
+        {
+          "category": "diagnosis",
+          "codePrefixes": [
+            "Z82.4",
+            "I20",
+            "I21",
+            "I22",
+            "I23",
+            "I24",
+            "I25"
+          ]
+        },
+        {
+          "category": "laboratory",
+          "conceptCodes": [
+            "13457-7",
+            "2000404A",
+            "2089-1",
+            "18262-6",
+            "1700303A"
+          ]
+        }
+      ],
       "condition": {
         "kind": "allOf",
         "nodes": [
@@ -112,7 +186,13 @@
                 },
                 {
                   "category": "laboratory",
-                  "itemCodes": ["13457-7", "2000404A", "2089-1", "18262-6", "1700303A"],
+                  "itemCodes": [
+                    "13457-7",
+                    "2000404A",
+                    "2089-1",
+                    "18262-6",
+                    "1700303A"
+                  ],
                   "kind": "fact",
                   "maxValue": 20,
                   "minValue": 4.9,
@@ -136,7 +216,13 @@
                 },
                 {
                   "category": "laboratory",
-                  "itemCodes": ["13457-7", "2000404A", "2089-1", "18262-6", "1700303A"],
+                  "itemCodes": [
+                    "13457-7",
+                    "2000404A",
+                    "2089-1",
+                    "18262-6",
+                    "1700303A"
+                  ],
                   "kind": "fact",
                   "maxValue": 20,
                   "minValue": 4.9,
@@ -150,7 +236,13 @@
           },
           {
             "category": "laboratory",
-            "itemCodes": ["13457-7", "2000404A", "2089-1", "18262-6", "1700303A"],
+            "itemCodes": [
+              "13457-7",
+              "2000404A",
+              "2089-1",
+              "18262-6",
+              "1700303A"
+            ],
             "kind": "fact",
             "maxValue": 20,
             "minValue": 4.9,
@@ -170,7 +262,9 @@
               },
               {
                 "category": "bedside-questionnaire",
-                "itemCodes": ["family-history-premature-cad"],
+                "itemCodes": [
+                  "family-history-premature-cad"
+                ],
                 "kind": "fact",
                 "presence": "present",
                 "requireEligible": true
@@ -183,9 +277,21 @@
       "id": "fh-fhx-and-marked-ldl-cross-time"
     },
     {
+      "anchors": [
+        {
+          "category": "diagnosis",
+          "conceptCodes": [
+            "E78.01",
+            "familial-hypercholesterolemia"
+          ]
+        }
+      ],
       "condition": {
         "category": "diagnosis",
-        "itemCodes": ["E78.01", "familial-hypercholesterolemia"],
+        "itemCodes": [
+          "E78.01",
+          "familial-hypercholesterolemia"
+        ],
         "kind": "fact",
         "presence": "present",
         "requireEligible": true

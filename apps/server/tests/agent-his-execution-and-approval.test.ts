@@ -39,6 +39,7 @@ import {
   inpatientSurgeryResponseSchema,
   inpatientSurgerySchema,
 } from '@clinmesh/contracts/inpatient-surgery'
+import { resolveEffectivePackStatus } from '@clinmesh/core/disease-pack'
 import { createDevReflectionRuntime } from '../src/modules/agent-runtime/application/agent-dev-reflection.ts'
 import {
   APPROVAL_SUMMARY_MAP,
@@ -1286,7 +1287,8 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(card1.operationId).toBe('admin.disease-packs.activate')
     expect(card1.risk).toBe('high-risk-write')
     expect(card1.title).toBe(APPROVAL_TITLE_MAP['admin.disease-packs.activate'])
-    expect(registry.getEffective(packId).pack.manifest.status).toBe('draft')
+    expect(resolveEffectivePackStatus(registry.getEffective(packId))).toBe('draft')
+    expect(registry.getEffective(packId).pack.manifest.status).toBe('active')
     expect(activationRows()).toEqual([])
 
     await decide(card1.approvalId, false)
@@ -1297,12 +1299,14 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       d => (d.pendingApprovals?.length ?? 0) === 1 && d.pendingApprovals![0]!.approvalId !== card1.approvalId,
     )
     expect(rejectedObserved).toBe(true)
-    expect(registry.getEffective(packId).pack.manifest.status).toBe('draft')
+    expect(resolveEffectivePackStatus(registry.getEffective(packId))).toBe('draft')
     expect(activationRows()).toEqual([])
 
     await decide(parked2.pendingApprovals![0]!.approvalId, true)
     const settled = await waitForCondition(runtime, adminCookie, sessionId, d => d.session.status !== 'running', 60_000)
     expect(settled.pendingApprovals).toEqual([])
+    expect(resolveEffectivePackStatus(registry.getEffective(packId))).toBe('active')
+    // 原制品 manifest.status 与内容哈希保持不可变，启用与降级状态独立投影
     expect(registry.getEffective(packId).pack.manifest.status).toBe('active')
     expect(activationRows()).toEqual([{ activated_by_actor_id: expect.any(String) }])
   }, 120_000)

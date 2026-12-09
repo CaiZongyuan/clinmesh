@@ -42,6 +42,7 @@ import type { JsonChatCompletionsProvider } from '../../../infrastructure/ai/ope
 import { GuidelineCorpus } from '../../../infrastructure/sqlite/guideline-corpus.ts'
 import { runReferenceDatabaseCli } from '../../../reference-database-cli.ts'
 import { listGuidelineTopicDefinitions, type GuidelineDocument } from '../../cds/index.ts'
+import { DiseasePackRegistry } from '../../clinical-evidence/index.ts'
 import type { DiseasePackGoldenBaselineProvider } from '../../clinical-evidence/ports.ts'
 import {
   createHospitalBaseline,
@@ -131,7 +132,7 @@ const diagnosisMetadata = [
 
 function buildPinnedGuidelineDatabase(databasePath: string): void {
   const bySource = new Map<string, { sha256: string; sourceId: string; title: string; version: string; pages: Map<number, Set<string>> }>()
-  for (const definition of listGuidelineTopicDefinitions()) {
+  for (const definition of listGuidelineTopicDefinitions(new DiseasePackRegistry())) {
     for (const ref of definition.references) {
       const key = `${ref.sourceId}#${ref.version}#${ref.sha256}`
       let entry = bySource.get(key)
@@ -1067,7 +1068,7 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
         extraGoldenPackId: compiledDsapExtraGoldenCasePack.id,
         extraGoldenPackVersion: compiledDsapExtraGoldenCasePack.version,
         frozenCaseIds: listFrozenDsapGoldenCases().map(item => item.definition.id),
-        guidelineTopicsCount: listGuidelineTopicDefinitions().length,
+        guidelineTopicsCount: listGuidelineTopicDefinitions(new DiseasePackRegistry()).length,
         hospital: {
           id: hospitalBaseline.hospital.id,
           name: hospitalBaseline.hospital.name,

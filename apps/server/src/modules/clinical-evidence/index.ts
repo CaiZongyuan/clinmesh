@@ -87,11 +87,22 @@ export {
   DiseasePackRegistry,
   DiseasePackRuntimeService,
   computeDiseasePackFingerprint,
+  computeLegacyV1DiseasePackFingerprint,
   discoverDefaultDiseasePackDirs,
   resolveServerPackageAsset,
   type DiseasePackRuntimeReadPort,
   type DiseasePackRuntimeServiceOptions,
 } from './application/disease-pack-runtime-service.ts'
+export {
+  assembleDiseasePackArtifact,
+  computeDiseasePackContentHash,
+  readDiseasePackArchiveBytes,
+  readDiseasePackArchiveFile,
+  readDiseasePackDirectory,
+  sha256HexBytes,
+  type LoadedDiseasePackArtifact,
+  type ReadDiseasePackArtifactOptions,
+} from './infra/disease-pack-artifact-reader.ts'
 export {
   createInternalExternalEvidenceSourceProvider,
   createUnconnectedExternalEvidenceSourceProvider,

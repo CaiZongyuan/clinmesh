@@ -21,7 +21,6 @@ import {
 import { mergeThreeLayerConceptVocabulary, resolveLedgerFactsForConcept } from '@clinmesh/core/concept-vocabulary'
 import { evaluatePackTrigger, validateAndParseDiseasePack } from '@clinmesh/core/disease-pack'
 import { countOnlineKnowledgeAndVocabularyWriteTools } from '@clinmesh/core/knowledge-pipeline'
-import { computeDiseasePackFingerprint } from '../src/modules/clinical-evidence/index.ts'
 import type { GuidelineDocument } from '../src/modules/cds/index.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
 import { createPciPaymentDrgFixture, preparePciPaymentDrgFixture } from './fixtures/pci-payment-drg.ts'
@@ -37,15 +36,7 @@ const REVIEWER: ClinicalReviewerRecord = {
 }
 
 function buildSignedPack(unsigned: Record<string, unknown> & { manifest: Record<string, unknown> }) {
-  const parsed = validateAndParseDiseasePack(unsigned)
-  const fingerprint = computeDiseasePackFingerprint(parsed as unknown as { manifest: Record<string, unknown> })
-  return {
-    ...unsigned,
-    manifest: {
-      ...unsigned.manifest,
-      fingerprint,
-    },
-  }
+  return validateAndParseDiseasePack(unsigned)
 }
 
 describe('Offline Knowledge Pipeline, Diff/Impact Reports & Synonym Search', () => {
@@ -73,7 +64,6 @@ describe('Offline Knowledge Pipeline, Diff/Impact Reports & Synonym Search', () 
     }
     prepared.options.guidelineDatabasePath = guidelineDbPath
     prepared.options.diseasePackDirs = [SYNTHETIC_PACK_DIR]
-    prepared.options.diseasePackVerifyFingerprint = true
     prepared.options.registeredClinicianReviewers = [
       {
         licenseVerified: true,
@@ -126,7 +116,6 @@ describe('Offline Knowledge Pipeline, Diff/Impact Reports & Synonym Search', () 
       const prepared = await preparePciPaymentDrgFixture()
       cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
       prepared.options.diseasePackDirs = [SYNTHETIC_PACK_DIR]
-      prepared.options.diseasePackVerifyFingerprint = true
       prepared.options.registeredClinicianReviewers = [{
         licenseVerified: true,
         nameZh: '合成测试审核人',
@@ -580,12 +569,18 @@ describe('Offline Knowledge Pipeline, Diff/Impact Reports & Synonym Search', () 
       ],
       manifest: {
         dependencies: [],
-        fingerprint: '0'.repeat(64),
+        formatVersion: 2,
         id: 'hs-troponin-pack',
+        operators: [],
         packType: 'recognition',
+        platformVersionRange: '>=0.1.0 <2.0.0',
+        publisher: 'clinmesh-synthetic-test',
+        referenceDataDependencies: [],
+        signingKeyId: null,
         specialty: 'cardiology',
         status: 'active',
         supportedTasks: ['triage'],
+        terminologyDependencies: [],
         titleEn: 'High-sensitivity Troponin Recognition Pack',
         titleZh: '高敏肌钙蛋白识别专病包',
         version: '1.0.0',

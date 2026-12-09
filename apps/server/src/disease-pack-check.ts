@@ -40,13 +40,14 @@ function collectGuidelineReferences(value: unknown, found: Map<string, { sha256:
 export function inspectDiseasePackDirectory(
   packDir: string,
   options: { isNewPack: boolean; knownGuidelineSources: ReadonlyMap<string, ReadonlySet<string>> },
-): { packId: string; problems: string[] } {
-  let pack
+): { contentHash?: string; packId: string; problems: string[] } {
+  let effective
   try {
-    pack = new DiseasePackRegistry({ includeBuiltinDraftPacks: false }).loadDirectory(packDir, { verifyFingerprint: true }).pack
+    effective = new DiseasePackRegistry({ includeBuiltinDraftPacks: false }).loadDirectory(packDir)
   } catch (error) {
     return { packId: basename(packDir), problems: [error instanceof Error ? error.message : String(error)] }
   }
+  const pack = effective.pack
   const problems: string[] = []
   if (options.isNewPack && pack.manifest.status !== 'draft') {
     problems.push(`新增专病包的 manifest.status 必须为 draft（当前为 ${pack.manifest.status}）：active 包在服务启动时考卷通过即生效，会绕过启用审批`)
@@ -58,7 +59,7 @@ export function inspectDiseasePackDirectory(
       problems.push(`指南引用 ${sourceId}（sha256 ${sha256}）不在锁定指南库中，或文件指纹不一致`)
     }
   }
-  return { packId: pack.manifest.id, problems }
+  return { contentHash: effective.contentHash, packId: pack.manifest.id, problems }
 }
 
 function isPackOnBase(repositoryRoot: string, base: string, packId: string): boolean {
@@ -128,6 +129,7 @@ export async function runDiseasePackCheck(argv: readonly string[]) {
   const packsRoot = resolveServerPackageAsset('disease-packs')
   const packDir = join(packsRoot, packId)
   if (!existsSync(join(packDir, 'manifest.json'))) throw new Error(`apps/server/disease-packs/${packId}/manifest.json 不存在`)
+  if (!existsSync(join(packDir, 'checksums.json'))) throw new Error(`apps/server/disease-packs/${packId}/checksums.json 不存在`)
   const repositoryRoot = resolve(packsRoot, '../../..')
   const isNewPack = !isPackOnBase(repositoryRoot, values.base, packId)
   const inspection = inspectDiseasePackDirectory(packDir, {
@@ -142,6 +144,7 @@ export async function runDiseasePackCheck(argv: readonly string[]) {
   return {
     exitCode: passed ? 0 : 1,
     summary: {
+      ...(inspection.contentHash === undefined ? {} : { contentHash: inspection.contentHash }),
       exam: {
         failedPublicTraps: report.publicTrapRun.caseResults.filter(item => !item.passed).map(item => item.failureReasonZh ?? item.titleZh),
         migrationDiffCount: report.migrationDiffCount,

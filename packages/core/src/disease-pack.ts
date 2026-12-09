@@ -3,15 +3,23 @@ import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
 import {
   MANDATORY_FORBIDDEN_PACK_ACTIONS,
   diseasePackSchema,
+  diseasePackSigningPayloadSchema,
+  diseasePackTriggerAnchorsSchema,
   effectiveDiseasePackSchema,
   hospitalOverlaySchema,
   type DiseasePack,
   type DiseasePackFactTriggerNode,
+  type DiseasePackFileChecksum,
+  type DiseasePackManifest,
   type DiseasePackReadinessItem,
+  type DiseasePackSigningPayload,
   type DiseasePackStageState,
+  type DiseasePackStatus,
   type DiseasePackTaskReadinessResult,
   type DiseasePackTimestampField,
+  type DiseasePackTriggerAnchor,
   type DiseasePackTriggerNode,
+  type DiseasePackTrustLevel,
   type DeduplicatedQuestionnaireItem,
   type EffectiveDiseasePack,
   type FollowUpLdlSummary,
@@ -35,8 +43,10 @@ import {
 } from './concept-vocabulary.ts'
 
 export type DiseasePackErrorCode =
+  | 'PACK_ARCHIVE_REJECTED'
   | 'PACK_CODE_FORBIDDEN'
   | 'PACK_SCHEMA_INVALID'
+  | 'PACK_SIGNATURE_INVALID'
   | 'PACK_UNVERIFIED_PUBLICATION'
   | 'PACK_FORMULA_VERSION_NOT_FOUND'
   | 'HOSPITAL_OVERLAY_PACK_MISMATCH'
@@ -44,12 +54,18 @@ export type DiseasePackErrorCode =
   | 'TASK_NOT_FOUND_IN_PACK'
 
 export class DiseasePackValidationError extends Error {
+  readonly status: 400 | 422
+
   constructor(
     readonly code: DiseasePackErrorCode,
     message: string,
+    status?: 400 | 422,
   ) {
     super(message)
     this.name = 'DiseasePackValidationError'
+    this.status = status ?? (
+      code === 'PACK_ARCHIVE_REJECTED' || code === 'PACK_SIGNATURE_INVALID' ? 422 : 400
+    )
   }
 }
 
@@ -118,69 +134,513 @@ export function listPlatformFormulas(): readonly PlatformFormulaDefinition[] {
   return PLATFORM_FORMULAS
 }
 
-const FORBIDDEN_FILENAME_RE = /\.(?:[cm]?[jt]s|jsx|tsx|py|sh|rb|php|pl|exe|dll|so|wasm)$/i
-const EXECUTABLE_CODE_PATTERNS: ReadonlyArray<{ readonly label: string; readonly re: RegExp }> = [
-  { label: 'function declaration or expression', re: /\bfunction\b\s*(?:[A-Za-z_$][A-Za-z0-9_$]*\s*)?\(/ },
-  { label: 'arrow function syntax', re: /=>/ },
-  { label: 'eval call', re: /\beval\s*\(/ },
-  { label: 'Function constructor', re: /\bnew\s+Function\b/ },
-  { label: 'dynamic import call', re: /\bimport\s*\(/ },
-  { label: 'CommonJS require call', re: /\brequire\s*\(/ },
-  { label: 'module import/export statement', re: /\b(?:import|export)\s+(?:default\b|const\b|let\b|function\b|class\b|\*|\{)/ },
-  { label: 'HTML script tag', re: /<script\b/i },
-]
-
-function scanTextForExecutableCode(text: string, sourceLabel: string): void {
-  for (const pattern of EXECUTABLE_CODE_PATTERNS) {
-    if (pattern.re.test(text)) {
-      throw new DiseasePackValidationError(
-        'PACK_CODE_FORBIDDEN',
-        `Disease pack must be declarative data only; found ${pattern.label} in ${sourceLabel}`,
-      )
-    }
+function canonicalizeJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeJsonValue)
   }
+  if (typeof value !== 'object' || value === null) {
+    return value
+  }
+  const entries = Object.entries(value)
+    .filter(([, entry]) => entry !== undefined)
+    .toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .map(([key, entry]) => [key, canonicalizeJsonValue(entry)] as const)
+  return Object.fromEntries(entries)
 }
 
-function scanValueForExecutableCode(value: unknown, path: string, seen: Set<object>): void {
+/** 规范化 JSON 序列化（按 UTF-16 码点确定性排序对象键，忽略 undefined 字段，跨平台可复现）。 */
+export function canonicalizeDiseasePackJson(value: unknown): string {
+  return JSON.stringify(canonicalizeJsonValue(value))
+}
+
+/** 构造并规范化专病包 v2 签名／内容哈希载荷：`{ manifest, files: [{ path, sha256 }] }`。 */
+export function serializeDiseasePackSigningPayload(payload: {
+  readonly manifest: DiseasePackManifest
+  readonly files: readonly DiseasePackFileChecksum[]
+}): string {
+  const sortedFiles = [...payload.files].toSorted((left, right) => (
+    left.path < right.path ? -1 : left.path > right.path ? 1 : 0
+  ))
+  const validated: DiseasePackSigningPayload = diseasePackSigningPayloadSchema.parse({
+    files: sortedFiles,
+    manifest: payload.manifest,
+  })
+  return canonicalizeDiseasePackJson(validated)
+}
+
+function assertJsonValuesOnly(value: unknown, path: string, seen: Set<object>): void {
   if (typeof value === 'function' || typeof value === 'symbol') {
     throw new DiseasePackValidationError(
       'PACK_CODE_FORBIDDEN',
       `Disease pack must contain JSON values only; found ${typeof value} at ${path}`,
     )
   }
-  if (typeof value === 'string') {
-    scanTextForExecutableCode(value, path)
-    return
-  }
   if (value === null || typeof value !== 'object') return
   if (seen.has(value)) return
   seen.add(value)
   if (Array.isArray(value)) {
-    value.forEach((item, index) => scanValueForExecutableCode(item, `${path}[${index}]`, seen))
+    value.forEach((item, index) => assertJsonValuesOnly(item, `${path}[${index}]`, seen))
     return
   }
   for (const [key, entry] of Object.entries(value)) {
-    scanTextForExecutableCode(key, `${path}.<key:${key}>`)
-    scanValueForExecutableCode(entry, `${path}.${key}`, seen)
+    assertJsonValuesOnly(entry, `${path}.${key}`, seen)
   }
 }
 
-export interface PackSourceFileInput {
-  readonly filename: string
-  readonly content: string
-}
-
-/** Reject executable code files, script syntax, or non-JSON values before schema parsing. */
-export function scanPackFilesForExecutableCode(files: readonly PackSourceFileInput[]): void {
-  for (const file of files) {
-    if (FORBIDDEN_FILENAME_RE.test(file.filename.trim())) {
-      throw new DiseasePackValidationError(
-        'PACK_CODE_FORBIDDEN',
-        `Disease pack file ${file.filename} has a forbidden executable extension`,
-      )
+function splitTopLevelAlternatives(expression: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let inBracket = false
+  let escaped = false
+  let current = ''
+  for (let i = 0; i < expression.length; i += 1) {
+    const ch = expression[i]!
+    if (escaped) {
+      current += ch
+      escaped = false
+      continue
     }
-    scanTextForExecutableCode(file.content, file.filename)
+    if (ch === '\\') {
+      current += ch
+      escaped = true
+      continue
+    }
+    if (inBracket) {
+      current += ch
+      if (ch === ']') inBracket = false
+      continue
+    }
+    if (ch === '[') {
+      inBracket = true
+      current += ch
+      continue
+    }
+    if (ch === '(') {
+      depth += 1
+      current += ch
+      continue
+    }
+    if (ch === ')') {
+      depth -= 1
+      current += ch
+      continue
+    }
+    if (ch === '|' && depth === 0) {
+      parts.push(current)
+      current = ''
+      continue
+    }
+    current += ch
   }
+  parts.push(current)
+  return parts
+}
+
+function findClosingBracket(expr: string, openIndex: number): number {
+  let escaped = false
+  for (let i = openIndex + 1; i < expr.length; i += 1) {
+    const ch = expr[i]!
+    if (escaped) {
+      escaped = false
+      continue
+    }
+    if (ch === '\\') {
+      escaped = true
+      continue
+    }
+    if (ch === ']') return i
+  }
+  return -1
+}
+
+function isFollowedByZeroMinQuantifier(expr: string, nextIndex: number): boolean {
+  const next = expr[nextIndex]
+  if (next === '?' || next === '*') return true
+  if (next === '{') {
+    return /^\{0+(?:,\d*)?\}/.test(expr.slice(nextIndex))
+  }
+  return false
+}
+
+function decodeAnchoredEscape(
+  branch: string,
+  backslashIndex: number,
+): { kind: 'literal'; char: string; nextIndex: number } | { kind: 'stop' } | { kind: 'unsupported' } {
+  const next = branch[backslashIndex + 1]
+  if (next === undefined) return { kind: 'unsupported' }
+
+  // 字符类、词边界与数字反向引用：终止前缀提取于此之前（若此前已有确定前缀则安全保留，否则返回 null）
+  if (/^[dDwWsSbB0-9]$/.test(next)) {
+    return { kind: 'stop' }
+  }
+
+  // 十六进制编码字符 `\xHH`
+  if (next === 'x') {
+    const hex = branch.slice(backslashIndex + 2, backslashIndex + 4)
+    if (!/^[0-9a-fA-F]{2}$/.test(hex)) {
+      return { kind: 'unsupported' }
+    }
+    const codePoint = Number.parseInt(hex, 16)
+    if (codePoint <= 0x1f || codePoint === 0x7f) {
+      return { kind: 'unsupported' }
+    }
+    return { kind: 'literal', char: String.fromCharCode(codePoint), nextIndex: backslashIndex + 4 }
+  }
+
+  // Unicode 编码字符 `\uHHHH`（非 u 模式下 `\u{...}` 或残缺转义语义不可靠，保守拒绝）
+  if (next === 'u') {
+    const hex = branch.slice(backslashIndex + 2, backslashIndex + 6)
+    if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
+      return { kind: 'unsupported' }
+    }
+    const codePoint = Number.parseInt(hex, 16)
+    if (codePoint <= 0x1f || codePoint === 0x7f || (codePoint >= 0xd800 && codePoint <= 0xdfff)) {
+      return { kind: 'unsupported' }
+    }
+    return { kind: 'literal', char: String.fromCharCode(codePoint), nextIndex: backslashIndex + 6 }
+  }
+
+  // 仅放行非词字符的字面标点转义（如 `\.`、`\-`、`\/`、`\\`）；其余字母转义（`\c`、`\k`、`\p`、`\t` 等）保守拒绝
+  if (/^[A-Za-z0-9_]$/.test(next)) {
+    return { kind: 'unsupported' }
+  }
+  const code = next.charCodeAt(0)
+  if (code <= 0x1f || code === 0x7f) {
+    return { kind: 'unsupported' }
+  }
+  return { kind: 'literal', char: next, nextIndex: backslashIndex + 2 }
+}
+
+function expandSimpleAnchoredBranch(branch: string, maxExpansions = 32): string[] | null {
+  let prefixes: string[] = ['']
+  let i = 0
+  while (i < branch.length) {
+    const ch = branch[i]!
+    if (ch === '\\') {
+      const decoded = decodeAnchoredEscape(branch, i)
+      if (decoded.kind === 'unsupported') return null
+      if (decoded.kind === 'stop') break
+      // 若转义字面量后紧跟 `?`、`*`、`{0,…}` 等可选量词，前缀只取到它之前
+      if (isFollowedByZeroMinQuantifier(branch, decoded.nextIndex)) {
+        break
+      }
+      prefixes = prefixes.map(p => `${p}${decoded.char}`)
+      i = decoded.nextIndex
+      continue
+    }
+    if (ch === '[') {
+      const closeIdx = findClosingBracket(branch, i)
+      if (closeIdx === -1) return null
+      const body = branch.slice(i + 1, closeIdx)
+      if (body.startsWith('^') || body.length === 0) break
+      // 若字符类后紧跟 `*`、`?`、`{0,…}` 等可选量词，停止于当前已提取的公共前缀
+      if (isFollowedByZeroMinQuantifier(branch, closeIdx + 1)) {
+        break
+      }
+      // 展开简单显式字符集合（如 `[67]`、`[56]`），遇到范围、转义或过大集合则截断在已有字面量前缀
+      if (body.includes('-') || body.includes('\\')) {
+        break
+      }
+      const chars = [...body]
+      if (prefixes.length * chars.length > maxExpansions) {
+        break
+      }
+      prefixes = prefixes.flatMap(p => chars.map(c => `${p}${c}`))
+      i = closeIdx + 1
+      continue
+    }
+    if ('^$.*+?()|{}'.includes(ch)) {
+      break
+    }
+    if (isFollowedByZeroMinQuantifier(branch, i + 1)) {
+      break
+    }
+    prefixes = prefixes.map(p => `${p}${ch}`)
+    i += 1
+  }
+  const cleaned = [...new Set(prefixes.filter(p => p.length > 0))]
+  return cleaned.length > 0 ? cleaned : null
+}
+
+/** 读取有效专病包的运行态状态投影（优先返回独立投影的 `effectiveStatus`，不修改原制品 `manifest.status`）。 */
+export function resolveEffectivePackStatus(effectivePack: EffectiveDiseasePack): DiseasePackStatus {
+  return effectivePack.effectiveStatus ?? effectivePack.pack.manifest.status
+}
+
+function findMatchingGroupEnd(expr: string, openIndex: number): number {
+  let depth = 0
+  let inBracket = false
+  let escaped = false
+  for (let i = openIndex; i < expr.length; i += 1) {
+    const ch = expr[i]!
+    if (escaped) {
+      escaped = false
+      continue
+    }
+    if (ch === '\\') {
+      escaped = true
+      continue
+    }
+    if (inBracket) {
+      if (ch === ']') inBracket = false
+      continue
+    }
+    if (ch === '[') {
+      inBracket = true
+      continue
+    }
+    if (ch === '(') depth += 1
+    else if (ch === ')') {
+      depth -= 1
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+function stripUnescapedTrailingDollar(expr: string): string {
+  if (!expr.endsWith('$')) return expr
+  let trailingBackslashes = 0
+  for (let idx = expr.length - 2; idx >= 0 && expr[idx] === '\\'; idx -= 1) {
+    trailingBackslashes += 1
+  }
+  return trailingBackslashes % 2 === 0 ? expr.slice(0, -1) : expr
+}
+
+function extractPrefixesFromAnchoredBody(body: string, depth = 0): string[] | null {
+  if (depth > 8 || body.length === 0) return null
+  const current = stripUnescapedTrailingDollar(body)
+  if (current.length === 0) return null
+
+  const branches = splitTopLevelAlternatives(current)
+  if (branches.length > 1) {
+    const combined = new Set<string>()
+    for (const branch of branches) {
+      const sub = extractPrefixesFromAnchoredBody(branch, depth + 1)
+      if (sub === null) return null
+      for (const prefix of sub) combined.add(prefix)
+    }
+    return combined.size > 0 ? [...combined] : null
+  }
+
+  const single = branches[0] ?? ''
+  if (single.length === 0) return null
+
+  if (single.startsWith('(')) {
+    const closeIdx = findMatchingGroupEnd(single, 0)
+    if (closeIdx === -1) return null
+    // 仅允许普通捕获组 `(...)` 与非捕获组 `(?:...)`；前瞻/后瞻断言、命名组与内联修饰组一律保守拒绝
+    if (single.startsWith('(?') && !single.startsWith('(?:')) {
+      return null
+    }
+    if (isFollowedByZeroMinQuantifier(single, closeIdx + 1)) {
+      return null
+    }
+    const inner = single.startsWith('(?:')
+      ? single.slice(3, closeIdx)
+      : single.slice(1, closeIdx)
+    return extractPrefixesFromAnchoredBody(inner, depth + 1)
+  }
+
+  return expandSimpleAnchoredBranch(single)
+}
+
+/**
+ * 从锚定正则（如 `^(?:I20|I21|36\.0[67])`、`^I20|^I21`、`^R07`）确定性提取编码前缀；
+ * 顶层分支必须全部带行首锚点 `^` 且每个匹配分支都可证明产出非空前缀，否则返回 `null` 要求显式声明 `anchors`。
+ */
+export function extractAnchoredCodePrefixesFromPattern(pattern: string): string[] | null {
+  const trimmed = pattern.trim()
+  if (trimmed.length === 0) return null
+  const topLevelBranches = splitTopLevelAlternatives(trimmed)
+  if (topLevelBranches.length === 0) return null
+  const result = new Set<string>()
+  for (const rawBranch of topLevelBranches) {
+    if (!rawBranch.startsWith('^')) {
+      return null
+    }
+    const anchoredBody = rawBranch.slice(1)
+    const expanded = extractPrefixesFromAnchoredBody(anchoredBody)
+    if (expanded === null) return null
+    for (const prefix of expanded) {
+      result.add(prefix)
+    }
+  }
+  return result.size > 0 ? [...result] : null
+}
+
+export interface DerivedTriggerAnchorsResult {
+  readonly anchors: DiseasePackTriggerAnchor[]
+  readonly unextractableReasons: string[]
+}
+
+interface AnchorBucket {
+  category: DiseasePackFactTriggerNode['category']
+  codePrefixes: Set<string>
+  conceptCodes: Set<string>
+}
+
+interface NodeAnchorEvaluation {
+  readonly buckets: Map<string, AnchorBucket>
+  readonly covered: boolean
+  readonly reasons: string[]
+}
+
+function mergeAnchorBuckets(
+  target: Map<string, AnchorBucket>,
+  source: Map<string, AnchorBucket>,
+): void {
+  for (const [key, src] of source.entries()) {
+    let dst = target.get(key)
+    if (dst === undefined) {
+      dst = { category: src.category, codePrefixes: new Set(), conceptCodes: new Set() }
+      target.set(key, dst)
+    }
+    for (const code of src.conceptCodes) dst.conceptCodes.add(code)
+    for (const prefix of src.codePrefixes) dst.codePrefixes.add(prefix)
+  }
+}
+
+function evaluateNodeAnchors(current: DiseasePackTriggerNode): NodeAnchorEvaluation {
+  switch (current.kind) {
+    case 'fact': {
+      if (current.presence === 'absent') {
+        return {
+          buckets: new Map(),
+          covered: false,
+          reasons: [`absent fact trigger (category=${current.category ?? 'any'}) cannot supply positive recall anchors`],
+        }
+      }
+      const buckets = new Map<string, AnchorBucket>()
+      const key = current.category ?? '__any__'
+      const bucket: AnchorBucket = { category: current.category, codePrefixes: new Set(), conceptCodes: new Set() }
+      let covered = false
+      const reasons: string[] = []
+
+      // `matchesFactLeaf` 对 itemCodes 与 itemCodePattern 取交集：存在 itemCodes 时其本身即为完备召回超集。
+      if (current.itemCodes !== undefined && current.itemCodes.length > 0) {
+        for (const code of current.itemCodes) {
+          bucket.conceptCodes.add(code)
+        }
+        covered = true
+      }
+      if (current.itemCodePattern !== undefined) {
+        const prefixes = extractAnchoredCodePrefixesFromPattern(current.itemCodePattern)
+        if (prefixes !== null) {
+          for (const prefix of prefixes) {
+            bucket.codePrefixes.add(prefix)
+          }
+          covered = true
+        } else if (!covered) {
+          reasons.push(
+            `itemCodePattern '${current.itemCodePattern}' cannot be deterministically reduced to anchored codePrefixes covering all branches`,
+          )
+        }
+      }
+      if (!covered && reasons.length === 0) {
+        reasons.push(
+          `fact trigger (category=${current.category ?? 'any'}) declares neither itemCodes nor an anchored itemCodePattern`,
+        )
+      }
+      if (covered) {
+        buckets.set(key, bucket)
+      }
+      return { buckets, covered, reasons }
+    }
+    case 'anyOf': {
+      const buckets = new Map<string, AnchorBucket>()
+      const reasons: string[] = []
+      if (current.nodes.length === 0) {
+        return { buckets, covered: false, reasons: ['empty anyOf trigger cannot derive recall anchors'] }
+      }
+      let allCovered = true
+      for (const child of current.nodes) {
+        const res = evaluateNodeAnchors(child)
+        if (!res.covered) {
+          allCovered = false
+          reasons.push(...res.reasons)
+        } else {
+          mergeAnchorBuckets(buckets, res.buckets)
+        }
+      }
+      return { buckets: allCovered ? buckets : new Map(), covered: allCovered, reasons }
+    }
+    case 'allOf': {
+      const buckets = new Map<string, AnchorBucket>()
+      const reasons: string[] = []
+      let anyCovered = false
+      for (const child of current.nodes) {
+        const res = evaluateNodeAnchors(child)
+        if (res.covered) {
+          anyCovered = true
+          mergeAnchorBuckets(buckets, res.buckets)
+        } else {
+          reasons.push(...res.reasons)
+        }
+      }
+      return {
+        buckets: anyCovered ? buckets : new Map(),
+        covered: anyCovered,
+        reasons: anyCovered ? [] : reasons,
+      }
+    }
+    case 'sequence': {
+      const firstRes = evaluateNodeAnchors(current.first)
+      const thenRes = evaluateNodeAnchors(current.then)
+      const buckets = new Map<string, AnchorBucket>()
+      if (firstRes.covered) mergeAnchorBuckets(buckets, firstRes.buckets)
+      if (thenRes.covered) mergeAnchorBuckets(buckets, thenRes.buckets)
+      const covered = firstRes.covered || thenRes.covered
+      return {
+        buckets: covered ? buckets : new Map(),
+        covered,
+        reasons: covered ? [] : [...firstRes.reasons, ...thenRes.reasons],
+      }
+    }
+    case 'not':
+      return {
+        buckets: new Map(),
+        covered: false,
+        reasons: ['negated trigger (not) cannot supply positive recall anchors'],
+      }
+  }
+}
+
+/**
+ * 从触发条件 AST 确定性推导可证明覆盖全部匹配分支的召回索引锚点（概念码或编码前缀）。
+ * 无法证明覆盖全部分支时返回空的 `anchors` 并在 `unextractableReasons` 记录原因。
+ */
+export function deriveTriggerRecallAnchors(node: DiseasePackTriggerNode): DerivedTriggerAnchorsResult {
+  const evaluated = evaluateNodeAnchors(node)
+  if (!evaluated.covered) {
+    return {
+      anchors: [],
+      unextractableReasons: evaluated.reasons.length > 0
+        ? evaluated.reasons
+        : ['trigger contains no positive fact condition covering all matching branches'],
+    }
+  }
+
+  const anchors: DiseasePackTriggerAnchor[] = []
+  for (const [, bucket] of [...evaluated.buckets.entries()].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const conceptCodes = [...bucket.conceptCodes].toSorted()
+    const codePrefixes = [...bucket.codePrefixes].toSorted()
+    if (conceptCodes.length === 0 && codePrefixes.length === 0) continue
+    anchors.push({
+      ...(bucket.category === undefined ? {} : { category: bucket.category }),
+      ...(codePrefixes.length > 0 ? { codePrefixes } : {}),
+      ...(conceptCodes.length > 0 ? { conceptCodes } : {}),
+    })
+  }
+
+  if (anchors.length === 0) {
+    return {
+      anchors: [],
+      unextractableReasons: ['trigger contains no positive fact condition with conceptCodes or anchored codePrefixes'],
+    }
+  }
+
+  return { anchors, unextractableReasons: [] }
 }
 
 function collectPositiveTriggerItemMatchers(
@@ -237,15 +697,11 @@ export function validateRuleOutCheckItemConsistency(pack: DiseasePack): void {
   }
 }
 
-/** Parse and strictly validate a declarative Disease Pack and its platform formula references. */
+/** Parse and strictly validate a declarative Disease Pack, its recall anchors, and platform formula references. */
 export function validateAndParseDiseasePack(
   rawPack: unknown,
-  options?: { files?: readonly PackSourceFileInput[] },
 ): DiseasePack {
-  if (options?.files !== undefined) {
-    scanPackFilesForExecutableCode(options.files)
-  }
-  scanValueForExecutableCode(rawPack, 'pack', new Set())
+  assertJsonValuesOnly(rawPack, 'pack', new Set())
 
   const parsed = diseasePackSchema.safeParse(rawPack)
   if (!parsed.success) {
@@ -260,31 +716,63 @@ export function validateAndParseDiseasePack(
   }
 
   const pack = parsed.data
-  if (pack.conceptVocabulary !== undefined) {
-    for (const node of pack.conceptVocabulary.nodes) {
-      if (node.packId !== undefined && node.packId !== pack.manifest.id) {
+  const triggersWithAnchors = pack.triggers.map(trigger => {
+    if (trigger.anchors !== undefined && trigger.anchors.length > 0) {
+      return trigger
+    }
+    const derived = deriveTriggerRecallAnchors(trigger.condition)
+    if (derived.anchors.length === 0 || derived.unextractableReasons.length > 0) {
+      throw new DiseasePackValidationError(
+        'PACK_SCHEMA_INVALID',
+        `Disease pack ${pack.manifest.id} trigger '${trigger.id}' cannot deterministically derive recall anchors (${derived.unextractableReasons.join('; ')}); please explicitly declare anchors (conceptCodes or codePrefixes)`,
+      )
+    }
+    const validatedAnchors = diseasePackTriggerAnchorsSchema.safeParse(derived.anchors)
+    if (!validatedAnchors.success) {
+      const issueSummary = validatedAnchors.error.issues
+        .slice(0, 5)
+        .map(issue => `${issue.path.join('.') || '<root>'}: ${issue.message}`)
+        .join('; ')
+      throw new DiseasePackValidationError(
+        'PACK_SCHEMA_INVALID',
+        `Disease pack ${pack.manifest.id} trigger '${trigger.id}' derived recall anchors failed schema validation: ${issueSummary}`,
+      )
+    }
+    return {
+      ...trigger,
+      anchors: validatedAnchors.data,
+    }
+  })
+  const normalizedPack: DiseasePack = {
+    ...pack,
+    triggers: triggersWithAnchors,
+  }
+
+  if (normalizedPack.conceptVocabulary !== undefined) {
+    for (const node of normalizedPack.conceptVocabulary.nodes) {
+      if (node.packId !== undefined && node.packId !== normalizedPack.manifest.id) {
         throw new DiseasePackValidationError(
           'PACK_SCHEMA_INVALID',
-          `Concept node ${node.code} declares packId '${node.packId}', expected '${pack.manifest.id}'`,
+          `Concept node ${node.code} declares packId '${node.packId}', expected '${normalizedPack.manifest.id}'`,
         )
       }
     }
     resolveEffectiveConceptVocabulary({
-      packLayer: pack.conceptVocabulary,
+      packLayer: normalizedPack.conceptVocabulary,
       publicLayer: PUBLIC_CONCEPT_VOCABULARY,
     })
   }
-  for (const ref of pack.formulaRefs) {
+  for (const ref of normalizedPack.formulaRefs) {
     if (!hasPlatformFormulaVersion(ref.formulaId, ref.version)) {
       throw new DiseasePackValidationError(
         'PACK_FORMULA_VERSION_NOT_FOUND',
-        `Unknown platform formula version referenced by pack ${pack.manifest.id}: ${ref.formulaId}@${ref.version}`,
+        `Unknown platform formula version referenced by pack ${normalizedPack.manifest.id}: ${ref.formulaId}@${ref.version}`,
       )
     }
   }
-  validateRuleOutCheckItemConsistency(pack)
+  validateRuleOutCheckItemConsistency(normalizedPack)
 
-  return pack
+  return normalizedPack
 }
 
 export interface PublicLayerPolicyInput {
@@ -335,15 +823,18 @@ function applyTightenedValidityOverrides(
  * Localizations replace cleanly, while safety rules may only tighten.
  */
 export function mergeThreeLayerPack(input: {
+  contentHash?: string | undefined
+  effectiveStatus?: DiseasePackStatus | undefined
   publicLayer?: PublicLayerPolicyInput | undefined
   diseasePack: DiseasePack
   hospitalOverlay?: unknown
+  trustLevel?: DiseasePackTrustLevel | undefined
 }): EffectiveDiseasePack {
   const pack = input.diseasePack
 
   let overlay: HospitalOverlay | undefined
   if (input.hospitalOverlay !== undefined) {
-    scanValueForExecutableCode(input.hospitalOverlay, 'hospitalOverlay', new Set())
+    assertJsonValuesOnly(input.hospitalOverlay, 'hospitalOverlay', new Set())
     const parsedOverlay = hospitalOverlaySchema.safeParse(input.hospitalOverlay)
     if (!parsedOverlay.success) {
       const issueSummary = parsedOverlay.error.issues
@@ -471,14 +962,17 @@ export function mergeThreeLayerPack(input: {
   }
 
   return effectiveDiseasePackSchema.parse({
+    contentHash: input.contentHash ?? '0'.repeat(64),
     effectiveAllowedTools: pack.toolPolicy.allowedTools.filter(tool => !forbiddenSet.has(tool)),
     effectiveExamPassThreshold,
     effectiveForbiddenActions: forbiddenActions,
     effectiveRedLines: [...redLineById.values()],
+    ...(input.effectiveStatus === undefined ? {} : { effectiveStatus: input.effectiveStatus }),
     effectiveValidityDaysByItemCode: validityMap,
     ...(overlay === undefined ? {} : { hospitalOverlay: overlay }),
     localizations: overlay?.localizations ?? {},
     pack: effectivePack,
+    trustLevel: input.trustLevel ?? 'dev-unsigned',
   })
 }
 
@@ -834,7 +1328,9 @@ export function evaluatePackActivation(
   const matchedInapplicableIds = matchedInapplicables.map(item => item.id)
   const matchedTriggerIds = matchedTriggers.map(item => item.id)
 
-  if (effectivePack.pack.manifest.status === 'retired') {
+  const packStatus = resolveEffectivePackStatus(effectivePack)
+
+  if (packStatus === 'retired') {
     return {
       activationReason: 'pack-retired',
       activationStatus: 'inactive',
@@ -882,7 +1378,7 @@ export function evaluatePackActivation(
     }
   }
 
-  if (effectivePack.pack.manifest.status === 'draft') {
+  if (packStatus === 'draft') {
     return {
       activationReason: 'pack-draft',
       activationStatus: 'inactive',
