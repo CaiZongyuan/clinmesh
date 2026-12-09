@@ -5,7 +5,7 @@ import {
   type HisOperationDefinition,
   listHisOperations,
 } from '@clinmesh/contracts/his-operations'
-import { sessionContextResponseSchema, type WorldMode } from '@clinmesh/contracts/his'
+import { PRACTITIONER_ROLE_HEADER, sessionContextResponseSchema, type WorldMode } from '@clinmesh/contracts/his'
 import {
   agentCapabilityContextSchema,
   agentCapabilityGrantPurposeSchema,
@@ -417,7 +417,7 @@ async function humanRequest<Schema extends z.ZodType>(
   path: string,
   schema: Schema,
   dependencies: CliDependencies | undefined,
-  options: { body?: unknown; idempotencyKey?: string; method: 'GET' | 'POST' },
+  options: { body?: unknown; idempotencyKey?: string; method: 'GET' | 'POST'; practitionerRoleId?: string },
 ): Promise<z.infer<Schema>> {
   assertHumanMode(dependencies)
   const profile = await profileStore(dependencies).load(profileName)
@@ -441,6 +441,9 @@ async function humanRequest<Schema extends z.ZodType>(
           ? {}
           : { 'idempotency-key': options.idempotencyKey }),
         ...(mutation ? { origin: new URL(profile.serverUrl).origin } : {}),
+        ...(options.practitionerRoleId === undefined
+          ? {}
+          : { [PRACTITIONER_ROLE_HEADER]: options.practitionerRoleId }),
       },
       method: options.method,
     })
@@ -458,11 +461,13 @@ async function humanMutation<Schema extends z.ZodType>(
   schema: Schema,
   dependencies: CliDependencies | undefined,
   idempotencyKey?: string,
+  practitionerRoleId?: string,
 ): Promise<z.infer<Schema>> {
   return humanRequest(profileName, operationId, path, schema, dependencies, {
     body,
     ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
     method: 'POST',
+    ...(practitionerRoleId === undefined ? {} : { practitionerRoleId }),
   })
 }
 
@@ -791,6 +796,8 @@ export function createCliProgram(
         { practitionerRoleId: options.practitionerRoleId },
         sessionContextResponseSchema,
         dependencies,
+        undefined,
+        options.practitionerRoleId,
       )
       writeSuccess(data)
     })

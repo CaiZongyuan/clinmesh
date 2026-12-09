@@ -7,6 +7,7 @@ import { createPatientResponseSchema } from '@clinmesh/contracts/his'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientDischargeResponseSchema } from '@clinmesh/contracts/inpatient-discharge'
 import { createTestClinMeshRuntime } from './test-runtime.ts'
+import { practitionerRoleHeader, rememberCookiePractitionerRole } from './request-role.ts'
 
 export async function inpatientInsuranceFixture() {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-inpatient-insurance-'))
@@ -27,26 +28,30 @@ export async function inpatientInsuranceFixture() {
     })
     expect(response.status).toBe(200)
     const cookie = response.headers.get('set-cookie')!.split(';', 1)[0]!
+    await rememberCookiePractitionerRole(runtime, cookie)
     cookies.set(name, cookie)
     return cookie
   }
   async function request(role: string, path: string, input?: unknown, key = randomUUID()) {
+    const cookie = await login(role)
     return runtime.app.request(path, {
       method: input === undefined ? 'GET' : 'POST',
-      headers: { cookie: await login(role), origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': key },
+      headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': key, ...practitionerRoleHeader(cookie) },
       ...(input === undefined ? {} : { body: JSON.stringify({ input }) }),
     })
   }
   async function insurance(admissionId: string, action: string, input: unknown, key = randomUUID()) {
+    const cookie = await login('cashier')
     return runtime.app.request(`/api/his/v1/insurance/inpatient/${admissionId}/${action}`, {
-      method: 'POST', headers: { cookie: await login('cashier'), origin: 'http://localhost',
-        'content-type': 'application/json', 'idempotency-key': key },
+      method: 'POST', headers: { cookie, origin: 'http://localhost',
+        'content-type': 'application/json', 'idempotency-key': key, ...practitionerRoleHeader(cookie) },
       body: JSON.stringify({ input, expectedVersions: {} }),
     })
   }
+  const registrarCookie = await login('registrar')
   const created = await runtime.app.request('/api/his/v1/patients', {
-    method: 'POST', headers: { cookie: await login('registrar'), origin: 'http://localhost',
-      'content-type': 'application/json', 'idempotency-key': randomUUID() },
+    method: 'POST', headers: { cookie: registrarCookie, origin: 'http://localhost',
+      'content-type': 'application/json', 'idempotency-key': randomUUID(), ...practitionerRoleHeader(registrarCookie) },
     body: JSON.stringify({ expectedVersions: {}, input: {
       name: '合成医保患者', gender: 'female', birthDate: '1980-01-01', identifier: `SYN-${randomUUID()}`,
     } }),

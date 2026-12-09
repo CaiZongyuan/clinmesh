@@ -1761,7 +1761,7 @@ describe('SQLite lifecycle', () => {
       const started = await startConsultationCase(runtime)
       const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
       const response = await runtime.app.request(`/api/his/v1/encounters/${started.encounterId}/actions/ask-consultation-question`, {
-        method: 'POST', headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': 'hash-test-question' },
+        method: 'POST', headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': 'hash-test-question', 'x-clinmesh-practitioner-role': 'practitioner-role-outpatient-doctor' },
         body: JSON.stringify({ expectedVersions: { [`Encounter/${started.encounterId}`]: started.encounterVersion, [`Task/${started.doctorTaskId}`]: '1' }, input: { expectedConsultationVersion: 2, message: '什么时候晕？' } }),
       })
       expect(response.status).toBe(200)

@@ -11,6 +11,7 @@ import { referenceDiagnosisCatalogSearchSchema } from '@clinmesh/contracts/refer
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { preparePciPaymentDrgFixture } from '../../server/tests/fixtures/pci-payment-drg.ts'
 import { expect } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { selectWorkspaceMode } from './inpatient-ui.ts'
 
 /** 独立录屏复用既有受控 PCI reference；不启动任何真实模型。 */
@@ -30,8 +31,8 @@ export async function prepareDispenseBatchPatient(page: Page, app: { origin: str
     headers: { origin: app.origin }, data: { email: `${role}@demo.clinmesh.local`, password: app.password },
   })).status()).toBe(200)
   const get = (path: string) => page.request.get(app.origin + path)
-  const post = (path: string, input: unknown, patient = false) => page.request.post(app.origin + path, {
-    headers: { origin: app.origin, 'idempotency-key': randomUUID() }, data: { input, ...(patient ? { expectedVersions: {} } : {}) },
+  const post = async (path: string, input: unknown, patient = false) => page.request.post(app.origin + path, {
+    headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, app.origin)) }, data: { input, ...(patient ? { expectedVersions: {} } : {}) },
   })
   await login('admin')
   const context = sessionContextSchema.parse(await (await get('/api/auth/context')).json())
@@ -247,7 +248,7 @@ export async function runSameLotDispenseJourney(page: Page, s: Patient, open: ()
       const execution = current.executions.find(item => item.status === 'pending')!
       const lot = current.medications.find(item => item.id === 'medication-metformin')!.lots.find(item => item.id === reviewedLot.id)!
       const other = await page.request.post(s.app.origin + external.path + '/executions/dispense', {
-        headers: { origin: s.app.origin, 'idempotency-key': randomUUID() },
+        headers: { origin: s.app.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, s.app.origin)) },
         data: { input: { executionId: execution.id, expectedExecutionVersion: execution.version,
           lotSelections: [{ lotId: lot.id, expectedVersion: lot.version, quantity: 1 }] } },
       })

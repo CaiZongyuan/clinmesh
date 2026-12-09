@@ -3,6 +3,21 @@ export {
   computeOperationCatalogHash,
 } from './domain/accounts.ts'
 export {
+  PRACTITIONER_ROLE_HEADER,
+  REQUEST_PRACTITIONER_ROLE_EXEMPT_ENDPOINTS,
+  extractRequestPractitionerRoleId,
+  isPractitionerRoleExemptEndpoint,
+  isWriteHttpMethod,
+  requiresPractitionerRoleHeader,
+  type PractitionerRoleExemptCategory,
+  type PractitionerRoleExemptEndpoint,
+} from './domain/request-practitioner-role.ts'
+export {
+  bindHttpRequestMeta,
+  getBoundHttpRequestMeta,
+  type BoundHttpRequestMeta,
+} from './application/request-meta.ts'
+export {
   OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS,
   assertSystemActorOperationAllowed,
   assertSystemPrincipalOperationAllowed,
@@ -66,6 +81,7 @@ export {
   type OutpatientLaunchDirectIntakeResult,
   type ProvisionDiagnosticSystemActorsInput,
   type ProvisionWorkspaceSystemActorsInput,
+  type ResolveSessionContextOptions,
   type ResolveSystemActorInput,
   type ResolvedSessionContext,
   type SeedSyntheticAccountsInput,

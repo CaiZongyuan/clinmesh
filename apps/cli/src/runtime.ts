@@ -97,6 +97,7 @@ export function createRuntimeDependencies(options: RuntimeOptions = {}): CliDepe
   const defaultProfile = !agentContext && env.CLINMESH_PROFILE !== undefined && env.CLINMESH_PROFILE.trim().length > 0
     ? env.CLINMESH_PROFILE.trim()
     : undefined
+  const humanPractitionerRoleByProfile = new Map<string, string>()
 
   return {
     authMode: agentContext ? 'agent' : 'human',
@@ -201,12 +202,16 @@ export function createRuntimeDependencies(options: RuntimeOptions = {}): CliDepe
       } catch (cause) {
         throw transportError(operationId, false, undefined, cause)
       }
-      return parseHttpResponse(
+      const session = await parseHttpResponse(
         response,
         sessionContextResponseSchema,
         operationId,
         false,
       )
+      if (session.actor.practitionerRoleId !== undefined && session.actor.practitionerRoleId.length > 0) {
+        humanPractitionerRoleByProfile.set(profileName, session.actor.practitionerRoleId)
+      }
+      return session
     },
     async execute(operationId, input, execution) {
       if (agentContext) {
@@ -236,9 +241,14 @@ export function createRuntimeDependencies(options: RuntimeOptions = {}): CliDepe
           `Human profile not found: ${profileName}`,
         )
       }
+      const practitionerRoleId = humanPractitionerRoleByProfile.get(profileName)
       return createHttpExecutor({
         baseUrl: profile.serverUrl,
-        credential: { cookie: profile.cookie, kind: 'human' },
+        credential: {
+          cookie: profile.cookie,
+          kind: 'human',
+          ...(practitionerRoleId === undefined ? {} : { practitionerRoleId }),
+        },
         fetch,
       })(operationId, input, execution)
     },

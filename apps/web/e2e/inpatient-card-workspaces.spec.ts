@@ -6,6 +6,7 @@ import { inpatientFullClinicalSchema, inpatientPharmacySchema } from '@clinmesh/
 import { createPatientResponseSchema } from '@clinmesh/contracts/his'
 import { inpatientSettlementPreviewSchema } from '@clinmesh/contracts/inpatient-discharge'
 import { expect, test } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { archiveDrgBrowserPatient, createDrgBrowserPatient, drgBrowserApi, test as drgTest } from './inpatient-drg.fixture.ts'
 
 async function login(page: Page, origin: string, password: string, role: string) {
@@ -17,15 +18,16 @@ async function login(page: Page, origin: string, password: string, role: string)
 }
 
 async function register(page: Page, origin: string, name: string) {
+  const roleHeader = await currentRoleHeader(page, origin)
   const patientResponse = await page.request.post(`${origin}/api/his/v1/patients`, {
-    headers: { origin, 'idempotency-key': randomUUID() },
+    headers: { origin, 'idempotency-key': randomUUID(), ...roleHeader },
     data: { expectedVersions: {}, input: { name, gender: 'female', birthDate: '1980-01-01', identifier: `SYN-${randomUUID()}` } },
   })
   expect(patientResponse.status()).toBe(200)
   const patient = createPatientResponseSchema.parse(await patientResponse.json()).data.patient
   const session = await (await page.request.get(`${origin}/api/auth/context`)).json()
   const admissionResponse = await page.request.post(`${origin}/api/his/v1/inpatient/admissions`, {
-    headers: { origin, 'idempotency-key': randomUUID() }, data: { input: {
+    headers: { origin, 'idempotency-key': randomUUID(), ...roleHeader }, data: { input: {
       expectedEpoch: session.actor.epoch, patientId: patient.id, patientVersion: patient.versionId,
       admissionRoute: 'direct', wardId: 'ward-general', depositFen: 0,
     } },
@@ -49,7 +51,7 @@ async function prepareDischarge(page: Page, app: { origin: string; password: str
   })).status()).toBe(200)
   const post = async (endpoint: string, input: unknown) => {
     const response = await page.request.post(`${origin}${endpoint}`, {
-      headers: { origin, 'idempotency-key': randomUUID() }, data: { input },
+      headers: { origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, origin)) }, data: { input },
     })
     expect(response.status()).toBe(200)
     return response
@@ -175,7 +177,7 @@ test('400px 护士从浮层队列查看新入院患者和床位，保留住院�
   await openQueue(page)
   await expectOverlayQueue(page, page.getByRole('region', { name: '新入院', exact: true }).getByRole('button'))
   const received = await page.request.post(`${origin}/api/his/v1/inpatient/admissions/${admission.id}/receive`, {
-    headers: { origin, 'idempotency-key': randomUUID() }, data: { input: { encounterVersion: admission.versionId, bedId: 'bed-general-1' } },
+    headers: { origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, origin)) }, data: { input: { encounterVersion: admission.versionId, bedId: 'bed-general-1' } },
   })
   expect(received.status()).toBe(200)
   await page.reload()
@@ -372,7 +374,9 @@ test('护士能看见未来给药时间和出院缺项，门禁受阻时明确�
   const asRole = async (role: string) => expect((await page.request.post(`${origin}/api/auth/sign-in/email`, {
     headers: { origin }, data: { email: `${role}@demo.clinmesh.local`, password },
   })).status()).toBe(200)
-  const post = (endpoint: string, input: unknown) => page.request.post(`${origin}${endpoint}`, { headers: { origin, 'idempotency-key': randomUUID() }, data: { input } })
+  const post = async (endpoint: string, input: unknown) => page.request.post(`${origin}${endpoint}`, {
+    headers: { origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, origin)) }, data: { input },
+  })
   await asRole('ward-nurse')
   const received = (await (await post(`${path}/receive`, { encounterVersion: admission.versionId, bedId: 'bed-general-1' })).json()).data.admission
   await asRole('inpatient-doctor')
@@ -510,11 +514,11 @@ test('医生队列保留住院天数与欠费提示，患者可直接选择', as
   })).status()).toBe(200)
   await asRole('ward-nurse')
   expect((await page.request.post(`${origin}/api/his/v1/inpatient/admissions/${admission.id}/receive`, {
-    headers: { origin, 'idempotency-key': randomUUID() }, data: { input: { encounterVersion: admission.versionId, bedId: 'bed-general-1' } },
+    headers: { origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, origin)) }, data: { input: { encounterVersion: admission.versionId, bedId: 'bed-general-1' } },
   })).status()).toBe(200)
   await asRole('admin')
   expect((await page.request.post(`${origin}/api/sim/v1/scenario-runs/scenario-run-1/actions/advance-time`, {
-    headers: { origin, 'idempotency-key': randomUUID() }, data: { input: {
+    headers: { origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, origin)) }, data: { input: {
       expectedVirtualTime: '2026-08-24T09:00:00+08:00', targetVirtualTime: '2026-08-25T09:00:00+08:00',
     } },
   })).status()).toBe(200)

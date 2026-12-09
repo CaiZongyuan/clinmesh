@@ -5,6 +5,7 @@ import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientFullClinicalResponseSchema, inpatientFullClinicalSchema, inpatientPharmacySchema } from '@clinmesh/contracts/inpatient-clinical'
 import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
 import { expect } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { openQueue } from './queue-overlay.fixture.ts'
 import { selectInpatientStage } from './inpatient-ui.ts'
 
@@ -14,8 +15,8 @@ export async function prepareOrderStopBatchPatient(page: Page, app: { origin: st
     headers: { origin: app.origin }, data: { email: `${role}@demo.clinmesh.local`, password: app.password },
   })).status()).toBe(200)
   const get = (path: string) => page.request.get(app.origin + path)
-  const post = (path: string, input: unknown, patient = false) => page.request.post(app.origin + path, {
-    headers: { origin: app.origin, 'idempotency-key': randomUUID() }, data: { input, ...(patient ? { expectedVersions: {} } : {}) },
+  const post = async (path: string, input: unknown, patient = false) => page.request.post(app.origin + path, {
+    headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, app.origin)) }, data: { input, ...(patient ? { expectedVersions: {} } : {}) },
   })
   const create = async (name: string, bedId: string) => {
     await login('registrar')

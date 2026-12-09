@@ -13,7 +13,7 @@ import { FieldDescription, FieldLabel } from '@clinmesh/ui/components/field'
 import { Input } from '@clinmesh/ui/components/input'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { Textarea } from '@clinmesh/ui/components/textarea'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { PlusIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -24,8 +24,7 @@ import {
   getImagingStudy,
   getImagingStudyBlock,
   newIdempotencyKey,
-  runWithAdministratorRole,
-  sessionQueryKey,
+  resolveAdministratorRoleId,
 } from '../../shell/api-client.ts'
 import {
   ImagingViewerSlot,
@@ -124,7 +123,6 @@ function PathologyReportCorrection({ locale, onChanged, report, request, session
 }) {
   const zh = locale === 'zh-CN'
   const messages = getWorkspaceMessages(locale)
-  const queryClient = useQueryClient()
   const [reportRevision, setReportRevision] = useState('')
   const [reason, setReason] = useState('')
   const correction = useMutation({
@@ -132,15 +130,13 @@ function PathologyReportCorrection({ locale, onChanged, report, request, session
       if (session === undefined) {
         return Promise.reject(new ApiClientError(403, 'ROLE_NOT_ALLOWED', 'An administrator role is required'))
       }
-      return runWithAdministratorRole(
-        session,
-        () => correctPathologyReport(
-          request,
-          report,
-          { reason: reason.trim(), reportRevision: Number(reportRevision) },
-          newIdempotencyKey(),
-        ),
-        () => queryClient.invalidateQueries({ queryKey: sessionQueryKey }),
+      const administratorRoleId = resolveAdministratorRoleId(session)
+      return correctPathologyReport(
+        request,
+        report,
+        { reason: reason.trim(), reportRevision: Number(reportRevision) },
+        newIdempotencyKey(),
+        { practitionerRoleId: administratorRoleId },
       )
     },
     onSettled: () => onChanged(),

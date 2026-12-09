@@ -48,6 +48,7 @@ import {
 import { AppearanceProvider } from './appearance-context.tsx'
 import { loadDevComponentCatalog, SettingsWorkspace } from '../features/settings/index.ts'
 import { isAppSectionEnabled, useModuleAvailabilityStore } from './module-availability.ts'
+import { consumeLaunchPractitionerRole } from './page-practitioner-role.ts'
 import {
   ClinicalResearchSpaceSlot,
   PluginRegistryProvider,
@@ -471,7 +472,10 @@ function WebApplication({
   history,
   runtime: runtimeOptions = {},
 }: WebAppProps = {}): React.JSX.Element {
-  const [router] = useState(() => createWebRouter(history))
+  const [router] = useState(() => {
+    consumeLaunchPractitionerRole(history)
+    return createWebRouter(history)
+  })
   const [queryClient] = useState(createWebQueryClient)
   useEffect(() => onAuthenticationFailure(error => {
     const sessionQuery = queryClient.getQueryCache().find({ queryKey: sessionQueryKey, exact: true })

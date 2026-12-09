@@ -17,6 +17,7 @@ import {
   type CommandFnResult,
   type Context,
 } from '@struktoai/mirage-core'
+import { PRACTITIONER_ROLE_HEADER } from '@clinmesh/contracts/his'
 import { FlagView } from '@struktoai/mirage-node'
 import { z } from 'zod'
 
@@ -32,6 +33,7 @@ export interface MirageOperationClient {
 export interface MirageAuthContext {
   readonly origin: string
   readonly actorId: string
+  readonly practitionerRoleId?: string | undefined
   readonly roleCode: string
   readonly workspaceId: string
   readonly epoch: string
@@ -643,6 +645,9 @@ export function createClinMeshVirtualCli(options: CreateClinMeshVirtualCliOption
     const headers = new Headers({ accept: 'application/json' })
     if (options.auth.cookie !== undefined && options.auth.cookie.length > 0) {
       headers.set('cookie', options.auth.cookie)
+      if (options.auth.practitionerRoleId !== undefined && options.auth.practitionerRoleId.length > 0) {
+        headers.set(PRACTITIONER_ROLE_HEADER, options.auth.practitionerRoleId)
+      }
     }
     if (options.auth.authorization !== undefined && options.auth.authorization.length > 0) {
       headers.set('authorization', options.auth.authorization)

@@ -22,6 +22,7 @@ import { test as base, expect } from './fixtures.ts'
 import { createInvestigationReferenceDatabase } from './investigation-workspace.fixture.ts'
 import { signInitialOutpatientRecordAndRefresh, signInitialOutpatientRecordByApi } from './outpatient-order-gate.fixture.ts'
 import { closeQueue, expectConsultationStarted, openQueue } from './queue-overlay.fixture.ts'
+import { currentRoleHeader } from './request-role.ts'
 
 const products: ReferenceMedicationProduct[] = [10, 20].map(count => ({
   id: `synthetic-acetaminophen-${count}`, code: `synthetic-acetaminophen-${count}`, genericName: '对乙酰氨基酚片',
@@ -326,7 +327,7 @@ async function signAndCompleteEncounter(page: import('@playwright/test').Page, o
   const refreshed = doctorCaseDetailSchema.parse(await (await page.request.get(`${origin}/api/his/v1/doctor/cases/${caseId}`)).json())
   const completeResponse = await page.request.fetch(`${origin}${basePath}/actions/complete`, {
     method: 'POST',
-    headers: { origin, 'idempotency-key': randomUUID() },
+    headers: { origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, origin)) },
     data: { expectedVersions: { [encounterRef]: refreshed.encounter.versionId }, input: {} },
   })
   expect(completeResponse.status()).toBe(200)

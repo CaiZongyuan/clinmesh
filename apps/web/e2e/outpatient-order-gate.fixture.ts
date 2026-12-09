@@ -14,6 +14,7 @@ import {
   type DoctorCaseDetail,
 } from '@clinmesh/contracts/his'
 import { closeQueue, openQueue } from './queue-overlay.fixture.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
 export const defaultE2eOutpatientGateDocument: ClinicalDocumentContent = {
@@ -93,6 +94,7 @@ export async function signInitialOutpatientRecordByApi(
     physicalExamination: pickField('physicalExamination'),
     priorMedicalHistory: pickField('priorMedicalHistory'),
   }
+  const roleHeader = await currentRoleHeader(page, origin)
   const draftResponse = await page.request.fetch(
     `${origin}/api/his/v1/encounters/${encounterId}/clinical-document/draft`,
     {
@@ -103,7 +105,7 @@ export async function signInitialOutpatientRecordByApi(
           expectedDraftVersion: existingDraft?.version ?? 0,
         },
       },
-      headers: { 'idempotency-key': randomUUID(), origin },
+      headers: { 'idempotency-key': randomUUID(), origin, ...roleHeader },
       method: 'PUT',
     },
   )
@@ -117,7 +119,7 @@ export async function signInitialOutpatientRecordByApi(
         expectedVersions,
         input: { expectedDraftVersion: draft.draftVersion },
       },
-      headers: { 'idempotency-key': randomUUID(), origin },
+      headers: { 'idempotency-key': randomUUID(), origin, ...roleHeader },
       method: 'POST',
     },
   )
@@ -131,7 +133,7 @@ export async function signInitialOutpatientRecordByApi(
         expectedVersions,
         input: { commitToken: preview.commitToken, previewId: preview.previewId },
       },
-      headers: { 'idempotency-key': randomUUID(), origin },
+      headers: { 'idempotency-key': randomUUID(), origin, ...roleHeader },
       method: 'POST',
     },
   )
@@ -162,6 +164,7 @@ export async function confirmPrimaryOutpatientDiagnosisByApi(
   }
   const encounterId = detail.encounter.id
   const expectedVersions = { [`Encounter/${encounterId}`]: detail.encounter.versionId }
+  const roleHeader = await currentRoleHeader(page, origin)
   const draftResponse = await page.request.fetch(
     `${origin}/api/his/v1/encounters/${encounterId}/diagnosis/draft`,
     {
@@ -172,7 +175,7 @@ export async function confirmPrimaryOutpatientDiagnosisByApi(
           expectedDraftVersion: detail.diagnosis?.draftVersion ?? 0,
         },
       },
-      headers: { 'idempotency-key': randomUUID(), origin },
+      headers: { 'idempotency-key': randomUUID(), origin, ...roleHeader },
       method: 'PUT',
     },
   )
@@ -186,7 +189,7 @@ export async function confirmPrimaryOutpatientDiagnosisByApi(
         expectedVersions,
         input: { expectedDraftVersion: draft.draftVersion },
       },
-      headers: { 'idempotency-key': randomUUID(), origin },
+      headers: { 'idempotency-key': randomUUID(), origin, ...roleHeader },
       method: 'POST',
     },
   )

@@ -4,6 +4,7 @@ import {
 } from '@clinmesh/contracts/his'
 import { expect, test } from './fixtures.ts'
 import { openQueue } from './queue-overlay.fixture.ts'
+import { currentRoleHeader } from './request-role.ts'
 
 test('keeps one complete visit number across registration, triage and the doctor banner at narrow width', async ({ page, context, browserApp }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
@@ -21,7 +22,7 @@ test('keeps one complete visit number across registration, triage and the doctor
   }
   const write = async (path: string, expectedVersions: Record<string, string>, input: object) => {
     const response = await page.request.post(`${browserApp.origin}${path}`, {
-      headers: { origin: browserApp.origin, 'idempotency-key': crypto.randomUUID() },
+      headers: { origin: browserApp.origin, 'idempotency-key': crypto.randomUUID(), ...(await currentRoleHeader(page, browserApp.origin)) },
       data: { expectedVersions, input },
     })
     expect(response.status()).toBe(200)

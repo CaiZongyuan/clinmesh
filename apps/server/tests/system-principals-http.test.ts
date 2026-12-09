@@ -220,7 +220,11 @@ describe('System principals, background auto-reporting, and administrator report
     const adminSession = await runtime.identity.resolveSessionContext(new Headers({ cookie: adminCookie }))
     expect(adminSession.actor.actorKind).toBe('human')
 
-    const adminHeaders = new Headers({ cookie: adminCookie, origin: 'http://localhost' })
+    const adminHeaders = new Headers({
+      cookie: adminCookie,
+      origin: 'http://localhost',
+      'x-clinmesh-practitioner-role': 'practitioner-role-administrator',
+    })
     const agentClient = await runtime.identity.createAgentClient(adminHeaders, { name: 'System Principal Test Agent' }, randomUUID())
     const agentGrant = await runtime.identity.createAgentGrant(adminHeaders, {
       agentClientId: agentClient.agentClientId,
@@ -910,7 +914,7 @@ describe('System principals, background auto-reporting, and administrator report
     // Pre-W1-5 legacy receipt hashed with `lis-system` replays cleanly on identical admin retry,
     // while reusing the key with a different payload still fails with 409 IDEMPOTENCY_KEY_REUSED.
     const adminActorCtx = await created.runtime.identity.resolveAdministratorActor(
-      new Headers({ cookie: adminCookie }),
+      new Headers({ cookie: adminCookie, 'x-clinmesh-practitioner-role': 'practitioner-role-administrator' }),
       'POST',
       `/api/his/v1/laboratory-requests/${labReq.id}/reports/${labReq.report!.diagnosticReportId}/actions/correct`,
     )
@@ -1246,7 +1250,7 @@ describe('System principals, background auto-reporting, and administrator report
     })
     // Pre-W1-5 legacy receipt hashed with `pathology-system` replays cleanly on identical admin retry
     const pathAdminActorCtx = await pathCreated.runtime.identity.resolveAdministratorActor(
-      new Headers({ cookie: pathAdmin }),
+      new Headers({ cookie: pathAdmin, 'x-clinmesh-practitioner-role': 'practitioner-role-administrator' }),
       'POST',
       `/api/his/v1/pathology-requests/${pathReq.id}/reports/${pathReq.report!.diagnosticReportId}/actions/correct`,
     )

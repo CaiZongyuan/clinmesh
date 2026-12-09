@@ -48,10 +48,8 @@ import {
 import { provisionWorkspaceSystemActors } from '../src/modules/identity/index.ts'
 import type { IdentityPort } from '../src/modules/identity/ports.ts'
 import { PHARMACY_OUTBOX_HANDLER_KINDS } from '../src/modules/pharmacy/index.ts'
-import {
-  createClinMeshRuntime,
-  type ClinMeshSliceRuntime,
-} from '../src/runtime.ts'
+import type { ClinMeshSliceRuntime } from '../src/runtime.ts'
+import { createClinMeshRuntimeWithTestRoleClient as createClinMeshRuntime } from './fixtures/request-role.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
 

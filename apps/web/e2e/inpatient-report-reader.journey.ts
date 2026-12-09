@@ -6,6 +6,7 @@ import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
 import { inpatientChargesSchema, inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { inpatientInvestigationCatalogSchema, inpatientInvestigationResponseSchema, inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
 import { expect } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { prepareInpatientInvestigationActions } from './investigation-actions-batch.journey.ts'
 import type { startInvestigationBillingServer } from './investigation-billing.fixture.ts'
 import { selectInpatientStage } from './inpatient-ui.ts'
@@ -15,8 +16,8 @@ async function signIn(page: Page, app: ReportApp, role: string) {
   expect((await page.request.post(`${app.origin}/api/auth/sign-in/email`, { headers: { origin: app.origin },
     data: { email: `${role}@demo.clinmesh.local`, password: app.password } })).status()).toBe(200)
 }
-function post(page: Page, app: ReportApp, path: string, input: unknown) {
-  return page.request.post(app.origin + path, { headers: { origin: app.origin, 'idempotency-key': randomUUID() }, data: { input } })
+async function post(page: Page, app: ReportApp, path: string, input: unknown) {
+  return page.request.post(app.origin + path, { headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, app.origin)) }, data: { input } })
 }
 
 /** 公开岗位开三份独立申请、护士送检、原dispatcher签发；不提前确认已阅。 */

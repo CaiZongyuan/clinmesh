@@ -26,6 +26,7 @@ import { fhirResourceSchema, operationOutcomeSchema } from '@clinmesh/contracts/
 import { z } from 'zod'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { AuditQuery } from '../src/kernel/index.ts'
+import { withTestPractitionerRoleClient } from './fixtures/request-role.ts'
 
 const fhirBundleSchema = z.object({
   entry: z.array(z.object({
@@ -52,7 +53,7 @@ async function createRuntime(
     : undefined
   const databasePath = options.databasePath ?? join(ownedDirectory!, 'clinmesh.sqlite')
   const password = 'synthetic-agent-capability-password'
-  const runtime = await createClinMeshRuntime({
+  const runtime = withTestPractitionerRoleClient(await createClinMeshRuntime({
     authBaseUrl: 'http://localhost',
     authSecret: 'synthetic-agent-capability-secret-32-bytes',
     cursorSecret: 'synthetic-agent-capability-cursor-secret',
@@ -61,7 +62,7 @@ async function createRuntime(
     migrationMode: 'apply',
     ...(now === undefined ? {} : { now }),
     trustedOrigins: ['http://localhost'],
-  })
+  }))
   if (options.autoCleanup !== false) {
     cleanups.push(async () => {
       await runtime.close()

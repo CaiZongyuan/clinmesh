@@ -5,6 +5,7 @@ import {
   type VoiceSynthesizeRequest,
 } from '@clinmesh/contracts/voice'
 import { isModuleDisabledError, markModuleDisabled } from '../../shell/module-availability.ts'
+import { buildPractitionerRoleHeader } from '../../shell/page-practitioner-role.ts'
 import { buildVoiceRequestHeaders, readVoiceSettings, type StoredVoiceSettings } from './voice-settings-storage.ts'
 
 export class VoiceApiError extends Error {
@@ -39,7 +40,10 @@ export async function getVoiceConfig(
   const response = await fetch('/api/voice/config', {
     method: 'GET',
     credentials: 'same-origin',
-    headers: buildVoiceRequestHeaders(settings),
+    headers: {
+      ...buildPractitionerRoleHeader(),
+      ...buildVoiceRequestHeaders(settings),
+    },
     ...(signal === undefined ? {} : { signal }),
   })
   if (!response.ok) {
@@ -58,6 +62,7 @@ export async function synthesizeSpeechWav(
     credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
+      ...buildPractitionerRoleHeader(),
       ...buildVoiceRequestHeaders(settings),
     },
     body: JSON.stringify(request),

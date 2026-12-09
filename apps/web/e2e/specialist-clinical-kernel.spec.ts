@@ -21,6 +21,7 @@ import { startSyntheticCaseResultSchema } from '@clinmesh/contracts/scenario'
 import { openBillingDetails } from './billing-payments.fixture.ts'
 import { expect, test } from './inpatient-pci.fixture.ts'
 import { openInpatientDisclosure, selectInpatientStage } from './inpatient-ui.ts'
+import { currentRoleHeader } from './request-role.ts'
 
 async function login(page: Page, origin: string, password: string, role: string, targetPath: string) {
   await page.request.post(`${origin}/api/auth/sign-out`, { headers: { origin } })
@@ -46,10 +47,10 @@ test('专病临床内核最小前端入口回归：五例病例包准备、住�
     }
   })
 
-  const apiPost = (path: string, data: unknown, method: 'POST' | 'PUT' = 'POST') =>
+  const apiPost = async (path: string, data: unknown, method: 'POST' | 'PUT' = 'POST') =>
     page.request.fetch(`${origin}${path}`, {
       data,
-      headers: { 'idempotency-key': randomUUID(), origin },
+      headers: { 'idempotency-key': randomUUID(), origin, ...(await currentRoleHeader(page, origin)) },
       method,
     })
 

@@ -18,6 +18,7 @@ import { startSyntheticCaseResultSchema, syntheticCaseInstanceSchema } from '@cl
 import { runReferenceDatabaseCli } from '../../server/src/reference-database-cli.ts'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { expect, test as base } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { selectInpatientStage } from './inpatient-ui.ts'
 
 const wstSystem = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/wst-886-2026'
@@ -209,11 +210,11 @@ test('手术停续策略与术后成套医嘱重整走真实浏览器入口（�
   const origin = postopApp.origin
   const postInput = async (path: string, input: unknown) => page.request.post(`${origin}${path}`, {
     data: { input },
-    headers: { 'idempotency-key': randomUUID(), origin },
+    headers: { 'idempotency-key': randomUUID(), origin, ...(await currentRoleHeader(page, origin)) },
   })
   const postRaw = async (path: string, data: unknown) => page.request.post(`${origin}${path}`, {
     data,
-    headers: { 'idempotency-key': randomUUID(), origin },
+    headers: { 'idempotency-key': randomUUID(), origin, ...(await currentRoleHeader(page, origin)) },
   })
 
   await page.goto(`${origin}/registration`)

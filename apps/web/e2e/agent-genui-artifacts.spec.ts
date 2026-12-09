@@ -8,6 +8,7 @@ import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { persona, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
 import { createGenUiE2eMockResponder } from '../../server/tests/fixtures/genui-e2e.ts'
 import { expect, test } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 
 function buildSandboxAttackAndChartHtml(trapOrigin: string): string {
   return `
@@ -344,7 +345,7 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
     const restoreRes = await page.request.post(
       `${server.origin}/api/artifacts/${timelineArtifactId}/versions/${v1Id}/restore`,
       {
-        headers: { origin: server.origin },
+        headers: { origin: server.origin, ...(await currentRoleHeader(page, server.origin)) },
         data: { expectedVersionId: v1Id },
       },
     )

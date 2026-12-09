@@ -4,13 +4,15 @@ import { registrationCatalogSchema, registrationResponseSchema, triageResponseSc
   firstVisitDraftResponseSchema, laboratoryOrderResponseSchema } from '@clinmesh/contracts/his'
 import { insurancePreviewResponseSchema, insuranceResponseSchema, insuranceStateSchema } from '@clinmesh/contracts/insurance'
 import type { inpatientInsuranceFixture } from './insurance-inpatient.ts'
+import { practitionerRoleHeader } from './request-role.ts'
 
 /** Build a same-patient competitor through the public outpatient workflow with a synthetic price. */
 export async function outpatientInsuranceCompetitor(s: Awaited<ReturnType<typeof inpatientInsuranceFixture>>) {
   s.runtime.database.driver.prepare("UPDATE outpatient_catalog SET price_fen=4000 WHERE item_id='lab-fever-panel'").run()
   async function command(role: string, path: string, input: unknown, expectedVersions: Record<string, string> = {}, method = 'POST') {
+    const cookie = await s.login(role)
     const response = await s.runtime.app.request(path, { method,
-      headers: { cookie: await s.login(role), origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+      headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID(), ...practitionerRoleHeader(cookie) },
       body: JSON.stringify({ input, expectedVersions }),
     })
     expect(response.status, await response.clone().text()).toBe(200)

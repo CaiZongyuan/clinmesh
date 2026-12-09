@@ -71,6 +71,7 @@ import {
 } from '../src/runtime.ts'
 import { structuredClinicalDocument } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
+import { practitionerRoleHeader, rememberCookiePractitionerRole } from './fixtures/request-role.ts'
 
 const ORIGIN = 'http://localhost'
 const AUTH_SECRET = 'w2-18-preset-matrix-auth-secret-32-chars-min'
@@ -103,6 +104,9 @@ async function signIn(
     body: JSON.stringify({ email, password }),
   })
   const cookie = response.headers.get('set-cookie')?.split(';', 1)[0] ?? ''
+  if (response.status === 200 && cookie.length > 0) {
+    await rememberCookiePractitionerRole({ app }, cookie)
+  }
   return { status: response.status, cookie }
 }
 
@@ -112,6 +116,7 @@ function commandHeaders(cookie: string, idempotencyKey = randomUUID()): Record<s
     cookie,
     'idempotency-key': idempotencyKey,
     origin: ORIGIN,
+    ...practitionerRoleHeader(cookie),
   }
 }
 
@@ -127,6 +132,7 @@ async function expectRouteModuleDisabled(
     headers: {
       cookie,
       origin: ORIGIN,
+      ...practitionerRoleHeader(cookie),
       ...(body === undefined ? {} : { 'content-type': 'application/json' }),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -899,12 +905,12 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
     // Authenticated PUT returns a uniform slice-agnostic 405 not-supported regardless of exposure
     const putExposed = await p01Fhir.app.request(`/fhir/R5/Patient/${patientId}`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/fhir+json', cookie: doctorLogin.cookie },
+      headers: { 'content-type': 'application/fhir+json', cookie: doctorLogin.cookie, ...practitionerRoleHeader(doctorLogin.cookie) },
       body: JSON.stringify({ resourceType: 'Patient', id: patientId }),
     })
     const putUnexposed = await p01Fhir.app.request(`/fhir/R5/Task/${initialTaskId}`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/fhir+json', cookie: doctorLogin.cookie },
+      headers: { 'content-type': 'application/fhir+json', cookie: doctorLogin.cookie, ...practitionerRoleHeader(doctorLogin.cookie) },
       body: JSON.stringify({ resourceType: 'Task', id: initialTaskId }),
     })
     expect(putExposed.status).toBe(405)
@@ -1725,6 +1731,7 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
               'content-type': 'application/json',
               cookie: adminLogin.cookie,
               origin: ORIGIN,
+              ...practitionerRoleHeader(adminLogin.cookie),
             },
             body: JSON.stringify({
               enabledModules: [...expectedDefaultModules, sandboxOnly],
@@ -1741,6 +1748,7 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
             'content-type': 'application/json',
             cookie: adminLogin.cookie,
             origin: ORIGIN,
+            ...practitionerRoleHeader(adminLogin.cookie),
           },
           body: JSON.stringify({
             enabledModules: [...expectedDefaultModules, 'fhir-interop'],
@@ -1791,6 +1799,7 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
             'content-type': 'application/json',
             cookie: adminLogin.cookie,
             origin: ORIGIN,
+            ...practitionerRoleHeader(adminLogin.cookie),
           },
           body: JSON.stringify({
             enabledModules: [...expectedDefaultModules],

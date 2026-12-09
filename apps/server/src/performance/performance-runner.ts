@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
-import { doctorCaseDetailSchema, doctorQueueSchema, serviceCatalogSearchSchema } from '@clinmesh/contracts/his'
+import { PRACTITIONER_ROLE_HEADER, doctorCaseDetailSchema, doctorQueueSchema, serviceCatalogSearchSchema } from '@clinmesh/contracts/his'
 import { InMemorySpanExporter } from '@opentelemetry/sdk-trace'
 import {
   referenceDiagnosisCatalogSearchSchema,
@@ -1132,6 +1132,9 @@ export async function runTrajectoryPerformanceProfile() {
           cookie: registrarCookie,
           'idempotency-key': 'performance-trajectory-start',
           origin: performanceOrigin,
+          ...(registrarContext.practitionerRoleId === undefined
+            ? {}
+            : { [PRACTITIONER_ROLE_HEADER]: registrarContext.practitionerRoleId }),
         },
         method: 'POST',
       },

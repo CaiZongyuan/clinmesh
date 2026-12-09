@@ -57,7 +57,10 @@ import {
   IdentityService,
   createIdentityModule,
 } from '../src/modules/identity/index.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import {
+  createClinMeshRuntimeWithTestRoleClient as createClinMeshRuntime,
+  withTestPractitionerRoleClient,
+} from './fixtures/request-role.ts'
 
 const DRIZZLE_DIR = fileURLToPath(new URL('../drizzle', import.meta.url))
 const ORIGIN = 'http://localhost'
@@ -323,6 +326,8 @@ async function bootMinimalRuntime(
     }))
     return id
   }
+
+  withTestPractitionerRoleClient({ app })
 
   return {
     advanceClock,

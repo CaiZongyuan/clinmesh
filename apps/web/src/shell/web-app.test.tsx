@@ -266,12 +266,18 @@ describe('Web application shell', () => {
   it('refreshes routes after a role change and clears unsubmitted drafts after sign-out', async () => {
     const initialFetch = vi.mocked(fetch).getMockImplementation()!
     let signedOut = false
-    let registrar = false
-    vi.mocked(fetch).mockImplementation(async input => {
+    const administratorSession = {
+      ...registrarSession,
+      actor: { ...registrarSession.actor, roleCode: 'administrator' as const, practitionerRoleId: 'administrator-role' },
+      availableRoles: [
+        ...registrarSession.availableRoles,
+        { ...registrarSession.availableRoles[0], id: 'administrator-role', code: 'administrator' as const },
+      ],
+    }
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
       const path = new URL(String(input), 'http://localhost').pathname
       if (path === '/api/auth/role') {
-        registrar = true
-        return Response.json(registrarSession)
+        throw new Error('Browser role switching must not call POST /api/auth/role')
       }
       if (path === '/api/auth/sign-out') {
         signedOut = true
@@ -279,17 +285,13 @@ describe('Web application shell', () => {
       }
       if (path === '/api/auth/context') {
         if (signedOut) return Response.json({ error: { code: 'AUTHENTICATION_REQUIRED', message: 'Sign in' } }, { status: 401 })
-        if (registrar) return Response.json(registrarSession)
-        return Response.json({
-          ...registrarSession,
-          actor: { ...registrarSession.actor, roleCode: 'administrator', practitionerRoleId: 'administrator-role' },
-          availableRoles: [
-            ...registrarSession.availableRoles,
-            { ...registrarSession.availableRoles[0], id: 'administrator-role', code: 'administrator' },
-          ],
-        })
+        const requestedRoleId = new Headers(init?.headers).get('X-ClinMesh-Practitioner-Role')
+        if (requestedRoleId === registrarSession.actor.practitionerRoleId) {
+          return Response.json(registrarSession)
+        }
+        return Response.json(administratorSession)
       }
-      return initialFetch(input)
+      return initialFetch(input, init)
     })
     const user = userEvent.setup()
     await renderWebApp({

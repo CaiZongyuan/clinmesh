@@ -17,6 +17,10 @@ import {
   laboratoryRequestStateSchema,
   laboratoryResultSchema,
   laboratoryServiceSnapshotSchema,
+  PRACTITIONER_ROLE_ERROR_CODES,
+  PRACTITIONER_ROLE_HEADER,
+  PRACTITIONER_ROLE_REQUIRED_ERROR_CODE,
+  practitionerRoleErrorCodeSchema,
   prescriptionDraftContentSchema,
   publishLaboratoryServicesRequestSchema,
   roleCodeSchema,
@@ -862,5 +866,17 @@ describe('HIS contracts', () => {
       ...baseSession,
       worldMode: 'staging',
     }).success).toBe(false)
+  })
+
+  it('defines the request-level practitioner role header and error code contract', () => {
+    expect(PRACTITIONER_ROLE_HEADER).toBe('X-ClinMesh-Practitioner-Role')
+    expect(PRACTITIONER_ROLE_REQUIRED_ERROR_CODE).toBe('PRACTITIONER_ROLE_REQUIRED')
+    expect(PRACTITIONER_ROLE_ERROR_CODES).toEqual([
+      'PRACTITIONER_ROLE_REQUIRED',
+      'ROLE_NOT_ALLOWED',
+    ])
+    expect(practitionerRoleErrorCodeSchema.parse('PRACTITIONER_ROLE_REQUIRED')).toBe('PRACTITIONER_ROLE_REQUIRED')
+    expect(practitionerRoleErrorCodeSchema.parse('ROLE_NOT_ALLOWED')).toBe('ROLE_NOT_ALLOWED')
+    expect(practitionerRoleErrorCodeSchema.safeParse('OTHER_ERROR').success).toBe(false)
   })
 })

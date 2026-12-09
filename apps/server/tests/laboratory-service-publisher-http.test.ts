@@ -1103,7 +1103,11 @@ describe('Laboratory Service Publisher HTTP contract', () => {
   it.each([false, true])('rechecks the publishing Agent grant before dispatch (revoked: %s)', async revoked => {
     const provider = new LaboratoryEnrichmentProvider()
     const { administratorCookie, runtime } = await createRuntime(provider)
-    const administratorHeaders = new Headers({ cookie: administratorCookie, origin: 'http://localhost' })
+    const administratorHeaders = new Headers({
+      cookie: administratorCookie,
+      origin: 'http://localhost',
+      'x-clinmesh-practitioner-role': 'practitioner-role-administrator',
+    })
     const client = await runtime.identity.createAgentClient(administratorHeaders, { name: 'Synthetic catalog Agent' }, randomUUID())
     const grant = await runtime.identity.createAgentGrant(administratorHeaders, {
       agentClientId: client.agentClientId, operationIds: ['admin.laboratory-services.publish'],
