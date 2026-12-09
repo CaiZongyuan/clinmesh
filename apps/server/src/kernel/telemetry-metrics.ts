@@ -24,6 +24,7 @@ const CONTROL_CHAR_PATTERN = /\p{Cc}/gu
 export interface RuntimeHealthMetricsSample {
   readonly sqliteWalBytes?: number | undefined
   readonly outboxBacklogCount?: number | undefined
+  readonly dueWorkBacklogCount?: number | undefined
 }
 
 export type RuntimeHealthMetricsCollector = () => RuntimeHealthMetricsSample
@@ -398,7 +399,7 @@ export class ClinMeshMetricsRegistry {
     lines.push('# TYPE clinmesh_process_resident_memory_bytes gauge')
     lines.push(`clinmesh_process_resident_memory_bytes ${rssBytes}`)
 
-    // Optional live SQLite / Outbox gauges
+    // Optional runtime gauges
     let sample: RuntimeHealthMetricsSample | undefined
     if (this.#runtimeCollector !== undefined) {
       try {
@@ -414,6 +415,10 @@ export class ClinMeshMetricsRegistry {
     lines.push('# HELP clinmesh_outbox_backlog_count Current count of queued or claimed outbox events.')
     lines.push('# TYPE clinmesh_outbox_backlog_count gauge')
     lines.push(`clinmesh_outbox_backlog_count ${sample?.outboxBacklogCount ?? 0}`)
+
+    lines.push('# HELP clinmesh_due_work_backlog_count Current count of due work waiting for a worker.')
+    lines.push('# TYPE clinmesh_due_work_backlog_count gauge')
+    lines.push(`clinmesh_due_work_backlog_count ${sample?.dueWorkBacklogCount ?? 0}`)
 
     for (const [name, metric] of this.#counters) {
       lines.push(`# HELP ${name} ${metric.help}`)

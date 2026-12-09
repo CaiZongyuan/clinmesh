@@ -812,6 +812,28 @@ export class WorkspaceRepository {
     return z.array(activeWorkspaceRowSchema).parse(rows)
   }
 
+  listLiveClockContexts(): Array<z.infer<typeof activeWorkspaceRowSchema>> {
+    const rows = this.#database.driver.prepare(`
+      SELECT workspace.workspace_id AS workspaceId, epoch.epoch AS epoch,
+        run.scenario_run_id AS scenarioRunId
+      FROM workspace
+      JOIN workspace_epoch AS epoch
+        ON epoch.workspace_id = workspace.workspace_id AND epoch.epoch = workspace.active_epoch
+      JOIN scenario_run AS run
+        ON run.workspace_id = epoch.workspace_id AND run.epoch = epoch.epoch
+        AND run.scenario_run_id = (
+          SELECT candidate.scenario_run_id
+          FROM scenario_run AS candidate
+          WHERE candidate.workspace_id = epoch.workspace_id AND candidate.epoch = epoch.epoch
+          ORDER BY candidate.started_at DESC, candidate.scenario_run_id DESC
+          LIMIT 1
+        )
+      WHERE workspace.world_mode = 'live' AND epoch.state = 'active'
+      ORDER BY workspace.workspace_id
+    `).all()
+    return z.array(activeWorkspaceRowSchema).parse(rows)
+  }
+
   /**
    * Batched kernel-only read of active workspace epoch, latest scenario_run_id,
    * and referenced PractitionerRole / Practitioner / Location FHIR resources

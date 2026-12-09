@@ -1,13 +1,10 @@
 import { z } from 'zod'
 import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
+import { WorkspaceRepository } from '../infrastructure/sqlite/workspace-repository.ts'
+import type { BusinessClockContext, BusinessClockMode, BusinessClockTickEvent } from './business-clock-types.ts'
+import { DueWorkScheduler, businessClockScopeKey, type DueWorkOptions, type DueWorkScanner } from './due-work.ts'
 
-export type BusinessClockMode = 'virtual' | 'wall'
-
-export interface BusinessClockContext {
-  readonly workspaceId: string
-  readonly epoch: string
-  readonly scenarioRunId?: string
-}
+export type { BusinessClockContext, BusinessClockMode, BusinessClockTickEvent } from './business-clock-types.ts'
 
 export interface EpochClockState {
   readonly workspaceId: string
@@ -31,27 +28,7 @@ export interface SeedEpochClockStateInput {
   readonly clockRevision?: number
 }
 
-export interface BusinessClockTickEvent {
-  readonly mode: BusinessClockMode
-  readonly context: BusinessClockContext
-  readonly now: string
-  readonly revision: number
-  readonly previousNow?: string
-}
-
 export type BusinessClockTickListener = (event: BusinessClockTickEvent) => void
-
-export interface DueScanInput {
-  readonly businessTime: string
-  readonly clockRevision: number
-  readonly context: BusinessClockContext
-  readonly mode: BusinessClockMode
-}
-
-export interface DueScanner {
-  readonly id: string
-  scanDue(input: DueScanInput): void
-}
 
 export interface BusinessClockAdvanceResult {
   readonly virtualTime: string
@@ -95,7 +72,10 @@ export interface BusinessClock {
     targetIso: string,
   ): BusinessClockAdvanceResult
   onTick(listener: BusinessClockTickListener): () => void
-  registerDueScanner(scanner: DueScanner): () => void
+  registerDueScanner<Payload>(scanner: DueWorkScanner<Payload>): () => void
+  waitForDueWork(context: BusinessClockContext): Promise<void>
+  readonly dueWorkBacklogCount: number
+  closeDueWork(): Promise<void>
 }
 
 interface PreparedStatement {
@@ -343,15 +323,17 @@ export function createEpochClockStateStore(database: ClinMeshDatabase): Business
 export interface VirtualBusinessClockOptions {
   readonly mode: 'virtual'
   readonly database: ClinMeshDatabase
-}
-
-function scopeKey(context: Pick<BusinessClockContext, 'workspaceId' | 'epoch'>): string {
-  return `${context.workspaceId}\0${context.epoch}`
+  readonly dueWork?: DueWorkOptions
 }
 
 class BusinessClockTickHub {
   readonly #tickListeners = new Set<BusinessClockTickListener>()
   readonly #scannerIds = new Set<string>()
+  readonly dueWork: DueWorkScheduler
+
+  constructor(options: DueWorkOptions) {
+    this.dueWork = new DueWorkScheduler(options)
+  }
 
   onTick(listener: BusinessClockTickListener): () => void {
     this.#tickListeners.add(listener)
@@ -360,89 +342,28 @@ class BusinessClockTickHub {
     }
   }
 
-  registerDueScanner(scanner: DueScanner): () => void {
+  registerDueScanner<Payload>(scanner: DueWorkScanner<Payload>): () => void {
     const id = scanner.id.trim()
     if (id.length === 0) {
       throw new BusinessClockError(
         'INVALID_DUE_SCANNER',
-        'DueScanner.id must be a non-empty string',
+        'DueWorkScanner.id must be a non-empty string',
       )
     }
     if (this.#scannerIds.has(id)) {
       throw new BusinessClockError(
         'DUPLICATE_DUE_SCANNER',
-        `DueScanner "${id}" is already registered on this BusinessClock`,
+        `DueWorkScanner "${id}" is already registered on this BusinessClock`,
       )
     }
     this.#scannerIds.add(id)
-    const lastScannedRevisionByScope = new Map<string, number>()
-    const inFlightRevisionByScope = new Map<string, number>()
-    const pendingEventByScope = new Map<string, BusinessClockTickEvent>()
-    let active = true
-
-    const unsubscribe = this.onTick((event) => {
-      if (!active) return
-      const key = scopeKey(event.context)
-      const inFlightRevision = inFlightRevisionByScope.get(key)
-      if (inFlightRevision !== undefined) {
-        if (event.revision > inFlightRevision) {
-          const existingPending = pendingEventByScope.get(key)
-          if (existingPending === undefined || event.revision > existingPending.revision) {
-            pendingEventByScope.set(key, event)
-          }
-        }
-        return
-      }
-
-      let currentEvent: BusinessClockTickEvent | undefined = event
-      let firstError: unknown
-      let hasError = false
-      try {
-        while (active && currentEvent !== undefined) {
-          const lastRevision = lastScannedRevisionByScope.get(key)
-          if (lastRevision !== undefined && currentEvent.revision <= lastRevision) {
-            break
-          }
-          inFlightRevisionByScope.set(key, currentEvent.revision)
-          try {
-            scanner.scanDue({
-              businessTime: currentEvent.now,
-              clockRevision: currentEvent.revision,
-              context: currentEvent.context,
-              mode: currentEvent.mode,
-            })
-            if (!active) break
-            const currentWatermark = lastScannedRevisionByScope.get(key) ?? Number.NEGATIVE_INFINITY
-            lastScannedRevisionByScope.set(key, Math.max(currentWatermark, currentEvent.revision))
-          } catch (error) {
-            if (!hasError) {
-              firstError = error
-              hasError = true
-            }
-          }
-          if (!active) break
-          const queued = pendingEventByScope.get(key)
-          pendingEventByScope.delete(key)
-          currentEvent = queued !== undefined && queued.revision > currentEvent.revision
-            ? queued
-            : undefined
-        }
-      } finally {
-        inFlightRevisionByScope.delete(key)
-      }
-      if (hasError) {
-        throw firstError
-      }
-    })
-
+    const unregister = this.dueWork.register(scanner)
+    let registered = true
     return () => {
-      if (!active) return
-      active = false
-      unsubscribe()
+      if (!registered) return
+      registered = false
       this.#scannerIds.delete(id)
-      lastScannedRevisionByScope.clear()
-      inFlightRevisionByScope.clear()
-      pendingEventByScope.clear()
+      unregister()
     }
   }
 
@@ -450,6 +371,7 @@ class BusinessClockTickHub {
     event: BusinessClockTickEvent,
     options: { readonly isolateErrors?: boolean } = {},
   ): void {
+    this.dueWork.schedule(event)
     const snapshot = Array.from(this.#tickListeners)
     for (const listener of snapshot) {
       if (!this.#tickListeners.has(listener)) continue
@@ -471,11 +393,16 @@ export class VirtualBusinessClock implements BusinessClock {
   readonly state: BusinessClockStateStore
   readonly #database: ClinMeshDatabase
   readonly #state: SqliteEpochClockStateStore
-  readonly #hub = new BusinessClockTickHub()
+  readonly #hub: BusinessClockTickHub
   readonly #pendingTickStack: BusinessClockTickEvent[][] = []
 
-  constructor(database: ClinMeshDatabase) {
+  constructor(database: ClinMeshDatabase, dueWork: DueWorkOptions = {}) {
     this.#database = database
+    const workspaces = new WorkspaceRepository(database)
+    this.#hub = new BusinessClockTickHub({
+      ...dueWork,
+      isEpochActive: dueWork.isEpochActive ?? (context => workspaces.isEpochActive(context.workspaceId, context.epoch)),
+    })
     this.#state = new SqliteEpochClockStateStore(database)
     this.state = {
       hasEpochState: (workspaceId, epoch) => this.#state.hasEpochState(workspaceId, epoch),
@@ -646,8 +573,20 @@ export class VirtualBusinessClock implements BusinessClock {
     return this.#hub.onTick(listener)
   }
 
-  registerDueScanner(scanner: DueScanner): () => void {
+  registerDueScanner<Payload>(scanner: DueWorkScanner<Payload>): () => void {
     return this.#hub.registerDueScanner(scanner)
+  }
+
+  waitForDueWork(context: BusinessClockContext): Promise<void> {
+    return this.#hub.dueWork.wait(context)
+  }
+
+  get dueWorkBacklogCount(): number {
+    return this.#hub.dueWork.backlogCount
+  }
+
+  closeDueWork(): Promise<void> {
+    return this.#hub.dueWork.close()
   }
 }
 
@@ -657,6 +596,7 @@ export interface WallBusinessClockOptions {
   readonly mode: 'wall'
   readonly now?: () => Date
   readonly tickIntervalMs?: number
+  readonly dueWork?: DueWorkOptions
 }
 
 export type BusinessClockOptions = VirtualBusinessClockOptions | WallBusinessClockOptions
@@ -665,7 +605,7 @@ export class WallBusinessClock implements BusinessClock {
   readonly mode = 'wall' as const
   readonly tickIntervalMs: number
   readonly #wallNow: () => Date
-  readonly #hub = new BusinessClockTickHub()
+  readonly #hub: BusinessClockTickHub
   readonly #lastTickNowByScope = new Map<string, string>()
 
   constructor(options: Omit<WallBusinessClockOptions, 'mode'> = {}) {
@@ -678,6 +618,7 @@ export class WallBusinessClock implements BusinessClock {
     }
     this.tickIntervalMs = tickIntervalMs
     this.#wallNow = options.now ?? (() => new Date())
+    this.#hub = new BusinessClockTickHub(options.dueWork ?? {})
   }
 
   #readValidatedWallInstant(): { readonly iso: string; readonly ms: number } {
@@ -719,18 +660,30 @@ export class WallBusinessClock implements BusinessClock {
     return this.#hub.onTick(listener)
   }
 
-  registerDueScanner(scanner: DueScanner): () => void {
+  registerDueScanner<Payload>(scanner: DueWorkScanner<Payload>): () => void {
     return this.#hub.registerDueScanner(scanner)
   }
 
+  waitForDueWork(context: BusinessClockContext): Promise<void> {
+    return this.#hub.dueWork.wait(context)
+  }
+
+  get dueWorkBacklogCount(): number {
+    return this.#hub.dueWork.backlogCount
+  }
+
+  closeDueWork(): Promise<void> {
+    return this.#hub.dueWork.close()
+  }
+
   /**
-   * Manual tick injection entry for `wall` mode (tests and future W4 tick scheduler).
+   * Emits a wall tick for a scope selected by the runtime or by a test.
    * Never installs background timers and never mutates global clock state.
    */
   triggerTick(context: BusinessClockContext): BusinessClockTickEvent {
     const { iso, ms } = this.#readValidatedWallInstant()
     const revision = Math.floor(ms / this.tickIntervalMs)
-    const key = scopeKey(context)
+    const key = businessClockScopeKey(context)
     const previousNow = this.#lastTickNowByScope.get(key)
 
     const event: BusinessClockTickEvent = {
@@ -752,9 +705,10 @@ export function createBusinessClock(options: BusinessClockOptions): BusinessCloc
 export function createBusinessClock(options: BusinessClockOptions): BusinessClock {
   if (options.mode === 'wall') {
     return new WallBusinessClock({
+      ...(options.dueWork === undefined ? {} : { dueWork: options.dueWork }),
       ...(options.now === undefined ? {} : { now: options.now }),
       ...(options.tickIntervalMs === undefined ? {} : { tickIntervalMs: options.tickIntervalMs }),
     })
   }
-  return new VirtualBusinessClock(options.database)
+  return new VirtualBusinessClock(options.database, options.dueWork)
 }

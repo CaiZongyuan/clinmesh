@@ -1,5 +1,7 @@
 type RuntimeErrorScope =
   | 'agent-runtime'
+  | 'business-clock-pump'
+  | 'due-work'
   | 'http'
   | 'inbound-dead-letter-retention'
   | 'inbound-heartbeat-backfill'
