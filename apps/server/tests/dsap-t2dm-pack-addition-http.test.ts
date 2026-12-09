@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -19,7 +19,7 @@ import {
   startVisitResponseSchema,
   triageResponseSchema,
 } from '@clinmesh/contracts/his'
-import { DiseasePackRegistry, computeDiseasePackFingerprint } from '../src/modules/clinical-evidence/index.ts'
+import { DiseasePackRegistry, computeDiseasePackContentHash } from '../src/modules/clinical-evidence/index.ts'
 import { listGuidelineTopicDefinitions, type GuidelineDocument } from '../src/modules/cds/index.ts'
 import { listHospitalGeneralLabPanels } from '../src/modules/pharmacy/index.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
@@ -171,17 +171,23 @@ describe('DSAP Standalone Pure-JSON T2DM Renal Care Pack Addition', () => {
     }
   })
 
-  it('proves t2dm-renal-care is pure JSON, loads as an unseen pack slug without platform edits', async () => {
+  it('proves t2dm-renal-care is pure JSON in v2 artifact layout, loads as an unseen pack slug without platform edits', async () => {
     const packDir = resolve(REPOSITORY_ROOT, 'apps/server/disease-packs/t2dm-renal-care')
-    const dirEntries = await readdir(packDir, { withFileTypes: true })
-    expect(dirEntries.length).toBeGreaterThanOrEqual(8)
-    for (const entry of dirEntries) {
-      expect(entry.isFile(), `Expected regular file in t2dm-renal-care pack: ${entry.name}`).toBe(true)
-      expect(entry.name.endsWith('.json'), `Expected pure JSON file in t2dm-renal-care pack: ${entry.name}`).toBe(true)
+    const topEntries = await readdir(packDir, { withFileTypes: true })
+    const topNames = new Set(topEntries.map(entry => entry.name))
+    expect(topNames.has('manifest.json')).toBe(true)
+    expect(topNames.has('checksums.json')).toBe(true)
+    expect(topNames.has('data')).toBe(true)
+
+    const dataDir = join(packDir, 'data')
+    const dataEntries = await readdir(dataDir, { withFileTypes: true })
+    expect(dataEntries.length).toBeGreaterThanOrEqual(7)
+    for (const entry of dataEntries) {
+      expect(entry.isFile(), `Expected regular file in t2dm-renal-care/data: ${entry.name}`).toBe(true)
+      expect(entry.name.endsWith('.json'), `Expected pure JSON file in t2dm-renal-care/data: ${entry.name}`).toBe(true)
     }
-    const entryNames = new Set(dirEntries.map(entry => entry.name))
+    const dataNames = new Set(dataEntries.map(entry => entry.name))
     for (const requiredFile of [
-      'manifest.json',
       'triggers.json',
       'stages.json',
       'readiness.json',
@@ -190,7 +196,7 @@ describe('DSAP Standalone Pure-JSON T2DM Renal Care Pack Addition', () => {
       'vocabulary.json',
       'exam-suite.json',
     ]) {
-      expect(entryNames.has(requiredFile), `Missing expected split pack file: ${requiredFile}`).toBe(true)
+      expect(dataNames.has(requiredFile), `Missing expected split pack data file: data/${requiredFile}`).toBe(true)
     }
 
     expect(findHardcodedPackIdViolations(REPOSITORY_ROOT)).toEqual([])
@@ -199,23 +205,24 @@ describe('DSAP Standalone Pure-JSON T2DM Renal Care Pack Addition', () => {
     const ephemeralParentDir = await mkdtemp(join(tmpdir(), 'clinmesh-ephemeral-renal-pack-'))
     cleanups.push(() => rm(ephemeralParentDir, { recursive: true, force: true }))
     const ephemeralPackDir = join(ephemeralParentDir, ephemeralSlug)
-    await mkdir(ephemeralPackDir, { recursive: true })
-    for (const entry of dirEntries) {
-      const content = await readFile(join(packDir, entry.name), 'utf8')
-      await writeFile(join(ephemeralPackDir, entry.name), content.replaceAll('t2dm-renal-care', ephemeralSlug), 'utf8')
+    const ephemeralDataDir = join(ephemeralPackDir, 'data')
+    await mkdir(ephemeralDataDir, { recursive: true })
+    const manifestRaw = (await readFile(join(packDir, 'manifest.json'), 'utf8')).replaceAll('t2dm-renal-care', ephemeralSlug)
+    await writeFile(join(ephemeralPackDir, 'manifest.json'), manifestRaw, 'utf8')
+    const checksumFiles: Array<{ path: string; sha256: string }> = []
+    for (const entry of dataEntries.sort((a, b) => a.name.localeCompare(b.name))) {
+      const content = (await readFile(join(dataDir, entry.name), 'utf8')).replaceAll('t2dm-renal-care', ephemeralSlug)
+      await writeFile(join(ephemeralDataDir, entry.name), content, 'utf8')
+      checksumFiles.push({
+        path: `data/${entry.name}`,
+        sha256: createHash('sha256').update(content, 'utf8').digest('hex'),
+      })
     }
-
-    const unverifiedRegistry = new DiseasePackRegistry({
-      includeBuiltinDraftPacks: false,
-      packDirs: [ephemeralPackDir],
-      verifyFingerprint: false,
-    })
-    const unverifiedEffective = unverifiedRegistry.getEffective(ephemeralSlug)
-    const computedFingerprint = computeDiseasePackFingerprint(unverifiedEffective.pack)
-    const manifestPath = join(ephemeralPackDir, 'manifest.json')
-    const manifestJson = JSON.parse(await readFile(manifestPath, 'utf8')) as Record<string, unknown>
-    manifestJson.fingerprint = computedFingerprint
-    await writeFile(manifestPath, `${JSON.stringify(manifestJson, null, 2)}\n`, 'utf8')
+    await writeFile(
+      join(ephemeralPackDir, 'checksums.json'),
+      `${JSON.stringify({ files: checksumFiles }, null, 2)}\n`,
+      'utf8',
+    )
 
     const verifiedRegistry = new DiseasePackRegistry({
       includeBuiltinDraftPacks: false,
@@ -223,8 +230,12 @@ describe('DSAP Standalone Pure-JSON T2DM Renal Care Pack Addition', () => {
       verifyFingerprint: true,
     })
     const verifiedEffective = verifiedRegistry.getEffective(ephemeralSlug)
+    const expectedContentHash = computeDiseasePackContentHash(
+      verifiedEffective.pack.manifest,
+      checksumFiles,
+    )
     expect(verifiedEffective.pack.manifest.id).toBe(ephemeralSlug)
-    expect(verifiedEffective.pack.manifest.fingerprint).toBe(computedFingerprint)
+    expect(verifiedEffective.contentHash).toBe(expectedContentHash)
     expect(verifiedEffective.pack.stages.map(stage => stage.id)).toEqual([
       'initial-renal-glycemic-eval',
       'inpatient-renal-adjustment',
@@ -259,7 +270,7 @@ describe('DSAP Standalone Pure-JSON T2DM Renal Care Pack Addition', () => {
     cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
     const guidelineDbPath = join(prepared.directory, 'guidelines.sqlite')
     const bySource = new Map<string, { pages: Map<number, Set<string>>; sha256: string; sourceId: string; title: string; version: string }>()
-    for (const definition of listGuidelineTopicDefinitions()) {
+    for (const definition of listGuidelineTopicDefinitions(new DiseasePackRegistry())) {
       for (const ref of definition.references) {
         const key = `${ref.sourceId}#${ref.version}#${ref.sha256}`
         let entry = bySource.get(key)
@@ -307,7 +318,9 @@ describe('DSAP Standalone Pure-JSON T2DM Renal Care Pack Addition', () => {
     expect(t2dmMeta).toBeDefined()
     expect(t2dmMeta?.status).toBe('active')
     const t2dmEffective = fixture.runtime.workflow.diseasePacks.registry.getEffective('t2dm-renal-care')
-    expect(computeDiseasePackFingerprint(t2dmEffective.pack)).toBe(t2dmEffective.pack.manifest.fingerprint)
+    expect(t2dmEffective.contentHash).toMatch(/^[a-f0-9]{64}$/)
+    expect(t2dmMeta?.contentHash).toBe(t2dmEffective.contentHash)
+    expect(t2dmMeta?.fingerprint).toBe(t2dmEffective.contentHash)
 
     // 1. T2DM-only CKD patient (no CAD) activates t2dm-renal-care (coronary-cad inactive) and displays glucose-lowering renal knowledge card
     const t2dmPatient = await createOutpatientPatient(fixture, '单纯糖肾')

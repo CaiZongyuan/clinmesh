@@ -25,6 +25,15 @@
   ],
   "triggers": [
     {
+      "anchors": [
+        {
+          "category": "diagnosis",
+          "codePrefixes": [
+            "E11",
+            "44054006"
+          ]
+        }
+      ],
       "condition": {
         "category": "diagnosis",
         "itemCodePattern": "^(?:E11|44054006)",

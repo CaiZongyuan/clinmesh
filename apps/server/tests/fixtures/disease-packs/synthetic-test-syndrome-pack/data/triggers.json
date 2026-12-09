@@ -3,7 +3,9 @@
     {
       "condition": {
         "category": "diagnosis",
-        "itemCodes": ["O99.8"],
+        "itemCodes": [
+          "O99.8"
+        ],
         "kind": "fact",
         "presence": "present",
         "requireEligible": true
@@ -14,9 +16,23 @@
   ],
   "triggers": [
     {
+      "anchors": [
+        {
+          "category": "diagnosis",
+          "conceptCodes": [
+            "I25.1",
+            "I25.103",
+            "SYN-DX-01"
+          ]
+        }
+      ],
       "condition": {
         "category": "diagnosis",
-        "itemCodes": ["I25.1", "I25.103", "SYN-DX-01"],
+        "itemCodes": [
+          "I25.1",
+          "I25.103",
+          "SYN-DX-01"
+        ],
         "kind": "fact",
         "presence": "present",
         "requireEligible": true
@@ -25,13 +41,39 @@
       "id": "synthetic-dx-trigger"
     },
     {
+      "anchors": [
+        {
+          "category": "diagnosis",
+          "conceptCodes": [
+            "SYN-DX-01",
+            "I25.1"
+          ]
+        },
+        {
+          "category": "laboratory",
+          "conceptCodes": [
+            "SYN-HS-CTNI",
+            "89579-7",
+            "2160-0"
+          ]
+        },
+        {
+          "category": "procedure",
+          "conceptCodes": [
+            "00.66"
+          ]
+        }
+      ],
       "condition": {
         "kind": "allOf",
         "nodes": [
           {
             "first": {
               "category": "laboratory",
-              "itemCodes": ["SYN-HS-CTNI", "89579-7"],
+              "itemCodes": [
+                "SYN-HS-CTNI",
+                "89579-7"
+              ],
               "kind": "fact",
               "minValue": 50,
               "presence": "present",
@@ -43,7 +85,9 @@
             "requireDistinctEncounters": true,
             "then": {
               "category": "laboratory",
-              "itemCodes": ["2160-0"],
+              "itemCodes": [
+                "2160-0"
+              ],
               "kind": "fact",
               "minValue": 120,
               "presence": "present",
@@ -57,14 +101,19 @@
             "nodes": [
               {
                 "category": "diagnosis",
-                "itemCodes": ["SYN-DX-01", "I25.1"],
+                "itemCodes": [
+                  "SYN-DX-01",
+                  "I25.1"
+                ],
                 "kind": "fact",
                 "presence": "present",
                 "requireEligible": true
               },
               {
                 "category": "procedure",
-                "itemCodes": ["00.66"],
+                "itemCodes": [
+                  "00.66"
+                ],
                 "kind": "fact",
                 "presence": "present",
                 "requireEligible": true
@@ -75,7 +124,9 @@
             "kind": "not",
             "node": {
               "category": "diagnosis",
-              "itemCodes": ["O99.8"],
+              "itemCodes": [
+                "O99.8"
+              ],
               "kind": "fact",
               "presence": "present",
               "requireEligible": true

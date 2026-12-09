@@ -1,12 +1,36 @@
 {
   "dependencies": [],
-  "fingerprint": "af9eea19b4b55d9d1074223551b62e01845588305c51ede3d3e2b923257321d7",
+  "formatVersion": 2,
   "id": "t2dm-renal-care",
+  "operators": [],
   "packType": "full",
+  "platformVersionRange": ">=0.1.0",
+  "publisher": "clinmesh-official",
+  "referenceDataDependencies": [
+    {
+      "id": "guideline-release",
+      "versionRange": ">=2026"
+    }
+  ],
+  "signingKeyId": null,
   "specialty": "endocrinology",
   "status": "active",
   "supportedTasks": [
     "t2dm-renal-medication"
+  ],
+  "terminologyDependencies": [
+    {
+      "id": "icd10-cn",
+      "versionRange": ">=2026"
+    },
+    {
+      "id": "loinc",
+      "versionRange": ">=2.77"
+    },
+    {
+      "id": "wst-886-2026",
+      "versionRange": ">=2026"
+    }
   ],
   "titleEn": "Type 2 Diabetes Renal Function Medication Care",
   "titleZh": "2 型糖尿病肾功能用药专病包",

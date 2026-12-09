@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -22,7 +22,6 @@ import { createCaseSimulationGoldenBaselineProvider } from '../src/modules/case-
 import {
   ClinicalEvidenceRepository,
   DiseasePackExamService,
-  computeDiseasePackFingerprint,
   type DiseasePackExamReadPort,
 } from '../src/modules/clinical-evidence/index.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
@@ -48,43 +47,54 @@ const SYNTHETIC_PACK_DIR = resolve(import.meta.dirname, 'fixtures/disease-packs/
 
 async function recomputeDirManifestFingerprint(packDir: string, mutate?: (rawPack: Record<string, unknown>) => void) {
   const manifestPath = join(packDir, 'manifest.json')
+  const dataDir = join(packDir, 'data')
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as Record<string, unknown>
   const rawPack: Record<string, unknown> = { manifest }
   const splitFiles = ['triggers.json', 'stages.json', 'readiness.json', 'clinical.json', 'exam-suite.json', 'recognition-card.json', 'vocabulary.json', 'knowledge.json']
-  const dirFiles = new Set(await readdir(packDir))
+  const dataFiles = new Set(await readdir(dataDir))
   for (const name of splitFiles) {
-    if (dirFiles.has(name)) {
-      Object.assign(rawPack, JSON.parse(await readFile(join(packDir, name), 'utf8')))
+    if (dataFiles.has(name)) {
+      Object.assign(rawPack, JSON.parse(await readFile(join(dataDir, name), 'utf8')))
     }
   }
   if (mutate !== undefined) {
     mutate(rawPack)
-    if (dirFiles.has('clinical.json') && rawPack.riskTags !== undefined) {
-      const clinical = JSON.parse(await readFile(join(packDir, 'clinical.json'), 'utf8')) as Record<string, unknown>
+    if (dataFiles.has('clinical.json') && rawPack.riskTags !== undefined) {
+      const clinical = JSON.parse(await readFile(join(dataDir, 'clinical.json'), 'utf8')) as Record<string, unknown>
       if (rawPack.qualityTightenings !== undefined) clinical.qualityTightenings = rawPack.qualityTightenings
       if (rawPack.riskTags !== undefined) clinical.riskTags = rawPack.riskTags
-      await writeFile(join(packDir, 'clinical.json'), `${JSON.stringify(clinical, null, 2)}\n`)
+      await writeFile(join(dataDir, 'clinical.json'), `${JSON.stringify(clinical, null, 2)}\n`)
     }
-    if (dirFiles.has('stages.json') && rawPack.stages !== undefined) {
-      await writeFile(join(packDir, 'stages.json'), `${JSON.stringify({ stages: rawPack.stages }, null, 2)}\n`)
+    if (dataFiles.has('stages.json') && rawPack.stages !== undefined) {
+      await writeFile(join(dataDir, 'stages.json'), `${JSON.stringify({ stages: rawPack.stages }, null, 2)}\n`)
     }
-    if (dirFiles.has('triggers.json') && rawPack.triggers !== undefined) {
-      await writeFile(join(packDir, 'triggers.json'), `${JSON.stringify({ triggers: rawPack.triggers, ...(rawPack.inapplicablePopulations === undefined ? {} : { inapplicablePopulations: rawPack.inapplicablePopulations }) }, null, 2)}\n`)
+    if (dataFiles.has('triggers.json') && rawPack.triggers !== undefined) {
+      await writeFile(join(dataDir, 'triggers.json'), `${JSON.stringify({ triggers: rawPack.triggers, ...(rawPack.inapplicablePopulations === undefined ? {} : { inapplicablePopulations: rawPack.inapplicablePopulations }) }, null, 2)}\n`)
     }
-    if (dirFiles.has('exam-suite.json') && rawPack.examSuite !== undefined) {
-      await writeFile(join(packDir, 'exam-suite.json'), `${JSON.stringify({ examSuite: rawPack.examSuite }, null, 2)}\n`)
+    if (dataFiles.has('exam-suite.json') && rawPack.examSuite !== undefined) {
+      await writeFile(join(dataDir, 'exam-suite.json'), `${JSON.stringify({ examSuite: rawPack.examSuite }, null, 2)}\n`)
     }
-    if (dirFiles.has('vocabulary.json') && rawPack.conceptVocabulary !== undefined) {
-      await writeFile(join(packDir, 'vocabulary.json'), `${JSON.stringify({ conceptVocabulary: rawPack.conceptVocabulary }, null, 2)}\n`)
+    if (dataFiles.has('vocabulary.json') && rawPack.conceptVocabulary !== undefined) {
+      await writeFile(join(dataDir, 'vocabulary.json'), `${JSON.stringify({ conceptVocabulary: rawPack.conceptVocabulary }, null, 2)}\n`)
     }
-    if (dirFiles.has('knowledge.json') && rawPack.knowledgeSnapshots !== undefined) {
-      await writeFile(join(packDir, 'knowledge.json'), `${JSON.stringify({ knowledgeSnapshots: rawPack.knowledgeSnapshots }, null, 2)}\n`)
+    if (dataFiles.has('knowledge.json') && rawPack.knowledgeSnapshots !== undefined) {
+      await writeFile(join(dataDir, 'knowledge.json'), `${JSON.stringify({ knowledgeSnapshots: rawPack.knowledgeSnapshots }, null, 2)}\n`)
     }
   }
-  const parsed = validateAndParseDiseasePack(rawPack)
-  const fp = computeDiseasePackFingerprint(parsed as unknown as { manifest: Record<string, unknown> })
-  ;(rawPack.manifest as Record<string, unknown>).fingerprint = fp
+  validateAndParseDiseasePack(rawPack)
   await writeFile(manifestPath, `${JSON.stringify(rawPack.manifest, null, 2)}\n`)
+  const checksumFiles: Array<{ path: string; sha256: string }> = []
+  for (const name of [...dataFiles].sort((a, b) => a.localeCompare(b))) {
+    const bytes = await readFile(join(dataDir, name))
+    checksumFiles.push({
+      path: `data/${name}`,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+    })
+  }
+  await writeFile(
+    join(packDir, 'checksums.json'),
+    `${JSON.stringify({ files: checksumFiles }, null, 2)}\n`,
+  )
 }
 
 describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate, Standardized Report & Pack Format', () => {
@@ -679,12 +689,12 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
       { packId: 'coronary-cad' },
     )
     expect(dirtyRes.report.packAdditionAudit.measurementBasis).toBe('static-source-scan')
-    expect(dirtyRes.report.packAdditionAudit.packDataFileCount).toBe(8)
+    expect(dirtyRes.report.packAdditionAudit.packDataFileCount).toBe(9)
     expect(dirtyRes.report.packAdditionAudit.platformChangesZero).toBe(false)
     expect(dirtyRes.report.packAdditionAudit.platformCodeChangedFiles).toEqual(['apps/server/src/bad.ts'])
     expect(dirtyRes.report.packAdditionAudit.contractChangedFiles).toEqual([])
     expect(dirtyRes.report.packAdditionAudit.reuseRatio).toBeLessThan(1)
-    expect(dirtyRes.report.packAdditionAudit.reuseRatio).toBeCloseTo(8 / 9, 4)
+    expect(dirtyRes.report.packAdditionAudit.reuseRatio).toBeCloseTo(9 / 10, 4)
 
     // Scoped addedEntriesCount: targeting a single pack counts ONLY that pack's entries, not all active packs
     const singlePackAuditRes = await fixture.runtime.workflow.diseasePackExam.runExamSuite(

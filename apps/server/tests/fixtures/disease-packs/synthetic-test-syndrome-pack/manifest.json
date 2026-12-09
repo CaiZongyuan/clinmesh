@@ -1,14 +1,20 @@
 {
   "dependencies": [],
-  "fingerprint": "0cc2231c6ddfa190eec3ad08aaf22cdb30526578436d2911c06c92394637e766",
+  "formatVersion": 2,
   "id": "synthetic-test-syndrome",
+  "operators": [],
   "packType": "full",
+  "platformVersionRange": ">=0.1.0",
+  "publisher": "clinmesh-test",
+  "referenceDataDependencies": [],
+  "signingKeyId": null,
   "specialty": "synthetic-medicine",
   "status": "active",
   "supportedTasks": [
     "pci-preop-guideline-advice",
     "followup-review"
   ],
+  "terminologyDependencies": [],
   "titleEn": "Synthetic Test Syndrome Disease Pack",
   "titleZh": "合成测试综合征专病包",
   "version": "1.0.0"

@@ -36,6 +36,35 @@
   ],
   "triggers": [
     {
+      "anchors": [
+        {
+          "category": "diagnosis",
+          "codePrefixes": [
+            "R07",
+            "R10.1",
+            "E11"
+          ]
+        },
+        {
+          "category": "examination",
+          "conceptCodes": [
+            "11524-6",
+            "examination-ecg-12-lead"
+          ]
+        },
+        {
+          "category": "laboratory",
+          "conceptCodes": [
+            "89579-7",
+            "10839-9",
+            "6597-9",
+            "2100404B",
+            "2100404A",
+            "2100504A",
+            "CN-LAB-CARDIAC"
+          ]
+        }
+      ],
       "condition": {
         "kind": "anyOf",
         "nodes": [
@@ -68,14 +97,25 @@
                 "nodes": [
                   {
                     "category": "examination",
-                    "itemCodes": ["11524-6", "examination-ecg-12-lead"],
+                    "itemCodes": [
+                      "11524-6",
+                      "examination-ecg-12-lead"
+                    ],
                     "kind": "fact",
                     "presence": "present",
                     "requireEligible": true
                   },
                   {
                     "category": "laboratory",
-                    "itemCodes": ["89579-7", "10839-9", "6597-9", "2100404B", "2100404A", "2100504A", "CN-LAB-CARDIAC"],
+                    "itemCodes": [
+                      "89579-7",
+                      "10839-9",
+                      "6597-9",
+                      "2100404B",
+                      "2100404A",
+                      "2100504A",
+                      "CN-LAB-CARDIAC"
+                    ],
                     "kind": "fact",
                     "presence": "present",
                     "requireEligible": true
@@ -90,6 +130,21 @@
       "id": "acute-chest-pain-workup"
     },
     {
+      "anchors": [
+        {
+          "category": "diagnosis",
+          "codePrefixes": [
+            "I20",
+            "I21",
+            "I22",
+            "I23",
+            "I24",
+            "I25",
+            "53741008",
+            "22298006"
+          ]
+        }
+      ],
       "condition": {
         "category": "diagnosis",
         "itemCodePattern": "^(?:I20|I21|I22|I23|I24|I25|53741008|22298006)",
@@ -101,6 +156,19 @@
       "id": "cad-or-acs-diagnosis"
     },
     {
+      "anchors": [
+        {
+          "category": "procedure",
+          "codePrefixes": [
+            "00.66",
+            "36.06",
+            "36.07",
+            "36.1",
+            "88.55",
+            "88.56"
+          ]
+        }
+      ],
       "condition": {
         "category": "procedure",
         "itemCodePattern": "^(?:00\\.66|36\\.0[67]|36\\.1|88\\.5[56])",
