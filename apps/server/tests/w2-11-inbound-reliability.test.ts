@@ -2693,4 +2693,213 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
     expect(afterDirectSeq2?.gapFromSequence).toBe(3)
     expect(afterDirectSeq2?.gapToSequence).toBe(99)
   }, 30_000)
+
+  it('按 blobKey 互斥异步清扫与同原文续期，并支持持久化 retrying 死信重启恢复与租约过期回收', async () => {
+    const dir = await makeTempDir('clinmesh-w2-11-blob-mutex-and-retrying-recovery-')
+    const dbPath = join(dir, 'his.sqlite')
+    const dataDir = join(dir, 'data')
+    const rawBlobStore = new LocalFsBlobStore(join(dataDir, 'blobs'))
+    let holdDeleteForKey: string | undefined
+    let deleteEnteredResolve!: () => void
+    const deleteEntered = new Promise<void>((resolve) => {
+      deleteEnteredResolve = resolve
+    })
+    let releaseDelete!: () => void
+    const deleteGate = new Promise<void>((resolve) => {
+      releaseDelete = resolve
+    })
+    const interceptingBlobStore: typeof rawBlobStore = Object.assign(
+      Object.create(Object.getPrototypeOf(rawBlobStore) as object),
+      rawBlobStore,
+      {
+        put: rawBlobStore.put.bind(rawBlobStore),
+        putStream: rawBlobStore.putStream.bind(rawBlobStore),
+        get: rawBlobStore.get.bind(rawBlobStore),
+        getStream: rawBlobStore.getStream.bind(rawBlobStore),
+        getRange: rawBlobStore.getRange.bind(rawBlobStore),
+        head: rawBlobStore.head.bind(rawBlobStore),
+        list: rawBlobStore.list.bind(rawBlobStore),
+        verifySha256: rawBlobStore.verifySha256.bind(rawBlobStore),
+        delete: async (key: string) => {
+          if (holdDeleteForKey === key) {
+            deleteEnteredResolve()
+            await deleteGate
+          }
+          return rawBlobStore.delete(key)
+        },
+      },
+    )
+
+    let currentNow = new Date('2026-12-08T16:00:00.000Z')
+    const suite = createReferenceNarrowPortAdapterSuite({ now: () => currentNow })
+    const bootRuntime = () => createClinMeshRuntime({
+      authBaseUrl: ORIGIN,
+      authSecret: 'synthetic-w2-11-inbound-reliability-secret-0123456789',
+      cursorSecret: 'synthetic-w2-11-cursor-secret-0123456789',
+      dataGovernance: {
+        blobRootDir: join(dataDir, 'blobs'),
+        catalogDatabasePath: join(dataDir, 'catalog.sqlite'),
+        packsRootDir: join(dataDir, 'packs'),
+        remoteCredentialsPath: join(dataDir, 'remote-credentials.json'),
+        runtimeAssemblyPath: join(dataDir, 'runtime-assembly.json'),
+        syncOnBoot: false,
+      },
+      databasePath: dbPath,
+      demoPassword: TEST_PASSWORD,
+      inboundReliability: {
+        blobStore: interceptingBlobStore,
+        deadLetterRetentionDays: 30,
+      },
+      migrationMode: 'apply',
+      now: () => currentNow,
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      trustedOrigins: [ORIGIN],
+      assembly: {
+        capabilityScope: 'specialist-lite',
+        enabledModules: [
+          'identity',
+          'hospital-catalog',
+          'clinical-evidence',
+          'cds',
+          'outpatient',
+          'agent-runtime',
+        ],
+        externalPorts: suite.bindings,
+      },
+    })
+
+    const runtime1 = await bootRuntime()
+    let runtime1Closed = false
+    closeFns.push(() => { if (!runtime1Closed) runtime1.close() })
+
+    // 1. Interleave slow async sweep delete with concurrent enqueueDeadLetter renewal on same blobKey
+    const rawPayload = JSON.stringify({
+      ...suite.patientEncounterFeed.emitEvent({
+        sourceSystem: 'his-blob-mutex-src',
+        sourceId: 'EXT-BLOB-MUTEX-1',
+        payload: {
+          sourceSystem: 'his-blob-mutex-src',
+          eventType: 'encounter-admitted',
+          externalEncounterId: 'EXT-BM-E-1',
+          externalPatientId: 'EXT-BM-P-1',
+          patientName: '原文互斥测试',
+          gender: 'male',
+          birthDate: '1982-06-06',
+          departmentCode: 'CARD',
+          departmentName: '心内科',
+          encounterClass: 'outpatient',
+          admittedAt: '2026-12-08T16:00:00.000Z',
+        },
+      }),
+      sequence: 1,
+    })
+
+    const enqueued1 = await runtime1.inboundReliability.enqueueDeadLetter({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: 'his-blob-mutex-src',
+      sourceMessageId: 'EXT-BLOB-MUTEX-1',
+      sourceSequence: 1,
+      failureKind: 'handler-error',
+      failureSummary: '首次失败',
+      rawPayload,
+    })
+    const targetBlobKey = enqueued1.record.payloadBlobRef!
+    expect(targetBlobKey).toBeTruthy()
+
+    // Advance time past 30-day retention so sweep selects this row, and hold blobStore.delete mid-flight
+    currentNow = new Date('2027-01-10T16:00:00.000Z')
+    holdDeleteForKey = targetBlobKey
+
+    const sweepPromise = runtime1.inboundReliability.sweepExpiredDeadLetterPayloads({
+      now: currentNow.toISOString(),
+    })
+    await deleteEntered
+
+    // While sweep is mid-delete, same payload fails again and renews dead letter -> MUST wait for mutex!
+    const renewalPromise = runtime1.inboundReliability.enqueueDeadLetter({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: 'his-blob-mutex-src',
+      sourceMessageId: 'EXT-BLOB-MUTEX-1',
+      sourceSequence: 1,
+      failureKind: 'handler-error',
+      failureSummary: '续期再次失败',
+      rawPayload,
+    })
+
+    // Release sweep delete -> sweep clears DB ref -> renewal runs after mutex -> re-writes blob & extends retainUntil!
+    releaseDelete()
+    const [sweepRes, renewedRes] = await Promise.all([sweepPromise, renewalPromise])
+    expect(sweepRes.blobsDeleted).toBe(1)
+    expect(renewedRes.deduplicated).toBe(true)
+    expect(renewedRes.record.attemptCount).toBe(2)
+    expect(renewedRes.record.payloadBlobRef).toBe(targetBlobKey)
+    expect(Date.parse(renewedRes.record.retainUntil)).toBeGreaterThan(currentNow.getTime())
+
+    // Physical blob MUST exist and match exact original bytes (never "renewed DB ref with missing file")!
+    const survivingBytes = await rawBlobStore.get(targetBlobKey)
+    expect(Buffer.from(survivingBytes).toString('utf8')).toBe(rawPayload)
+
+    // 2. Crash-restart recovery for persisted status='retrying' dead letters and backfill_status='running' cursors
+    runtime1.database.driver.prepare(`
+      UPDATE inbound_dead_letter
+      SET status = 'retrying'
+      WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND dead_letter_id = ?
+    `).run(enqueued1.record.deadLetterId)
+    runtime1.database.driver.prepare(`
+      INSERT INTO inbound_feed_cursor (
+        workspace_id, epoch, port_key, source_system, subscription_status,
+        backfill_status, backfill_started_at, updated_at
+      ) VALUES ('workspace-demo', 'epoch-1', 'patient-encounter-feed', 'his-crashed-bf', 'active', 'running', ?, ?)
+    `).run(currentNow.toISOString(), currentNow.toISOString())
+
+    runtime1.close()
+    runtime1Closed = true
+
+    const runtime2 = await bootRuntime()
+    closeFns.push(() => runtime2.close())
+
+    // Boot recovery MUST have reset crashed retrying dead letter -> 'open' and crashed running backfill -> 'failed'!
+    const recoveredRow = runtime2.inboundReliability.getDeadLetter({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      deadLetterId: enqueued1.record.deadLetterId,
+    })
+    expect(recoveredRow?.status).toBe('open')
+    const recoveredCursor = runtime2.inboundReliability.getCursor({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: 'his-crashed-bf',
+    })
+    expect(recoveredCursor?.backfillStatus).toBe('failed')
+
+    // Now test standalone lease-expiry reclaim (without rebooting): simulate stale 'retrying' older than 5 min lease
+    runtime2.database.driver.prepare(`
+      UPDATE inbound_dead_letter
+      SET status = 'retrying', last_failed_at = ?
+      WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND dead_letter_id = ?
+    `).run('2027-01-10T15:50:00.000Z', enqueued1.record.deadLetterId)
+
+    let handledOnRecovery = 0
+    runtime2.inboundReliability.registerMessageHandler('patient-encounter-feed', () => {
+      handledOnRecovery += 1
+      return { outcome: 'accepted' }
+    }, { sourceSystem: 'his-blob-mutex-src' })
+
+    const adminCookie2 = await signIn(runtime2)
+    const adminSession2 = await runtime2.identity.resolveSessionContext(new Headers({ cookie: adminCookie2 }))
+
+    const reclaimedRetry = await runtime2.inboundReliability.retryDeadLetter({
+      context: adminSession2.actor,
+      deadLetterId: enqueued1.record.deadLetterId,
+      idempotencyKey: randomUUID(),
+    })
+    expect(reclaimedRetry.data.outcome).toBe('resolved')
+    expect(reclaimedRetry.data.recoverySource).toBe('blob')
+    expect(handledOnRecovery).toBe(1)
+  }, 30_000)
 })

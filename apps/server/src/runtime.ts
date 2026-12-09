@@ -913,6 +913,7 @@ export async function createClinMeshRuntime(
         ? {}
         : { logger: options.inboundReliability.logger }),
     })
+    inboundReliability.recoverInterruptedOperationsOnBoot()
     const kernelInboundTelemetryObserver = createInboundReliabilityTelemetryObserver(telemetry)
     const customInboundTelemetryObserver = options.inboundReliability?.telemetryObserver
     inboundReliability.setTelemetryObserver(
