@@ -1039,6 +1039,8 @@ describe('clinical-fact-ledger core transcription and evaluation', () => {
     })
     expect(atCorrection.facts).toHaveLength(1)
     expect(atCorrection.facts[0]?.provenance.recordId).toBe('dr-img-2')
+    expect(atCorrection.facts[0]?.recordStatus).toBe('corrected')
+    expect(atCorrection.facts[0]?.eligibleForScoringAndRedLine).toBe(true)
     expect(atCorrection.facts[0]?.value.rawText).toBe('右肺上叶见8mm部分实性结节')
     expect(atCorrection.facts[0]?.relation.supersedesFactId).toContain('dr-img-1')
 
@@ -1411,6 +1413,91 @@ describe('clinical-fact-ledger core transcription and evaluation', () => {
     })
     expect(stableAtV2.facts).toHaveLength(1)
     expect(stableAtV2.facts[0]?.itemCode.code).toBe('2160-0')
+    expect(stableAtV2.facts[0]?.recordStatus).toBe('corrected')
+    expect(stableAtV2.facts[0]?.eligibleForScoringAndRedLine).toBe(true)
     expect(stableAtV2.facts[0]?.relation.supersedesFactId).toContain('obs-stable-v1')
+  })
+
+  it('maps corrected reports and observations to recordStatus=corrected while keeping amended/appended as amended and scorable', () => {
+    const candidates = transcribeLocalFhirFacts({
+      diagnosticReports: [
+        {
+          id: 'dr-corr-lab',
+          status: 'corrected',
+          category: [{ coding: [{ code: 'LAB', display: 'Laboratory' }] }],
+          code: { coding: [{ code: 'CBC', display: '血常规' }] },
+          effectiveDateTime: '2026-08-24T09:00:00+08:00',
+          issued: '2026-08-24T09:30:00+08:00',
+          result: [{ reference: 'Observation/obs-corr-child-final' }],
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:30:00+08:00' },
+        },
+        {
+          id: 'dr-append-img',
+          status: 'appended',
+          category: [{ coding: [{ code: 'RAD', display: 'Radiology' }] }],
+          code: { coding: [{ code: 'CT-CHEST', display: '胸部CT平扫', system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/imaging-service' }] },
+          effectiveDateTime: '2026-08-24T09:00:00+08:00',
+          issued: '2026-08-24T09:35:00+08:00',
+          conclusion: '补充说明：纵隔未见肿大淋巴结',
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:35:00+08:00' },
+        },
+        {
+          id: 'dr-amend-img',
+          status: 'amended',
+          category: [{ coding: [{ code: 'RAD', display: 'Radiology' }] }],
+          code: { coding: [{ code: 'CXR', display: '胸片', system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/imaging-service' }] },
+          effectiveDateTime: '2026-08-24T09:00:00+08:00',
+          issued: '2026-08-24T09:40:00+08:00',
+          conclusion: '双肺纹理增粗',
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:40:00+08:00' },
+        },
+      ],
+      observations: [
+        {
+          id: 'obs-corr-child-final',
+          status: 'final',
+          category: [{ coding: [{ code: 'laboratory' }] }],
+          code: { coding: [{ code: '6690-2', system: 'http://loinc.org', display: '白细胞计数' }] },
+          effectiveDateTime: '2026-08-24T09:00:00+08:00',
+          issued: '2026-08-24T09:30:00+08:00',
+          valueQuantity: { value: 6.5, unit: '10^9/L' },
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:30:00+08:00' },
+        },
+        {
+          id: 'obs-corr-standalone',
+          status: 'corrected',
+          category: [{ coding: [{ code: 'laboratory' }] }],
+          code: { coding: [{ code: '2823-3', system: 'http://loinc.org', display: '血清钾' }] },
+          effectiveDateTime: '2026-08-24T09:00:00+08:00',
+          issued: '2026-08-24T09:32:00+08:00',
+          valueQuantity: { value: 4.1, unit: 'mmol/L' },
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:32:00+08:00' },
+        },
+      ],
+    })
+    const ledger = evaluateClinicalFactLedger({
+      patientId: 'pat-1',
+      subjectKind: 'patient',
+      subjectId: 'pat-1',
+      evaluatedAsOf: '2026-08-24T10:00:00+08:00',
+      candidates,
+    })
+    const byRecord = new Map(ledger.facts.map(f => [f.provenance.recordId, f]))
+    expect(byRecord.get('obs-corr-child-final')).toMatchObject({
+      recordStatus: 'corrected',
+      eligibleForScoringAndRedLine: true,
+    })
+    expect(byRecord.get('obs-corr-standalone')).toMatchObject({
+      recordStatus: 'corrected',
+      eligibleForScoringAndRedLine: true,
+    })
+    expect(byRecord.get('dr-append-img')).toMatchObject({
+      recordStatus: 'amended',
+      eligibleForScoringAndRedLine: true,
+    })
+    expect(byRecord.get('dr-amend-img')).toMatchObject({
+      recordStatus: 'amended',
+      eligibleForScoringAndRedLine: true,
+    })
   })
 })

@@ -29,7 +29,7 @@ export const scorableFactSchema = z.object({
   institutionScope: clinicalFactInstitutionScopeSchema,
   itemCode: clinicalFactItemCodeSchema,
   presence: z.enum(['present', 'absent']),
-  recordStatus: z.enum(['final', 'amended']),
+  recordStatus: z.enum(['final', 'amended', 'corrected']),
   reportedAt: dt.nullable(),
   specimenOrSite: clinicalFactSpecimenOrSiteSchema.nullable(),
   value: clinicalFactValueSchema,

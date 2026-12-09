@@ -145,6 +145,7 @@ describe('disease-pack v2 format & platform operator contracts', () => {
     }
     expect(platformOperatorInputSchema.parse(validInput)).toEqual(validInput)
 
+    expect(scorableFactSchema.safeParse(sampleScorableFact({ recordStatus: 'corrected' })).success).toBe(true)
     expect(scorableFactSchema.safeParse(sampleScorableFact({ presence: 'not-asked' })).success).toBe(false)
     expect(scorableFactSchema.safeParse(sampleScorableFact({ presence: 'unknown' })).success).toBe(false)
     expect(scorableFactSchema.safeParse(sampleScorableFact({ eligibleForScoringAndRedLine: false })).success).toBe(false)
