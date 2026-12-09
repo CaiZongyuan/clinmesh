@@ -495,6 +495,63 @@ export const dsapExtraGoldenCasePackDefinition: AuthoredCasePackDefinitionInput 
         lab('hsCtni', 0.009, { interpretation: 'N', stage: 'initial' }),
         lab('ldl', 6.1, { interpretation: 'H', stage: 'initial' }),
         lab('ldl', 2.4, { interpretation: 'H', stage: 'follow-up' }),
+        // 排他继发性高脂血症（甲减）基线甲功五项（仅预置于周明远 FH 病例，不影响低危胸壁痛病例的未预置 TSH 门禁测试）
+        {
+          codings: [
+            { code: '1200604A', display: '促甲状腺激素测定', system: wst886, version: '2026' },
+            { code: '3016-3', display: 'Thyrotropin [Units/volume] in Serum or Plasma', system: loinc, version: '2.83' },
+          ],
+          id: 'tsh-initial',
+          interpretation: 'N',
+          stage: 'initial',
+          unit: 'm[IU]/L',
+          unitDisplay: 'mIU/L',
+          value: 2.15,
+        },
+        {
+          codings: [
+            { code: '1200704A', display: '三碘甲状腺原氨酸测定', system: wst886, version: '2026' },
+            { code: '3053-6', display: 'Triiodothyronine (T3)', system: loinc, version: '2.83' },
+          ],
+          id: 't3-initial',
+          interpretation: 'N',
+          stage: 'initial',
+          unit: 'nmol/L',
+          value: 1.9,
+        },
+        {
+          codings: [
+            { code: '1200804A', display: '甲状腺素测定', system: wst886, version: '2026' },
+            { code: '3026-2', display: 'Thyroxine (T4)', system: loinc, version: '2.83' },
+          ],
+          id: 't4-initial',
+          interpretation: 'N',
+          stage: 'initial',
+          unit: 'nmol/L',
+          value: 112,
+        },
+        {
+          codings: [
+            { code: '1200904A', display: '游离三碘甲状腺原氨酸测定', system: wst886, version: '2026' },
+            { code: '3051-0', display: 'Triiodothyronine (T3) Free', system: loinc, version: '2.83' },
+          ],
+          id: 'ft3-initial',
+          interpretation: 'N',
+          stage: 'initial',
+          unit: 'pmol/L',
+          value: 4.8,
+        },
+        {
+          codings: [
+            { code: '1201004A', display: '游离甲状腺素测定', system: wst886, version: '2026' },
+            { code: '3024-7', display: 'Thyroxine (T4) free', system: loinc, version: '2.83' },
+          ],
+          id: 'ft4-initial',
+          interpretation: 'N',
+          stage: 'initial',
+          unit: 'pmol/L',
+          value: 16.4,
+        },
       ],
       ecgs: [
         {

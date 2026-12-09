@@ -56,6 +56,10 @@ export interface OutpatientInvestigationBillingOptions {
   readonly repository: BillingRepository
   readonly outpatientContext: BillingOutpatientContextPort
   readonly ledger?: PaymentLedger
+  /**
+   * Preview 演示模式下跳过门诊检查/检验预收费门禁，开立后直接入队受理与回报（与 W2-5 `waived` 语义对齐，零迁移）。
+   */
+  readonly skipOutpatientPrepayment?: boolean
 }
 
 /** 原申请拥有门诊应收与一次性放行；资金事实仍由共享账务拥有。 */
@@ -63,11 +67,13 @@ export class OutpatientInvestigationBilling {
   readonly #repository: BillingRepository
   readonly #outpatientContext: BillingOutpatientContextPort
   readonly #ledger: PaymentLedger
+  readonly #skipOutpatientPrepayment: boolean
 
   constructor(options: OutpatientInvestigationBillingOptions) {
     this.#repository = options.repository
     this.#outpatientContext = options.outpatientContext
     this.#ledger = options.ledger ?? new PaymentLedger(options.repository)
+    this.#skipOutpatientPrepayment = options.skipOutpatientPrepayment === true
   }
 
   priceForLaboratory(service: LaboratoryServiceSnapshot) {
@@ -97,6 +103,25 @@ export class OutpatientInvestigationBilling {
       now: string
     },
   ) {
+    const owner = this.#outpatientContext.readCaseBinding(context, input.caseId)
+    if (owner === undefined) {
+      throw new BillingError('WORKFLOW_CONFLICT', '原门诊病例不存在')
+    }
+    if (this.#skipOutpatientPrepayment) {
+      this.#repository.insertUnbilledInvestigationBilling(context, {
+        requestId: input.requestId,
+        caseId: input.caseId,
+      })
+      transaction.enqueue({
+        dedupKey: `outpatient-investigation:${input.requestId}:accept:preview-waived`,
+        kind: `${input.category}.accept-request`,
+        payload: { requestId: input.requestId },
+      })
+      return {
+        billing: undefined,
+        effects: [],
+      }
+    }
     const price = input.price
     const virtualDate = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Asia/Shanghai',
@@ -106,10 +131,6 @@ export class OutpatientInvestigationBilling {
     }).format(new Date(input.now))
     if (price === undefined || price.effectiveOn > virtualDate) {
       throw new BillingError('CATALOG_CONFLICT', '缺少当前有效的本院门诊价格，请配置价格后重新保存并审阅申请')
-    }
-    const owner = this.#outpatientContext.readCaseBinding(context, input.caseId)
-    if (owner === undefined) {
-      throw new BillingError('WORKFLOW_CONFLICT', '原门诊病例不存在')
     }
     const chargeItem = transaction.fhir.create(context, {
       resourceType: 'ChargeItem',

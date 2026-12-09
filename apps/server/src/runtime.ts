@@ -530,6 +530,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
 
     const investigation = new InvestigationService({
       ai: caseSimulationAi,
+      allowAuthoredBaselineFallback: previewMode,
       cases: syntheticCases,
       caseSources,
       database,
@@ -555,6 +556,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       ...(options.includeBuiltinDraftDiseasePacks === undefined ? {} : { includeBuiltinDraftDiseasePacks: options.includeBuiltinDraftDiseasePacks }),
       ...(options.registeredClinicianReviewers === undefined ? {} : { registeredClinicianReviewers: options.registeredClinicianReviewers }),
       ...(options.skipStartupExamVerification === undefined ? {} : { skipStartupExamVerification: options.skipStartupExamVerification }),
+      skipOutpatientPrepayment: previewMode,
       ...(effectiveGuidelineCorpus === undefined ? {} : { guidelines: effectiveGuidelineCorpus }),
       investigation,
       ...clockOptions,

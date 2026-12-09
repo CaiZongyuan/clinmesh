@@ -326,6 +326,30 @@ const analyteUnitConversions: ReadonlyArray<{
     codings: analyteCodings(['2823-3', '2951-2', '2075-0'], ['1400605A', '1400205A', '1400505A']),
     conversions: [{ convert: value => value, from: 'meq/L', to: 'mmol/L' }],
   },
+  {
+    codings: analyteCodings(['3016-3'], ['1200604A']),
+    conversions: [
+      { convert: value => value, from: 'm[IU]/L', to: 'mIU/L' },
+      { convert: value => value, from: 'mIU/L', to: 'm[IU]/L' },
+      { convert: value => value, from: 'uIU/mL', to: 'm[IU]/L' },
+      { convert: value => value, from: 'u[IU]/mL', to: 'm[IU]/L' },
+      { convert: value => value, from: 'm[IU]/L', to: 'uIU/mL' },
+      { convert: value => value, from: 'm[IU]/L', to: 'u[IU]/mL' },
+      { convert: value => value, from: 'uIU/mL', to: 'mIU/L' },
+      { convert: value => value, from: 'mIU/L', to: 'uIU/mL' },
+    ],
+  },
+  {
+    codings: analyteCodings(['2157-6', '13969-1'], ['2100104A']),
+    conversions: [
+      { convert: value => Number(((value * 5) / 24).toFixed(1)), from: 'U/L', to: 'ng/mL' },
+      { convert: value => Number(((value * 5) / 24).toFixed(1)), from: 'U/L', to: 'ug/L' },
+      { convert: value => Number(((value * 24) / 5).toFixed(1)), from: 'ng/mL', to: 'U/L' },
+      { convert: value => Number(((value * 24) / 5).toFixed(1)), from: 'ug/L', to: 'U/L' },
+      { convert: value => value, from: 'ng/mL', to: 'ug/L' },
+      { convert: value => value, from: 'ug/L', to: 'ng/mL' },
+    ],
+  },
 ]
 
 function convertAnalyteQuantityValue(
@@ -572,6 +596,7 @@ function agentLaboratoryMetadata(
 
 export interface InvestigationServiceOptions {
   readonly ai?: CaseSimulationAiPort | undefined
+  readonly allowAuthoredBaselineFallback?: boolean | undefined
   readonly cases: SyntheticCaseRepository
   readonly caseSources?: CaseSourceResolutionService | undefined
   readonly database: ClinMeshDatabase
@@ -586,6 +611,7 @@ export interface InvestigationServiceOptions {
 
 export class InvestigationService {
   readonly #ai: CaseSimulationAiPort | undefined
+  readonly #allowAuthoredBaselineFallback: boolean
   readonly #cases: SyntheticCaseRepository
   readonly #caseSources: CaseSourceResolutionService
   readonly #diagnostics: DiagnosticsRepository
@@ -598,6 +624,7 @@ export class InvestigationService {
 
   constructor(input: InvestigationServiceOptions) {
     this.#ai = input.ai
+    this.#allowAuthoredBaselineFallback = input.allowAuthoredBaselineFallback === true
     this.#cases = input.cases
     this.#diagnostics = input.diagnostics ?? new DiagnosticsRepository(input.database)
     this.#fhir = input.fhir ?? new FhirRepository(input.database)
@@ -955,7 +982,12 @@ export class InvestigationService {
       definition => !exactResults.has(definition.referenceConcept.code),
     )
     if (profile.source.providerId === 'clinmesh-authored' && missing.length > 0) {
-      throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '本病例未预置该检查')
+      const canFallbackToAdultBaseline = this.#allowAuthoredBaselineFallback
+        && adultRuleError === undefined
+        && missing.every(definition => adultRules.has(definition.referenceConcept.id))
+      if (!canFallbackToAdultBaseline) {
+        throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '本病例未预置该检查')
+      }
     }
     if (adultRuleError !== undefined) {
       throw new InvestigationGenerationError('INVESTIGATION_OUTPUT_INVALID', adultRuleError.message)

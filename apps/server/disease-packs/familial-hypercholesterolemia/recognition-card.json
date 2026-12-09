@@ -7,7 +7,7 @@
     "suggestedWorkupItems": [
       {
         "id": "fh-workup-tsh",
-        "itemCodes": ["1201004A", "3016-3"],
+        "itemCodes": ["1200604A", "3016-3", "1201004A"],
         "labelZh": "促甲状腺激素测定（TSH）",
         "purposeZh": "排查甲状腺功能减退所致继发性高胆固醇血症"
       },

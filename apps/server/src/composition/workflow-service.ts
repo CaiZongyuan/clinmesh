@@ -187,6 +187,7 @@ export class WorkflowService {
       includeBuiltinDraftDiseasePacks?: boolean
       registeredClinicianReviewers?: readonly ClinicalReviewerRecord[]
       skipStartupExamVerification?: boolean
+      skipOutpatientPrepayment?: boolean
       guidelines?: GuidelineCorpus
       investigation?: Pick<InvestigationService, 'generationCapabilityForCase'>
       now?: () => Date
@@ -222,6 +223,7 @@ export class WorkflowService {
       repository: billingRepository,
       outpatientContext: billingOutpatientContext,
       ledger: this.#payments,
+      skipOutpatientPrepayment: options.skipOutpatientPrepayment === true,
     })
     const hospitalCatalogRepository = new HospitalCatalogRepository(database)
 

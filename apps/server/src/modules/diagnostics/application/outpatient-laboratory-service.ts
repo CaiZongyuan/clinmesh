@@ -938,7 +938,7 @@ export class OutpatientLaboratoryService {
         request: {
           catalogItemId: state.draft_catalog_item_id,
           id: requestId,
-          ...(charge === undefined ? {} : { billing: charge.billing }),
+          ...(charge?.billing === undefined ? {} : { billing: charge.billing }),
           indicationCode: state.draft_indication_code,
           previousReports: [],
           ...(laboratoryService === undefined ? {} : { laboratoryService }),

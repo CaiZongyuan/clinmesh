@@ -93,6 +93,7 @@ function syntheticPreviewTestRecord(input: {
   }>
   readonly specimen: string
   readonly unitCode: string
+  readonly unitDisplay?: string
 }): ReferenceLaboratoryRecord {
   const ruleMeta = {
     sourceLocation: 'Preview 合成临床检验基线（WS/T 886-2026 编码校准）',
@@ -130,7 +131,7 @@ function syntheticPreviewTestRecord(input: {
       sourceLocator: `clinmesh-curated:laboratory-cn:preview:${input.code}`,
       sourceVersion: '2026',
       specimen: input.specimen,
-      unit: { code: input.unitCode, display: input.unitCode, system: 'http://unitsofmeasure.org' },
+      unit: { code: input.unitCode, display: input.unitDisplay ?? input.unitCode, system: 'http://unitsofmeasure.org' },
     },
     panelMembers: [],
     specimens: [],
@@ -225,12 +226,13 @@ function syntheticPreviewBaselineRecords(): ReferenceLaboratoryRecord[] {
       analyte: '促甲状腺激素 (TSH)',
       alternateCodings: [{ code: '3016-3', system: 'http://loinc.org', version: '2.83' }],
       category: '内分泌检验',
-      code: '1201004A',
+      code: '1200604A',
       display: '促甲状腺激素测定',
       precision: 2,
       rules: [{ high: 4.2, low: 0.27, notes: '成人血清参考区间', referenceKind: 'range', sex: 'all', simulationHigh: 4.2, simulationLow: 0.27 }],
       specimen: '血清、血浆',
-      unitCode: 'mIU/L',
+      unitCode: 'm[IU]/L',
+      unitDisplay: 'mIU/L',
     }),
     syntheticPreviewTestRecord({
       analyte: '血清肌酐 (SCr)',
@@ -346,12 +348,19 @@ const supplementalLaboratoryCnLoincCodings: Readonly<Record<string, readonly str
   '0501703A': ['48065-7', '48066-5'],
   '1100301A': ['4548-4', '17856-6'],
   '1101204A': ['33863-2'],
+  '1200604A': ['3016-3'],
+  '1200704A': ['3053-6'],
+  '1200804A': ['3026-2'],
+  '1200904A': ['3051-0'],
+  '1201004A': ['3024-7'],
   '1400205A': ['2951-2'],
   '1400305A': ['19123-9', '2601-3'],
   '1400404A': ['2777-1', '14879-1'],
   '1400505A': ['2075-0'],
   '1400605A': ['2823-3'],
   '1400705A': ['17861-6', '2000-8'],
+  '1500104A': ['1742-6'],
+  '1500204A': ['1920-8'],
   '1700204A': ['3094-0', '22664-7'],
   '1700304A': ['3084-1', '14933-6'],
   '1700404A': ['2160-0', '14682-9'],
@@ -359,6 +368,8 @@ const supplementalLaboratoryCnLoincCodings: Readonly<Record<string, readonly str
   '2000204A': ['2571-8', '14927-8'],
   '2000304A': ['2085-9', '14646-4'],
   '2000404A': ['2089-1', '13457-7', '18262-6'],
+  '2000604A': ['1869-7'],
+  '2000704A': ['1884-6'],
   '2100104A': ['2157-6'],
   '2100304A': ['2639-3'],
   '2100404A': ['10839-9', '6598-7'],

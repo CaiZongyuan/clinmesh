@@ -115,9 +115,6 @@ const PREVIEW_CASE_SPECS = [
   },
 ] as const
 
-const PREVIEW_CONSULTATION_QUESTION_1 = '请问您这次胸骨后闷痛从什么时候开始？大概是什么性质的疼，有没有伴随出汗、气促或向肩背放散？'
-const PREVIEW_CONSULTATION_QUESTION_2 = '您既往有哪些慢性病史？平时长期规律服用哪些药物，有没有已知药物过敏史？'
-
 export class PreviewDemoService {
   readonly #deps: PreviewDemoServiceDeps
   readonly #casesByEpoch = new Map<string, PreviewDemoCaseEntry[]>()
@@ -436,15 +433,8 @@ export class PreviewDemoService {
       return started
     }
 
-    // 2. 剧本① 陈志远（心血管内科门诊：胸痛已接诊并沉淀两轮多回合问诊，待起草 12 字段病历与开急查）
-    const chenStarted = seedOutpatientSpec(PREVIEW_CASE_SPECS[0], cardioOpd)
-    this.#seedConsultationExchange(
-      cardioOpd,
-      chenStarted.outpatientCaseId,
-      chenStarted.encounterId,
-      chenStarted.doctorTaskId,
-      chenStarted.doctorTaskVersion,
-    )
+    // 2. 剧本① 陈志远（心血管内科门诊：胸痛已接诊并保留首条开场白，空白病历干净起步，供现场语音/文字问诊触发无感伴随病历与急查闭环）
+    seedOutpatientSpec(PREVIEW_CASE_SPECS[0], cardioOpd)
 
     // 3. 剧本② 王淑芬（内分泌科门诊：已完成病历签名、诊断与肌酐检验回报 eGFR < 30，待演练用药红线与安全替代）
     const wangStarted = seedOutpatientSpec(PREVIEW_CASE_SPECS[1], endoOpd)
@@ -536,7 +526,7 @@ export class PreviewDemoService {
       },
     }).data
 
-    const visitStarted = this.#deps.outpatient.startFirstVisit({
+    this.#deps.outpatient.startFirstVisit({
       context: input.doctor,
       encounterId: started.encounterId,
       expectedVersions: {
@@ -544,69 +534,14 @@ export class PreviewDemoService {
         [`Task/${triaged.doctorTaskId}`]: '1',
       },
       idempotencyKey: `preview-visit-${input.draftId}-${randomUUID()}`,
-    }).data
+    })
 
     const detail = this.#deps.outpatient.doctorCaseDetail(input.doctor, started.outpatientCaseId)
     return {
-      doctorTaskId: triaged.doctorTaskId,
-      doctorTaskVersion: visitStarted.taskVersion,
       encounterId: started.encounterId,
       outpatientCaseId: started.outpatientCaseId,
       patientId: detail.patient.id,
       patientName: detail.patient.name,
-    }
-  }
-
-  #seedConsultationExchange(
-    doctor: ActorContext,
-    caseId: string,
-    encounterId: string,
-    doctorTaskId: string,
-    doctorTaskVersion: string,
-  ): void {
-    const binding = this.#deps.outpatient.casePersonaBinding(doctor, caseId)
-    if (binding === undefined || isLegacyPatientPersonaContent(binding.content)) return
-
-    const exchanges: ReadonlyArray<{ readonly doctorMessage: string; readonly patientReply: string }> = [
-      {
-        doctorMessage: PREVIEW_CONSULTATION_QUESTION_1,
-        patientReply: [
-          binding.content.openingStatement,
-          binding.content.symptomExperience,
-        ].filter(part => part.trim().length > 0).join(' '),
-      },
-      {
-        doctorMessage: PREVIEW_CONSULTATION_QUESTION_2,
-        patientReply: [
-          binding.content.knownHistorySummary,
-          binding.content.medicationMemory,
-        ].filter(part => part.trim().length > 0).join(' ') || '平时无特殊慢病史，也无已知药物过敏史。',
-      },
-    ]
-
-    for (const exchange of exchanges) {
-      if (exchange.patientReply.trim().length === 0) continue
-      const currentDetail = this.#deps.outpatient.doctorCaseDetail(doctor, caseId)
-      const doctorTurn = this.#deps.outpatient.appendDoctorConsultationTurn({
-        context: doctor,
-        encounterId,
-        expectedConsultationVersion: currentDetail.consultation?.version ?? 1,
-        expectedVersions: {
-          [`Encounter/${encounterId}`]: currentDetail.encounter.versionId,
-          [`Task/${doctorTaskId}`]: doctorTaskVersion,
-        },
-        idempotencyKey: `preview-consult-doc-${caseId}-${randomUUID()}`,
-        message: exchange.doctorMessage,
-      }).data
-
-      this.#deps.outpatient.appendPatientConsultationTurn({
-        context: doctor,
-        doctorSequence: doctorTurn.turn.sequence,
-        encounterId,
-        idempotencyKey: `preview-consult-pat-${caseId}-${randomUUID()}`,
-        message: exchange.patientReply,
-        personaRevision: binding.revision,
-      })
     }
   }
 

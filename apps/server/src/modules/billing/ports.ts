@@ -564,7 +564,7 @@ export interface BillingInvestigationPort {
       now: string
     },
   ): {
-    billing: OutpatientInvestigationBillingView
+    billing: OutpatientInvestigationBillingView | undefined
     effects: CommandEffect[]
   }
   readOutpatientInvestigation(context: ActorContext, requestId: string): OutpatientInvestigationBillingView | undefined

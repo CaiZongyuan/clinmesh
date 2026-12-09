@@ -3,7 +3,7 @@
     "authoredPackHash": "8f46ade9af8a4e0e181b1b55639a45385c7d3a233887fbbec9c8351350821317",
     "authoredPackId": "clinmesh-cardiorenal-authored-case-pack",
     "authoredPackVersion": "2026-11-19.r1",
-    "extraGoldenPackHash": "3de7504e0361b23365d40885dd3696dd135ef3ca3270fae25019b601b8a8e526",
+    "extraGoldenPackHash": "97e3ca2a0237841799562542b8affff4b053af480fd5b39b4513a4e4b70e32f2",
     "extraGoldenPackId": "clinmesh-dsap-golden-extra-case-pack",
     "extraGoldenPackVersion": "2026-11-24.r1",
     "frozenCaseIds": [

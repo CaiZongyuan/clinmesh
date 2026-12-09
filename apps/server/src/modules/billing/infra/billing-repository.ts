@@ -821,6 +821,19 @@ export class BillingRepository {
       .run(context.workspaceId, context.epoch, input.requestId, input.caseId, input.chargeItemId, input.priceJson)
   }
 
+  insertUnbilledInvestigationBilling(
+    context: RepositoryContext,
+    input: {
+      requestId: string
+      caseId: string
+    },
+  ): void {
+    this.database.driver.prepare(`INSERT INTO outpatient_investigation_billing
+      (workspace_id, epoch, request_id, case_id, payment_policy)
+      VALUES (?, ?, ?, ?, 'legacy-unbilled')`)
+      .run(context.workspaceId, context.epoch, input.requestId, input.caseId)
+  }
+
   findInvestigationBilling(context: RepositoryContext, requestId: string): InvestigationBillingStoredRow | undefined {
     return investigationBillingRowSchema.optional().parse(
       this.database.driver.prepare(`
