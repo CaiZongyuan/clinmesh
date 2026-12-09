@@ -10,6 +10,7 @@ import type { DrgReferenceSyncOptions, DrgReferenceSyncResult } from './drg-refe
 import type { GuidelinePrepareOptions } from './guideline-prepare.ts'
 import { referenceDatabaseIsReady } from './reference-readiness.ts'
 import { ReferenceSourceUnreachable } from './infrastructure/reference-data/source-connectivity.ts'
+import { isServerDevelopmentMode } from './kernel/deployment-policy.ts'
 
 const referenceLockReleaseSchema = z.object({
   compositeRelease: z.object({ releaseId: z.string().min(1) }),
@@ -224,7 +225,7 @@ const entrypoint = process.argv[1]
 if (entrypoint !== undefined && resolve(entrypoint) === fileURLToPath(import.meta.url)) {
   const { config, environment } = readServerStartupConfig(process.env)
   const result = await prepareDevelopmentEnvironment({
-    allowOffline: environment.NODE_ENV !== 'production',
+    allowOffline: isServerDevelopmentMode(environment.NODE_ENV),
     busyTimeoutMs: Number(environment.CLINMESH_BUSY_TIMEOUT_MS ?? '5000'),
     databasePath: config.databasePath,
     migrationsOnly: process.argv.includes('--migrations-only'),

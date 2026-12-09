@@ -54,7 +54,17 @@ const launchJwksJsonSchema = z.object({
   keys: z.array(z.record(z.string(), z.unknown())),
 })
 
+const startupEnvironmentSchema = z.object({
+  CLINMESH_DATABASE_PATH: z.string().trim().min(1).refine(
+    value => !isInMemorySqlitePath(value),
+    'CLINMESH_DATABASE_PATH cannot use an in-memory SQLite database (:memory:) in server runtime; configure a persistent file path for WAL connection isolation',
+  ),
+  CLINMESH_RUNTIME_ASSEMBLY_PATH: z.string().trim().min(1).optional(),
+  CLINMESH_HOST: z.string().trim().min(1).default('127.0.0.1'),
+})
+
 const serverEnvironmentSchema = z.object({
+  ...startupEnvironmentSchema.shape,
   CLINMESH_MODEL_CONTROL_PATH: z.string().trim().min(1).optional(),
   CLINMESH_MODEL_PRICING_PATH: z.string().trim().min(1).optional(),
   CLINMESH_AI_API_KEY: z.string().min(1).optional(),
@@ -74,19 +84,13 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS: z.string().min(32).optional(),
   CLINMESH_CREDENTIALS_PATH: z.string().trim().min(1).optional(),
   CLINMESH_CURSOR_SECRET: z.string().min(32),
-  CLINMESH_DATABASE_PATH: z.string().trim().min(1).refine(
-    value => !isInMemorySqlitePath(value),
-    'CLINMESH_DATABASE_PATH cannot use an in-memory SQLite database (:memory:) in server runtime; configure a persistent file path for WAL connection isolation',
-  ),
   CLINMESH_GUIDELINE_DATABASE_PATH: z.string().trim().min(1).optional(),
   CLINMESH_GUIDELINE_NON_COMMERCIAL_USE: guidelineNonCommercialUseSchema,
   CLINMESH_GUIDELINE_DEPLOYMENT_POLICY: guidelineDeploymentPolicySchema,
   CLINMESH_GUIDELINE_LOCAL_EVALUATION: guidelineLocalEvaluationSchema,
   CLINMESH_DEMO_PASSWORD: z.string().optional(),
-  CLINMESH_RUNTIME_ASSEMBLY_PATH: z.string().trim().min(1).optional(),
   CLINMESH_DRG_RULES_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_DRG_RULES_REVIEW_PATH: z.string().trim().min(1).optional(),
-  CLINMESH_HOST: z.string().trim().min(1).default('127.0.0.1'),
   CLINMESH_INBOUND_DEAD_LETTER_RETENTION_DAYS: boundedPositiveIntEnv(30, 1, 3_650),
   CLINMESH_IMAGING_ASSET_DIRECTORY: z.string().trim().min(1).optional(),
   CLINMESH_IMAGING_CATALOG_DIRECTORY: z.string().trim().min(1).optional(),
@@ -374,25 +378,18 @@ function findWorkspaceRoot(startDirectory: string): string | undefined {
 }
 
 function findWorkspaceLockedReferenceReleaseId(startDirectory: string): string | undefined {
-  let directory = resolve(startDirectory)
-  while (true) {
-    if (existsSync(join(directory, 'pnpm-workspace.yaml'))) {
-      const lockFile = join(directory, 'data/manifests/reference-data.lock.json')
-      if (!existsSync(lockFile)) return undefined
-      try {
-        const lock = JSON.parse(readFileSync(lockFile, 'utf8')) as {
-          compositeRelease?: { releaseId?: unknown }
-        }
-        const releaseId = lock.compositeRelease?.releaseId
-        return typeof releaseId === 'string' && releaseId.length > 0 ? releaseId : undefined
-      } catch {
-        return undefined
-      }
+  const workspaceRoot = findWorkspaceRoot(startDirectory)
+  if (workspaceRoot === undefined) return undefined
+  const lockFile = join(workspaceRoot, 'data/manifests/reference-data.lock.json')
+  if (!existsSync(lockFile)) return undefined
+  try {
+    const lock = JSON.parse(readFileSync(lockFile, 'utf8')) as {
+      compositeRelease?: { releaseId?: unknown }
     }
-
-    const parent = dirname(directory)
-    if (parent === directory) return undefined
-    directory = parent
+    const releaseId = lock.compositeRelease?.releaseId
+    return typeof releaseId === 'string' && releaseId.length > 0 ? releaseId : undefined
+  } catch {
+    return undefined
   }
 }
 
@@ -427,8 +424,10 @@ export function readServerEnvironment(
     'CLINMESH_VOICE_ENV_FILE',
     'CLINMESH_WEB_ROOT',
   ] as const) {
-    const value = fromFile[name]
-    if (value !== undefined && !isAbsolute(value)) fromFile[name] = resolve(environmentDirectory, value)
+    const value = fromFile[name]?.trim()
+    if (value && !isAbsolute(value) && (name !== 'CLINMESH_DATABASE_PATH' || !isInMemorySqlitePath(value))) {
+      fromFile[name] = resolve(environmentDirectory, value)
+    }
   }
   for (const [name, value] of Object.entries(environment)) {
     if (value !== undefined) fromFile[name] = value
@@ -456,24 +455,26 @@ export function readServerStartupConfig(
 ): { config: ServerConfig; environment: NodeJS.ProcessEnv; demoPasswordFile?: string } {
   const environment = readServerEnvironment(explicitEnvironment, startDirectory)
   const workspaceRoot = findWorkspaceRoot(startDirectory)
-  if (workspaceRoot === undefined || !isServerDevelopmentMode(environment.NODE_ENV)
-    || !isLocalDevelopmentListener(environment.CLINMESH_HOST?.trim() ?? '127.0.0.1')) {
+  if (workspaceRoot === undefined || !isServerDevelopmentMode(environment.NODE_ENV)) {
     return { config: readServerConfig(environment, startDirectory), environment }
   }
   const defaultDatabasePath = join(workspaceRoot, developmentDatabasePath)
-  const databasePath = environment.CLINMESH_DATABASE_PATH ?? defaultDatabasePath
+  const startup = startupEnvironmentSchema.safeParse({
+    ...environment,
+    CLINMESH_DATABASE_PATH: environment.CLINMESH_DATABASE_PATH ?? defaultDatabasePath,
+  })
+  if (!startup.success || !isLocalDevelopmentListener(startup.data.CLINMESH_HOST)) {
+    return { config: readServerConfig(environment, startDirectory), environment }
+  }
   const required = [
     'CLINMESH_AUTH_SECRET', 'CLINMESH_CURSOR_SECRET', 'CLINMESH_CREDENTIAL_MASTER_KEY',
     'CLINMESH_DATABASE_PATH', 'CLINMESH_DEMO_PASSWORD',
   ] as const
   // Older sandboxes keep their existing credential-store key and encrypted credentials.
-  const legacyKey = join(dirname(resolve(startDirectory, databasePath)), DEFAULT_SANDBOX_MASTER_KEY_FILENAME)
+  const legacyKey = join(dirname(resolve(startDirectory, startup.data.CLINMESH_DATABASE_PATH)), DEFAULT_SANDBOX_MASTER_KEY_FILENAME)
   const missing = required.filter(key => environment[key] === undefined
     && (key !== 'CLINMESH_CREDENTIAL_MASTER_KEY' || !existsSync(legacyKey)))
-  if (missing.length === 0 || resolveConfiguredWorldMode({
-    CLINMESH_DATABASE_PATH: databasePath,
-    CLINMESH_RUNTIME_ASSEMBLY_PATH: environment.CLINMESH_RUNTIME_ASSEMBLY_PATH,
-  }, startDirectory, undefined) !== 'sandbox') {
+  if (missing.length === 0 || resolveConfiguredWorldMode(startup.data, startDirectory, undefined) !== 'sandbox') {
     return { config: readServerConfig(environment, startDirectory), environment }
   }
 

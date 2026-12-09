@@ -78,6 +78,8 @@ git diff --stat <PR 基线分支>...HEAD
 
 检查命令校验 v2 目录布局与 `checksums.json` 中的逐文件 SHA-256，并计算整包 `contentHash`。当前平台版本基线中未登记的包须为 `draft`，知识引用须在锁定指南库中且文件指纹一致。随后用临时库运行全部包考卷、7 类公共陷阱与冻结基线。解压的源码包安装依赖后也可运行 `disease-pack:check`。按输出中的 `problems`、`failedCases` 与 `migrationDiffDetails` 修改包，失败原因指向规则本身时回到第 4 步与人确认。
 
+专病包基线快照以包 ID 登记 v2 `contentHash`，`platformVersion` 必须与 `apps/server/package.json` 的 `version` 一致。检查命令按包 ID 判断是否新增，测试用 v2 加载器核对快照中的内容哈希。平台维护者在平台发版、批准将新包纳入基线或刷新已登记包的内容时更新快照。加包 PR 只提交包目录。见[专病包基线快照](../../data/manifests/disease-pack-baseline.json)。
+
 `<PR 基线分支>` 通常是 `origin/main`；基于未合并分支开包时用该分支。新建目录提交前不出现在 `git diff` 中，用 `git status -s` 确认。
 
 完成标准：命令退出码为 0，新包 `passRate` 为 1，已有包全部通过，冻结基线差异为 0；`git status -s` 与 `git diff --stat` 只列出包文件夹。

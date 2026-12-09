@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   defaultImagingAssetDirectory,
   defaultImagingCatalogDirectory,
@@ -14,6 +14,7 @@ import {
 } from '../src/config.ts'
 import { DEFAULT_VOICE_RATE_LIMIT_CONFIG } from '../src/infrastructure/voice/voice-rate-limiter.ts'
 import { createDefaultRuntimeAssemblyProfile } from '../src/kernel/index.ts'
+import { isLocalDevelopmentListener } from '../src/development-bootstrap.ts'
 
 describe('development startup configuration', () => {
   it.each(['127.0.0.1', 'localhost', '192.168.8.4', '::1'])('persists private bootstrap configuration on %s', async (host) => {
@@ -63,6 +64,64 @@ describe('development startup configuration', () => {
     } finally {
       await rm(workspace, { recursive: true, force: true })
     }
+  })
+
+  it('requires explicit configuration in a production build with NODE_ENV unset', async () => {
+    const workspace = await mkdtemp(join(tmpdir(), 'clinmesh-production-config-'))
+    vi.stubEnv('NODE_ENV', undefined)
+    vi.stubGlobal('__CLINMESH_PRODUCTION_BUILD__', true)
+    vi.resetModules()
+    try {
+      await writeFile(join(workspace, 'pnpm-workspace.yaml'), 'packages: []\n')
+      const { readServerStartupConfig: readProductionConfig } = await import('../src/config.ts')
+      expect(() => readProductionConfig({}, workspace)).toThrow(/CLINMESH_AUTH_SECRET/)
+      await expect(stat(join(workspace, '.data/development.env'))).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      vi.unstubAllEnvs()
+      vi.unstubAllGlobals()
+      vi.resetModules()
+      await rm(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    'CLINMESH_DATABASE_PATH',
+    'CLINMESH_RUNTIME_ASSEMBLY_PATH',
+    'CLINMESH_HOST',
+  ])('rejects empty %s from both startup sources before persisting configuration', async (key) => {
+    const workspace = await mkdtemp(join(tmpdir(), 'clinmesh-invalid-config-'))
+    try {
+      await writeFile(join(workspace, 'pnpm-workspace.yaml'), 'packages: []\n')
+      const expectValidationError = (environment: NodeJS.ProcessEnv) => {
+        expect(() => readServerStartupConfig(environment, workspace)).toThrow(
+          expect.objectContaining({
+            name: 'ZodError',
+            issues: expect.arrayContaining([expect.objectContaining({ path: [key] })]),
+          }),
+        )
+      }
+      expectValidationError({ [key]: '' })
+      await expect(stat(join(workspace, '.data/development.env'))).rejects.toMatchObject({ code: 'ENOENT' })
+      await writeFile(join(workspace, '.env'), `${key}=""\n`)
+      expectValidationError({})
+      await expect(stat(join(workspace, '.data/development.env'))).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      await rm(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    ['127.255.255.254', true],
+    ['172.31.255.254', true],
+    ['169.254.1.1', true],
+    ['0:0:0:0:0:0:0:1', true],
+    ['fdff::1', true],
+    ['::ffff:127.0.0.1', false],
+    ['fdff::1%eth0', false],
+    ['fe80::1%eth0', false],
+    ['172.32.0.1', false],
+  ])('keeps the local listener policy for %s', (host, local) => {
+    expect(isLocalDevelopmentListener(host)).toBe(local)
   })
 })
 

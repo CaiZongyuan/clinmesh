@@ -4,10 +4,11 @@ import {
   closeSync, constants, fstatSync, linkSync, mkdirSync, mkdtempSync, openSync,
   readFileSync, rmSync, writeFileSync,
 } from 'node:fs'
-import { isIPv4, isIPv6 } from 'node:net'
+import { isIP } from 'node:net'
 import { dirname, join } from 'node:path'
 import { parseEnv } from 'node:util'
 import { z } from 'zod'
+import { isIpv4InCidr, isRfc1918OrUlaPrivateIp, parseIpv4ToUint32, parseIpv6ToBigInt } from './kernel/ip-address-guard.ts'
 
 export const developmentDatabasePath = '.data/clinmesh.sqlite'
 
@@ -21,18 +22,16 @@ const bootstrapSchema = z.strictObject({
 })
 
 export function isLocalDevelopmentListener(host: string): boolean {
+  if (host.includes('%')) return false
   if (host.toLowerCase() === 'localhost') return true
-  if (isIPv6(host)) {
-    if (host.includes('%')) return false
-    const normalized = new URL(`http://[${host}]`).hostname
-    return normalized === '[::1]' || /^\[f[cd][0-9a-f]{2}:/.test(normalized)
+  const family = isIP(host)
+  if (family === 0) return false
+  if (isRfc1918OrUlaPrivateIp(host)) return true
+  if (family === 6) {
+    return parseIpv6ToBigInt(host) === 1n
   }
-  if (!isIPv4(host)) return false
-  const [first, second] = host.split('.').map(Number)
-  return first === 127 || first === 10
-    || (first === 172 && second! >= 16 && second! <= 31)
-    || (first === 192 && second === 168)
-    || (first === 169 && second === 254)
+  const ipv4 = parseIpv4ToUint32(host)
+  return ipv4 !== null && (isIpv4InCidr(ipv4, '127.0.0.0', 8) || isIpv4InCidr(ipv4, '169.254.0.0', 16))
 }
 
 function assertWindowsFileAccess(file: string, configure: boolean): void {

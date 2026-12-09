@@ -9,6 +9,7 @@ import { z } from 'zod'
 import { diseasePackSlugSchema } from '@clinmesh/contracts/disease-pack'
 import { dsapExamRunResponseSchema } from '@clinmesh/contracts/disease-pack-exam'
 import { PRACTITIONER_ROLE_HEADER } from '@clinmesh/contracts/his'
+import serverPackage from '../package.json' with { type: 'json' }
 import { DiseasePackRegistry, resolveServerPackageAsset } from './modules/clinical-evidence/index.ts'
 import { createClinMeshRuntime } from './runtime.ts'
 
@@ -20,12 +21,6 @@ const packBaselineSchema = z.strictObject({
   platformVersion: platformVersionSchema,
   packs: z.record(diseasePackSlugSchema, z.string().regex(/^[a-f0-9]{64}$/)),
 })
-
-function readPlatformVersion(): string {
-  if (typeof __CLINMESH_PLATFORM_VERSION__ !== 'undefined') return __CLINMESH_PLATFORM_VERSION__
-  const packageJson = z.object({ version: platformVersionSchema })
-  return packageJson.parse(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))).version
-}
 
 /** Guideline sources a pack may cite: the locked release shipped with every deployment, keyed by id to file sha256. */
 export function readLockedGuidelineSources(manifestsDir: string): Map<string, Set<string>> {
@@ -127,7 +122,7 @@ export async function runDiseasePackCheck(argv: readonly string[], options: {
   if (!existsSync(join(packDir, 'checksums.json'))) throw new Error(`apps/server/disease-packs/${packId}/checksums.json 不存在`)
   const manifests = options.manifestsDirectory ?? resolve(packsRoot, '../../../data/manifests')
   const baseline = packBaselineSchema.parse(JSON.parse(readFileSync(join(manifests, 'disease-pack-baseline.json'), 'utf8')))
-  const platformVersion = readPlatformVersion()
+  const platformVersion = platformVersionSchema.parse(serverPackage.version)
   if (baseline.platformVersion !== platformVersion) {
     throw new Error(`专病包基线适用于平台 ${baseline.platformVersion}，当前平台版本为 ${platformVersion}`)
   }

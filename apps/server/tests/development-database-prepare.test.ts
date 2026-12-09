@@ -479,6 +479,32 @@ describe('development database preparation', () => {
     ]))
   }, 30_000)
 
+  it.each(['PRODUCTION', ' Production '])('rejects unavailable guideline sources from db:prepare with NODE_ENV=%j', async (nodeEnv) => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-production-prepare-'))
+    temporaryDirectories.push(directory)
+    const offlineFetch = 'globalThis.fetch = async () => { throw Object.assign(new Error("synthetic offline source"), { code: "ENETUNREACH" }) }'
+    const prepare = promisify(execFile)(process.execPath, [
+      '--import', import.meta.resolve('tsx'),
+      '--import', `data:text/javascript,${encodeURIComponent(offlineFetch)}`,
+      join(import.meta.dirname, '../src/development-database-prepare.ts'),
+    ], {
+      cwd: directory,
+      env: {
+        NODE_ENV: nodeEnv,
+        CLINMESH_AUTH_SECRET: 'synthetic-production-prepare-auth-secret',
+        CLINMESH_CURSOR_SECRET: 'synthetic-production-prepare-cursor-secret',
+        CLINMESH_DEMO_PASSWORD: 'synthetic-production-prepare-password',
+        CLINMESH_DATABASE_PATH: join(directory, 'operational.sqlite'),
+        CLINMESH_GUIDELINE_DATABASE_PATH: join(directory, 'guidelines.sqlite'),
+      },
+    })
+    await expect(prepare).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringMatching(/^ReferenceSourceUnreachable \[Error\]: 无法连接锁定资料源$/m),
+    })
+    await expect(prepare).rejects.toHaveProperty('stderr', expect.not.stringMatching(/指南.*已跳过/))
+  })
+
   it('attempts guidelines with an existing operational database and no configured Reference database', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-development-guidelines-'))
     temporaryDirectories.push(directory)
