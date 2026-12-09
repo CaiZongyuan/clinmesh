@@ -13,7 +13,7 @@ Status: implemented
 
 ## Decision
 
-承接[模块目录单一真相源、幽灵依赖清理与跨模块／跨世界棘轮门禁](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)与[全量 17 模块自装配、组合层与零订阅事件总线退役、切片重载与操作面收缩](2026-12-08-full-module-self-assembly-and-slice-runtime.md)，将目录扩展至 20 个规范模块（3 `core` + 9 `domain` + 8 `optional`），并落地前后端可独立删除的插件加载与统一预设默认集：
+将规范目录扩至 20 个模块（含 8 个可删插件），落地前后端按需动态插件加载与统一预设默认集：
 
 1. **注册 3 个新 `optional` 插件并归口临床科研至 `lakehouse`**：
    - `collaboration-canvas`（L4，`worlds: ['sandbox', 'live']`，`disabledRoutePrefixes: ['/api/open-artifact']`）：从 `agent-runtime` 迁出 Open Artifact 服务、路径监禁工具、`/api/open-artifact/*` 路由与 `@open-artifact/*` 懒加载依赖；通过 `AGENT_RUNTIME_PORT` 的 `attachCollaborationCanvasBridge` 在 `link()` 阶段挂载工具与路由，禁用时返回 `503 MODULE_DISABLED` 并同步隐藏个人智能体画布页签与设置入口。
@@ -27,6 +27,8 @@ Status: implemented
 3. **静态边界门禁与 8 插件预设默认状态统一**：
    - [verify-package-boundaries.ts](../../../../scripts/verify/verify-package-boundaries.ts) 扩展服务端与前端插件边界门禁：禁止任何核心／业务模块、内核与非模块文件静态导入 `apps/server/src/modules/<optional>/**` 或跨插件导入 `@open-artifact/*` / `@clinmesh/agent-mirage` / `@duckdb/*`；禁止 `apps/web/src/shell/**` 与 `apps/web/src/features/**` 导入 `apps/web/src/plugins/**` 或 `openseadragon` / `@open-artifact/*`。
    - [module-catalog.ts](../../../../apps/server/src/kernel/module-catalog.ts) 作为唯一真相源导出 `DEFAULT_ENABLED_MODULE_IDS` 与 `getPresetDefaultEnabledModuleIds`（`data-governance` 直接重导出，消除与启动种子的分叉）：`sandbox × full-hospital` 默认开启 `drg-cn`、`voice`、`fhir-interop`、`imaging-viewer`，关闭 `collaboration-canvas`、`remote-distribution`、`lakehouse`、`agent-mirage`；`specialist-lite` 与全部 `live` 预设默认关闭全部 8 个可选插件。
+
+部分取代关系：部分取代[模块化单体与包加载架构](2026-12-01-modular-monolith-boundaries-and-package-loading.md)、[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)与[ModuleHost 三阶段装配](2026-12-08-module-host-three-phase-assembly.md)中的 16 模块／5 插件基线，部分更新[Open Artifact 集成](2026-11-30-open-artifact-harness-integration.md)与[统一数据底座与黄金病例治理](2026-12-01-data-foundation-and-golden-case-governance.md)，承接[模块目录单一真相源](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)、[全量模块自装配](2026-12-08-full-module-self-assembly-and-slice-runtime.md)与[8 项部署策略与加密凭据](2026-12-08-deployment-policy-and-encrypted-credentials.md)，落实[可组合纵向切片](../../proposed/architecture/2026-12-06-composable-vertical-slices-and-three-tier-oss-boundary.md)的 8 插件边界与预设默认集。
 
 ## Alternatives considered
 

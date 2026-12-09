@@ -14,7 +14,7 @@ Status: implemented
 
 ## Decision
 
-部分取代[写操作身份收紧、四步请求网关拦截与评测授权迁移](2026-12-07-agent-write-identity-gate-and-four-step-gateway.md)中关于服务端网关当前世界默认硬编码 `'sandbox'` 及 CLI 不做本地预检的表述，并衔接[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)、[Runtime Assembly Profile v2、workspace.world_mode 启动前世界校验与能力矩阵](2026-12-08-runtime-assembly-profile-v2-and-world-mode-lock.md)的 `workspace.world_mode` 持久化基线及[系统主体原语、三医技系统主体落库与管理员报告更正归属](2026-12-08-system-principals-and-admin-report-correction.md)的 `human`／`agent`／`system` 三类主体边界，在契约、服务端身份层、CLI 运行时与 Skills 中同步落地三项变更（现行合同归[Agent 接入与能力边界](../../../architecture/agent-integration.md)）：
+服务端网关读取持久化 `world_mode`，上下文暴露世界字段，CLI 本地预检：
 
 1. **服务端网关直接读取 `workspace.world_mode`（热路径零额外查询）**：
    - [workspace-repository.ts](../../../../apps/server/src/infrastructure/sqlite/workspace-repository.ts) 的 `resolveWorkspaceRoleResources()` 在原有单条 SQL 语句中同步查询 `workspace.world_mode` 并返回 `worldMode`（遇到缺少 `world_mode` 列的 pre-0135 旧库以 `/no such column:\s*(?:workspace\.)?world_mode/i` 捕获缺失列错误回退为 `'sandbox'`，不使用 `PRAGMA` 探测，且全程经 Zod 校验无 `as` 断言）。
@@ -30,6 +30,8 @@ Status: implemented
      - **第 2 步（授权清单，仅智能体模式）**：`operation.id` 不在 `grant.operationIds` 内 → `OPERATION_NOT_ALLOWED`；
      - **第 3 步（身份／`sandbox` 评测授权）**：人类模式要求 `operation.identities.includes('human')`；智能体模式要求不在非 `sandbox` 世界使用 `evaluation` 授权，且满足 `operation.identities.includes('agent')` 或同时满足 `purpose === 'evaluation'`、`worldMode === 'sandbox'` 与 `operation.identities.includes('human')`，否则返回 `OPERATION_IDENTITY_NOT_ALLOWED`（`system`-only 操作对人类与智能体一律拒绝）。
    - 同步更新全部 8 份非只读 `apps/cli/skills/clinmesh-*` 运行时 Skills，声明上下文 `worldMode` / `purpose` 字段与 CLI 本地三步前置拦截（退出码 `3`）语义，并由 `apps/cli/tests/skill-commands.test.ts` 守卫防漂移。
+
+部分取代与衔接：部分取代[写操作身份收紧与四步网关](2026-12-07-agent-write-identity-gate-and-four-step-gateway.md)关于默认 `'sandbox'` 与 CLI 无预检的表述；衔接[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)、[Profile v2 与世界锁](2026-12-08-runtime-assembly-profile-v2-and-world-mode-lock.md)及[系统主体原语与报告更正](2026-12-08-system-principals-and-admin-report-correction.md)，并由[propose 模式与院内术语映射治理](2026-12-08-propose-mode-and-hospital-concept-mapping-workflow.md)扩展双世界 `propose` 模式与术语审核硬黑名单（现行合同归[Agent 接入与能力边界](../../../architecture/agent-integration.md)）。
 
 ## Alternatives considered
 

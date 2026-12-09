@@ -12,7 +12,7 @@ Status: implemented
 
 ## Decision
 
-衔接[11 类窄端口契约与协议边界门禁](2026-12-08-eleven-narrow-ports-contracts-and-protocol-boundary-gate.md)，在 L0 内核、端口注册边界与服务端进程入口落地统一遥测方案：
+落地白名单脱敏 OTel 追踪、11 类窄端口统一遥测与独立 `/metrics` 回环监听：
 
 1. **集中白名单常量与多层脱敏**：
    - 新增 [telemetry-attributes.ts](../../../../apps/server/src/kernel/telemetry-attributes.ts) 与 [telemetry.ts](../../../../apps/server/src/kernel/telemetry.ts)，将所有 OpenTelemetry Span 属性、Span 名称、Pino 日志字段与 GenAI 语义属性集中在单一模块。
@@ -24,6 +24,8 @@ Status: implemented
 3. **独立 `/metrics` 回环监听与安全关停顺序**：
    - 主业务 Hono 应用（即使挂载 `webRoot` SPA 回退）对 `/metrics` 与 `/metrics/*` 确定返回 `404`；[server.ts](../../../../apps/server/src/server.ts) 提供 `startMetricsServer` 默认绑定 `127.0.0.1`，仅响应 `GET /metrics` 输出 Prometheus 文本指标（包含 HTTP、命令、SQLite 事务与 WAL 字节数、Outbox 积压、11 类窄端口、入站管线与 Agent 指标，并对 `outbox_event` 计数行执行 Zod 校验）。
    - [index.ts](../../../../apps/server/src/index.ts) 为 `metricsServer` 注册 `'error'` 监听触发优雅关闭并在退出时关闭 `metricsServer`；`runtime.ts` 在正常关停与启动失败回滚两条路径中均先解除 `telemetry.setRuntimeMetricsCollector(undefined)` 再执行 `database.close()`，防止关停竞态查询已关闭数据库。
+
+衔接关系：衔接[ModuleHost 三阶段装配](2026-12-08-module-host-three-phase-assembly.md)（扩展 `PortRegistry.transformOnRegister`）、[11 类窄端口契约与协议边界门禁](2026-12-08-eleven-narrow-ports-contracts-and-protocol-boundary-gate.md)与[内核入站可靠性管线](2026-12-08-kernel-inbound-reliability-and-background-principal.md)，落实[live 单节点运行基线](../../proposed/architecture/2026-12-06-live-single-node-operations-and-on-prem-ai.md)的可观测性埋点基线。
 
 ## Alternatives considered
 

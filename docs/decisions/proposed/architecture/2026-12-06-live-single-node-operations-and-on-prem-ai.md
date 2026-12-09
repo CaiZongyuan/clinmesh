@@ -15,7 +15,8 @@ Status: proposed
 
 ### 与既有决策的关系
 
-- 在 `live` 世界部分取代[`pi-durable` SQLite 独立连接隔离](../../implemented/architecture/2026-11-30-pi-durable-sqlite-isolation-and-recovery.md)中“`pi_*` 表与业务表同库”的部分；该决策当时否决拆库，理由是单文件备份恢复的一致性。`sandbox` 世界继续同库。在对应实施 PR 合入前，该 `implemented` 决策仍为当前已交付合同。
+- 本提案第 3 节的可观测性埋点基线（OpenTelemetry JS 手工埋点、白名单低基数脱敏属性、Pino 结构化日志关联、独立 `/metrics` 回环监听与 OTLP 默认关闭可选导出）、第 4 节的服务端推理端点白名单（`CLINMESH_ON_PREM_LLM_ENDPOINTS` 与 `DeploymentPolicy`）以及真实世界空库初始化与开放启动已作为 W2 阶段落地并归档为已实现决策，详见[OpenTelemetry 全链路埋点、11 类窄端口统一遥测与独立 /metrics 监听](../../implemented/architecture/2026-12-08-opentelemetry-instrumentation-and-metrics-listener.md)、[8 项部署策略与服务端加密凭据存储](../../implemented/architecture/2026-12-08-deployment-policy-and-encrypted-credentials.md)、[真实世界空库初始化与职工一次性哈希激活](../../implemented/architecture/2026-12-08-live-world-empty-init-and-staff-activation.md)及[预设启动矩阵、FHIR 按切片裁剪与放开真实世界启动](../../implemented/architecture/2026-12-09-preset-boot-matrix-fhir-slice-pruning-and-live-boot.md)。
+- 本提案整体保持 `proposed` 状态，剩余待后续阶段交付部分包括：LUKS + Litestream 与库内加密离线交付包、`live` 下 `pi_*` 会话库物理拆分（将在实施时在 `live` 世界部分取代[`pi-durable` SQLite 独立连接隔离](../../implemented/architecture/2026-11-30-pi-durable-sqlite-isolation-and-recovery.md)中 `pi_*` 同库的条款；在对应实施 PR 合入前，该 `implemented` 决策仍为当前已交付合同）、Jaeger v2 交付打包及院内 vLLM／SGLang 与 FunASR／CosyVoice 私有化适配。
 
 ## Proposal
 

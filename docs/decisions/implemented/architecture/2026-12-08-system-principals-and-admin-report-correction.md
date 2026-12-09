@@ -12,7 +12,7 @@ Status: implemented
 
 ## Decision
 
-部分取代[门诊完诊七项门禁、报告已阅与受控不可变修订](../feature/2026-08-25-encounter-completion-policy.md)中关于报告更正改写为 `lis-system` 执行者的归属约定（现行行为与接口合同归[安全与可靠性](../../../architecture/security-and-reliability.md)及[检查、检验与报告](../../../architecture/examinations-and-reports.md)拥有，整体 L0 内核原语脉络汇总于[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)），落地以下四项设计：
+引入系统主体原语与白名单，落库三医技主体，管理员更正回归本人：
 
 1. **契约层主体类型与独立系统角色枚举**：
    - 在 [his.ts](../../../../packages/contracts/src/his.ts) 新增 `actorKindSchema`（`'human' | 'agent' | 'system'`）及独立于 10 岗位 `roleCodeSchema` 的 7 值 `systemRoleCodeSchema`（`system-background`、`lis-system`、`ris-system`、`pathology-system`、`previsit-intake-system`、`followup-care-system`、`patient-channel-system`），并在 `sessionContextSchema.shape.actor` 中声明收窄后的可选 `actorKind`（仅 `'human' | 'agent'`，会话上下文不承载 `'system'`）。
@@ -28,6 +28,8 @@ Status: implemented
    - [diagnostics-outbox-handlers.ts](../../../../apps/server/src/modules/diagnostics/application/diagnostics-outbox-handlers.ts)（自[仿真解耦、医技药房后台处理器归位、业务时间接口与外键白名单降至 54](2026-12-08-simulation-decoupling-clock-endpoint-and-fk-ratchet-54.md)起迁回 `diagnostics` 模块注册）中全部 14 处检验、功能检查、影像、病理与冠脉造影后台处理器均经 `IdentityPort.resolveSystemActor` 解析并执行；异步回报处理器在生成前后均校验系统主体激活态，中途停用时直接失败关闭而不落入业务失败分支，且在模型结果未知（`ambiguous`）分支安全捕获 `IdentityError` 以保住不自动重试边界。
    - [routes.ts](../../../../apps/server/src/modules/diagnostics/http/routes.ts) 移除检验、放射、病理报告更正路由的系统角色改写逻辑，直接以管理员本人 `ActorContext`（`roleCode: 'administrator'`）调用对应更正命令；三类更正服务仅授权 `administrator`，完整保留 `DiagnosticReport` 分类、编码与执行关联字段不变，`Provenance`、`AuditEvent`、`audit_log` 与 `command_receipt` 统一归属管理员本人并支持管理员按本人身份查询回执。
 
+部分取代关系：部分取代[门诊完诊七项门禁与报告修订](../feature/2026-08-25-encounter-completion-policy.md)关于报告更正改写为 `lis-system` 的约定，汇总于[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)（现行合同归[安全与可靠性](../../../architecture/security-and-reliability.md)与[检查、检验与报告](../../../architecture/examinations-and-reports.md)）。
+
 ## Alternatives considered
 
 - **将 7 个系统角色并入 `RoleCode` 并为系统主体伪造 `Practitioner`／`PractitionerRole` 绑定**：会让人类岗位选择器、登录会话校验与 UI 角色表混入不可登录的后台主体，模糊“岗位授权”与“进程内系统主体”的边界；改为独立 `systemRoleCodeSchema` 并在 `resolveSystemActor` 中显式跳过 `practitioner_role_binding` 更清晰且最小侵入。
@@ -37,6 +39,6 @@ Status: implemented
 
 ## Consequences
 
-- 任一工作区在新建、旧库升级或备份恢复后均确定存在检验、放射、病理三个 `kind = 'system'` 的 `workspace_actor` 行；停用任一医技系统主体即可确定性阻断对应后台回报，且不影响其他主体的正常执行。
+- 任一工作区在新建、旧库升级或备份恢复后均确定存在检验、放射、病理与后台四个 `kind = 'system'` 的 `workspace_actor` 行（`actor-system-background` 及内核入站可靠性管线系统主体白名单由[内核入站可靠性管线、死信二进制保留清扫与后台系统主体](2026-12-08-kernel-inbound-reliability-and-background-principal.md)补齐，门诊外部同步直入接诊与外部报告入账的系统主体白名单分别由[门诊收费门禁策略与直入接诊](2026-12-08-outpatient-payment-gate-policy-and-direct-intake.md)和[外部报告线性修订链与跨期病灶定锚](2026-12-08-external-report-ingestion-and-finding-link.md)接入）；停用任一系统主体即可确定性阻断对应后台操作，且不影响其他主体的正常执行。
 - 后台医技自动回报的 `audit_log`、`AuditEvent`、`command_receipt` 与 `Provenance` 统一归属对应系统主体与系统角色；管理员发起的检验、放射、病理报告更正统一归属管理员本人与 `administrator` 角色，且管理员可经统一回执接口查询自己的更正回执。
 - 服务端严格解析持久化 `ActorContext` JSON 的所有仓储与恢复任务均需在各自 schema 中保留可选 `actorKind` 字段，以避免带有 `actorKind` 的运行时上下文被严格 schema 拒绝；`human`、`agent` 与 `system` 三类主体的运行期世界与身份门禁由[服务端网关读取真实 workspace.world_mode、上下文世界字段扩展与 CLI 本地拦截](2026-12-08-gateway-and-cli-world-mode-enforcement.md)统一按 `workspace.world_mode` 与 CLI 本地三步预检执行。

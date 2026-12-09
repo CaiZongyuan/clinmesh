@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-> 注：本记录第 1 节关于 `app.ts` 遍历目录挂载 5 条 `503 MODULE_DISABLED` 路由守卫、第 3 节关于 59 条跨模块外键白名单基线，以及第 4 节关于 8 条历史跨世界导入白名单基线的表述，已由[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)及其专题记录——[ModuleHost 三阶段装配、延迟可选端口代理、世界校验与路由禁用守卫迁入](2026-12-08-module-host-three-phase-assembly.md)、[内核 Business Clock、`scenario_epoch_state` 归属迁入与到期扫描器协议](2026-12-08-kernel-business-clock-and-due-scanner.md)与[内核同事务钩子注册表、静态方向无环门禁与报告发布回调迁移](2026-12-08-kernel-in-transaction-hooks.md)——演进并部分取代（现行禁用路由守卫统一由 `ModuleHost` 挂载，`verify-package-boundaries.ts` 新增 `module.ts` `worlds` 一致性 AST 门禁与同事务钩子方向无环门禁，`LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST` 已由 59 条收紧至 57 条，`LEGACY_WORLD_IMPORT_ALLOWLIST` 已由 8 条收紧至 7 条），随后由[拆出 L2 `clinical-evidence` 模块、提示卡并入 `cds`、平台路由迁出 `/api/sim/v1` 与 26 个过渡例外清零](2026-12-08-clinical-evidence-extraction-and-zero-transition-exceptions.md)将 `CLINMESH_MODULE_CATALOG` 扩展至 17 个模块并将白名单收紧至 4 条，最终由[全量 17 模块自装配、组合层与零订阅事件总线退役、切片重载与操作面收缩](2026-12-08-full-module-self-assembly-and-slice-runtime.md)将 `LEGACY_WORLD_IMPORT_ALLOWLIST` 清零（`0` 条）并永久退役 `apps/server/src/composition/`，再由[仿真解耦、医技药房后台处理器归位、统一业务时钟接口与外键白名单收紧至 54](2026-12-08-simulation-decoupling-clock-endpoint-and-fk-ratchet-54.md)将 `LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST` 进一步收紧至 **54 条**。
+> 注：本记录关于 `app.ts` 5 条禁用路由守卫、59 条跨模块外键与 8 条跨世界导入基线的表述，已由[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)（[ModuleHost 三阶段装配](2026-12-08-module-host-three-phase-assembly.md)、[内核 Business Clock](2026-12-08-kernel-business-clock-and-due-scanner.md)、[内核同事务钩子](2026-12-08-kernel-in-transaction-hooks.md)）、[拆出 L2 `clinical-evidence`](2026-12-08-clinical-evidence-extraction-and-zero-transition-exceptions.md)、[全量模块自装配](2026-12-08-full-module-self-assembly-and-slice-runtime.md)、[仿真解耦与外键白名单 54](2026-12-08-simulation-decoupling-clock-endpoint-and-fk-ratchet-54.md)、[可选插件迁出](2026-12-08-optional-plugins-extraction-and-preset-defaults.md)、[11 类窄端口契约与协议边界门禁](2026-12-08-eleven-narrow-ports-contracts-and-protocol-boundary-gate.md)与[生产构建剥离开发工具与产物隔离门禁](2026-12-08-prod-dev-tools-stripping-and-assistant-usage-ledger.md)演进更新：现行目录为 20 模块（含 8 插件），跨世界白名单归零，外键白名单降至 54 条，新增插件、协议解析与生产产物隔离门禁。
 
 在[模块化单体垂直边界、单库表所有权与双轨包加载装配架构](2026-12-01-modular-monolith-boundaries-and-package-loading.md)落地后，服务端模块清单与架构门禁仍残留三类结构漂移风险：
 
@@ -14,7 +14,7 @@ Status: implemented
 
 ## Decision
 
-部分取代[模块化单体垂直边界、单库表所有权与双轨包加载装配架构](2026-12-01-modular-monolith-boundaries-and-package-loading.md)第 4 节中早期门禁范围的表述，确立模块目录单一真相源、双向 `package.json` 依赖审计以及只减不增的双棘轮机械门禁（整体模块拓扑继续归[系统范围与拓扑](../../../architecture/system.md#31-模块化单体)拥有）：
+确立 `CLINMESH_MODULE_CATALOG` 单一真相源、包清单双向依赖审计以及跨模块外键与跨世界导入双棘轮门禁：
 
 1. **纯静态模块目录单一真相源（`CLINMESH_MODULE_CATALOG`）**：
    - 在无 Node I/O 依赖的 [module-catalog.ts](../../../../apps/server/src/kernel/module-catalog.ts) 定义 `CLINMESH_MODULE_CATALOG`（涵盖全部 16 个 L1–L4 服务端模块的 `id`、`layer`、`tier`、`worlds`、`disabledRoutePrefixes` 与 `experimental` 标记），并由 `runtime-assembly.ts` 与 `kernel/index.ts` 重导出，避免 `modules/data-governance/domain/schemas.ts` 传递引入 `node:fs` 或 `node:crypto`。
@@ -29,6 +29,8 @@ Status: implemented
 4. **基于模块世界元数据的跨世界导入棘轮门禁**：
    - `verify-package-boundaries.ts` 直接从 `CLINMESH_MODULE_CATALOG` 的 `worlds` 字段派生仅 `sandbox` 模块集合（`case-simulation`、`agent-mirage`）与支持 `live` 的模块集合，禁止后者及 `apps/server/src/composition/` 新增任何指向仅 `sandbox` 模块（含包名与相对路径）的静态或动态导入。
    - 既有 8 条历史过渡边（`composition/` 5 处与 `agent-runtime` 3 处）按 `<relPath> -> <targetModuleId>` 冻结在 `LEGACY_WORLD_IMPORT_ALLOWLIST` 中，同样执行只减不增与陈旧条目清理校验。
+
+部分取代关系：部分取代[模块化单体与包加载架构](2026-12-01-modular-monolith-boundaries-and-package-loading.md)第 4 节早期门禁范围表述（模块拓扑合同归[系统范围与拓扑](../../../architecture/system.md#31-模块化单体)）。
 
 ## Alternatives considered
 

@@ -12,7 +12,7 @@ Status: implemented
 
 ## Decision
 
-衔接[智能体写入身份门禁与四步网关](2026-12-07-agent-write-identity-gate-and-four-step-gateway.md)，在契约、持久化层、业务服务、内置助手黑名单与管理员 CLI Skill 中同步落地四项机制：
+落地 `propose` 操作模式、院内术语映射审核工作流与住院诊断编码放行：
 
 1. **新增 `mode: 'propose'` 操作模式**：
    - 在 [his-operations.ts](../../../../packages/contracts/src/his-operations.ts) 为操作目录新增 `propose` 模式，统一约束为 `risk: 'write'`、`identities: ['agent', 'human']`、`worlds: ['sandbox', 'live']`、`idempotency: 'required'`，走 `CommandExecutor` 留存幂等回执与审计，仅写入待审态记录而不改动任何已生效临床状态；在 `sandbox` 与 `live` 双世界下 `assist` Agent Grant 均可直接调用，且禁止在只读 `codemode` 中编排。
@@ -25,6 +25,8 @@ Status: implemented
    - 同步更新 [clinmesh-administrator/SKILL.md](../../../../apps/cli/skills/clinmesh-administrator/SKILL.md)。
 4. **解除住院诊断编码前缀硬锁与公共词表合并**：
    - 住院诊断正式确认改为查验有效参考发行版诊断编码或本工作区当前已批准精确映射，不再依赖固定编码前缀；`clinical-evidence` 中提取共享医院术语映射合并 helper，供专病运行时与知识语义检索统一复用。
+
+衔接关系：衔接[写操作身份收紧与四步网关](2026-12-07-agent-write-identity-gate-and-four-step-gateway.md)与[服务端网关世界模式与 CLI 本地拦截](2026-12-08-gateway-and-cli-world-mode-enforcement.md)，落实[可组合纵向切片](../../proposed/architecture/2026-12-06-composable-vertical-slices-and-three-tier-oss-boundary.md)的 `propose` 操作模式条款。
 
 ## Alternatives considered
 

@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-> 注：本记录中关于医技／药房后台 Outbox 处理器归属、`clinical_request_context` 表归属与跨模块外键白名单历史基线的表述，已由[仿真解耦、医技药房后台处理器归位、统一业务时钟接口与外键白名单收紧至 54](2026-12-08-simulation-decoupling-clock-endpoint-and-fk-ratchet-54.md)进一步演进并部分更新（14 类医技处理器归位 `diagnostics`、`pharmacy.ready` 归位 `pharmacy`、`clinical_request_context` 迁入 `kernel` 且外键白名单收紧至 54 条；本记录确立的全量 17 模块三阶段自装配、`composition/` 与 `DomainEventBus` 退役、切片重载及 `LEGACY_WORLD_IMPORT_ALLOWLIST` 清零继续有效）。
+> 注：本记录关于 17 模块、医技／药房 Outbox 归属、`clinical_request_context` 归属与外键基线的表述，已由[仿真解耦与外键白名单 54](2026-12-08-simulation-decoupling-clock-endpoint-and-fk-ratchet-54.md)（14 类医技处理器归 `diagnostics`、`pharmacy.ready` 归 `pharmacy`、`clinical_request_context` 入 `kernel`、外键降至 54 条）、[可选插件迁出](2026-12-08-optional-plugins-extraction-and-preset-defaults.md)（20 模块含 8 插件）与[预设启动矩阵与放开真实世界启动](2026-12-09-preset-boot-matrix-fhir-slice-pruning-and-live-boot.md)演进更新；全量自装配、`composition/` 与 `DomainEventBus` 退役、切片重载及跨世界导入白名单归零继续有效。
 
 在完成 `clinical-evidence` 拆出与 L0 三阶段装配原语后，服务端运行装配仍残留五项阻塞纵向切片独立启动的结构性耦合：
 
@@ -16,7 +16,7 @@ Status: implemented
 
 ## Decision
 
-部分取代[模块化单体垂直边界、单库表所有权与双轨包加载装配架构](2026-12-01-modular-monolith-boundaries-and-package-loading.md)、[模块目录单一真相源、幽灵依赖清理与跨模块／跨世界棘轮门禁](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)、[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)及[ModuleHost 三阶段装配、延迟可选端口代理、世界校验与路由禁用守卫迁入](2026-12-08-module-host-three-phase-assembly.md)中关于 `DomainEventBus`、仅 `voice`/`drg-cn` 自装配、宽 `requires` 基线与 4 条跨世界导入白名单的表述（同时承接[拆出 L2 `clinical-evidence` 模块、提示卡并入 `cds`、平台路由迁出 `/api/sim/v1` 与 26 个过渡例外清零](2026-12-08-clinical-evidence-extraction-and-zero-transition-exceptions.md)的 17 模块拓扑），完成全量模块自装配、组合层退役、切片重载与操作面收缩：
+落地全量模块自装配，退役 `composition/` 与 `DomainEventBus`，提供切片重载：
 
 1. **全量 17 模块三阶段自装配与 `apps/server/src/composition/` 退役**：
    - 全部 17 个服务端模块均在各自 `modules/<id>/module.ts` 的 `register(ctx)` 内构造服务并注册端口（`PortRegistry.register<T>` 经 `NoInfer<T>` 在编译期阻断不完整端口实现），在 `link(ctx)` 内经消费方定义端口与延迟可选端口代理完成跨模块接线，在 `start(ctx)` 内启动模块级任务。
@@ -33,6 +33,8 @@ Status: implemented
    - 删除零订阅进程内事件总线 `apps/server/src/kernel/event-bus.ts` 并清理全仓死引用，跨模块解耦统一收口于同步端口、内核 `InTransactionHookRegistry` 与持久化 Outbox。
    - [outbox-dispatcher.ts](../../../../apps/server/src/kernel/outbox-dispatcher.ts) 为每类已登记 Outbox 事件强制声明缺消费方策略（`'route-to-external-port'` 转发外部注入处理器或无处理器时转确认忽略，`'ack-and-audit-ignored'` 直接完成并写入审计链），确保下游模块关闭时零事件积压、零重试死循环且 `audit_head` 哈希链连续完整。
    - [his-operations.ts](../../../../packages/contracts/src/his-operations.ts) 为每项 HIS 操作声明归属模块 `ownerModule` 并提供 `listActiveHisOperations` / `isHisOperationEnabled`；禁用模块的操作从 [GET /api/his/v1/operations](../../../../apps/server/src/http/his-operations-handler.ts)、`/api/agents/capabilities` 与 [agent-his-tools.ts](../../../../apps/server/src/modules/agent-runtime/application/agent-his-tools.ts) 助手工具投影同步隐藏，直接 HTTP 调用对应路由由 `ModuleHost` 确定性返回 `503 MODULE_DISABLED`。
+
+部分取代关系：部分取代[模块化单体与包加载架构](2026-12-01-modular-monolith-boundaries-and-package-loading.md)、[模块目录单一真相源](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)、[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)与[ModuleHost 三阶段装配](2026-12-08-module-host-three-phase-assembly.md)关于 `DomainEventBus`、试点自装配、宽 `requires` 与 4 条跨世界白名单的表述；承接[拆出 L2 `clinical-evidence`](2026-12-08-clinical-evidence-extraction-and-zero-transition-exceptions.md)，落实[可组合纵向切片](../../proposed/architecture/2026-12-06-composable-vertical-slices-and-three-tier-oss-boundary.md)的自装配、切片重载与操作面收缩条款。
 
 ## Alternatives considered
 

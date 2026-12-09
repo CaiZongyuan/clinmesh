@@ -24,7 +24,7 @@ FHIR API 基路径固定为部署 origin 下的 `/fhir/R5`。`CapabilityStatemen
 
 资源能力注册表中的每种资源只声明 `read`、`vread`、`history-instance` 和 `search-type`。全院装配（`full-hospital`）注册并开放全部 27 类资源：`Patient`、`AllergyIntolerance`、`Organization`、`Location`、`Practitioner`、`PractitionerRole`、`Encounter`、`Task`、`Account`、`ChargeItem`、`Observation`、`ServiceRequest`、`Specimen`、`DiagnosticReport`、`DocumentReference`、`Condition`、`Medication`、`MedicationRequest`、`MedicationDispense`、`MedicationAdministration`、`Procedure`、`Composition`、`Bundle`、`Provenance`、`InventoryItem`、`AuditEvent` 和 `ImagingStudy`。逐资源 SearchParameter 白名单见[FHIR Search 最小实现](fhir-and-commands.md#55-fhir-search-最小实现)；所有资源共享 `_count`、`_cursor` 和 `_total=none|accurate`。
 
-关闭可选插件 `fhir-interop` 时，所有 `/fhir/R5/*` 端点统一返回 `503 MODULE_DISABLED`。启用 `fhir-interop` 时，对外可读资源、`CapabilityStatement` 与各资源 `searchParam`（含引用参数的 `target` 白名单）按当前装配切片严格裁剪，关闭模块或未授权切片的资源一律以 `400 OperationOutcome`（`code: 'not-supported'`）拒绝：`full-hospital` 保留全部 27 类资源；`specialist-lite` 切片下 `Task` 与 `Account` 仅作内部存储，绝不进入对外白名单，其中 **P-01**（诊前与诊中协作）仅开放 `Patient`、`Practitioner`、`PractitionerRole`、`Organization`、`Encounter`、`Condition`、`AllergyIntolerance`、`Observation`、`DocumentReference` 与已签署 `Composition`（未签署草稿不得暴露），**P-02**（检查结果闭环）仅开放 `Patient`、`Practitioner`、`ServiceRequest`、`DiagnosticReport`、`Observation`、`DocumentReference`（同步裁剪未开放的 `encounter` 搜索参数），**P-03**（智能随访）未启用 `outpatient` 时沿用 P-02、启用 `outpatient` 时并入 P-01 资源；`Provenance.target` 等多目标引用参数同步裁剪至当前已开放资源集合。
+关闭可选插件 `fhir-interop` 时，所有 `/fhir/R5/*` 端点统一返回 `503 MODULE_DISABLED`。启用 `fhir-interop` 时，对外可读资源、`CapabilityStatement` 与各资源 `searchParam`（含引用参数的 `target` 白名单）按当前装配切片严格裁剪，关闭模块或未授权切片的资源一律以 `400 OperationOutcome`（`code: 'not-supported'`）拒绝：`full-hospital` 保留全部 **27** 类资源；`specialist-lite` 切片下 `Task` 与 `Account` 仅作内部存储，绝不进入对外白名单，其中 **P-01**（诊前与诊中协作）仅开放 **10** 类资源（`Patient`、`Practitioner`、`PractitionerRole`、`Organization`、`Encounter`、`Condition`、`AllergyIntolerance`、`Observation`、`DocumentReference` 与仅已签署状态 `final`/`amended` 的 `Composition`，未签署草稿不得暴露），**P-02**（检查结果闭环）仅开放 **6** 类资源（`Patient`、`Practitioner`、`ServiceRequest`、`DiagnosticReport`、`Observation`、`DocumentReference`，同步裁剪未开放的 `encounter` 搜索参数），**P-03**（智能随访）未启用 `outpatient` 时沿用 P-02（**6** 类）、启用 `outpatient` 时并入 P-01 资源（**12** 类，`P-01 ∪ P-02`）；`Provenance.target` 等多目标引用参数同步裁剪至当前已开放资源集合。应用层持久化写入经 `FhirRepository.forModule()` 与 `fhir_resource.source_module` 列执行跨模块写守卫（零 SQLite 触发器），跨模块覆写或伪造属主统一拒绝并返回 `403 CROSS_MODULE_WRITE_FORBIDDEN`。
 
 首期不声明也不实现 FHIR `POST`、通用 `PUT`、`PATCH`、`DELETE`、自定义 FHIR Operation、conditional create/update、`HEAD`、`_format`、`Prefer: return=`、system history、Bulk Data export、GraphQL、transaction Bundle、任意条件 delete、`_include:iterate`、无限 chained search 或 XML。`CapabilityStatement` 从资源能力注册表与当前装配切片动态生成，尚未实现或当前切片未开放的资源、profile、terminology、custom operation 或 reference target 约束不进入 metadata。
 
@@ -80,6 +80,7 @@ FHIR API 基路径固定为部署 origin 下的 `/fhir/R5`。`CapabilityStatemen
 - 目录查询与 FHIR 绑定使用稳定的 `system + version + code + display`，外部编码映射键必须包含 `system + version + code` 三元组，禁止以显示文本 fallback 或跨 system 碰撞相同 code。
 - 诊断、处方、医嘱和申请在创建时保存所选 coding/display 快照，切换全局 Reference Release 不改写既有病历；Synthea R4 来源 coding 仅用于展示 Visible Source History 和解析同编码隐藏 Observation，不建设到本院疾病或药品目录的通用映射。
 - 数值单位转换由审核映射显式保存源 UCUM code、目标 UCUM code 与换算因子，禁止只替换单位标签而不转换数值；院内码、国家码、医保码仅在表达同一语义概念时才并列于同一 `CodeableConcept.coding`。
+- 院内本地编码映射通过 `hospital-catalog` 独占表 `hospital_concept_mapping` 与 5 项目录操作治理（`catalog.concept-mappings.{list,propose,approve,reject,deprecate}`）：人类与智能体均可通过 `mode: 'propose'` 批量提议映射（含外部同步 `external-sync`），审核通过、驳回（终态 `rejected`）与作废（终态 `deprecated`）仅允许人类管理员执行且由网关与数据库约束双重禁止自审（`reviewer_actor_id != proposed_by_actor_id`）；仅 `review_status = 'approved'`、`relation = 'exact'` 且生效日期不晚于判断日期（支持按 `approved_at` / `deprecated_at` 历史回看）的映射参与事实总账规范化、专病评分、红线拦截与住院诊断编码放行（已解除住院诊断编码前缀硬锁），详见[propose 模式与院内术语映射工作流决策](../decisions/implemented/architecture/2026-12-08-propose-mode-and-hospital-concept-mapping-workflow.md)。
 - 当前不发布 `CodeSystem`、`ValueSet`、`ConceptMap` 或 `$validate-code`／`$expand`／`$lookup`／`$translate` terminology operation；仓库只提交合法的最小演示子集或合成术语。
 
 <a id="55-fhir-search-最小实现"></a>
@@ -102,7 +103,7 @@ reference 参数只索引本地相对引用，写入时按注册表校验引用�
 
 ### 版本与并发
 
-每个 FHIR 资源维护单调递增整数字符串 `meta.versionId`（非业务修订号）、真实提交时间 `meta.lastUpdated` 以及来自虚拟时钟的业务时间字段；内容未变化时不创建新版本。`read` 与 `vread` 返回 `ETag: W/"{versionId}"`（不返回 `Last-Modified`）；对任意资源的 generic `PUT` 返回 `405 OperationOutcome` 并提示使用业务 Command，不提供 FHIR `POST`、`PATCH`、`DELETE`、`If-Match` 写语义、tombstone 或 expunge。
+每个 FHIR 资源维护单调递增整数字符串 `meta.versionId`（非业务修订号）、真实提交时间 `meta.lastUpdated` 以及来自内核 `BusinessClock`（`sandbox` 为虚拟时钟、`live` 为墙钟）的业务时间字段；内容未变化时不创建新版本。`read` 与 `vread` 返回 `ETag: W/"{versionId}"`（不返回 `Last-Modified`）；对任意资源的 generic `PUT` 返回 `405 OperationOutcome` 并提示使用业务 Command，不提供 FHIR `POST`、`PATCH`、`DELETE`、`If-Match` 写语义、tombstone 或 expunge。
 
 ## 接口设计
 
@@ -110,19 +111,20 @@ reference 参数只索引本地相对引用，写入时按注册表校验引用�
 
 | 路径 | 职责与边界 |
 | --- | --- |
-| `/fhir/R5/*` | 只读 FHIR R5 互操作面（`Command-owned FHIR native`、`Read-only projection` 与不可变已签文书均拒绝 HTTP FHIR 直接写入，`Hidden` 仿真资产与内部回执不暴露） |
-| `/api/his/v1/*` | 非 FHIR 领域查询与显式业务 Command |
-| `/api/sim/v1/*` | 合成患者生成、专病病例包与 PCI 准备、Persona 管理、虚拟时钟推进与管理员 reset/replay |
-| `/api/auth/*` | Web 登录、注销、会话和岗位上下文切换 |
-| `/api/agents/*` | 内置 `pi-durable` 双智能体会话、SSE 快照流、黑名单默认放行能力清单、审批门禁、UI 桥接回传、Context Inspector、Provider 探测与临床记忆 |
-| `/api/voice/*` | 阿里云百炼 Paraformer 实时 STT（`WS /api/voice/stt`）、Sambert TTS（`POST /api/voice/tts`）与语音配置查询 |
-| `/api/agent/v1/clients*`、`/api/agent/v1/grants*`、`/api/agent/v1/context` | 管理员管理 Agent Client/Grant，以及任务 Agent CLI 读取受信 context |
+| `/fhir/R5/*` | 只读 FHIR R5 互操作面（可选插件 `fhir-interop`，按装配切片裁剪资源与搜索目标；`Command-owned FHIR native`、`Read-only projection` 与不可变已签文书均拒绝 HTTP FHIR 直接写入，`Hidden` 仿真资产与内部回执不暴露） |
+| `/api/his/v1/*` | 非 FHIR 领域查询、非生效 `propose` 提案与显式业务 Command（含 `/api/his/v1/workspace/clock` 统一业务时钟、`/api/his/v1/reference-data/*` 参考数据、`/api/his/v1/catalogs/concept-mappings*`、`/api/his/v1/evidence/*`、`/api/his/v1/local-ingestion/*`、`/api/his/v1/admin/{deployment-policy,integration-assessment}`、`/api/his/v1/inbound/*`、`/api/his/v1/identity/staff-accounts` 与 `/api/his/v1/launch/context-exchange` 诊间拉起） |
+| `/api/sim/v1/*` | 合成患者生成、专病病例包与 PCI 准备、Persona 管理、虚拟时钟推进、管理员 reset/replay 与仅 `sandbox` 挂载的影像／病理素材预览 |
+| `/api/data/v1/*`、`/api/assembly/v1/*`、`/api/settings/v1/credentials/*` | 统一数据目录与 Pack 生命周期、可选 `remote-distribution`（`/api/data/v1/remotes*`）与 `lakehouse`（`/api/data/v1/lakehouse/*`）、Runtime Assembly Profile v2、全员只读能力矩阵（`/api/assembly/v1/capabilities`）及服务端加密凭据管理 |
+| `/api/auth/*` | Web 登录、注销、会话、岗位上下文切换与职工一次性激活（`/api/auth/staff-activation/complete`） |
+| `/api/agents/*`、`/api/open-artifact/*` | 内置 `pi-durable` 双智能体会话、SSE 快照流、按切片收缩的能力清单、审批门禁、UI 桥接回传、Context Inspector、Provider 探测、临床记忆与可选插件 `collaboration-canvas` 代理 |
+| `/api/voice/*` | 可选插件 `voice` 提供的阿里云百炼 Paraformer 实时 STT（`WS /api/voice/stt`）、Sambert TTS（`POST /api/voice/tts`）与语音配置查询 |
+| `/api/agent/v1/clients*`、`/api/agent/v1/grants*`、`/api/agent/v1/context` | 管理员管理 Agent Client/Grant（受 `external-agent-grants` 部署策略约束），以及任务 Agent CLI 读取受信 context |
 
 当前路由表不发布通用 `/api/tools/v1`、`/mcp`、SMART discovery、Agent OAuth 或自定义 FHIR `$operation`；未来若为单一 FHIR 资源定义 `OperationDefinition`，必须仅限 `POST`、明确 `system/type/instance` 层级与 `Parameters` 输入输出并立即转换为强类型 Command，跨多账户、多费用、医保与收款的结算继续保留在 HIS Command API。
 
 ### HIS Command API
 
-全部可执行 HIS 与仿真操作的 canonical operation ID、HTTP 方法与路径、`cliPath`、输入／输出 Zod schema、适用世界（`worlds`）、允许主体身份（`identities`）、岗位 allowlist、风险分级及幂等／expectedVersion 合同，均由 [`packages/contracts/src/his-operations.ts`](../../packages/contracts/src/his-operations.ts) 的 `hisOperationCatalog` 与 `excludedHisRoutes` 唯一权威拥有，并由路由覆盖与跨包世界一致性测试校验。
+全部可执行 HIS 与仿真操作的 canonical operation ID、归属模块 `ownerModule`、版本、`cliPath`、`query` / `draft` / `preview` / `propose` / `command` 模式、HTTP 方法与路径、输入／输出 Zod schema、适用世界（`worlds`）、允许主体身份（`identities`）、岗位 allowlist、风险分级及幂等／expectedVersion 合同，均由 [`packages/contracts/src/his-operations.ts`](../../packages/contracts/src/his-operations.ts) 的 `hisOperationCatalog` 与 `excludedHisRoutes` 唯一权威拥有，并由路由覆盖与跨包世界一致性测试校验。其中 `mode: 'propose'`（`risk: 'write'`、`identities: ['agent', 'human']`、`worlds: ['sandbox', 'live']`、`idempotency: 'required'`）经 `CommandExecutor` 仅创建待人工审核的待审项而不改动已生效业务状态；`GET /api/his/v1/operations` 依据 `listActiveHisOperations` 按当前启用模块与 `worldMode` 实时收缩暴露操作集。
 
 普通挂号、合成病例开始（`GET /api/his/v1/registration/synthetic-cases` 仅允许挂号员分页读取同 Workspace `brief-ready` 且未开始病例的安全人口学与版本投影，不含 `Case Truth` 或来源历史）及 Epoch 重放共用门诊发号边界，发行状态、Registration、`Encounter.identifier` 与回执原子提交；异常返回 `REGISTRATION_NUMBER_*` 并保留原意图，持久性见[存储与事务](storage.md#94-标识符)。
 

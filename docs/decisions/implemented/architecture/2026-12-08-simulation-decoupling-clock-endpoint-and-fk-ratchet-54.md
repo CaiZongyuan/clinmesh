@@ -13,7 +13,7 @@ Status: implemented
 
 ## Decision
 
-承接并部分更新[模块目录单一真相源、幽灵依赖清理与跨模块／跨世界棘轮门禁](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)、[内核 Business Clock、`scenario_epoch_state` 归属迁入与到期扫描器协议](2026-12-08-kernel-business-clock-and-due-scanner.md)与[全量 17 模块自装配、组合层与零订阅事件总线退役、切片重载与操作面收缩](2026-12-08-full-module-self-assembly-and-slice-runtime.md)中的跨模块外键基线（57 → 54）与 Outbox 处理器归属，完成仿真解耦：
+医技药房处理器归位，迁出时钟与参考接口，外键白名单降至 54 条：
 
 1. **医技与药房后台处理器归位**：
    - [diagnostics-outbox-handlers.ts](../../../../apps/server/src/modules/diagnostics/application/diagnostics-outbox-handlers.ts) 由 [diagnostics/module.ts](../../../../apps/server/src/modules/diagnostics/module.ts) 在 `link()` 阶段以 `ownerModuleId: 'diagnostics'` 自主注册全部 14 类医技后台处理器（`inpatient.angiography.report`、`lis.process-order` 及检验／功能检查／放射／病理的 `accept`／`start`／`report`）；[pharmacy/module.ts](../../../../apps/server/src/modules/pharmacy/module.ts) 自主注册 `pharmacy.ready`（`ownerModuleId: 'pharmacy'`）；删除原 `case-simulation/application/simulation-outbox-handlers.ts`，`case-simulation` 的 `outboxHandlerCount` 归零。
@@ -26,6 +26,8 @@ Status: implemented
    - 新增表重建迁移 [0137_drop-scenario-epoch-state-definition-fk.sql](../../../../apps/server/drizzle/0137_drop-scenario-epoch-state-definition-fk.sql) 去除 `scenario_epoch_state -> scenario_definition` 外键约束（保留 `scenario_id TEXT NOT NULL`），并在 [database.ts](../../../../apps/server/src/infrastructure/sqlite/database.ts) 登记入 `rebuildReferences` 重建暂停外键检查清单，确保新建库、旧库升级与备份恢复三条路径的 `canonicalStateHash` 确定一致。
    - 删除 [business-clock.ts](../../../../apps/server/src/kernel/business-clock.ts) 中 `SqliteEpochClockStateStore.seedEpochState` 临时写入 `scenario_definition` 的代码；无 `case-simulation` 的切片通过 [hospital-catalog/module.ts](../../../../apps/server/src/modules/hospital-catalog/module.ts) 的 `slice-bootstrap` 独立启动并在零 `scenario_definition` 行下正常提供业务时钟。
    - 在 [table-ownership.ts](../../../../apps/server/src/kernel/table-ownership.ts) 将 `clinical_request_context` 归属迁入 `kernel` 并由 [clinical-request-context.ts](../../../../apps/server/src/kernel/clinical-request-context.ts) 统一收口其 SQL 读写（保留其指向 `outpatient_case` 与 `inpatient_admission` 的 2 条外键作为显式白名单例外）；[verify-package-boundaries.ts](../../../../scripts/verify/verify-package-boundaries.ts) 的 `LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST` 由 57 条收紧至 **54 条**（去掉场景定义外键 -1，去掉 `billing`／`cds` 指向 `clinical_request_context` 的 2 条外键 -2）。
+
+部分取代关系：部分更新[模块化单体与包加载架构](2026-12-01-modular-monolith-boundaries-and-package-loading.md)、[模块目录单一真相源](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)、[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)、[内核 Business Clock](2026-12-08-kernel-business-clock-and-due-scanner.md)、[系统主体原语与报告更正](2026-12-08-system-principals-and-admin-report-correction.md)与[全量模块自装配](2026-12-08-full-module-self-assembly-and-slice-runtime.md)中的 54 条外键基线、表归属与 Outbox 处理器归属，落实[可组合纵向切片](../../proposed/architecture/2026-12-06-composable-vertical-slices-and-three-tier-oss-boundary.md)的仿真解耦条款。
 
 ## Alternatives considered
 

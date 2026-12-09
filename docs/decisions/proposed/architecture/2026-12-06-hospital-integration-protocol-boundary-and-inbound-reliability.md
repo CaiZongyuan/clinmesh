@@ -11,7 +11,7 @@ Status: proposed
 3. **院内协议多样**：医院现网普遍使用 HL7 v2（MLLP）、SOAP、HL7 v3 与 CDA。把这些协议的解析与转换放进核心，会显著扩大核心的代码面与攻击面。
 4. **入站数据流缺少统一的可靠性契约**：报告、就诊、申请单等外部数据会重复投递、乱序到达、中途修订或撤回，也可能丢失通知。各端口若各自定义重试与修订语义，行为将不一致，检查结果闭环也无法判断是否漏收。
 
-对标依据见[临床互操作与医院集成对标](../../../research/2026-12-06-clinical-interoperability-and-hospital-integration.md)与[FHIR 平台与开源 HIS 对标](../../../research/2026-12-06-fhir-platforms-and-open-source-his-benchmark.md)。其中 11 个窄端口的类型化契约、内置 `internal`／`unconnected` 提供方、可编程参考适配器及协议解析依赖禁入核心的静态门禁已落地，见[11 个院内集成窄端口类型化契约、内置提供方、参考适配器与协议边界门禁](../../implemented/architecture/2026-12-08-eleven-narrow-ports-contracts-and-protocol-boundary-gate.md)；内核入站游标／死信、外部报告入账与诊间拉起票据仍待后续切片落地。
+对标依据见[临床互操作与医院集成对标](../../../research/2026-12-06-clinical-interoperability-and-hospital-integration.md)与[FHIR 平台与开源 HIS 对标](../../../research/2026-12-06-fhir-platforms-and-open-source-his-benchmark.md)。本提案的 W2 核心契约与运行底座均已落地并归档为已实现决策：11 个窄端口契约、内置提供方、可编程参考适配器与协议解析依赖禁入核心的静态门禁见[11 个院内集成窄端口契约与协议边界门禁](../../implemented/architecture/2026-12-08-eleven-narrow-ports-contracts-and-protocol-boundary-gate.md)；内核入站游标、缺口补拉、单条死信隔离、30 天二进制原文清扫与 `actor-system-background` 见[内核入站可靠性管线与后台系统主体](../../implemented/architecture/2026-12-08-kernel-inbound-reliability-and-background-principal.md)；外部报告不可覆盖线性修订链与撤回见[外部报告线性修订链与跨期病灶定锚](../../implemented/architecture/2026-12-08-external-report-ingestion-and-finding-link.md)；非对称诊间拉起票据、防重放与显式降级见[诊间拉起非对称验签、防重放与按岗位分流](../../implemented/architecture/2026-12-08-clinician-sso-launch-and-asymmetric-ticket-verification.md)；机器可读接入评估清单与只读探测见[院内接入评估清单、只读接口探测与共享 IP SSRF 守卫](../../implemented/architecture/2026-12-08-integration-assessment-checklist-and-readonly-prober.md)。本提案整体保持 `proposed` 状态，剩余待后续阶段交付部分包括 L2 内部可选 SMART App Launch / CDS Hooks 协议适配器及检查结果闭环重开联动。
 
 ## Proposal
 
