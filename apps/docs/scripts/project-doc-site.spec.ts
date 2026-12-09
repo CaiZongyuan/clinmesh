@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -51,6 +51,91 @@ describe('project-doc-site deterministic projection & allowlist', () => {
     expect(rewritten).toContain('](../architecture/overview.md#按任务查找合同)')
     expect(rewritten).toContain('](https://github.com/CaiZongyuan/clinmesh/blob/deadbeef1234/docs/memory/memory.md)')
     expect(rewritten).toContain('](https://github.com/CaiZongyuan/clinmesh/blob/deadbeef1234/packages/contracts/src/his-operations.ts#L10)')
+  })
+
+  it('rejects links targeting docs/decisions/proposed/, docs/decisions/rejected/, and other forbidden private paths', () => {
+    const tempRepo = mkdtempSync(join(tmpdir(), 'clinmesh-project-links-'))
+    try {
+      mkdirSync(join(tempRepo, 'docs/architecture'), { recursive: true })
+      mkdirSync(join(tempRepo, 'docs/decisions/proposed/architecture'), { recursive: true })
+      mkdirSync(join(tempRepo, 'docs/decisions/rejected/architecture'), { recursive: true })
+      mkdirSync(join(tempRepo, 'docs/postmortem'), { recursive: true })
+      mkdirSync(join(tempRepo, '.prototypes'), { recursive: true })
+
+      writeFileSync(join(tempRepo, 'docs/architecture/public.md'), '# Public\n', 'utf8')
+      writeFileSync(
+        join(tempRepo, 'docs/decisions/proposed/architecture/2026-12-09-secret-proposal.md'),
+        '# Proposed\n',
+        'utf8',
+      )
+      writeFileSync(
+        join(tempRepo, 'docs/decisions/rejected/architecture/2026-12-09-rejected-idea.md'),
+        '# Rejected\n',
+        'utf8',
+      )
+      writeFileSync(join(tempRepo, 'docs/postmortem/2026-12-09-incident.md'), '# Postmortem\n', 'utf8')
+      writeFileSync(join(tempRepo, '.prototypes/draft.html'), '<html />\n', 'utf8')
+
+      const baseOptions = {
+        sourcePath: 'docs/architecture/public.md',
+        route: 'architecture/public.md',
+        pages: [
+          {
+            source: 'docs/architecture/public.md',
+            route: 'architecture/public.md',
+            title: 'Public',
+            nav: 'architecture' as const,
+            group: 'Test',
+            order: 1,
+          },
+        ],
+        rootDir: tempRepo,
+        repositoryRef: 'deadbeef1234',
+        repositoryUrl: 'https://github.com/CaiZongyuan/clinmesh',
+      }
+
+      const forbiddenSamples = [
+        '参见 [未落地提案](../decisions/proposed/architecture/2026-12-09-secret-proposal.md)。',
+        '参见 [带行号提案](../decisions/proposed/architecture/2026-12-09-secret-proposal.md:12)。',
+        '参见 [已否决方案](../decisions/rejected/architecture/2026-12-09-rejected-idea.md)。',
+        '参见 [不存在的否决路径](../decisions/rejected/architecture/2026-12-09-missing.md)。',
+        '参见 [编码绕过](../decisions/%70roposed/architecture/2026-12-09-secret-proposal.md)。',
+        '[ref-proposal]\n\n[ref-proposal]: ../decisions/proposed/architecture/2026-12-09-secret-proposal.md',
+        '参见 [外链提案](https://github.com/CaiZongyuan/clinmesh/blob/main/docs/decisions/proposed/architecture/2026-12-09-secret-proposal.md)。',
+        '参见 [站内否决](/architecture/decisions/rejected/2026-12-09-rejected-idea)。',
+        '参见 [内部复盘](../postmortem/2026-12-09-incident.md)。',
+        '参见 [临时原型](../../.prototypes/draft.html)。',
+      ]
+
+      for (const sample of forbiddenSamples) {
+        expect(() => rewriteMarkdownLinks(sample, baseOptions), `Expected rejection for: ${sample}`).toThrow(
+          /forbidden non-public target/,
+        )
+      }
+
+      // Plain prose or inline code mentioning forbidden directories must remain allowed
+      const safeProse = '公开门户严禁投影 `docs/decisions/proposed/` 与 `docs/decisions/rejected/` 目录。'
+      expect(rewriteMarkdownLinks(safeProse, baseOptions)).toBe(safeProse)
+    } finally {
+      rmSync(tempRepo, { recursive: true, force: true })
+    }
+  })
+
+  it('projects every PUBLIC_DOC_PAGES source cleanly with zero proposed/ or rejected/ links', () => {
+    for (const page of PUBLIC_DOC_PAGES) {
+      const raw = readFileSync(resolve(repoRoot, page.source), 'utf8').replace(/\r\n/g, '\n')
+      const rewritten = rewriteMarkdownLinks(raw, {
+        sourcePath: page.source,
+        route: page.route,
+        pages: PUBLIC_DOC_PAGES,
+        rootDir: repoRoot,
+        repositoryRef: 'deadbeef1234',
+        repositoryUrl: 'https://github.com/CaiZongyuan/clinmesh',
+        placeImage: () => './assets/stub.png',
+      })
+      expect(rewritten, `${page.source} leaked proposed/ link`).not.toMatch(/\]\([^)]*decisions\/proposed\//i)
+      expect(rewritten, `${page.source} leaked rejected/ link`).not.toMatch(/\]\([^)]*decisions\/rejected\//i)
+    }
   })
 
   it('escapes bare MDX-breaking angle brackets and braces outside code fences while keeping HTML anchors and inline code', () => {
