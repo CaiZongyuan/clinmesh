@@ -130,8 +130,10 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(278)
+    expect(operations).toHaveLength(280)
     expect(canonicalRoutes).toEqual(expect.arrayContaining([
+      'GET /api/his/v1/admin/model-usage/feature-quotas',
+      'PUT /api/his/v1/admin/model-usage/feature-quotas/:feature',
       'GET /api/his/v1/identity/staff-accounts',
       'POST /api/his/v1/identity/staff-accounts',
       'GET /api/his/v1/care-team/assignments',

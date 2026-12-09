@@ -224,6 +224,10 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     ] as const
     const humanOnlyBlacklistedWriteIds = [
       'admin.integration-assessment.confirm',
+      'admin.model-usage.feature-quotas.update',
+    ] as const
+    const humanOnlyBlacklistedReadIds = [
+      'admin.model-usage.feature-quotas.read',
     ] as const
     const humanOrSystemNoAgentGrantWriteIds = [
       'evidence.external-report.ingest',
@@ -232,6 +236,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     const allHumanOnlyBlacklistedIds = [
       ...humanOnlyBlacklistedHighRiskIds,
       ...humanOnlyBlacklistedWriteIds,
+      ...humanOnlyBlacklistedReadIds,
       ...humanOrSystemNoAgentGrantWriteIds,
     ] as const
     expect([...HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS].toSorted()).toEqual(
@@ -268,6 +273,15 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     for (const id of humanOnlyBlacklistedWriteIds) {
       const op = getHisOperation(id)
       expect(op.risk, id).toBe('write')
+      expect(op.identities, id).toEqual(['human'])
+      expect(isHardBlacklistedHisOperation(op), id).toBe(true)
+      expect(classifyHisOperationPermission(op), id).toBe('deny')
+      expect(adminManifestOpIds.has(id), `${id} must not be exposed in administrator assistant manifest`).toBe(false)
+      expect(doctorManifestOpIds.has(id), `${id} must not be exposed in doctor assistant manifest`).toBe(false)
+    }
+    for (const id of humanOnlyBlacklistedReadIds) {
+      const op = getHisOperation(id)
+      expect(op.risk, id).toBe('read')
       expect(op.identities, id).toEqual(['human'])
       expect(isHardBlacklistedHisOperation(op), id).toBe(true)
       expect(classifyHisOperationPermission(op), id).toBe('deny')

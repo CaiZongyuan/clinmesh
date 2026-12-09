@@ -221,7 +221,21 @@ describe('explicit synthetic payment cutover', () => {
               delegated_session_id: null,
               delegating_actor_id: null,
             }))
-          : original,
+          : table === 'model_usage_control'
+            ? rowList.parse(original).map((row) => {
+                const scopeId = z.string().parse(row.scope_id)
+                const isDeployment = scopeId === 'deployment'
+                return {
+                  ...row,
+                  scope_kind: isDeployment ? 'deployment' : 'workspace',
+                  workspace_id: isDeployment ? null : scopeId.slice('workspace:'.length),
+                  feature: null,
+                  priority: null,
+                  concurrency_limit: null,
+                  background_share_percent: 50,
+                }
+              })
+            : original,
       )
     }
     const readyCase = db.driver.prepare('SELECT * FROM synthetic_case_instance WHERE case_id=?').get(source.case.caseId) as Record<string, unknown>

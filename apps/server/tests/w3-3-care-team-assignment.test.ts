@@ -594,7 +594,7 @@ describe('W3-3 care_team_assignment 迁移、约束与三路径确定性哈希',
     // 正式升级并验证全部 10 条回填记录
     const upgradeResult = applyMigrations(legacyDb)
     expect(upgradeResult).toEqual({
-      applied: [TARGET_MIGRATION],
+      applied: [TARGET_MIGRATION, '0149_model-usage-feature-quotas.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDb.diagnostics().integrity).toBe('ok')

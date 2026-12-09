@@ -61,7 +61,7 @@ it.each(['MODEL_TOKEN_LIMIT', 'MODEL_CNY_LIMIT', 'MODEL_METERING_UNAVAILABLE'] a
   const future = '9999-12-31T23:59:59.999Z'
   database.driver.prepare('INSERT INTO outbox_event VALUES (?, ?, ?, ?, ?)').run('workspace', 'epoch', 'event', 'failed', future)
   expect(recovery.defer({ workspaceId: 'workspace', epoch: 'epoch', eventId: 'event', attempt: 1,
-    correlationId: 'synthetic', scenarioRunId: 'synthetic', payload: {} }, new ModelUsageControlError(reason, 'workspace', null, null, null, state)))
+    correlationId: 'synthetic', scenarioRunId: 'synthetic', payload: {} }, new ModelUsageControlError(reason, 'workspace', { recoveryState: state })))
     .toEqual({ status: 'model-blocked' })
   recovery.wake()
   recovery.wake()
@@ -86,7 +86,7 @@ it('keeps an unreadable quota wait deferred without stopping another workspace, 
     database.driver.prepare('INSERT INTO outbox_event VALUES (?, ?, ?, ?, ?)').run(workspaceId, 'epoch', 'event', 'failed', future)
     recovery.defer({ workspaceId, epoch: 'epoch', eventId: 'event', attempt: 1,
       correlationId: 'synthetic', scenarioRunId: 'synthetic', payload: {} },
-    new ModelUsageControlError('MODEL_TOKEN_LIMIT', 'workspace', null, null, null, 'blocked'))
+    new ModelUsageControlError('MODEL_TOKEN_LIMIT', 'workspace', { recoveryState: 'blocked' }))
   }
   recovery.wake()
   expect(database.driver.prepare('SELECT workspace_id FROM model_task_wait').all()).toEqual([{ workspace_id: 'damaged' }])

@@ -211,3 +211,33 @@ clinmesh command receipt get --operation-id admin.integration-assessment.confirm
 ```
 
 常见拦截与恢复：探测未登记端点返回 `403 PROBE_ENDPOINT_NOT_ALLOWLISTED`；重定向跳出服务端白名单返回 `403 PROBE_REDIRECT_NOT_ALLOWLISTED`；触发云元数据或 DNS 重绑定防线返回 `403 PROBE_SSRF_BLOCKED`；受部署策略关闭外部出口返回 `403 DEPLOYMENT_POLICY_DISABLED`；草稿不存在或修订号冲突返回 `409 INTEGRATION_ASSESSMENT_DRAFT_NOT_FOUND` / `409 INTEGRATION_ASSESSMENT_DRAFT_CONFLICT`；智能体尝试确认返回 `403 OPERATION_IDENTITY_NOT_ALLOWED` / `403 OPERATION_NOT_ALLOWED`。传输结果未知时沿原 `operation-id` 与原 `idempotency-key` 先查询 `command receipt get`。
+
+## 模型用量按功能配额、优先级与并发上限（`admin model-usage feature-quotas`）
+
+管理员人类可通过受控目录操作查询与设置当前工作区全部 26 个模型功能标签的优先级（`interactive` / `background`）、启用开关、请求／Token／人民币金额上限与功能级并发上限（`1..1024`）。新增的 5 个后台功能标签（`previsit_intake`、`followup_agent`、`clinical_digest`、`background_draft`、`external_document_extraction`）默认优先级为 `background`，其余 21 个既有标签默认 `interactive`；未配置的功能视为不限且不自动建行（版本为 `0`），首次配置传 `expectedVersion: 0`，后续修改传当前版本号，冲突返回 `409 EXPECTED_VERSION_CONFLICT`。
+
+- `admin.model-usage.feature-quotas.read`（`mode: 'query'`、`risk: 'read'`、`identities: ['human']`、`roles: ['administrator']`、`worlds: ['sandbox', 'live']`、`GET /api/his/v1/admin/model-usage/feature-quotas`）：查询当前工作区全部功能的优先级、启用状态、上限、并发上限、在途数、已用、预占与剩余。
+- `admin.model-usage.feature-quotas.update`（`mode: 'command'`、`risk: 'write'`、`identities: ['human']`、`roles: ['administrator']`、`worlds: ['sandbox', 'live']`、`PUT /api/his/v1/admin/model-usage/feature-quotas/:feature`）：按预期版本与幂等键设置单个功能的优先级、启用、请求／Token／金额上限与并发上限，写入 `command_receipt` 与 `audit_log`。两个操作均仅允许管理员人类调用，严禁暴露给内置助手或任何外部 Agent Grant（含 `sandbox` 下的 `evaluation` 授权，CLI 预检以退出码 `3`、服务端以 `403 OPERATION_IDENTITY_NOT_ALLOWED` 拒绝）。
+
+```bash
+clinmesh admin model-usage feature-quotas get
+clinmesh admin model-usage feature-quotas update --input @feature-quota-update.json --idempotency-key <key>
+clinmesh command receipt get --operation-id admin.model-usage.feature-quotas.update --idempotency-key <key>
+```
+
+`feature-quota-update.json` 示例：
+
+```json
+{
+  "feature": "clinical_digest",
+  "expectedVersion": 0,
+  "priority": "background",
+  "enabled": true,
+  "requests": 20,
+  "tokens": null,
+  "cny": null,
+  "concurrencyLimit": 2
+}
+```
+
+准入与保护规则：模型调用在同一事务内按部署 → 工作区 → 功能三级预占。功能级在途尝试达到 `concurrencyLimit` 时拒绝并返回 `409 MODEL_CONCURRENCY_LIMIT`（范围 `feature`，维度 `concurrency`）；部署与工作区两级各有后台占比上限 `backgroundSharePercent`（默认 `50`%，工作区级随 `PUT /api/model-usage/control` 一并更新，部署级沿用服务端配置），`routine` 后台调用超过该比例时返回 `409 MODEL_BACKGROUND_SHARE_LIMIT`，`urgent` 后台调用与前台调用仅受完整上限约束。传输结果未知时保留原 `idempotency-key` 先查询 `admin.model-usage.feature-quotas.update` 回执。

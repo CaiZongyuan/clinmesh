@@ -45,7 +45,7 @@ function setup(total = 1, mode: 'normal' | 'empty' | 'error' | 'deny-detail' | '
         writes.push(init)
         if (mode === 'conflict') return Response.json({ error: { code: 'VERSION_CONFLICT', message: 'Synthetic conflict' } }, { status: 409 })
         const { expectedVersion, ...policy } = modelUsageControlUpdateSchema.parse(JSON.parse(String(init.body)))
-        control = { ...control, workspace: { ...control.workspace, ...policy, tokens: policy.tokens ?? null, cny: policy.cny ?? null, version: expectedVersion + 1,
+        control = { ...control, workspace: { ...control.workspace, ...policy, tokens: policy.tokens ?? null, cny: policy.cny ?? null, backgroundSharePercent: policy.backgroundSharePercent ?? control.workspace.backgroundSharePercent, version: expectedVersion + 1,
           remaining: policy.requests }, effective: { enabled: policy.enabled, automaticRetries: false } }
       }
       return Response.json(control)
@@ -364,4 +364,53 @@ it('applies filters to real overview and request queries, paginates, and keeps p
   expect(screen.getByRole('region', { name: '待办与恢复' }).textContent).toContain('2')
   await user.click(screen.getByRole('tab', { name: '计价说明' }))
   expect(screen.getByText(/未知金额不表示免费/)).toBeTruthy()
+})
+
+it('renders feature-scoped rejections, concurrency dimension, and new background feature labels without adding a feature-quota editor', async () => {
+  const controlWithFeatureRejection = {
+    ...usageControl,
+    lastRejection: {
+      code: 'MODEL_CONCURRENCY_LIMIT' as const,
+      scope: 'feature' as const,
+      feature: 'clinical_digest' as const,
+      at: '2026-12-09T09:05:00.000Z',
+      dimension: 'concurrency' as const,
+      remaining: 0,
+      required: 1,
+    },
+  }
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname === '/api/model-usage/overview') {
+      return Response.json({
+        ...usageOverview,
+        features: [
+          { feature: 'previsit_intake', requests: 1, knownTokens: 0, knownInputTokens: 0, knownOutputTokens: 0, unknownInputTokenRequests: 0, unknownOutputTokenRequests: 0 },
+          { feature: 'followup_agent', requests: 1, knownTokens: 0, knownInputTokens: 0, knownOutputTokens: 0, unknownInputTokenRequests: 0, unknownOutputTokenRequests: 0 },
+          { feature: 'clinical_digest', requests: 1, knownTokens: 0, knownInputTokens: 0, knownOutputTokens: 0, unknownInputTokenRequests: 0, unknownOutputTokenRequests: 0 },
+          { feature: 'background_draft', requests: 1, knownTokens: 0, knownInputTokens: 0, knownOutputTokens: 0, unknownInputTokenRequests: 0, unknownOutputTokenRequests: 0 },
+          { feature: 'external_document_extraction', requests: 1, knownTokens: 0, knownInputTokens: 0, knownOutputTokens: 0, unknownInputTokenRequests: 0, unknownOutputTokenRequests: 0 },
+        ],
+      })
+    }
+    if (url.pathname === '/api/model-usage/requests') return Response.json({ items: [], total: 0 })
+    if (url.pathname === '/api/model-usage/retention') {
+      return Response.json({ days: 90, version: 1, compactedRequests: 0, lastCompactedAt: null })
+    }
+    if (url.pathname === '/api/model-usage/control') return Response.json(controlWithFeatureRejection)
+    throw new Error(`Unexpected URL: ${url}`)
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+  const adminSession = { ...usageSession, actor: { ...usageSession.actor, roleCode: 'administrator' as const } }
+  render(<QueryClientProvider client={client}><ModelUsageWorkspace locale="zh-CN" session={adminSession} /></QueryClientProvider>)
+
+  const distribution = await screen.findByRole('table', { name: '功能分布' })
+  for (const label of ['诊前预问诊', '随访智能体', '后台预消化', '后台起草', '外院单据提取']) {
+    expect(within(distribution).getByText(label)).toBeTruthy()
+  }
+
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('tab', { name: '额度与策略' }))
+  expect(await screen.findByText('功能（后台预消化）功能并发调用达到上限')).toBeTruthy()
+  expect(screen.getByText(/剩余并发: 0 · 需要预占: 1/)).toBeTruthy()
 })

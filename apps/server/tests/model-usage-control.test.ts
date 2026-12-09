@@ -257,7 +257,8 @@ it('refuses dispatch when persisted request counters are invalid even with unlim
       fetch: async () => { dispatched++; return Response.json({ choices: [{ message: { content: JSON.stringify(persona) } }] }) } }),
   })
   await control(fixture)
-  fixture.runtime.database.driver.exec("UPDATE model_usage_control SET used = 0.5 WHERE scope_id = 'workspace:workspace-demo'")
+  // STRICT 表在数据库层拦截浮点写入；用超出 JS 安全整数范围的 64 位整数验证账本解析仍 fail-closed。
+  fixture.runtime.database.driver.exec("UPDATE model_usage_control SET used = 9007199254740992 WHERE scope_id = 'workspace:workspace-demo'")
   await expect(startConsultationCase(fixture.runtime)).rejects.toThrow('Persona generation failed')
   expect(dispatched).toBe(0)
   fixture.runtime.database.driver.exec("UPDATE model_usage_control SET used = 0 WHERE scope_id = 'workspace:workspace-demo'")

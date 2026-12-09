@@ -41,18 +41,18 @@ export const usageOverview: ModelUsageOverview = {
 }
 
 export const usageControl: ModelUsageControl = {
-  workspace: { enabled: true, requests: null, automaticRetries: true, version: 1,
+  workspace: { enabled: true, requests: null, automaticRetries: true, backgroundSharePercent: 50, version: 1,
     requestsStartedAt: null, used: 0, reserved: 0, remaining: null,
     tokens: null, tokensStartedAt: null, tokensUsed: 0, tokensReserved: 0, tokensRemaining: null,
     cny: null, cnyStartedAt: null, cnyUsed: 0, cnyReserved: 0, cnyRemaining: null,
     tokensUnknownReservations: 0, cnyUnknownReservations: 0 },
-  deployment: { enabled: true, requests: 10, automaticRetries: false, version: 1,
+  deployment: { enabled: true, requests: 10, automaticRetries: false, backgroundSharePercent: 50, version: 1,
     requestsStartedAt: '2026-10-20T00:00:00.000Z', used: 3, reserved: 1, remaining: 6,
     tokens: 2000, tokensStartedAt: '2026-10-20T00:00:00.000Z', tokensUsed: 120, tokensReserved: 200, tokensRemaining: null,
     cny: 10, cnyStartedAt: '2026-10-20T00:00:00.000Z', cnyUsed: 0.5, cnyReserved: 0.12, cnyRemaining: null,
     tokensUnknownReservations: 1, cnyUnknownReservations: 1 },
   effective: { enabled: true, automaticRetries: false }, waiting: 2, inFlight: 1,
-  lastRejection: { code: 'MODEL_RETRY_DISABLED' as const, scope: 'deployment' as const, at: '2026-10-20T01:02:00.000Z', dimension: null, remaining: null, required: null },
+  lastRejection: { code: 'MODEL_RETRY_DISABLED' as const, scope: 'deployment' as const, feature: null, at: '2026-10-20T01:02:00.000Z', dimension: null, remaining: null, required: null },
 }
 
 export const usagePricing = {

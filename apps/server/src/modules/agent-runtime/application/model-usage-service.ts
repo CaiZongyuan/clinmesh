@@ -23,10 +23,15 @@ import {
   type ModelUsageAttempt,
   type ModelUsageConfiguration,
   type ModelUsageControlUpdate,
+  type ModelUsageFeature,
+  type ModelUsageFeatureQuotaUpdateInput,
+  type ModelUsageFeatureQuotaUpdateResponse,
+  type ModelUsageFeatureQuotasResponse,
   type ModelUsageFilter,
   type ModelUsageOutcome,
   type ModelUsagePolicyConfig,
   type ModelUsageRetentionUpdate,
+  type ModelUsageUrgency,
 } from '@clinmesh/contracts/model-usage'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
@@ -109,6 +114,18 @@ export class ModelUsageService implements ModelUsageMeterPort, ModelUsageRouterP
     return this.#control.update(context, input, key)
   }
 
+  featureQuotas(context: ActorContext): ModelUsageFeatureQuotasResponse {
+    return this.#control.readFeatureQuotas(context)
+  }
+
+  updateFeatureQuota(
+    context: ActorContext,
+    input: ModelUsageFeatureQuotaUpdateInput,
+    key: string,
+  ): ModelUsageFeatureQuotaUpdateResponse {
+    return this.#control.updateFeatureQuota(context, input, key)
+  }
+
   pricing() {
     return this.#pricing
   }
@@ -154,6 +171,8 @@ export class ModelUsageService implements ModelUsageMeterPort, ModelUsageRouterP
     kind: 'initial' | 'format-repair' | 'rate-limit-retry'
     provider: string
     model: string
+    feature?: ModelUsageFeature
+    urgency?: ModelUsageUrgency
     reservationBoundary?: Parameters<ModelUsageRecorder['begin']>[0]['reservationBoundary']
   }): void {
     const priceSnapshot = freezeModelPrice(this.#pricing, input.provider, input.model)
@@ -163,29 +182,49 @@ export class ModelUsageService implements ModelUsageMeterPort, ModelUsageRouterP
     const tokenBound = bounds.inputTokens === null || bounds.outputTokens === null ? null : bounds.inputTokens + bounds.outputTokens
     try {
       if (tokenBound !== null && !Number.isSafeInteger(tokenBound)) {
-        throw new ModelUsageControlError('MODEL_METERING_UNAVAILABLE', 'workspace', 'tokens', null, null, this.recoveryState(input.workspaceId))
+        throw new ModelUsageControlError('MODEL_METERING_UNAVAILABLE', 'workspace', {
+          dimension: 'tokens',
+          recoveryState: this.recoveryState(input.workspaceId),
+          feature: input.feature ?? null,
+        })
       }
-      this.#control.assertAdmissible(input.workspaceId, input.kind, { tokens: tokenBound, cny: reservation.cnyMicro })
+      this.#control.assertAdmissible(
+        input.workspaceId,
+        input.kind,
+        { tokens: tokenBound, cny: reservation.cnyMicro },
+        false,
+        {
+          ...(input.feature === undefined ? {} : { feature: input.feature }),
+          ...(input.urgency === undefined ? {} : { urgency: input.urgency }),
+        },
+      )
     } catch (error) {
-      if (error instanceof ModelUsageControlError) this.#control.reject(input.workspaceId, error)
+      if (error instanceof ModelUsageControlError) {
+        this.#control.reject(input.workspaceId, error, input.feature ?? null)
+      }
       throw error
     }
   }
 
   begin(input: Parameters<ModelUsageRecorder['begin']>[0], reserve?: () => void): string {
     const context = modelUsageContextSchema.parse(input.context)
+    const feature = modelUsageFeatureSchema.parse(input.feature)
     const priceSnapshot = freezeModelPrice(this.#pricing, input.provider, input.model)
     const boundary = input.reservationBoundary === undefined ? null : modelUsageReservationBoundarySchema.parse(input.reservationBoundary)
     const bounds = boundary ?? { inputTokens: null, outputTokens: null }
     const reservation = priceModelReservation(priceSnapshot, bounds)
     const tokenBound = bounds.inputTokens === null || bounds.outputTokens === null ? null : bounds.inputTokens + bounds.outputTokens
     if (tokenBound !== null && !Number.isSafeInteger(tokenBound)) {
-      throw new ModelUsageControlError('MODEL_METERING_UNAVAILABLE', 'workspace', 'tokens', null, null, this.recoveryState(context.workspaceId))
+      throw new ModelUsageControlError('MODEL_METERING_UNAVAILABLE', 'workspace', {
+        dimension: 'tokens',
+        recoveryState: this.recoveryState(context.workspaceId),
+        feature,
+      })
     }
     const record = modelUsageAttemptSchema.parse({
       id: uuidv7(),
       context,
-      feature: modelUsageFeatureSchema.parse(input.feature),
+      feature,
       provider: input.provider,
       requestedModel: input.model,
       actualModel: null,
@@ -211,14 +250,22 @@ export class ModelUsageService implements ModelUsageMeterPort, ModelUsageRouterP
           record.kind,
           { tokens: tokenBound, cny: reservation.cnyMicro },
           input.hasManualRetryAuthorization?.() === true,
+          {
+            feature: record.feature,
+            ...(input.urgency === undefined ? {} : { urgency: input.urgency }),
+          },
         )
         reserve?.()
         return record.id
       })
     } catch (cause) {
       const sqlite = z.object({ code: z.string().startsWith('SQLITE_') }).safeParse(cause)
-      const error = sqlite.success ? new ModelUsageControlError('MODEL_LEDGER_UNAVAILABLE', 'workspace') : cause
-      if (error instanceof ModelUsageControlError) this.#control.reject(context.workspaceId, error)
+      const error = sqlite.success
+        ? new ModelUsageControlError('MODEL_LEDGER_UNAVAILABLE', 'workspace', { feature: record.feature })
+        : cause
+      if (error instanceof ModelUsageControlError) {
+        this.#control.reject(context.workspaceId, error, record.feature)
+      }
       throw error
     }
   }
@@ -339,7 +386,10 @@ export class ModelUsageService implements ModelUsageMeterPort, ModelUsageRouterP
     } catch (error) {
       // begin() runs in a nested transaction here; persist the rejection after
       // the outer admission transaction has also rolled back.
-      if (error instanceof ModelUsageControlError) this.#control.reject(input.context.workspaceId, error)
+      if (error instanceof ModelUsageControlError) {
+        const parsedFeature = modelUsageFeatureSchema.safeParse(input.feature)
+        this.#control.reject(input.context.workspaceId, error, parsedFeature.success ? parsedFeature.data : null)
+      }
       throw error
     }
   }

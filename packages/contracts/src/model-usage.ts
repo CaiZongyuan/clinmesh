@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { commandResponseSchema } from './his.ts'
 import { modelPriceSnapshotSchema, modelUsageCostSchema, modelPricingDecimalMicro } from './model-pricing.ts'
 
 const identifier = z.string().min(1).max(256).regex(/^[\p{L}\p{N}_.:/@+{}"[\], -]+$/u)
@@ -32,7 +33,26 @@ export const modelUsageFeatureSchema = z.enum(['patient_persona', 'patient_dialo
   'inpatient_drg_recommendation', 'inpatient_drg_verification',
   'clinical_document_quality', 'clinical_document_quality_verification', 'doctor_delegation',
   'clinician_assistant', 'clinician_assistant_compaction', 'clinician_assistant_side_chat',
-  'provider_connection_test'])
+  'provider_connection_test',
+  'previsit_intake', 'followup_agent', 'clinical_digest', 'background_draft',
+  'external_document_extraction'])
+export type ModelUsageFeature = z.infer<typeof modelUsageFeatureSchema>
+export const modelUsagePrioritySchema = z.enum(['interactive', 'background'])
+export type ModelUsagePriority = z.infer<typeof modelUsagePrioritySchema>
+export const modelUsageUrgencySchema = z.enum(['urgent', 'routine'])
+export type ModelUsageUrgency = z.infer<typeof modelUsageUrgencySchema>
+export const DEFAULT_BACKGROUND_SHARE_PERCENT = 50
+export const DEFAULT_BACKGROUND_MODEL_USAGE_FEATURES = [
+  'previsit_intake',
+  'followup_agent',
+  'clinical_digest',
+  'background_draft',
+  'external_document_extraction',
+] as const satisfies readonly ModelUsageFeature[]
+const DEFAULT_BACKGROUND_FEATURE_SET: ReadonlySet<ModelUsageFeature> = new Set(DEFAULT_BACKGROUND_MODEL_USAGE_FEATURES)
+export function defaultModelUsageFeaturePriority(feature: ModelUsageFeature): ModelUsagePriority {
+  return DEFAULT_BACKGROUND_FEATURE_SET.has(feature) ? 'background' : 'interactive'
+}
 export const modelUsageSourceSchema = z.object({
   kind: z.enum(['case', 'turn', 'recording-source', 'batch', 'report', 'job', 'document', 'unknown']),
   id: identifier,
@@ -204,18 +224,37 @@ export const modelUsageRetentionSchema = z.object({
 export type ModelUsageRetentionUpdate = z.infer<typeof modelUsageRetentionUpdateSchema>
 export type ModelUsageRetention = z.infer<typeof modelUsageRetentionSchema>
 
+export const modelUsageBackgroundSharePercentSchema = z.number().int().min(0).max(100)
+export const modelUsageConcurrencyLimitSchema = z.number().int().min(1).max(1024).nullable()
 export const modelUsagePolicyConfigSchema = z.object({
   enabled: z.boolean().default(true), requests: count.default(null), automaticRetries: z.boolean().default(true),
   tokens: count.optional(), cny: money.optional(),
+  backgroundSharePercent: modelUsageBackgroundSharePercentSchema.optional(),
 }).strict()
 export type ModelUsagePolicyConfig = z.infer<typeof modelUsagePolicyConfigSchema>
 export const modelUsageControlUpdateSchema = modelUsagePolicyConfigSchema.pick({ enabled: true, requests: true, automaticRetries: true }).required().extend({
   expectedVersion: z.number().int().positive().safe(),
   tokens: count.optional(), cny: money.optional(),
+  backgroundSharePercent: modelUsageBackgroundSharePercentSchema.optional(),
 }).strict()
 export type ModelUsageControlUpdate = z.infer<typeof modelUsageControlUpdateSchema>
-export const modelUsageControlCodeSchema = z.enum(['MODEL_DISABLED', 'MODEL_REQUEST_LIMIT', 'MODEL_TOKEN_LIMIT', 'MODEL_CNY_LIMIT', 'MODEL_METERING_UNAVAILABLE', 'MODEL_RETRY_DISABLED', 'MODEL_LEDGER_UNAVAILABLE'])
+export const modelUsageControlCodeSchema = z.enum([
+  'MODEL_DISABLED',
+  'MODEL_REQUEST_LIMIT',
+  'MODEL_TOKEN_LIMIT',
+  'MODEL_CNY_LIMIT',
+  'MODEL_METERING_UNAVAILABLE',
+  'MODEL_RETRY_DISABLED',
+  'MODEL_LEDGER_UNAVAILABLE',
+  'MODEL_CONCURRENCY_LIMIT',
+  'MODEL_BACKGROUND_SHARE_LIMIT',
+])
+export const modelUsageControlScopeSchema = z.enum(['workspace', 'deployment', 'feature'])
+export type ModelUsageControlScope = z.infer<typeof modelUsageControlScopeSchema>
+export const modelUsageRejectionDimensionSchema = z.enum(['requests', 'tokens', 'cny', 'concurrency'])
+export type ModelUsageRejectionDimension = z.infer<typeof modelUsageRejectionDimensionSchema>
 const controlScopeSchema = modelUsagePolicyConfigSchema.required().extend({
+  backgroundSharePercent: modelUsageBackgroundSharePercentSchema.default(DEFAULT_BACKGROUND_SHARE_PERCENT),
   version: z.number().int().positive(), requestsStartedAt: z.iso.datetime().nullable(),
   used: z.number().int().nonnegative().safe(), reserved: z.number().int().nonnegative().safe(), remaining: count,
   tokensStartedAt: z.iso.datetime().nullable(), tokensUsed: z.number().int().nonnegative().safe(), tokensReserved: z.number().int().nonnegative().safe(), tokensRemaining: count,
@@ -226,10 +265,71 @@ export const modelUsageControlSchema = z.object({
   workspace: controlScopeSchema, deployment: controlScopeSchema.nullable(),
   effective: z.object({ enabled: z.boolean(), automaticRetries: z.boolean() }).strict(),
   waiting: z.number().int().nonnegative(), inFlight: z.number().int().nonnegative(),
-  lastRejection: z.object({ code: modelUsageControlCodeSchema, scope: z.enum(['workspace', 'deployment']), at: z.iso.datetime(),
-    dimension: z.enum(['requests', 'tokens', 'cny']).nullable().default(null), remaining: z.number().nonnegative().nullable().default(null), required: z.number().nonnegative().nullable().default(null) }).strict().nullable(),
+  lastRejection: z.object({
+    code: modelUsageControlCodeSchema,
+    scope: modelUsageControlScopeSchema,
+    feature: modelUsageFeatureSchema.nullable().default(null),
+    at: z.iso.datetime(),
+    dimension: modelUsageRejectionDimensionSchema.nullable().default(null),
+    remaining: z.number().nonnegative().nullable().default(null),
+    required: z.number().nonnegative().nullable().default(null),
+  }).strict().nullable(),
 }).strict()
 export type ModelUsageControl = z.infer<typeof modelUsageControlSchema>
+
+export const modelUsageFeatureQuotaItemSchema = z.object({
+  feature: modelUsageFeatureSchema,
+  configured: z.boolean(),
+  priority: modelUsagePrioritySchema,
+  defaultPriority: modelUsagePrioritySchema,
+  enabled: z.boolean(),
+  requests: count,
+  concurrencyLimit: modelUsageConcurrencyLimitSchema,
+  version: z.number().int().nonnegative().safe(),
+  requestsStartedAt: z.iso.datetime().nullable(),
+  used: z.number().int().nonnegative().safe(),
+  reserved: z.number().int().nonnegative().safe(),
+  remaining: count,
+  inFlight: z.number().int().nonnegative().safe(),
+  tokens: count,
+  tokensStartedAt: z.iso.datetime().nullable(),
+  tokensUsed: z.number().int().nonnegative().safe(),
+  tokensReserved: z.number().int().nonnegative().safe(),
+  tokensRemaining: count,
+  tokensUnknownReservations: z.number().int().nonnegative().safe(),
+  cny: money,
+  cnyStartedAt: z.iso.datetime().nullable(),
+  cnyUsed: money.unwrap(),
+  cnyReserved: money.unwrap(),
+  cnyRemaining: money,
+  cnyUnknownReservations: z.number().int().nonnegative().safe(),
+}).strict()
+export type ModelUsageFeatureQuotaItem = z.infer<typeof modelUsageFeatureQuotaItemSchema>
+
+export const modelUsageFeatureQuotasResponseSchema = z.object({
+  workspaceId: identifier,
+  items: z.array(modelUsageFeatureQuotaItemSchema),
+}).strict()
+export type ModelUsageFeatureQuotasResponse = z.infer<typeof modelUsageFeatureQuotasResponseSchema>
+
+export const modelUsageFeatureQuotaUpdateBodySchema = z.object({
+  expectedVersion: z.number().int().nonnegative().safe(),
+  priority: modelUsagePrioritySchema.optional(),
+  enabled: z.boolean().optional(),
+  requests: count.optional(),
+  tokens: count.optional(),
+  cny: money.optional(),
+  concurrencyLimit: modelUsageConcurrencyLimitSchema.optional(),
+}).strict()
+export type ModelUsageFeatureQuotaUpdateBody = z.infer<typeof modelUsageFeatureQuotaUpdateBodySchema>
+
+export const modelUsageFeatureQuotaUpdateInputSchema = modelUsageFeatureQuotaUpdateBodySchema.extend({
+  feature: modelUsageFeatureSchema,
+}).strict()
+export type ModelUsageFeatureQuotaUpdateInput = z.infer<typeof modelUsageFeatureQuotaUpdateInputSchema>
+
+export const modelUsageFeatureQuotaUpdateResponseSchema = commandResponseSchema(modelUsageFeatureQuotaItemSchema)
+export type ModelUsageFeatureQuotaUpdateResponse = z.infer<typeof modelUsageFeatureQuotaUpdateResponseSchema>
 
 export const hostDoctorUsageAdmissionSchema = z.object({
   permit: z.string().min(32).max(8192), provider: identifier, model: modelName,

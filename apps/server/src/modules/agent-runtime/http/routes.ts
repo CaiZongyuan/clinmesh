@@ -28,6 +28,8 @@ import {
 } from '@clinmesh/contracts/artifacts'
 import {
   modelUsageControlUpdateSchema,
+  modelUsageFeatureQuotaUpdateBodySchema,
+  modelUsageFeatureSchema,
   modelUsageFilterSchema,
   modelUsageReconcileSchema,
   modelUsageRepriceSchema,
@@ -299,6 +301,44 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
           : context.json(record)
       } catch (error) {
         return agentRuntimeErrorResponse(context, error)
+      }
+    })
+
+    router.get('/api/his/v1/admin/model-usage/feature-quotas', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        const actor = await identity.resolveRequestActor(
+          context.req.raw.headers,
+          context.req.raw.method,
+          context.req.path,
+        )
+        return context.json(modelUsage.featureQuotas(actor))
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error)
+      }
+    })
+
+    router.put('/api/his/v1/admin/model-usage/feature-quotas/:feature', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const actor = await identity.resolveRequestActor(
+          context.req.raw.headers,
+          context.req.raw.method,
+          context.req.path,
+        )
+        const feature = modelUsageFeatureSchema.parse(context.req.param('feature'))
+        const body = modelUsageFeatureQuotaUpdateBodySchema.parse(await context.req.json())
+        const idempotencyKey = requestIdempotencyKey(context)
+        return context.json(
+          modelUsage.updateFeatureQuota(
+            actor,
+            { feature, ...body },
+            idempotencyKey,
+          ),
+        )
+      } catch (error) {
+        return agentRuntimeErrorResponse(context, error, 'The model usage feature quota update payload is invalid')
       }
     })
   }
