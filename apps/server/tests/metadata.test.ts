@@ -67,6 +67,7 @@ describe('FHIR metadata endpoint', () => {
           'Composition',
           'Condition',
           'DiagnosticReport',
+          'DocumentReference',
           'Encounter',
           'Observation',
           'ServiceRequest',
