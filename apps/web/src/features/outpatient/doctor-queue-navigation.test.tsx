@@ -1,14 +1,19 @@
 // @vitest-environment jsdom
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { StrictMode } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { DoctorWorkspace } from './doctor-case-controller.tsx'
 
 const clients: QueryClient[] = []
-afterEach(() => { cleanup(); clients.splice(0).forEach(client => client.clear()); vi.unstubAllGlobals() })
+afterEach(() => {
+  cleanup()
+  clients.splice(0).forEach(client => client.clear())
+  vi.unstubAllGlobals()
+  window.history.replaceState(null, '', '/')
+})
 
 it('StrictMode 重放后导航可用，切换病例库保留滑块，切换身份与卸载清理宿主', async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
@@ -47,4 +52,182 @@ it('StrictMode 重放后导航可用，切换病例库保留滑块，切换身�
   unmount()
   expect(nextList.isConnected).toBe(false)
   expect(nextHost.isConnected).toBe(false)
+})
+
+function buildQueueItem(caseId: string, patientName: string, status: 'first-visit' | 'awaiting-doctor') {
+  return {
+    caseId,
+    registrationNumber: `REG-${caseId}`,
+    encounterId: `enc-${caseId}`,
+    encounterVersion: '1',
+    patient: {
+      birthDate: '1986-04-12',
+      gender: 'female',
+      id: `pat-${caseId}`,
+      identifier: `MRN-${caseId}`,
+      name: patientName,
+      synthetic: true,
+      versionId: '1',
+    },
+    presentation: null,
+    status,
+    taskId: `task-${caseId}`,
+    taskVersion: '1',
+  }
+}
+
+function buildCaseDetail(caseId: string, patientName: string, status: 'first-visit' | 'awaiting-doctor' = 'first-visit') {
+  return {
+    allergies: [],
+    caseId,
+    registrationNumber: `REG-${caseId}`,
+    encounter: {
+      id: `enc-${caseId}`,
+      status: 'in-progress',
+      versionId: '1',
+    },
+    patient: {
+      birthDate: '1986-04-12',
+      gender: 'female',
+      id: `pat-${caseId}`,
+      identifier: `MRN-${caseId}`,
+      name: patientName,
+      synthetic: true,
+      versionId: '1',
+    },
+    presentation: null,
+    status,
+    task: {
+      id: `task-${caseId}`,
+      status: 'in-progress',
+      versionId: '1',
+    },
+  }
+}
+
+it('消费诊间拉起 URL 中的 caseId：直接打开目标患者而非队首患者，并在待诊队列命中时切至待诊页签', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const fetchedCaseIds: string[] = []
+  const queueA = buildQueueItem('case-first', '队首患者甲', 'first-visit')
+  const queueB = buildQueueItem('case-launched', '拉起患者乙', 'first-visit')
+  const queueWait = buildQueueItem('case-waiting', '待诊拉起患者丙', 'awaiting-doctor')
+  const detailsById: Record<string, ReturnType<typeof buildCaseDetail>> = {
+    'case-first': buildCaseDetail('case-first', '队首患者甲', 'first-visit'),
+    'case-launched': buildCaseDetail('case-launched', '拉起患者乙', 'first-visit'),
+    'case-waiting': buildCaseDetail('case-waiting', '待诊拉起患者丙', 'awaiting-doctor'),
+  }
+
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname === '/api/his/v1/catalogs/clinical') {
+      return Response.json({ diagnoses: [], laboratory: [], medications: [], prescriptionConclusionSupported: true })
+    }
+    if (url.pathname === '/api/his/v1/doctor/completed-cases') {
+      return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+    }
+    if (url.pathname === '/api/his/v1/doctor/queue') {
+      const view = url.searchParams.get('view')
+      if (view === 'waiting') {
+        return Response.json({ items: [queueWait], page: 1, pageSize: 20, total: 1 })
+      }
+      return Response.json({ items: [queueA, queueB], page: 1, pageSize: 20, total: 2 })
+    }
+    if (url.pathname.startsWith('/api/his/v1/doctor/cases/')) {
+      const requestedId = url.pathname.slice('/api/his/v1/doctor/cases/'.length)
+      fetchedCaseIds.push(requestedId)
+      const detail = detailsById[requestedId]
+      if (detail === undefined) return Response.json({ code: 'NOT_FOUND', message: 'not found' }, { status: 404 })
+      return Response.json(detail)
+    }
+    return Response.json({ items: [] })
+  }))
+
+  const session: SessionContext = {
+    actor: {
+      actorId: 'doctor',
+      epoch: 'epoch',
+      locationId: 'clinic',
+      organizationId: 'hospital',
+      practitionerId: 'doctor',
+      practitionerRoleId: 'doctor-role',
+      roleCode: 'outpatient-doctor',
+      scenarioRunId: 'run',
+      workspaceId: 'workspace',
+    },
+    availableRoles: [],
+    user: { email: 'doctor@example.test', id: 'doctor', name: '合成医生' },
+  }
+
+  // 1. 拉起目标 case-launched（排在队首 case-first 之后）时必须直接加载 case-launched，绝不先打开队首患者
+  window.history.replaceState(
+    null,
+    '',
+    '/consultation?practitionerRoleId=doctor-role&caseId=case-launched&encounterId=enc-case-launched&patientId=pat-case-launched',
+  )
+  const client1 = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client1)
+  const rendered1 = render(
+    <QueryClientProvider client={client1}>
+      <DoctorWorkspace locale="zh-CN" session={session} />
+    </QueryClientProvider>,
+  )
+
+  await waitFor(() => {
+    expect(fetchedCaseIds).toContain('case-launched')
+  })
+  expect(fetchedCaseIds).not.toContain('case-first')
+
+  // 手动切换选中队首病例后，清理已消费的 caseId/encounterId/patientId 并保留 practitionerRoleId
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: /队首患者甲/ }))
+  await waitFor(() => {
+    expect(fetchedCaseIds).toContain('case-first')
+  })
+  const afterSwitchParams = new URLSearchParams(window.location.search)
+  expect(afterSwitchParams.get('caseId')).toBeNull()
+  expect(afterSwitchParams.get('practitionerRoleId')).toBe('doctor-role')
+  rendered1.unmount()
+
+  // 2. 拉起目标位于待诊队列（case-waiting）时直接加载该患者并自动切到「待诊」页签
+  fetchedCaseIds.length = 0
+  window.history.replaceState(
+    null,
+    '',
+    '/consultation?practitionerRoleId=doctor-role&caseId=case-waiting',
+  )
+  const client2 = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client2)
+  const rendered2 = render(
+    <QueryClientProvider client={client2}>
+      <DoctorWorkspace locale="zh-CN" session={session} />
+    </QueryClientProvider>,
+  )
+  await waitFor(() => {
+    expect(fetchedCaseIds).toContain('case-waiting')
+  })
+  await waitFor(() => {
+    expect(screen.getByRole('tab', { name: /待诊/ }).getAttribute('aria-selected')).toBe('true')
+  })
+  expect(fetchedCaseIds).not.toContain('case-first')
+  rendered2.unmount()
+
+  // 3. URL 中 practitionerRoleId 与当前会话岗位不匹配时忽略旧 caseId，回落默认队首
+  fetchedCaseIds.length = 0
+  window.history.replaceState(
+    null,
+    '',
+    '/consultation?practitionerRoleId=other-role&caseId=case-launched',
+  )
+  const client3 = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client3)
+  const rendered3 = render(
+    <QueryClientProvider client={client3}>
+      <DoctorWorkspace locale="zh-CN" session={session} />
+    </QueryClientProvider>,
+  )
+  await waitFor(() => {
+    expect(fetchedCaseIds).toContain('case-first')
+  })
+  expect(fetchedCaseIds).not.toContain('case-launched')
+  rendered3.unmount()
 })

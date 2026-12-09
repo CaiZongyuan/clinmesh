@@ -38,12 +38,58 @@ import { insertImagingReportSummary } from './imaging-report-summary.ts'
 import { DoctorCaseDetailRegion, DoctorWorkspaceLayout } from './responsive-layout.tsx'
 import { useActiveEncounterStore } from '../../shell/active-encounter-context.tsx'
 
-export function DoctorWorkspace(props: DoctorWorkspaceProps): React.JSX.Element {
-  const actor = props.session.actor
-  return <DoctorWorkspaceScope key={JSON.stringify([actor.workspaceId, actor.epoch, actor.actorId, actor.practitionerRoleId])} {...props} />
+function hasUnsafeLaunchCaseIdChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f || code === 0x2f || code === 0x5c) {
+      return true
+    }
+  }
+  return false
 }
 
-function DoctorWorkspaceScope({ locale, session }: DoctorWorkspaceProps): React.JSX.Element {
+function readLaunchCaseIdFromUrl(currentPractitionerRoleId: string | undefined): string | undefined {
+  if (typeof window === 'undefined') return undefined
+  const params = new URLSearchParams(window.location.search)
+  const requestedRoleId = params.get('practitionerRoleId')?.trim()
+  if (requestedRoleId !== undefined && requestedRoleId.length > 0 && requestedRoleId !== currentPractitionerRoleId) {
+    return undefined
+  }
+  const rawCaseId = params.get('caseId')?.trim()
+  if (rawCaseId === undefined || rawCaseId.length === 0 || rawCaseId.length > 128) return undefined
+  if (hasUnsafeLaunchCaseIdChar(rawCaseId)) return undefined
+  return rawCaseId
+}
+
+function clearConsumedLaunchCaseParams(): void {
+  if (typeof window === 'undefined') return
+  const params = new URLSearchParams(window.location.search)
+  if (!params.has('caseId') && !params.has('encounterId') && !params.has('patientId')) return
+  params.delete('caseId')
+  params.delete('encounterId')
+  params.delete('patientId')
+  const nextQuery = params.toString()
+  const nextUrl = `${window.location.pathname}${nextQuery.length > 0 ? `?${nextQuery}` : ''}${window.location.hash}`
+  window.history.replaceState(window.history.state, '', nextUrl)
+}
+
+export function DoctorWorkspace(props: DoctorWorkspaceProps): React.JSX.Element {
+  const actor = props.session.actor
+  const launchCaseId = readLaunchCaseIdFromUrl(actor.practitionerRoleId)
+  return (
+    <DoctorWorkspaceScope
+      key={JSON.stringify([actor.workspaceId, actor.epoch, actor.actorId, actor.practitionerRoleId])}
+      launchCaseId={launchCaseId}
+      {...props}
+    />
+  )
+}
+
+function DoctorWorkspaceScope({
+  launchCaseId,
+  locale,
+  session,
+}: DoctorWorkspaceProps & { readonly launchCaseId?: string | undefined }): React.JSX.Element {
   const messages = getWorkspaceMessages(locale)
   // The business panes unmount independently; the shared tabs keep one indicator and DOM host.
   // Scoped slots/parking own host cleanup; React 18 replays effects without reattaching refs.
@@ -59,7 +105,9 @@ function DoctorWorkspaceScope({ locale, session }: DoctorWorkspaceProps): React.
     if (element !== null) setNavigationReady(true)
   }, [navigationHost])
   const [activeTab, setActiveTab] = useState<DoctorQueueView | 'completed'>('active')
-  const [selectedCaseId, setSelectedCaseId] = useState<string>()
+  const [selectedCaseId, setSelectedCaseId] = useState<string | undefined>(() => launchCaseId)
+  const lastAppliedLaunchCaseIdRef = useRef<string | undefined>(launchCaseId)
+  const autoSwitchedLaunchTabRef = useRef<string | undefined>(undefined)
   const [correctionNavigation, setCorrectionNavigation] = useState<
     CompletedCaseCorrectionNavigation
   >()
@@ -67,6 +115,37 @@ function DoctorWorkspaceScope({ locale, session }: DoctorWorkspaceProps): React.
   const activeQueue = useQuery({ queryKey: ['doctor-queue', ...scope, 'active', 1], queryFn: ({ signal }) => getDoctorQueue(signal, 1, 'active') })
   const waitingQueue = useQuery({ queryKey: ['doctor-queue', ...scope, 'waiting', 1], queryFn: ({ signal }) => getDoctorQueue(signal, 1, 'waiting') })
   const completedQueue = useQuery({ queryKey: ['doctor-completed-cases', ...scope, {}, 1], queryFn: ({ signal }) => getDoctorCompletedCases({}, signal) })
+  useEffect(() => {
+    if (launchCaseId !== undefined && launchCaseId !== lastAppliedLaunchCaseIdRef.current) {
+      lastAppliedLaunchCaseIdRef.current = launchCaseId
+      autoSwitchedLaunchTabRef.current = undefined
+      setSelectedCaseId(launchCaseId)
+      setActiveTab('active')
+    }
+  }, [launchCaseId])
+  useEffect(() => {
+    if (
+      launchCaseId === undefined
+      || selectedCaseId !== launchCaseId
+      || autoSwitchedLaunchTabRef.current === launchCaseId
+      || activeQueue.data === undefined
+      || waitingQueue.data === undefined
+    ) {
+      return
+    }
+    const inActive = activeQueue.data.items.some(item => item.caseId === launchCaseId)
+    const inWaiting = waitingQueue.data.items.some(item => item.caseId === launchCaseId)
+    if (!inActive && inWaiting) {
+      autoSwitchedLaunchTabRef.current = launchCaseId
+      setActiveTab('waiting')
+    }
+  }, [activeQueue.data, launchCaseId, selectedCaseId, waitingQueue.data])
+  const handleSelectedCaseIdChange = useCallback((nextCaseId: string | undefined) => {
+    if (nextCaseId !== lastAppliedLaunchCaseIdRef.current) {
+      clearConsumedLaunchCaseParams()
+    }
+    setSelectedCaseId(nextCaseId)
+  }, [])
   const queueTabClassName = cn(
     'min-w-0 gap-1 px-1 dark:data-selected:bg-background dark:data-selected:text-foreground dark:data-selected:shadow-xs',
     locale === 'en-US' && 'h-auto flex-col whitespace-normal',
@@ -83,6 +162,7 @@ function DoctorWorkspaceScope({ locale, session }: DoctorWorkspaceProps): React.
   return (
     <Tabs className="min-h-0 flex-1 gap-0" onValueChange={value => {
       if (value !== 'active' && value !== 'waiting' && value !== 'completed') return
+      clearConsumedLaunchCaseParams()
       setActiveTab(value)
       setSelectedCaseId(undefined)
       setCorrectionNavigation(undefined)
@@ -100,7 +180,7 @@ function DoctorWorkspaceScope({ locale, session }: DoctorWorkspaceProps): React.
           onCorrectionNavigationHandled={() => setCorrectionNavigation(current => (
             current === undefined ? undefined : { ...current, handled: true }
           ))}
-          onSelectedCaseIdChange={setSelectedCaseId}
+          onSelectedCaseIdChange={handleSelectedCaseIdChange}
           selectedCaseId={selectedCaseId}
           session={session}
         />

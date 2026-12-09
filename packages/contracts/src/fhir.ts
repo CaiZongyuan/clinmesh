@@ -14,6 +14,7 @@ export const supportedFhirResourceTypes = [
   'ServiceRequest',
   'Specimen',
   'DiagnosticReport',
+  'DocumentReference',
   'MedicationRequest',
   'MedicationDispense',
   'MedicationAdministration',
@@ -117,6 +118,15 @@ export const fhirCapabilityRegistry = {
     resource('ServiceRequest', 'fhir-native', [patientSearch('subject'), encounterSearch()]),
     resource('Specimen', 'fhir-native', [patientSearch('subject')]),
     resource('DiagnosticReport', 'fhir-native', [patientSearch('subject'), encounterSearch()]),
+    resource('DocumentReference', 'fhir-native', [
+      patientSearch('subject'),
+      referenceSearch(
+        'encounter',
+        'http://hl7.org/fhir/SearchParameter/clinical-encounter',
+        ['context'],
+        ['Encounter'],
+      ),
+    ]),
     resource('MedicationRequest', 'fhir-native', [
       patientSearch('subject'),
       encounterSearch('http://hl7.org/fhir/SearchParameter/medications-encounter'),
@@ -151,6 +161,7 @@ export const fhirCapabilityRegistry = {
         'Composition',
         'Condition',
         'DiagnosticReport',
+        'DocumentReference',
         'Encounter',
         'Observation',
         'ServiceRequest',

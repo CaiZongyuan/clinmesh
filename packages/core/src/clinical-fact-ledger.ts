@@ -570,10 +570,15 @@ export interface LocalFhirTranscriptionInput {
   specimenLabelById?: Readonly<Record<string, string>>
   supersedesObservationId?: Readonly<Record<string, string>>
   supersedesReportId?: Readonly<Record<string, string>>
+  supersedesReportVersionKey?: Readonly<Record<string, string>>
   mappingVersion?: string
   sourceSystemId?: string
   sourceSystemIdByObservationId?: Readonly<Record<string, string>>
+  sourceSystemIdByReportKey?: Readonly<Record<string, string>>
   ingestedAtByObservationId?: Readonly<Record<string, string>>
+  ingestedAtByReportKey?: Readonly<Record<string, string>>
+  institutionScopeByObservationId?: Readonly<Record<string, 'local' | 'external'>>
+  institutionScopeByReportKey?: Readonly<Record<string, 'local' | 'external'>>
 }
 
 export interface VisibleSourceObservationFieldsLike {
@@ -1049,6 +1054,22 @@ export function observationVersionKey(observationId: string, versionId?: string)
   return `${observationId}::${versionId ?? '1'}`
 }
 
+/** Build the composite per-version lookup key for a DiagnosticReport record. */
+export function diagnosticReportVersionKey(reportId: string, versionId?: string): string {
+  return `${reportId}::${versionId ?? '1'}`
+}
+
+function readReportMapValue<T>(
+  map: Readonly<Record<string, T>> | undefined,
+  reportId: string,
+  versionId?: string,
+): T | undefined {
+  return (
+    readOwnRecordValue(map, diagnosticReportVersionKey(reportId, versionId))
+    ?? readOwnRecordValue(map, reportId)
+  )
+}
+
 function readObservationMapValue<T>(
   map: Readonly<Record<string, T>> | undefined,
   observationId: string,
@@ -1122,13 +1143,110 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
     }
   }
 
-  const reportByResultObsId = new Map<string, FhirDiagnosticReportLike>()
+  // Index ledger-relevant DiagnosticReports and derive revision coverage chains only from
+  // explicit linkage or identical report identity:
+  // (1) explicit supersedesReportVersionKey, (2) DiagnosticReport version history (same id),
+  // and (3) explicit supersedesReportId. Shared ServiceRequest basedOn is NOT sufficient on its own
+  // because independent reports from different source systems / filler report numbers may share one order.
+  const reportByVersionKey = new Map<string, FhirDiagnosticReportLike>()
+  const reportsById = new Map<string, FhirDiagnosticReportLike[]>()
   for (const report of input.diagnosticReports ?? []) {
-    for (const ref of report.result ?? []) {
-      const obsId = ref.reference?.replace(/^Observation\//, '')
-      if (obsId) reportByResultObsId.set(obsId, report)
+    if (!mapFhirReportOrObsStatus(report.status)) continue
+    const key = diagnosticReportVersionKey(report.id, report.meta?.versionId)
+    if (!reportByVersionKey.has(key)) {
+      reportByVersionKey.set(key, report)
+      const list = reportsById.get(report.id)
+      if (list) list.push(report)
+      else reportsById.set(report.id, [report])
     }
   }
+  for (const list of reportsById.values()) {
+    if (list.length > 1) {
+      list.sort((a, b) => compareVersionIds(a.meta?.versionId ?? '1', b.meta?.versionId ?? '1'))
+    }
+  }
+
+  const prevReportKeyByReportKey = new Map<string, string>()
+  for (const [curKey, prevKey] of Object.entries(input.supersedesReportVersionKey ?? {})) {
+    if (curKey !== prevKey && reportByVersionKey.has(curKey) && reportByVersionKey.has(prevKey)) {
+      prevReportKeyByReportKey.set(curKey, prevKey)
+    }
+  }
+  for (const list of reportsById.values()) {
+    for (let i = 1; i < list.length; i += 1) {
+      const curKey = diagnosticReportVersionKey(list[i]!.id, list[i]!.meta?.versionId)
+      const prevKey = diagnosticReportVersionKey(list[i - 1]!.id, list[i - 1]!.meta?.versionId)
+      if (!prevReportKeyByReportKey.has(curKey)) {
+        prevReportKeyByReportKey.set(curKey, prevKey)
+      }
+    }
+  }
+  for (const [reportId, prevReportId] of Object.entries(input.supersedesReportId ?? {})) {
+    if (reportId === prevReportId) continue
+    const curFirst = reportsById.get(reportId)?.[0]
+    const prevLast = reportsById.get(prevReportId)?.at(-1)
+    if (curFirst && prevLast) {
+      const curKey = diagnosticReportVersionKey(curFirst.id, curFirst.meta?.versionId)
+      const prevKey = diagnosticReportVersionKey(prevLast.id, prevLast.meta?.versionId)
+      if (!prevReportKeyByReportKey.has(curKey)) {
+        prevReportKeyByReportKey.set(curKey, prevKey)
+      }
+    }
+  }
+
+  const reportAnchorMs = (report: FhirDiagnosticReportLike): number => (
+    parseIsoTimestampMs(report.issued ?? report.effectiveDateTime ?? report.meta?.lastUpdated) ?? 0
+  )
+
+  // Order DiagnosticReports so ancestor versions precede descendants.
+  const chainDepthCache = new Map<string, number>()
+  const resolveChainDepth = (key: string): number => {
+    const cached = chainDepthCache.get(key)
+    if (cached !== undefined) return cached
+    let depth = 0
+    let cursor = prevReportKeyByReportKey.get(key)
+    const visited = new Set<string>([key])
+    while (cursor !== undefined && !visited.has(cursor)) {
+      visited.add(cursor)
+      depth += 1
+      cursor = prevReportKeyByReportKey.get(cursor)
+    }
+    chainDepthCache.set(key, depth)
+    return depth
+  }
+  const orderedDiagnosticReports = [...reportByVersionKey.entries()]
+    .sort(([leftKey, left], [rightKey, right]) => {
+      const depthDiff = resolveChainDepth(leftKey) - resolveChainDepth(rightKey)
+      if (depthDiff !== 0) return depthDiff
+      const timeDiff = reportAnchorMs(left) - reportAnchorMs(right)
+      if (timeDiff !== 0) return timeDiff
+      const idDiff = left.id.localeCompare(right.id)
+      return idDiff !== 0
+        ? idDiff
+        : compareVersionIds(left.meta?.versionId ?? '1', right.meta?.versionId ?? '1')
+    })
+    .map(([, report]) => report)
+
+  // Map each Observation ID to the earliest DiagnosticReport version that references it,
+  // preserving per-version report binding without later versions clobbering earlier ones.
+  const reportByResultObsId = new Map<string, FhirDiagnosticReportLike>()
+  for (const report of orderedDiagnosticReports) {
+    for (const ref of report.result ?? []) {
+      const obsId = ref.reference?.replace(/^Observation\//, '')
+      if (obsId && !reportByResultObsId.has(obsId)) {
+        reportByResultObsId.set(obsId, report)
+      }
+    }
+  }
+
+  const resolveReportSourceSystemId = (report: FhirDiagnosticReportLike): string => (
+    readReportMapValue(input.sourceSystemIdByReportKey, report.id, report.meta?.versionId)
+    ?? defaultSourceSystemId
+  )
+  const resolveReportInstitutionScope = (report: FhirDiagnosticReportLike): 'local' | 'external' => (
+    readReportMapValue(input.institutionScopeByReportKey, report.id, report.meta?.versionId)
+    ?? 'local'
+  )
 
   const resolveOrderedAtForObs = (obs: FhirObservationLike, report?: FhirDiagnosticReportLike): string | null => {
     const byObs = readObservationMapValue(input.orderedAtByObservationId, obs.id, obs.meta?.versionId)
@@ -1174,23 +1292,46 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
       }
     }
     if (!report) return null
-    const prevReportId = readOwnRecordValue(input.supersedesReportId, report.id)
-    if (!prevReportId) return null
-    const prevReport = (input.diagnosticReports ?? []).find(r => r.id === prevReportId)
-    if (!prevReport) return null
-    for (const ref of prevReport.result ?? []) {
-      const prevResultObsId = ref.reference?.replace(/^Observation\//, '')
-      if (!prevResultObsId) continue
-      const prevObs = obsById.get(prevResultObsId)
-      if (!prevObs) continue
-      const { itemCode } = pickCodingConcept(prevObs.code, prevObs.id, prevObs.id)
-      if (itemCode.code === canonicalCode) {
-        const prevObsVer = prevObs.meta?.versionId ?? '1'
-        const prevSourceSystemId = readObservationMapValue(input.sourceSystemIdByObservationId, prevObs.id, prevObsVer) ?? defaultSourceSystemId
-        return buildFactId(prevSourceSystemId, 'Observation', prevObs.id, prevObsVer)
+    const startKey = diagnosticReportVersionKey(report.id, report.meta?.versionId)
+    const visited = new Set<string>([startKey])
+    let prevKey = prevReportKeyByReportKey.get(startKey)
+    while (prevKey !== undefined && !visited.has(prevKey)) {
+      visited.add(prevKey)
+      const prevReport = reportByVersionKey.get(prevKey)
+      if (prevReport) {
+        for (const ref of prevReport.result ?? []) {
+          const prevResultObsId = ref.reference?.replace(/^Observation\//, '')
+          if (!prevResultObsId || prevResultObsId === obs.id) continue
+          const prevObs = obsById.get(prevResultObsId)
+          if (!prevObs || !mapFhirReportOrObsStatus(prevObs.status)) continue
+          const { itemCode } = pickCodingConcept(prevObs.code, prevObs.id, prevObs.id)
+          if (itemCode.code === canonicalCode) {
+            const prevObsVer = prevObs.meta?.versionId ?? '1'
+            const prevSourceSystemId = readObservationMapValue(input.sourceSystemIdByObservationId, prevObs.id, prevObsVer)
+              ?? resolveReportSourceSystemId(prevReport)
+            return buildFactId(prevSourceSystemId, 'Observation', prevObs.id, prevObsVer, componentCode)
+          }
+        }
       }
+      prevKey = prevReportKeyByReportKey.get(prevKey)
     }
     return null
+  }
+
+  const obsCandidatesByReportKey = new Map<string, TranscribedClinicalFactCandidate[]>()
+  const alreadySupersededObsFactIds = new Set<string>()
+  const registerObsCandidateForReport = (
+    linkedReport: FhirDiagnosticReportLike | undefined,
+    candidate: TranscribedClinicalFactCandidate,
+  ) => {
+    if (candidate.supersedesFactId !== null) {
+      alreadySupersededObsFactIds.add(candidate.supersedesFactId)
+    }
+    if (linkedReport === undefined) return
+    const key = diagnosticReportVersionKey(linkedReport.id, linkedReport.meta?.versionId)
+    const list = obsCandidatesByReportKey.get(key)
+    if (list) list.push(candidate)
+    else obsCandidatesByReportKey.set(key, [candidate])
   }
 
   for (const obs of input.observations ?? []) {
@@ -1201,18 +1342,23 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
     const recordVersion = obs.meta?.versionId ?? '1'
     const linkedReport = reportByResultObsId.get(obs.id)
     const reportStatus = linkedReport ? mapFhirReportOrObsStatus(linkedReport.status) : null
-    const effectiveRecordStatus: ClinicalFactRecordStatus = recordStatus === 'entered-in-error'
-      ? 'entered-in-error'
-      : reportStatus === 'amended' || recordStatus === 'amended'
-        ? 'amended'
-        : 'final'
+    const effectiveRecordStatus: ClinicalFactRecordStatus =
+      recordStatus === 'entered-in-error' || reportStatus === 'entered-in-error'
+        ? 'entered-in-error'
+        : reportStatus === 'amended' || recordStatus === 'amended'
+          ? 'amended'
+          : 'final'
 
-    const obsSourceSystemId = readObservationMapValue(input.sourceSystemIdByObservationId, obs.id, recordVersion) ?? defaultSourceSystemId
+    const obsSourceSystemId = readObservationMapValue(input.sourceSystemIdByObservationId, obs.id, recordVersion)
+      ?? (linkedReport ? resolveReportSourceSystemId(linkedReport) : defaultSourceSystemId)
+    const obsInstitutionScope = readObservationMapValue(input.institutionScopeByObservationId, obs.id, recordVersion)
+      ?? (linkedReport ? resolveReportInstitutionScope(linkedReport) : 'local')
     const orderedAt = resolveOrderedAtForObs(obs, linkedReport)
     const reportedAt = pickTimestamp(obs.issued, linkedReport?.issued)
     const effectiveAt = pickTimestamp(obs.effectiveDateTime, linkedReport?.effectiveDateTime, reportedAt)
     const ingestedAt = pickTimestamp(
       readObservationMapValue(input.ingestedAtByObservationId, obs.id, recordVersion),
+      linkedReport ? readReportMapValue(input.ingestedAtByReportKey, linkedReport.id, linkedReport.meta?.versionId) : undefined,
       obs.issued,
       linkedReport?.issued,
       obs.effectiveDateTime,
@@ -1231,7 +1377,7 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
         const category = spec?.categoryHint ?? 'vital-sign'
         const factId = buildFactId(obsSourceSystemId, 'Observation', obs.id, recordVersion, itemCode.code)
         const compAbnormal = inferObservationAbnormal(comp) ?? inferObservationAbnormal(obs)
-        candidates.push({
+        const compCandidate: TranscribedClinicalFactCandidate = {
           factId,
           category,
           itemCode,
@@ -1247,17 +1393,19 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
             recordVersion,
             sourceSystemId: obsSourceSystemId,
           },
-          institutionScope: 'local',
+          institutionScope: obsInstitutionScope,
           recordStatus: effectiveRecordStatus,
           presence: extracted.presence,
           supersedesFactId: resolveSupersedesObsFactId(obs, itemCode.code, linkedReport, itemCode.code),
-          verificationStatus: 'not-applicable',
+          verificationStatus: obsInstitutionScope === 'external' ? 'provisional' : 'not-applicable',
           ingestedAt,
           mappingVersion,
           ...(extracted.sourceQuantityForQc ? { sourceQuantityForQc: extracted.sourceQuantityForQc } : {}),
           sexRestrictionHint: inferSexRestrictionFromCodeOrText(itemCode.code, itemCode.display),
           ...(compAbnormal === undefined ? {} : { abnormal: compAbnormal }),
-        })
+        }
+        candidates.push(compCandidate)
+        registerObsCandidateForReport(linkedReport, compCandidate)
       }
       if (
         obs.valueQuantity === undefined
@@ -1276,7 +1424,7 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
     const category = observationCategory(obs, spec)
 
     const obsAbnormal = inferObservationAbnormal(obs)
-    candidates.push({
+    const obsCandidate: TranscribedClinicalFactCandidate = {
       factId: buildFactId(obsSourceSystemId, 'Observation', obs.id, recordVersion),
       category,
       itemCode,
@@ -1292,22 +1440,95 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
         recordVersion,
         sourceSystemId: obsSourceSystemId,
       },
-      institutionScope: 'local',
+      institutionScope: obsInstitutionScope,
       recordStatus: effectiveRecordStatus,
       presence: extracted.presence,
       supersedesFactId: resolveSupersedesObsFactId(obs, itemCode.code, linkedReport),
-      verificationStatus: 'not-applicable',
+      verificationStatus: obsInstitutionScope === 'external' ? 'provisional' : 'not-applicable',
       ingestedAt,
       mappingVersion,
       ...(extracted.sourceQuantityForQc ? { sourceQuantityForQc: extracted.sourceQuantityForQc } : {}),
       sexRestrictionHint: inferSexRestrictionFromCodeOrText(itemCode.code, itemCode.display),
       ...(obsAbnormal === undefined ? {} : { abnormal: obsAbnormal }),
-    })
+    }
+    candidates.push(obsCandidate)
+    registerObsCandidateForReport(linkedReport, obsCandidate)
   }
 
-  for (const report of input.diagnosticReports ?? []) {
+  const emittedReportFactIdByReportKey = new Map<string, string>()
+
+  const findNearestAncestorReportFactId = (startKey: string): string | null => {
+    const visited = new Set<string>([startKey])
+    let cursor = prevReportKeyByReportKey.get(startKey)
+    while (cursor !== undefined && !visited.has(cursor)) {
+      visited.add(cursor)
+      const factId = emittedReportFactIdByReportKey.get(cursor)
+      if (factId !== undefined) return factId
+      cursor = prevReportKeyByReportKey.get(cursor)
+    }
+    return null
+  }
+
+  for (const report of orderedDiagnosticReports) {
     const recordStatus = mapFhirReportOrObsStatus(report.status)
     if (!recordStatus) continue
+
+    const recordVersion = report.meta?.versionId ?? '1'
+    const reportKey = diagnosticReportVersionKey(report.id, recordVersion)
+    const reportSourceSystemId = resolveReportSourceSystemId(report)
+    const reportInstitutionScope = resolveReportInstitutionScope(report)
+    const orderedAt = readOwnRecordValue(input.orderedAtByReportId, report.id)
+      ?? report.basedOn?.map(b => (b.reference ? readOwnRecordValue(input.orderedAtByRequestRef, b.reference) : undefined)).find(Boolean)
+      ?? null
+    const reportedAt = pickTimestamp(report.issued, report.effectiveDateTime)
+    const effectiveAt = pickTimestamp(report.effectiveDateTime, reportedAt)
+    const ingestedAt = pickTimestamp(
+      readReportMapValue(input.ingestedAtByReportKey, report.id, recordVersion),
+      report.issued,
+      report.effectiveDateTime,
+      report.meta?.lastUpdated,
+    ) ?? new Date(0).toISOString()
+
+    // When a DiagnosticReport is retracted (entered-in-error), immediately supersede every
+    // still-active Observation fact from ancestor versions of the report chain.
+    if (recordStatus === 'entered-in-error') {
+      const retractReportFactId = buildFactId(reportSourceSystemId, 'DiagnosticReport', report.id, recordVersion)
+      const visited = new Set<string>([reportKey])
+      let cursor = prevReportKeyByReportKey.get(reportKey)
+      while (cursor !== undefined && !visited.has(cursor)) {
+        visited.add(cursor)
+        for (const priorObsFact of obsCandidatesByReportKey.get(cursor) ?? []) {
+          if (priorObsFact.recordStatus === 'entered-in-error') continue
+          if (alreadySupersededObsFactIds.has(priorObsFact.factId)) continue
+          alreadySupersededObsFactIds.add(priorObsFact.factId)
+          candidates.push({
+            factId: `${retractReportFactId}:retract:${priorObsFact.factId}`,
+            category: priorObsFact.category,
+            itemCode: priorObsFact.itemCode,
+            value: priorObsFact.value,
+            method: priorObsFact.method,
+            specimenOrSite: priorObsFact.specimenOrSite,
+            orderedAt: priorObsFact.orderedAt,
+            effectiveAt: priorObsFact.effectiveAt,
+            reportedAt: reportedAt ?? ingestedAt,
+            provenance: {
+              recordType: 'DiagnosticReport',
+              recordId: report.id,
+              recordVersion,
+              sourceSystemId: reportSourceSystemId,
+            },
+            institutionScope: priorObsFact.institutionScope,
+            recordStatus: 'entered-in-error',
+            presence: priorObsFact.presence,
+            supersedesFactId: priorObsFact.factId,
+            verificationStatus: 'not-applicable',
+            ingestedAt,
+            mappingVersion,
+          })
+        }
+        cursor = prevReportKeyByReportKey.get(cursor)
+      }
+    }
 
     const { itemCode, method, spec } = pickCodingConcept(report.code, report.id, report.code?.text ?? report.id)
     const isExamOrImaging = spec?.categoryHint === 'examination'
@@ -1331,41 +1552,36 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
       || report.conclusionCode?.map(c => c.text ?? c.coding?.[0]?.display).filter(Boolean).join('；')
       || ''
 
+    const supersedesFactId = findNearestAncestorReportFactId(reportKey)
+
     // Skip laboratory DiagnosticReport wrapper whenever its child observations are transcribed;
     // panel conclusion boilerplate must never self-conflict with structured Observation results.
-    if (hasResultObservations && !isExamOrImaging) continue
-    if (!hasResultObservations && conclusionText.length === 0) continue
+    // Retractions (`entered-in-error`) that supersede a prior DiagnosticReport fact MUST still emit
+    // so the superseded conclusion fact is immediately revoked even when conclusionText is empty.
+    const isRetractingPriorReportFact = recordStatus === 'entered-in-error' && supersedesFactId !== null
+    if (!isRetractingPriorReportFact) {
+      if (hasResultObservations && !isExamOrImaging) continue
+      if (!hasResultObservations && conclusionText.length === 0) continue
+    }
 
-    const recordVersion = report.meta?.versionId ?? '1'
-    const orderedAt = readOwnRecordValue(input.orderedAtByReportId, report.id)
-      ?? report.basedOn?.map(b => (b.reference ? readOwnRecordValue(input.orderedAtByRequestRef, b.reference) : undefined)).find(Boolean)
-      ?? null
-    const reportedAt = pickTimestamp(report.issued, report.effectiveDateTime)
-    const effectiveAt = pickTimestamp(report.effectiveDateTime, reportedAt)
-    const ingestedAt = pickTimestamp(report.issued, report.effectiveDateTime, report.meta?.lastUpdated) ?? new Date(0).toISOString()
-
-    const prevReportId = readOwnRecordValue(input.supersedesReportId, report.id)
-    const prevReport = prevReportId ? (input.diagnosticReports ?? []).find(r => r.id === prevReportId) : undefined
-    const supersedesFactId = prevReport
-      ? buildFactId(defaultSourceSystemId, 'DiagnosticReport', prevReport.id, prevReport.meta?.versionId ?? '1')
-      : null
-
-    const reportAbnormal = isExamOrImaging
+    const reportAbnormal = isExamOrImaging && recordStatus !== 'entered-in-error'
       ? inferExamDiagnosticReportAbnormal(report, obsById, conclusionText)
       : undefined
+    const reportFactId = buildFactId(reportSourceSystemId, 'DiagnosticReport', report.id, recordVersion)
+    emittedReportFactIdByReportKey.set(reportKey, reportFactId)
     candidates.push({
-      factId: buildFactId(defaultSourceSystemId, 'DiagnosticReport', report.id, recordVersion),
+      factId: reportFactId,
       category: isExamOrImaging ? 'examination' : 'laboratory',
       itemCode,
       value: {
-        rawText: conclusionText,
+        rawText: conclusionText.length > 0 ? conclusionText : (recordStatus === 'entered-in-error' ? '报告已撤回' : ''),
         normalizedValue: report.conclusionCode?.[0]?.coding?.[0]?.code
           ? {
               code: report.conclusionCode[0].coding[0].code,
               ...(report.conclusionCode[0].coding[0].system ? { system: report.conclusionCode[0].coding[0].system } : {}),
               display: conclusionText,
             }
-          : conclusionText,
+          : (conclusionText.length > 0 ? conclusionText : (recordStatus === 'entered-in-error' ? 'entered-in-error' : '')),
       },
       method,
       specimenOrSite: resolveSpecimenOrSite(report.specimen?.[0], undefined, input.specimenLabelById),
@@ -1376,13 +1592,13 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
         recordType: 'DiagnosticReport',
         recordId: report.id,
         recordVersion,
-        sourceSystemId: defaultSourceSystemId,
+        sourceSystemId: reportSourceSystemId,
       },
-      institutionScope: 'local',
+      institutionScope: reportInstitutionScope,
       recordStatus,
       presence: 'present',
       supersedesFactId,
-      verificationStatus: 'not-applicable',
+      verificationStatus: reportInstitutionScope === 'external' ? 'provisional' : 'not-applicable',
       ingestedAt,
       mappingVersion,
       sexRestrictionHint: inferSexRestrictionFromCodeOrText(itemCode.code, `${itemCode.display} ${conclusionText}`),
@@ -2034,7 +2250,7 @@ export function synthesizeUnaskedQuestionnaireCandidates(input: {
   mappingVersion?: string
   recordedCodes: ReadonlySet<string>
   subjectId: string
-  subjectKind: 'outpatient' | 'inpatient'
+  subjectKind: ClinicalFactSubjectKind
 }): TranscribedClinicalFactCandidate[] {
   const mappingVersion = input.mappingVersion ?? CLINICAL_FACT_MAPPING_VERSION
   const seen = new Set<string>()

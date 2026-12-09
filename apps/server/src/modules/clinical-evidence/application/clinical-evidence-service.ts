@@ -1,5 +1,12 @@
 import type { RecordClinicalFactVerificationBody } from '@clinmesh/contracts/clinical-fact-ledger'
 import type {
+  IngestExternalReportInput,
+  ListClinicalFindingLinksQuery,
+  ListExternalReportReceiptsQuery,
+  RecordClinicalFindingLinkBody,
+  RevokeClinicalFindingLinkBody,
+} from '@clinmesh/contracts/external-reports'
+import type {
   diseasePackToggleBodySchema,
   diseasePackToolAuthorizeBodySchema,
 } from '@clinmesh/contracts/disease-pack'
@@ -12,11 +19,13 @@ import type {
   ingestLocalSourceBatchRequestSchema,
   listIdentityQuarantineQuerySchema,
 } from '@clinmesh/contracts/local-source-ingestion'
+import type { DiagnosticReportFeedEnvelope } from '@clinmesh/contracts/narrow-ports'
 import type { z } from 'zod'
 import { ModuleDisabledError, type ActorContext } from '../../../kernel/index.ts'
 import type {
   ClinicalEvidenceFactQueryFilter,
   ClinicalEvidenceInpatientHost,
+  ClinicalEvidencePatientFactQueryFilter,
   ClinicalEvidencePort,
   DiseasePackExamScorerPort,
   DiseasePackGoldenBaselineProvider,
@@ -27,8 +36,10 @@ import type {
   PrivateClinicalOperator,
 } from '../ports.ts'
 import type { ClinicalFactLedgerService } from './clinical-fact-ledger-service.ts'
+import type { ClinicalFindingLinkService } from './clinical-finding-link-service.ts'
 import type { DiseasePackExamService } from './disease-pack-exam-service.ts'
 import type { DiseasePackRuntimeService } from './disease-pack-runtime-service.ts'
+import type { ExternalReportIngestionService } from './external-report-ingestion-service.ts'
 import type { KnowledgePipelineService } from './knowledge-pipeline-service.ts'
 import type { KnowledgeSemanticService } from './knowledge-semantic-service.ts'
 import type { LocalSourceIngestionService } from './local-source-ingestion-service.ts'
@@ -36,6 +47,8 @@ import type { LocalSourceIngestionService } from './local-source-ingestion-servi
 export interface ClinicalEvidenceServiceOptions {
   readonly factLedger: ClinicalFactLedgerService
   readonly localIngestion: LocalSourceIngestionService
+  readonly externalReports: ExternalReportIngestionService
+  readonly findingLinks: ClinicalFindingLinkService
   readonly diseasePacks: DiseasePackRuntimeService
   readonly diseasePackExam: DiseasePackExamService
   readonly knowledgePipeline: KnowledgePipelineService
@@ -47,11 +60,14 @@ export interface ClinicalEvidenceServiceOptions {
 
 /**
  * Facade implementing L2 `ClinicalEvidencePort` over the Clinical Fact Ledger,
- * Disease Pack runtime/exam harness, Local Source Ingestion, and Knowledge Pipeline services.
+ * External Report Ingestion, Cross-Period Finding Links, Disease Pack runtime/exam harness,
+ * Local Source Ingestion, and Knowledge Pipeline services.
  */
 export class ClinicalEvidenceService implements ClinicalEvidencePort {
   readonly factLedger: ClinicalFactLedgerService
   readonly localIngestion: LocalSourceIngestionService
+  readonly externalReports: ExternalReportIngestionService
+  readonly findingLinks: ClinicalFindingLinkService
   readonly diseasePacks: DiseasePackRuntimeService
   readonly diseasePackExam: DiseasePackExamService
   readonly knowledgePipeline: KnowledgePipelineService
@@ -63,6 +79,8 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
   constructor(options: ClinicalEvidenceServiceOptions) {
     this.factLedger = options.factLedger
     this.localIngestion = options.localIngestion
+    this.externalReports = options.externalReports
+    this.findingLinks = options.findingLinks
     this.diseasePacks = options.diseasePacks
     this.diseasePackExam = options.diseasePackExam
     this.knowledgePipeline = options.knowledgePipeline
@@ -124,6 +142,64 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
       return { demotedPackIds: [], verifiedPackIds: [] }
     }
     return this.diseasePackExam.verifyStartupActivePacks()
+  }
+
+  readPatientClinicalFactLedger(
+    context: ActorContext,
+    patientId: string,
+    filter: ClinicalEvidencePatientFactQueryFilter,
+  ) {
+    return this.factLedger.readPatientLedger(context, patientId, filter)
+  }
+
+  ingestExternalReport(input: {
+    readonly context: ActorContext
+    readonly body: IngestExternalReportInput
+    readonly idempotencyKey: string
+  }) {
+    return this.externalReports.ingestExternalReport(input)
+  }
+
+  ingestFromDiagnosticReportFeed(input: {
+    readonly context: ActorContext
+    readonly envelope: DiagnosticReportFeedEnvelope
+    readonly idempotencyKey?: string | undefined
+  }) {
+    return this.externalReports.ingestFromDiagnosticReportFeed(input)
+  }
+
+  listExternalReportReceipts(
+    context: ActorContext,
+    query: ListExternalReportReceiptsQuery,
+  ) {
+    return this.externalReports.listExternalReportReceipts(context, query)
+  }
+
+  listClinicalFindingLinks(
+    context: ActorContext,
+    patientId: string,
+    query: ListClinicalFindingLinksQuery,
+  ) {
+    return this.findingLinks.listFindingLinks(context, patientId, query)
+  }
+
+  recordClinicalFindingLink(input: {
+    readonly context: ActorContext
+    readonly patientId: string
+    readonly body: RecordClinicalFindingLinkBody
+    readonly idempotencyKey: string
+  }) {
+    return this.findingLinks.recordFindingLink(input)
+  }
+
+  revokeClinicalFindingLink(input: {
+    readonly context: ActorContext
+    readonly patientId: string
+    readonly linkId: string
+    readonly body: RevokeClinicalFindingLinkBody
+    readonly idempotencyKey: string
+  }) {
+    return this.findingLinks.revokeFindingLink(input)
   }
 
   readOutpatientClinicalFactLedger(

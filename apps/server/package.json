@@ -65,6 +65,7 @@
     "drizzle-orm": "0.45.2",
     "fast-xml-parser": "5.3.6",
     "hono": "catalog:",
+    "jose": "6.2.9",
     "jpeg-js": "0.4.4",
     "mdast-util-from-markdown": "2.0.3",
     "pdfjs-dist": "6.4.299",

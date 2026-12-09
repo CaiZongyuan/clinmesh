@@ -153,6 +153,8 @@ import {
   provisionWorkspaceSystemActors,
   type BetterAuthPasswordHasher,
   type IdentityPort,
+  type LaunchConfig,
+  type OutpatientLaunchDirectIntakePort,
 } from './modules/identity/index.ts'
 import {
   INPATIENT_PORT,
@@ -293,6 +295,8 @@ export interface CreateClinMeshRuntimeOptions {
     readonly telemetryObserver?: InboundReliabilityTelemetryObserver
     readonly logger?: InboundReliabilityLogger
   }
+  launch?: LaunchConfig
+  outpatientLaunchDirectIntake?: OutpatientLaunchDirectIntakePort
   pathologyAssetDirectory?: string
   pathologyCatalogDirectory?: string
   migrationMode: 'apply' | 'verify'
@@ -1183,6 +1187,10 @@ export async function createClinMeshRuntime(
           ...(configuredWorldMode === 'sandbox' && options.demoPassword !== undefined
             ? { demoPassword: options.demoPassword, seedWorkspaceId: activeWorkspaceId }
             : {}),
+          ...(options.launch === undefined ? {} : { launch: options.launch }),
+          ...(options.outpatientLaunchDirectIntake === undefined
+            ? {}
+            : { outpatientLaunchDirectIntake: options.outpatientLaunchDirectIntake }),
           ...(options.passwordHasher === undefined ? {} : { passwordHasher: options.passwordHasher }),
           trustedOrigins: options.trustedOrigins,
           ...clockOptions,
@@ -1523,6 +1531,7 @@ export async function createClinMeshRuntime(
               if (moduleHost?.bootedModules.includes('billing') && moduleHost.bootedModules.includes('inpatient')) {
                 billing?.refreshPendingMaterialEstimates()
               }
+              identity.purgeExpiredLaunchTickets?.()
             } catch (error) {
               reportRuntimeError({ error, scope: 'outbox-dispatch' })
             }

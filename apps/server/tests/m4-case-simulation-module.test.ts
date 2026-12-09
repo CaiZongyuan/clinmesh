@@ -489,6 +489,7 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
                 records: [],
                 missingRuntimeFiles: [],
               }),
+              setLaunchSignatureModeProvider: () => undefined,
               close: () => undefined,
             }),
           }),

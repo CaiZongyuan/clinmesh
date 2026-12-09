@@ -585,7 +585,12 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
     seedPre0140State(legacyDb)
 
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [TARGET_MIGRATION, '0141_inbound-reliability-and-system-background.sql'],
+      applied: [
+        TARGET_MIGRATION,
+        '0141_inbound-reliability-and-system-background.sql',
+        '0142_external-report-receipt-and-finding-link.sql',
+        '0143_launch-ticket-jti.sql',
+      ],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDb.diagnostics().foreignKeys).toBe(true)

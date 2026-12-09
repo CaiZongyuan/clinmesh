@@ -112,6 +112,22 @@ export type IdentityErrorCode =
   | 'AUTHENTICATION_REQUIRED'
   | 'CSRF_REJECTED'
   | 'EVALUATION_GRANT_NOT_ALLOWED'
+  | 'LAUNCH_ADMIN_AUTO_SELECT_FORBIDDEN'
+  | 'LAUNCH_DISABLED'
+  | 'LAUNCH_EMBED_HTTPS_REQUIRED'
+  | 'LAUNCH_FRAME_ANCESTOR_NOT_ALLOWED'
+  | 'LAUNCH_ROLE_NOT_MATCHED'
+  | 'LAUNCH_ROLE_SELECTION_INVALID'
+  | 'LAUNCH_SIGNATURE_ALGORITHM_NOT_ALLOWED'
+  | 'LAUNCH_STAFF_NOT_FOUND'
+  | 'LAUNCH_STAFF_UNAVAILABLE'
+  | 'LAUNCH_TICKET_AUDIENCE_MISMATCH'
+  | 'LAUNCH_TICKET_CLOCK_SKEW'
+  | 'LAUNCH_TICKET_EXPIRED'
+  | 'LAUNCH_TICKET_INVALID'
+  | 'LAUNCH_TICKET_ISSUER_MISMATCH'
+  | 'LAUNCH_TICKET_LIFETIME_EXCEEDED'
+  | 'LAUNCH_TICKET_REPLAYED'
   | 'OPERATION_IDENTITY_NOT_ALLOWED'
   | 'OPERATION_NOT_ALLOWED'
   | 'OPERATION_WORLD_NOT_ALLOWED'
@@ -127,36 +143,60 @@ export type IdentityErrorCode =
   | 'SYSTEM_ACTOR_NOT_ACTIVE'
   | 'SYSTEM_ACTOR_OPERATION_NOT_ALLOWED'
 
+const UNAUTHORIZED_IDENTITY_ERROR_CODES = new Set<IdentityErrorCode>([
+  'AGENT_TOKEN_INVALID',
+  'AUTHENTICATION_REQUIRED',
+  'LAUNCH_SIGNATURE_ALGORITHM_NOT_ALLOWED',
+  'LAUNCH_TICKET_AUDIENCE_MISMATCH',
+  'LAUNCH_TICKET_CLOCK_SKEW',
+  'LAUNCH_TICKET_EXPIRED',
+  'LAUNCH_TICKET_INVALID',
+  'LAUNCH_TICKET_ISSUER_MISMATCH',
+  'LAUNCH_TICKET_LIFETIME_EXCEEDED',
+  'LAUNCH_TICKET_REPLAYED',
+])
+
+const NOT_FOUND_IDENTITY_ERROR_CODES = new Set<IdentityErrorCode>([
+  'AGENT_CLIENT_NOT_FOUND',
+  'AGENT_GRANT_NOT_FOUND',
+  'STAFF_DEPARTMENT_NOT_FOUND',
+  'STAFF_WARD_NOT_FOUND',
+])
+
+const BAD_REQUEST_IDENTITY_ERROR_CODES = new Set<IdentityErrorCode>([
+  'ACTIVATION_CODE_INVALID',
+  'PASSWORD_TOO_SHORT',
+  'PASSWORD_TOO_LONG',
+  'STAFF_DEPARTMENT_REQUIRED',
+  'STAFF_WARD_REQUIRED',
+  'STAFF_WARD_DEPARTMENT_MISMATCH',
+])
+
+const SERVICE_UNAVAILABLE_IDENTITY_ERROR_CODES = new Set<IdentityErrorCode>([
+  'LAUNCH_DISABLED',
+  'LAUNCH_STAFF_UNAVAILABLE',
+])
+
 export class IdentityError extends Error {
   readonly code: IdentityErrorCode
-  readonly status: 400 | 401 | 403 | 404 | 409 | 410
+  readonly status: 400 | 401 | 403 | 404 | 409 | 410 | 503
 
   constructor(code: IdentityErrorCode, message: string) {
     super(message)
     this.name = 'IdentityError'
     this.code = code
-    if (code === 'AUTHENTICATION_REQUIRED' || code === 'AGENT_TOKEN_INVALID') {
+    if (UNAUTHORIZED_IDENTITY_ERROR_CODES.has(code)) {
       this.status = 401
-    } else if (
-      code === 'AGENT_CLIENT_NOT_FOUND'
-      || code === 'AGENT_GRANT_NOT_FOUND'
-      || code === 'STAFF_DEPARTMENT_NOT_FOUND'
-      || code === 'STAFF_WARD_NOT_FOUND'
-    ) {
+    } else if (NOT_FOUND_IDENTITY_ERROR_CODES.has(code)) {
       this.status = 404
     } else if (code === 'STAFF_EMAIL_ALREADY_EXISTS') {
       this.status = 409
     } else if (code === 'ACTIVATION_CODE_EXPIRED') {
       this.status = 410
-    } else if (
-      code === 'ACTIVATION_CODE_INVALID'
-      || code === 'PASSWORD_TOO_SHORT'
-      || code === 'PASSWORD_TOO_LONG'
-      || code === 'STAFF_DEPARTMENT_REQUIRED'
-      || code === 'STAFF_WARD_REQUIRED'
-      || code === 'STAFF_WARD_DEPARTMENT_MISMATCH'
-    ) {
+    } else if (BAD_REQUEST_IDENTITY_ERROR_CODES.has(code)) {
       this.status = 400
+    } else if (SERVICE_UNAVAILABLE_IDENTITY_ERROR_CODES.has(code)) {
+      this.status = 503
     } else {
       this.status = 403
     }

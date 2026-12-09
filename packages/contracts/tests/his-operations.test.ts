@@ -864,9 +864,9 @@ describe('HIS operation catalog', () => {
     }
 
     expect(counts).toEqual({
-      'clinmesh-administrator': 29,
+      'clinmesh-administrator': 31,
       'clinmesh-billing': 18,
-      'clinmesh-doctor': 81,
+      'clinmesh-doctor': 85,
       'clinmesh-fhir': 5,
       'clinmesh-inpatient': 128,
       'clinmesh-pharmacy': 3,
@@ -945,7 +945,7 @@ describe('HIS operation catalog', () => {
         expect(operation.identities, operation.id).toEqual(['agent', 'human'])
       } else if (operation.id === clinicalDocumentOperationIds.cancelSign) {
         expect(operation.identities, operation.id).toEqual(['agent', 'human'])
-      } else if (operation.id === 'outpatient.case.direct-intake') {
+      } else if (operation.id === 'outpatient.case.direct-intake' || operation.id === 'evidence.external-report.ingest') {
         expect(operation.identities, operation.id).toEqual(['human', 'system'])
       } else {
         expect(operation.identities, operation.id).toEqual(['human'])

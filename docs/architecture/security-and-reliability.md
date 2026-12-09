@@ -16,6 +16,15 @@
 
 当前不发布 OAuth/OIDC Provider、JWKS、SMART configuration 或 backend services。Web 工作台内置的临床助手（`/api/agents/*`）与语音接口（`/api/voice/*`）复用当前人类 Better Auth 会话与 `assertTrustedMutation` Origin 校验；任务 Agent 使用 ClinMesh 私有的短期 Capability Grant token，不将其声明为 OAuth、SMART 或可跨系统互操作的凭据。浏览器会话与 Grant 使用不同协议表面，但都解析为同一种 Actor context。
 
+#### 诊间单点拉起上下文兑换（`/api/his/v1/launch/context-exchange`）
+
+`identity` 模块提供 `POST /api/his/v1/launch/context-exchange`（已显式排除出 CLI 与 Agent Grant 目录），用于承接院内系统以单次短效签名票据发起的诊间拉起，并将载荷字段对齐 SMART App Launch 2.2.0 上下文语义（患者、就诊、执业人员、发起意图）：
+
+- **非对称默认验签与显式降级**：使用 `jose` 默认仅接受 `RS256` / `ES256` 并支持按 `kid` 轮换（公钥或 JWKS 地址仅来自环境变量或部署方密钥文件）；强制独立校验 `exp - iat <= 60s`（不被时钟容差放宽）、时钟容差 `<= 5s` 以及 `iss`/`aud`。`HMAC-SHA256` 仅在部署显式启用降级配置时接受，并在启动日志与能力矩阵 `launchSignature` 如实标注 `'hmac-degraded'`（正常为 `'asymmetric'`，未启用为 `'disabled'`）。
+- **原子防重放**：票据 `jti`（以及多岗选择时签发的短期一次性 `selectionToken`）在非权威表 `launch_ticket_jti` 原子消费，重放确定返回 `401 LAUNCH_TICKET_REPLAYED`，过期记录随后台任务清理且不进入 `canonicalStateHash`。
+- **同站／跨站内嵌安全头与 Cookie**：接口恒设 `Cache-Control: no-store`、`Pragma: no-cache` 与 `Content-Security-Policy: frame-ancestors ...`（异常路径回退 `frame-ancestors 'none'`）。新页签拉起签发 `SameSite=Lax; HttpOnly` Cookie；跨站内嵌要求经 HTTPS 网关并命中部署方 `frame-ancestors` 白名单，签发 `SameSite=None; Secure; Partitioned; HttpOnly` Cookie（服务端静态入口 `index.html` 同步下发对应 `frame-ancestors` CSP）。
+- **一人多岗选岗与按岗位分流**：经 `staff-identity` 端口映射执业人员后，按发起意图、就诊科室与病区匹配非管理员岗位；唯一匹配直接选定，多匹配返回一次选岗，零匹配拒绝，永不自动或显式进入 `administrator` 岗位。兑换签发的会话以选定岗位为当前岗位且 `303` 重定向目标地址带上 `practitionerRoleId`；仅 `outpatient-doctor` 按需经 `patient-encounter-feed` 与 `outpatient.case.direct-intake` 进入门诊接诊页，住院医生与其余岗位仅进入本岗位工作台，严禁触发门诊直入接诊，详见[诊间拉起非对称验签与按岗位分流决策](../decisions/implemented/architecture/2026-12-08-clinician-sso-launch-and-asymmetric-ticket-verification.md)。
+
 ### 授权模型
 
 当前权限是以下条件的交集：
@@ -55,11 +64,11 @@ v2 运行装配配置（`.data/runtime-assembly.json`，`schemaVersion: 2`）支
 
 管理员人类可通过 HIS Operation Catalog 的 `admin.deployment-policy.read`（`GET /api/his/v1/admin/deployment-policy`）与 `admin.deployment-policy.update`（`PUT /api/his/v1/admin/deployment-policy`，`risk: 'high-risk-write'`、`identities: ['human']`、`roles: ['administrator']`、`idempotency: 'required'`）读取与修改策略，写入经 `CommandExecutor` 留存审计并持久化到 `runtime-assembly.json`；`PUT /api/assembly/v1/profile` 保存模块装配时会保留既有 `deploymentPolicy`。策略关闭时服务端返回确定性错误 `403 DEPLOYMENT_POLICY_DISABLED`，前端界面展示“已被部署策略关闭”并禁用对应入口（包括在 `cloud-and-browser-voice` 关闭时同时拦截阿里云百炼云语音与浏览器内置 `SpeechRecognition`/`speechSynthesis`）；关闭 `external-llm` 时仍允许访问服务端登记的院内推理端点（`CLINMESH_ON_PREM_LLM_ENDPOINTS`），同时由共享 L0 内核位运算 IP 守卫（`ip-address-guard.ts`）与 `ByokSsrfGuard` 联合防御私网越权、云元数据与 IPv6 内嵌 IPv4 绕过。
 
-院内接入评估只读接口探测（`admin.integration-assessment.probe`）同样受服务端端点白名单（`CLINMESH_INTEGRATION_PROBE_ENDPOINTS` / `CLINMESH_ON_PREM_LLM_ENDPOINTS`）、共享位运算 SSRF 守卫（覆盖 `169.254.0.0/16`、`0.0.0.0/8`、`100.64.0.0/10`、`::/128`、`fe80::/10`、`fec0::/10`、`ff00::/8` 及 `::ffff:0:0/96`、`::0:0/96`、`64:ff9b::/96`、`2002::/16` 等全部内嵌 IPv4 禁段）与 `DeploymentPolicyGuard` 双重约束：仅允许无请求体 `GET`/`HEAD`、拒绝敏感查询参数名、在全部重定向跳共享总超时预算并剥离持久化观察 URL 的查询串；院内私网 FQDN（非 IP 字面量）须同步登记于 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS` 以通过私网域名判定与 DNS 重绑定校验，且接入评估正式确认（`admin.integration-assessment.confirm`）与入站死信丢弃（`inbound.dead-letter.discard`）、门诊直入接诊（`outpatient.case.direct-intake`）均列入 `HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS` 彻底阻断所有 Agent Grant 与内置助手，详见[院内接入评估清单与只读探测指南](../guides/integration-assessment.md)与[院内接入评估清单、只读接口探测与共享 IP SSRF 守卫决策](../decisions/implemented/architecture/2026-12-08-integration-assessment-checklist-and-readonly-prober.md)。
+院内接入评估只读接口探测（`admin.integration-assessment.probe`）同样受服务端端点白名单（`CLINMESH_INTEGRATION_PROBE_ENDPOINTS` / `CLINMESH_ON_PREM_LLM_ENDPOINTS`）、共享位运算 SSRF 守卫（覆盖 `169.254.0.0/16`、`0.0.0.0/8`、`100.64.0.0/10`、`::/128`、`fe80::/10`、`fec0::/10`、`ff00::/8` 及 `::ffff:0:0/96`、`::0:0/96`、`64:ff9b::/96`、`2002::/16` 等全部内嵌 IPv4 禁段）与 `DeploymentPolicyGuard` 双重约束：仅允许无请求体 `GET`/`HEAD`、拒绝敏感查询参数名、在全部重定向跳共享总超时预算并剥离持久化观察 URL 的查询串；院内私网 FQDN（非 IP 字面量）须同步登记于 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS` 以通过私网域名判定与 DNS 重绑定校验，且接入评估正式确认（`admin.integration-assessment.confirm`）、入站死信丢弃（`inbound.dead-letter.discard`）、门诊直入接诊（`outpatient.case.direct-intake`）、外部报告入账（`evidence.external-report.ingest`）与跨期病灶定锚写入／撤销（`evidence.finding-link.record` / `evidence.finding-link.revoke`）均列入 `HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS` 彻底阻断所有 Agent Grant 与内置助手，详见[院内接入评估清单与只读探测指南](../guides/integration-assessment.md)与[院内接入评估清单、只读接口探测与共享 IP SSRF 守卫决策](../decisions/implemented/architecture/2026-12-08-integration-assessment-checklist-and-readonly-prober.md)。
 
 浏览器不再在 `localStorage` 或 `sessionStorage` 存放模型或语音 API Key，前端升级启动时自动清除旧存储中的历史密钥。前端录入的个人模型/语音密钥通过 `/api/settings/v1/credentials/*` 提交到服务端独立加密凭据文件（默认 `.data/server-credentials.enc.json`，AES-256-GCM，独立于业务 SQLite 与 `runtime-assembly.json`），日志、遥测与错误信息绝不泄露明文密钥。主密钥由 `CLINMESH_CREDENTIAL_MASTER_KEY` 提供：`sandbox` 未提供时自动生成 `0600` `.data/.dev-credential-master-key` 供本机开发；`live` 缺失主密钥时拒绝启动需要解密的模块（`CREDENTIAL_MASTER_KEY_REQUIRED`）。轮换主密钥时同时提供 `CLINMESH_CREDENTIAL_MASTER_KEY`（新密钥，负责所有新写入）与 `CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS`（旧密钥，按条目 `keyVersion` 解密旧数据），并执行 `pnpm credentials:reencrypt` 全量重加密后移除旧密钥；主密钥与密文不匹配时返回确定性错误 `CREDENTIAL_MASTER_KEY_MISMATCH`，绝不静默丢弃既有凭据。
 
-`GET /api/assembly/v1/capabilities` 对全体已登录职工返回最小只读能力矩阵 `{ items, plugins, deploymentPolicy, launchSignature }`：`items` 保留 11 项业务端口并支持可选 `syncStatus`（`'ok' | 'interrupted'`），`plugins` 动态由模块目录中 `tier: 'optional'` 的条目生成，`deploymentPolicy` 返回当前角色的 8 项策略生效态，`launchSignature` 当前固定为 `'disabled'`，全程不暴露任何配置细节或密钥。
+`GET /api/assembly/v1/capabilities` 对全体已登录职工返回最小只读能力矩阵 `{ items, plugins, deploymentPolicy, launchSignature }`：`items` 保留 11 项业务端口并支持可选 `syncStatus`（`'ok' | 'interrupted'`），`plugins` 动态由模块目录中 `tier: 'optional'` 的条目生成，`deploymentPolicy` 返回当前角色的 8 项策略生效态，`launchSignature` 实时反映 `identity.getLaunchSignatureMode()`（`'disabled' | 'asymmetric' | 'hmac-degraded'`），全程不暴露任何配置细节或密钥。
 
 ### Provenance、AuditEvent 和日志
 

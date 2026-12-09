@@ -390,7 +390,11 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
     expect(readBackgroundActors(legacyDb)).toEqual([])
 
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [TARGET_MIGRATION],
+      applied: [
+        TARGET_MIGRATION,
+        '0142_external-report-receipt-and-finding-link.sql',
+        '0143_launch-ticket-jti.sql',
+      ],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(readBackgroundActors(legacyDb)).toEqual(expectedBackgroundActors)

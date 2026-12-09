@@ -52,6 +52,7 @@ const PATIENT_SCOPED_FHIR_SEARCH_TYPES = new Set([
   'ServiceRequest',
   'Specimen',
   'DiagnosticReport',
+  'DocumentReference',
   'MedicationRequest',
   'MedicationDispense',
   'MedicationAdministration',
@@ -66,6 +67,7 @@ const ENCOUNTER_SEARCHABLE_FHIR_TYPES = new Set([
   'Observation',
   'ServiceRequest',
   'DiagnosticReport',
+  'DocumentReference',
   'MedicationRequest',
   'MedicationDispense',
   'MedicationAdministration',
@@ -503,10 +505,10 @@ function assertSubResourceOwnership(
     return ports
   }
 
-  if (operationId === 'doctor.completed-cases.list') {
+  if (operationId === 'doctor.completed-cases.list' || operationId === 'evidence.external-report.list') {
     const requestedPatientId = trimOrNull(input.patientId)
     if (requestedPatientId === null || bound.patientId === null || requestedPatientId !== bound.patientId) {
-      scopeConflict(`当前会话已绑定患者作用域（patientId=${bound.patientId ?? 'unknown'}），doctor.completed-cases.list 必须显式限定当前患者 patientId。`)
+      scopeConflict(`当前会话已绑定患者作用域（patientId=${bound.patientId ?? 'unknown'}），${operationId} 必须显式限定当前患者 patientId。`)
     }
     return
   }

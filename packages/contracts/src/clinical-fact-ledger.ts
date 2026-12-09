@@ -175,7 +175,15 @@ export const clinicalFactLedgerSummarySchema = z.object({
 }).strict()
 export type ClinicalFactLedgerSummary = z.infer<typeof clinicalFactLedgerSummarySchema>
 
-export const clinicalFactSubjectKindSchema = z.enum(['outpatient', 'inpatient'])
+export const CLINICAL_FACT_SUBJECT_KINDS = [
+  'outpatient',
+  'inpatient',
+  'patient',
+  'care-plan',
+  'diagnostic-closure',
+] as const
+
+export const clinicalFactSubjectKindSchema = z.enum(CLINICAL_FACT_SUBJECT_KINDS)
 export type ClinicalFactSubjectKind = z.infer<typeof clinicalFactSubjectKindSchema>
 
 export const clinicalFactLedgerSchema = z.object({
@@ -208,6 +216,20 @@ export const inpatientClinicalFactLedgerQuerySchema = clinicalFactLedgerFilterQu
   admissionId: nonEmpty,
 }).strict()
 export type InpatientClinicalFactLedgerQuery = z.infer<typeof inpatientClinicalFactLedgerQuerySchema>
+
+export const patientClinicalFactSubjectKindSchema = z.enum([
+  'patient',
+  'care-plan',
+  'diagnostic-closure',
+])
+export type PatientClinicalFactSubjectKind = z.infer<typeof patientClinicalFactSubjectKindSchema>
+
+export const patientClinicalFactLedgerQuerySchema = clinicalFactLedgerFilterQuerySchema.extend({
+  patientId: nonEmpty,
+  subjectKind: patientClinicalFactSubjectKindSchema.optional(),
+  subjectId: nonEmpty.optional(),
+}).strict()
+export type PatientClinicalFactLedgerQuery = z.infer<typeof patientClinicalFactLedgerQuerySchema>
 
 export const clinicalFactVerificationDecisionSchema = z.enum(['verified', 'rejected'])
 export type ClinicalFactVerificationDecision = z.infer<typeof clinicalFactVerificationDecisionSchema>

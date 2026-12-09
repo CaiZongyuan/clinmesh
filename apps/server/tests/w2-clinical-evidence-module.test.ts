@@ -138,10 +138,12 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     const ceTables = getTablesByOwner('clinical-evidence')
     expect(ceTables).toEqual([
       'clinical_fact_verification',
+      'clinical_finding_link',
       'disease_pack_activation_override',
       'disease_pack_exit_state',
       'disease_pack_registry_activation',
       'disease_pack_stage_audit',
+      'external_report_receipt',
       'local_ingestion_batch',
       'local_ingestion_quarantine',
       'local_ingestion_record',

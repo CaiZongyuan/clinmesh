@@ -292,6 +292,9 @@ export interface DataGovernancePort {
   setPortSyncStatusProvider?(
     provider: ((scope: { readonly workspaceId: string; readonly epoch: string }) => Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>) | undefined,
   ): void
+  setLaunchSignatureModeProvider?(
+    provider: (() => LaunchSignatureMode) | undefined,
+  ): void
   getDeploymentPolicy(): DeploymentPolicyResponse
   updateDeploymentPolicy(
     actor: ActorContext,

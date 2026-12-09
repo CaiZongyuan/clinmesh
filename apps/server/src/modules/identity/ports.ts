@@ -8,6 +8,15 @@ import type {
   StaffActivationCompleteResponse,
 } from '@clinmesh/contracts/staff-accounts'
 import type {
+  LaunchContextExchangeRequest,
+  LaunchDisplayMode,
+  LaunchRoleSelectionCandidate,
+  LaunchRoleSelectionResponse,
+  LaunchSignatureMode,
+  LaunchableRoleCode,
+} from '@clinmesh/contracts/launch'
+import type { PatientEncounterFeedPayload } from '@clinmesh/contracts/narrow-ports'
+import type {
   AgentCapabilityGrantPurpose,
   agentCapabilityContextSchema,
   agentCapabilityGrantListSchema,
@@ -36,6 +45,13 @@ import {
   type SystemPrincipalDefinition,
   type WorkspaceSystemActorId,
 } from './domain/system-principals.ts'
+import type {
+  LaunchAllowedAlgorithm,
+  LaunchAsymmetricAlgorithm,
+  LaunchConfig,
+  LaunchHmacSecretEntry,
+  LaunchPublicKeyEntry,
+} from './infra/launch-ticket-verifier.ts'
 
 export type AgentCapabilityContext = z.infer<typeof agentCapabilityContextSchema>
 export type AgentCapabilityGrant = z.infer<typeof agentCapabilityGrantSchema>
@@ -55,11 +71,80 @@ export {
   syntheticAccounts,
   type DiagnosticSystemActorId,
   type IdentityErrorCode,
+  type LaunchAllowedAlgorithm,
+  type LaunchAsymmetricAlgorithm,
+  type LaunchConfig,
+  type LaunchContextExchangeRequest,
+  type LaunchDisplayMode,
+  type LaunchHmacSecretEntry,
+  type LaunchPublicKeyEntry,
+  type LaunchRoleSelectionCandidate,
+  type LaunchRoleSelectionResponse,
+  type LaunchSignatureMode,
+  type LaunchableRoleCode,
   type SyntheticAccountDefinition,
   type SyntheticAccountEmail,
   type SystemPrincipalDefinition,
   type WorkspaceSystemActorId,
 }
+
+export interface OutpatientLaunchDirectIntakeInput {
+  readonly actor: ActorContext
+  readonly workspaceId: string
+  readonly epoch: string
+  readonly scenarioRunId: string
+  readonly sourceSystem: string
+  readonly patientId?: string | undefined
+  readonly encounterId?: string | undefined
+  readonly departmentId?: string | undefined
+  readonly intent?: string | undefined
+  readonly encounterSnapshot?: PatientEncounterFeedPayload | undefined
+  readonly encounterFeedStatus?: 'found' | 'not-found' | 'unconnected' | 'unknown' | undefined
+  readonly idempotencyKey: string
+}
+
+export interface OutpatientLaunchDirectIntakeResult {
+  readonly caseId?: string | undefined
+  readonly encounterId?: string | undefined
+  readonly patientId?: string | undefined
+  readonly redirectPath?: string | undefined
+}
+
+export interface OutpatientLaunchDirectIntakePort {
+  ensureOutpatientLaunchCase(
+    input: OutpatientLaunchDirectIntakeInput,
+  ): Promise<OutpatientLaunchDirectIntakeResult | undefined>
+}
+
+export const OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT = createPortToken<OutpatientLaunchDirectIntakePort>(
+  'identity.outpatient-launch-direct-intake',
+  {
+    owner: 'identity',
+    description: 'Optional consumer-defined reverse port invoked only for outpatient-doctor launches to bridge patient-encounter-feed and outpatient.case.direct-intake',
+  },
+)
+
+export interface LaunchContextExchangeInput {
+  readonly request: LaunchContextExchangeRequest
+  readonly headers: Headers
+  readonly requestUrl: string
+}
+
+export type LaunchContextExchangeResult =
+  | {
+      readonly kind: 'redirect'
+      readonly location: string
+      readonly setCookie: string
+      readonly cspFrameAncestors: string
+      readonly displayMode: LaunchDisplayMode
+      readonly practitionerRoleId: string
+      readonly roleCode: LaunchableRoleCode
+    }
+  | {
+      readonly kind: 'role-selection-required'
+      readonly cspFrameAncestors: string
+      readonly body: LaunchRoleSelectionResponse
+    }
 
 export type ResolvedSessionContext = Omit<SessionContext, 'actor' | 'worldMode'> & {
   actor: ActorContext
@@ -137,6 +222,10 @@ export interface IdentityPort {
     input: StaffActivationCompleteInput,
   ): Promise<StaffActivationCompleteResponse>
   hasActiveAdministrator(workspaceId: string): boolean
+  getLaunchSignatureMode(): LaunchSignatureMode
+  getLaunchFrameAncestors?(): readonly string[]
+  exchangeLaunchContext(input: LaunchContextExchangeInput): Promise<LaunchContextExchangeResult>
+  purgeExpiredLaunchTickets?(): number
   listBootstrapAccounts?(): readonly {
     readonly roleCode: string
     readonly name: string

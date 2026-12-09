@@ -1,4 +1,12 @@
 import { clinicalFactVerificationDecisionSchema } from '@clinmesh/contracts/clinical-fact-ledger'
+import {
+  DEFAULT_EXTERNAL_REPORT_LIST_LIMIT,
+  MAX_EXTERNAL_REPORT_LIST_LIMIT,
+  clinicalFindingLinkDecisionSchema,
+  clinicalFindingLinkStatusSchema,
+  externalReportIngestionChannelSchema,
+  externalReportReceiptStatusSchema,
+} from '@clinmesh/contracts/external-reports'
 import { z } from 'zod'
 import type { ClinMeshDatabase, RepositoryContext } from '../../../kernel/index.ts'
 
@@ -120,6 +128,47 @@ const persistedPackActivationRowSchema = z.object({
   source_fingerprint: z.string().min(1),
 }).strict()
 
+// ── External Report Receipt & Clinical Finding Link Schemas ─────────────────
+
+const externalReportReceiptRowSchema = z.object({
+  receipt_id: z.string().min(1),
+  patient_id: z.string().min(1),
+  ingestion_channel: externalReportIngestionChannelSchema,
+  source_system: z.string().min(1),
+  filler_report_no: z.string().min(1),
+  source_revision: z.string().min(1),
+  report_status: externalReportReceiptStatusSchema,
+  diagnostic_report_id: z.string().min(1),
+  diagnostic_report_version: z.number().int().positive(),
+  service_request_id: z.string().nullable(),
+  supersedes_receipt_id: z.string().nullable(),
+  content_sha256: z.string().min(1),
+  source_issued_at: z.string().nullable(),
+  received_at: z.string().min(1),
+}).strict()
+
+const clinicalFindingLinkRowSchema = z.object({
+  link_id: z.string().min(1),
+  patient_id: z.string().min(1),
+  body_site_concept_code: z.string().min(1),
+  earlier_observation_id: z.string().min(1),
+  later_observation_id: z.string().min(1),
+  earlier_source_ref: z.string().min(1),
+  later_source_ref: z.string().min(1),
+  decision: clinicalFindingLinkDecisionSchema,
+  status: clinicalFindingLinkStatusSchema,
+  supersedes_link_id: z.string().nullable(),
+  note: z.string().nullable(),
+  actor_id: z.string().min(1),
+  practitioner_id: z.string().min(1),
+  practitioner_role_id: z.string().min(1),
+  decided_at: z.string().min(1),
+  revoked_at: z.string().nullable(),
+  revoked_by_actor_id: z.string().nullable(),
+  revoked_by_practitioner_role_id: z.string().nullable(),
+  updated_at: z.string().min(1),
+}).strict()
+
 export type ClinicalFactVerificationDbRow = z.infer<typeof clinicalFactVerificationRowSchema>
 export type EligibleIngestedRecordRow = z.infer<typeof eligibleIngestedRecordRowSchema>
 export type LocalIngestionBatchRow = z.infer<typeof localIngestionBatchRowSchema>
@@ -130,11 +179,14 @@ export type LocalIngestionRecordProjectRow = z.infer<typeof localIngestionRecord
 export type DiseasePackOverrideRow = z.infer<typeof diseasePackOverrideRowSchema>
 export type DiseasePackExitStateRow = z.infer<typeof diseasePackExitStateRowSchema>
 export type PersistedPackActivationRow = z.infer<typeof persistedPackActivationRowSchema>
+export type ExternalReportReceiptDbRow = z.infer<typeof externalReportReceiptRowSchema>
+export type ClinicalFindingLinkDbRow = z.infer<typeof clinicalFindingLinkRowSchema>
 
 /**
- * Infrastructure SQLite repository strictly scoped to the 8 `clinical-evidence`-owned tables:
- * `clinical_fact_verification`, `local_ingestion_batch`, `local_ingestion_quarantine`,
- * `local_ingestion_record`, `disease_pack_activation_override`, `disease_pack_exit_state`,
+ * Infrastructure SQLite repository strictly scoped to the 10 `clinical-evidence`-owned tables:
+ * `clinical_fact_verification`, `clinical_finding_link`, `external_report_receipt`,
+ * `local_ingestion_batch`, `local_ingestion_quarantine`, `local_ingestion_record`,
+ * `disease_pack_activation_override`, `disease_pack_exit_state`,
  * `disease_pack_registry_activation`, and `disease_pack_stage_audit`.
  */
 export class ClinicalEvidenceRepository {
@@ -502,6 +554,34 @@ export class ClinicalEvidenceRepository {
           AND target_patient_id IS NOT NULL
       `).all(context.workspaceId, context.epoch),
     )
+  }
+
+  /**
+   * 按 `(workspace_id, epoch, source_system_id, external_patient_id)` 走索引点查已关联本地患者，
+   * 避免在写事务中全表扫描 `local_ingestion_quarantine`。
+   */
+  findLinkedPatientByExternalId(
+    context: Scope,
+    sourceSystemIds: readonly string[],
+    externalPatientId: string,
+  ): LinkedExternalIdRow | undefined {
+    const uniqueSystems = [...new Set(sourceSystemIds.filter(id => id.length > 0))]
+    for (const sourceSystemId of uniqueSystems) {
+      const row = linkedExternalIdRowSchema.optional().parse(
+        this.#database.driver.prepare(`
+          SELECT source_system_id, external_patient_id, target_patient_id
+          FROM local_ingestion_quarantine
+          WHERE workspace_id = ? AND epoch = ?
+            AND source_system_id = ?
+            AND external_patient_id = ?
+            AND resolution_status IN ('auto-matched', 'confirmed-merged')
+            AND target_patient_id IS NOT NULL
+          LIMIT 1
+        `).get(context.workspaceId, context.epoch, sourceSystemId, externalPatientId),
+      )
+      if (row !== undefined) return row
+    }
+    return undefined
   }
 
   hasLocalIngestionRecord(context: Scope, ingestionRecordId: string): boolean {
@@ -954,5 +1034,491 @@ export class ClinicalEvidenceRepository {
       input.activatedAt,
       input.note,
     )
+  }
+
+  // ── External Report Receipt ───────────────────────────────────────────────
+
+  findExternalReportReceiptByIdempotencyKey(
+    context: Scope,
+    key: {
+      readonly ingestionChannel: ExternalReportReceiptDbRow['ingestion_channel']
+      readonly sourceSystem: string
+      readonly fillerReportNo: string
+      readonly sourceRevision: string
+    },
+  ): ExternalReportReceiptDbRow | undefined {
+    return externalReportReceiptRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT receipt_id, patient_id, ingestion_channel, source_system, filler_report_no,
+               source_revision, report_status, diagnostic_report_id, diagnostic_report_version,
+               service_request_id, supersedes_receipt_id, content_sha256, source_issued_at, received_at
+        FROM external_report_receipt
+        WHERE workspace_id = ? AND epoch = ?
+          AND ingestion_channel = ?
+          AND source_system = ?
+          AND filler_report_no = ?
+          AND source_revision = ?
+      `).get(
+        context.workspaceId,
+        context.epoch,
+        key.ingestionChannel,
+        key.sourceSystem,
+        key.fillerReportNo,
+        key.sourceRevision,
+      ),
+    )
+  }
+
+  listExternalReportReceiptsByReportKey(
+    context: Scope,
+    key: {
+      readonly ingestionChannel: ExternalReportReceiptDbRow['ingestion_channel']
+      readonly sourceSystem: string
+      readonly fillerReportNo: string
+    },
+  ): ExternalReportReceiptDbRow[] {
+    return z.array(externalReportReceiptRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT receipt_id, patient_id, ingestion_channel, source_system, filler_report_no,
+               source_revision, report_status, diagnostic_report_id, diagnostic_report_version,
+               service_request_id, supersedes_receipt_id, content_sha256, source_issued_at, received_at
+        FROM external_report_receipt
+        WHERE workspace_id = ? AND epoch = ?
+          AND ingestion_channel = ?
+          AND source_system = ?
+          AND filler_report_no = ?
+        ORDER BY diagnostic_report_version ASC, receipt_id ASC
+      `).all(
+        context.workspaceId,
+        context.epoch,
+        key.ingestionChannel,
+        key.sourceSystem,
+        key.fillerReportNo,
+      ),
+    )
+  }
+
+  listExternalReportReceiptsByPatient(
+    context: Scope,
+    patientId: string,
+  ): ExternalReportReceiptDbRow[] {
+    return z.array(externalReportReceiptRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT receipt_id, patient_id, ingestion_channel, source_system, filler_report_no,
+               source_revision, report_status, diagnostic_report_id, diagnostic_report_version,
+               service_request_id, supersedes_receipt_id, content_sha256, source_issued_at, received_at
+        FROM external_report_receipt
+        WHERE workspace_id = ? AND epoch = ? AND patient_id = ?
+        ORDER BY diagnostic_report_id ASC, diagnostic_report_version ASC, receipt_id ASC
+      `).all(context.workspaceId, context.epoch, patientId),
+    )
+  }
+
+  insertExternalReportReceipt(
+    context: Scope,
+    input: {
+      readonly receiptId: string
+      readonly patientId: string
+      readonly ingestionChannel: ExternalReportReceiptDbRow['ingestion_channel']
+      readonly sourceSystem: string
+      readonly fillerReportNo: string
+      readonly sourceRevision: string
+      readonly reportStatus: ExternalReportReceiptDbRow['report_status']
+      readonly diagnosticReportId: string
+      readonly diagnosticReportVersion: number
+      readonly serviceRequestId: string | null
+      readonly supersedesReceiptId: string | null
+      readonly contentSha256: string
+      readonly sourceIssuedAt: string | null
+      readonly receivedAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO external_report_receipt (
+        workspace_id, epoch, receipt_id, patient_id, ingestion_channel,
+        source_system, filler_report_no, source_revision, report_status,
+        diagnostic_report_id, diagnostic_report_version, service_request_id,
+        supersedes_receipt_id, content_sha256, source_issued_at, received_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.receiptId,
+      input.patientId,
+      input.ingestionChannel,
+      input.sourceSystem,
+      input.fillerReportNo,
+      input.sourceRevision,
+      input.reportStatus,
+      input.diagnosticReportId,
+      input.diagnosticReportVersion,
+      input.serviceRequestId,
+      input.supersedesReceiptId,
+      input.contentSha256,
+      input.sourceIssuedAt,
+      input.receivedAt,
+    )
+  }
+
+  #buildExternalReportReceiptFilterClauses(
+    context: Scope,
+    filter: {
+      readonly patientId?: string | undefined
+      readonly serviceRequestId?: string | undefined
+      readonly ingestionChannel?: ExternalReportReceiptDbRow['ingestion_channel'] | undefined
+      readonly sourceSystem?: string | undefined
+      readonly fillerReportNo?: string | undefined
+      readonly orphanOnly?: boolean | undefined
+      readonly includeSuperseded?: boolean | undefined
+    },
+  ): { readonly clauses: string[]; readonly params: unknown[] } {
+    const clauses = ['r.workspace_id = ?', 'r.epoch = ?']
+    const params: unknown[] = [context.workspaceId, context.epoch]
+    if (filter.patientId !== undefined) {
+      clauses.push('r.patient_id = ?')
+      params.push(filter.patientId)
+    }
+    if (filter.serviceRequestId !== undefined) {
+      clauses.push('r.service_request_id = ?')
+      params.push(filter.serviceRequestId)
+    }
+    if (filter.ingestionChannel !== undefined) {
+      clauses.push('r.ingestion_channel = ?')
+      params.push(filter.ingestionChannel)
+    }
+    if (filter.sourceSystem !== undefined) {
+      clauses.push('r.source_system = ?')
+      params.push(filter.sourceSystem)
+    }
+    if (filter.fillerReportNo !== undefined) {
+      clauses.push('r.filler_report_no = ?')
+      params.push(filter.fillerReportNo)
+    }
+    if (filter.orphanOnly === true) {
+      clauses.push("r.service_request_id IS NULL AND r.ingestion_channel = 'diagnostic-report-feed'")
+    }
+    if (filter.includeSuperseded !== true) {
+      clauses.push(`NOT EXISTS (
+        SELECT 1 FROM external_report_receipt AS child
+        WHERE child.workspace_id = r.workspace_id
+          AND child.epoch = r.epoch
+          AND child.supersedes_receipt_id = r.receipt_id
+      )`)
+    }
+    return { clauses, params }
+  }
+
+  listExternalReportReceipts(
+    context: Scope,
+    filter: {
+      readonly patientId?: string | undefined
+      readonly serviceRequestId?: string | undefined
+      readonly ingestionChannel?: ExternalReportReceiptDbRow['ingestion_channel'] | undefined
+      readonly sourceSystem?: string | undefined
+      readonly fillerReportNo?: string | undefined
+      readonly orphanOnly?: boolean | undefined
+      readonly includeSuperseded?: boolean | undefined
+      readonly limit?: number | undefined
+      readonly offset?: number | undefined
+    },
+  ): ExternalReportReceiptDbRow[] {
+    const { clauses, params } = this.#buildExternalReportReceiptFilterClauses(context, filter)
+    const limit = Math.min(
+      Math.max(1, Math.trunc(filter.limit ?? DEFAULT_EXTERNAL_REPORT_LIST_LIMIT)),
+      MAX_EXTERNAL_REPORT_LIST_LIMIT,
+    )
+    const offset = Math.max(0, Math.trunc(filter.offset ?? 0))
+    return z.array(externalReportReceiptRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT r.receipt_id, r.patient_id, r.ingestion_channel, r.source_system, r.filler_report_no,
+               r.source_revision, r.report_status, r.diagnostic_report_id, r.diagnostic_report_version,
+               r.service_request_id, r.supersedes_receipt_id, r.content_sha256, r.source_issued_at, r.received_at
+        FROM external_report_receipt AS r
+        WHERE ${clauses.join(' AND ')}
+        ORDER BY r.received_at ASC, r.diagnostic_report_version ASC, r.receipt_id ASC
+        LIMIT ? OFFSET ?
+      `).all(...params, limit, offset),
+    )
+  }
+
+  countExternalReportReceipts(
+    context: Scope,
+    filter: {
+      readonly patientId?: string | undefined
+      readonly serviceRequestId?: string | undefined
+      readonly ingestionChannel?: ExternalReportReceiptDbRow['ingestion_channel'] | undefined
+      readonly sourceSystem?: string | undefined
+      readonly fillerReportNo?: string | undefined
+      readonly orphanOnly?: boolean | undefined
+      readonly includeSuperseded?: boolean | undefined
+    },
+  ): number {
+    const { clauses, params } = this.#buildExternalReportReceiptFilterClauses(context, filter)
+    return countTotalRowSchema.parse(
+      this.#database.driver.prepare(`
+        SELECT COUNT(*) AS total
+        FROM external_report_receipt AS r
+        WHERE ${clauses.join(' AND ')}
+      `).get(...params),
+    ).total
+  }
+
+  countActiveOrphanExternalReportReceipts(context: Scope, patientId?: string): number {
+    const clauses = [
+      'r.workspace_id = ?',
+      'r.epoch = ?',
+      'r.service_request_id IS NULL',
+      "r.ingestion_channel = 'diagnostic-report-feed'",
+      `NOT EXISTS (
+        SELECT 1 FROM external_report_receipt AS child
+        WHERE child.workspace_id = r.workspace_id
+          AND child.epoch = r.epoch
+          AND child.supersedes_receipt_id = r.receipt_id
+      )`,
+    ]
+    const params: unknown[] = [context.workspaceId, context.epoch]
+    if (patientId !== undefined) {
+      clauses.push('r.patient_id = ?')
+      params.push(patientId)
+    }
+    return countTotalRowSchema.parse(
+      this.#database.driver.prepare(`
+        SELECT COUNT(*) AS total
+        FROM external_report_receipt AS r
+        WHERE ${clauses.join(' AND ')}
+      `).get(...params),
+    ).total
+  }
+
+  // ── Cross-Period Clinical Finding Link ────────────────────────────────────
+
+  findClinicalFindingLinkById(
+    context: Scope,
+    linkId: string,
+  ): ClinicalFindingLinkDbRow | undefined {
+    return clinicalFindingLinkRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT link_id, patient_id, body_site_concept_code,
+               earlier_observation_id, later_observation_id,
+               earlier_source_ref, later_source_ref,
+               decision, status, supersedes_link_id, note,
+               actor_id, practitioner_id, practitioner_role_id, decided_at,
+               revoked_at, revoked_by_actor_id, revoked_by_practitioner_role_id, updated_at
+        FROM clinical_finding_link
+        WHERE workspace_id = ? AND epoch = ? AND link_id = ?
+      `).get(context.workspaceId, context.epoch, linkId),
+    )
+  }
+
+  findActiveClinicalFindingLinkByPair(
+    context: Scope,
+    observationA: string,
+    observationB: string,
+  ): ClinicalFindingLinkDbRow | undefined {
+    const low = observationA < observationB ? observationA : observationB
+    const high = observationA < observationB ? observationB : observationA
+    return clinicalFindingLinkRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT link_id, patient_id, body_site_concept_code,
+               earlier_observation_id, later_observation_id,
+               earlier_source_ref, later_source_ref,
+               decision, status, supersedes_link_id, note,
+               actor_id, practitioner_id, practitioner_role_id, decided_at,
+               revoked_at, revoked_by_actor_id, revoked_by_practitioner_role_id, updated_at
+        FROM clinical_finding_link
+        WHERE workspace_id = ? AND epoch = ?
+          AND status = 'active'
+          AND min(earlier_observation_id, later_observation_id) = ?
+          AND max(earlier_observation_id, later_observation_id) = ?
+      `).get(context.workspaceId, context.epoch, low, high),
+    )
+  }
+
+  insertClinicalFindingLink(
+    context: Scope,
+    input: {
+      readonly linkId: string
+      readonly patientId: string
+      readonly bodySiteConceptCode: string
+      readonly earlierObservationId: string
+      readonly laterObservationId: string
+      readonly earlierSourceRef: string
+      readonly laterSourceRef: string
+      readonly decision: ClinicalFindingLinkDbRow['decision']
+      readonly status: ClinicalFindingLinkDbRow['status']
+      readonly supersedesLinkId: string | null
+      readonly note: string | null
+      readonly actorId: string
+      readonly practitionerId: string
+      readonly practitionerRoleId: string
+      readonly decidedAt: string
+      readonly updatedAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO clinical_finding_link (
+        workspace_id, epoch, link_id, patient_id, body_site_concept_code,
+        earlier_observation_id, later_observation_id,
+        earlier_source_ref, later_source_ref,
+        decision, status, supersedes_link_id, note,
+        actor_id, practitioner_id, practitioner_role_id, decided_at,
+        revoked_at, revoked_by_actor_id, revoked_by_practitioner_role_id, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      input.linkId,
+      input.patientId,
+      input.bodySiteConceptCode,
+      input.earlierObservationId,
+      input.laterObservationId,
+      input.earlierSourceRef,
+      input.laterSourceRef,
+      input.decision,
+      input.status,
+      input.supersedesLinkId,
+      input.note,
+      input.actorId,
+      input.practitionerId,
+      input.practitionerRoleId,
+      input.decidedAt,
+      input.updatedAt,
+    )
+  }
+
+  markClinicalFindingLinkSuperseded(
+    context: Scope,
+    input: {
+      readonly linkId: string
+      readonly updatedAt: string
+    },
+  ): number {
+    const result = this.#database.driver.prepare(`
+      UPDATE clinical_finding_link
+      SET status = 'superseded', updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND link_id = ? AND status = 'active'
+    `).run(input.updatedAt, context.workspaceId, context.epoch, input.linkId)
+    return result.changes
+  }
+
+  revokeClinicalFindingLink(
+    context: Scope,
+    input: {
+      readonly linkId: string
+      readonly revokedAt: string
+      readonly revokedByActorId: string
+      readonly revokedByPractitionerRoleId: string
+      readonly note: string | null
+      readonly updatedAt: string
+    },
+  ): number {
+    const result = this.#database.driver.prepare(`
+      UPDATE clinical_finding_link
+      SET status = 'revoked',
+          revoked_at = ?,
+          revoked_by_actor_id = ?,
+          revoked_by_practitioner_role_id = ?,
+          note = COALESCE(?, note),
+          updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND link_id = ? AND status = 'active'
+    `).run(
+      input.revokedAt,
+      input.revokedByActorId,
+      input.revokedByPractitionerRoleId,
+      input.note,
+      input.updatedAt,
+      context.workspaceId,
+      context.epoch,
+      input.linkId,
+    )
+    return result.changes
+  }
+
+  #buildClinicalFindingLinkFilterClauses(
+    context: Scope,
+    patientId: string,
+    filter: {
+      readonly status?: ClinicalFindingLinkDbRow['status'] | undefined
+      readonly bodySiteConceptCode?: string | undefined
+      readonly observationId?: string | undefined
+    },
+  ): { readonly clauses: string[]; readonly params: unknown[] } {
+    const clauses = ['workspace_id = ?', 'epoch = ?', 'patient_id = ?']
+    const params: unknown[] = [context.workspaceId, context.epoch, patientId]
+    if (filter.status !== undefined) {
+      clauses.push('status = ?')
+      params.push(filter.status)
+    }
+    if (filter.bodySiteConceptCode !== undefined) {
+      clauses.push('body_site_concept_code = ?')
+      params.push(filter.bodySiteConceptCode)
+    }
+    if (filter.observationId !== undefined) {
+      clauses.push('(earlier_observation_id = ? OR later_observation_id = ?)')
+      params.push(filter.observationId, filter.observationId)
+    }
+    return { clauses, params }
+  }
+
+  listClinicalFindingLinks(
+    context: Scope,
+    patientId: string,
+    filter: {
+      readonly status?: ClinicalFindingLinkDbRow['status'] | undefined
+      readonly bodySiteConceptCode?: string | undefined
+      readonly observationId?: string | undefined
+      readonly limit?: number | undefined
+      readonly offset?: number | undefined
+    } = {},
+  ): ClinicalFindingLinkDbRow[] {
+    const { clauses, params } = this.#buildClinicalFindingLinkFilterClauses(context, patientId, filter)
+    const limit = Math.min(
+      Math.max(1, Math.trunc(filter.limit ?? DEFAULT_EXTERNAL_REPORT_LIST_LIMIT)),
+      MAX_EXTERNAL_REPORT_LIST_LIMIT,
+    )
+    const offset = Math.max(0, Math.trunc(filter.offset ?? 0))
+    return z.array(clinicalFindingLinkRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT link_id, patient_id, body_site_concept_code,
+               earlier_observation_id, later_observation_id,
+               earlier_source_ref, later_source_ref,
+               decision, status, supersedes_link_id, note,
+               actor_id, practitioner_id, practitioner_role_id, decided_at,
+               revoked_at, revoked_by_actor_id, revoked_by_practitioner_role_id, updated_at
+        FROM clinical_finding_link
+        WHERE ${clauses.join(' AND ')}
+        ORDER BY decided_at ASC, link_id ASC
+        LIMIT ? OFFSET ?
+      `).all(...params, limit, offset),
+    )
+  }
+
+  countClinicalFindingLinks(
+    context: Scope,
+    patientId: string,
+    filter: {
+      readonly status?: ClinicalFindingLinkDbRow['status'] | undefined
+      readonly bodySiteConceptCode?: string | undefined
+      readonly observationId?: string | undefined
+    } = {},
+  ): number {
+    const { clauses, params } = this.#buildClinicalFindingLinkFilterClauses(context, patientId, filter)
+    return countTotalRowSchema.parse(
+      this.#database.driver.prepare(`
+        SELECT COUNT(*) AS total
+        FROM clinical_finding_link
+        WHERE ${clauses.join(' AND ')}
+      `).get(...params),
+    ).total
+  }
+
+  countActiveClinicalFindingLinks(context: Scope, patientId: string): number {
+    return countTotalRowSchema.parse(
+      this.#database.driver.prepare(`
+        SELECT COUNT(*) AS total
+        FROM clinical_finding_link
+        WHERE workspace_id = ? AND epoch = ? AND patient_id = ? AND status = 'active'
+      `).get(context.workspaceId, context.epoch, patientId),
+    ).total
   }
 }

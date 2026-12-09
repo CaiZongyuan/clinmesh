@@ -38,7 +38,7 @@ export const DIAGNOSTIC_SYSTEM_PRINCIPALS = [
     roleCode: 'lis-system',
     organizationId: 'organization-clinmesh',
     allowedOperationResources: {
-      'evidence.external-report.ingest': ['diagnostic-report'],
+      'evidence.external-report.ingest': ['diagnostic-report', 'external-report'],
       'inbound.backfill.trigger': ['inbound-feed-cursor'],
       'inbound.dead-letter.retry': ['inbound-dead-letter'],
       'inbound.diagnostic-report.ingest': ['inbound-event'],
@@ -55,7 +55,7 @@ export const DIAGNOSTIC_SYSTEM_PRINCIPALS = [
     roleCode: 'ris-system',
     organizationId: 'organization-clinmesh',
     allowedOperationResources: {
-      'evidence.external-report.ingest': ['diagnostic-report'],
+      'evidence.external-report.ingest': ['diagnostic-report', 'external-report'],
       'examination-request.accept': ['examination-request'],
       'examination-request.fail': ['examination-request'],
       'examination-request.report': ['examination-request'],
@@ -74,7 +74,7 @@ export const DIAGNOSTIC_SYSTEM_PRINCIPALS = [
     roleCode: 'pathology-system',
     organizationId: 'organization-clinmesh',
     allowedOperationResources: {
-      'evidence.external-report.ingest': ['diagnostic-report'],
+      'evidence.external-report.ingest': ['diagnostic-report', 'external-report'],
       'inbound.backfill.trigger': ['inbound-feed-cursor'],
       'inbound.dead-letter.retry': ['inbound-dead-letter'],
       'inbound.diagnostic-report.ingest': ['inbound-event'],

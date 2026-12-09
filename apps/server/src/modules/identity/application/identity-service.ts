@@ -1,7 +1,18 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { hashPassword } from 'better-auth/crypto'
 import type { RoleCode } from '@clinmesh/contracts/his'
 import type { ContractModuleId } from '@clinmesh/contracts/runtime-assembly'
+import {
+  launchRoleSelectionResponseSchema,
+  type LaunchSignatureMode,
+} from '@clinmesh/contracts/launch'
+import type {
+  PatientEncounterFeedPayload,
+  PatientEncounterFeedPort,
+  StaffIdentityPort,
+  StaffIdentityQueryInput,
+  StaffIdentityRecord,
+} from '@clinmesh/contracts/narrow-ports'
 import {
   matchHisOperation,
   type HisOperationDefinition,
@@ -61,6 +72,16 @@ import {
 } from '../domain/accounts.ts'
 import { assertSystemPrincipalOperationAllowed } from '../domain/system-principals.ts'
 import {
+  buildLaunchWorkbenchRedirectUrl,
+  matchLaunchPractitionerRoles,
+  normalizeLaunchTicketContext,
+  resolveLaunchTransportPolicy,
+  serializeLaunchSessionCookie,
+  type LaunchCandidateRole,
+  type LaunchTransportPolicy,
+  type NonAdminLaunchCandidateRole,
+} from '../domain/launch-context.ts'
+import {
   createBetterAuth,
   type BetterAuthPasswordHasher,
 } from '../infra/better-auth-adapter.ts'
@@ -71,13 +92,21 @@ import {
   type AgentGrantBaseRow,
 } from '../infra/identity-repository.ts'
 import {
+  LaunchTicketVerifier,
+  type LaunchConfig,
+} from '../infra/launch-ticket-verifier.ts'
+import {
   BETTER_AUTH_CREDENTIAL_PROVIDER_ID,
   BETTER_AUTH_LOCAL_CREDENTIAL_ISSUER,
   DEFAULT_DEMO_ACCOUNT_SCRYPT_HASHES,
 } from '../infra/prehashed-demo-accounts.ts'
+import { createInternalStaffIdentityProvider } from './staff-identity-port.ts'
 import type {
   CreateAgentGrantInput,
   IdentityPort,
+  LaunchContextExchangeInput,
+  LaunchContextExchangeResult,
+  OutpatientLaunchDirectIntakePort,
   ProvisionDiagnosticSystemActorsInput,
   ResolveSystemActorInput,
   ResolvedSessionContext,
@@ -207,7 +236,17 @@ export interface IdentityServiceOptions {
   operations?: readonly HisOperationDefinition[]
   /** Test-only password hasher override; omitted in production and auth-security tests to preserve standard scrypt. */
   passwordHasher?: BetterAuthPasswordHasher
+  /** Optional clinical-room launch ticket verification & embed security config. */
+  launch?: LaunchConfig
+  /** Optional direct-intake hook invoked only when an outpatient-doctor launches with patient/encounter context. */
+  outpatientLaunchDirectIntake?: OutpatientLaunchDirectIntakePort
   trustedOrigins: string[]
+}
+
+export interface LaunchPortResolver {
+  readonly getStaffIdentityPort: () => StaffIdentityPort | undefined
+  readonly getPatientEncounterFeedPort: () => PatientEncounterFeedPort | undefined
+  readonly getOutpatientDirectIntakePort: () => OutpatientLaunchDirectIntakePort | undefined
 }
 
 interface ResolvedRoleEntry {
@@ -274,12 +313,15 @@ function defaultDepartmentWorkspaceLocationId(departmentId: string): string {
 export class IdentityService implements IdentityPort {
   readonly auth: ReturnType<typeof createBetterAuth>
   #bootedModules: readonly ContractModuleId[] | undefined = undefined
+  readonly #authBaseUrl: string
   readonly #catalogHash: string
   readonly #commands: CommandExecutor
   readonly #deploymentPolicy: DeploymentPolicyGuard | undefined
   readonly #currentWorldOverride: HisOperationWorld | undefined
+  readonly #directOutpatientLaunchIntake: OutpatientLaunchDirectIntakePort | undefined
   readonly #fhir: FhirRepository
   readonly #hasCustomPasswordHasher: boolean
+  readonly #launchVerifier: LaunchTicketVerifier
   readonly #now: () => Date
   readonly #operations: readonly HisOperationDefinition[] | undefined
   readonly #operationsById: ReadonlyMap<string, HisOperationDefinition>
@@ -288,16 +330,23 @@ export class IdentityService implements IdentityPort {
   readonly #trustedOrigin: string
   readonly #trustedOrigins: Set<string>
   readonly #workspaces: WorkspaceRepository
+  #launchPortResolver: LaunchPortResolver | undefined
 
   constructor(database: ClinMeshDatabase, options: IdentityServiceOptions) {
+    this.#authBaseUrl = options.authBaseUrl
     this.#repository = new IdentityRepository(database)
     this.#workspaces = options.workspaces ?? new WorkspaceRepository(database)
     this.#fhir = options.fhir ?? new FhirRepository(database, options.now === undefined ? {} : { now: options.now })
     this.#commands = options.commands
     this.#deploymentPolicy = options.deploymentPolicy
     this.#currentWorldOverride = options.currentWorld
+    this.#directOutpatientLaunchIntake = options.outpatientLaunchDirectIntake
     this.#hasCustomPasswordHasher = options.passwordHasher !== undefined
     this.#passwordHasher = options.passwordHasher
+    this.#launchVerifier = new LaunchTicketVerifier({
+      authSecret: options.authSecret,
+      ...(options.launch === undefined ? {} : { launch: options.launch }),
+    })
     this.#operations = options.operations
     this.#operationsById = getOperationCatalogIndex(options.operations).byId
     this.#catalogHash = computeOperationCatalogHash(options.operations)
@@ -310,6 +359,29 @@ export class IdentityService implements IdentityPort {
       ...(options.passwordHasher === undefined ? {} : { passwordHasher: options.passwordHasher }),
       trustedOrigins: options.trustedOrigins,
     })
+  }
+
+  attachLaunchPorts(resolver: LaunchPortResolver): void {
+    this.#launchPortResolver = resolver
+  }
+
+  announceLaunchStartupStatus(): void {
+    this.#launchVerifier.announceStartupStatus()
+  }
+
+  getLaunchSignatureMode(): LaunchSignatureMode {
+    return this.#launchVerifier.mode
+  }
+
+  getLaunchFrameAncestors(): readonly string[] {
+    return this.#launchVerifier.allowedFrameAncestors
+  }
+
+  purgeExpiredLaunchTickets(): number {
+    const cutoffIso = new Date(
+      this.#now().getTime() - this.#launchVerifier.clockToleranceSeconds * 1_000,
+    ).toISOString()
+    return this.#repository.purgeExpiredLaunchTicketJtis(cutoffIso)
   }
 
   doctorTaskContextStatus(context: ActorContext): 'active' | 'inactive' | 'superseded' {
@@ -1424,6 +1496,579 @@ export class IdentityService implements IdentityPort {
       wards,
       locationsById,
       workspaceLocationByOrgId,
+    }
+  }
+
+  async exchangeLaunchContext(input: LaunchContextExchangeInput): Promise<LaunchContextExchangeResult> {
+    if (this.#launchVerifier.mode === 'disabled') {
+      throw new IdentityError('LAUNCH_DISABLED', 'Clinical room launch context exchange is not enabled')
+    }
+
+    const nowMs = this.#now().getTime()
+    const nowIso = new Date(nowMs).toISOString()
+    const purgeBeforeIso = new Date(
+      nowMs - this.#launchVerifier.clockToleranceSeconds * 1_000,
+    ).toISOString()
+
+    if ('selectionToken' in input.request) {
+      return this.#completeLaunchRoleSelection({
+        headers: input.headers,
+        nowIso,
+        nowMs,
+        purgeBeforeIso,
+        request: input.request,
+        requestUrl: input.requestUrl,
+      })
+    }
+
+    if (input.request.displayMode === 'embed') {
+      resolveLaunchTransportPolicy({
+        allowedFrameAncestors: this.#launchVerifier.allowedFrameAncestors,
+        authBaseUrl: this.#authBaseUrl,
+        displayMode: 'embed',
+        headers: input.headers,
+        requestUrl: input.requestUrl,
+        trustProxy: this.#launchVerifier.trustProxy,
+      })
+    }
+
+    const verifiedTicket = await this.#launchVerifier.verifyLaunchTicket(input.request.ticket, nowMs)
+    const normalized = normalizeLaunchTicketContext(verifiedTicket.payload)
+
+    if (
+      input.request.displayMode !== undefined
+      && normalized.displayMode !== undefined
+      && input.request.displayMode !== normalized.displayMode
+    ) {
+      throw new IdentityError(
+        'LAUNCH_TICKET_INVALID',
+        'Launch displayMode does not match the displayMode bound inside the signed ticket',
+      )
+    }
+
+    const displayMode = input.request.displayMode ?? normalized.displayMode ?? 'new-tab'
+    const transportPolicy = resolveLaunchTransportPolicy({
+      allowedFrameAncestors: this.#launchVerifier.allowedFrameAncestors,
+      authBaseUrl: this.#authBaseUrl,
+      displayMode,
+      headers: input.headers,
+      requestUrl: input.requestUrl,
+      trustProxy: this.#launchVerifier.trustProxy,
+    })
+
+    const consumed = this.#repository.consumeLaunchTicketJti({
+      consumedAtIso: nowIso,
+      expiresAtIso: new Date(normalized.exp * 1_000).toISOString(),
+      issuer: normalized.issuer,
+      jti: normalized.jti,
+      purgeBeforeIso,
+    })
+    if (!consumed) {
+      throw new IdentityError('LAUNCH_TICKET_REPLAYED', 'Launch ticket jti has already been consumed')
+    }
+
+    const workspace = this.#resolveLaunchWorkspace(normalized.workspaceId)
+    const staff = await this.#resolveStaffViaPort({
+      epoch: workspace.activeEpoch,
+      normalized,
+      workspaceId: workspace.workspaceId,
+    })
+
+    const membership = this.#repository.findActiveUserMembershipByActorId(
+      workspace.workspaceId,
+      staff.actorId,
+    )
+    if (membership === undefined) {
+      throw new IdentityError(
+        'LAUNCH_STAFF_NOT_FOUND',
+        'Matched staff member does not have an active workspace membership',
+      )
+    }
+
+    const candidates = this.#resolveAuthorizedLaunchCandidates(workspace.workspaceId, staff)
+    const matchResult = matchLaunchPractitionerRoles({
+      candidates,
+      ...(normalized.departmentId === undefined ? {} : { departmentId: normalized.departmentId }),
+      ...(normalized.intent === undefined ? {} : { intent: normalized.intent }),
+      ...(input.request.selectedPractitionerRoleId === undefined
+        ? {}
+        : { selectedPractitionerRoleId: input.request.selectedPractitionerRoleId }),
+      ...(normalized.wardId === undefined ? {} : { wardId: normalized.wardId }),
+    })
+
+    if (matchResult.kind === 'selection-required') {
+      const issuedSelection = await this.#launchVerifier.issueRoleSelectionToken({
+        actorId: staff.actorId,
+        allowedPractitionerRoleIds: matchResult.candidates.map(candidate => candidate.practitionerRoleId),
+        ...(transportPolicy.ancestorOrigin === undefined ? {} : { ancestorOrigin: transportPolicy.ancestorOrigin }),
+        ...(normalized.departmentId === undefined ? {} : { departmentId: normalized.departmentId }),
+        displayMode,
+        ...(normalized.encounterId === undefined ? {} : { encounterId: normalized.encounterId }),
+        ...(normalized.intent === undefined ? {} : { intent: normalized.intent }),
+        nowMs,
+        originTicketIssuer: normalized.issuer,
+        originTicketJti: normalized.jti,
+        ...(normalized.patientId === undefined ? {} : { patientId: normalized.patientId }),
+        sourceSystem: normalized.sourceSystem,
+        userId: membership.user_id,
+        ...(normalized.wardId === undefined ? {} : { wardId: normalized.wardId }),
+        workspaceId: workspace.workspaceId,
+      })
+
+      return {
+        body: launchRoleSelectionResponseSchema.parse({
+          candidates: matchResult.candidates.map(candidate => ({
+            departmentId: candidate.departmentId,
+            ...(candidate.locationName === undefined ? {} : { locationName: candidate.locationName }),
+            practitionerId: candidate.practitionerId,
+            practitionerName: candidate.practitionerName,
+            practitionerRoleId: candidate.practitionerRoleId,
+            roleCode: candidate.roleCode,
+            wardId: candidate.wardId,
+          })),
+          displayMode,
+          expiresAt: issuedSelection.expiresAtIso,
+          selectionToken: issuedSelection.token,
+          status: 'role-selection-required',
+        }),
+        cspFrameAncestors: transportPolicy.cspFrameAncestors,
+        kind: 'role-selection-required',
+      }
+    }
+
+    return this.#completeLaunchWithSelectedRole({
+      ...(normalized.departmentId === undefined ? {} : { departmentId: normalized.departmentId }),
+      ...(normalized.encounterId === undefined ? {} : { encounterId: normalized.encounterId }),
+      ...(normalized.intent === undefined ? {} : { intent: normalized.intent }),
+      nowIso,
+      originTicketIssuer: normalized.issuer,
+      originTicketJti: normalized.jti,
+      ...(normalized.patientId === undefined ? {} : { patientId: normalized.patientId }),
+      selectedRole: matchResult.role,
+      sourceSystem: normalized.sourceSystem,
+      transportPolicy,
+      userId: membership.user_id,
+    })
+  }
+
+  async #completeLaunchRoleSelection(input: {
+    readonly request: {
+      readonly selectionToken: string
+      readonly selectedPractitionerRoleId: string
+      readonly displayMode?: 'new-tab' | 'embed' | undefined
+    }
+    readonly headers: Headers
+    readonly requestUrl: string
+    readonly nowMs: number
+    readonly nowIso: string
+    readonly purgeBeforeIso: string
+  }): Promise<LaunchContextExchangeResult> {
+    const verifiedSelection = await this.#launchVerifier.verifyRoleSelectionToken(
+      input.request.selectionToken,
+      input.nowMs,
+    )
+    if (
+      input.request.displayMode !== undefined
+      && input.request.displayMode !== verifiedSelection.displayMode
+    ) {
+      throw new IdentityError(
+        'LAUNCH_ROLE_SELECTION_INVALID',
+        'Role selection displayMode does not match the original launch request',
+      )
+    }
+
+    if (
+      verifiedSelection.displayMode === 'embed'
+      && (
+        verifiedSelection.ancestorOrigin === undefined
+        || !this.#launchVerifier.allowedFrameAncestors.includes(verifiedSelection.ancestorOrigin)
+      )
+    ) {
+      throw new IdentityError(
+        'LAUNCH_FRAME_ANCESTOR_NOT_ALLOWED',
+        'Embedding origin bound to role selection is not permitted by the configured frame-ancestors whitelist',
+      )
+    }
+
+    const selfTrustedOrigins = this.#collectSelfTrustedOrigins()
+    const transportPolicy = resolveLaunchTransportPolicy({
+      additionalAllowedRequestOrigins: selfTrustedOrigins,
+      allowedFrameAncestors: this.#launchVerifier.allowedFrameAncestors,
+      authBaseUrl: this.#authBaseUrl,
+      displayMode: verifiedSelection.displayMode,
+      headers: input.headers,
+      includeSelfInFrameAncestors: true,
+      requestUrl: input.requestUrl,
+      trustProxy: this.#launchVerifier.trustProxy,
+    })
+
+    const membership = this.#repository.findActiveUserMembershipByActorId(
+      verifiedSelection.workspaceId,
+      verifiedSelection.sub,
+    )
+    if (membership === undefined || membership.user_id !== verifiedSelection.userId) {
+      throw new IdentityError(
+        'LAUNCH_STAFF_NOT_FOUND',
+        'Staff membership is no longer active for role selection completion',
+      )
+    }
+
+    const activeCandidates = this.#resolveActorDbCandidates(
+      verifiedSelection.workspaceId,
+      verifiedSelection.sub,
+    )
+    const selectedFromAll = activeCandidates.find(
+      candidate => candidate.practitionerRoleId === input.request.selectedPractitionerRoleId,
+    )
+    if (selectedFromAll?.roleCode === 'administrator') {
+      throw new IdentityError(
+        'LAUNCH_ADMIN_AUTO_SELECT_FORBIDDEN',
+        'Administrator role cannot be selected via clinical room launch',
+      )
+    }
+    if (!verifiedSelection.allowedPractitionerRoleIds.includes(input.request.selectedPractitionerRoleId)) {
+      throw new IdentityError(
+        'LAUNCH_ROLE_SELECTION_INVALID',
+        `Practitioner role "${input.request.selectedPractitionerRoleId}" was not offered in this launch selection`,
+      )
+    }
+    const allowedSet = new Set(verifiedSelection.allowedPractitionerRoleIds)
+    const narrowedCandidates = activeCandidates.filter(
+      candidate => allowedSet.has(candidate.practitionerRoleId),
+    )
+    const matchResult = matchLaunchPractitionerRoles({
+      candidates: narrowedCandidates,
+      selectedPractitionerRoleId: input.request.selectedPractitionerRoleId,
+    })
+    if (matchResult.kind !== 'selected') {
+      throw new IdentityError('LAUNCH_ROLE_SELECTION_INVALID', 'Selected Practitioner Role is invalid')
+    }
+
+    const consumed = this.#repository.consumeLaunchTicketJti({
+      consumedAtIso: input.nowIso,
+      expiresAtIso: new Date(verifiedSelection.exp * 1_000).toISOString(),
+      issuer: verifiedSelection.iss,
+      jti: verifiedSelection.jti,
+      purgeBeforeIso: input.purgeBeforeIso,
+    })
+    if (!consumed) {
+      throw new IdentityError('LAUNCH_TICKET_REPLAYED', 'Launch role selection token has already been used')
+    }
+
+    return this.#completeLaunchWithSelectedRole({
+      ...(verifiedSelection.departmentId === undefined ? {} : { departmentId: verifiedSelection.departmentId }),
+      ...(verifiedSelection.encounterId === undefined ? {} : { encounterId: verifiedSelection.encounterId }),
+      ...(verifiedSelection.intent === undefined ? {} : { intent: verifiedSelection.intent }),
+      nowIso: input.nowIso,
+      originTicketIssuer: verifiedSelection.originTicketIssuer,
+      originTicketJti: verifiedSelection.originTicketJti,
+      ...(verifiedSelection.patientId === undefined ? {} : { patientId: verifiedSelection.patientId }),
+      selectedRole: matchResult.role,
+      sourceSystem: verifiedSelection.sourceSystem,
+      transportPolicy,
+      userId: membership.user_id,
+    })
+  }
+
+  #resolveLaunchWorkspace(requestedWorkspaceId?: string): {
+    readonly workspaceId: string
+    readonly activeEpoch: string
+  } {
+    const targetWorkspaceId = requestedWorkspaceId
+      ?? this.#launchVerifier.defaultWorkspaceId
+      ?? (() => {
+        const allWorkspaces = this.#workspaces.listWorkspaceWorldModes()
+        if (allWorkspaces.length === 1) return allWorkspaces[0]!.workspaceId
+        if (allWorkspaces.some(entry => entry.workspaceId === 'workspace-demo')) {
+          return 'workspace-demo'
+        }
+        return undefined
+      })()
+
+    if (targetWorkspaceId === undefined) {
+      throw new IdentityError(
+        'LAUNCH_STAFF_NOT_FOUND',
+        'Target workspace could not be determined for clinical launch',
+      )
+    }
+
+    const workspace = this.#workspaces.getWorkspaceState(targetWorkspaceId)
+    if (workspace === undefined || workspace.activeEpoch === null) {
+      throw new IdentityError(
+        'LAUNCH_STAFF_NOT_FOUND',
+        `Target workspace "${targetWorkspaceId}" has no active epoch`,
+      )
+    }
+
+    return {
+      activeEpoch: workspace.activeEpoch,
+      workspaceId: workspace.workspaceId,
+    }
+  }
+
+  async #resolveStaffViaPort(input: {
+    readonly workspaceId: string
+    readonly epoch: string
+    readonly normalized: ReturnType<typeof normalizeLaunchTicketContext>
+  }): Promise<StaffIdentityRecord> {
+    const staffPort = this.#launchPortResolver?.getStaffIdentityPort()
+      ?? createInternalStaffIdentityProvider({ repository: this.#repository, now: this.#now })
+
+    const { normalized } = input
+    const hasExplicitIdentifier = normalized.externalStaffId !== undefined
+      || normalized.actorId !== undefined
+      || normalized.practitionerId !== undefined
+      || normalized.email !== undefined
+
+    const primaryQuery: StaffIdentityQueryInput = {
+      epoch: input.epoch,
+      sourceSystem: normalized.sourceSystem,
+      workspaceId: input.workspaceId,
+      ...(normalized.externalStaffId === undefined ? {} : { externalStaffId: normalized.externalStaffId }),
+      ...(normalized.actorId === undefined ? {} : { actorId: normalized.actorId }),
+      ...(normalized.practitionerId === undefined ? {} : { practitionerId: normalized.practitionerId }),
+      ...(normalized.email === undefined ? {} : { email: normalized.email }),
+      ...(hasExplicitIdentifier ? {} : { externalStaffId: normalized.subject }),
+    }
+
+    let result = await staffPort.resolveStaffIdentity(primaryQuery)
+    if (
+      result.status === 'ready'
+      && !result.data.matched
+      && normalized.practitionerId !== undefined
+      && normalized.externalStaffId === undefined
+      && normalized.actorId === undefined
+      && normalized.email === undefined
+    ) {
+      result = await staffPort.resolveStaffIdentity({
+        epoch: input.epoch,
+        externalStaffId: normalized.subject,
+        sourceSystem: normalized.sourceSystem,
+        workspaceId: input.workspaceId,
+      })
+    }
+
+    if (result.status !== 'ready') {
+      throw new IdentityError(
+        'LAUNCH_STAFF_UNAVAILABLE',
+        `staff-identity port is unavailable (${result.status})`,
+      )
+    }
+
+    if (!result.data.matched || result.data.staff === null || !result.data.staff.active) {
+      throw new IdentityError(
+        'LAUNCH_STAFF_NOT_FOUND',
+        'No active staff member matched the launch ticket identity',
+      )
+    }
+
+    return result.data.staff
+  }
+
+  #resolveActorDbCandidates(
+    workspaceId: string,
+    actorId: string,
+  ): LaunchCandidateRole[] {
+    const dbRoles = this.#repository.listActiveMembershipRolesForActor(workspaceId, actorId)
+    if (dbRoles.length === 0) return []
+    const resolved = this.#workspaces.resolveWorkspaceRoleResources(workspaceId, {
+      locationIds: dbRoles.map(row => row.location_id),
+      practitionerIds: dbRoles.map(row => row.practitioner_id),
+      practitionerRoleIds: dbRoles.map(row => row.practitioner_role_id),
+    })
+    if (resolved === undefined) return []
+    const worldMode = this.#resolveWorldMode(resolved.worldMode)
+
+    const candidates: LaunchCandidateRole[] = []
+    for (const row of dbRoles) {
+      if (!resolved.resources.has(`PractitionerRole/${row.practitioner_role_id}`)) continue
+      const practitioner = parseResourceJson(resolved.resources.get(`Practitioner/${row.practitioner_id}`))
+      const practitionerName = extractPractitionerName(practitioner)
+      if (practitionerName === undefined) continue
+      const location = parseResourceJson(resolved.resources.get(`Location/${row.location_id}`))
+      const locationName = extractLocationName(location)
+      candidates.push({
+        actorId: row.actor_id,
+        departmentId: row.organization_id,
+        epoch: resolved.epoch,
+        ...(locationName === null ? {} : { locationName }),
+        membershipId: row.membership_id,
+        practitionerId: row.practitioner_id,
+        practitionerName,
+        practitionerRoleId: row.practitioner_role_id,
+        roleCode: row.role_code,
+        scenarioRunId: resolved.scenarioRunId,
+        wardId: row.location_id,
+        worldMode,
+        workspaceId: row.workspace_id,
+      })
+    }
+    return candidates
+  }
+
+  #resolveAuthorizedLaunchCandidates(
+    workspaceId: string,
+    staff: StaffIdentityRecord,
+  ): LaunchCandidateRole[] {
+    const dbCandidates = this.#resolveActorDbCandidates(workspaceId, staff.actorId)
+    if (dbCandidates.length === 0) return []
+
+    const dbByRoleId = new Map(dbCandidates.map(candidate => [candidate.practitionerRoleId, candidate] as const))
+    const merged: LaunchCandidateRole[] = []
+    const seen = new Set<string>()
+    for (const staffRole of staff.roles) {
+      if (!staffRole.active) continue
+      if (seen.has(staffRole.practitionerRoleId)) continue
+      const local = dbByRoleId.get(staffRole.practitionerRoleId)
+      if (local === undefined || local.roleCode !== staffRole.roleCode) continue
+      seen.add(staffRole.practitionerRoleId)
+      merged.push({
+        ...local,
+        ...(staffRole.departmentId === undefined ? {} : { matchDepartmentId: staffRole.departmentId }),
+        ...(staffRole.wardId === undefined ? {} : { matchWardId: staffRole.wardId }),
+        ...(staffRole.hospitalWide === undefined ? {} : { hospitalWide: staffRole.hospitalWide }),
+        ...(staffRole.wardName === undefined ? {} : { locationName: staffRole.wardName }),
+      })
+    }
+    return merged
+  }
+
+  #collectSelfTrustedOrigins(): readonly string[] {
+    const origins = new Set<string>()
+    for (const candidate of [this.#authBaseUrl, ...this.#trustedOrigins]) {
+      try {
+        origins.add(new URL(candidate).origin)
+      } catch {
+        // 忽略无效源项
+      }
+    }
+    return [...origins]
+  }
+
+  async #completeLaunchWithSelectedRole(input: {
+    readonly selectedRole: NonAdminLaunchCandidateRole
+    readonly userId: string
+    readonly transportPolicy: LaunchTransportPolicy
+    readonly sourceSystem: string
+    readonly originTicketIssuer: string
+    readonly originTicketJti: string
+    readonly nowIso: string
+    readonly patientId?: string | undefined
+    readonly encounterId?: string | undefined
+    readonly departmentId?: string | undefined
+    readonly intent?: string | undefined
+  }): Promise<LaunchContextExchangeResult> {
+    const { selectedRole } = input
+    const actor: ActorContext = {
+      actorId: selectedRole.actorId,
+      actorKind: 'human',
+      epoch: selectedRole.epoch,
+      locationId: selectedRole.wardId,
+      organizationId: selectedRole.departmentId,
+      practitionerId: selectedRole.practitionerId,
+      practitionerRoleId: selectedRole.practitionerRoleId,
+      roleCode: selectedRole.roleCode,
+      scenarioRunId: selectedRole.scenarioRunId,
+      workspaceId: selectedRole.workspaceId,
+    }
+
+    let resolvedCaseId: string | undefined
+    let resolvedEncounterId = input.encounterId
+    let resolvedPatientId = input.patientId
+    let overridePath: string | undefined
+
+    // 仅门诊医生允许按需经 patient-encounter-feed 与 outpatient.case.direct-intake 进入门诊接诊页；
+    // 住院医生、病区护士等其余岗位严禁触发门诊直入接诊。
+    if (
+      selectedRole.roleCode === 'outpatient-doctor'
+      && (input.patientId !== undefined || input.encounterId !== undefined)
+    ) {
+      let encounterSnapshot: PatientEncounterFeedPayload | undefined
+      let encounterFeedStatus: 'found' | 'not-found' | 'unconnected' | 'unknown' | undefined
+      const encounterFeedPort = this.#launchPortResolver?.getPatientEncounterFeedPort()
+      if (encounterFeedPort !== undefined && input.encounterId !== undefined) {
+        const fetched = await encounterFeedPort.fetchById({
+          epoch: selectedRole.epoch,
+          sourceId: input.encounterId,
+          sourceSystem: input.sourceSystem,
+          workspaceId: selectedRole.workspaceId,
+        })
+        encounterFeedStatus = fetched.status
+        if (fetched.status === 'found') {
+          encounterSnapshot = fetched.payload
+        }
+      }
+
+      const directIntakePort = this.#directOutpatientLaunchIntake
+        ?? this.#launchPortResolver?.getOutpatientDirectIntakePort()
+      if (directIntakePort !== undefined) {
+        const idempotencyDigest = createHash('sha256')
+          .update(`${input.originTicketIssuer}\0${input.originTicketJti}`)
+          .digest('hex')
+          .slice(0, 48)
+        const intakeResult = await directIntakePort.ensureOutpatientLaunchCase({
+          actor,
+          ...(input.departmentId === undefined ? {} : { departmentId: input.departmentId }),
+          ...(encounterFeedStatus === undefined ? {} : { encounterFeedStatus }),
+          ...(input.encounterId === undefined ? {} : { encounterId: input.encounterId }),
+          ...(encounterSnapshot === undefined ? {} : { encounterSnapshot }),
+          epoch: selectedRole.epoch,
+          idempotencyKey: `launch-direct-intake-${idempotencyDigest}`,
+          ...(input.intent === undefined ? {} : { intent: input.intent }),
+          ...(input.patientId === undefined ? {} : { patientId: input.patientId }),
+          scenarioRunId: selectedRole.scenarioRunId,
+          sourceSystem: input.sourceSystem,
+          workspaceId: selectedRole.workspaceId,
+        })
+        if (intakeResult !== undefined) {
+          resolvedCaseId = intakeResult.caseId
+          resolvedEncounterId = intakeResult.encounterId ?? resolvedEncounterId
+          resolvedPatientId = intakeResult.patientId ?? resolvedPatientId
+          overridePath = intakeResult.redirectPath
+        }
+      }
+    }
+
+    const authContext = await this.auth.$context
+    const createdSession = await authContext.internalAdapter.createSession(input.userId)
+    if (!createdSession) {
+      throw new IdentityError('AUTHENTICATION_REQUIRED', 'Failed to issue clinical session for launch')
+    }
+    this.#repository.upsertAuthSessionContext(
+      createdSession.id,
+      selectedRole.membershipId,
+      selectedRole.practitionerRoleId,
+      input.nowIso,
+    )
+
+    const signature = createHmac('sha256', authContext.secret)
+      .update(createdSession.token)
+      .digest('base64')
+    const signedCookieValue = encodeURIComponent(`${createdSession.token}.${signature}`)
+    const setCookie = serializeLaunchSessionCookie({
+      cookieName: authContext.authCookies.sessionToken.name,
+      maxAgeSeconds: authContext.sessionConfig.expiresIn,
+      policy: input.transportPolicy,
+      signedCookieValue,
+    })
+
+    const location = buildLaunchWorkbenchRedirectUrl({
+      ...(resolvedCaseId === undefined ? {} : { caseId: resolvedCaseId }),
+      ...(resolvedEncounterId === undefined ? {} : { encounterId: resolvedEncounterId }),
+      ...(overridePath === undefined ? {} : { overridePath }),
+      ...(resolvedPatientId === undefined ? {} : { patientId: resolvedPatientId }),
+      practitionerRoleId: selectedRole.practitionerRoleId,
+      roleCode: selectedRole.roleCode,
+    })
+
+    return {
+      cspFrameAncestors: input.transportPolicy.cspFrameAncestors,
+      displayMode: input.transportPolicy.displayMode,
+      kind: 'redirect',
+      location,
+      practitionerRoleId: selectedRole.practitionerRoleId,
+      roleCode: selectedRole.roleCode,
+      setCookie,
     }
   }
 

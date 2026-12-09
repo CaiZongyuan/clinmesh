@@ -423,6 +423,10 @@ export {
 } from './inbound-reliability.ts'
 
 export {
+  LAUNCH_SIGNATURE_MODES,
+} from '@clinmesh/contracts/launch'
+
+export {
   CLINMESH_MODULE_CATALOG,
   CLINMESH_MODULE_CATALOG_BY_ID,
   CLINMESH_MODULE_IDS,

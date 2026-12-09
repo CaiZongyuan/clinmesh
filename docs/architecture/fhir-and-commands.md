@@ -22,7 +22,7 @@ FHIR API 基路径固定为部署 origin 下的 `/fhir/R5`。`CapabilityStatemen
 - `GET /fhir/R5/{ResourceType}/{id}/_history`
 - `GET /fhir/R5/{ResourceType}?search-params`
 
-资源能力注册表中的每种资源只声明 `read`、`vread`、`history-instance` 和 `search-type`。当前注册 Patient、AllergyIntolerance、Organization、Location、Practitioner、PractitionerRole、Encounter、Task、Account、ChargeItem、Observation、ServiceRequest、Specimen、DiagnosticReport、Condition、Medication、MedicationRequest、MedicationDispense、MedicationAdministration、Procedure、Composition、Bundle、Provenance、InventoryItem、AuditEvent 和 ImagingStudy。逐资源 SearchParameter 白名单见[FHIR Search 最小实现](fhir-and-commands.md#55-fhir-search-最小实现)；所有资源共享 `_count`、`_cursor` 和 `_total=none|accurate`。
+资源能力注册表中的每种资源只声明 `read`、`vread`、`history-instance` 和 `search-type`。当前注册 Patient、AllergyIntolerance、Organization、Location、Practitioner、PractitionerRole、Encounter、Task、Account、ChargeItem、Observation、ServiceRequest、Specimen、DiagnosticReport、DocumentReference、Condition、Medication、MedicationRequest、MedicationDispense、MedicationAdministration、Procedure、Composition、Bundle、Provenance、InventoryItem、AuditEvent 和 ImagingStudy。逐资源 SearchParameter 白名单见[FHIR Search 最小实现](fhir-and-commands.md#55-fhir-search-最小实现)；所有资源共享 `_count`、`_cursor` 和 `_total=none|accurate`。
 
 首期不声明也不实现 FHIR `POST`、通用 `PUT`、`PATCH`、`DELETE`、自定义 FHIR Operation、conditional create/update、`HEAD`、`_format`、`Prefer: return=`、system history、Bulk Data export、GraphQL、transaction Bundle、任意条件 delete、`_include:iterate`、无限 chained search 或 XML。`CapabilityStatement` 从资源能力注册表动态生成，尚未实现的 profile、terminology、custom operation 或 reference target 约束不进入 metadata。
 
@@ -42,6 +42,7 @@ FHIR API 基路径固定为部署 origin 下的 `/fhir/R5`。`CapabilityStatemen
 | 门诊／住院就诊 | `Encounter` | 门诊和住院由 `class`、`type`、`serviceType` 与业务上下文区分 |
 | 诊断与过敏 | `Condition`、`AllergyIntolerance` | `Encounter.diagnosis` 引用 `Condition`；过敏独立建模，不作为普通 `Observation` |
 | 体征、检验检查结果与报告 | `Observation`、`Specimen`、`DiagnosticReport` | 数值、UCUM 单位和参考范围结构化；`DiagnosticReport.result` 引用 `Observation` |
+| 外部报告原件与附件引用 | `DocumentReference` | 院外上传或诊断报告流附带的原件元数据与安全协议（`https:`/`urn:`）附件引用，由 `clinical-evidence` 经外部报告入账 Command 维护，仅声明 `patient`/`encounter`（经 `context`）Search，不存储源像素 |
 | 操作／治疗执行 | `Procedure` | 本次住院实际实施事实的只读 domain projection，`basedOn` 引用 `ServiceRequest`，仅声明 patient/encounter Search，不混入来源 R4 既往操作 |
 | 检查检验、治疗与药品医嘱 | `ServiceRequest`、`Medication`、`MedicationRequest` | 一种药一个 `MedicationRequest`；护士校对与停嘱由受控 Command 与领域状态表达 |
 | 发药与给药执行 | `MedicationDispense`、`MedicationAdministration` | 实际批次在调剂时确定，部分／多批次发药形成多个 `MedicationDispense`；`MedicationAdministration` 记录单次实际给药并经 `partOf` 引用本次 `MedicationDispense` |
@@ -88,12 +89,12 @@ FHIR API 基路径固定为部署 origin 下的 `/fhir/R5`。`CapabilityStatemen
 当前业务 SearchParameter 白名单：
 
 - `Patient` `name`（NFKC 归一化、小写化前缀匹配）与 `identifier`（归一化精确匹配）。
-- `patient` 精确引用匹配：AllergyIntolerance、Condition、Encounter、Task、Account、ChargeItem、Observation、ServiceRequest、Specimen、DiagnosticReport、MedicationRequest、MedicationDispense、MedicationAdministration、Procedure、Composition 和 ImagingStudy。
-- `encounter` 精确引用匹配：Condition、ChargeItem、Observation、ServiceRequest、DiagnosticReport、MedicationRequest、MedicationDispense、MedicationAdministration、Procedure、Composition 和 ImagingStudy。
+- `patient` 精确引用匹配：AllergyIntolerance、Condition、Encounter、Task、Account、ChargeItem、Observation、ServiceRequest、Specimen、DiagnosticReport、DocumentReference、MedicationRequest、MedicationDispense、MedicationAdministration、Procedure、Composition 和 ImagingStudy。
+- `encounter` 精确引用匹配：Condition、ChargeItem、Observation、ServiceRequest、DiagnosticReport、DocumentReference（经 `context` 索引）、MedicationRequest、MedicationDispense、MedicationAdministration、Procedure、Composition 和 ImagingStudy。
 - `Task` `focus`：接受 Encounter、ServiceRequest 或 MedicationRequest 引用。
 - `MedicationDispense` `prescription`：只接受 MedicationRequest 引用。
 - `MedicationAdministration` `request`：只接受 MedicationRequest 引用（`patient` 与 `encounter` 分别索引 `subject`、`encounter`；R5 `5.0.0` 字段名为 `occurenceDateTime`，`medication` 与 `performer.actor` 使用 `CodeableReference`，`partOf` 引用本次 `MedicationDispense`）。
-- `Provenance` `target`：接受 Bundle、Composition、Condition、DiagnosticReport、Encounter、Observation、ServiceRequest、Specimen 或 Task 引用。
+- `Provenance` `target`：接受 Bundle、Composition、Condition、DiagnosticReport、DocumentReference、Encounter、Observation、ServiceRequest、Specimen 或 Task 引用。
 
 reference 参数只索引本地相对引用，写入时按注册表校验引用格式、目标资源类型及当前 Workspace/Epoch 存在性，任一失败整笔 Command 回滚。keyset cursor 绑定 Workspace、Epoch、resource type、规范化查询 hash、`lastUpdated`、resource ID tie-breaker 与五分钟有效期（弱一致分页语义，客户端按 `id + versionId` 去重，禁止跨上下文重放）。服务器固定采用严格搜索处理：未知参数、未知 modifier、不支持组合及未实现的 chain、`_include`、`_revinclude`、`_has`、`_sort`、`_summary`、`_elements`、FHIRPath filter 或 `Prefer: handling=lenient` 均返回 `400 OperationOutcome`；授权过滤下推 SQL，`Bundle.link` 返回完整同源 `self` 与 `next`。
 

@@ -234,6 +234,7 @@ export const NON_AUTHORITATIVE_STATE_TABLES: ReadonlySet<string> = new Set([
   'inbound_dead_letter',
   'inbound_feed_cursor',
   'inbound_status_watermark',
+  'launch_ticket_jti',
   'runtime_metadata',
   'schema_migration',
 ])

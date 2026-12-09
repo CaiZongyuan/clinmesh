@@ -1,4 +1,14 @@
-import { recordClinicalFactVerificationBodySchema } from '@clinmesh/contracts/clinical-fact-ledger'
+import {
+  patientClinicalFactSubjectKindSchema,
+  recordClinicalFactVerificationBodySchema,
+} from '@clinmesh/contracts/clinical-fact-ledger'
+import {
+  ingestExternalReportInputSchema,
+  listClinicalFindingLinksQuerySchema,
+  listExternalReportReceiptsQuerySchema,
+  recordClinicalFindingLinkBodySchema,
+  revokeClinicalFindingLinkBodySchema,
+} from '@clinmesh/contracts/external-reports'
 import {
   diseasePackSlugSchema,
   diseasePackToggleBodySchema,
@@ -35,8 +45,12 @@ import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
 import { buildFactQueryFromHttp } from '../application/clinical-fact-ledger-service.ts'
 import {
   ClinicalFactLedgerError,
+  ClinicalFindingLinkError,
   DiseasePackExamGateError,
   DiseasePackRuntimeError,
+  ExternalReportIdempotencyConflictError,
+  ExternalReportIngestionError,
+  ExternalReportPatientUnmatchedError,
   KnowledgePipelineError,
   KnowledgeSemanticError,
   LocalSourceIngestionError,
@@ -48,7 +62,7 @@ export interface ClinicalEvidenceRouterDeps {
   readonly clinicalEvidence: ClinicalEvidenceRouterPort
 }
 
-type HttpErrorStatus = 400 | 403 | 404 | 409 | 503
+type HttpErrorStatus = 400 | 403 | 404 | 409 | 422 | 503
 
 interface CodedHttpError extends Error {
   readonly check?: unknown
@@ -69,9 +83,31 @@ function isCodedHttpError(error: unknown): error is CodedHttpError {
       || candidate.status === 403
       || candidate.status === 404
       || candidate.status === 409
+      || candidate.status === 422
       || candidate.status === 503
     )
   )
+}
+
+function parseOptionalBooleanQuery(raw: string | undefined, paramName: string): boolean | undefined {
+  if (raw === undefined) return undefined
+  const normalized = raw.trim().toLowerCase()
+  if (normalized === 'true' || normalized === '1') return true
+  if (normalized === 'false' || normalized === '0') return false
+  throw new ClinicalFactLedgerError('INVALID_INPUT', `Invalid ${paramName} boolean value`, 400)
+}
+
+function parseOptionalIntQuery(raw: string | undefined, paramName: string): number | undefined {
+  if (raw === undefined || raw === '') return undefined
+  const trimmed = raw.trim()
+  if (!/^-?\d+$/.test(trimmed)) {
+    throw new ClinicalFactLedgerError('INVALID_INPUT', `Invalid ${paramName} integer value`, 400)
+  }
+  const parsed = Number(trimmed)
+  if (!Number.isSafeInteger(parsed)) {
+    throw new ClinicalFactLedgerError('INVALID_INPUT', `Invalid ${paramName} integer value`, 400)
+  }
+  return parsed
 }
 
 const verificationRequestBodySchema = z.union([
@@ -109,6 +145,27 @@ const diseasePackToolAuthorizeRequestBodySchema = z.union([
   diseasePackToolAuthorizeBodySchema,
 ])
 
+const ingestExternalReportRequestBodySchema = z.union([
+  z.object({
+    input: ingestExternalReportInputSchema,
+  }).strict().transform(body => body.input),
+  ingestExternalReportInputSchema,
+])
+
+const recordClinicalFindingLinkRequestBodySchema = z.union([
+  z.object({
+    input: recordClinicalFindingLinkBodySchema,
+  }).strict().transform(body => body.input),
+  recordClinicalFindingLinkBodySchema,
+])
+
+const revokeClinicalFindingLinkRequestBodySchema = z.union([
+  z.object({
+    input: revokeClinicalFindingLinkBodySchema,
+  }).strict().transform(body => body.input),
+  revokeClinicalFindingLinkBodySchema,
+])
+
 function unwrapOfflineBody(raw: unknown): unknown {
   if (raw !== null && typeof raw === 'object' && !Array.isArray(raw) && 'input' in raw) {
     return z.object({ input: z.unknown() }).strict().parse(raw).input
@@ -143,7 +200,11 @@ function clinicalEvidenceErrorResponse(
         : 400
     return context.json(apiErrorBody(context, error.code, error.message), status)
   }
-  if (error instanceof DiseasePackExamGateError) {
+  if (
+    error instanceof DiseasePackExamGateError
+    || error instanceof ExternalReportIdempotencyConflictError
+    || error instanceof ExternalReportPatientUnmatchedError
+  ) {
     return context.json(
       apiErrorBody(context, error.code, error.message, undefined, undefined, undefined, error.details),
       error.status,
@@ -152,6 +213,8 @@ function clinicalEvidenceErrorResponse(
   if (
     error instanceof IdentityError
     || error instanceof ClinicalFactLedgerError
+    || error instanceof ClinicalFindingLinkError
+    || error instanceof ExternalReportIngestionError
     || error instanceof LocalSourceIngestionError
     || error instanceof DiseasePackRuntimeError
     || error instanceof KnowledgePipelineError
@@ -202,6 +265,131 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
     context.req.raw.method,
     context.req.path,
   )
+
+  // ── External Report Ingestion, Patient Fact Ledger & Finding Links ───────
+
+  router.post('/api/his/v1/evidence/external-reports/ingest', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = ingestExternalReportRequestBodySchema.parse(await context.req.json())
+      return context.json(clinicalEvidence.ingestExternalReport({
+        context: await resolveActor(context),
+        body,
+        idempotencyKey: requestIdempotencyKey(context),
+      }))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
+
+  router.get('/api/his/v1/evidence/external-reports', async (context) => {
+    try {
+      const rawQuery = context.req.query()
+      const {
+        orphanOnly: rawOrphanOnly,
+        includeSuperseded: rawIncludeSuperseded,
+        limit: rawLimit,
+        offset: rawOffset,
+        ...rest
+      } = rawQuery
+      const orphanOnly = parseOptionalBooleanQuery(rawOrphanOnly, 'orphanOnly')
+      const includeSuperseded = parseOptionalBooleanQuery(rawIncludeSuperseded, 'includeSuperseded')
+      const limit = parseOptionalIntQuery(rawLimit, 'limit')
+      const offset = parseOptionalIntQuery(rawOffset, 'offset')
+      const query = listExternalReportReceiptsQuerySchema.parse({
+        ...rest,
+        ...(orphanOnly === undefined ? {} : { orphanOnly }),
+        ...(includeSuperseded === undefined ? {} : { includeSuperseded }),
+        ...(limit === undefined ? {} : { limit }),
+        ...(offset === undefined ? {} : { offset }),
+      })
+      return context.json(clinicalEvidence.listExternalReportReceipts(await resolveActor(context), query))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
+
+  router.get('/api/his/v1/patients/:patientId/clinical-fact-ledger', async (context) => {
+    try {
+      const rawSingle = context.req.query()
+      const { subjectKind: rawSubjectKind, subjectId: rawSubjectId, ...restSingle } = rawSingle
+      const subjectKind = rawSubjectKind === undefined
+        ? undefined
+        : patientClinicalFactSubjectKindSchema.parse(rawSubjectKind)
+      const subjectId = rawSubjectId === undefined
+        ? undefined
+        : z.string().trim().min(1).parse(rawSubjectId)
+      const filter = buildFactQueryFromHttp({
+        single: restSingle,
+        multi: key => context.req.queries(key),
+      })
+      return context.json(clinicalEvidence.readPatientClinicalFactLedger(
+        await resolveActor(context),
+        context.req.param('patientId'),
+        {
+          ...filter,
+          ...(subjectKind === undefined ? {} : { subjectKind }),
+          ...(subjectId === undefined ? {} : { subjectId }),
+        },
+      ))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
+
+  router.get('/api/his/v1/patients/:patientId/finding-links', async (context) => {
+    try {
+      const rawQuery = context.req.query()
+      const { limit: rawLimit, offset: rawOffset, ...rest } = rawQuery
+      const limit = parseOptionalIntQuery(rawLimit, 'limit')
+      const offset = parseOptionalIntQuery(rawOffset, 'offset')
+      const query = listClinicalFindingLinksQuerySchema.parse({
+        ...rest,
+        ...(limit === undefined ? {} : { limit }),
+        ...(offset === undefined ? {} : { offset }),
+      })
+      return context.json(clinicalEvidence.listClinicalFindingLinks(
+        await resolveActor(context),
+        context.req.param('patientId'),
+        query,
+      ))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/patients/:patientId/finding-links', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = recordClinicalFindingLinkRequestBodySchema.parse(await context.req.json())
+      return context.json(clinicalEvidence.recordClinicalFindingLink({
+        context: await resolveActor(context),
+        patientId: context.req.param('patientId'),
+        body,
+        idempotencyKey: requestIdempotencyKey(context),
+      }))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/patients/:patientId/finding-links/:linkId/revoke', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const rawText = await context.req.text()
+      const rawJson: unknown = rawText.trim().length === 0 ? {} : JSON.parse(rawText)
+      const body = revokeClinicalFindingLinkRequestBodySchema.parse(rawJson)
+      return context.json(clinicalEvidence.revokeClinicalFindingLink({
+        context: await resolveActor(context),
+        patientId: context.req.param('patientId'),
+        linkId: context.req.param('linkId'),
+        body,
+        idempotencyKey: requestIdempotencyKey(context),
+      }))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
 
   // ── Inpatient Clinical Evidence & Disease Pack Routes ─────────────────────
 

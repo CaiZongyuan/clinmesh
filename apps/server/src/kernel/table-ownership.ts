@@ -76,6 +76,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   agent_client: { owner: 'identity' },
   agent_grant_operation: { owner: 'identity' },
   auth_session_context: { owner: 'identity' },
+  launch_ticket_jti: { owner: 'identity' },
   membership_practitioner_role: { owner: 'identity' },
   practitioner_role_binding: { owner: 'identity' },
   session: { owner: 'identity' },
@@ -175,12 +176,14 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   refund_tender: { owner: 'billing' },
   refund_transaction: { owner: 'billing' },
 
-  // L2: clinical-evidence (clinical fact ledger verification, disease packs, local ingestion & identity quarantine)
+  // L2: clinical-evidence (clinical fact ledger verification, external report receipts, cross-period finding links, disease packs, local ingestion & identity quarantine)
   clinical_fact_verification: { owner: 'clinical-evidence' },
+  clinical_finding_link: { owner: 'clinical-evidence' },
   disease_pack_activation_override: { owner: 'clinical-evidence' },
   disease_pack_exit_state: { owner: 'clinical-evidence' },
   disease_pack_registry_activation: { owner: 'clinical-evidence' },
   disease_pack_stage_audit: { owner: 'clinical-evidence' },
+  external_report_receipt: { owner: 'clinical-evidence' },
   local_ingestion_batch: { owner: 'clinical-evidence' },
   local_ingestion_quarantine: { owner: 'clinical-evidence' },
   local_ingestion_record: { owner: 'clinical-evidence' },

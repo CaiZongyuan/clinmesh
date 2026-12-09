@@ -59,6 +59,7 @@ export function createDataGovernanceModule(options: CreateDataGovernanceModuleOp
         : new DataGovernanceService({
             ...options,
             hospitalCatalog,
+            launchSignatureModeProvider: () => identity.getLaunchSignatureMode(),
             ...(context.commands === undefined ? {} : { commands: context.commands }),
             ...(context.deploymentPolicy === undefined ? {} : { deploymentPolicy: context.deploymentPolicy }),
           })
@@ -83,6 +84,7 @@ export function createDataGovernanceModule(options: CreateDataGovernanceModuleOp
           if (inboundReliability !== undefined) {
             dataGovernance.setPortSyncStatusProvider?.(scope => inboundReliability.getPortSyncStatuses(scope))
           }
+          dataGovernance.setLaunchSignatureModeProvider?.(() => identity.getLaunchSignatureMode())
         },
         start() {
           if (options.syncOnBoot !== false) {
@@ -128,6 +130,7 @@ export const dataGovernanceModule: ModuleDefinition = {
         if (inboundReliability !== undefined) {
           dataGovernance.setPortSyncStatusProvider?.(scope => inboundReliability.getPortSyncStatuses(scope))
         }
+        dataGovernance.setLaunchSignatureModeProvider?.(() => identity.getLaunchSignatureMode())
       },
       healthCheck: () => ({
         ok: true,

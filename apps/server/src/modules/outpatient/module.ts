@@ -1,3 +1,4 @@
+import type { FhirResource } from '@clinmesh/contracts/fhir'
 import { allocateRegistrationNumber } from '../../infrastructure/sqlite/registration-numbering.ts'
 import { WorkspaceRepository } from '../../infrastructure/sqlite/workspace-repository.ts'
 import {
@@ -8,6 +9,7 @@ import {
   KERNEL_MODEL_EXECUTION_PORT,
   ModuleDisabledError,
   PATIENT_ENCOUNTER_FEED_PORT,
+  resolveActorKind,
   resolveEffectivePaymentGatePolicy,
   shouldRegisterInternalCapabilityPort,
   type KernelModelExecutionPort,
@@ -43,7 +45,10 @@ import {
   HOSPITAL_CATALOG_REPOSITORY_PORT,
   REFERENCE_DATA_PORT,
 } from '../hospital-catalog/index.ts'
-import { IDENTITY_PORT } from '../identity/ports.ts'
+import {
+  IDENTITY_PORT,
+  OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT,
+} from '../identity/ports.ts'
 import {
   PHARMACY_OUTPATIENT_PEER_PORT,
   PHARMACY_PORT,
@@ -113,6 +118,7 @@ const OUTPATIENT_MODULE_METADATA = {
     DIAGNOSTICS_OUTPATIENT_PEER_PORT,
     PHARMACY_OUTPATIENT_PEER_PORT,
     OUTPATIENT_SCOPE_LOOKUP_PORT,
+    OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT,
   ],
   consumesPorts: [
     IDENTITY_PORT,
@@ -810,6 +816,187 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         },
         { providerModuleId: 'outpatient' },
       )
+      if (!context.ports.has(OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT)) {
+        context.ports.register(
+          OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT,
+          {
+            async ensureOutpatientLaunchCase(input) {
+              // 仅允许已认证人类门诊医生拉起时触发门诊直入，严格保持门诊直入权限与仅限人类直连规则。
+              if (resolveActorKind(input.actor) !== 'human' || input.actor.roleCode !== 'outpatient-doctor') {
+                return undefined
+              }
+              const scope = { workspaceId: input.workspaceId, epoch: input.epoch }
+
+              const resolveLocalPatient = (rawId: string | undefined): FhirResource | undefined => {
+                const trimmed = rawId?.trim()
+                if (trimmed === undefined || trimmed.length === 0) return undefined
+                const direct = fhir.tryRead(scope, 'Patient', trimmed)
+                if (direct !== undefined) return direct
+                const byIdentifier = fhir.searchAll(
+                  scope,
+                  'Patient',
+                  new URLSearchParams({ identifier: trimmed }),
+                )
+                return byIdentifier.length === 1 ? byIdentifier[0] : undefined
+              }
+
+              const explicitPatientId = input.patientId?.trim()
+              const hasExplicitPatient = explicitPatientId !== undefined && explicitPatientId.length > 0
+              const snapshotExternalPatientId = input.encounterSnapshot?.externalPatientId?.trim()
+              const hasSnapshotPatient = snapshotExternalPatientId !== undefined && snapshotExternalPatientId.length > 0
+
+              const explicitPatient = resolveLocalPatient(explicitPatientId)
+              const snapshotPatient = resolveLocalPatient(snapshotExternalPatientId)
+
+              // 同时携带显式患者标识与外部就诊快照时，必须分别解析并校验一致性，严禁在冲突时回落打开另一患者病历。
+              if (hasExplicitPatient && hasSnapshotPatient) {
+                if (explicitPatient !== undefined && snapshotPatient !== undefined && explicitPatient.id !== snapshotPatient.id) {
+                  throw new WorkflowError(
+                    'WORKFLOW_CONFLICT',
+                    'Launch patient and encounter refer to different patients',
+                  )
+                }
+                if (
+                  explicitPatient === undefined
+                  && snapshotPatient !== undefined
+                  && explicitPatientId !== snapshotExternalPatientId
+                ) {
+                  throw new WorkflowError(
+                    'WORKFLOW_CONFLICT',
+                    'Launch patient does not match the launch encounter patient',
+                  )
+                }
+                if (
+                  explicitPatient !== undefined
+                  && snapshotPatient === undefined
+                  && explicitPatientId !== snapshotExternalPatientId
+                ) {
+                  const explicitMatchesSnapshot =
+                    explicitPatient.id === snapshotExternalPatientId
+                    || (Array.isArray(explicitPatient.identifier)
+                      && explicitPatient.identifier.some(
+                        entry => typeof entry === 'object' && entry !== null && 'value' in entry && entry.value === snapshotExternalPatientId,
+                      ))
+                  if (!explicitMatchesSnapshot) {
+                    throw new WorkflowError(
+                      'WORKFLOW_CONFLICT',
+                      'Launch encounter patient does not match the requested patient',
+                    )
+                  }
+                }
+              }
+
+              if (input.encounterId !== undefined) {
+                const byEncounter = cases.findCaseByEncounter(scope, input.encounterId)
+                if (byEncounter !== undefined) {
+                  const explicitMismatchesEncounter = hasExplicitPatient && (
+                    explicitPatient !== undefined
+                      ? byEncounter.patient_id !== explicitPatient.id
+                      : byEncounter.patient_id !== explicitPatientId
+                  )
+                  const snapshotMismatchesEncounter =
+                    snapshotPatient !== undefined && byEncounter.patient_id !== snapshotPatient.id
+                  if (explicitMismatchesEncounter || snapshotMismatchesEncounter) {
+                    throw new WorkflowError(
+                      'WORKFLOW_CONFLICT',
+                      'Launch encounter does not belong to the requested patient',
+                    )
+                  }
+                  return {
+                    caseId: byEncounter.case_id,
+                    encounterId: byEncounter.encounter_id,
+                    patientId: byEncounter.patient_id,
+                  }
+                }
+              }
+
+              const patient = explicitPatient ?? snapshotPatient
+              if (patient === undefined) {
+                return undefined
+              }
+
+              const existingActive = workflowContext.activeCaseByPatient(input.actor, patient.id)
+              if (existingActive !== undefined) {
+                return {
+                  caseId: existingActive.case_id,
+                  encounterId: existingActive.encounter_id,
+                  patientId: patient.id,
+                }
+              }
+
+              const candidateDeptIds = [
+                input.departmentId,
+                input.encounterSnapshot?.departmentCode,
+                input.actor.organizationId,
+              ].filter((value): value is string => value !== undefined && value.trim().length > 0)
+
+              let resolvedDepartmentId: string | undefined
+              for (const candidateDeptId of candidateDeptIds) {
+                if (catalogPort.findActiveOutpatientItem(scope, candidateDeptId, 'department') !== undefined) {
+                  resolvedDepartmentId = candidateDeptId
+                  break
+                }
+              }
+              if (resolvedDepartmentId === undefined) {
+                resolvedDepartmentId = catalogPort
+                  .listActiveRegistrationItems(scope)
+                  .find(item => item.kind === 'department')
+                  ?.item_id
+              }
+              if (resolvedDepartmentId === undefined) {
+                return undefined
+              }
+
+              const candidateLocationId = input.actor.locationId
+              const location = candidateLocationId === undefined
+                ? undefined
+                : fhir.tryRead(scope, 'Location', candidateLocationId)
+              if (location === undefined || location.resourceType !== 'Location' || location.status !== 'active') {
+                return undefined
+              }
+
+              const patientVersion = patient.meta?.versionId ?? '1'
+              let result: ReturnType<typeof outpatient.directIntake>
+              try {
+                result = outpatient.directIntake({
+                  context: input.actor,
+                  expectedVersions: { [`Patient/${patient.id}`]: patientVersion },
+                  idempotencyKey: input.idempotencyKey,
+                  intake: {
+                    departmentId: resolvedDepartmentId,
+                    initialStatus: 'first-visit',
+                    intakeSource: 'direct-intake',
+                    locationId: location.id,
+                    patientId: patient.id,
+                    ...(input.actor.practitionerRoleId === undefined
+                      ? {}
+                      : { targetPractitionerRoleId: input.actor.practitionerRoleId }),
+                  },
+                })
+              } catch (error) {
+                if (error instanceof WorkflowError && error.code === 'WORKFLOW_CONFLICT') {
+                  const concurrentActive = workflowContext.activeCaseByPatient(input.actor, patient.id)
+                  if (concurrentActive !== undefined) {
+                    return {
+                      caseId: concurrentActive.case_id,
+                      encounterId: concurrentActive.encounter_id,
+                      patientId: patient.id,
+                    }
+                  }
+                }
+                throw error
+              }
+
+              return {
+                caseId: result.data.caseId,
+                encounterId: result.data.encounterId,
+                patientId: result.data.patientId,
+              }
+            },
+          },
+          { providerModuleId: 'outpatient' },
+        )
+      }
 
       context.mountRoutes('/', createOutpatientRouter({
         identity,

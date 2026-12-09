@@ -74,6 +74,7 @@ function renderWithQuery(ui: React.ReactElement) {
 
 function buildCapabilityMatrix(
   overrides: Partial<Record<(typeof DEPLOYMENT_POLICY_KEYS)[number], boolean>> = {},
+  launchSignature: CapabilityMatrixResponse['launchSignature'] = 'disabled',
 ): CapabilityMatrixResponse {
   return {
     items: CAPABILITY_PORT_KEYS.map((portKey, idx) => ({
@@ -99,7 +100,7 @@ function buildCapabilityMatrix(
       item,
       allowed: overrides[item] ?? true,
     })),
-    launchSignature: 'disabled',
+    launchSignature,
   }
 }
 
@@ -540,5 +541,88 @@ describe('W2-8 browser credential purge, policy-closed UI, and admin settings pa
     expect(savedOnEnd).not.toBeNull()
     savedOnEnd?.()
     expect(starts).toBe(1)
+  })
+
+  it('renders live launchSignature modes (asymmetric and hmac-degraded) from /api/assembly/v1/capabilities', async () => {
+    for (const mode of ['asymmetric', 'hmac-degraded'] as const) {
+      cleanup()
+      const matrix = buildCapabilityMatrix({}, mode)
+      const currentPolicy: DeploymentPolicy = {
+        externalLlm: true,
+        cloudAndBrowserVoice: true,
+        remoteDistribution: true,
+        localFileExport: true,
+        localFileExportAllowedRoles: ['administrator'],
+        pluginWriteBusinessDb: true,
+        byokModelKeys: true,
+        localCliCredentials: true,
+        externalAgentGrants: true,
+      }
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/api/assembly/v1/capabilities')) {
+          return Response.json(matrix)
+        }
+        if (url.includes('/api/his/v1/admin/deployment-policy')) {
+          return Response.json({ worldMode: 'sandbox', policy: currentPolicy, isCustom: false, updatedAt: '2026-12-08T01:00:00.000Z' })
+        }
+        if (url.includes('/api/assembly/v1/profile')) {
+          return Response.json({
+            activeModules: ['identity'],
+            bootedModuleHostModules: ['identity'],
+            desiredProfile: {
+              schemaVersion: 2,
+              worldMode: 'sandbox',
+              capabilityScope: 'full-hospital',
+              enabledModules: ['identity'],
+              capabilityBindings: Object.fromEntries(
+                CAPABILITY_PORT_KEYS.map(key => [key, {
+                  provider: 'internal',
+                  accessLevel: 'full-internal',
+                  sourceLabelZh: DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+                }]),
+              ),
+              deploymentPolicy: currentPolicy,
+              activatedPacks: {},
+              updatedAt: '2026-12-08T01:00:00.000Z',
+            },
+            capabilityMatrix: matrix.items,
+            deploymentPolicy: currentPolicy,
+            plugins: matrix.plugins,
+            launchSignature: mode,
+            pendingRestart: false,
+            diff: {
+              hasChanges: false,
+              requiresRestart: false,
+              hotApplicableOnNewEpoch: false,
+              addedModules: [],
+              removedModules: [],
+              packChanges: [],
+            },
+            availableModules: [
+              { id: 'identity', layer: 1, tier: 'core', dependsOn: [], implementedInModuleHost: true, summary: '身份' },
+            ],
+          })
+        }
+        if (url.includes('/api/data/v1/packs')) return Response.json({ installed: [], active: [], workspaceDeclarative: [] })
+        if (url.includes('/api/data/v1/catalog/assets')) return Response.json({ items: [], total: 0 })
+        if (url.includes('/api/sim/v1/scenarios/current')) {
+          return Response.json({
+            workspaceId: 'workspace-demo',
+            workspaceName: '演示医院',
+            epoch: 'epoch-1',
+            scenarioId: 'candidate-fever-outpatient-v3',
+            scenarioRunId: 'run-1',
+            status: 'active',
+          })
+        }
+        return Response.json({})
+      }))
+
+      renderWithQuery(<ModulesAndPacksSettingsPage locale="zh-CN" session={adminSession} />)
+      await waitFor(() => {
+        expect(screen.getByTestId('capability-launch-signature-badge').textContent).toContain(mode)
+      })
+    }
   })
 })
