@@ -35,4 +35,4 @@ Status: implemented
 
 - `hisOperationCatalog` 的 Catalog hash 因写／草稿操作 `identities` 收紧而变更，既有基于旧目录签发的未到期 Agent Grant 将按原有安全设计自动失效，要求管理员重新按 `assist`（仅读／预检／`sign.cancel`）或 `sandbox` 专属 `evaluation`（含写操作）签发授权。
 - 所有命中操作目录的 HTTP 与 FHIR 入口（含 `command.receipt.get` 目标操作核验）在 `sandbox` 与注入 `live` 世界下均受到统一的四步网关保护，热路径零新增 SQLite 语句且 `resolveReceiptActor` 的 Bearer 路径消除了一次重复令牌校验查询。
-- 后续新增任何 `mode: 'command'` 或 `mode: 'draft'` 操作默认仅允许 `['human']`；确需允许 `assist` 智能体直接执行的新命令（例如未来 W3 提案提交模式 `propose` 或显式例外）必须在操作目录与契约不变量单测中显式登记并说明理由。
+- 新增任何 `mode: 'command'` 或 `mode: 'draft'` 操作默认仅允许 `['human']`（确需允许受控系统主体执行的操作如 `outpatient.case.direct-intake`、`evidence.external-report.ingest` 与内核入站操作，须显式登记并在系统主体白名单守卫）；`assist` 智能体可安全提交待审提案的 `mode: 'propose'` 模式与纯人类不可代理审核清单（`HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS`）已由[propose 操作模式、院内术语映射审核工作流与住院诊断编码放行](2026-12-08-propose-mode-and-hospital-concept-mapping-workflow.md)落地并纳入契约不变量单测。

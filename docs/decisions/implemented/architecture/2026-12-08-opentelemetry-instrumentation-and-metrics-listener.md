@@ -12,7 +12,7 @@ Status: implemented
 
 ## Decision
 
-衔接[11 类窄端口契约与协议边界门禁](2026-12-08-eleven-narrow-ports-contracts-and-protocol-boundary-gate.md)，在 L0 内核、端口注册边界与服务端进程入口落地统一遥测方案：
+衔接[11 类窄端口契约与协议边界门禁](2026-12-08-eleven-narrow-ports-contracts-and-protocol-boundary-gate.md)与[内核入站可靠性管线与后台系统主体](2026-12-08-kernel-inbound-reliability-and-background-principal.md)，落实[live 单节点运行基线](../../proposed/architecture/2026-12-06-live-single-node-operations-and-on-prem-ai.md)中的可观测性埋点基线，在 L0 内核、端口注册边界与服务端进程入口落地统一遥测方案：
 
 1. **集中白名单常量与多层脱敏**：
    - 新增 [telemetry-attributes.ts](../../../../apps/server/src/kernel/telemetry-attributes.ts) 与 [telemetry.ts](../../../../apps/server/src/kernel/telemetry.ts)，将所有 OpenTelemetry Span 属性、Span 名称、Pino 日志字段与 GenAI 语义属性集中在单一模块。

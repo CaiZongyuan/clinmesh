@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-> 注：本记录第 1 节关于服务端 16 个模块目录及 `LEGACY_WORLD_IMPORT_ALLOWLIST`（7 条）基线的表述，已由[拆出 L2 `clinical-evidence` 模块、临床提示卡并入 `cds`、平台路由迁出 `/api/sim/v1` 与 26 个过渡例外清零](2026-12-08-clinical-evidence-extraction-and-zero-transition-exceptions.md)演进并部分取代（`CLINMESH_MODULE_CATALOG` 扩展至 17 个模块，白名单收紧至 4 条），并进一步由[全量 17 模块自装配、组合层与零订阅事件总线退役、切片重载与操作面收缩](2026-12-08-full-module-self-assembly-and-slice-runtime.md)完成全量 17 模块自装配、`composition/` 与 `DomainEventBus` 退役、`LEGACY_WORLD_IMPORT_ALLOWLIST` 清零（0 条）以及 `createClinMeshRuntime` 显式切片重载与操作面收缩（本记录确立的四组 L0 内核原语及三阶段装配契约继续有效）。
+> 注：本记录关于 16 个模块目录、5 个可选模块、“领域模块锁定常驻开启”、`LEGACY_WORLD_IMPORT_ALLOWLIST`（7 条）、`LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST`（57 条）及 `LIVE_WORLD_NOT_YET_SUPPORTED` 阶段性阻断的表述，已由[拆出 L2 `clinical-evidence`](2026-12-08-clinical-evidence-extraction-and-zero-transition-exceptions.md)、[全量模块自装配与切片重载](2026-12-08-full-module-self-assembly-and-slice-runtime.md)、[仿真解耦与外键白名单收紧至 54](2026-12-08-simulation-decoupling-clock-endpoint-and-fk-ratchet-54.md)、[可选插件迁出与预设默认状态统一](2026-12-08-optional-plugins-extraction-and-preset-defaults.md)、[8 项部署策略与服务端加密凭据存储](2026-12-08-deployment-policy-and-encrypted-credentials.md)、[内核入站可靠性管线与后台系统主体](2026-12-08-kernel-inbound-reliability-and-background-principal.md)、[真实世界空库初始化与职工一次性哈希激活](2026-12-08-live-world-empty-init-and-staff-activation.md)及[预设启动矩阵、FHIR 按切片裁剪与放开真实世界启动](2026-12-09-preset-boot-matrix-fhir-slice-pruning-and-live-boot.md)演进并部分取代：现行目录为 20 个模块（含 8 插件），跨世界导入白名单已清零（0 条），跨模块外键白名单降至 54 条，`LIVE_WORLD_NOT_YET_SUPPORTED` 已移除，合规初始化后的 `live × specialist-lite` 可直接启动；本记录确立的四组 L0 内核原语及三阶段装配契约继续有效。
 
 在[模块化单体垂直边界、单库表所有权与双轨包加载装配架构](2026-12-01-modular-monolith-boundaries-and-package-loading.md)与[模块目录单一真相源、幽灵依赖清理与跨模块／跨世界棘轮门禁](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)确立双层边界与双棘轮门禁后，服务端 L0 内核仍存在四项跨模块结构性耦合：
 
@@ -44,4 +44,4 @@ Status: implemented
 
 - L0 内核具备完整的三阶段模块装配、延迟可选端口代理、`Runtime Assembly Profile` v2 与 11 端口只读能力矩阵、建库锁定 `workspace.world_mode` 启动前零写入门禁、系统主体激活态校验、提交后事务安全 `BusinessClock`/`DueScanner` 与静／运行期一致的同事务钩子方向门禁，且新建库、旧库升级与备份恢复三条路径的 `canonicalStateHash` 保持确定一致。
 - 静态边界门禁（`pnpm verify:boundaries`）按棘轮进一步收紧：跨模块 SQLite 外键白名单降至 57 条，跨世界导入白名单降至 7 条，并新增 `scenario_epoch_state` 源码 SQL 门禁、`module.ts` `worlds` 一致性 AST 门禁与同事务钩子声明／方向／同层无环门禁。
-- 当前已实现运行边界清晰无歧义：`core` 与运行期必选 `domain` 模块仍锁定常驻开启（仅 5 个 `optional` 模块可切换）；配置与库内 `workspace.world_mode` 不一致时以 `WORLD_MODE_MISMATCH` 拒绝，空库或已有 `live` 库以 `worldMode: 'live'` 启动时以 `LIVE_WORLD_NOT_YET_SUPPORTED` 拒绝，上述拒绝路径均在零写入前提下退出且不进安全模式。
+- W1 阶段交付时曾保留 `core`/`domain` 模块锁定常驻开启（仅 5 个 `optional` 可切换）与 `LIVE_WORLD_NOT_YET_SUPPORTED` 启动阻断；其中可拆装切片与 8 插件边界、54 条外键棘轮、0 条世界导入白名单及移除 `LIVE_WORLD_NOT_YET_SUPPORTED` 开放合规 `live × specialist-lite` 启动已由[可选插件迁出与预设默认状态统一](2026-12-08-optional-plugins-extraction-and-preset-defaults.md)与[预设启动矩阵、FHIR 按切片裁剪与放开真实世界启动](2026-12-09-preset-boot-matrix-fhir-slice-pruning-and-live-boot.md)部分取代，跨世界 `WORLD_MODE_MISMATCH` 与零写入启动守卫继续有效。

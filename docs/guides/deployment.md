@@ -1,6 +1,6 @@
 # 部署指南
 
-本指南从 clone 开始，按顺序完成本地部署：基础运行、参考目录与指南同步、AI 模型与语音配置、启动验证，以及影像／病理素材、生产直跑与局域网访问。只想快速体验演示工作台的读者完成步骤 1、2、5 即可登录合成账号。产品定位见仓库根 [README](../../README.md)，单实例运行边界见[系统架构](../architecture/system.md#部署拓扑与单实例约束)，医院进院试点前的 11 窄端口接入评估模板与白名单只读探测命令见[院内接入评估清单与只读探测指南](integration-assessment.md)。
+本指南从 clone 开始，按顺序完成本地部署：基础运行、参考目录与指南同步、AI 模型与语音配置、启动验证、影像／病理素材、生产直跑与局域网访问，以及真实诊疗世界（`live`）空库初始化、8 项部署策略、诊间单点拉起与 OpenTelemetry 可观测性配置。只想快速体验演示工作台的读者完成步骤 1、2、5 即可登录合成账号。产品定位见仓库根 [README](../../README.md)，单实例运行边界见[系统架构](../architecture/system.md#部署拓扑与单实例约束)，医院进院试点前的 11 窄端口接入评估模板与白名单只读探测命令见[院内接入评估清单与只读探测指南](integration-assessment.md)。
 
 ## 0. 前置条件
 
@@ -90,7 +90,7 @@ pnpm guidelines:sync -- --check
 ### AI 模型（内置临床助手与虚拟患者问诊）
 
 - **前端直配、服务端加密凭据、本地模型白名单与本地 CLI 发现**：登录后在“设置 → 模型与服务商”选择 `openai-compatible`、`anthropic`、`gemini`、`mock` 或本机已安装的 `pi` / `claude` / `codex` CLI 模型源，并直接点击测试连通性；前端录入的个人模型与语音 API Key 不再保存在浏览器 `localStorage` / `sessionStorage`（升级启动时自动清理历史密钥），而是经 AES-256-GCM 加密写入服务端独立凭据文件（默认 `.data/server-credentials.enc.json`，不写入业务 SQLite 与 `runtime-assembly.json`）。内置 SSRF 护栏默认拦截 `localhost`、`127.0.0.1`、私有内网 IP 及明文 `http://`（触发 `LLM_SSRF_BLOCKED`）；若需对接本机 Ollama / vLLM 或局域网模型网关，须在 `.env` 显式配置白名单（逗号分隔的 `host`、`host:port`、`*.domain` 或 IPv4/IPv6 CIDR，如 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS=localhost:11434,10.0.0.0/8`）并重启 Server；在关闭 `deploymentPolicy.externalLlm` 时，可通过 `CLINMESH_ON_PREM_LLM_ENDPOINTS` 登记允许访问的院内推理端点。宿主机本地 CLI 发现默认关闭（`CLINMESH_LOCAL_CLI_PROVIDERS=false`），同时受 `deploymentPolicy.localCliCredentials` 控制（`sandbox` 仅开发模式默认开启，`live` 默认关闭），凭证仅留在服务端回合内存中。
-- **服务端凭据主密钥与密钥轮换**：凭据文件使用环境变量 `CLINMESH_CREDENTIAL_MASTER_KEY`（至少 32 字符）派生加密密钥。`sandbox` 模式未配置时会自动在运行数据目录生成权限 `0600` 的 `.data/.dev-credential-master-key`；`live` 模式必须通过环境变量提供主密钥，否则需要解密凭据的模块拒绝启动（`CREDENTIAL_MASTER_KEY_REQUIRED`）。轮换主密钥时：先将新密钥配置到 `CLINMESH_CREDENTIAL_MASTER_KEY`、旧密钥保留在 `CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS`（服务期间按 `keyVersion` 解密旧条目并用新密钥加密新写入），随后执行重加密命令并移除旧密钥：
+- **服务端凭据主密钥与密钥轮换**：凭据文件默认存于运行数据目录 `.data/server-credentials.enc.json`（可通过 `CLINMESH_CREDENTIALS_PATH` 覆盖，与业务 SQLite 与 `runtime-assembly.json` 物理分离，文件权限 `0600`），使用环境变量 `CLINMESH_CREDENTIAL_MASTER_KEY`（至少 32 字符）经 HKDF-SHA256 派生 AES-256-GCM 密钥。`sandbox` 模式未配置时会自动在运行数据目录生成权限 `0600` 的 `.data/.dev-credential-master-key`；`live` 模式默认关闭 `byok-model-keys` 且必须由部署方通过环境变量提供主密钥，缺失时凡需解密凭据的模块拒绝启动（`CREDENTIAL_MASTER_KEY_REQUIRED`）。轮换主密钥时：先将新密钥配置到 `CLINMESH_CREDENTIAL_MASTER_KEY`、旧密钥保留在 `CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS`（服务运行期间按条目 `keyVersion` 解密旧密文并用新密钥写入新条目），随后执行重加密命令并移除旧密钥：
 
 ```sh
 CLINMESH_CREDENTIAL_MASTER_KEY="<新主密钥>" \
@@ -98,7 +98,7 @@ CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS="<旧主密钥>" \
 pnpm credentials:reencrypt -- --file .data/server-credentials.enc.json
 ```
 
-若配置的主密钥与密文文件不匹配，服务端与 CLI 均返回确定性错误 `CREDENTIAL_MASTER_KEY_MISMATCH`，不会静默覆盖或丢弃既有凭据。
+若配置的主密钥与密文文件不匹配，服务端与 CLI 均返回确定性错误 `CREDENTIAL_MASTER_KEY_MISMATCH`，不会静默覆盖或丢弃既有凭据（命令转发至 `pnpm --filter @clinmesh/server credentials:reencrypt`）。
 - **服务端默认配置（`.env`）**：在 `.env` 配置 OpenAI 兼容端点作为默认后端模型源（`baseURL` 须填包含 `/v1` 的实际 API 根路径；`CLINMESH_AI_BASE_URL`、`CLINMESH_AI_API_KEY`、`CLINMESH_AI_BRIEF_MODEL` 与 `CLINMESH_AI_INVESTIGATION_MODEL` **四项必须同时配置**，缺项或仅填 `CLINMESH_AI_CONSULTATION_MODEL` 会导致启动校验失败；单次生成默认超时 60 秒，`CLINMESH_AI_TIMEOUT_MS` 可在 `100`–`600000` 间覆盖）：
 
 ```dotenv
@@ -235,6 +235,87 @@ pnpm --filter @clinmesh/server db:restore --authority-database ./.data/clinmesh.
 <a id="共享收款的一次性开发切换"></a>
 
 常规升级先停止 Server，运行 `db:backup` 保留一致备份，再依次执行 `db:migrate` 与 `db:verify`；日常重跑合成病例使用管理员页面的“重置数据”（Epoch reset），禁止通过删除整库替代数据库迁移（见[数据库运维](../architecture/storage.md#database-operations)）。
+
+## 8. 真实诊疗世界（`live`）初始化、部署策略、诊间拉起与可观测性
+
+> **重要安全边界（不得用于真实患者试点）**：真实诊疗世界（`live`）当前仅用于**单机部署演练与院内接口接入联调**。在 W3 收口内置临床助手经医生登录状态直接写入业务库的路径之前，**真实世界（`live`）严禁用于真实患者试点、临床生产接诊或写入未脱敏真实患者信息（PHI）**。
+
+### 真实世界空库初始化与首次启动
+
+真实世界不安装演示场景、不写入合成账号，且严禁设置 `CLINMESH_DEMO_PASSWORD`。首次部署必须在持久化空 SQLite 文件上执行 `pnpm --filter @clinmesh/server live:init`（禁止 `:memory:`），原子创建唯一 `world_mode = 'live'` 工作区、唯一常驻 Epoch、常驻场景运行、`wall` 模式业务时钟、4 个系统主体（`actor-system-background` 与检验／放射／病理系统主体）、基础医院机构／科室／病区与首位已激活管理员：
+
+```sh
+pnpm --filter @clinmesh/server live:init \
+  --database ./.data/clinmesh-live.sqlite \
+  --admin-email admin@hosp.example \
+  --admin-name "信息科管理员" \
+  --hospital-id org-hosp-01 \
+  --hospital-name "示例试点医院" \
+  --department dept-cardio:心内科 \
+  --ward ward-cardio-1:心内一病区:dept-cardio
+```
+
+- **支持的初始化参数**：必填 `--database`（可由 `CLINMESH_DATABASE_PATH` 兜底）、`--admin-email`、`--admin-name`；可选 `--workspace-id`、`--workspace-name`、`--hospital-id`、`--hospital-name`、`--department-id`（管理员所属科室 ID）、`--department-name`、`--department <id:name>`（可重复）、`--ward <id:name:deptId>`（可重复）与 `--busy-timeout-ms`（`1–60000`，可由 `CLINMESH_BUSY_TIMEOUT_MS` 兜底）。
+- **口令传递红线**：首位管理员密码（12–128 位，不设字符类别限制）仅支持交互式终端隐显输入（确认两次）或标准输入（`stdin` 首行）传入；显式拒绝 `--admin-password`、`--password`、`-p` 及环境变量 `CLINMESH_ADMIN_PASSWORD`、`CLINMESH_DEMO_PASSWORD`、`CLINMESH_INITIAL_ADMIN_PASSWORD`。
+- **装配配置与首次启动**：在数据库同级目录（或 `CLINMESH_RUNTIME_ASSEMBLY_PATH` 指定路径）准备 v2 装配配置 `.data/runtime-assembly.json`，将 `worldMode` 设为 `"live"`、`capabilityScope` 设为 `"specialist-lite"`、可选 `preset` 设为 `"p-01"` / `"p-02"` / `"p-03"`、`paymentGatePolicy` 设为 `"external"`，启用对应预设的核心与业务模块（全部 8 个可选插件默认关闭）。随后移除 `CLINMESH_DEMO_PASSWORD`，配置 `CLINMESH_AUTH_SECRET`、`CLINMESH_CURSOR_SECRET`、`CLINMESH_DATABASE_PATH` 与 `CLINMESH_CREDENTIAL_MASTER_KEY`（≥32 字符），运行 `pnpm build && pnpm --filter @clinmesh/server start` 经主入口 `createClinMeshServerRuntime` 直接启动。
+- **启动前零写入拒绝守卫**：打开业务库之前服务端先以只读方式校验装配配置与数据库一致性：世界不一致抛出 `WORLD_MODE_MISMATCH`，组合 `live × full-hospital` 抛出 `LIVE_FULL_HOSPITAL_NOT_ALLOWED`，检测到 `CLINMESH_DEMO_PASSWORD` 抛出 `LIVE_DEMO_PASSWORD_FORBIDDEN`，未初始化或缺少已激活管理员抛出 `LIVE_ADMINISTRATOR_REQUIRED`；上述拒绝均不进入安全模式，对数据库与配置文件保持零字节写入。
+- **职工账号创建与激活**：首位管理员登录工作台设置页或通过人类 CLI 执行 `clinmesh admin staff-accounts create --input @staff-account.json --idempotency-key <key> --yes`（纯人类操作，禁止任何 Agent Grant 调用），为职工选定科室（医院本级标示“全院出诊”，住院医生与病区护士必选病区）并获取 24 小时一次性激活码（数据库仅存 SHA-256 哈希，回执与日志零明文）；职工访问 `/activate#code=...`（前端读取 Fragment 后立即擦除地址栏）自行设置至少 12 位口令完成激活，管理员始终不接触职工口令。
+
+### 8 项部署策略与能力矩阵
+
+v2 装配配置 `.data/runtime-assembly.json` 的可选 `deploymentPolicy` 字段统一管控 8 项外发与凭据边界；缺省时按 `worldMode` 自动应用下表默认值（真实世界默认全部关闭，保证未显式放行前零外发出口开启）：
+
+| 策略键（`DEPLOYMENT_POLICY_KEYS`） | JSON 字段 | 含义 | `sandbox` 默认 | `live` 默认 |
+| --- | --- | --- | --- | --- |
+| `external-llm` | `externalLlm` | 调用院外大模型（关闭时仍放行 `CLINMESH_ON_PREM_LLM_ENDPOINTS` 登记的院内推理端点） | 允许（`true`） | 关闭（`false`） |
+| `cloud-and-browser-voice` | `cloudAndBrowserVoice` | 云语音（阿里云百炼）与浏览器内置语音识别／合成 | 允许（`true`） | 关闭（`false`） |
+| `remote-distribution` | `remoteDistribution` | 远端分发推送与拉取（`remote-distribution` 插件） | 允许（`true`） | 关闭（`false`） |
+| `local-file-export` | `localFileExport` | 导出到本机文件（CSV、会话、产物、画布导出；支持 `localFileExportAllowedRoles` 按岗位白名单例外） | 允许（`true`） | 关闭（`false`） |
+| `plugin-write-business-db` | `pluginWriteBusinessDb` | 插件把数据写出业务库（启用 `collaboration-canvas` 前置条件） | 允许（`true`） | 关闭（`false`） |
+| `byok-model-keys` | `byokModelKeys` | 自带模型密钥（BYOK）录入与使用 | 允许（`true`） | 关闭（`false`） |
+| `local-cli-credentials` | `localCliCredentials` | 读取宿主机本机命令行工具凭证（`pi` / `claude` / `codex`） | 仅开发模式允许 | 关闭（`false`） |
+| `external-agent-grants` | `externalAgentGrants` | 签发外部智能体 `Agent Capability Grant` | 允许（`true`） | 关闭（`false`） |
+
+管理员人类可在「设置 → 模块与数据包」或经 `GET/PUT /api/his/v1/admin/deployment-policy`（CLI：`clinmesh admin deployment-policy get` / `clinmesh admin deployment-policy update --input @deployment-policy.json --idempotency-key <key> --yes`，`high-risk-write`，写入留审计并写盘，保存模块装配时保留既有策略）调整策略；全体已登录职工可经 `GET /api/assembly/v1/capabilities` 读取最小能力矩阵（含 11 端口实时 `syncStatus`、8 插件启停态、8 项策略生效态与 `launchSignature`）。任何被策略关闭的出口在服务端返回 `403 DEPLOYMENT_POLICY_DISABLED`，界面如实提示“已被部署策略关闭”。服务端加密凭据存储与主密钥轮换配置见[步骤 4 服务端凭据主密钥与密钥轮换](#4-配置-ai-模型与语音交互可选)。
+
+### 诊间单点拉起（Clinician SSO Launch）签名与内嵌配置
+
+`POST /api/his/v1/launch/context-exchange` 承接院内 HIS／EMR 发起的单次短效签名票据拉起（载荷对齐 SMART App Launch 2.2.0 上下文语义，独立强制 `exp - iat <= 60s`、`jti` 在 `launch_ticket_jti` 原子消费防重放，重放返回 `401 LAUNCH_TICKET_REPLAYED`；部署服务器须启用院内 NTP 时间同步）。验签默认仅接受非对称 `RS256` / `ES256`（支持 `kid` 轮换），对称 `HMAC-SHA256` 仅在显式开启降级时启用并在启动日志与能力矩阵 `launchSignature` 中如实标注 `hmac-degraded`：
+
+| 环境变量 | 默认值 | 作用与约束 |
+| --- | --- | --- |
+| `CLINMESH_LAUNCH_ISSUERS` | 无（未配置则拉起关闭） | 逗号分隔的可信签发方（`iss`）列表；配置任意验签密钥源或开启降级时**必填** |
+| `CLINMESH_LAUNCH_AUDIENCE` | `CLINMESH_PUBLIC_ORIGIN` 或 `http://<HOST>:<PORT>` | 票据预期受众（`aud`） |
+| `CLINMESH_LAUNCH_JWKS_URL` | 无 | 远端非对称 JWKS URL（HTTP/HTTPS，支持 `kid` 轮换刷新） |
+| `CLINMESH_LAUNCH_JWKS_FILE` | 无 | 本机部署方 JWKS JSON 文件路径（按文件指纹热感知轮换） |
+| `CLINMESH_LAUNCH_JWKS_JSON` | 无 | 内联 JWKS JSON 字符串（`{"keys":[...]}`，自动过滤对称 `oct` 键） |
+| `CLINMESH_LAUNCH_PUBLIC_KEY_FILE` | 无 | 本机 PEM SPKI 公钥文件路径（可配 `CLINMESH_LAUNCH_PUBLIC_KEY_KID` 与 `CLINMESH_LAUNCH_PUBLIC_KEY_ALG=RS256\|ES256`） |
+| `CLINMESH_LAUNCH_ALLOW_HMAC_DEGRADED` | `false` | 设为 `true` 显式开启 `HMAC-SHA256` 降级，必须同时提供 `CLINMESH_LAUNCH_HMAC_SECRET`（≥32 字节）或 `CLINMESH_LAUNCH_HMAC_SECRET_FILE` |
+| `CLINMESH_LAUNCH_CLOCK_TOLERANCE_SECONDS` | `5` | 时钟偏差容差秒数（整数 `0–5`；不放宽 `exp - iat <= 60s` 独立上限） |
+| `CLINMESH_LAUNCH_FRAME_ANCESTORS` | 无 | 跨站 iframe 内嵌允许的 `https://` 父页面源白名单（逗号分隔、禁止通配符；新页签拉起签发 `SameSite=Lax`，跨站内嵌须走 HTTPS 网关并签发 `SameSite=None; Secure; Partitioned` 与对应 `frame-ancestors` CSP） |
+| `CLINMESH_LAUNCH_TRUST_PROXY` | `false` | 经院内 HTTPS 反向代理终止 TLS 时设为 `true`，信任最右跳 `X-Forwarded-Proto` / `Forwarded` 协议头 |
+
+### 接入评估清单、白名单只读探测与入站可靠性配置
+
+试点接入评估的 11 端口检查表、JSON 起草模板、白名单只读探测安全边界与 CLI 操作详见[院内接入评估清单与只读探测指南](integration-assessment.md)。服务端部署相关的关键环境变量如下：
+
+- `CLINMESH_INTEGRATION_PROBE_ENDPOINTS`：逗号分隔的白名单只读探测端点（支持 `<url>` 或 `<id>=<url>`，禁止内嵌口令与云元数据／链路本地禁址）；配合 `CLINMESH_ON_PREM_LLM_ENDPOINTS` 与院内私网 FQDN 白名单 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS` 共同约束 `admin.integration-assessment.probe`（`POST /api/his/v1/admin/integration-assessment/probe`）。
+- `CLINMESH_INBOUND_DEAD_LETTER_RETENTION_DAYS`：入站死信原始二进制报文（存于 `BlobStorePort`）保留天数，默认 `30`（允许范围 `1–3650`）；到期清扫删除原文文件并保留元数据与 `payload_sha256`。管理员可经 `clinmesh admin inbound {sources,dead-letters,backfill}` 监控游标、触发按编号补拉与处置死信。
+
+### OpenTelemetry 埋点、结构化日志与独立 `/metrics` 监听
+
+服务端内置 `ClinMeshTelemetry`（OpenTelemetry JS 手工埋点 + Pino 关联脱敏日志 + `ClinMeshMetricsRegistry` Prometheus 低基数指标），覆盖 HTTP 入口、`CommandExecutor`、`SqliteUnitOfWork`、`OutboxDispatcher`、内核入站可靠性管线、全部 11 类窄端口与 `agent-runtime`。所有追踪属性与日志字段均受集中白名单过滤与脱敏，绝不输出病历正文、提示词、模型输出、死信原始负载或任何凭据／激活码；OTLP 导出默认关闭，Prometheus `/metrics` 独立监听且主业务端口请求 `/metrics` 或 `/metrics/*` 确定返回 `404`：
+
+| 环境变量 | 默认值 | 允许范围 / 格式 | 作用 |
+| --- | --- | --- | --- |
+| `CLINMESH_LOG_LEVEL` | `info` | `fatal` / `error` / `warn` / `info` / `debug` / `silent` | Pino 结构化日志级别（自动关联活跃 `trace_id` / `span_id`） |
+| `CLINMESH_METRICS_ENABLED` | `true` | `true` / `false` | 是否启动独立 Prometheus `/metrics` HTTP 监听器 |
+| `CLINMESH_METRICS_HOST` | `127.0.0.1` | 主机名或 IP | 指标监听器绑定地址；默认仅本机可达，需院内采集时由部署方显式改为院内网地址 |
+| `CLINMESH_METRICS_PORT` | `9464` | `1–65535`（**不可等于 `CLINMESH_PORT`**） | 独立 `/metrics` 监听端口 |
+| `CLINMESH_OTEL_EXPORTER_OTLP_ENABLED` | `false` | `true` / `false` | 是否启用 OTLP/HTTP Trace 导出（默认关闭，零隐式外发） |
+| `CLINMESH_OTEL_EXPORTER_OTLP_ENDPOINT` | 无 | HTTP/HTTPS URL | OTLP/HTTP Trace 接收端点（启用导出时配置院内采集器地址） |
+| `CLINMESH_OTEL_EXPORTER_OTLP_TIMEOUT_MS` | `5000` | `100–60000` | OTLP 导出请求超时（毫秒） |
+| `CLINMESH_OTEL_SERVICE_NAME` | `clinmesh-server` | `1–128` 字符 | OpenTelemetry `service.name` 资源属性 |
 
 ## 模型用量
 

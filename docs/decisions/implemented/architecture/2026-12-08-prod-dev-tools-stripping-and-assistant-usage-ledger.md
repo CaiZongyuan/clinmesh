@@ -12,6 +12,8 @@ Status: implemented
 
 ## Decision
 
+落实[可组合纵向模块运行切片与三层开源边界](../../proposed/architecture/2026-12-06-composable-vertical-slices-and-three-tier-oss-boundary.md)中关于开发工具不进入生产构建与产物隔离门禁的条款：
+
 1. **开发期工具仅开发模式挂载，生产构建彻底剔除**：
    - `apps/web` 以 `import.meta.env.DEV` 门控组件目录与工具调用反思的路由、设置导航、搜索索引、工具标签、API 封装与懒加载卡片（`loadDevComponentCatalog`、`loadDevReflectionCard`、`loadDevReflectionsApi`），生产 `vite build` 阶段由静态常量折叠直接剪枝，不输出对应路由、文案或动态分块；协作画布（`/settings/developer/canvas`）保持正常挂载，真实 `@clinmesh/ui` 控件计算几何与表格 `tabular-nums` 合同由 Playwright `--project=contracts` 浏览器合同测试（`apps/web/src/shell/ui-primitives.browser.test.ts`）持续守卫。
    - `apps/server` 在 `vite.config.ts` 注入编译期常量 `__CLINMESH_PRODUCTION_BUILD__ = true`，并在 `AgentSessionService.open` 与 `createAgentRuntimeRouter` 中同时按编译期常量与运行期 `NODE_ENV !== 'production'` 双重门控，仅在开发／测试环境动态加载 `agent-dev-reflection.ts` 并挂载 `/api/agents/dev-reflections*` 路由与 `dev_reflect_friction` 工具；生产构建不打包反思与写盘模块，生产运行模式对应路由返回 `404`（部分取代[Agent SSE 增量投影、语音限流护栏与开发反思边界](2026-12-01-agent-sse-voice-guardrails-and-dev-reflection-boundaries.md)中关于生产环境以只读 SQLite 模式保留反思接口的表述）。

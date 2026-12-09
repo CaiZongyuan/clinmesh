@@ -4,6 +4,8 @@ Status: implemented
 
 ## Problem
 
+> 注：本记录关于仅暴露 11 端口基础能力矩阵与 `LIVE_WORLD_NOT_YET_SUPPORTED` 阶段性阻断的条款，已由[8 项部署策略、服务端加密凭据存储与能力矩阵扩展](2026-12-08-deployment-policy-and-encrypted-credentials.md)（v2 增加可选 `deploymentPolicy`，能力矩阵扩展 `syncStatus`、`plugins`、`deploymentPolicy` 与 `launchSignature`）、[真实世界空库初始化与职工一次性哈希激活](2026-12-08-live-world-empty-init-and-staff-activation.md)及[预设启动矩阵、FHIR 按切片裁剪与放开真实世界启动](2026-12-09-preset-boot-matrix-fhir-slice-pruning-and-live-boot.md)（移除 `LIVE_WORLD_NOT_YET_SUPPORTED`，放开合规初始化后的 `live × specialist-lite` 启动，保留 `WORLD_MODE_MISMATCH`、`LIVE_FULL_HOSPITAL_NOT_ALLOWED`、`LIVE_ADMINISTRATOR_REQUIRED` 与 `LIVE_DEMO_PASSWORD_FORBIDDEN` 零写入拒绝）扩展并部分取代；本记录确立的 Profile v2、`workspace.world_mode` 不可变世界锁与开库前零写入预检继续有效。
+
 在 v1 运行装配配置（`schemaVersion: 1`）下，服务端启动、数据库工作区与管理控制面存在四项结构性缺口：
 
 1. **装配配置缺少世界与窄端口绑定维度**：`.data/runtime-assembly.json` 仅记录 `enabledModules`、`activatedPacks` 与回滚快照，缺少 `worldMode`、`capabilityScope`、`paymentGatePolicy` 及 11 个窄端口的接入绑定定义，无法描述当前实例所处的运行世界与各端口接入等级。
@@ -43,5 +45,5 @@ Status: implemented
 ## Consequences
 
 - 历史 v1 装配配置文件无需人工迁移即可被自动解析为 `sandbox × full-hospital` 的 v2 结构并在首次写入时落盘升级；`PUT /api/assembly/v1/profile` 无法篡改已锁定的 `worldMode`。
-- `workspace.world_mode` 与启动前只读世界校验共同守卫数据库物理隔离：世界不一致以 `WORLD_MODE_MISMATCH` 阻断，空库或已有 `live` 库以 `LIVE_WORLD_NOT_YET_SUPPORTED` 阻断，所有拒绝场景均不进安全模式且保持数据库与装配文件零写入；持久化 `workspace.world_mode` 已由[服务端网关读取真实 workspace.world_mode、上下文世界字段扩展与 CLI 本地拦截](2026-12-08-gateway-and-cli-world-mode-enforcement.md)接入服务端身份网关、上下文响应与 CLI 本地预检。其中 `LIVE_WORLD_NOT_YET_SUPPORTED` 阶段性阻断已由[五套预设切片启动矩阵、FHIR 按切片裁剪与放开真实世界启动](2026-12-09-preset-boot-matrix-fhir-slice-pruning-and-live-boot.md)部分取代以放开合规初始化后的 `live × specialist-lite` 启动，其余 v2 契约、世界锁与零写入守卫保持有效。
+- `workspace.world_mode` 与启动前只读世界校验共同守卫数据库物理隔离：世界不一致以 `WORLD_MODE_MISMATCH` 阻断且保持数据库与装配文件零写入；持久化 `workspace.world_mode` 已由[服务端网关读取真实 workspace.world_mode、上下文世界字段扩展与 CLI 本地拦截](2026-12-08-gateway-and-cli-world-mode-enforcement.md)接入服务端身份网关、上下文响应与 CLI 本地预检。W1 阶段的 `LIVE_WORLD_NOT_YET_SUPPORTED` 阻断已由[预设启动矩阵、FHIR 按切片裁剪与放开真实世界启动](2026-12-09-preset-boot-matrix-fhir-slice-pruning-and-live-boot.md)移除并放开合规初始化后的 `live × specialist-lite` 启动，v2 `deploymentPolicy` 与扩展能力矩阵由[8 项部署策略与服务端加密凭据存储](2026-12-08-deployment-policy-and-encrypted-credentials.md)补齐。
 - 管理员装配视图与全体已登录职工只读接口共享同一 11 端口能力矩阵计算规则，前端管理员设置页在 v2 响应下保持渲染与保存交互兼容。

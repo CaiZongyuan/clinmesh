@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-> 注：本记录关于仅 `voice`/`drg-cn` 自装配试点、16 个模块基线及 `LEGACY_WORLD_IMPORT_ALLOWLIST`（7 条）的表述，已由[全量 17 模块自装配、组合层与零订阅事件总线退役、切片重载与操作面收缩](2026-12-08-full-module-self-assembly-and-slice-runtime.md)演进并部分取代（现行全部 17 个模块均经 `ModuleHost` 自装配，`apps/server/src/composition/` 与 `DomainEventBus` 已退役，`LEGACY_WORLD_IMPORT_ALLOWLIST` 已归零，并新增 `createClinMeshRuntime` 切片重载与操作面收缩；本记录确立的三阶段装配原语、延迟可选端口代理与 `ModuleHost` 禁用路由守卫继续有效）。
+> 注：本记录关于仅 `voice`/`drg-cn` 自装配试点、16 个模块基线及 `LEGACY_WORLD_IMPORT_ALLOWLIST`（7 条）的表述，已由[全量模块自装配与切片重载](2026-12-08-full-module-self-assembly-and-slice-runtime.md)、[可选插件迁出与预设默认状态统一](2026-12-08-optional-plugins-extraction-and-preset-defaults.md)与[OpenTelemetry 全链路埋点与独立 /metrics 监听](2026-12-08-opentelemetry-instrumentation-and-metrics-listener.md)演进并部分取代：现行全部 20 个模块（含 8 个经 `OptionalModuleLoader` 动态加载且缺失时返回 `PLUGIN_NOT_INSTALLED` 的可选插件）均经 `ModuleHost` 自装配，`composition/` 与 `DomainEventBus` 已退役，`LEGACY_WORLD_IMPORT_ALLOWLIST` 已归零，`PortRegistry` 通过 `transformOnRegister` 统一包裹全部 11 类窄端口遥测；本记录确立的三阶段装配原语、延迟可选端口代理与 `ModuleHost` 禁用路由守卫继续有效。
 
 在单一 `register()` 装配模型与单一 `dependsOn` 依赖列表下，服务端模块宿主存在四类结构性缺口：
 

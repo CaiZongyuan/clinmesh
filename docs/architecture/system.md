@@ -6,29 +6,32 @@
 
 ## 执行摘要
 
-ClinMesh 不是生产医院信息平台，也不是完整 FHIR Server 产品。它用可重复、可审计的医院仿真场景，让人类岗位在单实例多空间 Web 工作台（`apps/web`：`shell/` + 11 个 `features/*`）、内置 `pi-durable` 临床助手经 `@ui-sdk/react` 原位协作与审批门禁、可选 `@clinmesh/agent-mirage` 只读 VFS 探索与虚拟 CLI、以及任务 Agent 经 `clinmesh` CLI 完成同一套中国公立医院业务交接。当前发布覆盖双层模块化单体边界（6 个共享包 + 服务端薄 `kernel/` 与 L1–L4 共 17 个规范模块）、多岗位普通门诊闭环、住院全链路（登记入科、床位、医嘱与给药、按采血管合管送检、手术与同台造影转 PCI、台内基数用药与耗材核实、出区结算清床与召回、病案首页归档、CHS-DRG 分组推演与医保办模拟核定）、统一数据底座与黄金病例治理（`Data Catalog SQLite`、声明式医院配置包与 `Epoch` 版本冻结、可选 `DuckLake` 湖仓与 `clinmesh.pack.v1` 离仓分发）、内置 `pi-durable` 临床助手、阿里云百炼语音交互、Agent CLI、门诊业务本体切片及 Rspress 交互式文档门户。
+ClinMesh 不是生产医院信息平台，也不是完整 FHIR Server 产品。它以“一套代码、两轴装配（`worldMode × capabilityScope`）”的单进程模块化单体支持可重复、可审计的医院仿真闭环（`sandbox`）与合规初始化后的真实世界专科轻量部署演练及院内接入联调（`live × specialist-lite`，含 P-01 / P-02 / P-03 三套预设），让人类岗位在单实例多空间 Web 工作台（`apps/web`：`shell/` + 11 个 `features/*` + 4 个懒加载 `plugins/*`）、内置 `pi-durable` 临床助手经 `@ui-sdk/react` 原位协作与审批门禁、可选 `@clinmesh/agent-mirage` 只读 VFS 探索与虚拟 CLI、以及任务 Agent 经 `clinmesh` CLI 完成同一套中国公立医院业务交接。当前发布覆盖双层模块化单体边界（6 个共享包 + 服务端薄 `kernel/` 与 L1–L4 共 20 个规范模块，含 3 `core` + 9 `domain` + 8 个可独立删除的 `optional` 插件）、8 项运行时部署策略与服务端加密凭据存储、11 个院内集成窄端口契约与内核入站可靠性管线、外部报告线性修订链与跨期病灶定锚、院内术语映射 `propose` 审核工作流、非对称诊间单点拉起、OpenTelemetry 埋点与独立 `/metrics` 监听、多岗位普通门诊闭环、住院全链路（登记入科、床位、医嘱与给药、按采血管合管送检、手术与同台造影转 PCI、台内基数用药与耗材核实、出区结算清床与召回、病案首页归档、CHS-DRG 分组推演与医保办模拟核定）、统一数据底座与黄金病例治理、内置 `pi-durable` 临床助手、阿里云百炼语音交互、Agent CLI、门诊业务本体切片及 Rspress 交互式文档门户。
 
 ```text
-React 19 SPA (apps/web: shell/ + 11 features/* · @ui-sdk/react · AppRail · 临床助手 · 语音 · 模块/数据包设置)
+React 19 SPA (apps/web: shell/ + 11 features/* + 4 lazy plugins/* · @ui-sdk/react · AppRail · 临床助手 · 语音 · 模块/策略设置)
    |
-   +-- /fhir/R5/* --------------- FHIR R5 只读互操作 API（可选模块 fhir-interop）
-   +-- /api/his/v1/* ------------ 显式业务 Query / Command API
-   +-- /api/sim/v1/* ------------ 场景、时钟、黄金病例包与管理员重置 API
-   +-- /api/data/v1/* ----------- 资产目录、Pack 生命周期、远端分发与可选 DuckLake 湖仓 API
-   +-- /api/assembly/v1/* ------- Runtime Assembly Profile v2、11 端口能力矩阵、模块开关与受管安全重启 API
-   +-- /api/auth/* -------------- Web 会话与十岗位上下文
+   +-- /fhir/R5/* --------------- FHIR R5 只读互操作 API（可选插件 fhir-interop，按切片裁剪 27/10/6/12 类资源）
+   +-- /api/his/v1/* ------------ 显式业务 Query / Propose / Command API（含业务时钟、参考数据、部署策略、接入评估、术语映射、入站运维、外部报告、病灶定锚与诊间拉起）
+   +-- /api/sim/v1/* ------------ 场景、虚拟时钟编排、黄金病例包与管理员重置 API（仅 sandbox）
+   +-- /api/data/v1/* ----------- 资产目录、Pack 生命周期、可选远端分发（remote-distribution）与可选湖仓（lakehouse）API
+   +-- /api/assembly/v1/* ------- Runtime Assembly Profile v2、11 端口＋8 插件＋8 部署策略＋拉起签名能力矩阵与受管安全重启 API
+   +-- /api/settings/v1/credentials/* -- 服务端 AES-256-GCM 加密凭据管理 API（浏览器零密钥持久化）
+   +-- /api/auth/* -------------- Web 会话、十岗位上下文与一次性职工激活
    +-- /api/agents/* ------------ pi-durable 双智能体会话、SSE、能力清单、审批与 UI 桥接 API
-   +-- /api/agent/mirage/v1/* --- 可选 Mirage 只读 VFS 探索与虚拟 CLI API（可选模块 agent-mirage）
-   +-- /api/voice/* ------------- 阿里云百炼 Paraformer 实时 STT (WS) 与 Sambert TTS API（可选模块 voice）
-   +-- /api/agent/v1/* ---------- Agent Client 与 Capability Grant 管理 API（供 CLI 使用）
+   +-- /api/open-artifact/* ----- 可选协作画布代理与 SSE API（可选插件 collaboration-canvas）
+   +-- /api/agent/mirage/v1/* --- 可选 Mirage 只读 VFS 探索与虚拟 CLI API（可选插件 agent-mirage，仅 sandbox）
+   +-- /api/voice/* ------------- 阿里云百炼 Paraformer 实时 STT (WS) 与 Sambert TTS API（可选插件 voice）
+   +-- /api/agent/v1/* ---------- Agent Client 与 Capability Grant 管理 API（受 external-agent-grants 策略约束）
+   +-- [独立回环监听器 /metrics] -- Prometheus 低基数指标（默认 127.0.0.1:9464；主端口 /metrics* 返回 404）
             |
             v
-     ModuleHost (register→link→start · 16 模块 · Port / 同事务钩子 / Outbox) -> 薄 kernel (CommandExecutor / UnitOfWork / BusinessClock)
+     ModuleHost (register→link→start · 20 模块 · 11 窄端口 / 同事务钩子 / Outbox) -> 薄 kernel (CommandExecutor / UnitOfWork / BusinessClock / DeploymentPolicy / CredentialStore / InboundReliability / ClinMeshTelemetry)
                                                                                  |
                       +-----------------------------------+----------------------+-------------------+
                       v                                   v                      v                   v
              FHIR Resource Store                 HIS 领域表（一表一主）      persistent outbox    Data Catalog SQLite
-                      +------- Operational SQLite (single writer) -------+                      可选 DuckLake / BlobStore
+                      +------- Operational SQLite (single writer) -------+                      可选 DuckLake / BlobStore / 独立加密凭据文件
 
      只读参考与素材边界：Reference SQLite（ICD-10/药品/检验） · Guideline SQLite（58 份指南） · 本地影像与病理素材目录
 ```
@@ -78,17 +81,17 @@ React 19 SPA (apps/web: shell/ + 11 features/* · @ui-sdk/react · AppRail · �
 
 ### 模块化单体
 
-系统采用双层单进程模块化单体（6 个共享 `packages/*` DAG + 后端薄 `apps/server/src/kernel/` 与 L1–L4 共 17 个规范模块），不拆微服务；模块间仅经公开 `index.ts`、`ports.ts` 显式同步 Port、内核 `InTransactionHookRegistry` 同事务钩子或持久 Outbox（含缺消费方显式策略）交互，Operational SQLite 实行 100% 一表一主所有权，由 TypeScript AST 静态依赖、SQL 扫描、跨模块外键棘轮、清零后的跨世界导入门禁（`LEGACY_WORLD_IMPORT_ALLOWLIST = 0`）与同事务钩子方向门禁（`pnpm verify:boundaries`）强制守卫，详见[模块化单体与双轨包加载决策](../decisions/implemented/architecture/2026-12-01-modular-monolith-boundaries-and-package-loading.md)、[W1 L0 内核原语总览](../decisions/implemented/architecture/2026-12-08-w1-l0-kernel-primitives-overview.md)与[全量 17 模块自装配与切片重载决策](../decisions/implemented/architecture/2026-12-08-full-module-self-assembly-and-slice-runtime.md)：
+系统采用双层单进程模块化单体（6 个共享 `packages/*` DAG + 后端薄 `apps/server/src/kernel/` 与 L1–L4 共 20 个规范模块：3 `core` + 9 `domain` + 8 个可独立删除的 `optional` 插件），不拆微服务；模块间仅经公开 `index.ts`、`ports.ts` 显式同步 Port、内核 `InTransactionHookRegistry` 同事务钩子或持久 Outbox（含缺消费方显式策略）交互，Operational SQLite 实行 100% 一表一主所有权，由 TypeScript AST 静态依赖、SQL 扫描、54 条跨模块 SQLite 外键棘轮（`LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST = 54`）、清零后的跨世界导入门禁（`LEGACY_WORLD_IMPORT_ALLOWLIST = 0`）、插件物理隔离门禁、协议解析依赖禁入核心门禁、同事务钩子方向门禁与生产源码隔离门禁（`pnpm verify:boundaries`）及生产产物门禁（`pnpm verify:prod-artifacts`）强制守卫，详见[模块化单体与双轨包加载决策](../decisions/implemented/architecture/2026-12-01-modular-monolith-boundaries-and-package-loading.md)、[W1 L0 内核原语总览](../decisions/implemented/architecture/2026-12-08-w1-l0-kernel-primitives-overview.md)与[全量模块自装配与切片重载决策](../decisions/implemented/architecture/2026-12-08-full-module-self-assembly-and-slice-runtime.md)：
 
 ```text
-L4 智能交互与可选适配层：agent-runtime · optional(voice / fhir-interop / lakehouse / agent-mirage)
-L3 仿真与病例编排层：    case-simulation
-L2 临床核心层：          clinical-evidence · cds · diagnostics · pharmacy · billing · optional(drg-cn) · outpatient · inpatient
-L1 基础与配置层：        identity · hospital-catalog · data-governance
-L0 薄技术内核 (kernel/)：UnitOfWork · CommandExecutor · FhirRepository · BusinessClock · InTransactionHookRegistry · Outbox · table-ownership · ModuleCatalog · RuntimeAssemblyStore · ModuleHost
+L4 智能交互与可选插件层：agent-runtime · optional(voice / fhir-interop / collaboration-canvas / imaging-viewer / lakehouse / agent-mirage)
+L3 仿真与病例编排层：    case-simulation（仅 sandbox）
+L2 临床核心与扩展层：    clinical-evidence · cds · diagnostics · pharmacy · billing · optional(drg-cn / remote-distribution) · outpatient · inpatient
+L1 基础与配置层（core）：identity · hospital-catalog · data-governance
+L0 薄技术内核 (kernel/)：UnitOfWork · CommandExecutor · FhirRepository · BusinessClock · ClinicalRequestContextRepository · InTransactionHookRegistry · Outbox · InboundReliabilityService · DeploymentPolicyService · ServerCredentialStore · ClinMeshTelemetry · CAPABILITY_PORT_TOKENS · ip-address-guard · table-ownership · ModuleCatalog · RuntimeAssemblyStore · OptionalModuleLoader · ModuleHost
 ```
 
-启动入口在打开或创建 SQLite 与执行迁移之前，先只读解析 `.data/runtime-assembly.json`（`Runtime Assembly Profile` v2，内存读兼容历史 v1，可选绑定 5 套固化预设 `full-hospital`、`specialist-lite`、`p-01`、`p-02`、`p-03`）并与库内不可变 `workspace.world_mode` 做世界一致性校验：跨世界混库以 `WORLD_MODE_MISMATCH` 拒绝，`live × full-hospital` 以 `LIVE_FULL_HOSPITAL_NOT_ALLOWED` 拒绝，`live` 模式传入 `CLINMESH_DEMO_PASSWORD` 以 `LIVE_DEMO_PASSWORD_FORBIDDEN` 拒绝，`live` 模式未先经真实世界初始化命令建库或缺少已激活管理员以 `LIVE_ADMINISTRATOR_REQUIRED` 拒绝，上述拒绝均不进入安全模式且对数据库与配置文件零写入；经初始化命令完成建库与首任管理员创建的 `live × specialist-lite`（P-01 / P-02 / P-03）可正常启动，详见[五套预设切片启动矩阵、FHIR 按切片裁剪与放开真实世界启动决策](../decisions/implemented/architecture/2026-12-09-preset-boot-matrix-fhir-slice-pruning-and-live-boot.md)。全部 17 个服务端模块均由 `ModuleHost` 依据 `CLINMESH_MODULE_CATALOG`、收窄后的硬前置 `requires`／可选协作 `optionalConsumes` 与 `worlds` 做拓扑与世界一致性校验，按 `register → link → start` 三阶段完成全量自装配（含延迟可选端口代理、消费方定义反向端口注入、同事务钩子挂载、Outbox 缺消费方显式策略以及全部模块 `start` 后统一开启同步内核任务），并由宿主统一挂载未启用模块的 `503 MODULE_DISABLED` 路由守卫、同步收缩可调用操作发现面与助手工具投影。`createClinMeshRuntime` 无显式切片配置时默认以 `full-hospital × sandbox` 启动并保持既有返回形状，传入显式 `assembly` 切片配置时仅启动请求模块子集并支持外部端口适配器、外部 Outbox 处理器与 `privateClinicalOperators` 注入；设置页默认全院装配下 5 个 `optional` 模块（`drg-cn`、`voice`、`fhir-interop`、`lakehouse`、`agent-mirage`）支持切换并按静态显式白名单懒加载；`/api/assembly/v1/profile`（仅管理员）与 `/api/assembly/v1/capabilities`（全体已登录职工）统一暴露 11 端口只读能力矩阵与 8 项部署策略。修改模块开关后在受管运行器下经 `exit code 75` 安全重启并由 Windows Job Object 仅重启服务端；若新启用可选模块装配失败，自动回滚至 `last-known-good` 快照降级启动。
+启动入口（生产主入口 `createClinMeshServerRuntime` 与测试／内嵌入口 `createClinMeshRuntime`）在打开或创建 SQLite 与执行迁移之前，先只读解析 `.data/runtime-assembly.json`（`Runtime Assembly Profile` v2，内存读兼容历史 v1，支持 5 套固化预设：`full-hospital`、`specialist-lite`、`p-01`、`p-02`、`p-03`）并与库内不可变 `workspace.world_mode` 做零写入世界与管理员一致性校验：跨世界混库以 `WORLD_MODE_MISMATCH` 拒绝，`live × full-hospital` 以 `LIVE_FULL_HOSPITAL_NOT_ALLOWED` 拒绝，`live` 模式传入 `CLINMESH_DEMO_PASSWORD` 以 `LIVE_DEMO_PASSWORD_FORBIDDEN` 拒绝，`live` 模式未先经 `pnpm --filter @clinmesh/server live:init` 初始化或缺少已激活管理员以 `LIVE_ADMINISTRATOR_REQUIRED` 拒绝，上述拒绝均不进入安全模式且对数据库与配置文件零写入；经空库初始化完成建库与首位管理员创建的 `live × specialist-lite`（P-01 / P-02 / P-03）可直接启动用于部署演练与院内接入联调（详见[预设启动矩阵、FHIR 按切片裁剪与放开真实世界启动决策](../decisions/implemented/architecture/2026-12-09-preset-boot-matrix-fhir-slice-pruning-and-live-boot.md)）。全部 20 个服务端模块均由 `ModuleHost` 依据 `CLINMESH_MODULE_CATALOG`、收窄后的硬前置 `requires`／可选协作 `optionalConsumes` 与 `worlds` 做拓扑与世界一致性校验，按 `register → link → start` 三阶段完成全量自装配（含延迟可选端口代理、`PortRegistry` 11 窄端口统一遥测包裹、消费方定义反向端口注入、同事务钩子挂载、Outbox 缺消费方显式策略以及全部模块 `start` 后统一开启同步内核任务），并由宿主统一挂载未启用模块的 `503 MODULE_DISABLED` 路由守卫、同步收缩可调用操作发现面与助手工具投影。8 个 `optional` 插件（`drg-cn`、`remote-distribution`、`voice`、`fhir-interop`、`collaboration-canvas`、`imaging-viewer`、`lakehouse`、`agent-mirage`）经 `OptionalModuleLoader` 与前端 `plugin-registry.tsx` 按需动态加载并支持物理删除目录，尝试启用未安装插件确定性返回 `PLUGIN_NOT_INSTALLED`；`sandbox × full-hospital` 默认开启 `drg-cn`、`voice`、`fhir-interop`、`imaging-viewer` 4 插件、关闭其余 4 插件，`specialist-lite` 及全部 `live` 预设默认关闭全部 8 插件（详见[可选插件迁出与预设默认状态统一决策](../decisions/implemented/architecture/2026-12-08-optional-plugins-extraction-and-preset-defaults.md)）。`createClinMeshRuntime` 无显式切片配置时默认以 `full-hospital × sandbox` 启动并保持既有返回形状，传入显式 `assembly` 切片配置时仅启动请求模块子集并支持外部端口适配器、外部 Outbox 处理器与 `privateClinicalOperators` 注入；`/api/assembly/v1/profile`（仅管理员）与 `/api/assembly/v1/capabilities`（全体已登录职工）统一暴露 11 端口（含实时 `syncStatus`）、8 插件、8 项部署策略与 `launchSignature` 能力矩阵。修改模块开关后在受管运行器下经 `exit code 75` 安全重启并由 Windows Job Object 仅重启服务端；若新启用可选插件装配失败（非未安装错误），自动回滚至 `last-known-good` 快照降级启动。
 
 <a id="32-多种-adapter一个业务内核"></a>
 
@@ -96,13 +99,14 @@ L0 薄技术内核 (kernel/)：UnitOfWork · CommandExecutor · FhirRepository �
 
 | 接口 | 消费者 | 用途 | 是否作为业务权威入口 |
 | --- | --- | --- | --- |
-| FHIR R5 REST（可选 `fhir-interop`） | 标准客户端、集成测试 | 标准资源读取、查询和历史 | 只读互操作面，不是业务写入口 |
-| HIS / Sim Command API | Web 工作台、内部编排 | 医院业务聚合查询与受控状态变迁 | 是 |
-| 数据治理与装配 API（`/api/data/v1/*` · `/api/assembly/v1/*`） | 管理员设置页、全体已登录职工（`/capabilities`）、`clinmesh data` CLI | Data Catalog、Pack 生命周期、远端推送拉取、可选 DuckLake 湖仓、Runtime Assembly Profile v2 与 11 端口只读能力矩阵 | 管理员控制面（`/capabilities` 为全员只读矩阵）；不旁路临床状态机 |
-| 内置 Agent Sessions API（`/api/agents/*`） | Web 内置临床助手、全屏聊天与个人智能体空间 | `pi-durable` 持久会话、SSE 推送、黑名单默认放行工具投影、UI 桥接与高危审批 | adapter；正式写入仍调用 HIS Command |
-| 可选 Mirage 探索 API（`/api/agent/mirage/v1/*`） | 可选 `@clinmesh/agent-mirage` 探索会话 | 6 个只读 VFS 挂载（硬隐藏 `Case Truth`）与虚拟 `clinmesh` CLI | adapter；POSIX 写禁止，业务写入路由回 `OperationClient` / `CommandExecutor` |
-| 语音服务 API（`/api/voice/*`，可选 `voice`） | 门诊问诊与助手输入框 | 阿里云百炼 Paraformer 实时 STT（WebSocket）与 Sambert TTS | 交互适配层；转写文本仅入草稿，不直接写病历 |
-| `clinmesh` CLI + Agent Grant API | 人类运维、任务 Agent、合约测试 | Catalog 发现、HIS Query/Command、只读 FHIR、`data` 治理命令与 receipt 恢复 | adapter；复用现有 HTTP 与 Command owner |
+| FHIR R5 REST（可选插件 `fhir-interop`） | 标准客户端、集成测试 | 按当前切片裁剪后的标准资源读取、查询和历史（27/10/6/12 类，未签署 `Composition` 不暴露） | 只读互操作面，不是业务写入口 |
+| HIS / Sim Query / Propose / Command API | Web 工作台、内部编排、系统主体 | 医院业务聚合查询、非生效 `propose` 提案、受控状态变迁与诊间单点拉起（`POST /api/his/v1/launch/context-exchange`） | 是 |
+| 数据治理、装配与加密凭据 API（`/api/data/v1/*` · `/api/assembly/v1/*` · `/api/settings/v1/credentials/*`） | 管理员设置页、全体已登录职工（`/capabilities`）、`clinmesh data` CLI | Data Catalog、Pack 生命周期、可选远端分发（`remote-distribution`）、可选湖仓（`lakehouse`）、Profile v2、11 端口＋8 插件＋8 部署策略＋拉起签名只读能力矩阵、服务端加密凭据存储与受管重启 | 管理员控制面与全员只读矩阵；不旁路临床状态机 |
+| 内置 Agent Sessions 与可选协作画布 API（`/api/agents/*` · `/api/open-artifact/*`） | Web 内置临床助手、全屏聊天与个人智能体空间 | `pi-durable` 持久会话、SSE 推送、按切片收缩的工具投影、UI 桥接、高危审批与可选 `collaboration-canvas` 插件代理 | adapter；正式写入仍调用 HIS Command |
+| 可选 Mirage 探索 API（`/api/agent/mirage/v1/*`） | 可选 `@clinmesh/agent-mirage` 探索会话（仅 `sandbox`） | 6 个只读 VFS 挂载（硬隐藏 `Case Truth`）与虚拟 `clinmesh` CLI | adapter；POSIX 写禁止，业务写入路由回 `OperationClient` / `CommandExecutor` |
+| 语音服务 API（`/api/voice/*`，可选插件 `voice`） | 门诊问诊与助手输入框 | 阿里云百炼 Paraformer 实时 STT（WebSocket）与 Sambert TTS（受 `cloud-and-browser-voice` 部署策略约束） | 交互适配层；转写文本仅入草稿，不直接写病历 |
+| `clinmesh` CLI + Agent Grant API | 人类运维、任务 Agent、合约测试 | Catalog 发现、HIS Query/Propose/Command、只读 FHIR、`data` 治理命令与 receipt 恢复 | adapter；复用现有 HTTP 与 Command owner |
+| 独立指标监听器（`/metrics`，默认 `127.0.0.1:9464`） | 院内 Prometheus 监控采集 | 输出低基数运行指标（主业务端口请求 `/metrics*` 固定返回 `404`） | 纯只读可观测性端点，不含临床正文或密钥 |
 
 Web 工作台、内置临床助手和 `clinmesh` CLI 最终调用相同的 Query 与 Command handler。未来扩展无状态 MCP 或跨语言操作面时，同样只投影同一业务契约，不在路由层复制状态机或直接写库。
 
@@ -116,7 +120,7 @@ Web 工作台、内置临床助手和 `clinmesh` CLI 最终调用相同的 Query
 
 | 所有权 | 资源/聚合 | 写入方式 |
 | --- | --- | --- |
-| `fhir-native` | Patient、AllergyIntolerance、Organization、Location、Practitioner、PractitionerRole、Encounter、Task、Account、ChargeItem、Observation、ServiceRequest、Specimen、DiagnosticReport、Condition、Medication、MedicationRequest、MedicationDispense、MedicationAdministration | 只由 Case 物化或业务 Command 创建和更新；FHIR API 只读 |
+| `fhir-native` | Patient、AllergyIntolerance、Organization、Location、Practitioner、PractitionerRole、Encounter、Task、Account、ChargeItem、Observation、ServiceRequest、Specimen、DiagnosticReport、DocumentReference、Condition、Medication、MedicationRequest、MedicationDispense、MedicationAdministration | 只由 Case 物化或业务 Command 经模块作用域 `FhirRepository.forModule()` 创建和更新（跨模块覆写拒绝）；FHIR API 只读 |
 | `fhir-native-immutable` | 已签署的 Composition、document Bundle、Provenance | 业务 Command 只创建新资源；更正创建显式修订关系，不覆盖已签实例 |
 | `domain-native` | Workspace Actor、Agent Client/Grant、`pi-durable` 会话与临床记忆、Synthetic Patient Profile/Case/Persona、Investigation Result Snapshot、Consultation、Registration、[住院事实](inpatient-workflows.md)、Diagnosis Draft/Confirmation、Prescription、收退款与医保待遇账、库存账、临床草稿、模型执行与用量账本、Scenario Run、Action Trace、audit_log | 只通过 `/api/agents/*`、`/api/agent/v1`、`/api/his/v1`、`/api/sim/v1` 或内部 Command 写入 |
 | `domain-projection` | AuditEvent、InventoryItem、ImagingStudy、Procedure | 从领域事实同事务生成；FHIR API 只读 |
@@ -137,8 +141,8 @@ operational SQLite 启用 `foreign_keys = ON`、`journal_mode = WAL` 和 `busy_t
 ```text
 .
 ├── apps/
-│   ├── web/                 # Vite + React 19 多空间工作台：共享 shell/ + 11 个按域对齐的 features/*
-│   ├── server/              # Hono 模块化单体：薄 src/kernel/ + L1–L4 共 17 个 src/modules/* + drizzle/ + config/drg/
+│   ├── web/                 # Vite + React 19 多空间工作台：共享 shell/ + 11 个 features/* + 4 个懒加载可删 plugins/*
+│   ├── server/              # Hono 模块化单体：薄 src/kernel/ + L1–L4 共 20 个 src/modules/*（含 8 插件）+ src/adapters/ 参考适配器 + drizzle/ + config/drg/
 │   ├── cli/                 # Catalog 驱动的 HIS/FHIR/data CLI、凭据 adapter 与 skills/ 九个 clinmesh-* 运行时 Skills
 │   └── docs/                # Rspress 交互式文档门户、公开投影白名单（public-manifest.ts）与 scripts/ 投影校验脚本
 ├── packages/
@@ -154,25 +158,26 @@ operational SQLite 启用 `foreign_keys = ON`、`journal_mode = WAL` 和 `busy_t
 └── .agents/                 # 本机开发 skills（不纳入 Git）
 ```
 
-后端由薄 `src/kernel/` 与 17 个自包含 `src/modules/<id>/` 组成（原平铺 `src/application/`、`src/composition/`、零订阅 `src/kernel/event-bus.ts` 与 `apps/web/src/app/` 均已退役并由 `verify-package-boundaries.ts` 禁止回流，[app.ts](../../apps/server/src/app.ts) 收敛为极薄 HTTP 与路由挂载入口，未启用模块的 `503 MODULE_DISABLED` 路由守卫统一由 `ModuleHost` 挂载）：`kernel` 提供 `SqliteUnitOfWork`、`CommandExecutor`、`FhirRepository`、`BusinessClock`（持有无仿真外键依赖的 `scenario_epoch_state`、统一业务时钟查询 `GET /api/his/v1/workspace/clock` 与提交后 `DueScanner`）、`ClinicalRequestContextRepository`（持有共享临床请求主体表 `clinical_request_context`）、`InTransactionHookRegistry`、`OutboxDispatcher`（含缺消费方显式策略）、`PortRegistry`、`CAPABILITY_PORT_TOKENS`（11 个能力端口单一内核级 Token 注册表与通用 `unconnected` 默认提供方）、`table-ownership.ts`、`CLINMESH_MODULE_CATALOG`、`RuntimeAssemblyStore`（Profile v2 与世界锁校验）与三阶段 `ModuleHost`；L1 模块 `identity`、`hospital-catalog`（含 `HospitalPackService`、`ReferenceProviderPort` 与 `/api/his/v1/reference-data/*` 参考数据目录查询）与 `data-governance` 承载认证与系统主体解析、本院配置包及数据目录/Pack/装配控制面；L2 临床模块 `clinical-evidence`（临床事实总账、外院核实、专病包注册／离线考卷门禁与本地批次摄取／认人隔离区，定义主体解析端口并实现内核注册的 `external-evidence-source` 窄端口内置提供方）、`cds`（临床评分、质控、离线指南、住院推荐与临床提示卡，单向依赖 `clinical-evidence` 并经端口提供考卷算分）、`diagnostics`（门诊与住院检查／检验／冠脉造影与病理，自主注册 14 类医技后台 Outbox 处理器并通过可选 `DiagnosticSimulationResolverPort` 解耦仿真真值，4 条素材预览路由仅在 `sandbox` 世界挂载）、`pharmacy`（门诊处方、住院医嘱、药事执行与自有 `pharmacy.ready` Outbox 处理器）、`billing`（门诊与住院收退款／医保源）、可选 `drg-cn`、`outpatient`（原门诊主干及拆分专项服务）与 `inpatient` 仅通过显式 Port、同事务钩子与共享事务协同，消除循环引用；L3 `case-simulation` 拥有来源中性 `GoldenCaseCompiler`、`CasePackMaterializerService`、`ScenarioService`、Persona 与模拟器；L4 `agent-runtime` 拥有 `pi-durable` 会话、只读端口患者作用域解析、按启用模块收缩的工具投影、Artifacts、模型用量与反思闭环，并与 4 个可选模块 `voice`、`fhir-interop`、`lakehouse`、`agent-mirage` 解耦装配。
+后端由薄 `src/kernel/` 与 20 个自包含 `src/modules/<id>/` 组成（原平铺 `src/application/`、`src/composition/`、零订阅 `src/kernel/event-bus.ts` 与 `apps/web/src/app/` 均已退役并由 `verify-package-boundaries.ts` 禁止回流，[app.ts](../../apps/server/src/app.ts) 收敛为极薄 HTTP 与路由挂载入口，未启用模块的 `503 MODULE_DISABLED` 路由守卫统一由 `ModuleHost` 挂载）：`kernel` 提供 `SqliteUnitOfWork`、`CommandExecutor`、`FhirRepository`（含 `source_module` 应用层跨模块写守卫）、`BusinessClock`（持有无仿真外键依赖的 `scenario_epoch_state`、统一业务时钟查询 `GET /api/his/v1/workspace/clock` 与提交后 `DueScanner`）、`ClinicalRequestContextRepository`（持有共享临床请求主体表 `clinical_request_context`）、`InTransactionHookRegistry`、`OutboxDispatcher`（含缺消费方显式策略）、`InboundReliabilityService`（6 类异步入站通道的游标、心跳、缺口补拉、单条死信隔离与 30 天二进制原文清扫）、`DeploymentPolicyService`（8 项外发部署策略守卫）、`ServerCredentialStore`（独立 AES-256-GCM 凭据加密与主密钥轮换）、`ip-address-guard.ts`（共享位运算 IP／SSRF 守卫）、`ClinMeshTelemetry`（OpenTelemetry JS 埋点、Pino 关联脱敏日志与低基数 `ClinMeshMetricsRegistry`）、`PortRegistry`（经 `transformOnRegister` 统一包裹 11 类窄端口遥测）、`CAPABILITY_PORT_TOKENS`（11 个能力端口单一内核级 Token 注册表与通用 `unconnected` 默认提供方）、`table-ownership.ts`、`CLINMESH_MODULE_CATALOG`、`RuntimeAssemblyStore`（Profile v2 与世界锁校验）、`OptionalModuleLoader`（动态插件加载与 `PLUGIN_NOT_INSTALLED` 拒绝）与三阶段 `ModuleHost`。L1 核心层 `identity`（认证、4 个已落库系统主体、职工账号创建与 24h 一次性哈希激活、非对称诊间单点拉起与防重放）、`hospital-catalog`（`HospitalPackService`、`ReferenceProviderPort`、`/api/his/v1/reference-data/*` 与 `hospital_concept_mapping` 术语映射审核工作流）与 `data-governance`（数据目录／Pack 控制面、装配与部署策略控制面、服务端加密凭据接口、接入评估清单与只读端点探测）；L2 临床与扩展层 `clinical-evidence`（临床事实总账与患者级主体、外院核实、专病包注册／离线考卷门禁、本地批次摄取／认人隔离区、`external_report_receipt` 不可覆盖线性修订链与 `clinical_finding_link` 跨期病灶定锚，实现 `external-evidence-source` 内置提供方）、`cds`（临床评分、质控、离线指南、住院推荐与临床提示卡，单向依赖 `clinical-evidence` 并经端口提供考卷算分）、`diagnostics`（门诊与住院检查／检验／冠脉造影与病理，自主注册 14 类医技后台 Outbox 处理器并通过可选 `DiagnosticSimulationResolverPort` 解耦仿真真值，4 条素材预览路由仅在 `sandbox` 世界挂载）、`pharmacy`（门诊处方、住院医嘱、药事执行与自有 `pharmacy.ready` Outbox 处理器）、`billing`（门诊与住院收退款／医保源及术前耗材预留）、可选插件 `drg-cn` 与 `remote-distribution`、`outpatient`（含收费门禁解耦与 `outpatient.case.direct-intake` 直入接诊）与 `inpatient` 仅通过显式 Port、同事务钩子与共享事务协同，消除循环引用；L3 `case-simulation`（仅 `sandbox`）拥有来源中性 `GoldenCaseCompiler`、`CasePackMaterializerService`、`ScenarioService`、Persona 与模拟器；L4 `agent-runtime` 拥有 `pi-durable` 会话、只读端口患者作用域解析、按启用模块与世界模式收缩的工具投影、Artifacts、内置助手与 BYOK 统一模型用量记账（开发期反思工具与前端组件目录在生产构建彻底剥离，由 `pnpm verify:prod-artifacts` 守卫），并与 6 个 L4 可选插件 `voice`、`fhir-interop`、`collaboration-canvas`、`imaging-viewer`、`lakehouse`（含前端临床科研空间）、`agent-mirage`（仅 `sandbox`）解耦装配。
 
-模块依赖方向由 AST 静态门禁强制守卫：模块间只能导入目标模块的 `index.ts` 与 `ports.ts`；`modules/*/domain/` 禁止导入 Hono、React、SQLite/Drizzle 驱动或环境变量；SQL 扫描拒绝跨模块访问非己有表，跨模块 SQLite 外键棘轮、跨世界导入棘轮、`module.ts` `worlds` 与 `CLINMESH_MODULE_CATALOG` 一致性、同事务钩子跨层方向／同层无环规则，以及禁止核心与业务模块导入 HL7 v2／SOAP／HL7 v3／CDA／FHIR R4 转换依赖、并双向隔离 `apps/server/src/adapters/**` 参考适配器（核心／模块不得导入 `adapters/**`，`adapters/**` 亦不得导入 `modules/**` 或 `runtime.ts`）的协议边界门禁均纳入 `pnpm verify:boundaries`；全部 11 个院内集成窄端口类型与契约定义于 `@clinmesh/contracts/narrow-ports`，Token 统一注册于内核 [capability-ports.ts](../../apps/server/src/kernel/capability-ports.ts)（各实现方模块在 `ModuleHost` `link()` 仅注册自身实际实现的 `internal` 提供方，`external-clinical-write` 与 `patient-channel` 等未绑定端口由 `ModuleHost` 在 `link()` 后统一补齐契约级 `unconnected` 默认提供方，外部参考适配器经切片重载 `externalPorts` 优先注入，零跨模块兜底）；`@clinmesh/data-foundation` 零依赖 Mirage、Hono 或 React；前端 `apps/web/src/features/*` 与共享包约束见[前端架构](frontend-architecture.md)。
+模块依赖方向由 AST 静态门禁强制守卫：模块间只能导入目标模块的 `index.ts` 与 `ports.ts`；`modules/*/domain/` 禁止导入 Hono、React、SQLite/Drizzle 驱动或环境变量；SQL 扫描拒绝跨模块访问非己有表，**54 条**跨模块 SQLite 外键棘轮（`LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST`）、清零后的跨世界导入门禁（`LEGACY_WORLD_IMPORT_ALLOWLIST = 0`）、`module.ts` `worlds` 与 `CLINMESH_MODULE_CATALOG` 一致性、同事务钩子跨层方向／同层无环规则、前后端插件物理隔离门禁（核心与业务模块禁止静态导入 8 个可选插件，前端 `shell/` 与 `features/` 禁止导入 `plugins/` 及 `openseadragon`/`@open-artifact/*`）、禁止核心与业务模块导入 HL7 v2／SOAP／HL7 v3／CDA／FHIR R4 转换依赖、双向隔离 `apps/server/src/adapters/**` 参考适配器，以及禁止生产源码引用 `apps/server/benchmarks/**`、`apps/docs/**` 与 `scripts/dev/**` 均纳入 `pnpm verify:boundaries`（生产构建产物进一步由 `pnpm verify:prod-artifacts` 扫描）；全部 11 个院内集成窄端口类型与契约定义于 `@clinmesh/contracts/narrow-ports`，Token 统一注册于内核 [capability-ports.ts](../../apps/server/src/kernel/capability-ports.ts)（各实现方模块在 `ModuleHost` `link()` 仅注册自身实际实现的 `internal` 提供方，`external-clinical-write` 与 `patient-channel` 等未绑定端口由 `ModuleHost` 在 `link()` 后统一补齐契约级 `unconnected` 默认提供方，外部参考适配器经切片重载 `externalPorts` 优先注入，零跨模块兜底）；`@clinmesh/data-foundation` 零依赖 Mirage、Hono 或 React；前端 `apps/web/src/features/*`、`plugins/*` 与共享包约束见[前端架构](frontend-architecture.md)。
 
 ## 领域边界
 
 | 领域 | 主要职责 | 权威模型 | 当前状态 |
 | --- | --- | --- | --- |
-| Identity & Access（`identity`） | Web 用户、十岗位上下文、`ActorContext.actorKind` 与 3 个已落库医技系统主体（`resolveSystemActor`）、Workspace Membership、Agent Client/Grant、会话与策略 | 关系表 + Better Auth | 已实现 |
-| Data Governance & Assembly（`data-governance` / `@clinmesh/data-foundation`） | 统一 Data Catalog SQLite、Asset/Contract/Pack 契约、Local/S3/R2/HF/HTTPS 离仓分发、可选 `lakehouse`、Runtime Assembly Profile v2、11 端口能力矩阵与受管重启回退 | Catalog SQLite + 可选 DuckLake / BlobStore + `.data/runtime-assembly.json` | 已实现 |
-| Workspace & Simulation（`case-simulation`） | 来源中性 `Case Source -> Golden Case / Case Pack -> Case Run`、隔离、虚拟时钟编排（底层时钟状态由内核 `BusinessClock` 持有）、Case Truth、Persona、Investigation Snapshot、Action Trace 与 Epoch 重放 | 领域表 + 私有 Case Store | 已实现 |
-| Organization & Catalog（`hospital-catalog`） | 声明式 `Hospital Configuration Pack`（`cn-renhe-general`）、Epoch 版本冻结、科室/病区/诊室/床位/目录与 `ReferenceProviderPort` | FHIR native + 床位互斥表 + Reference/Guideline SQLite | 已实现 |
-| Patient & Visit（`outpatient` / `inpatient`） | 患者标识、门诊持久挂号、住院登记入科、转床转科、候诊与岗位工作队列 | Patient/Encounter/Task 为 FHIR native；挂号与住院聚合为 domain native | 已实现 |
-| Clinical Ordering & Execution（`outpatient` / `inpatient` / `pharmacy` / `diagnostics`） | 门诊诊断/检查/处方、住院诊断/长期与临时医嘱/护士校对与给药、手术计划与同台 PCI 耗材核实 | FHIR native + Task + domain native 聚合 | 已实现 |
-| Clinical Results & EMR（`diagnostics` / `outpatient` / `inpatient`） | 生命体征、标本、检验/功能检查/放射/病理报告、已阅与更正；病历草稿、签署修订与住院病案归档 | 正式临床资源与签署件为 FHIR native；草稿与病案归档快照为 domain native | 已实现 |
-| Charging, Payment, Insurance & DRG（`billing` / 可选 `drg-cn`） | Account/ChargeItem、合并与分次收款、原款退款、财务更正、患者合成医保待遇、CHS-DRG 预分组与医保办模拟核定 | Account/ChargeItem 为 FHIR native；收退款、医保待遇与 DRG 为 domain native | 已实现（合成模拟） |
-| Clinical Decision Support（`cds`） | 确定性临床风险算子、医嘱组套预筛、双层事中质控与离线指南全文检索 | 纯函数 + 只读端口 + Guideline SQLite | 已实现 |
+| Identity & Access（`identity`） | Web 用户、十岗位上下文、职工账号发放与 24h 一次性哈希激活、`ActorContext.actorKind` 与 4 个已落库系统主体（`actor-system-background` 与三医技系统主体）、Workspace Membership、Agent Client/Grant、非对称诊间单点拉起与防重放 | 关系表 + Better Auth + `launch_ticket_jti` | 已实现 |
+| Data Governance & Assembly（`data-governance` / `@clinmesh/data-foundation` / 可选 `remote-distribution`、`lakehouse`） | 统一 Data Catalog SQLite、Asset/Contract/Pack 契约、可选插件离仓分发与湖仓、Runtime Assembly Profile v2、11 端口＋8 插件＋8 部署策略＋拉起签名能力矩阵、服务端加密凭据存储、接入评估清单与白名单只读探测及受管重启回退 | Catalog SQLite + 可选 DuckLake / BlobStore + `.data/runtime-assembly.json` + `.data/server-credentials.enc.json` + `.data/integration-assessment.json` | 已实现 |
+| Workspace & Simulation（`case-simulation`，仅 `sandbox`） | 来源中性 `Case Source -> Golden Case / Case Pack -> Case Run`、隔离、虚拟时钟编排（底层时钟状态由内核 `BusinessClock` 持有）、Case Truth、Persona、Investigation Snapshot、Action Trace 与 Epoch 重放 | 领域表 + 私有 Case Store | 已实现 |
+| Organization & Catalog（`hospital-catalog`） | 声明式 `Hospital Configuration Pack`（`cn-renhe-general`）、Epoch 版本冻结、科室/病区/诊室/床位/目录、`ReferenceProviderPort` 与 `hospital_concept_mapping` 术语映射审核工作流 | FHIR native + 床位互斥表 + 术语映射表 + Reference/Guideline SQLite | 已实现 |
+| Clinical Evidence & Disease Packs（`clinical-evidence`） | 临床事实总账（含患者级主体）、外院核实、专病包注册／离线考卷门禁、本地批次摄取与跨系统认人隔离区、`external_report_receipt` 不可覆盖线性修订链与 `clinical_finding_link` 跨期病灶定锚 | 领域权威表 + FHIR R5（`DiagnosticReport` / `Observation` / `DocumentReference`） | 已实现 |
+| Patient & Visit（`outpatient` / `inpatient`） | 患者标识、门诊持久挂号与免挂号费直入接诊（`outpatient.case.direct-intake`）、住院登记入科、转床转科、候诊与岗位工作队列 | Patient/Encounter/Task 为 FHIR native；挂号与住院聚合为 domain native | 已实现 |
+| Clinical Ordering & Execution（`outpatient` / `inpatient` / `pharmacy` / `diagnostics`） | 门诊诊断/检查/处方、住院诊断/长期与临时医嘱/护士校对与给药、手术计划与同台 PCI 耗材核实（含收费门禁策略解耦与术前耗材中性路由） | FHIR native + Task + domain native 聚合 | 已实现 |
+| Clinical Results & EMR（`diagnostics` / `outpatient` / `inpatient`） | 生命体征、标本、检验/功能检查/放射/病理报告（自有后台处理器）、已阅与更正；病历草稿、签署修订与住院病案归档 | 正式临床资源与签署件为 FHIR native；草稿与病案归档快照为 domain native | 已实现 |
+| Charging, Payment, Insurance & DRG（`billing` / 可选插件 `drg-cn`） | Account/ChargeItem、合并与分次收款、原款退款、财务更正、患者合成医保待遇、CHS-DRG 预分组与医保办模拟核定 | Account/ChargeItem 为 FHIR native；收退款、医保待遇与 DRG 为 domain native | 已实现（合成模拟） |
+| Clinical Decision Support（`cds`） | 确定性临床风险算子、医嘱组套预筛、双层事中质控、临床提示卡与离线指南全文检索（单向依赖 `clinical-evidence`） | 纯函数 + 只读端口 + 提示卡表 + Guideline SQLite | 已实现 |
 | Inventory（`pharmacy`） | 门诊与住院发药批次扣减及不可变库存移动（不含调拨、盘点与追溯码） | domain native + InventoryItem 投影 | 最小子集已实现 |
-| Integration, Audit, Agent, Voice & Mirage（`agent-runtime` / 可选 `voice` / `fhir-interop` / `agent-mirage`） | LIS/放射/病理/支付模拟与持久 outbox；`audit_log`/AuditEvent/Provenance；内置 `pi-durable` 助手与 UI 桥接、可选百炼语音代理、可选 FHIR 只读面、可选 Mirage VFS/虚拟 CLI、CLI 与运行时 Skills | domain native + FHIR 投影 + 应用层 adapter | 已实现 |
+| Integration, Observability, Agent & Optional Plugins（`kernel` / `agent-runtime` / 可选 `voice` / `fhir-interop` / `collaboration-canvas` / `imaging-viewer` / `agent-mirage`） | 11 窄端口契约与内核入站可靠性管线、OpenTelemetry 埋点与独立 `/metrics` 监听、持久 outbox；`audit_log`/AuditEvent/Provenance；内置 `pi-durable` 助手与 UI 桥接、可选百炼语音代理、按切片裁剪的 FHIR 只读面、可选协作画布与阅片器插件、可选 Mirage VFS/虚拟 CLI、CLI 与运行时 Skills | domain native + FHIR 投影 + 应用层 adapter + 独立非权威入站表 | 已实现 |
 
 <a id="15-首期实现状态"></a>
 
@@ -180,16 +185,16 @@ operational SQLite 启用 `foreign_keys = ON`、`journal_mode = WAL` 和 `busy_t
 
 ### 运行、端口与协议
 
-- Node.js Hono 进程统一监听 `51868`，Web 开发热更新使用 `51888`，以单实例进程及本地 SQLite 文件运行。
-- Better Auth 禁止公开注册，启动时幂等 seed 十个合成演示账户（挂号员、分诊护士、门诊医生、收费员、药师、住院医生、病区护士、病案人员、医保办、管理员）；人类请求实时重验 Membership、Practitioner Role 与活动 Workspace/Epoch，Agent CLI 请求实时重验短期单岗位 Capability Grant（原始 token 不落库）。
-- `/fhir/R5/metadata` 仅声明已实现的 R5 `5.0.0` `read`、`vread`、`history-instance` 和白名单 `search-type`；当前资源、SearchParameter 与负面保证见 [FHIR 与 Command 合同](fhir-and-commands.md#52-只声明真实能力)。
-- `clinmesh` CLI 从 `hisOperationCatalog` 生成全部业务命令和五个只读 FHIR 操作，支持离线目录发现、schema 检视、human profile、Agent Grant 和 Command receipt 恢复；`apps/cli/skills/` 下的九个 `clinmesh-*` 运行时 Skills 与真实 Catalog 保持漂移受测。
+- Node.js Hono 主业务进程默认监听 `51868`，Web 开发热更新使用 `51888`，独立 Prometheus `/metrics` 监听器默认绑定本机回环 `127.0.0.1:9464`（主端口请求 `/metrics*` 返回 `404`），以单实例进程及本地 SQLite 文件运行。
+- Better Auth 禁止公开注册：`sandbox` 模式启动时凭 `CLINMESH_DEMO_PASSWORD` 幂等 seed 十个合成演示账户；`live` 模式禁止 `CLINMESH_DEMO_PASSWORD` 与任何演示种子，须先经 `pnpm --filter @clinmesh/server live:init` 原子建库并创建首位管理员，再由管理员创建职工账号下发 24 小时一次性激活码或通过非对称签名的诊间拉起（`POST /api/his/v1/launch/context-exchange`）接入；人类请求实时重验 Membership、Practitioner Role 与活动 Workspace/Epoch，Agent CLI 请求实时重验短期单岗位 Capability Grant（原始 token 不落库）。
+- 启用 `fhir-interop` 时 `/fhir/R5/metadata` 仅声明当前装配切片实际开放的 R5 `5.0.0` 资源（`full-hospital` 27 类、P-01 10 类、P-02 6 类、P-03 不含门诊 6 类／含门诊 12 类，`Composition` 仅暴露已签署版本，`specialist-lite` 隐藏内部 `Task`/`Account`）、`read`/`vread`/`history-instance` 和白名单 `search-type`；关闭 `fhir-interop` 时统一返回 `503 MODULE_DISABLED`；详见 [FHIR 与 Command 合同](fhir-and-commands.md#52-只声明真实能力)。
+- `clinmesh` CLI 从 `hisOperationCatalog` 生成全部业务命令（覆盖 `query` / `draft` / `preview` / `propose` / `command`）和五个只读 FHIR 操作，按当前世界与启用模块同步收缩操作面，支持离线目录发现、schema 检视、human profile、Agent Grant、本地三步预检和 Command receipt 恢复；`apps/cli/skills/` 下的九个 `clinmesh-*` 运行时 Skills 与真实 Catalog 保持漂移受测。
 
 ### 业务与前端覆盖
 
 - **门诊闭环**：管理员准备固定 PCI 或心肾专病 `Authored Case Pack` 后，经挂号、分诊、文字／语音自由问诊、12 字段首版病历正式电子签名与主诊断确认前置开单门禁、独立检验／无像素心电心超／胸片与胸部 CT／乳腺切片病理会诊开立与预付费放行、报告已阅与更正、本院药房或外延处方（及无需用药结论／未调剂撤回）、签后病历线性修订、七项门禁完诊、合并或分次收退款与品规级合成医保待遇，最终在药房发药及取消检查退款责任结清后完成 Scenario Run。
 - **住院闭环**：支持门诊住院证转收与直接入院、护士接诊分床与转床互换、住院主次诊断与入院病情、长临／PRN 医嘱与集中校对停嘱、按采血管合管送检、住院药房集中发药与护士实测给药／宣教、连续阅片已阅、三方转科、六要素手术通知单与结构化知情同意、同台冠脉造影转 PCI、台内基数用药与术中专科护理联动、耗材预留与净差额核实、出院医嘱与出区召回、首次冻结结算与医保待遇、清床、病案首页提交审核归档、CHS-DRG 3.0 条件分组推演、医保办模拟核定及结算／归档后关联财务与医保更正。
-- **Web 多空间工作台、数据治理设置与内置临床助手**：十岗位工作台收敛为共享 `shell/` 与 11 个按域对齐的 `features/*`，共用 `@ui-sdk/react` 原语与响应式卡片架构、左侧多空间 `AppRail`（临床工作台、全屏聊天、个人智能体、临床科研、设置中心）、全局 `Ctrl+K` 命令面板、6 套内置外观主题与零 JS 本地主题包；设置中心提供 `modulesAndPacks`（模块拓扑开关、受管安全重启与回滚告警、数据包热切换）与 `artifactRemotes`（Local/S3/R2/HF/HTTPS 远端推送拉取与可见性守卫），并内置右侧 `pi-durable` 临床助手、Agent Presence 视觉特效、阿里云百炼实时语音交互及可选 `@clinmesh/agent-mirage` 只读 VFS 探索。
+- **Web 多空间工作台、模块插件、部署策略与内置临床助手**：十岗位工作台收敛为共享 `shell/`、11 个按域对齐的 `features/*` 与 4 个按需懒加载可删 `plugins/*`（`collaboration-canvas`、`remote-distribution`、`imaging-viewer`、`lakehouse`），共用 `@ui-sdk/react` 原语与响应式卡片架构、左侧多空间 `AppRail`（临床工作台、全屏聊天、个人智能体、随 `lakehouse` 插件显隐的临床科研、设置中心；已移除无后端的“通知”占位按钮，生产构建彻底剥离组件目录与工具调用反思）、全局 `Ctrl+K` 命令面板、6 套内置外观主题与零 JS 本地主题包；设置中心提供 `modulesAndPacks`（20 模块拓扑开关、8 项部署策略高危审计设置、只读能力矩阵、受管安全重启与回滚告警、数据包热切换）、职工账号与一次性激活码管理（`/activate#code=...`）、服务端加密模型／语音凭据设置（浏览器零密钥存储），以及启用 `remote-distribution` 插件后的 `artifactRemotes`；内置右侧 `pi-durable` 临床助手（工具与能力按启用模块与世界模式实时收缩，调用与 BYOK 统一计入模型用量账本）、Agent Presence 视觉特效、阿里云百炼实时语音交互（受 `cloud-and-browser-voice` 策略约束）及可选 `@clinmesh/agent-mirage` 只读 VFS 探索。
 
 ## 跨领域架构保证与风险缓解
 

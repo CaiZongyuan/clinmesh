@@ -12,7 +12,7 @@ Status: implemented
 
 ## Decision
 
-衔接[Runtime Assembly Profile v2、workspace.world_mode 启动前世界校验与能力矩阵](2026-12-08-runtime-assembly-profile-v2-and-world-mode-lock.md)，在初始化工具、身份模块、数据治理、前端设置/激活页与管理员 CLI Skill 中落地四项机制：
+衔接[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)、[Runtime Assembly Profile v2、workspace.world_mode 启动前世界校验与能力矩阵](2026-12-08-runtime-assembly-profile-v2-and-world-mode-lock.md)与[预设启动矩阵、FHIR 按切片裁剪与放开真实世界启动](2026-12-09-preset-boot-matrix-fhir-slice-pruning-and-live-boot.md)，落实[可组合纵向模块运行切片与三层开源边界](../../proposed/architecture/2026-12-06-composable-vertical-slices-and-three-tier-oss-boundary.md)及[live 单节点运行基线](../../proposed/architecture/2026-12-06-live-single-node-operations-and-on-prem-ai.md)中的真实世界初始化与世界隔离边界，在初始化工具、身份模块、数据治理、前端设置/激活页与管理员 CLI Skill 中落地四项机制：
 
 1. **真实世界空库初始化与启动守卫**：
    - 新增 [live-init.ts](../../../../apps/server/src/live-init.ts) 与 [live-init-cli.ts](../../../../apps/server/src/live-init-cli.ts)，强制要求持久化空库、在写库前校验口令与完成 scrypt 哈希、拒绝一切密码 CLI 参数与环境变量（仅接受隐显 TTY 或 stdin 输入），支持可重复 `--department <id:name>` 与 `--ward <id:name:deptId>` 参数，并在 `BEGIN IMMEDIATE` 事务内复核空库后原子落库工作区、常驻 Epoch、`wall` 时钟、系统主体、机构/病区（归属 `hospital-catalog` 模块）与管理员人员/岗位（归属 `identity` 模块）。

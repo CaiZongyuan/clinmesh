@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-衔接[8 项部署策略与服务端加密凭据存储](2026-12-08-deployment-policy-and-encrypted-credentials.md)与[Propose 模式与院内术语映射治理](2026-12-08-propose-mode-and-hospital-concept-mapping-workflow.md)：
+衔接[8 项部署策略与服务端加密凭据存储](2026-12-08-deployment-policy-and-encrypted-credentials.md)、[11 类窄端口契约与协议边界门禁](2026-12-08-eleven-narrow-ports-contracts-and-protocol-boundary-gate.md)与[Propose 模式与院内术语映射治理](2026-12-08-propose-mode-and-hospital-concept-mapping-workflow.md)，落实[院内集成协议边界、诊间拉起票据与入站数据流可靠性契约](../../proposed/architecture/2026-12-06-hospital-integration-protocol-boundary-and-inbound-reliability.md)中的试点接入评估边界：
 
 1. **L0 共享位运算 IP／SSRF 守卫**：提取 [ip-address-guard.ts](../../../../apps/server/src/kernel/ip-address-guard.ts) 供 [deployment-policy.ts](../../../../apps/server/src/kernel/deployment-policy.ts)、[byok-ssrf-guard.ts](../../../../apps/server/src/infrastructure/agents/byok-ssrf-guard.ts) 与 [integration-endpoint-prober.ts](../../../../apps/server/src/modules/data-governance/infra/integration-endpoint-prober.ts) 共用，按位拦截 IPv4/IPv6 禁段及全部内嵌 IPv4 映射形式（`::ffff:0:0/96`、`64:ff9b::/96`、`2002::/16` 等），并严格以 `isIP === 6` 位运算判定 `fc00::/7` 消除域名误判。
 2. **清单契约与 `propose` / `confirm` 分层**：[integration-assessment.ts](../../../../packages/contracts/src/integration-assessment.ts) 强制覆盖全部 11 类端口，以原子文件替换持久化于 `integration-assessment.json` 并校验 `workspaceId`；`read`/`propose`/`probe` 与纯人类限定 `confirm`（列入 `HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS`）全链路留审计与幂等回执。

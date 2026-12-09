@@ -4,6 +4,8 @@ Status: implemented
 
 ## Problem
 
+> 注：本记录关于 Open Artifact 静态驻留在 `agent-runtime` 与前后端常驻 `dependencies`、以及设置路由路径的表述，已由[可选插件迁出（协作画布／远端分发／影像阅片器）、临床科研并入湖仓、可删性与预设默认状态统一](2026-12-08-optional-plugins-extraction-and-preset-defaults.md)与[8 项部署策略、服务端加密凭据存储与能力矩阵扩展](2026-12-08-deployment-policy-and-encrypted-credentials.md)部分更新：协作画布已迁出为独立可删的 L4 可选插件 `collaboration-canvas`（服务端 `@open-artifact/*` 转为 `optionalDependencies` 按需加载，禁用路由前缀 `/api/open-artifact` 返回 `503 MODULE_DISABLED`，未安装时启用返回 `PLUGIN_NOT_INSTALLED`，设置主入口为 `/settings/developer/canvas`，启用与写库／导出受 `deploymentPolicy` 的 `plugin-write-business-db` 与 `local-file-export` 守卫）。本记录确立的默认关闭、路径监禁文件工具、双向评论唤醒、`embedOrigins` 白名单与严禁写入真实患者隐私边界继续有效。
+
 ClinMesh 已内置面向临床只读展示的轻量 Generative UI（`show_widget`）与单文件 SQLite Artifacts（`html` / `svg` / `markdown` / `code`），可满足门诊与个人分析的基础图表和文档需求。但用户在个人智能体空间（`/agents`）与全屏聊天空间（`/chat`）中，还希望直接由助手创建、在界面中就地编辑、批注回传并导出多格式文件（PPTX、XLSX、Word、PDF、PNG、MP4）的富编辑器产物（Slides、Sheets、Docs、Data、Whiteboard、Design、Design System、Motion、Page）。
 
 若在 ClinMesh 仓内从零重写 9 套富编辑器与多格式导出引擎维护成本极高；而若无条件强制拉起外部守护进程，又会破坏门诊／住院工作台的极速启动与临床只读安全边界。

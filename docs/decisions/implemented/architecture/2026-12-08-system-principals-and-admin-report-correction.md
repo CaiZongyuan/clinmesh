@@ -37,6 +37,6 @@ Status: implemented
 
 ## Consequences
 
-- 任一工作区在新建、旧库升级或备份恢复后均确定存在检验、放射、病理三个 `kind = 'system'` 的 `workspace_actor` 行；停用任一医技系统主体即可确定性阻断对应后台回报，且不影响其他主体的正常执行。
+- 任一工作区在新建、旧库升级或备份恢复后均确定存在检验、放射、病理与后台四个 `kind = 'system'` 的 `workspace_actor` 行（`actor-system-background` 及内核入站可靠性管线系统主体白名单由[内核入站可靠性管线、死信二进制保留清扫与后台系统主体](2026-12-08-kernel-inbound-reliability-and-background-principal.md)补齐，门诊外部同步直入接诊与外部报告入账的系统主体白名单分别由[门诊收费门禁策略与直入接诊](2026-12-08-outpatient-payment-gate-policy-and-direct-intake.md)和[外部报告线性修订链与跨期病灶定锚](2026-12-08-external-report-ingestion-and-finding-link.md)接入）；停用任一系统主体即可确定性阻断对应后台操作，且不影响其他主体的正常执行。
 - 后台医技自动回报的 `audit_log`、`AuditEvent`、`command_receipt` 与 `Provenance` 统一归属对应系统主体与系统角色；管理员发起的检验、放射、病理报告更正统一归属管理员本人与 `administrator` 角色，且管理员可经统一回执接口查询自己的更正回执。
 - 服务端严格解析持久化 `ActorContext` JSON 的所有仓储与恢复任务均需在各自 schema 中保留可选 `actorKind` 字段，以避免带有 `actorKind` 的运行时上下文被严格 schema 拒绝；`human`、`agent` 与 `system` 三类主体的运行期世界与身份门禁由[服务端网关读取真实 workspace.world_mode、上下文世界字段扩展与 CLI 本地拦截](2026-12-08-gateway-and-cli-world-mode-enforcement.md)统一按 `workspace.world_mode` 与 CLI 本地三步预检执行。

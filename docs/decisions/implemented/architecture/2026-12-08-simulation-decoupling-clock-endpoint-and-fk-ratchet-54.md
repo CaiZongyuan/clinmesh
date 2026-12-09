@@ -13,7 +13,7 @@ Status: implemented
 
 ## Decision
 
-承接并部分更新[模块目录单一真相源、幽灵依赖清理与跨模块／跨世界棘轮门禁](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)、[内核 Business Clock、`scenario_epoch_state` 归属迁入与到期扫描器协议](2026-12-08-kernel-business-clock-and-due-scanner.md)与[全量 17 模块自装配、组合层与零订阅事件总线退役、切片重载与操作面收缩](2026-12-08-full-module-self-assembly-and-slice-runtime.md)中的跨模块外键基线（57 → 54）与 Outbox 处理器归属，完成仿真解耦：
+承接并部分更新[模块目录单一真相源、幽灵依赖清理与跨模块／跨世界棘轮门禁](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)、[内核 Business Clock、`scenario_epoch_state` 归属迁入与到期扫描器协议](2026-12-08-kernel-business-clock-and-due-scanner.md)与[全量模块自装配与切片重载](2026-12-08-full-module-self-assembly-and-slice-runtime.md)中的跨模块外键基线（57 → 54）与 Outbox 处理器归属，并落实[可组合纵向模块运行切片与三层开源边界](../../proposed/architecture/2026-12-06-composable-vertical-slices-and-three-tier-oss-boundary.md)中的 54 条外键棘轮、`scenario_epoch_state` 去外键与 `clinical_request_context` 迁入内核条款，完成仿真解耦：
 
 1. **医技与药房后台处理器归位**：
    - [diagnostics-outbox-handlers.ts](../../../../apps/server/src/modules/diagnostics/application/diagnostics-outbox-handlers.ts) 由 [diagnostics/module.ts](../../../../apps/server/src/modules/diagnostics/module.ts) 在 `link()` 阶段以 `ownerModuleId: 'diagnostics'` 自主注册全部 14 类医技后台处理器（`inpatient.angiography.report`、`lis.process-order` 及检验／功能检查／放射／病理的 `accept`／`start`／`report`）；[pharmacy/module.ts](../../../../apps/server/src/modules/pharmacy/module.ts) 自主注册 `pharmacy.ready`（`ownerModuleId: 'pharmacy'`）；删除原 `case-simulation/application/simulation-outbox-handlers.ts`，`case-simulation` 的 `outboxHandlerCount` 归零。

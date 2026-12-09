@@ -12,7 +12,7 @@ Status: implemented
 
 ## Decision
 
-衔接[智能体写入身份门禁与四步网关](2026-12-07-agent-write-identity-gate-and-four-step-gateway.md)，在契约、持久化层、业务服务、内置助手黑名单与管理员 CLI Skill 中同步落地四项机制：
+衔接[智能体写入身份门禁与四步网关](2026-12-07-agent-write-identity-gate-and-four-step-gateway.md)及[服务端网关读取真实 workspace.world_mode 与 CLI 本地拦截](2026-12-08-gateway-and-cli-world-mode-enforcement.md)，落实[可组合纵向模块运行切片与三层开源边界](../../proposed/architecture/2026-12-06-composable-vertical-slices-and-three-tier-oss-boundary.md)中的 `propose` 操作模式，在契约、持久化层、业务服务、内置助手黑名单与管理员 CLI Skill 中同步落地四项机制：
 
 1. **新增 `mode: 'propose'` 操作模式**：
    - 在 [his-operations.ts](../../../../packages/contracts/src/his-operations.ts) 为操作目录新增 `propose` 模式，统一约束为 `risk: 'write'`、`identities: ['agent', 'human']`、`worlds: ['sandbox', 'live']`、`idempotency: 'required'`，走 `CommandExecutor` 留存幂等回执与审计，仅写入待审态记录而不改动任何已生效临床状态；在 `sandbox` 与 `live` 双世界下 `assist` Agent Grant 均可直接调用，且禁止在只读 `codemode` 中编排。

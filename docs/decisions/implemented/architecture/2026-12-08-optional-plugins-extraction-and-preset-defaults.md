@@ -13,7 +13,7 @@ Status: implemented
 
 ## Decision
 
-承接[模块目录单一真相源、幽灵依赖清理与跨模块／跨世界棘轮门禁](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)与[全量 17 模块自装配、组合层与零订阅事件总线退役、切片重载与操作面收缩](2026-12-08-full-module-self-assembly-and-slice-runtime.md)，将目录扩展至 20 个规范模块（3 `core` + 9 `domain` + 8 `optional`），并落地前后端可独立删除的插件加载与统一预设默认集：
+部分取代[模块化单体垂直边界、单库表所有权与双轨包加载装配架构](2026-12-01-modular-monolith-boundaries-and-package-loading.md)中关于 16 模块基线与 5 个可选模块的表述，部分更新[可选 Open Artifact Harness 集成](2026-11-30-open-artifact-harness-integration.md)（协作画布迁出为可删插件）与[统一数据底座与黄金病例治理决策](2026-12-01-data-foundation-and-golden-case-governance.md)（远端分发迁出为插件、临床科研并入湖仓），承接[模块目录单一真相源与双棘轮门禁](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)、[全量模块自装配与切片重载](2026-12-08-full-module-self-assembly-and-slice-runtime.md)与[8 项部署策略与服务端加密凭据存储](2026-12-08-deployment-policy-and-encrypted-credentials.md)，并落实[可组合纵向模块运行切片与三层开源边界](../../proposed/architecture/2026-12-06-composable-vertical-slices-and-three-tier-oss-boundary.md)中的 8 插件边界与预设默认状态部分，将目录扩展至 20 个规范模块（3 `core` + 9 `domain` + 8 `optional`），落地前后端可独立删除的插件加载与统一预设默认集：
 
 1. **注册 3 个新 `optional` 插件并归口临床科研至 `lakehouse`**：
    - `collaboration-canvas`（L4，`worlds: ['sandbox', 'live']`，`disabledRoutePrefixes: ['/api/open-artifact']`）：从 `agent-runtime` 迁出 Open Artifact 服务、路径监禁工具、`/api/open-artifact/*` 路由与 `@open-artifact/*` 懒加载依赖；通过 `AGENT_RUNTIME_PORT` 的 `attachCollaborationCanvasBridge` 在 `link()` 阶段挂载工具与路由，禁用时返回 `503 MODULE_DISABLED` 并同步隐藏个人智能体画布页签与设置入口。

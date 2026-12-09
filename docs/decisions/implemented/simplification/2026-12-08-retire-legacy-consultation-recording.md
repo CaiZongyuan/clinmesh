@@ -8,6 +8,8 @@ Status: implemented
 
 ## Decision
 
+落实[可组合纵向模块运行切片与三层开源边界](../../proposed/architecture/2026-12-06-composable-vertical-slices-and-three-tier-oss-boundary.md)中回收 9 张旧录音表的清退条款：
+
 1. **新增删除迁移并冻结历史迁移**：新增 [`0136_drop-legacy-audio-tables.sql`](../../../../apps/server/drizzle/0136_drop-legacy-audio-tables.sql)，按外键逆拓扑序 `DROP TABLE IF EXISTS` 删除 `consultation_history_addition_batch`、`consultation_recording_verification`、`consultation_recording_candidate_failure`、`consultation_recording_job`、`consultation_history_addition`、`consultation_recording_batch`、`consultation_recording_source`、`consultation_recording` 与 `clinical_document_agent_content`。现行 schema 中 `consultation_turn` 仅指向 `consultation` 且全库无外部表引用此 9 表，无需重建任何表；历史迁移 `0054..0066`、`incremental-recording-migration.ts` 与 `payment-cutover.ts` 保持冻结。
 2. **收窄表归属与三路径哈希验证**：从 [`table-ownership.ts`](../../../../apps/server/src/kernel/table-ownership.ts) 移除 9 表归属（`outpatient` 表数 `36 → 27`）并补入 `retiredCapturedTables`；在全新建库、含 9 表完整外键链数据的 pre-0136 旧库升级与备份恢复三条路径上验证 9 表及显式索引清除、`consultation_turn` 完整保留且 `canonicalStateHash` 确定一致。
 3. **清理跨端残留并保留活跃能力**：从 [`packages/contracts/src/his.ts`](../../../../packages/contracts/src/his.ts) 移除 `consultationRecording*` 等废弃 schema 并直接定义 12 字段 `clinicalDocumentFieldSchema`；同步清理操作摘要、前端死分支与 25 条未使用文案、孤立 E2E／测试夹具、医技服务 `publishedReportText`、`@clinmesh/core/document-text` 孤立锚点函数及 `clinmesh-doctor` Skill 文本。保留现行实时语音（`voice`）、文书 `preview-sign`／`sign`／`cancel-sign` 与 `model-usage.ts` 历史账本枚举兼容。
