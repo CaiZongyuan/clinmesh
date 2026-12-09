@@ -224,7 +224,7 @@ describe('clinical-fact-ledger contracts', () => {
         catalogItemKind: 'laboratory',
         id: 'fh-workup-tsh',
         isDraftOnly: true,
-        itemCodes: ['1201004A'],
+        itemCodes: ['1200604A'],
         labelZh: '促甲状腺激素测定',
         reviewedService: {
           id: 'lab-tsh',

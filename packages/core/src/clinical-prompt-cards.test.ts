@@ -1799,7 +1799,7 @@ describe('ClinicalPromptCard core engine', () => {
         escalationGuidanceZh: '完善 TSH 及基因检测',
         id: 'fh-recognition',
         suggestedWorkupItems: [
-          { id: 'workup-tsh', itemCodes: ['1201004A'], labelZh: '促甲状腺激素测定' },
+          { id: 'workup-tsh', itemCodes: ['1200604A'], labelZh: '促甲状腺激素测定' },
           { id: 'workup-gene', itemCodes: ['LDLR-APOB-PCSK9-panel'], labelZh: 'FH 致病基因检测' },
         ],
         summaryZh: '发现高 LDL-C 线索',
@@ -1830,7 +1830,7 @@ describe('ClinicalPromptCard core engine', () => {
       asOf: '2026-08-24T10:00:00Z',
       evaluatedPacks: [{ effective: recEffective, entry: recEntry, vocabulary: PUBLIC_CONCEPT_VOCABULARY }],
       ledger: makeLedger([diagFact]),
-      resolveCatalogItemForCodes: codes => codes.includes('1201004A')
+      resolveCatalogItemForCodes: codes => codes.includes('1200604A')
         ? {
             allowedIndicationCodes: ['screening'],
             catalogItemId: 'lab-tsh',

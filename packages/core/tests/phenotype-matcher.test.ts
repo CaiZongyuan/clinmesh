@@ -191,6 +191,8 @@ describe('matchPhenotypeCandidates deterministic cross-time phenotype matcher', 
     // Non-blocking prompt cards pass filterPromptCardsBeforeDisplay cleanly
     expect(result.promptCards).toHaveLength(1)
     const card = result.promptCards[0]!
+    const workupCodes = card.suggestions.flatMap(suggestion => suggestion.itemCodes ?? [])
+    expect(workupCodes).toContain('1200604A')
     expect(card.category).toBe('phenotype-candidate')
     expect(card.blockingTier).toBe('none')
     expect(card.deliveryMode).toBe('display')

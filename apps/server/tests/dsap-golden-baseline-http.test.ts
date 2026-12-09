@@ -35,6 +35,7 @@ describe('DSAP Frozen Pre-Migration Golden Baseline HTTP Verification', () => {
           status: 'generation-failed',
         },
         singleLabTsh: {
+          catalogCode: '1200604A',
           generationError: { code: 'INVESTIGATION_UNSUPPORTED', message: '本病例未预置该检查' },
           status: 'generation-failed',
         },

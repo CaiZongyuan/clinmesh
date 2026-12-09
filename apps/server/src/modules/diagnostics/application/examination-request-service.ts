@@ -54,6 +54,7 @@ export { examinationRequestPolicy, examinationServiceBaseline }
 export type { ExaminationResult }
 
 type ExaminationExamCode = ExaminationServiceSnapshot['examCode']
+const outpatientReadyExamCodes = new Set(examinationServiceBaseline.map(service => service.examCode))
 
 const examinationServiceCodeSystem = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/examination-service'
 const freeTextIndicationCode = 'free-text'
@@ -153,7 +154,7 @@ export class ExaminationRequestService {
           outpatientBillingJson: JSON.stringify(service.outpatientBilling),
           insuranceCoverageJson: JSON.stringify(service.insuranceCoverage),
           topLevelInsuranceCoverageJson: JSON.stringify(service.insuranceCoverage),
-          inpatientInvestigationBillingJson: JSON.stringify({
+          inpatientInvestigationBillingJson: service.examCode === 'thyroid-neck-ultrasound' ? undefined : JSON.stringify({
             id: `charge-definition-inpatient-${service.id}`,
             version: 1,
             effectiveOn: '2026-08-24',
@@ -172,7 +173,7 @@ export class ExaminationRequestService {
   /** 医生可开立的功能检查服务；是否开展由医院启用状态与服务就绪共同决定，不参考病例病情。 */
   serviceCatalog(
     context: ActorContext,
-    readyExamCodes: ReadonlySet<ExaminationExamCode> = new Set(['ecg-12-lead', 'tte']),
+    readyExamCodes: ReadonlySet<ExaminationExamCode> = outpatientReadyExamCodes,
   ) {
     this.#assertRole(context, ['outpatient-doctor', 'inpatient-doctor', 'ward-nurse'])
     const services = this.#catalog
@@ -350,8 +351,6 @@ export class ExaminationRequestService {
     expectedDraftVersion: number
     expectedVersions: Record<string, string>
     idempotencyKey: string
-    /** 当前至少有一套已发布且已安装服务的检查；本院未开展的服务不能开立。 */
-    readyExamCodes: ReadonlySet<ExaminationExamCode>
   }) {
     return this.#commands.execute(
       {
@@ -371,7 +370,7 @@ export class ExaminationRequestService {
           this.#host.assertCaseResponsibility(input.context, outpatientCase.case_id)
         },
       },
-      transaction => this.applyIssue(transaction, input),
+      transaction => this.applyIssue(transaction, { ...input, readyExamCodes: outpatientReadyExamCodes }),
     )
   }
 

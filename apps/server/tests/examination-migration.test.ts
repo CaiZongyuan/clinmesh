@@ -9,6 +9,7 @@ it('功能检查重建迁移保留旧费用、精确预览和收费归属并允�
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-examination-migration-'))
   const database = openClinMeshDatabase({ databasePath: join(directory, 'hospital.sqlite'), busyTimeoutMs: 5000 })
   const migration = '0113_functional-examination.sql'
+  const thyroidMigration = '0147_thyroid-neck-examination.sql'
   try {
     const migrations = join(directory, 'migrations')
     await mkdir(migrations)
@@ -60,13 +61,42 @@ it('功能检查重建迁移保留旧费用、精确预览和收费归属并允�
       .run(scope.workspaceId, scope.epoch, now)
     const charges = database.driver.prepare('SELECT * FROM charge_record').all(),
       previews = database.driver.prepare('SELECT * FROM payment_preview').all()
-    expect(applyMigrations(database).applied).toEqual([migration, '0114_outpatient-follow-up-source.sql', '0115_clinical-risk-vitals.sql', '0116_guideline-topic-advice.sql', '0117_clinical-quality-override.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql', '0120_surgery-notice-and-consent.sql', '0121_surgery-medications-and-nursing.sql', '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql', '0133_agent-grant-purpose.sql', '0134_diagnostic-system-actors.sql', '0135_workspace-world-mode.sql', '0136_drop-legacy-audio-tables.sql', '0137_drop-scenario-epoch-state-definition-fk.sql', '0138_fhir-resource-source-module.sql', '0139_hospital-concept-mapping.sql', '0140_outpatient-intake-and-payment-policies.sql', '0141_inbound-reliability-and-system-background.sql', '0142_external-report-receipt-and-finding-link.sql', '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql'])
+    await Promise.all((await readdir('drizzle'))
+      .filter(file => file.endsWith('.sql') && file >= migration && file < thyroidMigration)
+      .map(file => copyFile(join('drizzle', file), join(migrations, file))))
+    expect(applyMigrations(database, migrations).applied).toEqual([migration, '0114_outpatient-follow-up-source.sql', '0115_clinical-risk-vitals.sql', '0116_guideline-topic-advice.sql', '0117_clinical-quality-override.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql', '0120_surgery-notice-and-consent.sql', '0121_surgery-medications-and-nursing.sql', '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql', '0133_agent-grant-purpose.sql', '0134_diagnostic-system-actors.sql', '0135_workspace-world-mode.sql', '0136_drop-legacy-audio-tables.sql', '0137_drop-scenario-epoch-state-definition-fk.sql', '0138_fhir-resource-source-module.sql', '0139_hospital-concept-mapping.sql', '0140_outpatient-intake-and-payment-policies.sql', '0141_inbound-reliability-and-system-background.sql', '0142_external-report-receipt-and-finding-link.sql', '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql'])
     expect(database.driver.prepare('SELECT * FROM charge_record').all()).toEqual(
       charges.map(row => ({ ...(row as Record<string, unknown>), coverage_json: null })),
     )
     expect(database.driver.prepare('SELECT * FROM payment_preview').all()).toEqual(previews)
     database.driver.prepare("UPDATE charge_record SET category='examination' WHERE charge_id='charge'").run()
     database.driver.prepare("UPDATE payment_preview SET category='examination' WHERE preview_id='preview'").run()
+    database.driver.prepare(`
+      INSERT INTO clinical_request_context (workspace_id, epoch, case_id, outpatient_case_id, patient_id, encounter_id)
+      VALUES (?, ?, 'case', 'case', 'patient', 'encounter')
+    `).run(scope.workspaceId, scope.epoch)
+    const insertRequest = database.driver.prepare(`
+      INSERT INTO laboratory_request (
+        workspace_id, epoch, request_id, case_id, request_kind, catalog_item_id, indication_code,
+        service_request_id, execution_task_id, status, version, authored_by, authored_at
+      ) VALUES (?, ?, ?, 'case', 'examination', ?, 'free-text', ?, ?, 'issued', 1, 'doctor', ?)
+    `)
+    for (const id of ['ecg', 'tte', 'thyroid']) {
+      insertRequest.run(scope.workspaceId, scope.epoch, id, `service-${id}`, `order-${id}`, `task-${id}`, now)
+    }
+    const insertDetail = () => database.driver.prepare(`
+      INSERT INTO examination_request_detail (workspace_id, epoch, request_id, exam_code, indication)
+      VALUES (?, ?, ?, ?, '合成功能检查')
+    `)
+    insertDetail().run(scope.workspaceId, scope.epoch, 'ecg', 'ecg-12-lead')
+    insertDetail().run(scope.workspaceId, scope.epoch, 'tte', 'tte')
+    expect(() => insertDetail().run(scope.workspaceId, scope.epoch, 'thyroid', 'thyroid-neck-ultrasound')).toThrow(/CHECK constraint failed/)
+    const details = database.driver.prepare('SELECT * FROM examination_request_detail ORDER BY request_id')
+    const originalDetails = details.all()
+    expect(applyMigrations(database).applied).toEqual([thyroidMigration])
+    expect(details.all()).toEqual(originalDetails)
+    expect(insertDetail().run(scope.workspaceId, scope.epoch, 'thyroid', 'thyroid-neck-ultrasound').changes).toBe(1)
+    expect(() => insertDetail().run(scope.workspaceId, scope.epoch, 'missing', 'thyroid-neck-ultrasound')).toThrow(/FOREIGN KEY constraint failed/)
     expect(database.driver.pragma('foreign_key_check')).toEqual([])
     expect(applyMigrations(database).applied).toEqual([])
   } finally {

@@ -638,6 +638,7 @@ describe('CommandExecutor', () => {
       '0144_inbound-processed-message.sql',
       '0145_command-delegation-columns.sql',
       '0146_practitioner-role-followup-nurse.sql',
+      '0147_thyroid-neck-examination.sql',
     ])
 
     const upgradedResult = executor.execute({

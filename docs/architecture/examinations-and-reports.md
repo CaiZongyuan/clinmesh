@@ -51,6 +51,8 @@
 
 功能检查以 `kind = 'examination'` 接入共享内核，提供本院常备的常规十二导联心电图（ECG：覆盖心律、心室率、PR/QRS/QTc 间期及前壁、下壁、侧壁导联组 ST-T 表现）与经胸超声心动图（TTE：覆盖 LVEF、左室舒张末期内径、节段室壁运动、瓣膜及舒张功能），使用独立的 `examination` 目录与操作集。门诊沿用预付费收齐放行，住院沿用护士送检后执行并在报告完成时入账。受控系统执行者经 outbox 生成包含检查方法、文字所见、诊断印象与结构化 `Observation` 的 `DiagnosticReport` 及 `Provenance`，不生成 `ImagingStudy`、波形流或图像像素，无需安装外部影像／切片素材即可完整运行。
 
+甲状腺及颈部淋巴结彩色多普勒超声可在门诊从同一目录开立，由超声科执行，沿用预付费放行。仿真执行进入 `generation-failed`，返回 `INVESTIGATION_UNSUPPORTED`「本病例未预置该检查」。
+
 结果生成优先消费病例完整的精确 `Case Truth`（仅存在部分精确指标时严格拒绝补造其余指标）；无精确真值时，仅当病例为普通成人 Synthea 病例、全部诊断与手术编码可经已知非心血管 SNOMED 白名单或非心血管 ICD-10 规则明确分类、且私有真值、可见既往史与本院正式临床记录均无任何心血管阳性冲突或异常心电／心超观测（同时校验 `Observation` 主值与 `component`）时，才生成确定性成人正常基线；存在阳性冲突、年龄不适用或单位无法判定时直接置为 `generation-failed`。生成结果冻结至 `Investigation Result Snapshot`，重试与相同临床证据的 Epoch 重放幂等复用同一快照。取舍见[无像素功能检查闭环决策](../decisions/implemented/architecture/2026-11-13-functional-examination-loop.md)。
 
 ### 放射检查阅片闭环

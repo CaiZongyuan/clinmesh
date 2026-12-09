@@ -754,7 +754,7 @@ describe('trusted session and Scenario HTTP contract', () => {
         AND EXISTS(SELECT 1 FROM json_each(c.config_json,'$.availableScopes') WHERE value='outpatient')
         AND EXISTS(SELECT 1 FROM json_each(c.config_json,'$.availableScopes') WHERE value='inpatient') ORDER BY c.item_id`).all(epoch)
     const initialMedications = stockedMedications(initial.epoch)
-    expect(initialMedications).toHaveLength(22)
+    expect(initialMedications).toHaveLength(23)
     expect(initialMedications).toContainEqual({ item_id: 'medication-pci-clopidogrel', quantity_on_hand: 1000 })
 
     const idempotencyKey = randomUUID()
@@ -907,7 +907,7 @@ describe('trusted session and Scenario HTTP contract', () => {
       ['Location', 19],
       ['Practitioner', 12],
       ['PractitionerRole', 10],
-      ['Medication', 23],
+      ['Medication', 24],
     ] as const) {
       const response = await runtime.app.request(
         `/fhir/R5/${resourceType}?_count=20&_total=accurate`,

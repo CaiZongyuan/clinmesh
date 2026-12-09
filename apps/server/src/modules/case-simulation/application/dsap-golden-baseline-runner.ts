@@ -310,7 +310,7 @@ async function buildSyntheticReferenceDatabase(directory: string): Promise<strin
     testItem('0500103A', '凝血酶原时间测定', '血浆', 's', 1, [rangeRule(11, 14)]),
     testItem('0500203A', '活化部分凝血活酶时间测定', '血浆', 's', 1, [rangeRule(25, 37)]),
     testItem('0501703A', 'D-二聚体测定', '血浆', 'mg/L', 2, [upperRule(0.5, 0.05)]),
-    testItem('1201004A', '促甲状腺激素测定', '血清、血浆', 'mIU/L', 2, [rangeRule(0.27, 4.2)]),
+    testItem('1200604A', '促甲状腺激素测定', '血清、血浆', 'mIU/L', 2, [rangeRule(0.27, 4.2)]),
   ]
   const panels = [
     panelItem('CN-LAB-CBC-5DIFF', '血常规（五分类）', '全血', ['0100101A', '0100201A', '0100301A', '0100401A', '0100501A', '0100601A', '0100701A', '0100801A']),
@@ -949,7 +949,7 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
 
         if (draftId === 'trap-low-risk-chest-wall-pain-v1') {
           const cardiacService = await findLabService(started.outpatientCaseId, 'CN-LAB-CARDIAC')
-          const tshService = await findLabService(started.outpatientCaseId, '1201004A')
+          const tshService = await findLabService(started.outpatientCaseId, '1200604A')
           const coagService = await findLabService(started.outpatientCaseId, 'CN-LAB-COAGULATION')
 
           const ecg = await orderAndRunOutpatientExam(started.outpatientCaseId, started.encounterId, 'examination-ecg-12-lead', '低危胸壁压痛基线心电图排查')
@@ -978,7 +978,7 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
             unprepopulatedFailures: {
               examinationTte: { generationError: tte.generationError ?? null, serviceId: 'examination-tte', status: tte.status },
               panelCoagulation: { catalogCode: 'CN-LAB-COAGULATION', generationError: coag.generationError ?? null, status: coag.status },
-              singleLabTsh: { catalogCode: '1201004A', generationError: tsh.generationError ?? null, status: tsh.status },
+              singleLabTsh: { catalogCode: '1200604A', generationError: tsh.generationError ?? null, status: tsh.status },
             },
           }
         }

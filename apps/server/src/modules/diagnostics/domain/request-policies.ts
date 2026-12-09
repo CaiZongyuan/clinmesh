@@ -123,7 +123,7 @@ export const pathologyRequestPolicy: ClinicalRequestPolicy = {
 
 /**
  * 版本固定的本院功能检查服务定义。服务明确部位、检查方式、执行科室、适用范围与报告结构；
- * 两项常备服务均输出结构化指标，不生成波形或影像像素。
+ * 常备服务均采用无像素报告结构，检查结果由执行端提供。
  */
 export const examinationServiceBaseline: ExaminationServiceSnapshot[] = [
   {
@@ -154,6 +154,21 @@ export const examinationServiceBaseline: ExaminationServiceSnapshot[] = [
     insuranceCoverage: CLASS_B_10_COVERAGE,
     reportSections: ['technique', 'findings', 'impression'],
     outpatientBilling: serviceOutpatientPrice('examination', 'examination-tte'),
+    version: 1,
+  },
+  {
+    id: 'examination-thyroid-neck-ultrasound',
+    code: 'US-THYROID-NECK',
+    name: '甲状腺及颈部淋巴结彩色多普勒超声',
+    examCode: 'thyroid-neck-ultrasound',
+    modality: 'US',
+    department: '超声科',
+    bodySite: '甲状腺及颈部淋巴结',
+    method: '彩色多普勒超声',
+    applicability: '甲状腺及颈部淋巴结评估与随访',
+    insuranceCoverage: CLASS_B_10_COVERAGE,
+    reportSections: ['technique', 'findings', 'impression'],
+    outpatientBilling: serviceOutpatientPrice('examination', 'examination-thyroid-neck-ultrasound'),
     version: 1,
   },
 ]

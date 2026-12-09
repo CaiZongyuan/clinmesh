@@ -2022,7 +2022,7 @@ export const correctImagingReportRequestSchema = z.object({
 export const correctImagingReportResponseSchema = correctLaboratoryReportResponseSchema
 
 /** 无像素功能检查，使用共享申请状态与纯文本结构化指标。 */
-export const examinationExamCodeSchema = z.enum(['ecg-12-lead', 'tte'])
+export const examinationExamCodeSchema = z.enum(['ecg-12-lead', 'tte', 'thyroid-neck-ultrasound'])
 export const examinationServiceSnapshotSchema = imagingServiceSnapshotSchema.extend({
   examCode: examinationExamCodeSchema,
   modality: z.enum(['ECG', 'US']),

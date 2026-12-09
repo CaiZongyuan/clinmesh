@@ -279,7 +279,7 @@ describe('DSAP FH Recognition Pack & Cross-Time Phenotype Matcher HTTP', () => {
       testItem('2100604A', '脑利钠肽测定', '血清、血浆', 'ng/L', 1, [upperRule(100, 5)]),
       testItem('2100704A', '氨基末端脑利钠肽前体测定', '血清、血浆', 'ng/L', 0, [upperRule(125, 15)]),
       testItem('1700404A', '肌酐测定', '血清、血浆', 'umol/L', 0, [rangeRule(57, 97)]),
-      testItem('1201004A', '促甲状腺激素测定', '血清、血浆', 'mIU/L', 2, [rangeRule(0.27, 4.2)]),
+      testItem('1200604A', '促甲状腺激素测定', '血清、血浆', 'mIU/L', 2, [rangeRule(0.27, 4.2)]),
     ]
     const panels = [
       panelItem('CN-LAB-LIPIDS', '血脂全套组合', '血清、血浆', ['2000104A', '2000204A', '2000304A', '2000404A', '2000604A', '2000704A']),
@@ -560,6 +560,7 @@ describe('DSAP FH Recognition Pack & Cross-Time Phenotype Matcher HTTP', () => {
     const preLabLdlSuggestion = preLabRecognitionCard!.suggestions.find(s => s.id === 'fh-workup-ldl')
     const preLabGeneSuggestion = preLabRecognitionCard!.suggestions.find(s => s.id === 'fh-workup-genetic')
     expect(preLabTshSuggestion?.catalogItemId).toBeTruthy()
+    expect(preLabTshSuggestion?.itemCodes).toEqual(['1200604A', '3016-3'])
     expect(preLabTshSuggestion?.allowedIndicationCodes?.length).toBeGreaterThan(0)
     expect(preLabTshSuggestion?.reviewedService?.outpatientBilling).not.toBeNull()
     expect(preLabLdlSuggestion?.catalogItemId).toBeTruthy()

@@ -1,4 +1,4 @@
-import { laboratoryRequestSchema } from '@clinmesh/contracts/his'
+import { examinationExamCodeSchema, laboratoryRequestSchema, type ExaminationServiceSnapshot } from '@clinmesh/contracts/his'
 import { z } from 'zod'
 import {
   ClinicalRequestContextRepository,
@@ -72,7 +72,7 @@ const examinationRequestRowSchema = z.object({
   case_id: z.string().min(1),
   diagnostic_report_id: z.string().nullable(),
   encounter_id: z.string().min(1),
-  exam_code: z.enum(['ecg-12-lead', 'tte']),
+  exam_code: examinationExamCodeSchema,
   execution_task_id: z.string().min(1),
   generation_error_code: z.string().nullable(),
   generation_error_message: z.string().nullable(),
@@ -987,7 +987,7 @@ export class DiagnosticsRepository {
 
   insertExaminationRequestDetail(
     context: RepoScope,
-    input: { requestId: string; examCode: string; indication: string },
+    input: { requestId: string; examCode: ExaminationServiceSnapshot['examCode']; indication: string },
   ): void {
     this.#database.driver.prepare(`
       INSERT INTO examination_request_detail (workspace_id, epoch, request_id, exam_code, indication)

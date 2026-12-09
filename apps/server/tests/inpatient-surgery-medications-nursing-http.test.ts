@@ -197,13 +197,13 @@ async function prepareReadyRequest(
 }
 
 describe('导管室与手术室台内基数药记账及术中专科护理自动联动计费', () => {
-  it('手术目录暴露台内基数药、一键套餐与专科护理绑定，且不污染门诊 22 药或病房常规医嘱目录', async () => {
+  it('手术目录暴露台内基数药、一键套餐与专科护理绑定，且不污染门诊常备药或病房常规医嘱目录', async () => {
     const s = await setup()
 
     const outpatientCatalog = clinicalCatalogSchema.parse(
       await (await s.request(s.outpatientDoctor, '/api/his/v1/catalogs/clinical')).json(),
     )
-    expect(outpatientCatalog.medications).toHaveLength(22)
+    expect(outpatientCatalog.medications).toHaveLength(23)
     expect(outpatientCatalog.medications.some(item => item.id === 'medication-surgical-lidocaine')).toBe(false)
 
     const wardCatalog = inpatientFullCatalogSchema.parse(
@@ -222,7 +222,7 @@ describe('导管室与手术室台内基数药记账及术中专科护理自动�
         await s.request(s.doctor, '/api/his/v1/inpatient/catalog-search?kind=medication&source=hospital&page=1&pageSize=50')
       ).json(),
     )
-    expect(wardSearch.total).toBe(22)
+    expect(wardSearch.total).toBe(23)
     expect(wardSearch.items.some(item => item.id === 'medication-surgical-lidocaine')).toBe(false)
     expect(wardSearch.items.every(item => item.status === 'available')).toBe(true)
 
@@ -908,7 +908,7 @@ describe('导管室与手术室台内基数药记账及术中专科护理自动�
         )
         .run(scope.workspaceId, scope.epoch, procJson, now, now)
 
-      expect(applyMigrations(db).applied).toEqual([migrationFile, '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql', '0133_agent-grant-purpose.sql', '0134_diagnostic-system-actors.sql', '0135_workspace-world-mode.sql', '0136_drop-legacy-audio-tables.sql', '0137_drop-scenario-epoch-state-definition-fk.sql', '0138_fhir-resource-source-module.sql', '0139_hospital-concept-mapping.sql', '0140_outpatient-intake-and-payment-policies.sql', '0141_inbound-reliability-and-system-background.sql', '0142_external-report-receipt-and-finding-link.sql', '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql'])
+      expect(applyMigrations(db).applied).toEqual([migrationFile, '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql', '0133_agent-grant-purpose.sql', '0134_diagnostic-system-actors.sql', '0135_workspace-world-mode.sql', '0136_drop-legacy-audio-tables.sql', '0137_drop-scenario-epoch-state-definition-fk.sql', '0138_fhir-resource-source-module.sql', '0139_hospital-concept-mapping.sql', '0140_outpatient-intake-and-payment-policies.sql', '0141_inbound-reliability-and-system-background.sql', '0142_external-report-receipt-and-finding-link.sql', '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql'])
       expect(db.driver.pragma('foreign_key_check')).toEqual([])
       const row = z
         .object({ execution_id: z.string(), linked_nursing_json: z.null() })
