@@ -2506,4 +2506,138 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     )
     expect(overLimitLinks.status).toBe(400)
   })
+
+  it('keeps an independent report active in Clinical Fact Ledger when another independent report referencing the same ServiceRequest arrives as entered-in-error or corrected', async () => {
+    const runtime = await bootMinimalRuntime(cleanups, '2026-08-24T09:00:00+08:00')
+    const doctorCookie = await runtime.signIn('doctor@demo.clinmesh.local')
+    const lisActor = runtime.identity.resolveSystemActor({
+      actorId: expectedSystemActorIdForReportCategory('laboratory'),
+      epoch: 'epoch-1',
+      operation: 'evidence.external-report.ingest',
+      resource: 'external-report',
+      scenarioRunId: 'run-1',
+      workspaceId: 'workspace-demo',
+    })
+
+    const patientId = runtime.createPatient({
+      id: 'pat-shared-sr-indep',
+      name: '共享申请单独立报告患者',
+      birthDate: '1980-05-12',
+      gender: 'male',
+      nationalId: '110101198005121234',
+    })
+    const serviceRequestId = runtime.createServiceRequest(
+      patientId,
+      'sr-shared-indep-1',
+      '2026-08-24T08:30:00+08:00',
+    )
+
+    // Report 1 from sourceSystem lis-main (fillerReportNo RPT-MAIN-1) is valid & final
+    const r1Body = runtime.clinicalEvidence.ingestExternalReport({
+      context: lisActor,
+      idempotencyKey: `indep-r1-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-main',
+        fillerReportNo: 'RPT-MAIN-1',
+        sourceRevision: '1',
+        category: 'laboratory',
+        reportStatus: 'final',
+        issuedAt: '2026-08-24T09:10:00+08:00',
+        patientId,
+        serviceRequestId,
+        reportCode: { code: 'LAB-K', display: '电解质检验' },
+        conclusionText: '血清钾 4.2 mmol/L',
+        observations: [
+          {
+            code: '2823-3',
+            codeSystem: 'http://loinc.org',
+            display: '血清钾',
+            status: 'final',
+            valueQuantity: { value: 4.2, unit: 'mmol/L' },
+          },
+        ],
+      },
+    })
+    expect(r1Body.data.outcome).toBe('created')
+    const validObsId = r1Body.data.observationIds[0]!
+
+    // Report 2 from a different independent source/fillerReportNo references the SAME ServiceRequest
+    // and arrives first-time as entered-in-error — MUST NOT retract Report 1's Observation fact!
+    runtime.advanceClock('2026-08-24T09:30:00+08:00')
+    const r2Body = runtime.clinicalEvidence.ingestExternalReport({
+      context: lisActor,
+      idempotencyKey: `indep-r2-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-backup',
+        fillerReportNo: 'RPT-BACKUP-ERR',
+        sourceRevision: '1',
+        category: 'laboratory',
+        reportStatus: 'entered-in-error',
+        issuedAt: '2026-08-24T09:25:00+08:00',
+        patientId,
+        serviceRequestId,
+        reportCode: { code: 'LAB-K', display: '备用渠道误报' },
+        observations: [],
+      },
+    })
+    expect(r2Body.data.outcome).toBe('created')
+
+    const ledgerAfterErrRes = await runtime.app.request(
+      `/api/his/v1/patients/${patientId}/clinical-fact-ledger?subjectKind=patient&asOf=${encodeURIComponent('2026-08-24T09:40:00+08:00')}`,
+      { headers: { cookie: doctorCookie } },
+    )
+    expect(ledgerAfterErrRes.status).toBe(200)
+    const ledgerAfterErr = clinicalFactLedgerSchema.parse(await ledgerAfterErrRes.json())
+    const validFactAfterErr = ledgerAfterErr.facts.find(f => f.provenance.recordId === validObsId)
+    expect(validFactAfterErr).toBeDefined()
+    expect(validFactAfterErr?.recordStatus).toBe('final')
+    expect(validFactAfterErr?.eligibleForScoringAndRedLine).toBe(true)
+    expect(validFactAfterErr?.value.normalizedValue).toEqual({ value: 4.2, unit: 'mmol/L' })
+
+    // Report 3 from yet another independent fillerReportNo references the SAME ServiceRequest
+    // and arrives first-time as corrected — MUST NOT supersede Report 1's Observation fact!
+    runtime.advanceClock('2026-08-24T10:00:00+08:00')
+    const r3Body = runtime.clinicalEvidence.ingestExternalReport({
+      context: lisActor,
+      idempotencyKey: `indep-r3-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-third',
+        fillerReportNo: 'RPT-THIRD-CORR',
+        sourceRevision: '1',
+        category: 'laboratory',
+        reportStatus: 'corrected',
+        issuedAt: '2026-08-24T09:55:00+08:00',
+        patientId,
+        serviceRequestId,
+        reportCode: { code: 'LAB-K', display: '第三方更正渠道' },
+        observations: [
+          {
+            code: '2823-3',
+            codeSystem: 'http://loinc.org',
+            display: '血清钾',
+            status: 'amended',
+            valueQuantity: { value: 4.6, unit: 'mmol/L' },
+          },
+        ],
+      },
+    })
+    expect(r3Body.data.outcome).toBe('created')
+    const thirdObsId = r3Body.data.observationIds[0]!
+
+    const ledgerAfterCorrRes = await runtime.app.request(
+      `/api/his/v1/patients/${patientId}/clinical-fact-ledger?subjectKind=patient&asOf=${encodeURIComponent('2026-08-24T10:05:00+08:00')}`,
+      { headers: { cookie: doctorCookie } },
+    )
+    expect(ledgerAfterCorrRes.status).toBe(200)
+    const ledgerAfterCorr = clinicalFactLedgerSchema.parse(await ledgerAfterCorrRes.json())
+    const validFactAfterCorr = ledgerAfterCorr.facts.find(f => f.provenance.recordId === validObsId)
+    const thirdFact = ledgerAfterCorr.facts.find(f => f.provenance.recordId === thirdObsId)
+    expect(validFactAfterCorr?.eligibleForScoringAndRedLine).toBe(true)
+    expect(validFactAfterCorr?.relation.supersededByFactId).toBeNull()
+    expect(thirdFact?.eligibleForScoringAndRedLine).toBe(true)
+    expect(thirdFact?.relation.supersedesFactId).toBeNull()
+  })
 })

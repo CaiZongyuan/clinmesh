@@ -1143,9 +1143,11 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
     }
   }
 
-  // Index ledger-relevant DiagnosticReports and derive revision coverage chains from:
-  // (1) explicit supersedesReportVersionKey, (2) DiagnosticReport version history,
-  // (3) explicit supersedesReportId, and (4) shared ServiceRequest basedOn + revision/retraction status.
+  // Index ledger-relevant DiagnosticReports and derive revision coverage chains only from
+  // explicit linkage or identical report identity:
+  // (1) explicit supersedesReportVersionKey, (2) DiagnosticReport version history (same id),
+  // and (3) explicit supersedesReportId. Shared ServiceRequest basedOn is NOT sufficient on its own
+  // because independent reports from different source systems / filler report numbers may share one order.
   const reportByVersionKey = new Map<string, FhirDiagnosticReportLike>()
   const reportsById = new Map<string, FhirDiagnosticReportLike[]>()
   for (const report of input.diagnosticReports ?? []) {
@@ -1192,40 +1194,9 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
     }
   }
 
-  const reportIdsByServiceRequestRef = new Map<string, Set<string>>()
-  for (const [reportId, versions] of reportsById) {
-    for (const report of versions) {
-      for (const ref of report.basedOn ?? []) {
-        if (typeof ref.reference === 'string' && ref.reference.startsWith('ServiceRequest/')) {
-          const set = reportIdsByServiceRequestRef.get(ref.reference)
-          if (set) set.add(reportId)
-          else reportIdsByServiceRequestRef.set(ref.reference, new Set([reportId]))
-        }
-      }
-    }
-  }
-  const REVISION_OR_RETRACTION_STATUSES = new Set(['amended', 'corrected', 'appended', 'entered-in-error'])
   const reportAnchorMs = (report: FhirDiagnosticReportLike): number => (
     parseIsoTimestampMs(report.issued ?? report.effectiveDateTime ?? report.meta?.lastUpdated) ?? 0
   )
-  for (const reportIdSet of reportIdsByServiceRequestRef.values()) {
-    if (reportIdSet.size < 2) continue
-    const sortedIds = [...reportIdSet].sort((leftId, rightId) => {
-      const leftFirst = reportsById.get(leftId)![0]!
-      const rightFirst = reportsById.get(rightId)![0]!
-      const diff = reportAnchorMs(leftFirst) - reportAnchorMs(rightFirst)
-      return diff !== 0 ? diff : leftId.localeCompare(rightId)
-    })
-    for (let i = 1; i < sortedIds.length; i += 1) {
-      const curFirst = reportsById.get(sortedIds[i]!)![0]!
-      const prevLast = reportsById.get(sortedIds[i - 1]!)!.at(-1)!
-      const curKey = diagnosticReportVersionKey(curFirst.id, curFirst.meta?.versionId)
-      const prevKey = diagnosticReportVersionKey(prevLast.id, prevLast.meta?.versionId)
-      if (!prevReportKeyByReportKey.has(curKey) && REVISION_OR_RETRACTION_STATUSES.has(curFirst.status)) {
-        prevReportKeyByReportKey.set(curKey, prevKey)
-      }
-    }
-  }
 
   // Order DiagnosticReports so ancestor versions precede descendants.
   const chainDepthCache = new Map<string, number>()

@@ -987,8 +987,12 @@ describe('clinical-fact-ledger core transcription and evaluation', () => {
     expect(atT4.facts.every(f => f.ineligibleReasons.includes('entered-in-error'))).toBe(true)
   })
 
-  it('derives revision coverage across distinct DiagnosticReport IDs via ServiceRequest basedOn and revokes exam conclusion on empty entered-in-error', () => {
+  it('derives revision coverage across distinct DiagnosticReport IDs only via explicit supersedesReportId and revokes exam conclusion on empty entered-in-error', () => {
     const candidates = transcribeLocalFhirFacts({
+      supersedesReportId: {
+        'dr-img-2': 'dr-img-1',
+        'dr-img-3': 'dr-img-2',
+      },
       diagnosticReports: [
         {
           id: 'dr-img-1',
@@ -1050,5 +1054,94 @@ describe('clinical-fact-ledger core transcription and evaluation', () => {
     expect(atRetraction.facts[0]?.recordStatus).toBe('entered-in-error')
     expect(atRetraction.facts[0]?.eligibleForScoringAndRedLine).toBe(false)
     expect(atRetraction.facts[0]?.relation.supersedesFactId).toContain('dr-img-2')
+  })
+
+  it('does NOT infer supersession or retraction between independent DiagnosticReports merely sharing a ServiceRequest basedOn reference', () => {
+    const candidates = transcribeLocalFhirFacts({
+      diagnosticReports: [
+        {
+          id: 'dr-indep-1',
+          status: 'final',
+          category: [{ coding: [{ code: 'LAB', display: 'Laboratory' }] }],
+          code: { coding: [{ code: 'LAB-PANEL', display: '电解质' }] },
+          basedOn: [{ reference: 'ServiceRequest/sr-shared-1' }],
+          effectiveDateTime: '2026-08-24T09:00:00+08:00',
+          issued: '2026-08-24T09:30:00+08:00',
+          result: [{ reference: 'Observation/obs-indep-k' }],
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:30:00+08:00' },
+        },
+        {
+          id: 'dr-indep-2',
+          status: 'entered-in-error',
+          category: [{ coding: [{ code: 'LAB', display: 'Laboratory' }] }],
+          code: { coding: [{ code: 'LAB-PANEL', display: '独立复核报告' }] },
+          basedOn: [{ reference: 'ServiceRequest/sr-shared-1' }],
+          effectiveDateTime: '2026-08-24T09:00:00+08:00',
+          issued: '2026-08-24T10:30:00+08:00',
+          result: [],
+          meta: { versionId: '1', lastUpdated: '2026-08-24T10:30:00+08:00' },
+        },
+        {
+          id: 'dr-indep-3',
+          status: 'corrected',
+          category: [{ coding: [{ code: 'LAB', display: 'Laboratory' }] }],
+          code: { coding: [{ code: 'LAB-PANEL', display: '另一独立系统更正报告' }] },
+          basedOn: [{ reference: 'ServiceRequest/sr-shared-1' }],
+          effectiveDateTime: '2026-08-24T09:00:00+08:00',
+          issued: '2026-08-24T11:30:00+08:00',
+          result: [{ reference: 'Observation/obs-indep-k-2' }],
+          meta: { versionId: '1', lastUpdated: '2026-08-24T11:30:00+08:00' },
+        },
+      ],
+      observations: [
+        {
+          id: 'obs-indep-k',
+          status: 'final',
+          category: [{ coding: [{ code: 'laboratory' }] }],
+          code: { coding: [{ code: '2823-3', system: 'http://loinc.org', display: '血清钾' }] },
+          effectiveDateTime: '2026-08-24T09:00:00+08:00',
+          issued: '2026-08-24T09:30:00+08:00',
+          valueQuantity: { value: 4.1, unit: 'mmol/L' },
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:30:00+08:00' },
+        },
+        {
+          id: 'obs-indep-k-2',
+          status: 'amended',
+          category: [{ coding: [{ code: 'laboratory' }] }],
+          code: { coding: [{ code: '2823-3', system: 'http://loinc.org', display: '血清钾' }] },
+          effectiveDateTime: '2026-08-24T09:00:00+08:00',
+          issued: '2026-08-24T11:30:00+08:00',
+          valueQuantity: { value: 4.5, unit: 'mmol/L' },
+          meta: { versionId: '1', lastUpdated: '2026-08-24T11:30:00+08:00' },
+        },
+      ],
+    })
+
+    // After dr-indep-2 arrives as entered-in-error, dr-indep-1's valid potassium fact must remain active & eligible
+    const afterRetractedSibling = evaluateClinicalFactLedger({
+      patientId: 'pat-1',
+      subjectKind: 'patient',
+      subjectId: 'pat-1',
+      evaluatedAsOf: '2026-08-24T11:00:00+08:00',
+      candidates,
+    })
+    expect(afterRetractedSibling.facts).toHaveLength(1)
+    expect(afterRetractedSibling.facts[0]?.provenance.recordId).toBe('obs-indep-k')
+    expect(afterRetractedSibling.facts[0]?.recordStatus).toBe('final')
+    expect(afterRetractedSibling.facts[0]?.eligibleForScoringAndRedLine).toBe(true)
+
+    // After dr-indep-3 arrives as corrected without explicit supersession, obs-indep-k-2 must NOT supersede obs-indep-k
+    const afterCorrectedSibling = evaluateClinicalFactLedger({
+      patientId: 'pat-1',
+      subjectKind: 'patient',
+      subjectId: 'pat-1',
+      evaluatedAsOf: '2026-08-24T12:00:00+08:00',
+      candidates,
+    })
+    const fact1 = afterCorrectedSibling.facts.find(f => f.provenance.recordId === 'obs-indep-k')
+    const fact2 = afterCorrectedSibling.facts.find(f => f.provenance.recordId === 'obs-indep-k-2')
+    expect(fact1?.eligibleForScoringAndRedLine).toBe(true)
+    expect(fact1?.relation.supersededByFactId).toBeNull()
+    expect(fact2?.relation.supersedesFactId).toBeNull()
   })
 })
