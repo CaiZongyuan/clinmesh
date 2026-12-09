@@ -110,7 +110,7 @@ describe('extractWorkflowBlueprintProjection', () => {
     expect(stage8?.automations.some(auto => auto.id === 'AUTO-ENCOUNTER-POST-DISPENSE-CONVERGENCE')).toBe(true)
 
     // Full ontology coverage across the 8 blueprint stages
-    expect(blueprintData.counts.fixtures).toBe(9)
+    expect(blueprintData.counts.fixtures).toBe(10)
     expect(blueprintData.counts.automations).toBe(3)
     expect(blueprintData.counts.rules).toBe(12)
     expect(blueprintData.mermaidChart.startsWith('flowchart TD')).toBe(true)
