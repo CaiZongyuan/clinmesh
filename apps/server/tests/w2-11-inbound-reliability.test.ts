@@ -2612,5 +2612,85 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
     expect(rRetry3.data.outcome).toBe('resolved')
     // State 3 retry waited for state 4 to commit watermark=4, then saw 3 < 4 and skipped handler!
     expect(completionOrder).toEqual([1, 2, 4])
+
+    // 3. Direct ingestRawMessage with autoBackfillGaps: false on a business data-event MUST still record gap
+    //    and prevent lastSequence from jumping over [2, 99], so missed events remain acceptable later.
+    const directNoBfSource = 'his-direct-no-backfill-gap'
+    const directSeqs: number[] = []
+    runtime.inboundReliability.registerMessageHandler('patient-encounter-feed', (ctx) => {
+      if (ctx.sequence !== undefined) directSeqs.push(ctx.sequence)
+      return { outcome: 'accepted' }
+    }, { sourceSystem: directNoBfSource })
+
+    const makeDirectEnc = (seq: number) => ({
+      ...suite.patientEncounterFeed.emitEvent({
+        sourceSystem: directNoBfSource,
+        sourceId: `EXT-DIRECT-NOBF-${seq}`,
+        payload: {
+          sourceSystem: directNoBfSource,
+          eventType: 'encounter-admitted',
+          externalEncounterId: `EXT-DN-E-${seq}`,
+          externalPatientId: `EXT-DN-P-${seq}`,
+          patientName: '直连关闭补拉缺口测试',
+          gender: 'male',
+          birthDate: '1985-03-03',
+          departmentCode: 'CARD',
+          departmentName: '心内科',
+          encounterClass: 'outpatient',
+          admittedAt: '2026-12-08T15:10:00.000Z',
+        },
+      }),
+      sequence: seq,
+    })
+
+    const directSeq1 = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: directNoBfSource,
+      rawPayload: JSON.stringify(makeDirectEnc(1)),
+      autoBackfillGaps: false,
+    })
+    expect(directSeq1.outcome).toBe('accepted')
+
+    const directSeq100 = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: directNoBfSource,
+      rawPayload: JSON.stringify(makeDirectEnc(100)),
+      autoBackfillGaps: false,
+    })
+    expect(directSeq100.outcome).toBe('accepted')
+    const afterDirectGap = runtime.inboundReliability.getCursor({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: directNoBfSource,
+    })
+    expect(afterDirectGap?.lastSequence).toBe(1)
+    expect(afterDirectGap?.gapFromSequence).toBe(2)
+    expect(afterDirectGap?.gapToSequence).toBe(99)
+
+    // Subsequent missed event seq=2 MUST NOT be treated as duplicate and advances to lastSequence=2, gap=[3, 99]
+    const directSeq2 = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: directNoBfSource,
+      rawPayload: JSON.stringify(makeDirectEnc(2)),
+      autoBackfillGaps: false,
+    })
+    expect(directSeq2.outcome).toBe('accepted')
+    expect(directSeqs).toEqual([1, 100, 2])
+    const afterDirectSeq2 = runtime.inboundReliability.getCursor({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: directNoBfSource,
+    })
+    expect(afterDirectSeq2?.lastSequence).toBe(2)
+    expect(afterDirectSeq2?.gapFromSequence).toBe(3)
+    expect(afterDirectSeq2?.gapToSequence).toBe(99)
   }, 30_000)
 })

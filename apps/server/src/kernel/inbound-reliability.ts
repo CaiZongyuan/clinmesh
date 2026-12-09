@@ -2276,17 +2276,22 @@ export class InboundReliabilityService implements InboundReliabilityPort {
             ? Math.max(existingCursor.gap_to_sequence, gapCheck.gapToSequence)
             : gapCheck.gapToSequence
 
-          if (input.autoBackfillGaps !== false) {
-            this.#upsertCursorRow({
-              workspaceId: input.workspaceId,
-              epoch: input.epoch,
-              portKey,
-              sourceSystem: input.sourceSystem,
-              ...controlLiveness,
-              gapFromSequence: unionGapFrom,
-              gapToSequence: unionGapTo,
-              updatedAt: nowIso,
-            })
+          // 无论是否开启自动补拉，所有事件（含业务数据、状态、心跳与握手）检测到序号缺口时都必须按并集登记缺口；
+          // autoBackfillGaps 仅控制是否立即自动补拉，后续 #advanceCursorAfterSequence 会依此缺口阻止游标越过未恢复区间。
+          this.#upsertCursorRow({
+            workspaceId: input.workspaceId,
+            epoch: input.epoch,
+            portKey,
+            sourceSystem: input.sourceSystem,
+            ...controlLiveness,
+            gapFromSequence: unionGapFrom,
+            gapToSequence: unionGapTo,
+            updatedAt: nowIso,
+          })
+          const gapChanged =
+            existingCursor.gap_from_sequence !== unionGapFrom
+            || existingCursor.gap_to_sequence !== unionGapTo
+          if (gapChanged || input.autoBackfillGaps !== false) {
             this.#emitTelemetry({
               event: 'inbound.gap-detected',
               workspaceId: input.workspaceId,
@@ -2297,6 +2302,9 @@ export class InboundReliabilityService implements InboundReliabilityPort {
               gapToSequence: gapCheck.gapToSequence,
               timestamp: nowIso,
             })
+          }
+
+          if (input.autoBackfillGaps !== false) {
             const bf = await this.#runBackfillInternal({
               workspaceId: input.workspaceId,
               epoch: input.epoch,
@@ -2321,27 +2329,6 @@ export class InboundReliabilityService implements InboundReliabilityPort {
               }
             }
           } else if (isControlEnvelope) {
-            // 关闭自动补拉时，携带跳跃序号的心跳／握手仍登记缺口并更新心跳时间，绝不越过缺口推进 last_sequence。
-            this.#upsertCursorRow({
-              workspaceId: input.workspaceId,
-              epoch: input.epoch,
-              portKey,
-              sourceSystem: input.sourceSystem,
-              ...controlLiveness,
-              gapFromSequence: unionGapFrom,
-              gapToSequence: unionGapTo,
-              updatedAt: nowIso,
-            })
-            this.#emitTelemetry({
-              event: 'inbound.gap-detected',
-              workspaceId: input.workspaceId,
-              epoch: input.epoch,
-              portKey,
-              sourceSystem: input.sourceSystem,
-              gapFromSequence: gapCheck.gapFromSequence,
-              gapToSequence: gapCheck.gapToSequence,
-              timestamp: nowIso,
-            })
             return { outcome: 'accepted', payloadSha256: sha256 }
           }
         }
