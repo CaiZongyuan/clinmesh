@@ -12,7 +12,7 @@ Status: implemented
 
 ## Decision
 
-部分取代[门诊完诊七项门禁、报告已阅与受控不可变修订](../feature/2026-08-25-encounter-completion-policy.md)中关于报告更正改写为 `lis-system` 执行者的归属约定（现行行为与接口合同归[安全与可靠性](../../../architecture/security-and-reliability.md)及[检查、检验与报告](../../../architecture/examinations-and-reports.md)拥有，整体 L0 内核原语脉络汇总于[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)），落地以下四项设计：
+引入系统主体原语与白名单，落库三医技主体，管理员更正回归本人：
 
 1. **契约层主体类型与独立系统角色枚举**：
    - 在 [his.ts](../../../../packages/contracts/src/his.ts) 新增 `actorKindSchema`（`'human' | 'agent' | 'system'`）及独立于 10 岗位 `roleCodeSchema` 的 7 值 `systemRoleCodeSchema`（`system-background`、`lis-system`、`ris-system`、`pathology-system`、`previsit-intake-system`、`followup-care-system`、`patient-channel-system`），并在 `sessionContextSchema.shape.actor` 中声明收窄后的可选 `actorKind`（仅 `'human' | 'agent'`，会话上下文不承载 `'system'`）。
@@ -27,6 +27,8 @@ Status: implemented
 4. **后台医技回报统一经系统主体执行、管理员报告更正回归本人归属**：
    - [diagnostics-outbox-handlers.ts](../../../../apps/server/src/modules/diagnostics/application/diagnostics-outbox-handlers.ts)（自[仿真解耦、医技药房后台处理器归位、业务时间接口与外键白名单降至 54](2026-12-08-simulation-decoupling-clock-endpoint-and-fk-ratchet-54.md)起迁回 `diagnostics` 模块注册）中全部 14 处检验、功能检查、影像、病理与冠脉造影后台处理器均经 `IdentityPort.resolveSystemActor` 解析并执行；异步回报处理器在生成前后均校验系统主体激活态，中途停用时直接失败关闭而不落入业务失败分支，且在模型结果未知（`ambiguous`）分支安全捕获 `IdentityError` 以保住不自动重试边界。
    - [routes.ts](../../../../apps/server/src/modules/diagnostics/http/routes.ts) 移除检验、放射、病理报告更正路由的系统角色改写逻辑，直接以管理员本人 `ActorContext`（`roleCode: 'administrator'`）调用对应更正命令；三类更正服务仅授权 `administrator`，完整保留 `DiagnosticReport` 分类、编码与执行关联字段不变，`Provenance`、`AuditEvent`、`audit_log` 与 `command_receipt` 统一归属管理员本人并支持管理员按本人身份查询回执。
+
+部分取代关系：部分取代[门诊完诊七项门禁与报告修订](../feature/2026-08-25-encounter-completion-policy.md)关于报告更正改写为 `lis-system` 的约定，汇总于[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)（现行合同归[安全与可靠性](../../../architecture/security-and-reliability.md)与[检查、检验与报告](../../../architecture/examinations-and-reports.md)）。
 
 ## Alternatives considered
 

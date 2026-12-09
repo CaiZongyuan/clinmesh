@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-> 注：本记录关于仅暴露 11 端口基础能力矩阵与 `LIVE_WORLD_NOT_YET_SUPPORTED` 阶段性阻断的条款，已由[8 项部署策略、服务端加密凭据存储与能力矩阵扩展](2026-12-08-deployment-policy-and-encrypted-credentials.md)（v2 增加可选 `deploymentPolicy`，能力矩阵扩展 `syncStatus`、`plugins`、`deploymentPolicy` 与 `launchSignature`）、[真实世界空库初始化与职工一次性哈希激活](2026-12-08-live-world-empty-init-and-staff-activation.md)及[预设启动矩阵、FHIR 按切片裁剪与放开真实世界启动](2026-12-09-preset-boot-matrix-fhir-slice-pruning-and-live-boot.md)（移除 `LIVE_WORLD_NOT_YET_SUPPORTED`，放开合规初始化后的 `live × specialist-lite` 启动，保留 `WORLD_MODE_MISMATCH`、`LIVE_FULL_HOSPITAL_NOT_ALLOWED`、`LIVE_ADMINISTRATOR_REQUIRED` 与 `LIVE_DEMO_PASSWORD_FORBIDDEN` 零写入拒绝）扩展并部分取代；本记录确立的 Profile v2、`workspace.world_mode` 不可变世界锁与开库前零写入预检继续有效。
+> 注：本记录关于 11 端口基础能力矩阵与 `LIVE_WORLD_NOT_YET_SUPPORTED` 阻断的表述，已由[8 项部署策略与加密凭据](2026-12-08-deployment-policy-and-encrypted-credentials.md)（v2 增 `deploymentPolicy`，矩阵扩 `syncStatus`/`plugins`/`deploymentPolicy`/`launchSignature`）、[真实世界空库初始化](2026-12-08-live-world-empty-init-and-staff-activation.md)与[预设启动矩阵与放开真实世界启动](2026-12-09-preset-boot-matrix-fhir-slice-pruning-and-live-boot.md)（移除 `LIVE_WORLD_NOT_YET_SUPPORTED`，开放合规 `live × specialist-lite`，保留零写入拒绝守卫）扩展并部分取代；Profile v2、`workspace.world_mode` 不可变世界锁与开库前零写入预检继续有效。
 
 在 v1 运行装配配置（`schemaVersion: 1`）下，服务端启动、数据库工作区与管理控制面存在四项结构性缺口：
 
@@ -15,7 +15,7 @@ Status: implemented
 
 ## Decision
 
-部分取代[模块化单体垂直边界、单库表所有权与双轨包加载装配架构](2026-12-01-modular-monolith-boundaries-and-package-loading.md)第 3 节中关于 v1 `Runtime Assembly Profile` 的表述（原有 `core` 与运行期必选 `domain` 模块锁定常驻开启的约束保持不变），并与[ModuleHost 三阶段装配、延迟可选端口代理、世界校验与路由禁用守卫迁入](2026-12-08-module-host-three-phase-assembly.md)及[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)衔接，在内核装配、SQLite 迁移、启动入口、数据治理控制面与前端设置页同步落地四项变更：
+升级装配至 Profile v2，落地不可变世界锁、零写入预检与能力矩阵：
 
 1. **`Runtime Assembly Profile` v2 Schema 与 v1 读兼容**：
    - 在共享契约 [runtime-assembly.ts](../../../../packages/contracts/src/runtime-assembly.ts) 定义 11 个窄端口键枚举 `capabilityPortKeySchema`（`staff-identity`、`patient-encounter-feed`、`service-request-feed`、`diagnostic-report-feed`、`critical-alert-status`、`medication-list`、`payment-gate-policy`、`charge-capture`、`external-clinical-write`、`external-evidence-source`、`patient-channel`）及 `capabilityScopeSchema`、`paymentGatePolicySchema`、`capabilityProviderSchema`、`capabilityAccessLevelSchema`、`capabilityBindingSchema`、`capabilityMatrixItemSchema`、`capabilityMatrixResponseSchema`，由服务端 [runtime-assembly.ts](../../../../apps/server/src/kernel/runtime-assembly.ts) 与前端 [schemas.ts](../../../../apps/web/src/features/data-governance/schemas.ts) 共同复用与重导出；服务端在此基础上声明严格校验的 `runtimeAssemblyProfileV2Schema`（`schemaVersion: 2`、`worldMode`、`capabilityScope`、`enabledModules`、`paymentGatePolicy` 默认 `'required'`、`capabilityBindings`、`activatedPacks`、`lastKnownGood`、`lastBootRollback`、`updatedAt`）。
@@ -35,6 +35,8 @@ Status: implemented
    - 在 [runtime-assembly.ts](../../../../apps/server/src/kernel/runtime-assembly.ts) 提供纯函数 `computeCapabilityReadOnly(provider, accessLevel)` 与 `buildCapabilityMatrix(bindings)`：仅当 `provider !== 'unconnected'` 且 `accessLevel` 为 `'L3-controlled-write'` 或 `'full-internal'` 时 `readOnly` 为 `false`，其余全部组合（含 `L0.5-upload`、`L1-readonly`、`L2-context-launch` 及 `unconnected`）一律为 `true`。
    - [routes.ts](../../../../apps/server/src/modules/data-governance/http/routes.ts) 保持 `GET /api/assembly/v1/profile` 仅对管理员开放（未登录 `401`、非管理员 `403`）并在响应中返回 v2 `desiredProfile` 与 11 项 `capabilityMatrix`；新增 `GET /api/assembly/v1/capabilities`，对所有已登录职工开放（未登录 `401`），经 `capabilityMatrixResponseSchema` 严格仅输出 `{ items: [{ portKey, provider, accessLevel, readOnly, sourceLabelZh }] }`，不暴露装配细节或密钥。
    - 同步更新前端 [schemas.ts](../../../../apps/web/src/features/data-governance/schemas.ts) 解析 v2 装配配置与 `capabilityMatrix`，保持管理员“模块与数据包”设置页视觉与交互不变。
+
+部分取代关系：部分取代[模块化单体与包加载架构](2026-12-01-modular-monolith-boundaries-and-package-loading.md)第 3 节的 v1 Profile 表述，衔接[ModuleHost 三阶段装配](2026-12-08-module-host-three-phase-assembly.md)与[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)。
 
 ## Alternatives considered
 

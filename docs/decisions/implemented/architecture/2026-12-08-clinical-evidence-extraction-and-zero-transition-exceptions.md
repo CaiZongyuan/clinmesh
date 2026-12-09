@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-> 注：本记录第 4 节关于 `LEGACY_WORLD_IMPORT_ALLOWLIST`（4 条）基线的表述，已由[全量 17 模块自装配、组合层与零订阅事件总线退役、切片重载与操作面收缩](2026-12-08-full-module-self-assembly-and-slice-runtime.md)进一步演进并部分取代（现行 `LEGACY_WORLD_IMPORT_ALLOWLIST` 已收紧至 `0` 条且 `apps/server/src/composition/` 已永久退役）；第 3 节中 `EXTERNAL_EVIDENCE_SOURCE_PORT` 与 `createUnconnectedExternalEvidenceSourceProvider` 的规范定义所有权已由[11 个院内集成窄端口类型化契约、内置提供方、参考适配器与协议边界门禁](2026-12-08-eleven-narrow-ports-contracts-and-protocol-boundary-gate.md)统一收归内核 `apps/server/src/kernel/capability-ports.ts`（`clinical-evidence/ports.ts` 保留同源重导出并由 `clinical-evidence` 继续提供内置 `internal` 实现；本记录确立的 L2 `clinical-evidence` 模块、`cds` 提示卡归位与零过渡例外继续有效）。
+> 注：本记录关于 17 模块、8 张平台表、`LEGACY_WORLD_IMPORT_ALLOWLIST`（4 条）与 `EXTERNAL_EVIDENCE_SOURCE_PORT` 定义归属的表述，已由[全量模块自装配与切片重载](2026-12-08-full-module-self-assembly-and-slice-runtime.md)（跨世界白名单归零、`composition/` 退役）、[11 类窄端口契约与协议边界门禁](2026-12-08-eleven-narrow-ports-contracts-and-protocol-boundary-gate.md)（端口定义收归内核 `capability-ports.ts`，`clinical-evidence` 保留同源重导出与内置实现）、[可选插件迁出与预设默认状态统一](2026-12-08-optional-plugins-extraction-and-preset-defaults.md)（目录扩至 20 模块）与[外部报告线性修订链与跨期病灶定锚](2026-12-08-external-report-ingestion-and-finding-link.md)（`clinical-evidence` 增至 10 张权威表）演进更新；L2 `clinical-evidence`、`cds` 提示卡归位与零过渡例外继续有效。
 
 在完成 L0 内核原语建设后，专病智能体平台（DSAP）的 32 条临床能力路由、11 张平台表与核心业务服务仍寄宿在仅支持 `sandbox` 世界的 L3 `case-simulation` 模块下，造成三类架构阻塞：
 
@@ -14,7 +14,7 @@ Status: implemented
 
 ## Decision
 
-将 DSAP 临床平台能力从 L3 `case-simulation` 彻底拆出至独立 L2 `clinical-evidence` 模块与 L2 `cds` 模块，清零全部 26 个世界过渡例外并移除运行期 `git` 子进程调用：
+拆出 L2 `clinical-evidence` 与 `cds` 提示卡，清零 26 个世界过渡例外：
 
 1. **新增 L2 `clinical-evidence` 模块（17 模块目录）**：
    - 在 [module-catalog.ts](../../../../apps/server/src/kernel/module-catalog.ts) 注册 `clinical-evidence`（`layer: 2`、`tier: 'domain'`、`worlds: ['sandbox', 'live']`、`disabledRoutePrefixes: []`），同步更新 `data-governance` 规范目录与前端装配设置视图。
@@ -30,7 +30,7 @@ Status: implemented
    - 原 `case-simulation/http/dsap-routes.ts` 的 32 条路由全部迁出（28 条入 `clinical-evidence/http/routes.ts`，4 条入 `cds/http/routes.ts`），本地批次摄取迁至 `POST /api/his/v1/local-ingestion/batches` 并登记为 `hisOperationCatalog` 的规范高危操作 `local-ingestion.batch.ingest`（`worlds: ['sandbox', 'live']`、`risk: 'high-risk-write'`、`cliPath: ['local-ingestion', 'batch', 'ingest']`），同步更新 `clinmesh-administrator` Skill。
    - 删除 `apps/server/tests/his-operation-catalog.test.ts` 中全部 26 个过渡例外清单并强制断言越界操作为空；同步将 [verify-package-boundaries.ts](../../../../scripts/verify/verify-package-boundaries.ts) 中的 `LEGACY_WORLD_IMPORT_ALLOWLIST` 由 7 条收紧至 4 条（移除 `dsap-bundle.ts`、`dsap-read-adapter.ts` 与 `agent-output-scorer-service.ts`）。
 
-部分取代关系：本记录部分取代[模块目录单一真相源、幽灵依赖清理与跨模块／跨世界棘轮门禁](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)与[W1 L0 内核原语总览：三阶段装配、Profile v2 世界锁、系统主体与内核时钟／钩子](2026-12-08-w1-l0-kernel-primitives-overview.md)中关于服务端 16 个规范模块目录与 `LEGACY_WORLD_IMPORT_ALLOWLIST`（7 条）历史基线的表述（现行模块目录为 17 个，跨世界导入白名单已收紧至 4 条；上述两份记录确立的目录单真源、三阶段装配与双棘轮门禁机制继续有效）。
+部分取代关系：部分取代[模块目录单一真相源与双棘轮门禁](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)与[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)中关于 16 模块目录与 `LEGACY_WORLD_IMPORT_ALLOWLIST`（7 条）的基线，并落实[可组合纵向模块运行切片与三层开源边界](../../proposed/architecture/2026-12-06-composable-vertical-slices-and-three-tier-oss-boundary.md)中的 L2 证据平台拆出与零过渡例外条款。
 
 ## Alternatives considered
 

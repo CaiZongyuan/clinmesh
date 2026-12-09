@@ -112,7 +112,7 @@ reference 参数只索引本地相对引用，写入时按注册表校验引用�
 | 路径 | 职责与边界 |
 | --- | --- |
 | `/fhir/R5/*` | 只读 FHIR R5 互操作面（可选插件 `fhir-interop`，按装配切片裁剪资源与搜索目标；`Command-owned FHIR native`、`Read-only projection` 与不可变已签文书均拒绝 HTTP FHIR 直接写入，`Hidden` 仿真资产与内部回执不暴露） |
-| `/api/his/v1/*` | 非 FHIR 领域查询、非生效 `propose` 提案与显式业务 Command（含 `/api/his/v1/workspace/clock` 统一业务时钟、`/api/his/v1/reference-data/*` 参考数据、`/api/his/v1/catalogs/concept-mappings*`、`/api/his/v1/evidence/*`、`/api/his/v1/local-ingestion/*`、`/api/his/v1/admin/{deployment-policy,integration-assessment,inbound/*}`、`/api/his/v1/identity/staff-accounts` 与 `/api/his/v1/launch/context-exchange` 诊间拉起） |
+| `/api/his/v1/*` | 非 FHIR 领域查询、非生效 `propose` 提案与显式业务 Command（含 `/api/his/v1/workspace/clock` 统一业务时钟、`/api/his/v1/reference-data/*` 参考数据、`/api/his/v1/catalogs/concept-mappings*`、`/api/his/v1/evidence/*`、`/api/his/v1/local-ingestion/*`、`/api/his/v1/admin/{deployment-policy,integration-assessment}`、`/api/his/v1/inbound/*`、`/api/his/v1/identity/staff-accounts` 与 `/api/his/v1/launch/context-exchange` 诊间拉起） |
 | `/api/sim/v1/*` | 合成患者生成、专病病例包与 PCI 准备、Persona 管理、虚拟时钟推进、管理员 reset/replay 与仅 `sandbox` 挂载的影像／病理素材预览 |
 | `/api/data/v1/*`、`/api/assembly/v1/*`、`/api/settings/v1/credentials/*` | 统一数据目录与 Pack 生命周期、可选 `remote-distribution`（`/api/data/v1/remotes*`）与 `lakehouse`（`/api/data/v1/lakehouse/*`）、Runtime Assembly Profile v2、全员只读能力矩阵（`/api/assembly/v1/capabilities`）及服务端加密凭据管理 |
 | `/api/auth/*` | Web 登录、注销、会话、岗位上下文切换与职工一次性激活（`/api/auth/staff-activation/complete`） |

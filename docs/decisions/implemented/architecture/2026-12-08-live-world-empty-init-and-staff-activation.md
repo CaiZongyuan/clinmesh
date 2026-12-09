@@ -12,7 +12,7 @@ Status: implemented
 
 ## Decision
 
-衔接[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)、[Runtime Assembly Profile v2、workspace.world_mode 启动前世界校验与能力矩阵](2026-12-08-runtime-assembly-profile-v2-and-world-mode-lock.md)与[预设启动矩阵、FHIR 按切片裁剪与放开真实世界启动](2026-12-09-preset-boot-matrix-fhir-slice-pruning-and-live-boot.md)，落实[可组合纵向模块运行切片与三层开源边界](../../proposed/architecture/2026-12-06-composable-vertical-slices-and-three-tier-oss-boundary.md)及[live 单节点运行基线](../../proposed/architecture/2026-12-06-live-single-node-operations-and-on-prem-ai.md)中的真实世界初始化与世界隔离边界，在初始化工具、身份模块、数据治理、前端设置/激活页与管理员 CLI Skill 中落地四项机制：
+落地真实世界空库初始化 CLI、24h 一次性 SHA-256 哈希职工激活与运行时工作区作用域收口：
 
 1. **真实世界空库初始化与启动守卫**：
    - 新增 [live-init.ts](../../../../apps/server/src/live-init.ts) 与 [live-init-cli.ts](../../../../apps/server/src/live-init-cli.ts)，强制要求持久化空库、在写库前校验口令与完成 scrypt 哈希、拒绝一切密码 CLI 参数与环境变量（仅接受隐显 TTY 或 stdin 输入），支持可重复 `--department <id:name>` 与 `--ward <id:name:deptId>` 参数，并在 `BEGIN IMMEDIATE` 事务内复核空库后原子落库工作区、常驻 Epoch、`wall` 时钟、系统主体、机构/病区（归属 `hospital-catalog` 模块）与管理员人员/岗位（归属 `identity` 模块）。
@@ -25,6 +25,8 @@ Status: implemented
 3. **消除 `workspace:workspace-demo` 硬编码与 `live` 前端文案收口**：
    - 在 [data-governance-service.ts](../../../../apps/server/src/modules/data-governance/application/data-governance-service.ts) 删除 `DEFAULT_WORKSPACE_SCOPE` 硬编码常量，全部目录同步、数据包激活/切换/回滚与装配剖面同步统一使用当前运行时工作区作用域 `this.#defaultWorkspaceScope`；`schemas.ts` 中 `scope` 改为可选并由服务层缺省回落。
    - 在 `live` 模式下隐藏虚拟时间控制、“应用并开启新 Epoch”按钮/弹窗，并将数据包说明卡与回滚弹窗文案收口为真实世界单一常驻 Epoch 说明。
+
+衔接关系：衔接[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)、[Profile v2 与世界锁](2026-12-08-runtime-assembly-profile-v2-and-world-mode-lock.md)与[预设启动矩阵与放开真实世界启动](2026-12-09-preset-boot-matrix-fhir-slice-pruning-and-live-boot.md)，落实[可组合纵向切片](../../proposed/architecture/2026-12-06-composable-vertical-slices-and-three-tier-oss-boundary.md)与[live 单节点运行基线](../../proposed/architecture/2026-12-06-live-single-node-operations-and-on-prem-ai.md)的真实世界初始化条款。
 
 ## Alternatives considered
 

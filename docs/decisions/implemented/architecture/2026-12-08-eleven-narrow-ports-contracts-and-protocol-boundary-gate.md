@@ -12,7 +12,7 @@ Status: implemented
 
 ## Decision
 
-承接[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)、[拆出 L2 `clinical-evidence` 模块、提示卡并入 `cds`、平台路由迁出 `/api/sim/v1` 与 26 个过渡例外清零](2026-12-08-clinical-evidence-extraction-and-zero-transition-exceptions.md)及[全量 17 模块自装配、组合层与零订阅事件总线退役、切片重载与操作面收缩](2026-12-08-full-module-self-assembly-and-slice-runtime.md)，并落实[院内集成协议边界、诊间拉起票据与入站数据流可靠性契约](../../proposed/architecture/2026-12-06-hospital-integration-protocol-boundary-and-inbound-reliability.md)中的 11 个窄端口契约与协议边界门禁：
+固化 11 个窄端口契约、内核注册表、参考适配器与协议边界门禁：
 
 1. **在 `@clinmesh/contracts/narrow-ports` 固化 5 类可靠性契约、11 端口 Schema 与端口接口**：
    - 在 [narrow-ports.ts](../../../../packages/contracts/src/narrow-ports.ts) 定义与 `CAPABILITY_PORT_KEYS` 1:1 对齐的 `NARROW_PORT_CATALOG`、全部 11 个端口类型接口（`CapabilityPortTypeMap`）及 5 类可靠性契约与纯辅助函数：同步查询（`ready` / `unconnected` / `unknown` 严格三态、严格输入 Schema 与超时期限）、入站数据流（含 `sourceSystem`、`messageId`、`sequence`、握手／心跳、序号缺口检测与修订／更正／补充／撤回语义）、入站状态流（按实体状态序号单调前进不回退与心跳中断判定）、出站写入（业务确定性幂等键、四态提交 `submitted` / `rejected` / `unknown` / `unsupported`、`unknown` 强制 `reconciliation-frozen`、按原幂等键查回执）及出站通知（幂等投递与入站回调验签）。
@@ -25,6 +25,8 @@ Status: implemented
    - 在 [apps/server/src/adapters/](../../../../apps/server/src/adapters/index.ts) 提供覆盖全部 11 个端口的纯内存可编程参考适配器套件（含 `ProgrammableFaultController` 与 `createReferenceNarrowPortAdapterSuite`），可模拟超时、不可用、重复投递、乱序、序号缺口与按序号补拉、心跳中断、终审后修订／更正／撤回、对账冻结后按原幂等键查回执、`external-clinical-write` 提交后下游退回（`returnSubmission` / `transitionDownstreamStatus` 与单调状态推送流及握手）以及 Ed25519／HMAC 回调验签与密钥轮换／验签失败，全部经 `createClinMeshRuntime` 切片重载的 `assembly.externalPorts` 注入，且适配器仅引用 `@clinmesh/contracts/narrow-ports` 与 `kernel`。
 4. **静态边界门禁阻断协议解析依赖与适配器双向耦合**：
    - 在 [verify-package-boundaries.ts](../../../../scripts/verify/verify-package-boundaries.ts) 新增 `matchForbiddenHospitalProtocolDependency` 门禁，检查共享包与服务端核心／业务模块源码导入及 `package.json` 依赖清单，禁止导入或声明 HL7 v2／MLLP、SOAP／WSDL、HL7 v3、CDA／C-CDA 及通用 FHIR R4↔R5 转换引擎依赖，同时保留影像与参考数据合法使用的通用 XML／JSON 解析库（如 `fast-xml-parser`、`yaml`）；同时双向隔离参考适配器：禁止 `kernel`、`modules/**` 与共享包导入 `apps/server/src/adapters/**`，并禁止 `apps/server/src/adapters/**` 导入 `apps/server/src/modules/**` 或 `apps/server/src/runtime.ts`。
+
+衔接关系：承接[模块目录单一真相源与双棘轮门禁](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)、[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)、[拆出 L2 `clinical-evidence`](2026-12-08-clinical-evidence-extraction-and-zero-transition-exceptions.md)与[全量模块自装配](2026-12-08-full-module-self-assembly-and-slice-runtime.md)，落实[院内集成协议边界与入站可靠性契约](../../proposed/architecture/2026-12-06-hospital-integration-protocol-boundary-and-inbound-reliability.md)的 11 窄端口与协议边界门禁。
 
 ## Alternatives considered
 

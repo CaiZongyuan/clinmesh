@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-> 注：本记录关于仅 `voice`/`drg-cn` 自装配试点、16 个模块基线及 `LEGACY_WORLD_IMPORT_ALLOWLIST`（7 条）的表述，已由[全量模块自装配与切片重载](2026-12-08-full-module-self-assembly-and-slice-runtime.md)、[可选插件迁出与预设默认状态统一](2026-12-08-optional-plugins-extraction-and-preset-defaults.md)与[OpenTelemetry 全链路埋点与独立 /metrics 监听](2026-12-08-opentelemetry-instrumentation-and-metrics-listener.md)演进并部分取代：现行全部 20 个模块（含 8 个经 `OptionalModuleLoader` 动态加载且缺失时返回 `PLUGIN_NOT_INSTALLED` 的可选插件）均经 `ModuleHost` 自装配，`composition/` 与 `DomainEventBus` 已退役，`LEGACY_WORLD_IMPORT_ALLOWLIST` 已归零，`PortRegistry` 通过 `transformOnRegister` 统一包裹全部 11 类窄端口遥测；本记录确立的三阶段装配原语、延迟可选端口代理与 `ModuleHost` 禁用路由守卫继续有效。
+> 注：本记录关于仅 `voice`/`drg-cn` 自装配、16 模块基线与 `LEGACY_WORLD_IMPORT_ALLOWLIST`（7 条）的表述，已由[全量模块自装配](2026-12-08-full-module-self-assembly-and-slice-runtime.md)、[可选插件迁出](2026-12-08-optional-plugins-extraction-and-preset-defaults.md)与[OpenTelemetry 遥测](2026-12-08-opentelemetry-instrumentation-and-metrics-listener.md)演进更新：全部 20 模块（含 8 可删插件）均经 `ModuleHost` 自装配，`composition/` 与 `DomainEventBus` 已退役，跨世界导入白名单归零，`PortRegistry.transformOnRegister` 统一包裹 11 类窄端口遥测；三阶段装配原语、延迟可选端口代理与禁用路由守卫继续有效。
 
 在单一 `register()` 装配模型与单一 `dependsOn` 依赖列表下，服务端模块宿主存在四类结构性缺口：
 
@@ -15,7 +15,7 @@ Status: implemented
 
 ## Decision
 
-部分取代[模块化单体垂直边界、单库表所有权与双轨包加载装配架构](2026-12-01-modular-monolith-boundaries-and-package-loading.md)中关于 `ModuleDefinition` 单一 `dependsOn`／单阶段 `register()` 装配及 `app.ts` 挂载 `503 MODULE_DISABLED` 守卫的表述，[模块目录单一真相源、幽灵依赖清理与跨模块／跨世界棘轮门禁](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)中关于 `app.ts` 派生 5 条禁用路由守卫与 8 条跨世界导入白名单基线的表述，以及[内核同事务钩子注册表、静态方向无环门禁与报告发布回调迁移](2026-12-08-kernel-in-transaction-hooks.md)第 3 节中关于 `WorkflowService` 构造期直接挂载 `DIAGNOSTICS_REPORT_PUBLISHED_HOOK` 的表述，在 [module-host.ts](../../../../apps/server/src/kernel/module-host.ts)、[in-transaction-hooks.ts](../../../../apps/server/src/kernel/in-transaction-hooks.ts) 与 [verify-package-boundaries.ts](../../../../scripts/verify/verify-package-boundaries.ts) 中落地三阶段装配原语、延迟可选端口代理、静／运行期世界一致性校验、路由守卫归位与试点模块自装配（整体 L0 内核原语脉络汇总于[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)）：
+在 [module-host.ts](../../../../apps/server/src/kernel/module-host.ts) 与门禁脚本落地三阶段装配、延迟可选端口代理、世界一致校验与禁用路由守卫迁入：
 
 1. **拆分 `requires` / `optionalConsumes` 与延迟可选端口代理**：
    - 将 `ModuleDefinition.dependsOn` 拆分为硬前置 `requires` 与可选协作 `optionalConsumes`，并同步更新全部 16 个 `apps/server/src/modules/*/module.ts`。
@@ -33,6 +33,8 @@ Status: implemented
 4. **未启用模块 `503 MODULE_DISABLED` 路由守卫归入 `ModuleHost`**：
    - `ModuleHost` 在装配完成阶段依据 `CLINMESH_MODULE_CATALOG` 的 `disabledRoutePrefixes` 直接在 `host.app` 挂载 `503 MODULE_DISABLED` 守卫（复用 `apiErrorBody` 保持响应结构与 `X-Correlation-Id` 一致），并暴露幂等且自挂载安全的 `mountRoutes(app)` 与 `mountDisabledModuleRouteGuards(app)`。
    - [app.ts](../../../../apps/server/src/app.ts) 统一通过 `options.moduleHost.mountRoutes(app)` 接入模块路由与禁用守卫，在 `handleAppError` 显式将 `ModuleDisabledError` 映射为 `503` 响应，不再导入或遍历 `CLINMESH_MODULE_CATALOG`。
+
+部分取代关系：部分取代[模块化单体与包加载架构](2026-12-01-modular-monolith-boundaries-and-package-loading.md)中单阶段 `register()` 与 `app.ts` 守卫条款、[模块目录单一真相源](2026-12-07-module-catalog-ssot-and-boundary-ratchets.md)中 `app.ts` 守卫与 8 条世界白名单基线，以及[内核同事务钩子](2026-12-08-kernel-in-transaction-hooks.md)第 3 节构造期挂钩表述（汇总于[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)）。
 
 ## Alternatives considered
 

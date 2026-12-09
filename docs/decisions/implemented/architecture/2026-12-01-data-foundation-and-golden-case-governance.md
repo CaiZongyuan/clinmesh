@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-> 注：本记录第 2 节关于暂未实施运行期数据外发拦截，以及第 4 节关于远端分发常驻 `data-governance` 核心的表述，已由[可选插件迁出（协作画布／远端分发／影像阅片器）、临床科研并入湖仓、可删性与预设默认状态统一](2026-12-08-optional-plugins-extraction-and-preset-defaults.md)与[8 项部署策略、服务端加密凭据存储与能力矩阵扩展](2026-12-08-deployment-policy-and-encrypted-credentials.md)部分更新：远端分发（`/api/data/v1/remotes*`）已迁出为 L2 可选插件 `remote-distribution`，前端临床科研空间并入 `lakehouse` 可选插件，且院外大模型、远端分发推拉、本机文件导出等 8 项外发出口均已纳入运行时 `deploymentPolicy` 统一管控（`live` 默认全关）。本记录确立的四类存储隔离、两区合规红线、`Epoch` 版本冻结与来源中性三阶段黄金病例边界继续有效。
+> 注：本记录第 2 节关于暂未实施运行期外发拦截与第 4 节关于远端分发常驻 `data-governance` 的表述，已由[可选插件迁出](2026-12-08-optional-plugins-extraction-and-preset-defaults.md)与[8 项部署策略与加密凭据](2026-12-08-deployment-policy-and-encrypted-credentials.md)部分更新：远端分发（`/api/data/v1/remotes*`）已迁出为 L2 插件 `remote-distribution`，临床科研空间并入 `lakehouse` 插件，全部 8 项外发出口均纳入运行时 `deploymentPolicy`（`live` 默认全关）。四类存储隔离、两区合规红线、`Epoch` 冻结与来源中性三阶段黄金病例边界继续有效。
 
 在引入独立数据底座之前，ClinMesh 的数据资产与仿真病例管理存在五类结构性瓶颈，制约外部临床数据接入、黄金病例建设与医院配置扩展：
 
