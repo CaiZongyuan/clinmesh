@@ -784,6 +784,7 @@ rules:
       - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
       - apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
       - apps/server/tests/w3-6a-changeset-preview-and-sign.test.ts
+      - apps/server/tests/w3-7-external-write-and-directives.test.ts
       - apps/web/src/features/outpatient/completion-checklist.test.tsx
 
   - ontologyId: RULE-RX-SINGLE-SOURCE-AND-SAFETY

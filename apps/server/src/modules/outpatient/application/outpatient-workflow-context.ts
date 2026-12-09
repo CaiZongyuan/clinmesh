@@ -130,7 +130,7 @@ export class OutpatientWorkflowContext {
         if (this.#hasPharmacy) {
           const status = this.#pharmacy.medicationCompletionStatus(context, caseId)
           return {
-            enforced: status.prescriptionConclusionSupported || extension !== undefined,
+            enforced: status.prescriptionConclusionSupported || extension?.recorded === true,
             hasPendingDraft: status.hasDraft || extension?.hasPendingDraft === true,
             recorded: status.hasIssuedPrescription
               || status.hasNoMedicationConclusion

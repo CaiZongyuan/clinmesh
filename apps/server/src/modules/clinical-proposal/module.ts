@@ -1,4 +1,5 @@
 import {
+  EXTERNAL_CLINICAL_WRITE_PORT,
   getTablesByOwner,
   type ModuleDefinition,
 } from '../../kernel/index.ts'
@@ -23,6 +24,7 @@ import {
 } from '../inpatient/ports.ts'
 import {
   OUTPATIENT_CHANGESET_EXECUTOR_PORT,
+  OUTPATIENT_MEDICATION_CONCLUSION_EXTENSION_PORT,
   OUTPATIENT_PORT,
   OUTPATIENT_SCOPE_LOOKUP_PORT,
   type OutpatientPort,
@@ -57,7 +59,10 @@ const CLINICAL_PROPOSAL_MODULE_METADATA = {
     'pharmacy',
   ],
   ownedTables: CLINICAL_PROPOSAL_OWNED_TABLES,
-  providesPorts: [CLINICAL_PROPOSAL_PORT],
+  providesPorts: [
+    CLINICAL_PROPOSAL_PORT,
+    OUTPATIENT_MEDICATION_CONCLUSION_EXTENSION_PORT,
+  ],
   consumesPorts: [IDENTITY_PORT, ACCESS_JUDGMENT_PORT],
   subscribesHooks: [
     CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK,
@@ -91,6 +96,15 @@ export function createClinicalProposalModule(
       context.ports.register(CLINICAL_PROPOSAL_PORT, service, {
         providerModuleId: 'clinical-proposal',
       })
+      if (!context.ports.has(OUTPATIENT_MEDICATION_CONCLUSION_EXTENSION_PORT)) {
+        context.ports.register(OUTPATIENT_MEDICATION_CONCLUSION_EXTENSION_PORT, {
+          evaluate: (actorContext, caseId) => (
+            service.evaluateMedicationConclusionExtension(actorContext, caseId)
+          ),
+        }, {
+          providerModuleId: 'clinical-proposal',
+        })
+      }
 
       context.mountRoutes('/', createClinicalProposalRouter({
         identity,
@@ -130,6 +144,7 @@ export function createClinicalProposalModule(
             outpatientScopeLookup,
             pharmacy,
             pharmacyExecutor,
+            resolveExternalClinicalWrite: () => linkContext.ports.tryResolve(EXTERNAL_CLINICAL_WRITE_PORT),
           })
 
           // 向 identity 的照护团队转交扩展点注入执行中守卫（409 CHANGESET_EXECUTING）
@@ -203,6 +218,11 @@ export function createClinicalProposalModule(
               )
             }
           }
+        },
+        start(startContext) {
+          service.attachExternalClinicalWriteResolver(
+            () => startContext.ports.tryResolve(EXTERNAL_CLINICAL_WRITE_PORT),
+          )
         },
         shutdown() {
           for (const unregister of unregisterHooks) unregister()

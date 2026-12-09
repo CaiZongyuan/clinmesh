@@ -677,3 +677,47 @@ fixtures:
     relatedRuleIds:
       - RULE-COMPLETION-SEVEN-GATES
     sourceTestRef: apps/server/tests/w3-6a-changeset-preview-and-sign.test.ts
+
+  - id: FIX-ENCOUNTER-COMPLETE-BLOCKED-UNACKNOWLEDGED-DIRECTIVE
+    titleZh: 存在未确认录入的结构化指令阻断门诊完诊（409 ENCOUNTER_COMPLETION_BLOCKED）
+    titleEn: Encounter completion blocked by unacknowledged structured directive receipt
+    descriptionZh: 关闭药房或检查检验模块且外部写端口未接通的部署中，门诊处方、无需用药或检查组经 structured-directive 执行绑定签批并生成结构化指令回执（clinical_directive_receipt）；在医生本人调用 clinical-changeset.directive.acknowledge 声明已录入医院系统之前，调用 encounter.complete 被完诊门禁拒绝并返回 409 ENCOUNTER_COMPLETION_BLOCKED，列出稳定编码 structured-directives-acknowledged 及未确认录入的指令。
+    behaviorId: BEH-ENCOUNTER-COMPLETE
+    operationId: encounter.complete
+    scenarioKind: gate-rejection
+    visibility: public
+    status: implemented
+    actorContext:
+      roleCode: outpatient-doctor
+      practitionerLabel: 林景川（合成主接诊医生）
+      workspaceId: ws-outpatient-demo
+      epoch: epoch-2026-demo-01
+      responsibilityMatch: true
+    preconditions:
+      - 门诊已签批病历与主诊断，且通过 structured-directive 签批生成未确认录入的结构化指令回执（structured-directives-acknowledged 未满足）
+      - 用药结论已由已签批的外部结构化指令满足，无其他未签批已采纳变更草稿
+    request:
+      idempotencyKey: demo-complete-unacked-directive-20260915-015
+      expectedVersions:
+        Encounter/enc-demo-001: "9"
+      input:
+        encounterId: enc-demo-001
+        encounterVersion: "9"
+    expectedOutcome:
+      httpStatus: 409
+      status: rejected
+      errorCode: ENCOUNTER_COMPLETION_BLOCKED
+      outcome: definitely_not_sent
+      retryable: false
+      summaryZh: 完诊门禁检测到未确认录入医院系统的结构化指令回执（structured-directives-acknowledged），拒绝完诊并列出待确认指令。
+      effects: []
+      recoveryGuidanceZh: 请门诊医生本人将结构化临床指令录入医院系统后调用 clinical-changeset.directive.acknowledge 确认录入，再重新执行完诊。
+      sampleResponse:
+        error:
+          code: ENCOUNTER_COMPLETION_BLOCKED
+          outcome: definitely_not_sent
+          retryable: false
+          message: 完诊条件未满足：存在待确认录入医院系统的结构化指令：dir-demo-001(prescription-sheet)（structured-directives-acknowledged）
+    relatedRuleIds:
+      - RULE-COMPLETION-SEVEN-GATES
+    sourceTestRef: apps/server/tests/w3-7-external-write-and-directives.test.ts

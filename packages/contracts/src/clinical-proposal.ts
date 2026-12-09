@@ -97,6 +97,32 @@ export const clinicalChangesetExecutionBindingSchema = z.enum([
 ])
 export type ClinicalChangesetExecutionBinding = z.infer<typeof clinicalChangesetExecutionBindingSchema>
 
+export const clinicalChangesetReconciliationStateSchema = z.enum([
+  'frozen',
+  'confirmed-applied',
+  'confirmed-not-applied',
+])
+export type ClinicalChangesetReconciliationState = z.infer<typeof clinicalChangesetReconciliationStateSchema>
+
+export const clinicalChangesetReconciliationVerdictSchema = z.enum([
+  'confirmed-applied',
+  'confirmed-not-applied',
+])
+export type ClinicalChangesetReconciliationVerdict = z.infer<typeof clinicalChangesetReconciliationVerdictSchema>
+
+export const clinicalDirectiveKindSchema = z.enum([
+  'investigation-batch',
+  'prescription-sheet',
+  'medication-conclusion',
+])
+export type ClinicalDirectiveKind = z.infer<typeof clinicalDirectiveKindSchema>
+
+export const clinicalDirectiveReceiptStatusSchema = z.enum([
+  'pending-copy-acknowledgement',
+  'acknowledged',
+])
+export type ClinicalDirectiveReceiptStatus = z.infer<typeof clinicalDirectiveReceiptStatusSchema>
+
 export const clinicalChangesetDownstreamStatusSchema = z.enum([
   'accepted',
   'returned',
@@ -751,6 +777,23 @@ export const changesetSignGroupErrorSchema = z.object({
 }).strict()
 export type ChangesetSignGroupError = z.infer<typeof changesetSignGroupErrorSchema>
 
+export const clinicalDirectiveReceiptViewSchema = z.object({
+  directiveId: z.string().min(1),
+  changesetId: z.string().min(1),
+  groupId: z.string().min(1),
+  patientId: z.string().min(1),
+  directiveKind: clinicalDirectiveKindSchema,
+  investigationKind: clinicalChangesetInvestigationKindSchema.nullable().optional(),
+  status: clinicalDirectiveReceiptStatusSchema,
+  authoredByActorId: z.string().min(1),
+  authoredByPractitionerRoleId: z.string().min(1),
+  structuredSummary: z.record(z.string(), z.unknown()),
+  copyAcknowledgedAt: z.iso.datetime({ offset: true }).nullable(),
+  copyAcknowledgedByActorId: z.string().min(1).nullable(),
+  createdAt: z.iso.datetime({ offset: true }),
+}).strict()
+export type ClinicalDirectiveReceiptView = z.infer<typeof clinicalDirectiveReceiptViewSchema>
+
 export const clinicalChangesetGroupViewSchema = z.object({
   groupId: z.string().min(1),
   groupKind: clinicalChangesetGroupKindSchema,
@@ -766,7 +809,10 @@ export const clinicalChangesetGroupViewSchema = z.object({
   executionIdempotencyKey: z.string().min(1).nullable().optional(),
   attemptActorId: z.string().min(1).nullable().optional(),
   attemptPractitionerRoleId: z.string().min(1).nullable().optional(),
+  leaseVersion: z.number().int().nonnegative().optional(),
+  reconciliationState: clinicalChangesetReconciliationStateSchema.nullable().optional(),
   supersededByGroupId: z.string().min(1).nullable().optional(),
+  directiveReceipt: clinicalDirectiveReceiptViewSchema.nullable().optional(),
   error: changesetSignGroupErrorSchema.nullable().optional(),
   downstreamStatus: clinicalChangesetDownstreamStatusSchema.nullable(),
   downstreamSource: clinicalChangesetDownstreamSourceSchema.nullable(),
@@ -1080,6 +1126,9 @@ export const changesetSignGroupOutcomeSchema = z.object({
   commandOperation: z.string().min(1).nullable(),
   executionIdempotencyKey: z.string().min(1).nullable(),
   frozenPayloadSha256: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
+  leaseVersion: z.number().int().nonnegative().optional(),
+  reconciliationState: clinicalChangesetReconciliationStateSchema.nullable().optional(),
+  directiveReceipt: clinicalDirectiveReceiptViewSchema.nullable().optional(),
   receipt: z.record(z.string(), z.unknown()).nullable(),
   error: changesetSignGroupErrorSchema.nullable(),
 }).strict()
@@ -1105,6 +1154,7 @@ export const clinicalChangesetRecoverActionSchema = z.enum([
   'return-to-draft',
   'discard',
   'colleague-takeover',
+  'reconcile-verdict',
 ])
 export type ClinicalChangesetRecoverAction = z.infer<typeof clinicalChangesetRecoverActionSchema>
 
@@ -1115,6 +1165,10 @@ export const clinicalChangesetRecoverOutcomeSchema = z.enum([
   'discarded',
   'taken-over',
   'takeover-voided-original-committed',
+  'reconciled-confirmed-applied',
+  'reconciled-confirmed-not-applied',
+  'retry-failed',
+  'frozen-ambiguous',
 ])
 export type ClinicalChangesetRecoverOutcome = z.infer<typeof clinicalChangesetRecoverOutcomeSchema>
 
@@ -1124,9 +1178,26 @@ export const recoverClinicalChangesetInputSchema = z.object({
   groupId: z.string().trim().min(1).max(128),
   expectedGroupStatus: clinicalChangesetGroupStatusSchema,
   action: clinicalChangesetRecoverActionSchema,
+  reconciliationVerdict: clinicalChangesetReconciliationVerdictSchema.optional(),
+  externalReceiptId: z.string().trim().min(1).max(128).optional(),
   expectedAttemptActorId: z.string().trim().min(1).max(128).optional(),
   reason: z.string().trim().min(1).max(500).optional(),
-}).strict()
+}).strict().superRefine((value, ctx) => {
+  if (value.action === 'reconcile-verdict' && value.reconciliationVerdict === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['reconciliationVerdict'],
+      message: 'reconciliationVerdict is required when action is reconcile-verdict',
+    })
+  }
+  if (value.action !== 'reconcile-verdict' && value.reconciliationVerdict !== undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['reconciliationVerdict'],
+      message: 'reconciliationVerdict is only allowed when action is reconcile-verdict',
+    })
+  }
+})
 export type RecoverClinicalChangesetInput = z.infer<typeof recoverClinicalChangesetInputSchema>
 
 export const recoverClinicalChangesetRequestSchema = z.object({
@@ -1148,3 +1219,28 @@ export const recoverClinicalChangesetResponseSchema = commandResponseSchema(
   recoverClinicalChangesetDataSchema,
 )
 export type RecoverClinicalChangesetResponse = z.infer<typeof recoverClinicalChangesetResponseSchema>
+
+// ── Operation 9: clinical-changeset.directive.acknowledge ────────────────────
+
+export const acknowledgeClinicalDirectiveInputSchema = z.object({
+  subjectKind: z.literal('outpatient').default('outpatient'),
+  subjectId: z.string().trim().min(1).max(128),
+  directiveId: z.string().trim().min(1).max(128),
+  expectedStatus: clinicalDirectiveReceiptStatusSchema,
+}).strict()
+export type AcknowledgeClinicalDirectiveInput = z.infer<typeof acknowledgeClinicalDirectiveInputSchema>
+
+export const acknowledgeClinicalDirectiveRequestSchema = z.object({
+  input: acknowledgeClinicalDirectiveInputSchema,
+}).strict()
+
+export const acknowledgeClinicalDirectiveDataSchema = z.object({
+  directive: clinicalDirectiveReceiptViewSchema,
+  changeset: clinicalChangesetViewSchema,
+}).strict()
+export type AcknowledgeClinicalDirectiveData = z.infer<typeof acknowledgeClinicalDirectiveDataSchema>
+
+export const acknowledgeClinicalDirectiveResponseSchema = commandResponseSchema(
+  acknowledgeClinicalDirectiveDataSchema,
+)
+export type AcknowledgeClinicalDirectiveResponse = z.infer<typeof acknowledgeClinicalDirectiveResponseSchema>

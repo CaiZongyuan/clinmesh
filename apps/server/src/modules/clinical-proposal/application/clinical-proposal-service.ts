@@ -5,11 +5,14 @@ import {
   CHANGESET_PREVIEW_DEGRADED_MESSAGE,
   CHANGESET_SAGA_DEFINITION_VERSION,
   CLINICAL_PROPOSAL_ERROR_CODES,
+  acknowledgeClinicalDirectiveDataSchema,
+  acknowledgeClinicalDirectiveInputSchema,
   adoptClinicalChangesetDataSchema,
   adoptClinicalChangesetInputSchema,
   changesetSignGroupErrorSchema,
   clinicalChangesetSignPreviewResultSchema,
   clinicalChangesetViewSchema,
+  clinicalDirectiveReceiptViewSchema,
   dismissClinicalChangesetDataSchema,
   dismissClinicalChangesetInputSchema,
   editClinicalChangesetDataSchema,
@@ -26,10 +29,13 @@ import {
   signClinicalChangesetDataSchema,
   signClinicalChangesetInputSchema,
   validateChangesetGroupPayload,
+  type AcknowledgeClinicalDirectiveInput,
+  type AcknowledgeClinicalDirectiveResponse,
   type AdoptClinicalChangesetInput,
   type AdoptClinicalChangesetResponse,
   type AdoptedDraftAuditEntry,
   type ChangesetAgentDraftEntry,
+  type ChangesetSignGroupError,
   type ChangesetSignGroupOutcome,
   type ChangesetSignPreviewGroupResult,
   type ChangesetSignPreviewIssue,
@@ -39,6 +45,8 @@ import {
   type ClinicalChangesetGroupView,
   type ClinicalChangesetInvestigationKind,
   type ClinicalChangesetView,
+  type ClinicalDirectiveKind,
+  type ClinicalDirectiveReceiptView,
   type DismissClinicalChangesetInput,
   type DismissClinicalChangesetResponse,
   type EditClinicalChangesetInput,
@@ -58,6 +66,16 @@ import {
 } from '@clinmesh/contracts/clinical-proposal'
 import { clinicalOverrideInputSchema, type ClinicalOverrideInput } from '@clinmesh/contracts/clinical-quality'
 import type { EncounterCompletionItem } from '@clinmesh/contracts/his'
+import {
+  externalClinicalWriteCapabilitiesSchema,
+  outboundWriteReceiptLookupResultSchema,
+  outboundWriteSubmitResultSchema,
+  type ExternalClinicalWriteCapabilities,
+  type ExternalClinicalWriteDownstreamState,
+  type ExternalClinicalWritePort,
+  type OutboundWriteReceiptLookupResult,
+  type OutboundWriteSubmitResult,
+} from '@clinmesh/contracts/narrow-ports'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import {
@@ -124,7 +142,9 @@ import {
   legacyInvestigationToGroupPayload,
   legacyPrescriptionToGroupPayload,
   mapGroupKindToCompletionTarget,
+  mapGroupToExternalWriteKind,
   resolveChangesetAttentionReason,
+  resolveGroupExecutionBinding,
   resolveGroupExecutionMetadata,
   sortGroupsForExecution,
 } from '../domain/changeset-rules.ts'
@@ -136,6 +156,7 @@ import {
   parseLockedFieldPathsJson,
   type ClinicalChangesetGroupRow,
   type ClinicalChangesetRow,
+  type ClinicalDirectiveReceiptRow,
 } from '../infra/clinical-proposal-repository.ts'
 import type {
   ClinicalProposalPort,
@@ -171,6 +192,19 @@ interface OptionalDependencies {
   outpatientScopeLookup?: OutpatientScopeLookupPort | undefined
   pharmacy?: PharmacyPort | undefined
   pharmacyExecutor?: PharmacyChangesetExecutorPort | undefined
+  resolveExternalClinicalWrite?: (() => ExternalClinicalWritePort | undefined) | undefined
+}
+
+class StaleExternalLeaseError extends Error {
+  readonly groupId: string
+  readonly leaseVersion: number
+
+  constructor(groupId: string, leaseVersion: number) {
+    super(`外部写入尝试的租约版本已过期（groupId=${groupId}, leaseVersion=${leaseVersion}），晚到结果已忽略`)
+    this.name = 'StaleExternalLeaseError'
+    this.groupId = groupId
+    this.leaseVersion = leaseVersion
+  }
 }
 
 class PreviewBudgetExceededError extends Error {
@@ -252,6 +286,13 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     this.#optional.outpatientScopeLookup = deps.outpatientScopeLookup
     this.#optional.pharmacy = deps.pharmacy
     this.#optional.pharmacyExecutor = deps.pharmacyExecutor
+    this.#optional.resolveExternalClinicalWrite = deps.resolveExternalClinicalWrite
+  }
+
+  attachExternalClinicalWriteResolver(
+    resolver: (() => ExternalClinicalWritePort | undefined) | undefined,
+  ): void {
+    this.#optional.resolveExternalClinicalWrite = resolver
   }
 
   clearOptionalDependencies(): void {
@@ -266,6 +307,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     this.#optional.outpatientScopeLookup = undefined
     this.#optional.pharmacy = undefined
     this.#optional.pharmacyExecutor = undefined
+    this.#optional.resolveExternalClinicalWrite = undefined
   }
 
   // ── Extension Points (Injected into Lower Modules during link()) ───────────
@@ -342,6 +384,34 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     return undefined
   }
 
+  evaluateMedicationConclusionExtension(
+    context: ActorContext,
+    caseId: string,
+  ): {
+    readonly recorded: boolean
+    readonly hasPendingDraft?: boolean | undefined
+    readonly enforceWhenPharmacyDisabled?: boolean | undefined
+    readonly source?: string | undefined
+  } {
+    const committed = this.#repository.findCommittedExternalMedicationGroupForOutpatientCase(context, caseId)
+    if (committed !== undefined) {
+      return {
+        recorded: true,
+        hasPendingDraft: false,
+        enforceWhenPharmacyDisabled: true,
+        source: committed.execution_binding === 'external-write-port'
+          ? 'external-write-port'
+          : 'structured-directive',
+      }
+    }
+    return {
+      recorded: false,
+      hasPendingDraft: false,
+      enforceWhenPharmacyDisabled: true,
+      source: 'clinical-proposal-external-directive',
+    }
+  }
+
   evaluateEncounterCompletionConditions(
     context: ActorContext,
     caseId: string,
@@ -349,6 +419,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     const openChangeset = this.#repository.findOpenChangesetBySubject(context, 'outpatient', caseId)
     if (openChangeset === undefined) return []
     const groups = this.#repository.listGroupsByChangeset(context, openChangeset.changeset_id)
+    const groupById = new Map(groups.map(group => [group.group_id, group]))
     const blockingGroup = groups.find(group => (
       group.status === 'queued'
       || group.status === 'executing'
@@ -359,20 +430,56 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         && hasAdoptedGroupContent(group.group_kind, parseGroupPayloadJson(group.payload_json))
       )
     ))
-    if (blockingGroup !== undefined) {
-      return [{
-        code: 'no-unsigned-adopted-changeset',
-        status: 'incomplete',
-        statusText: '存在已采纳但未签批的变更内容',
-        target: mapGroupKindToCompletionTarget(blockingGroup.group_kind, blockingGroup.investigation_kind),
-      }]
+    const items: EncounterCompletionItem[] = [
+      blockingGroup !== undefined
+        ? {
+            code: 'no-unsigned-adopted-changeset',
+            status: 'incomplete',
+            statusText: '存在已采纳但未签批的变更内容',
+            target: mapGroupKindToCompletionTarget(blockingGroup.group_kind, blockingGroup.investigation_kind),
+          }
+        : {
+            code: 'no-unsigned-adopted-changeset',
+            status: 'complete',
+            statusText: '无已采纳未签批变更内容',
+            target: 'clinical-document',
+          },
+    ]
+
+    const directives = this.#repository.listDirectiveReceiptsByChangeset(context, openChangeset.changeset_id)
+    if (directives.length > 0) {
+      const unacknowledged = directives.filter(directive => directive.copy_acknowledged_at === null)
+      if (unacknowledged.length > 0) {
+        const firstUnacked = unacknowledged[0]!
+        const targetGroup = groupById.get(firstUnacked.group_id)
+        const unackedSummary = unacknowledged
+          .map(directive => `${directive.directive_id}(${directive.directive_kind})`)
+          .join('、')
+        items.push({
+          code: 'structured-directives-acknowledged',
+          status: 'incomplete',
+          statusText: `存在待确认录入医院系统的结构化指令：${unackedSummary}`,
+          target: mapGroupKindToCompletionTarget(
+            firstUnacked.directive_kind,
+            targetGroup?.investigation_kind ?? null,
+          ),
+        })
+      } else {
+        const firstDirective = directives[0]!
+        const targetGroup = groupById.get(firstDirective.group_id)
+        items.push({
+          code: 'structured-directives-acknowledged',
+          status: 'complete',
+          statusText: '结构化指令均已确认录入',
+          target: mapGroupKindToCompletionTarget(
+            firstDirective.directive_kind,
+            targetGroup?.investigation_kind ?? null,
+          ),
+        })
+      }
     }
-    return [{
-      code: 'no-unsigned-adopted-changeset',
-      status: 'complete',
-      statusText: '无已采纳未签批变更内容',
-      target: 'clinical-document',
-    }]
+
+    return items
   }
 
   onEncounterCompleted(
@@ -512,7 +619,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
   /**
    * 内核启动恢复步骤（全部模块启动完成后运行）：
    * 扫描残留 `executing` 状态的待签批变更，将内部执行中组置为 `failed` 并注明进程中断，
-   * 预留外部写端口组进入 `ambiguous` 对账冻结分支，并将尚未执行的 `queued` 组退回 `draft`，
+   * 将外部写端口组转入 `ambiguous` 对账冻结并标记待处理，并将尚未执行的 `queued` 组退回 `draft`，
    * 按 优先级更新变更状态至 `attention-required`（若未启动任何执行组则回到 `open`）。
    */
   recoverExecutingChangesetsOnStartup(): ExecutingChangesetStartupRecoverySummary {
@@ -657,8 +764,9 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         return emptyResponse
       }
       const groups = this.#repository.listGroupsByChangeset(context, row.changeset_id)
+      const directives = this.#repository.listDirectiveReceiptsByChangeset(context, row.changeset_id)
       const now = this.#currentTime(context)
-      const view = this.#buildChangesetView(row, groups, (drafts) => (
+      const view = this.#buildChangesetView(row, groups, directives, (drafts) => (
         this.#evaluateDraftsStale(context, drafts, now).drafts
       ))
       const response = readClinicalChangesetResponseSchema.parse({
@@ -1987,12 +2095,12 @@ export class ClinicalProposalService implements ClinicalProposalPort {
   }
 
   #assertGroupEditableForSlot(group: ClinicalChangesetGroupRow): void {
-    if (group.status === 'failed' || group.status === 'ambiguous') {
+    if (group.status === 'failed' || group.status === 'ambiguous' || group.reconciliation_state === 'frozen') {
       throw new ClinicalProposalError(
         CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_ATTENTION_REQUIRED,
-        `目标槽位存在待处理组（status=${group.status}），须先完成恢复处理后才能编辑或提出`,
+        `目标槽位存在待处理或对账冻结组（status=${group.status}），须先完成恢复处理后才能编辑或提出`,
         409,
-        { groupId: group.group_id, status: group.status },
+        { groupId: group.group_id, status: group.status, reconciliationState: group.reconciliation_state },
       )
     }
     if (group.status === 'queued' || group.status === 'executing') {
@@ -2229,18 +2337,48 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       )
     }
     const groups = this.#repository.listGroupsByChangeset(context, row.changeset_id)
-    return this.#buildChangesetView(row, groups, drafts => [...drafts])
+    const directives = this.#repository.listDirectiveReceiptsByChangeset(context, row.changeset_id)
+    return this.#buildChangesetView(row, groups, directives, drafts => [...drafts])
+  }
+
+  #toDirectiveReceiptView(
+    row: ClinicalDirectiveReceiptRow,
+    investigationKind?: ClinicalChangesetInvestigationKind | null,
+  ): ClinicalDirectiveReceiptView {
+    return clinicalDirectiveReceiptViewSchema.parse({
+      directiveId: row.directive_id,
+      changesetId: row.changeset_id,
+      groupId: row.group_id,
+      patientId: row.patient_id,
+      directiveKind: row.directive_kind,
+      ...(investigationKind === undefined ? {} : { investigationKind }),
+      status: row.copy_acknowledged_at === null ? 'pending-copy-acknowledgement' : 'acknowledged',
+      authoredByActorId: row.authored_by_actor_id,
+      authoredByPractitionerRoleId: row.authored_by_practitioner_role_id,
+      structuredSummary: parseGroupPayloadJson(row.structured_summary_json),
+      copyAcknowledgedAt: row.copy_acknowledged_at,
+      copyAcknowledgedByActorId: row.copy_acknowledged_by_actor_id,
+      createdAt: row.created_at,
+    })
   }
 
   #buildChangesetView(
     row: ClinicalChangesetRow,
     groupRows: readonly ClinicalChangesetGroupRow[],
+    directiveRows: readonly ClinicalDirectiveReceiptRow[],
     transformDrafts: (drafts: readonly ChangesetAgentDraftEntry[]) => ChangesetAgentDraftEntry[],
   ): ClinicalChangesetView {
+    const directiveByGroupId = new Map<string, ClinicalDirectiveReceiptRow>(
+      directiveRows.map(directive => [directive.group_id, directive]),
+    )
     const groups: ClinicalChangesetGroupView[] = groupRows.map(group => {
       const parsedError = group.error_json === null
         ? null
         : changesetSignGroupErrorSchema.parse(JSON.parse(group.error_json))
+      const directiveRow = directiveByGroupId.get(group.group_id)
+      const directiveReceipt = directiveRow === undefined
+        ? null
+        : this.#toDirectiveReceiptView(directiveRow, group.investigation_kind)
       return {
         groupId: group.group_id,
         groupKind: group.group_kind,
@@ -2256,7 +2394,10 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         executionIdempotencyKey: group.execution_idempotency_key,
         attemptActorId: group.attempt_actor_id,
         attemptPractitionerRoleId: group.attempt_practitioner_role_id,
+        leaseVersion: group.lease_version,
+        reconciliationState: group.reconciliation_state,
         supersededByGroupId: group.superseded_by_group_id,
+        directiveReceipt,
         error: parsedError,
         downstreamStatus: group.downstream_status,
         downstreamSource: group.downstream_source,
@@ -2320,7 +2461,11 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         )
         const outpatientBaseline = this.#readOutpatientBaselineIfNeeded(input.context, subject)
         const inpatientBaseline = this.#readInpatientBaselineIfNeeded(input.context, subject)
-        const orderedPlans = this.#buildSignExecutionPlans(loaded.selectedGroups, outpatientBaseline)
+        const orderedPlans = await this.#buildSignExecutionPlans(
+          subject,
+          loaded.selectedGroups,
+          outpatientBaseline,
+        )
         const telemetryGroupKind = orderedPlans.length === 1 ? orderedPlans[0]!.groupKind : 'batch'
         recordMeta({
           outcome: 'error',
@@ -2363,6 +2508,91 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             }
           : undefined
 
+        const buildStaticPreviewForPlan = (
+          plan: (typeof orderedPlans)[number],
+          mode: 'static' | 'degraded',
+        ): ChangesetSignPreviewGroupResult => {
+          const unadoptedCount = parseAgentDraftsJson(plan.group.agent_draft_json).length
+          if (!hasAdoptedGroupContent(plan.groupKind, plan.payload)) {
+            return {
+              groupId: plan.group.group_id,
+              groupKind: plan.groupKind,
+              investigationKind: plan.group.investigation_kind,
+              orderAction: plan.group.order_action,
+              stepNo: plan.stepNo,
+              executionBinding: plan.executionBinding,
+              catalogOperationId: plan.catalogOperationId,
+              commandOperation: plan.commandOperation,
+              payloadSha256: plan.payloadSha256,
+              status: 'blocked',
+              issues: [{
+                severity: 'hard-block',
+                code: CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_NO_ADOPTED_CONTENT,
+                message: '该组尚无已采纳的医生内容，未采纳的智能体草稿不会参与签批',
+                overridable: false,
+                source: 'domain',
+              }],
+              unadoptedAgentDraftCount: unadoptedCount,
+            }
+          }
+          const staticCheck = runStaticPrecheck({
+            context: input.context,
+            cds: this.#optional.cds,
+            subject: {
+              subjectKind: subject.subjectKind,
+              subjectId: subject.subjectId,
+              patientId: subject.patientId,
+              asOf: checkedAt,
+            },
+            groupKind: plan.groupKind,
+            investigationKind: plan.group.investigation_kind,
+            orderAction: plan.group.order_action,
+            candidatePayload: plan.payload,
+          })
+          const issues: ChangesetSignPreviewIssue[] = staticCheck.issues.map(issue => ({
+            severity: issue.severity,
+            code: issue.code,
+            message: issue.message,
+            ...(issue.fieldPath === undefined ? {} : { fieldPath: issue.fieldPath }),
+            overridable: issue.severity === 'warning',
+            source: issue.source,
+          }))
+          if (plan.groupKind === 'inpatient-discharge' && unsignedOrderDraftWarningIssue !== undefined) {
+            issues.push(unsignedOrderDraftWarningIssue)
+          }
+          const hasHardBlock = issues.some(issue => issue.severity === 'hard-block')
+          const hasWarning = issues.some(issue => issue.severity === 'warning')
+          return {
+            groupId: plan.group.group_id,
+            groupKind: plan.groupKind,
+            investigationKind: plan.group.investigation_kind,
+            orderAction: plan.group.order_action,
+            stepNo: plan.stepNo,
+            executionBinding: plan.executionBinding,
+            catalogOperationId: plan.catalogOperationId,
+            commandOperation: plan.commandOperation,
+            payloadSha256: plan.payloadSha256,
+            status: hasHardBlock
+              ? 'blocked'
+              : mode === 'degraded'
+                ? 'degraded'
+                : hasWarning
+                  ? 'warning'
+                  : 'ready',
+            issues,
+            unadoptedAgentDraftCount: unadoptedCount,
+          }
+        }
+
+        // 走 external-write-port 或 structured-directive 的组不参与写事务内真实命令预演，在事务外仅做静态预检与前序门禁检查（A3 / A6）
+        const nonInternalResults = new Map<string, ChangesetSignPreviewGroupResult>()
+        for (const plan of orderedPlans) {
+          if (plan.executionBinding !== 'internal-command') {
+            nonInternalResults.set(plan.group.group_id, buildStaticPreviewForPlan(plan, 'static'))
+          }
+        }
+        const internalPlans = orderedPlans.filter(plan => plan.executionBinding === 'internal-command')
+
         const nowMs = this.#testHooks?.nowMs ?? (() => performance.now())
         const startMs = nowMs()
         const checkBudget = () => {
@@ -2375,181 +2605,129 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         let degraded = false
         let groupResults: ChangesetSignPreviewGroupResult[]
 
-        try {
-          const silentOutcome = this.#commands.runSilentPreview(() => {
-            const workingVersions: Record<string, string> = { ...initialExpectedVersions }
-            const results: ChangesetSignPreviewGroupResult[] = []
+        if (internalPlans.length === 0) {
+          groupResults = orderedPlans.map(plan => nonInternalResults.get(plan.group.group_id)!)
+        } else {
+          try {
+            const silentOutcome = this.#commands.runSilentPreview(() => {
+              const workingVersions: Record<string, string> = { ...initialExpectedVersions }
+              const internalResultsById = new Map<string, ChangesetSignPreviewGroupResult>()
 
-            for (let index = 0; index < orderedPlans.length; index += 1) {
-              const plan = orderedPlans[index]!
-              this.#testHooks?.onPreviewGroupStart?.({
-                changesetId: loaded.changeset.changeset_id,
-                groupId: plan.group.group_id,
-                groupKind: plan.groupKind,
-                index,
-              })
-              checkBudget()
-
-              const unadoptedCount = parseAgentDraftsJson(plan.group.agent_draft_json).length
-              if (!hasAdoptedGroupContent(plan.groupKind, plan.payload)) {
-                results.push({
+              for (let index = 0; index < internalPlans.length; index += 1) {
+                const plan = internalPlans[index]!
+                this.#testHooks?.onPreviewGroupStart?.({
+                  changesetId: loaded.changeset.changeset_id,
                   groupId: plan.group.group_id,
                   groupKind: plan.groupKind,
-                  investigationKind: plan.group.investigation_kind,
-                  orderAction: plan.group.order_action,
-                  stepNo: plan.stepNo,
-                  executionBinding: plan.executionBinding,
-                  catalogOperationId: plan.catalogOperationId,
-                  commandOperation: plan.commandOperation,
-                  payloadSha256: plan.payloadSha256,
-                  status: 'blocked',
-                  issues: [{
-                    severity: 'hard-block',
-                    code: CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_NO_ADOPTED_CONTENT,
-                    message: '该组尚无已采纳的医生内容，未采纳的智能体草稿不会参与签批',
-                    overridable: false,
-                    source: 'domain',
-                  }],
-                  unadoptedAgentDraftCount: unadoptedCount,
+                  index,
                 })
-                continue
-              }
+                checkBudget()
 
-              try {
-                const execResult = this.#commands.runInTransaction(() => (
-                  this.#executeInternalGroup({
-                    context: input.context,
-                    subject,
-                    outpatientBaseline,
-                    inpatientBaseline,
-                    plan,
-                    expectedVersions: workingVersions,
-                    idempotencyKey: `preview:${loaded.changeset.changeset_id}:g${plan.group.group_id}:r${loaded.changeset.rev}`,
-                    prepared: preparedByGroupId.get(plan.group.group_id),
-                    draftingAgentActorIds: [],
-                    isPreview: true,
+                const unadoptedCount = parseAgentDraftsJson(plan.group.agent_draft_json).length
+                if (!hasAdoptedGroupContent(plan.groupKind, plan.payload)) {
+                  internalResultsById.set(plan.group.group_id, {
+                    groupId: plan.group.group_id,
+                    groupKind: plan.groupKind,
+                    investigationKind: plan.group.investigation_kind,
+                    orderAction: plan.group.order_action,
+                    stepNo: plan.stepNo,
+                    executionBinding: plan.executionBinding,
+                    catalogOperationId: plan.catalogOperationId,
+                    commandOperation: plan.commandOperation,
+                    payloadSha256: plan.payloadSha256,
+                    status: 'blocked',
+                    issues: [{
+                      severity: 'hard-block',
+                      code: CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_NO_ADOPTED_CONTENT,
+                      message: '该组尚无已采纳的医生内容，未采纳的智能体草稿不会参与签批',
+                      overridable: false,
+                      source: 'domain',
+                    }],
+                    unadoptedAgentDraftCount: unadoptedCount,
                   })
-                ))
-                // 仅在前一组成功时将其产生/更新的资源版本传导给后续组，绝不盲读库中最新版本
-                Object.assign(workingVersions, execResult.updatedVersions)
-                const extraIssues: ChangesetSignPreviewIssue[] = []
-                if (plan.groupKind === 'inpatient-discharge' && unsignedOrderDraftWarningIssue !== undefined) {
-                  extraIssues.push(unsignedOrderDraftWarningIssue)
+                  continue
                 }
-                results.push({
-                  groupId: plan.group.group_id,
-                  groupKind: plan.groupKind,
-                  investigationKind: plan.group.investigation_kind,
-                  orderAction: plan.group.order_action,
-                  stepNo: plan.stepNo,
-                  executionBinding: plan.executionBinding,
-                  catalogOperationId: execResult.catalogOperationId,
-                  commandOperation: execResult.commandOperation,
-                  payloadSha256: plan.payloadSha256,
-                  status: extraIssues.length > 0 ? 'warning' : 'ready',
-                  issues: extraIssues,
-                  unadoptedAgentDraftCount: unadoptedCount,
-                })
-              } catch (error) {
-                const classified = classifyPreviewExecutionError(error)
-                if (classified.rethrow) throw error
-                const issues: ChangesetSignPreviewIssue[] = [...classified.issues]
-                if (plan.groupKind === 'inpatient-discharge' && unsignedOrderDraftWarningIssue !== undefined) {
-                  issues.push(unsignedOrderDraftWarningIssue)
-                }
-                const hasHardBlock = issues.some(issue => issue.severity === 'hard-block')
-                results.push({
-                  groupId: plan.group.group_id,
-                  groupKind: plan.groupKind,
-                  investigationKind: plan.group.investigation_kind,
-                  orderAction: plan.group.order_action,
-                  stepNo: plan.stepNo,
-                  executionBinding: plan.executionBinding,
-                  catalogOperationId: plan.catalogOperationId,
-                  commandOperation: plan.commandOperation,
-                  payloadSha256: plan.payloadSha256,
-                  status: hasHardBlock ? 'blocked' : 'warning',
-                  issues,
-                  unadoptedAgentDraftCount: unadoptedCount,
-                })
-              }
 
-              checkBudget()
-            }
-            return results
-          })
-          groupResults = silentOutcome.result
-        } catch (error) {
-          if (!(error instanceof PreviewBudgetExceededError)) {
-            throw error
-          }
-          // 单次预演超过 80ms 熔断：静默事务已无条件回滚，退回无写锁静态预检
-          degraded = true
-          groupResults = orderedPlans.map(plan => {
-            const unadoptedCount = parseAgentDraftsJson(plan.group.agent_draft_json).length
-            if (!hasAdoptedGroupContent(plan.groupKind, plan.payload)) {
-              return {
-                groupId: plan.group.group_id,
-                groupKind: plan.groupKind,
-                investigationKind: plan.group.investigation_kind,
-                orderAction: plan.group.order_action,
-                stepNo: plan.stepNo,
-                executionBinding: plan.executionBinding,
-                catalogOperationId: plan.catalogOperationId,
-                commandOperation: plan.commandOperation,
-                payloadSha256: plan.payloadSha256,
-                status: 'blocked' as const,
-                issues: [{
-                  severity: 'hard-block' as const,
-                  code: CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_NO_ADOPTED_CONTENT,
-                  message: '该组尚无已采纳的医生内容，未采纳的智能体草稿不会参与签批',
-                  overridable: false,
-                  source: 'domain' as const,
-                }],
-                unadoptedAgentDraftCount: unadoptedCount,
+                try {
+                  const execResult = this.#commands.runInTransaction(() => (
+                    this.#executeInternalGroup({
+                      context: input.context,
+                      subject,
+                      outpatientBaseline,
+                      inpatientBaseline,
+                      plan,
+                      expectedVersions: workingVersions,
+                      idempotencyKey: `preview:${loaded.changeset.changeset_id}:g${plan.group.group_id}:r${loaded.changeset.rev}`,
+                      prepared: preparedByGroupId.get(plan.group.group_id),
+                      draftingAgentActorIds: [],
+                      isPreview: true,
+                    })
+                  ))
+                  // 仅在前一组成功时将其产生/更新的资源版本传导给后续组，绝不盲读库中最新版本
+                  Object.assign(workingVersions, execResult.updatedVersions)
+                  const extraIssues: ChangesetSignPreviewIssue[] = []
+                  if (plan.groupKind === 'inpatient-discharge' && unsignedOrderDraftWarningIssue !== undefined) {
+                    extraIssues.push(unsignedOrderDraftWarningIssue)
+                  }
+                  internalResultsById.set(plan.group.group_id, {
+                    groupId: plan.group.group_id,
+                    groupKind: plan.groupKind,
+                    investigationKind: plan.group.investigation_kind,
+                    orderAction: plan.group.order_action,
+                    stepNo: plan.stepNo,
+                    executionBinding: plan.executionBinding,
+                    catalogOperationId: execResult.catalogOperationId,
+                    commandOperation: execResult.commandOperation,
+                    payloadSha256: plan.payloadSha256,
+                    status: extraIssues.length > 0 ? 'warning' : 'ready',
+                    issues: extraIssues,
+                    unadoptedAgentDraftCount: unadoptedCount,
+                  })
+                } catch (error) {
+                  const classified = classifyPreviewExecutionError(error)
+                  if (classified.rethrow) throw error
+                  const issues: ChangesetSignPreviewIssue[] = [...classified.issues]
+                  if (plan.groupKind === 'inpatient-discharge' && unsignedOrderDraftWarningIssue !== undefined) {
+                    issues.push(unsignedOrderDraftWarningIssue)
+                  }
+                  const hasHardBlock = issues.some(issue => issue.severity === 'hard-block')
+                  internalResultsById.set(plan.group.group_id, {
+                    groupId: plan.group.group_id,
+                    groupKind: plan.groupKind,
+                    investigationKind: plan.group.investigation_kind,
+                    orderAction: plan.group.order_action,
+                    stepNo: plan.stepNo,
+                    executionBinding: plan.executionBinding,
+                    catalogOperationId: plan.catalogOperationId,
+                    commandOperation: plan.commandOperation,
+                    payloadSha256: plan.payloadSha256,
+                    status: hasHardBlock ? 'blocked' : 'warning',
+                    issues,
+                    unadoptedAgentDraftCount: unadoptedCount,
+                  })
+                }
+
+                checkBudget()
               }
-            }
-            const staticCheck = runStaticPrecheck({
-              context: input.context,
-              cds: this.#optional.cds,
-              subject: {
-                subjectKind: subject.subjectKind,
-                subjectId: subject.subjectId,
-                patientId: subject.patientId,
-                asOf: checkedAt,
-              },
-              groupKind: plan.groupKind,
-              investigationKind: plan.group.investigation_kind,
-              orderAction: plan.group.order_action,
-              candidatePayload: plan.payload,
+              return internalResultsById
             })
-            const issues: ChangesetSignPreviewIssue[] = staticCheck.issues.map(issue => ({
-              severity: issue.severity,
-              code: issue.code,
-              message: issue.message,
-              ...(issue.fieldPath === undefined ? {} : { fieldPath: issue.fieldPath }),
-              overridable: issue.severity === 'warning',
-              source: issue.source,
-            }))
-            if (plan.groupKind === 'inpatient-discharge' && unsignedOrderDraftWarningIssue !== undefined) {
-              issues.push(unsignedOrderDraftWarningIssue)
+            groupResults = orderedPlans.map(plan => (
+              plan.executionBinding === 'internal-command'
+                ? silentOutcome.result.get(plan.group.group_id)!
+                : nonInternalResults.get(plan.group.group_id)!
+            ))
+          } catch (error) {
+            if (!(error instanceof PreviewBudgetExceededError)) {
+              throw error
             }
-            const hasHardBlock = issues.some(issue => issue.severity === 'hard-block')
-            return {
-              groupId: plan.group.group_id,
-              groupKind: plan.groupKind,
-              investigationKind: plan.group.investigation_kind,
-              orderAction: plan.group.order_action,
-              stepNo: plan.stepNo,
-              executionBinding: plan.executionBinding,
-              catalogOperationId: plan.catalogOperationId,
-              commandOperation: plan.commandOperation,
-              payloadSha256: plan.payloadSha256,
-              status: hasHardBlock ? 'blocked' as const : 'degraded' as const,
-              issues,
-              unadoptedAgentDraftCount: unadoptedCount,
-            }
-          })
+            // 单次预演超过 80ms 熔断：静默事务已无条件回滚，退回无写锁静态预检
+            degraded = true
+            groupResults = orderedPlans.map(plan => (
+              plan.executionBinding === 'internal-command'
+                ? buildStaticPreviewForPlan(plan, 'degraded')
+                : nonInternalResults.get(plan.group.group_id)!
+            ))
+          }
         }
 
         const hasAnyHardBlock = groupResults.some(
@@ -2645,7 +2823,11 @@ export class ClinicalProposalService implements ClinicalProposalPort {
 
     const outpatientBaseline = this.#readOutpatientBaselineIfNeeded(input.context, subject)
     const inpatientBaseline = this.#readInpatientBaselineIfNeeded(input.context, subject)
-    const orderedPlans = this.#buildSignExecutionPlans(loaded.selectedGroups, outpatientBaseline)
+    const orderedPlans = await this.#buildSignExecutionPlans(
+      subject,
+      loaded.selectedGroups,
+      outpatientBaseline,
+    )
     this.#assertOutpatientSignPrerequisites(subject, orderedPlans, outpatientBaseline)
 
     // 校验预演修订号与载荷摘要一致性（409 CHANGESET_PREVIEW_STALE）
@@ -2685,19 +2867,26 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       }
     }
 
-    // 药事与生理安全硬性拦截不可通过临床理由放行（预演结果已有非可越权硬拦截时冻结前即拒绝）
-    if (!persistedPreview.degraded) {
-      for (const previewGroup of persistedPreview.groups) {
-        const hardBlock = previewGroup.issues.find(
-          issue => issue.severity === 'hard-block' && !issue.overridable,
+    // 药事与生理安全硬性拦截不可通过临床理由放行（预演结果已有非可越权硬拦截时冻结前即拒绝；
+    // 即使内部组预演超时触发熔断降级，外部写端口与结构化指令组的静态预检硬拦截仍须强制执行）
+    const nonInternalGroupIds = new Set(
+      orderedPlans
+        .filter(plan => plan.executionBinding !== 'internal-command')
+        .map(plan => plan.group.group_id),
+    )
+    for (const previewGroup of persistedPreview.groups) {
+      if (persistedPreview.degraded && !nonInternalGroupIds.has(previewGroup.groupId)) {
+        continue
+      }
+      const hardBlock = previewGroup.issues.find(
+        issue => issue.severity === 'hard-block' && !issue.overridable,
+      )
+      if (hardBlock !== undefined) {
+        throw new ChangesetSignHardBlockError(
+          hardBlock.code,
+          hardBlock.message,
+          { groupId: previewGroup.groupId, overridable: false },
         )
-        if (hardBlock !== undefined) {
-          throw new ChangesetSignHardBlockError(
-            hardBlock.code,
-            hardBlock.message,
-            { groupId: previewGroup.groupId, overridable: false },
-          )
-        }
       }
     }
 
@@ -2864,7 +3053,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       }
     }
 
-    // 逐组顺序执行：每组全部微步骤在独立外层写事务中原子提交，失败即停
+    // 逐组顺序执行：按步次且同阶内部先于外部，失败或结果不明即停并保留已提交组
     const workingVersions: Record<string, string> = { ...initialExpectedVersions }
     const groupOutcomes: ChangesetSignGroupOutcome[] = []
     const allEffects: CommandEffect[] = []
@@ -2876,11 +3065,514 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         runId,
       })
 
+      const pushRemainingDraftOutcomes = (fromIndex: number) => {
+        for (let remainingIndex = fromIndex + 1; remainingIndex < orderedPlans.length; remainingIndex += 1) {
+          const remaining = orderedPlans[remainingIndex]!
+          groupOutcomes.push({
+            groupId: remaining.group.group_id,
+            groupKind: remaining.groupKind,
+            investigationKind: remaining.group.investigation_kind,
+            orderAction: remaining.group.order_action,
+            stepNo: remaining.stepNo,
+            status: 'draft',
+            executionBinding: null,
+            catalogOperationId: null,
+            commandOperation: null,
+            executionIdempotencyKey: null,
+            frozenPayloadSha256: null,
+            leaseVersion: 0,
+            reconciliationState: null,
+            directiveReceipt: null,
+            receipt: null,
+            error: null,
+          })
+        }
+      }
+
       for (let index = 0; index < orderedPlans.length; index += 1) {
         const plan = orderedPlans[index]!
         const groupIdempotencyKey = `changeset:${loaded.changeset.changeset_id}:g${plan.group.group_id}:r${loaded.changeset.rev}`
         const effectiveOverride = overridesByGroupId.get(plan.group.group_id) ?? parsed.clinicalOverride
         const draftingAgentActorIds = draftingAgentsByGroupId.get(plan.group.group_id) ?? []
+
+        if (plan.executionBinding === 'external-write-port') {
+          const leaseVersion = this.#commands.runInTransaction(() => {
+            this.#assertExpectedVersionsCurrent(input.context, subject, workingVersions)
+            this.#assertNonInternalStaticSafetyClear(input.context, subject, plan)
+            const started = this.#repository.markExternalGroupExecuting(input.context, {
+              changesetId: loaded.changeset.changeset_id,
+              groupId: plan.group.group_id,
+              runId,
+              attemptActorId: input.context.actorId,
+              attemptPractitionerRoleId: practitionerRoleId,
+              frozenActingContextJson,
+              frozenExpectedVersionsJson: JSON.stringify(workingVersions),
+              updatedAt: this.#currentTime(input.context),
+            })
+            if (!started.started) {
+              throw new ClinicalProposalError(
+                CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_FENCING_LOST,
+                `外部写端口待签批组 "${plan.group.group_id}" 未处于可执行的排队状态`,
+                409,
+              )
+            }
+            return started.leaseVersion
+          })
+
+          try {
+            const externalAttempt = await withChangesetTelemetryAsync(
+              this.#telemetry,
+              {
+                stage: 'group_execute',
+                changesetId: loaded.changeset.changeset_id,
+                runId,
+                subjectKind: subject.subjectKind,
+                groupId: plan.group.group_id,
+                groupKind: plan.groupKind,
+                executionBinding: 'external-write-port',
+                workspaceId: input.context.workspaceId,
+                epoch: input.context.epoch,
+              },
+              async (recordMeta) => {
+                await this.#testHooks?.onBeforeExternalSubmit?.({
+                  changesetId: loaded.changeset.changeset_id,
+                  groupId: plan.group.group_id,
+                  groupKind: plan.groupKind,
+                  idempotencyKey: groupIdempotencyKey,
+                  leaseVersion,
+                })
+                const outcome = await this.#executeExternalWritePortAttempt({
+                  context: input.context,
+                  subject,
+                  encounterId: outpatientBaseline?.encounterId ?? inpatientBaseline?.encounterId,
+                  changesetId: loaded.changeset.changeset_id,
+                  groupId: plan.group.group_id,
+                  groupKind: plan.groupKind,
+                  investigationKind: plan.group.investigation_kind,
+                  orderAction: plan.group.order_action,
+                  stepNo: plan.stepNo,
+                  payload: plan.payload,
+                  catalogOperationId: plan.catalogOperationId,
+                  commandOperation: plan.commandOperation,
+                  idempotencyKey: groupIdempotencyKey,
+                  approvedByActorId: input.context.actorId,
+                  approvedAt: frozenAt,
+                  leaseVersion,
+                })
+                recordMeta({
+                  outcome: outcome.kind === 'committed'
+                    ? 'committed'
+                    : outcome.kind === 'ambiguous'
+                      ? 'ambiguous_frozen'
+                      : 'failed',
+                })
+                return outcome
+              },
+            )
+
+            if (externalAttempt.kind === 'committed') {
+              const committedAt = this.#currentTime(input.context)
+              const projectedDownstream = projectExternalDownstreamStatus(externalAttempt.downstreamStatus)
+              const applied = this.#commands.runInTransaction(() => {
+                const updated = this.#repository.commitExternalGroupWithLease(input.context, {
+                  changesetId: loaded.changeset.changeset_id,
+                  groupId: plan.group.group_id,
+                  leaseVersion,
+                  receiptJson: JSON.stringify(externalAttempt.receipt),
+                  updatedAt: committedAt,
+                  ...(projectedDownstream === undefined ? {} : { downstream: projectedDownstream }),
+                })
+                if (!updated) return false
+                this.#commands.recordAuditEventInCurrentTransaction(
+                  input.context,
+                  'clinical-changeset.external-write-committed',
+                  {
+                    changesetId: loaded.changeset.changeset_id,
+                    groupId: plan.group.group_id,
+                    idempotencyKey: groupIdempotencyKey,
+                    leaseVersion,
+                    externalReceiptId: externalAttempt.externalReceiptId,
+                    reconciledViaLookup: externalAttempt.reconciledViaLookup,
+                  },
+                  'success',
+                  {
+                    action: 'E',
+                    entityReference: `ClinicalChangesetGroup/${plan.group.group_id}`,
+                    entityRole: 'clinical-changeset-external-write',
+                  },
+                )
+                return true
+              })
+              if (!applied) {
+                throw new StaleExternalLeaseError(plan.group.group_id, leaseVersion)
+              }
+              allEffects.push({
+                kind: 'updated',
+                reference: `ClinicalChangesetGroup/${plan.group.group_id}`,
+                versionId: String(leaseVersion),
+              })
+              groupOutcomes.push({
+                groupId: plan.group.group_id,
+                groupKind: plan.groupKind,
+                investigationKind: plan.group.investigation_kind,
+                orderAction: plan.group.order_action,
+                stepNo: plan.stepNo,
+                status: 'committed',
+                executionBinding: 'external-write-port',
+                catalogOperationId: plan.catalogOperationId,
+                commandOperation: plan.commandOperation,
+                executionIdempotencyKey: groupIdempotencyKey,
+                frozenPayloadSha256: plan.payloadSha256,
+                leaseVersion,
+                reconciliationState: null,
+                directiveReceipt: null,
+                receipt: externalAttempt.receipt,
+                error: null,
+              })
+              continue
+            }
+
+            if (externalAttempt.kind === 'ambiguous') {
+              groupOutcomes.push({
+                groupId: plan.group.group_id,
+                groupKind: plan.groupKind,
+                investigationKind: plan.group.investigation_kind,
+                orderAction: plan.group.order_action,
+                stepNo: plan.stepNo,
+                status: 'ambiguous',
+                executionBinding: 'external-write-port',
+                catalogOperationId: plan.catalogOperationId,
+                commandOperation: plan.commandOperation,
+                executionIdempotencyKey: groupIdempotencyKey,
+                frozenPayloadSha256: plan.payloadSha256,
+                leaseVersion,
+                reconciliationState: 'frozen',
+                directiveReceipt: null,
+                receipt: null,
+                error: externalAttempt.error,
+              })
+              pushRemainingDraftOutcomes(index)
+              return this.#commands.execute({
+                context: input.context,
+                dataSchema: signClinicalChangesetDataSchema,
+                expectedVersions: {},
+                idempotencyKey: input.idempotencyKey,
+                input: parsed,
+                operation: 'clinical-changeset.sign',
+              }, () => {
+                const frozenAtTs = this.#currentTime(input.context)
+                const frozen = this.#repository.freezeExternalGroupAmbiguousWithLease(input.context, {
+                  changesetId: loaded.changeset.changeset_id,
+                  groupId: plan.group.group_id,
+                  leaseVersion,
+                  errorJson: JSON.stringify(externalAttempt.error),
+                  updatedAt: frozenAtTs,
+                })
+                if (!frozen) {
+                  throw new StaleExternalLeaseError(plan.group.group_id, leaseVersion)
+                }
+                this.#repository.revertRunQueuedGroupsAndMarkAttention(input.context, {
+                  changesetId: loaded.changeset.changeset_id,
+                  runId,
+                  attentionReason: 'outcome-ambiguous',
+                  updatedAt: frozenAtTs,
+                })
+                this.#commands.recordAuditEventInCurrentTransaction(
+                  input.context,
+                  'clinical-changeset.external-write-ambiguous',
+                  {
+                    changesetId: loaded.changeset.changeset_id,
+                    groupId: plan.group.group_id,
+                    idempotencyKey: groupIdempotencyKey,
+                    leaseVersion,
+                    code: externalAttempt.error.code,
+                  },
+                  'failed',
+                  {
+                    action: 'E',
+                    entityReference: `ClinicalChangesetGroup/${plan.group.group_id}`,
+                    entityRole: 'clinical-changeset-external-write',
+                  },
+                )
+                const refreshedView = this.#loadChangesetViewOrThrow(
+                  input.context,
+                  subject.subjectKind,
+                  subject.subjectId,
+                )
+                return {
+                  data: {
+                    runId,
+                    outcome: 'partial-attention-required' as const,
+                    changeset: refreshedView,
+                    groups: groupOutcomes,
+                  },
+                  effects: allEffects,
+                  warnings: allWarnings,
+                }
+              })
+            }
+
+            // externalAttempt.kind === 'failed'（明确拒绝或查回执确认未执行，保留原键与绑定）
+            groupOutcomes.push({
+              groupId: plan.group.group_id,
+              groupKind: plan.groupKind,
+              investigationKind: plan.group.investigation_kind,
+              orderAction: plan.group.order_action,
+              stepNo: plan.stepNo,
+              status: 'failed',
+              executionBinding: 'external-write-port',
+              catalogOperationId: plan.catalogOperationId,
+              commandOperation: plan.commandOperation,
+              executionIdempotencyKey: groupIdempotencyKey,
+              frozenPayloadSha256: plan.payloadSha256,
+              leaseVersion,
+              reconciliationState: null,
+              directiveReceipt: null,
+              receipt: null,
+              error: externalAttempt.error,
+            })
+            pushRemainingDraftOutcomes(index)
+            return this.#commands.execute({
+              context: input.context,
+              dataSchema: signClinicalChangesetDataSchema,
+              expectedVersions: {},
+              idempotencyKey: input.idempotencyKey,
+              input: parsed,
+              operation: 'clinical-changeset.sign',
+            }, () => {
+              const failedAtTs = this.#currentTime(input.context)
+              const failed = this.#repository.failExternalGroupWithLease(input.context, {
+                changesetId: loaded.changeset.changeset_id,
+                groupId: plan.group.group_id,
+                leaseVersion,
+                errorJson: JSON.stringify(externalAttempt.error),
+                updatedAt: failedAtTs,
+              })
+              if (!failed) {
+                throw new StaleExternalLeaseError(plan.group.group_id, leaseVersion)
+              }
+              this.#repository.revertRunQueuedGroupsAndMarkAttention(input.context, {
+                changesetId: loaded.changeset.changeset_id,
+                runId,
+                attentionReason: 'group-failed',
+                updatedAt: failedAtTs,
+              })
+              this.#commands.recordAuditEventInCurrentTransaction(
+                input.context,
+                'clinical-changeset.external-write-failed',
+                {
+                  changesetId: loaded.changeset.changeset_id,
+                  groupId: plan.group.group_id,
+                  idempotencyKey: groupIdempotencyKey,
+                  leaseVersion,
+                  code: externalAttempt.error.code,
+                },
+                'failed',
+                {
+                  action: 'E',
+                  entityReference: `ClinicalChangesetGroup/${plan.group.group_id}`,
+                  entityRole: 'clinical-changeset-external-write',
+                },
+              )
+              const refreshedView = this.#loadChangesetViewOrThrow(
+                input.context,
+                subject.subjectKind,
+                subject.subjectId,
+              )
+              return {
+                data: {
+                  runId,
+                  outcome: 'partial-attention-required' as const,
+                  changeset: refreshedView,
+                  groups: groupOutcomes,
+                },
+                effects: allEffects,
+                warnings: allWarnings,
+              }
+            })
+          } catch (error) {
+            if (error instanceof StaleExternalLeaseError) {
+              throw new ClinicalProposalError(
+                CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_FENCING_LOST,
+                error.message,
+                409,
+                { groupId: error.groupId, leaseVersion: error.leaseVersion, staleLeaseIgnored: true },
+              )
+            }
+            throw error
+          }
+        }
+
+        if (plan.executionBinding === 'structured-directive') {
+          this.#commands.runInTransaction(() => {
+            this.#assertExpectedVersionsCurrent(input.context, subject, workingVersions)
+            this.#assertNonInternalStaticSafetyClear(input.context, subject, plan)
+            const started = this.#repository.markGroupExecuting(input.context, {
+              changesetId: loaded.changeset.changeset_id,
+              groupId: plan.group.group_id,
+              runId,
+              attemptActorId: input.context.actorId,
+              attemptPractitionerRoleId: practitionerRoleId,
+              frozenActingContextJson,
+              frozenExpectedVersionsJson: JSON.stringify(workingVersions),
+              updatedAt: this.#currentTime(input.context),
+            })
+            if (!started) {
+              throw new ClinicalProposalError(
+                CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_FENCING_LOST,
+                `结构化指令待签批组 "${plan.group.group_id}" 未处于可执行的排队状态`,
+                409,
+              )
+            }
+          })
+
+          try {
+            let execReceipt: Record<string, unknown> = {}
+            const directiveOutcome = withChangesetTelemetry(
+              this.#telemetry,
+              {
+                stage: 'group_execute',
+                changesetId: loaded.changeset.changeset_id,
+                runId,
+                subjectKind: subject.subjectKind,
+                groupId: plan.group.group_id,
+                groupKind: plan.groupKind,
+                executionBinding: 'structured-directive',
+                workspaceId: input.context.workspaceId,
+                epoch: input.context.epoch,
+              },
+              (recordMeta) => {
+                const issued = this.#commands.runInTransaction(
+                  () => {
+                    const issuedAt = this.#currentTime(input.context)
+                    const directiveId = uuidv7()
+                    const directiveKind = plan.groupKind as ClinicalDirectiveKind
+                    const structuredSummary = this.#buildDirectiveStructuredSummary({
+                      directiveKind,
+                      investigationKind: plan.group.investigation_kind,
+                      caseId: subject.subjectId,
+                      encounterId: outpatientBaseline?.encounterId,
+                      patientId: subject.patientId,
+                      payload: plan.payload,
+                    })
+                    this.#repository.insertDirectiveReceipt(input.context, {
+                      directiveId,
+                      changesetId: loaded.changeset.changeset_id,
+                      groupId: plan.group.group_id,
+                      patientId: subject.patientId,
+                      directiveKind,
+                      authoredByActorId: input.context.actorId,
+                      authoredByPractitionerRoleId: practitionerRoleId,
+                      structuredSummaryJson: JSON.stringify(structuredSummary),
+                      createdAt: issuedAt,
+                    })
+                    this.#commands.recordAuditEventInCurrentTransaction(
+                      input.context,
+                      'clinical-changeset.directive-issued',
+                      {
+                        changesetId: loaded.changeset.changeset_id,
+                        groupId: plan.group.group_id,
+                        directiveId,
+                        directiveKind,
+                        idempotencyKey: groupIdempotencyKey,
+                        ...(draftingAgentActorIds.length === 0 ? {} : { draftingAgentActorIds }),
+                      },
+                      'success',
+                      {
+                        action: 'E',
+                        entityReference: `ClinicalDirectiveReceipt/${directiveId}`,
+                        entityRole: 'clinical-directive-receipt',
+                      },
+                    )
+                    const directiveRow = this.#repository.findDirectiveReceiptById(input.context, directiveId)!
+                    const directiveView = this.#toDirectiveReceiptView(directiveRow, plan.group.investigation_kind)
+                    execReceipt = {
+                      catalogOperationId: plan.catalogOperationId,
+                      commandOperation: plan.commandOperation,
+                      idempotencyKey: groupIdempotencyKey,
+                      executionBinding: 'structured-directive',
+                      directiveId,
+                      directiveKind,
+                      structuredSummary,
+                      copyAcknowledgedAt: null,
+                      copyAcknowledgedByActorId: null,
+                    }
+                    return { directiveId, directiveView }
+                  },
+                  {
+                    beforeCommit: () => {
+                      this.#testHooks?.onBeforeGroupCommit?.({
+                        changesetId: loaded.changeset.changeset_id,
+                        groupId: plan.group.group_id,
+                        groupKind: plan.groupKind,
+                        runId,
+                      })
+                      const fenced = this.#repository.commitGroupFenced(input.context, {
+                        changesetId: loaded.changeset.changeset_id,
+                        groupId: plan.group.group_id,
+                        runId,
+                        attemptActorId: input.context.actorId,
+                        attemptPractitionerRoleId: practitionerRoleId,
+                        receiptJson: JSON.stringify(execReceipt),
+                        updatedAt: this.#currentTime(input.context),
+                      })
+                      if (!fenced) {
+                        throw new ClinicalProposalError(
+                          CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_FENCING_LOST,
+                          '提交前栅栏校验失败：结构化指令组执行归属或状态已变更，本组已完整回滚',
+                          409,
+                          { groupId: plan.group.group_id, runId },
+                        )
+                      }
+                    },
+                  },
+                )
+                recordMeta({ outcome: 'committed' })
+                return issued
+              },
+            )
+
+            allEffects.push({
+              kind: 'created',
+              reference: `ClinicalDirectiveReceipt/${directiveOutcome.directiveId}`,
+              versionId: '1',
+            })
+            groupOutcomes.push({
+              groupId: plan.group.group_id,
+              groupKind: plan.groupKind,
+              investigationKind: plan.group.investigation_kind,
+              orderAction: plan.group.order_action,
+              stepNo: plan.stepNo,
+              status: 'committed',
+              executionBinding: 'structured-directive',
+              catalogOperationId: plan.catalogOperationId,
+              commandOperation: plan.commandOperation,
+              executionIdempotencyKey: groupIdempotencyKey,
+              frozenPayloadSha256: plan.payloadSha256,
+              leaseVersion: 0,
+              reconciliationState: null,
+              directiveReceipt: directiveOutcome.directiveView,
+              receipt: execReceipt,
+              error: null,
+            })
+            continue
+          } catch (error) {
+            const errorSummary = summarizeSignGroupError(error)
+            const isFencingLost = error instanceof ClinicalProposalError
+              && error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_FENCING_LOST
+            this.#commands.runInTransaction(() => {
+              this.#repository.failGroupAndRevertQueuedToDraft(input.context, {
+                changesetId: loaded.changeset.changeset_id,
+                failedGroupId: plan.group.group_id,
+                runId,
+                errorJson: JSON.stringify(errorSummary),
+                attentionReason: isFencingLost ? 'fencing-lost' : 'group-failed',
+                updatedAt: this.#currentTime(input.context),
+              })
+            })
+            throw error
+          }
+        }
 
         this.#commands.runInTransaction(() => {
           const started = this.#repository.markGroupExecuting(input.context, {
@@ -2975,7 +3667,16 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             },
           )
 
-          Object.assign(workingVersions, execResult.updatedVersions)
+          for (const [ref, version] of Object.entries(execResult.updatedVersions)) {
+            if (ref.startsWith('Composition/')) {
+              for (const existingRef of Object.keys(workingVersions)) {
+                if (existingRef.startsWith('Composition/') && existingRef !== ref) {
+                  delete workingVersions[existingRef]
+                }
+              }
+            }
+            workingVersions[ref] = version
+          }
           allEffects.push(...execResult.effects)
           allWarnings.push(...execResult.warnings)
           groupOutcomes.push({
@@ -2990,6 +3691,9 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             commandOperation: execResult.commandOperation,
             executionIdempotencyKey: groupIdempotencyKey,
             frozenPayloadSha256: plan.payloadSha256,
+            leaseVersion: 0,
+            reconciliationState: null,
+            directiveReceipt: null,
             receipt: execReceipt,
             error: null,
           })
@@ -3043,70 +3747,42 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             commandOperation: plan.commandOperation,
             executionIdempotencyKey: groupIdempotencyKey,
             frozenPayloadSha256: plan.payloadSha256,
+            leaseVersion: 0,
+            reconciliationState: null,
+            directiveReceipt: null,
             receipt: null,
             error: errorSummary,
           })
-          for (let remainingIndex = index + 1; remainingIndex < orderedPlans.length; remainingIndex += 1) {
-            const remaining = orderedPlans[remainingIndex]!
-            groupOutcomes.push({
-              groupId: remaining.group.group_id,
-              groupKind: remaining.groupKind,
-              investigationKind: remaining.group.investigation_kind,
-              orderAction: remaining.group.order_action,
-              stepNo: remaining.stepNo,
-              status: 'draft',
-              executionBinding: null,
-              catalogOperationId: null,
-              commandOperation: null,
-              executionIdempotencyKey: null,
-              frozenPayloadSha256: null,
-              receipt: null,
-              error: null,
-            })
-          }
+          pushRemainingDraftOutcomes(index)
 
-          try {
-            return this.#commands.execute({
-              context: input.context,
-              dataSchema: signClinicalChangesetDataSchema,
-              expectedVersions: {},
-              idempotencyKey: input.idempotencyKey,
-              input: parsed,
-              operation: 'clinical-changeset.sign',
-            }, () => {
-              this.#repository.failGroupAndRevertQueuedToDraft(input.context, {
-                changesetId: loaded.changeset.changeset_id,
-                failedGroupId: plan.group.group_id,
-                runId,
-                errorJson: JSON.stringify(errorSummary),
-                attentionReason: 'group-failed',
-                updatedAt: this.#currentTime(input.context),
-              })
-              const refreshedView = this.#loadChangesetViewOrThrow(input.context, subject.subjectKind, subject.subjectId)
-              return {
-                data: {
-                  runId,
-                  outcome: 'partial-attention-required' as const,
-                  changeset: refreshedView,
-                  groups: groupOutcomes,
-                },
-                effects: allEffects,
-                warnings: allWarnings,
-              }
+          return this.#commands.execute({
+            context: input.context,
+            dataSchema: signClinicalChangesetDataSchema,
+            expectedVersions: {},
+            idempotencyKey: input.idempotencyKey,
+            input: parsed,
+            operation: 'clinical-changeset.sign',
+          }, () => {
+            this.#repository.failGroupAndRevertQueuedToDraft(input.context, {
+              changesetId: loaded.changeset.changeset_id,
+              failedGroupId: plan.group.group_id,
+              runId,
+              errorJson: JSON.stringify(errorSummary),
+              attentionReason: 'group-failed',
+              updatedAt: this.#currentTime(input.context),
             })
-          } catch (finalizeError) {
-            this.#commands.runInTransaction(() => {
-              this.#repository.failGroupAndRevertQueuedToDraft(input.context, {
-                changesetId: loaded.changeset.changeset_id,
-                failedGroupId: plan.group.group_id,
+            const refreshedView = this.#loadChangesetViewOrThrow(input.context, subject.subjectKind, subject.subjectId)
+            return {
+              data: {
                 runId,
-                errorJson: JSON.stringify(errorSummary),
-                attentionReason: 'group-failed',
-                updatedAt: this.#currentTime(input.context),
-              })
-            })
-            throw finalizeError
-          }
+                outcome: 'partial-attention-required' as const,
+                changeset: refreshedView,
+                groups: groupOutcomes,
+              },
+              effects: allEffects,
+              warnings: allWarnings,
+            }
+          })
         }
       }
 
@@ -3201,13 +3877,6 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             404,
           )
         }
-        if (changeset.status === 'executing') {
-          throw new ClinicalProposalError(
-            CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_EXECUTING,
-            '待签批变更正在签批执行中，拒绝恢复或同事接手操作',
-            409,
-          )
-        }
         const group = this.#repository.findGroupById(input.context, changeset.changeset_id, parsed.groupId)
         if (group === undefined) {
           throw new ClinicalProposalError(
@@ -3224,7 +3893,23 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           groupKind: group.group_kind,
           executionBinding: group.execution_binding ?? undefined,
         })
-        this.#assertGroupNotReconciliationFrozen(group)
+
+        // 处于执行中或对账冻结的外部组禁止重试、退回草稿、放弃或接手（409 CHANGESET_GROUP_RECONCILIATION_FROZEN）；
+        // 对账冻结组仅允许经人工核实登记对账结论（reconcile-verdict）离开冻结；执行中的外部组一律拒绝。
+        if (group.status === 'executing' && group.execution_binding === 'external-write-port') {
+          this.#assertGroupNotReconciliationFrozen(group)
+        }
+        if (parsed.action !== 'reconcile-verdict') {
+          this.#assertGroupNotReconciliationFrozen(group)
+        }
+
+        if (changeset.status === 'executing') {
+          throw new ClinicalProposalError(
+            CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_EXECUTING,
+            '待签批变更正在签批执行中，拒绝恢复或同事接手操作',
+            409,
+          )
+        }
 
         if (group.status !== parsed.expectedGroupStatus) {
           throw new ClinicalProposalError(
@@ -3243,6 +3928,577 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           investigationKind: group.investigation_kind,
           orderAction: group.order_action,
         })
+
+        if (parsed.action === 'reconcile-verdict') {
+          const verdict = parsed.reconciliationVerdict!
+          if (
+            group.execution_binding !== 'external-write-port'
+            || group.status !== 'ambiguous'
+            || group.reconciliation_state !== 'frozen'
+          ) {
+            throw new ClinicalProposalError(
+              CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT,
+              '仅处于对账冻结态（ambiguous / frozen）的外部写端口组支持登记人工对账结论',
+              409,
+              {
+                groupId: group.group_id,
+                status: group.status,
+                executionBinding: group.execution_binding,
+                reconciliationState: group.reconciliation_state,
+              },
+            )
+          }
+          await this.#testHooks?.onBeforeRecoverClaim?.({
+            changesetId: changeset.changeset_id,
+            groupId: group.group_id,
+            action: parsed.action,
+            actorId: input.context.actorId,
+          })
+
+          const response = this.#commands.execute({
+            context: input.context,
+            dataSchema: recoverClinicalChangesetDataSchema,
+            expectedVersions: {},
+            idempotencyKey: input.idempotencyKey,
+            input: parsed,
+            operation: 'clinical-changeset.recover',
+          }, () => {
+            const now = this.#currentTime(input.context)
+            const currentChangeset = this.#repository.findOpenChangesetBySubject(
+              input.context,
+              subject.subjectKind,
+              subject.subjectId,
+            )
+            if (currentChangeset === undefined) {
+              throw new ClinicalProposalError(
+                CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_NOT_FOUND,
+                '待签批变更不存在或已关闭',
+                404,
+              )
+            }
+            const currentGroup = this.#repository.findGroupById(
+              input.context,
+              currentChangeset.changeset_id,
+              parsed.groupId,
+            )
+            if (currentGroup === undefined) {
+              throw new ClinicalProposalError(
+                CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_NOT_FOUND,
+                `待签批组 "${parsed.groupId}" 不存在`,
+                404,
+              )
+            }
+            if (currentGroup.status === 'executing' && currentGroup.execution_binding === 'external-write-port') {
+              this.#assertGroupNotReconciliationFrozen(currentGroup)
+            }
+            if (currentChangeset.status === 'executing') {
+              throw new ClinicalProposalError(
+                CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_EXECUTING,
+                '待签批变更正在签批执行中，拒绝登记对账结论',
+                409,
+              )
+            }
+            if (
+              currentGroup.execution_binding !== 'external-write-port'
+              || currentGroup.status !== 'ambiguous'
+              || currentGroup.reconciliation_state !== 'frozen'
+            ) {
+              throw new ClinicalProposalError(
+                CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT,
+                '目标外部组已离开对账冻结态，请刷新后核对',
+                409,
+                {
+                  groupId: currentGroup.group_id,
+                  currentStatus: currentGroup.status,
+                  reconciliationState: currentGroup.reconciliation_state,
+                },
+              )
+            }
+
+            const manualReceiptJson = verdict === 'confirmed-applied'
+              ? JSON.stringify({
+                  catalogOperationId: currentGroup.catalog_operation_id,
+                  commandOperation: currentGroup.command_operation,
+                  idempotencyKey: currentGroup.execution_idempotency_key,
+                  executionBinding: 'external-write-port',
+                  reconciledByManualVerdict: true,
+                  reconciliationVerdict: 'confirmed-applied',
+                  verifiedByActorId: input.context.actorId,
+                  verifiedByPractitionerRoleId: input.context.practitionerRoleId ?? null,
+                  verifiedAt: now,
+                  externalReceiptId: parsed.externalReceiptId ?? null,
+                  reason: parsed.reason ?? null,
+                })
+              : null
+            const manualErrorJson = verdict === 'confirmed-not-applied'
+              ? JSON.stringify({
+                  code: 'EXTERNAL_WRITE_CONFIRMED_NOT_APPLIED',
+                  message: parsed.reason ?? '医生人工核实外部系统未执行该写入，已解除对账冻结，可原键重试或放弃',
+                  reason: 'confirmed-not-applied',
+                  httpStatus: 409,
+                })
+              : null
+
+            const updated = this.#repository.applyExternalReconciliationVerdict(input.context, {
+              changesetId: currentChangeset.changeset_id,
+              groupId: currentGroup.group_id,
+              verdict,
+              receiptJson: manualReceiptJson,
+              errorJson: manualErrorJson,
+              updatedAt: now,
+            })
+            if (!updated) {
+              throw new ClinicalProposalError(
+                CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT,
+                '目标外部组状态已变化，未能登记对账结论',
+                409,
+              )
+            }
+
+            const allGroups = this.#repository.listGroupsByChangeset(input.context, currentChangeset.changeset_id)
+            const nextAttentionReason = resolveChangesetAttentionReason(allGroups)
+            this.#repository.updateChangesetAttentionState(input.context, {
+              changesetId: currentChangeset.changeset_id,
+              nextStatus: nextAttentionReason === null ? 'open' : 'attention-required',
+              attentionReason: nextAttentionReason,
+              updatedAt: now,
+            })
+
+            this.#commands.recordAuditEventInCurrentTransaction(
+              input.context,
+              'clinical-changeset.reconciliation-verdict',
+              {
+                changesetId: currentChangeset.changeset_id,
+                groupId: currentGroup.group_id,
+                idempotencyKey: currentGroup.execution_idempotency_key,
+                verdict,
+                ...(parsed.externalReceiptId === undefined ? {} : { externalReceiptId: parsed.externalReceiptId }),
+                ...(parsed.reason === undefined ? {} : { reason: parsed.reason }),
+              },
+              'success',
+              {
+                action: 'E',
+                entityReference: `ClinicalChangesetGroup/${currentGroup.group_id}`,
+                entityRole: 'clinical-changeset-reconciliation',
+              },
+            )
+
+            const refreshedView = this.#loadChangesetViewOrThrow(
+              input.context,
+              subject.subjectKind,
+              subject.subjectId,
+            )
+            const refreshedRow = this.#repository.findGroupById(
+              input.context,
+              currentChangeset.changeset_id,
+              currentGroup.group_id,
+            )!
+            const outcome = verdict === 'confirmed-applied'
+              ? 'reconciled-confirmed-applied' as const
+              : 'reconciled-confirmed-not-applied' as const
+
+            return {
+              data: {
+                action: 'reconcile-verdict' as const,
+                outcome,
+                groupId: currentGroup.group_id,
+                changeset: refreshedView,
+                group: this.#toSignGroupOutcome(refreshedRow),
+                supersededByGroupId: null,
+                replacementGroup: null,
+              },
+              effects: [{
+                kind: 'updated' as const,
+                reference: `ClinicalChangesetGroup/${currentGroup.group_id}`,
+                versionId: String(refreshedView.rev),
+              }],
+            }
+          })
+          recordMeta({
+            outcome: response.data.outcome,
+            changesetId: changeset.changeset_id,
+            groupId: group.group_id,
+            groupKind,
+            executionBinding: 'external-write-port',
+          })
+          return response
+        }
+
+        if (parsed.action === 'retry-original-key' && group.execution_binding === 'external-write-port') {
+          if (
+            parsed.expectedAttemptActorId !== undefined
+            && group.attempt_actor_id !== null
+            && parsed.expectedAttemptActorId !== group.attempt_actor_id
+          ) {
+            throw new ClinicalProposalError(
+              CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT,
+              `期望原执行医生 "${parsed.expectedAttemptActorId}" 与实际执行医生 "${group.attempt_actor_id}" 不一致`,
+              409,
+            )
+          }
+
+          const outpatientBaseline = this.#readOutpatientBaselineIfNeeded(input.context, subject)
+          const inpatientBaseline = this.#readInpatientBaselineIfNeeded(input.context, subject)
+
+          await this.#testHooks?.onBeforeRecoverClaim?.({
+            changesetId: changeset.changeset_id,
+            groupId: group.group_id,
+            action: parsed.action,
+            actorId: input.context.actorId,
+          })
+
+          const retryRunId = uuidv7()
+          const retryStartedAt = this.#currentTime(input.context)
+          const claimedExternal = this.#commands.runInTransaction(() => {
+            const currentChangeset = this.#repository.findOpenChangesetBySubject(
+              input.context,
+              subject.subjectKind,
+              subject.subjectId,
+            )
+            if (currentChangeset === undefined) {
+              throw new ClinicalProposalError(
+                CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_NOT_FOUND,
+                '待签批变更不存在或已关闭',
+                404,
+              )
+            }
+            const currentGroup = this.#repository.findGroupById(
+              input.context,
+              currentChangeset.changeset_id,
+              parsed.groupId,
+            )
+            if (currentGroup === undefined) {
+              throw new ClinicalProposalError(
+                CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_NOT_FOUND,
+                `待签批组 "${parsed.groupId}" 不存在`,
+                404,
+              )
+            }
+            this.#assertGroupNotReconciliationFrozen(currentGroup)
+            if (currentChangeset.status === 'executing') {
+              throw new ClinicalProposalError(
+                CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_EXECUTING,
+                '待签批变更正在签批执行中，拒绝并发重试',
+                409,
+              )
+            }
+            if (
+              currentGroup.status !== 'failed'
+              || currentGroup.execution_binding !== 'external-write-port'
+              || currentGroup.execution_idempotency_key === null
+              || currentGroup.approved_by_actor_id === null
+              || currentGroup.approved_at === null
+              || currentGroup.catalog_operation_id === null
+              || currentGroup.command_operation === null
+            ) {
+              throw new ClinicalProposalError(
+                CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT,
+                `外部写端口组 "${currentGroup.group_id}" 当前状态为 "${currentGroup.status}"，不可原键重试`,
+                409,
+                { groupId: currentGroup.group_id, currentStatus: currentGroup.status },
+              )
+            }
+
+            if (currentGroup.frozen_expected_versions_json !== null) {
+              const frozenExpectedVersions = z.record(z.string(), z.string()).parse(
+                JSON.parse(currentGroup.frozen_expected_versions_json),
+              )
+              this.#assertExpectedVersionsCurrent(input.context, subject, frozenExpectedVersions)
+            }
+
+            const currentPayload = parseGroupPayloadJson(currentGroup.payload_json)
+            if (
+              currentGroup.frozen_payload_sha256 !== null
+              && computeGroupPayloadSha256(currentPayload) !== currentGroup.frozen_payload_sha256
+            ) {
+              throw new ClinicalProposalError(
+                CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT,
+                '失败外部组冻结载荷摘要校验不一致，禁止原键重发',
+                409,
+              )
+            }
+
+            this.#assertNonInternalStaticSafetyClear(input.context, subject, {
+              group: currentGroup,
+              groupKind,
+              payload: currentPayload,
+            })
+
+            const claim = this.#repository.claimFailedExternalGroupForRetry(input.context, {
+              changesetId: currentChangeset.changeset_id,
+              groupId: currentGroup.group_id,
+              runId: retryRunId,
+              startedAt: retryStartedAt,
+            })
+            if (!claim.changesetClaimed) {
+              throw new ClinicalProposalError(
+                CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_EXECUTING,
+                '待签批变更已被其他签批或恢复任务锁定',
+                409,
+              )
+            }
+            if (!claim.groupClaimed) {
+              throw new ClinicalProposalError(
+                CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT,
+                '目标外部失败组已被其他并发操作处理',
+                409,
+              )
+            }
+            return {
+              lockedGroup: currentGroup,
+              leaseVersion: claim.leaseVersion,
+              frozenPayload: currentPayload,
+            }
+          })
+
+          const lockedGroup = claimedExternal.lockedGroup
+          const leaseVersion = claimedExternal.leaseVersion
+          const originalIdempotencyKey = lockedGroup.execution_idempotency_key!
+
+          await this.#testHooks?.onAfterRecoverClaim?.({
+            changesetId: changeset.changeset_id,
+            groupId: lockedGroup.group_id,
+            action: 'retry-original-key',
+            runId: retryRunId,
+          })
+
+          const externalAttempt = await withChangesetTelemetryAsync(
+            this.#telemetry,
+            {
+              stage: 'group_execute',
+              changesetId: changeset.changeset_id,
+              runId: retryRunId,
+              subjectKind: subject.subjectKind,
+              groupId: lockedGroup.group_id,
+              groupKind,
+              executionBinding: 'external-write-port',
+              workspaceId: input.context.workspaceId,
+              epoch: input.context.epoch,
+            },
+            async (groupMeta) => {
+              await this.#testHooks?.onBeforeExternalSubmit?.({
+                changesetId: changeset.changeset_id,
+                groupId: lockedGroup.group_id,
+                groupKind,
+                idempotencyKey: originalIdempotencyKey,
+                leaseVersion,
+              })
+              const outcome = await this.#executeExternalWritePortAttempt({
+                context: input.context,
+                subject,
+                encounterId: outpatientBaseline?.encounterId ?? inpatientBaseline?.encounterId,
+                changesetId: changeset.changeset_id,
+                groupId: lockedGroup.group_id,
+                groupKind,
+                investigationKind: lockedGroup.investigation_kind,
+                orderAction: lockedGroup.order_action,
+                stepNo: lockedGroup.step_no,
+                payload: claimedExternal.frozenPayload,
+                catalogOperationId: lockedGroup.catalog_operation_id!,
+                commandOperation: lockedGroup.command_operation!,
+                idempotencyKey: originalIdempotencyKey,
+                approvedByActorId: lockedGroup.approved_by_actor_id!,
+                approvedAt: lockedGroup.approved_at!,
+                leaseVersion,
+              })
+              groupMeta({
+                outcome: outcome.kind === 'committed'
+                  ? 'committed'
+                  : outcome.kind === 'ambiguous'
+                    ? 'ambiguous_frozen'
+                    : 'failed',
+              })
+              return outcome
+            },
+          )
+
+          const recoverOutcome = externalAttempt.kind === 'committed'
+            ? (externalAttempt.reconciledViaLookup ? 'reconciled-from-receipt' as const : 'replayed-and-committed' as const)
+            : externalAttempt.kind === 'ambiguous'
+              ? 'frozen-ambiguous' as const
+              : 'retry-failed' as const
+
+          // 在同一事务内按 lease_version 条件更新、落库外部写入审计并写入命令回执
+          let response: RecoverClinicalChangesetResponse
+          try {
+            response = this.#commands.execute({
+              context: input.context,
+              dataSchema: recoverClinicalChangesetDataSchema,
+              expectedVersions: {},
+              idempotencyKey: input.idempotencyKey,
+              input: parsed,
+              operation: 'clinical-changeset.recover',
+            }, () => {
+              const now = this.#currentTime(input.context)
+              if (externalAttempt.kind === 'committed') {
+                const projectedDownstream = projectExternalDownstreamStatus(externalAttempt.downstreamStatus)
+                const committed = this.#repository.commitExternalGroupWithLease(input.context, {
+                  changesetId: changeset.changeset_id,
+                  groupId: lockedGroup.group_id,
+                  leaseVersion,
+                  receiptJson: JSON.stringify(externalAttempt.receipt),
+                  updatedAt: now,
+                  ...(projectedDownstream === undefined ? {} : { downstream: projectedDownstream }),
+                })
+                if (!committed) {
+                  throw new StaleExternalLeaseError(lockedGroup.group_id, leaseVersion)
+                }
+                const currentGroups = this.#repository.listGroupsByChangeset(input.context, changeset.changeset_id)
+                const nextAttentionReason = resolveChangesetAttentionReason(currentGroups)
+                this.#repository.completeExecutionRun(input.context, {
+                  changesetId: changeset.changeset_id,
+                  runId: retryRunId,
+                  nextStatus: nextAttentionReason === null ? 'open' : 'attention-required',
+                  attentionReason: nextAttentionReason,
+                  updatedAt: now,
+                })
+                this.#commands.recordAuditEventInCurrentTransaction(
+                  input.context,
+                  'clinical-changeset.external-write-committed',
+                  {
+                    changesetId: changeset.changeset_id,
+                    groupId: lockedGroup.group_id,
+                    idempotencyKey: originalIdempotencyKey,
+                    leaseVersion,
+                    externalReceiptId: externalAttempt.externalReceiptId,
+                    reconciledViaLookup: externalAttempt.reconciledViaLookup,
+                  },
+                  'success',
+                  {
+                    action: 'E',
+                    entityReference: `ClinicalChangesetGroup/${lockedGroup.group_id}`,
+                    entityRole: 'clinical-changeset-external-write',
+                  },
+                )
+              } else if (externalAttempt.kind === 'ambiguous') {
+                const frozen = this.#repository.freezeExternalGroupAmbiguousWithLease(input.context, {
+                  changesetId: changeset.changeset_id,
+                  groupId: lockedGroup.group_id,
+                  leaseVersion,
+                  errorJson: JSON.stringify(externalAttempt.error),
+                  updatedAt: now,
+                })
+                if (!frozen) {
+                  throw new StaleExternalLeaseError(lockedGroup.group_id, leaseVersion)
+                }
+                const currentGroups = this.#repository.listGroupsByChangeset(input.context, changeset.changeset_id)
+                const nextAttentionReason = resolveChangesetAttentionReason(currentGroups) ?? 'outcome-ambiguous'
+                this.#repository.completeExecutionRun(input.context, {
+                  changesetId: changeset.changeset_id,
+                  runId: retryRunId,
+                  nextStatus: 'attention-required',
+                  attentionReason: nextAttentionReason,
+                  updatedAt: now,
+                })
+                this.#commands.recordAuditEventInCurrentTransaction(
+                  input.context,
+                  'clinical-changeset.external-write-ambiguous',
+                  {
+                    changesetId: changeset.changeset_id,
+                    groupId: lockedGroup.group_id,
+                    idempotencyKey: originalIdempotencyKey,
+                    leaseVersion,
+                    code: externalAttempt.error.code,
+                  },
+                  'failed',
+                  {
+                    action: 'E',
+                    entityReference: `ClinicalChangesetGroup/${lockedGroup.group_id}`,
+                    entityRole: 'clinical-changeset-external-write',
+                  },
+                )
+              } else {
+                const failed = this.#repository.failExternalGroupWithLease(input.context, {
+                  changesetId: changeset.changeset_id,
+                  groupId: lockedGroup.group_id,
+                  leaseVersion,
+                  errorJson: JSON.stringify(externalAttempt.error),
+                  updatedAt: now,
+                })
+                if (!failed) {
+                  throw new StaleExternalLeaseError(lockedGroup.group_id, leaseVersion)
+                }
+                const currentGroups = this.#repository.listGroupsByChangeset(input.context, changeset.changeset_id)
+                const nextAttentionReason = resolveChangesetAttentionReason(currentGroups) ?? 'group-failed'
+                this.#repository.completeExecutionRun(input.context, {
+                  changesetId: changeset.changeset_id,
+                  runId: retryRunId,
+                  nextStatus: 'attention-required',
+                  attentionReason: nextAttentionReason,
+                  updatedAt: now,
+                })
+                this.#commands.recordAuditEventInCurrentTransaction(
+                  input.context,
+                  'clinical-changeset.external-write-failed',
+                  {
+                    changesetId: changeset.changeset_id,
+                    groupId: lockedGroup.group_id,
+                    idempotencyKey: originalIdempotencyKey,
+                    leaseVersion,
+                    code: externalAttempt.error.code,
+                  },
+                  'failed',
+                  {
+                    action: 'E',
+                    entityReference: `ClinicalChangesetGroup/${lockedGroup.group_id}`,
+                    entityRole: 'clinical-changeset-external-write',
+                  },
+                )
+              }
+              const refreshedView = this.#loadChangesetViewOrThrow(
+                input.context,
+                subject.subjectKind,
+                subject.subjectId,
+              )
+              const refreshedRow = this.#repository.findGroupById(
+                input.context,
+                changeset.changeset_id,
+                lockedGroup.group_id,
+              )!
+              return {
+                data: {
+                  action: 'retry-original-key' as const,
+                  outcome: recoverOutcome,
+                  groupId: lockedGroup.group_id,
+                  changeset: refreshedView,
+                  group: this.#toSignGroupOutcome(refreshedRow),
+                  supersededByGroupId: null,
+                  replacementGroup: null,
+                },
+                effects: [{
+                  kind: 'updated' as const,
+                  reference: `ClinicalChangesetGroup/${lockedGroup.group_id}`,
+                  versionId: String(refreshedView.rev),
+                }],
+              }
+            })
+          } catch (error) {
+            if (error instanceof StaleExternalLeaseError) {
+              recordMeta({
+                outcome: 'stale_lease_ignored',
+                changesetId: changeset.changeset_id,
+                groupId: lockedGroup.group_id,
+                groupKind,
+                executionBinding: 'external-write-port',
+              })
+              throw new ClinicalProposalError(
+                CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_FENCING_LOST,
+                `外部写入重试结果的租约版本已过期（groupId=${lockedGroup.group_id}, leaseVersion=${leaseVersion}），晚到结果已忽略`,
+                409,
+                { groupId: lockedGroup.group_id, leaseVersion, staleLeaseIgnored: true },
+              )
+            }
+            throw error
+          }
+          recordMeta({
+            outcome: recoverOutcome,
+            changesetId: changeset.changeset_id,
+            groupId: lockedGroup.group_id,
+            groupKind,
+            executionBinding: 'external-write-port',
+          })
+          return response
+        }
 
         if (parsed.action === 'retry-original-key') {
           if (group.execution_binding !== 'internal-command' || group.attempt_actor_id === null) {
@@ -3386,6 +4642,13 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               JSON.parse(currentGroup.frozen_expected_versions_json),
             )
             this.#assertFrozenExpectedVersionsUnchanged(input.context, frozenExpectedVersions)
+
+            if (currentGroup.frozen_expected_versions_json !== null) {
+              const frozenExpectedVersions = z.record(z.string(), z.string()).parse(
+                JSON.parse(currentGroup.frozen_expected_versions_json),
+              )
+              this.#assertExpectedVersionsCurrent(input.context, subject, frozenExpectedVersions)
+            }
 
             const currentPayload = parseGroupPayloadJson(currentGroup.payload_json)
             if (
@@ -3776,13 +5039,6 @@ export class ClinicalProposalService implements ClinicalProposalPort {
                 404,
               )
             }
-            if (currentChangeset.status === 'executing') {
-              throw new ClinicalProposalError(
-                CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_EXECUTING,
-                '待签批变更正在签批执行中，拒绝退回草稿',
-                409,
-              )
-            }
             const currentGroup = this.#repository.findGroupById(
               input.context,
               currentChangeset.changeset_id,
@@ -3796,6 +5052,13 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               )
             }
             this.#assertGroupNotReconciliationFrozen(currentGroup)
+            if (currentChangeset.status === 'executing') {
+              throw new ClinicalProposalError(
+                CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_EXECUTING,
+                '待签批变更正在签批执行中，拒绝退回草稿',
+                409,
+              )
+            }
             if (
               currentGroup.status !== 'failed'
               || currentGroup.execution_binding !== 'internal-command'
@@ -3905,13 +5168,6 @@ export class ClinicalProposalService implements ClinicalProposalPort {
                 404,
               )
             }
-            if (currentChangeset.status === 'executing') {
-              throw new ClinicalProposalError(
-                CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_EXECUTING,
-                '待签批变更正在签批执行中，拒绝放弃失败组',
-                409,
-              )
-            }
             const currentGroup = this.#repository.findGroupById(
               input.context,
               currentChangeset.changeset_id,
@@ -3925,6 +5181,13 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               )
             }
             this.#assertGroupNotReconciliationFrozen(currentGroup)
+            if (currentChangeset.status === 'executing') {
+              throw new ClinicalProposalError(
+                CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_EXECUTING,
+                '待签批变更正在签批执行中，拒绝放弃失败组',
+                409,
+              )
+            }
             if (currentGroup.status !== 'failed') {
               throw new ClinicalProposalError(
                 CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT,
@@ -4059,13 +5322,6 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               404,
             )
           }
-          if (currentChangeset.status === 'executing') {
-            throw new ClinicalProposalError(
-              CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_EXECUTING,
-              '待签批变更正在签批执行中，拒绝同事接手',
-              409,
-            )
-          }
           const currentGroup = this.#repository.findGroupById(
             input.context,
             currentChangeset.changeset_id,
@@ -4079,6 +5335,13 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             )
           }
           this.#assertGroupNotReconciliationFrozen(currentGroup)
+          if (currentChangeset.status === 'executing') {
+            throw new ClinicalProposalError(
+              CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_EXECUTING,
+              '待签批变更正在签批执行中，拒绝同事接手',
+              409,
+            )
+          }
           if (
             currentGroup.status !== 'failed'
             || currentGroup.execution_binding !== 'internal-command'
@@ -4292,6 +5555,151 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     )
   }
 
+  // ── Operation 9: clinical-changeset.directive.acknowledge ─────────────
+
+  acknowledgeDirective(input: {
+    readonly context: ActorContext
+    readonly body: AcknowledgeClinicalDirectiveInput
+    readonly idempotencyKey: string
+  }): AcknowledgeClinicalDirectiveResponse {
+    const parsed = acknowledgeClinicalDirectiveInputSchema.parse(input.body)
+    const assertOutpatientHumanDoctor = () => {
+      if (resolveActorKind(input.context) !== 'human') {
+        throw new ClinicalProposalError(
+          'OPERATION_IDENTITY_NOT_ALLOWED',
+          '结构化指令确认已录入属于医生本人高危声明，仅允许人类门诊医生执行',
+          403,
+        )
+      }
+      if (
+        input.context.roleCode !== 'outpatient-doctor'
+        || input.context.practitionerRoleId === undefined
+        || input.context.practitionerRoleId.trim().length === 0
+      ) {
+        throw new ClinicalProposalError(
+          'ROLE_NOT_ALLOWED',
+          '仅门诊医生可确认结构化临床指令已录入医院系统',
+          403,
+        )
+      }
+    }
+
+    return this.#commands.execute({
+      authorize: () => {
+        assertOutpatientHumanDoctor()
+        this.#resolveAndAuthorizeSubject(input.context, 'outpatient', parsed.subjectId, 'write')
+      },
+      context: input.context,
+      dataSchema: acknowledgeClinicalDirectiveDataSchema,
+      expectedVersions: {},
+      idempotencyKey: input.idempotencyKey,
+      input: parsed,
+      operation: 'clinical-changeset.directive.acknowledge',
+    }, () => {
+      const now = this.#currentTime(input.context)
+      const changeset = this.#repository.findOpenChangesetBySubject(
+        input.context,
+        'outpatient',
+        parsed.subjectId,
+      )
+      if (changeset === undefined) {
+        throw new ClinicalProposalError(
+          CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_NOT_FOUND,
+          '当前门诊病例不存在未关闭的待签批变更',
+          404,
+        )
+      }
+      const directiveRow = this.#repository.findDirectiveReceiptById(input.context, parsed.directiveId)
+      if (directiveRow === undefined || directiveRow.changeset_id !== changeset.changeset_id) {
+        throw new ClinicalProposalError(
+          CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_NOT_FOUND,
+          `结构化指令回执 "${parsed.directiveId}" 不存在或不属于当前门诊病例`,
+          404,
+          { directiveId: parsed.directiveId },
+        )
+      }
+      const currentStatus = directiveRow.copy_acknowledged_at === null
+        ? 'pending-copy-acknowledgement'
+        : 'acknowledged'
+      if (parsed.expectedStatus !== currentStatus || currentStatus !== 'pending-copy-acknowledgement') {
+        throw new ClinicalProposalError(
+          CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT,
+          `结构化指令回执 "${parsed.directiveId}" 当前状态为 "${currentStatus}"，与期望状态 "${parsed.expectedStatus}" 不一致或已确认录入`,
+          409,
+          {
+            directiveId: parsed.directiveId,
+            currentStatus,
+            expectedStatus: parsed.expectedStatus,
+          },
+        )
+      }
+
+      const acknowledged = this.#repository.acknowledgeDirectiveReceipt(input.context, {
+        directiveId: directiveRow.directive_id,
+        acknowledgedByActorId: input.context.actorId,
+        acknowledgedAt: now,
+      })
+      if (!acknowledged) {
+        throw new ClinicalProposalError(
+          CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT,
+          `结构化指令回执 "${parsed.directiveId}" 状态已变更，无法重复确认录入`,
+          409,
+          { directiveId: parsed.directiveId },
+        )
+      }
+
+      this.#commands.recordAuditEventInCurrentTransaction(
+        input.context,
+        'clinical-changeset.directive-acknowledged',
+        {
+          changesetId: changeset.changeset_id,
+          groupId: directiveRow.group_id,
+          directiveId: directiveRow.directive_id,
+          directiveKind: directiveRow.directive_kind,
+          acknowledgedByActorId: input.context.actorId,
+          acknowledgedByPractitionerRoleId: input.context.practitionerRoleId ?? null,
+          acknowledgedAt: now,
+        },
+        'success',
+        {
+          action: 'E',
+          entityReference: `ClinicalDirectiveReceipt/${directiveRow.directive_id}`,
+          entityRole: 'clinical-directive-receipt',
+        },
+      )
+
+      const refreshedDirectiveRow = this.#repository.findDirectiveReceiptById(
+        input.context,
+        directiveRow.directive_id,
+      )!
+      const groupRow = this.#repository.findGroupById(
+        input.context,
+        changeset.changeset_id,
+        directiveRow.group_id,
+      )
+      const directiveView = this.#toDirectiveReceiptView(
+        refreshedDirectiveRow,
+        groupRow?.investigation_kind ?? null,
+      )
+      const refreshedView = this.#loadChangesetViewOrThrow(
+        input.context,
+        'outpatient',
+        parsed.subjectId,
+      )
+      return {
+        data: {
+          directive: directiveView,
+          changeset: refreshedView,
+        },
+        effects: [{
+          kind: 'updated' as const,
+          reference: `ClinicalDirectiveReceipt/${directiveRow.directive_id}`,
+          versionId: '2',
+        }],
+      }
+    })
+  }
+
   // ── Internal Sign / Preview / Recover Orchestration Helpers ────────────────
 
   #assertGroupNotReconciliationFrozen(group: ClinicalChangesetGroupRow): void {
@@ -4310,6 +5718,80 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           reconciliationState: group.reconciliation_state,
         },
       )
+    }
+  }
+
+  #assertNonInternalStaticSafetyClear(
+    context: ActorContext,
+    subject: ResolvedSubject,
+    plan: {
+      readonly group: ClinicalChangesetGroupRow
+      readonly groupKind: EnabledChangesetGroupKind
+      readonly payload: Record<string, unknown>
+    },
+  ): void {
+    const staticCheck = runStaticPrecheck({
+      context,
+      cds: this.#optional.cds,
+      subject: {
+        subjectKind: subject.subjectKind,
+        subjectId: subject.subjectId,
+        patientId: subject.patientId,
+        asOf: this.#currentTime(context),
+      },
+      groupKind: plan.groupKind,
+      investigationKind: plan.group.investigation_kind,
+      orderAction: plan.group.order_action,
+      candidatePayload: plan.payload,
+    })
+    const hardBlock = staticCheck.issues.find(issue => issue.severity === 'hard-block')
+    if (hardBlock !== undefined) {
+      throw new ChangesetSignHardBlockError(
+        hardBlock.code,
+        hardBlock.message,
+        { groupId: plan.group.group_id, overridable: false },
+      )
+    }
+  }
+
+  #assertExpectedVersionsCurrent(
+    context: ActorContext,
+    subject: ResolvedSubject,
+    expectedVersions: Readonly<Record<string, string>>,
+  ): void {
+    this.#assertFrozenExpectedVersionsUnchanged(context, expectedVersions)
+    if (subject.subjectKind === 'outpatient' && this.#optional.outpatientExecutor !== undefined) {
+      const currentBaseline = this.#optional.outpatientExecutor.readOutpatientSignBaseline(
+        context,
+        subject.subjectId,
+      )
+      const expectedCompositionEntries = Object.entries(expectedVersions)
+        .filter(([ref]) => ref.startsWith('Composition/'))
+      if (currentBaseline.latestSignedCompositionId !== undefined) {
+        const currentRef = `Composition/${currentBaseline.latestSignedCompositionId}`
+        const currentVersion = currentBaseline.latestSignedCompositionVersion ?? ''
+        const expectedVersion = expectedVersions[currentRef]
+        if (expectedVersion !== currentVersion) {
+          const expectedEntry = expectedCompositionEntries[0]
+          throw new ExpectedVersionConflictError(
+            `已签署病历基线已变更（期望 ${expectedEntry === undefined ? 'none' : `${expectedEntry[0]}@${expectedEntry[1]}`}，当前 ${currentRef}@${currentVersion}），请重新预演后再签批`,
+            {
+              currentVersion,
+              expectedVersion: expectedEntry === undefined ? 'none' : `${expectedEntry[0]}@${expectedEntry[1]}`,
+              reference: currentRef,
+            },
+          )
+        }
+      } else if (expectedCompositionEntries.length > 0) {
+        const [expectedRef, expectedVersion] = expectedCompositionEntries[0]!
+        throw new ExpectedVersionConflictError(
+          `已签署病历基线已变更（期望 ${expectedRef}@${expectedVersion}，当前无已签署病历），请重新预演后再签批`,
+          {
+            expectedVersion,
+            reference: expectedRef,
+          },
+        )
+      }
     }
   }
 
@@ -4344,6 +5826,16 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     const parsedError = row.error_json === null
       ? null
       : changesetSignGroupErrorSchema.parse(JSON.parse(row.error_json))
+    const directiveRow = row.execution_binding === 'structured-directive'
+      ? this.#repository.findDirectiveReceiptByGroup(
+          { workspaceId: row.workspace_id, epoch: row.epoch },
+          row.changeset_id,
+          row.group_id,
+        )
+      : undefined
+    const directiveReceipt = directiveRow === undefined
+      ? null
+      : this.#toDirectiveReceiptView(directiveRow, row.investigation_kind)
     return {
       groupId: row.group_id,
       groupKind: row.group_kind,
@@ -4356,6 +5848,9 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       commandOperation: row.command_operation,
       executionIdempotencyKey: row.execution_idempotency_key,
       frozenPayloadSha256: row.frozen_payload_sha256,
+      leaseVersion: row.lease_version,
+      reconciliationState: row.reconciliation_state,
+      directiveReceipt,
       receipt: parsedReceipt,
       error: parsedError,
     }
@@ -4529,10 +6024,11 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     return executor.readInpatientSignBaseline(context, subject.subjectId)
   }
 
-  #buildSignExecutionPlans(
+  async #buildSignExecutionPlans(
+    subject: ResolvedSubject,
     selectedGroups: readonly ClinicalChangesetGroupRow[],
     outpatientBaseline: OutpatientChangesetSignBaseline | undefined,
-  ): Array<{
+  ): Promise<Array<{
     readonly group: ClinicalChangesetGroupRow
     readonly groupId: string
     readonly groupKind: EnabledChangesetGroupKind
@@ -4545,15 +6041,54 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     readonly executionBinding: 'internal-command' | 'external-write-port' | 'structured-directive'
     readonly catalogOperationId: string
     readonly commandOperation: string
-  }> {
+  }>> {
+    const hasOutpatientModule = this.#optional.outpatientExecutor !== undefined
+    const hasInpatientModule = this.#optional.inpatientExecutor !== undefined
+    const hasDiagnosticsModule = this.#optional.diagnosticsExecutor !== undefined
+    const hasPharmacyModule = this.#optional.pharmacyExecutor !== undefined
+    const externalPort = this.#optional.resolveExternalClinicalWrite?.()
+    const externalWriteProvider = externalPort?.provider ?? 'unconnected'
+
+    // 仅在存在禁用内置模块的组且内核端口已接入外部提供方时查询一次能力声明
+    let externalWriteCapabilities: ExternalClinicalWriteCapabilities | undefined
+    if (externalPort !== undefined && externalWriteProvider !== 'unconnected') {
+      const needsCapabilityLookup = selectedGroups.some(group => {
+        const kind = group.group_kind as EnabledChangesetGroupKind
+        if (mapGroupToExternalWriteKind(kind, group.order_action) === null) return false
+        if (kind === 'investigation-batch') return !hasDiagnosticsModule
+        if (kind === 'prescription-sheet' || kind === 'medication-conclusion') return !hasPharmacyModule
+        if (kind === 'inpatient-order') {
+          return group.order_action === 'investigation-issue' ? !hasDiagnosticsModule : !hasPharmacyModule
+        }
+        return false
+      })
+      if (needsCapabilityLookup) {
+        externalWriteCapabilities = externalClinicalWriteCapabilitiesSchema.parse(
+          await externalPort.getCapabilities(),
+        )
+      }
+    }
+
     const unsorted = selectedGroups.map(group => {
       const groupKind = group.group_kind as EnabledChangesetGroupKind
       const payload = parseGroupPayloadJson(group.payload_json)
       const payloadSha256 = computeGroupPayloadSha256(payload)
+      const executionBinding = resolveGroupExecutionBinding({
+        subjectKind: subject.subjectKind,
+        groupKind,
+        orderAction: group.order_action,
+        hasOutpatientModule,
+        hasInpatientModule,
+        hasDiagnosticsModule,
+        hasPharmacyModule,
+        externalWriteProvider,
+        externalWriteCapabilities,
+      })
       const meta = resolveGroupExecutionMetadata(groupKind, {
         investigationKind: group.investigation_kind,
         orderAction: group.order_action,
         hasSignedClinicalNote: outpatientBaseline?.hasSignedClinicalNote ?? false,
+        executionBinding,
       })
       return {
         group,
@@ -4645,12 +6180,16 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     orderedPlans: ReadonlyArray<{
       readonly group: ClinicalChangesetGroupRow
       readonly groupKind: EnabledChangesetGroupKind
+      readonly executionBinding?: 'internal-command' | 'external-write-port' | 'structured-directive' | undefined
     }>,
   ): Promise<Map<string, DiagnosticsPreparedBatchContext>> {
     const prepared = new Map<string, DiagnosticsPreparedBatchContext>()
     const diagnosticsExecutor = this.#optional.diagnosticsExecutor
     if (diagnosticsExecutor === undefined) return prepared
     for (const plan of orderedPlans) {
+      if (plan.executionBinding !== undefined && plan.executionBinding !== 'internal-command') {
+        continue
+      }
       if (
         subject.subjectKind === 'outpatient'
         && plan.groupKind === 'investigation-batch'
@@ -4996,5 +6535,299 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       }
     }
     return [...agentActorIds]
+  }
+
+  #buildDirectiveStructuredSummary(input: {
+    readonly directiveKind: ClinicalDirectiveKind
+    readonly investigationKind: ClinicalChangesetInvestigationKind | null
+    readonly caseId: string
+    readonly encounterId?: string | undefined
+    readonly patientId: string
+    readonly payload: Record<string, unknown>
+  }): Record<string, unknown> {
+    const base = {
+      directiveKind: input.directiveKind,
+      caseId: input.caseId,
+      ...(input.encounterId === undefined ? {} : { encounterId: input.encounterId }),
+      patientId: input.patientId,
+    }
+    if (input.directiveKind === 'prescription-sheet') {
+      return {
+        ...base,
+        items: Array.isArray(input.payload.items) ? input.payload.items : [],
+      }
+    }
+    if (input.directiveKind === 'medication-conclusion') {
+      return {
+        ...base,
+        decision: input.payload.decision ?? 'no-medication',
+        ...(typeof input.payload.reason === 'string' && input.payload.reason.length > 0
+          ? { reason: input.payload.reason }
+          : {}),
+      }
+    }
+    return {
+      ...base,
+      investigationKind: input.investigationKind,
+      items: Array.isArray(input.payload.items) ? input.payload.items : [],
+    }
+  }
+
+  async #executeExternalWritePortAttempt(input: {
+    readonly context: ActorContext
+    readonly subject: ResolvedSubject
+    readonly encounterId?: string | undefined
+    readonly changesetId: string
+    readonly groupId: string
+    readonly groupKind: EnabledChangesetGroupKind
+    readonly investigationKind: ClinicalChangesetInvestigationKind | null
+    readonly orderAction: 'issue' | 'request-stop' | 'investigation-issue' | null
+    readonly stepNo: number
+    readonly payload: Record<string, unknown>
+    readonly catalogOperationId: string
+    readonly commandOperation: string
+    readonly idempotencyKey: string
+    readonly approvedByActorId: string
+    readonly approvedAt: string
+    readonly leaseVersion: number
+  }): Promise<
+    | {
+        readonly kind: 'committed'
+        readonly externalReceiptId: string
+        readonly reconciledViaLookup: boolean
+        readonly downstreamStatus?: ExternalClinicalWriteDownstreamState | undefined
+        readonly receipt: Record<string, unknown>
+      }
+    | {
+        readonly kind: 'failed'
+        readonly error: ChangesetSignGroupError
+      }
+    | {
+        readonly kind: 'ambiguous'
+        readonly error: ChangesetSignGroupError
+      }
+  > {
+    const externalPort = this.#optional.resolveExternalClinicalWrite?.()
+    const writeKind = mapGroupToExternalWriteKind(input.groupKind, input.orderAction)
+    if (externalPort === undefined || externalPort.provider === 'unconnected' || writeKind === null) {
+      return {
+        kind: 'failed',
+        error: {
+          code: 'EXTERNAL_WRITE_PORT_UNAVAILABLE',
+          message: '外部临床写入端口未接入或不支持当前写入类型',
+          reason: 'unconnected-or-unsupported',
+          httpStatus: 409,
+        },
+      }
+    }
+
+    const externalPayload: Record<string, unknown> = {
+      groupKind: input.groupKind,
+      ...(input.investigationKind === null ? {} : { investigationKind: input.investigationKind }),
+      ...(input.orderAction === null ? {} : { orderAction: input.orderAction }),
+      subjectKind: input.subject.subjectKind,
+      subjectId: input.subject.subjectId,
+      content: input.payload,
+    }
+
+    let submitResult: OutboundWriteSubmitResult | undefined
+    let submitThrownError: unknown
+    try {
+      submitResult = outboundWriteSubmitResultSchema.parse(await externalPort.submitCommand({
+        idempotencyKey: input.idempotencyKey,
+        changesetId: input.changesetId,
+        stepIndex: input.stepNo,
+        writeKind,
+        patientId: input.subject.patientId,
+        ...(input.encounterId === undefined ? {} : { encounterId: input.encounterId }),
+        approvedByActorId: input.approvedByActorId,
+        approvedAt: input.approvedAt,
+        payload: externalPayload,
+        leaseVersion: input.leaseVersion,
+      }))
+    } catch (error) {
+      submitThrownError = error
+    }
+
+    if (submitResult !== undefined) {
+      if (submitResult.status === 'submitted') {
+        return {
+          kind: 'committed',
+          externalReceiptId: submitResult.externalReceiptId,
+          reconciledViaLookup: false,
+          receipt: {
+            catalogOperationId: input.catalogOperationId,
+            commandOperation: input.commandOperation,
+            idempotencyKey: input.idempotencyKey,
+            executionBinding: 'external-write-port',
+            leaseVersion: input.leaseVersion,
+            provider: submitResult.provider,
+            externalReceiptId: submitResult.externalReceiptId,
+            acceptedAt: submitResult.acceptedAt,
+            ...(submitResult.externalStatus === undefined ? {} : { externalStatus: submitResult.externalStatus }),
+            ...(submitResult.replayed === undefined ? {} : { replayed: submitResult.replayed }),
+          },
+        }
+      }
+
+      if (submitResult.status === 'rejected') {
+        return {
+          kind: 'failed',
+          error: {
+            code: submitResult.rejectionCode,
+            message: submitResult.reason,
+            reason: submitResult.retryable ? 'external-rejected-retryable' : 'external-rejected',
+            httpStatus: 409,
+          },
+        }
+      }
+
+      if (submitResult.status === 'unsupported') {
+        return {
+          kind: 'failed',
+          error: {
+            code: 'EXTERNAL_WRITE_UNSUPPORTED',
+            message: submitResult.reason,
+            reason: 'external-unsupported',
+            httpStatus: 409,
+          },
+        }
+      }
+    }
+
+    // 超时、抛出异常或对端返回 unknown：严禁换键重发，先按原确定性幂等键查询对端回执
+    let lookupResult: OutboundWriteReceiptLookupResult | undefined
+    let lookupThrownError: unknown
+    try {
+      lookupResult = outboundWriteReceiptLookupResultSchema.parse(await externalPort.lookupReceipt({
+        idempotencyKey: input.idempotencyKey,
+      }))
+    } catch (error) {
+      lookupThrownError = error
+    }
+
+    if (lookupResult !== undefined) {
+      if (lookupResult.status === 'found' && lookupResult.submitStatus === 'submitted') {
+        const externalReceiptId = lookupResult.externalReceiptId ?? `ext-reconciled:${input.idempotencyKey}`
+        return {
+          kind: 'committed',
+          externalReceiptId,
+          reconciledViaLookup: true,
+          ...(lookupResult.downstreamStatus === undefined ? {} : { downstreamStatus: lookupResult.downstreamStatus }),
+          receipt: {
+            catalogOperationId: input.catalogOperationId,
+            commandOperation: input.commandOperation,
+            idempotencyKey: input.idempotencyKey,
+            executionBinding: 'external-write-port',
+            leaseVersion: input.leaseVersion,
+            provider: lookupResult.provider,
+            externalReceiptId,
+            recordedAt: lookupResult.recordedAt,
+            reconciledViaLookup: true,
+            ...(lookupResult.downstreamStatus === undefined ? {} : { downstreamStatus: lookupResult.downstreamStatus }),
+          },
+        }
+      }
+
+      if (lookupResult.status === 'found' && lookupResult.submitStatus === 'rejected') {
+        return {
+          kind: 'failed',
+          error: {
+            code: lookupResult.rejectionCode ?? 'EXTERNAL_WRITE_REJECTED',
+            message: lookupResult.reason ?? '经原幂等键查询回执确认对端已拒绝该写入',
+            reason: 'lookup-confirmed-rejected',
+            httpStatus: 409,
+          },
+        }
+      }
+
+      if (lookupResult.status === 'not-found') {
+        return {
+          kind: 'failed',
+          error: {
+            code: submitResult?.status === 'unknown'
+              ? `EXTERNAL_WRITE_${submitResult.errorCode.toUpperCase().replaceAll('-', '_')}`
+              : 'EXTERNAL_WRITE_NOT_APPLIED',
+            message: lookupResult.reason
+              ?? (submitResult?.status === 'unknown'
+                ? `${submitResult.reason}（经原幂等键查询回执确认对端未执行，可原键重试或放弃）`
+                : '外部写入超时或异常，经原幂等键查询回执确认对端未执行，可原键重试或放弃'),
+            reason: 'lookup-confirmed-not-applied',
+            httpStatus: 409,
+          },
+        }
+      }
+    }
+
+    // 回执仍为 pending / unknown / unconnected 或查询失败：保持原键进入 ambiguous + 对账冻结
+    const detailMessage = lookupResult?.status === 'pending'
+      ? (lookupResult.reason ?? '外部写入对端仍在处理中，已进入对账冻结，须人工核实后登记对账结论')
+      : lookupResult?.status === 'unknown' || lookupResult?.status === 'unconnected'
+        ? lookupResult.reason
+        : lookupThrownError instanceof Error
+          ? lookupThrownError.message
+          : submitResult?.status === 'unknown'
+            ? submitResult.reason
+            : submitThrownError instanceof Error
+              ? submitThrownError.message
+              : '外部写入结果不明且回执查询未决，已进入对账冻结'
+
+    return {
+      kind: 'ambiguous',
+      error: {
+        code: 'EXTERNAL_WRITE_OUTCOME_AMBIGUOUS',
+        message: detailMessage,
+        reason: lookupResult?.status === 'pending' ? 'external-pending-reconciliation' : 'external-outcome-ambiguous',
+        httpStatus: 409,
+      },
+    }
+  }
+}
+
+function projectExternalDownstreamStatus(
+  state: ExternalClinicalWriteDownstreamState | undefined,
+):
+  | {
+      readonly status: 'accepted' | 'returned' | 'cancelled' | 'completed'
+      readonly seq: number
+      readonly source: 'external-system'
+      readonly reason: string | null
+      readonly updatedAt: string
+    }
+  | undefined {
+  if (state === undefined) return undefined
+  switch (state.status) {
+    case 'accepted':
+      return {
+        status: 'accepted',
+        seq: state.stateSequence,
+        source: 'external-system',
+        reason: state.detail ?? null,
+        updatedAt: state.updatedAt,
+      }
+    case 'returned':
+      return {
+        status: 'returned',
+        seq: state.stateSequence,
+        source: 'external-system',
+        reason: state.returnReason,
+        updatedAt: state.updatedAt,
+      }
+    case 'cancelled':
+      return {
+        status: 'cancelled',
+        seq: state.stateSequence,
+        source: 'external-system',
+        reason: state.reason ?? '外部系统已取消该写入',
+        updatedAt: state.updatedAt,
+      }
+    case 'completed':
+      return {
+        status: 'completed',
+        seq: state.stateSequence,
+        source: 'external-system',
+        reason: null,
+        updatedAt: state.updatedAt,
+      }
   }
 }

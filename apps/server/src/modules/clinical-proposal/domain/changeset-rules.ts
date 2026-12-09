@@ -32,6 +32,10 @@ import type {
   EncounterCompletionTarget,
   PrescriptionDraftItem,
 } from '@clinmesh/contracts/his'
+import type {
+  ExternalClinicalWriteCapabilities,
+  ExternalClinicalWriteKind,
+} from '@clinmesh/contracts/narrow-ports'
 import type { z } from 'zod'
 import { ClinicalProposalError } from './errors.ts'
 
@@ -710,6 +714,7 @@ export function computePreviewPayloadDigest(
     readonly groupKind: ClinicalChangesetGroupKind
     readonly investigationKind: ClinicalChangesetInvestigationKind | null
     readonly orderAction: ClinicalChangesetOrderAction | null
+    readonly executionBinding?: ClinicalChangesetExecutionBinding | null | undefined
     readonly payloadSha256: string
   }>,
 ): string {
@@ -720,6 +725,7 @@ export function computePreviewPayloadDigest(
       groupKind: group.groupKind,
       investigationKind: group.investigationKind,
       orderAction: group.orderAction,
+      ...(group.executionBinding === undefined ? {} : { executionBinding: group.executionBinding }),
       payloadSha256: group.payloadSha256,
     })),
   })).digest('hex')
@@ -731,30 +737,145 @@ export interface ResolvedGroupExecutionMetadata {
   readonly commandOperation: string
 }
 
+export function mapGroupToExternalWriteKind(
+  groupKind: EnabledChangesetGroupKind,
+  orderAction?: ClinicalChangesetOrderAction | null,
+): ExternalClinicalWriteKind | null {
+  switch (groupKind) {
+    case 'clinical-note':
+    case 'diagnosis-set':
+    case 'inpatient-discharge':
+      // 病历、诊断与出院医嘱仅走内部命令，不得降级为外部写端口或结构化指令
+      return null
+    case 'investigation-batch':
+      return 'diagnostic-request-draft'
+    case 'prescription-sheet':
+    case 'medication-conclusion':
+      return 'medication-order-draft'
+    case 'inpatient-order':
+      if (orderAction === 'investigation-issue') return 'diagnostic-request-draft'
+      if (orderAction === 'issue' || orderAction === 'request-stop') return 'medication-order-draft'
+      return null
+  }
+}
+
+export function isStructuredDirectiveSupportedGroup(
+  subjectKind: EnabledChangesetSubjectKind,
+  groupKind: EnabledChangesetGroupKind,
+): boolean {
+  return subjectKind === 'outpatient' && (
+    groupKind === 'prescription-sheet'
+    || groupKind === 'medication-conclusion'
+    || groupKind === 'investigation-batch'
+  )
+}
+
+export interface ResolveGroupExecutionBindingInput {
+  readonly subjectKind: EnabledChangesetSubjectKind
+  readonly groupKind: EnabledChangesetGroupKind
+  readonly orderAction?: ClinicalChangesetOrderAction | null | undefined
+  readonly hasOutpatientModule: boolean
+  readonly hasInpatientModule: boolean
+  readonly hasDiagnosticsModule: boolean
+  readonly hasPharmacyModule: boolean
+  readonly externalWriteProvider: 'internal' | 'external-adapter' | 'unconnected'
+  readonly externalWriteCapabilities?: ExternalClinicalWriteCapabilities | undefined
+}
+
+/**
+ * 按规则确定单组执行绑定（签批冻结时确定，冻结后不可更改）：
+ * 1. 病历（clinical-note）与诊断（diagnosis-set）只能走 internal-command；
+ * 2. 负责该组的内置模块已启用 → internal-command；
+ * 3. 否则，内核端口注册表中 external-clinical-write 的提供方不是 unconnected 且能力声明支持该类写入 → external-write-port；
+ * 4. 否则，属于结构化指令覆盖范围（门诊处方、无需用药、门诊检查）→ structured-directive；
+ * 5. 其余不可执行组合抛出 422 CHANGESET_GROUP_KIND_NOT_ENABLED。
+ */
+export function resolveGroupExecutionBinding(
+  input: ResolveGroupExecutionBindingInput,
+): ClinicalChangesetExecutionBinding {
+  if (input.groupKind === 'clinical-note' || input.groupKind === 'diagnosis-set') {
+    if (!input.hasOutpatientModule) {
+      throw new ClinicalProposalError(
+        CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_GROUP_KIND_NOT_ENABLED,
+        `组类型 "${input.groupKind}" 仅支持内部命令执行，但门诊模块未启用`,
+        422,
+      )
+    }
+    return 'internal-command'
+  }
+
+  let builtInModuleEnabled = false
+  switch (input.groupKind) {
+    case 'investigation-batch':
+      builtInModuleEnabled = input.hasDiagnosticsModule
+      break
+    case 'prescription-sheet':
+    case 'medication-conclusion':
+      builtInModuleEnabled = input.hasPharmacyModule
+      break
+    case 'inpatient-order':
+      builtInModuleEnabled = input.orderAction === 'investigation-issue'
+        ? input.hasDiagnosticsModule
+        : input.hasPharmacyModule
+      break
+    case 'inpatient-discharge':
+      builtInModuleEnabled = input.hasInpatientModule
+      break
+  }
+
+  if (builtInModuleEnabled) {
+    return 'internal-command'
+  }
+
+  const writeKind = mapGroupToExternalWriteKind(input.groupKind, input.orderAction)
+  if (
+    writeKind !== null
+    && input.externalWriteProvider !== 'unconnected'
+    && input.externalWriteCapabilities !== undefined
+    && input.externalWriteCapabilities.provider !== 'unconnected'
+    && !input.externalWriteCapabilities.readOnly
+    && input.externalWriteCapabilities.supportedWriteKinds.includes(writeKind)
+  ) {
+    return 'external-write-port'
+  }
+
+  if (isStructuredDirectiveSupportedGroup(input.subjectKind, input.groupKind)) {
+    return 'structured-directive'
+  }
+
+  throw new ClinicalProposalError(
+    CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_GROUP_KIND_NOT_ENABLED,
+    `组类型 "${input.groupKind}" 对应的内置模块未启用且外部临床写入通道未支持，当前装配不支持执行`,
+    422,
+  )
+}
+
 export function resolveGroupExecutionMetadata(
   groupKind: EnabledChangesetGroupKind,
   options: {
     readonly investigationKind?: ClinicalChangesetInvestigationKind | null | undefined
     readonly orderAction?: ClinicalChangesetOrderAction | null | undefined
     readonly hasSignedClinicalNote?: boolean | undefined
+    readonly executionBinding?: ClinicalChangesetExecutionBinding | undefined
   },
 ): ResolvedGroupExecutionMetadata {
+  const executionBinding: ClinicalChangesetExecutionBinding = options.executionBinding ?? 'internal-command'
   switch (groupKind) {
     case 'clinical-note':
       return options.hasSignedClinicalNote === true
         ? {
-            executionBinding: 'internal-command',
+            executionBinding,
             catalogOperationId: 'clinical-document.revise',
             commandOperation: 'clinical-document.revise',
           }
         : {
-            executionBinding: 'internal-command',
+            executionBinding,
             catalogOperationId: 'encounter.clinical-document.sign',
             commandOperation: 'clinical-document.sign',
           }
     case 'diagnosis-set':
       return {
-        executionBinding: 'internal-command',
+        executionBinding,
         catalogOperationId: 'encounter.diagnosis.confirm',
         commandOperation: 'encounter.confirm-diagnosis',
       }
@@ -762,25 +883,25 @@ export function resolveGroupExecutionMetadata(
       switch (options.investigationKind) {
         case 'laboratory':
           return {
-            executionBinding: 'internal-command',
+            executionBinding,
             catalogOperationId: 'encounter.laboratory-request.issue',
             commandOperation: 'laboratory-request.issue',
           }
         case 'examination':
           return {
-            executionBinding: 'internal-command',
+            executionBinding,
             catalogOperationId: 'encounter.examination-request.issue',
             commandOperation: 'examination-request.issue',
           }
         case 'imaging':
           return {
-            executionBinding: 'internal-command',
+            executionBinding,
             catalogOperationId: 'encounter.imaging-request.issue',
             commandOperation: 'imaging-request.issue',
           }
         case 'pathology':
           return {
-            executionBinding: 'internal-command',
+            executionBinding,
             catalogOperationId: 'encounter.pathology-request.issue',
             commandOperation: 'pathology-request.issue',
           }
@@ -793,13 +914,13 @@ export function resolveGroupExecutionMetadata(
       }
     case 'prescription-sheet':
       return {
-        executionBinding: 'internal-command',
+        executionBinding,
         catalogOperationId: 'encounter.prescription.issue',
         commandOperation: 'encounter.issue-prescription',
       }
     case 'medication-conclusion':
       return {
-        executionBinding: 'internal-command',
+        executionBinding,
         catalogOperationId: 'encounter.medication-conclusion.confirm-none',
         commandOperation: 'encounter.confirm-no-medication',
       }
@@ -807,19 +928,19 @@ export function resolveGroupExecutionMetadata(
       switch (options.orderAction) {
         case 'issue':
           return {
-            executionBinding: 'internal-command',
+            executionBinding,
             catalogOperationId: 'inpatient.order.issue',
             commandOperation: 'inpatient.order.issue',
           }
         case 'request-stop':
           return {
-            executionBinding: 'internal-command',
+            executionBinding,
             catalogOperationId: 'inpatient.order.request-stop',
             commandOperation: 'inpatient.order.request-stop',
           }
         case 'investigation-issue':
           return {
-            executionBinding: 'internal-command',
+            executionBinding,
             catalogOperationId: 'inpatient.investigation.issue',
             commandOperation: 'inpatient.investigation.issue',
           }
@@ -832,7 +953,7 @@ export function resolveGroupExecutionMetadata(
       }
     case 'inpatient-discharge':
       return {
-        executionBinding: 'internal-command',
+        executionBinding,
         catalogOperationId: 'inpatient.discharge.issue',
         commandOperation: 'inpatient.discharge.issue',
       }

@@ -43,6 +43,8 @@ import {
   proposeIntegrationAssessmentResponseSchema,
 } from './integration-assessment.ts'
 import {
+  acknowledgeClinicalDirectiveInputSchema,
+  acknowledgeClinicalDirectiveResponseSchema,
   adoptClinicalChangesetInputSchema,
   adoptClinicalChangesetResponseSchema,
   dismissClinicalChangesetInputSchema,
@@ -1813,6 +1815,16 @@ const rawOperationRuntimeDefinitions = [
     id: 'clinical-changeset.recover',
     input: recoverClinicalChangesetInputSchema,
     output: recoverClinicalChangesetResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/clinical-changesets/directives/actions/acknowledge',
+      encodeBody: raw => ({ input: acknowledgeClinicalDirectiveInputSchema.parse(raw) }),
+    },
+    id: 'clinical-changeset.directive.acknowledge',
+    input: acknowledgeClinicalDirectiveInputSchema,
+    output: acknowledgeClinicalDirectiveResponseSchema,
   },
   {
     http: {

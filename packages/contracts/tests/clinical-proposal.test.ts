@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   CHANGESET_GROUP_STEP_NO,
+  acknowledgeClinicalDirectiveInputSchema,
   changesetGroupSlotKey,
   isEnabledChangesetGroupKind,
   isEnabledChangesetSubjectKind,
@@ -10,7 +11,8 @@ import {
   recoverClinicalChangesetInputSchema,
   validateChangesetGroupPayload,
 } from '../src/clinical-proposal.ts'
-import { getHisOperation } from '../src/his-operations.ts'
+import { isHardBlacklistedHisOperation } from '../src/agent-capabilities.ts'
+import { getHisOperation, isHumanOnlyNoAgentGrantOperation } from '../src/his-operations.ts'
 import { ASSEMBLY_PRESET_DEFINITIONS, CONTRACT_MODULE_IDS } from '../src/module-ids.ts'
 
 describe('clinical-proposal contracts', () => {
@@ -21,7 +23,7 @@ describe('clinical-proposal contracts', () => {
     }
   })
 
-  it('registers all 8 clinical-changeset operations with strict identity, mode, role, and world metadata', () => {
+  it('registers all 9 clinical-changeset operations with strict identity, mode, role, and world metadata', () => {
     const read = getHisOperation('clinical-changeset.read')
     expect(read.ownerModule).toBe('clinical-proposal')
     expect(read.mode).toBe('query')
@@ -96,6 +98,52 @@ describe('clinical-proposal contracts', () => {
       expectedAttemptActorId: 'actor-doc-1',
       reason: '同病区值班同事接手继续处理',
     }).success).toBe(true)
+    expect(recoverClinicalChangesetInputSchema.safeParse({
+      subjectKind: 'outpatient',
+      subjectId: 'case-1',
+      groupId: 'grp-ext-1',
+      expectedGroupStatus: 'ambiguous',
+      action: 'reconcile-verdict',
+      reconciliationVerdict: 'confirmed-applied',
+      externalReceiptId: 'ext-rx-001',
+      reason: '人工核实院方系统已落盘',
+    }).success).toBe(true)
+    expect(recoverClinicalChangesetInputSchema.safeParse({
+      subjectKind: 'outpatient',
+      subjectId: 'case-1',
+      groupId: 'grp-ext-1',
+      expectedGroupStatus: 'ambiguous',
+      action: 'reconcile-verdict',
+    }).success).toBe(false)
+    expect(recoverClinicalChangesetInputSchema.safeParse({
+      subjectKind: 'outpatient',
+      subjectId: 'case-1',
+      groupId: 'grp-ext-1',
+      expectedGroupStatus: 'failed',
+      action: 'discard',
+      reconciliationVerdict: 'confirmed-not-applied',
+    }).success).toBe(false)
+
+    const directiveAck = getHisOperation('clinical-changeset.directive.acknowledge')
+    expect(directiveAck.ownerModule).toBe('clinical-proposal')
+    expect(directiveAck.mode).toBe('command')
+    expect(directiveAck.risk).toBe('high-risk-write')
+    expect(directiveAck.identities).toEqual(['human'])
+    expect(directiveAck.roles).toEqual(['outpatient-doctor'])
+    expect(directiveAck.worlds).toEqual(['sandbox', 'live'])
+    expect(directiveAck.requirements.idempotency).toBe('required')
+    expect(directiveAck.cliPath).toEqual(['clinical-changeset', 'directive', 'acknowledge'])
+    expect(isHumanOnlyNoAgentGrantOperation('clinical-changeset.directive.acknowledge')).toBe(true)
+    expect(isHardBlacklistedHisOperation(directiveAck)).toBe(true)
+    expect(acknowledgeClinicalDirectiveInputSchema.safeParse({
+      subjectId: 'case-1',
+      directiveId: 'dir-1',
+      expectedStatus: 'pending-copy-acknowledgement',
+    }).success).toBe(true)
+    expect(acknowledgeClinicalDirectiveInputSchema.safeParse({
+      subjectId: 'case-1',
+      directiveId: 'dir-1',
+    }).success).toBe(false)
   })
 
   it('parses canonical field paths and classifies physical exam finding vs objective measurement paths', () => {

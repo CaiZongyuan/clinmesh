@@ -255,6 +255,12 @@ describe('HIS contracts', () => {
           statusText: '存在已采纳但未签批的变更内容',
           target: 'clinical-document',
         },
+        {
+          code: 'structured-directives-acknowledged',
+          status: 'incomplete',
+          statusText: '存在待确认录入医院系统的结构化指令',
+          target: 'medication-conclusion',
+        },
       ],
     }).success).toBe(true)
     expect(encounterCompletionPreviewSchema.safeParse({

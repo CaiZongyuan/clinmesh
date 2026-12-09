@@ -1,4 +1,6 @@
 import type {
+  AcknowledgeClinicalDirectiveInput,
+  AcknowledgeClinicalDirectiveResponse,
   AdoptClinicalChangesetInput,
   AdoptClinicalChangesetResponse,
   DismissClinicalChangesetInput,
@@ -72,6 +74,13 @@ export interface ClinicalProposalTestHooks {
     readonly runId: string
     readonly action: string
   }) => Promise<void> | void) | undefined
+  readonly onBeforeExternalSubmit?: ((info: {
+    readonly changesetId: string
+    readonly groupId: string
+    readonly groupKind: string
+    readonly idempotencyKey: string
+    readonly leaseVersion: number
+  }) => Promise<void> | void) | undefined
 }
 
 export interface ClinicalProposalPort {
@@ -113,6 +122,11 @@ export interface ClinicalProposalPort {
     readonly body: RecoverClinicalChangesetInput
     readonly idempotencyKey: string
   }): Promise<RecoverClinicalChangesetResponse>
+  acknowledgeDirective(input: {
+    readonly context: ActorContext
+    readonly body: AcknowledgeClinicalDirectiveInput
+    readonly idempotencyKey: string
+  }): AcknowledgeClinicalDirectiveResponse
   recoverExecutingChangesetsOnStartup?(): ExecutingChangesetStartupRecoverySummary
   setTestHooks?(hooks: ClinicalProposalTestHooks | undefined): void
 }

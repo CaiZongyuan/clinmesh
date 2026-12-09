@@ -13,6 +13,7 @@ const checklistLabels: Record<WorkspaceLocale, Record<EncounterCompletionItem['c
     'disposition-complete': '处置方案',
     'follow-up-complete': '随访安排',
     'no-unsigned-adopted-changeset': '已采纳变更签批',
+    'structured-directives-acknowledged': '结构化指令录入确认',
   },
   'en-US': {
     'primary-diagnosis-confirmed': 'Primary diagnosis',
@@ -23,6 +24,7 @@ const checklistLabels: Record<WorkspaceLocale, Record<EncounterCompletionItem['c
     'disposition-complete': 'Disposition',
     'follow-up-complete': 'Follow-up',
     'no-unsigned-adopted-changeset': 'Changeset signed',
+    'structured-directives-acknowledged': 'Directives acknowledged',
   },
 }
 

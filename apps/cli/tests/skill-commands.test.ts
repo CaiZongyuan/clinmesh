@@ -2168,14 +2168,15 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
   ])
 
   const expectedOps = [
-    { id: 'clinical-changeset.read', mode: 'query', risk: 'read', identities: ['agent', 'human'], idempotency: 'none', cmdPrefix: 'clinmesh clinical-changeset read ' },
-    { id: 'clinical-changeset.propose', mode: 'propose', risk: 'write', identities: ['agent'], idempotency: 'required', cmdPrefix: 'clinmesh clinical-changeset propose ' },
-    { id: 'clinical-changeset.edit', mode: 'draft', risk: 'write', identities: ['human'], idempotency: 'required', cmdPrefix: 'clinmesh clinical-changeset edit ' },
-    { id: 'clinical-changeset.adopt', mode: 'draft', risk: 'write', identities: ['human'], idempotency: 'required', cmdPrefix: 'clinmesh clinical-changeset adopt ' },
-    { id: 'clinical-changeset.dismiss', mode: 'draft', risk: 'write', identities: ['human'], idempotency: 'required', cmdPrefix: 'clinmesh clinical-changeset dismiss ' },
-    { id: 'clinical-changeset.sign.preview', mode: 'preview', risk: 'read', identities: ['human'], idempotency: 'none', cmdPrefix: 'clinmesh clinical-changeset sign preview ' },
-    { id: 'clinical-changeset.sign', mode: 'command', risk: 'high-risk-write', identities: ['human'], idempotency: 'required', cmdPrefix: 'clinmesh clinical-changeset sign commit ' },
-    { id: 'clinical-changeset.recover', mode: 'command', risk: 'high-risk-write', identities: ['human'], idempotency: 'required', cmdPrefix: 'clinmesh clinical-changeset recover ' },
+    { id: 'clinical-changeset.read', mode: 'query', risk: 'read', identities: ['agent', 'human'], roles: ['outpatient-doctor', 'inpatient-doctor'], idempotency: 'none', cmdPrefix: 'clinmesh clinical-changeset read ' },
+    { id: 'clinical-changeset.propose', mode: 'propose', risk: 'write', identities: ['agent'], roles: ['outpatient-doctor', 'inpatient-doctor'], idempotency: 'required', cmdPrefix: 'clinmesh clinical-changeset propose ' },
+    { id: 'clinical-changeset.edit', mode: 'draft', risk: 'write', identities: ['human'], roles: ['outpatient-doctor', 'inpatient-doctor'], idempotency: 'required', cmdPrefix: 'clinmesh clinical-changeset edit ' },
+    { id: 'clinical-changeset.adopt', mode: 'draft', risk: 'write', identities: ['human'], roles: ['outpatient-doctor', 'inpatient-doctor'], idempotency: 'required', cmdPrefix: 'clinmesh clinical-changeset adopt ' },
+    { id: 'clinical-changeset.dismiss', mode: 'draft', risk: 'write', identities: ['human'], roles: ['outpatient-doctor', 'inpatient-doctor'], idempotency: 'required', cmdPrefix: 'clinmesh clinical-changeset dismiss ' },
+    { id: 'clinical-changeset.sign.preview', mode: 'preview', risk: 'read', identities: ['human'], roles: ['outpatient-doctor', 'inpatient-doctor'], idempotency: 'none', cmdPrefix: 'clinmesh clinical-changeset sign preview ' },
+    { id: 'clinical-changeset.sign', mode: 'command', risk: 'high-risk-write', identities: ['human'], roles: ['outpatient-doctor', 'inpatient-doctor'], idempotency: 'required', cmdPrefix: 'clinmesh clinical-changeset sign commit ' },
+    { id: 'clinical-changeset.recover', mode: 'command', risk: 'high-risk-write', identities: ['human'], roles: ['outpatient-doctor', 'inpatient-doctor'], idempotency: 'required', cmdPrefix: 'clinmesh clinical-changeset recover ' },
+    { id: 'clinical-changeset.directive.acknowledge', mode: 'command', risk: 'high-risk-write', identities: ['human'], roles: ['outpatient-doctor'], idempotency: 'required', cmdPrefix: 'clinmesh clinical-changeset directive acknowledge ' },
   ] as const
 
   for (const spec of expectedOps) {
@@ -2184,7 +2185,7 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
     expect(op.mode, spec.id).toBe(spec.mode)
     expect(op.risk, spec.id).toBe(spec.risk)
     expect(op.identities, spec.id).toEqual(spec.identities)
-    expect(op.roles, spec.id).toEqual(['outpatient-doctor', 'inpatient-doctor'])
+    expect(op.roles, spec.id).toEqual(spec.roles)
     expect(op.worlds, spec.id).toEqual(['sandbox', 'live'])
     expect(op.requirements.idempotency, spec.id).toBe(spec.idempotency)
 
@@ -2209,6 +2210,7 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
     ['changeset-sign-preview.json', 'clinical-changeset.sign.preview'],
     ['changeset-sign.json', 'clinical-changeset.sign'],
     ['changeset-recover.json', 'clinical-changeset.recover'],
+    ['changeset-directive-ack.json', 'clinical-changeset.directive.acknowledge'],
   ] as const) {
     const escaped = fileLabel.replaceAll('.', '\\.')
     const match = doctorSkill.match(new RegExp(`\`${escaped}\`[^]*?\`\`\`json\\n([^]*?)\\n\`\`\``))
@@ -2244,6 +2246,11 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
     'PHYSICAL_EXAM_SOURCE_NOT_ALLOWED',
     'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED',
     'no-unsigned-adopted-changeset',
+    'structured-directives-acknowledged',
+    'reconcile-verdict',
+    'external-write-port',
+    'structured-directive',
+    'lease_version',
     'downstream-returned',
   ]) {
     expect(doctorSkill, `clinmesh-doctor should document ${term}`).toContain(term)
