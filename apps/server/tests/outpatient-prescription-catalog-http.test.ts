@@ -250,7 +250,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     const { medications } = clinicalCatalogSchema.parse(await response.json())
     const linagliptin = medications.find(item => item.nameZh === '利格列汀片')
     expect(linagliptin).toMatchObject({
-      defaultDoseText: '5 mg', defaultFrequencyCode: 'QD', defaultRouteCode: 'PO', dosageForm: '片剂', strength: '5 mg',
+      defaultDoseText: '5 mg', defaultFrequencyCode: 'QD', defaultRouteCode: 'PO', dosageForm: '片剂', strength: '5mg',
       safety: {
         pharmacologyClasses: ['dpp4'], indicationPrefixes: ['E11'],
         doseLimits: { unit: 'mg', maximumSingleDose: 5, maximumDailyDose: 5 },

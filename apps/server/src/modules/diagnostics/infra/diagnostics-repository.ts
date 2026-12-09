@@ -2285,12 +2285,12 @@ export class DiagnosticsRepository {
   ): Array<{
     readonly contentJson: string
     readonly diagnosticReportId: string
-    readonly examCode: 'ecg-12-lead' | 'tte'
+    readonly examCode: ExaminationServiceSnapshot['examCode']
   }> {
     return z.array(z.object({
       content_json: z.string(),
       diagnostic_report_id: z.string(),
-      exam_code: z.enum(['ecg-12-lead', 'tte']),
+      exam_code: examinationExamCodeSchema,
     }).strict()).parse(
       this.#database.driver.prepare(`
         SELECT d.exam_code, c.diagnostic_report_id, c.content_json

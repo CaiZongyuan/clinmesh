@@ -1,5 +1,5 @@
 {
-  "contentHash": "dc005c2dedca70b78f1b53d3c048e956765f50454b3360234ce7a696734f633b",
+  "contentHash": "e798970204ec4b1f0199b079a01507c079777f484889d326bd36d7a80e01e217",
   "mappingSetId": "clinmesh-synthea-nhsa-diagnosis",
   "mappings": [
     {
@@ -79,7 +79,7 @@
         "code": "E04.100",
         "display": "非毒性单个甲状腺结节",
         "system": "urn:clinmesh:reference:nhsa-diagnosis",
-        "version": "2022"
+        "version": "nhsa-diagnosis-2026-08-07"
       }
     },
     {

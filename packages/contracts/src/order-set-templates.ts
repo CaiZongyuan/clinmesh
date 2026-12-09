@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { clinicalScoreMissingInputSchema, clinicalScoreSourceReferenceSchema } from './clinical-scores.ts'
+import { examinationExamCodeSchema } from './his.ts'
 import { SLUG_PATTERN, diseasePackSlugSchema, packSourceSummarySchema } from './pack-source.ts'
 import { preopOrderPolicySchema } from './inpatient-surgery.ts'
 import { outpatientInvestigationPriceSchema } from './investigation-billing.ts'
@@ -45,7 +46,6 @@ const int = z.number().int()
 const posInt = int.positive()
 const nonnegInt = int.nonnegative()
 const isoTime = z.iso.datetime({ offset: true })
-const examCode = z.enum(['ecg-12-lead', 'tte'])
 const duration = z.enum(['long', 'temporary'])
 const vitalSource = z.enum(['triage', 'inpatient-nursing'])
 
@@ -61,7 +61,7 @@ export type OrderSetScreeningRule = z.infer<typeof rule>
 
 export const orderSetTemplateOptionSchema = z.discriminatedUnion('kind', [
   strict({ kind: z.literal('laboratory'), referenceCode: text(64), referenceSystem: z.url() }),
-  strict({ examCode, indication: text(500), kind: z.literal('examination') }),
+  strict({ examCode: examinationExamCodeSchema, indication: text(500), kind: z.literal('examination') }),
   strict({
     courseDays: int.min(1).max(30),
     doseText: text(120),
@@ -162,7 +162,7 @@ const candidate = z.discriminatedUnion('kind', [
   strict({
     catalogVersion: posInt,
     display: text(500),
-    examCode,
+    examCode: examinationExamCodeSchema,
     indication: text(500),
     kind: z.literal('examination'),
     outpatientBilling: outpatientInvestigationPriceSchema.nullable(),

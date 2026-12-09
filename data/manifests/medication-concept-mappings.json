@@ -1,5 +1,5 @@
 {
-  "contentHash": "3aaff66536d48f78967a35c691ccaa9de33136fad6d380e7f8318ff902de015b",
+  "contentHash": "60ce962bb463a609e6b3f1ff3d059507d199b5a212e78c6d020b96c9fb89c94d",
   "mappingSetId": "clinmesh-rxnorm-drug-concepts",
   "mappings": [
     {
@@ -41,7 +41,7 @@
         "display": "利格列汀片",
         "kind": "drug-concept",
         "system": "urn:clinmesh:reference:drug-concept",
-        "version": "clinmesh-synthetic-medications-2026-11-13"
+        "version": "clinmesh-drug-concepts-2026-08-28"
       }
     },
     {

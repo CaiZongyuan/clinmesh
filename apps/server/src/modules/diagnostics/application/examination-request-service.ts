@@ -33,6 +33,7 @@ import type { HospitalCatalogRepository } from '../../hospital-catalog/index.ts'
 import {
   examinationRequestPolicy,
   examinationServiceBaseline,
+  inpatientExaminationBilling,
 } from '../domain/request-policies.ts'
 import type {
   DiagnosticsRepository,
@@ -140,7 +141,7 @@ export class ExaminationRequestService {
     const epochs = this.#contextPort.listActiveWorkspaceEpochs()
     for (const current of epochs) {
       for (const service of examinationServiceBaseline) {
-        const priceFen = service.examCode === 'ecg-12-lead' ? 3000 : 18000
+        const inpatientBilling = inpatientExaminationBilling(service)
         this.#catalog.ensureBaselineHospitalService({
           workspaceId: current.workspaceId,
           epoch: current.epoch,
@@ -154,17 +155,7 @@ export class ExaminationRequestService {
           outpatientBillingJson: JSON.stringify(service.outpatientBilling),
           insuranceCoverageJson: JSON.stringify(service.insuranceCoverage),
           topLevelInsuranceCoverageJson: JSON.stringify(service.insuranceCoverage),
-          inpatientInvestigationBillingJson: service.examCode === 'thyroid-neck-ultrasound' ? undefined : JSON.stringify({
-            id: `charge-definition-inpatient-${service.id}`,
-            version: 1,
-            effectiveOn: '2026-08-24',
-            display: service.name,
-            priceFen,
-            currency: 'CNY',
-            trigger: 'execution-completed',
-            source: 'synthetic-hospital-price-2026',
-            availableScopes: ['inpatient'],
-          }),
+          inpatientInvestigationBillingJson: inpatientBilling === undefined ? undefined : JSON.stringify(inpatientBilling),
         })
       }
     }

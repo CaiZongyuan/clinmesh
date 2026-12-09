@@ -173,6 +173,29 @@ export const examinationServiceBaseline: ExaminationServiceSnapshot[] = [
   },
 ]
 
+const inpatientExaminationPrices: ReadonlyMap<ExaminationServiceSnapshot['examCode'], number> = new Map([
+  ['ecg-12-lead', 3000],
+  ['tte', 18000],
+])
+
+export const inpatientReadyExamCodes: ReadonlySet<ExaminationServiceSnapshot['examCode']> = new Set(inpatientExaminationPrices.keys())
+
+export function inpatientExaminationBilling(service: ExaminationServiceSnapshot) {
+  const priceFen = inpatientExaminationPrices.get(service.examCode)
+  if (priceFen === undefined) return undefined
+  return {
+    id: `charge-definition-inpatient-${service.id}`,
+    version: 1,
+    effectiveOn: '2026-08-24',
+    display: service.name,
+    priceFen,
+    currency: 'CNY',
+    trigger: 'execution-completed',
+    source: 'synthetic-hospital-price-2026',
+    availableScopes: ['inpatient'],
+  }
+}
+
 /**
  * 版本固定的本院放射服务定义。服务明确部位、检查方式、执行科室、适用范围与报告结构；
  * 增强 CT、定位像等不相容的检查不属于这些服务。

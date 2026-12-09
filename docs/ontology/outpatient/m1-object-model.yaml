@@ -73,7 +73,7 @@ data_dictionaries:
             enabled: true
             sortOrder: 10
           - code: examination
-            label: 无像素功能检查（ECG/TTE）
+            label: 无像素功能检查
             enabled: true
             sortOrder: 20
           - code: imaging
@@ -794,7 +794,7 @@ aggregates:
     name: InvestigationRequest
     alias: 门诊医技申请
     aggregateType: AGGREGATE_ROOT
-    description: 检验、无像素功能检查（ECG/TTE）、放射与病理会诊四类共享内核的门诊医技申请，对应 FHIR ServiceRequest。按生效收费门禁策略支持 prepaid-v1 预付费放行、external-v1/waived-v1 无收费项放行以及收费模块关闭时经 payment-gate-policy 端口直接放行。
+    description: 检验、无像素功能检查、放射与病理会诊四类共享内核的门诊医技申请，对应 FHIR ServiceRequest。按生效收费门禁策略支持 prepaid-v1 预付费放行、external-v1/waived-v1 无收费项放行以及收费模块关闭时经 payment-gate-policy 端口直接放行。
     lifecycle:
       - draft
       - issued
