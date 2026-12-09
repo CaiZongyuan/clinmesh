@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { routeSyntheticOpenAiEndpoint } from './fixtures/synthetic-openai-endpoint.ts'
 import {
   fauxAssistantMessage,
   fauxText,
@@ -629,9 +630,9 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
     const addr = upstreamServer.address()
     const port = typeof addr === 'object' && addr !== null ? addr.port : 0
 
+    const { baseUrl, restore } = routeSyntheticOpenAiEndpoint(port)
     try {
       const { runtime } = await createRuntime({
-        llmAllowPrivateHosts: ['127.0.0.1'],
         openArtifact: {
           enabled: true,
           autoStart: false,
@@ -653,7 +654,7 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
         origin,
         'content-type': 'application/json',
         [LLM_RUNTIME_HEADERS.provider]: 'openai-compatible',
-        [LLM_RUNTIME_HEADERS.baseUrl]: `http://127.0.0.1:${port}/v1`,
+        [LLM_RUNTIME_HEADERS.baseUrl]: baseUrl,
         [LLM_RUNTIME_HEADERS.apiKey]: 'sk-ephemeral-byok-secret-do-not-retain',
         [LLM_RUNTIME_HEADERS.modelId]: 'gpt-4.1-mini',
       }
@@ -679,6 +680,7 @@ describe('Open Artifact Optional L3/L4 Harness Integration', () => {
       expect(wakeResult.status).toBe('drafted')
       expect(upstreamHits).toBe(1)
     } finally {
+      restore()
       await new Promise<void>(resolveClose => upstreamServer.close(() => resolveClose()))
     }
   })

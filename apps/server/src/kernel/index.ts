@@ -404,6 +404,7 @@ export {
   isDeploymentPolicyAllowed,
   isHospitalIntranetUrl,
   isServerDevelopmentMode,
+  parseEndpointEntry,
   parseIntegrationProbeEndpointsEnv,
   parseOnPremLlmEndpointsEnv,
   type DeploymentPolicyCheckOptions,
@@ -412,6 +413,7 @@ export {
   type IntegrationProbeEgressPolicyKey,
   type IntegrationProbePolicyInput,
   type LlmEndpointPolicyInput,
+  type RegisteredEndpointCategory,
   type MutableDeploymentPolicyGuard,
 } from './deployment-policy.ts'
 

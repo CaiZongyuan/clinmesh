@@ -1150,7 +1150,6 @@ interface LastTurnModelMetadata {
   readonly modelId: string
   readonly thinkingLevel: ModelThinkingLevel
   readonly thinkingMode: LlmThinkingMode
-  readonly baseUrl?: string
 }
 
 function toNonSecretTurnMetadata(
@@ -1185,7 +1184,6 @@ function toNonSecretTurnMetadata(
     modelId: resolved.modelId,
     thinkingLevel: resolved.thinkingLevel,
     thinkingMode: resolved.thinkingMode,
-    ...(resolved.baseUrl === undefined ? {} : { baseUrl: resolved.baseUrl }),
   }
 }
 
@@ -4022,7 +4020,6 @@ export class AgentSessionService {
       } else if (lastModel?.mode === 'server') {
         const wakeHeaders = new Headers()
         if (lastModel.provider !== undefined) wakeHeaders.set(LLM_RUNTIME_HEADERS.provider, lastModel.provider)
-        if (lastModel.baseUrl !== undefined) wakeHeaders.set(LLM_RUNTIME_HEADERS.baseUrl, lastModel.baseUrl)
         wakeHeaders.set(LLM_RUNTIME_HEADERS.modelId, lastModel.modelId)
         wakeHeaders.set(LLM_RUNTIME_HEADERS.reasoningEffort, lastModel.thinkingLevel)
         wakeHeaders.set(LLM_RUNTIME_HEADERS.thinkingMode, lastModel.thinkingMode)
@@ -4777,21 +4774,8 @@ export class AgentSessionService {
     stopReason: string
     errorMessage?: string
   }> {
+    this.#providers.assertSafeByokConfig(input.turnConfig)
     const { conversation, sessionId, providerSessionId } = await this.ensurePatientAgentConversation(input.scope)
-    try {
-      this.#providers.assertSafeByokConfig(input.turnConfig)
-    } catch (error) {
-      if (error instanceof ByokSsrfError) {
-        return {
-          text: '',
-          sessionId,
-          conversationId: conversation.id,
-          stopReason: 'error',
-          errorMessage: error.message,
-        }
-      }
-      throw error
-    }
     const turnConfigForBinding: ResolvedTurnConfig = input.turnConfig.isInjected
       ? input.turnConfig
       : this.#withUsageBinding(input.turnConfig, {

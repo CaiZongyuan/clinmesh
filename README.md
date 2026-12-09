@@ -96,8 +96,8 @@ curl http://127.0.0.1:51868/api/health
 | 分组 | 关键变量 / 配置方式 | 摘要与生效条件 |
 | --- | --- | --- |
 | **基础必填与端口** | `CLINMESH_AUTH_SECRET`、`CLINMESH_CURSOR_SECRET`、`CLINMESH_DEMO_PASSWORD`、`CLINMESH_DATABASE_PATH`、`CLINMESH_HOST` / `CLINMESH_PORT` | 两个 Secret ≥32 字符、密码 ≥12 字符、数据库禁止 `:memory:`，默认 `127.0.0.1:51868`（见 [创建环境文件](docs/guides/deployment.md#2-创建环境文件)） |
-| **AI 模型（前端 BYOK）** | Web 界面「设置 → 模型与服务商」 | 免改 `.env`，直接选 `openai-compatible` / `anthropic` / `gemini` / `mock`；接本地 Ollama 或内网网关须配下方白名单 |
-| **本地/内网模型白名单** | `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS` | 默认拦截 `localhost`、内网 IP 与 `http://`（`LLM_SSRF_BLOCKED`）；接入本地模型须显式放行（如 `localhost:11434`）并重启 |
+| **AI 模型（前端 BYOK）** | Web 界面「设置 → 模型与服务商」 | 客户端 BYOK 仅在 `sandbox` 支持指定公网 HTTPS 端点。本地 Ollama 或内网网关须在服务端配置为默认模型或登记为院内端点。见[服务端端点登记](docs/guides/deployment.md#服务端端点登记) |
+| **本地/内网模型白名单** | `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS` | 用于服务端选定的模型端点与院内只读探测。见[服务端端点登记](docs/guides/deployment.md#服务端端点登记) |
 | **本机 CLI 模型发现** | `CLINMESH_LOCAL_CLI_PROVIDERS=true` | 默认 `false`；开启重启后开放本机 `pi` / `claude` / `codex` CLI 模型源 |
 | **服务端默认 AI（可选）** | `CLINMESH_AI_BASE_URL`、`CLINMESH_AI_API_KEY`、`CLINMESH_AI_BRIEF_MODEL`、`CLINMESH_AI_INVESTIGATION_MODEL`（及可选 `CLINMESH_AI_CONSULTATION_MODEL`） | 启用服务端默认模型时**前四项必须同时配置**（见 [AI 模型配置](docs/guides/deployment.md#4-配置-ai-模型与语音交互可选)） |
 | **百炼语音（可选）** | `BAILIAN_TOKEN`（兼容 `DASHSCOPE_API_KEY`）、`BAILIAN_TTS_VOICE` | 未配置自动降级浏览器 Web Speech API |
@@ -121,7 +121,7 @@ pnpm pathology:sync                 # 拉取公开去标识乳腺病理切片（
 
 - **`pnpm install` 报 Node 版本不兼容**：`.npmrc` 强制校验 `node >= 24.9.0`，请先切换至 Node 24（如 `pnpm runtime set node 24 -g` 并确保其 `bin` 目录在 `PATH` 前部）再安装。
 - **首次 `pnpm dev:server` 卡在下载或报网络超时**：首次需下载约 300–400 MB 参考与指南数据；使用代理时请运行 `NODE_USE_ENV_PROXY=1 pnpm dev:server`。
-- **接入本地 Ollama / LM Studio 报 `LLM_SSRF_BLOCKED`**：在 `.env` 配置 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS=localhost:11434`（按实际主机与端口调整）并重启后端。
+- **接入本地 Ollama / LM Studio 报 `LLM_SSRF_BLOCKED`**：在 `.env` 设置服务端默认模型并登记院内推理端点，重启后使用服务端配置。见[服务端端点登记](docs/guides/deployment.md#服务端端点登记)。
 - **端口 `51868` 或 `51888` 被占用**：勿同时运行 `pnpm dev:server` 与 `pnpm dev:lan`（`dev:lan` 已自带后端与前端）；仅独立运行 `dev:server` 或生产 `start` 时可通过 `.env` 中的 `CLINMESH_PORT` 更换后端端口（`dev:web` / `dev:lan` 的 Vite 代理固定指向 `127.0.0.1:51868` 且前端端口固定为 `51888`）。
 - **生产 `pnpm --filter @clinmesh/server start` 启动即报错退出**：生产入口仅启动 `node dist/index.js`，只校验 schema 而不隐式迁移或同步离线资料，须先执行 `pnpm --filter @clinmesh/server db:migrate`（需要初始化离线 DRG 参考与临床指南时另行执行 `pnpm init:reference-data`）。
 

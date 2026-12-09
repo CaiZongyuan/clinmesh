@@ -121,6 +121,8 @@ describe('Node.js server configuration', () => {
       llmAllowPrivateHosts: [],
       localCliProvidersEnabled: false,
       onPremLlmEndpoints: [],
+      onPremRecognitionEndpoints: [],
+      onPremSpeechEndpoints: [],
       metrics: {
         enabled: true,
         hostname: '127.0.0.1',

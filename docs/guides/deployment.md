@@ -89,7 +89,7 @@ pnpm guidelines:sync -- --check
 
 ### AI 模型（内置临床助手与虚拟患者问诊）
 
-- **前端直配、服务端加密凭据、本地模型白名单与本地 CLI 发现**：登录后在“设置 → 模型与服务商”选择 `openai-compatible`、`anthropic`、`gemini`、`mock` 或本机已安装的 `pi` / `claude` / `codex` CLI 模型源，并直接点击测试连通性；前端录入的个人模型与语音 API Key 不再保存在浏览器 `localStorage` / `sessionStorage`（升级启动时自动清理历史密钥），而是经 AES-256-GCM 加密写入服务端独立凭据文件（默认 `.data/server-credentials.enc.json`，不写入业务 SQLite 与 `runtime-assembly.json`）。内置 SSRF 护栏默认拦截 `localhost`、`127.0.0.1`、私有内网 IP 及明文 `http://`（触发 `LLM_SSRF_BLOCKED`）；若需对接本机 Ollama / vLLM 或局域网模型网关，须在 `.env` 显式配置白名单（逗号分隔的 `host`、`host:port`、`*.domain` 或 IPv4/IPv6 CIDR，如 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS=localhost:11434,10.0.0.0/8`）并重启 Server；在关闭 `deploymentPolicy.externalLlm` 时，可通过 `CLINMESH_ON_PREM_LLM_ENDPOINTS` 登记允许访问的院内推理端点。宿主机本地 CLI 发现默认关闭（`CLINMESH_LOCAL_CLI_PROVIDERS=false`），同时受 `deploymentPolicy.localCliCredentials` 控制（`sandbox` 仅开发模式默认开启，`live` 默认关闭），凭证仅留在服务端回合内存中。
+- **前端直配、服务端加密凭据与本地 CLI 发现**：登录后在“设置 → 模型与服务商”选择 `openai-compatible`、`anthropic`、`gemini`、`mock` 或本机已安装的 `pi` / `claude` / `codex` CLI 模型源，并测试连通性。个人模型与语音 API Key 经 AES-256-GCM 加密写入服务端独立凭据文件。客户端推理端点仅在允许自带密钥的 `sandbox` 中接受公网 HTTPS 地址。接入本机 Ollama / vLLM 或局域网模型网关时，在服务端配置默认端点和院内端点登记，再重启服务。宿主机本地 CLI 发现默认关闭（`CLINMESH_LOCAL_CLI_PROVIDERS=false`），同时受 `deploymentPolicy.localCliCredentials` 控制（`sandbox` 仅开发模式默认开启，`live` 默认关闭），凭证仅留在服务端回合内存中。
 - **服务端凭据主密钥与密钥轮换**：凭据文件默认存于运行数据目录 `.data/server-credentials.enc.json`（可通过 `CLINMESH_CREDENTIALS_PATH` 覆盖，与业务 SQLite 与 `runtime-assembly.json` 物理分离，文件权限 `0600`），使用环境变量 `CLINMESH_CREDENTIAL_MASTER_KEY`（至少 32 字符）经 HKDF-SHA256 派生 AES-256-GCM 密钥。`sandbox` 模式未配置时会自动在运行数据目录生成权限 `0600` 的 `.data/.dev-credential-master-key`；`live` 模式默认关闭 `byok-model-keys` 且必须由部署方通过环境变量提供主密钥，缺失时凡需解密凭据的模块拒绝启动（`CREDENTIAL_MASTER_KEY_REQUIRED`）。轮换主密钥时：先将新密钥配置到 `CLINMESH_CREDENTIAL_MASTER_KEY`、旧密钥保留在 `CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS`（服务运行期间按条目 `keyVersion` 解密旧密文并用新密钥写入新条目），随后执行重加密命令并移除旧密钥：
 
 ```sh
@@ -278,6 +278,18 @@ v2 装配配置 `.data/runtime-assembly.json` 的可选 `deploymentPolicy` 字�
 | `external-agent-grants` | `externalAgentGrants` | 签发外部智能体 `Agent Capability Grant` | 允许（`true`） | 关闭（`false`） |
 
 管理员人类可在「设置 → 模块与数据包」或经 `GET/PUT /api/his/v1/admin/deployment-policy`（CLI：`clinmesh admin deployment-policy get` / `clinmesh admin deployment-policy update --input @deployment-policy.json --idempotency-key <key> --yes`，`high-risk-write`，写入留审计并写盘，保存模块装配时保留既有策略）调整策略；全体已登录职工可经 `GET /api/assembly/v1/capabilities` 读取最小能力矩阵（含 11 端口实时 `syncStatus`、8 插件启停态、8 项策略生效态与 `launchSignature`）。任何被策略关闭的出口在服务端返回 `403 DEPLOYMENT_POLICY_DISABLED`，界面如实提示“已被部署策略关闭”。服务端加密凭据存储与主密钥轮换配置见[步骤 4 服务端凭据主密钥与密钥轮换](#4-配置-ai-模型与语音交互可选)。
+
+### 服务端端点登记
+
+`live` 的推理、单据识别与语音端点均由部署方通过服务端默认配置或端点登记提供。即使启用 `byok-model-keys`，请求或已存个人凭据中的推理 Base URL 与语音上游工作空间也会返回 `403 DEPLOYMENT_POLICY_DISABLED`。启用自带密钥的 `sandbox` 客户端可使用公网 HTTPS 推理端点。回环、私网与其他受限地址（含 DNS 解析结果）由 SSRF 守卫拒绝，服务端私网白名单只用于服务端选定的目标。
+
+| 环境变量 | 条目格式 | 示例 |
+| --- | --- | --- |
+| `CLINMESH_ON_PREM_LLM_ENDPOINTS` | HTTP／HTTPS URL | `http://10.10.0.20:8000/v1` |
+| `CLINMESH_ON_PREM_RECOGNITION_ENDPOINTS` | URL 或 `<id>=<url>`，支持 HTTP／HTTPS | `ocr=http://10.10.0.21:8080/ocr` |
+| `CLINMESH_ON_PREM_SPEECH_ENDPOINTS` | URL 或 `<id>=<url>`，支持 HTTP／HTTPS／WS／WSS | `asr=ws://10.10.0.22:8080/asr` |
+
+各变量以逗号分隔条目。启动时校验协议和地址，拒绝内嵌用户名或密码、云元数据、链路本地、保留及未指定地址。诊断标注变量名和条目序号。登记端点可使用院内私网地址，按类别视为院内端点，适用的云端或院外调用开关不限制登记端点。服务端私网主机白名单 `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS` 支持 `host`、`host:port`、`*.domain` 与 IPv4／IPv6 CIDR。
 
 ### 诊间单点拉起（Clinician SSO Launch）签名与内嵌配置
 

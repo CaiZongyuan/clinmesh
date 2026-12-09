@@ -1,3 +1,4 @@
+import { ByokSsrfError, assertSafeClientLlmUrl } from '../../../infrastructure/agents/byok-ssrf-guard.ts'
 import { safeSingleSegmentIdSchema } from '@clinmesh/contracts/data-foundation'
 import {
   confirmIntegrationAssessmentInputSchema,
@@ -72,6 +73,9 @@ function dataGovernanceErrorResponse(
   }
   if (error instanceof DeploymentPolicyError) {
     return deploymentPolicyErrorResponse(context, error)
+  }
+  if (error instanceof ByokSsrfError) {
+    return context.json(apiErrorBody(context, error.code, error.message), 400)
   }
   if (error instanceof CredentialStoreError) {
     return context.json(apiErrorBody(context, error.code, error.message), error.status)
@@ -362,6 +366,8 @@ export function createDataGovernanceRouter(deps: DataGovernanceRouterDeps): Hono
         throw new CredentialStoreError('CREDENTIAL_MASTER_KEY_REQUIRED', 'Server credential store is not configured')
       }
       const body = llmCredentialUpsertRequestSchema.parse(await context.req.json())
+      deploymentPolicy?.assertClientEndpointAllowed(body.baseUrl)
+      if (body.baseUrl) assertSafeClientLlmUrl(body.baseUrl)
       const status = credentials.setLlmCredential(actor.actorId, body)
       return context.json({ credential: status })
     } catch (error) {
@@ -404,6 +410,7 @@ export function createDataGovernanceRouter(deps: DataGovernanceRouterDeps): Hono
         throw new CredentialStoreError('CREDENTIAL_MASTER_KEY_REQUIRED', 'Server credential store is not configured')
       }
       const body = voiceCredentialUpsertRequestSchema.parse(await context.req.json())
+      deploymentPolicy?.assertClientEndpointAllowed(body.workspace)
       const status = credentials.setVoiceCredential(actor.actorId, body)
       return context.json({ credential: status })
     } catch (error) {

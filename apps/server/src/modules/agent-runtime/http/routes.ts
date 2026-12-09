@@ -1,3 +1,4 @@
+import { ByokSsrfError } from '../../../infrastructure/agents/byok-ssrf-guard.ts'
 import { buildRoleAgentCapabilitiesManifest } from '@clinmesh/contracts/agent-capabilities'
 import {
   compactAgentSessionRequestSchema,
@@ -102,6 +103,9 @@ function agentRuntimeErrorResponse(
   }
   if (error instanceof DeploymentPolicyError) {
     return deploymentPolicyErrorResponse(context, error)
+  }
+  if (error instanceof ByokSsrfError) {
+    return context.json(apiErrorBody(context, error.code, error.message), 400)
   }
   if (error instanceof CredentialStoreError) {
     return context.json(apiErrorBody(context, error.code, error.message), error.status)

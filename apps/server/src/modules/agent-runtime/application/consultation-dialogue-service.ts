@@ -9,9 +9,11 @@ import { isLegacyPatientPersonaContent, type PatientPersonaContent } from '@clin
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { classifyLlmError, parseLlmHeaders, type ResolvedTurnConfig } from '../../../infrastructure/agents/byok-provider-resolver.ts'
+import { ByokSsrfError } from '../../../infrastructure/agents/byok-ssrf-guard.ts'
 import { ChatCompletionsError, type JsonChatCompletionsProvider } from '../../../infrastructure/ai/openai-chat-completions.ts'
 import {
   CommandReceiptNotFoundError,
+  DeploymentPolicyError,
   type ActorContext,
   type ClinMeshDatabase,
   type CommandExecutor,
@@ -258,17 +260,21 @@ export class ConsultationDialogueService {
   }): Promise<z.infer<typeof sendConsultationMessageResponseSchema>> {
     if (this.#shutdown.signal.aborted) throw this.#attemptError('CONSULTATION_REPLY_UNKNOWN')
     const caseId = this.#workflow.authorizeConsultation(input.context, input.encounterId)
-    const binding = this.#workflow.casePersonaBinding(input.context, caseId)
-    if (binding !== undefined && isLegacyPatientPersonaContent(binding.content)) {
-      throw new ConsultationDialogueError('CONSULTATION_PERSONA_OUTDATED', 'Regenerate the legacy persona before starting a free dialogue consultation')
+    const doctorTurnKey = `${input.idempotencyKey}:doctor-turn`
+    const previouslyAccepted = this.#previouslyAccepted(input.context, 'consultation.doctor-turn.append', doctorTurnKey)
+    if (!previouslyAccepted) {
+      const binding = this.#workflow.casePersonaBinding(input.context, caseId)
+      if (binding !== undefined && isLegacyPatientPersonaContent(binding.content)) {
+        throw new ConsultationDialogueError('CONSULTATION_PERSONA_OUTDATED', 'Regenerate the legacy persona before starting a free dialogue consultation')
+      }
+      this.#agentSessions?.providers.assertClientLlmEndpointOverrides(parseLlmHeaders(input.llmHeaders), input.context.actorId)
     }
-    const previouslyAccepted = this.#previouslyAccepted(input.context, 'consultation.doctor-turn.append', `${input.idempotencyKey}:doctor-turn`)
     const doctorTurn = this.#workflow.appendDoctorConsultationTurn({
       context: input.context,
       encounterId: input.encounterId,
       expectedConsultationVersion: input.expectedConsultationVersion,
       expectedVersions: input.expectedVersions,
-      idempotencyKey: `${input.idempotencyKey}:doctor-turn`,
+      idempotencyKey: doctorTurnKey,
       message: input.message,
     })
     const answered = this.#workflow.patientTurnAfter(input.context, input.encounterId, doctorTurn.data.turn.sequence)
@@ -310,6 +316,9 @@ export class ConsultationDialogueService {
     if (this.#shutdown.signal.aborted) throw this.#attemptError('CONSULTATION_REPLY_UNKNOWN')
     this.#workflow.authorizeConsultation(input.context, input.encounterId)
     const previouslyAccepted = this.#previouslyAccepted(input.context, 'consultation.reply.accept', input.idempotencyKey)
+    if (!previouslyAccepted) {
+      this.#agentSessions?.providers.assertClientLlmEndpointOverrides(parseLlmHeaders(input.llmHeaders), input.context.actorId)
+    }
     const accepted = this.#commands.execute({
       context: input.context,
       dataSchema: z.object({ caseId: z.string(), turn: consultationTurnSchema }),
@@ -419,6 +428,10 @@ export class ConsultationDialogueService {
           throw error
         }
         this.#deleteWait(input.context, attempt.attempt_id)
+        if (error instanceof DeploymentPolicyError || error instanceof ByokSsrfError) {
+          this.#workflow.finishConsultationReplyAttempt(input.context, attempt.attempt_id, 'failed', safeCode)
+          throw error
+        }
         const unknown = signal.aborted || !(error instanceof ConsultationDialogueError) || error.replyOutcome === 'unknown'
         this.#workflow.finishConsultationReplyAttempt(input.context, attempt.attempt_id, unknown ? 'unknown' : 'failed', safeCode)
         throw error instanceof ConsultationDialogueError ? error : this.#attemptError(safeCode)
@@ -468,11 +481,12 @@ export class ConsultationDialogueService {
     }
 
     const parsedHeaders = parseLlmHeaders(llmHeaders)
-    const hasExplicitHeaderOverride = parsedHeaders.mode === 'mock'
+    const hasExplicitModelOverride = parsedHeaders.mode === 'mock'
       || parsedHeaders.provider === 'mock'
       || parsedHeaders.apiKey !== undefined
       || (parsedHeaders.mode === 'local' && parsedHeaders.localProviderId !== undefined)
-    const hasLegacyInjectedProvider = !hasExplicitHeaderOverride
+    // The injected provider always uses its configured endpoint.
+    const hasLegacyInjectedProvider = !hasExplicitModelOverride
       && this.#provider !== undefined
       && this.#model !== undefined
     const directTurnConfig: ResolvedTurnConfig | null = hasLegacyInjectedProvider
@@ -499,6 +513,7 @@ export class ConsultationDialogueService {
     try {
       let modelForInjected: string | undefined
       if (hasLegacyInjectedProvider) {
+        this.#agentSessions?.providers.assertClientLlmEndpointOverrides(parsedHeaders, input.context.actorId)
         const defaultModel = this.#model!
         const taskId = `dialogue:${input.context.epoch}:${input.encounterId}:${input.doctorSequence}:${attempt.attempt_id}`
         modelForInjected = await this.#untilAborted(signal, () => this.#models?.bind(input.context.workspaceId, taskId, defaultModel, signal)
@@ -517,7 +532,9 @@ export class ConsultationDialogueService {
         modelForInjected,
       })
     } catch (error) {
-      if (error instanceof ConsultationDialogueError) throw error
+      if (error instanceof ConsultationDialogueError || error instanceof DeploymentPolicyError || error instanceof ByokSsrfError) {
+        throw error
+      }
       if (!modelTaskOutcomeUnknown(error) && modelUsageControlFailure(error) !== undefined) {
         throw new ConsultationDialogueError('MODEL_CONTROL_BLOCKED', 'The saved doctor question is waiting for model control recovery')
       }

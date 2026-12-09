@@ -1,6 +1,8 @@
 import { persona, StubSyntheaProvider, signIn, startConsultationCase, useSyntheticLaboratoryCatalog } from './fixtures/consultation.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
+import { LLM_RUNTIME_HEADERS } from '@clinmesh/contracts/agent-sessions'
 import {
+  apiErrorSchema,
   doctorCaseDetailSchema,
   issueLaboratoryRequestResponseSchema,
   retryConsultationReplyResponseSchema,
@@ -18,9 +20,10 @@ import {
 } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ServerCredentialStore, createDefaultDeploymentPolicy } from '../src/kernel/index.ts'
 import { setModelControl } from './fixtures/model-control.ts'
 import { sourceArtifactHash } from '../src/modules/case-simulation/index.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
@@ -73,7 +76,12 @@ async function createRuntime(dialogueOutputs: unknown[] = []) {
   return runtime
 }
 
-async function createRuntimeWithProvider(provider: JsonChatCompletionsProvider, databasePath?: string, syntheaProvider = new StubSyntheaProvider()) {
+async function createRuntimeWithProvider(
+  provider: JsonChatCompletionsProvider,
+  databasePath?: string,
+  syntheaProvider = new StubSyntheaProvider(),
+  options: Partial<Parameters<typeof createClinMeshRuntime>[0]> = {},
+) {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-consultation-dialogue-'))
   directories.push(directory)
   const runtime = await createClinMeshRuntime({
@@ -89,6 +97,7 @@ async function createRuntimeWithProvider(provider: JsonChatCompletionsProvider, 
     patientPersonaModel: 'fake-persona-model',
     syntheaProvider,
     trustedOrigins: ['http://localhost'],
+    ...options,
   })
   runtimes.push(runtime)
   return runtime
@@ -96,7 +105,137 @@ async function createRuntimeWithProvider(provider: JsonChatCompletionsProvider, 
 
 const origin = 'http://localhost'
 
+async function disableByokModelKeys(runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>, cookie: string) {
+  const response = await runtime.app.request('/api/his/v1/admin/deployment-policy', {
+    method: 'PUT',
+    headers: { cookie, origin, 'content-type': 'application/json', 'idempotency-key': 'disable-byok-model-keys' },
+    body: JSON.stringify({ byokModelKeys: false }),
+  })
+  expect(response.status).toBe(200)
+  expect(await response.json()).toMatchObject({ data: { policy: { byokModelKeys: false } } })
+}
+
 describe('Consultation free dialogue HTTP contract', () => {
+  it('guards sandbox consultation addresses before saving and keeps the configured provider destination for URL-only input', async () => {
+    const configuredBaseUrl = 'https://configured-consultation.example/v1'
+    const privateBaseUrl = 'https://127.0.0.1/v1'
+    const publicOverride = 'https://unused-consultation.example/v1'
+    const outputs = [persona, { reply: '站起来最晕。' }]
+    const upstream = vi.fn(async () => Response.json({ choices: [{ message: { content: JSON.stringify(outputs.shift()) } }] }))
+    const provider = new OpenAIChatCompletionsClient({
+      apiKey: 'synthetic-server-key', baseUrl: configuredBaseUrl, fetch: upstream,
+    })
+    const runtime = await createRuntimeWithProvider(provider, undefined, undefined, {
+      llmAllowPrivateHosts: ['127.0.0.1'],
+    })
+    const started = await startConsultationCase(runtime)
+    const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const headers = { cookie, origin, 'content-type': 'application/json', 'idempotency-key': 'endpoint-guarded-question' }
+    const path = `/api/his/v1/encounters/${started.encounterId}/actions/ask-consultation-question`
+    const send = (baseUrl?: string) => runtime.app.request(path, {
+      method: 'POST',
+      headers: baseUrl === undefined ? headers : { ...headers, [LLM_RUNTIME_HEADERS.baseUrl]: baseUrl },
+      body: JSON.stringify({
+        expectedVersions: { [`Encounter/${started.encounterId}`]: started.encounterVersion, [`Task/${started.doctorTaskId}`]: '1' },
+        input: { expectedConsultationVersion: 2, message: '什么时候最晕？' },
+      }),
+    })
+    const blockedHeader = await send(privateBaseUrl)
+    expect(blockedHeader.status).toBe(400)
+    expect(apiErrorSchema.parse(await blockedHeader.json()).error.code).toBe('LLM_SSRF_BLOCKED')
+
+    const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie }))
+    const credentials = new ServerCredentialStore({
+      worldMode: 'sandbox', runtimeDataDir: dirname(runtime.database.driver.name),
+    })
+    credentials.setLlmCredential(actor.actorId, {
+      provider: 'openai-compatible', apiKey: 'synthetic-stored-key', baseUrl: privateBaseUrl,
+    })
+    const blockedStored = await send()
+    expect(blockedStored.status).toBe(400)
+    expect(apiErrorSchema.parse(await blockedStored.json()).error.code).toBe('LLM_SSRF_BLOCKED')
+    expect(upstream).toHaveBeenCalledOnce()
+    const detail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${started.outpatientCaseId}`, { headers: { cookie } },
+    )).json())
+    expect(detail.consultation?.turns.map(turn => turn.messageText)).toEqual([persona.openingStatement])
+    expect(detail.consultation?.replyAttempt).toBeUndefined()
+
+    credentials.deleteLlmCredential(actor.actorId, 'openai-compatible')
+    const outsideProvider = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected inference dispatch'))
+    const allowed = await send(publicOverride)
+    expect(allowed.status).toBe(200)
+    expect(sendConsultationMessageResponseSchema.parse(await allowed.json()).data.patientTurn.messageText).toBe('站起来最晕。')
+    expect(upstream).toHaveBeenCalledTimes(2)
+    expect(upstream).toHaveBeenLastCalledWith(new URL(`${configuredBaseUrl}/chat/completions`), expect.any(Object))
+    expect(outsideProvider).not.toHaveBeenCalled()
+  })
+
+  it('replays the completed sandbox question after BYOK is disabled and rejects a new question', async () => {
+    const provider = new ScriptedDialogueProvider([persona, { reply: '站起来最晕。' }])
+    const runtime = await createRuntimeWithProvider(provider)
+    const started = await startConsultationCase(runtime)
+    const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const headers = { cookie, origin, 'content-type': 'application/json', [LLM_RUNTIME_HEADERS.baseUrl]: 'https://consultation.example/v1' }
+    const path = `/api/his/v1/encounters/${started.encounterId}/actions/ask-consultation-question`
+    const request = {
+      method: 'POST', headers: { ...headers, 'idempotency-key': 'answered-before-policy-change' },
+      body: JSON.stringify({ expectedVersions: {
+        [`Encounter/${started.encounterId}`]: started.encounterVersion, [`Task/${started.doctorTaskId}`]: '1',
+      }, input: { expectedConsultationVersion: 2, message: '什么时候最晕？' } }),
+    }
+    const first = await runtime.app.request(path, request)
+    expect(first.status).toBe(200)
+    const original = sendConsultationMessageResponseSchema.parse(await first.json())
+
+    await disableByokModelKeys(runtime, started.adminCookie)
+    const replay = await runtime.app.request(path, request)
+    expect(replay.status).toBe(200)
+    expect(await replay.json()).toEqual(original)
+
+    const readDetail = async () => doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${started.outpatientCaseId}`, { headers: { cookie } },
+    )).json())
+    const before = await readDetail()
+    const rejected = await runtime.app.request(path, {
+      method: 'POST', headers: { ...headers, 'idempotency-key': 'new-question-after-policy-change' },
+      body: JSON.stringify({ expectedVersions: {
+        [`Encounter/${started.encounterId}`]: before.encounter.versionId, [`Task/${before.taskId}`]: before.taskVersion,
+      }, input: { expectedConsultationVersion: original.data.consultationVersion, message: '还有哪里不舒服？' } }),
+    })
+    expect(rejected.status).toBe(403)
+    expect(apiErrorSchema.parse(await rejected.json()).error.code).toBe('DEPLOYMENT_POLICY_DISABLED')
+    expect((await readDetail()).consultation).toEqual(before.consultation)
+    expect(provider.requests.map(request => request.schemaName)).toEqual(['patient_persona', 'patient_dialogue_reply'])
+  })
+
+  it('returns the sandbox deployment policy error raised when starting a patient reply', async () => {
+    const provider = new ScriptedDialogueProvider([persona])
+    const runtime = await createRuntimeWithProvider(provider, undefined, undefined, {
+      deploymentPolicy: { ...createDefaultDeploymentPolicy('sandbox'), byokModelKeys: false },
+    })
+    const started = await startConsultationCase(runtime)
+    const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+    const response = await runtime.app.request(`/api/his/v1/encounters/${started.encounterId}/actions/ask-consultation-question`, {
+      method: 'POST',
+      headers: {
+        cookie, origin, 'content-type': 'application/json', 'idempotency-key': 'policy-denied-reply',
+        [LLM_RUNTIME_HEADERS.apiKey]: 'synthetic-client-key',
+      },
+      body: JSON.stringify({
+        expectedVersions: { [`Encounter/${started.encounterId}`]: started.encounterVersion, [`Task/${started.doctorTaskId}`]: '1' },
+        input: { expectedConsultationVersion: 2, message: '什么时候最晕？' },
+      }),
+    })
+    expect(response.status).toBe(403)
+    expect(apiErrorSchema.parse(await response.json()).error.code).toBe('DEPLOYMENT_POLICY_DISABLED')
+    const detail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${started.outpatientCaseId}`, { headers: { cookie } },
+    )).json())
+    expect(detail.consultation?.replyAttempt?.status).toBe('failed')
+    expect(provider.requests.map(request => request.schemaName)).toEqual(['patient_persona'])
+  })
+
   it('retires a reply whose case is unavailable and continues other valid waiting questions', async () => {
     let sent = 0
     const outputs = [persona, persona, { reply: '站起来更晕。' }]
@@ -838,14 +977,19 @@ describe('Consultation free dialogue HTTP contract', () => {
     },
   )
 
-  it('retries a failed reply once and replays the same completed response', async () => {
-    const runtime = await createRuntimeWithProvider(new ScriptedDialogueProvider([
-      persona, new Error('temporary outage'), { reply: '蹲下站起来的时候最晕。' },
-    ]))
+  it('replays the completed sandbox retry after BYOK is disabled and rejects a new retry', async () => {
+    const provider = new ScriptedDialogueProvider([
+      persona, new Error('temporary outage'), { reply: '蹲下站起来的时候最晕。' }, new Error('another outage'),
+    ])
+    const runtime = await createRuntimeWithProvider(provider)
     const started = await startConsultationCase(runtime)
     const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
     const headers = { 'content-type': 'application/json', cookie: doctorCookie, origin }
-    const failed = await runtime.app.request(`/api/his/v1/encounters/${started.encounterId}/actions/ask-consultation-question`, {
+    const readDetail = async () => doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${started.outpatientCaseId}`, { headers },
+    )).json())
+    const askPath = `/api/his/v1/encounters/${started.encounterId}/actions/ask-consultation-question`
+    const failed = await runtime.app.request(askPath, {
       method: 'POST', headers: { ...headers, 'idempotency-key': 'failed-doctor-message' },
       body: JSON.stringify({ expectedVersions: {
         [`Encounter/${started.encounterId}`]: started.encounterVersion,
@@ -853,22 +997,43 @@ describe('Consultation free dialogue HTTP contract', () => {
       }, input: { expectedConsultationVersion: 2, message: '什么时候最晕？' } }),
     })
     expect(failed.status).toBe(503)
+    const retryHeaders = { ...headers, [LLM_RUNTIME_HEADERS.baseUrl]: 'https://consultation.example/v1' }
     const retryRequest = {
-      method: 'POST', headers: { ...headers, 'idempotency-key': 'retry-patient-answer' },
+      method: 'POST', headers: { ...retryHeaders, 'idempotency-key': 'retry-patient-answer' },
       body: JSON.stringify({ expectedVersions: {}, input: { expectedConsultationVersion: 3 } }),
     }
     const retryPath = `/api/his/v1/encounters/${started.encounterId}/actions/retry-consultation-reply`
     const first = await runtime.app.request(retryPath, retryRequest)
     expect(first.status).toBe(200)
-    const firstBody: unknown = await first.json()
+    const original = retryConsultationReplyResponseSchema.parse(await first.json())
+
+    await disableByokModelKeys(runtime, started.adminCookie)
     const repeated = await runtime.app.request(retryPath, retryRequest)
     expect(repeated.status).toBe(200)
-    expect(await repeated.json()).toEqual(firstBody)
-    const detail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
-      `/api/his/v1/doctor/cases/${started.outpatientCaseId}`, { headers },
-    )).json())
+    expect(await repeated.json()).toEqual(original)
+    const detail = await readDetail()
     expect(detail.consultation?.turns.map(turn => turn.messageText)).toEqual([
       persona.openingStatement, '什么时候最晕？', '蹲下站起来的时候最晕。',
+    ])
+
+    const nextQuestion = await runtime.app.request(askPath, {
+      method: 'POST', headers: { ...headers, 'idempotency-key': 'another-unanswered-question' },
+      body: JSON.stringify({ expectedVersions: {
+        [`Encounter/${started.encounterId}`]: detail.encounter.versionId, [`Task/${detail.taskId}`]: detail.taskVersion,
+      }, input: { expectedConsultationVersion: original.data.consultationVersion, message: '还有哪里不舒服？' } }),
+    })
+    expect(nextQuestion.status).toBe(503)
+    const before = await readDetail()
+    expect(before.consultation?.turns.at(-1)).toMatchObject({ speaker: 'doctor', messageText: '还有哪里不舒服？' })
+    const rejected = await runtime.app.request(retryPath, {
+      method: 'POST', headers: { ...retryHeaders, 'idempotency-key': 'new-retry-after-policy-change' },
+      body: JSON.stringify({ expectedVersions: {}, input: { expectedConsultationVersion: before.consultation!.version } }),
+    })
+    expect(rejected.status).toBe(403)
+    expect(apiErrorSchema.parse(await rejected.json()).error.code).toBe('DEPLOYMENT_POLICY_DISABLED')
+    expect((await readDetail()).consultation).toEqual(before.consultation)
+    expect(provider.requests.map(request => request.schemaName)).toEqual([
+      'patient_persona', 'patient_dialogue_reply', 'patient_dialogue_reply', 'patient_dialogue_reply',
     ])
   })
 

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { WAKE_SOURCE_KIND } from '@open-artifact/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { routeSyntheticOpenAiEndpoint } from './fixtures/synthetic-openai-endpoint.ts'
 import {
   fauxAssistantMessage,
   fauxText,
@@ -91,6 +92,7 @@ async function createTestRuntime(options: {
   withPersonaProvider?: boolean
   localProviders?: { enabled: boolean; homeDir?: string; env?: NodeJS.ProcessEnv }
   llmAllowPrivateHosts?: readonly string[]
+  ai?: Parameters<typeof createClinMeshRuntime>[0]['ai']
 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'clinmesh-pi-durable-'))
   directories.push(dir)
@@ -112,6 +114,7 @@ async function createTestRuntime(options: {
     ...(options.mockResponder === undefined ? {} : { mockResponder: options.mockResponder }),
     ...(options.mockTokensPerSecond === undefined ? {} : { mockTokensPerSecond: options.mockTokensPerSecond }),
     ...(options.localProviders === undefined ? {} : { localProviders: options.localProviders }),
+    ...(options.ai === undefined ? {} : { ai: options.ai }),
     ...(options.llmAllowPrivateHosts === undefined ? {} : { llmAllowPrivateHosts: options.llmAllowPrivateHosts }),
   })
   runtimes.push(runtime)
@@ -230,7 +233,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
   })
 
   it('never persists BYOK API keys into SQLite or leaks them into error responses', async () => {
-    const { runtime, dbPath } = await createTestRuntime({ llmAllowPrivateHosts: ['127.0.0.1'] })
+    const { runtime, dbPath } = await createTestRuntime()
     const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
     const sentinelKey = 'sk-clinmesh-byok-sentinel-never-persist-987654321'
 
@@ -246,7 +249,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     await new Promise<void>(resolve => fakeUpstream.listen(0, '127.0.0.1', () => resolve()))
     const address = fakeUpstream.address()
     const port = typeof address === 'object' && address !== null ? address.port : 0
-    const baseUrl = `http://127.0.0.1:${port}/v1`
+    const { baseUrl, restore } = routeSyntheticOpenAiEndpoint(port)
 
     try {
       // 1. Test connection against upstream echoing key in 401 error
@@ -303,6 +306,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       const rawDbBytes = await readFile(dbPath)
       expect(rawDbBytes.includes(Buffer.from(sentinelKey, 'utf8'))).toBe(false)
     } finally {
+      restore()
       await new Promise<void>(resolve => fakeUpstream.close(() => resolve()))
     }
   })
@@ -2308,7 +2312,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       expect(sideErr.error.code).toBe('LLM_SSRF_BLOCKED')
     }
 
-    // Real HTTP 302 redirect test: port-pinned allowed redirector -> unallowed loopback victim MUST be blocked
+    // A public synthetic endpoint may respond with a redirect to loopback, which must be blocked.
     const { createServer } = await import('node:http')
     let victimHits = 0
     const victimServer = createServer((_req, res) => {
@@ -2328,10 +2332,9 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     const redirAddr = redirectorServer.address()
     const redirPort = typeof redirAddr === 'object' && redirAddr !== null ? redirAddr.port : 0
 
+    const { baseUrl, restore } = routeSyntheticOpenAiEndpoint(redirPort)
     try {
-      const { runtime: redirectRuntime } = await createTestRuntime({
-        llmAllowPrivateHosts: [`127.0.0.1:${redirPort}`],
-      })
+      const { runtime: redirectRuntime } = await createTestRuntime()
       const redirDoctorCookie = await signIn(redirectRuntime, 'doctor@demo.clinmesh.local')
       const probeRedirectRes = await redirectRuntime.app.request('/api/agents/providers/test', {
         method: 'POST',
@@ -2344,7 +2347,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         body: JSON.stringify({
           mode: 'live',
           provider: 'openai-compatible',
-          baseUrl: `http://127.0.0.1:${redirPort}/v1`,
+          baseUrl,
           modelId: 'gpt-4.1-mini',
         }),
       })
@@ -2354,6 +2357,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       expect(probeRedirectBody.errorCode).toBe('LLM_SSRF_BLOCKED')
       expect(victimHits).toBe(0)
     } finally {
+      restore()
       redirectorServer.closeAllConnections()
       victimServer.closeAllConnections()
       await new Promise<void>(r => redirectorServer.close(() => r()))
@@ -2361,7 +2365,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     }
   })
 
-  it('allows port-pinned hostname allowlist entries (localhost:<port>) through guardedLookup while blocking other ports (#638 review fix #1)', async () => {
+  it('pins the server whitelist to the configured port and blocks client loopback addresses (#638 review fix #1)', async () => {
     const { createServer } = await import('node:http')
     let allowedPortHits = 0
     const allowedPortServer = createServer((_req, res) => {
@@ -2399,51 +2403,56 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     const blockedPort = typeof blockedAddr === 'object' && blockedAddr !== null ? blockedAddr.port : 0
 
     try {
-      const { runtime: hostPortRuntime } = await createTestRuntime({
+      const bootPortRuntime = (port: number) => createTestRuntime({
         llmAllowPrivateHosts: [`localhost:${allowedPort}`],
-      })
-      const hpDoctorCookie = await signIn(hostPortRuntime, 'doctor@demo.clinmesh.local')
-
-      const okRes = await hostPortRuntime.app.request('/api/agents/providers/test', {
-        method: 'POST',
-        headers: {
-          cookie: hpDoctorCookie,
-          origin,
-          'content-type': 'application/json',
-          [LLM_RUNTIME_HEADERS.apiKey]: 'sk-localhost-port-pinned',
+        ai: {
+          apiKey: 'synthetic-server-key',
+          baseUrl: `http://localhost:${port}/v1`,
+          briefModel: 'gpt-4.1-mini',
+          investigationModel: 'gpt-4.1-mini',
+          maxResponseBytes: 64_000,
+          timeoutMs: 5_000,
         },
-        body: JSON.stringify({
-          mode: 'live',
-          provider: 'openai-compatible',
-          baseUrl: `http://localhost:${allowedPort}/v1`,
-          modelId: 'gpt-4.1-mini',
-        }),
       })
+      const testProvider = async (runtime: Awaited<ReturnType<typeof bootPortRuntime>>['runtime'], clientBaseUrl?: string) => {
+        const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+        return runtime.app.request('/api/agents/providers/test', {
+          method: 'POST',
+          headers: {
+            cookie,
+            origin,
+            'content-type': 'application/json',
+            ...(clientBaseUrl === undefined ? {} : { [LLM_RUNTIME_HEADERS.apiKey]: 'sk-synthetic-client' }),
+          },
+          body: JSON.stringify({
+            mode: 'live',
+            provider: 'openai-compatible',
+            modelId: 'gpt-4.1-mini',
+            ...(clientBaseUrl === undefined ? {} : { baseUrl: clientBaseUrl }),
+          }),
+        })
+      }
+      const { runtime: allowedRuntime } = await bootPortRuntime(allowedPort)
+      const okRes = await testProvider(allowedRuntime)
       expect(okRes.status).toBe(200)
       const okBody = testLlmProviderResponseSchema.parse(await okRes.json())
       expect(okBody.ok).toBe(true)
       expect(allowedPortHits).toBe(1)
 
-      const denyOtherPortRes = await hostPortRuntime.app.request('/api/agents/providers/test', {
-        method: 'POST',
-        headers: {
-          cookie: hpDoctorCookie,
-          origin,
-          'content-type': 'application/json',
-          [LLM_RUNTIME_HEADERS.apiKey]: 'sk-localhost-other-port',
-        },
-        body: JSON.stringify({
-          mode: 'live',
-          provider: 'openai-compatible',
-          baseUrl: `http://localhost:${blockedPort}/v1`,
-          modelId: 'gpt-4.1-mini',
-        }),
-      })
+      const { runtime: blockedRuntime } = await bootPortRuntime(blockedPort)
+      const denyOtherPortRes = await testProvider(blockedRuntime)
       expect(denyOtherPortRes.status).toBe(200)
       const denyOtherPortBody = testLlmProviderResponseSchema.parse(await denyOtherPortRes.json())
       expect(denyOtherPortBody.ok).toBe(false)
       expect(denyOtherPortBody.errorCode).toBe('LLM_SSRF_BLOCKED')
       expect(blockedPortHits).toBe(0)
+
+      const clientRes = await testProvider(allowedRuntime, `http://localhost:${allowedPort}/v1`)
+      expect(clientRes.status).toBe(200)
+      const clientBody = testLlmProviderResponseSchema.parse(await clientRes.json())
+      expect(clientBody.ok).toBe(false)
+      expect(clientBody.errorCode).toBe('LLM_SSRF_BLOCKED')
+      expect(allowedPortHits).toBe(1)
     } finally {
       allowedPortServer.closeAllConnections()
       blockedPortServer.closeAllConnections()
