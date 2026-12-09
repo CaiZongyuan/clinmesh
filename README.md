@@ -86,7 +86,7 @@ pnpm dev
 curl http://127.0.0.1:51868/api/health
 ```
 
-2. **首次登录准备患者数据（必做）**：全新数据库初始化后**没有待诊患者**，直接用医生登录会看到空诊室。合成岗位共用 `CLINMESH_DEMO_PASSWORD`，零配置启动时从终端提示的 `.data/development.env` 读取，推荐按以下顺序上手：
+2. **首次登录准备患者数据（必做）**：全新数据库初始化后**没有待诊患者**，直接用医生登录会看到空诊室。合成岗位共用 `CLINMESH_DEMO_PASSWORD`。零配置自举生成的随机口令可从终端提示的 `.data/development.env` 读取，显式配置的默认口令由 `.env.example` 提供，值为 `ClinMesh-demo-password-2026!`。配置细节见[部署指南](docs/guides/deployment.md#2-配置开发或部署环境)。
    - 先用管理员 `admin@demo.clinmesh.local` 登录，进入「模拟数据」一键准备 **固定 PCI 黄金病例** 或五例心肾专病 `Authored Case Pack`（无需外部 AI 模型即可走通完整门诊与住院闭环，完整演练见 [PCI 黄金病例演示](docs/guides/pci-demo.md)）。
    - 再切换岗位账号（如 `registrar`、`triage`、`doctor`、`cashier`、`pharmacist`、`inpatient-doctor`、`ward-nurse`、`medical-records`、`medical-insurance`，后缀均为 `@demo.clinmesh.local`，完整清单见 [部署指南](docs/guides/deployment.md#5-启动并验证)）体验院内交接。
 3. **配置 AI 助手与语音（可选）**：首次进入时默认未接入外部模型，打开界面「设置 → 模型与服务商」即可直接切换 `mock` 模式体验，或配置浏览器端 BYOK（OpenAI 兼容 / Anthropic / Gemini，密钥仅保存在浏览器本地并通过请求头转发，不写入服务端数据库）；也可按下方说明在 `.env` 开启服务端默认模型、本地 CLI 模型或阿里云百炼语音。

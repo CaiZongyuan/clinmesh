@@ -22,7 +22,7 @@ pnpm install
 
 ## 2. 配置开发或部署环境
 
-运行 `pnpm dev` 即可启动本地演示。源码开发启动只在 `sandbox`、非生产且 Server 监听回环或私有局域网地址时补齐缺项。认证密钥、游标密钥、凭据主密钥和演示口令分别随机生成，并与默认数据库路径 `.data/clinmesh.sqlite` 一起持久化到当前工作区 `.data/development.env`。该文件只允许当前用户读写，POSIX 权限为 `0600`，Windows 使用当前用户 ACL。重启复用原文件，启动输出仅提示口令读取位置。全接口监听地址、生产构建和 `live` 启动使用显式配置。
+运行 `pnpm dev` 即可启动本地演示。源码开发启动只在 `sandbox`、非生产且 Server 监听回环或私有局域网地址时补齐缺项。首次自举时，认证密钥、游标密钥、凭据主密钥和演示口令（`CLINMESH_DEMO_PASSWORD`）分别随机生成，并与默认数据库路径 `.data/clinmesh.sqlite` 一起持久化到当前工作区 `.data/development.env`。该文件只允许当前用户读写，POSIX 权限为 `0600`，Windows 使用当前用户 ACL。重启复用原文件，启动输出仅提示口令读取位置。全接口监听地址、生产构建和 `live` 启动使用显式配置。
 
 自定义开发配置或部署时，可从模板创建配置文件。
 
@@ -31,6 +31,8 @@ cp .env.example .env
 ```
 
 已有 `.env` 时不要覆盖。Server 与数据库 CLI 自动读取当前仓库或 git worktree 根目录的 `.env`，显式 shell 环境变量优先级更高。`.env.example` 已包含 `CLINMESH_AUTH_SECRET`（至少 32 字符）、`CLINMESH_CURSOR_SECRET`（至少 32 字符）、`CLINMESH_DATABASE_PATH`（必须为文件型 SQLite 路径，禁止 `:memory:`）、`CLINMESH_REFERENCE_DATABASE_PATH` 和 `CLINMESH_DEMO_PASSWORD`（至少 12 字符）；默认 Server 监听 `127.0.0.1:51868`，Web 热更新入口监听 `127.0.0.1:51888`。
+
+显式配置 `sandbox` 时，`CLINMESH_DEMO_PASSWORD` 用于初始化全部合成岗位账号，`.env.example` 提供的默认值为 `ClinMesh-demo-password-2026!`。绕过开发自举启动 `sandbox` 时，须通过 `.env` 或 shell 环境变量设置此变量。
 
 ## 3. 参考目录、DRG 与指南同步
 
@@ -165,7 +167,7 @@ pnpm dev
 | 局域网后端入口（无 watch） | `pnpm --filter @clinmesh/server dev:prepared` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建前端、执行同一套数据库和资料准备，再无 watch 启动后端，供 `dev:lan` 复用 |
 | 局域网体验 | `pnpm dev:lan` | `http://<局域网IP>:51888/` | 单终端一体化拉起后端（`dev:prepared`）与 Vite（`0.0.0.0:51888`），勿与 `pnpm dev:server` 同时运行以免端口冲突 |
 
-启动后可执行 `curl http://127.0.0.1:51868/api/health` 核验返回 `{"service":"clinmesh-server","status":"ok","fhirVersion":"5.0.0"}`（FHIR 元数据位于 `/fhir/R5/metadata`，需登录后访问）。全部合成岗位账号共用 `CLINMESH_DEMO_PASSWORD`，零配置启动时从 `.data/development.env` 读取：
+启动后可执行 `curl http://127.0.0.1:51868/api/health` 核验返回 `{"service":"clinmesh-server","status":"ok","fhirVersion":"5.0.0"}`（FHIR 元数据位于 `/fhir/R5/metadata`，需登录后访问）。下表列出合成岗位账号。口令读取方式见[开发或部署环境配置](#2-配置开发或部署环境)。
 
 | 岗位 | 账户邮箱 |
 | --- | --- |
