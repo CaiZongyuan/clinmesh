@@ -1,3 +1,4 @@
+import type { CareTeamSubjectKind } from '@clinmesh/contracts/care-team'
 import type { ActorContext } from './command-executor.ts'
 import { createPortToken, type RepositoryContext } from './unit-of-work.ts'
 
@@ -97,7 +98,7 @@ export interface FhirAccessPredicatePort {
     actor: ActorContext,
     refs: SubjectSqlColumnRefs,
     options?: {
-      readonly subjectKind?: 'outpatient' | 'inpatient' | undefined
+      readonly subjectKind?: CareTeamSubjectKind | undefined
       readonly mode?: 'read' | 'write' | undefined
     },
   ): SqlPredicate

@@ -23,6 +23,7 @@ import {
   CareTeamTransferBlockedError,
   computeCareTeamReadonlyUntilUtc,
   isCareTeamTransferTargetInScope,
+  normalizeCareTeamTimestampUtc,
 } from '../domain/care-team.ts'
 import { CareTeamRepository } from '../infra/care-team-repository.ts'
 import type {
@@ -30,11 +31,18 @@ import type {
   CareTeamServicePort,
   CareTeamTransferBlocker,
   ClaimOutpatientAttendingInput,
+  CloseLongitudinalSubjectInput,
+  CloseLongitudinalSubjectResult,
   CompleteOutpatientAttendingInput,
   OutpatientCareTeamResponsibilityPort,
+  RecordBackupDoctorTakeoverInput,
+  RecordFollowupNurseInput,
   RecordInpatientAdmissionPoolInput,
   RecordInpatientWardTransferInput,
+  RecordLongitudinalAttendingInput,
+  RecordLongitudinalUnitPoolInput,
   RecordOutpatientUnitPoolInput,
+  RestoreLongitudinalAttendingInput,
 } from '../ports.ts'
 
 const CARE_TEAM_LIST_ALLOWED_ROLES = new Set<string>([
@@ -269,6 +277,196 @@ export class CareTeamService implements CareTeamServicePort {
       endedAt: null,
     })
     return { previousPool, activePool }
+  }
+
+  recordLongitudinalAttending(
+    context: ActorContext,
+    input: RecordLongitudinalAttendingInput,
+  ): CareTeamAssignment {
+    const scope = { workspaceId: context.workspaceId, epoch: context.epoch }
+    const existing = this.#repository.findActiveAttendingBySubject(scope, {
+      subjectKind: input.subjectKind,
+      subjectId: input.subjectId,
+    })
+    if (existing !== undefined) {
+      if (existing.practitionerRoleId === input.practitionerRoleId) {
+        return existing
+      }
+      throw new IdentityError(
+        'CARE_TEAM_ASSIGNMENT_CONFLICT',
+        '该纵向主体已存在其他生效中的主诊照护团队记录',
+      )
+    }
+    const assignedAt = normalizeCareTeamTimestampUtc(input.assignedAt ?? this.#businessTime(context))
+    return this.#repository.insertAssignment({
+      workspaceId: context.workspaceId,
+      epoch: context.epoch,
+      assignmentId: uuidv7(),
+      patientId: input.patientId,
+      subjectKind: input.subjectKind,
+      subjectId: input.subjectId,
+      teamRole: 'outpatient-attending',
+      organizationId: input.organizationId,
+      locationId: null,
+      practitionerRoleId: input.practitionerRoleId,
+      status: 'active',
+      readonlyUntil: null,
+      sourceKind: input.sourceKind,
+      sourceReference: input.sourceReference ?? null,
+      transferredFromPractitionerRoleId: null,
+      assignedByActorId: context.actorId,
+      assignedAt,
+      endedAt: null,
+    })
+  }
+
+  recordFollowupNurse(
+    context: ActorContext,
+    input: RecordFollowupNurseInput,
+  ): CareTeamAssignment {
+    const scope = { workspaceId: context.workspaceId, epoch: context.epoch }
+    const existing = this.#repository.findActiveMemberAssignment(scope, {
+      subjectKind: input.subjectKind,
+      subjectId: input.subjectId,
+      teamRole: 'followup-nurse',
+      practitionerRoleId: input.practitionerRoleId,
+    })
+    if (existing !== undefined) {
+      return existing
+    }
+    const assignedAt = normalizeCareTeamTimestampUtc(input.assignedAt ?? this.#businessTime(context))
+    return this.#repository.insertAssignment({
+      workspaceId: context.workspaceId,
+      epoch: context.epoch,
+      assignmentId: uuidv7(),
+      patientId: input.patientId,
+      subjectKind: input.subjectKind,
+      subjectId: input.subjectId,
+      teamRole: 'followup-nurse',
+      organizationId: input.organizationId,
+      locationId: null,
+      practitionerRoleId: input.practitionerRoleId,
+      status: 'active',
+      readonlyUntil: null,
+      sourceKind: input.sourceKind,
+      sourceReference: input.sourceReference ?? null,
+      transferredFromPractitionerRoleId: null,
+      assignedByActorId: context.actorId,
+      assignedAt,
+      endedAt: null,
+    })
+  }
+
+  recordLongitudinalUnitPool(
+    context: ActorContext,
+    input: RecordLongitudinalUnitPoolInput,
+  ): CareTeamAssignment {
+    const scope = { workspaceId: context.workspaceId, epoch: context.epoch }
+    const existing = this.#repository.findActiveUnitPool(scope, {
+      subjectKind: input.subjectKind,
+      subjectId: input.subjectId,
+      organizationId: input.organizationId,
+      locationId: null,
+    })
+    if (existing !== undefined) {
+      return existing
+    }
+    const assignedAt = normalizeCareTeamTimestampUtc(input.assignedAt ?? this.#businessTime(context))
+    return this.#repository.insertAssignment({
+      workspaceId: context.workspaceId,
+      epoch: context.epoch,
+      assignmentId: uuidv7(),
+      patientId: input.patientId,
+      subjectKind: input.subjectKind,
+      subjectId: input.subjectId,
+      teamRole: 'unit-pool',
+      organizationId: input.organizationId,
+      locationId: null,
+      practitionerRoleId: null,
+      status: 'active',
+      readonlyUntil: null,
+      sourceKind: input.sourceKind,
+      sourceReference: input.sourceReference ?? null,
+      transferredFromPractitionerRoleId: null,
+      assignedByActorId: context.actorId,
+      assignedAt,
+      endedAt: null,
+    })
+  }
+
+  recordBackupDoctorTakeover(
+    context: ActorContext,
+    input: RecordBackupDoctorTakeoverInput,
+  ): CareTeamAssignment {
+    const scope = { workspaceId: context.workspaceId, epoch: context.epoch }
+    const existing = this.#repository.findActiveMemberAssignment(scope, {
+      subjectKind: input.subjectKind,
+      subjectId: input.subjectId,
+      teamRole: 'backup-doctor',
+      practitionerRoleId: input.practitionerRoleId,
+    })
+    if (existing !== undefined) {
+      return existing
+    }
+    const assignedAt = normalizeCareTeamTimestampUtc(input.assignedAt ?? this.#businessTime(context))
+    return this.#repository.insertAssignment({
+      workspaceId: context.workspaceId,
+      epoch: context.epoch,
+      assignmentId: uuidv7(),
+      patientId: input.patientId,
+      subjectKind: input.subjectKind,
+      subjectId: input.subjectId,
+      teamRole: 'backup-doctor',
+      organizationId: input.organizationId,
+      locationId: null,
+      practitionerRoleId: input.practitionerRoleId,
+      status: 'active',
+      readonlyUntil: null,
+      sourceKind: 'escalation-takeover',
+      sourceReference: input.sourceReference ?? null,
+      transferredFromPractitionerRoleId: null,
+      assignedByActorId: context.actorId,
+      assignedAt,
+      endedAt: null,
+    })
+  }
+
+  restoreLongitudinalAttending(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'>,
+    input: RestoreLongitudinalAttendingInput,
+  ): CareTeamAssignment | undefined {
+    const scope = { workspaceId: context.workspaceId, epoch: context.epoch }
+    const existingActive = this.#repository.findActiveAttendingBySubject(scope, {
+      subjectKind: input.subjectKind,
+      subjectId: input.subjectId,
+    })
+    if (existingActive !== undefined) {
+      throw new IdentityError(
+        'CARE_TEAM_ASSIGNMENT_CONFLICT',
+        '该纵向主体已存在生效中的主诊照护团队记录，无法恢复历史主诊',
+      )
+    }
+    const latest = this.#repository.findLatestRestorableAttendingBySubject(scope, {
+      subjectKind: input.subjectKind,
+      subjectId: input.subjectId,
+    })
+    if (latest === undefined) {
+      return undefined
+    }
+    return this.#repository.restoreAttendingAssignment(scope, latest.assignmentId)
+  }
+
+  closeLongitudinalSubject(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'>,
+    input: CloseLongitudinalSubjectInput,
+  ): CloseLongitudinalSubjectResult {
+    const scope = { workspaceId: context.workspaceId, epoch: context.epoch }
+    const endedAt = normalizeCareTeamTimestampUtc(input.endedAt ?? this.#businessTime(context))
+    return this.#repository.closeActiveLongitudinalAssignments(scope, {
+      subjectKind: input.subjectKind,
+      subjectId: input.subjectId,
+      endedAt,
+    })
   }
 
   listAssignments(
@@ -508,7 +706,7 @@ export class CareTeamService implements CareTeamServicePort {
     })
   }
 
-  #businessTime(actor: ActorContext): string {
+  #businessTime(actor: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'>): string {
     if (this.#businessClock !== undefined) {
       const clockTime = this.#businessClock.tryNow({
         workspaceId: actor.workspaceId,

@@ -262,19 +262,163 @@ export class CareTeamRepository {
     scope: CareTeamScope,
     caseId: string,
   ): CareTeamAssignment | undefined {
+    return this.findActiveAttendingBySubject(scope, {
+      subjectKind: 'outpatient',
+      subjectId: caseId,
+    })
+  }
+
+  findActiveAttendingBySubject(
+    scope: CareTeamScope,
+    input: {
+      readonly subjectKind: CareTeamSubjectKind
+      readonly subjectId: string
+    },
+  ): CareTeamAssignment | undefined {
     const raw = this.#database.driver.prepare(`
       SELECT *
       FROM care_team_assignment
       WHERE workspace_id = ?
         AND epoch = ?
-        AND subject_kind = 'outpatient'
+        AND subject_kind = ?
         AND subject_id = ?
         AND team_role = 'outpatient-attending'
         AND status = 'active'
       LIMIT 1
-    `).get(scope.workspaceId, scope.epoch, caseId)
+    `).get(scope.workspaceId, scope.epoch, input.subjectKind, input.subjectId)
     if (raw === undefined) return undefined
     return rowToCareTeamAssignment(careTeamAssignmentRowSchema.parse(raw))
+  }
+
+  findActiveMemberAssignment(
+    scope: CareTeamScope,
+    input: {
+      readonly subjectKind: CareTeamSubjectKind
+      readonly subjectId: string
+      readonly teamRole: Exclude<CareTeamRole, 'unit-pool'>
+      readonly practitionerRoleId: string
+    },
+  ): CareTeamAssignment | undefined {
+    const raw = this.#database.driver.prepare(`
+      SELECT *
+      FROM care_team_assignment
+      WHERE workspace_id = ?
+        AND epoch = ?
+        AND subject_kind = ?
+        AND subject_id = ?
+        AND team_role = ?
+        AND practitioner_role_id = ?
+        AND status = 'active'
+      LIMIT 1
+    `).get(
+      scope.workspaceId,
+      scope.epoch,
+      input.subjectKind,
+      input.subjectId,
+      input.teamRole,
+      input.practitionerRoleId,
+    )
+    if (raw === undefined) return undefined
+    return rowToCareTeamAssignment(careTeamAssignmentRowSchema.parse(raw))
+  }
+
+  findLatestRestorableAttendingBySubject(
+    scope: CareTeamScope,
+    input: {
+      readonly subjectKind: 'diagnostic-closure' | 'care-plan'
+      readonly subjectId: string
+    },
+  ): CareTeamAssignment | undefined {
+    const raw = this.#database.driver.prepare(`
+      SELECT *
+      FROM care_team_assignment
+      WHERE workspace_id = ?
+        AND epoch = ?
+        AND subject_kind = ?
+        AND subject_id = ?
+        AND team_role = 'outpatient-attending'
+        AND status IN ('completed', 'ended')
+      ORDER BY ended_at DESC, assigned_at DESC, assignment_id DESC
+      LIMIT 1
+    `).get(scope.workspaceId, scope.epoch, input.subjectKind, input.subjectId)
+    if (raw === undefined) return undefined
+    return rowToCareTeamAssignment(careTeamAssignmentRowSchema.parse(raw))
+  }
+
+  restoreAttendingAssignment(
+    scope: CareTeamScope,
+    assignmentId: string,
+  ): CareTeamAssignment | undefined {
+    const result = this.#database.driver.prepare(`
+      UPDATE care_team_assignment
+      SET status = 'active',
+          ended_at = NULL,
+          readonly_until = NULL
+      WHERE workspace_id = ?
+        AND epoch = ?
+        AND assignment_id = ?
+        AND team_role = 'outpatient-attending'
+        AND status IN ('completed', 'ended')
+    `).run(scope.workspaceId, scope.epoch, assignmentId)
+    if (result.changes !== 1) return undefined
+    return this.findAssignmentById(scope, assignmentId)
+  }
+
+  closeActiveLongitudinalAssignments(
+    scope: CareTeamScope,
+    input: {
+      readonly subjectKind: 'diagnostic-closure' | 'care-plan'
+      readonly subjectId: string
+      readonly endedAt: string
+    },
+  ): {
+    readonly completedAttendings: CareTeamAssignment[]
+    readonly endedAssignments: CareTeamAssignment[]
+  } {
+    const activeRows = this.listAssignmentsBySubject(scope, {
+      subjectKind: input.subjectKind,
+      subjectId: input.subjectId,
+      status: 'active',
+    })
+    if (activeRows.length === 0) {
+      return { completedAttendings: [], endedAssignments: [] }
+    }
+
+    const completedAttendings: CareTeamAssignment[] = []
+    const endedAssignments: CareTeamAssignment[] = []
+    const updateStmt = this.#database.driver.prepare(`
+      UPDATE care_team_assignment
+      SET status = ?,
+          ended_at = ?
+      WHERE workspace_id = ?
+        AND epoch = ?
+        AND assignment_id = ?
+        AND status = 'active'
+    `)
+
+    for (const row of activeRows) {
+      const nextStatus: CareTeamAssignmentStatus =
+        row.teamRole === 'outpatient-attending' || row.teamRole === 'inpatient-attending'
+          ? 'completed'
+          : 'ended'
+      const result = updateStmt.run(
+        nextStatus,
+        input.endedAt,
+        scope.workspaceId,
+        scope.epoch,
+        row.assignmentId,
+      )
+      if (result.changes !== 1) continue
+      const updated = this.findAssignmentById(scope, row.assignmentId)
+      if (updated === undefined) continue
+      if (nextStatus === 'completed') {
+        completedAttendings.push(updated)
+      } else {
+        endedAssignments.push(updated)
+      }
+    }
+
+    return { completedAttendings, endedAssignments }
   }
 
   endActiveOutpatientUnitPools(

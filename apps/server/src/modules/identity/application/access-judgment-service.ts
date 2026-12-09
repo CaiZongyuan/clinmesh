@@ -30,12 +30,21 @@ import type {
 
 const CLINICAL_OUTPATIENT_UNIT_POOL_ROLES = new Set(['outpatient-doctor'])
 const CLINICAL_INPATIENT_UNIT_POOL_ROLES = new Set(['inpatient-doctor', 'ward-nurse'])
+const CLINICAL_LONGITUDINAL_UNIT_POOL_ROLES = new Set(['outpatient-doctor', 'followup-nurse'])
 const PERSONAL_CARE_TEAM_ROLES = new Set([
   'outpatient-doctor',
   'inpatient-doctor',
   'ward-nurse',
   'followup-nurse',
 ])
+
+function isLongitudinalSubjectKind(
+  subjectKind: CareTeamSubjectKind | undefined,
+): subjectKind is 'diagnostic-closure' | 'care-plan' | 'patient' {
+  return subjectKind === 'diagnostic-closure'
+    || subjectKind === 'care-plan'
+    || subjectKind === 'patient'
+}
 
 function toUtcIso(timestampIso: string): string {
   const parsed = Date.parse(timestampIso)
@@ -130,12 +139,38 @@ export class AccessJudgmentService implements AccessJudgmentPort {
   ): SubjectAccessDecision {
     if (input.subjectKind === 'patient') {
       const patientDecision = this.evaluatePatientAccess(actor, input.subjectId)
+      const mappedSource: SubjectAccessDecision['source'] =
+        patientDecision.source === 'registrar-identity' ? 'task-linked' : patientDecision.source
+      if (
+        !patientDecision.canWrite
+        && resolveActorKind(actor) !== 'system'
+        && CLINICAL_LONGITUDINAL_UNIT_POOL_ROLES.has(actor.roleCode)
+        && actor.organizationId !== undefined
+      ) {
+        const scope = { workspaceId: actor.workspaceId, epoch: actor.epoch }
+        const isRoot = this.#isHospitalRootOrganization(scope, actor.organizationId)
+        const poolRows = this.#repository.listLongitudinalUnitPoolForSubject(scope, {
+          subjectKind: 'patient',
+          subjectId: input.subjectId,
+          organizationId: actor.organizationId,
+          isHospitalRootOrg: isRoot,
+        })
+        if (poolRows.length > 0) {
+          return {
+            canRead: true,
+            canWrite: false,
+            canClaim: true,
+            handoffReadonly: false,
+            source: mappedSource === 'denied' ? 'unit-pool' : mappedSource,
+          }
+        }
+      }
       return {
         canRead: patientDecision.canRead,
         canWrite: patientDecision.canWrite,
         canClaim: false,
         handoffReadonly: false,
-        source: patientDecision.source === 'registrar-identity' ? 'task-linked' : patientDecision.source,
+        source: mappedSource,
       }
     }
 
@@ -274,6 +309,23 @@ export class AccessJudgmentService implements AccessJudgmentPort {
           }
         }
       }
+    } else if (
+      (input.subjectKind === 'diagnostic-closure' || input.subjectKind === 'care-plan')
+      && CLINICAL_LONGITUDINAL_UNIT_POOL_ROLES.has(actor.roleCode)
+      && actor.organizationId !== undefined
+    ) {
+      const isRoot = this.#isHospitalRootOrganization(scope, actor.organizationId)
+      const poolRows = this.#repository.listLongitudinalUnitPoolForSubject(scope, {
+        subjectKind: input.subjectKind,
+        subjectId: input.subjectId,
+        organizationId: actor.organizationId,
+        isHospitalRootOrg: isRoot,
+      })
+      if (poolRows.length > 0) {
+        canRead = true
+        canClaim = true
+        if (source === 'denied') source = 'unit-pool'
+      }
     }
 
     // 5. 模块任务贡献槽层（仅对 outpatient / inpatient 主体）。
@@ -340,6 +392,21 @@ export class AccessJudgmentService implements AccessJudgmentPort {
     const decision = this.evaluateSubjectAccess(actor, input)
     if (!decision.canWrite) {
       throw new IdentityError('ROLE_NOT_ALLOWED', '当前执业岗位无权修改该病例或住院记录')
+    }
+    return decision
+  }
+
+  assertSubjectClaimOrWrite(
+    actor: ActorContext,
+    input: {
+      readonly subjectKind: CareTeamSubjectKind
+      readonly subjectId: string
+      readonly patientId?: string | undefined
+    },
+  ): SubjectAccessDecision {
+    const decision = this.evaluateSubjectAccess(actor, input)
+    if (!decision.canWrite && !decision.canClaim) {
+      throw new IdentityError('ROLE_NOT_ALLOWED', '当前执业岗位无权认领或修改该诊疗主体')
     }
     return decision
   }
@@ -445,6 +512,18 @@ export class AccessJudgmentService implements AccessJudgmentPort {
       }
     }
 
+    if (CLINICAL_LONGITUDINAL_UNIT_POOL_ROLES.has(actor.roleCode) && actor.organizationId !== undefined) {
+      const isRoot = this.#isHospitalRootOrganization(scope, actor.organizationId)
+      if (this.#repository.hasLongitudinalUnitPoolForPatient(scope, {
+        patientId,
+        organizationId: actor.organizationId,
+        isHospitalRootOrg: isRoot,
+      })) {
+        canRead = true
+        if (source === 'denied') source = 'unit-pool'
+      }
+    }
+
     if (
       CLINICAL_INPATIENT_UNIT_POOL_ROLES.has(actor.roleCode)
       && actor.organizationId !== undefined
@@ -539,7 +618,7 @@ export class AccessJudgmentService implements AccessJudgmentPort {
     actor: ActorContext,
     refs: SubjectSqlColumnRefs,
     options?: {
-      readonly subjectKind?: 'outpatient' | 'inpatient' | undefined
+      readonly subjectKind?: CareTeamSubjectKind | undefined
       readonly mode?: 'read' | 'write' | undefined
     },
   ): SqlPredicate {
@@ -571,11 +650,23 @@ export class AccessJudgmentService implements AccessJudgmentPort {
         mode,
         currentBusinessTimeUtc,
       }))
-      if (actor.roleCode === 'followup-nurse' && mode === 'read') {
-        clauses.push(this.#repository.buildFollowupPatientScopedSubjectReadPredicate(refs, {
+      if (
+        actor.roleCode === 'followup-nurse'
+        && mode === 'read'
+        && (subjectKind === undefined || subjectKind === 'outpatient' || subjectKind === 'inpatient')
+      ) {
+        const followupReadPredicate = this.#repository.buildFollowupPatientScopedSubjectReadPredicate(refs, {
           practitionerRoleId: actor.practitionerRoleId,
           currentBusinessTimeUtc,
-        }))
+        })
+        if (subjectKind === undefined && refs.subjectKindExpr !== undefined) {
+          clauses.push(combineSqlPredicatesAnd([
+            { sql: `${refs.subjectKindExpr} IN ('outpatient', 'inpatient')`, params: [] },
+            followupReadPredicate,
+          ]))
+        } else {
+          clauses.push(followupReadPredicate)
+        }
       }
     }
 
@@ -586,10 +677,18 @@ export class AccessJudgmentService implements AccessJudgmentPort {
       && actor.organizationId !== undefined
     ) {
       const isRoot = this.#isHospitalRootOrganization(scope, actor.organizationId)
-      clauses.push(this.#repository.buildOutpatientUnitPoolSubjectPredicate(refs, {
+      const outpatientPoolPredicate = this.#repository.buildOutpatientUnitPoolSubjectPredicate(refs, {
         organizationId: actor.organizationId,
         isHospitalRootOrg: isRoot,
-      }))
+      })
+      if (subjectKind === undefined && refs.subjectKindExpr !== undefined) {
+        clauses.push(combineSqlPredicatesAnd([
+          { sql: `${refs.subjectKindExpr} = 'outpatient'`, params: [] },
+          outpatientPoolPredicate,
+        ]))
+      } else {
+        clauses.push(outpatientPoolPredicate)
+      }
     }
 
     if (
@@ -598,17 +697,42 @@ export class AccessJudgmentService implements AccessJudgmentPort {
       && actor.organizationId !== undefined
       && actor.locationId !== undefined
     ) {
-      clauses.push(this.#repository.buildInpatientUnitPoolSubjectPredicate(refs, {
+      const inpatientPoolPredicate = this.#repository.buildInpatientUnitPoolSubjectPredicate(refs, {
         organizationId: actor.organizationId,
         locationId: actor.locationId,
         mode,
         currentBusinessTimeUtc,
+      })
+      if (subjectKind === undefined && refs.subjectKindExpr !== undefined) {
+        clauses.push(combineSqlPredicatesAnd([
+          { sql: `${refs.subjectKindExpr} = 'inpatient'`, params: [] },
+          inpatientPoolPredicate,
+        ]))
+      } else {
+        clauses.push(inpatientPoolPredicate)
+      }
+    }
+
+    if (
+      (subjectKind === undefined || isLongitudinalSubjectKind(subjectKind))
+      && mode === 'read'
+      && CLINICAL_LONGITUDINAL_UNIT_POOL_ROLES.has(actor.roleCode)
+      && actor.organizationId !== undefined
+    ) {
+      const isRoot = this.#isHospitalRootOrganization(scope, actor.organizationId)
+      clauses.push(this.#repository.buildLongitudinalUnitPoolSubjectPredicate(refs, {
+        ...(isLongitudinalSubjectKind(subjectKind) ? { subjectKind } : {}),
+        organizationId: actor.organizationId,
+        isHospitalRootOrg: isRoot,
       }))
     }
 
-    const kindsToQuery: ReadonlyArray<'outpatient' | 'inpatient'> = subjectKind !== undefined
-      ? [subjectKind]
-      : ['outpatient', 'inpatient']
+    const kindsToQuery: ReadonlyArray<'outpatient' | 'inpatient'> =
+      subjectKind === 'outpatient' || subjectKind === 'inpatient'
+        ? [subjectKind]
+        : subjectKind === undefined
+          ? ['outpatient', 'inpatient']
+          : []
     for (const kind of kindsToQuery) {
       for (const contributor of this.#contributors.values()) {
         if (!contributor.roles.has(actor.roleCode) || contributor.buildSubjectPredicate === undefined) {
@@ -687,6 +811,14 @@ export class AccessJudgmentService implements AccessJudgmentPort {
     if (CLINICAL_OUTPATIENT_UNIT_POOL_ROLES.has(actor.roleCode) && actor.organizationId !== undefined) {
       const isRoot = this.#isHospitalRootOrganization(scope, actor.organizationId)
       clauses.push(this.#repository.buildOutpatientUnitPoolPatientPredicate(refs, {
+        organizationId: actor.organizationId,
+        isHospitalRootOrg: isRoot,
+      }))
+    }
+
+    if (CLINICAL_LONGITUDINAL_UNIT_POOL_ROLES.has(actor.roleCode) && actor.organizationId !== undefined) {
+      const isRoot = this.#isHospitalRootOrganization(scope, actor.organizationId)
+      clauses.push(this.#repository.buildLongitudinalUnitPoolPatientPredicate(refs, {
         organizationId: actor.organizationId,
         isHospitalRootOrg: isRoot,
       }))
@@ -935,7 +1067,7 @@ export class AccessJudgmentService implements AccessJudgmentPort {
     actor: ActorContext,
     refs: SubjectSqlColumnRefs,
     context: {
-      readonly subjectKind?: 'outpatient' | 'inpatient' | undefined
+      readonly subjectKind?: CareTeamSubjectKind | undefined
       readonly mode: 'read' | 'write'
       readonly currentBusinessTime: string
       readonly currentBusinessTimeUtc: string
@@ -957,9 +1089,12 @@ export class AccessJudgmentService implements AccessJudgmentPort {
     if (systemScope.patientId !== undefined && refs.patientIdExpr !== undefined) {
       clauses.push({ sql: `${refs.patientIdExpr} = ?`, params: [systemScope.patientId] })
     }
-    const kinds: ReadonlyArray<'outpatient' | 'inpatient'> = context.subjectKind !== undefined
-      ? [context.subjectKind]
-      : ['outpatient', 'inpatient']
+    const kinds: ReadonlyArray<'outpatient' | 'inpatient'> =
+      context.subjectKind === 'outpatient' || context.subjectKind === 'inpatient'
+        ? [context.subjectKind]
+        : context.subjectKind === undefined
+          ? ['outpatient', 'inpatient']
+          : []
     for (const kind of kinds) {
       for (const contributor of this.#contributors.values()) {
         if (!contributor.roles.has(actor.roleCode) || contributor.buildSubjectPredicate === undefined) {

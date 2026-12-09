@@ -338,6 +338,105 @@ export interface RecordInpatientWardTransferInput {
   readonly transferredAt: string
 }
 
+export type RecordLongitudinalAttendingInput =
+  | {
+      readonly subjectKind: 'diagnostic-closure'
+      readonly subjectId: string
+      readonly patientId: string
+      readonly organizationId: string
+      readonly practitionerRoleId: string
+      readonly sourceKind: 'diagnostic-closure-open' | 'orphan-claim'
+      readonly sourceReference?: string | null | undefined
+      readonly assignedAt?: string | undefined
+    }
+  | {
+      readonly subjectKind: 'care-plan'
+      readonly subjectId: string
+      readonly patientId: string
+      readonly organizationId: string
+      readonly practitionerRoleId: string
+      readonly sourceKind: 'care-plan-activation'
+      readonly sourceReference?: string | null | undefined
+      readonly assignedAt?: string | undefined
+    }
+
+export type RecordFollowupNurseInput =
+  | {
+      readonly subjectKind: 'care-plan'
+      readonly subjectId: string
+      readonly patientId: string
+      readonly organizationId: string
+      readonly practitionerRoleId: string
+      readonly sourceKind: 'care-plan-activation' | 'followup-claim'
+      readonly sourceReference?: string | null | undefined
+      readonly assignedAt?: string | undefined
+    }
+  | {
+      readonly subjectKind: 'diagnostic-closure' | 'patient'
+      readonly subjectId: string
+      readonly patientId: string
+      readonly organizationId: string
+      readonly practitionerRoleId: string
+      readonly sourceKind: 'followup-claim'
+      readonly sourceReference?: string | null | undefined
+      readonly assignedAt?: string | undefined
+    }
+
+export type RecordLongitudinalUnitPoolInput =
+  | {
+      readonly subjectKind: 'diagnostic-closure'
+      readonly subjectId: string
+      readonly patientId: string
+      readonly organizationId: string
+      readonly sourceKind: 'diagnostic-closure-open' | 'escalation-pool'
+      readonly sourceReference?: string | null | undefined
+      readonly assignedAt?: string | undefined
+    }
+  | {
+      readonly subjectKind: 'care-plan'
+      readonly subjectId: string
+      readonly patientId: string
+      readonly organizationId: string
+      readonly sourceKind: 'care-plan-activation' | 'escalation-pool'
+      readonly sourceReference?: string | null | undefined
+      readonly assignedAt?: string | undefined
+    }
+  | {
+      readonly subjectKind: 'patient'
+      readonly subjectId: string
+      readonly patientId: string
+      readonly organizationId: string
+      readonly sourceKind: 'escalation-pool'
+      readonly sourceReference?: string | null | undefined
+      readonly assignedAt?: string | undefined
+    }
+
+export interface RecordBackupDoctorTakeoverInput {
+  readonly subjectKind: 'diagnostic-closure' | 'care-plan' | 'patient'
+  readonly subjectId: string
+  readonly patientId: string
+  readonly organizationId: string
+  readonly practitionerRoleId: string
+  readonly sourceReference?: string | null | undefined
+  readonly assignedAt?: string | undefined
+}
+
+export interface RestoreLongitudinalAttendingInput {
+  readonly subjectKind: 'diagnostic-closure' | 'care-plan'
+  readonly subjectId: string
+}
+
+export interface CloseLongitudinalSubjectInput {
+  readonly subjectKind: 'diagnostic-closure' | 'care-plan'
+  readonly subjectId: string
+  readonly endedAt?: string | undefined
+}
+
+export interface CloseLongitudinalSubjectResult {
+  readonly completedAttendings: readonly CareTeamAssignment[]
+  readonly endedAssignments: readonly CareTeamAssignment[]
+}
+
 export interface CareTeamWritePort {
   recordOutpatientUnitPool(
     context: ActorContext,
@@ -362,11 +461,35 @@ export interface CareTeamWritePort {
     readonly previousPool: CareTeamAssignment | undefined
     readonly activePool: CareTeamAssignment
   }
+  recordLongitudinalAttending(
+    context: ActorContext,
+    input: RecordLongitudinalAttendingInput,
+  ): CareTeamAssignment
+  recordFollowupNurse(
+    context: ActorContext,
+    input: RecordFollowupNurseInput,
+  ): CareTeamAssignment
+  recordLongitudinalUnitPool(
+    context: ActorContext,
+    input: RecordLongitudinalUnitPoolInput,
+  ): CareTeamAssignment
+  recordBackupDoctorTakeover(
+    context: ActorContext,
+    input: RecordBackupDoctorTakeoverInput,
+  ): CareTeamAssignment
+  restoreLongitudinalAttending(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'>,
+    input: RestoreLongitudinalAttendingInput,
+  ): CareTeamAssignment | undefined
+  closeLongitudinalSubject(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'>,
+    input: CloseLongitudinalSubjectInput,
+  ): CloseLongitudinalSubjectResult
 }
 
 export const CARE_TEAM_WRITE_PORT = createPortToken<CareTeamWritePort>('identity.care-team-write', {
   owner: 'identity',
-  description: 'Synchronous in-transaction write port for outpatient/inpatient care_team_assignment projection maintenance',
+  description: 'Synchronous in-transaction write port for outpatient, inpatient, and longitudinal care_team_assignment projection maintenance',
 })
 
 export interface CareTeamTransferBlockerInput {
@@ -525,6 +648,14 @@ export interface AccessJudgmentPort extends FhirAccessPredicatePort {
     },
   ): SubjectAccessDecision
   assertSubjectWrite(
+    actor: ActorContext,
+    input: {
+      readonly subjectKind: CareTeamSubjectKind
+      readonly subjectId: string
+      readonly patientId?: string | undefined
+    },
+  ): SubjectAccessDecision
+  assertSubjectClaimOrWrite(
     actor: ActorContext,
     input: {
       readonly subjectKind: CareTeamSubjectKind
