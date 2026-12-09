@@ -75,7 +75,6 @@ export interface BusinessClock {
   registerDueScanner<Payload>(scanner: DueWorkScanner<Payload>): () => void
   waitForDueWork(context: BusinessClockContext): Promise<void>
   readonly dueWorkBacklogCount: number
-  closeDueWork(): Promise<void>
 }
 
 interface PreparedStatement {
@@ -326,13 +325,13 @@ export interface VirtualBusinessClockOptions {
   readonly dueWork?: DueWorkOptions
 }
 
-class BusinessClockTickHub {
+abstract class BusinessClockWithTicks {
   readonly #tickListeners = new Set<BusinessClockTickListener>()
   readonly #scannerIds = new Set<string>()
-  readonly dueWork: DueWorkScheduler
+  readonly #dueWork: DueWorkScheduler
 
-  constructor(options: DueWorkOptions) {
-    this.dueWork = new DueWorkScheduler(options)
+  protected constructor(options: DueWorkOptions) {
+    this.#dueWork = new DueWorkScheduler(options)
   }
 
   onTick(listener: BusinessClockTickListener): () => void {
@@ -357,7 +356,7 @@ class BusinessClockTickHub {
       )
     }
     this.#scannerIds.add(id)
-    const unregister = this.dueWork.register(scanner)
+    const unregister = this.#dueWork.register(scanner)
     let registered = true
     return () => {
       if (!registered) return
@@ -367,11 +366,23 @@ class BusinessClockTickHub {
     }
   }
 
-  notify(
+  waitForDueWork(context: BusinessClockContext): Promise<void> {
+    return this.#dueWork.wait(context)
+  }
+
+  get dueWorkBacklogCount(): number {
+    return this.#dueWork.backlogCount
+  }
+
+  closeDueWork(): Promise<void> {
+    return this.#dueWork.close()
+  }
+
+  protected notifyTick(
     event: BusinessClockTickEvent,
     options: { readonly isolateErrors?: boolean } = {},
   ): void {
-    this.dueWork.schedule(event)
+    this.#dueWork.schedule(event)
     const snapshot = Array.from(this.#tickListeners)
     for (const listener of snapshot) {
       if (!this.#tickListeners.has(listener)) continue
@@ -388,21 +399,21 @@ class BusinessClockTickHub {
   }
 }
 
-export class VirtualBusinessClock implements BusinessClock {
+export class VirtualBusinessClock extends BusinessClockWithTicks implements BusinessClock {
   readonly mode = 'virtual' as const
   readonly state: BusinessClockStateStore
   readonly #database: ClinMeshDatabase
   readonly #state: SqliteEpochClockStateStore
-  readonly #hub: BusinessClockTickHub
   readonly #pendingTickStack: BusinessClockTickEvent[][] = []
 
   constructor(database: ClinMeshDatabase, dueWork: DueWorkOptions = {}) {
+    let { isEpochActive } = dueWork
+    if (isEpochActive === undefined) {
+      const workspaces = new WorkspaceRepository(database)
+      isEpochActive = ({ workspaceId, epoch }) => workspaces.isEpochActive(workspaceId, epoch)
+    }
+    super({ ...dueWork, isEpochActive })
     this.#database = database
-    const workspaces = new WorkspaceRepository(database)
-    this.#hub = new BusinessClockTickHub({
-      ...dueWork,
-      isEpochActive: dueWork.isEpochActive ?? (context => workspaces.isEpochActive(context.workspaceId, context.epoch)),
-    })
     this.#state = new SqliteEpochClockStateStore(database)
     this.state = {
       hasEpochState: (workspaceId, epoch) => this.#state.hasEpochState(workspaceId, epoch),
@@ -438,8 +449,7 @@ export class VirtualBusinessClock implements BusinessClock {
   }
 
   /**
-   * Kernel-internal: opens a transaction or savepoint scope so `onTick` / `DueScanner`
-   * notifications emitted inside the transaction are deferred until outermost `COMMIT`.
+   * Kernel-internal: buffers tick events from a transaction or savepoint until outermost `COMMIT`.
    */
   beginTransactionTickScope(): void {
     this.#pendingTickStack.push([])
@@ -458,7 +468,7 @@ export class VirtualBusinessClock implements BusinessClock {
       return
     }
     for (const event of frame) {
-      this.#hub.notify(event, options)
+      this.notifyTick(event, options)
     }
   }
 
@@ -549,7 +559,7 @@ export class VirtualBusinessClock implements BusinessClock {
         throw error
       }
       if (outcome.tickEvent !== undefined) {
-        this.#hub.notify(outcome.tickEvent)
+        this.notifyTick(outcome.tickEvent)
       }
       return outcome.result
     }
@@ -568,26 +578,6 @@ export class VirtualBusinessClock implements BusinessClock {
     }
     return outcome.result
   }
-
-  onTick(listener: BusinessClockTickListener): () => void {
-    return this.#hub.onTick(listener)
-  }
-
-  registerDueScanner<Payload>(scanner: DueWorkScanner<Payload>): () => void {
-    return this.#hub.registerDueScanner(scanner)
-  }
-
-  waitForDueWork(context: BusinessClockContext): Promise<void> {
-    return this.#hub.dueWork.wait(context)
-  }
-
-  get dueWorkBacklogCount(): number {
-    return this.#hub.dueWork.backlogCount
-  }
-
-  closeDueWork(): Promise<void> {
-    return this.#hub.dueWork.close()
-  }
 }
 
 export const DEFAULT_WALL_CLOCK_TICK_INTERVAL_MS = 60_000
@@ -601,11 +591,10 @@ export interface WallBusinessClockOptions {
 
 export type BusinessClockOptions = VirtualBusinessClockOptions | WallBusinessClockOptions
 
-export class WallBusinessClock implements BusinessClock {
+export class WallBusinessClock extends BusinessClockWithTicks implements BusinessClock {
   readonly mode = 'wall' as const
   readonly tickIntervalMs: number
   readonly #wallNow: () => Date
-  readonly #hub: BusinessClockTickHub
   readonly #lastTickNowByScope = new Map<string, string>()
 
   constructor(options: Omit<WallBusinessClockOptions, 'mode'> = {}) {
@@ -616,9 +605,9 @@ export class WallBusinessClock implements BusinessClock {
         `Invalid wall clock tickIntervalMs "${String(tickIntervalMs)}": must be a positive safe integer`,
       )
     }
+    super(options.dueWork ?? {})
     this.tickIntervalMs = tickIntervalMs
     this.#wallNow = options.now ?? (() => new Date())
-    this.#hub = new BusinessClockTickHub(options.dueWork ?? {})
   }
 
   #readValidatedWallInstant(): { readonly iso: string; readonly ms: number } {
@@ -656,26 +645,6 @@ export class WallBusinessClock implements BusinessClock {
     )
   }
 
-  onTick(listener: BusinessClockTickListener): () => void {
-    return this.#hub.onTick(listener)
-  }
-
-  registerDueScanner<Payload>(scanner: DueWorkScanner<Payload>): () => void {
-    return this.#hub.registerDueScanner(scanner)
-  }
-
-  waitForDueWork(context: BusinessClockContext): Promise<void> {
-    return this.#hub.dueWork.wait(context)
-  }
-
-  get dueWorkBacklogCount(): number {
-    return this.#hub.dueWork.backlogCount
-  }
-
-  closeDueWork(): Promise<void> {
-    return this.#hub.dueWork.close()
-  }
-
   /**
    * Emits a wall tick for a scope selected by the runtime or by a test.
    * Never installs background timers and never mutates global clock state.
@@ -693,7 +662,7 @@ export class WallBusinessClock implements BusinessClock {
       revision,
       ...(previousNow === undefined ? {} : { previousNow }),
     }
-    this.#hub.notify(event)
+    this.notifyTick(event)
     this.#lastTickNowByScope.set(key, iso)
     return event
   }

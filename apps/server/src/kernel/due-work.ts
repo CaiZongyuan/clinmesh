@@ -74,6 +74,7 @@ interface Scope {
   readonly key: string
   latest: BusinessClockTickEvent
   sweep?: Sweep
+  inactive?: true
   queued: number
   readonly pendingKeys: Set<string>
   readonly waiters: Array<() => void>
@@ -124,13 +125,17 @@ export class DueWorkScheduler {
         if (page.items.length > limit || (afterCursor !== undefined && page.nextCursor === afterCursor)) {
           throw new Error('Due work scanner returned an oversized page or a non-advancing cursor')
         }
+        let previousPriority = -1
         return {
           ...page,
-          items: page.items.map(item => ({
-            key: item.key,
-            priority: item.priority,
-            run: () => scanner.handle(item, input),
-          })),
+          items: page.items.map(item => {
+            const priority = priorities.indexOf(item.priority)
+            if (priority < previousPriority) {
+              throw new Error(`Due work scanner "${scanner.id}" returned a page with out-of-order priorities`)
+            }
+            previousPriority = priority
+            return { key: item.key, priority: item.priority, run: () => scanner.handle(item, input) }
+          }),
         }
       },
     }
@@ -217,16 +222,34 @@ export class DueWorkScheduler {
       },
       failedKeys: new Set(),
     }
-    const positions = sweep.positions[sweep.priority]
-    if (this.#isEpochActive(sweep.input.context)) {
-      const position = positions.shift()
-      if (position?.scanner.active === true) this.#loadPage(scope, sweep, position)
-    } else {
-      for (const priority of priorities) sweep.positions[priority].length = 0
+    if (!this.#isEpochActive(sweep.input.context)) {
+      this.#discardInactiveScope(scope, sweep)
+      this.#finishSweep(scope)
+      return
     }
 
+    const positions = sweep.positions[sweep.priority]
+    const position = positions.shift()
+    if (position?.scanner.active === true) this.#loadPage(scope, sweep, position)
     if (positions.length > 0) this.#readyScopes.add(scope)
     this.#finishSweep(scope)
+  }
+
+  #discardInactiveScope(scope: Scope, sweep: Sweep): void {
+    scope.inactive = true
+    this.#readyScopes.delete(scope)
+    for (const priority of priorities) {
+      sweep.positions[priority].length = 0
+      this.#queues[priority] = this.#queues[priority].filter(job => {
+        if (job.scope !== scope) return true
+        scope.pendingKeys.delete(job.item.key)
+        return false
+      })
+    }
+    this.#queued -= scope.queued
+    scope.queued = 0
+    if (this.#queued <= lowWaterMark) this.#paused = false
+    for (const scanner of this.#scanners) scanner.lastScanned.delete(scope.key)
   }
 
   #loadPage(scope: Scope, sweep: Sweep, position: ScanPosition): void {
@@ -285,8 +308,12 @@ export class DueWorkScheduler {
     this.#schedulePage()
   }
 
-  async #handle({ item, scanner, sweep }: QueuedJob): Promise<void> {
-    if (this.#closed || !scanner.active || !this.#isEpochActive(sweep.input.context)) return
+  async #handle({ item, scanner, scope, sweep }: QueuedJob): Promise<void> {
+    if (this.#closed || !scanner.active || scope.inactive === true) return
+    if (!this.#isEpochActive(sweep.input.context)) {
+      this.#discardInactiveScope(scope, sweep)
+      return
+    }
     try {
       await item.run()
     } catch (error) {
@@ -305,7 +332,7 @@ export class DueWorkScheduler {
       return
     }
     if (scope.pendingKeys.size > 0) return
-    if (scope.latest.revision > sweep.input.clockRevision) {
+    if (scope.inactive !== true && scope.latest.revision > sweep.input.clockRevision) {
       delete scope.sweep
       this.#readyScopes.add(scope)
       return

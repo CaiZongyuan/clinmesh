@@ -95,6 +95,8 @@ import {
   type PortRegistry,
   type PortToken,
   type RuntimeAssemblyProfile,
+  type VirtualBusinessClock,
+  type WallBusinessClock,
 } from './kernel/index.ts'
 import {
   AGENT_RUNTIME_PORT,
@@ -801,7 +803,7 @@ async function bootClinMeshRuntime(
   let moduleHost: ModuleHost | undefined
   let ephemeralDataDir: string | undefined
   let stopKernelStartupTasks: (() => void) | undefined
-  let clockForCleanup: BusinessClock | undefined
+  let clockForCleanup: VirtualBusinessClock | WallBusinessClock | undefined
   let closed = false
   const generationAbort = new AbortController()
   let drgCnPortToken: PortToken<RuntimeDrgCnHandle> | undefined

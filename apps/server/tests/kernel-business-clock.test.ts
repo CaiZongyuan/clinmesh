@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
   BusinessClockError,
+  ClinMeshMetricsRegistry,
   CommandExecutor,
   DEFAULT_WALL_CLOCK_TICK_INTERVAL_MS,
   FhirRepository,
@@ -435,6 +436,8 @@ describe('DueScanner registration and revision deduplication', () => {
       initialStateHash: 'a'.repeat(64),
     })
     const started: string[] = []
+    let inFlight = 0
+    let peakInFlight = 0
     const firstFour = deferred()
     const release = deferred()
     const urgentItems: DueWorkItem<undefined>[] = Array.from({ length: 104 }, (_, index) => ({
@@ -472,9 +475,12 @@ describe('DueScanner registration and revision deduplication', () => {
           }
         },
         async handle(item) {
+          inFlight += 1
+          peakInFlight = Math.max(peakInFlight, inFlight)
           started.push(item.key)
           if (started.length === 4) firstFour.resolve()
           await release.promise
+          inFlight -= 1
         },
       })
     }
@@ -489,6 +495,50 @@ describe('DueScanner registration and revision deduplication', () => {
     }
     await drained
     expect(started).toEqual([...urgentItems.map(item => item.key), 'high-1', 'high-2', 'routine-1', 'routine-2'])
+    expect(peakInFlight).toBe(4)
+    expect(inFlight).toBe(0)
+  })
+
+  it('rejects an entire out-of-order page and retries the same revision with sorted priorities', async () => {
+    const onError = vi.fn()
+    const clock = createBusinessClock({ mode: 'wall', now: () => new Date('2026-08-25T09:00:00Z'), dueWork: { onError } })
+    const context = { workspaceId: 'scope', epoch: 'epoch-1' }
+    const urgent = { key: 'urgent', priority: 'urgent' as const, payload: undefined }
+    const high = { key: 'high', priority: 'high' as const, payload: undefined }
+    const routine = { key: 'routine', priority: 'routine' as const, payload: undefined }
+    let items: DueWorkItem<undefined>[] = [high, urgent]
+    let nextCursor: string | undefined = 'past-malformed-page'
+    const listDue = vi.fn(({ afterCursor }: DueWorkQuery) =>
+      afterCursor === undefined ? { items, ...(nextCursor === undefined ? {} : { nextCursor }) } : { items: [] },
+    )
+    const handled: string[] = []
+    clock.registerDueScanner({
+      id: 'sort-order',
+      listDue,
+      async handle(item) { handled.push(item.key) },
+    })
+
+    clock.triggerTick(context)
+    await clock.waitForDueWork(context)
+    expect(onError).toHaveBeenCalledExactlyOnceWith(new Error('Due work scanner "sort-order" returned a page with out-of-order priorities'))
+    expect(listDue).toHaveBeenCalledTimes(1)
+    expect(handled).toEqual([])
+
+    // A valid prefix and a lower-priority boundary must not hide a later inversion.
+    items = [urgent, routine, high]
+    clock.triggerTick(context)
+    await clock.waitForDueWork(context)
+    expect(onError).toHaveBeenCalledTimes(2)
+    expect(listDue).toHaveBeenCalledTimes(2)
+    expect(handled).toEqual([])
+
+    items = [urgent, high, routine]
+    nextCursor = undefined
+    clock.triggerTick(context)
+    await clock.waitForDueWork(context)
+    expect(handled).toEqual(['urgent', 'high', 'routine'])
+    expect(listDue.mock.calls.map(([query]) => query.afterCursor)).toEqual(Array(5).fill(undefined))
+    expect(onError).toHaveBeenCalledTimes(2)
   })
 
   it('deduplicates a scope across pages and scanners, then retries failures only on the latest pending advance', async () => {
@@ -616,6 +666,79 @@ describe('DueScanner registration and revision deduplication', () => {
     expect(queries).toHaveLength(1)
     expect(processed).toEqual(['0', '1', '2', '3'])
     expect(clock.dueWorkBacklogCount).toBe(0)
+  })
+
+  it('frees a saturated queue on the first inactive Epoch lookup so the new Epoch can run', async () => {
+    const database = createSeededClockDatabase()
+    const workspaces = new WorkspaceRepository(database)
+    const clock = createBusinessClock({ mode: 'virtual', database })
+    const context = { workspaceId: 'ws-clock', epoch: 'epoch-1', scenarioRunId: 'scenario-run-1' }
+    const nextContext = { ...context, epoch: 'epoch-2', scenarioRunId: 'scenario-run-2' }
+    const seed = {
+      scenarioId: 'clock-test-scenario',
+      deterministicSeed: 1,
+      virtualTime: '2026-08-24T09:00:00+08:00',
+      initialStateHash: 'a'.repeat(64),
+    }
+    clock.state.seedEpochState({ ...seed, ...context })
+    const epochLookups = vi.spyOn(WorkspaceRepository.prototype, 'isEpochActive')
+    const metrics = new ClinMeshMetricsRegistry()
+    metrics.setRuntimeCollector(() => ({ dueWorkBacklogCount: clock.dueWorkBacklogCount }))
+    const releaseOne = deferred()
+    const releaseOthers = deferred()
+    const handled: Array<[string, number]> = []
+    const items: DueWorkItem<number>[] = Array.from({ length: 300 }, (_, index) => ({
+      key: String(index), priority: 'urgent', payload: index,
+    }))
+    const listDue = vi.fn((input: DueWorkQuery) => {
+      if (input.context.epoch === nextContext.epoch) return { items: items.slice(0, 1) }
+      const offset = Number(input.afterCursor ?? 0)
+      const next = offset + input.limit
+      return { items: items.slice(offset, next), nextCursor: String(next) }
+    })
+    clock.registerDueScanner({
+      id: 'epoch-backlog-scanner',
+      listDue,
+      async handle(item, input) {
+        handled.push([input.context.epoch, item.payload])
+        if (input.context.epoch === context.epoch) {
+          await (item.payload === 0 ? releaseOne.promise : releaseOthers.promise)
+        }
+      },
+    })
+
+    clock.advanceTo(context, '2026-08-25T09:00:00+08:00')
+    const oldDrained = clock.waitForDueWork(context)
+    try {
+      await vi.waitFor(() => expect(clock.dueWorkBacklogCount).toBe(200))
+      expect(metrics.renderPrometheus()).toMatch(/^clinmesh_due_work_backlog_count 200$/m)
+      const now = '2026-08-25T01:00:00.000Z'
+      new SqliteUnitOfWork({ database, businessClock: clock }).runInTransaction(() => {
+        workspaces.beginEpochTransition({ ...nextContext, scenarioId: seed.scenarioId, now })
+        workspaces.completeEpochTransition({
+          workspaceId: context.workspaceId, fromEpoch: context.epoch, fromScenarioRunId: context.scenarioRunId,
+          toEpoch: nextContext.epoch, now,
+        })
+        clock.state.seedEpochState({ ...seed, ...nextContext })
+      })
+      epochLookups.mockClear()
+      clock.advanceTo(nextContext, '2026-08-26T09:00:00+08:00')
+      const newDrained = clock.waitForDueWork(nextContext)
+
+      releaseOne.resolve()
+      await vi.waitFor(() => expect(handled).toContainEqual([nextContext.epoch, 0]))
+      await newDrained
+      expect(handled).toEqual([['epoch-1', 0], ['epoch-1', 1], ['epoch-1', 2], ['epoch-1', 3], ['epoch-2', 0]])
+      expect(metrics.renderPrometheus()).toMatch(/^clinmesh_due_work_backlog_count 0$/m)
+      expect(epochLookups.mock.calls.filter(([, epoch]) => epoch === context.epoch)).toEqual([
+        [context.workspaceId, context.epoch],
+      ])
+      expect(listDue.mock.calls.map(([input]) => input.context.epoch)).toEqual(['epoch-1', 'epoch-1', 'epoch-1', 'epoch-2'])
+    } finally {
+      releaseOne.resolve()
+      releaseOthers.resolve()
+      await oldDrained
+    }
   })
 
   it.each([false, true])('stops scanning and bounds the shutdown wait (stuck handler: %s)', async (stuck) => {
@@ -1297,14 +1420,20 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
       key: String(index), priority: 'routine', payload: index,
     }))
     const completed: number[] = []
+    const releaseFirstBatch = deferred()
+    const releaseNext = deferred()
     const release = deferred()
     const queueFilled = deferred()
     const queries: DueWorkQuery[] = []
+    const queuedBeforePages: number[] = []
+    let peakBacklog = 0
     let pagesBeforeFirstYield: number | undefined
     runtime.workflow.businessClock.registerDueScanner({
       id: 'bulk-due-scanner',
       listDue(input) {
         queries.push(input)
+        const queuedBeforePage = runtime.workflow.businessClock.dueWorkBacklogCount
+        queuedBeforePages.push(queuedBeforePage)
         if (queries.length === 1) {
           setImmediate(() => { pagesBeforeFirstYield = queries.length })
         }
@@ -1313,13 +1442,18 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
         })
         const offset = Number(input.afterCursor ?? 0)
         const next = offset + input.limit
+        const pageItems = items.slice(offset, next)
+        // Bound the peak before synchronous worker dispatch can reduce the queue again.
+        peakBacklog = Math.max(peakBacklog, queuedBeforePage + pageItems.length)
         return {
-          items: items.slice(offset, next),
+          items: pageItems,
           ...(next < items.length ? { nextCursor: String(next) } : {}),
         }
       },
       async handle(item) {
-        await release.promise
+        if (item.payload < 99) await releaseFirstBatch.promise
+        else if (item.payload === 99) await releaseNext.promise
+        else await release.promise
         completed.push(item.payload)
       },
     })
@@ -1380,13 +1514,26 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
       await new Promise<void>(resolve => { setImmediate(resolve) })
       expect(queries).toHaveLength(fetchedPages)
       expect(completed).toEqual([])
+
+      releaseFirstBatch.resolve()
+      await vi.waitFor(() => expect(completed).toHaveLength(99))
+      expect(runtime.telemetry.metrics.renderPrometheus()).toMatch(/^clinmesh_due_work_backlog_count 101$/m)
+      await new Promise<void>(resolve => { setImmediate(resolve) })
+      expect(queries).toHaveLength(fetchedPages)
+
+      releaseNext.resolve()
+      await vi.waitFor(() => expect(queries).toHaveLength(fetchedPages + 1))
+      expect(queuedBeforePages[fetchedPages]).toBe(100)
     } finally {
+      releaseFirstBatch.resolve()
+      releaseNext.resolve()
       release.resolve()
     }
     await drained
     expect(queries.length).toBeGreaterThan(10)
     expect(queries.every(query => query.limit <= 100 && query.businessTime === advanceBody.data.virtualTime)).toBe(true)
     expect(completed).toEqual(items.map(item => item.payload))
+    expect(peakBacklog).toBe(200)
     expect(runtime.telemetry.metrics.renderPrometheus()).toMatch(/^clinmesh_due_work_backlog_count 0$/m)
     expect(scanner.scans).toEqual([{
       businessTime: advanceBody.data.virtualTime,
