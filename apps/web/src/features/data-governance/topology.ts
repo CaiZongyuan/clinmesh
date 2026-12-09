@@ -44,8 +44,10 @@ export interface AssemblySelectionViolation {
 
 /**
  * Returns whether a module toggle is locked under the single truthful runtime toggle contract.
- * Core L1 modules and runtime-required domain modules are locked ON; preview modules that are
- * not yet wired into `ModuleHost` are locked OFF; only implemented `optional` modules can toggle.
+ * Core L1 modules and default-preset required domain modules are locked ON; preview modules that are
+ * not yet wired into `ModuleHost` or uninstalled plugins are locked OFF; opt-in domain modules not in
+ * the default preset (e.g. `clinical-proposal` before preset opt-in) and installed implemented `optional`
+ * modules can toggle.
  */
 export function isModuleToggleLocked(
   module: Pick<AssemblyModuleStatus, 'id' | 'tier' | 'implementedInModuleHost' | 'installed'>,
