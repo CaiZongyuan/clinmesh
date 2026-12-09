@@ -27,6 +27,7 @@ import { medicationRouteConcept } from '@clinmesh/core/medication-safety'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import {
+  ExpectedVersionConflictError,
   provenanceAgents,
   type ActorContext,
   type CommandEffect,
@@ -1893,9 +1894,22 @@ export class OutpatientClinicalDocumentService {
     }
     const document = validatedDoc.data
 
+    const expectedCompositionEntries = Object.entries(input.expectedVersions)
+      .filter(([ref]) => ref.startsWith('Composition/'))
     if (latestSigned !== undefined) {
       const compositionRef = `Composition/${latestSigned.compositionId}`
-      const compositionVersion = input.expectedVersions[compositionRef] ?? latestSigned.compositionVersion
+      const compositionVersion = input.expectedVersions[compositionRef]
+      if (compositionVersion === undefined) {
+        const expectedEntry = expectedCompositionEntries[0]
+        throw new ExpectedVersionConflictError(
+          `已签署病历基线已变更（期望 ${expectedEntry === undefined ? 'none' : `${expectedEntry[0]}@${expectedEntry[1]}`}，当前 ${compositionRef}@${latestSigned.compositionVersion}），请重新预演后再签批`,
+          {
+            currentVersion: latestSigned.compositionVersion,
+            expectedVersion: expectedEntry === undefined ? 'none' : `${expectedEntry[0]}@${expectedEntry[1]}`,
+            reference: compositionRef,
+          },
+        )
+      }
       input.onBeforeStep?.('revise')
       const revised = this.reviseClinicalDocument({
         compositionId: latestSigned.compositionId,
@@ -1919,6 +1933,16 @@ export class OutpatientClinicalDocumentService {
           [`Composition/${revised.data.compositionId}`]: revised.data.compositionVersion,
         },
       }
+    }
+    if (expectedCompositionEntries.length > 0) {
+      const [expectedRef, expectedVersion] = expectedCompositionEntries[0]!
+      throw new ExpectedVersionConflictError(
+        `已签署病历基线已变更（期望 ${expectedRef}@${expectedVersion}，当前无已签署病历），请重新预演后再签批`,
+        {
+          expectedVersion,
+          reference: expectedRef,
+        },
+      )
     }
 
     const currentDraftVersion = this.#context.documents.findStructuredDocumentDraft(

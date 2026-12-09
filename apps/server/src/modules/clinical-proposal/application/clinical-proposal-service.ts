@@ -2607,9 +2607,8 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     const parsed = signClinicalChangesetInputSchema.parse(input.body)
     const subjectKind = assertEnabledSubjectKind(parsed.subjectKind)
     this.#assertSigningDoctorActor(input.context)
-    const subject = this.#resolveAndAuthorizeSubject(input.context, subjectKind, parsed.subjectId, 'write')
 
-    // 若同幂等键已有已提交回执则直接重放
+    // 若同幂等键已有已提交回执则直接重放（先于当前主体写权限校验，以便交接或转科后仍可取回已提交回执）
     const replayed = this.#commands.replayIfExists({
       context: input.context,
       dataSchema: signClinicalChangesetDataSchema,
@@ -2619,6 +2618,8 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       operation: 'clinical-changeset.sign',
     })
     if (replayed !== null) return replayed
+
+    const subject = this.#resolveAndAuthorizeSubject(input.context, subjectKind, parsed.subjectId, 'write')
 
     const practitionerRoleId = input.context.practitionerRoleId!
     const loaded = this.#loadAndValidateSelectedGroupsForSign(
@@ -3155,19 +3156,19 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     const parsed = recoverClinicalChangesetInputSchema.parse(input.body)
     const subjectKind = assertEnabledSubjectKind(parsed.subjectKind)
     this.#assertSigningDoctorActor(input.context)
-    const subject = this.#resolveAndAuthorizeSubject(input.context, subjectKind, parsed.subjectId, 'write')
 
     return withChangesetTelemetryAsync(
       this.#telemetry,
       {
         stage: 'recover',
-        subjectKind: subject.subjectKind,
+        subjectKind,
         groupId: parsed.groupId,
         recoverAction: parsed.action,
         workspaceId: input.context.workspaceId,
         epoch: input.context.epoch,
       },
       async (recordMeta) => {
+        // 先于当前主体写权限校验重放同操作者已提交回执，以便交接或转科后仍可恢复结果
         const replayed = this.#commands.replayIfExists({
           context: input.context,
           dataSchema: recoverClinicalChangesetDataSchema,
@@ -3185,6 +3186,8 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           })
           return replayed
         }
+
+        const subject = this.#resolveAndAuthorizeSubject(input.context, subjectKind, parsed.subjectId, 'write')
 
         const changeset = this.#repository.findOpenChangesetBySubject(
           input.context,

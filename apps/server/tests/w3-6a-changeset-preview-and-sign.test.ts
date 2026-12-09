@@ -2166,4 +2166,336 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     )
     expect(completeRes.status).toBe(200)
   })
+
+  it('rejects clinical-note signing when another tab revises the signed document between preview and sign', async () => {
+    const runtime = await createChangesetEnabledRuntime(cleanups)
+    const { doctorCookie, started } = await startSyntheticPatientConsultation(runtime, TEST_PASSWORD)
+
+    // 先通过待签批变更签署初版病历，建立已签署 Composition 基线
+    const firstEditRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: started.caseId,
+          expectedRev: 0,
+          edits: [{ groupKind: 'clinical-note', action: 'patch', operations: fullClinicalNoteEditOperations() }],
+        },
+      }),
+    })
+    expect(firstEditRes.status).toBe(200)
+    const firstCs = editClinicalChangesetResponseSchema.parse(await firstEditRes.json()).data.changeset
+    const firstNoteId = firstCs.groups[0]!.groupId
+
+    const firstPrev = previewClinicalChangesetSignResponseSchema.parse(await (await runtime.app.request(
+      '/api/his/v1/clinical-changesets/actions/preview-sign',
+      {
+        method: 'POST',
+        headers: previewHeaders(doctorCookie),
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: started.caseId,
+            expectedRev: firstCs.rev,
+            selectedGroupIds: [firstNoteId],
+          },
+        }),
+      },
+    )).json())
+    expect(firstPrev.canSign).toBe(true)
+
+    const firstSignRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: started.caseId,
+          expectedRev: firstCs.rev,
+          selectedGroupIds: [firstNoteId],
+          previewDigest: firstPrev.payloadDigest,
+        },
+      }),
+    })
+    expect(firstSignRes.status).toBe(200)
+    const firstSigned = signClinicalChangesetResponseSchema.parse(await firstSignRes.json()).data
+    expect(firstSigned.outcome).toBe('committed')
+
+    // 再起草新一轮病历修改并完成预演（预演锁定的是第一版 Composition）
+    const secondEditRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: started.caseId,
+          expectedRev: firstSigned.changeset.rev,
+          edits: [{
+            groupKind: 'clinical-note',
+            action: 'patch',
+            operations: [{ kind: 'set', fieldPath: 'clinicalNote.followUp', value: '来自待签批变更的随访计划' }],
+          }],
+        },
+      }),
+    })
+    expect(secondEditRes.status).toBe(200)
+    const secondCs = editClinicalChangesetResponseSchema.parse(await secondEditRes.json()).data.changeset
+    const secondNoteId = secondCs.groups.find(g => g.groupKind === 'clinical-note' && g.status === 'draft')!.groupId
+
+    const secondPrev = previewClinicalChangesetSignResponseSchema.parse(await (await runtime.app.request(
+      '/api/his/v1/clinical-changesets/actions/preview-sign',
+      {
+        method: 'POST',
+        headers: previewHeaders(doctorCookie),
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: started.caseId,
+            expectedRev: secondCs.rev,
+            selectedGroupIds: [secondNoteId],
+          },
+        }),
+      },
+    )).json())
+    expect(secondPrev.canSign).toBe(true)
+    const compositionBaseline = Object.entries(secondPrev.expectedVersions).find(([ref]) => ref.startsWith('Composition/'))
+    expect(compositionBaseline).toBeDefined()
+    const [firstCompositionRef, firstCompositionVersion] = compositionBaseline!
+    const firstCompositionId = firstCompositionRef.slice('Composition/'.length)
+
+    // 另一标签页在预演与签批之间直接修订签署了新版本病历（生成新 Composition，且不改变 Encounter 版本）
+    const concurrentReviseRes = await runtime.app.request(
+      `/api/his/v1/clinical-documents/${firstCompositionId}/actions/revise`,
+      {
+        method: 'POST',
+        headers: commandHeaders(doctorCookie),
+        body: JSON.stringify({
+          expectedVersions: {
+            [`Composition/${firstCompositionId}`]: firstCompositionVersion,
+            [`Encounter/${started.encounterId}`]: secondPrev.expectedVersions[`Encounter/${started.encounterId}`],
+          },
+          input: {
+            reason: '另一标签页并发修订病历',
+            document: {
+              chiefComplaint: '咽痛伴发热 2 天',
+              historyOfPresentIllness: '受凉后出现咽痛伴低热，无呼吸困难。',
+              priorMedicalHistory: '否认高血压、糖尿病史。',
+              allergyHistory: '否认药物过敏史。',
+              physicalExamination: '咽部充血，双肺呼吸音清。',
+              assessment: '并发修订：仍考虑急性上呼吸道感染。',
+              disposition: '对症支持并观察。',
+              followUp: '另一标签页已更新随访说明',
+            },
+          },
+        }),
+      },
+    )
+    expect(concurrentReviseRes.status, await concurrentReviseRes.clone().text()).toBe(200)
+
+    // 使用过期基线发起签批必须以 409 EXPECTED_VERSION_CONFLICT 拒绝，禁止静默覆盖并发修订内容
+    const staleSignRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: started.caseId,
+          expectedRev: secondCs.rev,
+          selectedGroupIds: [secondNoteId],
+          previewDigest: secondPrev.payloadDigest,
+        },
+      }),
+    })
+    expect(staleSignRes.status).toBe(409)
+    expect(apiErrorSchema.parse(await staleSignRes.json())).toMatchObject({
+      error: { code: 'EXPECTED_VERSION_CONFLICT' },
+    })
+
+    // 确认并发修订的病历内容未被静默覆盖
+    const detailRes = await runtime.app.request(`/api/his/v1/doctor/cases/${started.caseId}`, {
+      headers: { cookie: doctorCookie },
+    })
+    expect(detailRes.status).toBe(200)
+    const detailText = await detailRes.text()
+    expect(detailText).toContain('另一标签页已更新随访说明')
+    expect(detailText).not.toContain('来自待签批变更的随访计划')
+  })
+
+  it('replays committed sign and recover receipts after care-team transfer revokes write access', async () => {
+    const runtime = await createChangesetEnabledRuntime(cleanups)
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', TEST_PASSWORD)
+    const { doctorCookie, started } = await startSyntheticPatientConsultation(runtime, TEST_PASSWORD)
+    const peerDoctor = await createActivatedOutpatientDoctor({
+      runtime,
+      adminCookie,
+      departmentId: 'organization-clinmesh',
+      displayName: '接班重放验证医生',
+      email: `replay-peer-${randomUUID().slice(0, 6)}@demo.clinmesh.local`,
+    })
+
+    // 1. 医生甲提交病历签批并保留原始幂等键；再准备一个失败组并完成 return-to-draft 恢复，保留恢复幂等键
+    const editRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: started.caseId,
+          expectedRev: 0,
+          edits: [
+            { groupKind: 'clinical-note', action: 'patch', operations: fullClinicalNoteEditOperations() },
+            {
+              groupKind: 'diagnosis-set',
+              action: 'patch',
+              operations: [{
+                kind: 'upsert-row',
+                fieldPath: 'diagnosis.items',
+                rowId: 'dx-replay-1',
+                value: { catalogItemId: 'diagnosis-influenza', role: 'primary' },
+              }],
+            },
+          ],
+        },
+      }),
+    })
+    expect(editRes.status).toBe(200)
+    const cs = editClinicalChangesetResponseSchema.parse(await editRes.json()).data.changeset
+    const noteId = cs.groups.find(g => g.groupKind === 'clinical-note')!.groupId
+    const dxId = cs.groups.find(g => g.groupKind === 'diagnosis-set')!.groupId
+
+    const prev1 = previewClinicalChangesetSignResponseSchema.parse(await (await runtime.app.request(
+      '/api/his/v1/clinical-changesets/actions/preview-sign',
+      {
+        method: 'POST',
+        headers: previewHeaders(doctorCookie),
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: started.caseId,
+            expectedRev: cs.rev,
+            selectedGroupIds: [noteId],
+          },
+        }),
+      },
+    )).json())
+    const signKey = randomUUID()
+    const signBody = JSON.stringify({
+      input: {
+        subjectKind: 'outpatient',
+        subjectId: started.caseId,
+        expectedRev: cs.rev,
+        selectedGroupIds: [noteId],
+        previewDigest: prev1.payloadDigest,
+      },
+    })
+    const signRes1 = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie, signKey),
+      body: signBody,
+    })
+    expect(signRes1.status).toBe(200)
+    const signEnvelope1 = signClinicalChangesetResponseSchema.parse(await signRes1.json())
+    const signData1 = signEnvelope1.data
+    expect(signData1.outcome).toBe('committed')
+
+    // 制造诊断组失败并由医生甲用 return-to-draft 恢复，留存恢复幂等键
+    const prev2 = previewClinicalChangesetSignResponseSchema.parse(await (await runtime.app.request(
+      '/api/his/v1/clinical-changesets/actions/preview-sign',
+      {
+        method: 'POST',
+        headers: previewHeaders(doctorCookie),
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: started.caseId,
+            expectedRev: signData1.changeset.rev,
+            selectedGroupIds: [dxId],
+          },
+        }),
+      },
+    )).json())
+    const proposalService = runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT)
+    proposalService.setTestHooks?.({
+      onBeforeGroupCommit: ({ groupKind }) => {
+        if (groupKind === 'diagnosis-set') throw new Error('Injected failure for post-transfer recover replay')
+      },
+    })
+    const failSignRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: started.caseId,
+          expectedRev: signData1.changeset.rev,
+          selectedGroupIds: [dxId],
+          previewDigest: prev2.payloadDigest,
+        },
+      }),
+    })
+    proposalService.setTestHooks?.(undefined)
+    expect(failSignRes.status).toBe(200)
+
+    const recoverKey = randomUUID()
+    const recoverBody = JSON.stringify({
+      input: {
+        subjectKind: 'outpatient',
+        subjectId: started.caseId,
+        groupId: dxId,
+        expectedGroupStatus: 'failed',
+        action: 'return-to-draft',
+      },
+    })
+    const recoverRes1 = await runtime.app.request('/api/his/v1/clinical-changesets/actions/recover', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie, recoverKey),
+      body: recoverBody,
+    })
+    expect(recoverRes1.status, await recoverRes1.clone().text()).toBe(200)
+    const recoverJson1 = await recoverRes1.json() as { auditId: string; data: { outcome: string } }
+    expect(recoverJson1.data.outcome).toBe('returned-to-draft')
+
+    // 2. 将门诊病例转交给同科室接班医生，使原医生变为 handed-off-readonly
+    const careTeamBody = listCareTeamAssignmentsResponseSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/care-team/assignments?subjectKind=outpatient&subjectId=${started.caseId}`,
+      { headers: { cookie: doctorCookie } },
+    )).json())
+    const activeAssignment = careTeamBody.assignments.find(item => item.status === 'active')!
+    const transferRes = await runtime.app.request('/api/his/v1/care-team/actions/transfer', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: started.caseId,
+          expectedAssignmentId: activeAssignment.assignmentId,
+          targetPractitionerRoleId: peerDoctor.practitionerRoleId,
+          reason: '交班给接班医生后验证已提交回执重放',
+        },
+      }),
+    })
+    expect(transferRes.status, await transferRes.clone().text()).toBe(200)
+
+    // 3. 原医生使用已提交的 sign / recover 幂等键重试仍能取回既有回执，而非返回 403
+    const signReplayRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie, signKey),
+      body: signBody,
+    })
+    expect(signReplayRes.status, await signReplayRes.clone().text()).toBe(200)
+    const signReplay = signClinicalChangesetResponseSchema.parse(await signReplayRes.json())
+    expect(signReplay.auditId).toBe(signEnvelope1.auditId)
+    expect(signReplay.data.runId).toBe(signData1.runId)
+
+    const recoverReplayRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/recover', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie, recoverKey),
+      body: recoverBody,
+    })
+    expect(recoverReplayRes.status, await recoverReplayRes.clone().text()).toBe(200)
+    const recoverReplay = await recoverReplayRes.json() as { auditId: string; data: { outcome: string } }
+    expect(recoverReplay.auditId).toBe(recoverJson1.auditId)
+    expect(recoverReplay.data.outcome).toBe('returned-to-draft')
+  })
 })
