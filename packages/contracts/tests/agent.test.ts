@@ -129,7 +129,7 @@ describe('Agent Capability Grant contracts', () => {
     })).toMatchObject({ purpose: 'assist', worldMode: 'live' })
   })
 
-  it('supports optional UUID agentGrantId on commandReceiptLookupSchema', () => {
+  it('supports optional UUID agentGrantId and delegation trace fields on commandReceiptLookupSchema', () => {
     const humanReceipt = {
       idempotencyKey: 'receipt-key-001',
       operationId: 'patient.create',
@@ -143,9 +143,26 @@ describe('Agent Capability Grant contracts', () => {
       ...humanReceipt,
       agentGrantId: grantId,
     })
+    expect(commandReceiptLookupSchema.parse({
+      ...humanReceipt,
+      delegatedSessionId: 'session-doctor-001',
+      delegatingActorId: 'actor-outpatient-doctor',
+    })).toEqual({
+      ...humanReceipt,
+      delegatedSessionId: 'session-doctor-001',
+      delegatingActorId: 'actor-outpatient-doctor',
+    })
     expect(commandReceiptLookupSchema.safeParse({
       ...humanReceipt,
       agentGrantId: 'not-a-uuid',
+    }).success).toBe(false)
+    expect(commandReceiptLookupSchema.safeParse({
+      ...humanReceipt,
+      delegatingActorId: '',
+    }).success).toBe(false)
+    expect(commandReceiptLookupSchema.safeParse({
+      ...humanReceipt,
+      delegatedSessionId: '',
     }).success).toBe(false)
   })
 })

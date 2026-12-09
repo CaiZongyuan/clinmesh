@@ -296,6 +296,7 @@ export function computeOperationCatalogHash(
       mode: operation.mode,
       output: z.toJSONSchema(operation.output),
       previewToken: operation.previewToken,
+      previewable: operation.previewable,
       requirements: operation.requirements,
       risk: operation.risk,
       roles: operation.roles,

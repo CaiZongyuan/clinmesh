@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
   assertHisOperationIdentityInvariants,
+  assertHisOperationPreviewableInvariants,
   excludedHisRoutes,
   getHisOperation,
   type HisOperationDefinition,
   hisOperationIdentitySchema,
   hisOperationWorldSchema,
+  isHisOperationPreviewable,
+  isPreviewableForbiddenOperation,
   listHisOperations,
   matchHisOperation,
 } from '@clinmesh/contracts/his-operations'
@@ -1585,4 +1588,90 @@ it('marks inpatient fact verification, disease-pack toggle, and prompt dismiss o
       idempotency: 'required',
     })
   }
+})
+
+it('marks exactly the initial clinical-changeset step operations as previewable and forbids cache-mutating operations', () => {
+  const expectedPreviewableIds = [
+    clinicalDocumentOperationIds.draftSet,
+    clinicalDocumentOperationIds.previewSign,
+    clinicalDocumentOperationIds.sign,
+    clinicalDocumentOperationIds.revise,
+    'encounter.diagnosis.draft.set',
+    'encounter.diagnosis.confirm',
+    'encounter.laboratory-request.issue',
+    'encounter.imaging-request.issue',
+    'encounter.pathology-request.issue',
+    'encounter.examination-request.issue',
+    'encounter.prescription.draft.set',
+    'encounter.prescription.issue',
+    'encounter.medication-conclusion.confirm-none',
+    'inpatient.order.issue',
+    'inpatient.order.request-stop',
+    'inpatient.investigation.issue',
+    'inpatient.discharge.issue',
+  ] as const
+
+  const actualPreviewableIds = listHisOperations()
+    .filter(operation => operation.previewable)
+    .map(operation => operation.id)
+    .toSorted()
+
+  expect(actualPreviewableIds).toEqual([...expectedPreviewableIds].toSorted())
+
+  for (const operation of listHisOperations()) {
+    expect(typeof operation.previewable, operation.id).toBe('boolean')
+    expect(() => assertHisOperationPreviewableInvariants(operation), operation.id).not.toThrow()
+  }
+
+  for (const id of expectedPreviewableIds) {
+    const op = getHisOperation(id)
+    expect(op.previewable, id).toBe(true)
+    expect(isHisOperationPreviewable(op.id), id).toBe(true)
+    if (op.commandOperation !== undefined) {
+      expect(isHisOperationPreviewable(op.commandOperation), op.commandOperation).toBe(true)
+    }
+  }
+
+  // 默认不可预演：非首批范围写操作、读操作与未知操作均不可预演
+  for (const nonPreviewable of [
+    'patient.create',
+    'patient.create-synthetic',
+    'patient.search',
+    'encounter.complete',
+    'unknown.non-existent.operation',
+  ]) {
+    expect(isHisOperationPreviewable(nonPreviewable), nonPreviewable).toBe(false)
+  }
+
+  // 带进程内缓存写入或医院配置包／手术目录相关的操作严禁标记为可预演
+  const forbiddenIds = [
+    'inpatient.surgery.request',
+    'inpatient.surgery.record-material',
+    'inpatient.surgery.complete',
+    'inpatient.surgery.convert-to-pci',
+    'admin.laboratory-services.publish',
+    'admin.deployment-policy.update',
+    'admin.disease-packs.activate',
+    'admin.integration-assessment.confirm',
+    'catalog.concept-mappings.approve',
+    'catalog.concept-mappings.deprecate',
+  ] as const
+  for (const id of forbiddenIds) {
+    const op = getHisOperation(id)
+    expect(op.previewable, id).toBe(false)
+    expect(isPreviewableForbiddenOperation(op), id).toBe(true)
+    expect(() => assertHisOperationPreviewableInvariants({ ...op, previewable: true }), id).toThrow(
+      /cannot be marked previewable/i,
+    )
+  }
+
+  // 查询与提议模式操作也不允许标记为可预演
+  const queryOp = getHisOperation('patient.search')
+  expect(() => assertHisOperationPreviewableInvariants({ ...queryOp, previewable: true })).toThrow(
+    /cannot be marked previewable/i,
+  )
+  const proposeOp = getHisOperation('catalog.concept-mappings.propose')
+  expect(() => assertHisOperationPreviewableInvariants({ ...proposeOp, previewable: true })).toThrow(
+    /cannot be marked previewable/i,
+  )
 })

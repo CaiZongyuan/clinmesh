@@ -109,12 +109,18 @@ it('0111非空升级保留原款、零金额分配、旧退款预览和回执并
       '0142_external-report-receipt-and-finding-link.sql',
       '0143_launch-ticket-jti.sql',
       '0144_inbound-processed-message.sql',
+      '0145_command-delegation-columns.sql',
     ])
     preservedTables.forEach((table, index) => expect(database.driver.prepare(`SELECT * FROM ${table}`).all()).toEqual(
       table === 'charge_record'
         ? rowList.parse(originalRows[index]).map(row => ({ ...row, coverage_json: null }))
         : table === 'command_receipt'
-          ? rowList.parse(originalRows[index]).map(row => ({ ...row, agent_grant_id: null }))
+          ? rowList.parse(originalRows[index]).map(row => ({
+              ...row,
+              agent_grant_id: null,
+              delegated_session_id: null,
+              delegating_actor_id: null,
+            }))
           : originalRows[index],
     ))
     expect(database.driver.prepare('SELECT * FROM outpatient_refund_preview ORDER BY preview_id').all())

@@ -215,7 +215,12 @@ describe('explicit synthetic payment cutover', () => {
       const current = db.driver.prepare(`SELECT * FROM ${table}${table === 'audit_head' ? " WHERE epoch='epoch-1'" : ''} ORDER BY rowid`).all()
       expect(current, table).toEqual(
         table === 'audit_log'
-          ? rowList.parse(original).map(row => ({ ...row, agent_grant_id: null }))
+          ? rowList.parse(original).map(row => ({
+              ...row,
+              agent_grant_id: null,
+              delegated_session_id: null,
+              delegating_actor_id: null,
+            }))
           : original,
       )
     }
@@ -223,7 +228,12 @@ describe('explicit synthetic payment cutover', () => {
     expect(readyCase).toEqual({ ...originalCase, status: 'brief-ready', revision: Number(originalCase.revision) + 1, updated_at: expect.any(String) })
     expect(snapshotRepository.getById(context.workspaceId, snapshot.snapshotId)).toEqual(snapshot)
     expect(db.driver.prepare("SELECT * FROM command_receipt WHERE operation LIKE 'model-usage.%'").all()).toEqual(
-      rowList.parse(originalPolicyReceipt).map(row => ({ ...row, agent_grant_id: null })),
+      rowList.parse(originalPolicyReceipt).map(row => ({
+        ...row,
+        agent_grant_id: null,
+        delegated_session_id: null,
+        delegating_actor_id: null,
+      })),
     )
     expect(usage.updateRetention({ ...context, epoch: 'epoch-2', scenarioRunId: 'scenario-run-2' }, { days: null, expectedVersion: 1 }, 'retain-metering-policy')).toEqual(retention)
     const state = canonicalStateHash(db)
@@ -266,7 +276,12 @@ describe('explicit synthetic payment cutover', () => {
     expect(pci.prepare(current, { expectedEpoch: context.epoch }, 'synthetic-legacy-source').data).toEqual(source)
     expect(canonicalStateHash(db)).toBe(before)
     expect(db.driver.prepare("SELECT * FROM command_receipt WHERE operation IN ('scenario.install','synthetic-case.pci-source.prepare') ORDER BY operation").all()).toEqual(
-      z.array(z.record(z.string(), z.unknown())).parse(receipts).map(row => ({ ...row, agent_grant_id: null })),
+      z.array(z.record(z.string(), z.unknown())).parse(receipts).map(row => ({
+        ...row,
+        agent_grant_id: null,
+        delegated_session_id: null,
+        delegating_actor_id: null,
+      })),
     )
   }, 90000)
 })

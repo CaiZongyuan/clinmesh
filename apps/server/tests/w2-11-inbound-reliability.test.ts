@@ -428,6 +428,7 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
         '0142_external-report-receipt-and-finding-link.sql',
         '0143_launch-ticket-jti.sql',
         '0144_inbound-processed-message.sql',
+        '0145_command-delegation-columns.sql',
       ],
       schemaVersion: expectedSchemaVersion(),
     })

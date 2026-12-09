@@ -2,7 +2,12 @@ import { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
 import { FhirRepository } from '../infrastructure/sqlite/fhir-repository.ts'
 import { WorkspaceRepository } from '../infrastructure/sqlite/workspace-repository.ts'
 import { VirtualBusinessClock, createBusinessClock, type BusinessClock } from './business-clock.ts'
-import { CommandExecutor } from './command-executor.ts'
+import {
+  CommandExecutor,
+  type RunInTransactionOptions,
+  type SilentPreviewResult,
+  type SyncTransactionResult,
+} from './command-executor.ts'
 import { InTransactionHookRegistry } from './in-transaction-hooks.ts'
 import type { ClinMeshTelemetry } from './telemetry.ts'
 
@@ -51,18 +56,30 @@ export {
 export {
   CommandConflictError,
   CommandExecutor,
+  CommandNotPreviewableError,
   CommandReceiptNotFoundError,
   CommandTransaction,
   ExpectedVersionConflictError,
+  UnmanagedCommandTransactionError,
   commandRequestHash,
+  computeAuditEntryHash,
   provenanceAgents,
   readHisCommandReceipt,
   resolveActorKind,
   type ActorContext,
+  type CommandBeforeCommitContext,
+  type CommandBeforeCommitHook,
   type CommandEffect,
   type CommandHandlerResult,
   type CommandInvocation,
+  type CommandReceiptRecoveryQuery,
+  type CommandReceiptRecoveryResult,
   type CommandResponse,
+  type OuterTransactionPostCommitSink,
+  type RecoveredCommandReceipt,
+  type RunInTransactionOptions,
+  type SilentPreviewResult,
+  type SyncTransactionResult,
 } from './command-executor.ts'
 export {
   OutboxDispatcher,
@@ -70,8 +87,6 @@ export {
   type OutboxHandlerInput,
   type OutboxHandlerResult,
 } from './outbox-dispatcher.ts'
-
-export type SyncTransactionResult<T> = T extends PromiseLike<unknown> ? never : T
 
 export interface UnitOfWork {
   readonly database: ClinMeshDatabase
@@ -82,7 +97,11 @@ export interface UnitOfWork {
   readonly inTransactionHooks: InTransactionHookRegistry
   readonly telemetry?: ClinMeshTelemetry | undefined
   inTransaction(): boolean
-  runInTransaction<T>(work: () => SyncTransactionResult<T>): T
+  runInTransaction<T>(
+    work: () => SyncTransactionResult<T>,
+    options?: RunInTransactionOptions,
+  ): T
+  runSilentPreview<T>(work: () => SyncTransactionResult<T>): SilentPreviewResult<T>
 }
 
 export interface CreateSqliteUnitOfWorkOptions {
@@ -107,6 +126,8 @@ function isThenable(value: unknown): boolean {
 
 const ASYNC_TRANSACTION_ERROR_MESSAGE =
   'SqliteUnitOfWork.runInTransaction requires a synchronous callback; Promise/thenable return values are forbidden'
+const ASYNC_BEFORE_COMMIT_ERROR_MESSAGE =
+  'SqliteUnitOfWork.runInTransaction beforeCommit hook must be synchronous; Promise/thenable return values are forbidden'
 
 /**
  * Shared single-SQLite Unit of Work. When invoked inside an existing
@@ -165,18 +186,29 @@ export class SqliteUnitOfWork implements UnitOfWork {
     return this.database.driver.inTransaction
   }
 
-  runInTransaction<T>(work: () => SyncTransactionResult<T>): T {
+  runInTransaction<T>(
+    work: () => SyncTransactionResult<T>,
+    options?: RunInTransactionOptions,
+  ): T {
     const isNested = this.database.driver.inTransaction
     if (this.telemetry === undefined) {
-      return this.#runTransactionBody(work, isNested)
+      return this.#runTransactionBody(work, isNested, options)
     }
     return this.telemetry.runTransactionSpan(
       { mode: isNested ? 'savepoint' : 'immediate', nested: isNested },
-      () => this.#runTransactionBody(work, isNested),
+      () => this.#runTransactionBody(work, isNested, options),
     )
   }
 
-  #runTransactionBody<T>(work: () => SyncTransactionResult<T>, isNested: boolean): T {
+  runSilentPreview<T>(work: () => SyncTransactionResult<T>): SilentPreviewResult<T> {
+    return this.commands.runSilentPreview(work)
+  }
+
+  #runTransactionBody<T>(
+    work: () => SyncTransactionResult<T>,
+    isNested: boolean,
+    options?: RunInTransactionOptions,
+  ): T {
     const virtualClock = this.businessClock instanceof VirtualBusinessClock
       ? this.businessClock
       : undefined
@@ -190,12 +222,27 @@ export class SqliteUnitOfWork implements UnitOfWork {
         virtualClock.beginTransactionTickScope()
         tickScopeOpen = true
       }
+      let commandScopeOpen = false
+      if (this.commands.hasActiveTransactionScope()) {
+        this.commands.beginTransactionScope()
+        commandScopeOpen = true
+      }
       try {
         const result = work()
         if (isThenable(result)) {
           throw new Error(ASYNC_TRANSACTION_ERROR_MESSAGE)
         }
+        if (options?.beforeCommit !== undefined && !this.commands.isInSilentScope()) {
+          const hookResult: unknown = options.beforeCommit()
+          if (isThenable(hookResult)) {
+            throw new Error(ASYNC_BEFORE_COMMIT_ERROR_MESSAGE)
+          }
+        }
         this.database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+        if (commandScopeOpen) {
+          commandScopeOpen = false
+          this.commands.detachCommittedTransactionScope()
+        }
         if (tickScopeOpen) {
           tickScopeOpen = false
           virtualClock!.commitTransactionTickScope()
@@ -205,6 +252,10 @@ export class SqliteUnitOfWork implements UnitOfWork {
         if (this.database.driver.inTransaction) {
           this.database.driver.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`)
           this.database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+        }
+        if (commandScopeOpen) {
+          commandScopeOpen = false
+          this.commands.rollbackTransactionScope()
         }
         if (tickScopeOpen) {
           tickScopeOpen = false
@@ -220,20 +271,35 @@ export class SqliteUnitOfWork implements UnitOfWork {
       virtualClock.beginTransactionTickScope()
       tickScopeOpen = true
     }
+    this.commands.beginTransactionScope()
+    let commandScopeOpen = true
     try {
       const result = work()
       if (isThenable(result)) {
         throw new Error(ASYNC_TRANSACTION_ERROR_MESSAGE)
       }
+      if (options?.beforeCommit !== undefined) {
+        const hookResult: unknown = options.beforeCommit()
+        if (isThenable(hookResult)) {
+          throw new Error(ASYNC_BEFORE_COMMIT_ERROR_MESSAGE)
+        }
+      }
       this.database.driver.exec('COMMIT')
+      commandScopeOpen = false
+      const flushCommandPostCommit = this.commands.detachCommittedTransactionScope()
       if (tickScopeOpen) {
         tickScopeOpen = false
         virtualClock!.commitTransactionTickScope({ isolateErrors: true })
       }
+      flushCommandPostCommit?.()
       return result
     } catch (error) {
       if (this.database.driver.inTransaction) {
         this.database.driver.exec('ROLLBACK')
+      }
+      if (commandScopeOpen) {
+        commandScopeOpen = false
+        this.commands.rollbackTransactionScope()
       }
       if (tickScopeOpen) {
         tickScopeOpen = false
