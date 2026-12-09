@@ -21,13 +21,20 @@ export {
   type BusinessClockStateStore,
   type BusinessClockTickEvent,
   type BusinessClockTickListener,
-  type DueScanInput,
-  type DueScanner,
   type EpochClockState,
   type SeedEpochClockStateInput,
   type VirtualBusinessClockOptions,
   type WallBusinessClockOptions,
 } from './business-clock.ts'
+
+export type {
+  DueWorkInput,
+  DueWorkItem,
+  DueWorkOptions,
+  DueWorkPriority,
+  DueWorkQuery,
+  DueWorkScanner,
+} from './due-work.ts'
 
 export {
   canonicalJsonHash,

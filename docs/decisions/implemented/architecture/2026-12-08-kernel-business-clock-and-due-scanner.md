@@ -40,3 +40,5 @@ Status: implemented
 - `apps/server/src/**` 中除 `kernel/business-clock.ts`、`kernel/table-ownership.ts` 与冻结的历史迁移工具 `payment-cutover.ts` 外，不再存在对 `scenario_epoch_state` 的直接引用；`canonicalStateHash` 在新建库、旧库升级与备份恢复三条路径保持确定一致。
 - 业务时间推进的 `onTick` 与 `DueScanner` 通知严格遵守提交后触发语义，回滚零泄漏，失败监听器在命令提交后被隔离且不误推进去重水位。
 - 跨模块外键棘轮白名单基准收紧为 57 条，`scenario_epoch_state(scenario_id) -> scenario_definition` 作为显式受控遗留项受门禁追踪（后续已由[仿真解耦、医技药房后台处理器归位、统一业务时钟接口与外键白名单收紧至 54](2026-12-08-simulation-decoupling-clock-endpoint-and-fk-ratchet-54.md)经表重建迁移 `0137` 移除并将白名单进一步收紧至 54 条）。
+
+**部分取代。** 手动驱动墙钟的运行时策略及同步 `DueScanner` 协议（含去重和错误传播）已被部分取代。业务时间与时钟状态归属、单调推进和提交后 tick 通知仍由本记录说明。参见[真实时钟定时推进与到期工作调度](2026-12-09-business-clock-pump-and-due-work-scheduler.md)。

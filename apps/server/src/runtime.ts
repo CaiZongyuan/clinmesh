@@ -95,6 +95,8 @@ import {
   type PortRegistry,
   type PortToken,
   type RuntimeAssemblyProfile,
+  type VirtualBusinessClock,
+  type WallBusinessClock,
 } from './kernel/index.ts'
 import {
   AGENT_RUNTIME_PORT,
@@ -801,6 +803,7 @@ async function bootClinMeshRuntime(
   let moduleHost: ModuleHost | undefined
   let ephemeralDataDir: string | undefined
   let stopKernelStartupTasks: (() => void) | undefined
+  let clockForCleanup: VirtualBusinessClock | WallBusinessClock | undefined
   let closed = false
   const generationAbort = new AbortController()
   let drgCnPortToken: PortToken<RuntimeDrgCnHandle> | undefined
@@ -908,6 +911,15 @@ async function bootClinMeshRuntime(
           worldMode: options.telemetry?.worldMode ?? configuredWorldMode,
         })
     telemetryRef = telemetry
+    const dueWork = {
+      isEpochActive: ({ workspaceId, epoch }: { workspaceId: string; epoch: string }) =>
+        workspaceRepo.isEpochActive(workspaceId, epoch),
+      onError: (error: unknown) => reportRuntimeError({ error, scope: 'due-work' }),
+    }
+    const businessClock = configuredWorldMode === 'live'
+      ? createBusinessClock({ mode: 'wall', dueWork, ...clockOptions })
+      : createBusinessClock({ mode: 'virtual', database, dueWork })
+    clockForCleanup = businessClock
     telemetry.setRuntimeMetricsCollector(() => {
       let sqliteWalBytes = 0
       if (!isMemoryDb) {
@@ -930,11 +942,8 @@ async function bootClinMeshRuntime(
       } catch {
         outboxBacklogCount = 0
       }
-      return { sqliteWalBytes, outboxBacklogCount }
+      return { sqliteWalBytes, outboxBacklogCount, dueWorkBacklogCount: businessClock.dueWorkBacklogCount }
     })
-    const businessClock = configuredWorldMode === 'live'
-      ? createBusinessClock({ mode: 'wall', ...clockOptions })
-      : createBusinessClock({ mode: 'virtual', database })
     const inTransactionHooks = new InTransactionHookRegistry({ database })
     const fhir = new FhirRepository(database, {
       cursorSecret: options.cursorSecret,
@@ -1638,6 +1647,31 @@ async function bootClinMeshRuntime(
     resolveAgentMirage()?.attachOperationClient(operationClient)
 
     const kernelTasks: Array<{ readonly name: string; start(): (() => void) | undefined }> = []
+    if (businessClock.mode === 'wall') {
+      kernelTasks.push({
+        name: 'business-clock-pump',
+        start: () => {
+          const timer = setInterval(() => {
+            let contexts: ReturnType<WorkspaceRepository['listLiveClockContexts']>
+            try {
+              contexts = workspaceRepo.listLiveClockContexts()
+            } catch (error) {
+              reportRuntimeError({ error, scope: 'business-clock-pump' })
+              return
+            }
+            for (const context of contexts) {
+              try {
+                businessClock.triggerTick(context)
+              } catch (error) {
+                reportRuntimeError({ error, scope: 'business-clock-pump' })
+              }
+            }
+          }, businessClock.tickIntervalMs)
+          timer.unref()
+          return () => clearInterval(timer)
+        },
+      })
+    }
     if (modelExec?.subscribeModelUsage !== undefined) {
       kernelTasks.push({
         name: 'model-usage-recovery-subscription',
@@ -1791,6 +1825,7 @@ async function bootClinMeshRuntime(
         try {
           try {
             await Promise.allSettled([
+              businessClock.closeDueWork(),
               ...dispatchCycles.values(),
               ...activeInboundHeartbeatCycles,
               laboratoryServicePublicationCycle,
@@ -2022,6 +2057,7 @@ async function bootClinMeshRuntime(
       runCleanup(() => {
         generationAbort.abort()
       })
+      await runAsyncCleanup(() => clockForCleanup?.closeDueWork())
       await runAsyncCleanup(async () => {
         if (moduleHost !== undefined) {
           const host = moduleHost
