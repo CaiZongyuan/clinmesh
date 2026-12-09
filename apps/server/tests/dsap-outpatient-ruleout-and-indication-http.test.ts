@@ -946,7 +946,6 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       databasePath: join(directory, 'syn.sqlite'),
       demoPassword,
       diseasePacks: [packAlpha, packBeta],
-      diseasePackVerifyFingerprint: false,
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
     })
@@ -1143,7 +1142,6 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       databasePath: join(directory, 'rec-ov.sqlite'),
       demoPassword,
       diseasePacks: [packIndication],
-      diseasePackVerifyFingerprint: false,
       migrationMode: 'apply',
       referenceDatabasePath,
       trustedOrigins: ['http://localhost'],
@@ -1743,7 +1741,6 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
         databasePath: join(directory, 'operational.sqlite'),
         demoPassword,
         diseasePacks: [packIndication],
-        diseasePackVerifyFingerprint: false,
         imagingAssetDirectory,
         imagingCatalogDirectory,
         investigationModel: 'fake-investigation-model',

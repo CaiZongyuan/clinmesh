@@ -1351,6 +1351,31 @@ it('keeps concept vocabulary and disease-pack knowledge read-only Skill examples
     expect(skill).toContain('--recheck-latest')
     expect(skill).toContain('--include-retired')
   }
+
+  // W5-1a v2 catalog fields and 422 archive/signature errors stay aligned between catalog summaries and skills
+  const adminSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+  const catalogPacksOp = getHisOperation('catalog.disease-packs.list')
+  expect(catalogPacksOp.summary).toContain('formatVersion')
+  expect(catalogPacksOp.summary).toContain('publisher')
+  expect(catalogPacksOp.summary).toContain('trustLevel')
+  expect(catalogPacksOp.summary).toContain('contentHash')
+  expect(catalogPacksOp.summary).toContain('fingerprint')
+  expect(doctorSkill).toContain('formatVersion')
+  expect(doctorSkill).toContain('publisher')
+  expect(doctorSkill).toContain('trustLevel')
+  expect(doctorSkill).toContain('contentHash')
+  const catalogLine = commandLines(doctorSkill).find(item => item === 'clinmesh catalog disease-packs list')
+  expect(catalogLine).toBeDefined()
+  expect(inspectExample(program, catalogLine!).operation?.id).toBe('catalog.disease-packs.list')
+
+  for (const opId of ['admin.disease-packs.exam.run', 'admin.disease-packs.activate'] as const) {
+    const summary = getHisOperation(opId).summary
+    expect(summary).toContain('PACK_ARCHIVE_REJECTED')
+    expect(summary).toContain('PACK_SIGNATURE_INVALID')
+  }
+  expect(adminSkill).toContain('PACK_ARCHIVE_REJECTED')
+  expect(adminSkill).toContain('PACK_SIGNATURE_INVALID')
+  expect(adminSkill).toContain('pnpm disease-pack:check')
 })
 
 it('keeps readiness annotations, pending indications, and indication basis aligned between catalog summaries and skills', async () => {

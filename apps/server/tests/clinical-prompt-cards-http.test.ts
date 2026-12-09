@@ -88,7 +88,8 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
     if (options.withSyntheticPack) {
       prepared.options.diseasePackDirs = [options.syntheticPackDir ?? SYNTHETIC_PACK_DIR]
-      if (options.syntheticPackDir !== undefined) prepared.options.diseasePackVerifyFingerprint = false
+    // All pack directories are always checksum-verified by default; no bypass switch exists.
+    if (options.syntheticPackDir !== undefined) prepared.options.diseasePackDirs = [options.syntheticPackDir]
       prepared.options.registeredClinicianReviewers = [{
         licenseVerified: true,
         nameZh: '合成测试审核人',

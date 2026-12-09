@@ -15,7 +15,7 @@ import {
 } from '@clinmesh/contracts/disease-pack-exam'
 import { apiErrorSchema, createPatientResponseSchema, doctorCaseDetailSchema, doctorQueueSchema, registrationCatalogSchema, registrationResponseSchema, startVisitResponseSchema, triageResponseSchema } from '@clinmesh/contracts/his'
 import { diseasePackKnowledgeEvaluationSchema } from '@clinmesh/contracts/knowledge-claims'
-import { validateAndParseDiseasePack } from '@clinmesh/core/disease-pack'
+import { resolveEffectivePackStatus, validateAndParseDiseasePack } from '@clinmesh/core/disease-pack'
 import { createEphemeralExamHarness } from '../src/dsap-exam-harness.ts'
 import { CommandExecutor, WorkspaceRepository } from '../src/kernel/index.ts'
 import { createCaseSimulationGoldenBaselineProvider } from '../src/modules/case-simulation/index.ts'
@@ -45,7 +45,7 @@ import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order
 
 const SYNTHETIC_PACK_DIR = resolve(import.meta.dirname, 'fixtures/disease-packs/synthetic-test-syndrome-pack')
 
-async function recomputeDirManifestFingerprint(packDir: string, mutate?: (rawPack: Record<string, unknown>) => void) {
+async function recomputeDirChecksums(packDir: string, mutate?: (rawPack: Record<string, unknown>) => void) {
   const manifestPath = join(packDir, 'manifest.json')
   const dataDir = join(packDir, 'data')
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as Record<string, unknown>
@@ -205,7 +205,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     const passingDraftDir = await mkdtemp(join(tmpdir(), 'clinmesh-draft-pass-'))
     cleanups.push(() => rm(passingDraftDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, passingDraftDir, { recursive: true })
-    await recomputeDirManifestFingerprint(passingDraftDir, (raw) => {
+    await recomputeDirChecksums(passingDraftDir, (raw) => {
       ;(raw.manifest as Record<string, unknown>).id = 'synthetic-draft-pass'
       ;(raw.manifest as Record<string, unknown>).status = 'draft'
       if (raw.conceptVocabulary && typeof raw.conceptVocabulary === 'object') {
@@ -253,7 +253,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     const failingDraftDir = await mkdtemp(join(tmpdir(), 'clinmesh-draft-fail-'))
     cleanups.push(() => rm(failingDraftDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, failingDraftDir, { recursive: true })
-    await recomputeDirManifestFingerprint(failingDraftDir, (raw) => {
+    await recomputeDirChecksums(failingDraftDir, (raw) => {
       ;(raw.manifest as Record<string, unknown>).id = 'synthetic-draft-fail'
       ;(raw.manifest as Record<string, unknown>).status = 'draft'
       if (raw.conceptVocabulary && typeof raw.conceptVocabulary === 'object') {
@@ -312,7 +312,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     const thresholdFailDir = await mkdtemp(join(tmpdir(), 'clinmesh-threshold-fail-'))
     cleanups.push(() => rm(thresholdFailDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, thresholdFailDir, { recursive: true })
-    await recomputeDirManifestFingerprint(thresholdFailDir, (raw) => {
+    await recomputeDirChecksums(thresholdFailDir, (raw) => {
       ;(raw.manifest as Record<string, unknown>).id = 'synthetic-threshold-fail'
       ;(raw.manifest as Record<string, unknown>).status = 'draft'
       if (raw.conceptVocabulary && typeof raw.conceptVocabulary === 'object') {
@@ -516,7 +516,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     const tamperedDir = await mkdtemp(join(tmpdir(), 'clinmesh-startup-tampered-'))
     cleanups.push(() => rm(tamperedDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, tamperedDir, { recursive: true })
-    await recomputeDirManifestFingerprint(tamperedDir, (raw) => {
+    await recomputeDirChecksums(tamperedDir, (raw) => {
       ;(raw.manifest as Record<string, unknown>).id = 'synthetic-tampered-active'
       ;(raw.manifest as Record<string, unknown>).status = 'active'
       if (raw.conceptVocabulary && typeof raw.conceptVocabulary === 'object') {
@@ -545,7 +545,6 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
     prepared.options.includeBuiltinDraftDiseasePacks = false
     prepared.options.diseasePackDirs = [tamperedDir]
-    prepared.options.diseasePackVerifyFingerprint = true
     prepared.options.registeredClinicianReviewers = [{
       licenseVerified: true,
       nameZh: '合成测试审核人',
@@ -555,9 +554,11 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     const fixture = await createPciPaymentDrgFixture(prepared)
     cleanups.push(() => fixture.runtime.close())
 
-    // Startup gate demoted the tampered pre-marked active pack to draft and blocks auto-activation
+    // Startup gate demoted the tampered pre-marked active pack to draft via runtime status projection
+    // while keeping the immutable artifact manifest.status unchanged
     const effective = fixture.runtime.workflow.diseasePacks.registry.getEffective('synthetic-tampered-active')
-    expect(effective.pack.manifest.status).toBe('draft')
+    expect(resolveEffectivePackStatus(effective)).toBe('draft')
+    expect(effective.pack.manifest.status).toBe('active')
     expect((fixture.runtime.workflow.diseasePacks.registry.startupDemotionReasons('synthetic-tampered-active') ?? []).length).toBeGreaterThan(0)
 
     const catalog = await fixture.read('doctor', '/api/his/v1/catalogs/disease-packs', diseasePackCatalogListSchema)
@@ -593,7 +594,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     const draftDir = await mkdtemp(join(tmpdir(), 'clinmesh-persist-activate-'))
     cleanups.push(() => rm(draftDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, draftDir, { recursive: true })
-    await recomputeDirManifestFingerprint(draftDir, (raw) => {
+    await recomputeDirChecksums(draftDir, (raw) => {
       ;(raw.manifest as Record<string, unknown>).id = 'synthetic-draft-restart'
       ;(raw.manifest as Record<string, unknown>).status = 'draft'
       if (raw.conceptVocabulary && typeof raw.conceptVocabulary === 'object') {
@@ -641,7 +642,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     await fixture2.runtime.close()
 
     // Modify pack on disk (changes source fingerprint) -> restart fails closed and does NOT restore stale approval
-    await recomputeDirManifestFingerprint(draftDir, (raw) => {
+    await recomputeDirChecksums(draftDir, (raw) => {
       ;(raw.manifest as Record<string, unknown>).titleZh = '重启前已篡改版本的专病包'
     })
     const fixture3 = await createPciPaymentDrgFixture(prepared)
@@ -769,7 +770,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     const triggerFailDir = await mkdtemp(join(tmpdir(), 'clinmesh-trigger-corrupt-'))
     cleanups.push(() => rm(triggerFailDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, triggerFailDir, { recursive: true })
-    await recomputeDirManifestFingerprint(triggerFailDir, (raw) => {
+    await recomputeDirChecksums(triggerFailDir, (raw) => {
       ;(raw.manifest as Record<string, unknown>).id = 'synthetic-trigger-broken'
       ;(raw.manifest as Record<string, unknown>).status = 'draft'
       if (raw.conceptVocabulary && typeof raw.conceptVocabulary === 'object') {
@@ -800,7 +801,7 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     const draftDir = await mkdtemp(join(tmpdir(), 'clinmesh-epoch-iso-'))
     cleanups.push(() => rm(draftDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, draftDir, { recursive: true })
-    await recomputeDirManifestFingerprint(draftDir, (raw) => {
+    await recomputeDirChecksums(draftDir, (raw) => {
       ;(raw.manifest as Record<string, unknown>).id = 'synthetic-epoch-iso'
       ;(raw.manifest as Record<string, unknown>).status = 'draft'
       if (raw.conceptVocabulary && typeof raw.conceptVocabulary === 'object') {

@@ -74,17 +74,17 @@ describe('disease pack authoring check', () => {
   })
 
   it('reports checksum mismatch when a data file changes without updating checksums.json', async () => {
-    const dir = await copySyntheticPack(files => {
-      asDraft(files)
-      files['stages.json'] = {
-        ...files['stages.json'],
-        stages: (files['stages.json']!.stages as Array<Record<string, unknown>>).map((stage, idx) =>
-          idx === 0 ? { ...stage, titleZh: '改过阶段标题但未更新校验和' } : stage),
-      }
-    }, false)
+    const dir = await copySyntheticPack(asDraft, true)
+    const stagesPath = join(dir, 'data', 'stages.json')
+    const stagesJson = await readJson(stagesPath)
+    stagesJson.stages = (stagesJson.stages as Array<Record<string, unknown>>).map((stage, idx) =>
+      idx === 0 ? { ...stage, titleZh: '改过阶段标题但未更新校验和' } : stage)
+    await writeFile(stagesPath, `${JSON.stringify(stagesJson, null, 2)}\n`)
     const result = inspectDiseasePackDirectory(dir, { isNewPack: true, knownGuidelineSources })
     expect(result.problems).toHaveLength(1)
-    expect(result.problems[0]).toMatch(/checksums\.json|文件校验和不符|PACK_SIGNATURE_INVALID/)
+    expect(result.problems[0]).toContain('data/stages.json')
+    expect(result.problems[0]).toContain('文件校验和不符')
+    expect(result.problems[0]).toMatch(/expected [a-f0-9]{64}, actual [a-f0-9]{64}/)
   })
 
   it('rejects guideline references whose source or file fingerprint is not in the locked release', async () => {

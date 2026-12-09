@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -92,7 +92,6 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
   })
 
   async function setupRuntimeWithSyntheticPack(options: {
-    verifyFingerprint?: boolean
     withOverlay?: unknown
     withGuidelineCorpus?: boolean
     skipSyntheticPack?: boolean
@@ -169,9 +168,6 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
         reviewerId: 'reviewer-syn-cardio-01',
         specialty: 'cardiology',
       }]
-    }
-    if (options.verifyFingerprint !== undefined) {
-      prepared.options.diseasePackVerifyFingerprint = options.verifyFingerprint
     }
     if (options.withOverlay !== undefined) {
       prepared.options.hospitalOverlays = [options.withOverlay]
@@ -289,7 +285,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     expect(guidelineTopicIdSchema.parse('synthetic-custom-topic-01')).toBe('synthetic-custom-topic-01')
     expect(orderSetTemplateIdSchema.parse('synthetic-custom-orderset-01')).toBe('synthetic-custom-orderset-01')
 
-    const { fixture } = await setupRuntimeWithSyntheticPack({ verifyFingerprint: true })
+    const { fixture } = await setupRuntimeWithSyntheticPack()
     const visit = await startOutpatientVisitForDoctor(fixture)
 
     // Unregistered topicId or templateId must fail cleanly with 404 (not 500!)
@@ -326,7 +322,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
       expect((error as DiseasePackValidationError).code).toBe('PACK_ARCHIVE_REJECTED')
     }
 
-    // Default verifyFingerprint=true must reject a tampered data file whose checksum no longer matches checksums.json
+    // Unconditional checksum verification must reject a tampered data file whose checksum no longer matches checksums.json
     const tamperedDir = await mkdtemp(join(tmpdir(), 'clinmesh-tampered-pack-'))
     cleanups.push(() => rm(tamperedDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, tamperedDir, { recursive: true })
@@ -344,7 +340,6 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
 
   it('applies 3-layer overlay localization & safety tightening, rejects overlay weakening', async () => {
     const { fixture } = await setupRuntimeWithSyntheticPack({
-      verifyFingerprint: true,
       withOverlay: {
         hospitalId: 'hospital-alpha',
         localizations: {
@@ -384,7 +379,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
   })
 
   it('evaluates trigger activation, cross-encounter sequence stage transition, toggle persistence & restart durability', async () => {
-    const { fixture } = await setupRuntimeWithSyntheticPack({ verifyFingerprint: true })
+    const { fixture } = await setupRuntimeWithSyntheticPack()
     const stay = await fixture.preparePciAdmission([])
 
     // Initially preparePciAdmission has CAD/I25 diagnosis? Check baseline activation
@@ -693,7 +688,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
   })
 
   it('enforces pack toolPolicy whitelist & forbiddenActions with AuditEvent, binds DSH Agent tools, and leaks zero Case Truth', async () => {
-    const { fixture } = await setupRuntimeWithSyntheticPack({ verifyFingerprint: true })
+    const { fixture } = await setupRuntimeWithSyntheticPack()
     const visit = await startOutpatientVisitForDoctor(fixture)
 
     // Confirm CAD/I25 diagnosis so synthetic-test-syndrome activates for outpatient case
@@ -959,7 +954,6 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
         reviewerId: 'reviewer-syn-cardio-01',
         specialty: 'cardiology',
       }],
-      verifyFingerprint: true,
     })
     expect(() => defaultRegistry.applyHospitalOverlay({
       hospitalId: 'hospital-relax',
@@ -982,7 +976,6 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
         includeBuiltinDraftPacks: false,
         packs: [forgedPubPack],
         registeredClinicianReviewers: [],
-        verifyFingerprint: true,
       })
       expect.unreachable('should reject unverified publication reviewer')
     } catch (error) {
@@ -1111,19 +1104,75 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     expect(tier3StageReadiness.annotations).toEqual([])
   })
 
-  it('resolves built-in disease packs and frozen baseline from both source and bundled dist layouts', () => {
+  it('resolves built-in disease packs and frozen baseline deterministically across source, bundled dist, standalone dist, and unbuilt layouts', async () => {
+    const tempWorkspace = await mkdtemp(join(tmpdir(), 'clinmesh-layout-resolve-'))
+    cleanups.push(() => rm(tempWorkspace, { recursive: true, force: true }))
+    const officialPackIds = ['coronary-cad', 'familial-hypercholesterolemia', 't2dm-renal-care'] as const
+
+    // 1. Monorepo layout with both source tree and bundled dist/disease-packs
+    const monoRoot = join(tempWorkspace, 'monorepo')
+    const monoSrcAppDir = join(monoRoot, 'apps/server/src/modules/clinical-evidence/application')
+    const monoSrcPacksRoot = join(monoRoot, 'apps/server/disease-packs')
+    const monoDistDir = join(monoRoot, 'apps/server/dist')
+    const monoDistAssetsDir = join(monoDistDir, 'assets')
+    const monoDistPacksRoot = join(monoDistDir, 'disease-packs')
+    const monoBaselineFile = join(monoRoot, 'data/manifests/dsap-golden-baseline.json')
+
+    await mkdir(monoSrcAppDir, { recursive: true })
+    await mkdir(monoDistAssetsDir, { recursive: true })
+    await mkdir(join(monoRoot, 'data/manifests'), { recursive: true })
+    await writeFile(monoBaselineFile, '{}\n', 'utf8')
+    for (const packId of officialPackIds) {
+      await mkdir(join(monoSrcPacksRoot, packId), { recursive: true })
+      await mkdir(join(monoDistPacksRoot, packId), { recursive: true })
+    }
+
+    // Source layout discovers source disease-packs/
+    const expectedSrcDirs = officialPackIds.map(id => join(monoSrcPacksRoot, id))
+    expect(discoverDefaultDiseasePackDirs(monoSrcAppDir)).toEqual(expectedSrcDirs)
+
+    // Bundled dist layout (both dist/ and dist/assets/) prefers shipped dist/disease-packs/ over source tree
+    const expectedDistDirs = officialPackIds.map(id => join(monoDistPacksRoot, id))
+    expect(discoverDefaultDiseasePackDirs(monoDistDir)).toEqual(expectedDistDirs)
+    expect(discoverDefaultDiseasePackDirs(monoDistAssetsDir)).toEqual(expectedDistDirs)
+
+    // Frozen baseline manifest resolves upward cleanly from source, dist/, and dist/assets/
+    expect(resolveServerPackageAsset('data/manifests/dsap-golden-baseline.json', monoSrcAppDir)).toBe(monoBaselineFile)
+    expect(resolveServerPackageAsset('data/manifests/dsap-golden-baseline.json', monoDistDir)).toBe(monoBaselineFile)
+    expect(resolveServerPackageAsset('data/manifests/dsap-golden-baseline.json', monoDistAssetsDir)).toBe(monoBaselineFile)
+
+    // 2. Source-tree-free standalone production dist layout (only dist/disease-packs/ exists)
+    const standaloneDist = join(tempWorkspace, 'standalone-prod/dist')
+    const standaloneAssets = join(standaloneDist, 'assets')
+    const standalonePacks = join(standaloneDist, 'disease-packs')
+    await mkdir(standaloneAssets, { recursive: true })
+    for (const packId of officialPackIds) {
+      await mkdir(join(standalonePacks, packId), { recursive: true })
+    }
+    const expectedStandaloneDirs = officialPackIds.map(id => join(standalonePacks, id))
+    expect(discoverDefaultDiseasePackDirs(standaloneDist)).toEqual(expectedStandaloneDirs)
+    expect(discoverDefaultDiseasePackDirs(standaloneAssets)).toEqual(expectedStandaloneDirs)
+
+    // 3. Unbuilt dist fallback layout (no dist/disease-packs/ -> resolves upward to apps/server/disease-packs/)
+    const unbuiltRoot = join(tempWorkspace, 'unbuilt-repo')
+    const unbuiltSrcPacks = join(unbuiltRoot, 'apps/server/disease-packs')
+    const unbuiltDistAssets = join(unbuiltRoot, 'apps/server/dist/assets')
+    await mkdir(unbuiltDistAssets, { recursive: true })
+    for (const packId of officialPackIds) {
+      await mkdir(join(unbuiltSrcPacks, packId), { recursive: true })
+    }
+    expect(discoverDefaultDiseasePackDirs(join(unbuiltRoot, 'apps/server/dist'))).toEqual(
+      officialPackIds.map(id => join(unbuiltSrcPacks, id)),
+    )
+    expect(discoverDefaultDiseasePackDirs(unbuiltDistAssets)).toEqual(
+      officialPackIds.map(id => join(unbuiltSrcPacks, id)),
+    )
+
+    // Sanity check real repo source tree also discovers all 3 official packs
     const serverRoot = resolve(import.meta.dirname, '..')
-    const repoRoot = resolve(serverRoot, '../..')
-    const expectedDirs = discoverDefaultDiseasePackDirs(resolve(serverRoot, 'src/modules/clinical-evidence/application'))
-    expect(expectedDirs.map(dir => basename(dir))).toEqual(
+    const repoSourceDirs = discoverDefaultDiseasePackDirs(resolve(serverRoot, 'src/modules/clinical-evidence/application'))
+    expect(repoSourceDirs.map(dir => basename(dir))).toEqual(
       expect.arrayContaining(['coronary-cad', 'familial-hypercholesterolemia', 't2dm-renal-care']),
     )
-    expect(discoverDefaultDiseasePackDirs(resolve(serverRoot, 'dist'))).toEqual(expectedDirs)
-    expect(discoverDefaultDiseasePackDirs(resolve(serverRoot, 'dist/assets'))).toEqual(expectedDirs)
-
-    const expectedBaseline = resolve(repoRoot, 'data/manifests/dsap-golden-baseline.json')
-    expect(resolveServerPackageAsset('data/manifests/dsap-golden-baseline.json', resolve(serverRoot, 'src/modules/clinical-evidence/application'))).toBe(expectedBaseline)
-    expect(resolveServerPackageAsset('data/manifests/dsap-golden-baseline.json', resolve(serverRoot, 'dist'))).toBe(expectedBaseline)
-    expect(resolveServerPackageAsset('data/manifests/dsap-golden-baseline.json', resolve(serverRoot, 'dist/assets'))).toBe(expectedBaseline)
   })
 })

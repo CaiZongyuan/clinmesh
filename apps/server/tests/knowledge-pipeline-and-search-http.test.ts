@@ -64,7 +64,6 @@ describe('Offline Knowledge Pipeline, Diff/Impact Reports & Synonym Search', () 
     }
     prepared.options.guidelineDatabasePath = guidelineDbPath
     prepared.options.diseasePackDirs = [SYNTHETIC_PACK_DIR]
-    prepared.options.diseasePackVerifyFingerprint = true
     prepared.options.registeredClinicianReviewers = [
       {
         licenseVerified: true,
@@ -117,7 +116,6 @@ describe('Offline Knowledge Pipeline, Diff/Impact Reports & Synonym Search', () 
       const prepared = await preparePciPaymentDrgFixture()
       cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
       prepared.options.diseasePackDirs = [SYNTHETIC_PACK_DIR]
-      prepared.options.diseasePackVerifyFingerprint = true
       prepared.options.registeredClinicianReviewers = [{
         licenseVerified: true,
         nameZh: '合成测试审核人',

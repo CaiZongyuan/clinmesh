@@ -112,7 +112,6 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
     }
 
     prepared.options.diseasePackDirs = [SYNTHETIC_PACK_DIR]
-    prepared.options.diseasePackVerifyFingerprint = true
     prepared.options.registeredClinicianReviewers = [{
       licenseVerified: true,
       nameZh: '合成测试审核人',

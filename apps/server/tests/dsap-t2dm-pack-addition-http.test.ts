@@ -173,11 +173,16 @@ describe('DSAP Standalone Pure-JSON T2DM Renal Care Pack Addition', () => {
 
   it('proves t2dm-renal-care is pure JSON in v2 artifact layout, loads as an unseen pack slug without platform edits', async () => {
     const packDir = resolve(REPOSITORY_ROOT, 'apps/server/disease-packs/t2dm-renal-care')
-    const topEntries = await readdir(packDir, { withFileTypes: true })
-    const topNames = new Set(topEntries.map(entry => entry.name))
-    expect(topNames.has('manifest.json')).toBe(true)
-    expect(topNames.has('checksums.json')).toBe(true)
-    expect(topNames.has('data')).toBe(true)
+    const topEntries = (await readdir(packDir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))
+    expect(topEntries.map(entry => entry.name)).toEqual(['checksums.json', 'data', 'manifest.json'])
+    for (const entry of topEntries) {
+      if (entry.name === 'data') {
+        expect(entry.isDirectory(), 'Expected data/ directory in v2 pack root').toBe(true)
+      } else {
+        expect(entry.isFile(), `Expected regular file in t2dm-renal-care pack root: ${entry.name}`).toBe(true)
+        expect(entry.name.endsWith('.json'), `Expected pure JSON file in t2dm-renal-care pack root: ${entry.name}`).toBe(true)
+      }
+    }
 
     const dataDir = join(packDir, 'data')
     const dataEntries = await readdir(dataDir, { withFileTypes: true })
@@ -227,7 +232,6 @@ describe('DSAP Standalone Pure-JSON T2DM Renal Care Pack Addition', () => {
     const verifiedRegistry = new DiseasePackRegistry({
       includeBuiltinDraftPacks: false,
       packDirs: [ephemeralPackDir],
-      verifyFingerprint: true,
     })
     const verifiedEffective = verifiedRegistry.getEffective(ephemeralSlug)
     const expectedContentHash = computeDiseasePackContentHash(
