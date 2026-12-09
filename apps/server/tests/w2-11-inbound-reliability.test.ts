@@ -1774,4 +1774,287 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
       deadLetterId: dlThrowing.record.deadLetterId,
     })?.status).toBe('open')
   }, 30_000)
+
+  it('分页耗尽缺口补拉（含未推进失败保护）、完整元组哈希防超长幂等键碰撞与死信重试状态流单调水位守卫', async () => {
+    const dir = await makeTempDir('clinmesh-w2-11-codex-r1-')
+    const { suite, runtimePromise } = createSliceRuntimeWithReferenceAdapters({
+      dir,
+      now: () => new Date('2026-12-08T12:00:00.000Z'),
+      retentionDays: 30,
+    })
+    const runtime = await runtimePromise
+    closeFns.push(() => runtime.close())
+
+    const adminCookie = await signIn(runtime)
+    const adminSession = await runtime.identity.resolveSessionContext(new Headers({ cookie: adminCookie }))
+
+    // 1. Paginated gap backfill: cursor=1, incoming seq=6 -> provider returns [2..3] (hasMore=true, nextCursorToken='page-2')
+    //    then [4..5] (hasMore=false) -> all pages exhausted before gap clears and seq=6 processes!
+    const paginatedSource = 'his-paginated-backfill'
+    const receivedSeqs: number[] = []
+    runtime.inboundReliability.registerMessageHandler('patient-encounter-feed', (ctx) => {
+      if (ctx.sequence !== undefined) receivedSeqs.push(ctx.sequence)
+      return { outcome: 'accepted' }
+    }, { sourceSystem: paginatedSource })
+
+    const makeEncounterEnvelope = (sourceSystem: string, seq: number, sourceId?: string) => ({
+      ...suite.patientEncounterFeed.emitEvent({
+        sourceSystem,
+        sourceId: sourceId ?? `EXT-ENC-${sourceSystem.slice(0, 12)}-${seq}`,
+        payload: {
+          sourceSystem,
+          eventType: 'encounter-admitted',
+          externalEncounterId: `EXT-PAG-${seq}`,
+          externalPatientId: `EXT-PAT-${seq}`,
+          patientName: '测试患者',
+          gender: 'male',
+          birthDate: '1980-01-01',
+          departmentCode: 'CARD',
+          departmentName: '心内科',
+          encounterClass: 'outpatient',
+          admittedAt: `2026-12-08T12:0${seq % 10}:00.000Z`,
+        },
+      }),
+      sequence: seq,
+    })
+
+    // Seed cursor at seq 1
+    const first = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: paginatedSource,
+      rawPayload: JSON.stringify(makeEncounterEnvelope(paginatedSource, 1)),
+    })
+    expect(first.outcome).toBe('accepted')
+
+    const encounterPort = runtime.moduleHost.ports.resolve(PATIENT_ENCOUNTER_FEED_PORT)
+    const pullCalls: Array<{ fromSequence?: number; toSequence?: number; cursorToken?: string }> = []
+    encounterPort.pullEvents = async (arg) => {
+      pullCalls.push({
+        ...(arg.fromSequence === undefined ? {} : { fromSequence: arg.fromSequence }),
+        ...(arg.toSequence === undefined ? {} : { toSequence: arg.toSequence }),
+        ...(arg.cursorToken === undefined ? {} : { cursorToken: arg.cursorToken }),
+      })
+      if (arg.sourceSystem === paginatedSource) {
+        if (arg.cursorToken === undefined) {
+          return {
+            status: 'ready',
+            provider: 'external-adapter',
+            sourceSystem: paginatedSource,
+            events: [
+              makeEncounterEnvelope(paginatedSource, 2),
+              makeEncounterEnvelope(paginatedSource, 3),
+            ],
+            hasMore: true,
+            nextCursorToken: 'page-2',
+          }
+        }
+        return {
+          status: 'ready',
+          provider: 'external-adapter',
+          sourceSystem: paginatedSource,
+          events: [
+            makeEncounterEnvelope(paginatedSource, 4),
+            makeEncounterEnvelope(paginatedSource, 5),
+          ],
+          hasMore: false,
+        }
+      }
+      // Stalled provider for stalledSource: returns seq 2..3 with hasMore=true and never advances
+      return {
+        status: 'ready',
+        provider: 'external-adapter',
+        sourceSystem: arg.sourceSystem,
+        events: arg.fromSequence === 2
+          ? [makeEncounterEnvelope(arg.sourceSystem, 2), makeEncounterEnvelope(arg.sourceSystem, 3)]
+          : [],
+        hasMore: true,
+        nextCursorToken: 'stuck-token',
+      }
+    }
+
+    const incoming6 = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: paginatedSource,
+      rawPayload: JSON.stringify(makeEncounterEnvelope(paginatedSource, 6)),
+    })
+    expect(incoming6.outcome).toBe('accepted')
+    expect(incoming6.backfill?.outcome).toBe('completed')
+    expect(incoming6.backfill?.processedCount).toBe(4)
+    expect(pullCalls).toEqual([
+      { fromSequence: 2, toSequence: 5 },
+      { fromSequence: 4, toSequence: 5, cursorToken: 'page-2' },
+    ])
+    expect(receivedSeqs).toEqual([1, 2, 3, 4, 5, 6])
+
+    // 1b. Stalled pagination (hasMore=true without progress) MUST fail backfill, preserve remaining gap, and NOT advance cursor to seq 10!
+    const stalledSource = 'his-stalled-backfill'
+    const stalledSeqs: number[] = []
+    runtime.inboundReliability.registerMessageHandler('patient-encounter-feed', (ctx) => {
+      if (ctx.sequence !== undefined) stalledSeqs.push(ctx.sequence)
+      return { outcome: 'accepted' }
+    }, { sourceSystem: stalledSource })
+    expect((await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: stalledSource,
+      rawPayload: JSON.stringify(makeEncounterEnvelope(stalledSource, 1)),
+    })).outcome).toBe('accepted')
+
+    const incoming10 = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: stalledSource,
+      rawPayload: JSON.stringify(makeEncounterEnvelope(stalledSource, 10)),
+    })
+    expect(incoming10.outcome).toBe('gap-backfill-failed')
+    expect(stalledSeqs).toEqual([1, 2, 3])
+    const stalledCursor = runtime.inboundReliability.listSources(
+      { workspaceId: 'workspace-demo', epoch: 'epoch-1' },
+    ).items.find(item => item.sourceSystem === stalledSource)
+    expect(stalledCursor?.lastSequence).toBe(3)
+    expect(stalledCursor?.gapFromSequence).toBe(4)
+    expect(stalledCursor?.gapToSequence).toBe(9)
+    expect(stalledCursor?.backfillStatus).toBe('failed')
+
+    // 2. Complete-tuple SHA-256 idempotency key prevents collision on very long sourceSystem names
+    const longSource = `his-long-hospital-integration-source-name-${'x'.repeat(90)}`
+    let longSourceAccepted = 0
+    runtime.inboundReliability.registerMessageHandler('patient-encounter-feed', (ctx) => {
+      ctx.executeAsSystem({
+        dataSchema: z.object({ ok: z.literal(true) }),
+        input: { msg: ctx.messageId },
+      }, () => ({
+        data: { ok: true as const },
+        effects: [],
+      }))
+      longSourceAccepted += 1
+      return { outcome: 'accepted' }
+    }, { sourceSystem: longSource })
+
+    const long1 = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: longSource,
+      rawPayload: JSON.stringify(makeEncounterEnvelope(longSource, 1, 'distinct-msg-alpha')),
+    })
+    const long2 = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: longSource,
+      rawPayload: JSON.stringify(makeEncounterEnvelope(longSource, 2, 'distinct-msg-beta')),
+    })
+    expect(long1.outcome).toBe('accepted')
+    expect(long2.outcome).toBe('accepted')
+    expect(longSourceAccepted).toBe(2)
+
+    // 3. Status-event dead-letter retry enforces monotonic stateSequence guard & updates watermark
+    const statusSource = 'alert-retry-watermark'
+    let failState1 = true
+    let failState3 = true
+    const appliedStatusSeqs: number[] = []
+    runtime.inboundReliability.registerMessageHandler('critical-alert-status', (ctx) => {
+      const stateSeq = (ctx.payload as { stateSequence: number }).stateSequence
+      if (stateSeq === 1 && failState1) {
+        return { outcome: 'dead-letter', failureKind: 'handler-error', failureSummary: '模拟状态1处理失败' }
+      }
+      if (stateSeq === 3 && failState3) {
+        return { outcome: 'dead-letter', failureKind: 'handler-error', failureSummary: '模拟状态3处理失败' }
+      }
+      appliedStatusSeqs.push(stateSeq)
+      return { outcome: 'accepted' }
+    }, { sourceSystem: statusSource })
+
+    const makeAlertStatus = (seq: number, stateSequence: number, state: 'acknowledged' | 'acted' | 'raised') => ({
+      ...suite.criticalAlertStatus.emitStatusUpdate({
+        sourceSystem: statusSource,
+        alertId: 'ALERT-WM-01',
+        patientId: 'patient-1',
+        diagnosticReportId: 'RPT-WM-01',
+        diagnosticReportVersion: 1,
+        state,
+        stateSequence,
+        severity: 'critical',
+        summaryZh: '危急值状态更新',
+        ...(state === 'acknowledged'
+          ? { acknowledgedByStaffId: 'DOC-1', acknowledgedAt: `2026-12-08T13:0${stateSequence}:00.000Z` }
+          : {}),
+        ...(state === 'acted'
+          ? { actedAt: `2026-12-08T13:0${stateSequence}:00.000Z` }
+          : {}),
+        readOnly: true,
+      }).envelope,
+      streamSequence: seq,
+    })
+
+    // stateSequence 1 fails -> dead-lettered
+    const s1 = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: statusSource,
+      rawPayload: JSON.stringify(makeAlertStatus(1, 1, 'raised')),
+    })
+    expect(s1.outcome).toBe('dead-lettered')
+    expect(s1.deadLetter?.failureKind).toBe('handler-error')
+    const dlState1Id = s1.deadLetter!.deadLetterId
+
+    // stateSequence 2 succeeds -> advances watermark to 2
+    const s2 = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: statusSource,
+      rawPayload: JSON.stringify(makeAlertStatus(2, 2, 'acknowledged')),
+    })
+    expect(s2.outcome).toBe('accepted')
+    expect(appliedStatusSeqs).toEqual([2])
+
+    // Retrying older dead letter (stateSequence 1) MUST NOT invoke handler, and closes dead letter cleanly
+    failState1 = false
+    const retryStale = await runtime.inboundReliability.retryDeadLetter({
+      context: adminSession.actor,
+      deadLetterId: dlState1Id,
+      idempotencyKey: randomUUID(),
+    })
+    expect(retryStale.data.outcome).toBe('resolved')
+    expect(appliedStatusSeqs).toEqual([2])
+
+    // stateSequence 3 fails -> dead-lettered -> retry succeeds -> advances watermark to 3
+    const s3 = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: statusSource,
+      rawPayload: JSON.stringify(makeAlertStatus(3, 3, 'acted')),
+    })
+    expect(s3.outcome).toBe('dead-lettered')
+    expect(s3.deadLetter?.failureKind).toBe('handler-error')
+    failState3 = false
+    const retryNewer = await runtime.inboundReliability.retryDeadLetter({
+      context: adminSession.actor,
+      deadLetterId: s3.deadLetter!.deadLetterId,
+      idempotencyKey: randomUUID(),
+    })
+    expect(retryNewer.data.outcome).toBe('resolved')
+    expect(appliedStatusSeqs).toEqual([2, 3])
+
+    // Subsequent stale stateSequence 2 MUST be ignored as stale because retry updated watermark to 3
+    const staleAfterRetry = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: statusSource,
+      rawPayload: JSON.stringify(makeAlertStatus(4, 2, 'acknowledged')),
+    })
+    expect(staleAfterRetry.outcome).toBe('ignored-stale')
+    expect(appliedStatusSeqs).toEqual([2, 3])
+  }, 30_000)
 })
