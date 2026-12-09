@@ -43,6 +43,7 @@ export const roleCodeSchema = z.enum([
   'pharmacist',
   'registrar',
   'triage-nurse',
+  'followup-nurse',
 ])
 
 export const systemRoleCodeSchema = z.enum([

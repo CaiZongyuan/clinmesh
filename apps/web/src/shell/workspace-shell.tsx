@@ -211,6 +211,7 @@ const roleGroups: Record<SessionContext['actor']['roleCode'], 'outpatient' | 'in
   pharmacist: 'outpatient',
   registrar: 'outpatient',
   'triage-nurse': 'outpatient',
+  'followup-nurse': 'outpatient',
 }
 
 const roleGroupSections = [

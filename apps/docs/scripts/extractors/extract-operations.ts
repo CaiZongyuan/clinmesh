@@ -183,6 +183,7 @@ const ROLE_LABELS_ZH: Readonly<Record<string, string>> = {
   'ward-nurse': '病区护士',
   'medical-records': '病案人员',
   'medical-insurance': '医保办',
+  'followup-nurse': '随访护士',
   administrator: '系统管理员',
 }
 

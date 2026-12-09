@@ -636,6 +636,7 @@ describe('CommandExecutor', () => {
       '0142_external-report-receipt-and-finding-link.sql',
       '0143_launch-ticket-jti.sql',
       '0144_inbound-processed-message.sql',
+      '0146_practitioner-role-followup-nurse.sql',
     ])
 
     const upgradedResult = executor.execute({

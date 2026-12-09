@@ -93,6 +93,8 @@ export const roleSections: Record<SessionContext['actor']['roleCode'], Workspace
   pharmacist: 'pharmacy',
   registrar: 'registration',
   'triage-nurse': 'triage',
+  // 随访工作台尚未上线，不新增独立路由，回落至根路径。
+  'followup-nurse': 'overview',
 }
 
 export function resolveRoleHomePath(

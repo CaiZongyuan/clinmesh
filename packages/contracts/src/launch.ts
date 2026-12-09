@@ -20,7 +20,8 @@ export const LAUNCH_DISPLAY_MODES = [
 export const launchDisplayModeSchema = z.enum(LAUNCH_DISPLAY_MODES)
 export type LaunchDisplayMode = z.infer<typeof launchDisplayModeSchema>
 
-export const launchableRoleCodeSchema = roleCodeSchema.exclude(['administrator'])
+// 随访护士工作台与诊间拉起分流尚未开放，暂不纳入可拉起岗位。
+export const launchableRoleCodeSchema = roleCodeSchema.exclude(['administrator', 'followup-nurse'])
 export type LaunchableRoleCode = z.infer<typeof launchableRoleCodeSchema>
 
 export const smartFhirContextItemSchema = z.union([

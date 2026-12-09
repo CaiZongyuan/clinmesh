@@ -800,6 +800,9 @@ describe('HIS contracts', () => {
       'patient-channel-system',
     ])
     const humanRoles = new Set<string>(roleCodeSchema.options)
+    expect(humanRoles.has('followup-nurse')).toBe(true)
+    expect(roleCodeSchema.parse('followup-nurse')).toBe('followup-nurse')
+    expect(systemRoleCodeSchema.safeParse('followup-nurse').success).toBe(false)
     for (const systemRole of systemRoleCodeSchema.options) {
       expect(humanRoles.has(systemRole), systemRole).toBe(false)
       expect(roleCodeSchema.safeParse(systemRole).success, systemRole).toBe(false)
@@ -823,6 +826,10 @@ describe('HIS contracts', () => {
         name: '管理员',
       },
     }
+    expect(sessionContextSchema.parse({
+      ...baseSession,
+      actor: { ...baseSession.actor, roleCode: 'followup-nurse' as const },
+    }).actor.roleCode).toBe('followup-nurse')
     expect(sessionContextSchema.parse(baseSession).actor.actorKind).toBeUndefined()
     expect(sessionContextSchema.parse({
       ...baseSession,

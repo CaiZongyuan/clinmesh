@@ -19,11 +19,12 @@ describe('launch contracts (SMART App Launch 2.2.0 aligned)', () => {
     expect(launchDisplayModeSchema.options).toEqual(['new-tab', 'embed'])
   })
 
-  it('excludes administrator from launchable roles and role-selection candidates', () => {
+  it('excludes administrator and followup-nurse from launchable roles and role-selection candidates', () => {
     expect(launchableRoleCodeSchema.safeParse('outpatient-doctor').success).toBe(true)
     expect(launchableRoleCodeSchema.safeParse('inpatient-doctor').success).toBe(true)
     expect(launchableRoleCodeSchema.safeParse('ward-nurse').success).toBe(true)
     expect(launchableRoleCodeSchema.safeParse('administrator').success).toBe(false)
+    expect(launchableRoleCodeSchema.safeParse('followup-nurse').success).toBe(false)
 
     expect(launchRoleSelectionCandidateSchema.safeParse({
       practitionerRoleId: 'practitioner-role-administrator',
@@ -32,6 +33,15 @@ describe('launch contracts (SMART App Launch 2.2.0 aligned)', () => {
       practitionerName: '合成管理员',
       departmentId: 'organization-clinmesh',
       wardId: 'location-administrator',
+    }).success).toBe(false)
+
+    expect(launchRoleSelectionCandidateSchema.safeParse({
+      practitionerRoleId: 'practitioner-role-followup-nurse',
+      roleCode: 'followup-nurse',
+      practitionerId: 'practitioner-followup-nurse',
+      practitionerName: '随访护士',
+      departmentId: 'organization-clinmesh',
+      wardId: 'location-followup-nurse',
     }).success).toBe(false)
   })
 
