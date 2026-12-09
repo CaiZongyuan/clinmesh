@@ -3971,4 +3971,79 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
       expect(serializedEvents).not.toContain(secret)
     }
   }, 30_000)
+
+  it('跨重叠心跳巡检周期全局强制共享 maxConcurrentBackfills 并发预算，不叠加放大在途补拉数', async () => {
+    const dir = await makeTempDir('clinmesh-w2-11-global-backfill-cap-')
+    let nowMs = Date.parse('2026-12-09T12:00:00.000Z')
+    const { runtimePromise } = createSliceRuntimeWithReferenceAdapters({
+      dir,
+      now: () => new Date(nowMs),
+    })
+    const runtime = await runtimePromise
+    closeFns.push(() => runtime.close())
+
+    // Register 6 distinct interrupted sources
+    const sources = ['lis-cap-1', 'lis-cap-2', 'lis-cap-3', 'lis-cap-4', 'lis-cap-5', 'lis-cap-6']
+    for (const src of sources) {
+      runtime.inboundReliability.recordHeartbeat({
+        workspaceId: 'workspace-demo',
+        epoch: 'epoch-1',
+        portKey: 'diagnostic-report-feed',
+        sourceSystem: src,
+        heartbeatAt: '2026-12-09T12:00:00.000Z',
+        heartbeatIntervalMs: 1_000,
+      })
+    }
+    // Advance clock past heartbeat timeout (3x interval)
+    nowMs += 10_000
+
+    let inFlight = 0
+    let maxObservedInFlight = 0
+    const gates: Array<() => void> = []
+    const reportPort = runtime.moduleHost.ports.resolve(DIAGNOSTIC_REPORT_FEED_PORT)
+    reportPort.pullEvents = async (arg) => {
+      inFlight += 1
+      maxObservedInFlight = Math.max(maxObservedInFlight, inFlight)
+      await new Promise<void>((resolve) => {
+        gates.push(resolve)
+      })
+      inFlight -= 1
+      return {
+        status: 'ready',
+        provider: 'external-adapter',
+        sourceSystem: arg.sourceSystem ?? 'unknown',
+        events: [],
+        hasMore: false,
+      }
+    }
+
+    // Launch 3 overlapping heartbeat-check cycles concurrently while adapters are blocked
+    const cycle1 = runtime.inboundReliability.checkHeartbeatsAndBackfill({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      maxConcurrency: 2,
+    })
+    const cycle2 = runtime.inboundReliability.checkHeartbeatsAndBackfill({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      maxConcurrency: 2,
+    })
+    const cycle3 = runtime.inboundReliability.checkHeartbeatsAndBackfill({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      maxConcurrency: 2,
+    })
+
+    // Drain blocked gates until all 3 overlapping cycles settle
+    for (let step = 0; step < 30; step += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+      while (gates.length > 0) {
+        gates.shift()!()
+      }
+    }
+    await Promise.all([cycle1, cycle2, cycle3])
+
+    expect(maxObservedInFlight).toBeGreaterThan(0)
+    expect(maxObservedInFlight).toBeLessThanOrEqual(2)
+  }, 30_000)
 })

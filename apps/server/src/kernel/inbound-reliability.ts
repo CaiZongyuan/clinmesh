@@ -2243,8 +2243,9 @@ export class InboundReliabilityService implements InboundReliabilityPort {
       return results.filter((entry): entry is HeartbeatCheckEntry => entry !== undefined)
     }
 
-    // 限制同时在途补拉源数，并严格执行同源单飞（#inFlightBackfills），避免静默断流或定时巡检堆积并发补拉。
-    const concurrency = Math.max(1, Math.min(input.maxConcurrency ?? this.#maxConcurrentBackfills, candidates.length))
+    // 限制全局同时在途补拉源数，并严格执行同源单飞（#inFlightBackfills），避免静默断流或并发巡检堆积补拉。
+    const concurrencyLimit = Math.max(1, input.maxConcurrency ?? this.#maxConcurrentBackfills)
+    const concurrency = Math.min(concurrencyLimit, candidates.length)
     let nextCandidateIdx = 0
 
     const runWorker = async (): Promise<void> => {
@@ -2260,7 +2261,7 @@ export class InboundReliabilityService implements InboundReliabilityPort {
           source.portKey,
           source.sourceSystem,
         )
-        if (this.#inFlightBackfills.has(lockKey)) {
+        if (this.#inFlightBackfills.has(lockKey) || this.#inFlightBackfills.size >= concurrencyLimit) {
           results[index] = {
             portKey: source.portKey,
             sourceSystem: source.sourceSystem,

@@ -1742,12 +1742,9 @@ async function bootClinMeshRuntime(
     if (!Number.isFinite(inboundHeartbeatCheckIntervalMs) || inboundHeartbeatCheckIntervalMs <= 0) {
       throw new RangeError(`Invalid inbound heartbeatCheckIntervalMs: ${String(inboundHeartbeatCheckIntervalMs)}`)
     }
-    const maxConcurrentInboundHeartbeatCycles = Math.max(
-      1,
-      options.inboundReliability?.maxConcurrentBackfills ?? 4,
-    )
     const runInboundHeartbeatBackfillCycle = (): void => {
-      if (closed || activeInboundHeartbeatCycles.size >= maxConcurrentInboundHeartbeatCycles) {
+      // 单飞执行巡检周期，避免慢适配器导致多个定时器周期重叠放大在途补拉并发数。
+      if (closed || activeInboundHeartbeatCycles.size >= 1) {
         return
       }
       const cycle = inboundReliability.checkAllActiveHeartbeatsAndBackfill({

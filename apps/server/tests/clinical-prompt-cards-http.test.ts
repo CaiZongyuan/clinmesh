@@ -1827,6 +1827,19 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     )
     expect(recoveredPrompts.cards.some(c => c.cardId === 'order-draft-select:medication-list-unavailable')).toBe(false)
     expect(recoveredPrompts.cards.some(c => c.cardId === 'order-draft-select:risk-tag:coronary-cad:dapt-bleeding-risk')).toBe(true)
+
+    // Historical replay with reevaluateWithLatestKnowledge=true must never pollute knowledge reevaluateDiffs
+    // with the runtime connectivity warning card (`medication-list-unavailable`).
+    const replayPrompts = await degradedSlice.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visitDegraded.caseId}/clinical-prompts?timing=encounter-open&asOf=${encodeURIComponent('2026-06-15T10:00:00+08:00')}&reevaluateWithLatestKnowledge=true`,
+      clinicalPromptBundleSchema,
+    )
+    expect(
+      (replayPrompts.reevaluateDiffs ?? []).some(
+        diff => diff.cardId === 'encounter-open:medication-list-unavailable',
+      ),
+    ).toBe(false)
   })
 
   async function setupOutpatientSlice(assembly: ClinMeshSliceAssemblyOptions) {

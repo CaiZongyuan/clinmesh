@@ -2001,12 +2001,16 @@ export class ClinicalPromptCardService {
         )
       }
 
+      const unavailableCardId = medicationListUnavailableCardId(timing)
+      const baselineKnowledgeCards = baseline.cards.filter(card => card.cardId !== unavailableCardId)
+      const latestKnowledgeCards = latest.cards.filter(card => card.cardId !== unavailableCardId)
+      const latestUnavailableCards = latest.cards.filter(card => card.cardId === unavailableCardId)
       const diffResult = computePromptCardKnowledgeDiff(
-        baseline.cards,
-        latest.cards,
+        baselineKnowledgeCards,
+        latestKnowledgeCards,
         comparisonsByPack,
       )
-      workingCards = diffResult.cards
+      workingCards = [...diffResult.cards, ...latestUnavailableCards]
       reevaluateDiffs = diffResult.diffs
       historicalReplay = {
         asOf: baselineAsOf,
