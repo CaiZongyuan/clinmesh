@@ -82,6 +82,7 @@ export interface HisOperationDefinition extends HisOperationRuntimeDefinition {
   mode: z.infer<typeof hisOperationModeSchema>
   ownerModule: OperationOwnerModule
   previewToken: 'none' | 'required'
+  previewable: boolean
   requirements: {
     expectedVersions: boolean
     idempotency: 'none' | 'required'
@@ -99,6 +100,7 @@ interface HisOperationCliMetadata {
   id: string
   identities?: ReadonlyArray<z.infer<typeof hisOperationIdentitySchema>>
   mode: z.infer<typeof hisOperationModeSchema>
+  previewable?: boolean
   requirements: {
     expectedVersions: boolean
     idempotency: 'none' | 'required'
@@ -1118,6 +1120,7 @@ const operationCliMetadataList = [
     cliPath: ['encounter', 'diagnosis', 'draft', 'set'],
     id: 'encounter.diagnosis.draft.set',
     mode: 'draft',
+    previewable: true,
     requirements: {
       expectedVersions: true,
       idempotency: 'required',
@@ -1131,6 +1134,7 @@ const operationCliMetadataList = [
     cliPath: ['encounter', 'diagnosis', 'confirm'],
     id: 'encounter.diagnosis.confirm',
     mode: 'command',
+    previewable: true,
     requirements: {
       expectedVersions: true,
       idempotency: 'required',
@@ -1144,6 +1148,7 @@ const operationCliMetadataList = [
     cliPath: ['encounter', 'prescription', 'draft', 'set'],
     id: 'encounter.prescription.draft.set',
     mode: 'draft',
+    previewable: true,
     requirements: {
       expectedVersions: true,
       idempotency: 'required',
@@ -1170,6 +1175,7 @@ const operationCliMetadataList = [
     cliPath: ['encounter', 'prescription', 'issue'],
     id: 'encounter.prescription.issue',
     mode: 'command',
+    previewable: true,
     requirements: {
       expectedVersions: true,
       idempotency: 'required',
@@ -1183,6 +1189,7 @@ const operationCliMetadataList = [
     cliPath: ['encounter', 'medication-conclusion', 'confirm-none'],
     id: 'encounter.medication-conclusion.confirm-none',
     mode: 'command',
+    previewable: true,
     requirements: {
       expectedVersions: true,
       idempotency: 'required',
@@ -1209,6 +1216,7 @@ const operationCliMetadataList = [
     cliPath: ['encounter', 'clinical-document', 'draft', 'set'],
     id: clinicalDocumentOperationIds.draftSet,
     mode: 'draft',
+    previewable: true,
     requirements: {
       expectedVersions: true,
       idempotency: 'required',
@@ -1222,6 +1230,7 @@ const operationCliMetadataList = [
     cliPath: ['encounter', 'clinical-document', 'sign', 'preview'],
     id: clinicalDocumentOperationIds.previewSign,
     mode: 'preview',
+    previewable: true,
     requirements: {
       expectedVersions: true,
       idempotency: 'required',
@@ -1235,6 +1244,7 @@ const operationCliMetadataList = [
     cliPath: ['encounter', 'clinical-document', 'sign', 'commit'],
     id: clinicalDocumentOperationIds.sign,
     mode: 'command',
+    previewable: true,
     requirements: {
       expectedVersions: true,
       idempotency: 'required',
@@ -1260,6 +1270,7 @@ const operationCliMetadataList = [
     cliPath: ['clinical-document', 'revise'],
     id: clinicalDocumentOperationIds.revise,
     mode: 'command',
+    previewable: true,
     requirements: {
       expectedVersions: true,
       idempotency: 'required',
@@ -1299,6 +1310,7 @@ const operationCliMetadataList = [
     cliPath: ['encounter', 'laboratory-request', 'issue'],
     id: 'encounter.laboratory-request.issue',
     mode: 'command',
+    previewable: true,
     requirements: {
       expectedVersions: true,
       idempotency: 'required',
@@ -1403,6 +1415,7 @@ const operationCliMetadataList = [
     cliPath: ['encounter', 'examination-request', 'issue'],
     id: 'encounter.examination-request.issue',
     mode: 'command',
+    previewable: true,
     requirements: {
       expectedVersions: true,
       idempotency: 'required',
@@ -1494,6 +1507,7 @@ const operationCliMetadataList = [
     cliPath: ['encounter', 'imaging-request', 'issue'],
     id: 'encounter.imaging-request.issue',
     mode: 'command',
+    previewable: true,
     requirements: {
       expectedVersions: true,
       idempotency: 'required',
@@ -1598,6 +1612,7 @@ const operationCliMetadataList = [
     cliPath: ['encounter', 'pathology-request', 'issue'],
     id: 'encounter.pathology-request.issue',
     mode: 'command',
+    previewable: true,
     requirements: {
       expectedVersions: true,
       idempotency: 'required',
@@ -2354,6 +2369,7 @@ const operationCliMetadataList = [
     cliPath: ['inpatient','issue-discharge'],
     id: 'inpatient.discharge.issue',
     mode: 'command',
+    previewable: true,
     requirements: { expectedVersions: true, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['inpatient-doctor'],
@@ -2644,6 +2660,7 @@ const operationCliMetadataList = [
     cliPath:['inpatient','issue-investigation'],
     id:'inpatient.investigation.issue',
     mode:'command',
+    previewable: true,
     requirements:{expectedVersions:true,idempotency:'required'},
     risk:'high-risk-write',
     roles:['inpatient-doctor'],
@@ -3132,6 +3149,7 @@ const operationCliMetadataList = [
     cliPath: ['inpatient', 'issue-order'],
     id: 'inpatient.order.issue',
     mode: 'command',
+    previewable: true,
     requirements: { expectedVersions: true, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['inpatient-doctor'],
@@ -3152,6 +3170,7 @@ const operationCliMetadataList = [
     cliPath: ['inpatient', 'request-stop-order'],
     id: 'inpatient.order.request-stop',
     mode: 'command',
+    previewable: true,
     requirements: { expectedVersions: true, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['inpatient-doctor'],
@@ -3589,6 +3608,38 @@ export function assertHisOperationIdentityInvariants(
   }
 }
 
+export const PREVIEWABLE_FORBIDDEN_OWNER_MODULES: ReadonlySet<OperationOwnerModule> = new Set([
+  'hospital-catalog',
+  'data-governance',
+])
+
+export function isPreviewableForbiddenOperation(
+  operation: Pick<HisOperationDefinition, 'id' | 'ownerModule'>,
+): boolean {
+  if (PREVIEWABLE_FORBIDDEN_OWNER_MODULES.has(operation.ownerModule)) return true
+  if (operation.id.startsWith('inpatient.surgery.')) return true
+  if (operation.id.startsWith('admin.')) return true
+  if (operation.id.includes('disease-pack') || operation.id.includes('hospital-pack')) return true
+  return false
+}
+
+export function assertHisOperationPreviewableInvariants(
+  operation: Pick<HisOperationDefinition, 'id' | 'mode' | 'ownerModule' | 'previewable' | 'risk'>,
+): void {
+  if (!operation.previewable) return
+  if (operation.mode === 'query' || operation.mode === 'propose') {
+    throw new Error(`HIS ${operation.mode} operation cannot be marked previewable: ${operation.id}`)
+  }
+  if (operation.risk === 'read') {
+    throw new Error(`HIS read-only operation cannot be marked previewable: ${operation.id}`)
+  }
+  if (isPreviewableForbiddenOperation(operation)) {
+    throw new Error(
+      `HIS operation with in-process cache or hospital/pack configuration side effects cannot be marked previewable: ${operation.id}`,
+    )
+  }
+}
+
 const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule>> = {
   // kernel
   'command.receipt.get': 'kernel',
@@ -3912,6 +3963,8 @@ export const hisOperationCatalog: readonly HisOperationDefinition[] = hisOperati
       : HUMAN_ONLY_IDENTITIES
   )
   const worlds = cli.worlds ?? DEFAULT_HIS_OPERATION_WORLDS
+  const ownerModule = ownerModuleFor(runtime.id)
+  const previewable = cli.previewable ?? false
   assertHisOperationIdentityInvariants({
     id: runtime.id,
     identities,
@@ -3920,6 +3973,13 @@ export const hisOperationCatalog: readonly HisOperationDefinition[] = hisOperati
     risk: cli.risk,
     worlds,
   })
+  assertHisOperationPreviewableInvariants({
+    id: runtime.id,
+    mode: cli.mode,
+    ownerModule,
+    previewable,
+    risk: cli.risk,
+  })
   return {
     ...runtime,
     ...cli,
@@ -3927,7 +3987,7 @@ export const hisOperationCatalog: readonly HisOperationDefinition[] = hisOperati
     error: hisOperationErrorSchema,
     handlerOwner: handlerOwnerFor(runtime),
     identities,
-    ownerModule: ownerModuleFor(runtime.id),
+    ownerModule,
     previewToken: runtime.id === clinicalDocumentOperationIds.sign
       || runtime.id === 'payment.confirm' || runtime.id === 'payment.multi-charge.confirm'
       || runtime.id === 'insurance.confirm' || runtime.id === 'refund.confirm'
@@ -3937,6 +3997,7 @@ export const hisOperationCatalog: readonly HisOperationDefinition[] = hisOperati
       || runtime.id === 'inpatient.financial.insurance.confirm'
       ? 'required' as const
       : 'none' as const,
+    previewable,
     skill,
     worlds,
   }
@@ -4071,6 +4132,19 @@ export const excludedHisRoutes = [
 ] as const satisfies readonly ExcludedHisRoute[]
 
 const operationsById = new Map(hisOperationCatalog.map(operation => [operation.id, operation]))
+const previewableOperationKeys: ReadonlySet<string> = new Set(
+  hisOperationCatalog.flatMap(operation => (
+    operation.previewable
+      ? (operation.commandOperation === undefined
+          ? [operation.id]
+          : [operation.id, operation.commandOperation])
+      : []
+  )),
+)
+
+export function isHisOperationPreviewable(operationIdOrCommandOperation: string): boolean {
+  return previewableOperationKeys.has(operationIdOrCommandOperation)
+}
 const operationRoutes = hisOperationCatalog.map(operation => ({
   method: operation.http.method,
   operation,

@@ -3714,6 +3714,7 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
         inTransactionHooks: commands.inTransactionHooks,
         inTransaction: () => db.driver.inTransaction,
         runInTransaction: work => work(),
+        runSilentPreview: work => ({ collectedOnCommitCallbacks: [], result: work() }),
       }
       await expect(ModuleHost.boot({
         unitOfWork: mismatchedClockUow,
@@ -3729,6 +3730,7 @@ describe('W1-3a: ModuleHost requires/optionalConsumes, lazy port proxy, three-ph
         inTransactionHooks: otherHooks,
         inTransaction: () => db.driver.inTransaction,
         runInTransaction: work => work(),
+        runSilentPreview: work => ({ collectedOnCommitCallbacks: [], result: work() }),
       }
       await expect(ModuleHost.boot({
         unitOfWork: mismatchedHooksUow,

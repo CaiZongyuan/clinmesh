@@ -9,6 +9,7 @@ import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientChargesSchema, inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { inpatientInvestigationCatalogSchema, inpatientInvestigationResponseSchema, inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
 import { expect } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { issueDoctorLaboratoryRequest, openDoctorFirstVisit, readDoctorBillingCase, startInvestigationBillingServer } from './investigation-billing.fixture.ts'
 import { selectInpatientStage } from './inpatient-ui.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
@@ -124,8 +125,8 @@ async function signIn(page: Page, app: InvestigationActionsApp, role: string) {
   })).status()).toBe(200)
 }
 
-function post(page: Page, app: InvestigationActionsApp, path: string, input: unknown) {
-  return page.request.post(app.origin + path, { headers: { origin: app.origin, 'idempotency-key': randomUUID() }, data: { input } })
+async function post(page: Page, app: InvestigationActionsApp, path: string, input: unknown) {
+  return page.request.post(app.origin + path, { headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, app.origin)) }, data: { input } })
 }
 
 /** 通过公开岗位创建两项待送检，保留真实来源、目录和就诊边界。 */

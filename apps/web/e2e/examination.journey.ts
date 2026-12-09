@@ -11,6 +11,7 @@ import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientChargesSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
 import { expect } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { readDoctorBillingCase, type startInvestigationBillingServer } from './investigation-billing.fixture.ts'
 import { openOutpatientReportReaderWorkspace } from './outpatient-report-reader.journey.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
@@ -28,9 +29,9 @@ export async function signInExaminationRole(page: Page, app: App, role: string) 
   expect(response.status(), await response.text()).toBe(200)
 }
 
-function post(page: Page, app: App, path: string, input: unknown) {
+async function post(page: Page, app: App, path: string, input: unknown) {
   return page.request.post(app.origin + path, {
-    headers: { origin: app.origin, 'idempotency-key': randomUUID() },
+    headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, app.origin)) },
     data: { input },
   })
 }
@@ -122,10 +123,11 @@ export async function runOutpatientExamination(page: Page, app: App, reopen?: ()
   const bill = billingCaseSchema.parse(
     await (await page.request.get(`${app.origin}/api/his/v1/billing/cases/${app.caseId}`)).json(),
   )
+  const cashierRoleHeader = await currentRoleHeader(page, app.origin)
   for (const charge of bill.charges.filter((charge) => charge.category === 'examination')) {
     const expectedVersions = { [`ChargeItem/${charge.chargeItemId}`]: String(charge.chargeVersion) }
     const previewResponse = await page.request.post(app.origin + '/api/his/v1/payments/actions/preview', {
-      headers: { origin: app.origin, 'idempotency-key': randomUUID() },
+      headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...cashierRoleHeader },
       data: {
         expectedVersions,
         input: {
@@ -141,7 +143,7 @@ export async function runOutpatientExamination(page: Page, app: App, reopen?: ()
     const confirmed = await page.request.post(
       `${app.origin}/api/his/v1/payments/${preview.previewId}/actions/confirm`,
       {
-        headers: { origin: app.origin, 'idempotency-key': randomUUID() },
+        headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...cashierRoleHeader },
         data: { expectedVersions, input: { commitToken: preview.commitToken } },
       },
     )

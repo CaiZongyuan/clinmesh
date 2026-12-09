@@ -6,6 +6,7 @@ import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
 import { imagingStudyViewSchema } from '@clinmesh/contracts/imaging'
 import { expect } from './fixtures.ts'
 import { issueDoctorImagingOrPathologyRequest, issueDoctorLaboratoryRequest, openDoctorFirstVisit, readDoctorBillingCase, type startInvestigationBillingServer } from './investigation-billing.fixture.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
 type ReportApp = Awaited<ReturnType<typeof startInvestigationBillingServer>>
@@ -32,6 +33,7 @@ export async function prepareOutpatientReportReader(page: Page, app: ReportApp, 
   const issued = await readDoctorBillingCase(page, app)
   expect(issued.laboratoryRequests?.requests.every(request => request.status === 'issued' && request.report === undefined)).toBe(true)
   await signIn(page, app, 'cashier')
+  const cashierRoleHeader = await currentRoleHeader(page, app.origin)
   const billResponse = await page.request.get(`${app.origin}/api/his/v1/billing/cases/${app.caseId}`)
   expect(billResponse.status()).toBe(200)
   const bill = billingCaseSchema.parse(await billResponse.json())
@@ -39,13 +41,13 @@ export async function prepareOutpatientReportReader(page: Page, app: ReportApp, 
     const charge = bill.charges.find(charge => charge.requestId === item.requestId)
     if (!charge) throw new Error(`Missing original charge for ${item.name}`)
     const expectedVersions = { [`ChargeItem/${charge.chargeItemId}`]: String(charge.chargeVersion) }
-    const headers = { origin: app.origin, 'idempotency-key': randomUUID() }
+    const headers = { origin: app.origin, 'idempotency-key': randomUUID(), ...cashierRoleHeader }
     const previewResponse = await page.request.post(`${app.origin}/api/his/v1/payments/actions/preview`, { headers,
       data: { expectedVersions, input: { caseId: app.caseId, category: item.kind, chargeItemId: charge.chargeItemId, simulatorRule: 'success' } } })
     expect(previewResponse.status(), await previewResponse.text()).toBe(200)
     const preview = paymentPreviewResponseSchema.parse(await previewResponse.json()).data
     const confirmed = await page.request.post(`${app.origin}/api/his/v1/payments/${preview.previewId}/actions/confirm`, {
-      headers: { origin: app.origin, 'idempotency-key': randomUUID() }, data: { expectedVersions, input: { commitToken: preview.commitToken } },
+      headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...cashierRoleHeader }, data: { expectedVersions, input: { commitToken: preview.commitToken } },
     })
     expect(confirmed.status(), await confirmed.text()).toBe(200)
     expect(paymentResponseSchema.parse(await confirmed.json()).data.outcome).toBe('success')

@@ -18,6 +18,7 @@ import {
   type SyntheaKeepCriteria,
 } from '@clinmesh/contracts/scenario'
 import { expect } from 'vitest'
+import { practitionerRoleHeader, rememberCookiePractitionerRole } from './request-role.ts'
 import type { ScenarioGenerationProvider, SourcePatientCorpus } from '../../src/modules/case-simulation/index.ts'
 import { sourceArtifactHash } from '../../src/modules/case-simulation/index.ts'
 import type {
@@ -237,7 +238,9 @@ export async function signIn(runtime: Runtime, email = 'admin@demo.clinmesh.loca
     method: 'POST',
   })
   expect(response.status).toBe(200)
-  return response.headers.get('set-cookie')?.split(';', 1)[0] ?? ''
+  const cookie = response.headers.get('set-cookie')?.split(';', 1)[0] ?? ''
+  await rememberCookiePractitionerRole(runtime, cookie)
+  return cookie
 }
 
 export function mutation(cookie: string, body: unknown, method: 'DELETE' | 'POST' | 'PUT' = 'POST') {
@@ -248,6 +251,7 @@ export function mutation(cookie: string, body: unknown, method: 'DELETE' | 'POST
       cookie,
       'idempotency-key': randomUUID(),
       origin: 'http://localhost',
+      ...practitionerRoleHeader(cookie),
     },
     method,
   }

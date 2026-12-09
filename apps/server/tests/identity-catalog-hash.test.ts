@@ -4,7 +4,7 @@ import { computeOperationCatalogHash } from '../src/modules/identity/index.ts'
 
 function withModifiedOperation(
   operationId: string,
-  patch: Partial<Pick<HisOperationDefinition, 'identities' | 'worlds'>>,
+  patch: Partial<Pick<HisOperationDefinition, 'identities' | 'previewable' | 'worlds'>>,
 ): HisOperationDefinition[] {
   let matched = false
   const next = listHisOperations().map((operation) => {
@@ -58,6 +58,23 @@ describe('computeOperationCatalogHash', () => {
     )
     expect(withSystem).not.toBe(baseline)
     expect(withSystem).not.toBe(widenedCommand)
+
+    expect(computeOperationCatalogHash()).toBe(baseline)
+  })
+
+  it('changes when any operation previewable metadata changes without polluting the default cache', () => {
+    const baseline = computeOperationCatalogHash()
+
+    const flippedOff = computeOperationCatalogHash(
+      withModifiedOperation('encounter.diagnosis.confirm', { previewable: false }),
+    )
+    expect(flippedOff).not.toBe(baseline)
+
+    const flippedOn = computeOperationCatalogHash(
+      withModifiedOperation('patient.create', { previewable: true }),
+    )
+    expect(flippedOn).not.toBe(baseline)
+    expect(flippedOn).not.toBe(flippedOff)
 
     expect(computeOperationCatalogHash()).toBe(baseline)
   })

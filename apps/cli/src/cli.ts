@@ -5,7 +5,7 @@ import {
   type HisOperationDefinition,
   listHisOperations,
 } from '@clinmesh/contracts/his-operations'
-import { sessionContextResponseSchema, type WorldMode } from '@clinmesh/contracts/his'
+import { PRACTITIONER_ROLE_HEADER, sessionContextResponseSchema, type WorldMode } from '@clinmesh/contracts/his'
 import {
   agentCapabilityContextSchema,
   agentCapabilityGrantPurposeSchema,
@@ -411,13 +411,39 @@ async function showHumanContext(
   ))
 }
 
+const HUMAN_PRACTITIONER_ROLE_EXEMPT_PATHS = new Set([
+  '/api/auth/sign-in/email',
+  '/api/auth/sign-out',
+  '/api/auth/staff-activation/complete',
+])
+
+async function resolveHumanMutationPractitionerRoleId(
+  profileName: string,
+  dependencies: CliDependencies | undefined,
+): Promise<string | undefined> {
+  const session = dependencies?.readContext !== undefined
+    ? sessionContextResponseSchema.parse(await dependencies.readContext({
+        operationId: 'auth.context.read',
+        profile: profileName,
+      }))
+    : await humanQuery(
+        profileName,
+        'auth.context.read',
+        '/api/auth/context',
+        sessionContextResponseSchema,
+        dependencies,
+      )
+  const roleId = session.actor.practitionerRoleId?.trim()
+  return roleId !== undefined && roleId.length > 0 ? roleId : undefined
+}
+
 async function humanRequest<Schema extends z.ZodType>(
   profileName: string,
   operationId: string,
   path: string,
   schema: Schema,
   dependencies: CliDependencies | undefined,
-  options: { body?: unknown; idempotencyKey?: string; method: 'GET' | 'POST' },
+  options: { body?: unknown; idempotencyKey?: string; method: 'GET' | 'POST'; practitionerRoleId?: string },
 ): Promise<z.infer<Schema>> {
   assertHumanMode(dependencies)
   const profile = await profileStore(dependencies).load(profileName)
@@ -426,6 +452,11 @@ async function humanRequest<Schema extends z.ZodType>(
   }
   const request = dependencies?.fetch ?? globalThis.fetch
   const mutation = options.method === 'POST'
+  const pathname = path.split('?', 1)[0] ?? path
+  const practitionerRoleId = options.practitionerRoleId
+    ?? (mutation && !HUMAN_PRACTITIONER_ROLE_EXEMPT_PATHS.has(pathname)
+      ? await resolveHumanMutationPractitionerRoleId(profileName, dependencies)
+      : undefined)
   const execution = options.idempotencyKey === undefined
     ? undefined
     : { idempotencyKey: options.idempotencyKey }
@@ -441,6 +472,9 @@ async function humanRequest<Schema extends z.ZodType>(
           ? {}
           : { 'idempotency-key': options.idempotencyKey }),
         ...(mutation ? { origin: new URL(profile.serverUrl).origin } : {}),
+        ...(practitionerRoleId === undefined
+          ? {}
+          : { [PRACTITIONER_ROLE_HEADER]: practitionerRoleId }),
       },
       method: options.method,
     })
@@ -458,11 +492,13 @@ async function humanMutation<Schema extends z.ZodType>(
   schema: Schema,
   dependencies: CliDependencies | undefined,
   idempotencyKey?: string,
+  practitionerRoleId?: string,
 ): Promise<z.infer<Schema>> {
   return humanRequest(profileName, operationId, path, schema, dependencies, {
     body,
     ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
     method: 'POST',
+    ...(practitionerRoleId === undefined ? {} : { practitionerRoleId }),
   })
 }
 
@@ -791,6 +827,8 @@ export function createCliProgram(
         { practitionerRoleId: options.practitionerRoleId },
         sessionContextResponseSchema,
         dependencies,
+        undefined,
+        options.practitionerRoleId,
       )
       writeSuccess(data)
     })

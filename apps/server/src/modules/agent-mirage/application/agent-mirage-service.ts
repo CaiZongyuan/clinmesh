@@ -325,6 +325,7 @@ export class AgentMirageService implements AgentMiragePort {
       auth: {
         origin: trustedOrigin,
         actorId: actor.actorId,
+        ...(actor.practitionerRoleId === undefined ? {} : { practitionerRoleId: actor.practitionerRoleId }),
         roleCode: actor.roleCode,
         workspaceId: actor.workspaceId,
         epoch: actor.epoch,

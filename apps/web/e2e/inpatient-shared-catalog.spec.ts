@@ -4,18 +4,19 @@ import { createPatientResponseSchema, sessionContextSchema } from '@clinmesh/con
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientCatalogSearchSchema, inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { expect, test } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 
 test('住院医生可检索共享目录缺项并自行填写本次剂量开立医嘱', async ({ page, browserApp }) => {
   const origin = browserApp.origin
   const login = async (role: string) => expect((await page.request.post(`${origin}/api/auth/sign-in/email`, {
     headers: { origin }, data: { email: `${role}@demo.clinmesh.local`, password: browserApp.password },
   })).status()).toBe(200)
-  const post = (path: string, input: unknown) => page.request.post(`${origin}${path}`, {
-    headers: { origin, 'idempotency-key': randomUUID() }, data: { input },
+  const post = async (path: string, input: unknown) => page.request.post(`${origin}${path}`, {
+    headers: { origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, origin)) }, data: { input },
   })
   await login('registrar')
   const patient = createPatientResponseSchema.parse(await (await page.request.post(`${origin}/api/his/v1/patients`, {
-    headers: { origin, 'idempotency-key': randomUUID() }, data: { expectedVersions: {}, input: {
+    headers: { origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, origin)) }, data: { expectedVersions: {}, input: {
       name: '合成目录验收患者', gender: 'female', birthDate: '1980-01-01', identifier: `SYN-${randomUUID()}`,
     } },
   })).json()).data.patient

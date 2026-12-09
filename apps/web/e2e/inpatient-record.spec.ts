@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test as base } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { runReferenceDatabaseCli } from '../../server/src/reference-database-cli.ts'
 import { syntheticNhsaMedicationProductSnapshot } from '../../server/src/modules/hospital-catalog/index.ts'
@@ -42,7 +43,9 @@ test('真实首页提交丢回执恢复、编码退回修订与归档，Scenario
     if (name === 'cashier')
       await selectWorkspaceMode(page, '住院')
   }
-  const post = (path: string, input: unknown) => page.request.post(`${browserApp.origin}${path}`, { headers: { origin: browserApp.origin, 'idempotency-key': randomUUID() }, data: { input } })
+  const post = async (path: string, input: unknown) => page.request.post(`${browserApp.origin}${path}`, {
+    headers: { origin: browserApp.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, browserApp.origin)) }, data: { input },
+  })
   const select = async () => {
     if (activeRole !== 'ward-nurse') return page.getByRole('button', { name: '查看合成病案患者', exact: true }).click()
     const records = page.locator('summary').filter({ hasText: '出院后病历' })
@@ -53,7 +56,7 @@ test('真实首页提交丢回执恢复、编码退回修订与归档，Scenario
   }
   await page.goto(`${browserApp.origin}/registration`)
   await login('registrar')
-  const patient = (await (await page.request.post(`${browserApp.origin}/api/his/v1/patients`, { headers: { origin: browserApp.origin, 'idempotency-key': randomUUID() }, data: { expectedVersions: {}, input: { name: '合成病案患者', gender: 'female', birthDate: '1980-01-01', identifier: `SYN-${randomUUID()}` } } })).json()).data.patient
+  const patient = (await (await page.request.post(`${browserApp.origin}/api/his/v1/patients`, { headers: { origin: browserApp.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, browserApp.origin)) }, data: { expectedVersions: {}, input: { name: '合成病案患者', gender: 'female', birthDate: '1980-01-01', identifier: `SYN-${randomUUID()}` } } })).json()).data.patient
   const session = await (await page.request.get(`${browserApp.origin}/api/auth/context`)).json()
   const admission = (await (await post('/api/his/v1/inpatient/admissions', { expectedEpoch: session.actor.epoch, patientId: patient.id, patientVersion: patient.versionId, admissionRoute: 'direct', wardId: 'ward-general', depositFen: 100000 })).json()).data.admission, path = `/api/his/v1/inpatient/admissions/${admission.id}`
   await login('ward-nurse')
@@ -181,10 +184,12 @@ test('提交中主操作不可编辑，修订被其他请求推进后原选择�
     await page.getByRole('button', { name: '登录', exact: true }).click()
     await expect(page.getByRole('button', { name: '用户菜单' })).toBeVisible()
   }
-  const post = (path: string, input: unknown) => page.request.post(`${browserApp.origin}${path}`, { headers: { origin: browserApp.origin, 'idempotency-key': randomUUID() }, data: { input } })
+  const post = async (path: string, input: unknown) => page.request.post(`${browserApp.origin}${path}`, {
+    headers: { origin: browserApp.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, browserApp.origin)) }, data: { input },
+  })
   await page.goto(`${browserApp.origin}/registration`)
   await login('registrar')
-  const patient = (await (await page.request.post(`${browserApp.origin}/api/his/v1/patients`, { headers: { origin: browserApp.origin, 'idempotency-key': randomUUID() }, data: { expectedVersions: {}, input: { name: '合成主操作草稿患者', gender: 'female', birthDate: '1980-01-01', identifier: `SYN-${randomUUID()}` } } })).json()).data.patient
+  const patient = (await (await page.request.post(`${browserApp.origin}/api/his/v1/patients`, { headers: { origin: browserApp.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, browserApp.origin)) }, data: { expectedVersions: {}, input: { name: '合成主操作草稿患者', gender: 'female', birthDate: '1980-01-01', identifier: `SYN-${randomUUID()}` } } })).json()).data.patient
   const admission = (await (await post('/api/his/v1/inpatient/admissions', { expectedEpoch: 'epoch-1', patientId: patient.id, patientVersion: patient.versionId, admissionRoute: 'direct', wardId: 'ward-general', depositFen: 1000000 })).json()).data.admission
   const path = `/api/his/v1/inpatient/admissions/${admission.id}`
   await login('ward-nurse')
@@ -244,7 +249,8 @@ test('提交中主操作不可编辑，修订被其他请求推进后原选择�
   const radio = (operation: NonNullable<typeof a>) => record.getByRole('radio', { name: `${operation.actualProcedure.coding.code} ${operation.actualProcedure.coding.display}` })
   const coder = await playwright.request.newContext({ baseURL: browserApp.origin, extraHTTPHeaders: { origin: browserApp.origin } })
   expect((await coder.post('/api/auth/sign-in/email', { data: { email: `${'medical-records'}@demo.clinmesh.local`, password: browserApp.password } })).status()).toBe(200)
-  const returnRevision = async (revision: number) => expect((await coder.post(`${path}/record/review`, { headers: { 'idempotency-key': randomUUID() },
+  const coderRoleId = ((await (await coder.get('/api/auth/context')).json()) as { actor: { practitionerRoleId: string } }).actor.practitionerRoleId
+  const returnRevision = async (revision: number) => expect((await coder.post(`${path}/record/review`, { headers: { 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': coderRoleId },
     data: { input: { expectedRevision: revision, expectedSourcesHash: before.sourcesHash, outcome: 'returned', reason: '合成退回：请核对主操作' } } })).status()).toBe(200)
   let release!: () => void
   const held = new Promise<void>(resolve => { release = resolve })

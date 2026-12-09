@@ -156,6 +156,13 @@ import {
 } from './module-availability.ts'
 import { runSignOutCleanups } from './sign-out-cleanup.ts'
 import {
+  buildPractitionerRoleHeader,
+  clearPagePractitionerRole,
+  getPagePractitionerRole,
+  setPagePractitionerRole,
+  shouldAttachPractitionerRoleHeader,
+} from './page-practitioner-role.ts'
+import {
   confirmDoctorPreparationRequestSchema,
   confirmDoctorPreparationResponseSchema,
   type DoctorPreparationSelection,
@@ -248,10 +255,38 @@ function responseCorrelationId(response: Response): string | undefined {
   return parsed.success ? parsed.data : undefined
 }
 
+function mergeRequestHeaders(
+  headers: HeadersInit | undefined,
+  extra: Record<string, string>,
+): HeadersInit | undefined {
+  const extraEntries = Object.entries(extra)
+  if (extraEntries.length === 0) return headers
+  if (headers === undefined) return { ...extra }
+  if (headers instanceof Headers) {
+    const merged = new Headers(headers)
+    for (const [key, value] of extraEntries) {
+      if (!merged.has(key)) merged.set(key, value)
+    }
+    return merged
+  }
+  if (Array.isArray(headers)) {
+    const existingKeys = new Set(headers.map(([key]) => key.toLowerCase()))
+    const appended = extraEntries.filter(([key]) => !existingKeys.has(key.toLowerCase()))
+    return [...headers, ...appended]
+  }
+  const existingKeys = new Set(Object.keys(headers).map(key => key.toLowerCase()))
+  const merged: Record<string, string> = { ...headers }
+  for (const [key, value] of extraEntries) {
+    if (!existingKeys.has(key.toLowerCase())) merged[key] = value
+  }
+  return merged
+}
+
 async function requestApi<Result>(
   path: string,
   init: RequestInit,
   read: (response: Response) => Promise<Result>,
+  options: { readonly practitionerRoleId?: string | undefined } = {},
 ): Promise<Result> {
   const notifyAuthenticationFailure = authenticationFailureHandler
   const requestAuthenticationRevision = authenticationRevision
@@ -268,8 +303,16 @@ async function requestApi<Result>(
     timedOut = true
     requestController.abort()
   }, 30_000)
+  const roleHeaders = shouldAttachPractitionerRoleHeader(path)
+    ? buildPractitionerRoleHeader(options.practitionerRoleId)
+    : {}
+  const requestHeaders = mergeRequestHeaders(init.headers, roleHeaders)
   try {
-    const response = await fetch(resolveApiPath(path, init.method), { ...init, signal: requestController.signal })
+    const response = await fetch(resolveApiPath(path, init.method), {
+      ...init,
+      ...(requestHeaders === undefined ? {} : { headers: requestHeaders }),
+      signal: requestController.signal,
+    })
     const result = await read(response)
     if (path === '/api/auth/sign-in/email' || path === '/api/auth/sign-out') authenticationRevision += 1
     return result
@@ -350,24 +393,29 @@ async function parseBinaryResponse(response: Response): Promise<Uint8Array> {
   return new Uint8Array(await response.arrayBuffer())
 }
 
-export async function apiGetBinary(path: string, signal?: AbortSignal): Promise<Uint8Array> {
+export async function apiGetBinary(
+  path: string,
+  signal?: AbortSignal,
+  options?: { readonly practitionerRoleId?: string | undefined },
+): Promise<Uint8Array> {
   return requestApi(path, {
     credentials: 'same-origin',
     headers: { accept: 'application/octet-stream' },
     ...(signal === undefined ? {} : { signal }),
-  }, parseBinaryResponse)
+  }, parseBinaryResponse, options)
 }
 
 export async function apiGet<Schema extends z.ZodType>(
   path: string,
   schema: Schema,
   signal?: AbortSignal,
+  options?: { readonly practitionerRoleId?: string | undefined },
 ): Promise<z.infer<Schema>> {
   return requestApi(path, {
     credentials: 'same-origin',
     headers: { accept: 'application/json' },
     ...(signal === undefined ? {} : { signal }),
-  }, response => parseResponse(response, schema))
+  }, response => parseResponse(response, schema), options)
 }
 
 export async function apiMutation<Schema extends z.ZodType>(
@@ -378,6 +426,7 @@ export async function apiMutation<Schema extends z.ZodType>(
     extraHeaders?: Record<string, string>
     idempotencyKey?: string
     method?: 'DELETE' | 'PATCH' | 'POST' | 'PUT'
+    practitionerRoleId?: string | undefined
     signal?: AbortSignal
   } = {},
 ): Promise<z.infer<Schema>> {
@@ -395,11 +444,45 @@ export async function apiMutation<Schema extends z.ZodType>(
     headers,
     method: options.method ?? 'POST',
     ...(options.signal === undefined ? {} : { signal: options.signal }),
-  }, response => parseResponse(response, schema))
+  }, response => parseResponse(response, schema), {
+    practitionerRoleId: options.practitionerRoleId,
+  })
 }
 
+let roleSelectionRevision = 0
+
 export async function getSession(signal?: AbortSignal): Promise<SessionContext> {
-  const session = await apiGet('/api/auth/context', sessionContextSchema, signal)
+  const requestRoleRevision = roleSelectionRevision
+  let session: SessionContext
+  try {
+    session = await apiGet('/api/auth/context', sessionContextSchema, signal)
+  } catch (error) {
+    if (error instanceof ApiClientError && error.status === 401) {
+      roleSelectionRevision += 1
+      clearPagePractitionerRole()
+      throw error
+    }
+    if (
+      error instanceof ApiClientError
+      && error.status === 403
+      && error.code === 'ROLE_NOT_ALLOWED'
+      && getPagePractitionerRole() !== null
+      && requestRoleRevision === roleSelectionRevision
+    ) {
+      // 当浏览器共享 Cookie 已切换到其他账号或本页缓存的岗位已停用时，清除陈旧页面岗位并按会话默认岗位重新初始化。
+      clearPagePractitionerRole()
+      session = await apiGet('/api/auth/context', sessionContextSchema, signal)
+    } else {
+      throw error
+    }
+  }
+  if (
+    requestRoleRevision === roleSelectionRevision
+    && session.actor.practitionerRoleId !== undefined
+    && session.actor.practitionerRoleId.length > 0
+  ) {
+    setPagePractitionerRole(session.actor.practitionerRoleId)
+  }
   syncSessionEnabledModules(session.enabledModules)
   return session
 }
@@ -410,87 +493,53 @@ export async function signIn(email: string, password: string): Promise<void> {
     z.object({ user: z.object({ id: z.string().min(1) }).loose() }).loose(),
     { email, password },
   )
+  roleSelectionRevision += 1
+  clearPagePractitionerRole()
 }
 
 export async function signOut(): Promise<void> {
-  await apiMutation('/api/auth/sign-out', z.object({}).loose())
-  runSignOutCleanups()
+  roleSelectionRevision += 1
+  try {
+    await apiMutation('/api/auth/sign-out', z.object({}).loose())
+  } finally {
+    runSignOutCleanups()
+  }
 }
 
+/**
+ * 仅在当前标签页内切换活动岗位：通过 GET /api/auth/context + X-ClinMesh-Practitioner-Role
+ * 向服务端校验岗位归属与激活状态，不修改服务端共享会话默认岗位，从而保持多标签页岗位隔离。
+ */
 export async function selectRole(practitionerRoleId: string): Promise<SessionContext> {
-  const session = await apiMutation(
-    '/api/auth/role',
-    sessionContextSchema,
-    { practitionerRoleId },
-  )
+  const targetRoleId = practitionerRoleId.trim()
+  if (targetRoleId.length === 0) {
+    throw new ApiClientError(403, 'ROLE_NOT_ALLOWED', 'The selected Practitioner Role is not available')
+  }
+  const selectionRevision = ++roleSelectionRevision
+  const session = await apiGet('/api/auth/context', sessionContextSchema, undefined, {
+    practitionerRoleId: targetRoleId,
+  })
+  if (session.actor.practitionerRoleId !== targetRoleId) {
+    throw new ApiClientError(403, 'ROLE_NOT_ALLOWED', 'The selected Practitioner Role is not available')
+  }
+  if (selectionRevision === roleSelectionRevision) {
+    setPagePractitionerRole(targetRoleId)
+  }
   syncSessionEnabledModules(session.enabledModules)
   return session
 }
 
-let administratorRoleQueue: Promise<void> = Promise.resolve()
-
-function enqueueAdministratorRoleSwitch<Result>(task: () => Promise<Result>): Promise<Result> {
-  const result = administratorRoleQueue.then(task, task)
-  administratorRoleQueue = result.then(() => undefined, () => undefined)
-  return result
-}
-
-/**
- * Temporarily switch an administrator-capable doctor session to the administrator role
- * for an explicit administrator-only action, then restore the original role before returning.
- * Serializes concurrent switch-action-restore flows so one restore cannot revoke the
- * administrator role while another correction request is still in flight.
- * Keeps `sessionQueryKey` untouched on the happy path so the active workspace stays mounted;
- * invalidates `sessionQueryKey` via `onRestoreFailed` if restoring the original role fails.
- */
-export async function runWithAdministratorRole<Result>(
-  session: SessionContext,
-  action: () => Promise<Result>,
-  onRestoreFailed?: () => Promise<unknown> | void,
-): Promise<Result> {
+/** 解析当前会话可用的管理员岗位 ID，供跨角色管理员写操作在单次请求头中显式声明。 */
+export function resolveAdministratorRoleId(session: SessionContext): string {
   if (session.actor.roleCode === 'administrator') {
-    return action()
+    const currentRoleId = session.actor.practitionerRoleId?.trim() ?? ''
+    if (currentRoleId.length > 0) return currentRoleId
   }
   const administratorRole = session.availableRoles.find(role => role.code === 'administrator')
-  if (administratorRole === undefined) {
-    throw new ApiClientError(403, 'ROLE_NOT_ALLOWED', 'An administrator role is required')
+  if (administratorRole !== undefined && administratorRole.id.trim().length > 0) {
+    return administratorRole.id.trim()
   }
-  const previousRoleId = session.actor.practitionerRoleId
-  if (typeof previousRoleId !== 'string' || previousRoleId.length === 0) {
-    throw new ApiClientError(403, 'ROLE_NOT_ALLOWED', 'Unable to restore the active Practitioner Role')
-  }
-  return enqueueAdministratorRoleSwitch(async () => {
-    const switched = await selectRole(administratorRole.id)
-    if (switched.actor.roleCode !== 'administrator') {
-      throw new ApiClientError(403, 'ROLE_NOT_ALLOWED', 'An administrator role is required')
-    }
-    let outcome: { ok: true, value: Result } | { ok: false, error: unknown }
-    try {
-      outcome = { ok: true, value: await action() }
-    } catch (error) {
-      outcome = { ok: false, error }
-    }
-    try {
-      const restored = await selectRole(previousRoleId)
-      if (restored.actor.practitionerRoleId !== previousRoleId) {
-        throw new ApiClientError(409, 'ROLE_RESTORE_FAILED', 'Unable to restore the active Practitioner Role')
-      }
-    } catch (restoreError) {
-      try {
-        await onRestoreFailed?.()
-      } catch {
-        // Preserve the restore or action error if session invalidation throws.
-      }
-      if (!outcome.ok) {
-        throw outcome.error
-      }
-      throw restoreError
-    }
-    if (!outcome.ok) {
-      throw outcome.error
-    }
-    return outcome.value
-  })
+  throw new ApiClientError(403, 'ROLE_NOT_ALLOWED', 'An administrator role is required')
 }
 
 export function getWorkspaceClock(signal?: AbortSignal): Promise<WorkspaceClock> {
@@ -857,6 +906,7 @@ export function correctImagingReport(
   report: ImagingReport,
   input: { reason: string; reportRevision: number },
   idempotencyKey: string,
+  options?: { readonly practitionerRoleId?: string | undefined },
 ) {
   return apiMutation(
     `/api/his/v1/imaging-requests/${encodeURIComponent(request.id)}/reports/${encodeURIComponent(report.diagnosticReportId)}/actions/correct`,
@@ -865,7 +915,7 @@ export function correctImagingReport(
       expectedVersions: { [`DiagnosticReport/${report.diagnosticReportId}`]: report.diagnosticReportVersion },
       input: { ...input, expectedRequestVersion: request.version },
     },
-    { idempotencyKey },
+    { idempotencyKey, practitionerRoleId: options?.practitionerRoleId },
   )
 }
 
@@ -979,6 +1029,7 @@ export function correctPathologyReport(
   report: PathologyReport,
   input: { reason: string; reportRevision: number },
   idempotencyKey: string,
+  options?: { readonly practitionerRoleId?: string | undefined },
 ) {
   return apiMutation(
     `/api/his/v1/pathology-requests/${encodeURIComponent(request.id)}/reports/${encodeURIComponent(report.diagnosticReportId)}/actions/correct`,
@@ -987,7 +1038,7 @@ export function correctPathologyReport(
       expectedVersions: { [`DiagnosticReport/${report.diagnosticReportId}`]: report.diagnosticReportVersion },
       input: { ...input, expectedRequestVersion: request.version },
     },
-    { idempotencyKey },
+    { idempotencyKey, practitionerRoleId: options?.practitionerRoleId },
   )
 }
 
@@ -1919,7 +1970,7 @@ export function correctLaboratoryReport(input: {
   requestId: string
   requestVersion: number
   results: Array<{ code: string; value: number }>
-}, idempotencyKey: string) {
+}, idempotencyKey: string, options?: { readonly practitionerRoleId?: string | undefined }) {
   return apiMutation(
     `/api/his/v1/laboratory-requests/${encodeURIComponent(input.requestId)}/reports/${encodeURIComponent(input.diagnosticReportId)}/actions/correct`,
     correctLaboratoryReportResponseSchema,
@@ -1934,7 +1985,7 @@ export function correctLaboratoryReport(input: {
         results: input.results,
       },
     },
-    { idempotencyKey },
+    { idempotencyKey, practitionerRoleId: options?.practitionerRoleId },
   )
 }
 

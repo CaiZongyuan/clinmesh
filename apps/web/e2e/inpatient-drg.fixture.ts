@@ -14,6 +14,7 @@ import { runReferenceDatabaseCli } from '../../server/src/reference-database-cli
 import { syntheticNhsaMedicationProductSnapshot } from '../../server/src/modules/hospital-catalog/index.ts'
 import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../../server/src/modules/hospital-catalog/index.ts'
 import { expect, test as base } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 
 /** 合成规则只验证产品 wiring；固定 CHS-DRG PCI 分组由联合 HTTP 验收拥有。 */
 export const test = base.extend({ browserApp: async ({ webRoot }, use) => {
@@ -56,11 +57,19 @@ export async function writeDrgBrowserRules(drgRulesDirectory: string, sourceVers
 export { expect }
 
 export function drgBrowserApi(page: Pick<Page, 'request'>, app: { origin: string; password: string }) {
-  const login = async (role: string) => expect((await page.request.post(`${app.origin}/api/auth/sign-in/email`, { maxRetries: 1, headers: { origin: app.origin },
-    data: { email: `${role}@demo.clinmesh.local`, password: app.password } })).status()).toBe(200)
-  const post = (path: string, input: unknown, expectedVersions?: object) => page.request.post(app.origin + path, {
-    headers: { origin: app.origin, 'idempotency-key': randomUUID() }, data: { input, ...(expectedVersions ? { expectedVersions } : {}) },
-  })
+  let roleHeader: Record<string, string> = {}
+  const login = async (role: string) => {
+    expect((await page.request.post(`${app.origin}/api/auth/sign-in/email`, { maxRetries: 1, headers: { origin: app.origin },
+      data: { email: `${role}@demo.clinmesh.local`, password: app.password } })).status()).toBe(200)
+    roleHeader = await currentRoleHeader(page, app.origin)
+  }
+  const post = async (path: string, input: unknown, expectedVersions?: object) => {
+    const resolvedHeader = Object.keys(roleHeader).length > 0 ? roleHeader : await currentRoleHeader(page, app.origin)
+    return page.request.post(app.origin + path, {
+      headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...resolvedHeader },
+      data: { input, ...(expectedVersions ? { expectedVersions } : {}) },
+    })
+  }
   const get = (path: string) => page.request.get(app.origin + path, { maxRetries: 1 })
   return { login, post, get }
 }

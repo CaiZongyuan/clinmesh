@@ -75,6 +75,11 @@ import {
 } from '../domain/accounts.ts'
 import { assertSystemPrincipalOperationAllowed } from '../domain/system-principals.ts'
 import {
+  extractRequestPractitionerRoleId,
+  requiresPractitionerRoleHeader,
+} from '../domain/request-practitioner-role.ts'
+import { getBoundHttpRequestMeta } from './request-meta.ts'
+import {
   assertLaunchPatientEncounterConsistent,
   buildLaunchWorkbenchRedirectUrl,
   matchLaunchPractitionerRoles,
@@ -114,6 +119,7 @@ import type {
   LaunchContextExchangeResult,
   OutpatientLaunchDirectIntakePort,
   ProvisionDiagnosticSystemActorsInput,
+  ResolveSessionContextOptions,
   ResolveSystemActorInput,
   ResolvedSessionContext,
   SeedSyntheticAccountsInput,
@@ -666,10 +672,22 @@ export class IdentityService implements IdentityPort {
     return this.#agentGrant(row)
   }
 
-  async resolveActorContext(headers: Headers, operationId: string): Promise<ActorContext> {
+  async resolveActorContext(
+    headers: Headers,
+    operationId: string,
+    options?: Pick<ResolveSessionContextOptions, 'requirePractitionerRoleHeader'>,
+  ): Promise<ActorContext> {
     const token = parseBearerAgentToken(headers.get('authorization'))
     if (token === undefined) {
-      const session = await this.resolveSessionContext(headers)
+      const boundMeta = getBoundHttpRequestMeta(headers)
+      const catalogOp = this.#operationsById.get(operationId)
+      const requireHeader = options?.requirePractitionerRoleHeader
+        ?? (boundMeta !== undefined
+          ? requiresPractitionerRoleHeader(boundMeta.method, boundMeta.pathname)
+          : (catalogOp !== undefined && requiresPractitionerRoleHeader(catalogOp.http.method, catalogOp.http.path)))
+      const session = await this.resolveSessionContext(headers, {
+        requirePractitionerRoleHeader: requireHeader,
+      })
       this.#assertHumanOperationAllowed(session.actor, operationId, {
         auditDeniedRead: true,
         currentWorld: session.worldMode,
@@ -688,10 +706,15 @@ export class IdentityService implements IdentityPort {
   ): Promise<ActorContext> {
     const operation = matchHisOperation(method, pathname)
     if (parseBearerAgentToken(headers.get('authorization')) === undefined) {
+      const requireHeader = requiresPractitionerRoleHeader(method, pathname)
       if (operation === undefined) {
-        return (await this.resolveSessionContext(headers)).actor
+        return (await this.resolveSessionContext(headers, {
+          requirePractitionerRoleHeader: requireHeader,
+        })).actor
       }
-      return this.resolveActorContext(headers, operation.id)
+      return this.resolveActorContext(headers, operation.id, {
+        requirePractitionerRoleHeader: requireHeader,
+      })
     }
     if (operation === undefined) {
       throw new IdentityError('OPERATION_NOT_ALLOWED', 'The request is not an allowed Agent operation')
@@ -710,7 +733,10 @@ export class IdentityService implements IdentityPort {
       ? 'admin.authored-case-pack.prepare'
       : targetOperationId
     if (token === undefined) {
-      const session = await this.resolveSessionContext(headers)
+      const requireHeader = requiresPractitionerRoleHeader(method, pathname)
+      const session = await this.resolveSessionContext(headers, {
+        requirePractitionerRoleHeader: requireHeader,
+      })
       const requestOperation = matchHisOperation(method, pathname)
       if (requestOperation !== undefined) {
         this.#assertHumanOperationAllowed(session.actor, requestOperation.id, {
@@ -1002,6 +1028,9 @@ export class IdentityService implements IdentityPort {
     if (authSession === null) {
       throw new IdentityError('AUTHENTICATION_REQUIRED', 'A valid session is required')
     }
+    this.#resolveHumanSessionContextForAuthSession(authSession, headers, {
+      requirePractitionerRoleHeader: true,
+    })
     const candidates = this.#repository.listMembershipRolesForUser(authSession.user.id, practitionerRoleId)
     let matchedMembershipId: string | undefined
     for (const candidate of candidates) {
@@ -1026,14 +1055,42 @@ export class IdentityService implements IdentityPort {
       practitionerRoleId,
       new Date().toISOString(),
     )
-    return this.resolveSessionContext(headers)
+    return this.#resolveHumanSessionContextForAuthSession(authSession, headers, {
+      ignorePractitionerRoleHeader: true,
+      requirePractitionerRoleHeader: false,
+    })
   }
 
-  async resolveSessionContext(headers: Headers): Promise<ResolvedSessionContext> {
+  async resolveSessionContext(
+    headers: Headers,
+    options?: ResolveSessionContextOptions,
+  ): Promise<ResolvedSessionContext> {
     const authSession = await this.auth.api.getSession({ headers })
     if (authSession === null) {
       throw new IdentityError('AUTHENTICATION_REQUIRED', 'A valid session is required')
     }
+    return this.#resolveHumanSessionContextForAuthSession(authSession, headers, options)
+  }
+
+  #resolveHumanSessionContextForAuthSession(
+    authSession: NonNullable<Awaited<ReturnType<typeof this.auth.api.getSession>>>,
+    headers: Headers,
+    options?: ResolveSessionContextOptions,
+  ): ResolvedSessionContext {
+    const boundMeta = getBoundHttpRequestMeta(headers)
+    const requireHeader = options?.requirePractitionerRoleHeader
+      ?? (boundMeta !== undefined && requiresPractitionerRoleHeader(boundMeta.method, boundMeta.pathname))
+    const requestedRoleId = options?.ignorePractitionerRoleHeader === true
+      ? undefined
+      : extractRequestPractitionerRoleId(headers)
+
+    if (requestedRoleId === undefined && requireHeader) {
+      throw new IdentityError(
+        'PRACTITIONER_ROLE_REQUIRED',
+        'Write requests must include the X-ClinMesh-Practitioner-Role header',
+      )
+    }
+
     const rawRoles = this.#repository.listMembershipRolesForSession(authSession.user.id, authSession.session.id)
     const rowsByWorkspace = new Map<string, typeof rawRoles>()
     for (const row of rawRoles) {
@@ -1075,9 +1132,22 @@ export class IdentityService implements IdentityPort {
       }
     }
 
-    const selectedRole = roles.find(role => role.isSelected) ?? roles[0]
-    if (selectedRole === undefined) {
+    const defaultRole = roles.find(role => role.isSelected) ?? roles[0]
+    if (defaultRole === undefined) {
       throw new IdentityError('ROLE_NOT_ALLOWED', 'The account has no active Workspace role')
+    }
+
+    const workspaceRoles = roles.filter(role => role.workspaceId === defaultRole.workspaceId)
+    let selectedRole = defaultRole
+    if (requestedRoleId !== undefined) {
+      const matchedRequestedRole = workspaceRoles.find(role => role.practitionerRoleId === requestedRoleId)
+      if (matchedRequestedRole === undefined) {
+        throw new IdentityError(
+          'ROLE_NOT_ALLOWED',
+          'The requested Practitioner Role is not granted or active for this account',
+        )
+      }
+      selectedRole = matchedRequestedRole
     }
 
     return {
@@ -1093,8 +1163,7 @@ export class IdentityService implements IdentityPort {
         scenarioRunId: selectedRole.scenarioRunId,
         workspaceId: selectedRole.workspaceId,
       },
-      availableRoles: roles
-        .filter(role => role.workspaceId === selectedRole.workspaceId)
+      availableRoles: workspaceRoles
         .toSorted((left, right) => left.practitionerRoleId.localeCompare(right.practitionerRoleId))
         .map(role => ({
           code: role.roleCode,
@@ -2390,7 +2459,9 @@ export class IdentityService implements IdentityPort {
     trustedMutation = true,
   ): Promise<ResolvedSessionContext> {
     if (trustedMutation) this.assertTrustedMutation(headers)
-    const session = await this.resolveSessionContext(headers)
+    const session = await this.resolveSessionContext(headers, {
+      requirePractitionerRoleHeader: trustedMutation,
+    })
     if (session.actor.roleCode !== 'administrator') {
       throw new IdentityError('ROLE_NOT_ALLOWED', 'The selected Practitioner Role must be administrator')
     }

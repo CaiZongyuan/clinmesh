@@ -2,6 +2,7 @@ import type { PatientPersonaContent, ScenarioProviderCapabilities } from '@clinm
 import { randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { registrationCatalogSchema } from '@clinmesh/contracts/his'
+import { practitionerRoleHeader, rememberCookiePractitionerRole } from './request-role.ts'
 import type { createClinMeshRuntime } from '../../src/runtime.ts'
 import { sourceArtifactHash } from '../../src/modules/case-simulation/index.ts'
 import type { ScenarioGenerationProvider, SourcePatientCorpus } from '../../src/modules/case-simulation/index.ts'
@@ -126,7 +127,9 @@ export async function signIn(runtime: Awaited<ReturnType<typeof createClinMeshRu
     method: 'POST',
   })
   assert.equal(response.status, 200)
-  return response.headers.get('set-cookie')?.split(';', 1)[0] ?? ''
+  const cookie = response.headers.get('set-cookie')?.split(';', 1)[0] ?? ''
+  await rememberCookiePractitionerRole(runtime, cookie)
+  return cookie
 }
 
 export async function startConsultationCase(runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>, password = 'Synthetic-Demo-Password-2026!', origin = 'http://localhost', presentation?: { chiefComplaint: string; temperatureC: number }) {
@@ -182,7 +185,7 @@ export async function startConsultationCase(runtime: Awaited<ReturnType<typeof c
         visitDate: catalog.virtualDate,
         visitTypeId: catalog.visitTypes[0]!.id,
       }),
-      headers: { 'content-type': 'application/json', cookie: registrar, 'idempotency-key': randomUUID(), origin },
+      headers: { 'content-type': 'application/json', cookie: registrar, 'idempotency-key': randomUUID(), origin, ...practitionerRoleHeader(registrar) },
       method: 'POST',
     },
   )
@@ -208,7 +211,7 @@ export async function startConsultationCase(runtime: Awaited<ReturnType<typeof c
         temperatureC: presentation?.temperatureC ?? 36.5,
       },
     }),
-    headers: { 'content-type': 'application/json', cookie: triageCookie, 'idempotency-key': randomUUID(), origin },
+    headers: { 'content-type': 'application/json', cookie: triageCookie, 'idempotency-key': randomUUID(), origin, ...practitionerRoleHeader(triageCookie) },
     method: 'POST',
   })
   assert.equal(triaged.status, 200)

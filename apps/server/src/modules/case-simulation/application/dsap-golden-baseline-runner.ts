@@ -6,6 +6,7 @@ import { clinicalQualityCheckSchema, type ClinicalQualityCheck } from '@clinmesh
 import { clinicalScoreBundleSchema, type ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import { guidelineTopicBundleSchema, type GuidelineTopicBundle } from '@clinmesh/contracts/guideline-topics'
 import {
+  PRACTITIONER_ROLE_HEADER,
   billingCaseSchema,
   clinicalDocumentDraftResponseSchema,
   clinicalDocumentSignPreviewResponseSchema,
@@ -27,6 +28,7 @@ import {
   registrationResponseSchema,
   scenarioCommandResponseSchema,
   scenarioStateSchema,
+  sessionContextSchema,
   startVisitResponseSchema,
   triageResponseSchema,
   caseLaboratoryCatalogSearchSchema,
@@ -490,6 +492,8 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
     })
     const activeRuntime = runtime
 
+    const roleByCookie = new Map<string, string>()
+
     const signIn = async (email: string): Promise<string> => {
       const response = await activeRuntime.app.request('/api/auth/sign-in/email', {
         body: JSON.stringify({ email, password: demoPassword }),
@@ -497,7 +501,17 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
         method: 'POST',
       })
       if (response.status !== 200) throw new Error(`Failed login for ${email}: ${response.status}`)
-      return response.headers.get('set-cookie')!.split(';', 1)[0]!
+      const cookie = response.headers.get('set-cookie')!.split(';', 1)[0]!
+      const contextResponse = await activeRuntime.app.request('/api/auth/context', {
+        headers: { cookie },
+      })
+      if (contextResponse.status === 200) {
+        const session = sessionContextSchema.parse(await contextResponse.json())
+        if (session.actor.practitionerRoleId !== undefined) {
+          roleByCookie.set(cookie, session.actor.practitionerRoleId)
+        }
+      }
+      return cookie
     }
 
     const requestJson = async (
@@ -506,10 +520,12 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
       method: 'GET' | 'POST' | 'PUT' = 'GET',
       body?: unknown,
     ) => {
+      const practitionerRoleId = roleByCookie.get(cookie)
       const response = await activeRuntime.app.request(path, {
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         headers: {
           cookie,
+          ...(practitionerRoleId === undefined ? {} : { [PRACTITIONER_ROLE_HEADER]: practitionerRoleId }),
           ...(method === 'GET' ? {} : {
             'content-type': 'application/json',
             'idempotency-key': randomUUID(),

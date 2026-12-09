@@ -41,6 +41,7 @@ import { DEFAULT_ENABLED_MODULE_IDS } from '../src/modules/data-governance/index
 import { initializeLiveWorld } from '../src/live-init.ts'
 import { createClinMeshRuntime, createClinMeshServerRuntime } from '../src/runtime.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
+import { withTestPractitionerRoleClient } from './fixtures/request-role.ts'
 
 const TEST_PASSWORD = 'synthetic-w1-4-password'
 const tempDirs: string[] = []
@@ -764,7 +765,7 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
       'utf8',
     )
 
-    const runtime = await createClinMeshRuntime({
+    const runtime = withTestPractitionerRoleClient(await createClinMeshRuntime({
       authBaseUrl: 'http://localhost',
       authSecret: 'test-auth-secret-32-bytes-minimum-w14',
       cursorSecret: 'test-cursor-secret-32-bytes-minimum-w14',
@@ -781,7 +782,7 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
       passwordHasher: FAST_TEST_PASSWORD_HASHER,
       skipStartupExamVerification: true,
       trustedOrigins: ['http://localhost'],
-    })
+    }))
 
     try {
       // 1. Persisted assembly file on disk has been upgraded to v2 on boot.
@@ -1463,7 +1464,7 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
     })
     writeFileSync(assemblyPath, `${JSON.stringify(seededV2, null, 2)}\n`, 'utf8')
 
-    const runtime = await createClinMeshServerRuntime({
+    const runtime = withTestPractitionerRoleClient(await createClinMeshServerRuntime({
       authBaseUrl: 'http://localhost',
       authSecret: 'test-auth-secret-32-bytes-minimum-w14',
       cursorSecret: 'test-cursor-secret-32-bytes-minimum-w14',
@@ -1480,7 +1481,7 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
       passwordHasher: FAST_TEST_PASSWORD_HASHER,
       skipStartupExamVerification: true,
       trustedOrigins: ['http://localhost'],
-    })
+    }))
 
     try {
       const adminCookie = await signIn(runtime.app, 'admin@demo.clinmesh.local')

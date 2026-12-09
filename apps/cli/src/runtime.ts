@@ -97,6 +97,41 @@ export function createRuntimeDependencies(options: RuntimeOptions = {}): CliDepe
   const defaultProfile = !agentContext && env.CLINMESH_PROFILE !== undefined && env.CLINMESH_PROFILE.trim().length > 0
     ? env.CLINMESH_PROFILE.trim()
     : undefined
+  const humanPractitionerRoleByProfile = new Map<string, string>()
+
+  const readHumanContext = async (profileName: string, operationId: string) => {
+    const profile = await profiles.load(profileName)
+    if (profile === undefined) {
+      throw runtimeError(
+        operationId,
+        'profile_not_found',
+        'config',
+        `Human profile not found: ${profileName}`,
+      )
+    }
+    let response: Response
+    try {
+      response = await fetch(new URL('/api/auth/context', profile.serverUrl), {
+        headers: {
+          accept: 'application/json',
+          cookie: profile.cookie,
+        },
+        method: 'GET',
+      })
+    } catch (cause) {
+      throw transportError(operationId, false, undefined, cause)
+    }
+    const session = await parseHttpResponse(
+      response,
+      sessionContextResponseSchema,
+      operationId,
+      false,
+    )
+    if (session.actor.practitionerRoleId !== undefined && session.actor.practitionerRoleId.length > 0) {
+      humanPractitionerRoleByProfile.set(profileName, session.actor.practitionerRoleId)
+    }
+    return session
+  }
 
   return {
     authMode: agentContext ? 'agent' : 'human',
@@ -180,33 +215,7 @@ export function createRuntimeDependencies(options: RuntimeOptions = {}): CliDepe
         )
       }
       const profileName = readOptions?.profile ?? env.CLINMESH_PROFILE ?? 'default'
-      const profile = await profiles.load(profileName)
-      if (profile === undefined) {
-        throw runtimeError(
-          operationId,
-          'profile_not_found',
-          'config',
-          `Human profile not found: ${profileName}`,
-        )
-      }
-      let response: Response
-      try {
-        response = await fetch(new URL('/api/auth/context', profile.serverUrl), {
-          headers: {
-            accept: 'application/json',
-            cookie: profile.cookie,
-          },
-          method: 'GET',
-        })
-      } catch (cause) {
-        throw transportError(operationId, false, undefined, cause)
-      }
-      return parseHttpResponse(
-        response,
-        sessionContextResponseSchema,
-        operationId,
-        false,
-      )
+      return readHumanContext(profileName, operationId)
     },
     async execute(operationId, input, execution) {
       if (agentContext) {
@@ -236,9 +245,18 @@ export function createRuntimeDependencies(options: RuntimeOptions = {}): CliDepe
           `Human profile not found: ${profileName}`,
         )
       }
+      let practitionerRoleId = humanPractitionerRoleByProfile.get(profileName)
+      if (practitionerRoleId === undefined) {
+        const session = await readHumanContext(profileName, 'auth.context.read')
+        practitionerRoleId = session.actor.practitionerRoleId
+      }
       return createHttpExecutor({
         baseUrl: profile.serverUrl,
-        credential: { cookie: profile.cookie, kind: 'human' },
+        credential: {
+          cookie: profile.cookie,
+          kind: 'human',
+          ...(practitionerRoleId === undefined ? {} : { practitionerRoleId }),
+        },
         fetch,
       })(operationId, input, execution)
     },

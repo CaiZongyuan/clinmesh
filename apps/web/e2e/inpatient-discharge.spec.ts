@@ -3,6 +3,7 @@ import { openInpatientDisclosure, selectWorkspaceMode, selectInpatientStage } fr
 import { randomUUID } from 'node:crypto'
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { createPatientResponseSchema, sessionContextSchema } from '@clinmesh/contracts/his'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientSettlementResponseSchema, inpatientSettlementPreviewSchema, inpatientPaymentsSchema, inpatientPaymentResponseSchema } from '@clinmesh/contracts/inpatient-discharge'
@@ -19,11 +20,13 @@ async function setup(page: Page, app: { origin: string; password: string }, with
     await expect(page.getByRole('button', { name: '用户菜单' })).toBeVisible()
     if (name === 'cashier') await selectWorkspaceMode(page, '住院')
   }
-  const request = (path: string, input: unknown) => page.request.post(`${app.origin}${path}`, { headers: { origin: app.origin, 'idempotency-key': randomUUID() }, data: { input } })
+  const request = async (path: string, input: unknown) => page.request.post(`${app.origin}${path}`, {
+    headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, app.origin)) }, data: { input },
+  })
   await page.goto(`${app.origin}/registration`)
   await login('registrar')
   const patient = createPatientResponseSchema.parse(await (await page.request.post(`${app.origin}/api/his/v1/patients`, {
-    headers: { origin: app.origin, 'idempotency-key': randomUUID() }, data: { expectedVersions: {}, input: { name: '合成出院患者', gender: 'female', birthDate: '1980-01-01', identifier: `SYN-${randomUUID()}` } },
+    headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, app.origin)) }, data: { expectedVersions: {}, input: { name: '合成出院患者', gender: 'female', birthDate: '1980-01-01', identifier: `SYN-${randomUUID()}` } },
   })).json()).data.patient
   const session = sessionContextSchema.parse(await (await page.request.get(`${app.origin}/api/auth/context`)).json())
   const admission = inpatientCommandResponseSchema.parse(await (await request('/api/his/v1/inpatient/admissions', { expectedEpoch: session.actor.epoch,

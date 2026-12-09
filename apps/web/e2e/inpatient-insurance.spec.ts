@@ -5,6 +5,7 @@ import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientDischargeResponseSchema, inpatientSettlementPreviewSchema, inpatientPaymentsSchema } from '@clinmesh/contracts/inpatient-discharge'
 import { insuranceStateSchema } from '@clinmesh/contracts/insurance'
 import { expect, test } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 
 for (const scenario of [
   { plan: 'employee-v1', option: '合成职工 v1', depositFen: 1000, fundFen: 4000, accountFen: 2000, patientFen: 4000, balance: '40.00', extraRefund: '10' },
@@ -16,8 +17,8 @@ for (const scenario of [
       expect((await page.request.post(`${origin}/api/auth/sign-in/email`, { headers: { origin },
         data: { email: `${role}@demo.clinmesh.local`, password } })).status()).toBe(200)
     }
-    const command = (path: string, input: unknown, expectedVersions?: Record<string, string>) => page.request.post(origin + path, {
-      headers: { origin, 'idempotency-key': randomUUID() }, data: { input, ...(expectedVersions === undefined ? {} : { expectedVersions }) },
+    const command = async (path: string, input: unknown, expectedVersions?: Record<string, string>) => page.request.post(origin + path, {
+      headers: { origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, origin)) }, data: { input, ...(expectedVersions === undefined ? {} : { expectedVersions }) },
     })
     await signIn('registrar')
     const patient = createPatientResponseSchema.parse(await (await command('/api/his/v1/patients', {

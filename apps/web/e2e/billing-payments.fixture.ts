@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { expect, type Page } from '@playwright/test'
 import {
+  PRACTITIONER_ROLE_HEADER,
   billingCaseSchema, firstVisitDraftResponseSchema, laboratoryOrderResponseSchema,
-  paymentResponseSchema, startVisitResponseSchema,
+  paymentResponseSchema, sessionContextSchema, startVisitResponseSchema,
 } from '@clinmesh/contracts/his'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
@@ -24,9 +25,20 @@ export async function startBillingBrowserServer(webRoot: string) {
     expect(login.status).toBe(200)
     const cookie = login.headers.get('set-cookie')?.split(';', 1)[0]
     if (cookie === undefined) throw new Error('Missing synthetic doctor session')
+    const contextResponse = await fetch(`${server.origin}/api/auth/context`, { headers: { cookie } })
+    expect(contextResponse.status).toBe(200)
+    const doctorRoleId = sessionContextSchema.parse(await contextResponse.json()).actor.practitionerRoleId
+    if (doctorRoleId === undefined) throw new Error('Missing synthetic doctor practitionerRoleId')
     const write = async (path: string, method: 'POST' | 'PUT', expectedVersions: Record<string, string>, input: object) => {
       const response = await fetch(`${server.origin}${path}`, {
-        method, headers: { 'content-type': 'application/json', cookie, origin: server.origin, 'idempotency-key': randomUUID() },
+        method,
+        headers: {
+          'content-type': 'application/json',
+          cookie,
+          origin: server.origin,
+          'idempotency-key': randomUUID(),
+          [PRACTITIONER_ROLE_HEADER]: doctorRoleId,
+        },
         body: JSON.stringify({ expectedVersions, input }),
       })
       expect(response.status).toBe(200)

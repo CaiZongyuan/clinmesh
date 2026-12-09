@@ -1,5 +1,6 @@
 import { useSyntheticLaboratoryCatalog } from './consultation.ts'
 import { satisfyOutpatientOrderPrerequisites, signInitialOutpatientDocument } from './outpatient-order-gate.ts'
+import { practitionerRoleHeader, rememberCookiePractitionerRole } from './request-role.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -95,15 +96,18 @@ export async function signIn(runtime: TestRuntime, email: string, password: stri
     method: 'POST',
   })
   if (!response.ok) throw new Error(`Test sign-in failed for ${email}`)
-  return response.headers.get('set-cookie')?.split(';', 1)[0] ?? ''
+  const cookie = response.headers.get('set-cookie')?.split(';', 1)[0] ?? ''
+  await rememberCookiePractitionerRole(runtime, cookie)
+  return cookie
 }
 
-export function commandHeaders(cookie: string, idempotencyKey = randomUUID()) {
+export function commandHeaders(cookie: string, idempotencyKey = randomUUID(), practitionerRoleId?: string) {
   return {
     'content-type': 'application/json',
     cookie,
     'idempotency-key': idempotencyKey,
     origin: 'http://localhost',
+    ...practitionerRoleHeader(cookie, practitionerRoleId),
   }
 }
 

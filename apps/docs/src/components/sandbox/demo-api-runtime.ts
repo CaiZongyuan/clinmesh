@@ -27,15 +27,16 @@ import {
   type ArtifactVersionDetail,
 } from '@clinmesh/contracts/artifacts'
 import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
-import type {
-  ClinicalCatalog,
-  DoctorCaseDetail,
-  DoctorCompletedCaseList,
-  EncounterCompletionPreview,
-  ScenarioState,
-  SessionContext,
-  doctorQueueSchema,
-  patientSearchSchema,
+import {
+  PRACTITIONER_ROLE_HEADER,
+  type ClinicalCatalog,
+  type DoctorCaseDetail,
+  type DoctorCompletedCaseList,
+  type EncounterCompletionPreview,
+  type ScenarioState,
+  type SessionContext,
+  type doctorQueueSchema,
+  type patientSearchSchema,
 } from '@clinmesh/contracts/his'
 import type { z } from 'zod'
 
@@ -1540,10 +1541,30 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
 
     const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
     const body = parseJsonBody(init)
+    const requestHeaders = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+    const requestedHeaderRoleId = requestHeaders.get(PRACTITIONER_ROLE_HEADER)?.trim() || undefined
+    let requestSession: SessionContext = state.session
+    if (requestedHeaderRoleId !== undefined) {
+      const matchedRole = state.session.availableRoles.find(role => role.id === requestedHeaderRoleId)
+      if (matchedRole === undefined) {
+        return errorResponse(403, 'ROLE_NOT_ALLOWED', 'The requested Practitioner Role is not granted or active for this account')
+      }
+      requestSession = {
+        ...state.session,
+        actor: {
+          ...state.session.actor,
+          locationId: matchedRole.locationId,
+          organizationId: matchedRole.organizationId,
+          practitionerId: matchedRole.practitionerId,
+          practitionerRoleId: matchedRole.id,
+          roleCode: matchedRole.code,
+        },
+      }
+    }
 
     // ── Auth & Roles ──
     if (pathname === '/api/auth/context' && method === 'GET') {
-      return jsonResponse(state.session)
+      return jsonResponse(requestSession)
     }
     if (pathname === '/api/auth/role' && method === 'POST') {
       const requestedRoleId = typeof body.practitionerRoleId === 'string' ? body.practitionerRoleId : ''
@@ -1572,7 +1593,7 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
 
     // ── Capabilities, Execution Policy, Providers & Voice ──
     if (pathname === '/api/agents/capabilities' && method === 'GET') {
-      return jsonResponse(buildRoleAgentCapabilitiesManifest(state.session.actor.roleCode, {
+      return jsonResponse(buildRoleAgentCapabilitiesManifest(requestSession.actor.roleCode, {
         codeExecutionEnabled: state.executionPolicy.codeExecutionEnabled,
       }))
     }
@@ -1580,7 +1601,7 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
       return jsonResponse({ policy: state.executionPolicy })
     }
     if (pathname === '/api/agents/execution-policy' && method === 'PATCH') {
-      if (state.session.actor.roleCode !== 'administrator') {
+      if (requestSession.actor.roleCode !== 'administrator') {
         return errorResponse(403, 'AGENT_SESSION_FORBIDDEN', '仅管理员可修改工作区代码执行策略。')
       }
       const parsed = updateAgentExecutionPolicyRequestSchema.safeParse(body)
@@ -1750,7 +1771,7 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
         scope: {
           workspaceId: SANDBOX_WORKSPACE_ID,
           epoch: SANDBOX_EPOCH,
-          roleCode: state.session.actor.roleCode,
+          roleCode: requestSession.actor.roleCode,
           encounterId: typeof body.encounterId === 'string' ? body.encounterId : 'enc-landing-001',
           caseId: typeof body.caseId === 'string' ? body.caseId : 'case-landing-001',
           patientId: typeof body.patientId === 'string' ? body.patientId : 'pat-landing-001',

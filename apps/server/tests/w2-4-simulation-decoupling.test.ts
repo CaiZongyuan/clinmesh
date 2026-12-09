@@ -48,10 +48,8 @@ import {
 import { provisionWorkspaceSystemActors } from '../src/modules/identity/index.ts'
 import type { IdentityPort } from '../src/modules/identity/ports.ts'
 import { PHARMACY_OUTBOX_HANDLER_KINDS } from '../src/modules/pharmacy/index.ts'
-import {
-  createClinMeshRuntime,
-  type ClinMeshSliceRuntime,
-} from '../src/runtime.ts'
+import type { ClinMeshSliceRuntime } from '../src/runtime.ts'
+import { createClinMeshRuntimeWithTestRoleClient as createClinMeshRuntime } from './fixtures/request-role.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
 
@@ -246,7 +244,7 @@ describe('Preview W2-4: simulation decoupling, background processors, business c
     seedDeterministicState(legacyDb)
 
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [targetMigration, '0138_fhir-resource-source-module.sql', '0139_hospital-concept-mapping.sql', '0140_outpatient-intake-and-payment-policies.sql', '0141_inbound-reliability-and-system-background.sql', '0142_external-report-receipt-and-finding-link.sql', '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql'],
+      applied: [targetMigration, '0138_fhir-resource-source-module.sql', '0139_hospital-concept-mapping.sql', '0140_outpatient-intake-and-payment-policies.sql', '0141_inbound-reliability-and-system-background.sql', '0142_external-report-receipt-and-finding-link.sql', '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDb.diagnostics().foreignKeys).toBe(true)

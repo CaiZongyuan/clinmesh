@@ -9,9 +9,10 @@ import { sessionContextSchema } from '@clinmesh/contracts/his'
 import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
 import { expect, loginPciBrowser, type PciBrowserApp } from './inpatient-pci.fixture.ts'
 import { selectInpatientStage } from './inpatient-ui.ts'
+import { currentRoleHeader } from './request-role.ts'
 
-function post(page: Page, app: PciBrowserApp, path: string, input: unknown) {
-  return page.request.post(app.origin + path, { headers: { origin: app.origin, 'idempotency-key': randomUUID() }, data: { input } })
+async function post(page: Page, app: PciBrowserApp, path: string, input: unknown) {
+  return page.request.post(app.origin + path, { headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, app.origin)) }, data: { input } })
 }
 async function clinical(page: Page, app: PciBrowserApp, path: string) {
   const response = await page.request.get(app.origin + path + '/clinical')

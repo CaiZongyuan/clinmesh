@@ -14,6 +14,7 @@ import {
 import {
   apiErrorSchema,
   createPatientResponseSchema,
+  PRACTITIONER_ROLE_HEADER,
   registrationCatalogSchema,
   registrationResponseSchema,
   sessionContextSchema,
@@ -100,6 +101,7 @@ describe('Agent Capability Grant HTTP authentication', () => {
       cookie,
       'idempotency-key': 'agent-unknown-operation-1',
       origin: 'http://localhost',
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
     }
     const client = agentClientSchema.parse(await (await runtime.app.request('/api/agent/v1/clients', {
       body: JSON.stringify({ name: 'Unknown operation test agent' }),
@@ -135,6 +137,7 @@ describe('Agent Capability Grant HTTP authentication', () => {
         'content-type': 'application/json',
         cookie,
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-outpatient-doctor',
       },
       method: 'POST',
     })
@@ -147,6 +150,7 @@ describe('Agent Capability Grant HTTP authentication', () => {
         cookie,
         'idempotency-key': 'agent-control-wrong-role-1',
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-outpatient-doctor',
       },
       method: 'POST',
     })
@@ -168,6 +172,7 @@ describe('Agent Capability Grant HTTP authentication', () => {
       'content-type': 'application/json',
       cookie,
       origin: 'http://localhost',
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
     }
     const clientResponse = await runtime.app.request('/api/agent/v1/clients', {
       body: JSON.stringify({ name: 'Synthetic FHIR metadata agent' }),
@@ -218,6 +223,7 @@ describe('Agent Capability Grant HTTP authentication', () => {
       cookie,
       'idempotency-key': 'agent-inspect-control-1',
       origin: 'http://localhost',
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
     }
     const clientResponse = await runtime.app.request('/api/agent/v1/clients', {
       body: JSON.stringify({ name: 'Inspectable synthetic agent' }),
@@ -313,6 +319,7 @@ describe('Agent Capability Grant HTTP authentication', () => {
       cookie,
       'idempotency-key': 'agent-allowlist-control-1',
       origin: 'http://localhost',
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
     }
 
     const clientResponse = await runtime.app.request('/api/agent/v1/clients', {
@@ -481,6 +488,7 @@ describe('Agent Capability Grant HTTP authentication', () => {
       cookie,
       'idempotency-key': 'agent-expiry-control-1',
       origin: 'http://localhost',
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
     }
     const clientResponse = await runtime.app.request('/api/agent/v1/clients', {
       body: JSON.stringify({ name: 'Expiring synthetic agent' }),
@@ -522,6 +530,7 @@ describe('Agent Capability Grant HTTP authentication', () => {
       cookie,
       'idempotency-key': 'agent-epoch-control-1',
       origin: 'http://localhost',
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
     }
     const clientResponse = await runtime.app.request('/api/agent/v1/clients', {
       body: JSON.stringify({ name: 'Epoch-bound synthetic agent' }),
@@ -590,6 +599,7 @@ describe('Agent Capability Grant HTTP authentication', () => {
       cookie,
       'idempotency-key': 'agent-version-client-1',
       origin: 'http://localhost',
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
     }
     const clientResponse = await runtime.app.request('/api/agent/v1/clients', {
       body: JSON.stringify({ name: 'Version-bound synthetic agent' }),
@@ -637,6 +647,7 @@ describe('Agent Capability Grant HTTP authentication', () => {
       'content-type': 'application/json',
       cookie,
       origin: 'http://localhost',
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
     }
     const client = agentClientSchema.parse(await (await runtime.app.request('/api/agent/v1/clients', {
       body: JSON.stringify({ name: 'Authored pack admin agent' }),
@@ -719,6 +730,7 @@ describe('Agent Capability Grant HTTP authentication', () => {
       'content-type': 'application/json',
       cookie: adminCookie,
       origin: 'http://localhost',
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
     }
     const client = agentClientSchema.parse(await (await runtime.app.request('/api/agent/v1/clients', {
       body: JSON.stringify({ name: 'Evaluation tracking synthetic agent' }),
@@ -775,6 +787,7 @@ describe('Agent Capability Grant HTTP authentication', () => {
       'content-type': 'application/json',
       cookie: registrarCookie,
       origin: 'http://localhost',
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-registrar',
     }
     const createdPatient = createPatientResponseSchema.parse(await (await runtime.app.request('/api/his/v1/patients', {
       body: JSON.stringify({
@@ -929,6 +942,7 @@ describe('Agent Capability Grant HTTP authentication', () => {
       'content-type': 'application/json',
       cookie,
       origin: 'http://localhost',
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
     }
     const client = agentClientSchema.parse(await (await runtime.app.request('/api/agent/v1/clients', {
       body: JSON.stringify({ name: 'Live world policy agent' }),
@@ -989,6 +1003,7 @@ describe('Agent Capability Grant HTTP authentication', () => {
       'content-type': 'application/json',
       cookie,
       origin: 'http://localhost',
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
     }
     const client = agentClientSchema.parse(await (await runtime.app.request('/api/agent/v1/clients', {
       body: JSON.stringify({ name: 'Decoupled context synthetic agent' }),
@@ -1048,6 +1063,7 @@ describe('Agent Capability Grant HTTP authentication', () => {
       'content-type': 'application/json',
       cookie: adminCookie,
       origin: 'http://localhost',
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
     }
     const client = agentClientSchema.parse(await (await sandboxRuntime.app.request('/api/agent/v1/clients', {
       body: JSON.stringify({ name: 'Gateway 4-step policy agent' }),
@@ -1354,6 +1370,7 @@ describe('Agent Capability Grant HTTP authentication', () => {
       'content-type': 'application/json',
       cookie: liveAdminCookie,
       origin: 'http://localhost',
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
     }
 
     // Step 1 (world) in live rejects sandbox-only operations for ALL actors (human admin, human wrong-role, agent ungranted)
@@ -1549,6 +1566,7 @@ describe('Agent Capability Grant HTTP authentication', () => {
         cookie: liveRegistrarCookie,
         'idempotency-key': 'gw4-live-human-create-1',
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-registrar',
       },
       method: 'POST',
     })
@@ -1569,6 +1587,7 @@ describe('Agent Capability Grant HTTP authentication', () => {
       'content-type': 'application/json',
       cookie: adminCookie,
       origin: 'http://localhost',
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
     }
     const client = agentClientSchema.parse(await (await runtime.app.request('/api/agent/v1/clients', {
       body: JSON.stringify({ name: 'Real workspace world mode test agent' }),
@@ -1752,6 +1771,7 @@ describe('Agent Capability Grant HTTP authentication', () => {
         cookie: registrarCookie,
         'idempotency-key': 'db-world-live-human-create-1',
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-registrar',
       },
       method: 'POST',
     })

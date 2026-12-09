@@ -49,6 +49,10 @@ import { AppearanceProvider } from './appearance-context.tsx'
 import { loadDevComponentCatalog, SettingsWorkspace } from '../features/settings/index.ts'
 import { isAppSectionEnabled, useModuleAvailabilityStore } from './module-availability.ts'
 import {
+  clearPagePractitionerRole,
+  consumeLaunchPractitionerRole,
+} from './page-practitioner-role.ts'
+import {
   ClinicalResearchSpaceSlot,
   PluginRegistryProvider,
 } from './plugin-registry.tsx'
@@ -102,6 +106,9 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   }, [bootedModulesQuery.data, runtimeDisabled, session.data?.enabledModules])
   const roleChange = useMutation({
     mutationFn: selectRole,
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: sessionQueryKey, exact: true })
+    },
     onSuccess: async nextSession => {
       queryClient.removeQueries({
         predicate: query => query.queryKey[0] !== sessionQueryKey[0],
@@ -471,9 +478,13 @@ function WebApplication({
   history,
   runtime: runtimeOptions = {},
 }: WebAppProps = {}): React.JSX.Element {
-  const [router] = useState(() => createWebRouter(history))
+  const [router] = useState(() => {
+    consumeLaunchPractitionerRole(history)
+    return createWebRouter(history)
+  })
   const [queryClient] = useState(createWebQueryClient)
   useEffect(() => onAuthenticationFailure(error => {
+    clearPagePractitionerRole()
     const sessionQuery = queryClient.getQueryCache().find({ queryKey: sessionQueryKey, exact: true })
     if (!sessionQuery?.state.data) return
     void queryClient.cancelQueries({ queryKey: sessionQueryKey, exact: true })

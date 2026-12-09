@@ -1,3 +1,10 @@
+import { afterEach } from 'vitest'
+import { clearPagePractitionerRole } from './shell/page-practitioner-role.ts'
+
+afterEach(() => {
+  clearPagePractitionerRole()
+})
+
 if (typeof window !== 'undefined' && typeof HTMLElement !== 'undefined') {
   HTMLElement.prototype.showPopover = function () {}
   HTMLElement.prototype.hidePopover = function () {}

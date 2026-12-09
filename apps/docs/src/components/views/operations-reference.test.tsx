@@ -78,6 +78,7 @@ describe('extractOperationsProjection', () => {
     for (const op of projection.operations) {
       expect(op.cliPath.length).toBeGreaterThan(0)
       expect(op.cliCommand).toBe(`clinmesh ${op.cliPath.join(' ')}`)
+      expect(typeof op.previewable).toBe('boolean')
     }
 
     const paymentConfirm = projection.operations.find(op => op.id === 'payment.multi-charge.confirm')
@@ -85,12 +86,16 @@ describe('extractOperationsProjection', () => {
     expect(paymentConfirm?.risk).toBe('high-risk-write')
     expect(paymentConfirm?.idempotency).toBe('required')
     expect(paymentConfirm?.expectedVersions).toBe(true)
+    expect(paymentConfirm?.previewable).toBe(false)
     expect(paymentConfirm?.previewToken).toBe('required')
     expect(paymentConfirm?.agentTier).toBe('confirm')
     expect(paymentConfirm?.ontologyAction).not.toBeNull()
     expect(paymentConfirm?.route).not.toBeNull()
     expect(paymentConfirm?.catalogLine).not.toBeNull()
     expect(paymentConfirm?.skillLine).not.toBeNull()
+
+    const diagnosisConfirm = projection.operations.find(op => op.id === 'encounter.diagnosis.confirm')
+    expect(diagnosisConfirm?.previewable).toBe(true)
 
     const serialized = JSON.stringify(projection)
     for (const rule of FORBIDDEN_OUTPUT_PATTERNS) {

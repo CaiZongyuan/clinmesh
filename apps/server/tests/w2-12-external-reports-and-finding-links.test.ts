@@ -57,7 +57,10 @@ import {
   IdentityService,
   createIdentityModule,
 } from '../src/modules/identity/index.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import {
+  createClinMeshRuntimeWithTestRoleClient as createClinMeshRuntime,
+  withTestPractitionerRoleClient,
+} from './fixtures/request-role.ts'
 
 const DRIZZLE_DIR = fileURLToPath(new URL('../drizzle', import.meta.url))
 const ORIGIN = 'http://localhost'
@@ -324,6 +327,8 @@ async function bootMinimalRuntime(
     return id
   }
 
+  withTestPractitionerRoleClient({ app })
+
   return {
     advanceClock,
     app,
@@ -565,7 +570,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(applyMigrations(legacyDb, preDir).schemaVersion).toBe(preFiles.length)
     seedBaseAndW212Rows(legacyDb)
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [targetMigration, '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql'],
+      applied: [targetMigration, '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     seedAuthoritativeW212Tables(legacyDb)

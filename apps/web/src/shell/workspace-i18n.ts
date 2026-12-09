@@ -80,6 +80,7 @@ const zhCN = {
   role_pharmacist: '药师',
   role_registrar: '挂号员',
   role_triageNurse: '分诊护士',
+  role_followupNurse: '随访护士',
   roleGroupOutpatient: '门诊',
   roleGroupInpatient: '住院',
   roleGroupSystem: '系统',
@@ -1085,6 +1086,7 @@ const enUS = {
   role_pharmacist: 'Pharmacist',
   role_registrar: 'Registrar',
   role_triageNurse: 'Triage nurse',
+  role_followupNurse: 'Follow-up nurse',
   roleGroupOutpatient: 'Outpatient',
   roleGroupInpatient: 'Inpatient',
   roleGroupSystem: 'System',
@@ -2022,6 +2024,7 @@ export const ROLE_MESSAGE_KEYS: Record<RoleCode, WorkspaceMessageKey> = {
   pharmacist: 'role_pharmacist',
   registrar: 'role_registrar',
   'triage-nurse': 'role_triageNurse',
+  'followup-nurse': 'role_followupNurse',
 }
 
 export function getWorkspaceMessages(locale: WorkspaceLocale): WorkspaceMessages {

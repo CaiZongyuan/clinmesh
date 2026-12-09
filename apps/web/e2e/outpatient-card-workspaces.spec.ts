@@ -7,6 +7,7 @@ import {
 } from '@clinmesh/contracts/his'
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { startPharmacyCardServer } from './pharmacy-card.fixture.ts'
 
 async function signIn(page: Page, origin: string, role: string, password: string, path: string) {
@@ -19,7 +20,8 @@ async function signIn(page: Page, origin: string, role: string, password: string
 test('分诊体征在原位说明范围并阻止错误提交，完成后流程转到接诊', async ({ page, browserApp }) => {
   await signIn(page, browserApp.origin, 'registrar', browserApp.password, '/registration')
   await expect(page.getByRole('heading', { name: '门诊挂号', exact: true })).toBeVisible()
-  const headers = { origin: browserApp.origin, 'idempotency-key': crypto.randomUUID() }
+  const roleHeader = await currentRoleHeader(page, browserApp.origin)
+  const headers = { origin: browserApp.origin, 'idempotency-key': crypto.randomUUID(), ...roleHeader }
   const patientResponse = await page.request.post(`${browserApp.origin}/api/his/v1/patients`, {
     headers,
     data: { expectedVersions: {}, input: {
@@ -30,7 +32,7 @@ test('分诊体征在原位说明范围并阻止错误提交，完成后流程�
   const patient = createPatientResponseSchema.parse(await patientResponse.json()).data.patient
   const catalog = registrationCatalogSchema.parse(await (await page.request.get(`${browserApp.origin}/api/his/v1/catalogs/registration`)).json())
   const registration = await page.request.post(`${browserApp.origin}/api/his/v1/registrations/actions/register`, {
-    headers: { origin: browserApp.origin, 'idempotency-key': crypto.randomUUID() },
+    headers: { origin: browserApp.origin, 'idempotency-key': crypto.randomUUID(), ...roleHeader },
     data: { expectedVersions: { [`Patient/${patient.id}`]: patient.versionId }, input: {
       patientId: patient.id, departmentId: catalog.departments[0]!.id, locationId: catalog.locations[0]!.id,
       visitTypeId: catalog.visitTypes[0]!.id, visitDate: catalog.virtualDate,

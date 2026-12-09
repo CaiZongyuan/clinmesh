@@ -1,12 +1,15 @@
 import { z } from 'zod'
 import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
 import type { RepositoryContext } from '../infrastructure/sqlite/fhir-repository.ts'
+import { computeAuditEntryHash } from './command-executor.ts'
 
 export interface AuditEventView {
   actorId: string
   agentGrantId?: string
   auditId: string
   currentHash: string
+  delegatedSessionId?: string
+  delegatingActorId?: string
   operation: string
   outcome: string
   previousHash: string
@@ -14,17 +17,43 @@ export interface AuditEventView {
   sequence: number
 }
 
+export type AuditChainVerificationResult =
+  | { readonly count: number; readonly headHash: string; readonly ok: true }
+  | { readonly ok: false; readonly reason: string; readonly sequence?: number }
+
 const auditLogRowSchema = z.object({
   actor_id: z.string(),
   agent_grant_id: z.string().min(1).nullable(),
   audit_id: z.string(),
   current_hash: z.string(),
+  delegated_session_id: z.string().min(1).nullable(),
+  delegating_actor_id: z.string().min(1).nullable(),
   operation: z.string(),
   outcome: z.string(),
   previous_hash: z.string(),
   role_code: z.string(),
   sequence: z.number().int(),
 })
+
+const auditChainRowSchema = auditLogRowSchema.extend({
+  practitioner_id: z.string().nullable(),
+  practitioner_role_id: z.string().nullable(),
+  real_timestamp: z.string(),
+  request_hash: z.string(),
+})
+
+const auditHeadRowSchema = z.object({
+  hash: z.string(),
+  sequence: z.number().int().nonnegative(),
+})
+
+function isMissingDelegationColumnError(error: unknown): boolean {
+  return error instanceof Error
+    && (
+      error.message.includes('no such column: delegating_actor_id')
+      || error.message.includes('no such column: delegated_session_id')
+    )
+}
 
 export class AuditQuery {
   readonly #database: ClinMeshDatabase
@@ -34,23 +63,123 @@ export class AuditQuery {
   }
 
   list(context: RepositoryContext): AuditEventView[] {
-    const rows = z.array(auditLogRowSchema).parse(this.#database.driver.prepare(`
-      SELECT audit_id, sequence, previous_hash, current_hash, actor_id, agent_grant_id, role_code, operation, outcome
-      FROM audit_log
-      WHERE workspace_id = ? AND epoch = ?
-      ORDER BY sequence
-    `).all(context.workspaceId, context.epoch))
+    let rawRows: unknown
+    try {
+      rawRows = this.#database.driver.prepare(`
+        SELECT audit_id, sequence, previous_hash, current_hash, actor_id, agent_grant_id,
+          delegating_actor_id, delegated_session_id, role_code, operation, outcome
+        FROM audit_log
+        WHERE workspace_id = ? AND epoch = ?
+        ORDER BY sequence
+      `).all(context.workspaceId, context.epoch)
+    } catch (error) {
+      if (!isMissingDelegationColumnError(error)) throw error
+      rawRows = this.#database.driver.prepare(`
+        SELECT audit_id, sequence, previous_hash, current_hash, actor_id, agent_grant_id,
+          NULL AS delegating_actor_id, NULL AS delegated_session_id, role_code, operation, outcome
+        FROM audit_log
+        WHERE workspace_id = ? AND epoch = ?
+        ORDER BY sequence
+      `).all(context.workspaceId, context.epoch)
+    }
+    const rows = z.array(auditLogRowSchema).parse(rawRows)
     return rows.map(row => ({
       actorId: row.actor_id,
       ...(row.agent_grant_id === null ? {} : { agentGrantId: row.agent_grant_id }),
       auditId: row.audit_id,
       currentHash: row.current_hash,
+      ...(row.delegated_session_id === null ? {} : { delegatedSessionId: row.delegated_session_id }),
+      ...(row.delegating_actor_id === null ? {} : { delegatingActorId: row.delegating_actor_id }),
       operation: row.operation,
       outcome: row.outcome,
       previousHash: row.previous_hash,
       roleCode: row.role_code,
       sequence: row.sequence,
     }))
+  }
+
+  /**
+   * 校验指定 `(workspaceId, epoch)` 的全量审计哈希链（兼容无委托列的既有历史行与含委托列的新行）。
+   */
+  verifyChain(context: RepositoryContext): AuditChainVerificationResult {
+    const rawHead = this.#database.driver.prepare(`
+      SELECT sequence, hash FROM audit_head WHERE workspace_id = ? AND epoch = ?
+    `).get(context.workspaceId, context.epoch)
+    const head = auditHeadRowSchema.optional().parse(rawHead)
+    if (head === undefined) {
+      return { ok: false, reason: 'audit_head row is missing' }
+    }
+    let rawRows: unknown
+    try {
+      rawRows = this.#database.driver.prepare(`
+        SELECT audit_id, sequence, previous_hash, current_hash, real_timestamp,
+          actor_id, practitioner_id, practitioner_role_id, role_code, operation,
+          outcome, request_hash, agent_grant_id, delegating_actor_id, delegated_session_id
+        FROM audit_log
+        WHERE workspace_id = ? AND epoch = ?
+        ORDER BY sequence
+      `).all(context.workspaceId, context.epoch)
+    } catch (error) {
+      if (!isMissingDelegationColumnError(error)) throw error
+      rawRows = this.#database.driver.prepare(`
+        SELECT audit_id, sequence, previous_hash, current_hash, real_timestamp,
+          actor_id, practitioner_id, practitioner_role_id, role_code, operation,
+          outcome, request_hash, agent_grant_id,
+          NULL AS delegating_actor_id, NULL AS delegated_session_id
+        FROM audit_log
+        WHERE workspace_id = ? AND epoch = ?
+        ORDER BY sequence
+      `).all(context.workspaceId, context.epoch)
+    }
+    const rows = z.array(auditChainRowSchema).parse(rawRows)
+    let previousHash = '0'.repeat(64)
+    for (const [index, row] of rows.entries()) {
+      const expectedSequence = index + 1
+      if (row.sequence !== expectedSequence) {
+        return {
+          ok: false,
+          reason: `Expected sequence ${expectedSequence}, found ${row.sequence}`,
+          sequence: row.sequence,
+        }
+      }
+      if (row.previous_hash !== previousHash) {
+        return {
+          ok: false,
+          reason: `previous_hash mismatch at sequence ${row.sequence}`,
+          sequence: row.sequence,
+        }
+      }
+      const computedHash = computeAuditEntryHash({
+        actorId: row.actor_id,
+        agentGrantId: row.agent_grant_id,
+        auditId: row.audit_id,
+        delegatedSessionId: row.delegated_session_id,
+        delegatingActorId: row.delegating_actor_id,
+        operation: row.operation,
+        practitionerId: row.practitioner_id,
+        practitionerRoleId: row.practitioner_role_id,
+        previousHash,
+        requestHash: row.request_hash,
+        roleCode: row.role_code,
+        sequence: row.sequence,
+        timestamp: row.real_timestamp,
+      })
+      if (computedHash !== row.current_hash) {
+        return {
+          ok: false,
+          reason: `current_hash mismatch at sequence ${row.sequence}`,
+          sequence: row.sequence,
+        }
+      }
+      previousHash = computedHash
+    }
+    if (head.sequence !== rows.length || head.hash !== previousHash) {
+      return {
+        ok: false,
+        reason: `audit_head (${head.sequence}, ${head.hash}) does not match chain tail (${rows.length}, ${previousHash})`,
+      }
+    }
+    return { count: rows.length, headHash: previousHash, ok: true }
   }
 
   findLatestAuditIdByOperation(context: RepositoryContext, operation: string): string | undefined {

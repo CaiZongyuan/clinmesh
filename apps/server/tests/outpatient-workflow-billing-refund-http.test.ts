@@ -882,7 +882,15 @@ describe('outpatient workflow HTTP contract: billing and refunds', () => {
     const preview = paymentPreviewResponseSchema.parse(await response.json()).data
     expect(preview.expiresAt).toBe('2026-10-21T00:05:00.000Z')
     const path = `/api/his/v1/payments/${preview.previewId}/actions/confirm`
-    const actor = await runtime.identity.resolveRequestActor(new Headers({ cookie }), 'POST', path)
+    const cashierSession = await runtime.identity.resolveSessionContext(new Headers({ cookie }))
+    const actor = await runtime.identity.resolveRequestActor(
+      new Headers({
+        cookie,
+        'x-clinmesh-practitioner-role': cashierSession.actor.practitionerRoleId!,
+      }),
+      'POST',
+      path,
+    )
     expect(() => runtime.workflow.confirmPayment({
       commitToken: preview.commitToken, context: { ...actor, locationId: 'another-location' },
       expectedVersions, idempotencyKey: randomUUID(), previewId: preview.previewId,

@@ -9,6 +9,7 @@ import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { diseasePackSlugSchema } from '@clinmesh/contracts/disease-pack'
 import { dsapExamRunResponseSchema } from '@clinmesh/contracts/disease-pack-exam'
+import { PRACTITIONER_ROLE_HEADER } from '@clinmesh/contracts/his'
 import { DiseasePackRegistry, resolveServerPackageAsset } from './modules/clinical-evidence/index.ts'
 import { createClinMeshRuntime } from './runtime.ts'
 
@@ -100,7 +101,13 @@ async function runExamOverAllPacks() {
     const cookie = signIn.headers.get('set-cookie')!.split(';', 1)[0]!
     const response = await runtime.app.request('/api/his/v1/admin/disease-packs/exam/run', {
       body: JSON.stringify({}),
-      headers: { 'content-type': 'application/json', cookie, 'idempotency-key': randomUUID(), origin },
+      headers: {
+        'content-type': 'application/json',
+        cookie,
+        'idempotency-key': randomUUID(),
+        origin,
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
+      },
       method: 'POST',
     })
     if (response.status !== 200) throw new Error(`考卷运行失败：HTTP ${response.status} ${await response.text()}`)

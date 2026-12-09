@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { doctorCaseEvidenceSchema, doctorRecommendationKindSchema, doctorRecommendationSuggestionSchema, guidelineEvidenceSchema,
   type DoctorRecommendationKind, type GuidelineEvidence } from '@clinmesh/contracts/doctor-recommendations'
 import { sessionContextSchema } from '@clinmesh/contracts/his'
+import { practitionerRoleHeader } from './request-role.ts'
 import type { PatientPersonaContent } from '@clinmesh/contracts/scenario'
 import type { JsonChatCompletionsProvider } from '../../src/infrastructure/ai/openai-chat-completions.ts'
 import type { createClinMeshRuntime } from '../../src/runtime.ts'
@@ -144,7 +145,7 @@ export async function startCoronaryCase(runtime: Awaited<ReturnType<typeof creat
   const started = await startConsultationCase(runtime, password, origin)
   const context = sessionContextSchema.parse(await (await runtime.app.request('/api/auth/context', { headers: { cookie: started.adminCookie } })).json())
   const response = await runtime.app.request('/api/his/v1/inpatient/pci-data/prepare', { method: 'POST',
-    headers: { cookie: started.adminCookie, origin, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+    headers: { cookie: started.adminCookie, origin, 'content-type': 'application/json', 'idempotency-key': randomUUID(), ...practitionerRoleHeader(started.adminCookie, context.actor.practitionerRoleId) },
     body: JSON.stringify({ input: { expectedEpoch: context.actor.epoch } }),
   })
   assert.equal(response.status, 200, await response.clone().text())

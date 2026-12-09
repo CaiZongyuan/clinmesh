@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { PRACTITIONER_ROLE_HEADER, sessionContextSchema } from '@clinmesh/contracts/his'
 import { insurancePreviewResponseSchema } from '@clinmesh/contracts/insurance'
 import { inpatientFinancialSchema, inpatientFinancialResponseSchema } from '@clinmesh/contracts/inpatient-finance'
 import { inpatientPaymentPreviewResponseSchema } from '@clinmesh/contracts/inpatient-discharge'
@@ -11,8 +12,13 @@ test('医生真实入口在结清、医保重审及后续补收之间同步欠�
   const cashier = await playwright.request.newContext({ baseURL: app.origin, extraHTTPHeaders: { origin: app.origin } })
   try {
     expect((await cashier.post('/api/auth/sign-in/email', { data: { email: 'cashier@demo.clinmesh.local', password: app.password } })).status()).toBe(200)
+    const cashierSession = sessionContextSchema.parse(await (await cashier.get('/api/auth/context')).json())
+    const cashierRoleId = cashierSession.actor.practitionerRoleId!
     const command = async (url: string, input: unknown) => {
-      const response = await cashier.post(url, { headers: { 'idempotency-key': randomUUID() }, data: { input } })
+      const response = await cashier.post(url, {
+        headers: { 'idempotency-key': randomUUID(), [PRACTITIONER_ROLE_HEADER]: cashierRoleId },
+        data: { input },
+      })
       expect(response.status(), await response.text()).toBe(200)
       return response
     }

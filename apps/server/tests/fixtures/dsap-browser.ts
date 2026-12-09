@@ -24,6 +24,7 @@ import { runReferenceDatabaseCli } from '../../src/reference-database-cli.ts'
 import type { createClinMeshRuntime } from '../../src/runtime.ts'
 import { startBrowserServer } from '../browser-server.ts'
 import { signInitialOutpatientDocument } from './outpatient-order-gate.ts'
+import { practitionerRoleHeader, rememberCookiePractitionerRole } from './request-role.ts'
 import { insertSyntheticEcgReport } from './synthetic-ecg-report.ts'
 
 type Runtime = Awaited<ReturnType<typeof createClinMeshRuntime>>
@@ -199,6 +200,7 @@ export async function postJson(runtime: Runtime, path: string, cookie: string, b
       cookie,
       'idempotency-key': randomUUID(),
       origin,
+      ...practitionerRoleHeader(cookie),
     },
     method,
   })
@@ -483,13 +485,15 @@ async function login(app: DsapBrowserApp, role: string) {
     method: 'POST',
   })
   assert.equal(response.status, 200, await response.clone().text())
-  return response.headers.get('set-cookie')!.split(';', 1)[0]!
+  const cookie = response.headers.get('set-cookie')!.split(';', 1)[0]!
+  await rememberCookiePractitionerRole(app.runtime, cookie)
+  return cookie
 }
 
 async function api(app: DsapBrowserApp, path: string, cookie: string, body: unknown, method: 'POST' | 'PUT' = 'POST') {
   const response = await app.runtime.app.request(path, {
     body: JSON.stringify(body),
-    headers: { 'content-type': 'application/json', cookie, 'idempotency-key': randomUUID(), origin: app.origin },
+    headers: { 'content-type': 'application/json', cookie, 'idempotency-key': randomUUID(), origin: app.origin, ...practitionerRoleHeader(cookie) },
     method,
   })
   assert.equal(response.status, 200, `${path}: ${await response.clone().text()}`)

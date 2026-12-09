@@ -192,6 +192,11 @@ export function getWorkspaceErrorMessage(
   if (error.status === 403 || ['CSRF_FAILED', 'ROLE_NOT_ALLOWED'].includes(error.code)) {
     return messages.permissionDeniedDescription
   }
+  if (error.code === 'PRACTITIONER_ROLE_REQUIRED') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '当前请求缺少有效岗位上下文，请刷新页面或重新选择岗位后重试。'
+      : 'This request is missing an active Practitioner Role. Refresh the page or select a role and try again.'
+  }
   if (error.code === 'ACTIVATION_CODE_INVALID') return messages.activationCodeInvalidDescription
   if (error.code === 'ACTIVATION_CODE_EXPIRED') return messages.activationCodeExpiredDescription
   if (error.code === 'PASSWORD_TOO_SHORT') return messages.passwordTooShortDescription

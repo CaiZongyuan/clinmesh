@@ -170,10 +170,12 @@ export function StaffAccountsSettingsPage({
   const staffItems = staffQuery.data?.items ?? []
   const departmentsById = new Map(departments.map(dept => [dept.id, dept]))
 
-  const roleItems: WorkspaceSelectItem<RoleCode>[] = roleCodeSchema.options.map(code => ({
-    value: code,
-    label: messages[ROLE_MESSAGE_KEYS[code]],
-  }))
+  const roleItems: WorkspaceSelectItem<RoleCode>[] = roleCodeSchema.options
+    .filter(code => code !== 'followup-nurse')
+    .map(code => ({
+      value: code,
+      label: messages[ROLE_MESSAGE_KEYS[code]],
+    }))
 
   const departmentItems: WorkspaceSelectItem<string>[] = departments.map(dept => ({
     value: dept.id,

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fhirBundleSchema, fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import {
+  PRACTITIONER_ROLE_HEADER,
   apiErrorSchema,
   createPatientResponseSchema,
   patientSearchSchema,
@@ -180,12 +181,13 @@ describe('trusted session and Scenario HTTP contract', () => {
     const context = sessionContextSchema.parse(await (await get()).json())
     expect(context.availableRoles.map(role => role.id)).toEqual(['practitioner-role-ward-nurse'])
     const selected = await runtime.app.request('/api/auth/role', { method: 'POST', headers: { cookie,
-      origin: 'http://localhost', 'content-type': 'application/json' }, body: JSON.stringify({ practitionerRoleId: 'practitioner-role-ward-nurse-surgery' }) })
+      origin: 'http://localhost', 'content-type': 'application/json', [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-ward-nurse' }, body: JSON.stringify({ practitionerRoleId: 'practitioner-role-ward-nurse-surgery' }) })
     expect(selected.status).toBe(403)
     expect(apiErrorSchema.parse(await selected.json()).error.code).toBe('ROLE_NOT_ALLOWED')
     const admin = await signInSyntheticAccount(runtime, password, 'admin@demo.clinmesh.local')
     const post = (url: string, input: unknown) => runtime.app.request(url, { method: 'POST', headers: { cookie: admin,
-      origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() }, body: JSON.stringify(input) })
+      origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID(),
+      [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator' }, body: JSON.stringify(input) })
     const client = await post('/api/agent/v1/clients', { name: '合成已删除岗位边界' })
     const grant = await post('/api/agent/v1/grants', { agentClientId: (await client.json()).agentClientId,
       operationIds: ['inpatient.admission.list'], practitionerRoleId: 'practitioner-role-ward-nurse-surgery', ttlSeconds: 3600 })
@@ -422,6 +424,7 @@ describe('trusted session and Scenario HTTP contract', () => {
           'content-type': 'application/json',
           cookie,
           origin: 'http://localhost',
+          [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
         },
         method: 'POST',
       })
@@ -473,6 +476,7 @@ describe('trusted session and Scenario HTTP contract', () => {
         'content-type': 'application/json',
         cookie,
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-registrar',
       },
       method: 'POST',
     })
@@ -489,6 +493,7 @@ describe('trusted session and Scenario HTTP contract', () => {
         'content-type': 'application/json',
         cookie,
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-registrar',
       },
       method: 'POST',
     })
@@ -505,6 +510,7 @@ describe('trusted session and Scenario HTTP contract', () => {
         'content-type': 'application/json',
         cookie,
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
       },
       method: 'POST',
     })
@@ -525,6 +531,7 @@ describe('trusted session and Scenario HTTP contract', () => {
         cookie,
         'idempotency-key': randomUUID(),
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-registrar',
       },
       method: 'POST',
     })
@@ -569,15 +576,21 @@ describe('trusted session and Scenario HTTP contract', () => {
   it('rejects an idempotency replay after the administrator changes Acting Practitioner Context', async () => {
     const { password, runtime } = await createTestRuntime('clinmesh-acting-replay-http-')
     const cookie = await signInSyntheticAccount(runtime, password, 'admin@demo.clinmesh.local')
-    const selectRole = (practitionerRoleId: string) => runtime.app.request('/api/auth/role', {
-      body: JSON.stringify({ practitionerRoleId }),
-      headers: {
-        'content-type': 'application/json',
-        cookie,
-        origin: 'http://localhost',
-      },
-      method: 'POST',
-    })
+    let currentRoleId = 'practitioner-role-administrator'
+    const selectRole = async (practitionerRoleId: string) => {
+      const response = await runtime.app.request('/api/auth/role', {
+        body: JSON.stringify({ practitionerRoleId }),
+        headers: {
+          'content-type': 'application/json',
+          cookie,
+          origin: 'http://localhost',
+          [PRACTITIONER_ROLE_HEADER]: currentRoleId,
+        },
+        method: 'POST',
+      })
+      if (response.status === 200) currentRoleId = practitionerRoleId
+      return response
+    }
     const postCommand = (path: string, body: unknown, idempotencyKey = randomUUID()) => runtime.app.request(path, {
       body: JSON.stringify(body),
       headers: {
@@ -585,6 +598,7 @@ describe('trusted session and Scenario HTTP contract', () => {
         cookie,
         'idempotency-key': idempotencyKey,
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: currentRoleId,
       },
       method: 'POST',
     })
@@ -698,6 +712,7 @@ describe('trusted session and Scenario HTTP contract', () => {
           cookie: registrarCookie,
           'idempotency-key': randomUUID(),
           origin: 'http://localhost',
+          [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-registrar',
         },
         method: 'POST',
       },
@@ -714,6 +729,7 @@ describe('trusted session and Scenario HTTP contract', () => {
           'content-type': 'application/json',
           cookie: adminCookie,
           origin: 'http://localhost',
+          [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
         },
         method: 'POST',
       },
@@ -751,6 +767,7 @@ describe('trusted session and Scenario HTTP contract', () => {
           cookie: adminCookie,
           'idempotency-key': idempotencyKey,
           origin: 'http://localhost',
+          [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
         },
         method: 'POST',
       },
@@ -818,6 +835,7 @@ describe('trusted session and Scenario HTTP contract', () => {
           cookie,
           'idempotency-key': idempotencyKey,
           origin: 'http://localhost',
+          [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
         },
         method: 'POST',
       },
@@ -847,6 +865,7 @@ describe('trusted session and Scenario HTTP contract', () => {
         'content-type': 'application/json',
         cookie,
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
       },
       method: 'POST',
     })
@@ -927,6 +946,7 @@ describe('trusted session and Scenario HTTP contract', () => {
         'content-type': 'application/json',
         cookie: adminCookie,
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
       },
       method: 'POST',
     })).json())
@@ -949,6 +969,7 @@ describe('trusted session and Scenario HTTP contract', () => {
         'content-type': 'application/json',
         cookie: adminCookie,
         origin: 'http://localhost',
+        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-registrar',
       },
       method: 'POST',
     })).json())

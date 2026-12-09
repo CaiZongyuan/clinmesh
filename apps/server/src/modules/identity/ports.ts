@@ -180,6 +180,13 @@ export interface CreateAgentGrantInput {
   ttlSeconds: number
 }
 
+export interface ResolveSessionContextOptions {
+  /** 为 `true` 时，缺失 `X-ClinMesh-Practitioner-Role` 返回 400 `PRACTITIONER_ROLE_REQUIRED`。 */
+  readonly requirePractitionerRoleHeader?: boolean | undefined
+  /** 为 `true` 时，忽略请求头并返回会话中保存的默认执业岗位（仅用于更新默认岗位后的回读）。 */
+  readonly ignorePractitionerRoleHeader?: boolean | undefined
+}
+
 export interface IdentityPort {
   handle(request: Request): Promise<Response>
   assertTrustedMutation(headers: Headers): void
@@ -193,7 +200,11 @@ export interface IdentityPort {
   listAgentGrants(headers: Headers): Promise<AgentCapabilityGrantList>
   getAgentGrant(headers: Headers, grantId: string): Promise<AgentCapabilityGrantView>
   revokeAgentGrant(headers: Headers, grantId: string, idempotencyKey: string): Promise<RevokedAgentCapabilityGrant>
-  resolveActorContext(headers: Headers, operationId: string): Promise<ActorContext>
+  resolveActorContext(
+    headers: Headers,
+    operationId: string,
+    options?: Pick<ResolveSessionContextOptions, 'requirePractitionerRoleHeader'>,
+  ): Promise<ActorContext>
   resolveRequestActor(headers: Headers, method: string, pathname: string): Promise<ActorContext>
   resolveReceiptActor(
     headers: Headers,
@@ -208,7 +219,10 @@ export interface IdentityPort {
   provisionWorkspaceSystemActors?(input: ProvisionWorkspaceSystemActorsInput): void
   seedSyntheticAccounts(input: SeedSyntheticAccountsInput): Promise<void>
   selectRole(headers: Headers, practitionerRoleId: string): Promise<ResolvedSessionContext>
-  resolveSessionContext(headers: Headers): Promise<ResolvedSessionContext>
+  resolveSessionContext(
+    headers: Headers,
+    options?: ResolveSessionContextOptions,
+  ): Promise<ResolvedSessionContext>
   setBootedModules?(modules: readonly ContractModuleId[]): void
   listStaffAccounts(headers: Headers): Promise<StaffAccountListResponse>
   createStaffAccount(

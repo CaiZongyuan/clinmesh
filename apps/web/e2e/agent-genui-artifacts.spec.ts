@@ -8,6 +8,7 @@ import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { persona, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
 import { createGenUiE2eMockResponder } from '../../server/tests/fixtures/genui-e2e.ts'
 import { expect, test } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 
 function buildSandboxAttackAndChartHtml(trapOrigin: string): string {
   return `
@@ -344,7 +345,7 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
     const restoreRes = await page.request.post(
       `${server.origin}/api/artifacts/${timelineArtifactId}/versions/${v1Id}/restore`,
       {
-        headers: { origin: server.origin },
+        headers: { origin: server.origin, ...(await currentRoleHeader(page, server.origin)) },
         data: { expectedVersionId: v1Id },
       },
     )
@@ -389,6 +390,7 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
       data: { email: 'admin@demo.clinmesh.local', password: server.password },
     })
     expect(signInAdminRes.ok()).toBe(true)
+    await page.evaluate(() => { window.name = '' })
     await page.goto(`${server.origin}/settings/developer/reflections`)
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible({ timeout: 10_000 })
     await expect(page.getByTestId('dev-reflections-settings-page')).toHaveCount(0)

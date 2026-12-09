@@ -935,6 +935,7 @@ describe('BusinessClock transaction safety, post-commit deferral, and runtime E2
           cookie,
           'idempotency-key': `clock-e2e-${randomUUID()}`,
           origin: 'http://localhost',
+          'x-clinmesh-practitioner-role': 'practitioner-role-administrator',
         },
         method: 'POST',
       },

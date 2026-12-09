@@ -7,13 +7,14 @@ import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import type { startBrowserServer } from '../../server/tests/browser-server.ts'
 import type { startConsultationCase } from '../../server/tests/fixtures/consultation.ts'
 import { expect } from './fixtures.ts'
+import { currentRoleHeader } from './request-role.ts'
 
 export async function prepareInpatientInvestigations(page: Page, app: Awaited<ReturnType<typeof startBrowserServer>>, source: Awaited<ReturnType<typeof startConsultationCase>>) {
   const login = async (role: string) => expect((await page.request.post(`${app.origin}/api/auth/sign-in/email`, {
     headers: { origin: app.origin }, data: { email: `${role}@demo.clinmesh.local`, password: app.password },
   })).status()).toBe(200)
-  const post = (path: string, input: unknown) => page.request.post(`${app.origin}${path}`, {
-    headers: { origin: app.origin, 'idempotency-key': randomUUID() }, data: { input },
+  const post = async (path: string, input: unknown) => page.request.post(`${app.origin}${path}`, {
+    headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, app.origin)) }, data: { input },
   })
   await login('registrar')
   const encounter = fhirResourceSchema.parse(await (await page.request.get(`${app.origin}/fhir/R5/Encounter/${source.encounterId}`)).json())

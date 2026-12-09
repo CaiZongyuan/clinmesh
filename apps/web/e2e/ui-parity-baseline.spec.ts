@@ -26,6 +26,7 @@ import { startSyntheticCaseResultSchema } from '@clinmesh/contracts/scenario'
 import { expect, test } from './fixtures.ts'
 import { selectInpatientStage, selectWorkspaceMode } from './inpatient-ui.ts'
 import { openQueue } from './queue-overlay.fixture.ts'
+import { currentRoleHeader } from './request-role.ts'
 import { diffPngBuffers } from './ui-parity-png.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
@@ -250,10 +251,10 @@ test('UI/UX 视觉基线与计算样式指纹冻结/对比', async ({ page, brow
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
 
-  const apiPost = (path: string, data: unknown, method: 'POST' | 'PUT' = 'POST') =>
+  const apiPost = async (path: string, data: unknown, method: 'POST' | 'PUT' = 'POST') =>
     page.request.fetch(`${origin}${path}`, {
       data,
-      headers: { 'idempotency-key': randomUUID(), origin },
+      headers: { 'idempotency-key': randomUUID(), origin, ...(await currentRoleHeader(page, origin)) },
       method,
     })
 

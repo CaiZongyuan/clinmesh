@@ -283,6 +283,7 @@ const EXPORT_OVERRIDE_ROLE_LABELS: Readonly<
   pharmacist: { labelZh: '药师', labelEn: 'Pharmacist' },
   registrar: { labelZh: '挂号员', labelEn: 'Registrar' },
   'triage-nurse': { labelZh: '分诊护士', labelEn: 'Triage Nurse' },
+  'followup-nurse': { labelZh: '随访护士', labelEn: 'Follow-up Nurse' },
 }
 
 const EXPORT_OVERRIDE_ROLES: readonly {

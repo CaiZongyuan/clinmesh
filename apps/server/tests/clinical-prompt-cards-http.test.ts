@@ -1856,9 +1856,9 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       guidelineDatabasePath: guidelineDbPath,
     })
     cleanups.push(() => runtime.close())
-    const cookies = new Map<string, string>()
+    const sessions = new Map<string, { cookie: string; practitionerRoleId: string }>()
     const login = async (role: string) => {
-      const cached = cookies.get(role)
+      const cached = sessions.get(role)
       if (cached !== undefined) return cached
       const response = await runtime.app.request('/api/auth/sign-in/email', {
         method: 'POST',
@@ -1867,8 +1867,11 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       })
       expect(response.status).toBe(200)
       const cookie = response.headers.get('set-cookie')!.split(';', 1)[0]!
-      cookies.set(role, cookie)
-      return cookie
+      const context = await runtime.identity.resolveSessionContext(new Headers({ cookie }))
+      const practitionerRoleId = context.actor.practitionerRoleId!
+      const session = { cookie, practitionerRoleId }
+      sessions.set(role, session)
+      return session
     }
     const request = async (
       role: string,
@@ -1876,20 +1879,22 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       input?: unknown,
       key = randomUUID(),
       expectedVersions?: Record<string, string>,
-    ) => (
-      input === undefined
-        ? runtime.app.request(path, { headers: { cookie: await login(role) } })
+    ) => {
+      const session = await login(role)
+      return input === undefined
+        ? runtime.app.request(path, { headers: { cookie: session.cookie } })
         : runtime.app.request(path, {
             method: 'POST',
             headers: {
-              cookie: await login(role),
+              cookie: session.cookie,
               origin: 'http://localhost',
               'content-type': 'application/json',
               'idempotency-key': key,
+              'x-clinmesh-practitioner-role': session.practitionerRoleId,
             },
             body: JSON.stringify({ input, ...(expectedVersions === undefined ? {} : { expectedVersions }) }),
           })
-    )
+    }
     const read = async <T>(role: string, path: string, schema: z.ZodType<T>) => (
       parsePciResponse(schema, await request(role, path))
     )

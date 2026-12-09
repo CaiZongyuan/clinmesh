@@ -1,9 +1,10 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import { clinicalQualityReceiptSchema, type ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
 import { systemRoleCodeSchema, type ActorKind } from '@clinmesh/contracts/his'
-import { getHisOperation, listHisOperations } from '@clinmesh/contracts/his-operations'
+import { getHisOperation, isHisOperationPreviewable, listHisOperations } from '@clinmesh/contracts/his-operations'
 import type { OperationOwnerModule } from '@clinmesh/contracts/runtime-assembly'
 import { isSupportedResourceType } from '../fhir/capabilities.ts'
 import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
@@ -23,10 +24,14 @@ import {
 } from './in-transaction-hooks.ts'
 import type { ClinMeshTelemetry, CommandSpanOutcome } from './telemetry.ts'
 
+export type SyncTransactionResult<T> = T extends PromiseLike<unknown> ? never : T
+
 export interface ActorContext extends RepositoryContext {
   actorId: string
   actorKind?: ActorKind | undefined
   agentGrantId?: string
+  delegatedSessionId?: string | null | undefined
+  delegatingActorId?: string | null | undefined
   locationId?: string
   organizationId?: string
   practitionerId?: string
@@ -34,6 +39,27 @@ export interface ActorContext extends RepositoryContext {
   roleCode: string
   scenarioRunId: string
 }
+
+function normalizeOptionalString(value: string | null | undefined): string | undefined {
+  if (value === null || value === undefined) return undefined
+  const trimmed = value.trim()
+  return trimmed.length === 0 ? undefined : trimmed
+}
+
+function isThenable(value: unknown): boolean {
+  return (
+    (typeof value === 'object' || typeof value === 'function')
+    && value !== null
+    && typeof (value as { then?: unknown }).then === 'function'
+  )
+}
+
+const ASYNC_COMMAND_TRANSACTION_ERROR_MESSAGE =
+  'CommandExecutor.runInTransaction requires a synchronous callback; Promise/thenable return values are forbidden'
+const ASYNC_SILENT_PREVIEW_ERROR_MESSAGE =
+  'CommandExecutor.runSilentPreview requires a synchronous callback; Promise/thenable return values are forbidden'
+const ASYNC_BEFORE_COMMIT_ERROR_MESSAGE =
+  'beforeCommit hook must be synchronous; Promise/thenable return values are forbidden'
 
 export function resolveActorKind(context: Pick<ActorContext, 'actorKind'>): ActorKind {
   return context.actorKind ?? 'human'
@@ -137,8 +163,67 @@ export interface CommandResponse<Data> extends CommandHandlerResult<Data> {
   warnings: string[]
 }
 
+export interface CommandBeforeCommitContext<Data = unknown> {
+  readonly operation: string
+  readonly response: CommandResponse<Data>
+  readonly transaction: CommandTransaction
+}
+
+export type CommandBeforeCommitHook<Data = unknown> = (
+  context: CommandBeforeCommitContext<Data>,
+) => SyncTransactionResult<void>
+
+export interface OuterTransactionPostCommitSink {
+  deferListenerNotification(context: ActorContext, effects: CommandEffect[]): void
+  deferOnCommit(callback: () => void): void
+  markOutboxEnqueued(): void
+}
+
+export interface RunInTransactionOptions {
+  readonly beforeCommit?: () => SyncTransactionResult<void>
+}
+
+export interface SilentPreviewResult<T> {
+  readonly collectedOnCommitCallbacks: readonly (() => void)[]
+  readonly result: T
+}
+
+export interface CommandReceiptRecoveryQuery {
+  readonly actorId: string
+  readonly epoch: string
+  readonly idempotencyKey: string
+  readonly operation: string
+  readonly workspaceId: string
+}
+
+export interface RecoveredCommandReceipt {
+  readonly actorId: string
+  readonly agentGrantId?: string
+  readonly auditId?: string
+  readonly createdAt: string
+  readonly delegatedSessionId?: string
+  readonly delegatingActorId?: string
+  readonly epoch: string
+  readonly idempotencyKey: string
+  readonly operation: string
+  readonly practitionerRoleId?: string
+  readonly requestHash: string
+  readonly requestId?: string
+  readonly response: unknown
+  readonly status: 'completed'
+  readonly traceId?: string
+  readonly updatedAt: string
+  readonly workspaceId: string
+}
+
+export type CommandReceiptRecoveryResult =
+  | { readonly found: true; readonly receipt: RecoveredCommandReceipt }
+  | { readonly found: false }
+
 export interface CommandInvocation<Input, Data> {
   authorize?: () => void
+  /** 可选提交前钩子：在业务写入与回执／审计写入之后、事务提交之前于同一 SQLite 事务内执行；抛错整事务回滚。 */
+  beforeCommit?: CommandBeforeCommitHook<Data>
   context: ActorContext
   contextRequirement?: 'active' | 'current' | 'known'
   dataSchema: z.ZodType<Data>
@@ -150,7 +235,11 @@ export interface CommandInvocation<Input, Data> {
   legacyRequestHashes?: readonly string[]
   mapExpectedVersionConflict?: (error: ExpectedVersionConflictError) => Error
   operation: string
+  /** 调用方自行管理外层 SQLite 事务时传入的后置动作暂存句柄；经 `SqliteUnitOfWork`/`CommandExecutor.runInTransaction` 时自动管理。 */
+  outerTransaction?: OuterTransactionPostCommitSink
   replay?: 'reject' | 'return'
+  /** 静默预演模式：仅允许操作目录中 `previewable: true` 的操作，零回执／审计／轨迹／Outbox 写入，无条件回滚。 */
+  silent?: boolean
   /** 非操作目录内部命令可显式声明 FHIR 写入归属模块；目录操作默认自动绑定其 `ownerModule`。 */
   sourceModule?: OperationOwnerModule
   storedResponse?: (response: CommandResponse<Data>) => unknown
@@ -176,6 +265,7 @@ export interface CommandExecutorOptions {
   businessClock?: BusinessClock
   inTransactionHooks?: InTransactionHookRegistry
   now?: () => Date
+  onOutboxWakeup?: () => void
   telemetry?: ClinMeshTelemetry
 }
 
@@ -190,6 +280,29 @@ export class CommandReceiptNotFoundError extends Error {
   readonly status = 404
 }
 
+export class CommandNotPreviewableError extends Error {
+  readonly code = 'OPERATION_NOT_PREVIEWABLE'
+  readonly operation: string
+  readonly status = 422
+
+  constructor(operation: string) {
+    super(`Operation "${operation}" is not marked previewable and cannot run in silent preview mode`)
+    this.name = 'CommandNotPreviewableError'
+    this.operation = operation
+  }
+}
+
+export class UnmanagedCommandTransactionError extends Error {
+  readonly code = 'UNMANAGED_COMMAND_TRANSACTION'
+
+  constructor(operation: string) {
+    super(
+      `CommandExecutor.execute("${operation}") inside an active SQLite transaction requires SqliteUnitOfWork.runInTransaction, CommandExecutor.runInTransaction, CommandExecutor.runSilentPreview, or an explicit outerTransaction handle`,
+    )
+    this.name = 'UnmanagedCommandTransactionError'
+  }
+}
+
 function isMissingAgentGrantColumnError(error: unknown): boolean {
   return error instanceof Error
     && (
@@ -198,10 +311,42 @@ function isMissingAgentGrantColumnError(error: unknown): boolean {
     )
 }
 
+function isMissingDelegationColumnError(error: unknown): boolean {
+  return error instanceof Error
+    && (
+      error.message.includes('no column named delegating_actor_id')
+      || error.message.includes('no such column: delegating_actor_id')
+      || error.message.includes('no column named delegated_session_id')
+      || error.message.includes('no such column: delegated_session_id')
+    )
+}
+
 const receiptLookupRowSchema = z.object({
   agent_grant_id: z.string().min(1).nullable(),
+  delegated_session_id: z.string().min(1).nullable(),
+  delegating_actor_id: z.string().min(1).nullable(),
   response_json: z.string().nullable(),
   status: z.enum(['completed', 'executing']),
+})
+
+const recoveryReceiptRowSchema = z.object({
+  actor_id: z.string().min(1),
+  agent_grant_id: z.string().min(1).nullable(),
+  audit_id: z.string().min(1).nullable(),
+  created_at: z.string().min(1),
+  delegated_session_id: z.string().min(1).nullable(),
+  delegating_actor_id: z.string().min(1).nullable(),
+  epoch: z.string().min(1),
+  idempotency_key: z.string().min(1),
+  operation: z.string().min(1),
+  practitioner_role_id: z.string().min(1).nullable(),
+  request_hash: z.string().min(1),
+  request_id: z.string().min(1).nullable(),
+  response_json: z.string().nullable(),
+  status: z.enum(['ambiguous', 'completed', 'executing', 'failed']),
+  trace_id: z.string().min(1).nullable(),
+  updated_at: z.string().min(1),
+  workspace_id: z.string().min(1),
 })
 
 const storedCommandResponseSchema = z.object({
@@ -229,6 +374,44 @@ function canonicalize(value: unknown): unknown {
 
 function hashJson(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(canonicalize(value))).digest('hex')
+}
+
+export function computeAuditEntryHash(entry: {
+  readonly actorId: string
+  readonly agentGrantId?: string | null | undefined
+  readonly auditId: string
+  readonly delegatedSessionId?: string | null | undefined
+  readonly delegatingActorId?: string | null | undefined
+  readonly operation: string
+  readonly practitionerId?: string | null | undefined
+  readonly practitionerRoleId?: string | null | undefined
+  readonly previousHash: string
+  readonly requestHash: string
+  readonly roleCode: string
+  readonly sequence: number
+  readonly timestamp: string
+}): string {
+  const agentGrantId = normalizeOptionalString(entry.agentGrantId)
+  const delegatingActorId = normalizeOptionalString(entry.delegatingActorId)
+  const delegatedSessionId = normalizeOptionalString(entry.delegatedSessionId)
+  const practitionerId = normalizeOptionalString(entry.practitionerId)
+  const practitionerRoleId = normalizeOptionalString(entry.practitionerRoleId)
+  // 审计哈希链仅在委托两列非空时纳入计算，保证无委托信息的新旧记录与历史链逐字节兼容。
+  return hashJson({
+    actorId: entry.actorId,
+    ...(agentGrantId === undefined ? {} : { agentGrantId }),
+    auditId: entry.auditId,
+    ...(delegatedSessionId === undefined ? {} : { delegatedSessionId }),
+    ...(delegatingActorId === undefined ? {} : { delegatingActorId }),
+    operation: entry.operation,
+    ...(practitionerId === undefined ? {} : { practitionerId }),
+    ...(practitionerRoleId === undefined ? {} : { practitionerRoleId }),
+    previousHash: entry.previousHash,
+    requestHash: entry.requestHash,
+    roleCode: entry.roleCode,
+    sequence: entry.sequence,
+    timestamp: entry.timestamp,
+  })
 }
 
 export function commandRequestHash(invocation: Pick<CommandInvocation<unknown, unknown>, 'context' | 'expectedVersions' | 'input' | 'operation'>): string {
@@ -280,6 +463,8 @@ export class CommandTransaction implements InTransactionHookTransactionView {
   readonly #inTransactionHooks: InTransactionHookRegistry | undefined
   readonly #now: () => Date
   readonly #onCommit: ((callback: () => void) => void) | undefined
+  readonly #onEnqueue: (() => void) | undefined
+  readonly #silent: boolean
 
   constructor(
     database: ClinMeshDatabase,
@@ -288,6 +473,10 @@ export class CommandTransaction implements InTransactionHookTransactionView {
     now: () => Date,
     onCommit?: (callback: () => void) => void,
     inTransactionHooks?: InTransactionHookRegistry,
+    options?: {
+      readonly onEnqueue?: () => void
+      readonly silent?: boolean
+    },
   ) {
     this.#database = database
     this.fhir = fhir
@@ -295,6 +484,8 @@ export class CommandTransaction implements InTransactionHookTransactionView {
     this.#now = now
     this.#onCommit = onCommit
     this.#inTransactionHooks = inTransactionHooks
+    this.#onEnqueue = options?.onEnqueue
+    this.#silent = options?.silent === true
   }
 
   onCommit(callback: () => void): void {
@@ -319,6 +510,7 @@ export class CommandTransaction implements InTransactionHookTransactionView {
   }
 
   enqueue(input: EnqueueInput): void {
+    if (this.#silent) return
     const now = this.#now().toISOString()
     const payload = JSON.stringify(canonicalize(input.payload))
     this.#database.driver.prepare(`
@@ -339,7 +531,27 @@ export class CommandTransaction implements InTransactionHookTransactionView {
       now,
       now,
     )
+    this.#onEnqueue?.()
   }
+}
+
+interface PendingListenerNotification {
+  readonly context: ActorContext
+  readonly effects: CommandEffect[]
+}
+
+interface CommandTransactionScopeFrame {
+  readonly callbacks: Array<() => void>
+  readonly listenerNotifications: PendingListenerNotification[]
+  outboxEnqueued: boolean
+  readonly silent: boolean
+  readonly silentCollectedCallbacks: Array<() => void>
+}
+
+interface ScopedBeforeCommitBinding {
+  readonly hook: CommandBeforeCommitHook<unknown>
+  readonly operation?: string | undefined
+  consumed: boolean
 }
 
 export class CommandExecutor {
@@ -355,8 +567,12 @@ export class CommandExecutor {
   readonly #database: ClinMeshDatabase
   readonly #fhir: FhirRepository
   readonly #now: () => Date
+  readonly #onOutboxWakeup: (() => void) | undefined
+  readonly #scopeStack: CommandTransactionScopeFrame[] = []
+  readonly #scopedBeforeCommit = new AsyncLocalStorage<ScopedBeforeCommitBinding>()
   readonly #telemetry: ClinMeshTelemetry | undefined
   readonly #workspaces: WorkspaceRepository
+  #savepointSequence = 0
 
   constructor(
     database: ClinMeshDatabase,
@@ -375,12 +591,330 @@ export class CommandExecutor {
     this.#database = database
     this.#fhir = fhir
     this.#now = options.now ?? (() => new Date())
+    this.#onOutboxWakeup = options.onOutboxWakeup
     this.#telemetry = options.telemetry
     this.#workspaces = new WorkspaceRepository(database)
   }
 
   get businessClock(): BusinessClock {
     return this.#businessClock
+  }
+
+  /** 内核内部：判断当前是否处于由 CommandExecutor 或 SqliteUnitOfWork 托管的事务作用域内。 */
+  hasActiveTransactionScope(): boolean {
+    return this.#scopeStack.length > 0
+  }
+
+  /** 内核内部：判断当前活跃事务作用域是否为静默预演模式。 */
+  isInSilentScope(): boolean {
+    return this.#scopeStack[this.#scopeStack.length - 1]?.silent === true
+  }
+
+  /** 内核内部：为外层事务或嵌套保存点压入后置回调与事件暂存帧。 */
+  beginTransactionScope(options: { readonly silent?: boolean } = {}): void {
+    const parent = this.#scopeStack[this.#scopeStack.length - 1]
+    if (parent?.silent === true && options.silent === false) {
+      throw new Error('Cannot open a non-silent transaction scope inside a silent preview transaction')
+    }
+    this.#scopeStack.push({
+      callbacks: [],
+      listenerNotifications: [],
+      outboxEnqueued: false,
+      silent: options.silent === true || parent?.silent === true,
+      silentCollectedCallbacks: [],
+    })
+  }
+
+  /**
+   * 内核内部：在 SQLite `COMMIT` 或 `RELEASE SAVEPOINT` 成功后立即弹栈；
+   * 嵌套帧合并至父帧暂存，最外层非静默帧返回延后刷出闭包以便与虚拟时钟帧先弹出再顺序刷出。
+   */
+  detachCommittedTransactionScope(): (() => void) | undefined {
+    const frame = this.#scopeStack.pop()
+    if (frame === undefined) return undefined
+    const parent = this.#scopeStack[this.#scopeStack.length - 1]
+    if (frame.silent) {
+      if (parent !== undefined && parent.silent) {
+        parent.silentCollectedCallbacks.push(...frame.silentCollectedCallbacks)
+      }
+      return undefined
+    }
+    if (parent !== undefined) {
+      parent.callbacks.push(...frame.callbacks)
+      parent.listenerNotifications.push(...frame.listenerNotifications)
+      if (frame.outboxEnqueued) {
+        parent.outboxEnqueued = true
+      }
+      return undefined
+    }
+    return () => {
+      this.#flushPostCommit(frame)
+    }
+  }
+
+  /** 内核内部：在事务或保存点回滚后弹栈并丢弃本帧暂存回调、监听通知与 Outbox 唤醒。 */
+  rollbackTransactionScope(): readonly (() => void)[] {
+    const frame = this.#scopeStack.pop()
+    if (frame === undefined) return []
+    return frame.silent ? frame.silentCollectedCallbacks : []
+  }
+
+  #flushPostCommit(frame: CommandTransactionScopeFrame): void {
+    for (const callback of frame.callbacks) {
+      // Best-effort post-commit hooks cannot turn a committed Command into a failure.
+      try {
+        callback()
+      } catch {
+        // Isolate post-commit hook failures so commit completion and remaining hooks succeed.
+      }
+    }
+    const listenerSnapshot = Array.from(this.#listeners)
+    for (const notification of frame.listenerNotifications) {
+      for (const listener of listenerSnapshot) {
+        if (!this.#listeners.has(listener)) continue
+        // Best-effort notifications cannot turn a committed Command into a failure.
+        try {
+          listener(notification.context, notification.effects)
+        } catch {
+          // Queries recover missed notifications.
+        }
+      }
+    }
+    if (frame.outboxEnqueued && this.#onOutboxWakeup !== undefined) {
+      try {
+        this.#onOutboxWakeup()
+      } catch {
+        // Best-effort outbox wakeup cannot turn a committed Command into a failure.
+      }
+    }
+  }
+
+  #nextSavepointName(): string {
+    this.#savepointSequence += 1
+    return `clinmesh_cmd_sp_${this.#savepointSequence}`
+  }
+
+  /**
+   * 在受命令执行器托管的同步写事务（或嵌套保存点）内执行一组操作，支持可选 `beforeCommit` 钩子；
+   * 内部全部嵌套 `execute` 共享外层原子提交／回滚边界，后置回调与事件仅在最外层提交后触发。
+   */
+  runInTransaction<T>(
+    work: () => SyncTransactionResult<T>,
+    options: RunInTransactionOptions = {},
+  ): T {
+    assertNotReenteringFromInTransactionHook(
+      this.#database,
+      'command.run-in-transaction',
+      this.inTransactionHooks.isExecuting,
+    )
+    const virtualClock = this.#businessClock instanceof VirtualBusinessClock
+      ? this.#businessClock
+      : undefined
+    const isNested = this.#database.driver.inTransaction
+
+    if (isNested) {
+      if (!this.hasActiveTransactionScope()) {
+        throw new UnmanagedCommandTransactionError('command.run-in-transaction')
+      }
+      const savepointName = this.#nextSavepointName()
+      this.#database.driver.exec(`SAVEPOINT ${savepointName}`)
+      let savepointOpen = true
+      let tickScopeOpen = false
+      if (virtualClock !== undefined && virtualClock.hasActiveTransactionTickScope()) {
+        virtualClock.beginTransactionTickScope()
+        tickScopeOpen = true
+      }
+      this.beginTransactionScope()
+      let scopeOpen = true
+      try {
+        const result = work()
+        if (isThenable(result)) {
+          throw new Error(ASYNC_COMMAND_TRANSACTION_ERROR_MESSAGE)
+        }
+        if (options.beforeCommit !== undefined && !this.isInSilentScope()) {
+          const hookResult: unknown = options.beforeCommit()
+          if (isThenable(hookResult)) {
+            throw new Error(ASYNC_BEFORE_COMMIT_ERROR_MESSAGE)
+          }
+        }
+        this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+        savepointOpen = false
+        scopeOpen = false
+        this.detachCommittedTransactionScope()
+        if (tickScopeOpen) {
+          tickScopeOpen = false
+          virtualClock!.commitTransactionTickScope()
+        }
+        return result
+      } catch (error) {
+        if (savepointOpen && this.#database.driver.inTransaction) {
+          savepointOpen = false
+          this.#database.driver.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`)
+          this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+        }
+        if (scopeOpen) {
+          scopeOpen = false
+          this.rollbackTransactionScope()
+        }
+        if (tickScopeOpen) {
+          tickScopeOpen = false
+          virtualClock!.rollbackTransactionTickScope()
+        }
+        throw error
+      }
+    }
+
+    this.#database.driver.exec('BEGIN IMMEDIATE')
+    let tickScopeOpen = false
+    if (virtualClock !== undefined) {
+      virtualClock.beginTransactionTickScope()
+      tickScopeOpen = true
+    }
+    this.beginTransactionScope()
+    let scopeOpen = true
+    try {
+      const result = work()
+      if (isThenable(result)) {
+        throw new Error(ASYNC_COMMAND_TRANSACTION_ERROR_MESSAGE)
+      }
+      if (options.beforeCommit !== undefined) {
+        const hookResult: unknown = options.beforeCommit()
+        if (isThenable(hookResult)) {
+          throw new Error(ASYNC_BEFORE_COMMIT_ERROR_MESSAGE)
+        }
+      }
+      this.#database.driver.exec('COMMIT')
+      scopeOpen = false
+      const flushPostCommit = this.detachCommittedTransactionScope()
+      if (tickScopeOpen) {
+        tickScopeOpen = false
+        virtualClock!.commitTransactionTickScope({ isolateErrors: true })
+      }
+      flushPostCommit?.()
+      return result
+    } catch (error) {
+      if (this.#database.driver.inTransaction) {
+        this.#database.driver.exec('ROLLBACK')
+      }
+      if (scopeOpen) {
+        scopeOpen = false
+        this.rollbackTransactionScope()
+      }
+      if (tickScopeOpen) {
+        tickScopeOpen = false
+        virtualClock!.rollbackTransactionTickScope()
+      }
+      throw error
+    }
+  }
+
+  /**
+   * 静默预演事务入口（签批前预演使用）：在单一写事务中顺序执行带 `previewable: true` 的命令，
+   * 不写回执、审计、操作轨迹与 Outbox，提交后回调只收集不执行，监听器与 Outbox 唤醒保持静默，结束时无条件回滚。
+   */
+  runSilentPreview<T>(work: () => SyncTransactionResult<T>): SilentPreviewResult<T> {
+    assertNotReenteringFromInTransactionHook(
+      this.#database,
+      'command.silent-preview',
+      this.inTransactionHooks.isExecuting,
+    )
+    const virtualClock = this.#businessClock instanceof VirtualBusinessClock
+      ? this.#businessClock
+      : undefined
+    const alreadyInTransaction = this.#database.driver.inTransaction
+    if (alreadyInTransaction && !this.isInSilentScope()) {
+      throw new Error('CommandExecutor.runSilentPreview cannot run inside an active non-silent SQLite transaction')
+    }
+
+    const savepointName = alreadyInTransaction ? this.#nextSavepointName() : undefined
+    let savepointOpen = false
+    if (savepointName !== undefined) {
+      this.#database.driver.exec(`SAVEPOINT ${savepointName}`)
+      savepointOpen = true
+    } else {
+      this.#database.driver.exec('BEGIN IMMEDIATE')
+    }
+    let tickScopeOpen = false
+    if (virtualClock !== undefined && (!alreadyInTransaction || virtualClock.hasActiveTransactionTickScope())) {
+      virtualClock.beginTransactionTickScope()
+      tickScopeOpen = true
+    }
+    this.beginTransactionScope({ silent: true })
+    let scopeOpen = true
+    try {
+      const result = work()
+      if (isThenable(result)) {
+        throw new Error(ASYNC_SILENT_PREVIEW_ERROR_MESSAGE)
+      }
+      if (savepointName !== undefined) {
+        savepointOpen = false
+        this.#database.driver.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`)
+        this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+      } else {
+        this.#database.driver.exec('ROLLBACK')
+      }
+      if (tickScopeOpen) {
+        tickScopeOpen = false
+        virtualClock!.rollbackTransactionTickScope()
+      }
+      scopeOpen = false
+      const collectedOnCommitCallbacks = this.rollbackTransactionScope()
+      return { collectedOnCommitCallbacks, result }
+    } catch (error) {
+      if (savepointName !== undefined) {
+        if (savepointOpen && this.#database.driver.inTransaction) {
+          savepointOpen = false
+          this.#database.driver.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`)
+          this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+        }
+      } else if (this.#database.driver.inTransaction) {
+        this.#database.driver.exec('ROLLBACK')
+      }
+      if (tickScopeOpen) {
+        tickScopeOpen = false
+        virtualClock!.rollbackTransactionTickScope()
+      }
+      if (scopeOpen) {
+        scopeOpen = false
+        this.rollbackTransactionScope()
+      }
+      throw error
+    }
+  }
+
+  /** 单条命令静默预演便捷入口：校验可预演性、无条件回滚并返回响应及仅收集未执行的提交后回调。 */
+  executeSilent<Input, Data>(
+    invocation: Omit<CommandInvocation<Input, Data>, 'silent'>,
+    handler: (transaction: CommandTransaction) => CommandHandlerResult<Data>,
+  ): {
+    readonly collectedOnCommitCallbacks: readonly (() => void)[]
+    readonly response: CommandResponse<Data>
+  } {
+    let collectedOnCommitCallbacks: readonly (() => void)[] = []
+    const response = this.#executeCommand(
+      { ...invocation, silent: true },
+      handler,
+      undefined,
+      (callbacks) => { collectedOnCommitCallbacks = callbacks },
+    )
+    return { collectedOnCommitCallbacks, response }
+  }
+
+  /**
+   * 为异步或同步分发链中的目标命令绑定一次性同事务提交前钩子（用于免审批提议同事务状态标记）；
+   * 仅对匹配操作（或首个实际提交的命令）触发一次，幂等重放不触发，钩子抛错时目标命令整事务回滚。
+   */
+  runWithBeforeCommit<T>(
+    hook: CommandBeforeCommitHook<unknown>,
+    work: () => T,
+    options: { readonly operation?: string } = {},
+  ): T {
+    const binding: ScopedBeforeCommitBinding = {
+      consumed: false,
+      hook,
+      ...(options.operation === undefined ? {} : { operation: options.operation }),
+    }
+    return this.#scopedBeforeCommit.run(binding, work)
   }
 
   lookupCommandReceiptForScope(
@@ -451,6 +985,22 @@ export class CommandExecutor {
 
   auditRead(context: ActorContext, operation: string, input: unknown, outcome: 'failed' | 'success'): void {
     assertNotReenteringFromInTransactionHook(this.#database, operation, this.inTransactionHooks.isExecuting)
+    if (this.isInSilentScope()) return
+    if (this.#database.driver.inTransaction) {
+      const savepointName = this.#nextSavepointName()
+      this.#database.driver.exec(`SAVEPOINT ${savepointName}`)
+      try {
+        this.#appendAudit(context, operation, hashJson(input), uuidv7(), this.#now().toISOString(), outcome, [], 'R')
+        this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+      } catch (error) {
+        if (this.#database.driver.inTransaction) {
+          this.#database.driver.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`)
+          this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+        }
+        throw error
+      }
+      return
+    }
     this.#database.driver.transaction(() => {
       this.#appendAudit(context, operation, hashJson(input), uuidv7(), this.#now().toISOString(), outcome, [], 'R')
     }).immediate()
@@ -470,6 +1020,7 @@ export class CommandExecutor {
   ): string {
     assertNotReenteringFromInTransactionHook(this.#database, operation, this.inTransactionHooks.isExecuting)
     const auditId = uuidv7()
+    if (this.isInSilentScope()) return auditId
     const extraEntities = options.entityReference === undefined
       ? []
       : [{
@@ -489,7 +1040,7 @@ export class CommandExecutor {
                 })),
               }),
         }]
-    this.#database.driver.transaction(() => {
+    const append = () => {
       this.#appendAudit(
         context,
         operation,
@@ -502,7 +1053,23 @@ export class CommandExecutor {
         undefined,
         extraEntities,
       )
-    }).immediate()
+    }
+    if (this.#database.driver.inTransaction) {
+      const savepointName = this.#nextSavepointName()
+      this.#database.driver.exec(`SAVEPOINT ${savepointName}`)
+      try {
+        append()
+        this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+      } catch (error) {
+        if (this.#database.driver.inTransaction) {
+          this.#database.driver.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`)
+          this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+        }
+        throw error
+      }
+      return auditId
+    }
+    this.#database.driver.transaction(append).immediate()
     return auditId
   }
 
@@ -528,6 +1095,7 @@ export class CommandExecutor {
       throw new Error('recordAuditEventInCurrentTransaction requires an active SQLite transaction')
     }
     const auditId = uuidv7()
+    if (this.isInSilentScope()) return auditId
     const extraEntities = options.entityReference === undefined
       ? []
       : [{
@@ -580,6 +1148,9 @@ export class CommandExecutor {
         operation: invocation.operation,
       })
     }
+    if (this.isInSilentScope()) {
+      return null
+    }
     const requestHash = commandRequestHash(invocation)
     const receiptKey = [
       context.workspaceId,
@@ -589,9 +1160,9 @@ export class CommandExecutor {
       invocation.idempotencyKey,
     ] as const
     const now = this.#now().toISOString()
+    const isNested = this.#database.driver.inTransaction
 
-    this.#database.driver.exec('BEGIN IMMEDIATE')
-    try {
+    const readExisting = (): CommandResponse<Data> | null => {
       const existing = invocation.idempotencyScope === 'workspace'
         ? this.#database.driver.prepare(`
             SELECT request_hash, response_json, status
@@ -613,7 +1184,6 @@ export class CommandExecutor {
               AND operation = ? AND idempotency_key = ?
           `).get(...receiptKey) as ReceiptRow | undefined
       if (existing === undefined) {
-        this.#database.driver.exec('COMMIT')
         return null
       }
       if (
@@ -628,9 +1198,18 @@ export class CommandExecutor {
       if (invocation.replay === 'reject') {
         throw new CommandConflictError('The one-time command result cannot be replayed')
       }
-      const response = storedCommandResponseSchema.extend({
+      return storedCommandResponseSchema.extend({
         data: invocation.dataSchema,
       }).parse(JSON.parse(existing.response_json))
+    }
+
+    if (isNested) {
+      return readExisting()
+    }
+
+    this.#database.driver.exec('BEGIN IMMEDIATE')
+    try {
+      const response = readExisting()
       this.#database.driver.exec('COMMIT')
       return response
     } catch (error) {
@@ -661,12 +1240,164 @@ export class CommandExecutor {
     )
   }
 
+  #insertExecutingReceipt(
+    context: ActorContext,
+    operation: string,
+    idempotencyKey: string,
+    requestHash: string,
+    now: string,
+  ): void {
+    const delegatingActorId = normalizeOptionalString(context.delegatingActorId)
+    const delegatedSessionId = normalizeOptionalString(context.delegatedSessionId)
+    try {
+      this.#database.driver.prepare(`
+        INSERT INTO command_receipt (
+          workspace_id, epoch, actor_id, practitioner_role_id, agent_grant_id,
+          delegating_actor_id, delegated_session_id, operation, idempotency_key,
+          request_hash, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'executing', ?, ?)
+      `).run(
+        context.workspaceId,
+        context.epoch,
+        context.actorId,
+        context.practitionerRoleId ?? null,
+        context.agentGrantId ?? null,
+        delegatingActorId ?? null,
+        delegatedSessionId ?? null,
+        operation,
+        idempotencyKey,
+        requestHash,
+        now,
+        now,
+      )
+    } catch (error) {
+      if (isMissingDelegationColumnError(error)) {
+        if (delegatingActorId !== undefined || delegatedSessionId !== undefined) {
+          throw new Error(
+            'command_receipt.delegating_actor_id and delegated_session_id columns are required when executing in a delegated session',
+            { cause: error },
+          )
+        }
+        try {
+          this.#database.driver.prepare(`
+            INSERT INTO command_receipt (
+              workspace_id, epoch, actor_id, practitioner_role_id, agent_grant_id, operation, idempotency_key,
+              request_hash, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'executing', ?, ?)
+          `).run(
+            context.workspaceId,
+            context.epoch,
+            context.actorId,
+            context.practitionerRoleId ?? null,
+            context.agentGrantId ?? null,
+            operation,
+            idempotencyKey,
+            requestHash,
+            now,
+            now,
+          )
+          return
+        } catch (nestedError) {
+          if (!isMissingAgentGrantColumnError(nestedError)) throw nestedError
+          if (context.agentGrantId !== undefined) {
+            throw new Error('command_receipt.agent_grant_id column is required when executing with an Agent Grant', {
+              cause: nestedError,
+            })
+          }
+          this.#insertLegacyReceiptWithoutAgentOrDelegation(context, operation, idempotencyKey, requestHash, now)
+          return
+        }
+      }
+      if (!isMissingAgentGrantColumnError(error)) throw error
+      if (context.agentGrantId !== undefined) {
+        throw new Error('command_receipt.agent_grant_id column is required when executing with an Agent Grant', {
+          cause: error,
+        })
+      }
+      if (delegatingActorId !== undefined || delegatedSessionId !== undefined) {
+        throw new Error(
+          'command_receipt.delegating_actor_id and delegated_session_id columns are required when executing in a delegated session',
+          { cause: error },
+        )
+      }
+      this.#insertLegacyReceiptWithoutAgentOrDelegation(context, operation, idempotencyKey, requestHash, now)
+    }
+  }
+
+  #insertLegacyReceiptWithoutAgentOrDelegation(
+    context: ActorContext,
+    operation: string,
+    idempotencyKey: string,
+    requestHash: string,
+    now: string,
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO command_receipt (
+        workspace_id, epoch, actor_id, practitioner_role_id, operation, idempotency_key,
+        request_hash, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'executing', ?, ?)
+    `).run(
+      context.workspaceId,
+      context.epoch,
+      context.actorId,
+      context.practitionerRoleId ?? null,
+      operation,
+      idempotencyKey,
+      requestHash,
+      now,
+      now,
+    )
+  }
+
+  #runBeforeCommitHooks<Data>(
+    invocation: Pick<CommandInvocation<unknown, Data>, 'beforeCommit' | 'operation'>,
+    response: CommandResponse<Data>,
+    transaction: CommandTransaction,
+  ): void {
+    if (invocation.beforeCommit !== undefined) {
+      const hookResult: unknown = invocation.beforeCommit({
+        operation: invocation.operation,
+        response,
+        transaction,
+      })
+      if (isThenable(hookResult)) {
+        throw new Error(ASYNC_BEFORE_COMMIT_ERROR_MESSAGE)
+      }
+    }
+    const scoped = this.#scopedBeforeCommit.getStore()
+    if (
+      scoped !== undefined
+      && !scoped.consumed
+      && (scoped.operation === undefined || scoped.operation === invocation.operation)
+    ) {
+      scoped.consumed = true
+      const scopedResult: unknown = scoped.hook({
+        operation: invocation.operation,
+        response,
+        transaction,
+      })
+      if (isThenable(scopedResult)) {
+        throw new Error(ASYNC_BEFORE_COMMIT_ERROR_MESSAGE)
+      }
+    }
+  }
+
   #executeCommand<Input, Data>(
     invocation: CommandInvocation<Input, Data>,
     handler: (transaction: CommandTransaction) => CommandHandlerResult<Data>,
     recordOutcome?: (outcome: CommandSpanOutcome) => void,
+    onSilentCallbacksCollected?: (callbacks: readonly (() => void)[]) => void,
   ): CommandResponse<Data> {
     assertNotReenteringFromInTransactionHook(this.#database, invocation.operation, this.inTransactionHooks.isExecuting)
+    const inSilentScope = this.isInSilentScope()
+    if (inSilentScope && invocation.silent === false) {
+      throw new Error(`Cannot execute non-silent command "${invocation.operation}" inside a silent preview transaction`)
+    }
+    const isSilent = invocation.silent === true || inSilentScope
+    if (isSilent && !isHisOperationPreviewable(invocation.operation)) {
+      throw new CommandNotPreviewableError(invocation.operation)
+    }
+
     const { context } = invocation
     if (context.actorKind === 'system' || systemRoleCodeSchema.safeParse(context.roleCode).success) {
       this.#authorizeSystemOperation?.({
@@ -674,6 +1405,16 @@ export class CommandExecutor {
         operation: invocation.operation,
       })
     }
+
+    const alreadyInTransaction = this.#database.driver.inTransaction
+    const hasManagedScope = this.hasActiveTransactionScope()
+    const outerSink = alreadyInTransaction && !hasManagedScope && !isSilent
+      ? invocation.outerTransaction
+      : undefined
+    if (alreadyInTransaction && !isSilent && !hasManagedScope && outerSink === undefined) {
+      throw new UnmanagedCommandTransactionError(invocation.operation)
+    }
+
     const requestHash = commandRequestHash(invocation)
     const receiptKey = [
       context.workspaceId,
@@ -687,218 +1428,315 @@ export class CommandExecutor {
     const virtualClock = this.#businessClock instanceof VirtualBusinessClock
       ? this.#businessClock
       : undefined
+    const savepointName = alreadyInTransaction ? this.#nextSavepointName() : undefined
+    let savepointOpen = false
     let tickScopeOpen = false
-    this.#database.driver.exec('BEGIN IMMEDIATE')
-    if (virtualClock !== undefined) {
+    let scopeOpen = false
+
+    if (savepointName !== undefined) {
+      this.#database.driver.exec(`SAVEPOINT ${savepointName}`)
+      savepointOpen = true
+    } else {
+      this.#database.driver.exec('BEGIN IMMEDIATE')
+    }
+    if (virtualClock !== undefined && (!alreadyInTransaction || virtualClock.hasActiveTransactionTickScope())) {
       virtualClock.beginTransactionTickScope()
       tickScopeOpen = true
     }
+    this.beginTransactionScope({ silent: isSilent })
+    scopeOpen = true
+
+    let settledResponse: CommandResponse<Data> | undefined
+    let settledOutcome:
+      | {
+          readonly auditId: string
+          readonly effectCount: number
+          readonly outcome: 'committed' | 'replayed'
+          readonly replay: boolean
+          readonly requestId: string
+          readonly warningCount: number
+        }
+      | undefined
+    let silentCollectedToReport: ReadonlyArray<() => void> | undefined
+    let transactionFinalized = false
+
     try {
-      const existing = invocation.idempotencyScope === 'workspace'
-        ? this.#database.driver.prepare(`
-            SELECT request_hash, response_json, status
-            FROM command_receipt
-            WHERE workspace_id = ? AND actor_id = ?
-              AND operation = ? AND idempotency_key = ?
-            ORDER BY updated_at DESC
-            LIMIT 1
-          `).get(
-            context.workspaceId,
-            context.actorId,
-            invocation.operation,
-            invocation.idempotencyKey,
-          ) as ReceiptRow | undefined
-        : this.#database.driver.prepare(`
-            SELECT request_hash, response_json, status
-            FROM command_receipt
-            WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
-              AND operation = ? AND idempotency_key = ?
-          `).get(...receiptKey) as ReceiptRow | undefined
-      if (existing !== undefined) {
-        if (
-          existing.request_hash !== requestHash
-          && !(invocation.legacyRequestHashes?.includes(existing.request_hash) ?? false)
-        ) {
-          throw new CommandConflictError('The idempotency key was already used with a different payload')
+      if (!isSilent) {
+        const existing = invocation.idempotencyScope === 'workspace'
+          ? this.#database.driver.prepare(`
+              SELECT request_hash, response_json, status
+              FROM command_receipt
+              WHERE workspace_id = ? AND actor_id = ?
+                AND operation = ? AND idempotency_key = ?
+              ORDER BY updated_at DESC
+              LIMIT 1
+            `).get(
+              context.workspaceId,
+              context.actorId,
+              invocation.operation,
+              invocation.idempotencyKey,
+            ) as ReceiptRow | undefined
+          : this.#database.driver.prepare(`
+              SELECT request_hash, response_json, status
+              FROM command_receipt
+              WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
+                AND operation = ? AND idempotency_key = ?
+            `).get(...receiptKey) as ReceiptRow | undefined
+        if (existing !== undefined) {
+          if (
+            existing.request_hash !== requestHash
+            && !(invocation.legacyRequestHashes?.includes(existing.request_hash) ?? false)
+          ) {
+            throw new CommandConflictError('The idempotency key was already used with a different payload')
+          }
+          if (existing.status !== 'completed' || existing.response_json === null) {
+            throw new CommandConflictError('The idempotent command has not reached a replayable result')
+          }
+          if (invocation.replay === 'reject') {
+            throw new CommandConflictError('The one-time command result cannot be replayed')
+          }
+          const response = storedCommandResponseSchema.extend({
+            data: invocation.dataSchema,
+          }).parse(JSON.parse(existing.response_json))
+          if (savepointName !== undefined) {
+            this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+            savepointOpen = false
+            transactionFinalized = true
+            scopeOpen = false
+            this.detachCommittedTransactionScope()
+            if (tickScopeOpen) {
+              tickScopeOpen = false
+              virtualClock!.commitTransactionTickScope()
+            }
+          } else {
+            this.#database.driver.exec('COMMIT')
+            transactionFinalized = true
+            scopeOpen = false
+            const flushPostCommit = this.detachCommittedTransactionScope()
+            if (tickScopeOpen) {
+              tickScopeOpen = false
+              virtualClock!.commitTransactionTickScope({ isolateErrors: true })
+            }
+            flushPostCommit?.()
+          }
+          settledResponse = response
+          settledOutcome = {
+            outcome: 'replayed',
+            replay: true,
+            requestId: response.requestId,
+            auditId: response.auditId,
+            effectCount: response.effects.length,
+            warningCount: response.warnings.length,
+          }
         }
-        if (existing.status !== 'completed' || existing.response_json === null) {
-          throw new CommandConflictError('The idempotent command has not reached a replayable result')
-        }
-        if (invocation.replay === 'reject') {
-          throw new CommandConflictError('The one-time command result cannot be replayed')
-        }
-        const response = storedCommandResponseSchema.extend({
-          data: invocation.dataSchema,
-        }).parse(JSON.parse(existing.response_json))
-        this.#database.driver.exec('COMMIT')
-        if (tickScopeOpen) {
-          tickScopeOpen = false
-          virtualClock!.commitTransactionTickScope({ isolateErrors: true })
-        }
-        recordOutcome?.({
-          outcome: 'replayed',
-          replay: true,
-          requestId: response.requestId,
-          auditId: response.auditId,
-          effectCount: response.effects.length,
-          warningCount: response.warnings.length,
-        })
-        return response
       }
 
-      if (invocation.contextRequirement === 'current') {
-        this.#workspaces.assertCurrent(context, context.scenarioRunId)
-      } else if (invocation.contextRequirement === 'known') {
-        this.#workspaces.assertKnown(context, context.scenarioRunId)
-      } else {
-        this.#workspaces.assertActive(context, context.scenarioRunId)
-      }
-
-      invocation.authorize?.()
-      this.#checkExpectedVersions(context, invocation.expectedVersions)
-      try {
-        this.#database.driver.prepare(`
-          INSERT INTO command_receipt (
-            workspace_id, epoch, actor_id, practitioner_role_id, agent_grant_id, operation, idempotency_key,
-            request_hash, status, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'executing', ?, ?)
-        `).run(
-          context.workspaceId,
-          context.epoch,
-          context.actorId,
-          context.practitionerRoleId ?? null,
-          context.agentGrantId ?? null,
-          invocation.operation,
-          invocation.idempotencyKey,
-          requestHash,
-          now,
-          now,
-        )
-      } catch (error) {
-        if (!isMissingAgentGrantColumnError(error)) throw error
-        if (context.agentGrantId !== undefined) {
-          throw new Error('command_receipt.agent_grant_id column is required when executing with an Agent Grant', {
-            cause: error,
-          })
+      if (settledResponse === undefined) {
+        if (invocation.contextRequirement === 'current') {
+          this.#workspaces.assertCurrent(context, context.scenarioRunId)
+        } else if (invocation.contextRequirement === 'known') {
+          this.#workspaces.assertKnown(context, context.scenarioRunId)
+        } else {
+          this.#workspaces.assertActive(context, context.scenarioRunId)
         }
-        this.#database.driver.prepare(`
-          INSERT INTO command_receipt (
-            workspace_id, epoch, actor_id, practitioner_role_id, operation, idempotency_key,
-            request_hash, status, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'executing', ?, ?)
-        `).run(
-          context.workspaceId,
-          context.epoch,
-          context.actorId,
-          context.practitionerRoleId ?? null,
-          invocation.operation,
-          invocation.idempotencyKey,
-          requestHash,
-          now,
-          now,
-        )
-      }
 
-      const onCommitCallbacks: Array<() => void> = []
-      const operationOwnerModule = invocation.sourceModule ?? OPERATION_OWNER_MODULE_MAP.get(invocation.operation)
-      const transactionFhir = operationOwnerModule === undefined
-        ? this.#fhir
-        : this.#fhir.forModule(operationOwnerModule)
-      const result = handler(
-        new CommandTransaction(
+        invocation.authorize?.()
+        this.#checkExpectedVersions(context, invocation.expectedVersions)
+
+        if (!isSilent) {
+          this.#insertExecutingReceipt(context, invocation.operation, invocation.idempotencyKey, requestHash, now)
+        }
+
+        const activeFrame = this.#scopeStack[this.#scopeStack.length - 1]!
+        const operationOwnerModule = invocation.sourceModule ?? OPERATION_OWNER_MODULE_MAP.get(invocation.operation)
+        const transactionFhir = operationOwnerModule === undefined
+          ? this.#fhir
+          : this.#fhir.forModule(operationOwnerModule)
+        const commandTx = new CommandTransaction(
           this.#database,
           transactionFhir,
           context,
           this.#now,
-          callback => {
-            onCommitCallbacks.push(callback)
+          (callback) => {
+            if (isSilent) {
+              activeFrame.silentCollectedCallbacks.push(callback)
+            } else {
+              activeFrame.callbacks.push(callback)
+            }
           },
           this.inTransactionHooks,
-        ),
-      )
-      const auditId = uuidv7()
-      const requestId = uuidv7()
-      const response: CommandResponse<Data> = {
-        ...result,
-        auditId,
-        requestId,
-        warnings: result.warnings ?? [],
-      }
-      this.#appendAudit(
-        context,
-        invocation.operation,
-        requestHash,
-        auditId,
-        now,
-        'success',
-        result.effects,
-        'E',
-        result.clinicalQuality,
-      )
-      const traceId = this.#appendTrace(
-        context,
-        invocation.operation,
-        result.effects,
-        now,
-        'success',
-        requestId,
-      )
-      const insertEffect = this.#database.driver.prepare(`
-        INSERT INTO command_effect (
-          workspace_id, epoch, actor_id, operation, idempotency_key,
-          effect_index, kind, reference, version_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `)
-      result.effects.forEach((effect, index) => {
-        insertEffect.run(...receiptKey, index, effect.kind, effect.reference, effect.versionId)
-      })
-      this.#database.driver.prepare(`
-        UPDATE command_receipt
-        SET status = 'completed', response_json = ?, request_id = ?, audit_id = ?,
-          trace_id = ?, updated_at = ?
-        WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
-          AND operation = ? AND idempotency_key = ?
-      `).run(
-        JSON.stringify(invocation.storedResponse?.(response) ?? response),
-        requestId,
-        auditId,
-        traceId,
-        now,
-        ...receiptKey,
-      )
-      this.#database.driver.exec('COMMIT')
-      if (tickScopeOpen) {
-        tickScopeOpen = false
-        virtualClock!.commitTransactionTickScope({ isolateErrors: true })
-      }
-      for (const callback of onCommitCallbacks) {
-        // Best-effort post-commit hooks cannot turn a committed Command into a failure.
-        try {
-          callback()
-        } catch {
-          // Isolate post-commit hook failures so commit completion and remaining hooks succeed.
+          {
+            onEnqueue: () => {
+              if (!isSilent) {
+                activeFrame.outboxEnqueued = true
+              }
+            },
+            silent: isSilent,
+          },
+        )
+        const result = handler(commandTx)
+        const auditId = uuidv7()
+        const requestId = uuidv7()
+        const response: CommandResponse<Data> = {
+          ...result,
+          auditId,
+          requestId,
+          warnings: result.warnings ?? [],
+        }
+
+        if (isSilent) {
+          // 静默预演模式：不写回执、审计、操作轨迹与 Outbox，不触发监听与回调。
+          // 若处于外层 runSilentPreview 内，释放保存点以便后续预演步骤观测本步写入（外层结束时无条件回滚）；
+          // 若为独立静默调用，立即回滚本事务／保存点确保持久库零变更。
+          if (inSilentScope && savepointName !== undefined) {
+            this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+            savepointOpen = false
+            transactionFinalized = true
+            silentCollectedToReport = [...activeFrame.silentCollectedCallbacks]
+            scopeOpen = false
+            this.detachCommittedTransactionScope()
+            if (tickScopeOpen) {
+              tickScopeOpen = false
+              virtualClock!.commitTransactionTickScope()
+            }
+          } else {
+            if (savepointName !== undefined) {
+              savepointOpen = false
+              this.#database.driver.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`)
+              this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+            } else {
+              this.#database.driver.exec('ROLLBACK')
+            }
+            transactionFinalized = true
+            if (tickScopeOpen) {
+              tickScopeOpen = false
+              virtualClock!.rollbackTransactionTickScope()
+            }
+            scopeOpen = false
+            silentCollectedToReport = this.rollbackTransactionScope()
+          }
+          settledResponse = response
+        } else {
+          this.#appendAudit(
+            context,
+            invocation.operation,
+            requestHash,
+            auditId,
+            now,
+            'success',
+            result.effects,
+            'E',
+            result.clinicalQuality,
+          )
+          const traceId = this.#appendTrace(
+            context,
+            invocation.operation,
+            result.effects,
+            now,
+            'success',
+            requestId,
+          )
+          const insertEffect = this.#database.driver.prepare(`
+            INSERT INTO command_effect (
+              workspace_id, epoch, actor_id, operation, idempotency_key,
+              effect_index, kind, reference, version_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `)
+          result.effects.forEach((effect, index) => {
+            insertEffect.run(...receiptKey, index, effect.kind, effect.reference, effect.versionId)
+          })
+          this.#database.driver.prepare(`
+            UPDATE command_receipt
+            SET status = 'completed', response_json = ?, request_id = ?, audit_id = ?,
+              trace_id = ?, updated_at = ?
+            WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
+              AND operation = ? AND idempotency_key = ?
+          `).run(
+            JSON.stringify(invocation.storedResponse?.(response) ?? response),
+            requestId,
+            auditId,
+            traceId,
+            now,
+            ...receiptKey,
+          )
+
+          // 业务写入与回执／审计写入完成后、事务提交之前运行提交前钩子；抛错时整事务回滚。
+          this.#runBeforeCommitHooks(invocation, response, commandTx)
+
+          activeFrame.listenerNotifications.push({ context, effects: result.effects })
+
+          if (savepointName !== undefined) {
+            this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+            savepointOpen = false
+            transactionFinalized = true
+            if (outerSink !== undefined) {
+              // 调用方自行托管外层 SQLite 事务：将暂存后置动作全部交由 outerSink，在本保存点释放时不触发。
+              const popped = this.#scopeStack.pop()
+              scopeOpen = false
+              if (popped !== undefined) {
+                for (const callback of popped.callbacks) {
+                  outerSink.deferOnCommit(callback)
+                }
+                for (const notification of popped.listenerNotifications) {
+                  outerSink.deferListenerNotification(notification.context, notification.effects)
+                }
+                if (popped.outboxEnqueued) {
+                  outerSink.markOutboxEnqueued()
+                }
+              }
+            } else {
+              scopeOpen = false
+              this.detachCommittedTransactionScope()
+            }
+            if (tickScopeOpen) {
+              tickScopeOpen = false
+              virtualClock!.commitTransactionTickScope()
+            }
+          } else {
+            this.#database.driver.exec('COMMIT')
+            transactionFinalized = true
+            scopeOpen = false
+            const flushPostCommit = this.detachCommittedTransactionScope()
+            if (tickScopeOpen) {
+              tickScopeOpen = false
+              virtualClock!.commitTransactionTickScope({ isolateErrors: true })
+            }
+            flushPostCommit?.()
+          }
+
+          settledResponse = response
+          settledOutcome = {
+            outcome: 'committed',
+            replay: false,
+            requestId,
+            auditId,
+            effectCount: result.effects.length,
+            warningCount: response.warnings.length,
+          }
         }
       }
-      for (const listener of this.#listeners) {
-        // Best-effort notifications cannot turn a committed Command into a failure.
-        try { listener(context, result.effects) } catch { /* Queries recover missed notifications. */ }
-      }
-      recordOutcome?.({
-        outcome: 'committed',
-        replay: false,
-        requestId,
-        auditId,
-        effectCount: result.effects.length,
-        warningCount: response.warnings.length,
-      })
-      return response
     } catch (error) {
-      if (this.#database.driver.inTransaction) this.#database.driver.exec('ROLLBACK')
+      if (savepointName !== undefined) {
+        if (savepointOpen && this.#database.driver.inTransaction) {
+          savepointOpen = false
+          this.#database.driver.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`)
+          this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+        }
+      } else if (this.#database.driver.inTransaction) {
+        this.#database.driver.exec('ROLLBACK')
+      }
+      if (scopeOpen) {
+        scopeOpen = false
+        this.rollbackTransactionScope()
+      }
       if (tickScopeOpen) {
         tickScopeOpen = false
         virtualClock!.rollbackTransactionTickScope()
       }
-      this.#recordFailedAttempt(context, invocation.operation, requestHash, now)
+      // 静默模式或嵌套保存点失败不单独写入失败尝试；仅最外层未提交的非静默命令失败时写失败审计与操作轨迹。
+      if (!isSilent && savepointName === undefined && !transactionFinalized) {
+        this.#recordFailedAttempt(context, invocation.operation, requestHash, now)
+      }
       if (
         error instanceof ExpectedVersionConflictError
         && invocation.mapExpectedVersionConflict !== undefined
@@ -907,6 +1745,14 @@ export class CommandExecutor {
       }
       throw error
     }
+
+    if (silentCollectedToReport !== undefined) {
+      onSilentCallbacksCollected?.(silentCollectedToReport)
+    }
+    if (settledOutcome !== undefined) {
+      recordOutcome?.(settledOutcome)
+    }
+    return settledResponse!
   }
 
   readReceipt(
@@ -914,36 +1760,50 @@ export class CommandExecutor {
     operationId: string,
     idempotencyKey: string,
   ) {
+    const queryArgs = [
+      context.workspaceId,
+      context.epoch,
+      context.actorId,
+      context.practitionerRoleId ?? null,
+      operationId,
+      idempotencyKey,
+    ] as const
     let rawRow: unknown
     try {
       rawRow = this.#database.driver.prepare(`
-        SELECT agent_grant_id, response_json, status
+        SELECT agent_grant_id, delegating_actor_id, delegated_session_id, response_json, status
         FROM command_receipt
         WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
           AND practitioner_role_id IS ? AND operation = ? AND idempotency_key = ?
-      `).get(
-        context.workspaceId,
-        context.epoch,
-        context.actorId,
-        context.practitionerRoleId ?? null,
-        operationId,
-        idempotencyKey,
-      )
+      `).get(...queryArgs)
     } catch (error) {
-      if (!isMissingAgentGrantColumnError(error)) throw error
-      rawRow = this.#database.driver.prepare(`
-        SELECT NULL AS agent_grant_id, response_json, status
-        FROM command_receipt
-        WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
-          AND practitioner_role_id IS ? AND operation = ? AND idempotency_key = ?
-      `).get(
-        context.workspaceId,
-        context.epoch,
-        context.actorId,
-        context.practitionerRoleId ?? null,
-        operationId,
-        idempotencyKey,
-      )
+      if (isMissingDelegationColumnError(error)) {
+        try {
+          rawRow = this.#database.driver.prepare(`
+            SELECT agent_grant_id, NULL AS delegating_actor_id, NULL AS delegated_session_id, response_json, status
+            FROM command_receipt
+            WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
+              AND practitioner_role_id IS ? AND operation = ? AND idempotency_key = ?
+          `).get(...queryArgs)
+        } catch (nestedError) {
+          if (!isMissingAgentGrantColumnError(nestedError)) throw nestedError
+          rawRow = this.#database.driver.prepare(`
+            SELECT NULL AS agent_grant_id, NULL AS delegating_actor_id, NULL AS delegated_session_id, response_json, status
+            FROM command_receipt
+            WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
+              AND practitioner_role_id IS ? AND operation = ? AND idempotency_key = ?
+          `).get(...queryArgs)
+        }
+      } else if (isMissingAgentGrantColumnError(error)) {
+        rawRow = this.#database.driver.prepare(`
+          SELECT NULL AS agent_grant_id, NULL AS delegating_actor_id, NULL AS delegated_session_id, response_json, status
+          FROM command_receipt
+          WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
+            AND practitioner_role_id IS ? AND operation = ? AND idempotency_key = ?
+        `).get(...queryArgs)
+      } else {
+        throw error
+      }
     }
     const row = receiptLookupRowSchema.optional().parse(rawRow)
     if (row === undefined) {
@@ -951,10 +1811,101 @@ export class CommandExecutor {
     }
     return {
       ...(row.agent_grant_id === null ? {} : { agentGrantId: row.agent_grant_id }),
+      ...(row.delegated_session_id === null ? {} : { delegatedSessionId: row.delegated_session_id }),
+      ...(row.delegating_actor_id === null ? {} : { delegatingActorId: row.delegating_actor_id }),
       idempotencyKey,
       operationId,
       ...(row.response_json === null ? {} : { response: JSON.parse(row.response_json) as unknown }),
       status: row.status,
+    }
+  }
+
+  /**
+   * 不抛错的回执恢复查询：按 `(workspaceId, epoch, actorId, operation, idempotencyKey)` 查询，
+   * 不绑定当前执业岗位；缺失或未完成时不抛 404，仅返回 `{ found: false }` 或 `{ found: true, receipt }`。
+   */
+  lookupRecoveryReceipt(query: CommandReceiptRecoveryQuery): CommandReceiptRecoveryResult {
+    const queryArgs = [
+      query.workspaceId,
+      query.epoch,
+      query.actorId,
+      query.operation,
+      query.idempotencyKey,
+    ] as const
+    let rawRow: unknown
+    try {
+      rawRow = this.#database.driver.prepare(`
+        SELECT workspace_id, epoch, actor_id, practitioner_role_id, agent_grant_id,
+          delegating_actor_id, delegated_session_id, operation, idempotency_key,
+          request_hash, status, response_json, request_id, audit_id, trace_id,
+          created_at, updated_at
+        FROM command_receipt
+        WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
+          AND operation = ? AND idempotency_key = ?
+      `).get(...queryArgs)
+    } catch (error) {
+      if (isMissingDelegationColumnError(error)) {
+        try {
+          rawRow = this.#database.driver.prepare(`
+            SELECT workspace_id, epoch, actor_id, practitioner_role_id, agent_grant_id,
+              NULL AS delegating_actor_id, NULL AS delegated_session_id, operation, idempotency_key,
+              request_hash, status, response_json, request_id, audit_id, trace_id,
+              created_at, updated_at
+            FROM command_receipt
+            WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
+              AND operation = ? AND idempotency_key = ?
+          `).get(...queryArgs)
+        } catch (nestedError) {
+          if (!isMissingAgentGrantColumnError(nestedError)) throw nestedError
+          rawRow = this.#database.driver.prepare(`
+            SELECT workspace_id, epoch, actor_id, practitioner_role_id, NULL AS agent_grant_id,
+              NULL AS delegating_actor_id, NULL AS delegated_session_id, operation, idempotency_key,
+              request_hash, status, response_json, request_id, audit_id, trace_id,
+              created_at, updated_at
+            FROM command_receipt
+            WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
+              AND operation = ? AND idempotency_key = ?
+          `).get(...queryArgs)
+        }
+      } else if (isMissingAgentGrantColumnError(error)) {
+        rawRow = this.#database.driver.prepare(`
+          SELECT workspace_id, epoch, actor_id, practitioner_role_id, NULL AS agent_grant_id,
+            NULL AS delegating_actor_id, NULL AS delegated_session_id, operation, idempotency_key,
+            request_hash, status, response_json, request_id, audit_id, trace_id,
+            created_at, updated_at
+          FROM command_receipt
+          WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
+            AND operation = ? AND idempotency_key = ?
+        `).get(...queryArgs)
+      } else {
+        throw error
+      }
+    }
+    const row = recoveryReceiptRowSchema.optional().parse(rawRow)
+    if (row === undefined || row.status !== 'completed' || row.response_json === null) {
+      return { found: false }
+    }
+    return {
+      found: true,
+      receipt: {
+        actorId: row.actor_id,
+        ...(row.agent_grant_id === null ? {} : { agentGrantId: row.agent_grant_id }),
+        ...(row.audit_id === null ? {} : { auditId: row.audit_id }),
+        createdAt: row.created_at,
+        ...(row.delegated_session_id === null ? {} : { delegatedSessionId: row.delegated_session_id }),
+        ...(row.delegating_actor_id === null ? {} : { delegatingActorId: row.delegating_actor_id }),
+        epoch: row.epoch,
+        idempotencyKey: row.idempotency_key,
+        operation: row.operation,
+        ...(row.practitioner_role_id === null ? {} : { practitionerRoleId: row.practitioner_role_id }),
+        requestHash: row.request_hash,
+        ...(row.request_id === null ? {} : { requestId: row.request_id }),
+        response: JSON.parse(row.response_json) as unknown,
+        status: 'completed',
+        ...(row.trace_id === null ? {} : { traceId: row.trace_id }),
+        updatedAt: row.updated_at,
+        workspaceId: row.workspace_id,
+      },
     }
   }
 
@@ -1011,10 +1962,14 @@ export class CommandExecutor {
       SELECT sequence, hash FROM audit_head WHERE workspace_id = ? AND epoch = ?
     `).get(context.workspaceId, context.epoch) as { hash: string; sequence: number }
     const sequence = head.sequence + 1
-    const currentHash = hashJson({
+    const delegatingActorId = normalizeOptionalString(context.delegatingActorId)
+    const delegatedSessionId = normalizeOptionalString(context.delegatedSessionId)
+    const currentHash = computeAuditEntryHash({
       actorId: context.actorId,
-      ...(context.agentGrantId === undefined ? {} : { agentGrantId: context.agentGrantId }),
+      agentGrantId: context.agentGrantId,
       auditId,
+      delegatedSessionId,
+      delegatingActorId,
       operation,
       practitionerId: context.practitionerId,
       practitionerRoleId: context.practitionerRoleId,
@@ -1024,38 +1979,7 @@ export class CommandExecutor {
       sequence,
       timestamp,
     })
-    try {
-      this.#database.driver.prepare(`
-        INSERT INTO audit_log (
-          workspace_id, epoch, audit_id, sequence, previous_hash, current_hash,
-          real_timestamp, actor_id, practitioner_id, practitioner_role_id,
-          role_code, scenario_run_id, operation, outcome, request_hash, agent_grant_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        context.workspaceId,
-        context.epoch,
-        auditId,
-        sequence,
-        head.hash,
-        currentHash,
-        timestamp,
-        context.actorId,
-        context.practitionerId ?? null,
-        context.practitionerRoleId ?? null,
-        context.roleCode,
-        context.scenarioRunId,
-        operation,
-        outcome,
-        requestHash,
-        context.agentGrantId ?? null,
-      )
-    } catch (error) {
-      if (!isMissingAgentGrantColumnError(error)) throw error
-      if (context.agentGrantId !== undefined) {
-        throw new Error('audit_log.agent_grant_id column is required when auditing with an Agent Grant', {
-          cause: error,
-        })
-      }
+    const insertLegacyAuditWithoutAgentOrDelegation = () => {
       this.#database.driver.prepare(`
         INSERT INTO audit_log (
           workspace_id, epoch, audit_id, sequence, previous_hash, current_hash,
@@ -1079,6 +2003,93 @@ export class CommandExecutor {
         outcome,
         requestHash,
       )
+    }
+    try {
+      this.#database.driver.prepare(`
+        INSERT INTO audit_log (
+          workspace_id, epoch, audit_id, sequence, previous_hash, current_hash,
+          real_timestamp, actor_id, practitioner_id, practitioner_role_id,
+          role_code, scenario_run_id, operation, outcome, request_hash, agent_grant_id,
+          delegating_actor_id, delegated_session_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        context.workspaceId,
+        context.epoch,
+        auditId,
+        sequence,
+        head.hash,
+        currentHash,
+        timestamp,
+        context.actorId,
+        context.practitionerId ?? null,
+        context.practitionerRoleId ?? null,
+        context.roleCode,
+        context.scenarioRunId,
+        operation,
+        outcome,
+        requestHash,
+        context.agentGrantId ?? null,
+        delegatingActorId ?? null,
+        delegatedSessionId ?? null,
+      )
+    } catch (error) {
+      if (isMissingDelegationColumnError(error)) {
+        if (delegatingActorId !== undefined || delegatedSessionId !== undefined) {
+          throw new Error(
+            'audit_log.delegating_actor_id and delegated_session_id columns are required when auditing in a delegated session',
+            { cause: error },
+          )
+        }
+        try {
+          this.#database.driver.prepare(`
+            INSERT INTO audit_log (
+              workspace_id, epoch, audit_id, sequence, previous_hash, current_hash,
+              real_timestamp, actor_id, practitioner_id, practitioner_role_id,
+              role_code, scenario_run_id, operation, outcome, request_hash, agent_grant_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(
+            context.workspaceId,
+            context.epoch,
+            auditId,
+            sequence,
+            head.hash,
+            currentHash,
+            timestamp,
+            context.actorId,
+            context.practitionerId ?? null,
+            context.practitionerRoleId ?? null,
+            context.roleCode,
+            context.scenarioRunId,
+            operation,
+            outcome,
+            requestHash,
+            context.agentGrantId ?? null,
+          )
+        } catch (nestedError) {
+          if (!isMissingAgentGrantColumnError(nestedError)) throw nestedError
+          if (context.agentGrantId !== undefined) {
+            throw new Error('audit_log.agent_grant_id column is required when auditing with an Agent Grant', {
+              cause: nestedError,
+            })
+          }
+          insertLegacyAuditWithoutAgentOrDelegation()
+        }
+      } else if (isMissingAgentGrantColumnError(error)) {
+        if (context.agentGrantId !== undefined) {
+          throw new Error('audit_log.agent_grant_id column is required when auditing with an Agent Grant', {
+            cause: error,
+          })
+        }
+        if (delegatingActorId !== undefined || delegatedSessionId !== undefined) {
+          throw new Error(
+            'audit_log.delegating_actor_id and delegated_session_id columns are required when auditing in a delegated session',
+            { cause: error },
+          )
+        }
+        insertLegacyAuditWithoutAgentOrDelegation()
+      } else {
+        throw error
+      }
     }
     const update = this.#database.driver.prepare(`
       UPDATE audit_head SET sequence = ?, hash = ?

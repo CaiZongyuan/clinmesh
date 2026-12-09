@@ -133,6 +133,7 @@ export type IdentityErrorCode =
   | 'OPERATION_WORLD_NOT_ALLOWED'
   | 'PASSWORD_TOO_LONG'
   | 'PASSWORD_TOO_SHORT'
+  | 'PRACTITIONER_ROLE_REQUIRED'
   | 'ROLE_NOT_ALLOWED'
   | 'STAFF_DEPARTMENT_NOT_FOUND'
   | 'STAFF_DEPARTMENT_REQUIRED'
@@ -167,6 +168,7 @@ const BAD_REQUEST_IDENTITY_ERROR_CODES = new Set<IdentityErrorCode>([
   'ACTIVATION_CODE_INVALID',
   'PASSWORD_TOO_SHORT',
   'PASSWORD_TOO_LONG',
+  'PRACTITIONER_ROLE_REQUIRED',
   'STAFF_DEPARTMENT_REQUIRED',
   'STAFF_WARD_REQUIRED',
   'STAFF_WARD_DEPARTMENT_MISMATCH',
@@ -296,6 +298,7 @@ export function computeOperationCatalogHash(
       mode: operation.mode,
       output: z.toJSONSchema(operation.output),
       previewToken: operation.previewToken,
+      previewable: operation.previewable,
       requirements: operation.requirements,
       risk: operation.risk,
       roles: operation.roles,

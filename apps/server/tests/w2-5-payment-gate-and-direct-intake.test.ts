@@ -61,11 +61,11 @@ import {
   type OutpatientReportClosureExtensionPort,
 } from '../src/modules/outpatient/index.ts'
 import { canTransitionOutpatientCase } from '../src/modules/outpatient/domain/outpatient-rules.ts'
-import {
-  createClinMeshRuntime,
-  type ClinMeshSliceRuntime,
-  type ExternalAdapterBinding,
+import type {
+  ClinMeshSliceRuntime,
+  ExternalAdapterBinding,
 } from '../src/runtime.ts'
+import { createClinMeshRuntimeWithTestRoleClient as createClinMeshRuntime } from './fixtures/request-role.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
 
@@ -591,6 +591,8 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
         '0142_external-report-receipt-and-finding-link.sql',
         '0143_launch-ticket-jti.sql',
         '0144_inbound-processed-message.sql',
+        '0145_command-delegation-columns.sql',
+        '0146_practitioner-role-followup-nurse.sql',
       ],
       schemaVersion: expectedSchemaVersion(),
     })

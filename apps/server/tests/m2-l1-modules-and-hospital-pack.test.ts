@@ -28,6 +28,7 @@ import { DEFAULT_ENABLED_MODULE_IDS } from '../src/kernel/index.ts'
 import { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
 import { applyMigrations, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
+import { withTestPractitionerRoleClient } from './fixtures/request-role.ts'
 
 describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governance & assembly APIs', () => {
   const runtimes: Array<Awaited<ReturnType<typeof createClinMeshRuntime>>> = []
@@ -49,7 +50,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
     const directory = await mkdtemp(join(tmpdir(), prefix))
     temporaryDirectories.push(directory)
     const password = `Test-${randomUUID()}-Aa1!`
-    const runtime = await createClinMeshRuntime({
+    const runtime = withTestPractitionerRoleClient(await createClinMeshRuntime({
       authBaseUrl: 'http://localhost',
       authSecret: 'test-auth-secret-with-at-least-32-characters',
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
@@ -58,7 +59,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
       ...extra,
-    })
+    }))
     runtimes.push(runtime)
     return { directory, password, runtime }
   }
@@ -945,7 +946,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
     const databasePath = join(directory, 'clinmesh.sqlite')
 
     const openRuntime = async () => {
-      const rt = await createClinMeshRuntime({
+      const rt = withTestPractitionerRoleClient(await createClinMeshRuntime({
         authBaseUrl: 'http://localhost',
         authSecret: 'test-auth-secret-with-at-least-32-characters',
         cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
@@ -953,7 +954,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
         demoPassword: password,
         migrationMode: 'apply',
         trustedOrigins: ['http://localhost'],
-      })
+      }))
       runtimes.push(rt)
       return rt
     }

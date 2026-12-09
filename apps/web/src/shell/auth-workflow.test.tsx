@@ -195,19 +195,21 @@ describe('trusted Web session workflow', () => {
   })
 
   it('switches to a granted Practitioner Role and clears the previous role workspace', async () => {
-    let session = administratorSession
     let scenarioRequests = 0
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = new URL(String(input), 'http://localhost').pathname
+      const requestedRoleId = new Headers(init?.headers).get('X-ClinMesh-Practitioner-Role')
+      if (path === '/api/auth/role') {
+        throw new Error('Browser role switching must not call POST /api/auth/role')
+      }
       if (path === '/api/sim/v1/scenario-providers') return Response.json({ items: [] })
       if (path === '/api/sim/v1/synthetic-patients') return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
-      if (path === '/api/auth/context') return Response.json(session)
-      if (path === '/api/auth/role') {
-        const request = JSON.parse(String(init?.body)) as { practitionerRoleId: string }
-        session = request.practitionerRoleId === 'practitioner-role-registrar'
-          ? administratorAsRegistrarSession
-          : administratorSession
-        return Response.json(session)
+      if (path === '/api/auth/context') {
+        return Response.json(
+          requestedRoleId === 'practitioner-role-registrar'
+            ? administratorAsRegistrarSession
+            : administratorSession,
+        )
       }
       if (path === '/api/sim/v1/scenario-runs/current') {
         scenarioRequests += 1
@@ -225,9 +227,11 @@ describe('trusted Web session workflow', () => {
         })
       }
       if (path === '/api/his/v1/catalogs/registration') {
+        expect(requestedRoleId).toBe('practitioner-role-registrar')
         return Response.json({ departments: [], locations: [], virtualDate: '2026-08-24', visitTypes: [] })
       }
       if (path === '/api/his/v1/registrations') {
+        expect(requestedRoleId).toBe('practitioner-role-registrar')
         return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
       }
       throw new Error(`Unexpected request: ${path}`)
@@ -294,18 +298,24 @@ describe('trusted Web session workflow', () => {
   })
 
   it('shows a permission state when a stale role grant is rejected', async () => {
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = new URL(String(input), 'http://localhost').pathname
+      const requestedRoleId = new Headers(init?.headers).get('X-ClinMesh-Practitioner-Role')
+      if (path === '/api/auth/role') {
+        throw new Error('Browser role switching must not call POST /api/auth/role')
+      }
       if (path === '/api/sim/v1/scenario-providers') return Response.json({ items: [] })
       if (path === '/api/sim/v1/synthetic-patients') return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
-      if (path === '/api/auth/context') return Response.json(administratorSession)
-      if (path === '/api/auth/role') {
-        return Response.json({
-          error: {
-            code: 'ROLE_NOT_ALLOWED',
-            message: 'The selected Practitioner Role is no longer available',
-          },
-        }, { status: 403 })
+      if (path === '/api/auth/context') {
+        if (requestedRoleId === 'practitioner-role-registrar') {
+          return Response.json({
+            error: {
+              code: 'ROLE_NOT_ALLOWED',
+              message: 'The selected Practitioner Role is no longer available',
+            },
+          }, { status: 403 })
+        }
+        return Response.json(administratorSession)
       }
       if (path === '/api/sim/v1/scenario-runs/current') {
         return Response.json({

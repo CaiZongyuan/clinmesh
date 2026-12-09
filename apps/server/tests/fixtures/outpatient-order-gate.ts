@@ -11,6 +11,7 @@ import {
   type ClinicalDocumentContent,
 } from '@clinmesh/contracts/his'
 import type { createClinMeshRuntime } from '../../src/runtime.ts'
+import { getCookiePractitionerRole, practitionerRoleHeader, rememberCookiePractitionerRole } from './request-role.ts'
 
 type Runtime = Pick<Awaited<ReturnType<typeof createClinMeshRuntime>>, 'app'>
 
@@ -42,6 +43,7 @@ function commandInit(
       cookie,
       'idempotency-key': randomUUID(),
       origin,
+      ...practitionerRoleHeader(cookie),
     },
     method,
   }
@@ -53,6 +55,9 @@ async function ensureConsultationStarted(
   caseId: string,
   origin: string,
 ) {
+  if (getCookiePractitionerRole(doctorCookie) === undefined) {
+    await rememberCookiePractitionerRole(runtime, doctorCookie)
+  }
   let detailResponse = await runtime.app.request(`/api/his/v1/doctor/cases/${caseId}`, {
     headers: { cookie: doctorCookie },
   })
