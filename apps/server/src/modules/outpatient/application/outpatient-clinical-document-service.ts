@@ -136,7 +136,10 @@ export class OutpatientClinicalDocumentService {
 
   encounterCompletionPolicy(context: ActorContext, encounterId: string): EncounterCompletionPreview {
     const outpatientCase = this.#context.caseByEncounter(context, encounterId)
-    this.#context.assertCaseResponsibility(context, outpatientCase.case_id)
+    const access = this.#context.assertCaseReadable(context, outpatientCase.case_id, outpatientCase.patient_id)
+    if (access.source === 'unit-pool') {
+      throw new WorkflowError('ROLE_NOT_ALLOWED', 'The outpatient case has not been claimed by an attending doctor')
+    }
     if (!this.#context.hasConsultation(context, outpatientCase.case_id)) {
       throw new WorkflowError(
         'WORKFLOW_CONFLICT',
@@ -204,7 +207,10 @@ export class OutpatientClinicalDocumentService {
       authorize: () => {
         this.#context.assertRole(input.context, ['outpatient-doctor'])
         const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
-        this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+        const access = this.#context.assertCaseReadable(input.context, outpatientCase.case_id, outpatientCase.patient_id)
+        if (access.source !== 'personal-responsibility' || access.handoffReadonly) {
+          throw new WorkflowError('ROLE_NOT_ALLOWED', '当前执业岗位无权完诊该门诊病例')
+        }
         if (
           Object.keys(input.expectedVersions).length !== 1
           || input.expectedVersions[expectedReference] === undefined
@@ -265,6 +271,10 @@ export class OutpatientClinicalDocumentService {
           },
         }, encounter.meta.versionId),
       )
+      this.#context.careTeamWrite?.completeOutpatientAttending(input.context, {
+        caseId: outpatientCase.case_id,
+        endedAt: completedAt,
+      })
       if (
         !this.#context.requiresLocalPayment
         && this.#context.hasPharmacy
@@ -1014,6 +1024,10 @@ export class OutpatientClinicalDocumentService {
         })
       }
       this.#context.cases.markRegistrationCompleted(input.context, preview.case_id)
+      this.#context.careTeamWrite?.completeOutpatientAttending(input.context, {
+        caseId: preview.case_id,
+        endedAt: now,
+      })
       const created = [...(chargeItem === undefined ? [] : [chargeItem]), composition, bundle, provenance]
       const updated = [signedCondition, ...signedMedicationRequests, completedEncounter, completedTask]
       return {
@@ -1056,7 +1070,7 @@ export class OutpatientClinicalDocumentService {
     return this.#context.commands.execute({
       authorize: () => {
         this.#context.assertRole(input.context, ['outpatient-doctor'])
-        const source = this.#context.documents.findSignedDocumentResponsibilityByComposition(
+        const source = this.#context.documents.findSignedDocumentRevisionSourceByComposition(
           input.context,
           input.compositionId,
         )
@@ -1066,6 +1080,20 @@ export class OutpatientClinicalDocumentService {
             owner: 'clinical-document',
             resource: `Composition/${input.compositionId}`,
           })
+        }
+        if (this.#context.accessJudgment !== undefined) {
+          const decision = this.#context.accessJudgment.evaluateSubjectAccess(input.context, {
+            subjectKind: 'outpatient',
+            subjectId: source.case_id,
+            patientId: source.patient_id,
+          })
+          if (decision.source !== 'personal-responsibility' || decision.handoffReadonly) {
+            throw new WorkflowError(
+              'ROLE_NOT_ALLOWED',
+              'Only the doctor responsible for the outpatient case can revise its Clinical Document',
+            )
+          }
+          return
         }
         if (source.practitioner_role_id !== input.context.practitionerRoleId) {
           throw new WorkflowError(

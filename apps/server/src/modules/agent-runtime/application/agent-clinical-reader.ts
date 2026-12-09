@@ -58,6 +58,8 @@ export function createVisibleCaseReader(
         roleCode: scope.roleCode,
         ...(scope.practitionerId ? { practitionerId: scope.practitionerId } : {}),
         ...(scope.practitionerRoleId ? { practitionerRoleId: scope.practitionerRoleId } : {}),
+        ...(scope.organizationId ? { organizationId: scope.organizationId } : {}),
+        ...(scope.locationId ? { locationId: scope.locationId } : {}),
       }
       return readDoctorCaseDetail(actor, scope.caseId)
     } catch {

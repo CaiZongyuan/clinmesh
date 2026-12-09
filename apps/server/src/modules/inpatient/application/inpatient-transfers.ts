@@ -68,8 +68,8 @@ export class InpatientTransfersService {
   }
 
   read(context: ActorContext, admissionId: string) {
-    this.#unit.assertRole(context, ['inpatient-doctor', 'ward-nurse'])
-    this.#unit.admissionBinding(context, admissionId)
+    this.#unit.assertReadRole(context, ['inpatient-doctor', 'ward-nurse'])
+    this.#unit.readAdmissionBinding(context, admissionId)
     const rows = this.#unit.admissionRepo.listTransfersForAdmission(context, admissionId)
     return inpatientTransfersSchema.parse({
       admissionId,
@@ -184,7 +184,7 @@ export class InpatientTransfersService {
       const transfer = this.#row(context, input.admissionId, input.transferId)
       if (action === 'receive') {
         if (transfer.target_organization_id !== context.organizationId || transfer.target_ward_id !== context.locationId) {
-          throw new InpatientError('INPATIENT_SCOPE_FORBIDDEN', '仅目标病区护士可以接收转科', 403)
+          throw new InpatientError('ROLE_NOT_ALLOWED', '仅目标病区护士可以接收转科', 403)
         }
         if (transfer.status === 'completed') this.#unit.admissionBinding(context, input.admissionId)
       } else {
@@ -242,6 +242,16 @@ export class InpatientTransfersService {
           input.encounterVersion,
           now,
         )
+        this.#unit.careTeamWrite?.recordInpatientWardTransfer(context, {
+          admissionId: input.admissionId,
+          patientId: admission.patient_id,
+          previousOrganizationId: row.source_organization_id,
+          previousWardId: row.source_ward_id,
+          targetOrganizationId: row.target_organization_id,
+          targetWardId: row.target_ward_id,
+          transferId: row.transfer_id,
+          transferredAt: now,
+        })
         effects.push({ kind: 'updated', reference: `Encounter/${input.admissionId}`, versionId: encounter.meta!.versionId! })
       }
       const next = action === 'handover' ? 'handed-over' : action === 'receive' ? 'completed' : 'cancelled'

@@ -433,3 +433,62 @@ query_reports:
         - status
     uiScreenRefs:
       - SCR-PHARMACY-WORKBENCH
+
+  - id: RPT-CARE-TEAM-ASSIGNMENTS
+    name: 门诊与住院照护团队分配查询视图
+    alias: 照护团队分配列表
+    queryType: LIST_QUERY
+    behaviorRef: BEH-QRY-CARE-TEAM-LIST
+    description: 返回指定门诊病例或住院记录在 identity 域 care_team_assignment 中的单元池、当前主诊及 72 小时交班只读记录。
+    primarySource:
+      aggregateRef: AGG-ENCOUNTER
+      alias: enc
+    joins: []
+    parameters:
+      - name: subjectKind
+        label: 照护主体类型
+        type: String
+        required: true
+      - name: subjectId
+        label: 照护主体标识
+        type: String
+        required: true
+      - name: status
+        label: 分配状态筛选
+        type: String
+        required: false
+    conditions:
+      - conditionId: COND-CTA-SUBJECT-ID
+        field: enc.outpatientCaseId
+        operator: "="
+        parameterRef: subjectId
+    resultColumns:
+      - name: assignmentId
+        label: 分配记录标识
+        sourceExpr: enc.id
+        dataType: String
+      - name: responsiblePractitionerRoleId
+        label: 主诊执业岗位
+        sourceExpr: enc.responsiblePractitionerRoleId
+        dataType: String
+      - name: status
+        label: 照护状态
+        sourceExpr: enc.status
+        dataType: String
+    groupBy: []
+    orderBy:
+      - field: enc.outpatientCaseId
+        direction: ASC
+    referenceSql:
+      dialect: SQLite
+      sql: "SELECT cta.assignment_id AS assignmentId, cta.practitioner_role_id AS responsiblePractitionerRoleId, cta.status FROM care_team_assignment cta WHERE cta.subject_kind = :subjectKind AND cta.subject_id = :subjectId AND (:status IS NULL OR cta.status = :status) ORDER BY cta.assigned_at DESC, cta.assignment_id DESC"
+      parameterMappings:
+        - subjectKind
+        - subjectId
+        - status
+      resultMappings:
+        - assignmentId
+        - responsiblePractitionerRoleId
+        - status
+    uiScreenRefs:
+      - SCR-DOCTOR-CASE-WORKBENCH

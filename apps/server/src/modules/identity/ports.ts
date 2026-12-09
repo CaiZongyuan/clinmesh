@@ -1,4 +1,12 @@
 import type { SessionContext, WorldMode } from '@clinmesh/contracts/his'
+import type {
+  CareTeamAssignment,
+  CareTeamSubjectKind,
+  ListCareTeamAssignmentsQuery,
+  ListCareTeamAssignmentsResponse,
+  TransferCareTeamInput,
+  TransferCareTeamResponse,
+} from '@clinmesh/contracts/care-team'
 import type { ContractModuleId } from '@clinmesh/contracts/runtime-assembly'
 import type {
   CreateStaffAccountInput,
@@ -27,7 +35,15 @@ import type {
   revokedAgentCapabilityGrantSchema,
 } from '@clinmesh/contracts/agent'
 import type { z } from 'zod'
-import { createPortToken, type ActorContext } from '../../kernel/index.ts'
+import {
+  createPortToken,
+  type ActorContext,
+  type FhirAccessPredicatePort,
+  type PatientSqlColumnRefs,
+  type SqlPredicate,
+  type SubjectSqlColumnRefs,
+  type SystemActorScope,
+} from '../../kernel/index.ts'
 import {
   DEFAULT_DEMO_PASSWORD,
   IdentityError,
@@ -169,6 +185,7 @@ export interface ResolveSystemActorInput {
   readonly operation: string
   readonly resource: string
   readonly scenarioRunId: string
+  readonly systemScope?: SystemActorScope | undefined
   readonly workspaceId: string
 }
 
@@ -250,4 +267,298 @@ export interface IdentityPort {
 export const IDENTITY_PORT = createPortToken<IdentityPort>('identity.service', {
   owner: 'identity',
   description: 'Authentication, session context, RBAC, and Agent Capability Grants',
+})
+
+export interface RecordOutpatientUnitPoolInput {
+  readonly caseId: string
+  readonly patientId: string
+  readonly departmentId: string
+  readonly sourceKind: 'registration' | 'direct-intake' | 'external-sync'
+  readonly sourceReference: string
+  readonly assignedAt: string
+}
+
+export interface ClaimOutpatientAttendingInput {
+  readonly caseId: string
+  readonly patientId: string
+  readonly departmentId: string
+  readonly practitionerRoleId: string
+  readonly sourceKind?: 'outpatient-claim' | 'direct-intake' | 'external-sync'
+  readonly sourceReference: string
+  readonly assignedAt: string
+}
+
+export interface CompleteOutpatientAttendingInput {
+  readonly caseId: string
+  readonly endedAt: string
+}
+
+export interface RecordInpatientAdmissionPoolInput {
+  readonly admissionId: string
+  readonly patientId: string
+  readonly organizationId: string
+  readonly wardId: string
+  readonly sourceReference: string
+  readonly assignedAt: string
+}
+
+export interface RecordInpatientWardTransferInput {
+  readonly admissionId: string
+  readonly patientId: string
+  readonly previousOrganizationId: string
+  readonly previousWardId: string
+  readonly targetOrganizationId: string
+  readonly targetWardId: string
+  readonly transferId: string
+  readonly transferredAt: string
+}
+
+export interface CareTeamWritePort {
+  recordOutpatientUnitPool(
+    context: ActorContext,
+    input: RecordOutpatientUnitPoolInput,
+  ): CareTeamAssignment
+  claimOutpatientAttending(
+    context: ActorContext,
+    input: ClaimOutpatientAttendingInput,
+  ): CareTeamAssignment
+  completeOutpatientAttending(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    input: CompleteOutpatientAttendingInput,
+  ): CareTeamAssignment | undefined
+  recordInpatientAdmissionPool(
+    context: ActorContext,
+    input: RecordInpatientAdmissionPoolInput,
+  ): CareTeamAssignment
+  recordInpatientWardTransfer(
+    context: ActorContext,
+    input: RecordInpatientWardTransferInput,
+  ): {
+    readonly previousPool: CareTeamAssignment | undefined
+    readonly activePool: CareTeamAssignment
+  }
+}
+
+export const CARE_TEAM_WRITE_PORT = createPortToken<CareTeamWritePort>('identity.care-team-write', {
+  owner: 'identity',
+  description: 'Synchronous in-transaction write port for outpatient/inpatient care_team_assignment projection maintenance',
+})
+
+export interface CareTeamTransferBlockerInput {
+  readonly workspaceId: string
+  readonly epoch: string
+  readonly patientId: string
+  readonly subjectKind: CareTeamSubjectKind
+  readonly subjectId: string
+  readonly assignmentId: string
+  readonly fromPractitionerRoleId: string
+  readonly targetPractitionerRoleId: string
+  readonly actor: ActorContext
+}
+
+export interface CareTeamTransferBlockReason {
+  readonly code: string
+  readonly message: string
+  readonly status?: 403 | 409 | 422
+}
+
+/**
+ * 转交前置阻塞守卫扩展点：默认空操作；高层模块（如待签批变更）在 link 阶段注入执行中守卫（如 409 CHANGESET_EXECUTING）。
+ */
+export type CareTeamTransferBlocker = (
+  input: CareTeamTransferBlockerInput,
+) => CareTeamTransferBlockReason | void
+
+export interface CareTeamServicePort extends CareTeamWritePort {
+  listAssignments(
+    actor: ActorContext,
+    query: ListCareTeamAssignmentsQuery,
+  ): ListCareTeamAssignmentsResponse
+  transferOutpatientAttending(input: {
+    readonly actor: ActorContext
+    readonly idempotencyKey: string
+    readonly transfer: TransferCareTeamInput
+  }): TransferCareTeamResponse
+  registerTransferBlocker(blocker: CareTeamTransferBlocker): () => void
+}
+
+export const CARE_TEAM_SERVICE_PORT = createPortToken<CareTeamServicePort>('identity.care-team', {
+  owner: 'identity',
+  description: 'Care team projection query, outpatient attending transfer command, and transfer blocker extension point',
+})
+
+export interface OutpatientCareTeamResponsibilitySyncInput {
+  readonly workspaceId: string
+  readonly epoch: string
+  readonly caseId: string
+  readonly fromPractitionerRoleId: string
+  readonly toPractitionerRoleId: string
+  readonly assignedAt: string
+}
+
+export interface OutpatientCareTeamResponsibilityPort {
+  syncTransferredResponsibility(input: OutpatientCareTeamResponsibilitySyncInput): void
+}
+
+export const OUTPATIENT_CARE_TEAM_RESPONSIBILITY_PORT =
+  createPortToken<OutpatientCareTeamResponsibilityPort>(
+    'identity.outpatient-care-team-responsibility',
+    {
+      owner: 'identity',
+      description: 'Optional reverse port registered by outpatient to synchronously update outpatient_case_responsibility inside care-team.transfer transactions',
+    },
+  )
+
+export interface SubjectAccessDecision {
+  readonly canRead: boolean
+  readonly canWrite: boolean
+  /** 门诊单元池待接诊病例允许认领（开始首诊／首条对话），但未认领前不授予常规写权限。 */
+  readonly canClaim: boolean
+  /** 是否处于交班只读期且当前无生效写权限。 */
+  readonly handoffReadonly: boolean
+  readonly readonlyUntil?: string | undefined
+  readonly source:
+    | 'personal-responsibility'
+    | 'unit-pool'
+    | 'task-linked'
+    | 'system-scope'
+    | 'denied'
+}
+
+export interface PatientAccessDecision {
+  readonly canRead: boolean
+  readonly canWrite: boolean
+  readonly source:
+    | 'personal-responsibility'
+    | 'unit-pool'
+    | 'registrar-identity'
+    | 'task-linked'
+    | 'system-scope'
+    | 'denied'
+}
+
+export interface AdminTaskScope {
+  readonly kind: 'report-correction'
+  readonly requestKind?: 'laboratory' | 'imaging' | 'pathology' | undefined
+  readonly requestId?: string | undefined
+  readonly diagnosticReportId?: string | undefined
+}
+
+export interface AccessTaskContributor {
+  readonly id: string
+  readonly ownerModuleId: string
+  readonly roles: ReadonlySet<string>
+  evaluateSubject?(
+    actor: ActorContext,
+    input: {
+      readonly subjectKind: 'outpatient' | 'inpatient'
+      readonly subjectId: string
+      readonly patientId?: string | undefined
+      readonly currentBusinessTime: string
+      readonly currentBusinessTimeUtc: string
+    },
+  ): { readonly canRead: boolean; readonly canWrite: boolean } | undefined
+  evaluateAdminTask?(
+    actor: ActorContext,
+    task: AdminTaskScope,
+  ): boolean
+  buildSubjectPredicate?(
+    actor: ActorContext,
+    refs: SubjectSqlColumnRefs,
+    context: {
+      readonly subjectKind: 'outpatient' | 'inpatient'
+      readonly mode: 'read' | 'write'
+      readonly currentBusinessTime: string
+      readonly currentBusinessTimeUtc: string
+    },
+  ): SqlPredicate | undefined
+  buildPatientPredicate?(
+    actor: ActorContext,
+    refs: PatientSqlColumnRefs,
+    context: {
+      readonly currentBusinessTime: string
+      readonly currentBusinessTimeUtc: string
+    },
+  ): SqlPredicate | undefined
+}
+
+export interface AccessJudgmentPort extends FhirAccessPredicatePort {
+  evaluateSubjectAccess(
+    actor: ActorContext,
+    input: {
+      readonly subjectKind: CareTeamSubjectKind
+      readonly subjectId: string
+      readonly patientId?: string | undefined
+    },
+  ): SubjectAccessDecision
+  assertSubjectRead(
+    actor: ActorContext,
+    input: {
+      readonly subjectKind: CareTeamSubjectKind
+      readonly subjectId: string
+      readonly patientId?: string | undefined
+    },
+  ): SubjectAccessDecision
+  assertSubjectWrite(
+    actor: ActorContext,
+    input: {
+      readonly subjectKind: CareTeamSubjectKind
+      readonly subjectId: string
+      readonly patientId?: string | undefined
+    },
+  ): SubjectAccessDecision
+  assertOutpatientClaimOrWrite(
+    actor: ActorContext,
+    input: {
+      readonly caseId: string
+      readonly patientId?: string | undefined
+    },
+  ): SubjectAccessDecision
+  evaluatePatientAccess(
+    actor: ActorContext,
+    patientId: string,
+    options?: { readonly includeRegistrarHospitalWide?: boolean | undefined },
+  ): PatientAccessDecision
+  assertPatientRead(
+    actor: ActorContext,
+    patientId: string,
+    options?: { readonly includeRegistrarHospitalWide?: boolean | undefined },
+  ): PatientAccessDecision
+  assertPatientWrite(
+    actor: ActorContext,
+    patientId: string,
+  ): PatientAccessDecision
+  assertAdminTaskAllowed(actor: ActorContext, task: AdminTaskScope): void
+  buildOutpatientQueueAccessPredicate(
+    actor: ActorContext,
+    refs: {
+      readonly workspaceIdExpr: string
+      readonly epochExpr: string
+      readonly caseIdExpr: string
+      readonly patientIdExpr: string
+      readonly statusExpr: string
+    },
+  ): SqlPredicate
+  buildOutpatientCompletedAccessPredicate(
+    actor: ActorContext,
+    refs: {
+      readonly workspaceIdExpr: string
+      readonly epochExpr: string
+      readonly caseIdExpr: string
+      readonly patientIdExpr: string
+    },
+    options?: {
+      readonly completedFrom?: string | undefined
+      readonly completedTo?: string | undefined
+    },
+  ): {
+    readonly predicate: SqlPredicate
+    readonly completedAtExpr: string
+  }
+  registerTaskContributor(contributor: AccessTaskContributor): () => void
+}
+
+export const ACCESS_JUDGMENT_PORT = createPortToken<AccessJudgmentPort>('identity.access-judgment', {
+  owner: 'identity',
+  description: 'Unified clinical access judgment port (personal responsibility, unit pool, module task contributors, SQL pushdown predicates)',
 })

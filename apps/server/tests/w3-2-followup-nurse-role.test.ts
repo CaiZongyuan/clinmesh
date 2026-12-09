@@ -230,6 +230,38 @@ function seedBaselineWithAllReferencingTables(
   )
 
   if (options.includeFollowupNurseRole) {
+    // 0147 在旧库升级时会自动回填上述 2 条已认领门诊病例的 unit-pool 与 outpatient-attending；
+    // 全新建库路径在此写入完全等价的 4 条记录以覆盖第 8 张引用表并保持 canonicalStateHash 一致。
+    database.driver.prepare(`
+      INSERT INTO care_team_assignment (
+        workspace_id, epoch, assignment_id, patient_id, subject_kind, subject_id,
+        team_role, organization_id, location_id, practitioner_role_id,
+        status, readonly_until, source_kind, source_reference,
+        transferred_from_practitioner_role_id, assigned_by_actor_id, assigned_at, ended_at
+      ) VALUES
+        (?, ?, 'cta-backfill-op-pool-case-rx-0146', 'pat-1', 'outpatient', 'case-rx-0146',
+         'unit-pool', 'dept-cardio', NULL, NULL,
+         'ended', NULL, 'registration', 'Registration/reg-1',
+         NULL, 'actor-admin-0146', ?, ?),
+        (?, ?, 'cta-backfill-op-pool-case-nomed-0146', 'pat-2', 'outpatient', 'case-nomed-0146',
+         'unit-pool', 'dept-cardio', NULL, NULL,
+         'ended', NULL, 'registration', 'Registration/reg-2',
+         NULL, 'actor-admin-0146', ?, ?),
+        (?, ?, 'cta-backfill-op-attending-case-rx-0146', 'pat-1', 'outpatient', 'case-rx-0146',
+         'outpatient-attending', 'dept-cardio', NULL, 'pr-doc-0146',
+         'active', NULL, 'outpatient-claim', 'Encounter/enc-1',
+         NULL, 'actor-doc-0146', ?, NULL),
+        (?, ?, 'cta-backfill-op-attending-case-nomed-0146', 'pat-2', 'outpatient', 'case-nomed-0146',
+         'outpatient-attending', 'dept-cardio', NULL, 'pr-doc-0146',
+         'active', NULL, 'outpatient-claim', 'Encounter/enc-2',
+         NULL, 'actor-doc-0146', ?, NULL)
+    `).run(
+      ws, epoch, fixedTs, fixedTs,
+      ws, epoch, fixedTs, fixedTs,
+      ws, epoch, fixedTs,
+      ws, epoch, fixedTs,
+    )
+
     seedFollowupNurseRoleFixture(database, {
       createdAt: fixedTs,
       displayName: '李随访护士',
@@ -284,10 +316,11 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
     expect(tableSql).toContain('STRICT')
     expect(tableSql).toContain("'followup-nurse'")
 
-    // 验证全部引用 practitioner_role_binding 的既有表均纳入覆盖（含原有 6 张表及 0142 新增的 clinical_finding_link）
+    // 验证全部引用 practitioner_role_binding 的既有表均纳入覆盖（含原有 6 张表、0142 clinical_finding_link 与 0147 care_team_assignment）
     const referencingTables = findReferencingTables(freshDb, 'practitioner_role_binding')
     expect(referencingTables).toEqual([
       'agent_capability_grant',
+      'care_team_assignment',
       'clinical_finding_link',
       'membership_practitioner_role',
       'no_medication_conclusion',
@@ -348,7 +381,7 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
     // 真实升级至最新版本
     const upgradeResult = applyMigrations(legacyDb)
     expect(upgradeResult).toEqual({
-      applied: [TARGET_MIGRATION, '0147_thyroid-neck-examination.sql'],
+      applied: [TARGET_MIGRATION, '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDb.diagnostics().foreignKeys).toBe(true)

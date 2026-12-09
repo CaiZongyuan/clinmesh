@@ -1385,7 +1385,7 @@ describe('Preview W3-1 CommandExecutor kernel extensions', () => {
       expect(applyMigrations(legacyDb, preMigrationDirectory).schemaVersion).toBe(preMigrations.length)
       seedLegacyFacts(legacyDb)
       expect(applyMigrations(legacyDb)).toEqual({
-        applied: [migrationFile, '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql'],
+        applied: [migrationFile, '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql'],
         schemaVersion: expectedSchemaVersion(),
       })
       // 升级后历史记录两列为 NULL 且旧哈希链校验通过

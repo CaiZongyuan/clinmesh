@@ -1,4 +1,7 @@
-import type { ModuleDefinition } from '../../kernel/index.ts'
+import {
+  FHIR_ACCESS_PREDICATE_PORT,
+  type ModuleDefinition,
+} from '../../kernel/index.ts'
 import { HOSPITAL_CATALOG_PORT } from '../hospital-catalog/ports.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
 import { FhirInteropService } from './application/fhir-interop-service.ts'
@@ -74,6 +77,7 @@ export function createFhirInteropModule(options: CreateFhirInteropModuleOptions 
 
       return {
         link(linkContext) {
+          fhirPort.setAccessPredicatePort?.(linkContext.ports.tryResolve(FHIR_ACCESS_PREDICATE_PORT))
           if (!hasExplicitFhir) {
             fhirPort.setExposure?.({
               bootedModules: linkContext.bootedModules,
@@ -93,6 +97,7 @@ export function createFhirInteropModule(options: CreateFhirInteropModuleOptions 
           },
         }),
         shutdown: () => {
+          fhirPort.setAccessPredicatePort?.(undefined)
           options.onDetach?.()
         },
       }

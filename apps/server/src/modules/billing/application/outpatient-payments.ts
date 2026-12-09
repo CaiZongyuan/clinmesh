@@ -229,6 +229,11 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
     if (binding === undefined) {
       throw new BillingError('WORKFLOW_CONFLICT', 'The billing case is unavailable')
     }
+    this.#contextPort.assertSubjectAccess?.(
+      input.context,
+      { subjectKind: 'outpatient', subjectId: input.caseId, patientId: binding.patientId },
+      'read',
+    )
     const patient = this.#fhir.read(input.context, 'Patient', binding.patientId)
     const withdrawnPrescriptionIds = this.#outpatientContext.listWithdrawnPrescriptionIds(input.context)
     const insurance = this.#getInsurance()
@@ -385,6 +390,17 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
       idempotencyKey: input.idempotencyKey,
       input: input.input,
       operation: 'payment.multi-charge.preview',
+      authorize: () => {
+        this.#assertCashier(input.context)
+        const parsed = multiChargePaymentPreviewInputSchema.safeParse(input.input)
+        if (parsed.success && this.#outpatientContext.readCaseBinding(input.context, parsed.data.caseId) !== undefined) {
+          this.#contextPort.assertSubjectAccess?.(
+            input.context,
+            { subjectKind: 'outpatient', subjectId: parsed.data.caseId },
+            'write',
+          )
+        }
+      },
     }, () => {
       this.#assertCashier(input.context)
       const requested = multiChargePaymentPreviewInputSchema.parse(input.input)
@@ -544,6 +560,17 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
       idempotencyKey: input.idempotencyKey,
       input: { previewId: input.previewId, commitToken: input.commitToken },
       operation: 'payment.multi-charge.confirm',
+      authorize: () => {
+        this.#assertCashier(input.context)
+        const previewScope = this.#repository.findMultiChargePaymentPreviewScope(input.context, input.previewId)
+        if (previewScope !== undefined) {
+          this.#contextPort.assertSubjectAccess?.(
+            input.context,
+            { subjectKind: 'outpatient', subjectId: previewScope.caseId, patientId: previewScope.patientId },
+            'write',
+          )
+        }
+      },
     }, transaction => {
       this.#assertCashier(input.context)
       const preview = this.#readMultiChargePreview(input.context, input.previewId)
@@ -609,6 +636,20 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
       idempotencyKey: input.idempotencyKey,
       input: { paymentId: input.paymentId, expectedPaymentVersion: input.expectedPaymentVersion },
       operation: 'payment.multi-charge.recover',
+      authorize: () => {
+        this.#assertCashier(input.context)
+        const txScope = this.#repository.findCollectionTransactionScope(input.context, input.paymentId)
+        if (txScope !== undefined) {
+          const subjectKind = 'ownerKind' in txScope && txScope.ownerKind === 'inpatient' ? 'inpatient' : 'outpatient'
+          const subjectId = 'ownerId' in txScope ? txScope.ownerId : txScope.allocatedCaseId
+          const patientId = 'patientId' in txScope ? txScope.patientId : undefined
+          this.#contextPort.assertSubjectAccess?.(
+            input.context,
+            { subjectKind, subjectId, ...(patientId === undefined ? {} : { patientId }) },
+            'write',
+          )
+        }
+      },
     }, transaction => {
       this.#assertCashier(input.context)
       const attempt = this.#ledger.attempt(input.context, input.paymentId)
@@ -690,8 +731,27 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
         tenders: input.tenders,
       },
       operation: 'payment.preview',
+      authorize: () => {
+        this.#assertCashier(input.context)
+        const binding = this.#outpatientContext.readCaseBinding(input.context, input.caseId)
+        if (binding !== undefined) {
+          this.#contextPort.assertSubjectAccess?.(
+            input.context,
+            { subjectKind: 'outpatient', subjectId: input.caseId, patientId: binding.patientId },
+            'write',
+          )
+        }
+      },
     }, () => {
       this.#assertCashier(input.context)
+      const binding = this.#outpatientContext.readCaseBinding(input.context, input.caseId)
+      if (binding !== undefined) {
+        this.#contextPort.assertSubjectAccess?.(
+          input.context,
+          { subjectKind: 'outpatient', subjectId: input.caseId, patientId: binding.patientId },
+          'write',
+        )
+      }
       const targets = Object.keys(input.expectedVersions).filter(reference => reference.startsWith('ChargeItem/'))
       const chargeItemId = input.chargeItemId ?? targets[0]?.slice('ChargeItem/'.length)
       if (targets.length !== 1 || chargeItemId === undefined || targets[0] !== `ChargeItem/${chargeItemId}`) {
@@ -793,12 +853,28 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
       idempotencyKey: input.idempotencyKey,
       input: { commitToken: input.commitToken, previewId: input.previewId },
       operation: 'payment.confirm',
+      authorize: () => {
+        this.#assertCashier(input.context)
+        const caseId = this.#repository.findPaymentPreviewCaseId(input.context, input.previewId)
+        if (caseId !== undefined) {
+          this.#contextPort.assertSubjectAccess?.(
+            input.context,
+            { subjectKind: 'outpatient', subjectId: caseId },
+            'write',
+          )
+        }
+      },
     }, transaction => {
       this.#assertCashier(input.context)
       const preview = this.#readPaymentPreview(input.context, input.previewId)
       if (preview === undefined || preview.consumed_at !== null) {
         throw new BillingError('WORKFLOW_CONFLICT', 'The payment preview is unavailable')
       }
+      this.#contextPort.assertSubjectAccess?.(
+        input.context,
+        { subjectKind: 'outpatient', subjectId: preview.case_id, patientId: preview.patient_id },
+        'write',
+      )
       this.#assertExpectedVersions(input.expectedVersions, [`ChargeItem/${preview.charge_item_id}`])
       if (preview.token_hash !== this.#hashToken(input.commitToken)
         || preview.actor_context_hash !== this.#actorContextHash(input.context)) {
@@ -875,6 +951,20 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
       idempotencyKey: input.idempotencyKey,
       input: { paymentId: input.paymentId, expectedPaymentVersion: input.expectedPaymentVersion },
       operation: 'payment.recover',
+      authorize: () => {
+        this.#assertCashier(input.context)
+        const txScope = this.#repository.findCollectionTransactionScope(input.context, input.paymentId)
+        if (txScope !== undefined) {
+          const subjectKind = 'ownerKind' in txScope && txScope.ownerKind === 'inpatient' ? 'inpatient' : 'outpatient'
+          const subjectId = 'ownerId' in txScope ? txScope.ownerId : txScope.allocatedCaseId
+          const patientId = 'patientId' in txScope ? txScope.patientId : undefined
+          this.#contextPort.assertSubjectAccess?.(
+            input.context,
+            { subjectKind, subjectId, ...(patientId === undefined ? {} : { patientId }) },
+            'write',
+          )
+        }
+      },
     }, transaction => {
       this.#assertCashier(input.context)
       const attempt = this.#ledger.attempt(input.context, input.paymentId)
@@ -886,6 +976,11 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
       if (preview === undefined || attempt.version !== input.expectedPaymentVersion) {
         throw new BillingError('WORKFLOW_CONFLICT', 'The original payment version has changed; refresh the bill')
       }
+      this.#contextPort.assertSubjectAccess?.(
+        input.context,
+        { subjectKind: 'outpatient', subjectId: preview.case_id, patientId: preview.patient_id },
+        'write',
+      )
       this.#assertExpectedVersions(input.expectedVersions, [`ChargeItem/${chargeItemId}`])
       if (attempt.outcome === 'ambiguous' && preview.charge_status !== 'ambiguous') {
         throw new BillingError('WORKFLOW_CONFLICT', 'The original receivable is no longer recoverable')

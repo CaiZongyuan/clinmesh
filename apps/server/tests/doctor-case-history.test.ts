@@ -92,6 +92,28 @@ describe('current doctor case authorized history', () => {
       ) VALUES (?, ?, ?, ?, ?)
     `).run(doctor.workspaceId, doctor.epoch, caseId,
       options.practitionerRoleId ?? doctor.practitionerRoleId, recordedAt)
+    const assignedRoleId = options.practitionerRoleId ?? doctor.practitionerRoleId ?? 'practitioner-role-outpatient-doctor'
+    const endedAtUtc = options.completedAt === undefined ? null : new Date(Date.parse(options.completedAt)).toISOString()
+    runtime.database.driver.prepare(`
+      INSERT INTO care_team_assignment (
+        workspace_id, epoch, assignment_id, patient_id, subject_kind, subject_id,
+        team_role, organization_id, location_id, practitioner_role_id, status,
+        readonly_until, source_kind, source_reference, transferred_from_practitioner_role_id,
+        assigned_by_actor_id, assigned_at, ended_at
+      ) VALUES (?, ?, ?, ?, 'outpatient', ?, 'outpatient-attending', 'department-general-medicine', NULL, ?, ?, NULL, 'outpatient-claim', ?, NULL, ?, ?, ?)
+    `).run(
+      doctor.workspaceId,
+      doctor.epoch,
+      `cta-history-${caseId}`,
+      patientId,
+      caseId,
+      assignedRoleId,
+      options.completedAt === undefined ? 'active' : 'completed',
+      `Encounter/encounter-${caseId}`,
+      doctor.actorId,
+      new Date(Date.parse(recordedAt)).toISOString(),
+      endedAtUtc,
+    )
   }
 
   function materializeHistory(runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>) {
@@ -298,7 +320,7 @@ describe('current doctor case authorized history', () => {
     const read = { entryId: 'urn:uuid:prior-condition', source: 'visible-source' as const }
     expect(() => runtime.workflow.doctorCaseHistory({
       ...doctor, practitionerRoleId: 'practitioner-role-other-doctor',
-    }, 'current', query)).toThrow('another doctor')
+    }, 'current', query)).toThrow('无权访问')
     expect(() => runtime.workflow.doctorCaseHistoryDetail({
       ...doctor, roleCode: 'administrator',
     }, 'current', read)).toThrow('Practitioner Role')

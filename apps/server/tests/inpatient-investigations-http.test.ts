@@ -658,7 +658,10 @@ describe('住院检查检验 HTTP 合同', () => {
     expect(inpatientDetailSchema.parse(await (await s.request(targetNurse, s.path)).json()).admission).toMatchObject({
       wardId: 'ward-surgery', organizationId: 'organization-inpatient-surgery', bedId: 'bed-surgery-1',
     })
-    expect((await s.request(s.doctor, s.path)).status).toBe(403)
+    const oldDoctorView = await s.request(s.doctor, s.path)
+    expect(oldDoctorView.status).toBe(200)
+    expect(inpatientDetailSchema.parse(await oldDoctorView.json()).admission.careTeamAccess).toMatchObject({ canWrite: false, handoffReadonly: true })
+    expect((await s.request(s.doctor, `${s.path}/transfers/request`, { encounterVersion: s.admission.versionId, targetWardId: 'ward-general', reason: '交接只读写入拦截' })).status).toBe(403)
   })
 
   it('已送检影像缺失素材时不造报告，修复后按原申请重试且只收一次执行费', async () => {
@@ -865,15 +868,20 @@ describe('住院检查检验 HTTP 合同', () => {
     expect((await s.request(s.nurse, `${s.path}/transfers/receive`, { ...receive, expectedTransferVersion: transfer.version + 1 })).status).toBe(403)
     const received = await s.request(targetNurse, `${s.path}/transfers/receive`, { ...receive, expectedTransferVersion: transfer.version + 1 })
     expect(received.status).toBe(200)
-    expect((await s.request(s.doctor, s.path)).status).toBe(403)
-    expect((await s.request(s.nurse, `${s.path}/investigations`)).status).toBe(403)
+    // 转科接收后 72 小时内，原病区医护进入交接只读窗口（可读、不可写），新病区接管可写权限。
+    const handedOffDoctorView = await s.request(s.doctor, s.path)
+    expect(handedOffDoctorView.status).toBe(200)
+    expect((await handedOffDoctorView.json()).admission.careTeamAccess).toMatchObject({ canWrite: false, handoffReadonly: true })
+    expect((await s.request(s.doctor, `${s.path}/investigations/issue`, { encounterVersion: s.admission.versionId, catalogVersion: 1,
+      selection: { kind: 'imaging', serviceId: 'imaging-chest-radiograph', indication: '交接只读写入拦截验证' } })).status).toBe(403)
+    expect((await s.request(s.nurse, `${s.path}/investigations`)).status).toBe(200)
     const current = await (await s.request(targetDoctor, s.path)).json()
     expect(current.admission).toMatchObject({ id: s.admission.id, wardId: 'ward-surgery', organizationId: 'organization-inpatient-surgery', bedId: 'bed-surgery-1' })
     await dispatchAll(s.runtime)
     const after = await (await s.request(targetDoctor, `${s.path}/investigations`)).json()
     expect(after.imagingRequests[0].status).toBe('reported')
     const studyId = after.imagingRequests[0].report.studyId
-    expect((await s.request(s.doctor, `/api/his/v1/imaging-studies/${studyId}`)).status).toBe(403)
+    expect((await s.request(s.doctor, `/api/his/v1/imaging-studies/${studyId}`)).status).toBe(200)
     expect((await s.request(targetDoctor, `/api/his/v1/imaging-studies/${studyId}`)).status).toBe(200)
     const cashier = await signIn(s.runtime, 'cashier@demo.clinmesh.local')
     const charges = await (await s.request(cashier, `${s.path}/charges`)).json()
@@ -901,7 +909,13 @@ describe('住院检查检验 HTTP 合同', () => {
     expect(replay.status).toBe(200)
     expect(await replay.json()).toEqual(receipt)
     expect(canonicalStateHash(reopened.database)).toBe(before)
-    expect((await reopened.app.request(s.path, { headers: { cookie: s.doctor } })).status).toBe(403)
+    const reopenedOldDoctorView = await reopened.app.request(s.path, { headers: { cookie: s.doctor } })
+    expect(reopenedOldDoctorView.status).toBe(200)
+    expect(inpatientDetailSchema.parse(await reopenedOldDoctorView.json()).admission.careTeamAccess).toMatchObject({ canWrite: false, handoffReadonly: true })
+    expect((await reopened.app.request(`${s.path}/investigations/issue`, mutation(s.doctor, { input: {
+      encounterVersion: s.admission.versionId, catalogVersion: 1,
+      selection: { kind: 'imaging', serviceId: 'imaging-chest-radiograph', indication: '重启后交接只读写入拦截' },
+    } }))).status).toBe(403)
   })
 
   it('医生开立后等待护士送检，复用 RIS 发布本次 IMP 报告并只计一次执行费', async () => {

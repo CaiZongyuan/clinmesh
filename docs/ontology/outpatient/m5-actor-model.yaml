@@ -98,6 +98,8 @@ roles:
       - PERM-DOCTOR-DIAGNOSIS
       - PERM-DOCTOR-INVESTIGATION
       - PERM-DOCTOR-PRESCRIPTION
+      - PERM-DOCTOR-CARE-TEAM-LIST
+      - PERM-DOCTOR-CARE-TEAM-TRANSFER
       - PERM-DOCTOR-COMPLETE
     dataScope: SELF
     abacCondition: workspace_id == actor.workspaceId && epoch == actor.epoch && (responsibility == null || responsibility.practitionerRoleId == actor.practitionerRoleId)
@@ -298,6 +300,30 @@ permissions:
       - btnIssuePrescription
       - btnConfirmNoMedication
       - btnWithdrawPrescription
+  - id: PERM-DOCTOR-CARE-TEAM-LIST
+    name: 查询门诊与住院照护团队分配记录
+    code: care-team.list
+    targetType: BEHAVIOR
+    targetRef: BEH-QRY-CARE-TEAM-LIST
+    dataScope: DEPARTMENT
+    targetAggregate: AGG-ENCOUNTER
+    allowedBehaviors:
+      - BEH-QRY-CARE-TEAM-LIST
+    abacCondition: workspace_epoch_match && actor.roleCode in ["outpatient-doctor", "inpatient-doctor", "ward-nurse", "followup-nurse"]
+    uiControlledElements:
+      - tblCareTeamAssignments
+  - id: PERM-DOCTOR-CARE-TEAM-TRANSFER
+    name: 转交门诊主诊照护团队与责任归属
+    code: care-team.transfer
+    targetType: BEHAVIOR
+    targetRef: BEH-CARE-TEAM-TRANSFER
+    dataScope: SELF
+    targetAggregate: AGG-ENCOUNTER
+    allowedBehaviors:
+      - BEH-CARE-TEAM-TRANSFER
+    abacCondition: workspace_epoch_match && actor.kind == "human" && actor.roleCode == "outpatient-doctor" && responsible_doctor_match && target_in_department_or_hospital_root
+    uiControlledElements:
+      - btnTransferCareTeam
   - id: PERM-DOCTOR-COMPLETE
     name: 预览完诊门禁与确认门诊完诊
     code: outpatient.encounter.complete

@@ -270,7 +270,11 @@ export interface InpatientPort {
   assertRole(context: ActorContext, roles: readonly string[]): void
   assertReadRole(context: ActorContext, roles: readonly string[]): void
   assertNotArchived(context: ActorContext, admissionId: string): void
-  admissionBinding(context: ActorContext, admissionId: string): InpatientAdmissionBinding
+  admissionBinding(
+    context: ActorContext,
+    admissionId: string,
+    options?: { readonly allowCompletedContext?: boolean | undefined },
+  ): InpatientAdmissionBinding
   readAdmissionBinding(context: ActorContext, admissionId: string): InpatientAdmissionBinding
   virtualTime(context: ActorContext): string
   readDiagnosis(context: ActorContext, admissionId: string): z.infer<typeof inpatientDiagnosisSchema>
@@ -606,7 +610,11 @@ export interface InpatientDrgContextPort {
   assertReadRole(context: ActorContext, roles: readonly string[]): void
   assertNotArchived(context: ActorContext, admissionId: string): void
   assertAdmitted(context: ActorContext, admissionId: string): InpatientDrgAdmissionBinding
-  admissionBinding(context: ActorContext, admissionId: string): InpatientDrgAdmissionBinding
+  admissionBinding(
+    context: ActorContext,
+    admissionId: string,
+    options?: { readonly allowCompletedContext?: boolean | undefined },
+  ): InpatientDrgAdmissionBinding
   readAdmissionBinding(context: ActorContext, admissionId: string): InpatientDrgAdmissionBinding
   readAdmissionRecordStatus(context: RepositoryContext, admissionId: string): string | undefined
   virtualTime(context: ActorContext): string

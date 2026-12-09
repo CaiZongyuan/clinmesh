@@ -278,7 +278,7 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
     expect(applyMigrations(legacyDb, preDir).schemaVersion).toBe(preFiles.length)
     seedDeterministicState(legacyDb)
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [targetMigration, '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql'],
+      applied: [targetMigration, '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     const upgradedHash = canonicalStateHash(legacyDb)

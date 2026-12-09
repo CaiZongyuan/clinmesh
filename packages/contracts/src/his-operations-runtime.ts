@@ -170,6 +170,12 @@ import {
   staffAccountListQuerySchema,
   staffAccountListResponseSchema,
 } from './staff-accounts.ts'
+import {
+  listCareTeamAssignmentsQuerySchema,
+  listCareTeamAssignmentsResponseSchema,
+  transferCareTeamInputSchema,
+  transferCareTeamResponseSchema,
+} from './care-team.ts'
 import { z } from 'zod'
 
 const admIdInput = z.object({ admissionId: z.string().min(1) }).strict()
@@ -1673,6 +1679,25 @@ const rawOperationRuntimeDefinitions = [
     id: 'identity.staff-account.create',
     input: createStaffAccountInputSchema,
     output: createStaffAccountResponseSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/care-team/assignments',
+    },
+    id: 'care-team.list',
+    input: listCareTeamAssignmentsQuerySchema,
+    output: listCareTeamAssignmentsResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/care-team/actions/transfer',
+      encodeBody: raw => ({ input: transferCareTeamInputSchema.parse(raw) }),
+    },
+    id: 'care-team.transfer',
+    input: transferCareTeamInputSchema,
+    output: transferCareTeamResponseSchema,
   },
   {
     http: {

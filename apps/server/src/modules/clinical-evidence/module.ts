@@ -26,7 +26,7 @@ import {
   type HospitalCatalogRepository,
   type ReferenceDataService,
 } from '../hospital-catalog/index.ts'
-import { IDENTITY_PORT } from '../identity/ports.ts'
+import { ACCESS_JUDGMENT_PORT, IDENTITY_PORT } from '../identity/ports.ts'
 import { ClinicalEvidenceService } from './application/clinical-evidence-service.ts'
 import {
   ClinicalFactLedgerService,
@@ -272,6 +272,16 @@ export function createClinicalEvidenceModule(
               throw new ModuleDisabledError('clinical-evidence.outpatientContext', 'outpatient')
             }
             outpatientContextRef.assertCaseResponsibility(actor, caseId)
+          },
+          assertCaseReadable(actor: ActorContext, caseId: string) {
+            if (outpatientContextRef === undefined) {
+              throw new ModuleDisabledError('clinical-evidence.outpatientContext', 'outpatient')
+            }
+            if (outpatientContextRef.assertCaseReadable !== undefined) {
+              outpatientContextRef.assertCaseReadable(actor, caseId)
+            } else {
+              outpatientContextRef.assertCaseResponsibility(actor, caseId)
+            }
           },
           patientAllergyCodes(actor: ActorContext, patientId: string) {
             if (outpatientContextRef !== undefined) {
@@ -548,6 +558,8 @@ export function createClinicalEvidenceModule(
         clinicalEvidence,
       }))
 
+      let accessJudgmentAttached = false
+
       return {
         link(linkContext) {
           if (
@@ -578,6 +590,11 @@ export function createClinicalEvidenceModule(
           clinicalEvidence.attachExamScorer(
             linkContext.ports.tryResolve(DISEASE_PACK_EXAM_SCORER_PORT),
           )
+          const accessJudgment = linkContext.ports.tryResolve(ACCESS_JUDGMENT_PORT)
+          if (accessJudgment !== undefined) {
+            clinicalEvidence.attachAccessJudgment?.(accessJudgment)
+            accessJudgmentAttached = true
+          }
           registerDiagnosticReportFeedInboundHandler(linkContext, clinicalEvidence)
         },
         start(startContext) {
@@ -607,6 +624,10 @@ export function createClinicalEvidenceModule(
           clinicalEvidence.attachInpatientSubjectResolver(undefined)
           clinicalEvidence.attachExamScorer(undefined)
           clinicalEvidence.attachBaselineProvider?.(undefined)
+          if (accessJudgmentAttached) {
+            clinicalEvidence.attachAccessJudgment?.(undefined)
+            accessJudgmentAttached = false
+          }
         },
         healthCheck: () => ({
           ok: true,
@@ -663,6 +684,9 @@ export const clinicalEvidenceModule: ModuleDefinition = {
         clinicalEvidence.attachExamScorer(
           linkContext.ports.tryResolve(DISEASE_PACK_EXAM_SCORER_PORT),
         )
+        clinicalEvidence.attachAccessJudgment?.(
+          linkContext.ports.tryResolve(ACCESS_JUDGMENT_PORT),
+        )
         registerDiagnosticReportFeedInboundHandler(linkContext, clinicalEvidence)
       },
       start(startContext) {
@@ -677,6 +701,7 @@ export const clinicalEvidenceModule: ModuleDefinition = {
         clinicalEvidence.attachOutpatientSubjectResolver(undefined)
         clinicalEvidence.attachInpatientSubjectResolver(undefined)
         clinicalEvidence.attachExamScorer(undefined)
+        clinicalEvidence.attachAccessJudgment?.(undefined)
       },
       healthCheck: () => ({
         ok: true,

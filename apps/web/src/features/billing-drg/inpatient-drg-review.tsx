@@ -77,7 +77,10 @@ export function InpatientDrgReviewPanel({ admission, session, locale, write, act
   const ownerKey = JSON.stringify([session.user.id, session.actor, admission.id, requestId]), currentOwner = useRef(ownerKey), mounted = useRef(true)
   currentOwner.current = active ? ownerKey : ''
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
-  const readonly = !active || admission.recordStatus === 'archived'
+  const readonly = !active
+    || admission.recordStatus === 'archived'
+    || admission.careTeamAccess?.handoffReadonly === true
+    || admission.careTeamAccess?.canWrite === false
   const roleName = (role: string) => ({ 'inpatient-doctor': t('住院医生', 'Inpatient doctor'), cashier: t('收费员', 'Cashier'), 'medical-records': t('病案人员', 'Medical records') })[role] ?? role
   const statusName = (status: string) => ({ pending: t('待核实', 'Pending'), 'in-progress': t('处理中', 'In progress'), resolved: t('已按记录解决', 'Resolved by facts'), dismissed: t('人工无需处理', 'Dismissed with reason') })[status] ?? status
   const blockedReason = (code: string | null) => ({ MODEL_DISABLED: t('AI功能已停用。', 'AI processing is disabled.'), MODEL_REQUEST_LIMIT: t('本次分析的请求额度不足。', 'The request allowance is insufficient.'), MODEL_TOKEN_LIMIT: t('本次分析的用量额度不足。', 'The usage allowance is insufficient.'), MODEL_CNY_LIMIT: t('本次分析的费用额度不足。', 'The cost allowance is insufficient.'), MODEL_METERING_UNAVAILABLE: t('暂时无法确认本次分析的用量，请联系管理员。', 'Usage cannot be confirmed. Contact an administrator.'), MODEL_RETRY_DISABLED: t('当前不允许自动重试。', 'Automatic retries are disabled.'), MODEL_LEDGER_UNAVAILABLE: t('分析用量暂时无法读取。', 'Analysis usage is temporarily unavailable.') })[code ?? ''] ?? t('分析暂不可用，请联系管理员。', 'Analysis is unavailable. Contact an administrator.')

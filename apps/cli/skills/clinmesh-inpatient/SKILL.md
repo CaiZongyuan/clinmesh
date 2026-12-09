@@ -931,3 +931,10 @@ clinmesh command receipt get --operation-id inpatient.drg.review.handoff --idemp
 术后语义解释沿现有生成及独立核验两个模型步骤，逐项引用核查原问题与来源；只有核验支持的解释才作为当前结果发布。规则与待办不依赖模型成功；控制拒绝、核验否决、未知请求及历史已发布结果分别表达。未知请求不自动重发，同依据成功步骤复用；原任务重新开启不重建身份或重置用量。用量的阶段、选型版本、实际使用／更正及分组费用依据触发引用来自服务端真实输入差异。
 
 归档、停止或失权后不再发起新临床分析，当前有效病例岗位通过 `drg-review-handoff` 提交 `admissionId/expectedVersion/note` 收拢已有结果及未解决责任。交接不自动解决待办、不增加出院门禁，不延长旧权限；归档后的财务或核定不能重启临床分析。重新开启同任务会清除旧轮交接标记，历史仍保留。`INPATIENT_DRG_REVIEW_STALE` 要求刷新后重新审阅，`INPATIENT_DRG_TODO_UNRESOLVED` 表示正式事实仍未消除问题；`INPATIENT_DRG_TODO_FORBIDDEN` 拒绝越岗处置。
+
+## 照护团队投影查询与病区单元池边界（`care-team.*`）
+
+住院记录在业务事务内同步维护病区级 `care_team_assignment` 单元池投影：入院登记写入当前病区 `unit-pool`（`active`，同时记录 `organizationId` 与病区 `locationId`）；住院转科接收完成时，原病区 `unit-pool` 转为 `handed-off-readonly`（`readonlyUntil` 为业务时钟 72 小时后的 UTC `Z` 时间戳），目标病区写入新的 `active` `unit-pool`（`sourceKind = 'inpatient-transfer'`）；患者离院（出区／结算／清床）后当前病区 `unit-pool` 保持 `active`。
+
+- 住院医生与病区护士（及授权只读智能体）可通过主归属 `clinmesh-doctor` 的 `care-team.list`（`GET /api/his/v1/care-team/assignments`，命令 `clinmesh care-team list --subject-kind inpatient --subject-id <admission-id>`）查询住院主体的照护团队投影记录。
+- 住院按病区单元池共同负责，不提供住院 `care-team.transfer`（`POST /api/his/v1/care-team/actions/transfer`，仅限人类门诊医生用于门诊病例转交，住院医生调用将被 `403 ROLE_NOT_ALLOWED` 拒绝）；跨病区转移继续使用 `inpatient.transfer.*` 流程。

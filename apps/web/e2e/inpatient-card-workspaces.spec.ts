@@ -141,6 +141,19 @@ for (const role of ['registrar', 'cashier', 'inpatient-doctor', 'medical-records
     const names = ['合成横排甲', '合成横排乙']
     const admissions = []
     for (const name of names) admissions.push(await register(page, origin, name))
+    if (role === 'medical-records') {
+      await logout(page)
+      await login(page, origin, password, 'ward-nurse')
+      const nurseRoleHeader = await currentRoleHeader(page, origin)
+      const beds = ['bed-general-1', 'bed-general-2']
+      for (let i = 0; i < admissions.length; i += 1) {
+        const res = await page.request.post(`${origin}/api/his/v1/inpatient/admissions/${admissions[i]!.id}/receive`, {
+          headers: { origin, 'idempotency-key': randomUUID(), ...nurseRoleHeader },
+          data: { input: { encounterVersion: admissions[i]!.versionId, bedId: beds[i]! } },
+        })
+        expect(res.status()).toBe(200)
+      }
+    }
     await logout(page)
     await page.setViewportSize({ width: 400, height: 900 })
     await login(page, origin, password, role)

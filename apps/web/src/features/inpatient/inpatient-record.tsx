@@ -131,11 +131,12 @@ export function InpatientRecord({ admission, session, locale, write, catalog, on
   const privateDraft = useInpatientReviewDraft(session, admission.patientId, admission.id, 'record')
   const { main: draft, setMain: setDraft, reason, setReason } = privateDraft
   const data = record.data, snapshot = data?.snapshot, archived = data?.archive !== undefined, doctor = session.actor.roleCode === 'inpatient-doctor', coder = session.actor.roleCode === 'medical-records'
+  const canWrite = admission.careTeamAccess?.handoffReadonly !== true && admission.careTeamAccess?.canWrite !== false
   const expected = data ? { admissionId: admission.id, expectedRevision: data.revision?.revision ?? 0, expectedSourcesHash: data.sourcesHash } : null
   // 提交被拒（如来源或修订已被其他请求推进）后重读病案，才能看到新修订并放弃原选择。
   const submitFailed = write.mutation.isError && write.mutation.variables?.operation === 'inpatient.record.submit' && write.mutation.variables.input.admissionId === admission.id, refetchRecord = record.refetch
   useEffect(() => { if (submitFailed) void refetchRecord() }, [submitFailed, refetchRecord])
-  const blocked = write.blocked || privateDraft.error || record.isFetching || record.isError || archived
+  const blocked = write.blocked || !canWrite || privateDraft.error || record.isFetching || record.isError || archived
   const draftFailure = <ReviewDraftFailure key={admission.id} failure={privateDraft.failure} locked={write.blocked} retry={privateDraft.retry} discardUnread={privateDraft.discardUnread} zh={zh} />
   const reviewRecord = (outcome: 'approved' | 'returned') => {
     if (!expected) return
@@ -172,7 +173,7 @@ export function InpatientRecord({ admission, session, locale, write, catalog, on
   const canSubmitRecord = phase === 'none' || phase === 'returned' || phase === 'stale'
   const previousMain = snapshot?.clinical.mainProcedureExecutionId ?? null
   const selectedMain = draft?.main ?? (previousMain && operations.some(item => item.id === previousMain) ? previousMain : null)
-  const canSavePrimary = !settled && !archived && (admission.status === 'admitted' || admission.status === 'discharge-pending')
+  const canSavePrimary = canWrite && !settled && !archived && (admission.status === 'admitted' || admission.status === 'discharge-pending')
   const showInStayPrimary = canSavePrimary && operations.length > 0
   const staleDraft = Boolean(draft && data && (draft.hash !== data.sourcesHash || draft.revision !== (data.revision?.revision ?? 0)))
   const submittingRecord = write.mutation.isPending && write.mutation.variables?.operation === 'inpatient.record.submit' && write.mutation.variables.input.admissionId === admission.id
@@ -238,7 +239,7 @@ export function InpatientRecord({ admission, session, locale, write, catalog, on
       ...data.reviews.map(review => ({ at: review.recordedAt, text: review.outcome === 'approved' ? t('病案人员编码审核通过', 'Medical records approved coding') : `${t('病案人员退回：', 'Returned by medical records: ')}${review.reason ?? ''}` })),
       ...data.archive ? [{ at: data.archive.recordedAt, text: t('病案人员归档', 'Archived by medical records') }] : [],
     ].sort((a, b) => a.at.localeCompare(b.at)) : []
-    const mainPicker = showInStayPrimary || (operations.length > 0 && canSubmitRecord) ? <>
+    const mainPicker = canWrite && (showInStayPrimary || (operations.length > 0 && canSubmitRecord)) ? <>
       <RadioGroup
         aria-label={t('本次主操作', 'Primary procedure')}
         className="flex flex-col gap-1.5"
@@ -336,13 +337,17 @@ export function InpatientRecord({ admission, session, locale, write, catalog, on
         {!settled && data.revision ? <p className="text-sm text-muted-foreground">{t(`主操作依据已保存 · ${savedAt}`, `Primary procedure saved · ${savedAt}`)}</p> : null}
         {settled ? <p className="text-xs text-muted-foreground">{t('核心字段集用于本系统审核归档，不能直接用于国家首页或医保清单上报。', 'The core field set supports review and archive here; it is not a national record or insurance reporting dataset.')}</p> : null}
         <InpatientClinicalQualityBanner admissionId={admission.id} locale={locale} match={settled} onSubmitOverride={override => submitAction(override)} operation="inpatient.record.submit" pending={submitBlocked} write={write} />
-        <InpatientPrimaryAction stage="record">{phase === 'archived'
-          ? <WorkspaceActionBar tone="complete" reason={t('病案已归档，只读可查', 'Archived record is read only')} />
-          : canSubmitRecord || !settled ? <WorkspaceActionBar tone={submitBlocked ? 'blocked' : 'normal'} reason={submitReason}
+        {phase === 'archived' ? (
+          <InpatientPrimaryAction stage="record">
+            <WorkspaceActionBar tone="complete" reason={t('病案已归档，只读可查', 'Archived record is read only')} />
+          </InpatientPrimaryAction>
+        ) : canWrite ? (
+          <InpatientPrimaryAction stage="record">{canSubmitRecord || !settled ? <WorkspaceActionBar tone={submitBlocked ? 'blocked' : 'normal'} reason={submitReason}
             busy={submittingRecord && !settled ? t('正在保存主操作', 'Saving primary procedure') : undefined}
             action={<>{!showInStayPrimary ? discardDraftButton : null}<Button data-agent-confirm={submitLabel} disabled={submitBlocked} onClick={() => submitAction()}>{submitLabel}</Button></>} />
             : <WorkspaceActionBar showWithoutAction reason={phase === 'approved' ? t('编码审核通过，等病案人员归档', 'Coding approved; waiting for medical records to archive')
               : t('等病案人员编码审核；诊断、操作或费用变化后需要重新提交', 'Waiting for coding review; resubmit if diagnoses, procedures or charges change')} />}</InpatientPrimaryAction>
+        ) : null}
       </> : null}
     </section>
   }
@@ -384,7 +389,7 @@ export function InpatientRecord({ admission, session, locale, write, catalog, on
           <span className="text-xs tabular-nums text-muted-foreground">{timestamp(review.recordedAt)}{review.reason ? ` · ${review.reason}` : ''}</span>
         </div>)}
         {archived ? <p className="text-sm text-muted-foreground">{t('归档', 'Archived')} <span className="tabular-nums">{timestamp(data.archive!.recordedAt)}</span></p> : null}
-        {coderReviewable && !data.reviewCurrent ? <Field className="pt-1">
+        {canWrite && coderReviewable && !data.reviewCurrent ? <Field className="pt-1">
           <FieldLabel htmlFor="inpatient-record-return-reason">{t('编码审核说明', 'Coding review note')}</FieldLabel>
           <Textarea id="inpatient-record-return-reason" disabled={write.blocked || privateDraft.failure === 'read'} rows={2} value={reason} maxLength={2000} placeholder={t('退回医生修订时必填；审核通过选填', 'Required when returning to physician; optional when approving')} onChange={event => setReason(event.currentTarget.value)} />
         </Field> : null}
@@ -401,7 +406,7 @@ export function InpatientRecord({ admission, session, locale, write, catalog, on
      {coderReviewable && data.reviewCurrent && !staleSources ? <p role="status" className="rounded-md border border-success/40 bg-success/10 px-3 py-2 text-xs text-success">✓ {t('编码审核已通过，核对无误后可归档病案；归档后病案与分组结果锁定为只读', 'Coding review passed; verify and archive the record. Once archived, the record and grouping result are locked as read-only')}</p> : null}
      {formalSubmitted && staleSources ? <p role="status" className="rounded-md border border-border bg-muted/50 px-3 py-2 text-sm">{t('来源已变化，请医生重新审阅并提交首页修订', 'Sources changed; physician must review and resubmit')}</p> : null}
      {coreFields}
-     {coder && !archived ? <InpatientPrimaryAction stage="record" priority={10}>{!coderReviewable
+     {coder && canWrite && !archived ? <InpatientPrimaryAction stage="record" priority={10}>{!coderReviewable
        ? <WorkspaceActionBar showWithoutAction tone="blocked" reason={!settled ? t('患者尚未出院结算，等结算并提交病案首页后再审核。', 'Wait for discharge settlement and record submission before coding review.') : t('等住院医生核对并提交病案首页后再审核。', 'Wait for the inpatient doctor to review and submit the record before coding review.')} />
        : !data.reviewCurrent
          ? <WorkspaceActionBar tone={blocked || staleSources ? 'blocked' : 'normal'} reason={staleSources ? t('等住院医生重新核对并提交首页。', 'Wait for the inpatient doctor to review and resubmit the record.') : t('核对诊断与操作编码后通过或退回', 'Review diagnosis and procedure coding, then approve or return')}

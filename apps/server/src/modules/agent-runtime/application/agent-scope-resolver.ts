@@ -513,6 +513,38 @@ function assertSubResourceOwnership(
     return
   }
 
+  if (operationId === 'care-team.list') {
+    const subjectKind = trimOrNull(input.subjectKind)
+    const subjectId = trimOrNull(input.subjectId)
+    if (subjectKind === null || subjectId === null) {
+      scopeConflict('care-team.list 缺少 subjectKind 或 subjectId。')
+    }
+    if (subjectKind === 'patient') {
+      if (bound.patientId === null || subjectId !== bound.patientId) {
+        scopeConflict(`当前会话已绑定患者作用域（patientId=${bound.patientId ?? 'unknown'}），禁止跨患者查询照护团队 subjectId=${subjectId}。`)
+      }
+      return
+    }
+    const p = requirePorts()
+    if (subjectKind === 'outpatient') {
+      assertTargetMatchesBoundScope(
+        bound,
+        lookupOutpatientCaseByCaseId(p, ws, subjectId),
+        `care-team.list(outpatient/${subjectId})`,
+      )
+      return
+    }
+    if (subjectKind === 'inpatient') {
+      assertTargetMatchesBoundScope(
+        bound,
+        lookupInpatientAdmission(p, ws, subjectId),
+        `care-team.list(inpatient/${subjectId})`,
+      )
+      return
+    }
+    scopeConflict(`当前会话已绑定患者作用域，暂不支持查询 subjectKind=${subjectKind} 的照护团队记录。`)
+  }
+
   if (operationId === 'prescription.withdraw') {
     const prescriptionId = trimOrNull(input.prescriptionId)
     if (prescriptionId === null) scopeConflict('prescription.withdraw 缺少 prescriptionId。')

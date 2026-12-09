@@ -105,7 +105,13 @@ export class OutpatientRefunds {
     if (caseBinding === undefined || (caseId !== undefined && row.case_id !== caseId) || row.category === 'registration') {
       throw new BillingError('WORKFLOW_CONFLICT', '原费用不可办理此退款')
     }
-    return { ...row, case_status: caseBinding.status }
+    return { ...row, case_status: caseBinding.status, patient_id: caseBinding.patientId }
+  }
+
+  #resolvePaymentCaseId(context: ActorContext, paymentId: string, chargeItemId?: string): string | undefined {
+    const targetChargeItemId = chargeItemId ?? this.#payments.attempt(context, paymentId)?.allocations[0]?.chargeItemId
+    if (targetChargeItemId === undefined) return undefined
+    return this.#repository.findChargeRecordByItemId(context, targetChargeItemId)?.case_id
   }
 
   adjustmentFen(context: ActorContext, chargeItemId: string): number {
@@ -145,9 +151,15 @@ export class OutpatientRefunds {
   #statement(context: ActorContext, caseId: string) {
     this.#authorize(context)
     this.#workspaces.assertCurrent(context, context.scenarioRunId)
-    if (this.#outpatientContext.readCaseBinding(context, caseId) === undefined) {
+    const caseBinding = this.#outpatientContext.readCaseBinding(context, caseId)
+    if (caseBinding === undefined) {
       throw new BillingError('WORKFLOW_CONFLICT', '收费病例不存在')
     }
+    this.#contextPort.assertSubjectAccess?.(
+      context,
+      { subjectKind: 'outpatient', subjectId: caseId, patientId: caseBinding.patientId },
+      'read',
+    )
     const adjustments = this.#repository.listFinancialChargeAdjustmentsForCase(context, caseId)
     const sources = this.#repository.listSuccessfulOutpatientPaymentIds(context, caseId).map(paymentId => {
       const { source, attempt } = this.#source(context, paymentId)
@@ -196,9 +208,24 @@ export class OutpatientRefunds {
       idempotencyKey,
       operation: 'billing.charge.adjust',
       dataSchema: chargeAdjustmentResponseSchema.shape.data,
-      authorize: () => this.#authorize(context),
+      authorize: () => {
+        this.#authorize(context)
+        const caseBinding = this.#outpatientContext.readCaseBinding(context, caseId)
+        if (caseBinding !== undefined) {
+          this.#contextPort.assertSubjectAccess?.(
+            context,
+            { subjectKind: 'outpatient', subjectId: caseId, patientId: caseBinding.patientId },
+            'write',
+          )
+        }
+      },
     }, () => {
       const charge = this.#charge(context, input.chargeItemId, caseId)
+      this.#contextPort.assertSubjectAccess?.(
+        context,
+        { subjectKind: 'outpatient', subjectId: charge.case_id, patientId: charge.patient_id },
+        'write',
+      )
       this.#expectedCharge(expectedVersions, input.chargeItemId)
       const investigation = this.#investigationBilling.readByCharge(context, input.chargeItemId)
       if (investigation !== undefined && investigation.billing.releasedAt === undefined && investigation.billing.status !== 'cancelled') {
@@ -274,6 +301,11 @@ export class OutpatientRefunds {
       throw new BillingError('WORKFLOW_CONFLICT', '所选费用不属于原款分配')
     }
     const charge = this.#charge(context, chargeItemId)
+    this.#contextPort.assertSubjectAccess?.(
+      context,
+      { subjectKind: 'outpatient', subjectId: charge.case_id, patientId: charge.patient_id },
+      'write',
+    )
     this.#expectedCharge(expectedVersions, chargeItemId)
     if (this.#payments.balance(context, chargeItemId).unresolved > 0) {
       throw new BillingError('WORKFLOW_CONFLICT', '请先查明该费用的原收款或退款结果')
@@ -315,7 +347,17 @@ export class OutpatientRefunds {
       idempotencyKey,
       operation,
       dataSchema: refundPreviewResponseSchema.shape.data,
-      authorize: () => this.#authorize(context),
+      authorize: () => {
+        this.#authorize(context)
+        const resolvedCaseId = this.#resolvePaymentCaseId(context, input.paymentId, input.chargeItemId)
+        if (resolvedCaseId !== undefined) {
+          this.#contextPort.assertSubjectAccess?.(
+            context,
+            { subjectKind: 'outpatient', subjectId: resolvedCaseId },
+            'write',
+          )
+        }
+      },
     }, () => {
       const original = this.#source(context, input.paymentId)
       if (input.chargeItemId === undefined && original.attempt.allocations.length !== 1) {
@@ -374,7 +416,20 @@ export class OutpatientRefunds {
       idempotencyKey,
       operation: 'refund.confirm',
       dataSchema: refundResponseSchema.shape.data,
-      authorize: () => this.#authorize(context),
+      authorize: () => {
+        this.#authorize(context)
+        const preview = this.#repository.findOutpatientRefundPreview(context, previewId)
+        if (preview !== undefined) {
+          const resolvedCaseId = this.#resolvePaymentCaseId(context, preview.payment_id, preview.charge_item_id)
+          if (resolvedCaseId !== undefined) {
+            this.#contextPort.assertSubjectAccess?.(
+              context,
+              { subjectKind: 'outpatient', subjectId: resolvedCaseId },
+              'write',
+            )
+          }
+        }
+      },
     }, () => {
       const preview = this.#repository.findOutpatientRefundPreview(context, previewId)
       if (
@@ -427,12 +482,27 @@ export class OutpatientRefunds {
       idempotencyKey,
       operation: 'refund.recover',
       dataSchema: refundResponseSchema.shape.data,
-      authorize: () => this.#authorizeRecovery(context),
+      authorize: () => {
+        this.#authorizeRecovery(context)
+        const attempt = this.ledger.attempt(context, refundId)
+        if (attempt !== undefined && attempt.ownerKind === 'outpatient') {
+          this.#contextPort.assertSubjectAccess?.(
+            context,
+            { subjectKind: 'outpatient', subjectId: attempt.ownerId },
+            'write',
+          )
+        }
+      },
     }, () => {
       const attempt = this.ledger.attempt(context, refundId)
       if (attempt === undefined || attempt.ownerKind !== 'outpatient') {
         throw new BillingError('WORKFLOW_CONFLICT', '原退款不存在')
       }
+      this.#contextPort.assertSubjectAccess?.(
+        context,
+        { subjectKind: 'outpatient', subjectId: attempt.ownerId },
+        'write',
+      )
       const value = this.#source(context, attempt.sourceId)
       const chargeItemId = attempt.basisId.startsWith('outpatient-charge:') ? attempt.basisId.slice('outpatient-charge:'.length) : ''
       if (!value.attempt.allocations.some(item => item.chargeItemId === chargeItemId)) {

@@ -307,6 +307,11 @@ export function createCdsModule(options: CreateCdsModuleOptions = {}): ModuleDef
             assertRole: (actor, roles) => outpatientData.assertRole(actor, roles),
             requireDoctorCase: (actor, caseId) => outpatientData.requireDoctorCase(actor, caseId),
             assertCaseResponsibility: (actor, caseId) => outpatientData.assertCaseResponsibility(actor, caseId),
+            assertCaseReadable: (actor, caseId) => (
+              outpatientData.assertCaseReadable !== undefined
+                ? outpatientData.assertCaseReadable(actor, caseId)
+                : outpatientData.assertCaseResponsibility(actor, caseId)
+            ),
             patientAllergyCodes: (actor, patientId) => new Set(outpatientData.patientAllergyCodes(actor, patientId)),
             virtualTime: actor => outpatientData.virtualTime(actor),
           },

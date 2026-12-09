@@ -471,6 +471,23 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
         VALUES ('ws-0140', 'actor-system-background', 'system', 'active', ?)
         ON CONFLICT (workspace_id, actor_id) DO NOTHING
       `).run(fixedTimestamp)
+      if (database.driver.prepare(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'care_team_assignment'",
+      ).get() !== undefined) {
+        database.driver.prepare(`
+          INSERT INTO care_team_assignment (
+            workspace_id, epoch, assignment_id, patient_id, subject_kind, subject_id,
+            team_role, organization_id, location_id, practitioner_role_id,
+            status, readonly_until, source_kind, source_reference,
+            transferred_from_practitioner_role_id, assigned_by_actor_id, assigned_at, ended_at
+          ) VALUES (
+            'ws-0140', 'epoch-1', 'cta-backfill-op-pool-case-0140', 'patient-0140', 'outpatient', 'case-0140',
+            'unit-pool', 'dept-0140', NULL, NULL,
+            'active', NULL, 'registration', 'Registration/reg-0140',
+            NULL, 'actor-system-background', ?, NULL
+          )
+        `).run(fixedTimestamp)
+      }
     }
 
     const preDir = join(dir, 'pre-0140')
@@ -593,7 +610,7 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
         '0144_inbound-processed-message.sql',
         '0145_command-delegation-columns.sql',
         '0146_practitioner-role-followup-nurse.sql',
-        '0147_thyroid-neck-examination.sql',
+        '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql',
       ],
       schemaVersion: expectedSchemaVersion(),
     })

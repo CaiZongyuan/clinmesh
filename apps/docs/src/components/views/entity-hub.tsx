@@ -16,12 +16,13 @@ import ArrowUpRightIcon from 'kubai-icons-react/line/icons/arrow-up-right'
 import BookOpenIcon from 'kubai-icons-react/line/icons/book-open'
 import CompassIcon from 'kubai-icons-react/line/icons/compass'
 import Link2Icon from 'kubai-icons-react/line/icons/link'
-import type {
-  EntityHubProjection,
-  HubEntityKind,
-  HubEntityRecord,
-  HubRelationEdge,
-  HubRelationKind,
+import {
+  resolveHubEntityPortalLabel,
+  type EntityHubProjection,
+  type HubEntityKind,
+  type HubEntityRecord,
+  type HubRelationEdge,
+  type HubRelationKind,
 } from '../../../scripts/extractors/extract-entities.ts'
 import { readClientQueryParam, writeClientQueryParam } from '../../lib/portal-routes.ts'
 import { PortalLink } from '../portal/portal-link.tsx'
@@ -260,7 +261,7 @@ export function EntityHubView({ data, meta }: EntityHubViewProps): React.JSX.Ele
                       className="inline-flex items-center gap-1 rounded-md border border-info/50 bg-info/10 px-2.5 py-1 text-xs font-medium text-info transition-colors hover:bg-info/20"
                       to={current.portalRoute}
                     >
-                      <span>{current.portalLabel}</span>
+                      <span>{resolveHubEntityPortalLabel(current)}</span>
                       <ArrowUpRightIcon aria-hidden="true" className="size-3.5 shrink-0" />
                     </PortalLink>
 

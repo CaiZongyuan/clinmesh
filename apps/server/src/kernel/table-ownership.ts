@@ -71,12 +71,13 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   workspace: { owner: 'kernel' },
   workspace_epoch: { owner: 'kernel' },
 
-  // L1: identity (Better Auth, memberships, practitioner roles, agent capability grants)
+  // L1: identity (Better Auth, memberships, practitioner roles, agent capability grants, care team assignments)
   account: { owner: 'identity' },
   agent_capability_grant: { owner: 'identity' },
   agent_client: { owner: 'identity' },
   agent_grant_operation: { owner: 'identity' },
   auth_session_context: { owner: 'identity' },
+  care_team_assignment: { owner: 'identity' },
   launch_ticket_jti: { owner: 'identity' },
   membership_practitioner_role: { owner: 'identity' },
   practitioner_role_binding: { owner: 'identity' },

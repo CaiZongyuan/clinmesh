@@ -200,7 +200,7 @@ export class InpatientMaterialEstimate {
       if (!isDomainCodedError(error)) throw error
       stoppedReason = error.code === 'INPATIENT_ESTIMATE_FORBIDDEN'
         ? '原预计岗位授权已失效，保留快照只读；请由当前主管医生重新预计'
-        : error.code === 'INPATIENT_SCOPE_FORBIDDEN'
+        : error.code === 'INPATIENT_SCOPE_FORBIDDEN' || error.code === 'ROLE_NOT_ALLOWED'
           ? '原预计岗位已不负责本次住院，保留快照只读；请由当前主管医生重新预计'
           : `${error.message}；保留快照只读`
     }

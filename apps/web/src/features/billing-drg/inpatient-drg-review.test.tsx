@@ -335,3 +335,29 @@ it('需要跟进的已记说明在重开后仍优先显示，明确清空禁确�
   await waitFor(() => expect(posts).toEqual([savedNote]))
   await screen.findByText('已全部确认')
 })
+
+it('交班只读或无写权限时术后核查面板隐藏待办处置、一次全部确认与交接写入控件', async () => {
+  const frozenReview = inpatientDrgReviewSchema.parse({
+    ...review,
+    status: 'frozen',
+    freezeReason: '原跟进已冻结',
+  })
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(frozenReview)))
+  const readonlyAdmission = inpatientAdmissionSchema.parse({
+    ...admission,
+    careTeamAccess: {
+      canWrite: false,
+      handoffReadonly: true,
+      readonlyUntil: '2026-11-06T00:00:00Z',
+    },
+  })
+  mount(session, readonlyAdmission, false)
+  await screen.findByText('导丝')
+  expect(screen.queryByRole('button', { name: '需要跟进' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '按此说明确认' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '一次全部确认' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '复查最新业务记录' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '确认交接并保留未解决责任' })).toBeNull()
+  expect(screen.queryByRole('textbox', { name: '待办处理说明' })).toBeNull()
+  expect(screen.queryByRole('textbox', { name: '本轮交接说明' })).toBeNull()
+})

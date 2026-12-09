@@ -11,6 +11,7 @@ import {
   triageRecordContentSchema,
 } from '../domain/outpatient-rules.ts'
 import { WorkflowError } from '../domain/workflow-error.ts'
+import { shanghaiBusinessDayUtcWindow } from '../infra/outpatient-access-contributor.ts'
 import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
 
 /**
@@ -31,7 +32,16 @@ export class OutpatientTriageService {
   ) {
     this.#context.assertRole(context, ['triage-nurse'])
     if (status === 'exception') return { items: [], page, pageSize, total: 0 }
-    const { total, rows } = this.#context.cases.listTriageQueuePage(context, status, page, pageSize)
+    const completedWindow = status === 'completed'
+      ? shanghaiBusinessDayUtcWindow(this.#context.virtualTime(context))
+      : undefined
+    const { total, rows } = this.#context.cases.listTriageQueuePage(
+      context,
+      status,
+      page,
+      pageSize,
+      completedWindow === undefined ? undefined : { completedWindow },
+    )
     const patients = this.#context.fhir.readBatch(context, 'Patient', rows.map(row => row.patient_id))
     const locations = this.#context.fhir.readBatch(context, 'Location', rows.map(row => row.location_id))
     const encounterVersions = this.#context.fhir.readVersionIdsBatch(context, 'Encounter', rows.map(row => row.encounter_id))

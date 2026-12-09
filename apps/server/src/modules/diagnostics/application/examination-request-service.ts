@@ -180,7 +180,7 @@ export class ExaminationRequestService {
    */
   state(context: ActorContext, caseId: string) {
     if (['inpatient-doctor', 'ward-nurse'].includes(context.roleCode)) {
-      assertInpatientRequestScopeFromPort(this.#contextPort, context, caseId)
+      assertInpatientRequestScopeFromPort(this.#contextPort, context, caseId, ['inpatient-doctor', 'ward-nurse'], 'read')
     }
     const draft = this.#repository.findExaminationDraftState(context, caseId)
     return examinationRequestStateSchema.parse({

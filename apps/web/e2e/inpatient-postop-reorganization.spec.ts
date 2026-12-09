@@ -242,8 +242,8 @@ test('手术停续策略与术后成套医嘱重整走真实浏览器入口（�
       visitTypeId: regCatalog.visitTypes[0]!.id,
     })).json()) as { data: unknown }
     const patientId = startSyntheticCaseResultSchema.parse(started.data).patientId
-    const patientRes = await (await page.request.get(`${origin}/fhir/R5/Patient/${patientId}`)).json() as { id: string; meta: { versionId: string }; name: Array<{ text: string }> }
     await loginUi(page, origin, postopApp.password, 'registrar')
+    const patientRes = await (await page.request.get(`${origin}/fhir/R5/Patient/${patientId}`)).json() as { id: string; meta: { versionId: string }; name: Array<{ text: string }> }
     const session = sessionContextSchema.parse(await (await page.request.get(`${origin}/api/auth/context`)).json())
     const registered = inpatientCommandResponseSchema.parse(await (await postInput('/api/his/v1/inpatient/admissions', {
       admissionRoute: 'direct',

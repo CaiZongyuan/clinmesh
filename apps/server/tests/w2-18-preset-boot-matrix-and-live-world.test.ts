@@ -446,8 +446,12 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       statement,
       fhirCapabilityRegistry.resources.map(entry => entry.type),
     )
-    const fhirPatientRes = await runtime.app.request(`/fhir/R5/Patient/${createdPatient.id}`, {
+    const adminFhirPatientRes = await runtime.app.request(`/fhir/R5/Patient/${createdPatient.id}`, {
       headers: { cookie: adminLogin.cookie },
+    })
+    expect(adminFhirPatientRes.status).toBe(404)
+    const fhirPatientRes = await runtime.app.request(`/fhir/R5/Patient/${createdPatient.id}`, {
+      headers: { cookie: registrarLogin.cookie },
     })
     expect(fhirPatientRes.status).toBe(200)
     expect(fhirResourceSchema.parse(await fhirPatientRes.json()).id).toBe(createdPatient.id)
@@ -743,6 +747,7 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
           expectedVersions: { [`Patient/${patientId}`]: patientResource.meta?.versionId ?? '1' },
           input: {
             departmentId: 'dept-cardiology',
+            initialStatus: 'first-visit',
             locationId: doctor.locationId,
             patientId,
           },
@@ -1064,6 +1069,27 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
         subject: { reference: `Patient/${patientId}` },
         code: { concept: { text: '低剂量胸部 CT' } },
       })
+      const p02Actor = runtime.database.driver.prepare(`
+        SELECT actor_id FROM workspace_actor WHERE workspace_id = ? LIMIT 1
+      `).get(repoCtx.workspaceId) as { actor_id: string }
+      runtime.database.driver.prepare(`
+        INSERT INTO care_team_assignment (
+          workspace_id, epoch, assignment_id, patient_id, subject_kind, subject_id,
+          team_role, organization_id, location_id, practitioner_role_id, status,
+          readonly_until, source_kind, source_reference, transferred_from_practitioner_role_id,
+          assigned_by_actor_id, assigned_at, ended_at
+        ) VALUES (?, ?, ?, ?, 'patient', ?, 'outpatient-attending', 'dept-pulmonary', NULL, ?, 'active', NULL, 'external-sync', ?, NULL, ?, ?, NULL)
+      `).run(
+        repoCtx.workspaceId,
+        repoCtx.epoch,
+        `cta-p02-${patientId}`,
+        patientId,
+        patientId,
+        doctor.practitionerRoleId,
+        `Patient/${patientId}`,
+        p02Actor.actor_id,
+        '2026-12-09T02:00:00.000Z',
+      )
 
       const ingestRes = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
         method: 'POST',
@@ -1268,6 +1294,26 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
         gender: 'female',
         birthDate: '1968-11-03',
       })
+      const p03Actor = baseRuntime.database.driver.prepare(`
+        SELECT actor_id FROM workspace_actor WHERE workspace_id = ? LIMIT 1
+      `).get(repoCtx.workspaceId) as { actor_id: string }
+      baseRuntime.database.driver.prepare(`
+        INSERT INTO care_team_assignment (
+          workspace_id, epoch, assignment_id, patient_id, subject_kind, subject_id,
+          team_role, organization_id, location_id, practitioner_role_id, status,
+          readonly_until, source_kind, source_reference, transferred_from_practitioner_role_id,
+          assigned_by_actor_id, assigned_at, ended_at
+        ) VALUES (?, ?, ?, ?, 'care-plan', 'cp-p03-1', 'outpatient-attending', 'dept-endocrinology', NULL, ?, 'active', NULL, 'external-sync', ?, NULL, ?, ?, NULL)
+      `).run(
+        repoCtx.workspaceId,
+        repoCtx.epoch,
+        `cta-p03-${patientId}`,
+        patientId,
+        doctor.practitionerRoleId,
+        `Patient/${patientId}`,
+        p03Actor.actor_id,
+        '2026-12-09T02:00:00.000Z',
+      )
 
       const ingestRes = await baseRuntime.app.request('/api/his/v1/evidence/external-reports/ingest', {
         method: 'POST',

@@ -197,7 +197,15 @@ export function CaseDetail({
 }): React.JSX.Element {
   const firstVisitDraft = detail.drafts?.firstVisit
   const firstVisitForm = useRef<HTMLFormElement>(null)
+  const handoffReadonly = detail.careTeamAccess?.handoffReadonly === true
+  const canWrite = !handoffReadonly && detail.careTeamAccess?.canWrite !== false
+  const claimableAwaitingDoctor = detail.status === 'awaiting-doctor'
+    && !handoffReadonly
+    && detail.careTeamAccess?.canClaim === true
+  const canPostCompleteCorrection = !handoffReadonly && detail.encounter.status === 'completed'
   const readOnly = detail.encounter.status !== 'in-progress'
+    || handoffReadonly
+    || (detail.careTeamAccess?.canWrite === false && !claimableAwaitingDoctor)
   const visitNotStarted = detail.status === 'awaiting-doctor'
   const clinicalReadOnly = readOnly || visitNotStarted
   const preparation = useDoctorPreparation()
@@ -464,7 +472,7 @@ export function CaseDetail({
     <DoctorCaseLayout>
       <div ref={detailRoot} className="flex min-h-0 min-w-0 flex-1 flex-col">
         <PatientBanner
-          patientActions={patientActions}
+          patientActions={handoffReadonly || detail.careTeamAccess?.canWrite === false ? undefined : patientActions}
           workingDocument={workingClinicalDocument}
           detail={detail}
           messages={messages}
@@ -583,8 +591,8 @@ export function CaseDetail({
                 ) : !usesStructuredClinicalDocument(detail) ? firstVisitRecord : (
                   <ClinicalDocumentPage
                     actions={clinicalDocumentActions}
-                    allowRevision={!clinicalReadOnly || correctionTarget === 'clinical-document'}
-                    defaultRevisionOpen={correctionTarget === 'clinical-document'}
+                    allowRevision={(canWrite && !clinicalReadOnly) || (canPostCompleteCorrection && correctionTarget === 'clinical-document')}
+                    defaultRevisionOpen={(canWrite || canPostCompleteCorrection) && correctionTarget === 'clinical-document'}
                     openRevisionRequest={openRecordRevisionNonce}
                     detail={detail}
                     hideInlineActions
@@ -778,7 +786,7 @@ export function CaseDetail({
                 actions={prescriptionActions}
                 recommendationScope={recommendationScope}
                 recommendationRevision={recommendationRevision}
-                allowWithdrawal={!clinicalReadOnly || correctionTarget === 'medication-conclusion'}
+                allowWithdrawal={(canWrite && !clinicalReadOnly) || (canPostCompleteCorrection && correctionTarget === 'medication-conclusion')}
                 catalog={catalog.data.medications}
                 detail={detail}
                 elementId={encounterCompletionTargetElementIds['medication-conclusion']}

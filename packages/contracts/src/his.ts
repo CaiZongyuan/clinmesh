@@ -2272,8 +2272,18 @@ export const doctorCompletedCaseDetailSchema = z.object({
   timeline: z.array(doctorCompletedCaseTimelineEventSchema),
 }).strict()
 
+export const careTeamAccessSchema = z.object({
+  canClaim: z.boolean().optional(),
+  canWrite: z.boolean(),
+  handoffReadonly: z.boolean(),
+  readonlyUntil: z.iso.datetime({ offset: true }).optional(),
+}).strict()
+
+export type CareTeamAccess = z.infer<typeof careTeamAccessSchema>
+
 export const doctorCaseDetailSchema = z.object({
   allergies: z.array(allergyWarningSchema),
+  careTeamAccess: careTeamAccessSchema.optional(),
   caseId: z.string().min(1),
   registrationNumber: z.string().min(1).nullable(),
   clinicalDocument: clinicalDocumentStateSchema.optional(),

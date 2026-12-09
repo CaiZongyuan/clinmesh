@@ -1,5 +1,6 @@
 import type { ContractModuleId } from '@clinmesh/contracts/runtime-assembly'
 import {
+  FHIR_ACCESS_PREDICATE_PORT,
   PATIENT_ENCOUNTER_FEED_PORT,
   STAFF_IDENTITY_PORT,
   WorldModeBootError,
@@ -10,12 +11,20 @@ import {
 } from '../../kernel/index.ts'
 import type { BetterAuthPasswordHasher } from './infra/better-auth-adapter.ts'
 import { IdentityRepository } from './infra/identity-repository.ts'
+import { AccessJudgmentService } from './application/access-judgment-service.ts'
+import { CareTeamService } from './application/care-team-service.ts'
 import { IdentityService } from './application/identity-service.ts'
 import { createInternalStaffIdentityProvider } from './application/staff-identity-port.ts'
 import { createIdentityRouter } from './http/routes.ts'
 import {
+  ACCESS_JUDGMENT_PORT,
+  CARE_TEAM_SERVICE_PORT,
+  CARE_TEAM_WRITE_PORT,
   IDENTITY_PORT,
+  OUTPATIENT_CARE_TEAM_RESPONSIBILITY_PORT,
   OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT,
+  type AccessJudgmentPort,
+  type CareTeamServicePort,
   type IdentityPort,
   type LaunchConfig,
   type OutpatientLaunchDirectIntakePort,
@@ -23,6 +32,7 @@ import {
 
 export interface CreateIdentityInjectedModuleOptions {
   readonly identity: IdentityPort
+  readonly careTeam?: CareTeamServicePort
 }
 
 export interface CreateIdentitySelfAssembleModuleOptions {
@@ -54,7 +64,13 @@ const IDENTITY_MODULE_METADATA = {
   worlds: ['sandbox', 'live'],
   requires: [],
   ownedTables: getTablesByOwner('identity'),
-  providesPorts: [IDENTITY_PORT],
+  providesPorts: [
+    IDENTITY_PORT,
+    ACCESS_JUDGMENT_PORT,
+    CARE_TEAM_SERVICE_PORT,
+    CARE_TEAM_WRITE_PORT,
+    FHIR_ACCESS_PREDICATE_PORT,
+  ],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
 function syncBootedModules(identity: IdentityPort, bootedModules: readonly ContractModuleId[]): void {
@@ -92,6 +108,9 @@ function assertLiveWorldHasActiveAdministrator(
 export function createIdentityModule(options: CreateIdentityModuleOptions): ModuleDefinition {
   return {
     ...IDENTITY_MODULE_METADATA,
+    providesPorts: isInjectedIdentityOptions(options)
+      ? [IDENTITY_PORT]
+      : IDENTITY_MODULE_METADATA.providesPorts,
     async register(context) {
       let identity: IdentityPort
       if (isInjectedIdentityOptions(options)) {
@@ -125,14 +144,58 @@ export function createIdentityModule(options: CreateIdentityModuleOptions): Modu
       }
 
       context.ports.register(IDENTITY_PORT, identity, { providerModuleId: 'identity' })
-      context.mountRoutes('/', createIdentityRouter({ identity }))
+      const clockNow = !isInjectedIdentityOptions(options) ? options.now : undefined
+      let accessJudgment: AccessJudgmentPort | undefined
+      if (context.unitOfWork !== undefined) {
+        accessJudgment = new AccessJudgmentService({
+          database: context.unitOfWork.database,
+          fhir: context.unitOfWork.fhir.forModule('identity'),
+          businessClock: context.unitOfWork.businessClock,
+          ...(clockNow === undefined ? {} : { now: clockNow }),
+        })
+        context.ports.register(ACCESS_JUDGMENT_PORT, accessJudgment, { providerModuleId: 'identity' })
+        if (!context.ports.has(FHIR_ACCESS_PREDICATE_PORT)) {
+          context.ports.register(FHIR_ACCESS_PREDICATE_PORT, accessJudgment, { providerModuleId: 'identity' })
+        }
+      }
+      let careTeam: CareTeamServicePort | undefined
+      if (isInjectedIdentityOptions(options) && options.careTeam !== undefined) {
+        careTeam = options.careTeam
+      } else if (context.unitOfWork !== undefined) {
+        const service = new CareTeamService({
+          database: context.unitOfWork.database,
+          fhir: context.unitOfWork.fhir.forModule('identity'),
+          commands: context.unitOfWork.commands,
+          businessClock: context.unitOfWork.businessClock,
+          ...(clockNow === undefined ? {} : { now: clockNow }),
+        })
+        service.attachAccessJudgment(accessJudgment)
+        careTeam = service
+      }
+      if (careTeam !== undefined) {
+        context.ports.register(CARE_TEAM_WRITE_PORT, careTeam, { providerModuleId: 'identity' })
+        context.ports.register(CARE_TEAM_SERVICE_PORT, careTeam, { providerModuleId: 'identity' })
+      }
+      context.mountRoutes('/', createIdentityRouter({
+        identity,
+        ...(careTeam === undefined ? {} : { careTeam }),
+      }))
       const staffRepo = context.unitOfWork === undefined
         ? undefined
         : new IdentityRepository(context.unitOfWork.database)
-      const clockNow = !isInjectedIdentityOptions(options) ? options.now : undefined
       return {
         link(linkContext) {
           syncBootedModules(identity, linkContext.bootedModules)
+          if (accessJudgment !== undefined && !linkContext.ports.has(FHIR_ACCESS_PREDICATE_PORT)) {
+            linkContext.ports.register(FHIR_ACCESS_PREDICATE_PORT, accessJudgment, {
+              providerModuleId: 'identity',
+            })
+          }
+          if (careTeam instanceof CareTeamService) {
+            careTeam.attachOutpatientResponsibilitySync(
+              () => linkContext.ports.tryResolve(OUTPATIENT_CARE_TEAM_RESPONSIBILITY_PORT),
+            )
+          }
           if (
             staffRepo === undefined ||
             !shouldRegisterInternalCapabilityPort({
@@ -154,6 +217,11 @@ export function createIdentityModule(options: CreateIdentityModuleOptions): Modu
         },
         start(startContext) {
           assertLiveWorldHasActiveAdministrator(startContext, identity)
+          if (careTeam instanceof CareTeamService) {
+            careTeam.attachOutpatientResponsibilitySync(
+              () => startContext.ports.tryResolve(OUTPATIENT_CARE_TEAM_RESPONSIBILITY_PORT),
+            )
+          }
           if (identity instanceof IdentityService) {
             identity.attachLaunchPorts({
               getOutpatientDirectIntakePort: () => startContext.ports.tryResolve(OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT),
@@ -179,13 +247,51 @@ export const identityModule: ModuleDefinition = {
       throw new Error('identityModule requires createIdentityModule({ identity }) or self-assembly options to supply an IdentityPort implementation')
     }
     const identity = context.ports.resolve(IDENTITY_PORT)
-    context.mountRoutes('/', createIdentityRouter({ identity }))
+    let accessJudgment = context.ports.tryResolve(ACCESS_JUDGMENT_PORT)
+    if (accessJudgment === undefined && context.unitOfWork !== undefined) {
+      accessJudgment = new AccessJudgmentService({
+        database: context.unitOfWork.database,
+        fhir: context.unitOfWork.fhir.forModule('identity'),
+        businessClock: context.unitOfWork.businessClock,
+      })
+      context.ports.register(ACCESS_JUDGMENT_PORT, accessJudgment, { providerModuleId: 'identity' })
+    }
+    if (accessJudgment !== undefined && !context.ports.has(FHIR_ACCESS_PREDICATE_PORT)) {
+      context.ports.register(FHIR_ACCESS_PREDICATE_PORT, accessJudgment, { providerModuleId: 'identity' })
+    }
+    let careTeam = context.ports.tryResolve(CARE_TEAM_SERVICE_PORT)
+    if (careTeam === undefined && context.unitOfWork !== undefined) {
+      const service = new CareTeamService({
+        database: context.unitOfWork.database,
+        fhir: context.unitOfWork.fhir.forModule('identity'),
+        commands: context.unitOfWork.commands,
+        businessClock: context.unitOfWork.businessClock,
+      })
+      service.attachAccessJudgment(accessJudgment)
+      careTeam = service
+      context.ports.register(CARE_TEAM_WRITE_PORT, careTeam, { providerModuleId: 'identity' })
+      context.ports.register(CARE_TEAM_SERVICE_PORT, careTeam, { providerModuleId: 'identity' })
+    }
+    context.mountRoutes('/', createIdentityRouter({
+      identity,
+      ...(careTeam === undefined ? {} : { careTeam }),
+    }))
     const staffRepo = context.unitOfWork === undefined
       ? undefined
       : new IdentityRepository(context.unitOfWork.database)
     return {
       link(linkContext) {
         syncBootedModules(identity, linkContext.bootedModules)
+        if (accessJudgment !== undefined && !linkContext.ports.has(FHIR_ACCESS_PREDICATE_PORT)) {
+          linkContext.ports.register(FHIR_ACCESS_PREDICATE_PORT, accessJudgment, {
+            providerModuleId: 'identity',
+          })
+        }
+        if (careTeam instanceof CareTeamService) {
+          careTeam.attachOutpatientResponsibilitySync(
+            () => linkContext.ports.tryResolve(OUTPATIENT_CARE_TEAM_RESPONSIBILITY_PORT),
+          )
+        }
         if (
           staffRepo === undefined ||
           !shouldRegisterInternalCapabilityPort({
@@ -204,6 +310,11 @@ export const identityModule: ModuleDefinition = {
       },
       start(startContext) {
         assertLiveWorldHasActiveAdministrator(startContext, identity)
+        if (careTeam instanceof CareTeamService) {
+          careTeam.attachOutpatientResponsibilitySync(
+            () => startContext.ports.tryResolve(OUTPATIENT_CARE_TEAM_RESPONSIBILITY_PORT),
+          )
+        }
         if (identity instanceof IdentityService) {
           identity.attachLaunchPorts({
             getOutpatientDirectIntakePort: () => startContext.ports.tryResolve(OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT),

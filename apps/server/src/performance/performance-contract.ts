@@ -73,6 +73,9 @@ export const performanceBaselineSchema = z.object({
     maximumWritesPerIteration: z.number().nonnegative(),
     minimumRowsWrittenPerIteration: z.number().nonnegative(),
     requiredQueryPlan: z.string().min(1).optional(),
+    requiredQueryPlans: z.array(z.string().min(1)).optional(),
+    requiredAnyQueryPlans: z.array(z.string().min(1)).optional(),
+    forbiddenQueryPlans: z.array(z.string().min(1)).optional(),
   }).strict()),
 }).strict()
 
@@ -160,6 +163,36 @@ export function assertPerformanceBaseline(
       && (workload.queryPlan.length === 0
         || workload.queryPlan.some(detail => !detail.includes(budget.requiredQueryPlan!)))) {
       throw new Error(`${name} did not use its required query plan`)
+    }
+    if (budget.requiredQueryPlans !== undefined) {
+      if (workload.queryPlan.length === 0) {
+        throw new Error(`${name} did not report query plans for requiredQueryPlans`)
+      }
+      for (const required of budget.requiredQueryPlans) {
+        if (workload.queryPlan.some(detail => !detail.includes(required))) {
+          throw new Error(`${name} did not use required query plan fragment: ${required}`)
+        }
+      }
+    }
+    if (budget.requiredAnyQueryPlans !== undefined) {
+      if (workload.queryPlan.length === 0) {
+        throw new Error(`${name} did not report query plans for requiredAnyQueryPlans`)
+      }
+      for (const required of budget.requiredAnyQueryPlans) {
+        if (!workload.queryPlan.some(detail => detail.includes(required))) {
+          throw new Error(`${name} did not match any query plan fragment: ${required}`)
+        }
+      }
+    }
+    if (budget.forbiddenQueryPlans !== undefined) {
+      if (workload.queryPlan.length === 0) {
+        throw new Error(`${name} did not report query plans for forbiddenQueryPlans`)
+      }
+      for (const forbidden of budget.forbiddenQueryPlans) {
+        if (workload.queryPlan.some(detail => detail.includes(forbidden))) {
+          throw new Error(`${name} matched forbidden query plan fragment: ${forbidden}`)
+        }
+      }
     }
   }
 }

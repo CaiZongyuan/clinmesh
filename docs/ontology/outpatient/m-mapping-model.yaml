@@ -113,7 +113,7 @@ mappings:
       - tableName: outpatient_case_responsibility
         tableRole: EXT
         primaryKey: workspace_id,epoch,case_id
-        tableNote: 持久化单一主接诊责任医生分配表（首次接诊后防抢占接管）。
+        tableNote: 持久化单一主接诊责任医生分配表（首次接诊绑定，仅经 care-team.transfer 逆向端口同步更新）。
         foreignKeys:
           - fkName: fk_resp_case
             localColumn: case_id
@@ -123,6 +123,20 @@ mappings:
           - attributeRef: responsiblePractitionerRoleId
             column: practitioner_role_id
             columnType: TEXT
+      - tableName: care_team_assignment
+        tableRole: EXT
+        primaryKey: workspace_id,epoch,assignment_id
+        tableNote: 归属 identity 模块的照护团队授权投影表（记录科室 unit-pool、active outpatient-attending、72h handed-off-readonly 与 completed 状态；由 outpatient 通过 CARE_TEAM_WRITE_PORT 事务内同步维护并参与 canonicalStateHash；下述关联仅表达逻辑主体引用，数据库不建跨模块外键）。
+        foreignKeys:
+          - fkName: fk_care_team_subject_case
+            localColumn: subject_id
+            targetTable: outpatient_case
+            targetColumn: id
+        columnMappings:
+          - attributeRef: responsiblePractitionerRoleId
+            column: practitioner_role_id
+            columnType: TEXT
+            mappingNote: 仅在 team_role != 'unit-pool' 时非空，挂号/直入单元池记录该列为 NULL。
 
   - id: MAP-QUEUE-TASK
     objectRef: AGG-QUEUE-TASK

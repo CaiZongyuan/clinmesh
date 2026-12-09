@@ -115,7 +115,11 @@ export interface DrgInpatientContextPort {
   assertReadRole(context: ActorContext, roles: readonly string[]): void
   assertNotArchived(context: ActorContext, admissionId: string): void
   assertAdmitted(context: ActorContext, admissionId: string): DrgAdmissionBinding
-  admissionBinding(context: ActorContext, admissionId: string): DrgAdmissionBinding
+  admissionBinding(
+    context: ActorContext,
+    admissionId: string,
+    options?: { readonly allowCompletedContext?: boolean | undefined },
+  ): DrgAdmissionBinding
   readAdmissionBinding(context: ActorContext, admissionId: string): DrgAdmissionBinding
   readAdmissionRecordStatus(context: RepositoryContext, admissionId: string): string | undefined
   virtualTime(context: ActorContext): string

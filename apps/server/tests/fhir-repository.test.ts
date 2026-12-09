@@ -9,6 +9,7 @@ import {
 } from '../src/infrastructure/sqlite/database.ts'
 import { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
 import { WorkspaceRepository } from '../src/infrastructure/sqlite/workspace-repository.ts'
+import { SQL_TRUE, type ActorContext, type FhirAccessPredicatePort } from '../src/kernel/index.ts'
 
 describe('FHIR Resource Store', () => {
   const temporaryDirectories: string[] = []
@@ -396,6 +397,104 @@ describe('FHIR Resource Store', () => {
       new URLSearchParams(`_count=1&_total=accurate&_cursor=${unfilteredPage1.nextCursor}`),
       { excludeUnsignedCompositions: true },
     )).toThrow('Search cursor does not match the active context')
+
+    database.close()
+  })
+
+  it('guards non-array and non-object JSON elements in DocumentReference/Bundle/Provenance access predicates without SQLite errors', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-fhir-json-guard-'))
+    temporaryDirectories.push(directory)
+    const database = openClinMeshDatabase({
+      databasePath: join(directory, 'clinmesh.sqlite'),
+      busyTimeoutMs: 5_000,
+    })
+    applyMigrations(database)
+    const context = { epoch: 'epoch-json', workspaceId: 'workspace-json' }
+    new WorkspaceRepository(database).install({
+      ...context,
+      scenarioId: 'json-guard',
+      scenarioRunId: 'run-json',
+      workspaceName: 'JSON 类型守卫测试工作区',
+    })
+    const repository = new FhirRepository(database)
+    repository.create(context, {
+      resourceType: 'Patient',
+      id: 'pat-json-1',
+      name: [{ text: '守卫测试患者' }],
+    })
+    repository.create(context, {
+      resourceType: 'DocumentReference',
+      id: 'doc-scalar-context',
+      status: 'current',
+      subject: { reference: 'Patient/pat-json-1' },
+      context: 'not-an-array',
+    })
+    repository.create(context, {
+      resourceType: 'DocumentReference',
+      id: 'doc-primitive-array-context',
+      status: 'current',
+      subject: { reference: 'Patient/pat-json-1' },
+      context: ['not-an-object', 123],
+    })
+    repository.createImmutable(context, {
+      resourceType: 'Bundle',
+      id: 'bundle-primitive-entry',
+      type: 'document',
+      entry: ['not-an-object', 42],
+    })
+    repository.createImmutable(context, {
+      resourceType: 'Provenance',
+      id: 'prov-primitive-target',
+      recorded: '2026-12-09T01:00:00Z',
+      target: ['not-an-object'],
+    })
+
+    const doctorActor: ActorContext = {
+      actorId: 'actor-doctor-json',
+      workspaceId: context.workspaceId,
+      epoch: context.epoch,
+      scenarioRunId: 'run-json',
+      roleCode: 'outpatient-doctor',
+      practitionerRoleId: 'role-doctor-json',
+      organizationId: 'department-general-medicine',
+      locationId: 'location-outpatient',
+    }
+    const allowAllPredicatePort: FhirAccessPredicatePort = {
+      buildSubjectAccessPredicate: () => SQL_TRUE,
+      buildPatientAccessPredicate: () => SQL_TRUE,
+      cursorScopeKey: () => 'test-scope',
+    }
+    const accessFilter = { actor: doctorActor, predicatePort: allowAllPredicatePort }
+
+    // DocumentReference with non-array or primitive-array $.context falls back cleanly to subject without SQLite error
+    const docSearch = repository.search(
+      context,
+      'DocumentReference',
+      new URLSearchParams('_total=accurate'),
+      { accessFilter },
+    )
+    expect(docSearch.resources.map(r => r.id).toSorted()).toEqual([
+      'doc-primitive-array-context',
+      'doc-scalar-context',
+    ])
+
+    // Bundle with primitive entry elements fails closed cleanly without crashing SQLite
+    const bundleSearch = repository.search(
+      context,
+      'Bundle',
+      new URLSearchParams('_total=accurate'),
+      { accessFilter },
+    )
+    expect(bundleSearch.resources).toEqual([])
+
+    // Provenance with primitive target elements fails closed cleanly without crashing SQLite
+    const provSearch = repository.search(
+      context,
+      'Provenance',
+      new URLSearchParams('_total=accurate'),
+      { accessFilter },
+    )
+    expect(provSearch.resources).toEqual([])
 
     database.close()
   })

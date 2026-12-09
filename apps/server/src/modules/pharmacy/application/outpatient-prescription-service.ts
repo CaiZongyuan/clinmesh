@@ -1265,7 +1265,11 @@ export class OutpatientPrescriptionService {
         if (caseId === undefined) {
           throw this.#workflowError('WORKFLOW_CONFLICT', 'The prescription was not found')
         }
-        this.#outpatient.assertCaseResponsibility(input.context, caseId)
+        if (this.#outpatient.assertCasePersonalOwner !== undefined) {
+          this.#outpatient.assertCasePersonalOwner(input.context, caseId)
+        } else {
+          this.#outpatient.assertCaseResponsibility(input.context, caseId)
+        }
       },
       context: input.context,
       dataSchema: withdrawPrescriptionResponseSchema.shape.data,

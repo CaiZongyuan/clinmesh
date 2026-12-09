@@ -466,7 +466,8 @@ describe('住院建档与入科 HTTP 合同', () => {
     const reopened = await reopen()
     const get = (path: string) => reopened.app.request(path, { headers: { cookie: admin } })
     expect((await (await get('/api/sim/v1/scenario-runs/current')).json()).epoch).toBe(current.epoch)
-    expect((await get(`/fhir/R5/Patient/${patientId}`)).status).toBe(200)
+    expect((await get(`/fhir/R5/Patient/${patientId}`)).status).toBe(404)
+    expect((await reopened.app.request(`/fhir/R5/Patient/${patientId}`, { headers: { cookie: registrar } })).status).toBe(200)
     for (const id of ['practitioner-role-inpatient-doctor', 'practitioner-role-ward-nurse', 'practitioner-role-medical-records']) {
       expect((await get(`/fhir/R5/PractitionerRole/${id}`)).status).toBe(200)
     }

@@ -545,7 +545,11 @@ export class DiseasePackRuntimeService {
   readOutpatientPacks(context: ActorContext, caseId: string): DiseasePackRuntimeBundle {
     try {
       this.#outpatient.requireDoctorCase(context, caseId)
-      this.#outpatient.assertCaseResponsibility(context, caseId)
+      if (this.#outpatient.assertCaseReadable !== undefined) {
+        this.#outpatient.assertCaseReadable(context, caseId)
+      } else {
+        this.#outpatient.assertCaseResponsibility(context, caseId)
+      }
       const caseRow = this.#readOutpatientCaseRow(context, caseId)
       const asOf = this.#outpatient.virtualTime(context)
       const subject = { id: caseId, kind: 'outpatient' as const, patientId: caseRow.patient_id }
@@ -638,7 +642,11 @@ export class DiseasePackRuntimeService {
     const auditInput = { caseId, packId, taskId }
     try {
       this.#outpatient.requireDoctorCase(context, caseId)
-      this.#outpatient.assertCaseResponsibility(context, caseId)
+      if (this.#outpatient.assertCaseReadable !== undefined) {
+        this.#outpatient.assertCaseReadable(context, caseId)
+      } else {
+        this.#outpatient.assertCaseResponsibility(context, caseId)
+      }
       const effective = this.registry.getEffective(packId)
       const caseRow = this.#readOutpatientCaseRow(context, caseId)
       const asOf = this.#outpatient.virtualTime(context)
@@ -698,7 +706,11 @@ export class DiseasePackRuntimeService {
     const auditInput = { caseId, packId, taskId }
     try {
       this.#outpatient.requireDoctorCase(context, caseId)
-      this.#outpatient.assertCaseResponsibility(context, caseId)
+      if (this.#outpatient.assertCaseReadable !== undefined) {
+        this.#outpatient.assertCaseReadable(context, caseId)
+      } else {
+        this.#outpatient.assertCaseResponsibility(context, caseId)
+      }
       const effective = this.registry.getEffective(packId)
       const caseRow = this.#readOutpatientCaseRow(context, caseId)
       const asOf = this.#outpatient.virtualTime(context)
@@ -725,9 +737,9 @@ export class DiseasePackRuntimeService {
   ): DiseasePackTaskFactsResponse {
     const auditInput = { admissionId, packId, taskId }
     try {
-      inpatient.assertRole(context, ['inpatient-doctor'])
+      inpatient.assertReadRole(context, ['inpatient-doctor'])
       const effective = this.registry.getEffective(packId)
-      const binding = inpatient.admissionBinding(context, admissionId)
+      const binding = inpatient.readAdmissionBinding(context, admissionId)
       const asOf = inpatient.virtualTime(context)
       const ledger = this.#factLedger.buildInternalLedger(
         context,

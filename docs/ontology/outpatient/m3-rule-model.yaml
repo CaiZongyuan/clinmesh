@@ -116,12 +116,12 @@ rules:
       - EV-DOC-CONFIRM-NO-MED
 
   - id: RULE-DOCTOR-RESPONSIBILITY-BINDING
-    name: 普通门诊单主接诊医生持久责任绑定
+    name: 普通门诊单主接诊医生持久责任绑定与照护团队同步
     alias: 主接诊医生责任绑定规则
     ruleType: POLICY
     scope: CROSS_OBJECT
-    version: "1.0"
-    description: 每个普通门诊 Encounter 同时仅允许绑定一名主接诊责任医生（outpatient_case_responsibility），非责任医生发起接管、临床写入、完诊或完诊后纠错均返回权限冲突。
+    version: "2.0"
+    description: 每个普通门诊 Encounter 同时仅允许绑定一名主接诊责任医生（outpatient_case_responsibility 与 identity 域 care_team_assignment active outpatient-attending 事务内强同步），非责任医生发起接管、临床写入、完诊或完诊后纠错均返回权限冲突；仅允许当前人类主诊医生经 care-team.transfer 在同科室单元池或医院本级范围内受控转交。
     referencedObjects:
       - AGG-ENCOUNTER
       - AGG-CLINICAL-DOCUMENT
@@ -134,10 +134,30 @@ rules:
       - BEH-DIAG-CONFIRM
       - BEH-LAB-ISSUE
       - BEH-RX-ISSUE
+      - BEH-CARE-TEAM-TRANSFER
       - BEH-ENCOUNTER-COMPLETE
     triggeredByEvents: []
     producedEvents: []
     triggeredBehaviors: []
+
+  - id: RULE-CARE-TEAM-TRANSFER-SCOPE
+    name: 门诊照护团队同科室转交边界、人工直操与前置阻塞守卫规则
+    alias: 门诊病例转交范围与守卫规则
+    ruleType: RISK_CONTROL
+    scope: CROSS_OBJECT
+    version: "1.0"
+    description: care-team.transfer 仅允许人类门诊医生本人（禁止智能体、住院医生及其他岗位）携带幂等键与 expectedAssignmentId 执行；目标医生必须为同科室单元池或医院本级机构下生效中的 outpatient-doctor（否则返回 403 CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE），且须通过已注册的转交前置阻塞守卫（如执行中变更集返回 409 CHANGESET_EXECUTING）；转交成功后原主诊自动转为 handed-off-readonly 并设置业务时钟 +72h UTC Z 只读截止时间，同时原子更新 outpatient_case_responsibility。
+    referencedObjects:
+      - AGG-ENCOUNTER
+    expression: 'actor.kind == "human" && actor.roleCode == "outpatient-doctor" && target.active && target.roleCode == "outpatient-doctor" && (target.organizationId == case.departmentId || isHospitalRoot(target.organizationId)) && noTransferBlockerActive()'
+    violationMessage: 转交目标不在同一科室单元池或医院本级门诊医生范围内（CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE），或存在阻塞转交的前置在途状态。
+    reusedBy:
+      - BEH-CARE-TEAM-TRANSFER
+    triggeredByEvents: []
+    producedEvents: []
+    triggeredBehaviors: []
+    uiValidationRefs:
+      - EV-DOC-TRANSFER-CARE-TEAM
 
   - id: RULE-DOC-DYNAMIC-HISTORY-V2
     name: 专科动态病史策略 outpatient-history-v2

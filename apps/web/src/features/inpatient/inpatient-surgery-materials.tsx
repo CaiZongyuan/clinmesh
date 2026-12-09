@@ -44,7 +44,8 @@ export function InpatientSurgeryMaterials({ admission, session, locale, write, e
   const materials = (catalog?.materials ?? []).filter(item => 'chargeDefinition' in item)
   const stage = execution.executionStage ?? 'primary'
   const stageReservations = reservations.filter(item => !item.requestId || (item.requestId === request.id && (item.surgeryStage ?? 'primary') === stage))
-  const writable = session.actor.roleCode === 'inpatient-doctor' && admission.recordStatus !== 'archived' && admission.financialStatus === 'open'
+  const canWrite = admission.careTeamAccess?.handoffReadonly !== true && admission.careTeamAccess?.canWrite !== false
+  const writable = canWrite && session.actor.roleCode === 'inpatient-doctor' && admission.recordStatus !== 'archived' && admission.financialStatus === 'open'
   const supplement = !running && (request.status === 'completed' || request.status === 'standby-pci') && admission.status === 'admitted'
   const common = { admissionId: admission.id, requestId: request.id, expectedRequestVersion: request.version, executionId: execution.id }
   const usable = (id: string | null, version?: number, restoredId?: string | null, restoredQuantity = 0) => stageReservations.filter(item =>

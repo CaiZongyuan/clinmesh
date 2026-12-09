@@ -354,7 +354,7 @@ aggregates:
         label: 主接诊责任医生岗位
         type: String
         required: false
-        description: 首次接诊写入 outpatient_case_responsibility，单一主接诊医生负责本次就诊临床写入与完诊后纠错。
+        description: 首次接诊写入 outpatient_case_responsibility 并同步维护 identity 域 care_team_assignment（结束科室 unit-pool、写入 active outpatient-attending），单一主接诊医生负责本次就诊临床写入与完诊后纠错，仅可通过受控 care-team.transfer 在同科室单元池或医院本级门诊医生间转交。
       - name: visitKind
         label: 临床初复诊分类
         type: Enum
@@ -393,8 +393,8 @@ aggregates:
     valueObjects: []
     invariants:
       - name: singleResponsibleDoctor
-        expression: responsiblePractitionerRoleId == null || isImmutableAfterAssignment(responsiblePractitionerRoleId)
-        violationMessage: 普通门诊同一就诊同时只能绑定一名主接诊责任医生，禁止他人抢占接管。
+        expression: responsiblePractitionerRoleId == null || matchesActiveOutpatientAttending(responsiblePractitionerRoleId)
+        violationMessage: 普通门诊同一就诊同时只能绑定一名主接诊责任医生且须与生效中的 outpatient-attending 照护团队记录一致，禁止非责任医生抢占接管，仅允许经 care-team.transfer 受控转交。
         enforcedAt: ON_UPDATE
 
   - id: AGG-QUEUE-TASK

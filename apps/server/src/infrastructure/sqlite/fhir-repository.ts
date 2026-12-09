@@ -13,6 +13,18 @@ import {
   type OperationOwnerModule,
 } from '@clinmesh/contracts/runtime-assembly'
 import { z } from 'zod'
+import {
+  buildPatientToSubjectTaskSqlPredicate,
+} from '../../kernel/clinical-request-context.ts'
+import type { ActorContext } from '../../kernel/command-executor.ts'
+import {
+  FHIR_NON_PATIENT_ALLOWLIST,
+  SQL_FALSE,
+  SQL_TRUE,
+  isFhirNonPatientResourceType,
+  type FhirAccessPredicatePort,
+  type SqlPredicate,
+} from '../../kernel/fhir-access.ts'
 import type { ClinMeshDatabase } from './database.ts'
 import {
   type FhirResourceOwnerKind,
@@ -93,6 +105,428 @@ export interface FhirSearchPage {
   nextCursor?: string
   resources: FhirResource[]
   total?: number
+}
+
+export interface FhirAccessFilter {
+  readonly actor: ActorContext
+  readonly predicatePort: FhirAccessPredicatePort
+}
+
+export interface FhirReadOptions {
+  readonly accessFilter?: FhirAccessFilter | undefined
+}
+
+const FHIR_NON_PATIENT_SQL_LIST = [...FHIR_NON_PATIENT_ALLOWLIST]
+  .map(type => `'${type}'`)
+  .join(', ')
+
+const STANDARD_ENCOUNTER_OR_SUBJECT_TYPES: ReadonlySet<string> = new Set([
+  'Condition',
+  'ChargeItem',
+  'Observation',
+  'ServiceRequest',
+  'DiagnosticReport',
+  'MedicationRequest',
+  'MedicationDispense',
+  'MedicationAdministration',
+  'Procedure',
+  'Composition',
+  'ImagingStudy',
+])
+
+const SYNTHETIC_EXTENSION_URL_PREFIX = 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/synthetic-'
+
+function sanitizeResourceForAccessFilter(
+  resource: FhirResource,
+  accessFilter?: FhirAccessFilter,
+): FhirResource {
+  if (accessFilter?.actor.roleCode === 'registrar' && resource.resourceType === 'Patient') {
+    const sanitized: FhirResource = {
+      resourceType: resource.resourceType,
+      id: resource.id,
+    }
+    if (resource.meta !== undefined) sanitized.meta = resource.meta
+    if (resource.identifier !== undefined) sanitized.identifier = resource.identifier
+    if (resource.name !== undefined) sanitized.name = resource.name
+    if (resource.gender !== undefined) sanitized.gender = resource.gender
+    if (resource.birthDate !== undefined) sanitized.birthDate = resource.birthDate
+    if (resource.active !== undefined) sanitized.active = resource.active
+    if (Array.isArray(resource.extension)) {
+      const syntheticExtensions = resource.extension.filter(
+        item =>
+          typeof item === 'object'
+          && item !== null
+          && 'url' in item
+          && typeof item.url === 'string'
+          && item.url.startsWith(SYNTHETIC_EXTENSION_URL_PREFIX),
+      )
+      if (syntheticExtensions.length > 0) {
+        sanitized.extension = syntheticExtensions
+      }
+    }
+    return sanitized
+  }
+  return resource
+}
+
+function buildFhirResourceAccessPredicate(
+  tableAlias: string,
+  resourceType: string,
+  accessFilter: FhirAccessFilter,
+  allowProvenanceNesting = true,
+): SqlPredicate {
+  const { actor, predicatePort } = accessFilter
+  if (isFhirNonPatientResourceType(resourceType)) {
+    return SQL_TRUE
+  }
+  const ws = `${tableAlias}.workspace_id`
+  const ep = `${tableAlias}.epoch`
+  const id = `${tableAlias}.resource_id`
+  const json = `${tableAlias}.content_json`
+
+  if (resourceType === 'AuditEvent') {
+    if (actor.roleCode === 'administrator') {
+      return SQL_TRUE
+    }
+    return {
+      sql: `(
+        EXISTS (
+          SELECT 1
+          FROM audit_log AS al
+          WHERE al.workspace_id = ${ws}
+            AND al.epoch = ${ep}
+            AND al.audit_id = ${id}
+            AND al.actor_id = ?
+        )
+        OR json_extract(${json}, '$.agent[0].who.identifier.value') = ?
+      )`,
+      params: [actor.actorId, actor.actorId],
+    }
+  }
+
+  if (actor.roleCode === 'administrator') {
+    return SQL_FALSE
+  }
+
+  if (actor.roleCode === 'registrar' && resourceType !== 'Patient') {
+    return SQL_FALSE
+  }
+
+  const buildPatientIdPredicate = (
+    patientIdExpr: string,
+    includeRegistrarHospitalWide: boolean,
+  ): SqlPredicate => predicatePort.buildPatientAccessPredicate(
+    actor,
+    { workspaceIdExpr: ws, epochExpr: ep, patientIdExpr },
+    {
+      includeRegistrarHospitalWide,
+      subjectTaskContextBridge: (subjectKind, buildSubjectPred) =>
+        buildPatientToSubjectTaskSqlPredicate(
+          { workspaceIdExpr: ws, epochExpr: ep, patientIdExpr },
+          subjectKind,
+          buildSubjectPred,
+        ),
+    },
+  )
+
+  const buildPatientRefPredicate = (refExpr: string): SqlPredicate => {
+    const inner = buildPatientIdPredicate(`substr((${refExpr}), 9)`, false)
+    if (inner.sql.trim() === '1 = 0') return SQL_FALSE
+    return {
+      sql: `((${refExpr}) LIKE 'Patient/%' AND (${inner.sql}))`,
+      params: inner.params,
+    }
+  }
+
+  const buildEncounterIdPredicate = (
+    encounterIdExpr: string,
+    fallbackPatientRefExpr: string,
+  ): SqlPredicate => {
+    const outpatientPred = predicatePort.buildSubjectAccessPredicate(
+      actor,
+      {
+        workspaceIdExpr: 'crc.workspace_id',
+        epochExpr: 'crc.epoch',
+        subjectIdExpr: 'crc.outpatient_case_id',
+        patientIdExpr: 'crc.patient_id',
+      },
+      { subjectKind: 'outpatient', mode: 'read' },
+    )
+    const inpatientPred = predicatePort.buildSubjectAccessPredicate(
+      actor,
+      {
+        workspaceIdExpr: 'crc.workspace_id',
+        epochExpr: 'crc.epoch',
+        subjectIdExpr: 'crc.admission_id',
+        patientIdExpr: 'crc.patient_id',
+      },
+      { subjectKind: 'inpatient', mode: 'read' },
+    )
+    const fallbackPred = buildPatientRefPredicate(fallbackPatientRefExpr)
+    return {
+      sql: `(CASE
+        WHEN EXISTS (
+          SELECT 1
+          FROM clinical_request_context AS crc
+          WHERE crc.workspace_id = ${ws}
+            AND crc.epoch = ${ep}
+            AND crc.encounter_id = (${encounterIdExpr})
+        ) THEN EXISTS (
+          SELECT 1
+          FROM clinical_request_context AS crc
+          WHERE crc.workspace_id = ${ws}
+            AND crc.epoch = ${ep}
+            AND crc.encounter_id = (${encounterIdExpr})
+            AND (
+              (crc.outpatient_case_id IS NOT NULL AND (${outpatientPred.sql}))
+              OR (crc.admission_id IS NOT NULL AND (${inpatientPred.sql}))
+            )
+        )
+        ELSE (${fallbackPred.sql})
+      END)`,
+      params: [
+        ...outpatientPred.params,
+        ...inpatientPred.params,
+        ...fallbackPred.params,
+      ],
+    }
+  }
+
+  const buildEncounterRefOrPatientPredicate = (
+    encounterRefExpr: string,
+    fallbackPatientRefExpr: string,
+  ): SqlPredicate => {
+    const encPred = buildEncounterIdPredicate(`substr((${encounterRefExpr}), 11)`, fallbackPatientRefExpr)
+    const fallbackPred = buildPatientRefPredicate(fallbackPatientRefExpr)
+    return {
+      sql: `(CASE
+        WHEN (${encounterRefExpr}) LIKE 'Encounter/%' THEN (${encPred.sql})
+        ELSE (${fallbackPred.sql})
+      END)`,
+      params: [...encPred.params, ...fallbackPred.params],
+    }
+  }
+
+  if (resourceType === 'Patient') {
+    return buildPatientIdPredicate(id, true)
+  }
+
+  if (resourceType === 'Encounter') {
+    return buildEncounterIdPredicate(id, `json_extract(${json}, '$.subject.reference')`)
+  }
+
+  if (STANDARD_ENCOUNTER_OR_SUBJECT_TYPES.has(resourceType)) {
+    return buildEncounterRefOrPatientPredicate(
+      `json_extract(${json}, '$.encounter.reference')`,
+      `json_extract(${json}, '$.subject.reference')`,
+    )
+  }
+
+  if (resourceType === 'DocumentReference') {
+    const encounterRefExpr = `COALESCE(
+      json_extract(${json}, '$.encounter.reference'),
+      CASE WHEN json_type(${json}, '$.context') = 'array' THEN (
+        SELECT CASE WHEN ctx.type = 'object' THEN json_extract(ctx.value, '$.reference') END
+        FROM json_each(${json}, '$.context') AS ctx
+        WHERE ctx.type = 'object'
+          AND CASE WHEN ctx.type = 'object' THEN json_extract(ctx.value, '$.reference') END LIKE 'Encounter/%'
+        LIMIT 1
+      ) END
+    )`
+    return buildEncounterRefOrPatientPredicate(
+      encounterRefExpr,
+      `json_extract(${json}, '$.subject.reference')`,
+    )
+  }
+
+  if (resourceType === 'Task') {
+    const encounterRefExpr = `COALESCE(
+      CASE WHEN json_extract(${json}, '$.encounter.reference') LIKE 'Encounter/%'
+        THEN json_extract(${json}, '$.encounter.reference') END,
+      CASE WHEN json_extract(${json}, '$.focus.reference') LIKE 'Encounter/%'
+        THEN json_extract(${json}, '$.focus.reference') END,
+      CASE WHEN json_extract(${json}, '$.focus.reference') LIKE '%/%' THEN (
+        SELECT json_extract(focus_res.content_json, '$.encounter.reference')
+        FROM fhir_resource AS focus_res
+        WHERE focus_res.workspace_id = ${ws}
+          AND focus_res.epoch = ${ep}
+          AND focus_res.deleted = 0
+          AND focus_res.resource_type = substr(
+            json_extract(${json}, '$.focus.reference'),
+            1,
+            instr(json_extract(${json}, '$.focus.reference'), '/') - 1
+          )
+          AND focus_res.resource_id = substr(
+            json_extract(${json}, '$.focus.reference'),
+            instr(json_extract(${json}, '$.focus.reference'), '/') + 1
+          )
+        LIMIT 1
+      ) END
+    )`
+    const fallbackPatientRefExpr = `COALESCE(
+      json_extract(${json}, '$.for.reference'),
+      json_extract(${json}, '$.subject.reference')
+    )`
+    return buildEncounterRefOrPatientPredicate(encounterRefExpr, fallbackPatientRefExpr)
+  }
+
+  if (resourceType === 'Bundle') {
+    const compPred = buildEncounterRefOrPatientPredicate(
+      `CASE WHEN be.type = 'object' THEN json_extract(be.value, '$.resource.encounter.reference') END`,
+      `CASE WHEN be.type = 'object' THEN json_extract(be.value, '$.resource.subject.reference') END`,
+    )
+    return {
+      sql: `(
+        json_type(${json}, '$.entry') = 'array'
+        AND EXISTS (
+          SELECT 1
+          FROM json_each(${json}, '$.entry') AS be
+          WHERE be.type = 'object'
+            AND CASE WHEN be.type = 'object' THEN json_extract(be.value, '$.resource.resourceType') END = 'Composition'
+            AND (${compPred.sql})
+        )
+      )`,
+      params: compPred.params,
+    }
+  }
+
+  if (resourceType === 'Specimen') {
+    const encounterRefExpr = `COALESCE(
+      json_extract(${json}, '$.encounter.reference'),
+      (
+        SELECT json_extract(sr.content_json, '$.encounter.reference')
+        FROM fhir_resource AS sr
+        WHERE sr.workspace_id = ${ws}
+          AND sr.epoch = ${ep}
+          AND sr.resource_type = 'ServiceRequest'
+          AND sr.deleted = 0
+          AND ('ServiceRequest/' || sr.resource_id) = json_extract(${json}, '$.request[0].reference')
+        LIMIT 1
+      )
+    )`
+    return buildEncounterRefOrPatientPredicate(
+      encounterRefExpr,
+      `json_extract(${json}, '$.subject.reference')`,
+    )
+  }
+
+  if (resourceType === 'AllergyIntolerance') {
+    return buildPatientRefPredicate(
+      `COALESCE(json_extract(${json}, '$.patient.reference'), json_extract(${json}, '$.subject.reference'))`,
+    )
+  }
+
+  if (resourceType === 'Account') {
+    return buildPatientRefPredicate(
+      `COALESCE(json_extract(${json}, '$.subject[0].reference'), json_extract(${json}, '$.subject.reference'))`,
+    )
+  }
+
+  if (resourceType === 'Provenance' && allowProvenanceNesting) {
+    const refExpr = `CASE WHEN pt.type = 'object' THEN json_extract(pt.value, '$.reference') END`
+    const targetTypeExpr = `substr(${refExpr}, 1, instr(${refExpr}, '/') - 1)`
+    const targetIdExpr = `substr(${refExpr}, instr(${refExpr}, '/') + 1)`
+    const tgtPatientPred = buildPatientIdPredicate(targetIdExpr, false)
+    const tgtEncounterPred = buildFhirResourceAccessPredicate('tgt', 'Encounter', accessFilter, false)
+    const tgtAuditPred = buildFhirResourceAccessPredicate('tgt', 'AuditEvent', accessFilter, false)
+    const tgtTaskPred = buildFhirResourceAccessPredicate('tgt', 'Task', accessFilter, false)
+    const tgtBundlePred = buildFhirResourceAccessPredicate('tgt', 'Bundle', accessFilter, false)
+    const tgtDocRefPred = buildFhirResourceAccessPredicate('tgt', 'DocumentReference', accessFilter, false)
+    const tgtSpecimenPred = buildFhirResourceAccessPredicate('tgt', 'Specimen', accessFilter, false)
+    const tgtAllergyPred = buildFhirResourceAccessPredicate('tgt', 'AllergyIntolerance', accessFilter, false)
+    const tgtAccountPred = buildFhirResourceAccessPredicate('tgt', 'Account', accessFilter, false)
+    const tgtStandardPred = buildFhirResourceAccessPredicate('tgt', 'Observation', accessFilter, false)
+    const standardSqlTypes = [...STANDARD_ENCOUNTER_OR_SUBJECT_TYPES].map(type => `'${type}'`).join(', ')
+    return {
+      sql: `(
+        json_type(${json}, '$.target') = 'array'
+        AND json_array_length(${json}, '$.target') > 0
+        AND NOT EXISTS (
+          SELECT 1
+          FROM json_each(${json}, '$.target') AS pt
+          WHERE NOT (
+            pt.type = 'object'
+            AND ${refExpr} LIKE '%/%'
+            AND (
+              CASE
+                WHEN ${targetTypeExpr} IN (${FHIR_NON_PATIENT_SQL_LIST}) THEN 1
+                WHEN ${targetTypeExpr} = 'Patient' THEN (${tgtPatientPred.sql})
+                WHEN ${targetTypeExpr} = 'Encounter' THEN EXISTS (
+                  SELECT 1 FROM fhir_resource AS tgt
+                  WHERE tgt.workspace_id = ${ws} AND tgt.epoch = ${ep}
+                    AND tgt.resource_type = 'Encounter' AND tgt.resource_id = ${targetIdExpr}
+                    AND tgt.deleted = 0 AND (${tgtEncounterPred.sql})
+                )
+                WHEN ${targetTypeExpr} = 'AuditEvent' THEN EXISTS (
+                  SELECT 1 FROM fhir_resource AS tgt
+                  WHERE tgt.workspace_id = ${ws} AND tgt.epoch = ${ep}
+                    AND tgt.resource_type = 'AuditEvent' AND tgt.resource_id = ${targetIdExpr}
+                    AND tgt.deleted = 0 AND (${tgtAuditPred.sql})
+                )
+                WHEN ${targetTypeExpr} = 'Task' THEN EXISTS (
+                  SELECT 1 FROM fhir_resource AS tgt
+                  WHERE tgt.workspace_id = ${ws} AND tgt.epoch = ${ep}
+                    AND tgt.resource_type = 'Task' AND tgt.resource_id = ${targetIdExpr}
+                    AND tgt.deleted = 0 AND (${tgtTaskPred.sql})
+                )
+                WHEN ${targetTypeExpr} = 'Bundle' THEN EXISTS (
+                  SELECT 1 FROM fhir_resource AS tgt
+                  WHERE tgt.workspace_id = ${ws} AND tgt.epoch = ${ep}
+                    AND tgt.resource_type = 'Bundle' AND tgt.resource_id = ${targetIdExpr}
+                    AND tgt.deleted = 0 AND (${tgtBundlePred.sql})
+                )
+                WHEN ${targetTypeExpr} = 'DocumentReference' THEN EXISTS (
+                  SELECT 1 FROM fhir_resource AS tgt
+                  WHERE tgt.workspace_id = ${ws} AND tgt.epoch = ${ep}
+                    AND tgt.resource_type = 'DocumentReference' AND tgt.resource_id = ${targetIdExpr}
+                    AND tgt.deleted = 0 AND (${tgtDocRefPred.sql})
+                )
+                WHEN ${targetTypeExpr} = 'Specimen' THEN EXISTS (
+                  SELECT 1 FROM fhir_resource AS tgt
+                  WHERE tgt.workspace_id = ${ws} AND tgt.epoch = ${ep}
+                    AND tgt.resource_type = 'Specimen' AND tgt.resource_id = ${targetIdExpr}
+                    AND tgt.deleted = 0 AND (${tgtSpecimenPred.sql})
+                )
+                WHEN ${targetTypeExpr} = 'AllergyIntolerance' THEN EXISTS (
+                  SELECT 1 FROM fhir_resource AS tgt
+                  WHERE tgt.workspace_id = ${ws} AND tgt.epoch = ${ep}
+                    AND tgt.resource_type = 'AllergyIntolerance' AND tgt.resource_id = ${targetIdExpr}
+                    AND tgt.deleted = 0 AND (${tgtAllergyPred.sql})
+                )
+                WHEN ${targetTypeExpr} = 'Account' THEN EXISTS (
+                  SELECT 1 FROM fhir_resource AS tgt
+                  WHERE tgt.workspace_id = ${ws} AND tgt.epoch = ${ep}
+                    AND tgt.resource_type = 'Account' AND tgt.resource_id = ${targetIdExpr}
+                    AND tgt.deleted = 0 AND (${tgtAccountPred.sql})
+                )
+                WHEN ${targetTypeExpr} IN (${standardSqlTypes}) THEN EXISTS (
+                  SELECT 1 FROM fhir_resource AS tgt
+                  WHERE tgt.workspace_id = ${ws} AND tgt.epoch = ${ep}
+                    AND tgt.resource_type = ${targetTypeExpr} AND tgt.resource_id = ${targetIdExpr}
+                    AND tgt.deleted = 0 AND (${tgtStandardPred.sql})
+                )
+                ELSE 0
+              END
+            )
+          )
+        )
+      )`,
+      params: [
+        ...tgtPatientPred.params,
+        ...tgtEncounterPred.params,
+        ...tgtAuditPred.params,
+        ...tgtTaskPred.params,
+        ...tgtBundlePred.params,
+        ...tgtDocRefPred.params,
+        ...tgtSpecimenPred.params,
+        ...tgtAllergyPred.params,
+        ...tgtAccountPred.params,
+        ...tgtStandardPred.params,
+      ],
+    }
+  }
+
+  return SQL_FALSE
 }
 
 export interface FhirChangeLogEntry {
@@ -422,17 +856,29 @@ export class FhirRepository {
     return false
   }
 
-  read(context: RepositoryContext, resourceType: string, resourceId: string): FhirResource {
-    const row = this.#currentRow(context, resourceType, resourceId)
+  read(
+    context: RepositoryContext,
+    resourceType: string,
+    resourceId: string,
+    options?: FhirReadOptions,
+  ): FhirResource {
+    const row = this.#currentRow(context, resourceType, resourceId, options?.accessFilter)
     if (row === undefined) {
       throw new FhirRepositoryError('NOT_FOUND', `${resourceType}/${resourceId} was not found`)
     }
-    return parseStoredResource(row.content_json)
+    return sanitizeResourceForAccessFilter(parseStoredResource(row.content_json), options?.accessFilter)
   }
 
-  tryRead(context: RepositoryContext, resourceType: string, resourceId: string): FhirResource | undefined {
-    const row = this.#currentRow(context, resourceType, resourceId)
-    return row === undefined ? undefined : parseStoredResource(row.content_json)
+  tryRead(
+    context: RepositoryContext,
+    resourceType: string,
+    resourceId: string,
+    options?: FhirReadOptions,
+  ): FhirResource | undefined {
+    const row = this.#currentRow(context, resourceType, resourceId, options?.accessFilter)
+    return row === undefined
+      ? undefined
+      : sanitizeResourceForAccessFilter(parseStoredResource(row.content_json), options?.accessFilter)
   }
 
   exists(
@@ -794,15 +1240,14 @@ export class FhirRepository {
     `).get(context.workspaceId, context.epoch, resourceType, param, exactValue) !== undefined
   }
 
-  searchPatientsMatching(
+  #buildSearchPatientsQuery(
     context: RepositoryContext,
     input: {
       readonly normalizedPrefix: string
       readonly extraPatientIds: readonly string[]
-      readonly page: number
-      readonly pageSize: number
+      readonly accessFilter?: FhirAccessFilter | undefined
     },
-  ): { readonly total: number; readonly resources: FhirResource[] } {
+  ): { readonly whereClause: string; readonly bindings: Array<string | number> } {
     const escaped = input.normalizedPrefix
       .replaceAll('\\', '\\\\')
       .replaceAll('%', '\\%')
@@ -818,6 +1263,12 @@ export class FhirRepository {
       likePattern,
       ...uniqueExtra,
     ]
+    let accessSql = ''
+    if (input.accessFilter !== undefined) {
+      const predicate = buildFhirResourceAccessPredicate('resource', 'Patient', input.accessFilter)
+      accessSql = `\n        AND (${predicate.sql})`
+      bindings.push(...predicate.params)
+    }
     const whereClause = `
       WHERE resource.workspace_id = ? AND resource.epoch = ?
         AND resource.resource_type = 'Patient' AND resource.deleted = 0
@@ -831,8 +1282,22 @@ export class FhirRepository {
               AND lookup.param IN ('name', 'identifier')
               AND lookup.normalized LIKE ? ESCAPE '\\'
           )${extraClause}
-        )
+        )${accessSql}
     `
+    return { whereClause, bindings }
+  }
+
+  searchPatientsMatching(
+    context: RepositoryContext,
+    input: {
+      readonly normalizedPrefix: string
+      readonly extraPatientIds: readonly string[]
+      readonly page: number
+      readonly pageSize: number
+      readonly accessFilter?: FhirAccessFilter | undefined
+    },
+  ): { readonly total: number; readonly resources: FhirResource[] } {
+    const { whereClause, bindings } = this.#buildSearchPatientsQuery(context, input)
     const total = (this.#database.driver.prepare(`
       SELECT COUNT(*) AS count
       FROM fhir_resource AS resource
@@ -849,8 +1314,34 @@ export class FhirRepository {
     }>
     return {
       total,
-      resources: rows.map(row => parseStoredResource(row.content_json)),
+      resources: rows.map(row =>
+        sanitizeResourceForAccessFilter(parseStoredResource(row.content_json), input.accessFilter),
+      ),
     }
+  }
+
+  explainSearchPatientsMatchingPlan(
+    context: RepositoryContext,
+    input: {
+      readonly normalizedPrefix: string
+      readonly extraPatientIds: readonly string[]
+      readonly page: number
+      readonly pageSize: number
+      readonly accessFilter?: FhirAccessFilter | undefined
+    },
+  ): string[] {
+    const { whereClause, bindings } = this.#buildSearchPatientsQuery(context, input)
+    const rows = this.#database.driver.prepare(`
+      EXPLAIN QUERY PLAN
+      SELECT resource.content_json
+      FROM fhir_resource AS resource
+      ${whereClause}
+      ORDER BY resource.last_updated DESC, resource.resource_id
+      LIMIT ? OFFSET ?
+    `).all(...bindings, input.pageSize, (input.page - 1) * input.pageSize) as Array<{
+      detail: string
+    }>
+    return rows.map(row => row.detail)
   }
 
   vread(
@@ -858,39 +1349,73 @@ export class FhirRepository {
     resourceType: string,
     resourceId: string,
     versionId: string,
+    options?: FhirReadOptions,
   ): FhirResource {
+    const accessFilter = options?.accessFilter
+    const accessPredicate = accessFilter === undefined
+      ? undefined
+      : buildFhirResourceAccessPredicate('resource', resourceType, accessFilter)
+    const accessClause = accessPredicate === undefined ? '' : `\n        AND (${accessPredicate.sql})`
     const row = this.#database.driver.prepare(`
-      SELECT content_json
-      FROM fhir_history
-      WHERE workspace_id = ?
-        AND epoch = ?
-        AND resource_type = ?
-        AND resource_id = ?
-        AND version_id = ?
-        AND deleted = 0
-    `).get(context.workspaceId, context.epoch, resourceType, resourceId, Number(versionId)) as {
+      SELECT resource.content_json
+      FROM fhir_history AS resource
+      WHERE resource.workspace_id = ?
+        AND resource.epoch = ?
+        AND resource.resource_type = ?
+        AND resource.resource_id = ?
+        AND resource.version_id = ?
+        AND resource.deleted = 0${accessClause}
+    `).get(
+      context.workspaceId,
+      context.epoch,
+      resourceType,
+      resourceId,
+      Number(versionId),
+      ...(accessPredicate === undefined ? [] : accessPredicate.params),
+    ) as {
       content_json: string
     } | undefined
     if (row === undefined) {
       throw new FhirRepositoryError('NOT_FOUND', `${resourceType}/${resourceId}/_history/${versionId} was not found`)
     }
-    return parseStoredResource(row.content_json)
+    return sanitizeResourceForAccessFilter(parseStoredResource(row.content_json), accessFilter)
   }
 
-  history(context: RepositoryContext, resourceType: string, resourceId: string): FhirResource[] {
+  history(
+    context: RepositoryContext,
+    resourceType: string,
+    resourceId: string,
+    options?: FhirReadOptions,
+  ): FhirResource[] {
+    const accessFilter = options?.accessFilter
+    const accessPredicate = accessFilter === undefined
+      ? undefined
+      : buildFhirResourceAccessPredicate('resource', resourceType, accessFilter)
+    const accessClause = accessPredicate === undefined ? '' : `\n        AND (${accessPredicate.sql})`
     const rows = this.#database.driver.prepare(`
-      SELECT content_json
-      FROM fhir_history
-      WHERE workspace_id = ?
-        AND epoch = ?
-        AND resource_type = ?
-        AND resource_id = ?
-        AND deleted = 0
-      ORDER BY version_id DESC
-    `).all(context.workspaceId, context.epoch, resourceType, resourceId) as Array<{
+      SELECT resource.content_json
+      FROM fhir_history AS resource
+      WHERE resource.workspace_id = ?
+        AND resource.epoch = ?
+        AND resource.resource_type = ?
+        AND resource.resource_id = ?
+        AND resource.deleted = 0${accessClause}
+      ORDER BY resource.version_id DESC
+    `).all(
+      context.workspaceId,
+      context.epoch,
+      resourceType,
+      resourceId,
+      ...(accessPredicate === undefined ? [] : accessPredicate.params),
+    ) as Array<{
       content_json: string
     }>
-    return rows.map(row => parseStoredResource(row.content_json))
+    if (accessFilter !== undefined && rows.length === 0) {
+      throw new FhirRepositoryError('NOT_FOUND', `${resourceType}/${resourceId} was not found`)
+    }
+    return rows.map(row =>
+      sanitizeResourceForAccessFilter(parseStoredResource(row.content_json), accessFilter),
+    )
   }
 
   listChangeFeed(
@@ -1002,7 +1527,10 @@ export class FhirRepository {
     context: RepositoryContext,
     resourceType: string,
     parameters: URLSearchParams,
-    options?: { readonly excludeUnsignedCompositions?: boolean },
+    options?: {
+      readonly excludeUnsignedCompositions?: boolean
+      readonly accessFilter?: FhirAccessFilter | undefined
+    },
   ): { readonly bindings: Array<number | string>; readonly conditions: string[] } {
     const allowedControlParameters = new Set(['_count', '_cursor', '_total'])
     for (const parameter of parameters.keys()) {
@@ -1042,14 +1570,44 @@ export class FhirRepository {
         ? `${normalized.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')}%`
         : normalized)
     }
+    if (options?.accessFilter !== undefined) {
+      const accessPredicate = buildFhirResourceAccessPredicate('resource', resourceType, options.accessFilter)
+      conditions.push(`(${accessPredicate.sql})`)
+      bindings.push(...accessPredicate.params)
+    }
     return { conditions, bindings }
+  }
+
+  explainSearchPlan(
+    context: RepositoryContext,
+    resourceType: string,
+    parameters: URLSearchParams,
+    options?: {
+      readonly excludeUnsignedCompositions?: boolean
+      readonly accessFilter?: FhirAccessFilter | undefined
+    },
+  ): string[] {
+    const { conditions, bindings } = this.#buildSearchWhere(context, resourceType, parameters, options)
+    const count = Number(parameters.get('_count') ?? '20')
+    const rows = this.#database.driver.prepare(`
+      EXPLAIN QUERY PLAN
+      SELECT resource.content_json, resource.last_updated, resource.resource_id, resource.version_id
+      FROM fhir_resource AS resource
+      WHERE ${conditions.join('\n AND ')}
+      ORDER BY resource.last_updated DESC, resource.resource_id ASC
+      LIMIT ?
+    `).all(...bindings, count + 1) as Array<{ detail: string }>
+    return rows.map(row => row.detail)
   }
 
   search(
     context: RepositoryContext,
     resourceType: string,
     parameters: URLSearchParams,
-    options?: { readonly excludeUnsignedCompositions?: boolean },
+    options?: {
+      readonly excludeUnsignedCompositions?: boolean
+      readonly accessFilter?: FhirAccessFilter | undefined
+    },
   ): FhirSearchPage {
     const { conditions, bindings } = this.#buildSearchWhere(context, resourceType, parameters, options)
 
@@ -1072,9 +1630,13 @@ export class FhirRepository {
         leftKey.localeCompare(rightKey) || leftValue.localeCompare(rightValue)
       ))
     const excludeUnsignedCompositions = options?.excludeUnsignedCompositions === true && resourceType === 'Composition'
+    const scopeKey = options?.accessFilter === undefined
+      ? undefined
+      : options.accessFilter.predicatePort.cursorScopeKey(options.accessFilter.actor)
     const queryHash = contentHash(JSON.stringify({
       excludeUnsignedCompositions,
       parameters: normalizedQuery,
+      ...(scopeKey === undefined ? {} : { scopeKey }),
     }))
     const cursorValue = parameters.get('_cursor')
     const cursor = cursorValue === null
@@ -1096,7 +1658,9 @@ export class FhirRepository {
     const hasNextPage = rows.length > count
     const pageRows = hasNextPage ? rows.slice(0, count) : rows
     const result: FhirSearchPage = {
-      resources: pageRows.map(row => parseStoredResource(row.content_json)),
+      resources: pageRows.map(row =>
+        sanitizeResourceForAccessFilter(parseStoredResource(row.content_json), options?.accessFilter),
+      ),
     }
 
     if (totalMode === 'accurate') {
@@ -1129,17 +1693,28 @@ export class FhirRepository {
     context: RepositoryContext,
     resourceType: string,
     resourceId: string,
+    accessFilter?: FhirAccessFilter,
   ): StoredResourceRow | undefined {
-    const sourceModuleSelect = this.#hasSourceModuleColumn() ? ', source_module' : ''
+    const sourceModuleSelect = this.#hasSourceModuleColumn() ? ', resource.source_module' : ''
+    const accessPredicate = accessFilter === undefined
+      ? undefined
+      : buildFhirResourceAccessPredicate('resource', resourceType, accessFilter)
+    const accessClause = accessPredicate === undefined ? '' : `\n        AND (${accessPredicate.sql})`
     return this.#database.driver.prepare(`
-      SELECT content_json, deleted, last_updated, owner_kind, resource_id, version_id${sourceModuleSelect}
-      FROM fhir_resource
-      WHERE workspace_id = ?
-        AND epoch = ?
-        AND resource_type = ?
-        AND resource_id = ?
-        AND deleted = 0
-    `).get(context.workspaceId, context.epoch, resourceType, resourceId) as StoredResourceRow | undefined
+      SELECT resource.content_json, resource.deleted, resource.last_updated, resource.owner_kind, resource.resource_id, resource.version_id${sourceModuleSelect}
+      FROM fhir_resource AS resource
+      WHERE resource.workspace_id = ?
+        AND resource.epoch = ?
+        AND resource.resource_type = ?
+        AND resource.resource_id = ?
+        AND resource.deleted = 0${accessClause}
+    `).get(
+      context.workspaceId,
+      context.epoch,
+      resourceType,
+      resourceId,
+      ...(accessPredicate === undefined ? [] : accessPredicate.params),
+    ) as StoredResourceRow | undefined
   }
 
   #existingRow(

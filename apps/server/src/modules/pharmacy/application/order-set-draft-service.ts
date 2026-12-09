@@ -162,7 +162,11 @@ export class OrderSetDraftService {
     const auditInput = templateId === undefined ? { caseId } : { caseId, templateId }
     try {
       this.#outpatient.requireDoctorCase(context, caseId)
-      this.#outpatient.assertCaseResponsibility(context, caseId)
+      if (this.#outpatient.assertCaseReadable !== undefined) {
+        this.#outpatient.assertCaseReadable(context, caseId)
+      } else {
+        this.#outpatient.assertCaseResponsibility(context, caseId)
+      }
       const row = this.#outpatient.readCaseById(context, caseId)
       if (row === undefined) {
         throw createPharmacyWorkflowError(this.#context, 'WORKFLOW_CONFLICT', '未找到门诊病例')
@@ -242,8 +246,8 @@ export class OrderSetDraftService {
       ...(surgeryExecutionId === undefined ? {} : { surgeryExecutionId }),
     }
     try {
-      inpatient.inpatientContext.assertRole(context, ['inpatient-doctor'])
-      const binding = inpatient.inpatientContext.admissionBinding(context, admissionId)
+      inpatient.inpatientContext.assertReadRole(context, ['inpatient-doctor'])
+      const binding = inpatient.inpatientContext.readAdmissionBinding(context, admissionId)
       let surgeryContext: PharmacyInpatientSurgeryContext | undefined
       if (surgeryExecutionId !== undefined) {
         inpatient.inpatientContext.assertSurgeryExecution(context, admissionId, surgeryExecutionId)

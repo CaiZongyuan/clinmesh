@@ -15,7 +15,7 @@ import {
 } from '../../kernel/index.ts'
 import { BILLING_PORT } from '../billing/ports.ts'
 import { HOSPITAL_CATALOG_PORT } from '../hospital-catalog/ports.ts'
-import { IDENTITY_PORT } from '../identity/ports.ts'
+import { ACCESS_JUDGMENT_PORT, IDENTITY_PORT } from '../identity/ports.ts'
 import {
   INPATIENT_DRG_BRIDGE_PORT,
   INPATIENT_DRG_CONTEXT_PORT,
@@ -27,6 +27,7 @@ import {
 } from '../pharmacy/ports.ts'
 import { DrgCnService } from './application/drg-cn-service.ts'
 import { createDrgCnRouter } from './http/routes.ts'
+import { createDrgAccessContributor } from './infra/drg-access-contributor.ts'
 import {
   DRG_CN_PORT,
   type DrgAuxiliaryTaskPort,
@@ -336,8 +337,16 @@ export function createDrgCnModule(options: CreateDrgCnModuleOptions = {}): Modul
       }
 
       let closed = false
+      let unregisterAccessContributor: (() => void) | undefined
       return {
         link(linkContext) {
+          unregisterAccessContributor?.()
+          const db = context.unitOfWork?.database
+          unregisterAccessContributor = db === undefined
+            ? undefined
+            : linkContext.ports
+                .tryResolve(ACCESS_JUDGMENT_PORT)
+                ?.registerTaskContributor(createDrgAccessContributor(db))
           modelExecutionRef = linkContext.ports.tryResolve(KERNEL_MODEL_EXECUTION_PORT)
           if (attachableInpatientContext !== undefined && linkContext.isModuleEnabled('inpatient')) {
             const inpatientDrgContext = linkContext.ports.tryResolve(INPATIENT_DRG_CONTEXT_PORT)
@@ -364,6 +373,8 @@ export function createDrgCnModule(options: CreateDrgCnModuleOptions = {}): Modul
         close: () => {
           if (closed) return
           closed = true
+          unregisterAccessContributor?.()
+          unregisterAccessContributor = undefined
           modelExecutionRef = undefined
           attachableInpatientContext?.detach()
           attachableAuxiliaryTasks?.detach()

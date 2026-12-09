@@ -561,6 +561,23 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
         workspace_id, epoch, case_id, practitioner_role_id, assigned_at
       ) VALUES ('workspace-demo', 'epoch-1', ?, 'practitioner-role-outpatient-doctor', ?)
     `).run(caseId, nowIso)
+    const w2ActorId = (database.driver.prepare(
+      "SELECT actor_id FROM workspace_actor WHERE workspace_id = 'workspace-demo' LIMIT 1",
+    ).get() as { actor_id: string }).actor_id
+    const nowUtc = new Date(Date.parse(nowIso)).toISOString()
+    database.driver.prepare(`
+      INSERT INTO care_team_assignment (
+        workspace_id, epoch, assignment_id, patient_id, subject_kind, subject_id,
+        team_role, organization_id, location_id, practitioner_role_id, status,
+        readonly_until, source_kind, source_reference, transferred_from_practitioner_role_id,
+        assigned_by_actor_id, assigned_at, ended_at
+      ) VALUES (
+        'workspace-demo', 'epoch-1', ?, ?, 'outpatient', ?,
+        'outpatient-attending', 'dept-cardiology', NULL, 'practitioner-role-outpatient-doctor', 'active',
+        NULL, 'outpatient-claim', ?, NULL,
+        ?, ?, NULL
+      )
+    `).run(`cta-w2-op-${caseId}`, patientId, caseId, `Encounter/${encounterId}`, w2ActorId, nowUtc)
 
     // Seed an admitted inpatient stay for the same patient (zero case-simulation!)
     const admissionId = `adm-w2-${randomUUID()}`
@@ -580,6 +597,19 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
         'ward-general', 'organization-inpatient-medicine', 'admitted', 'open', 'open', ?, ?
       )
     `).run(admissionId, patientId, nowIso, nowIso)
+    database.driver.prepare(`
+      INSERT INTO care_team_assignment (
+        workspace_id, epoch, assignment_id, patient_id, subject_kind, subject_id,
+        team_role, organization_id, location_id, practitioner_role_id, status,
+        readonly_until, source_kind, source_reference, transferred_from_practitioner_role_id,
+        assigned_by_actor_id, assigned_at, ended_at
+      ) VALUES (
+        'workspace-demo', 'epoch-1', ?, ?, 'inpatient', ?,
+        'unit-pool', 'organization-inpatient-medicine', 'ward-general', NULL, 'active',
+        NULL, 'inpatient-admission', ?, NULL,
+        ?, ?, NULL
+      )
+    `).run(`cta-w2-ip-${admissionId}`, patientId, admissionId, `Encounter/${admissionId}`, w2ActorId, nowUtc)
     database.driver.prepare(`
       INSERT INTO inpatient_bed_occupancy (
         workspace_id, epoch, occupancy_id, bed_id, admission_id, started_at

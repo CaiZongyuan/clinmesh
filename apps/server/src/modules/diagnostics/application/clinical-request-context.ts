@@ -21,12 +21,19 @@ export function assertInpatientRequestScopeFromPort(
   context: ActorContext,
   caseId: string,
   roles: readonly string[] = ['inpatient-doctor', 'ward-nurse'],
+  mode: 'read' | 'write' = 'write',
 ): DiagnosticsInpatientAdmissionOwner | undefined {
   const admission = inpatientRequestOwnerFromPort(contextPort, context, caseId)
   if (admission === undefined) return undefined
+  if (!roles.includes(context.roleCode)) {
+    throw createDiagnosticsWorkflowError(contextPort, 'ROLE_NOT_ALLOWED', '当前科室或病区不负责本次住院检查')
+  }
+  if (contextPort.assertInpatientSubjectAccess !== undefined) {
+    contextPort.assertInpatientSubjectAccess(context, admission.admission_id, mode)
+    return admission
+  }
   if (
-    !roles.includes(context.roleCode)
-    || context.organizationId !== admission.organization_id
+    context.organizationId !== admission.organization_id
     || context.locationId !== admission.ward_id
   ) {
     throw createDiagnosticsWorkflowError(contextPort, 'ROLE_NOT_ALLOWED', '当前科室或病区不负责本次住院检查')

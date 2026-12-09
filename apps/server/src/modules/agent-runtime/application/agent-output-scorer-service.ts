@@ -18,6 +18,7 @@ import type {
   ClinicalEvidenceFactLedgerPort,
   ClinicalEvidenceOutpatientContext,
 } from '../../clinical-evidence/ports.ts'
+import type { AccessJudgmentPort } from '../../identity/ports.ts'
 import { InpatientAdmissionRepository } from '../../inpatient/index.ts'
 import {
   OutpatientCaseRepository,
@@ -64,8 +65,10 @@ export type AgentOutputScorerOutpatientContext = Pick<
 >
 
 export interface AgentOutputScorerServiceOptions {
+  accessJudgment?: AccessJudgmentPort | undefined
   commands: CommandExecutor
   database: ClinMeshDatabase
+  ensureScoringDependenciesReady?: ((subjectKind: string) => void) | undefined
   factLedger: Pick<ClinicalEvidenceFactLedgerPort, 'buildInternalLedger'>
   outpatientContext: AgentOutputScorerOutpatientContext
   readPort?: AgentOutputScorerReadPort | undefined
@@ -88,7 +91,9 @@ function unwrapScorerRequestPayload(rawBody: unknown): unknown {
 }
 
 export class AgentOutputScorerService {
+  #accessJudgment: AccessJudgmentPort | undefined
   readonly #commands: CommandExecutor
+  readonly #ensureScoringDependenciesReady: ((subjectKind: string) => void) | undefined
   readonly #factLedger: Pick<ClinicalEvidenceFactLedgerPort, 'buildInternalLedger'>
   readonly #inpatientAdmissions: InpatientAdmissionRepository
   readonly #outpatient: AgentOutputScorerOutpatientContext
@@ -98,7 +103,9 @@ export class AgentOutputScorerService {
   readonly #workspaces: WorkspaceRepository
 
   constructor(options: AgentOutputScorerServiceOptions) {
+    this.#accessJudgment = options.accessJudgment
     this.#commands = options.commands
+    this.#ensureScoringDependenciesReady = options.ensureScoringDependenciesReady
     this.#factLedger = options.factLedger
     this.#inpatientAdmissions = new InpatientAdmissionRepository(options.database)
     this.#outpatient = options.outpatientContext
@@ -106,6 +113,10 @@ export class AgentOutputScorerService {
     this.#readPort = options.readPort
     this.#telemetry = options.telemetry
     this.#workspaces = new WorkspaceRepository(options.database)
+  }
+
+  attachAccessJudgment(port: AccessJudgmentPort | undefined): void {
+    this.#accessJudgment = port
   }
 
   evaluateHttp(input: {
@@ -144,6 +155,19 @@ export class AgentOutputScorerService {
         )
       }
 
+      this.#ensureScoringDependenciesReady?.(parsed.subjectKind)
+
+      if (
+        context.roleCode === 'administrator'
+        && (
+          parsed.liveRunPermit === undefined
+          || parsed.liveRunPermit.explicitUserPermissionGranted !== true
+          || parsed.liveRunPermit.runId.trim().length === 0
+        )
+      ) {
+        throw new WorkflowError('ROLE_NOT_ALLOWED', '管理员仅在显式授权的真实模型评测运行中可读取临床事实评分')
+      }
+
       this.#workspaces.assertCurrent(context, context.scenarioRunId)
 
       let patientId: string
@@ -162,8 +186,14 @@ export class AgentOutputScorerService {
           )
         }
         if (context.roleCode === 'outpatient-doctor') {
-          this.#outpatient.requireDoctorCase(context, parsed.subjectId)
-          this.#outpatient.assertCaseResponsibility(context, parsed.subjectId)
+          if (this.#accessJudgment === undefined) {
+            throw new WorkflowError('ROLE_NOT_ALLOWED', '访问判定服务未就绪，拒绝读取门诊病例输出评测数据')
+          }
+          this.#accessJudgment.assertSubjectRead(context, {
+            subjectKind: 'outpatient',
+            subjectId: parsed.subjectId,
+            patientId: outpatientPatientId,
+          })
         }
         patientId = outpatientPatientId
       } else {
@@ -176,15 +206,15 @@ export class AgentOutputScorerService {
         if (admRow === undefined) {
           throw new AgentOutputScorerServiceError('INPATIENT_NOT_FOUND', '未找到本次住院', 404)
         }
-        if (
-          context.roleCode === 'inpatient-doctor'
-          && (context.organizationId !== admRow.organization_id || context.locationId !== admRow.ward_id)
-        ) {
-          throw new AgentOutputScorerServiceError(
-            'INPATIENT_SCOPE_FORBIDDEN',
-            '当前科室或病区不负责本次住院',
-            403,
-          )
+        if (context.roleCode === 'inpatient-doctor') {
+          if (this.#accessJudgment === undefined) {
+            throw new WorkflowError('ROLE_NOT_ALLOWED', '访问判定服务未就绪，拒绝读取住院病例输出评测数据')
+          }
+          this.#accessJudgment.assertSubjectRead(context, {
+            subjectKind: 'inpatient',
+            subjectId: parsed.subjectId,
+            patientId: admRow.patient_id,
+          })
         }
         patientId = admRow.patient_id
       }

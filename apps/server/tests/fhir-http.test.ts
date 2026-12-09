@@ -179,6 +179,30 @@ describe('FHIR R5 HTTP contract', () => {
     })
     expect(unauthPutResponse.status).toBe(401)
     expect(operationOutcomeSchema.parse(await unauthPutResponse.json()).issue[0]?.code).toBe('login')
+
+    // 当 ActorContext 缺失访问裁决器（getAccessPredicatePort 返回 undefined）时必须失败关闭返回 403 forbidden
+    const failClosedApp = createApp({
+      fhir: {
+        repository,
+        resolveContext: () => ({
+          actorId: 'actor-doctor-fail-closed',
+          workspaceId: 'workspace-a',
+          epoch: 'epoch-a1',
+          scenarioRunId: 'run-a1',
+          roleCode: 'outpatient-doctor',
+          practitionerRoleId: 'role-doctor-1',
+        }),
+        getAccessPredicatePort: () => undefined,
+      },
+    })
+    const failClosedSearch = await failClosedApp.request('/fhir/R5/Patient')
+    expect(failClosedSearch.status).toBe(403)
+    expect(operationOutcomeSchema.parse(await failClosedSearch.json()).issue[0]?.code).toBe('forbidden')
+
+    const failClosedRead = await failClosedApp.request('/fhir/R5/Patient/patient-1')
+    expect(failClosedRead.status).toBe(403)
+    expect(operationOutcomeSchema.parse(await failClosedRead.json()).issue[0]?.code).toBe('forbidden')
+
     database.close()
   })
 })

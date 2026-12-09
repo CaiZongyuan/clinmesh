@@ -210,7 +210,10 @@ export class InpatientDrgFollowup {
       operation: 'inpatient.drg.followup.start',
       expectedVersions: { [`Encounter/${input.admissionId}`]: input.encounterVersion },
       dataSchema: inpatientDrgFollowupSchema,
-      authorize: () => this.deps.inpatientContext.assertRole(context, ['inpatient-doctor']),
+      authorize: () => {
+        this.deps.inpatientContext.assertRole(context, ['inpatient-doctor'])
+        this.deps.inpatientContext.admissionBinding(context, input.admissionId)
+      },
     }, () => {
       this.deps.inpatientContext.assertNotArchived(context, input.admissionId)
       this.deps.inpatientContext.assertAdmitted(context, input.admissionId)
@@ -253,7 +256,10 @@ export class InpatientDrgFollowup {
       operation: 'inpatient.drg.followup.stop',
       expectedVersions: { [`Encounter/${input.admissionId}`]: input.encounterVersion },
       dataSchema: inpatientDrgFollowupSchema,
-      authorize: () => this.deps.inpatientContext.assertRole(context, ['inpatient-doctor']),
+      authorize: () => {
+        this.deps.inpatientContext.assertRole(context, ['inpatient-doctor'])
+        this.deps.inpatientContext.admissionBinding(context, input.admissionId)
+      },
     }, () => {
       this.deps.inpatientContext.admissionBinding(context, input.admissionId)
       const row = this.#row(context.workspaceId, context.epoch, input.admissionId)

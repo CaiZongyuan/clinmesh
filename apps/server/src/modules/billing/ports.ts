@@ -148,6 +148,7 @@ export interface DomainCodedError extends Error {
 
 const DOMAIN_CODED_ERROR_NAMES = new Set([
   'BillingError',
+  'IdentityError',
   'InsuranceError',
   'DrgCnError',
   'InpatientError',
@@ -186,6 +187,15 @@ export interface BillingSimulatorPort {
 export interface BillingContextPort {
   virtualTime(context: RepositoryContext): string
   readScenarioRunStatus(context: ActorContext): 'active' | 'completed' | 'closed'
+  assertSubjectAccess?(
+    context: ActorContext,
+    subject: {
+      readonly subjectKind: 'outpatient' | 'inpatient'
+      readonly subjectId: string
+      readonly patientId?: string | undefined
+    },
+    mode: 'read' | 'write',
+  ): void
   readPaymentOwnerIdentity(
     context: RepositoryContext,
     ownerId: string,
@@ -330,7 +340,11 @@ export interface BillingInpatientContextPort {
   assertReadRole(context: ActorContext, roles: readonly string[]): void
   assertNotArchived(context: ActorContext, admissionId: string): void
   assertAdmitted(context: ActorContext, admissionId: string): BillingAdmissionBinding
-  admissionBinding(context: ActorContext, admissionId: string): BillingAdmissionBinding
+  admissionBinding(
+    context: ActorContext,
+    admissionId: string,
+    options?: { readonly allowCompletedContext?: boolean | undefined },
+  ): BillingAdmissionBinding
   readAdmissionBinding(context: ActorContext, admissionId: string): BillingAdmissionBinding
   readAdmissionFinancialState(
     context: RepositoryContext,

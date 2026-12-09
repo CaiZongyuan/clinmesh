@@ -15,6 +15,52 @@
       "minimumRowsWrittenPerIteration": 0,
       "requiredQueryPlan": "hospital_service_catalog_search_idx"
     },
+    "outpatient-queue-access-http": {
+      "forbiddenQueryPlans": [
+        "SCAN care_team_assignment",
+        "SCAN outpatient_case"
+      ],
+      "maximumBusyCount": 0,
+      "maximumDatabaseGrowthBytes": 65536,
+      "maximumErrorCount": 0,
+      "maximumQueriesPerIteration": 12,
+      "maximumRetryCount": 0,
+      "maximumRowsWrittenPerIteration": 0,
+      "maximumStatementsPerIteration": 12,
+      "maximumTraceBytesPerIteration": 0,
+      "maximumTraceRowsPerIteration": 0,
+      "maximumWritesPerIteration": 0,
+      "minimumRowsWrittenPerIteration": 0,
+      "requiredQueryPlans": [
+        "care_team_subject_idx",
+        "care_team_patient_status_idx"
+      ]
+    },
+    "patient-search-access-http": {
+      "forbiddenQueryPlans": [
+        "SCAN care_team_assignment",
+        "SCAN fhir_resource"
+      ],
+      "maximumBusyCount": 0,
+      "maximumDatabaseGrowthBytes": 65536,
+      "maximumErrorCount": 0,
+      "maximumQueriesPerIteration": 10,
+      "maximumRetryCount": 0,
+      "maximumRowsWrittenPerIteration": 0,
+      "maximumStatementsPerIteration": 10,
+      "maximumTraceBytesPerIteration": 0,
+      "maximumTraceRowsPerIteration": 0,
+      "maximumWritesPerIteration": 0,
+      "minimumRowsWrittenPerIteration": 0,
+      "requiredAnyQueryPlans": [
+        "care_team_patient_status_idx",
+        "care_team_unit_pool_idx"
+      ],
+      "requiredQueryPlans": [
+        "care_team_member_access_idx",
+        "patient_id"
+      ]
+    },
     "patient-case-detail-open-http": {
       "maximumBusyCount": 0,
       "maximumDatabaseGrowthBytes": 262144,

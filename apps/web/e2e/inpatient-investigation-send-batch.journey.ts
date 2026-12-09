@@ -105,9 +105,7 @@ export async function prepareInvestigationSendBatchPatient(page: Page, app: Awai
     return { name: admission.patientName, admissionId: admission.id, path }
   }
   await login('registrar')
-  const encounter = fhirResourceSchema.parse(await (await get(`/fhir/R5/Encounter/${source.encounterId}`)).json())
-  const reference = z.object({ reference: z.string() }).parse(encounter.subject).reference
-  const patient = fhirResourceSchema.parse(await (await get(`/fhir/R5/${reference}`)).json())
+  const patient = fhirResourceSchema.parse(await (await get(`/fhir/R5/Patient/${source.patientId}`)).json())
   const s = await register({ id: patient.id!, version: patient.meta!.versionId! }, 'bed-general-1')
   const read = async () => inpatientInvestigationsSchema.parse(await (await get(`${s.path}/investigations`)).json())
   await login('inpatient-doctor')

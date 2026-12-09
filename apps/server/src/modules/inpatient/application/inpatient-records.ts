@@ -80,7 +80,7 @@ export class InpatientRecordsService {
   }
 
   #collect(context: ActorContext, admissionId: string, mainProcedureExecutionId: string | null) {
-    const { row: admission } = this.#unit.admissionBinding(context, admissionId)
+    const { row: admission } = this.#unit.readAdmissionBinding(context, admissionId)
     const patient = this.#unit.fhir.read(context, 'Patient', admission.patient_id)
     const birthWeight = this.#unit.readBirthWeight(context, admission.patient_id)
     const identity = z.object({
@@ -282,7 +282,10 @@ export class InpatientRecordsService {
       operation: 'inpatient.record.submit',
       expectedVersions: {},
       dataSchema: inpatientRecordSchema,
-      authorize: () => this.#unit.assertRole(context, ['inpatient-doctor']),
+      authorize: () => {
+        this.#unit.assertRole(context, ['inpatient-doctor'])
+        this.#unit.admissionBinding(context, input.admissionId)
+      },
     }, () => {
       const admission = this.#unit.admissionBinding(context, input.admissionId)
       this.#unit.assertNotArchived(context, input.admissionId)

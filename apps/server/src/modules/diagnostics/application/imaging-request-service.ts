@@ -75,6 +75,7 @@ const reportSystemResponseSchema = z.object({
 /** 放射适配器使用的门诊工作流能力：病例定位、责任校验与当前 Virtual Time。 */
 export interface ImagingRequestHost {
   assertCaseResponsibility(context: ActorContext, caseId: string): void
+  assertCaseReadable?(context: ActorContext, caseId: string): void
   assertExpectedVersions(expectedVersions: Record<string, string>, references: string[]): void
   caseByEncounter(context: ActorContext, encounterId: string): { case_id: string; patient_id: string; status: string }
   enforceOrderIndication?(input: {
@@ -194,14 +195,20 @@ export class ImagingRequestService {
     const study = this.#repository.findPublishedImagingStudy(context, studyId)
     if (study === undefined) return undefined
     if (context.roleCode === 'outpatient-doctor') {
-      this.#host.assertCaseResponsibility(context, study.case_id)
+      if (this.#host.assertCaseReadable !== undefined) {
+        this.#host.assertCaseReadable(context, study.case_id)
+      } else {
+        this.#host.assertCaseResponsibility(context, study.case_id)
+      }
     } else {
-      const admission = this.#contextPort.readInpatientAdmissionOwner(context, study.case_id)
-      if (
-        admission === undefined
-        || context.organizationId !== admission.organization_id
-        || context.locationId !== admission.ward_id
-      ) {
+      const admission = assertInpatientRequestScopeFromPort(
+        this.#contextPort,
+        context,
+        study.case_id,
+        ['inpatient-doctor', 'ward-nurse'],
+        'read',
+      )
+      if (admission === undefined) {
         throw createDiagnosticsWorkflowError(this.#contextPort, 'ROLE_NOT_ALLOWED', '当前科室或病区不负责本次住院影像')
       }
     }
@@ -214,7 +221,7 @@ export class ImagingRequestService {
 
   state(context: ActorContext, caseId: string) {
     if (['inpatient-doctor', 'ward-nurse'].includes(context.roleCode)) {
-      assertInpatientRequestScopeFromPort(this.#contextPort, context, caseId)
+      assertInpatientRequestScopeFromPort(this.#contextPort, context, caseId, ['inpatient-doctor', 'ward-nurse'], 'read')
     }
     const draft = this.#repository.findImagingDraftState(context, caseId)
     return imagingRequestStateSchema.parse({
@@ -943,7 +950,15 @@ export class ImagingRequestService {
       requestId: input.requestId,
     }
     return this.#commands.execute({
-      authorize: () => this.#assertRole(input.context, ['administrator']),
+      authorize: () => {
+        this.#assertRole(input.context, ['administrator'])
+        this.#contextPort.assertAdminTaskAllowed?.(input.context, {
+          kind: 'report-correction',
+          requestKind: 'imaging',
+          requestId: input.requestId,
+          diagnosticReportId: input.diagnosticReportId,
+        })
+      },
       context: input.context,
       dataSchema: correctImagingReportResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,

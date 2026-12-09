@@ -383,6 +383,7 @@ export class InpatientIntraoperativeReviewService {
         'INPATIENT_DRG_AGENT_STALE',
         'INPATIENT_DRG_FOLLOWUP_INACTIVE',
         'INPATIENT_SCOPE_FORBIDDEN',
+        'ROLE_NOT_ALLOWED',
         'INPATIENT_RECORD_ARCHIVED',
         'INPATIENT_ROLE_FORBIDDEN',
         'MODULE_DISABLED',

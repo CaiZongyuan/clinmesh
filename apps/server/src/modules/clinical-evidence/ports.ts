@@ -58,6 +58,7 @@ import {
   type FhirRepository,
   type RepositoryContext,
 } from '../../kernel/index.ts'
+import type { AccessJudgmentPort } from '../identity/ports.ts'
 import {
   createRequestScopedPassageVerifier,
   type RequestGuidelineReadCache,
@@ -123,7 +124,11 @@ export interface ClinicalEvidenceInpatientHost {
   assertRole(context: ActorContext, roles: readonly string[]): void
   assertReadRole(context: ActorContext, roles: readonly string[]): void
   assertNotArchived(context: ActorContext, admissionId: string): void
-  admissionBinding(context: ActorContext, admissionId: string): {
+  admissionBinding(
+    context: ActorContext,
+    admissionId: string,
+    options?: { readonly allowCompletedContext?: boolean | undefined },
+  ): {
     readonly id: string
     readonly patientId: string
     readonly status: string
@@ -142,6 +147,7 @@ export interface ClinicalEvidenceOutpatientContext {
   assertRole(context: ActorContext, roles: readonly string[]): void
   requireDoctorCase(context: ActorContext, caseId: string): void
   assertCaseResponsibility(context: ActorContext, caseId: string): void
+  assertCaseReadable?(context: ActorContext, caseId: string): void
   patientAllergyCodes(context: ActorContext, patientId: string): Set<string>
   virtualTime(context: ActorContext): string
 }
@@ -718,6 +724,7 @@ export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
   attachExternalVisibleHistoryReader(reader: ExternalVisibleHistoryReader | undefined): void
   attachExamScorer(scorer: DiseasePackExamScorerPort | undefined): void
   attachBaselineProvider?(provider: DiseasePackGoldenBaselineProvider | undefined): void
+  attachAccessJudgment?(port: AccessJudgmentPort | undefined): void
   setInpatientHost?(host: ClinicalEvidenceInpatientHost | undefined): void
   readonly privateOperators?: readonly PrivateClinicalOperator[] | undefined
   verifyStartupActivePacks?(): { readonly demotedPackIds: readonly string[]; readonly verifiedPackIds: readonly string[] }

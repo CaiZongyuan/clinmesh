@@ -763,6 +763,34 @@ it('转科后目标病区护士和病案按当前读权限读取历史预计与�
       .toMatchObject({ status: 'stale', draft: original.draft, analysis: original.analysis,
         missing: ['原预计岗位已不负责本次住院，保留快照只读；请由当前主管医生重新预计'] })
   }
+  // 原科医生在转科后 72 小时交班只读期内可读快照但写操作 403 拒绝；超过 72 小时后读操作亦返回 403。
+  const oldDoctorHandoffRead = await s.fixture.request('inpatient-doctor', `${s.stay.path}/material-estimates`)
+  expect(oldDoctorHandoffRead.status, await oldDoctorHandoffRead.clone().text()).toBe(200)
+  expect(inpatientMaterialEstimatesSchema.parse(await oldDoctorHandoffRead.json()).estimates[0]).toMatchObject({
+    status: 'stale',
+    draft: original.draft,
+  })
+  const oldDoctorWrite = await s.fixture.request('inpatient-doctor', `${s.stay.path}/material-estimates/save`, {
+    requestId: planned.id,
+    expectedVersion: original.version,
+    expectedDraftRevision: original.draft?.revision ?? 0,
+    expectedBasisFingerprint: original.basisFingerprint,
+    analysisId: original.analysis?.id ?? null,
+    items: original.draft!.items.map(item => ({
+      materialId: item.materialId,
+      catalogVersion: item.catalogVersion,
+      quantity: item.quantity,
+      reason: '交班只读期越权改稿',
+    })),
+    note: '交班只读期越权改稿',
+  })
+  expect(oldDoctorWrite.status, await oldDoctorWrite.clone().text()).toBe(403)
+  const clock = await s.fixture.read('admin', '/api/sim/v1/scenario-runs/current', scenarioStateSchema)
+  const expiredTime = new Date(Date.parse(clock.virtualTime) + 73 * 60 * 60 * 1000).toISOString()
+  expect((await s.fixture.request('admin', `/api/sim/v1/scenario-runs/${clock.scenarioRunId}/actions/advance-time`, {
+    expectedVirtualTime: clock.virtualTime,
+    targetVirtualTime: expiredTime,
+  })).status).toBe(200)
   expect((await s.fixture.request('inpatient-doctor', `${s.stay.path}/material-estimates`)).status).toBe(403)
   await s.fixture.runtime.dispatchPending()
   expect(s.calls).toHaveLength(2)

@@ -72,6 +72,7 @@ import {
 } from '../../kernel/index.ts'
 import type { ImagingAssetLibrary } from '../../infrastructure/imaging-assets/imaging-asset-library.ts'
 import type { PathologyAssetLibrary } from '../../infrastructure/imaging-assets/pathology-asset-library.ts'
+import type { AdminTaskScope } from '../identity/ports.ts'
 import type {
   ClinicalRequestKind,
   ClinicalRequestPolicy,
@@ -255,6 +256,12 @@ export interface DiagnosticsContextPort {
     caseId: string,
   ): DiagnosticsInpatientAdmissionOwner | undefined
   assertInpatientRecordWritable(context: ActorContext, caseId: string): void
+  assertInpatientSubjectAccess?(
+    context: ActorContext,
+    admissionId: string,
+    mode: 'read' | 'write',
+  ): void
+  assertAdminTaskAllowed?(context: ActorContext, task: AdminTaskScope): void
   assertOutpatientOrderPrerequisites(context: ActorContext, caseId: string): void
   hasMaterializedSyntheticCase(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
@@ -317,6 +324,7 @@ export interface DiagnosticsLegacyCompletedLabRefs {
 export interface DiagnosticsOutpatientHostPort {
   assertRole(context: ActorContext, roles: readonly string[]): void
   assertCaseResponsibility(context: ActorContext, caseId: string): void
+  assertCaseReadable?(context: ActorContext, caseId: string): void
   assertExpectedVersions(expectedVersions: Record<string, string>, references: string[]): void
   assertDoctorCaseAccessible?(context: ActorContext, caseId: string): void
   requireDoctorCase(context: ActorContext, caseId: string): void

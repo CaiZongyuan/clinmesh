@@ -18,6 +18,20 @@ export {
   type BoundHttpRequestMeta,
 } from './application/request-meta.ts'
 export {
+  CARE_TEAM_HANDOFF_READONLY_HOURS,
+  CareTeamTransferBlockedError,
+  computeCareTeamReadonlyUntilUtc,
+  isCareTeamTransferTargetInScope,
+} from './domain/care-team.ts'
+export {
+  AccessJudgmentService,
+  type AccessJudgmentServiceOptions,
+} from './application/access-judgment-service.ts'
+export {
+  CareTeamService,
+  type CareTeamServiceOptions,
+} from './application/care-team-service.ts'
+export {
   OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS,
   assertSystemActorOperationAllowed,
   assertSystemPrincipalOperationAllowed,
@@ -50,16 +64,37 @@ export {
   type CreateIdentityModuleOptions,
 } from './module.ts'
 export {
+  ACCESS_JUDGMENT_PORT,
   BACKGROUND_SYSTEM_PRINCIPAL,
+  CARE_TEAM_SERVICE_PORT,
+  CARE_TEAM_WRITE_PORT,
   DEFAULT_DEMO_PASSWORD,
   DIAGNOSTIC_SYSTEM_PRINCIPALS,
   IDENTITY_PORT,
   IdentityError,
+  OUTPATIENT_CARE_TEAM_RESPONSIBILITY_PORT,
   SYSTEM_BACKGROUND_ACTOR_ID,
   WORKSPACE_SYSTEM_PRINCIPALS,
   OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT,
   syntheticAccounts,
+  type AccessJudgmentPort,
+  type AccessTaskContributor,
+  type AdminTaskScope,
+  type CareTeamServicePort,
+  type CareTeamTransferBlockReason,
+  type CareTeamTransferBlocker,
+  type CareTeamTransferBlockerInput,
+  type CareTeamWritePort,
+  type ClaimOutpatientAttendingInput,
+  type CompleteOutpatientAttendingInput,
   type CreateAgentGrantInput,
+  type OutpatientCareTeamResponsibilityPort,
+  type OutpatientCareTeamResponsibilitySyncInput,
+  type PatientAccessDecision,
+  type RecordInpatientAdmissionPoolInput,
+  type RecordInpatientWardTransferInput,
+  type RecordOutpatientUnitPoolInput,
+  type SubjectAccessDecision,
   type DiagnosticSystemActorId,
   type IdentityErrorCode,
   type IdentityPort,

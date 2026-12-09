@@ -6,7 +6,12 @@ import { inpatientReferralSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientDischargeEventsSchema } from '@clinmesh/contracts/inpatient-discharge'
 import { inpatientTransferSchema } from '@clinmesh/contracts/inpatient-transfer'
 import { z } from 'zod'
-import type { ClinMeshDatabase, RepositoryContext } from '../../../kernel/index.ts'
+import {
+  ClinicalRequestContextRepository,
+  type ClinMeshDatabase,
+  type RepositoryContext,
+  type SqlPredicate,
+} from '../../../kernel/index.ts'
 import {
   inpatientAdmissionRowSchema,
   type InpatientAdmissionRow,
@@ -155,20 +160,46 @@ export class InpatientAdmissionRepository {
 
   listAdmissionIds(
     context: Scope,
-    scope?: { readonly organizationId: string; readonly wardId: string },
+    scope?: {
+      readonly organizationId?: string | undefined
+      readonly wardId?: string | undefined
+      readonly accessPredicate?: SqlPredicate | undefined
+    },
   ): string[] {
+    if (scope?.accessPredicate !== undefined) {
+      return z.array(z.object({ admission_id: z.string() })).parse(
+        this.#database.driver.prepare(`
+          SELECT admission_id FROM inpatient_admission
+          WHERE workspace_id = ? AND epoch = ?
+            AND (${scope.accessPredicate.sql})
+          ORDER BY julianday(registered_at), admission_id
+        `).all(context.workspaceId, context.epoch, ...scope.accessPredicate.params),
+      ).map(row => row.admission_id)
+    }
+    const hasWardFilter = scope?.organizationId !== undefined && scope?.wardId !== undefined
     return z.array(z.object({ admission_id: z.string() })).parse(
       this.#database.driver.prepare(`
         SELECT admission_id FROM inpatient_admission
         WHERE workspace_id = ? AND epoch = ?
-        ${scope === undefined ? '' : 'AND organization_id = ? AND ward_id = ?'}
+        ${hasWardFilter ? 'AND organization_id = ? AND ward_id = ?' : ''}
         ORDER BY julianday(registered_at), admission_id
       `).all(
         context.workspaceId,
         context.epoch,
-        ...(scope === undefined ? [] : [scope.organizationId, scope.wardId]),
+        ...(hasWardFilter ? [scope.organizationId!, scope.wardId!] : []),
       ),
     ).map(row => row.admission_id)
+  }
+
+  explainListAdmissionIdsPlan(context: Scope, accessPredicate: SqlPredicate): string[] {
+    const rows = this.#database.driver.prepare(`
+      EXPLAIN QUERY PLAN
+      SELECT admission_id FROM inpatient_admission
+      WHERE workspace_id = ? AND epoch = ?
+        AND (${accessPredicate.sql})
+      ORDER BY julianday(registered_at), admission_id
+    `).all(context.workspaceId, context.epoch, ...accessPredicate.params) as Array<{ detail: string }>
+    return rows.map(row => row.detail)
   }
 
   countPatientAdmissionsUpTo(
@@ -374,12 +405,42 @@ export class InpatientAdmissionRepository {
 
   // ── Referrals ───────────────────────────────────────────────────────────────
 
-  listReferrals(context: Scope): InpatientReferralRow[] {
+  listReferrals(context: Scope, accessPredicate?: SqlPredicate): InpatientReferralRow[] {
+    if (accessPredicate !== undefined) {
+      return z.array(referralRowSchema).parse(
+        this.#database.driver.prepare(`
+          SELECT * FROM inpatient_referral
+          WHERE workspace_id = ? AND epoch = ?
+            AND (${accessPredicate.sql})
+          ORDER BY julianday(issued_at), referral_id
+        `).all(context.workspaceId, context.epoch, ...accessPredicate.params),
+      )
+    }
     return z.array(referralRowSchema).parse(
       this.#database.driver.prepare(
         'SELECT * FROM inpatient_referral WHERE workspace_id = ? AND epoch = ? ORDER BY julianday(issued_at), referral_id',
       ).all(context.workspaceId, context.epoch),
     )
+  }
+
+  explainListReferralsPlan(context: Scope, accessPredicate: SqlPredicate): string[] {
+    const rows = this.#database.driver.prepare(`
+      EXPLAIN QUERY PLAN
+      SELECT * FROM inpatient_referral
+      WHERE workspace_id = ? AND epoch = ?
+        AND (${accessPredicate.sql})
+      ORDER BY julianday(issued_at), referral_id
+    `).all(context.workspaceId, context.epoch, ...accessPredicate.params) as Array<{ detail: string }>
+    return rows.map(row => row.detail)
+  }
+
+  findOutpatientSubjectByEncounter(
+    context: Scope,
+    encounterId: string,
+  ): { readonly caseId: string; readonly patientId: string } | undefined {
+    const record = new ClinicalRequestContextRepository(this.#database).findByEncounterId(context, encounterId)
+    if (record === undefined || record.outpatient_case_id === null) return undefined
+    return { caseId: record.outpatient_case_id, patientId: record.patient_id }
   }
 
   findReferral(context: Scope, referralId: string): InpatientReferralRow | undefined {

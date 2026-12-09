@@ -22,6 +22,7 @@ import type {
 import type { DiagnosticReportFeedEnvelope } from '@clinmesh/contracts/narrow-ports'
 import type { z } from 'zod'
 import { ModuleDisabledError, type ActorContext } from '../../../kernel/index.ts'
+import type { AccessJudgmentPort } from '../../identity/ports.ts'
 import type {
   ClinicalEvidenceFactQueryFilter,
   ClinicalEvidenceInpatientHost,
@@ -135,6 +136,12 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
 
   attachBaselineProvider(provider: DiseasePackGoldenBaselineProvider | undefined): void {
     this.diseasePackExam.attachBaselineProvider(provider)
+  }
+
+  attachAccessJudgment(port: AccessJudgmentPort | undefined): void {
+    this.factLedger.attachAccessJudgment(port)
+    this.findingLinks.attachAccessJudgment(port)
+    this.externalReports.attachAccessJudgment(port)
   }
 
   verifyStartupActivePacks(): { readonly demotedPackIds: readonly string[]; readonly verifiedPackIds: readonly string[] } {
