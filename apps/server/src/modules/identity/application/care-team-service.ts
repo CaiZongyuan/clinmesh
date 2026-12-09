@@ -4,6 +4,9 @@ import {
   transferCareTeamInputSchema,
   transferCareTeamResponseDataSchema,
   type CareTeamAssignment,
+  type CareTeamRole,
+  type CareTeamSourceKind,
+  type CareTeamSubjectKind,
   type ListCareTeamAssignmentsQuery,
   type ListCareTeamAssignmentsResponse,
   type TransferCareTeamInput,
@@ -289,34 +292,26 @@ export class CareTeamService implements CareTeamServicePort {
       subjectId: input.subjectId,
     })
     if (existing !== undefined) {
-      if (existing.practitionerRoleId === input.practitionerRoleId) {
+      if (existing.practitionerRoleId !== input.practitionerRoleId) {
+        throw new IdentityError(
+          'CARE_TEAM_ASSIGNMENT_CONFLICT',
+          '该纵向主体已存在其他生效中的主诊照护团队记录',
+        )
+      }
+      if (this.#isSameLongitudinalEvent(existing, input.sourceKind, input.sourceReference)) {
         return existing
       }
-      throw new IdentityError(
-        'CARE_TEAM_ASSIGNMENT_CONFLICT',
-        '该纵向主体已存在其他生效中的主诊照护团队记录',
-      )
     }
-    const assignedAt = normalizeCareTeamTimestampUtc(input.assignedAt ?? this.#businessTime(context))
-    return this.#repository.insertAssignment({
-      workspaceId: context.workspaceId,
-      epoch: context.epoch,
-      assignmentId: uuidv7(),
+    return this.#insertActiveLongitudinalAssignment(context, {
       patientId: input.patientId,
       subjectKind: input.subjectKind,
       subjectId: input.subjectId,
       teamRole: 'outpatient-attending',
       organizationId: input.organizationId,
-      locationId: null,
       practitionerRoleId: input.practitionerRoleId,
-      status: 'active',
-      readonlyUntil: null,
       sourceKind: input.sourceKind,
-      sourceReference: input.sourceReference ?? null,
-      transferredFromPractitionerRoleId: null,
-      assignedByActorId: context.actorId,
-      assignedAt,
-      endedAt: null,
+      sourceReference: input.sourceReference,
+      replaceExistingAssignmentId: existing?.assignmentId,
     })
   }
 
@@ -331,29 +326,19 @@ export class CareTeamService implements CareTeamServicePort {
       teamRole: 'followup-nurse',
       practitionerRoleId: input.practitionerRoleId,
     })
-    if (existing !== undefined) {
+    if (existing !== undefined && this.#isSameLongitudinalEvent(existing, input.sourceKind, input.sourceReference)) {
       return existing
     }
-    const assignedAt = normalizeCareTeamTimestampUtc(input.assignedAt ?? this.#businessTime(context))
-    return this.#repository.insertAssignment({
-      workspaceId: context.workspaceId,
-      epoch: context.epoch,
-      assignmentId: uuidv7(),
+    return this.#insertActiveLongitudinalAssignment(context, {
       patientId: input.patientId,
       subjectKind: input.subjectKind,
       subjectId: input.subjectId,
       teamRole: 'followup-nurse',
       organizationId: input.organizationId,
-      locationId: null,
       practitionerRoleId: input.practitionerRoleId,
-      status: 'active',
-      readonlyUntil: null,
       sourceKind: input.sourceKind,
-      sourceReference: input.sourceReference ?? null,
-      transferredFromPractitionerRoleId: null,
-      assignedByActorId: context.actorId,
-      assignedAt,
-      endedAt: null,
+      sourceReference: input.sourceReference,
+      replaceExistingAssignmentId: existing?.assignmentId,
     })
   }
 
@@ -368,29 +353,19 @@ export class CareTeamService implements CareTeamServicePort {
       organizationId: input.organizationId,
       locationId: null,
     })
-    if (existing !== undefined) {
+    if (existing !== undefined && this.#isSameLongitudinalEvent(existing, input.sourceKind, input.sourceReference)) {
       return existing
     }
-    const assignedAt = normalizeCareTeamTimestampUtc(input.assignedAt ?? this.#businessTime(context))
-    return this.#repository.insertAssignment({
-      workspaceId: context.workspaceId,
-      epoch: context.epoch,
-      assignmentId: uuidv7(),
+    return this.#insertActiveLongitudinalAssignment(context, {
       patientId: input.patientId,
       subjectKind: input.subjectKind,
       subjectId: input.subjectId,
       teamRole: 'unit-pool',
       organizationId: input.organizationId,
-      locationId: null,
       practitionerRoleId: null,
-      status: 'active',
-      readonlyUntil: null,
       sourceKind: input.sourceKind,
-      sourceReference: input.sourceReference ?? null,
-      transferredFromPractitionerRoleId: null,
-      assignedByActorId: context.actorId,
-      assignedAt,
-      endedAt: null,
+      sourceReference: input.sourceReference,
+      replaceExistingAssignmentId: existing?.assignmentId,
     })
   }
 
@@ -405,29 +380,19 @@ export class CareTeamService implements CareTeamServicePort {
       teamRole: 'backup-doctor',
       practitionerRoleId: input.practitionerRoleId,
     })
-    if (existing !== undefined) {
+    if (existing !== undefined && this.#isSameLongitudinalEvent(existing, 'escalation-takeover', input.sourceReference)) {
       return existing
     }
-    const assignedAt = normalizeCareTeamTimestampUtc(input.assignedAt ?? this.#businessTime(context))
-    return this.#repository.insertAssignment({
-      workspaceId: context.workspaceId,
-      epoch: context.epoch,
-      assignmentId: uuidv7(),
+    return this.#insertActiveLongitudinalAssignment(context, {
       patientId: input.patientId,
       subjectKind: input.subjectKind,
       subjectId: input.subjectId,
       teamRole: 'backup-doctor',
       organizationId: input.organizationId,
-      locationId: null,
       practitionerRoleId: input.practitionerRoleId,
-      status: 'active',
-      readonlyUntil: null,
       sourceKind: 'escalation-takeover',
-      sourceReference: input.sourceReference ?? null,
-      transferredFromPractitionerRoleId: null,
-      assignedByActorId: context.actorId,
-      assignedAt,
-      endedAt: null,
+      sourceReference: input.sourceReference,
+      replaceExistingAssignmentId: existing?.assignmentId,
     })
   }
 
@@ -461,7 +426,7 @@ export class CareTeamService implements CareTeamServicePort {
     input: CloseLongitudinalSubjectInput,
   ): CloseLongitudinalSubjectResult {
     const scope = { workspaceId: context.workspaceId, epoch: context.epoch }
-    const endedAt = normalizeCareTeamTimestampUtc(input.endedAt ?? this.#businessTime(context))
+    const endedAt = this.#requireLongitudinalBusinessTimeUtc(context)
     return this.#repository.closeActiveLongitudinalAssignments(scope, {
       subjectKind: input.subjectKind,
       subjectId: input.subjectId,
@@ -704,6 +669,82 @@ export class CareTeamService implements CareTeamServicePort {
         ],
       }
     })
+  }
+
+  #isSameLongitudinalEvent(
+    existing: CareTeamAssignment,
+    sourceKind: CareTeamSourceKind,
+    sourceReference: string | null | undefined,
+  ): boolean {
+    return existing.sourceKind === sourceKind
+      && existing.sourceReference === (sourceReference ?? null)
+  }
+
+  #insertActiveLongitudinalAssignment(
+    context: ActorContext,
+    input: {
+      readonly patientId: string
+      readonly subjectKind: CareTeamSubjectKind
+      readonly subjectId: string
+      readonly teamRole: CareTeamRole
+      readonly organizationId: string
+      readonly practitionerRoleId: string | null
+      readonly sourceKind: CareTeamSourceKind
+      readonly sourceReference?: string | null | undefined
+      readonly replaceExistingAssignmentId?: string | undefined
+    },
+  ): CareTeamAssignment {
+    const scope = { workspaceId: context.workspaceId, epoch: context.epoch }
+    const assignedAt = this.#requireLongitudinalBusinessTimeUtc(context)
+    if (input.replaceExistingAssignmentId !== undefined) {
+      this.#repository.endAssignmentById(scope, {
+        assignmentId: input.replaceExistingAssignmentId,
+        endedAt: assignedAt,
+      })
+    }
+    return this.#repository.insertAssignment({
+      workspaceId: context.workspaceId,
+      epoch: context.epoch,
+      assignmentId: uuidv7(),
+      patientId: input.patientId,
+      subjectKind: input.subjectKind,
+      subjectId: input.subjectId,
+      teamRole: input.teamRole,
+      organizationId: input.organizationId,
+      locationId: null,
+      practitionerRoleId: input.practitionerRoleId,
+      status: 'active',
+      readonlyUntil: null,
+      sourceKind: input.sourceKind,
+      sourceReference: input.sourceReference ?? null,
+      transferredFromPractitionerRoleId: null,
+      assignedByActorId: context.actorId,
+      assignedAt,
+      endedAt: null,
+    })
+  }
+
+  #requireLongitudinalBusinessTimeUtc(
+    actor: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'>,
+  ): string {
+    if (this.#businessClock === undefined) {
+      throw new IdentityError(
+        'CARE_TEAM_BUSINESS_CLOCK_UNAVAILABLE',
+        '纵向照护团队写入必须依赖业务时钟，禁止回退系统时间',
+      )
+    }
+    const clockTime = this.#businessClock.tryNow({
+      workspaceId: actor.workspaceId,
+      epoch: actor.epoch,
+      scenarioRunId: actor.scenarioRunId,
+    })
+    if (clockTime === undefined) {
+      throw new IdentityError(
+        'CARE_TEAM_BUSINESS_CLOCK_UNAVAILABLE',
+        '当前工作区或场景运行缺少有效的业务时钟时间，无法写入纵向照护团队记录',
+      )
+    }
+    return normalizeCareTeamTimestampUtc(clockTime)
   }
 
   #businessTime(actor: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'>): string {

@@ -15,7 +15,7 @@ Status: implemented
 3. **L0 FHIR 作用域下推与脱敏**：在 [fhir-access.ts](../../../../apps/server/src/kernel/fhir-access.ts) 定义 `FHIR_ACCESS_PREDICATE_PORT`，并在 [fhir-repository.ts](../../../../apps/server/src/infrastructure/sqlite/fhir-repository.ts) 的 `read`、`search`、`history` 与 `_include`/`_revinclude` 路径执行数据库侧过滤；越界单资源读按 404 不泄露存在性，`AuditEvent` 非管理员仅见本人事件，`registrar` 仅读 `Patient` 基础人口学及合成元数据扩展。
 4. **前端交接只读提示**：在门诊与住院详情契约暴露 `careTeamAccess`，前端在处于交接只读窗口时在患者头栏展示统一只读徽章并隐藏写入控件。
 
-衔接 [系统主体与管理员更正](2026-12-08-system-principals-and-admin-report-correction.md) 与 [预设启动矩阵、FHIR 按切片裁剪与放开真实世界启动](2026-12-09-preset-boot-matrix-fhir-slice-pruning-and-live-boot.md)。
+衔接 [系统主体与管理员更正](2026-12-08-system-principals-and-admin-report-correction.md) 与 [预设启动矩阵、FHIR 按切片裁剪与放开真实世界启动](2026-12-09-preset-boot-matrix-fhir-slice-pruning-and-live-boot.md)；纵向主体写入端口、备班医生个人责任层与纵向单元池裁决的扩展规则见 [纵向照护团队写入端口、备班个人责任与纵向单元池访问裁决](2026-12-10-longitudinal-care-team-write-port-and-access-judgment.md)。
 
 ## Alternatives considered
 

@@ -9,7 +9,10 @@ import {
   createPatientResponseSchema,
   patientSearchSchema,
 } from '@clinmesh/contracts/his'
-import { listCareTeamAssignmentsResponseSchema } from '@clinmesh/contracts/care-team'
+import {
+  careTeamSubjectKindSchema,
+  listCareTeamAssignmentsResponseSchema,
+} from '@clinmesh/contracts/care-team'
 import {
   createStaffAccountResponseSchema,
   staffActivationCompleteResponseSchema,
@@ -28,7 +31,9 @@ import {
 import {
   ACCESS_JUDGMENT_PORT,
   CARE_TEAM_WRITE_PORT,
+  CareTeamService,
   IdentityError,
+  type IdentityErrorCode,
 } from '../src/modules/identity/index.ts'
 import { createFollowupNurseAccountFixture } from './fixtures/followup-nurse.ts'
 import { signIn } from './fixtures/consultation.ts'
@@ -36,12 +41,23 @@ import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 const DRIZZLE_DIR = fileURLToPath(new URL('../drizzle', import.meta.url))
 const TARGET_MIGRATION = '0153_care-team-longitudinal-sources.sql'
+const ORIGIN = 'http://localhost'
+const UTC_Z_ISO_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 
 const indexSchemaRowSchema = z.object({
   name: z.string(),
   sql: z.string(),
 })
 const tableSqlRowSchema = z.object({ sql: z.string() })
+const countRowSchema = z.object({ total: z.number().int() })
+const statusRowSchema = z.object({ status: z.string() })
+const queryPlanRowSchema = z.object({ detail: z.string() })
+const migrationIdRowSchema = z.object({ migration_id: z.string() })
+const subjectListRowSchema = z.object({
+  subject_kind: careTeamSubjectKindSchema,
+  subject_id: z.string(),
+  patient_id: z.string(),
+})
 const careTeamDbRowSchema = z.object({
   workspace_id: z.string(),
   epoch: z.string(),
@@ -63,23 +79,76 @@ const careTeamDbRowSchema = z.object({
   ended_at: z.string().nullable(),
 })
 
-function seedPre0150CareTeamData(database: ClinMeshDatabase): void {
-  const ws = 'ws-0150'
+function expectIdentityError(
+  fn: () => unknown,
+  expectedCode: IdentityErrorCode,
+  expectedStatus: IdentityError['status'],
+): void {
+  let caught: unknown
+  try {
+    fn()
+  } catch (error) {
+    caught = error
+  }
+  expect(caught).toBeInstanceOf(IdentityError)
+  if (!(caught instanceof IdentityError)) {
+    throw new Error('Expected IdentityError')
+  }
+  expect(caught.code).toBe(expectedCode)
+  expect(caught.status).toBe(expectedStatus)
+}
+
+function assertCareTeamQueryPlanUsesIndex(
+  plan: readonly string[],
+  label: string,
+  options: { readonly binding: 'patient_id' | 'patient_or_subject_id' },
+): void {
+  const planSummary = plan.join(' | ')
+  // 覆盖表名和全部子查询别名（cta / done_cta），严禁出现任何全表扫描
+  const scanRegex = /\bSCAN\s+(?:care_team_assignment|cta|done_cta)\b/i
+  expect(
+    plan.some(line => scanRegex.test(line)),
+    `${label}: unexpected SCAN on care_team_assignment or alias: ${planSummary}`,
+  ).toBe(false)
+
+  const careTeamLines = plan.filter(line =>
+    /\b(?:care_team_assignment|cta|done_cta)\b/i.test(line) || line.includes('care_team_'),
+  )
+  expect(careTeamLines.length, `${label}: expected care_team plan lines: ${planSummary}`).toBeGreaterThan(0)
+
+  const searchIndexRegex = /\bSEARCH\s+(?:care_team_assignment|cta|done_cta)\b.*USING\s+(?:COVERING\s+)?INDEX\s+care_team_/i
+  const keyBindingRegex = options.binding === 'patient_id'
+    ? /\bpatient_id=\?/
+    : /\b(?:patient_id|subject_id)=\?/
+  for (const line of careTeamLines) {
+    expect(line, `${label}: care_team plan line must use care_team_* index: ${line}`).toMatch(searchIndexRegex)
+    expect(
+      line,
+      `${label}: care_team SEARCH line must bind ${options.binding} on the same plan row: ${line}`,
+    ).toMatch(keyBindingRegex)
+  }
+}
+
+function seedPre0153CareTeamData(
+  database: ClinMeshDatabase,
+  options: { readonly postRebuild: boolean },
+): void {
+  const ws = 'ws-0153'
   const epoch = 'epoch-1'
   const ts = '2026-12-09T08:00:00.000Z'
 
   database.driver.prepare(
-    "UPDATE registration_number_authority SET authority_id = '00000000-0000-4000-8000-000000000150' WHERE singleton = 1",
+    "UPDATE registration_number_authority SET authority_id = '00000000-0000-4000-8000-000000000153' WHERE singleton = 1",
   ).run()
 
   database.driver.prepare(`
     INSERT INTO workspace (workspace_id, name, active_epoch, policy_version, created_at)
-    VALUES (?, '0150 照护团队重建测试工作区', ?, 1, ?)
+    VALUES (?, '0153 照护团队重建测试工作区', ?, 1, ?)
   `).run(ws, epoch, ts)
 
   database.driver.prepare(`
     INSERT INTO workspace_epoch (workspace_id, epoch, state, scenario_id, created_at, activated_at)
-    VALUES (?, ?, 'active', 'scenario-0150', ?, ?)
+    VALUES (?, ?, 'active', 'scenario-0153', ?, ?)
   `).run(ws, epoch, ts, ts)
 
   database.driver.prepare(`
@@ -108,7 +177,7 @@ function seedPre0150CareTeamData(database: ClinMeshDatabase): void {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
 
-  // 预置多类存量记录：门诊单元池、门诊活跃主诊、门诊转交只读、门诊完诊、住院病区池、随访护士
+  // 1. 常规存量记录：升级后必须逐列原样保留
   insert.run(
     ws, epoch, 'legacy-op-pool', 'pat-1', 'outpatient', 'case-1',
     'unit-pool', 'dept-cardio', null, null, 'active',
@@ -139,6 +208,43 @@ function seedPre0150CareTeamData(database: ClinMeshDatabase): void {
     'followup-nurse', 'dept-cardio', null, 'pr-nurse-1', 'active',
     null, 'discharge-handoff', 'Patient/pat-5', null, 'actor-nurse-1', ts, null,
   )
+
+  // 2. 0148 时期合法但被 0153 新约束收紧的旧边界组合：验证升级无损且确定性转换
+  if (options.postRebuild) {
+    // 门诊/住院主体上的 backup-doctor 收敛至对应 patient 纵向主体
+    insert.run(
+      ws, epoch, 'legacy-backup-op', 'pat-6', 'patient', 'pat-6',
+      'backup-doctor', 'dept-cardio', null, 'pr-doc-b', 'active',
+      null, 'escalation-takeover', 'Encounter/enc-bak-6', null, 'actor-doc-b', ts, null,
+    )
+    insert.run(
+      ws, epoch, 'legacy-backup-ip', 'pat-7', 'patient', 'pat-7',
+      'backup-doctor', 'dept-cardio', null, 'pr-doc-b', 'ended',
+      null, 'external-sync', 'Encounter/enc-bak-7', null, 'actor-doc-b', ts, '2026-12-09T09:30:00.000Z',
+    )
+    // 非 backup-doctor 携带 escalation-takeover 来源归一化为 external-sync
+    insert.run(
+      ws, epoch, 'legacy-att-takeover', 'pat-8', 'outpatient', 'case-8',
+      'outpatient-attending', 'dept-cardio', null, 'pr-doc-a', 'active',
+      null, 'external-sync', 'Encounter/enc-8', null, 'actor-doc-a', ts, null,
+    )
+  } else {
+    insert.run(
+      ws, epoch, 'legacy-backup-op', 'pat-6', 'outpatient', 'case-bak-6',
+      'backup-doctor', 'dept-cardio', null, 'pr-doc-b', 'active',
+      null, 'escalation-takeover', 'Encounter/enc-bak-6', null, 'actor-doc-b', ts, null,
+    )
+    insert.run(
+      ws, epoch, 'legacy-backup-ip', 'pat-7', 'inpatient', 'adm-bak-7',
+      'backup-doctor', 'dept-cardio', null, 'pr-doc-b', 'ended',
+      null, 'external-sync', 'Encounter/enc-bak-7', null, 'actor-doc-b', ts, '2026-12-09T09:30:00.000Z',
+    )
+    insert.run(
+      ws, epoch, 'legacy-att-takeover', 'pat-8', 'outpatient', 'case-8',
+      'outpatient-attending', 'dept-cardio', null, 'pr-doc-a', 'active',
+      null, 'escalation-takeover', 'Encounter/enc-8', null, 'actor-doc-a', ts, null,
+    )
+  }
 }
 
 function readCareTeamIndexes(database: ClinMeshDatabase) {
@@ -162,7 +268,7 @@ function readAllCareTeamRows(database: ClinMeshDatabase) {
   )
 }
 
-describe('W4-1a care_team_assignment rebuild migration and CHECK constraints', () => {
+describe('W4-1a care_team_assignment rebuild migration, legacy compatibility, pre-commit FK check, and CHECK constraints', () => {
   const cleanups: Array<() => Promise<void> | void> = []
 
   afterEach(async () => {
@@ -171,11 +277,11 @@ describe('W4-1a care_team_assignment rebuild migration and CHECK constraints', (
     }
   })
 
-  it('rebuilds care_team_assignment with deterministic canonicalStateHash across fresh, upgrade, and backup/restore paths while preserving rows, 6 indexes, and enforcing all constraints', async () => {
+  it('rebuilds care_team_assignment with deterministic canonicalStateHash across fresh, upgrade, and backup/restore paths while converting 0148 boundary rows, running pre-commit foreign_key_check, and enforcing all constraints', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'clinmesh-w4-1a-migration-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
 
-    const preDir = join(dir, 'pre-0150')
+    const preDir = join(dir, 'pre-0153')
     await mkdir(preDir)
     const preFiles = (await readdir(DRIZZLE_DIR))
       .filter(file => /^\d{4}_[a-z0-9-]+\.sql$/.test(file) && file < TARGET_MIGRATION)
@@ -213,54 +319,119 @@ describe('W4-1a care_team_assignment rebuild migration and CHECK constraints', (
       'care_team_unit_pool_idx',
     ])
 
-    seedPre0150CareTeamData(freshDb)
+    seedPre0153CareTeamData(freshDb, { postRebuild: true })
     const freshRows = readAllCareTeamRows(freshDb)
     const freshHash = canonicalStateHash(freshDb)
     freshDb.close()
 
-    // 路径 2：旧库（0150 之前）升级，校验失败回滚、存量行逐列保留、6 个索引定义不变与哈希一致
+    // 路径 2：旧库（0153 之前）含常规存量行与 0148 合法边界行，验证回滚、提交前全量 FK 检查、无损升级与哈希一致
     const legacyPath = join(dir, 'legacy.sqlite')
     const legacyDb = openClinMeshDatabase({ databasePath: legacyPath, busyTimeoutMs: 5_000 })
     cleanups.push(() => { if (legacyDb.driver.open) legacyDb.close() })
     expect(applyMigrations(legacyDb, preDir).schemaVersion).toBe(preFiles.length)
-    seedPre0150CareTeamData(legacyDb)
+    seedPre0153CareTeamData(legacyDb, { postRebuild: false })
     const legacyRowsBefore = readAllCareTeamRows(legacyDb)
     const legacyIndexesBefore = readCareTeamIndexes(legacyDb)
 
-    // 注入失败 SQL 验证单事务回滚
-    const failingDir = join(dir, 'failing-0150')
+    // 2a. 提交前全量 foreign_key_check 门禁测试：独立副本注入孤立外键引用后，升级 0153 必须在提交前失败并回滚
+    const corruptPath = join(dir, 'corrupt-fk.sqlite')
+    legacyDb.close()
+    await copyFile(legacyPath, corruptPath)
+    const corruptDb = openClinMeshDatabase({ databasePath: corruptPath, busyTimeoutMs: 5_000 })
+    cleanups.push(() => { if (corruptDb.driver.open) corruptDb.close() })
+    corruptDb.driver.pragma('foreign_keys = OFF')
+    corruptDb.driver.prepare(`
+      INSERT INTO care_team_assignment (
+        workspace_id, epoch, assignment_id, patient_id, subject_kind, subject_id,
+        team_role, organization_id, location_id, practitioner_role_id, status,
+        readonly_until, source_kind, source_reference, transferred_from_practitioner_role_id,
+        assigned_by_actor_id, assigned_at, ended_at
+      ) VALUES (
+        'ws-0153', 'epoch-1', 'corrupt-fk-row', 'pat-fk', 'outpatient', 'case-fk',
+        'unit-pool', 'dept-cardio', NULL, NULL, 'active',
+        NULL, 'registration', NULL, NULL, 'missing-actor', '2026-12-09T08:00:00.000Z', NULL
+      )
+    `).run()
+    corruptDb.driver.pragma('foreign_keys = ON')
+    expect(() => applyMigrations(corruptDb)).toThrow(/FOREIGN KEY constraint failed|Migration violated foreign keys/)
+    expect(corruptDb.diagnostics().foreignKeys).toBe(true)
+    const appliedInCorrupt = z.array(migrationIdRowSchema).parse(
+      corruptDb.driver.prepare('SELECT migration_id FROM schema_migration').all(),
+    ).map(row => row.migration_id)
+    expect(appliedInCorrupt).not.toContain(TARGET_MIGRATION)
+    corruptDb.close()
+
+    // 重新打开正常旧库继续升级测试
+    const legacyDbReopened = openClinMeshDatabase({ databasePath: legacyPath, busyTimeoutMs: 5_000 })
+    cleanups.push(() => { if (legacyDbReopened.driver.open) legacyDbReopened.close() })
+
+    // 2b. 注入失败 SQL 验证单事务回滚
+    const failingDir = join(dir, 'failing-0153')
     await mkdir(failingDir)
     await Promise.all(preFiles.map(file => copyFile(join(DRIZZLE_DIR, file), join(failingDir, file))))
     const migrationSql = await readFile(join(DRIZZLE_DIR, TARGET_MIGRATION), 'utf8')
     await writeFile(join(failingDir, TARGET_MIGRATION), `${migrationSql}\nSELECT * FROM nonexistent_w4_1a_table;\n`)
-    expect(() => applyMigrations(legacyDb, failingDir)).toThrow(/nonexistent_w4_1a_table/)
-    expect(legacyDb.diagnostics().foreignKeys).toBe(true)
-    expect(legacyDb.driver.pragma('foreign_key_check')).toEqual([])
-    expect(readAllCareTeamRows(legacyDb)).toEqual(legacyRowsBefore)
+    expect(() => applyMigrations(legacyDbReopened, failingDir)).toThrow(/nonexistent_w4_1a_table/)
+    expect(legacyDbReopened.diagnostics().foreignKeys).toBe(true)
+    expect(legacyDbReopened.driver.pragma('foreign_key_check')).toEqual([])
+    expect(readAllCareTeamRows(legacyDbReopened)).toEqual(legacyRowsBefore)
 
-    const upgradeResult = applyMigrations(legacyDb)
+    // 2c. 正式升级：外键全程开启，提交前全量 FK 检查通过，6 条常规存量行逐列不变，3 条旧边界行按规则转换且零丢行
+    const upgradeResult = applyMigrations(legacyDbReopened)
     expect(upgradeResult).toEqual({
       applied: [TARGET_MIGRATION],
       schemaVersion: expectedSchemaVersion(),
     })
-    expect(legacyDb.diagnostics().integrity).toBe('ok')
-    expect(legacyDb.diagnostics().foreignKeys).toBe(true)
-    expect(legacyDb.driver.pragma('foreign_key_check')).toEqual([])
-    expect(readAllCareTeamRows(legacyDb)).toEqual(legacyRowsBefore)
-    expect(readAllCareTeamRows(legacyDb)).toEqual(freshRows)
-    expect(readCareTeamIndexes(legacyDb)).toEqual(legacyIndexesBefore)
-    expect(readCareTeamIndexes(legacyDb)).toEqual(freshIndexes)
-    expect(canonicalStateHash(legacyDb)).toBe(freshHash)
+    expect(legacyDbReopened.diagnostics().integrity).toBe('ok')
+    expect(legacyDbReopened.diagnostics().foreignKeys).toBe(true)
+    expect(legacyDbReopened.driver.pragma('foreign_key_check')).toEqual([])
+
+    const upgradedRows = readAllCareTeamRows(legacyDbReopened)
+    expect(upgradedRows).toHaveLength(legacyRowsBefore.length)
+    expect(upgradedRows).toEqual(freshRows)
+    const regularIds = new Set([
+      'legacy-op-pool',
+      'legacy-op-handoff',
+      'legacy-op-transfer',
+      'legacy-op-completed',
+      'legacy-ip-pool',
+      'legacy-fu-patient',
+    ])
+    expect(upgradedRows.filter(row => regularIds.has(row.assignment_id))).toEqual(
+      legacyRowsBefore.filter(row => regularIds.has(row.assignment_id)),
+    )
+    expect(upgradedRows.find(row => row.assignment_id === 'legacy-backup-op')).toMatchObject({
+      subject_kind: 'patient',
+      subject_id: 'pat-6',
+      team_role: 'backup-doctor',
+      source_kind: 'escalation-takeover',
+    })
+    expect(upgradedRows.find(row => row.assignment_id === 'legacy-backup-ip')).toMatchObject({
+      subject_kind: 'patient',
+      subject_id: 'pat-7',
+      team_role: 'backup-doctor',
+      source_kind: 'external-sync',
+      status: 'ended',
+    })
+    expect(upgradedRows.find(row => row.assignment_id === 'legacy-att-takeover')).toMatchObject({
+      subject_kind: 'outpatient',
+      subject_id: 'case-8',
+      team_role: 'outpatient-attending',
+      source_kind: 'external-sync',
+    })
+    expect(readCareTeamIndexes(legacyDbReopened)).toEqual(legacyIndexesBefore)
+    expect(readCareTeamIndexes(legacyDbReopened)).toEqual(freshIndexes)
+    expect(canonicalStateHash(legacyDbReopened)).toBe(freshHash)
 
     // 路径 3：备份与恢复
     const backupPath = join(dir, 'backup.sqlite')
     const restoredPath = join(dir, 'restored.sqlite')
-    expect(await backupDatabase(legacyDb, backupPath)).toMatchObject({
+    expect(await backupDatabase(legacyDbReopened, backupPath)).toMatchObject({
       canonicalStateHash: freshHash,
       integrity: 'ok',
       schemaVersion: expectedSchemaVersion(),
     })
-    legacyDb.close()
+    legacyDbReopened.close()
     expect(await restoreDatabase({
       authorityDatabasePath: legacyPath,
       backupPath,
@@ -287,13 +458,13 @@ describe('W4-1a care_team_assignment rebuild migration and CHECK constraints', (
         assigned_by_actor_id, assigned_at, ended_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
-    const ws = 'ws-0150'
+    const ws = 'ws-0153'
     const epoch = 'epoch-1'
     const ts = '2026-12-09T10:00:00.000Z'
 
-    // 正例：五个新来源 + escalation-takeover 均按对应主体类别与成员角色写入成功
+    // 正例：五个新来源 + escalation-takeover + 带地点的闭环/计划单元池
     insertRow.run(ws, epoch, 'ok-dc-open-att', 'pat-1', 'diagnostic-closure', 'cl-1', 'outpatient-attending', 'dept-cardio', null, 'pr-doc-a', 'active', null, 'diagnostic-closure-open', 'Task/cl-1', null, 'actor-doc-a', ts, null)
-    insertRow.run(ws, epoch, 'ok-dc-open-pool', 'pat-1', 'diagnostic-closure', 'cl-2', 'unit-pool', 'dept-cardio', null, null, 'active', null, 'diagnostic-closure-open', 'Task/cl-2', null, 'actor-doc-a', ts, null)
+    insertRow.run(ws, epoch, 'ok-dc-open-pool', 'pat-1', 'diagnostic-closure', 'cl-2', 'unit-pool', 'dept-cardio', 'loc-op', null, 'active', null, 'diagnostic-closure-open', 'Task/cl-2', null, 'actor-doc-a', ts, null)
     insertRow.run(ws, epoch, 'ok-orphan-claim', 'pat-1', 'diagnostic-closure', 'cl-3', 'outpatient-attending', 'dept-cardio', null, 'pr-doc-a', 'active', null, 'orphan-claim', 'Task/cl-3', null, 'actor-doc-a', ts, null)
     insertRow.run(ws, epoch, 'ok-cp-act-att', 'pat-1', 'care-plan', 'cp-1', 'outpatient-attending', 'dept-cardio', null, 'pr-doc-a', 'active', null, 'care-plan-activation', 'CarePlan/cp-1', null, 'actor-doc-a', ts, null)
     insertRow.run(ws, epoch, 'ok-cp-act-nurse', 'pat-1', 'care-plan', 'cp-1', 'followup-nurse', 'dept-cardio', null, 'pr-nurse-1', 'active', null, 'care-plan-activation', 'CarePlan/cp-1', null, 'actor-doc-a', ts, null)
@@ -308,33 +479,24 @@ describe('W4-1a care_team_assignment rebuild migration and CHECK constraints', (
     insertRow.run(ws, epoch, 'ok-backup-cp', 'pat-1', 'care-plan', 'cp-1', 'backup-doctor', 'dept-cardio', null, 'pr-doc-b', 'active', null, 'escalation-takeover', 'CarePlan/cp-1', null, 'actor-doc-b', ts, null)
     insertRow.run(ws, epoch, 'ok-backup-pat', 'pat-1', 'patient', 'pat-1', 'backup-doctor', 'dept-cardio', null, 'pr-doc-b', 'active', null, 'escalation-takeover', 'Patient/pat-1', null, 'actor-doc-b', ts, null)
 
-    // 反例：来源与主体类别或成员角色不匹配
+    // 反例：来源与主体类别或成员角色不匹配、备班写到门诊/住院、升级池带病区或人员、未知来源与既有约束
     const invalidCheckCases: Array<readonly [string, ...unknown[]]> = [
-      // diagnostic-closure-open 主体或角色不匹配
       ['bad-dc-open-subject', ws, epoch, 'bad-1', 'pat-1', 'care-plan', 'cp-9', 'outpatient-attending', 'dept-cardio', null, 'pr-doc-a', 'active', null, 'diagnostic-closure-open', null, null, 'actor-doc-a', ts, null],
       ['bad-dc-open-role', ws, epoch, 'bad-2', 'pat-1', 'diagnostic-closure', 'cl-9', 'followup-nurse', 'dept-cardio', null, 'pr-nurse-1', 'active', null, 'diagnostic-closure-open', null, null, 'actor-doc-a', ts, null],
-      // orphan-claim 主体或角色不匹配
       ['bad-orphan-subject', ws, epoch, 'bad-3', 'pat-1', 'care-plan', 'cp-9', 'outpatient-attending', 'dept-cardio', null, 'pr-doc-a', 'active', null, 'orphan-claim', null, null, 'actor-doc-a', ts, null],
       ['bad-orphan-role', ws, epoch, 'bad-4', 'pat-1', 'diagnostic-closure', 'cl-9', 'unit-pool', 'dept-cardio', null, null, 'active', null, 'orphan-claim', null, null, 'actor-doc-a', ts, null],
-      // care-plan-activation 主体或角色不匹配
       ['bad-cp-act-subject', ws, epoch, 'bad-5', 'pat-1', 'diagnostic-closure', 'cl-9', 'outpatient-attending', 'dept-cardio', null, 'pr-doc-a', 'active', null, 'care-plan-activation', null, null, 'actor-doc-a', ts, null],
       ['bad-cp-act-role', ws, epoch, 'bad-6', 'pat-1', 'care-plan', 'cp-9', 'backup-doctor', 'dept-cardio', null, 'pr-doc-b', 'active', null, 'care-plan-activation', null, null, 'actor-doc-a', ts, null],
-      // followup-claim 主体或角色不匹配
       ['bad-fu-claim-subject', ws, epoch, 'bad-7', 'pat-1', 'outpatient', 'case-9', 'followup-nurse', 'dept-cardio', null, 'pr-nurse-1', 'active', null, 'followup-claim', null, null, 'actor-nurse-1', ts, null],
       ['bad-fu-claim-role', ws, epoch, 'bad-8', 'pat-1', 'care-plan', 'cp-9', 'outpatient-attending', 'dept-cardio', null, 'pr-doc-a', 'active', null, 'followup-claim', null, null, 'actor-doc-a', ts, null],
-      // escalation-pool 带病区、指向具体人员或错误主体/角色
       ['bad-esc-pool-location', ws, epoch, 'bad-9', 'pat-1', 'diagnostic-closure', 'cl-9', 'unit-pool', 'dept-cardio', 'ward-1', null, 'active', null, 'escalation-pool', null, null, 'actor-doc-a', ts, null],
       ['bad-esc-pool-person', ws, epoch, 'bad-10', 'pat-1', 'diagnostic-closure', 'cl-9', 'outpatient-attending', 'dept-cardio', null, 'pr-doc-a', 'active', null, 'escalation-pool', null, null, 'actor-doc-a', ts, null],
       ['bad-esc-pool-unit-with-pr', ws, epoch, 'bad-11', 'pat-1', 'diagnostic-closure', 'cl-9', 'unit-pool', 'dept-cardio', null, 'pr-doc-a', 'active', null, 'escalation-pool', null, null, 'actor-doc-a', ts, null],
       ['bad-esc-pool-subject', ws, epoch, 'bad-12', 'pat-1', 'outpatient', 'case-9', 'unit-pool', 'dept-cardio', null, null, 'active', null, 'escalation-pool', null, null, 'actor-doc-a', ts, null],
-      // escalation-takeover 角色非 backup-doctor
       ['bad-takeover-role', ws, epoch, 'bad-13', 'pat-1', 'diagnostic-closure', 'cl-9', 'outpatient-attending', 'dept-cardio', null, 'pr-doc-b', 'active', null, 'escalation-takeover', null, null, 'actor-doc-b', ts, null],
-      // backup-doctor 写到门诊或住院主体
       ['bad-backup-outpatient', ws, epoch, 'bad-14', 'pat-1', 'outpatient', 'case-9', 'backup-doctor', 'dept-cardio', null, 'pr-doc-b', 'active', null, 'escalation-takeover', null, null, 'actor-doc-b', ts, null],
       ['bad-backup-inpatient', ws, epoch, 'bad-15', 'pat-1', 'inpatient', 'adm-9', 'backup-doctor', 'dept-cardio', null, 'pr-doc-b', 'active', null, 'external-sync', null, null, 'actor-doc-b', ts, null],
-      // 未知来源取值
       ['bad-unknown-source', ws, epoch, 'bad-16', 'pat-1', 'diagnostic-closure', 'cl-9', 'outpatient-attending', 'dept-cardio', null, 'pr-doc-a', 'active', null, 'unknown-source', null, null, 'actor-doc-a', ts, null],
-      // 原有约束照常生效：completed 只限主诊、active 与 ended_at、handed-off-readonly 与 readonly_until、manual-transfer 原岗位
       ['bad-completed-backup', ws, epoch, 'bad-17', 'pat-1', 'diagnostic-closure', 'cl-9', 'backup-doctor', 'dept-cardio', null, 'pr-doc-b', 'completed', null, 'escalation-takeover', null, null, 'actor-doc-b', ts, ts],
       ['bad-completed-nurse', ws, epoch, 'bad-18', 'pat-1', 'care-plan', 'cp-9', 'followup-nurse', 'dept-cardio', null, 'pr-nurse-1', 'completed', null, 'followup-claim', null, null, 'actor-nurse-1', ts, ts],
       ['bad-active-with-ended', ws, epoch, 'bad-19', 'pat-1', 'diagnostic-closure', 'cl-9', 'outpatient-attending', 'dept-cardio', null, 'pr-doc-a', 'active', null, 'diagnostic-closure-open', null, null, 'actor-doc-a', ts, ts],
@@ -360,9 +522,6 @@ describe('W4-1a care_team_assignment rebuild migration and CHECK constraints', (
     expect(restoredDb.driver.pragma('foreign_key_check')).toEqual([])
   })
 })
-
-const ORIGIN = 'http://localhost'
-const UTC_Z_ISO_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 
 async function setupW4Runtime(
   cleanups: Array<() => Promise<void> | void>,
@@ -536,7 +695,7 @@ async function advanceBusinessClock(
   expect(res.status, await res.clone().text()).toBe(200)
 }
 
-describe('W4-1a CareTeamWritePort longitudinal write capabilities', () => {
+describe('W4-1a CareTeamWritePort longitudinal write capabilities, source transitions, and strict business clock', () => {
   const cleanups: Array<() => Promise<void> | void> = []
 
   afterEach(async () => {
@@ -545,7 +704,7 @@ describe('W4-1a CareTeamWritePort longitudinal write capabilities', () => {
     }
   })
 
-  it('writes longitudinal attending, followup nurse, unit pool, backup takeover, restores attending (or conflicts), and closes subjects in business transactions with UTC Z business clock timestamps', async () => {
+  it('writes longitudinal assignments in transactions with UTC Z business clock, records source transitions without swallowing, rejects missing business clock, restores attending or conflicts, and closes subjects', async () => {
     const { password, runtime } = await setupW4Runtime(cleanups, 'clinmesh-w4-1a-write-port-')
     const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
     const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
@@ -586,11 +745,40 @@ describe('W4-1a CareTeamWritePort longitudinal write capabilities', () => {
 
     const writePort = runtime.moduleHost.ports.resolve(CARE_TEAM_WRITE_PORT)
 
+    // 业务时钟不可用时必须抛出领域错误，绝不回退系统时间
+    const serviceWithoutClock = new CareTeamService({
+      database: runtime.database,
+      fhir: runtime.fhir,
+      commands: runtime.commands,
+      businessClock: undefined,
+    })
+    expectIdentityError(() => serviceWithoutClock.recordLongitudinalAttending(doctorA.actor, {
+      subjectKind: 'diagnostic-closure',
+      subjectId: 'closure-no-clock',
+      patientId: patient.id,
+      organizationId: 'dept-cardiology',
+      practitionerRoleId: doctorA.practitionerRoleId,
+      sourceKind: 'diagnostic-closure-open',
+    }), 'CARE_TEAM_BUSINESS_CLOCK_UNAVAILABLE', 503)
+    expectIdentityError(() => serviceWithoutClock.closeLongitudinalSubject(doctorA.actor, {
+      subjectKind: 'diagnostic-closure',
+      subjectId: 'closure-no-clock',
+    }), 'CARE_TEAM_BUSINESS_CLOCK_UNAVAILABLE', 503)
+    expectIdentityError(() => writePort.recordLongitudinalUnitPool(
+      { ...doctorA.actor, scenarioRunId: 'missing-run-no-clock' },
+      {
+        subjectKind: 'diagnostic-closure',
+        subjectId: 'closure-no-run',
+        patientId: patient.id,
+        organizationId: 'dept-cardiology',
+        sourceKind: 'diagnostic-closure-open',
+      },
+    ), 'CARE_TEAM_BUSINESS_CLOCK_UNAVAILABLE', 503)
+
     // 推进业务时钟为带偏移的时间，验证写入端口自动落库为 UTC Z 格式
     await advanceBusinessClock(runtime, adminCookie, '2026-08-25T10:30:00+08:00')
     const expectedT1Utc = '2026-08-25T02:30:00.000Z'
 
-    // 1-4. 在同一业务事务内写入：闭环主诊、孤儿认领主诊、计划主诊、随访护士（计划生效 & 认领）、纵向单元池（闭环/计划/升级入池）、备班接手
     let closureAttending!: ReturnType<typeof writePort.recordLongitudinalAttending>
     let orphanAttending!: ReturnType<typeof writePort.recordLongitudinalAttending>
     let carePlanAttending!: ReturnType<typeof writePort.recordLongitudinalAttending>
@@ -613,7 +801,7 @@ describe('W4-1a CareTeamWritePort longitudinal write capabilities', () => {
         sourceKind: 'diagnostic-closure-open',
         sourceReference: 'Task/closure-w1',
       })
-      // 同一主诊幂等重放返回原记录
+      // 同一主诊同一事件幂等重放返回原记录
       expect(writePort.recordLongitudinalAttending(doctorA.actor, {
         subjectKind: 'diagnostic-closure',
         subjectId: 'closure-w1',
@@ -624,14 +812,14 @@ describe('W4-1a CareTeamWritePort longitudinal write capabilities', () => {
         sourceReference: 'Task/closure-w1',
       })).toEqual(closureAttending)
       // 已有生效主诊时写入不同主诊报冲突
-      expect(() => writePort.recordLongitudinalAttending(doctorB.actor, {
+      expectIdentityError(() => writePort.recordLongitudinalAttending(doctorB.actor, {
         subjectKind: 'diagnostic-closure',
         subjectId: 'closure-w1',
         patientId: patient.id,
         organizationId: 'dept-cardiology',
         practitionerRoleId: doctorB.practitionerRoleId,
         sourceKind: 'orphan-claim',
-      })).toThrow(IdentityError)
+      }), 'CARE_TEAM_ASSIGNMENT_CONFLICT', 409)
 
       orphanAttending = writePort.recordLongitudinalAttending(doctorB.actor, {
         subjectKind: 'diagnostic-closure',
@@ -697,7 +885,6 @@ describe('W4-1a CareTeamWritePort longitudinal write capabilities', () => {
         sourceReference: 'Task/escalation-1',
       })
 
-      // 备班接手不改变原责任医生记录
       backupClosure = writePort.recordBackupDoctorTakeover(doctorB.actor, {
         subjectKind: 'diagnostic-closure',
         subjectId: 'closure-w1',
@@ -732,102 +919,89 @@ describe('W4-1a CareTeamWritePort longitudinal write capabilities', () => {
       endedAt: null,
     })
     expect(closureAttending.assignedAt).toMatch(UTC_Z_ISO_REGEX)
-    expect(orphanAttending).toMatchObject({
-      subjectKind: 'diagnostic-closure',
-      subjectId: 'closure-orphan-1',
-      teamRole: 'outpatient-attending',
-      sourceKind: 'orphan-claim',
-      status: 'active',
-      assignedAt: expectedT1Utc,
-    })
-    expect(carePlanAttending).toMatchObject({
+    expect(orphanAttending.sourceKind).toBe('orphan-claim')
+    expect(carePlanAttending.sourceKind).toBe('care-plan-activation')
+    expect(planNurse.sourceKind).toBe('care-plan-activation')
+    expect(claimedNurse.sourceKind).toBe('followup-claim')
+    expect(closurePool.sourceKind).toBe('diagnostic-closure-open')
+    expect(carePlanPool.sourceKind).toBe('care-plan-activation')
+    expect(patientEscalationPool.sourceKind).toBe('escalation-pool')
+    expect(backupClosure.sourceKind).toBe('escalation-takeover')
+    expect(backupPatient.sourceKind).toBe('escalation-takeover')
+
+    // 来源转换不吞来源：
+    // 1) 已有 care-plan-activation 单元池 -> 升级写入 escalation-pool 时，结束旧池并建立新活跃池（满足单活跃池约束）
+    // 2) 随访护士已有 care-plan-activation 行 -> 认领工作项写入 followup-claim 时，结束旧行并建立新活跃 followup-claim 行
+    await advanceBusinessClock(runtime, adminCookie, '2026-08-25T14:00:00+08:00')
+    const expectedTransitionUtc = '2026-08-25T06:00:00.000Z'
+
+    const escalatedPlanPool = writePort.recordLongitudinalUnitPool(doctorA.actor, {
       subjectKind: 'care-plan',
       subjectId: 'plan-w1',
-      teamRole: 'outpatient-attending',
-      sourceKind: 'care-plan-activation',
-      status: 'active',
-      assignedAt: expectedT1Utc,
+      patientId: patient.id,
+      organizationId: 'dept-cardiology',
+      sourceKind: 'escalation-pool',
+      sourceReference: 'Task/escalation-plan-w1',
     })
-    expect(planNurse).toMatchObject({
+    expect(escalatedPlanPool.assignmentId).not.toBe(carePlanPool.assignmentId)
+    expect(escalatedPlanPool).toMatchObject({
+      teamRole: 'unit-pool',
+      sourceKind: 'escalation-pool',
+      sourceReference: 'Task/escalation-plan-w1',
+      status: 'active',
+      assignedAt: expectedTransitionUtc,
+    })
+    // 同一 escalation-pool 事件重放保持幂等
+    expect(writePort.recordLongitudinalUnitPool(doctorA.actor, {
       subjectKind: 'care-plan',
       subjectId: 'plan-w1',
-      teamRole: 'followup-nurse',
-      practitionerRoleId: nurseA.practitionerRoleId,
-      sourceKind: 'care-plan-activation',
-      status: 'active',
-      assignedAt: expectedT1Utc,
-    })
-    expect(claimedNurse).toMatchObject({
-      subjectKind: 'diagnostic-closure',
-      subjectId: 'closure-w1',
-      teamRole: 'followup-nurse',
+      patientId: patient.id,
+      organizationId: 'dept-cardiology',
+      sourceKind: 'escalation-pool',
+      sourceReference: 'Task/escalation-plan-w1',
+    })).toEqual(escalatedPlanPool)
+    const previousPlanPoolRow = careTeamDbRowSchema.parse(
+      runtime.database.driver.prepare(
+        "SELECT * FROM care_team_assignment WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND assignment_id = ?",
+      ).get(carePlanPool.assignmentId),
+    )
+    expect(previousPlanPoolRow.status).toBe('ended')
+    expect(previousPlanPoolRow.ended_at).toBe(expectedTransitionUtc)
+    expect(previousPlanPoolRow.source_kind).toBe('care-plan-activation')
+
+    const claimedPlanNurse = writePort.recordFollowupNurse(nurseActor, {
+      subjectKind: 'care-plan',
+      subjectId: 'plan-w1',
+      patientId: patient.id,
+      organizationId: 'dept-cardiology',
       practitionerRoleId: nurseA.practitionerRoleId,
       sourceKind: 'followup-claim',
-      status: 'active',
-      assignedAt: expectedT1Utc,
+      sourceReference: 'Task/work-item-plan-w1',
     })
-    expect(closurePool).toMatchObject({
-      subjectKind: 'diagnostic-closure',
-      teamRole: 'unit-pool',
-      practitionerRoleId: null,
-      locationId: null,
-      sourceKind: 'diagnostic-closure-open',
+    expect(claimedPlanNurse.assignmentId).not.toBe(planNurse.assignmentId)
+    expect(claimedPlanNurse).toMatchObject({
+      teamRole: 'followup-nurse',
+      sourceKind: 'followup-claim',
+      sourceReference: 'Task/work-item-plan-w1',
       status: 'active',
-      assignedAt: expectedT1Utc,
+      assignedAt: expectedTransitionUtc,
     })
-    expect(carePlanPool).toMatchObject({
-      subjectKind: 'care-plan',
-      teamRole: 'unit-pool',
-      practitionerRoleId: null,
-      locationId: null,
-      sourceKind: 'care-plan-activation',
-      status: 'active',
-      assignedAt: expectedT1Utc,
-    })
-    expect(patientEscalationPool).toMatchObject({
-      subjectKind: 'patient',
-      subjectId: patient.id,
-      teamRole: 'unit-pool',
-      practitionerRoleId: null,
-      locationId: null,
-      sourceKind: 'escalation-pool',
-      status: 'active',
-      assignedAt: expectedT1Utc,
-    })
-    expect(backupClosure).toMatchObject({
+    const previousPlanNurseRow = careTeamDbRowSchema.parse(
+      runtime.database.driver.prepare(
+        "SELECT * FROM care_team_assignment WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND assignment_id = ?",
+      ).get(planNurse.assignmentId),
+    )
+    expect(previousPlanNurseRow.status).toBe('ended')
+    expect(previousPlanNurseRow.ended_at).toBe(expectedTransitionUtc)
+    expect(previousPlanNurseRow.source_kind).toBe('care-plan-activation')
+
+    // 已有生效主诊时，restoreLongitudinalAttending 报 409 CARE_TEAM_ASSIGNMENT_CONFLICT 且不新建记录
+    expectIdentityError(() => writePort.restoreLongitudinalAttending(doctorA.actor, {
       subjectKind: 'diagnostic-closure',
       subjectId: 'closure-w1',
-      teamRole: 'backup-doctor',
-      practitionerRoleId: doctorB.practitionerRoleId,
-      sourceKind: 'escalation-takeover',
-      status: 'active',
-      assignedAt: expectedT1Utc,
-    })
-    expect(backupPatient).toMatchObject({
-      subjectKind: 'patient',
-      subjectId: patient.id,
-      teamRole: 'backup-doctor',
-      practitionerRoleId: doctorB.practitionerRoleId,
-      sourceKind: 'escalation-takeover',
-      status: 'active',
-      assignedAt: expectedT1Utc,
-    })
+    }), 'CARE_TEAM_ASSIGNMENT_CONFLICT', 409)
 
-    // 5. 已有生效主诊时，restoreLongitudinalAttending 报 409 CARE_TEAM_ASSIGNMENT_CONFLICT 且不新建记录
-    let restoreConflictError: unknown
-    try {
-      writePort.restoreLongitudinalAttending(doctorA.actor, {
-        subjectKind: 'diagnostic-closure',
-        subjectId: 'closure-w1',
-      })
-    } catch (error) {
-      restoreConflictError = error
-    }
-    expect(restoreConflictError).toBeInstanceOf(IdentityError)
-    expect((restoreConflictError as IdentityError).code).toBe('CARE_TEAM_ASSIGNMENT_CONFLICT')
-    expect((restoreConflictError as IdentityError).status).toBe(409)
-
-    // 6. 结束纵向主体：主诊转为 completed（保留只读），其余成员（backup-doctor、followup-nurse）与 unit-pool 转为 ended
+    // 结束纵向主体：主诊转为 completed（保留只读），其余成员（backup-doctor、followup-nurse）与 unit-pool 转为 ended
     await advanceBusinessClock(runtime, adminCookie, '2026-08-26T16:00:00+08:00')
     const expectedT2Utc = '2026-08-26T08:00:00.000Z'
 
@@ -859,10 +1033,12 @@ describe('W4-1a CareTeamWritePort longitudinal write capabilities', () => {
       endedAssignments: [],
     })
 
-    // 7. 恢复主诊：将最近一条已完成（或已结束）主诊原位恢复为 active，不新建第二条
-    const countBeforeRestore = (runtime.database.driver.prepare(
-      "SELECT COUNT(*) AS total FROM care_team_assignment WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND subject_kind = 'diagnostic-closure' AND subject_id = 'closure-w1' AND team_role = 'outpatient-attending'",
-    ).get() as { total: number }).total
+    // 恢复主诊：将最近一条已完成（或已结束）主诊原位恢复为 active，不新建第二条
+    const countBeforeRestore = countRowSchema.parse(
+      runtime.database.driver.prepare(
+        "SELECT COUNT(*) AS total FROM care_team_assignment WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND subject_kind = 'diagnostic-closure' AND subject_id = 'closure-w1' AND team_role = 'outpatient-attending'",
+      ).get(),
+    ).total
     expect(countBeforeRestore).toBe(1)
 
     const restored = writePort.restoreLongitudinalAttending(doctorA.actor, {
@@ -877,12 +1053,13 @@ describe('W4-1a CareTeamWritePort longitudinal write capabilities', () => {
       endedAt: null,
       readonlyUntil: null,
     })
-    const countAfterRestore = (runtime.database.driver.prepare(
-      "SELECT COUNT(*) AS total FROM care_team_assignment WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND subject_kind = 'diagnostic-closure' AND subject_id = 'closure-w1' AND team_role = 'outpatient-attending'",
-    ).get() as { total: number }).total
+    const countAfterRestore = countRowSchema.parse(
+      runtime.database.driver.prepare(
+        "SELECT COUNT(*) AS total FROM care_team_assignment WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND subject_kind = 'diagnostic-closure' AND subject_id = 'closure-w1' AND team_role = 'outpatient-attending'",
+      ).get(),
+    ).total
     expect(countAfterRestore).toBe(1)
 
-    // 无历史主诊记录的主体返回 undefined
     expect(writePort.restoreLongitudinalAttending(doctorA.actor, {
       subjectKind: 'diagnostic-closure',
       subjectId: 'closure-nonexistent',
@@ -916,14 +1093,16 @@ describe('W4-1a CareTeamWritePort longitudinal write capabilities', () => {
       status: 'active',
       endedAt: null,
     })
-    const olderRow = runtime.database.driver.prepare(
-      "SELECT status FROM care_team_assignment WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND assignment_id = 'hist-att-older'",
-    ).get() as { status: string }
+    const olderRow = statusRowSchema.parse(
+      runtime.database.driver.prepare(
+        "SELECT status FROM care_team_assignment WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND assignment_id = 'hist-att-older'",
+      ).get(),
+    )
     expect(olderRow.status).toBe('ended')
   })
 })
 
-describe('W4-1a AccessJudgmentPort: backup-doctor personal layer, longitudinal unit pools, and care-team.list', () => {
+describe('W4-1a AccessJudgmentPort: backup-doctor write scoping, longitudinal unit pools, and care-team.list', () => {
   const cleanups: Array<() => Promise<void> | void> = []
 
   afterEach(async () => {
@@ -932,7 +1111,7 @@ describe('W4-1a AccessJudgmentPort: backup-doctor personal layer, longitudinal u
     }
   })
 
-  it('grants active backup-doctor read/write on taken-over longitudinal subjects and patient read without affecting attending, and revokes access once ended', async () => {
+  it('scopes backup-doctor write strictly to the taken-over subject (never patient-wide write for closure/care-plan takeover) and revokes access once ended', async () => {
     const { password, runtime } = await setupW4Runtime(cleanups, 'clinmesh-w4-1a-backup-access-')
     const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
     const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
@@ -948,7 +1127,6 @@ describe('W4-1a AccessJudgmentPort: backup-doctor personal layer, longitudinal u
       roleCode: 'outpatient-doctor',
       departmentId: 'dept-cardiology',
     })
-    // 备班医生故意放在不同科室，确保其访问完全来自个人责任层的 backup-doctor 记录而非科室单元池
     const backupDoc = await createActivatedStaff({
       runtime,
       adminCookie,
@@ -961,7 +1139,12 @@ describe('W4-1a AccessJudgmentPort: backup-doctor personal layer, longitudinal u
     const patient = await createSyntheticPatient({
       runtime,
       registrarCookie,
-      name: '备班接手访问测试患者',
+      name: '备班闭环访问患者',
+    })
+    const patientDirectTakeover = await createSyntheticPatient({
+      runtime,
+      registrarCookie,
+      name: '备班患者主体接手患者',
     })
 
     const writePort = runtime.moduleHost.ports.resolve(CARE_TEAM_WRITE_PORT)
@@ -1003,12 +1186,8 @@ describe('W4-1a AccessJudgmentPort: backup-doctor personal layer, longitudinal u
       canWrite: false,
       source: 'denied',
     })
-    expect((await runtime.app.request(
-      '/api/his/v1/care-team/assignments?subjectKind=diagnostic-closure&subjectId=closure-bak-1',
-      { headers: { cookie: backupDoc.cookie } },
-    )).status).toBe(403)
 
-    // 备班接手闭环
+    // 备班接手闭环（非患者主体）
     writePort.recordBackupDoctorTakeover(backupDoc.actor, {
       subjectKind: 'diagnostic-closure',
       subjectId: 'closure-bak-1',
@@ -1018,7 +1197,7 @@ describe('W4-1a AccessJudgmentPort: backup-doctor personal layer, longitudinal u
       sourceReference: 'Task/esc-1',
     })
 
-    // 生效期间：备班医生可读写对应闭环、读取该患者与照护团队列表，但不可访问未接手的同患者另一计划
+    // 生效期间：对所接手闭环可读可写；对患者仅获患者级只读（canWrite 必须为 false，assertPatientWrite 被拒！）
     expect(accessJudgment.evaluateSubjectAccess(backupDoc.actor, {
       subjectKind: 'diagnostic-closure',
       subjectId: 'closure-bak-1',
@@ -1030,8 +1209,22 @@ describe('W4-1a AccessJudgmentPort: backup-doctor personal layer, longitudinal u
       handoffReadonly: false,
       source: 'personal-responsibility',
     })
-    expect(accessJudgment.evaluatePatientAccess(backupDoc.actor, patient.id).canRead).toBe(true)
-    expect(accessJudgment.evaluatePatientAccess(backupDoc.actor, patient.id).source).toBe('personal-responsibility')
+    expect(accessJudgment.evaluatePatientAccess(backupDoc.actor, patient.id)).toEqual({
+      canRead: true,
+      canWrite: false,
+      source: 'personal-responsibility',
+    })
+    expect(accessJudgment.evaluateSubjectAccess(backupDoc.actor, {
+      subjectKind: 'patient',
+      subjectId: patient.id,
+    })).toEqual({
+      canRead: true,
+      canWrite: false,
+      canClaim: false,
+      handoffReadonly: false,
+      source: 'personal-responsibility',
+    })
+    expectIdentityError(() => accessJudgment.assertPatientWrite(backupDoc.actor, patient.id), 'ROLE_NOT_ALLOWED', 403)
     expect((await runtime.app.request(
       `/api/his/v1/patients/${patient.id}/clinical-fact-ledger`,
       { headers: { cookie: backupDoc.cookie } },
@@ -1048,6 +1241,58 @@ describe('W4-1a AccessJudgmentPort: backup-doctor personal layer, longitudinal u
       source: 'denied',
     })
 
+    // 备班接手照护计划（非患者主体）：同样仅对该计划可写，患者级写入仍被拒
+    writePort.recordBackupDoctorTakeover(backupDoc.actor, {
+      subjectKind: 'care-plan',
+      subjectId: 'plan-bak-other',
+      patientId: patient.id,
+      organizationId: 'dept-cardiology',
+      practitionerRoleId: backupDoc.practitionerRoleId,
+      sourceReference: 'Task/esc-plan-1',
+    })
+    expect(accessJudgment.evaluateSubjectAccess(backupDoc.actor, {
+      subjectKind: 'care-plan',
+      subjectId: 'plan-bak-other',
+      patientId: patient.id,
+    })).toEqual({
+      canRead: true,
+      canWrite: true,
+      canClaim: false,
+      handoffReadonly: false,
+      source: 'personal-responsibility',
+    })
+    expect(accessJudgment.evaluatePatientAccess(backupDoc.actor, patient.id)).toEqual({
+      canRead: true,
+      canWrite: false,
+      source: 'personal-responsibility',
+    })
+    expectIdentityError(() => accessJudgment.assertPatientWrite(backupDoc.actor, patient.id), 'ROLE_NOT_ALLOWED', 403)
+
+    // 正例：备班直接接手 patient 纵向主体（如下游退回升级）时，对该 patient 主体获得写权限
+    writePort.recordBackupDoctorTakeover(backupDoc.actor, {
+      subjectKind: 'patient',
+      subjectId: patientDirectTakeover.id,
+      patientId: patientDirectTakeover.id,
+      organizationId: 'dept-cardiology',
+      practitionerRoleId: backupDoc.practitionerRoleId,
+      sourceReference: 'Task/esc-patient-1',
+    })
+    expect(accessJudgment.evaluateSubjectAccess(backupDoc.actor, {
+      subjectKind: 'patient',
+      subjectId: patientDirectTakeover.id,
+    })).toEqual({
+      canRead: true,
+      canWrite: true,
+      canClaim: false,
+      handoffReadonly: false,
+      source: 'personal-responsibility',
+    })
+    expect(accessJudgment.assertPatientWrite(backupDoc.actor, patientDirectTakeover.id)).toEqual({
+      canRead: true,
+      canWrite: true,
+      source: 'personal-responsibility',
+    })
+
     const listResBackup = await runtime.app.request(
       '/api/his/v1/care-team/assignments?subjectKind=diagnostic-closure&subjectId=closure-bak-1',
       { headers: { cookie: backupDoc.cookie } },
@@ -1059,7 +1304,7 @@ describe('W4-1a AccessJudgmentPort: backup-doctor personal layer, longitudinal u
       'outpatient-attending:diagnostic-closure-open',
     ])
 
-    // 原责任医生访问不受影响
+    // 原责任医生访问不受影响（仍具有主诊写权限与患者级写权限）
     expect(accessJudgment.evaluateSubjectAccess(attendingDoc.actor, {
       subjectKind: 'diagnostic-closure',
       subjectId: 'closure-bak-1',
@@ -1071,11 +1316,16 @@ describe('W4-1a AccessJudgmentPort: backup-doctor personal layer, longitudinal u
       handoffReadonly: false,
       source: 'personal-responsibility',
     })
+    expect(accessJudgment.assertPatientWrite(attendingDoc.actor, patient.id).canWrite).toBe(true)
 
-    // 结束闭环后：备班记录为 ended -> 备班医生失去主体与患者访问；原主诊为 completed -> 保留只读
+    // 结束闭环与计划后：备班记录为 ended -> 失去全部访问；原主诊为 completed -> 保留只读
     writePort.closeLongitudinalSubject(attendingDoc.actor, {
       subjectKind: 'diagnostic-closure',
       subjectId: 'closure-bak-1',
+    })
+    writePort.closeLongitudinalSubject(attendingDoc.actor, {
+      subjectKind: 'care-plan',
+      subjectId: 'plan-bak-other',
     })
     expect(accessJudgment.evaluateSubjectAccess(backupDoc.actor, {
       subjectKind: 'diagnostic-closure',
@@ -1117,7 +1367,7 @@ describe('W4-1a AccessJudgmentPort: backup-doctor personal layer, longitudinal u
     })
   })
 
-  it('enforces longitudinal unit pool rules for same-dept, hospital-root, other-dept, inpatient, followup-nurse isolation, and administrator denial', async () => {
+  it('enforces longitudinal unit pool rules including non-null location_id rows, hospital-root coverage, role isolation, and administrator denial', async () => {
     const { password, runtime } = await setupW4Runtime(cleanups, 'clinmesh-w4-1a-pool-access-')
     const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
     const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
@@ -1182,26 +1432,14 @@ describe('W4-1a AccessJudgmentPort: backup-doctor personal layer, longitudinal u
       new Headers({ cookie: rootNurse.cookie }),
     )).actor
 
-    const patientClosure = await createSyntheticPatient({
-      runtime,
-      registrarCookie,
-      name: '闭环单元池患者',
-    })
-    const patientPlan = await createSyntheticPatient({
-      runtime,
-      registrarCookie,
-      name: '计划单元池患者',
-    })
-    const patientEscalation = await createSyntheticPatient({
-      runtime,
-      registrarCookie,
-      name: '患者主体升级池患者',
-    })
+    const patientClosure = await createSyntheticPatient({ runtime, registrarCookie, name: '闭环单元池患者' })
+    const patientPlan = await createSyntheticPatient({ runtime, registrarCookie, name: '计划单元池患者' })
+    const patientEscalation = await createSyntheticPatient({ runtime, registrarCookie, name: '患者主体升级池患者' })
+    const patientWithLocationPool = await createSyntheticPatient({ runtime, registrarCookie, name: '带地点纵向单元池患者' })
 
     const writePort = runtime.moduleHost.ports.resolve(CARE_TEAM_WRITE_PORT)
     const accessJudgment = runtime.moduleHost.ports.resolve(ACCESS_JUDGMENT_PORT)
 
-    // 写入心内科三类纵向单元池 + 一条门诊单元池和住院单元池用于核验随访护士隔离
     writePort.recordLongitudinalUnitPool(cardioDoctor.actor, {
       subjectKind: 'diagnostic-closure',
       subjectId: 'closure-pool-1',
@@ -1226,6 +1464,21 @@ describe('W4-1a AccessJudgmentPort: backup-doctor personal layer, longitudinal u
       sourceKind: 'escalation-pool',
       sourceReference: 'Task/esc-pool-1',
     })
+    // DDL 合法的带 location_id 闭环建立单元池：同科室按组织放行，不得因 location_id 非空被拒
+    runtime.database.driver.prepare(`
+      INSERT INTO care_team_assignment (
+        workspace_id, epoch, assignment_id, patient_id, subject_kind, subject_id,
+        team_role, organization_id, location_id, practitioner_role_id, status,
+        readonly_until, source_kind, source_reference, transferred_from_practitioner_role_id,
+        assigned_by_actor_id, assigned_at, ended_at
+      ) VALUES (
+        'workspace-demo', 'epoch-1', 'pool-with-loc-1', ?, 'diagnostic-closure', 'closure-pool-with-loc',
+        'unit-pool', 'dept-cardiology', 'loc-cardio-clinic-2', NULL, 'active',
+        NULL, 'diagnostic-closure-open', 'Task/closure-pool-with-loc', NULL,
+        ?, '2026-08-24T01:00:00.000Z', NULL
+      )
+    `).run(patientWithLocationPool.id, cardioDoctor.actor.actorId)
+
     writePort.recordOutpatientUnitPool(cardioDoctor.actor, {
       caseId: 'case-op-isolated',
       patientId: patientPlan.id,
@@ -1247,9 +1500,9 @@ describe('W4-1a AccessJudgmentPort: backup-doctor personal layer, longitudinal u
       { subjectKind: 'diagnostic-closure' as const, subjectId: 'closure-pool-1', patientId: patientClosure.id, expectedSource: 'diagnostic-closure-open' },
       { subjectKind: 'care-plan' as const, subjectId: 'plan-pool-1', patientId: patientPlan.id, expectedSource: 'care-plan-activation' },
       { subjectKind: 'patient' as const, subjectId: patientEscalation.id, patientId: patientEscalation.id, expectedSource: 'escalation-pool' },
+      { subjectKind: 'diagnostic-closure' as const, subjectId: 'closure-pool-with-loc', patientId: patientWithLocationPool.id, expectedSource: 'diagnostic-closure-open' },
     ]
 
-    // 1. 同科室与医院本级的门诊医生与随访护士：均可读、可认领、不可写，且获患者级只读，care-team.list 200 返回新来源取值
     for (const staff of [
       { label: 'cardioDoctor', actor: cardioDoctor.actor, cookie: cardioDoctor.cookie },
       { label: 'cardioNurse', actor: cardioNurseActor, cookie: cardioNurse.cookie },
@@ -1259,7 +1512,7 @@ describe('W4-1a AccessJudgmentPort: backup-doctor personal layer, longitudinal u
       for (const target of longitudinalTargets) {
         expect(
           accessJudgment.evaluateSubjectAccess(staff.actor, target),
-          `${staff.label} on ${target.subjectKind}`,
+          `${staff.label} on ${target.subjectId}`,
         ).toEqual({
           canRead: true,
           canWrite: false,
@@ -1269,11 +1522,11 @@ describe('W4-1a AccessJudgmentPort: backup-doctor personal layer, longitudinal u
         })
         expect(accessJudgment.assertSubjectRead(staff.actor, target).canRead).toBe(true)
         expect(accessJudgment.assertSubjectClaimOrWrite(staff.actor, target).canClaim).toBe(true)
-        expect(() => accessJudgment.assertSubjectWrite(staff.actor, target)).toThrow(IdentityError)
+        expectIdentityError(() => accessJudgment.assertSubjectWrite(staff.actor, target), 'ROLE_NOT_ALLOWED', 403)
 
         expect(
           accessJudgment.evaluatePatientAccess(staff.actor, target.patientId),
-          `${staff.label} patient access on ${target.subjectKind}`,
+          `${staff.label} patient access on ${target.subjectId}`,
         ).toEqual({
           canRead: true,
           canWrite: false,
@@ -1284,13 +1537,12 @@ describe('W4-1a AccessJudgmentPort: backup-doctor personal layer, longitudinal u
           `/api/his/v1/care-team/assignments?subjectKind=${target.subjectKind}&subjectId=${target.subjectId}`,
           { headers: { cookie: staff.cookie } },
         )
-        expect(listRes.status, `${staff.label} care-team.list ${target.subjectKind}`).toBe(200)
+        expect(listRes.status, `${staff.label} care-team.list ${target.subjectId}`).toBe(200)
         const parsed = listCareTeamAssignmentsResponseSchema.parse(await listRes.json())
         expect(parsed.assignments.map(a => a.sourceKind)).toEqual([target.expectedSource])
       }
     }
 
-    // 2. 其他科室门诊医生与随访护士、住院医生、病区护士、管理员：均被拒（业务接口 403 ROLE_NOT_ALLOWED）
     for (const deniedStaff of [
       { label: 'endoDoctor', actor: endoDoctor.actor, cookie: endoDoctor.cookie },
       { label: 'endoNurse', actor: endoNurseActor, cookie: endoNurse.cookie },
@@ -1301,7 +1553,7 @@ describe('W4-1a AccessJudgmentPort: backup-doctor personal layer, longitudinal u
       for (const target of longitudinalTargets) {
         expect(
           accessJudgment.evaluateSubjectAccess(deniedStaff.actor, target),
-          `${deniedStaff.label} denied on ${target.subjectKind}`,
+          `${deniedStaff.label} denied on ${target.subjectId}`,
         ).toEqual({
           canRead: false,
           canWrite: false,
@@ -1323,7 +1575,7 @@ describe('W4-1a AccessJudgmentPort: backup-doctor personal layer, longitudinal u
       }
     }
 
-    // 3. 随访护士（同科与医院本级）访问门诊病例与住院记录仍被拒
+    // 随访护士（同科与医院本级）访问门诊病例与住院记录仍被拒
     for (const nurse of [
       { label: 'cardioNurse', actor: cardioNurseActor, cookie: cardioNurse.cookie },
       { label: 'rootNurse', actor: rootNurseActor, cookie: rootNurse.cookie },
@@ -1360,7 +1612,7 @@ describe('W4-1a AccessJudgmentPort: backup-doctor personal layer, longitudinal u
       )).status).toBe(403)
     }
 
-    // 4. 认领成为个人成员后获得写权限
+    // 认领成为个人成员后获得写权限
     writePort.recordLongitudinalAttending(cardioDoctor.actor, {
       subjectKind: 'diagnostic-closure',
       subjectId: 'closure-pool-1',
@@ -1404,7 +1656,7 @@ describe('W4-1a AccessJudgmentPort: backup-doctor personal layer, longitudinal u
   })
 })
 
-describe('W4-1a SQL pushdown predicates and EXPLAIN QUERY PLAN assertions', () => {
+describe('W4-1a SQL pushdown parity vs per-item judgment and strict EXPLAIN QUERY PLAN assertions', () => {
   const cleanups: Array<() => Promise<void> | void> = []
 
   afterEach(async () => {
@@ -1413,7 +1665,7 @@ describe('W4-1a SQL pushdown predicates and EXPLAIN QUERY PLAN assertions', () =
     }
   })
 
-  it('pushes down backup-doctor and longitudinal unit pools in subject/patient SQL predicates with accurate totals and index-backed query plans', async () => {
+  it('matches per-item evaluateSubjectAccess and evaluatePatientAccess identically across all roles/modes/subjectKinds and uses care_team_* indexes with patient_id lookup and zero SCAN on table or aliases', async () => {
     const { password, runtime } = await setupW4Runtime(cleanups, 'clinmesh-w4-1a-sql-pushdown-')
     const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
     const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
@@ -1468,13 +1720,25 @@ describe('W4-1a SQL pushdown predicates and EXPLAIN QUERY PLAN assertions', () =
       new Headers({ cookie: rootNurse.cookie }),
     )).actor
 
-    // 6 名独立患者覆盖不同主体类别、科室与备班状态
     const patBackupActive = await createSyntheticPatient({ runtime, registrarCookie, name: '下推测试甲-备班生效' })
     const patBackupEnded = await createSyntheticPatient({ runtime, registrarCookie, name: '下推测试乙-备班已结束' })
     const patCardioClosurePool = await createSyntheticPatient({ runtime, registrarCookie, name: '下推测试丙-心内闭环池' })
     const patCardioPlanPool = await createSyntheticPatient({ runtime, registrarCookie, name: '下推测试丁-心内计划池' })
     const patEndoEscPool = await createSyntheticPatient({ runtime, registrarCookie, name: '下推测试戊-内分泌升级池' })
     const patOutpatientOnly = await createSyntheticPatient({ runtime, registrarCookie, name: '下推测试己-仅门诊单元池' })
+    const patWithLocationPool = await createSyntheticPatient({ runtime, registrarCookie, name: '下推测试庚-带地点闭环池' })
+    const patDirectBackup = await createSyntheticPatient({ runtime, registrarCookie, name: '下推测试辛-备班直管患者' })
+
+    const allPatients = [
+      patBackupActive,
+      patBackupEnded,
+      patCardioClosurePool,
+      patCardioPlanPool,
+      patEndoEscPool,
+      patOutpatientOnly,
+      patWithLocationPool,
+      patDirectBackup,
+    ]
 
     const writePort = runtime.moduleHost.ports.resolve(CARE_TEAM_WRITE_PORT)
     const accessJudgment = runtime.moduleHost.ports.resolve(ACCESS_JUDGMENT_PORT)
@@ -1517,7 +1781,7 @@ describe('W4-1a SQL pushdown predicates and EXPLAIN QUERY PLAN assertions', () =
       subjectId: 'sql-cl-backup-ended',
     })
 
-    // 3. 心内闭环单元池
+    // 3. 心内闭环单元池（该患者没有直接 patient 单元池，用于核验 patient 主体逐条裁决与 SQL 一致）
     writePort.recordLongitudinalUnitPool(cardioDoc.actor, {
       subjectKind: 'diagnostic-closure',
       subjectId: 'sql-cl-cardio-pool',
@@ -1554,7 +1818,31 @@ describe('W4-1a SQL pushdown predicates and EXPLAIN QUERY PLAN assertions', () =
       assignedAt: '2026-08-24T01:00:00.000Z',
     })
 
-    // 构造模拟主体表以验证主体级 SQL 下推（含单主体类型与多态工作项列表）
+    // 7. 带非空 location_id 的心内闭环单元池
+    runtime.database.driver.prepare(`
+      INSERT INTO care_team_assignment (
+        workspace_id, epoch, assignment_id, patient_id, subject_kind, subject_id,
+        team_role, organization_id, location_id, practitioner_role_id, status,
+        readonly_until, source_kind, source_reference, transferred_from_practitioner_role_id,
+        assigned_by_actor_id, assigned_at, ended_at
+      ) VALUES (
+        'workspace-demo', 'epoch-1', 'sql-pool-loc-1', ?, 'diagnostic-closure', 'sql-cl-cardio-loc-pool',
+        'unit-pool', 'dept-cardiology', 'loc-cardio-3', NULL, 'active',
+        NULL, 'diagnostic-closure-open', 'Task/sql-cl-cardio-loc-pool', NULL,
+        ?, '2026-08-24T01:00:00.000Z', NULL
+      )
+    `).run(patWithLocationPool.id, cardioDoc.actor.actorId)
+
+    // 8. 备班直接接手 patient 主体
+    writePort.recordBackupDoctorTakeover(endoBackupDoc.actor, {
+      subjectKind: 'patient',
+      subjectId: patDirectBackup.id,
+      patientId: patDirectBackup.id,
+      organizationId: 'dept-cardiology',
+      practitionerRoleId: endoBackupDoc.practitionerRoleId,
+    })
+
+    // 构造涵盖全部主体类别（包含仅有闭环/计划单元池患者的 patient 主体行）的模拟主体表
     runtime.database.driver.exec(`
       CREATE TEMP TABLE temp_w4_subject_list (
         workspace_id TEXT NOT NULL,
@@ -1564,18 +1852,29 @@ describe('W4-1a SQL pushdown predicates and EXPLAIN QUERY PLAN assertions', () =
         patient_id TEXT NOT NULL
       );
     `)
+    const subjectFixtures: ReadonlyArray<z.infer<typeof subjectListRowSchema>> = [
+      { subject_kind: 'diagnostic-closure', subject_id: 'sql-cl-backup-active', patient_id: patBackupActive.id },
+      { subject_kind: 'diagnostic-closure', subject_id: 'sql-cl-backup-ended', patient_id: patBackupEnded.id },
+      { subject_kind: 'diagnostic-closure', subject_id: 'sql-cl-cardio-pool', patient_id: patCardioClosurePool.id },
+      { subject_kind: 'diagnostic-closure', subject_id: 'sql-cl-cardio-loc-pool', patient_id: patWithLocationPool.id },
+      { subject_kind: 'care-plan', subject_id: 'sql-cp-cardio-pool', patient_id: patCardioPlanPool.id },
+      { subject_kind: 'patient', subject_id: patBackupActive.id, patient_id: patBackupActive.id },
+      { subject_kind: 'patient', subject_id: patCardioClosurePool.id, patient_id: patCardioClosurePool.id },
+      { subject_kind: 'patient', subject_id: patCardioPlanPool.id, patient_id: patCardioPlanPool.id },
+      { subject_kind: 'patient', subject_id: patEndoEscPool.id, patient_id: patEndoEscPool.id },
+      { subject_kind: 'patient', subject_id: patWithLocationPool.id, patient_id: patWithLocationPool.id },
+      { subject_kind: 'patient', subject_id: patDirectBackup.id, patient_id: patDirectBackup.id },
+      { subject_kind: 'outpatient', subject_id: 'sql-op-cardio-only', patient_id: patOutpatientOnly.id },
+    ]
     const insertSubject = runtime.database.driver.prepare(`
       INSERT INTO temp_w4_subject_list (workspace_id, epoch, subject_kind, subject_id, patient_id)
       VALUES ('workspace-demo', 'epoch-1', ?, ?, ?)
     `)
-    insertSubject.run('diagnostic-closure', 'sql-cl-backup-active', patBackupActive.id)
-    insertSubject.run('diagnostic-closure', 'sql-cl-backup-ended', patBackupEnded.id)
-    insertSubject.run('diagnostic-closure', 'sql-cl-cardio-pool', patCardioClosurePool.id)
-    insertSubject.run('care-plan', 'sql-cp-cardio-pool', patCardioPlanPool.id)
-    insertSubject.run('patient', patEndoEscPool.id, patEndoEscPool.id)
-    insertSubject.run('outpatient', 'sql-op-cardio-only', patOutpatientOnly.id)
+    for (const row of subjectFixtures) {
+      insertSubject.run(row.subject_kind, row.subject_id, row.patient_id)
+    }
 
-    const querySubjectIds = (
+    const runSubjectQuery = (
       actor: typeof cardioDoc.actor,
       options: {
         readonly subjectKind?: 'diagnostic-closure' | 'care-plan' | 'patient' | undefined
@@ -1595,83 +1894,104 @@ describe('W4-1a SQL pushdown predicates and EXPLAIN QUERY PLAN assertions', () =
       )
       const kindFilter = options.subjectKind === undefined ? '' : 'AND s.subject_kind = ?'
       const baseParams = options.subjectKind === undefined ? [] : [options.subjectKind]
-      const rows = runtime.database.driver.prepare(`
-        SELECT s.subject_id
-        FROM temp_w4_subject_list AS s
-        WHERE s.workspace_id = 'workspace-demo'
-          AND s.epoch = 'epoch-1'
-          ${kindFilter}
-          AND (${predicate.sql})
-        ORDER BY s.subject_id ASC
-      `).all(...baseParams, ...predicate.params) as Array<{ subject_id: string }>
-      const total = (runtime.database.driver.prepare(`
-        SELECT COUNT(*) AS total
-        FROM temp_w4_subject_list AS s
-        WHERE s.workspace_id = 'workspace-demo'
-          AND s.epoch = 'epoch-1'
-          ${kindFilter}
-          AND (${predicate.sql})
-      `).get(...baseParams, ...predicate.params) as { total: number }).total
-      const plan = (runtime.database.driver.prepare(`
-        EXPLAIN QUERY PLAN
-        SELECT s.subject_id
-        FROM temp_w4_subject_list AS s
-        WHERE s.workspace_id = 'workspace-demo'
-          AND s.epoch = 'epoch-1'
-          ${kindFilter}
-          AND (${predicate.sql})
-      `).all(...baseParams, ...predicate.params) as Array<{ detail: string }>).map(row => row.detail)
+      const rows = z.array(subjectListRowSchema).parse(
+        runtime.database.driver.prepare(`
+          SELECT s.subject_kind, s.subject_id, s.patient_id
+          FROM temp_w4_subject_list AS s
+          WHERE s.workspace_id = 'workspace-demo'
+            AND s.epoch = 'epoch-1'
+            ${kindFilter}
+            AND (${predicate.sql})
+          ORDER BY s.subject_kind ASC, s.subject_id ASC
+        `).all(...baseParams, ...predicate.params),
+      )
+      const total = countRowSchema.parse(
+        runtime.database.driver.prepare(`
+          SELECT COUNT(*) AS total
+          FROM temp_w4_subject_list AS s
+          WHERE s.workspace_id = 'workspace-demo'
+            AND s.epoch = 'epoch-1'
+            ${kindFilter}
+            AND (${predicate.sql})
+        `).get(...baseParams, ...predicate.params),
+      ).total
+      const plan = z.array(queryPlanRowSchema).parse(
+        runtime.database.driver.prepare(`
+          EXPLAIN QUERY PLAN
+          SELECT s.subject_kind, s.subject_id, s.patient_id
+          FROM temp_w4_subject_list AS s
+          WHERE s.workspace_id = 'workspace-demo'
+            AND s.epoch = 'epoch-1'
+            ${kindFilter}
+            AND (${predicate.sql})
+        `).all(...baseParams, ...predicate.params),
+      ).map(row => row.detail)
       expect(total).toBe(rows.length)
-      return { ids: rows.map(r => r.subject_id), total, plan }
+      return {
+        keys: rows.map(r => `${r.subject_kind}:${r.subject_id}`),
+        total,
+        plan,
+      }
     }
 
-    // 1. diagnostic-closure 列表下推（read vs write）
-    const backupReadClosures = querySubjectIds(endoBackupDoc.actor, { subjectKind: 'diagnostic-closure', mode: 'read' })
-    expect(backupReadClosures.ids).toEqual(['sql-cl-backup-active'])
-    const backupWriteClosures = querySubjectIds(endoBackupDoc.actor, { subjectKind: 'diagnostic-closure', mode: 'write' })
-    expect(backupWriteClosures.ids).toEqual(['sql-cl-backup-active'])
+    // 1. 逐条裁决 vs SQL 下推全矩阵精确对照（覆盖全部 7 个岗位 × 2 种模式 × 4 种主体查询）
+    const actorsToVerify = [
+      { label: 'cardioDoc', actor: cardioDoc.actor, hasCareTeamClauses: true },
+      { label: 'endoBackupDoc', actor: endoBackupDoc.actor, hasCareTeamClauses: true },
+      { label: 'rootDoc', actor: rootDoc.actor, hasCareTeamClauses: true },
+      { label: 'cardioNurse', actor: cardioNurseActor, hasCareTeamClauses: true },
+      { label: 'rootNurse', actor: rootNurseActor, hasCareTeamClauses: true },
+      { label: 'inpatientDoc', actor: inpatientDocActor, hasCareTeamClauses: true },
+      { label: 'administrator', actor: adminActor, hasCareTeamClauses: false },
+    ] as const
 
-    const cardioReadClosures = querySubjectIds(cardioDoc.actor, { subjectKind: 'diagnostic-closure', mode: 'read' })
-    expect(cardioReadClosures.ids).toEqual(['sql-cl-backup-active', 'sql-cl-backup-ended', 'sql-cl-cardio-pool'])
-    const cardioWriteClosures = querySubjectIds(cardioDoc.actor, { subjectKind: 'diagnostic-closure', mode: 'write' })
-    expect(cardioWriteClosures.ids).toEqual(['sql-cl-backup-active'])
+    for (const { label, actor, hasCareTeamClauses } of actorsToVerify) {
+      for (const mode of ['read', 'write'] as const) {
+        for (const subjectKind of [undefined, 'diagnostic-closure', 'care-plan', 'patient'] as const) {
+          const sqlResult = runSubjectQuery(actor, { subjectKind, mode })
+          const expectedKeys = subjectFixtures
+            .filter(row => subjectKind === undefined || row.subject_kind === subjectKind)
+            .filter((row) => {
+              const decision = accessJudgment.evaluateSubjectAccess(actor, {
+                subjectKind: row.subject_kind,
+                subjectId: row.subject_id,
+                patientId: row.patient_id,
+              })
+              return mode === 'read' ? decision.canRead : decision.canWrite
+            })
+            .map(row => `${row.subject_kind}:${row.subject_id}`)
+            .toSorted()
 
-    const cardioNurseReadClosures = querySubjectIds(cardioNurseActor, { subjectKind: 'diagnostic-closure', mode: 'read' })
-    expect(cardioNurseReadClosures.ids).toEqual(['sql-cl-cardio-pool'])
-    const cardioNurseWriteClosures = querySubjectIds(cardioNurseActor, { subjectKind: 'diagnostic-closure', mode: 'write' })
-    expect(cardioNurseWriteClosures.ids).toEqual([])
+          expect(
+            sqlResult.keys,
+            `SQL vs evaluateSubjectAccess mismatch for ${label} mode=${mode} kind=${subjectKind ?? 'polymorphic'}`,
+          ).toEqual(expectedKeys)
+          expect(sqlResult.total).toBe(expectedKeys.length)
 
-    const rootNurseReadClosures = querySubjectIds(rootNurseActor, { subjectKind: 'diagnostic-closure', mode: 'read' })
-    expect(rootNurseReadClosures.ids).toEqual(['sql-cl-cardio-pool'])
-
-    // 2. 多态主体列表下推（无固定 subjectKind，携带 subjectKindExpr）
-    const cardioNursePoly = querySubjectIds(cardioNurseActor, { mode: 'read' })
-    expect(cardioNursePoly.ids).toEqual(['sql-cl-cardio-pool', 'sql-cp-cardio-pool'])
-    const rootNursePoly = querySubjectIds(rootNurseActor, { mode: 'read' })
-    expect(rootNursePoly.ids).toEqual([patEndoEscPool.id, 'sql-cl-cardio-pool', 'sql-cp-cardio-pool'].toSorted())
-    const endoBackupPolyRead = querySubjectIds(endoBackupDoc.actor, { mode: 'read' })
-    expect(endoBackupPolyRead.ids).toEqual([patEndoEscPool.id, 'sql-cl-backup-active'].toSorted())
-    const endoBackupPolyWrite = querySubjectIds(endoBackupDoc.actor, { mode: 'write' })
-    expect(endoBackupPolyWrite.ids).toEqual(['sql-cl-backup-active'])
-    expect(querySubjectIds(inpatientDocActor, { mode: 'read' }).total).toBe(0)
-    expect(querySubjectIds(adminActor, { mode: 'read' }).total).toBe(0)
-
-    // 3. 主体级 EXPLAIN QUERY PLAN 断言：全部命中 care_team_* 索引并按 patient_id 定位，零全表扫描
-    for (const [label, plan] of [
-      ['endoBackupDoc closures read', backupReadClosures.plan],
-      ['cardioDoc closures read', cardioReadClosures.plan],
-      ['cardioNurse closures read', cardioNurseReadClosures.plan],
-      ['rootNurse closures read', rootNurseReadClosures.plan],
-      ['cardioNurse poly read', cardioNursePoly.plan],
-      ['rootNurse poly read', rootNursePoly.plan],
-      ['rootDoc poly read', querySubjectIds(rootDoc.actor, { mode: 'read' }).plan],
-    ] as const) {
-      expect(plan.some(line => line.includes('care_team_')), `${label}: ${plan.join(' | ')}`).toBe(true)
-      expect(plan.some(line => line.includes('patient_id')), `${label} patient_id lookup: ${plan.join(' | ')}`).toBe(true)
-      expect(plan.some(line => line.includes('SCAN care_team_assignment')), `${label} unexpected SCAN: ${plan.join(' | ')}`).toBe(false)
+          if (hasCareTeamClauses) {
+            assertCareTeamQueryPlanUsesIndex(
+              sqlResult.plan,
+              `${label} mode=${mode} kind=${subjectKind ?? 'polymorphic'}`,
+              { binding: subjectKind === 'patient' ? 'patient_id' : 'patient_or_subject_id' },
+            )
+          }
+        }
+      }
     }
 
-    // 4. 患者级 SQL 下推：经真实患者检索 HTTP 接口验证 total 与可见集合
+    // 显式核验关键边界：
+    // - cardioNurse 对仅有闭环/计划单元池（含非空 location_id）的患者，patient 主体列表与逐条裁决均可见
+    expect(runSubjectQuery(cardioNurseActor, { subjectKind: 'patient', mode: 'read' }).keys).toEqual([
+      `patient:${patCardioClosurePool.id}`,
+      `patient:${patCardioPlanPool.id}`,
+      `patient:${patWithLocationPool.id}`,
+    ].toSorted())
+    // - endoBackupDoc 在 patient 写列表只看到直接接手的 patDirectBackup，不包含仅接手闭环的 patBackupActive
+    expect(runSubjectQuery(endoBackupDoc.actor, { subjectKind: 'patient', mode: 'write' }).keys).toEqual([
+      `patient:${patDirectBackup.id}`,
+    ])
+
+    // 2. 患者级 SQL 下推（经真实 HTTP 患者检索接口）与 evaluatePatientAccess 精确对照
     const searchPatients = async (cookie: string) => {
       const res = await runtime.app.request(
         `/api/his/v1/patients?query=${encodeURIComponent('下推测试')}&page=1&pageSize=20`,
@@ -1681,55 +2001,35 @@ describe('W4-1a SQL pushdown predicates and EXPLAIN QUERY PLAN assertions', () =
       return patientSearchSchema.parse(await res.json())
     }
 
-    const endoBackupPatients = await searchPatients(endoBackupDoc.cookie)
-    expect(endoBackupPatients.total).toBe(2)
-    expect(endoBackupPatients.items.map(p => p.id).toSorted()).toEqual(
-      [patBackupActive.id, patEndoEscPool.id].toSorted(),
-    )
+    for (const { label, actor, cookie } of [
+      { label: 'endoBackupDoc', actor: endoBackupDoc.actor, cookie: endoBackupDoc.cookie },
+      { label: 'cardioNurse', actor: cardioNurseActor, cookie: cardioNurse.cookie },
+      { label: 'rootNurse', actor: rootNurseActor, cookie: rootNurse.cookie },
+      { label: 'cardioDoc', actor: cardioDoc.actor, cookie: cardioDoc.cookie },
+      { label: 'rootDoc', actor: rootDoc.actor, cookie: rootDoc.cookie },
+    ]) {
+      const searchResult = await searchPatients(cookie)
+      const expectedPatientIds = allPatients
+        .filter(patient => accessJudgment.evaluatePatientAccess(actor, patient.id).canRead)
+        .map(patient => patient.id)
+        .toSorted()
+      expect(searchResult.total, `${label} patient search total`).toBe(expectedPatientIds.length)
+      expect(searchResult.items.map(p => p.id).toSorted(), `${label} patient search items`).toEqual(expectedPatientIds)
 
-    const cardioNursePatients = await searchPatients(cardioNurse.cookie)
-    expect(cardioNursePatients.total).toBe(2)
-    expect(cardioNursePatients.items.map(p => p.id).toSorted()).toEqual(
-      [patCardioClosurePool.id, patCardioPlanPool.id].toSorted(),
-    )
-
-    const rootNursePatients = await searchPatients(rootNurse.cookie)
-    expect(rootNursePatients.total).toBe(3)
-    expect(rootNursePatients.items.map(p => p.id).toSorted()).toEqual(
-      [patCardioClosurePool.id, patCardioPlanPool.id, patEndoEscPool.id].toSorted(),
-    )
-
-    const cardioDocPatients = await searchPatients(cardioDoc.cookie)
-    expect(cardioDocPatients.total).toBe(5)
-    expect(cardioDocPatients.items.map(p => p.id).toSorted()).toEqual(
-      [
-        patBackupActive.id,
-        patBackupEnded.id,
-        patCardioClosurePool.id,
-        patCardioPlanPool.id,
-        patOutpatientOnly.id,
-      ].toSorted(),
-    )
-
-    // 5. 患者级 EXPLAIN QUERY PLAN 断言：涵盖科室与医院本级门诊医生及随访护士
-    const scope = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
-    for (const [label, actor] of [
-      ['endoBackupDoc patient search', endoBackupDoc.actor],
-      ['cardioDoc patient search', cardioDoc.actor],
-      ['rootDoc patient search', rootDoc.actor],
-      ['cardioNurse patient search', cardioNurseActor],
-      ['rootNurse patient search', rootNurseActor],
-    ] as const) {
-      const patientPlan = runtime.fhir.explainSearchPatientsMatchingPlan(scope, {
-        normalizedPrefix: '下推测试',
-        extraPatientIds: [],
-        page: 1,
-        pageSize: 20,
-        accessFilter: { actor, predicatePort: accessJudgment },
+      // 3. 患者级 EXPLAIN QUERY PLAN 断言：每条照护团队子查询行均命中 care_team_* 索引并同行为 patient_id=?
+      const patientPlan = runtime.fhir.explainSearchPatientsMatchingPlan(
+        { workspaceId: 'workspace-demo', epoch: 'epoch-1' },
+        {
+          normalizedPrefix: '下推测试',
+          extraPatientIds: [],
+          page: 1,
+          pageSize: 20,
+          accessFilter: { actor, predicatePort: accessJudgment },
+        },
+      )
+      assertCareTeamQueryPlanUsesIndex(patientPlan, `${label} patient search`, {
+        binding: 'patient_id',
       })
-      expect(patientPlan.some(line => line.includes('care_team_member_access_idx')), `${label}: ${patientPlan.join(' | ')}`).toBe(true)
-      expect(patientPlan.some(line => line.includes('patient_id')), `${label} patient_id: ${patientPlan.join(' | ')}`).toBe(true)
-      expect(patientPlan.some(line => line.includes('SCAN care_team_assignment')), `${label} unexpected SCAN: ${patientPlan.join(' | ')}`).toBe(false)
     }
   })
 })

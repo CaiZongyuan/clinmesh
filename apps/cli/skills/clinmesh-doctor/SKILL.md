@@ -341,12 +341,14 @@ clinmesh command receipt get --operation-id evidence.finding-link.record --idemp
 
 门诊病例的挂号／直入接诊、首诊认领、转交与完诊均在业务事务内同步维护 `care_team_assignment` 照护团队授权投影：挂号或门诊直入接诊写入挂号科室 `unit-pool`（`active`）；开始首诊（认领）结束该病例 `unit-pool` 并写入 `outpatient-attending`（`active`），与 `outpatient_case_responsibility` 同事务一致；完诊将 `outpatient-attending` 转为 `completed`。
 
-- `care-team.list`（`GET /api/his/v1/care-team/assignments`）：`query · read`，身份 `agent` / `human`，允许岗位 `outpatient-doctor`、`inpatient-doctor`、`ward-nurse`、`followup-nurse`，按 `--subject-kind` 与 `--subject-id`（可选 `--status`）查询主体的照护团队记录。
+- `care-team.list`（`GET /api/his/v1/care-team/assignments`）：`query · read`，身份 `agent` / `human`，允许岗位 `outpatient-doctor`、`inpatient-doctor`、`ward-nurse`、`followup-nurse`，按 `--subject-kind`（支持 `outpatient`、`inpatient`、`diagnostic-closure`、`care-plan`、`patient`）与 `--subject-id`（可选 `--status`）查询主体的照护团队记录；响应的 `sourceKind` 覆盖门诊／住院既有来源与纵向闭环及随访计划来源（`diagnostic-closure-open`、`orphan-claim`、`care-plan-activation`、`followup-claim`、`escalation-pool` 及 `escalation-takeover`）。纵向主体按备班医生（`backup-doctor`）个人责任层与科室／医院本级纵向单元池（`outpatient-doctor` 与 `followup-nurse` 只读与可认领）裁决，越权返回 `403 ROLE_NOT_ALLOWED`。
 - `care-team.transfer`（`POST /api/his/v1/care-team/actions/transfer`）：`command · high-risk-write`，**仅允许人类门诊医生直接调用（`identities: ['human']`、`roles: ['outpatient-doctor']`），严禁任何 Agent（含 `sandbox` `evaluation` 授权）或住院医生调用**；CLI 执行必须显式传 `--yes` 与 `--idempotency-key`，并携带当前生效主诊记录的 `expectedAssignmentId` 做并发校验。
 - 目标医生须为同一挂号科室或医院本级机构下生效中的 `outpatient-doctor` 岗位，否则返回 `403 CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE`；记录已变化返回 `409 CARE_TEAM_ASSIGNMENT_CONFLICT`；若存在转交前置阻塞守卫（如待签批变更执行中）将拒绝转交并返回对应冲突码（如 `409 CHANGESET_EXECUTING`）。转交在同一事务内将原主诊置为 `handed-off-readonly`（`readonlyUntil` 为业务时钟 72 小时后的 UTC `Z` 时间戳），为新主诊写入 `active`（`sourceKind = 'manual-transfer'`），并同步更新 `outpatient_case_responsibility`。结果未知时按原幂等键查询回执，禁止换键重发。
 
 ```bash
 clinmesh care-team list --subject-kind outpatient --subject-id <case-id>
+clinmesh care-team list --subject-kind diagnostic-closure --subject-id <closure-id>
+clinmesh care-team list --subject-kind care-plan --subject-id <care-plan-id>
 clinmesh care-team transfer --input @care-team-transfer.json --idempotency-key <key> --yes
 clinmesh command receipt get --operation-id care-team.transfer --idempotency-key <key>
 ```

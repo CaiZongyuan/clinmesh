@@ -347,7 +347,6 @@ export type RecordLongitudinalAttendingInput =
       readonly practitionerRoleId: string
       readonly sourceKind: 'diagnostic-closure-open' | 'orphan-claim'
       readonly sourceReference?: string | null | undefined
-      readonly assignedAt?: string | undefined
     }
   | {
       readonly subjectKind: 'care-plan'
@@ -357,7 +356,6 @@ export type RecordLongitudinalAttendingInput =
       readonly practitionerRoleId: string
       readonly sourceKind: 'care-plan-activation'
       readonly sourceReference?: string | null | undefined
-      readonly assignedAt?: string | undefined
     }
 
 export type RecordFollowupNurseInput =
@@ -369,7 +367,6 @@ export type RecordFollowupNurseInput =
       readonly practitionerRoleId: string
       readonly sourceKind: 'care-plan-activation' | 'followup-claim'
       readonly sourceReference?: string | null | undefined
-      readonly assignedAt?: string | undefined
     }
   | {
       readonly subjectKind: 'diagnostic-closure' | 'patient'
@@ -379,7 +376,6 @@ export type RecordFollowupNurseInput =
       readonly practitionerRoleId: string
       readonly sourceKind: 'followup-claim'
       readonly sourceReference?: string | null | undefined
-      readonly assignedAt?: string | undefined
     }
 
 export type RecordLongitudinalUnitPoolInput =
@@ -390,7 +386,6 @@ export type RecordLongitudinalUnitPoolInput =
       readonly organizationId: string
       readonly sourceKind: 'diagnostic-closure-open' | 'escalation-pool'
       readonly sourceReference?: string | null | undefined
-      readonly assignedAt?: string | undefined
     }
   | {
       readonly subjectKind: 'care-plan'
@@ -399,7 +394,6 @@ export type RecordLongitudinalUnitPoolInput =
       readonly organizationId: string
       readonly sourceKind: 'care-plan-activation' | 'escalation-pool'
       readonly sourceReference?: string | null | undefined
-      readonly assignedAt?: string | undefined
     }
   | {
       readonly subjectKind: 'patient'
@@ -408,7 +402,6 @@ export type RecordLongitudinalUnitPoolInput =
       readonly organizationId: string
       readonly sourceKind: 'escalation-pool'
       readonly sourceReference?: string | null | undefined
-      readonly assignedAt?: string | undefined
     }
 
 export interface RecordBackupDoctorTakeoverInput {
@@ -418,7 +411,6 @@ export interface RecordBackupDoctorTakeoverInput {
   readonly organizationId: string
   readonly practitionerRoleId: string
   readonly sourceReference?: string | null | undefined
-  readonly assignedAt?: string | undefined
 }
 
 export interface RestoreLongitudinalAttendingInput {
@@ -429,7 +421,6 @@ export interface RestoreLongitudinalAttendingInput {
 export interface CloseLongitudinalSubjectInput {
   readonly subjectKind: 'diagnostic-closure' | 'care-plan'
   readonly subjectId: string
-  readonly endedAt?: string | undefined
 }
 
 export interface CloseLongitudinalSubjectResult {

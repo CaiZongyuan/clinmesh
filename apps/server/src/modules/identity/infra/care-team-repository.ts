@@ -364,6 +364,23 @@ export class CareTeamRepository {
     return this.findAssignmentById(scope, assignmentId)
   }
 
+  endAssignmentById(
+    scope: CareTeamScope,
+    input: { readonly assignmentId: string; readonly endedAt: string },
+  ): CareTeamAssignment | undefined {
+    const result = this.#database.driver.prepare(`
+      UPDATE care_team_assignment
+      SET status = 'ended',
+          ended_at = ?
+      WHERE workspace_id = ?
+        AND epoch = ?
+        AND assignment_id = ?
+        AND status = 'active'
+    `).run(input.endedAt, scope.workspaceId, scope.epoch, input.assignmentId)
+    if (result.changes !== 1) return undefined
+    return this.findAssignmentById(scope, input.assignmentId)
+  }
+
   closeActiveLongitudinalAssignments(
     scope: CareTeamScope,
     input: {

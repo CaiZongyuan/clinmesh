@@ -55,15 +55,42 @@ CREATE TABLE care_team_assignment_next (
     REFERENCES workspace_actor (workspace_id, actor_id) ON DELETE RESTRICT
 ) STRICT;
 
+-- 存量兼容转换（仅影响 0148 预留枚举中未落地的旧组合，其余存量行逐列原样保留）：
+-- 1) 挂在门诊/住院主体上的 backup-doctor 旧行收敛到对应患者纵向主体（subject_kind='patient', subject_id=patient_id）；
+-- 2) 非 backup-doctor 却记录 source_kind='escalation-takeover' 的旧行来源归一化为 'external-sync'。
 INSERT INTO care_team_assignment_next (
   workspace_id, epoch, assignment_id, patient_id, subject_kind, subject_id, team_role,
   organization_id, location_id, practitioner_role_id, status, readonly_until, source_kind,
   source_reference, transferred_from_practitioner_role_id, assigned_by_actor_id, assigned_at, ended_at
 )
 SELECT
-  workspace_id, epoch, assignment_id, patient_id, subject_kind, subject_id, team_role,
-  organization_id, location_id, practitioner_role_id, status, readonly_until, source_kind,
-  source_reference, transferred_from_practitioner_role_id, assigned_by_actor_id, assigned_at, ended_at
+  workspace_id,
+  epoch,
+  assignment_id,
+  patient_id,
+  CASE
+    WHEN team_role = 'backup-doctor' AND subject_kind IN ('outpatient', 'inpatient') THEN 'patient'
+    ELSE subject_kind
+  END,
+  CASE
+    WHEN team_role = 'backup-doctor' AND subject_kind IN ('outpatient', 'inpatient') THEN patient_id
+    ELSE subject_id
+  END,
+  team_role,
+  organization_id,
+  location_id,
+  practitioner_role_id,
+  status,
+  readonly_until,
+  CASE
+    WHEN source_kind = 'escalation-takeover' AND team_role != 'backup-doctor' THEN 'external-sync'
+    ELSE source_kind
+  END,
+  source_reference,
+  transferred_from_practitioner_role_id,
+  assigned_by_actor_id,
+  assigned_at,
+  ended_at
 FROM care_team_assignment;
 
 DROP TABLE care_team_assignment;
