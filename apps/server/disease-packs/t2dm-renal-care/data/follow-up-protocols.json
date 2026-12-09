@@ -5,6 +5,13 @@
         {
           "conceptCode": "heart-failure-decompensation-symptom",
           "id": "t2dm-fu-heart-failure-symptom",
+          "inputSource": {
+            "collectionItemIds": [
+              "t7-fluid-overload-check",
+              "t30-fluid-overload-check"
+            ],
+            "kind": "collection-items"
+          },
           "operator": "present",
           "rationaleZh": "出现急性或失代偿性心衰症状时增加乳酸酸中毒与容量风险，须立即红旗预警",
           "severity": "urgent-red-flag"
@@ -12,8 +19,12 @@
         {
           "conceptCode": "ckd-epi-2021-egfr",
           "id": "t2dm-fu-egfr-below-30",
+          "inputSource": {
+            "derivedInputId": "derived-egfr-from-creatinine",
+            "kind": "derived-input"
+          },
           "operator": "lt",
-          "rationaleZh": "eGFR 低于 30 mL/min/1.73m2 进入 CKD 4–5 期，触发二甲双胍禁用红旗复核",
+          "rationaleZh": "由随访血肌酐派生的 eGFR 低于 30 mL/min/1.73m2 进入 CKD 4–5 期，触发二甲双胍禁用红旗复核",
           "severity": "urgent-red-flag",
           "thresholdValue": 30,
           "unit": "mL/min/1.73m2"
@@ -21,6 +32,14 @@
         {
           "conceptCode": "t2dm-hypoglycemia-history",
           "id": "t2dm-fu-hypoglycemia-symptom",
+          "inputSource": {
+            "collectionItemIds": [
+              "t7-hypoglycemia-check",
+              "t14-hypoglycemia-check",
+              "t30-hypoglycemia-check"
+            ],
+            "kind": "collection-items"
+          },
           "operator": "present",
           "rationaleZh": "调药后出现低血糖不适须当日人工随访评估并核对降糖剂量",
           "severity": "same-day-manual"
@@ -28,8 +47,12 @@
         {
           "conceptCode": "ckd-epi-2021-egfr",
           "id": "t2dm-fu-egfr-below-45",
+          "inputSource": {
+            "derivedInputId": "derived-egfr-from-creatinine",
+            "kind": "derived-input"
+          },
           "operator": "lt",
-          "rationaleZh": "eGFR 低于 45 mL/min/1.73m2 进入 CKD 3b 期，须当日人工核对二甲双胍减量策略",
+          "rationaleZh": "由随访血肌酐派生的 eGFR 低于 45 mL/min/1.73m2 进入 CKD 3b 期，须当日人工核对二甲双胍减量策略",
           "severity": "same-day-manual",
           "thresholdValue": 45,
           "unit": "mL/min/1.73m2"
@@ -37,6 +60,14 @@
         {
           "conceptCode": "antidiabetic",
           "id": "t2dm-fu-medication-non-adherent",
+          "inputSource": {
+            "collectionItemIds": [
+              "t7-antidiabetic-adherence",
+              "t14-antidiabetic-adherence",
+              "t30-antidiabetic-adherence"
+            ],
+            "kind": "collection-items"
+          },
           "operator": "non-adherent",
           "rationaleZh": "降糖药物漏服纳入常规随访核查与耐受性沟通",
           "severity": "routine"
@@ -90,7 +121,7 @@
               "conceptCode": "2160-0",
               "id": "t14-serum-creatinine",
               "kind": "measurement",
-              "labelZh": "复查血清肌酐（评估 eGFR 分期变化）",
+              "labelZh": "复查血清肌酐（用于 CKD-EPI 2021 派生 eGFR）",
               "required": true,
               "unit": "umol/L"
             },
@@ -144,7 +175,7 @@
               "conceptCode": "2160-0",
               "id": "t30-serum-creatinine",
               "kind": "measurement",
-              "labelZh": "复查血清肌酐",
+              "labelZh": "复查血清肌酐（用于 CKD-EPI 2021 派生 eGFR）",
               "required": true,
               "unit": "umol/L"
             },
@@ -161,6 +192,19 @@
           "offsetDays": 30,
           "windowAfterDays": 7,
           "windowBeforeDays": 3
+        }
+      ],
+      "derivedInputs": [
+        {
+          "id": "derived-egfr-from-creatinine",
+          "labelZh": "由随访采集的血清肌酐（2160-0）结合患者年龄与性别经 CKD-EPI 2021 算子派生 eGFR",
+          "operatorId": "ckd-epi-2021",
+          "operatorVersion": 1,
+          "outputConceptCode": "ckd-epi-2021-egfr",
+          "sourceCollectionConceptCodes": [
+            "2160-0"
+          ],
+          "unit": "mL/min/1.73m2"
         }
       ],
       "educationNodes": [

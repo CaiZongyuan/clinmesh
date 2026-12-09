@@ -57,6 +57,7 @@ import {
   createClinicalEvidenceModule,
   createUnconnectedExternalEvidenceSourceProvider,
   type ClinicalEvidencePort,
+  type DiseasePackDeclarationReadPort,
 } from '../src/modules/clinical-evidence/index.ts'
 import { CANONICAL_MODULE_CATALOG } from '../src/modules/data-governance/domain/schemas.ts'
 import {
@@ -410,6 +411,11 @@ describe('M3.5 Outpatient module', () => {
       clinicalEvidence: createProxyStub<ClinicalEvidencePort>('ClinicalEvidencePort', {
         externalEvidenceSource: createUnconnectedExternalEvidenceSourceProvider(),
         diseasePacks: { registry: { listEffective: () => [] } } as unknown as ClinicalEvidencePort['diseasePacks'],
+        packDeclarations: createProxyStub<DiseasePackDeclarationReadPort>('DiseasePackDeclarationReadPort', {
+          findTriggerCandidates: () => [],
+          getDeclaration: () => undefined,
+          listEnabledDeclarations: () => [],
+        }),
         attachOutpatientSubjectResolver: () => undefined,
         attachInpatientSubjectResolver: () => undefined,
         attachExternalVisibleHistoryReader: () => undefined,

@@ -1,6 +1,8 @@
 import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
 import {
+  ASCII_TERM_ONLY_RE,
   diseasePackDeclarationSchema,
+  matchesAsciiWordBoundaryTerm,
   type DiseasePackDeclaration,
   type EffectiveDiseasePack,
 } from '@clinmesh/contracts/disease-pack'
@@ -12,12 +14,6 @@ import type {
   DiseasePackDeclarationScope,
   DiseasePackTriggerCandidate,
 } from '../ports.ts'
-
-const ASCII_ONLY_RE = /^[A-Za-z0-9][A-Za-z0-9\s/_.-]*$/
-
-function escapeRegexLiteral(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
 
 function deepFreeze<T>(value: T): T {
   if (value === null || typeof value !== 'object') {
@@ -47,24 +43,12 @@ function buildFrozenDeclaration(effective: EffectiveDiseasePack): DiseasePackDec
 function textMatchesTerm(rawText: string, compactText: string, term: string): boolean {
   const trimmed = term.trim()
   if (trimmed.length < 2) return false
-  if (ASCII_ONLY_RE.test(trimmed)) {
-    const boundaryRe = new RegExp(`(?<![A-Za-z0-9])${escapeRegexLiteral(trimmed)}(?![A-Za-z0-9])`, 'i')
-    return boundaryRe.test(rawText)
+  if (ASCII_TERM_ONLY_RE.test(trimmed)) {
+    return matchesAsciiWordBoundaryTerm(rawText, trimmed)
   }
   const lowerTerm = trimmed.toLowerCase()
   const compactTerm = lowerTerm.replace(/\s+/g, '')
   return rawText.includes(lowerTerm) || compactText.includes(compactTerm)
-}
-
-function collectPackScopedVocabularies(effective: EffectiveDiseasePack): readonly ConceptVocabulary[] {
-  const result: ConceptVocabulary[] = []
-  if (effective.pack.conceptVocabulary !== undefined) {
-    result.push(effective.pack.conceptVocabulary)
-  }
-  if (effective.hospitalOverlay?.conceptVocabulary !== undefined) {
-    result.push(effective.hospitalOverlay.conceptVocabulary)
-  }
-  return result
 }
 
 function expandConceptCodesWithApprovedExactMappings(
@@ -93,42 +77,40 @@ function expandConceptCodesWithApprovedExactMappings(
   return codes
 }
 
-function matchChiefComplaintAgainstPackVocabulary(
+/**
+ * 主诉文本确定性匹配：严格限定在专病包制品自身词表（`pack.conceptVocabulary`）的 `synonyms` 中匹配，
+ * 不匹配医院叠覆词表，也不匹配节点展示名（`displayZh` / `displayEn`）。
+ */
+function matchChiefComplaintAgainstPackSynonyms(
   chiefComplaintText: string,
-  packVocabularies: readonly ConceptVocabulary[],
+  packVocabulary: ConceptVocabulary | undefined,
 ): Set<string> {
   const matchedCodes = new Set<string>()
   const trimmedText = chiefComplaintText.trim()
-  if (trimmedText.length === 0) return matchedCodes
+  if (trimmedText.length === 0 || packVocabulary === undefined) return matchedCodes
 
   const lowerText = trimmedText.toLowerCase()
   const compactText = lowerText.replace(/\s+/g, '')
 
-  for (const vocab of packVocabularies) {
-    const approvedExactSourceCodesByTarget = new Map<string, string[]>()
-    for (const mapping of vocab.mappings) {
-      if (mapping.reviewStatus !== 'approved' || mapping.relation !== 'exact') continue
-      const existing = approvedExactSourceCodesByTarget.get(mapping.targetConceptCode)
-      if (existing === undefined) {
-        approvedExactSourceCodesByTarget.set(mapping.targetConceptCode, [mapping.sourceCode])
-      } else {
-        existing.push(mapping.sourceCode)
-      }
+  const approvedExactSourceCodesByTarget = new Map<string, string[]>()
+  for (const mapping of packVocabulary.mappings) {
+    if (mapping.reviewStatus !== 'approved' || mapping.relation !== 'exact') continue
+    const existing = approvedExactSourceCodesByTarget.get(mapping.targetConceptCode)
+    if (existing === undefined) {
+      approvedExactSourceCodesByTarget.set(mapping.targetConceptCode, [mapping.sourceCode])
+    } else {
+      existing.push(mapping.sourceCode)
     }
+  }
 
-    for (const node of vocab.nodes) {
-      const candidateTerms: string[] = [
-        node.displayZh,
-        ...(node.displayEn === undefined ? [] : [node.displayEn]),
-        ...node.synonyms,
-      ]
-      const hit = candidateTerms.some(term => textMatchesTerm(lowerText, compactText, term))
-      if (!hit) continue
+  for (const node of packVocabulary.nodes) {
+    if (node.synonyms.length === 0) continue
+    const hit = node.synonyms.some(synonym => textMatchesTerm(lowerText, compactText, synonym))
+    if (!hit) continue
 
-      matchedCodes.add(node.code)
-      for (const sourceCode of approvedExactSourceCodesByTarget.get(node.code) ?? []) {
-        matchedCodes.add(sourceCode)
-      }
+    matchedCodes.add(node.code)
+    for (const sourceCode of approvedExactSourceCodesByTarget.get(node.code) ?? []) {
+      matchedCodes.add(sourceCode)
     }
   }
 
@@ -237,8 +219,10 @@ export class DiseasePackDeclarationReadService implements DiseasePackDeclaration
         }
       }
       if (trimmedComplaint.length > 0) {
-        const packVocabs = collectPackScopedVocabularies(effective)
-        for (const matched of matchChiefComplaintAgainstPackVocabulary(trimmedComplaint, packVocabs)) {
+        for (const matched of matchChiefComplaintAgainstPackSynonyms(
+          trimmedComplaint,
+          effective.pack.conceptVocabulary,
+        )) {
           candidateCodes.add(matched)
         }
       }

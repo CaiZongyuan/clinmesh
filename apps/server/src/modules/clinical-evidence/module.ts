@@ -34,9 +34,6 @@ import {
 } from './application/clinical-fact-ledger-service.ts'
 import { ClinicalFindingLinkService } from './application/clinical-finding-link-service.ts'
 import {
-  createDiseasePackDeclarationReadPort,
-} from './application/disease-pack-declaration-read-service.ts'
-import {
   DiseasePackExamService,
   type DiseasePackExamReadPort,
   type EphemeralExamHarnessFactory,
@@ -206,34 +203,21 @@ function registerDiagnosticReportFeedInboundHandler(
   )
 }
 
-const EMPTY_DECLARATION_READ_PORT: DiseasePackDeclarationReadPort = Object.freeze({
-  findTriggerCandidates: () => Object.freeze([]),
-  getDeclaration: () => undefined,
-  listEnabledDeclarations: () => Object.freeze([]),
-})
-
-function resolveDeclarationReadPort(clinicalEvidence: ClinicalEvidencePort): DiseasePackDeclarationReadPort {
-  const candidate = (clinicalEvidence as { packDeclarations?: unknown }).packDeclarations
-  if (typeof candidate === 'object' && candidate !== null) {
-    return candidate as DiseasePackDeclarationReadPort
+function assertDeclarationReadPort(
+  port: DiseasePackDeclarationReadPort,
+): DiseasePackDeclarationReadPort {
+  if (
+    typeof port !== 'object'
+    || port === null
+    || typeof port.getDeclaration !== 'function'
+    || typeof port.listEnabledDeclarations !== 'function'
+    || typeof port.findTriggerCandidates !== 'function'
+  ) {
+    throw new Error(
+      'clinical-evidence module requires a valid packDeclarations (DiseasePackDeclarationReadPort) implementation',
+    )
   }
-  const diseasePacks = (clinicalEvidence as { diseasePacks?: unknown }).diseasePacks
-  if (typeof diseasePacks === 'object' && diseasePacks !== null) {
-    const registry = (diseasePacks as { registry?: unknown }).registry
-    if (
-      typeof registry === 'object'
-      && registry !== null
-      && typeof (registry as { listEffective?: unknown }).listEffective === 'function'
-      && typeof (registry as { getEffective?: unknown }).getEffective === 'function'
-      && typeof (registry as { hasPack?: unknown }).hasPack === 'function'
-      && typeof (registry as { resolvePackVocabulary?: unknown }).resolvePackVocabulary === 'function'
-    ) {
-      return createDiseasePackDeclarationReadPort({
-        registry: registry as ClinicalEvidencePort['diseasePacks']['registry'],
-      })
-    }
-  }
-  return EMPTY_DECLARATION_READ_PORT
+  return port
 }
 
 const CLINICAL_EVIDENCE_MODULE_METADATA = {
@@ -591,7 +575,7 @@ export function createClinicalEvidenceModule(
       })
       context.ports.register(
         DISEASE_PACK_DECLARATION_READ_PORT,
-        resolveDeclarationReadPort(clinicalEvidence),
+        assertDeclarationReadPort(clinicalEvidence.packDeclarations),
         { providerModuleId: 'clinical-evidence' },
       )
 
@@ -698,7 +682,7 @@ export const clinicalEvidenceModule: ModuleDefinition = {
     if (!context.ports.has(DISEASE_PACK_DECLARATION_READ_PORT)) {
       context.ports.register(
         DISEASE_PACK_DECLARATION_READ_PORT,
-        resolveDeclarationReadPort(clinicalEvidence),
+        assertDeclarationReadPort(clinicalEvidence.packDeclarations),
         { providerModuleId: 'clinical-evidence' },
       )
     }

@@ -8,15 +8,26 @@ import {
   type DiseasePackDeclaration,
 } from '@clinmesh/contracts/disease-pack'
 import { DiseasePackValidationError } from '@clinmesh/core/disease-pack'
-import { canonicalStateHash } from '../src/infrastructure/sqlite/database.ts'
+import { canonicalStateHash, type ClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
+import { ModuleHost, type ModuleDefinition } from '../src/kernel/index.ts'
 import {
   DISEASE_PACK_DECLARATION_READ_PORT,
+  DiseasePackRegistry,
+  computeLegacyV1DiseasePackFingerprint,
+  createClinicalEvidenceModule,
+  createDiseasePackDeclarationReadPort,
+  createUnconnectedExternalEvidenceSourceProvider,
   readDiseasePackDirectory,
+  type ClinicalEvidencePort,
   type DiseasePackDeclarationReadPort,
 } from '../src/modules/clinical-evidence/index.ts'
+import { HOSPITAL_CATALOG_PORT, type HospitalCatalogPort } from '../src/modules/hospital-catalog/index.ts'
+import { IDENTITY_PORT, type IdentityPort } from '../src/modules/identity/index.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 const OFFICIAL_PACKS_ROOT = resolve(import.meta.dirname, '../disease-packs')
+const SYNTHETIC_PACK_DIR = resolve(import.meta.dirname, 'fixtures/disease-packs/synthetic-test-syndrome-pack')
+const PRE_W5_1B_SYNTHETIC_PACK_CONTENT_HASH = '7edc5bcf0fd6bc3d0e39103d0464ec13cdc5d8a06d5a618ed0ba53c49df9686b'
 
 async function syncDirectoryChecksums(packDir: string) {
   const dataDir = join(packDir, 'data')
@@ -26,6 +37,41 @@ async function syncDirectoryChecksums(packDir: string) {
     sha256: createHash('sha256').update(await readFile(join(dataDir, name))).digest('hex'),
   })))
   await writeFile(join(packDir, 'checksums.json'), `${JSON.stringify({ files }, null, 2)}\n`, 'utf8')
+}
+
+function readAllSqliteTablesHash(database: ClinMeshDatabase): string {
+  const tables = (database.driver.prepare(`
+    SELECT name FROM sqlite_schema
+    WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+    ORDER BY name
+  `).all() as Array<{ name: string }>).map(row => row.name)
+
+  const snapshot: Record<string, unknown[]> = {}
+  for (const table of tables) {
+    const quoted = `"${table.replaceAll('"', '""')}"`
+    snapshot[table] = database.driver.prepare(`SELECT * FROM ${quoted}`).all()
+  }
+  return createHash('sha256').update(JSON.stringify(snapshot)).digest('hex')
+}
+
+function readSqliteTotalChanges(database: ClinMeshDatabase): number {
+  const row = database.driver.prepare('SELECT total_changes() AS count').get() as { count: number }
+  return row.count
+}
+
+function expectPackSchemaInvalid(fn: () => unknown, expectedSubstrings: readonly string[]): void {
+  let caught: unknown
+  try {
+    fn()
+  } catch (error) {
+    caught = error
+  }
+  expect(caught).toBeInstanceOf(DiseasePackValidationError)
+  const validationError = caught as DiseasePackValidationError
+  expect(validationError.code).toBe('PACK_SCHEMA_INVALID')
+  for (const fragment of expectedSubstrings) {
+    expect(validationError.message).toContain(fragment)
+  }
 }
 
 describe('W5-1b Disease Pack Declarations & Read Port', () => {
@@ -38,10 +84,21 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
   })
 
   async function bootRuntime(extraOptions?: {
+    readonly databasePath?: string
     readonly diseasePackDirs?: readonly string[]
+    readonly registeredClinicianReviewers?: ReadonlyArray<{
+      readonly licenseVerified: true
+      readonly nameZh: string
+      readonly reviewerId: string
+      readonly specialty: string
+    }>
   }) {
-    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-w5-1b-'))
-    cleanups.push(() => rm(directory, { recursive: true, force: true }))
+    let databasePath = extraOptions?.databasePath
+    if (databasePath === undefined) {
+      const directory = await mkdtemp(join(tmpdir(), 'clinmesh-w5-1b-'))
+      cleanups.push(() => rm(directory, { recursive: true, force: true }))
+      databasePath = join(directory, 'clinmesh.sqlite')
+    }
     const origin = 'http://localhost'
     const runtime = await createClinMeshRuntime({
       authBaseUrl: origin,
@@ -52,12 +109,15 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
         },
       },
       cursorSecret: randomUUID() + randomUUID(),
-      databasePath: join(directory, 'clinmesh.sqlite'),
+      databasePath,
       demoPassword: randomUUID(),
       migrationMode: 'apply',
       skipStartupExamVerification: true,
       trustedOrigins: [origin],
       ...(extraOptions?.diseasePackDirs === undefined ? {} : { diseasePackDirs: extraOptions.diseasePackDirs }),
+      ...(extraOptions?.registeredClinicianReviewers === undefined
+        ? {}
+        : { registeredClinicianReviewers: extraOptions.registeredClinicianReviewers }),
     })
     cleanups.push(() => runtime.close())
     return runtime
@@ -87,7 +147,7 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
     return targetDir
   }
 
-  it('exposes DiseasePackDeclarationReadPort via clinical-evidence ModuleHost token, serves official packs, excludes draft packs, enforces immutability, and writes zero DB bytes', async () => {
+  it('exposes DiseasePackDeclarationReadPort via clinical-evidence ModuleHost token, serves official packs, enforces deep immutability, and executes zero SQLite writes', async () => {
     const draftPackDir = await cloneOfficialPackAsDraft('familial-hypercholesterolemia', 'draft-lipid-pack')
     const runtime = await bootRuntime({
       diseasePackDirs: [draftPackDir],
@@ -98,7 +158,9 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
     )
     expect(port).toBe(runtime.clinicalEvidence.packDeclarations)
 
-    const hashBefore = canonicalStateHash(runtime.database)
+    const canonicalHashBefore = canonicalStateHash(runtime.database)
+    const allTablesHashBefore = readAllSqliteTablesHash(runtime.database)
+    const totalChangesBefore = readSqliteTotalChanges(runtime.database)
     const context = { epoch: 'epoch-1', workspaceId: 'workspace-default' }
 
     // 1. listEnabledDeclarations returns only active packs (excludes draft-lipid-pack)
@@ -124,7 +186,6 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
     expect(port.getDeclaration('coronary-cad', '0.0.0-nonexistent')).toBeUndefined()
     expect(port.getDeclaration('nonexistent-pack', cadVersion)).toBeUndefined()
 
-    // Draft pack is readable by exact (packId, version) via getDeclaration, but excluded from listEnabledDeclarations & findTriggerCandidates
     const draftPack = runtime.diseasePacks.registry.getEffective('draft-lipid-pack')
     const draftDecl = port.getDeclaration('draft-lipid-pack', draftPack.pack.manifest.version)
     expect(draftDecl).toBeDefined()
@@ -134,26 +195,38 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
     const t2dmDecl = hospitalEnabled.find(item => item.manifest.id === 't2dm-renal-care')!
     const fhDecl = hospitalEnabled.find(item => item.manifest.id === 'familial-hypercholesterolemia')!
 
-    // CAD & T2DM each have a follow-up protocol covering T+7, T+14, T+30
-    expect(cadDecl!.followUpProtocols.length).toBeGreaterThanOrEqual(1)
-    expect(cadDecl!.followUpProtocols[0]!.candidateTimepoints.map(tp => tp.offsetDays)).toEqual(
-      expect.arrayContaining([7, 14, 30]),
-    )
-    expect(t2dmDecl.followUpProtocols.length).toBeGreaterThanOrEqual(1)
-    expect(t2dmDecl.followUpProtocols[0]!.candidateTimepoints.map(tp => tp.offsetDays)).toEqual(
-      expect.arrayContaining([7, 14, 30]),
-    )
+    // CAD T+7 / T+14 / T+30 with split minor bleeding, discontinuation intent, and major red flags
+    const cadProtocol = cadDecl!.followUpProtocols[0]!
+    expect(cadProtocol.candidateTimepoints.map(tp => tp.offsetDays)).toEqual(expect.arrayContaining([7, 14, 30]))
+    expect(cadProtocol.abnormalityRules.find(r => r.id === 'cad-fu-major-bleeding')?.severity).toBe('urgent-red-flag')
+    expect(cadProtocol.abnormalityRules.find(r => r.id === 'cad-fu-minor-bleeding')?.severity).toBe('same-day-manual')
+    const discontRule = cadProtocol.abnormalityRules.find(r => r.id === 'cad-fu-antiplatelet-discontinuation-inquiry')
+    expect(discontRule?.operator).toBe('discontinuation-inquiry')
+    expect(discontRule?.severity).toBe('same-day-manual')
 
-    // Pre-visit questions, summary blocks, safety declarations (numeric targets only in phase 1)
-    expect(cadDecl!.preVisitQuestions.length).toBeGreaterThan(0)
-    expect(cadDecl!.summaryBlocks.length).toBeGreaterThan(0)
+    // T2DM T+7 / T+14 / T+30 with explicit derivedInput for eGFR and only anchor-backed numeric target (eGFR >= 30)
+    const t2dmProtocol = t2dmDecl.followUpProtocols[0]!
+    expect(t2dmProtocol.candidateTimepoints.map(tp => tp.offsetDays)).toEqual(expect.arrayContaining([7, 14, 30]))
+    expect(t2dmProtocol.derivedInputs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 'derived-egfr-from-creatinine',
+          operatorId: 'ckd-epi-2021',
+          outputConceptCode: 'ckd-epi-2021-egfr',
+          sourceCollectionConceptCodes: ['2160-0'],
+        }),
+      ]),
+    )
+    expect(t2dmDecl.safetyDeclarations).toHaveLength(1)
+    expect(t2dmDecl.safetyDeclarations[0]).toMatchObject({
+      id: 't2dm-target-metformin-egfr-floor',
+      kind: 'numeric-target',
+      targetValue: 30,
+    })
+
+    // CAD safety declarations carry numeric targets only in phase 1
     expect(cadDecl!.safetyDeclarations.length).toBeGreaterThan(0)
     expect(cadDecl!.safetyDeclarations.every(item => item.kind === 'numeric-target')).toBe(true)
-
-    expect(t2dmDecl.preVisitQuestions.length).toBeGreaterThan(0)
-    expect(t2dmDecl.summaryBlocks.length).toBeGreaterThan(0)
-    expect(t2dmDecl.safetyDeclarations.length).toBeGreaterThan(0)
-    expect(t2dmDecl.safetyDeclarations.every(item => item.kind === 'numeric-target')).toBe(true)
 
     // FH recognition pack has applicability & pre-visit questions, no fabricated relations or exclusive slots
     expect(fhDecl.preVisitQuestions.length).toBeGreaterThan(0)
@@ -185,7 +258,6 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
     })
     expect(byT2dmText.some(item => item.packId === 't2dm-renal-care')).toBe(true)
 
-    // Draft pack must NOT appear in findTriggerCandidates even when its code matches
     const byFhCode = port.findTriggerCandidates({
       conceptCodes: ['E78.01'],
       context,
@@ -193,55 +265,289 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
     })
     expect(byFhCode.map(item => item.packId)).toEqual(['familial-hypercholesterolemia'])
 
-    const byUnrelatedComplaint = port.findTriggerCandidates({
+    expect(port.findTriggerCandidates({
       chiefComplaintText: '左踝关节扭伤肿痛 1 天',
       context,
       scope: { kind: 'hospital' },
-    })
-    expect(byUnrelatedComplaint).toEqual([])
+    })).toEqual([])
 
-    const byUnrelatedConcept = port.findTriggerCandidates({
+    expect(port.findTriggerCandidates({
       conceptCodes: ['S93.4'],
       context,
       scope: { kind: 'hospital' },
-    })
-    expect(byUnrelatedConcept).toEqual([])
+    })).toEqual([])
 
-    // 5. Immutability: returned snapshots are frozen and mutating attempts never affect subsequent reads
-    const originalTitleZh = cadDecl!.manifest.titleZh
-    const originalQuestionCount = cadDecl!.preVisitQuestions.length
-    expect(Object.isFrozen(cadDecl)).toBe(true)
-    expect(Object.isFrozen(cadDecl!.manifest)).toBe(true)
-    expect(Object.isFrozen(cadDecl!.preVisitQuestions)).toBe(true)
-    expect(Object.isFrozen(cadDecl!.followUpProtocols)).toBe(true)
-    expect(Object.isFrozen(cadDecl!.summaryBlocks)).toBe(true)
-    expect(Object.isFrozen(cadDecl!.safetyDeclarations)).toBe(true)
-
-    const attemptMutation = (snapshot: DiseasePackDeclaration) => {
-      try {
+    // 5. Deep immutability: mutating nested objects & arrays throws TypeError and never affects subsequent reads
+    const assertDeepMutationRejected = (snapshot: DiseasePackDeclaration) => {
+      expect(() => {
         ;(snapshot.manifest as { titleZh: string }).titleZh = 'MUTATED'
-      } catch {
-        // Expected in strict mode when frozen
-      }
-      try {
-        ;(snapshot.preVisitQuestions as unknown[]).push({ id: 'injected' })
-      } catch {
-        // Expected in strict mode when frozen
-      }
+      }).toThrow(TypeError)
+      expect(() => {
+        ;(snapshot.manifest.applicability.departmentCodes as string[]).push('HACK')
+      }).toThrow(TypeError)
+      expect(() => {
+        ;(snapshot.manifest.applicability.autoActivateOn.confirmedDiagnosisCodePrefixes as string[]).push('Z99')
+      }).toThrow(TypeError)
+      expect(() => {
+        ;(snapshot.preVisitQuestions[0]!.quickOptions[0] as { labelZh: string }).labelZh = 'MUTATED'
+      }).toThrow(TypeError)
+      expect(() => {
+        ;(snapshot.followUpProtocols[0]!.candidateTimepoints[0]!.collectionItems[0] as { labelZh: string }).labelZh = 'MUTATED'
+      }).toThrow(TypeError)
+      expect(() => {
+        ;(snapshot.followUpProtocols[0]!.abnormalityRules[0] as { rationaleZh: string }).rationaleZh = 'MUTATED'
+      }).toThrow(TypeError)
+      expect(() => {
+        ;(snapshot.safetyDeclarations[0]!.anchor as { quoteFragment: string }).quoteFragment = 'MUTATED'
+      }).toThrow(TypeError)
+      expect(() => {
+        ;(snapshot.safetyDeclarations[0]!.applicabilityCondition as { kind: string }).kind = 'not'
+      }).toThrow(TypeError)
     }
-    attemptMutation(cadDecl!)
+    assertDeepMutationRejected(cadDecl!)
 
     const reread = port.getDeclaration('coronary-cad', cadVersion)!
-    expect(reread.manifest.titleZh).toBe(originalTitleZh)
-    expect(reread.preVisitQuestions).toHaveLength(originalQuestionCount)
+    expect(reread.manifest.titleZh).toBe(cadDecl!.manifest.titleZh)
+    expect(reread.preVisitQuestions[0]!.quickOptions[0]!.labelZh).toBe(cadDecl!.preVisitQuestions[0]!.quickOptions[0]!.labelZh)
+    expect(reread.followUpProtocols[0]!.candidateTimepoints[0]!.collectionItems[0]!.labelZh).toBe(
+      cadDecl!.followUpProtocols[0]!.candidateTimepoints[0]!.collectionItems[0]!.labelZh,
+    )
 
-    // 6. Zero database writes across all three port methods
-    const hashAfter = canonicalStateHash(runtime.database)
-    expect(hashAfter).toBe(hashBefore)
+    // 6. Zero SQLite writes across ALL tables (including non-authoritative tables and write-then-revert via total_changes())
+    expect(readSqliteTotalChanges(runtime.database)).toBe(totalChangesBefore)
+    expect(readAllSqliteTablesHash(runtime.database)).toBe(allTablesHashBefore)
+    expect(canonicalStateHash(runtime.database)).toBe(canonicalHashBefore)
   })
 
-  it('rejects v2 artifact directories with extra fields, missing unknown options, or disease-name leaks in new declaration sections', async () => {
-    // Extra field in data/summary-blocks.json
+  it('preserves exact pre-W5-1b contentHash for legacy v2 artifacts, restores persisted approvals across restart, and disables v1 fingerprint fallback when new manifest fields are added', async () => {
+    // 1. Existing unmodified v2 fixture preserves exact pre-W5-1b contentHash
+    const unmodifiedArtifact = readDiseasePackDirectory(SYNTHETIC_PACK_DIR)
+    expect(unmodifiedArtifact.contentHash).toBe(PRE_W5_1B_SYNTHETIC_PACK_CONTENT_HASH)
+    expect(unmodifiedArtifact.manifest.applicability).toBeUndefined()
+    expect(unmodifiedArtifact.manifest.relations).toBeUndefined()
+    expect(unmodifiedArtifact.manifest.exclusiveSlots).toBeUndefined()
+    expect(computeLegacyV1DiseasePackFingerprint(unmodifiedArtifact.pack)).not.toBeNull()
+
+    // 2. Modifying ONLY a new manifest field (e.g. applicability.departmentCodes) MUST NOT reuse v1 fingerprint
+    const tmpModified = await mkdtemp(join(tmpdir(), 'clinmesh-w5-1b-v1-compat-'))
+    cleanups.push(() => rm(tmpModified, { recursive: true, force: true }))
+    const modifiedDir = join(tmpModified, 'synthetic-test-syndrome-pack')
+    await cp(SYNTHETIC_PACK_DIR, modifiedDir, { recursive: true })
+    const modManifestPath = join(modifiedDir, 'manifest.json')
+    const modManifest = JSON.parse(await readFile(modManifestPath, 'utf8')) as Record<string, unknown>
+    modManifest.applicability = {
+      autoActivateOn: {
+        completedProcedureCodePrefixes: [],
+        confirmedDiagnosisCodePrefixes: [],
+        hospitalEnrollmentTags: [],
+      },
+      departmentCodes: ['GM'],
+      specialtyClinicCodes: [],
+    }
+    await writeFile(modManifestPath, `${JSON.stringify(modManifest, null, 2)}\n`, 'utf8')
+    const modifiedArtifact = readDiseasePackDirectory(modifiedDir)
+    expect(modifiedArtifact.contentHash).not.toBe(PRE_W5_1B_SYNTHETIC_PACK_CONTENT_HASH)
+    expect(computeLegacyV1DiseasePackFingerprint(modifiedArtifact.pack)).toBeNull()
+
+    // 3. Legacy v2 draft pack with persisted activation row restores to active after runtime restart
+    const tmpDraft = await mkdtemp(join(tmpdir(), 'clinmesh-w5-1b-restore-'))
+    cleanups.push(() => rm(tmpDraft, { recursive: true, force: true }))
+    const draftDir = join(tmpDraft, 'synthetic-test-syndrome-pack')
+    await cp(SYNTHETIC_PACK_DIR, draftDir, { recursive: true })
+    const draftManifestPath = join(draftDir, 'manifest.json')
+    const draftManifest = JSON.parse(await readFile(draftManifestPath, 'utf8')) as Record<string, unknown>
+    draftManifest.status = 'draft'
+    await writeFile(draftManifestPath, `${JSON.stringify(draftManifest, null, 2)}\n`, 'utf8')
+    const draftArtifact = readDiseasePackDirectory(draftDir)
+    const expectedDraftHash = draftArtifact.contentHash
+
+    const dbDir = await mkdtemp(join(tmpdir(), 'clinmesh-w5-1b-restore-db-'))
+    cleanups.push(() => rm(dbDir, { recursive: true, force: true }))
+    const dbPath = join(dbDir, 'clinmesh.sqlite')
+    const reviewers = [{
+      licenseVerified: true as const,
+      nameZh: '合成测试审核人',
+      reviewerId: 'reviewer-syn-cardio-01',
+      specialty: 'cardiology',
+    }]
+
+    const runtime1 = await bootRuntime({
+      databasePath: dbPath,
+      diseasePackDirs: [draftDir],
+      registeredClinicianReviewers: reviewers,
+    })
+    const scopeRow = runtime1.database.driver.prepare(`
+      SELECT workspace_id, epoch FROM scenario_run WHERE status = 'active' ORDER BY started_at DESC LIMIT 1
+    `).get() as { epoch: string; workspace_id: string }
+
+    // Before persisted activation, draft pack is NOT listed as enabled
+    expect(
+      runtime1.clinicalEvidence.packDeclarations
+        .listEnabledDeclarations({ epoch: scopeRow.epoch, workspaceId: scopeRow.workspace_id }, { kind: 'hospital' })
+        .some(item => item.manifest.id === 'synthetic-test-syndrome'),
+    ).toBe(false)
+
+    // Simulate pre-existing persisted activation row stored with the exact legacy v2 contentHash
+    runtime1.database.driver.prepare(`
+      INSERT INTO disease_pack_registry_activation (
+        workspace_id, epoch, pack_id, pack_version, source_fingerprint, pack_dir,
+        activated_by_actor_id, activated_at, note
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      scopeRow.workspace_id,
+      scopeRow.epoch,
+      'synthetic-test-syndrome',
+      '1.0.0',
+      expectedDraftHash,
+      draftDir,
+      'actor-administrator',
+      '2026-12-09T00:00:00Z',
+      'Persisted approval before W5-1b upgrade',
+    )
+    await runtime1.close()
+
+    // Restart runtime on the same database: persisted approval must match exact contentHash and restore to active
+    const runtime2 = await bootRuntime({
+      databasePath: dbPath,
+      diseasePackDirs: [draftDir],
+      registeredClinicianReviewers: reviewers,
+    })
+    const restoredEnabled = runtime2.clinicalEvidence.packDeclarations.listEnabledDeclarations(
+      { epoch: scopeRow.epoch, workspaceId: scopeRow.workspace_id },
+      { kind: 'hospital' },
+    )
+    const restoredPack = restoredEnabled.find(item => item.manifest.id === 'synthetic-test-syndrome')
+    expect(restoredPack).toBeDefined()
+    expect(restoredPack!.contentHash).toBe(expectedDraftHash)
+  })
+
+  it('restricts chiefComplaintText matching strictly to pack-declared vocabulary synonyms (excludes displayZh and hospital overlay vocabulary)', async () => {
+    const tmpDir = await mkdtemp(join(tmpdir(), 'clinmesh-w5-1b-synonyms-'))
+    cleanups.push(() => rm(tmpDir, { recursive: true, force: true }))
+    const packDir = join(tmpDir, 'coronary-cad')
+    await cp(join(OFFICIAL_PACKS_ROOT, 'coronary-cad'), packDir, { recursive: true })
+
+    // Add a node with displayZh='心悸' and EMPTY synonyms=[] matching R07 trigger prefix
+    const vocabPath = join(packDir, 'data/vocabulary.json')
+    const vocabJson = JSON.parse(await readFile(vocabPath, 'utf8')) as {
+      conceptVocabulary: { nodes: Array<Record<string, unknown>> }
+    }
+    vocabJson.conceptVocabulary.nodes.push({
+      code: 'R07.89',
+      displayEn: 'Palpitation Only Display',
+      displayZh: '心悸',
+      domain: 'symptom-or-questionnaire',
+      layer: 'disease-pack',
+      packId: 'coronary-cad',
+      parentCode: null,
+      synonyms: [],
+    })
+    await writeFile(vocabPath, `${JSON.stringify(vocabJson, null, 2)}\n`, 'utf8')
+    await syncDirectoryChecksums(packDir)
+
+    const registry = new DiseasePackRegistry({
+      includeBuiltinDraftPacks: false,
+      overlays: [
+        {
+          conceptVocabulary: {
+            mappings: [],
+            nodes: [
+              {
+                code: 'R07.99',
+                displayZh: '院内自定义症状',
+                domain: 'symptom-or-questionnaire',
+                hospitalId: 'hospital-alpha',
+                layer: 'hospital',
+                parentCode: null,
+                synonyms: ['院内专属主诉词'],
+              },
+            ],
+            version: '1.0.0',
+          },
+          hospitalId: 'hospital-alpha',
+          packId: 'coronary-cad',
+          version: '1.0.0',
+        },
+      ],
+      packDirs: [packDir],
+    })
+    const port = createDiseasePackDeclarationReadPort({ registry })
+    const context = { epoch: 'epoch-1', workspaceId: 'workspace-default' }
+
+    // Node with only displayZh='心悸' and empty synonyms MUST NOT match
+    expect(port.findTriggerCandidates({
+      chiefComplaintText: '患者诉心悸 2 天',
+      context,
+      scope: { kind: 'hospital' },
+    })).toEqual([])
+
+    // Hospital overlay vocabulary synonym MUST NOT match chief complaint
+    expect(port.findTriggerCandidates({
+      chiefComplaintText: '患者主诉院内专属主诉词',
+      context,
+      scope: { kind: 'hospital' },
+    })).toEqual([])
+
+    // Pack's own declared synonym ('胸痛') still matches cleanly
+    const hit = port.findTriggerCandidates({
+      chiefComplaintText: '突发胸痛 1 小时',
+      context,
+      scope: { kind: 'hospital' },
+    })
+    expect(hit.map(item => item.packId)).toEqual(['coronary-cad'])
+  })
+
+  it('fails fast during ModuleHost boot when an injected ClinicalEvidencePort omits packDeclarations', async () => {
+    const incompleteStub = {
+      externalEvidenceSource: createUnconnectedExternalEvidenceSourceProvider(),
+      diseasePacks: { registry: { listEffective: () => [] } },
+      attachOutpatientSubjectResolver: () => undefined,
+      attachInpatientSubjectResolver: () => undefined,
+      attachExternalVisibleHistoryReader: () => undefined,
+      attachExamScorer: () => undefined,
+    } as unknown as ClinicalEvidencePort
+
+    const identityStubModule: ModuleDefinition = {
+      id: 'identity',
+      layer: 1,
+      tier: 'core',
+      worlds: ['sandbox', 'live'],
+      requires: [],
+      ownedTables: [],
+      providesPorts: [IDENTITY_PORT],
+      consumesPorts: [],
+      register(context) {
+        context.ports.register(IDENTITY_PORT, {} as IdentityPort, { providerModuleId: 'identity' })
+      },
+    }
+    const hospitalCatalogStubModule: ModuleDefinition = {
+      id: 'hospital-catalog',
+      layer: 1,
+      tier: 'core',
+      worlds: ['sandbox', 'live'],
+      requires: ['identity'],
+      ownedTables: [],
+      providesPorts: [HOSPITAL_CATALOG_PORT],
+      consumesPorts: [IDENTITY_PORT],
+      register(context) {
+        context.ports.register(HOSPITAL_CATALOG_PORT, {} as HospitalCatalogPort, {
+          providerModuleId: 'hospital-catalog',
+        })
+      },
+    }
+
+    await expect(ModuleHost.boot({
+      enabledModules: ['identity', 'hospital-catalog', 'clinical-evidence'],
+      modules: [
+        identityStubModule,
+        hospitalCatalogStubModule,
+        createClinicalEvidenceModule({ clinicalEvidence: incompleteStub }),
+      ],
+    })).rejects.toThrow(/packDeclarations/)
+  })
+
+  it('rejects v2 artifact directories with specific PACK_SCHEMA_INVALID reasons for extra fields, missing unknown options, and canonical/alias disease-name leaks', async () => {
+    // 1. Extra field in data/summary-blocks.json
     const tmpExtra = await mkdtemp(join(tmpdir(), 'clinmesh-w5-1b-extra-'))
     cleanups.push(() => rm(tmpExtra, { recursive: true, force: true }))
     const extraDir = join(tmpExtra, 'coronary-cad')
@@ -253,23 +559,46 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
     summaryJson.summaryBlocks[0]!.recommendedActionZh = '建议加用阿司匹林'
     await writeFile(summaryPath, `${JSON.stringify(summaryJson, null, 2)}\n`, 'utf8')
     await syncDirectoryChecksums(extraDir)
-    expect(() => readDiseasePackDirectory(extraDir)).toThrow(DiseasePackValidationError)
+    expectPackSchemaInvalid(
+      () => readDiseasePackDirectory(extraDir),
+      ['data/summary-blocks.json', 'recommendedActionZh'],
+    )
 
-    // Pre-visit question containing pack disease name
-    const tmpLeak = await mkdtemp(join(tmpdir(), 'clinmesh-w5-1b-leak-'))
-    cleanups.push(() => rm(tmpLeak, { recursive: true, force: true }))
-    const leakDir = join(tmpLeak, 'coronary-cad')
-    await cp(join(OFFICIAL_PACKS_ROOT, 'coronary-cad'), leakDir, { recursive: true })
-    const preVisitPath = join(leakDir, 'data/pre-visit-questions.json')
-    const preVisitJson = JSON.parse(await readFile(preVisitPath, 'utf8')) as {
+    // 2. Pre-visit question leaking canonical disease name on coronary-cad ("冠状动脉粥样硬化性心脏病")
+    const tmpCadLeak = await mkdtemp(join(tmpdir(), 'clinmesh-w5-1b-cad-leak-'))
+    cleanups.push(() => rm(tmpCadLeak, { recursive: true, force: true }))
+    const cadLeakDir = join(tmpCadLeak, 'coronary-cad')
+    await cp(join(OFFICIAL_PACKS_ROOT, 'coronary-cad'), cadLeakDir, { recursive: true })
+    const cadPreVisitPath = join(cadLeakDir, 'data/pre-visit-questions.json')
+    const cadPreVisitJson = JSON.parse(await readFile(cadPreVisitPath, 'utf8')) as {
       preVisitQuestions: Array<{ promptZh: string }>
     }
-    preVisitJson.preVisitQuestions[0]!.promptZh = '您以前是否确诊过冠心病？'
-    await writeFile(preVisitPath, `${JSON.stringify(preVisitJson, null, 2)}\n`, 'utf8')
-    await syncDirectoryChecksums(leakDir)
-    expect(() => readDiseasePackDirectory(leakDir)).toThrow(DiseasePackValidationError)
+    cadPreVisitJson.preVisitQuestions[0]!.promptZh = '您患过冠状动脉粥样硬化性心脏病吗？'
+    await writeFile(cadPreVisitPath, `${JSON.stringify(cadPreVisitJson, null, 2)}\n`, 'utf8')
+    await syncDirectoryChecksums(cadLeakDir)
+    expectPackSchemaInvalid(
+      () => readDiseasePackDirectory(cadLeakDir),
+      ['preVisitQuestions.0.promptZh', '冠状动脉粥样硬化性心脏病'],
+    )
 
-    // Pre-visit question missing "没查过" quick option
+    // 3. Pre-visit question leaking patient-common disease alias on t2dm-renal-care ("糖尿病")
+    const tmpT2dmLeak = await mkdtemp(join(tmpdir(), 'clinmesh-w5-1b-t2dm-leak-'))
+    cleanups.push(() => rm(tmpT2dmLeak, { recursive: true, force: true }))
+    const t2dmLeakDir = join(tmpT2dmLeak, 't2dm-renal-care')
+    await cp(join(OFFICIAL_PACKS_ROOT, 't2dm-renal-care'), t2dmLeakDir, { recursive: true })
+    const t2dmPreVisitPath = join(t2dmLeakDir, 'data/pre-visit-questions.json')
+    const t2dmPreVisitJson = JSON.parse(await readFile(t2dmPreVisitPath, 'utf8')) as {
+      preVisitQuestions: Array<{ promptZh: string }>
+    }
+    t2dmPreVisitJson.preVisitQuestions[0]!.promptZh = '您有糖尿病吗？'
+    await writeFile(t2dmPreVisitPath, `${JSON.stringify(t2dmPreVisitJson, null, 2)}\n`, 'utf8')
+    await syncDirectoryChecksums(t2dmLeakDir)
+    expectPackSchemaInvalid(
+      () => readDiseasePackDirectory(t2dmLeakDir),
+      ['preVisitQuestions.0.promptZh', '糖尿病'],
+    )
+
+    // 4. Pre-visit question missing "没查过" quick option
     const tmpMissingOpt = await mkdtemp(join(tmpdir(), 'clinmesh-w5-1b-missing-opt-'))
     cleanups.push(() => rm(tmpMissingOpt, { recursive: true, force: true }))
     const missingOptDir = join(tmpMissingOpt, 'coronary-cad')
@@ -283,6 +612,9 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
     )
     await writeFile(missingOptPath, `${JSON.stringify(missingOptJson, null, 2)}\n`, 'utf8')
     await syncDirectoryChecksums(missingOptDir)
-    expect(() => readDiseasePackDirectory(missingOptDir)).toThrow(DiseasePackValidationError)
+    expectPackSchemaInvalid(
+      () => readDiseasePackDirectory(missingOptDir),
+      ['data/pre-visit-questions.json', 'not-tested'],
+    )
   })
 })

@@ -10,7 +10,7 @@
     },
     {
       "path": "data/follow-up-protocols.json",
-      "sha256": "0ad4bcf7912a707af5d7c06051a6f46b2039f0564580174aef8f577a4c20ec1b"
+      "sha256": "fe5ff1442107921a6c477d415f42844fd1c07f031bb2e545526bab77bc53cef9"
     },
     {
       "path": "data/knowledge.json",
@@ -26,7 +26,7 @@
     },
     {
       "path": "data/safety-declarations.json",
-      "sha256": "60727c1c7b8dc027e5a731f394c8e53cb2ff9468a8ac354c7803505b79cf39fe"
+      "sha256": "36b2f762d643a4e32629519be606b924a64f6f11469a3c93a336998e938c712b"
     },
     {
       "path": "data/stages.json",
@@ -42,7 +42,7 @@
     },
     {
       "path": "data/vocabulary.json",
-      "sha256": "258ef52e20326f1b4de32d40f2c085ac0039dfd23fa3ccd672053c05a5267e13"
+      "sha256": "41ba90b61a46f637a5ed3f4044ebe6fd4ed11f83aade6923971b082945b91766"
     }
   ]
 }

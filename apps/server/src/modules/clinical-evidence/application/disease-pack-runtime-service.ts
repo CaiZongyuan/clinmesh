@@ -125,10 +125,13 @@ function deriveSyntheticChecksumsForPack(pack: DiseasePack): DiseasePackFileChec
 export function computeLegacyV1DiseasePackFingerprint(pack: DiseasePack): string | null {
   if (
     pack.manifest.operators.length > 0
-    || (pack.preVisitQuestions !== undefined && pack.preVisitQuestions.length > 0)
-    || (pack.followUpProtocols !== undefined && pack.followUpProtocols.length > 0)
-    || (pack.summaryBlocks !== undefined && pack.summaryBlocks.length > 0)
-    || (pack.safetyDeclarations !== undefined && pack.safetyDeclarations.length > 0)
+    || pack.manifest.applicability !== undefined
+    || pack.manifest.relations !== undefined
+    || pack.manifest.exclusiveSlots !== undefined
+    || pack.preVisitQuestions !== undefined
+    || pack.followUpProtocols !== undefined
+    || pack.summaryBlocks !== undefined
+    || pack.safetyDeclarations !== undefined
   ) {
     return null
   }

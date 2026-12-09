@@ -30,6 +30,6 @@ Status: proposed
 
 ## Risks
 
-- 下游 W5-1b（新数据段扩展）、W5-2a（QuickJS 算子沙箱）与 W5-3（Ed25519 公钥签名验签与安装持久化）直接依赖本票定型的 v2 布局、签名载体格式与算子结果联合类型；若后续扩展新增数据段文件名，需同步更新 `DISEASE_PACK_DATA_SECTION_FILENAMES` 与对应严格 schema。
+- 下游 W5-1b（清单适用条件/包关系/槽位声明、四类声明新节与跨模块只读端口 `DISEASE_PACK_DECLARATION_READ_PORT`，已落盘并记录于[专病包声明新节与跨模块只读声明端口](../../implemented/architecture/2026-12-09-disease-pack-declarations-and-read-port.md)）、W5-2a（QuickJS 算子沙箱）与 W5-3（Ed25519 公钥签名验签与安装持久化）直接依赖本票定型的 v2 布局、签名载体格式与算子结果联合类型；若后续扩展新增数据段文件名，需同步更新 `DISEASE_PACK_DATA_SECTION_FILENAMES` 与对应严格 schema。
 - 现有接口 `diseasePackSummarySchema` 为兼容前端现有字段仍同步回填 `fingerprint = contentHash`，需在后续前端迁移完成后评估是否移除冗余字段。
 - `apps/server/tests/` 中测试直接调用 `listGuidelineTopicDefinitions` 时现在需显式传入 `DiseasePackRegistry` 实例，后续新增测试需遵循该端口契约。

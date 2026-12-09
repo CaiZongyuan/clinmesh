@@ -15,6 +15,22 @@ const nonEmptyText = z.string().trim().min(1).max(1000)
 const boundedCode = z.string().trim().min(1).max(128)
 const boundedVersion = z.string().trim().min(1).max(64)
 
+// ── Shared ASCII Word-Boundary Term Matching Helpers ─────────────────────────
+
+export const ASCII_TERM_ONLY_RE = /^[A-Za-z0-9][A-Za-z0-9\s/_.-]*$/
+
+export function escapeRegexLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** 以大小写不敏感的 ASCII 词边界检查文本中是否包含独立词项。 */
+export function matchesAsciiWordBoundaryTerm(text: string, term: string): boolean {
+  const trimmed = term.trim()
+  if (trimmed.length === 0) return false
+  const boundaryRe = new RegExp(`(?<![A-Za-z0-9])${escapeRegexLiteral(trimmed)}(?![A-Za-z0-9])`, 'i')
+  return boundaryRe.test(text)
+}
+
 // ── Manifest additions: applicability, relations, exclusiveSlots ─────────────
 
 export const diseasePackAutoActivateOnSchema = z.object({
@@ -90,17 +106,26 @@ export const preVisitQuickOptionSchema = z.object({
       path: ['unknownKind'],
     })
   }
-  if (option.unknownKind === 'cannot-recall' && option.labelZh.includes('没查过')) {
+  const hasCannotRecallLabel = option.labelZh.includes('记不清')
+  const hasNotTestedLabel = option.labelZh.includes('没查过')
+  if (hasCannotRecallLabel && hasNotTestedLabel) {
     ctx.addIssue({
       code: 'custom',
-      message: `Quick option '${option.id}' has conflicting unknownKind 'cannot-recall' and label '${option.labelZh}'`,
+      message: `Quick option '${option.id}' cannot combine both "记不清" and "没查过" into a single option`,
       path: ['labelZh'],
     })
   }
-  if (option.unknownKind === 'not-tested' && option.labelZh.includes('记不清')) {
+  if (option.unknownKind === 'cannot-recall' && !hasCannotRecallLabel) {
     ctx.addIssue({
       code: 'custom',
-      message: `Quick option '${option.id}' has conflicting unknownKind 'not-tested' and label '${option.labelZh}'`,
+      message: `Quick option '${option.id}' with unknownKind 'cannot-recall' must explicitly indicate "记不清" in labelZh`,
+      path: ['labelZh'],
+    })
+  }
+  if (option.unknownKind === 'not-tested' && !hasNotTestedLabel) {
+    ctx.addIssue({
+      code: 'custom',
+      message: `Quick option '${option.id}' with unknownKind 'not-tested' must explicitly indicate "没查过" in labelZh`,
       path: ['labelZh'],
     })
   }
@@ -116,8 +141,8 @@ export const diseasePackPreVisitQuestionSchema = z.object({
   visitKinds: z.array(preVisitVisitKindSchema).min(1).max(2),
 }).strict().superRefine((question, ctx) => {
   const seenOptionIds = new Set<string>()
-  let hasCannotRecall = false
-  let hasNotTested = false
+  let cannotRecallCount = 0
+  let notTestedCount = 0
   for (const option of question.quickOptions) {
     if (seenOptionIds.has(option.id)) {
       ctx.addIssue({
@@ -128,25 +153,24 @@ export const diseasePackPreVisitQuestionSchema = z.object({
     }
     seenOptionIds.add(option.id)
     if (option.mappedPresence === 'unknown') {
-      if (option.unknownKind === 'cannot-recall' || option.labelZh.includes('记不清')) {
-        hasCannotRecall = true
-      }
-      if (option.unknownKind === 'not-tested' || option.labelZh.includes('没查过')) {
-        hasNotTested = true
+      if (option.unknownKind === 'cannot-recall') {
+        cannotRecallCount += 1
+      } else if (option.unknownKind === 'not-tested') {
+        notTestedCount += 1
       }
     }
   }
-  if (!hasCannotRecall) {
+  if (cannotRecallCount !== 1) {
     ctx.addIssue({
       code: 'custom',
-      message: `Pre-visit question '${question.id}' quickOptions must include a "记不清" (cannot-recall) unknown option`,
+      message: `Pre-visit question '${question.id}' quickOptions must include exactly one independent "记不清" (unknownKind='cannot-recall') unknown option (found ${cannotRecallCount})`,
       path: ['quickOptions'],
     })
   }
-  if (!hasNotTested) {
+  if (notTestedCount !== 1) {
     ctx.addIssue({
       code: 'custom',
-      message: `Pre-visit question '${question.id}' quickOptions must include a "没查过" (not-tested) unknown option`,
+      message: `Pre-visit question '${question.id}' quickOptions must include exactly one independent "没查过" (unknownKind='not-tested') unknown option (found ${notTestedCount})`,
       path: ['quickOptions'],
     })
   }
@@ -205,6 +229,17 @@ export const followUpCandidateTimepointSchema = z.object({
 })
 export type FollowUpCandidateTimepoint = z.infer<typeof followUpCandidateTimepointSchema>
 
+export const followUpDerivedInputSchema = z.object({
+  id: diseasePackSlugSchema,
+  labelZh: nonEmptyText,
+  operatorId: diseasePackSlugSchema,
+  operatorVersion: z.number().int().positive(),
+  outputConceptCode: boundedCode,
+  sourceCollectionConceptCodes: z.array(boundedCode).min(1).max(16),
+  unit: z.string().trim().min(1).max(64).optional(),
+}).strict()
+export type FollowUpDerivedInput = z.infer<typeof followUpDerivedInputSchema>
+
 export const followUpEducationNodeSchema = z.object({
   id: diseasePackSlugSchema,
   summaryZh: nonEmptyText,
@@ -230,13 +265,26 @@ export const followUpAbnormalityOperatorSchema = z.enum([
   'present',
   'absent',
   'non-adherent',
+  'discontinuation-inquiry',
 ])
 export type FollowUpAbnormalityOperator = z.infer<typeof followUpAbnormalityOperatorSchema>
 
+export const followUpAbnormalityRuleInputSourceSchema = z.discriminatedUnion('kind', [
+  z.object({
+    collectionItemIds: z.array(diseasePackSlugSchema).min(1).max(32),
+    kind: z.literal('collection-items'),
+  }).strict(),
+  z.object({
+    derivedInputId: diseasePackSlugSchema,
+    kind: z.literal('derived-input'),
+  }).strict(),
+])
+export type FollowUpAbnormalityRuleInputSource = z.infer<typeof followUpAbnormalityRuleInputSourceSchema>
+
 export const followUpAbnormalityRuleSchema = z.object({
-  collectionItemId: diseasePackSlugSchema.optional(),
   conceptCode: boundedCode,
   id: diseasePackSlugSchema,
+  inputSource: followUpAbnormalityRuleInputSourceSchema,
   operator: followUpAbnormalityOperatorSchema,
   rationaleZh: nonEmptyText,
   severity: followUpAbnormalitySeveritySchema,
@@ -310,6 +358,7 @@ export const diseasePackFollowUpProtocolSchema = z.object({
   abnormalityRules: z.array(followUpAbnormalityRuleSchema).min(1).max(64),
   applicableStageIds: z.array(diseasePackSlugSchema).min(1).max(16),
   candidateTimepoints: z.array(followUpCandidateTimepointSchema).min(1).max(32),
+  derivedInputs: z.array(followUpDerivedInputSchema).max(32).default([]),
   educationNodes: z.array(followUpEducationNodeSchema).max(32).default([]),
   escalationThresholds: z.array(followUpEscalationThresholdSchema).min(1).max(32),
   exitConditions: z.array(followUpExitConditionSchema).min(1).max(16),
@@ -320,7 +369,8 @@ export const diseasePackFollowUpProtocolSchema = z.object({
   version: boundedVersion,
 }).strict().superRefine((protocol, ctx) => {
   const timepointIds = new Set<string>()
-  const collectionItemIds = new Set<string>()
+  const collectionItemById = new Map<string, FollowUpCollectionItem>()
+  const collectedConceptCodes = new Set<string>()
   for (const tp of protocol.candidateTimepoints) {
     if (timepointIds.has(tp.id)) {
       ctx.addIssue({
@@ -331,7 +381,37 @@ export const diseasePackFollowUpProtocolSchema = z.object({
     }
     timepointIds.add(tp.id)
     for (const item of tp.collectionItems) {
-      collectionItemIds.add(item.id)
+      if (collectionItemById.has(item.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Duplicate collectionItem id '${item.id}' across timepoints in follow-up protocol '${protocol.id}'`,
+          path: ['candidateTimepoints'],
+        })
+      }
+      collectionItemById.set(item.id, item)
+      collectedConceptCodes.add(item.conceptCode)
+    }
+  }
+
+  const derivedInputById = new Map<string, FollowUpDerivedInput>()
+  for (let index = 0; index < protocol.derivedInputs.length; index += 1) {
+    const derived = protocol.derivedInputs[index]!
+    if (derivedInputById.has(derived.id)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Duplicate derivedInput id '${derived.id}' in follow-up protocol '${protocol.id}'`,
+        path: ['derivedInputs', index, 'id'],
+      })
+    }
+    derivedInputById.set(derived.id, derived)
+    for (const sourceCode of derived.sourceCollectionConceptCodes) {
+      if (!collectedConceptCodes.has(sourceCode)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Derived input '${derived.id}' requires source concept '${sourceCode}' which is not collected by any candidateTimepoint`,
+          path: ['derivedInputs', index, 'sourceCollectionConceptCodes'],
+        })
+      }
     }
   }
 
@@ -364,13 +444,62 @@ export const diseasePackFollowUpProtocolSchema = z.object({
     }
   }
 
-  for (const rule of protocol.abnormalityRules) {
-    if (rule.collectionItemId !== undefined && !collectionItemIds.has(rule.collectionItemId)) {
+  const seenRuleIds = new Set<string>()
+  for (let index = 0; index < protocol.abnormalityRules.length; index += 1) {
+    const rule = protocol.abnormalityRules[index]!
+    if (seenRuleIds.has(rule.id)) {
       ctx.addIssue({
         code: 'custom',
-        message: `Abnormality rule '${rule.id}' references unknown collectionItemId '${rule.collectionItemId}' in protocol '${protocol.id}'`,
-        path: ['abnormalityRules'],
+        message: `Duplicate abnormalityRule id '${rule.id}' in follow-up protocol '${protocol.id}'`,
+        path: ['abnormalityRules', index, 'id'],
       })
+    }
+    seenRuleIds.add(rule.id)
+
+    if (rule.inputSource.kind === 'collection-items') {
+      const seenRefIds = new Set<string>()
+      for (const refId of rule.inputSource.collectionItemIds) {
+        if (seenRefIds.has(refId)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `Abnormality rule '${rule.id}' lists duplicate collectionItemId '${refId}'`,
+            path: ['abnormalityRules', index, 'inputSource', 'collectionItemIds'],
+          })
+          continue
+        }
+        seenRefIds.add(refId)
+        const item = collectionItemById.get(refId)
+        if (item === undefined) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `Abnormality rule '${rule.id}' references unknown collectionItemId '${refId}' in protocol '${protocol.id}'`,
+            path: ['abnormalityRules', index, 'inputSource', 'collectionItemIds'],
+          })
+          continue
+        }
+        if (item.conceptCode !== rule.conceptCode) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `Abnormality rule '${rule.id}' conceptCode '${rule.conceptCode}' does not match collectionItem '${refId}' conceptCode '${item.conceptCode}'`,
+            path: ['abnormalityRules', index, 'conceptCode'],
+          })
+        }
+      }
+    } else {
+      const derived = derivedInputById.get(rule.inputSource.derivedInputId)
+      if (derived === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Abnormality rule '${rule.id}' references unknown derivedInputId '${rule.inputSource.derivedInputId}' in protocol '${protocol.id}'`,
+          path: ['abnormalityRules', index, 'inputSource', 'derivedInputId'],
+        })
+      } else if (derived.outputConceptCode !== rule.conceptCode) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Abnormality rule '${rule.id}' conceptCode '${rule.conceptCode}' does not match derivedInput '${derived.id}' outputConceptCode '${derived.outputConceptCode}'`,
+          path: ['abnormalityRules', index, 'conceptCode'],
+        })
+      }
     }
   }
 })
@@ -526,21 +655,15 @@ export const diseasePackSafetyDeclarationsSectionSchema = z.object({
 // ── Cross-Section Validation Helpers ─────────────────────────────────────────
 
 const PACK_TITLE_SUFFIX_RE = /(?:识别专病包|用药专病包|专病包|识别包|路径|管理)$/u
-const ZH_DISEASE_NOUN_RE = /(?:[0-9A-Za-z]+\s*型\s*)?[\u4e00-\u9fff]{1,12}?(?:综合征|血症|结节|肿瘤|梗死|病|症|癌)/gu
+const ZH_DISEASE_TYPE_PREFIX_RE = /^(?:[0-9A-Za-z]+|[一二三四五]|[ⅠⅡⅢⅣ])\s*型\s*/u
+const ZH_DISEASE_NOUN_RE = /(?:(?:[0-9A-Za-z]+|[一二三四五])\s*型\s*)?[\u4e00-\u9fff]{1,12}?(?:综合征|血症|结节|肿瘤|梗死|病|症|癌)/gu
 const ZH_PURE_DISEASE_NOUN_RE = /[\u4e00-\u9fff]{2,12}?(?:综合征|血症|结节|肿瘤|梗死|病|症|癌)/gu
-const ASCII_ONLY_RE = /^[A-Za-z0-9][A-Za-z0-9\s/-]*$/
-
-function escapeRegexLiteral(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
 
 function addNormalizedTerm(target: Set<string>, raw: string): void {
   const trimmed = raw.trim()
   if (trimmed.length < 2) return
-  if (ASCII_ONLY_RE.test(trimmed)) {
-    if (trimmed.length >= 2) {
-      target.add(trimmed)
-    }
+  if (ASCII_TERM_ONLY_RE.test(trimmed)) {
+    target.add(trimmed)
     return
   }
   target.add(trimmed)
@@ -550,10 +673,18 @@ function addNormalizedTerm(target: Set<string>, raw: string): void {
   }
 }
 
+export interface DiagnosisVocabularyTermSource {
+  readonly displayEn?: string | undefined
+  readonly displayZh: string
+  readonly synonyms: readonly string[]
+}
+
 /**
- * 从包标题与识别卡病名确定性提取禁止出现在诊前追问问句与选项中的病名/标题词项。
+ * 从包标题、识别卡病名以及本包自身的诊断类词表节点（展示名与同义词）确定性提取
+ * 禁止出现在诊前追问问句与快捷选项中的病名/标题词项；症状类词表节点不纳入禁用列表。
  */
 export function extractPackForbiddenDiseaseNameTerms(input: {
+  readonly diagnosisVocabularyNodes?: readonly DiagnosisVocabularyTermSource[] | undefined
   readonly recognitionDiseaseNameZh?: string | undefined
   readonly recognitionTitleZh?: string | undefined
   readonly titleEn: string
@@ -589,17 +720,34 @@ export function extractPackForbiddenDiseaseNameTerms(input: {
       }
     }
 
-    for (const nounMatch of strippedSuffix.matchAll(ZH_DISEASE_NOUN_RE)) {
-      const noun = nounMatch[0]?.trim()
-      if (noun !== undefined && noun.length >= 2) {
-        addNormalizedTerm(terms, noun)
+    const withoutTypePrefix = strippedSuffix.replace(ZH_DISEASE_TYPE_PREFIX_RE, '')
+    for (const candidateText of [strippedSuffix, withoutTypePrefix]) {
+      for (const nounMatch of candidateText.matchAll(ZH_DISEASE_NOUN_RE)) {
+        const noun = nounMatch[0]?.trim()
+        if (noun !== undefined && noun.length >= 2) {
+          addNormalizedTerm(terms, noun)
+          const bare = noun.replace(ZH_DISEASE_TYPE_PREFIX_RE, '').trim()
+          if (bare.length >= 2) {
+            addNormalizedTerm(terms, bare)
+          }
+        }
+      }
+      for (const nounMatch of candidateText.matchAll(ZH_PURE_DISEASE_NOUN_RE)) {
+        const noun = nounMatch[0]?.trim()
+        if (noun !== undefined && noun.length >= 2) {
+          addNormalizedTerm(terms, noun)
+        }
       }
     }
-    for (const nounMatch of strippedSuffix.matchAll(ZH_PURE_DISEASE_NOUN_RE)) {
-      const noun = nounMatch[0]?.trim()
-      if (noun !== undefined && noun.length >= 2) {
-        addNormalizedTerm(terms, noun)
-      }
+  }
+
+  for (const node of input.diagnosisVocabularyNodes ?? []) {
+    addNormalizedTerm(terms, node.displayZh)
+    if (node.displayEn !== undefined) {
+      addNormalizedTerm(terms, node.displayEn)
+    }
+    for (const synonym of node.synonyms) {
+      addNormalizedTerm(terms, synonym)
     }
   }
 
@@ -629,9 +777,8 @@ export function findPreVisitDiseaseNameLeak(
   const normalizedText = text.trim()
   const compactText = normalizedText.replace(/\s+/g, '')
   for (const term of forbiddenTerms) {
-    if (ASCII_ONLY_RE.test(term)) {
-      const boundaryRe = new RegExp(`(?<![A-Za-z0-9])${escapeRegexLiteral(term)}(?![A-Za-z0-9])`, 'i')
-      if (boundaryRe.test(normalizedText)) {
+    if (ASCII_TERM_ONLY_RE.test(term)) {
+      if (matchesAsciiWordBoundaryTerm(normalizedText, term)) {
         return term
       }
       continue

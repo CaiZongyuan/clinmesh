@@ -10,7 +10,7 @@
     },
     {
       "path": "data/follow-up-protocols.json",
-      "sha256": "839f4b8c0d8c0351945b93794814967b39e4f4f1db5f88cf95b6fd9106ebef9f"
+      "sha256": "8af3c418cdd2fc08b8e3a4357c909c01a82edb8577dd21442a76625b46614269"
     },
     {
       "path": "data/knowledge.json",
@@ -42,7 +42,7 @@
     },
     {
       "path": "data/vocabulary.json",
-      "sha256": "19e64d12ed5469c84ce270c60c9d97e9e43f1c873da9302df61b648b61967e99"
+      "sha256": "17d6c01c91034dcfc4e211097ebcaf49c68688523f441c1cfb34bc68ada30f22"
     }
   ]
 }

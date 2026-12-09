@@ -50,6 +50,7 @@ import {
   DISEASE_PACK_EXAM_SCORER_PORT,
   DiseasePackRegistry,
   createClinicalEvidenceModule,
+  createDiseasePackDeclarationReadPort,
   createUnconnectedExternalEvidenceSourceProvider,
   type ClinicalEvidencePort,
 } from '../src/modules/clinical-evidence/index.ts'
@@ -220,9 +221,11 @@ describe('M3.1 L2 Clinical Decision Support (modules/cds) vertical module', () =
       repository,
       scores,
     })
+    const registry = new DiseasePackRegistry()
     const clinicalEvidenceStub = {
       externalEvidenceSource: createUnconnectedExternalEvidenceSourceProvider(),
-      diseasePacks: { registry: new DiseasePackRegistry() },
+      diseasePacks: { registry },
+      packDeclarations: createDiseasePackDeclarationReadPort({ registry }),
       attachOutpatientSubjectResolver: () => undefined,
       attachInpatientSubjectResolver: () => undefined,
       attachExternalVisibleHistoryReader: () => undefined,

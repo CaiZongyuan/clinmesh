@@ -46,6 +46,16 @@
         "packId": "t2dm-renal-care",
         "parentCode": null,
         "synonyms": ["血糖升高", "血糖偏高", "口干多饮", "多饮多尿", "血糖控制不佳"]
+      },
+      {
+        "code": "t2dm-target-disease",
+        "displayEn": "Type 2 Diabetes Mellitus",
+        "displayZh": "2 型糖尿病",
+        "domain": "diagnosis",
+        "layer": "disease-pack",
+        "packId": "t2dm-renal-care",
+        "parentCode": "type-2-diabetes",
+        "synonyms": ["2型糖尿病", "二型糖尿病", "糖尿病", "糖尿病肾病", "T2DM"]
       }
     ],
     "version": "1.0.0"
