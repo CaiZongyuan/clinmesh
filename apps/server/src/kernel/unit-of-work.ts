@@ -217,6 +217,7 @@ export class SqliteUnitOfWork implements UnitOfWork {
       this.#savepointSequence += 1
       const savepointName = `clinmesh_uow_sp_${this.#savepointSequence}`
       this.database.driver.exec(`SAVEPOINT ${savepointName}`)
+      let savepointOpen = true
       let tickScopeOpen = false
       if (virtualClock !== undefined && virtualClock.hasActiveTransactionTickScope()) {
         virtualClock.beginTransactionTickScope()
@@ -239,6 +240,7 @@ export class SqliteUnitOfWork implements UnitOfWork {
           }
         }
         this.database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+        savepointOpen = false
         if (commandScopeOpen) {
           commandScopeOpen = false
           this.commands.detachCommittedTransactionScope()
@@ -249,7 +251,8 @@ export class SqliteUnitOfWork implements UnitOfWork {
         }
         return result
       } catch (error) {
-        if (this.database.driver.inTransaction) {
+        if (savepointOpen && this.database.driver.inTransaction) {
+          savepointOpen = false
           this.database.driver.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`)
           this.database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
         }

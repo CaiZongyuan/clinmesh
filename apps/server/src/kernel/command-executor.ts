@@ -41,7 +41,9 @@ export interface ActorContext extends RepositoryContext {
 }
 
 function normalizeOptionalString(value: string | null | undefined): string | undefined {
-  return value === null || value === undefined ? undefined : value
+  if (value === null || value === undefined) return undefined
+  const trimmed = value.trim()
+  return trimmed.length === 0 ? undefined : trimmed
 }
 
 function isThenable(value: unknown): boolean {
@@ -716,6 +718,7 @@ export class CommandExecutor {
       }
       const savepointName = this.#nextSavepointName()
       this.#database.driver.exec(`SAVEPOINT ${savepointName}`)
+      let savepointOpen = true
       let tickScopeOpen = false
       if (virtualClock !== undefined && virtualClock.hasActiveTransactionTickScope()) {
         virtualClock.beginTransactionTickScope()
@@ -735,6 +738,7 @@ export class CommandExecutor {
           }
         }
         this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+        savepointOpen = false
         scopeOpen = false
         this.detachCommittedTransactionScope()
         if (tickScopeOpen) {
@@ -743,7 +747,8 @@ export class CommandExecutor {
         }
         return result
       } catch (error) {
-        if (this.#database.driver.inTransaction) {
+        if (savepointOpen && this.#database.driver.inTransaction) {
+          savepointOpen = false
           this.#database.driver.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`)
           this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
         }
@@ -822,8 +827,10 @@ export class CommandExecutor {
     }
 
     const savepointName = alreadyInTransaction ? this.#nextSavepointName() : undefined
+    let savepointOpen = false
     if (savepointName !== undefined) {
       this.#database.driver.exec(`SAVEPOINT ${savepointName}`)
+      savepointOpen = true
     } else {
       this.#database.driver.exec('BEGIN IMMEDIATE')
     }
@@ -840,6 +847,7 @@ export class CommandExecutor {
         throw new Error(ASYNC_SILENT_PREVIEW_ERROR_MESSAGE)
       }
       if (savepointName !== undefined) {
+        savepointOpen = false
         this.#database.driver.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`)
         this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
       } else {
@@ -853,13 +861,14 @@ export class CommandExecutor {
       const collectedOnCommitCallbacks = this.rollbackTransactionScope()
       return { collectedOnCommitCallbacks, result }
     } catch (error) {
-      if (this.#database.driver.inTransaction) {
-        if (savepointName !== undefined) {
+      if (savepointName !== undefined) {
+        if (savepointOpen && this.#database.driver.inTransaction) {
+          savepointOpen = false
           this.#database.driver.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`)
           this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
-        } else {
-          this.#database.driver.exec('ROLLBACK')
         }
+      } else if (this.#database.driver.inTransaction) {
+        this.#database.driver.exec('ROLLBACK')
       }
       if (tickScopeOpen) {
         tickScopeOpen = false
@@ -1420,11 +1429,13 @@ export class CommandExecutor {
       ? this.#businessClock
       : undefined
     const savepointName = alreadyInTransaction ? this.#nextSavepointName() : undefined
+    let savepointOpen = false
     let tickScopeOpen = false
     let scopeOpen = false
 
     if (savepointName !== undefined) {
       this.#database.driver.exec(`SAVEPOINT ${savepointName}`)
+      savepointOpen = true
     } else {
       this.#database.driver.exec('BEGIN IMMEDIATE')
     }
@@ -1434,6 +1445,20 @@ export class CommandExecutor {
     }
     this.beginTransactionScope({ silent: isSilent })
     scopeOpen = true
+
+    let settledResponse: CommandResponse<Data> | undefined
+    let settledOutcome:
+      | {
+          readonly auditId: string
+          readonly effectCount: number
+          readonly outcome: 'committed' | 'replayed'
+          readonly replay: boolean
+          readonly requestId: string
+          readonly warningCount: number
+        }
+      | undefined
+    let silentCollectedToReport: ReadonlyArray<() => void> | undefined
+    let transactionFinalized = false
 
     try {
       if (!isSilent) {
@@ -1475,6 +1500,8 @@ export class CommandExecutor {
           }).parse(JSON.parse(existing.response_json))
           if (savepointName !== undefined) {
             this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+            savepointOpen = false
+            transactionFinalized = true
             scopeOpen = false
             this.detachCommittedTransactionScope()
             if (tickScopeOpen) {
@@ -1483,6 +1510,7 @@ export class CommandExecutor {
             }
           } else {
             this.#database.driver.exec('COMMIT')
+            transactionFinalized = true
             scopeOpen = false
             const flushPostCommit = this.detachCommittedTransactionScope()
             if (tickScopeOpen) {
@@ -1491,203 +1519,211 @@ export class CommandExecutor {
             }
             flushPostCommit?.()
           }
-          recordOutcome?.({
+          settledResponse = response
+          settledOutcome = {
             outcome: 'replayed',
             replay: true,
             requestId: response.requestId,
             auditId: response.auditId,
             effectCount: response.effects.length,
             warningCount: response.warnings.length,
-          })
-          return response
+          }
         }
       }
 
-      if (invocation.contextRequirement === 'current') {
-        this.#workspaces.assertCurrent(context, context.scenarioRunId)
-      } else if (invocation.contextRequirement === 'known') {
-        this.#workspaces.assertKnown(context, context.scenarioRunId)
-      } else {
-        this.#workspaces.assertActive(context, context.scenarioRunId)
-      }
+      if (settledResponse === undefined) {
+        if (invocation.contextRequirement === 'current') {
+          this.#workspaces.assertCurrent(context, context.scenarioRunId)
+        } else if (invocation.contextRequirement === 'known') {
+          this.#workspaces.assertKnown(context, context.scenarioRunId)
+        } else {
+          this.#workspaces.assertActive(context, context.scenarioRunId)
+        }
 
-      invocation.authorize?.()
-      this.#checkExpectedVersions(context, invocation.expectedVersions)
+        invocation.authorize?.()
+        this.#checkExpectedVersions(context, invocation.expectedVersions)
 
-      if (!isSilent) {
-        this.#insertExecutingReceipt(context, invocation.operation, invocation.idempotencyKey, requestHash, now)
-      }
+        if (!isSilent) {
+          this.#insertExecutingReceipt(context, invocation.operation, invocation.idempotencyKey, requestHash, now)
+        }
 
-      const activeFrame = this.#scopeStack[this.#scopeStack.length - 1]!
-      const operationOwnerModule = invocation.sourceModule ?? OPERATION_OWNER_MODULE_MAP.get(invocation.operation)
-      const transactionFhir = operationOwnerModule === undefined
-        ? this.#fhir
-        : this.#fhir.forModule(operationOwnerModule)
-      const commandTx = new CommandTransaction(
-        this.#database,
-        transactionFhir,
-        context,
-        this.#now,
-        (callback) => {
-          if (isSilent) {
-            activeFrame.silentCollectedCallbacks.push(callback)
-          } else {
-            activeFrame.callbacks.push(callback)
-          }
-        },
-        this.inTransactionHooks,
-        {
-          onEnqueue: () => {
-            if (!isSilent) {
-              activeFrame.outboxEnqueued = true
+        const activeFrame = this.#scopeStack[this.#scopeStack.length - 1]!
+        const operationOwnerModule = invocation.sourceModule ?? OPERATION_OWNER_MODULE_MAP.get(invocation.operation)
+        const transactionFhir = operationOwnerModule === undefined
+          ? this.#fhir
+          : this.#fhir.forModule(operationOwnerModule)
+        const commandTx = new CommandTransaction(
+          this.#database,
+          transactionFhir,
+          context,
+          this.#now,
+          (callback) => {
+            if (isSilent) {
+              activeFrame.silentCollectedCallbacks.push(callback)
+            } else {
+              activeFrame.callbacks.push(callback)
             }
           },
-          silent: isSilent,
-        },
-      )
-      const result = handler(commandTx)
-      const auditId = uuidv7()
-      const requestId = uuidv7()
-      const response: CommandResponse<Data> = {
-        ...result,
-        auditId,
-        requestId,
-        warnings: result.warnings ?? [],
-      }
+          this.inTransactionHooks,
+          {
+            onEnqueue: () => {
+              if (!isSilent) {
+                activeFrame.outboxEnqueued = true
+              }
+            },
+            silent: isSilent,
+          },
+        )
+        const result = handler(commandTx)
+        const auditId = uuidv7()
+        const requestId = uuidv7()
+        const response: CommandResponse<Data> = {
+          ...result,
+          auditId,
+          requestId,
+          warnings: result.warnings ?? [],
+        }
 
-      if (isSilent) {
-        // 静默预演模式：不写回执、审计、操作轨迹与 Outbox，不触发监听与回调。
-        // 若处于外层 runSilentPreview 内，释放保存点以便后续预演步骤观测本步写入（外层结束时无条件回滚）；
-        // 若为独立静默调用，立即回滚本事务／保存点确保持久库零变更。
-        if (inSilentScope && savepointName !== undefined) {
-          this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
-          const collected = [...activeFrame.silentCollectedCallbacks]
-          scopeOpen = false
-          this.detachCommittedTransactionScope()
-          if (tickScopeOpen) {
-            tickScopeOpen = false
-            virtualClock!.commitTransactionTickScope()
-          }
-          onSilentCallbacksCollected?.(collected)
-        } else {
-          if (savepointName !== undefined) {
-            this.#database.driver.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`)
+        if (isSilent) {
+          // 静默预演模式：不写回执、审计、操作轨迹与 Outbox，不触发监听与回调。
+          // 若处于外层 runSilentPreview 内，释放保存点以便后续预演步骤观测本步写入（外层结束时无条件回滚）；
+          // 若为独立静默调用，立即回滚本事务／保存点确保持久库零变更。
+          if (inSilentScope && savepointName !== undefined) {
             this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+            savepointOpen = false
+            transactionFinalized = true
+            silentCollectedToReport = [...activeFrame.silentCollectedCallbacks]
+            scopeOpen = false
+            this.detachCommittedTransactionScope()
+            if (tickScopeOpen) {
+              tickScopeOpen = false
+              virtualClock!.commitTransactionTickScope()
+            }
           } else {
-            this.#database.driver.exec('ROLLBACK')
-          }
-          if (tickScopeOpen) {
-            tickScopeOpen = false
-            virtualClock!.rollbackTransactionTickScope()
-          }
-          scopeOpen = false
-          const collected = this.rollbackTransactionScope()
-          onSilentCallbacksCollected?.(collected)
-        }
-        return response
-      }
-
-      this.#appendAudit(
-        context,
-        invocation.operation,
-        requestHash,
-        auditId,
-        now,
-        'success',
-        result.effects,
-        'E',
-        result.clinicalQuality,
-      )
-      const traceId = this.#appendTrace(
-        context,
-        invocation.operation,
-        result.effects,
-        now,
-        'success',
-        requestId,
-      )
-      const insertEffect = this.#database.driver.prepare(`
-        INSERT INTO command_effect (
-          workspace_id, epoch, actor_id, operation, idempotency_key,
-          effect_index, kind, reference, version_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `)
-      result.effects.forEach((effect, index) => {
-        insertEffect.run(...receiptKey, index, effect.kind, effect.reference, effect.versionId)
-      })
-      this.#database.driver.prepare(`
-        UPDATE command_receipt
-        SET status = 'completed', response_json = ?, request_id = ?, audit_id = ?,
-          trace_id = ?, updated_at = ?
-        WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
-          AND operation = ? AND idempotency_key = ?
-      `).run(
-        JSON.stringify(invocation.storedResponse?.(response) ?? response),
-        requestId,
-        auditId,
-        traceId,
-        now,
-        ...receiptKey,
-      )
-
-      // 业务写入与回执／审计写入完成后、事务提交之前运行提交前钩子；抛错时整事务回滚。
-      this.#runBeforeCommitHooks(invocation, response, commandTx)
-
-      activeFrame.listenerNotifications.push({ context, effects: result.effects })
-
-      if (savepointName !== undefined) {
-        this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
-        if (outerSink !== undefined) {
-          // 调用方自行托管外层 SQLite 事务：将暂存后置动作全部交由 outerSink，在本保存点释放时不触发。
-          const popped = this.#scopeStack.pop()
-          scopeOpen = false
-          if (popped !== undefined) {
-            for (const callback of popped.callbacks) {
-              outerSink.deferOnCommit(callback)
+            if (savepointName !== undefined) {
+              savepointOpen = false
+              this.#database.driver.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`)
+              this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+            } else {
+              this.#database.driver.exec('ROLLBACK')
             }
-            for (const notification of popped.listenerNotifications) {
-              outerSink.deferListenerNotification(notification.context, notification.effects)
+            transactionFinalized = true
+            if (tickScopeOpen) {
+              tickScopeOpen = false
+              virtualClock!.rollbackTransactionTickScope()
             }
-            if (popped.outboxEnqueued) {
-              outerSink.markOutboxEnqueued()
-            }
+            scopeOpen = false
+            silentCollectedToReport = this.rollbackTransactionScope()
           }
+          settledResponse = response
         } else {
-          scopeOpen = false
-          this.detachCommittedTransactionScope()
-        }
-        if (tickScopeOpen) {
-          tickScopeOpen = false
-          virtualClock!.commitTransactionTickScope()
-        }
-      } else {
-        this.#database.driver.exec('COMMIT')
-        scopeOpen = false
-        const flushPostCommit = this.detachCommittedTransactionScope()
-        if (tickScopeOpen) {
-          tickScopeOpen = false
-          virtualClock!.commitTransactionTickScope({ isolateErrors: true })
-        }
-        flushPostCommit?.()
-      }
+          this.#appendAudit(
+            context,
+            invocation.operation,
+            requestHash,
+            auditId,
+            now,
+            'success',
+            result.effects,
+            'E',
+            result.clinicalQuality,
+          )
+          const traceId = this.#appendTrace(
+            context,
+            invocation.operation,
+            result.effects,
+            now,
+            'success',
+            requestId,
+          )
+          const insertEffect = this.#database.driver.prepare(`
+            INSERT INTO command_effect (
+              workspace_id, epoch, actor_id, operation, idempotency_key,
+              effect_index, kind, reference, version_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `)
+          result.effects.forEach((effect, index) => {
+            insertEffect.run(...receiptKey, index, effect.kind, effect.reference, effect.versionId)
+          })
+          this.#database.driver.prepare(`
+            UPDATE command_receipt
+            SET status = 'completed', response_json = ?, request_id = ?, audit_id = ?,
+              trace_id = ?, updated_at = ?
+            WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
+              AND operation = ? AND idempotency_key = ?
+          `).run(
+            JSON.stringify(invocation.storedResponse?.(response) ?? response),
+            requestId,
+            auditId,
+            traceId,
+            now,
+            ...receiptKey,
+          )
 
-      recordOutcome?.({
-        outcome: 'committed',
-        replay: false,
-        requestId,
-        auditId,
-        effectCount: result.effects.length,
-        warningCount: response.warnings.length,
-      })
-      return response
+          // 业务写入与回执／审计写入完成后、事务提交之前运行提交前钩子；抛错时整事务回滚。
+          this.#runBeforeCommitHooks(invocation, response, commandTx)
+
+          activeFrame.listenerNotifications.push({ context, effects: result.effects })
+
+          if (savepointName !== undefined) {
+            this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
+            savepointOpen = false
+            transactionFinalized = true
+            if (outerSink !== undefined) {
+              // 调用方自行托管外层 SQLite 事务：将暂存后置动作全部交由 outerSink，在本保存点释放时不触发。
+              const popped = this.#scopeStack.pop()
+              scopeOpen = false
+              if (popped !== undefined) {
+                for (const callback of popped.callbacks) {
+                  outerSink.deferOnCommit(callback)
+                }
+                for (const notification of popped.listenerNotifications) {
+                  outerSink.deferListenerNotification(notification.context, notification.effects)
+                }
+                if (popped.outboxEnqueued) {
+                  outerSink.markOutboxEnqueued()
+                }
+              }
+            } else {
+              scopeOpen = false
+              this.detachCommittedTransactionScope()
+            }
+            if (tickScopeOpen) {
+              tickScopeOpen = false
+              virtualClock!.commitTransactionTickScope()
+            }
+          } else {
+            this.#database.driver.exec('COMMIT')
+            transactionFinalized = true
+            scopeOpen = false
+            const flushPostCommit = this.detachCommittedTransactionScope()
+            if (tickScopeOpen) {
+              tickScopeOpen = false
+              virtualClock!.commitTransactionTickScope({ isolateErrors: true })
+            }
+            flushPostCommit?.()
+          }
+
+          settledResponse = response
+          settledOutcome = {
+            outcome: 'committed',
+            replay: false,
+            requestId,
+            auditId,
+            effectCount: result.effects.length,
+            warningCount: response.warnings.length,
+          }
+        }
+      }
     } catch (error) {
-      if (this.#database.driver.inTransaction) {
-        if (savepointName !== undefined) {
+      if (savepointName !== undefined) {
+        if (savepointOpen && this.#database.driver.inTransaction) {
+          savepointOpen = false
           this.#database.driver.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`)
           this.#database.driver.exec(`RELEASE SAVEPOINT ${savepointName}`)
-        } else {
-          this.#database.driver.exec('ROLLBACK')
         }
+      } else if (this.#database.driver.inTransaction) {
+        this.#database.driver.exec('ROLLBACK')
       }
       if (scopeOpen) {
         scopeOpen = false
@@ -1697,8 +1733,8 @@ export class CommandExecutor {
         tickScopeOpen = false
         virtualClock!.rollbackTransactionTickScope()
       }
-      // 静默模式或嵌套保存点失败不单独写入失败尝试；仅最外层非静默命令失败时写失败审计与操作轨迹。
-      if (!isSilent && savepointName === undefined) {
+      // 静默模式或嵌套保存点失败不单独写入失败尝试；仅最外层未提交的非静默命令失败时写失败审计与操作轨迹。
+      if (!isSilent && savepointName === undefined && !transactionFinalized) {
         this.#recordFailedAttempt(context, invocation.operation, requestHash, now)
       }
       if (
@@ -1709,6 +1745,14 @@ export class CommandExecutor {
       }
       throw error
     }
+
+    if (silentCollectedToReport !== undefined) {
+      onSilentCallbacksCollected?.(silentCollectedToReport)
+    }
+    if (settledOutcome !== undefined) {
+      recordOutcome?.(settledOutcome)
+    }
+    return settledResponse!
   }
 
   readReceipt(

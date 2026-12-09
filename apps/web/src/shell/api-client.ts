@@ -449,16 +449,25 @@ export async function apiMutation<Schema extends z.ZodType>(
   })
 }
 
+let roleSelectionRevision = 0
+
 export async function getSession(signal?: AbortSignal): Promise<SessionContext> {
+  const requestRoleRevision = roleSelectionRevision
   let session: SessionContext
   try {
     session = await apiGet('/api/auth/context', sessionContextSchema, signal)
   } catch (error) {
+    if (error instanceof ApiClientError && error.status === 401) {
+      roleSelectionRevision += 1
+      clearPagePractitionerRole()
+      throw error
+    }
     if (
       error instanceof ApiClientError
       && error.status === 403
       && error.code === 'ROLE_NOT_ALLOWED'
       && getPagePractitionerRole() !== null
+      && requestRoleRevision === roleSelectionRevision
     ) {
       // 当浏览器共享 Cookie 已切换到其他账号或本页缓存的岗位已停用时，清除陈旧页面岗位并按会话默认岗位重新初始化。
       clearPagePractitionerRole()
@@ -467,7 +476,11 @@ export async function getSession(signal?: AbortSignal): Promise<SessionContext> 
       throw error
     }
   }
-  if (session.actor.practitionerRoleId !== undefined && session.actor.practitionerRoleId.length > 0) {
+  if (
+    requestRoleRevision === roleSelectionRevision
+    && session.actor.practitionerRoleId !== undefined
+    && session.actor.practitionerRoleId.length > 0
+  ) {
     setPagePractitionerRole(session.actor.practitionerRoleId)
   }
   syncSessionEnabledModules(session.enabledModules)
@@ -480,12 +493,17 @@ export async function signIn(email: string, password: string): Promise<void> {
     z.object({ user: z.object({ id: z.string().min(1) }).loose() }).loose(),
     { email, password },
   )
+  roleSelectionRevision += 1
   clearPagePractitionerRole()
 }
 
 export async function signOut(): Promise<void> {
-  await apiMutation('/api/auth/sign-out', z.object({}).loose())
-  runSignOutCleanups()
+  roleSelectionRevision += 1
+  try {
+    await apiMutation('/api/auth/sign-out', z.object({}).loose())
+  } finally {
+    runSignOutCleanups()
+  }
 }
 
 /**
@@ -497,13 +515,16 @@ export async function selectRole(practitionerRoleId: string): Promise<SessionCon
   if (targetRoleId.length === 0) {
     throw new ApiClientError(403, 'ROLE_NOT_ALLOWED', 'The selected Practitioner Role is not available')
   }
+  const selectionRevision = ++roleSelectionRevision
   const session = await apiGet('/api/auth/context', sessionContextSchema, undefined, {
     practitionerRoleId: targetRoleId,
   })
   if (session.actor.practitionerRoleId !== targetRoleId) {
     throw new ApiClientError(403, 'ROLE_NOT_ALLOWED', 'The selected Practitioner Role is not available')
   }
-  setPagePractitionerRole(targetRoleId)
+  if (selectionRevision === roleSelectionRevision) {
+    setPagePractitionerRole(targetRoleId)
+  }
   syncSessionEnabledModules(session.enabledModules)
   return session
 }

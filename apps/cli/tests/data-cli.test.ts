@@ -1,9 +1,38 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PRACTITIONER_ROLE_HEADER } from '@clinmesh/contracts/his'
 import { describe, expect, it, vi } from 'vitest'
 import { runCli } from '../src/cli.ts'
 import { createProfileStore } from '../src/profile-store.ts'
+
+const ADMIN_SESSION_CONTEXT = {
+  actor: {
+    actorId: 'actor-administrator',
+    epoch: 'epoch-1',
+    locationId: 'location-administrator',
+    organizationId: 'organization-clinmesh',
+    practitionerId: 'practitioner-administrator',
+    practitionerRoleId: 'practitioner-role-administrator',
+    roleCode: 'administrator',
+    scenarioRunId: 'scenario-run-1',
+    workspaceId: 'workspace-demo',
+  },
+  availableRoles: [{
+    code: 'administrator',
+    id: 'practitioner-role-administrator',
+    locationId: 'location-administrator',
+    organizationId: 'organization-clinmesh',
+    practitionerId: 'practitioner-administrator',
+    practitionerName: '合成管理员',
+  }],
+  user: {
+    email: 'admin@demo.clinmesh.local',
+    id: 'user-administrator',
+    name: '合成管理员',
+  },
+  worldMode: 'sandbox',
+} as const
 
 function captureStream() {
   let value = ''
@@ -122,6 +151,7 @@ describe('clinmesh data CLI command family', () => {
           columns: [],
           contracts: [],
         }))
+        .mockResolvedValueOnce(Response.json(ADMIN_SESSION_CONTEXT))
         .mockResolvedValueOnce(Response.json({
           registeredCount: 9,
           assets: [sampleAssetManifest],
@@ -175,9 +205,12 @@ describe('clinmesh data CLI command family', () => {
         { fetch, profiles },
       )
       expect(exitSync).toBe(0)
-      const [syncUrl, syncInit] = fetch.mock.calls[2] as [URL, RequestInit]
+      const [syncUrl, syncInit] = fetch.mock.calls[3] as [URL, RequestInit]
       expect(syncUrl.pathname).toBe('/api/data/v1/catalog/sync')
       expect(syncInit.method).toBe('POST')
+      expect((syncInit.headers as Record<string, string>)[PRACTITIONER_ROLE_HEADER]).toBe(
+        'practitioner-role-administrator',
+      )
       expect(JSON.parse(stdout2.value())).toMatchObject({
         ok: true,
         data: { registeredCount: 9 },
@@ -196,12 +229,17 @@ describe('clinmesh data CLI command family', () => {
         serverUrl: 'http://127.0.0.1:51868',
       })
 
-      const calls: Array<{ method: string; path: string; body?: unknown }> = []
+      const calls: Array<{ method: string; path: string; body?: unknown; roleHeader?: string }> = []
       const fetch = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
         const parsedUrl = url instanceof URL ? url : new URL(String(url))
         const method = init?.method ?? 'GET'
+        if (parsedUrl.pathname === '/api/auth/context' && method === 'GET') {
+          return Response.json(ADMIN_SESSION_CONTEXT)
+        }
         const body = typeof init?.body === 'string' ? JSON.parse(init.body) as unknown : undefined
-        calls.push({ method, path: `${parsedUrl.pathname}${parsedUrl.search}`, body })
+        const headers = init?.headers as Record<string, string> | undefined
+        const roleHeader = headers?.[PRACTITIONER_ROLE_HEADER]
+        calls.push({ method, path: `${parsedUrl.pathname}${parsedUrl.search}`, body, ...(roleHeader === undefined ? {} : { roleHeader }) })
 
         if (parsedUrl.pathname === '/api/data/v1/packs') {
           return Response.json({ installed: [], active: [], workspaceDeclarative: [] })
@@ -346,6 +384,7 @@ describe('clinmesh data CLI command family', () => {
         'GET /api/data/v1/remotes',
         'GET /api/data/v1/remotes/local-dev/packs',
       ])
+      expect(calls.filter(c => c.method === 'POST').every(c => c.roleHeader === 'practitioner-role-administrator')).toBe(true)
     } finally {
       await rm(directory, { force: true, recursive: true })
     }
@@ -361,12 +400,18 @@ describe('clinmesh data CLI command family', () => {
       })
 
       // 1. Server returns 403 REMOTE_VISIBILITY_VIOLATION
-      const fetch = vi.fn().mockResolvedValue(Response.json({
-        error: {
-          code: 'REMOTE_VISIBILITY_VIOLATION',
-          message: 'Refusing to push controlled-deidentified asset to public remote',
-        },
-      }, { status: 403 }))
+      const fetch = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
+        const parsedUrl = url instanceof URL ? url : new URL(String(url))
+        if (parsedUrl.pathname === '/api/auth/context' && (init?.method ?? 'GET') === 'GET') {
+          return Response.json(ADMIN_SESSION_CONTEXT)
+        }
+        return Response.json({
+          error: {
+            code: 'REMOTE_VISIBILITY_VIOLATION',
+            message: 'Refusing to push controlled-deidentified asset to public remote',
+          },
+        }, { status: 403 })
+      })
 
       const stdout1 = captureStream()
       const stderr1 = captureStream()

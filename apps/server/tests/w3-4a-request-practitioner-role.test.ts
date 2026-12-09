@@ -16,7 +16,6 @@ import {
   isPractitionerRoleExemptEndpoint,
 } from '../src/modules/identity/index.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
-import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 const AUTH_SECRET = 'test-auth-secret-with-at-least-32-characters'
 const CURSOR_SECRET = 'test-cursor-secret-with-at-least-32-characters'
@@ -49,10 +48,9 @@ describe('W3-4a request-level practitioner role protocol (X-ClinMesh-Practitione
   ) => {
     const dir = await makeTempDir(prefix)
     const password = `Test-${randomUUID()}-Aa1!`
-    const runtime = await createTestClinMeshRuntime({
+    const runtime = await createClinMeshRuntime({
       authBaseUrl: ORIGIN,
       authSecret: AUTH_SECRET,
-      autoAttachPractitionerRoleHeader: false,
       cursorSecret: CURSOR_SECRET,
       databasePath: join(dir, 'clinmesh.sqlite'),
       demoPassword: password,

@@ -1,6 +1,7 @@
 import { copyFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import {
@@ -1342,13 +1343,14 @@ describe('Preview W3-1 CommandExecutor kernel extensions', () => {
         `).run(scope.workspaceId, scope.epoch, requestHash, fixedTimestamp, fixedTimestamp)
       }
 
+      const drizzleDir = fileURLToPath(new URL('../drizzle', import.meta.url))
       const preMigrationDirectory = join(directory, 'pre-0145-migrations')
       await mkdir(preMigrationDirectory)
-      const preMigrations = (await readdir(join(process.cwd(), 'drizzle')))
+      const preMigrations = (await readdir(drizzleDir))
         .filter(file => /^\d{4}_[a-z0-9-]+\.sql$/.test(file) && file < migrationFile)
         .toSorted()
       await Promise.all(preMigrations.map(file => copyFile(
-        join(process.cwd(), 'drizzle', file),
+        join(drizzleDir, file),
         join(preMigrationDirectory, file),
       )))
 
@@ -1431,6 +1433,97 @@ describe('Preview W3-1 CommandExecutor kernel extensions', () => {
           status: 'completed',
         },
       })
+    })
+
+    it('normalizes blank delegation strings to NULL and preserves original post-release error in nested SAVEPOINT', async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'clinmesh-w3-1-edge-'))
+      temporaryDirectories.push(directory)
+      const harness = createKernelHarness({ databasePath: join(directory, 'edge.sqlite') })
+      openDatabases.push(harness.database)
+
+      // 1. 空白委托字段归一化为 NULL，确保不破坏 Zod min(1) 读取与审计链校验
+      const blankContext: ActorContext = {
+        ...harness.actor,
+        delegatedSessionId: '   ',
+        delegatingActorId: '',
+      }
+      harness.commands.execute(
+        {
+          context: blankContext,
+          dataSchema: z.object({ ok: z.boolean() }),
+          expectedVersions: {},
+          idempotencyKey: 'blank-delegation-key',
+          input: { ok: true },
+          operation: 'clinical-document.save-draft',
+        },
+        () => ({ data: { ok: true }, effects: [] }),
+      )
+      const receipt = harness.commands.readReceipt(
+        blankContext,
+        'clinical-document.save-draft',
+        'blank-delegation-key',
+      )
+      expect(receipt).toMatchObject({ status: 'completed' })
+      expect(receipt.delegatedSessionId).toBeUndefined()
+      expect(receipt.delegatingActorId).toBeUndefined()
+      const recovered = harness.commands.lookupRecoveryReceipt({
+        ...harness.scope,
+        actorId: blankContext.actorId,
+        idempotencyKey: 'blank-delegation-key',
+        operation: 'clinical-document.save-draft',
+      })
+      expect(recovered).toMatchObject({
+        found: true,
+        receipt: { status: 'completed' },
+      })
+      if (recovered.found) {
+        expect(recovered.receipt.delegatedSessionId).toBeUndefined()
+        expect(recovered.receipt.delegatingActorId).toBeUndefined()
+      }
+      const auditEvents = new AuditQuery(harness.database).list(harness.scope)
+      expect(auditEvents).toHaveLength(1)
+      expect(auditEvents[0]?.delegatedSessionId).toBeUndefined()
+      expect(auditEvents[0]?.delegatingActorId).toBeUndefined()
+      expect(harness.database.driver.prepare(
+        'SELECT delegating_actor_id, delegated_session_id FROM audit_log WHERE workspace_id = ? AND epoch = ?',
+      ).get(harness.scope.workspaceId, harness.scope.epoch)).toEqual({
+        delegated_session_id: null,
+        delegating_actor_id: null,
+      })
+      expect(new AuditQuery(harness.database).verifyChain(harness.scope)).toMatchObject({
+        count: 1,
+        ok: true,
+      })
+
+      // 2. 嵌套 SAVEPOINT 释放后 outerSink 抛错时保留原始异常，不触发二次 ROLLBACK TO SAVEPOINT
+      harness.database.driver.exec('BEGIN IMMEDIATE')
+      try {
+        expect(() => harness.commands.execute(
+          {
+            context: harness.actor,
+            dataSchema: z.object({ ok: z.boolean() }),
+            expectedVersions: {},
+            idempotencyKey: 'post-release-sink-error-key',
+            input: { ok: true },
+            operation: 'clinical-document.save-draft',
+            outerTransaction: {
+              deferListenerNotification() {},
+              deferOnCommit() {
+                throw new Error('outer-sink-post-release-failure')
+              },
+              markOutboxEnqueued() {},
+            },
+          },
+          (tx) => {
+            tx.onCommit(() => {})
+            return { data: { ok: true }, effects: [] }
+          },
+        )).toThrow('outer-sink-post-release-failure')
+      } finally {
+        if (harness.database.driver.inTransaction) {
+          harness.database.driver.exec('ROLLBACK')
+        }
+      }
     })
   })
 })

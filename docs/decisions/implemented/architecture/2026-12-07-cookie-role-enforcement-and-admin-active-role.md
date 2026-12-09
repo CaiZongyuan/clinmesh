@@ -20,16 +20,16 @@ Status: implemented
    - `resolveAdministratorActor` 与 `#administratorSession`：统一严格按当前激活岗位 `actor.roleCode === 'administrator'` 判定管理员权限（不再采信休眠态的 `availableRoles`）；其中 `resolveAdministratorActor` 先经 `resolveRequestActor` 完成目录策略检查再断言激活岗位为 `administrator`。
 2. **显式登记既有非目录双权例外（`model-usage` `reconcile`／`reprice`）**：
    - [routes.ts](../../../../apps/server/src/modules/agent-runtime/http/routes.ts) 中的 `POST /api/model-usage/requests/:attemptId/reconcile` 与 `.../reprice` 位于 `hisOperationCatalog` 之外，显式保留[安全与可靠性](../../../architecture/security-and-reliability.md#模型用量查询)既定的双权合同：调用方须同时具备管理员成员资格（`session.availableRoles` 含 `administrator`）与当前有效住院临床读取岗位（`session.actor`），既防止纯管理员岗位越过住院病例责任隔离下钻病例明细，又允许具备双重的临床账号在不丢失病例作用域的前提下完成 DRG 用量核对与补算。
-3. **医生工作台报告更正的串行临时切岗过渡机制（`runWithAdministratorRole`）**：
-   - 为不削弱服务端严格按当前激活岗位 `administrator` 鉴权的原则，前端在 [api-client.ts](../../../../apps/web/src/shell/api-client.ts) 提供共享过渡辅助函数 `runWithAdministratorRole`，包装门诊检验、影像与病理三处报告更正动作：通过模块级串行队列 `enqueueAdministratorRoleSwitch` 串行化并发请求，先调用 `selectRole` 临时切换至 `administrator`，提交更正后无论成功或失败均切回原 `practitionerRoleId` 并核验恢复结果；正常路径不触发 `sessionQueryKey` 卸载当前工作台，仅当恢复原岗位失败时调用 `onRestoreFailed` 失效会话缓存且不吞掉原始错误。
+3. **医生工作台报告更正的请求级管理员岗位覆盖（取代历史串行切岗机制 `runWithAdministratorRole`）**：
+   - 为不削弱服务端严格按当前激活岗位 `administrator` 鉴权的原则，同时彻底消除多标签页共享会话切岗串味，前端已移除旧的串行切岗队列 `runWithAdministratorRole`／`enqueueAdministratorRoleSwitch`，改由 [api-client.ts](../../../../apps/web/src/shell/api-client.ts) 的 `resolveAdministratorRoleId(session)` 解析当前会话拥有的 `administrator` 岗位 ID，在门诊检验、影像与病理三处报告更正的单次写请求中直接携带 `X-ClinMesh-Practitioner-Role` 请求头覆盖本次请求岗位，不改动当前页面或服务端共享会话岗位。
 
 ## Alternatives considered
 
 - **继续在全局管理员路由上放行 `availableRoles` 含 `administrator` 的任意激活岗位**：违背“当前激活岗位即最小权限边界”的审计与安全模型，会使具备管理员资格的医生在常规临床浏览及内置临床助手 Cookie 调用期间隐式拥有管理写权限。
 - **强行将 `model-usage` `reconcile`／`reprice` 改为仅允许激活岗位 `administrator`**：会破坏既有双权隔离合同——纯 `administrator` 激活岗位本身不具备住院病例责任读取作用域，强改将导致病例作用域判定冲突或被迫扩大管理员临床数据可见面。
-- **要求医生在顶部切换器手动切岗至管理员再更正报告，或直接向 `outpatient-doctor` 开放系统级报告更正写接口**：前者在报告核验闭环中引入多步人工切岗摩擦；后者在缺乏专用更正授权模型前会模糊管理员与医生职责边界。采用串行 `runWithAdministratorRole` 是在服务端严格激活岗位鉴权与现有交互体验之间的过渡取舍。
+- **要求医生在顶部切换器手动切岗至管理员再更正报告，或直接向 `outpatient-doctor` 开放系统级报告更正写接口**：前者在报告核验闭环中引入多步人工切岗摩擦；后者在缺乏专用更正授权模型前会模糊管理员与医生职责边界。随着请求级执业岗位头落地，采用单请求显式携带 `X-ClinMesh-Practitioner-Role` 覆盖（取代早期过渡期串行修改会话的 `runWithAdministratorRole`）既保持服务端严格按请求岗位鉴权，又消除了同浏览器跨标签页与后台轮询的切岗竞态。
 
 ## Consequences
 
 - 全部纳入 `hisOperationCatalog` 的 HTTP／FHIR 接口及 `command.receipt.get` 在人类 Cookie 与智能体 Bearer 两条路径上强制执行一致的激活岗位拦截，管理员目录路由与 `#administratorSession` 仅认可当前激活 `administrator` 岗位；`model-usage` `reconcile`／`reprice` 作为唯一非目录双权既有例外显式留痕，防止日后被误判为权限回退。
-- **`runWithAdministratorRole` 的运行期权衡**：由于 `selectRole` 会临时修改当前浏览器会话在服务端的全局激活岗位，在切岗提交至恢复完成的短暂窗口内，同一会话下的并发请求（如其他标签页、后台轮询或内置临床助手经 Cookie 发起的调用）会观察到临时 `administrator` 岗位并据此放行或被拒；若恢复原岗位请求因网络中断失败，会话会停留在 `administrator` 岗位直至会话失效刷新同步状态。
+- **请求级岗位覆盖的无串味隔离**：门诊检验、影像与病理报告更正仅在对应单次写请求的 `X-ClinMesh-Practitioner-Role` 请求头中声明管理员岗位，服务端按本次请求头完成鉴权并记录审计与命令回执，不再临时修改共享会话默认岗位，彻底消除了早期 `runWithAdministratorRole` 在并发标签页、后台轮询或网络中断恢复失败时的岗位串味风险。

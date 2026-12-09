@@ -276,4 +276,97 @@ describe('请求级 PractitionerRole 协议与页面级角色隔离', () => {
     })
     expect(getPagePractitionerRole()).toBe('practitioner-role-registrar')
   })
+
+  it('getSession 收到 401 时清空 window.name 中的页面级岗位', async () => {
+    setPagePractitionerRole('practitioner-role-outpatient-doctor')
+    expect(window.name).toBe(`${PAGE_PRACTITIONER_ROLE_WINDOW_NAME_PREFIX}practitioner-role-outpatient-doctor`)
+    expect(getPagePractitionerRole()).toBe('practitioner-role-outpatient-doctor')
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === '/api/auth/context') {
+        return Response.json(
+          { error: { code: 'AUTHENTICATION_REQUIRED', message: 'Sign in required' } },
+          { status: 401 },
+        )
+      }
+      return Response.json({})
+    }))
+
+    await expect(getSession()).rejects.toMatchObject({
+      code: 'AUTHENTICATION_REQUIRED',
+      status: 401,
+    })
+    expect(window.name).toBe('')
+    expect(getPagePractitionerRole()).toBeNull()
+  })
+
+  it('signOut 请求返回 401 失败时仍通过 finally 清空 window.name 中的页面级岗位', async () => {
+    setPagePractitionerRole('practitioner-role-outpatient-doctor')
+    expect(window.name).toBe(`${PAGE_PRACTITIONER_ROLE_WINDOW_NAME_PREFIX}practitioner-role-outpatient-doctor`)
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === '/api/auth/sign-out') {
+        return Response.json(
+          { error: { code: 'AUTHENTICATION_REQUIRED', message: 'Session already expired' } },
+          { status: 401 },
+        )
+      }
+      return Response.json({})
+    }))
+
+    await expect(signOut()).rejects.toMatchObject({
+      code: 'AUTHENTICATION_REQUIRED',
+      status: 401,
+    })
+    expect(window.name).toBe('')
+    expect(getPagePractitionerRole()).toBeNull()
+  })
+
+  it('在途 getSession 晚于 selectRole 返回时，不以陈旧岗位覆写 window.name', async () => {
+    let resolveStaleGetSession!: (response: Response) => void
+    const staleGetSessionPromise = new Promise<Response>((resolve) => {
+      resolveStaleGetSession = resolve
+    })
+    let getSessionRequestStarted = false
+
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      const roleHeader = new Headers(init?.headers).get(PRACTITIONER_ROLE_HEADER)
+      if (path === '/api/auth/context') {
+        if (roleHeader === 'practitioner-role-outpatient-doctor') {
+          return Promise.resolve(Response.json(buildSession('outpatient-doctor')))
+        }
+        getSessionRequestStarted = true
+        return staleGetSessionPromise
+      }
+      return Promise.resolve(Response.json({}))
+    }))
+
+    const inFlightSession = getSession()
+    expect(getSessionRequestStarted).toBe(true)
+
+    const switched = await selectRole('practitioner-role-outpatient-doctor')
+    expect(switched.actor.practitionerRoleId).toBe('practitioner-role-outpatient-doctor')
+    expect(window.name).toBe(`${PAGE_PRACTITIONER_ROLE_WINDOW_NAME_PREFIX}practitioner-role-outpatient-doctor`)
+    expect(getPagePractitionerRole()).toBe('practitioner-role-outpatient-doctor')
+
+    // 早期发起的 getSession 晚到并返回旧默认岗位 registrar，受 roleSelectionRevision 保护不得回写 window.name
+    resolveStaleGetSession(Response.json(buildSession('registrar')))
+    const staleSession = await inFlightSession
+    expect(staleSession.actor.practitionerRoleId).toBe('practitioner-role-registrar')
+    expect(window.name).toBe(`${PAGE_PRACTITIONER_ROLE_WINDOW_NAME_PREFIX}practitioner-role-outpatient-doctor`)
+    expect(getPagePractitionerRole()).toBe('practitioner-role-outpatient-doctor')
+  })
+
+  it('setPagePractitionerRole 写入 window.name 后若外部将 window.name 清空为空串，getPagePractitionerRole 返回 null 而非陈旧内存态', () => {
+    setPagePractitionerRole('practitioner-role-registrar')
+    expect(window.name).toBe(`${PAGE_PRACTITIONER_ROLE_WINDOW_NAME_PREFIX}practitioner-role-registrar`)
+    expect(getPagePractitionerRole()).toBe('practitioner-role-registrar')
+
+    window.name = ''
+    expect(getPagePractitionerRole()).toBeNull()
+    expect(getPagePractitionerRole()).toBeNull()
+  })
 })

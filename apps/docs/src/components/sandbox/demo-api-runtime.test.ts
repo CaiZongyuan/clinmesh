@@ -19,6 +19,7 @@ import {
 } from '@clinmesh/contracts/artifacts'
 import { clinicalScoreBundleSchema } from '@clinmesh/contracts/clinical-scores'
 import {
+  PRACTITIONER_ROLE_HEADER,
   clinicalCatalogSchema,
   doctorCaseDetailSchema,
   doctorCompletedCaseListSchema,
@@ -280,5 +281,26 @@ describe('sandbox demo-api-runtime contract & compliance verification', () => {
     for (const bad of rejected) {
       expect(sanitizeSandboxRoute(bad), `Expected fallback to /chat for ${String(bad)}`).toBe('/chat')
     }
+  })
+
+  it('uses the request-level practitioner role header when creating a new agent session', async () => {
+    runtime = createDemoApiRuntime({ stepDelayMs: 5 })
+    const initialSession = sessionContextSchema.parse(await fetchJson(runtime, '/api/auth/context'))
+    const triageRole = initialSession.availableRoles.find(role => role.code === 'triage-nurse')
+    expect(triageRole).toBeDefined()
+    expect(initialSession.actor.roleCode).toBe('outpatient-doctor')
+
+    const created = agentSessionDetailSchema.parse(await fetchJson(runtime, '/api/agents/sessions', {
+      method: 'POST',
+      headers: {
+        [PRACTITIONER_ROLE_HEADER]: triageRole!.id,
+      },
+      body: JSON.stringify({ title: '请求级分诊护士会话' }),
+    }))
+    expect(created.session.scope.roleCode).toBe('triage-nurse')
+
+    // 未携带角色头的默认会话仍保持原岗位
+    const afterSession = sessionContextSchema.parse(await fetchJson(runtime, '/api/auth/context'))
+    expect(afterSession.actor.roleCode).toBe('outpatient-doctor')
   })
 })

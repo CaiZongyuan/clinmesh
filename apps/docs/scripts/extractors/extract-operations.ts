@@ -73,6 +73,7 @@ export interface OperationCatalogEntry {
   readonly version: number
   readonly idempotency: 'none' | 'required'
   readonly expectedVersions: boolean
+  readonly previewable: boolean
   readonly previewToken: 'none' | 'required'
   readonly commandOperation: string | null
   readonly identities: readonly string[]
@@ -621,6 +622,7 @@ export function extractOperationsProjection(
       version: operation.version,
       idempotency: operation.requirements.idempotency,
       expectedVersions: operation.requirements.expectedVersions,
+      previewable: operation.previewable,
       previewToken: operation.previewToken,
       commandOperation: operation.commandOperation ?? null,
       identities: [...operation.identities].sort(compareCodePoints),

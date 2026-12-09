@@ -1771,7 +1771,7 @@ export function createDemoApiRuntime(options: DemoRuntimeOptions = {}): DemoApiR
         scope: {
           workspaceId: SANDBOX_WORKSPACE_ID,
           epoch: SANDBOX_EPOCH,
-          roleCode: state.session.actor.roleCode,
+          roleCode: requestSession.actor.roleCode,
           encounterId: typeof body.encounterId === 'string' ? body.encounterId : 'enc-landing-001',
           caseId: typeof body.caseId === 'string' ? body.caseId : 'case-landing-001',
           patientId: typeof body.patientId === 'string' ? body.patientId : 'pat-landing-001',

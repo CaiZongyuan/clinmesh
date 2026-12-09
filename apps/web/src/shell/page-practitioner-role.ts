@@ -14,6 +14,7 @@ const CLIENT_PRACTITIONER_ROLE_OMIT_PATHS = new Set<string>([
 ])
 
 let memoryPractitionerRoleId: string | null = null
+let persistedToWindowName = false
 
 function normalizeRoleId(value: string | null | undefined): string | null {
   if (typeof value !== 'string') return null
@@ -29,7 +30,13 @@ export function getPagePractitionerRole(): string | null {
       if (typeof name === 'string' && name.startsWith(PAGE_PRACTITIONER_ROLE_WINDOW_NAME_PREFIX)) {
         const stored = normalizeRoleId(name.slice(PAGE_PRACTITIONER_ROLE_WINDOW_NAME_PREFIX.length))
         memoryPractitionerRoleId = stored
+        persistedToWindowName = stored !== null
         return stored
+      }
+      if (name === '' && persistedToWindowName) {
+        memoryPractitionerRoleId = null
+        persistedToWindowName = false
+        return null
       }
       if (name === '' && memoryPractitionerRoleId === null) {
         return null
@@ -45,16 +52,25 @@ export function getPagePractitionerRole(): string | null {
 export function setPagePractitionerRole(practitionerRoleId: string | null | undefined): void {
   const normalized = normalizeRoleId(practitionerRoleId)
   memoryPractitionerRoleId = normalized
-  if (typeof window === 'undefined') return
+  if (typeof window === 'undefined') {
+    persistedToWindowName = false
+    return
+  }
   try {
     const currentName = window.name
     const ownsWindowName = currentName === '' || currentName.startsWith(PAGE_PRACTITIONER_ROLE_WINDOW_NAME_PREFIX)
-    if (!ownsWindowName) return
+    if (!ownsWindowName) {
+      // 外部宿主预置了具名 iframe/window.name 时不覆盖宿主属性，保留当前文档内存降级状态。
+      persistedToWindowName = false
+      return
+    }
     window.name = normalized === null
       ? ''
       : `${PAGE_PRACTITIONER_ROLE_WINDOW_NAME_PREFIX}${normalized}`
+    persistedToWindowName = normalized !== null
   } catch {
     // 浏览器窗口属性受限时保留内存降级状态
+    persistedToWindowName = false
   }
 }
 
@@ -113,7 +129,11 @@ export function consumeLaunchPractitionerRole(history?: RouterHistory): string |
   if (history !== undefined) {
     history.replace(nextUrl)
   } else if (typeof window !== 'undefined') {
-    window.history.replaceState(window.history.state, '', nextUrl)
+    try {
+      window.history.replaceState(window.history.state, '', nextUrl)
+    } catch {
+      // 受限沙箱内嵌帧禁止修改历史记录时保留已初始化的本页岗位状态
+    }
   }
   return practitionerRoleId
 }

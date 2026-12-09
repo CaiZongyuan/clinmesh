@@ -65,7 +65,14 @@ async function setup() {
     return id
   }
   const selectRole = (cookie: string, practitionerRoleId: string) => runtime.app.request('/api/auth/role', {
-    method: 'POST', headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json' }, body: JSON.stringify({ practitionerRoleId }),
+    method: 'POST',
+    headers: {
+      cookie,
+      origin: 'http://localhost',
+      'content-type': 'application/json',
+      'x-clinmesh-practitioner-role': practitionerRoleId,
+    },
+    body: JSON.stringify({ practitionerRoleId }),
   })
   const correct = (cookie: string, id: string, operation: 'reconcile' | 'reprice', body: unknown, key = randomUUID()) =>
     runtime.app.request(`/api/model-usage/requests/${id}/${operation}`, { method: 'POST', headers: {
@@ -176,7 +183,14 @@ it.each(['administrator', 'inpatient-doctor'])('撤销%s资格后原纠错回执
   expect((await f.correct(f.admin, id, 'reconcile', input, key)).status).toBe(200)
   f.runtime.database.driver.prepare('DELETE FROM membership_practitioner_role WHERE workspace_id=? AND membership_id=? AND practitioner_role_id=?')
     .run('workspace-demo', 'membership-administrator', `practitioner-role-${role}`)
-  expect((await f.correct(f.admin, id, 'reconcile', input, key)).status).toBe(role === 'administrator' ? 403 : 404)
+  if (role === 'administrator') {
+    expect((await f.correct(f.admin, id, 'reconcile', input, key)).status).toBe(403)
+  } else {
+    // 已撤销的住院医生岗位请求头直接返回 403 ROLE_NOT_ALLOWED；切回仍有效的管理员岗位后因缺乏住院读取双权返回 404
+    expect((await f.correct(f.admin, id, 'reconcile', input, key)).status).toBe(403)
+    expect((await f.selectRole(f.admin, 'practitioner-role-administrator')).status).toBe(200)
+    expect((await f.correct(f.admin, id, 'reconcile', input, key)).status).toBe(404)
+  }
   expect(modelUsageAttemptSchema.parse(await (await f.read(`/requests/${id}`)).json()).corrections).toHaveLength(1)
 })
 

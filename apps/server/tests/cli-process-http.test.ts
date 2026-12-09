@@ -360,38 +360,39 @@ describe('clinmesh CLI process over real HTTP', () => {
     expect(repeated.data).toEqual(prepared.data)
     expect(repeated.effects).toEqual([])
 
-    const signIn = await fetch(`${serverOrigin}/api/auth/sign-in/email`, {
-      body: JSON.stringify({ email: 'admin@demo.clinmesh.local', password }),
-      headers: { 'content-type': 'application/json', origin: serverOrigin },
-      method: 'POST',
+    const dataSyncOutput = await runCli(['data', 'sync', '--profile', 'admin'], humanEnv)
+    expect(dataSyncOutput).toMatchObject({ code: 0, stderr: '' })
+    expect(JSON.parse(dataSyncOutput.stdout)).toMatchObject({
+      data: { registeredCount: expect.any(Number) },
+      ok: true,
     })
-    expect(signIn.status).toBe(200)
-    const cookie = signIn.headers.getSetCookie()[0]?.split(';', 1)[0] ?? ''
-    const controlHeaders = {
-      'content-type': 'application/json',
-      cookie,
-      origin: serverOrigin,
-      'x-clinmesh-practitioner-role': 'practitioner-role-administrator',
-    }
-    const clientResponse = await fetch(`${serverOrigin}/api/agent/v1/clients`, {
-      body: JSON.stringify({ name: 'CLI process registrar' }),
-      headers: { ...controlHeaders, 'idempotency-key': 'cli-e2e-client-create-1' },
-      method: 'POST',
-    })
-    const client = agentClientSchema.parse(await clientResponse.json())
-    const grantResponse = await fetch(`${serverOrigin}/api/agent/v1/grants`, {
-      body: JSON.stringify({
-        agentClientId: client.agentClientId,
-        operationIds: ['fhir.metadata.read', 'patient.create', 'patient.search'],
-        practitionerRoleId: 'practitioner-role-registrar',
-        purpose: 'evaluation',
-        ttlSeconds: 3600,
-      }),
-      headers: { ...controlHeaders, 'idempotency-key': 'cli-e2e-registrar-grant-1' },
-      method: 'POST',
-    })
-    expect(grantResponse.status).toBe(200)
-    const grant = agentCapabilityGrantSchema.parse(await grantResponse.json())
+
+    const clientCreateOutput = await runCli([
+      'agent', 'client', 'create',
+      '--profile', 'admin',
+      '--name', 'CLI process registrar',
+      '--idempotency-key', 'cli-e2e-client-create-1',
+    ], humanEnv)
+    expect(clientCreateOutput).toMatchObject({ code: 0, stderr: '' })
+    const client = agentClientSchema.parse(
+      (JSON.parse(clientCreateOutput.stdout) as { data: unknown; ok: boolean }).data,
+    )
+    const grantCreateOutput = await runCli([
+      'agent', 'grant', 'create',
+      '--profile', 'admin',
+      '--agent-client-id', client.agentClientId,
+      '--practitioner-role-id', 'practitioner-role-registrar',
+      '--purpose', 'evaluation',
+      '--operation', 'fhir.metadata.read',
+      '--operation', 'patient.create',
+      '--operation', 'patient.search',
+      '--ttl-seconds', '3600',
+      '--idempotency-key', 'cli-e2e-registrar-grant-1',
+    ], humanEnv)
+    expect(grantCreateOutput).toMatchObject({ code: 0, stderr: '' })
+    const grant = agentCapabilityGrantSchema.parse(
+      (JSON.parse(grantCreateOutput.stdout) as { data: unknown; ok: boolean }).data,
+    )
     const agentEnv = {
       CLINMESH_AGENT_ID: 'cli-process-agent',
       CLINMESH_AGENT_TASK_ID: 'cli-process-task',
@@ -472,19 +473,20 @@ describe('clinmesh CLI process over real HTTP', () => {
       ok: true,
     })
 
-    const triageGrantResponse = await fetch(`${serverOrigin}/api/agent/v1/grants`, {
-      body: JSON.stringify({
-        agentClientId: client.agentClientId,
-        operationIds: ['triage.record'],
-        practitionerRoleId: 'practitioner-role-triage-nurse',
-        purpose: 'evaluation',
-        ttlSeconds: 3600,
-      }),
-      headers: { ...controlHeaders, 'idempotency-key': 'cli-e2e-triage-grant-1' },
-      method: 'POST',
-    })
-    expect(triageGrantResponse.status).toBe(200)
-    const triageGrant = agentCapabilityGrantSchema.parse(await triageGrantResponse.json())
+    const triageGrantOutput = await runCli([
+      'agent', 'grant', 'create',
+      '--profile', 'admin',
+      '--agent-client-id', client.agentClientId,
+      '--practitioner-role-id', 'practitioner-role-triage-nurse',
+      '--purpose', 'evaluation',
+      '--operation', 'triage.record',
+      '--ttl-seconds', '3600',
+      '--idempotency-key', 'cli-e2e-triage-grant-1',
+    ], humanEnv)
+    expect(triageGrantOutput).toMatchObject({ code: 0, stderr: '' })
+    const triageGrant = agentCapabilityGrantSchema.parse(
+      (JSON.parse(triageGrantOutput.stdout) as { data: unknown; ok: boolean }).data,
+    )
     const crossGrantReceipt = await runCli([
       'command', 'receipt', 'get',
       '--operation-id', 'patient.create',

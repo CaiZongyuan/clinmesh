@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import type { SessionContext } from '@clinmesh/contracts/his'
+import { roleCodeSchema, type SessionContext } from '@clinmesh/contracts/his'
 import { CONTRACT_MODULE_IDS } from '@clinmesh/contracts/runtime-assembly'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory } from '@tanstack/react-router'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { StaffAccountsSettingsPage } from '../features/settings/index.ts'
 import { isRoleEnabled } from './module-availability.ts'
 import { RoleWorkspace } from './role-workspaces.tsx'
 import {
@@ -211,5 +212,71 @@ describe('followup-nurse W3 frontend zero-entry boundary', () => {
 
     expect(await screen.findByLabelText('账户邮箱')).toBeTruthy()
     expect(screen.queryByText(/随访护士|followup-nurse|Follow-up nurse/i)).toBeNull()
+  })
+
+  it('does not expose followup-nurse in the staff-account creation role dropdown', async () => {
+    const adminSession: SessionContext = {
+      actor: {
+        actorId: 'actor-administrator',
+        epoch: 'epoch-1',
+        locationId: 'location-administration',
+        organizationId: 'organization-clinmesh',
+        practitionerId: 'practitioner-administrator',
+        practitionerRoleId: 'practitioner-role-administrator',
+        roleCode: 'administrator',
+        scenarioRunId: 'run-1',
+        workspaceId: 'workspace-demo',
+      },
+      availableRoles: [
+        {
+          code: 'administrator',
+          id: 'practitioner-role-administrator',
+          locationId: 'location-administration',
+          organizationId: 'organization-clinmesh',
+          practitionerId: 'practitioner-administrator',
+          practitionerName: '系统管理员',
+        },
+      ],
+      enabledModules: [...CONTRACT_MODULE_IDS],
+      user: {
+        email: 'admin@demo.clinmesh.local',
+        id: 'user-administrator',
+        name: '系统管理员',
+      },
+      worldMode: 'sandbox',
+    }
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.endsWith('/api/his/v1/identity/staff-accounts')) {
+        return new Response(JSON.stringify({
+          hospitalOrganizationId: 'organization-clinmesh',
+          departments: [
+            { id: 'organization-clinmesh', name: '演示医院', isHospitalRoot: true },
+          ],
+          wards: [],
+          items: [],
+        }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      throw new Error(`Unexpected fetch: ${url}`)
+    })
+
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <StaffAccountsSettingsPage locale="zh-CN" session={adminSession} />
+      </QueryClientProvider>,
+    )
+
+    const roleTrigger = await screen.findByRole('combobox', { name: '执业岗位 #1' })
+    await user.click(roleTrigger)
+
+    expect(await screen.findByRole('option', { name: '门诊医生' })).toBeTruthy()
+    const options = screen.getAllByRole('option')
+    expect(options).toHaveLength(roleCodeSchema.options.filter(code => code !== 'followup-nurse').length)
+    expect(screen.queryByRole('option', { name: /随访护士|followup-nurse|Follow-up nurse/i })).toBeNull()
   })
 })

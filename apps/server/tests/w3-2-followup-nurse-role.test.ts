@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { apiErrorSchema, roleCodeSchema, sessionContextSchema } from '@clinmesh/contracts/his'
 import { launchableRoleCodeSchema } from '@clinmesh/contracts/launch'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -27,7 +28,7 @@ import {
 } from './fixtures/followup-nurse.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
 
-const DRIZZLE_DIR = new URL('../drizzle/', import.meta.url).pathname
+const DRIZZLE_DIR = fileURLToPath(new URL('../drizzle', import.meta.url))
 const TARGET_MIGRATION = '0146_practitioner-role-followup-nurse.sql'
 
 const tableNameRowSchema = z.object({ name: z.string() })
