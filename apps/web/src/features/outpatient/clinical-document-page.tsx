@@ -2,7 +2,12 @@ import type {
   AmbientClinicalDocumentFieldKey,
   AmbientFieldProvenance,
 } from '@clinmesh/contracts/agent-sessions'
-import type { ClinicalDocumentContent, ClinicalHistoryRequirements, DoctorCaseDetail } from '@clinmesh/contracts/his'
+import {
+  clinicalDocumentFieldSchema,
+  type ClinicalDocumentContent,
+  type ClinicalHistoryRequirements,
+  type DoctorCaseDetail,
+} from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import {
   AlertDialog,
@@ -149,6 +154,14 @@ export function ClinicalDocumentPage({
     : undefined
   const activeRevisionDraft = localRevisionDraft ?? serverRevisionDraft
   const hasPendingRevisionDraft = activeRevisionDraft !== undefined
+  const revisedFieldCount = latestSignedDocument === undefined || activeRevisionDraft === undefined
+    ? 0
+    : clinicalDocumentFieldSchema.options.filter(
+        field => (activeRevisionDraft[field] ?? '').trim() !== (latestSignedDocument.content[field] ?? '').trim(),
+      ).length
+  const showPendingRevisionAlert = signedDocuments.length > 0 && allowRevision && latestSignedDocument !== undefined && hasPendingRevisionDraft
+  const showRevisionSavedAlert = !showPendingRevisionAlert && signedDocuments.length > 0 && actions.revise.success
+  const showInitialSignedAlert = !showPendingRevisionAlert && !showRevisionSavedAlert && actions.sign.success
   const [revisionPreview, setRevisionPreview] = useState<ClinicalDocumentRevisionInput>()
   const [revisionOpen, setRevisionOpen] = useState(defaultRevisionOpen || hasPendingRevisionDraft || openRevisionRequest > 0)
   useEffect(() => {
@@ -188,7 +201,29 @@ export function ClinicalDocumentPage({
         title={messages.saveClinicalDocumentDraft}
       />}
       {!hideInlineActions && actions.save?.success && !actions.save.hasUnsavedChanges ? <p role="status" className="text-sm text-muted-foreground">{messages.clinicalDocumentDraftSaved}</p> : null}
-      {actions.sign.success ? (
+      {showPendingRevisionAlert ? (
+        <Alert className="border-warning/50 bg-warning/10">
+          <CircleAlertIcon aria-hidden="true" />
+          <AlertTitle>{locale === 'zh-CN' ? '存在待签署的病历修订草稿' : 'Pending clinical document revision draft'}</AlertTitle>
+          <AlertDescription>
+            {locale === 'zh-CN'
+              ? `已签署第 ${latestSignedDocument.revisionNumber} 版病历；当前修订草稿有 ${revisedFieldCount} 项变更，完诊前须填写修订原因并提交病历修订签名，或放弃本次修订草稿以恢复至最近生效病历。`
+              : `Signed v${latestSignedDocument.revisionNumber}; ${revisedFieldCount} field(s) differ from the signed record. Submit a signed clinical document revision with a reason, or discard the revision draft before completing the encounter.`}
+          </AlertDescription>
+        </Alert>
+      ) : showRevisionSavedAlert ? (
+        <Alert className="border-success/40 bg-success/10 text-success">
+          <CheckCircleIcon aria-hidden="true" />
+          <AlertTitle>{messages.clinicalDocumentRevisionSaved}</AlertTitle>
+          <AlertDescription className="text-success/90">
+            <span>
+              {locale === 'zh-CN'
+                ? `第 ${latestSignedDocument?.revisionNumber ?? signedDocuments.length} 版门急诊病历修订已正式签署并归入本次就诊记录，可继续开立医嘱或完诊。`
+                : messages.encounterStillInProgress}
+            </span>
+          </AlertDescription>
+        </Alert>
+      ) : showInitialSignedAlert ? (
         <Alert className="border-success/40 bg-success/10 text-success">
           <CheckCircleIcon aria-hidden="true" />
           <AlertTitle>{messages.clinicalDocumentSigned}</AlertTitle>
@@ -199,25 +234,8 @@ export function ClinicalDocumentPage({
       ) : null}
       {signedDocuments.length > 0 ? (
         <>
-          {actions.revise.success ? (
-            <Alert>
-              <CheckIcon aria-hidden="true" />
-              <AlertTitle>{messages.clinicalDocumentRevisionSaved}</AlertTitle>
-            </Alert>
-          ) : null}
           {!allowRevision || latestSignedDocument === undefined ? null : (
             <div className="flex flex-col gap-3">
-              {hasPendingRevisionDraft ? (
-                <Alert className="border-warning/50 bg-warning/10">
-                  <CircleAlertIcon aria-hidden="true" />
-                  <AlertTitle>{locale === 'zh-CN' ? '存在待签署的病历修订草稿' : 'Pending clinical document revision draft'}</AlertTitle>
-                  <AlertDescription>
-                    {locale === 'zh-CN'
-                      ? '完诊前须填写修订原因并提交病历修订签名，或放弃本次修订草稿以恢复至最近生效病历。'
-                      : 'Submit a signed clinical document revision with a reason, or discard the revision draft before completing the encounter.'}
-                  </AlertDescription>
-                </Alert>
-              ) : null}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-sm font-semibold">
                   {revisionOpen ? (locale === 'zh-CN' ? '更新病历记录' : 'Update clinical document') : (locale === 'zh-CN' ? '门诊病历已签署' : 'Signed clinical document')}
@@ -241,12 +259,15 @@ export function ClinicalDocumentPage({
                 </div>
               ) : (
               <ClinicalDocumentForm
+                baselineContent={latestSignedDocument.content}
+                flashingField={flashingField}
                 historyRequirements={detail.clinicalHistory}
                 content={activeRevisionDraft ?? latestSignedDocument.content}
                 formName={messages.clinicalDocumentRevisionForm}
                 idPrefix={`clinical-document-revision-${latestSignedDocument.compositionId}`}
                 includeRevisionReason
                 key={`${detail.caseId}:${latestSignedDocument.compositionId}:${detail.clinicalDocument?.draft?.version ?? 0}`}
+                locale={locale}
                 messages={messages}
                 {...(detail.encounter.status === 'in-progress' && actions.save !== undefined ? {
                   onSaveDraft: (document: ClinicalDocumentContent) => {
@@ -276,6 +297,7 @@ export function ClinicalDocumentPage({
                 pending={actions.revise.pending}
                 pendingLabel={messages.revisingClinicalDocument}
                 submitLabel={messages.submitClinicalDocumentRevision}
+                updates={updates}
               />
               )}
               <AlertDialog
@@ -649,7 +671,7 @@ function ClinicalRecordEditor({
     const id = `${idPrefix}-${field}`
     const value = content[field] ?? ''
     const reproductiveHistory = field === 'menstrualHistory' || field === 'obstetricHistory'
-    const optional = field === 'familyHistory' || field === 'allergyHistory'
+    const optional = field === 'familyHistory' || field === 'allergyHistory' || field === 'auxiliaryExamination'
       || reproductiveHistory && !isReproductiveHistoryRequired(historyRequirements, field)
     const trailing = field === 'obstetricHistory' ? collapseAction : null
     const prov = fieldProvenance?.[field]
@@ -802,13 +824,27 @@ function readFormDocument(form: HTMLFormElement): { document: ClinicalDocumentCo
   }
 }
 
+interface RevisionFieldSpec {
+  field: keyof ClinicalDocumentContent
+  idSuffix: string
+  label: string
+  maxLength: number
+  minLength?: number | undefined
+  minHeightClass?: string | undefined
+  fullSpan?: boolean | undefined
+  required?: boolean | undefined
+}
+
 function ClinicalDocumentForm({
+  baselineContent,
+  flashingField,
   historyRequirements,
   content,
   discardDraftLabel,
   formName,
   idPrefix,
   includeRevisionReason = false,
+  locale,
   messages,
   onDiscardDraft,
   onSaveDraft,
@@ -818,13 +854,17 @@ function ClinicalDocumentForm({
   saveDraftLabel,
   saveDraftPending = false,
   submitLabel,
+  updates,
 }: {
+  baselineContent?: ClinicalDocumentContent | undefined
+  flashingField?: AmbientClinicalDocumentFieldKey | null | undefined
   historyRequirements: ClinicalHistoryRequirements | undefined
   content: ClinicalDocumentContent
   discardDraftLabel?: string | undefined
   formName: string
   idPrefix: string
   includeRevisionReason?: boolean
+  locale: WorkspaceLocale
   messages: ReturnType<typeof getWorkspaceMessages>
   onDiscardDraft?: (() => void) | undefined
   onSaveDraft?: ((document: ClinicalDocumentContent) => void) | undefined
@@ -834,13 +874,108 @@ function ClinicalDocumentForm({
   saveDraftLabel?: string | undefined
   saveDraftPending?: boolean | undefined
   submitLabel: string
+  updates?: ClinicalDocumentUpdates | undefined
 }): React.JSX.Element {
   const formRef = useRef<HTMLFormElement>(null)
+  const previousContentRef = useRef(content)
   const [reasonText, setReasonText] = useState('')
-  const [reproductiveDraft, setReproductiveDraft] = useState(() => ({
-    menstrualHistory: content.menstrualHistory ?? '',
-    obstetricHistory: content.obstetricHistory ?? '',
-  }))
+  const [draftValues, setDraftValues] = useState<ClinicalDocumentContent>(() => content)
+  useEffect(() => {
+    if (hasClinicalDocumentContentDifference(previousContentRef.current, content)) {
+      previousContentRef.current = content
+      setDraftValues(content)
+    }
+  }, [content])
+
+  const leadingFields: RevisionFieldSpec[] = [
+    { field: 'chiefComplaint', idSuffix: 'chief-complaint', label: messages.chiefComplaint, maxLength: 1_000, minLength: 2, fullSpan: true, required: true },
+    { field: 'historyOfPresentIllness', idSuffix: 'history', label: messages.historyOfPresentIllness, maxLength: 5_000, minLength: 2, minHeightClass: 'min-h-20', required: true },
+    { field: 'priorMedicalHistory', idSuffix: 'prior-history', label: messages.priorMedicalHistory, maxLength: 4_000, minLength: 2, required: true },
+    { field: 'familyHistory', idSuffix: 'familyHistory', label: messages.familyHistory, maxLength: 4_000, required: false },
+    { field: 'allergyHistory', idSuffix: 'allergyHistory', label: messages.allergyHistory, maxLength: 4_000, required: false },
+  ]
+  const trailingFields: RevisionFieldSpec[] = [
+    { field: 'physicalExamination', idSuffix: 'examination', label: messages.physicalExamination, maxLength: 4_000, minLength: 2, required: true },
+    { field: 'auxiliaryExamination', idSuffix: 'auxiliary', label: messages.auxiliaryExamination, maxLength: 4_000, required: false },
+    { field: 'assessment', idSuffix: 'assessment', label: messages.assessment, maxLength: 4_000, minLength: 2, required: true },
+    { field: 'disposition', idSuffix: 'disposition', label: messages.disposition, maxLength: 4_000, minLength: 2, required: true },
+    { field: 'followUp', idSuffix: 'follow-up', label: messages.followUp, maxLength: 4_000, minLength: 2, fullSpan: true, required: true },
+  ]
+
+  const renderRevisionField = (
+    spec: RevisionFieldSpec,
+    options: { muted?: boolean; trailing?: ReactNode } = {},
+  ) => {
+    const id = `${idPrefix}-${spec.idSuffix}`
+    const value = draftValues[spec.field] ?? ''
+    const revised = baselineContent !== undefined
+      && value.trim() !== (baselineContent[spec.field] ?? '').trim()
+    const hasLiveUpdate = updates?.fields[spec.field] !== undefined
+    const isFlashing = flashingField === spec.field
+    const trailing = options.trailing ?? null
+    return (
+      <Field
+        key={spec.field}
+        assistedEnabled={revised}
+        className={cn(
+          'flex flex-col gap-1.5',
+          spec.fullSpan && 'col-span-full',
+          isFlashing && '-m-1.5 rounded-md bg-info/5 p-1.5 ring-2 ring-info/70 transition-all',
+        )}
+        data-ambient-field-highlighted={isFlashing ? 'true' : undefined}
+        data-clinical-document-field={spec.field}
+        data-clinical-document-revised={revised ? 'true' : undefined}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 in-data-[agent-draft-source]:pe-14">
+          <ClinicalFieldLabel
+            htmlFor={id}
+            label={spec.label}
+            muted={options.muted}
+            required={spec.required === true}
+          />
+          {hasLiveUpdate || revised || trailing != null ? (
+            <div className="flex flex-wrap items-center gap-1">
+              {hasLiveUpdate ? (
+                <span className="clinical-document-update-label" role="status">
+                  {messages.clinicalDocumentFieldUpdated}
+                </span>
+              ) : revised ? (
+                <Badge
+                  className="h-5 border-info/40 bg-info/10 px-1.5 text-[11px] font-medium text-info"
+                  data-testid={`emr-revision-diff-badge-${spec.field}`}
+                  variant="outline"
+                >
+                  {locale === 'zh-CN' ? '已修订' : 'Revised'}
+                </Badge>
+              ) : null}
+              {trailing}
+            </div>
+          ) : null}
+        </div>
+        <ClinicalDocumentUpdateControl field={spec.field} updates={updates}>
+          <Textarea
+            className={cn(
+              spec.minHeightClass,
+              revised && 'border-info/60 bg-info/5',
+            )}
+            id={id}
+            maxLength={spec.maxLength}
+            minLength={spec.minLength}
+            name={spec.field}
+            onChange={event => {
+              const nextValue = event.currentTarget.value
+              setDraftValues(current => ({ ...current, [spec.field]: nextValue }))
+              const seenRevision = updates?.fields[spec.field]
+              if (seenRevision !== undefined) updates?.onSeen(spec.field, seenRevision)
+            }}
+            required={spec.required === true}
+            value={value}
+          />
+        </ClinicalDocumentUpdateControl>
+      </Field>
+    )
+  }
+
   return (
     <form
       aria-label={formName}
@@ -852,138 +987,33 @@ function ClinicalDocumentForm({
       }}
     >
       <FieldGroup className={revisionGridClassName}>
-        <Field className="flex flex-col gap-1.5 col-span-full">
-          <ClinicalFieldLabel htmlFor={`${idPrefix}-chief-complaint`} label={messages.chiefComplaint} required />
-          <Textarea
-            defaultValue={content.chiefComplaint}
-            id={`${idPrefix}-chief-complaint`}
-            maxLength={1_000}
-            minLength={2}
-            name="chiefComplaint"
-            required
-          />
-        </Field>
-        <Field className="flex flex-col gap-1.5">
-          <ClinicalFieldLabel htmlFor={`${idPrefix}-history`} label={messages.historyOfPresentIllness} required />
-          <Textarea
-            className="min-h-20"
-            defaultValue={content.historyOfPresentIllness}
-            id={`${idPrefix}-history`}
-            maxLength={5_000}
-            minLength={2}
-            name="historyOfPresentIllness"
-            required
-          />
-        </Field>
-        <Field className="flex flex-col gap-1.5">
-          <ClinicalFieldLabel htmlFor={`${idPrefix}-prior-history`} label={messages.priorMedicalHistory} required />
-          <Textarea
-            defaultValue={content.priorMedicalHistory}
-            id={`${idPrefix}-prior-history`}
-            maxLength={4_000}
-            minLength={2}
-            name="priorMedicalHistory"
-            required
-          />
-        </Field>
-        {(['familyHistory', 'allergyHistory'] as const).map(field => (
-          <Field key={field} className="flex flex-col gap-1.5">
-            <ClinicalFieldLabel htmlFor={`${idPrefix}-${field}`} label={messages[field]} required={false} />
-            <Textarea defaultValue={content[field] ?? ''} id={`${idPrefix}-${field}`} maxLength={4_000} name={field} />
-          </Field>
-        ))}
+        {leadingFields.map(spec => renderRevisionField(spec))}
         <ReproductiveHistoryGroup
           key={`${idPrefix}-reproductive`}
           collapsible={historyRequirements?.showByDefault === false}
           disabled={pending}
           gridClassName={revisionGridClassName}
-          hasContent={hasReproductiveHistoryContent(reproductiveDraft)}
+          hasContent={hasReproductiveHistoryContent(draftValues)}
           messages={messages}
         >
           {collapseAction => (['menstrualHistory', 'obstetricHistory'] as const).map(field => {
             const required = isReproductiveHistoryRequired(historyRequirements, field)
-            const trailing = field === 'obstetricHistory' ? collapseAction : null
-            return (
-              <Field key={field} className="flex flex-col gap-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 in-data-[agent-draft-source]:pe-14">
-                  <ClinicalFieldLabel
-                    htmlFor={`${idPrefix}-${field}`}
-                    label={messages[field]}
-                    muted={historyRequirements?.showByDefault === false}
-                    required={required}
-                  />
-                  {trailing}
-                </div>
-                <Textarea
-                  defaultValue={content[field] ?? ''}
-                  id={`${idPrefix}-${field}`}
-                  maxLength={4_000}
-                  name={field}
-                  onChange={event => {
-                    const value = event.currentTarget.value
-                    setReproductiveDraft(current => ({ ...current, [field]: value }))
-                  }}
-                  required={required}
-                />
-              </Field>
+            return renderRevisionField(
+              {
+                field,
+                idSuffix: field,
+                label: messages[field],
+                maxLength: 4_000,
+                required,
+              },
+              {
+                muted: historyRequirements?.showByDefault === false,
+                trailing: field === 'obstetricHistory' ? collapseAction : null,
+              },
             )
           })}
         </ReproductiveHistoryGroup>
-        <Field className="flex flex-col gap-1.5">
-          <ClinicalFieldLabel htmlFor={`${idPrefix}-examination`} label={messages.physicalExamination} required />
-          <Textarea
-            defaultValue={content.physicalExamination}
-            id={`${idPrefix}-examination`}
-            maxLength={4_000}
-            minLength={2}
-            name="physicalExamination"
-            required
-          />
-        </Field>
-        <Field className="flex flex-col gap-1.5">
-          <ClinicalFieldLabel htmlFor={`${idPrefix}-auxiliary`} label={messages.auxiliaryExamination} required />
-          <Textarea
-            defaultValue={content.auxiliaryExamination}
-            id={`${idPrefix}-auxiliary`}
-            maxLength={4_000}
-            minLength={2}
-            name="auxiliaryExamination"
-            required
-          />
-        </Field>
-        <Field className="flex flex-col gap-1.5">
-          <ClinicalFieldLabel htmlFor={`${idPrefix}-assessment`} label={messages.assessment} required />
-          <Textarea
-            defaultValue={content.assessment}
-            id={`${idPrefix}-assessment`}
-            maxLength={4_000}
-            minLength={2}
-            name="assessment"
-            required
-          />
-        </Field>
-        <Field className="flex flex-col gap-1.5">
-          <ClinicalFieldLabel htmlFor={`${idPrefix}-disposition`} label={messages.disposition} required />
-          <Textarea
-            defaultValue={content.disposition}
-            id={`${idPrefix}-disposition`}
-            maxLength={4_000}
-            minLength={2}
-            name="disposition"
-            required
-          />
-        </Field>
-        <Field className="flex flex-col gap-1.5 col-span-full">
-          <ClinicalFieldLabel htmlFor={`${idPrefix}-follow-up`} label={messages.followUp} required />
-          <Textarea
-            defaultValue={content.followUp}
-            id={`${idPrefix}-follow-up`}
-            maxLength={4_000}
-            minLength={2}
-            name="followUp"
-            required
-          />
-        </Field>
+        {trailingFields.map(spec => renderRevisionField(spec))}
         {includeRevisionReason ? (
           <Field className="flex flex-col gap-1.5 col-span-full">
             <ClinicalFieldLabel htmlFor={`${idPrefix}-reason`} label={messages.revisionReason} required />

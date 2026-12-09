@@ -3,7 +3,6 @@ import {
   type ClinicalDocumentContent,
   type DoctorCaseDetail,
 } from '@clinmesh/contracts/his'
-import { emptyAuxiliaryExamination } from './imaging-report-summary.ts'
 
 export function hasClinicalDocumentContentDifference(
   left: ClinicalDocumentContent,
@@ -20,7 +19,7 @@ export function createWorkingClinicalDocument(detail: DoctorCaseDetail): Clinica
     allergyHistory: '',
     assessment: '',
     auxiliaryExamination: detail.report === undefined
-      ? emptyAuxiliaryExamination
+      ? ''
       : detail.report.results.map(result => `${result.code} ${String(result.value)}`).join('；'),
     chiefComplaint: detail.presentation?.chiefComplaint ?? '',
     disposition: '',

@@ -812,12 +812,14 @@ describe('ClinMesh CLI Agent Skills', () => {
       const operation = inspectExample(program, line).operation!
       expect(operation.version).toBe(version)
       expect(operation.input.safeParse({ ...input, document }).success).toBe(true)
-      expect(operation.input.safeParse({ ...input, document: { ...document, familyHistory: '', allergyHistory: '' } }).success).toBe(true)
+      expect(operation.input.safeParse({ ...input, document: { ...document, familyHistory: '', allergyHistory: '', auxiliaryExamination: '' } }).success).toBe(true)
       expect(operation.input.safeParse({ ...input, document: { ...document, familyHistory: '史'.repeat(4001) } }).success).toBe(false)
       expect(operation.summary).toContain('familyHistory')
+      expect(operation.summary).toContain('auxiliaryExamination')
     }
     expect(skill).toContain('`familyHistory`')
     expect(skill).toContain('`allergyHistory`')
+    expect(skill).toContain('`auxiliaryExamination`')
     expect(skill).toContain('不创建正式 AllergyIntolerance')
     const example = JSON.parse(skill.match(/`document\.json`[^]*?```json\n(\{[\s\S]*?\})\n```/)![1]!)
     expect(example).toMatchObject({ menstrualHistory: expect.any(String), obstetricHistory: expect.any(String) })

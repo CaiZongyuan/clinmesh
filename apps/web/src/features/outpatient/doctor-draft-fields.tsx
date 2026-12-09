@@ -73,18 +73,29 @@ function fieldId(children: ReactNode): string | undefined {
   return result
 }
 
-export function DoctorDraftField({ draftKey, ...props }: ComponentProps<typeof PrimitiveField> & { draftKey?: string; 'data-clinical-document-field'?: string }) {
+export function DoctorDraftField({
+  assistedEnabled = true,
+  draftKey,
+  ...props
+}: ComponentProps<typeof PrimitiveField> & {
+  assistedEnabled?: boolean | undefined
+  draftKey?: string
+  'data-clinical-document-field'?: string
+  'data-clinical-document-revised'?: string | undefined
+}) {
   const scope = useContext(DraftScope)
   const marks = useContext(DraftEdits)
   const item = useContext(DraftItem)
   const id = draftKey ?? fieldId(props.children)
-  if (scope === null || marks === null || id === undefined || /correction|revision|reason/.test(id)
+  if (scope === null || marks === null || id === undefined || /correction|reason|-revision$/.test(id)
     || ['diagnosis', 'prescription', 'laboratory', 'imaging', 'pathology'].includes(scope.kind) && item === undefined) return <PrimitiveField {...props} />
   const key = `${scope.caseId}:${scope.kind}:${item ?? ''}:${id}`
-  const assisted = scope.revision > (marks.edits[key] ?? 0) && (item === undefined || scope.revision > (marks.edits[`${scope.caseId}:${scope.kind}:item:${item}`] ?? 0))
-  const { 'data-clinical-document-field': clinicalField, ...fieldProps } = props
+  const assisted = assistedEnabled
+    && scope.revision > (marks.edits[key] ?? 0)
+    && (item === undefined || scope.revision > (marks.edits[`${scope.caseId}:${scope.kind}:item:${item}`] ?? 0))
+  const { 'data-clinical-document-field': clinicalField, 'data-clinical-document-revised': clinicalRevised, ...fieldProps } = props
   const placement = props.className?.split(' ').filter(token => token.includes('col-span')).join(' ')
-  return <div className={placement} data-clinical-document-field={clinicalField}>
+  return <div className={placement} data-clinical-document-field={clinicalField} data-clinical-document-revised={clinicalRevised}>
     <AgentDraftField assisted={assisted} locale={scope.locale} onUserEdit={() => {
       // 门户中的受控输入先读取事件值，再更新来源，避免捕获阶段重渲染恢复旧值。
       queueMicrotask(() => marks.dismiss(key, scope.revision))

@@ -772,6 +772,10 @@ export function useDoctorCaseModel({
     onError: async (_error, variables) => refreshCaseById(variables.caseId),
     onSuccess: async (_response, variables) => {
       useConsultationAmbientStore.getState().clearHumanEditedFields(variables.caseId)
+      if ((detail.data?.clinicalDocument?.signed.length ?? 0) > 0) {
+        signStructuredDocument.reset()
+        reviseClinicalDocument.reset()
+      }
       await refreshCaseById(variables.caseId)
     },
   })
@@ -797,6 +801,10 @@ export function useDoctorCaseModel({
     onError: async (_error, variables) => refreshCaseById(variables.caseId),
     onSuccess: async (_response, variables) => {
       useConsultationAmbientStore.getState().clearHumanEditedFields(variables.caseId)
+      if ((detail.data?.clinicalDocument?.signed.length ?? 0) > 0) {
+        signStructuredDocument.reset()
+        reviseClinicalDocument.reset()
+      }
       await refreshCaseById(variables.caseId)
     },
   })
@@ -848,6 +856,7 @@ export function useDoctorCaseModel({
       useConsultationAmbientStore.getState().clearHumanEditedFields(variables.caseId)
       setWorkingClinicalDocuments(({ [variables.caseId]: _cleared, ...rest }) => rest)
       prepareClinicalDocumentSign.reset()
+      reviseClinicalDocument.reset()
       await refreshCaseById(variables.caseId)
     },
   })
@@ -868,6 +877,7 @@ export function useDoctorCaseModel({
     },
     onSuccess: async (_response, variables) => {
       setWorkingClinicalDocuments(({ [variables.caseId]: _cleared, ...rest }) => rest)
+      signStructuredDocument.reset()
       await Promise.all([
         refreshCaseById(variables.caseId),
         refreshCompletedCaseDetails(),
@@ -1076,8 +1086,14 @@ export function useDoctorCaseModel({
   const hasUnsavedClinicalDocumentChanges = persistedWorkingClinicalDocument !== undefined && currentClinicalDocument !== undefined
     && (Object.keys(persistedWorkingClinicalDocument) as Array<keyof ClinicalDocumentContent>)
       .some(field => (currentClinicalDocument[field] ?? '') !== (persistedWorkingClinicalDocument[field] ?? ''))
-  const clinicalDocumentUpdates = useClinicalDocumentUpdates(detail.data?.caseId, currentClinicalDocument,
-    detail.data?.encounter.status === 'in-progress' && (detail.data.clinicalDocument?.signed.length ?? 0) === 0)
+  const latestSignedClinicalDocumentId = detail.data?.clinicalDocument?.signed
+    .toSorted((left, right) => right.revisionNumber - left.revisionNumber)[0]?.documentId
+  const clinicalDocumentUpdates = useClinicalDocumentUpdates(
+    detail.data?.caseId,
+    currentClinicalDocument,
+    detail.data?.encounter.status === 'in-progress',
+    latestSignedClinicalDocumentId,
+  )
   const canCorrectReports = session.availableRoles.some(role => role.code === 'administrator')
   const runImagingAction = async <Result,>(caseId: string, action: () => Promise<Result>): Promise<Result> => {
     const result = await action()

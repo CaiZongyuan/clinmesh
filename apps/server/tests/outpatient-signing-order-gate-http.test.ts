@@ -678,7 +678,7 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
   it('allows confirm-no-medication after signing & primary diagnosis confirmation and keeps legacy non-Consultation outpatient path unchanged', async () => {
     const visit = await setupBreastAndChestConsultation()
     const { runtime, doctor, encounterId, outpatientCaseId } = visit
-    await signInitialOutpatientDocument(runtime, doctor, outpatientCaseId)
+    await signInitialOutpatientDocument(runtime, doctor, outpatientCaseId, { auxiliaryExamination: '' })
     const confirmed = await confirmPrimaryOutpatientDiagnosis(runtime, doctor, outpatientCaseId, 'diagnosis-influenza')
     const noMedRes = await runtime.app.request(
       `/api/his/v1/encounters/${encounterId}/medication-conclusion/actions/confirm-no-medication`,
@@ -707,6 +707,7 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
       await (await runtime.app.request(`/api/his/v1/doctor/completed-cases/${outpatientCaseId}`, { headers: { cookie: doctor } })).json(),
     )
     const rootDoc = completedNoMedDetail.clinicalDocuments.at(-1)!
+    expect(rootDoc.content).toMatchObject({ auxiliaryExamination: '' })
     const postCompleteReviseRes = await runtime.app.request(
       `/api/his/v1/clinical-documents/${rootDoc.compositionId}/actions/revise`,
       mutation(doctor, {

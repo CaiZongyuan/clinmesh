@@ -7,6 +7,7 @@ import type { ClinicalDocumentContent, DoctorCaseDetail } from '@clinmesh/contra
 import { checkClinicalDocumentQualityRequestSchema, clinicalDocumentQualityControlStateSchema, type ClinicalDocumentQualityControlState } from '@clinmesh/contracts/his'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ClinicalDocumentPage, type ClinicalDocumentPageActions } from './clinical-document-page.tsx'
+import { DoctorDraftMarksProvider, DoctorDraftScope } from './doctor-draft-fields.tsx'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 
 const clients: QueryClient[] = []
@@ -220,4 +221,128 @@ it('merges collapsed reproductive history fields without duplicate labels, resto
     document: expect.objectContaining({ menstrualHistory: '', obstetricHistory: '无特殊。' }),
     reason: '补充核对。',
   }))
+})
+
+it('treats auxiliary examination as optional during initial signing and post-sign revision', async () => {
+  stubReadyQualityFetch()
+  const user = userEvent.setup()
+  const { actions, props } = setup()
+  const blankAuxiliary: ClinicalDocumentContent = { ...content, auxiliaryExamination: '' }
+  const unsignedDetail: DoctorCaseDetail = { ...detail, clinicalDocument: { signed: [] } }
+  const { rerender } = render(<ClinicalDocumentPage {...props} detail={unsignedDetail} workingDocument={blankAuxiliary} />)
+
+  const draftForm = screen.getByRole('form', { name: '结构化病历' })
+  const draftAuxInput = within(draftForm).getByLabelText<HTMLTextAreaElement>('辅助检查')
+  expect(draftAuxInput.required).toBe(false)
+  expect(draftForm.querySelector('[data-clinical-document-field="auxiliaryExamination"] [data-required-indicator]')).toBeNull()
+  await user.click(within(draftForm).getByRole('button', { name: '签署病历' }))
+  expect(actions.prepareSign.onSubmit).toHaveBeenCalledWith(expect.objectContaining({ auxiliaryExamination: '' }))
+
+  const signedBlankAux = { ...signed(1), content: blankAuxiliary }
+  rerender(<ClinicalDocumentPage {...props} detail={{ ...detail, clinicalDocument: { signed: [signedBlankAux] } }} workingDocument={blankAuxiliary} />)
+  const revisionForm = screen.getByRole('form', { name: '修订病历版本' })
+  const revisionAuxInput = within(revisionForm).getByLabelText<HTMLTextAreaElement>('辅助检查')
+  expect(revisionAuxInput.required).toBe(false)
+  expect(revisionAuxInput.closest('[data-slot="field"]')!.querySelector('[data-required-indicator]')).toBeNull()
+  await user.type(within(revisionForm).getByLabelText('修订原因'), '无辅助检查时补充评估。')
+  await user.click(within(revisionForm).getByRole('button', { name: '提交病历修订' }))
+  const dialog = screen.getByRole('alertdialog', { name: '确认提交病历修订' })
+  await user.click(within(dialog).getByRole('button', { name: '确认提交修订' }))
+  expect(actions.revise.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+    document: expect.objectContaining({ auxiliaryExamination: '' }),
+    reason: '无辅助检查时补充评估。',
+  }))
+})
+
+it('renders mutually exclusive status alerts across initial sign, saved revision, and pending revision draft', () => {
+  const { actions, props } = setup()
+  const bothSucceeded: ClinicalDocumentPageActions = {
+    ...actions,
+    revise: { ...actions.revise, success: true },
+    sign: { ...actions.sign, success: true },
+  }
+  const latestSigned = signed(3)
+  const { rerender } = render(
+    <ClinicalDocumentPage
+      {...props}
+      actions={bothSucceeded}
+      detail={{ ...detail, clinicalDocument: { signed: [signed(1), signed(2), latestSigned] } }}
+      workingDocument={latestSigned.content}
+    />,
+  )
+
+  expect(screen.getByText('病历修订已保存')).toBeTruthy()
+  expect(screen.queryByText('病历已签署')).toBeNull()
+  expect(screen.queryByText('存在待签署的病历修订草稿')).toBeNull()
+
+  const pendingDraft = {
+    ...latestSigned.content,
+    assessment: '修订草稿新评估。',
+    auxiliaryExamination: '高敏肌钙蛋白 I 升高。',
+    updatedAt: '2026-10-16T10:15:00+08:00',
+    version: 4,
+  }
+  rerender(
+    <ClinicalDocumentPage
+      {...props}
+      actions={bothSucceeded}
+      detail={{ ...detail, clinicalDocument: { draft: pendingDraft, signed: [signed(1), signed(2), latestSigned] } }}
+      workingDocument={pendingDraft}
+    />,
+  )
+
+  expect(screen.getByText('存在待签署的病历修订草稿')).toBeTruthy()
+  expect(screen.getByText(/当前修订草稿有 2 项变更/)).toBeTruthy()
+  expect(screen.queryByText('病历已签署')).toBeNull()
+  expect(screen.queryByText('病历修订已保存')).toBeNull()
+})
+
+it('highlights only modified fields in the post-sign revision form with diff badges, live updates, and assistant borders', () => {
+  const { props } = setup()
+  const latestSigned = signed(1)
+  const revisionDraft = {
+    ...latestSigned.content,
+    assessment: '结合心电图及肌钙蛋白，考虑 NSTEMI。',
+    auxiliaryExamination: '12 导联心电图：V2-V5 ST 压低。',
+    updatedAt: '2026-10-16T10:20:00+08:00',
+    version: 2,
+  }
+  const onSeen = vi.fn()
+  render(
+    <DoctorDraftMarksProvider>
+      <DoctorDraftScope caseId={detail.caseId} kind="record" locale="zh-CN" revision={1}>
+        <ClinicalDocumentPage
+          {...props}
+          detail={{ ...detail, clinicalDocument: { draft: revisionDraft, signed: [latestSigned] } }}
+          updates={{
+            fields: { auxiliaryExamination: 1 },
+            onSeen,
+            viewedMilliseconds: new Map(),
+          }}
+          workingDocument={revisionDraft}
+        />
+      </DoctorDraftScope>
+    </DoctorDraftMarksProvider>,
+  )
+
+  const form = screen.getByRole('form', { name: '修订病历版本' })
+  const auxField = form.querySelector<HTMLElement>('[data-clinical-document-field="auxiliaryExamination"]')!
+  const assessmentField = form.querySelector<HTMLElement>('[data-clinical-document-field="assessment"]')!
+  const chiefField = form.querySelector<HTMLElement>('[data-clinical-document-field="chiefComplaint"]')!
+  const reasonInput = within(form).getByLabelText('修订原因')
+
+  expect(auxField.getAttribute('data-clinical-document-revised')).toBe('true')
+  expect(within(auxField).getByText('已更新')).toBeTruthy()
+  expect(auxField.querySelector('[data-agent-draft-source="assistant"]')).not.toBeNull()
+  expect(auxField.querySelector('[data-clinical-document-update]')).not.toBeNull()
+
+  expect(assessmentField.getAttribute('data-clinical-document-revised')).toBe('true')
+  expect(within(assessmentField).getByTestId('emr-revision-diff-badge-assessment').textContent).toBe('已修订')
+  expect(assessmentField.querySelector('[data-agent-draft-source="assistant"]')).not.toBeNull()
+
+  expect(chiefField.getAttribute('data-clinical-document-revised')).toBeNull()
+  expect(within(chiefField).queryByText('已修订')).toBeNull()
+  expect(chiefField.querySelector('[data-agent-draft-source="assistant"]')).toBeNull()
+
+  expect(reasonInput.closest('[data-agent-draft-source="assistant"]')).toBeNull()
 })

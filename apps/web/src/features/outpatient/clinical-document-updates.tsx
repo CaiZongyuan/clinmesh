@@ -12,8 +12,14 @@ export interface ClinicalDocumentUpdates {
 
 // These baselines describe displayed text, including unsaved edits, rather than
 // another copy of server state. A manual edit advances its baseline immediately.
-export function useClinicalDocumentUpdates(caseId: string | undefined, document: ClinicalDocumentContent | undefined, editable: boolean) {
+export function useClinicalDocumentUpdates(
+  caseId: string | undefined,
+  document: ClinicalDocumentContent | undefined,
+  editable: boolean,
+  resetKey?: string | undefined,
+) {
   const baselines = useRef<Record<string, ClinicalDocumentContent>>({})
+  const resetKeys = useRef<Record<string, string | undefined>>({})
   const revision = useRef(0)
   const viewedMilliseconds = useRef(new Map<number, number>())
   const [updates, setUpdates] = useState<Record<string, FieldUpdates>>({})
@@ -26,8 +32,11 @@ export function useClinicalDocumentUpdates(caseId: string | undefined, document:
   useLayoutEffect(() => {
     if (caseId === undefined || document === undefined) return
     const previous = baselines.current[caseId]
+    const previousResetKey = resetKeys.current[caseId]
+    const resetChanged = previous !== undefined && previousResetKey !== resetKey
     baselines.current[caseId] = document
-    if (!editable) {
+    resetKeys.current[caseId] = resetKey
+    if (!editable || resetChanged) {
       setUpdates(current => current[caseId] === undefined ? current : { ...current, [caseId]: {} })
       return
     }
@@ -38,7 +47,7 @@ export function useClinicalDocumentUpdates(caseId: string | undefined, document:
     setUpdates(current => ({ ...current, [caseId]: {
       ...current[caseId], ...changedRevisions,
     } }))
-  }, [caseId, document, editable])
+  }, [caseId, document, editable, resetKey])
 
   const onEdit = useCallback((editedCaseId: string, next: ClinicalDocumentContent) => {
     const previous = baselines.current[editedCaseId]

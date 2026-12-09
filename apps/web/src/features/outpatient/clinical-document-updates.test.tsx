@@ -50,3 +50,20 @@ it('keeps a newer update when an older display completes, ignores unchanged resp
   rerender({ document: first, editable: false })
   expect(result.current.fields).toEqual({})
 })
+
+it('clears stale reminders when resetKey changes on signing while still tracking post-sign revision updates', () => {
+  const { result, rerender } = renderHook(
+    ({ document, resetKey }) => useClinicalDocumentUpdates('first', document, true, resetKey),
+    { initialProps: { document: initial, resetKey: undefined as string | undefined } },
+  )
+  const preSignUpdate = { ...initial, historyOfPresentIllness: '术前自动整理现病史' }
+  rerender({ document: preSignUpdate, resetKey: undefined })
+  expect(result.current.fields.historyOfPresentIllness).toBeDefined()
+
+  rerender({ document: preSignUpdate, resetKey: 'signed-v1' })
+  expect(result.current.fields).toEqual({})
+
+  const postSignRevision = { ...preSignUpdate, assessment: '结合检验结果更新为 NSTEMI' }
+  rerender({ document: postSignRevision, resetKey: 'signed-v1' })
+  expect(Object.keys(result.current.fields)).toEqual(['assessment'])
+})

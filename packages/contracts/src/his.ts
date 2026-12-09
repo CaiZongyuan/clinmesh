@@ -1193,7 +1193,7 @@ export const confirmClinicalVisitKindResponseSchema = commandResponseSchema(z.ob
 export const clinicalDocumentContentSchema = z.object({
   allergyHistory: z.string().trim().max(4_000).optional(),
   assessment: z.string().trim().min(2).max(4_000),
-  auxiliaryExamination: z.string().trim().min(2).max(4_000).optional(),
+  auxiliaryExamination: z.string().trim().max(4_000).optional(),
   chiefComplaint: z.string().trim().min(2).max(1_000),
   disposition: z.string().trim().min(2).max(4_000),
   familyHistory: z.string().trim().max(4_000).optional(),

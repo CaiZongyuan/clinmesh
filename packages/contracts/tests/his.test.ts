@@ -64,19 +64,19 @@ function completedCaseLaboratoryRequestFixture() {
 }
 
 describe('HIS contracts', () => {
-  it('keeps old documents readable and allows explicitly empty family and allergy history without inventing negatives', () => {
+  it('keeps old documents readable and allows explicitly empty optional fields without inventing negatives', () => {
     const legacy = { assessment: '继续评估。', chiefComplaint: '头晕一周。', disposition: '门诊随访。',
       followUp: '加重时就诊。', historyOfPresentIllness: '站立时头晕。', physicalExamination: '神志清楚。' }
     expect(clinicalDocumentContentSchema.parse(legacy)).toEqual(legacy)
-    expect(clinicalDocumentContentSchema.parse({ ...legacy, familyHistory: '  ', allergyHistory: '' }))
-      .toEqual({ ...legacy, familyHistory: '', allergyHistory: '' })
-    expect(clinicalDocumentDraftContentSchema.parse({ ...legacy, familyHistory: '  ', allergyHistory: '' }))
-      .toEqual({ ...legacy, familyHistory: '  ', allergyHistory: '' })
+    expect(clinicalDocumentContentSchema.parse({ ...legacy, familyHistory: '  ', allergyHistory: '', auxiliaryExamination: '  ' }))
+      .toEqual({ ...legacy, familyHistory: '', allergyHistory: '', auxiliaryExamination: '' })
+    expect(clinicalDocumentDraftContentSchema.parse({ ...legacy, familyHistory: '  ', allergyHistory: '', auxiliaryExamination: '  ' }))
+      .toEqual({ ...legacy, familyHistory: '  ', allergyHistory: '', auxiliaryExamination: '  ' })
     for (const schema of [clinicalDocumentContentSchema, clinicalDocumentDraftContentSchema]) {
-      expect(schema.parse({ ...legacy, familyHistory: '父亲患高血压。', allergyHistory: '青霉素过敏。' })).toMatchObject({
-        familyHistory: '父亲患高血压。', allergyHistory: '青霉素过敏。',
+      expect(schema.parse({ ...legacy, familyHistory: '父亲患高血压。', allergyHistory: '青霉素过敏。', auxiliaryExamination: '' })).toMatchObject({
+        familyHistory: '父亲患高血压。', allergyHistory: '青霉素过敏。', auxiliaryExamination: '',
       })
-      for (const field of ['familyHistory', 'allergyHistory', 'menstrualHistory', 'obstetricHistory']) {
+      for (const field of ['familyHistory', 'allergyHistory', 'auxiliaryExamination', 'menstrualHistory', 'obstetricHistory']) {
         expect(schema.parse({ ...legacy, [field]: '患者自述相关病史。' })).toMatchObject({ [field]: '患者自述相关病史。' })
         expect(schema.safeParse({ ...legacy, [field]: '史'.repeat(4001) }).success).toBe(false)
       }
