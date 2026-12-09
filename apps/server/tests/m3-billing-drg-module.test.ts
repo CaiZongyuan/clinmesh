@@ -1279,14 +1279,15 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
         'kernel:setInterval:25',
         'kernel:setInterval:3600000',
         'kernel:setInterval:3600000',
+        'kernel:setInterval:15000',
       ])
-      expect(activeTimers.size).toBe(4)
+      expect(activeTimers.size).toBe(5)
       expect(runtimeWithAutoDispatch.voice).toBeDefined()
       await runtimeWithAutoDispatch.close()
       runtimes.pop()
       expect(activeTimers.size).toBe(0)
 
-      // 2. Without autoDispatchIntervalMs: only the retention compaction timer starts (exact existing semantics)
+      // 2. Without autoDispatchIntervalMs: retention compaction + inbound heartbeat timers start
       lifecycleTrace.length = 0
       const runtimeManualDispatch = await createClinMeshRuntime({
         authBaseUrl: 'http://localhost',
@@ -1302,8 +1303,9 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
         'kernel:modelUsage.subscribe',
         'kernel:setInterval:3600000',
         'kernel:setInterval:3600000',
+        'kernel:setInterval:15000',
       ])
-      expect(activeTimers.size).toBe(2)
+      expect(activeTimers.size).toBe(3)
       await runtimeManualDispatch.close()
       runtimes.pop()
       expect(activeTimers.size).toBe(0)
@@ -1843,7 +1845,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
         trustedOrigins: ['http://localhost'],
       })
       runtimes.push(zeroRuntime)
-      expect(activeTimers.size).toBe(4)
+      expect(activeTimers.size).toBe(5)
       await zeroRuntime.close()
       runtimes.pop()
       expect(activeTimers.size).toBe(0)
