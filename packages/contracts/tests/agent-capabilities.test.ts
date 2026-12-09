@@ -20,6 +20,7 @@ import {
   getHisOperation,
   hisOperationCatalog,
 } from '@clinmesh/contracts/his-operations'
+import { clinicalDocumentOperationIds } from '../src/his-operations-runtime.ts'
 
 /**
  * Explicit allowlist of non-draft / non-preview `risk: 'write'` operations that may run
@@ -430,8 +431,8 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
 
     // 直接写命令／草稿／纯人类操作均不得出现在内置助手委托投影中
     for (const blockedId of [
-      'encounter.clinical-document.sign.preview',
-      'encounter.clinical-document.sign.cancel',
+      clinicalDocumentOperationIds.previewSign,
+      clinicalDocumentOperationIds.cancelSign,
       'payment.preview',
       'refund.preview',
       'encounter.consultation.ask',
