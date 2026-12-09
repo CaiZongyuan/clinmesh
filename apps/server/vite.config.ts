@@ -1,9 +1,33 @@
-import { defineConfig } from 'vite'
+import { cpSync, existsSync, rmSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { defineConfig, type Plugin } from 'vite'
+
+/**
+ * 将官方内置 v2 专病包与医院基础层配置随服务端生产构建一并输出至 `dist/`，
+ * 确保在无源码树的独立运行环境中可加载全部官方专病包。
+ */
+function shipOfficialRuntimeAssetsPlugin(): Plugin {
+  const packageRoot = import.meta.dirname
+  return {
+    name: 'clinmesh-ship-official-runtime-assets',
+    closeBundle() {
+      const distDir = resolve(packageRoot, 'dist')
+      for (const relativeDir of ['disease-packs', 'hospital-overlays'] as const) {
+        const sourceDir = resolve(packageRoot, relativeDir)
+        if (!existsSync(sourceDir)) continue
+        const targetDir = resolve(distDir, relativeDir)
+        rmSync(targetDir, { force: true, recursive: true })
+        cpSync(sourceDir, targetDir, { recursive: true })
+      }
+    },
+  }
+}
 
 export default defineConfig({
   define: {
     __CLINMESH_PRODUCTION_BUILD__: 'true',
   },
+  plugins: [shipOfficialRuntimeAssetsPlugin()],
   build: {
     emptyOutDir: true,
     outDir: 'dist',

@@ -1,4 +1,5 @@
 import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
+import type { EffectiveDiseasePack } from '@clinmesh/contracts/disease-pack'
 import {
   guidelineTopicBundleSchema,
   guidelineTopicReadSchema,
@@ -17,7 +18,6 @@ import {
 } from '@clinmesh/core/as-of-cutoff'
 import { z } from 'zod'
 import type { ActorContext, FhirRepository, RepositoryContext } from '../../../kernel/index.ts'
-import { getDefaultDiseasePackRegistryReader } from '../../hospital-catalog/index.ts'
 import { resolvePatientGuidelinePopulation } from '../domain/clinical-score-helpers.ts'
 import type { GuidelinePatientPopulation } from '../domain/guideline-corpus-policy.ts'
 import {
@@ -49,11 +49,42 @@ import type {
 export type { GuidelineTopicSourceReadResult, RegisteredGuidelineTopicEntry }
 export { UnknownGuidelineTopicError }
 
+const MAX_PACK_TOPIC_CACHE_ENTRIES = 256
+const packTopicEntriesCache = new Map<string, readonly RegisteredGuidelineTopicEntry[]>()
+
+function packTopicCacheKey(effective: EffectiveDiseasePack): string {
+  return `${effective.pack.manifest.id}@${effective.pack.manifest.version}:${effective.contentHash}`
+}
+
+function getCachedPackTopicEntries(
+  effective: EffectiveDiseasePack,
+): readonly RegisteredGuidelineTopicEntry[] {
+  const key = packTopicCacheKey(effective)
+  const cached = packTopicEntriesCache.get(key)
+  if (cached !== undefined) return cached
+  const built = Object.freeze(collectPackTopicEntriesFromEffectivePacks([effective]))
+  if (packTopicEntriesCache.size >= MAX_PACK_TOPIC_CACHE_ENTRIES) {
+    const oldestKey = packTopicEntriesCache.keys().next().value
+    if (oldestKey !== undefined) packTopicEntriesCache.delete(oldestKey)
+  }
+  packTopicEntriesCache.set(key, built)
+  return built
+}
+
 export function listRegisteredGuidelineTopicEntries(
   registry?: CdsDiseasePackRegistryPort,
 ): readonly RegisteredGuidelineTopicEntry[] {
-  const effectiveRegistry = registry ?? getDefaultDiseasePackRegistryReader()
-  return collectPackTopicEntriesFromEffectivePacks(effectiveRegistry.listEffective())
+  if (registry === undefined) return []
+  const entries: RegisteredGuidelineTopicEntry[] = []
+  const seenIds = new Set<string>()
+  for (const effective of registry.listEffective()) {
+    for (const entry of getCachedPackTopicEntries(effective)) {
+      if (seenIds.has(entry.definition.id)) continue
+      seenIds.add(entry.definition.id)
+      entries.push(entry)
+    }
+  }
+  return entries
 }
 
 export function getGuidelineTopicEntry(
@@ -78,15 +109,16 @@ export function getGuidelineTopicDefinition(
   return getGuidelineTopicEntry(topicId, registry).definition
 }
 
-let cachedLegacyPciStentFingerprint: string | null | undefined
-
-export function legacyPciStentTopicFingerprintIfUnchanged(definition: GuidelineTopicDefinition): string | null {
-  if (cachedLegacyPciStentFingerprint === undefined) {
-    cachedLegacyPciStentFingerprint =
-      listRegisteredGuidelineTopicEntries().find(entry => entry.definition.conclusionKinds.includes('stent-category'))?.definition.fingerprint
-      ?? null
-  }
-  return computeLegacyPciStentTopicFingerprint(definition, cachedLegacyPciStentFingerprint)
+export function legacyPciStentTopicFingerprintIfUnchanged(
+  definition: GuidelineTopicDefinition,
+  registry?: CdsDiseasePackRegistryPort,
+): string | null {
+  const currentReferenceFingerprint =
+    listRegisteredGuidelineTopicEntries(registry)
+      .find(entry => entry.definition.conclusionKinds.includes('stent-category'))
+      ?.definition.fingerprint
+    ?? null
+  return computeLegacyPciStentTopicFingerprint(definition, currentReferenceFingerprint)
 }
 
 export function collectActivePackGuidelineTopicIds(

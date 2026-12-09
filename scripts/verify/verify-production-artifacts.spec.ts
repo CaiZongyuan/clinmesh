@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -18,10 +19,22 @@ function createFixture(files: Record<string, string>): string {
 }
 
 function cleanFixtureFiles(): Record<string, string> {
+  const triggersJson = `${JSON.stringify({ triggers: [] }, null, 2)}\n`
+  const triggersSha = createHash('sha256').update(triggersJson).digest('hex')
   return {
     'apps/server/package.json': JSON.stringify({ name: '@clinmesh/server', dependencies: { hono: '4.13.3' } }),
     'apps/web/package.json': JSON.stringify({ name: '@clinmesh/web', dependencies: { react: '19.2.3' } }),
     'apps/server/dist/index.js': 'export const app = () => "/api/agents/sessions";\n',
+    'apps/server/dist/disease-packs/sample-pack/manifest.json': JSON.stringify({
+      formatVersion: 2,
+      id: 'sample-pack',
+      signingKeyId: null,
+      version: '1.0.0',
+    }),
+    'apps/server/dist/disease-packs/sample-pack/checksums.json': JSON.stringify({
+      files: [{ path: 'data/triggers.json', sha256: triggersSha }],
+    }),
+    'apps/server/dist/disease-packs/sample-pack/data/triggers.json': triggersJson,
     'apps/web/dist/index.html': '<!doctype html><html><body><script src="/assets/main.js"></script></body></html>\n',
     'apps/web/dist/assets/main.js': 'export const routes = ["/", "/settings", "/settings/developer/canvas"];\n',
   }
@@ -39,7 +52,26 @@ describe('verifyProductionArtifacts', () => {
     const result = verifyProductionArtifacts(root)
 
     expect(result.violations).toEqual([])
-    expect(result.scannedFiles).toEqual({ server: 1, web: 2 })
+    expect(result.scannedFiles).toEqual({ server: 4, web: 2 })
+  })
+
+  it('rejects missing or tampered shipped official disease packs in server dist', () => {
+    const missingPacksRoot = createFixture({
+      'apps/server/package.json': JSON.stringify({ name: '@clinmesh/server' }),
+      'apps/web/package.json': JSON.stringify({ name: '@clinmesh/web' }),
+      'apps/server/dist/index.js': 'export const ok = true;\n',
+      'apps/web/dist/index.html': '<!doctype html><html></html>\n',
+      'apps/web/dist/assets/main.js': 'export const ok = true;\n',
+    })
+    const missingResult = verifyProductionArtifacts(missingPacksRoot)
+    expect(missingResult.violations.some(v => v.category === 'missing-official-disease-packs')).toBe(true)
+
+    const tamperedRoot = createFixture({
+      ...cleanFixtureFiles(),
+      'apps/server/dist/disease-packs/sample-pack/data/triggers.json': '{"triggers":["tampered"]}\n',
+    })
+    const tamperedResult = verifyProductionArtifacts(tamperedRoot)
+    expect(tamperedResult.violations.some(v => v.category === 'invalid-official-disease-pack' && v.detail.includes('checksum mismatch'))).toBe(true)
   })
 
   it('fails closed when server or web dist directories or entrypoints are missing', () => {

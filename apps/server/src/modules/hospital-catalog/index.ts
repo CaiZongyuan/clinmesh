@@ -46,13 +46,10 @@ export {
   resolveRepoRoot,
 } from './infra/hospital-pack-loader.ts'
 export {
-  getDefaultDiseasePackRegistryReader,
   listHospitalGeneralLabPanels,
-  loadDefaultEffectiveDiseasePacks,
   loadHospitalBaselineConfig,
   resolveServerPackageAsset,
-  type DiseasePackRegistryReader,
-} from './infra/disease-pack-asset-loader.ts'
+} from './infra/hospital-baseline-loader.ts'
 export {
   baselineMedicationEntrySchema,
   cardiovascularMaterialsFileSchema,

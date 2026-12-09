@@ -35,6 +35,7 @@ import type {
 import {
   CdsDomainError,
   type CdsClinicalDataPort,
+  type CdsDiseasePackRegistryPort,
   type CdsDiseasePackRuntimePort,
   type CdsGuidelineCorpusPort,
   type CdsGuidelineTopicPort,
@@ -61,14 +62,23 @@ import type { InpatientGuidelineAdvice } from './inpatient-guideline-advice.ts'
 
 export function createCdsGuidelineTopicPort(options: {
   readonly clinicalData: CdsClinicalDataPort
+  readonly defaultRegistry?: (() => CdsDiseasePackRegistryPort | undefined) | undefined
   readonly fhir: FhirRepository
   readonly guidelines?: CdsGuidelineCorpusPort | undefined
 }): CdsGuidelineTopicPort {
+  const resolveRegistry = (registry?: CdsDiseasePackRegistryPort): CdsDiseasePackRegistryPort | undefined => (
+    registry ?? options.defaultRegistry?.()
+  )
   return {
-    listTopicDefinitions: registry => listGuidelineTopicDefinitions(registry),
-    getTopicDefinition: (topicId, registry) => getGuidelineTopicDefinition(topicId, registry),
-    collectActivePackTopicIds: (activeRuntime, registry) => collectActivePackGuidelineTopicIds(activeRuntime, registry),
-    readTopicSource: (topicId, readOptions) => readGuidelineTopicSource(topicId, options.guidelines, readOptions),
+    listTopicDefinitions: registry => listGuidelineTopicDefinitions(resolveRegistry(registry)),
+    getTopicDefinition: (topicId, registry) => getGuidelineTopicDefinition(topicId, resolveRegistry(registry)),
+    collectActivePackTopicIds: (activeRuntime, registry) => (
+      collectActivePackGuidelineTopicIds(activeRuntime, resolveRegistry(registry))
+    ),
+    readTopicSource: (topicId, readOptions) => readGuidelineTopicSource(topicId, options.guidelines, {
+      ...readOptions,
+      registry: resolveRegistry(readOptions?.registry),
+    }),
     extractSupplementaryIndicators: extractOptions => extractSupplementaryIndicators({
       ...extractOptions,
       clinicalData: options.clinicalData,
@@ -81,6 +91,7 @@ export interface CdsServiceOptions {
   readonly clinicalData: CdsClinicalDataPort
   readonly clinicalQuality: ClinicalQualityService
   readonly clinicalScores: ClinicalScoreService
+  readonly diseasePacks?: CdsDiseasePackRuntimePort | undefined
   readonly fhir: FhirRepository
   readonly guidelineAdvice?: InpatientGuidelineAdvice | undefined
   readonly guidelines?: CdsGuidelineCorpusPort | undefined
@@ -92,6 +103,7 @@ export class CdsService implements CdsPort {
   readonly guidelineTopics: CdsGuidelineTopicPort
   readonly #clinicalQuality: ClinicalQualityService
   readonly #clinicalScores: ClinicalScoreService
+  #diseasePacks: CdsDiseasePackRuntimePort | undefined
   readonly #guidelineAdvice: InpatientGuidelineAdvice | undefined
   readonly #inpatientData: CdsInpatientDataPort | undefined
   #promptCards: ClinicalPromptCardService | undefined
@@ -99,11 +111,13 @@ export class CdsService implements CdsPort {
   constructor(options: CdsServiceOptions) {
     this.#clinicalQuality = options.clinicalQuality
     this.#clinicalScores = options.clinicalScores
+    this.#diseasePacks = options.diseasePacks
     this.#guidelineAdvice = options.guidelineAdvice
     this.#inpatientData = options.inpatientData
     this.#promptCards = options.promptCards
     this.guidelineTopics = createCdsGuidelineTopicPort({
       clinicalData: options.clinicalData,
+      defaultRegistry: () => this.#diseasePacks?.registry,
       fhir: options.fhir,
       guidelines: options.guidelines,
     })
@@ -140,6 +154,7 @@ export class CdsService implements CdsPort {
   }
 
   setDiseasePacks(diseasePacks: CdsDiseasePackRuntimePort): void {
+    this.#diseasePacks = diseasePacks
     this.#clinicalQuality.setDiseasePacks(diseasePacks)
     this.#clinicalScores.setDiseasePacks(diseasePacks)
     this.#guidelineAdvice?.setDiseasePacks(diseasePacks)

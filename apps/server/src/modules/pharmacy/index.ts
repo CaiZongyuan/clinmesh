@@ -43,7 +43,6 @@ export {
   listRegisteredOrderSetEntries,
   loadHospitalBaselineConfig,
   orderSetTemplate,
-  orderSetTemplates,
 } from './infra/order-set-template-loader.ts'
 export {
   allergyIntoleranceResourceSchema,

@@ -2245,4 +2245,22 @@ export const ok = loaders
     })
     expect(verifyPackageBoundaries(goodFixture).errors).toEqual([])
   })
+
+  it('forbids server runtime from importing disease pack files or operator scripts (W5-1a)', () => {
+    const badFixture = createFixture({
+      'apps/server/disease-packs/demo-pack/operators/calc.js': 'export default function() { return 1 }\n',
+      'apps/server/src/modules/clinical-evidence/application/bad-import.ts': `
+import calc from '../../../../disease-packs/demo-pack/operators/calc.js'
+export const x = calc
+`,
+      'apps/server/src/modules/clinical-evidence/application/bad-dynamic.ts': `
+export async function loadOp(p: string) {
+  return import(p)
+}
+`,
+    })
+    const result = verifyPackageBoundaries(badFixture)
+    expect(result.errors.some(e => e.includes('bad-import.ts') && e.includes('never import disease pack'))).toBe(true)
+    expect(result.errors.some(e => e.includes('bad-dynamic.ts') && e.includes('never dynamically import'))).toBe(true)
+  })
 })

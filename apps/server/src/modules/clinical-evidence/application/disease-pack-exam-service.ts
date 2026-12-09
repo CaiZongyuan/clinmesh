@@ -555,7 +555,7 @@ export class DiseasePackExamService {
       if (this.#diseasePacks.registry.hasPack(row.pack_id)) {
         const current = this.#diseasePacks.registry.getEffective(row.pack_id)
         if (current.pack.manifest.status === 'active') continue
-        if (current.pack.manifest.status === 'draft' && current.pack.manifest.fingerprint === row.source_fingerprint) {
+        if (current.pack.manifest.status === 'draft' && current.contentHash === row.source_fingerprint) {
           this.#diseasePacks.registry.activatePack(row.pack_id)
           restoredPackIds.push(row.pack_id)
         } else {
@@ -575,7 +575,7 @@ export class DiseasePackExamService {
           if (
             loaded.pack.manifest.id === row.pack_id
             && loaded.pack.manifest.status === 'draft'
-            && loaded.pack.manifest.fingerprint === row.source_fingerprint
+            && loaded.contentHash === row.source_fingerprint
           ) {
             this.#diseasePacks.registry.activatePack(row.pack_id, { packDir: row.pack_dir })
             restoredPackIds.push(row.pack_id)
@@ -891,7 +891,7 @@ export class DiseasePackExamService {
       input,
       operation: 'admin.disease-packs.activate',
     }, () => {
-      const sourceFingerprint = targetEffective.pack.manifest.fingerprint
+      const sourceFingerprint = targetEffective.contentHash
       if (this.#evidence !== undefined) {
         this.#evidence.upsertDiseasePackRegistryActivation(context, {
           activatedAt: nowIso,
@@ -2137,8 +2137,8 @@ export class DiseasePackExamService {
         hospitalOverlay: effective.hospitalOverlay ?? null,
         pack: effective.pack,
       })
-      packDigests.push(`${effective.pack.manifest.id}@${effective.pack.manifest.version}:${effective.pack.manifest.fingerprint}:${contentHash}`)
-      if (!/^[a-f0-9]{64}$/.test(effective.pack.manifest.fingerprint)) {
+      packDigests.push(`${effective.pack.manifest.id}@${effective.pack.manifest.version}:${effective.contentHash}:${contentHash}`)
+      if (!/^[a-f0-9]{64}$/.test(effective.contentHash)) {
         fingerprintErrors.push(`专病包 ${effective.pack.manifest.id} 指纹格式异常`)
       }
     }
