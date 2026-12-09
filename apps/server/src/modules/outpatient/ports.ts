@@ -23,6 +23,7 @@ import type {
   ClinicalCatalog,
   ClinicalDocumentContent,
   clinicalDocumentAgentFactSchema,
+  clinicalDocumentDraftContentSchema,
   clinicalDocumentDraftResponseSchema,
   clinicalDocumentRevisionResponseSchema,
   clinicalDocumentSignPreviewResponseSchema,
@@ -371,10 +372,44 @@ export type ConsultationReplyAttempt = {
   readonly error_code: z.infer<typeof consultationReplyErrorCodeSchema> | null
 }
 
+// ── Legacy Draft Ownership Guard Extension Point ───────────────────────────
+
+export type OutpatientLegacyDraftGroupKind = 'clinical-note' | 'diagnosis-set'
+
+export interface OutpatientLegacyDraftOwnershipGuard {
+  assertLegacyDraftWritable(input: {
+    readonly context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>
+    readonly caseId: string
+    readonly groupKind: OutpatientLegacyDraftGroupKind
+    readonly operationId: string
+  }): void
+}
+
+export interface OutpatientSubjectSummary {
+  readonly caseId: string
+  readonly encounterId: string
+  readonly patientId: string
+  readonly status: string
+}
+
+export interface OutpatientUncommittedLegacyDrafts {
+  readonly clinicalDocument?: z.infer<typeof clinicalDocumentDraftContentSchema> | undefined
+  readonly diagnosis?: DiagnosisDraftEntry[] | undefined
+}
+
 // ── Public OutpatientPort ───────────────────────────────────────────────────
 
 export interface OutpatientPort {
   attachConsultationDialogue(dialogue: OutpatientConsultationDialoguePort): void
+  setLegacyDraftOwnershipGuard?(guard: OutpatientLegacyDraftOwnershipGuard | undefined): void
+  resolveOutpatientSubjectSummary?(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): OutpatientSubjectSummary | undefined
+  readUncommittedLegacyDrafts?(
+    context: ActorContext,
+    caseId: string,
+  ): OutpatientUncommittedLegacyDrafts
 
   // Catalogs & Hospital Services
   registrationCatalog(context: ActorContext): z.infer<typeof registrationCatalogSchema>
@@ -658,6 +693,7 @@ export interface OutpatientPort {
 
   // Diagnosis
   saveDiagnosisDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     entries: DiagnosisDraftEntry[]
@@ -690,6 +726,7 @@ export interface OutpatientPort {
     idempotencyKey: string
   }): CommandResponse<z.infer<typeof firstVisitDraftResponseSchema.shape.data>>
   saveClinicalDocumentDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     document: ClinicalDocumentContent
     encounterId: string

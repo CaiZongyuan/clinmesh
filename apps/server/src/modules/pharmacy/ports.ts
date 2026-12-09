@@ -307,6 +307,17 @@ export interface PharmacyDiseasePackRuntimePort {
   ): PharmacyActiveRuntimeSummary
 }
 
+// ── Legacy Draft Ownership Guard Extension Point ───────────────────────────
+
+export interface PharmacyLegacyDraftOwnershipGuard {
+  assertLegacyDraftWritable(input: {
+    readonly context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>
+    readonly caseId: string
+    readonly groupKind: 'prescription-sheet'
+    readonly operationId: string
+  }): void
+}
+
 // ── Public PharmacyPort ─────────────────────────────────────────────────────
 
 export type { DoctorRecommendationMedicationCatalogItem }
@@ -321,6 +332,11 @@ export interface PharmacySeedInventoryLotInput {
 
 export interface PharmacyPort {
   setDiseasePacks?(diseasePacks: PharmacyDiseasePackRuntimePort): void
+  setLegacyDraftOwnershipGuard?(guard: PharmacyLegacyDraftOwnershipGuard | undefined): void
+  readUncommittedPrescriptionDraft?(
+    context: ActorContext,
+    caseId: string,
+  ): PrescriptionDraftItem[] | undefined
   seedEpochInventoryLots?(
     workspaceId: string,
     epoch: string,
@@ -463,6 +479,7 @@ export interface PharmacyPort {
   applySavePrescriptionDraft(
     transaction: CommandTransaction,
     input: {
+      bypassChangesetOwnershipGuard?: boolean | undefined
       context: ActorContext
       encounterId: string
       expectedDraftVersion: number
@@ -488,6 +505,7 @@ export interface PharmacyPort {
     effects: CommandEffect[]
   }
   savePrescriptionDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -496,6 +514,7 @@ export interface PharmacyPort {
     items: PrescriptionDraftItem[]
   }): CommandResponse<z.infer<typeof prescriptionDraftResponseSchema.shape.data>>
   deletePrescriptionDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number

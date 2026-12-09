@@ -57,6 +57,7 @@ import {
   DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   type DiagnosticsCatalogRow,
   type DiagnosticsContextPort,
+  type DiagnosticsLegacyDraftOwnershipGuard,
   type DiagnosticsOutpatientHostPort,
 } from '../ports.ts'
 import {
@@ -294,6 +295,7 @@ export class OutpatientLaboratoryService {
   readonly #requests: ClinicalRequestKernel
   readonly #isLocalPaymentRequired: () => boolean
   readonly #assertLegacyOutpatientDirectPass: () => void
+  #legacyDraftOwnershipGuard: DiagnosticsLegacyDraftOwnershipGuard | undefined
 
   constructor(options: OutpatientLaboratoryServiceOptions) {
     this.#billing = options.billing
@@ -423,6 +425,7 @@ export class OutpatientLaboratoryService {
   }
 
   saveLaboratoryRequestDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     catalogItemId: LaboratoryRequestCatalogItemId
     context: ActorContext
     encounterId: string
@@ -455,6 +458,7 @@ export class OutpatientLaboratoryService {
   }
 
   applySaveLaboratoryRequestDraft(_transaction: CommandTransaction, input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     catalogItemId: LaboratoryRequestCatalogItemId
     context: ActorContext
     encounterId: string
@@ -468,6 +472,15 @@ export class OutpatientLaboratoryService {
       input.encounterId,
       'edit-draft',
     )
+    if (input.bypassChangesetOwnershipGuard !== true) {
+      this.#legacyDraftOwnershipGuard?.assertLegacyDraftWritable({
+        context: input.context,
+        caseId: outpatientCase.case_id,
+        groupKind: 'investigation-batch',
+        investigationKind: 'laboratory',
+        operationId: 'encounter.laboratory-request.draft.set',
+      })
+    }
     this.#outpatientHost.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
     const selection = this.#resolvedLaboratorySelection(input.context, input.catalogItemId)
     const { config: catalogConfig, laboratoryService, referenceConcept } = selection
@@ -551,7 +564,27 @@ export class OutpatientLaboratoryService {
     }
   }
 
+  setLegacyDraftOwnershipGuard(guard: DiagnosticsLegacyDraftOwnershipGuard | undefined): void {
+    this.#legacyDraftOwnershipGuard = guard
+  }
+
+  readUncommittedDraft(
+    context: ActorContext,
+    caseId: string,
+  ): { readonly kind: 'laboratory'; readonly catalogItemId: string; readonly indicationCode: string } | undefined {
+    const row = this.#repository.findLaboratoryDraftState(context, caseId)
+    if (row === undefined || row.draft_catalog_item_id === null || row.draft_indication_code === null) {
+      return undefined
+    }
+    return {
+      kind: 'laboratory',
+      catalogItemId: row.draft_catalog_item_id,
+      indicationCode: row.draft_indication_code,
+    }
+  }
+
   deleteLaboratoryRequestDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -587,6 +620,7 @@ export class OutpatientLaboratoryService {
   }
 
   applyDeleteLaboratoryRequestDraft(_transaction: CommandTransaction, input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -598,6 +632,15 @@ export class OutpatientLaboratoryService {
       input.encounterId,
       'edit-draft',
     )
+    if (input.bypassChangesetOwnershipGuard !== true) {
+      this.#legacyDraftOwnershipGuard?.assertLegacyDraftWritable({
+        context: input.context,
+        caseId: outpatientCase.case_id,
+        groupKind: 'investigation-batch',
+        investigationKind: 'laboratory',
+        operationId: 'encounter.laboratory-request.draft.delete',
+      })
+    }
     this.#outpatientHost.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
     const current = this.#repository.findLaboratoryDraftState(input.context, outpatientCase.case_id)
     if (current === undefined) {

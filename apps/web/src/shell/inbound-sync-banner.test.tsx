@@ -32,6 +32,7 @@ function buildCapabilitiesResponse(
     plugins: [],
     deploymentPolicy: DEPLOYMENT_POLICY_KEYS.map(item => ({ item, allowed: false })),
     launchSignature: 'disabled',
+    agentWriteApproval: [],
   }
 }
 

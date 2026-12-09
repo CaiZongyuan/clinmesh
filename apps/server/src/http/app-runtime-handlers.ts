@@ -3,6 +3,7 @@ import { serveStatic } from '@hono/node-server/serve-static'
 import type { Context, Hono, MiddlewareHandler } from 'hono'
 import { z } from 'zod'
 import {
+  AgentActionProposalError,
   CommandConflictError,
   CommandReceiptNotFoundError,
   ModuleDisabledError,
@@ -93,7 +94,7 @@ export function createRequestContextMiddleware(telemetry?: ClinMeshTelemetry): M
 export function createAppErrorHandler(telemetry?: ClinMeshTelemetry) {
   return function handleAppError(error: unknown, context: Context) {
     const correlationId = requestCorrelationIds.get(context.req.raw) ?? requestCorrelationId(context)
-    if (error instanceof ModuleDisabledError) {
+    if (error instanceof ModuleDisabledError || error instanceof AgentActionProposalError) {
       context.header('X-Correlation-Id', correlationId)
       return context.json(apiErrorBody(context, error.code, error.message), error.status)
     }

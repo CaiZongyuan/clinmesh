@@ -52,7 +52,9 @@ export type ConsultationDialogueOutpatientPort = Pick<
 const resumeInputSchema = z.object({
   context: z.object({ actorId: z.string(), actorKind: actorKindSchema.optional(), workspaceId: z.string(), epoch: z.string(), scenarioRunId: z.string(), roleCode: z.string(),
     practitionerId: z.string().optional(), practitionerRoleId: z.string().optional(), organizationId: z.string().optional(),
-    locationId: z.string().optional(), agentGrantId: z.string().optional() }).strict(),
+    locationId: z.string().optional(), agentGrantId: z.string().optional(),
+    autoProposalId: z.string().optional(), delegatingActorId: z.string().nullable().optional(),
+    delegatedSessionId: z.string().nullable().optional() }).strict(),
   encounterId: z.string(), doctorSequence: z.number().int(), doctorTurnId: z.string(), intentKey: z.string(),
   operation: z.enum(['ask', 'retry']), previouslyAccepted: z.boolean(), idempotencyKey: z.string(),
 }).strict()
@@ -191,11 +193,25 @@ export class ConsultationDialogueService {
       for (const row of rows) {
         position = row.position
         const parsed = resumeInputSchema.parse(JSON.parse(row.input_json))
-        const { actorKind, agentGrantId, locationId, organizationId, practitionerId, practitionerRoleId, ...required } = parsed.context
+        const {
+          actorKind,
+          agentGrantId,
+          autoProposalId,
+          delegatedSessionId,
+          delegatingActorId,
+          locationId,
+          organizationId,
+          practitionerId,
+          practitionerRoleId,
+          ...required
+        } = parsed.context
         const context: ActorContext = {
           ...required,
           ...(actorKind === undefined ? {} : { actorKind }),
           ...(agentGrantId === undefined ? {} : { agentGrantId }),
+          ...(autoProposalId === undefined ? {} : { autoProposalId }),
+          ...(delegatedSessionId === undefined ? {} : { delegatedSessionId }),
+          ...(delegatingActorId === undefined ? {} : { delegatingActorId }),
           ...(locationId === undefined ? {} : { locationId }),
           ...(organizationId === undefined ? {} : { organizationId }),
           ...(practitionerId === undefined ? {} : { practitionerId }),

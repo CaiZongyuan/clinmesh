@@ -51,6 +51,7 @@ import type { FhirObservationLike } from '@clinmesh/core/clinical-fact-ledger'
 import type { z } from 'zod'
 import {
   EXTERNAL_EVIDENCE_SOURCE_PORT,
+  createInTransactionHookToken,
   createPortToken,
   type ActorContext,
   type ClinMeshDatabase,
@@ -739,3 +740,24 @@ export const CLINICAL_EVIDENCE_PORT = createPortToken<ClinicalEvidencePort>('cli
   owner: 'clinical-evidence',
   description: 'L2 Clinical Evidence: Clinical Fact Ledger, external verification, Disease Pack registry/runtime/exam harness, local ingestion, and identity quarantine',
 })
+
+// ── In-Transaction Hooks ────────────────────────────────────────────────────
+
+export interface ClinicalEvidenceReportIngestedHookPayload {
+  readonly context: ActorContext
+  readonly patientId: string
+  readonly diagnosticReportId: string
+  readonly diagnosticReportVersion: number
+  readonly receiptId: string
+  readonly category: 'laboratory' | 'imaging' | 'pathology' | 'examination'
+  readonly outcome: 'created' | 'superseded'
+  readonly recordedAt: string
+}
+
+export const CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK = createInTransactionHookToken<ClinicalEvidenceReportIngestedHookPayload>(
+  'clinical-evidence.report.ingested',
+  {
+    publisherModuleId: 'clinical-evidence',
+    description: '外部诊断报告入账创建或修订时在命令事务内同步触发的同事务钩子',
+  },
+)

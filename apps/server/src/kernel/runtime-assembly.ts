@@ -10,6 +10,7 @@ import {
 } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import {
+  AGENT_WRITE_APPROVAL_MODES,
   ASSEMBLY_PRESET_DEFINITIONS,
   ASSEMBLY_PRESET_IDS,
   CAPABILITY_ACCESS_LEVELS,
@@ -20,8 +21,11 @@ import {
   DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
   DEPLOYMENT_POLICY_ERROR_CODE,
   DEPLOYMENT_POLICY_KEYS,
+  agentWriteApprovalConfigSchema,
+  agentWriteApprovalModeSchema,
   assemblyPresetIdSchema,
   capabilityAccessLevelSchema,
+  capabilityAgentWriteApprovalItemSchema,
   capabilityBindingSchema,
   capabilityBindingsSchema,
   capabilityDeploymentPolicyItemSchema,
@@ -44,9 +48,12 @@ import {
   updateDeploymentPolicyRequestSchema,
   updateDeploymentPolicyResponseSchema,
   worldModeSchema,
+  type AgentWriteApprovalConfig,
+  type AgentWriteApprovalMode,
   type AssemblyPresetDefinition,
   type AssemblyPresetId,
   type CapabilityAccessLevel,
+  type CapabilityAgentWriteApprovalItem,
   type CapabilityBinding,
   type CapabilityBindings,
   type CapabilityDeploymentPolicyItem,
@@ -84,6 +91,7 @@ import {
 } from './module-catalog.ts'
 
 export {
+  AGENT_WRITE_APPROVAL_MODES,
   ASSEMBLY_PRESET_DEFINITIONS,
   ASSEMBLY_PRESET_IDS,
   CAPABILITY_ACCESS_LEVELS,
@@ -98,8 +106,11 @@ export {
   DEPLOYMENT_POLICY_ERROR_CODE,
   DEPLOYMENT_POLICY_KEYS,
   MODULE_LAYER_MAP,
+  agentWriteApprovalConfigSchema,
+  agentWriteApprovalModeSchema,
   assemblyPresetIdSchema,
   capabilityAccessLevelSchema,
+  capabilityAgentWriteApprovalItemSchema,
   capabilityBindingSchema,
   capabilityBindingsSchema,
   capabilityDeploymentPolicyItemSchema,
@@ -125,9 +136,12 @@ export {
   updateDeploymentPolicyRequestSchema,
   updateDeploymentPolicyResponseSchema,
   worldModeSchema,
+  type AgentWriteApprovalConfig,
+  type AgentWriteApprovalMode,
   type AssemblyPresetDefinition,
   type AssemblyPresetId,
   type CapabilityAccessLevel,
+  type CapabilityAgentWriteApprovalItem,
   type CapabilityBinding,
   type CapabilityBindings,
   type CapabilityDeploymentPolicyItem,
@@ -262,6 +276,7 @@ const runtimeAssemblyProfileV2BaseSchema = z.object({
   paymentGatePolicy: paymentGatePolicySchema.default('required'),
   capabilityBindings: capabilityBindingsSchema,
   deploymentPolicy: deploymentPolicySchema.optional(),
+  agentWriteApproval: agentWriteApprovalConfigSchema.optional(),
   activatedPacks: activatedPacksSchema,
   lastKnownGood: lastKnownGoodSnapshotSchema.optional(),
   lastBootRollback: bootRollbackRecordSchema.optional(),
@@ -494,6 +509,7 @@ export function createDefaultRuntimeAssemblyProfile(
     readonly paymentGatePolicy?: PaymentGatePolicy
     readonly capabilityBindings?: CapabilityBindings
     readonly deploymentPolicy?: DeploymentPolicy
+    readonly agentWriteApproval?: AgentWriteApprovalConfig
     readonly activatedPacks?: ActivatedPacks
     readonly lastKnownGood?: LastKnownGoodSnapshot
     readonly lastBootRollback?: BootRollbackRecord
@@ -521,6 +537,7 @@ export function createDefaultRuntimeAssemblyProfile(
     paymentGatePolicy,
     capabilityBindings: options.capabilityBindings ?? createDefaultInternalCapabilityBindings(),
     ...(options.deploymentPolicy === undefined ? {} : { deploymentPolicy: options.deploymentPolicy }),
+    ...(options.agentWriteApproval === undefined ? {} : { agentWriteApproval: options.agentWriteApproval }),
     activatedPacks: options.activatedPacks ?? {},
     ...(options.lastKnownGood === undefined ? {} : { lastKnownGood: options.lastKnownGood }),
     ...(options.lastBootRollback === undefined ? {} : { lastBootRollback: options.lastBootRollback }),

@@ -1,0 +1,158 @@
+import { describe, expect, it } from 'vitest'
+import {
+  CHANGESET_GROUP_STEP_NO,
+  changesetGroupSlotKey,
+  isEnabledChangesetGroupKind,
+  isEnabledChangesetSubjectKind,
+  isPhysicalExamFindingFieldPath,
+  isPhysicalExamMeasurementFieldPath,
+  parseChangesetFieldPath,
+  validateChangesetGroupPayload,
+} from '../src/clinical-proposal.ts'
+import { getHisOperation } from '../src/his-operations.ts'
+import { ASSEMBLY_PRESET_DEFINITIONS, CONTRACT_MODULE_IDS } from '../src/module-ids.ts'
+
+describe('clinical-proposal contracts', () => {
+  it('registers clinical-proposal module without adding it to default presets yet', () => {
+    expect(CONTRACT_MODULE_IDS).toContain('clinical-proposal')
+    for (const preset of Object.values(ASSEMBLY_PRESET_DEFINITIONS)) {
+      expect(preset.defaultEnabledModules).not.toContain('clinical-proposal')
+    }
+  })
+
+  it('registers all 5 clinical-changeset operations with strict identity, mode, role, and world metadata', () => {
+    const read = getHisOperation('clinical-changeset.read')
+    expect(read.ownerModule).toBe('clinical-proposal')
+    expect(read.mode).toBe('query')
+    expect(read.risk).toBe('read')
+    expect(read.identities).toEqual(['agent', 'human'])
+    expect(read.roles).toEqual(['outpatient-doctor', 'inpatient-doctor'])
+    expect(read.worlds).toEqual(['sandbox', 'live'])
+    expect(read.requirements.idempotency).toBe('none')
+
+    const propose = getHisOperation('clinical-changeset.propose')
+    expect(propose.ownerModule).toBe('clinical-proposal')
+    expect(propose.mode).toBe('propose')
+    expect(propose.risk).toBe('write')
+    expect(propose.identities).toEqual(['agent'])
+    expect(propose.roles).toEqual(['outpatient-doctor', 'inpatient-doctor'])
+    expect(propose.worlds).toEqual(['sandbox', 'live'])
+    expect(propose.requirements.idempotency).toBe('required')
+
+    for (const id of ['clinical-changeset.edit', 'clinical-changeset.adopt', 'clinical-changeset.dismiss'] as const) {
+      const op = getHisOperation(id)
+      expect(op.ownerModule).toBe('clinical-proposal')
+      expect(op.mode).toBe('draft')
+      expect(op.risk).toBe('write')
+      expect(op.identities).toEqual(['human'])
+      expect(op.roles).toEqual(['outpatient-doctor', 'inpatient-doctor'])
+      expect(op.worlds).toEqual(['sandbox', 'live'])
+      expect(op.requirements.idempotency).toBe('required')
+    }
+  })
+
+  it('parses canonical field paths and classifies physical exam finding vs objective measurement paths', () => {
+    expect(parseChangesetFieldPath('clinical-note', 'clinicalNote.presentIllness')).toEqual({
+      kind: 'scalar',
+      root: 'clinicalNote',
+      field: 'presentIllness',
+      canonicalPath: 'clinicalNote.presentIllness',
+    })
+    expect(parseChangesetFieldPath('prescription-sheet', 'prescription.items[row-1].doseText')).toEqual({
+      kind: 'list-row-field',
+      root: 'prescription',
+      listField: 'items',
+      rowId: 'row-1',
+      subField: 'doseText',
+      canonicalPath: 'prescription.items[row-1].doseText',
+    })
+    expect(
+      parseChangesetFieldPath('investigation-batch', 'investigation.items[lab-1].indicationCode', {
+        investigationKind: 'laboratory',
+      }),
+    ).toEqual({
+      kind: 'list-row-field',
+      root: 'investigation',
+      listField: 'items',
+      rowId: 'lab-1',
+      subField: 'indicationCode',
+      canonicalPath: 'investigation.items[lab-1].indicationCode',
+    })
+    expect(
+      parseChangesetFieldPath('inpatient-order', 'inpatientOrder.doseText', { orderAction: 'issue' }),
+    ).toEqual({
+      kind: 'scalar',
+      root: 'inpatientOrder',
+      field: 'doseText',
+      canonicalPath: 'inpatientOrder.doseText',
+    })
+    expect(parseChangesetFieldPath('clinical-note', 'clinicalNote.unknownField')).toBeUndefined()
+
+    expect(isPhysicalExamFindingFieldPath('clinicalNote.physicalExamination')).toBe(true)
+    expect(isPhysicalExamFindingFieldPath('clinicalNote.physicalExamination.heart')).toBe(true)
+    expect(isPhysicalExamFindingFieldPath('clinicalNote.physicalExamMeasurements[v1]')).toBe(false)
+    expect(isPhysicalExamMeasurementFieldPath('clinicalNote.physicalExamMeasurements[v1]')).toBe(true)
+  })
+
+  it('enforces slot sharing, step numbers, W4 subject/group guards, and payload validation for all 7 kinds', () => {
+    expect(CHANGESET_GROUP_STEP_NO['clinical-note']).toBe(0)
+    expect(CHANGESET_GROUP_STEP_NO['diagnosis-set']).toBe(1)
+    expect(CHANGESET_GROUP_STEP_NO['investigation-batch']).toBe(2)
+    expect(CHANGESET_GROUP_STEP_NO['prescription-sheet']).toBe(3)
+    expect(CHANGESET_GROUP_STEP_NO['medication-conclusion']).toBe(3)
+    expect(CHANGESET_GROUP_STEP_NO['inpatient-order']).toBe(5)
+    expect(CHANGESET_GROUP_STEP_NO['inpatient-discharge']).toBe(6)
+    expect(CHANGESET_GROUP_STEP_NO['longitudinal-action']).toBe(7)
+
+    expect(changesetGroupSlotKey('prescription-sheet')).toBe('medication:')
+    expect(changesetGroupSlotKey('medication-conclusion')).toBe('medication:')
+    expect(changesetGroupSlotKey('investigation-batch', 'laboratory')).toBe('investigation-batch:laboratory')
+    expect(changesetGroupSlotKey('inpatient-order')).toBeNull()
+
+    expect(isEnabledChangesetSubjectKind('outpatient')).toBe(true)
+    expect(isEnabledChangesetSubjectKind('inpatient')).toBe(true)
+    expect(isEnabledChangesetSubjectKind('patient')).toBe(false)
+    expect(isEnabledChangesetSubjectKind('care-plan')).toBe(false)
+    expect(isEnabledChangesetSubjectKind('diagnostic-closure')).toBe(false)
+    expect(isEnabledChangesetGroupKind('longitudinal-action')).toBe(false)
+
+    expect(validateChangesetGroupPayload('clinical-note', { presentIllness: '咳嗽3天' }).success).toBe(true)
+    expect(
+      validateChangesetGroupPayload('diagnosis-set', {
+        items: [{ rowId: 'dx-1', catalogItemId: 'diag-1', role: 'primary' }],
+      }).success,
+    ).toBe(true)
+    expect(
+      validateChangesetGroupPayload(
+        'investigation-batch',
+        { items: [{ rowId: 'lab-1', catalogItemId: 'lab-cbc', indicationCode: 'fever' }] },
+        { investigationKind: 'laboratory' },
+      ).success,
+    ).toBe(true)
+    expect(
+      validateChangesetGroupPayload('prescription-sheet', {
+        items: [{
+          rowId: 'rx-1',
+          catalogItemId: 'med-1',
+          doseText: '100 mg',
+          frequencyCode: 'qd',
+          routeCode: 'PO',
+          quantity: 14,
+        }],
+      }).success,
+    ).toBe(true)
+    expect(
+      validateChangesetGroupPayload('medication-conclusion', { decision: 'no-medication' }).success,
+    ).toBe(true)
+    expect(
+      validateChangesetGroupPayload(
+        'inpatient-order',
+        { kind: 'medication', duration: 'long', catalogItemId: 'med-1', doseText: '10 mg' },
+        { orderAction: 'issue' },
+      ).success,
+    ).toBe(true)
+    expect(
+      validateChangesetGroupPayload('inpatient-discharge', { reason: '病情好转出院' }).success,
+    ).toBe(true)
+  })
+})

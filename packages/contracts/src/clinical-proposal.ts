@@ -1,0 +1,942 @@
+import { z } from 'zod'
+import { commandResponseSchema } from './his.ts'
+import { medicationRouteSchema } from './medication-safety.ts'
+
+// ── Subject, Status, Group Kind & Step Constants ─────────────────────────────
+
+export const clinicalChangesetSubjectKindSchema = z.enum([
+  'outpatient',
+  'inpatient',
+  'patient',
+  'care-plan',
+  'diagnostic-closure',
+])
+export type ClinicalChangesetSubjectKind = z.infer<typeof clinicalChangesetSubjectKindSchema>
+
+export const ENABLED_CHANGESET_SUBJECT_KINDS = ['outpatient', 'inpatient'] as const
+export type EnabledChangesetSubjectKind = (typeof ENABLED_CHANGESET_SUBJECT_KINDS)[number]
+
+export const clinicalChangesetStatusSchema = z.enum([
+  'open',
+  'executing',
+  'attention-required',
+  'closed',
+])
+export type ClinicalChangesetStatus = z.infer<typeof clinicalChangesetStatusSchema>
+
+export const clinicalChangesetAttentionReasonSchema = z.enum([
+  'group-failed',
+  'outcome-ambiguous',
+  'fencing-lost',
+  'downstream-returned',
+])
+export type ClinicalChangesetAttentionReason = z.infer<typeof clinicalChangesetAttentionReasonSchema>
+
+export const clinicalChangesetClosedReasonSchema = z.enum([
+  'encounter-completed',
+  'discharged',
+  'encounter-cancelled',
+])
+export type ClinicalChangesetClosedReason = z.infer<typeof clinicalChangesetClosedReasonSchema>
+
+export const clinicalChangesetGroupKindSchema = z.enum([
+  'clinical-note',
+  'diagnosis-set',
+  'investigation-batch',
+  'prescription-sheet',
+  'medication-conclusion',
+  'inpatient-order',
+  'inpatient-discharge',
+  'longitudinal-action',
+])
+export type ClinicalChangesetGroupKind = z.infer<typeof clinicalChangesetGroupKindSchema>
+
+export const ENABLED_CHANGESET_GROUP_KINDS = [
+  'clinical-note',
+  'diagnosis-set',
+  'investigation-batch',
+  'prescription-sheet',
+  'medication-conclusion',
+  'inpatient-order',
+  'inpatient-discharge',
+] as const
+export type EnabledChangesetGroupKind = (typeof ENABLED_CHANGESET_GROUP_KINDS)[number]
+
+export const clinicalChangesetInvestigationKindSchema = z.enum([
+  'laboratory',
+  'examination',
+  'imaging',
+  'pathology',
+])
+export type ClinicalChangesetInvestigationKind = z.infer<typeof clinicalChangesetInvestigationKindSchema>
+
+export const clinicalChangesetOrderActionSchema = z.enum([
+  'issue',
+  'request-stop',
+  'investigation-issue',
+])
+export type ClinicalChangesetOrderAction = z.infer<typeof clinicalChangesetOrderActionSchema>
+
+export const clinicalChangesetGroupStatusSchema = z.enum([
+  'draft',
+  'queued',
+  'executing',
+  'committed',
+  'ambiguous',
+  'failed',
+  'skipped',
+  'discarded',
+])
+export type ClinicalChangesetGroupStatus = z.infer<typeof clinicalChangesetGroupStatusSchema>
+
+export const clinicalChangesetExecutionBindingSchema = z.enum([
+  'internal-command',
+  'external-write-port',
+  'structured-directive',
+])
+export type ClinicalChangesetExecutionBinding = z.infer<typeof clinicalChangesetExecutionBindingSchema>
+
+export const clinicalChangesetDownstreamStatusSchema = z.enum([
+  'accepted',
+  'returned',
+  'cancelled',
+  'completed',
+])
+export type ClinicalChangesetDownstreamStatus = z.infer<typeof clinicalChangesetDownstreamStatusSchema>
+
+export const clinicalChangesetDownstreamSourceSchema = z.enum([
+  'internal-pharmacist-review',
+  'internal-ward-nurse-verification',
+  'internal-pharmacist-dispensing',
+  'external-system',
+])
+export type ClinicalChangesetDownstreamSource = z.infer<typeof clinicalChangesetDownstreamSourceSchema>
+
+export const clinicalChangesetReturnResolutionSchema = z.enum([
+  'resubmitted',
+  'abandoned',
+])
+export type ClinicalChangesetReturnResolution = z.infer<typeof clinicalChangesetReturnResolutionSchema>
+
+export const CHANGESET_GROUP_STEP_NO: Readonly<Record<ClinicalChangesetGroupKind, number>> = Object.freeze({
+  'clinical-note': 0,
+  'diagnosis-set': 1,
+  'investigation-batch': 2,
+  'prescription-sheet': 3,
+  'medication-conclusion': 3,
+  'inpatient-order': 5,
+  'inpatient-discharge': 6,
+  'longitudinal-action': 7,
+})
+
+export const CHANGESET_GROUP_ROOT_PREFIX: Readonly<Record<EnabledChangesetGroupKind, string>> = Object.freeze({
+  'clinical-note': 'clinicalNote',
+  'diagnosis-set': 'diagnosis',
+  'investigation-batch': 'investigation',
+  'prescription-sheet': 'prescription',
+  'medication-conclusion': 'medicationConclusion',
+  'inpatient-order': 'inpatientOrder',
+  'inpatient-discharge': 'inpatientDischarge',
+})
+
+export const CLINICAL_PROPOSAL_ERROR_CODES = {
+  CHANGESET_REV_CONFLICT: 'CHANGESET_REV_CONFLICT',
+  CHANGESET_PREVIEW_STALE: 'CHANGESET_PREVIEW_STALE',
+  CHANGESET_EXECUTING: 'CHANGESET_EXECUTING',
+  CHANGESET_ATTENTION_REQUIRED: 'CHANGESET_ATTENTION_REQUIRED',
+  CHANGESET_PREREQUISITE_UNSIGNED: 'CHANGESET_PREREQUISITE_UNSIGNED',
+  CHANGESET_FENCING_LOST: 'CHANGESET_FENCING_LOST',
+  CHANGESET_OWNS_DRAFT: 'CHANGESET_OWNS_DRAFT',
+  CHANGESET_GROUP_RECONCILIATION_FROZEN: 'CHANGESET_GROUP_RECONCILIATION_FROZEN',
+  CHANGESET_GROUP_KIND_NOT_ENABLED: 'CHANGESET_GROUP_KIND_NOT_ENABLED',
+  PHYSICAL_EXAM_SOURCE_NOT_ALLOWED: 'PHYSICAL_EXAM_SOURCE_NOT_ALLOWED',
+  CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED: 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED',
+  CHANGESET_NOT_FOUND: 'CHANGESET_NOT_FOUND',
+  CHANGESET_CLOSED: 'CHANGESET_CLOSED',
+  CHANGESET_INVALID_FIELD_PATH: 'CHANGESET_INVALID_FIELD_PATH',
+  CHANGESET_DRAFT_NOT_FOUND: 'CHANGESET_DRAFT_NOT_FOUND',
+} as const
+
+export function isEnabledChangesetSubjectKind(
+  kind: ClinicalChangesetSubjectKind,
+): kind is EnabledChangesetSubjectKind {
+  return kind === 'outpatient' || kind === 'inpatient'
+}
+
+export function isEnabledChangesetGroupKind(
+  kind: ClinicalChangesetGroupKind,
+): kind is EnabledChangesetGroupKind {
+  return kind !== 'longitudinal-action'
+}
+
+export function changesetGroupSlotKey(
+  groupKind: ClinicalChangesetGroupKind,
+  investigationKind?: ClinicalChangesetInvestigationKind | null,
+): string | null {
+  if (groupKind === 'inpatient-order') return null
+  const slotGroup = groupKind === 'prescription-sheet' || groupKind === 'medication-conclusion'
+    ? 'medication'
+    : groupKind
+  return `${slotGroup}:${investigationKind ?? ''}`
+}
+
+// ── Canonical Field Identifiers & Group Payload Schemas ──────────────────────
+
+export const changesetRowIdSchema = z.string().trim().regex(/^[A-Za-z0-9._-]{1,64}$/)
+
+export const physicalExamMeasurementCodeSchema = z.enum([
+  'temperature',
+  'pulse',
+  'respiration',
+  'systolic-bp',
+  'diastolic-bp',
+  'spo2',
+  'weight',
+  'height',
+])
+export type PhysicalExamMeasurementCode = z.infer<typeof physicalExamMeasurementCodeSchema>
+
+export const physicalExamMeasurementItemSchema = z.object({
+  rowId: changesetRowIdSchema,
+  code: physicalExamMeasurementCodeSchema,
+  label: z.string().trim().min(1).max(64).optional(),
+  value: z.number().finite(),
+  unit: z.string().trim().min(1).max(32),
+  sourceReference: z.string().trim().regex(/^Observation\/[A-Za-z0-9._-]{1,128}$/),
+  recordedAt: z.iso.datetime({ offset: true }).optional(),
+}).strict()
+export type PhysicalExamMeasurementItem = z.infer<typeof physicalExamMeasurementItemSchema>
+
+export const clinicalNoteGroupPayloadSchema = z.object({
+  chiefComplaint: z.string().max(1_000).optional(),
+  presentIllness: z.string().max(5_000).optional(),
+  pastHistory: z.string().max(4_000).optional(),
+  allergyHistory: z.string().max(4_000).optional(),
+  familyHistory: z.string().max(4_000).optional(),
+  menstrualHistory: z.string().max(4_000).optional(),
+  obstetricHistory: z.string().max(4_000).optional(),
+  physicalExamination: z.string().max(4_000).optional(),
+  physicalExamMeasurements: z.array(physicalExamMeasurementItemSchema).max(32).optional(),
+  auxiliaryExamination: z.string().max(4_000).optional(),
+  assessment: z.string().max(4_000).optional(),
+  disposition: z.string().max(4_000).optional(),
+  followUp: z.string().max(4_000).optional(),
+}).strict()
+export type ClinicalNoteGroupPayload = z.infer<typeof clinicalNoteGroupPayloadSchema>
+
+export const diagnosisGroupItemSchema = z.object({
+  rowId: changesetRowIdSchema,
+  catalogItemId: z.string().trim().min(1).max(128),
+  role: z.enum(['primary', 'secondary']),
+  note: z.string().max(500).optional(),
+}).strict()
+export type DiagnosisGroupItem = z.infer<typeof diagnosisGroupItemSchema>
+
+export const diagnosisSetGroupPayloadSchema = z.object({
+  items: z.array(diagnosisGroupItemSchema).max(32).default([]),
+}).strict()
+export type DiagnosisSetGroupPayload = z.infer<typeof diagnosisSetGroupPayloadSchema>
+
+export const laboratoryBatchItemSchema = z.object({
+  rowId: changesetRowIdSchema,
+  catalogItemId: z.string().trim().min(1).max(128),
+  indicationCode: z.string().trim().min(1).max(128),
+}).strict()
+export type LaboratoryBatchItem = z.infer<typeof laboratoryBatchItemSchema>
+
+export const serviceIndicationBatchItemSchema = z.object({
+  rowId: changesetRowIdSchema,
+  serviceId: z.string().trim().min(1).max(128),
+  indication: z.string().trim().min(1).max(500),
+}).strict()
+export type ServiceIndicationBatchItem = z.infer<typeof serviceIndicationBatchItemSchema>
+
+export const pathologyBatchItemSchema = z.object({
+  rowId: changesetRowIdSchema,
+  serviceId: z.string().trim().min(1).max(128),
+  purpose: z.string().trim().min(1).max(500),
+  sourceProcedureReference: z.string().trim().min(1).max(200),
+}).strict()
+export type PathologyBatchItem = z.infer<typeof pathologyBatchItemSchema>
+
+export const investigationBatchItemSchema = z.union([
+  laboratoryBatchItemSchema,
+  serviceIndicationBatchItemSchema,
+  pathologyBatchItemSchema,
+])
+export type InvestigationBatchItem = z.infer<typeof investigationBatchItemSchema>
+
+export const investigationBatchGroupPayloadSchema = z.object({
+  items: z.array(investigationBatchItemSchema).max(32).default([]),
+}).strict()
+export type InvestigationBatchGroupPayload = z.infer<typeof investigationBatchGroupPayloadSchema>
+
+export const prescriptionGroupItemSchema = z.object({
+  rowId: changesetRowIdSchema,
+  catalogItemId: z.string().trim().min(1).max(128),
+  doseText: z.string().trim().min(1).max(120),
+  frequencyCode: z.string().trim().min(1).max(64),
+  routeCode: medicationRouteSchema,
+  quantity: z.number().int().positive(),
+  courseDays: z.number().int().positive().max(90).optional(),
+}).strict()
+export type PrescriptionGroupItem = z.infer<typeof prescriptionGroupItemSchema>
+
+export const prescriptionSheetGroupPayloadSchema = z.object({
+  items: z.array(prescriptionGroupItemSchema).max(32).default([]),
+}).strict()
+export type PrescriptionSheetGroupPayload = z.infer<typeof prescriptionSheetGroupPayloadSchema>
+
+export const medicationConclusionGroupPayloadSchema = z.object({
+  decision: z.literal('no-medication').optional(),
+  reason: z.string().trim().max(500).optional(),
+}).strict()
+export type MedicationConclusionGroupPayload = z.infer<typeof medicationConclusionGroupPayloadSchema>
+
+export const inpatientOrderIssueGroupPayloadSchema = z.object({
+  kind: z.enum(['medication', 'service']).optional(),
+  duration: z.enum(['temporary', 'long', 'prn']).optional(),
+  catalogItemId: z.string().trim().min(1).max(128).optional(),
+  catalogVersion: z.number().int().positive().optional(),
+  doseText: z.string().trim().min(1).max(120).optional(),
+  doseQuantity: z.number().positive().optional(),
+  frequencyCode: z.string().trim().min(1).max(64).optional(),
+  routeCode: medicationRouteSchema.optional(),
+  reason: z.string().trim().max(500).optional(),
+  surgeryExecutionId: z.string().trim().min(1).max(128).optional(),
+}).strict()
+export type InpatientOrderIssueGroupPayload = z.infer<typeof inpatientOrderIssueGroupPayloadSchema>
+
+export const inpatientOrderStopGroupPayloadSchema = z.object({
+  orderId: z.string().trim().min(1).max(128).optional(),
+  expectedOrderVersion: z.number().int().positive().optional(),
+  reason: z.string().trim().max(500).optional(),
+}).strict()
+export type InpatientOrderStopGroupPayload = z.infer<typeof inpatientOrderStopGroupPayloadSchema>
+
+export const inpatientOrderInvestigationGroupPayloadSchema = z.object({
+  investigationKind: z.enum(['laboratory', 'examination', 'imaging']).optional(),
+  catalogItemId: z.string().trim().min(1).max(128).optional(),
+  indicationCode: z.string().trim().min(1).max(128).optional(),
+  serviceId: z.string().trim().min(1).max(128).optional(),
+  indication: z.string().trim().min(1).max(500).optional(),
+  catalogVersion: z.number().int().positive().optional(),
+  surgeryExecutionId: z.string().trim().min(1).max(128).optional(),
+}).strict()
+export type InpatientOrderInvestigationGroupPayload = z.infer<typeof inpatientOrderInvestigationGroupPayloadSchema>
+
+export const inpatientDischargeGroupPayloadSchema = z.object({
+  reason: z.string().trim().max(500).optional(),
+  followUpPlan: z.string().trim().max(2_000).optional(),
+  dischargeSummary: z.string().trim().max(4_000).optional(),
+  medicationsNote: z.string().trim().max(2_000).optional(),
+}).strict()
+export type InpatientDischargeGroupPayload = z.infer<typeof inpatientDischargeGroupPayloadSchema>
+
+// ── Canonical Field Paths Registry & Parser ──────────────────────────────────
+
+export const CLINICAL_NOTE_SCALAR_FIELDS = [
+  'chiefComplaint',
+  'presentIllness',
+  'pastHistory',
+  'allergyHistory',
+  'familyHistory',
+  'menstrualHistory',
+  'obstetricHistory',
+  'physicalExamination',
+  'auxiliaryExamination',
+  'assessment',
+  'disposition',
+  'followUp',
+] as const
+
+export const PHYSICAL_EXAM_MEASUREMENT_SUBFIELDS = [
+  'code',
+  'label',
+  'value',
+  'unit',
+  'sourceReference',
+  'recordedAt',
+] as const
+
+export const DIAGNOSIS_ITEM_SUBFIELDS = ['catalogItemId', 'role', 'note'] as const
+
+export const INVESTIGATION_ITEM_SUBFIELDS_BY_KIND: Readonly<
+  Record<ClinicalChangesetInvestigationKind, readonly string[]>
+> = Object.freeze({
+  laboratory: ['catalogItemId', 'indicationCode'],
+  examination: ['serviceId', 'indication'],
+  imaging: ['serviceId', 'indication'],
+  pathology: ['serviceId', 'purpose', 'sourceProcedureReference'],
+})
+
+export const PRESCRIPTION_ITEM_SUBFIELDS = [
+  'catalogItemId',
+  'doseText',
+  'frequencyCode',
+  'routeCode',
+  'quantity',
+  'courseDays',
+] as const
+
+export const MEDICATION_CONCLUSION_SCALAR_FIELDS = ['decision', 'reason'] as const
+
+export const INPATIENT_ORDER_SCALAR_FIELDS_BY_ACTION: Readonly<
+  Record<ClinicalChangesetOrderAction, readonly string[]>
+> = Object.freeze({
+  issue: [
+    'kind',
+    'duration',
+    'catalogItemId',
+    'catalogVersion',
+    'doseText',
+    'doseQuantity',
+    'frequencyCode',
+    'routeCode',
+    'reason',
+    'surgeryExecutionId',
+  ],
+  'request-stop': ['orderId', 'expectedOrderVersion', 'reason'],
+  'investigation-issue': [
+    'investigationKind',
+    'catalogItemId',
+    'indicationCode',
+    'serviceId',
+    'indication',
+    'catalogVersion',
+    'surgeryExecutionId',
+  ],
+})
+
+export const INPATIENT_DISCHARGE_SCALAR_FIELDS = [
+  'reason',
+  'followUpPlan',
+  'dischargeSummary',
+  'medicationsNote',
+] as const
+
+export type ParsedChangesetFieldPath =
+  | {
+      readonly kind: 'scalar'
+      readonly root: string
+      readonly field: string
+      readonly canonicalPath: string
+    }
+  | {
+      readonly kind: 'list'
+      readonly root: string
+      readonly listField: string
+      readonly canonicalPath: string
+    }
+  | {
+      readonly kind: 'list-row'
+      readonly root: string
+      readonly listField: string
+      readonly rowId: string
+      readonly canonicalPath: string
+    }
+  | {
+      readonly kind: 'list-row-field'
+      readonly root: string
+      readonly listField: string
+      readonly rowId: string
+      readonly subField: string
+      readonly canonicalPath: string
+    }
+
+const ROW_FIELD_REGEX = /^([A-Za-z][A-Za-z0-9]*)\.([A-Za-z][A-Za-z0-9]*)\[([A-Za-z0-9._-]{1,64})\](?:\.([A-Za-z][A-Za-z0-9]*))?$/
+const SIMPLE_FIELD_REGEX = /^([A-Za-z][A-Za-z0-9]*)\.([A-Za-z][A-Za-z0-9]*)$/
+
+export function parseChangesetFieldPath(
+  groupKind: EnabledChangesetGroupKind,
+  rawFieldPath: string,
+  options?: {
+    readonly investigationKind?: ClinicalChangesetInvestigationKind | null | undefined
+    readonly orderAction?: ClinicalChangesetOrderAction | null | undefined
+  },
+): ParsedChangesetFieldPath | undefined {
+  const fieldPath = rawFieldPath.trim()
+  const expectedRoot = CHANGESET_GROUP_ROOT_PREFIX[groupKind]
+
+  const rowMatch = ROW_FIELD_REGEX.exec(fieldPath)
+  if (rowMatch !== null) {
+    const [, root, listField, rowId, subField] = rowMatch
+    if (root !== expectedRoot || listField === undefined || rowId === undefined) return undefined
+    let allowedSubFields: readonly string[] | undefined
+    if (groupKind === 'clinical-note' && listField === 'physicalExamMeasurements') {
+      allowedSubFields = PHYSICAL_EXAM_MEASUREMENT_SUBFIELDS
+    } else if (groupKind === 'diagnosis-set' && listField === 'items') {
+      allowedSubFields = DIAGNOSIS_ITEM_SUBFIELDS
+    } else if (groupKind === 'investigation-batch' && listField === 'items') {
+      if (options?.investigationKind === undefined || options.investigationKind === null) return undefined
+      allowedSubFields = INVESTIGATION_ITEM_SUBFIELDS_BY_KIND[options.investigationKind]
+    } else if (groupKind === 'prescription-sheet' && listField === 'items') {
+      allowedSubFields = PRESCRIPTION_ITEM_SUBFIELDS
+    }
+    if (allowedSubFields === undefined) return undefined
+    if (subField === undefined) {
+      return {
+        kind: 'list-row',
+        root,
+        listField,
+        rowId,
+        canonicalPath: `${root}.${listField}[${rowId}]`,
+      }
+    }
+    if (!allowedSubFields.includes(subField)) return undefined
+    return {
+      kind: 'list-row-field',
+      root,
+      listField,
+      rowId,
+      subField,
+      canonicalPath: `${root}.${listField}[${rowId}].${subField}`,
+    }
+  }
+
+  const simpleMatch = SIMPLE_FIELD_REGEX.exec(fieldPath)
+  if (simpleMatch !== null) {
+    const [, root, field] = simpleMatch
+    if (root !== expectedRoot || field === undefined) return undefined
+    if (groupKind === 'clinical-note') {
+      if (field === 'physicalExamMeasurements') {
+        return { kind: 'list', root, listField: field, canonicalPath: `${root}.${field}` }
+      }
+      if ((CLINICAL_NOTE_SCALAR_FIELDS as readonly string[]).includes(field)) {
+        return { kind: 'scalar', root, field, canonicalPath: `${root}.${field}` }
+      }
+      return undefined
+    }
+    if (groupKind === 'diagnosis-set' || groupKind === 'investigation-batch' || groupKind === 'prescription-sheet') {
+      if (field === 'items') {
+        return { kind: 'list', root, listField: 'items', canonicalPath: `${root}.items` }
+      }
+      return undefined
+    }
+    if (groupKind === 'medication-conclusion') {
+      if ((MEDICATION_CONCLUSION_SCALAR_FIELDS as readonly string[]).includes(field)) {
+        return { kind: 'scalar', root, field, canonicalPath: `${root}.${field}` }
+      }
+      return undefined
+    }
+    if (groupKind === 'inpatient-order') {
+      const action = options?.orderAction
+      if (action === undefined || action === null) return undefined
+      if (INPATIENT_ORDER_SCALAR_FIELDS_BY_ACTION[action].includes(field)) {
+        return { kind: 'scalar', root, field, canonicalPath: `${root}.${field}` }
+      }
+      return undefined
+    }
+    if (groupKind === 'inpatient-discharge') {
+      if ((INPATIENT_DISCHARGE_SCALAR_FIELDS as readonly string[]).includes(field)) {
+        return { kind: 'scalar', root, field, canonicalPath: `${root}.${field}` }
+      }
+      return undefined
+    }
+  }
+
+  return undefined
+}
+
+/**
+ * 判断字段路径是否属于体格检查发现类字段（禁止智能体起草）。
+ * 带来源引用的客观测量值字段 `clinicalNote.physicalExamMeasurements*` 返回 false。
+ */
+export function isPhysicalExamFindingFieldPath(rawFieldPath: string): boolean {
+  const trimmed = rawFieldPath.trim()
+  if (trimmed === 'clinicalNote.physicalExamination') return true
+  if (trimmed.startsWith('clinicalNote.physicalExamination.')) return true
+  if (trimmed.startsWith('clinicalNote.physicalExamination[')) return true
+  if (trimmed === 'clinicalNote.physicalExam') return true
+  if (trimmed.startsWith('clinicalNote.physicalExam.')) return true
+  if (trimmed.startsWith('clinicalNote.physicalExam[')) return true
+  return false
+}
+
+export function isPhysicalExamMeasurementFieldPath(rawFieldPath: string): boolean {
+  const trimmed = rawFieldPath.trim()
+  return trimmed === 'clinicalNote.physicalExamMeasurements'
+    || trimmed.startsWith('clinicalNote.physicalExamMeasurements[')
+}
+
+export function validateChangesetGroupPayload(
+  groupKind: EnabledChangesetGroupKind,
+  payload: unknown,
+  options?: {
+    readonly investigationKind?: ClinicalChangesetInvestigationKind | null | undefined
+    readonly orderAction?: ClinicalChangesetOrderAction | null | undefined
+  },
+): { readonly success: true; readonly data: Record<string, unknown> } | { readonly success: false; readonly issues: readonly string[] } {
+  let schema: z.ZodType<Record<string, unknown>>
+  switch (groupKind) {
+    case 'clinical-note':
+      schema = clinicalNoteGroupPayloadSchema
+      break
+    case 'diagnosis-set':
+      schema = diagnosisSetGroupPayloadSchema
+      break
+    case 'investigation-batch': {
+      const kind = options?.investigationKind
+      if (kind === 'laboratory') {
+        schema = z.object({ items: z.array(laboratoryBatchItemSchema).max(32).default([]) }).strict()
+      } else if (kind === 'examination' || kind === 'imaging') {
+        schema = z.object({ items: z.array(serviceIndicationBatchItemSchema).max(32).default([]) }).strict()
+      } else if (kind === 'pathology') {
+        schema = z.object({ items: z.array(pathologyBatchItemSchema).max(32).default([]) }).strict()
+      } else {
+        return { success: false, issues: ['investigation-batch requires investigationKind'] }
+      }
+      break
+    }
+    case 'prescription-sheet':
+      schema = prescriptionSheetGroupPayloadSchema
+      break
+    case 'medication-conclusion':
+      schema = medicationConclusionGroupPayloadSchema
+      break
+    case 'inpatient-order': {
+      const action = options?.orderAction
+      if (action === 'issue') {
+        schema = inpatientOrderIssueGroupPayloadSchema
+      } else if (action === 'request-stop') {
+        schema = inpatientOrderStopGroupPayloadSchema
+      } else if (action === 'investigation-issue') {
+        schema = inpatientOrderInvestigationGroupPayloadSchema
+      } else {
+        return { success: false, issues: ['inpatient-order requires orderAction'] }
+      }
+      break
+    }
+    case 'inpatient-discharge':
+      schema = inpatientDischargeGroupPayloadSchema
+      break
+  }
+  const parsed = schema.safeParse(payload)
+  if (!parsed.success) {
+    return {
+      success: false,
+      issues: parsed.error.issues.map(issue => (
+        issue.path.length > 0 ? `${issue.path.join('.')}: ${issue.message}` : issue.message
+      )),
+    }
+  }
+  return { success: true, data: parsed.data }
+}
+
+// ── Agent Draft Entry, Source References & Static Precheck ───────────────────
+
+export const changesetSourceReferenceSchema = z.object({
+  reference: z.string().trim().regex(/^[A-Za-z]+\/[A-Za-z0-9._-]{1,128}$/),
+  versionId: z.string().trim().min(1).max(64),
+}).strict()
+export type ChangesetSourceReference = z.infer<typeof changesetSourceReferenceSchema>
+
+export const changesetStaticPrecheckIssueSchema = z.object({
+  severity: z.enum(['hard-block', 'warning']),
+  code: z.string().min(1),
+  message: z.string().min(1),
+  fieldPath: z.string().min(1).optional(),
+  source: z.enum(['schema', 'cds', 'domain']),
+}).strict()
+export type ChangesetStaticPrecheckIssue = z.infer<typeof changesetStaticPrecheckIssueSchema>
+
+export const changesetStaticPrecheckResultSchema = z.object({
+  status: z.enum(['passed', 'warning', 'blocked']),
+  cdsEvaluated: z.boolean(),
+  checkedAt: z.iso.datetime({ offset: true }),
+  issues: z.array(changesetStaticPrecheckIssueSchema),
+}).strict()
+export type ChangesetStaticPrecheckResult = z.infer<typeof changesetStaticPrecheckResultSchema>
+
+export const changesetAgentDraftKindSchema = z.enum([
+  'fill',
+  'suggestion',
+  'list-add',
+  'list-remove',
+])
+export type ChangesetAgentDraftKind = z.infer<typeof changesetAgentDraftKindSchema>
+
+export const changesetAgentDraftEntrySchema = z.object({
+  draftId: z.string().min(1),
+  turnId: z.string().min(1),
+  fieldPath: z.string().min(1),
+  rowId: changesetRowIdSchema.optional(),
+  kind: changesetAgentDraftKindSchema,
+  value: z.unknown().optional(),
+  rationale: z.string().max(1_000).optional(),
+  proposedByActorId: z.string().min(1),
+  proposedByPractitionerRoleId: z.string().min(1).nullable(),
+  proposedAt: z.iso.datetime({ offset: true }),
+  sourceReferences: z.array(changesetSourceReferenceSchema),
+  stale: z.boolean(),
+  staleReason: z.string().min(1).nullable(),
+  staleDetectedAt: z.iso.datetime({ offset: true }).nullable(),
+  precheck: changesetStaticPrecheckResultSchema,
+}).strict()
+export type ChangesetAgentDraftEntry = z.infer<typeof changesetAgentDraftEntrySchema>
+
+// ── Changeset & Group Read View DTOs ─────────────────────────────────────────
+
+export const clinicalChangesetGroupViewSchema = z.object({
+  groupId: z.string().min(1),
+  groupKind: clinicalChangesetGroupKindSchema,
+  investigationKind: clinicalChangesetInvestigationKindSchema.nullable(),
+  orderAction: clinicalChangesetOrderActionSchema.nullable(),
+  stepNo: z.number().int().min(0).max(9),
+  createdSeq: z.number().int().positive(),
+  status: clinicalChangesetGroupStatusSchema,
+  payload: z.record(z.string(), z.unknown()),
+  lockedFieldPaths: z.array(z.string().min(1)),
+  agentDrafts: z.array(changesetAgentDraftEntrySchema),
+  executionBinding: clinicalChangesetExecutionBindingSchema.nullable(),
+  downstreamStatus: clinicalChangesetDownstreamStatusSchema.nullable(),
+  downstreamSource: clinicalChangesetDownstreamSourceSchema.nullable(),
+  downstreamReason: z.string().nullable(),
+  returnResolution: clinicalChangesetReturnResolutionSchema.nullable(),
+  createdAt: z.iso.datetime({ offset: true }),
+  updatedAt: z.iso.datetime({ offset: true }),
+}).strict()
+export type ClinicalChangesetGroupView = z.infer<typeof clinicalChangesetGroupViewSchema>
+
+export const clinicalChangesetViewSchema = z.object({
+  changesetId: z.string().min(1),
+  patientId: z.string().min(1),
+  subjectKind: clinicalChangesetSubjectKindSchema,
+  subjectId: z.string().min(1),
+  rev: z.number().int().positive(),
+  status: clinicalChangesetStatusSchema,
+  attentionReason: clinicalChangesetAttentionReasonSchema.nullable(),
+  lastPreviewRev: z.number().int().positive().nullable(),
+  lastPreviewAt: z.iso.datetime({ offset: true }).nullable(),
+  openedByActorId: z.string().min(1),
+  closedReason: clinicalChangesetClosedReasonSchema.nullable(),
+  createdAt: z.iso.datetime({ offset: true }),
+  updatedAt: z.iso.datetime({ offset: true }),
+  closedAt: z.iso.datetime({ offset: true }).nullable(),
+  groups: z.array(clinicalChangesetGroupViewSchema),
+}).strict()
+export type ClinicalChangesetView = z.infer<typeof clinicalChangesetViewSchema>
+
+export const adoptedDraftAuditEntrySchema = z.object({
+  draftId: z.string().min(1),
+  groupId: z.string().min(1),
+  fieldPath: z.string().min(1),
+  kind: changesetAgentDraftKindSchema,
+  proposedByActorId: z.string().min(1),
+  proposedByPractitionerRoleId: z.string().min(1).nullable(),
+  adoptedByActorId: z.string().min(1),
+  adoptedByPractitionerRoleId: z.string().min(1).nullable(),
+  mode: z.enum(['explicit-adopt', 'direct-edit']),
+  staleConfirmed: z.boolean(),
+}).strict()
+export type AdoptedDraftAuditEntry = z.infer<typeof adoptedDraftAuditEntrySchema>
+
+// ── Operation 1: clinical-changeset.read ─────────────────────────────────────
+
+export const readClinicalChangesetQuerySchema = z.object({
+  subjectKind: clinicalChangesetSubjectKindSchema,
+  subjectId: z.string().trim().min(1).max(128),
+}).strict()
+export type ReadClinicalChangesetQuery = z.infer<typeof readClinicalChangesetQuerySchema>
+
+export const readClinicalChangesetResponseSchema = z.object({
+  subjectKind: clinicalChangesetSubjectKindSchema,
+  subjectId: z.string().min(1),
+  changeset: clinicalChangesetViewSchema.nullable(),
+}).strict()
+export type ReadClinicalChangesetResponse = z.infer<typeof readClinicalChangesetResponseSchema>
+
+// ── Operation 2: clinical-changeset.propose ──────────────────────────────────
+
+export const proposeDraftEntryInputSchema = z.object({
+  draftId: z.string().trim().min(1).max(128).optional(),
+  fieldPath: z.string().trim().min(1).max(256),
+  operation: z.enum(['set', 'list-add', 'list-remove']).default('set'),
+  rowId: changesetRowIdSchema.optional(),
+  value: z.unknown().optional(),
+  rationale: z.string().trim().max(1_000).optional(),
+  sourceReferences: z.array(changesetSourceReferenceSchema).max(32).default([]),
+}).strict()
+export type ProposeDraftEntryInput = z.infer<typeof proposeDraftEntryInputSchema>
+
+export const proposeGroupDraftInputSchema = z.object({
+  groupId: z.string().trim().min(1).max(128).optional(),
+  groupKind: clinicalChangesetGroupKindSchema,
+  investigationKind: clinicalChangesetInvestigationKindSchema.optional(),
+  orderAction: clinicalChangesetOrderActionSchema.optional(),
+  entries: z.array(proposeDraftEntryInputSchema).min(1).max(64),
+}).strict()
+export type ProposeGroupDraftInput = z.infer<typeof proposeGroupDraftInputSchema>
+
+export const proposeClinicalChangesetInputSchema = z.object({
+  subjectKind: clinicalChangesetSubjectKindSchema,
+  subjectId: z.string().trim().min(1).max(128),
+  expectedRev: z.number().int().nonnegative(),
+  turnId: z.string().trim().min(1).max(128),
+  proposals: z.array(proposeGroupDraftInputSchema).min(1).max(16),
+}).strict()
+export type ProposeClinicalChangesetInput = z.infer<typeof proposeClinicalChangesetInputSchema>
+
+export const proposeClinicalChangesetRequestSchema = z.object({
+  input: proposeClinicalChangesetInputSchema,
+}).strict()
+
+export const proposeClinicalChangesetDataSchema = z.object({
+  changeset: clinicalChangesetViewSchema,
+  appliedDraftIds: z.array(z.string().min(1)),
+  precheckByGroup: z.record(z.string(), changesetStaticPrecheckResultSchema),
+}).strict()
+export type ProposeClinicalChangesetData = z.infer<typeof proposeClinicalChangesetDataSchema>
+
+export const proposeClinicalChangesetResponseSchema = commandResponseSchema(
+  proposeClinicalChangesetDataSchema,
+)
+export type ProposeClinicalChangesetResponse = z.infer<typeof proposeClinicalChangesetResponseSchema>
+
+// ── Operation 3: clinical-changeset.edit ─────────────────────────────────────
+
+export const clinicianFieldEditOperationSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('set'),
+    fieldPath: z.string().trim().min(1).max(256),
+    value: z.unknown(),
+    adoptedFromDraftId: z.string().trim().min(1).max(128).optional(),
+  }).strict(),
+  z.object({
+    kind: z.literal('clear'),
+    fieldPath: z.string().trim().min(1).max(256),
+  }).strict(),
+  z.object({
+    kind: z.literal('upsert-row'),
+    fieldPath: z.string().trim().min(1).max(256),
+    rowId: changesetRowIdSchema,
+    value: z.record(z.string(), z.unknown()),
+    adoptedFromDraftId: z.string().trim().min(1).max(128).optional(),
+  }).strict(),
+  z.object({
+    kind: z.literal('delete-row'),
+    fieldPath: z.string().trim().min(1).max(256),
+    rowId: changesetRowIdSchema,
+  }).strict(),
+])
+export type ClinicianFieldEditOperation = z.infer<typeof clinicianFieldEditOperationSchema>
+
+export const editGroupInputSchema = z.object({
+  groupId: z.string().trim().min(1).max(128).optional(),
+  groupKind: clinicalChangesetGroupKindSchema,
+  investigationKind: clinicalChangesetInvestigationKindSchema.optional(),
+  orderAction: clinicalChangesetOrderActionSchema.optional(),
+  action: z.enum(['patch', 'discard-group']).default('patch'),
+  operations: z.array(clinicianFieldEditOperationSchema).min(1).max(64).optional(),
+}).strict().superRefine((value, ctx) => {
+  if (value.action === 'patch' && (value.operations === undefined || value.operations.length === 0)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['operations'],
+      message: 'operations is required when action is patch',
+    })
+  }
+})
+export type EditGroupInput = z.infer<typeof editGroupInputSchema>
+
+export const editClinicalChangesetInputSchema = z.object({
+  subjectKind: clinicalChangesetSubjectKindSchema,
+  subjectId: z.string().trim().min(1).max(128),
+  expectedRev: z.number().int().nonnegative(),
+  edits: z.array(editGroupInputSchema).min(1).max(16),
+}).strict()
+export type EditClinicalChangesetInput = z.infer<typeof editClinicalChangesetInputSchema>
+
+export const editClinicalChangesetRequestSchema = z.object({
+  input: editClinicalChangesetInputSchema,
+}).strict()
+
+export const editClinicalChangesetDataSchema = z.object({
+  changeset: clinicalChangesetViewSchema,
+  importedLegacyGroupKinds: z.array(clinicalChangesetGroupKindSchema),
+  adoptedEntries: z.array(adoptedDraftAuditEntrySchema),
+}).strict()
+export type EditClinicalChangesetData = z.infer<typeof editClinicalChangesetDataSchema>
+
+export const editClinicalChangesetResponseSchema = commandResponseSchema(
+  editClinicalChangesetDataSchema,
+)
+export type EditClinicalChangesetResponse = z.infer<typeof editClinicalChangesetResponseSchema>
+
+// ── Operation 4: clinical-changeset.adopt ────────────────────────────────────
+
+export const adoptClinicalChangesetInputSchema = z.object({
+  subjectKind: clinicalChangesetSubjectKindSchema,
+  subjectId: z.string().trim().min(1).max(128),
+  expectedRev: z.number().int().positive(),
+  scope: z.enum(['entry', 'field', 'row', 'section', 'all']),
+  groupId: z.string().trim().min(1).max(128).optional(),
+  draftId: z.string().trim().min(1).max(128).optional(),
+  fieldPath: z.string().trim().min(1).max(256).optional(),
+  rowId: changesetRowIdSchema.optional(),
+  confirmStale: z.boolean().optional(),
+}).strict().superRefine((value, ctx) => {
+  if (value.scope === 'entry' && value.draftId === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['draftId'], message: 'draftId is required when scope is entry' })
+  }
+  if (value.scope === 'field' && value.fieldPath === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['fieldPath'], message: 'fieldPath is required when scope is field' })
+  }
+  if (value.scope === 'row' && value.rowId === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['rowId'], message: 'rowId is required when scope is row' })
+  }
+  if (value.scope === 'section' && value.groupId === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['groupId'], message: 'groupId is required when scope is section' })
+  }
+})
+export type AdoptClinicalChangesetInput = z.infer<typeof adoptClinicalChangesetInputSchema>
+
+export const adoptClinicalChangesetRequestSchema = z.object({
+  input: adoptClinicalChangesetInputSchema,
+}).strict()
+
+export const adoptClinicalChangesetDataSchema = z.object({
+  changeset: clinicalChangesetViewSchema,
+  adoptedEntries: z.array(adoptedDraftAuditEntrySchema),
+  skippedStaleDraftIds: z.array(z.string().min(1)),
+}).strict()
+export type AdoptClinicalChangesetData = z.infer<typeof adoptClinicalChangesetDataSchema>
+
+export const adoptClinicalChangesetResponseSchema = commandResponseSchema(
+  adoptClinicalChangesetDataSchema,
+)
+export type AdoptClinicalChangesetResponse = z.infer<typeof adoptClinicalChangesetResponseSchema>
+
+// ── Operation 5: clinical-changeset.dismiss ──────────────────────────────────
+
+export const dismissClinicalChangesetInputSchema = z.object({
+  subjectKind: clinicalChangesetSubjectKindSchema,
+  subjectId: z.string().trim().min(1).max(128),
+  expectedRev: z.number().int().positive(),
+  mode: z.enum(['entries', 'turn']),
+  draftIds: z.array(z.string().trim().min(1).max(128)).min(1).max(64).optional(),
+  turnId: z.string().trim().min(1).max(128).optional(),
+}).strict().superRefine((value, ctx) => {
+  if (value.mode === 'entries' && (value.draftIds === undefined || value.draftIds.length === 0)) {
+    ctx.addIssue({ code: 'custom', path: ['draftIds'], message: 'draftIds is required when mode is entries' })
+  }
+  if (value.mode === 'turn' && value.turnId === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['turnId'], message: 'turnId is required when mode is turn' })
+  }
+})
+export type DismissClinicalChangesetInput = z.infer<typeof dismissClinicalChangesetInputSchema>
+
+export const dismissClinicalChangesetRequestSchema = z.object({
+  input: dismissClinicalChangesetInputSchema,
+}).strict()
+
+export const dismissClinicalChangesetDataSchema = z.object({
+  changeset: clinicalChangesetViewSchema,
+  dismissedDraftIds: z.array(z.string().min(1)),
+}).strict()
+export type DismissClinicalChangesetData = z.infer<typeof dismissClinicalChangesetDataSchema>
+
+export const dismissClinicalChangesetResponseSchema = commandResponseSchema(
+  dismissClinicalChangesetDataSchema,
+)
+export type DismissClinicalChangesetResponse = z.infer<typeof dismissClinicalChangesetResponseSchema>

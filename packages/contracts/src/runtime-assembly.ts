@@ -319,11 +319,27 @@ export type CapabilityDeploymentPolicyItem = z.infer<typeof capabilityDeployment
 export const launchSignatureModeSchema = z.enum(['asymmetric', 'hmac-degraded', 'disabled'])
 export type LaunchSignatureMode = z.infer<typeof launchSignatureModeSchema>
 
+export const AGENT_WRITE_APPROVAL_MODES = ['per-item', 'batch', 'auto'] as const
+export const agentWriteApprovalModeSchema = z.enum(AGENT_WRITE_APPROVAL_MODES)
+export type AgentWriteApprovalMode = z.infer<typeof agentWriteApprovalModeSchema>
+
+export const agentWriteApprovalConfigSchema = z.object({
+  operations: z.record(z.string().min(1), agentWriteApprovalModeSchema),
+}).strict()
+export type AgentWriteApprovalConfig = z.infer<typeof agentWriteApprovalConfigSchema>
+
+export const capabilityAgentWriteApprovalItemSchema = z.object({
+  operationId: z.string().min(1),
+  mode: agentWriteApprovalModeSchema,
+}).strict()
+export type CapabilityAgentWriteApprovalItem = z.infer<typeof capabilityAgentWriteApprovalItemSchema>
+
 export const capabilityMatrixResponseSchema = z.object({
   items: z.array(capabilityMatrixItemSchema).length(CAPABILITY_PORT_KEYS.length),
   plugins: z.array(capabilityPluginStatusSchema),
   deploymentPolicy: z.array(capabilityDeploymentPolicyItemSchema).length(DEPLOYMENT_POLICY_KEYS.length),
   launchSignature: launchSignatureModeSchema,
+  agentWriteApproval: z.array(capabilityAgentWriteApprovalItemSchema).default([]),
 }).strict()
 
 export type CapabilityMatrixResponse = z.infer<typeof capabilityMatrixResponseSchema>

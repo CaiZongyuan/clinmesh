@@ -1,5 +1,16 @@
 import { dirname } from 'node:path'
 import {
+  agentWriteApprovalReadResponseSchema,
+  type AgentWriteApprovalReadResponse,
+  type AgentWriteApprovalUpdateInput,
+  type AgentWriteApprovalUpdateResponse,
+} from '@clinmesh/contracts/agent-actions'
+import {
+  isTier2ProposableOperation,
+  listHisOperations,
+  listTier2ProposableOperations,
+} from '@clinmesh/contracts/his-operations'
+import {
   safeSingleSegmentIdSchema,
   type PackKind,
 } from '@clinmesh/contracts/data-foundation'
@@ -41,6 +52,7 @@ import {
   validateToggleOff,
   type ActivatedPacks,
   type ActorContext,
+  type AgentWriteApprovalMode,
   type BootRollbackRecord,
   type CapabilityAccessLevel,
   type CapabilityMatrixItem,
@@ -1182,7 +1194,208 @@ export class DataGovernanceService implements DataGovernancePort {
       plugins: this.#buildPluginCapabilities(bootedSet),
       deploymentPolicy: this.#deploymentPolicy.toCapabilityMatrixItems(options),
       launchSignature: this.#launchSignatureModeProvider?.() ?? 'disabled',
+      agentWriteApproval: this.#buildCapabilityAgentWriteApproval(bootedSet),
     })
+  }
+
+  getEffectiveAgentWriteApprovalMode(operationId: string): AgentWriteApprovalMode {
+    const configured = this.#activeBootProfile.agentWriteApproval?.operations
+    return configured?.[operationId] ?? 'per-item'
+  }
+
+  #buildCapabilityAgentWriteApproval(bootedSet: ReadonlySet<ClinMeshModuleId>) {
+    return listTier2ProposableOperations({
+      enabledModules: bootedSet,
+      worldMode: this.#activeBootProfile.worldMode,
+    })
+      .toSorted((left, right) => left.id.localeCompare(right.id))
+      .map(operation => ({
+        operationId: operation.id,
+        mode: this.getEffectiveAgentWriteApprovalMode(operation.id),
+      }))
+  }
+
+  #buildAgentWriteApprovalReadResponse(
+    desired: RuntimeAssemblyProfile,
+  ): AgentWriteApprovalReadResponse {
+    const bootedSet = new Set<ClinMeshModuleId>(this.#bootedModuleHostModules)
+    const configured = desired.agentWriteApproval?.operations ?? {}
+    const proposableOps = listTier2ProposableOperations({
+      enabledModules: bootedSet,
+      worldMode: this.#activeBootProfile.worldMode,
+    }).toSorted((left, right) => (
+      left.ownerModule.localeCompare(right.ownerModule) || left.id.localeCompare(right.id)
+    ))
+
+    const operations: Record<string, AgentWriteApprovalMode> = {}
+    const items = proposableOps.map((operation) => {
+      const explicitMode = configured[operation.id]
+      const mode: AgentWriteApprovalMode = explicitMode ?? 'per-item'
+      operations[operation.id] = mode
+      return {
+        operationId: operation.id,
+        summary: operation.summary,
+        ownerModule: operation.ownerModule,
+        roles: [...operation.roles],
+        worlds: [...operation.worlds],
+        mode,
+        isCustom: explicitMode !== undefined && explicitMode !== 'per-item',
+      }
+    })
+
+    return agentWriteApprovalReadResponseSchema.parse({
+      assemblyVersion: desired.updatedAt,
+      operations,
+      items,
+      updatedAt: desired.updatedAt,
+    })
+  }
+
+  getAgentWriteApproval(actor: ActorContext): AgentWriteApprovalReadResponse {
+    if (actor.roleCode !== 'administrator') {
+      throw new DataGovernanceError(
+        'ROLE_NOT_ALLOWED',
+        'Only an administrator can read Tier-2 agent write approval settings',
+        403,
+      )
+    }
+    if (resolveActorKind(actor) !== 'human') {
+      throw new DataGovernanceError(
+        'OPERATION_IDENTITY_NOT_ALLOWED',
+        'Tier-2 agent write approval settings are restricted to human administrators',
+        403,
+      )
+    }
+    const desired = this.#adapter.assemblyStore.read() ?? this.#activeBootProfile
+    return this.#buildAgentWriteApprovalReadResponse(desired)
+  }
+
+  updateAgentWriteApproval(
+    actor: ActorContext,
+    input: AgentWriteApprovalUpdateInput,
+    idempotencyKey: string,
+  ): AgentWriteApprovalUpdateResponse {
+    if (actor.roleCode !== 'administrator') {
+      throw new DataGovernanceError(
+        'ROLE_NOT_ALLOWED',
+        'Only an administrator can update Tier-2 agent write approval settings',
+        403,
+      )
+    }
+    if (resolveActorKind(actor) !== 'human') {
+      throw new DataGovernanceError(
+        'OPERATION_IDENTITY_NOT_ALLOWED',
+        'Tier-2 agent write approval updates are restricted to human administrators',
+        403,
+      )
+    }
+    if (this.#commands === undefined) {
+      throw new DataGovernanceError(
+        'COMMAND_EXECUTOR_UNAVAILABLE',
+        'CommandExecutor is required to audit Tier-2 agent write approval updates',
+        500,
+      )
+    }
+
+    const catalogById = new Map(listHisOperations().map(operation => [operation.id, operation]))
+    const normalizedPatchEntries: Array<readonly [string, AgentWriteApprovalMode]> = []
+    for (const [operationId, mode] of Object.entries(input.operations)) {
+      const operation = catalogById.get(operationId)
+      if (operation === undefined || !isTier2ProposableOperation(operation)) {
+        throw new DataGovernanceError(
+          'OPERATION_NOT_PROPOSABLE',
+          `Operation ${operationId} is not a configurable Tier-2 proposable operation`,
+          403,
+        )
+      }
+      normalizedPatchEntries.push([operationId, mode])
+    }
+
+    let wroteProfile = false
+    let hadExistingFile = false
+    let previousDiskProfile: RuntimeAssemblyProfile | undefined
+
+    try {
+      return this.#commands.execute({
+        context: actor,
+        contextRequirement: 'current',
+        dataSchema: agentWriteApprovalReadResponseSchema,
+        expectedVersions: {},
+        idempotencyScope: 'workspace',
+        idempotencyKey,
+        input,
+        operation: 'agent-write-approval.update',
+      }, (tx) => {
+        const currentDesired = this.#adapter.assemblyStore.read() ?? this.#activeBootProfile
+        if (currentDesired.updatedAt !== input.expectedAssemblyVersion) {
+          throw new DataGovernanceError(
+            'ASSEMBLY_VERSION_CONFLICT',
+            '装配配置版本已变化，请刷新第 ② 档审批设置后再保存',
+            409,
+            {
+              currentVersion: currentDesired.updatedAt,
+              expectedVersion: input.expectedAssemblyVersion,
+            },
+          )
+        }
+
+        hadExistingFile = this.#adapter.assemblyStore.exists()
+        previousDiskProfile = hadExistingFile ? currentDesired : undefined
+        const nowIso = this.#now().toISOString()
+
+        const mergedEntries = new Map<string, AgentWriteApprovalMode>(
+          Object.entries(currentDesired.agentWriteApproval?.operations ?? {}),
+        )
+        for (const [operationId, mode] of normalizedPatchEntries) {
+          mergedEntries.set(operationId, mode)
+        }
+        const sortedOperations: Record<string, AgentWriteApprovalMode> = {}
+        for (const [operationId, mode] of [...mergedEntries.entries()].toSorted(([a], [b]) => a.localeCompare(b))) {
+          sortedOperations[operationId] = mode
+        }
+
+        const nextAgentWriteApproval = { operations: sortedOperations }
+        const nextProfile: RuntimeAssemblyProfile = {
+          ...currentDesired,
+          schemaVersion: 2,
+          worldMode: this.#activeBootProfile.worldMode,
+          agentWriteApproval: nextAgentWriteApproval,
+          updatedAt: nowIso,
+        }
+
+        const saved = this.#adapter.assemblyStore.write(nextProfile)
+        wroteProfile = true
+        tx.onCommit(() => {
+          this.#activeBootProfile = {
+            ...this.#activeBootProfile,
+            agentWriteApproval: nextAgentWriteApproval,
+            updatedAt: saved.updatedAt,
+          }
+        })
+
+        return {
+          data: this.#buildAgentWriteApprovalReadResponse(saved),
+          effects: [{
+            kind: 'updated' as const,
+            reference: 'RuntimeAssembly/agent-write-approval',
+            versionId: saved.updatedAt,
+          }],
+        }
+      })
+    } catch (error) {
+      if (wroteProfile) {
+        try {
+          if (previousDiskProfile !== undefined) {
+            this.#adapter.assemblyStore.write(previousDiskProfile)
+          } else if (!hadExistingFile) {
+            this.#adapter.assemblyStore.removeIfExists()
+          }
+        } catch {
+          // Preserve original error.
+        }
+      }
+      throw error
+    }
   }
 
   getDeploymentPolicy(): DeploymentPolicyResponse {
@@ -1837,10 +2050,16 @@ export class DataGovernanceService implements DataGovernancePort {
 
     // Enforce the truthful runtime toggle contract:
     // - `specialist-lite` only mandates L1 `core` modules (domain modules are slice-selectable).
-    // - `full-hospital` mandates both L1 `core` and all `domain` modules.
+    // - `full-hospital` mandates L1 `core` modules plus `domain` modules enabled in the default preset
+    //   (opt-in domain modules not yet added to default presets remain selectable without blocking profile updates).
     const isSpecialistLite = currentDesired.capabilityScope === 'specialist-lite'
+    const fullHospitalDefaultSet = new Set<ClinMeshModuleId>(DEFAULT_ENABLED_MODULE_IDS)
     const missingRequiredModules = CANONICAL_MODULE_CATALOG.filter(
-      entry => (isSpecialistLite ? entry.tier === 'core' : entry.tier !== 'optional') && !nextEnabledSet.has(entry.id),
+      entry => (
+        isSpecialistLite
+          ? entry.tier === 'core'
+          : (entry.tier === 'core' || (entry.tier === 'domain' && fullHospitalDefaultSet.has(entry.id)))
+      ) && !nextEnabledSet.has(entry.id),
     )
     if (missingRequiredModules.length > 0) {
       const firstMissing = missingRequiredModules[0]!
@@ -2015,6 +2234,7 @@ export class DataGovernanceService implements DataGovernancePort {
       paymentGatePolicy: currentDesired.paymentGatePolicy,
       capabilityBindings: currentDesired.capabilityBindings,
       ...(currentDesired.deploymentPolicy === undefined ? {} : { deploymentPolicy: currentDesired.deploymentPolicy }),
+      ...(currentDesired.agentWriteApproval === undefined ? {} : { agentWriteApproval: currentDesired.agentWriteApproval }),
       activatedPacks: nextActivatedPacks,
       ...(currentDesired.lastKnownGood === undefined ? {} : { lastKnownGood: currentDesired.lastKnownGood }),
       ...(currentDesired.lastBootRollback === undefined ? {} : { lastBootRollback: currentDesired.lastBootRollback }),

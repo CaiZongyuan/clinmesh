@@ -2361,19 +2361,24 @@ export class DiagnosticsRepository {
   findRequestScopeByRequestId(
     context: RepoScope,
     requestId: string,
-  ): { readonly caseId: string; readonly diagnosticReportId: string | null } | undefined {
+  ): { readonly caseId: string; readonly diagnosticReportId: string | null; readonly executionTaskId: string } | undefined {
     const row = z.object({
       case_id: z.string(),
       diagnostic_report_id: z.string().nullable(),
+      execution_task_id: z.string(),
     }).strict().optional().parse(
       this.#database.driver.prepare(`
-        SELECT case_id, diagnostic_report_id
+        SELECT case_id, diagnostic_report_id, execution_task_id
         FROM laboratory_request
         WHERE workspace_id = ? AND epoch = ? AND request_id = ?
       `).get(context.workspaceId, context.epoch, requestId),
     )
     return row === undefined
       ? undefined
-      : { caseId: row.case_id, diagnosticReportId: row.diagnostic_report_id }
+      : {
+          caseId: row.case_id,
+          diagnosticReportId: row.diagnostic_report_id,
+          executionTaskId: row.execution_task_id,
+        }
   }
 }

@@ -122,6 +122,13 @@ const CLINMESH_MODULE_CATALOG_ENTRIES = [
     disabledRoutePrefixes: [],
   },
   {
+    id: 'clinical-proposal',
+    layer: 3,
+    tier: 'domain',
+    worlds: ['sandbox', 'live'],
+    disabledRoutePrefixes: [],
+  },
+  {
     id: 'case-simulation',
     layer: 3,
     tier: 'domain',
@@ -240,14 +247,11 @@ export const SPECIALIST_LITE_DEFAULT_OPTIONAL_MODULE_IDS: readonly OptionalPlugi
 
 /**
  * Single source of truth for default enabled modules on `sandbox × full-hospital` boot
- * (eliminating the historical divergence between `DEFAULT_ENABLED_MODULE_IDS` and runtime seed).
+ * (aligned with `ASSEMBLY_PRESET_DEFINITIONS['full-hospital'].defaultEnabledModules`).
  */
-export const DEFAULT_ENABLED_MODULE_IDS: readonly ClinMeshModuleId[] = CLINMESH_MODULE_CATALOG
-  .filter(entry => (
-    entry.tier !== 'optional'
-    || (FULL_HOSPITAL_DEFAULT_OPTIONAL_MODULE_IDS as readonly string[]).includes(entry.id)
-  ))
-  .map(entry => entry.id)
+export const DEFAULT_ENABLED_MODULE_IDS: readonly ClinMeshModuleId[] = [
+  ...ASSEMBLY_PRESET_DEFINITIONS['full-hospital'].defaultEnabledModules,
+]
 
 export function getPresetDefaultEnabledModuleIds(options: {
   readonly preset?: AssemblyPresetId | undefined

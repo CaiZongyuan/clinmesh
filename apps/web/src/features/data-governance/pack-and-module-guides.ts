@@ -146,6 +146,18 @@ export const MODULE_HOVER_GUIDES: Readonly<Record<ClinMeshModuleId, StructuredHo
     howToUseZh: '标准运行域（锁定开启），全部住院子域已解耦为无环模块。',
     howToUseEn: 'Required runtime domain (locked ON) with acyclic modular inpatient sub-domains.',
   },
+  'clinical-proposal': {
+    titleZh: '待签批变更与智能体提案（L3 Domain）',
+    titleEn: 'Clinical Changeset & Proposals (L3 Domain)',
+    summaryZh: '统一管理门诊与住院主体的待签批变更、医生内容与字段锁、智能体草稿提出、静态质控预检、体格检查边界与旧草稿所有权守卫。',
+    summaryEn: 'Manages unified clinical changesets, clinician edits and field locks, agent draft proposals, static quality prechecks, physical exam drafting boundaries, and legacy draft ownership guards.',
+    exampleLabelZh: '典型协同流',
+    exampleLabelEn: 'Workflow',
+    exampleCodeZh: '智能体提出草稿（静态预检）-> 医生审阅编辑/采纳/丢弃 -> 统一逐组签批',
+    exampleCodeEn: 'Agent proposes draft (static precheck) -> Clinician edits/adopts/dismisses -> Group signoff',
+    howToUseZh: '按就诊主体维护单份未关闭变更；仅在启用该模块时接管旧草稿编辑权。',
+    howToUseEn: 'Maintains one open changeset per encounter/admission and enforces legacy draft ownership guards when enabled.',
+  },
   'case-simulation': {
     titleZh: '病例仿真与患者代理引擎（L3 Domain）',
     titleEn: 'Case Simulation & Patient Personas (L3 Domain)',

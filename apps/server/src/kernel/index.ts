@@ -1,4 +1,29 @@
 export {
+  AgentActionProposalError,
+  AgentActionProposalService,
+  type AgentActionProposalErrorCode,
+  type AgentActionProposalFaultHooks,
+  type AgentActionProposalRecoverySummary,
+  type AgentActionProposalServiceOptions,
+} from './agent-action-proposal.ts'
+
+export {
+  AGENT_ACTION_PROPOSAL_SUBJECT_LIFECYCLE_PORT,
+  DELEGATED_SESSION_VERIFIER_PORT,
+  getActiveInProcessAutoProposalContext,
+  getInProcessProposalDispatchContext,
+  isVerifiedInProcessAutoProposalContext,
+  runWithInProcessProposalDispatch,
+  type AgentActionProposalSubjectLifecyclePort,
+  type AutoProposalVerifierPort,
+  type DelegatedSessionVerifierPort,
+  type InProcessApprovedProposalDispatchContext,
+  type InProcessAutoProposalDispatchContext,
+  type InProcessProposalDispatchContext,
+  type VerifiedDelegatedSession,
+} from './agent-action-proposal-context.ts'
+
+export {
   AuditQuery,
   type AuditChainVerificationResult,
   type AuditEventView,
@@ -273,6 +298,7 @@ export {
 } from './live-world.ts'
 
 export {
+  AGENT_WRITE_APPROVAL_MODES,
   ASSEMBLY_PRESET_DEFINITIONS,
   ASSEMBLY_PRESET_IDS,
   CAPABILITY_ACCESS_LEVELS,
@@ -287,11 +313,14 @@ export {
   RuntimeAssemblyStore,
   WorldModeBootError,
   activatedPacksSchema,
+  agentWriteApprovalConfigSchema,
+  agentWriteApprovalModeSchema,
   assemblyPresetIdSchema,
   assertBootWorldModeCompatible,
   bootRollbackRecordSchema,
   buildCapabilityMatrix,
   capabilityAccessLevelSchema,
+  capabilityAgentWriteApprovalItemSchema,
   capabilityBindingSchema,
   capabilityBindingsSchema,
   capabilityDeploymentPolicyItemSchema,
@@ -329,10 +358,13 @@ export {
   worldModeSchema,
   type ActivatedPackSlot,
   type ActivatedPacks,
+  type AgentWriteApprovalConfig,
+  type AgentWriteApprovalMode,
   type AssemblyChangeDiff,
   type AssemblyPresetDefinition,
   type BootRollbackRecord,
   type CapabilityAccessLevel,
+  type CapabilityAgentWriteApprovalItem,
   type CapabilityBinding,
   type CapabilityBindings,
   type CapabilityDeploymentPolicyItem,

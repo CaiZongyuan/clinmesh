@@ -2157,6 +2157,7 @@ export class ModuleHost {
         paymentGatePolicy: baseProfile.paymentGatePolicy,
         capabilityBindings: baseProfile.capabilityBindings,
         ...(baseProfile.deploymentPolicy === undefined ? {} : { deploymentPolicy: baseProfile.deploymentPolicy }),
+        ...(baseProfile.agentWriteApproval === undefined ? {} : { agentWriteApproval: baseProfile.agentWriteApproval }),
         activatedPacks: baseProfile.activatedPacks,
         lastKnownGood: {
           enabledModules: bootedIds,
@@ -2191,6 +2192,7 @@ export class ModuleHost {
         paymentGatePolicy: baseProfile.paymentGatePolicy,
         capabilityBindings: baseProfile.capabilityBindings,
         ...(baseProfile.deploymentPolicy === undefined ? {} : { deploymentPolicy: baseProfile.deploymentPolicy }),
+        ...(baseProfile.agentWriteApproval === undefined ? {} : { agentWriteApproval: baseProfile.agentWriteApproval }),
         activatedPacks: baseProfile.activatedPacks,
         ...(baseProfile.lastKnownGood === undefined ? {} : { lastKnownGood: baseProfile.lastKnownGood }),
         lastBootRollback: rollbackRecord,

@@ -7,6 +7,7 @@ import type {
   MedicationRuleSelection,
   PharmacyCatalogRow,
   PharmacyDiseasePackRuntimePort,
+  PharmacyLegacyDraftOwnershipGuard,
   PharmacyPort,
   PharmacySeedInventoryLotInput,
 } from '../ports.ts'
@@ -42,6 +43,14 @@ export class PharmacyService implements PharmacyPort {
 
   setDiseasePacks(diseasePacks: PharmacyDiseasePackRuntimePort): void {
     this.#orderSets.setDiseasePacks(diseasePacks)
+  }
+
+  setLegacyDraftOwnershipGuard(guard: PharmacyLegacyDraftOwnershipGuard | undefined): void {
+    this.#outpatientPrescriptions.setLegacyDraftOwnershipGuard(guard)
+  }
+
+  readUncommittedPrescriptionDraft(context: ActorContext, caseId: string) {
+    return this.#outpatientPrescriptions.readUncommittedPrescriptionDraft(context, caseId)
   }
 
   seedEpochInventoryLots(

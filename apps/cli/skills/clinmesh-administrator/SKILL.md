@@ -241,3 +241,30 @@ clinmesh command receipt get --operation-id admin.model-usage.feature-quotas.upd
 ```
 
 准入与保护规则：模型调用在同一事务内按部署 → 工作区 → 功能三级预占。功能级在途尝试达到 `concurrencyLimit` 时拒绝并返回 `409 MODEL_CONCURRENCY_LIMIT`（范围 `feature`，维度 `concurrency`）；部署与工作区两级各有后台占比上限 `backgroundSharePercent`（默认 `50`%，工作区级随 `PUT /api/model-usage/control` 一并更新，部署级沿用服务端配置），`routine` 后台调用超过该比例时返回 `409 MODEL_BACKGROUND_SHARE_LIMIT`，`urgent` 后台调用与前台调用仅受完整上限约束。传输结果未知时保留原 `idempotency-key` 先查询 `admin.model-usage.feature-quotas.update` 回执。
+
+## 第 ② 档审批设置与运维提议治理（`agent-write-approval.*`）
+
+管理员可按操作目录逐项配置第 ② 档非临床事实写入操作的审批模式（`per-item` 逐条审批、`batch` 批量确认、`auto` 免审批；未配置项默认 `per-item`），并决定外部 Agent Grant 可提议哪些第 ② 档运维操作（如 `inbound.backfill.trigger`、`inbound.dead-letter.retry`、`inpatient.pci-data.prepare`、`admin.pci-case.prepare`、`admin.authored-case-pack.prepare`）：
+
+- `agent-write-approval.read`（`mode: 'query'`、`risk: 'read'`、`identities: ['human']`、`roles: ['administrator']`、`GET /api/his/v1/admin/agent-write-approval`）：读取当前全部可提议的第 ② 档操作清单、所属模块、生效审批模式与当前 `assemblyVersion`；仅限人类管理员调用，所有智能体及非管理员角色被拒绝。
+- `agent-write-approval.update`（`mode: 'command'`、`risk: 'high-risk-write'`、`identities: ['human']`、`roles: ['administrator']`、`PUT /api/his/v1/admin/agent-write-approval`）：按 `expectedAssemblyVersion` 并发更新一项或多项第 ② 档操作审批模式并落审计与回执（人类 CLI 须显式传 `--yes` 与 `--idempotency-key`；严禁任何 Agent Grant 下发或调用）。所有 `high-risk-write` 操作绝不出现在清单中，强制提交不可提议操作返回 `403 OPERATION_NOT_PROPOSABLE`；并发版本冲突返回 `409 ASSEMBLY_VERSION_CONFLICT`。
+- 保存结果持久化在 `runtime-assembly.json` 的 `agentWriteApproval` 字段中，更新模块装配、数据包或部署策略时保留已有设置；`GET /api/assembly/v1/capabilities` 的 `agentWriteApproval` 字段仅对外反映当前生效模式（不暴露配置明细）。
+- 签发外部 Agent Grant 时，通过 `--propose-operation <id>` 授予第 ② 档提议权限（写入 `agent_grant_operation.access_kind = 'propose'`）；对非患者运维提议，管理员可在工作台「非患者待批准列表」或经 `clinmesh agent-action list --non-patient-only` / `clinmesh agent-action approve` 逐条或批量批准。
+
+```bash
+clinmesh admin agent-write-approval get
+clinmesh admin agent-write-approval update --input @agent-write-approval.json --idempotency-key <key> --yes
+clinmesh command receipt get --operation-id agent-write-approval.update --idempotency-key <key>
+```
+
+`agent-write-approval.json` 合成示例：
+
+```json
+{
+  "expectedAssemblyVersion": "2026-12-09T00:00:00.000Z",
+  "operations": {
+    "inbound.backfill.trigger": "batch",
+    "inbound.dead-letter.retry": "per-item"
+  }
+}
+```

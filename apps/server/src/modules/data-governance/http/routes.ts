@@ -1,4 +1,4 @@
-import { ByokSsrfError, assertSafeClientLlmUrl } from '../../../infrastructure/agents/byok-ssrf-guard.ts'
+import { agentWriteApprovalUpdateInputSchema } from '@clinmesh/contracts/agent-actions'
 import { safeSingleSegmentIdSchema } from '@clinmesh/contracts/data-foundation'
 import {
   confirmIntegrationAssessmentInputSchema,
@@ -19,6 +19,10 @@ import {
   invalidInputResponse,
   requestIdempotencyKey,
 } from '../../../http/http-helpers.ts'
+import {
+  ByokSsrfError,
+  assertSafeClientLlmUrl,
+} from '../../../infrastructure/agents/byok-ssrf-guard.ts'
 import {
   CommandConflictError,
   CredentialStoreError,
@@ -279,6 +283,35 @@ export function createDataGovernanceRouter(deps: DataGovernanceRouterDeps): Hono
       return context.json(dataGovernance.updateDeploymentPolicy(actor, body, idempotencyKey))
     } catch (error) {
       return dataGovernanceErrorResponse(context, error, 'The deployment policy update payload is invalid')
+    }
+  })
+
+  router.get('/api/his/v1/admin/agent-write-approval', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      const actor = await identity.resolveActorContext(
+        context.req.raw.headers,
+        'agent-write-approval.read',
+      )
+      return context.json(dataGovernance.getAgentWriteApproval(actor))
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error)
+    }
+  })
+
+  router.put('/api/his/v1/admin/agent-write-approval', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await identity.resolveActorContext(
+        context.req.raw.headers,
+        'agent-write-approval.update',
+      )
+      const body = agentWriteApprovalUpdateInputSchema.parse(await context.req.json())
+      const idempotencyKey = requestIdempotencyKey(context)
+      return context.json(dataGovernance.updateAgentWriteApproval(actor, body, idempotencyKey))
+    } catch (error) {
+      return dataGovernanceErrorResponse(context, error, 'The Tier-2 agent write approval update payload is invalid')
     }
   })
 

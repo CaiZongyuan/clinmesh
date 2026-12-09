@@ -447,9 +447,45 @@ export interface DiagnosticsExternalResolversPort {
   ): Promise<{ result: PathologyResult } | { error: unknown }>
 }
 
+// ── Legacy Draft Ownership Guard Extension Point ───────────────────────────
+
+export interface DiagnosticsLegacyDraftOwnershipGuard {
+  assertLegacyDraftWritable(input: {
+    readonly context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>
+    readonly caseId: string
+    readonly groupKind: 'investigation-batch'
+    readonly investigationKind: ClinicalRequestKind
+    readonly operationId: string
+  }): void
+}
+
+export type DiagnosticsUncommittedInvestigationDraft =
+  | {
+      readonly kind: 'laboratory'
+      readonly catalogItemId: string
+      readonly indicationCode: string
+    }
+  | {
+      readonly kind: 'examination' | 'imaging'
+      readonly serviceId: string
+      readonly indication: string
+    }
+  | {
+      readonly kind: 'pathology'
+      readonly serviceId: string
+      readonly purpose: string
+      readonly sourceProcedureReference: string
+    }
+
 // ── Public DiagnosticsPort ──────────────────────────────────────────────────
 
 export interface DiagnosticsPort {
+  setLegacyDraftOwnershipGuard?(guard: DiagnosticsLegacyDraftOwnershipGuard | undefined): void
+  readUncommittedInvestigationDraft?(
+    context: ActorContext,
+    caseId: string,
+    kind: ClinicalRequestKind,
+  ): DiagnosticsUncommittedInvestigationDraft | undefined
   // Asset readiness & baseline service seeding helpers
   imagingReadyExamCodes?(): Promise<ReadonlySet<ImagingExamCode>>
   ensureBaselineServices?(): void
@@ -494,6 +530,7 @@ export interface DiagnosticsPort {
   applySaveLaboratoryRequestDraft(
     transaction: CommandTransaction,
     input: {
+      bypassChangesetOwnershipGuard?: boolean | undefined
       catalogItemId: LaboratoryRequestCatalogItemId
       context: ActorContext
       encounterId: string
@@ -506,6 +543,7 @@ export interface DiagnosticsPort {
   applyDeleteLaboratoryRequestDraft(
     transaction: CommandTransaction,
     input: {
+      bypassChangesetOwnershipGuard?: boolean | undefined
       context: ActorContext
       encounterId: string
       expectedDraftVersion: number
@@ -535,6 +573,7 @@ export interface DiagnosticsPort {
     input: { page: number; pageSize: number; query?: string },
   ): z.infer<typeof caseLaboratoryCatalogSearchSchema>
   saveLaboratoryRequestDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     catalogItemId: LaboratoryRequestCatalogItemId
     context: ActorContext
     encounterId: string
@@ -544,6 +583,7 @@ export interface DiagnosticsPort {
     indicationCode: string
   }): CommandResponse<z.infer<typeof laboratoryRequestDraftResponseSchema.shape.data>>
   deleteLaboratoryRequestDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -606,6 +646,7 @@ export interface DiagnosticsPort {
   examinationServiceCatalog(context: ActorContext): z.infer<typeof caseExaminationServiceCatalogSchema>
   examinationState(context: ActorContext, caseId: string): z.infer<typeof examinationRequestStateSchema>
   saveExaminationDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -615,6 +656,7 @@ export interface DiagnosticsPort {
     serviceId: string
   }): CommandResponse<z.infer<typeof examinationRequestDraftResponseSchema.shape.data>>
   deleteExaminationDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -663,6 +705,7 @@ export interface DiagnosticsPort {
   applySaveImagingDraft(
     transaction: CommandTransaction,
     input: {
+      bypassChangesetOwnershipGuard?: boolean | undefined
       context: ActorContext
       encounterId: string
       expectedDraftVersion: number
@@ -675,6 +718,7 @@ export interface DiagnosticsPort {
   applyDeleteImagingDraft(
     transaction: CommandTransaction,
     input: {
+      bypassChangesetOwnershipGuard?: boolean | undefined
       context: ActorContext
       encounterId: string
       expectedDraftVersion: number
@@ -700,6 +744,7 @@ export interface DiagnosticsPort {
     effects: CommandEffect[]
   }
   saveImagingDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -709,6 +754,7 @@ export interface DiagnosticsPort {
     serviceId: string
   }): CommandResponse<z.infer<typeof imagingRequestDraftResponseSchema.shape.data>>
   deleteImagingDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -786,6 +832,7 @@ export interface DiagnosticsPort {
   applySavePathologyDraft(
     transaction: CommandTransaction,
     input: {
+      bypassChangesetOwnershipGuard?: boolean | undefined
       context: ActorContext
       encounterId: string
       expectedDraftVersion: number
@@ -800,6 +847,7 @@ export interface DiagnosticsPort {
   applyDeletePathologyDraft(
     transaction: CommandTransaction,
     input: {
+      bypassChangesetOwnershipGuard?: boolean | undefined
       context: ActorContext
       encounterId: string
       expectedDraftVersion: number
@@ -825,6 +873,7 @@ export interface DiagnosticsPort {
     effects: CommandEffect[]
   }
   savePathologyDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -835,6 +884,7 @@ export interface DiagnosticsPort {
     sourceProcedureReference: string
   }): Promise<CommandResponse<z.infer<typeof pathologyRequestDraftResponseSchema.shape.data>>>
   deletePathologyDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -1164,7 +1214,7 @@ export interface DiagnosticsScopeLookupPort {
   findRequestScopeByRequestId(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     requestId: string,
-  ): { readonly caseId: string; readonly diagnosticReportId: string | null } | undefined
+  ): { readonly caseId: string; readonly diagnosticReportId: string | null; readonly executionTaskId: string } | undefined
 }
 
 export interface DiagnosticsAssetLibrariesPort {

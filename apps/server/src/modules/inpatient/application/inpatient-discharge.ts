@@ -110,6 +110,13 @@ export class InpatientDischargeService {
       if (action === 'clear') {
         this.#unit.admissionRepo.endActiveOccupancy(context, input.admissionId, now)
       }
+      if (action === 'depart' || action === 'clear') {
+        this.#unit.agentActionProposalLifecycle?.expirePendingProposalsForSubject(context, {
+          subjectKind: 'inpatient',
+          subjectId: input.admissionId,
+          expiredAt: now,
+        })
+      }
       this.#unit.admissionRepo.insertDischargeEvent(context, {
         eventId: id,
         admissionId: input.admissionId,

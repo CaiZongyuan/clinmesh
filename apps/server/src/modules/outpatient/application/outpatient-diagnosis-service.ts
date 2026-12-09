@@ -33,6 +33,7 @@ export class OutpatientDiagnosisService {
   }
 
   saveDiagnosisDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     entries: DiagnosisDraftEntry[]
@@ -60,6 +61,7 @@ export class OutpatientDiagnosisService {
   }
 
   applySaveDiagnosisDraft(_transaction: CommandTransaction, input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     entries: DiagnosisDraftEntry[]
@@ -70,6 +72,13 @@ export class OutpatientDiagnosisService {
     this.#context.assertRole(input.context, ['outpatient-doctor'])
     const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
     this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+    this.#context.assertLegacyDraftWritable(
+      input.context,
+      outpatientCase.case_id,
+      'diagnosis-set',
+      'encounter.diagnosis.draft.set',
+      input.bypassChangesetOwnershipGuard,
+    )
     const encounter = this.#context.fhir.read(input.context, 'Encounter', input.encounterId)
     if (encounter.status !== 'in-progress' || outpatientCase.status === 'completed') {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The Encounter is not available for diagnosis editing')

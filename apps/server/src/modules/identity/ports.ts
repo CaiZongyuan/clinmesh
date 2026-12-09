@@ -38,8 +38,11 @@ import type { z } from 'zod'
 import {
   createPortToken,
   type ActorContext,
+  type AutoProposalVerifierPort,
+  type DelegatedSessionVerifierPort,
   type FhirAccessPredicatePort,
   type PatientSqlColumnRefs,
+  type RepositoryContext,
   type SqlPredicate,
   type SubjectSqlColumnRefs,
   type SystemActorScope,
@@ -193,6 +196,7 @@ export interface CreateAgentGrantInput {
   agentClientId: string
   operationIds: string[]
   practitionerRoleId: string
+  proposeOperationIds?: string[] | undefined
   purpose?: AgentCapabilityGrantPurpose
   ttlSeconds: number
 }
@@ -257,6 +261,13 @@ export interface IdentityPort {
   getLaunchFrameAncestors?(): readonly string[]
   exchangeLaunchContext(input: LaunchContextExchangeInput): Promise<LaunchContextExchangeResult>
   purgeExpiredLaunchTickets?(): number
+  attachAutoProposalVerifier?(verifier: AutoProposalVerifierPort): void
+  attachDelegatedSessionVerifier?(verifier: DelegatedSessionVerifierPort | undefined): void
+  hasActiveGrantProposeOperation?(
+    scope: RepositoryContext,
+    grantId: string,
+    operationId: string,
+  ): boolean
   listBootstrapAccounts?(): readonly {
     readonly roleCode: string
     readonly name: string

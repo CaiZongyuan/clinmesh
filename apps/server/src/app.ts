@@ -1,6 +1,12 @@
 import type { HealthResponse } from '@clinmesh/contracts/health'
 import { Hono } from 'hono'
 import {
+  createAgentActionApproveHandler,
+  createAgentActionListHandler,
+  createAgentActionProposeHandler,
+  createAgentActionRejectHandler,
+} from './http/agent-action-proposal-handler.ts'
+import {
   createAppErrorHandler,
   createCommandReceiptsHandler,
   createRequestContextMiddleware,
@@ -10,6 +16,7 @@ import { createHisOperationsListHandler } from './http/his-operations-handler.ts
 import { createInboundReliabilityHandlers } from './http/inbound-reliability-handler.ts'
 import { createWorkspaceClockHandler } from './http/workspace-clock-handler.ts'
 import type {
+  AgentActionProposalService,
   BusinessClock,
   ClinMeshTelemetry,
   CommandExecutor,
@@ -22,6 +29,7 @@ import { loadOptionalPluginEntry } from './optional-plugin-loader.ts'
 import type { RuntimeFhirInteropRuntime, RuntimeVoiceHandle } from './optional-plugin-ports.ts'
 
 export interface CreateAppOptions {
+  readonly agentActionProposals?: AgentActionProposalService | undefined
   readonly businessClock?: BusinessClock | undefined
   readonly commands?: CommandExecutor | undefined
   readonly fhir?: RuntimeFhirInteropRuntime | undefined
@@ -88,6 +96,25 @@ export function createApp(options: CreateAppOptions = {}): Hono {
 
   if (options.identity !== undefined && options.commands !== undefined) {
     app.get('/api/his/v1/command-receipts', createCommandReceiptsHandler(options.identity, options.commands))
+  }
+
+  if (options.identity !== undefined && options.agentActionProposals !== undefined) {
+    app.post(
+      '/api/his/v1/agent-actions/proposals',
+      createAgentActionProposeHandler(options.identity, options.agentActionProposals),
+    )
+    app.get(
+      '/api/his/v1/agent-actions/proposals',
+      createAgentActionListHandler(options.identity, options.agentActionProposals),
+    )
+    app.post(
+      '/api/his/v1/agent-actions/proposals/actions/approve',
+      createAgentActionApproveHandler(options.identity, options.agentActionProposals),
+    )
+    app.post(
+      '/api/his/v1/agent-actions/proposals/:proposalId/actions/reject',
+      createAgentActionRejectHandler(options.identity, options.agentActionProposals),
+    )
   }
 
   if (options.webRoot !== undefined) {

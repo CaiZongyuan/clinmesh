@@ -880,12 +880,12 @@ describe('HIS operation catalog', () => {
     expect(counts).toEqual({
       'clinmesh-administrator': 33,
       'clinmesh-billing': 18,
-      'clinmesh-doctor': 87,
+      'clinmesh-doctor': 92,
       'clinmesh-fhir': 5,
       'clinmesh-inpatient': 128,
       'clinmesh-pharmacy': 3,
       'clinmesh-registration': 10,
-      'clinmesh-shared': 2,
+      'clinmesh-shared': 6,
       'clinmesh-triage': 2,
     })
   })
@@ -942,6 +942,7 @@ describe('HIS operation catalog', () => {
     ])
     const humanOnlyQueryIds = new Set([
       'admin.model-usage.feature-quotas.read',
+      'agent-write-approval.read',
     ])
     const systemAllowedWriteIds = new Set([
       'inbound.backfill.trigger',
@@ -960,6 +961,10 @@ describe('HIS operation catalog', () => {
         expect(operation.identities, operation.id).toEqual(['human'])
       } else if (systemAllowedWriteIds.has(operation.id)) {
         expect(operation.identities, operation.id).toEqual(['human', 'system'])
+      } else if (operation.id === 'clinical-changeset.propose' || operation.id === 'agent-action.propose') {
+        expect(operation.identities, operation.id).toEqual(['agent'])
+      } else if (operation.id === 'agent-write-approval.read') {
+        expect(operation.identities, operation.id).toEqual(['human'])
       } else if (operation.mode === 'query' || operation.mode === 'preview' || operation.mode === 'propose') {
         expect(operation.identities, operation.id).toEqual(['agent', 'human'])
       } else if (operation.id === clinicalDocumentOperationIds.cancelSign) {
@@ -986,9 +991,13 @@ describe('HIS operation catalog', () => {
     ).toEqual([clinicalDocumentOperationIds.cancelSign])
     expect(
       operations
-        .filter(operation => (operation.mode === 'query' || operation.mode === 'preview' || operation.mode === 'propose') && !humanOnlyQueryIds.has(operation.id))
-        .every(operation => operation.identities.includes('agent')),
-    ).toBe(true)
+        .filter(operation => (
+          (operation.mode === 'query' || operation.mode === 'preview' || operation.mode === 'propose')
+          && !operation.identities.includes('agent')
+        ))
+        .map(operation => operation.id)
+        .sort(),
+    ).toEqual(['admin.model-usage.feature-quotas.read', 'agent-write-approval.read'])
 
     const expectedSandboxOnlyIds = [
       'admin.authored-case-pack.prepare',

@@ -370,6 +370,7 @@ const defaultSandboxCapabilities: CapabilityMatrixResponse = {
   ],
   deploymentPolicy: DEPLOYMENT_POLICY_KEYS.map(item => ({ item, allowed: true })),
   launchSignature: 'disabled',
+  agentWriteApproval: [],
 }
 
 export function documentQualityFetch(implementation: typeof fetch) {

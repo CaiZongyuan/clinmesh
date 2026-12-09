@@ -1,0 +1,176 @@
+import {
+  getTablesByOwner,
+  type ModuleDefinition,
+} from '../../kernel/index.ts'
+import { CDS_PORT } from '../cds/ports.ts'
+import { CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK } from '../clinical-evidence/ports.ts'
+import {
+  DIAGNOSTICS_PORT,
+  DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
+  type DiagnosticsPort,
+} from '../diagnostics/ports.ts'
+import { ACCESS_JUDGMENT_PORT, IDENTITY_PORT } from '../identity/ports.ts'
+import { INPATIENT_PORT, INPATIENT_SCOPE_LOOKUP_PORT } from '../inpatient/ports.ts'
+import {
+  OUTPATIENT_PORT,
+  OUTPATIENT_SCOPE_LOOKUP_PORT,
+  type OutpatientPort,
+} from '../outpatient/ports.ts'
+import { PHARMACY_PORT, type PharmacyPort } from '../pharmacy/ports.ts'
+import { ClinicalProposalService } from './application/clinical-proposal-service.ts'
+import { createClinicalProposalRouter } from './http/routes.ts'
+import { CLINICAL_PROPOSAL_PORT } from './ports.ts'
+
+export interface CreateClinicalProposalModuleOptions {
+  readonly now?: (() => Date) | undefined
+}
+
+const CLINICAL_PROPOSAL_OWNED_TABLES = getTablesByOwner('clinical-proposal')
+
+const CLINICAL_PROPOSAL_MODULE_METADATA = {
+  id: 'clinical-proposal',
+  layer: 3,
+  tier: 'domain',
+  worlds: ['sandbox', 'live'],
+  requires: ['identity'],
+  optionalConsumes: [
+    'cds',
+    'clinical-evidence',
+    'outpatient',
+    'inpatient',
+    'diagnostics',
+    'pharmacy',
+  ],
+  ownedTables: CLINICAL_PROPOSAL_OWNED_TABLES,
+  providesPorts: [CLINICAL_PROPOSAL_PORT],
+  consumesPorts: [IDENTITY_PORT, ACCESS_JUDGMENT_PORT],
+  subscribesHooks: [
+    CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK,
+    DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
+  ],
+} as const satisfies Omit<ModuleDefinition, 'register'>
+
+export function createClinicalProposalModule(
+  options: CreateClinicalProposalModuleOptions = {},
+): ModuleDefinition {
+  return {
+    ...CLINICAL_PROPOSAL_MODULE_METADATA,
+    register(context) {
+      const identity = context.ports.resolve(IDENTITY_PORT)
+      const accessJudgment = context.ports.resolve(ACCESS_JUDGMENT_PORT)
+      if (context.unitOfWork === undefined) {
+        throw new Error('clinical-proposal module requires kernel unitOfWork')
+      }
+      const { businessClock, commands, database, fhir: rootFhir } = context.unitOfWork
+      const fhir = rootFhir.forModule('clinical-proposal')
+      const service = new ClinicalProposalService({
+        accessJudgment,
+        businessClock,
+        commands,
+        database,
+        fhir,
+        ...(options.now === undefined ? {} : { now: options.now }),
+      })
+
+      context.ports.register(CLINICAL_PROPOSAL_PORT, service, {
+        providerModuleId: 'clinical-proposal',
+      })
+
+      context.mountRoutes('/', createClinicalProposalRouter({
+        identity,
+        clinicalProposal: service,
+      }))
+
+      let linkedOutpatient: OutpatientPort | undefined
+      let linkedPharmacy: PharmacyPort | undefined
+      let linkedDiagnostics: DiagnosticsPort | undefined
+      const unregisterHooks: Array<() => void> = []
+
+      return {
+        link(linkContext) {
+          const cds = linkContext.ports.tryResolve(CDS_PORT)
+          const outpatient = linkContext.ports.tryResolve(OUTPATIENT_PORT)
+          const outpatientScopeLookup = linkContext.ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)
+          const inpatient = linkContext.ports.tryResolve(INPATIENT_PORT)
+          const inpatientScopeLookup = linkContext.ports.tryResolve(INPATIENT_SCOPE_LOOKUP_PORT)
+          const diagnostics = linkContext.ports.tryResolve(DIAGNOSTICS_PORT)
+          const pharmacy = linkContext.ports.tryResolve(PHARMACY_PORT)
+
+          service.attachOptionalDependencies({
+            cds,
+            diagnostics,
+            inpatient,
+            inpatientScopeLookup,
+            outpatient,
+            outpatientScopeLookup,
+            pharmacy,
+          })
+
+          // 向低层模块注入旧草稿所有权守卫（低层不反向导入 clinical-proposal）
+          if (outpatient !== undefined) {
+            outpatient.setLegacyDraftOwnershipGuard?.({
+              assertLegacyDraftWritable: (guardInput) => service.assertLegacyDraftWritable(guardInput),
+            })
+            linkedOutpatient = outpatient
+          }
+          if (pharmacy !== undefined) {
+            pharmacy.setLegacyDraftOwnershipGuard?.({
+              assertLegacyDraftWritable: (guardInput) => service.assertLegacyDraftWritable(guardInput),
+            })
+            linkedPharmacy = pharmacy
+          }
+          if (diagnostics !== undefined) {
+            diagnostics.setLegacyDraftOwnershipGuard?.({
+              assertLegacyDraftWritable: (guardInput) => service.assertLegacyDraftWritable(guardInput),
+            })
+            linkedDiagnostics = diagnostics
+          }
+
+          const inTransactionHooks = linkContext.kernel.inTransactionHooks
+          if (inTransactionHooks !== undefined) {
+            if (linkContext.isModuleEnabled('clinical-evidence')) {
+              unregisterHooks.push(
+                inTransactionHooks.register(CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK, {
+                  subscriberModuleId: 'clinical-proposal',
+                  handler: (payload) => {
+                    service.onExternalReportIngested(payload)
+                  },
+                }),
+              )
+            }
+            if (linkContext.isModuleEnabled('diagnostics')) {
+              unregisterHooks.push(
+                inTransactionHooks.register(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+                  subscriberModuleId: 'clinical-proposal',
+                  handler: (payload) => {
+                    service.onDiagnosticsReportPublished(payload)
+                  },
+                }),
+              )
+            }
+          }
+        },
+        shutdown() {
+          for (const unregister of unregisterHooks) unregister()
+          unregisterHooks.length = 0
+          linkedOutpatient?.setLegacyDraftOwnershipGuard?.(undefined)
+          linkedOutpatient = undefined
+          linkedPharmacy?.setLegacyDraftOwnershipGuard?.(undefined)
+          linkedPharmacy = undefined
+          linkedDiagnostics?.setLegacyDraftOwnershipGuard?.(undefined)
+          linkedDiagnostics = undefined
+          service.clearOptionalDependencies()
+        },
+        healthCheck: () => ({
+          ok: true,
+          message: 'Clinical Proposal module ready',
+          details: {
+            ownedTableCount: CLINICAL_PROPOSAL_OWNED_TABLES.length,
+          },
+        }),
+      }
+    },
+  }
+}
+
+export const clinicalProposalModule: ModuleDefinition = createClinicalProposalModule()
