@@ -85,6 +85,7 @@ export function runStaticPrecheck(input: RunStaticPrecheckInput): ChangesetStati
             if (typeof item.catalogItemId !== 'string') return []
             return [{
               catalogItemId: item.catalogItemId,
+              ...(typeof item.code === 'string' && item.code.trim().length > 0 ? { code: item.code.trim() } : {}),
               display: item.catalogItemId,
               pharmacologyClasses: input.cds?.medicationClasses(input.context, item.catalogItemId) ?? [],
               ...(typeof item.doseText === 'string' ? { doseText: item.doseText } : {}),
@@ -141,6 +142,7 @@ export function runStaticPrecheck(input: RunStaticPrecheckInput): ChangesetStati
           patientId: input.subject.patientId,
           medication: {
             catalogItemId: payload.catalogItemId,
+            ...(typeof payload.code === 'string' && payload.code.trim().length > 0 ? { code: payload.code.trim() } : {}),
             display: payload.catalogItemId,
             pharmacologyClasses: input.cds.medicationClasses(input.context, payload.catalogItemId),
             ...(typeof payload.doseText === 'string' ? { doseText: payload.doseText } : {}),

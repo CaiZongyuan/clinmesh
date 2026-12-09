@@ -2267,4 +2267,193 @@ describe('Preview W3-7: external-write-port, structured-directive, lease fencing
     expect(retComp.canComplete).toBe(false)
     expect(retComp.items.find(item => item.code === 'medication-conclusion-recorded')?.status).toBe('incomplete')
   })
+
+  it('enforces medication allergy hard block on external-write-port and structured-directive prescriptions when pharmacy is disabled', async () => {
+    // 1. external-write-port：预演前已有确认过敏 -> 预演 canSign=false 且含 MEDICATION_ALLERGY_CONFLICT；直接签批同样 409 且 0 次外部提交
+    let extCalls = 0
+    const baseExt = createReferenceExternalClinicalWriteAdapter({
+      supportedWriteKinds: ['medication-order-draft'],
+    })
+    const spyExt: ExternalClinicalWritePort = {
+      ...baseExt,
+      async submitCommand(input) {
+        extCalls += 1
+        return baseExt.submitCommand(input)
+      },
+    }
+    const extRuntime = await createSpecialistLiteRuntime({
+      externalPorts: [{
+        token: EXTERNAL_CLINICAL_WRITE_PORT,
+        implementation: spyExt,
+        providerModuleId: 'external',
+      }],
+    })
+    const extReg = await signIn(extRuntime, 'registrar@demo.clinmesh.local')
+    const extDoc = await signIn(extRuntime, 'doctor@demo.clinmesh.local')
+    const kaseExt = await createDirectIntakeOutpatientCase(extRuntime, extReg, extDoc, 'EXT-ALLERGY')
+    const acetaminophenPrescriptionOperations = [{
+      kind: 'upsert-row' as const,
+      fieldPath: 'prescription.items',
+      rowId: 'rx-allergy-1',
+      value: {
+        catalogItemId: 'medication-acetaminophen',
+        doseText: '0.5 g',
+        frequencyCode: 'PRN',
+        routeCode: 'PO',
+        quantity: 6,
+        courseDays: 3,
+      },
+    }]
+
+    extRuntime.fhir.create({ workspaceId: 'workspace-demo', epoch: 'epoch-1' }, {
+      resourceType: 'AllergyIntolerance',
+      id: `allergy-${randomUUID()}`,
+      clinicalStatus: {
+        coding: [{ code: 'active', system: 'http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical' }],
+      },
+      verificationStatus: {
+        coding: [{ code: 'confirmed', system: 'http://terminology.hl7.org/CodeSystem/allergyintolerance-verification' }],
+      },
+      category: ['medication'],
+      code: {
+        coding: [{ code: 'ACETAMINOPHEN', display: '对乙酰氨基酚片过敏' }],
+        text: '对乙酰氨基酚片过敏',
+      },
+      patient: { reference: `Patient/${kaseExt.patientId}` },
+    })
+
+    const extEdit = editClinicalChangesetResponseSchema.parse(await (await extRuntime.app.request(
+      '/api/his/v1/clinical-changesets/actions/edit',
+      {
+        method: 'POST',
+        headers: cmdHeaders(extDoc),
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: kaseExt.caseId,
+            expectedRev: 0,
+            edits: [
+              { groupKind: 'clinical-note', action: 'patch', operations: fullClinicalNoteEditOperations() },
+              { groupKind: 'diagnosis-set', action: 'patch', operations: defaultDiagnosisEditOperations() },
+              { groupKind: 'prescription-sheet', action: 'patch', operations: acetaminophenPrescriptionOperations },
+            ],
+          },
+        }),
+      },
+    )).json()).data.changeset
+    const extPreview = previewClinicalChangesetSignResponseSchema.parse(await (await extRuntime.app.request(
+      '/api/his/v1/clinical-changesets/actions/preview-sign',
+      {
+        method: 'POST',
+        headers: previewHeaders(extDoc),
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: kaseExt.caseId,
+            expectedRev: extEdit.rev,
+            selectedGroupIds: extEdit.groups.map(g => g.groupId),
+          },
+        }),
+      },
+    )).json())
+    expect(extPreview.canSign).toBe(false)
+    const extRxPreview = extPreview.groups.find(g => g.groupKind === 'prescription-sheet')!
+    expect(extRxPreview.status).toBe('blocked')
+    expect(extRxPreview.issues.some(i => i.code === 'MEDICATION_ALLERGY_CONFLICT' && !i.overridable)).toBe(true)
+
+    const extSignRes = await extRuntime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+      method: 'POST',
+      headers: cmdHeaders(extDoc),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: kaseExt.caseId,
+          expectedRev: extEdit.rev,
+          selectedGroupIds: extEdit.groups.map(g => g.groupId),
+          previewDigest: extPreview.payloadDigest,
+        },
+      }),
+    })
+    expect(extSignRes.status).toBe(409)
+    expect(apiErrorSchema.parse(await extSignRes.json()).error.code).toBe('MEDICATION_ALLERGY_CONFLICT')
+    expect(extCalls).toBe(0)
+
+    // 2. structured-directive：预演通过后患者新增确认过敏，签批执行前复检仍返回 409 MEDICATION_ALLERGY_CONFLICT 且不落库指令回执
+    const dirRuntime = await createSpecialistLiteRuntime()
+    const dirReg = await signIn(dirRuntime, 'registrar@demo.clinmesh.local')
+    const dirDoc = await signIn(dirRuntime, 'doctor@demo.clinmesh.local')
+    const kaseDir = await createDirectIntakeOutpatientCase(dirRuntime, dirReg, dirDoc, 'DIR-ALLERGY')
+    const dirEdit = editClinicalChangesetResponseSchema.parse(await (await dirRuntime.app.request(
+      '/api/his/v1/clinical-changesets/actions/edit',
+      {
+        method: 'POST',
+        headers: cmdHeaders(dirDoc),
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: kaseDir.caseId,
+            expectedRev: 0,
+            edits: [
+              { groupKind: 'clinical-note', action: 'patch', operations: fullClinicalNoteEditOperations() },
+              { groupKind: 'diagnosis-set', action: 'patch', operations: defaultDiagnosisEditOperations() },
+              { groupKind: 'prescription-sheet', action: 'patch', operations: acetaminophenPrescriptionOperations },
+            ],
+          },
+        }),
+      },
+    )).json()).data.changeset
+    const dirPreview = previewClinicalChangesetSignResponseSchema.parse(await (await dirRuntime.app.request(
+      '/api/his/v1/clinical-changesets/actions/preview-sign',
+      {
+        method: 'POST',
+        headers: previewHeaders(dirDoc),
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: kaseDir.caseId,
+            expectedRev: dirEdit.rev,
+            selectedGroupIds: dirEdit.groups.map(g => g.groupId),
+          },
+        }),
+      },
+    )).json())
+    expect(dirPreview.canSign).toBe(true)
+
+    // 预演后登记确认过敏
+    dirRuntime.fhir.create({ workspaceId: 'workspace-demo', epoch: 'epoch-1' }, {
+      resourceType: 'AllergyIntolerance',
+      id: `allergy-${randomUUID()}`,
+      clinicalStatus: {
+        coding: [{ code: 'active', system: 'http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical' }],
+      },
+      verificationStatus: {
+        coding: [{ code: 'confirmed', system: 'http://terminology.hl7.org/CodeSystem/allergyintolerance-verification' }],
+      },
+      category: ['medication'],
+      code: {
+        coding: [{ code: 'ACETAMINOPHEN', display: '对乙酰氨基酚片过敏' }],
+        text: '对乙酰氨基酚片过敏',
+      },
+      patient: { reference: `Patient/${kaseDir.patientId}` },
+    })
+
+    const dirSignRes = await dirRuntime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+      method: 'POST',
+      headers: cmdHeaders(dirDoc),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: kaseDir.caseId,
+          expectedRev: dirEdit.rev,
+          selectedGroupIds: dirEdit.groups.map(g => g.groupId),
+          previewDigest: dirPreview.payloadDigest,
+        },
+      }),
+    })
+    expect(dirSignRes.status).toBe(409)
+    expect(apiErrorSchema.parse(await dirSignRes.json()).error.code).toBe('MEDICATION_ALLERGY_CONFLICT')
+    expect(dirRuntime.database.driver.prepare(
+      'SELECT COUNT(*) AS cnt FROM clinical_directive_receipt WHERE changeset_id = ?',
+    ).get(dirEdit.changesetId)).toEqual({ cnt: 0 })
+  })
 })

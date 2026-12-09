@@ -166,6 +166,34 @@ export class ClinicalQualityService {
     return doseText
   }
 
+  #enrichMedicationCandidate(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    candidate: QualityMedicationCandidate,
+  ): QualityMedicationCandidate {
+    const needsCatalogEntry = candidate.code === undefined || candidate.display === candidate.catalogItemId
+    const needsSafety = candidate.doseLimits === undefined || candidate.pharmacologyClasses.length === 0
+    if (!needsCatalogEntry && !needsSafety) return candidate
+    const entry = needsCatalogEntry
+      ? this.#medicationCatalog.readMedication(context, candidate.catalogItemId, { medicationKindOnly: true })
+      : undefined
+    const safety = needsSafety ? this.medicationSafety(context, candidate.catalogItemId) : undefined
+    const code = candidate.code ?? entry?.code
+    const display = candidate.display === candidate.catalogItemId && entry !== undefined
+      ? entry.nameZh
+      : candidate.display
+    const pharmacologyClasses = candidate.pharmacologyClasses.length > 0
+      ? candidate.pharmacologyClasses
+      : [...(safety?.pharmacologyClasses ?? [])]
+    const doseLimits = candidate.doseLimits ?? safety?.doseLimits
+    return {
+      ...candidate,
+      ...(code === undefined ? {} : { code }),
+      display,
+      pharmacologyClasses,
+      ...(doseLimits === undefined ? {} : { doseLimits }),
+    }
+  }
+
   outpatientPrescription(context: ActorContext, input: {
     caseId?: string | undefined
     patientId?: string | undefined
@@ -175,7 +203,7 @@ export class ClinicalQualityService {
     return this.#check(context, 'outpatient-prescription', {
       allergyCodes: input.patientId === undefined ? undefined : this.#outpatientData.patientAllergyCodes(context, input.patientId),
       diagnosisCodes: input.diagnosisCodes,
-      medications: input.medications,
+      medications: input.medications.map(medication => this.#enrichMedicationCandidate(context, medication)),
       renal: input.caseId === undefined ? undefined : () => renalFact(this.#scores.outpatientSnapshot(context, input.caseId!)),
     })
   }
@@ -220,7 +248,7 @@ export class ClinicalQualityService {
       activeMedications: active,
       allergyCodes: this.#outpatientData.patientAllergyCodes(context, patientId),
       diagnosisCodes: inpatient.listDiagnosisCodes(context, admissionId),
-      medications: [medication],
+      medications: [this.#enrichMedicationCandidate(context, medication)],
       renal: options?.skipRenal ? undefined : () => renalFact(this.#scores.inpatientSnapshot(inpatient, context, admissionId)),
     })
   }

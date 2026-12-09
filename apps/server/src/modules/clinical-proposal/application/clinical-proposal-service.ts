@@ -3098,6 +3098,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         if (plan.executionBinding === 'external-write-port') {
           const leaseVersion = this.#commands.runInTransaction(() => {
             this.#assertExpectedVersionsCurrent(input.context, subject, workingVersions)
+            this.#assertNonInternalStaticSafetyClear(input.context, subject, plan)
             const started = this.#repository.markExternalGroupExecuting(input.context, {
               changesetId: loaded.changeset.changeset_id,
               groupId: plan.group.group_id,
@@ -3405,6 +3406,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         if (plan.executionBinding === 'structured-directive') {
           this.#commands.runInTransaction(() => {
             this.#assertExpectedVersionsCurrent(input.context, subject, workingVersions)
+            this.#assertNonInternalStaticSafetyClear(input.context, subject, plan)
             const started = this.#repository.markGroupExecuting(input.context, {
               changesetId: loaded.changeset.changeset_id,
               groupId: plan.group.group_id,
@@ -5709,6 +5711,39 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           status: group.status,
           reconciliationState: group.reconciliation_state,
         },
+      )
+    }
+  }
+
+  #assertNonInternalStaticSafetyClear(
+    context: ActorContext,
+    subject: ResolvedSubject,
+    plan: {
+      readonly group: ClinicalChangesetGroupRow
+      readonly groupKind: EnabledChangesetGroupKind
+      readonly payload: Record<string, unknown>
+    },
+  ): void {
+    const staticCheck = runStaticPrecheck({
+      context,
+      cds: this.#optional.cds,
+      subject: {
+        subjectKind: subject.subjectKind,
+        subjectId: subject.subjectId,
+        patientId: subject.patientId,
+        asOf: this.#currentTime(context),
+      },
+      groupKind: plan.groupKind,
+      investigationKind: plan.group.investigation_kind,
+      orderAction: plan.group.order_action,
+      candidatePayload: plan.payload,
+    })
+    const hardBlock = staticCheck.issues.find(issue => issue.severity === 'hard-block')
+    if (hardBlock !== undefined) {
+      throw new ChangesetSignHardBlockError(
+        hardBlock.code,
+        hardBlock.message,
+        { groupId: plan.group.group_id, overridable: false },
       )
     }
   }

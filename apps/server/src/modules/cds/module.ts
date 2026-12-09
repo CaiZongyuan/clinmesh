@@ -86,7 +86,7 @@ export function createCdsModule(options: CreateCdsModuleOptions = {}): ModuleDef
     ...CDS_MODULE_METADATA,
     register(context) {
       const identity = context.ports.resolve(IDENTITY_PORT)
-      context.ports.resolve(HOSPITAL_CATALOG_PORT)
+      const hospitalCatalog = context.ports.resolve(HOSPITAL_CATALOG_PORT)
       const clinicalEvidence = context.ports.resolve(CLINICAL_EVIDENCE_PORT)
 
       let cds: CdsPort
@@ -114,7 +114,26 @@ export function createCdsModule(options: CreateCdsModuleOptions = {}): ModuleDef
 
         const medicationCatalog: CdsMedicationCatalogPort = {
           readMedication(scope, catalogItemId, readOpts) {
-            return catalogRepo?.readOutpatientMedicationItem(scope.workspaceId, scope.epoch, catalogItemId, readOpts)
+            const dbEntry = catalogRepo?.readOutpatientMedicationItem(scope.workspaceId, scope.epoch, catalogItemId, readOpts)
+            if (dbEntry !== undefined) return dbEntry
+            const pack = hospitalCatalog.getEpochBoundPack(scope.workspaceId, scope.epoch)
+              ?? hospitalCatalog.getActivePack(scope.workspaceId)
+            const baseline = pack.catalog.baselineMedications.find(item => item.id === catalogItemId)
+            if (baseline !== undefined) {
+              return { code: baseline.code, configJson: '{}', nameZh: baseline.name }
+            }
+            const standardDef = pack.catalog.standardMedications.definitions.find(
+              def => def.id === catalogItemId
+                || pack.catalog.standardMedications.idPrefixes.some(prefix => `${prefix}${def.suffix}` === catalogItemId),
+            )
+            if (standardDef !== undefined) {
+              return {
+                code: standardDef.suffix.toUpperCase().replaceAll('-', '_'),
+                configJson: '{}',
+                nameZh: standardDef.name,
+              }
+            }
+            return undefined
           },
           standardMedicationSafety(catalogItemId) {
             return getStandardMedicationSafety(getDefaultCompiledHospitalPack(), catalogItemId)
