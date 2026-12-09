@@ -878,7 +878,7 @@ describe('HIS operation catalog', () => {
     }
 
     expect(counts).toEqual({
-      'clinmesh-administrator': 31,
+      'clinmesh-administrator': 33,
       'clinmesh-billing': 18,
       'clinmesh-doctor': 87,
       'clinmesh-fhir': 5,
@@ -940,6 +940,9 @@ describe('HIS operation catalog', () => {
       'inbound.sources.list',
       'inbound.dead-letters.list',
     ])
+    const humanOnlyQueryIds = new Set([
+      'admin.model-usage.feature-quotas.read',
+    ])
     const systemAllowedWriteIds = new Set([
       'inbound.backfill.trigger',
       'inbound.dead-letter.retry',
@@ -953,6 +956,8 @@ describe('HIS operation catalog', () => {
       }
       if (systemAllowedQueryIds.has(operation.id)) {
         expect(operation.identities, operation.id).toEqual(['agent', 'human', 'system'])
+      } else if (humanOnlyQueryIds.has(operation.id)) {
+        expect(operation.identities, operation.id).toEqual(['human'])
       } else if (systemAllowedWriteIds.has(operation.id)) {
         expect(operation.identities, operation.id).toEqual(['human', 'system'])
       } else if (operation.mode === 'query' || operation.mode === 'preview' || operation.mode === 'propose') {
@@ -981,7 +986,7 @@ describe('HIS operation catalog', () => {
     ).toEqual([clinicalDocumentOperationIds.cancelSign])
     expect(
       operations
-        .filter(operation => operation.mode === 'query' || operation.mode === 'preview' || operation.mode === 'propose')
+        .filter(operation => (operation.mode === 'query' || operation.mode === 'preview' || operation.mode === 'propose') && !humanOnlyQueryIds.has(operation.id))
         .every(operation => operation.identities.includes('agent')),
     ).toBe(true)
 

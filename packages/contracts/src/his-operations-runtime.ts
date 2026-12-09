@@ -11,6 +11,11 @@ import {
   inboundSourcesListResponseSchema,
 } from './inbound-reliability.ts'
 import {
+  modelUsageFeatureQuotaUpdateInputSchema,
+  modelUsageFeatureQuotaUpdateResponseSchema,
+  modelUsageFeatureQuotasResponseSchema,
+} from './model-usage.ts'
+import {
   deploymentPolicyResponseSchema,
   updateDeploymentPolicyRequestSchema,
   updateDeploymentPolicyResponseSchema,
@@ -2525,6 +2530,28 @@ const rawOperationRuntimeDefinitions = [
     },
     input: confirmIntegrationAssessmentInputSchema,
     output: confirmIntegrationAssessmentResponseSchema,
+  },
+  {
+    id: 'admin.model-usage.feature-quotas.read',
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/admin/model-usage/feature-quotas',
+    },
+    input: emptyInputSchema,
+    output: modelUsageFeatureQuotasResponseSchema,
+  },
+  {
+    id: 'admin.model-usage.feature-quotas.update',
+    http: {
+      method: 'PUT',
+      path: '/api/his/v1/admin/model-usage/feature-quotas/:feature',
+      encodeBody: (raw: unknown) => {
+        const { feature: _feature, ...body } = modelUsageFeatureQuotaUpdateInputSchema.parse(raw)
+        return body
+      },
+    },
+    input: modelUsageFeatureQuotaUpdateInputSchema,
+    output: modelUsageFeatureQuotaUpdateResponseSchema,
   },
   {
     id: 'registration.synthetic-case.start-inpatient',

@@ -36,6 +36,7 @@ export const hisOperationHandlerOwnerSchema = z.enum([
   'FhirRepository',
   'InboundReliabilityService',
   'LaboratoryServicePublisher',
+  'ModelUsageService',
   'ReferenceDataService',
   'SyntheticCaseVisitService',
   'ScenarioDataService',
@@ -2954,6 +2955,28 @@ const operationCliMetadataList = [
     version: 1,
   },
   {
+    cliPath: ['admin', 'model-usage', 'feature-quotas', 'get'],
+    id: 'admin.model-usage.feature-quotas.read',
+    identities: ['human'],
+    mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read',
+    roles: ['administrator'],
+    summary: '查询当前工作区全部模型功能标签的优先级、启用状态、请求/令牌/金额上限、并发上限、已用、预占、在途与剩余额度；仅允许管理员人类调用',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'model-usage', 'feature-quotas', 'update'],
+    id: 'admin.model-usage.feature-quotas.update',
+    identities: ['human'],
+    mode: 'command',
+    requirements: { expectedVersions: true, idempotency: 'required' },
+    risk: 'write',
+    roles: ['administrator'],
+    summary: '按预期版本与幂等键设置单个模型功能标签的优先级、启用状态、请求/令牌/金额上限与并发上限，写入命令回执与审计日志；仅允许管理员人类调用',
+    version: 1,
+  },
+  {
     cliPath: ['inpatient', 'angiography-reports'],
     id: 'inpatient.angiography-reports.read',
     mode: 'query',
@@ -3562,6 +3585,8 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'admin.integration-assessment.propose': 'clinmesh-administrator',
   'admin.integration-assessment.probe': 'clinmesh-administrator',
   'admin.integration-assessment.confirm': 'clinmesh-administrator',
+  'admin.model-usage.feature-quotas.read': 'clinmesh-administrator',
+  'admin.model-usage.feature-quotas.update': 'clinmesh-administrator',
   'service.complete': 'clinmesh-doctor',
   'service.order': 'clinmesh-doctor',
   'triage.queue.list': 'clinmesh-triage',
@@ -3575,6 +3600,7 @@ function handlerOwnerFor(
     operation.id.startsWith('admin.deployment-policy.')
     || operation.id.startsWith('admin.integration-assessment.')
   ) return 'DataGovernanceService'
+  if (operation.id.startsWith('admin.model-usage.')) return 'ModelUsageService'
   if (operation.id === 'admin.pci-case.prepare' || operation.id.startsWith('admin.authored-case-pack.')) return 'ScenarioDataService'
   if (operation.id.startsWith('inpatient.')) return 'InpatientService'
   if (operation.http.path === '/fhir/R5/metadata') return 'FhirCapabilities'
@@ -3976,6 +4002,9 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'admin.authored-case-pack.read': 'case-simulation',
   'admin.authored-case-pack.prepare': 'case-simulation',
   'registration.synthetic-case.start-inpatient': 'case-simulation',
+  // agent-runtime
+  'admin.model-usage.feature-quotas.read': 'agent-runtime',
+  'admin.model-usage.feature-quotas.update': 'agent-runtime',
   // fhir-interop
   'fhir.metadata.read': 'fhir-interop',
   'fhir.resource.read': 'fhir-interop',
@@ -4201,6 +4230,8 @@ const operationRoutes = hisOperationCatalog.map(operation => ({
 
 export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new Set([
   'admin.integration-assessment.confirm',
+  'admin.model-usage.feature-quotas.read',
+  'admin.model-usage.feature-quotas.update',
   'care-team.transfer',
   'catalog.concept-mappings.approve',
   'catalog.concept-mappings.reject',
