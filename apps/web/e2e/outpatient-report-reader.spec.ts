@@ -53,7 +53,7 @@ test('门诊跨模态（检验/放射/病理）切过去查看报告即自动已
       await route.continue()
     })
 
-    await openOutpatientReportReaderWorkspace(page, subject, async () => { await page.reload() })
+    await openOutpatientReportReaderWorkspace(page, subject)
     await expect(page.getByRole('button', { name: '连续阅读报告' })).toHaveCount(0)
 
     // 1. 检验自动已阅

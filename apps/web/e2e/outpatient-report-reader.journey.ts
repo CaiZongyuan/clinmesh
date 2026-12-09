@@ -33,6 +33,8 @@ export async function prepareOutpatientReportReader(
   }
   const issued = await readDoctorBillingCase(page, app)
   expect(issued.laboratoryRequests?.requests.every(request => request.status === 'issued' && request.report === undefined)).toBe(true)
+  // 离开当前诊室页再由后台推进收费与出报告，避免后台轮询提前展示并自动已阅最后开立的申请。
+  await page.goto('about:blank')
   await signIn(page, app, 'cashier')
   const billResponse = await page.request.get(`${app.origin}/api/his/v1/billing/cases/${app.caseId}`)
   expect(billResponse.status()).toBe(200)
@@ -72,7 +74,7 @@ export async function prepareOutpatientReportReader(
   }
   expect(new Set(reports.map(report => report.diagnosticReportId)).size).toBe(3)
   if (options.openInvestigationsTab !== false) {
-    await openOutpatientReportReaderWorkspace(page, { app, before }, async () => { await page.reload() })
+    await openOutpatientReportReaderWorkspace(page, { app, before })
   }
   return { app, before, reports }
 }

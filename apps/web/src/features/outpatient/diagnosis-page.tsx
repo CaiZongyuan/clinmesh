@@ -8,7 +8,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@clinmesh/ui/c
 import { Input } from '@clinmesh/ui/components/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@clinmesh/ui/components/table'
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
-import { CheckCircleIcon, CircleAlertIcon, PlusIcon } from 'lucide-react'
+import { CheckCircleIcon, CircleAlertIcon, PencilIcon, PlusIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -19,7 +19,6 @@ import {
   type ReferenceCatalogSearches,
 } from './catalog-picker-dialogs.tsx'
 import { DoctorDraftEditorScope, useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
-import { DoctorOrderWorkspace } from './doctor-order-workspace.tsx'
 import { useDoctorPreparation } from './doctor-preparation-state.tsx'
 import { DoctorRecommendationsPanel, type ManualPreparedItem, type PreparationDraft } from './doctor-recommendations.tsx'
 import { usePackPanelSupport } from './pack-panel-support.tsx'
@@ -97,8 +96,12 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
   // undefined 编辑索引表示连续新增；同窗回看使用稳定条目 key。
   const [composerOpen, setComposerOpen] = useState(false)
   const [composerEditIndex, setComposerEditIndex] = useState<number>()
+  const [revisionMode, setRevisionMode] = useState(false)
   const [clearDraftOpen, setClearDraftOpen] = useState(false)
   const [clearDraftFailed, setClearDraftFailed] = useState(false)
+  useEffect(() => {
+    setRevisionMode(false)
+  }, [caseId])
   const composerRevision = JSON.stringify([composerDraft.value, composerDraft.editors])
   const clearPrivateDraft = () => {
     if (activeDraftScope.current !== draftScope) return
@@ -107,7 +110,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
       || !preferences.save(previous => ({ ...previous, edits: Object.fromEntries(Object.entries(previous.edits).filter(([, edit]) => !edit.formOwned)) }))) {
       setClearDraftFailed(true); return
     }
-    setComposerEditIndex(undefined); setClearDraftFailed(false); setClearDraftOpen(false)
+    setComposerEditIndex(undefined); setRevisionMode(false); setClearDraftFailed(false); setClearDraftOpen(false)
   }
   // 切页、刷新或响应丢失可能跳过动作回调；仅消费原丢弃意图仍拥有的输入。
   const discarded = privateDraft.value.discard
@@ -214,7 +217,16 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
     const remaining = entries.filter(entry => !values.some(value => value.kind === 'diagnosis'
       && value.catalogItemId === entry.catalogItemId && value.role === entry.role && (value.note ?? '') === entry.note.trim()))
     if (remaining.length === entries.length) return true
-    return saveEntries(() => remaining, remaining.length > 0)
+    const saved = saveEntries(() => remaining, remaining.length > 0)
+    if (saved && remaining.length === 0) setRevisionMode(false)
+    return saved
+  }
+  const promoteToPrimary = (catalogItemId: string) => {
+    if (pending || readOnly) return
+    saveEntries(current => current.map(entry => ({
+      ...entry,
+      role: entry.catalogItemId === catalogItemId ? 'primary' : 'secondary',
+    })))
   }
   const submittedEntries = (): DiagnosisDraftEntry[] => entries.map(({
     key: _key,
@@ -262,6 +274,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
   })
   const editConfirmedEntries = () => {
     if (pending || readOnly || state?.confirmation === undefined) return
+    setRevisionMode(true)
     if (entries.length > 0) return
     const confirmed = state.confirmation.entries.map((entry, index) => ({
       catalogItemId: entry.catalogItemId, key: `confirmed-${index}`, note: entry.note ?? '', role: entry.role,
@@ -310,58 +323,117 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
     }
   }, [catalogById, composerEditIndex, entries, locale])
   const composerDefaultRole: DiagnosisDraftEntry['role'] = entries.some(entry => entry.role === 'primary') ? 'secondary' : 'primary'
-  const draftEntrySection = (
-    // 弹窗合同：左主列只保留选择入口与已选列表；目录浏览与表单填写在同一次弹窗内完成。
-    <section aria-label={locale === 'zh-CN' ? '填写诊断' : 'Enter diagnosis'} className="flex min-w-0 flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Button data-agent-catalog-trigger="diagnosis" disabled={pending || entries.length >= 8}
-          onClick={() => { setComposerEditIndex(undefined); setComposerOpen(true) }} size="sm" type="button" variant="outline">
-          <PlusIcon data-icon="inline-start" />{messages.addDiagnosis}
-        </Button>
-        <p className="text-xs text-muted-foreground">{locale === 'zh-CN'
-          ? `最多 8 条 · 当前 ${entries.length} 条`
-          : `Up to 8 · ${entries.length} recorded`}</p>
-      </div>
-      {entries.length === 0 && composerDraft.value === null && !privateDraft.failed && !composerDraft.failed && !preferences.failed ? null : <Button className="self-start" disabled={operationPending || recoveryPending} onClick={() => setClearDraftOpen(true)} size="sm" type="button" variant="ghost">{locale === 'zh-CN' ? '清空手动草稿' : 'Discard manual draft'}</Button>}
-      {!privateDraft.failed && !composerDraft.failed && !preferences.failed ? null : <Alert variant="destructive"><CircleAlertIcon /><AlertTitle>{locale === 'zh-CN' ? '诊断草稿无法读取或保存，请确认清空草稿后再试。' : 'The diagnosis draft could not be read or saved. Confirm discarding it before continuing.'}</AlertTitle></Alert>}
+  const zh = locale === 'zh-CN'
+  const hasConfirmed = state?.confirmation !== undefined
+  const hasDraftActivity = entries.length > 0
+    || composerDraft.value !== null
+    || originalIntent.value !== null
+    || privateDraft.failed
+    || composerDraft.failed
+    || preferences.failed
+  const isRevising = hasConfirmed && !readOnly && (revisionMode || hasDraftActivity)
+  const openAddComposer = () => {
+    setComposerEditIndex(undefined)
+    setComposerOpen(true)
+  }
+  const addDiagnosisButton = (
+    <Button data-agent-catalog-trigger="diagnosis" disabled={pending || entries.length >= 8}
+      onClick={openAddComposer} size="sm" type="button" variant="outline">
+      <PlusIcon data-icon="inline-start" />{messages.addDiagnosis}
+    </Button>
+  )
+  const discardOrReturnButton = isRevising && entries.length === 0 && composerDraft.value === null && state?.draft === undefined && !privateDraft.failed && !composerDraft.failed && !preferences.failed ? (
+    <Button disabled={operationPending || recoveryPending} onClick={() => setRevisionMode(false)} size="sm" type="button" variant="ghost">
+      {zh ? '返回已确认诊断' : 'Back to confirmed'}
+    </Button>
+  ) : (entries.length === 0 && composerDraft.value === null && !privateDraft.failed && !composerDraft.failed && !preferences.failed ? null : (
+    <Button disabled={operationPending || recoveryPending} onClick={() => setClearDraftOpen(true)} size="sm" type="button" variant="ghost">
+      {isRevising ? (zh ? '放弃修改' : 'Discard changes') : (zh ? '清空手动草稿' : 'Discard manual draft')}
+    </Button>
+  ))
+  const draftAlerts = (
+    <>
+      {!privateDraft.failed && !composerDraft.failed && !preferences.failed ? null : <Alert variant="destructive"><CircleAlertIcon /><AlertTitle>{zh ? '诊断草稿无法读取或保存，请确认清空草稿后再试。' : 'The diagnosis draft could not be read or saved. Confirm discarding it before continuing.'}</AlertTitle></Alert>}
       {!readOnly && entries.length > 0 && primaryCount !== 1 ? (
         <Alert variant="destructive">
           <CircleAlertIcon />
           <AlertTitle>{messages.diagnosisPrimaryRequiredDescription}</AlertTitle>
         </Alert>
       ) : null}
-      <DoctorDraftEditorScope id={composerEditIndex === undefined ? undefined : entries[composerEditIndex]?.catalogItemId} open={composerOpen}>{commit => <DiagnosisComposerDialog
-        atCapacity={entries.length >= 8}
-        defaultRole={composerDefaultRole}
+    </>
+  )
+  const composerDialog = (
+    <DoctorDraftEditorScope id={composerEditIndex === undefined ? undefined : entries[composerEditIndex]?.catalogItemId} open={composerOpen}>{commit => <DiagnosisComposerDialog
+      atCapacity={entries.length >= 8}
+      defaultRole={composerDefaultRole}
+      disabled={pending}
+      draftScope={draftScope}
+      excludedIds={composerEditIndex === undefined
+        ? usedCatalogItemIds
+        : new Set(entries.filter((_, entryIndex) => entryIndex !== composerEditIndex).map(line => line.catalogItemId))}
+      localCatalog={catalog}
+      locale={locale}
+      onConfirm={(selection, role, note) => {
+        const previous = composerEditIndex === undefined ? undefined : entries[composerEditIndex]
+        const accepted = composerEditIndex === undefined ? addEntry(selection, role, note) : applyEntryEdit(composerEditIndex, selection, role, note)
+        if (!accepted) return false
+        commit()
+        if (previous?.catalogItemId !== selection.catalogItemId) dismissDraftItem(selection.catalogItemId)
+        return true
+      }}
+      pendingItems={<section aria-label={zh ? '本次待确认诊断' : 'Pending diagnoses'} className="flex flex-col gap-2 border-b p-4">
+        <p className="text-sm font-medium">{zh ? `待确认 ${entries.length} 项 · 最多 8 项` : `${entries.length} pending · Up to 8`}</p>
+        {entries.length === 0 && composerDraft.value === null ? null : <Button className="self-start" disabled={operationPending || recoveryPending} onClick={() => setClearDraftOpen(true)} size="sm" type="button" variant="ghost">{zh ? '清空手动草稿' : 'Discard manual draft'}</Button>}
+        {entries.map((entry, index) => <div className="flex min-w-0 items-start justify-between gap-2 text-sm" key={entry.key}>
+          <div className="min-w-0"><Button aria-label={`${zh ? '编辑待确认诊断' : 'Edit pending diagnosis'} ${entryDisplay(entry).display}`} className="h-auto whitespace-normal text-left" disabled={pending} onClick={() => setComposerEditIndex(index)} type="button" variant="ghost">{entryDisplay(entry).display} · {entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis}</Button><p className="break-words text-xs text-muted-foreground">{entry.note}</p></div>
+          <Button aria-label={`${zh ? '移除待确认诊断' : 'Remove pending diagnosis'} ${entryDisplay(entry).display}`} disabled={pending} onClick={() => { if (removeEntry(index)) setComposerEditIndex(undefined) }} type="button" variant="ghost">{zh ? '移除' : 'Remove'}</Button>
+        </div>)}
+      </section>}
+      onOpenChange={setComposerOpen}
+      open={composerOpen}
+      search={referenceSearch}
+      target={composerTarget}
+    />}</DoctorDraftEditorScope>
+  )
+  const renderDiagnosisDetails = (value: PreparationDraft) => {
+    if (value.kind !== 'diagnosis') return null
+    const matched = entries.find(entry => entry.catalogItemId === value.catalogItemId)
+    const local = catalogById.get(value.catalogItemId)
+    const code = matched !== undefined
+      ? entryDisplay(matched).code
+      : value.referenceConcept?.code ?? local?.code
+    const note = matched !== undefined ? matched.note.trim() : (value.note ?? '').trim()
+    if (!code && !note) return null
+    return (
+      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+        {code ? <span className="font-mono">{code}</span> : null}
+        {note ? <span className="break-words">{code ? `· ${note}` : note}</span> : null}
+      </div>
+    )
+  }
+  const renderDiagnosisActions = (value: PreparationDraft) => {
+    if (value.kind !== 'diagnosis' || value.source !== 'manual' || value.role !== 'secondary') return null
+    const matched = entries.find(entry => entry.catalogItemId === value.catalogItemId)
+    if (matched === undefined) return null
+    const display = entryDisplay(matched).display
+    return (
+      <Button
+        aria-label={`${zh ? '设为主诊断' : 'Set as primary'} ${display}`}
         disabled={pending}
-        draftScope={draftScope}
-        excludedIds={composerEditIndex === undefined
-          ? usedCatalogItemIds
-          : new Set(entries.filter((_, entryIndex) => entryIndex !== composerEditIndex).map(line => line.catalogItemId))}
-        localCatalog={catalog}
-        locale={locale}
-        onConfirm={(selection, role, note) => {
-          const previous = composerEditIndex === undefined ? undefined : entries[composerEditIndex]
-          const accepted = composerEditIndex === undefined ? addEntry(selection, role, note) : applyEntryEdit(composerEditIndex, selection, role, note)
-          if (!accepted) return false
-          commit()
-          if (previous?.catalogItemId !== selection.catalogItemId) dismissDraftItem(selection.catalogItemId)
-          return true
-        }}
-        pendingItems={<section aria-label={locale === 'zh-CN' ? '本次待确认诊断' : 'Pending diagnoses'} className="flex flex-col gap-2 border-b p-4">
-          <p className="text-sm font-medium">{locale === 'zh-CN' ? `待确认 ${entries.length} 项 · 最多 8 项` : `${entries.length} pending · Up to 8`}</p>
-          {entries.length === 0 && composerDraft.value === null ? null : <Button className="self-start" disabled={operationPending || recoveryPending} onClick={() => setClearDraftOpen(true)} size="sm" type="button" variant="ghost">{locale === 'zh-CN' ? '清空手动草稿' : 'Discard manual draft'}</Button>}
-          {entries.map((entry, index) => <div className="flex min-w-0 items-start justify-between gap-2 text-sm" key={entry.key}>
-            <div className="min-w-0"><Button aria-label={`${locale === 'zh-CN' ? '编辑待确认诊断' : 'Edit pending diagnosis'} ${entryDisplay(entry).display}`} className="h-auto whitespace-normal text-left" disabled={pending} onClick={() => setComposerEditIndex(index)} type="button" variant="ghost">{entryDisplay(entry).display} · {entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis}</Button><p className="break-words text-xs text-muted-foreground">{entry.note}</p></div>
-            <Button aria-label={`${locale === 'zh-CN' ? '移除待确认诊断' : 'Remove pending diagnosis'} ${entryDisplay(entry).display}`} disabled={pending} onClick={() => { if (removeEntry(index)) setComposerEditIndex(undefined) }} type="button" variant="ghost">{locale === 'zh-CN' ? '移除' : 'Remove'}</Button>
-          </div>)}
-        </section>}
-        onOpenChange={setComposerOpen}
-        open={composerOpen}
-        search={referenceSearch}
-        target={composerTarget}
-      />}</DoctorDraftEditorScope>
-    </section>
+        onClick={() => promoteToPrimary(value.catalogItemId)}
+        size="xs"
+        type="button"
+        variant="ghost"
+      >
+        {zh ? '设为主诊断' : 'Set primary'}
+      </Button>
+    )
+  }
+  const footerStatus = readOnly || (saveStatus === '' && retrySave === null) ? null : (
+    <div className="flex flex-wrap items-center gap-2">
+      {saveStatus === '' ? null : <p aria-live="polite" className="text-xs text-muted-foreground">{saveStatus}</p>}
+      {retrySave}
+    </div>
   )
 
   if (readOnly && state?.confirmation === undefined) {
@@ -377,120 +449,167 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <h3 className="text-sm font-semibold" id="diagnosis-heading">{messages.diagnosisRecord}</h3>
-          <p className="mt-1 text-xs text-muted-foreground">{displayedEntries.length === 0
-            ? locale === 'zh-CN' ? '搜索疾病目录，填写本次就诊的主次诊断' : 'Search the disease catalog and record the encounter diagnoses'
-            : locale === 'zh-CN'
-              ? `共 ${displayedEntries.length} 条诊断 · ${displayedEntries.filter(entry => entry.role === 'primary').length} 条主诊断`
-              : `${displayedEntries.length} diagnoses · ${displayedEntries.filter(entry => entry.role === 'primary').length} primary`}</p>
+          <p className="mt-1 text-xs text-muted-foreground">{isRevising && state?.confirmation !== undefined
+            ? (zh
+              ? `正在修订第 ${state.confirmation.revisionNumber} 次确认诊断 · 确认后将生成新版本并保留历史记录`
+              : `Revising revision ${state.confirmation.revisionNumber} · Reconfirming saves a new revision while preserving history`)
+            : displayedEntries.length === 0
+              ? (zh ? '搜索疾病目录，填写本次就诊的主次诊断' : 'Search the disease catalog and record the encounter diagnoses')
+              : (zh
+                ? `共 ${displayedEntries.length} 条诊断 · ${displayedEntries.filter(entry => entry.role === 'primary').length} 条主诊断`
+                : `${displayedEntries.length} diagnoses · ${displayedEntries.filter(entry => entry.role === 'primary').length} primary`)}</p>
         </div>
       </div>
-      <DoctorOrderWorkspace
-        hasRecords={state?.confirmation !== undefined}
-        entry={readOnly ? null : draftEntrySection}
-        pending={
-          <DoctorRecommendationsPanel caseId={caseId} enabled={!readOnly} pack={pack} disabled={operationPending || privateDraft.failed || composerDraft.failed || preferences.failed}
-            manualUnavailableReason={value => pendingEditorChanges ? pendingEditorMessage : value.kind === 'diagnosis' ? unavailableDiagnosis(value.catalogItemId, value.referenceConcept) : undefined}
-            expectedDraftVersion={state?.draftVersion ?? 0} inputRevision={recommendationRevision}
-            encounter={encounter} resolveExistingDraft={state?.draft !== undefined}
-            issuedCatalogItemIds={new Set((state?.confirmation?.entries ?? []).filter(entry => !entries.some(line => line.catalogItemId === entry.catalogItemId)).map(entry => entry.catalogItemId))}
-            onManualChange={changePreparedEntry} onManualEdit={value => { if (value.kind !== 'diagnosis') return; const index = entries.findIndex(entry => entry.catalogItemId === value.catalogItemId); if (index >= 0) { setComposerEditIndex(index); setComposerOpen(true) } }} onManualRemove={removePreparedEntry} onConfirmed={consumePreparedEntries}
-            kind="diagnosis" locale={locale} manualItems={entries.map(entry => ({ label: entryDisplay(entry).display,
-              value: { source: 'manual', kind: 'diagnosis', catalogItemId: entry.catalogItemId, role: entry.role,
-                ...(entry.referenceConcept === undefined ? {} : { referenceConcept: entry.referenceConcept }),
-                ...(entry.note.trim() ? { note: entry.note.trim() } : {}) },
-            } satisfies ManualPreparedItem))} scope={recommendationScope} unavailableReason={recommendationUnavailableReason} />
-        }
-        records={state?.confirmation === undefined ? null : (
-          <section aria-label={locale === 'zh-CN' ? '诊断列表' : 'Diagnosis list'}
-            className="flex min-w-0 flex-col gap-3 rounded-lg border bg-card p-3">
-            {/* 确认状态与编辑入口归位于正式记录所在的列表头部，不再以独立告警块堆叠在页签底部。 */}
-            <div className="flex min-w-0 flex-col gap-1">
-              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                <p className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
-                  <CheckCircleIcon aria-hidden="true" className="size-4 shrink-0 text-success" />
-                  <span className="min-w-0">{messages.diagnosisConfirmed} · {locale === 'zh-CN'
-                    ? `第 ${state.confirmation.revisionNumber} 次确认`
-                    : `Revision ${state.confirmation.revisionNumber}`}</span>
-                </p>
-                {readOnly ? null : <Button disabled={pending} onClick={editConfirmedEntries}
-                  size="sm" type="button" variant="outline">
-                  {locale === 'zh-CN' ? '修改已确认诊断' : 'Edit confirmed diagnoses'}
-                </Button>}
-              </div>
-              <p className="text-xs text-muted-foreground">
-                {readOnly ? `${messages.diagnosisConfirmedAt} · ${state.confirmation.confirmedAt}` : locale === 'zh-CN'
-                  ? '本次就诊结束前仍可继续修改；再次确认会保留上一轮记录。'
-                  : 'You can keep editing until the encounter ends; reconfirming preserves the previous revision.'}
+
+      {hasConfirmed && !isRevising && state?.confirmation !== undefined ? (
+        <section aria-label={zh ? '诊断列表' : 'Diagnosis list'}
+          className="flex min-w-0 flex-col gap-3 rounded-lg border bg-card p-4 shadow-xs">
+          <div className="flex min-w-0 flex-col gap-1">
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+              <p className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
+                <CheckCircleIcon aria-hidden="true" className="size-4 shrink-0 text-success" />
+                <span className="min-w-0">{messages.diagnosisConfirmed} · {zh
+                  ? `第 ${state.confirmation.revisionNumber} 次确认`
+                  : `Revision ${state.confirmation.revisionNumber}`}</span>
               </p>
+              {readOnly ? null : (
+                <section aria-label={zh ? '填写诊断' : 'Enter diagnosis'} className="flex flex-wrap items-center gap-2">
+                  {addDiagnosisButton}
+                  <Button disabled={pending} onClick={editConfirmedEntries}
+                    size="sm" type="button" variant="outline">
+                    <PencilIcon aria-hidden="true" data-icon="inline-start" />
+                    {zh ? '修改已确认诊断' : 'Edit confirmed diagnoses'}
+                  </Button>
+                </section>
+              )}
             </div>
-            {readOnly ? null : <DoctorRecordReviewNotice caseId={caseId}
-              authoredAt={state.confirmation.confirmedAt} locale={locale} onReview={editConfirmedEntries} />}
-            <div className="flex flex-wrap items-center gap-2">
-              <Input aria-label={locale === 'zh-CN' ? '搜索本次诊断' : 'Search encounter diagnoses'}
-                className="min-w-[12rem] flex-1"
-                onChange={event => setRecordQuery(event.currentTarget.value)} placeholder={locale === 'zh-CN' ? '疾病名称或编码' : 'Disease name or code'}
-                ref={listSearchRef} value={recordQuery} />
-              <ToggleGroup data-view-switch="" aria-label={locale === 'zh-CN' ? '筛选诊断' : 'Filter diagnoses'} className="max-w-full flex-wrap" onValueChange={value => {
-                const next = value[0]
-                if (next === 'all' || next === 'primary' || next === 'secondary') setRoleFilter(next)
-              }} size="sm" spacing={1} value={[roleFilter]} variant="outline">
-                <ToggleGroupItem value="all">{locale === 'zh-CN' ? '全部' : 'All'}</ToggleGroupItem>
-                <ToggleGroupItem value="primary">{messages.primaryDiagnosis}</ToggleGroupItem>
-                <ToggleGroupItem value="secondary">{messages.secondaryDiagnosis}</ToggleGroupItem>
-              </ToggleGroup>
+            <p className="text-xs text-muted-foreground">
+              {readOnly ? `${messages.diagnosisConfirmedAt} · ${state.confirmation.confirmedAt}` : zh
+                ? '本次就诊结束前仍可继续修改；再次确认会保留上一轮记录。'
+                : 'You can keep editing until the encounter ends; reconfirming preserves the previous revision.'}
+            </p>
+          </div>
+          {readOnly ? null : <DoctorRecordReviewNotice caseId={caseId}
+            authoredAt={state.confirmation.confirmedAt} locale={locale} onReview={editConfirmedEntries} />}
+          <div className="flex flex-wrap items-center gap-2">
+            <Input aria-label={zh ? '搜索本次诊断' : 'Search encounter diagnoses'}
+              className="min-w-[12rem] flex-1"
+              onChange={event => setRecordQuery(event.currentTarget.value)} placeholder={zh ? '疾病名称或编码' : 'Disease name or code'}
+              ref={listSearchRef} value={recordQuery} />
+            <ToggleGroup data-view-switch="" aria-label={zh ? '筛选诊断' : 'Filter diagnoses'} className="max-w-full flex-wrap" onValueChange={value => {
+              const next = value[0]
+              if (next === 'all' || next === 'primary' || next === 'secondary') setRoleFilter(next)
+            }} size="sm" spacing={1} value={[roleFilter]} variant="outline">
+              <ToggleGroupItem value="all">{zh ? '全部' : 'All'}</ToggleGroupItem>
+              <ToggleGroupItem value="primary">{messages.primaryDiagnosis}</ToggleGroupItem>
+              <ToggleGroupItem value="secondary">{messages.secondaryDiagnosis}</ToggleGroupItem>
+            </ToggleGroup>
+          </div>
+          {visibleEntries.length === 0 ? (
+            <Empty>
+              <EmptyHeader><EmptyTitle>{zh ? '没有匹配的诊断' : 'No matching diagnoses'}</EmptyTitle>
+                <EmptyDescription>{zh ? '搜索与筛选不会删除本次诊断。' : 'Search and filters do not remove encounter diagnoses.'}</EmptyDescription>
+              </EmptyHeader>
+              <Button onClick={() => { setRecordQuery(''); setRoleFilter('all') }} size="sm" type="button" variant="outline">
+                {zh ? '查看全部诊断' : 'View all diagnoses'}
+              </Button>
+            </Empty>
+          ) : (
+            <div className="min-w-0 overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-24">{messages.diagnosisRole}</TableHead>
+                    <TableHead>{messages.diagnosisDisplay}</TableHead>
+                    <TableHead className="w-28">{messages.diagnosisCode}</TableHead>
+                    <TableHead>{messages.diagnosisNote}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {visibleEntries.map(entry => {
+                    const diagnosis = entryDisplay(entry)
+                    return (
+                      <TableRow key={entry.key}>
+                        <TableCell>
+                          <Badge variant={entry.role === 'primary' ? 'default' : 'secondary'}>
+                            {entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="whitespace-normal break-words font-medium">
+                          <span data-agent-diagnosis-entry="">{diagnosis.display}</span>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs text-muted-foreground">{diagnosis.code}</TableCell>
+                        <TableCell className="whitespace-normal break-words text-xs text-muted-foreground">
+                          {entry.note || (zh ? '未填写备注' : 'No note recorded')}
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
             </div>
-            {visibleEntries.length === 0 ? (
-              <Empty>
-                <EmptyHeader><EmptyTitle>{locale === 'zh-CN' ? '没有匹配的诊断' : 'No matching diagnoses'}</EmptyTitle>
-                  <EmptyDescription>{locale === 'zh-CN' ? '搜索与筛选不会删除本次诊断。' : 'Search and filters do not remove encounter diagnoses.'}</EmptyDescription>
-                </EmptyHeader>
-                <Button onClick={() => { setRecordQuery(''); setRoleFilter('all') }} size="sm" type="button" variant="outline">
-                  {locale === 'zh-CN' ? '查看全部诊断' : 'View all diagnoses'}
-                </Button>
-              </Empty>
-            ) : (
-              <div className="min-w-0 overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="w-24">{messages.diagnosisRole}</TableHead>
-                      <TableHead>{messages.diagnosisDisplay}</TableHead>
-                      <TableHead className="w-28">{messages.diagnosisCode}</TableHead>
-                      <TableHead>{messages.diagnosisNote}</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {visibleEntries.map(entry => {
-                      const diagnosis = entryDisplay(entry)
-                      return (
-                        <TableRow key={entry.key}>
-                          <TableCell>
-                            <Badge variant={entry.role === 'primary' ? 'default' : 'secondary'}>
-                              {entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis}
-                            </Badge>
-                          </TableCell>
-                          <TableCell className="whitespace-normal break-words font-medium">
-                            <span data-agent-diagnosis-entry="">{diagnosis.display}</span>
-                          </TableCell>
-                          <TableCell className="font-mono text-xs text-muted-foreground">{diagnosis.code}</TableCell>
-                          <TableCell className="whitespace-normal break-words text-xs text-muted-foreground">
-                            {entry.note || (locale === 'zh-CN' ? '未填写备注' : 'No note recorded')}
-                          </TableCell>
-                        </TableRow>
-                      )
-                    })}
-                  </TableBody>
-                </Table>
-              </div>
-            )}
+          )}
+        </section>
+      ) : null}
+
+      <DoctorRecommendationsPanel
+        cardSubtitle={isRevising && state?.confirmation !== undefined
+          ? (zh ? `基于第 ${state.confirmation.revisionNumber} 次确认 · 最多 8 条 · 当前 ${entries.length} 条` : `Based on revision ${state.confirmation.revisionNumber} · Up to 8 · ${entries.length} recorded`)
+          : (zh ? `最多 8 条 · 当前 ${entries.length} 条` : `Up to 8 · ${entries.length} recorded`)}
+        cardTitle={isRevising ? (zh ? '修订已确认诊断' : 'Revise confirmed diagnoses') : undefined}
+        caseId={caseId}
+        confirmLabel={isRevising ? (zh ? '确认修订诊断' : 'Confirm revised diagnoses') : undefined}
+        confirmVariant="default"
+        disableInlineDetails
+        disabled={operationPending || privateDraft.failed || composerDraft.failed || preferences.failed}
+        emptyMessage={isRevising
+          ? (zh ? '已移除全部待修订诊断。请点击右上角「添加诊断」至少保留一条主诊断，或点击「放弃修改」返回当前生效诊断。' : 'All draft diagnoses were removed. Add at least one primary diagnosis, or discard changes to return.')
+          : undefined}
+        enabled={!readOnly}
+        encounter={encounter}
+        expectedDraftVersion={state?.draftVersion ?? 0}
+        footerLeading={footerStatus}
+        headerExtra={hasConfirmed && !isRevising ? null : draftAlerts}
+        hideCheckboxesWhenManualOnly={isRevising && originalIntent.value === null}
+        hideDuplicateAdjustButton
+        hideManualBadge
+        hideWhenCompactSettled={hasConfirmed && !isRevising}
+        inputRevision={recommendationRevision}
+        issuedCatalogItemIds={new Set((state?.confirmation?.entries ?? []).filter(entry => !entries.some(line => line.catalogItemId === entry.catalogItemId)).map(entry => entry.catalogItemId))}
+        itemActions={renderDiagnosisActions}
+        itemDetails={renderDiagnosisDetails}
+        kind="diagnosis"
+        locale={locale}
+        manualControls={readOnly || (hasConfirmed && !isRevising) ? null : (
+          <section aria-label={zh ? '填写诊断' : 'Enter diagnosis'} className="flex flex-wrap items-center gap-1.5">
+            {discardOrReturnButton}
+            {addDiagnosisButton}
           </section>
         )}
-        details={null}
+        manualItems={entries.map(entry => ({
+          label: entryDisplay(entry).display,
+          value: {
+            source: 'manual',
+            kind: 'diagnosis',
+            catalogItemId: entry.catalogItemId,
+            role: entry.role,
+            ...(entry.referenceConcept === undefined ? {} : { referenceConcept: entry.referenceConcept }),
+            ...(entry.note.trim() ? { note: entry.note.trim() } : {}),
+          },
+        } satisfies ManualPreparedItem))}
+        manualUnavailableReason={value => pendingEditorChanges ? pendingEditorMessage : value.kind === 'diagnosis' ? unavailableDiagnosis(value.catalogItemId, value.referenceConcept) : undefined}
+        onConfirmed={consumePreparedEntries}
+        onManualChange={changePreparedEntry}
+        onManualEdit={value => { if (value.kind !== 'diagnosis') return; const index = entries.findIndex(entry => entry.catalogItemId === value.catalogItemId); if (index >= 0) { setComposerEditIndex(index); setComposerOpen(true) } }}
+        onManualRemove={removePreparedEntry}
+        pack={pack}
+        resolveExistingDraft={state?.draft !== undefined}
+        scope={recommendationScope}
+        surface="card"
+        unavailableReason={recommendationUnavailableReason}
       />
-      {readOnly ? null : <div className="flex flex-wrap items-center justify-between gap-2">
-        <p aria-live="polite" className="text-xs text-muted-foreground">{saveStatus}</p>
-        {retrySave}
-      </div>}
+
+      {composerDialog}
       {readOnly ? null : saveError}
       {readOnly || actions.confirm.error === null ? null : (
         <Alert variant="destructive">
@@ -501,11 +620,11 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
       )}
       <AlertDialog pending={false} onOpenChange={setClearDraftOpen} open={clearDraftOpen}>
         <AlertDialogContent><AlertDialogHeader>
-          <AlertDialogTitle>{locale === 'zh-CN' ? '丢弃诊断手动草稿？' : 'Discard the manual diagnosis draft?'}</AlertDialogTitle>
-          <AlertDialogDescription>{locale === 'zh-CN' ? '将丢弃本次就诊尚未确认的手动诊断及弹窗输入，已确认诊断不受影响。' : 'Discard the unconfirmed manual diagnoses and composer input for this encounter. Confirmed diagnoses are retained.'}</AlertDialogDescription>
+          <AlertDialogTitle>{isRevising ? (zh ? '放弃本次诊断修改？' : 'Discard diagnosis revisions?') : (zh ? '丢弃诊断手动草稿？' : 'Discard the manual diagnosis draft?')}</AlertDialogTitle>
+          <AlertDialogDescription>{zh ? '将丢弃本次就诊尚未确认的手动诊断及弹窗输入，已确认诊断不受影响。' : 'Discard the unconfirmed manual diagnoses and composer input for this encounter. Confirmed diagnoses are retained.'}</AlertDialogDescription>
         </AlertDialogHeader>
-          {clearDraftFailed ? <p role="alert">{locale === 'zh-CN' ? '清空失败，草稿仍需核对，请重试。' : 'Discard failed. Review the remaining draft and retry.'}</p> : null}
-          <AlertDialogFooter><AlertDialogCancel>{locale === 'zh-CN' ? '保留草稿' : 'Keep draft'}</AlertDialogCancel>
+          {clearDraftFailed ? <p role="alert">{zh ? '清空失败，草稿仍需核对，请重试。' : 'Discard failed. Review the remaining draft and retry.'}</p> : null}
+          <AlertDialogFooter><AlertDialogCancel>{zh ? '保留草稿' : 'Keep draft'}</AlertDialogCancel>
             <AlertDialogAction disabled={operationPending || recoveryPending} onClick={event => {
               event.preventDefault()
               if (state?.draft === undefined) { clearPrivateDraft(); return }
@@ -517,7 +636,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
               actions.save.onSubmit([], { onSuccess: clearPrivateDraft, onError: () => {
                 setDiscardPending(false); setClearDraftFailed(true)
               } })
-            }}>{locale === 'zh-CN' ? '确认丢弃' : 'Discard draft'}</AlertDialogAction>
+            }}>{zh ? '确认丢弃' : 'Discard draft'}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

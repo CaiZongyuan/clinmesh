@@ -1069,14 +1069,11 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(within(list).getAllByText('结果生成失败')).toHaveLength(2)
     await select(/血常规 结果生成失败/)
     expect(screen.getByText('该病例缺少此检验的合成结果底账，无法生成结果。')).toBeTruthy()
-    expect(screen.getAllByRole('checkbox', { name: '选择重试：血常规' }).every(item => item.getAttribute('aria-disabled') === 'true')).toBe(true)
+    expect(within(list).queryByRole('button', { name: '重试申请：血常规' })).toBeNull()
+    expect(within(list).queryAllByRole('checkbox')).toHaveLength(0)
     await select(/C 反应蛋白 结果生成失败/)
     expect(screen.getByText('生成结果未通过校验，请重试。')).toBeTruthy()
-    const retryChoices = screen.getAllByRole('checkbox', { name: '选择重试：C 反应蛋白' })
-    const retryChoice = retryChoices.find(item => item.getAttribute('aria-disabled') !== 'true')!
-    expect(retryChoice).toBeDefined()
-    await user.click(retryChoice)
-    await user.click(screen.getByRole('button', { name: '集中重试申请' }))
+    await user.click(within(list).getByRole('button', { name: '重试申请：C 反应蛋白' }))
     await user.click(within(screen.getByRole('dialog', { name: '集中重试申请核对' })).getByRole('button', { name: '确认重试申请' }))
     await waitFor(() => expect(screen.getByRole('region', { name: '重试申请逐项结果' }).textContent).toContain('成功 1/1'))
     await waitFor(() => expect(screen.queryByText('生成结果未通过校验，请重试。')).toBeNull())
@@ -1109,9 +1106,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
   it('recovers a laboratory cancellation conflict after switching patients', async () => {
     const { effects, select, user } = await renderLaboratoryRequestCorrections()
     await select(/C 反应蛋白 已开具/)
-    const cancelChoice = screen.getAllByRole('checkbox', { name: '选择取消：C 反应蛋白' }).find(item => item.getAttribute('aria-disabled') !== 'true')!
-    await user.click(cancelChoice)
-    await user.click(screen.getByRole('button', { name: '集中取消申请' }))
+    await user.click(screen.getAllByRole('button', { name: '取消申请：C 反应蛋白' })[0]!)
     const cancelDialog = await screen.findByRole('dialog', { name: '集中取消申请核对' })
     expect(effects.cancellations).toBe(0)
     expect(within(cancelDialog).getByText('C 反应蛋白')).toBeTruthy()

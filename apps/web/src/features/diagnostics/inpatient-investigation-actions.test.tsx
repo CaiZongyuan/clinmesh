@@ -78,8 +78,45 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
 })
 
+async function openInpatientBatch(user: ReturnType<typeof userEvent.setup>, action: 'cancel' | 'retry' = 'cancel', container?: HTMLElement) {
+  const name = action === 'cancel' ? '批量取消' : '批量重试'
+  const button = container === undefined
+    ? await screen.findByRole('button', { name })
+    : await within(container).findByRole('button', { name })
+  await user.click(button)
+}
+
+it('住院默认不裸露批量勾选栏，全部已出报告时隐藏办理区，待送检项可直接行内取消', async () => {
+  const s = fixture(2), user = userEvent.setup()
+  s.update({ ...s.read(), sent: [{ requestId: 'request-2', sentAt: '2026-08-24T09:20:00+08:00', sentBy: 'nurse-1' }] })
+  const view = s.mount()
+  const region = await screen.findByRole('region', { name: '检查申请集中办理' })
+  // 默认视图无裸露复选框，仅未送检项提供行内取消按钮，已送检项无取消按钮
+  expect(within(region).queryAllByRole('checkbox')).toHaveLength(0)
+  expect(within(region).getByRole('button', { name: '取消申请：合成检验项目1' })).toBeTruthy()
+  expect(within(region).queryByRole('button', { name: '取消申请：合成检验项目2' })).toBeNull()
+  expect(within(region).getByRole('button', { name: '批量取消' })).toBeTruthy()
+  expect(within(region).queryByRole('button', { name: '批量重试' })).toBeNull()
+
+  await user.click(within(region).getByRole('button', { name: '取消申请：合成检验项目1' }))
+  const dialog = screen.getByRole('dialog', { name: '取消检查申请' })
+  await user.click(within(dialog).getByRole('button', { name: '确认取消申请' }))
+  await waitFor(() => expect(s.posts).toHaveLength(1))
+  expect(s.read().laboratoryRequests[0]?.status).toBe('cancelled')
+  expect(within(region).queryAllByRole('checkbox')).toHaveLength(0)
+
+  // 无任何未出报告申请且无待处理草稿时，整块办理区完全不渲染
+  view.unmount()
+  sessionStorage.clear()
+  s.update(inpatientInvestigationsSchema.parse({ admissionId: admission.id, laboratoryRequests: [], imagingRequests: [], sent: [] }))
+  s.mount()
+  await screen.findByText('暂无检查检验申请')
+  expect(screen.queryByRole('region', { name: '检查申请集中办理' })).toBeNull()
+})
+
 it('退出清理删除失败后重挂不回显检查动作私稿，持久标记补清理后可保存新选择', async () => {
   const s = fixture(), user = userEvent.setup(), original = s.mount()
+  await openInpatientBatch(user, 'cancel')
   await user.click(await screen.findByRole('checkbox', { name: /^选择取消申请：合成检验项目1/ }))
   const prefix = 'clinmesh.inpatient-investigation-actions:v1:'
   const key = Object.keys(sessionStorage).find(key => key.startsWith(prefix))!
@@ -100,6 +137,7 @@ it('退出清理删除失败后重挂不回显检查动作私稿，持久标记�
     denied.mockRestore()
     expect(createDraftDiscard(prefix).read(key)).toBeNull()
     const restored = s.mount()
+    await openInpatientBatch(user, 'cancel')
     await user.click(await screen.findByRole('checkbox', { name: /^选择取消申请：合成检验项目2/ }))
     restored.unmount()
     s.mount()
@@ -116,7 +154,7 @@ it('失败重试独立选择两条可恢复申请，不选择不支持的失败�
   s.update({ ...s.read(), laboratoryRequests: s.read().laboratoryRequests.map((item, index) => ({ ...item, status: 'generation-failed',
     generationError: { code: index === 2 ? 'INVESTIGATION_UNSUPPORTED' : 'SYNTHETIC_PROVIDER_UNAVAILABLE', message: index === 2 ? '合成来源不支持' : '合成生成暂不可用' } })) })
   s.mount()
-  await user.click(await screen.findByRole('button', { name: '失败重试' }))
+  await openInpatientBatch(user, 'retry')
   expect(screen.getByRole('checkbox', { name: /^选择重新生成：合成检验项目3/ }).getAttribute('aria-disabled')).toBe('true')
   await user.click(screen.getByRole('button', { name: '全选本页可重新生成' }))
   await user.click(screen.getByRole('button', { name: '集中重新生成' }))
@@ -132,6 +170,7 @@ it('失败重试独立选择两条可恢复申请，不选择不支持的失败�
 it.each([false, true])('第二项已提交但响应丢失时停止第三项，坏稿遮蔽原尝试=%s', async poisonedLogout => {
   const s = fixture(3, { dropResponse: 2 }), user = userEvent.setup()
   const first = s.mount()
+  await openInpatientBatch(user, 'cancel')
   await user.click(await screen.findByRole('button', { name: '全选本页可取消申请' }))
   await user.click(screen.getByRole('button', { name: '集中取消申请' }))
   await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认取消申请' }))
@@ -183,6 +222,7 @@ it('核对窗口使用临床指征中文与安全失败说明，并明确既有�
   expect(actions.textContent).not.toContain('clinical-assessment')
   expect(actions.textContent).toContain('临床评估')
   expect(actions.textContent).toContain('无法连接结果生成服务')
+  await openInpatientBatch(user, 'cancel')
   await user.click(screen.getByRole('button', { name: '全选本页可取消申请' }))
   await user.click(screen.getByRole('button', { name: '集中取消申请' }))
   const dialog = screen.getByRole('dialog', { name: '集中取消检查申请' })
@@ -193,6 +233,7 @@ it('核对窗口使用临床指征中文与安全失败说明，并明确既有�
 it('仅全选当前十条，跨页搜索保留完整清单，超过二十条不截断，清空勾选与移除及确认丢弃分别办理', async () => {
   const s = fixture(26), user = userEvent.setup()
   const mounted = s.mount()
+  await openInpatientBatch(user, 'cancel')
   const all = await screen.findByRole('button', { name: '全选本页可取消申请' })
   await user.click(all)
   const list = () => screen.getByRole('region', { name: '取消申请待处理清单' })
@@ -233,6 +274,7 @@ it('仅全选当前十条，跨页搜索保留完整清单，超过二十条不�
 it('账号、完整Actor和患者住院改变时不展示原清单，回到原绑定才恢复', async () => {
   const s = fixture(), user = userEvent.setup()
   const original = s.mount()
+  await openInpatientBatch(user, 'cancel')
   await user.click(await screen.findByRole('button', { name: '全选本页可取消申请' }))
   original.unmount()
   const contexts: SessionContext[] = [
@@ -262,6 +304,7 @@ it('账号、完整Actor和患者住院改变时不展示原清单，回到原�
 it('核对后申请变化时阻止发送并保留旧核对，明确更新后才允许继续', async () => {
   const s = fixture(), user = userEvent.setup()
   s.mount()
+  await openInpatientBatch(user, 'cancel')
   await user.click(await screen.findByRole('button', { name: '全选本页可取消申请' }))
   expect(screen.getByRole('region', { name: '集中取消申请操作' })).toBeTruthy()
   await user.click(screen.getByRole('button', { name: '集中取消申请' }))
@@ -281,6 +324,7 @@ it('核对后申请变化时阻止发送并保留旧核对，明确更新后才�
 it('原回执读取失败仍保持结果不明，不将查询错误当作原Command被拒绝或发送新尝试', async () => {
   const s = fixture(3, { dropResponse: 2, receiptFailures: 1 }), user = userEvent.setup()
   s.mount()
+  await openInpatientBatch(user, 'cancel')
   await user.click(await screen.findByRole('button', { name: '全选本页可取消申请' }))
   await user.click(screen.getByRole('button', { name: '集中取消申请' }))
   await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认取消申请' }))
@@ -299,6 +343,7 @@ it('原回执读取失败仍保持结果不明，不将查询错误当作原Comm
 it('一个Command确定拒绝时保留失败项并继续独立余项，人工重审只重发失败项', async () => {
   const s = fixture(3, { rejectRequest: 2 }), user = userEvent.setup()
   const first = s.mount()
+  await openInpatientBatch(user, 'cancel')
   await user.click(await screen.findByRole('button', { name: '全选本页可取消申请' }))
   await user.click(screen.getByRole('button', { name: '集中取消申请' }))
   await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认取消申请' }))
@@ -324,6 +369,7 @@ it('一个Command确定拒绝时保留失败项并继续独立余项，人工重
 
 it.each([false, true])('损坏缓存阻止写入，退出=%s时确认丢弃前保留原缓存', async logout => {
   const s = fixture(), user = userEvent.setup(), first = s.mount()
+  await openInpatientBatch(user, 'cancel')
   await user.click(await screen.findByRole('button', { name: '全选本页可取消申请' }))
   first.unmount()
   const key = Object.keys(sessionStorage).find(key => key.startsWith('clinmesh.inpatient-investigation-actions:'))!
@@ -343,6 +389,7 @@ it.each([false, true])('损坏缓存阻止写入，退出=%s时确认丢弃前�
 it('原响应已成功但清单保存失败时保留原意图，恢复只查同一回执且不重复成功项', async () => {
   const s = fixture(), user = userEvent.setup()
   s.mount()
+  await openInpatientBatch(user, 'cancel')
   await user.click(await screen.findByRole('button', { name: '全选本页可取消申请' }))
   await user.click(screen.getByRole('button', { name: '集中取消申请' }))
   const originalSet = Storage.prototype.setItem
@@ -366,6 +413,7 @@ it('原响应已成功但清单保存失败时保留原意图，恢复只查同�
 it('同绑定另一界面扩充选择后，旧确认窗口不能发送未展示的申请', async () => {
   const s = fixture(), user = userEvent.setup()
   const first = s.mount()
+  await openInpatientBatch(user, 'cancel', first.container)
   await user.click(await within(first.container).findByRole('checkbox', { name: /^选择取消申请：合成检验项目1/ }))
   const other = s.mount()
   await within(other.container).findByRole('region', { name: '取消申请待处理清单' })
@@ -380,6 +428,7 @@ it('同绑定另一界面扩充选择后，旧确认窗口不能发送未展示�
 
 it('患者切走后的迟到成功只结算原清单，不把余项发送或结果与输入带入新患者', async () => {
   const s = fixture(2, { holdResponse: 1 }), user = userEvent.setup(), first = s.mount()
+  await openInpatientBatch(user, 'cancel')
   await user.click(await screen.findByRole('button', { name: '全选本页可取消申请' }))
   await user.click(screen.getByRole('button', { name: '集中取消申请' }))
   await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认取消申请' }))
@@ -389,6 +438,7 @@ it('患者切走后的迟到成功只结算原清单，不把余项发送或结�
   const otherStay = { ...admission, id: 'admission-2', patientId: 'patient-2', patientName: '合成另一患者' }
   s.update(inpatientInvestigationsSchema.parse({ admissionId: otherStay.id, laboratoryRequests: [makeRequest(3)], imagingRequests: [], sent: [] }))
   const other = s.mount(session, otherStay)
+  await openInpatientBatch(user, 'cancel')
   await user.type(await screen.findByRole('textbox', { name: '搜索待处理检查申请' }), '合成检验项目3')
   s.releaseResponse()
   await waitFor(() => expect(screen.getByRole('checkbox', { name: /^选择取消申请：合成检验项目3/ }).getAttribute('aria-disabled')).not.toBe('true'))
@@ -411,6 +461,7 @@ it('医生一次核对两条同住院申请后逐项取消，保留原申请且�
   s.update({ ...s.read(), laboratoryRequests: s.read().laboratoryRequests.map((item, index) => index === 0
     ? { ...item, taskVersion: '9007199254740993', serviceRequestVersion: '9007199254740995' } : item) })
   s.mount()
+  await openInpatientBatch(user, 'cancel')
   await user.click(await screen.findByRole('button', { name: '全选本页可取消申请' }))
   await user.click(screen.getByRole('button', { name: '集中取消申请' }))
   const dialog = screen.getByRole('dialog', { name: '集中取消检查申请' })
@@ -434,6 +485,7 @@ it('医生一次核对两条同住院申请后逐项取消，保留原申请且�
 
 it('退出遇到形状合法但包含两个未知原尝试的缓存时保留原文并阻止读取', async () => {
   const s = fixture(), user = userEvent.setup(), original = s.mount()
+  await openInpatientBatch(user, 'cancel')
   await user.click(await screen.findByRole('button', { name: '全选本页可取消申请' }))
   original.unmount()
   const key = Object.keys(sessionStorage).find(key => key.startsWith('clinmesh.inpatient-investigation-actions:'))!

@@ -3,11 +3,13 @@ import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/ale
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Checkbox } from '@clinmesh/ui/components/checkbox'
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@clinmesh/ui/components/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@clinmesh/ui/components/dialog'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@clinmesh/ui/components/empty'
-import { Field, FieldLabel, FieldSet, FieldLegend } from '@clinmesh/ui/components/field'
+import { Field, FieldLabel } from '@clinmesh/ui/components/field'
 import { Input } from '@clinmesh/ui/components/input'
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
+import { cn } from '@clinmesh/ui/lib/utils'
+import { RotateCcwIcon, XIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { z } from 'zod'
 import { ApiClientError, apiGet, apiMutation, getDoctorCase, getSession, newIdempotencyKey } from '../../shell/api-client.ts'
@@ -166,7 +168,7 @@ function useActionList(context: OutpatientInvestigationActionContext, kind: Inve
       || !effect(`Task/${original.taskId}`, taskVersion)
       || (action === 'cancel' && !effect(`ServiceRequest/${original.serviceRequestId}`, serviceRequestVersion))) throw new Error('未取得匹配的原操作回执')
   }
-  const run = async (plan: ActionRow[] | null) => {
+  const run = async (plan: ActionRow[] | null, options?: { standalone?: boolean }) => {
     if (activeScopes.has(key) || plan !== null && currentReadOnly.current) return
     activeScopes.add(key); setBusyKey(key)
     try {
@@ -208,9 +210,20 @@ function useActionList(context: OutpatientInvestigationActionContext, kind: Inve
         return
       }
       if (value.intent !== null || plan.length === 0) return
-      // Review owns a fixed set. Another mounted view cannot enlarge this submission.
-      if (plan.some(row => !value.rows.some(item => item.revision === row.revision && item.selected && JSON.stringify(item.snapshot) === JSON.stringify(row.snapshot)))) {
-        notify('待处理清单已变化，请重新核对'); return
+      if (options?.standalone === true) {
+        const mergedRows = [
+          ...value.rows.filter(item => !plan.some(row => row.snapshot.id === item.snapshot.id)),
+          ...plan,
+        ]
+        if (mergedRows.length > 20) {
+          notify('最多保留20项，请先移除不需要的项目'); return
+        }
+        value = { ...value, rows: mergedRows }
+      } else {
+        // Review owns a fixed set. Another mounted view cannot enlarge this submission.
+        if (plan.some(row => !value.rows.some(item => item.revision === row.revision && item.selected && JSON.stringify(item.snapshot) === JSON.stringify(row.snapshot)))) {
+          notify('待处理清单已变化，请重新核对'); return
+        }
       }
       value = { ...value, results: plan.map(row => ({ revision: row.revision, title: row.snapshot.title, status: 'waiting', message: '尚未办理' })) }
       saveActionDraft(value)
@@ -260,6 +273,10 @@ function useActionList(context: OutpatientInvestigationActionContext, kind: Inve
       window.dispatchEvent(new CustomEvent(investigationActionChanged))
     }
   }
+  const dismissResults = () => {
+    change(value => ({ ...value, results: [] }))
+    notify('')
+  }
   const discard = () => {
     if (!mounted.current || current.current !== key || activeScopes.has(key)) return false
     try {
@@ -273,7 +290,7 @@ function useActionList(context: OutpatientInvestigationActionContext, kind: Inve
       return false
     }
   }
-  return { draft, error: loaded.error, message: message.key === key ? message.text : '', busy: busyKey === key || activeScopes.has(key), change, run, discard,
+  return { draft, error: loaded.error, message: message.key === key ? message.text : '', busy: busyKey === key || activeScopes.has(key), change, dismissResults, run, discard,
     reload: () => { const latest = read(scope); if (!latest.error) failedStorage.current = null; setState({ key, ...latest }) } }
 }
 
@@ -292,31 +309,78 @@ export function OutpatientInvestigationActions({ context, kind, locale, records,
   const cancel = useActionList(context, kind, 'cancel', readOnly), retry = useActionList(context, kind, 'retry', readOnly)
   const [query, setQuery] = useState(''), [page, setPage] = useState(0)
   const [filter, setFilter] = useState<'all' | 'unread' | 'progress'>('all')
-  const [preview, setPreview] = useState<{ action: InvestigationAction; rows: ActionRow[] } | null>(null)
+  const [batchAction, setBatchAction] = useState<InvestigationAction | null>(null)
+  const [preview, setPreview] = useState<{ action: InvestigationAction; rows: ActionRow[]; standalone?: boolean } | null>(null)
   const [discard, setDiscard] = useState<InvestigationAction | null>(null)
   const lists = { cancel, retry }, pending = cancel.busy || retry.busy || cancel.draft?.intent != null || retry.draft?.intent != null
   const blocked = pending || cancel.error || retry.error || readOnly
   const filtered = records.filter(item => item.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
     && (filter === 'all' || (filter === 'unread' ? item.request.status === 'reported' : ['issued', 'accepted', 'in-progress'].includes(item.request.status))))
-  const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / 10) - 1)), visible = filtered.slice(currentPage * 10, currentPage * 10 + 10)
+  const totalPages = Math.max(1, Math.ceil(filtered.length / 10))
+  const currentPage = Math.min(page, totalPages - 1), visible = filtered.slice(currentPage * 10, currentPage * 10 + 10)
   const scopeKey = JSON.stringify(actionScope(context, kind, 'cancel'))
-  useEffect(() => { setPreview(null); setDiscard(null); setQuery(''); setFilter('all'); setPage(0) }, [scopeKey])
+  useEffect(() => { setBatchAction(null); setPreview(null); setDiscard(null); setQuery(''); setFilter('all'); setPage(0) }, [scopeKey])
   const select = (action: InvestigationAction, values: InvestigationActionRecord[], checked: boolean) => lists[action].change(value => {
     let rows = value.rows.map(row => values.some(item => item.request.id === row.snapshot.id) ? { ...row, selected: checked } : row)
     if (checked) for (const item of values) if (!rows.some(row => row.snapshot.id === item.request.id)) rows = [...rows, { revision: newIdempotencyKey(), snapshot: requestSnapshot(item.request, item.title), selected: true }]
     if (rows.length > 20) throw new ActionSelectionLimit()
     return { ...value, rows }
   })
+  const openSingleAction = (action: InvestigationAction, item: InvestigationActionRecord) => {
+    if (blocked || unavailableAction(item.request, action) !== undefined) return
+    const row: ActionRow = { revision: newIdempotencyKey(), snapshot: requestSnapshot(item.request, item.title), selected: true }
+    setPreview({ action, rows: [row], standalone: true })
+  }
   const issue = (row: ActionRow, action: InvestigationAction) => {
     const current = records.find(item => item.request.id === row.snapshot.id)?.request
     if (!sameSnapshot(row, current)) return '申请状态、费用或内容已变化，请重新核对'
     return current === undefined ? '申请已不存在' : unavailableAction(current, action)
   }
-  return <section aria-label={text(['申请列表', 'Request list'])} className="flex min-w-0 flex-col gap-3 rounded-lg border p-3">
-    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-      <h4 className="text-sm font-semibold">{text(['已开具', 'Issued'])}</h4>
-      <p className="text-xs text-muted-foreground">{zh ? `共 ${records.length} 份申请 · ${records.filter(item => item.request.status === 'reported').length} 份待阅`
-        : `${records.length} requests · ${records.filter(item => item.request.status === 'reported').length} unread`}</p>
+  const eligibleCounts = {
+    cancel: records.filter(item => unavailableAction(item.request, 'cancel') === undefined).length,
+    retry: records.filter(item => unavailableAction(item.request, 'retry') === undefined).length,
+  }
+  const hasFullPanelState = (action: InvestigationAction) => {
+    const list = lists[action]
+    return list.error || list.busy || list.draft?.intent != null || (list.draft?.rows.length ?? 0) > 0 || list.message !== ''
+  }
+  const hasResultOnlyState = (action: InvestigationAction) => {
+    const list = lists[action]
+    return !hasFullPanelState(action) && (list.draft?.results.length ?? 0) > 0
+  }
+  const activeCheckboxAction: InvestigationAction | null = batchAction
+    ?? ((cancel.draft?.rows.length ?? 0) > 0 ? 'cancel' : (retry.draft?.rows.length ?? 0) > 0 ? 'retry' : null)
+  const canExitBatch = batchAction !== null && lists[batchAction].draft?.intent == null && !lists[batchAction].busy
+
+  return <section aria-label={text(['申请列表', 'Request list'])} className="flex min-w-0 flex-col gap-3 rounded-lg border bg-card p-3">
+    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <h4 className="text-sm font-semibold">{text(['已开具', 'Issued'])}</h4>
+        <p className="text-xs text-muted-foreground tabular-nums">{zh ? `共 ${records.length} 份申请 · ${records.filter(item => item.request.status === 'reported').length} 份待阅`
+          : `${records.length} requests · ${records.filter(item => item.request.status === 'reported').length} unread`}</p>
+      </div>
+      {readOnly ? null : (
+        <div className="flex flex-wrap items-center gap-1">
+          {batchAction !== null ? (
+            <Button disabled={!canExitBatch} onClick={() => setBatchAction(null)} size="xs" type="button" variant="secondary">
+              {text(['退出批量', 'Exit batch'])}
+            </Button>
+          ) : (
+            <>
+              {eligibleCounts.cancel > 0 ? (
+                <Button disabled={blocked} onClick={() => setBatchAction('cancel')} size="xs" type="button" variant="ghost">
+                  {text(['批量取消', 'Batch cancel'])}
+                </Button>
+              ) : null}
+              {eligibleCounts.retry > 0 ? (
+                <Button disabled={blocked} onClick={() => setBatchAction('retry')} size="xs" type="button" variant="ghost">
+                  {text(['批量重试', 'Batch retry'])}
+                </Button>
+              ) : null}
+            </>
+          )}
+        </div>
+      )}
     </div>
     <Input aria-label={text(['搜索申请', 'Search requests'])} placeholder={text(['搜索申请名称', 'Search request names'])} value={query} onChange={event => { setQuery(event.target.value); setPage(0) }} />
     <ToggleGroup data-view-switch="" aria-label={text(['筛选申请', 'Filter requests'])} className="max-w-full flex-wrap" value={[filter]} size="sm" variant="outline"
@@ -328,48 +392,119 @@ export function OutpatientInvestigationActions({ context, kind, locale, records,
     {(['cancel', 'retry'] as const).map(action => {
       const list = lists[action], copy = actionLabels[action]
       const rows = list.draft?.rows ?? [], selected = rows.filter(row => row.selected)
-      return <FieldSet key={action}>
-        <FieldLegend variant="label">{text(copy.label)}{text(['申请', ' requests'])} · {text(['待处理', 'Pending'])} {rows.length}/20 · {text(['已选', 'Selected'])} {selected.length}</FieldLegend>
-        <div className="flex flex-wrap gap-2">
-          <Button disabled={blocked || selected.length === 0} onClick={() => setPreview({ action, rows: structuredClone(selected) })} size="sm">{text(copy.main)}</Button>
-          <Button disabled={blocked} onClick={() => select(action, visible.filter(item => unavailableAction(item.request, action) === undefined), true)} size="sm" variant="outline">{text(copy.selectPage)}</Button>
-          <Button disabled={blocked || selected.length === 0} onClick={() => list.change(value => ({ ...value, rows: value.rows.map(row => ({ ...row, selected: false })) }))} size="sm" variant="outline">{text(copy.clear)}</Button>
-          <Button disabled={pending || rows.length === 0 && !list.error} onClick={() => setDiscard(action)} size="sm" variant="outline">{text(copy.discard)}</Button>
+      const showFullPanel = batchAction === action || hasFullPanelState(action)
+      const showResultOnly = !showFullPanel && hasResultOnlyState(action)
+      if (!showFullPanel && !showResultOnly) return null
+      if (showResultOnly) {
+        return <section aria-label={text(copy.results)} className="flex flex-col gap-1.5 rounded-md border bg-muted/40 p-2.5 text-xs" key={action} role="region">
+          <div className="flex items-center justify-between gap-2">
+            <p className="font-medium" role="status">{text(['本次办理已结束', 'This attempt has finished'])} · {text(['成功', 'Succeeded'])} {list.draft!.results.filter(item => item.status === 'success').length}/{list.draft!.results.length}</p>
+            <Button aria-label={text(['关闭办理结果', 'Dismiss results'])} onClick={list.dismissResults} size="xs" type="button" variant="ghost">
+              <XIcon aria-hidden="true" className="size-3.5" />
+            </Button>
+          </div>
+          {list.draft!.results.map(item => <p className="text-muted-foreground" key={item.revision}>{item.title}{text(['：', ': '])}{actionMessage(item.message, locale)}</p>)}
+        </section>
+      }
+      return <div className="flex min-w-0 flex-col gap-2.5 rounded-md border bg-muted/40 p-2.5" key={action}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs font-medium">{text(copy.label)}{text(['申请', ' requests'])} · {text(['待处理', 'Pending'])} {rows.length}/20 · {text(['已选', 'Selected'])} {selected.length}</p>
+          {rows.length > 0 || list.error ? (
+            <Button disabled={pending} onClick={() => setDiscard(action)} size="xs" type="button" variant="ghost">{text(copy.discard)}</Button>
+          ) : null}
         </div>
-        {list.error ? <Alert variant="destructive"><AlertTitle>{text(['待处理清单存储不可用', 'Pending-list storage unavailable'])}</AlertTitle><AlertDescription>{text(['无法核对原操作，已停止写入。', 'The original action cannot be verified. Writes have stopped.'])}<Button onClick={list.reload} size="sm" variant="outline">{text(['重新读取清单', 'Reload pending list'])}</Button></AlertDescription></Alert> : null}
-        {list.message ? <p role="status" className="text-sm">{actionMessage(list.message, locale)}</p> : null}
-        {list.draft?.intent == null ? null : <Alert><AlertTitle>{text(copy.unknown)}</AlertTitle><AlertDescription><Button disabled={list.busy || list.error} onClick={() => void list.run(null)} size="sm">{text(copy.recover)}</Button></AlertDescription></Alert>}
-        {rows.length === 0 ? null : <section aria-label={text(copy.pending)} className="flex flex-col gap-2">
-          {rows.map(row => <div key={row.revision} className="flex flex-wrap items-center gap-2">
-            <Field orientation="horizontal"><Checkbox aria-label={`${text(copy.pendingItem)}${row.snapshot.title}`} checked={row.selected} disabled={blocked} onCheckedChange={checked => list.change(value => ({ ...value, rows: value.rows.map(item => item.revision === row.revision ? { ...item, selected: checked } : item) }))} /><FieldLabel>{row.snapshot.title}</FieldLabel></Field>
-            {issue(row, action) ? <p className="text-sm text-destructive">{actionMessage(issue(row, action), locale)}</p> : null}
-            <Button disabled={blocked} onClick={() => list.change(value => ({ ...value, rows: value.rows.filter(item => item.revision !== row.revision) }))} size="sm" variant="ghost" aria-label={`${text(copy.remove)}${row.snapshot.title}`}>{text(['移除项目', 'Remove item'])}</Button>
-            {issue(row, action) ? <Button disabled={blocked || !records.some(item => item.request.id === row.snapshot.id && unavailableAction(item.request, action) === undefined)} onClick={() => list.change(value => ({ ...value, rows: value.rows.map(item => item.revision !== row.revision ? item : { ...item, revision: newIdempotencyKey(), snapshot: requestSnapshot(records.find(record => record.request.id === row.snapshot.id)!.request, row.snapshot.title) }) }))} size="sm" variant="outline">{text(['重新核对本项', 'Review this item again'])}</Button> : null}
+        <div className="flex flex-wrap gap-1.5">
+          <Button disabled={blocked || selected.length === 0} onClick={() => setPreview({ action, rows: structuredClone(selected) })} size="xs" type="button">{text(copy.main)}</Button>
+          <Button disabled={blocked || !visible.some(item => unavailableAction(item.request, action) === undefined)} onClick={() => select(action, visible.filter(item => unavailableAction(item.request, action) === undefined), true)} size="xs" type="button" variant="outline">{text(copy.selectPage)}</Button>
+          {selected.length > 0 ? (
+            <Button disabled={blocked} onClick={() => list.change(value => ({ ...value, rows: value.rows.map(row => ({ ...row, selected: false })) }))} size="xs" type="button" variant="ghost">{text(copy.clear)}</Button>
+          ) : null}
+        </div>
+        {list.error ? <Alert variant="destructive"><AlertTitle>{text(['待处理清单存储不可用', 'Pending-list storage unavailable'])}</AlertTitle><AlertDescription className="flex flex-wrap items-center gap-2"><span>{text(['无法核对原操作，已停止写入。', 'The original action cannot be verified. Writes have stopped.'])}</span><Button onClick={list.reload} size="xs" type="button" variant="outline">{text(['重新读取清单', 'Reload pending list'])}</Button></AlertDescription></Alert> : null}
+        {list.message ? <p role="status" className="text-xs text-muted-foreground">{actionMessage(list.message, locale)}</p> : null}
+        {list.draft?.intent == null ? null : <Alert><AlertTitle>{text(copy.unknown)}</AlertTitle><AlertDescription><Button disabled={list.busy || list.error} onClick={() => void list.run(null)} size="xs" type="button">{text(copy.recover)}</Button></AlertDescription></Alert>}
+        {rows.length === 0 ? null : <section aria-label={text(copy.pending)} className="flex flex-col gap-1.5 border-t pt-2">
+          {rows.map(row => <div key={row.revision} className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
+            <Field orientation="horizontal" className="min-w-0 flex-1"><Checkbox aria-label={`${text(copy.pendingItem)}${row.snapshot.title}`} checked={row.selected} disabled={blocked} onCheckedChange={checked => list.change(value => ({ ...value, rows: value.rows.map(item => item.revision === row.revision ? { ...item, selected: checked } : item) }))} /><FieldLabel className="truncate">{row.snapshot.title}</FieldLabel></Field>
+            <div className="flex flex-wrap items-center gap-1">
+              {issue(row, action) ? <Button disabled={blocked || !records.some(item => item.request.id === row.snapshot.id && unavailableAction(item.request, action) === undefined)} onClick={() => list.change(value => ({ ...value, rows: value.rows.map(item => item.revision !== row.revision ? item : { ...item, revision: newIdempotencyKey(), snapshot: requestSnapshot(records.find(record => record.request.id === row.snapshot.id)!.request, row.snapshot.title) }) }))} size="xs" type="button" variant="outline">{text(['重新核对本项', 'Review this item again'])}</Button> : null}
+              <Button disabled={blocked} onClick={() => list.change(value => ({ ...value, rows: value.rows.filter(item => item.revision !== row.revision) }))} size="xs" type="button" variant="ghost" aria-label={`${text(copy.remove)}${row.snapshot.title}`}>{text(['移除项目', 'Remove item'])}</Button>
+            </div>
+            {issue(row, action) ? <p className="basis-full text-xs text-destructive">{actionMessage(issue(row, action), locale)}</p> : null}
           </div>)}
         </section>}
-        {list.draft?.results.length ? <section aria-label={text(copy.results)} className="flex flex-col gap-2" role="region">
-          <p role="status">{list.busy ? text(['办理中', 'Processing']) : list.draft.intent === null ? text(['本次办理已结束', 'This attempt has finished']) : text(['已停止，原结果待查明', 'Stopped; the original result is unknown'])} · {text(['成功', 'Succeeded'])} {list.draft.results.filter(item => item.status === 'success').length}/{list.draft.results.length}</p>
-          {list.draft.results.map(item => <p key={item.revision}>{item.title}{text(['：', ': '])}{actionMessage(item.message, locale)}</p>)}
+        {list.draft?.results.length ? <section aria-label={text(copy.results)} className="flex flex-col gap-1 border-t pt-2 text-xs" role="region">
+          <div className="flex items-center justify-between gap-2">
+            <p className="font-medium" role="status">{list.busy ? text(['办理中', 'Processing']) : list.draft.intent === null ? text(['本次办理已结束', 'This attempt has finished']) : text(['已停止，原结果待查明', 'Stopped; the original result is unknown'])} · {text(['成功', 'Succeeded'])} {list.draft.results.filter(item => item.status === 'success').length}/{list.draft.results.length}</p>
+            {list.busy || list.draft.intent !== null ? null : (
+              <Button aria-label={text(['关闭办理结果', 'Dismiss results'])} onClick={list.dismissResults} size="xs" type="button" variant="ghost">
+                <XIcon aria-hidden="true" className="size-3.5" />
+              </Button>
+            )}
+          </div>
+          {list.draft.results.map(item => <p className="text-muted-foreground" key={item.revision}>{item.title}{text(['：', ': '])}{actionMessage(item.message, locale)}</p>)}
         </section> : null}
-      </FieldSet>
+      </div>
     })}
     {visible.length === 0 ? <Empty><EmptyHeader><EmptyTitle>{text(['没有匹配的申请', 'No matching requests'])}</EmptyTitle><EmptyDescription>{text(['搜索为空不会删除申请记录。', 'Searching does not delete request records.'])}</EmptyDescription></EmptyHeader>
-      <Button onClick={() => { setQuery(''); setFilter('all'); setPage(0) }} size="sm" variant="outline">{text(['查看全部申请', 'Show all requests'])}</Button>
-    </Empty> : <ul className="flex flex-col gap-2">{visible.map(item => <li className="flex flex-col gap-2 rounded-lg border p-3" key={item.request.id}>
-      <Button aria-label={`${item.title} ${item.statusLabel}`} aria-pressed={selectedRequestId === item.request.id} onClick={() => onSelectRequest(item.request.id)} size="sm" variant="ghost" className="h-auto min-w-0 justify-start whitespace-normal text-left">{item.title}<Badge variant={item.request.status === 'reported' ? 'warning' : 'outline'}>{item.statusLabel}</Badge></Button>
-      {(['cancel', 'retry'] as const).map(action => <Field orientation="horizontal" key={action}>
-        <Checkbox aria-label={`${text(actionLabels[action].select)}${item.title}`} disabled={blocked || unavailableAction(item.request, action) !== undefined}
-          checked={lists[action].draft?.rows.some(row => row.snapshot.id === item.request.id && row.selected) ?? false} onCheckedChange={checked => select(action, [item], checked)} />
-        <FieldLabel>{text(actionLabels[action].label)}<span className="text-xs text-muted-foreground">{actionMessage(unavailableAction(item.request, action), locale)}</span></FieldLabel>
-      </Field>)}
-    </li>)}</ul>}
-    <div className="flex items-center gap-2"><Button disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)} size="sm" variant="outline">{text(['上一页申请', 'Previous requests page'])}</Button><span>{text(['第 ', 'Page '])}{currentPage + 1}/{Math.max(1, Math.ceil(filtered.length / 10))}{text([' 页 · 每页10项', ' · 10 per page'])}</span><Button disabled={(currentPage + 1) * 10 >= filtered.length} onClick={() => setPage(currentPage + 1)} size="sm" variant="outline">{text(['下一页申请', 'Next requests page'])}</Button></div>
+      <Button onClick={() => { setQuery(''); setFilter('all'); setPage(0) }} size="sm" type="button" variant="outline">{text(['查看全部申请', 'Show all requests'])}</Button>
+    </Empty> : <ul className="flex flex-col gap-1.5">{visible.map(item => {
+      const isSelected = selectedRequestId === item.request.id
+      const canCancel = !blocked && unavailableAction(item.request, 'cancel') === undefined
+      const canRetry = !blocked && unavailableAction(item.request, 'retry') === undefined
+      const batchUnavail = activeCheckboxAction === null ? undefined : unavailableAction(item.request, activeCheckboxAction)
+      return <li className={cn('flex flex-col gap-1.5 rounded-lg border p-2 transition-colors', isSelected ? 'border-primary/40 bg-accent/30' : 'border-border bg-card')} key={item.request.id}>
+        <div className="flex min-w-0 items-center gap-1.5">
+          {activeCheckboxAction === null ? null : (
+            <Checkbox
+              aria-label={`${text(actionLabels[activeCheckboxAction].select)}${item.title}`}
+              checked={lists[activeCheckboxAction].draft?.rows.some(row => row.snapshot.id === item.request.id && row.selected) ?? false}
+              className="shrink-0"
+              disabled={blocked || batchUnavail !== undefined}
+              onCheckedChange={checked => select(activeCheckboxAction, [item], checked)}
+            />
+          )}
+          <Button aria-label={`${item.title} ${item.statusLabel}`} aria-pressed={isSelected} onClick={() => onSelectRequest(item.request.id)} size="sm" variant="ghost" className="h-auto min-w-0 flex-1 justify-between gap-2 px-1.5 py-1 whitespace-normal text-left">
+            <span className="min-w-0 break-words font-medium">{item.title}</span>
+            <Badge className="shrink-0" variant={item.request.status === 'reported' ? 'warning' : item.request.status === 'generation-failed' ? 'destructive' : item.request.status === 'acknowledged' ? 'success' : 'outline'}>{item.statusLabel}</Badge>
+          </Button>
+          {activeCheckboxAction !== null || (!canCancel && !canRetry) ? null : (
+            <div className="flex shrink-0 items-center gap-1">
+              {canRetry ? (
+                <Button aria-label={`${text(['重试申请：', 'Retry request: '])}${item.title}`} onClick={() => openSingleAction('retry', item)} size="xs" type="button" variant="outline">
+                  <RotateCcwIcon aria-hidden="true" data-icon="inline-start" />
+                  {text(['重试', 'Retry'])}
+                </Button>
+              ) : null}
+              {canCancel ? (
+                <Button aria-label={`${text(['取消申请：', 'Cancel request: '])}${item.title}`} className="text-muted-foreground hover:text-destructive" onClick={() => openSingleAction('cancel', item)} size="xs" type="button" variant="ghost">
+                  {text(['取消', 'Cancel'])}
+                </Button>
+              ) : null}
+            </div>
+          )}
+        </div>
+        {activeCheckboxAction !== null && batchUnavail !== undefined ? (
+          <p className="pl-6 text-xs text-muted-foreground">{actionMessage(batchUnavail, locale)}</p>
+        ) : null}
+      </li>
+    })}</ul>}
+    {totalPages > 1 ? (
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        <Button disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)} size="xs" type="button" variant="outline">{text(['上一页申请', 'Previous requests page'])}</Button>
+        <span className="tabular-nums">{text(['第 ', 'Page '])}{currentPage + 1}/{totalPages}{text([' 页 · 每页10项', ' · 10 per page'])}</span>
+        <Button disabled={currentPage + 1 >= totalPages} onClick={() => setPage(currentPage + 1)} size="xs" type="button" variant="outline">{text(['下一页申请', 'Next requests page'])}</Button>
+      </div>
+    ) : null}
     <Dialog open={preview !== null} onOpenChange={open => { if (!open) setPreview(null) }}>
       <DialogContent><DialogHeader><DialogTitle>{text(actionLabels[preview?.action ?? 'cancel'].preview)}</DialogTitle><DialogDescription>{context.patientName}{text([' · 同患者同次就诊，逐项办理。', ' · Requests for this patient and encounter are processed individually. '])}{preview?.action === 'cancel' ? text(['取消不等于退款；退款须按原交易另行办理。未知资金须先查明，有效医保待遇须先撤销。', 'Cancellation does not issue a refund; refunds must be handled separately against the original transaction. Resolve unknown funds and cancel active insurance benefits first.']) : text(['仅重试未取得结果且仍支持重试的申请。', 'Only eligible requests without a result will be retried.'])}</DialogDescription></DialogHeader>
-        <div className="flex max-h-[55vh] flex-col gap-3 overflow-y-auto">{preview?.rows.map(row => <article key={row.revision}><strong>{row.snapshot.title}</strong><p>{text(requestStatusLabels[row.snapshot.status])} · {preview.action === 'cancel' ? text(['取消原因：不再需要', 'Reason: no longer needed']) : text(['重试取得结果', 'Retry to obtain a result'])}</p>{issue(row, preview.action) ? <p className="text-destructive">{actionMessage(issue(row, preview.action), locale)}</p> : null}</article>)}</div>
-        <Button disabled={blocked || preview === null || preview.rows.some(row => issue(row, preview.action) !== undefined)} onClick={() => { if (preview) { const plan = preview; setPreview(null); void lists[plan.action].run(plan.rows) } }}>{text(actionLabels[preview?.action ?? 'cancel'].confirm)}</Button>
+        <div className="flex max-h-[55vh] flex-col gap-3 overflow-y-auto">{preview?.rows.map(row => <article className="rounded-md border p-3 text-sm" key={row.revision}><strong>{row.snapshot.title}</strong><p className="mt-1 text-xs text-muted-foreground">{text(requestStatusLabels[row.snapshot.status])} · {preview.action === 'cancel' ? text(['取消原因：不再需要', 'Reason: no longer needed']) : text(['重试取得结果', 'Retry to obtain a result'])}</p>{issue(row, preview.action) ? <p className="mt-1 text-xs text-destructive">{actionMessage(issue(row, preview.action), locale)}</p> : null}</article>)}</div>
+        <DialogFooter>
+          <Button onClick={() => setPreview(null)} type="button" variant="outline">{text(['返回', 'Back'])}</Button>
+          <Button disabled={blocked || preview === null || preview.rows.some(row => issue(row, preview.action) !== undefined)} onClick={() => { if (preview) { const plan = preview; setPreview(null); void lists[plan.action].run(plan.rows, plan.standalone === true ? { standalone: true } : undefined) } }} type="button">{text(actionLabels[preview?.action ?? 'cancel'].confirm)}</Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
-    <Dialog open={discard !== null} onOpenChange={open => { if (!open) setDiscard(null) }}><DialogContent><DialogHeader><DialogTitle>{text(['确认丢弃待处理清单', 'Confirm discarding the pending list'])}</DialogTitle><DialogDescription>{text(['将移除本动作的待处理项目；不会取消已开具申请，也不会删除正式记录。', 'This removes pending items for this action. It does not cancel issued requests or delete clinical records.'])}</DialogDescription></DialogHeader><Button disabled={pending} onClick={() => { if (discard && lists[discard].discard()) setDiscard(null) }}>{text(['确认丢弃', 'Confirm discard'])}</Button></DialogContent></Dialog>
+    <Dialog open={discard !== null} onOpenChange={open => { if (!open) setDiscard(null) }}><DialogContent><DialogHeader><DialogTitle>{text(['确认丢弃待处理清单', 'Confirm discarding the pending list'])}</DialogTitle><DialogDescription>{text(['将移除本动作的待处理项目；不会取消已开具申请，也不会删除正式记录。', 'This removes pending items for this action. It does not cancel issued requests or delete clinical records.'])}</DialogDescription></DialogHeader><DialogFooter><Button onClick={() => setDiscard(null)} type="button" variant="outline">{text(['保留清单', 'Keep list'])}</Button><Button disabled={pending} onClick={() => { if (discard && lists[discard].discard()) setDiscard(null) }} type="button" variant="destructive">{text(['确认丢弃', 'Confirm discard'])}</Button></DialogFooter></DialogContent></Dialog>
   </section>
 }

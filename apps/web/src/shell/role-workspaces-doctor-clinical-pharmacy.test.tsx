@@ -301,10 +301,11 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.getByRole('region', { name: '填写诊断' })).toBeTruthy()
     expect(within(screen.getByRole('region', { name: '诊断列表' })).getByRole('cell', { name: '原发性高血压' })).toBeTruthy()
     await user.click(screen.getByRole('button', { name: '修改已确认诊断' }))
-    // 弹窗合同：条目卡片自带移除入口，不再需要先在表单中选中条目。
+    // 点击修改已确认诊断后就地进入修订卡片，不再同时渲染重复的已确认列表；移除次诊断后直接确认修订。
+    expect(screen.queryByRole('region', { name: '诊断列表' })).toBeNull()
     await user.click(screen.getByRole('button', { name: '移除原发性高血压' }))
     await waitFor(() => expect(savedDiagnosisEntries.at(-1)).toHaveLength(1), { timeout: 3_000 })
-    await waitFor(() => expect((screen.getByRole('button', { name: /^确认选中诊断/ }) as HTMLButtonElement).disabled).toBe(false))
+    await waitFor(() => expect((screen.getByRole('button', { name: /^确认修订诊断/ }) as HTMLButtonElement).disabled).toBe(false))
     await openRoleWorkspaceTab(user, '检验检查')
     expect(screen.queryByRole('complementary', { name: '病例上下文' })).toBeNull()
   })
@@ -2935,8 +2936,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
 
     expect(await screen.findByText('尚未选择检验项目')).toBeTruthy()
     await user.click(within(screen.getByRole('region', { name: '申请列表' })).getByRole('button', { name: /血常规 已开具/ }))
-    await user.click(screen.getAllByRole('checkbox', { name: '选择取消：血常规' }).find(item => item.getAttribute('aria-disabled') !== 'true')!)
-    await user.click(screen.getByRole('button', { name: '集中取消申请' }))
+    await user.click(screen.getByRole('button', { name: '取消申请：血常规' }))
     const laboratoryCancellationDialog = await screen.findByRole('dialog', { name: '集中取消申请核对' })
     expect(within(laboratoryCancellationDialog).getByText('血常规')).toBeTruthy()
     await user.click(within(laboratoryCancellationDialog).getByRole('button', { name: '确认取消申请' }))

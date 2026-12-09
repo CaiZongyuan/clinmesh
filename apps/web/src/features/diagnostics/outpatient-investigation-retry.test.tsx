@@ -63,9 +63,16 @@ function Harness() {
 beforeEach(() => { sessionStorage.clear(); vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }) })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
-it('检验集中重试只选可重试项目，与取消清单分别核对并逐项使用原重试Command', async () => {
+it('检验默认仅对可重试项展示行内重试，点开批量重试后按批核对并逐项使用原重试Command', async () => {
   const api = server(), user = userEvent.setup()
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><Harness /></QueryClientProvider>)
+  // 默认视图不裸露复选框和批量栏，只对可重试项提供轻量行内按钮
+  await screen.findByRole('button', { name: '重试申请：合成检验1' })
+  expect(screen.getByRole('button', { name: '重试申请：合成检验2' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '重试申请：合成检验3' })).toBeNull()
+  expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+  // 点击「批量重试」进入批量模式后核对
+  await user.click(screen.getByRole('button', { name: '批量重试' }))
   const unsupported = await screen.findByRole('checkbox', { name: '选择重试：合成检验3' })
   expect(unsupported.getAttribute('aria-disabled')).toBe('true')
   await user.click(screen.getByRole('button', { name: '全选本页可重试申请' }))

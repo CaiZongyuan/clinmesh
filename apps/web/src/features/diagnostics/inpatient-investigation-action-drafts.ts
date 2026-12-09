@@ -155,7 +155,7 @@ export function useInvestigationActionDrafts({ scope, session, write, refresh }:
     remove: (id: string) => changeRows(latest.current.record.rows.filter(row => row.snapshot.request.id !== id)),
     clear() {
       if (!isOwner() || running.current || writer.current.blocked || latest.current.record.items.some(item => item.status === 'unknown')) return false
-      try { if (hasUnknownDraftAttempt(key)) return false; sessionStorage.removeItem(key); discard.ensureCleared(); const next = readLatest.current(); latest.current = next; setStored(next); notify(key); return true }
+      try { if (hasUnknownDraftAttempt(key)) return false; sessionStorage.removeItem(key); discard.ensureCleared(); const next = readLatest.current(); latest.current = next; setStored(next); notify('*'); return true }
       catch { const next = { ...latest.current, failed: true }; latest.current = next; setStored(next); return false }
     },
     prepare(facts: InvestigationActionFacts) {
@@ -163,6 +163,12 @@ export function useInvestigationActionDrafts({ scope, session, write, refresh }:
       const rows = latest.current.record.rows.filter(row => row.selected)
       if (!rows.length || rows.some(row => !canReviewInvestigationAction(row.snapshot, facts, scope.action))) return false
       return persist({ ...latest.current.record, items: rows.map(row => ({ row, status: 'ready' })), reviewRequired: false })
+    },
+    prepareSingle(facts: InvestigationActionFacts, snapshot: InvestigationActionSnapshot) {
+      if (blocked() || facts.admissionId !== scope.admissionId || !canReviewInvestigationAction(snapshot, facts, scope.action)) return false
+      const row: Row = { revision: crypto.randomUUID(), selected: true, snapshot }
+      const rows = [...latest.current.record.rows.filter(item => item.snapshot.request.id !== snapshot.request.id), row]
+      return rows.length <= 20 && persist({ ...latest.current.record, rows, items: [{ row, status: 'ready' }], reviewRequired: false })
     },
     start: (guard: () => boolean) => run(false, guard), recover: (guard: () => boolean) => run(true, guard),
   }

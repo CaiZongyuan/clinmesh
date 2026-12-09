@@ -128,6 +128,11 @@ function savedState(confirmed = false): DiagnosisState {
   }
 }
 
+function confirmedOnlyState(): DiagnosisState {
+  const { draft: _draft, ...rest } = savedState(true)
+  return rest
+}
+
 function diagnosisForm(): ReturnType<typeof within> {
   return within(screen.getByRole('region', { name: '填写诊断' }))
 }
@@ -341,13 +346,22 @@ describe('diagnosis workspace', () => {
     expect(second.getByRole('textbox', { name: page.messages.diagnosisNote })).toHaveProperty('value', '第二项已核实')
     expect(second.getByRole('button', { name: '次诊断' }).getAttribute('aria-pressed')).toBe('true')
   })
-  it('keeps the pending draft list independent from the selected formal record', async () => {
-    const page = props({ state: savedState(true) })
+  it('switches confirmed diagnoses into an in-place revision card without duplicating the table', async () => {
+    const page = props({ state: confirmedOnlyState() })
     render(<DiagnosisPage {...page} />)
     const user = userEvent.setup()
     const list = within(screen.getByRole('region', { name: '诊断列表' }))
     expect(list.getByRole('cell', { name: '合成诊断2' })).toBeTruthy()
     expect(list.getByRole('cell', { name: '第二条保存备注' })).toBeTruthy()
+    expect(screen.queryByRole('region', { name: '待确认诊断' })).toBeNull()
+    await user.click(list.getByRole('button', { name: '修改已确认诊断' }))
+    // 进入修订后就地切换为单张修订卡片，不再同时渲染重复的只读诊断表格
+    expect(screen.queryByRole('region', { name: '诊断列表' })).toBeNull()
+    const revisionCard = within(screen.getByRole('region', { name: '待确认诊断' }))
+    expect(revisionCard.getByText('修订已确认诊断')).toBeTruthy()
+    expect(revisionCard.queryByRole('button', { name: '调整' })).toBeNull()
+    expect(revisionCard.queryByText('已填写')).toBeNull()
+    expect(revisionCard.queryAllByRole('checkbox')).toHaveLength(0)
     const dialog = await openComposer(user, /编辑诊断 合成诊断1/)
     expect(dialog.getByRole('textbox', { name: page.messages.diagnosisNote })).toHaveProperty('value', '第一条保存备注')
   })
@@ -363,14 +377,9 @@ describe('diagnosis workspace', () => {
     const content = (show: boolean) => <DoctorPreparationProvider caseId={page.caseId} scope="synthetic-scope"
       detail={undefined} enabled inputRevision="1">{show ? <DiagnosisPage {...page} recommendationScope="synthetic-scope" /> : null}</DoctorPreparationProvider>
     const mounted = render(content(true)), user = userEvent.setup()
-    for (const index of [0, 1, 0]) {
-      const panel = within(screen.getByRole('region', { name: '待确认诊断' }))
-      // 助手建议读完前后按钮名分别为“调整”和“核对”，两种时序下行为相同。
-      await user.click(panel.getAllByRole('button', { name: /^(调整|核对)$/ })[index]!)
-      const form = within(screen.getByRole('dialog', { name: '调整项目' }))
-      await user.click(form.getByRole('button', { name: '主诊断' }))
-      await user.click(form.getByRole('button', { name: '保留本次调整' }))
-    }
+    // 通过一键「设为主诊断」在主次诊断间来回切换并保留最终状态
+    await user.click(screen.getByRole('button', { name: '设为主诊断 合成诊断2' }))
+    await user.click(screen.getByRole('button', { name: '设为主诊断 合成诊断1' }))
     mounted.rerender(content(false))
     mounted.rerender(content(true))
     await user.click(screen.getByRole('button', { name: /^确认选中诊断/ }))
@@ -401,25 +410,22 @@ describe('diagnosis workspace', () => {
     expect(panel.queryByRole('checkbox')).toBeNull()
     expect(diagnosisForm().queryByRole('textbox', { name: page.messages.diagnosisNote })).toBeNull()
   })
-  it('uses the same diagnosis roles and notes in list adjustments and the composer dialog', async () => {
+  it('promotes a secondary diagnosis to primary in one click and keeps role and notes synchronized with the composer dialog', async () => {
     const page = props({ state: savedState() })
     render(<DiagnosisPage {...page} />)
     const user = userEvent.setup()
     const panel = within(screen.getByRole('region', { name: '待确认诊断' }))
-    await user.click(panel.getAllByRole('button', { name: '调整' })[1]!)
-    const adjustment = within(screen.getByRole('dialog', { name: '调整项目' }))
-    await user.click(adjustment.getByRole('button', { name: '主诊断' }))
-    await user.clear(adjustment.getByRole('textbox', { name: '备注' }))
-    await user.type(adjustment.getByRole('textbox', { name: '备注' }), '在清单里核实的备注')
-    await user.click(adjustment.getByRole('button', { name: '保留本次调整' }))
+    // 不再出现重复的「调整」按钮
+    expect(panel.queryByRole('button', { name: '调整' })).toBeNull()
+    await user.click(panel.getByRole('button', { name: '设为主诊断 合成诊断2' }))
     const dialog = await openComposer(user, /编辑诊断 合成诊断2/)
-    expect(dialog.getByRole('textbox', { name: page.messages.diagnosisNote })).toHaveProperty('value', '在清单里核实的备注')
     expect(dialog.getByRole('button', { name: '主诊断' }).getAttribute('aria-pressed')).toBe('true')
-    await user.type(dialog.getByRole('textbox', { name: page.messages.diagnosisNote }), ' · 弹窗补充')
+    await user.clear(dialog.getByRole('textbox', { name: page.messages.diagnosisNote }))
+    await user.type(dialog.getByRole('textbox', { name: page.messages.diagnosisNote }), '在弹窗核实的备注')
     await user.click(dialog.getByRole('button', { name: '保存修改' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    await user.click(panel.getAllByRole('button', { name: '调整' })[1]!)
-    expect(screen.getByRole('textbox', { name: '备注' })).toHaveProperty('value', '在清单里核实的备注 · 弹窗补充')
+    expect(panel.getByText(/在弹窗核实的备注/)).toBeTruthy()
+    expect(panel.getByRole('button', { name: '设为主诊断 合成诊断1' })).toBeTruthy()
     expect(page.actions.confirm.onSubmit).not.toHaveBeenCalled()
   })
   it('commits one diagnosis per dialog confirm without a second confirmation entry', async () => {
@@ -502,37 +508,36 @@ describe('diagnosis workspace', () => {
     expect(screen.getAllByRole('button', { name: /编辑诊断 / })).toHaveLength(2)
   })
   it('keeps saved drafts in the unified list and edits confirmed records only after an explicit request', async () => {
-    const page = props({ state: savedState() })
-    const { rerender } = render(<DiagnosisPage {...page} />)
+    const page = props({ state: confirmedOnlyState() })
+    render(<DiagnosisPage {...page} />)
     const user = userEvent.setup()
-    const dialog = await openComposer(user, /编辑诊断 合成诊断1/)
-    expect(dialog.getByRole('textbox', { name: page.messages.diagnosisNote })).toHaveProperty('value', '第一条保存备注')
-    await user.click(dialog.getByRole('button', { name: '完成选择' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    rerender(<DiagnosisPage {...page} state={savedState(true)} />)
     const list = within(screen.getByRole('region', { name: '诊断列表' }))
     expect(list.getByRole('cell', { name: '合成诊断2' })).toBeTruthy()
     expect(list.getByRole('cell', { name: '第二条保存备注' })).toBeTruthy()
-    const reopened = await openComposer(user, /编辑诊断 合成诊断1/)
-    expect(reopened.getByRole('textbox', { name: page.messages.diagnosisNote })).toHaveProperty('value', '第一条保存备注')
-    await user.click(reopened.getByRole('button', { name: '完成选择' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    await user.click(screen.getByRole('button', { name: '修改已确认诊断' }))
+    await user.click(list.getByRole('button', { name: '修改已确认诊断' }))
+    expect(screen.queryByRole('region', { name: '诊断列表' })).toBeNull()
     const editDialog = await openComposer(user, /编辑诊断 合成诊断2/)
     expect(editDialog.getByRole('textbox', { name: page.messages.diagnosisNote })).toHaveProperty('value', '第二条保存备注')
+    await user.click(editDialog.getByRole('button', { name: '完成选择' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    // 点击放弃修改并确认后回到已确认诊断列表
+    await user.click(screen.getByRole('button', { name: '放弃修改' }))
+    await user.click(screen.getByRole('button', { name: '确认丢弃' }))
+    expect(screen.getByRole('region', { name: '诊断列表' })).toBeTruthy()
   })
   it('does not turn formal diagnosis records into pending manual items when no draft exists', async () => {
-    const { draft: _draft, ...state } = savedState(true)
+    const state = confirmedOnlyState()
     render(<DiagnosisPage {...props({ state })} />)
-    expect(within(screen.getByRole('region', { name: '待确认诊断' })).queryAllByRole('checkbox')).toHaveLength(0)
+    expect(screen.queryByRole('region', { name: '待确认诊断' })).toBeNull()
     expect(within(screen.getByRole('region', { name: '诊断列表' })).getAllByRole('cell', { name: /^合成诊断/ })).toHaveLength(2)
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: '修改已确认诊断' }))
+    expect(screen.queryByRole('region', { name: '诊断列表' })).toBeNull()
     const dialog = await openComposer(user, /编辑诊断 合成诊断1/)
     expect(dialog.getByRole('textbox', { name: '诊断备注' })).toHaveProperty('value', '第一条保存备注')
     await user.click(dialog.getByRole('button', { name: '完成选择' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(within(screen.getByRole('region', { name: '待确认诊断' })).getAllByRole('checkbox')).toHaveLength(2)
+    expect(within(screen.getByRole('region', { name: '待确认诊断' })).getAllByRole('button', { name: /编辑诊断 / })).toHaveLength(2)
   })
   it('keeps an existing unconfirmed draft when opening edits from formal diagnosis records', async () => {
     const page = props({ state: { ...savedState(true), draft: { entries: [
@@ -540,7 +545,8 @@ describe('diagnosis workspace', () => {
     ] } } })
     render(<DiagnosisPage {...page} />)
     const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: '修改已确认诊断' }))
+    // 已有未确认草稿时直接恢复到就地修订卡片，保留草稿不被已确认记录覆盖
+    expect(screen.queryByRole('region', { name: '诊断列表' })).toBeNull()
     const dialog = await openComposer(user, /编辑诊断 合成诊断2/)
     expect(dialog.getByRole('textbox', { name: page.messages.diagnosisNote })).toHaveProperty('value', '当前未确认的医生备注')
     await user.click(dialog.getByRole('button', { name: '完成选择' }))
@@ -549,7 +555,7 @@ describe('diagnosis workspace', () => {
     expect(page.actions.save.onSubmit).not.toHaveBeenCalled()
   })
   it('filters and returns to the list without deleting diagnoses or losing their notes', async () => {
-    const page = props({ state: savedState(true) })
+    const page = props({ state: confirmedOnlyState() })
     render(<DiagnosisPage {...page} />)
     const user = userEvent.setup()
     const list = within(screen.getByRole('region', { name: '诊断列表' }))
@@ -566,7 +572,7 @@ describe('diagnosis workspace', () => {
     expect(list.getByRole('cell', { name: '第二条保存备注' })).toBeTruthy()
     expect(page.actions.save.onSubmit).not.toHaveBeenCalled()
   })
-  it('adds a diagnosis through the composer while retaining formal records and its pending changes', async () => {
+  it('adds a diagnosis through the composer while revising confirmed records', async () => {
     const page = props({ state: savedState(true) })
     render(<DiagnosisPage {...page} referenceSearch={{ ...page.referenceSearch, data: {
       ...page.referenceSearch.data!, items: [...page.referenceSearch.data!.items, {
@@ -580,9 +586,9 @@ describe('diagnosis workspace', () => {
     await user.click(dialog.getByRole('button', { name: '加入诊断' }))
     await user.click(dialog.getByRole('button', { name: '完成选择' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    // modal 弹窗打开时背景被 aria-hidden，记录视图断言在关闭后进行。
-    expect(within(screen.getByRole('region', { name: '待确认诊断' })).getAllByRole('checkbox')).toHaveLength(3)
-    expect(within(screen.getByRole('region', { name: '诊断列表' })).getAllByRole('cell', { name: /^合成诊断/ })).toHaveLength(2)
+    // 就地修订态仅展示统一修订卡片中的 3 条诊断，不叠加重复的旧确认表
+    expect(within(screen.getByRole('region', { name: '待确认诊断' })).getAllByRole('button', { name: /编辑诊断 / })).toHaveLength(3)
+    expect(screen.queryByRole('region', { name: '诊断列表' })).toBeNull()
     const reopened = await openComposer(user, /编辑诊断 合成诊断3/)
     expect(reopened.getByRole('textbox', { name: page.messages.diagnosisNote })).toHaveProperty('value', '新添加的备注')
   })
@@ -677,7 +683,7 @@ describe('diagnosis workspace', () => {
     expect(screen.getByText('最多 8 条 · 当前 0 条')).toBeTruthy()
   })
   it('presents confirmation status and the edit entry inside the diagnosis list header', () => {
-    const page = props({ state: savedState(true) })
+    const page = props({ state: confirmedOnlyState() })
     render(<DiagnosisPage {...page} />)
     const list = screen.getByRole('region', { name: '诊断列表' })
     expect(within(list).getByText(new RegExp(page.messages.diagnosisConfirmed))).toBeTruthy()
@@ -694,7 +700,7 @@ describe('diagnosis workspace', () => {
     expect(screen.getByText(page.messages.autosaveSaved)).toBeTruthy()
   })
   it('tightens confirmed diagnosis rows to the shared record density', () => {
-    render(<DiagnosisPage {...props({ state: savedState(true) })} />)
+    render(<DiagnosisPage {...props({ state: confirmedOnlyState() })} />)
     const cell = within(screen.getByRole('region', { name: '诊断列表' })).getByRole('cell', { name: '合成诊断1' })
     expect(cell.className).toContain('p-2')
     expect(cell.className).not.toContain('py-3')
@@ -705,8 +711,8 @@ describe('diagnosis workspace', () => {
       { catalogItemId: 'diagnosis-2', role: 'primary', note: '' },
     ] } } })
     render(<DiagnosisPage {...page} />)
-    const form = within(screen.getByRole('region', { name: '填写诊断' }))
-    expect(form.getByText(page.messages.diagnosisPrimaryRequiredDescription)).toBeTruthy()
+    const pendingCard = within(screen.getByRole('region', { name: '待确认诊断' }))
+    expect(pendingCard.getByText(page.messages.diagnosisPrimaryRequiredDescription)).toBeTruthy()
   })
 })
 
@@ -731,14 +737,9 @@ describe('诊断页签弹窗双语与右列布局', () => {
     expect(screen.getByRole('button', { name: /Edit diagnosis 合成诊断1/ })).toBeTruthy()
   })
 
-  it('keeps a single recommendation panel in the pending column by default', () => {
+  it('renders a single crisp diagnosis card by default without duplicate panels', () => {
     render(<DiagnosisPage {...props()} />)
-    const pending = document.querySelector('[data-order-pending]')
-    expect(pending).not.toBeNull()
-    // A11：右辅助列默认只保留一个推荐/待处理面板，不堆叠其它区块。
-    const panels = within(pending as HTMLElement).getAllByRole('region')
-    expect(panels).toHaveLength(1)
-    expect(panels[0]?.getAttribute('aria-label')).toBe('待确认诊断')
     expect(screen.getAllByRole('region', { name: '待确认诊断' })).toHaveLength(1)
+    expect(screen.queryByRole('region', { name: '诊断列表' })).toBeNull()
   })
 })

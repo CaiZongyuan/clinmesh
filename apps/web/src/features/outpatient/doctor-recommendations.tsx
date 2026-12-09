@@ -127,7 +127,7 @@ function caseContainsConfirmation(detail: DoctorCaseDetail, result: Awaited<Retu
   return (version ?? 0) >= result.draftVersion && result.recordIds.every(id => ids.includes(id))
 }
 
-export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevision, scope, locale = 'zh-CN', unavailableReason, manualUnavailableReason, manualItems: suppliedManualItems = [], manualControls, itemActions, itemDetails, investigationServiceFor, pathologySourcesFor, allowedRoutesFor, issuedCatalogItemIds, pack, onManualChange, onManualEdit, onManualRemove, onConfirmed, encounter, resolveExistingDraft = false, expectedDraftVersion, disabled = false, orderGate }: {
+export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevision, scope, locale = 'zh-CN', unavailableReason, manualUnavailableReason, manualItems: suppliedManualItems = [], manualControls, itemActions, itemDetails, investigationServiceFor, pathologySourcesFor, allowedRoutesFor, issuedCatalogItemIds, pack, onManualChange, onManualEdit, onManualRemove, onConfirmed, encounter, resolveExistingDraft = false, expectedDraftVersion, disabled = false, orderGate, cardTitle, cardSubtitle, surface = 'info', confirmLabel, confirmVariant = 'outline', footerLeading, headerExtra, hideWhenCompactSettled = false, hideCheckboxesWhenManualOnly = false, disableInlineDetails = false, hideManualBadge = false, hideDuplicateAdjustButton = false, emptyMessage }: {
   caseId: string; kind: DoctorRecommendationKind; enabled: boolean; inputRevision?: string | undefined; scope?: string | undefined; locale?: WorkspaceLocale | undefined
   disabled?: boolean | undefined
   orderGate?: OutpatientOrderPrerequisiteGate | undefined
@@ -150,6 +150,19 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
   onConfirmed?: ((values: PreparationDraft[], result: Awaited<ReturnType<typeof confirmDoctorPreparation>>) => boolean | void) | undefined
   expectedDraftVersion?: number | undefined
   unavailableReason?: ((suggestion: DoctorRecommendationSuggestion, state: DoctorRecommendationState | undefined) => string | undefined) | undefined
+  cardTitle?: string | undefined
+  cardSubtitle?: string | undefined
+  surface?: 'info' | 'card' | undefined
+  confirmLabel?: string | undefined
+  confirmVariant?: 'default' | 'outline' | undefined
+  footerLeading?: ReactNode
+  headerExtra?: ReactNode
+  hideWhenCompactSettled?: boolean | undefined
+  hideCheckboxesWhenManualOnly?: boolean | undefined
+  disableInlineDetails?: boolean | undefined
+  hideManualBadge?: boolean | undefined
+  hideDuplicateAdjustButton?: boolean | undefined
+  emptyMessage?: string | undefined
 }) {
   const preparation = useDoctorPreparation(), client = useQueryClient(), zh = locale === 'zh-CN'
   const dismissDraftItem = useDoctorDraftItemEdit()
@@ -485,7 +498,7 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
       ? getPrescriptionIssueErrorMessage(submissionError, workspaceMessages)
       : getWorkspaceErrorMessage(submissionError, workspaceMessages)
   const failed = !completedIntent && (job.error !== null || state?.status === 'failed' || submissionError !== null)
-  const inlineEditing = orderDetails?.hasRecords === true
+  const inlineEditing = !disableInlineDetails && orderDetails?.hasRecords === true
   const pendingDetailVisible = inlineEditing && orderDetails.pendingVisible && activeEditing !== undefined
   const editingRow = rows.find(row => row.key === activeEditing?.key)
   const editingAvailable = editingRow !== undefined
@@ -603,7 +616,24 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
       ...(clinicalOverride === undefined ? {} : { clinicalOverride }),
     })
   }
-  const confirmationControls = (<CardFooter className="flex flex-wrap items-center justify-between gap-3">{inlineEditing && editDirty ? <p className="text-xs text-muted-foreground">{zh ? '有未保存调整，请保留后再开具。' : 'Keep the pending edits before confirming.'}</p> : null}<OutpatientOrderGateGuidance gate={orderGateBlocked ? orderGate : undefined} locale={locale} /><p className="text-xs text-muted-foreground">{zh ? `已选 ${available.length} 项` : `${available.length} selected`}</p><Button data-agent-confirm={kind === 'diagnosis' ? (zh ? '确认选中诊断' : 'Confirm selected diagnoses') : kind === 'prescription' ? (zh ? '正式开具处方' : 'Issue prescription') : (zh ? '开具选中项目' : 'Issue selected orders')} data-unavailable={confirmDisabled ? '' : undefined} disabled={confirmDisabled} onClick={() => submitSelection()} type="button" variant="outline">{kind === 'diagnosis' ? zh ? '确认选中诊断' : 'Confirm selected diagnoses' : kind === 'prescription' ? zh ? '开具处方' : 'Issue prescription' : zh ? '开具选中项目' : 'Issue selected orders'}（{available.length}）</Button></CardFooter>)
+  const pureManualStreamlined = hideCheckboxesWhenManualOnly
+    && rows.length > 0
+    && rows.every(row => row.value.source === 'manual' && row.pack === undefined && complete(row.value) && !preferences.unselected.includes(row.key) && preferences.removed[row.key] === undefined)
+  const resolvedConfirmLabel = confirmLabel
+    ?? (kind === 'diagnosis'
+      ? (zh ? '确认选中诊断' : 'Confirm selected diagnoses')
+      : kind === 'prescription'
+        ? (zh ? '开具处方' : 'Issue prescription')
+        : (zh ? '开具选中项目' : 'Issue selected orders'))
+  const confirmationControls = (<CardFooter className="flex flex-wrap items-center justify-between gap-3">
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      {inlineEditing && editDirty ? <p className="text-xs text-muted-foreground">{zh ? '有未保存调整，请保留后再开具。' : 'Keep the pending edits before confirming.'}</p> : null}
+      <OutpatientOrderGateGuidance gate={orderGateBlocked ? orderGate : undefined} locale={locale} />
+      {footerLeading}
+      {pureManualStreamlined ? null : <p className="text-xs text-muted-foreground">{zh ? `已选 ${available.length} 项` : `${available.length} selected`}</p>}
+    </div>
+    <Button data-agent-confirm={kind === 'diagnosis' ? resolvedConfirmLabel : kind === 'prescription' ? (zh ? '正式开具处方' : 'Issue prescription') : (zh ? '开具选中项目' : 'Issue selected orders')} data-unavailable={confirmDisabled ? '' : undefined} disabled={confirmDisabled} onClick={() => submitSelection()} type="button" variant={confirmVariant}>{resolvedConfirmLabel}（{available.length}）</Button>
+  </CardFooter>)
   if (!enabled) return null
   const isDegraded = failed
   const statusLine = completedIntent ? zh ? `已完成${kind === 'diagnosis' ? '确认' : '开具'}，${recordsUpdated ? '记录已更新。' : '记录暂未刷新，请刷新查看。'}` : recordsUpdated ? 'Confirmed; records are up to date.' : 'Confirmed; refresh the records to see the result.'
@@ -623,13 +653,26 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
     </div> : null
   }
   const compactSettled = itemResults === undefined && originalIntent.value === null && rows.length === 0 && displayRows.length === 0 && settledRows.length === 0 && (issuedCatalogItemIds?.size ?? 0) > 0 && !isDegraded && !pending && submissionError === null
+  if (compactSettled && hideWhenCompactSettled) return null
+  const cardSurfaceClassName = isDegraded
+    ? 'min-w-0 border-dashed border-warning/60 bg-warning/10'
+    : surface === 'card'
+      ? 'min-w-0 border bg-card shadow-xs'
+      : 'min-w-0 border-info/40 bg-info/10'
   return <>
-    <Card aria-label={doctorRecommendationKindTitles[kind][zh ? 0 : 1]} role="region" size="sm" className={isDegraded ? 'min-w-0 border-dashed border-warning/60 bg-warning/10' : 'min-w-0 border-info/40 bg-info/10'} data-agent-phase="ready">
-      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2"><CardTitle>{doctorRecommendationKindTitles[kind][zh ? 0 : 1]}</CardTitle><CardAction className="m-0"><div className="flex flex-wrap items-center gap-1">
-        {manualControls}
-        {refreshRecords ? <Button aria-label={zh ? '刷新记录' : 'Refresh records'} className="h-7 gap-1 px-2 text-xs" onClick={() => { void synchronize(submission.data, submission.variables) }} size="sm" title={zh ? '刷新记录' : 'Refresh records'} type="button" variant="outline"><RefreshCwIcon data-icon="inline-start" /><span>{zh ? '刷新记录' : 'Refresh records'}</span></Button> : null}
-      </div></CardAction></CardHeader>
+    <Card aria-label={doctorRecommendationKindTitles[kind][zh ? 0 : 1]} role="region" size="sm" className={cardSurfaceClassName} data-agent-phase="ready">
+      <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <CardTitle>{cardTitle ?? doctorRecommendationKindTitles[kind][zh ? 0 : 1]}</CardTitle>
+          {cardSubtitle === undefined ? null : <p className="text-xs text-muted-foreground">{cardSubtitle}</p>}
+        </div>
+        <CardAction className="m-0"><div className="flex flex-wrap items-center gap-1.5">
+          {manualControls}
+          {refreshRecords ? <Button aria-label={zh ? '刷新记录' : 'Refresh records'} className="h-7 gap-1 px-2 text-xs" onClick={() => { void synchronize(submission.data, submission.variables) }} size="sm" title={zh ? '刷新记录' : 'Refresh records'} type="button" variant="outline"><RefreshCwIcon data-icon="inline-start" /><span>{zh ? '刷新记录' : 'Refresh records'}</span></Button> : null}
+        </div></CardAction>
+      </CardHeader>
       {compactSettled ? null : <CardContent className="flex min-w-0 flex-col gap-3">
+        {headerExtra}
         {originalIntent.failed || storedPreferences.failed ? <p role="alert">{zh ? '待开记录无法读取或保存，已停止新开立。请恢复浏览器存储后重试。' : 'Pending records could not be read or saved. Restore browser storage before issuing orders.'}</p> : null}
         {originalIntent.value === null ? null : <Alert><AlertTitle>{kind === 'diagnosis' ? zh ? '原确认结果待恢复' : 'Recover the original confirmation' : zh ? '原开立结果待恢复' : 'Recover the original order'}</AlertTitle><AlertDescription>
           <p>{kind === 'diagnosis' ? zh ? '整组诊断已经发出，请先核对原确认结果。恢复不会新增确认修订。' : 'The diagnosis group was submitted. Recover its original result before confirming again.' : zh ? '这些项目已经发出，请先核对原操作结果。恢复不会创建新的开立操作。' : 'These orders were submitted. Recover their original result before issuing more orders.'}</p>
@@ -653,10 +696,10 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
         </section>}
         {rows.length === 0 ? (
           completedIntent || statusLine !== undefined || displayRows.length > 0 ? null : (
-            <p className="text-xs text-muted-foreground">{zh ? '暂无可直接确认或开具的项目。' : 'No items are ready to confirm or issue.'}</p>
+            <p className="text-xs text-muted-foreground">{emptyMessage ?? (zh ? '暂无可直接确认或开具的项目。' : 'No items are ready to confirm or issue.')}</p>
           )
-        ) : <div className="flex flex-col gap-1.5">
-          <div className="flex flex-wrap gap-2">
+        ) : <div className="flex flex-col gap-2">
+          {pureManualStreamlined ? null : <div className="flex flex-wrap gap-2">
             <Button disabled={submitting} onClick={() => update(previous => {
               const eligible = new Set(rows.filter(row => complete(row.value) && !needsReview(row.key)
                 && (row.value.source === 'manual' || automaticReady)
@@ -670,39 +713,66 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
               ...previous,
               unselected: [...new Set([...previous.unselected, ...rows.map(row => row.key)])]
             }))} size="sm" type="button" variant="ghost">{zh ? '清空选择' : 'Clear selection'}</Button>
-          </div>
+          </div>}
           {rows.map(row => {
             const unavail = rowUnavailable(row)
             const packDismissTarget = row.pack?.dismiss !== undefined
-            const rowBadge = row.pack !== undefined ? undefined : needsReview(row.key) ? (zh ? '请核对新资料' : 'Review new information') : !complete(row.value) ? (zh ? '待补充' : 'Incomplete') : row.value.source === 'manual' ? (zh ? '已填写' : 'Entered') : !automaticReady ? (zh ? '待更新' : 'Updating') : undefined
-            const rowPadding = row.value.source === 'manual' && row.pack === undefined ? 'px-2.5 py-2 pr-14' : 'px-2.5 py-2'
+            const rowBadge = row.pack !== undefined ? undefined : needsReview(row.key) ? (zh ? '请核对新资料' : 'Review new information') : !complete(row.value) ? (zh ? '待补充' : 'Incomplete') : row.value.source === 'manual' ? (hideManualBadge ? undefined : zh ? '已填写' : 'Entered') : !automaticReady ? (zh ? '待更新' : 'Updating') : undefined
+            const rowPadding = row.value.source === 'manual' && row.pack === undefined
+              ? 'px-3 py-2.5 in-data-[agent-draft-source=assistant]:pr-14'
+              : 'px-3 py-2.5'
             const removeLabel = (row.pack === undefined ? undefined : packDismissLabel(row.pack)) ?? (zh ? '移除' : 'Remove')
             const verifyCodes = row.pack?.itemCodes ?? (row.item?.kind === 'diagnosis' && row.item.referenceConcept !== undefined ? [row.item.referenceConcept.code] : [])
-            return <DoctorDraftItem key={row.key} id={draftItemId(row.value)} enabled={row.value.source === 'manual' && row.pack === undefined}><div role="group" aria-label={row.label} className={unavail !== undefined ? `flex min-w-0 flex-wrap items-center gap-2 rounded-md border bg-card ${rowPadding} opacity-60` : `flex min-w-0 flex-wrap items-center gap-2 rounded-md border bg-card ${rowPadding}`}>
-              <Checkbox aria-label={`${zh ? '选择' : 'Select '}${row.label}`} checked={!preferences.unselected.includes(row.key) && preferences.removed[row.key] === undefined && complete(row.value)} disabled={!complete(row.value)} onCheckedChange={checked => update(previous => {
-                const { [row.key]: _removed, ...removed } = previous.removed
-                return { ...previous, removed: checked ? removed : previous.removed, unselected: checked ? previous.unselected.filter(key => key !== row.key) : [...previous.unselected.filter(key => key !== row.key), row.key] }
-              })} />
-              <div className="min-w-0 basis-[calc(100%-1.75rem)] flex-1">{inlineEditing && row.pack === undefined ? <Button aria-label={`${zh ? '查看待开具' : 'View pending'} ${row.label}`} className="h-auto max-w-full justify-start whitespace-normal p-0 text-left font-medium" data-agent-diagnosis-entry={row.value.source === 'manual' && kind === 'diagnosis' ? '' : undefined} data-agent-medication-name={row.value.source === 'manual' && kind === 'prescription' ? '' : undefined} onClick={() => openEditor(row)} type="button" variant="ghost">{row.label}</Button> : <p className="break-words font-medium" data-agent-diagnosis-entry={row.value.source === 'manual' && kind === 'diagnosis' ? '' : undefined} data-agent-medication-name={row.value.source === 'manual' && kind === 'prescription' ? '' : undefined}>{row.label}</p>}<p className="break-words text-xs text-muted-foreground">{row.pack === undefined ? summary(row.value, zh) : row.pack.subtitle}</p>{itemDetails?.(row.value)}{unavail === undefined ? null : <p className="break-words text-xs text-muted-foreground">{unavail}</p>}{pack === undefined ? null : <PackExternalVerify codes={verifyCodes} locale={locale} pack={pack} />}{preferences.removed[row.key] !== undefined ? <p className="text-xs text-muted-foreground">{zh ? '已移除项目的依据或方案有变化，请核对。' : 'The evidence or plan for this removed item changed. Review it.'}</p> : conflicts.has(row.key) && needsReview(row.key) ? <p className="text-xs text-muted-foreground">{zh ? '新建议与医生填写内容不同，请核对。' : 'The new suggestion differs from your entry. Review this item.'}</p> : null}</div>
-              {row.pack === undefined ? null : <PackSourceTag purposeZh={row.pack.tipOnly ? zh ? '只提示' : 'Prompt only' : row.pack.purposeZh} titleZh={pack?.packTitle(row.pack.packId) ?? (zh ? '专病包' : 'Disease pack')} />}
-              {rowBadge === undefined ? null : <Badge variant="secondary">{rowBadge}</Badge>}
-              {itemActions?.(row.value)}
-              {row.value.source === 'manual' && manualKeys.has(row.key) && onManualEdit !== undefined ? <Button aria-label={`${zh ? (kind === 'diagnosis' ? '编辑诊断' : '编辑药品') : (kind === 'diagnosis' ? 'Edit diagnosis' : 'Edit medication')} ${row.label}`} disabled={disabled || submission.isPending} onClick={() => onManualEdit(row.value)} size="sm" type="button" variant="ghost">{zh ? (kind === 'diagnosis' ? '编辑诊断' : '编辑药品') : (kind === 'diagnosis' ? 'Edit diagnosis' : 'Edit medication')}</Button> : null}
-              {row.pack === undefined ? <Button onClick={() => openEditor(row)} size="sm" type="button" variant="ghost">{needsReview(row.key) ? zh ? '核对' : 'Review' : zh ? '调整' : 'Edit'}</Button> : null}
-              {row.pack !== undefined && !packDismissTarget ? null : <Button aria-label={`${(row.pack === undefined ? undefined : packDismissLabel(row.pack)) ?? (zh ? '移除' : 'Remove ')}${row.label}`} disabled={submission.isPending || packDismiss.isPending} onClick={() => {
-                if (packDismissTarget) { packDismiss.reset(); setDismissingKey(row.key); return }
-                if (row.value.source === 'manual' && manualKeys.has(row.key) && onManualRemove !== undefined) {
-                  onManualRemove(row.value)
-                  const automatic = visible?.items.find(item => identity(item) === row.key)
-                  update(previous => ({
-                    ...previous,
-                    removed: automatic === undefined ? previous.removed : { ...previous.removed, [row.key]: removalSignature({ key: row.key, label: automatic.label, value: preparedSelection(automatic), item: automatic, signature: evidenceSignature(visible!, automatic) }) },
-                    edits: Object.fromEntries(Object.entries(previous.edits).filter(([key]) => key !== row.key)),
-                  }))
-                  return
-                }
-                update(previous => ({ ...previous, removed: { ...previous.removed, [row.key]: removalSignature(baseRows.find(base => base.key === row.key) ?? row) }, edits: Object.fromEntries(Object.entries(previous.edits).filter(([key]) => key !== row.key)) }))
-              }} size="sm" type="button" variant="ghost">{removeLabel}</Button>}
+            const canManualEdit = row.value.source === 'manual' && manualKeys.has(row.key) && onManualEdit !== undefined
+            const showAdjustButton = row.pack === undefined && !(hideDuplicateAdjustButton && canManualEdit && !needsReview(row.key))
+            const isCleanDiagnosisCardRow = surface === 'card' && row.value.kind === 'diagnosis' && row.pack === undefined
+            return <DoctorDraftItem key={row.key} id={draftItemId(row.value)} enabled={row.value.source === 'manual' && row.pack === undefined}><div role="group" aria-label={row.label} className={unavail !== undefined ? `flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border bg-card ${rowPadding} opacity-60` : `flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border bg-card ${rowPadding}`}>
+              <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                {pureManualStreamlined ? null : <Checkbox aria-label={`${zh ? '选择' : 'Select '}${row.label}`} className="mt-0.5 shrink-0" checked={!preferences.unselected.includes(row.key) && preferences.removed[row.key] === undefined && complete(row.value)} disabled={!complete(row.value)} onCheckedChange={checked => update(previous => {
+                  const { [row.key]: _removed, ...removed } = previous.removed
+                  return { ...previous, removed: checked ? removed : previous.removed, unselected: checked ? previous.unselected.filter(key => key !== row.key) : [...previous.unselected.filter(key => key !== row.key), row.key] }
+                })} />}
+                <div className="min-w-0 flex-1">
+                  {isCleanDiagnosisCardRow && row.value.kind === 'diagnosis' ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant={row.value.role === 'primary' ? 'default' : 'secondary'}>
+                        {row.value.role === null ? (zh ? '主次待确认' : 'Role pending') : row.value.role === 'primary' ? (zh ? '主诊断' : 'Primary') : (zh ? '次诊断' : 'Secondary')}
+                      </Badge>
+                      <p className="break-words text-sm font-medium" data-agent-diagnosis-entry={row.value.source === 'manual' ? '' : undefined}>{row.label}</p>
+                    </div>
+                  ) : (
+                    <>
+                      {inlineEditing && row.pack === undefined ? <Button aria-label={`${zh ? '查看待开具' : 'View pending'} ${row.label}`} className="h-auto max-w-full justify-start whitespace-normal p-0 text-left font-medium" data-agent-diagnosis-entry={row.value.source === 'manual' && kind === 'diagnosis' ? '' : undefined} data-agent-medication-name={row.value.source === 'manual' && kind === 'prescription' ? '' : undefined} onClick={() => openEditor(row)} type="button" variant="ghost">{row.label}</Button> : <p className="break-words font-medium" data-agent-diagnosis-entry={row.value.source === 'manual' && kind === 'diagnosis' ? '' : undefined} data-agent-medication-name={row.value.source === 'manual' && kind === 'prescription' ? '' : undefined}>{row.label}</p>}
+                      <p className="break-words text-xs text-muted-foreground">{row.pack === undefined ? summary(row.value, zh) : row.pack.subtitle}</p>
+                    </>
+                  )}
+                  {itemDetails?.(row.value)}
+                  {unavail === undefined ? null : <p className="mt-0.5 break-words text-xs text-destructive">{unavail}</p>}
+                  {pack === undefined ? null : <PackExternalVerify codes={verifyCodes} locale={locale} pack={pack} />}
+                  {preferences.removed[row.key] !== undefined ? <p className="text-xs text-muted-foreground">{zh ? '已移除项目的依据或方案有变化，请核对。' : 'The evidence or plan for this removed item changed. Review it.'}</p> : conflicts.has(row.key) && needsReview(row.key) ? <p className="text-xs text-muted-foreground">{zh ? '新建议与医生填写内容不同，请核对。' : 'The new suggestion differs from your entry. Review this item.'}</p> : null}
+                </div>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-1">
+                {row.pack === undefined ? null : <PackSourceTag purposeZh={row.pack.tipOnly ? zh ? '只提示' : 'Prompt only' : row.pack.purposeZh} titleZh={pack?.packTitle(row.pack.packId) ?? (zh ? '专病包' : 'Disease pack')} />}
+                {rowBadge === undefined ? null : <Badge variant="secondary">{rowBadge}</Badge>}
+                {itemActions?.(row.value)}
+                {canManualEdit ? <Button aria-label={`${zh ? (kind === 'diagnosis' ? '编辑诊断' : '编辑药品') : (kind === 'diagnosis' ? 'Edit diagnosis' : 'Edit medication')} ${row.label}`} disabled={disabled || submission.isPending} onClick={() => onManualEdit(row.value)} size="xs" type="button" variant="ghost">{hideDuplicateAdjustButton ? (zh ? '编辑' : 'Edit') : zh ? (kind === 'diagnosis' ? '编辑诊断' : '编辑药品') : (kind === 'diagnosis' ? 'Edit diagnosis' : 'Edit medication')}</Button> : null}
+                {showAdjustButton ? <Button onClick={() => openEditor(row)} size="xs" type="button" variant="ghost">{needsReview(row.key) ? zh ? '核对' : 'Review' : zh ? '调整' : 'Edit'}</Button> : null}
+                {row.pack !== undefined && !packDismissTarget ? null : <Button aria-label={`${(row.pack === undefined ? undefined : packDismissLabel(row.pack)) ?? (zh ? '移除' : 'Remove ')}${row.label}`} className="text-muted-foreground hover:text-destructive" disabled={submission.isPending || packDismiss.isPending} onClick={() => {
+                  if (packDismissTarget) { packDismiss.reset(); setDismissingKey(row.key); return }
+                  if (row.value.source === 'manual' && manualKeys.has(row.key) && onManualRemove !== undefined) {
+                    onManualRemove(row.value)
+                    const automatic = visible?.items.find(item => identity(item) === row.key)
+                    update(previous => ({
+                      ...previous,
+                      removed: automatic === undefined ? previous.removed : { ...previous.removed, [row.key]: removalSignature({ key: row.key, label: automatic.label, value: preparedSelection(automatic), item: automatic, signature: evidenceSignature(visible!, automatic) }) },
+                      edits: Object.fromEntries(Object.entries(previous.edits).filter(([key]) => key !== row.key)),
+                    }))
+                    return
+                  }
+                  update(previous => ({ ...previous, removed: { ...previous.removed, [row.key]: removalSignature(baseRows.find(base => base.key === row.key) ?? row) }, edits: Object.fromEntries(Object.entries(previous.edits).filter(([key]) => key !== row.key)) }))
+                }} size="xs" type="button" variant="ghost">{removeLabel}</Button>}
+              </div>
               {dismissForm(row.key)}
             </div></DoctorDraftItem>
           })}
