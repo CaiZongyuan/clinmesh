@@ -249,7 +249,8 @@ test('提交中主操作不可编辑，修订被其他请求推进后原选择�
   const radio = (operation: NonNullable<typeof a>) => record.getByRole('radio', { name: `${operation.actualProcedure.coding.code} ${operation.actualProcedure.coding.display}` })
   const coder = await playwright.request.newContext({ baseURL: browserApp.origin, extraHTTPHeaders: { origin: browserApp.origin } })
   expect((await coder.post('/api/auth/sign-in/email', { data: { email: `${'medical-records'}@demo.clinmesh.local`, password: browserApp.password } })).status()).toBe(200)
-  const returnRevision = async (revision: number) => expect((await coder.post(`${path}/record/review`, { headers: { 'idempotency-key': randomUUID() },
+  const coderRoleId = ((await (await coder.get('/api/auth/context')).json()) as { actor: { practitionerRoleId: string } }).actor.practitionerRoleId
+  const returnRevision = async (revision: number) => expect((await coder.post(`${path}/record/review`, { headers: { 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': coderRoleId },
     data: { input: { expectedRevision: revision, expectedSourcesHash: before.sourcesHash, outcome: 'returned', reason: '合成退回：请核对主操作' } } })).status()).toBe(200)
   let release!: () => void
   const held = new Promise<void>(resolve => { release = resolve })

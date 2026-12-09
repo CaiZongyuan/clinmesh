@@ -390,6 +390,7 @@ test('verifies isolated /widget-runtime serving, real Chromium sandbox security,
       data: { email: 'admin@demo.clinmesh.local', password: server.password },
     })
     expect(signInAdminRes.ok()).toBe(true)
+    await page.evaluate(() => { window.name = '' })
     await page.goto(`${server.origin}/settings/developer/reflections`)
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible({ timeout: 10_000 })
     await expect(page.getByTestId('dev-reflections-settings-page')).toHaveCount(0)
