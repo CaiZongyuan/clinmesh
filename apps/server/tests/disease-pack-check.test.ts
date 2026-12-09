@@ -278,7 +278,16 @@ describe('disease pack authoring check', () => {
     checksumsJson.files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
     await writeFile(join(packDir, 'checksums.json'), `${JSON.stringify(checksumsJson, null, 2)}\n`, 'utf8')
 
-    // Seed baseline lock registering synthetic-test-syndrome as a known baseline pack
+    // Seed baseline snapshot registering synthetic-test-syndrome as a known baseline pack
+    const initialArtifact = readDiseasePackDirectory(packDir)
+    await writeFile(
+      join(manifestsDir, 'disease-pack-baseline.json'),
+      `${JSON.stringify({
+        packs: { 'synthetic-test-syndrome': initialArtifact.contentHash },
+        platformVersion: serverPackage.version,
+      }, null, 2)}\n`,
+      'utf8',
+    )
     await writeFile(
       join(manifestsDir, 'disease-pack-operators.lock.json'),
       `${JSON.stringify({ packs: { 'synthetic-test-syndrome': [] }, schemaVersion: 1 }, null, 2)}\n`,
@@ -286,20 +295,20 @@ describe('disease pack authoring check', () => {
     )
 
     // Without lock entry -> fails cleanly (no git errors!)
-    const unlockedRes = await runDiseasePackCheck(['synthetic-test-syndrome'], { manifestsDir, packsRoot, skipExam: true })
+    const unlockedRes = await runDiseasePackCheck(['synthetic-test-syndrome'], { manifestsDirectory: manifestsDir, packsRoot, skipExam: true })
     expect(unlockedRes.exitCode).toBe(1)
     expect(unlockedRes.summary.problems[0]).toContain('calc@1')
 
     // Append lock entry with --update-operator-lock -> succeeds without .git
-    const updateRes = await runDiseasePackCheck(['synthetic-test-syndrome', '--update-operator-lock'], { manifestsDir, packsRoot, skipExam: true })
+    const updateRes = await runDiseasePackCheck(['synthetic-test-syndrome', '--update-operator-lock'], { manifestsDirectory: manifestsDir, packsRoot, skipExam: true })
     expect(updateRes.exitCode).toBe(0)
 
     // Normal check mode now passes without .git
-    const checkRes = await runDiseasePackCheck(['synthetic-test-syndrome'], { manifestsDir, packsRoot, skipExam: true })
+    const checkRes = await runDiseasePackCheck(['synthetic-test-syndrome'], { manifestsDirectory: manifestsDir, packsRoot, skipExam: true })
     expect(checkRes.exitCode).toBe(0)
     expect(checkRes.summary.problems).toEqual([])
 
-    // Mutate operator implementation without bumping version -> fails in check mode AND in --update-operator-lock mode
+    // Mutate operator implementation without bumping version -> fails in check mode
     const mutatedSource = `function evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 99 }); }\n`
     const mutatedSha = createHash('sha256').update(mutatedSource, 'utf8').digest('hex')
     await writeFile(join(packDir, 'operators/calc.js'), mutatedSource, 'utf8')
@@ -310,9 +319,79 @@ describe('disease pack authoring check', () => {
     }
     await writeFile(join(packDir, 'checksums.json'), `${JSON.stringify(checksumsJson, null, 2)}\n`, 'utf8')
 
-    const tamperedCheck = await runDiseasePackCheck(['synthetic-test-syndrome'], { manifestsDir, packsRoot, skipExam: true })
+    const tamperedCheck = await runDiseasePackCheck(['synthetic-test-syndrome'], { manifestsDirectory: manifestsDir, packsRoot, skipExam: true })
     expect(tamperedCheck.exitCode).toBe(1)
     expect(tamperedCheck.summary.problems[0]).toContain('calc@1')
     expect(tamperedCheck.summary.problems[0]).toContain('未升级版本号')
+  })
+
+  it('rejects a new pack promoted to active even after registering its operators in the operator lock file', async () => {
+    const workspaceRoot = await mkdtemp(join(tmpdir(), 'clinmesh-new-pack-lock-vs-baseline-'))
+    directories.push(workspaceRoot)
+    const packsRoot = join(workspaceRoot, 'apps/server/disease-packs')
+    const manifestsDir = join(workspaceRoot, 'data/manifests')
+    await mkdir(packsRoot, { recursive: true })
+    await mkdir(manifestsDir, { recursive: true })
+
+    // Copy real baseline snapshot (does NOT include synthetic-test-syndrome) and guideline release manifest
+    await cp(join(MANIFESTS_DIR, 'disease-pack-baseline.json'), join(manifestsDir, 'disease-pack-baseline.json'))
+    await cp(join(MANIFESTS_DIR, 'guideline-release-manifest.json'), join(manifestsDir, 'guideline-release-manifest.json'))
+    await cp(join(MANIFESTS_DIR, 'disease-pack-operators.lock.json'), join(manifestsDir, 'disease-pack-operators.lock.json'))
+
+    // Create a brand new draft pack with an operator
+    const packDir = join(packsRoot, 'synthetic-test-syndrome')
+    const draftPack = await copySyntheticPack(asDraft)
+    await cp(draftPack, packDir, { recursive: true })
+    const opSource = `function evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 1 }); }\n`
+    const opSha = createHash('sha256').update(opSource, 'utf8').digest('hex')
+    await mkdir(join(packDir, 'operators'), { recursive: true })
+    await writeFile(join(packDir, 'operators/calc.js'), opSource, 'utf8')
+    const manifestJson = await readJson(join(packDir, 'manifest.json'))
+    manifestJson.operators = [{
+      entryFile: 'operators/calc.js',
+      id: 'calc',
+      inputCategories: ['laboratory'],
+      maxInputFacts: 16,
+      outputKind: 'quantity',
+      params: [],
+      sha256: opSha,
+      version: 1,
+    }]
+    await writeFile(join(packDir, 'manifest.json'), `${JSON.stringify(manifestJson, null, 2)}\n`, 'utf8')
+    const checksumsJson = await readJson(join(packDir, 'checksums.json')) as { files: Array<{ path: string; sha256: string }> }
+    checksumsJson.files.push({ path: 'operators/calc.js', sha256: opSha })
+    checksumsJson.files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+    await writeFile(join(packDir, 'checksums.json'), `${JSON.stringify(checksumsJson, null, 2)}\n`, 'utf8')
+
+    // Step 1: Register operator lock while the new pack is draft -> succeeds and records synthetic-test-syndrome in lock file
+    const lockRes = await runDiseasePackCheck(
+      ['synthetic-test-syndrome', '--update-operator-lock'],
+      { manifestsDirectory: manifestsDir, packsRoot, skipExam: true },
+    )
+    expect(lockRes.exitCode).toBe(0)
+    expect(lockRes.summary.isNewPack).toBe(true)
+    expect(readOfficialOperatorLocks(manifestsDir).packs['synthetic-test-syndrome']).toEqual([
+      { id: 'calc', implementationSha256: opSha, version: 1 },
+    ])
+
+    // Step 2: Change new pack status to active WITHOUT being in disease-pack-baseline.json -> MUST reject
+    manifestJson.status = 'active'
+    await writeFile(join(packDir, 'manifest.json'), `${JSON.stringify(manifestJson, null, 2)}\n`, 'utf8')
+    const activeRes = await runDiseasePackCheck(
+      ['synthetic-test-syndrome'],
+      { manifestsDirectory: manifestsDir, packsRoot, skipExam: true },
+    )
+    expect(activeRes.exitCode).toBe(1)
+    expect(activeRes.summary.isNewPack).toBe(true)
+    expect(activeRes.summary.problems).toEqual([
+      expect.stringContaining('manifest.status 必须为 draft'),
+    ])
+
+    // Step 3: Even if disease-pack-baseline.json is missing, MUST fail rather than falling back to operator lock file
+    await rm(join(manifestsDir, 'disease-pack-baseline.json'))
+    await expect(runDiseasePackCheck(
+      ['synthetic-test-syndrome'],
+      { manifestsDirectory: manifestsDir, packsRoot, skipExam: true },
+    )).rejects.toThrow(/ENOENT|disease-pack-baseline\.json/)
   })
 })

@@ -6,6 +6,7 @@ import {
 } from '../src/modules/clinical-evidence/infra/operator-sandbox.ts'
 
 const CONTENT_HASH = 'a'.repeat(64)
+const FIXED_CLOCK = () => 0
 
 function sampleInput(overrides: Partial<PlatformOperatorInput> = {}): PlatformOperatorInput {
   return {
@@ -71,7 +72,7 @@ describe('QuickJsOperatorSandbox (W5-2a1)', () => {
   })
 
   it('validates request.input strictly against platformOperatorInputSchema before serializing to guest code', async () => {
-    const sandbox = new QuickJsOperatorSandbox()
+    const sandbox = new QuickJsOperatorSandbox({ nowMs: FIXED_CLOCK })
     const source = `function evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 1 }); }`
 
     // Reject extra identity fields on subject
@@ -99,7 +100,7 @@ describe('QuickJsOperatorSandbox (W5-2a1)', () => {
   })
 
   it('executes a pure operator deterministically, caches bytecode by pack+hash+operator key, and isolates global state across calls', async () => {
-    const sandbox = new QuickJsOperatorSandbox()
+    const sandbox = new QuickJsOperatorSandbox({ nowMs: FIXED_CLOCK })
     const source = `
       function evaluate(inputJson) {
         const input = JSON.parse(inputJson);
@@ -145,7 +146,7 @@ describe('QuickJsOperatorSandbox (W5-2a1)', () => {
   })
 
   it('prunes clock, random, dynamic eval, weakref, performance, Promise, Proxy, queueMicrotask, and all host capabilities', async () => {
-    const sandbox = new QuickJsOperatorSandbox()
+    const sandbox = new QuickJsOperatorSandbox({ nowMs: FIXED_CLOCK })
     const capabilityProbe = `
       function evaluate() {
         let fnCtorBlocked = false;
@@ -205,7 +206,7 @@ describe('QuickJsOperatorSandbox (W5-2a1)', () => {
   })
 
   it('allows an operator to return unavailable(insufficient-input) cleanly without failing', async () => {
-    const sandbox = new QuickJsOperatorSandbox()
+    const sandbox = new QuickJsOperatorSandbox({ nowMs: FIXED_CLOCK })
     const source = `
       function evaluate(inputJson) {
         const input = JSON.parse(inputJson);
@@ -230,7 +231,8 @@ describe('QuickJsOperatorSandbox (W5-2a1)', () => {
   })
 
   it('deterministically interrupts malicious and faulty operators without affecting healthy operators', async () => {
-    const sandbox = new QuickJsOperatorSandbox()
+    // Inject a fixed clock so deterministic instruction/memory/stack limits are never preempted by host CPU load.
+    const sandbox = new QuickJsOperatorSandbox({ nowMs: FIXED_CLOCK })
 
     const maliciousCases: Array<{
       readonly label: string
@@ -419,7 +421,7 @@ describe('QuickJsOperatorSandbox (W5-2a1)', () => {
   })
 
   it('rejects serialized input JSON exceeding 1 MiB before instantiating a VM', async () => {
-    const sandbox = new QuickJsOperatorSandbox()
+    const sandbox = new QuickJsOperatorSandbox({ nowMs: FIXED_CLOCK })
     const hugeFact = sampleInput().facts[0]!
     const oversizedInput = sampleInput({
       facts: Array.from({ length: 12 }, (_, idx) => ({
@@ -443,7 +445,8 @@ describe('QuickJsOperatorSandbox (W5-2a1)', () => {
   })
 
   it('executes cleanly over 2000 scorable facts within the default 1 MiB input and instruction budgets', async () => {
-    const sandbox = new QuickJsOperatorSandbox()
+    // Inject a fixed clock so this test validates the 1 MiB input and instruction budgets deterministically under CI CPU contention.
+    const sandbox = new QuickJsOperatorSandbox({ nowMs: FIXED_CLOCK })
     const baseFact = sampleInput().facts[0]!
     const input2000 = sampleInput({
       facts: Array.from({ length: 2000 }, (_, idx) => ({

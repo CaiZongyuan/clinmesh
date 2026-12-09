@@ -121,32 +121,6 @@ function collectGuidelineReferences(value: unknown, found: Map<string, { sha256:
   for (const item of Object.values(record)) collectGuidelineReferences(item, found)
 }
 
-/**
- * 无 Git 依赖判定目标专病包是否属于已有官方基线包：
- * 优先读取仓内基线快照 `data/manifests/disease-pack-baseline.json`（若存在），
- * 否则以 `data/manifests/disease-pack-operators.lock.json` 中已登记的官方包集合为准。
- */
-export function isKnownBaselineDiseasePack(manifestsDir: string, packId: string, operatorLockFile?: OfficialOperatorLockFile): boolean {
-  const baselinePath = join(manifestsDir, DISEASE_PACK_BASELINE_FILENAME)
-  if (existsSync(baselinePath)) {
-    const raw: unknown = JSON.parse(readFileSync(baselinePath, 'utf8'))
-    if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
-      const record = raw as Record<string, unknown>
-      if (Array.isArray(record.packs)) {
-        return record.packs.some(item => (
-          item === packId
-          || (item !== null && typeof item === 'object' && (item as Record<string, unknown>).id === packId)
-        ))
-      }
-      if (record.packs !== null && typeof record.packs === 'object') {
-        return Object.hasOwn(record.packs, packId)
-      }
-    }
-  }
-  const lockFile = operatorLockFile ?? readOfficialOperatorLocks(manifestsDir)
-  return Object.hasOwn(lockFile.packs, packId)
-}
-
 /** Static authoring checks that the runtime loader does not enforce: draft-only shipping, citation provenance, and operator version locks. */
 export function inspectDiseasePackDirectory(
   packDir: string,
