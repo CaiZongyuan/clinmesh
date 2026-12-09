@@ -4218,6 +4218,12 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               )
             }
 
+            this.#assertNonInternalStaticSafetyClear(input.context, subject, {
+              group: currentGroup,
+              groupKind,
+              payload: currentPayload,
+            })
+
             const claim = this.#repository.claimFailedExternalGroupForRetry(input.context, {
               changesetId: currentChangeset.changeset_id,
               groupId: currentGroup.group_id,

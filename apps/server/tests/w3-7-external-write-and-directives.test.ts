@@ -2455,5 +2455,93 @@ describe('Preview W3-7: external-write-port, structured-directive, lease fencing
     expect(dirRuntime.database.driver.prepare(
       'SELECT COUNT(*) AS cnt FROM clinical_directive_receipt WHERE changeset_id = ?',
     ).get(dirEdit.changesetId)).toEqual({ cnt: 0 })
+
+    // 3. external-write-port 原键重试（retry-original-key）：首次失败确认未执行后患者新增确认过敏，重试前复检仍返回 409 MEDICATION_ALLERGY_CONFLICT 且不再调用外部提交
+    let retryExtCalls = 0
+    const retryBase = createReferenceExternalClinicalWriteAdapter({
+      supportedWriteKinds: ['medication-order-draft'],
+    })
+    retryBase.faults.enqueueFault('submitCommand', { kind: 'timeout' })
+    const retrySpy: ExternalClinicalWritePort = {
+      ...retryBase,
+      async submitCommand(input) {
+        retryExtCalls += 1
+        return retryBase.submitCommand(input)
+      },
+    }
+    const retryRuntime = await createSpecialistLiteRuntime({
+      externalPorts: [{
+        token: EXTERNAL_CLINICAL_WRITE_PORT,
+        implementation: retrySpy,
+        providerModuleId: 'external',
+      }],
+    })
+    const retryReg = await signIn(retryRuntime, 'registrar@demo.clinmesh.local')
+    const retryDoc = await signIn(retryRuntime, 'doctor@demo.clinmesh.local')
+    const kaseRetry = await createDirectIntakeOutpatientCase(retryRuntime, retryReg, retryDoc, 'EXT-RETRY-ALLERGY')
+    const retryEdit = editClinicalChangesetResponseSchema.parse(await (await retryRuntime.app.request(
+      '/api/his/v1/clinical-changesets/actions/edit',
+      {
+        method: 'POST',
+        headers: cmdHeaders(retryDoc),
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: kaseRetry.caseId,
+            expectedRev: 0,
+            edits: [
+              { groupKind: 'clinical-note', action: 'patch', operations: fullClinicalNoteEditOperations() },
+              { groupKind: 'diagnosis-set', action: 'patch', operations: defaultDiagnosisEditOperations() },
+              { groupKind: 'prescription-sheet', action: 'patch', operations: acetaminophenPrescriptionOperations },
+            ],
+          },
+        }),
+      },
+    )).json()).data.changeset
+    const { signRes: retryFirstSignRes } = await previewAndSign(retryRuntime, retryDoc, {
+      subjectId: kaseRetry.caseId,
+      expectedRev: retryEdit.rev,
+      selectedGroupIds: retryEdit.groups.map(g => g.groupId),
+    })
+    expect(retryFirstSignRes.status).toBe(200)
+    const retryFirstSign = signClinicalChangesetResponseSchema.parse(await retryFirstSignRes.json()).data
+    const failedRxGroup = retryFirstSign.changeset.groups.find(g => g.groupKind === 'prescription-sheet')!
+    expect(failedRxGroup.status).toBe('failed')
+    expect(retryExtCalls).toBe(1)
+
+    // 失败后在患者档案上新增对乙酰氨基酚确认过敏
+    retryRuntime.fhir.create({ workspaceId: 'workspace-demo', epoch: 'epoch-1' }, {
+      resourceType: 'AllergyIntolerance',
+      id: `allergy-${randomUUID()}`,
+      clinicalStatus: {
+        coding: [{ code: 'active', system: 'http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical' }],
+      },
+      verificationStatus: {
+        coding: [{ code: 'confirmed', system: 'http://terminology.hl7.org/CodeSystem/allergyintolerance-verification' }],
+      },
+      category: ['medication'],
+      code: {
+        coding: [{ code: 'ACETAMINOPHEN', display: '对乙酰氨基酚片过敏' }],
+        text: '对乙酰氨基酚片过敏',
+      },
+      patient: { reference: `Patient/${kaseRetry.patientId}` },
+    })
+
+    const unsafeRetryRes = await retryRuntime.app.request('/api/his/v1/clinical-changesets/actions/recover', {
+      method: 'POST',
+      headers: cmdHeaders(retryDoc),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: kaseRetry.caseId,
+          groupId: failedRxGroup.groupId,
+          action: 'retry-original-key',
+          expectedGroupStatus: 'failed',
+        },
+      }),
+    })
+    expect(unsafeRetryRes.status).toBe(409)
+    expect(apiErrorSchema.parse(await unsafeRetryRes.json()).error.code).toBe('MEDICATION_ALLERGY_CONFLICT')
+    expect(retryExtCalls).toBe(1)
   })
 })
