@@ -77,3 +77,45 @@ export const lakehouseFhirToGoldenCaseRequestSchema = z.object({
 export type LakehouseQueryBody = z.infer<typeof lakehouseQueryBodySchema>
 export type LakehouseQueryParams = z.infer<typeof lakehouseQueryParamsSchema>
 export type LakehouseFhirToGoldenCaseRequest = z.infer<typeof lakehouseFhirToGoldenCaseRequestSchema>
+
+export const lakehouseResearchCohortRowSchema = z.object({
+  id: z.string().trim().min(1).max(128),
+  identifier: z.string().trim().max(128).default(''),
+  name: z.string().trim().max(256).default(''),
+  gender: z.string().trim().max(32).default('unknown'),
+  birthDate: z.string().trim().max(32).default(''),
+  age: z.number().int().min(0).max(150).nullable().optional(),
+}).strict()
+
+export const lakehouseResearchCsvExportRequestSchema = z.object({
+  rows: z.array(lakehouseResearchCohortRowSchema).min(1).max(5_000).optional(),
+  query: z.string().trim().max(128).optional(),
+  gender: z.enum(['all', 'male', 'female']).optional(),
+  selectedIds: z.array(z.string().trim().min(1).max(128)).max(5_000).optional(),
+}).strict()
+
+export type LakehouseResearchCohortRow = z.infer<typeof lakehouseResearchCohortRowSchema>
+export type LakehouseResearchCsvExportRequest = z.infer<typeof lakehouseResearchCsvExportRequestSchema>
+
+function escapeResearchCsvCell(value: string): string {
+  if (/[",\r\n]/.test(value)) {
+    return `"${value.replaceAll('"', '""')}"`
+  }
+  return value
+}
+
+export function formatResearchCohortCsv(rows: readonly LakehouseResearchCohortRow[]): string {
+  const header = ['PatientID', 'Identifier', 'Name', 'Gender', 'BirthDate', 'Age']
+  const lines = [
+    header.join(','),
+    ...rows.map(row => [
+      row.id,
+      row.identifier,
+      row.name,
+      row.gender,
+      row.birthDate,
+      row.age === null || row.age === undefined ? '' : String(row.age),
+    ].map(escapeResearchCsvCell).join(',')),
+  ]
+  return `\uFEFF${lines.join('\n')}`
+}

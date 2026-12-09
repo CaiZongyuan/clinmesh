@@ -75,12 +75,14 @@ import {
 } from '../domain/accounts.ts'
 import { assertSystemPrincipalOperationAllowed } from '../domain/system-principals.ts'
 import {
+  assertLaunchPatientEncounterConsistent,
   buildLaunchWorkbenchRedirectUrl,
   matchLaunchPractitionerRoles,
   normalizeLaunchTicketContext,
   resolveLaunchTransportPolicy,
   serializeLaunchSessionCookie,
   type LaunchCandidateRole,
+  type LaunchPatientIdentityView,
   type LaunchTransportPolicy,
   type NonAdminLaunchCandidateRole,
 } from '../domain/launch-context.ts'
@@ -315,6 +317,14 @@ function extractOrganizationReferenceId(reference: unknown): string | undefined 
   const value = (reference as { reference?: unknown }).reference
   if (typeof value !== 'string') return undefined
   const match = /^Organization\/([A-Za-z0-9.-]{1,64})$/.exec(value)
+  return match?.[1]
+}
+
+function extractPatientReferenceId(reference: unknown): string | undefined {
+  if (typeof reference !== 'object' || reference === null || !('reference' in reference)) return undefined
+  const value = (reference as { reference?: unknown }).reference
+  if (typeof value !== 'string') return undefined
+  const match = /^Patient\/([A-Za-z0-9.-]{1,64})$/.exec(value)
   return match?.[1]
 }
 
@@ -1648,6 +1658,15 @@ export class IdentityService implements IdentityPort {
       ...(normalized.wardId === undefined ? {} : { wardId: normalized.wardId }),
     })
 
+    // 对全部岗位统一在返回岗位选择或签发会话之前校验患者与就诊归属一致性，避免任一岗位携带冲突上下文进入工作台。
+    const preResolvedEncounterContext = await this.#resolveAndValidateLaunchPatientEncounterContext({
+      epoch: workspace.activeEpoch,
+      ...(normalized.encounterId === undefined ? {} : { encounterId: normalized.encounterId }),
+      ...(normalized.patientId === undefined ? {} : { patientId: normalized.patientId }),
+      sourceSystem: normalized.sourceSystem,
+      workspaceId: workspace.workspaceId,
+    })
+
     if (matchResult.kind === 'selection-required') {
       const issuedSelection = await this.#launchVerifier.issueRoleSelectionToken({
         actorId: staff.actorId,
@@ -1696,6 +1715,7 @@ export class IdentityService implements IdentityPort {
       originTicketIssuer: normalized.issuer,
       originTicketJti: normalized.jti,
       ...(normalized.patientId === undefined ? {} : { patientId: normalized.patientId }),
+      preResolvedEncounterContext,
       selectedRole: matchResult.role,
       sourceSystem: normalized.sourceSystem,
       transportPolicy,
@@ -1997,6 +2017,86 @@ export class IdentityService implements IdentityPort {
     return [...origins]
   }
 
+  async #resolveAndValidateLaunchPatientEncounterContext(input: {
+    readonly workspaceId: string
+    readonly epoch: string
+    readonly sourceSystem: string
+    readonly patientId?: string | undefined
+    readonly encounterId?: string | undefined
+  }): Promise<{
+    readonly encounterSnapshot?: PatientEncounterFeedPayload | undefined
+    readonly encounterFeedStatus?: 'found' | 'not-found' | 'unconnected' | 'unknown' | undefined
+  }> {
+    const trimmedPatientId = input.patientId?.trim()
+    const trimmedEncounterId = input.encounterId?.trim()
+    const hasPatient = trimmedPatientId !== undefined && trimmedPatientId.length > 0
+    const hasEncounter = trimmedEncounterId !== undefined && trimmedEncounterId.length > 0
+    if (!hasPatient && !hasEncounter) {
+      return {}
+    }
+
+    const scope = { workspaceId: input.workspaceId, epoch: input.epoch }
+    let encounterSnapshot: PatientEncounterFeedPayload | undefined
+    let encounterFeedStatus: 'found' | 'not-found' | 'unconnected' | 'unknown' | undefined
+
+    const encounterFeedPort = this.#launchPortResolver?.getPatientEncounterFeedPort()
+    if (encounterFeedPort !== undefined && hasEncounter) {
+      const fetched = await encounterFeedPort.fetchById({
+        epoch: scope.epoch,
+        sourceId: trimmedEncounterId,
+        sourceSystem: input.sourceSystem,
+        workspaceId: scope.workspaceId,
+      })
+      encounterFeedStatus = fetched.status
+      if (fetched.status === 'found') {
+        encounterSnapshot = fetched.payload
+      }
+    }
+
+    const resolveLocalPatientView = (rawId: string | undefined): LaunchPatientIdentityView | undefined => {
+      const candidate = rawId?.trim()
+      if (candidate === undefined || candidate.length === 0) return undefined
+      const direct = this.#fhir.tryRead(scope, 'Patient', candidate)
+      const resource = direct ?? (() => {
+        const matches = this.#fhir.searchAll(scope, 'Patient', new URLSearchParams({ identifier: candidate }))
+        return matches.length === 1 ? matches[0] : undefined
+      })()
+      if (resource === undefined) return undefined
+      const identifierValues: string[] = []
+      if (Array.isArray(resource.identifier)) {
+        for (const entry of resource.identifier) {
+          if (typeof entry === 'object' && entry !== null && 'value' in entry && typeof entry.value === 'string') {
+            identifierValues.push(entry.value)
+          }
+        }
+      }
+      return { id: resource.id, identifierValues }
+    }
+
+    const resolveLocalEncounterPatientId = (rawEncounterId: string | undefined): string | undefined => {
+      const candidate = rawEncounterId?.trim()
+      if (candidate === undefined || candidate.length === 0) return undefined
+      const encounter = this.#fhir.tryRead(scope, 'Encounter', candidate)
+      if (encounter === undefined) return undefined
+      return extractPatientReferenceId(encounter.subject)
+    }
+
+    const localEncounterPatientId = resolveLocalEncounterPatientId(trimmedEncounterId)
+    assertLaunchPatientEncounterConsistent({
+      explicitPatientId: trimmedPatientId,
+      explicitPatient: resolveLocalPatientView(trimmedPatientId),
+      snapshotExternalPatientId: encounterSnapshot?.externalPatientId,
+      snapshotPatient: resolveLocalPatientView(encounterSnapshot?.externalPatientId),
+      localEncounterPatientId,
+      localEncounterPatient: resolveLocalPatientView(localEncounterPatientId),
+    })
+
+    return {
+      ...(encounterSnapshot === undefined ? {} : { encounterSnapshot }),
+      ...(encounterFeedStatus === undefined ? {} : { encounterFeedStatus }),
+    }
+  }
+
   async #completeLaunchWithSelectedRole(input: {
     readonly selectedRole: NonAdminLaunchCandidateRole
     readonly userId: string
@@ -2009,6 +2109,10 @@ export class IdentityService implements IdentityPort {
     readonly encounterId?: string | undefined
     readonly departmentId?: string | undefined
     readonly intent?: string | undefined
+    readonly preResolvedEncounterContext?: {
+      readonly encounterSnapshot?: PatientEncounterFeedPayload | undefined
+      readonly encounterFeedStatus?: 'found' | 'not-found' | 'unconnected' | 'unknown' | undefined
+    } | undefined
   }): Promise<LaunchContextExchangeResult> {
     const { selectedRole } = input
     const actor: ActorContext = {
@@ -2029,28 +2133,22 @@ export class IdentityService implements IdentityPort {
     let resolvedPatientId = input.patientId
     let overridePath: string | undefined
 
+    const encounterContext = input.preResolvedEncounterContext
+      ?? await this.#resolveAndValidateLaunchPatientEncounterContext({
+        epoch: selectedRole.epoch,
+        ...(input.encounterId === undefined ? {} : { encounterId: input.encounterId }),
+        ...(input.patientId === undefined ? {} : { patientId: input.patientId }),
+        sourceSystem: input.sourceSystem,
+        workspaceId: selectedRole.workspaceId,
+      })
+
     // 仅门诊医生允许按需经 patient-encounter-feed 与 outpatient.case.direct-intake 进入门诊接诊页；
-    // 住院医生、病区护士等其余岗位严禁触发门诊直入接诊。
+    // 住院医生、病区护士等其余岗位严禁触发门诊直入接诊，但患者与就诊一致性已在上文对全部岗位统一校验。
     if (
       selectedRole.roleCode === 'outpatient-doctor'
       && (input.patientId !== undefined || input.encounterId !== undefined)
     ) {
-      let encounterSnapshot: PatientEncounterFeedPayload | undefined
-      let encounterFeedStatus: 'found' | 'not-found' | 'unconnected' | 'unknown' | undefined
-      const encounterFeedPort = this.#launchPortResolver?.getPatientEncounterFeedPort()
-      if (encounterFeedPort !== undefined && input.encounterId !== undefined) {
-        const fetched = await encounterFeedPort.fetchById({
-          epoch: selectedRole.epoch,
-          sourceId: input.encounterId,
-          sourceSystem: input.sourceSystem,
-          workspaceId: selectedRole.workspaceId,
-        })
-        encounterFeedStatus = fetched.status
-        if (fetched.status === 'found') {
-          encounterSnapshot = fetched.payload
-        }
-      }
-
+      const { encounterSnapshot, encounterFeedStatus } = encounterContext
       const directIntakePort = this.#directOutpatientLaunchIntake
         ?? this.#launchPortResolver?.getOutpatientDirectIntakePort()
       if (directIntakePort !== undefined) {

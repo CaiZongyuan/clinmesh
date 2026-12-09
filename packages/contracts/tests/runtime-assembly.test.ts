@@ -155,6 +155,49 @@ describe('runtime-assembly contracts', () => {
       sourceLabelZh: '医院危急值状态流',
       syncStatus: 'degraded',
     }).success).toBe(false)
+
+    // Optional configuredProvider captures mismatch between configured and post-link resolved provider
+    expect(capabilityMatrixItemSchema.parse({
+      portKey: 'patient-channel',
+      provider: 'unconnected',
+      configuredProvider: 'internal',
+      accessLevel: 'L0.5-upload',
+      readOnly: true,
+      sourceLabelZh: '未接入',
+    }).configuredProvider).toBe('internal')
+
+    expect(capabilityMatrixItemSchema.safeParse({
+      portKey: 'patient-channel',
+      provider: 'unconnected',
+      configuredProvider: 'bogus',
+      accessLevel: 'L0.5-upload',
+      readOnly: true,
+      sourceLabelZh: '未接入',
+    }).success).toBe(false)
+
+    // Optional degraded read-only policy metadata on plugins
+    expect(capabilityMatrixResponseSchema.parse({
+      items: CAPABILITY_PORT_KEYS.map(portKey => ({
+        portKey,
+        provider: 'unconnected' as const,
+        accessLevel: 'L0.5-upload' as const,
+        readOnly: true,
+        sourceLabelZh: '未接入',
+      })),
+      plugins: [{
+        moduleId: 'collaboration-canvas',
+        enabled: true,
+        readOnlyDegraded: true,
+        writeDisabledByPolicy: 'plugin-write-business-db',
+      }],
+      deploymentPolicy: DEPLOYMENT_POLICY_KEYS.map(item => ({ item, allowed: false })),
+      launchSignature: 'disabled',
+    }).plugins[0]).toEqual({
+      moduleId: 'collaboration-canvas',
+      enabled: true,
+      readOnlyDegraded: true,
+      writeDisabledByPolicy: 'plugin-write-business-db',
+    })
   })
 
   it('validates partial capabilityBindings and extended capabilityMatrixResponse', () => {

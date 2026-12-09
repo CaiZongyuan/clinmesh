@@ -291,6 +291,7 @@ export type CapabilitySyncStatus = z.infer<typeof capabilitySyncStatusSchema>
 export const capabilityMatrixItemSchema = z.object({
   portKey: capabilityPortKeySchema,
   provider: capabilityProviderSchema,
+  configuredProvider: capabilityProviderSchema.optional(),
   accessLevel: capabilityAccessLevelSchema,
   readOnly: z.boolean(),
   sourceLabelZh: nonBlankStringSchema,
@@ -302,6 +303,8 @@ export type CapabilityMatrixItem = z.infer<typeof capabilityMatrixItemSchema>
 export const capabilityPluginStatusSchema = z.object({
   moduleId: contractModuleIdSchema,
   enabled: z.boolean(),
+  readOnlyDegraded: z.boolean().optional(),
+  writeDisabledByPolicy: deploymentPolicyKeySchema.optional(),
 }).strict()
 
 export type CapabilityPluginStatus = z.infer<typeof capabilityPluginStatusSchema>

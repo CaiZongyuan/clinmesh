@@ -664,6 +664,31 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       expect(adminLogin.status).toBe(200)
       await assertLiveWorldInvariants(runtime, adminLogin.cookie, init.workspaceId, init.epoch, init.scenarioRunId)
 
+      // P-01 能力矩阵必须以 link 后真实端口注册表为准：仅 3 个内置已接端口为 internal，
+      // patient-channel 与 external-clinical-write（以及未启用的域端口）均必须如实报告 unconnected。
+      const p01Caps = capabilityMatrixResponseSchema.parse(
+        await (await runtime.app.request('/api/assembly/v1/capabilities', {
+          headers: { cookie: adminLogin.cookie },
+        })).json(),
+      )
+      const p01PortMap = new Map(p01Caps.items.map(item => [item.portKey, item]))
+      expect(p01PortMap.get('staff-identity')?.provider).toBe('internal')
+      expect(p01PortMap.get('patient-encounter-feed')?.provider).toBe('internal')
+      expect(p01PortMap.get('external-evidence-source')?.provider).toBe('internal')
+      for (const unconnectedPortKey of [
+        'patient-channel',
+        'external-clinical-write',
+        'service-request-feed',
+        'diagnostic-report-feed',
+        'critical-alert-status',
+        'medication-list',
+        'payment-gate-policy',
+        'charge-capture',
+      ] as const) {
+        expect(p01PortMap.get(unconnectedPortKey)?.provider, unconnectedPortKey).toBe('unconnected')
+        expect(p01PortMap.get(unconnectedPortKey)?.readOnly, unconnectedPortKey).toBe(true)
+      }
+
       // Closed modules & /fhir/R5/* (default OFF) return 503 MODULE_DISABLED
       for (const [method, path] of [
         ['GET', '/fhir/R5/metadata'],

@@ -24,12 +24,14 @@ import {
 } from '@clinmesh/contracts/integration-assessment'
 import { z } from 'zod'
 import {
+  CAPABILITY_PORT_KEYS,
   CLINMESH_MODULE_CATALOG,
+  DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
   DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
   DeploymentPolicyService,
   ModuleGraphError,
-  buildCapabilityMatrix,
   capabilityMatrixResponseSchema,
+  computeCapabilityReadOnly,
   createDefaultRuntimeAssemblyProfile,
   deploymentPolicyResponseSchema,
   diffAssemblyChanges,
@@ -40,10 +42,12 @@ import {
   type ActivatedPacks,
   type ActorContext,
   type BootRollbackRecord,
-  type CapabilityBindings,
+  type CapabilityAccessLevel,
+  type CapabilityMatrixItem,
   type CapabilityMatrixResponse,
   type CapabilityPluginStatus,
   type CapabilityPortKey,
+  type CapabilityProvider,
   type CapabilityScope,
   type CapabilitySyncStatus,
   type ClinMeshModuleId,
@@ -274,6 +278,7 @@ export class DataGovernanceService implements DataGovernancePort {
   readonly #deploymentPolicy: MutableDeploymentPolicyGuard
   readonly #integrationProber: IntegrationEndpointProber
   #bootedModuleHostModules: readonly ClinMeshModuleId[]
+  #actualPortProviders: Partial<Record<CapabilityPortKey, CapabilityProvider>> | undefined
   #safeMode = false
   #safeModeReason: string | undefined
   #failedModules: readonly ClinMeshModuleId[] = []
@@ -393,6 +398,9 @@ export class DataGovernanceService implements DataGovernancePort {
   syncActiveBootState(state: ActiveBootStateSyncInput): void {
     this.#activeBootProfile = state.activeProfile
     this.#bootedModuleHostModules = [...state.bootedModules]
+    if (state.actualPortProviders !== undefined) {
+      this.#actualPortProviders = { ...state.actualPortProviders }
+    }
     this.#safeMode = state.safeMode
     this.#bootRollback = state.lastBootRollback
     this.#safeModeReason = state.safeModeReason ?? state.lastBootRollback?.reason
@@ -404,6 +412,10 @@ export class DataGovernanceService implements DataGovernancePort {
       state.activeProfile.worldMode,
       { isDevelopmentMode: this.#deploymentPolicy.isDevelopmentMode },
     ))
+  }
+
+  setActualPortProviders(providers: Partial<Record<CapabilityPortKey, CapabilityProvider>>): void {
+    this.#actualPortProviders = { ...providers }
   }
 
   setBootedModuleHostModules(modules: readonly ClinMeshModuleId[]): void {
@@ -1019,10 +1031,7 @@ export class DataGovernanceService implements DataGovernancePort {
       activeModules: [...this.#activeBootProfile.enabledModules],
       bootedModuleHostModules: [...this.#bootedModuleHostModules],
       desiredProfile,
-      capabilityMatrix: buildCapabilityMatrix(
-        this.#activeBootProfile.capabilityBindings,
-        scope === undefined ? undefined : this.#portSyncStatusProvider?.(scope),
-      ),
+      capabilityMatrix: this.#buildEffectiveCapabilityMatrix(bootedSet, scope),
       deploymentPolicy: this.#deploymentPolicy.getPolicy(),
       plugins: this.#buildPluginCapabilities(bootedSet),
       launchSignature: this.#launchSignatureModeProvider?.() ?? 'disabled',
@@ -1044,10 +1053,119 @@ export class DataGovernanceService implements DataGovernancePort {
   #buildPluginCapabilities(bootedSet: ReadonlySet<ClinMeshModuleId>): CapabilityPluginStatus[] {
     return CLINMESH_MODULE_CATALOG
       .filter(entry => entry.tier === 'optional')
-      .map(entry => ({
-        moduleId: entry.id,
-        enabled: bootedSet.has(entry.id),
-      }))
+      .map((entry) => {
+        const enabled = bootedSet.has(entry.id)
+        const blockedPolicy = enabled
+          ? entry.requiredDeploymentPolicies?.find(policyKey => !this.#deploymentPolicy.isAllowed(policyKey))
+          : undefined
+        return {
+          moduleId: entry.id,
+          enabled,
+          ...(blockedPolicy === undefined
+            ? {}
+            : {
+                readOnlyDegraded: true,
+                writeDisabledByPolicy: blockedPolicy,
+              }),
+        }
+      })
+  }
+
+  #buildEffectiveCapabilityMatrix(
+    bootedSet: ReadonlySet<ClinMeshModuleId>,
+    scope?: { readonly workspaceId: string; readonly epoch: string },
+  ): readonly CapabilityMatrixItem[] {
+    // 无 ModuleHost 独立单测时的回退表：仅 9 个由内置模块真实注册的端口具备默认内置提供方，
+    // `external-clinical-write` 与 `patient-channel` 默认均由内核注册为 `unconnected`。
+    const builtInOwnersByPort: Readonly<Record<CapabilityPortKey, readonly ClinMeshModuleId[]>> = {
+      'staff-identity': ['identity'],
+      'patient-encounter-feed': ['outpatient'],
+      'service-request-feed': ['diagnostics'],
+      'diagnostic-report-feed': ['diagnostics'],
+      'critical-alert-status': ['diagnostics'],
+      'medication-list': ['pharmacy'],
+      'payment-gate-policy': ['billing'],
+      'charge-capture': ['billing'],
+      'external-clinical-write': [],
+      'external-evidence-source': ['clinical-evidence'],
+      'patient-channel': [],
+    }
+    const syncStatusByPort = scope === undefined ? undefined : this.#portSyncStatusProvider?.(scope)
+
+    return CAPABILITY_PORT_KEYS.map((portKey) => {
+      const configured = this.#activeBootProfile.capabilityBindings[portKey]
+      const configuredProvider: CapabilityProvider = configured?.provider ?? 'unconnected'
+
+      let actualProvider: CapabilityProvider
+      if (this.#actualPortProviders !== undefined) {
+        actualProvider = this.#actualPortProviders[portKey] ?? 'unconnected'
+      } else if (configuredProvider === 'internal') {
+        actualProvider = builtInOwnersByPort[portKey].some(owner => bootedSet.has(owner))
+          ? 'internal'
+          : 'unconnected'
+      } else {
+        actualProvider = configuredProvider
+      }
+
+      const syncStatus = syncStatusByPort?.[portKey]
+      const syncStatusField = syncStatus === undefined ? {} : { syncStatus }
+      const configuredProviderField = configuredProvider !== actualProvider
+        ? { configuredProvider }
+        : {}
+
+      if (actualProvider === 'unconnected') {
+        const sourceLabelZh = configuredProvider === 'external-adapter' && configured !== undefined
+          ? `未接入（已配置外部适配器：${configured.sourceLabelZh}，未注入实现）`
+          : configuredProvider === 'unconnected' && configured !== undefined
+            ? configured.sourceLabelZh
+            : DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH
+        return {
+          portKey,
+          provider: 'unconnected' as const,
+          ...configuredProviderField,
+          accessLevel: 'L0.5-upload' as const,
+          readOnly: true,
+          sourceLabelZh,
+          ...syncStatusField,
+        }
+      }
+
+      if (actualProvider === 'internal') {
+        const accessLevel: CapabilityAccessLevel = configured?.provider === 'internal'
+          ? configured.accessLevel
+          : 'full-internal'
+        const sourceLabelZh = configured?.provider === 'internal'
+          ? configured.sourceLabelZh
+          : DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH
+        return {
+          portKey,
+          provider: 'internal' as const,
+          ...configuredProviderField,
+          accessLevel,
+          readOnly: computeCapabilityReadOnly('internal', accessLevel),
+          sourceLabelZh,
+          ...syncStatusField,
+        }
+      }
+
+      const accessLevel: CapabilityAccessLevel = configured?.provider === 'external-adapter'
+        ? configured.accessLevel
+        : (configured !== undefined && configured.accessLevel !== 'full-internal'
+            ? configured.accessLevel
+            : 'L1-readonly')
+      const sourceLabelZh = configured?.provider === 'external-adapter'
+        ? configured.sourceLabelZh
+        : '外部适配器'
+      return {
+        portKey,
+        provider: 'external-adapter' as const,
+        ...configuredProviderField,
+        accessLevel,
+        readOnly: computeCapabilityReadOnly('external-adapter', accessLevel),
+        sourceLabelZh,
+        ...syncStatusField,
+      }
+    })
   }
 
   getCapabilities(options: {
@@ -1056,43 +1174,11 @@ export class DataGovernanceService implements DataGovernancePort {
     readonly epoch?: string | undefined
   } = {}): CapabilityMatrixResponse {
     const bootedSet = new Set<ClinMeshModuleId>(this.#bootedModuleHostModules)
-    const effectiveBindings: CapabilityBindings = {}
-    const internalOwnersByPort: Readonly<Record<CapabilityPortKey, readonly ClinMeshModuleId[]>> = {
-      'staff-identity': ['identity'],
-      'patient-encounter-feed': ['outpatient', 'inpatient'],
-      'service-request-feed': ['diagnostics'],
-      'diagnostic-report-feed': ['diagnostics'],
-      'critical-alert-status': ['diagnostics', 'cds'],
-      'medication-list': ['pharmacy'],
-      'payment-gate-policy': ['billing'],
-      'charge-capture': ['billing'],
-      'external-clinical-write': ['outpatient', 'inpatient', 'pharmacy', 'diagnostics'],
-      'external-evidence-source': ['clinical-evidence'],
-      'patient-channel': ['case-simulation', 'outpatient'],
-    }
-    for (const [portKey, binding] of Object.entries(this.#activeBootProfile.capabilityBindings) as Array<[CapabilityPortKey, NonNullable<CapabilityBindings[CapabilityPortKey]>]>) {
-      if (binding.provider === 'internal') {
-        const owners = internalOwnersByPort[portKey]
-        const hasBootedOwner = owners.some(owner => bootedSet.has(owner))
-        if (!hasBootedOwner) {
-          effectiveBindings[portKey] = {
-            provider: 'unconnected',
-            accessLevel: 'L0.5-upload',
-            sourceLabelZh: DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
-          }
-          continue
-        }
-      }
-      effectiveBindings[portKey] = binding
-    }
     const scope = options.workspaceId !== undefined && options.epoch !== undefined
       ? { workspaceId: options.workspaceId, epoch: options.epoch }
       : undefined
     return capabilityMatrixResponseSchema.parse({
-      items: buildCapabilityMatrix(
-        effectiveBindings,
-        scope === undefined ? undefined : this.#portSyncStatusProvider?.(scope),
-      ),
+      items: this.#buildEffectiveCapabilityMatrix(bootedSet, scope),
       plugins: this.#buildPluginCapabilities(bootedSet),
       deploymentPolicy: this.#deploymentPolicy.toCapabilityMatrixItems(options),
       launchSignature: this.#launchSignatureModeProvider?.() ?? 'disabled',

@@ -282,6 +282,12 @@ describe('ResearchSpace role visibility, empty analysis guard, and search deboun
       if (url.includes('/api/assembly/v1/capabilities')) {
         return Response.json(currentMatrix)
       }
+      if (url.includes('/api/data/v1/lakehouse/research/export.csv')) {
+        return new Response('\uFEFFPatientID,Identifier,Name,Gender,BirthDate,Age\npat-1,MRN-001,张三丰,male,1970-05-12,56', {
+          status: 200,
+          headers: { 'content-type': 'text/csv; charset=utf-8' },
+        })
+      }
       if (url.includes('/api/sim/v1/scenario-runs/current')) {
         return Response.json({
           epoch: 'epoch-1',
@@ -339,12 +345,91 @@ describe('ResearchSpace role visibility, empty analysis guard, and search deboun
       })
       expect(screen.queryByTestId('research-export-policy-disabled-alert')).toBeNull()
       fireEvent.click(screen.getByTestId('research-export-csv-btn'))
-      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1)
+      await waitFor(() => {
+        expect(createObjectUrlSpy).toHaveBeenCalledTimes(1)
+      })
       expect(clickSpy).toHaveBeenCalledTimes(1)
       expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:mock-csv')
     } finally {
       allowedView.unmount()
       allowedView.queryClient.clear()
+    }
+  })
+
+  it('enforces server-side local-file-export revocation even when the browser tab holds a stale allowed capability cache', async () => {
+    const allowedMatrix = buildCapabilityMatrix({ 'local-file-export': true })
+    const blockedMatrix = buildCapabilityMatrix({ 'local-file-export': false })
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-csv')
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    let policyRevoked = false
+    let exportCalls = 0
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.includes('/api/assembly/v1/capabilities')) {
+        return Response.json(policyRevoked ? blockedMatrix : allowedMatrix)
+      }
+      if (url.includes('/api/his/v1/workspace/clock')) {
+        return Response.json({
+          mode: 'virtual',
+          now: '2026-12-01T08:00:00Z',
+          revision: 1,
+        })
+      }
+      if (url.includes('/api/his/v1/patients')) {
+        return Response.json({
+          items: [{
+            id: 'pat-1',
+            identifier: 'MRN-001',
+            name: '合成张三丰',
+            gender: 'male',
+            birthDate: '1970-05-12',
+            synthetic: true as const,
+            versionId: '1',
+          }],
+          page: 1,
+          pageSize: 20,
+          total: 1,
+        })
+      }
+      if (url.includes('/api/data/v1/lakehouse/research/export.csv')) {
+        exportCalls += 1
+        return Response.json({
+          error: {
+            code: DEPLOYMENT_POLICY_ERROR_CODE,
+            message: '导出到本机文件已被管理员实时撤销，禁止导出临床科研 CSV。',
+            details: { policyKey: 'local-file-export' },
+          },
+        }, { status: 403 })
+      }
+      return Response.json({}, { status: 404 })
+    })
+
+    const view = renderResearchSpace('outpatient-doctor')
+    try {
+      // Tab opens while policy is allowed; cached capability matrix shows Export CSV enabled
+      await waitFor(() => {
+        expect((screen.getByTestId('research-export-csv-btn') as HTMLButtonElement).disabled).toBe(false)
+      })
+      expect(screen.queryByTestId('research-export-policy-disabled-alert')).toBeNull()
+
+      // Admin revokes local-file-export in another session while this tab still holds the cached allowed snapshot
+      policyRevoked = true
+      fireEvent.click(screen.getByTestId('research-export-csv-btn'))
+
+      const alert = await screen.findByTestId('research-export-policy-disabled-alert')
+      expect(exportCalls).toBe(1)
+      expect(alert.textContent).toContain('导出到本机文件已被管理员实时撤销')
+      expect(createObjectUrlSpy).not.toHaveBeenCalled()
+      expect(clickSpy).not.toHaveBeenCalled()
+
+      // Capability cache invalidation also flips the export button to disabled
+      await waitFor(() => {
+        expect((screen.getByTestId('research-export-csv-btn') as HTMLButtonElement).disabled).toBe(true)
+      })
+    } finally {
+      view.unmount()
+      view.queryClient.clear()
     }
   })
 })

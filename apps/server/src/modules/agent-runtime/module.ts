@@ -268,9 +268,9 @@ export function createAgentRuntimeModule(
               ...(deploymentPolicy === undefined
                 ? {}
                 : {
-                    assertEndpointAllowed: () => {
+                    assertEndpointAllowed: (targetUrl?: URL) => {
                       deploymentPolicy.assertLlmEndpointAllowed({
-                        baseUrl: options.ai!.baseUrl,
+                        baseUrl: targetUrl === undefined ? options.ai!.baseUrl : targetUrl.toString(),
                       })
                     },
                   }),
