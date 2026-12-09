@@ -200,7 +200,7 @@ describe('ObjectExplorer', () => {
 })
 
 describe('ActionPlayground', () => {
-  it('renders all 14 fixtures and exercises happy-path, CLINICAL_DOCUMENT_UNSIGNED gate block, authorization rejection, and reset', async () => {
+  it('renders all 15 fixtures and exercises happy-path, CLINICAL_DOCUMENT_UNSIGNED gate block, authorization rejection, and reset', async () => {
     const user = userEvent.setup()
     render(
       <MemoryRouter initialEntries={['/ontology/actions']}>
@@ -208,9 +208,9 @@ describe('ActionPlayground', () => {
       </MemoryRouter>,
     )
 
-    expect(outpatientProjection.actionPlayground.fixtures).toHaveLength(14)
+    expect(outpatientProjection.actionPlayground.fixtures).toHaveLength(15)
     expect(screen.getByText('合同验证样例 · 静态确定性演示（不连接后端、不执行真实写入）')).toBeTruthy()
-    expect(screen.getByRole('button', { name: '全部（14）' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '全部（15）' })).toBeTruthy()
 
     // 1. Happy-path execution & reset
     await user.click(screen.getByRole('button', { name: /现场挂号成功/ }))

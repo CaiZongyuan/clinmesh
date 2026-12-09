@@ -71,6 +71,7 @@ import {
   outboundWriteReceiptLookupResultSchema,
   outboundWriteSubmitResultSchema,
   type ExternalClinicalWriteCapabilities,
+  type ExternalClinicalWriteDownstreamState,
   type ExternalClinicalWritePort,
   type OutboundWriteReceiptLookupResult,
   type OutboundWriteSubmitResult,
@@ -3096,6 +3097,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
 
         if (plan.executionBinding === 'external-write-port') {
           const leaseVersion = this.#commands.runInTransaction(() => {
+            this.#assertExpectedVersionsCurrent(input.context, subject, workingVersions)
             const started = this.#repository.markExternalGroupExecuting(input.context, {
               changesetId: loaded.changeset.changeset_id,
               groupId: plan.group.group_id,
@@ -3169,6 +3171,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
 
             if (externalAttempt.kind === 'committed') {
               const committedAt = this.#currentTime(input.context)
+              const projectedDownstream = projectExternalDownstreamStatus(externalAttempt.downstreamStatus)
               const applied = this.#commands.runInTransaction(() => {
                 const updated = this.#repository.commitExternalGroupWithLease(input.context, {
                   changesetId: loaded.changeset.changeset_id,
@@ -3176,6 +3179,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
                   leaseVersion,
                   receiptJson: JSON.stringify(externalAttempt.receipt),
                   updatedAt: committedAt,
+                  ...(projectedDownstream === undefined ? {} : { downstream: projectedDownstream }),
                 })
                 if (!updated) return false
                 this.#commands.recordAuditEventInCurrentTransaction(
@@ -3400,6 +3404,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
 
         if (plan.executionBinding === 'structured-directive') {
           this.#commands.runInTransaction(() => {
+            this.#assertExpectedVersionsCurrent(input.context, subject, workingVersions)
             const started = this.#repository.markGroupExecuting(input.context, {
               changesetId: loaded.changeset.changeset_id,
               groupId: plan.group.group_id,
@@ -3660,7 +3665,16 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             },
           )
 
-          Object.assign(workingVersions, execResult.updatedVersions)
+          for (const [ref, version] of Object.entries(execResult.updatedVersions)) {
+            if (ref.startsWith('Composition/')) {
+              for (const existingRef of Object.keys(workingVersions)) {
+                if (existingRef.startsWith('Composition/') && existingRef !== ref) {
+                  delete workingVersions[existingRef]
+                }
+              }
+            }
+            workingVersions[ref] = version
+          }
           allEffects.push(...execResult.effects)
           allWarnings.push(...execResult.warnings)
           groupOutcomes.push({
@@ -4183,6 +4197,13 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               )
             }
 
+            if (currentGroup.frozen_expected_versions_json !== null) {
+              const frozenExpectedVersions = z.record(z.string(), z.string()).parse(
+                JSON.parse(currentGroup.frozen_expected_versions_json),
+              )
+              this.#assertExpectedVersionsCurrent(input.context, subject, frozenExpectedVersions)
+            }
+
             const currentPayload = parseGroupPayloadJson(currentGroup.payload_json)
             if (
               currentGroup.frozen_payload_sha256 !== null
@@ -4302,12 +4323,14 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             }, () => {
               const now = this.#currentTime(input.context)
               if (externalAttempt.kind === 'committed') {
+                const projectedDownstream = projectExternalDownstreamStatus(externalAttempt.downstreamStatus)
                 const committed = this.#repository.commitExternalGroupWithLease(input.context, {
                   changesetId: changeset.changeset_id,
                   groupId: lockedGroup.group_id,
                   leaseVersion,
                   receiptJson: JSON.stringify(externalAttempt.receipt),
                   updatedAt: now,
+                  ...(projectedDownstream === undefined ? {} : { downstream: projectedDownstream }),
                 })
                 if (!committed) {
                   throw new StaleExternalLeaseError(lockedGroup.group_id, leaseVersion)
@@ -4611,6 +4634,13 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               JSON.parse(currentGroup.frozen_expected_versions_json),
             )
             this.#assertFrozenExpectedVersionsUnchanged(input.context, frozenExpectedVersions)
+
+            if (currentGroup.frozen_expected_versions_json !== null) {
+              const frozenExpectedVersions = z.record(z.string(), z.string()).parse(
+                JSON.parse(currentGroup.frozen_expected_versions_json),
+              )
+              this.#assertExpectedVersionsCurrent(input.context, subject, frozenExpectedVersions)
+            }
 
             const currentPayload = parseGroupPayloadJson(currentGroup.payload_json)
             if (
@@ -5683,6 +5713,47 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     }
   }
 
+  #assertExpectedVersionsCurrent(
+    context: ActorContext,
+    subject: ResolvedSubject,
+    expectedVersions: Readonly<Record<string, string>>,
+  ): void {
+    this.#assertFrozenExpectedVersionsUnchanged(context, expectedVersions)
+    if (subject.subjectKind === 'outpatient' && this.#optional.outpatientExecutor !== undefined) {
+      const currentBaseline = this.#optional.outpatientExecutor.readOutpatientSignBaseline(
+        context,
+        subject.subjectId,
+      )
+      const expectedCompositionEntries = Object.entries(expectedVersions)
+        .filter(([ref]) => ref.startsWith('Composition/'))
+      if (currentBaseline.latestSignedCompositionId !== undefined) {
+        const currentRef = `Composition/${currentBaseline.latestSignedCompositionId}`
+        const currentVersion = currentBaseline.latestSignedCompositionVersion ?? ''
+        const expectedVersion = expectedVersions[currentRef]
+        if (expectedVersion !== currentVersion) {
+          const expectedEntry = expectedCompositionEntries[0]
+          throw new ExpectedVersionConflictError(
+            `已签署病历基线已变更（期望 ${expectedEntry === undefined ? 'none' : `${expectedEntry[0]}@${expectedEntry[1]}`}，当前 ${currentRef}@${currentVersion}），请重新预演后再签批`,
+            {
+              currentVersion,
+              expectedVersion: expectedEntry === undefined ? 'none' : `${expectedEntry[0]}@${expectedEntry[1]}`,
+              reference: currentRef,
+            },
+          )
+        }
+      } else if (expectedCompositionEntries.length > 0) {
+        const [expectedRef, expectedVersion] = expectedCompositionEntries[0]!
+        throw new ExpectedVersionConflictError(
+          `已签署病历基线已变更（期望 ${expectedRef}@${expectedVersion}，当前无已签署病历），请重新预演后再签批`,
+          {
+            expectedVersion,
+            reference: expectedRef,
+          },
+        )
+      }
+    }
+  }
+
   #assertFrozenExpectedVersionsUnchanged(
     context: ActorContext,
     frozenExpectedVersions: Readonly<Record<string, string>>,
@@ -6483,6 +6554,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         readonly kind: 'committed'
         readonly externalReceiptId: string
         readonly reconciledViaLookup: boolean
+        readonly downstreamStatus?: ExternalClinicalWriteDownstreamState | undefined
         readonly receipt: Record<string, unknown>
       }
     | {
@@ -6600,6 +6672,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           kind: 'committed',
           externalReceiptId,
           reconciledViaLookup: true,
+          ...(lookupResult.downstreamStatus === undefined ? {} : { downstreamStatus: lookupResult.downstreamStatus }),
           receipt: {
             catalogOperationId: input.catalogOperationId,
             commandOperation: input.commandOperation,
@@ -6667,5 +6740,53 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         httpStatus: 409,
       },
     }
+  }
+}
+
+function projectExternalDownstreamStatus(
+  state: ExternalClinicalWriteDownstreamState | undefined,
+):
+  | {
+      readonly status: 'accepted' | 'returned' | 'cancelled' | 'completed'
+      readonly seq: number
+      readonly source: 'external-system'
+      readonly reason: string | null
+      readonly updatedAt: string
+    }
+  | undefined {
+  if (state === undefined) return undefined
+  switch (state.status) {
+    case 'accepted':
+      return {
+        status: 'accepted',
+        seq: state.stateSequence,
+        source: 'external-system',
+        reason: state.detail ?? null,
+        updatedAt: state.updatedAt,
+      }
+    case 'returned':
+      return {
+        status: 'returned',
+        seq: state.stateSequence,
+        source: 'external-system',
+        reason: state.returnReason,
+        updatedAt: state.updatedAt,
+      }
+    case 'cancelled':
+      return {
+        status: 'cancelled',
+        seq: state.stateSequence,
+        source: 'external-system',
+        reason: state.reason ?? '外部系统已取消该写入',
+        updatedAt: state.updatedAt,
+      }
+    case 'completed':
+      return {
+        status: 'completed',
+        seq: state.stateSequence,
+        source: 'external-system',
+        reason: null,
+        updatedAt: state.updatedAt,
+      }
   }
 }

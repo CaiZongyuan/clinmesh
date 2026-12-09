@@ -1933,4 +1933,338 @@ describe('Preview W3-7: external-write-port, structured-directive, lease fencing
     )
     expect(complete3Res.status, await complete3Res.clone().text()).toBe(200)
   })
+
+  it('validates expected versions before external-write-port and structured-directive execution and projects downstream returns from lookupReceipt', async () => {
+    // ── 1. 预演后若已签署病历发生修订，external-write-port 与 structured-directive 签批均在产生副作用前返回 409 EXPECTED_VERSION_CONFLICT ──
+    let externalSubmitCalls = 0
+    const baseAdapter = createReferenceExternalClinicalWriteAdapter({
+      supportedWriteKinds: ['medication-order-draft'],
+    })
+    const spyAdapter: ExternalClinicalWritePort = {
+      ...baseAdapter,
+      async submitCommand(input) {
+        externalSubmitCalls += 1
+        return baseAdapter.submitCommand(input)
+      },
+    }
+    const extRuntime = await createSpecialistLiteRuntime({
+      externalPorts: [{
+        token: EXTERNAL_CLINICAL_WRITE_PORT,
+        implementation: spyAdapter,
+        providerModuleId: 'external',
+      }],
+    })
+    const extReg = await signIn(extRuntime, 'registrar@demo.clinmesh.local')
+    const extDoc = await signIn(extRuntime, 'doctor@demo.clinmesh.local')
+    const kaseExt = await createDirectIntakeOutpatientCase(extRuntime, extReg, extDoc, 'EXT-VER')
+
+    // 先签署病历与主诊断
+    const initExtEdit = editClinicalChangesetResponseSchema.parse(await (await extRuntime.app.request(
+      '/api/his/v1/clinical-changesets/actions/edit',
+      {
+        method: 'POST',
+        headers: cmdHeaders(extDoc),
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: kaseExt.caseId,
+            expectedRev: 0,
+            edits: [
+              { groupKind: 'clinical-note', action: 'patch', operations: fullClinicalNoteEditOperations() },
+              { groupKind: 'diagnosis-set', action: 'patch', operations: defaultDiagnosisEditOperations() },
+            ],
+          },
+        }),
+      },
+    )).json()).data.changeset
+    const { signRes: initSignRes } = await previewAndSign(extRuntime, extDoc, {
+      subjectId: kaseExt.caseId,
+      expectedRev: initExtEdit.rev,
+      selectedGroupIds: initExtEdit.groups.map(g => g.groupId),
+    })
+    expect(initSignRes.status).toBe(200)
+    const afterInitExt = signClinicalChangesetResponseSchema.parse(await initSignRes.json()).data.changeset
+
+    // 起草外部处方并完成预演（锁定首版 Composition）
+    const rxEdit = editClinicalChangesetResponseSchema.parse(await (await extRuntime.app.request(
+      '/api/his/v1/clinical-changesets/actions/edit',
+      {
+        method: 'POST',
+        headers: cmdHeaders(extDoc),
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: kaseExt.caseId,
+            expectedRev: afterInitExt.rev,
+            edits: [{ groupKind: 'prescription-sheet', action: 'patch', operations: defaultPrescriptionEditOperations() }],
+          },
+        }),
+      },
+    )).json()).data.changeset
+    const extRxGroup = rxEdit.groups.find(g => g.groupKind === 'prescription-sheet' && g.status === 'draft')!
+    const extPreview = previewClinicalChangesetSignResponseSchema.parse(await (await extRuntime.app.request(
+      '/api/his/v1/clinical-changesets/actions/preview-sign',
+      {
+        method: 'POST',
+        headers: previewHeaders(extDoc),
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: kaseExt.caseId,
+            expectedRev: rxEdit.rev,
+            selectedGroupIds: [extRxGroup.groupId],
+          },
+        }),
+      },
+    )).json())
+    expect(extPreview.canSign).toBe(true)
+    const [compRef, compVer] = Object.entries(extPreview.expectedVersions).find(([ref]) => ref.startsWith('Composition/'))!
+    const compId = compRef.slice('Composition/'.length)
+
+    // 另一标签页在预演与签批之间修订签署病历（不改 Encounter 版本）
+    const reviseExtRes = await extRuntime.app.request(
+      `/api/his/v1/clinical-documents/${compId}/actions/revise`,
+      {
+        method: 'POST',
+        headers: cmdHeaders(extDoc),
+        body: JSON.stringify({
+          expectedVersions: {
+            [compRef]: compVer,
+            [`Encounter/${kaseExt.encounterId}`]: extPreview.expectedVersions[`Encounter/${kaseExt.encounterId}`],
+          },
+          input: {
+            reason: '并发修订病历导致外部写基线陈旧',
+            document: {
+              chiefComplaint: '咽痛伴低热 2 天',
+              historyOfPresentIllness: '并发修订：补充咽痛病史。',
+              priorMedicalHistory: '否认高血压、糖尿病史。',
+              allergyHistory: '否认药物过敏史。',
+              physicalExamination: '咽部充血。',
+              assessment: '急性上呼吸道感染。',
+              disposition: '对症支持治疗。',
+              followUp: '症状加重复诊。',
+            },
+          },
+        }),
+      },
+    )
+    expect(reviseExtRes.status, await reviseExtRes.clone().text()).toBe(200)
+
+    const staleExtSignRes = await extRuntime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+      method: 'POST',
+      headers: cmdHeaders(extDoc),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: kaseExt.caseId,
+          expectedRev: rxEdit.rev,
+          selectedGroupIds: [extRxGroup.groupId],
+          previewDigest: extPreview.payloadDigest,
+        },
+      }),
+    })
+    expect(staleExtSignRes.status).toBe(409)
+    expect(apiErrorSchema.parse(await staleExtSignRes.json()).error.code).toBe('EXPECTED_VERSION_CONFLICT')
+    expect(externalSubmitCalls).toBe(0)
+
+    // 同样验证 structured-directive 路径在病历并发修订后拒绝签发指令且不写 clinical_directive_receipt
+    const dirRuntime = await createSpecialistLiteRuntime()
+    const dirReg = await signIn(dirRuntime, 'registrar@demo.clinmesh.local')
+    const dirDoc = await signIn(dirRuntime, 'doctor@demo.clinmesh.local')
+    const kaseDir = await createDirectIntakeOutpatientCase(dirRuntime, dirReg, dirDoc, 'DIR-VER')
+    const initDirEdit = editClinicalChangesetResponseSchema.parse(await (await dirRuntime.app.request(
+      '/api/his/v1/clinical-changesets/actions/edit',
+      {
+        method: 'POST',
+        headers: cmdHeaders(dirDoc),
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: kaseDir.caseId,
+            expectedRev: 0,
+            edits: [
+              { groupKind: 'clinical-note', action: 'patch', operations: fullClinicalNoteEditOperations() },
+              { groupKind: 'diagnosis-set', action: 'patch', operations: defaultDiagnosisEditOperations() },
+            ],
+          },
+        }),
+      },
+    )).json()).data.changeset
+    const { signRes: initDirSign } = await previewAndSign(dirRuntime, dirDoc, {
+      subjectId: kaseDir.caseId,
+      expectedRev: initDirEdit.rev,
+      selectedGroupIds: initDirEdit.groups.map(g => g.groupId),
+    })
+    expect(initDirSign.status).toBe(200)
+    const afterInitDir = signClinicalChangesetResponseSchema.parse(await initDirSign.json()).data.changeset
+    const dirEdit = editClinicalChangesetResponseSchema.parse(await (await dirRuntime.app.request(
+      '/api/his/v1/clinical-changesets/actions/edit',
+      {
+        method: 'POST',
+        headers: cmdHeaders(dirDoc),
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: kaseDir.caseId,
+            expectedRev: afterInitDir.rev,
+            edits: [{ groupKind: 'prescription-sheet', action: 'patch', operations: defaultPrescriptionEditOperations() }],
+          },
+        }),
+      },
+    )).json()).data.changeset
+    const dirRxGroup = dirEdit.groups.find(g => g.groupKind === 'prescription-sheet' && g.status === 'draft')!
+    const dirPreview = previewClinicalChangesetSignResponseSchema.parse(await (await dirRuntime.app.request(
+      '/api/his/v1/clinical-changesets/actions/preview-sign',
+      {
+        method: 'POST',
+        headers: previewHeaders(dirDoc),
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: kaseDir.caseId,
+            expectedRev: dirEdit.rev,
+            selectedGroupIds: [dirRxGroup.groupId],
+          },
+        }),
+      },
+    )).json())
+    const [dirCompRef, dirCompVer] = Object.entries(dirPreview.expectedVersions).find(([ref]) => ref.startsWith('Composition/'))!
+    const dirCompId = dirCompRef.slice('Composition/'.length)
+    const reviseDirRes = await dirRuntime.app.request(
+      `/api/his/v1/clinical-documents/${dirCompId}/actions/revise`,
+      {
+        method: 'POST',
+        headers: cmdHeaders(dirDoc),
+        body: JSON.stringify({
+          expectedVersions: {
+            [dirCompRef]: dirCompVer,
+            [`Encounter/${kaseDir.encounterId}`]: dirPreview.expectedVersions[`Encounter/${kaseDir.encounterId}`],
+          },
+          input: {
+            reason: '并发修订病历导致结构化指令基线陈旧',
+            document: {
+              chiefComplaint: '咽痛伴低热 2 天',
+              historyOfPresentIllness: '并发修订：补充咽痛病史。',
+              priorMedicalHistory: '否认高血压、糖尿病史。',
+              allergyHistory: '否认药物过敏史。',
+              physicalExamination: '咽部充血。',
+              assessment: '急性上呼吸道感染。',
+              disposition: '对症支持治疗。',
+              followUp: '症状加重复诊。',
+            },
+          },
+        }),
+      },
+    )
+    expect(reviseDirRes.status).toBe(200)
+
+    const staleDirSignRes = await dirRuntime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+      method: 'POST',
+      headers: cmdHeaders(dirDoc),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: kaseDir.caseId,
+          expectedRev: dirEdit.rev,
+          selectedGroupIds: [dirRxGroup.groupId],
+          previewDigest: dirPreview.payloadDigest,
+        },
+      }),
+    })
+    expect(staleDirSignRes.status).toBe(409)
+    expect(apiErrorSchema.parse(await staleDirSignRes.json()).error.code).toBe('EXPECTED_VERSION_CONFLICT')
+    expect(dirRuntime.database.driver.prepare(
+      'SELECT COUNT(*) AS cnt FROM clinical_directive_receipt WHERE changeset_id = ?',
+    ).get(dirEdit.changesetId)).toEqual({ cnt: 0 })
+
+    // ── 2. lookupReceipt 返回 submitted + downstreamStatus=returned 时，持久化下游退回列、变更进 downstream-returned 且不满足完诊用药条件 ──
+    const returnedAdapter: ExternalClinicalWritePort = {
+      ...createReferenceExternalClinicalWriteAdapter({
+        supportedWriteKinds: ['medication-order-draft'],
+      }),
+      async submitCommand(input) {
+        return {
+          status: 'unknown',
+          provider: 'external-adapter',
+          idempotencyKey: input.idempotencyKey,
+          errorCode: 'timeout',
+          reason: '模拟外部提交超时以触发 lookupReceipt 对账',
+          reconciliationState: 'reconciliation-frozen',
+          mustLookupByOriginalKey: true,
+        }
+      },
+      async lookupReceipt(input) {
+        return {
+          status: 'found',
+          provider: 'external-adapter',
+          idempotencyKey: input.idempotencyKey,
+          submitStatus: 'submitted',
+          externalReceiptId: 'ext-rx-returned-001',
+          recordedAt: '2026-12-09T10:00:00.000Z',
+          reconciliationState: 'reconciled',
+          downstreamStatus: {
+            status: 'returned',
+            stateSequence: 2,
+            updatedAt: '2026-12-09T10:05:00.000Z',
+            returnReason: '院外药房审方退回：剂量需复核',
+            returnedBy: 'ext-pharmacist-01',
+            returnedByKind: 'role',
+            returnedAt: '2026-12-09T10:05:00.000Z',
+          },
+        }
+      },
+    }
+    const retRuntime = await createSpecialistLiteRuntime({
+      externalPorts: [{
+        token: EXTERNAL_CLINICAL_WRITE_PORT,
+        implementation: returnedAdapter,
+        providerModuleId: 'external',
+      }],
+    })
+    const retReg = await signIn(retRuntime, 'registrar@demo.clinmesh.local')
+    const retDoc = await signIn(retRuntime, 'doctor@demo.clinmesh.local')
+    const kaseRet = await createDirectIntakeOutpatientCase(retRuntime, retReg, retDoc, 'EXT-RET')
+
+    const retEdit = editClinicalChangesetResponseSchema.parse(await (await retRuntime.app.request(
+      '/api/his/v1/clinical-changesets/actions/edit',
+      {
+        method: 'POST',
+        headers: cmdHeaders(retDoc),
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: kaseRet.caseId,
+            expectedRev: 0,
+            edits: [
+              { groupKind: 'clinical-note', action: 'patch', operations: fullClinicalNoteEditOperations() },
+              { groupKind: 'diagnosis-set', action: 'patch', operations: defaultDiagnosisEditOperations() },
+              { groupKind: 'prescription-sheet', action: 'patch', operations: defaultPrescriptionEditOperations() },
+            ],
+          },
+        }),
+      },
+    )).json()).data.changeset
+    const { signRes: retSignRes } = await previewAndSign(retRuntime, retDoc, {
+      subjectId: kaseRet.caseId,
+      expectedRev: retEdit.rev,
+      selectedGroupIds: retEdit.groups.map(g => g.groupId),
+    })
+    expect(retSignRes.status, await retSignRes.clone().text()).toBe(200)
+    const retSign = signClinicalChangesetResponseSchema.parse(await retSignRes.json()).data
+    expect(retSign.changeset.status).toBe('attention-required')
+    expect(retSign.changeset.attentionReason).toBe('downstream-returned')
+    const retRxGroup = retSign.changeset.groups.find(g => g.groupKind === 'prescription-sheet')!
+    expect(retRxGroup.status).toBe('committed')
+    expect(retRxGroup.downstreamStatus).toBe('returned')
+    expect(retRxGroup.downstreamSource).toBe('external-system')
+    expect(retRxGroup.downstreamReason).toBe('院外药房审方退回：剂量需复核')
+
+    // 被退回的外部处方不可满足门诊完诊用药结论门禁
+    const retComp = encounterCompletionPreviewSchema.parse(await (await retRuntime.app.request(
+      `/api/his/v1/encounters/${kaseRet.encounterId}/completion`,
+      { headers: { cookie: retDoc } },
+    )).json())
+    expect(retComp.canComplete).toBe(false)
+    expect(retComp.items.find(item => item.code === 'medication-conclusion-recorded')?.status).toBe('incomplete')
+  })
 })

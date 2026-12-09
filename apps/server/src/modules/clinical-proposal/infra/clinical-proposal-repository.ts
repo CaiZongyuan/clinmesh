@@ -843,6 +843,13 @@ export class ClinicalProposalRepository {
       readonly leaseVersion: number
       readonly receiptJson: string
       readonly updatedAt: string
+      readonly downstream?: {
+        readonly status: 'accepted' | 'returned' | 'cancelled' | 'completed'
+        readonly seq: number
+        readonly source: 'external-system'
+        readonly reason: string | null
+        readonly updatedAt: string
+      } | undefined
     },
   ): boolean {
     const result = this.#database.driver.prepare(`
@@ -851,6 +858,11 @@ export class ClinicalProposalRepository {
           receipt_json = ?,
           error_json = NULL,
           reconciliation_state = NULL,
+          downstream_status = ?,
+          downstream_status_seq = ?,
+          downstream_source = ?,
+          downstream_reason = ?,
+          downstream_updated_at = ?,
           updated_at = ?
       WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
         AND status = 'executing'
@@ -858,6 +870,11 @@ export class ClinicalProposalRepository {
         AND lease_version = ?
     `).run(
       input.receiptJson,
+      input.downstream?.status ?? null,
+      input.downstream?.seq ?? null,
+      input.downstream?.source ?? null,
+      input.downstream?.reason ?? null,
+      input.downstream?.updatedAt ?? null,
       input.updatedAt,
       scope.workspaceId,
       scope.epoch,
