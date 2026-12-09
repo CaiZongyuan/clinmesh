@@ -12,6 +12,7 @@ import {
 } from 'quickjs-wasi'
 import {
   parsePlatformOperatorResult,
+  platformOperatorInputSchema,
   type DiseasePackOperatorFailureReason,
   type PlatformOperatorInput,
   type PlatformOperatorOutputKind,
@@ -20,14 +21,14 @@ import {
 
 /**
  * 专病包算子 QuickJS 沙箱限额（基于 `quickjs-wasi@3.6.2` 本机实测）：
- * - 内存 16 MiB、栈 256 KiB、输入/输出 JSON 上限 1 MiB；
- * - 指令预算以中断回调计数为主（确定性），另设 50 ms 墙钟兜底。
+ * - 内存 16 MiB、栈 256 KiB、输入 JSON 上限 1 MiB；
+ * - 指令预算以中断回调计数为主（确定性），另设 50 ms 墙钟兜底覆盖冷编译与执行全过程；
+ * - 输出不设额外字节上限，由 16 MiB 内存上限与严格结果 schema 共同约束。
  */
 export const OPERATOR_SANDBOX_LIMITS = Object.freeze({
   maxBytecodeCacheEntries: 512,
   maxInputJsonBytes: 1 * 1024 * 1024,
   maxInterruptTicks: 100,
-  maxOutputJsonBytes: 1 * 1024 * 1024,
   maxStackSizeBytes: 256 * 1024,
   memoryLimitBytes: 16 * 1024 * 1024,
   wallClockTimeoutMs: 50,
@@ -164,7 +165,6 @@ export interface QuickJsOperatorSandboxOptions {
   readonly maxBytecodeCacheEntries?: number | undefined
   readonly maxInputJsonBytes?: number | undefined
   readonly maxInterruptTicks?: number | undefined
-  readonly maxOutputJsonBytes?: number | undefined
   readonly maxStackSizeBytes?: number | undefined
   readonly memoryLimitBytes?: number | undefined
   readonly moduleDir?: string | undefined
@@ -172,6 +172,13 @@ export interface QuickJsOperatorSandboxOptions {
   readonly wallClockTimeoutMs?: number | undefined
   readonly wasmBytes?: Uint8Array | undefined
   readonly wasmPath?: string | undefined
+}
+
+class CompileWallClockTimeoutError extends Error {
+  constructor(elapsedMs: number, limitMs: number) {
+    super(`Operator cold compilation exceeded wall-clock timeout (${elapsedMs.toFixed(1)}ms > ${limitMs}ms)`)
+    this.name = 'CompileWallClockTimeoutError'
+  }
 }
 
 function formatErrorDetail(error: unknown): string {
@@ -201,16 +208,16 @@ function classifyVmError(
 
 /**
  * 专病包算子 QuickJS-WASM 无能力沙箱执行器：
+ * - 入口严格使用 `platformOperatorInputSchema` 校验后再序列化进入客体；
  * - 编译与执行分离：仅在独立编译实例中生成字节码，并按 `(packId, packVersion, contentHash, opId@opVersion)` 缓存；
  * - 每次调用新建隔离执行实例、调用后立即销毁，裁掉时钟、随机数、动态求值、弱引用、性能计时、Promise 与 Proxy，不注入任何宿主函数；
- * - 主中断预算为确定性中断回调计数，辅以 50 ms 墙钟兜底。
+ * - 主中断预算为确定性中断回调计数，辅以覆盖整次调用（含冷编译与零回调阶段）的 50 ms 墙钟兜底。
  */
 export class QuickJsOperatorSandbox {
   readonly #bytecodeCache = new Map<string, Uint8Array>()
   readonly #maxBytecodeCacheEntries: number
   readonly #maxInputJsonBytes: number
   readonly #maxInterruptTicks: number
-  readonly #maxOutputJsonBytes: number
   readonly #maxStackSizeBytes: number
   readonly #memoryLimitBytes: number
   readonly #nowMs: () => number
@@ -223,7 +230,6 @@ export class QuickJsOperatorSandbox {
     this.#maxBytecodeCacheEntries = options?.maxBytecodeCacheEntries ?? OPERATOR_SANDBOX_LIMITS.maxBytecodeCacheEntries
     this.#maxInputJsonBytes = options?.maxInputJsonBytes ?? OPERATOR_SANDBOX_LIMITS.maxInputJsonBytes
     this.#maxInterruptTicks = options?.maxInterruptTicks ?? OPERATOR_SANDBOX_LIMITS.maxInterruptTicks
-    this.#maxOutputJsonBytes = options?.maxOutputJsonBytes ?? OPERATOR_SANDBOX_LIMITS.maxOutputJsonBytes
     this.#maxStackSizeBytes = options?.maxStackSizeBytes ?? OPERATOR_SANDBOX_LIMITS.maxStackSizeBytes
     this.#memoryLimitBytes = options?.memoryLimitBytes ?? OPERATOR_SANDBOX_LIMITS.memoryLimitBytes
     this.#nowMs = options?.nowMs ?? (() => performance.now())
@@ -251,21 +257,48 @@ export class QuickJsOperatorSandbox {
     return this.#wasmModule
   }
 
-  async #compileInIsolatedCompiler(sourceCode: string, filename: string): Promise<Uint8Array> {
+  async #compileInIsolatedCompiler(
+    sourceCode: string,
+    filename: string,
+    callStartedMs?: number,
+  ): Promise<Uint8Array> {
     const wasm = this.#ensureWasmModule()
+    let timedOut = false
     const compiler = await QuickJS.create({
+      ...(callStartedMs === undefined ? {} : {
+        interruptHandler: () => {
+          if (this.#nowMs() - callStartedMs > this.#wallClockTimeoutMs) {
+            timedOut = true
+            return true
+          }
+          return false
+        },
+      }),
       maxStackSize: this.#maxStackSizeBytes,
       memoryLimit: this.#memoryLimitBytes,
       wasi: LOCKED_DOWN_WASI,
       wasm,
     })
     try {
-      return compiler.compile(
+      const bytecode = compiler.compile(
         sourceCode,
         filename,
         EvalFlags.TYPE_GLOBAL | EvalFlags.STRICT,
         CompileFlags.STRIP_SOURCE,
       )
+      if (callStartedMs !== undefined) {
+        const elapsedMs = Math.max(0, this.#nowMs() - callStartedMs)
+        if (elapsedMs > this.#wallClockTimeoutMs) {
+          throw new CompileWallClockTimeoutError(elapsedMs, this.#wallClockTimeoutMs)
+        }
+      }
+      return bytecode
+    } catch (error) {
+      if (timedOut) {
+        const elapsedMs = callStartedMs === undefined ? this.#wallClockTimeoutMs : Math.max(0, this.#nowMs() - callStartedMs)
+        throw new CompileWallClockTimeoutError(elapsedMs, this.#wallClockTimeoutMs)
+      }
+      throw error
     } finally {
       compiler.dispose()
     }
@@ -284,6 +317,7 @@ export class QuickJsOperatorSandbox {
 
   async #getOrCompileOperatorBytecode(
     request: Pick<OperatorSandboxExecutionRequest, 'packId' | 'packVersion' | 'packContentHash' | 'operatorId' | 'operatorVersion' | 'sourceCode'>,
+    callStartedMs: number,
   ): Promise<{ readonly bytecode: Uint8Array; readonly cacheHit: boolean }> {
     const key = this.#cacheKey(request)
     const cached = this.#bytecodeCache.get(key)
@@ -291,7 +325,7 @@ export class QuickJsOperatorSandbox {
       return { bytecode: cached, cacheHit: true }
     }
     const filename = `${request.packId}/${request.operatorId}@${request.operatorVersion}.js`
-    const bytecode = await this.#compileInIsolatedCompiler(request.sourceCode, filename)
+    const bytecode = await this.#compileInIsolatedCompiler(request.sourceCode, filename, callStartedMs)
     if (this.#bytecodeCache.size >= this.#maxBytecodeCacheEntries) {
       const oldestKey = this.#bytecodeCache.keys().next().value
       if (oldestKey !== undefined) {
@@ -303,30 +337,47 @@ export class QuickJsOperatorSandbox {
   }
 
   async execute(request: OperatorSandboxExecutionRequest): Promise<OperatorSandboxExecutionOutcome> {
-    const callStartedMs = this.#nowMs()
-    const inputJson = JSON.stringify(request.input)
+    // 严格在沙箱输入边界通过契约 schema 校验，仅序列化经校验的数据对象，防止未声明字段（如 subject 身份字段）透传客体。
+    const validatedInput = platformOperatorInputSchema.parse(request.input)
+    const inputJson = JSON.stringify(validatedInput)
     const inputBytes = Buffer.byteLength(inputJson, 'utf8')
     if (inputBytes > this.#maxInputJsonBytes) {
       return {
         cacheHit: false,
         detail: `Serialized operator input exceeds limit (${inputBytes} > ${this.#maxInputJsonBytes} bytes)`,
         deterministic: true,
-        durationMs: Math.max(0, this.#nowMs() - callStartedMs),
+        durationMs: 0,
         interruptTicks: 0,
         ok: false,
         reason: 'input-too-large',
       }
     }
 
-    let hardeningBytecode: Uint8Array
+    // 进程级一次性 WASM 模块与加固字节码初始化独立于单次算子调用预算。
+    const wasm = this.#ensureWasmModule()
+    const hardeningBytecode = await this.#ensureHardeningBytecode()
+
+    // 50 ms 墙钟兜底覆盖本次算子冷编译、实例装载与执行全过程（包括零中断回调阶段）。
+    const callStartedMs = this.#nowMs()
+
     let operatorBytecode: Uint8Array
     let cacheHit = false
     try {
-      hardeningBytecode = await this.#ensureHardeningBytecode()
-      const compiled = await this.#getOrCompileOperatorBytecode(request)
+      const compiled = await this.#getOrCompileOperatorBytecode(request, callStartedMs)
       operatorBytecode = compiled.bytecode
       cacheHit = compiled.cacheHit
     } catch (error) {
+      if (error instanceof CompileWallClockTimeoutError) {
+        return {
+          cacheHit: false,
+          detail: formatErrorDetail(error),
+          deterministic: false,
+          durationMs: Math.max(0, this.#nowMs() - callStartedMs),
+          interruptTicks: 0,
+          ok: false,
+          reason: 'wall-clock-timeout',
+        }
+      }
       return {
         cacheHit: false,
         detail: formatErrorDetail(error),
@@ -338,10 +389,8 @@ export class QuickJsOperatorSandbox {
       }
     }
 
-    const wasm = this.#ensureWasmModule()
     let guestActive = false
     let interruptTicks = 0
-    let guestStartedMs = 0
     let interruptReason: 'instruction-budget-exceeded' | 'wall-clock-timeout' | null = null
 
     const vm = await QuickJS.create({
@@ -352,7 +401,7 @@ export class QuickJsOperatorSandbox {
           interruptReason = 'instruction-budget-exceeded'
           return true
         }
-        if (this.#nowMs() - guestStartedMs > this.#wallClockTimeoutMs) {
+        if (this.#nowMs() - callStartedMs > this.#wallClockTimeoutMs) {
           interruptReason = 'wall-clock-timeout'
           return true
         }
@@ -373,7 +422,6 @@ export class QuickJsOperatorSandbox {
       vm.evalBytecode(hardeningBytecode).dispose()
 
       guestActive = true
-      guestStartedMs = this.#nowMs()
       vm.evalBytecode(operatorBytecode).dispose()
 
       evaluateHandle = vm.global.getProp('evaluate')
@@ -394,12 +442,25 @@ export class QuickJsOperatorSandbox {
       resultHandle = vm.callFunction(evaluateHandle, vm.undefined, inputHandle)
       guestActive = false
 
+      const elapsedAfterEvalMs = Math.max(0, this.#nowMs() - callStartedMs)
+      if (elapsedAfterEvalMs > this.#wallClockTimeoutMs) {
+        return {
+          cacheHit,
+          detail: `Operator execution exceeded wall-clock timeout (${elapsedAfterEvalMs.toFixed(1)}ms > ${this.#wallClockTimeoutMs}ms)`,
+          deterministic: false,
+          durationMs: elapsedAfterEvalMs,
+          interruptTicks,
+          ok: false,
+          reason: 'wall-clock-timeout',
+        }
+      }
+
       if (!resultHandle.isString) {
         return {
           cacheHit,
           detail: `Operator evaluate() must return a JSON string (received typeof '${resultHandle.typeof}')`,
           deterministic: true,
-          durationMs: Math.max(0, this.#nowMs() - callStartedMs),
+          durationMs: elapsedAfterEvalMs,
           interruptTicks,
           ok: false,
           reason: 'output-invalid',
@@ -407,18 +468,6 @@ export class QuickJsOperatorSandbox {
       }
 
       const outputJson = resultHandle.toString()
-      const outputBytes = Buffer.byteLength(outputJson, 'utf8')
-      if (outputBytes > this.#maxOutputJsonBytes) {
-        return {
-          cacheHit,
-          detail: `Operator output JSON exceeds limit (${outputBytes} > ${this.#maxOutputJsonBytes} bytes)`,
-          deterministic: true,
-          durationMs: Math.max(0, this.#nowMs() - callStartedMs),
-          interruptTicks,
-          ok: false,
-          reason: 'output-invalid',
-        }
-      }
 
       let rawParsed: unknown
       try {

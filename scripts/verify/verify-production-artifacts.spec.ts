@@ -112,11 +112,56 @@ function buildValidV2RecognitionPackFiles(
   return files
 }
 
+const SHIPPED_OPERATOR_SANDBOX_ESM = `
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { EvalFlags, Intrinsics, QuickJS } from 'quickjs-wasi';
+
+export class QuickJsOperatorSandbox {
+  #moduleDir;
+  constructor(options = {}) {
+    if (options.allowPackageFallback !== false) {
+      throw new Error('Production smoke must disable package fallback');
+    }
+    this.#moduleDir = options.moduleDir;
+  }
+  async execute(request) {
+    const wasmBytes = readFileSync(join(this.#moduleDir, 'quickjs.wasm'));
+    const wasmModule = new WebAssembly.Module(wasmBytes);
+    const compiler = await QuickJS.create({ wasm: wasmModule });
+    let bytecode;
+    try {
+      bytecode = compiler.compile(request.sourceCode, '<smoke>', EvalFlags.TYPE_GLOBAL | EvalFlags.STRICT);
+    } finally {
+      compiler.dispose();
+    }
+    const vm = await QuickJS.create({
+      wasm: wasmModule,
+      intrinsics: Intrinsics.JSON | Intrinsics.REGEXP | Intrinsics.MAP_SET | Intrinsics.TYPED_ARRAYS | Intrinsics.BIG_INT,
+    });
+    try {
+      vm.evalBytecode(bytecode).dispose();
+      const fn = vm.global.getProp('evaluate');
+      const arg = vm.newString(JSON.stringify(request.input));
+      const res = vm.callFunction(fn, vm.undefined, arg);
+      const out = res.toString();
+      res.dispose();
+      arg.dispose();
+      fn.dispose();
+      return { ok: true, result: JSON.parse(out) };
+    } finally {
+      vm.dispose();
+    }
+  }
+}
+`
+
 function cleanFixtureFiles(): Record<string, string | Uint8Array> {
   return {
     'apps/server/package.json': JSON.stringify({ name: '@clinmesh/server', dependencies: { hono: '4.13.3', 'quickjs-wasi': '3.6.2' } }),
     'apps/web/package.json': JSON.stringify({ name: '@clinmesh/web', dependencies: { react: '19.2.3' } }),
     'apps/server/dist/index.js': 'export const app = () => "/api/agents/sessions";\n',
+    'apps/server/dist/operator-sandbox.js': SHIPPED_OPERATOR_SANDBOX_ESM,
     'apps/server/dist/quickjs.wasm': SHIPPED_QUICKJS_WASM_BYTES,
     ...buildValidV2RecognitionPackFiles('sample-pack'),
     'apps/web/dist/index.html': '<!doctype html><html><body><script src="/assets/main.js"></script></body></html>\n',
@@ -136,14 +181,23 @@ describe('verifyProductionArtifacts', () => {
     const result = await verifyProductionArtifacts(root)
 
     expect(result.violations).toEqual([])
-    expect(result.scannedFiles).toEqual({ server: 7, web: 2 })
+    expect(result.scannedFiles).toEqual({ server: 8, web: 2 })
   })
 
-  it('rejects missing, corrupted, or inlined QuickJS operator sandbox artifacts', async () => {
+  it('rejects missing entrypoint, missing/corrupted wasm, extra output fields, or inlined QuickJS artifacts', async () => {
+    const withoutEntrypoint = cleanFixtureFiles()
+    delete withoutEntrypoint['apps/server/dist/operator-sandbox.js']
+    const missingEntrypointResult = await verifyProductionArtifacts(createFixture(withoutEntrypoint))
+    expect(missingEntrypointResult.violations.some(
+      v => v.category === 'missing-operator-sandbox' && v.file === 'apps/server/dist/operator-sandbox.js',
+    )).toBe(true)
+
     const withoutWasm = cleanFixtureFiles()
     delete withoutWasm['apps/server/dist/quickjs.wasm']
     const missingWasmResult = await verifyProductionArtifacts(createFixture(withoutWasm))
-    expect(missingWasmResult.violations.some(v => v.category === 'missing-operator-sandbox')).toBe(true)
+    expect(missingWasmResult.violations.some(
+      v => v.category === 'missing-operator-sandbox' && v.file === 'apps/server/dist/quickjs.wasm',
+    )).toBe(true)
 
     const corruptedWasmResult = await verifyProductionArtifacts(createFixture({
       ...cleanFixtureFiles(),
@@ -151,11 +205,82 @@ describe('verifyProductionArtifacts', () => {
     }))
     expect(corruptedWasmResult.violations.some(v => v.category === 'invalid-operator-sandbox')).toBe(true)
 
+    const extraFieldResult = await verifyProductionArtifacts(createFixture({
+      ...cleanFixtureFiles(),
+      'apps/server/dist/operator-sandbox.js': `
+        export class QuickJsOperatorSandbox {
+          async execute() {
+            return { ok: true, result: { kind: 'quantity', unit: 'mmol/L', value: 0.8, extra: true } };
+          }
+        }
+      `,
+    }))
+    expect(extraFieldResult.violations.some(
+      v => v.category === 'invalid-operator-sandbox' && v.detail.includes('strict schema validation'),
+    )).toBe(true)
+
     const inlinedQuickJsResult = await verifyProductionArtifacts(createFixture({
       ...cleanFixtureFiles(),
       'apps/server/dist/index.js': 'export function leak() { return exports.qjs_init2(0); }\n',
     }))
     expect(inlinedQuickJsResult.violations.some(v => v.category === 'inlined-operator-sandbox')).toBe(true)
+  })
+
+  it('rejects official packs whose declared operator conflicts with or is absent from disease-pack-operators.lock.json', async () => {
+    const opSource = `function evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 1 }); }\n`
+    const opSha = createHash('sha256').update(opSource, 'utf8').digest('hex')
+    const basePack = buildValidV2RecognitionPackFiles('sample-pack')
+    const manifestObj = JSON.parse(basePack['apps/server/dist/disease-packs/sample-pack/manifest.json']!) as Record<string, unknown>
+    manifestObj.operators = [{
+      entryFile: 'operators/calc.js',
+      id: 'calc',
+      inputCategories: ['laboratory'],
+      maxInputFacts: 16,
+      outputKind: 'quantity',
+      params: [],
+      sha256: opSha,
+      version: 1,
+    }]
+    const checksumsObj = JSON.parse(basePack['apps/server/dist/disease-packs/sample-pack/checksums.json']!) as { files: Array<{ path: string; sha256: string }> }
+    checksumsObj.files.push({ path: 'operators/calc.js', sha256: opSha })
+    checksumsObj.files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+    const packWithOp: Record<string, string | Uint8Array> = {
+      ...cleanFixtureFiles(),
+      ...basePack,
+      'apps/server/dist/disease-packs/sample-pack/manifest.json': `${JSON.stringify(manifestObj, null, 2)}\n`,
+      'apps/server/dist/disease-packs/sample-pack/checksums.json': `${JSON.stringify(checksumsObj, null, 2)}\n`,
+      'apps/server/dist/disease-packs/sample-pack/operators/calc.js': opSource,
+    }
+
+    // Matching lock passes
+    const matchingRes = await verifyProductionArtifacts(createFixture({
+      ...packWithOp,
+      'data/manifests/disease-pack-operators.lock.json': JSON.stringify({
+        packs: { 'sample-pack': [{ id: 'calc', implementationSha256: opSha, version: 1 }] },
+        schemaVersion: 1,
+      }),
+    }))
+    expect(matchingRes.violations).toEqual([])
+
+    // Conflicting hash in lock fails
+    const conflictRes = await verifyProductionArtifacts(createFixture({
+      ...packWithOp,
+      'data/manifests/disease-pack-operators.lock.json': JSON.stringify({
+        packs: { 'sample-pack': [{ id: 'calc', implementationSha256: 'f'.repeat(64), version: 1 }] },
+        schemaVersion: 1,
+      }),
+    }))
+    expect(conflictRes.violations.some(v => v.category === 'invalid-official-disease-pack' && v.detail.includes('calc@1'))).toBe(true)
+
+    // Missing lock entry fails
+    const unlockedRes = await verifyProductionArtifacts(createFixture({
+      ...packWithOp,
+      'data/manifests/disease-pack-operators.lock.json': JSON.stringify({
+        packs: { 'sample-pack': [] },
+        schemaVersion: 1,
+      }),
+    }))
+    expect(unlockedRes.violations.some(v => v.category === 'invalid-official-disease-pack' && v.detail.includes('calc@1'))).toBe(true)
   })
 
   it('rejects missing, schema-invalid, tampered, or key-leaking shipped official disease packs in server dist', async () => {

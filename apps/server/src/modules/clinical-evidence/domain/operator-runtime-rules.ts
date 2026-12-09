@@ -17,10 +17,9 @@ function compareCodeUnits(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0
 }
 
-function effectiveTimestampRank(effectiveAt: string | null): number {
-  if (effectiveAt === null) return Number.NEGATIVE_INFINITY
-  const parsed = parseIsoTimestampMs(effectiveAt)
-  return parsed ?? Number.NEGATIVE_INFINITY
+function effectiveTimestampRank(effectiveAt: string | null): number | null {
+  if (effectiveAt === null) return null
+  return parseIsoTimestampMs(effectiveAt)
 }
 
 /**
@@ -29,7 +28,7 @@ function effectiveTimestampRank(effectiveAt: string | null): number {
  * - 仅保留 `eligibleForScoringAndRedLine === true`（未采信外院资料、过期与冲突事实自动排除）；
  * - 记录状态排除 `entered-in-error`（保持 `final`、`amended` 及后续 W4-2 `corrected` 可评分）；
  * - 仅保留属于算子声明 `inputCategories` 的事实；
- * - 超出 `maxInputFacts` 时按生效时间从新到旧、再按 `factId` 字典序确定性截取。
+ * - 超出 `maxInputFacts` 时按生效时间从新到旧（缺生效时间的排在后）、再按 `factId` 字典序确定性截取。
  */
 export function selectScorableFactsForOperator(
   facts: readonly ClinicalFact[],
@@ -62,8 +61,13 @@ export function selectScorableFactsForOperator(
   }
 
   scorable.sort((left, right) => {
-    const timeDiff = effectiveTimestampRank(right.effectiveAt) - effectiveTimestampRank(left.effectiveAt)
-    if (timeDiff !== 0) return timeDiff
+    const leftTime = effectiveTimestampRank(left.effectiveAt)
+    const rightTime = effectiveTimestampRank(right.effectiveAt)
+    if (leftTime !== rightTime) {
+      if (leftTime === null) return 1
+      if (rightTime === null) return -1
+      return rightTime - leftTime
+    }
     return compareCodeUnits(left.factId, right.factId)
   })
 

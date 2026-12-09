@@ -287,14 +287,14 @@ export class DiseasePackRegistry {
   }
 
   #seedOperatorLocks(pack: DiseasePack, artifactFiles?: ReadonlyMap<string, Uint8Array>): void {
+    // 仅使用经过真实制品文件字节摘要校验通过的算子建锁，禁止无制品字节的内存包以声明哈希预占进程锁。
+    if (artifactFiles === undefined) return
     const packId = pack.manifest.id
     for (const op of pack.manifest.operators) {
       const lockKey = this.#operatorLockKey(packId, op.id, op.version)
       if (this.#operatorLockByPackAndOp.has(lockKey)) continue
-      if (artifactFiles !== undefined) {
-        const bytes = artifactFiles.get(op.entryFile)
-        if (bytes === undefined || sha256HexBytes(bytes) !== op.sha256) continue
-      }
+      const bytes = artifactFiles.get(op.entryFile)
+      if (bytes === undefined || sha256HexBytes(bytes) !== op.sha256) continue
       this.#operatorLockByPackAndOp.set(lockKey, {
         id: op.id,
         implementationSha256: op.sha256,
@@ -789,50 +789,54 @@ export class DiseasePackRuntimeService {
     }
 
     const nowIso = this.#now().toISOString()
-    const sourceBytes = this.registry.getOperatorSourceBytes(input.packId, input.packVersion, declaration.entryFile)
-    if (sourceBytes === undefined) {
+    const failOperator = (failure: {
+      readonly detail: string
+      readonly deterministic: boolean
+      readonly reason: DiseasePackOperatorFailureReason
+    }): PlatformOperatorResult => {
       this.registry.recordOperatorFailure(input.packId, input.packVersion, declaration.id, declaration.version, {
-        detail: `Operator source file '${declaration.entryFile}' is missing from pack artifact`,
-        deterministic: true,
+        ...failure,
         nowIso,
-        reason: 'lock-mismatch',
       })
       return { kind: 'unavailable', reason: 'operator-failed' }
+    }
+
+    const sourceBytes = this.registry.getOperatorSourceBytes(input.packId, input.packVersion, declaration.entryFile)
+    if (sourceBytes === undefined) {
+      return failOperator({
+        detail: `Operator source file '${declaration.entryFile}' is missing from pack artifact`,
+        deterministic: true,
+        reason: 'lock-mismatch',
+      })
     }
 
     const actualSha256 = sha256HexBytes(sourceBytes)
     if (actualSha256 !== declaration.sha256) {
-      this.registry.recordOperatorFailure(input.packId, input.packVersion, declaration.id, declaration.version, {
+      return failOperator({
         detail: `Operator ${declaration.id}@${declaration.version} SHA-256 mismatch (expected ${declaration.sha256}, actual ${actualSha256})`,
         deterministic: true,
-        nowIso,
         reason: 'lock-mismatch',
       })
-      return { kind: 'unavailable', reason: 'operator-failed' }
     }
 
     const lockCheck = this.registry.verifyAndRecordOperatorLock(input.packId, declaration, actualSha256)
     if (!lockCheck.ok) {
-      this.registry.recordOperatorFailure(input.packId, input.packVersion, declaration.id, declaration.version, {
+      return failOperator({
         detail: lockCheck.detail,
         deterministic: true,
-        nowIso,
         reason: 'lock-mismatch',
       })
-      return { kind: 'unavailable', reason: 'operator-failed' }
     }
 
     let sourceCode: string
     try {
       sourceCode = operatorSourceUtf8Decoder.decode(sourceBytes)
     } catch {
-      this.registry.recordOperatorFailure(input.packId, input.packVersion, declaration.id, declaration.version, {
+      return failOperator({
         detail: `Operator source '${declaration.entryFile}' contains invalid UTF-8 bytes`,
         deterministic: true,
-        nowIso,
         reason: 'compile-error',
       })
-      return { kind: 'unavailable', reason: 'operator-failed' }
     }
 
     const ledger = this.#factLedger.buildInternalLedger(
@@ -866,15 +870,17 @@ export class DiseasePackRuntimeService {
       return outcome.result
     }
 
-    if (outcome.reason !== 'input-too-large') {
-      this.registry.recordOperatorFailure(input.packId, input.packVersion, declaration.id, declaration.version, {
-        detail: outcome.detail,
-        deterministic: outcome.deterministic,
-        nowIso,
-        reason: outcome.reason,
-      })
+    if (outcome.reason === 'input-too-large') {
+      // 单次输入体积超限仅拒绝本次调用、不禁用算子，且打断“连续墙钟超时”计数。
+      this.registry.recordOperatorSuccess(input.packId, input.packVersion, declaration.id, declaration.version)
+      return { kind: 'unavailable', reason: 'operator-failed' }
     }
-    return { kind: 'unavailable', reason: 'operator-failed' }
+
+    return failOperator({
+      detail: outcome.detail,
+      deterministic: outcome.deterministic,
+      reason: outcome.reason,
+    })
   }
 
   #safeReadPatientResource(
@@ -1689,7 +1695,9 @@ export class DiseasePackRuntimeService {
 
     for (const effective of this.registry.listEffective()) {
       const override = this.#loadOverride(context, subject.kind, subject.id, effective.pack.manifest.id, asOf)
-      const entry = this.#evaluateSinglePack(context, subject, effective, ledger, encounterMap, override, asOf)
+      const entry = this.#evaluateSinglePack(context, subject, effective, ledger, encounterMap, override, asOf, {
+        includeDegradation: true,
+      })
       entries.push(entry)
       if (entry.activationStatus !== 'active') continue
       activePacks.push(effective)
@@ -1868,6 +1876,7 @@ export class DiseasePackRuntimeService {
     encounterMap: Readonly<Record<string, string>>,
     override: DiseasePackOverrideRow | undefined,
     asOf: string,
+    options?: { readonly includeDegradation?: boolean | undefined },
   ): DiseasePackRuntimeEntry {
     const vocabulary = this.#resolvePackVocabulary(effective, context)
     const evalOptions = {
@@ -1912,7 +1921,9 @@ export class DiseasePackRuntimeService {
     }
 
     const manualOverrideNote = override?.note?.trim()
-    const degradation = this.registry.getPackDegradation(effective.pack.manifest.id, effective.pack.manifest.version)
+    const degradation = options?.includeDegradation === true
+      ? this.registry.getPackDegradation(effective.pack.manifest.id, effective.pack.manifest.version)
+      : undefined
     return diseasePackRuntimeEntrySchema.parse({
       activationReason: activation.activationReason,
       activationStatus: activation.activationStatus,

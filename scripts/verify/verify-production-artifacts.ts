@@ -1,14 +1,17 @@
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { platformOperatorQuantityResultSchema } from '../../packages/contracts/src/disease-pack-operators.ts'
 import {
   DiseasePackRegistry,
-  QuickJsOperatorSandbox,
+  OFFICIAL_OPERATOR_LOCK_FILENAME,
   discoverDefaultDiseasePackDirs,
+  officialOperatorLockFileSchema,
   readDiseasePackDirectory,
+  verifyDeclaredOperatorsAgainstLocks,
   type LoadedDiseasePackArtifact,
 } from '../../apps/server/src/modules/clinical-evidence/index.ts'
 
@@ -330,6 +333,9 @@ async function verifyShippedOperatorSandbox(
 ): Promise<void> {
   const distDir = resolve(rootDir, 'apps/server/dist')
   const wasmFile = resolve(distDir, 'quickjs.wasm')
+  const builtSandboxEntry = resolve(distDir, 'operator-sandbox.js')
+  let missingRequiredArtifact = false
+
   if (!existsSync(wasmFile) || !statSync(wasmFile).isFile()) {
     violations.push({
       target: 'server',
@@ -337,6 +343,20 @@ async function verifyShippedOperatorSandbox(
       category: 'missing-operator-sandbox',
       detail: 'shipped QuickJS WASM binary "apps/server/dist/quickjs.wasm" is missing',
     })
+    missingRequiredArtifact = true
+  }
+
+  if (!existsSync(builtSandboxEntry) || !statSync(builtSandboxEntry).isFile()) {
+    violations.push({
+      target: 'server',
+      file: 'apps/server/dist/operator-sandbox.js',
+      category: 'missing-operator-sandbox',
+      detail: 'shipped QuickJS sandbox production entrypoint "apps/server/dist/operator-sandbox.js" is missing',
+    })
+    missingRequiredArtifact = true
+  }
+
+  if (missingRequiredArtifact) {
     return
   }
 
@@ -374,98 +394,82 @@ async function verifyShippedOperatorSandbox(
     }
   }
 
-  // 在无源码树祖先的隔离临时目录中加载沙箱并执行夹具算子
+  // 在无源码树祖先的隔离临时目录中，仅通过构建产物入口 + 独立外置依赖副本加载沙箱并执行夹具算子（绝不回退源码执行器）
   const isolatedRoot = mkdtempSync(join(tmpdir(), 'clinmesh-prod-sandbox-verify-'))
   try {
     const isolatedDistDir = join(isolatedRoot, 'dist')
     mkdirSync(isolatedDistDir, { recursive: true })
     copyFileSync(wasmFile, join(isolatedDistDir, 'quickjs.wasm'))
 
-    const builtSandboxEntry = resolve(distDir, 'operator-sandbox.js')
-    if (existsSync(builtSandboxEntry) && statSync(builtSandboxEntry).isFile()) {
-      for (const entry of readdirSync(distDir, { withFileTypes: true })) {
-        if (entry.name === 'disease-packs' || entry.name === 'hospital-overlays' || entry.name === 'quickjs.wasm') continue
-        const src = join(distDir, entry.name)
-        const dst = join(isolatedDistDir, entry.name)
-        if (entry.isDirectory()) {
-          cpSync(src, dst, { dereference: false, recursive: true })
-        } else if (entry.isFile() && ['.js', '.mjs', '.cjs'].includes(extname(entry.name))) {
-          copyFileSync(src, dst)
-        }
+    for (const entry of readdirSync(distDir, { withFileTypes: true })) {
+      if (entry.name === 'disease-packs' || entry.name === 'hospital-overlays' || entry.name === 'quickjs.wasm') continue
+      const src = join(distDir, entry.name)
+      const dst = join(isolatedDistDir, entry.name)
+      if (entry.isDirectory()) {
+        cpSync(src, dst, { dereference: false, recursive: true })
+      } else if (entry.isFile() && ['.js', '.mjs', '.cjs'].includes(extname(entry.name))) {
+        copyFileSync(src, dst)
       }
-      const serverReq = createRequire(resolve(DEFAULT_REPO_ROOT, 'apps/server/package.json'))
-      const quickJsPkgDir = dirname(serverReq.resolve('quickjs-wasi/package.json'))
-      mkdirSync(join(isolatedRoot, 'node_modules'), { recursive: true })
-      symlinkSync(quickJsPkgDir, join(isolatedRoot, 'node_modules', 'quickjs-wasi'), 'junction')
-
-      const smokeScript = `
-        import { resolve } from 'node:path';
-        import { QuickJsOperatorSandbox } from './dist/operator-sandbox.js';
-        const sandbox = new QuickJsOperatorSandbox({
-          allowPackageFallback: false,
-          moduleDir: resolve('./dist'),
-        });
-        const outcome = await sandbox.execute({
-          expectedOutputKind: 'quantity',
-          input: ${JSON.stringify(PROD_SANDBOX_SMOKE_INPUT)},
-          operatorId: 'prod-smoke',
-          operatorVersion: 1,
-          packContentHash: '${'a'.repeat(64)}',
-          packId: 'prod-smoke-pack',
-          packVersion: '1.0.0',
-          sourceCode: ${JSON.stringify(PROD_SANDBOX_SMOKE_OPERATOR)},
-        });
-        if (!outcome.ok) {
-          console.error('SANDBOX_FAILED:' + outcome.reason + ':' + outcome.detail);
-          process.exit(1);
-        }
-        process.stdout.write(JSON.stringify(outcome.result));
-      `
-      const stdout = execFileSync(
-        process.execPath,
-        ['--input-type=module', '-e', smokeScript],
-        { cwd: isolatedRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000 },
-      )
-      const parsed = JSON.parse(stdout) as { kind?: unknown; unit?: unknown; value?: unknown }
-      if (parsed.kind !== 'quantity' || parsed.unit !== 'mmol/L' || parsed.value !== 0.8) {
-        violations.push({
-          target: 'server',
-          file: 'apps/server/dist/operator-sandbox.js',
-          category: 'invalid-operator-sandbox',
-          detail: `isolated production sandbox smoke returned unexpected result: ${stdout}`,
-        })
-      }
-      return
     }
 
-    const sandbox = new QuickJsOperatorSandbox({
-      allowPackageFallback: false,
-      moduleDir: isolatedDistDir,
-    })
-    const outcome = await sandbox.execute({
-      expectedOutputKind: 'quantity',
-      input: PROD_SANDBOX_SMOKE_INPUT,
-      operatorId: 'prod-smoke',
-      operatorVersion: 1,
-      packContentHash: 'a'.repeat(64),
-      packId: 'prod-smoke-pack',
-      packVersion: '1.0.0',
-      sourceCode: PROD_SANDBOX_SMOKE_OPERATOR,
-    })
-    if (!outcome.ok || outcome.result.kind !== 'quantity' || outcome.result.value !== 0.8) {
+    // 复制独立生产依赖副本（仅携带 package.json 与 dist/，故意不复制包内 quickjs.wasm，强制验证加载 dist/quickjs.wasm）
+    const serverReq = createRequire(resolve(DEFAULT_REPO_ROOT, 'apps/server/package.json'))
+    const quickJsPkgDir = dirname(serverReq.resolve('quickjs-wasi/package.json'))
+    const isolatedQuickJsDir = join(isolatedRoot, 'node_modules', 'quickjs-wasi')
+    mkdirSync(isolatedQuickJsDir, { recursive: true })
+    copyFileSync(join(quickJsPkgDir, 'package.json'), join(isolatedQuickJsDir, 'package.json'))
+    cpSync(join(quickJsPkgDir, 'dist'), join(isolatedQuickJsDir, 'dist'), { dereference: true, recursive: true })
+
+    const smokeScript = `
+      import { resolve } from 'node:path';
+      import { QuickJsOperatorSandbox } from './dist/operator-sandbox.js';
+      const sandbox = new QuickJsOperatorSandbox({
+        allowPackageFallback: false,
+        moduleDir: resolve('./dist'),
+      });
+      const outcome = await sandbox.execute({
+        expectedOutputKind: 'quantity',
+        input: ${JSON.stringify(PROD_SANDBOX_SMOKE_INPUT)},
+        operatorId: 'prod-smoke',
+        operatorVersion: 1,
+        packContentHash: '${'a'.repeat(64)}',
+        packId: 'prod-smoke-pack',
+        packVersion: '1.0.0',
+        sourceCode: ${JSON.stringify(PROD_SANDBOX_SMOKE_OPERATOR)},
+      });
+      if (!outcome.ok) {
+        console.error('SANDBOX_FAILED:' + outcome.reason + ':' + outcome.detail);
+        process.exit(1);
+      }
+      process.stdout.write(JSON.stringify(outcome.result));
+    `
+    const stdout = execFileSync(
+      process.execPath,
+      ['--input-type=module', '-e', smokeScript],
+      { cwd: isolatedRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000 },
+    )
+    const parsedResult = platformOperatorQuantityResultSchema.safeParse(JSON.parse(stdout))
+    if (!parsedResult.success) {
       violations.push({
         target: 'server',
-        file: 'apps/server/dist/quickjs.wasm',
+        file: 'apps/server/dist/operator-sandbox.js',
         category: 'invalid-operator-sandbox',
-        detail: outcome.ok
-          ? `isolated sandbox smoke returned unexpected result: ${JSON.stringify(outcome.result)}`
-          : `isolated sandbox smoke failed (${outcome.reason}): ${outcome.detail}`,
+        detail: `isolated production sandbox smoke output failed strict schema validation: ${parsedResult.error.issues.map(i => i.message).join('; ')}`,
+      })
+      return
+    }
+    if (parsedResult.data.unit !== 'mmol/L' || parsedResult.data.value !== 0.8) {
+      violations.push({
+        target: 'server',
+        file: 'apps/server/dist/operator-sandbox.js',
+        category: 'invalid-operator-sandbox',
+        detail: `isolated production sandbox smoke returned unexpected result: ${stdout}`,
       })
     }
   } catch (error) {
     violations.push({
       target: 'server',
-      file: 'apps/server/dist/quickjs.wasm',
+      file: 'apps/server/dist/operator-sandbox.js',
       category: 'invalid-operator-sandbox',
       detail: `isolated production sandbox smoke threw: ${error instanceof Error ? error.message : String(error)}`,
     })
@@ -658,6 +662,52 @@ function verifyShippedOfficialDiseasePacks(
             file: `apps/server/disease-packs/${expectedPackDirName}`,
             category: 'invalid-official-disease-pack',
             detail: `failed to verify source official pack "${expectedPackDirName}": ${error instanceof Error ? error.message : String(error)}`,
+          })
+        }
+      }
+    }
+
+    // 4. 校验仓内官方算子版本锁（不依赖 .git 元数据，接入现有官方专病包门禁）
+    const operatorLockPath = resolve(rootDir, 'data/manifests', OFFICIAL_OPERATOR_LOCK_FILENAME)
+    const requireOperatorLockFile = existsSync(sourcePacksDir) && statSync(sourcePacksDir).isDirectory()
+    if (existsSync(operatorLockPath) || requireOperatorLockFile) {
+      if (!existsSync(operatorLockPath)) {
+        violations.push({
+          target: 'server',
+          file: `data/manifests/${OFFICIAL_OPERATOR_LOCK_FILENAME}`,
+          category: 'invalid-official-disease-pack',
+          detail: `official operator version lock file "data/manifests/${OFFICIAL_OPERATOR_LOCK_FILENAME}" is missing`,
+        })
+      } else {
+        try {
+          const lockFile = officialOperatorLockFileSchema.parse(JSON.parse(readFileSync(operatorLockPath, 'utf8')))
+          for (const artifact of loadedShippedById.values()) {
+            const declaredOperators = artifact.manifest.operators.map(op => ({
+              id: op.id,
+              implementationSha256: op.sha256,
+              version: op.version,
+            }))
+            const lockProblems = verifyDeclaredOperatorsAgainstLocks(
+              artifact.manifest.id,
+              declaredOperators,
+              lockFile.packs[artifact.manifest.id] ?? [],
+              { requireLockedOperators: true },
+            )
+            for (const problem of lockProblems) {
+              violations.push({
+                target: 'server',
+                file: `apps/server/dist/disease-packs/${artifact.manifest.id}/manifest.json`,
+                category: 'invalid-official-disease-pack',
+                detail: problem,
+              })
+            }
+          }
+        } catch (error) {
+          violations.push({
+            target: 'server',
+            file: `data/manifests/${OFFICIAL_OPERATOR_LOCK_FILENAME}`,
+            category: 'invalid-official-disease-pack',
+            detail: `failed to parse official operator version lock file: ${error instanceof Error ? error.message : String(error)}`,
           })
         }
       }

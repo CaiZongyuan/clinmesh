@@ -62,11 +62,40 @@ function makeRequest(
 }
 
 describe('QuickJsOperatorSandbox (W5-2a1)', () => {
-  it('enforces the measured default resource limits', () => {
+  it('enforces the measured default resource limits without an extra output JSON byte cap', () => {
     expect(OPERATOR_SANDBOX_LIMITS.memoryLimitBytes).toBe(16 * 1024 * 1024)
     expect(OPERATOR_SANDBOX_LIMITS.maxStackSizeBytes).toBe(256 * 1024)
     expect(OPERATOR_SANDBOX_LIMITS.maxInputJsonBytes).toBe(1 * 1024 * 1024)
     expect(OPERATOR_SANDBOX_LIMITS.wallClockTimeoutMs).toBe(50)
+    expect('maxOutputJsonBytes' in OPERATOR_SANDBOX_LIMITS).toBe(false)
+  })
+
+  it('validates request.input strictly against platformOperatorInputSchema before serializing to guest code', async () => {
+    const sandbox = new QuickJsOperatorSandbox()
+    const source = `function evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 1 }); }`
+
+    // Reject extra identity fields on subject
+    const badSubjectInput = {
+      ...sampleInput(),
+      subject: {
+        ageYears: 62,
+        name: '张三',
+        sex: 'male',
+      },
+    } as unknown as PlatformOperatorInput
+    await expect(sandbox.execute(makeRequest(source, { input: badSubjectInput }))).rejects.toThrow(/Unrecognized key/)
+
+    // Reject non-scorable fact passed directly to sandbox
+    const badFactInput = {
+      ...sampleInput(),
+      facts: [
+        {
+          ...sampleInput().facts[0]!,
+          presence: 'not-asked',
+        },
+      ],
+    } as unknown as PlatformOperatorInput
+    await expect(sandbox.execute(makeRequest(source, { input: badFactInput }))).rejects.toThrow()
   })
 
   it('executes a pure operator deterministically, caches bytecode by pack+hash+operator key, and isolates global state across calls', async () => {
@@ -320,25 +349,72 @@ describe('QuickJsOperatorSandbox (W5-2a1)', () => {
     }
   })
 
-  it('classifies wall-clock fallback timeout as non-deterministic when wall clock elapses before instruction budget', async () => {
-    let syntheticNow = 1000
-    const sandbox = new QuickJsOperatorSandbox({
+  it('classifies wall-clock fallback timeout as non-deterministic across interrupt, cold-compile, and zero-callback phases', async () => {
+    // 1. Interrupt-phase wall-clock timeout
+    let interruptClock = 1000
+    const interruptSandbox = new QuickJsOperatorSandbox({
       maxInterruptTicks: 100_000,
       nowMs: () => {
-        syntheticNow += 30
-        return syntheticNow
+        interruptClock += 30
+        return interruptClock
       },
       wallClockTimeoutMs: 50,
     })
 
-    const outcome = await sandbox.execute(makeRequest(
+    const interruptOutcome = await interruptSandbox.execute(makeRequest(
       `function evaluate() { let s = 0; for (let i = 0; i < 1000000; i++) s += i; return JSON.stringify({ kind: 'quantity', unit: 'u', value: s }); }`,
       { operatorId: 'slow-wall-clock' },
     ))
-    expect(outcome.ok).toBe(false)
-    if (!outcome.ok) {
-      expect(outcome.deterministic).toBe(false)
-      expect(outcome.reason).toBe('wall-clock-timeout')
+    expect(interruptOutcome.ok).toBe(false)
+    if (!interruptOutcome.ok) {
+      expect(interruptOutcome.deterministic).toBe(false)
+      expect(interruptOutcome.reason).toBe('wall-clock-timeout')
+    }
+
+    // 2. Cold-compile wall-clock timeout (clock jumps > 50 ms during first compilation)
+    let compileClock = 1000
+    const compileSandbox = new QuickJsOperatorSandbox({
+      nowMs: () => {
+        compileClock += 60
+        return compileClock
+      },
+      wallClockTimeoutMs: 50,
+    })
+    const compileOutcome = await compileSandbox.execute(makeRequest(
+      `function evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 1 }); }`,
+      { operatorId: 'slow-cold-compile' },
+    ))
+    expect(compileOutcome.ok).toBe(false)
+    if (!compileOutcome.ok) {
+      expect(compileOutcome.deterministic).toBe(false)
+      expect(compileOutcome.reason).toBe('wall-clock-timeout')
+    }
+
+    // 3. Zero-callback execution wall-clock timeout (cached bytecode, 0 interrupt ticks, clock stalls > 50 ms)
+    let zeroTickStall = false
+    let zeroTickClock = 1000
+    const zeroTickSandbox = new QuickJsOperatorSandbox({
+      nowMs: () => {
+        if (zeroTickStall) {
+          zeroTickClock += 60
+        }
+        return zeroTickClock
+      },
+      wallClockTimeoutMs: 50,
+    })
+    const fastSource = `function evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 1 }); }`
+    // Warm the bytecode cache first
+    const warmOutcome = await zeroTickSandbox.execute(makeRequest(fastSource, { operatorId: 'zero-tick-op' }))
+    expect(warmOutcome.ok).toBe(true)
+
+    // Inject > 50 ms stall on zero-callback execution
+    zeroTickStall = true
+    const stalledOutcome = await zeroTickSandbox.execute(makeRequest(fastSource, { operatorId: 'zero-tick-op' }))
+    expect(stalledOutcome.ok).toBe(false)
+    if (!stalledOutcome.ok) {
+      expect(stalledOutcome.deterministic).toBe(false)
+      expect(stalledOutcome.reason).toBe('wall-clock-timeout')
+      expect(stalledOutcome.interruptTicks).toBe(0)
     }
   })
 

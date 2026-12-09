@@ -148,6 +148,12 @@ export {
   type ExternalReportIngestionServiceOptions,
 } from './application/external-report-ingestion-service.ts'
 export {
+  OFFICIAL_OPERATOR_LOCK_FILENAME,
+  officialOperatorLockFileSchema,
+  verifyDeclaredOperatorsAgainstLocks,
+  type OfficialOperatorLockFile,
+} from './domain/operator-lock-rules.ts'
+export {
   classifyOutOfOrderArrival,
   compareSourceRevisions,
   computeExternalReportContentSha256,

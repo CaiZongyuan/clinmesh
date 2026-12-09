@@ -970,7 +970,9 @@ export const inpatientDiseasePackToggleInputSchema = diseasePackToggleBodySchema
   packId: diseasePackSlugSchema,
 }).strict()
 
-export const diseasePackToggleResponseSchema = commandResponseSchema(diseasePackRuntimeEntrySchema)
+export const diseasePackToggleResponseSchema = commandResponseSchema(
+  diseasePackRuntimeEntrySchema.omit({ degradation: true }).strict(),
+)
 
 export const diseasePackTaskFactsResponseSchema = z.object({
   declaredItemCodes: z.array(boundedCode),

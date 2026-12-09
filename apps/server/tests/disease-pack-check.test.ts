@@ -238,4 +238,81 @@ describe('disease pack authoring check', () => {
       requireLockedOperators: true,
     }).problems).toEqual([])
   })
+
+  it('runs operator lock checks cleanly in a source copy without any .git directory', async () => {
+    const gitlessRoot = await mkdtemp(join(tmpdir(), 'clinmesh-gitless-pack-check-'))
+    directories.push(gitlessRoot)
+    const packsRoot = join(gitlessRoot, 'apps/server/disease-packs')
+    const manifestsDir = join(gitlessRoot, 'data/manifests')
+    await mkdir(packsRoot, { recursive: true })
+    await mkdir(manifestsDir, { recursive: true })
+
+    // Copy guideline-release-manifest.json and an official pack into a directory completely outside any .git tree
+    await cp(join(MANIFESTS_DIR, 'guideline-release-manifest.json'), join(manifestsDir, 'guideline-release-manifest.json'))
+    const packDir = join(packsRoot, 'synthetic-test-syndrome')
+    const sourcePack = await copySyntheticPack(files => {
+      asDraft(files)
+      files['manifest.json']!.status = 'active'
+    })
+    await cp(sourcePack, packDir, { recursive: true })
+
+    // Add a real operator file and lock it via --update-operator-lock (no .git anywhere!)
+    const opSource = `function evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 1 }); }\n`
+    const opSha = createHash('sha256').update(opSource, 'utf8').digest('hex')
+    await mkdir(join(packDir, 'operators'), { recursive: true })
+    await writeFile(join(packDir, 'operators/calc.js'), opSource, 'utf8')
+    const manifestJson = await readJson(join(packDir, 'manifest.json'))
+    manifestJson.operators = [{
+      entryFile: 'operators/calc.js',
+      id: 'calc',
+      inputCategories: ['laboratory'],
+      maxInputFacts: 16,
+      outputKind: 'quantity',
+      params: [],
+      sha256: opSha,
+      version: 1,
+    }]
+    await writeFile(join(packDir, 'manifest.json'), `${JSON.stringify(manifestJson, null, 2)}\n`, 'utf8')
+    const checksumsJson = await readJson(join(packDir, 'checksums.json')) as { files: Array<{ path: string; sha256: string }> }
+    checksumsJson.files.push({ path: 'operators/calc.js', sha256: opSha })
+    checksumsJson.files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+    await writeFile(join(packDir, 'checksums.json'), `${JSON.stringify(checksumsJson, null, 2)}\n`, 'utf8')
+
+    // Seed baseline lock registering synthetic-test-syndrome as a known baseline pack
+    await writeFile(
+      join(manifestsDir, 'disease-pack-operators.lock.json'),
+      `${JSON.stringify({ packs: { 'synthetic-test-syndrome': [] }, schemaVersion: 1 }, null, 2)}\n`,
+      'utf8',
+    )
+
+    // Without lock entry -> fails cleanly (no git errors!)
+    const unlockedRes = await runDiseasePackCheck(['synthetic-test-syndrome'], { manifestsDir, packsRoot, skipExam: true })
+    expect(unlockedRes.exitCode).toBe(1)
+    expect(unlockedRes.summary.problems[0]).toContain('calc@1')
+
+    // Append lock entry with --update-operator-lock -> succeeds without .git
+    const updateRes = await runDiseasePackCheck(['synthetic-test-syndrome', '--update-operator-lock'], { manifestsDir, packsRoot, skipExam: true })
+    expect(updateRes.exitCode).toBe(0)
+
+    // Normal check mode now passes without .git
+    const checkRes = await runDiseasePackCheck(['synthetic-test-syndrome'], { manifestsDir, packsRoot, skipExam: true })
+    expect(checkRes.exitCode).toBe(0)
+    expect(checkRes.summary.problems).toEqual([])
+
+    // Mutate operator implementation without bumping version -> fails in check mode AND in --update-operator-lock mode
+    const mutatedSource = `function evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 99 }); }\n`
+    const mutatedSha = createHash('sha256').update(mutatedSource, 'utf8').digest('hex')
+    await writeFile(join(packDir, 'operators/calc.js'), mutatedSource, 'utf8')
+    ;(manifestJson.operators as Array<Record<string, unknown>>)[0]!.sha256 = mutatedSha
+    await writeFile(join(packDir, 'manifest.json'), `${JSON.stringify(manifestJson, null, 2)}\n`, 'utf8')
+    for (const entry of checksumsJson.files) {
+      if (entry.path === 'operators/calc.js') entry.sha256 = mutatedSha
+    }
+    await writeFile(join(packDir, 'checksums.json'), `${JSON.stringify(checksumsJson, null, 2)}\n`, 'utf8')
+
+    const tamperedCheck = await runDiseasePackCheck(['synthetic-test-syndrome'], { manifestsDir, packsRoot, skipExam: true })
+    expect(tamperedCheck.exitCode).toBe(1)
+    expect(tamperedCheck.summary.problems[0]).toContain('calc@1')
+    expect(tamperedCheck.summary.problems[0]).toContain('未升级版本号')
+  })
 })

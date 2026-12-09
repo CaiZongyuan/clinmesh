@@ -8,9 +8,17 @@ import type { ClinicalFact } from '@clinmesh/contracts/clinical-fact-ledger'
 import {
   diseasePackCatalogListSchema,
   diseasePackRuntimeBundleSchema,
+  diseasePackToggleResponseSchema,
   type DiseasePackOperatorDeclaration,
 } from '@clinmesh/contracts/disease-pack'
-import { PRACTITIONER_ROLE_HEADER } from '@clinmesh/contracts/his'
+import {
+  createPatientResponseSchema,
+  doctorQueueSchema,
+  registrationCatalogSchema,
+  registrationResponseSchema,
+  startVisitResponseSchema,
+  triageResponseSchema,
+} from '@clinmesh/contracts/his'
 import type { ActorContext } from '../src/kernel/index.ts'
 import {
   CLINICAL_EVIDENCE_PORT,
@@ -22,6 +30,7 @@ import {
   selectScorableFactsForOperator,
 } from '../src/modules/clinical-evidence/index.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
+import { practitionerRoleHeader, rememberCookiePractitionerRole } from './fixtures/request-role.ts'
 
 const tempDirs: string[] = []
 const closeCallbacks: Array<() => Promise<void>> = []
@@ -301,6 +310,36 @@ describe('operator runtime pure domain rules (W5-2a1)', () => {
     // 3. f-tie-a (Dec 5, 'f-tie-a' < 'f-tie-b')
     // (f-tie-b and f-old truncated by maxInputFacts=3)
     expect(selected.map(f => f.factId)).toEqual(['f-corrected-future', 'f-absent', 'f-tie-a'])
+  })
+
+  it('orders null effectiveAt facts deterministically after dated facts and by factId regardless of input order', () => {
+    const nullB = makeSyntheticClinicalFact({ effectiveAt: null, factId: 'f-null-b' })
+    const nullA = makeSyntheticClinicalFact({ effectiveAt: null, factId: 'f-null-a' })
+    const dated = makeSyntheticClinicalFact({ effectiveAt: '2026-12-01T08:00:00+08:00', factId: 'f-dated-z' })
+
+    // Only null effectiveAt facts: forward vs reversed order must yield identical result even when truncating to 1
+    const onlyNullForward = selectScorableFactsForOperator([nullB, nullA], {
+      inputCategories: ['laboratory'],
+      maxInputFacts: 1,
+    })
+    const onlyNullReversed = selectScorableFactsForOperator([nullA, nullB], {
+      inputCategories: ['laboratory'],
+      maxInputFacts: 1,
+    })
+    expect(onlyNullForward.map(f => f.factId)).toEqual(['f-null-a'])
+    expect(onlyNullReversed.map(f => f.factId)).toEqual(['f-null-a'])
+
+    // Mixed dated + null facts: dated always precedes null, then null sorted by factId ascending
+    const mixedForward = selectScorableFactsForOperator([nullB, dated, nullA], {
+      inputCategories: ['laboratory'],
+      maxInputFacts: 2,
+    })
+    const mixedReversed = selectScorableFactsForOperator([nullA, dated, nullB], {
+      inputCategories: ['laboratory'],
+      maxInputFacts: 2,
+    })
+    expect(mixedForward.map(f => f.factId)).toEqual(['f-dated-z', 'f-null-a'])
+    expect(mixedReversed.map(f => f.factId)).toEqual(['f-dated-z', 'f-null-a'])
   })
 
   it('validates defaults, safety-threshold bounds, localization types, and rejects undeclared keys', () => {
@@ -658,39 +697,127 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
     })
     const initialContentHash = runtime.diseasePacks.registry.getEffective('fixture-fault-pack', '1.0.0').contentHash
 
-    // Register an outpatient visit so we can query GET /api/his/v1/outpatient/cases/:caseId/disease-packs
-    const createPatientRes = await runtime.app.request('/api/his/v1/patients', {
+    const signInAs = async (email: string) => {
+      const res = await runtime.app.request('/api/auth/sign-in/email', {
+        body: JSON.stringify({ email, password: demoPassword }),
+        headers: { 'content-type': 'application/json', origin },
+        method: 'POST',
+      })
+      expect(res.status).toBe(200)
+      const cookie = res.headers.get('set-cookie')!.split(';', 1)[0]!
+      await rememberCookiePractitionerRole(runtime, cookie)
+      return cookie
+    }
+    await rememberCookiePractitionerRole(runtime, doctorCookie)
+    const registrarCookie = await signInAs('registrar@demo.clinmesh.local')
+    const triageCookie = await signInAs('triage@demo.clinmesh.local')
+
+    const createdPatientRes = await runtime.app.request('/api/his/v1/patients', {
       body: JSON.stringify({
-        birthDate: '1965-01-01',
-        gender: 'female',
-        name: '算子降级测试',
-        phone: '13800138000',
+        expectedVersions: {},
+        input: {
+          birthDate: '1965-01-01',
+          gender: 'female',
+          identifier: `SYN-W5-2A1-${randomUUID()}`,
+          name: '算子降级测试',
+        },
+      }),
+      headers: {
+        'content-type': 'application/json',
+        cookie: registrarCookie,
+        'idempotency-key': randomUUID(),
+        origin,
+        ...practitionerRoleHeader(registrarCookie),
+      },
+      method: 'POST',
+    })
+    expect(createdPatientRes.status).toBe(200)
+    const createdPatient = createPatientResponseSchema.parse(await createdPatientRes.json()).data.patient
+    const patientId = createdPatient.id
+
+    const regCatalogRes = await runtime.app.request('/api/his/v1/catalogs/registration', {
+      headers: { cookie: registrarCookie },
+    })
+    expect(regCatalogRes.status).toBe(200)
+    const regCatalog = registrationCatalogSchema.parse(await regCatalogRes.json())
+    const regRes = await runtime.app.request('/api/his/v1/registrations/actions/register', {
+      body: JSON.stringify({
+        expectedVersions: { [`Patient/${patientId}`]: createdPatient.versionId },
+        input: {
+          departmentId: regCatalog.departments[0]!.id,
+          locationId: regCatalog.locations[0]!.id,
+          patientId,
+          visitDate: regCatalog.virtualDate,
+          visitTypeId: regCatalog.visitTypes[0]!.id,
+        },
+      }),
+      headers: {
+        'content-type': 'application/json',
+        cookie: registrarCookie,
+        'idempotency-key': randomUUID(),
+        origin,
+        ...practitionerRoleHeader(registrarCookie),
+      },
+      method: 'POST',
+    })
+    expect(regRes.status).toBe(200)
+    const registered = registrationResponseSchema.parse(await regRes.json()).data
+
+    const triageRes = await runtime.app.request(`/api/his/v1/encounters/${registered.encounterId}/actions/record-triage`, {
+      body: JSON.stringify({
+        expectedVersions: {
+          [`Encounter/${registered.encounterId}`]: '1',
+          [`Task/${registered.queueTaskId}`]: '1',
+        },
+        input: {
+          acuityCode: 'level-2',
+          bloodPressure: { diastolicMmHg: 78, systolicMmHg: 126 },
+          chiefComplaint: '胸闷复诊',
+          heightCm: 165,
+          oxygenSaturationPct: 98,
+          pulseBpm: 76,
+          respirationBpm: 18,
+          temperatureC: 36.6,
+          weightKg: 60,
+        },
+      }),
+      headers: {
+        'content-type': 'application/json',
+        cookie: triageCookie,
+        'idempotency-key': randomUUID(),
+        origin,
+        ...practitionerRoleHeader(triageCookie),
+      },
+      method: 'POST',
+    })
+    expect(triageRes.status).toBe(200)
+    const triaged = triageResponseSchema.parse(await triageRes.json()).data
+
+    const startRes = await runtime.app.request(`/api/his/v1/encounters/${registered.encounterId}/actions/start-first-visit`, {
+      body: JSON.stringify({
+        expectedVersions: {
+          [`Encounter/${registered.encounterId}`]: triaged.encounterVersion,
+          [`Task/${triaged.doctorTaskId}`]: '1',
+        },
+        input: {},
       }),
       headers: {
         'content-type': 'application/json',
         cookie: doctorCookie,
         'idempotency-key': randomUUID(),
         origin,
-        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-outpatient-doctor',
+        ...practitionerRoleHeader(doctorCookie),
       },
       method: 'POST',
     })
-    // If doctor can't create patient, create via FHIR + outpatient registration
-    let patientId: string
-    if (createPatientRes.status === 200) {
-      const created = await createPatientRes.json() as { data: { patient: { id: string } } }
-      patientId = created.data.patient.id
-    } else {
-      patientId = uuidv7()
-      const scope = { epoch: actor.epoch, workspaceId: actor.workspaceId }
-      runtime.fhir.create(scope, {
-        birthDate: '1965-01-01',
-        gender: 'female',
-        id: patientId,
-        name: [{ text: '算子降级测试' }],
-        resourceType: 'Patient',
-      })
-    }
+    expect(startRes.status).toBe(200)
+    startVisitResponseSchema.parse(await startRes.json())
+
+    const queueRes = await runtime.app.request('/api/his/v1/doctor/queue', {
+      headers: { cookie: doctorCookie },
+    })
+    expect(queueRes.status).toBe(200)
+    const caseId = doctorQueueSchema.parse(await queueRes.json()).items.find(row => row.encounterId === registered.encounterId)!.caseId
 
     // Trigger deterministic failure on bad-loop-op
     const failed = await runtime.clinicalEvidence.executePackOperator({
@@ -738,22 +865,69 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
     expect(catalogItem?.degradation?.operators[0]?.operatorId).toBe('bad-loop-op')
     expect(catalogItem?.degradation?.operators[0]?.reason).toBe('instruction-budget-exceeded')
 
-    // Read-only runtime bundle query also exposes degradation state
-    const runtimeSummary = runtime.diseasePacks.activeRuntimeSummaryForSubject(
-      actor,
-      { id: 'synthetic-case-1', kind: 'outpatient', patientId },
-      '2026-12-09T10:00:00+08:00',
-    )
-    const bundleParsed = diseasePackRuntimeBundleSchema.parse({
-      activeQuestionnaireItems: runtimeSummary.activeQuestionnaireItems,
-      evaluatedAt: '2026-12-09T10:00:00+08:00',
-      packs: runtimeSummary.entries,
-      subjectId: 'synthetic-case-1',
-      subjectKind: 'outpatient',
+    // Read-only outpatient runtime HTTP query exposes degradation state
+    const outpatientPacksRes = await runtime.app.request(`/api/his/v1/outpatient/cases/${caseId}/disease-packs`, {
+      headers: { cookie: doctorCookie },
     })
-    const runtimeEntry = bundleParsed.packs.find(pack => pack.packId === 'fixture-fault-pack')
+    expect(outpatientPacksRes.status).toBe(200)
+    const outpatientBundle = diseasePackRuntimeBundleSchema.parse(await outpatientPacksRes.json())
+    const runtimeEntry = outpatientBundle.packs.find(pack => pack.packId === 'fixture-fault-pack')
     expect(runtimeEntry?.degradation?.degraded).toBe(true)
     expect(runtimeEntry?.degradation?.operators[0]?.reason).toBe('instruction-budget-exceeded')
+
+    // Toggle command MUST NOT include degradation in command response or persist it into SQLite command_receipt!
+    const toggleIdempotencyKey = `toggle-no-degradation-${randomUUID()}`
+    const toggleRes = await runtime.app.request(`/api/his/v1/outpatient/cases/${caseId}/disease-packs/fixture-fault-pack/toggle`, {
+      body: JSON.stringify({
+        input: {
+          note: '手动启用以验证回执不持久化降级状态',
+          overrideMode: 'enabled',
+        },
+      }),
+      headers: {
+        'content-type': 'application/json',
+        cookie: doctorCookie,
+        'idempotency-key': toggleIdempotencyKey,
+        origin,
+        ...practitionerRoleHeader(doctorCookie),
+      },
+      method: 'POST',
+    })
+    expect(toggleRes.status).toBe(200)
+    const toggleJson = await toggleRes.json()
+    const toggleParsed = diseasePackToggleResponseSchema.parse(toggleJson)
+    expect('degradation' in toggleParsed.data).toBe(false)
+
+    // Inspect SQLite command_receipt.response_json directly to guarantee zero persistence of degradation
+    const receiptRow = runtime.database.driver.prepare(`
+      SELECT response_json FROM command_receipt WHERE idempotency_key = ?
+    `).get(toggleIdempotencyKey) as { response_json: string } | undefined
+    expect(receiptRow).toBeDefined()
+    expect(receiptRow!.response_json).not.toContain('"degradation"')
+
+    // Idempotent replay of the toggle command must also omit degradation
+    const replayRes = await runtime.app.request(`/api/his/v1/outpatient/cases/${caseId}/disease-packs/fixture-fault-pack/toggle`, {
+      body: JSON.stringify({
+        input: {
+          note: '手动启用以验证回执不持久化降级状态',
+          overrideMode: 'enabled',
+        },
+      }),
+      headers: {
+        'content-type': 'application/json',
+        cookie: doctorCookie,
+        'idempotency-key': toggleIdempotencyKey,
+        origin,
+        ...practitionerRoleHeader(doctorCookie),
+      },
+      method: 'POST',
+    })
+    expect(replayRes.status).toBe(200)
+    const replayParsed = diseasePackToggleResponseSchema.parse(await replayRes.json())
+    expect('degradation' in replayParsed.data).toBe(false)
+
+    // contentHash remains unchanged after toggle & degradation
+    expect(runtime.diseasePacks.registry.getEffective('fixture-fault-pack', '1.0.0').contentHash).toBe(initialContentHash)
 
     // Degradation is strictly in-process (not persisted to SQLite): fresh runtime on SAME db starts clean
     await runtime.close()
@@ -762,7 +936,7 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
     expect(restarted.runtime.diseasePacks.registry.getPackDegradation('fixture-fault-pack', '1.0.0')).toBeUndefined()
   })
 
-  it('disables an operator only after 3 consecutive wall-clock fallback timeouts and resets the counter on success', async () => {
+  it('disables an operator only after 3 truly consecutive wall-clock timeouts and resets streak on success or input-too-large', async () => {
     const packDir = await createFixtureV2PackDir({
       id: 'fixture-wallclock-pack',
       operators: [
@@ -773,20 +947,14 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
           outputKind: 'quantity',
           params: [
             {
-              defaultValue: true,
-              key: 'triggerSlow',
+              defaultValue: 'small',
+              key: 'payload',
               role: 'localization',
-              valueType: 'boolean',
+              valueType: 'string',
             },
           ],
           source: `
-            function evaluate(inputJson) {
-              const input = JSON.parse(inputJson);
-              if (input.params.triggerSlow) {
-                let s = 0;
-                for (let i = 0; i < 1000000; i++) s += i;
-                return JSON.stringify({ kind: 'quantity', unit: 'u', value: s });
-              }
+            function evaluate() {
               return JSON.stringify({ kind: 'quantity', unit: 'u', value: 1 });
             }
           `,
@@ -796,18 +964,21 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
       version: '1.0.0',
     })
 
+    let injectStall = false
     let syntheticClock = 1000
     const customSandbox = new QuickJsOperatorSandbox({
+      maxInputJsonBytes: 256,
       maxInterruptTicks: 100_000,
       nowMs: () => {
-        syntheticClock += 30
+        if (injectStall) {
+          syntheticClock += 60
+        }
         return syntheticClock
       },
       wallClockTimeoutMs: 50,
     })
 
     const { actor, runtime } = await bootTestRuntime({ diseasePackDirs: [packDir] })
-    // Attach custom sandbox to a runtime service sharing the same registry & ledger
     const service = new (runtime.diseasePacks.constructor as new (opts: Record<string, unknown>) => typeof runtime.diseasePacks)({
       commands: runtime.commands,
       database: runtime.database,
@@ -824,43 +995,138 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
       registry: runtime.diseasePacks.registry,
     })
 
-    const callSlow = () => service.executePackOperator({
+    const invoke = (payload = 'ok') => service.executePackOperator({
       asOf: '2026-12-09T10:00:00+08:00',
       context: actor,
       operatorId: 'slow-op',
       packId: 'fixture-wallclock-pack',
       packVersion: '1.0.0',
-      params: { triggerSlow: true },
+      params: { payload },
       patientId: 'p-wall-1',
     })
 
-    // 1st & 2nd wall-clock timeout -> unavailable, NOT disabled yet
-    expect(await callSlow()).toEqual({ kind: 'unavailable', reason: 'operator-failed' })
-    expect(runtime.diseasePacks.registry.isOperatorDisabled('fixture-wallclock-pack', '1.0.0', 'slow-op', 1)).toBe(false)
-    expect(await callSlow()).toEqual({ kind: 'unavailable', reason: 'operator-failed' })
+    // Warm bytecode cache with a fast successful call
+    expect(await invoke()).toEqual({ kind: 'quantity', unit: 'u', value: 1 })
+
+    // Single injected > 50 ms clock stall returns unavailable(operator-failed) but MUST NOT disable healthy operator
+    injectStall = true
+    expect(await invoke()).toEqual({ kind: 'unavailable', reason: 'operator-failed' })
     expect(runtime.diseasePacks.registry.isOperatorDisabled('fixture-wallclock-pack', '1.0.0', 'slow-op', 1)).toBe(false)
 
-    // A fast successful call resets the consecutive timeout counter
-    const okRes = await service.executePackOperator({
-      asOf: '2026-12-09T10:00:00+08:00',
-      context: actor,
-      operatorId: 'slow-op',
-      packId: 'fixture-wallclock-pack',
-      packVersion: '1.0.0',
-      params: { triggerSlow: false },
-      patientId: 'p-wall-1',
-    })
-    expect(okRes).toEqual({ kind: 'quantity', unit: 'u', value: 1 })
+    // Next normal call succeeds and resets streak
+    injectStall = false
+    expect(await invoke()).toEqual({ kind: 'quantity', unit: 'u', value: 1 })
 
-    // Now require 3 fresh consecutive wall-clock timeouts to disable
-    expect(await callSlow()).toEqual({ kind: 'unavailable', reason: 'operator-failed' })
+    // 2 consecutive wall-clock timeouts followed by an input-too-large call MUST reset the consecutive streak
+    injectStall = true
+    expect(await invoke()).toEqual({ kind: 'unavailable', reason: 'operator-failed' })
+    expect(await invoke()).toEqual({ kind: 'unavailable', reason: 'operator-failed' })
     expect(runtime.diseasePacks.registry.isOperatorDisabled('fixture-wallclock-pack', '1.0.0', 'slow-op', 1)).toBe(false)
-    expect(await callSlow()).toEqual({ kind: 'unavailable', reason: 'operator-failed' })
+
+    // input-too-large interrupts the streak and must NOT disable the operator
+    injectStall = false
+    expect(await invoke('x'.repeat(400))).toEqual({ kind: 'unavailable', reason: 'operator-failed' })
     expect(runtime.diseasePacks.registry.isOperatorDisabled('fixture-wallclock-pack', '1.0.0', 'slow-op', 1)).toBe(false)
-    expect(await callSlow()).toEqual({ kind: 'unavailable', reason: 'operator-failed' })
+
+    // After input-too-large reset, 2 more timeouts still do NOT disable; only the 3rd truly consecutive timeout disables!
+    injectStall = true
+    expect(await invoke()).toEqual({ kind: 'unavailable', reason: 'operator-failed' })
+    expect(runtime.diseasePacks.registry.isOperatorDisabled('fixture-wallclock-pack', '1.0.0', 'slow-op', 1)).toBe(false)
+    expect(await invoke()).toEqual({ kind: 'unavailable', reason: 'operator-failed' })
+    expect(runtime.diseasePacks.registry.isOperatorDisabled('fixture-wallclock-pack', '1.0.0', 'slow-op', 1)).toBe(false)
+    expect(await invoke()).toEqual({ kind: 'unavailable', reason: 'operator-failed' })
     expect(runtime.diseasePacks.registry.isOperatorDisabled('fixture-wallclock-pack', '1.0.0', 'slow-op', 1)).toBe(true)
     const degradation = runtime.diseasePacks.registry.getPackDegradation('fixture-wallclock-pack', '1.0.0')
     expect(degradation?.operators[0]?.reason).toBe('wall-clock-timeout')
+  })
+
+  it('does not let an in-memory raw pack without verified artifact bytes pre-occupy the process operator lock', async () => {
+    const verifiedPackDir = await createFixtureV2PackDir({
+      id: 'fixture-raw-lock-pack',
+      operators: [
+        {
+          id: 'real-op',
+          inputCategories: ['laboratory'],
+          maxInputFacts: 10,
+          outputKind: 'quantity',
+          source: `function evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 42 }); }`,
+          version: 1,
+        },
+      ],
+      version: '2.0.0',
+    })
+
+    const { actor, runtime } = await bootTestRuntime()
+    // Register an in-memory pack (no verified artifact bytes) claiming real-op@1 with a bogus sha256
+    runtime.diseasePacks.registry.registerRawPack({
+      examSuite: {
+        cases: [{
+          caseId: 'raw-pos-1',
+          expectedActive: true,
+          facts: [{ category: 'diagnosis', code: 'I25.1', display: '冠心病' }],
+          titleZh: '正例',
+        }],
+        passThreshold: 1,
+      },
+      inapplicablePopulations: [],
+      manifest: {
+        dependencies: [],
+        formatVersion: 2,
+        id: 'fixture-raw-lock-pack',
+        operators: [
+          {
+            entryFile: 'operators/real-op-v1.js',
+            id: 'real-op',
+            inputCategories: ['laboratory'],
+            maxInputFacts: 10,
+            outputKind: 'quantity',
+            params: [],
+            sha256: 'f'.repeat(64),
+            version: 1,
+          },
+        ],
+        packType: 'recognition',
+        platformVersionRange: '>=0.1.0 <2.0.0',
+        publisher: 'clinmesh-test',
+        referenceDataDependencies: [],
+        signingKeyId: null,
+        specialty: 'cardiology',
+        status: 'active',
+        supportedTasks: ['early-triage-recognition'],
+        terminologyDependencies: [],
+        titleEn: 'Raw Unverified Pack',
+        titleZh: '内存未核验包',
+        version: '1.0.0',
+      },
+      recognitionCard: {
+        differentialPackIds: [],
+        escalationGuidanceZh: '测试',
+        id: 'raw-card',
+        summaryZh: '测试',
+        titleZh: '测试',
+      },
+      toolPolicy: { allowedTools: ['outpatient.disease-packs.read'], forbiddenActions: [] },
+      triggers: [
+        {
+          anchors: [{ category: 'diagnosis', conceptCodes: ['I25.1'] }],
+          condition: { category: 'diagnosis', itemCodes: ['I25.1'], kind: 'fact', presence: 'present', requireEligible: true },
+          id: 'dx-trigger',
+        },
+      ],
+    })
+
+    // Now load the real verified artifact for v2.0.0; it must NOT be rejected by the unverified raw pack's sha256
+    runtime.diseasePacks.registry.loadDirectory(verifiedPackDir)
+    const result = await runtime.clinicalEvidence.executePackOperator({
+      asOf: '2026-12-09T10:00:00+08:00',
+      context: actor,
+      operatorId: 'real-op',
+      packId: 'fixture-raw-lock-pack',
+      packVersion: '2.0.0',
+      patientId: 'p-raw-lock-1',
+    })
+    expect(result).toEqual({ kind: 'quantity', unit: 'u', value: 42 })
+    expect(runtime.diseasePacks.registry.getPackDegradation('fixture-raw-lock-pack', '2.0.0')).toBeUndefined()
   })
 
   it('enforces in-process id@version implementation locking across pack versions and keeps private operators isolated from executePackOperator', async () => {
