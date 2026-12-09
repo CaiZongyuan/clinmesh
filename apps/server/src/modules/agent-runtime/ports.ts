@@ -45,11 +45,18 @@ import type {
   ModelUsageAttempt,
   ModelUsageConfiguration,
   ModelUsageContext,
+  ModelUsageControlScope,
   ModelUsageControlUpdate,
+  ModelUsageFeature,
+  ModelUsageFeatureQuotaUpdateInput,
+  ModelUsageFeatureQuotaUpdateResponse,
+  ModelUsageFeatureQuotasResponse,
   ModelUsageFilter,
   ModelUsageOutcome,
+  ModelUsageRejectionDimension,
   ModelUsageReservationBoundary,
   ModelUsageRetentionUpdate,
+  ModelUsageUrgency,
   modelUsageControlCodeSchema,
   modelUsageReconcileSchema,
   modelUsageRepriceSchema,
@@ -219,6 +226,7 @@ export interface ModelUsageRecorder {
     reasoningEffort?: string
     outputLimit: number | null
     kind: 'initial' | 'format-repair' | 'rate-limit-retry'
+    urgency?: ModelUsageUrgency
     /** Trusted task state, read inside admission and consumed by the task reservation. */
     hasManualRetryAuthorization?: () => boolean
     reservationBoundary?: ModelUsageReservationBoundary
@@ -234,6 +242,8 @@ export interface ModelUsageMeterPort extends ModelUsageRecorder {
     kind: 'initial' | 'format-repair' | 'rate-limit-retry'
     provider: string
     model: string
+    feature?: ModelUsageFeature
+    urgency?: ModelUsageUrgency
     reservationBoundary?: ModelUsageReservationBoundary
   }): void
   run<T>(workspaceId: string, signal: AbortSignal | undefined, invoke: (signal: AbortSignal) => Promise<T>): Promise<T>
@@ -374,11 +384,12 @@ export class ModelUsageControlError extends Error {
   readonly status = 409
   constructor(
     readonly code: z.infer<typeof modelUsageControlCodeSchema>,
-    readonly scope: 'workspace' | 'deployment',
-    readonly dimension: 'requests' | 'tokens' | 'cny' | null = null,
+    readonly scope: ModelUsageControlScope,
+    readonly dimension: ModelUsageRejectionDimension | null = null,
     readonly remaining: number | null = null,
     readonly required: number | null = null,
     readonly recoveryState?: string,
+    readonly feature: ModelUsageFeature | null = null,
   ) {
     super('The model request is waiting for its execution policy')
     this.name = 'ModelUsageControlError'
@@ -397,10 +408,16 @@ export function modelUsageControlFailure(error: unknown): ModelUsageControlError
 
 export class ModelUsagePolicyError extends Error {
   constructor(
-    readonly code: 'ROLE_NOT_ALLOWED' | 'EXPECTED_VERSION_CONFLICT' | 'NOT_FOUND' | 'MODEL_USAGE_CORRECTION_INVALID',
+    readonly code: 'ROLE_NOT_ALLOWED' | 'OPERATION_IDENTITY_NOT_ALLOWED' | 'EXPECTED_VERSION_CONFLICT' | 'NOT_FOUND' | 'MODEL_USAGE_CORRECTION_INVALID',
     readonly status: 403 | 404 | 409,
   ) {
-    super(code === 'ROLE_NOT_ALLOWED' ? 'An administrator role is required' : 'The model policy changed; reload before saving')
+    super(
+      code === 'ROLE_NOT_ALLOWED'
+        ? 'An administrator role is required'
+        : code === 'OPERATION_IDENTITY_NOT_ALLOWED'
+          ? 'Only a human administrator is allowed to perform this operation'
+          : 'The model policy changed; reload before saving',
+    )
     this.name = 'ModelUsagePolicyError'
   }
 }
@@ -797,6 +814,12 @@ export interface ModelUsageRouterPort {
   ): ModelUsageAttempt
   controlFor(context: ActorContext): unknown
   updateControl(context: ActorContext, input: ModelUsageControlUpdate, key: string): unknown
+  featureQuotas(context: ActorContext): ModelUsageFeatureQuotasResponse
+  updateFeatureQuota(
+    context: ActorContext,
+    input: ModelUsageFeatureQuotaUpdateInput,
+    key: string,
+  ): ModelUsageFeatureQuotaUpdateResponse
   overview(context: ActorContext, filter: ModelUsageFilter): unknown
   list(context: ActorContext, filter: ModelUsageFilter): unknown
   detail(context: ActorContext, attemptId: string): ModelUsageAttempt | undefined

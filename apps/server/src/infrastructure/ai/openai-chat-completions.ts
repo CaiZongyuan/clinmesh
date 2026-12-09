@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { fromMarkdown } from 'mdast-util-from-markdown'
-import { modelUsageOutcomeSchema, unknownModelTokenUsage, type ModelUsageContext, type ModelUsageOutcome } from '@clinmesh/contracts/model-usage'
+import { modelUsageOutcomeSchema, unknownModelTokenUsage, type ModelUsageContext, type ModelUsageOutcome, type ModelUsageUrgency } from '@clinmesh/contracts/model-usage'
 import type { ModelUsageRecorder } from '../../modules/agent-runtime/ports.ts'
 
 const providerMessageSchema = z.object({
@@ -69,14 +69,19 @@ export function invokeChatCompletionRequestControl(hook: (() => void) | undefine
 }
 
 /** The ledger and the existing task gate share the recorder's reservation transaction. */
-export function beginChatCompletionUsage(input: Pick<JsonChatCompletionInput, 'usageContext' | 'usageRecorder' | 'onBeforeRequest' | 'onBeforeUsageRequest' | 'schemaName' | 'hasManualRetryAuthorization'>,
-  metadata: Omit<Parameters<ModelUsageRecorder['begin']>[0], 'context' | 'feature' | 'hasManualRetryAuthorization'>): string | undefined {
+export function beginChatCompletionUsage(input: Pick<JsonChatCompletionInput, 'usageContext' | 'usageRecorder' | 'usageUrgency' | 'onBeforeRequest' | 'onBeforeUsageRequest' | 'schemaName' | 'hasManualRetryAuthorization'>,
+  metadata: Omit<Parameters<ModelUsageRecorder['begin']>[0], 'context' | 'feature' | 'hasManualRetryAuthorization' | 'urgency'>): string | undefined {
   try {
     const reserve = () => { input.onBeforeUsageRequest?.({ kind: metadata.kind }); input.onBeforeRequest?.() }
     if (input.usageRecorder === undefined) { reserve(); return undefined }
     if (input.usageContext === undefined) throw new Error('Trusted model usage context is required')
-    return input.usageRecorder.begin({ ...metadata, context: input.usageContext, feature: input.schemaName,
-      ...(input.hasManualRetryAuthorization === undefined ? {} : { hasManualRetryAuthorization: input.hasManualRetryAuthorization }) }, reserve)
+    return input.usageRecorder.begin({
+      ...metadata,
+      context: input.usageContext,
+      feature: input.schemaName,
+      ...(input.usageUrgency === undefined ? {} : { urgency: input.usageUrgency }),
+      ...(input.hasManualRetryAuthorization === undefined ? {} : { hasManualRetryAuthorization: input.hasManualRetryAuthorization }),
+    }, reserve)
   } catch (cause) { throw new ChatCompletionRequestControlError(cause, metadata.kind) }
 }
 
@@ -123,6 +128,7 @@ export interface JsonChatCompletionInput {
   usageContext?: ModelUsageContext
   usageRecorder?: ModelUsageRecorder
   usageKind?: Parameters<ModelUsageRecorder['begin']>[0]['kind']
+  usageUrgency?: ModelUsageUrgency
   /** Server-owned one-use authorization; never supplied by a model or HTTP body. */
   hasManualRetryAuthorization?: () => boolean
   /** Synchronous, atomic reservation immediately before each actual completion fetch. */

@@ -47,8 +47,10 @@ const zh = {
   invalidTokens: 'Token 必须是非负整数，或选择无限。', invalidCny: '人民币金额必须非负且最多六位小数，或选择无限。',
   recovery: '待办与恢复', waiting: '受控制阻止的待办', recoveryDescription: '重新启用、提高额度或账本恢复后，仍有效的待办会自动接续并复用成功步骤。已派发而结果未知的请求需人工明确继续，不会自动重发。',
   effectiveControl: '当前生效策略', lastRejection: '最近拒绝', noRejection: '暂无拒绝记录',
-  workspaceScope: '工作区', deploymentScope: '部署',
+  workspaceScope: '工作区', deploymentScope: '部署', featureScope: '功能',
+  concurrencyRemaining: '剩余并发',
   rejectionDisabled: '已停用模型生成', rejectionLimit: '请求次数额度不足', rejectionRetry: '已关闭自动重试', rejectionLedger: '用量账本暂不可用',
+  rejectionConcurrency: '功能并发调用达到上限', rejectionBackgroundShare: '后台常规调用超过占比上限',
   generationEnabled: '启用模型生成', retriesEnabled: '允许自动重试', requestsUnlimited: '请求次数无限',
   requestLimitDescription: '零会阻止新请求；首次设为有限额度时开始累计，之后切回无限或重置数据轮次都不会重置累计起点。',
   retriesDescription: '只控制既有的格式纠错与可恢复故障重试，不增加重试机会，也不关闭正常生成或独立核验。部署关闭时工作区不能放宽。',
@@ -129,8 +131,10 @@ const en: Record<keyof typeof zh, string> = {
   invalidTokens: 'Enter a non-negative integer token limit or select unlimited.', invalidCny: 'Enter a non-negative CNY amount with at most six decimals or select unlimited.',
   recovery: 'Waiting work and recovery', waiting: 'Work blocked by controls', recoveryDescription: 'Enabling generation, raising the limit or restoring the ledger automatically resumes valid waiting work and reuses successful steps. Dispatched requests with unknown results require explicit manual continuation and are never automatically resent.',
   effectiveControl: 'Effective policy', lastRejection: 'Latest rejection', noRejection: 'No rejections recorded',
-  workspaceScope: 'Workspace', deploymentScope: 'Deployment',
+  workspaceScope: 'Workspace', deploymentScope: 'Deployment', featureScope: 'Feature',
+  concurrencyRemaining: 'Concurrency remaining',
   rejectionDisabled: 'disabled model generation', rejectionLimit: 'request quota is exhausted', rejectionRetry: 'disabled automatic retries', rejectionLedger: 'usage ledger is unavailable',
+  rejectionConcurrency: 'feature concurrency limit reached', rejectionBackgroundShare: 'routine background share limit reached',
   generationEnabled: 'Enable model generation', retriesEnabled: 'Allow automatic retries', requestsUnlimited: 'Unlimited requests',
   requestLimitDescription: 'Zero blocks new requests. Counting starts when a finite limit is first set. Switching to unlimited or resetting the Epoch never resets this start.',
   retriesDescription: 'Controls existing format repairs and recoverable retries without adding retry attempts or disabling normal generation and independent verification. Workspace settings cannot override deployment restrictions.',
@@ -185,6 +189,11 @@ const features: Record<ModelUsageAttempt['feature'], readonly [string, string]> 
   clinician_assistant_compaction: ['临床助手上下文压缩', 'Assistant compaction'],
   clinician_assistant_side_chat: ['临床助手侧边追问', 'Assistant side chat'],
   provider_connection_test: ['模型连接测试', 'Provider connection test'],
+  previsit_intake: ['诊前预问诊', 'Pre-visit intake'],
+  followup_agent: ['随访智能体', 'Follow-up agent'],
+  clinical_digest: ['后台预消化', 'Clinical digest'],
+  background_draft: ['后台起草', 'Background draft'],
+  external_document_extraction: ['外院单据提取', 'External document extraction'],
 }
 const statuses: Record<ModelUsageAttempt['status'], readonly [string, string]> = {
   'in-flight': ['在途', 'In flight'], succeeded: ['成功', 'Succeeded'], failed: ['失败', 'Failed'],
@@ -220,7 +229,8 @@ export function modelUsageMessages(locale: WorkspaceLocale) {
   const messages = index === 0 ? zh : en
   const reasons: Record<string, string> = { MODEL_DISABLED: messages.rejectionDisabled, MODEL_REQUEST_LIMIT: messages.rejectionLimit,
     MODEL_RETRY_DISABLED: messages.rejectionRetry, MODEL_LEDGER_UNAVAILABLE: messages.rejectionLedger,
-    MODEL_TOKEN_LIMIT: messages.rejectionTokens, MODEL_CNY_LIMIT: messages.rejectionCny, MODEL_METERING_UNAVAILABLE: messages.rejectionMetering }
+    MODEL_TOKEN_LIMIT: messages.rejectionTokens, MODEL_CNY_LIMIT: messages.rejectionCny, MODEL_METERING_UNAVAILABLE: messages.rejectionMetering,
+    MODEL_CONCURRENCY_LIMIT: messages.rejectionConcurrency, MODEL_BACKGROUND_SHARE_LIMIT: messages.rejectionBackgroundShare }
   return { ...messages,
     rejectionLabel: (code: string) => reasons[code] ?? code,
     featureLabel: (value: ModelUsageAttempt['feature']) => features[value][index],

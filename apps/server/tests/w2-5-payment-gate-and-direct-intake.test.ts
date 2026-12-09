@@ -610,7 +610,7 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
         '0144_inbound-processed-message.sql',
         '0145_command-delegation-columns.sql',
         '0146_practitioner-role-followup-nurse.sql',
-        '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql',
+        '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql',
       ],
       schemaVersion: expectedSchemaVersion(),
     })

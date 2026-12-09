@@ -49,6 +49,7 @@ import {
   type ModelUsageContext,
   type ModelUsageOutcome,
   type ModelUsageReservationBoundary,
+  type ModelUsageUrgency,
 } from '@clinmesh/contracts/model-usage'
 import {
   DeploymentPolicyError,
@@ -110,6 +111,7 @@ export interface ModelUsageTurnBinding {
   readonly context: ModelUsageContext
   readonly feature: ModelUsageAttempt['feature']
   readonly kind?: 'initial' | 'format-repair' | 'rate-limit-retry' | undefined
+  readonly urgency?: ModelUsageUrgency | undefined
 }
 
 export const PI_AGENT_RESERVATION_BOUNDARY: ModelUsageReservationBoundary = {
@@ -338,6 +340,8 @@ export function classifyLlmError(message: string): { code: string; message: stri
     'MODEL_METERING_UNAVAILABLE',
     'MODEL_RETRY_DISABLED',
     'MODEL_LEDGER_UNAVAILABLE',
+    'MODEL_CONCURRENCY_LIMIT',
+    'MODEL_BACKGROUND_SHARE_LIMIT',
   ] as const) {
     if (lower.includes(controlCode.toLowerCase())) {
       return { code: controlCode, message }
@@ -2289,6 +2293,7 @@ export class ClinMeshProviderRegistry {
         ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
         outputLimit,
         kind: effectiveKind,
+        ...(usageBinding.urgency === undefined ? {} : { urgency: usageBinding.urgency }),
         reservationBoundary: PI_AGENT_RESERVATION_BOUNDARY,
       })
     } catch (error) {

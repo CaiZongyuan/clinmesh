@@ -1,3 +1,16 @@
+import {
+  DEFAULT_BACKGROUND_SHARE_PERCENT,
+  modelUsageBackgroundSharePercentSchema,
+  modelUsageConcurrencyLimitSchema,
+  modelUsageControlScopeSchema,
+  modelUsageFeatureSchema,
+  modelUsagePrioritySchema,
+  modelUsageRejectionDimensionSchema,
+  type ModelUsageControlScope,
+  type ModelUsageFeature,
+  type ModelUsagePriority,
+  type ModelUsageRejectionDimension,
+} from '@clinmesh/contracts/model-usage'
 import { z } from 'zod'
 import type { ClinMeshDatabase } from '../../../kernel/index.ts'
 import { ModelUsageControlError } from '../ports.ts'
@@ -6,6 +19,12 @@ const persistedCount = z.number().int().nonnegative().safe()
 
 export const policyRowSchema = z.object({
   scope_id: z.string(),
+  scope_kind: modelUsageControlScopeSchema,
+  workspace_id: z.string().nullable(),
+  feature: modelUsageFeatureSchema.nullable(),
+  priority: modelUsagePrioritySchema.nullable(),
+  concurrency_limit: modelUsageConcurrencyLimitSchema,
+  background_share_percent: modelUsageBackgroundSharePercentSchema.nullable(),
   enabled: z.union([z.literal(0), z.literal(1)]),
   request_limit: persistedCount.nullable(),
   automatic_retries: z.union([z.literal(0), z.literal(1)]),
@@ -39,15 +58,34 @@ export type DimensionReservationRow = z.infer<typeof dimensionReservationRowSche
 
 export const rejectionRowSchema = z.object({
   code: z.string(),
-  scope: z.string(),
+  scope: modelUsageControlScopeSchema,
+  feature: modelUsageFeatureSchema.nullable(),
   rejected_at: z.string(),
-  dimension: z.enum(['requests', 'tokens', 'cny']).nullable(),
+  dimension: modelUsageRejectionDimensionSchema.nullable(),
   remaining: z.number().finite().nonnegative().nullable(),
   required: z.number().finite().nonnegative().nullable(),
 })
 export type RejectionRow = z.infer<typeof rejectionRowSchema>
 
 const DIMENSIONS: readonly UsageDimension[] = ['tokens', 'cny'] as const
+
+export function scopeKindFromScopeId(scopeId: string): ModelUsageControlScope {
+  if (scopeId === 'deployment') return 'deployment'
+  if (scopeId.startsWith('feature:')) return 'feature'
+  return 'workspace'
+}
+
+export function featureFromScopeId(scopeId: string): ModelUsageFeature | null {
+  if (!scopeId.startsWith('feature:')) return null
+  const lastColon = scopeId.lastIndexOf(':')
+  if (lastColon <= 'feature:'.length) return null
+  const parsed = modelUsageFeatureSchema.safeParse(scopeId.slice(lastColon + 1))
+  return parsed.success ? parsed.data : null
+}
+
+export function featureScopeId(workspaceId: string, feature: ModelUsageFeature): string {
+  return `feature:${workspaceId}:${feature}`
+}
 
 export class ModelUsageControlRepository {
   readonly #database: ClinMeshDatabase
@@ -63,7 +101,7 @@ export class ModelUsageControlRepository {
   getLastRejection(workspaceId: string): RejectionRow | undefined {
     return rejectionRowSchema.optional().parse(
       this.#database.driver.prepare(
-        'SELECT code, scope, rejected_at, dimension, remaining, required FROM model_usage_control_rejection WHERE workspace_id = ?',
+        'SELECT code, scope, feature, rejected_at, dimension, remaining, required FROM model_usage_control_rejection WHERE workspace_id = ?',
       ).get(workspaceId),
     )
   }
@@ -74,6 +112,51 @@ export class ModelUsageControlRepository {
         "SELECT COUNT(*) AS count FROM model_usage_attempt WHERE workspace_id = ? AND status = 'in-flight'",
       ).get(workspaceId),
     ).count
+  }
+
+  countInFlightAttemptsForFeature(
+    workspaceId: string,
+    feature: ModelUsageFeature,
+    excludeAttemptId?: string,
+  ): number {
+    if (excludeAttemptId !== undefined) {
+      return z.object({ count: z.number() }).parse(
+        this.#database.driver.prepare(`
+          SELECT COUNT(*) AS count
+          FROM model_usage_attempt
+          WHERE workspace_id = ? AND feature = ? AND status = 'in-flight' AND attempt_id <> ?
+        `).get(workspaceId, feature, excludeAttemptId),
+      ).count
+    }
+    return z.object({ count: z.number() }).parse(
+      this.#database.driver.prepare(`
+        SELECT COUNT(*) AS count
+        FROM model_usage_attempt
+        WHERE workspace_id = ? AND feature = ? AND status = 'in-flight'
+      `).get(workspaceId, feature),
+    ).count
+  }
+
+  countInFlightAttemptsByFeature(workspaceId: string, excludeAttemptId?: string): Map<ModelUsageFeature, number> {
+    const rows = z.array(z.object({
+      feature: modelUsageFeatureSchema,
+      count: z.number().int().nonnegative(),
+    })).parse(
+      excludeAttemptId === undefined
+        ? this.#database.driver.prepare(`
+            SELECT feature, COUNT(*) AS count
+            FROM model_usage_attempt
+            WHERE workspace_id = ? AND status = 'in-flight'
+            GROUP BY feature
+          `).all(workspaceId)
+        : this.#database.driver.prepare(`
+            SELECT feature, COUNT(*) AS count
+            FROM model_usage_attempt
+            WHERE workspace_id = ? AND status = 'in-flight' AND attempt_id <> ?
+            GROUP BY feature
+          `).all(workspaceId, excludeAttemptId),
+    )
+    return new Map(rows.map(row => [row.feature, row.count] as const))
   }
 
   incrementReservedAndInsertRequestReservation(attemptId: string, scopeId: string): void {
@@ -148,18 +231,20 @@ export class ModelUsageControlRepository {
   upsertRejection(input: {
     workspaceId: string
     code: string
-    scope: 'workspace' | 'deployment'
+    scope: ModelUsageControlScope
+    feature: ModelUsageFeature | null
     rejectedAt: string
-    dimension: 'requests' | 'tokens' | 'cny' | null
+    dimension: ModelUsageRejectionDimension | null
     remaining: number | null
     required: number | null
   }): void {
     this.#database.driver.prepare(`
-      INSERT INTO model_usage_control_rejection(workspace_id, code, scope, rejected_at, dimension, remaining, required)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO model_usage_control_rejection(workspace_id, code, scope, feature, rejected_at, dimension, remaining, required)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(workspace_id) DO UPDATE SET
         code = excluded.code,
         scope = excluded.scope,
+        feature = excluded.feature,
         rejected_at = excluded.rejected_at,
         dimension = excluded.dimension,
         remaining = excluded.remaining,
@@ -168,6 +253,7 @@ export class ModelUsageControlRepository {
       input.workspaceId,
       input.code,
       input.scope,
+      input.feature,
       input.rejectedAt,
       input.dimension,
       input.remaining,
@@ -186,16 +272,52 @@ export class ModelUsageControlRepository {
       this.#database.driver.prepare('SELECT * FROM model_usage_control WHERE scope_id = ?').get(scope),
     )
     if (!parsed.success) {
-      throw new ModelUsageControlError('MODEL_LEDGER_UNAVAILABLE', scope === 'deployment' ? 'deployment' : 'workspace')
+      throw new ModelUsageControlError(
+        'MODEL_LEDGER_UNAVAILABLE',
+        scopeKindFromScopeId(scope),
+        null,
+        null,
+        null,
+        undefined,
+        featureFromScopeId(scope),
+      )
     }
     return parsed.data
   }
 
+  findFeaturePolicyRow(workspaceId: string, feature: ModelUsageFeature): PolicyRow | undefined {
+    const scope = featureScopeId(workspaceId, feature)
+    const raw = this.#database.driver.prepare('SELECT * FROM model_usage_control WHERE scope_id = ?').get(scope)
+    if (raw === undefined) return undefined
+    const parsed = policyRowSchema.safeParse(raw)
+    if (!parsed.success) {
+      throw new ModelUsageControlError('MODEL_LEDGER_UNAVAILABLE', 'feature', null, null, null, undefined, feature)
+    }
+    return parsed.data
+  }
+
+  listFeaturePolicyRows(workspaceId: string): PolicyRow[] {
+    const rows = this.#database.driver.prepare(`
+      SELECT * FROM model_usage_control
+      WHERE workspace_id = ? AND scope_kind = 'feature'
+      ORDER BY feature
+    `).all(workspaceId)
+    return rows.map((raw) => {
+      const parsed = policyRowSchema.safeParse(raw)
+      if (!parsed.success) {
+        throw new ModelUsageControlError('MODEL_LEDGER_UNAVAILABLE', 'workspace')
+      }
+      return parsed.data
+    })
+  }
+
   ensureWorkspacePolicyRow(workspaceId: string): PolicyRow {
     const scope = `workspace:${workspaceId}`
-    const created = this.#database.driver.prepare(
-      'INSERT OR IGNORE INTO model_usage_control(scope_id) VALUES (?)',
-    ).run(scope)
+    const created = this.#database.driver.prepare(`
+      INSERT OR IGNORE INTO model_usage_control(
+        scope_id, scope_kind, workspace_id, feature, priority, concurrency_limit, background_share_percent
+      ) VALUES (?, 'workspace', ?, NULL, NULL, NULL, ?)
+    `).run(scope, workspaceId, DEFAULT_BACKGROUND_SHARE_PERCENT)
     if (created.changes > 0) {
       for (const dimension of DIMENSIONS) {
         this.#database.driver.prepare(
@@ -204,6 +326,71 @@ export class ModelUsageControlRepository {
       }
     }
     return this.getPolicyRow(scope)
+  }
+
+  createFeaturePolicyRow(input: {
+    workspaceId: string
+    feature: ModelUsageFeature
+    priority: ModelUsagePriority
+    enabled: boolean
+    requests: number | null
+    concurrencyLimit: number | null
+    nowIso: string
+  }): PolicyRow {
+    const scope = featureScopeId(input.workspaceId, input.feature)
+    this.#database.driver.prepare(`
+      INSERT INTO model_usage_control(
+        scope_id, scope_kind, workspace_id, feature, priority, concurrency_limit, background_share_percent,
+        enabled, request_limit, automatic_retries, version, requests_started_at, used, reserved
+      ) VALUES (?, 'feature', ?, ?, ?, ?, NULL, ?, ?, 1, 1, ?, 0, 0)
+    `).run(
+      scope,
+      input.workspaceId,
+      input.feature,
+      input.priority,
+      input.concurrencyLimit,
+      input.enabled ? 1 : 0,
+      input.requests,
+      input.requests === null ? null : input.nowIso,
+    )
+    for (const dimension of DIMENSIONS) {
+      this.#database.driver.prepare(
+        'INSERT INTO model_usage_dimension(scope_id, dimension) VALUES (?, ?)',
+      ).run(scope, dimension)
+    }
+    return this.getPolicyRow(scope)
+  }
+
+  updateFeaturePolicy(
+    scope: string,
+    input: {
+      priority: ModelUsagePriority
+      enabled: boolean
+      requests: number | null
+      concurrencyLimit: number | null
+      nextVersion: number
+      nowIso: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      UPDATE model_usage_control
+      SET priority = ?,
+          enabled = ?,
+          request_limit = ?,
+          concurrency_limit = ?,
+          version = ?,
+          requests_started_at = CASE WHEN requests_started_at IS NULL AND ? IS NOT NULL THEN ? ELSE requests_started_at END
+      WHERE scope_id = ?
+    `).run(
+      input.priority,
+      input.enabled ? 1 : 0,
+      input.requests,
+      input.concurrencyLimit,
+      input.nextVersion,
+      input.requests,
+      input.nowIso,
+      scope,
+    )
   }
 
   updateDimensionPolicy(scope: string, dimension: UsageDimension, limit: number | null, nowIso: string): void {
@@ -221,6 +408,7 @@ export class ModelUsageControlRepository {
       enabled: boolean
       requests: number | null
       automaticRetries: boolean
+      backgroundSharePercent: number
       nextVersion: number
       nowIso: string
     },
@@ -230,6 +418,7 @@ export class ModelUsageControlRepository {
       SET enabled = ?,
           request_limit = ?,
           automatic_retries = ?,
+          background_share_percent = ?,
           version = ?,
           requests_started_at = CASE WHEN requests_started_at IS NULL AND ? IS NOT NULL THEN ? ELSE requests_started_at END
       WHERE scope_id = ?
@@ -237,6 +426,7 @@ export class ModelUsageControlRepository {
       input.enabled ? 1 : 0,
       input.requests,
       input.automaticRetries ? 1 : 0,
+      input.backgroundSharePercent,
       input.nextVersion,
       input.requests,
       input.nowIso,
@@ -253,7 +443,15 @@ export class ModelUsageControlRepository {
       || DIMENSIONS.some(name => !rows.some(row => row.dimension === name))
       || rows.some(row => row.started_at === null && (row.limit_value !== null || row.used !== 0))
     ) {
-      throw new ModelUsageControlError('MODEL_LEDGER_UNAVAILABLE', scope === 'deployment' ? 'deployment' : 'workspace')
+      throw new ModelUsageControlError(
+        'MODEL_LEDGER_UNAVAILABLE',
+        scopeKindFromScopeId(scope),
+        null,
+        null,
+        null,
+        undefined,
+        featureFromScopeId(scope),
+      )
     }
     return rows
   }
