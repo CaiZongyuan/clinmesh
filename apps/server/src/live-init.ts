@@ -21,6 +21,7 @@ import {
   assertValidLiveInitPassword,
   initializeLiveWorkspaceKernel,
 } from './kernel/index.ts'
+import { HospitalCatalogRepository } from './modules/hospital-catalog/index.ts'
 import {
   WORKSPACE_SYSTEM_PRINCIPALS,
   countIdentityUsers,
@@ -284,6 +285,21 @@ export async function initializeLiveWorld(
         code: [{ text: 'administrator' }],
         location: [{ reference: `Location/${adminLocationId}` }],
       })
+
+      const catalogRepo = new HospitalCatalogRepository(database)
+      const liveCatalogItems: Array<readonly [string, string, string, string, string, number, string]> = [
+        ...departments.map(department => [
+          department.id,
+          'department',
+          department.id.toUpperCase(),
+          department.name,
+          department.name,
+          0,
+          JSON.stringify({ registrationAvailable: true }),
+        ] as const),
+        ['visit-outpatient', 'visit-type', 'OUTPATIENT', '普通门诊', 'Outpatient', 0, '{}'] as const,
+      ]
+      catalogRepo.seedEpochOutpatientCatalog(kernel.workspaceId, kernel.epoch, liveCatalogItems)
 
       const createdAtMs = Math.trunc(new Date(kernel.createdAt).getTime())
       const admin = provisionInitialAdministratorAccount(database, {

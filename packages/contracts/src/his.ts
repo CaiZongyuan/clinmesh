@@ -1,7 +1,7 @@
 import { medicationPackageInsertSchema, medicationRouteSchema, medicationSafetyRuleSchema } from './medication-safety.ts'
 import { clinicalOverrideInputSchema, clinicalQualityCheckSchema, clinicalQualityReceiptSchema } from './clinical-quality.ts'
 import { z } from 'zod'
-import { contractModuleIdSchema } from './module-ids.ts'
+import { contractModuleIdSchema, worldModeSchema } from './module-ids.ts'
 import { catalogInsuranceCoverageSchema, outpatientInvestigationBillingSchema, outpatientInvestigationPriceSchema } from './investigation-billing.ts'
 export { catalogInsuranceCoverageSchema, outpatientInvestigationBillingSchema, outpatientInvestigationPriceSchema } from './investigation-billing.ts'
 export type { CatalogInsuranceCoverage, OutpatientInvestigationBilling, OutpatientInvestigationPrice } from './investigation-billing.ts'
@@ -22,7 +22,7 @@ import {
 
 export const actorKindSchema = z.enum(['human', 'agent', 'system'])
 
-export const worldModeSchema = z.enum(['sandbox', 'live'])
+export { worldModeSchema }
 
 export const businessClockModeSchema = z.enum(['virtual', 'wall'])
 

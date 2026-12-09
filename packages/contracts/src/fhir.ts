@@ -1,4 +1,10 @@
 import { z } from 'zod'
+import {
+  getAssemblyPresetDefinition,
+  type AssemblyPresetId,
+  type CapabilityScope,
+  type ContractModuleId,
+} from './module-ids.ts'
 
 export const fhirVersionSchema = z.literal('5.0.0')
 
@@ -33,6 +39,7 @@ export const supportedFhirResourceTypes = [
 ] as const
 
 export const supportedFhirResourceTypeSchema = z.enum(supportedFhirResourceTypes)
+export type SupportedFhirResourceType = z.infer<typeof supportedFhirResourceTypeSchema>
 
 export type FhirResourceOwnerKind =
   | 'domain-projection'
@@ -199,6 +206,217 @@ export function isSupportedFhirSearchParameter(resourceType: string, parameter: 
   return getFhirResourceCapability(resourceType)?.searchParameters.some(
     searchParameter => searchParameter.name === parameter,
   ) ?? false
+}
+
+/** 专科轻切面与真实世界试点切片中仅作内部存储、不进入对外 FHIR 白名单的资源类型。 */
+export const SPECIALIST_LITE_INTERNAL_ONLY_FHIR_RESOURCES: readonly SupportedFhirResourceType[] = Object.freeze([
+  'Task',
+  'Account',
+])
+
+const SPECIALIST_LITE_INTERNAL_ONLY_SET = new Set<SupportedFhirResourceType>(
+  SPECIALIST_LITE_INTERNAL_ONLY_FHIR_RESOURCES,
+)
+
+/** P-01（诊前与诊中协作）对外可读 FHIR 资源白名单（Composition 仅暴露已签署版本）。 */
+export const P01_FHIR_EXPOSED_RESOURCES: readonly SupportedFhirResourceType[] = Object.freeze([
+  'Patient',
+  'Practitioner',
+  'PractitionerRole',
+  'Organization',
+  'Encounter',
+  'Condition',
+  'AllergyIntolerance',
+  'Observation',
+  'DocumentReference',
+  'Composition',
+])
+
+/** P-02（检查结果闭环）对外可读 FHIR 资源白名单。 */
+export const P02_FHIR_EXPOSED_RESOURCES: readonly SupportedFhirResourceType[] = Object.freeze([
+  'Patient',
+  'Practitioner',
+  'ServiceRequest',
+  'DiagnosticReport',
+  'Observation',
+  'DocumentReference',
+])
+
+/** 已签署病历 Composition 允许对外只读暴露的状态集合（未签署草稿不得暴露）。 */
+export const SIGNED_COMPOSITION_FHIR_STATUSES = ['final', 'amended'] as const
+
+const SIGNED_COMPOSITION_STATUS_SET = new Set<string>(SIGNED_COMPOSITION_FHIR_STATUSES)
+
+const FULL_HOSPITAL_MODULE_FHIR_RESOURCES: Readonly<Partial<Record<ContractModuleId, readonly SupportedFhirResourceType[]>>> = Object.freeze({
+  identity: ['Patient', 'Practitioner', 'PractitionerRole', 'Organization', 'AuditEvent'],
+  'hospital-catalog': ['Organization', 'Location', 'Practitioner', 'PractitionerRole', 'Medication'],
+  'clinical-evidence': [
+    'Patient',
+    'AllergyIntolerance',
+    'Condition',
+    'Observation',
+    'ServiceRequest',
+    'DiagnosticReport',
+    'DocumentReference',
+    'Provenance',
+  ],
+  cds: ['Observation', 'Provenance'],
+  diagnostics: ['ServiceRequest', 'Specimen', 'DiagnosticReport', 'Observation', 'ImagingStudy', 'Task', 'Provenance'],
+  pharmacy: [
+    'Medication',
+    'MedicationRequest',
+    'MedicationDispense',
+    'MedicationAdministration',
+    'InventoryItem',
+    'Task',
+    'Provenance',
+  ],
+  billing: ['Account', 'ChargeItem', 'Provenance'],
+  outpatient: [
+    'Patient',
+    'AllergyIntolerance',
+    'Condition',
+    'Encounter',
+    'Observation',
+    'DocumentReference',
+    'Composition',
+    'Bundle',
+    'Provenance',
+    'Task',
+    'Account',
+  ],
+  inpatient: [
+    'Patient',
+    'AllergyIntolerance',
+    'Condition',
+    'Encounter',
+    'Observation',
+    'Procedure',
+    'Composition',
+    'Bundle',
+    'Provenance',
+    'Task',
+    'Account',
+  ],
+})
+
+const SPECIALIST_LITE_MODULE_FHIR_RESOURCES: Readonly<Partial<Record<ContractModuleId, readonly SupportedFhirResourceType[]>>> = Object.freeze({
+  identity: ['Patient', 'Practitioner'],
+  'clinical-evidence': ['ServiceRequest', 'DiagnosticReport', 'Observation', 'DocumentReference'],
+  cds: ['Observation'],
+  outpatient: [
+    'PractitionerRole',
+    'Organization',
+    'Encounter',
+    'Condition',
+    'AllergyIntolerance',
+    'Observation',
+    'DocumentReference',
+    'Composition',
+  ],
+  diagnostics: ['ServiceRequest', 'Specimen', 'DiagnosticReport', 'Observation', 'ImagingStudy'],
+  pharmacy: ['Medication', 'MedicationRequest', 'MedicationDispense', 'MedicationAdministration', 'InventoryItem'],
+  billing: ['ChargeItem'],
+  inpatient: ['Encounter', 'Condition', 'AllergyIntolerance', 'Observation', 'Procedure', 'Composition'],
+})
+
+const P01_CLINICAL_EVIDENCE_FHIR_RESOURCES: readonly SupportedFhirResourceType[] = Object.freeze([
+  'Observation',
+  'DocumentReference',
+])
+
+export interface FhirSliceExposureInput {
+  readonly bootedModules?: readonly ContractModuleId[] | undefined
+  readonly capabilityScope?: CapabilityScope | undefined
+  readonly preset?: AssemblyPresetId | undefined
+}
+
+/**
+ * 按当前装配切片（模块投影 + 预设显式边界）确定性计算对外可读的 FHIR R5 资源白名单。
+ * 未传任何切片约束时保留全院 27 类资源，确保既有全院与独立路由测试零回退。
+ */
+export function resolveExposedFhirResourceTypes(
+  input?: FhirSliceExposureInput,
+): readonly SupportedFhirResourceType[] {
+  const allTypes = fhirCapabilityRegistry.resources.map(entry => entry.type)
+  if (
+    input === undefined
+    || (input.bootedModules === undefined && input.capabilityScope === undefined && input.preset === undefined)
+  ) {
+    return allTypes
+  }
+
+  const effectiveScope: CapabilityScope = input.capabilityScope
+    ?? (input.preset === undefined
+      ? 'full-hospital'
+      : getAssemblyPresetDefinition(input.preset).capabilityScope)
+
+  if (effectiveScope === 'full-hospital') {
+    if (input.bootedModules === undefined) {
+      return allTypes
+    }
+    const allowed = new Set<SupportedFhirResourceType>()
+    for (const moduleId of input.bootedModules) {
+      for (const resourceType of FULL_HOSPITAL_MODULE_FHIR_RESOURCES[moduleId] ?? []) {
+        allowed.add(resourceType)
+      }
+    }
+    return allTypes.filter(type => allowed.has(type))
+  }
+
+  const effectiveModules = input.bootedModules
+    ?? getAssemblyPresetDefinition(input.preset ?? 'specialist-lite').defaultEnabledModules
+  const allowed = new Set<SupportedFhirResourceType>()
+  for (const moduleId of effectiveModules) {
+    const projected = moduleId === 'clinical-evidence' && input.preset === 'p-01'
+      ? P01_CLINICAL_EVIDENCE_FHIR_RESOURCES
+      : (SPECIALIST_LITE_MODULE_FHIR_RESOURCES[moduleId] ?? [])
+    for (const resourceType of projected) {
+      if (!SPECIALIST_LITE_INTERNAL_ONLY_SET.has(resourceType)) {
+        allowed.add(resourceType)
+      }
+    }
+  }
+  return allTypes.filter(type => allowed.has(type))
+}
+
+/**
+ * 返回按切片裁剪后的 FHIR 资源能力清单，并同步裁剪全部 reference `searchParameters.target`
+ * （目标集为空的引用搜索参数一并移除，避免 `CapabilityStatement` 引用未开放资源）。
+ */
+export function getExposedFhirResourceCapabilities(
+  input?: FhirSliceExposureInput,
+): FhirResourceCapability[] {
+  const allowedTypes = resolveExposedFhirResourceTypes(input)
+  const allowedSet = new Set<string>(allowedTypes)
+
+  return fhirCapabilityRegistry.resources
+    .filter(resourceCapability => allowedSet.has(resourceCapability.type))
+    .map((resourceCapability) => {
+      const prunedSearchParameters: FhirSearchCapability[] = []
+      for (const parameter of resourceCapability.searchParameters) {
+        if (parameter.type === 'reference' && parameter.target !== undefined) {
+          const prunedTargets = parameter.target.filter(targetType => allowedSet.has(targetType))
+          if (prunedTargets.length === 0) continue
+          prunedSearchParameters.push({
+            ...parameter,
+            target: prunedTargets,
+          })
+        } else {
+          prunedSearchParameters.push({ ...parameter })
+        }
+      }
+      return {
+        ...resourceCapability,
+        searchParameters: prunedSearchParameters,
+      }
+    })
+}
+
+/** 校验 FHIR 资源若为病历 `Composition`，必须属于已签署/已修订状态（未签署草稿返回 `false`）。 */
+export function isSignedFhirComposition(resource: FhirResource): boolean {
+  if (resource.resourceType !== 'Composition') return true
+  return typeof resource.status === 'string' && SIGNED_COMPOSITION_STATUS_SET.has(resource.status)
 }
 
 export const fhirReferenceSchema = z.object({

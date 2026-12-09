@@ -13,6 +13,7 @@ export {
   IdentityService,
   countIdentityUsers,
   hasActiveWorkspaceAdministrator,
+  hasActiveWorkspaceAdministratorInFileReadOnly,
   provisionInitialAdministratorAccount,
   provisionWorkspaceDiagnosticSystemActors,
   provisionWorkspaceSystemActors,

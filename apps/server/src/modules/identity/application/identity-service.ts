@@ -48,6 +48,7 @@ import {
   FhirRepository,
   WorkspaceContextError,
   WorkspaceRepository,
+  readFromDatabaseFileReadOnly,
   type ActorContext,
   type ClinMeshDatabase,
   type CommandExecutor,
@@ -87,6 +88,7 @@ import {
 } from '../infra/better-auth-adapter.ts'
 import {
   IdentityRepository,
+  hasActiveAdministratorOnDriver,
   type ActiveAgentTokenRow,
   type AgentClientRow,
   type AgentGrantBaseRow,
@@ -152,6 +154,20 @@ export function hasActiveWorkspaceAdministrator(
   workspaceId: string,
 ): boolean {
   return new IdentityRepository(database).hasActiveAdministrator(workspaceId)
+}
+
+/**
+ * 零写入只读启动前预检：不打开可写连接、不建 WAL/SHM 旁路文件，校验既有库文件内
+ * 指定真实工作区是否存在至少一名已激活人类管理员。
+ */
+export function hasActiveWorkspaceAdministratorInFileReadOnly(
+  databasePath: string,
+  workspaceId: string,
+): boolean {
+  return readFromDatabaseFileReadOnly(
+    databasePath,
+    driver => hasActiveAdministratorOnDriver(driver, workspaceId),
+  )
 }
 
 export function countIdentityUsers(database: ClinMeshDatabase): number {

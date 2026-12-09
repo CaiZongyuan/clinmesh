@@ -1919,6 +1919,7 @@ export class DataGovernanceService implements DataGovernancePort {
       schemaVersion: 2,
       worldMode: lockedWorldMode,
       capabilityScope: currentDesired.capabilityScope,
+      ...(currentDesired.preset === undefined ? {} : { preset: currentDesired.preset }),
       enabledModules: nextEnabledModules,
       paymentGatePolicy: currentDesired.paymentGatePolicy,
       capabilityBindings: currentDesired.capabilityBindings,

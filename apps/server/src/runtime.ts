@@ -59,11 +59,13 @@ import {
   createDefaultInternalCapabilityBindings,
   createDefaultRuntimeAssemblyProfile,
   createInboundReliabilityTelemetryObserver,
+  getAssemblyPresetDefinition,
   getPresetDefaultEnabledModuleIds,
   isOptionalPluginModuleId,
   isServerDevelopmentMode,
   resolveDeploymentPolicy,
   type ActorContext,
+  type AssemblyPresetId,
   type BusinessClock,
   type CapabilityBindings,
   type CapabilityScope,
@@ -150,6 +152,7 @@ import {
   assertSystemActorOperationAllowed,
   createIdentityModule,
   hasActiveWorkspaceAdministrator,
+  hasActiveWorkspaceAdministratorInFileReadOnly,
   provisionWorkspaceSystemActors,
   type BetterAuthPasswordHasher,
   type IdentityPort,
@@ -193,6 +196,7 @@ export type { ExternalAdapterBinding }
 export interface ClinMeshSliceAssemblyOptions {
   /** Explicit module subset to boot via `ModuleHost` (core modules are always included). */
   readonly enabledModules: readonly ClinMeshModuleId[]
+  readonly preset?: AssemblyPresetId | undefined
   readonly capabilityScope?: CapabilityScope | undefined
   readonly worldMode?: ModuleWorld | undefined
   readonly paymentGatePolicy?: PaymentGatePolicy | undefined
@@ -282,8 +286,6 @@ export interface CreateClinMeshRuntimeOptions {
   guidelineLocalEvaluation?: boolean
   /** 仅 sandbox 演示账号使用；真实世界（live）禁止配置。 */
   demoPassword?: string | undefined
-  /** 内部/测试开关：在默认保留 LIVE_WORLD_NOT_YET_SUPPORTED 防护的前提下显式验证真实世界启动链路。 */
-  allowLiveWorldBoot?: boolean
   imagingAssetDirectory?: string
   imagingCatalogDirectory?: string
   inboundReliability?: {
@@ -623,12 +625,16 @@ export async function createClinMeshRuntime(
     )
   }
 
-  const configuredWorldMode: ModuleWorld = sliceAssembly?.worldMode ?? preBootProfile?.worldMode ?? 'sandbox'
+  const activePreset: AssemblyPresetId | undefined = sliceAssembly?.preset ?? preBootProfile?.preset
+  const presetDefinition = activePreset === undefined ? undefined : getAssemblyPresetDefinition(activePreset)
+  const configuredWorldMode: ModuleWorld = sliceAssembly?.worldMode
+    ?? preBootProfile?.worldMode
+    ?? presetDefinition?.worldMode
+    ?? 'sandbox'
   const activeCapabilityScope: CapabilityScope = sliceMode
-    ? (sliceAssembly!.capabilityScope ?? 'specialist-lite')
-    : (preBootProfile?.capabilityScope ?? (configuredWorldMode === 'live' ? 'specialist-lite' : 'full-hospital'))
+    ? (sliceAssembly!.capabilityScope ?? presetDefinition?.capabilityScope ?? 'specialist-lite')
+    : (preBootProfile?.capabilityScope ?? presetDefinition?.capabilityScope ?? (configuredWorldMode === 'live' ? 'specialist-lite' : 'full-hospital'))
   const demoPasswordConfigured = options.demoPassword !== undefined
-  const allowLiveWorldBoot = options.allowLiveWorldBoot === true
   const isMemoryDb = isInMemorySqlitePath(options.databasePath)
   const resolvedDatabasePath = isMemoryDb ? options.databasePath : resolve(options.databasePath)
 
@@ -636,25 +642,29 @@ export async function createClinMeshRuntime(
     if (existsSync(resolvedDatabasePath)) {
       const preBootWorkspaces = readWorkspaceWorldModesFromFileReadOnly(resolvedDatabasePath)
       assertBootWorldModeCompatible({
-        allowLiveWorldBoot,
         configuredCapabilityScope: activeCapabilityScope,
         configuredWorldMode,
         demoPasswordConfigured,
         workspaces: preBootWorkspaces,
       })
-      if (configuredWorldMode === 'live' && preBootWorkspaces.length === 0) {
+      if (
+        configuredWorldMode === 'live'
+        && (
+          preBootWorkspaces.length !== 1
+          || !hasActiveWorkspaceAdministratorInFileReadOnly(resolvedDatabasePath, preBootWorkspaces[0]!.workspaceId)
+        )
+      ) {
         throw new WorldModeBootError(
           'LIVE_ADMINISTRATOR_REQUIRED',
-          '真实世界启动失败：数据库尚未完成初始化且缺少管理员账号，请先执行真实世界初始化命令',
+          '真实世界启动失败：数据库尚未完成初始化或缺少已激活的管理员账号，请先执行真实世界初始化命令',
           {
             configuredWorldMode: 'live',
-            databaseWorldModes: [],
+            databaseWorldModes: preBootWorkspaces,
           },
         )
       }
     } else if (configuredWorldMode === 'live') {
       assertBootWorldModeCompatible({
-        allowLiveWorldBoot,
         configuredCapabilityScope: activeCapabilityScope,
         configuredWorldMode,
         demoPasswordConfigured,
@@ -672,12 +682,19 @@ export async function createClinMeshRuntime(
     cleanupStaleWorldPreflightSnapshots(resolvedDatabasePath)
   } else if (configuredWorldMode === 'live') {
     assertBootWorldModeCompatible({
-      allowLiveWorldBoot,
       configuredCapabilityScope: activeCapabilityScope,
       configuredWorldMode,
       demoPasswordConfigured,
       workspaces: [],
     })
+    throw new WorldModeBootError(
+      'LIVE_ADMINISTRATOR_REQUIRED',
+      '真实世界启动失败：内存数据库尚未初始化且不支持真实世界运行，请先执行真实世界初始化命令创建持久化数据库与首位管理员',
+      {
+        configuredWorldMode: 'live',
+        databaseWorldModes: [],
+      },
+    )
   }
 
   if (configuredWorldMode === 'sandbox' && (options.demoPassword === undefined || options.demoPassword.length < 12)) {
@@ -742,7 +759,6 @@ export async function createClinMeshRuntime(
     const workspaceRepo = new WorkspaceRepository(database)
     if (options.migrationMode === 'apply') {
       assertBootWorldModeCompatible({
-        allowLiveWorldBoot,
         configuredCapabilityScope: activeCapabilityScope,
         configuredWorldMode,
         demoPasswordConfigured,
@@ -754,7 +770,6 @@ export async function createClinMeshRuntime(
     }
     const postMigrationWorkspaces = workspaceRepo.listWorkspaceWorldModes()
     assertBootWorldModeCompatible({
-      allowLiveWorldBoot,
       configuredCapabilityScope: activeCapabilityScope,
       configuredWorldMode,
       demoPasswordConfigured,
@@ -931,6 +946,7 @@ export async function createClinMeshRuntime(
 
     const defaultSeedModules: ClinMeshModuleId[] = [
       ...getPresetDefaultEnabledModuleIds({
+        ...(activePreset === undefined ? {} : { preset: activePreset }),
         worldMode: configuredWorldMode,
         capabilityScope: activeCapabilityScope,
       }),
@@ -965,7 +981,9 @@ export async function createClinMeshRuntime(
             )
           : defaultSeedModules
 
-    const effectivePaymentGatePolicy = sliceAssembly?.paymentGatePolicy ?? preBootProfile?.paymentGatePolicy
+    const effectivePaymentGatePolicy = sliceAssembly?.paymentGatePolicy
+      ?? preBootProfile?.paymentGatePolicy
+      ?? presetDefinition?.defaultPaymentGatePolicy
     const effectiveCapabilityBindings: CapabilityBindings | undefined =
       sliceAssembly?.capabilityBindings !== undefined
         ? {
@@ -990,6 +1008,7 @@ export async function createClinMeshRuntime(
       : createDefaultRuntimeAssemblyProfile({
           worldMode: configuredWorldMode,
           capabilityScope: activeCapabilityScope,
+          ...(activePreset === undefined ? {} : { preset: activePreset }),
           enabledModules: desiredEnabledModules,
           ...(effectivePaymentGatePolicy === undefined ? {} : { paymentGatePolicy: effectivePaymentGatePolicy }),
           ...(effectiveCapabilityBindings === undefined ? {} : { capabilityBindings: effectiveCapabilityBindings }),

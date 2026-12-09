@@ -44,6 +44,7 @@
     "lint:ui-consistency": "tsx scripts/verify/lint-ui-consistency.ts",
     "test": "pnpm test:unit && pnpm test:browser && pnpm test:e2e",
     "test:unit": "pnpm test:packages && pnpm test:scripts",
+    "test:preset-matrix": "pnpm --filter @clinmesh/server exec vitest run tests/w2-18-preset-boot-matrix-and-live-world.test.ts",
     "test:packages": "turbo run test",
     "test:scripts": "vitest run scripts/dev/dev-lan.spec.ts scripts/dev/development-processes.spec.ts scripts/ci/ci.spec.ts scripts/ci/ci-cli.spec.ts scripts/verify/lint-ui-consistency.spec.ts scripts/verify/verify-docs.spec.ts scripts/verify/verify-agent-note-format.spec.ts scripts/verify/verify-ontology.spec.ts scripts/verify/verify-package-boundaries.spec.ts scripts/verify/verify-production-artifacts.spec.ts apps/docs/scripts/project-doc-site.spec.ts",
     "test:scripts:core": "vitest run scripts/dev/dev-lan.spec.ts scripts/dev/development-processes.spec.ts scripts/ci/ci.spec.ts scripts/ci/ci-cli.spec.ts scripts/verify/lint-ui-consistency.spec.ts scripts/verify/verify-docs.spec.ts scripts/verify/verify-agent-note-format.spec.ts scripts/verify/verify-ontology.spec.ts scripts/verify/verify-package-boundaries.spec.ts scripts/verify/verify-production-artifacts.spec.ts",

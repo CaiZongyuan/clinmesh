@@ -27,8 +27,14 @@ const FHIR_INTEROP_MODULE_METADATA = {
   consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
+function isFhirInteropPort(input: FhirInteropPort | FhirInteropRuntime): input is FhirInteropPort {
+  return 'exposedResourceTypes' in input
+    && typeof input.capabilityStatement === 'function'
+    && typeof input.getExposurePolicy === 'function'
+}
+
 function toFhirInteropPort(input: FhirInteropPort | FhirInteropRuntime): FhirInteropPort {
-  return 'capabilityStatement' in input ? input : new FhirInteropService(input)
+  return isFhirInteropPort(input) ? input : new FhirInteropService(input)
 }
 
 export function createFhirInteropModule(options: CreateFhirInteropModuleOptions = {}): ModuleDefinition {
@@ -38,9 +44,10 @@ export function createFhirInteropModule(options: CreateFhirInteropModuleOptions 
       const identity = context.ports.resolve(IDENTITY_PORT)
       context.ports.resolve(HOSPITAL_CATALOG_PORT)
 
+      const hasExplicitFhir = options.fhir !== undefined
       let fhirPort: FhirInteropPort
-      if (options.fhir !== undefined) {
-        fhirPort = toFhirInteropPort(options.fhir)
+      if (hasExplicitFhir) {
+        fhirPort = toFhirInteropPort(options.fhir!)
       } else {
         const repository = context.fhir ?? context.unitOfWork?.fhir
         if (repository === undefined) {
@@ -48,6 +55,10 @@ export function createFhirInteropModule(options: CreateFhirInteropModuleOptions 
         }
         fhirPort = new FhirInteropService({
           repository,
+          exposure: {
+            capabilityScope: context.capabilityScope,
+            preset: context.preset,
+          },
           resolveContext: request => identity.resolveRequestActor(
             request.headers,
             request.method,
@@ -61,12 +72,23 @@ export function createFhirInteropModule(options: CreateFhirInteropModuleOptions 
       options.onAttach?.(fhirPort)
 
       return {
+        link(linkContext) {
+          if (!hasExplicitFhir) {
+            fhirPort.setExposure?.({
+              bootedModules: linkContext.bootedModules,
+              capabilityScope: linkContext.capabilityScope,
+              preset: linkContext.preset,
+            })
+          }
+        },
         healthCheck: () => ({
           ok: true,
           message: 'FHIR R5 5.0.0 optional read-only interoperability module ready',
           details: {
             fhirVersion: '5.0.0',
             readOnly: true,
+            exposedResourceCount: fhirPort.exposedResourceTypes.length,
+            exposedResourceTypes: [...fhirPort.exposedResourceTypes],
           },
         }),
         shutdown: () => {

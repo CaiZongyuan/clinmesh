@@ -1001,6 +1001,7 @@ export class FhirRepository {
     context: RepositoryContext,
     resourceType: string,
     parameters: URLSearchParams,
+    options?: { readonly excludeUnsignedCompositions?: boolean },
   ): { readonly bindings: Array<number | string>; readonly conditions: string[] } {
     const allowedControlParameters = new Set(['_count', '_cursor', '_total'])
     for (const parameter of parameters.keys()) {
@@ -1015,6 +1016,9 @@ export class FhirRepository {
       'resource.resource_type = ?',
       'resource.deleted = 0',
     ]
+    if (options?.excludeUnsignedCompositions === true && resourceType === 'Composition') {
+      conditions.push("json_extract(resource.content_json, '$.status') IN ('final', 'amended')")
+    }
     const bindings: Array<number | string> = [context.workspaceId, context.epoch, resourceType]
 
     for (const [parameter, value] of parameters.entries()) {
@@ -1042,8 +1046,9 @@ export class FhirRepository {
     context: RepositoryContext,
     resourceType: string,
     parameters: URLSearchParams,
+    options?: { readonly excludeUnsignedCompositions?: boolean },
   ): FhirSearchPage {
-    const { conditions, bindings } = this.#buildSearchWhere(context, resourceType, parameters)
+    const { conditions, bindings } = this.#buildSearchWhere(context, resourceType, parameters, options)
 
     const countValue = parameters.get('_count') ?? '20'
     if (!/^\d+$/.test(countValue)) {

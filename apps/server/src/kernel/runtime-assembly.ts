@@ -10,6 +10,8 @@ import {
 } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import {
+  ASSEMBLY_PRESET_DEFINITIONS,
+  ASSEMBLY_PRESET_IDS,
   CAPABILITY_ACCESS_LEVELS,
   CAPABILITY_PORT_KEYS,
   CAPABILITY_PROVIDERS,
@@ -18,6 +20,7 @@ import {
   DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
   DEPLOYMENT_POLICY_ERROR_CODE,
   DEPLOYMENT_POLICY_KEYS,
+  assemblyPresetIdSchema,
   capabilityAccessLevelSchema,
   capabilityBindingSchema,
   capabilityBindingsSchema,
@@ -33,6 +36,7 @@ import {
   deploymentPolicyKeySchema,
   deploymentPolicyResponseSchema,
   deploymentPolicySchema,
+  getAssemblyPresetDefinition,
   isDeploymentPolicyKeyAllowed,
   launchSignatureModeSchema,
   paymentGatePolicySchema,
@@ -40,6 +44,8 @@ import {
   updateDeploymentPolicyRequestSchema,
   updateDeploymentPolicyResponseSchema,
   worldModeSchema,
+  type AssemblyPresetDefinition,
+  type AssemblyPresetId,
   type CapabilityAccessLevel,
   type CapabilityBinding,
   type CapabilityBindings,
@@ -78,6 +84,8 @@ import {
 } from './module-catalog.ts'
 
 export {
+  ASSEMBLY_PRESET_DEFINITIONS,
+  ASSEMBLY_PRESET_IDS,
   CAPABILITY_ACCESS_LEVELS,
   CAPABILITY_PORT_KEYS,
   CAPABILITY_PROVIDERS,
@@ -90,6 +98,7 @@ export {
   DEPLOYMENT_POLICY_ERROR_CODE,
   DEPLOYMENT_POLICY_KEYS,
   MODULE_LAYER_MAP,
+  assemblyPresetIdSchema,
   capabilityAccessLevelSchema,
   capabilityBindingSchema,
   capabilityBindingsSchema,
@@ -106,6 +115,7 @@ export {
   deploymentPolicyKeySchema,
   deploymentPolicyResponseSchema,
   deploymentPolicySchema,
+  getAssemblyPresetDefinition,
   getClinMeshModuleCatalogEntry,
   isClinMeshModuleId,
   isDeploymentPolicyKeyAllowed,
@@ -115,6 +125,8 @@ export {
   updateDeploymentPolicyRequestSchema,
   updateDeploymentPolicyResponseSchema,
   worldModeSchema,
+  type AssemblyPresetDefinition,
+  type AssemblyPresetId,
   type CapabilityAccessLevel,
   type CapabilityBinding,
   type CapabilityBindings,
@@ -245,6 +257,7 @@ const runtimeAssemblyProfileV2BaseSchema = z.object({
   schemaVersion: z.literal(2),
   worldMode: worldModeSchema,
   capabilityScope: capabilityScopeSchema,
+  preset: assemblyPresetIdSchema.optional(),
   enabledModules: z.array(clinMeshModuleIdSchema),
   paymentGatePolicy: paymentGatePolicySchema.default('required'),
   capabilityBindings: capabilityBindingsSchema,
@@ -344,7 +357,6 @@ export type WorldModeBootErrorCode =
   | 'LIVE_FULL_HOSPITAL_NOT_ALLOWED'
   | 'LIVE_DEMO_PASSWORD_FORBIDDEN'
   | 'LIVE_ADMINISTRATOR_REQUIRED'
-  | 'LIVE_WORLD_NOT_YET_SUPPORTED'
 
 export interface WorkspaceWorldModeEntry {
   readonly workspaceId: string
@@ -378,14 +390,12 @@ export function assertBootWorldModeCompatible(input: {
   readonly configuredWorldMode: ModuleWorld
   readonly configuredCapabilityScope?: CapabilityScope
   readonly demoPasswordConfigured?: boolean
-  readonly allowLiveWorldBoot?: boolean
   readonly workspaces: readonly WorkspaceWorldModeEntry[]
 }): void {
   const {
     configuredWorldMode,
     configuredCapabilityScope,
     demoPasswordConfigured,
-    allowLiveWorldBoot,
     workspaces,
   } = input
   const mismatched = workspaces.filter(ws => ws.worldMode !== configuredWorldMode)
@@ -405,20 +415,6 @@ export function assertBootWorldModeCompatible(input: {
     throw new WorldModeBootError(
       'LIVE_FULL_HOSPITAL_NOT_ALLOWED',
       'Configured runtime assembly cannot combine worldMode "live" with capabilityScope "full-hospital"; live world only supports "specialist-lite"',
-      {
-        configuredWorldMode,
-        databaseWorldModes: workspaces,
-      },
-    )
-  }
-
-  if (configuredWorldMode === 'live' && allowLiveWorldBoot !== true) {
-    const message = workspaces.length === 0
-      ? 'Configured runtime assembly worldMode "live" is not yet supported on an empty database'
-      : `Database and runtime assembly worldMode "live" is not yet supported (${workspaces.map(ws => ws.workspaceId).join(', ')})`
-    throw new WorldModeBootError(
-      'LIVE_WORLD_NOT_YET_SUPPORTED',
-      message,
       {
         configuredWorldMode,
         databaseWorldModes: workspaces,
@@ -477,6 +473,7 @@ export function createDefaultRuntimeAssemblyProfile(
     readonly enabledModules?: readonly string[]
     readonly worldMode?: ModuleWorld
     readonly capabilityScope?: CapabilityScope
+    readonly preset?: AssemblyPresetId
     readonly paymentGatePolicy?: PaymentGatePolicy
     readonly capabilityBindings?: CapabilityBindings
     readonly deploymentPolicy?: DeploymentPolicy
@@ -494,6 +491,7 @@ export function createDefaultRuntimeAssemblyProfile(
     schemaVersion: 2,
     worldMode,
     capabilityScope,
+    ...(options.preset === undefined ? {} : { preset: options.preset }),
     enabledModules: [...new Set(options.enabledModules ?? [])],
     paymentGatePolicy: options.paymentGatePolicy ?? 'required',
     capabilityBindings: options.capabilityBindings ?? createDefaultInternalCapabilityBindings(),

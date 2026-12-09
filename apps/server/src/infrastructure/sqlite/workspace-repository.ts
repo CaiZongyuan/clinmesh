@@ -47,12 +47,19 @@ function isMissingWorkspaceTableError(error: unknown): boolean {
   return error instanceof Error && MISSING_WORKSPACE_TABLE_PATTERN.test(error.message)
 }
 
-interface ReadonlySqliteStatement {
-  all(): unknown[]
+export interface ReadonlySqliteStatement {
+  all(...params: Array<string | number | null>): unknown[]
+  get(...params: Array<string | number | null>): unknown
 }
 
-interface ReadonlySqliteDriver {
+export interface ReadonlySqliteDriver {
   prepare(sql: string): ReadonlySqliteStatement
+}
+
+function asReadonlySqliteDriver(driver: Database.Database): ReadonlySqliteDriver {
+  return {
+    prepare: sql => driver.prepare<Array<string | number | null>>(sql),
+  }
 }
 
 function queryWorkspaceWorldModesFromDriver(
@@ -209,31 +216,24 @@ function copyOptionalSqliteSidecar(sourcePath: string, targetPath: string): bool
 }
 
 /**
- * Reads all `workspace` world modes from an existing SQLite database file with
+ * Executes a read-only query against an existing SQLite database file with
  * strictly zero writes or `-wal`/`-shm` sidecar creation in the original
  * database directory.
  *
  * - **Fast path (no non-empty `-wal` and no non-empty `-journal`)**: opens the
  *   original database file directly via lazily loaded Node built-in `node:sqlite`
  *   (`DatabaseSync`) with URI `mode=ro&immutable=1`, verifies pre/post file stats
- *   are identical, and closes immediately — O(1), zero bytes copied, zero sidecars
- *   created, zero directory mtime modification, and zero `/tmp` exposure.
+ *   are identical, and closes immediately.
  * - **Sidecar fallback path (when a non-empty `-wal` or `-journal` exists, or a
  *   concurrent write invalidated the fast path)**: copies any `-wal`/`-journal`
  *   sidecars and the main DB into a private `0700` sibling directory inside
- *   `dirname(databasePath)` (prefixed `.clinmesh-world-preflight-<pid>-`, never
- *   `os.tmpdir()`) inside a stat-verified retry loop, reads without copying `-shm`,
- *   and deletes the directory in `finally`.
- *
- * Returns `[]` when the `workspace` table does not exist yet and defaults rows on
- * pre-0135 schemas (missing `world_mode` column) to `'sandbox'`.
+ *   `dirname(databasePath)`, reads without copying `-shm`, and deletes the
+ *   directory in `finally`.
  */
-export function readWorkspaceWorldModesFromFileReadOnly(
+export function readFromDatabaseFileReadOnly<T>(
   databasePath: string,
-): Array<{
-  readonly workspaceId: string
-  readonly worldMode: WorkspaceWorldMode
-}> {
+  query: (driver: ReadonlySqliteDriver) => T,
+): T {
   const resolvedPath = resolve(databasePath)
   const fastBefore = captureSqliteFilesFingerprint(resolvedPath)
   const hasNonEmptyWal = fastBefore.wal !== null && fastBefore.wal.size > 0n
@@ -243,16 +243,13 @@ export function readWorkspaceWorldModesFromFileReadOnly(
     immutableUrl.searchParams.set('mode', 'ro')
     immutableUrl.searchParams.set('immutable', '1')
     const { DatabaseSync } = loadNodeSqliteModule()
-    let fastResult: Array<{
-      readonly workspaceId: string
-      readonly worldMode: WorkspaceWorldMode
-    }> | undefined
+    let fastResult: T | undefined
     let fastError: unknown
     let hasFastError = false
     let driver: NodeDatabaseSync | undefined
     try {
       driver = new DatabaseSync(immutableUrl.href, { readOnly: true })
-      fastResult = queryWorkspaceWorldModesFromDriver(driver, { allowMissingTable: true })
+      fastResult = query(driver)
     } catch (error) {
       fastError = error
       hasFastError = true
@@ -309,13 +306,33 @@ export function readWorkspaceWorldModesFromFileReadOnly(
       fileMustExist: true,
     })
     try {
-      return queryWorkspaceWorldModesFromDriver(driver, { allowMissingTable: true })
+      return query(asReadonlySqliteDriver(driver))
     } finally {
       driver.close()
     }
   } finally {
     rmSync(tempDir, { recursive: true, force: true })
   }
+}
+
+/**
+ * Reads all `workspace` world modes from an existing SQLite database file with
+ * strictly zero writes or `-wal`/`-shm` sidecar creation in the original
+ * database directory.
+ *
+ * Returns `[]` when the `workspace` table does not exist yet and defaults rows on
+ * pre-0135 schemas (missing `world_mode` column) to `'sandbox'`.
+ */
+export function readWorkspaceWorldModesFromFileReadOnly(
+  databasePath: string,
+): Array<{
+  readonly workspaceId: string
+  readonly worldMode: WorkspaceWorldMode
+}> {
+  return readFromDatabaseFileReadOnly(
+    databasePath,
+    driver => queryWorkspaceWorldModesFromDriver(driver, { allowMissingTable: true }),
+  )
 }
 
 /**
@@ -558,14 +575,17 @@ export class WorkspaceRepository {
     readonly workspaceId: string
     readonly worldMode: WorkspaceWorldMode
   }> {
-    return queryWorkspaceWorldModesFromDriver(this.#database.driver)
+    return queryWorkspaceWorldModesFromDriver(asReadonlySqliteDriver(this.#database.driver))
   }
 
   listWorkspaceWorldModesPreMigration(): Array<{
     readonly workspaceId: string
     readonly worldMode: WorkspaceWorldMode
   }> {
-    return queryWorkspaceWorldModesFromDriver(this.#database.driver, { allowMissingTable: true })
+    return queryWorkspaceWorldModesFromDriver(
+      asReadonlySqliteDriver(this.#database.driver),
+      { allowMissingTable: true },
+    )
   }
 
   isEpochActive(workspaceId: string, epoch: string): boolean {

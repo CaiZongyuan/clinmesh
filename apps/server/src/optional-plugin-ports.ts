@@ -1,5 +1,5 @@
 import type { Server as HttpServer } from 'node:http'
-import type { CapabilityStatement } from '@clinmesh/contracts/fhir'
+import type { CapabilityStatement, FhirSliceExposureInput, SupportedFhirResourceType } from '@clinmesh/contracts/fhir'
 import type {
   OpenArtifactConfig,
   OpenArtifactListResponse,
@@ -85,10 +85,12 @@ export interface RuntimeVoiceHandle {
 
 export interface RuntimeFhirInteropRuntime {
   readonly repository: FhirRepository
+  readonly exposure?: FhirSliceExposureInput | undefined
   resolveContext(request: Request): Promise<RepositoryContext> | RepositoryContext
 }
 
 export interface RuntimeFhirInteropHandle extends RuntimeFhirInteropRuntime {
+  readonly exposedResourceTypes: readonly SupportedFhirResourceType[]
   capabilityStatement(options?: { includeResources?: boolean }): CapabilityStatement
 }
 

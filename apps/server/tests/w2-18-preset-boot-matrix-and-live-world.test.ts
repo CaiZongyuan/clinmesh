@@ -1,0 +1,1463 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { agentCapabilitiesManifestSchema } from '@clinmesh/contracts/agent-capabilities'
+import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
+import {
+  ingestExternalReportResponseSchema,
+  listExternalReportReceiptsResponseSchema,
+} from '@clinmesh/contracts/external-reports'
+import {
+  P01_FHIR_EXPOSED_RESOURCES,
+  P02_FHIR_EXPOSED_RESOURCES,
+  capabilityStatementSchema,
+  fhirBundleSchema,
+  fhirCapabilityRegistry,
+  fhirResourceSchema,
+  operationOutcomeSchema,
+} from '@clinmesh/contracts/fhir'
+import {
+  apiErrorSchema,
+  clinicalDocumentDraftResponseSchema,
+  clinicalDocumentSignPreviewResponseSchema,
+  clinicalDocumentSignResponseSchema,
+  createPatientResponseSchema,
+  directIntakeResponseSchema,
+  doctorCaseDetailSchema,
+  registrationCatalogSchema,
+  sessionContextSchema,
+  workspaceClockSchema,
+} from '@clinmesh/contracts/his'
+import {
+  activeHisOperationsResponseSchema,
+  getHisOperation,
+} from '@clinmesh/contracts/his-operations'
+import { inpatientListSchema } from '@clinmesh/contracts/inpatient'
+import {
+  ASSEMBLY_PRESET_IDS,
+  CAPABILITY_PORT_KEYS,
+  DEPLOYMENT_POLICY_KEYS,
+  capabilityMatrixResponseSchema,
+} from '@clinmesh/contracts/runtime-assembly'
+import {
+  createStaffAccountResponseSchema,
+  staffActivationCompleteResponseSchema,
+} from '@clinmesh/contracts/staff-accounts'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  BusinessClockError,
+  DEPLOYMENT_POLICY_PORT,
+  OPTIONAL_PLUGIN_MODULE_IDS,
+  WorldModeBootError,
+  WorkspaceRepository,
+  applyMigrations,
+  createDefaultRuntimeAssemblyProfile,
+  getPresetDefaultEnabledModuleIds,
+  openClinMeshDatabase,
+  type ClinMeshModuleId,
+} from '../src/kernel/index.ts'
+import { initializeLiveWorld } from '../src/live-init.ts'
+import { createClinMeshRuntime, type ClinMeshFullRuntime, type ClinMeshSliceRuntime } from '../src/runtime.ts'
+import { structuredClinicalDocument } from './fixtures/outpatient-workflow-http-helpers.ts'
+import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
+
+const ORIGIN = 'http://localhost'
+const AUTH_SECRET = 'w2-18-preset-matrix-auth-secret-32-chars-min'
+const CURSOR_SECRET = 'w2-18-preset-matrix-cursor-secret-32-chars-min'
+const SANDBOX_PASSWORD = 'W2-18-Sandbox-Password-2026!'
+const LIVE_ADMIN_PASSWORD = 'W2-18-Live-Admin-Password-2026!'
+const LIVE_DOCTOR_PASSWORD = 'W2-18-Live-Doctor-Password-2026!'
+
+const P03_WITH_OUTPATIENT_FHIR_RESOURCES = [
+  ...new Set([...P02_FHIR_EXPOSED_RESOURCES, ...P01_FHIR_EXPOSED_RESOURCES]),
+].toSorted()
+
+type AnyRuntime = Pick<ClinMeshSliceRuntime, 'app' | 'close'> | Pick<ClinMeshFullRuntime, 'app' | 'close'>
+
+function fileSha256(filePath: string): string {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex')
+}
+
+async function signIn(
+  app: AnyRuntime['app'],
+  email: string,
+  password: string,
+): Promise<{ readonly status: number; readonly cookie: string }> {
+  const response = await app.request('/api/auth/sign-in/email', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      origin: ORIGIN,
+    },
+    body: JSON.stringify({ email, password }),
+  })
+  const cookie = response.headers.get('set-cookie')?.split(';', 1)[0] ?? ''
+  return { status: response.status, cookie }
+}
+
+function commandHeaders(cookie: string, idempotencyKey = randomUUID()): Record<string, string> {
+  return {
+    'content-type': 'application/json',
+    cookie,
+    'idempotency-key': idempotencyKey,
+    origin: ORIGIN,
+  }
+}
+
+async function expectRouteModuleDisabled(
+  app: AnyRuntime['app'],
+  cookie: string,
+  method: 'GET' | 'POST',
+  path: string,
+  body?: unknown,
+): Promise<void> {
+  const response = await app.request(path, {
+    method,
+    headers: {
+      cookie,
+      origin: ORIGIN,
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  })
+  expect(response.status, `${method} ${path} must return 503 MODULE_DISABLED`).toBe(503)
+  expect(apiErrorSchema.parse(await response.json()).error.code).toBe('MODULE_DISABLED')
+}
+
+async function expectOperationAndAgentSurfaceShrunk(
+  app: AnyRuntime['app'],
+  cookie: string,
+  bootedModules: readonly ClinMeshModuleId[],
+  worldMode: 'sandbox' | 'live',
+  expectedHiddenOwners: readonly ClinMeshModuleId[],
+): Promise<void> {
+  const allowedOwners = new Set<string>(['kernel', ...bootedModules])
+  const hiddenSet = new Set<string>(expectedHiddenOwners)
+
+  const opsRes = await app.request('/api/his/v1/operations', { headers: { cookie } })
+  expect(opsRes.status, await opsRes.clone().text()).toBe(200)
+  const opsBody = activeHisOperationsResponseSchema.parse(await opsRes.json())
+  expect(opsBody.worldMode).toBe(worldMode)
+  expect(opsBody.bootedModules).toEqual(bootedModules)
+  expect(opsBody.operations.length).toBeGreaterThan(0)
+  for (const op of opsBody.operations) {
+    expect(allowedOwners.has(op.ownerModule), `operation ${op.id} owned by ${op.ownerModule} must not be exposed`).toBe(true)
+    expect(hiddenSet.has(op.ownerModule), `disabled owner ${op.ownerModule} must be hidden from operations`).toBe(false)
+    expect(op.worlds, `operation ${op.id} must support ${worldMode}`).toContain(worldMode)
+  }
+
+  const capRes = await app.request('/api/agents/capabilities', { headers: { cookie } })
+  expect(capRes.status, await capRes.clone().text()).toBe(200)
+  const manifest = agentCapabilitiesManifestSchema.parse(await capRes.json())
+  const exposedOpIds = [
+    ...manifest.confirmationOperations.map(item => item.operationId),
+    ...manifest.sampleDefaultAllowedOperations.map(item => item.operationId),
+  ]
+  for (const opId of exposedOpIds) {
+    const def = getHisOperation(opId)
+    expect(def, `catalog op ${opId}`).toBeDefined()
+    expect(allowedOwners.has(def!.ownerModule), `agent tool ${opId} owned by disabled ${def!.ownerModule} must be hidden`).toBe(true)
+    expect(hiddenSet.has(def!.ownerModule)).toBe(false)
+    expect(def!.worlds).toContain(worldMode)
+  }
+}
+
+async function expectFhirResourceRejected(
+  app: AnyRuntime['app'],
+  cookie: string,
+  resourceType: string,
+  resourceId = 'missing-id',
+): Promise<void> {
+  const searchRes = await app.request(`/fhir/R5/${resourceType}`, { headers: { cookie } })
+  expect(searchRes.status, `GET /fhir/R5/${resourceType} must be rejected`).toBe(400)
+  expect(searchRes.headers.get('content-type')).toContain('application/fhir+json')
+  expect(operationOutcomeSchema.parse(await searchRes.json()).issue[0]?.code).toBe('not-supported')
+
+  const readRes = await app.request(`/fhir/R5/${resourceType}/${resourceId}`, { headers: { cookie } })
+  expect(readRes.status, `GET /fhir/R5/${resourceType}/${resourceId} must be rejected`).toBe(400)
+  expect(operationOutcomeSchema.parse(await readRes.json()).issue[0]?.code).toBe('not-supported')
+
+  const historyRes = await app.request(`/fhir/R5/${resourceType}/${resourceId}/_history`, { headers: { cookie } })
+  expect(historyRes.status, `GET /fhir/R5/${resourceType}/${resourceId}/_history must be rejected`).toBe(400)
+  expect(operationOutcomeSchema.parse(await historyRes.json()).issue[0]?.code).toBe('not-supported')
+
+  const vreadRes = await app.request(`/fhir/R5/${resourceType}/${resourceId}/_history/1`, { headers: { cookie } })
+  expect(vreadRes.status, `GET /fhir/R5/${resourceType}/${resourceId}/_history/1 must be rejected`).toBe(400)
+  expect(operationOutcomeSchema.parse(await vreadRes.json()).issue[0]?.code).toBe('not-supported')
+}
+
+function assertCapabilityStatementTargetsClosed(
+  statement: ReturnType<typeof capabilityStatementSchema.parse>,
+  expectedResourceTypes: readonly string[],
+): void {
+  const resources = statement.rest[0]?.resource ?? []
+  const declaredTypes = resources.map(item => item.type)
+  expect([...declaredTypes].toSorted()).toEqual([...expectedResourceTypes].toSorted())
+  const declaredSet = new Set(declaredTypes)
+  for (const resource of resources) {
+    for (const searchParam of resource.searchParam ?? []) {
+      if (searchParam.target !== undefined) {
+        expect(searchParam.target.length).toBeGreaterThan(0)
+        for (const target of searchParam.target) {
+          expect(
+            declaredSet.has(target),
+            `CapabilityStatement ${resource.type}.${searchParam.name} references unexposed target ${target}`,
+          ).toBe(true)
+        }
+      }
+    }
+  }
+}
+
+async function createAndActivateLiveDoctor(
+  runtime: ClinMeshSliceRuntime,
+  adminCookie: string,
+  input: { readonly email: string; readonly displayName: string; readonly departmentId: string },
+): Promise<{ readonly doctorCookie: string; readonly practitionerId: string; readonly practitionerRoleId: string; readonly locationId: string }> {
+  const createRes = await runtime.app.request('/api/his/v1/identity/staff-accounts', {
+    method: 'POST',
+    headers: commandHeaders(adminCookie),
+    body: JSON.stringify({
+      input: {
+        email: input.email,
+        displayName: input.displayName,
+        roleAssignments: [{ roleCode: 'outpatient-doctor', departmentId: input.departmentId }],
+      },
+    }),
+  })
+  expect(createRes.status, await createRes.clone().text()).toBe(200)
+  const created = createStaffAccountResponseSchema.parse(await createRes.json()).data
+  expect(created.activationCode).toBeTruthy()
+  const roleBinding = created.roles[0]!
+
+  const activateRes = await runtime.app.request('/api/auth/staff-activation/complete', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: ORIGIN },
+    body: JSON.stringify({
+      activationCode: created.activationCode,
+      password: LIVE_DOCTOR_PASSWORD,
+    }),
+  })
+  expect(activateRes.status, await activateRes.clone().text()).toBe(200)
+  staffActivationCompleteResponseSchema.parse(await activateRes.json())
+
+  const doctorLogin = await signIn(runtime.app, input.email, LIVE_DOCTOR_PASSWORD)
+  expect(doctorLogin.status).toBe(200)
+  return {
+    doctorCookie: doctorLogin.cookie,
+    practitionerId: created.practitionerId,
+    practitionerRoleId: roleBinding.practitionerRoleId,
+    locationId: roleBinding.locationId,
+  }
+}
+
+async function assertLiveWorldInvariants(
+  runtime: ClinMeshSliceRuntime,
+  adminCookie: string,
+  workspaceId: string,
+  epoch: string,
+  scenarioRunId: string,
+): Promise<void> {
+  expect(runtime.worldMode).toBe('live')
+  expect(runtime.businessClock.mode).toBe('wall')
+  expect(() => runtime.businessClock.advanceTo(
+    { workspaceId, epoch, scenarioRunId },
+    '2026-12-10T08:00:00.000Z',
+  )).toThrow(BusinessClockError)
+
+  const clockRes = await runtime.app.request('/api/his/v1/workspace/clock', {
+    headers: { cookie: adminCookie },
+  })
+  expect(clockRes.status).toBe(200)
+  expect(workspaceClockSchema.parse(await clockRes.json()).mode).toBe('wall')
+
+  const capsRes = await runtime.app.request('/api/assembly/v1/capabilities', {
+    headers: { cookie: adminCookie },
+  })
+  expect(capsRes.status).toBe(200)
+  const caps = capabilityMatrixResponseSchema.parse(await capsRes.json())
+  expect(caps.items).toHaveLength(CAPABILITY_PORT_KEYS.length)
+  expect(caps.deploymentPolicy).toHaveLength(DEPLOYMENT_POLICY_KEYS.length)
+  for (const policyItem of caps.deploymentPolicy) {
+    expect(policyItem.allowed, `live default deploymentPolicy ${policyItem.item} must be false`).toBe(false)
+  }
+  expect(runtime.resolvePort(DEPLOYMENT_POLICY_PORT).getPolicy()).toMatchObject({
+    externalLlm: false,
+    cloudAndBrowserVoice: false,
+    remoteDistribution: false,
+    localFileExport: false,
+    pluginWriteBusinessDb: false,
+    byokModelKeys: false,
+    localCliCredentials: false,
+    externalAgentGrants: false,
+  })
+
+  // Zero synthetic accounts or synthetic hospital resources
+  for (const demoEmail of ['admin@demo.clinmesh.local', 'doctor@demo.clinmesh.local', 'registrar@demo.clinmesh.local']) {
+    const attempt = await signIn(runtime.app, demoEmail, SANDBOX_PASSWORD)
+    expect(attempt.status, `synthetic account ${demoEmail} must not exist in live`).not.toBe(200)
+  }
+  expect(runtime.fhir.exists({ workspaceId, epoch }, 'Organization', 'organization-clinmesh')).toBe(false)
+  expect(new WorkspaceRepository(runtime.database).getWorkspaceState('workspace-demo')).toBeUndefined()
+
+  // Simulation & director console routes are strictly blocked with 503 MODULE_DISABLED
+  for (const [method, path, body] of [
+    ['GET', '/api/sim/v1/scenario-runs/current', undefined],
+    ['POST', '/api/sim/v1/scenario-runs/current/actions/advance-time', { minutes: 10 }],
+    ['POST', '/api/sim/v1/scenario-runs/current/actions/reset', {}],
+    ['GET', '/api/sim/v1/scenarios', undefined],
+  ] as const) {
+    await expectRouteModuleDisabled(runtime.app, adminCookie, method, path, body)
+  }
+}
+
+describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live world boot enablement', () => {
+  const cleanups: Array<() => Promise<void>> = []
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()!()
+    }
+  })
+
+  async function makeTempDir(prefix: string): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), prefix))
+    cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+    return dir
+  }
+
+  it('Preset 1 (full-hospital: sandbox × full-hospital) boots with zero regression across all 27 FHIR resources, capabilities, clock, and disabled plugin guards', async () => {
+    expect([...ASSEMBLY_PRESET_IDS]).toEqual(['full-hospital', 'specialist-lite', 'p-01', 'p-02', 'p-03'])
+
+    const dir = await makeTempDir('clinmesh-w2-18-preset-1-')
+    const dbPath = join(dir, 'full-hospital.sqlite')
+    const defaultModules = getPresetDefaultEnabledModuleIds({ preset: 'full-hospital' })
+
+    const runtime = await createClinMeshRuntime({
+      assembly: {
+        preset: 'full-hospital',
+        worldMode: 'sandbox',
+        capabilityScope: 'full-hospital',
+        enabledModules: defaultModules,
+      },
+      authBaseUrl: ORIGIN,
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: dbPath,
+      databaseSynchronous: 'NORMAL',
+      dataGovernance: { runtimeDataDir: dir, syncOnBoot: false },
+      demoPassword: SANDBOX_PASSWORD,
+      migrationMode: 'apply',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: [ORIGIN],
+    })
+    cleanups.push(() => runtime.close())
+
+    expect(runtime.worldMode).toBe('sandbox')
+    expect([...runtime.bootedModules].toSorted()).toEqual([...defaultModules].toSorted())
+    expect(runtime.activeProfile.preset).toBe('full-hospital')
+
+    const adminLogin = await signIn(runtime.app, 'admin@demo.clinmesh.local', SANDBOX_PASSWORD)
+    const registrarLogin = await signIn(runtime.app, 'registrar@demo.clinmesh.local', SANDBOX_PASSWORD)
+    const inpatientDocLogin = await signIn(runtime.app, 'inpatient-doctor@demo.clinmesh.local', SANDBOX_PASSWORD)
+    expect(adminLogin.status).toBe(200)
+    expect(registrarLogin.status).toBe(200)
+    expect(inpatientDocLogin.status).toBe(200)
+
+    // Capabilities & virtual clock
+    const caps = capabilityMatrixResponseSchema.parse(
+      await (await runtime.app.request('/api/assembly/v1/capabilities', { headers: { cookie: adminLogin.cookie } })).json(),
+    )
+    expect(caps.items).toHaveLength(11)
+    expect(caps.deploymentPolicy).toHaveLength(8)
+    expect(caps.plugins.find(p => p.moduleId === 'fhir-interop')?.enabled).toBe(true)
+    expect(caps.plugins.find(p => p.moduleId === 'lakehouse')?.enabled).toBe(false)
+
+    const clock = workspaceClockSchema.parse(
+      await (await runtime.app.request('/api/his/v1/workspace/clock', { headers: { cookie: adminLogin.cookie } })).json(),
+    )
+    expect(clock.mode).toBe('virtual')
+
+    // 4 default-OFF optional plugins return 503 MODULE_DISABLED
+    for (const [method, path] of [
+      ['GET', '/api/open-artifact/status'],
+      ['GET', '/api/data/v1/remotes'],
+      ['GET', '/api/data/v1/lakehouse/status'],
+      ['GET', '/api/agent/mirage/v1/status'],
+    ] as const) {
+      await expectRouteModuleDisabled(runtime.app, adminLogin.cookie, method, path)
+    }
+
+    await expectOperationAndAgentSurfaceShrunk(
+      runtime.app,
+      adminLogin.cookie,
+      runtime.bootedModules,
+      'sandbox',
+      ['collaboration-canvas', 'remote-distribution', 'lakehouse', 'agent-mirage'],
+    )
+
+    // Core full-hospital smoke: registration catalog, patient create, inpatient list
+    const regCatalogRes = await runtime.app.request('/api/his/v1/catalogs/registration', {
+      headers: { cookie: registrarLogin.cookie },
+    })
+    expect(regCatalogRes.status).toBe(200)
+    expect(registrationCatalogSchema.parse(await regCatalogRes.json()).departments.length).toBeGreaterThan(0)
+
+    const createPatientRes = await runtime.app.request('/api/his/v1/patients', {
+      method: 'POST',
+      headers: commandHeaders(registrarLogin.cookie),
+      body: JSON.stringify({
+        expectedVersions: {},
+        input: { name: '全院冒烟患者', gender: 'female', birthDate: '1980-03-15', identifier: `FH-${randomUUID()}` },
+      }),
+    })
+    expect(createPatientRes.status, await createPatientRes.clone().text()).toBe(200)
+    const createdPatient = createPatientResponseSchema.parse(await createPatientRes.json()).data.patient
+
+    const inpatientRes = await runtime.app.request('/api/his/v1/inpatient/admissions', {
+      headers: { cookie: inpatientDocLogin.cookie },
+    })
+    expect(inpatientRes.status).toBe(200)
+    inpatientListSchema.parse(await inpatientRes.json())
+
+    // FHIR metadata exposes ALL 27 resources with zero regression
+    const metadataRes = await runtime.app.request('/fhir/R5/metadata', { headers: { cookie: adminLogin.cookie } })
+    expect(metadataRes.status).toBe(200)
+    const statement = capabilityStatementSchema.parse(await metadataRes.json())
+    assertCapabilityStatementTargetsClosed(
+      statement,
+      fhirCapabilityRegistry.resources.map(entry => entry.type),
+    )
+    const fhirPatientRes = await runtime.app.request(`/fhir/R5/Patient/${createdPatient.id}`, {
+      headers: { cookie: adminLogin.cookie },
+    })
+    expect(fhirPatientRes.status).toBe(200)
+    expect(fhirResourceSchema.parse(await fhirPatientRes.json()).id).toBe(createdPatient.id)
+  }, 45_000)
+
+  it('Preset 2 (specialist-lite: sandbox × specialist-lite) boots with 8 plugins off by default, guards disabled domains, passes direct-intake smoke, and prunes Task/Account when fhir-interop is enabled', async () => {
+    const dir = await makeTempDir('clinmesh-w2-18-preset-2-')
+    const dbPath = join(dir, 'specialist-lite.sqlite')
+    const defaultModules = getPresetDefaultEnabledModuleIds({ preset: 'specialist-lite' })
+
+    const slice = await createClinMeshRuntime({
+      assembly: {
+        preset: 'specialist-lite',
+        worldMode: 'sandbox',
+        capabilityScope: 'specialist-lite',
+        enabledModules: defaultModules,
+      },
+      authBaseUrl: ORIGIN,
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: dbPath,
+      databaseSynchronous: 'NORMAL',
+      dataGovernance: { runtimeDataDir: dir, syncOnBoot: false },
+      demoPassword: SANDBOX_PASSWORD,
+      migrationMode: 'apply',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: [ORIGIN],
+    })
+
+    let patientId: string
+    let encounterId: string
+    let initialTaskId: string
+    let accountId: string
+
+    try {
+      expect(slice.worldMode).toBe('sandbox')
+      for (const pluginId of OPTIONAL_PLUGIN_MODULE_IDS) {
+        expect(slice.bootedModules).not.toContain(pluginId)
+      }
+
+      const adminLogin = await signIn(slice.app, 'admin@demo.clinmesh.local', SANDBOX_PASSWORD)
+      const registrarLogin = await signIn(slice.app, 'registrar@demo.clinmesh.local', SANDBOX_PASSWORD)
+      const doctorLogin = await signIn(slice.app, 'doctor@demo.clinmesh.local', SANDBOX_PASSWORD)
+      expect(adminLogin.status).toBe(200)
+      expect(registrarLogin.status).toBe(200)
+      expect(doctorLogin.status).toBe(200)
+
+      // Capabilities & virtual clock
+      const caps = capabilityMatrixResponseSchema.parse(
+        await (await slice.app.request('/api/assembly/v1/capabilities', { headers: { cookie: adminLogin.cookie } })).json(),
+      )
+      expect(caps.items).toHaveLength(11)
+      expect(caps.plugins.every(p => p.enabled === false)).toBe(true)
+
+      const clock = workspaceClockSchema.parse(
+        await (await slice.app.request('/api/his/v1/workspace/clock', { headers: { cookie: adminLogin.cookie } })).json(),
+      )
+      expect(clock.mode).toBe('virtual')
+
+      // Closed domains & optional plugins (including /fhir/R5/*) return 503 MODULE_DISABLED
+      for (const [method, path] of [
+        ['GET', '/fhir/R5/metadata'],
+        ['GET', '/fhir/R5/Patient'],
+        ['GET', '/api/voice/config'],
+        ['GET', '/api/his/v1/inpatient/admissions'],
+        ['GET', '/api/his/v1/pharmacy/queue'],
+        ['GET', '/api/his/v1/billing/cases/case-1'],
+        ['GET', '/api/his/v1/doctor/cases/case-1/reference-catalogs/laboratory'],
+        ['GET', '/api/his/v1/imaging-studies/study-1'],
+      ] as const) {
+        await expectRouteModuleDisabled(slice.app, adminLogin.cookie, method, path)
+      }
+
+      await expectOperationAndAgentSurfaceShrunk(
+        slice.app,
+        adminLogin.cookie,
+        slice.bootedModules,
+        'sandbox',
+        ['inpatient', 'pharmacy', 'billing', 'diagnostics', 'fhir-interop', 'drg-cn', 'voice'],
+      )
+
+      // Core outpatient direct-intake smoke (creates Encounter + internal Task & Account)
+      const patientRes = await slice.app.request('/api/his/v1/patients', {
+        method: 'POST',
+        headers: commandHeaders(registrarLogin.cookie),
+        body: JSON.stringify({
+          expectedVersions: {},
+          input: { name: '专科轻切面患者', gender: 'male', birthDate: '1975-06-20', identifier: `SL-${randomUUID()}` },
+        }),
+      })
+      expect(patientRes.status).toBe(200)
+      const patient = createPatientResponseSchema.parse(await patientRes.json()).data.patient
+      patientId = patient.id
+
+      const regCatalog = registrationCatalogSchema.parse(
+        await (await slice.app.request('/api/his/v1/catalogs/registration', { headers: { cookie: registrarLogin.cookie } })).json(),
+      )
+      const doctorSession = sessionContextSchema.parse(
+        await (await slice.app.request('/api/auth/context', { headers: { cookie: doctorLogin.cookie } })).json(),
+      )
+      const intakeRes = await slice.app.request('/api/his/v1/outpatient/cases/actions/direct-intake', {
+        method: 'POST',
+        headers: commandHeaders(doctorLogin.cookie),
+        body: JSON.stringify({
+          expectedVersions: { [`Patient/${patient.id}`]: patient.versionId },
+          input: {
+            departmentId: regCatalog.departments[0]!.id,
+            locationId: doctorSession.actor.locationId,
+            patientId: patient.id,
+          },
+        }),
+      })
+      expect(intakeRes.status, await intakeRes.clone().text()).toBe(200)
+      const intake = directIntakeResponseSchema.parse(await intakeRes.json()).data
+      encounterId = intake.encounterId
+      initialTaskId = intake.initialTaskId
+      const accountRef = slice.fhir.listActiveByType({ workspaceId: 'workspace-demo', epoch: 'epoch-1' }, 'Account')[0]
+      expect(accountRef).toBeDefined()
+      accountId = accountRef!.id
+
+      const caseDetailRes = await slice.app.request(`/api/his/v1/doctor/cases/${intake.caseId}`, {
+        headers: { cookie: doctorLogin.cookie },
+      })
+      expect(caseDetailRes.status).toBe(200)
+      expect(doctorCaseDetailSchema.parse(await caseDetailRes.json()).caseId).toBe(intake.caseId)
+    } finally {
+      await slice.close()
+    }
+
+    // Reboot same specialist-lite slice with fhir-interop enabled -> Task/Account & closed modules strictly pruned
+    const fhirSlice = await createClinMeshRuntime({
+      assembly: {
+        preset: 'specialist-lite',
+        worldMode: 'sandbox',
+        capabilityScope: 'specialist-lite',
+        enabledModules: [...defaultModules, 'fhir-interop'],
+      },
+      authBaseUrl: ORIGIN,
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: dbPath,
+      databaseSynchronous: 'NORMAL',
+      dataGovernance: { runtimeDataDir: dir, syncOnBoot: false },
+      demoPassword: SANDBOX_PASSWORD,
+      migrationMode: 'verify',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: [ORIGIN],
+    })
+    cleanups.push(() => fhirSlice.close())
+
+    const doctorLogin = await signIn(fhirSlice.app, 'doctor@demo.clinmesh.local', SANDBOX_PASSWORD)
+    const meta = capabilityStatementSchema.parse(
+      await (await fhirSlice.app.request('/fhir/R5/metadata', { headers: { cookie: doctorLogin.cookie } })).json(),
+    )
+    assertCapabilityStatementTargetsClosed(meta, P03_WITH_OUTPATIENT_FHIR_RESOURCES)
+
+    // Readable exposed resources
+    expect((await fhirSlice.app.request(`/fhir/R5/Patient/${patientId}`, { headers: { cookie: doctorLogin.cookie } })).status).toBe(200)
+    expect((await fhirSlice.app.request(`/fhir/R5/Encounter/${encounterId}`, { headers: { cookie: doctorLogin.cookie } })).status).toBe(200)
+
+    // Internal-only Task & Account and closed-module resources strictly rejected even when stored in SQLite
+    await expectFhirResourceRejected(fhirSlice.app, doctorLogin.cookie, 'Task', initialTaskId)
+    await expectFhirResourceRejected(fhirSlice.app, doctorLogin.cookie, 'Account', accountId)
+    for (const blocked of ['ChargeItem', 'MedicationRequest', 'Procedure', 'Specimen', 'ImagingStudy', 'Bundle', 'Provenance', 'AuditEvent'] as const) {
+      await expectFhirResourceRejected(fhirSlice.app, doctorLogin.cookie, blocked)
+    }
+  }, 45_000)
+
+  it('Preset 3 (P-01: live × specialist-lite) boots initialized live DB, completes direct-intake & signed Composition workflow, and exposes exact 10 P-01 FHIR resources (signed-only Composition, no Task/Account/DiagnosticReport/ServiceRequest)', async () => {
+    const dir = await makeTempDir('clinmesh-w2-18-preset-p01-')
+    const dbPath = join(dir, 'live-p01.sqlite')
+    const init = await initializeLiveWorld({
+      databasePath: dbPath,
+      adminEmail: 'admin@p01-clinic.example',
+      adminDisplayName: 'P01 院管',
+      adminPassword: LIVE_ADMIN_PASSWORD,
+      hospitalOrganizationId: 'org-p01-hospital',
+      hospitalName: '心内协作专科医院',
+      departments: [{ id: 'dept-cardiology', name: '心内科' }],
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+    })
+
+    const p01Modules = getPresetDefaultEnabledModuleIds({ preset: 'p-01' })
+    const runtime = await createClinMeshRuntime({
+      assembly: {
+        preset: 'p-01',
+        worldMode: 'live',
+        capabilityScope: 'specialist-lite',
+        enabledModules: p01Modules,
+      },
+      authBaseUrl: ORIGIN,
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: dbPath,
+      databaseSynchronous: 'NORMAL',
+      dataGovernance: { runtimeDataDir: dir, syncOnBoot: false },
+      migrationMode: 'verify',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: [ORIGIN],
+    })
+
+    const repoCtx = { workspaceId: init.workspaceId, epoch: init.epoch }
+    const patientId = 'pat-p01-live-001'
+    let encounterId = ''
+    let initialTaskId = ''
+    let accountId = ''
+    let signedCompositionId = ''
+    let doctorPractitionerId = ''
+    let doctorPractitionerRoleId = ''
+
+    try {
+      for (const pluginId of OPTIONAL_PLUGIN_MODULE_IDS) {
+        expect(runtime.bootedModules).not.toContain(pluginId)
+      }
+
+      const adminLogin = await signIn(runtime.app, 'admin@p01-clinic.example', LIVE_ADMIN_PASSWORD)
+      expect(adminLogin.status).toBe(200)
+      await assertLiveWorldInvariants(runtime, adminLogin.cookie, init.workspaceId, init.epoch, init.scenarioRunId)
+
+      // Closed modules & /fhir/R5/* (default OFF) return 503 MODULE_DISABLED
+      for (const [method, path] of [
+        ['GET', '/fhir/R5/metadata'],
+        ['GET', '/fhir/R5/Patient'],
+        ['GET', '/api/his/v1/inpatient/admissions'],
+        ['GET', '/api/his/v1/pharmacy/queue'],
+        ['GET', '/api/his/v1/billing/cases/case-1'],
+        ['GET', '/api/his/v1/doctor/cases/case-1/reference-catalogs/laboratory'],
+        ['GET', '/api/his/v1/imaging-studies/study-1'],
+        ['GET', '/api/voice/config'],
+      ] as const) {
+        await expectRouteModuleDisabled(runtime.app, adminLogin.cookie, method, path)
+      }
+
+      await expectOperationAndAgentSurfaceShrunk(
+        runtime.app,
+        adminLogin.cookie,
+        runtime.bootedModules,
+        'live',
+        ['inpatient', 'pharmacy', 'billing', 'diagnostics', 'case-simulation', 'fhir-interop'],
+      )
+
+      // Admin provisions real outpatient-doctor; doctor performs P-01 direct-intake + clinical document signing
+      const doctor = await createAndActivateLiveDoctor(runtime, adminLogin.cookie, {
+        email: 'doctor@p01-clinic.example',
+        displayName: '林心内医生',
+        departmentId: 'dept-cardiology',
+      })
+      doctorPractitionerId = doctor.practitionerId
+      doctorPractitionerRoleId = doctor.practitionerRoleId
+
+      const patientResource = runtime.fhir.forModule('outpatient').create(repoCtx, {
+        resourceType: 'Patient',
+        id: patientId,
+        active: true,
+        identifier: [{ system: 'urn:p01-hospital:mrn', value: 'MRN-P01-001' }],
+        name: [{ text: '真实门诊测试患者' }],
+        gender: 'female',
+        birthDate: '1971-04-12',
+      })
+
+      const intakeRes = await runtime.app.request('/api/his/v1/outpatient/cases/actions/direct-intake', {
+        method: 'POST',
+        headers: commandHeaders(doctor.doctorCookie),
+        body: JSON.stringify({
+          expectedVersions: { [`Patient/${patientId}`]: patientResource.meta?.versionId ?? '1' },
+          input: {
+            departmentId: 'dept-cardiology',
+            locationId: doctor.locationId,
+            patientId,
+          },
+        }),
+      })
+      expect(intakeRes.status, await intakeRes.clone().text()).toBe(200)
+      const intake = directIntakeResponseSchema.parse(await intakeRes.json()).data
+      encounterId = intake.encounterId
+      initialTaskId = intake.initialTaskId
+      accountId = runtime.fhir.listActiveByType(repoCtx, 'Account')[0]!.id
+
+      const caseDetailRes = await runtime.app.request(`/api/his/v1/doctor/cases/${intake.caseId}`, {
+        headers: { cookie: doctor.doctorCookie },
+      })
+      expect(caseDetailRes.status).toBe(200)
+      expect(doctorCaseDetailSchema.parse(await caseDetailRes.json()).caseId).toBe(intake.caseId)
+
+      const ledgerRes = await runtime.app.request(`/api/his/v1/outpatient/cases/${intake.caseId}/clinical-fact-ledger`, {
+        headers: { cookie: doctor.doctorCookie },
+      })
+      expect(ledgerRes.status).toBe(200)
+      clinicalFactLedgerSchema.parse(await ledgerRes.json())
+
+      // Save structured clinical document draft, preview, and sign -> creates signed Composition
+      const encVersions = { [`Encounter/${encounterId}`]: intake.encounterVersion }
+      const draftRes = await runtime.app.request(`/api/his/v1/encounters/${encounterId}/clinical-document/draft`, {
+        method: 'PUT',
+        headers: commandHeaders(doctor.doctorCookie),
+        body: JSON.stringify({
+          expectedVersions: encVersions,
+          input: { document: structuredClinicalDocument, expectedDraftVersion: 0 },
+        }),
+      })
+      expect(draftRes.status, await draftRes.clone().text()).toBe(200)
+      const draft = clinicalDocumentDraftResponseSchema.parse(await draftRes.json()).data
+
+      const previewRes = await runtime.app.request(`/api/his/v1/encounters/${encounterId}/clinical-document/actions/preview-sign`, {
+        method: 'POST',
+        headers: commandHeaders(doctor.doctorCookie),
+        body: JSON.stringify({
+          expectedVersions: encVersions,
+          input: { expectedDraftVersion: draft.draftVersion },
+        }),
+      })
+      expect(previewRes.status, await previewRes.clone().text()).toBe(200)
+      const preview = clinicalDocumentSignPreviewResponseSchema.parse(await previewRes.json()).data
+
+      const signRes = await runtime.app.request(`/api/his/v1/encounters/${encounterId}/clinical-document/actions/sign`, {
+        method: 'POST',
+        headers: commandHeaders(doctor.doctorCookie),
+        body: JSON.stringify({
+          expectedVersions: encVersions,
+          input: { commitToken: preview.commitToken, previewId: preview.previewId },
+        }),
+      })
+      expect(signRes.status, await signRes.clone().text()).toBe(200)
+      signedCompositionId = clinicalDocumentSignResponseSchema.parse(await signRes.json()).data.compositionId
+
+      // Seed an unsigned preliminary Composition directly into storage to prove defense-in-depth hides unsigned drafts
+      runtime.fhir.forModule('outpatient').createImmutable(repoCtx, {
+        resourceType: 'Composition',
+        id: 'comp-unsigned-draft-guard',
+        status: 'preliminary',
+        type: { text: 'Unsigned draft must never be exposed' },
+        subject: [{ reference: `Patient/${patientId}` }],
+        encounter: { reference: `Encounter/${encounterId}` },
+        date: '2026-12-09T02:00:00Z',
+        author: [{ reference: `PractitionerRole/${doctorPractitionerRoleId}` }],
+        title: '未签署草稿',
+      })
+    } finally {
+      await runtime.close()
+    }
+
+    // Reboot P-01 with fhir-interop enabled and verify exact 10-resource P-01 FHIR surface
+    const p01Fhir = await createClinMeshRuntime({
+      assembly: {
+        preset: 'p-01',
+        worldMode: 'live',
+        capabilityScope: 'specialist-lite',
+        enabledModules: [...p01Modules, 'fhir-interop'],
+      },
+      authBaseUrl: ORIGIN,
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: dbPath,
+      databaseSynchronous: 'NORMAL',
+      dataGovernance: { runtimeDataDir: dir, syncOnBoot: false },
+      migrationMode: 'verify',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: [ORIGIN],
+    })
+    cleanups.push(() => p01Fhir.close())
+
+    const doctorLogin = await signIn(p01Fhir.app, 'doctor@p01-clinic.example', LIVE_DOCTOR_PASSWORD)
+    expect(doctorLogin.status).toBe(200)
+
+    const metadataRes = await p01Fhir.app.request('/fhir/R5/metadata', { headers: { cookie: doctorLogin.cookie } })
+    expect(metadataRes.status).toBe(200)
+    const statement = capabilityStatementSchema.parse(await metadataRes.json())
+    assertCapabilityStatementTargetsClosed(statement, P01_FHIR_EXPOSED_RESOURCES)
+
+    // P-01 allowed resources are readable
+    for (const path of [
+      `/fhir/R5/Patient/${patientId}`,
+      `/fhir/R5/Practitioner/${doctorPractitionerId}`,
+      `/fhir/R5/PractitionerRole/${doctorPractitionerRoleId}`,
+      '/fhir/R5/Organization/dept-cardiology',
+      `/fhir/R5/Encounter/${encounterId}`,
+      `/fhir/R5/Composition/${signedCompositionId}`,
+      `/fhir/R5/Condition?patient=${encodeURIComponent(`Patient/${patientId}`)}`,
+      `/fhir/R5/AllergyIntolerance?patient=${encodeURIComponent(`Patient/${patientId}`)}`,
+      `/fhir/R5/Observation?encounter=${encodeURIComponent(`Encounter/${encounterId}`)}`,
+      `/fhir/R5/DocumentReference?patient=${encodeURIComponent(`Patient/${patientId}`)}`,
+    ]) {
+      const res = await p01Fhir.app.request(path, { headers: { cookie: doctorLogin.cookie } })
+      expect(res.status, `P-01 GET ${path} must succeed`).toBe(200)
+    }
+
+    // Unsigned Composition draft is NEVER exposed on read, vread, history, or search
+    expect((await p01Fhir.app.request('/fhir/R5/Composition/comp-unsigned-draft-guard', { headers: { cookie: doctorLogin.cookie } })).status).toBe(404)
+    expect((await p01Fhir.app.request('/fhir/R5/Composition/comp-unsigned-draft-guard/_history/1', { headers: { cookie: doctorLogin.cookie } })).status).toBe(404)
+    const compSearch = fhirBundleSchema.parse(
+      await (await p01Fhir.app.request('/fhir/R5/Composition?_total=accurate', { headers: { cookie: doctorLogin.cookie } })).json(),
+    )
+    expect(compSearch.total).toBe(1)
+    expect(compSearch.entry?.map(e => e.resource.id)).toEqual([signedCompositionId])
+
+    // Task, Account, P-02-only resources (ServiceRequest/DiagnosticReport), and closed-module resources are rejected
+    await expectFhirResourceRejected(p01Fhir.app, doctorLogin.cookie, 'Task', initialTaskId)
+    await expectFhirResourceRejected(p01Fhir.app, doctorLogin.cookie, 'Account', accountId)
+    for (const blocked of [
+      'ServiceRequest',
+      'DiagnosticReport',
+      'ChargeItem',
+      'MedicationRequest',
+      'MedicationDispense',
+      'MedicationAdministration',
+      'Procedure',
+      'Specimen',
+      'ImagingStudy',
+      'Bundle',
+      'Provenance',
+      'AuditEvent',
+      'Location',
+      'InventoryItem',
+    ] as const) {
+      await expectFhirResourceRejected(p01Fhir.app, doctorLogin.cookie, blocked)
+    }
+  }, 45_000)
+
+  it('Preset 4 (P-02: live × specialist-lite) boots initialized live DB, runs external report ingestion + fact ledger smoke, and exposes exact 6 P-02 FHIR resources with pruned encounter searchParam', async () => {
+    const dir = await makeTempDir('clinmesh-w2-18-preset-p02-')
+    const dbPath = join(dir, 'live-p02.sqlite')
+    const init = await initializeLiveWorld({
+      databasePath: dbPath,
+      adminEmail: 'admin@p02-clinic.example',
+      adminDisplayName: 'P02 院管',
+      adminPassword: LIVE_ADMIN_PASSWORD,
+      hospitalOrganizationId: 'org-p02-hospital',
+      hospitalName: '检查闭环专科医院',
+      departments: [{ id: 'dept-pulmonary', name: '呼吸内科' }],
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+    })
+
+    const p02Modules = getPresetDefaultEnabledModuleIds({ preset: 'p-02' })
+    const runtime = await createClinMeshRuntime({
+      assembly: {
+        preset: 'p-02',
+        worldMode: 'live',
+        capabilityScope: 'specialist-lite',
+        enabledModules: p02Modules,
+      },
+      authBaseUrl: ORIGIN,
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: dbPath,
+      databaseSynchronous: 'NORMAL',
+      dataGovernance: { runtimeDataDir: dir, syncOnBoot: false },
+      migrationMode: 'verify',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: [ORIGIN],
+    })
+
+    const repoCtx = { workspaceId: init.workspaceId, epoch: init.epoch }
+    const patientId = 'pat-p02-live-001'
+    const serviceRequestId = 'sr-p02-live-001'
+    let diagnosticReportId = ''
+    let observationId = ''
+    let documentReferenceId = ''
+    let doctorPractitionerId = ''
+
+    try {
+      for (const pluginId of OPTIONAL_PLUGIN_MODULE_IDS) {
+        expect(runtime.bootedModules).not.toContain(pluginId)
+      }
+      expect(runtime.bootedModules).not.toContain('outpatient')
+
+      const adminLogin = await signIn(runtime.app, 'admin@p02-clinic.example', LIVE_ADMIN_PASSWORD)
+      expect(adminLogin.status).toBe(200)
+      await assertLiveWorldInvariants(runtime, adminLogin.cookie, init.workspaceId, init.epoch, init.scenarioRunId)
+
+      // Closed modules (including outpatient & /fhir/R5/*) return 503 MODULE_DISABLED
+      for (const [method, path] of [
+        ['GET', '/fhir/R5/metadata'],
+        ['GET', '/api/his/v1/doctor/queue'],
+        ['POST', '/api/his/v1/outpatient/cases/actions/direct-intake'],
+        ['GET', '/api/his/v1/inpatient/admissions'],
+        ['GET', '/api/his/v1/pharmacy/queue'],
+        ['GET', '/api/his/v1/billing/cases/case-1'],
+        ['GET', '/api/his/v1/doctor/cases/case-1/reference-catalogs/laboratory'],
+        ['GET', '/api/his/v1/imaging-studies/study-1'],
+      ] as const) {
+        await expectRouteModuleDisabled(runtime.app, adminLogin.cookie, method, path, method === 'POST' ? {} : undefined)
+      }
+
+      await expectOperationAndAgentSurfaceShrunk(
+        runtime.app,
+        adminLogin.cookie,
+        runtime.bootedModules,
+        'live',
+        ['outpatient', 'inpatient', 'pharmacy', 'billing', 'diagnostics', 'case-simulation', 'fhir-interop'],
+      )
+
+      const doctor = await createAndActivateLiveDoctor(runtime, adminLogin.cookie, {
+        email: 'doctor@p02-clinic.example',
+        displayName: '周呼吸医生',
+        departmentId: 'dept-pulmonary',
+      })
+      doctorPractitionerId = doctor.practitionerId
+
+      // Patient & ServiceRequest present in workspace; ingest external report with DocumentReference
+      runtime.fhir.forModule('clinical-evidence').create(repoCtx, {
+        resourceType: 'Patient',
+        id: patientId,
+        active: true,
+        identifier: [{ system: 'urn:p02-hospital:mrn', value: 'MRN-P02-001' }],
+        name: [{ text: '检查闭环患者' }],
+        gender: 'male',
+        birthDate: '1964-08-19',
+      })
+      runtime.fhir.forModule('diagnostics').create(repoCtx, {
+        resourceType: 'ServiceRequest',
+        id: serviceRequestId,
+        status: 'active',
+        intent: 'order',
+        subject: { reference: `Patient/${patientId}` },
+        code: { concept: { text: '低剂量胸部 CT' } },
+      })
+
+      const ingestRes = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+        method: 'POST',
+        headers: commandHeaders(adminLogin.cookie),
+        body: JSON.stringify({
+          ingestionChannel: 'external-evidence-source',
+          sourceSystem: 'hospital-pacs',
+          fillerReportNo: 'PACS-P02-001',
+          sourceRevision: 'v1',
+          patientId,
+          category: 'imaging',
+          reportStatus: 'final',
+          issuedAt: '2026-12-09T02:10:00+08:00',
+          conclusionText: '右肺中叶 7mm 实性结节，建议 3 个月复查',
+          observations: [
+            {
+              code: 'CT-NODULE-MM',
+              codeSystem: 'urn:p02-hospital:imaging',
+              display: '肺结节最大径',
+              status: 'final',
+              valueQuantity: { value: 7, unit: 'mm' },
+            },
+          ],
+          documentReference: {
+            contentType: 'application/pdf',
+            title: '胸部CT报告原件.pdf',
+            hashSha256: 'a'.repeat(64),
+            size: 16_384,
+          },
+        }),
+      })
+      expect(ingestRes.status, await ingestRes.clone().text()).toBe(200)
+      const ingested = ingestExternalReportResponseSchema.parse(await ingestRes.json()).data
+      diagnosticReportId = ingested.diagnosticReportId!
+      observationId = ingested.observationIds[0]!
+      documentReferenceId = ingested.documentReferenceId!
+
+      const receiptsRes = await runtime.app.request(`/api/his/v1/evidence/external-reports?patientId=${patientId}`, {
+        headers: { cookie: doctor.doctorCookie },
+      })
+      expect(receiptsRes.status).toBe(200)
+      expect(listExternalReportReceiptsResponseSchema.parse(await receiptsRes.json()).items).toHaveLength(1)
+
+      const ledgerRes = await runtime.app.request(
+        `/api/his/v1/patients/${patientId}/clinical-fact-ledger?subjectKind=diagnostic-closure&subjectId=dc-p02-1`,
+        { headers: { cookie: doctor.doctorCookie } },
+      )
+      expect(ledgerRes.status).toBe(200)
+      const ledger = clinicalFactLedgerSchema.parse(await ledgerRes.json())
+      expect(ledger.facts.some(fact => fact.itemCode.code === 'CT-NODULE-MM')).toBe(true)
+    } finally {
+      await runtime.close()
+    }
+
+    // Reboot P-02 with fhir-interop enabled -> exact 6 P-02 FHIR resources & encounter searchParam pruned
+    const p02Fhir = await createClinMeshRuntime({
+      assembly: {
+        preset: 'p-02',
+        worldMode: 'live',
+        capabilityScope: 'specialist-lite',
+        enabledModules: [...p02Modules, 'fhir-interop'],
+      },
+      authBaseUrl: ORIGIN,
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: dbPath,
+      databaseSynchronous: 'NORMAL',
+      dataGovernance: { runtimeDataDir: dir, syncOnBoot: false },
+      migrationMode: 'verify',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: [ORIGIN],
+    })
+    cleanups.push(() => p02Fhir.close())
+
+    const doctorLogin = await signIn(p02Fhir.app, 'doctor@p02-clinic.example', LIVE_DOCTOR_PASSWORD)
+    expect(doctorLogin.status).toBe(200)
+
+    const metaRes = await p02Fhir.app.request('/fhir/R5/metadata', { headers: { cookie: doctorLogin.cookie } })
+    expect(metaRes.status).toBe(200)
+    const statement = capabilityStatementSchema.parse(await metaRes.json())
+    assertCapabilityStatementTargetsClosed(statement, P02_FHIR_EXPOSED_RESOURCES)
+
+    // Encounter is unexposed in P-02 -> encounter searchParam pruned and rejected on search
+    for (const resourceType of ['Observation', 'ServiceRequest', 'DiagnosticReport', 'DocumentReference'] as const) {
+      const resourceEntry = statement.rest[0]!.resource!.find(item => item.type === resourceType)!
+      expect(resourceEntry.searchParam?.map(param => param.name)).toEqual(['patient'])
+      const rejectedEncounterSearch = await p02Fhir.app.request(
+        `/fhir/R5/${resourceType}?encounter=${encodeURIComponent('Encounter/enc-1')}`,
+        { headers: { cookie: doctorLogin.cookie } },
+      )
+      expect(rejectedEncounterSearch.status).toBe(400)
+      expect(operationOutcomeSchema.parse(await rejectedEncounterSearch.json()).issue[0]?.code).toBe('not-supported')
+    }
+
+    // All 6 P-02 resources are readable
+    for (const path of [
+      `/fhir/R5/Patient/${patientId}`,
+      `/fhir/R5/Practitioner/${doctorPractitionerId}`,
+      `/fhir/R5/ServiceRequest/${serviceRequestId}`,
+      `/fhir/R5/DiagnosticReport/${diagnosticReportId}`,
+      `/fhir/R5/Observation/${observationId}`,
+      `/fhir/R5/DocumentReference/${documentReferenceId}`,
+    ]) {
+      const res = await p02Fhir.app.request(path, { headers: { cookie: doctorLogin.cookie } })
+      expect(res.status, `P-02 GET ${path} must succeed`).toBe(200)
+    }
+
+    // P-01-only resources, Task/Account, and closed modules are rejected
+    for (const blocked of [
+      'Encounter',
+      'Condition',
+      'AllergyIntolerance',
+      'Composition',
+      'PractitionerRole',
+      'Organization',
+      'Task',
+      'Account',
+      'ChargeItem',
+      'MedicationRequest',
+      'Procedure',
+      'Specimen',
+      'ImagingStudy',
+      'Bundle',
+      'Provenance',
+      'AuditEvent',
+    ] as const) {
+      await expectFhirResourceRejected(p02Fhir.app, doctorLogin.cookie, blocked)
+    }
+  }, 45_000)
+
+  it('Preset 5 (P-03: live × specialist-lite) boots both without outpatient (matches P-02 FHIR surface) and with outpatient (merges P-02 ∪ P-01 FHIR resources while keeping Task/Account excluded)', async () => {
+    const dir = await makeTempDir('clinmesh-w2-18-preset-p03-')
+    const dbPath = join(dir, 'live-p03.sqlite')
+    const init = await initializeLiveWorld({
+      databasePath: dbPath,
+      adminEmail: 'admin@p03-clinic.example',
+      adminDisplayName: 'P03 院管',
+      adminPassword: LIVE_ADMIN_PASSWORD,
+      hospitalOrganizationId: 'org-p03-hospital',
+      hospitalName: '慢病随访专科医院',
+      departments: [{ id: 'dept-endocrinology', name: '内分泌科' }],
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+    })
+
+    const p03BaseModules = getPresetDefaultEnabledModuleIds({ preset: 'p-03', includeOutpatient: false })
+    const p03WithOutpatientModules = getPresetDefaultEnabledModuleIds({ preset: 'p-03', includeOutpatient: true })
+    expect(p03BaseModules).not.toContain('outpatient')
+    expect(p03WithOutpatientModules).toContain('outpatient')
+
+    const repoCtx = { workspaceId: init.workspaceId, epoch: init.epoch }
+    const patientId = 'pat-p03-live-001'
+    let doctorLocationId = ''
+
+    // Phase 5A: P-03 default (no outpatient, all 8 optional plugins OFF)
+    const baseRuntime = await createClinMeshRuntime({
+      assembly: {
+        preset: 'p-03',
+        worldMode: 'live',
+        capabilityScope: 'specialist-lite',
+        enabledModules: p03BaseModules,
+      },
+      authBaseUrl: ORIGIN,
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: dbPath,
+      databaseSynchronous: 'NORMAL',
+      dataGovernance: { runtimeDataDir: dir, syncOnBoot: false },
+      migrationMode: 'verify',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: [ORIGIN],
+    })
+    try {
+      const adminLogin = await signIn(baseRuntime.app, 'admin@p03-clinic.example', LIVE_ADMIN_PASSWORD)
+      expect(adminLogin.status).toBe(200)
+      await assertLiveWorldInvariants(baseRuntime, adminLogin.cookie, init.workspaceId, init.epoch, init.scenarioRunId)
+
+      await expectRouteModuleDisabled(baseRuntime.app, adminLogin.cookie, 'GET', '/fhir/R5/metadata')
+      await expectRouteModuleDisabled(baseRuntime.app, adminLogin.cookie, 'GET', '/api/his/v1/doctor/queue')
+      await expectOperationAndAgentSurfaceShrunk(
+        baseRuntime.app,
+        adminLogin.cookie,
+        baseRuntime.bootedModules,
+        'live',
+        ['outpatient', 'inpatient', 'pharmacy', 'billing', 'diagnostics', 'case-simulation', 'fhir-interop'],
+      )
+
+      const doctor = await createAndActivateLiveDoctor(baseRuntime, adminLogin.cookie, {
+        email: 'doctor@p03-clinic.example',
+        displayName: '吴随访医生',
+        departmentId: 'dept-endocrinology',
+      })
+      doctorLocationId = doctor.locationId
+
+      baseRuntime.fhir.forModule('clinical-evidence').create(repoCtx, {
+        resourceType: 'Patient',
+        id: patientId,
+        active: true,
+        identifier: [{ system: 'urn:p03-hospital:mrn', value: 'MRN-P03-001' }],
+        name: [{ text: '随访只读核验患者' }],
+        gender: 'female',
+        birthDate: '1968-11-03',
+      })
+
+      const ingestRes = await baseRuntime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+        method: 'POST',
+        headers: commandHeaders(adminLogin.cookie),
+        body: JSON.stringify({
+          ingestionChannel: 'external-evidence-source',
+          sourceSystem: 'community-lab',
+          fillerReportNo: 'LAB-P03-HBA1C',
+          sourceRevision: 'v1',
+          patientId,
+          category: 'laboratory',
+          reportStatus: 'final',
+          issuedAt: '2026-12-09T02:20:00+08:00',
+          conclusionText: 'HbA1c 6.8%',
+          observations: [
+            {
+              code: '4548-4',
+              codeSystem: 'http://loinc.org',
+              display: '糖化血红蛋白',
+              status: 'final',
+              valueQuantity: { value: 6.8, unit: '%' },
+            },
+          ],
+        }),
+      })
+      expect(ingestRes.status).toBe(200)
+
+      // Follow-up read-only verification smoke via care-plan ledger + receipts
+      const ledgerRes = await baseRuntime.app.request(
+        `/api/his/v1/patients/${patientId}/clinical-fact-ledger?subjectKind=care-plan&subjectId=cp-p03-1`,
+        { headers: { cookie: doctor.doctorCookie } },
+      )
+      expect(ledgerRes.status).toBe(200)
+      const ledger = clinicalFactLedgerSchema.parse(await ledgerRes.json())
+      expect(ledger.subjectKind).toBe('care-plan')
+      expect(ledger.facts.some(f => f.itemCode.code === '4548-4')).toBe(true)
+    } finally {
+      await baseRuntime.close()
+    }
+
+    // Phase 5B: P-03 WITHOUT outpatient + fhir-interop -> exact 6 P-02 FHIR resources
+    const p03NoOutpatientFhir = await createClinMeshRuntime({
+      assembly: {
+        preset: 'p-03',
+        worldMode: 'live',
+        capabilityScope: 'specialist-lite',
+        enabledModules: [...p03BaseModules, 'fhir-interop'],
+      },
+      authBaseUrl: ORIGIN,
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: dbPath,
+      databaseSynchronous: 'NORMAL',
+      dataGovernance: { runtimeDataDir: dir, syncOnBoot: false },
+      migrationMode: 'verify',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: [ORIGIN],
+    })
+    try {
+      const doctorLogin = await signIn(p03NoOutpatientFhir.app, 'doctor@p03-clinic.example', LIVE_DOCTOR_PASSWORD)
+      const statement = capabilityStatementSchema.parse(
+        await (await p03NoOutpatientFhir.app.request('/fhir/R5/metadata', { headers: { cookie: doctorLogin.cookie } })).json(),
+      )
+      assertCapabilityStatementTargetsClosed(statement, P02_FHIR_EXPOSED_RESOURCES)
+      await expectFhirResourceRejected(p03NoOutpatientFhir.app, doctorLogin.cookie, 'Encounter')
+      await expectFhirResourceRejected(p03NoOutpatientFhir.app, doctorLogin.cookie, 'Composition')
+      await expectFhirResourceRejected(p03NoOutpatientFhir.app, doctorLogin.cookie, 'Task')
+      await expectFhirResourceRejected(p03NoOutpatientFhir.app, doctorLogin.cookie, 'Account')
+    } finally {
+      await p03NoOutpatientFhir.close()
+    }
+
+    // Phase 5C: P-03 WITH outpatient + fhir-interop -> exact P-02 ∪ P-01 (12 resources), outpatient workflow live, Task/Account still excluded
+    const p03OutpatientFhir = await createClinMeshRuntime({
+      assembly: {
+        preset: 'p-03',
+        worldMode: 'live',
+        capabilityScope: 'specialist-lite',
+        enabledModules: [...p03WithOutpatientModules, 'fhir-interop'],
+      },
+      authBaseUrl: ORIGIN,
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: dbPath,
+      databaseSynchronous: 'NORMAL',
+      dataGovernance: { runtimeDataDir: dir, syncOnBoot: false },
+      migrationMode: 'verify',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: [ORIGIN],
+    })
+    cleanups.push(() => p03OutpatientFhir.close())
+
+    const doctorLogin = await signIn(p03OutpatientFhir.app, 'doctor@p03-clinic.example', LIVE_DOCTOR_PASSWORD)
+    expect(doctorLogin.status).toBe(200)
+
+    const intakeRes = await p03OutpatientFhir.app.request('/api/his/v1/outpatient/cases/actions/direct-intake', {
+      method: 'POST',
+      headers: commandHeaders(doctorLogin.cookie),
+      body: JSON.stringify({
+        expectedVersions: { [`Patient/${patientId}`]: '1' },
+        input: {
+          departmentId: 'dept-endocrinology',
+          locationId: doctorLocationId,
+          patientId,
+        },
+      }),
+    })
+    expect(intakeRes.status, await intakeRes.clone().text()).toBe(200)
+    const intake = directIntakeResponseSchema.parse(await intakeRes.json()).data
+
+    const statement = capabilityStatementSchema.parse(
+      await (await p03OutpatientFhir.app.request('/fhir/R5/metadata', { headers: { cookie: doctorLogin.cookie } })).json(),
+    )
+    assertCapabilityStatementTargetsClosed(statement, P03_WITH_OUTPATIENT_FHIR_RESOURCES)
+    expect(
+      statement.rest[0]!.resource!.find(item => item.type === 'Observation')?.searchParam?.map(param => param.name),
+    ).toEqual(['patient', 'encounter'])
+
+    expect((await p03OutpatientFhir.app.request(`/fhir/R5/Encounter/${intake.encounterId}`, { headers: { cookie: doctorLogin.cookie } })).status).toBe(200)
+    expect((await p03OutpatientFhir.app.request(`/fhir/R5/DiagnosticReport?patient=${encodeURIComponent(`Patient/${patientId}`)}`, { headers: { cookie: doctorLogin.cookie } })).status).toBe(200)
+
+    await expectFhirResourceRejected(p03OutpatientFhir.app, doctorLogin.cookie, 'Task', intake.initialTaskId)
+    await expectFhirResourceRejected(p03OutpatientFhir.app, doctorLogin.cookie, 'Account')
+    await expectFhirResourceRejected(p03OutpatientFhir.app, doctorLogin.cookie, 'ChargeItem')
+    await expectFhirResourceRejected(p03OutpatientFhir.app, doctorLogin.cookie, 'MedicationRequest')
+    await expectFhirResourceRejected(p03OutpatientFhir.app, doctorLogin.cookie, 'Procedure')
+  }, 45_000)
+
+  it('preserves all fail-closed zero-write live boot guards and prunes Provenance.target in partial full-hospital slices', async () => {
+    const dir = await makeTempDir('clinmesh-w2-18-guards-and-partial-fhir-')
+
+    // 1. Existing live DB without administrator -> LIVE_ADMINISTRATOR_REQUIRED with strictly zero file mutations
+    const noAdminDb = join(dir, 'live-no-admin.sqlite')
+    {
+      const db = openClinMeshDatabase({ databasePath: noAdminDb, busyTimeoutMs: 5_000 })
+      try {
+        applyMigrations(db)
+        new WorkspaceRepository(db).install({
+          createdAt: '2026-12-09T02:00:00.000Z',
+          epoch: 'epoch-live',
+          scenarioId: 'live-clinical-baseline-v1',
+          scenarioRunId: 'live-run-1',
+          workspaceId: 'workspace-live',
+          workspaceName: '缺管理员真实库',
+          worldMode: 'live',
+        })
+      } finally {
+        db.close()
+      }
+    }
+    const noAdminHashBefore = fileSha256(noAdminDb)
+    const noAdminMtimeBefore = statSync(noAdminDb).mtimeMs
+    await expect(createClinMeshRuntime({
+      assembly: {
+        preset: 'p-01',
+        worldMode: 'live',
+        capabilityScope: 'specialist-lite',
+        enabledModules: getPresetDefaultEnabledModuleIds({ preset: 'p-01' }),
+      },
+      authBaseUrl: ORIGIN,
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: noAdminDb,
+      dataGovernance: { syncOnBoot: false },
+      migrationMode: 'apply',
+      trustedOrigins: [ORIGIN],
+    })).rejects.toSatisfy(
+      (error: unknown) => error instanceof WorldModeBootError && error.code === 'LIVE_ADMINISTRATOR_REQUIRED',
+    )
+    expect(fileSha256(noAdminDb)).toBe(noAdminHashBefore)
+    expect(statSync(noAdminDb).mtimeMs).toBe(noAdminMtimeBefore)
+    expect(existsSync(`${noAdminDb}-wal`)).toBe(false)
+    expect(existsSync(`${noAdminDb}-shm`)).toBe(false)
+
+    // 2. WORLD_MODE_MISMATCH (live DB booted with sandbox config) -> zero writes
+    const liveValidDb = join(dir, 'live-valid.sqlite')
+    await initializeLiveWorld({
+      databasePath: liveValidDb,
+      adminEmail: 'admin@guard.example',
+      adminDisplayName: '守卫管理员',
+      adminPassword: LIVE_ADMIN_PASSWORD,
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+    })
+    const liveValidHashBefore = fileSha256(liveValidDb)
+    await expect(createClinMeshRuntime({
+      assembly: {
+        preset: 'specialist-lite',
+        worldMode: 'sandbox',
+        capabilityScope: 'specialist-lite',
+        enabledModules: getPresetDefaultEnabledModuleIds({ preset: 'specialist-lite' }),
+      },
+      authBaseUrl: ORIGIN,
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: liveValidDb,
+      dataGovernance: { syncOnBoot: false },
+      demoPassword: SANDBOX_PASSWORD,
+      migrationMode: 'apply',
+      trustedOrigins: [ORIGIN],
+    })).rejects.toSatisfy(
+      (error: unknown) => error instanceof WorldModeBootError && error.code === 'WORLD_MODE_MISMATCH',
+    )
+    expect(fileSha256(liveValidDb)).toBe(liveValidHashBefore)
+
+    // 3. LIVE_FULL_HOSPITAL_NOT_ALLOWED & LIVE_DEMO_PASSWORD_FORBIDDEN -> zero writes
+    const fullHospitalProfilePath = join(dir, 'bad-live-full.json')
+    writeFileSync(fullHospitalProfilePath, JSON.stringify({
+      ...createDefaultRuntimeAssemblyProfile({
+        worldMode: 'sandbox',
+        capabilityScope: 'full-hospital',
+        enabledModules: ['identity', 'hospital-catalog', 'data-governance'],
+      }),
+      worldMode: 'live',
+      capabilityScope: 'full-hospital',
+    }), 'utf8')
+    const untouchedDb = join(dir, 'untouched.sqlite')
+    await expect(createClinMeshRuntime({
+      authBaseUrl: ORIGIN,
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: untouchedDb,
+      dataGovernance: { runtimeAssemblyPath: fullHospitalProfilePath, syncOnBoot: false },
+      migrationMode: 'apply',
+      trustedOrigins: [ORIGIN],
+    })).rejects.toSatisfy(
+      (error: unknown) => error instanceof WorldModeBootError && error.code === 'LIVE_FULL_HOSPITAL_NOT_ALLOWED',
+    )
+    expect(existsSync(untouchedDb)).toBe(false)
+
+    await expect(createClinMeshRuntime({
+      assembly: {
+        preset: 'p-02',
+        worldMode: 'live',
+        capabilityScope: 'specialist-lite',
+        enabledModules: getPresetDefaultEnabledModuleIds({ preset: 'p-02' }),
+      },
+      authBaseUrl: ORIGIN,
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: liveValidDb,
+      dataGovernance: { syncOnBoot: false },
+      demoPassword: SANDBOX_PASSWORD,
+      migrationMode: 'verify',
+      trustedOrigins: [ORIGIN],
+    })).rejects.toSatisfy(
+      (error: unknown) => error instanceof WorldModeBootError && error.code === 'LIVE_DEMO_PASSWORD_FORBIDDEN',
+    )
+    expect(fileSha256(liveValidDb)).toBe(liveValidHashBefore)
+
+    // 4. Partial full-hospital slice prunes Provenance.target & blocks unexposed reference target queries
+    const partialDb = join(dir, 'partial-full.sqlite')
+    const partialRuntime = await createClinMeshRuntime({
+      assembly: {
+        worldMode: 'sandbox',
+        capabilityScope: 'full-hospital',
+        enabledModules: ['identity', 'hospital-catalog', 'data-governance', 'clinical-evidence', 'fhir-interop'],
+      },
+      authBaseUrl: ORIGIN,
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: partialDb,
+      databaseSynchronous: 'NORMAL',
+      dataGovernance: { runtimeDataDir: join(dir, 'partial-data'), syncOnBoot: false },
+      demoPassword: SANDBOX_PASSWORD,
+      migrationMode: 'apply',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: [ORIGIN],
+    })
+    cleanups.push(() => partialRuntime.close())
+
+    const adminLogin = await signIn(partialRuntime.app, 'admin@demo.clinmesh.local', SANDBOX_PASSWORD)
+    const meta = capabilityStatementSchema.parse(
+      await (await partialRuntime.app.request('/fhir/R5/metadata', { headers: { cookie: adminLogin.cookie } })).json(),
+    )
+    const declaredTypes = meta.rest[0]!.resource!.map(entry => entry.type)
+    assertCapabilityStatementTargetsClosed(meta, declaredTypes)
+
+    const provenanceTargets = meta.rest[0]!.resource!
+      .find(entry => entry.type === 'Provenance')
+      ?.searchParam?.find(param => param.name === 'target')
+      ?.target ?? []
+    expect(provenanceTargets).toContain('Observation')
+    expect(provenanceTargets).not.toContain('Specimen')
+    expect(provenanceTargets).not.toContain('Task')
+    expect(provenanceTargets).not.toContain('Bundle')
+
+    const blockedTargetQuery = await partialRuntime.app.request(
+      `/fhir/R5/Provenance?target=${encodeURIComponent('Specimen/spec-1')}`,
+      { headers: { cookie: adminLogin.cookie } },
+    )
+    expect(blockedTargetQuery.status).toBe(400)
+    expect(operationOutcomeSchema.parse(await blockedTargetQuery.json()).issue[0]?.code).toBe('not-supported')
+
+    const allowedTargetQuery = await partialRuntime.app.request(
+      `/fhir/R5/Provenance?target=${encodeURIComponent('Observation/obs-1')}`,
+      { headers: { cookie: adminLogin.cookie } },
+    )
+    expect(allowedTargetQuery.status).toBe(200)
+  }, 45_000)
+})

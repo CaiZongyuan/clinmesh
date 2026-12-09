@@ -338,6 +338,7 @@ export class OutpatientRegistrationService {
       const registrationNumber = this.#context.externalContext.allocateRegistrationNumber(visitDate)
       const isFirstVisit = intake.initialStatus === 'first-visit'
 
+      const serviceProviderRef = this.#context.resolveHospitalOrganizationReference(transaction.fhir, input.context)
       const encounter = transaction.fhir.create(input.context, {
         resourceType: 'Encounter',
         id: encounterId,
@@ -350,7 +351,7 @@ export class OutpatientRegistrationService {
           coding: [{ code: 'AMB', display: 'ambulatory', system: 'http://terminology.hl7.org/CodeSystem/v3-ActCode' }],
         }],
         subject: { reference: `Patient/${patient.id}` },
-        serviceProvider: { reference: 'Organization/organization-clinmesh' },
+        serviceProvider: { reference: serviceProviderRef },
         location: [{ location: { reference: `Location/${location.id}` }, status: 'active' }],
         actualPeriod: { start: now },
         ...(isFirstVisit
@@ -787,6 +788,7 @@ export class OutpatientRegistrationService {
     const chargeId = uuidv7()
     const now = this.#context.virtualTime(context)
     const registrationNumber = this.#context.externalContext.allocateRegistrationNumber(registration.visitDate)
+    const serviceProviderRef = this.#context.resolveHospitalOrganizationReference(transaction.fhir, context)
     const encounter = transaction.fhir.create(context, {
       resourceType: 'Encounter',
       id: encounterId,
@@ -799,7 +801,7 @@ export class OutpatientRegistrationService {
         coding: [{ code: 'AMB', display: 'ambulatory', system: 'http://terminology.hl7.org/CodeSystem/v3-ActCode' }],
       }],
       subject: { reference: `Patient/${patient.id}` },
-      serviceProvider: { reference: 'Organization/organization-clinmesh' },
+      serviceProvider: { reference: serviceProviderRef },
       location: [{ location: { reference: `Location/${location.id}` }, status: 'active' }],
       actualPeriod: { start: now },
     })

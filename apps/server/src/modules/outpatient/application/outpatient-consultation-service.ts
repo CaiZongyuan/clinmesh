@@ -210,6 +210,7 @@ export class OutpatientConsultationService {
       const serviceRequestId = uuidv7()
       const taskId = `task-hospital-service-${serviceRequestId}`
       const chargeItemId = `charge-hospital-service-${serviceRequestId}`
+      const hospitalOrgRef = this.#context.resolveHospitalOrganizationReference(transaction.fhir, input.context)
       const serviceRequest = transaction.fhir.create(input.context, {
         resourceType: 'ServiceRequest',
         id: serviceRequestId,
@@ -234,7 +235,7 @@ export class OutpatientConsultationService {
         encounter: { reference: `Encounter/${input.encounterId}` },
         authoredOn: now,
         requester: { reference: `PractitionerRole/${input.context.practitionerRoleId}` },
-        performer: [{ reference: 'Organization/organization-clinmesh' }],
+        performer: [{ reference: hospitalOrgRef }],
       })
       const task = transaction.fhir.create(input.context, {
         resourceType: 'Task',
@@ -247,7 +248,7 @@ export class OutpatientConsultationService {
         encounter: { reference: `Encounter/${input.encounterId}` },
         authoredOn: now,
         requester: { reference: `PractitionerRole/${input.context.practitionerRoleId}` },
-        owner: { reference: 'Organization/organization-clinmesh' },
+        owner: { reference: hospitalOrgRef },
       })
       const requiresLocalPayment = this.#context.requiresLocalPayment
       const chargeItem = requiresLocalPayment

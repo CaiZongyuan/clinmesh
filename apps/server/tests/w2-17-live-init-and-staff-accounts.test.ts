@@ -226,7 +226,7 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
     )
   })
 
-  it('rejects live x full-hospital (zero writes), rejects CLINMESH_DEMO_PASSWORD in live, rejects missing admin in live, and preserves LIVE_WORLD_NOT_YET_SUPPORTED by default', async () => {
+  it('rejects live x full-hospital (zero writes), rejects CLINMESH_DEMO_PASSWORD in live, rejects missing admin in live, and boots initialized live x specialist-lite by default', async () => {
     const dir = makeTempDir('clinmesh-w2-17-boot-guards-')
     const liveDbPath = join(dir, 'live.sqlite')
     const fullHospitalAssemblyPath = join(dir, 'full-hospital-live.json')
@@ -255,7 +255,6 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
     writeFileSync(fullHospitalAssemblyPath, JSON.stringify(invalidFullHospitalProfile), 'utf8')
     const nonexistentDb = join(dir, 'never-created.sqlite')
     await expect(createClinMeshRuntime({
-      allowLiveWorldBoot: true,
       authBaseUrl: ORIGIN,
       authSecret: AUTH_SECRET,
       cursorSecret: CURSOR_SECRET,
@@ -270,7 +269,6 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
 
     // Slice assembly with live x full-hospital rejected zero-write
     await expect(createClinMeshRuntime({
-      allowLiveWorldBoot: true,
       assembly: {
         capabilityScope: 'full-hospital',
         enabledModules: ['identity', 'hospital-catalog', 'data-governance'],
@@ -326,7 +324,6 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
       }
     }
     await expect(createClinMeshRuntime({
-      allowLiveWorldBoot: true,
       assembly: {
         capabilityScope: 'specialist-lite',
         enabledModules: ['identity', 'hospital-catalog', 'data-governance'],
@@ -343,7 +340,7 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
       (error: unknown) => error instanceof WorldModeBootError && error.code === 'LIVE_ADMINISTRATOR_REQUIRED',
     )
 
-    // 4. Initialize valid live DB; default boot STILL throws LIVE_WORLD_NOT_YET_SUPPORTED
+    // 4. Initialize valid live DB; default boot now succeeds directly on live x specialist-lite
     await initializeLiveWorld({
       databasePath: liveDbPath,
       adminEmail: 'admin@live-hospital.example',
@@ -353,7 +350,7 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
       passwordHasher: FAST_TEST_PASSWORD_HASHER,
     })
 
-    await expect(createClinMeshRuntime({
+    const bootedLive = await createClinMeshRuntime({
       assembly: {
         capabilityScope: 'specialist-lite',
         enabledModules: ['identity', 'hospital-catalog', 'data-governance'],
@@ -365,14 +362,20 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
       databasePath: liveDbPath,
       dataGovernance: { syncOnBoot: false },
       migrationMode: 'verify',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
       trustedOrigins: [ORIGIN],
-    })).rejects.toSatisfy(
-      (error: unknown) => error instanceof WorldModeBootError && error.code === 'LIVE_WORLD_NOT_YET_SUPPORTED',
-    )
+    })
+    try {
+      expect(bootedLive.worldMode).toBe('live')
+      expect(bootedLive.businessClock.mode).toBe('wall')
+      const adminSignIn = await signInAs(bootedLive.app, 'admin@live-hospital.example', 'liveadminpassword12')
+      expect(adminSignIn.status).toBe(200)
+    } finally {
+      await bootedLive.close()
+    }
 
-    // 5. Booting live DB with allowLiveWorldBoot + demoPassword rejects with LIVE_DEMO_PASSWORD_FORBIDDEN
+    // 5. Booting live DB with demoPassword STILL rejects with LIVE_DEMO_PASSWORD_FORBIDDEN
     await expect(createClinMeshRuntime({
-      allowLiveWorldBoot: true,
       assembly: {
         capabilityScope: 'specialist-lite',
         enabledModules: ['identity', 'hospital-catalog', 'data-governance'],
@@ -476,7 +479,6 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
     })
 
     const runtime = await createClinMeshRuntime({
-      allowLiveWorldBoot: true,
       assembly: {
         capabilityScope: 'specialist-lite',
         enabledModules: ['identity', 'hospital-catalog', 'data-governance'],
@@ -1043,7 +1045,6 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
     }
     try {
       const unexpectedRuntime = await createClinMeshRuntime({
-        allowLiveWorldBoot: true,
         assembly: {
           capabilityScope: 'specialist-lite',
           enabledModules: ['identity', 'hospital-catalog', 'data-governance', 'clinical-evidence', 'cds', 'agent-runtime'],
@@ -1072,7 +1073,6 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
 
     // 提供合法主密钥（默认部署策略全关）后可正常启动，且运行时部署策略默认全关、8 个可选插件默认关闭。
     const runtime = await createClinMeshRuntime({
-      allowLiveWorldBoot: true,
       assembly: {
         capabilityScope: 'specialist-lite',
         enabledModules: ['identity', 'hospital-catalog', 'data-governance', 'clinical-evidence', 'cds', 'agent-runtime'],
@@ -1168,7 +1168,6 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
     })
 
     const liveRuntime = await createClinMeshRuntime({
-      allowLiveWorldBoot: true,
       assembly: {
         capabilityScope: 'specialist-lite',
         enabledModules: ['identity', 'hospital-catalog', 'data-governance'],

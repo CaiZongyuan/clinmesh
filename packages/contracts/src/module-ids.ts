@@ -29,3 +29,124 @@ export type ContractModuleId = z.infer<typeof contractModuleIdSchema>
 export const OPERATION_OWNER_MODULES = ['kernel', ...CONTRACT_MODULE_IDS] as const
 export const operationOwnerModuleSchema = z.enum(OPERATION_OWNER_MODULES)
 export type OperationOwnerModule = z.infer<typeof operationOwnerModuleSchema>
+
+export const worldModeSchema = z.enum(['sandbox', 'live'])
+export type WorldMode = z.infer<typeof worldModeSchema>
+
+export const capabilityScopeSchema = z.enum(['full-hospital', 'specialist-lite'])
+export type CapabilityScope = z.infer<typeof capabilityScopeSchema>
+
+export const paymentGatePolicySchema = z.enum(['required', 'external', 'waived'])
+export type PaymentGatePolicy = z.infer<typeof paymentGatePolicySchema>
+
+export const ASSEMBLY_PRESET_IDS = ['full-hospital', 'specialist-lite', 'p-01', 'p-02', 'p-03'] as const
+export const assemblyPresetIdSchema = z.enum(ASSEMBLY_PRESET_IDS)
+export type AssemblyPresetId = z.infer<typeof assemblyPresetIdSchema>
+
+export interface AssemblyPresetDefinition {
+  readonly id: AssemblyPresetId
+  readonly labelZh: string
+  readonly worldMode: WorldMode
+  readonly capabilityScope: CapabilityScope
+  readonly defaultPaymentGatePolicy: PaymentGatePolicy
+  readonly defaultEnabledModules: readonly ContractModuleId[]
+  readonly optionalOutpatientSupported?: true
+}
+
+const FULL_HOSPITAL_PRESET_DEFAULT_MODULES: readonly ContractModuleId[] = Object.freeze([
+  'identity',
+  'hospital-catalog',
+  'data-governance',
+  'clinical-evidence',
+  'cds',
+  'diagnostics',
+  'pharmacy',
+  'billing',
+  'drg-cn',
+  'outpatient',
+  'inpatient',
+  'case-simulation',
+  'agent-runtime',
+  'voice',
+  'fhir-interop',
+  'imaging-viewer',
+])
+
+const SPECIALIST_LITE_PRESET_DEFAULT_MODULES: readonly ContractModuleId[] = Object.freeze([
+  'identity',
+  'hospital-catalog',
+  'data-governance',
+  'clinical-evidence',
+  'cds',
+  'outpatient',
+  'agent-runtime',
+  'case-simulation',
+])
+
+const LIVE_PILOT_P01_DEFAULT_MODULES: readonly ContractModuleId[] = Object.freeze([
+  'identity',
+  'hospital-catalog',
+  'data-governance',
+  'clinical-evidence',
+  'cds',
+  'outpatient',
+  'agent-runtime',
+])
+
+const LIVE_PILOT_P02_DEFAULT_MODULES: readonly ContractModuleId[] = Object.freeze([
+  'identity',
+  'hospital-catalog',
+  'data-governance',
+  'clinical-evidence',
+  'cds',
+  'agent-runtime',
+])
+
+/** 5 套规范装配预设切片定义（全院全景、专科轻切面及 P-01 / P-02 / P-03 真实世界试点预设）。 */
+export const ASSEMBLY_PRESET_DEFINITIONS: Readonly<Record<AssemblyPresetId, AssemblyPresetDefinition>> = Object.freeze({
+  'full-hospital': Object.freeze({
+    id: 'full-hospital',
+    labelZh: '全院全景',
+    worldMode: 'sandbox',
+    capabilityScope: 'full-hospital',
+    defaultPaymentGatePolicy: 'required',
+    defaultEnabledModules: FULL_HOSPITAL_PRESET_DEFAULT_MODULES,
+  }),
+  'specialist-lite': Object.freeze({
+    id: 'specialist-lite',
+    labelZh: '专科轻切面',
+    worldMode: 'sandbox',
+    capabilityScope: 'specialist-lite',
+    defaultPaymentGatePolicy: 'external',
+    defaultEnabledModules: SPECIALIST_LITE_PRESET_DEFAULT_MODULES,
+  }),
+  'p-01': Object.freeze({
+    id: 'p-01',
+    labelZh: 'P-01 诊前与诊中协作',
+    worldMode: 'live',
+    capabilityScope: 'specialist-lite',
+    defaultPaymentGatePolicy: 'external',
+    defaultEnabledModules: LIVE_PILOT_P01_DEFAULT_MODULES,
+  }),
+  'p-02': Object.freeze({
+    id: 'p-02',
+    labelZh: 'P-02 检查结果闭环',
+    worldMode: 'live',
+    capabilityScope: 'specialist-lite',
+    defaultPaymentGatePolicy: 'external',
+    defaultEnabledModules: LIVE_PILOT_P02_DEFAULT_MODULES,
+  }),
+  'p-03': Object.freeze({
+    id: 'p-03',
+    labelZh: 'P-03 智能随访',
+    worldMode: 'live',
+    capabilityScope: 'specialist-lite',
+    defaultPaymentGatePolicy: 'external',
+    defaultEnabledModules: LIVE_PILOT_P02_DEFAULT_MODULES,
+    optionalOutpatientSupported: true,
+  }),
+})
+
+export function getAssemblyPresetDefinition(id: AssemblyPresetId): AssemblyPresetDefinition {
+  return ASSEMBLY_PRESET_DEFINITIONS[id]
+}
