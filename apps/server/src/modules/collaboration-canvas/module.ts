@@ -88,13 +88,20 @@ export function createCollaborationCanvasModule(
             linkedAgentRuntime = runtimePort
           }
         },
-        healthCheck: () => ({
-          ok: true,
-          message: 'Collaboration canvas plugin ready',
-          details: {
-            enabled: canvasService.isEnabled(),
-          },
-        }),
+        healthCheck: () => {
+          const writeDisabled = deploymentPolicy !== undefined && !deploymentPolicy.isAllowed('plugin-write-business-db')
+          return {
+            ok: true,
+            message: writeDisabled
+              ? 'Collaboration canvas plugin ready (read-only degraded: plugin-write-business-db disabled)'
+              : 'Collaboration canvas plugin ready',
+            details: {
+              enabled: canvasService.isEnabled(),
+              readOnlyDegraded: writeDisabled,
+              ...(writeDisabled ? { writeDisabledByPolicy: 'plugin-write-business-db' } : {}),
+            },
+          }
+        },
         async shutdown() {
           try {
             await linkedAgentRuntime?.attachCollaborationCanvasBridge?.(undefined)

@@ -1,6 +1,7 @@
 import {
   createCipheriv,
   createDecipheriv,
+  createHash,
   createHmac,
   hkdfSync,
   randomBytes,
@@ -8,11 +9,15 @@ import {
 } from 'node:crypto'
 import {
   chmodSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import {
@@ -37,16 +42,49 @@ const HKDF_SALT = Buffer.from('clinmesh-credential-store-v1', 'utf8')
 const HKDF_INFO = Buffer.from('aes-256-gcm-encryption', 'utf8')
 const KEY_VERSION_LABEL = Buffer.from('clinmesh-key-version-id', 'utf8')
 const INSPECT_CUSTOM = Symbol.for('nodejs.util.inspect.custom')
+const DEFAULT_LOCK_TIMEOUT_MS = 5_000
+const DEFAULT_LOCK_RETRY_BASE_MS = 10
+const DEFAULT_LOCK_RETRY_MAX_MS = 100
+const DEFAULT_STALE_LOCK_MS = 30_000
+const UNPARSEABLE_LOCK_GRACE_MS = 2_000
+const MAX_OPTIMISTIC_CONFLICT_RETRIES = 3
+const SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4))
+
+function sleepSync(delayMs: number): void {
+  if (delayMs <= 0) return
+  Atomics.wait(SLEEP_ARRAY, 0, 0, delayMs)
+}
+
+function getErrnoCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
+  const code = (error as { code?: unknown }).code
+  return typeof code === 'string' ? code : undefined
+}
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 2_147_483_647) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    if (getErrnoCode(error) === 'ESRCH') {
+      return false
+    }
+    return true
+  }
+}
 
 export type CredentialStoreErrorCode =
   | 'CREDENTIAL_MASTER_KEY_REQUIRED'
   | 'CREDENTIAL_MASTER_KEY_INVALID'
   | 'CREDENTIAL_MASTER_KEY_MISMATCH'
   | 'CREDENTIAL_STORE_CORRUPT'
+  | 'CREDENTIAL_STORE_LOCK_TIMEOUT'
+  | 'CREDENTIAL_STORE_CONFLICT'
 
 export class CredentialStoreError extends Error {
   readonly code: CredentialStoreErrorCode
-  readonly status: 400 | 500 | 503
+  readonly status: 400 | 409 | 500 | 503
 
   constructor(code: CredentialStoreErrorCode, message: string) {
     super(message)
@@ -54,9 +92,11 @@ export class CredentialStoreError extends Error {
     this.code = code
     this.status = code === 'CREDENTIAL_MASTER_KEY_INVALID'
       ? 400
-      : code === 'CREDENTIAL_MASTER_KEY_REQUIRED'
-        ? 503
-        : 500
+      : code === 'CREDENTIAL_STORE_CONFLICT'
+        ? 409
+        : code === 'CREDENTIAL_MASTER_KEY_REQUIRED' || code === 'CREDENTIAL_STORE_LOCK_TIMEOUT'
+          ? 503
+          : 500
   }
 }
 
@@ -278,6 +318,161 @@ function resolveOrBootstrapSandboxMasterKey(runtimeDataDir: string | undefined):
   return generated
 }
 
+interface CredentialFileSnapshot {
+  readonly exists: boolean
+  readonly rawText: string | undefined
+  readonly fingerprint: string
+}
+
+function captureCredentialFileSnapshot(filePath: string): CredentialFileSnapshot {
+  try {
+    const stat = statSync(filePath, { bigint: true })
+    const rawBuffer = readFileSync(filePath)
+    const digest = createHash('sha256').update(rawBuffer).digest('hex')
+    return {
+      exists: true,
+      rawText: rawBuffer.toString('utf8'),
+      fingerprint: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${digest}`,
+    }
+  } catch (error) {
+    if (getErrnoCode(error) === 'ENOENT') {
+      return {
+        exists: false,
+        rawText: undefined,
+        fingerprint: 'missing',
+      }
+    }
+    throw error
+  }
+}
+
+function parseCredentialFileText(rawText: string): EncryptedCredentialFile {
+  let parsedJson: unknown
+  try {
+    parsedJson = JSON.parse(rawText)
+  } catch {
+    throw new CredentialStoreError(
+      'CREDENTIAL_STORE_CORRUPT',
+      'Server credential store file could not be parsed as JSON',
+    )
+  }
+  const parsed = credentialFileSchema.safeParse(parsedJson)
+  if (!parsed.success) {
+    throw new CredentialStoreError(
+      'CREDENTIAL_STORE_CORRUPT',
+      'Server credential store file failed schema validation',
+    )
+  }
+  return parsed.data
+}
+
+const lockFileMetadataSchema = z.object({
+  pid: z.number().int().positive(),
+  token: z.string().min(1),
+  createdAt: z.iso.datetime({ offset: true }),
+})
+
+function acquireCredentialFileLock(
+  lockPath: string,
+  options: { readonly lockTimeoutMs: number; readonly staleLockMs: number },
+): () => void {
+  mkdirSync(dirname(lockPath), { recursive: true })
+  const token = randomUUID()
+  const deadline = Date.now() + Math.max(0, options.lockTimeoutMs)
+  let attempt = 0
+
+  while (true) {
+    try {
+      const fd = openSync(lockPath, 'wx', 0o600)
+      try {
+        const metadata = `${JSON.stringify({
+          pid: process.pid,
+          token,
+          createdAt: new Date().toISOString(),
+        })}\n`
+        writeSync(fd, metadata, undefined, 'utf8')
+      } finally {
+        closeSync(fd)
+      }
+      try {
+        chmodSync(lockPath, 0o600)
+      } catch {
+        // Best-effort permission enforcement on platforms without POSIX chmod.
+      }
+      return () => {
+        try {
+          const current = readFileSync(lockPath, 'utf8')
+          const parsed = lockFileMetadataSchema.safeParse(JSON.parse(current))
+          if (parsed.success && parsed.data.token === token) {
+            rmSync(lockPath, { force: true })
+          }
+        } catch {
+          // Lock already cleaned up or replaced.
+        }
+      }
+    } catch (error) {
+      if (getErrnoCode(error) !== 'EEXIST') {
+        throw error
+      }
+    }
+
+    // 检查是否属于已退出进程遗留的陈旧锁文件，避免崩溃后永久阻塞。
+    let clearedStale = false
+    try {
+      const stat = statSync(lockPath, { bigint: true })
+      const ageMs = Date.now() - Number(stat.mtimeMs)
+      const raw = readFileSync(lockPath, 'utf8')
+      let parsedMeta: z.infer<typeof lockFileMetadataSchema> | undefined
+      try {
+        const candidate = lockFileMetadataSchema.safeParse(JSON.parse(raw))
+        if (candidate.success) parsedMeta = candidate.data
+      } catch {
+        parsedMeta = undefined
+      }
+
+      const ownerDead = parsedMeta !== undefined
+        && parsedMeta.pid !== process.pid
+        && !isProcessAlive(parsedMeta.pid)
+      const staleUnparseable = parsedMeta === undefined && ageMs >= UNPARSEABLE_LOCK_GRACE_MS
+      const staleByAgeAndDead = parsedMeta !== undefined
+        && Date.now() - Date.parse(parsedMeta.createdAt) >= options.staleLockMs
+        && parsedMeta.pid !== process.pid
+        && !isProcessAlive(parsedMeta.pid)
+
+      if (ownerDead || staleUnparseable || staleByAgeAndDead) {
+        const verifyStat = statSync(lockPath, { bigint: true })
+        if (verifyStat.ino === stat.ino && verifyStat.mtimeNs === stat.mtimeNs) {
+          rmSync(lockPath, { force: true })
+          clearedStale = true
+        }
+      }
+    } catch (error) {
+      if (getErrnoCode(error) === 'ENOENT') {
+        clearedStale = true
+      }
+    }
+
+    if (clearedStale) {
+      continue
+    }
+
+    const remainingMs = deadline - Date.now()
+    if (remainingMs <= 0) {
+      throw new CredentialStoreError(
+        'CREDENTIAL_STORE_LOCK_TIMEOUT',
+        `Timed out waiting to acquire exclusive lock for credential store "${lockPath}"`,
+      )
+    }
+
+    const backoffMs = Math.min(
+      DEFAULT_LOCK_RETRY_MAX_MS,
+      DEFAULT_LOCK_RETRY_BASE_MS * (2 ** Math.min(attempt, 4)),
+    ) + (attempt % 5) * 3
+    attempt += 1
+    sleepSync(Math.min(backoffMs, remainingMs))
+  }
+}
+
 export interface ServerCredentialStoreOptions {
   readonly worldMode: WorldMode
   readonly filePath?: string | undefined
@@ -287,6 +482,8 @@ export interface ServerCredentialStoreOptions {
   /** Set false to disable sandbox auto-bootstrap when explicitly testing missing-key behavior. */
   readonly autoBootstrapSandboxKey?: boolean | undefined
   readonly now?: (() => Date) | undefined
+  readonly lockTimeoutMs?: number | undefined
+  readonly staleLockMs?: number | undefined
 }
 
 export class ServerCredentialStore implements ServerCredentialStorePort {
@@ -295,6 +492,8 @@ export class ServerCredentialStore implements ServerCredentialStorePort {
   readonly #activeKey: DerivedMasterKey | undefined
   readonly #keyRingByVersion = new Map<string, DerivedMasterKey>()
   readonly #now: () => Date
+  readonly #lockTimeoutMs: number
+  readonly #staleLockMs: number
 
   constructor(options: ServerCredentialStoreOptions) {
     this.worldMode = options.worldMode
@@ -303,6 +502,8 @@ export class ServerCredentialStore implements ServerCredentialStorePort {
       : resolve(process.cwd(), '.data')
     this.filePath = resolve(options.filePath ?? join(baseDir, DEFAULT_SERVER_CREDENTIALS_FILENAME))
     this.#now = options.now ?? (() => new Date())
+    this.#lockTimeoutMs = options.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS
+    this.#staleLockMs = options.staleLockMs ?? DEFAULT_STALE_LOCK_MS
 
     const explicitMasterKey = options.masterKey?.trim()
     if (explicitMasterKey !== undefined && explicitMasterKey.length > 0) {
@@ -351,29 +552,46 @@ export class ServerCredentialStore implements ServerCredentialStorePort {
   }
 
   #readFile(): EncryptedCredentialFile | undefined {
-    if (!existsSync(this.filePath)) return undefined
-    let parsedJson: unknown
-    try {
-      parsedJson = JSON.parse(readFileSync(this.filePath, 'utf8'))
-    } catch {
-      throw new CredentialStoreError(
-        'CREDENTIAL_STORE_CORRUPT',
-        'Server credential store file could not be parsed as JSON',
-      )
-    }
-    const parsed = credentialFileSchema.safeParse(parsedJson)
-    if (!parsed.success) {
-      throw new CredentialStoreError(
-        'CREDENTIAL_STORE_CORRUPT',
-        'Server credential store file failed schema validation',
-      )
-    }
-    return parsed.data
+    const snapshot = captureCredentialFileSnapshot(this.filePath)
+    if (!snapshot.exists || snapshot.rawText === undefined) return undefined
+    return parseCredentialFileText(snapshot.rawText)
   }
 
-  #writeFile(file: EncryptedCredentialFile): void {
-    const validated = credentialFileSchema.parse(file)
-    writeAtomicSecureFile(this.filePath, `${JSON.stringify(validated, null, 2)}\n`)
+  #mutateFileLocked<T>(
+    mutator: (existing: EncryptedCredentialFile | undefined) => {
+      readonly nextFile?: EncryptedCredentialFile | undefined
+      readonly result: T
+    },
+  ): T {
+    const releaseLock = acquireCredentialFileLock(`${this.filePath}.lock`, {
+      lockTimeoutMs: this.#lockTimeoutMs,
+      staleLockMs: this.#staleLockMs,
+    })
+    try {
+      for (let attempt = 0; attempt < MAX_OPTIMISTIC_CONFLICT_RETRIES; attempt += 1) {
+        const beforeSnapshot = captureCredentialFileSnapshot(this.filePath)
+        const existing = beforeSnapshot.exists && beforeSnapshot.rawText !== undefined
+          ? parseCredentialFileText(beforeSnapshot.rawText)
+          : undefined
+        const { nextFile, result } = mutator(existing)
+        if (nextFile === undefined) {
+          return result
+        }
+        const validated = credentialFileSchema.parse(nextFile)
+        const verifySnapshot = captureCredentialFileSnapshot(this.filePath)
+        if (verifySnapshot.fingerprint !== beforeSnapshot.fingerprint) {
+          continue
+        }
+        writeAtomicSecureFile(this.filePath, `${JSON.stringify(validated, null, 2)}\n`)
+        return result
+      }
+      throw new CredentialStoreError(
+        'CREDENTIAL_STORE_CONFLICT',
+        'Credential store file changed concurrently before commit after bounded retries',
+      )
+    } finally {
+      releaseLock()
+    }
   }
 
   assertReadyForDecryption(featureName: string): void {
@@ -416,58 +634,63 @@ export class ServerCredentialStore implements ServerCredentialStorePort {
 
   setLlmCredential(actorId: string, input: LlmCredentialUpsertRequest): LlmCredentialStatus {
     const activeKey = this.#requireActiveKey('LLM credential storage')
-    const nowIso = this.#now().toISOString()
-    const existing = this.#readFile()
     const entryKey = this.#llmEntryKey(actorId, input.provider)
     const trimmedBaseUrl = input.baseUrl?.trim()
-    const encrypted = encryptPayload(
-      entryKey,
-      {
-        kind: 'llm',
-        provider: input.provider,
-        apiKey: input.apiKey.trim(),
-        ...(trimmedBaseUrl !== undefined && trimmedBaseUrl.length > 0 ? { baseUrl: trimmedBaseUrl } : {}),
-      },
-      activeKey,
-      nowIso,
-    )
-    this.#writeFile({
-      schemaVersion: FILE_SCHEMA_VERSION,
-      activeKeyVersion: activeKey.keyVersion,
-      updatedAt: nowIso,
-      entries: {
-        ...existing?.entries,
-        [entryKey]: encrypted,
-      },
+    return this.#mutateFileLocked((existing) => {
+      const nowIso = this.#now().toISOString()
+      const encrypted = encryptPayload(
+        entryKey,
+        {
+          kind: 'llm',
+          provider: input.provider,
+          apiKey: input.apiKey.trim(),
+          ...(trimmedBaseUrl !== undefined && trimmedBaseUrl.length > 0 ? { baseUrl: trimmedBaseUrl } : {}),
+        },
+        activeKey,
+        nowIso,
+      )
+      return {
+        nextFile: {
+          schemaVersion: FILE_SCHEMA_VERSION,
+          activeKeyVersion: activeKey.keyVersion,
+          updatedAt: nowIso,
+          entries: {
+            ...existing?.entries,
+            [entryKey]: encrypted,
+          },
+        },
+        result: {
+          provider: input.provider,
+          configured: true,
+          keyPreview: maskCredentialPreview(input.apiKey),
+          baseUrl: trimmedBaseUrl !== undefined && trimmedBaseUrl.length > 0 ? trimmedBaseUrl : null,
+          updatedAt: nowIso,
+        },
+      }
     })
-    return {
-      provider: input.provider,
-      configured: true,
-      keyPreview: maskCredentialPreview(input.apiKey),
-      baseUrl: trimmedBaseUrl !== undefined && trimmedBaseUrl.length > 0 ? trimmedBaseUrl : null,
-      updatedAt: nowIso,
-    }
   }
 
   deleteLlmCredential(actorId: string, provider: CredentialProviderKind): boolean {
     const activeKey = this.#requireActiveKey('LLM credential deletion')
-    const existing = this.#readFile()
-    if (existing === undefined) return false
     const entryKey = this.#llmEntryKey(actorId, provider)
-    if (!Object.prototype.hasOwnProperty.call(existing.entries, entryKey)) {
-      return false
-    }
-    const nextEntries: Record<string, EncryptedCredentialEntry> = {}
-    for (const [k, v] of Object.entries(existing.entries)) {
-      if (k !== entryKey) nextEntries[k] = v
-    }
-    this.#writeFile({
-      schemaVersion: FILE_SCHEMA_VERSION,
-      activeKeyVersion: activeKey.keyVersion,
-      updatedAt: this.#now().toISOString(),
-      entries: nextEntries,
+    return this.#mutateFileLocked((existing) => {
+      if (existing === undefined || !Object.prototype.hasOwnProperty.call(existing.entries, entryKey)) {
+        return { result: false }
+      }
+      const nextEntries: Record<string, EncryptedCredentialEntry> = {}
+      for (const [k, v] of Object.entries(existing.entries)) {
+        if (k !== entryKey) nextEntries[k] = v
+      }
+      return {
+        nextFile: {
+          schemaVersion: FILE_SCHEMA_VERSION,
+          activeKeyVersion: activeKey.keyVersion,
+          updatedAt: this.#now().toISOString(),
+          entries: nextEntries,
+        },
+        result: true,
+      }
     })
-    return true
   }
 
   getVoiceCredential(actorId: string): VoiceStoredCredential | undefined {
@@ -492,56 +715,61 @@ export class ServerCredentialStore implements ServerCredentialStorePort {
 
   setVoiceCredential(actorId: string, input: VoiceCredentialUpsertRequest): VoiceCredentialStatus {
     const activeKey = this.#requireActiveKey('voice credential storage')
-    const nowIso = this.#now().toISOString()
-    const existing = this.#readFile()
     const entryKey = this.#voiceEntryKey(actorId)
     const trimmedWorkspace = input.workspace?.trim()
-    const encrypted = encryptPayload(
-      entryKey,
-      {
-        kind: 'voice',
-        apiKey: input.apiKey.trim(),
-        ...(trimmedWorkspace !== undefined && trimmedWorkspace.length > 0 ? { workspace: trimmedWorkspace } : {}),
-      },
-      activeKey,
-      nowIso,
-    )
-    this.#writeFile({
-      schemaVersion: FILE_SCHEMA_VERSION,
-      activeKeyVersion: activeKey.keyVersion,
-      updatedAt: nowIso,
-      entries: {
-        ...existing?.entries,
-        [entryKey]: encrypted,
-      },
+    return this.#mutateFileLocked((existing) => {
+      const nowIso = this.#now().toISOString()
+      const encrypted = encryptPayload(
+        entryKey,
+        {
+          kind: 'voice',
+          apiKey: input.apiKey.trim(),
+          ...(trimmedWorkspace !== undefined && trimmedWorkspace.length > 0 ? { workspace: trimmedWorkspace } : {}),
+        },
+        activeKey,
+        nowIso,
+      )
+      return {
+        nextFile: {
+          schemaVersion: FILE_SCHEMA_VERSION,
+          activeKeyVersion: activeKey.keyVersion,
+          updatedAt: nowIso,
+          entries: {
+            ...existing?.entries,
+            [entryKey]: encrypted,
+          },
+        },
+        result: {
+          configured: true,
+          keyPreview: maskCredentialPreview(input.apiKey),
+          workspace: trimmedWorkspace !== undefined && trimmedWorkspace.length > 0 ? trimmedWorkspace : null,
+          updatedAt: nowIso,
+        },
+      }
     })
-    return {
-      configured: true,
-      keyPreview: maskCredentialPreview(input.apiKey),
-      workspace: trimmedWorkspace !== undefined && trimmedWorkspace.length > 0 ? trimmedWorkspace : null,
-      updatedAt: nowIso,
-    }
   }
 
   deleteVoiceCredential(actorId: string): boolean {
     const activeKey = this.#requireActiveKey('voice credential deletion')
-    const existing = this.#readFile()
-    if (existing === undefined) return false
     const entryKey = this.#voiceEntryKey(actorId)
-    if (!Object.prototype.hasOwnProperty.call(existing.entries, entryKey)) {
-      return false
-    }
-    const nextEntries: Record<string, EncryptedCredentialEntry> = {}
-    for (const [k, v] of Object.entries(existing.entries)) {
-      if (k !== entryKey) nextEntries[k] = v
-    }
-    this.#writeFile({
-      schemaVersion: FILE_SCHEMA_VERSION,
-      activeKeyVersion: activeKey.keyVersion,
-      updatedAt: this.#now().toISOString(),
-      entries: nextEntries,
+    return this.#mutateFileLocked((existing) => {
+      if (existing === undefined || !Object.prototype.hasOwnProperty.call(existing.entries, entryKey)) {
+        return { result: false }
+      }
+      const nextEntries: Record<string, EncryptedCredentialEntry> = {}
+      for (const [k, v] of Object.entries(existing.entries)) {
+        if (k !== entryKey) nextEntries[k] = v
+      }
+      return {
+        nextFile: {
+          schemaVersion: FILE_SCHEMA_VERSION,
+          activeKeyVersion: activeKey.keyVersion,
+          updatedAt: this.#now().toISOString(),
+          entries: nextEntries,
+        },
+        result: true,
+      }
     })
-    return true
   }
 
   getActorCredentialStatus(actorId: string): ServerCredentialsStatusResponse {
@@ -573,48 +801,52 @@ export class ServerCredentialStore implements ServerCredentialStorePort {
 
   reencrypt(): CredentialReencryptResult {
     const activeKey = this.#requireActiveKey('credential store re-encryption')
-    const existing = this.#readFile()
-    if (existing === undefined) {
+    return this.#mutateFileLocked((existing) => {
+      if (existing === undefined) {
+        return {
+          result: {
+            filePath: this.filePath,
+            activeKeyVersion: activeKey.keyVersion,
+            totalEntries: 0,
+            reencryptedCount: 0,
+            alreadyCurrentCount: 0,
+          },
+        }
+      }
+
+      const nowIso = this.#now().toISOString()
+      const nextEntries: Record<string, EncryptedCredentialEntry> = {}
+      let reencryptedCount = 0
+      let alreadyCurrentCount = 0
+
+      // 写入前先在互斥锁内全量解密校验，避免密钥不匹配破坏原文件或覆盖并发写入。
+      for (const [entryKey, entry] of Object.entries(existing.entries)) {
+        const decrypted = decryptEntry(entryKey, entry, this.#keyRingByVersion)
+        if (entry.keyVersion === activeKey.keyVersion) {
+          alreadyCurrentCount += 1
+          nextEntries[entryKey] = entry
+        } else {
+          reencryptedCount += 1
+          nextEntries[entryKey] = encryptPayload(entryKey, decrypted, activeKey, nowIso)
+        }
+      }
+
       return {
-        filePath: this.filePath,
-        activeKeyVersion: activeKey.keyVersion,
-        totalEntries: 0,
-        reencryptedCount: 0,
-        alreadyCurrentCount: 0,
+        nextFile: {
+          schemaVersion: FILE_SCHEMA_VERSION,
+          activeKeyVersion: activeKey.keyVersion,
+          updatedAt: nowIso,
+          entries: nextEntries,
+        },
+        result: {
+          filePath: this.filePath,
+          activeKeyVersion: activeKey.keyVersion,
+          totalEntries: Object.keys(nextEntries).length,
+          reencryptedCount,
+          alreadyCurrentCount,
+        },
       }
-    }
-
-    const nowIso = this.#now().toISOString()
-    const nextEntries: Record<string, EncryptedCredentialEntry> = {}
-    let reencryptedCount = 0
-    let alreadyCurrentCount = 0
-
-    // Decrypt and verify ALL entries before writing anything so mismatch never mutates the file.
-    for (const [entryKey, entry] of Object.entries(existing.entries)) {
-      const decrypted = decryptEntry(entryKey, entry, this.#keyRingByVersion)
-      if (entry.keyVersion === activeKey.keyVersion) {
-        alreadyCurrentCount += 1
-        nextEntries[entryKey] = entry
-      } else {
-        reencryptedCount += 1
-        nextEntries[entryKey] = encryptPayload(entryKey, decrypted, activeKey, nowIso)
-      }
-    }
-
-    this.#writeFile({
-      schemaVersion: FILE_SCHEMA_VERSION,
-      activeKeyVersion: activeKey.keyVersion,
-      updatedAt: nowIso,
-      entries: nextEntries,
     })
-
-    return {
-      filePath: this.filePath,
-      activeKeyVersion: activeKey.keyVersion,
-      totalEntries: Object.keys(nextEntries).length,
-      reencryptedCount,
-      alreadyCurrentCount,
-    }
   }
 
   toJSON(): { readonly filePath: string; readonly worldMode: WorldMode; readonly redacted: true } {

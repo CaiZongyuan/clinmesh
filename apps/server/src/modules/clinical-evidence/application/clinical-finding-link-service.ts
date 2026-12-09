@@ -39,12 +39,32 @@ const LICENSED_DOCTOR_ROLES = new Set(['outpatient-doctor', 'inpatient-doctor'])
 const LIST_ALLOWED_ROLES = new Set(['outpatient-doctor', 'inpatient-doctor', 'administrator'])
 const INVALID_FINDING_REFERENCE_STATUSES = new Set(['entered-in-error', 'cancelled', 'unknown'])
 
+const EXTERNAL_REPORT_IDENTIFIER_SYSTEM_PATTERN =
+  /^urn:clinmesh:external-report:(diagnostic-report-feed|external-evidence-source):(.+)$/
+
 const findingReferenceSchema = z.object({
+  context: z.array(z.object({
+    reference: z.string().optional(),
+  }).loose()).optional(),
+  identifier: z.array(z.object({
+    system: z.string().optional(),
+    value: z.string().optional(),
+  }).loose()).optional(),
+  result: z.array(z.object({
+    reference: z.string().optional(),
+  }).loose()).optional(),
   status: z.string().optional(),
   subject: z.object({
     reference: z.string().optional(),
   }).loose().optional(),
 }).loose()
+
+type ParsedFindingReference = z.infer<typeof findingReferenceSchema>
+
+interface VerifiedSourceMembership {
+  readonly canonicalExamKeys: ReadonlySet<string>
+  readonly diagnosticReportIds: ReadonlySet<string>
+}
 
 function mapFindingLinkRow(row: ClinicalFindingLinkDbRow): ClinicalFindingLink {
   return clinicalFindingLinkSchema.parse({
@@ -409,12 +429,199 @@ export class ClinicalFindingLinkService {
     for (const obsId of [body.earlierObservationId, body.laterObservationId]) {
       this.#assertFhirResourceBelongsToPatient(context, 'Observation', obsId, expectedSubjectRef)
     }
-    for (const sourceRef of [body.earlierSourceRef, body.laterSourceRef]) {
-      const slashIndex = sourceRef.indexOf('/')
-      const resourceType = sourceRef.slice(0, slashIndex)
-      const resourceId = sourceRef.slice(slashIndex + 1)
-      this.#assertFhirResourceBelongsToPatient(context, resourceType, resourceId, expectedSubjectRef)
+
+    const earlierSource = this.#readVerifiedSourceResource(context, body.earlierSourceRef, expectedSubjectRef)
+    const laterSource = this.#readVerifiedSourceResource(context, body.laterSourceRef, expectedSubjectRef)
+
+    const earlierMembership = this.#assertObservationBelongsToSource(
+      context,
+      patientId,
+      expectedSubjectRef,
+      body.earlierObservationId,
+      body.earlierSourceRef,
+      earlierSource,
+    )
+    const laterMembership = this.#assertObservationBelongsToSource(
+      context,
+      patientId,
+      expectedSubjectRef,
+      body.laterObservationId,
+      body.laterSourceRef,
+      laterSource,
+    )
+
+    if (body.earlierSourceRef === body.laterSourceRef) {
+      throw new ClinicalFindingLinkError(
+        'FINDING_LINK_SAME_REPORT_CONFLICT',
+        `跨期病灶定锚要求两侧来自不同期检查/报告，禁止关联同一来源 ${body.earlierSourceRef}`,
+        409,
+      )
     }
+    for (const key of earlierMembership.canonicalExamKeys) {
+      if (laterMembership.canonicalExamKeys.has(key)) {
+        throw new ClinicalFindingLinkError(
+          'FINDING_LINK_SAME_REPORT_CONFLICT',
+          `两侧观察均归属同一检查报告 ${key}，不可建立跨期病灶定锚`,
+          409,
+        )
+      }
+    }
+    for (const drId of earlierMembership.diagnosticReportIds) {
+      if (this.#diagnosticReportContainsObservation(context, drId, body.laterObservationId)) {
+        throw new ClinicalFindingLinkError(
+          'FINDING_LINK_SAME_REPORT_CONFLICT',
+          `两项观察同属 DiagnosticReport/${drId}，不可建立跨期病灶定锚`,
+          409,
+        )
+      }
+    }
+    for (const drId of laterMembership.diagnosticReportIds) {
+      if (this.#diagnosticReportContainsObservation(context, drId, body.earlierObservationId)) {
+        throw new ClinicalFindingLinkError(
+          'FINDING_LINK_SAME_REPORT_CONFLICT',
+          `两项观察同属 DiagnosticReport/${drId}，不可建立跨期病灶定锚`,
+          409,
+        )
+      }
+    }
+  }
+
+  #readVerifiedSourceResource(
+    context: RepositoryContext,
+    sourceRef: string,
+    expectedSubjectRef: string,
+  ): {
+    readonly parsed: ParsedFindingReference
+    readonly resourceId: string
+    readonly resourceType: 'DiagnosticReport' | 'DocumentReference'
+  } {
+    const slashIndex = sourceRef.indexOf('/')
+    const resourceType = sourceRef.slice(0, slashIndex) as 'DiagnosticReport' | 'DocumentReference'
+    const resourceId = sourceRef.slice(slashIndex + 1)
+    const parsed = this.#assertFhirResourceBelongsToPatient(context, resourceType, resourceId, expectedSubjectRef)
+    return { parsed, resourceId, resourceType }
+  }
+
+  #assertObservationBelongsToSource(
+    context: RepositoryContext,
+    patientId: string,
+    expectedSubjectRef: string,
+    obsId: string,
+    sourceRef: string,
+    source: {
+      readonly parsed: ParsedFindingReference
+      readonly resourceId: string
+      readonly resourceType: 'DiagnosticReport' | 'DocumentReference'
+    },
+  ): VerifiedSourceMembership {
+    if (source.resourceType === 'DiagnosticReport') {
+      if (!this.#diagnosticReportContainsObservation(context, source.resourceId, obsId, source.parsed)) {
+        throw new ClinicalFindingLinkError(
+          'FINDING_SOURCE_MEMBERSHIP_MISMATCH',
+          `Observation/${obsId} 不属于来源 ${sourceRef} 的结果列表`,
+          409,
+        )
+      }
+      return {
+        canonicalExamKeys: new Set([`DiagnosticReport/${source.resourceId}`]),
+        diagnosticReportIds: new Set([source.resourceId]),
+      }
+    }
+
+    // DocumentReference：核验 Observation 隶属于该文档关联的 DiagnosticReport（通过外部报告链标识或上下文引用）
+    // 或直接由 DocumentReference.context 显式引用。
+    const candidateReportIds = new Set<string>()
+    let directlyReferencesObservation = false
+    for (const ctxEntry of source.parsed.context ?? []) {
+      const ref = ctxEntry.reference?.trim()
+      if (ref === `Observation/${obsId}`) {
+        directlyReferencesObservation = true
+      } else if (ref !== undefined && ref.startsWith('DiagnosticReport/')) {
+        const drId = ref.slice('DiagnosticReport/'.length)
+        if (drId.length > 0 && this.#diagnosticReportBelongsToPatient(context, drId, expectedSubjectRef)) {
+          candidateReportIds.add(drId)
+        }
+      }
+    }
+
+    for (const ident of source.parsed.identifier ?? []) {
+      const system = ident.system?.trim()
+      const value = ident.value?.trim()
+      if (!system || !value) continue
+      const match = EXTERNAL_REPORT_IDENTIFIER_SYSTEM_PATTERN.exec(system)
+      if (match === null) continue
+      const ingestionChannel = match[1] as 'diagnostic-report-feed' | 'external-evidence-source'
+      const sourceSystem = match[2]!
+      const receipts = this.#evidence.listExternalReportReceiptsByReportKey(context, {
+        fillerReportNo: value,
+        ingestionChannel,
+        sourceSystem,
+      })
+      for (const receipt of receipts) {
+        if (receipt.patient_id === patientId) {
+          candidateReportIds.add(receipt.diagnostic_report_id)
+        }
+      }
+    }
+
+    const matchedReportIds = new Set<string>()
+    for (const drId of candidateReportIds) {
+      if (this.#diagnosticReportContainsObservation(context, drId, obsId)) {
+        matchedReportIds.add(drId)
+      }
+    }
+
+    if (matchedReportIds.size === 0 && !directlyReferencesObservation) {
+      throw new ClinicalFindingLinkError(
+        'FINDING_SOURCE_MEMBERSHIP_MISMATCH',
+        `Observation/${obsId} 未关联到来源 ${sourceRef} 对应的报告结果`,
+        409,
+      )
+    }
+
+    const canonicalExamKeys = new Set<string>()
+    if (matchedReportIds.size > 0) {
+      for (const drId of matchedReportIds) {
+        canonicalExamKeys.add(`DiagnosticReport/${drId}`)
+      }
+    } else {
+      canonicalExamKeys.add(sourceRef)
+    }
+    return {
+      canonicalExamKeys,
+      diagnosticReportIds: matchedReportIds,
+    }
+  }
+
+  #diagnosticReportBelongsToPatient(
+    context: RepositoryContext,
+    diagnosticReportId: string,
+    expectedSubjectRef: string,
+  ): boolean {
+    const resource = this.#fhir.tryRead(context, 'DiagnosticReport', diagnosticReportId)
+    if (resource === undefined) return false
+    const parsed = findingReferenceSchema.parse(resource)
+    return parsed.subject?.reference === expectedSubjectRef
+  }
+
+  #diagnosticReportContainsObservation(
+    context: RepositoryContext,
+    diagnosticReportId: string,
+    obsId: string,
+    currentParsed?: ParsedFindingReference,
+  ): boolean {
+    const targetRef = `Observation/${obsId}`
+    if (currentParsed?.result?.some(entry => entry.reference === targetRef)) {
+      return true
+    }
+    const versions = this.#fhir.history(context, 'DiagnosticReport', diagnosticReportId)
+    for (const version of versions) {
+      const parsed = findingReferenceSchema.parse(version)
+      if (parsed.result?.some(entry => entry.reference === targetRef)) {
+        return true
+      }
+    }
+    return false
   }
 
   #assertFhirResourceBelongsToPatient(
@@ -422,7 +629,7 @@ export class ClinicalFindingLinkService {
     resourceType: string,
     resourceId: string,
     expectedSubjectRef: string,
-  ): void {
+  ): ParsedFindingReference {
     let resource: unknown
     try {
       resource = this.#fhir.read(context, resourceType, resourceId)
@@ -451,5 +658,6 @@ export class ClinicalFindingLinkService {
         409,
       )
     }
+    return parsed
   }
 }

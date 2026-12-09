@@ -1439,4 +1439,115 @@ describe('Preview W2-16: OpenTelemetry instrumentation, allowlist telemetry comp
       expect(promText).not.toContain(sentinel)
     }
   }, 30_000)
+
+  it('pseudonymizes raw external hospital order numbers and patient-identifiable message IDs before OTel span attributes, Pino logs, and allowlist sanitizers', async () => {
+    const rawOrderNumber = 'ORD-CARDIO-20261209-884210'
+    const rawPatientMsgId = 'LIS-PATIENT-110101198506150031-RPT-550912'
+
+    const spanExporter = new InMemorySpanExporter()
+    const logCapture = createLogCapture()
+    const telemetry = createClinMeshTelemetry({
+      serviceName: 'clinmesh-pseudonym-guard',
+      worldMode: 'live',
+      logLevel: 'debug',
+      logDestination: logCapture.destination,
+      spanExporters: [spanExporter],
+      useSimpleSpanProcessor: true,
+    })
+    closeCallbacks.push(() => telemetry.close())
+
+    // 1. 直接传入原始院方单号／患者可识别外部消息标识到 runInboundPipelineSpan 与 telemetry.log
+    telemetry.runInboundPipelineSpan(
+      {
+        portKey: 'service-request-feed',
+        sourceSystem: 'his-orders-live',
+        stage: 'ingest',
+        messageId: rawOrderNumber,
+        sequence: 7,
+        payloadSha256: 'c'.repeat(64),
+        workspaceId: 'ws-live',
+        epoch: 'epoch-live',
+      },
+      (recordMeta) => {
+        recordMeta({ outcome: 'accepted' })
+      },
+    )
+    telemetry.runInboundPipelineSpan(
+      {
+        portKey: 'diagnostic-report-feed',
+        sourceSystem: 'lis-live',
+        stage: 'dead_letter_enqueue',
+        messageId: rawPatientMsgId,
+        sequence: 8,
+        deadLetterId: 'dl-live-001',
+        payloadSha256: 'd'.repeat(64),
+        failureKind: 'patient-unmatched',
+      },
+      (recordMeta) => {
+        recordMeta({ outcome: 'enqueued', deadLetterId: 'dl-live-001', failureKind: 'patient-unmatched' })
+      },
+    )
+    // 相同外部消息标识在同一实例下产生确定性假名指纹，便于跨 span 与日志关联
+    telemetry.runInboundPipelineSpan(
+      {
+        portKey: 'service-request-feed',
+        sourceSystem: 'his-orders-live',
+        stage: 'ingest',
+        messageId: rawOrderNumber,
+        sequence: 7,
+        payloadSha256: 'c'.repeat(64),
+      },
+      (recordMeta) => {
+        recordMeta({ outcome: 'duplicate' })
+      },
+    )
+    telemetry.log('info', 'inbound.stage.completed', {
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'lis-live',
+      inboundStage: 'ingest',
+      outcome: 'accepted',
+      messageId: rawPatientMsgId,
+    })
+
+    await telemetry.forceFlush()
+    const spans = spanExporter.getFinishedSpans()
+    expect(spans).toHaveLength(3)
+
+    const orderFp1 = spans[0]!.attributes[TELEMETRY_ATTRIBUTES.inboundMessageId]
+    const patientFp = spans[1]!.attributes[TELEMETRY_ATTRIBUTES.inboundMessageId]
+    const orderFp2 = spans[2]!.attributes[TELEMETRY_ATTRIBUTES.inboundMessageId]
+    expect(String(orderFp1)).toMatch(/^msgfp:[0-9a-f]{16}$/)
+    expect(String(patientFp)).toMatch(/^msgfp:[0-9a-f]{16}$/)
+    expect(orderFp1).toBe(orderFp2)
+    expect(orderFp1).not.toBe(patientFp)
+
+    for (const span of spans) {
+      const serialized = JSON.stringify({ name: span.name, attributes: span.attributes, status: span.status })
+      expect(serialized).not.toContain(rawOrderNumber)
+      expect(serialized).not.toContain(rawPatientMsgId)
+    }
+
+    expect(logCapture.lines.length).toBeGreaterThanOrEqual(4)
+    for (let i = 0; i < logCapture.lines.length; i += 1) {
+      expect(logCapture.lines[i]!).not.toContain(rawOrderNumber)
+      expect(logCapture.lines[i]!).not.toContain(rawPatientMsgId)
+      const rec = logCapture.records[i]!
+      if (typeof rec.messageId === 'string') {
+        expect(rec.messageId).toMatch(/^msgfp:[0-9a-f]{16}$/)
+      }
+    }
+
+    // 2. 底层白名单过滤器本身也不放行原始外部 messageId，强制假名化为 msgfp:<16-hex>
+    const filteredSpan = filterAllowlistedSpanAttributes({
+      [TELEMETRY_ATTRIBUTES.inboundMessageId]: rawOrderNumber,
+    })
+    expect(String(filteredSpan[TELEMETRY_ATTRIBUTES.inboundMessageId])).toMatch(/^msgfp:[0-9a-f]{16}$/)
+    expect(JSON.stringify(filteredSpan)).not.toContain(rawOrderNumber)
+
+    const filteredLog = filterAllowlistedLogFields({
+      messageId: rawPatientMsgId,
+    })
+    expect(String(filteredLog.messageId)).toMatch(/^msgfp:[0-9a-f]{16}$/)
+    expect(JSON.stringify(filteredLog)).not.toContain(rawPatientMsgId)
+  })
 })

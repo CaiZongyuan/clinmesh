@@ -39,6 +39,7 @@ import {
   type CapabilityMatrixResponse,
   type CapabilityPluginStatus,
   type CapabilityPortKey,
+  type CapabilityProvider,
   type CapabilitySyncStatus,
   type ClinMeshModuleId,
   type DeploymentPolicy,
@@ -191,6 +192,7 @@ export interface ActiveBootStateSyncInput {
   readonly lastBootRollback?: BootRollbackRecord
   readonly safeModeReason?: string
   readonly failedModules?: readonly ClinMeshModuleId[]
+  readonly actualPortProviders?: Partial<Record<CapabilityPortKey, CapabilityProvider>>
 }
 
 export interface PackExportResult {
@@ -261,6 +263,7 @@ export interface DataGovernancePort {
   readonly assemblyStore?: RuntimeAssemblyStore | undefined
   readonly remoteHost?: RemoteDistributionHostSupport | undefined
   syncActiveBootState?(state: ActiveBootStateSyncInput): void
+  setActualPortProviders?(providers: Partial<Record<CapabilityPortKey, CapabilityProvider>>): void
   syncCatalog(): SyncWorkspaceDataCatalogResult
   listAssets(filter?: CatalogAssetsQuery): CatalogAssetRecord[]
   inspectAsset(assetId: string, version?: string): AssetInspectionView

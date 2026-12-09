@@ -1,8 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   llmCredentialDeleteResponseSchema,
   llmCredentialUpsertResponseSchema,
@@ -40,9 +42,10 @@ import {
   ClinMeshProviderRegistry,
   classifyLlmError,
 } from '../src/infrastructure/agents/byok-provider-resolver.ts'
+import { DEFAULT_ENABLED_MODULE_IDS } from '../src/modules/data-governance/index.ts'
 import { IDENTITY_PORT, type IdentityPort } from '../src/modules/identity/index.ts'
 import { attachVoiceSttWebSocket, createVoiceModule, type VoicePort } from '../src/modules/voice/index.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createClinMeshRuntime, createClinMeshServerRuntime } from '../src/runtime.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
 
 const TEST_PASSWORD = 'synthetic-w2-8-password'
@@ -1262,4 +1265,513 @@ describe('W2-8 deployment policy, encrypted credential store, master key rotatio
       await new Promise<void>(resolve => httpServer.close(() => resolve()))
     }
   })
+
+  it('enforces live server-side local-file-export gate on POST /api/data/v1/lakehouse/research/export.csv including immediate revocation and role allowlist', async () => {
+    const dir = makeTempDir('clinmesh-w2-8-lakehouse-csv-gate-')
+    const dbPath = join(dir, 'his.sqlite')
+    const assemblyPath = join(dir, 'runtime-assembly.json')
+    writeFileSync(assemblyPath, `${JSON.stringify(createDefaultRuntimeAssemblyProfile({
+      worldMode: 'sandbox',
+      capabilityScope: 'full-hospital',
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'lakehouse'],
+      now: () => new Date('2026-12-08T08:00:00.000Z'),
+    }), null, 2)}\n`, 'utf8')
+
+    const runtime = await createClinMeshServerRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-32-bytes-minimum-w2-8-csv',
+      cursorSecret: 'test-cursor-secret-32-bytes-minimum-w2-8-csv',
+      databasePath: dbPath,
+      dataGovernance: {
+        runtimeDataDir: dir,
+        runtimeAssemblyPath: assemblyPath,
+        syncOnBoot: false,
+      },
+      demoPassword: TEST_PASSWORD,
+      migrationMode: 'apply',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: ['http://localhost'],
+    })
+
+    const signIn = async (email: string) => {
+      const resp = await runtime.app.request('/api/auth/sign-in/email', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+        body: JSON.stringify({ email, password: TEST_PASSWORD }),
+      })
+      expect(resp.status).toBe(200)
+      return (resp.headers.get('set-cookie') ?? '').split(';')[0]!
+    }
+
+    try {
+      const adminCookie = await signIn('admin@demo.clinmesh.local')
+      const doctorCookie = await signIn('doctor@demo.clinmesh.local')
+      const cashierCookie = await signIn('cashier@demo.clinmesh.local')
+
+      const samplePayload = {
+        rows: [{
+          id: 'pat-csv-1',
+          identifier: 'MRN-CSV-001',
+          name: '张三丰',
+          gender: 'male',
+          birthDate: '1970-05-12',
+          age: 56,
+        }],
+      }
+
+      // 1. Default sandbox allows local-file-export -> 200 text/csv + audit recorded
+      const okResp = await runtime.app.request('/api/data/v1/lakehouse/research/export.csv', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: doctorCookie,
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify(samplePayload),
+      })
+      expect(okResp.status).toBe(200)
+      expect(okResp.headers.get('content-type')).toContain('text/csv')
+      const csvText = await okResp.text()
+      expect(csvText).toContain('PatientID,Identifier,Name,Gender,BirthDate,Age')
+      expect(csvText).toContain('pat-csv-1,MRN-CSV-001,张三丰,male,1970-05-12,56')
+
+      // 2. Admin revokes localFileExport -> outpatient-doctor is IMMEDIATELY blocked with 403 DEPLOYMENT_POLICY_DISABLED
+      const revokeResp = await runtime.app.request('/api/his/v1/admin/deployment-policy', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          'idempotency-key': 'w2-8-csv-revoke-1',
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({
+          localFileExport: false,
+          localFileExportAllowedRoles: [],
+        }),
+      })
+      expect(revokeResp.status).toBe(200)
+
+      const blockedResp = await runtime.app.request('/api/data/v1/lakehouse/research/export.csv', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: doctorCookie,
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify(samplePayload),
+      })
+      expect(blockedResp.status).toBe(403)
+      const blockedBody = await blockedResp.json() as {
+        error: { code: string; details?: { policyKey?: string }; message: string }
+      }
+      expect(blockedBody.error.code).toBe(DEPLOYMENT_POLICY_ERROR_CODE)
+      expect(blockedBody.error.details?.policyKey).toBe('local-file-export')
+
+      // 3. Per-role allowlist grants outpatient-doctor while cashier remains blocked
+      const roleAllowResp = await runtime.app.request('/api/his/v1/admin/deployment-policy', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          'idempotency-key': 'w2-8-csv-role-allow-1',
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({
+          localFileExport: false,
+          localFileExportAllowedRoles: ['outpatient-doctor'],
+        }),
+      })
+      expect(roleAllowResp.status).toBe(200)
+
+      const doctorAllowedAgain = await runtime.app.request('/api/data/v1/lakehouse/research/export.csv', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: doctorCookie,
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify(samplePayload),
+      })
+      expect(doctorAllowedAgain.status).toBe(200)
+
+      const cashierBlocked = await runtime.app.request('/api/data/v1/lakehouse/research/export.csv', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: cashierCookie,
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify(samplePayload),
+      })
+      expect(cashierBlocked.status).toBe(403)
+      expect((await cashierBlocked.json() as { error: { code: string } }).error.code).toBe(DEPLOYMENT_POLICY_ERROR_CODE)
+
+      // Audit events recorded for both allowed & blocked export attempts
+      const auditRows = runtime.database.driver.prepare(
+        `SELECT outcome FROM audit_log WHERE operation = 'lakehouse.research.export.csv' ORDER BY rowid ASC`,
+      ).all() as Array<{ outcome: string }>
+      expect(auditRows.map(row => row.outcome)).toEqual(['success', 'failed', 'success', 'failed'])
+    } finally {
+      await runtime.close()
+    }
+  })
+
+  it('serializes concurrent cross-process credential save/delete and reencrypt via lockfile + fingerprint verification without lost updates or V1 rollback', async () => {
+    const dir = makeTempDir('clinmesh-w2-8-cred-concurrency-')
+    const credPath = join(dir, DEFAULT_SERVER_CREDENTIALS_FILENAME)
+    const lockPath = `${credPath}.lock`
+
+    // 1. Stale dead-PID lockfile is automatically reclaimed without losing credentials
+    const deadProc = spawnSync(process.execPath, ['-e', ''], { stdio: 'ignore' })
+    expect(deadProc.status).toBe(0)
+    expect(deadProc.pid).toBeTypeOf('number')
+    writeFileSync(lockPath, JSON.stringify({
+      pid: deadProc.pid,
+      token: 'stale-dead-token',
+      createdAt: '2026-12-08T00:00:00.000Z',
+    }), { encoding: 'utf8', mode: 0o600 })
+
+    const storeV1 = new ServerCredentialStore({
+      worldMode: 'live',
+      filePath: credPath,
+      masterKey: MASTER_KEY_V1,
+    })
+    for (let i = 0; i < 4; i += 1) {
+      storeV1.setLlmCredential(`actor-keep-${i}`, {
+        provider: 'anthropic',
+        apiKey: `sk-ant-keep-v1-secret-${i}`,
+      })
+    }
+    for (let i = 0; i < 2; i += 1) {
+      storeV1.setLlmCredential(`actor-del-${i}`, {
+        provider: 'gemini',
+        apiKey: `sk-gem-del-v1-secret-${i}`,
+      })
+    }
+    expect(existsSync(lockPath)).toBe(false)
+
+    // 2. Active live-PID lockfile causes deterministic CREDENTIAL_STORE_LOCK_TIMEOUT (503) without mutating file
+    const rawBeforeLockTimeout = readFileSync(credPath, 'utf8')
+    writeFileSync(lockPath, JSON.stringify({
+      pid: process.pid,
+      token: 'held-live-token',
+      createdAt: new Date().toISOString(),
+    }), { encoding: 'utf8', mode: 0o600 })
+    try {
+      const storeShortTimeout = new ServerCredentialStore({
+        worldMode: 'live',
+        filePath: credPath,
+        masterKey: MASTER_KEY_V2,
+        previousMasterKeys: [MASTER_KEY_V1],
+        lockTimeoutMs: 120,
+      })
+      let timeoutErr: unknown
+      try {
+        storeShortTimeout.setVoiceCredential('actor-timeout', { apiKey: 'sk-voice-timeout' })
+      } catch (error) {
+        timeoutErr = error
+      }
+      expect(timeoutErr).toBeInstanceOf(CredentialStoreError)
+      expect((timeoutErr as CredentialStoreError).code).toBe('CREDENTIAL_STORE_LOCK_TIMEOUT')
+      expect((timeoutErr as CredentialStoreError).status).toBe(503)
+      expect(readFileSync(credPath, 'utf8')).toBe(rawBeforeLockTimeout)
+    } finally {
+      rmSync(lockPath, { force: true })
+    }
+
+    // 3. Spawn real overlapping child processes: online save, delete, and CLI reencrypt concurrently
+    const serverRoot = fileURLToPath(new URL('..', import.meta.url))
+    const tsxBin = join(serverRoot, 'node_modules', '.bin', 'tsx')
+    const storeModulePath = join(serverRoot, 'src', 'kernel', 'credential-store.ts')
+    const cliModulePath = join(serverRoot, 'src', 'credentials-cli.ts')
+
+    const runWorker = (script: string): Promise<{ code: number | null; stderr: string }> => (
+      new Promise((resolveWorker, rejectWorker) => {
+        const child = spawn(tsxBin, ['-e', script], {
+          cwd: serverRoot,
+          env: {
+            ...process.env,
+            CRED_FILE: credPath,
+            CRED_KEY_V1: MASTER_KEY_V1,
+            CRED_KEY_V2: MASTER_KEY_V2,
+          },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
+        let stderr = ''
+        child.stderr.on('data', chunk => { stderr += String(chunk) })
+        child.once('error', rejectWorker)
+        child.once('exit', code => resolveWorker({ code, stderr }))
+      })
+    )
+
+    const workerResults = await Promise.all([
+      // Worker 1 & 2: reencrypt CLI running repeatedly
+      runWorker(`
+        import { runCredentialsCli } from ${JSON.stringify(cliModulePath)};
+        for (let i = 0; i < 4; i += 1) {
+          const r = runCredentialsCli(['reencrypt', '--file', process.env.CRED_FILE!], {
+            CLINMESH_CREDENTIAL_MASTER_KEY: process.env.CRED_KEY_V2!,
+            CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS: process.env.CRED_KEY_V1!,
+          });
+          if (!r.ok) { console.error(JSON.stringify(r)); process.exit(1); }
+        }
+      `),
+      runWorker(`
+        import { runCredentialsCli } from ${JSON.stringify(cliModulePath)};
+        for (let i = 0; i < 4; i += 1) {
+          const r = runCredentialsCli(['reencrypt', '--file', process.env.CRED_FILE!], {
+            CLINMESH_CREDENTIAL_MASTER_KEY: process.env.CRED_KEY_V2!,
+            CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS: process.env.CRED_KEY_V1!,
+          });
+          if (!r.ok) { console.error(JSON.stringify(r)); process.exit(1); }
+        }
+      `),
+      // Worker 3: online saves (batch A)
+      runWorker(`
+        import { ServerCredentialStore } from ${JSON.stringify(storeModulePath)};
+        const store = new ServerCredentialStore({
+          worldMode: 'live',
+          filePath: process.env.CRED_FILE!,
+          masterKey: process.env.CRED_KEY_V2!,
+          previousMasterKeys: [process.env.CRED_KEY_V1!],
+        });
+        for (let i = 0; i < 3; i += 1) {
+          store.setLlmCredential('actor-new-a-' + i, { provider: 'openai-compatible', apiKey: 'sk-new-a-secret-' + i });
+        }
+        store.setVoiceCredential('actor-voice-a', { apiKey: 'sk-voice-a-secret' });
+      `),
+      // Worker 4: online saves (batch B)
+      runWorker(`
+        import { ServerCredentialStore } from ${JSON.stringify(storeModulePath)};
+        const store = new ServerCredentialStore({
+          worldMode: 'live',
+          filePath: process.env.CRED_FILE!,
+          masterKey: process.env.CRED_KEY_V2!,
+          previousMasterKeys: [process.env.CRED_KEY_V1!],
+        });
+        for (let i = 0; i < 3; i += 1) {
+          store.setLlmCredential('actor-new-b-' + i, { provider: 'anthropic', apiKey: 'sk-new-b-secret-' + i });
+        }
+        store.setVoiceCredential('actor-voice-b', { apiKey: 'sk-voice-b-secret' });
+      `),
+      // Worker 5: online deletes
+      runWorker(`
+        import { ServerCredentialStore } from ${JSON.stringify(storeModulePath)};
+        const store = new ServerCredentialStore({
+          worldMode: 'live',
+          filePath: process.env.CRED_FILE!,
+          masterKey: process.env.CRED_KEY_V2!,
+          previousMasterKeys: [process.env.CRED_KEY_V1!],
+        });
+        store.deleteLlmCredential('actor-del-0', 'gemini');
+        store.deleteLlmCredential('actor-del-1', 'gemini');
+      `),
+    ])
+
+    for (const res of workerResults) {
+      expect(res.code, res.stderr).toBe(0)
+    }
+
+    // Drop V1 completely -> every remaining & newly created entry must be V2-encrypted and intact!
+    const storeV2Only = new ServerCredentialStore({
+      worldMode: 'live',
+      filePath: credPath,
+      masterKey: MASTER_KEY_V2,
+    })
+    const keyVersionV2 = storeV2Only.getActiveKeyVersion()!
+
+    const diskJson = JSON.parse(readFileSync(credPath, 'utf8')) as {
+      activeKeyVersion: string
+      entries: Record<string, { keyVersion: string }>
+    }
+    expect(diskJson.activeKeyVersion).toBe(keyVersionV2)
+    for (const [entryKey, entry] of Object.entries(diskJson.entries)) {
+      expect(entry.keyVersion, entryKey).toBe(keyVersionV2)
+    }
+
+    for (let i = 0; i < 4; i += 1) {
+      expect(storeV2Only.getLlmCredential(`actor-keep-${i}`, 'anthropic')?.apiKey).toBe(`sk-ant-keep-v1-secret-${i}`)
+    }
+    for (let i = 0; i < 3; i += 1) {
+      expect(storeV2Only.getLlmCredential(`actor-new-a-${i}`, 'openai-compatible')?.apiKey).toBe(`sk-new-a-secret-${i}`)
+      expect(storeV2Only.getLlmCredential(`actor-new-b-${i}`, 'anthropic')?.apiKey).toBe(`sk-new-b-secret-${i}`)
+    }
+    expect(storeV2Only.getVoiceCredential('actor-voice-a')?.apiKey).toBe('sk-voice-a-secret')
+    expect(storeV2Only.getVoiceCredential('actor-voice-b')?.apiKey).toBe('sk-voice-b-secret')
+    expect(storeV2Only.getLlmCredential('actor-del-0', 'gemini')).toBeUndefined()
+    expect(storeV2Only.getLlmCredential('actor-del-1', 'gemini')).toBeUndefined()
+
+    expect(readdirSync(dir).filter(name => name.endsWith('.lock') || name.includes('.tmp-'))).toEqual([])
+  }, 30_000)
+
+  it('keeps collaboration-canvas coherent across plugin-write-business-db revocation, cold boot, capability view, and read vs write guards', async () => {
+    const dir = makeTempDir('clinmesh-w2-8-canvas-policy-coherence-')
+    const dbPath = join(dir, 'his.sqlite')
+    const assemblyPath = join(dir, 'runtime-assembly.json')
+    writeFileSync(assemblyPath, `${JSON.stringify(createDefaultRuntimeAssemblyProfile({
+      worldMode: 'sandbox',
+      capabilityScope: 'full-hospital',
+      enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'collaboration-canvas'],
+      deploymentPolicy: {
+        ...createDefaultDeploymentPolicy('sandbox'),
+        pluginWriteBusinessDb: true,
+      },
+      now: () => new Date('2026-12-08T08:00:00.000Z'),
+    }), null, 2)}\n`, 'utf8')
+
+    const bootServer = () => createClinMeshServerRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-32-bytes-minimum-w2-8-canvas',
+      cursorSecret: 'test-cursor-secret-32-bytes-minimum-w2-8-canvas',
+      databasePath: dbPath,
+      dataGovernance: {
+        runtimeDataDir: dir,
+        runtimeAssemblyPath: assemblyPath,
+        syncOnBoot: false,
+      },
+      demoPassword: TEST_PASSWORD,
+      migrationMode: 'apply',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: ['http://localhost'],
+    })
+
+    const signInAdmin = async (app: Awaited<ReturnType<typeof bootServer>>['app']) => {
+      const resp = await app.request('/api/auth/sign-in/email', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+        body: JSON.stringify({ email: 'admin@demo.clinmesh.local', password: TEST_PASSWORD }),
+      })
+      expect(resp.status).toBe(200)
+      return (resp.headers.get('set-cookie') ?? '').split(';')[0]!
+    }
+
+    // Boot 1: pluginWriteBusinessDb = true -> enabled cleanly, then revoke policy
+    const boot1 = await bootServer()
+    try {
+      const adminCookie = await signInAdmin(boot1.app)
+      const capBefore = capabilityMatrixResponseSchema.parse(
+        await (await boot1.app.request('/api/assembly/v1/capabilities', { headers: { cookie: adminCookie } })).json(),
+      )
+      expect(capBefore.plugins.find(p => p.moduleId === 'collaboration-canvas')).toEqual({
+        moduleId: 'collaboration-canvas',
+        enabled: true,
+      })
+
+      // Revoke pluginWriteBusinessDb -> non-destructive (enabledModules stays intact), capabilities immediately reflect read-only degraded state
+      const revokeResp = await boot1.app.request('/api/his/v1/admin/deployment-policy', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          'idempotency-key': 'w2-8-canvas-revoke-policy-1',
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({ pluginWriteBusinessDb: false }),
+      })
+      expect(revokeResp.status).toBe(200)
+
+      const capAfterRevoke = capabilityMatrixResponseSchema.parse(
+        await (await boot1.app.request('/api/assembly/v1/capabilities', { headers: { cookie: adminCookie } })).json(),
+      )
+      expect(capAfterRevoke.plugins.find(p => p.moduleId === 'collaboration-canvas')).toEqual({
+        moduleId: 'collaboration-canvas',
+        enabled: true,
+        readOnlyDegraded: true,
+        writeDisabledByPolicy: 'plugin-write-business-db',
+      })
+    } finally {
+      await boot1.close()
+    }
+
+    // Boot 2 (cold boot from persisted runtime-assembly.json with collaboration-canvas enabled + pluginWriteBusinessDb: false)
+    const boot2 = await bootServer()
+    try {
+      expect(boot2.bootedModules).toContain('collaboration-canvas')
+      const adminCookie = await signInAdmin(boot2.app)
+
+      const capColdBoot = capabilityMatrixResponseSchema.parse(
+        await (await boot2.app.request('/api/assembly/v1/capabilities', { headers: { cookie: adminCookie } })).json(),
+      )
+      expect(capColdBoot.plugins.find(p => p.moduleId === 'collaboration-canvas')).toEqual({
+        moduleId: 'collaboration-canvas',
+        enabled: true,
+        readOnlyDegraded: true,
+        writeDisabledByPolicy: 'plugin-write-business-db',
+      })
+
+      const health = await boot2.moduleHost.healthCheck()
+      expect(health.checks['collaboration-canvas']).toMatchObject({
+        ok: true,
+        details: {
+          readOnlyDegraded: true,
+          writeDisabledByPolicy: 'plugin-write-business-db',
+        },
+      })
+
+      // Read endpoints remain available in degraded read-only mode
+      const statusResp = await boot2.app.request('/api/open-artifact/status', {
+        headers: { cookie: adminCookie },
+      })
+      expect(statusResp.status).toBe(200)
+
+      const listResp = await boot2.app.request('/api/open-artifact/artifacts', {
+        headers: { cookie: adminCookie },
+      })
+      expect(listResp.status).toBe(200)
+
+      // Write endpoints fail closed with 403 DEPLOYMENT_POLICY_DISABLED (plugin-write-business-db)
+      const patchArtifactResp = await boot2.app.request('/api/open-artifact/artifacts/art-readonly-1', {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({ title: 'Should Fail' }),
+      })
+      expect(patchArtifactResp.status).toBe(403)
+      expect(await patchArtifactResp.json()).toMatchObject({
+        error: {
+          code: DEPLOYMENT_POLICY_ERROR_CODE,
+          details: { policyKey: 'plugin-write-business-db' },
+        },
+      })
+
+      const deleteArtifactResp = await boot2.app.request('/api/open-artifact/artifacts/art-readonly-1', {
+        method: 'DELETE',
+        headers: {
+          cookie: adminCookie,
+          origin: 'http://localhost',
+        },
+      })
+      expect(deleteArtifactResp.status).toBe(403)
+      expect(await deleteArtifactResp.json()).toMatchObject({
+        error: {
+          code: DEPLOYMENT_POLICY_ERROR_CODE,
+          details: { policyKey: 'plugin-write-business-db' },
+        },
+      })
+
+      const enableConfigResp = await boot2.app.request('/api/open-artifact/config', {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          origin: 'http://localhost',
+        },
+        body: JSON.stringify({ enabled: true }),
+      })
+      expect(enableConfigResp.status).toBe(403)
+      expect(await enableConfigResp.json()).toMatchObject({
+        error: {
+          code: DEPLOYMENT_POLICY_ERROR_CODE,
+          details: { policyKey: 'plugin-write-business-db' },
+        },
+      })
+    } finally {
+      await boot2.close()
+    }
+  }, 30_000)
 })

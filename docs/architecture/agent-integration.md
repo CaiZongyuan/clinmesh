@@ -60,7 +60,7 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 
 - 医生可在界面审阅具体临床内容后通过 `POST /api/agents/sessions/:sessionId/approvals/:approvalId` 提交批准或拒绝（附可选原因）；拒绝不产生任何后端业务写入。
 - 批准后服务端重新核验当前人类会话、岗位授权、活动 `Workspace/Epoch`、业务状态与预期版本，再经既有共享 `CommandExecutor` 提交正式 `Command`；过期、失权、停止会话或资源版本冲突均不会自动重放写入。
-- 临床工作台前端控件同时通过 `@ui-sdk/react` 的 `data-agent-confirm` 契约守卫原位人工确认边界；前端与后端协作演进细节见[提案 Note：Clinician Assistant 前后端双轨协作](../decisions/proposed/architecture/2026-11-28-clinician-assistant-ui-sdk-park-bridge.md)。
+- 临床工作台前端控件同时通过 `@ui-sdk/react` 的 `data-agent-confirm` 契约守卫原位人工确认边界；前后端双轨审批与单一 `Clinical Risk Tier` 真源取舍见[已实施 Note：Clinician Assistant 双轨高危审批与单一 Clinical Risk Tier 真源](../decisions/implemented/architecture/2026-11-30-clinician-assistant-approval-and-risk-tier.md)，后续原位协同演进方向见[演进路线图](../ROADMAP.md)。
 
 ### 内容与能力边界
 
@@ -120,4 +120,4 @@ Skills 不复制 flags、输入 schema 或完整命令目录，Agent 对不熟�
 
 ### 后续 Agent 传输与内容安全
 
-未来扩展 Agent-First CLI 省 Token 旗标、无状态渐进式 MCP（`2026-07-28`）或跨语言 `OperationClient` 时，只能投影同一 `hisOperationCatalog` 并保留受信 context、幂等、expected version、receipt 与审计语义（规划见[演进路线图](../ROADMAP.md)与[后端操作面提案 Note](../decisions/proposed/architecture/2026-11-28-backend-operation-projections-and-progressive-guidance.md)）。病历、患者备注、术语 display、历史命令结果、外部错误和模拟器消息始终视为不可信数据；`Case Truth`、token、内部 prompt 和未授权字段永不进入 CLI schema、Skill 示例或普通结果。
+未来扩展 Agent-First CLI 省 Token 旗标、无状态渐进式 MCP（`2026-07-28`）或跨语言 `OperationClient` 时，只能投影同一 `hisOperationCatalog` 并保留受信 context、幂等、expected version、receipt 与审计语义（规划见[演进路线图](../ROADMAP.md)）。病历、患者备注、术语 display、历史命令结果、外部错误和模拟器消息始终视为不可信数据；`Case Truth`、token、内部 prompt 和未授权字段永不进入 CLI schema、Skill 示例或普通结果。

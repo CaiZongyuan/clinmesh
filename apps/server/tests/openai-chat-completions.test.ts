@@ -1,8 +1,13 @@
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { describe, expect, it, vi } from 'vitest'
+import { createDefaultDeploymentPolicy } from '@clinmesh/contracts/runtime-assembly'
 import {
+  ChatCompletionRequestControlError,
   ChatCompletionsError,
   OpenAIChatCompletionsClient,
 } from '../src/infrastructure/ai/openai-chat-completions.ts'
+import { DeploymentPolicyError, DeploymentPolicyService } from '../src/kernel/deployment-policy.ts'
 
 const secret = 'test-secret-that-must-not-escape'
 const completionInput = {
@@ -430,4 +435,97 @@ describe('OpenAI-compatible Chat Completions client', () => {
       code: 'AI_TIMEOUT',
     })
   })
+
+  it.each([307, 308] as const)(
+    'refuses HTTP %i redirects without contacting the redirect target and enforces egress policy on redirect location',
+    async (redirectStatus) => {
+      let targetRequests = 0
+      const targetServer = createServer((_req, res) => {
+        targetRequests += 1
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ choices: [{ message: { content: '{"chiefComplaint":"不应泄露"}' } }] }))
+      })
+      await new Promise<void>(resolve => targetServer.listen(0, '127.0.0.1', () => resolve()))
+      const targetPort = (targetServer.address() as AddressInfo).port
+      const targetUrl = `http://127.0.0.1:${targetPort}/v1/chat/completions`
+
+      let redirectLocation = targetUrl
+      const gatewayServer = createServer((_req, res) => {
+        res.writeHead(redirectStatus, { location: redirectLocation })
+        res.end()
+      })
+      await new Promise<void>(resolve => gatewayServer.listen(0, '127.0.0.1', () => resolve()))
+      const gatewayPort = (gatewayServer.address() as AddressInfo).port
+      const gatewayBaseUrl = `http://127.0.0.1:${gatewayPort}/v1`
+
+      try {
+        // 1. 即使目标地址同为本机回环且未配置策略回调，也必须拒绝 3xx 重定向且目标服务收到零请求。
+        const directClient = new OpenAIChatCompletionsClient({
+          apiKey: secret,
+          baseUrl: gatewayBaseUrl,
+        })
+        await expect(directClient.completeJson(completionInput)).rejects.toMatchObject({
+          code: 'AI_REQUEST_FAILED',
+          httpStatus: redirectStatus,
+        })
+        expect(targetRequests).toBe(0)
+
+        // 2. 注入出口策略回调拦截重定向至未登记外部主机（或被拒主机）时，抛出受控策略错误且目标服务收到零请求。
+        const policy = new DeploymentPolicyService({
+          worldMode: 'live',
+          initialPolicy: {
+            ...createDefaultDeploymentPolicy('live'),
+            externalLlm: false,
+          },
+          onPremLlmEndpoints: [gatewayBaseUrl],
+        })
+        const policyClient = new OpenAIChatCompletionsClient({
+          apiKey: secret,
+          baseUrl: gatewayBaseUrl,
+          assertEndpointAllowed: (url) => {
+            if (url !== undefined && url.port === String(targetPort)) {
+              throw new DeploymentPolicyError({
+                policyKey: 'external-llm',
+                worldMode: 'live',
+                message: '调用院外大模型已被部署策略关闭，仅允许访问服务端登记的院内推理端点。',
+              })
+            }
+            policy.assertLlmEndpointAllowed({
+              baseUrl: url === undefined ? gatewayBaseUrl : url.toString(),
+            })
+          },
+        })
+        const rejectedToTarget = await policyClient.completeJson(completionInput).then(
+          () => undefined,
+          (error: unknown) => error,
+        )
+        expect(rejectedToTarget).toBeInstanceOf(ChatCompletionRequestControlError)
+        expect((rejectedToTarget as ChatCompletionRequestControlError).cause).toBeInstanceOf(DeploymentPolicyError)
+        expect(targetRequests).toBe(0)
+
+        // 3. 院内网关重定向至公网 LLM 端点时，由真实 DeploymentPolicyService.assertLlmEndpointAllowed 拦截。
+        redirectLocation = 'https://api.openai.com/v1/chat/completions'
+        const realPolicyClient = new OpenAIChatCompletionsClient({
+          apiKey: secret,
+          baseUrl: gatewayBaseUrl,
+          assertEndpointAllowed: (url) => {
+            policy.assertLlmEndpointAllowed({
+              baseUrl: url === undefined ? gatewayBaseUrl : url.toString(),
+            })
+          },
+        })
+        const rejectedExternal = await realPolicyClient.completeJson(completionInput).then(
+          () => undefined,
+          (error: unknown) => error,
+        )
+        expect(rejectedExternal).toBeInstanceOf(ChatCompletionRequestControlError)
+        expect((rejectedExternal as ChatCompletionRequestControlError).cause).toBeInstanceOf(DeploymentPolicyError)
+        expect(((rejectedExternal as ChatCompletionRequestControlError).cause as DeploymentPolicyError).policyKey).toBe('external-llm')
+        expect(targetRequests).toBe(0)
+      } finally {
+        await new Promise<void>(resolve => gatewayServer.close(() => resolve()))
+        await new Promise<void>(resolve => targetServer.close(() => resolve()))
+      }
+    },
+  )
 })

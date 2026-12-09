@@ -71,6 +71,56 @@ function isExternalOrSiteAbsolute(url: string): boolean {
     || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url)
 }
 
+/**
+ * 通用公开 Markdown 投影中严禁对外生成链接的非公开目标前缀（尤其阻断 `proposed/` 与 `rejected/` 提案外泄）。
+ * Zone 1 已入库且有意由公开文档指向 GitHub 源码／清单的路径（如 `packages/`、`apps/`、`data/`）不受此限。
+ */
+const FORBIDDEN_PUBLIC_LINK_PREFIXES: readonly string[] = [
+  'docs/decisions/proposed/',
+  'docs/decisions/rejected/',
+  'docs/postmortem/',
+  'docs/benchmarks/',
+  'imaging-assets/',
+  'pathology-assets/',
+  'references/',
+  '.data/',
+  '.env',
+  '.agents/',
+  '.claude/',
+  '.prototypes/',
+]
+
+const FORBIDDEN_PUBLIC_URL_PATH_PATTERN = /(?:^|\/)(?:docs\/decisions|architecture\/decisions|decisions)\/(?:proposed|rejected)(?:\/|$)/i
+
+function decodeUrlSafely(raw: string): string {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
+
+function isForbiddenPublicLinkTarget(repoRelativePath: string): boolean {
+  const normalized = repoRelativePath.replaceAll('\\', '/').replace(/^\.\//, '')
+  return FORBIDDEN_PUBLIC_LINK_PREFIXES.some((prefix) => {
+    const cleanPrefix = prefix.replace(/\/$/, '')
+    if (cleanPrefix === '.env') {
+      return normalized === '.env'
+        || normalized.startsWith('.env.')
+        || normalized.startsWith('.env/')
+        || normalized.includes('/.env')
+    }
+    return normalized === cleanPrefix || normalized.startsWith(prefix)
+  })
+}
+
+function isForbiddenExternalOrSiteAbsoluteUrl(rawUrl: string): boolean {
+  const { path } = splitTarget(rawUrl)
+  if (path === '') return false
+  const decoded = decodeUrlSafely(path).replaceAll('\\', '/')
+  return FORBIDDEN_PUBLIC_URL_PATH_PATTERN.test(decoded)
+}
+
 function skipWhitespace(source: string, start: number): number {
   let index = start
   while (/\s/.test(source[index] ?? '')) index += 1
@@ -249,16 +299,42 @@ export interface RewriteOptions {
 
 export function rewriteMarkdownLinks(source: string, options: RewriteOptions): string {
   const sourceAbs = resolve(options.rootDir, options.sourcePath)
+  const repoRealRoot = realpathSync(options.rootDir)
   const lookup = buildSourceLookup(options.pages)
   const tree = fromMarkdown(source, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] })
   const replacements: { start: number; end: number; value: string }[] = []
 
   const rewriteNode = (node: Extract<Nodes, { type: 'link' | 'image' | 'definition' }>): void => {
-    if (isExternalOrSiteAbsolute(node.url)) return
+    if (isExternalOrSiteAbsolute(node.url)) {
+      if (isForbiddenExternalOrSiteAbsoluteUrl(node.url)) {
+        throw new Error(
+          `project-doc-site: ${options.sourcePath} links to forbidden non-public target ${JSON.stringify(node.url)}`,
+        )
+      }
+      return
+    }
     const { path, suffix } = splitTarget(node.url)
     if (path === '') return
+    const decodedPath = decodeUrlSafely(path).replace(/:\d+$/, '')
+    const candidateRel = repoRelative(resolve(dirname(sourceAbs), decodedPath), options.rootDir)
+    if (isForbiddenPublicLinkTarget(candidateRel)) {
+      throw new Error(
+        `project-doc-site: ${options.sourcePath} links to forbidden non-public target ${JSON.stringify(candidateRel)} (via ${JSON.stringify(node.url)})`,
+      )
+    }
     const { absPath, line } = resolveRepositoryTarget(sourceAbs, path, options.rootDir)
     const targetRel = repoRelative(absPath, options.rootDir)
+    if (isForbiddenPublicLinkTarget(targetRel)) {
+      throw new Error(
+        `project-doc-site: ${options.sourcePath} links to forbidden non-public target ${JSON.stringify(targetRel)} (via ${JSON.stringify(node.url)})`,
+      )
+    }
+    const resolvedRealRel = repoRelative(realpathSync(absPath), repoRealRoot)
+    if (isForbiddenPublicLinkTarget(resolvedRealRel)) {
+      throw new Error(
+        `project-doc-site: ${options.sourcePath} links to forbidden non-public target ${JSON.stringify(resolvedRealRel)} (via ${JSON.stringify(node.url)})`,
+      )
+    }
     const published = lookup.get(targetRel)
 
     const nextUrl = published !== undefined

@@ -115,6 +115,7 @@ export {
 } from './application/clinical-finding-link-service.ts'
 export {
   ExternalReportIngestionService,
+  FHIR_ATTACHMENT_SHA256_EXTENSION_URL,
   type ExternalReportIngestionServiceOptions,
 } from './application/external-report-ingestion-service.ts'
 export {

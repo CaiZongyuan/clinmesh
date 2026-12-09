@@ -61,6 +61,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   fhir_sp_string: { owner: 'kernel' },
   inbound_dead_letter: { owner: 'kernel' },
   inbound_feed_cursor: { owner: 'kernel' },
+  inbound_processed_message: { owner: 'kernel' },
   inbound_status_watermark: { owner: 'kernel' },
   outbox_event: { owner: 'kernel' },
   runtime_metadata: { owner: 'kernel' },

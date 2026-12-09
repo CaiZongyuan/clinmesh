@@ -642,3 +642,104 @@ export function buildLaunchWorkbenchRedirectUrl(input: {
 
   return `${basePath}?${params.toString()}`
 }
+
+export class LaunchContextConflictError extends Error {
+  readonly code = 'WORKFLOW_CONFLICT' as const
+  readonly status = 409 as const
+
+  constructor(message: string) {
+    super(message)
+    this.name = 'LaunchContextConflictError'
+  }
+}
+
+export interface LaunchPatientIdentityView {
+  readonly id: string
+  readonly identifierValues?: readonly string[] | undefined
+}
+
+export interface AssertLaunchPatientEncounterConsistentInput {
+  readonly explicitPatientId?: string | undefined
+  readonly explicitPatient?: LaunchPatientIdentityView | undefined
+  readonly snapshotExternalPatientId?: string | undefined
+  readonly snapshotPatient?: LaunchPatientIdentityView | undefined
+  readonly localEncounterPatientId?: string | undefined
+  readonly localEncounterPatient?: LaunchPatientIdentityView | undefined
+}
+
+function patientViewMatchesRawId(
+  patient: LaunchPatientIdentityView,
+  rawId: string,
+): boolean {
+  if (patient.id === rawId) return true
+  return patient.identifierValues?.includes(rawId) ?? false
+}
+
+/**
+ * 校验诊间拉起上下文中显式患者、本地 FHIR 就诊及外部就诊流快照的患者归属一致性。
+ * 适用于全部可拉起岗位（含门诊、住院、护理、药房等），任一证据冲突均在签发会话前以 409 WORKFLOW_CONFLICT 拒绝，
+ * 且错误信息严禁回显目标就诊的真实患者标识。
+ */
+export function assertLaunchPatientEncounterConsistent(
+  input: AssertLaunchPatientEncounterConsistentInput,
+): void {
+  const explicitPatientId = input.explicitPatientId?.trim()
+  const hasExplicitPatient = explicitPatientId !== undefined && explicitPatientId.length > 0
+  const snapshotExternalPatientId = input.snapshotExternalPatientId?.trim()
+  const hasSnapshotPatient = snapshotExternalPatientId !== undefined && snapshotExternalPatientId.length > 0
+  const localEncounterPatientId = input.localEncounterPatientId?.trim()
+  const hasLocalEncounterPatient = localEncounterPatientId !== undefined && localEncounterPatientId.length > 0
+
+  if (hasExplicitPatient && hasSnapshotPatient) {
+    if (input.explicitPatient !== undefined && input.snapshotPatient !== undefined) {
+      if (input.explicitPatient.id !== input.snapshotPatient.id) {
+        throw new LaunchContextConflictError('Launch patient and encounter refer to different patients')
+      }
+    } else if (input.explicitPatient === undefined && input.snapshotPatient !== undefined) {
+      if (
+        explicitPatientId !== snapshotExternalPatientId
+        && !patientViewMatchesRawId(input.snapshotPatient, explicitPatientId)
+      ) {
+        throw new LaunchContextConflictError('Launch patient does not match the launch encounter patient')
+      }
+    } else if (input.explicitPatient !== undefined && input.snapshotPatient === undefined) {
+      if (!patientViewMatchesRawId(input.explicitPatient, snapshotExternalPatientId)) {
+        throw new LaunchContextConflictError('Launch encounter patient does not match the requested patient')
+      }
+    } else if (explicitPatientId !== snapshotExternalPatientId) {
+      throw new LaunchContextConflictError('Launch patient does not match the launch encounter patient')
+    }
+  }
+
+  if (hasLocalEncounterPatient) {
+    if (hasExplicitPatient) {
+      const explicitMatchesLocal = input.explicitPatient !== undefined
+        ? input.explicitPatient.id === localEncounterPatientId
+        : (
+            explicitPatientId === localEncounterPatientId
+            || (
+              input.localEncounterPatient !== undefined
+              && patientViewMatchesRawId(input.localEncounterPatient, explicitPatientId)
+            )
+          )
+      if (!explicitMatchesLocal) {
+        throw new LaunchContextConflictError('Launch encounter does not belong to the requested patient')
+      }
+    }
+
+    if (hasSnapshotPatient) {
+      const snapshotMatchesLocal = input.snapshotPatient !== undefined
+        ? input.snapshotPatient.id === localEncounterPatientId
+        : (
+            snapshotExternalPatientId === localEncounterPatientId
+            || (
+              input.localEncounterPatient !== undefined
+              && patientViewMatchesRawId(input.localEncounterPatient, snapshotExternalPatientId)
+            )
+          )
+      if (!snapshotMatchesLocal) {
+        throw new LaunchContextConflictError('Launch encounter does not belong to the encounter feed patient')
+      }
+    }
+  }
+}

@@ -33,6 +33,10 @@ import type {
   KnowledgeVersionComparison,
 } from '@clinmesh/contracts/knowledge-claims'
 import { medicationSafetyRuleSchema } from '@clinmesh/contracts/medication-safety'
+import type {
+  MedicationListItem,
+  MedicationListPort,
+} from '@clinmesh/contracts/narrow-ports'
 import {
   type AsOfEvaluationContext,
   isAfterCutoff,
@@ -55,7 +59,10 @@ import {
   type PromptMedicationDescriptor,
 } from '@clinmesh/core/clinical-prompt-cards'
 import type { QualityMedication, RenalFunctionFact } from '@clinmesh/core/clinical-quality'
-import { PUBLIC_CONCEPT_VOCABULARY } from '@clinmesh/core/concept-vocabulary'
+import {
+  PUBLIC_CONCEPT_VOCABULARY,
+  resolvePharmacologyClassesFromVocabulary,
+} from '@clinmesh/core/concept-vocabulary'
 import { evaluatePackTrigger } from '@clinmesh/core/disease-pack'
 import type { OrderIndicationOrderKind } from '@clinmesh/core/indication-rules'
 import {
@@ -83,6 +90,7 @@ import {
   loadHospitalBaselineConfig,
   publishedLaboratoryOutpatientPrice,
   serviceOutpatientPrice,
+  standardMedicationCatalog,
   standardMedicationSafety,
 } from '../../hospital-catalog/index.ts'
 import {
@@ -109,8 +117,80 @@ export interface ClinicalPromptCardServiceOptions {
   factLedger: ClinicalEvidenceFactLedgerPort
   fhir: FhirRepository
   guidelines?: GuidelineCorpus
+  medicationListPort?: MedicationListPort | undefined
   outpatientContext: ClinicalEvidenceOutpatientContext
   readPort: ClinicalPromptCardReadPort
+}
+
+export type OutpatientActiveMedicationResolution =
+  | {
+      readonly medications: readonly QualityMedication[]
+      readonly provider: 'internal' | 'external-adapter'
+      readonly status: 'connected-with-meds'
+    }
+  | {
+      readonly medications: readonly []
+      readonly provider: 'internal' | 'external-adapter'
+      readonly status: 'connected-empty'
+    }
+  | {
+      readonly medications: readonly []
+      readonly provider: 'unconnected'
+      readonly reason: string
+      readonly status: 'unconnected'
+    }
+  | {
+      readonly errorCode: string
+      readonly medications: readonly []
+      readonly provider: 'internal' | 'external-adapter' | 'unconnected'
+      readonly reason: string
+      readonly status: 'unknown'
+    }
+
+function medicationListUnavailableCardId(timing: ClinicalPromptTiming): string {
+  return `${timing}:medication-list-unavailable`
+}
+
+function buildMedicationListUnavailableCard(
+  timing: ClinicalPromptTiming,
+  resolution: Extract<OutpatientActiveMedicationResolution, { readonly status: 'unconnected' | 'unknown' }>,
+): ClinicalPromptCard {
+  const isUnconnected = resolution.status === 'unconnected'
+  const summary = isUnconnected
+    ? '在用药物清单未接入（不可假定无在用药物）'
+    : '在用药物清单状态未知（不可假定无在用药物）'
+  const statusDetail = isUnconnected
+    ? `medication-list 窄端口当前处于未连接状态（status=unconnected，provider=${resolution.provider}）：${resolution.reason}。`
+    : `medication-list 窄端口查询返回未知/降级状态（status=unknown，provider=${resolution.provider}，errorCode=${resolution.errorCode}）：${resolution.reason}。`
+  return clinicalPromptCardSchema.parse({
+    basedOnFactVersions: [],
+    blockingTier: 'none',
+    cardId: medicationListUnavailableCardId(timing),
+    category: 'missing-fact',
+    deliveryMode: 'display',
+    detail: `${statusDetail}当前不能假定患者无在用药物；开具抗凝、抗血小板、降压或高危联合用药前请医生人工核对院内外在用药物清单。`,
+    factSummaryZh: isUnconnected
+      ? '在用药物端口状态：未连接（unconnected）'
+      : `在用药物端口状态：未知/降级（unknown · ${resolution.errorCode}）`,
+    indicator: 'warning',
+    knowledgeSnapshotVersion: null,
+    knowledgeStatus: 'published',
+    overrideReasons: [],
+    packId: null,
+    packVersion: null,
+    riskTags: [],
+    ruleId: `medication-list:${resolution.status}`,
+    sideBySideGroupKey: null,
+    source: {
+      conclusionKind: `medication-list-${resolution.status}`,
+      label: '在用药物清单窄端口（medication-list）',
+    },
+    suggestions: [],
+    summary,
+    timing,
+    trialBadgeZh: null,
+    trialDisclaimerZh: null,
+  })
 }
 
 function toCdsInpatientPort(inpatient: ClinicalPromptCardInpatientHost): CdsInpatientDataPort {
@@ -248,6 +328,7 @@ export class ClinicalPromptCardService {
   readonly #outpatient: ClinicalEvidenceOutpatientContext
   readonly #readPort: ClinicalPromptCardReadPort
   #inpatient: ClinicalPromptCardInpatientHost | undefined
+  #medicationListPort: MedicationListPort | undefined
 
   constructor(options: ClinicalPromptCardServiceOptions) {
     this.#clinicalQuality = options.clinicalQuality
@@ -258,6 +339,7 @@ export class ClinicalPromptCardService {
     this.#factLedger = options.factLedger
     this.#fhir = options.fhir
     this.#guidelines = options.guidelines
+    this.#medicationListPort = options.medicationListPort
     this.#outpatient = options.outpatientContext
     this.#readPort = options.readPort
 
@@ -278,18 +360,59 @@ export class ClinicalPromptCardService {
     this.#inpatient = inpatient
   }
 
+  setMedicationListPort(port: MedicationListPort | undefined): void {
+    this.#medicationListPort = port
+  }
+
   get inpatientHost(): ClinicalPromptCardInpatientHost | undefined {
     return this.#inpatient
   }
 
-  readOutpatientPrompts(context: ActorContext, caseId: string, rawQuery: unknown): ClinicalPromptBundle {
+  async readOutpatientPrompts(context: ActorContext, caseId: string, rawQuery: unknown): Promise<ClinicalPromptBundle> {
     try {
       this.#outpatient.assertRole(context, ['outpatient-doctor'])
       const query = parsePromptReadQuery(rawQuery)
       const subject = this.#resolveOutpatientSubject(context, caseId)
       this.#outpatient.assertCaseResponsibility(context, caseId)
-      const bundle = this.#evaluatePromptsForSubject(context, subject, query, this.#outpatient.virtualTime(context), true)
-      this.#commands.auditRead(context, 'doctor.case.clinical-prompts.read', { caseId, ...query }, 'success')
+      const virtualNow = this.#outpatient.virtualTime(context)
+      const baselineAsOf = query.asOf ?? virtualNow
+      const isHistorical = query.asOf !== undefined
+      const medicationCatalog = this.#buildMedicationCatalog(context)
+      const baselineMedicationResolution = await this.#resolveOutpatientActiveMedications(
+        context,
+        subject.patientId,
+        { asOf: baselineAsOf, isHistorical },
+        medicationCatalog,
+      )
+      const latestMedicationResolution = query.reevaluateWithLatestKnowledge === true
+        ? await this.#resolveOutpatientActiveMedications(
+            context,
+            subject.patientId,
+            { asOf: virtualNow, isHistorical: false },
+            medicationCatalog,
+          )
+        : undefined
+      const bundle = this.#evaluatePromptsForSubject(
+        context,
+        subject,
+        query,
+        virtualNow,
+        true,
+        undefined,
+        undefined,
+        false,
+        {
+          baseline: baselineMedicationResolution,
+          latest: latestMedicationResolution,
+          medicationCatalog,
+        },
+      )
+      this.#commands.auditRead(
+        context,
+        'doctor.case.clinical-prompts.read',
+        { caseId, ...query, medicationListStatus: baselineMedicationResolution.status },
+        'success',
+      )
       return bundle
     } catch (error) {
       try {
@@ -1058,8 +1181,204 @@ export class ClinicalPromptCardService {
           pharmacologyClasses: this.#clinicalQuality.medicationClasses(context, order.catalogItemId),
         }))
     }
-    // 门急诊 `prescription_draft_state` 为待定/可整体替换的草稿而非已签发在用医嘱；与 `ClinicalQualityService.outpatientPrescription` 一致，不将其视为互斥在用药物。
+    // 门急诊在用药物经 `medication-list` 窄端口在异步入口 `#resolveOutpatientActiveMedications` 解析，
+    // 同步路径仅用于住院医嘱或后台刷新兜底，严禁把未签发草稿当作在用药物。
     return []
+  }
+
+  async #resolveOutpatientActiveMedications(
+    context: ActorContext,
+    patientId: string,
+    asOfCtx: AsOfEvaluationContext,
+    medicationCatalog: ReadonlyMap<string, PromptMedicationDescriptor>,
+  ): Promise<OutpatientActiveMedicationResolution> {
+    if (this.#medicationListPort === undefined) {
+      return {
+        medications: [],
+        provider: 'unconnected',
+        reason: '未注入 medication-list 在用药物查询端口，无法确认患者当前在用药物',
+        status: 'unconnected',
+      }
+    }
+
+    let result
+    try {
+      result = await this.#medicationListPort.queryActiveMedications({
+        epoch: context.epoch,
+        includePatientSupplied: true,
+        includeStopped: false,
+        patientId,
+        workspaceId: context.workspaceId,
+        ...(asOfCtx.isHistorical ? { asOf: asOfCtx.asOf } : {}),
+      })
+    } catch (error) {
+      return {
+        errorCode: 'adapter-exception',
+        medications: [],
+        provider: this.#medicationListPort.provider,
+        reason: error instanceof Error ? error.message : '在用药物查询端口抛出未知异常',
+        status: 'unknown',
+      }
+    }
+
+    if (result.status === 'unconnected') {
+      return {
+        medications: [],
+        provider: 'unconnected',
+        reason: result.reason,
+        status: 'unconnected',
+      }
+    }
+
+    if (result.status === 'unknown') {
+      return {
+        errorCode: result.errorCode ?? 'unknown',
+        medications: [],
+        provider: result.provider,
+        reason: result.reason,
+        status: 'unknown',
+      }
+    }
+
+    const activeItems = result.data.medications.filter(item => item.status === 'active')
+    if (activeItems.length === 0) {
+      return {
+        medications: [],
+        provider: result.provider,
+        status: 'connected-empty',
+      }
+    }
+
+    const vocabularies: ConceptVocabulary[] = [
+      PUBLIC_CONCEPT_VOCABULARY,
+      ...this.#diseasePacks.registry.listEffective().map(effective => (
+        this.#diseasePacks.resolvePackVocabularyForContext?.(context, effective)
+        ?? this.#diseasePacks.registry.resolvePackVocabulary(effective)
+      )),
+    ]
+    const medications = activeItems.map(item => (
+      this.#mapMedicationListItemToQualityMedication(context, item, medicationCatalog, vocabularies, asOfCtx.asOf)
+    ))
+    return {
+      medications,
+      provider: result.provider,
+      status: 'connected-with-meds',
+    }
+  }
+
+  #mapMedicationListItemToQualityMedication(
+    context: ActorContext,
+    item: MedicationListItem,
+    medicationCatalog: ReadonlyMap<string, PromptMedicationDescriptor>,
+    vocabularies: readonly ConceptVocabulary[],
+    asOf: string,
+  ): QualityMedication {
+    const rawCode = item.medicationCode.trim()
+    const stripped = rawCode.replace(/^(?:medication-pci-|medication-|med-|pci-)/i, '')
+    const lowerRaw = rawCode.toLowerCase()
+    const lowerStripped = stripped.toLowerCase()
+    const candidateKeys = [...new Set([
+      rawCode,
+      lowerRaw,
+      stripped,
+      lowerStripped,
+      `medication-${lowerStripped}`,
+      `medication-pci-${lowerStripped}`,
+      `med-${lowerStripped}`,
+      `pci-${lowerStripped}`,
+    ].filter(key => key.length > 0))]
+
+    let descriptor: PromptMedicationDescriptor | undefined
+    for (const key of candidateKeys) {
+      descriptor = medicationCatalog.get(key)
+      if (descriptor !== undefined) break
+    }
+    if (descriptor === undefined) {
+      // 外部药房使用院方本地编码时，仅在药品名称唯一匹配本院目录项时回退映射，歧义时 fail-closed。
+      const normalizedDisplay = item.medicationDisplay.trim().toLowerCase()
+      if (normalizedDisplay.length >= 2) {
+        const seenIds = new Set<string>()
+        const displayMatches: PromptMedicationDescriptor[] = []
+        for (const entry of medicationCatalog.values()) {
+          if (seenIds.has(entry.catalogItemId)) continue
+          seenIds.add(entry.catalogItemId)
+          const entryDisplay = entry.display.trim().toLowerCase()
+          if (
+            entryDisplay.length >= 2
+            && (
+              entryDisplay === normalizedDisplay
+              || normalizedDisplay.includes(entryDisplay)
+              || entryDisplay.includes(normalizedDisplay)
+            )
+          ) {
+            displayMatches.push(entry)
+          }
+        }
+        const distinctClassSignatures = new Set(
+          displayMatches.map(entry => [...entry.pharmacologyClasses].toSorted().join(',')),
+        )
+        if (displayMatches.length > 0 && distinctClassSignatures.size === 1) {
+          descriptor = displayMatches[0]
+        }
+      }
+    }
+
+    const classes = new Set<string>()
+    if (descriptor !== undefined) {
+      for (const cls of descriptor.pharmacologyClasses) classes.add(cls)
+      for (const cls of this.#clinicalQuality.medicationClasses(context, descriptor.catalogItemId)) classes.add(cls)
+    }
+    for (const key of candidateKeys) {
+      const safety = standardMedicationSafety(key)
+      if (safety !== undefined) {
+        for (const cls of safety.pharmacologyClasses) classes.add(cls)
+      }
+      for (const cls of this.#clinicalQuality.medicationClasses(context, key)) classes.add(cls)
+    }
+    for (const vocab of vocabularies) {
+      for (const cls of resolvePharmacologyClassesFromVocabulary(candidateKeys, vocab, asOf)) {
+        classes.add(cls)
+      }
+    }
+    if (classes.size === 0) {
+      const normalizedDisplay = item.medicationDisplay.trim().toLowerCase()
+      const standardEntries = standardMedicationCatalog()
+      const exactStandard = standardEntries.find(entry => {
+        const entryCodes = [entry.id, entry.code, entry.product?.code].filter(
+          (value): value is string => typeof value === 'string' && value.trim().length > 0,
+        )
+        return entryCodes.some(code => candidateKeys.includes(code) || candidateKeys.includes(code.toLowerCase()))
+      })
+      if (exactStandard !== undefined) {
+        for (const cls of standardMedicationSafety(exactStandard.id)?.pharmacologyClasses ?? []) {
+          classes.add(cls)
+        }
+      } else if (normalizedDisplay.length >= 2) {
+        const matchedClassLists: string[][] = []
+        for (const entry of standardEntries) {
+          const names = [entry.name, entry.product?.genericName]
+            .filter((value): value is string => typeof value === 'string' && value.trim().length >= 2)
+            .map(value => value.trim().toLowerCase())
+          if (names.some(name => name === normalizedDisplay || normalizedDisplay.includes(name) || name.includes(normalizedDisplay))) {
+            const entryClasses = [...(standardMedicationSafety(entry.id)?.pharmacologyClasses ?? [])]
+            if (entryClasses.length > 0) matchedClassLists.push(entryClasses)
+          }
+        }
+        const distinctSignatures = new Set(matchedClassLists.map(list => [...list].toSorted().join(',')))
+        if (distinctSignatures.size === 1) {
+          for (const cls of matchedClassLists[0]!) classes.add(cls)
+        }
+      }
+    }
+
+    return {
+      catalogItemId: descriptor?.catalogItemId ?? rawCode,
+      display: item.medicationDisplay,
+      ...(descriptor?.doseLimits === undefined ? {} : { doseLimits: descriptor.doseLimits }),
+      ...(item.doseText === undefined ? {} : { doseText: item.doseText }),
+      ...(item.frequencyText === undefined ? {} : { frequencyCode: item.frequencyText }),
+      pharmacologyClasses: [...classes],
+    }
   }
 
   #allergyCodesAt(
@@ -1429,6 +1748,8 @@ export class ClinicalPromptCardService {
     context: ActorContext
     historicalAsOf?: boolean | undefined
     inpatient?: ClinicalPromptCardInpatientHost | undefined
+    medicationCatalog?: ReadonlyMap<string, PromptMedicationDescriptor> | undefined
+    outpatientMedicationResolution?: OutpatientActiveMedicationResolution | undefined
     query: ClinicalPromptReadQuery
     recordAudit: boolean
     subject: PromptSubject
@@ -1450,19 +1771,21 @@ export class ClinicalPromptCardService {
     })
     const encounterMap = this.#diseasePacks.resolvePatientEncounterMap(input.context, input.subject.patientId)
     const { evaluatedPacks } = this.#evaluatePacksForSubject(input.context, input.subject, ledger, input.asOf, verificationCache)
-    const medicationCatalog = this.#buildMedicationCatalog(input.context)
+    const medicationCatalog = input.medicationCatalog ?? this.#buildMedicationCatalog(input.context)
     const { classesByTemplateId: templateClassesByTemplateId, itemsByTemplateId: templateMedicationItemsByTemplateId } =
       this.#resolveTemplateMedicationMaps(medicationCatalog)
     const asOfCtx: AsOfEvaluationContext = {
       asOf: input.asOf,
       isHistorical: Boolean(input.historicalAsOf),
     }
-    const activeMedications = this.#activeMedications(
-      input.context,
-      input.subject,
-      input.inpatient,
-      asOfCtx,
-    )
+    const activeMedications: QualityMedication[] = input.subject.kind === 'outpatient'
+      ? [...(input.outpatientMedicationResolution?.medications ?? [])]
+      : this.#activeMedications(
+          input.context,
+          input.subject,
+          input.inpatient,
+          asOfCtx,
+        )
     const activeMedicationClasses = [...new Set(activeMedications.flatMap(m => [...m.pharmacologyClasses]))]
     const candidateMedicationClasses = input.query.candidateMedicationClasses
       ?.split(',')
@@ -1515,6 +1838,17 @@ export class ClinicalPromptCardService {
       resolveCatalogItemForCodes,
       timing: input.timing,
     })
+    if (
+      input.subject.kind === 'outpatient'
+      && !input.systemBackgroundRefresh
+      && input.outpatientMedicationResolution !== undefined
+      && (
+        input.outpatientMedicationResolution.status === 'unconnected'
+        || input.outpatientMedicationResolution.status === 'unknown'
+      )
+    ) {
+      cardsToFilter.push(buildMedicationListUnavailableCard(input.timing, input.outpatientMedicationResolution))
+    }
 
     const allergyCodes = this.#allergyCodesAt(
       input.context,
@@ -1582,6 +1916,11 @@ export class ClinicalPromptCardService {
     inpatient?: ClinicalPromptCardInpatientHost,
     preserveStaleCardIds?: ReadonlySet<string>,
     systemBackgroundRefresh?: boolean,
+    outpatientMedicationContext?: {
+      readonly baseline?: OutpatientActiveMedicationResolution | undefined
+      readonly latest?: OutpatientActiveMedicationResolution | undefined
+      readonly medicationCatalog?: ReadonlyMap<string, PromptMedicationDescriptor> | undefined
+    },
   ): ClinicalPromptBundle {
     const timing: ClinicalPromptTiming = query.timing ?? 'encounter-open'
     const baselineAsOf = query.asOf ?? virtualNow
@@ -1593,6 +1932,8 @@ export class ClinicalPromptCardService {
       context,
       historicalAsOf: isHistoricalReadOnly,
       inpatient,
+      medicationCatalog: outpatientMedicationContext?.medicationCatalog,
+      outpatientMedicationResolution: outpatientMedicationContext?.baseline,
       query,
       recordAudit: persistSnapshot && !isHistoricalReadOnly,
       subject,
@@ -1613,6 +1954,8 @@ export class ClinicalPromptCardService {
         asOf: virtualNow,
         context,
         inpatient,
+        medicationCatalog: outpatientMedicationContext?.medicationCatalog,
+        outpatientMedicationResolution: outpatientMedicationContext?.latest,
         query,
         recordAudit: persistSnapshot && !isHistoricalReadOnly,
         subject,
@@ -1658,12 +2001,16 @@ export class ClinicalPromptCardService {
         )
       }
 
+      const unavailableCardId = medicationListUnavailableCardId(timing)
+      const baselineKnowledgeCards = baseline.cards.filter(card => card.cardId !== unavailableCardId)
+      const latestKnowledgeCards = latest.cards.filter(card => card.cardId !== unavailableCardId)
+      const latestUnavailableCards = latest.cards.filter(card => card.cardId === unavailableCardId)
       const diffResult = computePromptCardKnowledgeDiff(
-        baseline.cards,
-        latest.cards,
+        baselineKnowledgeCards,
+        latestKnowledgeCards,
         comparisonsByPack,
       )
-      workingCards = diffResult.cards
+      workingCards = [...diffResult.cards, ...latestUnavailableCards]
       reevaluateDiffs = diffResult.diffs
       historicalReplay = {
         asOf: baselineAsOf,
@@ -1719,6 +2066,7 @@ export class ClinicalPromptCardService {
 
     if (persistSnapshot && query.asOf === undefined) {
       const skipIds = new Set<string>(preserveStaleCardIds ?? [])
+      skipIds.add(medicationListUnavailableCardId(timing))
       for (const c of workingCards) {
         if (c.stale) skipIds.add(c.cardId)
       }

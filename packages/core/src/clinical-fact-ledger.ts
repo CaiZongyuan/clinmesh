@@ -465,6 +465,7 @@ export interface FhirObservationComponentLike {
 export interface FhirObservationLike {
   resourceType?: 'Observation'
   id: string
+  identifier?: readonly { system?: string; value?: string }[]
   status: string
   category?: readonly FhirCodeableConceptLike[]
   code?: FhirCodeableConceptLike
@@ -1266,6 +1267,26 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
     return null
   }
 
+  const hasMatchingObservationIdentifier = (
+    left: FhirObservationLike,
+    right: FhirObservationLike,
+  ): boolean => {
+    const leftIds = left.identifier
+    const rightIds = right.identifier
+    if (!leftIds || leftIds.length === 0 || !rightIds || rightIds.length === 0) return false
+    for (const l of leftIds) {
+      const lSystem = l.system?.trim()
+      const lValue = l.value?.trim()
+      if (!lSystem || !lValue) continue
+      for (const r of rightIds) {
+        if (r.system?.trim() === lSystem && r.value?.trim() === lValue) {
+          return true
+        }
+      }
+    }
+    return false
+  }
+
   const resolveSupersedesObsFactId = (
     obs: FhirObservationLike,
     canonicalCode: string,
@@ -1299,6 +1320,20 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
       visited.add(prevKey)
       const prevReport = reportByVersionKey.get(prevKey)
       if (prevReport) {
+        // 1. 优先按稳定的来源结果标识（identifier system+value）匹配，允许更正修订修改结果编码仍直连旧事实。
+        for (const ref of prevReport.result ?? []) {
+          const prevResultObsId = ref.reference?.replace(/^Observation\//, '')
+          if (!prevResultObsId || prevResultObsId === obs.id) continue
+          const prevObs = obsById.get(prevResultObsId)
+          if (!prevObs || !mapFhirReportOrObsStatus(prevObs.status)) continue
+          if (hasMatchingObservationIdentifier(obs, prevObs)) {
+            const prevObsVer = prevObs.meta?.versionId ?? '1'
+            const prevSourceSystemId = readObservationMapValue(input.sourceSystemIdByObservationId, prevObs.id, prevObsVer)
+              ?? resolveReportSourceSystemId(prevReport)
+            return buildFactId(prevSourceSystemId, 'Observation', prevObs.id, prevObsVer, componentCode)
+          }
+        }
+        // 2. 否则按规范项目编码匹配同一检验/检查项。
         for (const ref of prevReport.result ?? []) {
           const prevResultObsId = ref.reference?.replace(/^Observation\//, '')
           if (!prevResultObsId || prevResultObsId === obs.id) continue
@@ -1312,6 +1347,14 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
             return buildFactId(prevSourceSystemId, 'Observation', prevObs.id, prevObsVer, componentCode)
           }
         }
+        // 撤回或整体替换修订（amended/corrected）已经终止更早祖先未承接的旧观察，不再跨替换边界追溯。
+        if (
+          prevReport.status === 'entered-in-error'
+          || prevReport.status === 'amended'
+          || prevReport.status === 'corrected'
+        ) {
+          break
+        }
       }
       prevKey = prevReportKeyByReportKey.get(prevKey)
     }
@@ -1319,14 +1362,10 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
   }
 
   const obsCandidatesByReportKey = new Map<string, TranscribedClinicalFactCandidate[]>()
-  const alreadySupersededObsFactIds = new Set<string>()
   const registerObsCandidateForReport = (
     linkedReport: FhirDiagnosticReportLike | undefined,
     candidate: TranscribedClinicalFactCandidate,
   ) => {
-    if (candidate.supersedesFactId !== null) {
-      alreadySupersededObsFactIds.add(candidate.supersedesFactId)
-    }
     if (linkedReport === undefined) return
     const key = diagnosticReportVersionKey(linkedReport.id, linkedReport.meta?.versionId)
     const list = obsCandidatesByReportKey.get(key)
@@ -1456,6 +1495,7 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
   }
 
   const emittedReportFactIdByReportKey = new Map<string, string>()
+  const retiredOrSupersededObsFactIds = new Set<string>()
 
   const findNearestAncestorReportFactId = (startKey: string): string | null => {
     const visited = new Set<string>([startKey])
@@ -1489,20 +1529,37 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
       report.meta?.lastUpdated,
     ) ?? new Date(0).toISOString()
 
-    // When a DiagnosticReport is retracted (entered-in-error), immediately supersede every
-    // still-active Observation fact from ancestor versions of the report chain.
-    if (recordStatus === 'entered-in-error') {
-      const retractReportFactId = buildFactId(reportSourceSystemId, 'DiagnosticReport', report.id, recordVersion)
+    // 按拓扑顺序登记当前报告版本已显式取代的旧观察，避免未来版本干扰中间历史时点的退休判定。
+    for (const obsCandidate of obsCandidatesByReportKey.get(reportKey) ?? []) {
+      if (obsCandidate.supersedesFactId !== null) {
+        retiredOrSupersededObsFactIds.add(obsCandidate.supersedesFactId)
+      }
+    }
+
+    // 区分整体撤回（entered-in-error）、替换修订（amended / corrected）与增量追加（appended）：
+    // - appended 保留同链祖先未更新的在用观察；
+    // - entered-in-error 与 amended/corrected 须使同链祖先中未被当前版本承接或显式取代的旧观察立即退出当前资格，
+    //   同时保留更早 asOf 的历史审计轨迹。
+    const isRetraction = recordStatus === 'entered-in-error'
+    const isReplacementRevision = report.status === 'amended' || report.status === 'corrected'
+    if (isRetraction || isReplacementRevision) {
+      const revisionReportFactId = buildFactId(reportSourceSystemId, 'DiagnosticReport', report.id, recordVersion)
+      const currentResultObsIds = new Set(
+        (report.result ?? [])
+          .map(ref => ref.reference?.replace(/^Observation\//, ''))
+          .filter((id): id is string => Boolean(id)),
+      )
       const visited = new Set<string>([reportKey])
       let cursor = prevReportKeyByReportKey.get(reportKey)
       while (cursor !== undefined && !visited.has(cursor)) {
         visited.add(cursor)
         for (const priorObsFact of obsCandidatesByReportKey.get(cursor) ?? []) {
           if (priorObsFact.recordStatus === 'entered-in-error') continue
-          if (alreadySupersededObsFactIds.has(priorObsFact.factId)) continue
-          alreadySupersededObsFactIds.add(priorObsFact.factId)
+          if (retiredOrSupersededObsFactIds.has(priorObsFact.factId)) continue
+          if (!isRetraction && currentResultObsIds.has(priorObsFact.provenance.recordId)) continue
+          retiredOrSupersededObsFactIds.add(priorObsFact.factId)
           candidates.push({
-            factId: `${retractReportFactId}:retract:${priorObsFact.factId}`,
+            factId: `${revisionReportFactId}:${isRetraction ? 'retract' : 'replace-retire'}:${priorObsFact.factId}`,
             category: priorObsFact.category,
             itemCode: priorObsFact.itemCode,
             value: priorObsFact.value,
@@ -2390,6 +2447,9 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
   for (const candidate of input.candidates) {
     if (!isAtOrBeforeCutoff(candidate.ingestedAt, input.evaluatedAsOf)) continue
     if (candidate.reportedAt !== null && !isAtOrBeforeCutoff(candidate.reportedAt, input.evaluatedAsOf)) {
+      continue
+    }
+    if (candidate.effectiveAt !== null && !isAtOrBeforeCutoff(candidate.effectiveAt, input.evaluatedAsOf)) {
       continue
     }
     if (!visibleMap.has(candidate.factId)) {

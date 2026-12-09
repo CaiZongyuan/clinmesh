@@ -278,7 +278,7 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
     expect(applyMigrations(legacyDb, preDir).schemaVersion).toBe(preFiles.length)
     seedDeterministicState(legacyDb)
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [targetMigration],
+      applied: [targetMigration, '0144_inbound-processed-message.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     const upgradedHash = canonicalStateHash(legacyDb)
@@ -2363,5 +2363,245 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
     const redirectUrl = new URL(redirectLocation!, 'http://localhost')
     expect(redirectUrl.searchParams.get('patientId')).toBe(patientA)
     expect(redirectUrl.searchParams.get('caseId')).toBeTruthy()
+  })
+
+  it('rejects contradictory patient and encounter for non-outpatient roles (inpatient-doctor, ward-nurse, pharmacist) with 409 WORKFLOW_CONFLICT and zero session cookie', async () => {
+    const dir = await makeTempDir('clinmesh-w2-14-non-outpatient-conflict-')
+    const { privateKey, publicKey } = await generateKeyPair('ES256')
+    const publicJwk = { ...(await exportJWK(publicKey)), alg: 'ES256', kid: 'non-op-conflict-kid', use: 'sig' }
+    const nowMs = Date.parse('2026-12-08T12:00:00.000Z')
+
+    const encounterFeedAdapter = createReferencePatientEncounterFeedAdapter({
+      now: () => new Date(nowMs),
+    })
+
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: join(dir, 'his.sqlite'),
+      demoPassword: DEMO_PASSWORD,
+      launch: {
+        allowedIssuers: [TRUSTED_ISSUER],
+        audience: LAUNCH_AUDIENCE,
+        jwks: { keys: [publicJwk] },
+      },
+      migrationMode: 'apply',
+      now: () => new Date(nowMs),
+      trustedOrigins: ['http://localhost'],
+      assembly: {
+        capabilityScope: 'specialist-lite',
+        enabledModules: [
+          'identity',
+          'hospital-catalog',
+          'data-governance',
+          'clinical-evidence',
+          'cds',
+          'diagnostics',
+          'pharmacy',
+          'billing',
+          'outpatient',
+          'inpatient',
+        ],
+        externalPorts: [
+          {
+            implementation: encounterFeedAdapter,
+            providerModuleId: 'external',
+            token: PATIENT_ENCOUNTER_FEED_PORT,
+          },
+        ],
+      },
+    })
+    closeFns.push(() => runtime.close())
+
+    const scope = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
+    if (!runtime.fhir.exists(scope, 'Organization', 'organization-inpatient-medicine')) {
+      runtime.fhir.create(scope, {
+        active: true,
+        id: 'organization-inpatient-medicine',
+        name: '内科住院部',
+        resourceType: 'Organization',
+      })
+    }
+    if (!runtime.fhir.exists(scope, 'Location', 'ward-general')) {
+      runtime.fhir.create(scope, {
+        id: 'ward-general',
+        name: '综合内科病区',
+        resourceType: 'Location',
+        status: 'active',
+      })
+    }
+    for (const [roleId, pracId, roleCode] of [
+      ['practitioner-role-inpatient-doctor', 'practitioner-inpatient-doctor', 'inpatient-doctor'],
+      ['practitioner-role-ward-nurse', 'practitioner-ward-nurse', 'ward-nurse'],
+    ] as const) {
+      if (!runtime.fhir.exists(scope, 'PractitionerRole', roleId)) {
+        runtime.fhir.create(scope, {
+          active: true,
+          code: [{ text: roleCode }],
+          id: roleId,
+          location: [{ reference: 'Location/ward-general' }],
+          organization: { reference: 'Organization/organization-inpatient-medicine' },
+          practitioner: { reference: `Practitioner/${pracId}` },
+          resourceType: 'PractitionerRole',
+        })
+      }
+    }
+    const patientA = `pat-ip-a-${randomUUID()}`
+    const patientB = `pat-ip-b-${randomUUID()}`
+    const localInpatientEncounterOfA = `enc-ip-a-${randomUUID()}`
+
+    for (const [id, name, mrn] of [
+      [patientA, '住院冲突测试患者甲', 'MRN-W214-IP-A'],
+      [patientB, '住院冲突测试患者乙', 'MRN-W214-IP-B'],
+    ] as const) {
+      runtime.fhir.forModule('inpatient').create(scope, {
+        resourceType: 'Patient',
+        id,
+        active: true,
+        identifier: [{ system: 'urn:clinmesh:mrn', value: mrn }],
+        name: [{ text: name }],
+        gender: 'male',
+        birthDate: '1975-03-20',
+      })
+    }
+
+    runtime.fhir.forModule('inpatient').create(scope, {
+      resourceType: 'Encounter',
+      id: localInpatientEncounterOfA,
+      status: 'in-progress',
+      class: [{ coding: [{ system: 'http://terminology.hl7.org/CodeSystem/v3-ActCode', code: 'IMP' }] }],
+      subject: { reference: `Patient/${patientA}` },
+    })
+
+    // External encounter feed snapshot belonging to patient B
+    encounterFeedAdapter.emitEvent({
+      sourceId: 'ext-ward-enc-b',
+      sourceSystem: TRUSTED_ISSUER,
+      payload: {
+        departmentCode: 'organization-clinmesh',
+        departmentName: '心内科病区',
+        encounterClass: 'inpatient',
+        encounterStatus: 'in-progress',
+        eventType: 'encounter-admitted',
+        externalEncounterId: 'ext-ward-enc-b',
+        externalPatientId: patientB,
+        gender: 'male',
+        patientName: '住院冲突测试患者乙',
+        sourceSystem: TRUSTED_ISSUER,
+      },
+    })
+
+    const signTicket = (claims: Record<string, unknown>) =>
+      new SignJWT({
+        aud: LAUNCH_AUDIENCE,
+        exp: Math.floor(nowMs / 1_000) + 45,
+        iat: Math.floor(nowMs / 1_000),
+        iss: TRUSTED_ISSUER,
+        jti: randomUUID(),
+        ...claims,
+      })
+        .setProtectedHeader({ alg: 'ES256', kid: 'non-op-conflict-kid' })
+        .sign(privateKey)
+
+    const countSessions = () => (
+      runtime.database.driver.prepare('SELECT COUNT(*) AS count FROM auth_session_context').get() as { count: number }
+    ).count
+    const sessionsBefore = countSessions()
+
+    // 1. Local FHIR Encounter (belongs to patientA) paired with patientB fails closed for inpatient-doctor, ward-nurse, and pharmacist
+    for (const [sub, fhirUser, intent] of [
+      ['practitioner-inpatient-doctor', 'Practitioner/practitioner-inpatient-doctor', 'inpatient-rounds'],
+      ['practitioner-ward-nurse', 'Practitioner/practitioner-ward-nurse', 'ward-nursing'],
+      ['practitioner-pharmacist', 'Practitioner/practitioner-pharmacist', 'pharmacy'],
+    ] as const) {
+      const ticket = await signTicket({
+        encounter: `Encounter/${localInpatientEncounterOfA}`,
+        fhirUser,
+        intent,
+        patient: `Patient/${patientB}`,
+        sub,
+      })
+      const resp = await runtime.app.request('/api/his/v1/launch/context-exchange', {
+        body: JSON.stringify({ ticket }),
+        headers: { 'content-type': 'application/json' },
+        method: 'POST',
+      })
+      expect(resp.status, sub).toBe(409)
+      expect(resp.headers.get('set-cookie'), sub).toBeNull()
+      const err = apiErrorSchema.parse(await resp.json())
+      expect(err.error.code).toBe('WORKFLOW_CONFLICT')
+      expect(err.error.message).not.toContain(patientA)
+    }
+
+    // 2. External patient-encounter-feed snapshot (belongs to patientB) paired with patientA fails closed for inpatient-doctor & ward-nurse
+    for (const [sub, fhirUser, intent] of [
+      ['practitioner-inpatient-doctor', 'Practitioner/practitioner-inpatient-doctor', 'inpatient-rounds'],
+      ['practitioner-ward-nurse', 'Practitioner/practitioner-ward-nurse', 'ward-nursing'],
+    ] as const) {
+      const ticket = await signTicket({
+        encounter: 'Encounter/ext-ward-enc-b',
+        fhirUser,
+        intent,
+        patient: `Patient/${patientA}`,
+        sub,
+      })
+      const resp = await runtime.app.request('/api/his/v1/launch/context-exchange', {
+        body: JSON.stringify({ ticket }),
+        headers: { 'content-type': 'application/json' },
+        method: 'POST',
+      })
+      expect(resp.status, sub).toBe(409)
+      expect(resp.headers.get('set-cookie'), sub).toBeNull()
+      const err = apiErrorSchema.parse(await resp.json())
+      expect(err.error.code).toBe('WORKFLOW_CONFLICT')
+      expect(err.error.message).not.toContain(patientB)
+    }
+
+    // 3. Multi-role clinician with conflicting patient/encounter fails closed BEFORE returning role selection token
+    const multi = seedMultiRoleClinician(runtime.database, runtime.fhir, {
+      epoch: 'epoch-1',
+      nowIso: new Date(nowMs).toISOString(),
+      workspaceId: 'workspace-demo',
+    })
+    const multiConflictTicket = await signTicket({
+      departmentId: 'org-cardiology',
+      encounter: `Encounter/${localInpatientEncounterOfA}`,
+      fhirUser: `Practitioner/${multi.practitionerId}`,
+      intent: 'clinical-review',
+      patient: `Patient/${patientB}`,
+      sub: multi.actorId,
+    })
+    const multiConflictResp = await runtime.app.request('/api/his/v1/launch/context-exchange', {
+      body: JSON.stringify({ ticket: multiConflictTicket }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    })
+    expect(multiConflictResp.status).toBe(409)
+    expect(multiConflictResp.headers.get('set-cookie')).toBeNull()
+    expect(apiErrorSchema.parse(await multiConflictResp.json()).error.code).toBe('WORKFLOW_CONFLICT')
+
+    // Zero sessions were issued across all rejected conflict attempts!
+    expect(countSessions()).toBe(sessionsBefore)
+
+    // 4. Consistent inpatient-doctor launch (patientA + localInpatientEncounterOfA) succeeds with 303 & session cookie (without triggering outpatient direct-intake)
+    const consistentIpTicket = await signTicket({
+      encounter: `Encounter/${localInpatientEncounterOfA}`,
+      fhirUser: 'Practitioner/practitioner-inpatient-doctor',
+      intent: 'inpatient-rounds',
+      patient: `Patient/${patientA}`,
+      sub: 'practitioner-inpatient-doctor',
+    })
+    const consistentIpResp = await runtime.app.request('/api/his/v1/launch/context-exchange', {
+      body: JSON.stringify({ ticket: consistentIpTicket }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    })
+    expect(consistentIpResp.status).toBe(303)
+    expect(consistentIpResp.headers.get('set-cookie')).toBeTruthy()
+    expect(consistentIpResp.headers.get('location')).toBe(
+      `/inpatient?practitionerRoleId=practitioner-role-inpatient-doctor&encounterId=${localInpatientEncounterOfA}&patientId=${patientA}`,
+    )
+    expect(countSessions()).toBe(sessionsBefore + 1)
   })
 })

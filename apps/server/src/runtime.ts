@@ -40,9 +40,11 @@ import {
 import type { ConnectVoiceUpstream, ServerVoiceConfig } from './infrastructure/voice/bailian-voice-config.ts'
 import type { VoiceRateLimitConfig } from './infrastructure/voice/voice-rate-limiter.ts'
 import {
+  CAPABILITY_PORT_KEYS,
   ClinMeshTelemetry,
   CommandExecutor,
   DEFAULT_AI_TIMEOUT_MS,
+  DEFAULT_INBOUND_HEARTBEAT_CHECK_INTERVAL_MS,
   DeploymentPolicyService,
   InTransactionHookRegistry,
   InboundReliabilityService,
@@ -62,6 +64,7 @@ import {
   createDefaultRuntimeAssemblyProfile,
   createInboundReliabilityTelemetryObserver,
   getAssemblyPresetDefinition,
+  getCapabilityPortToken,
   getPresetDefaultEnabledModuleIds,
   isOptionalPluginModuleId,
   isServerDevelopmentMode,
@@ -70,6 +73,8 @@ import {
   type AssemblyPresetId,
   type BusinessClock,
   type CapabilityBindings,
+  type CapabilityPortKey,
+  type CapabilityProvider,
   type CapabilityScope,
   type ClinMeshModuleId,
   type ClinMeshTelemetryOptions,
@@ -87,6 +92,7 @@ import {
   type OutboxHandler,
   type OutboxMissingConsumerAuditEvent,
   type PaymentGatePolicy,
+  type PortRegistry,
   type PortToken,
   type RuntimeAssemblyProfile,
 } from './kernel/index.ts'
@@ -295,7 +301,9 @@ export interface CreateClinMeshRuntimeOptions {
     readonly deadLetterRetentionDays?: number
     readonly deadLetterRetentionMs?: number
     readonly defaultHeartbeatIntervalMs?: number
+    readonly heartbeatCheckIntervalMs?: number
     readonly heartbeatGraceMultiplier?: number
+    readonly maxConcurrentBackfills?: number
     readonly telemetryObserver?: InboundReliabilityTelemetryObserver
     readonly logger?: InboundReliabilityLogger
   }
@@ -1006,6 +1014,9 @@ async function bootClinMeshRuntime(
       ...(options.inboundReliability?.heartbeatGraceMultiplier === undefined
         ? {}
         : { heartbeatGraceMultiplier: options.inboundReliability.heartbeatGraceMultiplier }),
+      ...(options.inboundReliability?.maxConcurrentBackfills === undefined
+        ? {}
+        : { maxConcurrentBackfills: options.inboundReliability.maxConcurrentBackfills }),
       ...(options.inboundReliability?.logger === undefined
         ? {}
         : { logger: options.inboundReliability.logger }),
@@ -1512,9 +1523,18 @@ async function bootClinMeshRuntime(
     inboundReliability.attachPortRegistry(moduleHost.ports)
     inboundReliability.attachSystemActorResolver(input => identity.resolveSystemActor(input))
     const dataGovernance = moduleHost.ports.tryResolve(DATA_GOVERNANCE_PORT)
+    const resolveSinglePortProvider = <K extends CapabilityPortKey>(
+      ports: PortRegistry,
+      portKey: K,
+    ): CapabilityProvider => ports.tryResolve(getCapabilityPortToken(portKey))?.provider ?? 'unconnected'
+    const actualPortProviders: Partial<Record<CapabilityPortKey, CapabilityProvider>> = {}
+    for (const portKey of CAPABILITY_PORT_KEYS) {
+      actualPortProviders[portKey] = resolveSinglePortProvider(moduleHost.ports, portKey)
+    }
     dataGovernance?.syncActiveBootState?.({
       activeProfile: moduleHost.activeProfile,
       bootedModules: moduleHost.bootedModules,
+      actualPortProviders,
       safeMode: moduleHost.safeMode,
       ...(moduleHost.lastBootRollback === undefined
         ? {}
@@ -1542,6 +1562,7 @@ async function bootClinMeshRuntime(
     })
 
     const dispatchCycles = new Map<string, Promise<number>>()
+    const activeInboundHeartbeatCycles = new Set<Promise<void>>()
     let patientPersonaCycle: Promise<void> | undefined
     let laboratoryServicePublicationCycle: Promise<void> | undefined
     let closePromise: Promise<void> | undefined
@@ -1716,6 +1737,40 @@ async function bootClinMeshRuntime(
         }
       },
     })
+    const inboundHeartbeatCheckIntervalMs = options.inboundReliability?.heartbeatCheckIntervalMs
+      ?? DEFAULT_INBOUND_HEARTBEAT_CHECK_INTERVAL_MS
+    if (!Number.isFinite(inboundHeartbeatCheckIntervalMs) || inboundHeartbeatCheckIntervalMs <= 0) {
+      throw new RangeError(`Invalid inbound heartbeatCheckIntervalMs: ${String(inboundHeartbeatCheckIntervalMs)}`)
+    }
+    const runInboundHeartbeatBackfillCycle = (): void => {
+      // 单飞执行巡检周期，避免慢适配器导致多个定时器周期重叠放大在途补拉并发数。
+      if (closed || activeInboundHeartbeatCycles.size >= 1) {
+        return
+      }
+      const cycle = inboundReliability.checkAllActiveHeartbeatsAndBackfill({
+        shouldStop: () => closed,
+      })
+        .then(() => undefined)
+        .catch((error) => {
+          reportRuntimeError({ error, scope: 'inbound-heartbeat-backfill' })
+        })
+        .finally(() => {
+          activeInboundHeartbeatCycles.delete(cycle)
+        })
+      activeInboundHeartbeatCycles.add(cycle)
+    }
+    kernelTasks.push({
+      name: 'inbound-heartbeat-backfill-timer',
+      start: () => {
+        const timer = setInterval(() => {
+          runInboundHeartbeatBackfillCycle()
+        }, inboundHeartbeatCheckIntervalMs)
+        timer.unref()
+        return () => {
+          clearInterval(timer)
+        }
+      },
+    })
     if (kernelTasks.length > 0) {
       stopKernelStartupTasks = moduleHost.startKernelTasks(kernelTasks)
     }
@@ -1741,6 +1796,7 @@ async function bootClinMeshRuntime(
           try {
             await Promise.allSettled([
               ...dispatchCycles.values(),
+              ...activeInboundHeartbeatCycles,
               laboratoryServicePublicationCycle,
               patientPersonaCycle,
             ])

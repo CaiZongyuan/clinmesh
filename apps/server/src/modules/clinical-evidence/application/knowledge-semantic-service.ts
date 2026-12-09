@@ -160,6 +160,7 @@ export class KnowledgeSemanticService {
       if (query.hospitalId !== undefined) auditInput.hospitalId = query.hospitalId
       if (query.query !== undefined) auditInput.query = query.query
 
+      const rawAsOf = query.asOf ?? this.#outpatient.virtualTime(context)
       const asOfDate = resolveAsOfDate(query.asOf, this.#outpatient.virtualTime(context))
       auditInput.asOfDate = asOfDate
 
@@ -206,11 +207,11 @@ export class KnowledgeSemanticService {
       })
 
       const mappingEligibility = mergedVocabulary.mappings.map(mapping => (
-        evaluateConceptMappingEligibility(mapping, { asOfDate })
+        evaluateConceptMappingEligibility(mapping, { asOfDate: rawAsOf })
       ))
       const expandedQueryTerms = query.query === undefined
         ? undefined
-        : expandSearchQueryWithApprovedSynonyms(query.query, mergedVocabulary, { asOfDate })
+        : expandSearchQueryWithApprovedSynonyms(query.query, mergedVocabulary, { asOfDate: rawAsOf })
 
       const response = conceptVocabularyCatalogResponseSchema.parse({
         asOfDate,

@@ -22,6 +22,7 @@ import {
   CAPABILITY_PROVIDERS,
   DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
   DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
+  MEDICATION_LIST_PORT,
   RuntimeAssemblyStore,
   WorldModeBootError,
   assertBootWorldModeCompatible,
@@ -835,14 +836,26 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
       expect(adminProfile.desiredProfile.paymentGatePolicy).toBe('required')
       expect(adminProfile.capabilityMatrix).toHaveLength(11)
       expect(adminProfile.capabilityMatrix.map(item => item.portKey)).toEqual([...CAPABILITY_PORT_KEYS])
+      const kernelUnconnectedByDefault = new Set(['external-clinical-write', 'patient-channel'])
       for (const item of adminProfile.capabilityMatrix) {
-        expect(item).toEqual({
-          portKey: item.portKey,
-          provider: 'internal',
-          accessLevel: 'full-internal',
-          readOnly: false,
-          sourceLabelZh: DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
-        })
+        if (kernelUnconnectedByDefault.has(item.portKey)) {
+          expect(item).toEqual({
+            portKey: item.portKey,
+            provider: 'unconnected',
+            configuredProvider: 'internal',
+            accessLevel: 'L0.5-upload',
+            readOnly: true,
+            sourceLabelZh: DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
+          })
+        } else {
+          expect(item).toEqual({
+            portKey: item.portKey,
+            provider: 'internal',
+            accessLevel: 'full-internal',
+            readOnly: false,
+            sourceLabelZh: DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
+          })
+        }
       }
 
       // 3. GET /api/assembly/v1/capabilities: unauth -> 401, any staff (outpatient-doctor & admin) -> 200 with exact minimal fields.
@@ -867,17 +880,33 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
       expect(doctorCap.deploymentPolicy).toHaveLength(8)
       expect(doctorCap.launchSignature).toBe('disabled')
       for (const item of doctorCap.items) {
-        expect(Object.keys(item).toSorted()).toEqual([
-          'accessLevel',
-          'portKey',
-          'provider',
-          'readOnly',
-          'sourceLabelZh',
-        ])
-        expect(item.provider).toBe('internal')
-        expect(item.accessLevel).toBe('full-internal')
-        expect(item.readOnly).toBe(false)
-        expect(item.sourceLabelZh).toBe(DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH)
+        if (kernelUnconnectedByDefault.has(item.portKey)) {
+          expect(Object.keys(item).toSorted()).toEqual([
+            'accessLevel',
+            'configuredProvider',
+            'portKey',
+            'provider',
+            'readOnly',
+            'sourceLabelZh',
+          ])
+          expect(item.provider).toBe('unconnected')
+          expect(item.configuredProvider).toBe('internal')
+          expect(item.accessLevel).toBe('L0.5-upload')
+          expect(item.readOnly).toBe(true)
+          expect(item.sourceLabelZh).toBe(DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH)
+        } else {
+          expect(Object.keys(item).toSorted()).toEqual([
+            'accessLevel',
+            'portKey',
+            'provider',
+            'readOnly',
+            'sourceLabelZh',
+          ])
+          expect(item.provider).toBe('internal')
+          expect(item.accessLevel).toBe('full-internal')
+          expect(item.readOnly).toBe(false)
+          expect(item.sourceLabelZh).toBe(DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH)
+        }
       }
 
       const adminCapResp = await runtime.app.request('/api/assembly/v1/capabilities', {
@@ -1212,6 +1241,7 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
     }
 
     const crashDirBefore = snapshotDirectoryFiles(crashDir)
+    const crashDirStatBefore = statSync(crashDir, { bigint: true })
     const tmpPreflightBeforeCrash = new Set(
       readdirSync(tmpdir()).filter(name => name.includes('clinmesh-world-preflight-')),
     )
@@ -1244,6 +1274,7 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
       && error.databaseWorldModes[0]?.worldMode === 'live'
     ))
     expect(snapshotDirectoryFiles(crashDir)).toEqual(crashDirBefore)
+    expect(statSync(crashDir, { bigint: true }).mtimeNs).toBe(crashDirStatBefore.mtimeNs)
     expect(existsSync(`${crashDbPath}-shm`)).toBe(false)
     expect(
       readdirSync(crashDir).filter(name => name.startsWith(WORLD_PREFLIGHT_SNAPSHOT_DIR_PREFIX)),
@@ -1696,4 +1727,151 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
     ))
     expect(existsSync(untouchedDb)).toBe(false)
   })
+
+  it('projects actual post-link port bindings in /api/assembly/v1/capabilities for missing vs injected external-adapter implementations', async () => {
+    const dir = makeTempDir('clinmesh-actual-port-bindings-')
+    const runtime = await createClinMeshRuntime({
+      assembly: {
+        capabilityScope: 'specialist-lite',
+        worldMode: 'sandbox',
+        enabledModules: [
+          'identity',
+          'hospital-catalog',
+          'data-governance',
+          'clinical-evidence',
+          'cds',
+          'outpatient',
+        ],
+        capabilityBindings: {
+          ...createDefaultInternalCapabilityBindings(),
+          // 声明为 external-adapter 但运行时未注入实现 -> 实际应投影为 unconnected（保留 configuredProvider: 'external-adapter'）
+          'diagnostic-report-feed': {
+            provider: 'external-adapter',
+            accessLevel: 'L1-readonly',
+            sourceLabelZh: '院内 LIS 报告源',
+          },
+          // 声明为 external-adapter 且运行时真实注入了外部适配器 -> 实际应投影为 external-adapter
+          'medication-list': {
+            provider: 'external-adapter',
+            accessLevel: 'L1-readonly',
+            sourceLabelZh: '院内药房在用药目录',
+          },
+        },
+        externalPorts: [{
+          token: MEDICATION_LIST_PORT,
+          providerModuleId: 'external',
+          implementation: {
+            portKey: 'medication-list',
+            provider: 'external-adapter',
+            async queryActiveMedications() {
+              return {
+                status: 'ready' as const,
+                provider: 'external-adapter' as const,
+                data: { medications: [], retrievedAt: '2026-12-08T02:00:00.000Z' },
+              }
+            },
+          },
+        }],
+      },
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-32-bytes-minimum-w14',
+      cursorSecret: 'test-cursor-secret-32-bytes-minimum-w14',
+      databasePath: join(dir, 'slice.sqlite'),
+      dataGovernance: { runtimeDataDir: dir, syncOnBoot: false },
+      demoPassword: TEST_PASSWORD,
+      migrationMode: 'apply',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      skipStartupExamVerification: true,
+      trustedOrigins: ['http://localhost'],
+    })
+
+    try {
+      const loginResp = await runtime.app.request('/api/auth/sign-in/email', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+        body: JSON.stringify({ email: 'admin@demo.clinmesh.local', password: TEST_PASSWORD }),
+      })
+      expect(loginResp.status).toBe(200)
+      const adminCookie = (loginResp.headers.get('set-cookie') ?? '').split(';')[0]!
+
+      const capsResp = await runtime.app.request('/api/assembly/v1/capabilities', {
+        headers: { cookie: adminCookie },
+      })
+      expect(capsResp.status).toBe(200)
+      const caps = capabilityMatrixResponseSchema.parse(await capsResp.json())
+      const byKey = new Map(caps.items.map(item => [item.portKey, item]))
+
+      // 真实由内置模块注册的 3 个端口为 internal
+      expect(byKey.get('staff-identity')?.provider).toBe('internal')
+      expect(byKey.get('patient-encounter-feed')?.provider).toBe('internal')
+      expect(byKey.get('external-evidence-source')?.provider).toBe('internal')
+
+      // 默认内核占位端口必须如实报告 unconnected（严禁误报为 internal）
+      expect(byKey.get('patient-channel')).toMatchObject({
+        provider: 'unconnected',
+        configuredProvider: 'internal',
+        readOnly: true,
+      })
+      expect(byKey.get('external-clinical-write')).toMatchObject({
+        provider: 'unconnected',
+        configuredProvider: 'internal',
+        readOnly: true,
+      })
+
+      // 配置为 external-adapter 但未注入实现 -> 如实报告 unconnected 并标出 configuredProvider
+      expect(byKey.get('diagnostic-report-feed')).toMatchObject({
+        provider: 'unconnected',
+        configuredProvider: 'external-adapter',
+        accessLevel: 'L0.5-upload',
+        readOnly: true,
+      })
+      expect(byKey.get('diagnostic-report-feed')?.sourceLabelZh).toContain('未注入实现')
+
+      // 配置为 external-adapter 且已注入实现 -> 如实报告 external-adapter
+      expect(byKey.get('medication-list')).toEqual({
+        portKey: 'medication-list',
+        provider: 'external-adapter',
+        accessLevel: 'L1-readonly',
+        readOnly: true,
+        sourceLabelZh: '院内药房在用药目录',
+      })
+    } finally {
+      await runtime.close()
+    }
+  })
+
+  it('performs strictly zero filesystem writes in server entry index.ts when live boot rejects a missing database inside a non-existent directory', () => {
+    const dir = makeTempDir('clinmesh-index-zero-write-')
+    const nonExistentParentDir = join(dir, 'never-created-db-dir')
+    const missingDbPath = join(nonExistentParentDir, 'nested', 'live.sqlite')
+    const assemblyPath = join(dir, 'runtime-assembly.json')
+    writeFileSync(assemblyPath, `${JSON.stringify(createDefaultRuntimeAssemblyProfile({
+      preset: 'p-01',
+      now: () => new Date('2026-12-08T02:00:00.000Z'),
+    }), null, 2)}\n`, 'utf8')
+
+    const serverRoot = fileURLToPath(new URL('..', import.meta.url))
+    const tsxBin = join(serverRoot, 'node_modules', '.bin', 'tsx')
+    const entryPath = join(serverRoot, 'src', 'index.ts')
+    const childEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLINMESH_AUTH_BASE_URL: 'http://127.0.0.1:0',
+      CLINMESH_AUTH_SECRET: 'test-auth-secret-32-bytes-minimum-w14',
+      CLINMESH_CURSOR_SECRET: 'test-cursor-secret-32-bytes-minimum-w14',
+      CLINMESH_DATABASE_PATH: missingDbPath,
+      CLINMESH_RUNTIME_ASSEMBLY_PATH: assemblyPath,
+    }
+    delete childEnv.CLINMESH_DEMO_PASSWORD
+    const runResult = spawnSync(tsxBin, [entryPath], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: childEnv,
+      timeout: 30_000,
+    })
+
+    expect(runResult.status).not.toBe(0)
+    expect(`${runResult.stdout}\n${runResult.stderr}`).toContain('LIVE_ADMINISTRATOR_REQUIRED')
+    expect(existsSync(nonExistentParentDir)).toBe(false)
+    expect(existsSync(missingDbPath)).toBe(false)
+  }, 35_000)
 })

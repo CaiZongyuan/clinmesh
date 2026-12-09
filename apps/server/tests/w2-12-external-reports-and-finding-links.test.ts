@@ -41,6 +41,7 @@ import {
   CLINICAL_EVIDENCE_PORT,
   ExternalReportIdempotencyConflictError,
   ExternalReportPatientUnmatchedError,
+  FHIR_ATTACHMENT_SHA256_EXTENSION_URL,
   createClinicalEvidenceModule,
   expectedSystemActorIdForReportCategory,
   type ClinicalEvidencePort,
@@ -564,7 +565,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(applyMigrations(legacyDb, preDir).schemaVersion).toBe(preFiles.length)
     seedBaseAndW212Rows(legacyDb)
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [targetMigration, '0143_launch-ticket-jti.sql'],
+      applied: [targetMigration, '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     seedAuthoritativeW212Tables(legacyDb)
@@ -649,7 +650,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
       payload: {
         sourceSystem: 'lis-main',
         fillerReportNo: 'LIS-2026-100',
-        externalPatientId: patientId,
+        externalPatientId: 'urn:oid:1.2.156.112605.1.1|110101196504120015',
         serviceRequestId: srId,
         category: 'laboratory',
         reportStatus: 'final',
@@ -1261,6 +1262,27 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(docRead.status).toBe(200)
     const docResource = fhirResourceSchema.parse(await docRead.json())
     expect(docResource.resourceType).toBe('DocumentReference')
+    const r5AttachmentSchema = z.object({
+      contentType: z.string().min(1),
+      title: z.string().min(1).optional(),
+      size: z.number().int().nonnegative().optional(),
+      hash: z.never().optional(),
+      extension: z.array(z.object({
+        url: z.string().url(),
+        valueString: z.string().regex(/^[0-9a-f]{64}$/),
+      }).strict()).min(1),
+    }).strict()
+    const docContent = z.array(z.object({ attachment: r5AttachmentSchema }).strict()).parse(docResource['content'])
+    expect('hash' in docContent[0]!.attachment).toBe(false)
+    expect(docContent[0]!.attachment.hash).toBeUndefined()
+    expect(docContent[0]!.attachment.extension).toEqual([{
+      url: FHIR_ATTACHMENT_SHA256_EXTENSION_URL,
+      valueString: '1'.repeat(64),
+    }])
+    expect(docResource['identifier']).toEqual([{
+      system: 'urn:clinmesh:external-report:external-evidence-source:outside-hospital-b',
+      value: 'EXT-LAB-77',
+    }])
 
     const docVread = await runtime.app.request(`/fhir/R5/DocumentReference/${docRefId}/_history/1`, {
       headers: { cookie: doctorCookie },
@@ -1684,6 +1706,11 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
       resourceType: 'Patient',
       id: patientId,
       active: true,
+      identifier: [
+        { system: 'urn:clinmesh:source-patient:hospital-lis-wired', value: 'LIS-WIRE-PAT-1' },
+        { system: 'urn:clinmesh:source-patient:hospital-ris-wired', value: 'RIS-WIRE-PAT-1' },
+        { system: 'urn:clinmesh:source-patient:hospital-pathology-wired', value: 'PATH-WIRE-PAT-1' },
+      ],
       name: [{ text: '入站联调患者' }],
       gender: 'female',
       birthDate: '1978-05-12',
@@ -1705,7 +1732,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
       payload: {
         sourceSystem: 'hospital-lis-wired',
         fillerReportNo: 'LIS-WIRE-001',
-        externalPatientId: patientId,
+        externalPatientId: 'LIS-WIRE-PAT-1',
         category: 'laboratory',
         reportStatus: 'final',
         sourceRevision: 'rev-1',
@@ -1822,6 +1849,37 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(conflictIngest.deadLetter!.status).toBe('open')
     expect(conflictIngest.deadLetter!.failureSummary).not.toContain(secretPayloadMarker)
 
+    // 3b. Re-delivering the EXACT SAME (messageId='drf-wire-msg-1', sequence=1) with mutated payload
+    //     MUST also route to idempotency-conflict dead-letter BEFORE sequence <= lastSequence duplicate short-circuit!
+    const sameSeqSecretMarker = 'SAME-SEQUENCE-TAMPERED-SENTINEL-DO-NOT-LEAK'
+    const sameSeqConflictEnvelope = {
+      ...labEnvelopeV1,
+      payload: {
+        ...labEnvelopeV1.payload,
+        conclusionText: sameSeqSecretMarker,
+        observations: [{
+          code: '89579-7',
+          codeSystem: 'http://loinc.org',
+          display: '高敏肌钙蛋白I',
+          status: 'final',
+          valueQuantity: { value: 777.7, unit: 'ng/L' },
+        }],
+      },
+    }
+    const sameSeqConflictIngest = await fullRuntime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'hospital-lis-wired',
+      rawPayload: JSON.stringify(sameSeqConflictEnvelope),
+    })
+    expect(sameSeqConflictIngest.outcome).toBe('dead-lettered')
+    expect(sameSeqConflictIngest.deadLetter).toBeDefined()
+    expect(sameSeqConflictIngest.deadLetter!.failureKind).toBe('idempotency-conflict')
+    expect(sameSeqConflictIngest.deadLetter!.sourceMessageId).toBe('drf-wire-msg-1')
+    expect(sameSeqConflictIngest.deadLetter!.sourceSequence).toBe(1)
+    expect(sameSeqConflictIngest.deadLetter!.failureSummary).not.toContain(sameSeqSecretMarker)
+
     // 4. Subsequent imaging report routed to actor-ris-system succeeds without being blocked by the dead-lettered lab conflict
     const risEnvelope = {
       eventKind: 'event',
@@ -1833,7 +1891,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
       payload: {
         sourceSystem: 'hospital-ris-wired',
         fillerReportNo: 'RIS-WIRE-001',
-        externalPatientId: patientId,
+        externalPatientId: 'RIS-WIRE-PAT-1',
         category: 'imaging',
         reportStatus: 'final',
         sourceRevision: 'v1',
@@ -1864,7 +1922,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
       payload: {
         sourceSystem: 'hospital-pathology-wired',
         fillerReportNo: 'PATH-WIRE-001',
-        externalPatientId: patientId,
+        externalPatientId: 'PATH-WIRE-PAT-1',
         externalEncounterId: 'EXT-ENC-NOT-SYNCED-404',
         category: 'pathology',
         reportStatus: 'final',
@@ -2247,7 +2305,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
         sourceSystem: 'ext-pacs-1',
         fillerReportNo: 'RPT-NO-FALLBACK',
         patientId: 'pat-does-not-exist',
-        externalPatientId: patientA,
+        externalPatientId: 'urn:oid:1.2.156.112605.1.1|110101197001010011',
         category: 'laboratory',
         reportStatus: 'final',
         observations: [],
@@ -2264,7 +2322,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
         sourceSystem: 'ext-pacs-1',
         fillerReportNo: 'RPT-CONFLICT-IDS',
         patientId: patientA,
-        externalPatientId: patientB,
+        externalPatientId: 'urn:oid:1.2.156.112605.1.1|110101197502020022',
         category: 'laboratory',
         reportStatus: 'final',
         observations: [],
@@ -2321,7 +2379,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
         payload: {
           sourceSystem: 'lis-enc-test',
           fillerReportNo: 'LIS-ENC-MATCH',
-          externalPatientId: patientA,
+          externalPatientId: 'urn:oid:1.2.156.112605.1.1|110101197001010011',
           externalEncounterId: 'enc-sec-alpha',
           category: 'laboratory',
           reportStatus: 'final',
@@ -2345,7 +2403,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
         payload: {
           sourceSystem: 'lis-enc-test',
           fillerReportNo: 'LIS-ENC-OTHER',
-          externalPatientId: patientA,
+          externalPatientId: 'urn:oid:1.2.156.112605.1.1|110101197001010011',
           externalEncounterId: 'enc-sec-beta',
           category: 'laboratory',
           reportStatus: 'final',
@@ -2369,7 +2427,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
         payload: {
           sourceSystem: 'lis-enc-test',
           fillerReportNo: 'LIS-ORPHAN-BETA',
-          externalPatientId: patientB,
+          externalPatientId: 'urn:oid:1.2.156.112605.1.1|110101197502020022',
           category: 'laboratory',
           reportStatus: 'final',
           observations: [],
@@ -2454,22 +2512,48 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(crossPatLinkErr.error.code).toBe('FINDING_REFERENCE_PATIENT_MISMATCH')
     expect(crossPatLinkErr.error.message).not.toContain(patientB)
 
-    // Create 2 finding links for patientA and verify limit/offset pagination & >100 rejection
-    const obsExtra1 = runtime.fhir.create(scope, fhirResourceSchema.parse({
-      resourceType: 'Observation',
-      id: 'obs-page-1',
-      status: 'final',
-      code: { text: '结节P1' },
-      subject: { reference: `Patient/${patientA}` },
-    })).id
-    const obsExtra2 = runtime.fhir.create(scope, fhirResourceSchema.parse({
-      resourceType: 'Observation',
-      id: 'obs-page-2',
-      status: 'final',
-      code: { text: '结节P2' },
-      subject: { reference: `Patient/${patientA}` },
-    })).id
-    for (const [idx, [o1, o2]] of [[obsValid, obsExtra1], [obsExtra1, obsExtra2]].entries()) {
+    // Create 2 legitimate cross-period finding links for patientA and verify limit/offset pagination & >100 rejection
+    const repAPage1 = ingestExternalReportResponseSchema.parse(await (await runtime.app.request(
+      '/api/his/v1/evidence/external-reports/ingest',
+      {
+        method: 'POST',
+        headers: authedHeaders(adminCookie, `page-rpt-1-${randomUUID()}`),
+        body: JSON.stringify({
+          ingestionChannel: 'external-evidence-source',
+          sourceSystem: 'ext-pacs-1',
+          fillerReportNo: 'RPT-A-PAGE-1',
+          patientId: patientA,
+          category: 'imaging',
+          reportStatus: 'final',
+          issuedAt: '2026-08-25T10:00:00+08:00',
+          observations: [{ code: 'CT-P1', display: '结节P1', status: 'final', valueQuantity: { value: 6, unit: 'mm' } }],
+          documentReference: { contentType: 'application/pdf', title: '复查CT-P1.pdf' },
+        }),
+      },
+    )).json())
+    const repAPage2 = ingestExternalReportResponseSchema.parse(await (await runtime.app.request(
+      '/api/his/v1/evidence/external-reports/ingest',
+      {
+        method: 'POST',
+        headers: authedHeaders(adminCookie, `page-rpt-2-${randomUUID()}`),
+        body: JSON.stringify({
+          ingestionChannel: 'external-evidence-source',
+          sourceSystem: 'ext-pacs-1',
+          fillerReportNo: 'RPT-A-PAGE-2',
+          patientId: patientA,
+          category: 'imaging',
+          reportStatus: 'final',
+          issuedAt: '2026-08-26T10:00:00+08:00',
+          observations: [{ code: 'CT-P2', display: '结节P2', status: 'final', valueQuantity: { value: 7, unit: 'mm' } }],
+        }),
+      },
+    )).json())
+    const obsExtra1 = repAPage1.data.observationIds[0]!
+    const obsExtra2 = repAPage2.data.observationIds[0]!
+    for (const [idx, [o1, s1, o2, s2]] of [
+      [obsValid, `DiagnosticReport/${repAV1Body.data.diagnosticReportId!}`, obsExtra1, `DocumentReference/${repAPage1.data.documentReferenceId!}`],
+      [obsExtra1, `DocumentReference/${repAPage1.data.documentReferenceId!}`, obsExtra2, `DiagnosticReport/${repAPage2.data.diagnosticReportId!}`],
+    ].entries()) {
       const rec = await runtime.app.request(`/api/his/v1/patients/${patientA}/finding-links`, {
         method: 'POST',
         headers: authedHeaders(doctorCookie, `fl-page-rec-${idx}-${randomUUID()}`),
@@ -2477,8 +2561,8 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
           bodySiteConceptCode: '44029006',
           earlierObservationId: o1,
           laterObservationId: o2,
-          earlierSourceRef: `DiagnosticReport/${repAV1Body.data.diagnosticReportId!}`,
-          laterSourceRef: `DocumentReference/doc-shared-guard`,
+          earlierSourceRef: s1,
+          laterSourceRef: s2,
           decision: 'distinct',
         }),
       })
@@ -2639,5 +2723,487 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(validFactAfterCorr?.relation.supersededByFactId).toBeNull()
     expect(thirdFact?.eligibleForScoringAndRedLine).toBe(true)
     expect(thirdFact?.relation.supersedesFactId).toBeNull()
+  })
+
+  it('blocks unsafe cross-namespace patient fallback matching when LIS and HIS local IDs or unscoped identifiers collide, and routes strictly via source binding or registered namespace', async () => {
+    const runtime = await bootMinimalRuntime(cleanups, '2026-08-24T14:00:00+08:00')
+    const adminCookie = await runtime.signIn('admin@demo.clinmesh.local')
+    const scope = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
+
+    // Patient A owns local FHIR Patient.id = 'P-COLLIDE-100', HIS MRN = 'P-COLLIDE-100', AND an unscoped identifier 'UNSCOPED-999'
+    runtime.fhir.create(scope, fhirResourceSchema.parse({
+      resourceType: 'Patient',
+      id: 'P-COLLIDE-100',
+      active: true,
+      name: [{ text: '院内甲患者' }],
+      gender: 'male',
+      birthDate: '1962-03-15',
+      identifier: [
+        { system: 'urn:hosp:his:mrn', value: 'P-COLLIDE-100' },
+        { value: 'UNSCOPED-999' },
+        { system: 'urn:oid:1.2.156.112605.1.1', value: '110101196203150011' },
+      ],
+    }))
+    // Patient B is the real owner of LIS ID 'P-COLLIDE-100' once bound, NOT Patient A
+    const patientB = runtime.createPatient({
+      id: 'pat-his-real-b',
+      name: '院内乙患者',
+      birthDate: '1988-07-20',
+      gender: 'female',
+      nationalId: '110101198807200022',
+    })
+
+    const lisActor = runtime.identity.resolveSystemActor({
+      actorId: 'actor-lis-system',
+      epoch: 'epoch-1',
+      operation: 'evidence.external-report.ingest',
+      resource: 'external-report',
+      scenarioRunId: 'run-1',
+      workspaceId: 'workspace-demo',
+    })
+
+    // 1. Colliding raw externalPatientId === Patient A's local FHIR Patient.id & HIS MRN (no LIS source binding!) -> MUST be rejected 422, ZERO writes to Patient A
+    expect(() => runtime.clinicalEvidence.ingestExternalReport({
+      context: lisActor,
+      idempotencyKey: `collide-raw-id-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-collide',
+        fillerReportNo: 'LIS-COLLIDE-001',
+        externalPatientId: 'P-COLLIDE-100',
+        category: 'laboratory',
+        reportStatus: 'final',
+        observations: [
+          { code: '2823-3', codeSystem: 'http://loinc.org', display: '血清钾', status: 'final', valueQuantity: { value: 6.8, unit: 'mmol/L' } },
+        ],
+      },
+    })).toThrow(ExternalReportPatientUnmatchedError)
+
+    // 2. Unscoped Patient.identifier value (no system) -> MUST be rejected 422, ZERO writes to Patient A
+    expect(() => runtime.clinicalEvidence.ingestExternalReport({
+      context: lisActor,
+      idempotencyKey: `collide-unscoped-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-collide',
+        fillerReportNo: 'LIS-COLLIDE-002',
+        externalPatientId: 'UNSCOPED-999',
+        category: 'laboratory',
+        reportStatus: 'final',
+        observations: [
+          { code: '2823-3', codeSystem: 'http://loinc.org', display: '血清钾', status: 'final', valueQuantity: { value: 6.9, unit: 'mmol/L' } },
+        ],
+      },
+    })).toThrow(ExternalReportPatientUnmatchedError)
+
+    // 3. Raw 18-digit national ID WITHOUT registered namespace system -> MUST be rejected 422
+    expect(() => runtime.clinicalEvidence.ingestExternalReport({
+      context: lisActor,
+      idempotencyKey: `collide-raw-ni-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-collide',
+        fillerReportNo: 'LIS-COLLIDE-003',
+        externalPatientId: '110101196203150011',
+        category: 'laboratory',
+        reportStatus: 'final',
+        observations: [],
+      },
+    })).toThrow(ExternalReportPatientUnmatchedError)
+
+    // Verify ZERO Observations, DiagnosticReports, or receipts were written under Patient A!
+    expect(runtime.fhir.searchAll(scope, 'Observation', new URLSearchParams({ patient: 'Patient/P-COLLIDE-100' }))).toEqual([])
+    expect(runtime.fhir.searchAll(scope, 'DiagnosticReport', new URLSearchParams({ patient: 'Patient/P-COLLIDE-100' }))).toEqual([])
+    const receiptsForA = runtime.database.driver.prepare(`
+      SELECT COUNT(*) AS count FROM external_report_receipt WHERE patient_id = 'P-COLLIDE-100'
+    `).get() as { count: number }
+    expect(receiptsForA.count).toBe(0)
+
+    // 4. Establish a confirmed source binding for (lis-collide, P-COLLIDE-100) -> Patient B via identity quarantine merge
+    const quarantineFirst = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `collide-quarantine-${randomUUID()}`),
+      body: JSON.stringify({
+        ingestionChannel: 'external-evidence-source',
+        sourceSystem: 'lis-collide',
+        fillerReportNo: 'LIS-COLLIDE-QUAR-1',
+        patientRef: {
+          externalPatientId: 'P-COLLIDE-100',
+          fullName: '院内乙患者',
+          birthDate: '1988-07-20',
+          nationalId: '110101198807209999', // differs -> quarantined for manual review
+        },
+        category: 'laboratory',
+        reportStatus: 'final',
+        observations: [],
+      }),
+    })
+    expect(quarantineFirst.status).toBe(200)
+    const quarantinedCandidate = ingestExternalReportResponseSchema.parse(await quarantineFirst.json()).data.identityCandidate!
+    expect(quarantinedCandidate.resolutionStatus).toBe('rejected-distinct')
+
+    // Confirm a legitimate source binding row in local_ingestion_quarantine pointing (lis-collide, P-COLLIDE-100) -> patientB
+    runtime.database.driver.prepare(`
+      UPDATE local_ingestion_quarantine
+      SET resolution_status = 'confirmed-merged', target_patient_id = ?
+      WHERE candidate_id = ?
+    `).run(patientB, quarantinedCandidate.candidateId)
+
+    // Now the colliding LIS ID 'P-COLLIDE-100' resolves strictly to Patient B, NEVER Patient A!
+    const boundRes = runtime.clinicalEvidence.ingestExternalReport({
+      context: lisActor,
+      idempotencyKey: `collide-bound-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-collide',
+        fillerReportNo: 'LIS-COLLIDE-BOUND-1',
+        externalPatientId: 'P-COLLIDE-100',
+        category: 'laboratory',
+        reportStatus: 'final',
+        observations: [
+          { code: '2823-3', codeSystem: 'http://loinc.org', display: '血清钾', status: 'final', valueQuantity: { value: 4.0, unit: 'mmol/L' } },
+        ],
+      },
+    })
+    expect(boundRes.data.outcome).toBe('created')
+    expect(boundRes.data.receipt?.patientId).toBe(patientB)
+    expect(runtime.fhir.searchAll(scope, 'Observation', new URLSearchParams({ patient: 'Patient/P-COLLIDE-100' }))).toEqual([])
+    expect(runtime.fhir.searchAll(scope, 'Observation', new URLSearchParams({ patient: `Patient/${patientB}` }))).toHaveLength(1)
+
+    // 5. Ambiguous registered namespace (two patients share same (system, value)) -> rejected fail-closed!
+    runtime.fhir.create(scope, fhirResourceSchema.parse({
+      resourceType: 'Patient',
+      id: 'pat-dup-ni-1',
+      active: true,
+      name: [{ text: '重复身份证一' }],
+      birthDate: '1970-05-05',
+      identifier: [{ system: 'urn:oid:1.2.156.112605.1.1', value: '110101197005059999' }],
+    }))
+    runtime.fhir.create(scope, fhirResourceSchema.parse({
+      resourceType: 'Patient',
+      id: 'pat-dup-ni-2',
+      active: true,
+      name: [{ text: '重复身份证二' }],
+      birthDate: '1970-05-05',
+      identifier: [{ system: 'urn:oid:1.2.156.112605.1.1', value: '110101197005059999' }],
+    }))
+    expect(() => runtime.clinicalEvidence.ingestExternalReport({
+      context: lisActor,
+      idempotencyKey: `collide-ambig-ni-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-collide',
+        fillerReportNo: 'LIS-COLLIDE-AMBIG',
+        externalPatientId: 'urn:oid:1.2.156.112605.1.1|110101197005059999',
+        category: 'laboratory',
+        reportStatus: 'final',
+        observations: [],
+      },
+    })).toThrow(ExternalReportPatientUnmatchedError)
+  })
+
+  it('retires replaced observations on corrected replacement reports while keeping appended facts active, and excludes future-effective observations at earlier asOf', async () => {
+    const runtime = await bootMinimalRuntime(cleanups, '2026-08-24T09:00:00+08:00')
+    const doctorCookie = await runtime.signIn('doctor@demo.clinmesh.local')
+    const lisActor = runtime.identity.resolveSystemActor({
+      actorId: 'actor-lis-system',
+      epoch: 'epoch-1',
+      operation: 'evidence.external-report.ingest',
+      resource: 'external-report',
+      scenarioRunId: 'run-1',
+      workspaceId: 'workspace-demo',
+    })
+    const patientId = runtime.createPatient({
+      id: 'pat-corr-replace-01',
+      name: '更正替换回归患者',
+      birthDate: '1975-06-06',
+    })
+
+    // v1 final at 09:00 reports WRONG code A (2823-3 potassium 6.5)
+    runtime.clinicalEvidence.ingestExternalReport({
+      context: lisActor,
+      idempotencyKey: `corr-v1-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-main',
+        fillerReportNo: 'LIS-CORR-SWAP-01',
+        sourceRevision: 'v1',
+        patientId,
+        category: 'laboratory',
+        reportStatus: 'final',
+        effectiveAt: '2026-08-24T08:30:00+08:00',
+        issuedAt: '2026-08-24T09:00:00+08:00',
+        observations: [
+          { code: '2823-3', codeSystem: 'http://loinc.org', display: '血清钾', status: 'final', valueQuantity: { value: 6.5, unit: 'mmol/L' } },
+        ],
+      },
+    })
+
+    // v2 corrected at 10:00 replaces with code B (2160-0 creatinine 96)
+    runtime.advanceClock('2026-08-24T10:00:00+08:00')
+    runtime.clinicalEvidence.ingestExternalReport({
+      context: lisActor,
+      idempotencyKey: `corr-v2-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-main',
+        fillerReportNo: 'LIS-CORR-SWAP-01',
+        sourceRevision: 'v2',
+        patientId,
+        category: 'laboratory',
+        reportStatus: 'corrected',
+        effectiveAt: '2026-08-24T08:30:00+08:00',
+        issuedAt: '2026-08-24T10:00:00+08:00',
+        observations: [
+          { code: '2160-0', codeSystem: 'http://loinc.org', display: '血清肌酐', status: 'corrected', valueQuantity: { value: 96, unit: 'umol/L' } },
+        ],
+      },
+    })
+
+    // v3 appended at 11:00 appends code C (13457-7 LDL-C 2.9) -> MUST preserve v2 creatinine!
+    runtime.advanceClock('2026-08-24T11:00:00+08:00')
+    runtime.clinicalEvidence.ingestExternalReport({
+      context: lisActor,
+      idempotencyKey: `corr-v3-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-main',
+        fillerReportNo: 'LIS-CORR-SWAP-01',
+        sourceRevision: 'v3',
+        patientId,
+        category: 'laboratory',
+        reportStatus: 'appended',
+        effectiveAt: '2026-08-24T08:30:00+08:00',
+        issuedAt: '2026-08-24T11:00:00+08:00',
+        observations: [
+          { code: '13457-7', codeSystem: 'http://loinc.org', display: 'LDL-C', status: 'final', valueQuantity: { value: 2.9, unit: 'mmol/L' } },
+        ],
+      },
+    })
+
+    // Also ingest a report issued/received at 11:00 whose effectiveAt is 14:00 (future relative to 11:30!)
+    runtime.clinicalEvidence.ingestExternalReport({
+      context: lisActor,
+      idempotencyKey: `future-eff-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-main',
+        fillerReportNo: 'LIS-FUTURE-EFF-01',
+        sourceRevision: 'v1',
+        patientId,
+        category: 'laboratory',
+        reportStatus: 'final',
+        effectiveAt: '2026-08-24T14:00:00+08:00',
+        issuedAt: '2026-08-24T11:00:00+08:00',
+        observations: [
+          { code: '2951-2', codeSystem: 'http://loinc.org', display: '血清钠', status: 'final', valueQuantity: { value: 141, unit: 'mmol/L' } },
+        ],
+      },
+    })
+
+    const readLedger = async (asOf: string) => clinicalFactLedgerSchema.parse(
+      await (await runtime.app.request(
+        `/api/his/v1/patients/${patientId}/clinical-fact-ledger?subjectKind=patient&asOf=${encodeURIComponent(asOf)}`,
+        { headers: { cookie: doctorCookie } },
+      )).json(),
+    )
+
+    // Before v2 (09:30): wrong code A (2823-3) is active & eligible
+    const ledgerT1 = await readLedger('2026-08-24T09:30:00+08:00')
+    expect(ledgerT1.facts.filter(f => f.eligibleForScoringAndRedLine).map(f => f.itemCode.code)).toEqual(['2823-3'])
+
+    // After v2 corrected (10:30): code A (2823-3) is retired (no active non-error / eligible fact), ONLY code B (2160-0) is active!
+    const ledgerT2 = await readLedger('2026-08-24T10:30:00+08:00')
+    expect(ledgerT2.facts.filter(f => f.eligibleForScoringAndRedLine).map(f => f.itemCode.code)).toEqual(['2160-0'])
+    expect(ledgerT2.facts.filter(f => f.itemCode.code === '2823-3' && f.recordStatus !== 'entered-in-error')).toEqual([])
+
+    // After v3 appended (11:30): BOTH code B (2160-0) AND appended code C (13457-7) are active; future-effective 2951-2 (14:00) is EXCLUDED!
+    const ledgerT3 = await readLedger('2026-08-24T11:30:00+08:00')
+    expect(ledgerT3.facts.filter(f => f.eligibleForScoringAndRedLine).map(f => f.itemCode.code).toSorted())
+      .toEqual(['13457-7', '2160-0'])
+
+    // At 14:00: future-effective 2951-2 becomes visible & eligible
+    const ledgerT4 = await readLedger('2026-08-24T14:00:00+08:00')
+    expect(ledgerT4.facts.filter(f => f.eligibleForScoringAndRedLine).map(f => f.itemCode.code).toSorted())
+      .toEqual(['13457-7', '2160-0', '2951-2'])
+  })
+
+  it('rejects clinical_finding_link when observation does not belong to the specified DiagnosticReport or DocumentReference, or when both observations belong to the same report', async () => {
+    const runtime = await bootMinimalRuntime(cleanups, '2026-08-24T15:00:00+08:00')
+    const adminCookie = await runtime.signIn('admin@demo.clinmesh.local')
+    const doctorCookie = await runtime.signIn('doctor@demo.clinmesh.local')
+    const patientId = runtime.createPatient({
+      id: 'pat-fl-membership-01',
+      name: '定锚来源归属验证患者',
+      birthDate: '1966-08-08',
+    })
+
+    // Report 1 has TWO observations (obs1a, obs1b) + DocumentReference doc1
+    const r1 = ingestExternalReportResponseSchema.parse(await (await runtime.app.request(
+      '/api/his/v1/evidence/external-reports/ingest',
+      {
+        method: 'POST',
+        headers: authedHeaders(adminCookie, `fl-mem-r1-${randomUUID()}`),
+        body: JSON.stringify({
+          ingestionChannel: 'external-evidence-source',
+          sourceSystem: 'pacs-a',
+          fillerReportNo: 'CT-MEM-01',
+          patientId,
+          category: 'imaging',
+          reportStatus: 'final',
+          issuedAt: '2026-03-01T10:00:00+08:00',
+          observations: [
+            { code: 'PULM-NODULE-1', display: '右肺上叶结节', status: 'final', valueQuantity: { value: 6, unit: 'mm' } },
+            { code: 'PULM-NODULE-2', display: '左肺下叶结节', status: 'final', valueQuantity: { value: 4, unit: 'mm' } },
+          ],
+          documentReference: { contentType: 'application/pdf', title: '3月胸部CT.pdf' },
+        }),
+      },
+    )).json())
+    // Report 2 has ONE observation (obs2) + DocumentReference doc2
+    const r2 = ingestExternalReportResponseSchema.parse(await (await runtime.app.request(
+      '/api/his/v1/evidence/external-reports/ingest',
+      {
+        method: 'POST',
+        headers: authedHeaders(adminCookie, `fl-mem-r2-${randomUUID()}`),
+        body: JSON.stringify({
+          ingestionChannel: 'external-evidence-source',
+          sourceSystem: 'pacs-a',
+          fillerReportNo: 'CT-MEM-02',
+          patientId,
+          category: 'imaging',
+          reportStatus: 'final',
+          issuedAt: '2026-08-01T10:00:00+08:00',
+          observations: [
+            { code: 'PULM-NODULE-1', display: '右肺上叶结节', status: 'final', valueQuantity: { value: 8, unit: 'mm' } },
+          ],
+          documentReference: { contentType: 'application/pdf', title: '8月胸部CT.pdf' },
+        }),
+      },
+    )).json())
+    // Report 3 is an unrelated report of the SAME patient
+    const r3 = ingestExternalReportResponseSchema.parse(await (await runtime.app.request(
+      '/api/his/v1/evidence/external-reports/ingest',
+      {
+        method: 'POST',
+        headers: authedHeaders(adminCookie, `fl-mem-r3-${randomUUID()}`),
+        body: JSON.stringify({
+          ingestionChannel: 'external-evidence-source',
+          sourceSystem: 'pacs-a',
+          fillerReportNo: 'CT-MEM-UNRELATED',
+          patientId,
+          category: 'imaging',
+          reportStatus: 'final',
+          issuedAt: '2026-08-15T10:00:00+08:00',
+          observations: [],
+          documentReference: { contentType: 'application/pdf', title: '无关报告.pdf' },
+        }),
+      },
+    )).json())
+
+    const obs1a = r1.data.observationIds[0]!
+    const obs1b = r1.data.observationIds[1]!
+    const obs2 = r2.data.observationIds[0]!
+    const dr1Ref = `DiagnosticReport/${r1.data.diagnosticReportId!}`
+    const doc1Ref = `DocumentReference/${r1.data.documentReferenceId!}`
+    const dr2Ref = `DiagnosticReport/${r2.data.diagnosticReportId!}`
+    const doc2Ref = `DocumentReference/${r2.data.documentReferenceId!}`
+    const unrelatedDrRef = `DiagnosticReport/${r3.data.diagnosticReportId!}`
+    const unrelatedDocRef = `DocumentReference/${r3.data.documentReferenceId!}`
+
+    // 1. Unrelated DiagnosticReport on earlier side -> 409 FINDING_SOURCE_MEMBERSHIP_MISMATCH
+    const badDrRes = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links`, {
+      method: 'POST',
+      headers: authedHeaders(doctorCookie, `fl-bad-dr-${randomUUID()}`),
+      body: JSON.stringify({
+        bodySiteConceptCode: '44029006',
+        earlierObservationId: obs1a,
+        laterObservationId: obs2,
+        earlierSourceRef: unrelatedDrRef,
+        laterSourceRef: dr2Ref,
+        decision: 'confirmed-same',
+      }),
+    })
+    expect(badDrRes.status).toBe(409)
+    expect(apiErrorSchema.parse(await badDrRes.json()).error.code).toBe('FINDING_SOURCE_MEMBERSHIP_MISMATCH')
+
+    // 2. Unrelated DocumentReference on later side -> 409 FINDING_SOURCE_MEMBERSHIP_MISMATCH
+    const badDocRes = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links`, {
+      method: 'POST',
+      headers: authedHeaders(doctorCookie, `fl-bad-doc-${randomUUID()}`),
+      body: JSON.stringify({
+        bodySiteConceptCode: '44029006',
+        earlierObservationId: obs1a,
+        laterObservationId: obs2,
+        earlierSourceRef: doc1Ref,
+        laterSourceRef: unrelatedDocRef,
+        decision: 'confirmed-same',
+      }),
+    })
+    expect(badDocRes.status).toBe(409)
+    expect(apiErrorSchema.parse(await badDocRes.json()).error.code).toBe('FINDING_SOURCE_MEMBERSHIP_MISMATCH')
+
+    // 3. Swapped sources (obs1a paired with dr2Ref, obs2 paired with dr1Ref) -> 409 FINDING_SOURCE_MEMBERSHIP_MISMATCH
+    const swappedRes = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links`, {
+      method: 'POST',
+      headers: authedHeaders(doctorCookie, `fl-swap-${randomUUID()}`),
+      body: JSON.stringify({
+        bodySiteConceptCode: '44029006',
+        earlierObservationId: obs1a,
+        laterObservationId: obs2,
+        earlierSourceRef: dr2Ref,
+        laterSourceRef: dr1Ref,
+        decision: 'confirmed-same',
+      }),
+    })
+    expect(swappedRes.status).toBe(409)
+    expect(apiErrorSchema.parse(await swappedRes.json()).error.code).toBe('FINDING_SOURCE_MEMBERSHIP_MISMATCH')
+
+    // 4. Two observations from the EXACT SAME report via same DiagnosticReport -> 409 FINDING_LINK_SAME_REPORT_CONFLICT
+    const sameDrRes = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links`, {
+      method: 'POST',
+      headers: authedHeaders(doctorCookie, `fl-same-dr-${randomUUID()}`),
+      body: JSON.stringify({
+        bodySiteConceptCode: '44029006',
+        earlierObservationId: obs1a,
+        laterObservationId: obs1b,
+        earlierSourceRef: dr1Ref,
+        laterSourceRef: dr1Ref,
+        decision: 'distinct',
+      }),
+    })
+    expect(sameDrRes.status).toBe(409)
+    expect(apiErrorSchema.parse(await sameDrRes.json()).error.code).toBe('FINDING_LINK_SAME_REPORT_CONFLICT')
+
+    // 5. Two observations from the EXACT SAME report where one cites DiagnosticReport/dr1 and the other cites DocumentReference/doc1 -> ALSO 409 FINDING_LINK_SAME_REPORT_CONFLICT!
+    const sameExamMixedRefRes = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links`, {
+      method: 'POST',
+      headers: authedHeaders(doctorCookie, `fl-same-mixed-${randomUUID()}`),
+      body: JSON.stringify({
+        bodySiteConceptCode: '44029006',
+        earlierObservationId: obs1a,
+        laterObservationId: obs1b,
+        earlierSourceRef: dr1Ref,
+        laterSourceRef: doc1Ref,
+        decision: 'distinct',
+      }),
+    })
+    expect(sameExamMixedRefRes.status).toBe(409)
+    expect(apiErrorSchema.parse(await sameExamMixedRefRes.json()).error.code).toBe('FINDING_LINK_SAME_REPORT_CONFLICT')
+
+    // 6. Valid cross-period link (obs1a from doc1Ref -> obs2 from doc2Ref) succeeds!
+    const validRes = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links`, {
+      method: 'POST',
+      headers: authedHeaders(doctorCookie, `fl-valid-${randomUUID()}`),
+      body: JSON.stringify({
+        bodySiteConceptCode: '44029006',
+        earlierObservationId: obs1a,
+        laterObservationId: obs2,
+        earlierSourceRef: doc1Ref,
+        laterSourceRef: doc2Ref,
+        decision: 'confirmed-same',
+      }),
+    })
+    expect(validRes.status).toBe(200)
   })
 })

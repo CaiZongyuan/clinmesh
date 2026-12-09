@@ -1,4 +1,3 @@
-import { mkdir } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readServerConfig, readServerEnvironment } from './config.ts'
@@ -11,7 +10,6 @@ async function main(): Promise<void> {
   const defaultWebRoot = resolve(moduleDirectory, '../../web/dist')
   const webRoot = resolve(config.webRoot ?? defaultWebRoot)
   const databasePath = resolve(config.databasePath)
-  await mkdir(dirname(databasePath), { recursive: true })
   const supervisedRestart = process.env.CLINMESH_SUPERVISED_RESTART === '1'
     ? createSupervisedRestartController()
     : undefined

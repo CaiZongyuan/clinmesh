@@ -207,7 +207,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
   readonly supportsRequestControl = true
   readonly supportsUsageAccounting = true
   readonly #apiKey: string
-  readonly #assertEndpointAllowed: (() => void) | undefined
+  readonly #assertEndpointAllowed: ((targetUrl?: URL) => void) | undefined
   readonly #endpoint: URL
   readonly #fetch: CompletionFetch
   readonly #jsonSchemaRejectedModels = new Set<string>()
@@ -217,7 +217,7 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
 
   constructor(options: {
     apiKey: string
-    assertEndpointAllowed?: () => void
+    assertEndpointAllowed?: (targetUrl?: URL) => void
     baseUrl: string
     fetch?: CompletionFetch
     maxRequestBytes?: number
@@ -267,7 +267,11 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
     let attempts = 0
     const responseContents = new WeakMap<Response, string>()
     const request = async (payload: unknown): Promise<Response> => {
-      invokeChatCompletionRequestControl(this.#assertEndpointAllowed)
+      invokeChatCompletionRequestControl(
+        this.#assertEndpointAllowed === undefined
+          ? undefined
+          : () => this.#assertEndpointAllowed!(this.#endpoint),
+      )
       if (attempts >= (input.maxAttempts ?? 3)) {
         throw new ChatCompletionsError('AI_RESPONSE_INVALID', 'The structured response attempt budget was exhausted')
       }
@@ -295,9 +299,34 @@ export class OpenAIChatCompletionsClient implements JsonChatCompletionsProvider 
             'content-type': 'application/json',
           },
           method: 'POST',
+          redirect: 'manual',
           signal,
         })
         input.onResponse?.()
+        if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+          await response.body?.cancel().catch(() => undefined)
+          const outcome = openAIOutcome(response, undefined)
+          settled = true
+          settleChatCompletionUsage(input, attemptId, outcome)
+          if (outcome.status !== 'unknown') invokeChatCompletionRequestControl(input.onRequestComplete)
+          const location = response.headers.get('location')
+          if (location !== null && this.#assertEndpointAllowed !== undefined) {
+            let redirectUrl: URL | undefined
+            try {
+              redirectUrl = new URL(location, this.#endpoint)
+            } catch {
+              redirectUrl = undefined
+            }
+            if (redirectUrl !== undefined) {
+              invokeChatCompletionRequestControl(() => this.#assertEndpointAllowed!(redirectUrl))
+            }
+          }
+          throw new ChatCompletionsError(
+            'AI_REQUEST_FAILED',
+            `The AI provider returned HTTP redirect ${response.status}; redirects are disabled for structured completions`,
+            { httpStatus: response.status },
+          )
+        }
         const content = await readBoundedResponse(response, this.#maxResponseBytes)
         responseContents.set(response, content)
         let value: unknown

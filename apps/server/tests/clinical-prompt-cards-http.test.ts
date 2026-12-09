@@ -26,8 +26,14 @@ import {
   inpatientInvestigationResponseSchema,
   inpatientInvestigationsSchema,
 } from '@clinmesh/contracts/inpatient-investigations'
+import { createReferenceMedicationListAdapter } from '../src/adapters/index.ts'
 import { OpenAIChatCompletionsClient } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
+import { MEDICATION_LIST_PORT } from '../src/kernel/index.ts'
+import {
+  createClinMeshRuntime,
+  type ClinMeshSliceAssemblyOptions,
+} from '../src/runtime.ts'
 import {
   createPciPaymentDrgFixture,
   parsePciResponse,
@@ -1615,4 +1621,358 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       spy.mockRestore()
     }
   })
+
+  it('wires external medication-list narrow port into outpatient CDS so active external medications trigger DAPT bleeding-risk prompts (connected-with-meds)', async () => {
+    const medAdapter = createReferenceMedicationListAdapter()
+    const slice = await setupOutpatientSlice({
+      capabilityScope: 'specialist-lite',
+      enabledModules: [
+        'identity',
+        'hospital-catalog',
+        'billing',
+        'clinical-evidence',
+        'cds',
+        'outpatient',
+      ],
+      externalPorts: [
+        { token: MEDICATION_LIST_PORT, implementation: medAdapter },
+      ],
+    })
+
+    const visit = await createSliceOutpatientVisit(slice, '稳定性冠心病复诊配药评估')
+    insertSliceCondition(slice, {
+      code: 'I25.1',
+      display: '冠状动脉粥样硬化性心脏病',
+      encounterId: visit.encounterId,
+      patientId: visit.patientId,
+    })
+
+    // External pharmacy reports patient is actively taking clopidogrel (P2Y12 inhibitor)
+    medAdapter.setPatientMedications(visit.patientId, [
+      {
+        medicationOrderId: 'ext-rx-clop-001',
+        sourceSystem: 'hospital-pharmacy-ext',
+        sourceOrigin: 'external-his',
+        medicationCode: 'medication-clopidogrel',
+        medicationDisplay: '硫酸氢氯吡格雷片 75mg',
+        doseText: '75 mg',
+        frequencyText: 'QD',
+        status: 'active',
+      },
+    ])
+
+    // Doctor selects aspirin candidate class -> combined with active external P2Y12 must trigger DAPT bleeding-risk warning
+    const prompts = await slice.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=order-draft-select&candidateMedicationClasses=antiplatelet-aspirin`,
+      clinicalPromptBundleSchema,
+    )
+    const daptCard = prompts.cards.find(
+      c => c.category === 'order-set-risk' && c.cardId === 'order-draft-select:risk-tag:coronary-cad:dapt-bleeding-risk',
+    )
+    expect(daptCard).toBeDefined()
+    expect(daptCard?.indicator).toBe('warning')
+    expect(daptCard?.riskTags.some(t => t.id === 'dapt-bleeding-risk')).toBe(true)
+    expect(prompts.cards.some(c => c.cardId === 'order-draft-select:medication-list-unavailable')).toBe(false)
+
+    // External local pharmacy code with matching hospital catalog display also resolves P2Y12 cleanly
+    medAdapter.setPatientMedications(visit.patientId, [
+      {
+        medicationOrderId: 'ext-rx-clop-002',
+        sourceSystem: 'hospital-pharmacy-ext',
+        sourceOrigin: 'external-his',
+        medicationCode: 'EXT-HIS-CLOP-75',
+        medicationDisplay: '硫酸氢氯吡格雷片',
+        status: 'active',
+      },
+    ])
+    const localCodePrompts = await slice.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=order-draft-select&candidateMedicationClasses=antiplatelet-aspirin`,
+      clinicalPromptBundleSchema,
+    )
+    expect(localCodePrompts.cards.some(c => c.cardId === 'order-draft-select:risk-tag:coronary-cad:dapt-bleeding-risk')).toBe(true)
+    expect(localCodePrompts.cards.some(c => c.cardId === 'order-draft-select:medication-list-unavailable')).toBe(false)
+  })
+
+  it('distinguishes connected-empty medication-list from unavailable states without emitting medication-list warnings or false DAPT prompts', async () => {
+    const medAdapter = createReferenceMedicationListAdapter()
+    const slice = await setupOutpatientSlice({
+      capabilityScope: 'specialist-lite',
+      enabledModules: [
+        'identity',
+        'hospital-catalog',
+        'billing',
+        'clinical-evidence',
+        'cds',
+        'outpatient',
+      ],
+      externalPorts: [
+        { token: MEDICATION_LIST_PORT, implementation: medAdapter },
+      ],
+    })
+
+    const visit = await createSliceOutpatientVisit(slice, '稳定性冠心病复诊配药评估')
+    insertSliceCondition(slice, {
+      code: 'I25.1',
+      display: '冠状动脉粥样硬化性心脏病',
+      encounterId: visit.encounterId,
+      patientId: visit.patientId,
+    })
+    medAdapter.clearPatientMedications(visit.patientId)
+
+    const prompts = await slice.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=order-draft-select&candidateMedicationClasses=antiplatelet-aspirin`,
+      clinicalPromptBundleSchema,
+    )
+    expect(prompts.cards.some(c => c.cardId === 'order-draft-select:risk-tag:coronary-cad:dapt-bleeding-risk')).toBe(false)
+    expect(prompts.cards.some(c => c.cardId === 'order-draft-select:medication-list-unavailable')).toBe(false)
+  })
+
+  it('emits explicit fail-safe warnings when medication-list is unconnected or degraded (unknown) without falsely assuming zero active medications', async () => {
+    // Part A: unconnected slice (pharmacy disabled & no external medication-list adapter)
+    const unconnectedSlice = await setupOutpatientSlice({
+      capabilityScope: 'specialist-lite',
+      enabledModules: [
+        'identity',
+        'hospital-catalog',
+        'billing',
+        'clinical-evidence',
+        'cds',
+        'outpatient',
+      ],
+    })
+    const visitUnconnected = await createSliceOutpatientVisit(unconnectedSlice, '稳定性冠心病复诊配药评估')
+    insertSliceCondition(unconnectedSlice, {
+      code: 'I25.1',
+      display: '冠状动脉粥样硬化性心脏病',
+      encounterId: visitUnconnected.encounterId,
+      patientId: visitUnconnected.patientId,
+    })
+
+    const unconnectedPrompts = await unconnectedSlice.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visitUnconnected.caseId}/clinical-prompts?timing=order-draft-select&candidateMedicationClasses=antiplatelet-aspirin`,
+      clinicalPromptBundleSchema,
+    )
+    const unconnectedWarning = unconnectedPrompts.cards.find(
+      c => c.cardId === 'order-draft-select:medication-list-unavailable',
+    )
+    expect(unconnectedWarning).toBeDefined()
+    expect(unconnectedWarning?.category).toBe('missing-fact')
+    expect(unconnectedWarning?.indicator).toBe('warning')
+    expect(unconnectedWarning?.ruleId).toBe('medication-list:unconnected')
+    expect(unconnectedWarning?.source.conclusionKind).toBe('medication-list-unconnected')
+    expect(unconnectedWarning?.detail).toContain('不能假定患者无在用药物')
+
+    // Part B: degraded/faulted external adapter returns status='unknown' -> fail-safe unknown warning, then clean recovery
+    const medAdapter = createReferenceMedicationListAdapter()
+    const degradedSlice = await setupOutpatientSlice({
+      capabilityScope: 'specialist-lite',
+      enabledModules: [
+        'identity',
+        'hospital-catalog',
+        'billing',
+        'clinical-evidence',
+        'cds',
+        'outpatient',
+      ],
+      externalPorts: [
+        { token: MEDICATION_LIST_PORT, implementation: medAdapter },
+      ],
+    })
+    const visitDegraded = await createSliceOutpatientVisit(degradedSlice, '稳定性冠心病复诊配药评估')
+    insertSliceCondition(degradedSlice, {
+      code: 'I25.1',
+      display: '冠状动脉粥样硬化性心脏病',
+      encounterId: visitDegraded.encounterId,
+      patientId: visitDegraded.patientId,
+    })
+    medAdapter.setPatientMedications(visitDegraded.patientId, [
+      {
+        medicationOrderId: 'ext-rx-clop-recover',
+        sourceSystem: 'hospital-pharmacy-ext',
+        sourceOrigin: 'external-his',
+        medicationCode: 'medication-clopidogrel',
+        medicationDisplay: '硫酸氢氯吡格雷片 75mg',
+        status: 'active',
+      },
+    ])
+    medAdapter.faults.enqueueFault('queryActiveMedications', {
+      kind: 'timeout',
+      reason: '外部药房接口响应超时',
+    })
+
+    const unknownPrompts = await degradedSlice.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visitDegraded.caseId}/clinical-prompts?timing=order-draft-select&candidateMedicationClasses=antiplatelet-aspirin`,
+      clinicalPromptBundleSchema,
+    )
+    const unknownWarning = unknownPrompts.cards.find(
+      c => c.cardId === 'order-draft-select:medication-list-unavailable',
+    )
+    expect(unknownWarning).toBeDefined()
+    expect(unknownWarning?.category).toBe('missing-fact')
+    expect(unknownWarning?.indicator).toBe('warning')
+    expect(unknownWarning?.ruleId).toBe('medication-list:unknown')
+    expect(unknownWarning?.source.conclusionKind).toBe('medication-list-unknown')
+    expect(unknownWarning?.detail).toContain('不能假定患者无在用药物')
+
+    // Subsequent call after upstream recovery must drop the ephemeral warning and restore DAPT detection
+    const recoveredPrompts = await degradedSlice.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visitDegraded.caseId}/clinical-prompts?timing=order-draft-select&candidateMedicationClasses=antiplatelet-aspirin`,
+      clinicalPromptBundleSchema,
+    )
+    expect(recoveredPrompts.cards.some(c => c.cardId === 'order-draft-select:medication-list-unavailable')).toBe(false)
+    expect(recoveredPrompts.cards.some(c => c.cardId === 'order-draft-select:risk-tag:coronary-cad:dapt-bleeding-risk')).toBe(true)
+
+    // Historical replay with reevaluateWithLatestKnowledge=true must never pollute knowledge reevaluateDiffs
+    // with the runtime connectivity warning card (`medication-list-unavailable`).
+    const replayPrompts = await degradedSlice.read(
+      'doctor',
+      `/api/his/v1/doctor/cases/${visitDegraded.caseId}/clinical-prompts?timing=encounter-open&asOf=${encodeURIComponent('2026-06-15T10:00:00+08:00')}&reevaluateWithLatestKnowledge=true`,
+      clinicalPromptBundleSchema,
+    )
+    expect(
+      (replayPrompts.reevaluateDiffs ?? []).some(
+        diff => diff.cardId === 'encounter-open:medication-list-unavailable',
+      ),
+    ).toBe(false)
+  })
+
+  async function setupOutpatientSlice(assembly: ClinMeshSliceAssemblyOptions) {
+    const prepared = await preparePciPaymentDrgFixture()
+    cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
+    const guidelineDbPath = join(prepared.directory, 'guidelines.sqlite')
+    const writer = new GuidelineCorpus({ databasePath: guidelineDbPath })
+    cleanups.push(async () => writer.close())
+    writer.importDocuments(pciGuidelineDocuments())
+    const { enabledModules: _omitted, ...baseOptions } = prepared.options
+    const runtime = await createClinMeshRuntime({
+      ...baseOptions,
+      assembly,
+      guidelineDatabasePath: guidelineDbPath,
+    })
+    cleanups.push(() => runtime.close())
+    const cookies = new Map<string, string>()
+    const login = async (role: string) => {
+      const cached = cookies.get(role)
+      if (cached !== undefined) return cached
+      const response = await runtime.app.request('/api/auth/sign-in/email', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+        body: JSON.stringify({ email: `${role}@demo.clinmesh.local`, password: prepared.password }),
+      })
+      expect(response.status).toBe(200)
+      const cookie = response.headers.get('set-cookie')!.split(';', 1)[0]!
+      cookies.set(role, cookie)
+      return cookie
+    }
+    const request = async (
+      role: string,
+      path: string,
+      input?: unknown,
+      key = randomUUID(),
+      expectedVersions?: Record<string, string>,
+    ) => (
+      input === undefined
+        ? runtime.app.request(path, { headers: { cookie: await login(role) } })
+        : runtime.app.request(path, {
+            method: 'POST',
+            headers: {
+              cookie: await login(role),
+              origin: 'http://localhost',
+              'content-type': 'application/json',
+              'idempotency-key': key,
+            },
+            body: JSON.stringify({ input, ...(expectedVersions === undefined ? {} : { expectedVersions }) }),
+          })
+    )
+    const read = async <T>(role: string, path: string, schema: z.ZodType<T>) => (
+      parsePciResponse(schema, await request(role, path))
+    )
+    return { read, request, runtime }
+  }
+
+  async function createSliceOutpatientVisit(
+    slice: Awaited<ReturnType<typeof setupOutpatientSlice>>,
+    chiefComplaint: string,
+  ) {
+    const patient = (await parsePciResponse(
+      createPatientResponseSchema,
+      await slice.request('registrar', '/api/his/v1/patients', {
+        birthDate: '1965-05-10',
+        gender: 'male',
+        identifier: `SYN-MEDLIST-${randomUUID()}`,
+        name: '外部用药窄端口测试患者',
+      }, randomUUID(), {}),
+    )).data.patient
+    const catalog = await slice.read('registrar', '/api/his/v1/catalogs/registration', registrationCatalogSchema)
+    const registered = (await parsePciResponse(
+      registrationResponseSchema,
+      await slice.request('registrar', '/api/his/v1/registrations/actions/register', {
+        departmentId: catalog.departments[0]!.id,
+        locationId: catalog.locations[0]!.id,
+        patientId: patient.id,
+        visitDate: catalog.virtualDate,
+        visitTypeId: catalog.visitTypes[0]!.id,
+      }, randomUUID(), {
+        [`Patient/${patient.id}`]: patient.versionId,
+      }),
+    )).data
+    const triaged = await parsePciResponse(
+      triageResponseSchema,
+      await slice.request('triage', `/api/his/v1/encounters/${registered.encounterId}/actions/record-triage`, {
+        acuityCode: 'level-2',
+        bloodPressure: { diastolicMmHg: 82, systolicMmHg: 134 },
+        chiefComplaint,
+        heightCm: 170,
+        oxygenSaturationPct: 98,
+        pulseBpm: 76,
+        respirationBpm: 18,
+        temperatureC: 36.6,
+        weightKg: 72,
+      }, randomUUID(), {
+        [`Encounter/${registered.encounterId}`]: '1',
+        [`Task/${registered.queueTaskId}`]: '1',
+      }),
+    )
+    await parsePciResponse(
+      startVisitResponseSchema,
+      await slice.request('doctor', `/api/his/v1/encounters/${registered.encounterId}/actions/start-first-visit`, {}, randomUUID(), {
+        [`Encounter/${registered.encounterId}`]: triaged.data.encounterVersion,
+        [`Task/${triaged.data.doctorTaskId}`]: '1',
+      }),
+    )
+    const queue = await slice.read('doctor', '/api/his/v1/doctor/queue', doctorQueueSchema)
+    const item = queue.items.find(row => row.encounterId === registered.encounterId)!
+    return { caseId: item.caseId, encounterId: registered.encounterId, patientId: registered.patientId }
+  }
+
+  function insertSliceCondition(
+    slice: Awaited<ReturnType<typeof setupOutpatientSlice>>,
+    input: { code: string; display: string; encounterId: string; patientId: string },
+  ) {
+    const row = slice.runtime.database.driver.prepare(`
+      SELECT workspace_id, epoch FROM scenario_run
+      WHERE status = 'active'
+      ORDER BY started_at DESC LIMIT 1
+    `).get() as { epoch: string; workspace_id: string }
+    const timeRow = slice.runtime.database.driver.prepare(`
+      SELECT virtual_time FROM scenario_epoch_state
+      WHERE workspace_id = ? AND epoch = ?
+    `).get(row.workspace_id, row.epoch) as { virtual_time: string }
+    slice.runtime.fhir.create({ epoch: row.epoch, workspaceId: row.workspace_id }, {
+      clinicalStatus: { coding: [{ code: 'active', system: 'http://terminology.hl7.org/CodeSystem/condition-clinical' }] },
+      code: { coding: [{ code: input.code, display: input.display, system: 'http://hl7.org/fhir/sid/icd-10' }], text: input.display },
+      encounter: { reference: `Encounter/${input.encounterId}` },
+      id: `cond-${randomUUID()}`,
+      recordedDate: timeRow.virtual_time,
+      resourceType: 'Condition',
+      subject: { reference: `Patient/${input.patientId}` },
+      verificationStatus: { coding: [{ code: 'confirmed', system: 'http://terminology.hl7.org/CodeSystem/condition-ver-status' }] },
+    })
+  }
 })
