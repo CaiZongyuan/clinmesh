@@ -260,18 +260,21 @@ export class ConsultationDialogueService {
   }): Promise<z.infer<typeof sendConsultationMessageResponseSchema>> {
     if (this.#shutdown.signal.aborted) throw this.#attemptError('CONSULTATION_REPLY_UNKNOWN')
     const caseId = this.#workflow.authorizeConsultation(input.context, input.encounterId)
-    const binding = this.#workflow.casePersonaBinding(input.context, caseId)
-    if (binding !== undefined && isLegacyPatientPersonaContent(binding.content)) {
-      throw new ConsultationDialogueError('CONSULTATION_PERSONA_OUTDATED', 'Regenerate the legacy persona before starting a free dialogue consultation')
+    const doctorTurnKey = `${input.idempotencyKey}:doctor-turn`
+    const previouslyAccepted = this.#previouslyAccepted(input.context, 'consultation.doctor-turn.append', doctorTurnKey)
+    if (!previouslyAccepted) {
+      const binding = this.#workflow.casePersonaBinding(input.context, caseId)
+      if (binding !== undefined && isLegacyPatientPersonaContent(binding.content)) {
+        throw new ConsultationDialogueError('CONSULTATION_PERSONA_OUTDATED', 'Regenerate the legacy persona before starting a free dialogue consultation')
+      }
+      this.#agentSessions?.providers.assertClientLlmEndpointOverrides(parseLlmHeaders(input.llmHeaders), input.context.actorId)
     }
-    this.#agentSessions?.providers.assertClientLlmEndpointOverrides(parseLlmHeaders(input.llmHeaders), input.context.actorId)
-    const previouslyAccepted = this.#previouslyAccepted(input.context, 'consultation.doctor-turn.append', `${input.idempotencyKey}:doctor-turn`)
     const doctorTurn = this.#workflow.appendDoctorConsultationTurn({
       context: input.context,
       encounterId: input.encounterId,
       expectedConsultationVersion: input.expectedConsultationVersion,
       expectedVersions: input.expectedVersions,
-      idempotencyKey: `${input.idempotencyKey}:doctor-turn`,
+      idempotencyKey: doctorTurnKey,
       message: input.message,
     })
     const answered = this.#workflow.patientTurnAfter(input.context, input.encounterId, doctorTurn.data.turn.sequence)
@@ -312,8 +315,10 @@ export class ConsultationDialogueService {
   }): Promise<z.infer<typeof retryConsultationReplyResponseSchema>> {
     if (this.#shutdown.signal.aborted) throw this.#attemptError('CONSULTATION_REPLY_UNKNOWN')
     this.#workflow.authorizeConsultation(input.context, input.encounterId)
-    this.#agentSessions?.providers.assertClientLlmEndpointOverrides(parseLlmHeaders(input.llmHeaders), input.context.actorId)
     const previouslyAccepted = this.#previouslyAccepted(input.context, 'consultation.reply.accept', input.idempotencyKey)
+    if (!previouslyAccepted) {
+      this.#agentSessions?.providers.assertClientLlmEndpointOverrides(parseLlmHeaders(input.llmHeaders), input.context.actorId)
+    }
     const accepted = this.#commands.execute({
       context: input.context,
       dataSchema: z.object({ caseId: z.string(), turn: consultationTurnSchema }),
@@ -480,8 +485,7 @@ export class ConsultationDialogueService {
       || parsedHeaders.provider === 'mock'
       || parsedHeaders.apiKey !== undefined
       || (parsedHeaders.mode === 'local' && parsedHeaders.localProviderId !== undefined)
-    // The injected provider owns its endpoint. URL-only headers and saved addresses
-    // are validated at entry and ignored when this provider is selected.
+    // The injected provider always uses its configured endpoint.
     const hasLegacyInjectedProvider = !hasExplicitModelOverride
       && this.#provider !== undefined
       && this.#model !== undefined
@@ -509,6 +513,7 @@ export class ConsultationDialogueService {
     try {
       let modelForInjected: string | undefined
       if (hasLegacyInjectedProvider) {
+        this.#agentSessions?.providers.assertClientLlmEndpointOverrides(parsedHeaders, input.context.actorId)
         const defaultModel = this.#model!
         const taskId = `dialogue:${input.context.epoch}:${input.encounterId}:${input.doctorSequence}:${attempt.attempt_id}`
         modelForInjected = await this.#untilAborted(signal, () => this.#models?.bind(input.context.workspaceId, taskId, defaultModel, signal)
