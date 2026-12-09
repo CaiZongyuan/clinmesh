@@ -442,6 +442,35 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
       headers: { cookie: doctorCookie },
     })
     expect(fhirBundleSchema.parse(await observationSearch.json())).toMatchObject({ total: 1 })
+
+    // 业务时钟推进至次日后，分诊护士的已分诊队列不再包含昨日已分诊病例
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
+    const currentRun = await (await runtime.app.request('/api/sim/v1/scenario-runs/current', {
+      headers: { cookie: adminCookie },
+    })).json() as { scenarioRunId: string; virtualTime: string }
+    const advanceRes = await runtime.app.request(
+      `/api/sim/v1/scenario-runs/${currentRun.scenarioRunId}/actions/advance-time`,
+      {
+        method: 'POST',
+        headers: commandHeaders(adminCookie),
+        body: JSON.stringify({
+          input: {
+            expectedVirtualTime: currentRun.virtualTime,
+            targetVirtualTime: '2026-08-25T08:30:00+08:00',
+          },
+        }),
+      },
+    )
+    expect(advanceRes.status).toBe(200)
+    const nextDayCompletedQueue = await runtime.app.request(
+      '/api/his/v1/triage/queue?status=completed&pageSize=20',
+      { headers: { cookie: triageCookie } },
+    )
+    expect(nextDayCompletedQueue.status).toBe(200)
+    expect(triageQueueSchema.parse(await nextDayCompletedQueue.json())).toMatchObject({
+      items: [],
+      total: 0,
+    })
   })
 
   it('starts the first visit, saves a CAS draft, and issues one laboratory request with one charge', async () => {

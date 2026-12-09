@@ -193,6 +193,7 @@ export async function startConsultationCase(runtime: Awaited<ReturnType<typeof c
   const detail = await startedResponse.json() as { data: {
     encounterId: string
     outpatientCaseId: string
+    patientId: string
     queueTaskId: string
   } }
   const encounterId = detail.data.encounterId
@@ -223,6 +224,7 @@ export async function startConsultationCase(runtime: Awaited<ReturnType<typeof c
     encounterId,
     encounterVersion: triageData.data.encounterVersion,
     outpatientCaseId: detail.data.outpatientCaseId,
+    patientId: detail.data.patientId,
   }
 }
 

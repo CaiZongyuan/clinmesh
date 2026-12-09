@@ -442,7 +442,10 @@ function patientAddressText(resource: FhirResource): string | undefined {
   return typeof first?.text === 'string' && first.text.length > 0 ? first.text : undefined
 }
 
-export function patientSummary(resource: FhirResource): PatientSummary {
+export function patientSummary(
+  resource: FhirResource,
+  options?: { readonly omitAddress?: boolean | undefined },
+): PatientSummary {
   const identifier = Array.isArray(resource.identifier)
     ? (resource.identifier[0] as { value?: unknown } | undefined)?.value
     : undefined
@@ -452,7 +455,7 @@ export function patientSummary(resource: FhirResource): PatientSummary {
   const clinicalName = typeof name === 'string'
     ? name.replace(/^合成(?:候选|密度)?患者/, '').replace(/^Synthetic\s+(?:candidate\s+)?patient\s+/i, '')
     : ''
-  const address = patientAddressText(resource)
+  const address = options?.omitAddress === true ? undefined : patientAddressText(resource)
   return {
     ...(address === undefined ? {} : { address }),
     ...(typeof resource.birthDate === 'string' ? { birthDate: resource.birthDate } : {}),
@@ -799,6 +802,7 @@ export const documentBundleEntrySchema = z.object({
 export const caseEncounterRowSchema = z.object({
   account_id: z.string(),
   case_id: z.string(),
+  department_id: z.string(),
   doctor_task_id: z.string().nullable(),
   encounter_id: z.string(),
   patient_id: z.string(),

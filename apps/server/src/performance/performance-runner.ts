@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
-import { PRACTITIONER_ROLE_HEADER, doctorCaseDetailSchema, doctorQueueSchema, serviceCatalogSearchSchema } from '@clinmesh/contracts/his'
+import { PRACTITIONER_ROLE_HEADER, doctorCaseDetailSchema, doctorQueueSchema, patientSearchSchema, serviceCatalogSearchSchema } from '@clinmesh/contracts/his'
 import { InMemorySpanExporter } from '@opentelemetry/sdk-trace'
 import {
   referenceDiagnosisCatalogSearchSchema,
@@ -14,10 +14,14 @@ import Database from 'better-sqlite3'
 import { z } from 'zod'
 import {
   CommandExecutor,
+  FHIR_ACCESS_PREDICATE_PORT,
+  FhirRepository,
   TELEMETRY_ATTRIBUTES,
   type ActorContext,
   type ClinMeshTelemetryOptions,
 } from '../kernel/index.ts'
+import { ACCESS_JUDGMENT_PORT } from '../modules/identity/index.ts'
+import { OutpatientCaseRepository } from '../modules/outpatient/index.ts'
 import type { CustomMockResponder } from '../infrastructure/agents/byok-provider-resolver.ts'
 import type {
   ScenarioGenerationProvider,
@@ -971,6 +975,286 @@ async function runPatientCaseDetailOpenHotPath(directory: string): Promise<Perfo
   }
 }
 
+async function seedOutpatientAccessCases(
+  runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>,
+): Promise<{
+  readonly departmentId: string
+  readonly doctorContext: ActorContext
+  readonly doctorCookie: string
+  readonly searchQuery: string
+}> {
+  const registrarCookie = await signInAdministrator(runtime, 'registrar@demo.clinmesh.local')
+  const triageCookie = await signInAdministrator(runtime, 'triage@demo.clinmesh.local')
+  const doctorCookie = await signInAdministrator(runtime, 'doctor@demo.clinmesh.local')
+  const registrarContext = (await runtime.identity.resolveSessionContext(
+    new Headers({ cookie: registrarCookie }),
+  )).actor
+  const triageContext = (await runtime.identity.resolveSessionContext(
+    new Headers({ cookie: triageCookie }),
+  )).actor
+  const doctorContext = (await runtime.identity.resolveSessionContext(
+    new Headers({ cookie: doctorCookie }),
+  )).actor
+  const catalog = runtime.workflow.registrationCatalog(registrarContext)
+  const departmentId = catalog.departments[0]!.id
+  const locationId = catalog.locations[0]!.id
+  const visitTypeId = catalog.visitTypes[0]!.id
+  const searchQuery = '性能访问检索患者'
+
+  for (let index = 0; index < 8; index += 1) {
+    const patient = runtime.workflow.createPatient({
+      context: registrarContext,
+      expectedVersions: {},
+      idempotencyKey: `perf-access-create-patient-${index}`,
+      patient: {
+        birthDate: '1986-04-12',
+        gender: index % 2 === 0 ? 'male' : 'female',
+        identifier: `PERF-ACCESS-${String(index + 1).padStart(3, '0')}`,
+        name: `${searchQuery}${String(index + 1).padStart(2, '0')}`,
+      },
+    }).data.patient
+    const registered = runtime.workflow.register({
+      context: registrarContext,
+      expectedVersions: { [`Patient/${patient.id}`]: patient.versionId ?? '1' },
+      idempotencyKey: `perf-access-register-${index}`,
+      registration: {
+        departmentId,
+        locationId,
+        patientId: patient.id,
+        visitDate: catalog.virtualDate,
+        visitTypeId,
+      },
+    }).data
+    const triaged = runtime.workflow.recordTriage({
+      context: triageContext,
+      encounterId: registered.encounterId,
+      expectedVersions: {
+        [`Encounter/${registered.encounterId}`]: '1',
+        [`Task/${registered.queueTaskId}`]: '1',
+      },
+      idempotencyKey: `perf-access-triage-${index}`,
+      triage: {
+        acuityCode: 'level-3',
+        bloodPressure: { diastolicMmHg: 80, systolicMmHg: 124 },
+        chiefComplaint: '规律随访评估',
+        oxygenSaturationPct: 98,
+        pulseBpm: 76,
+        respirationBpm: 18,
+        temperatureC: 36.5,
+      },
+    }).data
+    if (index < 4) {
+      runtime.outpatient.startFirstVisit({
+        context: doctorContext,
+        encounterId: registered.encounterId,
+        expectedVersions: {
+          [`Encounter/${registered.encounterId}`]: triaged.encounterVersion,
+          [`Task/${triaged.doctorTaskId}`]: '1',
+        },
+        idempotencyKey: `perf-access-start-${index}`,
+      })
+    }
+  }
+  return { departmentId, doctorContext, doctorCookie, searchQuery }
+}
+
+async function runOutpatientQueueAccessWorkload(directory: string): Promise<PerformanceWorkloadResult> {
+  const probe = new SqlitePerformanceProbe()
+  const databasePath = join(directory, 'outpatient-queue-access.sqlite')
+  const runtime = await createRuntime(databasePath, probe)
+  try {
+    const { departmentId, doctorContext, doctorCookie } = await seedOutpatientAccessCases(runtime)
+    const accessJudgment = runtime.moduleHost.ports.resolve(ACCESS_JUDGMENT_PORT)
+    const caseRepo = new OutpatientCaseRepository(runtime.database)
+    const queuePredicate = accessJudgment.buildOutpatientQueueAccessPredicate(
+      doctorContext,
+      {
+        workspaceIdExpr: 'outpatient_case.workspace_id',
+        epochExpr: 'outpatient_case.epoch',
+        caseIdExpr: 'outpatient_case.case_id',
+        patientIdExpr: 'outpatient_case.patient_id',
+        statusExpr: 'outpatient_case.status',
+      },
+    )
+    const departmentDoctorContext = {
+      ...doctorContext,
+      organizationId: departmentId,
+    }
+    const departmentQueuePredicate = accessJudgment.buildOutpatientQueueAccessPredicate(
+      departmentDoctorContext,
+      {
+        workspaceIdExpr: 'outpatient_case.workspace_id',
+        epochExpr: 'outpatient_case.epoch',
+        caseIdExpr: 'outpatient_case.case_id',
+        patientIdExpr: 'outpatient_case.patient_id',
+        statusExpr: 'outpatient_case.status',
+      },
+    )
+
+    runtime.database.driver.pragma('wal_checkpoint(TRUNCATE)')
+    const beforeBytes = await databaseBytes(databasePath)
+    const beforeTrace = readActionTraceMetrics(runtime.database)
+    probe.reset()
+    const latenciesMs: number[] = []
+    const iterations = 12
+    let errorCount = 0
+    const startedAt = performance.now()
+    for (let index = 0; index < iterations; index += 1) {
+      const view = index % 2 === 0 ? 'active' : 'waiting'
+      const sampleStartedAt = performance.now()
+      const response = await runtime.app.request(`/api/his/v1/doctor/queue?page=1&pageSize=20&view=${view}`, {
+        headers: { cookie: doctorCookie },
+      })
+      latenciesMs.push(performance.now() - sampleStartedAt)
+      if (!response.ok) {
+        errorCount += 1
+        continue
+      }
+      doctorQueueSchema.parse(await response.json())
+    }
+    const elapsedMs = performance.now() - startedAt
+    const snapshot = probe.snapshot()
+    const afterTrace = readActionTraceMetrics(runtime.database)
+
+    const queryPlan = [
+      caseRepo.explainDoctorQueuePagePlan(doctorContext, {
+        statuses: ['first-visit', 'awaiting-lab-payment', 'awaiting-lis', 'awaiting-revisit', 'revisit-draft', 'awaiting-medication-payment', 'awaiting-dispense'],
+        accessPredicate: queuePredicate,
+        page: 1,
+        pageSize: 20,
+      }).join('\n'),
+      caseRepo.explainDoctorQueuePagePlan(doctorContext, {
+        statuses: ['awaiting-doctor'],
+        accessPredicate: queuePredicate,
+        page: 1,
+        pageSize: 20,
+      }).join('\n'),
+      caseRepo.explainDoctorQueuePagePlan(departmentDoctorContext, {
+        statuses: ['awaiting-doctor'],
+        accessPredicate: departmentQueuePredicate,
+        page: 1,
+        pageSize: 20,
+      }).join('\n'),
+    ]
+
+    return workloadResult({
+      afterBytes: await databaseBytes(databasePath),
+      beforeBytes,
+      elapsedMs,
+      errorCount,
+      iterations,
+      latenciesMs,
+      name: 'outpatient-queue-access-http',
+      path: 'http',
+      probe: snapshot,
+      queryPlan,
+      trace: {
+        bytes: Math.max(0, afterTrace.bytes - beforeTrace.bytes),
+        rows: Math.max(0, afterTrace.rows - beforeTrace.rows),
+      },
+    })
+  } finally {
+    await runtime.close()
+  }
+}
+
+async function runPatientSearchAccessWorkload(directory: string): Promise<PerformanceWorkloadResult> {
+  const probe = new SqlitePerformanceProbe()
+  const databasePath = join(directory, 'patient-search-access.sqlite')
+  const runtime = await createRuntime(databasePath, probe)
+  try {
+    const { departmentId, doctorContext, doctorCookie, searchQuery } = await seedOutpatientAccessCases(runtime)
+    const fhirAccess = runtime.moduleHost.ports.resolve(FHIR_ACCESS_PREDICATE_PORT)
+    const fhirRepo = new FhirRepository(runtime.database)
+
+    runtime.database.driver.pragma('wal_checkpoint(TRUNCATE)')
+    const beforeBytes = await databaseBytes(databasePath)
+    const beforeTrace = readActionTraceMetrics(runtime.database)
+    probe.reset()
+    const latenciesMs: number[] = []
+    const iterations = 12
+    let errorCount = 0
+    const startedAt = performance.now()
+    for (let index = 0; index < iterations; index += 1) {
+      const sampleStartedAt = performance.now()
+      const response = await runtime.app.request(
+        `/api/his/v1/patients?query=${encodeURIComponent(searchQuery)}&page=1&pageSize=20`,
+        { headers: { cookie: doctorCookie } },
+      )
+      latenciesMs.push(performance.now() - sampleStartedAt)
+      if (!response.ok) {
+        errorCount += 1
+        continue
+      }
+      patientSearchSchema.parse(await response.json())
+    }
+    const elapsedMs = performance.now() - startedAt
+    const snapshot = probe.snapshot()
+    const afterTrace = readActionTraceMetrics(runtime.database)
+
+    const departmentDoctorContext: ActorContext = {
+      ...doctorContext,
+      organizationId: departmentId,
+    }
+    const inpatientDoctorCookie = await signInAdministrator(runtime, 'inpatient-doctor@demo.clinmesh.local')
+    const inpatientDoctorContext = (await runtime.identity.resolveSessionContext(
+      new Headers({ cookie: inpatientDoctorCookie }),
+    )).actor
+
+    const queryPlan = [
+      fhirRepo.explainSearchPatientsMatchingPlan(doctorContext, {
+        normalizedPrefix: searchQuery.trim().toLowerCase(),
+        extraPatientIds: [],
+        page: 1,
+        pageSize: 20,
+        accessFilter: {
+          actor: doctorContext,
+          predicatePort: fhirAccess,
+        },
+      }).join('\n'),
+      fhirRepo.explainSearchPatientsMatchingPlan(departmentDoctorContext, {
+        normalizedPrefix: searchQuery.trim().toLowerCase(),
+        extraPatientIds: [],
+        page: 1,
+        pageSize: 20,
+        accessFilter: {
+          actor: departmentDoctorContext,
+          predicatePort: fhirAccess,
+        },
+      }).join('\n'),
+      fhirRepo.explainSearchPatientsMatchingPlan(inpatientDoctorContext, {
+        normalizedPrefix: searchQuery.trim().toLowerCase(),
+        extraPatientIds: [],
+        page: 1,
+        pageSize: 20,
+        accessFilter: {
+          actor: inpatientDoctorContext,
+          predicatePort: fhirAccess,
+        },
+      }).join('\n'),
+    ]
+
+    return workloadResult({
+      afterBytes: await databaseBytes(databasePath),
+      beforeBytes,
+      elapsedMs,
+      errorCount,
+      iterations,
+      latenciesMs,
+      name: 'patient-search-access-http',
+      path: 'http',
+      probe: snapshot,
+      queryPlan,
+      trace: {
+        bytes: Math.max(0, afterTrace.bytes - beforeTrace.bytes),
+        rows: Math.max(0, afterTrace.rows - beforeTrace.rows),
+      },
+    })
+  } finally {
+    await runtime.close()
+  }
+}
+
 export async function runCiPerformanceProfile() {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-performance-ci-'))
   const startedAt = new Date()
@@ -979,6 +1263,8 @@ export async function runCiPerformanceProfile() {
     workloads.push(await runReferenceImport(directory))
     workloads.push(await runCatalogSearch(directory))
     workloads.push(await runReferenceCatalogSearch(directory))
+    workloads.push(await runOutpatientQueueAccessWorkload(directory))
+    workloads.push(await runPatientSearchAccessWorkload(directory))
     workloads.push(await runPatientCaseDetailOpenHotPath(directory))
     workloads.push(await runCommandWorkload(directory, 'ordinary'))
     workloads.push(await runTraceControl(directory))

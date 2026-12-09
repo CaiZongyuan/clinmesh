@@ -251,7 +251,18 @@ describe('HIS operation catalog', () => {
         mode: 'query',
         requirements: { expectedVersions: false, idempotency: 'none' },
         risk: 'read',
-        roles: ['cashier', 'outpatient-doctor', 'pharmacist', 'registrar', 'triage-nurse'],
+        roles: [
+          'cashier',
+          'followup-nurse',
+          'inpatient-doctor',
+          'medical-insurance',
+          'medical-records',
+          'outpatient-doctor',
+          'pharmacist',
+          'registrar',
+          'triage-nurse',
+          'ward-nurse',
+        ],
       },
       {
         id: 'patient.create',
@@ -869,7 +880,7 @@ describe('HIS operation catalog', () => {
     expect(counts).toEqual({
       'clinmesh-administrator': 31,
       'clinmesh-billing': 18,
-      'clinmesh-doctor': 85,
+      'clinmesh-doctor': 87,
       'clinmesh-fhir': 5,
       'clinmesh-inpatient': 128,
       'clinmesh-pharmacy': 3,

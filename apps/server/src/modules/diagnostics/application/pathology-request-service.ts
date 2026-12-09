@@ -77,6 +77,7 @@ const reportSystemResponseSchema = z.object({
 /** 病理适配器使用的门诊工作流能力：病例定位、责任校验与当前 Virtual Time。 */
 export interface PathologyRequestHost {
   assertCaseResponsibility(context: ActorContext, caseId: string): void
+  assertCaseReadable?(context: ActorContext, caseId: string): void
   assertExpectedVersions(expectedVersions: Record<string, string>, references: string[]): void
   caseByEncounter(context: ActorContext, encounterId: string): { case_id: string; patient_id: string; status: string }
   enforceOrderIndication?(input: {
@@ -192,7 +193,11 @@ export class PathologyRequestService {
     this.#assertRole(context, ['outpatient-doctor'])
     const study = this.#repository.findPublishedPathologyStudy(context, studyId)
     if (study === undefined) return undefined
-    this.#host.assertCaseResponsibility(context, study.case_id)
+    if (this.#host.assertCaseReadable !== undefined) {
+      this.#host.assertCaseReadable(context, study.case_id)
+    } else {
+      this.#host.assertCaseResponsibility(context, study.case_id)
+    }
     return {
       assetId: study.asset_id,
       assetOutput: JSON.parse(study.asset_output_json) as unknown,
@@ -979,7 +984,15 @@ export class PathologyRequestService {
       requestId: input.requestId,
     }
     return this.#commands.execute({
-      authorize: () => this.#assertRole(input.context, ['administrator']),
+      authorize: () => {
+        this.#assertRole(input.context, ['administrator'])
+        this.#contextPort.assertAdminTaskAllowed?.(input.context, {
+          kind: 'report-correction',
+          requestKind: 'pathology',
+          requestId: input.requestId,
+          diagnosticReportId: input.diagnosticReportId,
+        })
+      },
       context: input.context,
       dataSchema: correctPathologyReportResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,

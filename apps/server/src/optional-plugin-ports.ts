@@ -40,6 +40,7 @@ import type {
 import type { VoiceRateLimiter } from './infrastructure/voice/voice-rate-limiter.ts'
 import type {
   ActorContext,
+  FhirAccessPredicatePort,
   FhirRepository,
   RepositoryContext,
 } from './kernel/index.ts'
@@ -87,6 +88,7 @@ export interface RuntimeFhirInteropRuntime {
   readonly repository: FhirRepository
   readonly exposure?: FhirSliceExposureInput | undefined
   resolveContext(request: Request): Promise<RepositoryContext> | RepositoryContext
+  getAccessPredicatePort?(): FhirAccessPredicatePort | undefined
 }
 
 export interface RuntimeFhirInteropHandle extends RuntimeFhirInteropRuntime {

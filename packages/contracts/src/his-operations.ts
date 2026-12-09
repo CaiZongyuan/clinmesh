@@ -549,7 +549,18 @@ const operationCliMetadataList = [
       idempotency: 'none',
     },
     risk: 'read',
-    roles: ['cashier', 'outpatient-doctor', 'pharmacist', 'registrar', 'triage-nurse'],
+    roles: [
+      'cashier',
+      'followup-nurse',
+      'inpatient-doctor',
+      'medical-insurance',
+      'medical-records',
+      'outpatient-doctor',
+      'pharmacist',
+      'registrar',
+      'triage-nurse',
+      'ward-nurse',
+    ],
     summary: 'Search patients by name, identifier, or registration number',
     version: 1,
   },
@@ -700,6 +711,34 @@ const operationCliMetadataList = [
     version: 1,
   },
   {
+    cliPath: ['care-team', 'list'],
+    id: 'care-team.list',
+    identities: ['agent', 'human'],
+    mode: 'query',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'none',
+    },
+    risk: 'read',
+    roles: ['outpatient-doctor', 'inpatient-doctor', 'ward-nurse', 'followup-nurse'],
+    summary: 'List care team assignment projection records for a subject (unit-pool, outpatient-attending, handed-off-readonly, completed, or ended)',
+    version: 1,
+  },
+  {
+    cliPath: ['care-team', 'transfer'],
+    id: 'care-team.transfer',
+    identities: ['human'],
+    mode: 'command',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'high-risk-write',
+    roles: ['outpatient-doctor'],
+    summary: 'Transfer active outpatient-attending responsibility to another active outpatient-doctor within the same department unit-pool or hospital root organization; transitions prior attending to 72-hour UTC handed-off-readonly and synchronizes outpatient_case_responsibility; human outpatient-doctor only (403 CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE if target out of scope, 409 CARE_TEAM_ASSIGNMENT_CONFLICT on state mismatch)',
+    version: 1,
+  },
+  {
     cliPath: ['evidence', 'external-report', 'ingest'],
     id: 'evidence.external-report.ingest',
     identities: ['human', 'system'],
@@ -735,7 +774,7 @@ const operationCliMetadataList = [
       idempotency: 'none',
     },
     risk: 'read',
-    roles: ['outpatient-doctor', 'inpatient-doctor', 'ward-nurse', 'triage-nurse', 'pharmacist', 'administrator'],
+    roles: ['outpatient-doctor', 'inpatient-doctor', 'ward-nurse', 'triage-nurse', 'pharmacist', 'followup-nurse'],
     summary: 'Read the patient-scoped Clinical Fact Ledger (subjectKind: patient, care-plan, or diagnostic-closure) with DiagnosticReport revision coverage and retraction propagation',
     version: 1,
   },
@@ -748,7 +787,7 @@ const operationCliMetadataList = [
       idempotency: 'none',
     },
     risk: 'read',
-    roles: ['outpatient-doctor', 'inpatient-doctor', 'administrator'],
+    roles: ['outpatient-doctor', 'inpatient-doctor'],
     summary: 'List cross-period lesion/finding observation anchors for a patient with pagination (limit default 50, max 100; offset default 0) and optional status, body-site concept, or observation filters',
     version: 1,
   },
@@ -3499,6 +3538,8 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'identity-quarantine.confirm-merge': 'clinmesh-registration',
   'identity.staff-account.list': 'clinmesh-administrator',
   'identity.staff-account.create': 'clinmesh-administrator',
+  'care-team.list': 'clinmesh-doctor',
+  'care-team.transfer': 'clinmesh-doctor',
   'evidence.external-report.ingest': 'clinmesh-administrator',
   'evidence.external-report.list': 'clinmesh-administrator',
   'evidence.patient.clinical-fact-ledger.read': 'clinmesh-doctor',
@@ -3552,7 +3593,7 @@ function handlerOwnerFor(
   }
   if (operation.id.startsWith('insurance.')) return 'InsuranceService'
   if (operation.id.startsWith('registration.synthetic-case.')) return 'SyntheticCaseVisitService'
-  if (operation.id.startsWith('identity.')) {
+  if (operation.id.startsWith('identity.') || operation.id.startsWith('care-team.')) {
     return 'IdentityService'
   }
   if (operation.id.startsWith('inbound.')) return 'InboundReliabilityService'
@@ -3659,6 +3700,8 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   // identity
   'identity.staff-account.list': 'identity',
   'identity.staff-account.create': 'identity',
+  'care-team.list': 'identity',
+  'care-team.transfer': 'identity',
   // hospital-catalog
   'admin.laboratory-services.candidates.search': 'hospital-catalog',
   'admin.laboratory-services.publish': 'hospital-catalog',
@@ -4158,6 +4201,7 @@ const operationRoutes = hisOperationCatalog.map(operation => ({
 
 export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new Set([
   'admin.integration-assessment.confirm',
+  'care-team.transfer',
   'catalog.concept-mappings.approve',
   'catalog.concept-mappings.reject',
   'catalog.concept-mappings.deprecate',

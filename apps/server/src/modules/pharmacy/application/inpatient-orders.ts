@@ -1386,7 +1386,7 @@ export class InpatientOrders {
   }
 
   read(context: ActorContext, admissionId: string) {
-    this.#inpatient.assertRole(context, ['inpatient-doctor', 'ward-nurse', 'medical-records'])
+    this.#inpatient.assertReadRole(context, ['inpatient-doctor', 'ward-nurse', 'medical-records'])
     const admission = this.#inpatient.readAdmissionDetail(context, admissionId)
     const latestVitalSigns = this.#cds.latestInpatientVitalSigns(context, admissionId)
     const riskAssessment = this.#cds.latestRiskAssessment(context, admissionId)

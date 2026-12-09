@@ -70,7 +70,8 @@
     "./launch": "./src/launch.ts",
     "./runtime-assembly": "./src/runtime-assembly.ts",
     "./integration-assessment": "./src/integration-assessment.ts",
-    "./staff-accounts": "./src/staff-accounts.ts"
+    "./staff-accounts": "./src/staff-accounts.ts",
+    "./care-team": "./src/care-team.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

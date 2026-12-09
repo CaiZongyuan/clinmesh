@@ -762,9 +762,9 @@ describe('outpatient workflow HTTP contract: completed cases and encounter compl
 
     const otherDoctorCookie = await selectAdditionalDoctorRole(runtime, password)
     const otherDoctorResponse = await detail(otherDoctorCookie)
-    expect(otherDoctorResponse.status).toBe(409)
+    expect(otherDoctorResponse.status).toBe(403)
     expect(apiErrorSchema.parse(await otherDoctorResponse.json())).toMatchObject({
-      error: { code: 'WORKFLOW_CONFLICT' },
+      error: { code: 'ROLE_NOT_ALLOWED' },
     })
 
     const signedDocument = ownerDetail.clinicalDocuments.at(-1)
@@ -1638,6 +1638,11 @@ describe('outpatient workflow HTTP contract: completed cases and encounter compl
     expect(caseAfter.qualityControl).toBeUndefined()
     expect(caseAfter).toEqual({
       ...clinicalBefore,
+      careTeamAccess: {
+        canClaim: false,
+        canWrite: false,
+        handoffReadonly: false,
+      },
       encounter: {
         ...caseBefore.encounter,
         status: 'completed',

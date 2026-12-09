@@ -1,4 +1,3 @@
-import { z } from 'zod'
 import { test, expect } from './inpatient-investigation.fixture.ts'
 import { currentRoleHeader } from './request-role.ts'
 import { selectInpatientStage } from './inpatient-ui.ts'
@@ -20,9 +19,7 @@ test('住院头部仅摘要两项真实检验，仍提示后续异常并可进�
     headers: { origin: browserApp.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, browserApp.origin)) }, data: { input },
   })
   await login('registrar')
-  const encounter = fhirResourceSchema.parse(await (await page.request.get(`${browserApp.origin}/fhir/R5/Encounter/${source.encounterId}`)).json())
-  const patientReference = z.object({ reference: z.string() }).parse(encounter.subject).reference
-  const patient = fhirResourceSchema.parse(await (await page.request.get(`${browserApp.origin}/fhir/R5/${patientReference}`)).json())
+  const patient = fhirResourceSchema.parse(await (await page.request.get(`${browserApp.origin}/fhir/R5/Patient/${source.patientId}`)).json())
   const context = sessionContextSchema.parse(await (await page.request.get(`${browserApp.origin}/api/auth/context`)).json())
   const admission = inpatientCommandResponseSchema.parse(await (await post('/api/his/v1/inpatient/admissions', {
     expectedEpoch: context.actor.epoch, patientId: patient.id, patientVersion: patient.meta!.versionId, admissionRoute: 'direct', wardId: 'ward-general', depositFen: 100000,
@@ -92,9 +89,7 @@ test('住院检验丢回执恢复、护士送检和转科三方交接通过真�
   await page.setViewportSize({width:390,height:900})
   await page.goto(`${browserApp.origin}/registration`)
   await login('registrar',true)
-  const sourceEncounter=fhirResourceSchema.parse(await(await page.request.get(`${browserApp.origin}/fhir/R5/Encounter/${source.encounterId}`)).json())
-  const patientReference=z.object({reference:z.string()}).parse(sourceEncounter.subject).reference
-  const patient=fhirResourceSchema.parse(await(await page.request.get(`${browserApp.origin}/fhir/R5/${patientReference}`)).json())
+  const patient=fhirResourceSchema.parse(await(await page.request.get(`${browserApp.origin}/fhir/R5/Patient/${source.patientId}`)).json())
   const session=sessionContextSchema.parse(await(await page.request.get(`${browserApp.origin}/api/auth/context`)).json())
   const admission=inpatientCommandResponseSchema.parse(await(await post('/api/his/v1/inpatient/admissions',{expectedEpoch:session.actor.epoch,patientId:patient.id,patientVersion:patient.meta!.versionId,admissionRoute:'direct',wardId:'ward-general',depositFen:100000})).json()).data.admission
   const path=`/api/his/v1/inpatient/admissions/${admission.id}`

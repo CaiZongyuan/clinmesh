@@ -214,8 +214,12 @@ export class InpatientFinancialAdjustments {
       operation: 'inpatient.financial.adjust',
       expectedVersions: {},
       dataSchema: inpatientFinancialResponseSchema.shape.data,
-      authorize: () => this.authorize(context),
+      authorize: () => {
+        this.authorize(context)
+        this.#inpatientContext.admissionBinding(context, input.admissionId, { allowCompletedContext: true })
+      },
     }, () => {
+      this.#inpatientContext.admissionBinding(context, input.admissionId, { allowCompletedContext: true })
       const snapshot = this.snapshot(context, input.admissionId)
       if (snapshot.insurance !== undefined && (!snapshot.insurance.ready || snapshot.remainingCollectFen + snapshot.remainingRefundFen + snapshot.reservedCollectFen + snapshot.reservedFen > 0)) {
         throw new BillingError('INPATIENT_INSURANCE_CORRECTION_PENDING', '请先完成当前医保更正和患者资金差额')
@@ -289,8 +293,12 @@ export class InpatientFinancialAdjustments {
       operation: 'inpatient.financial.payment.preview',
       expectedVersions: {},
       dataSchema: inpatientPaymentPreviewResponseSchema.shape.data,
-      authorize: () => this.authorize(context),
+      authorize: () => {
+        this.authorize(context)
+        this.#inpatientContext.admissionBinding(context, input.admissionId, { allowCompletedContext: true })
+      },
     }, () => {
+      this.#inpatientContext.admissionBinding(context, input.admissionId, { allowCompletedContext: true })
       this.#collectBasis(context, input)
       const data = this.#payments.recordPreview(context, { ...input, kind: 'supplement', fingerprint: input.expectedFingerprint })
       return { data, effects: [{ kind: 'created' as const, reference: `InpatientPaymentPreview/${data.previewId}`, versionId: '1' }] }
@@ -307,8 +315,12 @@ export class InpatientFinancialAdjustments {
       operation: 'inpatient.financial.payment.confirm',
       expectedVersions: {},
       dataSchema: inpatientPaymentResponseSchema.shape.data,
-      authorize: () => this.authorize(context),
+      authorize: () => {
+        this.authorize(context)
+        this.#inpatientContext.admissionBinding(context, input.admissionId, { allowCompletedContext: true })
+      },
     }, () => {
+      this.#inpatientContext.admissionBinding(context, input.admissionId, { allowCompletedContext: true })
       const preview = this.#payments.reviewedPreview(context, input.previewId, input.commitToken)
       if (preview.admission_id !== input.admissionId || preview.adjustment_id === null || preview.kind !== 'supplement') {
         throw new BillingError('INPATIENT_FINANCIAL_PREVIEW_STALE', '原补收预览不属于本次后续财务更正')
@@ -337,8 +349,12 @@ export class InpatientFinancialAdjustments {
       operation: 'inpatient.financial.payment.recover',
       expectedVersions: {},
       dataSchema: inpatientPaymentResponseSchema.shape.data,
-      authorize: () => this.authorize(context),
+      authorize: () => {
+        this.authorize(context)
+        this.#inpatientContext.admissionBinding(context, input.admissionId, { allowCompletedContext: true })
+      },
     }, () => {
+      this.#inpatientContext.admissionBinding(context, input.admissionId, { allowCompletedContext: true })
       this.snapshot(context, input.admissionId)
       const original = this.#payments.attempt(context, input.paymentId)
       if (original === undefined || original.admissionId !== input.admissionId || original.adjustment_id === null) {
@@ -391,8 +407,12 @@ export class InpatientFinancialAdjustments {
       operation: 'inpatient.financial.refund.preview',
       expectedVersions: {},
       dataSchema: inpatientFinancialRefundPreviewResponseSchema.shape.data,
-      authorize: () => this.authorize(context),
+      authorize: () => {
+        this.authorize(context)
+        this.#inpatientContext.admissionBinding(context, input.admissionId, { allowCompletedContext: true })
+      },
     }, () => {
+      this.#inpatientContext.admissionBinding(context, input.admissionId, { allowCompletedContext: true })
       this.#refundBasis(context, input)
       const previewId = uuidv7()
       const commitToken = randomUUID()
@@ -433,8 +453,12 @@ export class InpatientFinancialAdjustments {
       operation: 'inpatient.financial.refund.confirm',
       expectedVersions: {},
       dataSchema: refundResponseSchema.shape.data,
-      authorize: () => this.authorize(context),
+      authorize: () => {
+        this.authorize(context)
+        this.#inpatientContext.admissionBinding(context, input.admissionId, { allowCompletedContext: true })
+      },
     }, () => {
+      this.#inpatientContext.admissionBinding(context, input.admissionId, { allowCompletedContext: true })
       const preview = this.#repository.findInpatientFinancialRefundPreview(context, input.previewId)
       if (
         preview === undefined
@@ -473,9 +497,12 @@ export class InpatientFinancialAdjustments {
       operation: 'inpatient.financial.refund.recover',
       expectedVersions: {},
       dataSchema: refundResponseSchema.shape.data,
-      authorize: () => this.authorize(context),
+      authorize: () => {
+        this.authorize(context)
+        this.#inpatientContext.admissionBinding(context, input.admissionId, { allowCompletedContext: true })
+      },
     }, () => {
-      this.#inpatientContext.readAdmissionBinding(context, input.admissionId)
+      this.#inpatientContext.admissionBinding(context, input.admissionId, { allowCompletedContext: true })
       const original = this.ledger.attempt(context, input.refundId)
       const basis = original !== undefined && this.#repository.hasInpatientFinancialAdjustment(context, input.admissionId, original.basisId)
       if (original === undefined || original.ownerKind !== 'inpatient' || original.ownerId !== input.admissionId || !basis) {

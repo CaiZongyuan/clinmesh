@@ -798,6 +798,7 @@ export class InpatientDrgAgent {
           'INPATIENT_DRG_FOLLOWUP_INACTIVE',
           'INPATIENT_ESTIMATE_FORBIDDEN',
           'INPATIENT_SCOPE_FORBIDDEN',
+          'ROLE_NOT_ALLOWED',
           'INPATIENT_RECORD_ARCHIVED',
           'INPATIENT_ROLE_FORBIDDEN',
         ].includes(error.code)

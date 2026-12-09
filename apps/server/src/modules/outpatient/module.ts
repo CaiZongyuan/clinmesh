@@ -46,7 +46,10 @@ import {
   REFERENCE_DATA_PORT,
 } from '../hospital-catalog/index.ts'
 import {
+  ACCESS_JUDGMENT_PORT,
+  CARE_TEAM_WRITE_PORT,
   IDENTITY_PORT,
+  OUTPATIENT_CARE_TEAM_RESPONSIBILITY_PORT,
   OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT,
 } from '../identity/ports.ts'
 import {
@@ -69,6 +72,7 @@ import { OutpatientTriageService } from './application/outpatient-triage-service
 import { OutpatientWorkflowContext } from './application/outpatient-workflow-context.ts'
 import { WorkflowError } from './domain/workflow-error.ts'
 import { createOutpatientRouter } from './http/routes.ts'
+import { createOutpatientAccessContributor } from './infra/outpatient-access-contributor.ts'
 import { OutpatientCaseRepository } from './infra/outpatient-case-repository.ts'
 import { OutpatientConsultationRepository } from './infra/outpatient-consultation-repository.ts'
 import { OutpatientDiagnosisRepository } from './infra/outpatient-diagnosis-repository.ts'
@@ -479,6 +483,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
 
       const workflowContext = new OutpatientWorkflowContext({
         billing: createUnlinkedPortPlaceholder<BillingPort>(BILLING_PORT),
+        careTeamWrite: context.ports.tryResolve(CARE_TEAM_WRITE_PORT),
         catalog: catalogPort,
         cases,
         cds: createUnlinkedPortPlaceholder<CdsPort>(CDS_PORT),
@@ -567,6 +572,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           assertRole: (actor, roles) => workflowContext.assertRole(actor, roles),
           requireDoctorCase: (actor, caseId) => workflowContext.requireDoctorCase(actor, caseId),
           assertCaseResponsibility: (actor, caseId) => workflowContext.assertCaseResponsibility(actor, caseId),
+          assertCaseReadable: (actor, caseId) => workflowContext.assertCaseReadable(actor, caseId),
           patientAllergyCodes: (actor, patientId) => workflowContext.patientAllergyCodes(actor, patientId),
           virtualTime: (actor) => workflowContext.virtualTime(actor),
         },
@@ -587,6 +593,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         {
           assertRole: (actor, roles) => workflowContext.assertRole(actor, [...roles]),
           assertCaseResponsibility: (actor, caseId) => workflowContext.assertCaseResponsibility(actor, caseId),
+          assertCaseReadable: (actor, caseId) => workflowContext.assertCaseReadable(actor, caseId),
           assertExpectedVersions: (expectedVersions, references) => (
             workflowContext.assertExpectedVersions(expectedVersions, references)
           ),
@@ -626,6 +633,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         {
           assertRole: (actor, roles) => workflowContext.assertRole(actor, [...roles]),
           assertCaseResponsibility: (actor, caseId) => workflowContext.assertCaseResponsibility(actor, caseId),
+          assertCaseReadable: (actor, caseId) => workflowContext.assertCaseReadable(actor, caseId),
           assertExpectedVersions: (expectedVersions, references) => (
             workflowContext.assertExpectedVersions(expectedVersions, references)
           ),
@@ -750,6 +758,8 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         {
           assertRole: (actor, roles) => workflowContext.assertRole(actor, [...roles]),
           assertCaseResponsibility: (actor, caseId) => workflowContext.assertCaseResponsibility(actor, caseId),
+          assertCasePersonalOwner: (actor, caseId) => workflowContext.assertCasePersonalOwner(actor, caseId),
+          assertCaseReadable: (actor, caseId) => workflowContext.assertCaseReadable(actor, caseId),
           assertExpectedVersions: (expectedVersions, references) => (
             workflowContext.assertExpectedVersions(expectedVersions, references)
           ),
@@ -998,15 +1008,44 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         )
       }
 
+      if (!context.ports.has(OUTPATIENT_CARE_TEAM_RESPONSIBILITY_PORT)) {
+        context.ports.register(
+          OUTPATIENT_CARE_TEAM_RESPONSIBILITY_PORT,
+          {
+            syncTransferredResponsibility(syncInput) {
+              cases.transferCaseResponsibility(
+                { workspaceId: syncInput.workspaceId, epoch: syncInput.epoch },
+                {
+                  caseId: syncInput.caseId,
+                  fromPractitionerRoleId: syncInput.fromPractitionerRoleId,
+                  toPractitionerRoleId: syncInput.toPractitionerRoleId,
+                  assignedAt: syncInput.assignedAt,
+                },
+              )
+            },
+          },
+          { providerModuleId: 'outpatient' },
+        )
+      }
+
       context.mountRoutes('/', createOutpatientRouter({
         identity,
         outpatient,
       }))
 
+      let unregisterAccessContributor: (() => void) | undefined
+
       return {
         link(linkContext) {
+          const accessJudgment = linkContext.ports.tryResolve(ACCESS_JUDGMENT_PORT)
+          unregisterAccessContributor?.()
+          unregisterAccessContributor = accessJudgment?.registerTaskContributor(
+            createOutpatientAccessContributor(database),
+          )
           workflowContext.attachPorts({
+            accessJudgment,
             billing: linkContext.optionalPort(BILLING_PORT),
+            careTeamWrite: linkContext.ports.tryResolve(CARE_TEAM_WRITE_PORT),
             cds: linkContext.optionalPort(CDS_PORT),
             diagnostics: linkContext.optionalPort(DIAGNOSTICS_PORT),
             hasBilling: linkContext.ports.tryResolve(BILLING_PORT) !== undefined,
@@ -1089,6 +1128,9 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           details: { ownedTableCount: OUTPATIENT_OWNED_TABLES.length },
         }),
         close: () => {
+          unregisterAccessContributor?.()
+          unregisterAccessContributor = undefined
+          workflowContext.attachPorts({ accessJudgment: undefined })
           inpatientPeer = undefined
           simulationPort = undefined
           modelExecution = undefined

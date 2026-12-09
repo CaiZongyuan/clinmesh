@@ -47,7 +47,7 @@ import {
   type InpatientCatalogSearch,
   type ReferenceDataService,
 } from '../hospital-catalog/index.ts'
-import { IDENTITY_PORT } from '../identity/ports.ts'
+import { ACCESS_JUDGMENT_PORT, CARE_TEAM_WRITE_PORT, IDENTITY_PORT } from '../identity/ports.ts'
 import {
   OUTPATIENT_INPATIENT_PEER_PORT,
   OUTPATIENT_PORT,
@@ -72,6 +72,7 @@ import {
   pciSelectionEvidencePackage,
 } from './domain/pci-selection-evidence.ts'
 import { createInpatientRouter } from './http/routes.ts'
+import { createInpatientAccessContributor } from './infra/inpatient-access-contributor.ts'
 import { InpatientAdmissionRepository } from './infra/inpatient-admission-repository.ts'
 import { InpatientRecordRepository } from './infra/inpatient-record-repository.ts'
 import { InpatientSurgeryRepository } from './infra/inpatient-surgery-repository.ts'
@@ -382,6 +383,7 @@ export function createInpatientModule(options: CreateInpatientModuleOptions = {}
         ...(conceptMappings === undefined ? {} : { conceptMappings }),
         referenceData,
         billing,
+        careTeamWrite: context.ports.tryResolve(CARE_TEAM_WRITE_PORT),
         cds,
         diagnostics,
         pharmacy,
@@ -407,8 +409,8 @@ export function createInpatientModule(options: CreateInpatientModuleOptions = {}
         assertRole: (actor, roles) => service.assertRole(actor, roles),
         assertReadRole: (actor, roles) => service.assertReadRole(actor, roles),
         assertNotArchived: (actor, admissionId) => service.assertNotArchived(actor, admissionId),
-        admissionBinding: (actor, admissionId) => {
-          const binding = service.admissionBinding(actor, admissionId)
+        admissionBinding: (actor, admissionId, options) => {
+          const binding = service.admissionBinding(actor, admissionId, options)
           return { id: binding.id, patientId: binding.patientId, status: binding.status }
         },
         readAdmissionBinding: (actor, admissionId) => {
@@ -436,7 +438,8 @@ export function createInpatientModule(options: CreateInpatientModuleOptions = {}
             recordStatus: binding.recordStatus,
           }
         },
-        admissionBinding: (actor, admissionId) => mapBillingBinding(service.admissionBinding(actor, admissionId)),
+        admissionBinding: (actor, admissionId, options) =>
+          mapBillingBinding(service.admissionBinding(actor, admissionId, options)),
         readAdmissionBinding: (actor, admissionId) => mapBillingBinding(service.readAdmissionBinding(actor, admissionId)),
         readAdmissionFinancialState(scope, admissionId) {
           const row = admissionRepo.findAdmission(scope, admissionId)
@@ -502,8 +505,8 @@ export function createInpatientModule(options: CreateInpatientModuleOptions = {}
         assertRole: (actor, roles) => service.assertRole(actor, roles),
         assertReadRole: (actor, roles) => service.assertReadRole(actor, roles),
         assertNotArchived: (actor, admissionId) => service.assertNotArchived(actor, admissionId),
-        admissionBinding(actor, admissionId) {
-          const binding = service.admissionBinding(actor, admissionId)
+        admissionBinding(actor, admissionId, options) {
+          const binding = service.admissionBinding(actor, admissionId, options)
           return { id: binding.id, patientId: binding.patientId, status: binding.status }
         },
         readAdmissionBinding(actor, admissionId) {
@@ -721,8 +724,8 @@ export function createInpatientModule(options: CreateInpatientModuleOptions = {}
             admittedAt: binding.admittedAt,
           }
         },
-        admissionBinding(actor, admissionId) {
-          const binding = service.admissionBinding(actor, admissionId)
+        admissionBinding(actor, admissionId, options) {
+          const binding = service.admissionBinding(actor, admissionId, options)
           return {
             ...mapBillingBinding(binding),
             admittedAt: binding.row.admitted_at,
@@ -852,9 +855,19 @@ export function createInpatientModule(options: CreateInpatientModuleOptions = {}
       ])
 
       let unregisterDrgAgentOutbox: (() => void) | undefined
+      let unregisterAccessContributor: (() => void) | undefined
 
       return {
         link(linkContext) {
+          const accessJudgment = linkContext.ports.tryResolve(ACCESS_JUDGMENT_PORT)
+          unregisterAccessContributor?.()
+          unregisterAccessContributor = accessJudgment?.registerTaskContributor(
+            createInpatientAccessContributor(database, {
+              billingEnabled: linkContext.isModuleEnabled('billing'),
+            }),
+          )
+          service.unit.attachAccessJudgment(accessJudgment)
+          service.unit.attachCareTeamWrite(linkContext.ports.tryResolve(CARE_TEAM_WRITE_PORT))
           simulationMaterializationRef = linkContext.ports.tryResolve(INPATIENT_SIMULATION_MATERIALIZATION_PORT)
           drgBridgeRef = linkContext.ports.tryResolve(INPATIENT_DRG_BRIDGE_PORT)
           drgOrderReviewRef = linkContext.ports.tryResolve(PHARMACY_DRG_ORDER_REVIEW_PORT)
@@ -930,6 +943,9 @@ export function createInpatientModule(options: CreateInpatientModuleOptions = {}
           },
         }),
         shutdown: () => {
+          unregisterAccessContributor?.()
+          unregisterAccessContributor = undefined
+          service.unit.attachAccessJudgment(undefined)
           unregisterDrgAgentOutbox?.()
           unregisterDrgAgentOutbox = undefined
           inpatientCatalogSearch?.attachReadRoleGuard(undefined)

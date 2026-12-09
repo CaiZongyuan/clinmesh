@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { ClinMeshDatabase, RepositoryContext } from '../../../kernel/index.ts'
+import type { ClinMeshDatabase, RepositoryContext, SqlPredicate } from '../../../kernel/index.ts'
 import { caseEncounterRowSchema, triageRecordContentSchema, type OutpatientCaseRow } from '../domain/outpatient-rules.ts'
 
 const activeOutpatientCaseRowSchema = z.object({
@@ -91,7 +91,7 @@ export class OutpatientCaseRepository {
   findCaseById(context: RepositoryContext, caseId: string): OutpatientCaseRow | undefined {
     return caseEncounterRowSchema.optional().parse(
       this.#database.driver.prepare(`
-        SELECT case_id, patient_id, encounter_id, account_id, doctor_task_id, status
+        SELECT case_id, patient_id, encounter_id, account_id, department_id, doctor_task_id, status
         FROM outpatient_case
         WHERE workspace_id = ? AND epoch = ? AND case_id = ?
       `).get(context.workspaceId, context.epoch, caseId),
@@ -127,7 +127,7 @@ export class OutpatientCaseRepository {
   findCaseByEncounter(context: RepositoryContext, encounterId: string): OutpatientCaseRow | undefined {
     return caseEncounterRowSchema.optional().parse(
       this.#database.driver.prepare(`
-        SELECT case_id, patient_id, encounter_id, account_id, doctor_task_id, status
+        SELECT case_id, patient_id, encounter_id, account_id, department_id, doctor_task_id, status
         FROM outpatient_case
         WHERE workspace_id = ? AND epoch = ? AND encounter_id = ?
       `).get(context.workspaceId, context.epoch, encounterId),
@@ -331,6 +331,49 @@ export class OutpatientCaseRepository {
       input.practitionerRoleId,
       input.assignedAt,
     )
+  }
+
+  transferCaseResponsibility(
+    context: RepositoryContext,
+    input: {
+      caseId: string
+      fromPractitionerRoleId: string
+      toPractitionerRoleId: string
+      assignedAt: string
+    },
+  ): void {
+    const updated = this.#database.driver.prepare(`
+      UPDATE outpatient_case_responsibility
+      SET practitioner_role_id = ?, assigned_at = ?
+      WHERE workspace_id = ?
+        AND epoch = ?
+        AND case_id = ?
+        AND practitioner_role_id = ?
+    `).run(
+      input.toPractitionerRoleId,
+      input.assignedAt,
+      context.workspaceId,
+      context.epoch,
+      input.caseId,
+      input.fromPractitionerRoleId,
+    )
+    if (updated.changes === 1) return
+    const existing = this.findCaseResponsibility(context, input.caseId)
+    if (existing === undefined) {
+      this.#database.driver.prepare(`
+        INSERT INTO outpatient_case_responsibility (
+          workspace_id, epoch, case_id, practitioner_role_id, assigned_at
+        ) VALUES (?, ?, ?, ?, ?)
+      `).run(
+        context.workspaceId,
+        context.epoch,
+        input.caseId,
+        input.toPractitionerRoleId,
+        input.assignedAt,
+      )
+      return
+    }
+    throw new Error(`Outpatient case responsibility mismatch for case ${input.caseId}`)
   }
 
   transitionCaseToFirstVisit(
@@ -617,21 +660,42 @@ export class OutpatientCaseRepository {
     status: 'completed' | 'pending',
     page: number,
     pageSize: number,
+    options?: {
+      readonly completedWindow?: {
+        readonly dayStartIso: string
+        readonly nextDayStartIso: string
+      } | undefined
+    },
   ) {
-    const filterSql = status === 'pending'
-      ? "outpatient_case.status = 'awaiting-triage'"
-      : `outpatient_case.status != 'awaiting-triage'
+    const filterParams: Array<string | number> = []
+    let filterSql: string
+    if (status === 'pending') {
+      filterSql = "outpatient_case.status = 'awaiting-triage'"
+    } else if (options?.completedWindow !== undefined) {
+      filterSql = `outpatient_case.status != 'awaiting-triage'
+        AND EXISTS (
+          SELECT 1 FROM triage_record
+          WHERE triage_record.workspace_id = outpatient_case.workspace_id
+            AND triage_record.epoch = outpatient_case.epoch
+            AND triage_record.case_id = outpatient_case.case_id
+            AND julianday(triage_record.recorded_at) >= julianday(?)
+            AND julianday(triage_record.recorded_at) < julianday(?)
+        )`
+      filterParams.push(options.completedWindow.dayStartIso, options.completedWindow.nextDayStartIso)
+    } else {
+      filterSql = `outpatient_case.status != 'awaiting-triage'
         AND EXISTS (
           SELECT 1 FROM triage_record
           WHERE triage_record.workspace_id = outpatient_case.workspace_id
             AND triage_record.epoch = outpatient_case.epoch
             AND triage_record.case_id = outpatient_case.case_id
         )`
+    }
     const total = z.object({ count: z.number().int().nonnegative() }).parse(
       this.#database.driver.prepare(`
         SELECT COUNT(*) AS count FROM outpatient_case
         WHERE workspace_id = ? AND epoch = ? AND ${filterSql}
-      `).get(context.workspaceId, context.epoch),
+      `).get(context.workspaceId, context.epoch, ...filterParams),
     ).count
     const rows = z.array(triageQueueRowSchema).parse(
       this.#database.driver.prepare(`
@@ -653,9 +717,268 @@ export class OutpatientCaseRepository {
         WHERE outpatient_case.workspace_id = ? AND outpatient_case.epoch = ? AND ${filterSql}
         ORDER BY outpatient_case.arrived_at, outpatient_case.case_id
         LIMIT ? OFFSET ?
-      `).all(context.workspaceId, context.epoch, pageSize, (page - 1) * pageSize),
+      `).all(context.workspaceId, context.epoch, ...filterParams, pageSize, (page - 1) * pageSize),
     )
     return { total, rows }
+  }
+
+  #buildDoctorQueueWhere(
+    context: RepositoryContext,
+    statuses: readonly string[],
+    accessPredicate?: SqlPredicate,
+  ): { readonly whereSql: string; readonly params: Array<string | number> } {
+    const placeholders = statuses.map(() => '?').join(', ')
+    const params: Array<string | number> = [context.workspaceId, context.epoch, ...statuses]
+    let accessSql = ''
+    if (accessPredicate !== undefined) {
+      accessSql = `\n          AND (${accessPredicate.sql})`
+      params.push(...accessPredicate.params)
+    }
+    return {
+      whereSql: `
+        WHERE outpatient_case.workspace_id = ? AND outpatient_case.epoch = ?
+          AND outpatient_case.status IN (${placeholders})
+          AND outpatient_case.doctor_task_id IS NOT NULL${accessSql}
+      `,
+      params,
+    }
+  }
+
+  listDoctorQueuePage(
+    context: RepositoryContext,
+    input: {
+      readonly statuses: readonly string[]
+      readonly accessPredicate?: SqlPredicate | undefined
+      readonly page: number
+      readonly pageSize: number
+    },
+  ) {
+    if (input.statuses.length === 0) return { total: 0, rows: [] }
+    const { whereSql, params } = this.#buildDoctorQueueWhere(context, input.statuses, input.accessPredicate)
+    const total = z.object({ count: z.number().int().nonnegative() }).parse(
+      this.#database.driver.prepare(`
+        SELECT COUNT(*) AS count
+        FROM outpatient_case
+        ${whereSql}
+      `).get(...params),
+    ).count
+    const rows = z.array(doctorCaseJoinRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT outpatient_case.case_id, outpatient_case.patient_id, outpatient_case.encounter_id,
+          outpatient_case.department_id, outpatient_case.status, outpatient_case.diagnostic_report_id,
+          outpatient_case.doctor_task_id, outpatient_case.arrived_at,
+          registration.registration_number,
+          triage.acuity_code, triage.chief_complaint, triage.vital_json
+        FROM outpatient_case
+        LEFT JOIN registration
+          ON registration.workspace_id = outpatient_case.workspace_id
+         AND registration.epoch = outpatient_case.epoch
+         AND registration.registration_id = outpatient_case.registration_id
+        LEFT JOIN triage_record AS triage
+          ON triage.workspace_id = outpatient_case.workspace_id
+         AND triage.epoch = outpatient_case.epoch
+         AND triage.case_id = outpatient_case.case_id
+        ${whereSql}
+        ORDER BY outpatient_case.arrived_at, outpatient_case.case_id
+        LIMIT ? OFFSET ?
+      `).all(...params, input.pageSize, (input.page - 1) * input.pageSize),
+    )
+    return { total, rows }
+  }
+
+  explainDoctorQueuePagePlan(
+    context: RepositoryContext,
+    input: {
+      readonly statuses: readonly string[]
+      readonly accessPredicate?: SqlPredicate | undefined
+      readonly page: number
+      readonly pageSize: number
+    },
+  ): string[] {
+    if (input.statuses.length === 0) return []
+    const { whereSql, params } = this.#buildDoctorQueueWhere(context, input.statuses, input.accessPredicate)
+    const rows = this.#database.driver.prepare(`
+      EXPLAIN QUERY PLAN
+      SELECT outpatient_case.case_id, outpatient_case.patient_id, outpatient_case.encounter_id,
+        outpatient_case.department_id, outpatient_case.status, outpatient_case.diagnostic_report_id,
+        outpatient_case.doctor_task_id, outpatient_case.arrived_at,
+        registration.registration_number,
+        triage.acuity_code, triage.chief_complaint, triage.vital_json
+      FROM outpatient_case
+      LEFT JOIN registration
+        ON registration.workspace_id = outpatient_case.workspace_id
+       AND registration.epoch = outpatient_case.epoch
+       AND registration.registration_id = outpatient_case.registration_id
+      LEFT JOIN triage_record AS triage
+        ON triage.workspace_id = outpatient_case.workspace_id
+       AND triage.epoch = outpatient_case.epoch
+       AND triage.case_id = outpatient_case.case_id
+      ${whereSql}
+      ORDER BY outpatient_case.arrived_at, outpatient_case.case_id
+      LIMIT ? OFFSET ?
+    `).all(...params, input.pageSize, (input.page - 1) * input.pageSize) as Array<{ detail: string }>
+    return rows.map(row => row.detail)
+  }
+
+  #buildCompletedCasesWhere(
+    context: RepositoryContext,
+    input: {
+      readonly accessPredicate: SqlPredicate
+      readonly patientId?: string | undefined
+      readonly diagnosisFilter?: {
+        readonly catalogItemId: string
+        readonly diagnosisCode?: string | undefined
+      } | undefined
+    },
+  ): { readonly whereSql: string; readonly params: Array<string | number> } {
+    const clauses: string[] = [
+      'outpatient_case.workspace_id = ?',
+      'outpatient_case.epoch = ?',
+      `(${input.accessPredicate.sql})`,
+    ]
+    const params: Array<string | number> = [
+      context.workspaceId,
+      context.epoch,
+      ...input.accessPredicate.params,
+    ]
+    if (input.patientId !== undefined) {
+      clauses.push('outpatient_case.patient_id = ?')
+      params.push(input.patientId)
+    }
+    if (input.diagnosisFilter !== undefined) {
+      const legacyClause = input.diagnosisFilter.diagnosisCode === undefined
+        ? ''
+        : `
+          OR (
+            NOT EXISTS (
+              SELECT 1 FROM diagnosis_confirmation AS dc_any
+              WHERE dc_any.workspace_id = outpatient_case.workspace_id
+                AND dc_any.epoch = outpatient_case.epoch
+                AND dc_any.case_id = outpatient_case.case_id
+            )
+            AND EXISTS (
+              SELECT 1 FROM clinical_draft AS cdd
+              WHERE cdd.workspace_id = outpatient_case.workspace_id
+                AND cdd.epoch = outpatient_case.epoch
+                AND cdd.case_id = outpatient_case.case_id
+                AND cdd.draft_kind = 'revisit'
+                AND json_extract(cdd.content_json, '$.diagnosis.code') = ?
+            )
+          )`
+      clauses.push(`(
+        EXISTS (
+          SELECT 1
+          FROM diagnosis_confirmation AS dc
+          JOIN diagnosis_entry AS de
+            ON de.workspace_id = dc.workspace_id
+           AND de.epoch = dc.epoch
+           AND de.confirmation_id = dc.confirmation_id
+          WHERE dc.workspace_id = outpatient_case.workspace_id
+            AND dc.epoch = outpatient_case.epoch
+            AND dc.case_id = outpatient_case.case_id
+            AND dc.revision_number = (
+              SELECT MAX(dc2.revision_number)
+              FROM diagnosis_confirmation AS dc2
+              WHERE dc2.workspace_id = outpatient_case.workspace_id
+                AND dc2.epoch = outpatient_case.epoch
+                AND dc2.case_id = outpatient_case.case_id
+            )
+            AND de.catalog_item_id = ?
+        )${legacyClause}
+      )`)
+      params.push(input.diagnosisFilter.catalogItemId)
+      if (input.diagnosisFilter.diagnosisCode !== undefined) {
+        params.push(input.diagnosisFilter.diagnosisCode)
+      }
+    }
+    return {
+      whereSql: `WHERE ${clauses.join('\n          AND ')}`,
+      params,
+    }
+  }
+
+  listDoctorCompletedCasesPage(
+    context: RepositoryContext,
+    input: {
+      readonly accessPredicate: SqlPredicate
+      readonly completedAtExpr: string
+      readonly patientId?: string | undefined
+      readonly diagnosisFilter?: {
+        readonly catalogItemId: string
+        readonly diagnosisCode?: string | undefined
+      } | undefined
+      readonly page: number
+      readonly pageSize: number
+      readonly skipTotalCount?: boolean | undefined
+    },
+  ): {
+    readonly total: number
+    readonly rows: Array<{
+      readonly case_id: string
+      readonly encounter_id: string
+      readonly patient_id: string
+      readonly completed_at: string
+    }>
+  } {
+    const { whereSql, params } = this.#buildCompletedCasesWhere(context, input)
+    const total = input.skipTotalCount === true
+      ? 0
+      : z.object({ count: z.number().int().nonnegative() }).parse(
+          this.#database.driver.prepare(`
+            SELECT COUNT(*) AS count
+            FROM outpatient_case
+            ${whereSql}
+          `).get(...params),
+        ).count
+    const rows = z.array(z.object({
+      case_id: z.string(),
+      encounter_id: z.string(),
+      patient_id: z.string(),
+      completed_at: z.string(),
+    })).parse(
+      this.#database.driver.prepare(`
+        SELECT
+          outpatient_case.case_id,
+          outpatient_case.encounter_id,
+          outpatient_case.patient_id,
+          ${input.completedAtExpr} AS completed_at
+        FROM outpatient_case
+        ${whereSql}
+        ORDER BY completed_at DESC, outpatient_case.case_id ASC
+        LIMIT ? OFFSET ?
+      `).all(...params, input.pageSize, (input.page - 1) * input.pageSize),
+    )
+    return { total, rows }
+  }
+
+  explainDoctorCompletedCasesPagePlan(
+    context: RepositoryContext,
+    input: {
+      readonly accessPredicate: SqlPredicate
+      readonly completedAtExpr: string
+      readonly patientId?: string | undefined
+      readonly diagnosisFilter?: {
+        readonly catalogItemId: string
+        readonly diagnosisCode?: string | undefined
+      } | undefined
+      readonly page: number
+      readonly pageSize: number
+    },
+  ): string[] {
+    const { whereSql, params } = this.#buildCompletedCasesWhere(context, input)
+    const rows = this.#database.driver.prepare(`
+      EXPLAIN QUERY PLAN
+      SELECT
+        outpatient_case.case_id,
+        outpatient_case.encounter_id,
+        outpatient_case.patient_id,
+        ${input.completedAtExpr} AS completed_at
+      FROM outpatient_case
+      ${whereSql}
+      ORDER BY completed_at DESC, outpatient_case.case_id ASC
+      LIMIT ? OFFSET ?
+    `).all(...params, input.pageSize, (input.page - 1) * input.pageSize) as Array<{ detail: string }>
+    return rows.map(row => row.detail)
   }
 
   listDoctorQueueCandidates(context: RepositoryContext, statuses: readonly string[]) {

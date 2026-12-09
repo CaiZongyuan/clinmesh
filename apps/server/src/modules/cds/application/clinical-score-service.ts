@@ -619,7 +619,11 @@ export class ClinicalScoreService {
     let bundle: GuidelineTopicBundle
     try {
       this.#outpatientData.requireDoctorCase(context, caseId)
-      this.#outpatientData.assertCaseResponsibility(context, caseId)
+      if (this.#outpatientData.assertCaseReadable !== undefined) {
+        this.#outpatientData.assertCaseReadable(context, caseId)
+      } else {
+        this.#outpatientData.assertCaseResponsibility(context, caseId)
+      }
       const caseFacts = this.#outpatientData.readCaseSnapshotFacts(context, caseId)
       if (caseFacts === undefined) {
         throw this.#outpatientConflict('The outpatient case was not found')
@@ -666,7 +670,11 @@ export class ClinicalScoreService {
   readOutpatientBedsideQuestionnaire(context: ActorContext, caseId: string): BedsideQuestionnaireState {
     try {
       this.#outpatientData.requireDoctorCase(context, caseId)
-      this.#outpatientData.assertCaseResponsibility(context, caseId)
+      if (this.#outpatientData.assertCaseReadable !== undefined) {
+        this.#outpatientData.assertCaseReadable(context, caseId)
+      } else {
+        this.#outpatientData.assertCaseResponsibility(context, caseId)
+      }
       const caseFacts = this.#outpatientData.readCaseSnapshotFacts(context, caseId)
       if (caseFacts === undefined) {
         throw this.#outpatientConflict('The outpatient case was not found')
@@ -1079,7 +1087,11 @@ export class ClinicalScoreService {
     enforceAsOfCutoff?: boolean,
   ): ClinicalScoreBundle {
     this.#outpatientData.requireDoctorCase(context, caseId)
-    this.#outpatientData.assertCaseResponsibility(context, caseId)
+    if (this.#outpatientData.assertCaseReadable !== undefined) {
+      this.#outpatientData.assertCaseReadable(context, caseId)
+    } else {
+      this.#outpatientData.assertCaseResponsibility(context, caseId)
+    }
     const row = this.#outpatientData.readCaseSnapshotFacts(context, caseId)
     if (row === undefined) throw this.#outpatientConflict('The outpatient case was not found')
     const encounter = this.#fhir.read(context, 'Encounter', row.encounterId)

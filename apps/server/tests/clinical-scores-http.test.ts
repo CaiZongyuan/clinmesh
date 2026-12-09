@@ -1634,11 +1634,19 @@ describe('Clinical Risk Assessment & Deterministic Clinical Scores HTTP', () => 
       UPDATE outpatient_case_responsibility SET practitioner_role_id = 'practitioner-role-administrator'
       WHERE workspace_id = ? AND epoch = ? AND case_id = ?
     `).run(scenario.workspaceId, scenario.epoch, lipidCase.caseId)
+    fixture.runtime.database.driver.prepare(`
+      UPDATE care_team_assignment SET practitioner_role_id = 'practitioner-role-administrator'
+      WHERE workspace_id = ? AND epoch = ? AND subject_kind = 'outpatient' AND subject_id = ? AND team_role = 'outpatient-attending'
+    `).run(scenario.workspaceId, scenario.epoch, lipidCase.caseId)
     const crossDoctorRead = await fixture.request('doctor', `/api/his/v1/doctor/cases/${lipidCase.caseId}/clinical-scores`)
     expect(crossDoctorRead.status).toBe(403)
     fixture.runtime.database.driver.prepare(`
       UPDATE outpatient_case_responsibility SET practitioner_role_id = ?
       WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+    `).run(prevResp.practitioner_role_id, scenario.workspaceId, scenario.epoch, lipidCase.caseId)
+    fixture.runtime.database.driver.prepare(`
+      UPDATE care_team_assignment SET practitioner_role_id = ?
+      WHERE workspace_id = ? AND epoch = ? AND subject_kind = 'outpatient' AND subject_id = ? AND team_role = 'outpatient-attending'
     `).run(prevResp.practitioner_role_id, scenario.workspaceId, scenario.epoch, lipidCase.caseId)
 
     // Completed outpatient encounter evaluates longitudinal Conditions at its actualPeriod.end cutoff rather than leaking future visit diagnoses

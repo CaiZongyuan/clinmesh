@@ -136,6 +136,8 @@ export interface PharmacyQueueCaseRow {
 export interface PharmacyOutpatientContextPort {
   assertRole(context: ActorContext, roles: readonly string[]): void
   assertCaseResponsibility(context: ActorContext, caseId: string): void
+  assertCasePersonalOwner?(context: ActorContext, caseId: string): void
+  assertCaseReadable?(context: ActorContext, caseId: string): void
   assertExpectedVersions(expectedVersions: Record<string, string>, references: string[]): void
   assertNoLegacyPrescriptionOwner(context: ActorContext, caseId: string): void
   assertOutpatientOrderPrerequisites(context: ActorContext, caseId: string): void

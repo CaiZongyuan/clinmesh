@@ -72,18 +72,52 @@ export function registerDiagnosticsOutboxHandlers(
     ?? (async (_target, fn) => await fn())
 
   const resolveSystemActor = (
-    event: { readonly epoch: string; readonly scenarioRunId: string; readonly workspaceId: string },
+    event: {
+      readonly epoch: string
+      readonly payload?: unknown
+      readonly scenarioRunId: string
+      readonly workspaceId: string
+    },
     actorId: 'actor-lis-system' | 'actor-ris-system' | 'actor-pathology-system',
     operation: string,
     resource: string,
-  ): ActorContext => deps.identity.resolveSystemActor({
-    actorId,
-    epoch: event.epoch,
-    operation,
-    resource,
-    scenarioRunId: event.scenarioRunId,
-    workspaceId: event.workspaceId,
-  })
+  ): ActorContext => {
+    const payload = typeof event.payload === 'object' && event.payload !== null
+      ? event.payload as Record<string, unknown>
+      : undefined
+    const requestId = typeof payload?.requestId === 'string' && payload.requestId.length > 0
+      ? payload.requestId
+      : undefined
+    const patientId = typeof payload?.patientId === 'string' && payload.patientId.length > 0
+      ? payload.patientId
+      : undefined
+    const admissionId = typeof payload?.admissionId === 'string' && payload.admissionId.length > 0
+      ? payload.admissionId
+      : undefined
+    const caseId = typeof payload?.caseId === 'string' && payload.caseId.length > 0
+      ? payload.caseId
+      : undefined
+    const systemScope = requestId !== undefined || patientId !== undefined || admissionId !== undefined || caseId !== undefined
+      ? {
+          ...(requestId === undefined ? {} : { requestId }),
+          ...(patientId === undefined ? {} : { patientId }),
+          ...(admissionId !== undefined
+            ? { subjectKind: 'inpatient' as const, subjectId: admissionId }
+            : caseId !== undefined
+              ? { subjectKind: 'outpatient' as const, subjectId: caseId }
+              : {}),
+        }
+      : undefined
+    return deps.identity.resolveSystemActor({
+      actorId,
+      epoch: event.epoch,
+      operation,
+      resource,
+      scenarioRunId: event.scenarioRunId,
+      ...(systemScope === undefined ? {} : { systemScope }),
+      workspaceId: event.workspaceId,
+    })
+  }
 
   const isLabRequestCurrent = (workspaceId: string, epoch: string, requestId: string): boolean => {
     if (deps.workspaceRepo === undefined || deps.diagnosticsRepo === undefined) return true

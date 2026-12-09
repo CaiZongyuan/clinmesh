@@ -810,6 +810,7 @@ export class IdentityService implements IdentityPort {
       ...(organizationId === undefined ? {} : { organizationId }),
       roleCode: definition.roleCode,
       scenarioRunId: input.scenarioRunId,
+      ...(input.systemScope === undefined ? {} : { systemScope: input.systemScope }),
       workspaceId: input.workspaceId,
     }
   }

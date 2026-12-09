@@ -474,8 +474,12 @@ export class InpatientDrg {
       operation: 'inpatient.drg.payer.review',
       expectedVersions: { [`Encounter/${input.admissionId}`]: input.encounterVersion },
       dataSchema: inpatientDrgPayerReviewListSchema,
-      authorize: () => this.deps.inpatientContext.assertRole(context, ['medical-insurance']),
+      authorize: () => {
+        this.deps.inpatientContext.assertRole(context, ['medical-insurance'])
+        this.deps.inpatientContext.admissionBinding(context, input.admissionId)
+      },
     }, () => {
+      this.deps.inpatientContext.admissionBinding(context, input.admissionId)
       const { frozen, preview } = this.#payerBasis(context, input.admissionId)
       if (input.expectedFingerprint !== preview.fingerprint) {
         throw new DrgCnError('INPATIENT_DRG_PAYER_PREVIEW_STALE', '分组或支付参数已变化，请重新读取核定预览并审阅')

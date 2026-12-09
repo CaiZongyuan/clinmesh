@@ -431,6 +431,8 @@ export class AgentMirageService implements AgentMiragePort {
       actorId: actor.actorId,
       practitionerId: actor.practitionerId ?? null,
       practitionerRoleId: actor.practitionerRoleId ?? null,
+      organizationId: actor.organizationId ?? null,
+      locationId: actor.locationId ?? null,
       scenarioRunId: actor.scenarioRunId,
     }
 

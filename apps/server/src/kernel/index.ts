@@ -35,9 +35,27 @@ export {
 
 export {
   ClinicalRequestContextRepository,
+  buildEncounterToOutpatientSubjectSqlPredicate,
+  buildPatientToSubjectTaskSqlPredicate,
   type ClinicalRequestContextRecord,
   type ClinicalRequestContextScope,
 } from './clinical-request-context.ts'
+
+export {
+  FHIR_ACCESS_PREDICATE_PORT,
+  FHIR_NON_PATIENT_ALLOWLIST,
+  SQL_FALSE,
+  SQL_TRUE,
+  combineSqlPredicatesAnd,
+  combineSqlPredicatesOr,
+  isActorContext,
+  isFhirNonPatientResourceType,
+  type FhirAccessPredicatePort,
+  type PatientSqlColumnRefs,
+  type SqlPredicate,
+  type SubjectSqlColumnRefs,
+  type SubjectTaskContextBridge,
+} from './fhir-access.ts'
 
 export {
   ageAt,
@@ -94,6 +112,7 @@ export {
   resolveActorKind,
   verifyMigrations,
   type ActorContext,
+  type SystemActorScope,
   type ClaimOptions,
   type CommandBeforeCommitContext,
   type CommandBeforeCommitHook,
@@ -105,9 +124,11 @@ export {
   type CommandResponse,
   type CreateSqliteUnitOfWorkOptions,
   type DatabaseDiagnostics,
+  type FhirAccessFilter,
   type FhirChangeFeedPage,
   type FhirChangeLogEntry,
   type FhirCrossModuleWriteDetails,
+  type FhirReadOptions,
   type FhirRepositoryErrorCode,
   type FhirRepositoryOptions,
   type FhirSearchPage,

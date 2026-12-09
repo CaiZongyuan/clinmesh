@@ -110,6 +110,10 @@ export type IdentityErrorCode =
   | 'AGENT_GRANT_NOT_FOUND'
   | 'AGENT_TOKEN_INVALID'
   | 'AUTHENTICATION_REQUIRED'
+  | 'CARE_TEAM_ASSIGNMENT_CONFLICT'
+  | 'CARE_TEAM_ASSIGNMENT_NOT_FOUND'
+  | 'CARE_TEAM_TRANSFER_CONFLICT'
+  | 'CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE'
   | 'CSRF_REJECTED'
   | 'EVALUATION_GRANT_NOT_ALLOWED'
   | 'LAUNCH_ADMIN_AUTO_SELECT_FORBIDDEN'
@@ -160,8 +164,15 @@ const UNAUTHORIZED_IDENTITY_ERROR_CODES = new Set<IdentityErrorCode>([
 const NOT_FOUND_IDENTITY_ERROR_CODES = new Set<IdentityErrorCode>([
   'AGENT_CLIENT_NOT_FOUND',
   'AGENT_GRANT_NOT_FOUND',
+  'CARE_TEAM_ASSIGNMENT_NOT_FOUND',
   'STAFF_DEPARTMENT_NOT_FOUND',
   'STAFF_WARD_NOT_FOUND',
+])
+
+const CONFLICT_IDENTITY_ERROR_CODES = new Set<IdentityErrorCode>([
+  'CARE_TEAM_ASSIGNMENT_CONFLICT',
+  'CARE_TEAM_TRANSFER_CONFLICT',
+  'STAFF_EMAIL_ALREADY_EXISTS',
 ])
 
 const BAD_REQUEST_IDENTITY_ERROR_CODES = new Set<IdentityErrorCode>([
@@ -191,7 +202,7 @@ export class IdentityError extends Error {
       this.status = 401
     } else if (NOT_FOUND_IDENTITY_ERROR_CODES.has(code)) {
       this.status = 404
-    } else if (code === 'STAFF_EMAIL_ALREADY_EXISTS') {
+    } else if (CONFLICT_IDENTITY_ERROR_CODES.has(code)) {
       this.status = 409
     } else if (code === 'ACTIVATION_CODE_EXPIRED') {
       this.status = 410

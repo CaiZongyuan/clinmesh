@@ -330,3 +330,32 @@ events:
         idempotencyStrategy: same-sqlite-transaction
         description: 退款收敛后检查取消检查退款责任是否归零。
     uiEventPath: SCR-BILLING-WORKBENCH -> EV-BILL-CONFIRM-REFUND -> BEH-REFUND-CONFIRM -> EVT-REFUND-CONFIRMED
+
+  - id: EVT-CARE-TEAM-TRANSFERRED
+    name: CareTeamAssignment.Transferred
+    label: 门诊主诊照护团队已转交
+    description: 当前人类门诊主诊医生经 care-team.transfer 完成同科室单元池或医院本级门诊医生转交：原主诊转为 handed-off-readonly（+72h UTC Z），新主诊写入 active outpatient-attending 并原子同步 outpatient_case_responsibility。
+    producerType: BEHAVIOR
+    producerBehaviorRef: BEH-CARE-TEAM-TRANSFER
+    sourceAggregate: AGG-ENCOUNTER
+    orderingSemantic: EXACTLY_ONCE
+    idempotencyKey: workspaceId:epoch:careTeamTransfer:subjectId:expectedAssignmentId
+    payload:
+      - name: subjectId
+        label: 门诊病例标识
+        type: String
+        required: true
+      - name: previousAssignmentId
+        label: 原主诊照护记录标识
+        type: String
+        required: true
+      - name: activeAssignmentId
+        label: 新主诊照护记录标识
+        type: String
+        required: true
+      - name: targetPractitionerRoleId
+        label: 新主诊执业岗位
+        type: String
+        required: true
+    subscribers: []
+    uiEventPath: SCR-DOCTOR-CASE-WORKBENCH -> EV-DOC-TRANSFER-CARE-TEAM -> BEH-CARE-TEAM-TRANSFER -> EVT-CARE-TEAM-TRANSFERRED

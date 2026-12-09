@@ -904,9 +904,17 @@ describe('Agent Capability Grant HTTP authentication', () => {
     })
 
     // 4. FHIR Provenance agent entry records agentGrantId and agent actor identity
-    const provenanceBundle = fhirBundleSchema.parse(await (await runtime.app.request(
+    // 管理员不可读取患者临床 Provenance，当日分诊护士可按分诊范围读取。
+    const adminProvenanceBundle = fhirBundleSchema.parse(await (await runtime.app.request(
       `/fhir/R5/Provenance?target=${encodeURIComponent(`Observation/${triageResult.data.observationId}`)}`,
       { headers: { cookie: adminCookie } },
+    )).json())
+    expect(adminProvenanceBundle.entry ?? []).toHaveLength(0)
+
+    const triageCookie = await signIn(runtime, password, 'triage@demo.clinmesh.local')
+    const provenanceBundle = fhirBundleSchema.parse(await (await runtime.app.request(
+      `/fhir/R5/Provenance?target=${encodeURIComponent(`Observation/${triageResult.data.observationId}`)}`,
+      { headers: { cookie: triageCookie } },
     )).json())
     expect(provenanceBundle.entry).toHaveLength(1)
     expect(provenanceBundle.entry[0]!.resource).toMatchObject({

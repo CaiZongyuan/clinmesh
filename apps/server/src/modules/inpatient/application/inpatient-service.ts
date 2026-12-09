@@ -81,8 +81,12 @@ export class InpatientModuleService implements InpatientPort {
     this.unit.assertNotArchived(context, admissionId)
   }
 
-  admissionBinding(context: ActorContext, admissionId: string) {
-    return this.unit.admissionBinding(context, admissionId)
+  admissionBinding(
+    context: ActorContext,
+    admissionId: string,
+    options?: { readonly allowCompletedContext?: boolean | undefined },
+  ) {
+    return this.unit.admissionBinding(context, admissionId, options)
   }
 
   readAdmissionBinding(context: ActorContext, admissionId: string) {

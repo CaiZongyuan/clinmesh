@@ -34,8 +34,8 @@ export class InpatientDischargeService {
   }
 
   read(context: ActorContext, admissionId: string) {
-    this.#unit.assertRole(context, ['inpatient-doctor', 'ward-nurse', 'medical-records'])
-    this.#unit.admissionBinding(context, admissionId)
+    this.#unit.assertReadRole(context, ['inpatient-doctor', 'ward-nurse', 'medical-records'])
+    this.#unit.readAdmissionBinding(context, admissionId)
     return inpatientDischargeEventsSchema.parse({ admissionId, events: this.events(context, admissionId) })
   }
 
@@ -59,8 +59,12 @@ export class InpatientDischargeService {
       operation: `inpatient.discharge.${action}`,
       expectedVersions: { [`Encounter/${input.admissionId}`]: input.encounterVersion },
       dataSchema: inpatientDischargeResponseSchema.shape.data,
-      authorize: () => this.#unit.assertRole(context, ['depart', 'clear'].includes(action) ? ['ward-nurse'] : ['inpatient-doctor']),
+      authorize: () => {
+        this.#unit.assertRole(context, ['depart', 'clear'].includes(action) ? ['ward-nurse'] : ['inpatient-doctor'])
+        this.#unit.admissionBinding(context, input.admissionId)
+      },
     }, () => {
+      this.#unit.admissionBinding(context, input.admissionId)
       const admission = this.#unit.detail(context, input.admissionId).admission
       this.#unit.assertNotArchived(context, input.admissionId)
       const { fromStatus, toStatus, requiredFinancialStatus } = dischargeActionTransition(action)
@@ -282,8 +286,12 @@ export class InpatientDischargeService {
       operation: 'inpatient.discharge.settle',
       expectedVersions: { [`Encounter/${input.admissionId}`]: input.encounterVersion },
       dataSchema: inpatientSettlementResponseSchema.shape.data,
-      authorize: () => this.#unit.assertRole(context, ['cashier']),
+      authorize: () => {
+        this.#unit.assertRole(context, ['cashier'])
+        this.#unit.admissionBinding(context, input.admissionId)
+      },
     }, () => {
+      this.#unit.admissionBinding(context, input.admissionId)
       const preview = this.snapshot(context, input.admissionId)
       this.#unit.assertNotArchived(context, input.admissionId)
       if (preview.status !== 'departed' || preview.financialStatus !== 'open') {

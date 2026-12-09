@@ -58,10 +58,13 @@ objects:
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
         label: 门诊工作流与完诊服务
+      - path: apps/server/src/modules/identity/application/care-team-service.ts
+        label: 照护团队授权投影与门诊病例转交服务
       - path: apps/server/src/kernel/command-executor.ts
         label: 共享 CommandExecutor
     testRefs:
       - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
+      - apps/server/tests/w3-3-care-team-assignment.test.ts
       - apps/server/tests/command-executor.test.ts
 
   - ontologyId: AGG-QUEUE-TASK
@@ -348,6 +351,36 @@ operations:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
       - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
+
+  - ontologyId: BEH-QRY-CARE-TEAM-LIST
+    operationId: care-team.list
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "主接诊责任与七项完诊门禁"
+    sourceRefs:
+      - path: apps/server/src/modules/identity/application/care-team-service.ts
+        label: 照护团队分配列表只读查询
+      - path: apps/server/src/modules/identity/http/routes.ts
+    testRefs:
+      - apps/server/tests/w3-3-care-team-assignment.test.ts
+
+  - ontologyId: BEH-CARE-TEAM-TRANSFER
+    operationId: care-team.transfer
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "主接诊责任与七项完诊门禁"
+    sourceRefs:
+      - path: apps/server/src/modules/identity/application/care-team-service.ts
+        label: 门诊主诊照护团队转交与前置阻塞扩展点
+      - path: apps/server/src/modules/outpatient/infra/outpatient-case-repository.ts
+        label: 门诊主接诊责任表逆向端口原子同步
+      - path: apps/server/src/modules/identity/http/routes.ts
+    testRefs:
+      - apps/server/tests/w3-3-care-team-assignment.test.ts
 
   - ontologyId: BEH-QRY-BILLING-QUEUE
     operationId: billing.queue.list
@@ -695,9 +728,29 @@ rules:
     sourceRefs:
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
       - path: apps/server/src/modules/outpatient/application/outpatient-workflow-context.ts
+      - path: apps/server/src/modules/identity/application/care-team-service.ts
     testRefs:
       - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
       - apps/server/tests/outpatient-responsibility-http.test.ts
+      - apps/server/tests/w3-3-care-team-assignment.test.ts
+
+  - ontologyId: RULE-CARE-TEAM-TRANSFER-SCOPE
+    errorCodes:
+      - CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE
+      - CARE_TEAM_ASSIGNMENT_CONFLICT
+      - CARE_TEAM_TRANSFER_CONFLICT
+      - OPERATION_IDENTITY_NOT_ALLOWED
+      - ROLE_NOT_ALLOWED
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "主接诊责任与七项完诊门禁"
+    sourceRefs:
+      - path: apps/server/src/modules/identity/domain/care-team.ts
+      - path: apps/server/src/modules/identity/application/care-team-service.ts
+    testRefs:
+      - apps/server/tests/w3-3-care-team-assignment.test.ts
 
   - ontologyId: RULE-DOC-DYNAMIC-HISTORY-V2
     errorCodes:
@@ -861,6 +914,17 @@ events:
     testRefs:
       - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
 
+  - ontologyId: EVT-CARE-TEAM-TRANSFERRED
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "主接诊责任与七项完诊门禁"
+    sourceRefs:
+      - path: apps/server/src/modules/identity/application/care-team-service.ts
+    testRefs:
+      - apps/server/tests/w3-3-care-team-assignment.test.ts
+
   - ontologyId: EVT-RX-DISPENSED
     status: implemented
     visibility: public
@@ -952,6 +1016,7 @@ roles:
     abacDimensions:
       - workspace-epoch-isolation
       - outpatient-case-responsibility
+      - care-team-assignment-scope
       - encounter-in-progress
     status: implemented
     visibility: public
@@ -960,9 +1025,11 @@ roles:
       anchor: "主接诊责任与七项完诊门禁"
     sourceRefs:
       - path: apps/server/src/modules/identity/application/identity-service.ts
+      - path: apps/server/src/modules/identity/application/care-team-service.ts
       - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
     testRefs:
       - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
+      - apps/server/tests/w3-3-care-team-assignment.test.ts
 
   - ontologyId: ROLE-CASHIER
     roleCode: cashier

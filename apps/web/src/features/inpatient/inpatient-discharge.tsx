@@ -45,6 +45,7 @@ function DischargeChecklist({ label, items, onOpenStage, badge, children }: { la
 export function InpatientDischarge({ admission, session, locale, write, activity, onOpenStage }: Props): React.JSX.Element {
   const zh = locale === 'zh-CN', t = (cn: string, en: string) => zh ? cn : en
   const doctor = session.actor.roleCode === 'inpatient-doctor', nurse = session.actor.roleCode === 'ward-nurse'
+  const canWrite = admission.careTeamAccess?.handoffReadonly !== true && admission.careTeamAccess?.canWrite !== false
   const clearPresets = [
     t('患者已离院，床单元已终末消毒', 'Patient departed, bed unit terminally disinfected'),
     t('患者已转出，床单元已整理', 'Patient transferred, bed unit tidied'),
@@ -103,7 +104,7 @@ export function InpatientDischarge({ admission, session, locale, write, activity
           input: { admissionId: admission.id, encounterVersion: admission.versionId, reason: effectiveReason },
         })
   )
-  const canRecall = doctor && admission.status === 'departed' && admission.financialStatus === 'open' && !!admission.bedId
+  const canRecall = canWrite && doctor && admission.status === 'departed' && admission.financialStatus === 'open' && !!admission.bedId
   const kinds = { issue:t('出院医嘱','Discharge order'),depart:t('实际离院','Departure'),recall:t('召回','Recall'),clear:t('清床','Bed cleared') }
   const latest = (kind: 'issue' | 'depart') => events.data?.events.filter(event => event.kind === kind).at(-1)
   const history = events.data?.events.map(event => <p key={event.id} className="text-sm text-muted-foreground">{formatShanghaiMinute(event.virtualTime).slice(5)} · {kinds[event.kind]}{event.departureMethod ? ` · ${methods[event.departureMethod]}` : ''} · {event.reason}</p>)
@@ -143,10 +144,10 @@ export function InpatientDischarge({ admission, session, locale, write, activity
         {pendingOrders > 0 ? <p className="text-sm text-muted-foreground">{t('在用医嘱不影响开出院医嘱；病区护士办理离院前，所有医嘱都要停止或完成。', 'Active orders do not block the discharge order, but all orders must be stopped or completed before the ward nurse records departure.')}</p> : null}
         {issueBlocked ? <p className="text-sm text-muted-foreground">{t('先处理以上申请，再开出院医嘱；开出院医嘱不会自动取消手术。', 'Resolve these requests before ordering discharge. A discharge order does not automatically cancel surgery.')}</p> : null}
       </DischargeChecklist>
-      <FieldSet disabled={write.blocked}><FieldGroup>{noteField}
+      {canWrite ? <FieldSet disabled={write.blocked}><FieldGroup>{noteField}
         <InpatientClinicalQualityBanner admissionId={admission.id} locale={locale} onSubmitOverride={override => action('inpatient.discharge.issue', override)} operation="inpatient.discharge.issue" pending={blocked || issueBlocked} write={write} />
         <InpatientPrimaryAction stage="discharge"><WorkspaceActionBar reason={issueBlocked ? t('请先完成或取消未收口的手术、检查检验或转科申请。', 'Complete or cancel outstanding surgery, investigation or transfer requests first.') : noteMissing ?? t('开立后由病区护士办理出院', 'The ward nurse records departure next')} tone={blocked || issueBlocked ? 'blocked' : 'normal'} action={<Button data-agent-confirm={t('开出院医嘱', 'Issue discharge order')} disabled={blocked || issueBlocked} onClick={() => action('inpatient.discharge.issue')}>{t('开出院医嘱','Issue discharge order')}</Button>} /></InpatientPrimaryAction>
-      </FieldGroup></FieldSet>
+      </FieldGroup></FieldSet> : null}
     </> : null}
     {admission.status === 'discharge-pending' ? <>
       {latest('issue') ? <section aria-label={t('出院医嘱已开立', 'Discharge order issued')} className="clinmesh-inpatient-preparation">
@@ -240,7 +241,7 @@ export function InpatientDischarge({ admission, session, locale, write, activity
       </div>
       <InpatientPrimaryAction stage="discharge"><WorkspaceActionBar tone="complete" reason={t('已完成清床 · 病案已进入医生与病案室待整理', 'Bed cleared; record awaits physician and medical records')} /></InpatientPrimaryAction>
     </> : null}
-    {nurse && admission.status !== 'cleared' ? <FieldSet disabled={write.blocked}><FieldGroup>
+    {nurse && canWrite && admission.status !== 'cleared' ? <FieldSet disabled={write.blocked}><FieldGroup>
       {!(needsDischargeOrder || departureBlocked) ? <>
         {admission.status === 'departed' && admission.financialStatus === 'settled' ? <div role="group" aria-label={t('常用清床理由', 'Common bed clearance notes')} className="flex flex-wrap gap-1.5">
           {clearPresets.map(preset => <Button key={preset} type="button" variant="outline" size="xs" aria-pressed={effectiveReason === preset} onClick={() => setReason(preset)} className={`h-auto rounded-full px-2.5 py-0.5 text-xs ${effectiveReason === preset ? 'border-info/50 bg-accent font-medium text-accent-foreground hover:bg-accent' : 'border-border bg-background font-normal text-foreground hover:bg-muted'}`}>{preset}</Button>)}

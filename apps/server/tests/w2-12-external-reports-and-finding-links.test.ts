@@ -306,6 +306,42 @@ async function bootMinimalRuntime(
             telecom: [{ system: 'phone', value: input.phone }],
           }),
     }))
+    const assignedAtUtc = new Date(Date.parse(currentIso)).toISOString()
+    const actorRow = database.driver.prepare(`
+      SELECT actor_id FROM workspace_actor WHERE workspace_id = ? LIMIT 1
+    `).get(scope.workspaceId) as { actor_id: string } | undefined
+    const assignedByActorId = actorRow?.actor_id
+    if (assignedByActorId !== undefined) {
+      for (const [teamRole, roleId, subjectKind] of [
+        ['outpatient-attending', 'practitioner-role-outpatient-doctor', 'patient'],
+        ['inpatient-attending', 'practitioner-role-inpatient-doctor', 'patient'],
+      ] as const) {
+        const hasRole = database.driver.prepare(`
+          SELECT 1 FROM practitioner_role_binding WHERE workspace_id = ? AND practitioner_role_id = ? LIMIT 1
+        `).get(scope.workspaceId, roleId) !== undefined
+        if (!hasRole) continue
+        database.driver.prepare(`
+          INSERT INTO care_team_assignment (
+            workspace_id, epoch, assignment_id, patient_id, subject_kind, subject_id,
+            team_role, organization_id, location_id, practitioner_role_id, status,
+            readonly_until, source_kind, source_reference, transferred_from_practitioner_role_id,
+            assigned_by_actor_id, assigned_at, ended_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'organization-clinmesh', NULL, ?, 'active', NULL, 'external-sync', ?, NULL, ?, ?, NULL)
+        `).run(
+          scope.workspaceId,
+          scope.epoch,
+          `cta-w212-${input.id}-${teamRole}`,
+          input.id,
+          subjectKind,
+          input.id,
+          teamRole,
+          roleId,
+          `Patient/${input.id}`,
+          assignedByActorId,
+          assignedAtUtc,
+        )
+      }
+    }
     return input.id
   }
 
@@ -570,7 +606,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(applyMigrations(legacyDb, preDir).schemaVersion).toBe(preFiles.length)
     seedBaseAndW212Rows(legacyDb)
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [targetMigration, '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql'],
+      applied: [targetMigration, '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     seedAuthoritativeW212Tables(legacyDb)
@@ -936,9 +972,15 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
       },
     })).toThrow(/entered-in-error/)
 
-    // Verify DiagnosticReport v1 is NEVER overwritten and full 5-version history exists via FHIR R5 HTTP
-    const vread1 = await runtime.app.request(`/fhir/R5/DiagnosticReport/${drId}/_history/1`, {
+    // Administrator cannot read patient clinical FHIR resources (404); responsible doctor verifies v1 is preserved and full 5-version history exists via FHIR R5 HTTP
+    const adminVread = await runtime.app.request(`/fhir/R5/DiagnosticReport/${drId}/_history/1`, {
       headers: { cookie: adminCookie },
+    })
+    expect(adminVread.status).toBe(404)
+
+    const doctorCookieForHistory = await runtime.signIn('doctor@demo.clinmesh.local')
+    const vread1 = await runtime.app.request(`/fhir/R5/DiagnosticReport/${drId}/_history/1`, {
+      headers: { cookie: doctorCookieForHistory },
     })
     expect(vread1.status).toBe(200)
     const drV1 = fhirResourceSchema.parse(await vread1.json())
@@ -946,7 +988,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(drV1['conclusion']).toBe('初次终审结果')
 
     const historyRes = await runtime.app.request(`/fhir/R5/DiagnosticReport/${drId}/_history`, {
-      headers: { cookie: adminCookie },
+      headers: { cookie: doctorCookieForHistory },
     })
     expect(historyRes.status).toBe(200)
     const historyBundle = bundleEntrySchema.parse(await historyRes.json())
@@ -1446,10 +1488,17 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(rec2.data.supersededLink?.status).toBe('superseded')
     const link2Id = rec2.data.link.linkId
 
-    // status=active query returns only link2; unfiltered query returns both link1 (superseded) and link2 (active); administrator can read
-    const activeList = listClinicalFindingLinksResponseSchema.parse(await (await runtime.app.request(
+    // status=active query returns only link2; unfiltered query returns both link1 (superseded) and link2 (active); administrator is denied clinical patient browsing
+    const adminReadReject = await runtime.app.request(
       `/api/his/v1/patients/${patientId}/finding-links?status=active`,
       { headers: { cookie: adminCookie } },
+    )
+    expect(adminReadReject.status).toBe(403)
+    expect(apiErrorSchema.parse(await adminReadReject.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+
+    const activeList = listClinicalFindingLinksResponseSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/patients/${patientId}/finding-links?status=active`,
+      { headers: { cookie: inpatientDocCookie } },
     )).json())
     expect(activeList.activeCount).toBe(1)
     expect(activeList.items.map(i => i.linkId)).toEqual([link2Id])

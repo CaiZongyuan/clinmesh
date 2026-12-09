@@ -27,6 +27,7 @@ import {
   type FhirRepository,
   type RepositoryContext,
 } from '../../../kernel/index.ts'
+import type { AccessJudgmentPort } from '../../identity/ports.ts'
 import { ClinicalFindingLinkError } from '../domain/errors.ts'
 import { normalizeObservationPair } from '../domain/external-report-rules.ts'
 import {
@@ -36,7 +37,7 @@ import {
 import type { DsapOutpatientContext } from '../ports.ts'
 
 const LICENSED_DOCTOR_ROLES = new Set(['outpatient-doctor', 'inpatient-doctor'])
-const LIST_ALLOWED_ROLES = new Set(['outpatient-doctor', 'inpatient-doctor', 'administrator'])
+const LIST_ALLOWED_ROLES = new Set(['outpatient-doctor', 'inpatient-doctor'])
 const INVALID_FINDING_REFERENCE_STATUSES = new Set(['entered-in-error', 'cancelled', 'unknown'])
 
 const EXTERNAL_REPORT_IDENTIFIER_SYSTEM_PATTERN =
@@ -99,6 +100,7 @@ function isSqliteUniqueConstraintError(error: unknown): boolean {
 }
 
 export interface ClinicalFindingLinkServiceOptions {
+  readonly accessJudgment?: AccessJudgmentPort | undefined
   readonly commands: CommandExecutor
   readonly database: ClinMeshDatabase
   readonly fhir: FhirRepository
@@ -115,16 +117,22 @@ export interface ClinicalFindingLinkServiceOptions {
  * in the workspace; all agents (including evaluation grants), system actors, and non-doctor roles are rejected.
  */
 export class ClinicalFindingLinkService {
+  #accessJudgment: AccessJudgmentPort | undefined
   readonly #commands: CommandExecutor
   readonly #evidence: ClinicalEvidenceRepository
   readonly #fhir: FhirRepository
   readonly #outpatient: DsapOutpatientContext
 
   constructor(options: ClinicalFindingLinkServiceOptions) {
+    this.#accessJudgment = options.accessJudgment
     this.#commands = options.commands
     this.#evidence = new ClinicalEvidenceRepository(options.database)
     this.#fhir = options.fhir
     this.#outpatient = options.outpatientContext
+  }
+
+  attachAccessJudgment(accessJudgment: AccessJudgmentPort | undefined): void {
+    this.#accessJudgment = accessJudgment
   }
 
   listFindingLinks(
@@ -141,6 +149,10 @@ export class ClinicalFindingLinkService {
           403,
         )
       }
+      if (this.#accessJudgment === undefined) {
+        throw new ClinicalFindingLinkError('ROLE_NOT_ALLOWED', '访问判定服务未就绪，拒绝查询临床发现关联', 403)
+      }
+      this.#accessJudgment.assertPatientRead(context, patientId)
       if (!this.#fhir.exists(context, 'Patient', patientId)) {
         throw new ClinicalFindingLinkError('PATIENT_NOT_FOUND', `Patient/${patientId} was not found`, 404)
       }
@@ -175,7 +187,13 @@ export class ClinicalFindingLinkService {
   }): RecordClinicalFindingLinkResponse {
     const parsed = recordClinicalFindingLinkBodySchema.parse(input.body)
     return this.#commands.execute({
-      authorize: () => this.#assertLicensedHumanDoctor(input.context),
+      authorize: () => {
+        this.#assertLicensedHumanDoctor(input.context)
+        if (this.#accessJudgment === undefined) {
+          throw new ClinicalFindingLinkError('ROLE_NOT_ALLOWED', '访问判定服务未就绪，拒绝写入临床发现关联', 403)
+        }
+        this.#accessJudgment.assertPatientWrite(input.context, input.patientId)
+      },
       context: input.context,
       dataSchema: recordClinicalFindingLinkResponseSchema.shape.data,
       expectedVersions: {},
@@ -184,6 +202,10 @@ export class ClinicalFindingLinkService {
       operation: 'evidence.finding-link.record',
     }, () => {
       const doctor = this.#assertLicensedHumanDoctor(input.context)
+      if (this.#accessJudgment === undefined) {
+        throw new ClinicalFindingLinkError('ROLE_NOT_ALLOWED', '访问判定服务未就绪，拒绝写入临床发现关联', 403)
+      }
+      this.#accessJudgment.assertPatientWrite(input.context, input.patientId)
       const now = this.#outpatient.virtualTime(input.context)
 
       this.#assertPatientAndReferences(input.context, input.patientId, parsed)
@@ -321,7 +343,13 @@ export class ClinicalFindingLinkService {
   }): RevokeClinicalFindingLinkResponse {
     const parsed = revokeClinicalFindingLinkBodySchema.parse(input.body)
     return this.#commands.execute({
-      authorize: () => this.#assertLicensedHumanDoctor(input.context),
+      authorize: () => {
+        this.#assertLicensedHumanDoctor(input.context)
+        if (this.#accessJudgment === undefined) {
+          throw new ClinicalFindingLinkError('ROLE_NOT_ALLOWED', '访问判定服务未就绪，拒绝撤销临床发现关联', 403)
+        }
+        this.#accessJudgment.assertPatientWrite(input.context, input.patientId)
+      },
       context: input.context,
       dataSchema: revokeClinicalFindingLinkResponseSchema.shape.data,
       expectedVersions: {},
@@ -330,6 +358,10 @@ export class ClinicalFindingLinkService {
       operation: 'evidence.finding-link.revoke',
     }, () => {
       const doctor = this.#assertLicensedHumanDoctor(input.context)
+      if (this.#accessJudgment === undefined) {
+        throw new ClinicalFindingLinkError('ROLE_NOT_ALLOWED', '访问判定服务未就绪，拒绝撤销临床发现关联', 403)
+      }
+      this.#accessJudgment.assertPatientWrite(input.context, input.patientId)
       const now = this.#outpatient.virtualTime(input.context)
 
       const existing = this.#evidence.findClinicalFindingLinkById(input.context, input.linkId)

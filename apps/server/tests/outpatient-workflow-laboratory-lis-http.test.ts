@@ -259,7 +259,7 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
     expect(apiErrorSchema.parse(await unauthorizedDeleteResponse.json())).toMatchObject({
       error: {
         code: 'ROLE_NOT_ALLOWED',
-        message: 'The outpatient case belongs to another doctor',
+        message: '当前执业岗位无权修改该病例或住院记录',
       },
     })
     const staleFhirDeleteResponse = await runtime.app.request(

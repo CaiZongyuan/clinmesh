@@ -532,3 +532,104 @@ fixtures:
     relatedRuleIds:
       - RULE-DIRECT-INTAKE-AUTHORIZATION
     sourceTestRef: apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
+
+  - id: FIX-CARE-TEAM-TRANSFER-SUCCESS
+    titleZh: 门诊主诊病例同科室转交成功（72 小时交班只读 + 责任原子同步）
+    titleEn: Outpatient attending transfer succeeds within department scope
+    descriptionZh: 当前人类门诊主诊医生携带幂等键与最新 expectedAssignmentId 将病例转交至同科室门诊医生；原主诊转为 handed-off-readonly 并设置业务时钟 +72h UTC Z 只读截止时间，新主诊写入 active outpatient-attending 且同步更新 outpatient_case_responsibility。
+    behaviorId: BEH-CARE-TEAM-TRANSFER
+    operationId: care-team.transfer
+    scenarioKind: happy-path
+    visibility: public
+    status: implemented
+    actorContext:
+      roleCode: outpatient-doctor
+      practitionerLabel: 林景川（合成当前主诊门诊医生）
+      workspaceId: ws-outpatient-demo
+      epoch: epoch-2026-demo-01
+      responsibilityMatch: true
+    preconditions:
+      - 门诊病例 case-op-demo-001 存在生效中的 outpatient-attending 照护记录 cta-demo-001（归属林景川）
+      - 目标医生顾明轩（practitioner-role-doc-02）为同科室生效中的 outpatient-doctor，且无活跃转交阻塞守卫
+    request:
+      idempotencyKey: demo-care-team-transfer-success-20260915-012
+      input:
+        subjectKind: outpatient
+        subjectId: case-op-demo-001
+        expectedAssignmentId: cta-demo-001
+        targetPractitionerRoleId: practitioner-role-doc-02
+        reason: 门诊交班接力诊疗
+    expectedOutcome:
+      httpStatus: 200
+      status: succeeded
+      outcome: committed
+      retryable: false
+      summaryZh: 转交成功：原主诊进入 72 小时 handed-off-readonly 交班只读窗口，新主诊成为唯一 active outpatient-attending 并同步获得病例写入责任。
+      effects:
+        - kind: updated
+          resource: CareTeamAssignment/cta-demo-001
+          note: 原主诊转为 handed-off-readonly 并写入业务时钟 +72h UTC Z readonlyUntil
+        - kind: created
+          resource: CareTeamAssignment/cta-demo-002
+          note: 写入新主诊 active outpatient-attending（sourceKind=manual-transfer）
+      sampleResponse:
+        data:
+          previousAssignment:
+            assignmentId: cta-demo-001
+            status: handed-off-readonly
+            readonlyUntil: "2026-09-18T02:00:00.000Z"
+          activeAssignment:
+            assignmentId: cta-demo-002
+            practitionerRoleId: practitioner-role-doc-02
+            status: active
+            sourceKind: manual-transfer
+            transferredFromPractitionerRoleId: practitioner-role-doc-01
+        warnings: []
+    relatedRuleIds:
+      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+      - RULE-CARE-TEAM-TRANSFER-SCOPE
+    sourceTestRef: apps/server/tests/w3-3-care-team-assignment.test.ts
+
+  - id: FIX-CARE-TEAM-TRANSFER-OUT-OF-SCOPE
+    titleZh: 门诊主诊病例跨科室越界转交被拒（403 CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE）
+    titleEn: Outpatient attending transfer rejected for out-of-scope target doctor
+    descriptionZh: 当前人类门诊主诊医生尝试将病例转交至非同科室单元池且非医院本级的门诊医生或非门诊医生岗位，服务端拒绝写入并返回 403 CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE。
+    behaviorId: BEH-CARE-TEAM-TRANSFER
+    operationId: care-team.transfer
+    scenarioKind: gate-rejection
+    visibility: public
+    status: implemented
+    actorContext:
+      roleCode: outpatient-doctor
+      practitionerLabel: 林景川（合成当前主诊门诊医生）
+      workspaceId: ws-outpatient-demo
+      epoch: epoch-2026-demo-01
+      responsibilityMatch: true
+    preconditions:
+      - 门诊病例 case-op-demo-001 归属心内科单元池，目标执业岗位 practitioner-role-other-dept-01 隶属外院/其他科室或非 outpatient-doctor 岗位
+    request:
+      idempotencyKey: demo-care-team-transfer-denied-20260915-013
+      input:
+        subjectKind: outpatient
+        subjectId: case-op-demo-001
+        expectedAssignmentId: cta-demo-001
+        targetPractitionerRoleId: practitioner-role-other-dept-01
+        reason: 尝试跨科室转交
+    expectedOutcome:
+      httpStatus: 403
+      status: rejected
+      errorCode: CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE
+      outcome: definitely_not_sent
+      retryable: false
+      summaryZh: 目标医生不在同科室单元池或医院本级门诊医生范围内，拒绝转交且保持原主诊与责任表不变。
+      effects: []
+      recoveryGuidanceZh: 请改选同科室单元池或医院本级机构下生效中的门诊医生（outpatient-doctor）重新提交转交。
+      sampleResponse:
+        error:
+          code: CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE
+          outcome: definitely_not_sent
+          retryable: false
+          message: 转交目标不在同一科室单元池或医院本级门诊医生范围内
+    relatedRuleIds:
+      - RULE-CARE-TEAM-TRANSFER-SCOPE
+    sourceTestRef: apps/server/tests/w3-3-care-team-assignment.test.ts

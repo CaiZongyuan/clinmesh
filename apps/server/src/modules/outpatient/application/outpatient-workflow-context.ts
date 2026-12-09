@@ -13,6 +13,11 @@ import type {
 import type { BillingPort } from '../../billing/ports.ts'
 import type { CdsPort } from '../../cds/ports.ts'
 import type { DiagnosticsPort } from '../../diagnostics/ports.ts'
+import type {
+  AccessJudgmentPort,
+  CareTeamWritePort,
+  SubjectAccessDecision,
+} from '../../identity/ports.ts'
 import type { PharmacyPort } from '../../pharmacy/ports.ts'
 import {
   confirmedDiagnosisConditionSchema,
@@ -40,7 +45,9 @@ import type {
 import { consultationReplyProjectionFromRepo } from './consultation-reply-attempts.ts'
 
 export interface OutpatientWorkflowContextOptions {
+  readonly accessJudgment?: AccessJudgmentPort | undefined
   readonly billing: BillingPort
+  readonly careTeamWrite?: CareTeamWritePort | undefined
   readonly catalog: OutpatientCatalogPort
   readonly cases: OutpatientCaseRepository
   readonly cds: CdsPort
@@ -63,7 +70,9 @@ export interface OutpatientWorkflowContextOptions {
  * kernel `FhirRepository`, and L1/L2 dependency ports.
  */
 export class OutpatientWorkflowContext {
+  #accessJudgment: AccessJudgmentPort | undefined
   #billing: BillingPort
+  #careTeamWrite: CareTeamWritePort | undefined
   readonly catalog: OutpatientCatalogPort
   readonly cases: OutpatientCaseRepository
   #cds: CdsPort
@@ -88,7 +97,9 @@ export class OutpatientWorkflowContext {
   readonly reportClosure: OutpatientReportClosurePort
 
   constructor(options: OutpatientWorkflowContextOptions) {
+    this.#accessJudgment = options.accessJudgment
     this.#billing = options.billing
+    this.#careTeamWrite = options.careTeamWrite
     this.catalog = options.catalog
     this.cases = options.cases
     this.#cds = options.cds
@@ -183,8 +194,16 @@ export class OutpatientWorkflowContext {
     }
   }
 
+  get accessJudgment(): AccessJudgmentPort | undefined {
+    return this.#accessJudgment
+  }
+
   get billing(): BillingPort {
     return this.#billing
+  }
+
+  get careTeamWrite(): CareTeamWritePort | undefined {
+    return this.#careTeamWrite
   }
 
   get cds(): CdsPort {
@@ -224,7 +243,9 @@ export class OutpatientWorkflowContext {
   }
 
   attachPorts(ports: {
+    readonly accessJudgment?: AccessJudgmentPort | undefined
     readonly billing?: BillingPort
+    readonly careTeamWrite?: CareTeamWritePort | undefined
     readonly cds?: CdsPort
     readonly diagnostics?: DiagnosticsPort
     readonly hasBilling?: boolean
@@ -235,7 +256,13 @@ export class OutpatientWorkflowContext {
     readonly pharmacy?: PharmacyPort
     readonly reportClosureExtension?: OutpatientReportClosureExtensionPort | undefined
   }): void {
+    if ('accessJudgment' in ports) {
+      this.#accessJudgment = ports.accessJudgment
+    }
     if (ports.billing !== undefined) this.#billing = ports.billing
+    if ('careTeamWrite' in ports) {
+      this.#careTeamWrite = ports.careTeamWrite
+    }
     if (ports.cds !== undefined) this.#cds = ports.cds
     if (ports.diagnostics !== undefined) this.#diagnostics = ports.diagnostics
     if (ports.hasBilling !== undefined) this.#hasBilling = ports.hasBilling
@@ -341,7 +368,6 @@ export class OutpatientWorkflowContext {
     if (found === undefined || found.doctor_task_id === null) {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
     }
-    this.assertCaseResponsibilityIfAssigned(context, found.case_id)
     const patients = this.fhir.readBatch(context, 'Patient', [found.patient_id])
     const encounters = this.fhir.readBatch(context, 'Encounter', [found.encounter_id])
     const tasks = this.fhir.readBatch(context, 'Task', [found.doctor_task_id])
@@ -373,30 +399,116 @@ export class OutpatientWorkflowContext {
       practitionerRoleId,
       assignedAt,
     })
-    this.assertCaseResponsibility(context, caseId)
-  }
-
-  hasCaseResponsibility(context: ActorContext, caseId: string): boolean {
-    if (context.practitionerRoleId === undefined) return false
-    const owner = this.cases.findCaseResponsibility(context, caseId)
-    return owner !== undefined && owner.practitioner_role_id === context.practitionerRoleId
-  }
-
-  assertCaseResponsibility(context: ActorContext, caseId: string): void {
-    const practitionerRoleId = this.requiredPractitionerRoleId(context)
     const owner = this.cases.findCaseResponsibility(context, caseId)
     if (owner?.practitioner_role_id !== practitionerRoleId) {
       throw new WorkflowError('ROLE_NOT_ALLOWED', 'The outpatient case belongs to another doctor')
     }
   }
 
-  assertCaseResponsibilityIfAssigned(context: ActorContext, caseId: string): void {
+  evaluateCaseAccess(
+    context: ActorContext,
+    caseId: string,
+    patientId?: string,
+  ): SubjectAccessDecision {
+    if (this.#accessJudgment !== undefined) {
+      return this.#accessJudgment.evaluateSubjectAccess(context, {
+        subjectKind: 'outpatient',
+        subjectId: caseId,
+        ...(patientId === undefined ? {} : { patientId }),
+      })
+    }
     const owner = this.cases.findCaseResponsibility(context, caseId)
-    if (owner === undefined) return
+    if (owner === undefined) {
+      return {
+        canRead: context.roleCode === 'outpatient-doctor',
+        canWrite: false,
+        canClaim: context.roleCode === 'outpatient-doctor',
+        handoffReadonly: false,
+        source: context.roleCode === 'outpatient-doctor' ? 'unit-pool' : 'denied',
+      }
+    }
+    const owns = context.practitionerRoleId !== undefined && owner.practitioner_role_id === context.practitionerRoleId
+    return {
+      canRead: owns,
+      canWrite: owns,
+      canClaim: false,
+      handoffReadonly: false,
+      source: owns ? 'personal-responsibility' : 'denied',
+    }
+  }
+
+  hasCaseResponsibility(context: ActorContext, caseId: string): boolean {
+    return this.evaluateCaseAccess(context, caseId).canWrite
+  }
+
+  assertCaseResponsibility(context: ActorContext, caseId: string, patientId?: string): SubjectAccessDecision {
+    if (this.#accessJudgment !== undefined) {
+      return this.#accessJudgment.assertSubjectWrite(context, {
+        subjectKind: 'outpatient',
+        subjectId: caseId,
+        ...(patientId === undefined ? {} : { patientId }),
+      })
+    }
     const practitionerRoleId = this.requiredPractitionerRoleId(context)
-    if (owner.practitioner_role_id !== practitionerRoleId) {
+    const owner = this.cases.findCaseResponsibility(context, caseId)
+    if (owner?.practitioner_role_id !== practitionerRoleId) {
       throw new WorkflowError('ROLE_NOT_ALLOWED', 'The outpatient case belongs to another doctor')
     }
+    return {
+      canRead: true,
+      canWrite: true,
+      canClaim: false,
+      handoffReadonly: false,
+      source: 'personal-responsibility',
+    }
+  }
+
+  assertCasePersonalOwner(context: ActorContext, caseId: string, patientId?: string): SubjectAccessDecision {
+    if (this.#accessJudgment !== undefined) {
+      const decision = this.#accessJudgment.evaluateSubjectAccess(context, {
+        subjectKind: 'outpatient',
+        subjectId: caseId,
+        ...(patientId === undefined ? {} : { patientId }),
+      })
+      if (decision.source !== 'personal-responsibility' || decision.handoffReadonly) {
+        throw new WorkflowError('ROLE_NOT_ALLOWED', '当前执业岗位无权修改该病例或住院记录')
+      }
+      return decision
+    }
+    return this.assertCaseResponsibility(context, caseId, patientId)
+  }
+
+  assertCaseReadable(context: ActorContext, caseId: string, patientId?: string): SubjectAccessDecision {
+    if (this.#accessJudgment !== undefined) {
+      return this.#accessJudgment.assertSubjectRead(context, {
+        subjectKind: 'outpatient',
+        subjectId: caseId,
+        ...(patientId === undefined ? {} : { patientId }),
+      })
+    }
+    const decision = this.evaluateCaseAccess(context, caseId, patientId)
+    if (!decision.canRead) {
+      throw new WorkflowError('ROLE_NOT_ALLOWED', 'The outpatient case belongs to another doctor')
+    }
+    return decision
+  }
+
+  assertCaseClaimableOrWritable(context: ActorContext, caseId: string, patientId?: string): SubjectAccessDecision {
+    if (this.#accessJudgment !== undefined) {
+      return this.#accessJudgment.assertOutpatientClaimOrWrite(context, {
+        caseId,
+        ...(patientId === undefined ? {} : { patientId }),
+      })
+    }
+    const decision = this.evaluateCaseAccess(context, caseId, patientId)
+    if (!decision.canWrite && !decision.canClaim) {
+      throw new WorkflowError('ROLE_NOT_ALLOWED', 'The outpatient case belongs to another doctor')
+    }
+    return decision
+  }
+
+  assertCaseResponsibilityIfAssigned(context: ActorContext, caseId: string): void {
+    this.assertCaseReadable(context, caseId)
   }
 
   assertOutpatientOrderPrerequisites(context: ActorContext, caseId: string): void {

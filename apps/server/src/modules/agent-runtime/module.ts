@@ -40,7 +40,7 @@ import {
 } from '../clinical-evidence/ports.ts'
 import { DIAGNOSTICS_SCOPE_LOOKUP_PORT, type DiagnosticsScopeLookupPort } from '../diagnostics/ports.ts'
 import { HOSPITAL_CATALOG_PORT } from '../hospital-catalog/ports.ts'
-import { IDENTITY_PORT } from '../identity/ports.ts'
+import { ACCESS_JUDGMENT_PORT, IDENTITY_PORT } from '../identity/ports.ts'
 import { INPATIENT_SCOPE_LOOKUP_PORT, type InpatientScopeLookupPort } from '../inpatient/ports.ts'
 import {
   OUTPATIENT_CONSULTATION_DIALOGUE_PORT,
@@ -372,6 +372,7 @@ export function createAgentRuntimeModule(
       const attachableOutpatient = createAttachablePort<OutpatientPort>(
         createDisabledPortPlaceholder<OutpatientPort>(OUTPATIENT_PORT.id, 'outpatient'),
       )
+      let factLedgerAttached = false
       const attachableFactLedger = createAttachablePort<Pick<ClinicalEvidenceFactLedgerPort, 'buildInternalLedger'>>(
         createDisabledPortPlaceholder<Pick<ClinicalEvidenceFactLedgerPort, 'buildInternalLedger'>>(
           CLINICAL_EVIDENCE_PORT.id,
@@ -455,8 +456,32 @@ export function createAgentRuntimeModule(
       })
 
       const agentOutputScorer = new AgentOutputScorerService({
+        accessJudgment: context.ports.tryResolve(ACCESS_JUDGMENT_PORT),
         commands,
         database,
+        ensureScoringDependenciesReady: subjectKind => {
+          if (!factLedgerAttached) {
+            throw new ModuleDisabledError(
+              CLINICAL_EVIDENCE_PORT.id,
+              'clinical-evidence',
+              'Clinical evidence module is disabled',
+            )
+          }
+          if (subjectKind === 'outpatient' && outpatientScopeRef === undefined) {
+            throw new ModuleDisabledError(
+              OUTPATIENT_SCOPE_LOOKUP_PORT.id,
+              'outpatient',
+              'Outpatient module is disabled',
+            )
+          }
+          if (subjectKind === 'inpatient' && inpatientScopeRef === undefined) {
+            throw new ModuleDisabledError(
+              INPATIENT_SCOPE_LOOKUP_PORT.id,
+              'inpatient',
+              'Inpatient module is disabled',
+            )
+          }
+        },
         factLedger: attachableFactLedger.port,
         outpatientContext: attachableOutpatientContext.port,
         readPort: {
@@ -577,6 +602,7 @@ export function createAgentRuntimeModule(
             const ce = linkContext.ports.tryResolve(CLINICAL_EVIDENCE_PORT)
             if (ce !== undefined) {
               attachableFactLedger.attach(ce.factLedger)
+              factLedgerAttached = true
             }
           }
           const outpatientCtx = linkContext.ports.tryResolve(CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT)
@@ -590,6 +616,7 @@ export function createAgentRuntimeModule(
           billingScopeRef = linkContext.ports.tryResolve(BILLING_SCOPE_LOOKUP_PORT)
           personaResponderRef = linkContext.ports.tryResolve(PATIENT_PERSONA_RESPONDER_PORT)
           telemetryRef = linkContext.ports.tryResolve(AGENT_OUTPUT_TELEMETRY_PORT)
+          agentOutputScorer.attachAccessJudgment(linkContext.ports.tryResolve(ACCESS_JUDGMENT_PORT))
         },
         start(startContext) {
           assertLiveModuleCredentialsReady({
@@ -624,6 +651,7 @@ export function createAgentRuntimeModule(
             generationAbort.signal.removeEventListener('abort', onGenerationAbort)
             attachableOutpatient.detach()
             attachableFactLedger.detach()
+            factLedgerAttached = false
             attachableOutpatientContext.detach()
             outpatientScopeRef = undefined
             inpatientScopeRef = undefined
@@ -632,6 +660,7 @@ export function createAgentRuntimeModule(
             billingScopeRef = undefined
             personaResponderRef = undefined
             telemetryRef = undefined
+            agentOutputScorer.attachAccessJudgment(undefined)
           }
         },
       }

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { doctorCaseDetailSchema, type ClinicalDocumentContent } from '@clinmesh/contracts/his'
+import { Button } from '@clinmesh/ui/components/button'
 import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -213,5 +214,54 @@ describe('PatientBanner 紧凑布局', () => {
     renderBanner()
     const banner = screen.getByRole('region', { name: '当前患者' })
     expect(within(banner).getByRole('region', { name: '助手已准备' })).toBeTruthy()
+  })
+
+  it('交班只读期仅在患者头部显示一枚交班只读标记（悬停示截止时间）并隐藏患者头部写入动作', () => {
+    const detail = {
+      ...bannerDetail(),
+      careTeamAccess: {
+        canWrite: false,
+        handoffReadonly: true,
+        readonlyUntil: '2026-10-23T02:30:00Z',
+      },
+    }
+    render(
+      <PatientBanner
+        detail={detail}
+        messages={messages}
+        patientActions={<Button type="button">开具住院证</Button>}
+        statusText={messages.status_firstVisit}
+      />,
+    )
+    const badges = screen.getAllByText(messages.handoffReadOnly)
+    expect(badges).toHaveLength(1)
+    expect(badges[0]?.getAttribute('title')).toContain('2026-10-23 10:30')
+    expect(screen.queryByText(messages.status_firstVisit)).toBeNull()
+    expect(screen.queryByText(messages.encounterReadOnly)).toBeNull()
+    expect(screen.queryByRole('button', { name: '开具住院证' })).toBeNull()
+  })
+
+  it('待首诊单元池病例（canWrite=false, canClaim=true, handoffReadonly=false）显示待首诊而非已完诊只读，并隐藏需写权的头部动作', () => {
+    const detail = {
+      ...bannerDetail(),
+      status: 'awaiting-doctor' as const,
+      careTeamAccess: {
+        canClaim: true,
+        canWrite: false,
+        handoffReadonly: false,
+      },
+    }
+    render(
+      <PatientBanner
+        detail={detail}
+        messages={messages}
+        patientActions={<Button type="button">开具住院证</Button>}
+        statusText={messages.status_awaitingDoctor}
+      />,
+    )
+    expect(screen.getByText(messages.status_awaitingDoctor)).toBeTruthy()
+    expect(screen.queryByText(messages.encounterReadOnly)).toBeNull()
+    expect(screen.queryByText(messages.handoffReadOnly)).toBeNull()
+    expect(screen.queryByRole('button', { name: '开具住院证' })).toBeNull()
   })
 })

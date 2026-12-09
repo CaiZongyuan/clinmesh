@@ -35,7 +35,7 @@ import {
   HOSPITAL_CATALOG_REPOSITORY_PORT,
   REFERENCE_DATA_PORT,
 } from '../hospital-catalog/index.ts'
-import { IDENTITY_PORT } from '../identity/ports.ts'
+import { ACCESS_JUDGMENT_PORT, IDENTITY_PORT } from '../identity/ports.ts'
 import { inpatientRequestOwnerFromPort } from './application/clinical-request-context.ts'
 import { ClinicalRequestKernel } from './application/clinical-request-kernel.ts'
 import { DiagnosticsPaymentGate } from './application/diagnostics-payment-gate.ts'
@@ -55,6 +55,7 @@ import { OutpatientLaboratoryService } from './application/outpatient-laboratory
 import { PathologyRequestService } from './application/pathology-request-service.ts'
 import { PathologySlideReader } from './application/pathology-slide-reader.ts'
 import { createDiagnosticsRouter } from './http/routes.ts'
+import { createDiagnosticsAccessContributor } from './infra/diagnostics-access-contributor.ts'
 import { DiagnosticsRepository } from './infra/diagnostics-repository.ts'
 import {
   DIAGNOSTICS_ASSET_LIBRARIES_PORT,
@@ -203,6 +204,7 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
       let inpatientPeer: DiagnosticsInpatientPeerPort | undefined
       let simulationResolver: DiagnosticSimulationResolverPort | undefined
       let cdsPort: CdsPort | undefined
+      let accessJudgment = context.ports.tryResolve(ACCESS_JUDGMENT_PORT)
 
       const effectivePaymentGatePolicy = resolveEffectivePaymentGatePolicy({
         capabilityScope: context.capabilityScope,
@@ -236,6 +238,20 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
         },
         assertInpatientRecordWritable(actor, caseId) {
           inpatientPeer?.assertInpatientRecordWritable(actor, caseId)
+        },
+        assertInpatientSubjectAccess(actor, admissionId, mode) {
+          if (inpatientPeer === undefined) return
+          if (mode === 'read') {
+            inpatientPeer.readAdmissionBinding(actor, admissionId)
+          } else {
+            inpatientPeer.admissionBinding(actor, admissionId)
+          }
+        },
+        assertAdminTaskAllowed(actor, task) {
+          if (accessJudgment === undefined) {
+            throw new DiagnosticsError('ROLE_NOT_ALLOWED', '访问判定服务未就绪，拒绝执行管理员医技操作', 403)
+          }
+          accessJudgment.assertAdminTaskAllowed(actor, task)
         },
         assertOutpatientOrderPrerequisites(actor, caseId) {
           outpatientPeer?.assertOutpatientOrderPrerequisites(actor, caseId)
@@ -281,6 +297,14 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
         },
         assertCaseResponsibility(actor, caseId) {
           requireOutpatientPeer('assertCaseResponsibility').assertCaseResponsibility(actor, caseId)
+        },
+        assertCaseReadable(actor, caseId) {
+          const peer = requireOutpatientPeer('assertCaseReadable')
+          if (peer.assertCaseReadable !== undefined) {
+            peer.assertCaseReadable(actor, caseId)
+            return
+          }
+          peer.assertCaseResponsibility(actor, caseId)
         },
         assertExpectedVersions(expectedVersions, references) {
           requireOutpatientPeer('assertExpectedVersions').assertExpectedVersions(expectedVersions, references)
@@ -436,6 +460,11 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
       const requestHost = {
         assertCaseResponsibility: (actor: ActorContext, caseId: string) => (
           outpatientHost.assertCaseResponsibility(actor, caseId)
+        ),
+        assertCaseReadable: (actor: ActorContext, caseId: string) => (
+          outpatientHost.assertCaseReadable !== undefined
+            ? outpatientHost.assertCaseReadable(actor, caseId)
+            : outpatientHost.assertCaseResponsibility(actor, caseId)
         ),
         assertExpectedVersions: (expectedVersions: Record<string, string>, references: string[]) => (
           outpatientHost.assertExpectedVersions(expectedVersions, references)
@@ -672,9 +701,14 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
       }))
 
       let unregisterOutbox: Array<() => void> = []
+      let unregisterAccessContributor: (() => void) | undefined
 
       return {
         link(linkContext) {
+          unregisterAccessContributor?.()
+          accessJudgment = linkContext.ports.tryResolve(ACCESS_JUDGMENT_PORT)
+          unregisterAccessContributor = accessJudgment
+            ?.registerTaskContributor(createDiagnosticsAccessContributor(database))
           billingPort = linkContext.isModuleEnabled('billing')
             ? linkContext.ports.tryResolve(BILLING_PORT)
             : undefined
@@ -771,6 +805,9 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
           },
         }),
         shutdown: () => {
+          unregisterAccessContributor?.()
+          unregisterAccessContributor = undefined
+          accessJudgment = undefined
           for (const unregister of unregisterOutbox) unregister()
           unregisterOutbox = []
           billingPort = undefined

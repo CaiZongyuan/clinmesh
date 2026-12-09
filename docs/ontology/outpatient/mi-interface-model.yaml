@@ -436,3 +436,118 @@ interfaces:
         httpStatus: 503
         message: 资金结果未知，保留未决状态并阻断新收退款。
         handlingStrategy: 保留原幂等键与交易版本，通过 payment.recover 查询渠道最终回执。
+
+  - interfaceId: INTF-HIS-CARE-TEAM-LIST
+    name: HIS Query API — 照护团队分配列表查询
+    direction: PROVIDED
+    providerSystem: ClinMesh HIS Server
+    consumerSystem: Doctor Workbench, Inpatient Workbench & Controlled Agent CLI
+    interfaceCategory: QUERY
+    businessPurpose: 按主体类型与主体标识只读查询 identity 域 care_team_assignment 照护团队投影（科室/病区单元池、主诊及 72 小时交班只读记录）。
+    invokeScenario: 门诊医生、住院医生、病区护士、随访护士或受控智能体查询指定门诊病例或住院记录的照护团队分配。
+    protocol: REST
+    format: JSON
+    authMethod: SESSION_COOKIE_OR_CAPABILITY_GRANT
+    timeoutMs: 1000
+    idempotency: IDEMPOTENT
+    contractNote: "对应 hisOperationCatalog 的 care-team.list（identities: ['agent', 'human'], risk: 'read'）。"
+    relatedBehaviorRef: BEH-QRY-CARE-TEAM-LIST
+    relatedEntityRef: AGG-ENCOUNTER
+    inputFields:
+      - name: subjectKind
+        label: 照护主体类型
+        type: String
+        required: true
+      - name: subjectId
+        label: 照护主体标识
+        type: String
+        required: true
+      - name: status
+        label: 分配状态筛选
+        type: String
+        required: false
+    outputFields:
+      - name: assignments
+        label: 照护团队分配记录列表
+        type: Array
+        required: true
+    returnRules:
+      - code: "200"
+        scenario: 查询成功
+        httpStatus: 200
+        message: 返回按时间倒序排列的照护团队分配投影列表。
+        handlingStrategy: 前端展示当前单元池、主诊与交班只读状态。
+      - code: ROLE_NOT_ALLOWED
+        scenario: 非授权临床岗位调用
+        httpStatus: 403
+        message: 仅门诊医生、住院医生、病区护士与随访护士可查询照护团队记录。
+        handlingStrategy: 拒绝查询并保持零状态变更。
+
+  - interfaceId: INTF-HIS-CARE-TEAM-TRANSFER
+    name: HIS Command API — 门诊主诊照护团队转交
+    direction: PROVIDED
+    providerSystem: ClinMesh HIS Server
+    consumerSystem: Doctor Workbench & Human CLI
+    interfaceCategory: COMMAND
+    businessPurpose: 供当前人类门诊主诊医生将病例转交至同科室单元池或医院本级门诊医生，并原子同步 outpatient_case_responsibility 与 72 小时交班只读窗口。
+    invokeScenario: 门诊换班、接力诊疗或同科室转诊时由人类门诊医生携带幂等键与 expectedAssignmentId 提交转交。
+    protocol: REST
+    format: JSON
+    authMethod: SESSION_COOKIE_WITH_IDEMPOTENCY_KEY
+    timeoutMs: 1000
+    idempotency: IDEMPOTENT
+    contractNote: "对应 hisOperationCatalog 的 care-team.transfer（identities: ['human'], roles: ['outpatient-doctor'], risk: 'high-risk-write'），严禁智能体及住院岗位调用。"
+    relatedBehaviorRef: BEH-CARE-TEAM-TRANSFER
+    relatedEntityRef: AGG-ENCOUNTER
+    relatedEventRef: EVT-CARE-TEAM-TRANSFERRED
+    inputFields:
+      - name: subjectKind
+        label: 照护主体类型
+        type: String
+        required: true
+      - name: subjectId
+        label: 门诊病例标识
+        type: String
+        required: true
+      - name: expectedAssignmentId
+        label: 预期生效主诊记录标识
+        type: String
+        required: true
+      - name: targetPractitionerRoleId
+        label: 目标门诊医生执业岗位
+        type: String
+        required: true
+      - name: reason
+        label: 转交原因
+        type: String
+        required: false
+    outputFields:
+      - name: previousAssignment
+        label: 原主诊交班只读记录
+        type: Object
+        required: true
+      - name: activeAssignment
+        label: 新生效主诊记录
+        type: Object
+        required: true
+    returnRules:
+      - code: "200"
+        scenario: 转交成功或同幂等键无写重放
+        httpStatus: 200
+        message: 返回已置为 handed-off-readonly（+72h UTC Z）的原记录与新生效的 outpatient-attending 记录。
+        handlingStrategy: 刷新病例责任归属，原主诊退回交班只读态。
+      - code: CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE
+        scenario: 转交目标不在同科室单元池或医院本级有效门诊医生范围内
+        httpStatus: 403
+        message: 转交目标不在同一科室单元池或医院本级门诊医生范围内。
+        handlingStrategy: 保持原责任归属不变，提示改选同科室或医院本级门诊医生。
+      - code: CARE_TEAM_ASSIGNMENT_CONFLICT
+        scenario: expectedAssignmentId 与当前生效主诊记录不一致
+        httpStatus: 409
+        message: 照护团队记录已变更，请刷新后重试转交。
+        handlingStrategy: 先调用 care-team.list 获取最新生效记录标识后再提交。
+      - code: CHANGESET_EXECUTING
+        scenario: 存在执行中的临床提案变更集等前置阻塞守卫
+        httpStatus: 409
+        message: 存在执行中的变更集，暂不可转交。
+        handlingStrategy: 等待在途变更集收敛至终态后以新幂等键重新提交。

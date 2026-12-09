@@ -296,7 +296,10 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
     restoreCompletionTrigger.current = true
     setCompletionReview(undefined)
   }
-  const consulting = !detailUnavailable && detail.data !== undefined && detail.data.consultation !== undefined
+  const handoffReadonly = detail.data?.careTeamAccess?.handoffReadonly === true
+  const canClaim = detail.data?.careTeamAccess?.canClaim === true
+  const canWrite = !handoffReadonly && detail.data?.careTeamAccess?.canWrite !== false
+  const consulting = !detailUnavailable && canWrite && detail.data !== undefined && detail.data.consultation !== undefined
     && detail.data.encounter.status === 'in-progress' && detail.data.status !== 'awaiting-doctor'
   const completionAction: EncounterCompletionAction = {
     error: completeCaseEncounter.variables?.caseId === activeCaseId ? completeCaseEncounter.error : null,
@@ -313,7 +316,7 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
     <DoctorDraftMarksProvider><DoctorPreparationProvider session={session} detail={detailUnavailable ? undefined : detail.data} scope={pageScope}
       inputRevision={recommendationRevision}
       formRevisions={activeCaseId === undefined ? undefined : agentDraftHydrationRevisions[activeCaseId]}
-      enabled={!detailUnavailable && detail.data?.consultation !== undefined && detail.data.encounter.status === 'in-progress' && detail.data.status !== 'awaiting-doctor'}>
+      enabled={!detailUnavailable && canWrite && detail.data?.consultation !== undefined && detail.data.encounter.status === 'in-progress' && detail.data.status !== 'awaiting-doctor'}>
       {detailUnavailable || detail.data === undefined ? null : <WorkspaceHeaderPatient>{detail.data.patient.name}</WorkspaceHeaderPatient>}
       <DoctorWorkspaceLayout locale={locale} flowState={detailUnavailable || detail.data === undefined ? {}
         : outpatientCaseFlowState(detail.data.encounter.status === 'completed' ? 'completed' : detail.data.status)}
@@ -389,7 +392,7 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
             </div>}
           />
         })()
-        : !detailUnavailable && detail.data !== undefined && detail.data.encounter.status === 'in-progress' && detail.data.status === 'awaiting-doctor' ? (
+        : !detailUnavailable && !handoffReadonly && detail.data !== undefined && detail.data.encounter.status === 'in-progress' && detail.data.status === 'awaiting-doctor' && (canClaim || canWrite) ? (
           <WorkspaceActionBar
             summary={messages.status_awaitingDoctor}
             reason={locale === 'zh-CN' ? '轮到你：查看分诊摘要与主诉，点击开始首诊进入问诊与病历书写' : 'Next: review triage summary and start the first visit'}
@@ -398,7 +401,7 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
               {messages.startFirstVisit}
             </Button>}
           />
-        ) : !detailUnavailable && detail.data !== undefined && detail.data.encounter.status === 'in-progress' && detail.data.status === 'awaiting-revisit' ? (
+        ) : !detailUnavailable && canWrite && detail.data !== undefined && detail.data.encounter.status === 'in-progress' && detail.data.status === 'awaiting-revisit' ? (
           <WorkspaceActionBar
             summary={messages.status_awaitingRevisit}
             reason={locale === 'zh-CN' ? '轮到你：查看复诊结果，点击开始复诊' : 'Next: review revisit results and start the revisit'}
@@ -465,7 +468,7 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
               investigationActionContext={{ session, caseId: detail.data.caseId, patientId: detail.data.patient.id,
                 encounterId: detail.data.encounter.id, patientName: detail.data.patient.name,
                 onChanged: () => refreshCaseById(detail.data.caseId) }}
-              patientActions={<InpatientReferral key={detail.data.encounter.id} encounterId={detail.data.encounter.id} encounterVersion={detail.data.encounter.versionId} locale={locale} session={session}
+              patientActions={!canWrite ? null : <InpatientReferral key={detail.data.encounter.id} encounterId={detail.data.encounter.id} encounterVersion={detail.data.encounter.versionId} locale={locale} session={session}
                 patient={detail.data.patient} registrationNumber={detail.data.registrationNumber} diagnosisConfirmation={detail.data.diagnosis?.confirmation} />}
               clinicalDocumentUpdates={clinicalDocumentUpdates}
               onCompletionNavigateChange={setCompletionNavigateStable}

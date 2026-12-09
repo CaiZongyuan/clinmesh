@@ -162,6 +162,8 @@ export interface VisibleClinicalScope {
   actorId?: string | null | undefined
   practitionerId?: string | null | undefined
   practitionerRoleId?: string | null | undefined
+  organizationId?: string | null | undefined
+  locationId?: string | null | undefined
   scenarioRunId?: string | null | undefined
 }
 

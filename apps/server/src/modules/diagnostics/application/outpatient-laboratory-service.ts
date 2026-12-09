@@ -408,6 +408,7 @@ export class OutpatientLaboratoryService {
     input: { page: number; pageSize: number; query?: string },
   ) {
     this.#outpatientHost.requireDoctorCase(context, caseId)
+    this.#outpatientHost.assertCaseReadable?.(context, caseId)
     const { total, rows } = this.#catalog.searchDoctorOrderableLaboratoryServices(
       context.workspaceId,
       context.epoch,
@@ -1744,7 +1745,15 @@ export class OutpatientLaboratoryService {
       results: input.results,
     }
     return this.#commands.execute({
-      authorize: () => this.#outpatientHost.assertRole(input.context, ['administrator']),
+      authorize: () => {
+        this.#outpatientHost.assertRole(input.context, ['administrator'])
+        this.#contextPort.assertAdminTaskAllowed?.(input.context, {
+          kind: 'report-correction',
+          requestKind: 'laboratory',
+          requestId: input.requestId,
+          diagnosticReportId: input.diagnosticReportId,
+        })
+      },
       context: input.context,
       dataSchema: correctLaboratoryReportResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -2394,7 +2403,15 @@ export class OutpatientLaboratoryService {
   }
 
   inpatientLaboratoryRequests(context: ActorContext, admissionId: string) {
-    if (assertInpatientRequestScopeFromPort(this.#contextPort, context, admissionId) === undefined) {
+    if (
+      assertInpatientRequestScopeFromPort(
+        this.#contextPort,
+        context,
+        admissionId,
+        ['inpatient-doctor', 'ward-nurse'],
+        'read',
+      ) === undefined
+    ) {
       throw createDiagnosticsWorkflowError(this.#contextPort, 'WORKFLOW_CONFLICT', '未找到本次住院')
     }
     return this.laboratoryRequests(context, admissionId)

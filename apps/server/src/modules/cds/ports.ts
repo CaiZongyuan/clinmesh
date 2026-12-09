@@ -239,6 +239,7 @@ export interface CdsOutpatientCaseBinding {
 export interface CdsOutpatientDataPort {
   assertRole(context: ActorContext, roles: readonly string[]): void
   assertCaseResponsibility(context: ActorContext, caseId: string): void
+  assertCaseReadable?(context: ActorContext, caseId: string): void
   assertExpectedVersions(expectedVersions: Record<string, string>, references: string[]): void
   requireDoctorCase(context: ActorContext, caseId: string): void
   caseByEncounter(context: ActorContext, encounterId: string): CdsOutpatientCaseBinding
@@ -336,7 +337,11 @@ export interface CdsInpatientDataPort {
   assertRole(context: ActorContext, roles: readonly string[]): void
   assertReadRole(context: ActorContext, roles: readonly string[]): void
   assertNotArchived(context: ActorContext, admissionId: string): void
-  admissionBinding(context: ActorContext, admissionId: string): CdsInpatientAdmissionBinding
+  admissionBinding(
+    context: ActorContext,
+    admissionId: string,
+    options?: { readonly allowCompletedContext?: boolean | undefined },
+  ): CdsInpatientAdmissionBinding
   readAdmissionBinding(context: ActorContext, admissionId: string): CdsInpatientAdmissionBinding
   readAdmissionDetail(context: ActorContext, admissionId: string): CdsInpatientAdmissionBinding
   readAdmissionTiming(

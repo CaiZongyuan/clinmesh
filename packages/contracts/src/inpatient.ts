@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { commandResponseSchema } from './his.ts'
+import { careTeamAccessSchema, commandResponseSchema } from './his.ts'
 
 const id = z.string().regex(/^[A-Za-z0-9.-]{1,64}$/)
 const version = z.string().regex(/^\d+$/)
@@ -23,6 +23,7 @@ export const inpatientAdmissionSchema = z.object({
   archivedDrgCode: z.string().min(1).nullable().optional(),
   registeredAt: z.iso.datetime({ offset: true }),
   depositFen: fen, chargesFen: fen, outstandingFen: fen.nullable().optional(), versionId: version,
+  careTeamAccess: careTeamAccessSchema.optional(),
 }).strict()
 export type InpatientAdmission = z.infer<typeof inpatientAdmissionSchema>
 export const inpatientListSchema = z.object({ items: z.array(inpatientAdmissionSchema) }).strict()

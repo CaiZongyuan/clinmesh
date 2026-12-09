@@ -9,6 +9,10 @@ import {
   type AgentScoringRubricInput,
 } from '@clinmesh/contracts/agent-output-scorer'
 import {
+  listCareTeamAssignmentsResponseSchema,
+  transferCareTeamResponseSchema,
+} from '@clinmesh/contracts/care-team'
+import {
   apiErrorSchema,
   createPatientResponseSchema,
   doctorCaseDetailSchema,
@@ -18,6 +22,10 @@ import {
   startVisitResponseSchema,
   triageResponseSchema,
 } from '@clinmesh/contracts/his'
+import {
+  createStaffAccountResponseSchema,
+  staffActivationCompleteResponseSchema,
+} from '@clinmesh/contracts/staff-accounts'
 import { createPciPaymentDrgFixture, parsePciResponse, preparePciPaymentDrgFixture, type PciPaymentDrgFixture } from './fixtures/pci-payment-drg.ts'
 
 describe('Agent Output Scorer & Clinician Edit Distance Tracker HTTP Contract', () => {
@@ -364,7 +372,18 @@ describe('Agent Output Scorer & Clinician Edit Distance Tracker HTTP Contract', 
     })
     expect(prepared.modelCalls).toBe(0)
 
-    // 5. Disallowed role (registrar) rejected 403
+    // 5. Unpermitted administrator (without explicit liveRunPermit) & disallowed role (registrar) rejected 403
+    const unpermittedAdminRes = await fixture.request('admin', '/api/his/v1/evaluation/agent-output-score', {
+      draftFields: { assessment: 'LDL 已达标' },
+      draftText: 'LDL 已达标',
+      mode: 'controlled-stream',
+      rubric: followupRubric,
+      subjectId: visit.caseId,
+      subjectKind: 'outpatient',
+    })
+    expect(unpermittedAdminRes.status).toBe(403)
+    expect(apiErrorSchema.parse(await unpermittedAdminRes.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+
     const registrarRes = await fixture.request('registrar', '/api/his/v1/evaluation/agent-output-score', {
       draftFields: { assessment: 'test' },
       draftText: 'test',
@@ -374,6 +393,99 @@ describe('Agent Output Scorer & Clinician Edit Distance Tracker HTTP Contract', 
       subjectKind: 'outpatient',
     })
     expect(registrarRes.status).toBe(403)
+
+    // 5b. AccessJudgmentPort read-level enforcement: unauthorized doctor gets 403,
+    // while transferred-out doctor inside 72h handoff-readonly window STILL retains read-level scoring (200)
+    const repoCtx = { workspaceId: 'workspace-demo', epoch: currentEpoch(fixture) }
+    if (!fixture.runtime.fhir.exists(repoCtx, 'Organization', 'department-general-medicine')) {
+      fixture.runtime.fhir.create(repoCtx, {
+        resourceType: 'Organization',
+        id: 'department-general-medicine',
+        active: true,
+        name: '全科医学科',
+        partOf: { reference: 'Organization/organization-clinmesh' },
+      })
+    }
+    const createSecondDoctorRes = await fixture.request('admin', '/api/his/v1/identity/staff-accounts', {
+      displayName: '评测接班医生乙',
+      email: `scorer-doc-b-${randomUUID().slice(0, 6)}@demo.clinmesh.local`,
+      roleAssignments: [{
+        departmentId: 'department-general-medicine',
+        roleCode: 'outpatient-doctor',
+      }],
+    })
+    expect(createSecondDoctorRes.status, await createSecondDoctorRes.clone().text()).toBe(200)
+    const secondDoctor = createStaffAccountResponseSchema.parse(await createSecondDoctorRes.json()).data
+    const secondDoctorPassword = 'ScorerDoctorPassword123!'
+    const activateRes = await fixture.runtime.app.request('/api/auth/staff-activation/complete', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+      body: JSON.stringify({
+        activationCode: secondDoctor.activationCode,
+        password: secondDoctorPassword,
+      }),
+    })
+    expect(activateRes.status, await activateRes.clone().text()).toBe(200)
+    staffActivationCompleteResponseSchema.parse(await activateRes.json())
+    const signInB = await fixture.runtime.app.request('/api/auth/sign-in/email', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+      body: JSON.stringify({ email: secondDoctor.email, password: secondDoctorPassword }),
+    })
+    expect(signInB.status).toBe(200)
+    const doctorBCookie = signInB.headers.getSetCookie().map(v => v.split(';', 1)[0]).join('; ')
+
+    const unauthDoctorScore = await fixture.runtime.app.request('/api/his/v1/evaluation/agent-output-score', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: doctorBCookie,
+        origin: 'http://localhost',
+      },
+      body: JSON.stringify({
+        draftFields: { assessment: 'LDL 已达标' },
+        draftText: 'LDL 已达标',
+        mode: 'controlled-stream',
+        rubric: followupRubric,
+        subjectId: visit.caseId,
+        subjectKind: 'outpatient',
+      }),
+    })
+    expect(unauthDoctorScore.status).toBe(403)
+    expect(apiErrorSchema.parse(await unauthDoctorScore.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+
+    // Transfer outpatient case from Doctor A -> Doctor B, then verify Doctor A (handed-off-readonly) can still score!
+    const assignmentsRes = await fixture.read(
+      'doctor',
+      `/api/his/v1/care-team/assignments?subjectKind=outpatient&subjectId=${visit.caseId}`,
+      listCareTeamAssignmentsResponseSchema,
+    )
+    const activeAttending = assignmentsRes.assignments.find(
+      a => a.teamRole === 'outpatient-attending' && a.status === 'active',
+    )!
+    const transferRes = await fixture.request('doctor', '/api/his/v1/care-team/actions/transfer', {
+      expectedAssignmentId: activeAttending.assignmentId,
+      reason: '换班转交评测验证',
+      subjectId: visit.caseId,
+      subjectKind: 'outpatient',
+      targetPractitionerRoleId: secondDoctor.roles[0]!.practitionerRoleId,
+    })
+    expect(transferRes.status, await transferRes.clone().text()).toBe(200)
+    transferCareTeamResponseSchema.parse(await transferRes.json())
+
+    const handoffDoctorAScore = await fixture.request('doctor', '/api/his/v1/evaluation/agent-output-score', {
+      draftFields: {
+        assessment: 'LDL 已达标（1.25 mmol/L），肌酐 112 umol/L。',
+        plan: '继续阿司匹林联合替格瑞洛双联抗血小板及阿托伐他汀。',
+      },
+      draftText: 'LDL 已达标，肌酐 112 umol/L，继续阿司匹林联合替格瑞洛双联抗血小板及阿托伐他汀。',
+      mode: 'controlled-stream',
+      rubric: followupRubric,
+      subjectId: visit.caseId,
+      subjectKind: 'outpatient',
+    })
+    expect(handoffDoctorAScore.status, await handoffDoctorAScore.clone().text()).toBe(200)
+    agentOutputScoreResultSchema.parse(await handoffDoctorAScore.json())
 
     // 6. Verify audit trail persisted in SQLite audit_log + FHIR AuditEvent
     const auditRows = fixture.runtime.database.driver.prepare(`

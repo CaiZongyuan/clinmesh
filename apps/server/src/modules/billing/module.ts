@@ -12,7 +12,7 @@ import {
   type OutboxMissingConsumerPolicy,
 } from '../../kernel/index.ts'
 import { HOSPITAL_CATALOG_PORT } from '../hospital-catalog/ports.ts'
-import { IDENTITY_PORT } from '../identity/ports.ts'
+import { ACCESS_JUDGMENT_PORT, IDENTITY_PORT } from '../identity/ports.ts'
 import { BillingService } from './application/billing-service.ts'
 import { InpatientBilling } from './application/inpatient-billing.ts'
 import { InpatientFinancialAdjustments } from './application/inpatient-financial-adjustments.ts'
@@ -35,6 +35,7 @@ import { PaymentCollection } from './application/payment-collection.ts'
 import { PaymentLedger } from './application/payment-ledger.ts'
 import { RefundLedger } from './application/refund-ledger.ts'
 import { createBillingRouter } from './http/routes.ts'
+import { createBillingAccessContributor } from './infra/billing-access-contributor.ts'
 import { BillingRepository } from './infra/billing-repository.ts'
 import { InpatientBillingRepository } from './infra/inpatient-billing-repository.ts'
 import {
@@ -46,6 +47,7 @@ import {
   BILLING_PORT,
   BILLING_SCOPE_LOOKUP_PORT,
   BILLING_SIMULATOR_PORT,
+  BillingError,
   type BillingContextPort,
   type BillingDiagnosticsPeerPort,
   type BillingInpatientContextPort,
@@ -143,6 +145,7 @@ export function createBillingModule(options: CreateBillingModuleOptions): Module
       let pharmacyPeerRef: BillingPharmacyPeerPort | undefined
       let inpatientContextRef: BillingInpatientContextPort | undefined
       let simulatorRef: BillingSimulatorPort | undefined
+      let accessJudgmentRef = context.ports.tryResolve(ACCESS_JUDGMENT_PORT)
       let hasPendingModelTaskStepFn: (workspaceId: string, taskId: string) => boolean = () => false
 
       if (isInjectedBillingOptions(options)) {
@@ -167,6 +170,16 @@ export function createBillingModule(options: CreateBillingModuleOptions): Module
           },
           readScenarioRunStatus(actor) {
             return workspaces.readScenarioRunStatus(actor)
+          },
+          assertSubjectAccess(actor, subject, mode) {
+            if (accessJudgmentRef === undefined) {
+              throw new BillingError('ROLE_NOT_ALLOWED', '访问判定服务未就绪，拒绝访问收费主体', 403)
+            }
+            if (mode === 'write') {
+              accessJudgmentRef.assertSubjectWrite(actor, subject)
+            } else {
+              accessJudgmentRef.assertSubjectRead(actor, subject)
+            }
           },
           readPaymentOwnerIdentity(scope, ownerId) {
             return diagnosticsPeerRef?.readPaymentOwnerIdentity(scope, ownerId)
@@ -423,8 +436,16 @@ export function createBillingModule(options: CreateBillingModuleOptions): Module
         billing,
       }))
 
+      let unregisterAccessContributor: (() => void) | undefined
+
       return {
         link(linkContext) {
+          unregisterAccessContributor?.()
+          const db = context.unitOfWork?.database
+          accessJudgmentRef = linkContext.ports.tryResolve(ACCESS_JUDGMENT_PORT)
+          unregisterAccessContributor = db === undefined
+            ? undefined
+            : accessJudgmentRef?.registerTaskContributor(createBillingAccessContributor(db))
           outpatientPeerRef = linkContext.ports.tryResolve(BILLING_OUTPATIENT_PEER_PORT)
           diagnosticsPeerRef = linkContext.ports.tryResolve(BILLING_DIAGNOSTICS_PEER_PORT)
           pharmacyPeerRef = linkContext.ports.tryResolve(BILLING_PHARMACY_PEER_PORT)
@@ -487,6 +508,9 @@ export function createBillingModule(options: CreateBillingModuleOptions): Module
           },
         }),
         shutdown: () => {
+          unregisterAccessContributor?.()
+          unregisterAccessContributor = undefined
+          accessJudgmentRef = undefined
           outpatientPeerRef = undefined
           diagnosticsPeerRef = undefined
           pharmacyPeerRef = undefined

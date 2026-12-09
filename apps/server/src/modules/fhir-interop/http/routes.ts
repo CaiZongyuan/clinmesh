@@ -1,5 +1,10 @@
 import { Hono, type Context } from 'hono'
-import { FhirRepositoryError } from '../../../kernel/index.ts'
+import {
+  FhirRepositoryError,
+  isActorContext,
+  type FhirAccessFilter,
+  type RepositoryContext,
+} from '../../../kernel/index.ts'
 import { IdentityError } from '../../identity/index.ts'
 import {
   createCapabilityStatement,
@@ -70,6 +75,19 @@ export function createFhirInteropRouter(deps: FhirInteropRouterDeps = {}): Hono 
     return router
   }
 
+  const resolveAccessFilter = (
+    repositoryContext: RepositoryContext,
+  ): FhirAccessFilter | undefined => {
+    const predicatePort = fhirRuntime.getAccessPredicatePort?.()
+    if (predicatePort !== undefined && isActorContext(repositoryContext)) {
+      return { actor: repositoryContext, predicatePort }
+    }
+    if (isActorContext(repositoryContext) || fhirRuntime.getAccessPredicatePort !== undefined) {
+      throw new IdentityError('ROLE_NOT_ALLOWED', 'FHIR 访问裁决服务未就绪，拒绝读取临床资源')
+    }
+    return undefined
+  }
+
   router.put('/fhir/R5/:resourceType/:resourceId', async (context) => {
     try {
       await fhirRuntime.resolveContext(context.req.raw)
@@ -101,6 +119,7 @@ export function createFhirInteropRouter(deps: FhirInteropRouterDeps = {}): Hono 
         resourceType,
         resourceId,
         versionId,
+        { accessFilter: resolveAccessFilter(repositoryContext) },
       )
       if (!isSignedFhirComposition(resource)) {
         throw new FhirRepositoryError(
@@ -123,7 +142,12 @@ export function createFhirInteropRouter(deps: FhirInteropRouterDeps = {}): Hono 
       const resourceType = context.req.param('resourceType')
       assertExposedResourceType(resolvePolicy(), resourceType)
       const resources = fhirRuntime.repository
-        .history(repositoryContext, resourceType, context.req.param('resourceId'))
+        .history(
+          repositoryContext,
+          resourceType,
+          context.req.param('resourceId'),
+          { accessFilter: resolveAccessFilter(repositoryContext) },
+        )
         .filter(isSignedFhirComposition)
       const baseUrl = new URL(context.req.url)
       const body = {
@@ -152,6 +176,7 @@ export function createFhirInteropRouter(deps: FhirInteropRouterDeps = {}): Hono 
         repositoryContext,
         resourceType,
         resourceId,
+        { accessFilter: resolveAccessFilter(repositoryContext) },
       )
       if (!isSignedFhirComposition(resource)) {
         throw new FhirRepositoryError('NOT_FOUND', `${resourceType}/${resourceId} was not found`)
@@ -180,7 +205,10 @@ export function createFhirInteropRouter(deps: FhirInteropRouterDeps = {}): Hono 
         repositoryContext,
         resourceType,
         url.searchParams,
-        { excludeUnsignedCompositions: true },
+        {
+          excludeUnsignedCompositions: true,
+          accessFilter: resolveAccessFilter(repositoryContext),
+        },
       )
       const links = [{ relation: 'self', url: url.toString() }]
       if (page.nextCursor !== undefined) {

@@ -6,7 +6,7 @@ import * as lorelei from '@dicebear/lorelei'
 import { LockKeyholeIcon } from 'lucide-react'
 import { RegistrationNumber } from '../../shell/registration-number.tsx'
 import { WorkspacePatientCard } from '../../shell/workspace-card-layout.tsx'
-import { patientAge } from '../../shell/workspace-format.ts'
+import { formatShanghaiMinute, patientAge } from '../../shell/workspace-format.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { createWorkingClinicalDocument } from './clinical-document-content.ts'
 
@@ -79,7 +79,19 @@ export function PatientBanner({
   const chiefComplaint = signed?.content.chiefComplaint ?? workingDocument?.chiefComplaint ?? savedChiefComplaint
   const unsavedChiefComplaint = signed === undefined && workingDocument !== undefined
     && workingDocument.chiefComplaint !== savedChiefComplaint
+  const handoffReadonly = detail.careTeamAccess?.handoffReadonly === true
+  const claimableAwaitingDoctor = detail.status === 'awaiting-doctor'
+    && !handoffReadonly
+    && detail.careTeamAccess?.canClaim === true
   const readOnly = detail.encounter.status !== 'in-progress'
+    || handoffReadonly
+    || (detail.careTeamAccess?.canWrite === false && !claimableAwaitingDoctor)
+  const handoffUntil = detail.careTeamAccess?.readonlyUntil === undefined
+    ? undefined
+    : formatShanghaiMinute(detail.careTeamAccess.readonlyUntil)
+  const handoffTitle = handoffReadonly
+    ? (handoffUntil === undefined ? messages.handoffReadOnly : messages.handoffReadOnlyUntil.replace('{until}', handoffUntil))
+    : undefined
   const age = patientAge(detail.patient.birthDate)
   const genderLabel = messages[`gender_${detail.patient.gender}` as 'gender_male']
   const ageLabel = age === undefined ? undefined : messages.patientAge.replace('{age}', String(age))
@@ -101,13 +113,15 @@ export function PatientBanner({
                 <span className="sr-only">{messages.allergySummary} · </span>{allergy.display}
               </Badge>
             ))}
-            {readOnly ? (
+            {handoffReadonly ? (
+              <Badge title={handoffTitle} variant="outline"><LockKeyholeIcon aria-hidden="true" />{messages.handoffReadOnly}</Badge>
+            ) : readOnly ? (
               <Badge variant="outline"><LockKeyholeIcon aria-hidden="true" />{messages.encounterReadOnly}</Badge>
             ) : (
               <Badge variant="secondary">{statusText}</Badge>
             )}
           </div>
-          {patientActions === undefined ? null : (
+          {patientActions === undefined || handoffReadonly || detail.careTeamAccess?.canWrite === false ? null : (
             <div className="ml-auto flex shrink-0 items-center gap-2">
               {patientActions}
             </div>

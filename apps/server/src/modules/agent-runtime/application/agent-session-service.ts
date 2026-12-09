@@ -221,6 +221,8 @@ type StoredSessionMeta = {
   actorId?: string | null
   practitionerId?: string | null
   practitionerRoleId?: string | null
+  organizationId?: string | null
+  locationId?: string | null
   scenarioRunId?: string | null
   encounterId: string | null
   caseId: string | null
@@ -283,6 +285,8 @@ const ClinMeshSessionMetaDoc = defineDoc<StoredSessionMeta>({
     actorId: null,
     practitionerId: null,
     practitionerRoleId: null,
+    organizationId: null,
+    locationId: null,
     scenarioRunId: null,
     encounterId: null,
     caseId: null,
@@ -1449,6 +1453,8 @@ export class AgentSessionService {
           actorId: activeActor?.actorId ?? meta.actorId ?? null,
           practitionerId: activeActor?.practitionerId ?? meta.practitionerId ?? null,
           practitionerRoleId: activeActor?.practitionerRoleId ?? meta.practitionerRoleId ?? null,
+          organizationId: activeActor?.organizationId ?? meta.organizationId ?? null,
+          locationId: activeActor?.locationId ?? meta.locationId ?? null,
           scenarioRunId: activeActor?.scenarioRunId ?? meta.scenarioRunId ?? null,
         })
         return {
@@ -2472,6 +2478,8 @@ export class AgentSessionService {
           actorId: actor.actorId,
           practitionerId: actor.practitionerId ?? null,
           practitionerRoleId: actor.practitionerRoleId ?? null,
+          organizationId: actor.organizationId ?? null,
+          locationId: actor.locationId ?? null,
           scenarioRunId: actor.scenarioRunId,
         }))
     const meta: StoredSessionMeta = {
@@ -2484,6 +2492,8 @@ export class AgentSessionService {
       actorId: actor.actorId,
       practitionerId: actor.practitionerId ?? null,
       practitionerRoleId: actor.practitionerRoleId ?? null,
+      organizationId: actor.organizationId ?? null,
+      locationId: actor.locationId ?? null,
       scenarioRunId: actor.scenarioRunId,
       encounterId: scope.encounterId,
       caseId: scope.caseId,
@@ -3085,6 +3095,8 @@ export class AgentSessionService {
       actorId: actor.actorId,
       practitionerId: actor.practitionerId ?? null,
       practitionerRoleId: actor.practitionerRoleId ?? null,
+      organizationId: actor.organizationId ?? null,
+      locationId: actor.locationId ?? null,
       scenarioRunId: actor.scenarioRunId,
     })
     const recentPage = await conversation.entries({ order: 'descending' }, 6, undefined, BACKGROUND_CONTEXT)
@@ -3209,6 +3221,8 @@ export class AgentSessionService {
       actorId: actor.actorId,
       practitionerId: actor.practitionerId ?? null,
       practitionerRoleId: actor.practitionerRoleId ?? null,
+      organizationId: actor.organizationId ?? null,
+      locationId: actor.locationId ?? null,
       scenarioRunId: actor.scenarioRunId,
     })
 
@@ -3277,6 +3291,8 @@ export class AgentSessionService {
       actorId: actor.actorId,
       practitionerId: actor.practitionerId ?? null,
       practitionerRoleId: actor.practitionerRoleId ?? null,
+      organizationId: actor.organizationId ?? null,
+      locationId: actor.locationId ?? null,
       scenarioRunId: actor.scenarioRunId,
     }) ?? []
     return {
@@ -3300,6 +3316,8 @@ export class AgentSessionService {
       actorId: actor.actorId,
       practitionerId: actor.practitionerId ?? null,
       practitionerRoleId: actor.practitionerRoleId ?? null,
+      organizationId: actor.organizationId ?? null,
+      locationId: actor.locationId ?? null,
       scenarioRunId: actor.scenarioRunId,
     }) ?? []
     return {

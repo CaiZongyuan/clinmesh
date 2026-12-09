@@ -93,7 +93,7 @@ it('功能检查重建迁移保留旧费用、精确预览和收费归属并允�
     expect(() => insertDetail().run(scope.workspaceId, scope.epoch, 'thyroid', 'thyroid-neck-ultrasound')).toThrow(/CHECK constraint failed/)
     const details = database.driver.prepare('SELECT * FROM examination_request_detail ORDER BY request_id')
     const originalDetails = details.all()
-    expect(applyMigrations(database).applied).toEqual([thyroidMigration])
+    expect(applyMigrations(database).applied).toEqual([thyroidMigration, '0148_care-team-assignment.sql'])
     expect(details.all()).toEqual(originalDetails)
     expect(insertDetail().run(scope.workspaceId, scope.epoch, 'thyroid', 'thyroid-neck-ultrasound').changes).toBe(1)
     expect(() => insertDetail().run(scope.workspaceId, scope.epoch, 'missing', 'thyroid-neck-ultrasound')).toThrow(/FOREIGN KEY constraint failed/)

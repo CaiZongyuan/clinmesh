@@ -231,3 +231,88 @@ it('消费诊间拉起 URL 中的 caseId：直接打开目标患者而非队首�
   expect(fetchedCaseIds).not.toContain('case-launched')
   rendered3.unmount()
 })
+
+it('待首诊单元池病例（canWrite=false, canClaim=true, handoffReadonly=false）保留开始首诊按钮并显示待首诊，不误判为已完诊只读', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const waitingItem = buildQueueItem('case-pool-claimable', '单元池待诊患者', 'awaiting-doctor')
+  const waitingDetail = {
+    allergies: [],
+    careTeamAccess: {
+      canClaim: true,
+      canWrite: false,
+      handoffReadonly: false,
+    },
+    caseId: 'case-pool-claimable',
+    encounter: {
+      id: 'enc-case-pool-claimable',
+      status: 'in-progress',
+      versionId: '1',
+    },
+    patient: {
+      birthDate: '1986-04-12',
+      gender: 'female' as const,
+      id: 'pat-case-pool-claimable',
+      identifier: 'MRN-case-pool-claimable',
+      name: '单元池待诊患者',
+      synthetic: true,
+      versionId: '1',
+    },
+    presentation: null,
+    priorFacts: [],
+    registrationNumber: 'REG-case-pool-claimable',
+    status: 'awaiting-doctor',
+    taskId: 'task-case-pool-claimable',
+    taskVersion: '1',
+  }
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname === '/api/his/v1/catalogs/clinical') {
+      return Response.json({ diagnoses: [], laboratory: [], medications: [], prescriptionConclusionSupported: true })
+    }
+    if (url.pathname === '/api/his/v1/doctor/completed-cases') {
+      return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+    }
+    if (url.pathname === '/api/his/v1/doctor/queue') {
+      const view = url.searchParams.get('view')
+      if (view === 'waiting') {
+        return Response.json({ items: [waitingItem], page: 1, pageSize: 20, total: 1 })
+      }
+      return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+    }
+    if (url.pathname === '/api/his/v1/doctor/cases/case-pool-claimable') {
+      return Response.json(waitingDetail)
+    }
+    return Response.json({ items: [] })
+  }))
+  const session: SessionContext = {
+    actor: {
+      actorId: 'doctor',
+      epoch: 'epoch',
+      locationId: 'clinic',
+      organizationId: 'department-general-medicine',
+      practitionerId: 'doctor',
+      practitionerRoleId: 'doctor-role',
+      roleCode: 'outpatient-doctor',
+      scenarioRunId: 'run',
+      workspaceId: 'workspace',
+    },
+    availableRoles: [],
+    user: { email: 'doctor@example.test', id: 'doctor', name: '合成医生' },
+  }
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client)
+  const user = userEvent.setup()
+
+  render(
+    <QueryClientProvider client={client}>
+      <DoctorWorkspace locale="zh-CN" session={session} />
+    </QueryClientProvider>,
+  )
+
+  await user.click(screen.getByRole('tab', { name: /待诊/ }))
+  const startButton = await screen.findByRole('button', { name: '开始首诊' })
+  expect(startButton).toBeTruthy()
+  expect(screen.getAllByText('待首诊').length).toBeGreaterThan(0)
+  expect(screen.queryByText('已完诊 · 病例只读')).toBeNull()
+  expect(screen.queryByText('交班只读')).toBeNull()
+})

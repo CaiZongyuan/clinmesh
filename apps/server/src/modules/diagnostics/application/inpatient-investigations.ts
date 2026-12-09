@@ -101,8 +101,8 @@ export class InpatientInvestigations {
   }
 
   read(context: ActorContext, admissionId: string) {
-    this.#inpatientHost.assertRole(context, ['inpatient-doctor', 'ward-nurse'])
-    this.#inpatientHost.admissionBinding(context, admissionId)
+    this.#inpatientHost.assertReadRole(context, ['inpatient-doctor', 'ward-nurse'])
+    this.#inpatientHost.readAdmissionBinding(context, admissionId)
     return this.readSnapshot(context, admissionId)
   }
 

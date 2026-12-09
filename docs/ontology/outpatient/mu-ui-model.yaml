@@ -169,6 +169,7 @@ screens:
       | [btnAskConsultation] [btnSaveClinicalDocDraft] [btnPreviewClinicalDocSign] [btnSignClinicalDoc] [btnReviseClinicalDoc] |
       | [btnConfirmDiagnosis] [btnIssueLabRequest] [btnCancelLabRequest] [btnAckLabReport] [btnCorrectLabReport] |
       | [btnIssuePrescription] [btnConfirmNoMedication] [btnWithdrawPrescription] [btnPreviewCompletion] [btnCompleteEncounter] |
+      | @tblCareTeamAssignments | [btnTransferCareTeam] |
       +-----------------------------------------------------------------------+
     elements:
       - elementId: cmpPatientBanner
@@ -338,6 +339,23 @@ screens:
         actionType: SUBMIT
         required: false
         permissionRef: PERM-DOCTOR-COMPLETE
+      - elementId: tblCareTeamAssignments
+        name: 照护团队分配记录表
+        label: 照护团队与责任记录
+        elementType: TABLE
+        io: OUT
+        required: false
+        dataBinding: Encounter.responsiblePractitionerRoleId
+        dataSource: RPT-CARE-TEAM-ASSIGNMENTS
+        permissionRef: PERM-DOCTOR-CARE-TEAM-LIST
+      - elementId: btnTransferCareTeam
+        name: 转交门诊主诊责任
+        label: 转交病例
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-DOCTOR-CARE-TEAM-TRANSFER
     events:
       - eventId: EV-DOC-LOAD-QUEUE
         name: 加载医生候诊队列
@@ -576,6 +594,35 @@ screens:
           - stepOrder: 3
             stepType: EVENT_EMIT
             refId: EVT-DIRECT-INTAKE-CREATED
+      - eventId: EV-DOC-LOAD-CARE-TEAM
+        name: 加载病例照护团队分配列表
+        triggerElementId: tblCareTeamAssignments
+        triggerAction: LOAD
+        permissions:
+          - PERM-DOCTOR-CARE-TEAM-LIST
+        callChain:
+          - stepOrder: 1
+            stepType: REPORT_CALL
+            refId: RPT-CARE-TEAM-ASSIGNMENTS
+      - eventId: EV-DOC-TRANSFER-CARE-TEAM
+        name: 提交门诊病例主诊转交
+        triggerElementId: btnTransferCareTeam
+        triggerAction: CLICK
+        permissions:
+          - PERM-DOCTOR-CARE-TEAM-TRANSFER
+        callChain:
+          - stepOrder: 1
+            stepType: VALIDATE
+            refId: RULE-CARE-TEAM-TRANSFER-SCOPE
+            rules:
+              - RULE-DOCTOR-RESPONSIBILITY-BINDING
+              - RULE-CARE-TEAM-TRANSFER-SCOPE
+          - stepOrder: 2
+            stepType: BEHAVIOR_CALL
+            refId: BEH-CARE-TEAM-TRANSFER
+          - stepOrder: 3
+            stepType: EVENT_EMIT
+            refId: EVT-CARE-TEAM-TRANSFERRED
 
   - screenId: SCR-BILLING-WORKBENCH
     name: 门诊收费与退费工作台

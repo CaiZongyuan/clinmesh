@@ -142,7 +142,7 @@ export class OutpatientRegistrationService {
           caseId: row.case_id,
           encounterId: row.encounter_id,
           encounterVersion,
-          patient: patientSummary(patient),
+          patient: patientSummary(patient, { omitAddress: true }),
           registrationId: row.registration_id,
           registrationNumber: row.registration_number,
           registrationStatus: registrationStatusSchema.parse(row.registration_status),
@@ -213,18 +213,34 @@ export class OutpatientRegistrationService {
     pageSize: number
     query: string
   }): { items: PatientSummary[]; page: number; pageSize: number; total: number } {
-    this.#context.assertRole(input.context, ['registrar', 'triage-nurse', 'outpatient-doctor', 'cashier', 'pharmacist'])
+    this.#context.assertRole(input.context, [
+      'registrar',
+      'triage-nurse',
+      'outpatient-doctor',
+      'inpatient-doctor',
+      'ward-nurse',
+      'followup-nurse',
+      'cashier',
+      'pharmacist',
+      'medical-records',
+      'medical-insurance',
+    ])
     const normalized = input.query.normalize('NFKC').toLocaleLowerCase()
     const escaped = normalized.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')
     const extraPatientIds = this.#context.cases.listPatientIdsMatchingRegistrationPrefix(input.context, escaped)
+    const accessFilter = this.#context.accessJudgment === undefined
+      ? undefined
+      : { actor: input.context, predicatePort: this.#context.accessJudgment }
     const result = this.#context.fhir.searchPatientsMatching(input.context, {
       normalizedPrefix: escaped,
       extraPatientIds,
       page: input.page,
       pageSize: input.pageSize,
+      ...(accessFilter === undefined ? {} : { accessFilter }),
     })
+    const omitAddress = input.context.roleCode === 'registrar'
     return {
-      items: result.resources.map(patient => patientSummary(patient)),
+      items: result.resources.map(patient => patientSummary(patient, { omitAddress })),
       page: input.page,
       pageSize: input.pageSize,
       total: result.total,
@@ -408,11 +424,19 @@ export class OutpatientRegistrationService {
         status: intake.initialStatus,
         now,
       })
-      this.#context.cases.insertCaseResponsibilityIfAbsent(input.context, {
-        caseId,
-        practitionerRoleId: responsiblePractitionerRoleId,
-        assignedAt: now,
-      })
+      const directSourceKind = intake.intakeSource === 'external-sync'
+        ? 'external-sync' as const
+        : 'direct-intake' as const
+      const bindPersonalAttending = isFirstVisit
+        || intake.targetPractitionerRoleId !== undefined
+        || intake.intakeSource === 'external-sync'
+      if (bindPersonalAttending) {
+        this.#context.cases.insertCaseResponsibilityIfAbsent(input.context, {
+          caseId,
+          practitionerRoleId: responsiblePractitionerRoleId,
+          assignedAt: now,
+        })
+      }
       this.#context.externalContext.registerOutpatientRequestContext(input.context, {
         caseId,
         patientId: patient.id,
@@ -434,6 +458,25 @@ export class OutpatientRegistrationService {
         intakeSource: intake.intakeSource,
         createdAt: now,
       })
+      this.#context.careTeamWrite?.recordOutpatientUnitPool(input.context, {
+        caseId,
+        patientId: patient.id,
+        departmentId: department.item_id,
+        sourceKind: directSourceKind,
+        sourceReference: `Registration/${registrationId}`,
+        assignedAt: now,
+      })
+      if (bindPersonalAttending) {
+        this.#context.careTeamWrite?.claimOutpatientAttending(input.context, {
+          caseId,
+          patientId: patient.id,
+          departmentId: department.item_id,
+          practitionerRoleId: responsiblePractitionerRoleId,
+          sourceKind: isFirstVisit ? 'outpatient-claim' : directSourceKind,
+          sourceReference: `Encounter/${encounterId}`,
+          assignedAt: now,
+        })
+      }
 
       return {
         data: {
@@ -870,6 +913,14 @@ export class OutpatientRegistrationService {
       visitDate: registration.visitDate,
       intakeSource: 'registrar',
       createdAt: now,
+    })
+    this.#context.careTeamWrite?.recordOutpatientUnitPool(context, {
+      caseId,
+      patientId: patient.id,
+      departmentId: department.item_id,
+      sourceKind: 'registration',
+      sourceReference: `Registration/${registrationId}`,
+      assignedAt: now,
     })
     if (requiresLocalPayment) {
       this.#context.billing.recordOutpatientRegistrationCharge(context, {

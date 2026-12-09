@@ -201,8 +201,8 @@ it('按当前住院科室和病区授权模型明细，岗位切换和 Epoch 重
   const request = (cookie: string, path: string, input?: unknown) => runtime.app.request(path, input === undefined
     ? { headers: { cookie } }
     : { method: 'POST', headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() }, body: JSON.stringify({ input }) })
-  const encounter = z.object({ subject: z.object({ reference: z.string() }) }).parse(await (await request(admin, `/fhir/R5/Encounter/${started.encounterId}`)).json())
-  const patient = fhirResourceSchema.parse(await (await request(admin, `/fhir/R5/${encounter.subject.reference}`)).json())
+  const encounter = z.object({ subject: z.object({ reference: z.string() }) }).parse(await (await request(outpatient, `/fhir/R5/Encounter/${started.encounterId}`)).json())
+  const patient = fhirResourceSchema.parse(await (await request(registrar, `/fhir/R5/${encounter.subject.reference}`)).json())
   const registered = inpatientCommandResponseSchema.parse(await (await request(registrar, '/api/his/v1/inpatient/admissions', {
     expectedEpoch: 'epoch-1', patientId: patient.id, patientVersion: patient.meta!.versionId, admissionRoute: 'direct', wardId: 'ward-general', depositFen: 100000,
   })).json()).data.admission

@@ -242,7 +242,11 @@ export class KnowledgeSemanticService {
     const auditInput: Record<string, unknown> = { caseId, packId }
     try {
       this.#outpatient.requireDoctorCase(context, caseId)
-      this.#outpatient.assertCaseResponsibility(context, caseId)
+      if (this.#outpatient.assertCaseReadable !== undefined) {
+        this.#outpatient.assertCaseReadable(context, caseId)
+      } else {
+        this.#outpatient.assertCaseResponsibility(context, caseId)
+      }
       const query = parseKnowledgeQuery(rawQuery)
       if (query.asOf !== undefined) auditInput.asOf = query.asOf
       if (query.recheckLatest !== undefined) auditInput.recheckLatest = query.recheckLatest

@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import type { Page } from '@playwright/test'
-import { z } from 'zod'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import { sessionContextSchema } from '@clinmesh/contracts/his'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
@@ -17,9 +16,7 @@ export async function prepareInpatientInvestigations(page: Page, app: Awaited<Re
     headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, app.origin)) }, data: { input },
   })
   await login('registrar')
-  const encounter = fhirResourceSchema.parse(await (await page.request.get(`${app.origin}/fhir/R5/Encounter/${source.encounterId}`)).json())
-  const patientReference = z.object({ reference: z.string() }).parse(encounter.subject).reference
-  const patient = fhirResourceSchema.parse(await (await page.request.get(`${app.origin}/fhir/R5/${patientReference}`)).json())
+  const patient = fhirResourceSchema.parse(await (await page.request.get(`${app.origin}/fhir/R5/Patient/${source.patientId}`)).json())
   const session = sessionContextSchema.parse(await (await page.request.get(`${app.origin}/api/auth/context`)).json())
   const admission = inpatientCommandResponseSchema.parse(await (await post('/api/his/v1/inpatient/admissions', {
     expectedEpoch: session.actor.epoch, patientId: patient.id, patientVersion: patient.meta!.versionId, admissionRoute: 'direct', wardId: 'ward-general', depositFen: 100000,

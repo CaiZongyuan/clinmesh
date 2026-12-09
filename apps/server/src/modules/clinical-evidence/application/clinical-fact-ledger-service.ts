@@ -50,6 +50,7 @@ import type {
   RepositoryContext,
 } from '../../../kernel/index.ts'
 import type { ConceptMappingPort } from '../../hospital-catalog/index.ts'
+import type { AccessJudgmentPort } from '../../identity/ports.ts'
 import { ClinicalFactLedgerError } from '../domain/errors.ts'
 import { ClinicalEvidenceRepository } from '../infra/clinical-evidence-repository.ts'
 import type {
@@ -262,6 +263,7 @@ export interface ClinicalFactLedgerServiceOptions {
   fhir: FhirRepository
   inpatientSubjectResolver?: InpatientSubjectResolverPort
   outpatientContext: DsapOutpatientContext
+  accessJudgment?: AccessJudgmentPort | undefined
   outpatientSubjectResolver?: OutpatientSubjectResolverPort
   readPort?: ClinicalFactLedgerReadPort
 }
@@ -273,8 +275,8 @@ const PATIENT_LEDGER_ALLOWED_ROLES = [
   'inpatient-doctor',
   'ward-nurse',
   'triage-nurse',
+  'followup-nurse',
   'pharmacist',
-  'administrator',
 ] as const
 
 function parseCommaList(raw: string | readonly string[] | undefined): string[] | undefined {
@@ -367,12 +369,14 @@ export class ClinicalFactLedgerService {
   readonly #evidence: ClinicalEvidenceRepository
   #externalEvidenceSource: ExternalEvidenceSourcePort
   readonly #fhir: FhirRepository
+  #accessJudgment: AccessJudgmentPort | undefined
   #inpatientSubjectResolver: InpatientSubjectResolverPort | undefined
   readonly #outpatient: DsapOutpatientContext
   #outpatientSubjectResolver: OutpatientSubjectResolverPort | undefined
   readonly #readPort: ClinicalFactLedgerReadPort | undefined
 
   constructor(options: ClinicalFactLedgerServiceOptions) {
+    this.#accessJudgment = options.accessJudgment
     this.#activePromptsResolver = options.activePromptsResolver
     this.#commands = options.commands
     this.#conceptMappings = options.conceptMappings
@@ -392,6 +396,10 @@ export class ClinicalFactLedgerService {
 
   setExternalEvidenceSource(source: ExternalEvidenceSourcePort): void {
     this.#externalEvidenceSource = source
+  }
+
+  attachAccessJudgment(accessJudgment: AccessJudgmentPort | undefined): void {
+    this.#accessJudgment = accessJudgment
   }
 
   attachOutpatientSubjectResolver(resolver: OutpatientSubjectResolverPort | undefined): void {
@@ -423,7 +431,11 @@ export class ClinicalFactLedgerService {
     const auditInput = { caseId, ...options }
     try {
       this.#outpatient.requireDoctorCase(context, caseId)
-      this.#outpatient.assertCaseResponsibility(context, caseId)
+      if (this.#outpatient.assertCaseReadable !== undefined) {
+        this.#outpatient.assertCaseReadable(context, caseId)
+      } else {
+        this.#outpatient.assertCaseResponsibility(context, caseId)
+      }
       const patientId = this.#findOutpatientCasePatientId(context, caseId)
       if (patientId === undefined) {
         throw new ClinicalFactLedgerError('OUTPATIENT_CASE_NOT_FOUND', `Outpatient case ${caseId} was not found`, 404)
@@ -454,8 +466,8 @@ export class ClinicalFactLedgerService {
   ): ClinicalFactLedger {
     const auditInput = { admissionId, ...options }
     try {
-      inpatient.assertRole(context, ['inpatient-doctor'])
-      const binding = inpatient.admissionBinding(context, admissionId)
+      inpatient.assertReadRole(context, ['inpatient-doctor'])
+      const binding = inpatient.readAdmissionBinding(context, admissionId)
       const asOf = options?.asOf ?? inpatient.virtualTime(context)
       const ledger = this.buildInternalLedger(
         context,
@@ -497,6 +509,10 @@ export class ClinicalFactLedgerService {
     }
     try {
       this.#outpatient.assertRole(context, PATIENT_LEDGER_ALLOWED_ROLES)
+      if (this.#accessJudgment === undefined) {
+        throw new ClinicalFactLedgerError('ROLE_NOT_ALLOWED', '访问判定服务未就绪，拒绝读取临床事实总账', 403)
+      }
+      this.#accessJudgment.assertPatientRead(context, patientId)
       if (!this.#fhir.exists(context, 'Patient', patientId)) {
         throw new ClinicalFactLedgerError('PATIENT_NOT_FOUND', `Patient/${patientId} was not found`, 404)
       }

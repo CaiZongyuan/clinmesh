@@ -255,7 +255,7 @@ describe('outpatient responsibility HTTP authorization (#694)', () => {
       })
     }
 
-    // Non-responsible doctor B issuing an inpatient referral with stale encounterVersion must get 403 INPATIENT_REFERRAL_FORBIDDEN (not 409).
+    // Non-responsible doctor B issuing an inpatient referral with stale encounterVersion must get 403 ROLE_NOT_ALLOWED (not 409).
     const otherReferral = await runtime.app.request(
       '/api/his/v1/inpatient/referrals',
       {
@@ -273,7 +273,7 @@ describe('outpatient responsibility HTTP authorization (#694)', () => {
     )
     expect(otherReferral.status).toBe(403)
     expect(apiErrorSchema.parse(await otherReferral.json())).toMatchObject({
-      error: { code: 'INPATIENT_REFERRAL_FORBIDDEN' },
+      error: { code: 'ROLE_NOT_ALLOWED' },
     })
 
     // Encounter remains in-progress and responsible doctor A can preview & complete normally.

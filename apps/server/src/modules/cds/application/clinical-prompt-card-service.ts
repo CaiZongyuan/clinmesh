@@ -373,7 +373,11 @@ export class ClinicalPromptCardService {
       this.#outpatient.assertRole(context, ['outpatient-doctor'])
       const query = parsePromptReadQuery(rawQuery)
       const subject = this.#resolveOutpatientSubject(context, caseId)
-      this.#outpatient.assertCaseResponsibility(context, caseId)
+      if (this.#outpatient.assertCaseReadable !== undefined) {
+        this.#outpatient.assertCaseReadable(context, caseId)
+      } else {
+        this.#outpatient.assertCaseResponsibility(context, caseId)
+      }
       const virtualNow = this.#outpatient.virtualTime(context)
       const baselineAsOf = query.asOf ?? virtualNow
       const isHistorical = query.asOf !== undefined
@@ -488,7 +492,7 @@ export class ClinicalPromptCardService {
       {
         authorize: () => {
           inpatient.assertReadRole(context, ['inpatient-doctor'])
-          inpatient.readAdmissionBinding(context, input.admissionId)
+          inpatient.admissionBinding(context, input.admissionId, { allowCompletedContext: true })
         },
         context,
         contextRequirement: 'current',
@@ -499,7 +503,7 @@ export class ClinicalPromptCardService {
         operation: 'inpatient.clinical-prompts.dismiss',
       },
       () => {
-        const binding = inpatient.readAdmissionBinding(context, input.admissionId)
+        const binding = inpatient.admissionBinding(context, input.admissionId, { allowCompletedContext: true })
         const subject: PromptSubject = {
           encounterId: input.admissionId,
           id: input.admissionId,

@@ -216,6 +216,7 @@ describe('DRG 读取公共 HTTP 审计', () => {
 
   it('completed Run 允许医保办人类会话回查复核记录，不恢复核定写权限', async () => {
     const s = await setup(), insurance = await s.login('medical-insurance')
+    await submitRecord(s)
     // 复用既有住院归档测试的存量 Run 生命周期 fixture；结果仍经真实认证 HTTP 读取。
     s.runtime.database.driver.prepare("UPDATE scenario_run SET status='completed' WHERE scenario_run_id='scenario-run-1'").run()
     const read = await s.request(insurance, `${s.path}/drg/payer-reviews`)

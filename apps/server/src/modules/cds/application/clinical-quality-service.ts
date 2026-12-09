@@ -295,7 +295,11 @@ export class ClinicalQualityService {
   ): ClinicalQualityCheck {
     this.#outpatientData.assertRole(context, ['outpatient-doctor'])
     const outpatientCase = this.#outpatientData.caseByEncounter(context, input.encounterId)
-    this.#outpatientData.assertCaseResponsibility(context, outpatientCase.caseId)
+    if (this.#outpatientData.assertCaseReadable !== undefined) {
+      this.#outpatientData.assertCaseReadable(context, outpatientCase.caseId)
+    } else {
+      this.#outpatientData.assertCaseResponsibility(context, outpatientCase.caseId)
+    }
     const subject = { id: outpatientCase.caseId, kind: 'outpatient' as const, patientId: outpatientCase.patientId }
     const asOf = this.#outpatientData.virtualTime(context)
     if (input.gate === 'outpatient-completion') {

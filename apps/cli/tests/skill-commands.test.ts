@@ -1743,6 +1743,7 @@ it('documents identity.staff-account.* under clinmesh-administrator and blocks a
   for (const op of [
     createOp,
     getHisOperation('admin.integration-assessment.confirm'),
+    getHisOperation('care-team.transfer'),
     getHisOperation('catalog.concept-mappings.approve'),
     getHisOperation('catalog.concept-mappings.reject'),
     getHisOperation('catalog.concept-mappings.deprecate'),
@@ -2007,4 +2008,68 @@ it('documents external-report ingestion, patient fact ledger, and cross-period f
     expect(line, opId).toBeDefined()
     expect(inspectExample(program, line!).operation?.id).toBe(opId)
   }
+})
+
+it('documents care-team.list and care-team.transfer in clinmesh-doctor and clinmesh-inpatient with strict human outpatient-doctor transfer policy', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const [doctorSkill, inpatientSkill] = await Promise.all([
+    readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8'),
+    readFile(resolve(import.meta.dirname, '../skills/clinmesh-inpatient/SKILL.md'), 'utf8'),
+  ])
+
+  const listOp = getHisOperation('care-team.list')
+  expect(listOp.http).toMatchObject({ method: 'GET', path: '/api/his/v1/care-team/assignments' })
+  expect(listOp.mode).toBe('query')
+  expect(listOp.risk).toBe('read')
+  expect(listOp.identities).toEqual(['agent', 'human'])
+  expect(listOp.roles).toEqual(['outpatient-doctor', 'inpatient-doctor', 'ward-nurse', 'followup-nurse'])
+  expect(listOp.ownerModule).toBe('identity')
+  expect(listOp.worlds).toEqual(['sandbox', 'live'])
+
+  const transferOp = getHisOperation('care-team.transfer')
+  expect(transferOp.http).toMatchObject({ method: 'POST', path: '/api/his/v1/care-team/actions/transfer' })
+  expect(transferOp.mode).toBe('command')
+  expect(transferOp.risk).toBe('high-risk-write')
+  expect(transferOp.identities).toEqual(['human'])
+  expect(transferOp.roles).toEqual(['outpatient-doctor'])
+  expect(transferOp.ownerModule).toBe('identity')
+  expect(transferOp.requirements).toEqual({ expectedVersions: false, idempotency: 'required' })
+  expect(transferOp.worlds).toEqual(['sandbox', 'live'])
+
+  const doctorListLine = commandLines(doctorSkill).find(item => item.startsWith('clinmesh care-team list '))
+  expect(doctorListLine).toBeDefined()
+  expect(inspectExample(program, doctorListLine!).operation?.id).toBe('care-team.list')
+
+  const transferLine = commandLines(doctorSkill).find(item => item.startsWith('clinmesh care-team transfer '))
+  expect(transferLine).toBeDefined()
+  expect(transferLine!.split(/\s+/)).toContain('--yes')
+  expect(inspectExample(program, transferLine!).operation?.id).toBe('care-team.transfer')
+
+  const receiptLine = commandLines(doctorSkill).find(item => item.startsWith('clinmesh command receipt get --operation-id care-team.transfer '))
+  expect(receiptLine).toBeDefined()
+  expect(inspectExample(program, receiptLine!).operation?.id).toBe('command.receipt.get')
+
+  const transferExample = doctorSkill.match(/`care-team-transfer\.json`[^]*?```json\n([^]*?)\n```/)
+  expect(transferExample).not.toBeNull()
+  const transferInput = JSON.parse(transferExample![1]!)
+  expect(transferOp.input.safeParse(transferInput).success).toBe(true)
+  expect(transferOp.input.safeParse({ ...transferInput, subjectKind: 'inpatient' }).success).toBe(false)
+  expect(transferOp.input.safeParse({ ...transferInput, expectedAssignmentId: undefined }).success).toBe(false)
+
+  const inpatientInlineMatch = inpatientSkill.match(/`(clinmesh care-team list --subject-kind inpatient --subject-id <admission-id>)`/)
+  expect(inpatientInlineMatch).not.toBeNull()
+  expect(inspectExample(program, inpatientInlineMatch![1]!).operation?.id).toBe('care-team.list')
+
+  for (const term of [
+    'CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE',
+    'CARE_TEAM_ASSIGNMENT_CONFLICT',
+    'CHANGESET_EXECUTING',
+    'handed-off-readonly',
+    'outpatient_case_responsibility',
+  ]) {
+    expect(doctorSkill, `clinmesh-doctor should document ${term}`).toContain(term)
+  }
+  expect(inpatientSkill).toContain('care-team.list')
+  expect(inpatientSkill).toContain('care-team.transfer')
+  expect(inpatientSkill).toContain('handed-off-readonly')
 })

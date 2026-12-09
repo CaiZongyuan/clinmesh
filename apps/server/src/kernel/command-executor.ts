@@ -26,6 +26,13 @@ import type { ClinMeshTelemetry, CommandSpanOutcome } from './telemetry.ts'
 
 export type SyncTransactionResult<T> = T extends PromiseLike<unknown> ? never : T
 
+export interface SystemActorScope {
+  readonly patientId?: string | undefined
+  readonly subjectKind?: 'outpatient' | 'inpatient' | undefined
+  readonly subjectId?: string | undefined
+  readonly requestId?: string | undefined
+}
+
 export interface ActorContext extends RepositoryContext {
   actorId: string
   actorKind?: ActorKind | undefined
@@ -38,6 +45,7 @@ export interface ActorContext extends RepositoryContext {
   practitionerRoleId?: string
   roleCode: string
   scenarioRunId: string
+  systemScope?: SystemActorScope | undefined
 }
 
 function normalizeOptionalString(value: string | null | undefined): string | undefined {

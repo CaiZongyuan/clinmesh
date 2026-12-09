@@ -27,13 +27,14 @@ import {
   INPATIENT_CATALOG_SEARCH_PORT,
   REFERENCE_DATA_PORT,
 } from '../hospital-catalog/index.ts'
-import { IDENTITY_PORT } from '../identity/ports.ts'
+import { ACCESS_JUDGMENT_PORT, IDENTITY_PORT } from '../identity/ports.ts'
 import { InpatientOrders } from './application/inpatient-orders.ts'
 import { createInternalMedicationListProvider } from './application/medication-list-port.ts'
 import { OrderSetDraftService } from './application/order-set-draft-service.ts'
 import { OutpatientPrescriptionService } from './application/outpatient-prescription-service.ts'
 import { PharmacyService } from './application/pharmacy-service.ts'
 import { createPharmacyRouter } from './http/routes.ts'
+import { createPharmacyAccessContributor } from './infra/pharmacy-access-contributor.ts'
 import { PharmacyRepository } from './infra/pharmacy-repository.ts'
 import {
   PHARMACY_DRG_ORDER_REVIEW_PORT,
@@ -245,6 +246,22 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
         },
         assertCaseResponsibility(actor, caseId) {
           requireOutpatientPeer('assertCaseResponsibility').assertCaseResponsibility(actor, caseId)
+        },
+        assertCasePersonalOwner(actor, caseId) {
+          const peer = requireOutpatientPeer('assertCasePersonalOwner')
+          if (peer.assertCasePersonalOwner !== undefined) {
+            peer.assertCasePersonalOwner(actor, caseId)
+            return
+          }
+          peer.assertCaseResponsibility(actor, caseId)
+        },
+        assertCaseReadable(actor, caseId) {
+          const peer = requireOutpatientPeer('assertCaseReadable')
+          if (peer.assertCaseReadable !== undefined) {
+            peer.assertCaseReadable(actor, caseId)
+            return
+          }
+          peer.assertCaseResponsibility(actor, caseId)
         },
         assertExpectedVersions(expectedVersions, references) {
           requireOutpatientPeer('assertExpectedVersions').assertExpectedVersions(expectedVersions, references)
@@ -510,9 +527,14 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
       }))
 
       let unregisterOutbox: Array<() => void> = []
+      let unregisterAccessContributor: (() => void) | undefined
 
       return {
         link(linkContext) {
+          unregisterAccessContributor?.()
+          unregisterAccessContributor = linkContext.ports
+            .tryResolve(ACCESS_JUDGMENT_PORT)
+            ?.registerTaskContributor(createPharmacyAccessContributor(database))
           billingPort = linkContext.isModuleEnabled('billing')
             ? linkContext.ports.tryResolve(BILLING_PORT)
             : undefined
@@ -565,6 +587,8 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
           },
         }),
         shutdown: () => {
+          unregisterAccessContributor?.()
+          unregisterAccessContributor = undefined
           for (const unregister of unregisterOutbox) unregister()
           unregisterOutbox = []
           billingPort = undefined

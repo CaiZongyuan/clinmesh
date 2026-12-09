@@ -94,6 +94,7 @@ export class DiagnosticsService implements DiagnosticsPort {
       return
     }
     this.#outpatientHost.requireDoctorCase(context, caseId)
+    this.#outpatientHost.assertCaseReadable?.(context, caseId)
   }
 
   registerOutpatientRequestContext(

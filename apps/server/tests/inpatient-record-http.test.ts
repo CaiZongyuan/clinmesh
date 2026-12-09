@@ -1,6 +1,6 @@
 import { addSecondaryInpatientWard } from './fixtures/inpatient-secondary-ward.ts'
 import { insurancePreviewResponseSchema, insuranceResponseSchema } from '@clinmesh/contracts/insurance'
-import { inpatientChargesSchema, inpatientPharmacyListSchema, inpatientPharmacySchema } from '@clinmesh/contracts/inpatient-clinical'
+import { inpatientChargesSchema, inpatientPharmacyListSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { inpatientReferralListSchema } from '@clinmesh/contracts/inpatient'
 import { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
 import { canonicalStateHash } from '../src/infrastructure/sqlite/database.ts'
@@ -135,7 +135,18 @@ describe('住院病案首页公共 HTTP', () => {
     expect((await s.request(coder, `${s.path}/record/review`, { ...expected, outcome: 'approved' })).status).toBe(200)
     expect((await s.request(coder, `${s.path}/record/archive`, expected)).status).toBe(200)
     const wrongScope = await s.login('inpatient-doctor')
-    expect((await s.request(wrongScope, s.path)).status).toBe(403)
+    // 原病区在转科后 72 小时交班只读期内可读不可写，越权写操作被拒绝
+    const handoffRead = await s.request(wrongScope, s.path)
+    expect(handoffRead.status).toBe(200)
+    expect((await handoffRead.json()).admission.careTeamAccess).toMatchObject({
+      canWrite: false,
+      handoffReadonly: true,
+    })
+    expect((await s.request(wrongScope, `${s.path}/record/submit`, {
+      expectedRevision: 1,
+      expectedSourcesHash: record.sourcesHash,
+      mainProcedureExecutionId: execution.id,
+    })).status).toBe(403)
     const stored = await (await s.request(s.doctor, `${s.path}/record`)).json()
     expect(stored.archive.snapshot.stay.dischargeWardId).toBe('ward-surgery')
     expect(stored.archive.snapshot.clinical.operations).toHaveLength(1)
@@ -151,7 +162,29 @@ describe('住院病案首页公共 HTTP', () => {
     expect(replay.status).toBe(200)
     expect(await replay.json()).toEqual(executionReceipt)
     expect(canonicalStateHash(reopened.database)).toBe(before)
-    expect((await reopened.app.request(s.path, { headers: { cookie: wrongScope } })).status).toBe(403)
+    const reopenedHandoffRead = await reopened.app.request(s.path, { headers: { cookie: wrongScope } })
+    expect(reopenedHandoffRead.status).toBe(200)
+    expect((await reopenedHandoffRead.json()).admission.careTeamAccess).toMatchObject({
+      canWrite: false,
+      handoffReadonly: true,
+    })
+    const reopenedWriteDeny = await reopened.app.request(`${s.path}/record/submit`, {
+      method: 'POST',
+      headers: {
+        cookie: wrongScope,
+        origin: 'http://localhost',
+        'content-type': 'application/json',
+        'idempotency-key': randomUUID(),
+      },
+      body: JSON.stringify({
+        input: {
+          expectedRevision: 1,
+          expectedSourcesHash: record.sourcesHash,
+          mainProcedureExecutionId: execution.id,
+        },
+      }),
+    })
+    expect(reopenedWriteDeny.status).toBe(403)
   })
 
   it('主管医生提交独立首页修订，四组事实可追溯且明确本次无实际操作，其他岗位不能提交', async () => {
@@ -249,12 +282,7 @@ describe('住院病案首页公共 HTTP', () => {
     expect.soft(pharmacyList.status).toBe(200)
     if (pharmacyList.ok) expect(inpatientPharmacyListSchema.parse(await pharmacyList.json())).toEqual({ items: [] })
     const pharmacy = await s.request(pharmacist, `${s.path}/pharmacy`)
-    expect.soft(pharmacy.status).toBe(200)
-    if (pharmacy.ok) {
-      const data = inpatientPharmacySchema.parse(await pharmacy.json())
-      expect(data).toMatchObject({ admission: { admissionId: s.admission.id, status: 'cleared' }, orders: [], executions: [], dispenses: [], medications: [], medicationAllergies: [] })
-      expect(JSON.stringify(data)).not.toMatch(/diagnosis|admissionCondition|chargesFen|departureMethod|surgery/)
-    }
+    expect.soft(pharmacy.status).toBe(403)
     for (const [cookie, path] of [[s.nurse, `${s.path}/charges`], [s.registrar, `${s.path}/discharge/preview`], [s.cashier, '/api/his/v1/inpatient/referrals'], [s.cashier, '/api/his/v1/inpatient/pharmacy/admissions'], [s.registrar, `${s.path}/pharmacy`]] as const) expect((await s.request(cookie, path)).status).toBe(403)
     for (const cookie of [s.registrar, s.cashier, pharmacist]) for (const path of [`${s.path}/record`, `${s.path}/clinical`]) expect((await s.request(cookie, path)).status).toBe(403)
     const currentPatient = repository.read(context, 'Patient', s.patient.id)

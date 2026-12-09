@@ -81,13 +81,13 @@ export interface HubEntityRecord {
   readonly subtitle?: string
   readonly summary: string
   readonly badges: readonly string[]
-  readonly keywords: readonly string[]
+  readonly keywords?: readonly string[]
   readonly sourcePath?: string
   readonly sourceAnchor?: string
   readonly portalRoute: string
-  readonly portalLabel: string
+  readonly portalLabel?: string
   readonly domain?: string
-  readonly status: 'implemented' | 'planned'
+  readonly status?: 'implemented' | 'planned'
   readonly risk?: 'read' | 'write' | 'high-risk-write'
   readonly detail?: HubEntityDetail
 }
@@ -130,6 +130,21 @@ const KIND_ORDER: readonly HubEntityKind[] = [
 ]
 
 const KIND_RANK = new Map<HubEntityKind, number>(KIND_ORDER.map((kind, idx) => [kind, idx]))
+
+const DEFAULT_PORTAL_LABEL_BY_KIND: Readonly<Record<HubEntityKind, string>> = {
+  object: '在本体视图中查看',
+  term: '在词典中查看',
+  action: '在动作演练场中演练',
+  rule: '在 11 模型全景中查看',
+  operation: '在 Operation 目录中查看',
+  module: '在分层架构图中查看',
+  adr: '在决策时间线中查看',
+  doc: '打开公开文档页',
+}
+
+export function resolveHubEntityPortalLabel(entity: Pick<HubEntityRecord, 'kind' | 'portalLabel'>): string {
+  return entity.portalLabel ?? DEFAULT_PORTAL_LABEL_BY_KIND[entity.kind]
+}
 
 const ADR_CATEGORY_LABELS: Readonly<Record<DecisionCategory, string>> = {
   architecture: '架构',
@@ -273,11 +288,20 @@ export function extractEntityHubProjection(input: ExtractEntityHubInput): Entity
       ? Object.values(entity.detail).flatMap(val => (Array.isArray(val) ? val : typeof val === 'string' ? [val] : []))
       : []
     const haystack = `${entity.id} ${entity.title} ${entity.subtitle ?? ''} ${compactSummary} ${entity.badges.join(' ')} ${detailTokens.join(' ')}`.toLowerCase()
-    const prunedKeywords = entity.keywords.filter(kw => !haystack.includes(kw.toLowerCase()))
+    const prunedKeywords = (entity.keywords ?? []).filter(kw => !haystack.includes(kw.toLowerCase()))
+    const {
+      keywords: _rawKeywords,
+      portalLabel,
+      status,
+      ...rest
+    } = entity
+    const keepPortalLabel = portalLabel !== undefined && portalLabel !== DEFAULT_PORTAL_LABEL_BY_KIND[entity.kind]
     entityMap.set(entity.id, {
-      ...entity,
+      ...rest,
       summary: compactSummary,
-      keywords: prunedKeywords,
+      ...(prunedKeywords.length > 0 ? { keywords: prunedKeywords } : {}),
+      ...(keepPortalLabel ? { portalLabel } : {}),
+      ...(status === 'planned' ? { status } : {}),
     })
   }
 

@@ -3,6 +3,10 @@ import {
   createAgentClientInputSchema,
 } from '@clinmesh/contracts/agent'
 import {
+  listCareTeamAssignmentsQuerySchema,
+  transferCareTeamRequestSchema,
+} from '@clinmesh/contracts/care-team'
+import {
   createStaffAccountRequestSchema,
   staffActivationCompleteInputSchema,
 } from '@clinmesh/contracts/staff-accounts'
@@ -27,7 +31,11 @@ import {
   requestIdempotencyKey,
 } from '../../../http/http-helpers.ts'
 import { requiresPractitionerRoleHeader } from '../domain/request-practitioner-role.ts'
-import { IdentityError, type IdentityPort } from '../ports.ts'
+import {
+  IdentityError,
+  type CareTeamServicePort,
+  type IdentityPort,
+} from '../ports.ts'
 
 function staffAccountValidationErrorResponse(context: Context, error: z.ZodError) {
   for (const issue of error.issues) {
@@ -169,8 +177,11 @@ function identityErrorResponse(context: Context, error: unknown) {
   throw error
 }
 
-export function createIdentityRouter(deps: { readonly identity: IdentityPort }): Hono {
-  const { identity } = deps
+export function createIdentityRouter(deps: {
+  readonly identity: IdentityPort
+  readonly careTeam?: CareTeamServicePort
+}): Hono {
+  const { identity, careTeam } = deps
   const router = new Hono()
 
   router.post('/api/auth/sign-up/email', context => context.json(apiErrorBody(
@@ -329,6 +340,44 @@ export function createIdentityRouter(deps: { readonly identity: IdentityPort }):
       if (error instanceof z.ZodError) {
         return staffAccountValidationErrorResponse(context, error)
       }
+      return identityErrorResponse(context, error)
+    }
+  })
+
+  router.get('/api/his/v1/care-team/assignments', async (context) => {
+    try {
+      const actor = await identity.resolveActorContext(context.req.raw.headers, 'care-team.list')
+      if (careTeam === undefined) {
+        return context.json(
+          apiErrorBody(context, 'CARE_TEAM_UNAVAILABLE', '照护团队服务当前不可用'),
+          503,
+        )
+      }
+      const searchParams = Object.fromEntries(new URL(context.req.url).searchParams.entries())
+      const query = listCareTeamAssignmentsQuerySchema.parse(searchParams)
+      return context.json(careTeam.listAssignments(actor, query))
+    } catch (error) {
+      return identityErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/care-team/actions/transfer', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await identity.resolveActorContext(context.req.raw.headers, 'care-team.transfer')
+      if (careTeam === undefined) {
+        return context.json(
+          apiErrorBody(context, 'CARE_TEAM_UNAVAILABLE', '照护团队服务当前不可用'),
+          503,
+        )
+      }
+      const body = transferCareTeamRequestSchema.parse(await context.req.json())
+      return context.json(careTeam.transferOutpatientAttending({
+        actor,
+        idempotencyKey: requestIdempotencyKey(context),
+        transfer: body.input,
+      }))
+    } catch (error) {
       return identityErrorResponse(context, error)
     }
   })

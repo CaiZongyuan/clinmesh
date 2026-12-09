@@ -94,6 +94,7 @@ function hasNonIschemicFfr(report: InpatientAngiographyReport | undefined): bool
 
 export function InpatientSurgery({ admission, session, locale, write, active = true, onOpenStage, onOpenUsage, view: providedView }: Props): React.JSX.Element {
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
+  const canWrite = admission.careTeamAccess?.handoffReadonly !== true && admission.careTeamAccess?.canWrite !== false
   const doctor = session.actor.roleCode === 'inpatient-doctor', nurse = session.actor.roleCode === 'ward-nurse', medicalRecords = session.actor.roleCode === 'medical-records'
   const scope = ['inpatient', session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId]
   const surgery = useQuery({ queryKey: [...scope, admission.id, 'surgeries'], enabled: active, queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/surgeries`, inpatientSurgerySchema, signal) })
@@ -143,7 +144,7 @@ export function InpatientSurgery({ admission, session, locale, write, active = t
     requestOwner.current = requestOwnerKey
   }, [requestOwnerKey])
   useLayoutEffect(() => { if (!active) { setRequestOpen(false); setCorrectionOpen(false); setPostopOpen(false) } }, [active])
-  const blocked = write.blocked || admission.status !== 'admitted'
+  const blocked = write.blocked || !canWrite || admission.status !== 'admitted'
   const procedure = catalog.data?.procedures.find(item => item.id === procedureId)
   const availableLocations = catalog.data?.locations ?? []
   const availablePractitioners = catalog.data?.practitioners ?? []
@@ -329,9 +330,9 @@ export function InpatientSurgery({ admission, session, locale, write, active = t
     })}
   </>
   return <section aria-label={t('住院手术', 'Inpatient surgery')} className="flex flex-col gap-4">
-    {doctor ? <div className="flex flex-wrap items-center justify-end gap-2">
+    {doctor && ((selectedPlan && preopActive && active) || canWrite) ? <div className="flex flex-wrap items-center justify-end gap-2">
       {selectedPlan && preopActive && active ? <InpatientSurgeryDetails key={`${requestOwnerKey}:${selectedPlan.id}`} admission={admission} session={session} locale={locale} write={write} plan={selectedPlan} estimate={currentEstimate} selection={selection.data} report={selectedAngiographyReport} onOpenUsage={onOpenUsage} /> : null}
-      <Dialog open={requestOpen} pending={write.mutation.isPending} onOpenChange={setRequestOpen}>
+      {canWrite ? <Dialog open={requestOpen} pending={write.mutation.isPending} onOpenChange={setRequestOpen}>
         <DialogTrigger render={<Button type="button" variant="outline" size="sm" disabled={blocked} />} onClick={event => { requestFocus.current = event.currentTarget }}><PlusIcon aria-hidden="true" data-icon="inline-start" />{t('申请手术', 'Request surgery')}</DialogTrigger>
         <DialogContent className="max-h-[calc(100%-2rem)] sm:max-w-[720px]" showCloseButton={!write.mutation.isPending} finalFocus={requestFocus}>
           <DialogHeader><DialogTitle>{t('申请手术', 'Request surgery')}</DialogTitle><DialogDescription>{t('核对手术类型、拟施术式、计划时间、执行地点、主刀医师及麻醉方式', 'Confirm surgery type, procedure, time, location, surgeon and anesthesia')}</DialogDescription></DialogHeader>
@@ -392,7 +393,7 @@ export function InpatientSurgery({ admission, session, locale, write, active = t
             <OrderComposerFooter hint={catalog.isPending ? t('正在加载手术目录…', 'Loading surgery catalog…') : catalog.isSuccess && availableLocations.length === 0 ? t('当前无可用手术执行地点，暂不可提交手术申请', 'No active surgical location is available') : catalog.isSuccess && availablePractitioners.length === 0 ? t('当前无可选手术医师，暂不可提交手术申请', 'No eligible surgical practitioner is available') : !procedure ? t('还差：选择计划术式', 'Select the planned procedure') : !plannedFor ? t('还差：填写计划手术时间', 'Enter the planned surgery time') : !effectiveLocationId ? t('还差：选择手术执行地点', 'Select the surgical location') : !effectiveSurgeonId ? t('还差：选择主刀医师', 'Select the primary surgeon') : !effectiveAnesthesia ? t('还差：选择拟行麻醉方式', 'Select the anesthesia method') : !reason.trim() ? t('还差：填写手术申请理由', 'Enter the surgery request reason') : t('提交后办理知情同意与术前核对', 'Complete consent and preoperative checks after submission')}>{requestAction}</OrderComposerFooter>
           </form>
         </DialogContent>
-      </Dialog>
+      </Dialog> : null}
     </div> : null}
     {error ? <Alert variant="destructive"><AlertDescription>{t('手术资料读取失败：', 'Surgery records failed to load: ')}{getWorkspaceErrorMessage(error, getWorkspaceMessages(locale))}<Button variant="outline" size="sm" onClick={() => { void surgery.refetch(); void catalog.refetch(); if (doctor) void reservations.refetch() }}>{t('重试手术资料', 'Retry surgery records')}</Button></AlertDescription></Alert> : null}
     {surgery.isPending ? <Skeleton className="h-24 w-full" /> : null}
@@ -476,7 +477,7 @@ export function InpatientSurgery({ admission, session, locale, write, active = t
       <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed px-3 py-5 text-center text-sm text-muted-foreground">
         <p>{t('本次住院暂无手术申请。', 'No surgery requests for this admission.')}</p>
       </div>
-      {doctor ? <InpatientPrimaryAction stage="surgery" priority={-30}>
+      {doctor && canWrite ? <InpatientPrimaryAction stage="surgery" priority={-30}>
         <WorkspaceActionBar
           reason={t('尚无手术计划，可按诊疗需要申请', 'No surgery planned; request as clinically needed')}
           action={<Button type="button" variant="outline" disabled={blocked} onClick={event => { requestFocus.current = event.currentTarget; setRequestOpen(true) }}><PlusIcon aria-hidden="true" data-icon="inline-start" />{t('申请手术', 'Request surgery')}</Button>}
@@ -486,8 +487,8 @@ export function InpatientSurgery({ admission, session, locale, write, active = t
     {selectedCompletedExecution ? (() => {
       const req = surgery.data?.requests.find(item => item.id === selectedCompletedExecution.requestId)
       if (!req) return null
-      const correctionTrigger = <DialogTrigger render={<Button type="button" variant="outline" className="self-start" />}>{t('补登记与更正耗材', 'Add or correct materials')}</DialogTrigger>
-      const postopBanner = doctor && admission.status === 'admitted' && admission.recordStatus !== 'archived' && req.status !== 'standby-pci' ? (
+      const correctionTrigger = canWrite ? <DialogTrigger render={<Button type="button" variant="outline" className="self-start" />}>{t('补登记与更正耗材', 'Add or correct materials')}</DialogTrigger> : null
+      const postopBanner = canWrite && doctor && admission.status === 'admitted' && admission.recordStatus !== 'archived' && req.status !== 'standby-pci' ? (
         <div role="region" aria-label={t('手术完成术后医嘱引导', 'Postoperative order guidance')} className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-info/40 bg-info/5 px-3 py-2.5 text-sm">
           <div className="min-w-0 flex-1">
             <p className="font-medium text-foreground">
@@ -506,7 +507,7 @@ export function InpatientSurgery({ admission, session, locale, write, active = t
       ) : null
       const currentMainId = inStayRecord.data?.snapshot.clinical.mainProcedureExecutionId ?? null
       const alreadyPrimary = currentMainId === selectedCompletedExecution.id
-      const primaryBanner = showPrimaryCta ? (
+      const primaryBanner = canWrite && showPrimaryCta ? (
         <div role="region" aria-label={t('确认在院主操作', 'Confirm in-stay primary procedure')} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3.5 py-2.5 text-sm">
           <div className="flex flex-col gap-0.5">
             <span className="font-medium">
@@ -570,7 +571,7 @@ export function InpatientSurgery({ admission, session, locale, write, active = t
         </DialogContent>
       </Dialog>
       {doctor && showPrimaryDone ? <InpatientDrgReviewPanel key={requestOwnerKey} requestId={selectedCompletedExecution.requestId} admission={admission} session={session} locale={locale} write={write} active={active} compact showPrimaryAction onOpenRecord={target => onOpenStage?.(target)} /> : null}
-      {doctor ? (
+      {doctor && canWrite ? (
         <InpatientPostopComposer
           open={postopOpen && active}
           onOpenChange={setPostopOpen}
@@ -640,6 +641,7 @@ function StandbyPciDecisionCard({ admission, doctor, row, cagExecution, report, 
   blocked: boolean
 }): React.JSX.Element {
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
+  const canWrite = admission.careTeamAccess?.handoffReadonly !== true && admission.careTeamAccess?.canWrite !== false
   const pciProcedures = (catalog?.procedures ?? []).filter(item => pciSelectionProcedureCodes.includes(item.coding.code))
   const [selectedPciId, setSelectedPciId] = useState<string | null>(null)
   const [decisionNote, setDecisionNote] = useState('')
@@ -729,7 +731,7 @@ function StandbyPciDecisionCard({ admission, doctor, row, cagExecution, report, 
           ) : null}
         </>
       )}
-      {doctor ? (
+      {doctor && canWrite ? (
         <>
           <p className="text-xs text-muted-foreground">
             {t('本台已签署造影与 PCI 联合知情同意书并完成术前核对。根据造影结果选择同台直接转行 PCI（免二次手术申请与术前核对），或仅完成造影结束本台手术。', 'Joint consent and preoperative check are complete. Convert directly to same-session PCI without a second request/preop check, or close as angiography-only.')}
@@ -828,6 +830,7 @@ function PciStepOneCard({ admission, plan, selectionData, draft, confirmed, repo
   onConfirmed: (changed: boolean) => void
 }) {
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
+  const canWrite = admission.careTeamAccess?.handoffReadonly !== true && admission.careTeamAccess?.canWrite !== false
   const base = draft?.parameters ?? confirmed
   const [targetSite, setTargetSite] = useState<string | null>(null)
   const [treatmentPlan, setTreatmentPlan] = useState<string | null>(null)
@@ -920,7 +923,7 @@ function PciStepOneCard({ admission, plan, selectionData, draft, confirmed, repo
         <h4 className="text-sm font-semibold">{t('选型参数', 'Selection parameters')}</h4>
         <span className="flex-1" />
         <span className="text-xs text-muted-foreground">{editedAfterReserve ? t('你 · 已修改', 'You · edited') : t('你 · 已确认', 'You · confirmed')}</span>
-        <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs" disabled={blocked} onClick={onEdit}>{t('修改', 'Edit')}</Button>
+        {canWrite ? <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs" disabled={blocked} onClick={onEdit}>{t('修改', 'Edit')}</Button> : null}
       </div>
       <p className="pl-7 text-xs text-muted-foreground">{summaryText}</p>
     </section>
@@ -976,9 +979,9 @@ function PciStepOneCard({ admission, plan, selectionData, draft, confirmed, repo
     </Table>
     {report && report.status !== 'processing' ? <CoronaryAngiographyDisclosure report={report} locale={locale} summary={t('冠脉造影与生理学依据', 'Coronary angiography & physiology evidence')} /> : null}
     <InpatientClinicalQualityBanner admissionId={admission.id} locale={locale} match={write.mutation.variables?.operation === 'inpatient.pci-selection.confirm' && write.mutation.variables.input.parameters.requestId === plan.id} onSubmitOverride={override => { void saveAndConfirmStepOne(override) }} operation="inpatient.pci-selection.confirm" pending={blocked || !valid || write.mutation.isPending} write={write} />
-    <InpatientPrimaryAction stage="surgery" priority={45} fallback={primaryButton}>
+    {canWrite ? <InpatientPrimaryAction stage="surgery" priority={45} fallback={primaryButton}>
       <WorkspaceActionBar tone={valid ? 'normal' : 'blocked'} summary={effectiveProcedure.coding.display} reason={draft ? t('核对助手预填的病变测量', 'Review assistant-prefilled lesion measurements') : t('填写病变测量', 'Enter lesion measurements')} action={primaryButton} />
-    </InpatientPrimaryAction>
+    </InpatientPrimaryAction> : null}
   </section>
 }
 
@@ -1002,6 +1005,7 @@ function PciStepTwoCard({ admission, plan, estimateQueryKey, selDone, done, sele
   onOpenUsage: ((taskId?: string, taskKind?: 'estimate' | 'followup' | 'explanation' | 'guideline') => void) | undefined
 }) {
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
+  const canWrite = admission.careTeamAccess?.handoffReadonly !== true && admission.careTeamAccess?.canWrite !== false
   const client = useQueryClient(), mounted = useRef(true)
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const estimateList = useQuery({ queryKey: estimateQueryKey, enabled: false, retry: false,
@@ -1045,7 +1049,7 @@ function PciStepTwoCard({ admission, plan, estimateQueryKey, selDone, done, sele
         <h4 className="text-sm font-semibold">{t('手术耗材', 'Surgical materials')}</h4>
         <span className="flex-1" />
         <span className="text-xs text-muted-foreground">{t('你 · 已确认', 'You · confirmed')}</span>
-        <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs" disabled={blocked} onClick={onEdit}>{t('修改', 'Edit')}</Button>
+        {canWrite ? <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs" disabled={blocked} onClick={onEdit}>{t('修改', 'Edit')}</Button> : null}
       </div>
       <p className="pl-7 text-xs text-muted-foreground">{summaryText}</p>
     </section>
@@ -1157,7 +1161,7 @@ function PciStepTwoCard({ admission, plan, estimateQueryKey, selDone, done, sele
         <span className="inline-grid size-5 place-items-center rounded-full border border-info text-[11px] font-semibold text-info">2</span>
         <h4 className="text-sm font-semibold">{t('手术耗材', 'Surgical materials')}</h4>
       </div>
-      {loading && estimate ? <Button type="button" variant="outline" size="sm" className="h-6 px-2 text-xs" disabled={blocked} onClick={() => write.mutation.mutate({ operation: 'inpatient.material-estimate.cancel', input: { admissionId: admission.id, requestId: plan.id, expectedRequestVersion: estimate.requestVersion, expectedVersion: estimate.version, expectedBasisFingerprint: estimate.basisFingerprint } })}>{t('取消本次预计', 'Cancel estimate')}</Button> : null}
+      {canWrite && loading && estimate ? <Button type="button" variant="outline" size="sm" className="h-6 px-2 text-xs" disabled={blocked} onClick={() => write.mutation.mutate({ operation: 'inpatient.material-estimate.cancel', input: { admissionId: admission.id, requestId: plan.id, expectedRequestVersion: estimate.requestVersion, expectedVersion: estimate.version, expectedBasisFingerprint: estimate.basisFingerprint } })}>{t('取消本次预计', 'Cancel estimate')}</Button> : null}
     </div>
     {estimateList.isError || estimateList.failureCount > 0 ? <Alert variant="destructive"><AlertDescription>
       {t('完整清单读取失败，已保留最近保存的选择。', 'The full list could not be read. The latest saved selection is retained.')}
@@ -1220,7 +1224,7 @@ function PciStepTwoCard({ admission, plan, estimateQueryKey, selDone, done, sele
         <TableCell className="text-right tabular-nums">{formatFen(totalMaterialFen, locale)}</TableCell>
       </TableRow></TableFooter> : null}
     </Table>
-    <div className="grid gap-3 md:grid-cols-2">
+    {canWrite ? <div className="grid gap-3 md:grid-cols-2">
       {candidates.some(c => c.item !== null && !currentItems.some(i => i.materialId === c.materialId)) ? <Field>
         <FieldLabel htmlFor={`step2-add-${plan.id}`}>{t('+ 添加候选耗材', '+ Add candidate material')}</FieldLabel>
         <WorkspaceSelect id={`step2-add-${plan.id}`} value={null}
@@ -1231,20 +1235,21 @@ function PciStepTwoCard({ admission, plan, estimateQueryKey, selDone, done, sele
         <FieldLabel htmlFor={`step2-note-${plan.id}`}>{t('耗材清单说明', 'Material list note')}</FieldLabel>
         <Input id={`step2-note-${plan.id}`} maxLength={2000} value={currentNote} onChange={event => setNote(event.currentTarget.value)} />
       </Field>
-    </div>
-    <InpatientPrimaryAction stage="surgery" priority={45} fallback={confirmBtn}>
+    </div> : null}
+    {canWrite ? <InpatientPrimaryAction stage="surgery" priority={45} fallback={confirmBtn}>
       <WorkspaceActionBar
         tone={nonZeroItems.length === 0 ? 'blocked' : 'normal'}
         summary={plan.status === 'standby-pci' && plan.adHocPci?.status === 'converted' ? plan.adHocPci.procedure.coding.display : plan.plannedProcedure.coding.display}
         reason={nonZeroItems.length === 0 ? t('还差：耗材数量', 'Enter material quantities') : confirmLabel}
         action={confirmBtn}
       />
-    </InpatientPrimaryAction>
+    </InpatientPrimaryAction> : null}
   </section>
 }
 
 function SurgeryRequest({ row, catalog, reservations, planBasis, primaryLinkedNursingServiceId, virtualTime, dataReady, onRetry, admission, session, locale, write, focused, preparation, preparationSlot }: Props & { preparationSlot?: HTMLDivElement | null; preparation?: ReturnType<typeof surgeryPreparation> | undefined; row: Request; catalog: Catalog | undefined; reservations: InpatientMaterialReservation[]; planBasis?: z.infer<typeof inpatientMaterialEstimatesSchema>['estimates'][number]['planBasis'] | undefined; primaryLinkedNursingServiceId?: string | undefined; virtualTime: string; focused: boolean; dataReady: boolean; onRetry: () => void }): React.JSX.Element {
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
+  const canWrite = admission.careTeamAccess?.handoffReadonly !== true && admission.careTeamAccess?.canWrite !== false
   const doctor = session.actor.roleCode === 'inpatient-doctor', nurse = session.actor.roleCode === 'ward-nurse'
   const [panel, setPanel] = useState<'consent' | 'cancel' | 'start' | 'batch' | null>(null)
   const [preopNote, setPreopNote] = useState(''), [cancelNote, setCancelNote] = useState('')
@@ -1285,7 +1290,7 @@ function SurgeryRequest({ row, catalog, reservations, planBasis, primaryLinkedNu
     && write.mutation.variables?.operation === 'inpatient.surgery.start' && write.mutation.variables.input.requestId === row.id
   const startDeviated = Boolean(actual && !isSamePlannedProcedure(actual, effectiveProcedure)) || startServerNoteRequired
   const showStartNote = startDeviated || startNoteOpen || startNote.trim().length > 0
-  const active = ['requested', 'ready'].includes(row.status) || adHocConverted, ready = row.status === 'ready' || adHocConverted, blocked = write.blocked || admission.status !== 'admitted'
+  const active = ['requested', 'ready'].includes(row.status) || adHocConverted, ready = row.status === 'ready' || adHocConverted, blocked = write.blocked || !canWrite || admission.status !== 'admitted'
   const common = { admissionId: admission.id, requestId: row.id, expectedRequestVersion: row.version }
   const close = { onSuccess: () => setPanel(null) }
   const pending = (operation: string) => write.mutation.isPending && write.mutation.variables?.operation === operation
@@ -1362,15 +1367,15 @@ function SurgeryRequest({ row, catalog, reservations, planBasis, primaryLinkedNu
         <div><strong>{item.title}</strong><span className="text-xs text-muted-foreground">{item.record ? t('已完成', 'Completed') : t('待完成', 'Pending')}</span></div>
         <div className="clinmesh-inpatient-preparation-owner"><span>{item.owner}</span>{item.record ? <time dateTime={item.record.recordedAt}>{formatShanghaiMinute(item.record.recordedAt).slice(5)}</time> : null}
           {item.key === 'consent' && item.record ? <SurgicalConsentPreviewButton admission={admission} request={row} locale={locale} /> : null}
-          {item.key === 'consent' && doctor && active && focused && !item.record ? <Button variant="outline" size="sm" disabled={blocked} onClick={event => { consentTrigger.current = event.currentTarget; setPanel('consent') }}>{t('确认已签', 'Confirm signed')}</Button> : null}</div>
+          {item.key === 'consent' && doctor && canWrite && active && focused && !item.record ? <Button variant="outline" size="sm" disabled={blocked} onClick={event => { consentTrigger.current = event.currentTarget; setPanel('consent') }}>{t('确认已签', 'Confirm signed')}</Button> : null}</div>
         {item.record ? <p className="col-span-2 col-start-2 text-xs text-muted-foreground">{t('说明：', 'Note: ')}{item.record.note}</p> : null}
-        {item.key === 'preop' && nurse && active && !item.record ? <Field className="col-span-2 col-start-2"><FieldLabel htmlFor={`surgery-preop-${row.id}`}>{t('术前核对说明', 'Preoperative check note')}</FieldLabel><Input id={`surgery-preop-${row.id}`} maxLength={2000} disabled={blocked} value={preopNote} onChange={event => setPreopNote(event.currentTarget.value)} /></Field> : null}
+        {item.key === 'preop' && nurse && canWrite && active && !item.record ? <Field className="col-span-2 col-start-2"><FieldLabel htmlFor={`surgery-preop-${row.id}`}>{t('术前核对说明', 'Preoperative check note')}</FieldLabel><Input id={`surgery-preop-${row.id}`} maxLength={2000} disabled={blocked} value={preopNote} onChange={event => setPreopNote(event.currentTarget.value)} /></Field> : null}
       </li>)}</ul>
     </section>}
-    {nurse && active && focused && !row.preopCheck ? <InpatientPrimaryAction stage="surgery" priority={1} fallback={preopBtn('self-start')}><WorkspaceActionBar summary={row.plannedProcedure.coding.display} tone={blocked || !preopNote.trim() ? 'blocked' : 'normal'} reason={preopNote.trim() ? t('已填写术前核对说明，可提交术前核对', 'Ready to record preoperative checks') : t('还差：术前核对说明', 'Complete: Preoperative check note')} busy={preopBusy ? t('正在术前核对', 'Recording preoperative checks') : undefined} action={preopBtn()} /></InpatientPrimaryAction> : null}
-    {doctor && (preparationReady || panel === 'cancel') && active && focused && panel !== 'consent' && panel !== 'start' && panel !== 'batch' ? <InpatientPrimaryAction stage="surgery" priority={bar.priority} fallback={bar.action}><WorkspaceActionBar summary={effectiveProcedure.coding.display} tone={bar.tone} reason={bar.reason} busy={bar.busy} action={bar.action} /></InpatientPrimaryAction> : null}
-    {doctor && active && !row.consentConfirmation ? <SurgicalConsentSignDialog admission={admission} session={session} request={row} catalog={catalog} virtualTime={virtualTime} locale={locale} write={write} blocked={blocked} open={panel === 'consent' && focused} onOpenChange={open => setPanel(open ? 'consent' : null)} onRetry={onRetry} returnFocus={consentTrigger} /> : null}
-    {doctor && active ? <Dialog open={panel === 'start' && focused} pending={write.mutation.isPending} onOpenChange={open => { if (!open) setPanel(null) }}>
+    {nurse && canWrite && active && focused && !row.preopCheck ? <InpatientPrimaryAction stage="surgery" priority={1} fallback={preopBtn('self-start')}><WorkspaceActionBar summary={row.plannedProcedure.coding.display} tone={blocked || !preopNote.trim() ? 'blocked' : 'normal'} reason={preopNote.trim() ? t('已填写术前核对说明，可提交术前核对', 'Ready to record preoperative checks') : t('还差：术前核对说明', 'Complete: Preoperative check note')} busy={preopBusy ? t('正在术前核对', 'Recording preoperative checks') : undefined} action={preopBtn()} /></InpatientPrimaryAction> : null}
+    {doctor && canWrite && (preparationReady || panel === 'cancel') && active && focused && panel !== 'consent' && panel !== 'start' && panel !== 'batch' ? <InpatientPrimaryAction stage="surgery" priority={bar.priority} fallback={bar.action}><WorkspaceActionBar summary={effectiveProcedure.coding.display} tone={bar.tone} reason={bar.reason} busy={bar.busy} action={bar.action} /></InpatientPrimaryAction> : null}
+    {doctor && canWrite && active && !row.consentConfirmation ? <SurgicalConsentSignDialog admission={admission} session={session} request={row} catalog={catalog} virtualTime={virtualTime} locale={locale} write={write} blocked={blocked} open={panel === 'consent' && focused} onOpenChange={open => setPanel(open ? 'consent' : null)} onRetry={onRetry} returnFocus={consentTrigger} /> : null}
+    {doctor && canWrite && active ? <Dialog open={panel === 'start' && focused} pending={write.mutation.isPending} onOpenChange={open => { if (!open) setPanel(null) }}>
       <DialogContent className="max-h-[calc(100%-2rem)] sm:max-w-[640px]" showCloseButton={!write.mutation.isPending} finalFocus={() => startTrigger.current}>
       <DialogHeader>
         <DialogTitle>{t('开始手术', 'Start surgery')}</DialogTitle>
@@ -1390,12 +1395,12 @@ function SurgeryRequest({ row, catalog, reservations, planBasis, primaryLinkedNu
         </OrderComposerFooter>
       </form>
     </DialogContent></Dialog> : null}
-    {doctor && active ? <SurgeryExecuteComposer admission={admission} session={session} request={row} catalog={catalog} reservations={reservations} planBasis={planBasis} primaryLinkedNursingServiceId={primaryLinkedNursingServiceId} locale={locale} write={write}
+    {doctor && canWrite && active ? <SurgeryExecuteComposer admission={admission} session={session} request={row} catalog={catalog} reservations={reservations} planBasis={planBasis} primaryLinkedNursingServiceId={primaryLinkedNursingServiceId} locale={locale} write={write}
       dataReady={dataReady} onRetry={onRetry} open={panel === 'batch'} focused={focused} onOpenChange={open => setPanel(open ? 'batch' : null)} returnFocus={batchTrigger} /> : null}</div>
   return <article role="region" aria-label={focused ? t('当前手术计划', 'Current surgery plan') : t('手术计划记录', 'Surgery plan record')} className="flex min-w-0 flex-col gap-4">
     <div className="clinmesh-inpatient-summary flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2"><h4 className="font-semibold">{effectiveProcedure.coding.display}</h4><span className="font-mono text-xs text-muted-foreground">{effectiveProcedure.coding.code}</span>{adHocConverted ? <Badge variant="secondary">{t('同台转 PCI · 已免二次核对与知情同意', 'Ad-hoc PCI · consent & preop waived')}</Badge> : null}<span className="flex-1" /><Badge variant="outline">{status}</Badge>
-        {doctor && active && focused ? <Button variant="ghost" size="sm" aria-expanded={panel === 'cancel'} disabled={blocked} onClick={() => setPanel(panel === 'cancel' ? null : 'cancel')}>{adHocConverted ? t('放弃同台 PCI', 'Abandon Ad-hoc PCI') : t('取消申请', 'Cancel request')}</Button> : null}</div>
+        {doctor && canWrite && active && focused ? <Button variant="ghost" size="sm" aria-expanded={panel === 'cancel'} disabled={blocked} onClick={() => setPanel(panel === 'cancel' ? null : 'cancel')}>{adHocConverted ? t('放弃同台 PCI', 'Abandon Ad-hoc PCI') : t('取消申请', 'Cancel request')}</Button> : null}</div>
       <SurgeryNoticeSummaryList row={row} locale={locale} includeProcedure={adHocConverted} extraItems={extraNoticeItems} />
       {panel === 'cancel' ? <Field><FieldLabel htmlFor={`surgery-cancel-${row.id}`}>{adHocConverted ? t('放弃同台 PCI 理由', 'Reason for abandoning Ad-hoc PCI') : t('取消理由', 'Cancellation reason')}</FieldLabel><Input id={`surgery-cancel-${row.id}`} autoFocus maxLength={2000} disabled={blocked} value={cancelNote} onChange={event => setCancelNote(event.currentTarget.value)} /></Field> : null}
       {row.cancellation ? <p className="text-sm">{t('取消原因：', 'Cancellation: ')}{row.cancellation.note}</p> : null}

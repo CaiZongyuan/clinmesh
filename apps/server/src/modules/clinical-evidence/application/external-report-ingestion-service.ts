@@ -36,6 +36,7 @@ import {
   type FhirRepository,
   type RepositoryContext,
 } from '../../../kernel/index.ts'
+import type { AccessJudgmentPort } from '../../identity/ports.ts'
 import {
   ExternalReportIdempotencyConflictError,
   ExternalReportIngestionError,
@@ -219,6 +220,7 @@ function fhirCategoryForExternalReport(category: ExternalReportCategory): {
 }
 
 export interface ExternalReportIngestionServiceOptions {
+  readonly accessJudgment?: AccessJudgmentPort | undefined
   readonly commands: CommandExecutor
   readonly database: ClinMeshDatabase
   readonly fhir: FhirRepository
@@ -236,6 +238,7 @@ export interface ExternalReportIngestionServiceOptions {
  * - Routes unlinked reports to the orphan queue strictly for `diagnostic-report-feed`
  */
 export class ExternalReportIngestionService {
+  #accessJudgment: AccessJudgmentPort | undefined
   readonly #commands: CommandExecutor
   readonly #evidence: ClinicalEvidenceRepository
   readonly #fhir: FhirRepository
@@ -243,11 +246,16 @@ export class ExternalReportIngestionService {
   readonly #readPort: LocalSourceIngestionReadPort | undefined
 
   constructor(options: ExternalReportIngestionServiceOptions) {
+    this.#accessJudgment = options.accessJudgment
     this.#commands = options.commands
     this.#evidence = new ClinicalEvidenceRepository(options.database)
     this.#fhir = options.fhir
     this.#outpatient = options.outpatientContext
     this.#readPort = options.readPort
+  }
+
+  attachAccessJudgment(accessJudgment: AccessJudgmentPort | undefined): void {
+    this.#accessJudgment = accessJudgment
   }
 
   ingestExternalReport(input: {
@@ -942,6 +950,12 @@ export class ExternalReportIngestionService {
           '非管理员查询外部报告回执必须指定 patientId',
           403,
         )
+      }
+      if (!isAdministrator && query.patientId !== undefined) {
+        if (this.#accessJudgment === undefined) {
+          throw new ExternalReportIngestionError('ROLE_NOT_ALLOWED', '访问判定服务未就绪，拒绝查询外部报告回执', 403)
+        }
+        this.#accessJudgment.assertPatientRead(context, query.patientId)
       }
       const limit = query.limit ?? DEFAULT_EXTERNAL_REPORT_LIST_LIMIT
       const offset = query.offset ?? 0

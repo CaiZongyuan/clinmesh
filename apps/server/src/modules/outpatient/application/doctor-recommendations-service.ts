@@ -79,7 +79,11 @@ export class DoctorRecommendationsService {
     if (status !== 'active') {
       throw new WorkflowError('ROLE_NOT_ALLOWED', 'The original doctor authorization is no longer active')
     }
-    return this.#consultation.doctorRecommendationCase(context, caseId, inactiveReason)
+    this.#context.assertRole(context, ['outpatient-doctor'])
+    this.#context.assertCasePersonalOwner(context, caseId)
+    const detail = this.#consultation.doctorRecommendationCase(context, caseId, inactiveReason)
+    this.#context.assertCaseResponsibility(context, caseId)
+    return detail
   }
 
   async #resolveInitialOfferings(

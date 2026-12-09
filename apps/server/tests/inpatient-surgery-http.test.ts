@@ -1144,8 +1144,10 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
       surgeonPractitionerId:'practitioner-inpatient-doctor',anesthesiaMethod:'general',preopOrderPolicy:'continue-active',plannedFor:'2026-08-25T01:00:00.000Z',reason:'合成准备审计验证' })
     expect(requested.status).toBe(200)
     const id = (await requested.json()).data.requests[0].id
-    const auditCount = async () => (await (await s.request(s.doctor, '/fhir/R5/AuditEvent?_total=accurate&_count=100')).json()).total
-    const initialCount = await auditCount()
+    const admin = await s.login('admin')
+    const auditCount = async (cookie: string) => (await (await s.request(cookie, '/fhir/R5/AuditEvent?_total=accurate&_count=100')).json()).total
+    const initialCount = await auditCount(admin)
+    const initialDoctorCount = await auditCount(s.doctor)
     const replays: Array<{ cookie:string; action:string; input:Record<string,unknown>; key:string; response:unknown }> = []
     for (const [cookie,action,version] of [[s.nurse,'check-preop',2],[s.doctor,'confirm-consent',3]] as const) {
       const input: Record<string,unknown> = action === 'confirm-consent'
@@ -1168,9 +1170,11 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
     }
     const requestResource = await (await s.request(s.doctor, `/fhir/R5/ServiceRequest/${id}`)).json()
     expect(requestResource.meta.versionId).toBe('1')
-    expect(await auditCount()).toBe(initialCount + 2)
+    expect(await auditCount(admin)).toBe(initialCount + 2)
+    expect(await auditCount(s.doctor)).toBe(initialDoctorCount + 1)
     for (const replay of replays) expect(await (await s.request(replay.cookie, `${s.path}/surgeries/${replay.action}`, replay.input, replay.key)).json()).toEqual(replay.response)
-    expect(await auditCount()).toBe(initialCount + 2)
+    expect(await auditCount(admin)).toBe(initialCount + 2)
+    expect(await auditCount(s.doctor)).toBe(initialDoctorCount + 1)
   })
 
   it('双准备门禁，计划与实际独立，执行和费用原子且原键重放', async () => {
@@ -2163,7 +2167,7 @@ describe('住院手术公共 HTTP 与真实 SQLite', () => {
         VALUES(?,?,'guide-1','adm-1','pci-stent','req-inflight',1,'{}','{}','f2','automatic','succeeded',?)
       `).run(scope.workspaceId, scope.epoch, now)
 
-      expect(applyMigrations(db).applied).toEqual([migrationFile, '0121_surgery-medications-and-nursing.sql', '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql', '0133_agent-grant-purpose.sql', '0134_diagnostic-system-actors.sql', '0135_workspace-world-mode.sql', '0136_drop-legacy-audio-tables.sql', '0137_drop-scenario-epoch-state-definition-fk.sql', '0138_fhir-resource-source-module.sql', '0139_hospital-concept-mapping.sql', '0140_outpatient-intake-and-payment-policies.sql', '0141_inbound-reliability-and-system-background.sql', '0142_external-report-receipt-and-finding-link.sql', '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql'])
+      expect(applyMigrations(db).applied).toEqual([migrationFile, '0121_surgery-medications-and-nursing.sql', '0122_surgery-ad-hoc-pci.sql', '0123_surgery-preop-policy-and-postop-investigations.sql', '0124_agent-artifacts.sql', '0125_clinical-fact-verification.sql', '0126_local-source-ingestion.sql', '0127_disease-pack-runtime.sql', '0128_bedside-questionnaire-answers.sql', '0129_clinical-prompt-cards.sql', '0130_pack-exit-state.sql', '0131_disease-pack-activation.sql', '0132_drop-dsh-agent-dead-tables.sql', '0133_agent-grant-purpose.sql', '0134_diagnostic-system-actors.sql', '0135_workspace-world-mode.sql', '0136_drop-legacy-audio-tables.sql', '0137_drop-scenario-epoch-state-definition-fk.sql', '0138_fhir-resource-source-module.sql', '0139_hospital-concept-mapping.sql', '0140_outpatient-intake-and-payment-policies.sql', '0141_inbound-reliability-and-system-background.sql', '0142_external-report-receipt-and-finding-link.sql', '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql'])
       expect(db.driver.pragma('foreign_key_check')).toEqual([])
       const migratedRows = z.array(z.object({
         request_id: z.string(),
