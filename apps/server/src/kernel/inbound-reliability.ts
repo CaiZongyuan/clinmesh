@@ -2801,77 +2801,132 @@ export class InboundReliabilityService implements InboundReliabilityPort {
     }
 
     // Check active (open/retrying) row first using partial index inbound_dead_letter_active_dedup_idx.
-    const initialActive = readActiveRow()
-    const candidateDeadLetterId = initialActive?.dead_letter_id ?? uuidv7()
-    const initialLockKey = initialActive?.payload_blob_ref ?? buildDeadLetterBlobKey(candidateDeadLetterId, sha256)
+    // 若原活跃死信在等待互斥或 blobStore.head/put 期间被并发解决／丢弃，循环将释放旧锁并分配全新 deadLetterId 与独立 blobKey。
+    let resultRecord: InboundDeadLetterRecord | undefined
+    let deduplicated = false
+    const MAX_CONCURRENT_CLOSE_ATTEMPTS = 4
 
-    const executeUnderLock = async (lockKey: string, allowReacquire: boolean): Promise<{
-      readonly record: InboundDeadLetterRecord
-      readonly deduplicated: boolean
-    }> => this.#withBlobKeyLock(lockKey, async () => {
-      const currentActiveBeforeWrite = readActiveRow()
-      if (
-        allowReacquire
-        && currentActiveBeforeWrite !== undefined
-      ) {
-        const canonicalExistingKey = currentActiveBeforeWrite.payload_blob_ref
-          ?? buildDeadLetterBlobKey(currentActiveBeforeWrite.dead_letter_id, sha256)
-        if (canonicalExistingKey !== lockKey) {
-          return executeUnderLock(canonicalExistingKey, false)
+    for (let attempt = 0; attempt < MAX_CONCURRENT_CLOSE_ATTEMPTS; attempt += 1) {
+      const freshDeadLetterId = uuidv7()
+      const freshBlobKey = buildDeadLetterBlobKey(freshDeadLetterId, sha256)
+      const activeSnapshot = readActiveRow()
+      const lockKey = activeSnapshot === undefined
+        ? freshBlobKey
+        : (activeSnapshot.payload_blob_ref ?? buildDeadLetterBlobKey(activeSnapshot.dead_letter_id, sha256))
+
+      const outcome = await this.#withBlobKeyLock(lockKey, async () => {
+        const currentActiveBeforeWrite = readActiveRow()
+        if (currentActiveBeforeWrite !== undefined) {
+          const canonicalExistingKey = currentActiveBeforeWrite.payload_blob_ref
+            ?? buildDeadLetterBlobKey(currentActiveBeforeWrite.dead_letter_id, sha256)
+          if (canonicalExistingKey !== lockKey) {
+            return { kind: 'retry' as const }
+          }
+        } else if (lockKey !== freshBlobKey) {
+          return { kind: 'retry' as const }
         }
-      }
 
-      const effectiveDeadLetterId = currentActiveBeforeWrite?.dead_letter_id ?? candidateDeadLetterId
-      const desiredBlobKey = currentActiveBeforeWrite?.payload_blob_ref
-        ?? buildDeadLetterBlobKey(effectiveDeadLetterId, sha256)
+        const desiredBlobKey = currentActiveBeforeWrite === undefined
+          ? freshBlobKey
+          : (currentActiveBeforeWrite.payload_blob_ref ?? buildDeadLetterBlobKey(currentActiveBeforeWrite.dead_letter_id, sha256))
 
-      // Ensure raw payload bytes physically exist in BlobStorePort (NEVER SQLite),
-      // even if a prior sweep or crash removed the file before this renewal acquired the lock.
-      let newlyWrittenBlobKey: string | undefined
-      const needsPut = currentActiveBeforeWrite?.payload_blob_ref === null
-        || currentActiveBeforeWrite === undefined
-        || (await this.#blobStore.head(desiredBlobKey)) === undefined
+        // Ensure raw payload bytes physically exist in BlobStorePort (NEVER SQLite),
+        // even if a prior sweep or crash removed the file before this renewal acquired the lock.
+        let newlyWrittenBlobKey: string | undefined
+        const needsPut = currentActiveBeforeWrite === undefined
+          || currentActiveBeforeWrite.payload_blob_ref === null
+          || (await this.#blobStore.head(desiredBlobKey)) === undefined
 
-      if (needsPut) {
-        await this.#blobStore.put(desiredBlobKey, bytes, {
-          contentType: 'application/octet-stream',
-          expectedSha256: sha256,
-        })
-        if (currentActiveBeforeWrite?.payload_blob_ref === null || currentActiveBeforeWrite === undefined) {
-          newlyWrittenBlobKey = desiredBlobKey
+        if (needsPut) {
+          await this.#blobStore.put(desiredBlobKey, bytes, {
+            contentType: 'application/octet-stream',
+            expectedSha256: sha256,
+          })
+          if (currentActiveBeforeWrite === undefined || currentActiveBeforeWrite.payload_blob_ref === null) {
+            newlyWrittenBlobKey = desiredBlobKey
+          }
         }
-      }
 
-      try {
-        const txResult = this.#database.driver.transaction(() => {
-          const current = readActiveRow()
-          if (current !== undefined) {
-            const effectiveBlobRef = current.payload_blob_ref ?? desiredBlobKey
+        try {
+          const txResult = this.#database.driver.transaction(() => {
+            const current = readActiveRow()
+            if (current !== undefined) {
+              const effectiveBlobRef = current.payload_blob_ref ?? desiredBlobKey
+              this.#database.driver.prepare(`
+                UPDATE inbound_dead_letter
+                SET attempt_count = attempt_count + 1,
+                    failure_kind = ?,
+                    failure_summary = ?,
+                    payload_blob_ref = ?,
+                    retain_until = ?,
+                    last_failed_at = ?,
+                    source_message_id = COALESCE(source_message_id, ?),
+                    source_sequence = COALESCE(source_sequence, ?)
+                WHERE workspace_id = ? AND epoch = ? AND dead_letter_id = ?
+                  AND status IN ('open', 'retrying')
+              `).run(
+                input.failureKind,
+                safeSummary,
+                effectiveBlobRef,
+                retainUntil,
+                nowIso,
+                input.sourceMessageId ?? null,
+                input.sourceSequence ?? null,
+                current.workspace_id,
+                current.epoch,
+                current.dead_letter_id,
+              )
+              const updated = deadLetterRowSchema.parse(
+                this.#database.driver.prepare(`
+                  SELECT workspace_id, epoch, dead_letter_id, port_key, source_system,
+                         source_message_id, source_sequence, failure_kind, failure_summary,
+                         payload_sha256, payload_blob_ref, retain_until, status, attempt_count,
+                         first_failed_at, last_failed_at, resolved_at, resolved_by_actor_id, resolution_note
+                  FROM inbound_dead_letter
+                  WHERE workspace_id = ? AND epoch = ? AND dead_letter_id = ?
+                `).get(current.workspace_id, current.epoch, current.dead_letter_id),
+              )
+              return {
+                kind: 'done' as const,
+                record: mapDeadLetterRowToRecord(updated),
+                deduplicated: true,
+                usedNewBlob: current.payload_blob_ref === null && effectiveBlobRef === newlyWrittenBlobKey,
+              }
+            }
+
+            if (currentActiveBeforeWrite !== undefined) {
+              // 原活跃死信在等待 blobStore.head/put 期间已被并发关闭：不可复用其已占用的终态主键或原文引用。
+              return {
+                kind: 'retry' as const,
+                usedNewBlob: false,
+              }
+            }
+
             this.#database.driver.prepare(`
-              UPDATE inbound_dead_letter
-              SET attempt_count = attempt_count + 1,
-                  failure_kind = ?,
-                  failure_summary = ?,
-                  payload_blob_ref = ?,
-                  retain_until = ?,
-                  last_failed_at = ?,
-                  source_message_id = COALESCE(source_message_id, ?),
-                  source_sequence = COALESCE(source_sequence, ?)
-              WHERE workspace_id = ? AND epoch = ? AND dead_letter_id = ?
-                AND status IN ('open', 'retrying')
+              INSERT INTO inbound_dead_letter (
+                workspace_id, epoch, dead_letter_id, port_key, source_system,
+                source_message_id, source_sequence, failure_kind, failure_summary,
+                payload_sha256, payload_blob_ref, retain_until, status, attempt_count,
+                first_failed_at, last_failed_at, resolved_at, resolved_by_actor_id, resolution_note
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 1, ?, ?, NULL, NULL, NULL)
             `).run(
-              input.failureKind,
-              safeSummary,
-              effectiveBlobRef,
-              retainUntil,
-              nowIso,
+              input.workspaceId,
+              input.epoch,
+              freshDeadLetterId,
+              portKey,
+              input.sourceSystem,
               input.sourceMessageId ?? null,
               input.sourceSequence ?? null,
-              current.workspace_id,
-              current.epoch,
-              current.dead_letter_id,
+              input.failureKind,
+              safeSummary,
+              sha256,
+              freshBlobKey,
+              retainUntil,
+              nowIso,
+              nowIso,
             )
-            const updated = deadLetterRowSchema.parse(
+
+            const inserted = deadLetterRowSchema.parse(
               this.#database.driver.prepare(`
                 SELECT workspace_id, epoch, dead_letter_id, port_key, source_system,
                        source_message_id, source_sequence, failure_kind, failure_summary,
@@ -2879,72 +2934,49 @@ export class InboundReliabilityService implements InboundReliabilityPort {
                        first_failed_at, last_failed_at, resolved_at, resolved_by_actor_id, resolution_note
                 FROM inbound_dead_letter
                 WHERE workspace_id = ? AND epoch = ? AND dead_letter_id = ?
-              `).get(current.workspace_id, current.epoch, current.dead_letter_id),
+              `).get(input.workspaceId, input.epoch, freshDeadLetterId),
             )
             return {
-              record: mapDeadLetterRowToRecord(updated),
-              deduplicated: true,
-              usedNewBlob: current.payload_blob_ref === null && effectiveBlobRef === newlyWrittenBlobKey,
+              kind: 'done' as const,
+              record: mapDeadLetterRowToRecord(inserted),
+              deduplicated: false,
+              usedNewBlob: true,
             }
+          }).immediate()
+
+          if (newlyWrittenBlobKey !== undefined && !txResult.usedNewBlob) {
+            await this.#blobStore.delete(newlyWrittenBlobKey).catch(() => undefined)
           }
-
-          this.#database.driver.prepare(`
-            INSERT INTO inbound_dead_letter (
-              workspace_id, epoch, dead_letter_id, port_key, source_system,
-              source_message_id, source_sequence, failure_kind, failure_summary,
-              payload_sha256, payload_blob_ref, retain_until, status, attempt_count,
-              first_failed_at, last_failed_at, resolved_at, resolved_by_actor_id, resolution_note
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 1, ?, ?, NULL, NULL, NULL)
-          `).run(
-            input.workspaceId,
-            input.epoch,
-            effectiveDeadLetterId,
-            portKey,
-            input.sourceSystem,
-            input.sourceMessageId ?? null,
-            input.sourceSequence ?? null,
-            input.failureKind,
-            safeSummary,
-            sha256,
-            desiredBlobKey,
-            retainUntil,
-            nowIso,
-            nowIso,
-          )
-
-          const inserted = deadLetterRowSchema.parse(
-            this.#database.driver.prepare(`
-              SELECT workspace_id, epoch, dead_letter_id, port_key, source_system,
-                     source_message_id, source_sequence, failure_kind, failure_summary,
-                     payload_sha256, payload_blob_ref, retain_until, status, attempt_count,
-                     first_failed_at, last_failed_at, resolved_at, resolved_by_actor_id, resolution_note
-              FROM inbound_dead_letter
-              WHERE workspace_id = ? AND epoch = ? AND dead_letter_id = ?
-            `).get(input.workspaceId, input.epoch, effectiveDeadLetterId),
-          )
+          if (txResult.kind === 'retry') {
+            return { kind: 'retry' as const }
+          }
           return {
-            record: mapDeadLetterRowToRecord(inserted),
-            deduplicated: false,
-            usedNewBlob: true,
+            kind: 'done' as const,
+            record: txResult.record,
+            deduplicated: txResult.deduplicated,
           }
-        }).immediate()
+        } catch (error) {
+          if (newlyWrittenBlobKey !== undefined) {
+            await this.#blobStore.delete(newlyWrittenBlobKey).catch(() => undefined)
+          }
+          throw error
+        }
+      })
 
-        if (newlyWrittenBlobKey !== undefined && !txResult.usedNewBlob) {
-          await this.#blobStore.delete(newlyWrittenBlobKey).catch(() => undefined)
-        }
-        return {
-          record: txResult.record,
-          deduplicated: txResult.deduplicated,
-        }
-      } catch (error) {
-        if (newlyWrittenBlobKey !== undefined) {
-          await this.#blobStore.delete(newlyWrittenBlobKey).catch(() => undefined)
-        }
-        throw error
+      if (outcome.kind === 'done') {
+        resultRecord = outcome.record
+        deduplicated = outcome.deduplicated
+        break
       }
-    })
+    }
 
-    const { record: resultRecord, deduplicated } = await executeUnderLock(initialLockKey, true)
+    if (resultRecord === undefined) {
+      throw new InboundReliabilityError(
+        'INBOUND_PORT_UNAVAILABLE',
+        '入站死信入队期间活跃记录连续发生并发关闭冲突，请重试',
+        409,
+      )
+    }
 
     this.#emitTelemetry({
       event: 'inbound.dead-letter.enqueued',

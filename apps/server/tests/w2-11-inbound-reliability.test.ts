@@ -2708,6 +2708,15 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
     const deleteGate = new Promise<void>((resolve) => {
       releaseDelete = resolve
     })
+    let holdHeadForKey: string | undefined
+    let headEnteredResolve!: () => void
+    const headEntered = new Promise<void>((resolve) => {
+      headEnteredResolve = resolve
+    })
+    let releaseHead!: () => void
+    const headGate = new Promise<void>((resolve) => {
+      releaseHead = resolve
+    })
     const interceptingBlobStore: typeof rawBlobStore = Object.assign(
       Object.create(Object.getPrototypeOf(rawBlobStore) as object),
       rawBlobStore,
@@ -2717,7 +2726,13 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
         get: rawBlobStore.get.bind(rawBlobStore),
         getStream: rawBlobStore.getStream.bind(rawBlobStore),
         getRange: rawBlobStore.getRange.bind(rawBlobStore),
-        head: rawBlobStore.head.bind(rawBlobStore),
+        head: async (key: string) => {
+          if (holdHeadForKey === key) {
+            headEnteredResolve()
+            await headGate
+          }
+          return rawBlobStore.head(key)
+        },
         list: rawBlobStore.list.bind(rawBlobStore),
         verifySha256: rawBlobStore.verifySha256.bind(rawBlobStore),
         delete: async (key: string) => {
@@ -2901,5 +2916,78 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
     expect(reclaimedRetry.data.outcome).toBe('resolved')
     expect(reclaimedRetry.data.recoverySource).toBe('blob')
     expect(handledOnRecovery).toBe(1)
+
+    // 3. Concurrent discard while same payload's enqueueDeadLetter is awaiting blobStore.head
+    //    MUST allocate a brand-new deadLetterId & blobKey (NEVER fail with PRIMARY KEY UNIQUE constraint)!
+    const racePayload = JSON.stringify({
+      ...suite.patientEncounterFeed.emitEvent({
+        sourceSystem: 'his-close-race-src',
+        sourceId: 'EXT-CLOSE-RACE-1',
+        payload: {
+          sourceSystem: 'his-close-race-src',
+          eventType: 'encounter-admitted',
+          externalEncounterId: 'EXT-CR-E-1',
+          externalPatientId: 'EXT-CR-P-1',
+          patientName: '并发关闭重分配测试',
+          gender: 'female',
+          birthDate: '1991-02-02',
+          departmentCode: 'CARD',
+          departmentName: '心内科',
+          encounterClass: 'outpatient',
+          admittedAt: '2027-01-10T16:00:00.000Z',
+        },
+      }),
+      sequence: 1,
+    })
+    const raceFirst = await runtime2.inboundReliability.enqueueDeadLetter({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: 'his-close-race-src',
+      sourceMessageId: 'EXT-CLOSE-RACE-1',
+      sourceSequence: 1,
+      failureKind: 'handler-error',
+      failureSummary: '初始死信',
+      rawPayload: racePayload,
+    })
+    const raceOldId = raceFirst.record.deadLetterId
+    const raceOldBlobKey = raceFirst.record.payloadBlobRef!
+    holdHeadForKey = raceOldBlobKey
+
+    const raceSecondPromise = runtime2.inboundReliability.enqueueDeadLetter({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'patient-encounter-feed',
+      sourceSystem: 'his-close-race-src',
+      sourceMessageId: 'EXT-CLOSE-RACE-1',
+      sourceSequence: 1,
+      failureKind: 'handler-error',
+      failureSummary: '并发关闭后新失败',
+      rawPayload: racePayload,
+    })
+    await headEntered
+
+    // Discard original dead letter while second enqueue is suspended inside blobStore.head
+    const discardedOld = runtime2.inboundReliability.discardDeadLetter({
+      context: adminSession2.actor,
+      deadLetterId: raceOldId,
+      resolutionNote: '人工丢弃旧死信',
+      idempotencyKey: randomUUID(),
+    })
+    expect(discardedOld.data.deadLetter.status).toBe('discarded')
+
+    holdHeadForKey = undefined
+    releaseHead()
+    const raceSecond = await raceSecondPromise
+    expect(raceSecond.deduplicated).toBe(false)
+    expect(raceSecond.record.deadLetterId).not.toBe(raceOldId)
+    expect(raceSecond.record.payloadBlobRef).toBeTruthy()
+    expect(raceSecond.record.payloadBlobRef).not.toBe(raceOldBlobKey)
+    expect(raceSecond.record.status).toBe('open')
+    expect(raceSecond.record.attemptCount).toBe(1)
+
+    // Both old discarded row and new open row keep their own intact blobs
+    expect(Buffer.from(await rawBlobStore.get(raceOldBlobKey)).toString('utf8')).toBe(racePayload)
+    expect(Buffer.from(await rawBlobStore.get(raceSecond.record.payloadBlobRef!)).toString('utf8')).toBe(racePayload)
   }, 30_000)
 })
