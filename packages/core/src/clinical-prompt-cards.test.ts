@@ -22,7 +22,6 @@ import {
 import { evaluateKnowledgeSnapshotForPatient } from './knowledge-claims.ts'
 import { evaluateTaskReadiness, validateAndParseDiseasePack } from './disease-pack.ts'
 
-const SHA_A = 'a'.repeat(64)
 const SHA_B = 'b'.repeat(64)
 
 function makeFact(overrides: Partial<ClinicalFact> = {}): ClinicalFact {
@@ -214,12 +213,18 @@ function makeEffectivePack(id: string, overrides: Record<string, unknown> = {}):
     ],
     manifest: {
       dependencies: [],
-      fingerprint: SHA_A,
+      formatVersion: 2,
       id,
+      operators: [],
       packType: 'full',
+      platformVersionRange: '>=0.1.0',
+      publisher: 'clinmesh-test',
+      referenceDataDependencies: [],
+      signingKeyId: null,
       specialty: 'synthetic',
       status: 'active',
       supportedTasks: ['pci-preop-guideline-advice'],
+      terminologyDependencies: [],
       titleEn: `Pack ${id}`,
       titleZh: `专病包 ${id}`,
       version: '1.0.0',
@@ -326,6 +331,7 @@ function makeEffectivePack(id: string, overrides: Record<string, unknown> = {}):
     ...overrides,
   })
   return {
+    contentHash: '0'.repeat(64),
     effectiveAllowedTools: [],
     effectiveExamPassThreshold: 0.85,
     effectiveForbiddenActions: [
@@ -338,6 +344,7 @@ function makeEffectivePack(id: string, overrides: Record<string, unknown> = {}):
     effectiveValidityDaysByItemCode: {},
     localizations: {},
     pack,
+    trustLevel: 'builtin',
   }
 }
 
@@ -1310,12 +1317,18 @@ describe('ClinicalPromptCard core engine', () => {
       inapplicablePopulations: [],
       manifest: {
         dependencies: [],
-        fingerprint: SHA_A,
+        formatVersion: 2,
         id: 'synthetic-recognition',
+        operators: [],
         packType: 'recognition',
+        platformVersionRange: '>=0.1.0',
+        publisher: 'clinmesh-test',
+        referenceDataDependencies: [],
+        signingKeyId: null,
         specialty: 'synthetic',
         status: 'active',
         supportedTasks: ['early-triage-recognition'],
+        terminologyDependencies: [],
         titleEn: 'Synthetic Recognition',
         titleZh: '合成识别专病包',
         version: '1.0.0',
@@ -1337,6 +1350,7 @@ describe('ClinicalPromptCard core engine', () => {
       ],
     })
     const recEffective: EffectiveDiseasePack = {
+      contentHash: '1'.repeat(64),
       effectiveAllowedTools: [],
       effectiveExamPassThreshold: 0.8,
       effectiveForbiddenActions: [],
@@ -1344,6 +1358,7 @@ describe('ClinicalPromptCard core engine', () => {
       effectiveValidityDaysByItemCode: {},
       localizations: {},
       pack: recPackRaw,
+      trustLevel: 'builtin',
     }
     const ledger = makeLedger([
       makeFact({
@@ -1783,12 +1798,18 @@ describe('ClinicalPromptCard core engine', () => {
       knowledgeSnapshots: [],
       manifest: {
         dependencies: [],
-        fingerprint: SHA_A,
+        formatVersion: 2,
         id: 'recognition-sample',
+        operators: [],
         packType: 'recognition',
+        platformVersionRange: '>=0.1.0',
+        publisher: 'clinmesh-test',
+        referenceDataDependencies: [],
+        signingKeyId: null,
         specialty: 'cardiology',
         status: 'active',
         supportedTasks: ['early-phenotype-recognition'],
+        terminologyDependencies: [],
         titleEn: 'FH Recognition',
         titleZh: '家族性高胆固醇血症识别',
         version: '1.0.0',
@@ -1809,6 +1830,7 @@ describe('ClinicalPromptCard core engine', () => {
       triggers: [{ condition: { category: 'diagnosis', itemCodes: ['I21.4'], kind: 'fact', presence: 'present', requireEligible: true }, descriptionZh: '触发', id: 'tr-1' }],
     })
     const recEffective: EffectiveDiseasePack = {
+      contentHash: '1'.repeat(64),
       effectiveAllowedTools: [],
       effectiveExamPassThreshold: 0.8,
       effectiveForbiddenActions: [],
@@ -1816,6 +1838,7 @@ describe('ClinicalPromptCard core engine', () => {
       effectiveValidityDaysByItemCode: {},
       localizations: {},
       pack: recPackRaw,
+      trustLevel: 'builtin',
     }
     const recEntry = makeRuntimeEntryForTest(recEffective, {
       activationStatus: 'active',

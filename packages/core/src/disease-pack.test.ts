@@ -3,14 +3,18 @@ import { evaluateClinicalFactLedger } from './clinical-fact-ledger.ts'
 import {
   DiseasePackValidationError,
   PLATFORM_FORMULA_REGISTRY,
+  canonicalizeDiseasePackJson,
   collectDeclaredTaskItemCodes,
+  deriveTriggerRecallAnchors,
   evaluatePackActivation,
   evaluatePackPointScale,
   evaluatePackStages,
   evaluatePackTrigger,
   evaluateTaskReadiness,
+  extractAnchoredCodePrefixesFromPattern,
   filterLedgerForTaskView,
   mergeThreeLayerPack,
+  serializeDiseasePackSigningPayload,
   validateAndParseDiseasePack,
 } from './disease-pack.ts'
 import { describe, expect, it } from 'vitest'
@@ -79,12 +83,18 @@ function sampleFullPack(overrides: Record<string, unknown> = {}) {
     ],
     manifest: {
       dependencies: [],
-      fingerprint: SHA_A,
+      formatVersion: 2,
       id: 'synthetic-test-pack',
+      operators: [],
       packType: 'full',
+      platformVersionRange: '>=0.1.0',
+      publisher: 'clinmesh-test',
+      referenceDataDependencies: [],
+      signingKeyId: null,
       specialty: 'synthetic-medicine',
       status: 'active',
       supportedTasks: ['pci-preop-guideline-advice', 'followup-review'],
+      terminologyDependencies: [],
       titleEn: 'Synthetic Test Disease Pack',
       titleZh: '合成测试专病包',
       version: '1.0.0',
@@ -381,12 +391,19 @@ describe('disease-pack contracts, validator, overlay & runtime evaluators', () =
       formulaRefs: [],
       inapplicablePopulations: [],
       manifest: {
-        fingerprint: SHA_A,
+        dependencies: [],
+        formatVersion: 2,
         id: 'synthetic-recognition-pack',
+        operators: [],
         packType: 'recognition',
+        platformVersionRange: '>=0.1.0',
+        publisher: 'clinmesh-test',
+        referenceDataDependencies: [],
+        signingKeyId: null,
         specialty: 'cardiology',
         status: 'active',
         supportedTasks: ['early-triage-recognition'],
+        terminologyDependencies: [],
         titleEn: 'Synthetic Recognition Pack',
         titleZh: '合成识别专病包',
         version: '1.0.0',
@@ -451,30 +468,113 @@ describe('disease-pack contracts, validator, overlay & runtime evaluators', () =
     }
   })
 
-  it('rejects any executable code pattern or script filename with PACK_CODE_FORBIDDEN', () => {
-    expect(() => validateAndParseDiseasePack(sampleFullPack(), {
-      files: [{ content: '{}', filename: 'hook.ts' }],
-    })).toThrow(DiseasePackValidationError)
+  it('allows normal medical prose containing => or function( while rejecting unknown extra fields and runtime JS functions', () => {
+    const prosePack = validateAndParseDiseasePack(sampleFullPack({
+      manifest: {
+        ...sampleFullPack().manifest,
+        titleEn: 'LDL-C >= 4.9 => suspect FH; assess renal function(eGFR < 30)',
+        titleZh: '低密度脂蛋白升高 => 提示评估肾功能 function(eGFR)',
+      },
+    }))
+    expect(prosePack.manifest.titleEn).toContain('=>')
+    expect(prosePack.manifest.titleEn).toContain('function(')
 
-    const codeSamples = [
-      'function evil() { return 1 }',
-      '() => true',
-      'eval("alert(1)")',
-      'new Function("return 1")',
-      'import("./x.js")',
-      'require("fs")',
-      '<script>alert(1)</script>',
-    ]
-    for (const snippet of codeSamples) {
-      try {
-        validateAndParseDiseasePack(sampleFullPack({
-          manifest: { ...sampleFullPack().manifest, titleEn: snippet },
-        }))
-        expect.unreachable(`Expected PACK_CODE_FORBIDDEN for: ${snippet}`)
-      } catch (err) {
-        expect((err as DiseasePackValidationError).code).toBe('PACK_CODE_FORBIDDEN')
-      }
+    try {
+      validateAndParseDiseasePack(sampleFullPack({
+        manifest: { ...sampleFullPack().manifest, extraUnknownField: 'nope' },
+      }))
+      expect.unreachable('Expected PACK_SCHEMA_INVALID for extra field')
+    } catch (err) {
+      expect((err as DiseasePackValidationError).code).toBe('PACK_SCHEMA_INVALID')
     }
+
+    try {
+      validateAndParseDiseasePack(sampleFullPack({
+        manifest: { ...sampleFullPack().manifest, titleEn: () => 'bad' },
+      }))
+      expect.unreachable('Expected PACK_CODE_FORBIDDEN for runtime JS function value')
+    } catch (err) {
+      expect((err as DiseasePackValidationError).code).toBe('PACK_CODE_FORBIDDEN')
+    }
+  })
+
+  it('deterministically derives trigger recall anchors and rejects unextractable triggers unless anchors are declared explicitly', () => {
+    expect(extractAnchoredCodePrefixesFromPattern('^(?:00\\.66|36\\.0[67]|36\\.1|88\\.5[56])')).toEqual([
+      '00.66',
+      '36.06',
+      '36.07',
+      '36.1',
+      '88.55',
+      '88.56',
+    ])
+    expect(extractAnchoredCodePrefixesFromPattern('.*I20.*')).toBeNull()
+
+    const parsed = validateAndParseDiseasePack(sampleFullPack())
+    expect(parsed.triggers[0]?.anchors).toEqual([
+      { category: 'diagnosis', conceptCodes: ['SYN-DX-01'] },
+    ])
+
+    const unextractable = deriveTriggerRecallAnchors({
+      category: 'diagnosis',
+      itemCodePattern: '.*I20.*',
+      kind: 'fact',
+      presence: 'present',
+      requireEligible: true,
+    })
+    expect(unextractable.unextractableReasons.length).toBeGreaterThan(0)
+
+    try {
+      validateAndParseDiseasePack(sampleFullPack({
+        triggers: [{
+          condition: {
+            category: 'diagnosis',
+            itemCodePattern: '.*I20.*',
+            kind: 'fact',
+            presence: 'present',
+            requireEligible: true,
+          },
+          id: 'unanchored-regex-trigger',
+        }],
+      }))
+      expect.unreachable('Expected PACK_SCHEMA_INVALID for unextractable trigger without explicit anchors')
+    } catch (err) {
+      expect((err as DiseasePackValidationError).code).toBe('PACK_SCHEMA_INVALID')
+      expect((err as Error).message).toContain('anchors')
+    }
+
+    const withExplicitAnchors = validateAndParseDiseasePack(sampleFullPack({
+      triggers: [{
+        anchors: [{ category: 'diagnosis', codePrefixes: ['I20'] }],
+        condition: {
+          category: 'diagnosis',
+          itemCodePattern: '.*I20.*',
+          kind: 'fact',
+          presence: 'present',
+          requireEligible: true,
+        },
+        id: 'explicit-anchor-trigger',
+      }],
+    }))
+    expect(withExplicitAnchors.triggers[0]?.anchors).toEqual([
+      { category: 'diagnosis', codePrefixes: ['I20'] },
+    ])
+
+    const payloadA = serializeDiseasePackSigningPayload({
+      files: [
+        { path: 'data/triggers.json', sha256: SHA_A },
+        { path: 'data/exam-suite.json', sha256: SHA_A },
+      ],
+      manifest: parsed.manifest,
+    })
+    const payloadB = serializeDiseasePackSigningPayload({
+      files: [
+        { path: 'data/exam-suite.json', sha256: SHA_A },
+        { path: 'data/triggers.json', sha256: SHA_A },
+      ],
+      manifest: parsed.manifest,
+    })
+    expect(payloadA).toBe(payloadB)
+    expect(canonicalizeDiseasePackJson({ b: 1, a: 2 })).toBe('{"a":2,"b":1}')
   })
 
   it('merges 3 layers tightening safety rules and rejecting any hospital overlay relaxation', () => {
