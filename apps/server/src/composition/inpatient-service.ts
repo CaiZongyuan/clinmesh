@@ -44,6 +44,7 @@ import {
   InpatientCatalogSearch,
   type ReferenceDataService,
 } from '../modules/hospital-catalog/index.ts'
+import { syntheticAccounts } from '../modules/identity/index.ts'
 import {
   InpatientAdmissionRepository,
   InpatientError,
@@ -96,6 +97,24 @@ import {
 import type { WorkflowService } from './workflow-service.ts'
 
 export { InpatientError }
+
+function buildPreviewFastTrackActor(
+  context: ActorContext,
+  roleCode: 'registrar' | 'ward-nurse',
+): ActorContext {
+  const account = syntheticAccounts.find(item => item.roleCode === roleCode)!
+  return {
+    actorId: account.actorId,
+    epoch: context.epoch,
+    locationId: roleCode === 'ward-nurse' ? 'ward-general' : `location-${roleCode}`,
+    organizationId: roleCode === 'ward-nurse' ? 'organization-inpatient-medicine' : 'organization-clinmesh',
+    practitionerId: account.practitionerId,
+    practitionerRoleId: `practitioner-role-${roleCode}`,
+    roleCode,
+    scenarioRunId: context.scenarioRunId,
+    workspaceId: context.workspaceId,
+  }
+}
 
 /**
  * Legacy compatibility façade composing the decomposed, 100%-acyclic L2 `inpatient`
@@ -155,6 +174,7 @@ export class InpatientService {
     _backgroundContextStatus: (context: ActorContext) => 'active' | 'inactive' | 'superseded' = () => 'inactive',
     estimateContextStatus: (context: ActorContext, operations: readonly string[]) => 'active' | 'inactive' | 'superseded' = () => 'inactive',
     guidelines?: GuidelineCorpus,
+    options?: { readonly previewAutoAdmitReferrals?: boolean },
   ) {
     const billingRepository = new BillingRepository(database)
     const inpatientBillingRepository = new InpatientBillingRepository(database)
@@ -366,6 +386,16 @@ export class InpatientService {
       events: new InpatientEventPublisher(),
       estimateContextStatus,
       catalogSearch: this.catalogSearch,
+      ...(options?.previewAutoAdmitReferrals === true
+        ? {
+            previewAutoAdmitReferrals: {
+              resolveActors: (context: ActorContext) => ({
+                registrar: buildPreviewFastTrackActor(context, 'registrar'),
+                wardNurse: buildPreviewFastTrackActor(context, 'ward-nurse'),
+              }),
+            },
+          }
+        : {}),
     })
 
     this.pciData = this.moduleService.pciData

@@ -163,7 +163,7 @@ export class InpatientAdmissionService {
 
   issueReferral(context: ActorContext, raw: unknown, idempotencyKey: string) {
     const input = inpatientReferralInputSchema.parse(raw)
-    return this.#unit.commands.execute({
+    const result = this.#unit.commands.execute({
       context,
       input,
       idempotencyKey,
@@ -213,6 +213,63 @@ export class InpatientAdmissionService {
         effects: [{ kind: 'created' as const, reference: `ServiceRequest/${id}`, versionId: resource.meta!.versionId! }],
       }
     })
+    return this.#autoAdmitReferralInPreview(context, result)
+  }
+
+  #autoAdmitReferralInPreview<T extends { readonly data: z.infer<typeof inpatientReferralResponseSchema.shape.data> }>(
+    context: ActorContext,
+    result: T,
+  ): T {
+    const resolver = this.#unit.previewAutoAdmitReferrals
+    if (resolver === undefined) return result
+    const { registrar, wardNurse } = resolver.resolveActors(context)
+    const referralId = result.data.referral.id
+    const liveReferral = this.referrals(registrar).items.find(item => item.id === referralId)
+    if (liveReferral === undefined) return result
+    if (liveReferral.status !== 'issued') {
+      return {
+        ...result,
+        data: { referral: liveReferral },
+      }
+    }
+    if (this.#unit.admissionRepo.hasActiveAdmissionForPatient(registrar, liveReferral.patientId)) {
+      return result
+    }
+    const freeBed = this.catalog(wardNurse).beds.find(
+      bed => bed.wardId === liveReferral.wardId && bed.admissionId === undefined,
+    )
+    if (freeBed === undefined) {
+      return result
+    }
+    const registered = this.register(
+      registrar,
+      {
+        admissionRoute: 'outpatient',
+        depositFen: 0,
+        expectedEpoch: registrar.epoch,
+        patientId: liveReferral.patientId,
+        patientVersion: liveReferral.patientVersion,
+        referralId: liveReferral.id,
+        wardId: liveReferral.wardId,
+      },
+      `preview-fast-admit-register:${liveReferral.id}`,
+    )
+    this.assignBed(
+      wardNurse,
+      {
+        admissionId: registered.data.admission.id,
+        bedId: freeBed.id,
+        encounterVersion: registered.data.admission.versionId,
+      },
+      `preview-fast-admit-receive:${liveReferral.id}`,
+      'receive',
+    )
+    const updatedReferral = this.referrals(registrar).items.find(item => item.id === referralId)
+    if (updatedReferral === undefined) return result
+    return {
+      ...result,
+      data: { referral: updatedReferral },
+    }
   }
 
   register(context: ActorContext, raw: unknown, idempotencyKey: string) {

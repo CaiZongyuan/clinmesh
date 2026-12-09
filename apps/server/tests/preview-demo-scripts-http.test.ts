@@ -13,7 +13,7 @@ import {
   prescriptionDraftResponseSchema,
   sessionContextSchema,
 } from '@clinmesh/contracts/his'
-import { inpatientListSchema } from '@clinmesh/contracts/inpatient'
+import { inpatientListSchema, inpatientReferralResponseSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientAngiographyReportsSchema } from '@clinmesh/contracts/inpatient-angiography'
 import { inpatientSurgeryCatalogSchema, inpatientSurgeryResponseSchema, inpatientSurgerySchema } from '@clinmesh/contracts/inpatient-surgery'
 import {
@@ -1052,4 +1052,129 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
     expect(liverRenalReq?.report?.results.find(r => r.code === '1100104A')?.interpretation).toBe('normal')
   }, 60_000)
 
+  it('Preview 模式下门诊开具住院证经绿色通道自动登记入科分床，切至心内一病区立即可见且幂等不重复建院', async () => {
+    const { password, runtime } = await createRuntime(true)
+    const linhaiCookie = await signIn(runtime, previewChiefPhysicianAccount.email, password)
+    await selectRole(runtime, linhaiCookie, 'practitioner-role-preview-cardio-opd')
+
+    const cardioQueue = doctorQueueSchema.parse(
+      await (await runtime.app.request('/api/his/v1/doctor/queue?page=1&pageSize=20&bucket=active', {
+        headers: { cookie: linhaiCookie },
+      })).json(),
+    )
+    const chen = cardioQueue.items.find(item => item.patient.name === '陈志远')!
+    expect(chen).toBeTruthy()
+    const chenDetail = doctorCaseDetailSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/doctor/cases/${chen.caseId}`, {
+        headers: { cookie: linhaiCookie },
+      })).json(),
+    )
+
+    const issueKey = randomUUID()
+    const referralBody = JSON.stringify({
+      input: {
+        encounterId: chenDetail.encounter.id,
+        encounterVersion: chenDetail.encounter.versionId,
+        reason: '急性非ST段抬高型心肌梗死高危胸痛，收入心内一病区监护评估冠脉造影',
+        wardId: 'ward-general',
+      },
+    })
+    const issueRes = await runtime.app.request('/api/his/v1/inpatient/referrals', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: linhaiCookie,
+        'idempotency-key': issueKey,
+        origin: 'http://localhost',
+      },
+      body: referralBody,
+    })
+    expect(issueRes.status).toBe(200)
+    const issued = inpatientReferralResponseSchema.parse(await issueRes.json())
+    expect(issued.data.referral.status).toBe('received')
+    expect(issued.data.referral.wardId).toBe('ward-general')
+
+    // 幂等重试同一 idempotency-key：保持 received 且不重复登记住院
+    const replayRes = await runtime.app.request('/api/his/v1/inpatient/referrals', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: linhaiCookie,
+        'idempotency-key': issueKey,
+        origin: 'http://localhost',
+      },
+      body: referralBody,
+    })
+    expect(replayRes.status).toBe(200)
+    const replayed = inpatientReferralResponseSchema.parse(await replayRes.json())
+    expect(replayed.data.referral.id).toBe(issued.data.referral.id)
+    expect(replayed.data.referral.status).toBe('received')
+
+    // 顶栏选科上下文立即反映心内一病区在院人数升至 2 床（周秀兰 + 陈志远）
+    const sessionCtx = sessionContextSchema.parse(
+      await (await runtime.app.request('/api/auth/context', { headers: { cookie: linhaiCookie } })).json(),
+    )
+    const wardRole = sessionCtx.availableRoles.find(role => role.id === 'practitioner-role-preview-cardio-ward')
+    expect(wardRole?.activeCaseCount).toBe(2)
+
+    // 切至心内一病区立即可见陈志远已分床在院，并自动保留合成病例来源
+    await selectRole(runtime, linhaiCookie, 'practitioner-role-preview-cardio-ward')
+    const admissions = inpatientListSchema.parse(
+      await (await runtime.app.request('/api/his/v1/inpatient/admissions', {
+        headers: { cookie: linhaiCookie },
+      })).json(),
+    )
+    const chenAdmissions = admissions.items.filter(item => item.patientName === '陈志远')
+    expect(chenAdmissions).toHaveLength(1)
+    expect(chenAdmissions[0]).toMatchObject({
+      admissionRoute: 'outpatient',
+      bedId: 'bed-general-2',
+      referralId: issued.data.referral.id,
+      referralReason: '急性非ST段抬高型心肌梗死高危胸痛，收入心内一病区监护评估冠脉造影',
+      status: 'admitted',
+      wardId: 'ward-general',
+    })
+    const sourceCaseId = runtime.inpatient.unit.admissionRepo.findAdmissionSourceCaseId(
+      { workspaceId: sessionCtx.actor.workspaceId, epoch: sessionCtx.actor.epoch },
+      chenAdmissions[0]!.id,
+    )
+    expect(sourceCaseId).toBeTruthy()
+    expect(admissions.items.some(item => item.patientName === '周秀兰' && item.bedId === 'bed-general-1')).toBe(true)
+
+    // 已在院患者再次开具住院证时，不会触发重复入院占床
+    await selectRole(runtime, linhaiCookie, 'practitioner-role-preview-cardio-opd')
+    const chenAfter = doctorCaseDetailSchema.parse(
+      await (await runtime.app.request(`/api/his/v1/doctor/cases/${chen.caseId}`, {
+        headers: { cookie: linhaiCookie },
+      })).json(),
+    )
+    const secondRes = await runtime.app.request('/api/his/v1/inpatient/referrals', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: linhaiCookie,
+        'idempotency-key': randomUUID(),
+        origin: 'http://localhost',
+      },
+      body: JSON.stringify({
+        input: {
+          encounterId: chenAfter.encounter.id,
+          encounterVersion: chenAfter.encounter.versionId,
+          reason: '重复开具校验不产生第二条在院记录',
+          wardId: 'ward-general',
+        },
+      }),
+    })
+    expect(secondRes.status).toBe(200)
+    const secondIssued = inpatientReferralResponseSchema.parse(await secondRes.json())
+    expect(secondIssued.data.referral.status).toBe('issued')
+
+    await selectRole(runtime, linhaiCookie, 'practitioner-role-preview-cardio-ward')
+    const admissionsAfterSecond = inpatientListSchema.parse(
+      await (await runtime.app.request('/api/his/v1/inpatient/admissions', {
+        headers: { cookie: linhaiCookie },
+      })).json(),
+    )
+    expect(admissionsAfterSecond.items.filter(item => item.patientName === '陈志远')).toHaveLength(1)
+  }, 60_000)
 })

@@ -74,6 +74,12 @@ export interface InpatientUnitContextDeps {
   readonly catalogSearch?: {
     search(context: ActorContext, raw: unknown): ReturnType<import('../../hospital-catalog/index.ts').InpatientCatalogSearch['search']>
   } | undefined
+  readonly previewAutoAdmitReferrals?: {
+    readonly resolveActors: (context: ActorContext) => {
+      readonly registrar: ActorContext
+      readonly wardNurse: ActorContext
+    }
+  } | undefined
 }
 
 /**
@@ -98,6 +104,7 @@ export class InpatientUnitContext {
   readonly events: InpatientEventPublisher
   readonly estimateContextStatus: InpatientUnitContextDeps['estimateContextStatus']
   readonly catalogSearch: InpatientUnitContextDeps['catalogSearch']
+  readonly previewAutoAdmitReferrals: InpatientUnitContextDeps['previewAutoAdmitReferrals']
   #drgBridge: InpatientDrgBridgePort | undefined
   #surgeryCatalogCache: {
     key: string
@@ -122,6 +129,7 @@ export class InpatientUnitContext {
     this.events = deps.events
     this.estimateContextStatus = deps.estimateContextStatus
     this.catalogSearch = deps.catalogSearch
+    this.previewAutoAdmitReferrals = deps.previewAutoAdmitReferrals
   }
 
   get drgBridge(): InpatientDrgBridgePort | undefined {

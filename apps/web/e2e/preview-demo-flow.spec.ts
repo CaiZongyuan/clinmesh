@@ -135,6 +135,18 @@ test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助
   await page.getByTestId('assistant-specialty-dock-toggle').click()
   await expect(page.getByTestId('assistant-specialty-facts')).toBeVisible()
 
+  // 4b. 在 Preview 模式下为陈志远开具住院证 -> 绿色通道自动完成入院登记并分配心内一病区床位
+  await page.getByRole('button', { name: '开具住院证' }).click()
+  const referralDialog = page.getByRole('dialog', { name: '开具住院证' })
+  await expect(referralDialog).toContainText('演示绿色通道自动完成入院登记与病区分配')
+  await expect(referralDialog).toContainText('心内一病区')
+  await referralDialog.getByLabel('住院原因').fill('急性非ST段抬高型心肌梗死高危胸痛，收入心内一病区监护评估')
+  await referralDialog.getByRole('button', { name: '确认开具住院证' }).click()
+  await expect(referralDialog.getByRole('status', { name: '住院证交接' })).toContainText('绿色通道已自动完成入院登记并分配病区床位')
+  await expect(referralDialog.getByRole('status', { name: '住院证交接' })).toContainText('心内一病区')
+  await referralDialog.getByRole('button', { name: '取消' }).click()
+  await expect(referralDialog).toBeHidden()
+
   // 选中周明远 -> 自动命中 FH 早筛识别包，右侧助手出现专病徽章与动态快捷协助
   await page.getByRole('button', { name: '选择病例 周明远', exact: true }).click()
   await expect(specialtyDock.locator('[data-testid^="assistant-specialty-pill-"]').first()).toBeVisible()
@@ -177,12 +189,14 @@ test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助
   await page.keyboard.press('Escape')
   await expect(assistantGuideDrawer).toBeHidden()
 
-  // 6. 顶栏换科室 -> 心内一病区 -> 验证周秀兰已在床且住院工作台正常渲染
+  // 6. 顶栏换科室 -> 心内一病区 -> 验证在院人数自动刷新为 2 床，周秀兰与经绿色通道转入的陈志远均已在床
   await deptSwitcher.click()
   await expect(portal).toBeVisible()
+  await expect(portal.locator('[data-department-role-id="practitioner-role-preview-cardio-ward"]')).toContainText('在院 2 床')
   await page.locator('[data-department-role-id="practitioner-role-preview-cardio-ward"]').click()
   await expect(deptSwitcher).toContainText('心内一病区')
   await expect(page.getByRole('button', { name: /周秀兰/ }).first()).toBeVisible()
+  await expect(page.getByRole('button', { name: /陈志远/ }).first()).toBeVisible()
   await page.getByRole('button', { name: /周秀兰/ }).first().click()
   await expect(specialtyDock.locator('[data-testid^="assistant-specialty-pill-"]').first()).toBeVisible()
 
@@ -246,6 +260,7 @@ test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助
 
   await deptSwitcher.click()
   await expect(portal).toBeVisible()
+  await expect(portal.locator('[data-department-role-id="practitioner-role-preview-cardio-ward"]')).toContainText('在院 1 床')
   await page.locator('[data-department-role-id="practitioner-role-preview-cardio-opd"]').click()
   await expect(page.getByRole('button', { name: '选择病例 陈志远', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '选择病例 周明远', exact: true })).toBeVisible()

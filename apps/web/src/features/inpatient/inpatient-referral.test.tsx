@@ -5,6 +5,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { InpatientReferral } from './inpatient-referral.tsx'
+import { sessionQueryKey } from '../../shell/api-client.ts'
 
 const session: SessionContext = {
   actor: { actorId: 'synthetic-doctor', epoch: 'epoch-1', workspaceId: 'workspace-demo', scenarioRunId: 'run-1', roleCode: 'outpatient-doctor', practitionerRoleId: 'role-doctor' },
@@ -114,4 +115,53 @@ it('keeps the dialog open while issuing, then allows leaving an unknown outcome 
   expect(receiptKey).toBeTruthy()
   await user.click(screen.getByRole('button', { name: '取消' }))
   expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('shows the Preview green-channel admission handoff and refreshes session & inpatient queries when previewMode is enabled', async () => {
+  const previewSession: SessionContext = { ...session, previewMode: true }
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    if (path === '/api/auth/context') return Response.json(previewSession)
+    if (path.endsWith('/inpatient/catalog')) {
+      return Response.json({ wards: [{ id: 'ward-general', name: '心内一病区', organizationId: 'organization-inpatient-medicine' }], beds: [] })
+    }
+    return Response.json({
+      auditId: 'synthetic-audit',
+      requestId: 'synthetic-request',
+      effects: [],
+      warnings: [],
+      data: {
+        referral: {
+          id: 'synthetic-referral',
+          patientId: context.patient.id,
+          patientName: context.patient.name,
+          patientVersion: '1',
+          encounterId: 'synthetic-encounter',
+          wardId: 'ward-general',
+          reason: '急性胸痛需收入心内一病区监护',
+          status: 'received',
+          issuedAt: '2026-08-24T09:00:00+08:00',
+        },
+      },
+    })
+  }))
+
+  render(<QueryClientProvider client={queryClient}>
+    <InpatientReferral {...context} encounterId="synthetic-encounter" encounterVersion="3" locale="zh-CN" session={previewSession} />
+  </QueryClientProvider>)
+
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: '开具住院证' }))
+  const dialog = within(screen.getByRole('dialog', { name: '开具住院证' }))
+  expect(dialog.getByText(/演示绿色通道自动完成入院登记与病区分配/)).toBeTruthy()
+  await dialog.findByText('心内一病区')
+  await user.type(dialog.getByLabelText('住院原因'), '急性胸痛需收入心内一病区监护')
+  await user.click(dialog.getByRole('button', { name: '确认开具住院证' }))
+
+  const handoff = await dialog.findByRole('status', { name: '住院证交接' })
+  expect(handoff.textContent).toContain('绿色通道已自动完成入院登记并分配病区床位')
+  expect(handoff.textContent).toContain('心内一病区')
+  expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['inpatient'] })
+  expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: sessionQueryKey })
 })

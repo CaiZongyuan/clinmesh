@@ -582,6 +582,7 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
       context => identity.modelTaskContextStatus(context, ['inpatient.drg.followup.start']),
       (context, operations) => identity.modelTaskContextStatus(context, operations),
       effectiveGuidelineCorpus,
+      { previewAutoAdmitReferrals: previewMode },
     )
     inpatientRef = inpatient
     const billing = inpatient.billingService
