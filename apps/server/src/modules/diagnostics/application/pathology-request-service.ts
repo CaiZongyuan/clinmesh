@@ -49,6 +49,7 @@ import type {
 import {
   DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   type DiagnosticsContextPort,
+  type DiagnosticsLegacyDraftOwnershipGuard,
   type PathologyResult,
 } from '../ports.ts'
 import type { ClinicalRequestKernel } from './clinical-request-kernel.ts'
@@ -119,6 +120,7 @@ export class PathologyRequestService {
   readonly #host: PathologyRequestHost
   readonly #repository: DiagnosticsRepository
   readonly #requests: ClinicalRequestKernel
+  #legacyDraftOwnershipGuard: DiagnosticsLegacyDraftOwnershipGuard | undefined
 
   constructor(input: {
     billing: BillingInvestigationPort
@@ -228,7 +230,42 @@ export class PathologyRequestService {
     return typeof this.#repository.findPathologyDraftState(context, caseId)?.draft_service_id === 'string'
   }
 
+  setLegacyDraftOwnershipGuard(guard: DiagnosticsLegacyDraftOwnershipGuard | undefined): void {
+    this.#legacyDraftOwnershipGuard = guard
+  }
+
+  readUncommittedDraft(
+    context: ActorContext,
+    caseId: string,
+  ): {
+    readonly kind: 'pathology'
+    readonly serviceId: string
+    readonly purpose: string
+    readonly sourceProcedureReference: string
+  } | undefined {
+    const row = this.#repository.findPathologyDraftState(context, caseId)
+    if (
+      row === undefined
+      || row.draft_service_id === null
+      || row.draft_purpose === null
+      || row.draft_source_procedure_json === null
+    ) {
+      return undefined
+    }
+    const sourceProcedure = JSON.parse(row.draft_source_procedure_json) as { reference?: unknown }
+    if (typeof sourceProcedure.reference !== 'string' || sourceProcedure.reference.length === 0) {
+      return undefined
+    }
+    return {
+      kind: 'pathology',
+      serviceId: row.draft_service_id,
+      purpose: row.draft_purpose,
+      sourceProcedureReference: sourceProcedure.reference,
+    }
+  }
+
   saveDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -262,6 +299,7 @@ export class PathologyRequestService {
   }
 
   applySaveDraft(_transaction: CommandTransaction, input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -274,6 +312,15 @@ export class PathologyRequestService {
     sourceProcedures: ReadonlyMap<PathologyExamCode, PathologySourceProcedure[]>
   }) {
     const outpatientCase = this.#caseForAction(input.context, input.encounterId)
+    if (input.bypassChangesetOwnershipGuard !== true) {
+      this.#legacyDraftOwnershipGuard?.assertLegacyDraftWritable({
+        context: input.context,
+        caseId: outpatientCase.case_id,
+        groupKind: 'investigation-batch',
+        investigationKind: 'pathology',
+        operationId: 'encounter.pathology-request.draft.set',
+      })
+    }
     this.#host.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
     const service = this.#activeService(input.context, input.serviceId)
     const sourceProcedure = this.#selectableProcedure(input.sourceProcedures, service, input.sourceProcedureReference)
@@ -302,6 +349,7 @@ export class PathologyRequestService {
   }
 
   deleteDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -324,6 +372,7 @@ export class PathologyRequestService {
   }
 
   applyDeleteDraft(_transaction: CommandTransaction, input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -331,6 +380,15 @@ export class PathologyRequestService {
     idempotencyKey: string
   }) {
     const outpatientCase = this.#caseForAction(input.context, input.encounterId)
+    if (input.bypassChangesetOwnershipGuard !== true) {
+      this.#legacyDraftOwnershipGuard?.assertLegacyDraftWritable({
+        context: input.context,
+        caseId: outpatientCase.case_id,
+        groupKind: 'investigation-batch',
+        investigationKind: 'pathology',
+        operationId: 'encounter.pathology-request.draft.delete',
+      })
+    }
     this.#host.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
     const current = this.#repository.findPathologyDraftState(input.context, outpatientCase.case_id)
     if (current?.version !== input.expectedDraftVersion || current.draft_service_id === null) {

@@ -54,7 +54,10 @@ import {
   ClinicalEvidenceRepository,
   type ExternalReportReceiptDbRow,
 } from '../infra/clinical-evidence-repository.ts'
-import type { DsapOutpatientContext } from '../ports.ts'
+import {
+  CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK,
+  type DsapOutpatientContext,
+} from '../ports.ts'
 import type { LocalSourceIngestionReadPort } from './local-source-ingestion-service.ts'
 
 const fhirPatientContentSchema = z.object({
@@ -272,7 +275,7 @@ export class ExternalReportIngestionService {
       idempotencyKey: input.idempotencyKey,
       input: parsed,
       operation: 'evidence.external-report.ingest',
-    }, () => {
+    }, transaction => {
       const now = this.#outpatient.virtualTime(input.context)
 
       // 1. `cancelled` and `unknown` never post into `external_report_receipt` or FHIR.
@@ -810,9 +813,21 @@ export class ExternalReportIngestionService {
         versionId: String(diagnosticReportVersion),
       })
 
+      const outcome = head === undefined ? 'created' : 'superseded'
+      transaction.publishHook(CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK, {
+        context: input.context,
+        patientId: resolvedPatientId,
+        diagnosticReportId: committedReport.id,
+        diagnosticReportVersion,
+        receiptId,
+        category: parsed.category,
+        outcome,
+        recordedAt: now,
+      })
+
       return {
         data: {
-          outcome: head === undefined ? 'created' : 'superseded',
+          outcome,
           ingested: true,
           acknowledged: true,
           receipt,

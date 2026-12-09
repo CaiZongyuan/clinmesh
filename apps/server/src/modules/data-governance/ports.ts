@@ -1,3 +1,8 @@
+import type {
+  AgentWriteApprovalReadResponse,
+  AgentWriteApprovalUpdateInput,
+  AgentWriteApprovalUpdateResponse,
+} from '@clinmesh/contracts/agent-actions'
 import type { ArtifactRemoteConfig, ClinMeshAssetManifest, ClinMeshPackManifest, PackKind } from '@clinmesh/contracts/data-foundation'
 import type {
   ConfirmIntegrationAssessmentInput,
@@ -33,6 +38,7 @@ import type { BlobStorePort } from '@clinmesh/data-foundation/storage'
 import {
   createPortToken,
   type ActorContext,
+  type AgentWriteApprovalMode,
   type AssemblyChangeDiff,
   type BootRollbackRecord,
   type CapabilityMatrixItem,
@@ -304,6 +310,13 @@ export interface DataGovernancePort {
     input: UpdateDeploymentPolicyRequest,
     idempotencyKey: string,
   ): UpdateDeploymentPolicyResponse
+  getEffectiveAgentWriteApprovalMode(operationId: string): AgentWriteApprovalMode
+  getAgentWriteApproval(actor: ActorContext): AgentWriteApprovalReadResponse
+  updateAgentWriteApproval(
+    actor: ActorContext,
+    input: AgentWriteApprovalUpdateInput,
+    idempotencyKey: string,
+  ): AgentWriteApprovalUpdateResponse
   getIntegrationAssessment(actor: ActorContext): IntegrationAssessmentStateResponse
   proposeIntegrationAssessment(
     actor: ActorContext,

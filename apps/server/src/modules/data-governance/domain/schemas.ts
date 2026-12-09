@@ -130,6 +130,11 @@ const CANONICAL_MODULE_METADATA: Readonly<Record<ClinMeshModuleId, CanonicalModu
     implementedInModuleHost: true,
     summary: 'Inpatient admission, ward/bed allocation, transfers, surgery/PCI workflows, discharge, and medical records',
   },
+  'clinical-proposal': {
+    dependsOn: ['identity'],
+    implementedInModuleHost: true,
+    summary: 'Unified clinical changeset, agent draft proposals, clinician locking/adoption, static precheck, and legacy draft ownership guard',
+  },
   'case-simulation': {
     dependsOn: ['identity', 'hospital-catalog', 'data-governance', 'clinical-evidence'],
     implementedInModuleHost: true,

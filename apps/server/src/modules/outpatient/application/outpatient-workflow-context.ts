@@ -3,6 +3,7 @@ import type { ApiConflict, DiagnosisConfirmation, DiagnosisDraftEntry } from '@c
 import { referenceConceptSnapshotSchema } from '@clinmesh/contracts/reference-data'
 import type {
   ActorContext,
+  AgentActionProposalSubjectLifecyclePort,
   CommandEffect,
   CommandExecutor,
   ExpectedVersionConflictError,
@@ -37,6 +38,8 @@ import type {
   OutpatientCatalogItemRow,
   OutpatientCatalogPort,
   OutpatientExternalContextPort,
+  OutpatientLegacyDraftGroupKind,
+  OutpatientLegacyDraftOwnershipGuard,
   OutpatientMedicationConclusionExtensionPort,
   OutpatientMedicationConclusionPort,
   OutpatientReportClosureExtensionPort,
@@ -46,6 +49,7 @@ import { consultationReplyProjectionFromRepo } from './consultation-reply-attemp
 
 export interface OutpatientWorkflowContextOptions {
   readonly accessJudgment?: AccessJudgmentPort | undefined
+  readonly agentActionProposalLifecycle?: AgentActionProposalSubjectLifecyclePort | undefined
   readonly billing: BillingPort
   readonly careTeamWrite?: CareTeamWritePort | undefined
   readonly catalog: OutpatientCatalogPort
@@ -71,6 +75,7 @@ export interface OutpatientWorkflowContextOptions {
  */
 export class OutpatientWorkflowContext {
   #accessJudgment: AccessJudgmentPort | undefined
+  #agentActionProposalLifecycle: AgentActionProposalSubjectLifecyclePort | undefined
   #billing: BillingPort
   #careTeamWrite: CareTeamWritePort | undefined
   readonly catalog: OutpatientCatalogPort
@@ -88,6 +93,7 @@ export class OutpatientWorkflowContext {
   #hasCds = true
   #hasDiagnostics = true
   #hasPharmacy = true
+  #legacyDraftOwnershipGuard: OutpatientLegacyDraftOwnershipGuard | undefined
   #medicationConclusionExtension: OutpatientMedicationConclusionExtensionPort | undefined
   readonly now: () => Date
   #pharmacy: PharmacyPort
@@ -98,6 +104,7 @@ export class OutpatientWorkflowContext {
 
   constructor(options: OutpatientWorkflowContextOptions) {
     this.#accessJudgment = options.accessJudgment
+    this.#agentActionProposalLifecycle = options.agentActionProposalLifecycle
     this.#billing = options.billing
     this.#careTeamWrite = options.careTeamWrite
     this.catalog = options.catalog
@@ -198,6 +205,10 @@ export class OutpatientWorkflowContext {
     return this.#accessJudgment
   }
 
+  get agentActionProposalLifecycle(): AgentActionProposalSubjectLifecyclePort | undefined {
+    return this.#agentActionProposalLifecycle
+  }
+
   get billing(): BillingPort {
     return this.#billing
   }
@@ -242,8 +253,29 @@ export class OutpatientWorkflowContext {
     return this.#pharmacy
   }
 
+  setLegacyDraftOwnershipGuard(guard: OutpatientLegacyDraftOwnershipGuard | undefined): void {
+    this.#legacyDraftOwnershipGuard = guard
+  }
+
+  assertLegacyDraftWritable(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+    groupKind: OutpatientLegacyDraftGroupKind,
+    operationId: string,
+    bypass?: boolean,
+  ): void {
+    if (bypass === true) return
+    this.#legacyDraftOwnershipGuard?.assertLegacyDraftWritable({
+      context,
+      caseId,
+      groupKind,
+      operationId,
+    })
+  }
+
   attachPorts(ports: {
     readonly accessJudgment?: AccessJudgmentPort | undefined
+    readonly agentActionProposalLifecycle?: AgentActionProposalSubjectLifecyclePort | undefined
     readonly billing?: BillingPort
     readonly careTeamWrite?: CareTeamWritePort | undefined
     readonly cds?: CdsPort
@@ -258,6 +290,9 @@ export class OutpatientWorkflowContext {
   }): void {
     if ('accessJudgment' in ports) {
       this.#accessJudgment = ports.accessJudgment
+    }
+    if ('agentActionProposalLifecycle' in ports) {
+      this.#agentActionProposalLifecycle = ports.agentActionProposalLifecycle
     }
     if (ports.billing !== undefined) this.#billing = ports.billing
     if ('careTeamWrite' in ports) {

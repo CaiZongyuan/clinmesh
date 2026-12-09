@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { WorkspaceContextError } from '../../infrastructure/sqlite/workspace-repository.ts'
 import {
+  AGENT_ACTION_PROPOSAL_SUBJECT_LIFECYCLE_PORT,
   CommandTransaction,
   KERNEL_MODEL_EXECUTION_PORT,
   ModuleDisabledError,
@@ -383,6 +384,7 @@ export function createInpatientModule(options: CreateInpatientModuleOptions = {}
         ...(conceptMappings === undefined ? {} : { conceptMappings }),
         referenceData,
         billing,
+        agentActionProposalLifecycle: context.ports.tryResolve(AGENT_ACTION_PROPOSAL_SUBJECT_LIFECYCLE_PORT),
         careTeamWrite: context.ports.tryResolve(CARE_TEAM_WRITE_PORT),
         cds,
         diagnostics,
@@ -867,6 +869,9 @@ export function createInpatientModule(options: CreateInpatientModuleOptions = {}
             }),
           )
           service.unit.attachAccessJudgment(accessJudgment)
+          service.unit.attachAgentActionProposalLifecycle(
+            linkContext.ports.tryResolve(AGENT_ACTION_PROPOSAL_SUBJECT_LIFECYCLE_PORT),
+          )
           service.unit.attachCareTeamWrite(linkContext.ports.tryResolve(CARE_TEAM_WRITE_PORT))
           simulationMaterializationRef = linkContext.ports.tryResolve(INPATIENT_SIMULATION_MATERIALIZATION_PORT)
           drgBridgeRef = linkContext.ports.tryResolve(INPATIENT_DRG_BRIDGE_PORT)

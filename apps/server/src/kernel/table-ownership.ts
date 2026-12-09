@@ -51,6 +51,7 @@ export const TABLE_PREFIX_OWNERSHIP: readonly TablePrefixOwnershipEntry[] = [
 export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEntry>> = {
   // L0: kernel (shared foundation, FHIR store, commands, audit, outbox, migrations)
   action_trace: { owner: 'kernel' },
+  agent_action_proposal: { owner: 'kernel' },
   audit_head: { owner: 'kernel' },
   audit_log: { owner: 'kernel' },
   clinical_request_context: { owner: 'kernel' },
@@ -247,6 +248,11 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   inpatient_surgery_request: { owner: 'inpatient' },
   inpatient_transfer: { owner: 'inpatient' },
   inpatient_vital_signs: { owner: 'inpatient' },
+
+  // L3: clinical-proposal (unified clinical changeset, proposal groups, directive receipts)
+  clinical_changeset: { owner: 'clinical-proposal' },
+  clinical_changeset_group: { owner: 'clinical-proposal' },
+  clinical_directive_receipt: { owner: 'clinical-proposal' },
 
   // L3: case-simulation (scenarios, synthetic patients/cases, truth isolation, personas, simulator snapshots)
   imaging_case_binding: { owner: 'case-simulation' },

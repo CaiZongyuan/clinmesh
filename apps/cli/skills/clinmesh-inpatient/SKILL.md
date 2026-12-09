@@ -938,3 +938,18 @@ clinmesh command receipt get --operation-id inpatient.drg.review.handoff --idemp
 
 - 住院医生与病区护士（及授权只读智能体）可通过主归属 `clinmesh-doctor` 的 `care-team.list`（`GET /api/his/v1/care-team/assignments`，命令 `clinmesh care-team list --subject-kind inpatient --subject-id <admission-id>`）查询住院主体的照护团队投影记录。
 - 住院按病区单元池共同负责，不提供住院 `care-team.transfer`（`POST /api/his/v1/care-team/actions/transfer`，仅限人类门诊医生用于门诊病例转交，住院医生调用将被 `403 ROLE_NOT_ALLOWED` 拒绝）；跨病区转移继续使用 `inpatient.transfer.*` 流程。
+
+## 住院待签批变更与智能体草稿提案（`clinical-changeset.*`）
+
+当部署启用 `clinical-proposal` 模块时，住院医生与委托智能体可通过主归属 `clinmesh-doctor` 的 5 个 `clinical-changeset.*` 操作围绕 `inpatient-order`（按 `orderAction` 区分 `issue` / `request-stop` / `investigation-issue`，每条医嘱独立成组）与 `inpatient-discharge` 维护住院待签批变更（仍遵守病区单元池访问裁决、修订号并发控制 `CHANGESET_REV_CONFLICT`、过期草稿确认 `CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED` 与体格检查边界 `PHYSICAL_EXAM_SOURCE_NOT_ALLOWED`）。住院耗材预计与 PCI 选型的 2 个既有草稿操作不在旧草稿所有权守卫范围内，保持原有契约不受影响。
+
+- 读取住院变更：`clinmesh clinical-changeset read --subject-kind inpatient --subject-id <admission-id>`（`clinical-changeset.read`）。
+- 住院智能体提案：`clinmesh clinical-changeset propose --input @inpatient-changeset-propose.json --idempotency-key <key>`（`clinical-changeset.propose`，仅 `agent`）。
+- 住院医生编辑、采纳与丢弃：`clinmesh clinical-changeset edit --input @inpatient-changeset-edit.json --idempotency-key <key>`、`clinmesh clinical-changeset adopt --input @inpatient-changeset-adopt.json --idempotency-key <key>`、`clinmesh clinical-changeset dismiss --input @inpatient-changeset-dismiss.json --idempotency-key <key>`（仅 `human`，支持 `inpatient-order` 与 `inpatient-discharge`）。
+
+## 第 ② 档住院操作提议与审批（`agent-action.*`）
+
+针对住院相关岗位的第 ② 档非临床事实写入操作（`inpatient.material-estimate.request`、`inpatient.material-estimate.cancel`、`inpatient.drg.reservation.create`、`inpatient.drg.reservation.release`、`inpatient.drg.reservation.replace-batch`、`inpatient.drg.record-checks.explain`、`inpatient.drg.review.todo.act`、`inpatient.drg.review.handoff`、`inpatient.investigation.retry`），智能体可通过主归属 `clinmesh-shared` 的 `agent-action.propose`（需在外部 Grant 的 `--propose-operation` 清单中授权或由内置助手委派）提交带业务理由与目标版本参数的提议：
+
+- 住院医生及对应授权岗位可通过主归属 `clinmesh-shared` 的 `agent-action.list`（例如 `clinmesh agent-action list --subject-kind inpatient --subject-id <admission-id> --status pending`）查看本病区访问范围内待批准提议，并通过 `clinmesh agent-action approve --input @action-approve.json --idempotency-key <key>` 与 `clinmesh agent-action reject --proposal-id <proposal-id> --idempotency-key <key>` 完成单条或对 `batch` 模式提议的批量批准（批量包含 `per-item` 提议时返回 `409 PROPOSAL_NOT_BATCH_APPROVABLE`）。
+- 住院离院（出区 `inpatient.discharge.depart` 或清床 `inpatient.discharge.clear`）时，服务端自动将该住院记录下全部 `pending` 提议置为 `expired`，后续批准或拒绝返回 `409 PROPOSAL_NOT_PENDING`。

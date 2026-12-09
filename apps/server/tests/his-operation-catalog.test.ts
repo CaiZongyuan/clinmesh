@@ -130,14 +130,25 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(280)
+    expect(operations).toHaveLength(291)
     expect(canonicalRoutes).toEqual(expect.arrayContaining([
       'GET /api/his/v1/admin/model-usage/feature-quotas',
       'PUT /api/his/v1/admin/model-usage/feature-quotas/:feature',
+      'POST /api/his/v1/agent-actions/proposals',
+      'GET /api/his/v1/agent-actions/proposals',
+      'POST /api/his/v1/agent-actions/proposals/actions/approve',
+      'POST /api/his/v1/agent-actions/proposals/:proposalId/actions/reject',
+      'GET /api/his/v1/admin/agent-write-approval',
+      'PUT /api/his/v1/admin/agent-write-approval',
       'GET /api/his/v1/identity/staff-accounts',
       'POST /api/his/v1/identity/staff-accounts',
       'GET /api/his/v1/care-team/assignments',
       'POST /api/his/v1/care-team/actions/transfer',
+      'GET /api/his/v1/clinical-changesets',
+      'POST /api/his/v1/clinical-changesets/actions/propose',
+      'POST /api/his/v1/clinical-changesets/actions/edit',
+      'POST /api/his/v1/clinical-changesets/actions/adopt',
+      'POST /api/his/v1/clinical-changesets/actions/dismiss',
       'POST /api/his/v1/outpatient/cases/actions/direct-intake',
       'POST /api/his/v1/evidence/external-reports/ingest',
       'GET /api/his/v1/evidence/external-reports',

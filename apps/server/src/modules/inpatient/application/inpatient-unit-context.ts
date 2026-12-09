@@ -8,6 +8,7 @@ import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import type {
   ActorContext,
+  AgentActionProposalSubjectLifecyclePort,
   CommandExecutor,
   FhirRepository,
   RepositoryContext,
@@ -55,6 +56,7 @@ const cachedSurgeryCatalogSchema = inpatientSurgeryCatalogSchema.pick({
 
 export interface InpatientUnitContextDeps {
   readonly accessJudgment?: AccessJudgmentPort | undefined
+  readonly agentActionProposalLifecycle?: AgentActionProposalSubjectLifecyclePort | undefined
   readonly admissionRepo: InpatientAdmissionRepository
   readonly surgeryRepo: InpatientSurgeryRepository
   readonly recordRepo: InpatientRecordRepository
@@ -95,6 +97,7 @@ export class InpatientUnitContext {
   readonly referenceData: Pick<ReferenceDataService, 'diagnosisInRelease'>
   readonly billing: BillingPort
   #accessJudgment: AccessJudgmentPort | undefined
+  #agentActionProposalLifecycle: AgentActionProposalSubjectLifecyclePort | undefined
   #careTeamWrite: CareTeamWritePort | undefined
   readonly cds: CdsPort
   readonly diagnostics: DiagnosticsPort
@@ -121,6 +124,7 @@ export class InpatientUnitContext {
     this.referenceData = deps.referenceData
     this.billing = deps.billing
     this.#accessJudgment = deps.accessJudgment
+    this.#agentActionProposalLifecycle = deps.agentActionProposalLifecycle
     this.#careTeamWrite = deps.careTeamWrite
     this.cds = deps.cds
     this.diagnostics = deps.diagnostics
@@ -137,6 +141,14 @@ export class InpatientUnitContext {
 
   attachAccessJudgment(port: AccessJudgmentPort | undefined): void {
     this.#accessJudgment = port
+  }
+
+  get agentActionProposalLifecycle(): AgentActionProposalSubjectLifecyclePort | undefined {
+    return this.#agentActionProposalLifecycle
+  }
+
+  attachAgentActionProposalLifecycle(port: AgentActionProposalSubjectLifecyclePort | undefined): void {
+    this.#agentActionProposalLifecycle = port
   }
 
   get careTeamWrite(): CareTeamWritePort | undefined {

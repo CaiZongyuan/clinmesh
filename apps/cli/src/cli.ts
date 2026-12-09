@@ -1017,6 +1017,11 @@ export function createCliProgram(
         .makeOptionMandatory(),
     )
     .addOption(
+      new Option('--propose-operation <id>', 'Allowed Tier-2 HIS operation for agent-action.propose (repeatable)')
+        .argParser(collect)
+        .default([]),
+    )
+    .addOption(
       new Option('--ttl-seconds <seconds>', 'Grant lifetime in seconds')
         .argParser(parseNumber)
         .makeOptionMandatory(),
@@ -1029,13 +1034,18 @@ export function createCliProgram(
         operation: z.array(z.string()),
         practitionerRoleId: z.string(),
         profile: z.string().min(1),
+        proposeOperation: z.array(z.string()),
         purpose: agentCapabilityGrantPurposeSchema,
         ttlSeconds: z.number(),
       }).parse(invoked.opts())
       for (const operationId of options.operation) getHisOperation(operationId)
+      for (const operationId of options.proposeOperation) getHisOperation(operationId)
       const input = createAgentCapabilityGrantInputSchema.parse({
         agentClientId: options.agentClientId,
         operationIds: options.operation,
+        ...(options.proposeOperation.length > 0
+          ? { proposeOperationIds: options.proposeOperation }
+          : {}),
         practitionerRoleId: options.practitionerRoleId,
         purpose: options.purpose,
         ttlSeconds: options.ttlSeconds,

@@ -155,7 +155,7 @@ describe('W2-7: optional plugins extraction, unified preset defaults & deletabil
   })
 
   it('unifies preset defaults across all 8 optional plugins and eliminates DEFAULT_ENABLED_MODULE_IDS vs startup-seed divergence', async () => {
-    expect(CLINMESH_MODULE_CATALOG).toHaveLength(20)
+    expect(CLINMESH_MODULE_CATALOG).toHaveLength(21)
     expect([...OPTIONAL_PLUGIN_MODULE_IDS]).toEqual([
       'drg-cn',
       'remote-distribution',
@@ -166,7 +166,7 @@ describe('W2-7: optional plugins extraction, unified preset defaults & deletabil
       'lakehouse',
       'agent-mirage',
     ])
-    expect([...NON_OPTIONAL_MODULE_IDS]).toHaveLength(12)
+    expect([...NON_OPTIONAL_MODULE_IDS]).toHaveLength(13)
 
     // Zero divergence between kernel DEFAULT_ENABLED_MODULE_IDS and data-governance re-export
     expect(DATA_GOV_DEFAULT_ENABLED_MODULE_IDS).toBe(DEFAULT_ENABLED_MODULE_IDS)

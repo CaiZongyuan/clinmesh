@@ -13,6 +13,7 @@ export const CONTRACT_MODULE_IDS = [
   'remote-distribution',
   'outpatient',
   'inpatient',
+  'clinical-proposal',
   'case-simulation',
   'agent-runtime',
   'voice',

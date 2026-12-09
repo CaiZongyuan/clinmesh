@@ -44,13 +44,15 @@ import {
   ClinMeshTelemetry,
   CommandExecutor,
   DEFAULT_AI_TIMEOUT_MS,
+  DEFAULT_ENABLED_MODULE_IDS,
   DEFAULT_INBOUND_HEARTBEAT_CHECK_INTERVAL_MS,
   DeploymentPolicyService,
   InTransactionHookRegistry,
+  AGENT_ACTION_PROPOSAL_SUBJECT_LIFECYCLE_PORT,
+  AgentActionProposalService,
   InboundReliabilityService,
   KERNEL_MODEL_EXECUTION_PORT,
   ModuleHost,
-  NON_OPTIONAL_MODULE_IDS,
   OptionalModuleLoader,
   RuntimeAssemblyStore,
   ServerCredentialStore,
@@ -70,6 +72,9 @@ import {
   isServerDevelopmentMode,
   resolveDeploymentPolicy,
   type ActorContext,
+  type AgentActionProposalFaultHooks,
+  type AgentActionProposalRecoverySummary,
+  type AgentActionProposalSubjectLifecyclePort,
   type AssemblyPresetId,
   type BusinessClock,
   type CapabilityBindings,
@@ -78,6 +83,7 @@ import {
   type CapabilityScope,
   type ClinMeshModuleId,
   type ClinMeshTelemetryOptions,
+  type DelegatedSessionVerifierPort,
   type DeploymentPolicy,
   type ExternalAdapterBinding,
   type ExternalPortRegistration,
@@ -114,6 +120,9 @@ import {
   type BillingPort,
 } from './modules/billing/index.ts'
 import {
+  createClinicalProposalModule,
+} from './modules/clinical-proposal/index.ts'
+import {
   CASE_SIMULATION_PORT,
   CaseSimulationService,
   createCaseSimulationModule,
@@ -144,6 +153,7 @@ import {
 } from './modules/data-governance/index.ts'
 import {
   DIAGNOSTICS_PORT,
+  DIAGNOSTICS_SCOPE_LOOKUP_PORT,
   DiagnosticsService,
   createDiagnosticsModule,
 } from './modules/diagnostics/index.ts'
@@ -158,6 +168,7 @@ import {
   type ReferenceDataService,
 } from './modules/hospital-catalog/index.ts'
 import {
+  ACCESS_JUDGMENT_PORT,
   IDENTITY_PORT,
   assertSystemActorOperationAllowed,
   createIdentityModule,
@@ -310,6 +321,10 @@ export interface CreateClinMeshRuntimeOptions {
     readonly telemetryObserver?: InboundReliabilityTelemetryObserver
     readonly logger?: InboundReliabilityLogger
   }
+  /** 可选委托会话核验端口（用于测试夹具或内置助手接线）。 */
+  delegatedSessionVerifier?: DelegatedSessionVerifierPort | undefined
+  /** 可选第 ② 档操作提议故障注入钩子（仅用于中断恢复与竞态测试）。 */
+  agentActionProposalFaultHooks?: AgentActionProposalFaultHooks | undefined
   launch?: LaunchConfig
   outpatientLaunchDirectIntake?: OutpatientLaunchDirectIntakePort
   pathologyAssetDirectory?: string
@@ -348,6 +363,8 @@ export type CreateClinMeshServerRuntimeOptions = Omit<CreateClinMeshRuntimeOptio
 
 export interface ClinMeshSliceRuntime {
   readonly activeProfile: RuntimeAssemblyProfile
+  readonly agentActionProposalBootRecovery: AgentActionProposalRecoverySummary
+  readonly agentActionProposals: AgentActionProposalService
   readonly app: Hono
   readonly bootedModules: readonly ClinMeshModuleId[]
   readonly businessClock: BusinessClock
@@ -421,6 +438,8 @@ interface WorkflowCompatFacade {
 }
 
 export interface ClinMeshFullRuntime {
+  readonly agentActionProposalBootRecovery: AgentActionProposalRecoverySummary
+  readonly agentActionProposals: AgentActionProposalService
   readonly agentMirage: RuntimeAgentMirageHandle | undefined
   readonly agentRuntime: AgentRuntimePort
   readonly agentSessions: AgentSessionService
@@ -1072,8 +1091,8 @@ async function bootClinMeshRuntime(
             : defaultSeedModules)
         : [
             ...new Set<ClinMeshModuleId>([
-              ...NON_OPTIONAL_MODULE_IDS,
-              ...legacyExplicitModules.filter(isOptionalPluginModuleId),
+              ...DEFAULT_ENABLED_MODULE_IDS.filter(id => !isOptionalPluginModuleId(id)),
+              ...legacyExplicitModules.filter(id => isOptionalPluginModuleId(id) || id === 'clinical-proposal'),
             ]),
           ]
 
@@ -1120,20 +1139,25 @@ async function bootClinMeshRuntime(
           enabledModules: desiredEnabledModules,
           ...(options.deploymentPolicy === undefined ? {} : { deploymentPolicy: options.deploymentPolicy }),
         }
-      : createDefaultRuntimeAssemblyProfile({
-          worldMode: configuredWorldMode,
-          capabilityScope: activeCapabilityScope,
-          ...(activePreset === undefined ? {} : { preset: activePreset }),
-          enabledModules: desiredEnabledModules,
-          ...(effectivePaymentGatePolicy === undefined ? {} : { paymentGatePolicy: effectivePaymentGatePolicy }),
-          ...(effectiveCapabilityBindings === undefined ? {} : { capabilityBindings: effectiveCapabilityBindings }),
-          ...(preBootProfile?.activatedPacks === undefined ? {} : { activatedPacks: preBootProfile.activatedPacks }),
-          ...(!sliceMode && preBootProfile?.lastKnownGood !== undefined
-            ? { lastKnownGood: preBootProfile.lastKnownGood }
-            : {}),
-          ...(profileDeploymentPolicy === undefined ? {} : { deploymentPolicy: profileDeploymentPolicy }),
-          ...clockOptions,
-        })
+      : {
+          ...createDefaultRuntimeAssemblyProfile({
+            worldMode: configuredWorldMode,
+            capabilityScope: activeCapabilityScope,
+            ...(activePreset === undefined ? {} : { preset: activePreset }),
+            enabledModules: desiredEnabledModules,
+            ...(effectivePaymentGatePolicy === undefined ? {} : { paymentGatePolicy: effectivePaymentGatePolicy }),
+            ...(effectiveCapabilityBindings === undefined ? {} : { capabilityBindings: effectiveCapabilityBindings }),
+            ...(preBootProfile?.activatedPacks === undefined ? {} : { activatedPacks: preBootProfile.activatedPacks }),
+            ...(!sliceMode && preBootProfile?.lastKnownGood !== undefined
+              ? { lastKnownGood: preBootProfile.lastKnownGood }
+              : {}),
+            ...(profileDeploymentPolicy === undefined ? {} : { deploymentPolicy: profileDeploymentPolicy }),
+            ...clockOptions,
+          }),
+          ...(preBootProfile?.agentWriteApproval === undefined
+            ? {}
+            : { agentWriteApproval: preBootProfile.agentWriteApproval }),
+        }
 
     const deploymentPolicyService = new DeploymentPolicyService({
       worldMode: configuredWorldMode,
@@ -1156,7 +1180,17 @@ async function bootClinMeshRuntime(
       ...clockOptions,
     })
 
-    const externalPorts: ExternalPortRegistration[] = []
+    let agentActionProposalServiceRef: AgentActionProposalService | undefined
+    const proposalSubjectLifecycleProxy: AgentActionProposalSubjectLifecyclePort = {
+      expirePendingProposalsForSubject(scope, input) {
+        return agentActionProposalServiceRef?.expirePendingProposalsForSubject(scope, input) ?? 0
+      },
+    }
+    const externalPorts: ExternalPortRegistration[] = [{
+      token: AGENT_ACTION_PROPOSAL_SUBJECT_LIFECYCLE_PORT,
+      value: proposalSubjectLifecycleProxy,
+      providerModuleId: 'kernel',
+    }]
     if (sliceAssembly?.externalPorts !== undefined) {
       for (const binding of sliceAssembly.externalPorts) {
         externalPorts.push({
@@ -1439,6 +1473,9 @@ async function bootClinMeshRuntime(
           ...clockOptions,
         }),
         createInpatientModule(),
+        ...(desiredEnabledModules.includes('clinical-proposal')
+          ? [createClinicalProposalModule({ ...clockOptions })]
+          : []),
         createCaseSimulationModule({
           ...(options.activeReferenceReleaseId === undefined
             ? {}
@@ -1529,9 +1566,46 @@ async function bootClinMeshRuntime(
     }
 
     const identity = moduleHost.ports.resolve(IDENTITY_PORT)
+    const accessJudgment = moduleHost.ports.tryResolve(ACCESS_JUDGMENT_PORT)
+    const diagnosticsScopeLookup = moduleHost.ports.tryResolve(DIAGNOSTICS_SCOPE_LOOKUP_PORT)
     inboundReliability.attachPortRegistry(moduleHost.ports)
     inboundReliability.attachSystemActorResolver(input => identity.resolveSystemActor(input))
     const dataGovernance = moduleHost.ports.tryResolve(DATA_GOVERNANCE_PORT)
+    const hostRefForProposals = moduleHost
+    const agentActionProposals = new AgentActionProposalService({
+      commands,
+      database,
+      fhir,
+      ...(options.agentActionProposalFaultHooks === undefined ? {} : { faultHooks: options.agentActionProposalFaultHooks }),
+      getEffectiveApprovalMode: operationId => dataGovernance?.getEffectiveAgentWriteApprovalMode(operationId) ?? 'per-item',
+      getEnabledModules: () => new Set<string>(hostRefForProposals.bootedModules),
+      getWorldMode: workspaceId => workspaceRepo.getWorkspaceState(workspaceId)?.worldMode ?? hostRefForProposals.worldMode,
+      hasActiveGrantProposeOperation: (scope, grantId, operationId) => (
+        identity.hasActiveGrantProposeOperation?.(scope, grantId, operationId) ?? false
+      ),
+      ...(diagnosticsScopeLookup === undefined
+        ? {}
+        : {
+            resolveDiagnosticRequestScope: (scope, requestId) => {
+              const reqScope = diagnosticsScopeLookup.findRequestScopeByRequestId(scope, requestId)
+              return reqScope === undefined
+                ? undefined
+                : { caseId: reqScope.caseId, executionTaskId: reqScope.executionTaskId }
+            },
+          }),
+      ...(accessJudgment === undefined
+        ? {}
+        : {
+            evaluatePatientAccess: (actor, patientId) => accessJudgment.evaluatePatientAccess(actor, patientId),
+            evaluateSubjectAccess: (actor, input) => accessJudgment.evaluateSubjectAccess(actor, input),
+          }),
+      ...clockOptions,
+    })
+    agentActionProposalServiceRef = agentActionProposals
+    identity.attachAutoProposalVerifier?.(agentActionProposals)
+    if (options.delegatedSessionVerifier !== undefined) {
+      identity.attachDelegatedSessionVerifier?.(options.delegatedSessionVerifier)
+    }
     const resolveSinglePortProvider = <K extends CapabilityPortKey>(
       ports: PortRegistry,
       portKey: K,
@@ -1636,6 +1710,7 @@ async function bootClinMeshRuntime(
     }
 
     const app = createApp({
+      agentActionProposals,
       businessClock,
       commands,
       identity,
@@ -1645,6 +1720,8 @@ async function bootClinMeshRuntime(
       voice: resolveVoice(),
       ...(options.webRoot === undefined ? {} : { webRoot: options.webRoot }),
     })
+
+    agentActionProposals.attachRequestDispatcher(request => Promise.resolve(app.fetch(request)))
 
     const operationClient = createOperationClient(request => Promise.resolve(app.fetch(request)))
     agentRuntime?.attachOperationClient(operationClient)
@@ -1805,6 +1882,18 @@ async function bootClinMeshRuntime(
         }
       },
     })
+    let agentActionProposalBootRecovery: AgentActionProposalRecoverySummary = {
+      scanned: 0,
+      recoveredExecuted: 0,
+      markedFailed: 0,
+    }
+    kernelTasks.push({
+      name: 'agent-action-auto-proposal-recovery',
+      start: () => {
+        agentActionProposalBootRecovery = agentActionProposals.recoverInterruptedAutoProposalsOnBoot()
+        return undefined
+      },
+    })
     if (kernelTasks.length > 0) {
       stopKernelStartupTasks = moduleHost.startKernelTasks(kernelTasks)
     }
@@ -1898,6 +1987,8 @@ async function bootClinMeshRuntime(
       const hostRef = moduleHost
       const sliceRuntime: ClinMeshSliceRuntime = {
         activeProfile: hostRef.activeProfile,
+        agentActionProposalBootRecovery,
+        agentActionProposals,
         app,
         bootedModules: hostRef.bootedModules,
         businessClock,
@@ -1971,6 +2062,8 @@ async function bootClinMeshRuntime(
     workflowFacadeRef = workflow
 
     return {
+      agentActionProposalBootRecovery,
+      agentActionProposals,
       get agentMirage(): RuntimeAgentMirageHandle | undefined {
         return resolveAgentMirage()
       },

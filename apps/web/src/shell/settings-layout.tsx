@@ -116,6 +116,15 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchItem[] = [
     keywords: ['module', 'assembly', 'restart', 'safe mode', 'pack', 'epoch', 'drg', 'lakehouse', 'voice', '模块', '重启', '数据包', '安全模式'],
   },
   {
+    id: 'agent-write-approval',
+    path: '/settings/agent-write-approval',
+    titleZh: '第 ② 档审批设置与待批准提议列表',
+    titleEn: 'Tier-2 Approval Settings & Pending Action Proposals',
+    sectionZh: '第 ② 档审批设置',
+    sectionEn: 'Tier-2 Approvals',
+    keywords: ['approval', 'proposal', 'batch', 'per-item', 'auto', 'tier', 'agent', '审批', '提议', '批量确认', '逐条审批', '免审批', '待批准'],
+  },
+  {
     id: 'staff-accounts',
     path: '/settings/staff',
     titleZh: '职工账号、科室病区与一次性激活码',

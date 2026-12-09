@@ -65,6 +65,7 @@ function buildAllowedCapabilities(): CapabilityMatrixResponse {
     ],
     deploymentPolicy: DEPLOYMENT_POLICY_KEYS.map(item => ({ item, allowed: true })),
     launchSignature: 'disabled',
+    agentWriteApproval: [],
   }
 }
 

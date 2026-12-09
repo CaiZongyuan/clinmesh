@@ -276,6 +276,7 @@ describe('Frontend PluginRegistry & lazy plugin slots (W2-7)', () => {
       ],
       deploymentPolicy: DEPLOYMENT_POLICY_KEYS.map(item => ({ item, allowed: true })),
       launchSignature: 'disabled',
+      agentWriteApproval: [],
     }
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {

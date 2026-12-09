@@ -42,6 +42,7 @@ import type {
 import {
   DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   type DiagnosticsContextPort,
+  type DiagnosticsLegacyDraftOwnershipGuard,
   type ExaminationResult,
 } from '../ports.ts'
 import {
@@ -136,6 +137,25 @@ export class ExaminationRequestService {
     this.#requests = input.requests
   }
 
+  #legacyDraftOwnershipGuard: DiagnosticsLegacyDraftOwnershipGuard | undefined
+
+  setLegacyDraftOwnershipGuard(guard: DiagnosticsLegacyDraftOwnershipGuard | undefined): void {
+    this.#legacyDraftOwnershipGuard = guard
+  }
+
+  readUncommittedDraft(
+    context: ActorContext,
+    caseId: string,
+  ): { readonly kind: 'examination'; readonly serviceId: string; readonly indication: string } | undefined {
+    const row = this.#repository.findExaminationDraftState(context, caseId)
+    if (row === undefined || row.draft_service_id === null || row.draft_indication === null) return undefined
+    return {
+      kind: 'examination',
+      serviceId: row.draft_service_id,
+      indication: row.draft_indication,
+    }
+  }
+
   /** 把基线功能检查服务写入每个活动 Epoch 的本院服务目录；已存在的服务不改动。 */
   ensureServices(): void {
     const epochs = this.#contextPort.listActiveWorkspaceEpochs()
@@ -202,6 +222,7 @@ export class ExaminationRequestService {
   }
 
   saveDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -236,6 +257,7 @@ export class ExaminationRequestService {
   applySaveDraft(
     _transaction: CommandTransaction,
     input: {
+      bypassChangesetOwnershipGuard?: boolean | undefined
       context: ActorContext
       encounterId: string
       expectedDraftVersion: number
@@ -246,6 +268,15 @@ export class ExaminationRequestService {
     },
   ) {
     const outpatientCase = this.#caseForAction(input.context, input.encounterId)
+    if (input.bypassChangesetOwnershipGuard !== true) {
+      this.#legacyDraftOwnershipGuard?.assertLegacyDraftWritable({
+        context: input.context,
+        caseId: outpatientCase.case_id,
+        groupKind: 'investigation-batch',
+        investigationKind: 'examination',
+        operationId: 'encounter.examination-request.draft.set',
+      })
+    }
     this.#host.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
     const service = this.#activeService(input.context, input.serviceId)
     const current = this.#repository.findExaminationDraftState(input.context, outpatientCase.case_id)
@@ -273,6 +304,7 @@ export class ExaminationRequestService {
   }
 
   deleteDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -300,6 +332,7 @@ export class ExaminationRequestService {
   applyDeleteDraft(
     _transaction: CommandTransaction,
     input: {
+      bypassChangesetOwnershipGuard?: boolean | undefined
       context: ActorContext
       encounterId: string
       expectedDraftVersion: number
@@ -308,6 +341,15 @@ export class ExaminationRequestService {
     },
   ) {
     const outpatientCase = this.#caseForAction(input.context, input.encounterId)
+    if (input.bypassChangesetOwnershipGuard !== true) {
+      this.#legacyDraftOwnershipGuard?.assertLegacyDraftWritable({
+        context: input.context,
+        caseId: outpatientCase.case_id,
+        groupKind: 'investigation-batch',
+        investigationKind: 'examination',
+        operationId: 'encounter.examination-request.draft.delete',
+      })
+    }
     this.#host.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
     const current = this.#repository.findExaminationDraftState(input.context, outpatientCase.case_id)
     if (current?.version !== input.expectedDraftVersion || current.draft_service_id === null) {

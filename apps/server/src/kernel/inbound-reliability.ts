@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
+import { isVerifiedInProcessAutoProposalContext } from './agent-action-proposal-context.ts'
 import {
   INBOUND_PIPELINE_PORT_KEYS,
   inboundBackfillTriggerDataSchema,
@@ -4198,6 +4199,9 @@ export class InboundReliabilityService implements InboundReliabilityPort {
       return
     }
     if (actorKind === 'agent') {
+      if (isVerifiedInProcessAutoProposalContext(context) && context.roleCode === 'administrator') {
+        return
+      }
       throw new InboundReliabilityError(
         'OPERATION_IDENTITY_NOT_ALLOWED',
         `Operation ${operation} is forbidden for agent identities; human administrator or allowlisted system principal required`,

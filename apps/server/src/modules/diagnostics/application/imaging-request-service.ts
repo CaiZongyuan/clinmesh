@@ -45,6 +45,7 @@ import type {
 import {
   DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   type DiagnosticsContextPort,
+  type DiagnosticsLegacyDraftOwnershipGuard,
   type ImagingResult,
 } from '../ports.ts'
 import {
@@ -117,6 +118,7 @@ export class ImagingRequestService {
   readonly #host: ImagingRequestHost
   readonly #repository: DiagnosticsRepository
   readonly #requests: ClinicalRequestKernel
+  #legacyDraftOwnershipGuard: DiagnosticsLegacyDraftOwnershipGuard | undefined
 
   constructor(input: {
     billing: BillingInvestigationPort
@@ -242,7 +244,25 @@ export class ImagingRequestService {
     return typeof this.#repository.findImagingDraftState(context, caseId)?.draft_service_id === 'string'
   }
 
+  setLegacyDraftOwnershipGuard(guard: DiagnosticsLegacyDraftOwnershipGuard | undefined): void {
+    this.#legacyDraftOwnershipGuard = guard
+  }
+
+  readUncommittedDraft(
+    context: ActorContext,
+    caseId: string,
+  ): { readonly kind: 'imaging'; readonly serviceId: string; readonly indication: string } | undefined {
+    const row = this.#repository.findImagingDraftState(context, caseId)
+    if (row === undefined || row.draft_service_id === null || row.draft_indication === null) return undefined
+    return {
+      kind: 'imaging',
+      serviceId: row.draft_service_id,
+      indication: row.draft_indication,
+    }
+  }
+
   saveDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -272,6 +292,7 @@ export class ImagingRequestService {
   }
 
   applySaveDraft(_transaction: CommandTransaction, input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -281,6 +302,15 @@ export class ImagingRequestService {
     serviceId: string
   }) {
     const outpatientCase = this.#caseForAction(input.context, input.encounterId)
+    if (input.bypassChangesetOwnershipGuard !== true) {
+      this.#legacyDraftOwnershipGuard?.assertLegacyDraftWritable({
+        context: input.context,
+        caseId: outpatientCase.case_id,
+        groupKind: 'investigation-batch',
+        investigationKind: 'imaging',
+        operationId: 'encounter.imaging-request.draft.set',
+      })
+    }
     this.#host.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
     const service = this.#activeService(input.context, input.serviceId)
     const current = this.#repository.findImagingDraftState(input.context, outpatientCase.case_id)
@@ -308,6 +338,7 @@ export class ImagingRequestService {
   }
 
   deleteDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -330,6 +361,7 @@ export class ImagingRequestService {
   }
 
   applyDeleteDraft(_transaction: CommandTransaction, input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -337,6 +369,15 @@ export class ImagingRequestService {
     idempotencyKey: string
   }) {
     const outpatientCase = this.#caseForAction(input.context, input.encounterId)
+    if (input.bypassChangesetOwnershipGuard !== true) {
+      this.#legacyDraftOwnershipGuard?.assertLegacyDraftWritable({
+        context: input.context,
+        caseId: outpatientCase.case_id,
+        groupKind: 'investigation-batch',
+        investigationKind: 'imaging',
+        operationId: 'encounter.imaging-request.draft.delete',
+      })
+    }
     this.#host.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
     const current = this.#repository.findImagingDraftState(input.context, outpatientCase.case_id)
     if (current?.version !== input.expectedDraftVersion || current.draft_service_id === null) {

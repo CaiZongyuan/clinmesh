@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./agent": "./src/agent.ts",
+    "./agent-actions": "./src/agent-actions.ts",
     "./agent-capabilities": "./src/agent-capabilities.ts",
     "./agent-sessions": "./src/agent-sessions.ts",
     "./artifacts": "./src/artifacts.ts",
@@ -72,7 +73,8 @@
     "./runtime-assembly": "./src/runtime-assembly.ts",
     "./integration-assessment": "./src/integration-assessment.ts",
     "./staff-accounts": "./src/staff-accounts.ts",
-    "./care-team": "./src/care-team.ts"
+    "./care-team": "./src/care-team.ts",
+    "./clinical-proposal": "./src/clinical-proposal.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

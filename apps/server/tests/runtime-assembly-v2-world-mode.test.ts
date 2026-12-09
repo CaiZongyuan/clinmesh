@@ -869,6 +869,7 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
       expect(doctorCapResp.status).toBe(200)
       const doctorCapRaw = await doctorCapResp.json() as Record<string, unknown>
       expect(Object.keys(doctorCapRaw).toSorted()).toEqual([
+        'agentWriteApproval',
         'deploymentPolicy',
         'items',
         'launchSignature',

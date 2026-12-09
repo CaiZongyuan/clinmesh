@@ -51,10 +51,16 @@ const contextSchema = z.object({
   organizationId: z.string(),
   locationId: z.string(),
   agentGrantId: z.string().optional(),
-}).strict().transform(({ actorKind, agentGrantId, ...context }) => ({
+  autoProposalId: z.string().optional(),
+  delegatingActorId: z.string().nullable().optional(),
+  delegatedSessionId: z.string().nullable().optional(),
+}).strict().transform(({ actorKind, agentGrantId, autoProposalId, delegatedSessionId, delegatingActorId, ...context }) => ({
   ...context,
   ...(actorKind === undefined ? {} : { actorKind }),
   ...(agentGrantId === undefined ? {} : { agentGrantId }),
+  ...(autoProposalId === undefined ? {} : { autoProposalId }),
+  ...(delegatedSessionId === undefined ? {} : { delegatedSessionId }),
+  ...(delegatingActorId === undefined ? {} : { delegatingActorId }),
 }))
 
 const estimateReaderOperations = [

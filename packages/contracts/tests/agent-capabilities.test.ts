@@ -213,6 +213,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     // Human-only / no-agent-grant operations MUST be hard-blacklisted ('deny')
     // and completely excluded from built-in assistant manifests and external Grants (including sandbox evaluation).
     const humanOnlyBlacklistedHighRiskIds = [
+      'agent-write-approval.update',
       'care-team.transfer',
       'catalog.concept-mappings.approve',
       'catalog.concept-mappings.reject',
@@ -225,9 +226,12 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     const humanOnlyBlacklistedWriteIds = [
       'admin.integration-assessment.confirm',
       'admin.model-usage.feature-quotas.update',
+      'agent-action.approve',
+      'agent-action.reject',
     ] as const
     const humanOnlyBlacklistedReadIds = [
       'admin.model-usage.feature-quotas.read',
+      'agent-write-approval.read',
     ] as const
     const humanOrSystemNoAgentGrantWriteIds = [
       'evidence.external-report.ingest',
@@ -324,9 +328,15 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     expect(proposeOps.map(op => op.id)).toContain('catalog.concept-mappings.propose')
     expect(proposeOps.map(op => op.id)).toContain('admin.integration-assessment.propose')
     expect(proposeOps.map(op => op.id)).toContain('admin.integration-assessment.probe')
+    expect(proposeOps.map(op => op.id)).toContain('clinical-changeset.propose')
+    expect(proposeOps.map(op => op.id)).toContain('agent-action.propose')
     for (const op of proposeOps) {
       expect(op.risk, op.id).toBe('write')
-      expect(op.identities, op.id).toEqual(['agent', 'human'])
+      if (op.id === 'clinical-changeset.propose' || op.id === 'agent-action.propose') {
+        expect(op.identities, op.id).toEqual(['agent'])
+      } else {
+        expect(op.identities, op.id).toEqual(['agent', 'human'])
+      }
       expect(op.worlds, op.id).toEqual(['sandbox', 'live'])
       expect(op.requirements.idempotency, op.id).toBe('required')
       expect(classifyHisOperationPermission(op), op.id).toBe('allow')

@@ -69,6 +69,7 @@ function buildCapabilityMatrix(
       allowed: overrides[item] ?? true,
     })),
     launchSignature: 'disabled',
+    agentWriteApproval: [],
   }
 }
 

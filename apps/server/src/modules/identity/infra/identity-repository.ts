@@ -1,6 +1,7 @@
 import {
   agentCapabilityGrantPurposeSchema,
   type AgentCapabilityGrantPurpose,
+  type AgentGrantOperationAccessKind,
 } from '@clinmesh/contracts/agent'
 import { actorKindSchema, roleCodeSchema } from '@clinmesh/contracts/his'
 import {
@@ -374,6 +375,7 @@ export class IdentityRepository {
           AND grant.practitioner_role_id = ?
           AND grant.revoked_at IS NULL AND grant.expires_at > ? AND grant.catalog_hash = ?
           AND grant.policy_version = ?
+          AND allowed.access_kind = 'invoke'
           AND allowed.operation_id IN (SELECT value FROM json_each(?))
       `).all(
         context.workspaceId,
@@ -399,6 +401,59 @@ export class IdentityRepository {
         roleCode: context.roleCode,
       })
     })
+  }
+
+  isAgentGrantActiveForProposeOperation(input: {
+    readonly workspaceId: string
+    readonly epoch: string
+    readonly scenarioRunId: string
+    readonly actorId: string
+    readonly grantId: string
+    readonly practitionerRoleId: string
+    readonly roleCode: string
+    readonly operationId: string
+    readonly nowIso: string
+    readonly catalogHash: string
+    readonly workspacePolicyVersion: number
+  }): boolean {
+    const row = this.#database.driver.prepare(`
+      SELECT 1
+      FROM workspace_actor AS actor
+      JOIN practitioner_role_binding AS role
+        ON role.workspace_id = actor.workspace_id
+       AND role.practitioner_role_id = ?
+      JOIN agent_client AS client
+        ON client.workspace_id = actor.workspace_id
+       AND client.actor_id = actor.actor_id
+      JOIN agent_capability_grant AS grant
+        ON grant.workspace_id = client.workspace_id
+       AND grant.agent_client_id = client.agent_client_id
+      JOIN agent_grant_operation AS allowed
+        ON allowed.workspace_id = grant.workspace_id
+       AND allowed.epoch = grant.epoch
+       AND allowed.grant_id = grant.grant_id
+      WHERE actor.workspace_id = ? AND actor.actor_id = ? AND actor.kind = 'agent' AND actor.status = 'active'
+        AND role.active = 1 AND role.role_code = ?
+        AND client.status = 'active'
+        AND grant.epoch = ? AND grant.scenario_run_id = ? AND grant.grant_id = ?
+        AND grant.practitioner_role_id = role.practitioner_role_id
+        AND grant.revoked_at IS NULL AND grant.expires_at > ?
+        AND grant.catalog_hash = ? AND grant.policy_version = ?
+        AND allowed.operation_id = ? AND allowed.access_kind = 'propose'
+    `).get(
+      input.practitionerRoleId,
+      input.workspaceId,
+      input.actorId,
+      input.roleCode,
+      input.epoch,
+      input.scenarioRunId,
+      input.grantId,
+      input.nowIso,
+      input.catalogHash,
+      input.workspacePolicyVersion,
+      input.operationId,
+    )
+    return row !== undefined
   }
 
   insertAgentClient(input: {
@@ -480,6 +535,7 @@ export class IdentityRepository {
     readonly createdByActorId: string
     readonly createdAt: string
     readonly operationIds: readonly string[]
+    readonly proposeOperationIds?: readonly string[]
   }): void {
     this.#database.driver.prepare(`
       INSERT INTO agent_capability_grant (
@@ -504,11 +560,14 @@ export class IdentityRepository {
     )
     const insertOperation = this.#database.driver.prepare(`
       INSERT INTO agent_grant_operation (
-        workspace_id, epoch, grant_id, operation_id
-      ) VALUES (?, ?, ?, ?)
+        workspace_id, epoch, grant_id, operation_id, access_kind
+      ) VALUES (?, ?, ?, ?, ?)
     `)
     for (const operationId of input.operationIds) {
-      insertOperation.run(input.workspaceId, input.epoch, input.grantId, operationId)
+      insertOperation.run(input.workspaceId, input.epoch, input.grantId, operationId, 'invoke')
+    }
+    for (const operationId of input.proposeOperationIds ?? []) {
+      insertOperation.run(input.workspaceId, input.epoch, input.grantId, operationId, 'propose')
     }
   }
 
@@ -571,11 +630,12 @@ export class IdentityRepository {
     epoch: string,
     grantId: string,
     operationId: string,
+    accessKind: AgentGrantOperationAccessKind = 'invoke',
   ): boolean {
     return this.#database.driver.prepare(`
       SELECT 1 FROM agent_grant_operation
-      WHERE workspace_id = ? AND epoch = ? AND grant_id = ? AND operation_id = ?
-    `).get(workspaceId, epoch, grantId, operationId) !== undefined
+      WHERE workspace_id = ? AND epoch = ? AND grant_id = ? AND operation_id = ? AND access_kind = ?
+    `).get(workspaceId, epoch, grantId, operationId, accessKind) !== undefined
   }
 
   listAgentGrantOperationIds(workspaceId: string, epoch: string, grantId: string): string[] {
@@ -583,7 +643,17 @@ export class IdentityRepository {
       .min(1)
       .parse(this.#database.driver.prepare(`
         SELECT operation_id FROM agent_grant_operation
-        WHERE workspace_id = ? AND epoch = ? AND grant_id = ?
+        WHERE workspace_id = ? AND epoch = ? AND grant_id = ? AND access_kind = 'invoke'
+        ORDER BY operation_id
+      `).all(workspaceId, epoch, grantId))
+      .map(row => row.operation_id)
+  }
+
+  listAgentGrantProposeOperationIds(workspaceId: string, epoch: string, grantId: string): string[] {
+    return z.array(z.object({ operation_id: hisOperationIdSchema }))
+      .parse(this.#database.driver.prepare(`
+        SELECT operation_id FROM agent_grant_operation
+        WHERE workspace_id = ? AND epoch = ? AND grant_id = ? AND access_kind = 'propose'
         ORDER BY operation_id
       `).all(workspaceId, epoch, grantId))
       .map(row => row.operation_id)

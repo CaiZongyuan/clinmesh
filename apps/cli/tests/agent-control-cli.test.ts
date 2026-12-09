@@ -533,4 +533,61 @@ describe('clinmesh Agent control commands', () => {
       await rm(directory, { force: true, recursive: true })
     }
   })
+
+  it('forwards repeatable --propose-operation flags when creating an Agent Capability Grant', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-agent-grant-propose-'))
+    try {
+      const profiles = createProfileStore({ directory })
+      await profiles.save('admin', {
+        cookie: 'better-auth.session_token=administrator',
+        serverUrl: 'http://127.0.0.1:51868',
+      })
+      const response = {
+        agentClientId: '11111111-1111-4111-8111-111111111111',
+        expiresAt: '2026-12-09T01:00:00.000Z',
+        grantId: '33333333-3333-4333-8333-333333333333',
+        operationIds: ['agent-action.propose', 'agent-action.list'],
+        practitionerRoleId: 'practitioner-role-administrator',
+        proposeOperationIds: ['inbound.backfill.trigger', 'inbound.dead-letter.retry'],
+        purpose: 'assist',
+        token: `cma_${'c'.repeat(40)}`,
+      }
+      const fetch = adminAuthContextMock(() => Response.json(response, { status: 201 }))
+      const stdout = captureStream()
+      const stderr = captureStream()
+
+      const exitCode = await runCli([
+        'agent', 'grant', 'create',
+        '--profile', 'admin',
+        '--agent-client-id', response.agentClientId,
+        '--practitioner-role-id', response.practitionerRoleId,
+        '--operation', 'agent-action.propose',
+        '--operation', 'agent-action.list',
+        '--propose-operation', 'inbound.backfill.trigger',
+        '--propose-operation', 'inbound.dead-letter.retry',
+        '--ttl-seconds', '3600',
+        '--idempotency-key', 'agent-grant-propose-ops-1',
+      ], { stderr: stderr.stream, stdout: stdout.stream }, { fetch, profiles })
+
+      expect(exitCode).toBe(0)
+      expect(stderr.value()).toBe('')
+      expect(fetch).toHaveBeenLastCalledWith(
+        new URL('http://127.0.0.1:51868/api/agent/v1/grants'),
+        expect.objectContaining({
+          body: JSON.stringify({
+            agentClientId: response.agentClientId,
+            operationIds: ['agent-action.propose', 'agent-action.list'],
+            practitionerRoleId: response.practitionerRoleId,
+            proposeOperationIds: ['inbound.backfill.trigger', 'inbound.dead-letter.retry'],
+            purpose: 'assist',
+            ttlSeconds: 3600,
+          }),
+          method: 'POST',
+        }),
+      )
+      expect(JSON.parse(stdout.value())).toMatchObject({ data: response, ok: true })
+    } finally {
+      await rm(directory, { force: true, recursive: true })
+    }
+  })
 })

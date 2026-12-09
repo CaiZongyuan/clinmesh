@@ -30,6 +30,7 @@ export type HisOperationIdentity = z.infer<typeof hisOperationIdentitySchema>
 export const hisOperationWorldSchema = worldModeSchema
 export type HisOperationWorld = z.infer<typeof hisOperationWorldSchema>
 export const hisOperationHandlerOwnerSchema = z.enum([
+  'AgentActionProposalService',
   'ConceptMappingService',
   'DataGovernanceService',
   'FhirCapabilities',
@@ -46,6 +47,7 @@ export const hisOperationHandlerOwnerSchema = z.enum([
   'IdentityService',
   'LocalSourceIngestionService',
   'ClinicalEvidenceService',
+  'ClinicalProposalService',
 ])
 export const hisOperationSkillSchema = z.enum([
   'clinmesh-administrator',
@@ -737,6 +739,76 @@ const operationCliMetadataList = [
     risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
     summary: 'Transfer active outpatient-attending responsibility to another active outpatient-doctor within the same department unit-pool or hospital root organization; transitions prior attending to 72-hour UTC handed-off-readonly and synchronizes outpatient_case_responsibility; human outpatient-doctor only (403 CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE if target out of scope, 409 CARE_TEAM_ASSIGNMENT_CONFLICT on state mismatch)',
+    version: 1,
+  },
+  {
+    cliPath: ['clinical-changeset', 'read'],
+    id: 'clinical-changeset.read',
+    identities: ['agent', 'human'],
+    mode: 'query',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'none',
+    },
+    risk: 'read',
+    roles: ['outpatient-doctor', 'inpatient-doctor'],
+    summary: '读取指定门诊或住院主体的未关闭待签批变更（含医生内容层、锁定字段集合与智能体草稿层）',
+    version: 1,
+  },
+  {
+    cliPath: ['clinical-changeset', 'propose'],
+    id: 'clinical-changeset.propose',
+    identities: ['agent'],
+    mode: 'propose',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'write',
+    roles: ['outpatient-doctor', 'inpatient-doctor'],
+    summary: '智能体向待签批变更的草稿层提出结构化填写、建议或列表增删（不改动医生内容，附静态预检结果并拦截体格检查检查发现）',
+    version: 1,
+  },
+  {
+    cliPath: ['clinical-changeset', 'edit'],
+    id: 'clinical-changeset.edit',
+    identities: ['human'],
+    mode: 'draft',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'write',
+    roles: ['outpatient-doctor', 'inpatient-doctor'],
+    summary: '医生编辑待签批变更的医生内容层并锁定字段路径（首次编辑自动创建变更并导入旧路径未提交草稿，不触发预演）',
+    version: 1,
+  },
+  {
+    cliPath: ['clinical-changeset', 'adopt'],
+    id: 'clinical-changeset.adopt',
+    identities: ['human'],
+    mode: 'draft',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'write',
+    roles: ['outpatient-doctor', 'inpatient-doctor'],
+    summary: '医生逐条、逐字段、逐行或按区块采纳智能体草稿移入医生内容层并加锁（批量采纳跳过过期草稿，单条过期采纳须显式确认）',
+    version: 1,
+  },
+  {
+    cliPath: ['clinical-changeset', 'dismiss'],
+    id: 'clinical-changeset.dismiss',
+    identities: ['human'],
+    mode: 'draft',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'write',
+    roles: ['outpatient-doctor', 'inpatient-doctor'],
+    summary: '医生逐条丢弃未采纳智能体草稿或一键撤销指定轮次的全部未采纳草稿',
     version: 1,
   },
   {
@@ -2912,6 +2984,99 @@ const operationCliMetadataList = [
     version: 1,
   },
   {
+    cliPath: ['admin', 'agent-write-approval', 'get'],
+    id: 'agent-write-approval.read',
+    identities: ['human'],
+    mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read',
+    roles: ['administrator'],
+    summary: '读取按模块派生的第 ② 档操作审批设置与装配配置版本；仅允许管理员人类读取',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'agent-write-approval', 'update'],
+    id: 'agent-write-approval.update',
+    identities: ['human'],
+    mode: 'command',
+    requirements: { expectedVersions: true, idempotency: 'required' },
+    risk: 'high-risk-write',
+    roles: ['administrator'],
+    summary: '按装配配置版本更新第 ② 档操作审批设置（per-item / batch / auto）并写入审计；仅允许管理员人类执行，高危写入不可配置',
+    version: 1,
+  },
+  {
+    cliPath: ['agent-action', 'propose'],
+    id: 'agent-action.propose',
+    identities: ['agent'],
+    mode: 'propose',
+    requirements: { expectedVersions: true, idempotency: 'required' },
+    risk: 'write',
+    roles: [
+      'administrator',
+      'cashier',
+      'inpatient-doctor',
+      'medical-records',
+      'outpatient-doctor',
+      'pharmacist',
+      'registrar',
+      'ward-nurse',
+    ],
+    summary: '由智能体提出第 ② 档操作提议并按当时审批设置冻结审批模式；免审批模式落库后由内核经进程内分发以智能体身份原子执行',
+    version: 1,
+  },
+  {
+    cliPath: ['agent-action', 'list'],
+    id: 'agent-action.list',
+    identities: ['agent', 'human'],
+    mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read',
+    roles: [...roleCodeSchema.options],
+    summary: '查询第 ② 档操作提议列表；智能体仅返回本人提出的提议，人类按岗位与照护团队访问范围过滤',
+    version: 1,
+  },
+  {
+    cliPath: ['agent-action', 'approve'],
+    id: 'agent-action.approve',
+    identities: ['human'],
+    mode: 'command',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    risk: 'write',
+    roles: [
+      'administrator',
+      'cashier',
+      'inpatient-doctor',
+      'medical-records',
+      'outpatient-doctor',
+      'pharmacist',
+      'registrar',
+      'ward-nurse',
+    ],
+    summary: '由目标操作允许岗位且在访问范围内的人类批准单条或多条待审第 ② 档提议并以批准人身份独立执行；禁止自审与批量批准逐条审批操作',
+    version: 1,
+  },
+  {
+    cliPath: ['agent-action', 'reject'],
+    id: 'agent-action.reject',
+    identities: ['human'],
+    mode: 'command',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    risk: 'write',
+    roles: [
+      'administrator',
+      'cashier',
+      'inpatient-doctor',
+      'medical-records',
+      'outpatient-doctor',
+      'pharmacist',
+      'registrar',
+      'ward-nurse',
+    ],
+    summary: '由目标操作允许岗位且在访问范围内的人类拒绝待审第 ② 档操作提议',
+    version: 1,
+  },
+  {
     cliPath: ['admin', 'integration-assessment', 'get'],
     id: 'admin.integration-assessment.read',
     mode: 'query',
@@ -3563,6 +3728,11 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'identity.staff-account.create': 'clinmesh-administrator',
   'care-team.list': 'clinmesh-doctor',
   'care-team.transfer': 'clinmesh-doctor',
+  'clinical-changeset.read': 'clinmesh-doctor',
+  'clinical-changeset.propose': 'clinmesh-doctor',
+  'clinical-changeset.edit': 'clinmesh-doctor',
+  'clinical-changeset.adopt': 'clinmesh-doctor',
+  'clinical-changeset.dismiss': 'clinmesh-doctor',
   'evidence.external-report.ingest': 'clinmesh-administrator',
   'evidence.external-report.list': 'clinmesh-administrator',
   'evidence.patient.clinical-fact-ledger.read': 'clinmesh-doctor',
@@ -3576,6 +3746,12 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'admin.disease-packs.activate': 'clinmesh-administrator',
   'admin.deployment-policy.read': 'clinmesh-administrator',
   'admin.deployment-policy.update': 'clinmesh-administrator',
+  'agent-write-approval.read': 'clinmesh-administrator',
+  'agent-write-approval.update': 'clinmesh-administrator',
+  'agent-action.propose': 'clinmesh-shared',
+  'agent-action.list': 'clinmesh-shared',
+  'agent-action.approve': 'clinmesh-shared',
+  'agent-action.reject': 'clinmesh-shared',
   'inbound.sources.list': 'clinmesh-administrator',
   'inbound.dead-letters.list': 'clinmesh-administrator',
   'inbound.backfill.trigger': 'clinmesh-administrator',
@@ -3596,9 +3772,11 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
 function handlerOwnerFor(
   operation: HisOperationRuntimeDefinition,
 ): z.infer<typeof hisOperationHandlerOwnerSchema> {
+  if (operation.id.startsWith('agent-action.')) return 'AgentActionProposalService'
   if (
     operation.id.startsWith('admin.deployment-policy.')
     || operation.id.startsWith('admin.integration-assessment.')
+    || operation.id.startsWith('agent-write-approval.')
   ) return 'DataGovernanceService'
   if (operation.id.startsWith('admin.model-usage.')) return 'ModelUsageService'
   if (operation.id === 'admin.pci-case.prepare' || operation.id.startsWith('admin.authored-case-pack.')) return 'ScenarioDataService'
@@ -3628,6 +3806,9 @@ function handlerOwnerFor(
   }
   if (operation.id.startsWith('evidence.')) {
     return 'ClinicalEvidenceService'
+  }
+  if (operation.id.startsWith('clinical-changeset.')) {
+    return 'ClinicalProposalService'
   }
   return 'WorkflowService'
 }
@@ -3709,6 +3890,10 @@ export function assertHisOperationPreviewableInvariants(
 
 const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule>> = {
   // kernel
+  'agent-action.propose': 'kernel',
+  'agent-action.list': 'kernel',
+  'agent-action.approve': 'kernel',
+  'agent-action.reject': 'kernel',
   'command.receipt.get': 'kernel',
   'inbound.sources.list': 'kernel',
   'inbound.dead-letters.list': 'kernel',
@@ -3719,6 +3904,8 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   // data-governance
   'admin.deployment-policy.read': 'data-governance',
   'admin.deployment-policy.update': 'data-governance',
+  'agent-write-approval.read': 'data-governance',
+  'agent-write-approval.update': 'data-governance',
   'admin.integration-assessment.read': 'data-governance',
   'admin.integration-assessment.propose': 'data-governance',
   'admin.integration-assessment.probe': 'data-governance',
@@ -4005,6 +4192,12 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   // agent-runtime
   'admin.model-usage.feature-quotas.read': 'agent-runtime',
   'admin.model-usage.feature-quotas.update': 'agent-runtime',
+  // clinical-proposal
+  'clinical-changeset.read': 'clinical-proposal',
+  'clinical-changeset.propose': 'clinical-proposal',
+  'clinical-changeset.edit': 'clinical-proposal',
+  'clinical-changeset.adopt': 'clinical-proposal',
+  'clinical-changeset.dismiss': 'clinical-proposal',
   // fhir-interop
   'fhir.metadata.read': 'fhir-interop',
   'fhir.resource.read': 'fhir-interop',
@@ -4232,6 +4425,10 @@ export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new 
   'admin.integration-assessment.confirm',
   'admin.model-usage.feature-quotas.read',
   'admin.model-usage.feature-quotas.update',
+  'agent-action.approve',
+  'agent-action.reject',
+  'agent-write-approval.read',
+  'agent-write-approval.update',
   'care-team.transfer',
   'catalog.concept-mappings.approve',
   'catalog.concept-mappings.reject',
@@ -4246,6 +4443,35 @@ export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new 
 
 export function isHumanOnlyNoAgentGrantOperation(operationId: string): boolean {
   return HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS.has(operationId)
+}
+
+/**
+ * 判断某目录操作是否属于可由智能体经 `agent-action.propose` 提出的第 ② 档写操作。
+ * 规则：
+ * - 必须是 `mode: 'command'` 且 `risk: 'write'`；
+ * - 排除 `clinicalDocumentOperationIds.cancelSign`（本即可直调）；
+ * - 排除 `clinical-changeset.*`、`agent-action.*`、`agent-write-approval.*` 本身；
+ * - 排除人类/系统专属且禁止任何智能体代理的黑名单操作。
+ */
+export function isTier2ProposableOperation(
+  operation: Pick<HisOperationDefinition, 'id' | 'mode' | 'risk'>,
+): boolean {
+  return operation.mode === 'command'
+    && operation.risk === 'write'
+    && operation.id !== clinicalDocumentOperationIds.cancelSign
+    && !operation.id.startsWith('clinical-changeset.')
+    && !operation.id.startsWith('agent-action.')
+    && !operation.id.startsWith('agent-write-approval.')
+    && !isHumanOnlyNoAgentGrantOperation(operation.id)
+}
+
+export function listTier2ProposableOperations(
+  filter?: ActiveHisOperationsFilter,
+): readonly HisOperationDefinition[] {
+  const source = filter === undefined
+    ? hisOperationCatalog
+    : listActiveHisOperations(filter)
+  return source.filter(operation => isTier2ProposableOperation(operation))
 }
 
 export function getHisOperation(id: string): HisOperationDefinition {

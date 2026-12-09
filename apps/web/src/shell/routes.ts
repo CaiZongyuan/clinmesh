@@ -19,6 +19,7 @@ import {
   PaletteIcon,
   PillIcon,
   ReceiptTextIcon,
+  ShieldCheckIcon,
   StethoscopeIcon,
   UsersIcon,
 } from 'lucide-react'
@@ -52,6 +53,7 @@ export const settingsRoutes = [
   { key: 'modelsProvider', path: '/settings/models', icon: CpuIcon },
   { key: 'modelUsage', path: '/settings/model-usage', icon: ChartNoAxesCombinedIcon },
   { key: 'modulesAndPacks', path: '/settings/modules', icon: BlocksIcon },
+  { key: 'agentWriteApproval', path: '/settings/agent-write-approval', icon: ShieldCheckIcon },
   { key: 'staffAccounts', path: '/settings/staff', icon: UsersIcon },
   { key: 'artifactRemotes', path: '/settings/remotes', icon: CloudUploadIcon },
   ...(import.meta.env.DEV

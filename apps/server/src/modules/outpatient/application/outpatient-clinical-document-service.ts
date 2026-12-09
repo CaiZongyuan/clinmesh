@@ -275,6 +275,11 @@ export class OutpatientClinicalDocumentService {
         caseId: outpatientCase.case_id,
         endedAt: completedAt,
       })
+      this.#context.agentActionProposalLifecycle?.expirePendingProposalsForSubject(input.context, {
+        subjectKind: 'outpatient',
+        subjectId: outpatientCase.case_id,
+        expiredAt: completedAt,
+      })
       if (
         !this.#context.requiresLocalPayment
         && this.#context.hasPharmacy
@@ -1028,6 +1033,11 @@ export class OutpatientClinicalDocumentService {
         caseId: preview.case_id,
         endedAt: now,
       })
+      this.#context.agentActionProposalLifecycle?.expirePendingProposalsForSubject(input.context, {
+        subjectKind: 'outpatient',
+        subjectId: preview.case_id,
+        expiredAt: now,
+      })
       const created = [...(chargeItem === undefined ? [] : [chargeItem]), composition, bundle, provenance]
       const updated = [signedCondition, ...signedMedicationRequests, completedEncounter, completedTask]
       return {
@@ -1401,6 +1411,7 @@ export class OutpatientClinicalDocumentService {
   }
 
   saveClinicalDocumentDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     document: ClinicalDocumentContent
     encounterId: string
@@ -1432,6 +1443,13 @@ export class OutpatientClinicalDocumentService {
       this.#context.assertRole(input.context, ['outpatient-doctor'])
       const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
       this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
+      this.#context.assertLegacyDraftWritable(
+        input.context,
+        outpatientCase.case_id,
+        'clinical-note',
+        'encounter.clinical-document.draft.set',
+        input.bypassChangesetOwnershipGuard,
+      )
       this.#context.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
       const encounter = transaction.fhir.read(input.context, 'Encounter', input.encounterId)
       if (outpatientCase.status === 'completed' || encounter.status !== 'in-progress') {

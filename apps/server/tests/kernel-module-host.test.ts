@@ -64,6 +64,7 @@ import {
   type ClinicalEvidencePort,
 } from '../src/modules/clinical-evidence/ports.ts'
 import { clinicalEvidenceModule } from '../src/modules/clinical-evidence/module.ts'
+import { clinicalProposalModule } from '../src/modules/clinical-proposal/module.ts'
 import {
   CANONICAL_MODULE_CATALOG,
   assemblyProfileUpdateRequestSchema,
@@ -1493,8 +1494,8 @@ describe('OptionalModuleLoader and ModuleHost lifecycle & Safe-Mode Rollback', (
 })
 
 describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
-  it('declares all 20 L1-L4 modules with canonical layers, tiers, worlds, experimental flag, and disabled route prefixes', () => {
-    expect(CLINMESH_MODULE_CATALOG).toHaveLength(20)
+  it('declares all 21 L1-L4 modules with canonical layers, tiers, worlds, experimental flag, and disabled route prefixes', () => {
+    expect(CLINMESH_MODULE_CATALOG).toHaveLength(21)
     expect(CLINMESH_MODULE_CATALOG.map(entry => entry.id)).toEqual([
       'identity',
       'hospital-catalog',
@@ -1508,6 +1509,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       'remote-distribution',
       'outpatient',
       'inpatient',
+      'clinical-proposal',
       'case-simulation',
       'agent-runtime',
       'voice',
@@ -1537,6 +1539,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       'inpatient',
     ])
     expect(CLINMESH_MODULE_CATALOG.filter(entry => entry.layer === 3).map(entry => entry.id)).toEqual([
+      'clinical-proposal',
       'case-simulation',
     ])
     expect(CLINMESH_MODULE_CATALOG.filter(entry => entry.layer === 4).map(entry => entry.id)).toEqual([
@@ -1568,7 +1571,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       'agent-mirage',
     ])
 
-    // Only case-simulation and agent-mirage are sandbox-only; the remaining 18 support sandbox + live.
+    // Only case-simulation and agent-mirage are sandbox-only; the remaining 19 support sandbox + live.
     expect(
       CLINMESH_MODULE_CATALOG
         .filter(entry => !entry.worlds.includes('live'))
@@ -1579,7 +1582,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
     }
 
     const nonOptionalModules = CLINMESH_MODULE_CATALOG.filter(entry => entry.tier !== 'optional')
-    expect(nonOptionalModules).toHaveLength(12)
+    expect(nonOptionalModules).toHaveLength(13)
     for (const entry of nonOptionalModules) {
       expect(entry.disabledRoutePrefixes, entry.id).toEqual([])
     }
@@ -1627,6 +1630,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       remoteDistributionModule,
       outpatientModule,
       inpatientModule,
+      clinicalProposalModule,
       caseSimulationModule,
       agentRuntimeModule,
       voiceModule,

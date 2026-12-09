@@ -14,6 +14,8 @@ import type {
   StaffIdentityRecord,
 } from '@clinmesh/contracts/narrow-ports'
 import {
+  isHumanOnlyNoAgentGrantOperation,
+  isTier2ProposableOperation,
   matchHisOperation,
   type HisOperationDefinition,
   type HisOperationWorld,
@@ -48,13 +50,18 @@ import {
   FhirRepository,
   WorkspaceContextError,
   WorkspaceRepository,
+  getInProcessProposalDispatchContext,
   readFromDatabaseFileReadOnly,
   type ActorContext,
+  type AutoProposalVerifierPort,
   type ClinMeshDatabase,
   type CommandExecutor,
+  type DelegatedSessionVerifierPort,
   type DeploymentPolicyGuard,
+  type InProcessProposalDispatchContext,
   type ReadonlySqliteDriver,
   type RepositoryContext,
+  type VerifiedDelegatedSession,
 } from '../../../kernel/index.ts'
 import {
   DEFAULT_DEMO_PASSWORD,
@@ -276,6 +283,8 @@ export interface IdentityServiceOptions {
   launch?: LaunchConfig
   /** Optional direct-intake hook invoked only when an outpatient-doctor launches with patient/encounter context. */
   outpatientLaunchDirectIntake?: OutpatientLaunchDirectIntakePort
+  /** Optional delegated session verifier port (test fixture in W3-8, built-in assistant in W3-9). */
+  delegatedSessionVerifier?: DelegatedSessionVerifierPort | undefined
   trustedOrigins: string[]
 }
 
@@ -374,6 +383,8 @@ export class IdentityService implements IdentityPort {
   readonly #trustedOrigin: string
   readonly #trustedOrigins: Set<string>
   readonly #workspaces: WorkspaceRepository
+  #autoProposalVerifier: AutoProposalVerifierPort | undefined
+  #delegatedSessionVerifier: DelegatedSessionVerifierPort | undefined
   #launchPortResolver: LaunchPortResolver | undefined
 
   constructor(database: ClinMeshDatabase, options: IdentityServiceOptions) {
@@ -385,6 +396,7 @@ export class IdentityService implements IdentityPort {
     this.#deploymentPolicy = options.deploymentPolicy
     this.#currentWorldOverride = options.currentWorld
     this.#directOutpatientLaunchIntake = options.outpatientLaunchDirectIntake
+    this.#delegatedSessionVerifier = options.delegatedSessionVerifier
     this.#hasCustomPasswordHasher = options.passwordHasher !== undefined
     this.#passwordHasher = options.passwordHasher
     this.#launchVerifier = new LaunchTicketVerifier({
@@ -407,6 +419,28 @@ export class IdentityService implements IdentityPort {
 
   attachLaunchPorts(resolver: LaunchPortResolver): void {
     this.#launchPortResolver = resolver
+  }
+
+  attachAutoProposalVerifier(verifier: AutoProposalVerifierPort): void {
+    this.#autoProposalVerifier = verifier
+  }
+
+  attachDelegatedSessionVerifier(verifier: DelegatedSessionVerifierPort | undefined): void {
+    this.#delegatedSessionVerifier = verifier
+  }
+
+  hasActiveGrantProposeOperation(
+    scope: RepositoryContext,
+    grantId: string,
+    operationId: string,
+  ): boolean {
+    return this.#repository.hasAgentGrantOperation(
+      scope.workspaceId,
+      scope.epoch,
+      grantId,
+      operationId,
+      'propose',
+    )
   }
 
   announceLaunchStartupStatus(): void {
@@ -460,11 +494,95 @@ export class IdentityService implements IdentityPort {
     const workspace = this.#workspaces.getWorkspaceState(context.workspaceId)
     if (workspace === undefined) return 'inactive'
     const currentWorld = this.#resolveWorldMode(workspace.worldMode)
+    const nowIso = this.#now().toISOString()
+
+    if (context.actorKind === 'agent') {
+      if (
+        context.delegatedSessionId !== undefined
+        && context.delegatedSessionId !== null
+        && context.delegatingActorId !== undefined
+        && context.delegatingActorId !== null
+      ) {
+        if (
+          this.#delegatedSessionVerifier === undefined
+          || !this.#delegatedSessionVerifier.verifySession({
+            actorId: context.actorId,
+            delegatedSessionId: context.delegatedSessionId,
+            delegatingActorId: context.delegatingActorId,
+            epoch: context.epoch,
+            practitionerRoleId: context.practitionerRoleId ?? '',
+            workspaceId: context.workspaceId,
+          })
+        ) {
+          return 'inactive'
+        }
+        if (context.autoProposalId !== undefined) {
+          const verified = this.#autoProposalVerifier?.isAutoProposalAuthorizedForBackground({
+            actorId: context.actorId,
+            delegatedSessionId: context.delegatedSessionId,
+            epoch: context.epoch,
+            operations,
+            proposalId: context.autoProposalId,
+            workspaceId: context.workspaceId,
+          })
+          if (!verified?.ok || verified.operationId === undefined) return 'inactive'
+          const op = this.#operationsById.get(verified.operationId)
+          if (op === undefined) return 'inactive'
+          if (!op.worlds.includes(currentWorld) || !op.roles.includes(context.roleCode as RoleCode)) {
+            return 'inactive'
+          }
+          return 'active'
+        }
+        if (operations.length === 0) return 'active'
+        return operations.some((operationId) => {
+          const op = this.#operationsById.get(operationId)
+          return op !== undefined
+            && !isHumanOnlyNoAgentGrantOperation(op.id)
+            && op.identities.includes('agent')
+            && op.worlds.includes(currentWorld)
+            && op.roles.includes(context.roleCode as RoleCode)
+        })
+          ? 'active'
+          : 'inactive'
+      }
+
+      if (context.agentGrantId !== undefined && context.autoProposalId !== undefined) {
+        const verified = this.#autoProposalVerifier?.isAutoProposalAuthorizedForBackground({
+          actorId: context.actorId,
+          agentGrantId: context.agentGrantId,
+          epoch: context.epoch,
+          operations,
+          proposalId: context.autoProposalId,
+          workspaceId: context.workspaceId,
+        })
+        if (!verified?.ok || verified.operationId === undefined) return 'inactive'
+        const op = this.#operationsById.get(verified.operationId)
+        if (op === undefined) return 'inactive'
+        if (!op.worlds.includes(currentWorld) || !op.roles.includes(context.roleCode as RoleCode)) {
+          return 'inactive'
+        }
+        const grantActive = this.#repository.isAgentGrantActiveForProposeOperation({
+          actorId: context.actorId,
+          catalogHash: this.#catalogHash,
+          epoch: context.epoch,
+          grantId: context.agentGrantId,
+          nowIso,
+          operationId: verified.operationId,
+          practitionerRoleId: context.practitionerRoleId ?? '',
+          roleCode: context.roleCode,
+          scenarioRunId: context.scenarioRunId,
+          workspaceId: context.workspaceId,
+          workspacePolicyVersion: workspace.policyVersion,
+        })
+        return grantActive ? 'active' : 'inactive'
+      }
+    }
+
     const authorized = this.#repository.isActorContextAuthorized({
       catalogHash: this.#catalogHash,
       context,
       currentWorld,
-      nowIso: this.#now().toISOString(),
+      nowIso,
       operations,
       ...(this.#operations === undefined ? {} : { operationsCatalog: this.#operations }),
       workspacePolicyVersion: workspace.policyVersion,
@@ -477,7 +595,11 @@ export class IdentityService implements IdentityPort {
   }
 
   assertTrustedMutation(headers: Headers): void {
+    if (getInProcessProposalDispatchContext(headers) !== undefined) return
     if (parseBearerAgentToken(headers.get('authorization')) !== undefined && headers.get('cookie') === null) return
+    if (headers.get('cookie') === null && this.#delegatedSessionVerifier?.resolveFromHeaders(headers) !== undefined) {
+      return
+    }
     const origin = headers.get('origin')
     if (origin === null || !this.#trustedOrigins.has(origin)) {
       throw new IdentityError('CSRF_REJECTED', 'The request origin is not trusted')
@@ -581,6 +703,8 @@ export class IdentityService implements IdentityPort {
         ? ['command.receipt.get']
         : []),
     ])].toSorted()
+    const proposeOperationIds = [...new Set(input.proposeOperationIds ?? [])].toSorted()
+    const invokeOperationSet = new Set(operationIds)
     for (const operationId of operationIds) {
       const operation = this.#requireOperation(operationId)
       if (!operation.worlds.includes(currentWorld)) {
@@ -602,12 +726,44 @@ export class IdentityService implements IdentityPort {
         )
       }
     }
+    for (const operationId of proposeOperationIds) {
+      if (invokeOperationSet.has(operationId)) {
+        throw new IdentityError(
+          'OPERATION_NOT_ALLOWED',
+          `Operation ${operationId} cannot appear in both invoke and propose lists`,
+        )
+      }
+      const operation = this.#requireOperation(operationId)
+      if (!isTier2ProposableOperation(operation)) {
+        throw new IdentityError(
+          'OPERATION_NOT_PROPOSABLE',
+          `Operation ${operationId} cannot be granted as propose-only`,
+        )
+      }
+      if (!operation.worlds.includes(currentWorld)) {
+        throw new IdentityError(
+          'OPERATION_WORLD_NOT_ALLOWED',
+          `Operation ${operationId} is not available in the ${currentWorld} world`,
+        )
+      }
+      if (!operation.roles.includes(role.code)) {
+        throw new IdentityError(
+          'OPERATION_NOT_ALLOWED',
+          `Operation ${operationId} is not available to Practitioner Role ${role.code}`,
+        )
+      }
+    }
     return this.#commands.execute({
       context: session.actor,
       dataSchema: agentCapabilityGrantSchema,
       expectedVersions: {},
       idempotencyKey,
-      input: { ...input, operationIds, purpose },
+      input: {
+        ...input,
+        operationIds,
+        ...(proposeOperationIds.length === 0 ? {} : { proposeOperationIds }),
+        purpose,
+      },
       operation: 'agent-grant.create',
       replay: 'reject',
       storedResponse: response => ({
@@ -618,6 +774,9 @@ export class IdentityService implements IdentityPort {
           grantId: response.data.grantId,
           operationIds: response.data.operationIds,
           practitionerRoleId: response.data.practitionerRoleId,
+          ...(response.data.proposeOperationIds === undefined
+            ? {}
+            : { proposeOperationIds: response.data.proposeOperationIds }),
           purpose: response.data.purpose,
         },
       }),
@@ -637,6 +796,7 @@ export class IdentityService implements IdentityPort {
         operationIds,
         policyVersion: workspace.policyVersion,
         practitionerRoleId: input.practitionerRoleId,
+        proposeOperationIds,
         purpose,
         scenarioRunId: session.actor.scenarioRunId,
         tokenHash: hashAgentToken(token),
@@ -649,6 +809,7 @@ export class IdentityService implements IdentityPort {
           grantId,
           operationIds,
           practitionerRoleId: input.practitionerRoleId,
+          ...(proposeOperationIds.length === 0 ? {} : { proposeOperationIds }),
           purpose,
           token,
         },
@@ -677,8 +838,16 @@ export class IdentityService implements IdentityPort {
     operationId: string,
     options?: Pick<ResolveSessionContextOptions, 'requirePractitionerRoleHeader'>,
   ): Promise<ActorContext> {
+    const dispatch = getInProcessProposalDispatchContext(headers)
+    if (dispatch !== undefined) {
+      return this.#resolveInProcessProposalActor(dispatch, operationId)
+    }
     const token = parseBearerAgentToken(headers.get('authorization'))
     if (token === undefined) {
+      const delegated = this.#delegatedSessionVerifier?.resolveFromHeaders(headers)
+      if (delegated !== undefined) {
+        return this.#resolveDelegatedSessionActor(delegated, operationId)
+      }
       const boundMeta = getBoundHttpRequestMeta(headers)
       const catalogOp = this.#operationsById.get(operationId)
       const requireHeader = options?.requirePractitionerRoleHeader
@@ -705,7 +874,21 @@ export class IdentityService implements IdentityPort {
     pathname: string,
   ): Promise<ActorContext> {
     const operation = matchHisOperation(method, pathname)
+    const dispatch = getInProcessProposalDispatchContext(headers)
+    if (dispatch !== undefined) {
+      if (operation === undefined) {
+        throw new IdentityError('OPERATION_NOT_ALLOWED', 'The dispatched request is not a recognized HIS operation')
+      }
+      return this.#resolveInProcessProposalActor(dispatch, operation.id)
+    }
     if (parseBearerAgentToken(headers.get('authorization')) === undefined) {
+      const delegated = this.#delegatedSessionVerifier?.resolveFromHeaders(headers)
+      if (delegated !== undefined) {
+        if (operation === undefined) {
+          throw new IdentityError('OPERATION_NOT_ALLOWED', 'The request is not an allowed delegated Agent operation')
+        }
+        return this.#resolveDelegatedSessionActor(delegated, operation.id)
+      }
       const requireHeader = requiresPractitionerRoleHeader(method, pathname)
       if (operation === undefined) {
         return (await this.resolveSessionContext(headers, {
@@ -733,6 +916,66 @@ export class IdentityService implements IdentityPort {
       ? 'admin.authored-case-pack.prepare'
       : targetOperationId
     if (token === undefined) {
+      const delegated = this.#delegatedSessionVerifier?.resolveFromHeaders(headers)
+      if (delegated !== undefined) {
+        const requestOperation = matchHisOperation(method, pathname)
+        if (requestOperation === undefined) {
+          throw new IdentityError('OPERATION_NOT_ALLOWED', 'The request is not an allowed delegated Agent operation')
+        }
+        const workspace = this.#workspaces.getWorkspaceState(delegated.workspaceId)
+        if (workspace === undefined) {
+          throw new IdentityError('AGENT_TOKEN_INVALID', 'The delegated session workspace is unavailable')
+        }
+        const worldMode = this.#resolveWorldMode(workspace.worldMode)
+        if (
+          !this.#delegatedSessionVerifier!.verifySession({
+            actorId: delegated.actorId,
+            delegatedSessionId: delegated.delegatedSessionId,
+            delegatingActorId: delegated.delegatingActorId,
+            epoch: delegated.epoch,
+            practitionerRoleId: delegated.practitionerRoleId,
+            workspaceId: delegated.workspaceId,
+          })
+        ) {
+          throw new IdentityError('AGENT_TOKEN_INVALID', 'The delegated session is no longer valid')
+        }
+        const resolvedRequestOp = this.#requireOperation(requestOperation.id)
+        const targetOperation = this.#requireOperation(canonicalTargetOperationId)
+        if (!resolvedRequestOp.worlds.includes(worldMode)) {
+          throw new IdentityError(
+            'OPERATION_WORLD_NOT_ALLOWED',
+            `Operation ${resolvedRequestOp.id} is not available in the ${worldMode} world`,
+          )
+        }
+        if (!targetOperation.worlds.includes(worldMode)) {
+          throw new IdentityError(
+            'OPERATION_WORLD_NOT_ALLOWED',
+            `Operation ${targetOperation.id} is not available in the ${worldMode} world`,
+          )
+        }
+        if (!targetOperation.roles.includes(delegated.roleCode)) {
+          throw new IdentityError(
+            'ROLE_NOT_ALLOWED',
+            `Operation ${targetOperation.id} is not available to Practitioner Role ${delegated.roleCode}`,
+          )
+        }
+        const allowedDirectly = !isHumanOnlyNoAgentGrantOperation(targetOperation.id)
+          && targetOperation.identities.includes('agent')
+        const allowedByAutoProposal = this.#autoProposalVerifier?.hasActiveOrExecutedAutoProposal({
+          actorId: delegated.actorId,
+          delegatedSessionId: delegated.delegatedSessionId,
+          epoch: delegated.epoch,
+          operationId: targetOperation.id,
+          workspaceId: delegated.workspaceId,
+        }) === true
+        if (!allowedDirectly && !allowedByAutoProposal) {
+          throw new IdentityError(
+            'OPERATION_IDENTITY_NOT_ALLOWED',
+            `Operation ${targetOperation.id} is not allowed for this delegated session`,
+          )
+        }
+        return this.#delegatedActorContext(delegated)
+      }
       const requireHeader = requiresPractitionerRoleHeader(method, pathname)
       const session = await this.resolveSessionContext(headers, {
         requirePractitionerRoleHeader: requireHeader,
@@ -770,7 +1013,27 @@ export class IdentityService implements IdentityPort {
       )
     }
     this.#assertAgentOperationAllowed(row, resolvedRequestOperation.id, worldMode)
-    this.#assertAgentOperationAllowed(row, targetOperation.id, worldMode)
+    try {
+      this.#assertAgentOperationAllowed(row, targetOperation.id, worldMode)
+    } catch (error) {
+      const allowedByAutoProposal = targetOperation.worlds.includes(worldMode)
+        && targetOperation.roles.includes(row.role_code)
+        && this.#repository.hasAgentGrantOperation(
+          row.workspace_id,
+          row.epoch,
+          row.grant_id,
+          targetOperation.id,
+          'propose',
+        )
+        && this.#autoProposalVerifier?.hasActiveOrExecutedAutoProposal({
+          actorId: row.actor_id,
+          agentGrantId: row.grant_id,
+          epoch: row.epoch,
+          operationId: targetOperation.id,
+          workspaceId: row.workspace_id,
+        }) === true
+      if (!allowedByAutoProposal) throw error
+    }
     return this.#agentActorContext(row)
   }
 
@@ -860,6 +1123,11 @@ export class IdentityService implements IdentityPort {
       row.epoch,
       row.grant_id,
     )
+    const proposeOperationIds = this.#repository.listAgentGrantProposeOperationIds(
+      row.workspace_id,
+      row.epoch,
+      row.grant_id,
+    )
     return agentCapabilityContextSchema.parse({
       actor: {
         actorId: row.actor_id,
@@ -881,6 +1149,7 @@ export class IdentityService implements IdentityPort {
         grantId: row.grant_id,
         operationIds,
         policyVersion: row.policy_version,
+        ...(proposeOperationIds.length === 0 ? {} : { proposeOperationIds }),
         purpose: row.purpose,
       },
       purpose: row.purpose,
@@ -2327,6 +2596,11 @@ export class IdentityService implements IdentityPort {
       runStatus,
       workspacePolicyVersion: workspace?.policyVersion ?? -1,
     })
+    const proposeOperationIds = this.#repository.listAgentGrantProposeOperationIds(
+      row.workspace_id,
+      row.epoch,
+      row.grant_id,
+    )
     return agentCapabilityGrantViewSchema.parse({
       agentClientId: row.agent_client_id,
       createdAt: row.created_at,
@@ -2334,6 +2608,7 @@ export class IdentityService implements IdentityPort {
       grantId: row.grant_id,
       operationIds: this.#repository.listAgentGrantOperationIds(row.workspace_id, row.epoch, row.grant_id),
       practitionerRoleId: row.practitioner_role_id,
+      ...(proposeOperationIds.length === 0 ? {} : { proposeOperationIds }),
       purpose: row.purpose,
       revokedAt: row.revoked_at,
       status,
@@ -2399,6 +2674,158 @@ export class IdentityService implements IdentityPort {
     }
   }
 
+  #delegatedActorContext(session: VerifiedDelegatedSession): ActorContext {
+    return {
+      actorId: session.actorId,
+      actorKind: 'agent',
+      delegatedSessionId: session.delegatedSessionId,
+      delegatingActorId: session.delegatingActorId,
+      epoch: session.epoch,
+      locationId: session.locationId,
+      organizationId: session.organizationId,
+      practitionerId: session.practitionerId,
+      practitionerRoleId: session.practitionerRoleId,
+      roleCode: session.roleCode,
+      scenarioRunId: session.scenarioRunId,
+      workspaceId: session.workspaceId,
+    }
+  }
+
+  #resolveDelegatedSessionActor(
+    session: VerifiedDelegatedSession,
+    operationId: string,
+  ): ActorContext {
+    const workspace = this.#workspaces.getWorkspaceState(session.workspaceId)
+    if (workspace === undefined) {
+      throw new IdentityError('AGENT_TOKEN_INVALID', 'The delegated session workspace is unavailable')
+    }
+    const currentWorld = this.#resolveWorldMode(workspace.worldMode)
+    if (
+      this.#delegatedSessionVerifier === undefined
+      || !this.#delegatedSessionVerifier.verifySession({
+        actorId: session.actorId,
+        delegatedSessionId: session.delegatedSessionId,
+        delegatingActorId: session.delegatingActorId,
+        epoch: session.epoch,
+        practitionerRoleId: session.practitionerRoleId,
+        workspaceId: session.workspaceId,
+      })
+    ) {
+      throw new IdentityError('AGENT_TOKEN_INVALID', 'The delegated session is no longer valid')
+    }
+    const operation = this.#requireOperation(operationId)
+    if (!operation.worlds.includes(currentWorld)) {
+      throw new IdentityError(
+        'OPERATION_WORLD_NOT_ALLOWED',
+        `Operation ${operation.id} is not available in the ${currentWorld} world`,
+      )
+    }
+    if (isHumanOnlyNoAgentGrantOperation(operation.id) || !operation.identities.includes('agent')) {
+      throw new IdentityError(
+        'OPERATION_IDENTITY_NOT_ALLOWED',
+        `Operation ${operation.id} is not allowed for delegated agent sessions`,
+      )
+    }
+    if (!operation.roles.includes(session.roleCode)) {
+      throw new IdentityError(
+        'ROLE_NOT_ALLOWED',
+        `Operation ${operation.id} is not available to Practitioner Role ${session.roleCode}`,
+      )
+    }
+    return this.#delegatedActorContext(session)
+  }
+
+  #resolveInProcessProposalActor(
+    dispatch: InProcessProposalDispatchContext,
+    operationId: string,
+  ): ActorContext {
+    const workspace = this.#workspaces.getWorkspaceState(dispatch.workspaceId)
+    if (workspace === undefined) {
+      throw new IdentityError('AUTHENTICATION_REQUIRED', 'Workspace state is unavailable')
+    }
+    const currentWorld = this.#resolveWorldMode(workspace.worldMode)
+    const operation = this.#requireOperation(operationId)
+
+    if (dispatch.kind === 'approved-proposal') {
+      if (dispatch.operationId !== operation.id) {
+        throw new IdentityError('OPERATION_NOT_ALLOWED', 'Dispatched operation does not match approved proposal')
+      }
+      this.#assertHumanOperationAllowed(dispatch.actor, operation.id, {
+        auditDeniedRead: false,
+        currentWorld,
+      })
+      return dispatch.actor
+    }
+
+    // auto-proposal：网关核验提议存在、为免审批、仍待执行，且提出者／目标操作／输入一致，
+    // 并复检外部授权或委托会话仍有效后，放行第 2、3 步；第 1 步（世界）与第 4 步（岗位）照常拦截。
+    if (dispatch.operationId !== operation.id || this.#autoProposalVerifier === undefined) {
+      throw new IdentityError('OPERATION_NOT_ALLOWED', 'Auto-proposal dispatch context is invalid')
+    }
+    const verified = this.#autoProposalVerifier.verifyPendingAutoProposalForDispatch({
+      canonicalInputJson: dispatch.canonicalInputJson,
+      epoch: dispatch.epoch,
+      operationId: operation.id,
+      proposalId: dispatch.proposalId,
+      proposedByActorId: dispatch.actor.actorId,
+      workspaceId: dispatch.workspaceId,
+    })
+    if (!verified.ok) {
+      throw new IdentityError('OPERATION_NOT_ALLOWED', 'Auto-proposal verification failed or proposal is no longer pending')
+    }
+    if (verified.agentGrantId !== null) {
+      const grantActive = this.#repository.isAgentGrantActiveForProposeOperation({
+        actorId: dispatch.actor.actorId,
+        catalogHash: this.#catalogHash,
+        epoch: dispatch.epoch,
+        grantId: verified.agentGrantId,
+        nowIso: this.#now().toISOString(),
+        operationId: operation.id,
+        practitionerRoleId: verified.delegatedPractitionerRoleId ?? dispatch.actor.practitionerRoleId ?? '',
+        roleCode: dispatch.actor.roleCode,
+        scenarioRunId: dispatch.actor.scenarioRunId,
+        workspaceId: dispatch.workspaceId,
+        workspacePolicyVersion: workspace.policyVersion,
+      })
+      if (!grantActive) {
+        throw new IdentityError('AGENT_TOKEN_INVALID', 'The Agent Capability Grant for this auto-proposal is no longer active')
+      }
+    } else if (verified.delegatedSessionId !== null && verified.delegatingActorId !== null) {
+      const sessionValid = this.#delegatedSessionVerifier?.verifySession({
+        actorId: dispatch.actor.actorId,
+        delegatedSessionId: verified.delegatedSessionId,
+        delegatingActorId: verified.delegatingActorId,
+        epoch: dispatch.epoch,
+        practitionerRoleId: verified.delegatedPractitionerRoleId ?? dispatch.actor.practitionerRoleId ?? '',
+        workspaceId: dispatch.workspaceId,
+      }) === true
+      if (!sessionValid) {
+        throw new IdentityError('AGENT_TOKEN_INVALID', 'The delegated session for this auto-proposal is no longer active')
+      }
+    } else {
+      throw new IdentityError('AGENT_TOKEN_INVALID', 'Auto-proposal lacks a valid agent grant or delegated session')
+    }
+
+    // Step 1: world
+    if (!operation.worlds.includes(currentWorld)) {
+      throw new IdentityError(
+        'OPERATION_WORLD_NOT_ALLOWED',
+        `Operation ${operation.id} is not available in the ${currentWorld} world`,
+      )
+    }
+    // Step 4: role
+    if (!operation.roles.includes(dispatch.actor.roleCode as RoleCode)) {
+      throw new IdentityError(
+        'ROLE_NOT_ALLOWED',
+        `Operation ${operation.id} is not available to Practitioner Role ${dispatch.actor.roleCode}`,
+      )
+    }
+    return {
+      ...dispatch.actor,
+      autoProposalId: dispatch.proposalId,
+    }
+  }
+
   #assertAgentOperationAllowed(
     row: ActiveAgentTokenRow,
     operationId: string,
@@ -2414,6 +2841,7 @@ export class IdentityService implements IdentityPort {
         row.epoch,
         row.grant_id,
         operation.id,
+        'invoke',
       ),
       operation,
       roleCode: row.role_code,

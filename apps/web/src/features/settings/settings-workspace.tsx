@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { ModulesAndPacksSettingsPage } from '../data-governance/index.ts'
+import { AgentWriteApprovalSettingsPage } from './agent-write-approval-settings-page.tsx'
 import { AppearanceSettingsPage } from './appearance-settings-page.tsx'
 import { ModelUsageWorkspace } from './model-usage-workspace.tsx'
 import { ModelsSettingsPage } from './models-settings-page.tsx'
@@ -63,6 +64,10 @@ export function SettingsWorkspace({
 
   if (activeSection === 'modulesAndPacks') {
     return <ModulesAndPacksSettingsPage locale={locale} session={session} />
+  }
+
+  if (activeSection === 'agentWriteApproval') {
+    return <AgentWriteApprovalSettingsPage locale={locale} session={session} />
   }
 
   if (activeSection === 'staffAccounts') {

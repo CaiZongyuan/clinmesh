@@ -230,7 +230,7 @@ function seedBaselineWithAllReferencingTables(
   )
 
   if (options.includeFollowupNurseRole) {
-    // 0147 在旧库升级时会自动回填上述 2 条已认领门诊病例的 unit-pool 与 outpatient-attending；
+    // 0148 在旧库升级时会自动回填上述 2 条已认领门诊病例的 unit-pool 与 outpatient-attending；
     // 全新建库路径在此写入完全等价的 4 条记录以覆盖第 8 张引用表并保持 canonicalStateHash 一致。
     database.driver.prepare(`
       INSERT INTO care_team_assignment (
@@ -316,11 +316,13 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
     expect(tableSql).toContain('STRICT')
     expect(tableSql).toContain("'followup-nurse'")
 
-    // 验证全部引用 practitioner_role_binding 的既有表均纳入覆盖（含原有 6 张表、0142 clinical_finding_link 与 0147 care_team_assignment）
+    // 验证全部引用 practitioner_role_binding 的既有表均纳入覆盖（含原有 6 张表、0142 clinical_finding_link、0148 care_team_assignment 与 0149 clinical_changeset_group / clinical_directive_receipt）
     const referencingTables = findReferencingTables(freshDb, 'practitioner_role_binding')
     expect(referencingTables).toEqual([
       'agent_capability_grant',
       'care_team_assignment',
+      'clinical_changeset_group',
+      'clinical_directive_receipt',
       'clinical_finding_link',
       'membership_practitioner_role',
       'no_medication_conclusion',
@@ -381,19 +383,25 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
     // 真实升级至最新版本
     const upgradeResult = applyMigrations(legacyDb)
     expect(upgradeResult).toEqual({
-      applied: [TARGET_MIGRATION, '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql'],
+      applied: [TARGET_MIGRATION, '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDb.diagnostics().foreignKeys).toBe(true)
     expect(legacyDb.diagnostics().integrity).toBe('ok')
     expect(legacyDb.driver.pragma('foreign_key_check')).toEqual([])
 
-    // 确认 7 张引用表数据完整无损，且删除被引用的岗位行仍受外键保护
+    // 确认升级前预置的引用表（含 0148 自动回填的 care_team_assignment）数据完整无损，
+    // 0149 新增表在旧库升级后保持空表，且删除被引用的岗位行仍受外键保护
+    const post0148EmptyTables = new Set(['clinical_changeset_group', 'clinical_directive_receipt'])
     for (const table of referencingTables) {
       const count = countRowSchema.parse(
         legacyDb.driver.prepare(`SELECT COUNT(*) AS total FROM "${table}"`).get(),
       ).total
-      expect(count, `table ${table} should retain seeded rows after rebuild`).toBeGreaterThanOrEqual(1)
+      if (post0148EmptyTables.has(table)) {
+        expect(count, `table ${table} introduced in 0149 should start empty after upgrade`).toBe(0)
+      } else {
+        expect(count, `table ${table} should retain seeded rows after rebuild`).toBeGreaterThanOrEqual(1)
+      }
     }
     expect(countRowSchema.parse(
       legacyDb.driver.prepare('SELECT COUNT(*) AS total FROM auth_session_context').get(),

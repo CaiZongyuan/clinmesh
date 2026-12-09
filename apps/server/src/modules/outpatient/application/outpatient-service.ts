@@ -1,6 +1,11 @@
 import type { DoctorCaseHistoryDetailInput, DoctorCaseHistoryInput } from '@clinmesh/contracts/agent'
 import type { ConfirmDoctorPreparationRequest, DoctorRecommendationKind } from '@clinmesh/contracts/doctor-recommendations'
-import type { consultationReplyErrorCodeSchema, DoctorQueueView, PrescriptionConflictReason } from '@clinmesh/contracts/his'
+import {
+  clinicalDocumentDraftContentSchema,
+  type consultationReplyErrorCodeSchema,
+  type DoctorQueueView,
+  type PrescriptionConflictReason,
+} from '@clinmesh/contracts/his'
 import type { z } from 'zod'
 import type {
   ActorContext,
@@ -11,8 +16,12 @@ import type {
 } from '../../../kernel/index.ts'
 import type {
   OutpatientConsultationDialoguePort,
+  OutpatientLegacyDraftOwnershipGuard,
   OutpatientPort,
+  OutpatientSubjectSummary,
+  OutpatientUncommittedLegacyDrafts,
 } from '../ports.ts'
+import { storedDiagnosisDraftContentSchema } from '../domain/outpatient-rules.ts'
 import { ConsultationReplyAttempts } from './consultation-reply-attempts.ts'
 
 class ConsultationDialogueUnavailableError extends Error {
@@ -81,6 +90,46 @@ export class OutpatientService implements OutpatientPort {
 
   attachConsultationDialogue(dialogue: OutpatientConsultationDialoguePort): void {
     this.#consultationDialogue = dialogue
+  }
+
+  setLegacyDraftOwnershipGuard(guard: OutpatientLegacyDraftOwnershipGuard | undefined): void {
+    this.context.setLegacyDraftOwnershipGuard(guard)
+  }
+
+  resolveOutpatientSubjectSummary(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): OutpatientSubjectSummary | undefined {
+    const row = this.context.cases.findCaseById(context, caseId)
+    if (row === undefined) return undefined
+    return {
+      caseId: row.case_id,
+      encounterId: row.encounter_id,
+      patientId: row.patient_id,
+      status: row.status,
+    }
+  }
+
+  readUncommittedLegacyDrafts(
+    context: ActorContext,
+    caseId: string,
+  ): OutpatientUncommittedLegacyDrafts {
+    const docRow = this.context.documents.findStructuredDocumentDraft(context, caseId)
+    const clinicalDocument = docRow === undefined
+      ? undefined
+      : clinicalDocumentDraftContentSchema.parse(JSON.parse(docRow.content_json))
+    const diagRow = this.context.diagnoses.findDiagnosisState(context, caseId)
+    const diagnosis = diagRow?.status === 'draft' && diagRow.draft_json !== null
+      ? storedDiagnosisDraftContentSchema.parse(JSON.parse(diagRow.draft_json)).entries.map(entry => ({
+          catalogItemId: entry.catalogItemId,
+          role: entry.role,
+          ...(entry.note === undefined ? {} : { note: entry.note }),
+        }))
+      : undefined
+    return {
+      ...(clinicalDocument === undefined ? {} : { clinicalDocument }),
+      ...(diagnosis === undefined || diagnosis.length === 0 ? {} : { diagnosis }),
+    }
   }
 
   // ── Catalogs & Hospital Services ───────────────────────────────────────────

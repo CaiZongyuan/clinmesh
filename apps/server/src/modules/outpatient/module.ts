@@ -2,6 +2,7 @@ import type { FhirResource } from '@clinmesh/contracts/fhir'
 import { allocateRegistrationNumber } from '../../infrastructure/sqlite/registration-numbering.ts'
 import { WorkspaceRepository } from '../../infrastructure/sqlite/workspace-repository.ts'
 import {
+  AGENT_ACTION_PROPOSAL_SUBJECT_LIFECYCLE_PORT,
   AuditQuery,
   ClinicalRequestContextRepository,
   createDisabledPortProxy,
@@ -482,6 +483,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       })
 
       const workflowContext = new OutpatientWorkflowContext({
+        agentActionProposalLifecycle: context.ports.tryResolve(AGENT_ACTION_PROPOSAL_SUBJECT_LIFECYCLE_PORT),
         billing: createUnlinkedPortPlaceholder<BillingPort>(BILLING_PORT),
         careTeamWrite: context.ports.tryResolve(CARE_TEAM_WRITE_PORT),
         catalog: catalogPort,
@@ -1044,6 +1046,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
           )
           workflowContext.attachPorts({
             accessJudgment,
+            agentActionProposalLifecycle: linkContext.ports.tryResolve(AGENT_ACTION_PROPOSAL_SUBJECT_LIFECYCLE_PORT),
             billing: linkContext.optionalPort(BILLING_PORT),
             careTeamWrite: linkContext.ports.tryResolve(CARE_TEAM_WRITE_PORT),
             cds: linkContext.optionalPort(CDS_PORT),

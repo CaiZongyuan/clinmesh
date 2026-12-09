@@ -64,6 +64,7 @@ import {
 import type { PharmacyRepository } from '../infra/pharmacy-repository.ts'
 import {
   type PharmacyContextPort,
+  type PharmacyLegacyDraftOwnershipGuard,
   type PharmacyOutpatientContextPort,
   type PharmacyWorkflowErrorCode,
 } from '../ports.ts'
@@ -121,6 +122,7 @@ export class OutpatientPrescriptionService {
   readonly #outpatient: PharmacyOutpatientContextPort
   readonly #repository: PharmacyRepository
   readonly #isLocalPaymentRequired: () => boolean
+  #legacyDraftOwnershipGuard: PharmacyLegacyDraftOwnershipGuard | undefined
 
   constructor(options: OutpatientPrescriptionServiceOptions) {
     this.#billing = options.billing
@@ -142,6 +144,44 @@ export class OutpatientPrescriptionService {
     clinicalQuality?: ClinicalQualityCheck,
   ): Error {
     return createPharmacyWorkflowError(this.#contextPort, code, message, conflict, reason, clinicalQuality)
+  }
+
+  setLegacyDraftOwnershipGuard(guard: PharmacyLegacyDraftOwnershipGuard | undefined): void {
+    this.#legacyDraftOwnershipGuard = guard
+  }
+
+  readUncommittedPrescriptionDraft(
+    context: ActorContext,
+    caseId: string,
+  ): PrescriptionDraftItem[] | undefined {
+    const state = this.#repository.findPrescriptionDraftState(context, caseId)
+    if (state === undefined || state.draft_json === null) return undefined
+    const parsed = prescriptionDraftContentSchema.parse(JSON.parse(state.draft_json))
+    if (parsed.items.length === 0) return undefined
+    return parsed.items.map(item => ({
+      catalogItemId: item.catalogItemId,
+      courseDays: item.courseDays,
+      doseText: item.doseText,
+      frequencyCode: item.frequencyCode,
+      routeCode: item.routeCode,
+      quantity: item.quantity,
+      ...(item.instructions === undefined ? {} : { instructions: item.instructions }),
+    }))
+  }
+
+  #assertLegacyDraftWritable(
+    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+    operationId: string,
+    bypass?: boolean,
+  ): void {
+    if (bypass === true) return
+    this.#legacyDraftOwnershipGuard?.assertLegacyDraftWritable({
+      context,
+      caseId,
+      groupKind: 'prescription-sheet',
+      operationId,
+    })
   }
 
   #resolvePractitionerRoleDisplayName(
@@ -491,6 +531,7 @@ export class OutpatientPrescriptionService {
   }
 
   savePrescriptionDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -518,6 +559,7 @@ export class OutpatientPrescriptionService {
   }
 
   applySavePrescriptionDraft(_transaction: CommandTransaction, input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -529,6 +571,12 @@ export class OutpatientPrescriptionService {
     this.assertPrescriptionConclusionSupported(input.context)
     const outpatientCase = this.#outpatient.caseByEncounter(input.context, input.encounterId)
     this.#outpatient.assertCaseResponsibility(input.context, outpatientCase.case_id)
+    this.#assertLegacyDraftWritable(
+      input.context,
+      outpatientCase.case_id,
+      'encounter.prescription.draft.set',
+      input.bypassChangesetOwnershipGuard,
+    )
     const encounter = this.#fhir.read(input.context, 'Encounter', input.encounterId)
     if (encounter.status !== 'in-progress' || outpatientCase.status === 'completed') {
       throw this.#workflowError(
@@ -613,6 +661,7 @@ export class OutpatientPrescriptionService {
   }
 
   deletePrescriptionDraft(input: {
+    bypassChangesetOwnershipGuard?: boolean | undefined
     context: ActorContext
     encounterId: string
     expectedDraftVersion: number
@@ -647,6 +696,12 @@ export class OutpatientPrescriptionService {
     }, () => {
       this.assertPrescriptionConclusionSupported(input.context)
       const outpatientCase = this.#outpatient.caseByEncounter(input.context, input.encounterId)
+      this.#assertLegacyDraftWritable(
+        input.context,
+        outpatientCase.case_id,
+        'encounter.prescription.draft.delete',
+        input.bypassChangesetOwnershipGuard,
+      )
       const encounter = this.#fhir.read(input.context, 'Encounter', input.encounterId)
       if (encounter.status !== 'in-progress' || outpatientCase.status === 'completed') {
         throw this.#workflowError(

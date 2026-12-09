@@ -7,8 +7,10 @@ import {
   type ClinicalRequestKind,
   type DiagnosticsCatalogRow,
   type DiagnosticsExternalResolversPort,
+  type DiagnosticsLegacyDraftOwnershipGuard,
   type DiagnosticsOutpatientHostPort,
   type DiagnosticsPort,
+  type DiagnosticsUncommittedInvestigationDraft,
   type SlideTilePosition,
 } from '../ports.ts'
 import type { ClinicalRequestKernel } from './clinical-request-kernel.ts'
@@ -70,6 +72,30 @@ export class DiagnosticsService implements DiagnosticsPort {
 
   get hasInpatientCapabilities(): boolean {
     return this.#inpatientInvestigations !== undefined && this.#inpatientAngiography !== undefined
+  }
+
+  setLegacyDraftOwnershipGuard(guard: DiagnosticsLegacyDraftOwnershipGuard | undefined): void {
+    this.#laboratory.setLegacyDraftOwnershipGuard(guard)
+    this.#examination.setLegacyDraftOwnershipGuard(guard)
+    this.#imaging.setLegacyDraftOwnershipGuard(guard)
+    this.#pathology.setLegacyDraftOwnershipGuard(guard)
+  }
+
+  readUncommittedInvestigationDraft(
+    context: ActorContext,
+    caseId: string,
+    kind: ClinicalRequestKind,
+  ): DiagnosticsUncommittedInvestigationDraft | undefined {
+    switch (kind) {
+      case 'laboratory':
+        return this.#laboratory.readUncommittedDraft(context, caseId)
+      case 'examination':
+        return this.#examination.readUncommittedDraft(context, caseId)
+      case 'imaging':
+        return this.#imaging.readUncommittedDraft(context, caseId)
+      case 'pathology':
+        return this.#pathology.readUncommittedDraft(context, caseId)
+    }
   }
 
   imagingReadyExamCodes(): Promise<ReadonlySet<ImagingExamCode>> {

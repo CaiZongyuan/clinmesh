@@ -123,6 +123,7 @@ export {
   type PharmacyInpatientAdmissionBinding,
   type PharmacyInpatientContextPort,
   type PharmacyInpatientSurgeryContext,
+  type PharmacyLegacyDraftOwnershipGuard,
   type PharmacyOutpatientCaseRow,
   type PharmacyOutpatientCaseStatusRow,
   type PharmacyOutpatientContextPort,

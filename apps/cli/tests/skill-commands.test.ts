@@ -1560,6 +1560,10 @@ it('documents sandbox evaluation-only Agent direct-write boundaries across all 8
       expect(operation.identities, operation.id).toEqual(['human'])
     } else if (systemAllowedWriteIds.has(operation.id)) {
       expect(operation.identities, operation.id).toEqual(['human', 'system'])
+    } else if (operation.id === 'clinical-changeset.propose' || operation.id === 'agent-action.propose') {
+      expect(operation.identities, operation.id).toEqual(['agent'])
+    } else if (operation.id === 'agent-write-approval.read') {
+      expect(operation.identities, operation.id).toEqual(['human'])
     } else if (operation.mode === 'query' || operation.mode === 'preview' || operation.mode === 'propose') {
       expect(operation.identities, operation.id).toEqual(['agent', 'human'])
     } else if (operation.id === 'encounter.clinical-document.sign.cancel') {
@@ -2154,4 +2158,219 @@ it('documents admin.model-usage.feature-quotas.{read,update} in clinmesh-adminis
   ]) {
     expect(adminSkill).toContain(term)
   }
+})
+
+it('documents clinical-changeset read/propose/edit/adopt/dismiss across clinmesh-doctor and clinmesh-inpatient with valid examples and error contracts', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const [doctorSkill, inpatientSkill] = await Promise.all([
+    readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8'),
+    readFile(resolve(import.meta.dirname, '../skills/clinmesh-inpatient/SKILL.md'), 'utf8'),
+  ])
+
+  const expectedOps = [
+    { id: 'clinical-changeset.read', mode: 'query', risk: 'read', identities: ['agent', 'human'], idempotency: 'none', cmdPrefix: 'clinmesh clinical-changeset read ' },
+    { id: 'clinical-changeset.propose', mode: 'propose', risk: 'write', identities: ['agent'], idempotency: 'required', cmdPrefix: 'clinmesh clinical-changeset propose ' },
+    { id: 'clinical-changeset.edit', mode: 'draft', risk: 'write', identities: ['human'], idempotency: 'required', cmdPrefix: 'clinmesh clinical-changeset edit ' },
+    { id: 'clinical-changeset.adopt', mode: 'draft', risk: 'write', identities: ['human'], idempotency: 'required', cmdPrefix: 'clinmesh clinical-changeset adopt ' },
+    { id: 'clinical-changeset.dismiss', mode: 'draft', risk: 'write', identities: ['human'], idempotency: 'required', cmdPrefix: 'clinmesh clinical-changeset dismiss ' },
+  ] as const
+
+  for (const spec of expectedOps) {
+    const op = getHisOperation(spec.id)
+    expect(op.ownerModule, spec.id).toBe('clinical-proposal')
+    expect(op.mode, spec.id).toBe(spec.mode)
+    expect(op.risk, spec.id).toBe(spec.risk)
+    expect(op.identities, spec.id).toEqual(spec.identities)
+    expect(op.roles, spec.id).toEqual(['outpatient-doctor', 'inpatient-doctor'])
+    expect(op.worlds, spec.id).toEqual(['sandbox', 'live'])
+    expect(op.requirements.idempotency, spec.id).toBe(spec.idempotency)
+
+    const line = commandLines(doctorSkill).find(item => item.startsWith(spec.cmdPrefix))
+    expect(line, spec.id).toBeDefined()
+    expect(inspectExample(program, line!).operation?.id).toBe(spec.id)
+
+    if (spec.idempotency === 'required') {
+      const receiptLine = commandLines(doctorSkill).find(
+        item => item.startsWith(`clinmesh command receipt get --operation-id ${spec.id} `),
+      )
+      expect(receiptLine, `receipt lookup for ${spec.id}`).toBeDefined()
+      expect(inspectExample(program, receiptLine!).operation?.id).toBe('command.receipt.get')
+    }
+  }
+
+  for (const [fileLabel, opId] of [
+    ['changeset-propose.json', 'clinical-changeset.propose'],
+    ['changeset-edit.json', 'clinical-changeset.edit'],
+    ['changeset-adopt.json', 'clinical-changeset.adopt'],
+    ['changeset-dismiss.json', 'clinical-changeset.dismiss'],
+  ] as const) {
+    const escaped = fileLabel.replaceAll('.', '\\.')
+    const match = doctorSkill.match(new RegExp(`\`${escaped}\`[^]*?\`\`\`json\\n([^]*?)\\n\`\`\``))
+    expect(match, `JSON example for ${fileLabel}`).not.toBeNull()
+    const parsedInput = JSON.parse(match![1]!)
+    expect(getHisOperation(opId).input.safeParse(parsedInput).success, fileLabel).toBe(true)
+  }
+
+  for (const inlineCmd of [
+    'clinmesh clinical-changeset read --subject-kind inpatient --subject-id <admission-id>',
+    'clinmesh clinical-changeset propose --input @inpatient-changeset-propose.json --idempotency-key <key>',
+    'clinmesh clinical-changeset edit --input @inpatient-changeset-edit.json --idempotency-key <key>',
+    'clinmesh clinical-changeset adopt --input @inpatient-changeset-adopt.json --idempotency-key <key>',
+    'clinmesh clinical-changeset dismiss --input @inpatient-changeset-dismiss.json --idempotency-key <key>',
+  ]) {
+    expect(inpatientSkill).toContain(inlineCmd)
+    expect(inspectExample(program, inlineCmd).operation?.id).toMatch(/^clinical-changeset\./)
+  }
+
+  for (const term of [
+    'CHANGESET_REV_CONFLICT',
+    'CHANGESET_EXECUTING',
+    'CHANGESET_OWNS_DRAFT',
+    'CHANGESET_GROUP_KIND_NOT_ENABLED',
+    'PHYSICAL_EXAM_SOURCE_NOT_ALLOWED',
+    'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED',
+  ]) {
+    expect(doctorSkill, `clinmesh-doctor should document ${term}`).toContain(term)
+  }
+  for (const term of ['inpatient-order', 'inpatient-discharge', 'CHANGESET_REV_CONFLICT', 'PHYSICAL_EXAM_SOURCE_NOT_ALLOWED']) {
+    expect(inpatientSkill, `clinmesh-inpatient should document ${term}`).toContain(term)
+  }
+})
+
+it('documents Tier-2 agent-action.* and agent-write-approval.* operations and --propose-operation across shared, administrator, doctor, and inpatient Skills', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const [sharedSkill, adminSkill, doctorSkill, inpatientSkill] = await Promise.all([
+    readFile(resolve(import.meta.dirname, '../skills/clinmesh-shared/SKILL.md'), 'utf8'),
+    readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8'),
+    readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8'),
+    readFile(resolve(import.meta.dirname, '../skills/clinmesh-inpatient/SKILL.md'), 'utf8'),
+  ])
+
+  const proposeOp = getHisOperation('agent-action.propose')
+  expect(proposeOp.http).toMatchObject({ method: 'POST', path: '/api/his/v1/agent-actions/proposals' })
+  expect(proposeOp.mode).toBe('propose')
+  expect(proposeOp.risk).toBe('write')
+  expect(proposeOp.identities).toEqual(['agent'])
+  expect(proposeOp.requirements).toEqual({ expectedVersions: true, idempotency: 'required' })
+  expect(proposeOp.ownerModule).toBe('kernel')
+  expect(proposeOp.skill).toBe('clinmesh-shared')
+
+  const listOp = getHisOperation('agent-action.list')
+  expect(listOp.http).toMatchObject({ method: 'GET', path: '/api/his/v1/agent-actions/proposals' })
+  expect(listOp.mode).toBe('query')
+  expect(listOp.risk).toBe('read')
+  expect(listOp.identities).toEqual(['agent', 'human'])
+  expect(listOp.ownerModule).toBe('kernel')
+  expect(listOp.skill).toBe('clinmesh-shared')
+
+  const approveOp = getHisOperation('agent-action.approve')
+  expect(approveOp.http).toMatchObject({ method: 'POST', path: '/api/his/v1/agent-actions/proposals/actions/approve' })
+  expect(approveOp.mode).toBe('command')
+  expect(approveOp.risk).toBe('write')
+  expect(approveOp.identities).toEqual(['human'])
+  expect(approveOp.requirements).toEqual({ expectedVersions: false, idempotency: 'required' })
+  expect(approveOp.ownerModule).toBe('kernel')
+  expect(approveOp.skill).toBe('clinmesh-shared')
+
+  const rejectOp = getHisOperation('agent-action.reject')
+  expect(rejectOp.http).toMatchObject({ method: 'POST', path: '/api/his/v1/agent-actions/proposals/:proposalId/actions/reject' })
+  expect(rejectOp.mode).toBe('command')
+  expect(rejectOp.risk).toBe('write')
+  expect(rejectOp.identities).toEqual(['human'])
+  expect(rejectOp.requirements).toEqual({ expectedVersions: false, idempotency: 'required' })
+  expect(rejectOp.ownerModule).toBe('kernel')
+  expect(rejectOp.skill).toBe('clinmesh-shared')
+
+  const readApprovalOp = getHisOperation('agent-write-approval.read')
+  expect(readApprovalOp.http).toMatchObject({ method: 'GET', path: '/api/his/v1/admin/agent-write-approval' })
+  expect(readApprovalOp.mode).toBe('query')
+  expect(readApprovalOp.risk).toBe('read')
+  expect(readApprovalOp.identities).toEqual(['human'])
+  expect(readApprovalOp.roles).toEqual(['administrator'])
+  expect(readApprovalOp.ownerModule).toBe('data-governance')
+  expect(readApprovalOp.skill).toBe('clinmesh-administrator')
+
+  const updateApprovalOp = getHisOperation('agent-write-approval.update')
+  expect(updateApprovalOp.http).toMatchObject({ method: 'PUT', path: '/api/his/v1/admin/agent-write-approval' })
+  expect(updateApprovalOp.mode).toBe('command')
+  expect(updateApprovalOp.risk).toBe('high-risk-write')
+  expect(updateApprovalOp.identities).toEqual(['human'])
+  expect(updateApprovalOp.roles).toEqual(['administrator'])
+  expect(updateApprovalOp.requirements).toEqual({ expectedVersions: true, idempotency: 'required' })
+  expect(updateApprovalOp.ownerModule).toBe('data-governance')
+  expect(updateApprovalOp.skill).toBe('clinmesh-administrator')
+
+  for (const [opId, cmdPrefix] of [
+    ['agent-action.propose', 'clinmesh agent-action propose '],
+    ['agent-action.list', 'clinmesh agent-action list '],
+    ['agent-action.approve', 'clinmesh agent-action approve '],
+    ['agent-action.reject', 'clinmesh agent-action reject '],
+  ] as const) {
+    const line = commandLines(sharedSkill).find(item => item.startsWith(cmdPrefix))
+    expect(line, opId).toBeDefined()
+    expect(inspectExample(program, line!).operation?.id).toBe(opId)
+  }
+
+  const proposalExample = sharedSkill.match(/`action-proposal\.json`[^]*?```json\n([^]*?)\n```/)
+  expect(proposalExample).not.toBeNull()
+  expect(proposeOp.input.safeParse(JSON.parse(proposalExample![1]!)).success).toBe(true)
+
+  const approveExample = sharedSkill.match(/`action-approve\.json`[^]*?```json\n([^]*?)\n```/)
+  expect(approveExample).not.toBeNull()
+  expect(approveOp.input.safeParse(JSON.parse(approveExample![1]!)).success).toBe(true)
+
+  for (const [opId, cmdPrefix] of [
+    ['agent-write-approval.read', 'clinmesh admin agent-write-approval get'],
+    ['agent-write-approval.update', 'clinmesh admin agent-write-approval update '],
+  ] as const) {
+    const line = commandLines(adminSkill).find(item => item.startsWith(cmdPrefix))
+    expect(line, opId).toBeDefined()
+    if (opId === 'agent-write-approval.update') {
+      expect(line!.split(/\s+/)).toContain('--yes')
+    }
+    expect(inspectExample(program, line!).operation?.id).toBe(opId)
+  }
+
+  expect(adminSkill).toContain('--propose-operation')
+  expect(() => inspectExample(
+    program,
+    'clinmesh agent grant create --profile admin --agent-client-id 11111111-1111-4111-8111-111111111111 --practitioner-role-id practitioner-role-administrator --operation agent-action.propose --propose-operation inbound.backfill.trigger --ttl-seconds 3600 --idempotency-key example-key',
+  )).not.toThrow()
+
+  const approvalUpdateExample = adminSkill.match(/`agent-write-approval\.json`[^]*?```json\n([^]*?)\n```/)
+  expect(approvalUpdateExample).not.toBeNull()
+  expect(updateApprovalOp.input.safeParse(JSON.parse(approvalUpdateExample![1]!)).success).toBe(true)
+
+  for (const term of [
+    'OPERATION_NOT_PROPOSABLE',
+    'PROPOSAL_SELF_APPROVAL_FORBIDDEN',
+    'PROPOSAL_NOT_BATCH_APPROVABLE',
+    'PROPOSAL_NOT_PENDING',
+    '--propose-operation',
+  ]) {
+    expect(sharedSkill, `clinmesh-shared should document ${term}`).toContain(term)
+  }
+  expect(adminSkill).toContain('ASSEMBLY_VERSION_CONFLICT')
+  expect(adminSkill).toContain('OPERATION_NOT_PROPOSABLE')
+  expect(doctorSkill).toContain('encounter.consultation.ask')
+  expect(doctorSkill).toContain('PROPOSAL_NOT_PENDING')
+  expect(inpatientSkill).toContain('inpatient.material-estimate.request')
+  expect(inpatientSkill).toContain('PROPOSAL_NOT_BATCH_APPROVABLE')
+
+  // Policy enforcement: human-only operations reject even sandbox evaluation Agent Grants,
+  // and agent-only agent-action.propose rejects human callers
+  for (const humanOnlyOp of [approveOp, rejectOp, readApprovalOp, updateApprovalOp]) {
+    expect(() => assertCliOperationPolicy({
+      authMode: 'agent',
+      grantOperationIds: [humanOnlyOp.id],
+      grantPurpose: 'evaluation',
+      operation: humanOnlyOp,
+      worldMode: 'sandbox',
+    })).toThrow(CliProblem)
+  }
+  expect(() => assertCliOperationPolicy({
+    authMode: 'human',
+    operation: proposeOp,
+    worldMode: 'sandbox',
+  })).toThrow(CliProblem)
 })

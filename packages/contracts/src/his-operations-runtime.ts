@@ -1,4 +1,17 @@
 import {
+  agentActionApproveInputSchema,
+  agentActionApproveResponseSchema,
+  agentActionListQuerySchema,
+  agentActionListResponseSchema,
+  agentActionProposeInputSchema,
+  agentActionProposeResponseSchema,
+  agentActionRejectInputSchema,
+  agentActionRejectResponseSchema,
+  agentWriteApprovalReadResponseSchema,
+  agentWriteApprovalUpdateInputSchema,
+  agentWriteApprovalUpdateResponseSchema,
+} from './agent-actions.ts'
+import {
   inboundBackfillTriggerInputSchema,
   inboundBackfillTriggerResponseSchema,
   inboundDeadLetterDiscardInputSchema,
@@ -29,6 +42,18 @@ import {
   proposeIntegrationAssessmentInputSchema,
   proposeIntegrationAssessmentResponseSchema,
 } from './integration-assessment.ts'
+import {
+  adoptClinicalChangesetInputSchema,
+  adoptClinicalChangesetResponseSchema,
+  dismissClinicalChangesetInputSchema,
+  dismissClinicalChangesetResponseSchema,
+  editClinicalChangesetInputSchema,
+  editClinicalChangesetResponseSchema,
+  proposeClinicalChangesetInputSchema,
+  proposeClinicalChangesetResponseSchema,
+  readClinicalChangesetQuerySchema,
+  readClinicalChangesetResponseSchema,
+} from './clinical-proposal.ts'
 import {
   clinicalPromptBundleSchema,
   clinicalPromptDismissResponseSchema,
@@ -1707,6 +1732,55 @@ const rawOperationRuntimeDefinitions = [
   {
     http: {
       method: 'GET',
+      path: '/api/his/v1/clinical-changesets',
+    },
+    id: 'clinical-changeset.read',
+    input: readClinicalChangesetQuerySchema,
+    output: readClinicalChangesetResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/clinical-changesets/actions/propose',
+      encodeBody: raw => ({ input: proposeClinicalChangesetInputSchema.parse(raw) }),
+    },
+    id: 'clinical-changeset.propose',
+    input: proposeClinicalChangesetInputSchema,
+    output: proposeClinicalChangesetResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/clinical-changesets/actions/edit',
+      encodeBody: raw => ({ input: editClinicalChangesetInputSchema.parse(raw) }),
+    },
+    id: 'clinical-changeset.edit',
+    input: editClinicalChangesetInputSchema,
+    output: editClinicalChangesetResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/clinical-changesets/actions/adopt',
+      encodeBody: raw => ({ input: adoptClinicalChangesetInputSchema.parse(raw) }),
+    },
+    id: 'clinical-changeset.adopt',
+    input: adoptClinicalChangesetInputSchema,
+    output: adoptClinicalChangesetResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/clinical-changesets/actions/dismiss',
+      encodeBody: raw => ({ input: dismissClinicalChangesetInputSchema.parse(raw) }),
+    },
+    id: 'clinical-changeset.dismiss',
+    input: dismissClinicalChangesetInputSchema,
+    output: dismissClinicalChangesetResponseSchema,
+  },
+  {
+    http: {
+      method: 'GET',
       path: '/api/his/v1/triage/queue',
     },
     id: 'triage.queue.list',
@@ -2749,6 +2823,67 @@ const rawOperationRuntimeDefinitions = [
     },
     input: inboundDeadLetterDiscardInputSchema,
     output: inboundDeadLetterDiscardResponseSchema,
+  },
+  {
+    id: 'agent-action.propose',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/agent-actions/proposals',
+      encodeBody: (raw: unknown) => ({ input: agentActionProposeInputSchema.parse(raw) }),
+    },
+    input: agentActionProposeInputSchema,
+    output: agentActionProposeResponseSchema,
+  },
+  {
+    id: 'agent-action.list',
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/agent-actions/proposals',
+    },
+    input: agentActionListQuerySchema,
+    output: agentActionListResponseSchema,
+  },
+  {
+    id: 'agent-action.approve',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/agent-actions/proposals/actions/approve',
+      encodeBody: (raw: unknown) => ({ input: agentActionApproveInputSchema.parse(raw) }),
+    },
+    input: agentActionApproveInputSchema,
+    output: agentActionApproveResponseSchema,
+  },
+  {
+    id: 'agent-action.reject',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/agent-actions/proposals/:proposalId/actions/reject',
+      encodeBody: (raw: unknown) => {
+        const { proposalId: _proposalId, ...input } = agentActionRejectInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    input: agentActionRejectInputSchema,
+    output: agentActionRejectResponseSchema,
+  },
+  {
+    id: 'agent-write-approval.read',
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/admin/agent-write-approval',
+    },
+    input: emptyInputSchema,
+    output: agentWriteApprovalReadResponseSchema,
+  },
+  {
+    id: 'agent-write-approval.update',
+    http: {
+      method: 'PUT',
+      path: '/api/his/v1/admin/agent-write-approval',
+      encodeBody: (raw: unknown) => agentWriteApprovalUpdateInputSchema.parse(raw),
+    },
+    input: agentWriteApprovalUpdateInputSchema,
+    output: agentWriteApprovalUpdateResponseSchema,
   },
 ] as const satisfies readonly HisOperationRuntimeDefinition[]
 

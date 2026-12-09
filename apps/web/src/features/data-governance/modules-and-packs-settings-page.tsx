@@ -52,6 +52,7 @@ import {
   SettingsSection,
 } from '../../shell/settings-layout.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { AgentActionPendingApprovalsPanel } from './agent-action-pending-approvals-panel.tsx'
 import {
   checkServerHealth,
   dataGovernanceQueryKeys,
@@ -87,6 +88,7 @@ import {
   evaluateModuleToggleOff,
   evaluateModuleToggleOn,
   isModuleToggleLocked,
+  isRequiredDomainModule,
   resolveAssemblyModules,
   validateAssemblySelection,
   type ClientToggleOffValidation,
@@ -105,6 +107,7 @@ const MODULE_LABELS: Readonly<Record<ClinMeshModuleId, { readonly zh: string; re
   'remote-distribution': { zh: '远端分发仓库（Local / S3 / HF）', en: 'Remote Distribution (Local / S3 / HF)' },
   outpatient: { zh: '门诊全流程工作台', en: 'Outpatient Workflows' },
   inpatient: { zh: '住院与手术工作台', en: 'Inpatient & Surgery Workflows' },
+  'clinical-proposal': { zh: '待签批变更与智能体提案', en: 'Clinical Changeset & Proposals' },
   'case-simulation': { zh: '病例仿真与患者代理引擎', en: 'Case Simulation & Personas' },
   'agent-runtime': { zh: '临床助手与持久化智能体', en: 'Clinician Agent Runtime' },
   voice: { zh: '实时语音听写与播报', en: 'Realtime Voice STT/TTS' },
@@ -1433,7 +1436,7 @@ export function ModulesAndPacksSettingsPage({
                       {tierModules.map(mod => {
                         const checked = effectiveDraftSet.has(mod.id)
                         const isCore = mod.tier === 'core'
-                        const isRequiredDomain = mod.tier === 'domain'
+                        const isRequiredDomain = isRequiredDomainModule(mod)
                         const isLocked = isModuleToggleLocked(mod)
                         const isBlockedByWritePolicy = mod.id === 'collaboration-canvas'
                           && !checked
@@ -1845,6 +1848,26 @@ export function ModulesAndPacksSettingsPage({
               </div>
             </SettingsCard>
           </div>
+        </SettingsSection>
+
+        {/* Section 3.5: Non-Patient Pending Action Proposals (Integration & Operations) */}
+        <SettingsSection
+          description={
+            zh
+              ? '不属于单个患者的第 ② 档运维与集成操作提议（如入站补拉、死信重试、目录与资料准备）统一在此审阅与批准。'
+              : 'Review and approve pending non-patient Tier-2 operational and integration proposals.'
+          }
+          title={(
+            <h3 className="text-sm font-semibold text-foreground">
+              {zh ? '管理与集成待批准提议' : 'Admin & Integration Pending Approvals'}
+            </h3>
+          )}
+        >
+          <AgentActionPendingApprovalsPanel
+            locale={locale}
+            scope="non-patient"
+            session={session}
+          />
         </SettingsSection>
 
         {/* Section 4: Layered Data Packs */}
