@@ -196,3 +196,10 @@ export {
   createClinicalEvidenceModule,
   type CreateClinicalEvidenceModuleOptions,
 } from './module.ts'
+
+export {
+  fingerprintCoordinates,
+  guidelineAnchorFingerprintManifestSchema,
+  guidelineQuoteSha256,
+  type GuidelineAnchorFingerprint,
+} from './application/guideline-anchor-fingerprints.ts'

@@ -1800,6 +1800,30 @@ export function ModulesAndPacksSettingsPage({
         >
           <div className="space-y-4" data-testid="capability-matrix-section">
             <SettingsCard>
+              {(capabilitiesQuery.data?.referenceDataLevel !== undefined || capabilitiesQuery.data?.guidelineVerificationLevel !== undefined) && (
+                <div className="flex flex-wrap gap-2 px-4 py-3">
+                  {capabilitiesQuery.data?.referenceDataLevel !== undefined && (
+                    <Badge variant="secondary">
+                      {zh ? '参考目录：' : 'Reference catalogs: '}
+                      {({
+                        full: zh ? '全量参考库' : 'Full reference library',
+                        'builtin-seed': zh ? '内置种子' : 'Built-in seed',
+                        fixture: zh ? '合成夹具' : 'Synthetic fixtures',
+                      })[capabilitiesQuery.data.referenceDataLevel]}
+                    </Badge>
+                  )}
+                  {capabilitiesQuery.data?.guidelineVerificationLevel !== undefined && (
+                    <Badge variant="secondary">
+                      {zh ? '指南核验：' : 'Guideline verification: '}
+                      {({
+                        'full-text': zh ? '完整原文核验' : 'Full-text verification',
+                        'anchor-fingerprint': zh ? '锚点指纹核验' : 'Anchor fingerprint verification',
+                        unavailable: zh ? '未启用' : 'Unavailable',
+                      })[capabilitiesQuery.data.guidelineVerificationLevel]}
+                    </Badge>
+                  )}
+                </div>
+              )}
               <div className="space-y-2 px-4 py-3">
                 <div className="text-xs font-semibold text-foreground">
                   {zh ? '可选插件装配态（动态来自模块目录 tier: optional）' : 'Optional Plugins (Dynamic from Catalog)'}

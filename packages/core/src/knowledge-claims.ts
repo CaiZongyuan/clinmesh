@@ -113,6 +113,7 @@ export interface KnowledgeSourcePassageLookupResult {
   readonly valid: boolean
   readonly passageText?: string
   readonly reason?: string
+  readonly evidence?: 'anchor-fingerprint'
 }
 
 export type KnowledgePassageVerifier = (anchor: KnowledgeAnchorCitation) => KnowledgeSourcePassageLookupResult
@@ -129,6 +130,7 @@ export function verifyKnowledgeAnchor(
   verifySourcePassage: KnowledgePassageVerifier,
 ): VerifyKnowledgeAnchorResult {
   const lookup = verifySourcePassage(anchor)
+  if (lookup.valid && lookup.evidence === 'anchor-fingerprint') return { valid: true }
   if (!lookup.valid || lookup.passageText === undefined) {
     return {
       reason: lookup.reason ?? 'source-passage-unavailable',

@@ -22,6 +22,7 @@ jobs:
       unit: ${{ steps.plan.outputs.unit }}
       browser: ${{ steps.plan.outputs.browser }}
       e2e: ${{ steps.plan.outputs.e2e }}
+      offline_smoke: ${{ steps.plan.outputs.offline_smoke }}
       unit_server_shards: ${{ steps.plan.outputs.unit_server_shards }}
       unit_shards: ${{ steps.plan.outputs.unit_shards }}
       browser_shards: ${{ steps.plan.outputs.browser_shards }}
@@ -144,9 +145,38 @@ jobs:
           stage: e2e
           shard: ${{ matrix.shard }}
 
+  offline-smoke:
+    needs: plan
+    if: needs.plan.outputs.offline_smoke == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CI_PLAN: ${{ needs.plan.outputs.selection }}
+      pnpm_config_verify_deps_before_run: error
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+      - uses: ./.github/actions/ci-setup
+      - name: 隔离网络并验证裸环境门诊闭环
+        run: |
+          sudo unshare --net -- bash -c '
+            set -e
+            ip link set lo up
+            exec setpriv --reuid "$1" --regid "$2" --clear-groups env -i               PATH="$3" HOME="$4" pnpm_config_verify_deps_before_run=error               bash scripts/ci/offline-outpatient-smoke.sh
+          ' bash "$(id -u)" "$(id -g)" "$PATH" "$HOME"
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-smoke-server-log
+          path: .data/offline-smoke/server.log
+          include-hidden-files: true
+          if-no-files-found: ignore
+
   verify:
     if: always()
-    needs: [plan, checks, unit-server, unit, browser, e2e]
+    needs: [plan, checks, unit-server, unit, browser, e2e, offline-smoke]
     runs-on: ubuntu-latest
     env:
       CI_PLAN: ${{ needs.plan.outputs.selection }}

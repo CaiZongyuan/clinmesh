@@ -12,6 +12,7 @@ import {
 } from '@clinmesh/contracts/his-operations'
 import {
   safeSingleSegmentIdSchema,
+  type ClinMeshAssetManifest,
   type PackKind,
 } from '@clinmesh/contracts/data-foundation'
 import {
@@ -256,6 +257,10 @@ function updateActivatedPackSlot(
 
 export interface DataGovernanceServiceOptions extends DataFoundationAdapterOptions {
   readonly hospitalCatalog: HospitalCatalogPort
+  readonly builtinReferenceAsset?: ClinMeshAssetManifest
+  readonly mountedReferenceReleaseId?: string | undefined
+  readonly referenceDataLevel?: CapabilityMatrixResponse['referenceDataLevel']
+  readonly guidelineVerificationLevel?: CapabilityMatrixResponse['guidelineVerificationLevel']
   readonly commands?: CommandExecutor
   readonly deploymentPolicy?: MutableDeploymentPolicyGuard
   readonly initialDeploymentPolicy?: DeploymentPolicy
@@ -283,6 +288,10 @@ export interface DataGovernanceServiceOptions extends DataFoundationAdapterOptio
 export class DataGovernanceService implements DataGovernancePort {
   readonly #adapter: DataFoundationAdapter
   readonly #defaultWorkspaceId: string
+  readonly #builtinReferenceAsset: ClinMeshAssetManifest | undefined
+  readonly #mountedReferenceReleaseId: string | undefined
+  readonly #referenceDataLevel: CapabilityMatrixResponse['referenceDataLevel']
+  readonly #guidelineVerificationLevel: CapabilityMatrixResponse['guidelineVerificationLevel']
   readonly #defaultWorkspaceScope: string
   readonly #hospitalCatalog: HospitalCatalogPort
   readonly #isPluginInstalled: (id: ClinMeshModuleId) => boolean
@@ -314,6 +323,10 @@ export class DataGovernanceService implements DataGovernancePort {
       this.#bootedModuleHostModules = [...(options.bootedModuleHostModules ?? ['identity', 'hospital-catalog', 'data-governance'])]
       this.#onSupervisedRestart = options.onSupervisedRestart
       this.#portSyncStatusProvider = options.portSyncStatusProvider
+      this.#builtinReferenceAsset = options.builtinReferenceAsset
+      this.#mountedReferenceReleaseId = options.mountedReferenceReleaseId
+      this.#referenceDataLevel = options.referenceDataLevel
+      this.#guidelineVerificationLevel = options.guidelineVerificationLevel
       this.#launchSignatureModeProvider = options.launchSignatureModeProvider
       this.#now = options.now ?? (() => new Date())
 
@@ -492,6 +505,8 @@ export class DataGovernanceService implements DataGovernancePort {
       })
     }
 
+    if (this.#builtinReferenceAsset !== undefined) this.#adapter.catalog.registerAsset(this.#builtinReferenceAsset)
+
     const defaultLayerSeeds = [
       {
         packKind: 'reference-package',
@@ -517,6 +532,27 @@ export class DataGovernanceService implements DataGovernancePort {
         scope: this.#defaultWorkspaceScope,
         packKind: seed.packKind,
       })
+      if (seed.packKind === 'reference-package') {
+        const current = existing.at(0)
+        const builtin = this.#builtinReferenceAsset
+        const isAutomatic = current?.packId === seed.preferredAssetId && current.activatedBy === 'system-boot'
+        const wasBuiltin = isAutomatic
+          && this.#adapter.catalog.getAsset(current.packId, current.version)?.manifest.origin === 'authored-synthetic'
+        const effectiveVersion = builtin?.version ?? (wasBuiltin ? this.#mountedReferenceReleaseId : undefined)
+        if (effectiveVersion !== undefined && (current === undefined || isAutomatic)) {
+          if (current?.version !== effectiveVersion) {
+            this.#adapter.catalog.activatePack({
+              scope: this.#defaultWorkspaceScope,
+              packKind: seed.packKind,
+              packId: seed.preferredAssetId,
+              version: effectiveVersion,
+              activatedBy: 'system-boot',
+              notes: seed.notes,
+            })
+          }
+          continue
+        }
+      }
       if (existing.length > 0) continue
       const candidates = this.#adapter.catalog.listAssets({ packKind: seed.packKind })
       const chosen = candidates.find(item => item.assetId === seed.preferredAssetId) ?? candidates[0]
@@ -1191,6 +1227,8 @@ export class DataGovernanceService implements DataGovernancePort {
       : undefined
     return capabilityMatrixResponseSchema.parse({
       items: this.#buildEffectiveCapabilityMatrix(bootedSet, scope),
+      referenceDataLevel: this.#referenceDataLevel,
+      guidelineVerificationLevel: bootedSet.has('clinical-evidence') ? this.#guidelineVerificationLevel : 'unavailable',
       plugins: this.#buildPluginCapabilities(bootedSet),
       deploymentPolicy: this.#deploymentPolicy.toCapabilityMatrixItems(options),
       launchSignature: this.#launchSignatureModeProvider?.() ?? 'disabled',

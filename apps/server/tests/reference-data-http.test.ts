@@ -27,6 +27,7 @@ import { prepareDevelopmentDatabases } from '../src/development-database-prepare
 import { isServerDevelopmentMode } from '../src/kernel/deployment-policy.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
 import { createClinMeshServerRuntime, type ClinMeshServerRuntime } from '../src/runtime.ts'
+import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
 import { openReferenceDatabase } from '../src/infrastructure/sqlite/reference-database.ts'
 import {
   REFERENCE_PROVIDER_PORT,
@@ -722,11 +723,73 @@ describe('Reference Data HTTP contract', () => {
     })
     expect(response.status).toBe(200)
     const catalog = referenceMedicationCatalogSearchSchema.parse(await response.json())
-    expect(catalog.releaseId).toBe('clinmesh-hospital-reference-fixture-2026-08-28')
-    expect(catalog.items).toHaveLength(3)
+    expect(catalog.releaseId).toBe('clinmesh-preview-reference-seed-v1')
+    expect(catalog.total).toBe(16)
+    expect(catalog.items).toHaveLength(10)
+    const capabilities = await runtime.app.request('/api/assembly/v1/capabilities', { headers: { cookie } })
+    expect(capabilities.status).toBe(200)
+    expect(await capabilities.json()).toMatchObject({
+      referenceDataLevel: 'builtin-seed',
+      guidelineVerificationLevel: 'anchor-fingerprint',
+    })
     await expect(runtime.resolvePort(REFERENCE_PROVIDER_PORT).lookupMedication({})).resolves.toMatchObject({
       releaseId: catalog.releaseId,
       total: catalog.total,
+    })
+  })
+
+  it('switches the workspace to the mounted reference release and preserves the initial Epoch binding', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-reference-seed-switch-'))
+    temporaryDirectories.push(directory)
+    const guidelineDatabasePath = join(directory, 'guideline.sqlite')
+    new GuidelineCorpus({ databasePath: guidelineDatabasePath }).close()
+    const password = 'Synthetic-offline-seed-switch!'
+    const options = {
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: join(directory, 'operational.sqlite'),
+      trustedOrigins: ['http://localhost'],
+      demoPassword: password,
+      guidelineDatabasePath,
+      isDevelopmentMode: true,
+      migrationMode: 'apply' as const,
+      activeReferenceReleaseId: 'reference-http-test-v2',
+    }
+    const readAdmin = async (runtime: ClinMeshServerRuntime, path: string) => {
+      const cookie = await signIn(runtime, password, 'admin@demo.clinmesh.local')
+      const response = await runtime.app.request(path, { headers: { cookie } })
+      expect(response.status).toBe(200)
+      return response.json()
+    }
+    const capsPath = '/api/assembly/v1/capabilities'
+    const packsPath = '/api/data/v1/packs?packKind=reference-package'
+    const first = await createClinMeshServerRuntime(options)
+    try {
+      expect(await readAdmin(first, capsPath)).toMatchObject({
+        referenceDataLevel: 'builtin-seed', guidelineVerificationLevel: 'full-text',
+      })
+      expect(await readAdmin(first, packsPath)).toMatchObject({
+        active: expect.arrayContaining([
+          expect.objectContaining({ scope: 'workspace:workspace-demo', version: 'clinmesh-preview-reference-seed-v1' }),
+        ]),
+      })
+    } finally {
+      await first.close()
+    }
+    const referenceDatabasePath = join(directory, 'reference.sqlite')
+    await runReferenceDatabaseCli(['migrate', '--database', referenceDatabasePath])
+    await addUpdatedReferenceRelease(directory, referenceDatabasePath)
+    const second = await createClinMeshServerRuntime({ ...options, referenceDatabasePath })
+    runtimes.push(second)
+    expect(await readAdmin(second, capsPath)).toMatchObject({
+      referenceDataLevel: 'full', guidelineVerificationLevel: 'full-text',
+    })
+    expect(await readAdmin(second, packsPath)).toMatchObject({
+      active: expect.arrayContaining([
+        expect.objectContaining({ scope: 'workspace:workspace-demo', version: 'reference-http-test-v2' }),
+        expect.objectContaining({ scope: 'epoch:workspace-demo:epoch-1', version: 'clinmesh-preview-reference-seed-v1' }),
+      ]),
     })
   })
 

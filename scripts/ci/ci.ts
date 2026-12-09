@@ -405,9 +405,11 @@ export function verifyResults(plan: CiPlan, results: unknown): void {
   if (!isObject(results) || !isObject(results.plan) || results.plan.result !== 'success') {
     throw new Error('检查计划没有成功完成')
   }
-  for (const stage of stages) {
+  const requiredJobs = new Set<string>(requiredStages(plan))
+  if (plan.mode === 'full') requiredJobs.add('offline-smoke')
+  for (const stage of [...stages, 'offline-smoke']) {
     const job = results[stage]
-    const allowed = requiredStages(plan).includes(stage) ? ['success'] : ['success', 'skipped']
+    const allowed = requiredJobs.has(stage) ? ['success'] : ['success', 'skipped']
     if (!isObject(job) || typeof job.result !== 'string' || !allowed.includes(job.result)) {
       throw new Error(`${stage} 缺失、未通过或被意外跳过`)
     }
@@ -631,6 +633,7 @@ async function main(): Promise<void> {
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT,
       `selection=${JSON.stringify(plan)}\n` + stages
         .map(name => `${name.replace('-', '_')}=${requiredStages(plan).includes(name)}\n`).join('')
+        + `offline_smoke=${plan.mode === 'full'}\n`
         + `unit_server_shards=${JSON.stringify(stageShards(plan, 'unit-server'))}\n`
         + `unit_shards=${JSON.stringify(stageShards(plan, 'unit'))}\n`
         + `browser_shards=${JSON.stringify(stageShards(plan, 'browser'))}\n`

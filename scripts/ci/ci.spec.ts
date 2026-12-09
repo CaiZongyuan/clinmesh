@@ -614,14 +614,32 @@ describe('Playwright cache resolution and workflow wiring', () => {
 })
 
 describe('the final verify result', () => {
+  it('requires the isolated outpatient smoke on full CI plans and preserves its server log on failure', () => {
+    const workflow = readFileSync('.github/workflows/ci.yml', 'utf8')
+    expect(workflow).toMatch(/offline-smoke:[\s\S]+?unshare --net/)
+    expect(workflow).toMatch(/if: failure\(\)[\s\S]+?actions\/upload-artifact@v4[\s\S]+?path: .*offline-smoke\/server\.log/)
+    const complete = {
+      plan: { result: 'success' }, checks: { result: 'success' }, 'unit-server': { result: 'success' },
+      unit: { result: 'success' }, browser: { result: 'success' }, e2e: { result: 'success' },
+    }
+    expect(() => verifyResults(createCiPlan('push'), {
+      ...complete, 'offline-smoke': { result: 'success' },
+    })).not.toThrow()
+    expect(() => verifyResults(createCiPlan('push'), {
+      ...complete, 'offline-smoke': { result: 'skipped' },
+    })).toThrow('offline-smoke')
+    const docs = createCiPlan('pull_request', [{ status: 'M', path: 'README.md' }])
+    expect(() => verifyResults(docs, { ...complete, 'offline-smoke': { result: 'skipped' } })).not.toThrow()
+  })
+
   it('fails if an expected test stage was skipped', () => {
     expect(() => verifyResults(createCiPlan('push'), {
-      plan: { result: 'success' }, checks: { result: 'success' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'offline-smoke': { result: 'success' },
       'unit-server': { result: 'success' },
       unit: { result: 'skipped' }, browser: { result: 'success' }, e2e: { result: 'success' },
     })).toThrow()
     expect(() => verifyResults(createCiPlan('push'), {
-      plan: { result: 'success' }, checks: { result: 'success' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'offline-smoke': { result: 'success' },
       'unit-server': { result: 'skipped' },
       unit: { result: 'success' }, browser: { result: 'success' }, e2e: { result: 'success' },
     })).toThrow()
@@ -629,7 +647,7 @@ describe('the final verify result', () => {
 
   it.each(['failure', 'cancelled', 'neutral', 'unknown'])('rejects an expected stage with result %s', result => {
     expect(() => verifyResults(createCiPlan('push'), {
-      plan: { result: 'success' }, checks: { result: 'success' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'offline-smoke': { result: 'success' },
       'unit-server': { result: 'success' },
       unit: { result }, browser: { result: 'success' }, e2e: { result: 'success' },
     })).toThrow()
@@ -638,7 +656,7 @@ describe('the final verify result', () => {
   it('allows only the explicitly unneeded groups to be skipped', () => {
     const docsPlan = createCiPlan('pull_request', [{ status: 'M', path: 'README.md' }])
     expect(() => verifyResults(docsPlan, {
-      plan: { result: 'success' }, checks: { result: 'success' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'offline-smoke': { result: 'skipped' },
       'unit-server': { result: 'skipped' }, unit: { result: 'skipped' },
       browser: { result: 'skipped' }, e2e: { result: 'skipped' },
     })).not.toThrow()
@@ -646,12 +664,12 @@ describe('the final verify result', () => {
 
     const miragePlan = createCiPlan('pull_request', [{ status: 'M', path: 'packages/agent-mirage/src/vfs.ts' }])
     expect(() => verifyResults(miragePlan, {
-      plan: { result: 'success' }, checks: { result: 'success' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'offline-smoke': { result: 'skipped' },
       'unit-server': { result: 'success' }, unit: { result: 'success' },
       browser: { result: 'skipped' }, e2e: { result: 'skipped' },
     })).not.toThrow()
     expect(() => verifyResults(miragePlan, {
-      plan: { result: 'success' }, checks: { result: 'success' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'offline-smoke': { result: 'skipped' },
       'unit-server': { result: 'skipped' }, unit: { result: 'success' },
       browser: { result: 'skipped' }, e2e: { result: 'skipped' },
     })).toThrow()

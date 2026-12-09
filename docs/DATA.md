@@ -23,6 +23,10 @@
 | 公开去标识放射影像素材 | Zone 1 仅存 [影像素材清单](../data/imaging/README.md)（`public-deidentified` + 发布方去标识声明），DICOM 源件与规范帧块留在本机 Zone 2 `.data/imaging-assets/`，不入 Git、SQLite、日志或模型输入 | `pnpm imaging:sync`、`pnpm imaging:verify`、`pnpm imaging:repair` | [影像检查使用指南](guides/imaging.md)、[仿真、病例与素材](architecture/simulation.md#107-影像素材与病例影像准备) |
 | 公开去标识病理数字切片素材 | Zone 1 仅存 [病理切片素材清单](../data/pathology/README.md)（`public-deidentified` + 发布方去标识声明），TCGA-BRCA 金字塔切片（最高 20×）留在本机 Zone 2 `.data/pathology-assets/`，独立安装与修复 | `pnpm pathology:sync`、`pnpm pathology:verify`、`pnpm pathology:repair` | [病理切片会诊使用指南](guides/pathology.md)、[仿真、病例与素材](architecture/simulation.md#107-影像素材与病例影像准备) |
 
+## 开发沙箱的内置资料
+
+内置参考种子是独立版本的小规模参考发布，含项目编制的合成条目、公开标准的编码和名称，以及供仿真的检验定义、单位、标本和参考区间。指南锚点清单保存官方专病包引文的定位与哈希元数据。参考发布与指南核验可独立切换，两个等级都在运行时能力矩阵显示。挂载全量参考库和指南原文库的步骤见[部署指南](guides/deployment.md#3-参考目录drg-与指南同步)。
+
 ## 六类分层数据包与状态说明
 
 在设置页 **模块与数据包（`/settings/modules`）** 与 `clinmesh data pack` 中，ClinMesh 将所有版本化数据资产分为六类彼此独立的分层数据包，并按 `Epoch` 冻结历史版本：

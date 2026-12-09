@@ -280,7 +280,7 @@ describe('CI CLI with a real candidate merge', { timeout: 20_000 }, () => {
     const plan = readPlan(await run(fixture.directory, ['plan'], fixture.env, script))
     const results = { plan: { result: 'success' }, checks: { result: 'success' },
       'unit-server': { result: 'skipped' }, unit: { result: 'skipped' },
-      browser: { result: 'skipped' }, e2e: { result: 'skipped' } }
+      browser: { result: 'skipped' }, e2e: { result: 'skipped' }, 'offline-smoke': { result: 'skipped' } }
     expect((await run(fixture.directory, ['verify'], {
       ...fixture.env, CI_PLAN: JSON.stringify(plan), CI_RESULTS: JSON.stringify(results),
     }, script)).code).toBe(0)
@@ -533,7 +533,7 @@ describe('CI result aggregation through the CLI', () => {
   const passing = {
     plan: { result: 'success' }, checks: { result: 'success' },
     'unit-server': { result: 'success' }, unit: { result: 'skipped' },
-    browser: { result: 'skipped' }, e2e: { result: 'skipped' },
+    browser: { result: 'skipped' }, e2e: { result: 'skipped' }, 'offline-smoke': { result: 'skipped' },
   }
 
   it.each(['skipped', 'success'])('accepts an explicitly unneeded group with result %s when required groups passed', async status => {

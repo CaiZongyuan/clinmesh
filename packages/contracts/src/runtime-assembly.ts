@@ -336,6 +336,8 @@ export type CapabilityAgentWriteApprovalItem = z.infer<typeof capabilityAgentWri
 
 export const capabilityMatrixResponseSchema = z.object({
   items: z.array(capabilityMatrixItemSchema).length(CAPABILITY_PORT_KEYS.length),
+  referenceDataLevel: z.enum(['full', 'builtin-seed', 'fixture']).optional(),
+  guidelineVerificationLevel: z.enum(['full-text', 'anchor-fingerprint', 'unavailable']).optional(),
   plugins: z.array(capabilityPluginStatusSchema),
   deploymentPolicy: z.array(capabilityDeploymentPolicyItemSchema).length(DEPLOYMENT_POLICY_KEYS.length),
   launchSignature: launchSignatureModeSchema,

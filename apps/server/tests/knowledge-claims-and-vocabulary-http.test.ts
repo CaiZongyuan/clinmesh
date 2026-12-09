@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { rm } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { conceptVocabularyCatalogResponseSchema } from '@clinmesh/contracts/concept-vocabulary'
@@ -24,6 +24,7 @@ import {
 } from '@clinmesh/contracts/knowledge-claims'
 import { startSyntheticCaseResultSchema } from '@clinmesh/contracts/scenario'
 import { validateAndParseDiseasePack } from '@clinmesh/core/disease-pack'
+import { guidelineAnchorFingerprintManifestSchema } from '../src/modules/clinical-evidence/index.ts'
 import type { GuidelineDocument } from '../src/modules/cds/index.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
 import {
@@ -138,6 +139,65 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
     `).get() as { epoch: string } | undefined
     return row?.epoch ?? 'epoch-1'
   }
+
+  it('reports and uses official anchor fingerprints only while the original corpus is absent', async () => {
+    const results = []
+    for (const withCorpus of [false, true]) {
+      const prepared = await preparePciPaymentDrgFixture()
+      cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
+      prepared.options.isDevelopmentMode = true
+      if (withCorpus) {
+        prepared.options.guidelineDatabasePath = join(prepared.directory, 'guidelines.sqlite')
+        const corpus = new GuidelineCorpus({ databasePath: prepared.options.guidelineDatabasePath })
+        corpus.close()
+      }
+      const fixture = await createPciPaymentDrgFixture(prepared)
+      cleanups.push(() => fixture.runtime.close())
+      const capabilities = await fixture.request('admin', '/api/assembly/v1/capabilities')
+      expect(capabilities.status).toBe(200)
+      const stay = await fixture.preparePciAdmission([])
+      const knowledge = await fixture.read(
+        'inpatient-doctor',
+        `${stay.path}/disease-packs/coronary-cad/knowledge`,
+        diseasePackKnowledgeEvaluationSchema,
+      )
+      results.push({
+        capabilities: await capabilities.json(),
+        anchorValid: knowledge.claims.find(claim => claim.id === 'coronary-claim-acs-ecg-10min')?.anchorValid,
+      })
+      await fixture.runtime.close()
+    }
+    expect(results).toEqual([
+      { capabilities: expect.objectContaining({ referenceDataLevel: 'full', guidelineVerificationLevel: 'anchor-fingerprint' }), anchorValid: true },
+      { capabilities: expect.objectContaining({ referenceDataLevel: 'full', guidelineVerificationLevel: 'full-text' }), anchorValid: false },
+    ])
+  })
+
+  it('disables the corresponding official claim when only its checked-in quote hash changes', async () => {
+    const prepared = await preparePciPaymentDrgFixture()
+    cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
+    prepared.options.isDevelopmentMode = true
+    const manifest = guidelineAnchorFingerprintManifestSchema.parse(JSON.parse(await readFile(
+      resolve(import.meta.dirname, '../../../data/manifests/guideline-anchor-fingerprints.json'), 'utf8',
+    )))
+    const anchor = manifest.anchors.find(item => item.sourceId === 'coronary-24-2021')
+    expect(anchor).toBeDefined()
+    anchor!.quoteSha256 = '0'.repeat(64)
+    prepared.options.guidelineAnchorFingerprintManifestPath = join(prepared.directory, 'fingerprints.json')
+    await writeFile(prepared.options.guidelineAnchorFingerprintManifestPath, JSON.stringify(manifest))
+    const fixture = await createPciPaymentDrgFixture(prepared)
+    cleanups.push(() => fixture.runtime.close())
+    const stay = await fixture.admitSyntheticCase(['I25.103'], 'bed-general-1')
+    const knowledge = await fixture.read(
+      'inpatient-doctor',
+      `${stay.path}/disease-packs/coronary-cad/knowledge`,
+      diseasePackKnowledgeEvaluationSchema,
+    )
+    const affected = knowledge.claims.find(claim => claim.anchor.sourceId === anchor!.sourceId && claim.anchor.page === anchor!.page)
+    expect(affected).toMatchObject({ active: false, anchorValid: false })
+    expect(affected?.deactivationReasons).toContain('anchor:anchor-fingerprint-mismatch')
+    expect(knowledge.claims.some(claim => claim.anchor.sourceId !== anchor!.sourceId && claim.active && claim.anchorValid)).toBe(true)
+  })
 
   it('exposes 3-layer concept vocabulary catalog with eligibility rules, synonym query expansion & role gate', async () => {
     const { fixture } = await setupRuntime({ withGuidelineCorpus: true })

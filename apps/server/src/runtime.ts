@@ -1,6 +1,7 @@
-import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import type { ClinMeshAssetManifest } from '@clinmesh/contracts/data-foundation'
 import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
 import type { ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import type { ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
@@ -27,6 +28,8 @@ import { GuidelineCorpus } from './infrastructure/sqlite/guideline-corpus.ts'
 import type { SqlitePerformanceObserver } from './infrastructure/sqlite/performance-observer.ts'
 import { SqliteReferenceDataRepository } from './infrastructure/sqlite/reference-data-repository.ts'
 import {
+  applyReferenceMigrations,
+  importReferenceDataRelease,
   openReferenceDatabase,
   verifyReferenceDatabase,
   type ReferenceDatabase,
@@ -307,6 +310,7 @@ export interface CreateClinMeshRuntimeOptions {
   /** 部署启用审核；正常服务入口必须提供。省略仅供受控规则注入测试使用。 */
   drgRulesReviewPath?: string
   guidelineDatabasePath?: string
+  guidelineAnchorFingerprintManifestPath?: string
   guidelineNonCommercialUse?: boolean
   guidelineDeploymentPolicy?: GuidelineDeploymentPolicy
   guidelineLocalEvaluation?: boolean
@@ -825,6 +829,7 @@ async function bootClinMeshRuntime(
   })
 
   let referenceDatabase: ReferenceDatabase | undefined
+  let builtinReferenceDatabase: ReferenceDatabase | undefined
   let guidelineCorpus: GuidelineCorpus | undefined
   let moduleHost: ModuleHost | undefined
   let ephemeralDataDir: string | undefined
@@ -1008,7 +1013,14 @@ async function bootClinMeshRuntime(
     let referenceDataReader: SqliteReferenceDataRepository | undefined
     let offlineReferenceInventoryReader: SqliteReferenceDataRepository | undefined
     let activeReferenceReleaseId = options.activeReferenceReleaseId
-    if (options.referenceDatabasePath !== undefined) {
+    const developmentSandbox = runtimeDevelopmentMode && configuredWorldMode === 'sandbox'
+    const offlineDevelopment = developmentSandbox && (serverMode || options.isDevelopmentMode === true || process.env.NODE_ENV !== 'test')
+    const guidelineAnchorFingerprintManifest: unknown = offlineDevelopment && guidelineCorpus === undefined
+      ? JSON.parse(readFileSync(options.guidelineAnchorFingerprintManifestPath
+        ?? resolve(import.meta.dirname, '../../../data/manifests/guideline-anchor-fingerprints.json'), 'utf8'))
+      : undefined
+    if (options.referenceDatabasePath !== undefined
+      && (!offlineDevelopment || existsSync(options.referenceDatabasePath))) {
       referenceDatabase = openReferenceDatabase({
         busyTimeoutMs: 5_000,
         databasePath: options.referenceDatabasePath,
@@ -1021,11 +1033,39 @@ async function bootClinMeshRuntime(
         mode: options.referenceDatabaseVerifyMode ?? 'metadata',
       })
       const reader = new SqliteReferenceDataRepository(referenceDatabase)
-      if (runtimeDevelopmentMode && configuredWorldMode === 'sandbox' && releaseCount === 0) {
+      if (offlineDevelopment && releaseCount === 0) {
         offlineReferenceInventoryReader = reader
-        activeReferenceReleaseId = undefined
       } else {
         referenceDataReader = reader
+      }
+    }
+
+    let builtinReferenceAsset: ClinMeshAssetManifest | undefined
+    if (offlineDevelopment && referenceDataReader === undefined) {
+      builtinReferenceDatabase = openReferenceDatabase({ databasePath: ':memory:', busyTimeoutMs: 5_000 })
+      applyReferenceMigrations(builtinReferenceDatabase)
+      const seed = importReferenceDataRelease(
+        builtinReferenceDatabase,
+        resolve(import.meta.dirname, '../../../data/manifests/preview-reference-seed.manifest.json'),
+      )
+      activeReferenceReleaseId = seed.releaseId
+      referenceDataReader = new SqliteReferenceDataRepository(builtinReferenceDatabase)
+      const release = referenceDataReader.list().items.find(item => item.releaseId === seed.releaseId)
+      const source = release?.sources[0]
+      if (release === undefined || source === undefined) throw new Error('内置参考种子发布缺少来源登记')
+      builtinReferenceAsset = {
+        schemaVersion: 'clinmesh.asset.v1',
+        id: 'clinmesh-cn-health',
+        version: release.releaseId,
+        category: 'reference',
+        packKind: 'reference-package',
+        title: 'ClinMesh 内置参考种子',
+        classification: 'synthetic',
+        origin: 'authored-synthetic',
+        source: { publisher: 'ClinMesh', sourceId: source.sourceId, url: source.sourceUrl, retrievedAt: source.retrievedAt },
+        license: { id: source.licenseId, redistribution: true },
+        storage: { format: 'json', uri: 'data/manifests/preview-reference-seed.json', sha256: source.checksum },
+        createdAt: release.createdAt,
       }
     }
 
@@ -1394,6 +1434,14 @@ async function bootClinMeshRuntime(
         }),
         createDataGovernanceModule({
           bootedModuleHostModules: desiredEnabledModules,
+          referenceDataLevel: builtinReferenceDatabase !== undefined ? 'builtin-seed'
+            : referenceDataReader !== undefined ? 'full' : 'fixture',
+          guidelineVerificationLevel: guidelineCorpus !== undefined ? 'full-text'
+            : guidelineAnchorFingerprintManifest !== undefined ? 'anchor-fingerprint' : 'unavailable',
+          ...(builtinReferenceAsset === undefined ? {} : { builtinReferenceAsset }),
+          ...(referenceDataReader === undefined || builtinReferenceAsset !== undefined
+            ? {}
+            : { mountedReferenceReleaseId: activeReferenceReleaseId ?? referenceDataReader.list().items[0]?.releaseId }),
           initialCapabilityScope: activeCapabilityScope,
           initialEnabledModules,
           initialWorldMode: configuredWorldMode,
@@ -1437,6 +1485,7 @@ async function bootClinMeshRuntime(
         }),
         createClinicalEvidenceModule({
           createExamHarness: createEphemeralExamHarness,
+          guidelineAnchorFingerprintManifest,
           ...(options.diseasePacks === undefined ? {} : { diseasePacks: options.diseasePacks }),
           ...(options.diseasePackDirs === undefined ? {} : { diseasePackDirs: options.diseasePackDirs }),
           ...(options.diseasePackDirRoot === undefined ? {} : { diseasePackDirRoot: options.diseasePackDirRoot }),
@@ -1957,7 +2006,11 @@ async function bootClinMeshRuntime(
               }
             } finally {
               try {
-                referenceDatabase?.close()
+                try {
+                  builtinReferenceDatabase?.close()
+                } finally {
+                  referenceDatabase?.close()
+                }
               } finally {
                 referenceDatabase = undefined
                 try {
@@ -2187,6 +2240,7 @@ async function bootClinMeshRuntime(
         }
       })
     } finally {
+      runCleanup(() => builtinReferenceDatabase?.close())
       runCleanup(() => {
         referenceDatabase?.close()
         referenceDatabase = undefined
