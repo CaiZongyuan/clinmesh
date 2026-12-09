@@ -32,6 +32,12 @@ import {
   type OutpatientLaunchDirectIntakeInput,
   type OutpatientLaunchDirectIntakePort,
 } from '../src/modules/identity/index.ts'
+import { WIDGET_RUNTIME_CSP } from '../src/http/http-helpers.ts'
+import {
+  buildLaunchWorkbenchRedirectUrl,
+  isHttpsTransportRequest,
+  normalizeLaunchTicketContext,
+} from '../src/modules/identity/domain/launch-context.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 
 const DRIZZLE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../drizzle')
@@ -512,7 +518,11 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
     ].join('.')
     const noneResp = await postExchange({ ticket: unsignedNoneJwt })
     expect(noneResp.status).toBe(401)
-    expect(apiErrorSchema.parse(await noneResp.json()).error.code).toBe('LAUNCH_SIGNATURE_ALGORITHM_NOT_ALLOWED')
+    const noneErr = apiErrorSchema.parse(await noneResp.json())
+    expect(noneErr.error.code).toBe('LAUNCH_SIGNATURE_ALGORITHM_NOT_ALLOWED')
+    expect(noneErr.error.message).toBe('Launch ticket signing algorithm is not allowed')
+    expect(noneErr.error.message).not.toContain('asymmetric')
+    expect(noneErr.error.message).not.toContain('none')
 
     // 5. exp - iat > 60s MUST be rejected independently of 5s clock tolerance (61s and 65s both fail)
     const baseSec = Math.floor(nowMs / 1_000)
@@ -621,7 +631,11 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
     })
     const hs256Resp = await postExchange({ ticket: hs256Ticket })
     expect(hs256Resp.status).toBe(401)
-    expect(apiErrorSchema.parse(await hs256Resp.json()).error.code).toBe('LAUNCH_SIGNATURE_ALGORITHM_NOT_ALLOWED')
+    const hs256Err = apiErrorSchema.parse(await hs256Resp.json())
+    expect(hs256Err.error.code).toBe('LAUNCH_SIGNATURE_ALGORITHM_NOT_ALLOWED')
+    expect(hs256Err.error.message).toBe('Launch ticket signing algorithm is not allowed')
+    expect(hs256Err.error.message).not.toContain('HS256')
+    expect(hs256Err.error.message).not.toContain('asymmetric')
 
     // 9. Expired JTI cleanup retains rows inside clock-skew window and purges them afterwards
     nowMs = Date.parse('2026-12-08T10:01:03.000Z') // exp + 3s (still within 5s tolerance for rsaV2Ticket)
@@ -761,8 +775,9 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
   it('enforces HTTPS gateway + frame-ancestors whitelist and SameSite=None; Secure; Partitioned cookies for cross-site embed vs SameSite=Lax for new-tab', async () => {
     const dir = await makeTempDir('clinmesh-w2-14-embed-')
     const webRoot = join(dir, 'web')
-    await mkdir(webRoot)
+    await mkdir(join(webRoot, 'widget-runtime'), { recursive: true })
     await writeFile(join(webRoot, 'index.html'), '<!doctype html><html><body>ClinMesh</body></html>', 'utf8')
+    await writeFile(join(webRoot, 'widget-runtime', 'test.html'), '<!doctype html><html><body>Widget</body></html>', 'utf8')
 
     const ec = await generateKeyPair('ES256')
     const nowMs = Date.parse('2026-12-08T10:00:00.000Z')
@@ -779,6 +794,7 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
         audience: LAUNCH_AUDIENCE,
         frameAncestors: [allowedAncestor],
         publicKeys: [{ alg: 'ES256', key: ec.publicKey, kid: 'ec-embed-1' }],
+        trustProxy: true,
       },
       migrationMode: 'apply',
       now: () => new Date(nowMs),
@@ -881,10 +897,163 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
       roleCode: 'ward-nurse',
     })
 
-    // 5. SPA index.html carries matching frame-ancestors whitelist
+    // 5. Static entry points `/`, `/index.html`, and SPA fallback carry matching frame-ancestors whitelist without overwriting `/widget-runtime/*`
+    const rootResp = await runtime.app.request('https://clinmesh.hospital.local/')
+    expect(rootResp.status).toBe(200)
+    expect(rootResp.headers.get('content-security-policy')).toBe(`frame-ancestors 'self' ${allowedAncestor}`)
+
+    const indexHtmlResp = await runtime.app.request('https://clinmesh.hospital.local/index.html')
+    expect(indexHtmlResp.status).toBe(200)
+    expect(indexHtmlResp.headers.get('content-security-policy')).toBe(`frame-ancestors 'self' ${allowedAncestor}`)
+
     const spaResp = await runtime.app.request('https://clinmesh.hospital.local/inpatient')
     expect(spaResp.status).toBe(200)
     expect(spaResp.headers.get('content-security-policy')).toBe(`frame-ancestors 'self' ${allowedAncestor}`)
+
+    const widgetRuntimeResp = await runtime.app.request('https://clinmesh.hospital.local/widget-runtime/test.html')
+    expect(widgetRuntimeResp.status).toBe(200)
+    expect(widgetRuntimeResp.headers.get('content-security-policy')).toBe(WIDGET_RUNTIME_CSP)
+
+    // 5b. With trustProxy: true, spoofed leftmost hop `X-Forwarded-Proto: https, http` is rejected
+    const spoofedHopResp = await runtime.app.request('http://clinmesh.hospital.local/api/his/v1/launch/context-exchange', {
+      body: JSON.stringify({ displayMode: 'embed', ticket: await makeTicket('jti-embed-spoof-hop') }),
+      headers: {
+        'content-type': 'application/json',
+        origin: allowedAncestor,
+        'x-forwarded-proto': 'https, http',
+      },
+      method: 'POST',
+    })
+    expect(spoofedHopResp.status).toBe(403)
+    expect(apiErrorSchema.parse(await spoofedHopResp.json()).error.code).toBe('LAUNCH_EMBED_HTTPS_REQUIRED')
+
+    // 5c. Default trustProxy: false rejects forged X-Forwarded-Proto: https and Forwarded: proto=https
+    const noProxyRuntime = await createClinMeshRuntime({
+      authBaseUrl: 'https://clinmesh.hospital.local',
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: join(dir, 'no-proxy.sqlite'),
+      demoPassword: DEMO_PASSWORD,
+      launch: {
+        allowedIssuers: [TRUSTED_ISSUER],
+        audience: LAUNCH_AUDIENCE,
+        frameAncestors: [allowedAncestor],
+        publicKeys: [{ alg: 'ES256', key: ec.publicKey, kid: 'ec-embed-1' }],
+      },
+      migrationMode: 'apply',
+      now: () => new Date(nowMs),
+      trustedOrigins: ['https://clinmesh.hospital.local'],
+    })
+    closeFns.push(() => noProxyRuntime.close())
+
+    for (const forgedHeader of [
+      { 'x-forwarded-proto': 'https' },
+      { forwarded: 'for=10.0.0.1;proto=https' },
+    ]) {
+      const forgedResp = await noProxyRuntime.app.request('http://clinmesh.hospital.local/api/his/v1/launch/context-exchange', {
+        body: JSON.stringify({ displayMode: 'embed', ticket: await makeTicket(`jti-forged-${randomUUID()}`) }),
+        headers: {
+          'content-type': 'application/json',
+          origin: allowedAncestor,
+          ...forgedHeader,
+        },
+        method: 'POST',
+      })
+      expect(forgedResp.status).toBe(403)
+      expect(apiErrorSchema.parse(await forgedResp.json()).error.code).toBe('LAUNCH_EMBED_HTTPS_REQUIRED')
+    }
+
+    // 5d. Embed mode 2-step multi-role HTML selection: Step 1 (Origin: HIS) -> HTML picker -> Step 2 (Origin: ClinMesh self) -> 303 + Partitioned cookie + CSP
+    const multi = seedMultiRoleClinician(runtime.database, runtime.fhir, {
+      epoch: 'epoch-1',
+      nowIso: new Date(nowMs).toISOString(),
+      workspaceId: 'workspace-demo',
+    })
+    const nowSec = Math.floor(nowMs / 1_000)
+    const embedMultiTicket = await new SignJWT({
+      departmentId: 'org-cardiology',
+      displayMode: 'embed',
+      fhirUser: `Practitioner/${multi.practitionerId}`,
+      intent: 'clinical-review',
+      patient: 'patient-embed-multi-01',
+    })
+      .setProtectedHeader({ alg: 'ES256', kid: 'ec-embed-1', typ: 'JWT' })
+      .setIssuer(TRUSTED_ISSUER)
+      .setAudience(LAUNCH_AUDIENCE)
+      .setSubject(multi.actorId)
+      .setJti(`jti-embed-multi-${randomUUID()}`)
+      .setIssuedAt(nowSec)
+      .setExpirationTime(nowSec + 60)
+      .sign(ec.privateKey)
+
+    const embedStep1 = await runtime.app.request('https://clinmesh.hospital.local/api/his/v1/launch/context-exchange', {
+      body: new URLSearchParams({
+        displayMode: 'embed',
+        ticket: embedMultiTicket,
+      }).toString(),
+      headers: {
+        accept: 'text/html,application/xhtml+xml',
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: allowedAncestor,
+      },
+      method: 'POST',
+    })
+    expect(embedStep1.status).toBe(200)
+    expect(embedStep1.headers.get('content-security-policy')).toBe(`frame-ancestors ${allowedAncestor}`)
+    const pickerHtml = await embedStep1.text()
+    expect(pickerHtml).toContain('role-cardio-inpatient')
+    expect(pickerHtml).toContain('role-cardio-outpatient')
+    const tokenMatch = /name="selectionToken"\s+value="([^"]+)"/.exec(pickerHtml)
+    expect(tokenMatch?.[1]).toBeTruthy()
+    const embedSelectionToken = tokenMatch![1]!
+
+    // Untrusted origin on Step 2 MUST still be rejected
+    const embedStep2Evil = await runtime.app.request('https://clinmesh.hospital.local/api/his/v1/launch/context-exchange', {
+      body: new URLSearchParams({
+        displayMode: 'embed',
+        selectedPractitionerRoleId: 'role-cardio-inpatient',
+        selectionToken: embedSelectionToken,
+      }).toString(),
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: 'https://evil-attacker.example',
+      },
+      method: 'POST',
+    })
+    expect(embedStep2Evil.status).toBe(403)
+    expect(apiErrorSchema.parse(await embedStep2Evil.json()).error.code).toBe('LAUNCH_FRAME_ANCESTOR_NOT_ALLOWED')
+
+    // Browser HTML form submit from ClinMesh's own origin succeeds with 303 + SameSite=None; Secure; Partitioned + frame-ancestors 'self' <whitelist>
+    const embedStep2Self = await runtime.app.request('https://clinmesh.hospital.local/api/his/v1/launch/context-exchange', {
+      body: new URLSearchParams({
+        displayMode: 'embed',
+        selectedPractitionerRoleId: 'role-cardio-inpatient',
+        selectionToken: embedSelectionToken,
+      }).toString(),
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: 'https://clinmesh.hospital.local',
+      },
+      method: 'POST',
+    })
+    expect(embedStep2Self.status).toBe(303)
+    expect(embedStep2Self.headers.get('location')).toBe(
+      '/inpatient?practitionerRoleId=role-cardio-inpatient&patientId=patient-embed-multi-01',
+    )
+    expect(embedStep2Self.headers.get('content-security-policy')).toBe(`frame-ancestors 'self' ${allowedAncestor}`)
+    const step2Cookie = embedStep2Self.headers.get('set-cookie')
+    expect(step2Cookie).toContain('SameSite=None')
+    expect(step2Cookie).toContain('Secure')
+    expect(step2Cookie).toContain('Partitioned')
+    const step2SessionCtx = await runtime.app.request('https://clinmesh.hospital.local/api/auth/context', {
+      headers: { cookie: extractCookiePair(step2Cookie) },
+    })
+    expect(step2SessionCtx.status).toBe(200)
+    expect(sessionContextSchema.parse(await step2SessionCtx.json()).actor).toMatchObject({
+      actorId: multi.actorId,
+      practitionerRoleId: 'role-cardio-inpatient',
+      roleCode: 'inpatient-doctor',
+    })
 
     // 6. New-tab launch over HTTPS uses SameSite=Lax; Secure (NO Partitioned, NO SameSite=None)
     const newTabResp = await runtime.app.request('https://clinmesh.hospital.local/api/his/v1/launch/context-exchange', {
@@ -1500,6 +1669,81 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
     })
     expect(second.status).toBe(303)
     expect(fetchCount).toBe(2)
+
+    // Unknown kid probes within cooldown MUST NOT trigger additional remote JWKS fetches
+    const rogue = await generateKeyPair('ES256')
+    for (const rogueKid of ['rogue-kid-1', 'rogue-kid-2']) {
+      const rogueResp = await runtime.app.request('/api/his/v1/launch/context-exchange', {
+        body: JSON.stringify({ ticket: await sign(rogue.privateKey, rogueKid) }),
+        headers: { 'content-type': 'application/json' },
+        method: 'POST',
+      })
+      expect(rogueResp.status).toBe(401)
+      const err = apiErrorSchema.parse(await rogueResp.json())
+      expect(err.error.code).toBe('LAUNCH_TICKET_INVALID')
+      expect(err.error.message).toBe('Launch ticket verification key is unavailable')
+    }
+    expect(fetchCount).toBe(2)
+
+    // Upstream JWKS HTTP 502 error message is sanitized (never leaks upstream status code)
+    const failingRuntime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: join(dir, 'remote-502.sqlite'),
+      demoPassword: DEMO_PASSWORD,
+      launch: {
+        allowedIssuers: [TRUSTED_ISSUER],
+        audience: LAUNCH_AUDIENCE,
+        jwksFetcher: async () => new Response('Bad Gateway', { status: 502 }),
+        jwksUrl: 'https://his.hospital.local/.well-known/jwks.json',
+      },
+      migrationMode: 'apply',
+      now: () => new Date(nowMs),
+      trustedOrigins: ['http://localhost'],
+    })
+    closeFns.push(() => failingRuntime.close())
+    const failResp = await failingRuntime.app.request('/api/his/v1/launch/context-exchange', {
+      body: JSON.stringify({ ticket: await sign(ecOld.privateKey, 'remote-ec-1') }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    })
+    expect(failResp.status).toBe(401)
+    const failErr = apiErrorSchema.parse(await failResp.json())
+    expect(failErr.error.code).toBe('LAUNCH_TICKET_INVALID')
+    expect(failErr.error.message).toBe('Launch ticket verification key is unavailable')
+    expect(failErr.error.message).not.toContain('502')
+
+    // Stalled jwksFetcher aborts cleanly on jwksTimeoutMs with sanitized error
+    const timeoutRuntime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: join(dir, 'remote-timeout.sqlite'),
+      demoPassword: DEMO_PASSWORD,
+      launch: {
+        allowedIssuers: [TRUSTED_ISSUER],
+        audience: LAUNCH_AUDIENCE,
+        jwksFetcher: (_url, init) => new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+        }),
+        jwksTimeoutMs: 40,
+        jwksUrl: 'https://his.hospital.local/.well-known/jwks.json',
+      },
+      migrationMode: 'apply',
+      now: () => new Date(nowMs),
+      trustedOrigins: ['http://localhost'],
+    })
+    closeFns.push(() => timeoutRuntime.close())
+    const timeoutResp = await timeoutRuntime.app.request('/api/his/v1/launch/context-exchange', {
+      body: JSON.stringify({ ticket: await sign(ecOld.privateKey, 'remote-ec-1') }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    })
+    expect(timeoutResp.status).toBe(401)
+    const timeoutErr = apiErrorSchema.parse(await timeoutResp.json())
+    expect(timeoutErr.error.code).toBe('LAUNCH_TICKET_INVALID')
+    expect(timeoutErr.error.message).toBe('Launch ticket verification key is unavailable')
   })
 
   it('wires OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT in outpatient module to real W2-5 outpatient.case.direct-intake and skips non-outpatient roles', async () => {
@@ -1635,6 +1879,217 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
       WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND patient_id = ?
     `).all(patientForInpatient)
     expect(ipOutpatientCases).toHaveLength(0)
+
+    // 4. Launch with encounter belonging to patientForOutpatient but mismatched patientForInpatient -> 409 WORKFLOW_CONFLICT (NOT 500)
+    const mismatchEncTicket = await signTicket({
+      encounter: `Encounter/${createdEncounterId!}`,
+      fhirUser: 'Practitioner/practitioner-outpatient-doctor',
+      intent: 'outpatient-consultation',
+      patient: `Patient/${patientForInpatient}`,
+      sub: 'practitioner-outpatient-doctor',
+    })
+    const mismatchEncResp = await runtime.app.request('/api/his/v1/launch/context-exchange', {
+      body: JSON.stringify({ ticket: mismatchEncTicket }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    })
+    expect(mismatchEncResp.status).toBe(409)
+    const mismatchEncErr = apiErrorSchema.parse(await mismatchEncResp.json())
+    expect(mismatchEncErr.error.code).toBe('WORKFLOW_CONFLICT')
+    expect(mismatchEncErr.error.message).not.toContain(patientForOutpatient)
+  })
+
+  it('hardens config parsing, empty/symmetric-only JWKS fail-closed mode, StaffIdentityPort DB-authoritative org/location, and FHIR ID / redirect URL validation', async () => {
+    const dir = await makeTempDir('clinmesh-w2-14-hardening-')
+    const rsa = await generateKeyPair('RS256')
+    const nowMs = Date.parse('2026-12-08T10:00:00.000Z')
+
+    // 1. Config validation: blank/comma-only CLINMESH_LAUNCH_ISSUERS and invalid CLINMESH_LAUNCH_JWKS_JSON fail fast
+    expect(() => readServerConfig({
+      CLINMESH_AUTH_SECRET: AUTH_SECRET,
+      CLINMESH_CURSOR_SECRET: CURSOR_SECRET,
+      CLINMESH_DATABASE_PATH: join(dir, 'cfg.sqlite'),
+      CLINMESH_DEMO_PASSWORD: DEMO_PASSWORD,
+      CLINMESH_LAUNCH_ISSUERS: ' , , ',
+      CLINMESH_LAUNCH_JWKS_JSON: JSON.stringify({ keys: [] }),
+    })).toThrow(/CLINMESH_LAUNCH_ISSUERS/)
+
+    expect(() => readServerConfig({
+      CLINMESH_AUTH_SECRET: AUTH_SECRET,
+      CLINMESH_CURSOR_SECRET: CURSOR_SECRET,
+      CLINMESH_DATABASE_PATH: join(dir, 'cfg.sqlite'),
+      CLINMESH_DEMO_PASSWORD: DEMO_PASSWORD,
+      CLINMESH_LAUNCH_ISSUERS: TRUSTED_ISSUER,
+      CLINMESH_LAUNCH_JWKS_JSON: '{not-valid-json',
+    })).toThrow(/CLINMESH_LAUNCH_JWKS_JSON/)
+
+    expect(() => readServerConfig({
+      CLINMESH_AUTH_SECRET: AUTH_SECRET,
+      CLINMESH_CURSOR_SECRET: CURSOR_SECRET,
+      CLINMESH_DATABASE_PATH: join(dir, 'cfg.sqlite'),
+      CLINMESH_DEMO_PASSWORD: DEMO_PASSWORD,
+      CLINMESH_LAUNCH_ISSUERS: TRUSTED_ISSUER,
+      CLINMESH_LAUNCH_JWKS_JSON: JSON.stringify({ wrongField: [] }),
+    })).toThrow(/CLINMESH_LAUNCH_JWKS_JSON/)
+
+    const proxyEnabledConfig = readServerConfig({
+      CLINMESH_AUTH_SECRET: AUTH_SECRET,
+      CLINMESH_CURSOR_SECRET: CURSOR_SECRET,
+      CLINMESH_DATABASE_PATH: join(dir, 'cfg.sqlite'),
+      CLINMESH_DEMO_PASSWORD: DEMO_PASSWORD,
+      CLINMESH_LAUNCH_ISSUERS: TRUSTED_ISSUER,
+      CLINMESH_LAUNCH_JWKS_JSON: JSON.stringify({ keys: [{ ...(await exportJWK(rsa.publicKey)), kid: 'k1' }] }),
+      CLINMESH_LAUNCH_TRUST_PROXY: 'true',
+    })
+    expect(proxyEnabledConfig.launch?.trustProxy).toBe(true)
+
+    // 2. Empty or oct-only JWKS fails closed to 'disabled' (never reports 'asymmetric')
+    const octOnlyRuntime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: join(dir, 'oct-only.sqlite'),
+      demoPassword: DEMO_PASSWORD,
+      launch: {
+        allowedIssuers: [TRUSTED_ISSUER],
+        audience: LAUNCH_AUDIENCE,
+        jwks: { keys: [{ k: 'c2VjcmV0LWtleQ', kty: 'oct', kid: 'sym-1' }] },
+      },
+      migrationMode: 'apply',
+      now: () => new Date(nowMs),
+      trustedOrigins: ['http://localhost'],
+    })
+    closeFns.push(() => octOnlyRuntime.close())
+    expect(octOnlyRuntime.identity.getLaunchSignatureMode()).toBe('disabled')
+
+    // 3. External StaffIdentityPort matchDepartmentId/matchWardId does NOT overwrite DB-authoritative ActorContext org/location
+    const capturedDirectIntake: OutpatientLaunchDirectIntakeInput[] = []
+    const staffAdapter = createReferenceStaffIdentityAdapter({
+      initialStaff: [{
+        active: true,
+        actorId: 'actor-outpatient-doctor',
+        displayName: '合成门诊医生',
+        externalStaffId: 'EXT-DOC-MATCH-ONLY',
+        practitionerId: 'practitioner-outpatient-doctor',
+        roles: [{
+          active: true,
+          departmentId: 'EXT-HIS-DEPT-99',
+          practitionerRoleId: 'practitioner-role-outpatient-doctor',
+          roleCode: 'outpatient-doctor',
+          wardId: 'EXT-HIS-CLINIC-99',
+        }],
+      }],
+      now: () => new Date(nowMs),
+      sourceSystem: TRUSTED_ISSUER,
+    })
+    const authScopeRuntime = await createClinMeshRuntime({
+      assembly: {
+        capabilityBindings: {
+          'staff-identity': {
+            accessLevel: 'L2-context-launch',
+            provider: 'external-adapter',
+            sourceLabelZh: '外部科室码映射测试',
+          },
+        },
+        capabilityScope: 'specialist-lite',
+        enabledModules: ['identity', 'hospital-catalog', 'data-governance'],
+        externalPorts: [
+          { implementation: staffAdapter, providerModuleId: 'external', token: STAFF_IDENTITY_PORT },
+          {
+            implementation: {
+              ensureOutpatientLaunchCase: async (input: OutpatientLaunchDirectIntakeInput) => {
+                capturedDirectIntake.push(input)
+                return { caseId: 'case-auth-scope-1', patientId: input.patientId }
+              },
+            },
+            providerModuleId: 'external',
+            token: OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT,
+          },
+        ],
+        worldMode: 'sandbox',
+      },
+      authBaseUrl: 'http://localhost',
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: join(dir, 'auth-scope.sqlite'),
+      demoPassword: DEMO_PASSWORD,
+      launch: {
+        allowedIssuers: [TRUSTED_ISSUER],
+        audience: LAUNCH_AUDIENCE,
+        publicKeys: [{ alg: 'RS256', key: rsa.publicKey, kid: 'rsa-auth-scope' }],
+      },
+      migrationMode: 'apply',
+      now: () => new Date(nowMs),
+      trustedOrigins: ['http://localhost'],
+    })
+    closeFns.push(() => authScopeRuntime.close())
+
+    const nowSec = Math.floor(nowMs / 1_000)
+    const extDeptTicket = await new SignJWT({
+      departmentId: 'EXT-HIS-DEPT-99',
+      externalStaffId: 'EXT-DOC-MATCH-ONLY',
+      intent: 'outpatient-consultation',
+      patient: 'pat-auth-scope-1',
+    })
+      .setProtectedHeader({ alg: 'RS256', kid: 'rsa-auth-scope', typ: 'JWT' })
+      .setIssuer(TRUSTED_ISSUER)
+      .setAudience(LAUNCH_AUDIENCE)
+      .setSubject('EXT-DOC-MATCH-ONLY')
+      .setJti(`jti-auth-scope-${randomUUID()}`)
+      .setIssuedAt(nowSec)
+      .setExpirationTime(nowSec + 60)
+      .sign(rsa.privateKey)
+
+    const extDeptResp = await authScopeRuntime.app.request('/api/his/v1/launch/context-exchange', {
+      body: JSON.stringify({ ticket: extDeptTicket }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    })
+    expect(extDeptResp.status).toBe(303)
+    expect(capturedDirectIntake).toHaveLength(1)
+    expect(capturedDirectIntake[0]!.actor.organizationId).toBe('organization-clinmesh')
+    expect(capturedDirectIntake[0]!.actor.locationId).toBe('location-outpatient-doctor')
+
+    // 4. Domain defense-in-depth: isHttpsTransportRequest, parseSafeFhirId, buildLaunchWorkbenchRedirectUrl
+    expect(isHttpsTransportRequest('http://clinmesh.local', new Headers({ 'x-forwarded-proto': 'https' }))).toBe(false)
+    expect(isHttpsTransportRequest('http://clinmesh.local', new Headers({ 'x-forwarded-proto': 'https, http' }), { trustProxy: true })).toBe(false)
+    expect(isHttpsTransportRequest('http://clinmesh.local', new Headers({ 'x-forwarded-proto': 'http, https' }), { trustProxy: true })).toBe(true)
+    expect(isHttpsTransportRequest('http://clinmesh.local', new Headers({ forwarded: 'proto=https, proto=http' }), { trustProxy: true })).toBe(false)
+    expect(isHttpsTransportRequest('http://clinmesh.local', new Headers({ forwarded: 'for=10.0.0.1;proto="https"' }), { trustProxy: true })).toBe(true)
+
+    const normalizedBadIds = normalizeLaunchTicketContext({
+      aud: LAUNCH_AUDIENCE,
+      encounter: 'Encounter/bad/slash',
+      exp: nowSec + 60,
+      iat: nowSec,
+      iss: TRUSTED_ISSUER,
+      jti: 'jti-bad-ids',
+      patient: 'pat\r\nheader-inject',
+      sub: 'staff-1',
+    })
+    expect(normalizedBadIds.patientId).toBeUndefined()
+    expect(normalizedBadIds.encounterId).toBeUndefined()
+
+    for (const unsafeOverride of [
+      '/consultation/../admin',
+      '/consultation-evil',
+      '/consultation#frag',
+      '/consultation\\@evil.example',
+      '/consultation\r\nSet-Cookie: a=1',
+      '//evil.example/consultation',
+    ]) {
+      expect(buildLaunchWorkbenchRedirectUrl({
+        overridePath: unsafeOverride,
+        practitionerRoleId: 'role-1',
+        roleCode: 'outpatient-doctor',
+      }), unsafeOverride).toBe('/consultation?practitionerRoleId=role-1')
+    }
+    expect(buildLaunchWorkbenchRedirectUrl({
+      caseId: 'case-1',
+      overridePath: '/consultation/detail?tab=orders',
+      practitionerRoleId: 'role-1',
+      roleCode: 'outpatient-doctor',
+    })).toBe('/consultation/detail?tab=orders&practitionerRoleId=role-1&caseId=case-1')
   })
 
   it('wires identity.getLaunchSignatureMode() into GET /api/assembly/v1/capabilities and /api/assembly/v1/profile for asymmetric, hmac-degraded, and disabled modes', async () => {

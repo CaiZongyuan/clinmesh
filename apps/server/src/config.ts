@@ -41,6 +41,10 @@ const httpUrlSchema = z.url().refine((value) => {
   return protocol === 'http:' || protocol === 'https:'
 }, 'URL must use HTTP or HTTPS')
 
+const launchJwksJsonSchema = z.object({
+  keys: z.array(z.record(z.string(), z.unknown())),
+})
+
 const serverEnvironmentSchema = z.object({
   CLINMESH_MODEL_CONTROL_PATH: z.string().trim().min(1).optional(),
   CLINMESH_MODEL_PRICING_PATH: z.string().trim().min(1).optional(),
@@ -95,7 +99,10 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_OTEL_EXPORTER_OTLP_ENDPOINT: httpUrlSchema.optional(),
   CLINMESH_OTEL_EXPORTER_OTLP_TIMEOUT_MS: boundedPositiveIntEnv(5_000, 100, 60_000),
   CLINMESH_OTEL_SERVICE_NAME: z.string().trim().min(1).max(128).default('clinmesh-server'),
-  CLINMESH_LAUNCH_ISSUERS: z.string().trim().min(1).optional(),
+  CLINMESH_LAUNCH_ISSUERS: z.string().trim().min(1).refine(
+    value => value.split(',').map(item => item.trim()).filter(Boolean).length > 0,
+    'CLINMESH_LAUNCH_ISSUERS must contain at least one non-empty issuer',
+  ).optional(),
   CLINMESH_LAUNCH_AUDIENCE: z.string().trim().min(1).optional(),
   CLINMESH_LAUNCH_JWKS_URL: httpUrlSchema.optional(),
   CLINMESH_LAUNCH_JWKS_FILE: z.string().trim().min(1).optional(),
@@ -107,6 +114,7 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_LAUNCH_HMAC_SECRET: z.string().trim().min(32).optional(),
   CLINMESH_LAUNCH_HMAC_SECRET_FILE: z.string().trim().min(1).optional(),
   CLINMESH_LAUNCH_FRAME_ANCESTORS: z.string().trim().min(1).optional(),
+  CLINMESH_LAUNCH_TRUST_PROXY: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
   CLINMESH_LAUNCH_CLOCK_TOLERANCE_SECONDS: z.string()
     .trim()
     .regex(/^\d+$/)
@@ -235,6 +243,26 @@ const serverEnvironmentSchema = z.object({
       message: 'CLINMESH_LAUNCH_ALLOW_HMAC_DEGRADED=true requires CLINMESH_LAUNCH_HMAC_SECRET or CLINMESH_LAUNCH_HMAC_SECRET_FILE',
       path: ['CLINMESH_LAUNCH_HMAC_SECRET'],
     })
+  }
+  if (environment.CLINMESH_LAUNCH_JWKS_JSON !== undefined) {
+    let parsedJwksRaw: unknown
+    try {
+      parsedJwksRaw = JSON.parse(environment.CLINMESH_LAUNCH_JWKS_JSON)
+    } catch {
+      context.addIssue({
+        code: 'custom',
+        message: 'CLINMESH_LAUNCH_JWKS_JSON must be valid JSON containing a JWKS object { "keys": [...] }',
+        path: ['CLINMESH_LAUNCH_JWKS_JSON'],
+      })
+      parsedJwksRaw = undefined
+    }
+    if (parsedJwksRaw !== undefined && !launchJwksJsonSchema.safeParse(parsedJwksRaw).success) {
+      context.addIssue({
+        code: 'custom',
+        message: 'CLINMESH_LAUNCH_JWKS_JSON must match JWKS schema { "keys": [...] }',
+        path: ['CLINMESH_LAUNCH_JWKS_JSON'],
+      })
+    }
   }
   if ((hasLaunchAsymmetricSource || environment.CLINMESH_LAUNCH_ALLOW_HMAC_DEGRADED) && environment.CLINMESH_LAUNCH_ISSUERS === undefined) {
     context.addIssue({
@@ -494,7 +522,7 @@ export function readServerConfig(
           : { jwksFilePath: resolve(startDirectory, parsed.CLINMESH_LAUNCH_JWKS_FILE) }),
         ...(parsed.CLINMESH_LAUNCH_JWKS_JSON === undefined
           ? {}
-          : { jwks: JSON.parse(parsed.CLINMESH_LAUNCH_JWKS_JSON) as NonNullable<LaunchConfig['jwks']> }),
+          : { jwks: launchJwksJsonSchema.parse(JSON.parse(parsed.CLINMESH_LAUNCH_JWKS_JSON)) as NonNullable<LaunchConfig['jwks']> }),
         ...(parsed.CLINMESH_LAUNCH_PUBLIC_KEY_FILE === undefined
           ? {}
           : {
@@ -520,6 +548,7 @@ export function readServerConfig(
             }
           : {}),
         ...(launchFrameAncestors.length === 0 ? {} : { frameAncestors: launchFrameAncestors }),
+        ...(parsed.CLINMESH_LAUNCH_TRUST_PROXY ? { trustProxy: true } : {}),
       }
     : undefined
 

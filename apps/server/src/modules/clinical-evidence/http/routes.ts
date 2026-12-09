@@ -97,6 +97,19 @@ function parseOptionalBooleanQuery(raw: string | undefined, paramName: string): 
   throw new ClinicalFactLedgerError('INVALID_INPUT', `Invalid ${paramName} boolean value`, 400)
 }
 
+function parseOptionalIntQuery(raw: string | undefined, paramName: string): number | undefined {
+  if (raw === undefined || raw === '') return undefined
+  const trimmed = raw.trim()
+  if (!/^-?\d+$/.test(trimmed)) {
+    throw new ClinicalFactLedgerError('INVALID_INPUT', `Invalid ${paramName} integer value`, 400)
+  }
+  const parsed = Number(trimmed)
+  if (!Number.isSafeInteger(parsed)) {
+    throw new ClinicalFactLedgerError('INVALID_INPUT', `Invalid ${paramName} integer value`, 400)
+  }
+  return parsed
+}
+
 const verificationRequestBodySchema = z.union([
   z.object({
     input: recordClinicalFactVerificationBodySchema,
@@ -272,13 +285,23 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
   router.get('/api/his/v1/evidence/external-reports', async (context) => {
     try {
       const rawQuery = context.req.query()
-      const { orphanOnly: rawOrphanOnly, includeSuperseded: rawIncludeSuperseded, ...rest } = rawQuery
+      const {
+        orphanOnly: rawOrphanOnly,
+        includeSuperseded: rawIncludeSuperseded,
+        limit: rawLimit,
+        offset: rawOffset,
+        ...rest
+      } = rawQuery
       const orphanOnly = parseOptionalBooleanQuery(rawOrphanOnly, 'orphanOnly')
       const includeSuperseded = parseOptionalBooleanQuery(rawIncludeSuperseded, 'includeSuperseded')
+      const limit = parseOptionalIntQuery(rawLimit, 'limit')
+      const offset = parseOptionalIntQuery(rawOffset, 'offset')
       const query = listExternalReportReceiptsQuerySchema.parse({
         ...rest,
         ...(orphanOnly === undefined ? {} : { orphanOnly }),
         ...(includeSuperseded === undefined ? {} : { includeSuperseded }),
+        ...(limit === undefined ? {} : { limit }),
+        ...(offset === undefined ? {} : { offset }),
       })
       return context.json(clinicalEvidence.listExternalReportReceipts(await resolveActor(context), query))
     } catch (error) {
@@ -316,7 +339,15 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
 
   router.get('/api/his/v1/patients/:patientId/finding-links', async (context) => {
     try {
-      const query = listClinicalFindingLinksQuerySchema.parse(context.req.query())
+      const rawQuery = context.req.query()
+      const { limit: rawLimit, offset: rawOffset, ...rest } = rawQuery
+      const limit = parseOptionalIntQuery(rawLimit, 'limit')
+      const offset = parseOptionalIntQuery(rawOffset, 'offset')
+      const query = listClinicalFindingLinksQuerySchema.parse({
+        ...rest,
+        ...(limit === undefined ? {} : { limit }),
+        ...(offset === undefined ? {} : { offset }),
+      })
       return context.json(clinicalEvidence.listClinicalFindingLinks(
         await resolveActor(context),
         context.req.param('patientId'),

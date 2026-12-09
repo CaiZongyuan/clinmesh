@@ -8,9 +8,12 @@ import {
 import {
   CLINICAL_FINDING_LINK_DECISIONS,
   CLINICAL_FINDING_LINK_STATUSES,
+  DEFAULT_EXTERNAL_REPORT_LIST_LIMIT,
   EXTERNAL_REPORT_INGESTION_CHANNELS,
   EXTERNAL_REPORT_RECEIPT_STATUSES,
+  MAX_EXTERNAL_REPORT_LIST_LIMIT,
   clinicalFindingLinkSchema,
+  externalReportDocumentAttachmentSchema,
   externalReportReceiptSchema,
   ingestExternalReportInputSchema,
   ingestExternalReportResponseSchema,
@@ -147,6 +150,49 @@ describe('W2-12 external reports, clinical finding link, patient fact ledger, an
     ]) {
       expect(() => z.toJSONSchema(schema)).not.toThrow()
     }
+
+    // Safe attachment URL protocol whitelist (https:, urn:) and dangerous scheme rejection
+    for (const allowedUrl of [
+      'https://pacs.hospital.local/reports/ct-001.pdf',
+      'urn:uuid:12345678-1234-1234-1234-1234567890ab',
+      'urn:clinmesh:attachment:sha256:abc123',
+    ]) {
+      expect(externalReportDocumentAttachmentSchema.parse({
+        title: '外院报告.pdf',
+        contentType: 'application/pdf',
+        url: allowedUrl,
+      }).url).toBe(allowedUrl)
+    }
+    for (const forbiddenUrl of [
+      'javascript:alert(1)',
+      'JaVaScRiPt:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'vbscript:msgbox(1)',
+      'file:///etc/passwd',
+      'http://insecure.hospital.local/report.pdf',
+      'not-a-valid-uri',
+    ]) {
+      expect(() => externalReportDocumentAttachmentSchema.parse({
+        title: '恶意链接.pdf',
+        contentType: 'application/pdf',
+        url: forbiddenUrl,
+      }), forbiddenUrl).toThrow()
+    }
+
+    // Pagination bounds on listExternalReportReceiptsQuerySchema and listClinicalFindingLinksInputSchema
+    expect(DEFAULT_EXTERNAL_REPORT_LIST_LIMIT).toBe(50)
+    expect(MAX_EXTERNAL_REPORT_LIST_LIMIT).toBe(100)
+    expect(listExternalReportReceiptsQuerySchema.parse({ limit: 100, offset: 0 })).toEqual({ limit: 100, offset: 0 })
+    expect(() => listExternalReportReceiptsQuerySchema.parse({ limit: 0 })).toThrow()
+    expect(() => listExternalReportReceiptsQuerySchema.parse({ limit: 101 })).toThrow()
+    expect(() => listExternalReportReceiptsQuerySchema.parse({ offset: -1 })).toThrow()
+    expect(listClinicalFindingLinksInputSchema.parse({ patientId: 'pat-1', limit: 25, offset: 5 })).toEqual({
+      patientId: 'pat-1',
+      limit: 25,
+      offset: 5,
+    })
+    expect(() => listClinicalFindingLinksInputSchema.parse({ patientId: 'pat-1', limit: 101 })).toThrow()
+    expect(() => listClinicalFindingLinksInputSchema.parse({ patientId: 'pat-1', offset: -1 })).toThrow()
   })
 
   it('validates clinical finding link contracts including distinct observation IDs and source ref prefixes', () => {

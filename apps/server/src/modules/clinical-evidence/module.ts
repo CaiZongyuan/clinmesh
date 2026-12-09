@@ -150,13 +150,20 @@ function registerDiagnosticReportFeedInboundHandler(
         .digest('hex')
         .slice(0, 48)
 
+      const idempotencyKey = `inbound-drf-${commandIdempotencyDigest}`
+      const hadCompletedCommandReceipt = linkContext.commands?.lookupCommandReceiptForScope(
+        { workspaceId: handlerContext.workspaceId, epoch: handlerContext.epoch },
+        handlerContext.systemActor.actorId,
+        [['evidence.external-report.ingest', idempotencyKey]],
+      )?.responseJson != null
+
       try {
         const result = clinicalEvidence.ingestFromDiagnosticReportFeed({
           context: handlerContext.systemActor,
           envelope,
-          idempotencyKey: `inbound-drf-${commandIdempotencyDigest}`,
+          idempotencyKey,
         })
-        if (result.data.outcome === 'duplicate') {
+        if (hadCompletedCommandReceipt || result.data.outcome === 'duplicate') {
           return { outcome: 'duplicate', detail: 'duplicate' }
         }
         if (result.data.outcome === 'stale-ignored' || result.data.outcome === 'ignored-status') {
@@ -182,7 +189,7 @@ function registerDiagnosticReportFeedInboundHandler(
         }
         if (error instanceof ExternalReportIngestionError) {
           throw new InboundMessageProcessingError(
-            'handler-error',
+            error.code === 'EXTERNAL_REPORT_REVISION_ACTION_MISMATCH' ? 'unsupported-status' : 'handler-error',
             `外部报告入账拒绝（${error.code}）`,
           )
         }

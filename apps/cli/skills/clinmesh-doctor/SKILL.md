@@ -302,11 +302,11 @@ clinmesh command receipt get --operation-id encounter.risk-assessment.record --i
 
 临床事实总账支持五类主体（`outpatient`、`inpatient`、`patient`、`care-plan`、`diagnostic-closure`）；跨就诊或无单次就诊上下文时可通过 `evidence.patient.clinical-fact-ledger.read`（`GET /api/his/v1/patients/:patientId/clinical-fact-ledger`）按患者读取含 `DiagnosticReport` 修订覆盖链与 `entered-in-error` 立即撤销语义的事实总账（支持 `--subject-kind patient|care-plan|diagnostic-closure` 与 `--as-of`）。
 
-跨期病灶关联（`clinical_finding_link`）用于记录前后两次不同 `Observation` 之间的确认同一病灶（`confirmed-same`）或明确不同病灶（`distinct`）定锚关系。查询入口 `evidence.finding-link.list`（`GET /api/his/v1/patients/:patientId/finding-links`）对医生与管理员开放只读；写入／改判（`evidence.finding-link.record`）与撤销（`evidence.finding-link.revoke`）在 `hisOperationCatalog` 中为 `risk: 'high-risk-write'` 且 `identities: ['human']`，**仅限执业医生本人（`outpatient-doctor` / `inpatient-doctor`）在工作区确认**，所有智能体与非执业医生角色均会被服务端拒绝（403）。同一对 `Observation`（无论先后顺序）同时最多存在一条 `active` 定锚；改判须传入 `supersedesLinkId`，由服务端在同一事务内先将旧行置为 `superseded` 再插入新 `active` 行。
+跨期病灶关联（`clinical_finding_link`）用于记录前后两次不同 `Observation` 之间的确认同一病灶（`confirmed-same`）或明确不同病灶（`distinct`）定锚关系。查询入口 `evidence.finding-link.list`（`GET /api/his/v1/patients/:patientId/finding-links`）对医生与管理员开放只读并支持 `--limit`（默认 `50`、硬上限 `100`）与 `--offset`（默认 `0`）；写入／改判（`evidence.finding-link.record`）与撤销（`evidence.finding-link.revoke`）在 `hisOperationCatalog` 中为 `risk: 'high-risk-write'` 且 `identities: ['human']`，**仅限执业医生本人（`outpatient-doctor` / `inpatient-doctor`）在工作区确认**，所有智能体与非执业医生角色均会被服务端拒绝（403）。同一对 `Observation`（无论先后顺序）同时最多存在一条 `active` 定锚；改判须传入 `supersedesLinkId`，由服务端在同一事务内先将旧行置为 `superseded` 再插入新 `active` 行；若目标 `Observation` 或来源 `DiagnosticReport`/`DocumentReference` 状态为 `entered-in-error`、`cancelled` 等无效态则拒绝并报 `409 FINDING_REFERENCE_INVALID_STATUS`。
 
 ```bash
 clinmesh evidence patient clinical-fact-ledger get --patient-id <patient-id> --subject-kind patient --as-of 2026-08-24T10:00:00+08:00
-clinmesh evidence finding-link list --patient-id <patient-id>
+clinmesh evidence finding-link list --patient-id <patient-id> --limit 50 --offset 0
 clinmesh evidence finding-link record --input @finding-link.json --idempotency-key <key>
 clinmesh evidence finding-link revoke --input @finding-link-revoke.json --idempotency-key <key>
 clinmesh command receipt get --operation-id evidence.finding-link.record --idempotency-key <key>

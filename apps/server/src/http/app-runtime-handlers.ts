@@ -166,11 +166,30 @@ export function mountStaticWebAssets(
       applyWidgetRuntimeSecurityHeaders(context)
     }
   })
-  app.use('*', serveStatic({ root: webRoot, precompressed: true }))
-  const serveEntryPoint = serveStatic({ root: webRoot, path: 'index.html' })
   const entryPointFrameAncestorsCsp = launchFrameAncestors.length > 0
     ? `frame-ancestors 'self' ${launchFrameAncestors.join(' ')}`
     : "frame-ancestors 'self'"
+  app.use('*', async (context, next) => {
+    await next()
+    if (context.req.method !== 'GET' && context.req.method !== 'HEAD') return
+    const path = context.req.path
+    if (isServicePath(path) || path === '/widget-runtime' || path.startsWith('/widget-runtime/')) {
+      return
+    }
+    if (context.res.headers.has('content-security-policy')) return
+    const contentType = context.res.headers.get('content-type')?.toLowerCase() ?? ''
+    if (path === '/' || path === '/index.html' || contentType.includes('text/html')) {
+      const headers = new Headers(context.res.headers)
+      headers.set('Content-Security-Policy', entryPointFrameAncestorsCsp)
+      context.res = new Response(context.res.body, {
+        headers,
+        status: context.res.status,
+        statusText: context.res.statusText,
+      })
+    }
+  })
+  app.use('*', serveStatic({ root: webRoot, precompressed: true }))
+  const serveEntryPoint = serveStatic({ root: webRoot, path: 'index.html' })
   app.get('*', async (context, next) => {
     if (isServicePath(context.req.path) || extname(context.req.path) !== '') return context.notFound()
     const response = await serveEntryPoint(context, next)

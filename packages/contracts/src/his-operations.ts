@@ -721,7 +721,7 @@ const operationCliMetadataList = [
     },
     risk: 'read',
     roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor'],
-    summary: 'List external report ingestion receipts with optional patient, ServiceRequest, channel, revision-chain, and diagnostic-report-feed orphan-queue filters',
+    summary: 'List external report ingestion receipts with pagination (limit default 50, max 100; offset default 0) and patient, ServiceRequest, channel, revision-chain, and orphan-queue filters (patientId required for non-administrator roles)',
     version: 1,
   },
   {
@@ -747,7 +747,7 @@ const operationCliMetadataList = [
     },
     risk: 'read',
     roles: ['outpatient-doctor', 'inpatient-doctor', 'administrator'],
-    summary: 'List cross-period lesion/finding observation anchors for a patient with optional status, body-site concept, or observation filters',
+    summary: 'List cross-period lesion/finding observation anchors for a patient with pagination (limit default 50, max 100; offset default 0) and optional status, body-site concept, or observation filters',
     version: 1,
   },
   {

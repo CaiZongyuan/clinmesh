@@ -1,4 +1,5 @@
 import {
+  DEFAULT_EXTERNAL_REPORT_LIST_LIMIT,
   clinicalFindingLinkSchema,
   listClinicalFindingLinksQuerySchema,
   listClinicalFindingLinksResponseSchema,
@@ -36,8 +37,10 @@ import type { DsapOutpatientContext } from '../ports.ts'
 
 const LICENSED_DOCTOR_ROLES = new Set(['outpatient-doctor', 'inpatient-doctor'])
 const LIST_ALLOWED_ROLES = new Set(['outpatient-doctor', 'inpatient-doctor', 'administrator'])
+const INVALID_FINDING_REFERENCE_STATUSES = new Set(['entered-in-error', 'cancelled', 'unknown'])
 
-const subjectRefSchema = z.object({
+const findingReferenceSchema = z.object({
+  status: z.string().optional(),
   subject: z.object({
     reference: z.string().optional(),
   }).loose().optional(),
@@ -121,13 +124,16 @@ export class ClinicalFindingLinkService {
       if (!this.#fhir.exists(context, 'Patient', patientId)) {
         throw new ClinicalFindingLinkError('PATIENT_NOT_FOUND', `Patient/${patientId} was not found`, 404)
       }
-      const rows = this.#evidence.listClinicalFindingLinks(context, patientId, query)
+      const limit = query.limit ?? DEFAULT_EXTERNAL_REPORT_LIST_LIMIT
+      const offset = query.offset ?? 0
+      const rows = this.#evidence.listClinicalFindingLinks(context, patientId, { ...query, limit, offset })
+      const totalCount = this.#evidence.countClinicalFindingLinks(context, patientId, query)
       const activeCount = this.#evidence.countActiveClinicalFindingLinks(context, patientId)
       const response = listClinicalFindingLinksResponseSchema.parse({
         activeCount,
         items: rows.map(mapFindingLinkRow),
         patientId,
-        totalCount: rows.length,
+        totalCount,
       })
       this.#commands.auditRead(context, 'evidence.finding-link.list', { patientId, ...query }, 'success')
       return response
@@ -430,11 +436,18 @@ export class ClinicalFindingLinkService {
       }
       throw error
     }
-    const parsed = subjectRefSchema.parse(resource)
+    const parsed = findingReferenceSchema.parse(resource)
     if (parsed.subject?.reference !== expectedSubjectRef) {
       throw new ClinicalFindingLinkError(
         'FINDING_REFERENCE_PATIENT_MISMATCH',
-        `${resourceType}/${resourceId} belongs to ${parsed.subject?.reference ?? 'unknown'}, not ${expectedSubjectRef}`,
+        `${resourceType}/${resourceId} does not belong to ${expectedSubjectRef}`,
+        409,
+      )
+    }
+    if (parsed.status === undefined || INVALID_FINDING_REFERENCE_STATUSES.has(parsed.status)) {
+      throw new ClinicalFindingLinkError(
+        'FINDING_REFERENCE_INVALID_STATUS',
+        `${resourceType}/${resourceId} status "${parsed.status ?? 'missing'}" is not eligible for clinical finding linking`,
         409,
       )
     }

@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto'
 import {
+  DEFAULT_EXTERNAL_REPORT_LIST_LIMIT,
   externalReportReceiptSchema,
   ingestExternalReportInputSchema,
   ingestExternalReportResponseSchema,
@@ -78,16 +80,31 @@ const fhirPatientContentSchema = z.object({
 }).loose()
 
 const subjectRefSchema = z.object({
+  status: z.string().optional(),
+  subject: z.object({
+    reference: z.string().optional(),
+  }).loose().optional(),
+}).loose()
+
+const documentReferenceOwnershipSchema = z.object({
+  identifier: z.array(z.object({
+    system: z.string().optional(),
+    value: z.string().optional(),
+  }).loose()).optional(),
   subject: z.object({
     reference: z.string().optional(),
   }).loose().optional(),
 }).loose()
 
 const LIST_ALLOWED_ROLES = new Set(['administrator', 'outpatient-doctor', 'inpatient-doctor'])
+const INVALID_ENCOUNTER_STATUSES = new Set(['entered-in-error', 'cancelled'])
 
 function normalizeSlug(raw: string): string {
   const cleaned = raw.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
-  return cleaned.length > 0 ? cleaned.slice(0, 64) : 'external-source'
+  if (cleaned.length === 0) return 'external-source'
+  if (cleaned.length === 1) return `src-${cleaned}`
+  const trimmed = cleaned.slice(0, 64).replace(/-+$/g, '')
+  return trimmed.length >= 2 ? trimmed : `src-${cleaned[0]!}`
 }
 
 function extractPatientDemographics(rawContent: unknown): {
@@ -300,14 +317,24 @@ export class ExternalReportIngestionService {
             },
           )
         }
+        const chainReceipts = this.#evidence.listExternalReportReceiptsByReportKey(
+          input.context,
+          {
+            fillerReportNo: parsed.fillerReportNo,
+            ingestionChannel: parsed.ingestionChannel,
+            sourceSystem: parsed.sourceSystem,
+          },
+        )
+        const latestHead = chainReceipts.at(-1) ?? existingByIdemKey
         const mappedExisting = mapReceiptRow(existingByIdemKey)
+        const mappedHead = mapReceiptRow(latestHead)
         return {
           data: {
             outcome: 'duplicate',
             ingested: false,
             acknowledged: true,
             receipt: mappedExisting,
-            headReceipt: mappedExisting,
+            headReceipt: mappedHead,
             diagnosticReportId: mappedExisting.diagnosticReportId,
             diagnosticReportVersion: mappedExisting.diagnosticReportVersion,
             documentReferenceId: null,
@@ -396,7 +423,7 @@ export class ExternalReportIngestionService {
         if (head.patient_id !== resolvedPatientId) {
           throw new ExternalReportIngestionError(
             'EXTERNAL_REPORT_PATIENT_MISMATCH',
-            `外部报告 ${parsed.sourceSystem}/${parsed.fillerReportNo} 修订患者 (${resolvedPatientId}) 与原链头患者 (${head.patient_id}) 不一致`,
+            `外部报告 ${parsed.sourceSystem}/${parsed.fillerReportNo} 目标患者与既有报告修订链不匹配`,
             409,
           )
         }
@@ -461,6 +488,14 @@ export class ExternalReportIngestionService {
             },
             effects: [],
           }
+        }
+
+        if (head.report_status === 'entered-in-error' && receiptStatus !== 'entered-in-error') {
+          throw new ExternalReportIngestionError(
+            'EXTERNAL_REPORT_RETRACTED',
+            `外部报告 ${parsed.sourceSystem}/${parsed.fillerReportNo} 已撤回作废（entered-in-error），不可被非撤回修订静默恢复`,
+            409,
+          )
         }
       }
 
@@ -555,12 +590,40 @@ export class ExternalReportIngestionService {
         })
       }
 
+      const reportChainIdentifierSystem = `urn:clinmesh:external-report:${parsed.ingestionChannel}:${parsed.sourceSystem}`
       let documentReferenceId: string | null = null
       if (parsed.documentReference !== undefined) {
         const docId = parsed.documentReference.documentId ?? `ext-doc-${uuidv7()}`
+        const existingDoc = this.#fhir.tryRead(input.context, 'DocumentReference', docId)
+        if (existingDoc !== undefined) {
+          const parsedExistingDoc = documentReferenceOwnershipSchema.parse(existingDoc)
+          if (parsedExistingDoc.subject?.reference !== `Patient/${resolvedPatientId}`) {
+            throw new ExternalReportIngestionError(
+              'EXTERNAL_REPORT_DOCUMENT_CONFLICT',
+              `DocumentReference/${docId} 不属于当前目标患者，禁止跨患者覆盖`,
+              409,
+            )
+          }
+          const belongsToCurrentReportChain = head !== undefined
+            && (parsedExistingDoc.identifier?.some(
+              entry => entry.system === reportChainIdentifierSystem && entry.value === parsed.fillerReportNo,
+            ) ?? false)
+          if (!belongsToCurrentReportChain) {
+            throw new ExternalReportIngestionError(
+              'EXTERNAL_REPORT_DOCUMENT_CONFLICT',
+              `DocumentReference/${docId} 不属于当前外部报告修订链，禁止覆盖既有文档`,
+              409,
+            )
+          }
+        }
+
         const docResource = fhirResourceSchema.parse({
           resourceType: 'DocumentReference',
           id: docId,
+          identifier: [{
+            system: reportChainIdentifierSystem,
+            value: parsed.fillerReportNo,
+          }],
           status: receiptStatus === 'entered-in-error' ? 'entered-in-error' : 'current',
           subject: { reference: `Patient/${resolvedPatientId}` },
           ...(resolvedEncounterId === undefined ? {} : { context: [{ reference: `Encounter/${resolvedEncounterId}` }] }),
@@ -578,7 +641,6 @@ export class ExternalReportIngestionService {
             },
           }],
         })
-        const existingDoc = this.#fhir.tryRead(input.context, 'DocumentReference', docId)
         const committedDoc = existingDoc === undefined
           ? this.#fhir.create(input.context, docResource)
           : this.#fhir.update(input.context, docResource, existingDoc.meta?.versionId ?? '1')
@@ -595,7 +657,7 @@ export class ExternalReportIngestionService {
         resourceType: 'DiagnosticReport',
         id: diagnosticReportId,
         identifier: [{
-          system: `urn:clinmesh:external-report:${parsed.ingestionChannel}:${parsed.sourceSystem}`,
+          system: reportChainIdentifierSystem,
           value: parsed.fillerReportNo,
         }],
         status: receiptStatus,
@@ -723,10 +785,48 @@ export class ExternalReportIngestionService {
       )
     }
     const { payload, revision } = input.envelope
+    if (revision?.action === 'retract' && payload.reportStatus !== 'entered-in-error') {
+      throw new ExternalReportIngestionError(
+        'EXTERNAL_REPORT_REVISION_ACTION_MISMATCH',
+        '诊断报告修订动作 "retract" 必须与 reportStatus="entered-in-error" 一致',
+        400,
+      )
+    }
+    if (revision?.action === 'cancel' && payload.reportStatus !== 'cancelled') {
+      throw new ExternalReportIngestionError(
+        'EXTERNAL_REPORT_REVISION_ACTION_MISMATCH',
+        '诊断报告修订动作 "cancel" 必须与 reportStatus="cancelled" 一致',
+        400,
+      )
+    }
+    if (payload.reportStatus === 'entered-in-error' && revision?.action !== undefined && revision.action !== 'retract') {
+      throw new ExternalReportIngestionError(
+        'EXTERNAL_REPORT_REVISION_ACTION_MISMATCH',
+        'reportStatus="entered-in-error" 必须匹配修订动作 "retract"',
+        400,
+      )
+    }
+    if (payload.reportStatus === 'cancelled' && revision?.action !== undefined && revision.action !== 'cancel') {
+      throw new ExternalReportIngestionError(
+        'EXTERNAL_REPORT_REVISION_ACTION_MISMATCH',
+        'reportStatus="cancelled" 必须匹配修订动作 "cancel"',
+        400,
+      )
+    }
+
+    const resolvedFeedEncounterId = payload.externalEncounterId === undefined
+      ? undefined
+      : this.#tryResolveFeedEncounterId(
+          input.context,
+          payload.sourceSystem,
+          payload.externalPatientId,
+          payload.externalEncounterId,
+        )
+
     const body: IngestExternalReportInput = ingestExternalReportInputSchema.parse({
       category: payload.category,
       ...(payload.conclusionText === undefined ? {} : { conclusionText: payload.conclusionText }),
-      ...(payload.externalEncounterId === undefined ? {} : { encounterId: payload.externalEncounterId }),
+      ...(resolvedFeedEncounterId === undefined ? {} : { encounterId: resolvedFeedEncounterId }),
       externalPatientId: payload.externalPatientId,
       fillerReportNo: payload.fillerReportNo,
       ingestionChannel: 'diagnostic-report-feed',
@@ -781,12 +881,25 @@ export class ExternalReportIngestionService {
           403,
         )
       }
-      const rows = this.#evidence.listExternalReportReceipts(context, query)
-      const orphanCount = this.#evidence.countActiveOrphanExternalReportReceipts(context)
+      const isAdministrator = context.roleCode === 'administrator'
+      if (!isAdministrator && query.patientId === undefined) {
+        throw new ExternalReportIngestionError(
+          'PATIENT_SCOPE_REQUIRED',
+          '非管理员查询外部报告回执必须指定 patientId',
+          403,
+        )
+      }
+      const limit = query.limit ?? DEFAULT_EXTERNAL_REPORT_LIST_LIMIT
+      const offset = query.offset ?? 0
+      const rows = this.#evidence.listExternalReportReceipts(context, { ...query, limit, offset })
+      const totalCount = this.#evidence.countExternalReportReceipts(context, query)
+      const orphanCount = isAdministrator
+        ? this.#evidence.countActiveOrphanExternalReportReceipts(context)
+        : this.#evidence.countActiveOrphanExternalReportReceipts(context, query.patientId)
       const response = listExternalReportReceiptsResponseSchema.parse({
         items: rows.map(mapReceiptRow),
         orphanCount,
-        totalCount: rows.length,
+        totalCount,
       })
       this.#commands.auditRead(context, 'evidence.external-report.list', query, 'success')
       return response
@@ -845,7 +958,16 @@ export class ExternalReportIngestionService {
     if (input.patientRef !== undefined) {
       const localPatients = this.#loadLocalPatientIndex(context)
       const slugSourceSystem = normalizeSlug(input.sourceSystem)
-      const batchId = `ext-rpt:${slugSourceSystem}:${input.fillerReportNo}:${effectiveSourceRevision.slice(0, 16)}`
+      const batchHash = createHash('sha256')
+        .update([
+          input.ingestionChannel,
+          slugSourceSystem,
+          input.fillerReportNo,
+          effectiveSourceRevision,
+        ].join('\0'))
+        .digest('hex')
+        .slice(0, 48)
+      const batchId = `ext-rpt-${batchHash}`
       const candidateId = uuidv7()
       const matched = matchSourcePatientIdentity({
         batchId,
@@ -856,9 +978,20 @@ export class ExternalReportIngestionService {
         sourceSystemId: slugSourceSystem,
       })
 
-      const explicitPatientMismatch = input.patientId !== undefined
+      const externalResolvedId = input.externalPatientId === undefined
+        ? undefined
+        : this.#resolveLocalPatientByExternalId(context, input.sourceSystem, input.externalPatientId)
+      const explicitPatientMismatch = (
+        input.patientId !== undefined
+        && (
+          !this.#fhir.exists(context, 'Patient', input.patientId)
+          || (matched.matchedLocalPatientId !== null && input.patientId !== matched.matchedLocalPatientId)
+        )
+      ) || (
+        externalResolvedId !== undefined
         && matched.matchedLocalPatientId !== null
-        && input.patientId !== matched.matchedLocalPatientId
+        && externalResolvedId !== matched.matchedLocalPatientId
+      )
 
       if (
         matched.resolutionStatus === 'auto-matched'
@@ -936,31 +1069,46 @@ export class ExternalReportIngestionService {
     }
 
     if (input.patientId !== undefined) {
-      if (this.#fhir.exists(context, 'Patient', input.patientId)) {
-        return { status: 'matched', patientId: input.patientId }
+      if (!this.#fhir.exists(context, 'Patient', input.patientId)) {
+        // 显式指定了不存在的本地 patientId 时绝不静默跌落到 externalPatientId 匹配的其他患者。
+        throw new ExternalReportPatientUnmatchedError(
+          `外部报告 ${input.sourceSystem}/${input.fillerReportNo} 无法匹配本地有效患者`,
+          {
+            deadLetterFailureKind: 'patient-unmatched',
+            ...(input.externalPatientId === undefined ? {} : { externalPatientId: input.externalPatientId }),
+            fillerReportNo: input.fillerReportNo,
+            ingestionChannel: input.ingestionChannel,
+            patientId: input.patientId,
+            shouldDeadLetter: input.ingestionChannel === 'diagnostic-report-feed',
+            sourceSystem: input.sourceSystem,
+          },
+        )
       }
+      if (input.externalPatientId !== undefined) {
+        const resolvedByExternal = this.#resolveLocalPatientByExternalId(
+          context,
+          input.sourceSystem,
+          input.externalPatientId,
+        )
+        if (resolvedByExternal !== undefined && resolvedByExternal !== input.patientId) {
+          throw new ExternalReportIngestionError(
+            'EXTERNAL_REPORT_PATIENT_MISMATCH',
+            `外部报告 ${input.sourceSystem}/${input.fillerReportNo} 指定的 patientId 与 externalPatientId 解析目标患者不一致`,
+            409,
+          )
+        }
+      }
+      return { status: 'matched', patientId: input.patientId }
     }
 
     if (input.externalPatientId !== undefined) {
-      const slugSourceSystem = normalizeSlug(input.sourceSystem)
-      const linked = this.#evidence.listLinkedExternalPatientIds(context).find(
-        row =>
-          (row.source_system_id === input.sourceSystem || row.source_system_id === slugSourceSystem)
-          && row.external_patient_id === input.externalPatientId,
-      )
-      if (linked !== undefined && this.#fhir.exists(context, 'Patient', linked.target_patient_id)) {
-        return { status: 'matched', patientId: linked.target_patient_id }
-      }
-      if (this.#fhir.exists(context, 'Patient', input.externalPatientId)) {
-        return { status: 'matched', patientId: input.externalPatientId }
-      }
-      const matchedByIdentifier = this.#fhir.searchAll(
+      const resolvedByExternal = this.#resolveLocalPatientByExternalId(
         context,
-        'Patient',
-        new URLSearchParams({ identifier: input.externalPatientId }),
+        input.sourceSystem,
+        input.externalPatientId,
       )
-      if (matchedByIdentifier.length === 1 && matchedByIdentifier[0] !== undefined) {
-        return { status: 'matched', patientId: matchedByIdentifier[0].id }
+      if (resolvedByExternal !== undefined) {
+        return { status: 'matched', patientId: resolvedByExternal }
       }
     }
 
@@ -1004,7 +1152,7 @@ export class ExternalReportIngestionService {
     ) {
       throw new ExternalReportIngestionError(
         'EXTERNAL_REPORT_SERVICE_REQUEST_PATIENT_MISMATCH',
-        `ServiceRequest/${serviceRequestId} belongs to ${parsedSr.subject.reference}, not Patient/${resolvedPatientId}`,
+        `ServiceRequest/${serviceRequestId} does not belong to Patient/${resolvedPatientId}`,
         409,
       )
     }
@@ -1037,11 +1185,63 @@ export class ExternalReportIngestionService {
     ) {
       throw new ExternalReportIngestionError(
         'EXTERNAL_REPORT_ENCOUNTER_PATIENT_MISMATCH',
-        `Encounter/${encounterId} belongs to ${parsedEnc.subject.reference}, not Patient/${resolvedPatientId}`,
+        `Encounter/${encounterId} does not belong to Patient/${resolvedPatientId}`,
         409,
       )
     }
     return encounterId
+  }
+
+  #resolveLocalPatientByExternalId(
+    context: RepositoryContext,
+    sourceSystem: string,
+    externalPatientId: string,
+  ): string | undefined {
+    const slugSourceSystem = normalizeSlug(sourceSystem)
+    const linked = this.#evidence.findLinkedPatientByExternalId(
+      context,
+      [sourceSystem, slugSourceSystem],
+      externalPatientId,
+    )
+    if (linked !== undefined && this.#fhir.exists(context, 'Patient', linked.target_patient_id)) {
+      return linked.target_patient_id
+    }
+    if (this.#fhir.exists(context, 'Patient', externalPatientId)) {
+      return externalPatientId
+    }
+    const matchedByIdentifier = this.#fhir.searchAll(
+      context,
+      'Patient',
+      new URLSearchParams({ identifier: externalPatientId }),
+    )
+    if (matchedByIdentifier.length === 1 && matchedByIdentifier[0] !== undefined) {
+      return matchedByIdentifier[0].id
+    }
+    return undefined
+  }
+
+  #tryResolveFeedEncounterId(
+    context: RepositoryContext,
+    sourceSystem: string,
+    externalPatientId: string,
+    externalEncounterId: string,
+  ): string | undefined {
+    const resolvedPatientId = this.#resolveLocalPatientByExternalId(
+      context,
+      sourceSystem,
+      externalPatientId,
+    )
+    if (resolvedPatientId === undefined) return undefined
+    const encResource = this.#fhir.tryRead(context, 'Encounter', externalEncounterId)
+    if (encResource === undefined) return undefined
+    const parsedEnc = subjectRefSchema.parse(encResource)
+    if (parsedEnc.subject?.reference !== `Patient/${resolvedPatientId}`) {
+      return undefined
+    }
+    if (parsedEnc.status !== undefined && INVALID_ENCOUNTER_STATUSES.has(parsedEnc.status)) {
+      return undefined
+    }
+    return encResource.id
   }
 
   #loadLocalPatientIndex(context: RepositoryContext): LocalPatientIndexEntry[] {

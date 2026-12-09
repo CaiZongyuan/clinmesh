@@ -85,13 +85,13 @@ clinmesh command receipt get --operation-id catalog.concept-mappings.approve --i
 
 ```bash
 clinmesh evidence external-report ingest --input @external-report.json --idempotency-key <key>
-clinmesh evidence external-report list --orphan-only
+clinmesh evidence external-report list --orphan-only --limit 50 --offset 0
 clinmesh command receipt get --operation-id evidence.external-report.ingest --idempotency-key <key>
 ```
 
-- **幂等与冲突**：按 `(ingestionChannel, sourceSystem, fillerReportNo, sourceRevision)` 判重；未提供 `sourceRevision` 时以规范化报告内容（含 `reportStatus`）的 SHA-256 作为修订号。重复投递返回 `outcome: 'duplicate'`；命中幂等键但内容或状态不一致返回 `409 EXTERNAL_REPORT_IDEMPOTENCY_CONFLICT`（`diagnostic-report-feed` 通道标记为可转 `idempotency-conflict` 死信，`external-evidence-source` 通道直接向调用方返回冲突错误）。
-- **修订链与撤回**：终审后 `amended`、`corrected`、`appended`、`entered-in-error` 各自新增一行回执（`supersedesReceiptId`）及 `DiagnosticReport` 新版本，原版永不覆盖且链不分叉；`cancelled` 与 `unknown` 状态不入账；修订号或签发时间早于当前链头的乱序晚到消息不入链，记审计并返回 `acknowledged: true` 让入站游标正常前进。
-- **孤儿队列与身份隔离**：无关联 `ServiceRequest` 的报告仅在 `diagnostic-report-feed` 通道进入孤儿队列（可用 `clinmesh evidence external-report list --orphan-only` 排查）；外院上传（`external-evidence-source`）不进孤儿队列。患者人口学信息不匹配时转入既有身份隔离队列（`local_ingestion_quarantine`），不落账 `external_report_receipt`。
+- **幂等与冲突**：按 `(ingestionChannel, sourceSystem, fillerReportNo, sourceRevision)` 判重；未提供 `sourceRevision` 时以规范化报告内容（含 `reportStatus`）的 SHA-256 作为修订号。重复投递返回 `outcome: 'duplicate'`；命中幂等键但内容或状态不一致返回 `409 EXTERNAL_REPORT_IDEMPOTENCY_CONFLICT`（`diagnostic-report-feed` 通道标记为可转 `idempotency-conflict` 死信，`external-evidence-source` 通道直接向调用方返回冲突错误）。附件 `documentReference.url` 仅允许 `https:` 与 `urn:` 安全协议；跨患者或跨报告复用已有 `documentId` 返回 `409 EXTERNAL_REPORT_DOCUMENT_CONFLICT`。
+- **修订链与撤回**：终审后 `amended`、`corrected`、`appended`、`entered-in-error` 各自新增一行回执（`supersedesReceiptId`）及 `DiagnosticReport` 新版本，原版永不覆盖且链不分叉；已撤回（`entered-in-error`）报告链不可被后续非撤回修订静默恢复（返回 `409 EXTERNAL_REPORT_RETRACTED`）；`cancelled` 与 `unknown` 状态不入账；修订号或签发时间早于当前链头的乱序晚到消息不入链，记审计并返回 `acknowledged: true` 让入站游标正常前进。
+- **分页、作用域与孤儿队列**：`evidence.external-report.list` 支持 `--limit`（默认 `50`、硬上限 `100`）与 `--offset`（默认 `0`）；仅 `administrator` 可查全院回执与全院 `orphanCount`，非管理员查询必须指定 `--patient-id`（缺省返回 `403 PATIENT_SCOPE_REQUIRED`）且仅返回该患者维度孤儿数。无关联 `ServiceRequest` 的报告仅在 `diagnostic-report-feed` 通道进入孤儿队列（可用 `clinmesh evidence external-report list --orphan-only` 排查）；外院上传（`external-evidence-source`）不进孤儿队列。患者人口学信息不匹配时转入既有身份隔离队列（`local_ingestion_quarantine`），不落账 `external_report_receipt`。
 
 ## 专病包回归考卷与上线激活门禁
 

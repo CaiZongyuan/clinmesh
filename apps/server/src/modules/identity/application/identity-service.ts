@@ -1528,6 +1528,7 @@ export class IdentityService implements IdentityPort {
         displayMode: 'embed',
         headers: input.headers,
         requestUrl: input.requestUrl,
+        trustProxy: this.#launchVerifier.trustProxy,
       })
     }
 
@@ -1552,6 +1553,7 @@ export class IdentityService implements IdentityPort {
       displayMode,
       headers: input.headers,
       requestUrl: input.requestUrl,
+      trustProxy: this.#launchVerifier.trustProxy,
     })
 
     const consumed = this.#repository.consumeLaunchTicketJti({
@@ -1598,6 +1600,7 @@ export class IdentityService implements IdentityPort {
       const issuedSelection = await this.#launchVerifier.issueRoleSelectionToken({
         actorId: staff.actorId,
         allowedPractitionerRoleIds: matchResult.candidates.map(candidate => candidate.practitionerRoleId),
+        ...(transportPolicy.ancestorOrigin === undefined ? {} : { ancestorOrigin: transportPolicy.ancestorOrigin }),
         ...(normalized.departmentId === undefined ? {} : { departmentId: normalized.departmentId }),
         displayMode,
         ...(normalized.encounterId === undefined ? {} : { encounterId: normalized.encounterId }),
@@ -1674,12 +1677,29 @@ export class IdentityService implements IdentityPort {
       )
     }
 
+    if (
+      verifiedSelection.displayMode === 'embed'
+      && (
+        verifiedSelection.ancestorOrigin === undefined
+        || !this.#launchVerifier.allowedFrameAncestors.includes(verifiedSelection.ancestorOrigin)
+      )
+    ) {
+      throw new IdentityError(
+        'LAUNCH_FRAME_ANCESTOR_NOT_ALLOWED',
+        'Embedding origin bound to role selection is not permitted by the configured frame-ancestors whitelist',
+      )
+    }
+
+    const selfTrustedOrigins = this.#collectSelfTrustedOrigins()
     const transportPolicy = resolveLaunchTransportPolicy({
+      additionalAllowedRequestOrigins: selfTrustedOrigins,
       allowedFrameAncestors: this.#launchVerifier.allowedFrameAncestors,
       authBaseUrl: this.#authBaseUrl,
       displayMode: verifiedSelection.displayMode,
       headers: input.headers,
+      includeSelfInFrameAncestors: true,
       requestUrl: input.requestUrl,
+      trustProxy: this.#launchVerifier.trustProxy,
     })
 
     const membership = this.#repository.findActiveUserMembershipByActorId(
@@ -1904,13 +1924,25 @@ export class IdentityService implements IdentityPort {
       seen.add(staffRole.practitionerRoleId)
       merged.push({
         ...local,
-        departmentId: staffRole.departmentId ?? local.departmentId,
-        wardId: staffRole.wardId ?? local.wardId,
+        ...(staffRole.departmentId === undefined ? {} : { matchDepartmentId: staffRole.departmentId }),
+        ...(staffRole.wardId === undefined ? {} : { matchWardId: staffRole.wardId }),
         ...(staffRole.hospitalWide === undefined ? {} : { hospitalWide: staffRole.hospitalWide }),
         ...(staffRole.wardName === undefined ? {} : { locationName: staffRole.wardName }),
       })
     }
     return merged
+  }
+
+  #collectSelfTrustedOrigins(): readonly string[] {
+    const origins = new Set<string>()
+    for (const candidate of [this.#authBaseUrl, ...this.#trustedOrigins]) {
+      try {
+        origins.add(new URL(candidate).origin)
+      } catch {
+        // 忽略无效源项
+      }
+    }
+    return [...origins]
   }
 
   async #completeLaunchWithSelectedRole(input: {

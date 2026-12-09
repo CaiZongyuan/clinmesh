@@ -113,6 +113,34 @@ function prefersHtmlResponse(headers: Headers): boolean {
   return !accept.includes('application/json')
 }
 
+type CodedHttpErrorStatus = 400 | 401 | 403 | 404 | 409 | 410 | 422 | 503
+
+interface CodedHttpError extends Error {
+  readonly code: string
+  readonly conflict?: unknown
+  readonly reason?: string
+  readonly status: CodedHttpErrorStatus
+}
+
+function isCodedHttpError(error: unknown): error is CodedHttpError {
+  if (!(error instanceof Error)) return false
+  const candidate = error as Partial<CodedHttpError>
+  return (
+    typeof candidate.code === 'string'
+    && candidate.code.length > 0
+    && (
+      candidate.status === 400
+      || candidate.status === 401
+      || candidate.status === 403
+      || candidate.status === 404
+      || candidate.status === 409
+      || candidate.status === 410
+      || candidate.status === 422
+      || candidate.status === 503
+    )
+  )
+}
+
 function identityErrorResponse(context: Context, error: unknown) {
   if (error instanceof SyntaxError || error instanceof z.ZodError) {
     return invalidInputResponse(context)
@@ -122,6 +150,12 @@ function identityErrorResponse(context: Context, error: unknown) {
   }
   if (error instanceof DeploymentPolicyError) {
     return deploymentPolicyErrorResponse(context, error)
+  }
+  if (isCodedHttpError(error)) {
+    return context.json(
+      apiErrorBody(context, error.code, error.message, error.conflict, error.reason),
+      error.status,
+    )
   }
   if (
     error instanceof CommandConflictError

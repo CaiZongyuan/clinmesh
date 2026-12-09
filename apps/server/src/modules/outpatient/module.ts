@@ -830,6 +830,12 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
               if (input.encounterId !== undefined) {
                 const byEncounter = cases.findCaseByEncounter(scope, input.encounterId)
                 if (byEncounter !== undefined) {
+                  if (input.patientId !== undefined && byEncounter.patient_id !== input.patientId) {
+                    throw new WorkflowError(
+                      'WORKFLOW_CONFLICT',
+                      'Launch encounter does not belong to the requested patient',
+                    )
+                  }
                   return {
                     caseId: byEncounter.case_id,
                     encounterId: byEncounter.encounter_id,
@@ -905,21 +911,36 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
               }
 
               const patientVersion = patient.meta?.versionId ?? '1'
-              const result = outpatient.directIntake({
-                context: input.actor,
-                expectedVersions: { [`Patient/${patient.id}`]: patientVersion },
-                idempotencyKey: input.idempotencyKey,
-                intake: {
-                  departmentId: resolvedDepartmentId,
-                  initialStatus: 'first-visit',
-                  intakeSource: 'direct-intake',
-                  locationId: location.id,
-                  patientId: patient.id,
-                  ...(input.actor.practitionerRoleId === undefined
-                    ? {}
-                    : { targetPractitionerRoleId: input.actor.practitionerRoleId }),
-                },
-              })
+              let result: ReturnType<typeof outpatient.directIntake>
+              try {
+                result = outpatient.directIntake({
+                  context: input.actor,
+                  expectedVersions: { [`Patient/${patient.id}`]: patientVersion },
+                  idempotencyKey: input.idempotencyKey,
+                  intake: {
+                    departmentId: resolvedDepartmentId,
+                    initialStatus: 'first-visit',
+                    intakeSource: 'direct-intake',
+                    locationId: location.id,
+                    patientId: patient.id,
+                    ...(input.actor.practitionerRoleId === undefined
+                      ? {}
+                      : { targetPractitionerRoleId: input.actor.practitionerRoleId }),
+                  },
+                })
+              } catch (error) {
+                if (error instanceof WorkflowError && error.code === 'WORKFLOW_CONFLICT') {
+                  const concurrentActive = workflowContext.activeCaseByPatient(input.actor, patient.id)
+                  if (concurrentActive !== undefined) {
+                    return {
+                      caseId: concurrentActive.case_id,
+                      encounterId: concurrentActive.encounter_id,
+                      patientId: patient.id,
+                    }
+                  }
+                }
+                throw error
+              }
 
               return {
                 caseId: result.data.caseId,

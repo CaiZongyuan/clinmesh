@@ -764,6 +764,17 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(v2Res.data.receipt?.supersedesReceiptId).toBe(rcpt1Id)
     const rcpt2Id = v2Res.data.receipt!.receiptId
 
+    // Re-delivering v1 AFTER v2 MUST report real chain head v2 in headReceipt
+    const dupV1AfterV2 = runtime.clinicalEvidence.ingestFromDiagnosticReportFeed({
+      context: lisActor,
+      envelope: envV1,
+      idempotencyKey: `dup-v1-after-v2-${randomUUID()}`,
+    })
+    expect(dupV1AfterV2.data.outcome).toBe('duplicate')
+    expect(dupV1AfterV2.data.receipt?.receiptId).toBe(rcpt1Id)
+    expect(dupV1AfterV2.data.headReceipt?.receiptId).toBe(rcpt2Id)
+    expect(dupV1AfterV2.data.headReceipt?.diagnosticReportVersion).toBe(2)
+
     // Out-of-order late arrival 1: rev-0 (older revision than rev-2) -> stale-ignored, audited, acknowledged: true
     const staleOldRev = runtime.clinicalEvidence.ingestExternalReport({
       context: lisActor,
@@ -899,6 +910,25 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     })
     expect(v5Res.data.diagnosticReportVersion).toBe(5)
     expect(v5Res.data.receipt?.supersedesReceiptId).toBe(v4Res.data.receipt!.receiptId)
+
+    // A retracted (entered-in-error) report chain MUST NOT be silently resurrected by a forward non-retraction revision
+    runtime.advanceClock('2026-08-24T09:42:00+08:00')
+    expect(() => runtime.clinicalEvidence.ingestExternalReport({
+      context: lisActor,
+      idempotencyKey: `rev-6-resurrect-${randomUUID()}`,
+      body: {
+        ingestionChannel: 'diagnostic-report-feed',
+        sourceSystem: 'lis-main',
+        fillerReportNo: 'LIS-2026-100',
+        sourceRevision: 'rev-6',
+        patientId,
+        category: 'laboratory',
+        reportStatus: 'amended',
+        issuedAt: '2026-08-24T09:42:00+08:00',
+        conclusionText: '尝试恢复已作废报告',
+        observations: [],
+      },
+    })).toThrow(/entered-in-error/)
 
     // Verify DiagnosticReport v1 is NEVER overwritten and full 5-version history exists via FHIR R5 HTTP
     const vread1 = await runtime.app.request(`/fhir/R5/DiagnosticReport/${drId}/_history/1`, {
@@ -1725,7 +1755,27 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     const obsId = obsRef.replace('Observation/', '')
     expect(fullRuntime.fhir.readSourceModule(scope, 'Observation', obsId)).toBe('clinical-evidence')
 
-    // 2. Exact duplicate with new messageId/sequence -> outcome='duplicate', still 1 receipt
+    // 2. Exact duplicate with same messageId & same sequence (both normal push and backfill replay) -> outcome='duplicate', still 1 receipt
+    const exactSamePush = await fullRuntime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'hospital-lis-wired',
+      rawPayload: JSON.stringify(labEnvelopeV1),
+    })
+    expect(exactSamePush.outcome).toBe('duplicate')
+
+    const exactSameBackfill = await fullRuntime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'hospital-lis-wired',
+      isBackfill: true,
+      rawPayload: JSON.stringify(labEnvelopeV1),
+    })
+    expect(exactSameBackfill.outcome).toBe('duplicate')
+
+    // 2b. Exact duplicate with new messageId/sequence -> outcome='duplicate', still 1 receipt
     const dupEnvelope = {
       ...labEnvelopeV1,
       messageId: 'drf-wire-msg-2-dup',
@@ -1802,5 +1852,658 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(risIngest.outcome).toBe('accepted')
     expect(risIngest.systemActorId).toBe('actor-ris-system')
     expect(risIngest.systemRoleCode).toBe('ris-system')
+
+    // 5. Pathology report routes to actor-pathology-system / pathology-system and ignores unsynced externalEncounterId safely
+    const pathEnvelope = {
+      eventKind: 'event',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'hospital-pathology-wired',
+      messageId: 'drf-wire-path-1',
+      sequence: 1,
+      occurredAt: '2026-12-08T09:56:00+08:00',
+      payload: {
+        sourceSystem: 'hospital-pathology-wired',
+        fillerReportNo: 'PATH-WIRE-001',
+        externalPatientId: patientId,
+        externalEncounterId: 'EXT-ENC-NOT-SYNCED-404',
+        category: 'pathology',
+        reportStatus: 'final',
+        sourceRevision: 'v1',
+        issuedAt: '2026-12-08T09:56:00+08:00',
+        conclusionText: '肺腺癌（微乳头型）',
+        observations: [],
+      },
+    }
+    const pathIngest = await fullRuntime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'hospital-pathology-wired',
+      rawPayload: JSON.stringify(pathEnvelope),
+    })
+    expect(pathIngest.outcome).toBe('accepted')
+    expect(pathIngest.systemActorId).toBe('actor-pathology-system')
+    expect(pathIngest.systemRoleCode).toBe('pathology-system')
+    const pathReceipt = fullRuntime.database.driver.prepare(`
+      SELECT diagnostic_report_id FROM external_report_receipt
+      WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND filler_report_no = 'PATH-WIRE-001'
+    `).get() as { diagnostic_report_id: string }
+    const pathDr = fullRuntime.fhir.read(scope, 'DiagnosticReport', pathReceipt.diagnostic_report_id)
+    expect(pathDr['encounter']).toBeUndefined()
+
+    // 6. Unmatched patient via W2-11 -> patient-unmatched dead-letter
+    const unmatchedEnvelope = {
+      ...labEnvelopeV1,
+      messageId: 'drf-wire-unmatched-4',
+      sequence: 4,
+      payload: {
+        ...labEnvelopeV1.payload,
+        fillerReportNo: 'LIS-WIRE-UNMATCHED',
+        externalPatientId: 'EXT-PATIENT-UNKNOWN-404',
+      },
+    }
+    const unmatchedIngest = await fullRuntime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'hospital-lis-wired',
+      rawPayload: JSON.stringify(unmatchedEnvelope),
+    })
+    expect(unmatchedIngest.outcome).toBe('dead-lettered')
+    expect(unmatchedIngest.deadLetter?.failureKind).toBe('patient-unmatched')
+
+    // 7. Mismatched revision.action ('retract') vs reportStatus ('final') -> dead-lettered cleanly
+    const badActionEnvelope = {
+      ...labEnvelopeV1,
+      messageId: 'drf-wire-bad-action-5',
+      sequence: 5,
+      revision: {
+        action: 'retract',
+        sourceRevision: 'rev-2-bad',
+        sourceIssuedAt: '2026-12-08T09:57:00+08:00',
+      },
+      payload: {
+        ...labEnvelopeV1.payload,
+        sourceRevision: 'rev-2-bad',
+        reportStatus: 'final',
+        issuedAt: '2026-12-08T09:57:00+08:00',
+      },
+    }
+    const badActionIngest = await fullRuntime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'hospital-lis-wired',
+      rawPayload: JSON.stringify(badActionEnvelope),
+    })
+    expect(badActionIngest.outcome).toBe('dead-lettered')
+    expect(badActionIngest.deadLetter?.failureKind).toBe('unsupported-status')
+
+    // 8. Valid v2 then out-of-order late rev-0 -> ignored-stale AND W2-11 cursor advances to sequence 7
+    const labEnvelopeV2 = {
+      ...labEnvelopeV1,
+      messageId: 'drf-wire-msg-6-v2',
+      sequence: 6,
+      revision: {
+        action: 'amend',
+        sourceRevision: 'rev-2',
+        supersedesSourceRevision: 'rev-1',
+        sourceIssuedAt: '2026-12-08T09:58:00+08:00',
+      },
+      payload: {
+        ...labEnvelopeV1.payload,
+        sourceRevision: 'rev-2',
+        supersedesSourceRevision: 'rev-1',
+        reportStatus: 'amended',
+        issuedAt: '2026-12-08T09:58:00+08:00',
+        conclusionText: '复测修订值',
+      },
+    }
+    const v2Wired = await fullRuntime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'hospital-lis-wired',
+      rawPayload: JSON.stringify(labEnvelopeV2),
+    })
+    expect(v2Wired.outcome).toBe('accepted')
+
+    const staleEnvelope = {
+      ...labEnvelopeV1,
+      messageId: 'drf-wire-msg-7-stale',
+      sequence: 7,
+      revision: {
+        action: 'create',
+        sourceRevision: 'rev-0',
+        sourceIssuedAt: '2026-12-08T09:40:00+08:00',
+      },
+      payload: {
+        ...labEnvelopeV1.payload,
+        sourceRevision: 'rev-0',
+        reportStatus: 'preliminary',
+        issuedAt: '2026-12-08T09:40:00+08:00',
+        conclusionText: '迟到初稿',
+      },
+    }
+    const staleWired = await fullRuntime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'hospital-lis-wired',
+      rawPayload: JSON.stringify(staleEnvelope),
+    })
+    expect(staleWired.outcome).toBe('ignored-stale')
+    const sourcesAfterStale = fullRuntime.inboundReliability.listSources(scope, {
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'hospital-lis-wired',
+    })
+    expect(sourcesAfterStale.items[0]?.lastSequence).toBe(7)
+  })
+
+  it('enforces DocumentReference ownership guards, invalid-status finding-link rejection, zero cross-patient ID leakage, pagination/patient-scope limits, safe attachment URLs, quarantine slug/batchId compliance, and feed encounter matching', async () => {
+    const runtime = await bootMinimalRuntime(cleanups, '2026-08-24T13:00:00+08:00')
+    const adminCookie = await runtime.signIn('admin@demo.clinmesh.local')
+    const doctorCookie = await runtime.signIn('doctor@demo.clinmesh.local')
+    const scope = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
+
+    const patientA = runtime.createPatient({
+      id: 'pat-sec-alpha',
+      name: '患者甲',
+      birthDate: '1970-01-01',
+      nationalId: '110101197001010011',
+    })
+    const patientB = runtime.createPatient({
+      id: 'pat-sec-beta',
+      name: '患者乙',
+      birthDate: '1975-02-02',
+      nationalId: '110101197502020022',
+    })
+
+    // Seed local encounters for both patients (using clinical-evidence-unscoped root fhir in minimal harness)
+    runtime.fhir.create(scope, fhirResourceSchema.parse({
+      resourceType: 'Encounter',
+      id: 'enc-sec-alpha',
+      status: 'in-progress',
+      subject: { reference: `Patient/${patientA}` },
+    }))
+    runtime.fhir.create(scope, fhirResourceSchema.parse({
+      resourceType: 'Encounter',
+      id: 'enc-sec-beta',
+      status: 'in-progress',
+      subject: { reference: `Patient/${patientB}` },
+    }))
+    const srBeta = runtime.createServiceRequest(patientB, 'sr-sec-beta', '2026-08-24T12:00:00+08:00')
+
+    // 1. Create report A v1 with explicit DocumentReference 'doc-shared-guard' and safe https URL
+    const repAV1 = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `doc-guard-a1-${randomUUID()}`),
+      body: JSON.stringify({
+        ingestionChannel: 'external-evidence-source',
+        sourceSystem: 'ext-pacs-1',
+        fillerReportNo: 'RPT-A-01',
+        sourceRevision: 'v1',
+        patientId: patientA,
+        category: 'imaging',
+        reportStatus: 'final',
+        issuedAt: '2026-08-24T13:00:00+08:00',
+        observations: [{ code: 'CT-1', display: '结节', status: 'final', valueQuantity: { value: 5, unit: 'mm' } }],
+        documentReference: {
+          documentId: 'doc-shared-guard',
+          contentType: 'application/pdf',
+          title: '患者甲原件v1.pdf',
+          url: 'https://pacs.hospital.local/docs/alpha-v1.pdf',
+        },
+      }),
+    })
+    expect(repAV1.status).toBe(200)
+    const repAV1Body = ingestExternalReportResponseSchema.parse(await repAV1.json())
+
+    // Same report chain v2 updating its OWN doc-shared-guard succeeds
+    const repAV2 = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `doc-guard-a2-${randomUUID()}`),
+      body: JSON.stringify({
+        ingestionChannel: 'external-evidence-source',
+        sourceSystem: 'ext-pacs-1',
+        fillerReportNo: 'RPT-A-01',
+        sourceRevision: 'v2',
+        patientId: patientA,
+        category: 'imaging',
+        reportStatus: 'amended',
+        issuedAt: '2026-08-24T13:05:00+08:00',
+        observations: [{ code: 'CT-1', display: '结节', status: 'amended', valueQuantity: { value: 6, unit: 'mm' } }],
+        documentReference: {
+          documentId: 'doc-shared-guard',
+          contentType: 'application/pdf',
+          title: '患者甲原件v2.pdf',
+          url: 'urn:clinmesh:doc:alpha-v2',
+        },
+      }),
+    })
+    expect(repAV2.status).toBe(200)
+    const docAfterV2 = runtime.fhir.read(scope, 'DocumentReference', 'doc-shared-guard')
+    expect(docAfterV2.meta?.versionId).toBe('2')
+
+    // Cross-patient documentId collision -> 409 EXTERNAL_REPORT_DOCUMENT_CONFLICT without echoing patientA!
+    const crossPatDoc = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `doc-guard-cross-pat-${randomUUID()}`),
+      body: JSON.stringify({
+        ingestionChannel: 'external-evidence-source',
+        sourceSystem: 'ext-pacs-1',
+        fillerReportNo: 'RPT-B-01',
+        sourceRevision: 'v1',
+        patientId: patientB,
+        category: 'imaging',
+        reportStatus: 'final',
+        observations: [],
+        documentReference: {
+          documentId: 'doc-shared-guard',
+          contentType: 'application/pdf',
+          title: '试图覆盖甲文档.pdf',
+        },
+      }),
+    })
+    expect(crossPatDoc.status).toBe(409)
+    const crossPatErr = apiErrorSchema.parse(await crossPatDoc.json())
+    expect(crossPatErr.error.code).toBe('EXTERNAL_REPORT_DOCUMENT_CONFLICT')
+    expect(crossPatErr.error.message).not.toContain(patientA)
+
+    // Cross-report same-patient documentId collision (new report head === undefined) -> 409 EXTERNAL_REPORT_DOCUMENT_CONFLICT
+    const crossRptNewDoc = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `doc-guard-cross-rpt-new-${randomUUID()}`),
+      body: JSON.stringify({
+        ingestionChannel: 'external-evidence-source',
+        sourceSystem: 'ext-pacs-1',
+        fillerReportNo: 'RPT-A-02-OTHER',
+        sourceRevision: 'v1',
+        patientId: patientA,
+        category: 'imaging',
+        reportStatus: 'final',
+        observations: [],
+        documentReference: {
+          documentId: 'doc-shared-guard',
+          contentType: 'application/pdf',
+          title: '同患者跨报告碰撞.pdf',
+        },
+      }),
+    })
+    expect(crossRptNewDoc.status).toBe(409)
+    expect(apiErrorSchema.parse(await crossRptNewDoc.json()).error.code).toBe('EXTERNAL_REPORT_DOCUMENT_CONFLICT')
+
+    // Cross-report same-patient documentId collision on an EXISTING second report chain (head !== undefined) -> 409
+    const repA2V1 = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `doc-guard-a2-init-${randomUUID()}`),
+      body: JSON.stringify({
+        ingestionChannel: 'external-evidence-source',
+        sourceSystem: 'ext-pacs-1',
+        fillerReportNo: 'RPT-A-02-OTHER',
+        sourceRevision: 'v1',
+        patientId: patientA,
+        category: 'imaging',
+        reportStatus: 'final',
+        observations: [{ code: 'CT-2', display: '结节2', status: 'final', valueQuantity: { value: 4, unit: 'mm' } }],
+      }),
+    })
+    expect(repA2V1.status).toBe(200)
+    const crossRptRevDoc = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `doc-guard-cross-rpt-rev-${randomUUID()}`),
+      body: JSON.stringify({
+        ingestionChannel: 'external-evidence-source',
+        sourceSystem: 'ext-pacs-1',
+        fillerReportNo: 'RPT-A-02-OTHER',
+        sourceRevision: 'v2',
+        patientId: patientA,
+        category: 'imaging',
+        reportStatus: 'amended',
+        observations: [],
+        documentReference: {
+          documentId: 'doc-shared-guard',
+          contentType: 'application/pdf',
+          title: '已有他链修订尝试劫持文档.pdf',
+        },
+      }),
+    })
+    expect(crossRptRevDoc.status).toBe(409)
+    expect(apiErrorSchema.parse(await crossRptRevDoc.json()).error.code).toBe('EXTERNAL_REPORT_DOCUMENT_CONFLICT')
+    // Confirm original DocumentReference was NEVER overwritten by any conflict attempt
+    expect(runtime.fhir.read(scope, 'DocumentReference', 'doc-shared-guard').meta?.versionId).toBe('2')
+
+    // 2. Dangerous attachment URL schemes are rejected with HTTP 400
+    const xssDocRes = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `doc-xss-${randomUUID()}`),
+      body: JSON.stringify({
+        ingestionChannel: 'external-evidence-source',
+        sourceSystem: 'ext-pacs-1',
+        fillerReportNo: 'RPT-XSS-1',
+        patientId: patientA,
+        category: 'imaging',
+        reportStatus: 'final',
+        observations: [],
+        documentReference: {
+          contentType: 'application/pdf',
+          title: '恶意链接.pdf',
+          url: 'javascript:alert(1)',
+        },
+      }),
+    })
+    expect(xssDocRes.status).toBe(400)
+
+    // 3. Cross-patient ServiceRequest, Encounter, and chain-head mismatch errors NEVER leak other patient's ID
+    for (const badBody of [
+      {
+        ingestionChannel: 'external-evidence-source',
+        sourceSystem: 'ext-pacs-1',
+        fillerReportNo: 'RPT-LEAK-SR',
+        patientId: patientA,
+        serviceRequestId: srBeta,
+        category: 'laboratory',
+        reportStatus: 'final',
+        observations: [],
+      },
+      {
+        ingestionChannel: 'external-evidence-source',
+        sourceSystem: 'ext-pacs-1',
+        fillerReportNo: 'RPT-LEAK-ENC',
+        patientId: patientA,
+        encounterId: 'enc-sec-beta',
+        category: 'laboratory',
+        reportStatus: 'final',
+        observations: [],
+      },
+      {
+        ingestionChannel: 'external-evidence-source',
+        sourceSystem: 'ext-pacs-1',
+        fillerReportNo: 'RPT-A-01',
+        sourceRevision: 'v3-cross',
+        patientId: patientB,
+        category: 'imaging',
+        reportStatus: 'amended',
+        observations: [],
+      },
+    ]) {
+      const resp = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+        method: 'POST',
+        headers: authedHeaders(adminCookie, `leak-check-${randomUUID()}`),
+        body: JSON.stringify(badBody),
+      })
+      expect(resp.status).toBe(409)
+      const parsedErr = apiErrorSchema.parse(await resp.json())
+      const otherPatient = badBody.patientId === patientA ? patientB : patientA
+      expect(parsedErr.error.message).not.toContain(otherPatient)
+    }
+
+    // 4. Explicit non-existent patientId NEVER falls back to externalPatientId; conflicting patientId & externalPatientId rejected 409
+    const noFallbackRes = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `no-fallback-${randomUUID()}`),
+      body: JSON.stringify({
+        ingestionChannel: 'external-evidence-source',
+        sourceSystem: 'ext-pacs-1',
+        fillerReportNo: 'RPT-NO-FALLBACK',
+        patientId: 'pat-does-not-exist',
+        externalPatientId: patientA,
+        category: 'laboratory',
+        reportStatus: 'final',
+        observations: [],
+      }),
+    })
+    expect(noFallbackRes.status).toBe(422)
+    expect(apiErrorSchema.parse(await noFallbackRes.json()).error.code).toBe('EXTERNAL_REPORT_PATIENT_UNMATCHED')
+
+    const conflictingIdsRes = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `conflict-pat-ids-${randomUUID()}`),
+      body: JSON.stringify({
+        ingestionChannel: 'external-evidence-source',
+        sourceSystem: 'ext-pacs-1',
+        fillerReportNo: 'RPT-CONFLICT-IDS',
+        patientId: patientA,
+        externalPatientId: patientB,
+        category: 'laboratory',
+        reportStatus: 'final',
+        observations: [],
+      }),
+    })
+    expect(conflictingIdsRes.status).toBe(409)
+    const conflictIdsErr = apiErrorSchema.parse(await conflictingIdsRes.json())
+    expect(conflictIdsErr.error.code).toBe('EXTERNAL_REPORT_PATIENT_MISMATCH')
+    expect(conflictIdsErr.error.message).not.toContain(patientB)
+
+    // 5. Quarantine batchId is fixed-length 56 chars (<=128) and 1-char sourceSystem satisfies strictSlugSchema
+    const shortSlugLongNo = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+      method: 'POST',
+      headers: authedHeaders(adminCookie, `short-slug-${randomUUID()}`),
+      body: JSON.stringify({
+        ingestionChannel: 'external-evidence-source',
+        sourceSystem: 'X',
+        fillerReportNo: 'R'.repeat(120),
+        patientRef: {
+          externalPatientId: 'OUTSIDE-LONG-1',
+          fullName: '患者甲',
+          birthDate: '1980-01-01',
+          nationalId: '110101198001019999',
+        },
+        category: 'laboratory',
+        reportStatus: 'final',
+        observations: [],
+      }),
+    })
+    expect(shortSlugLongNo.status).toBe(200)
+    const shortSlugBody = ingestExternalReportResponseSchema.parse(await shortSlugLongNo.json())
+    expect(shortSlugBody.data.outcome).toBe('quarantined-patient-mismatch')
+    expect(shortSlugBody.data.identityCandidate?.batchId).toMatch(/^ext-rpt-[0-9a-f]{48}$/)
+    expect(shortSlugBody.data.identityCandidate?.sourceSystemId).toBe('src-x')
+
+    // 6. ingestFromDiagnosticReportFeed binds matching local encounter and omits cross-patient/unsynced encounters
+    const lisActor = runtime.identity.resolveSystemActor({
+      actorId: 'actor-lis-system',
+      epoch: 'epoch-1',
+      operation: 'evidence.external-report.ingest',
+      resource: 'external-report',
+      scenarioRunId: 'run-1',
+      workspaceId: 'workspace-demo',
+    })
+    const feedMatchingEnc = runtime.clinicalEvidence.ingestFromDiagnosticReportFeed({
+      context: lisActor,
+      envelope: {
+        eventKind: 'event',
+        portKey: 'diagnostic-report-feed',
+        sourceSystem: 'lis-enc-test',
+        messageId: 'msg-enc-match',
+        sequence: 1,
+        occurredAt: '2026-08-24T13:10:00+08:00',
+        payload: {
+          sourceSystem: 'lis-enc-test',
+          fillerReportNo: 'LIS-ENC-MATCH',
+          externalPatientId: patientA,
+          externalEncounterId: 'enc-sec-alpha',
+          category: 'laboratory',
+          reportStatus: 'final',
+          observations: [],
+        },
+      },
+    })
+    expect(feedMatchingEnc.data.outcome).toBe('created')
+    const matchedDr = runtime.fhir.read(scope, 'DiagnosticReport', feedMatchingEnc.data.diagnosticReportId!)
+    expect(matchedDr['encounter']).toEqual({ reference: 'Encounter/enc-sec-alpha' })
+
+    const feedOtherPatEnc = runtime.clinicalEvidence.ingestFromDiagnosticReportFeed({
+      context: lisActor,
+      envelope: {
+        eventKind: 'event',
+        portKey: 'diagnostic-report-feed',
+        sourceSystem: 'lis-enc-test',
+        messageId: 'msg-enc-other',
+        sequence: 2,
+        occurredAt: '2026-08-24T13:11:00+08:00',
+        payload: {
+          sourceSystem: 'lis-enc-test',
+          fillerReportNo: 'LIS-ENC-OTHER',
+          externalPatientId: patientA,
+          externalEncounterId: 'enc-sec-beta',
+          category: 'laboratory',
+          reportStatus: 'final',
+          observations: [],
+        },
+      },
+    })
+    expect(feedOtherPatEnc.data.outcome).toBe('created')
+    expect(runtime.fhir.read(scope, 'DiagnosticReport', feedOtherPatEnc.data.diagnosticReportId!)['encounter']).toBeUndefined()
+
+    // Also create an orphan report for patientB so hospital orphanCount > patientA orphanCount
+    runtime.clinicalEvidence.ingestFromDiagnosticReportFeed({
+      context: lisActor,
+      envelope: {
+        eventKind: 'event',
+        portKey: 'diagnostic-report-feed',
+        sourceSystem: 'lis-enc-test',
+        messageId: 'msg-orphan-beta',
+        sequence: 3,
+        occurredAt: '2026-08-24T13:12:00+08:00',
+        payload: {
+          sourceSystem: 'lis-enc-test',
+          fillerReportNo: 'LIS-ORPHAN-BETA',
+          externalPatientId: patientB,
+          category: 'laboratory',
+          reportStatus: 'final',
+          observations: [],
+        },
+      },
+    })
+
+    // 7. Pagination & non-admin patient scope on evidence.external-report.list
+    const doctorNoPatient = await runtime.app.request('/api/his/v1/evidence/external-reports', {
+      headers: { cookie: doctorCookie },
+    })
+    expect(doctorNoPatient.status).toBe(403)
+    expect(apiErrorSchema.parse(await doctorNoPatient.json()).error.code).toBe('PATIENT_SCOPE_REQUIRED')
+
+    const adminAll = listExternalReportReceiptsResponseSchema.parse(await (await runtime.app.request(
+      '/api/his/v1/evidence/external-reports?limit=2&offset=0',
+      { headers: { cookie: adminCookie } },
+    )).json())
+    expect(adminAll.items).toHaveLength(2)
+    expect(adminAll.totalCount).toBeGreaterThanOrEqual(5)
+    expect(adminAll.orphanCount).toBe(3)
+
+    const doctorForB = listExternalReportReceiptsResponseSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/evidence/external-reports?patientId=${patientB}&limit=1&offset=0`,
+      { headers: { cookie: doctorCookie } },
+    )).json())
+    expect(doctorForB.items).toHaveLength(1)
+    expect(doctorForB.totalCount).toBe(1)
+    expect(doctorForB.orphanCount).toBe(1) // Scoped strictly to patientB, NOT hospital-wide 3
+
+    const overLimitReceipts = await runtime.app.request('/api/his/v1/evidence/external-reports?limit=101', {
+      headers: { cookie: adminCookie },
+    })
+    expect(overLimitReceipts.status).toBe(400)
+
+    // 8. Finding link invalid status rejection & zero other-patient ID leak & pagination
+    const obsValid = repAV1Body.data.observationIds[0]!
+    const obsEnteredInError = runtime.fhir.create(scope, fhirResourceSchema.parse({
+      resourceType: 'Observation',
+      id: 'obs-err-status',
+      status: 'entered-in-error',
+      code: { text: '作废结节' },
+      subject: { reference: `Patient/${patientA}` },
+    })).id
+    const obsOtherPatient = runtime.fhir.create(scope, fhirResourceSchema.parse({
+      resourceType: 'Observation',
+      id: 'obs-beta-only',
+      status: 'final',
+      code: { text: '他患结节' },
+      subject: { reference: `Patient/${patientB}` },
+    })).id
+
+    const invalidStatusLink = await runtime.app.request(`/api/his/v1/patients/${patientA}/finding-links`, {
+      method: 'POST',
+      headers: authedHeaders(doctorCookie, `fl-invalid-status-${randomUUID()}`),
+      body: JSON.stringify({
+        bodySiteConceptCode: '44029006',
+        earlierObservationId: obsValid,
+        laterObservationId: obsEnteredInError,
+        earlierSourceRef: `DiagnosticReport/${repAV1Body.data.diagnosticReportId!}`,
+        laterSourceRef: `DocumentReference/doc-shared-guard`,
+        decision: 'confirmed-same',
+      }),
+    })
+    expect(invalidStatusLink.status).toBe(409)
+    expect(apiErrorSchema.parse(await invalidStatusLink.json()).error.code).toBe('FINDING_REFERENCE_INVALID_STATUS')
+
+    const crossPatLink = await runtime.app.request(`/api/his/v1/patients/${patientA}/finding-links`, {
+      method: 'POST',
+      headers: authedHeaders(doctorCookie, `fl-cross-pat-${randomUUID()}`),
+      body: JSON.stringify({
+        bodySiteConceptCode: '44029006',
+        earlierObservationId: obsValid,
+        laterObservationId: obsOtherPatient,
+        earlierSourceRef: `DiagnosticReport/${repAV1Body.data.diagnosticReportId!}`,
+        laterSourceRef: `DocumentReference/doc-shared-guard`,
+        decision: 'confirmed-same',
+      }),
+    })
+    expect(crossPatLink.status).toBe(409)
+    const crossPatLinkErr = apiErrorSchema.parse(await crossPatLink.json())
+    expect(crossPatLinkErr.error.code).toBe('FINDING_REFERENCE_PATIENT_MISMATCH')
+    expect(crossPatLinkErr.error.message).not.toContain(patientB)
+
+    // Create 2 finding links for patientA and verify limit/offset pagination & >100 rejection
+    const obsExtra1 = runtime.fhir.create(scope, fhirResourceSchema.parse({
+      resourceType: 'Observation',
+      id: 'obs-page-1',
+      status: 'final',
+      code: { text: '结节P1' },
+      subject: { reference: `Patient/${patientA}` },
+    })).id
+    const obsExtra2 = runtime.fhir.create(scope, fhirResourceSchema.parse({
+      resourceType: 'Observation',
+      id: 'obs-page-2',
+      status: 'final',
+      code: { text: '结节P2' },
+      subject: { reference: `Patient/${patientA}` },
+    })).id
+    for (const [idx, [o1, o2]] of [[obsValid, obsExtra1], [obsExtra1, obsExtra2]].entries()) {
+      const rec = await runtime.app.request(`/api/his/v1/patients/${patientA}/finding-links`, {
+        method: 'POST',
+        headers: authedHeaders(doctorCookie, `fl-page-rec-${idx}-${randomUUID()}`),
+        body: JSON.stringify({
+          bodySiteConceptCode: '44029006',
+          earlierObservationId: o1,
+          laterObservationId: o2,
+          earlierSourceRef: `DiagnosticReport/${repAV1Body.data.diagnosticReportId!}`,
+          laterSourceRef: `DocumentReference/doc-shared-guard`,
+          decision: 'distinct',
+        }),
+      })
+      expect(rec.status).toBe(200)
+    }
+
+    const page1 = listClinicalFindingLinksResponseSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/patients/${patientA}/finding-links?limit=1&offset=0`,
+      { headers: { cookie: doctorCookie } },
+    )).json())
+    const page2 = listClinicalFindingLinksResponseSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/patients/${patientA}/finding-links?limit=1&offset=1`,
+      { headers: { cookie: doctorCookie } },
+    )).json())
+    expect(page1.items).toHaveLength(1)
+    expect(page1.totalCount).toBe(2)
+    expect(page1.activeCount).toBe(2)
+    expect(page2.items).toHaveLength(1)
+    expect(page2.totalCount).toBe(2)
+    expect(page2.items[0]!.linkId).not.toBe(page1.items[0]!.linkId)
+
+    const overLimitLinks = await runtime.app.request(
+      `/api/his/v1/patients/${patientA}/finding-links?limit=101`,
+      { headers: { cookie: doctorCookie } },
+    )
+    expect(overLimitLinks.status).toBe(400)
   })
 })

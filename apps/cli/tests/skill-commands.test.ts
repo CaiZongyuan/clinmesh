@@ -1949,6 +1949,10 @@ it('documents external-report ingestion, patient fact ledger, and cross-period f
     expect(inspectExample(program, line!).operation?.id).toBe(opId)
   }
   expect(adminSkill).toContain('EXTERNAL_REPORT_IDEMPOTENCY_CONFLICT')
+  expect(adminSkill).toContain('EXTERNAL_REPORT_DOCUMENT_CONFLICT')
+  expect(adminSkill).toContain('PATIENT_SCOPE_REQUIRED')
+  expect(listOp.input.safeParse({ limit: 100, offset: 0 }).success).toBe(true)
+  expect(listOp.input.safeParse({ limit: 101 }).success).toBe(false)
 
   const patientLedgerOp = getHisOperation('evidence.patient.clinical-fact-ledger.read')
   expect(patientLedgerOp.http).toMatchObject({ method: 'GET', path: '/api/his/v1/patients/:patientId/clinical-fact-ledger' })
@@ -1960,6 +1964,9 @@ it('documents external-report ingestion, patient fact ledger, and cross-period f
   expect(findingListOp.http).toMatchObject({ method: 'GET', path: '/api/his/v1/patients/:patientId/finding-links' })
   expect(findingListOp.risk).toBe('read')
   expect(findingListOp.skill).toBe('clinmesh-doctor')
+  expect(findingListOp.input.safeParse({ patientId: 'pat-1', limit: 100, offset: 0 }).success).toBe(true)
+  expect(findingListOp.input.safeParse({ patientId: 'pat-1', limit: 101 }).success).toBe(false)
+  expect(doctorSkill).toContain('FINDING_REFERENCE_INVALID_STATUS')
 
   const findingRecordOp = getHisOperation('evidence.finding-link.record')
   expect(findingRecordOp.http).toMatchObject({ method: 'POST', path: '/api/his/v1/patients/:patientId/finding-links' })

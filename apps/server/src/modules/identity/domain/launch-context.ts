@@ -117,6 +117,10 @@ export interface LaunchCandidateRole {
   readonly epoch: string
   readonly hospitalWide?: boolean | undefined
   readonly locationName?: string | undefined
+  /** 外部 `StaffIdentityPort` 返回的匹配科室编码，仅用于拉起匹配，不覆盖本地权威 `departmentId`。 */
+  readonly matchDepartmentId?: string | undefined
+  /** 外部 `StaffIdentityPort` 返回的匹配病区/诊室编码，仅用于拉起匹配，不覆盖本地权威 `wardId`。 */
+  readonly matchWardId?: string | undefined
   readonly membershipId: string
   readonly practitionerId: string
   readonly practitionerName: string
@@ -137,6 +141,7 @@ export type LaunchRoleMatchResult =
   | { readonly kind: 'selection-required'; readonly candidates: readonly NonAdminLaunchCandidateRole[] }
 
 export interface LaunchTransportPolicy {
+  readonly ancestorOrigin?: string | undefined
   readonly displayMode: LaunchDisplayMode
   readonly cookieSameSite: 'Lax' | 'None'
   readonly cookieSecure: boolean
@@ -196,9 +201,12 @@ export function validateLaunchTicketTiming(input: {
   }
 }
 
+// eslint-disable-next-line no-control-regex
+const UNSAFE_FHIR_ID_CHARS = /[\s/?#\\\u0000-\u001F\u007F]/
+
 function parseSafeFhirId(raw: string): string | undefined {
   const trimmed = raw.trim()
-  if (trimmed.length === 0 || trimmed.includes('..') || trimmed.includes('?') || trimmed.includes('#') || /\s/.test(trimmed)) {
+  if (trimmed.length === 0 || trimmed.includes('..') || UNSAFE_FHIR_ID_CHARS.test(trimmed)) {
     return undefined
   }
   return trimmed
@@ -313,20 +321,43 @@ export function normalizeFrameAncestorOrigins(origins: readonly string[] | undef
   return normalized
 }
 
-export function isHttpsTransportRequest(requestUrl: string, headers: Headers): boolean {
+export function isHttpsTransportRequest(
+  requestUrl: string,
+  headers: Headers,
+  options: { readonly trustProxy?: boolean | undefined } = {},
+): boolean {
   try {
     if (new URL(requestUrl).protocol === 'https:') return true
   } catch {
-    // Fall through to gateway headers.
+    // 非法 URL 时回落至下方的显式反代判定（仅在 trustProxy=true 时生效）。
+  }
+  if (options.trustProxy !== true) {
+    return false
   }
   const forwardedProto = headers.get('x-forwarded-proto')
   if (forwardedProto !== null) {
-    const firstProto = forwardedProto.split(',')[0]?.trim().toLowerCase()
-    if (firstProto === 'https') return true
+    const hops = forwardedProto.split(',').map(part => part.trim().toLowerCase()).filter(Boolean)
+    const rightmostProto = hops.at(-1)
+    if (rightmostProto !== undefined) {
+      return rightmostProto === 'https'
+    }
   }
   const forwarded = headers.get('forwarded')
-  if (forwarded !== null && /(?:^|[;,\s])proto=https(?:[;,\s]|$)/i.test(forwarded)) {
-    return true
+  if (forwarded !== null) {
+    const hops = forwarded.split(',').map(part => part.trim()).filter(Boolean)
+    const rightmostHop = hops.at(-1)
+    if (rightmostHop !== undefined) {
+      for (const param of rightmostHop.split(';')) {
+        const eqIdx = param.indexOf('=')
+        if (eqIdx === -1) continue
+        if (param.slice(0, eqIdx).trim().toLowerCase() !== 'proto') continue
+        const rawVal = param.slice(eqIdx + 1).trim()
+        const unquoted = rawVal.startsWith('"') && rawVal.endsWith('"') && rawVal.length >= 2
+          ? rawVal.slice(1, -1)
+          : rawVal
+        return unquoted.toLowerCase() === 'https'
+      }
+    }
   }
   return false
 }
@@ -363,8 +394,13 @@ export function resolveLaunchTransportPolicy(input: {
   readonly headers: Headers
   readonly allowedFrameAncestors: readonly string[]
   readonly authBaseUrl: string
+  readonly trustProxy?: boolean | undefined
+  readonly additionalAllowedRequestOrigins?: readonly string[] | undefined
+  readonly includeSelfInFrameAncestors?: boolean | undefined
 }): LaunchTransportPolicy {
-  const requestIsHttps = isHttpsTransportRequest(input.requestUrl, input.headers)
+  const requestIsHttps = isHttpsTransportRequest(input.requestUrl, input.headers, {
+    trustProxy: input.trustProxy,
+  })
   const baseIsHttps = input.authBaseUrl.trim().toLowerCase().startsWith('https://')
 
   if (input.displayMode === 'new-tab') {
@@ -392,7 +428,10 @@ export function resolveLaunchTransportPolicy(input: {
   }
 
   const ancestorOrigin = extractRequestAncestorOrigin(input.headers)
-  if (ancestorOrigin === undefined || !input.allowedFrameAncestors.includes(ancestorOrigin)) {
+  const permittedRequestOrigins = input.additionalAllowedRequestOrigins === undefined
+    ? input.allowedFrameAncestors
+    : [...input.allowedFrameAncestors, ...input.additionalAllowedRequestOrigins]
+  if (ancestorOrigin === undefined || !permittedRequestOrigins.includes(ancestorOrigin)) {
     throw new IdentityError(
       'LAUNCH_FRAME_ANCESTOR_NOT_ALLOWED',
       'Embedding origin is not permitted by the configured frame-ancestors whitelist',
@@ -400,11 +439,14 @@ export function resolveLaunchTransportPolicy(input: {
   }
 
   return {
+    ancestorOrigin,
     displayMode: 'embed',
     cookieSameSite: 'None',
     cookieSecure: true,
     cookiePartitioned: true,
-    cspFrameAncestors: `frame-ancestors ${input.allowedFrameAncestors.join(' ')}`,
+    cspFrameAncestors: input.includeSelfInFrameAncestors === true
+      ? `frame-ancestors 'self' ${input.allowedFrameAncestors.join(' ')}`
+      : `frame-ancestors ${input.allowedFrameAncestors.join(' ')}`,
   }
 }
 
@@ -492,14 +534,20 @@ export function matchLaunchPractitionerRoles(input: {
   }
 
   if (input.departmentId !== undefined) {
-    const exactDepartment = matched.filter(candidate => candidate.departmentId === input.departmentId)
+    const exactDepartment = matched.filter(
+      candidate => candidate.departmentId === input.departmentId
+        || candidate.matchDepartmentId === input.departmentId,
+    )
     matched = exactDepartment.length > 0
       ? exactDepartment
       : matched.filter(candidate => candidate.hospitalWide === true)
   }
 
   if (input.wardId !== undefined) {
-    matched = matched.filter(candidate => candidate.wardId === input.wardId)
+    matched = matched.filter(
+      candidate => candidate.wardId === input.wardId
+        || candidate.matchWardId === input.wardId,
+    )
   }
 
   if (matched.length === 0) {
@@ -530,6 +578,36 @@ export function matchLaunchPractitionerRoles(input: {
   }
 }
 
+const LAUNCH_REDIRECT_SENTINEL_ORIGIN = 'https://clinmesh.invalid'
+// eslint-disable-next-line no-control-regex
+const LAUNCH_CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/
+
+function parseSafeConsultationOverrideUrl(overridePath: string | undefined): URL | undefined {
+  if (overridePath === undefined) return undefined
+  if (
+    !overridePath.startsWith('/consultation')
+    || overridePath.startsWith('//')
+    || overridePath.includes('#')
+    || overridePath.includes('\\')
+    || LAUNCH_CONTROL_CHAR_PATTERN.test(overridePath)
+  ) {
+    return undefined
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(overridePath, LAUNCH_REDIRECT_SENTINEL_ORIGIN)
+  } catch {
+    return undefined
+  }
+  if (parsed.origin !== LAUNCH_REDIRECT_SENTINEL_ORIGIN || parsed.hash !== '') {
+    return undefined
+  }
+  if (parsed.pathname !== '/consultation' && !parsed.pathname.startsWith('/consultation/')) {
+    return undefined
+  }
+  return parsed
+}
+
 export function buildLaunchWorkbenchRedirectUrl(input: {
   readonly roleCode: LaunchableRoleCode
   readonly practitionerRoleId: string
@@ -541,17 +619,11 @@ export function buildLaunchWorkbenchRedirectUrl(input: {
   let basePath = LAUNCH_WORKBENCH_PATH_BY_ROLE[input.roleCode]
   const params = new URLSearchParams()
 
-  if (
-    input.roleCode === 'outpatient-doctor'
-    && input.overridePath !== undefined
-    && input.overridePath.startsWith('/consultation')
-    && !input.overridePath.startsWith('//')
-    && !input.overridePath.includes('://')
-  ) {
-    const [rawPath, rawQuery] = input.overridePath.split('?', 2)
-    basePath = rawPath ?? '/consultation'
-    if (rawQuery !== undefined && rawQuery.length > 0) {
-      for (const [key, value] of new URLSearchParams(rawQuery).entries()) {
+  if (input.roleCode === 'outpatient-doctor') {
+    const parsedOverride = parseSafeConsultationOverrideUrl(input.overridePath)
+    if (parsedOverride !== undefined) {
+      basePath = parsedOverride.pathname
+      for (const [key, value] of parsedOverride.searchParams.entries()) {
         params.set(key, value)
       }
     }

@@ -62,6 +62,10 @@ export interface LaunchConfig {
   readonly jwksFilePath?: string | undefined
   readonly jwksUrl?: string | undefined
   readonly jwksFetcher?: typeof fetch | undefined
+  /** 远程 JWKS 拉取超时（毫秒，默认 5000）。 */
+  readonly jwksTimeoutMs?: number | undefined
+  /** 远程 JWKS 未知 kid 刷新冷却时间（毫秒，默认 30000）。 */
+  readonly jwksCooldownMs?: number | undefined
   readonly publicKeys?: readonly LaunchPublicKeyEntry[] | undefined
   /** 显式开启 HMAC-SHA256 降级（默认关闭）。 */
   readonly allowHmacDegraded?: boolean | undefined
@@ -70,6 +74,8 @@ export interface LaunchConfig {
   readonly hmacSecrets?: readonly LaunchHmacSecretEntry[] | undefined
   /** 跨站内嵌允许的父页面源白名单（必须为 `https://` 源，禁止通配符）。 */
   readonly frameAncestors?: readonly string[] | undefined
+  /** 是否信任反向代理写入的 `X-Forwarded-Proto` / `Forwarded` 最右跳协议头（默认 `false`）。 */
+  readonly trustProxy?: boolean | undefined
   /** 票据未指定 `workspaceId` 时的默认目标工作区。 */
   readonly defaultWorkspaceId?: string | undefined
   /** 启动日志记录器（用于如实报告 `'asymmetric'` / `'hmac-degraded'` 状态，严禁输出密钥）。 */
@@ -93,6 +99,7 @@ const roleSelectionTokenPayloadSchema = z.object({
   workspaceId: z.string().min(1),
   sourceSystem: z.string().min(1),
   displayMode: launchDisplayModeSchema,
+  ancestorOrigin: z.string().min(1).optional(),
   allowedPractitionerRoleIds: z.array(z.string().min(1)).min(2),
   originTicketIssuer: z.string().min(1),
   originTicketJti: z.string().min(1),
@@ -120,6 +127,8 @@ const hmacSecretFileMapSchema = z.union([
 ])
 
 const MIN_HMAC_SECRET_BYTES = 32
+const DEFAULT_JWKS_TIMEOUT_MS = 5_000
+const DEFAULT_JWKS_COOLDOWN_MS = 30_000
 
 function isCryptoOrKeyObject(value: unknown): value is CryptoKey | KeyObject {
   return typeof value === 'object' && value !== null && ('type' in value || 'asymmetricKeyType' in value)
@@ -212,10 +221,13 @@ export class LaunchTicketVerifier {
   readonly clockToleranceSeconds: number
   readonly maxTicketLifetimeSeconds: number
   readonly defaultWorkspaceId: string | undefined
+  readonly trustProxy: boolean
 
   readonly #allowedAlgorithms: ReadonlySet<LaunchAllowedAlgorithm>
   readonly #authSelectionKey: Uint8Array
   readonly #config: LaunchConfig | undefined
+  readonly #jwksCooldownMs: number
+  readonly #jwksTimeoutMs: number
   readonly #logger: Pick<Console, 'info' | 'warn'> | undefined
   readonly #staticPublicKeys: readonly LaunchPublicKeyEntry[]
   readonly #importedPublicKeyCache = new Map<string, CryptoKey | KeyObject>()
@@ -224,6 +236,7 @@ export class LaunchTicketVerifier {
   #fileJwks: JWTVerifyGetKey | undefined
   #fileJwksFingerprint: string | undefined
   #fetchedUrlJwks: JWTVerifyGetKey | undefined
+  #lastJwksMissRefreshAtMs: number | undefined
   #hmacEntries: ParsedHmacSecretEntry[] = []
   #hmacFileFingerprint: string | undefined
   #announced = false
@@ -238,6 +251,15 @@ export class LaunchTicketVerifier {
     this.#config = options.launch
     this.#logger = options.launch?.logger
     this.defaultWorkspaceId = options.launch?.defaultWorkspaceId
+    this.trustProxy = options.launch?.trustProxy === true
+    this.#jwksTimeoutMs = options.launch?.jwksTimeoutMs ?? DEFAULT_JWKS_TIMEOUT_MS
+    this.#jwksCooldownMs = options.launch?.jwksCooldownMs ?? DEFAULT_JWKS_COOLDOWN_MS
+    if (!Number.isFinite(this.#jwksTimeoutMs) || this.#jwksTimeoutMs <= 0) {
+      throw new Error('Launch jwksTimeoutMs must be a positive finite number')
+    }
+    if (!Number.isFinite(this.#jwksCooldownMs) || this.#jwksCooldownMs < 0) {
+      throw new Error('Launch jwksCooldownMs must be a non-negative finite number')
+    }
 
     if (options.launch === undefined) {
       this.mode = 'disabled'
@@ -277,13 +299,21 @@ export class LaunchTicketVerifier {
       }
     }
 
+    let usableAsymmetricKeyCount = this.#staticPublicKeys.length
     if (launch.jwks !== undefined) {
-      this.#staticLocalJwks = createLocalJWKSet(filterAsymmetricJwks(launch.jwks, 'launch.jwks'))
+      const filtered = filterAsymmetricJwks(launch.jwks, 'launch.jwks')
+      if (filtered.keys.length > 0) {
+        this.#staticLocalJwks = createLocalJWKSet(filtered)
+        usableAsymmetricKeyCount += filtered.keys.length
+      }
     }
     if (launch.jwksFilePath !== undefined) {
       const loaded = readJwksFile(launch.jwksFilePath)
-      this.#fileJwks = createLocalJWKSet(loaded.jwks)
       this.#fileJwksFingerprint = loaded.fingerprint
+      if (loaded.jwks.keys.length > 0) {
+        this.#fileJwks = createLocalJWKSet(loaded.jwks)
+        usableAsymmetricKeyCount += loaded.jwks.keys.length
+      }
     }
     if (launch.jwksUrl !== undefined) {
       const parsedUrl = new URL(launch.jwksUrl)
@@ -291,14 +321,14 @@ export class LaunchTicketVerifier {
         throw new Error(`Launch jwksUrl must use http:// or https://: ${launch.jwksUrl}`)
       }
       if (launch.jwksFetcher === undefined) {
-        this.#remoteJwks = createRemoteJWKSet(parsedUrl)
+        this.#remoteJwks = createRemoteJWKSet(parsedUrl, {
+          cooldownDuration: this.#jwksCooldownMs,
+          timeoutDuration: this.#jwksTimeoutMs,
+        })
       }
     }
 
-    const hasAsymmetric = this.#staticPublicKeys.length > 0
-      || this.#staticLocalJwks !== undefined
-      || this.#fileJwks !== undefined
-      || launch.jwksUrl !== undefined
+    const hasAsymmetric = usableAsymmetricKeyCount > 0 || launch.jwksUrl !== undefined
 
     const hmacEnabled = launch.allowHmacDegraded === true
     if (hmacEnabled) {
@@ -371,7 +401,7 @@ export class LaunchTicketVerifier {
     if (typeof alg !== 'string' || !this.#allowedAlgorithms.has(alg as LaunchAllowedAlgorithm)) {
       throw new IdentityError(
         'LAUNCH_SIGNATURE_ALGORITHM_NOT_ALLOWED',
-        `Launch ticket signing algorithm "${String(alg ?? 'missing')}" is not allowed in "${this.mode}" mode`,
+        'Launch ticket signing algorithm is not allowed',
       )
     }
     const verifiedAlg = alg as LaunchAllowedAlgorithm
@@ -380,7 +410,7 @@ export class LaunchTicketVerifier {
       if (verifiedAlg === 'HS256') {
         return this.#resolveHmacKey(header.kid)
       }
-      return this.#resolveAsymmetricKey(header, token, verifiedAlg)
+      return this.#resolveAsymmetricKey(header, token, verifiedAlg, nowMs)
     }
 
     let rawPayload: unknown
@@ -427,6 +457,7 @@ export class LaunchTicketVerifier {
     readonly workspaceId: string
     readonly sourceSystem: string
     readonly displayMode: LaunchDisplayMode
+    readonly ancestorOrigin?: string | undefined
     readonly allowedPractitionerRoleIds: readonly string[]
     readonly originTicketIssuer: string
     readonly originTicketJti: string
@@ -446,6 +477,7 @@ export class LaunchTicketVerifier {
       workspaceId: input.workspaceId,
       sourceSystem: input.sourceSystem,
       displayMode: input.displayMode,
+      ...(input.ancestorOrigin === undefined ? {} : { ancestorOrigin: input.ancestorOrigin }),
       allowedPractitionerRoleIds: [...input.allowedPractitionerRoleIds],
       originTicketIssuer: input.originTicketIssuer,
       originTicketJti: input.originTicketJti,
@@ -539,13 +571,14 @@ export class LaunchTicketVerifier {
       if (reloaded !== undefined) return reloaded
     }
 
-    throw new IdentityError('LAUNCH_TICKET_INVALID', 'No matching HMAC key found for launch ticket')
+    throw new IdentityError('LAUNCH_TICKET_INVALID', 'Launch ticket verification key is unavailable')
   }
 
   async #resolveAsymmetricKey(
     header: Parameters<JWTVerifyGetKey>[0],
     token: Parameters<JWTVerifyGetKey>[1],
     alg: LaunchAsymmetricAlgorithm,
+    nowMs: number,
   ): Promise<CryptoKey | KeyObject> {
     const kid = typeof header.kid === 'string' && header.kid.trim().length > 0
       ? header.kid.trim()
@@ -593,6 +626,7 @@ export class LaunchTicketVerifier {
     // 4. Remote JWKS URL (with optional custom fetcher for controlled tests)
     if (this.#config?.jwksUrl !== undefined) {
       if (this.#config.jwksFetcher !== undefined) {
+        const hadCachedJwks = this.#fetchedUrlJwks !== undefined
         if (this.#fetchedUrlJwks !== undefined) {
           try {
             return await this.#fetchedUrlJwks(header, token) as CryptoKey | KeyObject
@@ -600,23 +634,63 @@ export class LaunchTicketVerifier {
             if (!(error instanceof joseErrors.JWKSNoMatchingKey)) throw error
           }
         }
-        const response = await this.#config.jwksFetcher(this.#config.jwksUrl, {
-          headers: { accept: 'application/json' },
-          method: 'GET',
-        })
-        if (!response.ok) {
-          throw new IdentityError('LAUNCH_TICKET_INVALID', `Failed to fetch launch JWKS (HTTP ${response.status})`)
+        if (
+          hadCachedJwks
+          && this.#lastJwksMissRefreshAtMs !== undefined
+          && nowMs - this.#lastJwksMissRefreshAtMs < this.#jwksCooldownMs
+        ) {
+          throw new IdentityError('LAUNCH_TICKET_INVALID', 'Launch ticket verification key is unavailable')
         }
-        const rawJwks: unknown = await response.json()
+        if (hadCachedJwks) {
+          this.#lastJwksMissRefreshAtMs = nowMs
+        }
+        const rawJwks = await this.#fetchCustomJwksWithTimeout(this.#config.jwksFetcher, this.#config.jwksUrl)
         this.#fetchedUrlJwks = createLocalJWKSet(filterAsymmetricJwks(rawJwks, this.#config.jwksUrl))
-        return await this.#fetchedUrlJwks(header, token) as CryptoKey | KeyObject
+        try {
+          return await this.#fetchedUrlJwks(header, token) as CryptoKey | KeyObject
+        } catch (error) {
+          if (error instanceof joseErrors.JWKSNoMatchingKey) {
+            throw new IdentityError('LAUNCH_TICKET_INVALID', 'Launch ticket verification key is unavailable')
+          }
+          throw error
+        }
       }
       if (this.#remoteJwks !== undefined) {
         return await this.#remoteJwks(header, token) as CryptoKey | KeyObject
       }
     }
 
-    throw new IdentityError('LAUNCH_TICKET_INVALID', 'No matching public verification key found for launch ticket')
+    throw new IdentityError('LAUNCH_TICKET_INVALID', 'Launch ticket verification key is unavailable')
+  }
+
+  async #fetchCustomJwksWithTimeout(fetcher: typeof fetch, jwksUrl: string): Promise<unknown> {
+    const controller = new AbortController()
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timeoutHandle = setTimeout(() => {
+        controller.abort()
+        reject(new IdentityError('LAUNCH_TICKET_INVALID', 'Launch ticket verification key is unavailable'))
+      }, this.#jwksTimeoutMs)
+    })
+    try {
+      const response = await Promise.race([
+        fetcher(jwksUrl, {
+          headers: { accept: 'application/json' },
+          method: 'GET',
+          signal: controller.signal,
+        }),
+        timeoutPromise,
+      ])
+      if (!response.ok) {
+        throw new IdentityError('LAUNCH_TICKET_INVALID', 'Launch ticket verification key is unavailable')
+      }
+      return await Promise.race([response.json(), timeoutPromise])
+    } catch (error) {
+      if (error instanceof IdentityError) throw error
+      throw new IdentityError('LAUNCH_TICKET_INVALID', 'Launch ticket verification key is unavailable')
+    } finally {
+      if (timeoutHandle !== undefined) clearTimeout(timeoutHandle)
+    }
   }
 
   async #resolveFromStaticPublicKeys(
@@ -650,7 +724,7 @@ export class LaunchTicketVerifier {
       : await importJWK(entry.key, entry.key.alg ?? alg)
 
     if (imported instanceof Uint8Array) {
-      throw new IdentityError('LAUNCH_SIGNATURE_ALGORITHM_NOT_ALLOWED', 'Symmetric key cannot verify asymmetric launch ticket')
+      throw new IdentityError('LAUNCH_SIGNATURE_ALGORITHM_NOT_ALLOWED', 'Launch ticket signing algorithm is not allowed')
     }
     this.#importedPublicKeyCache.set(cacheKey, imported)
     return imported

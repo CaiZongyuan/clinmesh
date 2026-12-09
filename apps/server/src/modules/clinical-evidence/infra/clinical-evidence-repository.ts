@@ -1,5 +1,7 @@
 import { clinicalFactVerificationDecisionSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import {
+  DEFAULT_EXTERNAL_REPORT_LIST_LIMIT,
+  MAX_EXTERNAL_REPORT_LIST_LIMIT,
   clinicalFindingLinkDecisionSchema,
   clinicalFindingLinkStatusSchema,
   externalReportIngestionChannelSchema,
@@ -552,6 +554,34 @@ export class ClinicalEvidenceRepository {
           AND target_patient_id IS NOT NULL
       `).all(context.workspaceId, context.epoch),
     )
+  }
+
+  /**
+   * 按 `(workspace_id, epoch, source_system_id, external_patient_id)` 走索引点查已关联本地患者，
+   * 避免在写事务中全表扫描 `local_ingestion_quarantine`。
+   */
+  findLinkedPatientByExternalId(
+    context: Scope,
+    sourceSystemIds: readonly string[],
+    externalPatientId: string,
+  ): LinkedExternalIdRow | undefined {
+    const uniqueSystems = [...new Set(sourceSystemIds.filter(id => id.length > 0))]
+    for (const sourceSystemId of uniqueSystems) {
+      const row = linkedExternalIdRowSchema.optional().parse(
+        this.#database.driver.prepare(`
+          SELECT source_system_id, external_patient_id, target_patient_id
+          FROM local_ingestion_quarantine
+          WHERE workspace_id = ? AND epoch = ?
+            AND source_system_id = ?
+            AND external_patient_id = ?
+            AND resolution_status IN ('auto-matched', 'confirmed-merged')
+            AND target_patient_id IS NOT NULL
+          LIMIT 1
+        `).get(context.workspaceId, context.epoch, sourceSystemId, externalPatientId),
+      )
+      if (row !== undefined) return row
+    }
+    return undefined
   }
 
   hasLocalIngestionRecord(context: Scope, ingestionRecordId: string): boolean {
@@ -1130,7 +1160,7 @@ export class ClinicalEvidenceRepository {
     )
   }
 
-  listExternalReportReceipts(
+  #buildExternalReportReceiptFilterClauses(
     context: Scope,
     filter: {
       readonly patientId?: string | undefined
@@ -1141,7 +1171,7 @@ export class ClinicalEvidenceRepository {
       readonly orphanOnly?: boolean | undefined
       readonly includeSuperseded?: boolean | undefined
     },
-  ): ExternalReportReceiptDbRow[] {
+  ): { readonly clauses: string[]; readonly params: unknown[] } {
     const clauses = ['r.workspace_id = ?', 'r.epoch = ?']
     const params: unknown[] = [context.workspaceId, context.epoch]
     if (filter.patientId !== undefined) {
@@ -1175,6 +1205,29 @@ export class ClinicalEvidenceRepository {
           AND child.supersedes_receipt_id = r.receipt_id
       )`)
     }
+    return { clauses, params }
+  }
+
+  listExternalReportReceipts(
+    context: Scope,
+    filter: {
+      readonly patientId?: string | undefined
+      readonly serviceRequestId?: string | undefined
+      readonly ingestionChannel?: ExternalReportReceiptDbRow['ingestion_channel'] | undefined
+      readonly sourceSystem?: string | undefined
+      readonly fillerReportNo?: string | undefined
+      readonly orphanOnly?: boolean | undefined
+      readonly includeSuperseded?: boolean | undefined
+      readonly limit?: number | undefined
+      readonly offset?: number | undefined
+    },
+  ): ExternalReportReceiptDbRow[] {
+    const { clauses, params } = this.#buildExternalReportReceiptFilterClauses(context, filter)
+    const limit = Math.min(
+      Math.max(1, Math.trunc(filter.limit ?? DEFAULT_EXTERNAL_REPORT_LIST_LIMIT)),
+      MAX_EXTERNAL_REPORT_LIST_LIMIT,
+    )
+    const offset = Math.max(0, Math.trunc(filter.offset ?? 0))
     return z.array(externalReportReceiptRowSchema).parse(
       this.#database.driver.prepare(`
         SELECT r.receipt_id, r.patient_id, r.ingestion_channel, r.source_system, r.filler_report_no,
@@ -1183,25 +1236,57 @@ export class ClinicalEvidenceRepository {
         FROM external_report_receipt AS r
         WHERE ${clauses.join(' AND ')}
         ORDER BY r.received_at ASC, r.diagnostic_report_version ASC, r.receipt_id ASC
-      `).all(...params),
+        LIMIT ? OFFSET ?
+      `).all(...params, limit, offset),
     )
   }
 
-  countActiveOrphanExternalReportReceipts(context: Scope): number {
+  countExternalReportReceipts(
+    context: Scope,
+    filter: {
+      readonly patientId?: string | undefined
+      readonly serviceRequestId?: string | undefined
+      readonly ingestionChannel?: ExternalReportReceiptDbRow['ingestion_channel'] | undefined
+      readonly sourceSystem?: string | undefined
+      readonly fillerReportNo?: string | undefined
+      readonly orphanOnly?: boolean | undefined
+      readonly includeSuperseded?: boolean | undefined
+    },
+  ): number {
+    const { clauses, params } = this.#buildExternalReportReceiptFilterClauses(context, filter)
     return countTotalRowSchema.parse(
       this.#database.driver.prepare(`
         SELECT COUNT(*) AS total
         FROM external_report_receipt AS r
-        WHERE r.workspace_id = ? AND r.epoch = ?
-          AND r.service_request_id IS NULL
-          AND r.ingestion_channel = 'diagnostic-report-feed'
-          AND NOT EXISTS (
-            SELECT 1 FROM external_report_receipt AS child
-            WHERE child.workspace_id = r.workspace_id
-              AND child.epoch = r.epoch
-              AND child.supersedes_receipt_id = r.receipt_id
-          )
-      `).get(context.workspaceId, context.epoch),
+        WHERE ${clauses.join(' AND ')}
+      `).get(...params),
+    ).total
+  }
+
+  countActiveOrphanExternalReportReceipts(context: Scope, patientId?: string): number {
+    const clauses = [
+      'r.workspace_id = ?',
+      'r.epoch = ?',
+      'r.service_request_id IS NULL',
+      "r.ingestion_channel = 'diagnostic-report-feed'",
+      `NOT EXISTS (
+        SELECT 1 FROM external_report_receipt AS child
+        WHERE child.workspace_id = r.workspace_id
+          AND child.epoch = r.epoch
+          AND child.supersedes_receipt_id = r.receipt_id
+      )`,
+    ]
+    const params: unknown[] = [context.workspaceId, context.epoch]
+    if (patientId !== undefined) {
+      clauses.push('r.patient_id = ?')
+      params.push(patientId)
+    }
+    return countTotalRowSchema.parse(
+      this.#database.driver.prepare(`
+        SELECT COUNT(*) AS total
+        FROM external_report_receipt AS r
+        WHERE ${clauses.join(' AND ')}
+      `).get(...params),
     ).total
   }
 
@@ -1349,15 +1434,15 @@ export class ClinicalEvidenceRepository {
     return result.changes
   }
 
-  listClinicalFindingLinks(
+  #buildClinicalFindingLinkFilterClauses(
     context: Scope,
     patientId: string,
     filter: {
       readonly status?: ClinicalFindingLinkDbRow['status'] | undefined
       readonly bodySiteConceptCode?: string | undefined
       readonly observationId?: string | undefined
-    } = {},
-  ): ClinicalFindingLinkDbRow[] {
+    },
+  ): { readonly clauses: string[]; readonly params: unknown[] } {
     const clauses = ['workspace_id = ?', 'epoch = ?', 'patient_id = ?']
     const params: unknown[] = [context.workspaceId, context.epoch, patientId]
     if (filter.status !== undefined) {
@@ -1372,6 +1457,26 @@ export class ClinicalEvidenceRepository {
       clauses.push('(earlier_observation_id = ? OR later_observation_id = ?)')
       params.push(filter.observationId, filter.observationId)
     }
+    return { clauses, params }
+  }
+
+  listClinicalFindingLinks(
+    context: Scope,
+    patientId: string,
+    filter: {
+      readonly status?: ClinicalFindingLinkDbRow['status'] | undefined
+      readonly bodySiteConceptCode?: string | undefined
+      readonly observationId?: string | undefined
+      readonly limit?: number | undefined
+      readonly offset?: number | undefined
+    } = {},
+  ): ClinicalFindingLinkDbRow[] {
+    const { clauses, params } = this.#buildClinicalFindingLinkFilterClauses(context, patientId, filter)
+    const limit = Math.min(
+      Math.max(1, Math.trunc(filter.limit ?? DEFAULT_EXTERNAL_REPORT_LIST_LIMIT)),
+      MAX_EXTERNAL_REPORT_LIST_LIMIT,
+    )
+    const offset = Math.max(0, Math.trunc(filter.offset ?? 0))
     return z.array(clinicalFindingLinkRowSchema).parse(
       this.#database.driver.prepare(`
         SELECT link_id, patient_id, body_site_concept_code,
@@ -1383,8 +1488,28 @@ export class ClinicalEvidenceRepository {
         FROM clinical_finding_link
         WHERE ${clauses.join(' AND ')}
         ORDER BY decided_at ASC, link_id ASC
-      `).all(...params),
+        LIMIT ? OFFSET ?
+      `).all(...params, limit, offset),
     )
+  }
+
+  countClinicalFindingLinks(
+    context: Scope,
+    patientId: string,
+    filter: {
+      readonly status?: ClinicalFindingLinkDbRow['status'] | undefined
+      readonly bodySiteConceptCode?: string | undefined
+      readonly observationId?: string | undefined
+    } = {},
+  ): number {
+    const { clauses, params } = this.#buildClinicalFindingLinkFilterClauses(context, patientId, filter)
+    return countTotalRowSchema.parse(
+      this.#database.driver.prepare(`
+        SELECT COUNT(*) AS total
+        FROM clinical_finding_link
+        WHERE ${clauses.join(' AND ')}
+      `).get(...params),
+    ).total
   }
 
   countActiveClinicalFindingLinks(context: Scope, patientId: string): number {

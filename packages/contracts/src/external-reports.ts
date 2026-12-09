@@ -10,6 +10,21 @@ const nonBlankString = z.string().trim().min(1)
 const boundedId = nonBlankString.max(128)
 const isoDatetimeSchema = z.iso.datetime({ offset: true })
 const sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/i, 'Expected 64-character SHA-256 hex digest')
+const SAFE_ATTACHMENT_URL_PROTOCOLS = new Set(['https:', 'urn:'])
+
+export const DEFAULT_EXTERNAL_REPORT_LIST_LIMIT = 50
+export const MAX_EXTERNAL_REPORT_LIST_LIMIT = 100
+
+const safeAttachmentUrlSchema = nonBlankString
+  .max(1_024)
+  .refine((raw) => {
+    try {
+      const parsed = new URL(raw)
+      return SAFE_ATTACHMENT_URL_PROTOCOLS.has(parsed.protocol.toLowerCase())
+    } catch {
+      return false
+    }
+  }, 'Document attachment url must use a safe URI protocol (https: or urn:)')
 
 // ── External Report Ingestion & Receipt Contracts ───────────────────────────
 
@@ -82,7 +97,7 @@ export const externalReportDocumentAttachmentSchema = z.object({
   documentId: z.string().regex(/^[A-Za-z0-9.-]{1,64}$/).optional(),
   title: nonBlankString.max(256),
   contentType: nonBlankString.max(128),
-  url: nonBlankString.max(1_024).optional(),
+  url: safeAttachmentUrlSchema.optional(),
   hashSha256: sha256HexSchema.optional(),
   size: z.number().int().nonnegative().optional(),
   description: z.string().max(1_000).optional(),
@@ -175,6 +190,8 @@ export const listExternalReportReceiptsQuerySchema = z.object({
   fillerReportNo: boundedId.optional(),
   orphanOnly: z.boolean().optional(),
   includeSuperseded: z.boolean().optional(),
+  limit: z.number().int().min(1).max(MAX_EXTERNAL_REPORT_LIST_LIMIT).optional(),
+  offset: z.number().int().min(0).optional(),
 }).strict()
 export type ListExternalReportReceiptsQuery = z.infer<typeof listExternalReportReceiptsQuerySchema>
 
@@ -230,6 +247,8 @@ export const listClinicalFindingLinksQuerySchema = z.object({
   status: clinicalFindingLinkStatusSchema.optional(),
   bodySiteConceptCode: boundedId.optional(),
   observationId: boundedId.optional(),
+  limit: z.number().int().min(1).max(MAX_EXTERNAL_REPORT_LIST_LIMIT).optional(),
+  offset: z.number().int().min(0).optional(),
 }).strict()
 export type ListClinicalFindingLinksQuery = z.infer<typeof listClinicalFindingLinksQuerySchema>
 
