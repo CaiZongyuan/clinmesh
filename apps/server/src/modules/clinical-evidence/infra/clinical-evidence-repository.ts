@@ -557,6 +557,36 @@ export class ClinicalEvidenceRepository {
   }
 
   /**
+   * 按 `(workspace_id, epoch, source_system_id, external_patient_id)` 返回全部去重后的已关联本地患者 ID，
+   * 供调用方检测跨记录冲突/歧义（绝不静默 `LIMIT 1` 取首项）。
+   */
+  listLinkedPatientIdsByExternalId(
+    context: Scope,
+    sourceSystemIds: readonly string[],
+    externalPatientId: string,
+  ): string[] {
+    const uniqueSystems = [...new Set(sourceSystemIds.filter(id => id.length > 0))]
+    const targets = new Set<string>()
+    for (const sourceSystemId of uniqueSystems) {
+      const rows = z.array(z.object({ target_patient_id: z.string().min(1) }).strict()).parse(
+        this.#database.driver.prepare(`
+          SELECT DISTINCT target_patient_id
+          FROM local_ingestion_quarantine
+          WHERE workspace_id = ? AND epoch = ?
+            AND source_system_id = ?
+            AND external_patient_id = ?
+            AND resolution_status IN ('auto-matched', 'confirmed-merged')
+            AND target_patient_id IS NOT NULL
+        `).all(context.workspaceId, context.epoch, sourceSystemId, externalPatientId),
+      )
+      for (const row of rows) {
+        targets.add(row.target_patient_id)
+      }
+    }
+    return [...targets]
+  }
+
+  /**
    * 按 `(workspace_id, epoch, source_system_id, external_patient_id)` 走索引点查已关联本地患者，
    * 避免在写事务中全表扫描 `local_ingestion_quarantine`。
    */

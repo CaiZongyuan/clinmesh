@@ -445,7 +445,7 @@ export class CdsService implements CdsPort {
     context: ActorContext,
     caseId: string,
     query: Record<string, string>,
-  ): ClinicalPromptBundle {
+  ): Promise<ClinicalPromptBundle> {
     return this.#requirePromptCards().readOutpatientPrompts(context, caseId, query)
   }
 

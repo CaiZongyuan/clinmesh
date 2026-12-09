@@ -96,8 +96,40 @@ const documentReferenceOwnershipSchema = z.object({
   }).loose().optional(),
 }).loose()
 
+export const FHIR_ATTACHMENT_SHA256_EXTENSION_URL =
+  'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/attachment-sha256'
+
+const SOURCE_PATIENT_IDENTIFIER_SYSTEM_PREFIX = 'urn:clinmesh:source-patient:'
 const LIST_ALLOWED_ROLES = new Set(['administrator', 'outpatient-doctor', 'inpatient-doctor'])
 const INVALID_ENCOUNTER_STATUSES = new Set(['entered-in-error', 'cancelled'])
+
+type ExternalPatientLookupResult =
+  | { readonly status: 'matched'; readonly patientId: string }
+  | { readonly status: 'unmatched' }
+  | {
+      readonly status: 'ambiguous'
+      readonly reason:
+        | 'multiple-source-bindings'
+        | 'multiple-identifier-matches'
+        | 'binding-identifier-conflict'
+    }
+
+function isRegisteredIdentifierSystemUri(rawSystem: string): boolean {
+  const lower = rawSystem.trim().toLowerCase()
+  return lower.startsWith('urn:') || lower.startsWith('http://') || lower.startsWith('https://')
+}
+
+function parseQualifiedIdentifierToken(
+  externalPatientId: string,
+): { readonly system: string; readonly value: string } | undefined {
+  const pipeIndex = externalPatientId.indexOf('|')
+  if (pipeIndex <= 0) return undefined
+  const system = externalPatientId.slice(0, pipeIndex).trim()
+  const value = externalPatientId.slice(pipeIndex + 1).trim()
+  if (system.length === 0 || value.length === 0) return undefined
+  if (!isRegisteredIdentifierSystemUri(system)) return undefined
+  return { system, value }
+}
 
 function normalizeSlug(raw: string): string {
   const cleaned = raw.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
@@ -505,12 +537,22 @@ export class ExternalReportIngestionService {
       const categoryMeta = fhirCategoryForExternalReport(parsed.category)
 
       const observationIds: string[] = []
+      const externalObservationIdentifierSystem =
+        `urn:clinmesh:external-report-observation:${parsed.ingestionChannel}:${parsed.sourceSystem}:${parsed.fillerReportNo}`
       for (const item of parsed.observations) {
         const obsId = `ext-obs-${uuidv7()}`
         const obsStatus = receiptStatus === 'entered-in-error' ? 'entered-in-error' : item.status
         const obsResource = fhirResourceSchema.parse({
           resourceType: 'Observation',
           id: obsId,
+          ...(item.observationId === undefined
+            ? {}
+            : {
+                identifier: [{
+                  system: externalObservationIdentifierSystem,
+                  value: item.observationId,
+                }],
+              }),
           status: obsStatus,
           category: [{
             coding: [{
@@ -590,17 +632,21 @@ export class ExternalReportIngestionService {
         })
       }
 
+      const diagnosticReportId = head?.diagnostic_report_id ?? `ext-dr-${uuidv7()}`
       const reportChainIdentifierSystem = `urn:clinmesh:external-report:${parsed.ingestionChannel}:${parsed.sourceSystem}`
-      let documentReferenceId: string | null = null
+
+      // 写入 FHIR 资源前先校验可选 DocumentReference 的归属权，冲突时提前中止。
+      let existingDoc: ReturnType<FhirRepository['tryRead']> = undefined
+      let targetDocId: string | undefined = undefined
       if (parsed.documentReference !== undefined) {
-        const docId = parsed.documentReference.documentId ?? `ext-doc-${uuidv7()}`
-        const existingDoc = this.#fhir.tryRead(input.context, 'DocumentReference', docId)
+        targetDocId = parsed.documentReference.documentId ?? `ext-doc-${uuidv7()}`
+        existingDoc = this.#fhir.tryRead(input.context, 'DocumentReference', targetDocId)
         if (existingDoc !== undefined) {
           const parsedExistingDoc = documentReferenceOwnershipSchema.parse(existingDoc)
           if (parsedExistingDoc.subject?.reference !== `Patient/${resolvedPatientId}`) {
             throw new ExternalReportIngestionError(
               'EXTERNAL_REPORT_DOCUMENT_CONFLICT',
-              `DocumentReference/${docId} 不属于当前目标患者，禁止跨患者覆盖`,
+              `DocumentReference/${targetDocId} 不属于当前目标患者，禁止跨患者覆盖`,
               409,
             )
           }
@@ -611,48 +657,13 @@ export class ExternalReportIngestionService {
           if (!belongsToCurrentReportChain) {
             throw new ExternalReportIngestionError(
               'EXTERNAL_REPORT_DOCUMENT_CONFLICT',
-              `DocumentReference/${docId} 不属于当前外部报告修订链，禁止覆盖既有文档`,
+              `DocumentReference/${targetDocId} 不属于当前外部报告修订链，禁止覆盖既有文档`,
               409,
             )
           }
         }
-
-        const docResource = fhirResourceSchema.parse({
-          resourceType: 'DocumentReference',
-          id: docId,
-          identifier: [{
-            system: reportChainIdentifierSystem,
-            value: parsed.fillerReportNo,
-          }],
-          status: receiptStatus === 'entered-in-error' ? 'entered-in-error' : 'current',
-          subject: { reference: `Patient/${resolvedPatientId}` },
-          ...(resolvedEncounterId === undefined ? {} : { context: [{ reference: `Encounter/${resolvedEncounterId}` }] }),
-          date: parsed.documentReference.createdAt ?? parsed.issuedAt ?? now,
-          description: parsed.documentReference.description ?? parsed.documentReference.title,
-          content: [{
-            attachment: {
-              contentType: parsed.documentReference.contentType,
-              title: parsed.documentReference.title,
-              ...(parsed.documentReference.url === undefined ? {} : { url: parsed.documentReference.url }),
-              ...(parsed.documentReference.size === undefined ? {} : { size: parsed.documentReference.size }),
-              ...(parsed.documentReference.hashSha256 === undefined
-                ? {}
-                : { hash: Buffer.from(parsed.documentReference.hashSha256, 'hex').toString('base64') }),
-            },
-          }],
-        })
-        const committedDoc = existingDoc === undefined
-          ? this.#fhir.create(input.context, docResource)
-          : this.#fhir.update(input.context, docResource, existingDoc.meta?.versionId ?? '1')
-        documentReferenceId = committedDoc.id
-        effects.push({
-          kind: existingDoc === undefined ? 'created' : 'updated',
-          reference: `DocumentReference/${committedDoc.id}`,
-          versionId: committedDoc.meta?.versionId ?? '1',
-        })
       }
 
-      const diagnosticReportId = head?.diagnostic_report_id ?? `ext-dr-${uuidv7()}`
       const reportResource = fhirResourceSchema.parse({
         resourceType: 'DiagnosticReport',
         id: diagnosticReportId,
@@ -705,6 +716,49 @@ export class ExternalReportIngestionService {
         reference: `DiagnosticReport/${committedReport.id}`,
         versionId: String(diagnosticReportVersion),
       })
+
+      let documentReferenceId: string | null = null
+      if (parsed.documentReference !== undefined && targetDocId !== undefined) {
+        // FHIR R5 规定 Attachment.hash 为 SHA-1（20 字节）Base64；SHA-256 摘要须存于独立扩展，不得混填标准 hash 字段。
+        const docResource = fhirResourceSchema.parse({
+          resourceType: 'DocumentReference',
+          id: targetDocId,
+          identifier: [{
+            system: reportChainIdentifierSystem,
+            value: parsed.fillerReportNo,
+          }],
+          status: receiptStatus === 'entered-in-error' ? 'entered-in-error' : 'current',
+          subject: { reference: `Patient/${resolvedPatientId}` },
+          ...(resolvedEncounterId === undefined ? {} : { context: [{ reference: `Encounter/${resolvedEncounterId}` }] }),
+          date: parsed.documentReference.createdAt ?? parsed.issuedAt ?? now,
+          description: parsed.documentReference.description ?? parsed.documentReference.title,
+          content: [{
+            attachment: {
+              contentType: parsed.documentReference.contentType,
+              title: parsed.documentReference.title,
+              ...(parsed.documentReference.url === undefined ? {} : { url: parsed.documentReference.url }),
+              ...(parsed.documentReference.size === undefined ? {} : { size: parsed.documentReference.size }),
+              ...(parsed.documentReference.hashSha256 === undefined
+                ? {}
+                : {
+                    extension: [{
+                      url: FHIR_ATTACHMENT_SHA256_EXTENSION_URL,
+                      valueString: parsed.documentReference.hashSha256.toLowerCase(),
+                    }],
+                  }),
+            },
+          }],
+        })
+        const committedDoc = existingDoc === undefined
+          ? this.#fhir.create(input.context, docResource)
+          : this.#fhir.update(input.context, docResource, existingDoc.meta?.versionId ?? '1')
+        documentReferenceId = committedDoc.id
+        effects.push({
+          kind: existingDoc === undefined ? 'created' : 'updated',
+          reference: `DocumentReference/${committedDoc.id}`,
+          versionId: committedDoc.meta?.versionId ?? '1',
+        })
+      }
 
       const receiptId = uuidv7()
       this.#evidence.insertExternalReportReceipt(input.context, {
@@ -978,16 +1032,20 @@ export class ExternalReportIngestionService {
         sourceSystemId: slugSourceSystem,
       })
 
-      const externalResolvedId = input.externalPatientId === undefined
+      const externalResolution = input.externalPatientId === undefined
         ? undefined
         : this.#resolveLocalPatientByExternalId(context, input.sourceSystem, input.externalPatientId)
+      const externalResolvedId = externalResolution?.status === 'matched'
+        ? externalResolution.patientId
+        : undefined
+      const externalAmbiguous = externalResolution?.status === 'ambiguous'
       const explicitPatientMismatch = (
         input.patientId !== undefined
         && (
           !this.#fhir.exists(context, 'Patient', input.patientId)
           || (matched.matchedLocalPatientId !== null && input.patientId !== matched.matchedLocalPatientId)
         )
-      ) || (
+      ) || externalAmbiguous || (
         externalResolvedId !== undefined
         && matched.matchedLocalPatientId !== null
         && externalResolvedId !== matched.matchedLocalPatientId
@@ -1001,12 +1059,15 @@ export class ExternalReportIngestionService {
         return { status: 'matched', patientId: matched.matchedLocalPatientId }
       }
 
+      const extraReasons: string[] = []
+      if (externalAmbiguous) extraReasons.push('ambiguous-external-patient-id')
+      else if (explicitPatientMismatch) extraReasons.push('explicit-patient-id-conflict')
       const quarantineCandidate: PatientIdentityCandidate = explicitPatientMismatch
         ? {
             ...matched,
             decision: 'quarantined',
             matchedLocalPatientId: null,
-            mismatchReasons: [...new Set([...matched.mismatchReasons, 'explicit-patient-id-conflict'])],
+            mismatchReasons: [...new Set([...matched.mismatchReasons, ...extraReasons])],
             resolutionStatus: 'pending-review',
           }
         : matched
@@ -1090,10 +1151,13 @@ export class ExternalReportIngestionService {
           input.sourceSystem,
           input.externalPatientId,
         )
-        if (resolvedByExternal !== undefined && resolvedByExternal !== input.patientId) {
+        if (
+          resolvedByExternal.status === 'ambiguous'
+          || (resolvedByExternal.status === 'matched' && resolvedByExternal.patientId !== input.patientId)
+        ) {
           throw new ExternalReportIngestionError(
             'EXTERNAL_REPORT_PATIENT_MISMATCH',
-            `外部报告 ${input.sourceSystem}/${input.fillerReportNo} 指定的 patientId 与 externalPatientId 解析目标患者不一致`,
+            `外部报告 ${input.sourceSystem}/${input.fillerReportNo} 指定的 patientId 与 externalPatientId 解析目标患者不一致或存在歧义`,
             409,
           )
         }
@@ -1107,8 +1171,21 @@ export class ExternalReportIngestionService {
         input.sourceSystem,
         input.externalPatientId,
       )
-      if (resolvedByExternal !== undefined) {
-        return { status: 'matched', patientId: resolvedByExternal }
+      if (resolvedByExternal.status === 'matched') {
+        return { status: 'matched', patientId: resolvedByExternal.patientId }
+      }
+      if (resolvedByExternal.status === 'ambiguous') {
+        throw new ExternalReportPatientUnmatchedError(
+          `外部报告 ${input.sourceSystem}/${input.fillerReportNo} 患者标识存在冲突或歧义（${resolvedByExternal.reason}），拒绝自动合并`,
+          {
+            deadLetterFailureKind: 'patient-unmatched',
+            externalPatientId: input.externalPatientId,
+            fillerReportNo: input.fillerReportNo,
+            ingestionChannel: input.ingestionChannel,
+            shouldDeadLetter: input.ingestionChannel === 'diagnostic-report-feed',
+            sourceSystem: input.sourceSystem,
+          },
+        )
       }
     }
 
@@ -1192,32 +1269,88 @@ export class ExternalReportIngestionService {
     return encounterId
   }
 
+  /**
+   * 仅允许两类安全的命名空间内外部患者匹配，绝不将原始 `externalPatientId` 回退为本地 `Patient.id`
+   * 或按无 `system` 限定的 `Patient.identifier.value` 跨体系合并：
+   * 1. 来源级患者绑定：`local_ingestion_quarantine` 中同 `(sourceSystem, externalPatientId)` 的唯一有效合并/自动匹配记录；
+   * 2. 显式命名空间 `(system, value)` 唯一匹配：
+   *    - `externalPatientId` 显式携带注册命名空间令牌 `system|value`（如 `urn:oid:1.2.156.112605.1.1|<id>`）；
+   *    - 或 `Patient.identifier` 登记了本来源专属命名空间 `urn:clinmesh:source-patient:<sourceSystem>`（或 URI 形式的 `sourceSystem`）。
+   * 任何多命中或绑定与标识冲突一律返回 `ambiguous`，安全闭合隔离。
+   */
   #resolveLocalPatientByExternalId(
     context: RepositoryContext,
     sourceSystem: string,
     externalPatientId: string,
-  ): string | undefined {
+  ): ExternalPatientLookupResult {
     const slugSourceSystem = normalizeSlug(sourceSystem)
-    const linked = this.#evidence.findLinkedPatientByExternalId(
-      context,
-      [sourceSystem, slugSourceSystem],
-      externalPatientId,
-    )
-    if (linked !== undefined && this.#fhir.exists(context, 'Patient', linked.target_patient_id)) {
-      return linked.target_patient_id
+    const linkedIds = this.#evidence
+      .listLinkedPatientIdsByExternalId(context, [sourceSystem, slugSourceSystem], externalPatientId)
+      .filter(patientId => this.#fhir.exists(context, 'Patient', patientId))
+    if (linkedIds.length > 1) {
+      return { status: 'ambiguous', reason: 'multiple-source-bindings' }
     }
-    if (this.#fhir.exists(context, 'Patient', externalPatientId)) {
-      return externalPatientId
+    const boundPatientId = linkedIds[0]
+
+    const qualified = parseQualifiedIdentifierToken(externalPatientId)
+    let allowedSystems: ReadonlySet<string>
+    let searchValue: string
+    if (qualified !== undefined) {
+      allowedSystems = new Set([qualified.system])
+      searchValue = qualified.value
+    } else {
+      const sourceSystems = new Set<string>([
+        `${SOURCE_PATIENT_IDENTIFIER_SYSTEM_PREFIX}${sourceSystem}`,
+        `${SOURCE_PATIENT_IDENTIFIER_SYSTEM_PREFIX}${slugSourceSystem}`,
+      ])
+      if (isRegisteredIdentifierSystemUri(sourceSystem)) {
+        sourceSystems.add(sourceSystem.trim())
+      }
+      allowedSystems = sourceSystems
+      searchValue = externalPatientId
     }
-    const matchedByIdentifier = this.#fhir.searchAll(
+
+    const candidates = this.#fhir.searchAll(
       context,
       'Patient',
-      new URLSearchParams({ identifier: externalPatientId }),
+      new URLSearchParams({ identifier: searchValue }),
     )
-    if (matchedByIdentifier.length === 1 && matchedByIdentifier[0] !== undefined) {
-      return matchedByIdentifier[0].id
+    const matchedIdentifierPatientIds: string[] = []
+    for (const candidate of candidates) {
+      const parsedPatient = fhirPatientContentSchema.parse(candidate)
+      const exactNamespaceMatch = (parsedPatient.identifier ?? []).some(ident => {
+        const identSystem = ident.system?.trim()
+        const identValue = ident.value?.trim()
+        return identSystem !== undefined
+          && identSystem.length > 0
+          && allowedSystems.has(identSystem)
+          && identValue === searchValue
+      })
+      if (exactNamespaceMatch) {
+        matchedIdentifierPatientIds.push(parsedPatient.id)
+      }
     }
-    return undefined
+
+    const uniqueIdentifierPatientIds = [...new Set(matchedIdentifierPatientIds)]
+    if (uniqueIdentifierPatientIds.length > 1) {
+      return { status: 'ambiguous', reason: 'multiple-identifier-matches' }
+    }
+    const identifierPatientId = uniqueIdentifierPatientIds[0]
+
+    if (
+      boundPatientId !== undefined
+      && identifierPatientId !== undefined
+      && boundPatientId !== identifierPatientId
+    ) {
+      return { status: 'ambiguous', reason: 'binding-identifier-conflict' }
+    }
+    if (boundPatientId !== undefined) {
+      return { status: 'matched', patientId: boundPatientId }
+    }
+    if (identifierPatientId !== undefined) {
+      return { status: 'matched', patientId: identifierPatientId }
+    }
+    return { status: 'unmatched' }
   }
 
   #tryResolveFeedEncounterId(
@@ -1226,12 +1359,13 @@ export class ExternalReportIngestionService {
     externalPatientId: string,
     externalEncounterId: string,
   ): string | undefined {
-    const resolvedPatientId = this.#resolveLocalPatientByExternalId(
+    const resolved = this.#resolveLocalPatientByExternalId(
       context,
       sourceSystem,
       externalPatientId,
     )
-    if (resolvedPatientId === undefined) return undefined
+    if (resolved.status !== 'matched') return undefined
+    const resolvedPatientId = resolved.patientId
     const encResource = this.#fhir.tryRead(context, 'Encounter', externalEncounterId)
     if (encResource === undefined) return undefined
     const parsedEnc = subjectRefSchema.parse(encResource)

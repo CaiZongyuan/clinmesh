@@ -1664,4 +1664,300 @@ describe('Preview W2-13：propose 操作模式、术语映射审核工作流与�
     expect(duplicateDeprecate.status).toBe(409)
     expect((await duplicateDeprecate.json()).error.code).toBe('CONCEPT_MAPPING_STATE_CONFLICT')
   })
+
+  it('按精确 ISO 时间戳截点执行同日术语映射审批生效边界（asOf 09:00 不应用 11:00 才批准的映射，11:30 正常应用）', async () => {
+    const h = await createHarness()
+    const adminCookie = await h.login('admin')
+    const agentGrant = await h.createAgentGrant(adminCookie, {
+      name: '同日精确截点验证智能体',
+      operationIds: ['catalog.concept-mappings.list', 'catalog.concept-mappings.propose'],
+      practitionerRoleId: 'practitioner-role-administrator',
+      purpose: 'assist',
+    })
+    expect(agentGrant.response.status).toBe(200)
+
+    const stay = await admitPatient(h)
+    const workspaceRow = z.object({
+      active_epoch: z.string(),
+      workspace_id: z.string(),
+    }).parse(
+      h.runtime.database.driver
+        .prepare('SELECT workspace_id, active_epoch FROM workspace LIMIT 1')
+        .get(),
+    )
+    const fhir = new FhirRepository(h.runtime.database)
+    const localCode = 'HOSP-SAMEDAY-CR-01'
+    const localSystem = 'urn:hosp:sameday:lis'
+    fhir.create({ epoch: workspaceRow.active_epoch, workspaceId: workspaceRow.workspace_id }, {
+      category: [{
+        coding: [{
+          code: 'laboratory',
+          display: 'Laboratory',
+          system: 'http://terminology.hl7.org/CodeSystem/observation-category',
+        }],
+      }],
+      code: {
+        coding: [{
+          code: localCode,
+          display: '同日截点肌酐',
+          system: localSystem,
+        }],
+        text: '同日截点肌酐',
+      },
+      effectiveDateTime: '2026-08-24T08:30:00+08:00',
+      issued: '2026-08-24T08:40:00+08:00',
+      encounter: { reference: `Encounter/${stay.admission.id}` },
+      id: `obs-sameday-cr-${randomUUID().slice(0, 8)}`,
+      resourceType: 'Observation',
+      status: 'final',
+      subject: { reference: `Patient/${stay.patient.id}` },
+      valueQuantity: {
+        code: 'umol/L',
+        system: 'http://unitsofmeasure.org',
+        unit: 'umol/L',
+        value: 112,
+      },
+    })
+
+    // 推进虚拟时间至同日 11:00 后提出并批准映射（effectiveDate 为当天 2026-08-24）
+    await advanceTime(h, adminCookie, '2026-08-24T09:00:00+08:00', '2026-08-24T11:00:00+08:00')
+    const prop = proposeHospitalConceptMappingsResponseSchema.parse(
+      await (await h.post({ token: agentGrant.token }, '/api/his/v1/catalogs/concept-mappings/proposals', {
+        input: {
+          items: [{
+            domain: 'laboratory',
+            effectiveDate: '2026-08-24',
+            mappingVersion: '1.0.0',
+            relation: 'exact',
+            sourceCode: localCode,
+            sourceDisplay: '同日截点肌酐',
+            sourceSystem: localSystem,
+            targetConceptCode: '2160-0',
+          }],
+        },
+      })).json(),
+    ).data.items[0]!
+    expect((await h.post({ cookie: adminCookie }, '/api/his/v1/catalogs/concept-mappings/actions/approve', {
+      input: { mappingIds: [prop.mappingId] },
+    })).status).toBe(200)
+
+    // 推进虚拟时间至 11:30
+    await advanceTime(h, adminCookie, '2026-08-24T11:00:00+08:00', '2026-08-24T11:30:00+08:00')
+
+    // 1. 回看同日 09:00（早于 11:00 审批时刻）：列表接口报 MAPPING_NOT_APPROVED，总账不应用该映射
+    const listAt0900 = hospitalConceptMappingListResponseSchema.parse(
+      await (await h.get(
+        { cookie: adminCookie },
+        `/api/his/v1/catalogs/concept-mappings?sourceCode=${localCode}&asOf=${encodeURIComponent('2026-08-24T09:00:00+08:00')}`,
+      )).json(),
+    )
+    expect(listAt0900.items.find(i => i.mappingId === prop.mappingId)?.eligibility).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_NOT_APPROVED',
+    })
+
+    const ledgerAt0900 = clinicalFactLedgerSchema.parse(
+      await (await h.get(
+        { cookie: stay.doctor },
+        `${stay.path}/clinical-fact-ledger?asOf=${encodeURIComponent('2026-08-24T09:00:00+08:00')}`,
+      )).json(),
+    )
+    expect(ledgerAt0900.facts.some(f => f.itemCode.code === '2160-0')).toBe(false)
+    expect(ledgerAt0900.facts.some(f => f.itemCode.code === localCode)).toBe(true)
+
+    // 2. 查看同日 11:30（晚于 11:00 审批时刻）：列表接口报 ELIGIBLE_EXACT，总账规范化为 2160-0
+    const listAt1130 = hospitalConceptMappingListResponseSchema.parse(
+      await (await h.get(
+        { cookie: adminCookie },
+        `/api/his/v1/catalogs/concept-mappings?sourceCode=${localCode}&asOf=${encodeURIComponent('2026-08-24T11:30:00+08:00')}`,
+      )).json(),
+    )
+    expect(listAt1130.items.find(i => i.mappingId === prop.mappingId)?.eligibility).toMatchObject({
+      eligibleForScoreAndRedLine: true,
+      reasonCode: 'ELIGIBLE_EXACT',
+    })
+
+    const ledgerAt1130 = clinicalFactLedgerSchema.parse(
+      await (await h.get(
+        { cookie: stay.doctor },
+        `${stay.path}/clinical-fact-ledger?asOf=${encodeURIComponent('2026-08-24T11:30:00+08:00')}`,
+      )).json(),
+    )
+    expect(ledgerAt1130.facts.some(f => f.itemCode.code === '2160-0')).toBe(true)
+    expect(ledgerAt1130.facts.some(f => f.itemCode.code === localCode)).toBe(false)
+  })
+
+  it('禁止同源编码并存多个已批准精确目标，支持跨目标原子取代，且库内若出现歧义精确目标时临床解析安全闭合', async () => {
+    const h = await createHarness()
+    const adminCookie = await h.login('admin')
+    const agentGrant = await h.createAgentGrant(adminCookie, {
+      name: '精确目标唯一性验证智能体',
+      operationIds: ['catalog.concept-mappings.list', 'catalog.concept-mappings.propose'],
+      practitionerRoleId: 'practitioner-role-administrator',
+      purpose: 'assist',
+    })
+    expect(agentGrant.response.status).toBe(200)
+
+    const sourceCode = 'HOSP-EXACT-UNIQ-01'
+    const sourceSystem = 'urn:hosp:uniq:lis'
+
+    // 1. 提出两个指向不同标准概念的 exact 提案（2823-3 与 2160-0）
+    const propDual = proposeHospitalConceptMappingsResponseSchema.parse(
+      await (await h.post({ token: agentGrant.token }, '/api/his/v1/catalogs/concept-mappings/proposals', {
+        input: {
+          items: [
+            {
+              domain: 'laboratory',
+              effectiveDate: '2026-08-24',
+              mappingVersion: '1.0.0',
+              relation: 'exact',
+              sourceCode,
+              sourceDisplay: '待定生化项',
+              sourceSystem,
+              targetConceptCode: '2823-3',
+            },
+            {
+              domain: 'laboratory',
+              effectiveDate: '2026-08-24',
+              mappingVersion: '1.0.0',
+              relation: 'exact',
+              sourceCode,
+              sourceDisplay: '待定生化项',
+              sourceSystem,
+              targetConceptCode: '2160-0',
+            },
+          ],
+        },
+      })).json(),
+    ).data.items
+    const [propK, propCr] = propDual
+
+    // 2. 同一批同时批准两个冲突的 exact 目标 -> 409 CONCEPT_MAPPING_STATE_CONFLICT
+    const batchConflictRes = await h.post(
+      { cookie: adminCookie },
+      '/api/his/v1/catalogs/concept-mappings/actions/approve',
+      { input: { mappingIds: [propK!.mappingId, propCr!.mappingId] } },
+    )
+    expect(batchConflictRes.status).toBe(409)
+    expect((await batchConflictRes.json()).error.code).toBe('CONCEPT_MAPPING_STATE_CONFLICT')
+
+    // 3. 先批准 propK（-> 2823-3），再试图无 supersedesMappingId 直接批准 propCr（-> 2160-0）-> 409 拒绝
+    expect((await h.post(
+      { cookie: adminCookie },
+      '/api/his/v1/catalogs/concept-mappings/actions/approve',
+      { input: { mappingIds: [propK!.mappingId] } },
+    )).status).toBe(200)
+
+    const concurrentExactReject = await h.post(
+      { cookie: adminCookie },
+      '/api/his/v1/catalogs/concept-mappings/actions/approve',
+      { input: { mappingIds: [propCr!.mappingId] } },
+    )
+    expect(concurrentExactReject.status).toBe(409)
+    expect((await concurrentExactReject.json()).error.code).toBe('CONCEPT_MAPPING_REVISION_CONFLICT')
+
+    // 驳回未挂取代关系的 propCr，改为显式携带 supersedesMappingId = propK 提出跨目标原子更正
+    expect((await h.post(
+      { cookie: adminCookie },
+      '/api/his/v1/catalogs/concept-mappings/actions/reject',
+      { input: { mappingIds: [propCr!.mappingId], reason: '须通过显式取代完成跨目标更正' } },
+    )).status).toBe(200)
+
+    await advanceTime(h, adminCookie, '2026-08-24T09:00:00+08:00', '2026-08-25T09:00:00+08:00')
+    const replaceProp = proposeHospitalConceptMappingsResponseSchema.parse(
+      await (await h.post({ token: agentGrant.token }, '/api/his/v1/catalogs/concept-mappings/proposals', {
+        input: {
+          items: [{
+            domain: 'laboratory',
+            effectiveDate: '2026-08-25',
+            mappingVersion: '2.0.0',
+            relation: 'exact',
+            sourceCode,
+            sourceDisplay: '更正为血清肌酐',
+            sourceSystem,
+            supersedesMappingId: propK!.mappingId,
+            targetConceptCode: '2160-0',
+          }],
+        },
+      })).json(),
+    ).data.items[0]!
+    expect(replaceProp.supersedesMappingId).toBe(propK!.mappingId)
+
+    const replaceApproved = approveHospitalConceptMappingsResponseSchema.parse(
+      await (await h.post(
+        { cookie: adminCookie },
+        '/api/his/v1/catalogs/concept-mappings/actions/approve',
+        { input: { mappingIds: [replaceProp.mappingId], notesZh: '跨目标原子更正为肌酐' } },
+      )).json(),
+    )
+    expect(replaceApproved.data.deprecatedMappingIds).toEqual([propK!.mappingId])
+    expect(replaceApproved.data.items[0]?.targetConceptCode).toBe('2160-0')
+
+    const scope = { epoch: 'epoch-1', workspaceId: 'workspace-demo' }
+    const conceptMappings = h.runtime.moduleHost.ports.resolve(CONCEPT_MAPPING_PORT)
+    expect(conceptMappings.resolveApprovedExactTarget(scope, {
+      asOfDate: '2026-08-24T12:00:00+08:00',
+      sourceCode,
+      sourceSystem,
+    })?.targetConceptCode).toBe('2823-3')
+    expect(conceptMappings.resolveApprovedExactTarget(scope, {
+      asOfDate: '2026-08-25T12:00:00+08:00',
+      sourceCode,
+      sourceSystem,
+    })?.targetConceptCode).toBe('2160-0')
+
+    // 4. 纵深防线：模拟历史库中已并存两条同源编码 approved exact 行 -> 临床解析 fail-closed 返回 undefined / false，绝不静默取首项
+    const ambigCode = 'HOSP-AMBIG-LEGACY-01'
+    const ambigSys = 'urn:hosp:legacy:lis'
+    const ambigDxCode = 'HOSP-AMBIG-DX-01'
+    const ambigDxSys = 'urn:hosp:legacy:dx'
+    const defaultHospitalId = conceptMappings.resolveApprovedExactTarget(scope, {
+      asOfDate: '2026-08-25T12:00:00+08:00',
+      sourceCode,
+      sourceSystem,
+    })!.hospitalId
+    const nowIso = '2026-08-25T01:00:00.000Z'
+    for (const [id, domain, sys, code, target] of [
+      ['hcm-ambig-lab-1', 'laboratory', ambigSys, ambigCode, '2823-3'],
+      ['hcm-ambig-lab-2', 'laboratory', ambigSys, ambigCode, '2160-0'],
+      ['hcm-ambig-dx-1', 'diagnosis', ambigDxSys, ambigDxCode, 'coronary-artery-disease'],
+      ['hcm-ambig-dx-2', 'diagnosis', ambigDxSys, ambigDxCode, 'acute-coronary-syndrome'],
+    ] as const) {
+      h.runtime.database.driver.prepare(`
+        INSERT INTO hospital_concept_mapping (
+          workspace_id, epoch, mapping_id, hospital_id, domain,
+          source_system, source_code, source_display, target_concept_code,
+          relation, review_status, reviewer_id, reviewer_actor_id, proposed_by_actor_id,
+          mapping_version, effective_date, supersedes_mapping_id,
+          approved_at, rejected_at, deprecated_at, notes_zh, source_kind,
+          created_at, updated_at
+        ) VALUES (
+          'workspace-demo', 'epoch-1', ?, ?, ?,
+          ?, ?, '遗留歧义测试项', ?,
+          'exact', 'approved', 'rev-legacy', NULL, NULL,
+          '1.0.0', '2026-08-24', NULL,
+          ?, NULL, NULL, NULL, 'hospital-catalog-import',
+          ?, ?
+        )
+      `).run(id, defaultHospitalId, domain, sys, code, target, nowIso, nowIso, nowIso)
+    }
+
+    expect(conceptMappings.resolveApprovedExactTarget(scope, {
+      asOfDate: '2026-08-25T12:00:00+08:00',
+      sourceCode: ambigCode,
+      sourceSystem: ambigSys,
+    })).toBeUndefined()
+    expect(conceptMappings.resolveApprovedExactTargets?.(scope, {
+      asOfDate: '2026-08-25T12:00:00+08:00',
+      queries: [
+        { sourceCode: ambigCode, sourceSystem: ambigSys },
+        { sourceCode: ambigCode },
+      ],
+    })).toEqual([undefined, undefined])
+    expect(conceptMappings.hasApprovedExactDiagnosisMapping(scope, {
+      asOfDate: '2026-08-25T12:00:00+08:00',
+      sourceCode: ambigDxCode,
+      sourceSystem: ambigDxSys,
+    })).toBe(false)
+  })
 })

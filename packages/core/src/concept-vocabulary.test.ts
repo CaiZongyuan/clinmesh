@@ -1,6 +1,7 @@
 import type { ClinicalFact, ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
 import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
 import { describe, expect, it } from 'vitest'
+import { evaluateClinicalFactLedger } from './clinical-fact-ledger.ts'
 import {
   ConceptVocabularyError,
   PUBLIC_CONCEPT_VOCABULARY,
@@ -753,5 +754,123 @@ describe('concept-vocabulary core engine', () => {
       reasonCode: 'MAPPING_DEPRECATED',
       usableForHint: false,
     })
+  })
+
+  it('enforces exact ISO timestamp granularity for approvedAt and deprecatedAt while keeping calendar-date semantics for effectiveDate', () => {
+    const sameDayMapping = {
+      approvedAt: '2026-08-24T11:00:00+08:00',
+      deprecatedAt: '2026-08-24T16:00:00+08:00',
+      effectiveDate: '2026-08-24',
+      id: 'map-same-day-ts',
+      relation: 'exact' as const,
+      reviewStatus: 'deprecated' as const,
+      reviewerId: 'rev-admin-ts',
+      sourceCode: 'HOSP-TS-CR',
+      sourceDisplay: '同日审批与作废肌酐',
+      sourceSystem: 'urn:hosp:local',
+      targetConceptCode: '2160-0',
+      version: '1.0.0',
+    }
+
+    // Previous business day -> effectiveDate not reached
+    expect(evaluateConceptMappingEligibility(sameDayMapping, { asOfDate: '2026-08-23T23:59:59+08:00' })).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_NOT_EFFECTIVE',
+      usableForHint: false,
+    })
+    // Same day at 09:00, BEFORE 11:00 approval -> MAPPING_NOT_APPROVED (must not leak earlier on same day!)
+    expect(evaluateConceptMappingEligibility(sameDayMapping, { asOfDate: '2026-08-24T09:00:00+08:00' })).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_NOT_APPROVED',
+      usableForHint: false,
+    })
+    // At exact 11:00 approval and 11:30 -> ELIGIBLE_EXACT
+    expect(evaluateConceptMappingEligibility(sameDayMapping, { asOfDate: '2026-08-24T11:00:00+08:00' })).toMatchObject({
+      eligibleForScoreAndRedLine: true,
+      reasonCode: 'ELIGIBLE_EXACT',
+      usableForHint: true,
+    })
+    expect(evaluateConceptMappingEligibility(sameDayMapping, { asOfDate: '2026-08-24T11:30:00+08:00' })).toMatchObject({
+      eligibleForScoreAndRedLine: true,
+      reasonCode: 'ELIGIBLE_EXACT',
+      usableForHint: true,
+    })
+    // Before 16:00 deprecation -> still historically active
+    expect(evaluateConceptMappingEligibility(sameDayMapping, { asOfDate: '2026-08-24T15:59:59+08:00' })).toMatchObject({
+      eligibleForScoreAndRedLine: true,
+      reasonCode: 'ELIGIBLE_EXACT',
+      usableForHint: true,
+    })
+    // At and after 16:00 deprecation -> MAPPING_DEPRECATED
+    expect(evaluateConceptMappingEligibility(sameDayMapping, { asOfDate: '2026-08-24T16:00:00+08:00' })).toMatchObject({
+      eligibleForScoreAndRedLine: false,
+      reasonCode: 'MAPPING_DEPRECATED',
+      usableForHint: false,
+    })
+
+    // Same-day currently-approved mapping (no deprecatedAt) checked via resolveLedgerFactsForConcept
+    const activeSameDay = {
+      approvedAt: '2026-08-24T11:00:00+08:00',
+      effectiveDate: '2026-08-24',
+      id: 'map-same-day-active',
+      relation: 'exact' as const,
+      reviewStatus: 'approved' as const,
+      reviewerId: 'rev-admin-ts',
+      sourceCode: 'HOSP-TS-CR-ACTIVE',
+      sourceDisplay: '同日批准肌酐',
+      sourceSystem: 'urn:hosp:local',
+      targetConceptCode: '2160-0',
+      version: '1.0.0',
+    }
+    const vocab = resolveEffectiveConceptVocabulary({
+      hospitalLayer: {
+        mappings: [activeSameDay],
+        nodes: [],
+        version: 'hosp-ts-1.0.0',
+      },
+    })
+    const makeLedgerAt = (evaluatedAsOf: string) => evaluateClinicalFactLedger({
+      patientId: 'pat-ts',
+      subjectKind: 'outpatient',
+      subjectId: 'case-ts',
+      evaluatedAsOf,
+      candidates: [{
+        factId: 'fact:hosp:Observation:obs-ts-cr:1',
+        category: 'laboratory',
+        itemCode: { code: 'HOSP-TS-CR-ACTIVE', system: 'urn:hosp:local', display: '同日批准肌酐' },
+        value: { rawText: '95 umol/L', normalizedValue: { value: 95, unit: 'umol/L' } },
+        method: null,
+        specimenOrSite: null,
+        orderedAt: '2026-08-24T08:00:00+08:00',
+        effectiveAt: '2026-08-24T08:30:00+08:00',
+        reportedAt: '2026-08-24T08:45:00+08:00',
+        provenance: { recordType: 'Observation', recordId: 'obs-ts-cr', recordVersion: '1', sourceSystemId: 'hosp-lis' },
+        institutionScope: 'local',
+        recordStatus: 'final',
+        presence: 'present',
+        supersedesFactId: null,
+        verificationStatus: 'not-applicable',
+        ingestedAt: '2026-08-24T08:50:00+08:00',
+        mappingVersion: '1.0.0',
+      }],
+    })
+
+    const beforeApprovalRes = resolveLedgerFactsForConcept({
+      ledger: makeLedgerAt('2026-08-24T09:00:00+08:00'),
+      mode: 'scoring-or-redline',
+      targetConceptCode: '2160-0',
+      vocabulary: vocab,
+    })
+    expect(beforeApprovalRes.facts).toHaveLength(0)
+    expect(beforeApprovalRes.excludedMatches[0]?.eligibility.reasonCode).toBe('MAPPING_NOT_APPROVED')
+
+    const afterApprovalRes = resolveLedgerFactsForConcept({
+      ledger: makeLedgerAt('2026-08-24T11:30:00+08:00'),
+      mode: 'scoring-or-redline',
+      targetConceptCode: '2160-0',
+      vocabulary: vocab,
+    })
+    expect(afterApprovalRes.facts).toHaveLength(1)
+    expect(afterApprovalRes.matchedConceptCodes).toEqual(['2160-0'])
   })
 })
