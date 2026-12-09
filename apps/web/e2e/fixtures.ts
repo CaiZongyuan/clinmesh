@@ -80,7 +80,9 @@ export const test = base.extend<{
     }
   }, { scope: 'worker', timeout: 120_000 }],
   browserApp: async ({ webRoot }, use) => {
-    const app = await startBrowserServer(webRoot)
+    const app = await startBrowserServer(webRoot, {
+      extraEnabledModules: ['clinical-proposal'],
+    })
     try { await use(app) }
     finally { await app.close() }
   },

@@ -1,10 +1,13 @@
 import { OrderComposerLayout, OrderComposerFooter, OrderComposerSearch, OrderCatalogCandidate } from '../../shell/order-composer-layout.tsx'
-import type { DoctorRecommendationSuggestion } from '@clinmesh/contracts/doctor-recommendations'
+import {
+  pathologyBatchItemSchema,
+  type ChangesetAgentDraftEntry,
+  type PathologyBatchItem,
+} from '@clinmesh/contracts/clinical-proposal'
 import type { PathologyReport, PathologyRequest, PathologyServiceSnapshot, SessionContext } from '@clinmesh/contracts/his'
-import { pathologyPurposeSchema, savePathologyRequestDraftRequestSchema } from '@clinmesh/contracts/his'
+import { pathologyPurposeSchema } from '@clinmesh/contracts/his'
 import type { PathologySourceProcedure } from '@clinmesh/contracts/pathology'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@clinmesh/ui/components/alert-dialog'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Spinner } from '@clinmesh/ui/components/spinner'
@@ -19,7 +22,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ApiClientError,
   correctPathologyReport,
-  deletePathologyRequestDraft,
   getCasePathologyServices,
   getImagingStudy,
   getImagingStudyBlock,
@@ -36,16 +38,21 @@ import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspac
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import { DoctorDraftEditorScope, DoctorDraftField as Field, useDoctorDraftFieldEdit, useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
-import { DoctorRecommendationsPanel, type PreparationDraft } from './doctor-recommendations.tsx'
 import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
 import type { ImagingSummaryInsertion, ImagingViewState } from './imaging-page.tsx'
-import { InvestigationBilling, InvestigationPrice, missingInvestigationPrice, reviewedInvestigationService } from '../billing-drg/index.ts'
+import { InvestigationBilling, InvestigationPrice } from '../billing-drg/index.ts'
 import { InvestigationServiceDetails } from '../diagnostics/index.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
-import { useInvestigationPreferences, useManualInvestigationDrafts } from './investigation-draft-storage.ts'
 import { OutpatientInvestigationActions } from '../diagnostics/index.ts'
 import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
-import type { OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
+import { OutpatientOrderGateGuidance, type OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
+import {
+  countSafeUnadoptedDraftsInGroup,
+  filterSafeAgentDrafts,
+  findOpenDraftGroup,
+} from '../clinical-proposal/index.ts'
+import { buildSafeChangesetRowId, useOutpatientChangeset } from './outpatient-changeset-context.tsx'
+import { OutpatientInvestigationDraftList } from './outpatient-investigation-draft-list.tsx'
 
 interface PathologyRequestState {
   draft?: { purpose: string; service: PathologyServiceSnapshot; sourceProcedure: PathologySourceProcedure } | undefined
@@ -451,7 +458,7 @@ function PathologyComposerDialog({ addedItems, draftPending, locale, notice, onC
  * 医生工作台的病理会诊：选择本院会诊服务、从患者可见既往病史中选择送检对应的手术并填写会诊目的，
  * 手工与自动项目共用待开具清单；目录与申请信息同屏填写，正式申请与剩余待开具项目分组管理。
  */
-export function PathologyPage({ actions, active = true, actionContext, caseId, elementId, encounter, locale, onSelectRequest, orderGate, readOnly, recommendationRevision, recommendationScope, selectedReportId, selectedRequestId, state }: {
+export function PathologyPage({ actions, active = true, actionContext, caseId, elementId, encounter: _encounter, locale, onSelectRequest, orderGate, readOnly, recommendationRevision: _recommendationRevision, recommendationScope: _recommendationScope, selectedReportId, selectedRequestId, state }: {
   actions: PathologyPageActions
   actionContext?: OutpatientInvestigationActionContext | undefined
   active?: boolean | undefined
@@ -469,16 +476,40 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
   selectedRequestId?: string | undefined
   state: PathologyRequestState | undefined
 }) {
-  const { onChanged } = actions
   const dismissDraftItem = useDoctorDraftItemEdit()
   const zh = locale === 'zh-CN'
   const messages = getWorkspaceMessages(locale)
-  const draftScope = JSON.stringify([recommendationScope, caseId, encounter.id, 'pathology'])
-  const manualDrafts = useManualInvestigationDrafts(draftScope, 'pathology')
-  const draftPreferences = useInvestigationPreferences(draftScope)
+  const changesetContext = useOutpatientChangeset()
+  const controller = changesetContext?.controller
+  const previewResult = changesetContext?.previewResult ?? null
+  const clinicalProposalEnabled = changesetContext?.clinicalProposalEnabled ?? (controller !== undefined)
+  const effectiveReadOnly = readOnly || !clinicalProposalEnabled || controller === undefined
+
+  const pathologyGroup = findOpenDraftGroup(controller?.changeset, 'investigation-batch', 'pathology')
+  const previewGroup = pathologyGroup === undefined || previewResult === null
+    ? undefined
+    : previewResult.groups.find(group => group.groupId === pathologyGroup.groupId)
+
+  const adoptedItems = useMemo<PathologyBatchItem[]>(() => {
+    const rawItems = pathologyGroup?.payload.items
+    if (!Array.isArray(rawItems)) return []
+    const parsed: PathologyBatchItem[] = []
+    for (const raw of rawItems) {
+      const result = pathologyBatchItemSchema.safeParse(raw)
+      if (result.success) parsed.push(result.data)
+    }
+    return parsed
+  }, [pathologyGroup?.payload.items])
+
+  const safeDrafts = useMemo(
+    () => (pathologyGroup === undefined ? [] : filterSafeAgentDrafts('investigation-batch', pathologyGroup.agentDrafts)),
+    [pathologyGroup],
+  )
+  const unadoptedCount = countSafeUnadoptedDraftsInGroup(pathologyGroup)
+
   const [composerOpen, setComposerOpen] = useState(false)
   const [notice, setNotice] = useState('')
-  const [discardOpen, setDiscardOpen] = useState(false)
+  const [editError, setEditError] = useState<string | null>(null)
   const [localSelectedRequestId, setLocalSelectedRequestId] = useState<string>()
   const selectRequest = (id: string): void => {
     setLocalSelectedRequestId(id)
@@ -487,49 +518,66 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
   const selectedRequest = state?.requests.find(request => request.id === (selectedRequestId ?? localSelectedRequestId)) ?? state?.requests[0]
   const recordRef = useRef<HTMLDivElement>(null)
   const services = useQuery({
-    enabled: !readOnly,
+    enabled: !effectiveReadOnly,
     queryFn: ({ signal }) => getCasePathologyServices(caseId, signal),
     queryKey: ['doctor-case-pathology-services', caseId],
   })
-  const draftVersion = state?.draftVersion ?? 0
-  const legacyVersion = state?.draft === undefined ? undefined : String(draftVersion) + ':' + state.draft.service.id
-  useEffect(() => {
-    if (readOnly || manualDrafts.failed || legacyVersion === undefined || manualDrafts.legacyVersion === legacyVersion || state?.draft === undefined) return
-    const draft = state.draft
-    if (!draftPreferences.save(previous => ({ ...previous,
-      edits: Object.fromEntries(Object.entries(previous.edits).filter(([key]) => key !== JSON.stringify(['pathology', draft.service.id]))) }))) return
-    manualDrafts.save(previous => [...previous.filter(row => row.value.kind !== 'pathology' || row.value.serviceId !== draft.service.id),
-      { label: draft.service.name, value: { source: 'manual', kind: 'pathology', serviceId: draft.service.id,
-        sourceProcedureReference: draft.sourceProcedure.sourceReference, purpose: draft.purpose, reviewedService: reviewedInvestigationService(draft.service)! } }], legacyVersion)
-  })
-  const removeLocal = (target: string) => manualDrafts.save(rows => target === 'all' ? [] : rows.filter(row => row.value.kind !== 'pathology' || row.value.serviceId !== target))
-  const draftAction = useMutation({
-    mutationFn: async (target: string): Promise<void> => {
-      await deletePathologyRequestDraft({ encounterId: encounter.id, encounterVersion: encounter.versionId, expectedDraftVersion: draftVersion }, newIdempotencyKey())
-      if (removeLocal(target)) setDiscardOpen(false)
-    },
-    onSettled: () => onChanged(),
-  })
-  const discard = (target: string) => {
-    if (state?.draft !== undefined && (target === 'all' || state.draft.service.id === target)) draftAction.mutate(target)
-    else if (removeLocal(target)) setDiscardOpen(false)
+  const serviceItemById = useMemo(
+    () => new Map((services.data?.items ?? []).map(item => [item.service.id, item])),
+    [services.data?.items],
+  )
+  const mutationPending = controller !== undefined && (
+    controller.editMutation.isPending
+    || controller.adoptMutation.isPending
+    || controller.dismissMutation.isPending
+  )
+
+  const removePathologyRow = async (rowId: string) => {
+    if (controller === undefined || effectiveReadOnly) return
+    setEditError(null)
+    const remaining = adoptedItems.filter(item => item.rowId !== rowId)
+    try {
+      await controller.enqueueEdit([
+        remaining.length === 0 && unadoptedCount === 0
+          ? { groupKind: 'investigation-batch', investigationKind: 'pathology', action: 'discard-group' }
+          : {
+              groupKind: 'investigation-batch',
+              investigationKind: 'pathology',
+              action: 'patch',
+              operations: [{ kind: 'delete-row', fieldPath: 'investigation.items', rowId }],
+            },
+      ])
+    } catch (error) {
+      setEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
+    }
   }
-  const recommendationUnavailableReason = (suggestion: DoctorRecommendationSuggestion | PreparationDraft): string | undefined => {
-    if (suggestion.kind !== 'pathology' || draftAction.isPending || services.isFetching) return messages.recommendationRequestTargetUnavailable
-    const target = services.data?.items.find(item => item.service.id === suggestion.serviceId)
-    if (target?.available !== true || !target.sourceProcedures.some(procedure => procedure.sourceReference === suggestion.sourceProcedureReference)
-      || !savePathologyRequestDraftRequestSchema.shape.input.safeParse({
-        expectedDraftVersion: draftVersion, serviceId: suggestion.serviceId,
-        sourceProcedureReference: suggestion.sourceProcedureReference, purpose: suggestion.purpose,
-      }).success) return messages.recommendationRequestTargetUnavailable
-    return target.service.outpatientBilling === undefined ? missingInvestigationPrice(locale) : undefined
+
+  const discardAllPathology = async () => {
+    if (controller === undefined || effectiveReadOnly) return
+    setEditError(null)
+    try {
+      await controller.enqueueEdit([
+        { groupKind: 'investigation-batch', investigationKind: 'pathology', action: 'discard-group' },
+      ])
+    } catch (error) {
+      setEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
+    }
   }
+
   const addButton = (
-    <Button data-agent-catalog-trigger="pathology" disabled={draftAction.isPending || manualDrafts.failed} onClick={() => setComposerOpen(true)} size="sm" type="button" variant="outline">
+    <Button
+      data-agent-catalog-trigger="pathology"
+      disabled={mutationPending || adoptedItems.length >= 8}
+      onClick={() => setComposerOpen(true)}
+      size="sm"
+      type="button"
+      variant="outline"
+    >
       <PlusIcon data-icon="inline-start" />{zh ? '添加病理会诊' : 'Add pathology consultation'}
     </Button>
   )
-  const editor = readOnly ? null : services.isPending ? <Skeleton className="mt-3 h-24 w-full" /> : services.isError ? (
+
+  const editor = effectiveReadOnly ? null : services.isPending ? <Skeleton className="mt-3 h-24 w-full" /> : services.isError ? (
     <Alert className="mt-3" variant="destructive">
       <AlertTitle>{zh ? '无法加载病理会诊服务' : 'Unable to load pathology services'}</AlertTitle>
       <AlertDescription>
@@ -537,80 +585,147 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
       </AlertDescription>
     </Alert>
   ) : (
-    <section aria-label={zh ? '开具病理会诊' : 'Prepare pathology request'} className="flex min-w-0 flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <p className="text-xs text-muted-foreground">{zh ? '同类待开项目最多 8 项，关闭、切患者和刷新后保留。' : 'Keep up to eight consultations after closing, switching patients or reloading.'}</p>
-        <AlertDialog pending={draftAction.isPending} open={discardOpen} onOpenChange={setDiscardOpen}><AlertDialogTrigger render={<Button size="sm" type="button" variant="outline" disabled={draftAction.isPending} />}>
-          {zh ? '清空待开清单' : 'Discard pending consultations'}
-        </AlertDialogTrigger><AlertDialogContent><AlertDialogHeader>
-          <AlertDialogTitle>{zh ? '丢弃全部手动待开病理会诊？' : 'Discard all manual pending consultations?'}</AlertDialogTitle>
-          <AlertDialogDescription>{zh ? '将删除这些未提交输入，已经开立的申请不受影响。' : 'Discard the unsubmitted inputs. Issued requests remain.'}</AlertDialogDescription>
-        </AlertDialogHeader>{draftAction.isError ? <p role="alert">{getWorkspaceErrorMessage(draftAction.error, messages)}</p> : null}
-        <AlertDialogFooter><AlertDialogCancel>{messages.cancel}</AlertDialogCancel><AlertDialogAction disabled={draftAction.isPending} onClick={() => discard('all')}>{zh ? '确认清空' : 'Confirm discard'}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
-      </div>
-      {manualDrafts.failed ? <Alert variant="destructive"><AlertTitle>{messages.operationFailed}</AlertTitle><AlertDescription>{zh ? '待开清单无法保存或读取，已停止开立；请确认清空后再试。' : 'Pending storage is unavailable. Confirm discarding before continuing.'}</AlertDescription></Alert> : null}
-      {notice === '' ? null : <p role="alert">{notice}</p>}
-      {draftAction.isError ? <Alert variant="destructive"><AlertTitle>{zh ? '草稿未移除' : 'Draft was not removed'}</AlertTitle><AlertDescription>{getWorkspaceErrorMessage(draftAction.error, messages)}</AlertDescription></Alert> : null}
-      <DoctorDraftEditorScope id={undefined} open={composerOpen}>{commit => <PathologyComposerDialog
-        addedItems={manualDrafts.rows.map(row => row.label)}
-        draftPending={draftAction.isPending || manualDrafts.failed}
-        locale={locale}
-        notice={manualDrafts.failed ? (zh ? '待开清单无法保存，请保留输入并恢复浏览器存储后再试。' : 'Pending inputs could not be saved. Keep the input and restore browser storage.') : notice}
-        onConfirm={({ purpose, procedureReference, serviceId }) => {
-          if (manualDrafts.rows.length >= 8 && !manualDrafts.rows.some(row => row.value.kind === 'pathology' && row.value.serviceId === serviceId)) {
-            setNotice(zh ? '最多保留 8 项，请先开立或移除项目。' : 'Keep at most eight consultations; issue or remove one first.'); return false
-          }
-          const service = services.data?.items.find(item => item.available && item.service.id === serviceId)?.service
-          if (service === undefined) return false
-          const saved = manualDrafts.save(previous => [...previous.filter(row => row.value.kind !== 'pathology' || row.value.serviceId !== serviceId),
-            { label: service.name, value: { source: 'manual', kind: 'pathology', serviceId, purpose, sourceProcedureReference: procedureReference, reviewedService: reviewedInvestigationService(service)! } }])
-          if (saved) { commit(); dismissDraftItem(serviceId); setNotice('') }
-          return saved
-        }}
-        onOpenChange={setComposerOpen}
-        open={composerOpen}
-        services={services.data?.items}
-      />}</DoctorDraftEditorScope>
+    <section aria-label={zh ? '开具病理会诊' : 'Prepare pathology request'} className="flex min-w-0 flex-col gap-2" data-changeset-section="pathology">
+      {notice === '' ? null : <p role="alert" className="text-xs text-destructive">{notice}</p>}
+      <DoctorDraftEditorScope id={undefined} open={composerOpen}>
+        {commit => (
+          <PathologyComposerDialog
+            addedItems={adoptedItems.map(item => serviceItemById.get(item.serviceId)?.service.name ?? item.serviceId)}
+            draftPending={mutationPending}
+            locale={locale}
+            notice={notice}
+            onConfirm={({ purpose, procedureReference, serviceId }) => {
+              if (controller === undefined || effectiveReadOnly) return false
+              if (adoptedItems.length >= 8 && !adoptedItems.some(item => item.serviceId === serviceId)) {
+                setNotice(zh ? '最多保留 8 项，请先签批或移除项目。' : 'Keep at most eight consultations; sign or remove one first.')
+                return false
+              }
+              const service = services.data?.items.find(item => item.available && item.service.id === serviceId)?.service
+              if (service === undefined) return false
+              const rowId = buildSafeChangesetRowId('path', serviceId)
+              setEditError(null)
+              setNotice('')
+              void controller.enqueueEdit([
+                {
+                  groupKind: 'investigation-batch',
+                  investigationKind: 'pathology',
+                  action: 'patch',
+                  operations: [
+                    {
+                      kind: 'upsert-row',
+                      fieldPath: 'investigation.items',
+                      rowId,
+                      value: {
+                        rowId,
+                        serviceId,
+                        purpose: purpose.trim(),
+                        sourceProcedureReference: procedureReference,
+                      },
+                    },
+                  ],
+                },
+              ]).catch((error) => {
+                setEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
+              })
+              commit()
+              dismissDraftItem(serviceId)
+              return true
+            }}
+            onOpenChange={setComposerOpen}
+            open={composerOpen}
+            services={services.data?.items}
+          />
+        )}
+      </DoctorDraftEditorScope>
     </section>
   )
+
+  const adoptedRows = adoptedItems.map((item) => {
+    const entry = serviceItemById.get(item.serviceId)
+    const procedure = entry?.sourceProcedures.find(proc => proc.sourceReference === item.sourceProcedureReference)
+    return {
+      rowId: item.rowId,
+      title: entry?.service.name ?? item.serviceId,
+      subtitle: item.purpose,
+      extra: (
+        <>
+          <p className="text-xs text-muted-foreground">
+            {zh ? '送检手术：' : 'Source procedure: '}
+            {procedure === undefined ? item.sourceProcedureReference : procedureLabel(procedure)}
+          </p>
+          <InvestigationPrice locale={locale} presentation="inline" price={entry?.service.outpatientBilling ?? undefined} />
+        </>
+      ),
+    }
+  })
+
+  const agentAddRows = safeDrafts
+    .filter(draft => draft.kind === 'list-add' || draft.kind === 'fill')
+    .flatMap((draft: ChangesetAgentDraftEntry) => {
+      if (draft.value === null || typeof draft.value !== 'object' || Array.isArray(draft.value)) return []
+      const rec = draft.value as Record<string, unknown>
+      const rowId = typeof rec.rowId === 'string' && rec.rowId.trim().length > 0
+        ? rec.rowId.trim()
+        : draft.rowId ?? buildSafeChangesetRowId('path-agent', draft.draftId)
+      const parsed = pathologyBatchItemSchema.safeParse({ ...rec, rowId })
+      if (!parsed.success) return []
+      const entry = serviceItemById.get(parsed.data.serviceId)
+      const procedure = entry?.sourceProcedures.find(proc => proc.sourceReference === parsed.data.sourceProcedureReference)
+      return [{
+        draft,
+        rowId: parsed.data.rowId,
+        title: entry?.service.name ?? parsed.data.serviceId,
+        subtitle: parsed.data.purpose,
+        extra: (
+          <>
+            <p className="text-xs text-muted-foreground">
+              {zh ? '送检手术：' : 'Source procedure: '}
+              {procedure === undefined ? parsed.data.sourceProcedureReference : procedureLabel(procedure)}
+            </p>
+            <InvestigationPrice locale={locale} presentation="inline" price={entry?.service.outpatientBilling ?? undefined} />
+          </>
+        ),
+      }]
+    })
+
   const pending = (
-    <DoctorRecommendationsPanel
-      caseId={caseId}
-      kind="pathology"
-      inputRevision={recommendationRevision}
+    <OutpatientInvestigationDraftList
+      adoptedRows={adoptedRows}
+      agentAddRows={agentAddRows}
+      emptyText={zh ? '暂无待签批病理会诊' : 'No pending pathology consultations'}
+      errorMessage={editError}
+      footerContent={effectiveReadOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} />}
+      group={pathologyGroup}
+      headerActions={effectiveReadOnly || services.isPending || services.isError ? null : addButton}
+      investigationKind="pathology"
       locale={locale}
-      scope={recommendationScope}
-      enabled={active && !readOnly}
-      disabled={manualDrafts.failed || draftAction.isPending || services.isFetching}
-      orderGate={orderGate}
-      encounter={encounter}
-      expectedDraftVersion={draftVersion}
-      resolveExistingDraft={state?.draft !== undefined}
-      manualControls={readOnly || services.isPending || services.isError ? null : addButton}
-      manualItems={manualDrafts.rows}
-      onManualChange={item => {
-        if (item.value.kind !== 'pathology' || item.value.source !== 'manual') return false
-        const id = item.value.serviceId
-        return manualDrafts.save(previous => [...previous.filter(row => row.value.kind !== 'pathology' || row.value.serviceId !== id), item])
+      onAdoptAll={() => {
+        if (pathologyGroup !== undefined) {
+          controller?.adoptMutation.mutate({ scope: 'section', groupId: pathologyGroup.groupId })
+        }
       }}
-      onConfirmed={(values, result) => {
-        if (result.recordIds[0] !== undefined) selectRequest(result.recordIds[0])
-        return manualDrafts.save(previous => previous.filter(row => !values.some(value => value.source === 'manual' && value.kind === 'pathology'
-          && row.value.kind === 'pathology' && row.value.serviceId === value.serviceId
-          && row.value.sourceProcedureReference === value.sourceProcedureReference && row.value.purpose.trim() === value.purpose.trim()
-          && (row.value.reviewedService === undefined || row.value.reviewedService.version === value.reviewedService?.version
-            && row.value.reviewedService.outpatientBilling?.version === value.reviewedService.outpatientBilling?.version))))
+      onAdoptDraft={(draft, confirmStale) => {
+        if (pathologyGroup !== undefined) {
+          controller?.adoptMutation.mutate({
+            scope: 'entry',
+            groupId: pathologyGroup.groupId,
+            draftId: draft.draftId,
+            ...(confirmStale ? { confirmStale: true } : {}),
+          })
+        }
       }}
-      onManualRemove={value => { if (value.kind === 'pathology') discard(value.serviceId) }}
-      unavailableReason={recommendationUnavailableReason}
-      manualUnavailableReason={recommendationUnavailableReason}
-      investigationServiceFor={value => value.kind === 'pathology' ? reviewedInvestigationService(services.data?.items.find(item => item.service.id === value.serviceId)?.service) : undefined}
-      pathologySourcesFor={value => value.kind === 'pathology' ? services.data?.items.find(item => item.service.id === value.serviceId)?.sourceProcedures ?? [] : []}
-      itemDetails={value => {
-        if (value.kind !== 'pathology') return null
-        const procedure = services.data?.items.find(item => item.service.id === value.serviceId)?.sourceProcedures.find(procedure => procedure.sourceReference === value.sourceProcedureReference)
-        return <><p className="text-xs text-muted-foreground">{zh ? '送检手术：' : 'Source procedure: '}{procedure === undefined ? value.sourceProcedureReference : procedureLabel(procedure)}</p><InvestigationPrice locale={locale} presentation="inline" price={value.reviewedService?.outpatientBilling ?? undefined} /></>
+      onDiscardAllAdopted={() => { void discardAllPathology() }}
+      onDismissDraft={(draftId) => {
+        controller?.dismissMutation.mutate({ mode: 'entries', draftIds: [draftId] })
       }}
+      onRemoveAdoptedRow={(rowId) => { void removePathologyRow(rowId) }}
+      onUndoTurn={(turnId) => {
+        controller?.dismissMutation.mutate({ mode: 'turn', turnId })
+      }}
+      pending={mutationPending}
+      previewGroup={previewGroup}
+      readOnly={effectiveReadOnly}
+      regionLabel={zh ? '待签批病理会诊' : 'Pending pathology consultations'}
     />
   )
   return (

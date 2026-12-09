@@ -8,7 +8,6 @@ import { expect, type Page } from '@playwright/test'
 import { commandResponseSchema, doctorCaseDetailSchema, outpatientInvestigationPriceSchema, pathologyServiceSnapshotSchema } from '@clinmesh/contracts/his'
 import { imagingPreparationBatchSchema } from '@clinmesh/contracts/imaging'
 import { pathologyPreparationBatchSchema } from '@clinmesh/contracts/pathology'
-import { confirmDoctorPreparationResponseSchema } from '@clinmesh/contracts/doctor-recommendations'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
 import { sourceArtifactHash } from '../../server/src/modules/case-simulation/index.ts'
@@ -16,7 +15,9 @@ import { installSyntheticImagingAssets } from '../../server/tests/fixtures/imagi
 import { installSyntheticPathologySlides } from '../../server/tests/fixtures/pathology-catalog.ts'
 import { createInvestigationReferenceDatabase, type InvestigationReferenceOptions } from './investigation-workspace.fixture.ts'
 import {
+  extractIssuedInvestigationRequestIds,
   satisfyActiveInProgressOutpatientOrderPrerequisitesAndRefresh,
+  signChangesetInWorkspace,
   stubOutpatientQualityChatPayload,
 } from './outpatient-order-gate.fixture.ts'
 
@@ -42,6 +43,7 @@ export async function startInvestigationBillingServer(webRoot: string, allKinds 
     }
     app = await startBrowserServer(webRoot, {
       ...assets,
+      extraEnabledModules: ['clinical-proposal'],
       activeReferenceReleaseId: 'investigation-e2e-v1', referenceDatabasePath,
       patientPersonaModel: 'synthetic-persona', syntheaProvider: new class extends StubSyntheaProvider {
         generated = 0
@@ -166,7 +168,7 @@ export async function startDoctorFirstVisit(page: Page, password: string) {
 }
 
 export async function issueDoctorLaboratoryRequest(page: Page, item: { query: string; name: string; code: string; priceYuan?: string }) {
-  const laboratory = page.getByRole('tabpanel', { name: /^检验 \d+$/ })
+  const laboratory = page.getByRole('tabpanel', { name: /^检验/ })
   await laboratory.getByRole('button', { name: '添加检验', exact: true }).click()
   const composer = page.getByRole('dialog', { name: '选择检验项目', exact: true })
   await composer.getByLabel('搜索检验目录', { exact: true }).fill(item.query)
@@ -177,13 +179,10 @@ export async function issueDoctorLaboratoryRequest(page: Page, item: { query: st
   await composer.getByRole('button', { name: '加入检验', exact: true }).click()
   await composer.getByRole('button', { name: '关闭', exact: true }).click()
   await expect(composer).toHaveCount(0)
-  const pending = laboratory.getByRole('region', { name: '待开具检验', exact: true })
+  const pending = laboratory.getByRole('region', { name: '待签批检验项目', exact: true })
   await expect(pending.getByText(`本院门诊价格：¥${item.priceYuan ?? '8.00'} / 项目 · 数量 1`, { exact: true })).toBeVisible()
-  const issued = page.waitForResponse(response => response.url().endsWith('/recommendations/laboratory/actions/confirm'))
-  await pending.getByRole('button', { name: /^开具选中项目/ }).click()
-  const response = await issued
-  expect(response.status()).toBe(200)
-  const id = confirmDoctorPreparationResponseSchema.parse(await response.json()).data.recordIds[0]
+  const signResponse = await signChangesetInWorkspace(page, { onlyGroupLabels: ['检验申请'] })
+  const [id] = await extractIssuedInvestigationRequestIds(signResponse, 'laboratory')
   if (id === undefined) throw new Error('Expected the original laboratory request identity')
   await expect(laboratory.getByRole('region', { name: '申请收费信息', exact: true }).getByText('待缴费', { exact: true })).toBeVisible()
   return id
@@ -198,7 +197,7 @@ export async function readDoctorBillingCase(page: Page, server: { origin: string
 export async function issueDoctorImagingOrPathologyRequest(page: Page, kind: 'imaging' | 'pathology') {
   const imaging = kind === 'imaging'
   await openWorkspaceTab(page, '检验检查')
-  await page.getByRole('tab', { name: imaging ? /^放射检查 \d+$/ : /^病理会诊 \d+$/ }).click()
+  await page.getByRole('tab', { name: imaging ? /^放射检查/ : /^病理会诊/ }).click()
   await page.getByRole('button', { name: imaging ? '添加放射检查' : '添加病理会诊', exact: true }).click()
   const composer = page.getByRole('dialog', { name: imaging ? '选择放射检查' : '选择病理会诊', exact: true })
   await composer.getByRole('button', { name: imaging ? /^胸片/ : /^乳腺切片病理会诊/ }).click()
@@ -206,13 +205,10 @@ export async function issueDoctorImagingOrPathologyRequest(page: Page, kind: 'im
   await composer.getByRole('button', { name: imaging ? '加入放射检查' : '加入病理会诊', exact: true }).click()
   await composer.getByRole('button', { name: '关闭', exact: true }).click()
   await expect(composer).toHaveCount(0)
-  const pending = page.getByRole('region', { name: imaging ? '待开具放射检查' : '待开具病理会诊', exact: true })
+  const pending = page.getByRole('region', { name: imaging ? '待签批放射检查' : '待签批病理会诊', exact: true })
   await expect(pending.getByText(imaging ? '本院门诊价格：¥80.00 / 次检查 · 数量 1' : '本院门诊价格：¥200.00 / 次会诊 · 数量 1', { exact: true })).toBeVisible()
-  const issued = page.waitForResponse(response => response.url().endsWith(`/recommendations/${kind}/actions/confirm`))
-  await pending.getByRole('button', { name: /^开具选中项目/ }).click()
-  const response = await issued
-  expect(response.status()).toBe(200)
-  const id = confirmDoctorPreparationResponseSchema.parse(await response.json()).data.recordIds[0]
+  const signResponse = await signChangesetInWorkspace(page, { onlyGroupLabels: [imaging ? '放射检查' : '病理会诊'] })
+  const [id] = await extractIssuedInvestigationRequestIds(signResponse, kind)
   if (id === undefined) throw new Error('Expected the original investigation request identity')
   await expect(page.getByRole('region', { name: '申请收费信息', exact: true }).getByText('待缴费', { exact: true })).toBeVisible()
   return id

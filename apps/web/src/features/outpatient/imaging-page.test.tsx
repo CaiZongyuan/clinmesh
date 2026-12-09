@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
+import type { ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
 import type { SessionContext, PathologyRequest, ImagingRequest, ImagingServiceSnapshot } from '@clinmesh/contracts/his'
-import type { DoctorRecommendationState } from '@clinmesh/contracts/doctor-recommendations'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ImagingPage, useImagingViewState, type ImagingPageActions } from './imaging-page.tsx'
+import { OutpatientTestChangesetProvider, type OutpatientChangesetTestRecorder } from './outpatient-changeset.test-support.tsx'
 import { PluginRegistryProvider } from '../../shell/plugin-registry.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
@@ -119,13 +120,25 @@ function stubFetch(handler: (call: Call, headers: Headers) => Response | Promise
   return calls
 }
 
-function renderPage(element: React.JSX.Element) {
+function renderPage(
+  element: React.JSX.Element,
+  options?: {
+    initialChangeset?: ClinicalChangesetView | null
+    recorder?: { current: OutpatientChangesetTestRecorder | null }
+  },
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return {
     ...render(
       <QueryClientProvider client={client}>
         <PluginRegistryProvider enabledModules={['imaging-viewer']}>
-          {element}
+          <OutpatientTestChangesetProvider
+            initialChangeset={options?.initialChangeset ?? null}
+            recorder={options?.recorder}
+            subjectId="case-1"
+          >
+            {element}
+          </OutpatientTestChangesetProvider>
         </PluginRegistryProvider>
       </QueryClientProvider>,
     ),
@@ -169,33 +182,23 @@ function Page({ actionContext: batchContext, active = true, canCorrect = false, 
 
 const services = { items: [{ available: true, service: ctService }, { available: false, service: radiographService }] }
 
-function recommendations(overrides: Partial<DoctorRecommendationState> = {}): DoctorRecommendationState {
-  return {
-    caseId: 'case-1', kind: 'imaging', encounterId: 'encounter-1', encounterVersion: '3',
-    inputFingerprint: 'a'.repeat(64), status: 'ready', generation: 1, missingInformation: [], stale: false,
-    guidelines: [{ id: 'synthetic-guideline', title: '合成检查指南', publisher: '合成发布机构',
-      documentType: 'official-protocol', version: '1', url: 'https://example.test/synthetic-guideline',
-      locator: '检查章节', scope: '合成成人病例', text: '依据当前资料核对检查指征。', sourceHash: 'b'.repeat(64) }],
-    caseEvidence: [{ id: 'synthetic-case-evidence', kind: 'consultation', label: '患者回答', text: '咳嗽两周' }],
-    items: [{
-      id: 'synthetic-imaging-suggestion', kind: 'imaging', label: ctService.name,
-      serviceId: ctService.id, indication: '持续咳嗽，需要医生核对检查指征。',
-      rationale: '依据当前病例完善胸部检查。', supportingInformation: ['咳嗽两周'],
-      opposingInformation: [], missingInformation: [],
-      guidelineEvidenceIds: ['synthetic-guideline'], caseEvidenceIds: ['synthetic-case-evidence'],
-    }],
-    ...overrides,
-  }
-}
-
 describe('doctor imaging page', () => {
-  it('continuously adds two independent manual examinations and restores their indications after remount without a server draft write', async () => {
+  beforeEach(() => {
+    sessionStorage.clear()
+    // jsdom 没有 canvas 与 ImageData；阅片器只需要能把一帧画上去。
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ putImageData: () => undefined } as never)
+    vi.stubGlobal('ImageData', class { constructor(readonly data: Uint8ClampedArray, readonly width: number, readonly height: number) {} })
+  })
+  afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+  it('continuously adds two independent imaging examinations directly into clinical-changeset without writing sessionStorage or legacy endpoints', async () => {
     const calls = stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services')
       ? { items: services.items.map(item => ({ ...item, available: true })) }
-      : recommendations({ items: [] })))
-    const page = <Page onChanged={() => undefined} state={{ draftVersion: 0, requests: [] }} />
-    const mounted = renderPage(page)
+      : { items: [], cards: [], packs: [] }))
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 0, requests: [] }} />, { recorder })
     const user = userEvent.setup()
+
     await user.click(await screen.findByRole('button', { name: '添加放射检查' }))
     const dialog = within(screen.getByRole('dialog', { name: '选择放射检查' }))
     for (const [service, indication] of [[ctService, '持续咳嗽，排查肺部病变'], [radiographService, '胸痛，核对胸部情况']] as const) {
@@ -207,23 +210,31 @@ describe('doctor imaging page', () => {
     }
     expect(dialog.getByText('已加入 2 项：胸部 CT 平扫、胸片').getAttribute('role')).toBe('status')
     await user.click(dialog.getByRole('button', { name: '关闭' }))
-    expect(screen.getAllByRole('checkbox')).toHaveLength(2)
-    expect(screen.getByRole('button', { name: '开具选中项目（2）' })).toBeTruthy()
-    mounted.unmount()
-    renderPage(page)
-    const pending = within(screen.getByRole('region', { name: '待开具放射检查' }))
-    expect(await pending.findByRole('checkbox', { name: '选择胸部 CT 平扫' })).toBeTruthy()
-    expect(pending.getByRole('checkbox', { name: '选择胸片' })).toBeTruthy()
+
+    const pending = within(screen.getByRole('region', { name: '待签批放射检查' }))
+    expect(pending.getByText('胸部 CT 平扫')).toBeTruthy()
     expect(pending.getByText('持续咳嗽，排查肺部病变')).toBeTruthy()
+    expect(pending.getByText('胸片')).toBeTruthy()
     expect(pending.getByText('胸痛，核对胸部情况')).toBeTruthy()
+    expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toHaveLength(2)
+    expect(Object.keys(sessionStorage)).toEqual([])
     expect(calls.every(call => call.method === 'GET')).toBe(true)
+
+    await user.click(pending.getByRole('button', { name: '移除 胸部 CT 平扫' }))
+    expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toHaveLength(1)
+    await user.click(pending.getByRole('button', { name: '清空待签批' }))
+    expect(recorder.current?.edits.at(-1)).toEqual([
+      { groupKind: 'investigation-batch', investigationKind: 'imaging', action: 'discard-group' },
+    ])
   })
 
   it('keeps eight rows and shows an in-dialog limit error without losing the ninth indication', async () => {
     const directory = Array.from({ length: 9 }, (_, index) => ({ available: true, service: { ...ctService, id: `imaging-${index}`, name: `合成检查${index}` } }))
-    stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services') ? { items: directory } : recommendations({ items: [] })))
-    renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 0, requests: [] }} />)
+    stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services') ? { items: directory } : { items: [], cards: [], packs: [] }))
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 0, requests: [] }} />, { recorder })
     const user = userEvent.setup()
+
     await user.click(await screen.findByRole('button', { name: '添加放射检查' }))
     const composer = within(screen.getByRole('dialog'))
     for (const item of directory) {
@@ -234,53 +245,85 @@ describe('doctor imaging page', () => {
     expect(composer.getByRole('alert').textContent).toContain('最多保留 8 项')
     expect(composer.getByLabelText('检查指征')).toHaveProperty('value', '该项目独立指征')
     await user.click(composer.getByRole('button', { name: '关闭' }))
-    expect(screen.getAllByRole('checkbox')).toHaveLength(8)
-    expect(screen.queryByRole('checkbox', { name: '选择合成检查8' })).toBeNull()
+    expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toHaveLength(8)
   })
 
-  it('preserves an unpriced draft and blocks its formal issuance', async () => {
-    const { outpatientBilling: _price, ...unpriced } = ctService
-    const catalog = { items: services.items.map(item => ({ ...item, service: unpriced })) }
-    const calls = stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services') ? catalog : recommendations({ items: [] })))
-    renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 1, requests: [], draft: { service: unpriced, indication: '需要核对的检查指征。' } }} />)
-    const pending = within(screen.getByRole('region', { name: '待开具放射检查' }))
-    await waitFor(() => expect(pending.getByRole('button', { name: /^开具选中项目/ })).toHaveProperty('disabled', true))
-    expect(pending.getAllByText('未配置本院门诊价格，可保存草稿，暂不能正式开立。').length).toBeGreaterThan(0)
-    expect(calls.every(call => call.method === 'GET')).toBe(true)
-  })
-
-  beforeEach(() => {
-    sessionStorage.clear()
-    // jsdom 没有 canvas 与 ImageData；阅片器只需要能把一帧画上去。
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ putImageData: () => undefined } as never)
-    vi.stubGlobal('ImageData', class { constructor(readonly data: Uint8ClampedArray, readonly width: number, readonly height: number) {} })
-  })
-  afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
-
-  it('cannot issue an examination that is unavailable in the hospital catalog', async () => {
-    const state = recommendations()
-    state.items = [{ ...state.items[0]!, kind: 'imaging', serviceId: radiographService.id,
-      indication: '待核对的检查指征。', label: radiographService.name }]
-    const calls = stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services') ? services : state))
-    renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 0, requests: [] }} />)
-    expect((await screen.findByRole('button', { name: /^开具选中项目/ })).hasAttribute('disabled')).toBe(true)
-    expect(screen.queryByLabelText('检查指征')).toBeNull()
-    expect(calls.every(call => call.method === 'GET')).toBe(true)
-  })
-
-  it.each(['inactive', 'read-only'] as const)('does not generate or expose prepared orders for an %s page', async mode => {
-    const calls = stubFetch(() => Response.json(services))
-    renderPage(<Page active={mode !== 'inactive'} readOnly={mode === 'read-only'} onChanged={() => undefined}
-      state={{ draftVersion: 0, requests: [] }} />)
-    expect(screen.queryByRole('region', { name: '待开具放射检查' })).toBeNull()
-    expect(screen.queryByRole('button', { name: /^开具选中项目/ })).toBeNull()
-    expect(calls.some(call => call.path.includes('/recommendations/'))).toBe(false)
-  })
-
-  it('keeps catalog details and indication in one dialog and adds a local row without writing a server draft', async () => {
-    const calls = stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services') ? services : recommendations({ items: [] })))
-    renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 0, requests: [] }} />)
+  it('displays assistant list-add imaging draft rows with adopt and dismiss controls', async () => {
+    stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services') ? services : { items: [], cards: [], packs: [] }))
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    const initialChangeset: ClinicalChangesetView = {
+      changesetId: 'cs-case-1',
+      patientId: 'patient-1',
+      subjectKind: 'outpatient',
+      subjectId: 'case-1',
+      rev: 1,
+      status: 'open',
+      attentionReason: null,
+      lastPreviewRev: null,
+      lastPreviewAt: null,
+      openedByActorId: 'doc-test',
+      closedReason: null,
+      createdAt: '2026-12-09T10:00:00+08:00',
+      updatedAt: '2026-12-09T10:00:00+08:00',
+      closedAt: null,
+      groups: [{
+        groupId: 'grp-img-1',
+        groupKind: 'investigation-batch',
+        investigationKind: 'imaging',
+        orderAction: null,
+        stepNo: 1,
+        createdSeq: 1,
+        status: 'draft',
+        payload: {},
+        lockedFieldPaths: [],
+        agentDrafts: [{
+          draftId: 'draft-img-1',
+          fieldPath: 'investigation.items[img-agent-1]',
+          kind: 'list-add',
+          rowId: 'img-agent-1',
+          value: { rowId: 'img-agent-1', serviceId: ctService.id, indication: '助手建议胸部 CT 排查肺结节' },
+          turnId: 'turn-img-1',
+          proposedByActorId: 'assistant-1',
+          proposedByPractitionerRoleId: null,
+          proposedAt: '2026-12-09T10:00:00+08:00',
+          sourceReferences: [],
+          stale: false,
+          staleReason: null,
+          staleDetectedAt: null,
+          precheck: { status: 'passed', cdsEvaluated: false, checkedAt: '2026-08-24T09:00:00+08:00', issues: [] },
+        }],
+        executionBinding: 'internal-command',
+        executionIdempotencyKey: null,
+        attemptActorId: null,
+        attemptPractitionerRoleId: null,
+        leaseVersion: 0,
+        reconciliationState: null,
+        supersededByGroupId: null,
+        directiveReceipt: null,
+        error: null,
+        downstreamStatus: null,
+        downstreamSource: null,
+        downstreamReason: null,
+        returnResolution: null,
+        createdAt: '2026-12-09T10:00:00+08:00',
+        updatedAt: '2026-12-09T10:00:00+08:00',
+      }],
+    }
+    renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 0, requests: [] }} />, { initialChangeset, recorder })
     const user = userEvent.setup()
+
+    const pending = within(screen.getByRole('region', { name: '待签批放射检查' }))
+    expect(await pending.findByText('胸部 CT 平扫')).toBeTruthy()
+    expect(pending.getByText('助手建议胸部 CT 排查肺结节')).toBeTruthy()
+    await user.click(pending.getByRole('button', { name: '采纳' }))
+    expect(recorder.current?.adoptions).toEqual([{ scope: 'entry', groupId: 'grp-img-1', draftId: 'draft-img-1' }])
+  })
+
+  it('keeps catalog details, search filter, indication length check and English composer working cleanly', async () => {
+    stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services') ? services : { items: [], cards: [], packs: [] }))
+    const { unmount } = renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 0, requests: [] }} />)
+    const user = userEvent.setup()
+
     await user.click(await screen.findByRole('button', { name: '添加放射检查' }))
     const dialog = within(screen.getByRole('dialog', { name: '选择放射检查' }))
     await user.type(dialog.getByRole('textbox', { name: '搜索放射目录' }), 'CT')
@@ -288,168 +331,29 @@ describe('doctor imaging page', () => {
     await user.click(await dialog.findByRole('button', { name: /^胸部 CT 平扫/ }))
     expect(dialog.getByText('¥25.00 / 项目 × 1')).toBeTruthy()
     expect(dialog.getByText(ctService.applicability)).toBeTruthy()
-    await user.type(dialog.getByLabelText('检查指征'), '咳嗽两周，排查肺部病变')
-    await user.click(dialog.getByRole('button', { name: '加入放射检查' }))
-    expect(screen.getByRole('dialog')).toBeTruthy()
+    await user.type(dialog.getByLabelText('检查指征'), '咳')
+    expect(dialog.getByRole('button', { name: '加入放射检查' })).toHaveProperty('disabled', true)
+    await user.type(dialog.getByLabelText('检查指征'), '嗽两周')
+    expect(dialog.getByRole('button', { name: '加入放射检查' })).toHaveProperty('disabled', false)
     await user.click(dialog.getByRole('button', { name: '关闭' }))
-    expect(screen.getByRole('checkbox', { name: '选择胸部 CT 平扫' })).toBeTruthy()
-    expect(calls.every(call => call.method === 'GET')).toBe(true)
-  })
+    unmount()
 
-  it('shows continuous addition and explicit close in English', async () => {
-    stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services') ? services : recommendations({ items: [] })))
     renderPage(<Page locale="en-US" onChanged={() => undefined} state={{ draftVersion: 0, requests: [] }} />)
-    const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Add examination' }))
-    const dialog = within(screen.getByRole('dialog', { name: 'Select an examination' }))
-    await user.click(dialog.getByRole('button', { name: /^胸部 CT 平扫/ }))
-    await user.type(dialog.getByLabelText('Indication'), 'Synthetic clinical indication')
-    await user.click(dialog.getByRole('button', { name: 'Add imaging examination' }))
-    expect(dialog.getByText('Added 1: 胸部 CT 平扫')).toBeTruthy()
-    await user.click(dialog.getByText('Close', { selector: 'button', exact: true }))
+    const enDialog = within(screen.getByRole('dialog', { name: 'Select an examination' }))
+    await user.click(enDialog.getByRole('button', { name: /^胸部 CT 平扫/ }))
+    await user.type(enDialog.getByLabelText('Indication'), 'Synthetic clinical indication')
+    await user.click(enDialog.getByRole('button', { name: 'Add imaging examination' }))
+    expect(enDialog.getByText('Added 1: 胸部 CT 平扫')).toBeTruthy()
+    await user.click(enDialog.getByText('Close', { selector: 'button', exact: true }))
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('issues the edited legacy manual row through the unified list with its original draft version', async () => {
-    const calls = stubFetch(({ path }) => path.endsWith('/imaging-services') ? Response.json(services)
-      : path.endsWith('/actions/confirm') ? Response.json(commandResponse({ kind: 'imaging', draftVersion: 3, encounterVersion: '3', recordIds: ['request-new'] }))
-      : Response.json(recommendations({ items: [] })))
-    const user = userEvent.setup()
-    const onSelectRequest = vi.fn()
-    renderPage(<Page onChanged={vi.fn()} onSelectRequest={onSelectRequest} state={{ draft: { indication: '咳嗽', service: ctService }, draftVersion: 2, requests: [] }} />)
-    await user.click(await screen.findByRole('button', { name: '调整' }))
-    const dialog = within(screen.getByRole('dialog'))
-    await user.clear(dialog.getByLabelText('检查目的'))
-    await user.type(dialog.getByLabelText('检查目的'), '咳嗽两周，排查肺部病变')
-    await user.click(dialog.getByRole('button', { name: '保留本次调整' }))
-    await user.click(screen.getByRole('button', { name: /^开具选中项目/ }))
-    await waitFor(() => expect(calls.filter(call => call.method === 'POST')).toHaveLength(1))
-    expect(calls.find(call => call.method === 'POST')).toMatchObject({ method: 'POST',
-      path: '/api/his/v1/doctor/cases/case-1/recommendations/imaging/actions/confirm',
-      body: { expectedVersions: { 'Encounter/encounter-1': '3' }, input: { expectedDraftVersion: 2, resolveExistingDraft: true,
-        selections: [{ source: 'manual', kind: 'imaging', serviceId: ctService.id, indication: '咳嗽两周，排查肺部病变' }] } },
-    })
-    expect(calls.some(call => call.method === 'PUT')).toBe(false)
-    await waitFor(() => expect(onSelectRequest).toHaveBeenCalledWith('request-new'))
-  })
-
-  it('imports an existing server draft into the only pending list beside issued reports', async () => {
-    stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services') ? services : recommendations({ items: [] })))
-    renderPage(<Page editDraft onChanged={() => undefined} state={{ draft: { indication: '保存的检查指征', service: ctService }, draftVersion: 3, requests: [request({ report })] }} />)
-    expect(await screen.findByText(report.impression)).toBeTruthy()
-    expect(screen.queryByText(/已保存草稿：/)).toBeNull()
-    await userEvent.setup().click(await screen.findByRole('button', { name: '调整' }))
-    expect(within(await screen.findByRole('region', { name: '待开具项目详情' })).getByLabelText('检查目的')).toHaveProperty('value', '保存的检查指征')
-  })
-
-  it('preserves an adjusted legacy row when another manual examination is added', async () => {
-    stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services') ? { items: services.items.map(item => ({ ...item, available: true })) } : recommendations({ items: [] })))
-    renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 2, requests: [], draft: { service: ctService, indication: '已保存的检查指征' } }} />)
-    const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: '调整' }))
-    const adjust = within(screen.getByRole('dialog', { name: '调整项目' }))
-    await user.clear(adjust.getByLabelText('检查目的'))
-    await user.type(adjust.getByLabelText('检查目的'), '医生在清单中补充的检查指征')
-    await user.click(adjust.getByRole('button', { name: '保留本次调整' }))
-    await user.click(screen.getByRole('button', { name: '添加放射检查' }))
-    const composer = within(screen.getByRole('dialog'))
-    await user.click(composer.getByRole('button', { name: /^胸片/ }))
-    await user.type(composer.getByLabelText('检查指征'), '胸片独立指征')
-    await user.click(composer.getByRole('button', { name: '加入放射检查' }))
-    await user.click(composer.getByRole('button', { name: '关闭' }))
-    expect(screen.getByText('医生在清单中补充的检查指征')).toBeTruthy()
-    expect(screen.getByText('胸片独立指征')).toBeTruthy()
-    expect(screen.getAllByRole('checkbox')).toHaveLength(2)
-  })
-
-  it('keeps a saved manual row visible with a retryable error when removing its draft fails', async () => {
-    stubFetch(({ method, path }) => path.endsWith('/imaging-services') ? Response.json(services)
-      : method === 'DELETE' ? Response.json({ error: { code: 'WORKFLOW_CONFLICT', message: 'Synthetic draft deletion failed' } }, { status: 409 })
-      : Response.json(recommendations({ items: [] })))
-    renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 2, requests: [], draft: { service: ctService, indication: '需保留的人工检查指征' } }} />)
-    await userEvent.setup().click(await screen.findByRole('button', { name: '移除胸部 CT 平扫' }))
-    expect(await screen.findByText('草稿未移除')).toBeTruthy()
-    expect(screen.getByRole('checkbox', { name: '选择胸部 CT 平扫' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: '移除胸部 CT 平扫' })).toHaveProperty('disabled', false)
-  })
-
-  it('keeps a restored draft dialog closed while its category is inactive', async () => {
-    stubFetch(() => Response.json(services))
-    renderPage(<Page active={false} editDraft onChanged={() => undefined} state={{
-      draft: { indication: '保存的检查指征', service: ctService }, draftVersion: 3, requests: [request({ report })],
-    }} />)
-
-    expect(screen.queryByRole('dialog')).toBeNull()
-  })
-
-  it('requires explicit confirmation to discard manual pending rows and closes the confirmation after success', async () => {
-    stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services') ? services : recommendations({ items: [] })))
-    renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 0, requests: [request({ report })] }} />)
-    const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: '添加放射检查' }))
-    const composer = within(screen.getByRole('dialog'))
-    await user.click(composer.getByRole('button', { name: /^胸部 CT 平扫/ }))
-    await user.type(composer.getByLabelText('检查指征'), '保存的检查指征')
-    await user.click(composer.getByRole('button', { name: '加入放射检查' }))
-    await user.click(composer.getByRole('button', { name: '关闭' }))
-    await user.click(screen.getByRole('button', { name: '清空待开清单' }))
-    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '取消' }))
-    expect(screen.getByRole('checkbox')).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: '清空待开清单' }))
-    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '确认清空' }))
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
-    expect(screen.queryByRole('checkbox')).toBeNull()
-    expect(screen.getByText(report.impression)).toBeTruthy()
-  })
-
-  it.each(['success', 'failure'])('protects the discard confirmation during deletion and allows closing after %s', async outcome => {
-    let releaseDelete: (response: Response) => void = () => { throw new Error('Deletion is not pending') }
-    const deletion = new Promise<Response>(resolve => { releaseDelete = resolve })
-    const calls = stubFetch(({ method, path }) => method === 'DELETE' ? deletion
-      : Response.json(path.endsWith('/imaging-services') ? services : recommendations({ items: [] })))
-    renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 2, requests: [],
-      draft: { service: ctService, indication: '合成检查指征' } }} />)
-    const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: '清空待开清单' }))
-    const confirmation = within(screen.getByRole('alertdialog'))
-    await user.click(confirmation.getByRole('button', { name: '确认清空' }))
-    await waitFor(() => expect(calls.filter(call => call.method === 'DELETE')).toHaveLength(1))
-    expect(confirmation.getByRole('button', { name: '取消' })).toHaveProperty('disabled', true)
-    await user.keyboard('{Escape}')
-    expect(screen.getByRole('alertdialog')).toBeTruthy()
-    releaseDelete(outcome === 'success' ? Response.json(commandResponse({ caseId: 'case-1', draftVersion: 3 }))
-      : Response.json({ error: { code: 'WORKFLOW_CONFLICT', message: '合成草稿删除失败' } }, { status: 409 }))
-    if (outcome === 'failure') {
-      await confirmation.findByRole('alert')
-      expect(confirmation.getByRole('button', { name: '取消' })).toHaveProperty('disabled', false)
-      await user.click(confirmation.getByRole('button', { name: '取消' }))
-      expect(screen.getByRole('checkbox', { name: '选择胸部 CT 平扫' })).toBeTruthy()
-    } else {
-      await waitFor(() => expect(screen.queryByRole('checkbox', { name: '选择胸部 CT 平扫' })).toBeNull())
-    }
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
-  })
-
-  it('retains manual indication and blocks short input when formal issuance conflicts', async () => {
-    const calls = stubFetch(({ path }) => path.endsWith('/imaging-services') ? Response.json(services)
-      : path.endsWith('/actions/confirm') ? Response.json({ error: { code: 'CATALOG_CONFLICT', message: 'The selected service changed' } }, { status: 409 })
-      : Response.json(recommendations({ items: [] })))
-    renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 0, requests: [] }} />)
-    const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: '添加放射检查' }))
-    const composer = within(screen.getByRole('dialog'))
-    await user.click(composer.getByRole('button', { name: /^胸部 CT 平扫/ }))
-    await user.type(composer.getByLabelText('检查指征'), '咳')
-    expect(composer.getByRole('button', { name: '加入放射检查' })).toHaveProperty('disabled', true)
-    await user.type(composer.getByLabelText('检查指征'), '嗽两周')
-    await user.click(composer.getByRole('button', { name: '加入放射检查' }))
-    await user.click(composer.getByRole('button', { name: '关闭' }))
-    await user.click(screen.getByRole('button', { name: /^开具选中项目/ }))
-    expect(await screen.findByText('更新或提交未完成，草稿已保留。')).toBeTruthy()
-    expect(screen.getByRole('checkbox')).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: '调整' }))
-    expect(within(screen.getByRole('dialog')).getByLabelText('检查目的')).toHaveProperty('value', '咳嗽两周')
-    expect(calls.some(call => call.method === 'PUT')).toBe(false)
+  it('does not expose add controls in read-only mode', () => {
+    const calls = stubFetch(() => Response.json(services))
+    renderPage(<Page readOnly onChanged={() => undefined} state={{ draftVersion: 0, requests: [] }} />)
+    expect(screen.queryByRole('button', { name: '添加放射检查' })).toBeNull()
+    expect(calls).toHaveLength(0)
   })
 
   it('shows only the selected request report and changes the detail from the request list', async () => {
@@ -469,13 +373,11 @@ describe('doctor imaging page', () => {
     expect(screen.queryByText(report.impression)).toBeNull()
   })
 
-  it('keeps manual additions and existing reports available when the Agent cannot load', async () => {
-    stubFetch(({ method, path }) => path.endsWith('/imaging-services') ? Response.json(services)
-      : method === 'PUT' && path.endsWith('/imaging-request/draft') ? Response.json(commandResponse({ caseId: 'case-1', draftVersion: 1 }))
-      : path.endsWith('/actions/confirm') ? Response.json(commandResponse({ kind: 'imaging', draftVersion: 2, encounterVersion: '3', recordIds: ['new'] }))
-      : Response.json({ error: { code: 'AI_REQUEST_FAILED', message: 'Synthetic model unavailable' } }, { status: 503 }))
+  it('keeps existing reports and single-track composer available independently of legacy recommendations', async () => {
+    stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services') ? services : { items: [], cards: [], packs: [] }))
     const user = userEvent.setup()
-    renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 1, requests: [request({ report })] }} />)
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 1, requests: [request({ report })] }} />, { recorder })
     expect(screen.getByText(report.impression)).toBeTruthy()
     await user.click(await screen.findByRole('button', { name: '添加放射检查' }))
     const dialog = within(screen.getByRole('dialog'))
@@ -485,8 +387,7 @@ describe('doctor imaging page', () => {
     await user.click(dialog.getByRole('button', { name: '关闭' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(screen.getByText(report.impression)).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: /^开具选中项目/ }))
-    expect(await screen.findByText(/已完成开具/)).toBeTruthy()
+    expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toHaveLength(1)
   })
 
   it('keeps report history collapsed until navigation targets an earlier report version', async () => {

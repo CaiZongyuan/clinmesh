@@ -671,7 +671,7 @@ export function DiagnosisComposerDialog({
   atCapacity?: boolean
   defaultRole: DiagnosisDraftEntry['role']
   disabled?: boolean
-  draftScope: string
+  draftScope?: string | undefined
   excludedIds: ReadonlySet<string>
   localCatalog: ClinicalCatalog['diagnoses']
   locale: WorkspaceLocale
@@ -833,7 +833,7 @@ export function MedicationComposerDialog({
   atCapacity?: boolean
   disabled?: boolean
   draftItems: PrescriptionDraftLine[]
-  draftScope: string
+  draftScope?: string | undefined
   excludedIds: ReadonlySet<string>
   localCatalog: PrescriptionMedication[]
   locale: WorkspaceLocale

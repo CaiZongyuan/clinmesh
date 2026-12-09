@@ -1,5 +1,16 @@
 import { cleanup, screen, within } from '@testing-library/react'
 import type {
+  ChangesetSignGroupOutcome,
+  ClinicalChangesetGroupKind,
+  ClinicalChangesetGroupView,
+  ClinicalChangesetInvestigationKind,
+  ClinicalChangesetSignPreviewResult,
+  ClinicalChangesetView,
+  EditClinicalChangesetInput,
+  PreviewClinicalChangesetSignInput,
+  SignClinicalChangesetInput,
+} from '@clinmesh/contracts/clinical-proposal'
+import type {
   DoctorCaseDetail,
   DoctorCompletedCaseDetail,
   DoctorCompletedCaseList,
@@ -376,15 +387,313 @@ const defaultSandboxCapabilities: CapabilityMatrixResponse = {
 
 export function documentQualityFetch(implementation: typeof fetch) {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const pathname = new URL(
+    const url = new URL(
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
       'http://localhost',
-    ).pathname
-    if (pathname === '/api/assembly/v1/capabilities') {
+    )
+    if (url.pathname === '/api/assembly/v1/capabilities') {
       return Response.json(defaultSandboxCapabilities)
     }
-    return implementation(input, init)
+    try {
+      return await implementation(input, init)
+    } catch (error) {
+      if (
+        (init?.method === undefined || init.method === 'GET')
+        && url.pathname === '/api/his/v1/clinical-changesets'
+      ) {
+        return Response.json({
+          subjectKind: url.searchParams.get('subjectKind') ?? 'outpatient',
+          subjectId: url.searchParams.get('subjectId') ?? 'unknown',
+          changeset: null,
+        })
+      }
+      if (
+        (init?.method === undefined || init.method === 'GET')
+        && url.pathname === '/api/his/v1/agent-actions/proposals'
+      ) {
+        return Response.json({ items: [], total: 0 })
+      }
+      throw error
+    }
   })
+}
+
+const MOCK_CHANGESET_NOW = '2026-08-24T09:00:00+08:00'
+const MOCK_DIGEST = 'a'.repeat(64)
+
+export function createMockChangesetGroup(input: {
+  readonly groupId?: string
+  readonly groupKind: ClinicalChangesetGroupKind
+  readonly investigationKind?: ClinicalChangesetInvestigationKind | null
+  readonly payload?: Record<string, unknown>
+  readonly createdSeq?: number
+}): ClinicalChangesetGroupView {
+  return {
+    groupId: input.groupId ?? `grp-${input.groupKind}-${input.investigationKind ?? 'default'}-${input.createdSeq ?? 1}`,
+    groupKind: input.groupKind,
+    investigationKind: input.investigationKind ?? null,
+    orderAction: null,
+    stepNo: input.groupKind === 'clinical-note' ? 0 : input.groupKind === 'diagnosis-set' ? 1 : input.groupKind === 'investigation-batch' ? 2 : 3,
+    createdSeq: input.createdSeq ?? 1,
+    status: 'draft',
+    payload: input.payload ?? {},
+    lockedFieldPaths: [],
+    agentDrafts: [],
+    executionBinding: 'internal-command',
+    executionIdempotencyKey: null,
+    attemptActorId: null,
+    attemptPractitionerRoleId: null,
+    leaseVersion: 0,
+    reconciliationState: null,
+    supersededByGroupId: null,
+    directiveReceipt: null,
+    error: null,
+    downstreamStatus: null,
+    downstreamSource: null,
+    downstreamReason: null,
+    returnResolution: null,
+    createdAt: MOCK_CHANGESET_NOW,
+    updatedAt: MOCK_CHANGESET_NOW,
+  }
+}
+
+export function createMockChangesetRouter(options: {
+  readonly initialBySubject?: Readonly<Record<string, ClinicalChangesetGroupView[]>>
+  readonly onEdit?: (input: EditClinicalChangesetInput, next: ClinicalChangesetView) => Promise<Response | undefined> | Response | undefined
+  readonly onPreviewSign?: (input: PreviewClinicalChangesetSignInput, current: ClinicalChangesetView) => Promise<Response | undefined> | Response | undefined
+  readonly onSign?: (input: SignClinicalChangesetInput, selectedGroups: readonly ClinicalChangesetGroupView[], current: ClinicalChangesetView) => Promise<Response | undefined> | Response | undefined
+} = {}) {
+  const bySubject = new Map<string, ClinicalChangesetView>()
+  const editHistory: EditClinicalChangesetInput[] = []
+  const signHistory: SignClinicalChangesetInput[] = []
+
+  for (const [subjectId, groups] of Object.entries(options.initialBySubject ?? {})) {
+    bySubject.set(subjectId, {
+      changesetId: `cs-${subjectId}`,
+      patientId: `patient-${subjectId}`,
+      subjectKind: 'outpatient',
+      subjectId,
+      rev: 1,
+      status: 'open',
+      attentionReason: null,
+      lastPreviewRev: null,
+      lastPreviewAt: null,
+      openedByActorId: 'actor-outpatient-doctor',
+      closedReason: null,
+      createdAt: MOCK_CHANGESET_NOW,
+      updatedAt: MOCK_CHANGESET_NOW,
+      closedAt: null,
+      groups: groups.map(group => ({ ...group, payload: { ...group.payload } })),
+    })
+  }
+
+  const getOrCreate = (subjectId: string): ClinicalChangesetView => {
+    const existing = bySubject.get(subjectId)
+    if (existing !== undefined) return existing
+    return {
+      changesetId: `cs-${subjectId}`,
+      patientId: `patient-${subjectId}`,
+      subjectKind: 'outpatient',
+      subjectId,
+      rev: 0,
+      status: 'open',
+      attentionReason: null,
+      lastPreviewRev: null,
+      lastPreviewAt: null,
+      openedByActorId: 'actor-outpatient-doctor',
+      closedReason: null,
+      createdAt: MOCK_CHANGESET_NOW,
+      updatedAt: MOCK_CHANGESET_NOW,
+      closedAt: null,
+      groups: [],
+    }
+  }
+
+  const handle = async (url: URL, init?: RequestInit): Promise<Response | undefined> => {
+    if (url.pathname === '/api/his/v1/agent-actions/proposals') {
+      return Response.json({ items: [], total: 0 })
+    }
+    if (url.pathname === '/api/his/v1/clinical-changesets' && (init?.method === undefined || init.method === 'GET')) {
+      const subjectKind = url.searchParams.get('subjectKind') ?? 'outpatient'
+      const subjectId = url.searchParams.get('subjectId') ?? ''
+      return Response.json({
+        subjectKind,
+        subjectId,
+        changeset: bySubject.get(subjectId) ?? null,
+      })
+    }
+    if (url.pathname === '/api/his/v1/clinical-changesets/actions/edit' && init?.method === 'POST') {
+      const parsed = JSON.parse(String(init.body)) as { input: EditClinicalChangesetInput }
+      const input = parsed.input
+      editHistory.push(input)
+      const current = getOrCreate(input.subjectId)
+      let groups = current.groups.map(group => ({
+        ...group,
+        payload: { ...group.payload },
+        lockedFieldPaths: [...group.lockedFieldPaths],
+        agentDrafts: [...group.agentDrafts],
+      }))
+
+      for (const edit of input.edits) {
+        const idx = groups.findIndex(g => (
+          g.status === 'draft'
+          && g.groupKind === edit.groupKind
+          && (edit.investigationKind === undefined ? true : g.investigationKind === edit.investigationKind)
+        ))
+        if (edit.action === 'discard-group') {
+          if (idx >= 0) groups = groups.filter((_, i) => i !== idx)
+          continue
+        }
+        let group: ClinicalChangesetGroupView
+        if (idx >= 0) {
+          group = groups[idx]!
+        } else {
+          group = createMockChangesetGroup({
+            groupKind: edit.groupKind,
+            investigationKind: edit.investigationKind ?? null,
+            createdSeq: groups.length + 1,
+          })
+          groups.push(group)
+        }
+        const payload = { ...group.payload }
+        const locked = new Set(group.lockedFieldPaths)
+        for (const op of edit.operations ?? []) {
+          const leaf = op.fieldPath.includes('.') ? op.fieldPath.slice(op.fieldPath.indexOf('.') + 1) : op.fieldPath
+          if (op.kind === 'set') {
+            payload[leaf] = op.value
+            locked.add(op.fieldPath)
+          } else if (op.kind === 'clear') {
+            delete payload[leaf]
+            locked.add(op.fieldPath)
+          } else if (op.kind === 'upsert-row') {
+            const items = Array.isArray(payload.items) ? [...(payload.items as Record<string, unknown>[])] : []
+            const rowIdx = items.findIndex(item => item.rowId === op.rowId)
+            if (rowIdx >= 0) items[rowIdx] = { ...op.value, rowId: op.rowId }
+            else items.push({ ...op.value, rowId: op.rowId })
+            payload.items = items
+            locked.add(`${op.fieldPath}[${op.rowId}]`)
+          } else if (op.kind === 'delete-row') {
+            const items = Array.isArray(payload.items) ? [...(payload.items as Record<string, unknown>[])] : []
+            payload.items = items.filter(item => item.rowId !== op.rowId)
+          }
+        }
+        const nextGroup: ClinicalChangesetGroupView = {
+          ...group,
+          payload,
+          lockedFieldPaths: [...locked],
+        }
+        const updateIdx = groups.findIndex(item => item.groupId === group.groupId)
+        if (updateIdx >= 0) groups[updateIdx] = nextGroup
+      }
+
+      const next: ClinicalChangesetView = {
+        ...current,
+        rev: current.rev + 1,
+        groups,
+      }
+      const override = await options.onEdit?.(input, next)
+      if (override !== undefined) return override
+      bySubject.set(input.subjectId, next)
+      return Response.json(commandResponse({
+        changeset: next,
+        importedLegacyGroupKinds: [],
+        adoptedEntries: [],
+      }))
+    }
+    if (url.pathname === '/api/his/v1/clinical-changesets/actions/preview-sign' && init?.method === 'POST') {
+      const parsed = JSON.parse(String(init.body)) as { input: PreviewClinicalChangesetSignInput }
+      const input = parsed.input
+      const current = bySubject.get(input.subjectId)
+      if (current === undefined) {
+        return Response.json({ error: { code: 'CHANGESET_NOT_FOUND', message: 'Changeset not found' } }, { status: 404 })
+      }
+      const override = await options.onPreviewSign?.(input, current)
+      if (override !== undefined) return override
+      const selectedGroups = current.groups.filter(g => input.selectedGroupIds.includes(g.groupId))
+      const preview: ClinicalChangesetSignPreviewResult = {
+        changesetId: current.changesetId,
+        subjectKind: current.subjectKind,
+        subjectId: current.subjectId,
+        rev: current.rev,
+        selectedGroupIds: input.selectedGroupIds,
+        payloadDigest: MOCK_DIGEST,
+        expectedVersions: input.expectedVersions ?? {},
+        canSign: true,
+        degraded: false,
+        degradedMessage: null,
+        requiresSummaryConfirmation: selectedGroups.length > 1,
+        unadoptedAgentDraftCount: 0,
+        checkedAt: MOCK_CHANGESET_NOW,
+        groups: selectedGroups.map(group => ({
+          groupId: group.groupId,
+          groupKind: group.groupKind,
+          investigationKind: group.investigationKind,
+          orderAction: group.orderAction,
+          stepNo: group.stepNo,
+          executionBinding: 'internal-command',
+          catalogOperationId: `mock.${group.groupKind}`,
+          commandOperation: `mock.${group.groupKind}`,
+          payloadSha256: MOCK_DIGEST,
+          status: 'ready',
+          issues: [],
+          unadoptedAgentDraftCount: 0,
+        })),
+      }
+      return Response.json(preview)
+    }
+    if (url.pathname === '/api/his/v1/clinical-changesets/actions/sign' && init?.method === 'POST') {
+      const parsed = JSON.parse(String(init.body)) as { input: SignClinicalChangesetInput }
+      const input = parsed.input
+      signHistory.push(input)
+      const current = bySubject.get(input.subjectId)
+      if (current === undefined) {
+        return Response.json({ error: { code: 'CHANGESET_NOT_FOUND', message: 'Changeset not found' } }, { status: 404 })
+      }
+      const selectedGroups = current.groups.filter(g => input.selectedGroupIds.includes(g.groupId))
+      const override = await options.onSign?.(input, selectedGroups, current)
+      if (override !== undefined) return override
+      const remaining = current.groups.filter(g => !input.selectedGroupIds.includes(g.groupId))
+      const next: ClinicalChangesetView = {
+        ...current,
+        rev: current.rev + 1,
+        groups: remaining,
+      }
+      bySubject.set(input.subjectId, next)
+      const outcomes: ChangesetSignGroupOutcome[] = selectedGroups.map(group => ({
+        groupId: group.groupId,
+        groupKind: group.groupKind,
+        investigationKind: group.investigationKind,
+        orderAction: group.orderAction,
+        stepNo: group.stepNo,
+        status: 'committed',
+        executionBinding: 'internal-command',
+        catalogOperationId: `mock.${group.groupKind}`,
+        commandOperation: `mock.${group.groupKind}`,
+        executionIdempotencyKey: `idem-${group.groupId}`,
+        frozenPayloadSha256: MOCK_DIGEST,
+        receipt: {},
+        error: null,
+      }))
+      return Response.json(commandResponse({
+        runId: `run-${next.rev}`,
+        outcome: 'committed',
+        changeset: next,
+        groups: outcomes,
+      }))
+    }
+    return undefined
+  }
+
+  return {
+    editHistory,
+    signHistory,
+    getChangeset: (subjectId: string) => bySubject.get(subjectId) ?? null,
+    setChangeset: (subjectId: string, next: ClinicalChangesetView | null) => {
+      if (next === null) bySubject.delete(subjectId)
+      else bySubject.set(subjectId, next)
+    },
+    handle,
+  }
 }
 
 export function createMediaQueryList(media: string): MediaQueryList {

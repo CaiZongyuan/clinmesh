@@ -1,10 +1,11 @@
 import { mkdirSync } from 'node:fs'
 import type { Locator, Page } from '@playwright/test'
 import { expect, openDsapScenario, readDsapPacksAndPrompts, selectDsapPatient, test } from './dsap.fixture.ts'
+import { signChangesetInWorkspace } from './outpatient-order-gate.fixture.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
 /*
- * 专病包建议行界面：排雷清单逐项进「待开具检验」、外院待核实链接、识别包只提示行。
+ * 专病包建议行界面：排雷清单逐项进「待签批检验项目」、外院待核实链接、识别包只提示行。
  * 设置 DSAP_SHOT_DIR 时按 1600/1280 × 明暗存截图（无影像像素界面）。
  */
 test.describe.configure({ timeout: 180_000 })
@@ -27,7 +28,7 @@ async function shoot(page: Page, name: string, target: Locator) {
   await page.setViewportSize(original)
 }
 
-test('排雷清单：逐项进待开具检验并标来源与目的，已出结果不再列待开，勾选开具后改显已开，外院肌酐可核实', async ({ page, dsapApp }) => {
+test('排雷清单：逐项进待签批检验项目并标来源与目的，已出结果不再列待开，加入待签批签批后改显已开，外院肌酐可核实', async ({ page, dsapApp }) => {
   const { epigastricDiabetesRuleOut } = dsapApp.scenarios.cases
   await page.setViewportSize({ width: 1600, height: 1000 })
   await openDsapScenario(page, dsapApp, epigastricDiabetesRuleOut)
@@ -41,7 +42,7 @@ test('排雷清单：逐项进待开具检验并标来源与目的，已出结�
   const renalTitle = before.packs.packs.find(pack => pack.packId === renal.packId)!.titleZh
 
   await openWorkspaceTab(page, '检验检查')
-  const panel = page.getByRole('region', { name: '待开具检验', exact: true })
+  const panel = page.getByRole('region', { name: '待签批检验项目', exact: true })
   const troponin = panel.getByRole('group', { name: byId('serial-hs-ctni').labelZh })
   const dDimer = panel.getByRole('group', { name: byId('d-dimer').labelZh })
   const creatinine = panel.getByRole('group', { name: renalItem.labelZh })
@@ -61,16 +62,13 @@ test('排雷清单：逐项进待开具检验并标来源与目的，已出结�
   await expect(creatinine.getByRole('button', { name: '核实外院结果' })).toBeVisible()
   await shoot(page, 'epigastricDiabetesRuleOut-rows', panel)
 
-  // 只开 D-二聚体。
-  await expect(troponin.getByRole('checkbox')).toBeChecked()
-  await troponin.getByRole('checkbox').click()
-  await creatinine.getByRole('checkbox').click()
-  const issued = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/recommendations/laboratory/actions/confirm') && response.request().method() === 'POST')
-  await panel.getByRole('button', { name: /^开具选中项目/ }).click()
-  expect((await issued).status()).toBe(200)
+  // 只将 D-二聚体加入待签批并在底部签批栏签批。
+  await dDimer.getByRole('button', { name: `加入待签批 ${byId('d-dimer').labelZh}`, exact: true }).click()
+  await expect(panel.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(1)
+  await signChangesetInWorkspace(page, { expectedGroups: 1 })
   await expect(dDimer).toHaveCount(0)
   await expect(panel.getByRole('region', { name: '专病包排查已开具' })).toContainText(`${byId('d-dimer').labelZh} · 已开`)
-  // 只开了 D-二聚体：另两项仍待开，勾选状态不受影响。
+  // 只开了 D-二聚体：另两项仍待开。
   await expect(troponin).toBeVisible()
   await expect(creatinine).toBeVisible()
   // “已开”来自后端排雷项状态，不是前端推断。
@@ -111,7 +109,7 @@ test('排雷清单：逐项进待开具检验并标来源与目的，已出结�
   expect(dismissedCard.ruleOutItems.find(item => item.id === 'serial-hs-ctni')!.dismissal).not.toBeNull()
 })
 
-test('识别包：待确认诊断出“待排”只提示行（无复选框），忽略要填理由并经接口落审计', async ({ page, dsapApp }) => {
+test('识别包：待签批诊断清单出“待排”只提示行（无操作按钮），忽略要填理由并经接口落审计', async ({ page, dsapApp }) => {
   const { familialHypercholesterolemia } = dsapApp.scenarios.cases
   await page.setViewportSize({ width: 1600, height: 1000 })
   await openDsapScenario(page, dsapApp, familialHypercholesterolemia)
@@ -120,19 +118,20 @@ test('识别包：待确认诊断出“待排”只提示行（无复选框）�
   const card = before.prompts.cards.find(item => item.category === 'recognition')!
   const packTitle = before.packs.packs.find(pack => pack.packId === card.packId)!.titleZh
 
-  // 后端给的建议确诊检查进「待开具检验」，只提示；有可开立引用的可勾选，其余显示不可勾选原因。
+  // 后端给的建议确诊检查进「待签批检验项目」，只提示；有可开立引用的提供「加入待签批」按钮，其余显示不可开立原因。
   const workup = card.suggestions.filter(suggestion => suggestion.actionKind === 'draft-order')
   expect(workup.length).toBeGreaterThan(0)
   await openWorkspaceTab(page, '检验检查')
-  const labPanel = page.getByRole('region', { name: '待开具检验', exact: true })
+  const labPanel = page.getByRole('region', { name: '待签批检验项目', exact: true })
   for (const suggestion of workup) {
     const workupRow = labPanel.getByRole('group', { name: suggestion.labelZh })
     await expect(workupRow).toContainText(`${packTitle} · 只提示`)
-    await expect(workupRow.getByRole('checkbox')).toHaveCount(suggestion.catalogItemKind === 'laboratory' && suggestion.reviewedService ? 1 : 0)
+    const canStage = suggestion.catalogItemKind === 'laboratory' && suggestion.reviewedService !== undefined
+    await expect(workupRow.getByRole('button', { name: `加入待签批 ${suggestion.labelZh}`, exact: true })).toHaveCount(canStage ? 1 : 0)
   }
 
   await openWorkspaceTab(page, '诊断')
-  const panel = page.getByRole('region', { name: '待确认诊断', exact: true })
+  const panel = page.getByRole('region', { name: '待签批诊断清单', exact: true })
   const row = panel.getByRole('group', { name: /（待排）$/ })
   await expect(row).toHaveCount(1)
   await expect(row).toContainText(card.factSummaryZh!)

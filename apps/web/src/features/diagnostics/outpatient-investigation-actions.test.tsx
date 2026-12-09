@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { getDoctorCase, signOut } from '../../shell/api-client.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { ImagingPage, useImagingViewState } from '../outpatient/imaging-page.tsx'
+import { OutpatientTestChangesetProvider } from '../outpatient/outpatient-changeset.test-support.tsx'
 import { PathologyPage } from '../outpatient/pathology-page.tsx'
 
 const session: SessionContext = {
@@ -89,7 +90,7 @@ function Harness({ pathology = false, boundSession = session, locale = 'zh-CN' }
 }
 function mount(pathology = false, boundSession = session, locale: WorkspaceLocale = 'zh-CN') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  return { ...render(<QueryClientProvider client={client}><Harness pathology={pathology} boundSession={boundSession} locale={locale} /></QueryClientProvider>),
+  return { ...render(<QueryClientProvider client={client}><OutpatientTestChangesetProvider subjectId="case-1"><Harness pathology={pathology} boundSession={boundSession} locale={locale} /></OutpatientTestChangesetProvider></QueryClientProvider>),
     refresh: () => client.invalidateQueries({ queryKey: ['doctor-case', 'case-1'] }) }
 }
 beforeEach(() => {

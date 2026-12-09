@@ -1,0 +1,223 @@
+import type {
+  ChangesetAgentDraftEntry,
+  ChangesetSignPreviewGroupResult,
+  ClinicalChangesetGroupView,
+  ClinicalChangesetInvestigationKind,
+} from '@clinmesh/contracts/clinical-proposal'
+import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
+import { Button } from '@clinmesh/ui/components/button'
+import { CircleAlertIcon, Trash2Icon } from 'lucide-react'
+import type { ReactNode } from 'react'
+import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import {
+  InlineDraftListRow,
+  SectionDraftToolbar,
+  countSafeUnadoptedDraftsInGroup,
+  extractRowIssues,
+  filterSafeAgentDrafts,
+  latestTurnIdInGroup,
+} from '../clinical-proposal/index.ts'
+
+export interface InvestigationAdoptedRowDisplay {
+  readonly rowId: string
+  readonly title: string
+  readonly subtitle?: string | undefined
+  readonly extra?: ReactNode
+}
+
+export interface InvestigationAgentRowDisplay {
+  readonly draft: ChangesetAgentDraftEntry
+  readonly rowId: string
+  readonly title: string
+  readonly subtitle?: string | undefined
+  readonly extra?: ReactNode
+}
+
+/**
+ * 门诊四类检查（检验／功能检查／放射／病理）共享单轨待签批列表：
+ * - 展示已采纳待签批行与助手原位草稿行（淡色插入 + 左侧细竖线，支持逐行采纳／丢弃与区块全部采纳／撤销本轮）；
+ * - 仅在存在硬性拦截、软性提示或资料过期时标示，预检通过不显示任何状态标签；
+ * - 所有写入直接经 `clinical-changeset.edit` 落库，签批统一在底部签批栏完成。
+ */
+export function OutpatientInvestigationDraftList({
+  investigationKind,
+  group,
+  previewGroup,
+  adoptedRows,
+  agentAddRows,
+  locale,
+  readOnly,
+  pending = false,
+  errorMessage,
+  headerActions,
+  footerContent,
+  emptyText,
+  regionLabel,
+  onRemoveAdoptedRow,
+  onDiscardAllAdopted,
+  onAdoptDraft,
+  onAdoptAll,
+  onDismissDraft,
+  onUndoTurn,
+}: {
+  readonly investigationKind: ClinicalChangesetInvestigationKind
+  readonly group: ClinicalChangesetGroupView | undefined
+  readonly previewGroup?: ChangesetSignPreviewGroupResult | undefined
+  readonly adoptedRows: readonly InvestigationAdoptedRowDisplay[]
+  readonly agentAddRows: readonly InvestigationAgentRowDisplay[]
+  readonly locale: WorkspaceLocale
+  readonly readOnly: boolean
+  readonly pending?: boolean | undefined
+  readonly errorMessage?: string | null | undefined
+  readonly headerActions?: ReactNode
+  readonly footerContent?: ReactNode
+  readonly emptyText: string
+  readonly regionLabel: string
+  readonly onRemoveAdoptedRow: (rowId: string) => void
+  readonly onDiscardAllAdopted?: (() => void) | undefined
+  readonly onAdoptDraft: (draft: ChangesetAgentDraftEntry, confirmStale: boolean) => void
+  readonly onAdoptAll: () => void
+  readonly onDismissDraft: (draftId: string) => void
+  readonly onUndoTurn: (turnId: string) => void
+}): React.JSX.Element {
+  const zh = locale === 'zh-CN'
+  const safeDrafts = group === undefined ? [] : filterSafeAgentDrafts(group.groupKind, group.agentDrafts)
+  const unadoptedCount = countSafeUnadoptedDraftsInGroup(group)
+  const hasNonStaleDrafts = safeDrafts.some(draft => !draft.stale)
+  const latestTurnId = latestTurnIdInGroup(group)
+
+  const removeDraftByRowId = new Map<string, ChangesetAgentDraftEntry>()
+  for (const draft of safeDrafts) {
+    if (draft.kind === 'list-remove' && draft.rowId !== undefined) {
+      removeDraftByRowId.set(draft.rowId, draft)
+    }
+  }
+
+  return (
+    <section
+      aria-label={regionLabel}
+      className="flex min-w-0 flex-col gap-2.5"
+      data-changeset-investigation={investigationKind}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {headerActions}
+          {!readOnly && adoptedRows.length > 0 && onDiscardAllAdopted !== undefined ? (
+            <Button
+              disabled={pending}
+              onClick={onDiscardAllAdopted}
+              size="sm"
+              type="button"
+              variant="ghost"
+            >
+              <Trash2Icon aria-hidden="true" data-icon="inline-start" />
+              {zh ? '清空待签批' : 'Clear pending'}
+            </Button>
+          ) : null}
+        </div>
+        {readOnly ? null : (
+          <SectionDraftToolbar
+            disabled={readOnly}
+            hasNonStaleDrafts={hasNonStaleDrafts}
+            latestTurnId={latestTurnId}
+            locale={locale}
+            onAdoptAll={onAdoptAll}
+            onUndoTurn={onUndoTurn}
+            pending={pending}
+            unadoptedCount={unadoptedCount}
+          />
+        )}
+      </div>
+
+      {errorMessage ? (
+        <Alert variant="destructive">
+          <CircleAlertIcon aria-hidden="true" />
+          <AlertTitle>{zh ? '待签批变更未保存' : 'Changeset update failed'}</AlertTitle>
+          <AlertDescription>{errorMessage}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      {adoptedRows.length === 0 && agentAddRows.length === 0 ? (
+        <p className="text-xs text-muted-foreground">{emptyText}</p>
+      ) : (
+        <div className="flex flex-col gap-2">
+          {adoptedRows.map((row) => {
+            const removeDraft = removeDraftByRowId.get(row.rowId)
+            const issues = extractRowIssues({
+              rowId: row.rowId,
+              draft: removeDraft,
+              previewGroup,
+            })
+            return (
+              <InlineDraftListRow
+                actions={
+                  !readOnly && removeDraft === undefined ? (
+                    <Button
+                      aria-label={`${zh ? '移除' : 'Remove'} ${row.title}`}
+                      disabled={pending}
+                      onClick={() => onRemoveAdoptedRow(row.rowId)}
+                      size="xs"
+                      type="button"
+                      variant="ghost"
+                    >
+                      {zh ? '移除' : 'Remove'}
+                    </Button>
+                  ) : null
+                }
+                disabled={readOnly}
+                fieldPath={`investigation.items[${row.rowId}]`}
+                issues={issues}
+                key={row.rowId}
+                locale={locale}
+                mode={removeDraft === undefined ? 'adopted' : 'agent-remove'}
+                onAdopt={removeDraft === undefined ? undefined : confirmStale => onAdoptDraft(removeDraft, confirmStale)}
+                onDismiss={removeDraft === undefined ? undefined : () => onDismissDraft(removeDraft.draftId)}
+                pending={pending}
+                stale={removeDraft?.stale ?? false}
+              >
+                <div className="flex min-w-0 flex-col gap-0.5 text-sm">
+                  <span className="font-medium text-foreground break-words">{row.title}</span>
+                  {row.subtitle ? (
+                    <span className="text-xs text-muted-foreground break-words">{row.subtitle}</span>
+                  ) : null}
+                  {row.extra}
+                </div>
+              </InlineDraftListRow>
+            )
+          })}
+
+          {agentAddRows.map((row) => {
+            const issues = extractRowIssues({
+              rowId: row.rowId,
+              draft: row.draft,
+              previewGroup,
+            })
+            return (
+              <InlineDraftListRow
+                disabled={readOnly}
+                fieldPath={row.draft.fieldPath}
+                issues={issues}
+                key={row.draft.draftId}
+                locale={locale}
+                mode="agent-add"
+                onAdopt={confirmStale => onAdoptDraft(row.draft, confirmStale)}
+                onDismiss={() => onDismissDraft(row.draft.draftId)}
+                pending={pending}
+                stale={row.draft.stale}
+              >
+                <div className="flex min-w-0 flex-col gap-0.5 text-sm">
+                  <span className="font-medium text-foreground break-words">{row.title}</span>
+                  {row.subtitle ? (
+                    <span className="text-xs text-muted-foreground break-words">{row.subtitle}</span>
+                  ) : null}
+                  {row.extra}
+                </div>
+              </InlineDraftListRow>
+            )
+          })}
+        </div>
+      )}
+      {footerContent}
+    </section>
+  )
+}

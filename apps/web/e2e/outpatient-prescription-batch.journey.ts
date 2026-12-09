@@ -3,7 +3,7 @@ import { expect, type Page } from '@playwright/test'
 import { confirmDoctorPreparationRequestSchema, confirmDoctorPreparationResponseSchema } from '@clinmesh/contracts/doctor-recommendations'
 import { clinicalCatalogSchema, doctorCaseDetailSchema } from '@clinmesh/contracts/his'
 import { closeQueue, expectConsultationStarted, openQueue } from './queue-overlay.fixture.ts'
-import { signInitialOutpatientRecordAndRefresh } from './outpatient-order-gate.fixture.ts'
+import { signChangesetInWorkspace, signInitialOutpatientRecordAndRefresh } from './outpatient-order-gate.fixture.ts'
 import { currentRoleHeader } from './request-role.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
@@ -11,15 +11,16 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
   page: Page; browserApp: { origin: string; password: string }; consultationCase: { outpatientCaseId: string }
   step?: (caption: string) => Promise<void>
 }) {
-  const posts: Array<{ key: string; body: unknown }> = [], receiptReads: string[] = [], errors: string[] = []
+  const signPosts: Array<{ key: string | undefined; body: unknown }> = []
+  const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   page.on('request', request => {
     const path = new URL(request.url()).pathname
-    if (request.method() === 'POST' && path.endsWith('/recommendations/prescription/actions/confirm')) {
-      posts.push({ key: request.headers()['idempotency-key']!, body: request.postDataJSON() })
+    if (request.method() === 'POST' && path === '/api/his/v1/clinical-changesets/actions/sign') {
+      signPosts.push({ key: request.headers()['idempotency-key'], body: request.postDataJSON() })
     }
-    if (request.method() === 'GET' && path.includes('/recommendations/prescription/confirmations/')) receiptReads.push(path)
   })
+  // 单轨工作面不再直接调用旧草稿端点
   await page.route(/\/recommendations\/(diagnosis|prescription|laboratory|imaging|pathology)$/, route => route.abort('failed'))
   await page.goto(`${browserApp.origin}/consultation`)
   await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
@@ -55,10 +56,10 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
   await diagnosis.getByRole('button', { name: `选择 ${fever.nameZh} ${fever.code}`, exact: true }).click()
   await diagnosis.getByRole('button', { name: '加入诊断', exact: true }).click()
   await diagnosis.getByRole('button', { name: '完成选择', exact: true }).click()
-  await page.getByRole('region', { name: '待确认诊断', exact: true }).getByRole('button', { name: /^确认选中诊断/ }).click()
+  await signChangesetInWorkspace(page, { expectedGroups: 1 })
   await expect(page.getByRole('region', { name: '诊断列表', exact: true })).toBeVisible()
   await openWorkspaceTab(page, '处方')
-  const pending = page.getByRole('region', { name: '待开具处方', exact: true })
+  const pending = page.getByRole('region', { name: '待签批处方清单', exact: true })
   await step('01 · 门诊医生：同一弹窗连续加入两种药品，逐药核对用法用量')
   await page.getByRole('button', { name: '添加药品', exact: true }).click()
   const composer = page.getByRole('dialog', { name: '选择药品', exact: true })
@@ -67,20 +68,22 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
     await expect(composer.getByLabel('剂量', { exact: true })).toHaveValue(medication.defaultDoseText)
     await composer.getByRole('button', { name: '加入处方', exact: true }).click()
     await expect(composer).toBeVisible()
-    await expect(composer.getByText(`待开具 ${index + 1} 项`, { exact: true })).toBeVisible()
+    await expect(composer.getByText(`待签批 ${index + 1} 项`, { exact: true })).toBeVisible()
   }
-  await step('02 · 同窗已准备两种药品，可回看编辑，各行用法独立保留')
-  const pendingRows = page.getByRole('region', { name: '处方待开清单', exact: true })
+  await step('02 · 同窗已准备两种药品，可回看编辑，各行用法独立保留并落库')
+  const pendingRows = page.getByRole('region', { name: '处方待签批清单', exact: true })
   const editor = page.getByRole('dialog', { name: '编辑药品', exact: true })
   const changedDose = medications[0]!.allowedDoseTexts.find(dose => dose !== medications[0]!.defaultDoseText)
   if (changedDose === undefined) throw new Error('The synthetic first medicine needs a second allowed dose')
-  await pendingRows.getByRole('button', { name: /^编辑待开药品 / }).first().click()
+  await pendingRows.getByRole('button', { name: /^编辑待签批药品 / }).first().click()
   await editor.getByLabel('剂量', { exact: true }).fill(changedDose)
-  await pendingRows.getByRole('button', { name: /^编辑待开药品 / }).nth(1).click()
+  await pendingRows.getByRole('button', { name: /^编辑待签批药品 / }).nth(1).click()
   await expect(editor.getByLabel('剂量', { exact: true })).toHaveValue(medications[1]!.defaultDoseText)
-  await pendingRows.getByRole('button', { name: /^编辑待开药品 / }).first().click()
+  await pendingRows.getByRole('button', { name: /^编辑待签批药品 / }).first().click()
   await expect(editor.getByLabel('剂量', { exact: true })).toHaveValue(changedDose)
-  await editor.getByRole('button', { name: '取消', exact: true }).click()
+  await editor.getByRole('button', { name: '保存修改', exact: true }).click()
+  await expect(editor).toHaveCount(0)
+  await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(2)
   const reopen = async () => {
     await page.reload()
     await openQueue(page)
@@ -88,23 +91,26 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
     await page.getByRole('button', { name: /^选择病例 / }).click()
     await closeQueue(page)
     await openWorkspaceTab(page, '处方')
-    await expect(pending.getByRole('checkbox')).toHaveCount(2)
+    await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(2)
   }
-  await step('03 · 关闭及刷新保留两药；清空选择保留草稿，再全选核对')
+  await step('03 · 关闭及刷新后服务端待签批变更保留两药及修改后的剂量')
   await reopen()
   await page.getByRole('button', { name: '添加药品', exact: true }).click()
-  await pendingRows.getByRole('button', { name: /^编辑待开药品 / }).first().click()
+  await pendingRows.getByRole('button', { name: /^编辑待签批药品 / }).first().click()
   await expect(editor.getByLabel('剂量', { exact: true })).toHaveValue(changedDose)
-  await editor.getByRole('button', { name: '保存修改', exact: true }).click()
-  await pending.getByRole('button', { name: '清空选择', exact: true }).click()
-  await expect(pending.getByRole('button', { name: /^开具处方/ })).toBeDisabled()
-  await expect(pending.getByRole('checkbox')).toHaveCount(2)
-  await pending.getByRole('button', { name: '全选可办理项目', exact: true }).click()
-  await step('04 · 一药适应症不符，整张处方拒绝；两行及全部输入保留')
-  await pending.getByRole('button', { name: /^开具处方/ }).click()
-  await expect(pending.getByText('已确认的诊断不在该药品允许的目录范围内。请调整诊断或更换药品。', { exact: true })).toBeVisible()
+  await editor.getByRole('button', { name: '取消', exact: true }).click()
+  await step('04 · 一药适应症不符，签批预演硬性拦截整张处方；两行及全部输入保留')
+  const signBar = page.locator('[data-changeset-sign-bar="true"]')
+  await expect(signBar).toBeVisible()
+  await signBar.getByRole('button', { name: '签批 (1)', exact: true }).click()
+  const summaryDialog = page.getByRole('alertdialog', { name: /^签批确认（/ })
+  await expect(summaryDialog).toBeVisible()
+  await expect(summaryDialog.getByText('拦截', { exact: true })).toBeVisible()
+  await expect(summaryDialog.getByRole('button', { name: '确认签批', exact: true })).toBeDisabled()
+  await summaryDialog.getByRole('button', { name: '返回修改', exact: true }).click()
+  await expect(summaryDialog).toHaveCount(0)
   expect((await readCase()).medicationConclusion?.prescription).toBeUndefined()
-  await expect(pending.getByRole('checkbox')).toHaveCount(2)
+  await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(2)
   const before = await readCase()
   const changed = await page.request.post(`${browserApp.origin}/api/his/v1/doctor/cases/${consultationCase.outpatientCaseId}/recommendations/diagnosis/actions/confirm`, {
     headers: { origin: browserApp.origin, 'content-type': 'application/json', 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, browserApp.origin)) },
@@ -114,42 +120,50 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
   })
   expect(changed.status(), await changed.text()).toBe(200)
   expect(confirmDoctorPreparationResponseSchema.parse(await changed.json()).data.kind).toBe('diagnosis')
-  await step('05 · 公开诊断操作复核流感后，刷新核对原两药，重新确认整张处方')
+  await step('05 · 公开诊断操作复核流感后，刷新核对原两药，重新签批整张处方')
   await reopen()
   expect((await readCase()).diagnosis?.confirmation?.entries[0]?.catalogItemId).toBe(influenza.id)
   let dropped = false
-  await page.route('**/recommendations/prescription/actions/confirm', async route => {
+  await page.route('**/api/his/v1/clinical-changesets/actions/sign', async route => {
     const response = await route.fetch()
     expect(response.status()).toBe(200)
     dropped = true
     await route.abort('failed')
-  })
-  await pending.getByRole('button', { name: /^开具处方/ }).click()
+  }, { times: 1 })
+  await expect(signBar).toBeVisible()
+  await signBar.getByRole('button', { name: '签批 (1)', exact: true }).click()
+  const inlineConfirm = signBar.getByRole('button', { name: '确认签批', exact: true })
+  await expect(inlineConfirm.or(summaryDialog)).toBeVisible()
+  if (await summaryDialog.isVisible()) {
+    await summaryDialog.getByRole('button', { name: '确认签批', exact: true }).click()
+  } else {
+    await inlineConfirm.click()
+  }
   await expect.poll(() => dropped).toBe(true)
-  await expect(pending.getByText('原开立结果待恢复', { exact: true })).toBeVisible()
-  await expect(pending.getByRole('button', { name: '恢复原开立', exact: true })).toBeEnabled()
-  expect(posts).toHaveLength(2)
-  await step('06 · 整单已生效但响应丢失；刷新读取原回执，不重发成功处方')
-  await page.unroute('**/recommendations/prescription/actions/confirm')
+  expect(signPosts).toHaveLength(2)
+  await step('06 · 整单已在服务端签批生效但响应丢失；刷新后读取服务端正式结果，无重复开具')
+  await page.unroute('**/api/his/v1/clinical-changesets/actions/sign')
   await page.reload()
   await openQueue(page)
   await page.getByRole('tab', { name: '在诊', exact: true }).click()
   await page.getByRole('button', { name: /^选择病例 / }).click()
   await closeQueue(page)
   await openWorkspaceTab(page, '处方')
-  await pending.getByRole('button', { name: '恢复原开立', exact: true }).click()
-  await expect(pending.getByText('原开立结果待恢复', { exact: true })).toHaveCount(0)
-  await expect(pending.getByRole('checkbox')).toHaveCount(0)
-  expect(posts).toHaveLength(2)
-  expect(receiptReads).toHaveLength(1)
-  expect(receiptReads[0]).toContain(posts[1]!.key)
+  await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(0)
+  await expect(signBar).toHaveCount(0)
+  expect(signPosts).toHaveLength(2)
   const final = await readCase()
   expect(final.medicationConclusion?.prescription?.items.map(item => item.catalogItemId)).toEqual(medications.map(item => item.id))
+  expect(final.medicationConclusion?.prescription?.items[0]?.doseText).toBe(changedDose)
   expect(final.medicationConclusion?.prescription?.status).toBe('signed')
   const records = page.getByRole('region', { name: '药品列表', exact: true })
   for (const medication of medications) await expect(records.getByRole('cell', { name: medication.nameZh, exact: true })).toBeVisible()
-  await step('07 · 一张正式处方含两种药品；原回执恢复完成，无重复开具')
+  await step('07 · 一张正式处方含两种药品且保留更新剂量；响应丢失后无重复开具')
   expect(errors).toEqual([])
-  return { posts: posts.length, receiptReads: receiptReads.length, originalKey: posts[1]!.key,
-    prescription: final.medicationConclusion!.prescription!, pageErrors: errors }
+  return {
+    posts: signPosts.length,
+    originalKey: signPosts[1]!.key,
+    prescription: final.medicationConclusion!.prescription!,
+    pageErrors: errors,
+  }
 }

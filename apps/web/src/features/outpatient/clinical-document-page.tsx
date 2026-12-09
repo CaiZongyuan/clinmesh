@@ -1,3 +1,10 @@
+import type {
+  ChangesetAgentDraftEntry,
+  ChangesetSignPreviewGroupResult,
+  ClinicalChangesetGroupView,
+  ClinicalChangesetSignPreviewResult,
+  ClinicianFieldEditOperation,
+} from '@clinmesh/contracts/clinical-proposal'
 import type { ClinicalDocumentContent, ClinicalHistoryRequirements, DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import {
@@ -17,7 +24,6 @@ import { Input } from '@clinmesh/ui/components/input'
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import { cn } from '@clinmesh/ui/lib/utils'
 import {
-  CheckCircleIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronUpIcon,
@@ -26,14 +32,30 @@ import {
   FileSignatureIcon,
   RefreshCwIcon,
 } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
-import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
-import { hasClinicalDocumentContentDifference } from './clinical-document-content.ts'
-import { ClinicalVisitKindControl, type ClinicalVisitKindAction } from './clinical-visit-kind-control.tsx'
+import {
+  CLINICAL_DOCUMENT_TO_NOTE_FIELD,
+  InlineDraftFieldWrapper,
+  PhysicalExamMeasurementsDraftList,
+  SectionDraftToolbar,
+  clinicalDocumentFieldToChangesetPath,
+  countSafeUnadoptedDraftsInGroup,
+  extractPhysicalExamMeasurementDrafts,
+  filterSafeAgentDrafts,
+  findOpenDraftGroup,
+  hasAdoptedGroupContent,
+  latestTurnIdInGroup,
+  resolveScalarFieldDraftState,
+  type ClinicalChangesetController,
+} from '../clinical-proposal/index.ts'
+import { createWorkingClinicalDocument } from './clinical-document-content.ts'
 import { ClinicalDocumentUpdateControl, type ClinicalDocumentUpdates } from './clinical-document-updates.tsx'
+import { ClinicalVisitKindControl, type ClinicalVisitKindAction } from './clinical-visit-kind-control.tsx'
 import { DoctorDraftField as Field } from './doctor-draft-fields.tsx'
+import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 
 function ErrorAlert({ message, title }: { message: string; title: string }): React.JSX.Element {
   return (
@@ -93,74 +115,423 @@ export interface ClinicalDocumentPageActions {
   }
 }
 
+const ALL_DOCUMENT_FIELDS: ReadonlyArray<keyof ClinicalDocumentContent> = [
+  'chiefComplaint',
+  'historyOfPresentIllness',
+  'priorMedicalHistory',
+  'allergyHistory',
+  'familyHistory',
+  'menstrualHistory',
+  'obstetricHistory',
+  'physicalExamination',
+  'auxiliaryExamination',
+  'assessment',
+  'disposition',
+  'followUp',
+]
+
+const EDIT_DEBOUNCE_MS = 250
+
+interface PendingFieldEdit {
+  readonly value: string
+  readonly adoptedFromDraftId?: string | undefined
+}
+
 export function ClinicalDocumentPage({
   actions,
   allowRevision,
+  changesetController: propChangesetController,
   detail,
   updates,
   elementId,
   locale,
   messages,
   onDocumentChange,
+  previewResult: propPreviewResult,
   workingDocument,
-  hideInlineActions = false,
   defaultRevisionOpen = true,
+  formalCorrectionMode = false,
   openRevisionRequest = 0,
 }: {
   actions: ClinicalDocumentPageActions
   allowRevision: boolean
+  changesetController?: ClinicalChangesetController | undefined
   detail: DoctorCaseDetail
   updates?: ClinicalDocumentUpdates | undefined
   elementId: string
   locale: WorkspaceLocale
   messages: ReturnType<typeof getWorkspaceMessages>
   onDocumentChange: (document: ClinicalDocumentContent) => void
+  previewResult?: ClinicalChangesetSignPreviewResult | null | undefined
   workingDocument: ClinicalDocumentContent
   hideInlineActions?: boolean | undefined
   defaultRevisionOpen?: boolean | undefined
+  formalCorrectionMode?: boolean | undefined
   openRevisionRequest?: number | undefined
 }): React.JSX.Element | null {
+  const changesetContext = useOutpatientChangeset()
+  const controller = propChangesetController ?? changesetContext?.controller
+  const previewResult = propPreviewResult ?? changesetContext?.previewResult ?? null
+  const clinicalProposalEnabled = changesetContext?.clinicalProposalEnabled ?? (controller !== undefined)
+
   const signedDocuments = (detail.clinicalDocument?.signed ?? [])
     .toSorted((left, right) => right.revisionNumber - left.revisionNumber)
   const latestSignedDocument = signedDocuments[0]
-  const serverRevisionDraft = detail.encounter.status === 'in-progress'
-    && detail.clinicalDocument?.draft !== undefined
-    && latestSignedDocument !== undefined
-    && hasClinicalDocumentContentDifference(detail.clinicalDocument.draft, latestSignedDocument.content)
-    ? detail.clinicalDocument.draft
+  const isInProgress = detail.encounter.status === 'in-progress'
+  const readOnly = !isInProgress || !clinicalProposalEnabled || controller === undefined
+
+  const noteGroup: ClinicalChangesetGroupView | undefined = isInProgress
+    ? findOpenDraftGroup(controller?.changeset, 'clinical-note')
     : undefined
-  const localRevisionDraft = detail.encounter.status === 'in-progress'
-    && actions.save !== undefined
-    && latestSignedDocument !== undefined
-    && hasClinicalDocumentContentDifference(workingDocument, latestSignedDocument.content)
-    ? workingDocument
-    : undefined
-  const activeRevisionDraft = localRevisionDraft ?? serverRevisionDraft
-  const hasPendingRevisionDraft = activeRevisionDraft !== undefined
-  const [revisionPreview, setRevisionPreview] = useState<ClinicalDocumentRevisionInput>()
-  const [revisionOpen, setRevisionOpen] = useState(defaultRevisionOpen || hasPendingRevisionDraft || openRevisionRequest > 0)
+  const previewGroup: ChangesetSignPreviewGroupResult | undefined = noteGroup === undefined || previewResult === null
+    ? undefined
+    : previewResult.groups.find(group => group.groupId === noteGroup.groupId)
+
+  const safeDrafts = useMemo(
+    () => (noteGroup === undefined ? [] : filterSafeAgentDrafts('clinical-note', noteGroup.agentDrafts)),
+    [noteGroup],
+  )
+  const unadoptedCount = countSafeUnadoptedDraftsInGroup(noteGroup)
+  const hasNonStaleDrafts = safeDrafts.some(draft => !draft.stale)
+  const latestTurnId = latestTurnIdInGroup(noteGroup)
+  const measurementDrafts = useMemo(() => extractPhysicalExamMeasurementDrafts(noteGroup), [noteGroup])
+  const hasAdoptedNoteContent = noteGroup !== undefined && hasAdoptedGroupContent('clinical-note', noteGroup.payload)
+
+  const [localEdits, setLocalEdits] = useState<Partial<Record<keyof ClinicalDocumentContent, string>>>({})
+  const [editError, setEditError] = useState<Error | null>(null)
+  const pendingEditsRef = useRef<Map<keyof ClinicalDocumentContent, PendingFieldEdit>>(new Map())
+  const debounceTimerRef = useRef<number | undefined>(undefined)
+
+  // 切病例时清空本地防抖缓存
   useEffect(() => {
-    if (defaultRevisionOpen || hasPendingRevisionDraft) setRevisionOpen(true)
-  }, [defaultRevisionOpen, hasPendingRevisionDraft])
+    setLocalEdits({})
+    setEditError(null)
+    pendingEditsRef.current.clear()
+    if (debounceTimerRef.current !== undefined) {
+      window.clearTimeout(debounceTimerRef.current)
+      debounceTimerRef.current = undefined
+    }
+  }, [detail.caseId])
+
+  const baseDocument = useMemo(
+    () => latestSignedDocument?.content ?? createWorkingClinicalDocument(detail),
+    [detail, latestSignedDocument],
+  )
+
+  const mergedDocument = useMemo<ClinicalDocumentContent>(() => {
+    const next: ClinicalDocumentContent = { ...baseDocument }
+    for (const field of ALL_DOCUMENT_FIELDS) {
+      const payloadKey = CLINICAL_DOCUMENT_TO_NOTE_FIELD[field]
+      const serverValue = noteGroup !== undefined && typeof noteGroup.payload[payloadKey] === 'string'
+        ? noteGroup.payload[payloadKey]
+        : undefined
+      const localValue = localEdits[field]
+      const fieldPath = clinicalDocumentFieldToChangesetPath(field)
+      const resolution = resolveScalarFieldDraftState({
+        group: noteGroup,
+        fieldPath,
+        doctorHasWritten: serverValue !== undefined || localValue !== undefined,
+        previewGroup,
+      })
+      if (localValue !== undefined) {
+        next[field] = localValue
+      } else if (serverValue !== undefined) {
+        next[field] = serverValue
+      } else if (resolution.mode === 'fill') {
+        next[field] = resolution.draftValue
+      } else {
+        next[field] = workingDocument[field] ?? baseDocument[field] ?? ''
+      }
+    }
+    return next
+  }, [baseDocument, localEdits, noteGroup, previewGroup, workingDocument])
+
+  const latestMergedRef = useRef(mergedDocument)
+  latestMergedRef.current = mergedDocument
+  const latestNoteGroupRef = useRef(noteGroup)
+  latestNoteGroupRef.current = noteGroup
+  const latestBaseRef = useRef(baseDocument)
+  latestBaseRef.current = baseDocument
+  const latestSignedRef = useRef(latestSignedDocument)
+  latestSignedRef.current = latestSignedDocument
+
+  const flushEdits = useCallback(async (includeInitialBaselineDefaults: boolean): Promise<void> => {
+    if (debounceTimerRef.current !== undefined) {
+      window.clearTimeout(debounceTimerRef.current)
+      debounceTimerRef.current = undefined
+    }
+    if (controller === undefined || readOnly) return
+
+    const snapshot = new Map(pendingEditsRef.current)
+    pendingEditsRef.current.clear()
+
+    const operations: ClinicianFieldEditOperation[] = []
+    const flushedFields = new Set<keyof ClinicalDocumentContent>()
+
+    for (const [field, entry] of snapshot.entries()) {
+      const fieldPath = clinicalDocumentFieldToChangesetPath(field)
+      flushedFields.add(field)
+      if (entry.value.trim().length === 0) {
+        if (latestSignedRef.current !== undefined) {
+          operations.push({ kind: 'set', fieldPath, value: '' })
+        } else {
+          operations.push({ kind: 'clear', fieldPath })
+        }
+      } else {
+        operations.push({
+          kind: 'set',
+          fieldPath,
+          value: entry.value,
+          ...(entry.adoptedFromDraftId === undefined ? {} : { adoptedFromDraftId: entry.adoptedFromDraftId }),
+        })
+      }
+    }
+
+    // 首次签署病历前，将页面中已预填但医生未手改的分诊字段（如主诉、既往史、生命体征）一并补齐进变更组，避免漏填阻断签署
+    const currentGroup = latestNoteGroupRef.current
+    const groupWillHaveContent = operations.length > 0
+      || (currentGroup !== undefined && hasAdoptedGroupContent('clinical-note', currentGroup.payload))
+    if (includeInitialBaselineDefaults && latestSignedRef.current === undefined && groupWillHaveContent) {
+      const currentMerged = latestMergedRef.current
+      for (const field of ALL_DOCUMENT_FIELDS) {
+        if (flushedFields.has(field)) continue
+        const payloadKey = CLINICAL_DOCUMENT_TO_NOTE_FIELD[field]
+        if (currentGroup !== undefined && typeof currentGroup.payload[payloadKey] === 'string') continue
+        const fieldPath = clinicalDocumentFieldToChangesetPath(field)
+        const hasPendingAgentFill = currentGroup !== undefined
+          && filterSafeAgentDrafts('clinical-note', currentGroup.agentDrafts)
+            .some(draft => draft.fieldPath === fieldPath && draft.kind === 'fill')
+        if (hasPendingAgentFill) continue
+        const baselineVal = (currentMerged[field] ?? latestBaseRef.current[field] ?? '').trim()
+        if (baselineVal.length > 0) {
+          operations.push({ kind: 'set', fieldPath, value: currentMerged[field] ?? latestBaseRef.current[field] ?? '' })
+        }
+      }
+    }
+
+    if (operations.length === 0) return
+
+    setEditError(null)
+    try {
+      await controller.enqueueEdit([
+        {
+          groupKind: 'clinical-note',
+          action: 'patch',
+          operations,
+        },
+      ])
+      setLocalEdits((prev) => {
+        const next = { ...prev }
+        let changed = false
+        for (const field of flushedFields) {
+          if (!pendingEditsRef.current.has(field) && field in next) {
+            delete next[field]
+            changed = true
+          }
+        }
+        return changed ? next : prev
+      })
+    } catch (error) {
+      // 保存失败时将尚未被更新的待提交字段放回队列，确保失焦或重试不会丢弃未落库输入
+      for (const [field, entry] of snapshot.entries()) {
+        if (!pendingEditsRef.current.has(field)) {
+          pendingEditsRef.current.set(field, entry)
+        }
+      }
+      setEditError(
+        error instanceof Error
+          ? error
+          : new Error(messages.serviceErrorDescription),
+      )
+    }
+  }, [controller, messages, readOnly])
+
+  useEffect(() => {
+    if (controller === undefined || readOnly) return
+    return controller.registerBeforeSignFlush(() => flushEdits(true))
+  }, [controller, flushEdits, readOnly])
+
+  useEffect(() => () => {
+    if (debounceTimerRef.current !== undefined) {
+      window.clearTimeout(debounceTimerRef.current)
+      debounceTimerRef.current = undefined
+    }
+  }, [])
+
+  const scheduleDebouncedFlush = useCallback(() => {
+    if (debounceTimerRef.current !== undefined) {
+      window.clearTimeout(debounceTimerRef.current)
+    }
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = undefined
+      void flushEdits(false)
+    }, EDIT_DEBOUNCE_MS)
+  }, [flushEdits])
+
+  const handleFieldChange = useCallback((
+    field: keyof ClinicalDocumentContent,
+    nextValue: string,
+    adoptedFromDraftId?: string,
+  ) => {
+    setLocalEdits(prev => ({ ...prev, [field]: nextValue }))
+    onDocumentChange({ ...latestMergedRef.current, [field]: nextValue })
+    const existingPending = pendingEditsRef.current.get(field)
+    pendingEditsRef.current.set(field, {
+      value: nextValue,
+      adoptedFromDraftId: adoptedFromDraftId ?? existingPending?.adoptedFromDraftId,
+    })
+
+    // 若为直接修改助手草稿（视同采纳并锁定）或首次创建病历变更组，立即落库以即时消除淡色并亮起签批栏
+    if (adoptedFromDraftId !== undefined || latestNoteGroupRef.current === undefined) {
+      void flushEdits(false)
+    } else {
+      scheduleDebouncedFlush()
+    }
+  }, [flushEdits, onDocumentChange, scheduleDebouncedFlush])
+
+  const handleFieldBlur = useCallback(() => {
+    if (pendingEditsRef.current.size > 0) {
+      void flushEdits(false)
+    }
+  }, [flushEdits])
+
+  const handleAdoptFill = useCallback((draft: ChangesetAgentDraftEntry, confirmStale: boolean) => {
+    if (controller === undefined || noteGroup === undefined) return
+    setEditError(null)
+    controller.adoptMutation.mutate({
+      scope: 'entry',
+      groupId: noteGroup.groupId,
+      draftId: draft.draftId,
+      ...(confirmStale ? { confirmStale: true } : {}),
+    })
+  }, [controller, noteGroup])
+
+  const handleDismissDraft = useCallback((draftId: string) => {
+    if (controller === undefined) return
+    setEditError(null)
+    controller.dismissMutation.mutate({
+      mode: 'entries',
+      draftIds: [draftId],
+    })
+  }, [controller])
+
+  const handleApplySuggestion = useCallback((
+    field: keyof ClinicalDocumentContent,
+    draft: ChangesetAgentDraftEntry,
+    nextValue: string,
+  ) => {
+    setLocalEdits(prev => ({ ...prev, [field]: nextValue }))
+    onDocumentChange({ ...latestMergedRef.current, [field]: nextValue })
+    pendingEditsRef.current.set(field, {
+      value: nextValue,
+      adoptedFromDraftId: draft.draftId,
+    })
+    void flushEdits(false)
+  }, [flushEdits, onDocumentChange])
+
+  const handleAdoptAll = useCallback(() => {
+    if (controller === undefined || noteGroup === undefined) return
+    setEditError(null)
+    controller.adoptMutation.mutate({
+      scope: 'section',
+      groupId: noteGroup.groupId,
+    })
+  }, [controller, noteGroup])
+
+  const handleUndoTurn = useCallback((turnId: string) => {
+    if (controller === undefined) return
+    setEditError(null)
+    controller.dismissMutation.mutate({
+      mode: 'turn',
+      turnId,
+    })
+  }, [controller])
+
+  const handleDiscardNoteGroup = useCallback(async () => {
+    if (controller === undefined) return
+    pendingEditsRef.current.clear()
+    setLocalEdits({})
+    setEditError(null)
+    try {
+      await controller.enqueueEdit([{ groupKind: 'clinical-note', action: 'discard-group' }])
+      if (latestSignedDocument !== undefined) {
+        onDocumentChange(latestSignedDocument.content)
+      }
+      if (!defaultRevisionOpen) setRevisionOpen(false)
+    } catch (error) {
+      setEditError(
+        error instanceof Error
+          ? error
+          : new Error(messages.serviceErrorDescription),
+      )
+    }
+  }, [controller, defaultRevisionOpen, latestSignedDocument, messages, onDocumentChange])
+
+  const hasPendingInProgressRevision = isInProgress
+    && latestSignedDocument !== undefined
+    && (hasAdoptedNoteContent || unadoptedCount > 0 || Object.keys(localEdits).length > 0)
+
+  const [revisionPreview, setRevisionPreview] = useState<ClinicalDocumentRevisionInput>()
+  const [revisionOpen, setRevisionOpen] = useState(
+    defaultRevisionOpen || hasPendingInProgressRevision || openRevisionRequest > 0,
+  )
+  useEffect(() => {
+    if (defaultRevisionOpen || hasPendingInProgressRevision) setRevisionOpen(true)
+  }, [defaultRevisionOpen, hasPendingInProgressRevision])
   useEffect(() => {
     if (openRevisionRequest > 0) setRevisionOpen(true)
   }, [openRevisionRequest])
   const root = useRef<HTMLElement>(null)
 
-  if (
-    signedDocuments.length === 0
-    && detail.encounter.status !== 'in-progress'
-  ) {
+  if (signedDocuments.length === 0 && !isInProgress) {
     return null
   }
 
-  const currentPreview = actions.prepareSign.data
-  const preparing = currentPreview !== undefined || actions.prepareSign.pending
-  const cancelPending = actions.cancelSign?.pending === true
+  const mutationPending = controller !== undefined
+    && (controller.adoptMutation.isPending || controller.dismissMutation.isPending)
+
+  const renderSingleTrackEditor = () => (
+    <div className="flex flex-col gap-3">
+      {!readOnly && unadoptedCount > 0 ? (
+        <SectionDraftToolbar
+          disabled={readOnly}
+          hasNonStaleDrafts={hasNonStaleDrafts}
+          latestTurnId={latestTurnId}
+          locale={locale}
+          onAdoptAll={handleAdoptAll}
+          onUndoTurn={handleUndoTurn}
+          pending={mutationPending}
+          unadoptedCount={unadoptedCount}
+        />
+      ) : null}
+
+      <ClinicalRecordEditor
+        content={mergedDocument}
+        disabled={readOnly}
+        historyRequirements={detail.clinicalHistory}
+        idPrefix={`clinical-record-${detail.caseId}`}
+        localEdits={localEdits}
+        locale={locale}
+        measurementDrafts={measurementDrafts}
+        messages={messages}
+        noteGroup={noteGroup}
+        onAdoptFill={handleAdoptFill}
+        onApplySuggestion={handleApplySuggestion}
+        onBlur={handleFieldBlur}
+        onChange={handleFieldChange}
+        onDismissDraft={handleDismissDraft}
+        pending={mutationPending}
+        previewGroup={previewGroup}
+        updates={updates}
+      />
+    </div>
+  )
+
   return (
     <section
       aria-labelledby="structured-clinical-document-heading"
       className="flex flex-col gap-4"
+      data-changeset-section="record"
       id={elementId}
       ref={root}
       tabIndex={-1}
@@ -168,21 +539,26 @@ export function ClinicalDocumentPage({
       <ClinicalVisitKindControl key={detail.caseId} context={detail.clinicalHistory} action={actions.confirmVisitKind} messages={messages} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold" id="structured-clinical-document-heading">{messages.structuredClinicalDocument}</h3>
+        {!readOnly && latestSignedDocument === undefined && hasAdoptedNoteContent ? (
+          <Button
+            disabled={mutationPending}
+            onClick={() => { void handleDiscardNoteGroup() }}
+            size="xs"
+            type="button"
+            variant="ghost"
+          >
+            {locale === 'zh-CN' ? '清空未签草稿' : 'Discard draft'}
+          </Button>
+        ) : null}
       </div>
-      {actions.save?.error == null ? null : <ErrorAlert
-        message={getWorkspaceErrorMessage(actions.save.error, messages)}
-        title={messages.saveClinicalDocumentDraft}
-      />}
-      {!hideInlineActions && actions.save?.success && !actions.save.hasUnsavedChanges ? <p role="status" className="text-sm text-muted-foreground">{messages.clinicalDocumentDraftSaved}</p> : null}
-      {actions.sign.success ? (
-        <Alert className="border-success/40 bg-success/10 text-success">
-          <CheckCircleIcon aria-hidden="true" />
-          <AlertTitle>{messages.clinicalDocumentSigned}</AlertTitle>
-          <AlertDescription className="text-success/90">
-            <span>{locale === 'zh-CN' ? '门急诊病历已正式签署并归入本次就诊记录，可继续开立医嘱或完诊。' : messages.encounterStillInProgress}</span>
-          </AlertDescription>
-        </Alert>
-      ) : null}
+
+      {editError === null ? null : (
+        <ErrorAlert
+          message={getWorkspaceErrorMessage(editError, messages)}
+          title={getWorkspaceErrorTitle(editError, messages, messages.operationFailed)}
+        />
+      )}
+
       {signedDocuments.length > 0 ? (
         <>
           {actions.revise.success ? (
@@ -191,79 +567,73 @@ export function ClinicalDocumentPage({
               <AlertTitle>{messages.clinicalDocumentRevisionSaved}</AlertTitle>
             </Alert>
           ) : null}
+
           {!allowRevision || latestSignedDocument === undefined ? null : (
             <div className="flex flex-col gap-3">
-              {hasPendingRevisionDraft ? (
-                <Alert className="border-warning/50 bg-warning/10">
-                  <CircleAlertIcon aria-hidden="true" />
-                  <AlertTitle>{locale === 'zh-CN' ? '存在待签署的病历修订草稿' : 'Pending clinical document revision draft'}</AlertTitle>
-                  <AlertDescription>
-                    {locale === 'zh-CN'
-                      ? '完诊前须填写修订原因并提交病历修订签名，或放弃本次修订草稿以恢复至最近生效病历。'
-                      : 'Submit a signed clinical document revision with a reason, or discard the revision draft before completing the encounter.'}
-                  </AlertDescription>
-                </Alert>
-              ) : null}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-sm font-semibold">
-                  {revisionOpen ? (locale === 'zh-CN' ? '更新病历记录' : 'Update clinical document') : (locale === 'zh-CN' ? '门诊病历已签署' : 'Signed clinical document')}
+                  {revisionOpen
+                    ? (locale === 'zh-CN' ? '更新病历记录' : 'Update clinical document')
+                    : (locale === 'zh-CN' ? '门诊病历已签署' : 'Signed clinical document')}
                 </h4>
-                {defaultRevisionOpen || hasPendingRevisionDraft ? null : (
-                  <Button
-                    onClick={() => setRevisionOpen(current => !current)}
-                    size="sm"
-                    type="button"
-                    variant="outline"
-                  >
-                    {revisionOpen
-                      ? (locale === 'zh-CN' ? '收起修订表单' : 'Collapse revision form')
-                      : (locale === 'zh-CN' ? '修改病历' : 'Edit clinical document')}
-                  </Button>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {isInProgress && hasPendingInProgressRevision ? (
+                    <Button
+                      disabled={mutationPending}
+                      onClick={() => { void handleDiscardNoteGroup() }}
+                      size="sm"
+                      type="button"
+                      variant="ghost"
+                    >
+                      {locale === 'zh-CN' ? '放弃修订草稿' : 'Discard revision draft'}
+                    </Button>
+                  ) : null}
+                  {defaultRevisionOpen || hasPendingInProgressRevision ? null : (
+                    <Button
+                      onClick={() => setRevisionOpen(current => !current)}
+                      size="sm"
+                      type="button"
+                      variant="outline"
+                    >
+                      {revisionOpen
+                        ? (locale === 'zh-CN' ? '收起修订表单' : 'Collapse revision form')
+                        : (locale === 'zh-CN' ? '修改病历' : 'Edit clinical document')}
+                    </Button>
+                  )}
+                </div>
               </div>
+
               {!revisionOpen ? (
                 <div className="rounded-lg border bg-card p-3">
                   <ClinicalDocumentContentView content={latestSignedDocument.content} messages={messages} />
                 </div>
+              ) : isInProgress && !formalCorrectionMode ? (
+                renderSingleTrackEditor()
               ) : (
-              <ClinicalDocumentForm
-                historyRequirements={detail.clinicalHistory}
-                content={activeRevisionDraft ?? latestSignedDocument.content}
-                formName={messages.clinicalDocumentRevisionForm}
-                idPrefix={`clinical-document-revision-${latestSignedDocument.compositionId}`}
-                includeRevisionReason
-                key={`${detail.caseId}:${latestSignedDocument.compositionId}:${detail.clinicalDocument?.draft?.version ?? 0}`}
-                messages={messages}
-                {...(detail.encounter.status === 'in-progress' && actions.save !== undefined ? {
-                  onSaveDraft: (document: ClinicalDocumentContent) => {
-                    onDocumentChange(document)
-                    actions.save?.onSubmit(document)
-                  },
-                  saveDraftLabel: locale === 'zh-CN' ? '保存修订草稿' : 'Save revision draft',
-                  saveDraftPending: actions.save.pending,
-                  ...(hasPendingRevisionDraft ? {
-                    discardDraftLabel: locale === 'zh-CN' ? '放弃修订草稿' : 'Discard revision draft',
-                    onDiscardDraft: () => {
-                      onDocumentChange(latestSignedDocument.content)
-                      if (serverRevisionDraft !== undefined) actions.save?.onSubmit(latestSignedDocument.content)
-                      if (!defaultRevisionOpen) setRevisionOpen(false)
-                    },
-                  } : {}),
-                } : {})}
-                onSubmit={(document, reason) => setRevisionPreview({
-                  caseId: detail.caseId,
-                  compositionId: latestSignedDocument.compositionId,
-                  compositionVersion: latestSignedDocument.compositionVersion,
-                  document,
-                  encounterId: detail.encounter.id,
-                  encounterVersion: detail.encounter.versionId,
-                  reason,
-                })}
-                pending={actions.revise.pending}
-                pendingLabel={messages.revisingClinicalDocument}
-                submitLabel={messages.submitClinicalDocumentRevision}
-              />
+                /* 完诊后纠错路径：待签批变更已关闭，沿用完诊纠错修订提交 */
+                <ClinicalDocumentForm
+                  historyRequirements={detail.clinicalHistory}
+                  content={latestSignedDocument.content}
+                  formName={messages.clinicalDocumentRevisionForm}
+                  idPrefix={`clinical-document-revision-${latestSignedDocument.compositionId}`}
+                  includeRevisionReason
+                  key={`${detail.caseId}:${latestSignedDocument.compositionId}`}
+                  messages={messages}
+                  onSubmit={(document, reason) => setRevisionPreview({
+                    caseId: detail.caseId,
+                    compositionId: latestSignedDocument.compositionId,
+                    compositionVersion: latestSignedDocument.compositionVersion,
+                    document,
+                    encounterId: detail.encounter.id,
+                    encounterVersion: detail.encounter.versionId,
+                    reason,
+                  })}
+                  pending={actions.revise.pending}
+                  pendingLabel={messages.revisingClinicalDocument}
+                  submitLabel={messages.submitClinicalDocumentRevision}
+                />
               )}
+
               <AlertDialog
                 pending={actions.revise.pending}
                 onOpenChange={open => {
@@ -309,6 +679,7 @@ export function ClinicalDocumentPage({
                   </AlertDialogFooter>
                 </AlertDialogContent>
               </AlertDialog>
+
               {actions.revise.error === null ? null : (
                 <ErrorAlert
                   message={getWorkspaceErrorMessage(actions.revise.error, messages)}
@@ -317,6 +688,7 @@ export function ClinicalDocumentPage({
               )}
             </div>
           )}
+
           <section aria-labelledby="signed-clinical-document-history-heading" className="flex min-w-0 flex-col gap-3 border-t pt-5" key={detail.caseId}>
             <h4 className="text-sm font-semibold" id="signed-clinical-document-history-heading">
               {messages.signedClinicalDocumentHistory}
@@ -360,95 +732,15 @@ export function ClinicalDocumentPage({
           </section>
         </>
       ) : (
-        <>
-          {actions.cancelSign?.error == null ? null : <ErrorAlert title={messages.operationFailed}
-            message={getWorkspaceErrorMessage(actions.cancelSign.error, messages)} />}
-          <form
-            aria-label={messages.structuredClinicalDocument}
-            className="flex flex-col gap-3"
-            onSubmit={event => {
-              event.preventDefault()
-              actions.prepareSign.onSubmit(workingDocument)
-            }}
-          >
-            <ClinicalRecordEditor
-              historyRequirements={detail.clinicalHistory}
-              disabled={preparing || cancelPending}
-              content={workingDocument}
-              idPrefix={`clinical-record-${detail.caseId}`}
-              messages={messages}
-              onChange={onDocumentChange}
-              updates={updates}
-            />
-            {hideInlineActions ? null : <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-3">
-              {actions.save?.hasUnsavedChanges ? <p role="status" className="mr-auto text-sm text-muted-foreground">
-                {messages.clinicalDocumentDraftUnsaved}
-              </p> : null}
-              {actions.save === undefined ? null : <Button disabled={actions.save.pending || preparing || cancelPending} onClick={() => actions.save?.onSubmit(workingDocument)} type="button" variant="outline">
-                {messages.saveClinicalDocumentDraft}
-              </Button>}
-              <Button disabled={preparing || cancelPending} type="submit" variant="outline">
-                {actions.prepareSign.pending
-                  ? <RefreshCwIcon aria-hidden="true" className="animate-spin" data-icon="inline-start" />
-                  : <FileSignatureIcon aria-hidden="true" data-icon="inline-start" />}
-                {actions.prepareSign.pending ? messages.signingClinicalRecord : messages.signClinicalRecord}
-              </Button>
-            </div>}
-          </form>
-          {actions.prepareSign.error === null ? null : (
-            <ErrorAlert
-              message={getWorkspaceErrorMessage(actions.prepareSign.error, messages)}
-              title={getWorkspaceErrorTitle(actions.prepareSign.error, messages, messages.operationFailed)}
-            />
-          )}
-          <AlertDialog
-            pending={actions.sign.pending || cancelPending}
-            onOpenChange={open => {
-              if (!open) actions.prepareSign.onReset()
-            }}
-            open={currentPreview !== undefined}
-          >
-            <AlertDialogContent className="sm:max-w-2xl">
-              <AlertDialogHeader>
-                <AlertDialogTitle>{messages.confirmClinicalRecordSign}</AlertDialogTitle>
-                <AlertDialogDescription>{messages.clinicalDocumentSignDescription}</AlertDialogDescription>
-              </AlertDialogHeader>
-              {currentPreview === undefined ? null : (
-                <div className="flex max-h-[55vh] flex-col gap-3 overflow-y-auto">
-                  <ClinicalDocumentContentView content={currentPreview.document.content} messages={messages} />
-                  {actions.sign.error === null ? null : <ErrorAlert title={messages.operationFailed}
-                    message={getWorkspaceErrorMessage(actions.sign.error, messages)} />}
-                  {actions.cancelSign?.error == null ? null : <ErrorAlert title={messages.operationFailed}
-                    message={getWorkspaceErrorMessage(actions.cancelSign.error, messages)} />}
-                </div>
-              )}
-              <AlertDialogFooter>
-                <AlertDialogCancel>
-                  {messages.cancel}
-                </AlertDialogCancel>
-                <Button
-                  data-agent-confirm={messages.confirmClinicalRecordSign}
-                  disabled={currentPreview === undefined || actions.sign.pending || cancelPending}
-                  onClick={() => {
-                    if (currentPreview !== undefined) actions.sign.onSubmit(currentPreview)
-                  }}
-                  type="button"
-                >
-                  {actions.sign.pending
-                    ? <RefreshCwIcon aria-hidden="true" className="animate-spin" data-icon="inline-start" />
-                    : <CheckCircleIcon aria-hidden="true" data-icon="inline-start" />}
-                  {messages.confirmClinicalRecordSign}
-                </Button>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
-          {actions.sign.error === null ? null : (
-            <ErrorAlert
-              message={getWorkspaceErrorMessage(actions.sign.error, messages)}
-              title={getWorkspaceErrorTitle(actions.sign.error, messages, messages.operationFailed)}
-            />
-          )}
-        </>
+        <form
+          aria-label={messages.structuredClinicalDocument}
+          className="flex flex-col gap-3"
+          onSubmit={event => {
+            event.preventDefault()
+          }}
+        >
+          {renderSingleTrackEditor()}
+        </form>
       )}
     </section>
   )
@@ -580,13 +872,41 @@ interface EditorFieldSpec {
   fullSpan?: boolean | undefined
 }
 
-function ClinicalRecordEditor({ content, disabled, idPrefix, messages, onChange, updates, historyRequirements }: {
+function ClinicalRecordEditor({
+  content,
+  disabled,
+  idPrefix,
+  localEdits,
+  locale,
+  measurementDrafts,
+  messages,
+  noteGroup,
+  onAdoptFill,
+  onApplySuggestion,
+  onBlur,
+  onChange,
+  onDismissDraft,
+  pending,
+  previewGroup,
+  updates,
+  historyRequirements,
+}: {
   historyRequirements: ClinicalHistoryRequirements | undefined
   content: ClinicalDocumentContent
   disabled: boolean
   idPrefix: string
+  localEdits: Partial<Record<keyof ClinicalDocumentContent, string>>
+  locale: WorkspaceLocale
+  measurementDrafts: ReturnType<typeof extractPhysicalExamMeasurementDrafts>
   messages: ReturnType<typeof getWorkspaceMessages>
-  onChange: (document: ClinicalDocumentContent) => void
+  noteGroup: ClinicalChangesetGroupView | undefined
+  onAdoptFill: (draft: ChangesetAgentDraftEntry, confirmStale: boolean) => void
+  onApplySuggestion: (field: keyof ClinicalDocumentContent, draft: ChangesetAgentDraftEntry, nextValue: string) => void
+  onBlur: () => void
+  onChange: (field: keyof ClinicalDocumentContent, value: string, adoptedFromDraftId?: string) => void
+  onDismissDraft: (draftId: string) => void
+  pending: boolean
+  previewGroup: ChangesetSignPreviewGroupResult | undefined
   updates: ClinicalDocumentUpdates | undefined
 }): React.JSX.Element {
   const leadingFields: EditorFieldSpec[] = [
@@ -614,9 +934,21 @@ function ClinicalRecordEditor({ content, disabled, idPrefix, messages, onChange,
     const optional = field === 'familyHistory' || field === 'allergyHistory'
       || reproductiveHistory && !isReproductiveHistoryRequired(historyRequirements, field)
     const trailing = field === 'obstetricHistory' ? collapseAction : null
+    const fieldPath = clinicalDocumentFieldToChangesetPath(field)
+    const payloadKey = CLINICAL_DOCUMENT_TO_NOTE_FIELD[field]
+    const doctorHasWritten = localEdits[field] !== undefined
+      || (noteGroup !== undefined && typeof noteGroup.payload[payloadKey] === 'string')
+    const resolution = resolveScalarFieldDraftState({
+      group: noteGroup,
+      fieldPath,
+      doctorHasWritten,
+      previewGroup,
+    })
+    const activeFillDraftId = resolution.mode === 'fill' ? resolution.draft.draftId : undefined
+
     return (
       <Field key={field} data-clinical-document-field={field} className={cn('flex flex-col gap-1.5', fullSpan && 'col-span-full')}>
-        <div className="flex flex-wrap items-center justify-between gap-2 in-data-[agent-draft-source]:pe-14">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <ClinicalFieldLabel
             htmlFor={id}
             label={label}
@@ -630,32 +962,57 @@ function ClinicalRecordEditor({ content, disabled, idPrefix, messages, onChange,
             </div>
           ) : null}
         </div>
-        <div className="flex min-w-0 flex-col gap-2">
-          <ClinicalDocumentUpdateControl field={field} updates={updates}>
-            {multiline ? (
-              <Textarea
+        <InlineDraftFieldWrapper
+          currentDoctorValue={value}
+          disabled={disabled}
+          fieldPath={fieldPath}
+          locale={locale}
+          onAdoptFill={onAdoptFill}
+          onAppendSuggestion={(draft, nextValue) => onApplySuggestion(field, draft, nextValue)}
+          onDismissDraft={onDismissDraft}
+          onReplaceWithSuggestion={(draft, nextValue) => onApplySuggestion(field, draft, nextValue)}
+          pending={pending}
+          resolution={resolution}
+        >
+          <div className="flex min-w-0 flex-col gap-2">
+            <ClinicalDocumentUpdateControl field={field} updates={updates}>
+              {multiline ? (
+                <Textarea
+                  disabled={disabled}
+                  className="min-h-[4.5rem] resize-y"
+                  id={id}
+                  maxLength={maxLength}
+                  minLength={optional ? undefined : reproductiveHistory ? 1 : 2}
+                  onBlur={onBlur}
+                  onChange={event => onChange(field, event.currentTarget.value, activeFillDraftId)}
+                  required={!optional}
+                  value={value}
+                />
+              ) : (
+                <Input
+                  disabled={disabled}
+                  id={id}
+                  maxLength={maxLength}
+                  minLength={optional ? undefined : 2}
+                  onBlur={onBlur}
+                  onChange={event => onChange(field, event.currentTarget.value, activeFillDraftId)}
+                  required={!optional}
+                  value={value}
+                />
+              )}
+            </ClinicalDocumentUpdateControl>
+            {field === 'physicalExamination' ? (
+              <PhysicalExamMeasurementsDraftList
                 disabled={disabled}
-                className="min-h-[4.5rem] resize-y"
-                id={id}
-                maxLength={maxLength}
-                minLength={optional ? undefined : reproductiveHistory ? 1 : 2}
-                onChange={event => onChange({ ...content, [field]: event.currentTarget.value })}
-                required={!optional}
-                value={value}
+                drafts={measurementDrafts}
+                locale={locale}
+                onAdopt={onAdoptFill}
+                onDismiss={onDismissDraft}
+                pending={pending}
               />
-            ) : (
-              <Input
-                disabled={disabled}
-                id={id}
-                maxLength={maxLength}
-                minLength={optional ? undefined : 2}
-                onChange={event => onChange({ ...content, [field]: event.currentTarget.value })}
-                required={!optional}
-                value={value}
-              />
-            )}
-          </ClinicalDocumentUpdateControl>
-        </div>
+            ) : null}
+          </div>
+        </InlineDraftFieldWrapper>
       </Field>
     )
   }
@@ -701,34 +1058,24 @@ function readFormDocument(form: HTMLFormElement): { document: ClinicalDocumentCo
 function ClinicalDocumentForm({
   historyRequirements,
   content,
-  discardDraftLabel,
   formName,
   idPrefix,
   includeRevisionReason = false,
   messages,
-  onDiscardDraft,
-  onSaveDraft,
   onSubmit,
   pending,
   pendingLabel,
-  saveDraftLabel,
-  saveDraftPending = false,
   submitLabel,
 }: {
   historyRequirements: ClinicalHistoryRequirements | undefined
   content: ClinicalDocumentContent
-  discardDraftLabel?: string | undefined
   formName: string
   idPrefix: string
   includeRevisionReason?: boolean
   messages: ReturnType<typeof getWorkspaceMessages>
-  onDiscardDraft?: (() => void) | undefined
-  onSaveDraft?: ((document: ClinicalDocumentContent) => void) | undefined
   onSubmit: (document: ClinicalDocumentContent, reason: string) => void
   pending: boolean
   pendingLabel: string
-  saveDraftLabel?: string | undefined
-  saveDraftPending?: boolean | undefined
   submitLabel: string
 }): React.JSX.Element {
   const formRef = useRef<HTMLFormElement>(null)
@@ -801,7 +1148,7 @@ function ClinicalDocumentForm({
             const trailing = field === 'obstetricHistory' ? collapseAction : null
             return (
               <Field key={field} className="flex flex-col gap-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 in-data-[agent-draft-source]:pe-14">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <ClinicalFieldLabel
                     htmlFor={`${idPrefix}-${field}`}
                     label={messages[field]}
@@ -894,32 +1241,9 @@ function ClinicalDocumentForm({
           </Field>
         ) : null}
         <div className="flex flex-wrap justify-end gap-2 col-span-full">
-          {onDiscardDraft === undefined || discardDraftLabel === undefined ? null : (
-            <Button
-              disabled={pending || saveDraftPending}
-              onClick={onDiscardDraft}
-              type="button"
-              variant="ghost"
-            >
-              {discardDraftLabel}
-            </Button>
-          )}
-          {onSaveDraft === undefined || saveDraftLabel === undefined ? null : (
-            <Button
-              disabled={pending || saveDraftPending}
-              onClick={() => {
-                if (formRef.current === null) return
-                onSaveDraft(readFormDocument(formRef.current).document)
-              }}
-              type="button"
-              variant="outline"
-            >
-              {saveDraftLabel}
-            </Button>
-          )}
           <Button
             data-unavailable={includeRevisionReason && reasonText.trim().length < 2 ? '' : undefined}
-            disabled={pending || saveDraftPending}
+            disabled={pending}
             type="submit"
             variant="outline"
           >

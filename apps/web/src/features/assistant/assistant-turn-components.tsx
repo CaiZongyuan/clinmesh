@@ -28,6 +28,7 @@ import {
   TimerIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { AssistantProposalReceipt } from '../clinical-proposal/index.ts'
 import { MarkdownRenderer } from './markdown-renderer.tsx'
 import { AgentContentRenderer } from './agent-content-renderer.tsx'
 import {
@@ -686,6 +687,11 @@ export function AssistantTurnView({
         streamReveal={ux.streamReveal}
         streaming={message.streaming}
         zh={zh}
+      />
+
+      <AssistantProposalReceipt
+        blocks={message.blocks}
+        locale={zh ? 'zh-CN' : 'en-US'}
       />
 
       {showWaitingLine ? (

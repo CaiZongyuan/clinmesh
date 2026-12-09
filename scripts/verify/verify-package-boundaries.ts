@@ -173,6 +173,7 @@ export const LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST: readonly string[] = [
 export const WEB_FEATURE_IDS: ReadonlySet<string> = new Set([
   'outpatient',
   'inpatient',
+  'clinical-proposal',
   'diagnostics',
   'pharmacy',
   'billing-drg',
