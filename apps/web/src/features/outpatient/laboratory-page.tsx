@@ -1,11 +1,17 @@
 import { OrderComposerLayout, OrderComposerFooter } from '../../shell/order-composer-layout.tsx'
-import type { DoctorRecommendationState, DoctorRecommendationSuggestion } from '@clinmesh/contracts/doctor-recommendations'
+import {
+  laboratoryBatchItemSchema,
+  type ChangesetAgentDraftEntry,
+  type EditGroupInput,
+  type LaboratoryBatchItem,
+} from '@clinmesh/contracts/clinical-proposal'
 import type {
   ClinicalCatalog,
   DoctorCaseDetail,
   LaboratoryReport,
   LaboratoryRequest,
 } from '@clinmesh/contracts/his'
+import type { OrderSetDraft } from '@clinmesh/contracts/order-set-templates'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import {
   AlertDialog,
@@ -16,7 +22,6 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-  AlertDialogTrigger,
 } from '@clinmesh/ui/components/alert-dialog'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
@@ -33,7 +38,9 @@ import {
   FlaskConicalIcon,
   RefreshCwIcon,
 } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { searchReferenceLaboratory } from '../../shell/api-client.ts'
 import { indicationLabel, laboratoryGenerationErrorMessage } from '../diagnostics/index.ts'
 
 export { indicationLabel }
@@ -42,7 +49,7 @@ import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/wo
 import { formatLaboratoryPrice } from '../../shell/workspace-format.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
-import { resolveOutpatientOrderPrerequisiteGate, type OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
+import { OutpatientOrderGateGuidance, resolveOutpatientOrderPrerequisiteGate, type OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 import {
   LaboratoryCatalogPicker,
   type LaboratoryCatalogSelection,
@@ -50,23 +57,21 @@ import {
 } from './catalog-picker-dialogs.tsx'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import { DoctorDraftEditorScope, DoctorDraftField as Field, useDoctorDraftFieldEdit, useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
-import { useDoctorPreparation } from './doctor-preparation-state.tsx'
-import { DoctorRecommendationsPanel, type PreparationDraft } from './doctor-recommendations.tsx'
-import { usePackPanelSupport } from './pack-panel-support.tsx'
 import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
-import { InvestigationBilling, InvestigationPrice, missingInvestigationPrice, reviewedInvestigationService } from '../billing-drg/index.ts'
+import { InvestigationBilling, InvestigationPrice } from '../billing-drg/index.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
 import { OutpatientInvestigationActions } from '../diagnostics/index.ts'
 import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
 import { InvestigationServiceDetails } from '../diagnostics/index.ts'
-import {
-  applyOrderSetLabDrafts,
-  syncOrderSetExamDraft,
-  useInvestigationPreferences,
-  useManualInvestigationDrafts,
-  useOrderSetExamDraft,
-} from './investigation-draft-storage.ts'
 import { PendingIndicationLine } from '../cds/index.ts'
+import {
+  countSafeUnadoptedDraftsInGroup,
+  filterSafeAgentDrafts,
+  findOpenDraftGroup,
+} from '../clinical-proposal/index.ts'
+import { buildSafeChangesetRowId, useOutpatientChangeset } from './outpatient-changeset-context.tsx'
+import { OutpatientInvestigationDraftList } from './outpatient-investigation-draft-list.tsx'
+import { OutpatientPackSuggestionsSection } from './pack-panel-parts.tsx'
 
 export interface LaboratoryPageActions {
   correct: {
@@ -384,22 +389,36 @@ export function LaboratoryPage({
   )
 }
 
+function parseAdoptedLabItems(rawItems: unknown): LaboratoryBatchItem[] {
+  if (!Array.isArray(rawItems)) return []
+  const items: LaboratoryBatchItem[] = []
+  for (const raw of rawItems) {
+    const parsed = laboratoryBatchItemSchema.safeParse(raw)
+    if (parsed.success) items.push(parsed.data)
+  }
+  return items
+}
+
+function parseAgentLabItem(draft: ChangesetAgentDraftEntry): LaboratoryBatchItem | undefined {
+  if (draft.value === null || typeof draft.value !== 'object' || Array.isArray(draft.value)) return undefined
+  const rec = draft.value as Record<string, unknown>
+  const rowId = typeof rec.rowId === 'string' && rec.rowId.trim().length > 0
+    ? rec.rowId.trim()
+    : draft.rowId ?? buildSafeChangesetRowId('lab-agent', draft.draftId)
+  const parsed = laboratoryBatchItemSchema.safeParse({ ...rec, rowId })
+  return parsed.success ? parsed.data : undefined
+}
+
 function LaboratoryRequestEditor({
   active,
   actionContext,
   actions,
   caseId,
-  encounter,
-  examDraftVersion,
   catalog,
-  indicationCode,
-  laboratoryItemId,
   locale,
   messages,
-  onIndicationChange,
-  onLaboratoryItemChange,
   orderGate,
-  readOnly,
+  readOnly: propReadOnly,
   referenceSearch,
   recommendationRevision,
   recommendationScope,
@@ -433,216 +452,435 @@ function LaboratoryRequestEditor({
   showCorrection: boolean
   state: DoctorCaseDetail['laboratoryRequests']
 }): React.JSX.Element {
-  const preparation = useDoctorPreparation()
+  const zh = locale === 'zh-CN'
   const dismissDraftItem = useDoctorDraftItemEdit()
-  const submitting = preparation?.submitting('laboratory') === true
-  const catalogById = useMemo(() => new Map(catalog.map(item => [item.id, item])), [catalog])
-  const [selectedReference, setSelectedReference] = useState<LaboratoryCatalogSelection | undefined>(
-    () => {
-      const reference = state?.draft?.referenceConcept
-      return reference === undefined
-        ? undefined
-        : {
-            catalogItemId: state?.draft?.catalogItemId ?? reference.id,
-            code: reference.code,
-            display: reference.display,
-            referenceConcept: {
-              ...reference,
-              domain: 'laboratory',
-              status: 'active',
-            },
-          }
-    },
+  const changesetContext = useOutpatientChangeset()
+  const controller = changesetContext?.controller
+  const previewResult = changesetContext?.previewResult ?? null
+  const clinicalProposalEnabled = changesetContext?.clinicalProposalEnabled ?? (controller !== undefined)
+  const readOnly = propReadOnly || !clinicalProposalEnabled || controller === undefined
+
+  const labGroup = findOpenDraftGroup(controller?.changeset, 'investigation-batch', 'laboratory')
+  const previewGroup = labGroup === undefined || previewResult === null
+    ? undefined
+    : previewResult.groups.find(group => group.groupId === labGroup.groupId)
+
+  const adoptedItems = useMemo(() => parseAdoptedLabItems(labGroup?.payload.items), [labGroup?.payload.items])
+  const safeDrafts = useMemo(
+    () => (labGroup === undefined ? [] : filterSafeAgentDrafts('investigation-batch', labGroup.agentDrafts)),
+    [labGroup],
   )
-  const draftScope = JSON.stringify([recommendationScope, caseId, encounter.id, 'laboratory'])
-  const manualDrafts = useManualInvestigationDrafts(draftScope)
-  const pack = usePackPanelSupport({ caseId, enabled: active && !readOnly, kind: 'laboratory', revision: recommendationRevision, scope: recommendationScope })
-  const draftPreferences = useInvestigationPreferences(draftScope)
-  const unsavedExam = useOrderSetExamDraft(caseId, encounter.id)
-  const selectedItem = catalogById.get(laboratoryItemId)
-  const selectedConcept = selectedReference?.catalogItemId === laboratoryItemId ? selectedReference : undefined
-  const selectedDraft = state?.draft?.catalogItemId === laboratoryItemId ? state.draft : undefined
-  const selectedService = selectedConcept?.laboratoryService ?? selectedDraft?.laboratoryService
-    ?? referenceSearch.data?.items.find(item => item.id === laboratoryItemId)
-  const selectedDisplay = (locale === 'zh-CN' ? selectedItem?.nameZh : selectedItem?.nameEn)
-    ?? (locale === 'zh-CN' ? selectedService?.nameZh : selectedService?.nameEn)
-    ?? selectedConcept?.display
-    ?? selectedDraft?.referenceConcept?.display
-  const legacyVersion = state?.draft !== undefined ? `${state.draftVersion}:${state.draft.catalogItemId}`
-    : laboratoryItemId === '' || manualDrafts.legacyVersion !== undefined ? undefined : `unsaved:${laboratoryItemId}`
-  useEffect(() => {
-    if (readOnly || manualDrafts.failed || legacyVersion === undefined || manualDrafts.legacyVersion === legacyVersion) return
-    const id = state?.draft?.catalogItemId ?? laboratoryItemId
-    if (!draftPreferences.save(previous => ({ ...previous,
-      edits: Object.fromEntries(Object.entries(previous.edits).filter(([key]) => key !== JSON.stringify(['laboratory', id]))) }))) return
-    manualDrafts.save(previous => [...previous.filter(row => row.value.kind !== 'laboratory' || row.value.catalogItemId !== id),
-      { label: selectedDisplay ?? id, value: { source: 'manual', kind: 'laboratory', catalogItemId: id,
-        indicationCode: state?.draft?.indicationCode ?? indicationCode,
-        ...reviewedInvestigationService(selectedService ?? catalogById.get(id)) === undefined ? {} : { reviewedService: reviewedInvestigationService(selectedService ?? catalogById.get(id))! },
-      } }], legacyVersion)
-  })
-  const [composerOpen, setComposerOpen] = useState(false)
-  const serviceFor = (id: string, recommendations?: DoctorRecommendationState) => [
-    recommendations?.laboratoryServices?.find(service => service.id === id),
-    referenceSearch.data?.items.find(service => service.id === id), catalogById.get(id),
-    selectedService?.id === id ? selectedService : undefined,
-    state?.draft?.laboratoryService?.id === id ? state.draft.laboratoryService : undefined,
-  ].filter(service => service !== undefined).toSorted((left, right) => right.version - left.version
-    || (right.outpatientBilling?.version ?? 0) - (left.outpatientBilling?.version ?? 0))[0]
-  const recommendationUnavailableReason = (value: PreparationDraft | DoctorRecommendationSuggestion, recommendations?: DoctorRecommendationState): string | undefined => {
-    if (actions.save.pending || actions.issue.pending || actions.deleteDraft.pending) {
-      return messages.recommendationRequestTargetUnavailable
+  const unadoptedCount = countSafeUnadoptedDraftsInGroup(labGroup)
+
+  const catalogById = useMemo(() => new Map(catalog.map(item => [item.id, item])), [catalog])
+  const displayCacheRef = useRef<Map<string, { display: string; outpatientBilling?: ClinicalCatalog['laboratory'][number]['outpatientBilling'] }>>(new Map())
+
+  const hasUnresolvedLabIds = useMemo(() => {
+    const knownInSearch = new Set((referenceSearch.data?.items ?? []).map(item => item.id))
+    const isUnresolved = (id: string) => (
+      !catalogById.has(id) && !displayCacheRef.current.has(id) && !knownInSearch.has(id)
+    )
+    if (adoptedItems.some(item => isUnresolved(item.catalogItemId))) return true
+    for (const draft of safeDrafts) {
+      const parsed = parseAgentLabItem(draft)
+      if (parsed !== undefined && isUnresolved(parsed.catalogItemId)) return true
     }
-    if (value.kind !== 'laboratory') return messages.recommendationRequestTargetUnavailable
-    const target = serviceFor(value.catalogItemId, recommendations)
-    if (target === undefined) return 'reviewedService' in value && value.reviewedService?.outpatientBilling != null ? undefined : messages.recommendationRequestTargetUnavailable
-    if (!target.allowedIndicationCodes.includes(value.indicationCode)) return messages.recommendationRequestTargetUnavailable
-    return target.outpatientBilling === undefined ? missingInvestigationPrice(locale) : undefined
+    return false
+  }, [adoptedItems, catalogById, referenceSearch.data?.items, safeDrafts])
+
+  const hydratedLabCatalog = useQuery({
+    enabled: active && !readOnly && hasUnresolvedLabIds,
+    queryKey: ['doctor-case-lab-catalog-hydrate', caseId],
+    queryFn: ({ signal }) => searchReferenceLaboratory(caseId, '', 1, signal),
+    retry: false,
+    staleTime: 60_000,
+  })
+
+  const resolveLabDisplay = (catalogItemId: string): { display: string; outpatientBilling?: ClinicalCatalog['laboratory'][number]['outpatientBilling'] } => {
+    const local = catalogById.get(catalogItemId)
+    if (local !== undefined) {
+      return {
+        display: zh ? local.nameZh : local.nameEn,
+        outpatientBilling: local.outpatientBilling,
+      }
+    }
+    const cached = displayCacheRef.current.get(catalogItemId)
+    if (cached !== undefined) return cached
+    const fromSearch = referenceSearch.data?.items.find(item => item.id === catalogItemId)
+      ?? hydratedLabCatalog.data?.items.find(item => item.id === catalogItemId)
+    if (fromSearch !== undefined) {
+      return {
+        display: (zh ? fromSearch.nameZh : fromSearch.nameEn) ?? catalogItemId,
+        outpatientBilling: fromSearch.outpatientBilling,
+      }
+    }
+    return { display: catalogItemId }
   }
+
+  const [composerOpen, setComposerOpen] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [editError, setEditError] = useState<string | null>(null)
   const [localRequestId, setLocalRequestId] = useState<string>()
-  const handledIssueId = useRef<string | undefined>(actions.issue.successRequestId)
   const requests = state?.requests ?? []
   const selectRequest = (id: string) => { setLocalRequestId(id); onSelectRequest?.(id) }
   const activeRequest = requests.find(request => request.id === (selectedRequestId ?? localRequestId)) ?? requests[0]
   const recordRef = useRef<HTMLElement>(null)
+
+  const mutationPending = controller !== undefined && (
+    controller.editMutation.isPending
+    || controller.adoptMutation.isPending
+    || controller.dismissMutation.isPending
+  )
+
   const requestName = (request: LaboratoryRequest) => {
     const item = catalogById.get(request.catalogItemId)
-    return (locale === 'zh-CN' ? item?.nameZh : item?.nameEn)
-      ?? (locale === 'zh-CN' ? request.laboratoryService?.nameZh : request.laboratoryService?.nameEn)
+    return (zh ? item?.nameZh : item?.nameEn)
+      ?? (zh ? request.laboratoryService?.nameZh : request.laboratoryService?.nameEn)
       ?? request.referenceConcept?.display ?? request.catalogItemId
   }
-  useEffect(() => {
-    const id = actions.issue.successRequestId
-    if (id === undefined || id === handledIssueId.current || !requests.some(request => request.id === id)) return
-    handledIssueId.current = id
-    setLocalRequestId(id)
-    onSelectRequest?.(id)
-  }, [actions.issue.successRequestId, requests, onSelectRequest])
+
+  const addLaboratoryItem = (selection: LaboratoryCatalogSelection, indication: string): boolean => {
+    if (controller === undefined || readOnly || mutationPending) return false
+    if (adoptedItems.length >= 8 && !adoptedItems.some(item => item.catalogItemId === selection.catalogItemId)) {
+      setNotice(zh ? '最多保留 8 项，请先签批或移除项目。' : 'Keep at most eight tests; sign or remove a test first.')
+      return false
+    }
+    const svc = selection.laboratoryService ?? catalogById.get(selection.catalogItemId)
+    displayCacheRef.current.set(selection.catalogItemId, {
+      display: selection.display,
+      ...(svc?.outpatientBilling === undefined ? {} : { outpatientBilling: svc.outpatientBilling }),
+    })
+    const rowId = buildSafeChangesetRowId('lab', selection.catalogItemId)
+    setEditError(null)
+    setNotice('')
+    void controller.enqueueEdit([
+      {
+        groupKind: 'investigation-batch',
+        investigationKind: 'laboratory',
+        action: 'patch',
+        operations: [
+          {
+            kind: 'upsert-row',
+            fieldPath: 'investigation.items',
+            rowId,
+            value: {
+              rowId,
+              catalogItemId: selection.catalogItemId,
+              indicationCode: indication,
+            },
+          },
+        ],
+      },
+    ]).catch((error) => {
+      setEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
+    })
+    return true
+  }
+
+  const removeLabRow = async (rowId: string) => {
+    if (controller === undefined || readOnly) return
+    setEditError(null)
+    const remaining = adoptedItems.filter(item => item.rowId !== rowId)
+    try {
+      await controller.enqueueEdit([
+        remaining.length === 0 && unadoptedCount === 0
+          ? { groupKind: 'investigation-batch', investigationKind: 'laboratory', action: 'discard-group' }
+          : {
+              groupKind: 'investigation-batch',
+              investigationKind: 'laboratory',
+              action: 'patch',
+              operations: [{ kind: 'delete-row', fieldPath: 'investigation.items', rowId }],
+            },
+      ])
+    } catch (error) {
+      setEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
+    }
+  }
+
+  const discardAllLab = async () => {
+    if (controller === undefined || readOnly) return
+    setEditError(null)
+    try {
+      await controller.enqueueEdit([
+        { groupKind: 'investigation-batch', investigationKind: 'laboratory', action: 'discard-group' },
+      ])
+    } catch (error) {
+      setEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
+    }
+  }
+
+  const handleApplyOrderSet = (draft: OrderSetDraft) => {
+    if (controller === undefined || readOnly) {
+      return { addedCount: 0, reviewCount: 0 }
+    }
+    const edits: EditGroupInput[] = []
+    let labAdded = 0
+    let reviewCount = 0
+    let examDisplay: string | undefined
+
+    const labOps = draft.items
+      .filter(item => item.candidate?.kind === 'laboratory')
+      .map((item) => {
+        const candidate = item.candidate!
+        if (candidate.kind !== 'laboratory') return null
+        if (item.disposition === 'needs-review') reviewCount += 1
+        labAdded += 1
+        displayCacheRef.current.set(candidate.catalogItemId, {
+          display: candidate.display,
+          ...(candidate.outpatientBilling == null ? {} : { outpatientBilling: candidate.outpatientBilling }),
+        })
+        const rowId = buildSafeChangesetRowId('lab', candidate.catalogItemId)
+        return {
+          kind: 'upsert-row' as const,
+          fieldPath: 'investigation.items',
+          rowId,
+          value: {
+            rowId,
+            catalogItemId: candidate.catalogItemId,
+            indicationCode: candidate.indicationCode,
+          },
+        }
+      })
+      .filter((op): op is NonNullable<typeof op> => op !== null)
+
+    if (labOps.length > 0) {
+      edits.push({
+        groupKind: 'investigation-batch',
+        investigationKind: 'laboratory',
+        action: 'patch',
+        operations: labOps,
+      })
+    }
+
+    const examOps = draft.items
+      .filter(item => item.candidate?.kind === 'examination')
+      .map((item) => {
+        const candidate = item.candidate!
+        if (candidate.kind !== 'examination') return null
+        examDisplay = candidate.display
+        if (item.disposition === 'needs-review') reviewCount += 1
+        const rowId = buildSafeChangesetRowId('exam', candidate.serviceId)
+        return {
+          kind: 'upsert-row' as const,
+          fieldPath: 'investigation.items',
+          rowId,
+          value: {
+            rowId,
+            serviceId: candidate.serviceId,
+            indication: candidate.indication,
+          },
+        }
+      })
+      .filter((op): op is NonNullable<typeof op> => op !== null)
+
+    if (examOps.length > 0) {
+      edits.push({
+        groupKind: 'investigation-batch',
+        investigationKind: 'examination',
+        action: 'patch',
+        operations: examOps,
+      })
+    }
+
+    if (edits.length > 0) {
+      setEditError(null)
+      void controller.enqueueEdit(edits).catch((error) => {
+        setEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
+      })
+    }
+
+    return {
+      addedCount: labAdded,
+      ...(examDisplay === undefined
+        ? {}
+        : { extraNote: zh ? `已同步加入功能检查「${examDisplay}」` : `Also added functional examination "${examDisplay}"` }),
+      removedCount: 0,
+      reviewCount,
+    }
+  }
+
   const requestHeadingId = `laboratory-request-heading-${caseId}`
   const addButton = (
-    <Button data-agent-catalog-trigger="laboratory" disabled={manualDrafts.failed || submitting} onClick={() => setComposerOpen(true)} size="sm" type="button" variant="outline">
-      <FlaskConicalIcon data-icon="inline-start" />{locale === 'zh-CN' ? '添加检验' : 'Add laboratory item'}
+    <Button
+      data-agent-catalog-trigger="laboratory"
+      disabled={mutationPending || adoptedItems.length >= 8}
+      onClick={() => setComposerOpen(true)}
+      size="sm"
+      type="button"
+      variant="outline"
+    >
+      <FlaskConicalIcon data-icon="inline-start" />
+      {zh ? '添加检验' : 'Add laboratory item'}
     </Button>
   )
-  const [notice, setNotice] = useState('')
-  const [discardOpen, setDiscardOpen] = useState(false)
-  const [discardTarget, setDiscardTarget] = useState<string>()
-  useEffect(() => {
-    if (discardTarget === undefined) return
-    if (actions.deleteDraft.error !== null) { setDiscardTarget(undefined); return }
-    if (state?.draft !== undefined || actions.deleteDraft.success?.caseId !== caseId) return
-    if (manualDrafts.save(rows => discardTarget === 'all' ? [] : rows.filter(row => row.value.kind !== 'laboratory' || row.value.catalogItemId !== discardTarget))) setDiscardOpen(false)
-    setDiscardTarget(undefined)
+
+  const editor = (
+    <section aria-labelledby={requestHeadingId} className="flex min-w-0 flex-col gap-2" data-changeset-section="laboratory">
+      <h3 className="sr-only" id={requestHeadingId}>{messages.laboratoryOrder}</h3>
+      <OrderSetSelectorBar
+        disabled={readOnly || mutationPending}
+        itemKinds={['laboratory', 'examination']}
+        locale={locale}
+        onApply={handleApplyOrderSet}
+        target={{ caseId, scope: 'outpatient' }}
+      />
+      {notice === '' ? null : <p role="alert" className="text-xs text-destructive">{notice}</p>}
+      <DoctorDraftEditorScope id={undefined} open={composerOpen}>
+        {commit => (
+          <LaboratoryComposerDialog
+            addedItems={adoptedItems.map(item => resolveLabDisplay(item.catalogItemId).display)}
+            blocked={mutationPending}
+            locale={locale}
+            messages={messages}
+            onConfirm={(selection, indication) => {
+              const accepted = addLaboratoryItem(selection, indication)
+              if (accepted) {
+                commit()
+                dismissDraftItem(selection.catalogItemId)
+              }
+              return accepted
+            }}
+            onOpenChange={setComposerOpen}
+            open={composerOpen}
+            search={referenceSearch}
+          />
+        )}
+      </DoctorDraftEditorScope>
+    </section>
+  )
+
+  const adoptedRows = adoptedItems.map((item) => {
+    const info = resolveLabDisplay(item.catalogItemId)
+    return {
+      rowId: item.rowId,
+      title: info.display,
+      subtitle: `${messages.laboratoryIndication}：${indicationLabel(item.indicationCode, messages)}`,
+      extra: (
+        <>
+          <InvestigationPrice locale={locale} presentation="inline" price={info.outpatientBilling ?? undefined} />
+          <PendingIndicationLine
+            catalogItemId={item.catalogItemId}
+            revision={recommendationRevision}
+            scope={recommendationScope}
+            target={{ caseId, kind: 'outpatient' }}
+          />
+        </>
+      ),
+    }
   })
-  const discard = (target: string) => {
-    if (state?.draft !== undefined && (target === 'all' || state.draft.catalogItemId === target)) {
-      setDiscardTarget(target); actions.deleteDraft.onSubmit()
-    } else if (manualDrafts.save(rows => target === 'all' ? [] : rows.filter(row => row.value.kind !== 'laboratory' || row.value.catalogItemId !== target))) setDiscardOpen(false)
-  }
-  const editor = <section aria-labelledby={requestHeadingId} className="flex min-w-0 flex-col gap-2">
-    <h3 className="sr-only" id={requestHeadingId}>{messages.laboratoryOrder}</h3>
-    <OrderSetSelectorBar
-      disabled={readOnly || manualDrafts.failed || submitting}
-      itemKinds={['laboratory', 'examination']}
-      locale={locale}
-      onApply={draft => {
-        const lab = applyOrderSetLabDrafts(draft, manualDrafts, draftPreferences)
-        if (!lab.saved) {
-          return { addedCount: 0, error: locale === 'zh-CN' ? '待开清单保存失败，请检查浏览器存储后重试。' : 'Could not save pending tests.', reviewCount: 0 }
-        }
-        const { exam, removed } = syncOrderSetExamDraft(draft, unsavedExam, examDraftVersion)
-        return {
-          addedCount: lab.added,
-          ...(exam ? { extraNote: locale === 'zh-CN' ? `已同步预填功能检查「${exam.display}」` : `Pre-filled functional examination "${exam.display}"` } : {}),
-          removedCount: lab.removed + removed,
-          reviewCount: lab.review,
-        }
-      }}
-      target={{ caseId, scope: 'outpatient' }}
-    />
-    {manualDrafts.rows.length === 0 ? <p className="text-xs text-muted-foreground">{messages.laboratoryItemEmpty}</p> : null}
-    <div className="flex flex-wrap items-center gap-2">
-      <p className="text-xs text-muted-foreground">{locale === 'zh-CN' ? '同类待开项目最多 8 项，关闭、切患者和刷新后保留。' : 'Keep up to eight tests after closing, switching patients or reloading.'}</p>
-      <AlertDialog pending={actions.deleteDraft.pending} open={discardOpen} onOpenChange={setDiscardOpen}><AlertDialogTrigger render={<Button size="sm" type="button" variant="outline" disabled={submitting || actions.deleteDraft.pending} />}>
-        {locale === 'zh-CN' ? '清空待开清单' : 'Discard pending tests'}
-      </AlertDialogTrigger><AlertDialogContent><AlertDialogHeader>
-        <AlertDialogTitle>{locale === 'zh-CN' ? '丢弃全部手动待开检验？' : 'Discard all manual pending tests?'}</AlertDialogTitle>
-        <AlertDialogDescription>{locale === 'zh-CN' ? '将删除这些未提交输入，已经开立的申请不受影响。' : 'Discard the unsubmitted inputs. Issued requests remain.'}</AlertDialogDescription>
-      </AlertDialogHeader>{actions.deleteDraft.error === null ? null : <p role="alert">{getWorkspaceErrorMessage(actions.deleteDraft.error, messages)}</p>}
-      <AlertDialogFooter><AlertDialogCancel>{messages.cancel}</AlertDialogCancel><AlertDialogAction disabled={actions.deleteDraft.pending} onClick={() => discard('all')}>{locale === 'zh-CN' ? '确认清空' : 'Confirm discard'}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
-    </div>
-    {manualDrafts.failed ? <ErrorAlert message={locale === 'zh-CN' ? '待开清单无法保存或读取，已停止开立；请确认清空后再试。' : 'Pending storage is unavailable. Confirm discarding before continuing.'} title={messages.operationFailed} /> : null}
-    {notice === '' ? null : <p role="alert">{notice}</p>}
-    {actions.deleteDraft.error === null ? null : <ErrorAlert message={getWorkspaceErrorMessage(actions.deleteDraft.error, messages)} title={messages.operationFailed} />}
-    <DoctorDraftEditorScope id={undefined} open={composerOpen}>{commit => <LaboratoryComposerDialog
-      locale={locale} messages={messages} open={composerOpen} onOpenChange={setComposerOpen} search={referenceSearch}
-      blocked={manualDrafts.failed || submitting}
-      addedItems={manualDrafts.rows.map(row => row.label)}
-      onConfirm={(selection, indication) => {
-        if (manualDrafts.rows.length >= 8 && !manualDrafts.rows.some(row => row.value.kind === 'laboratory' && row.value.catalogItemId === selection.catalogItemId)) {
-          setNotice(locale === 'zh-CN' ? '最多保留 8 项，请先开立或移除项目。' : 'Keep at most eight tests; issue or remove a test first.'); return false
-        }
-        const reviewedService = reviewedInvestigationService(selection.laboratoryService ?? catalogById.get(selection.catalogItemId))
-        const saved = manualDrafts.save(previous => [...previous.filter(row => row.value.kind !== 'laboratory' || row.value.catalogItemId !== selection.catalogItemId),
-          { label: selection.display, value: { source: 'manual', kind: 'laboratory', catalogItemId: selection.catalogItemId, indicationCode: indication,
-            ...(reviewedService === undefined ? {} : { reviewedService }) } }])
-        if (saved) { commit(); dismissDraftItem(selection.catalogItemId); setNotice('') }
-        return saved
-      }}
-    />}</DoctorDraftEditorScope>
-  </section>
+
+  const agentAddRows = safeDrafts
+    .filter(draft => draft.kind === 'list-add' || draft.kind === 'fill')
+    .flatMap((draft) => {
+      const parsed = parseAgentLabItem(draft)
+      if (parsed === undefined) return []
+      const info = resolveLabDisplay(parsed.catalogItemId)
+      return [{
+        draft,
+        rowId: parsed.rowId,
+        title: info.display,
+        subtitle: `${messages.laboratoryIndication}：${indicationLabel(parsed.indicationCode, messages)}`,
+        extra: <InvestigationPrice locale={locale} presentation="inline" price={info.outpatientBilling ?? undefined} />,
+      }]
+    })
+
   const pending = (
-    <DoctorRecommendationsPanel
-      caseId={caseId}
-      kind="laboratory"
-      pack={pack}
-      inputRevision={recommendationRevision}
+    <OutpatientInvestigationDraftList
+      adoptedRows={adoptedRows}
+      agentAddRows={agentAddRows}
+      emptyText={messages.laboratoryItemEmpty}
+      errorMessage={editError}
+      footerContent={
+        <>
+          {readOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} />}
+          <OutpatientPackSuggestionsSection
+          adoptedCatalogItemIds={new Set(adoptedItems.map(item => item.catalogItemId))}
+          caseId={caseId}
+          disabled={readOnly || mutationPending}
+          enabled={active && !propReadOnly}
+          kind="laboratory"
+          locale={locale}
+          onAdoptOrderableRow={(draft) => {
+            if (draft.kind !== 'laboratory' || controller === undefined || readOnly) return
+            const rowId = buildSafeChangesetRowId('lab', draft.catalogItemId)
+            if (draft.reviewedService !== undefined) {
+              displayCacheRef.current.set(draft.catalogItemId, {
+                display: resolveLabDisplay(draft.catalogItemId).display,
+                ...(draft.reviewedService.outpatientBilling === undefined || draft.reviewedService.outpatientBilling === null
+                  ? {}
+                  : { outpatientBilling: draft.reviewedService.outpatientBilling }),
+              })
+            }
+            setEditError(null)
+            void controller.enqueueEdit([
+              {
+                groupKind: 'investigation-batch',
+                investigationKind: 'laboratory',
+                action: 'patch',
+                operations: [
+                  {
+                    kind: 'upsert-row',
+                    fieldPath: 'investigation.items',
+                    rowId,
+                    value: {
+                      rowId,
+                      catalogItemId: draft.catalogItemId,
+                      indicationCode: draft.indicationCode,
+                    },
+                  },
+                ],
+              },
+            ]).catch((error) => {
+              setEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
+            })
+          }}
+          revision={recommendationRevision}
+          scope={recommendationScope}
+        />
+        </>
+      }
+      group={labGroup}
+      headerActions={readOnly ? null : addButton}
+      investigationKind="laboratory"
       locale={locale}
-      scope={recommendationScope}
-      enabled={active && !readOnly}
-      disabled={manualDrafts.failed || actions.save.pending || actions.issue.pending || actions.deleteDraft.pending}
-      orderGate={orderGate}
-      encounter={encounter}
-      expectedDraftVersion={state?.draftVersion ?? 0}
-      resolveExistingDraft={state?.draft !== undefined}
-      manualControls={readOnly ? null : addButton}
-      manualItems={manualDrafts.rows}
-      onManualChange={item => {
-        if (item.value.kind !== 'laboratory' || item.value.source !== 'manual') return false
-        const id = item.value.catalogItemId
-        return manualDrafts.save(previous => [...previous.filter(row => row.value.kind !== 'laboratory' || row.value.catalogItemId !== id), item])
+      onAdoptAll={() => {
+        if (labGroup !== undefined) {
+          controller?.adoptMutation.mutate({ scope: 'section', groupId: labGroup.groupId })
+        }
       }}
-      onConfirmed={(values, result) => {
-        if (result.recordIds[0] !== undefined) selectRequest(result.recordIds[0])
-        const saved = manualDrafts.save(previous => previous.filter(row => !values.some(value => value.source === 'manual' && value.kind === 'laboratory'
-          && row.value.kind === 'laboratory' && row.value.catalogItemId === value.catalogItemId && row.value.indicationCode === value.indicationCode
-          && (row.value.reviewedService === undefined || row.value.reviewedService.version === value.reviewedService?.version
-            && row.value.reviewedService.outpatientBilling?.version === value.reviewedService.outpatientBilling?.version))))
-        if (!saved) return false
-        if (!values.some(value => value.source === 'manual' && value.kind === 'laboratory' && value.catalogItemId === laboratoryItemId && value.indicationCode === indicationCode)) return true
-        onLaboratoryItemChange(''); onIndicationChange(''); setSelectedReference(undefined)
-        return true
+      onAdoptDraft={(draft, confirmStale) => {
+        if (labGroup !== undefined) {
+          controller?.adoptMutation.mutate({
+            scope: 'entry',
+            groupId: labGroup.groupId,
+            draftId: draft.draftId,
+            ...(confirmStale ? { confirmStale: true } : {}),
+          })
+        }
       }}
-      onManualRemove={value => {
-        if (value.kind === 'laboratory') discard(value.catalogItemId)
+      onDiscardAllAdopted={() => { void discardAllLab() }}
+      onDismissDraft={(draftId) => {
+        controller?.dismissMutation.mutate({ mode: 'entries', draftIds: [draftId] })
       }}
-      unavailableReason={recommendationUnavailableReason}
-      manualUnavailableReason={recommendationUnavailableReason}
-      investigationServiceFor={(value, recommendations) => value.kind === 'laboratory' ? reviewedInvestigationService(
-        serviceFor(value.catalogItemId, recommendations),
-      ) ?? value.reviewedService : undefined}
-      itemDetails={value => value.kind === 'laboratory' ? <><InvestigationPrice locale={locale} presentation="inline" price={value.reviewedService?.outpatientBilling ?? undefined} /><PendingIndicationLine target={{ caseId: caseId, kind: 'outpatient' }} catalogItemId={value.catalogItemId} revision={recommendationRevision} scope={recommendationScope} /></> : null}
+      onRemoveAdoptedRow={(rowId) => { void removeLabRow(rowId) }}
+      onUndoTurn={(turnId) => {
+        controller?.dismissMutation.mutate({ mode: 'turn', turnId })
+      }}
+      pending={mutationPending}
+      previewGroup={previewGroup}
+      readOnly={readOnly}
+      regionLabel={zh ? '待签批检验项目' : 'Pending laboratory orders'}
     />
   )
   return (
     <>
-      {readOnly || activeRequest === undefined || activeRequest.status === 'cancelled' ? null : <DoctorRecordReviewNotice caseId={caseId}
+      {propReadOnly || activeRequest === undefined || activeRequest.status === 'cancelled' ? null : <DoctorRecordReviewNotice caseId={caseId}
         authoredAt={activeRequest.authoredAt} locale={locale} onReview={() => {
           selectRequest(activeRequest.id)
           requestAnimationFrame(() => { recordRef.current?.scrollIntoView({ block: 'nearest' }); recordRef.current?.focus() })
         }} />}
       <InvestigationRequestWorkspace
-        actionRecords={actionContext === undefined ? undefined : <OutpatientInvestigationActions locale={locale} context={actionContext} kind="laboratory" records={requests.map(request => ({ request, title: requestName(request), statusLabel: laboratoryRequestStatusLabel(request, messages) }))} onSelectRequest={selectRequest} selectedRequestId={activeRequest?.id} readOnly={readOnly} />}
+        actionRecords={actionContext === undefined ? undefined : <OutpatientInvestigationActions locale={locale} context={actionContext} kind="laboratory" records={requests.map(request => ({ request, title: requestName(request), statusLabel: laboratoryRequestStatusLabel(request, messages) }))} onSelectRequest={selectRequest} selectedRequestId={activeRequest?.id} readOnly={propReadOnly} />}
         entry={readOnly ? null : editor} pending={pending}
         locale={locale} selectedRequestId={activeRequest?.id} onSelectRequest={selectRequest}
         requests={requests.map(request => ({ id: request.id, title: requestName(request),
@@ -666,7 +904,7 @@ function LaboratoryRequestEditor({
             {activeRequest.report === undefined ? null : (
               <LaboratoryRequestReport correctionAction={actions.correct}
                 itemName={requestName(activeRequest)} key={`report:${activeRequest.id}:${activeRequest.report.diagnosticReportId}`}
-                locale={locale} messages={messages} readOnly={readOnly} request={activeRequest} selectedReportId={selectedReportId} showCorrection={showCorrection} />
+                locale={locale} messages={messages} readOnly={propReadOnly} request={activeRequest} selectedReportId={selectedReportId} showCorrection={showCorrection} />
             )}
           </section>
         )}

@@ -46,7 +46,7 @@ export async function runMultiChargePatientJourney(cashier: Page, doctor: Page, 
   await satisfyOutpatientOrderPrerequisitesAndRefresh(doctor, server.origin, second.outpatientCaseId)
   await openWorkspaceTab(doctor, '检验检查')
   const firstRequest = await issueDoctorLaboratoryRequest(doctor, { query: '白细胞', name: laboratoryName, code: '0100101A' })
-  await doctor.getByRole('tab', { name: /^检验 \d+$/ }).click()
+  await doctor.getByRole('tab', { name: /^检验(?:\s+\d+)?$/ }).click()
   await issueDoctorLaboratoryRequest(doctor, { query: '血红蛋白', name: '合成血红蛋白', code: '0100501A' })
   const secondTarget = { origin: server.origin, caseId: second.outpatientCaseId }
   const secondClinical = await readDoctorBillingCase(doctor, secondTarget)

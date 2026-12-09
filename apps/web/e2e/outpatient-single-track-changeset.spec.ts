@@ -1,0 +1,489 @@
+import { randomUUID } from 'node:crypto'
+import { clinicalCatalogSchema, doctorCaseDetailSchema } from '@clinmesh/contracts/his'
+import { startBrowserServer } from '../../server/tests/browser-server.ts'
+import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
+import { test as base, expect } from './fixtures.ts'
+import {
+  defaultE2eOutpatientGateDocument,
+  stubOutpatientQualityChatPayload,
+} from './outpatient-order-gate.fixture.ts'
+import { closeQueue, expectConsultationStarted, openQueue } from './queue-overlay.fixture.ts'
+import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
+
+async function startSingleTrackServer(webRoot: string, enableClinicalProposal: boolean) {
+  return startBrowserServer(webRoot, {
+    ...(enableClinicalProposal ? { extraEnabledModules: ['clinical-proposal'] as const } : {}),
+    patientPersonaModel: 'synthetic-persona',
+    syntheaProvider: new StubSyntheaProvider(),
+    chatCompletionsProvider: {
+      completeJson: async (input) => {
+        const quality = stubOutpatientQualityChatPayload(input)
+        if (quality !== undefined) return { model: input.model, content: JSON.stringify(quality) }
+        if (input.schemaName !== 'patient_persona') {
+          throw new Error(`Unexpected synthetic schema: ${input.schemaName}`)
+        }
+        return {
+          model: input.model,
+          content: JSON.stringify({
+            ...persona,
+            chiefComplaint: '阵发性咳嗽伴发热两天',
+            symptomExperience: '两天前开始阵发性咳嗽、发热，最高体温 38.4℃。',
+            openingStatement: '医生您好，我这两天咳嗽发烧。',
+          }),
+        }
+      },
+    },
+  })
+}
+
+async function issueOutpatientAssistGrant(
+  server: Awaited<ReturnType<typeof startBrowserServer>>,
+): Promise<string> {
+  const adminSignIn = await server.runtime.app.request('/api/auth/sign-in/email', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: server.origin },
+    body: JSON.stringify({ email: 'admin@demo.clinmesh.local', password: server.password }),
+  })
+  expect(adminSignIn.status).toBe(200)
+  const adminCookie = adminSignIn.headers.get('set-cookie')?.split(';')[0] ?? ''
+  expect(adminCookie).not.toBe('')
+
+  const doctorSignIn = await server.runtime.app.request('/api/auth/sign-in/email', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: server.origin },
+    body: JSON.stringify({ email: 'doctor@demo.clinmesh.local', password: server.password }),
+  })
+  expect(doctorSignIn.status).toBe(200)
+  const doctorCookie = doctorSignIn.headers.get('set-cookie')?.split(';')[0] ?? ''
+  const doctorContextRes = await server.runtime.app.request('/api/auth/context', {
+    headers: { cookie: doctorCookie },
+  })
+  expect(doctorContextRes.status).toBe(200)
+  const doctorContext = await doctorContextRes.json() as {
+    actor: { practitionerRoleId: string }
+  }
+  const adminHeaders = new Headers({
+    cookie: adminCookie,
+    origin: server.origin,
+    'x-clinmesh-practitioner-role': 'practitioner-role-administrator',
+  })
+  const client = await server.runtime.identity.createAgentClient(
+    adminHeaders,
+    { name: `e2e-outpatient-agent-${randomUUID().slice(0, 8)}` },
+    randomUUID(),
+  )
+  const grant = await server.runtime.identity.createAgentGrant(
+    adminHeaders,
+    {
+      agentClientId: client.agentClientId,
+      operationIds: ['clinical-changeset.propose', 'clinical-changeset.read'],
+      practitionerRoleId: doctorContext.actor.practitionerRoleId,
+      purpose: 'assist',
+      ttlSeconds: 3_600,
+    },
+    randomUUID(),
+  )
+  return grant.token
+}
+
+const test = base.extend<{
+  singleTrackServer: Awaited<ReturnType<typeof startBrowserServer>>
+  outpatientCase: Awaited<ReturnType<typeof startConsultationCase>>
+}>({
+  singleTrackServer: async ({ webRoot }, use) => {
+    const server = await startSingleTrackServer(webRoot, true)
+    try { await use(server) } finally { await server.close() }
+  },
+  outpatientCase: async ({ singleTrackServer }, use) => {
+    const created = await startConsultationCase(
+      singleTrackServer.runtime,
+      singleTrackServer.password,
+      singleTrackServer.origin,
+      { chiefComplaint: '阵发性咳嗽伴发热两天', temperatureC: 38.4 },
+    )
+    await use(created)
+  },
+})
+
+async function openStartedOutpatientCase(
+  page: import('@playwright/test').Page,
+  origin: string,
+  password: string,
+) {
+  await page.goto(`${origin}/consultation`)
+  await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
+  await page.getByLabel('账户密码').fill(password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await openQueue(page)
+  await page.getByRole('tab', { name: '待诊', exact: true }).click()
+  await page.getByRole('button', { name: /^选择病例 / }).click()
+  await page.getByRole('button', { name: '开始首诊', exact: true }).click()
+  await expectConsultationStarted(page)
+  await closeQueue(page)
+}
+
+test('single-track inline draft lifecycle: B4 single-track marker, unadopted-only sign-bar hiding, direct typing adoption without focus drop, locked-field suggestion compare/ignore, and list adopt/undo', async ({
+  page,
+  singleTrackServer: server,
+  outpatientCase,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  const pageErrors: string[] = []
+  page.on('pageerror', error => pageErrors.push(error.message))
+  await openStartedOutpatientCase(page, server.origin, server.password)
+
+  // B4：单轨工作面带 data-agent-single-track="true"
+  await expect(page.locator('[data-agent-single-track="true"]').first()).toBeVisible()
+
+  const signBar = page.locator('[data-changeset-sign-bar="true"]')
+  // 空白态：底部不出现签批栏，仅显示唯一底部完诊栏
+  await expect(signBar).toHaveCount(0)
+  await expect(page.locator('[data-completion-trigger]')).toBeVisible()
+
+  const catalog = clinicalCatalogSchema.parse(
+    await (await page.request.get(`${server.origin}/api/his/v1/catalogs/clinical`)).json(),
+  )
+  const fever = catalog.diagnoses.find(item => item.code === 'R50.9')!
+  const labItem = catalog.laboratory[0]!
+  const agentToken = await issueOutpatientAssistGrant(server)
+
+  // 第一轮智能体提出：填写空字段（主诉、现病史）+ 诊断行 + 检验行
+  const propose1 = await page.request.post(`${server.origin}/api/his/v1/clinical-changesets/actions/propose`, {
+    headers: {
+      authorization: `Bearer ${agentToken}`,
+      'content-type': 'application/json',
+      'idempotency-key': `e2e-propose-1-${randomUUID()}`,
+      origin: server.origin,
+    },
+    data: {
+      input: {
+        subjectKind: 'outpatient',
+        subjectId: outpatientCase.outpatientCaseId,
+        expectedRev: 0,
+        turnId: 'e2e-turn-1',
+        proposals: [
+          {
+            groupKind: 'clinical-note',
+            entries: [
+              {
+                draftId: 'draft-cc-1',
+                fieldPath: 'clinicalNote.chiefComplaint',
+                operation: 'set',
+                value: '阵发性咳嗽伴发热两天',
+              },
+              {
+                draftId: 'draft-hpi-1',
+                fieldPath: 'clinicalNote.presentIllness',
+                operation: 'set',
+                value: '患者两天前起阵发性咳嗽，伴发热最高 38.4℃。',
+              },
+            ],
+          },
+          {
+            groupKind: 'diagnosis-set',
+            entries: [
+              {
+                draftId: 'draft-dx-1',
+                fieldPath: 'diagnosis.items',
+                operation: 'list-add',
+                rowId: 'dx-agent-1',
+                value: {
+                  rowId: 'dx-agent-1',
+                  catalogItemId: fever.id,
+                  role: 'primary',
+                  note: '发热待查初筛',
+                },
+              },
+            ],
+          },
+          {
+            groupKind: 'investigation-batch',
+            investigationKind: 'laboratory',
+            entries: [
+              {
+                draftId: 'draft-lab-1',
+                fieldPath: 'investigation.items',
+                operation: 'list-add',
+                rowId: 'lab-agent-1',
+                value: {
+                  rowId: 'lab-agent-1',
+                  catalogItemId: labItem.id,
+                  indicationCode: labItem.allowedIndicationCodes[0]!,
+                },
+              },
+            ],
+          },
+        ],
+      },
+    },
+  })
+  expect(propose1.status(), await propose1.text()).toBe(200)
+
+  // 刷新或由可见轮询发现外部提出；这里刷新以立即观察状态
+  await page.reload()
+  await openWorkspaceTab(page, '病历记录')
+
+  // B1：仅有未采纳草稿时，底部签批栏仍不出现；页签仅对非零项显示数字（处方为 0 不带数字）
+  await expect(signBar).toHaveCount(0)
+  await expect(page.getByRole('tab', { name: '病历记录', exact: true })).toContainText('2')
+  await expect(page.getByRole('tab', { name: '诊断', exact: true })).toContainText('1')
+  await expect(page.getByRole('tab', { name: '检验检查', exact: true })).toContainText('1')
+  await expect(page.getByRole('tab', { name: '处方', exact: true })).not.toContainText('0')
+
+  // 空字段原位淡色填充，不贴“助手建议”等文字标签
+  const noteSection = page.locator('[data-changeset-section="record"]')
+  await expect(noteSection.locator('[data-changeset-field="clinicalNote.chiefComplaint"]')).toHaveAttribute('data-changeset-draft-mode', 'fill')
+  await expect(noteSection.locator('[data-changeset-field="clinicalNote.presentIllness"]')).toHaveAttribute('data-changeset-draft-mode', 'fill')
+  await expect(noteSection).not.toContainText('助手建议')
+
+  // 医生直接在主诉字段连续键入：视同采纳并锁定字段、淡色消失、不丢焦点，且底部签批栏替代完诊栏出现
+  const chiefInput = page.getByLabel('主诉', { exact: true })
+  await chiefInput.click()
+  await chiefInput.pressSequentially('，夜间加重')
+  await expect(chiefInput).toBeFocused()
+  await expect(chiefInput).toHaveValue('阵发性咳嗽伴发热两天，夜间加重')
+  await chiefInput.blur()
+  await expect(noteSection.locator('[data-changeset-field="clinicalNote.chiefComplaint"]')).not.toHaveAttribute('data-changeset-draft-mode', 'fill')
+  await expect(signBar).toBeVisible()
+  await expect(signBar.getByRole('button', { name: '签批 (1)', exact: true })).toBeVisible()
+
+  // 第二轮智能体提出针对医生已锁定主诉字段：不覆盖医生内容，仅在字段底部展示单行「有补充建议 · 查看」
+  const readCs = await page.request.get(
+    `${server.origin}/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${outpatientCase.outpatientCaseId}`,
+  )
+  const csRev = ((await readCs.json()) as { changeset: { rev: number } }).changeset.rev
+  const propose2 = await page.request.post(`${server.origin}/api/his/v1/clinical-changesets/actions/propose`, {
+    headers: {
+      authorization: `Bearer ${agentToken}`,
+      'content-type': 'application/json',
+      'idempotency-key': `e2e-propose-2-${randomUUID()}`,
+      origin: server.origin,
+    },
+    data: {
+      input: {
+        subjectKind: 'outpatient',
+        subjectId: outpatientCase.outpatientCaseId,
+        expectedRev: csRev,
+        turnId: 'e2e-turn-2',
+        proposals: [
+          {
+            groupKind: 'clinical-note',
+            entries: [
+              {
+                draftId: 'draft-cc-suggest-2',
+                fieldPath: 'clinicalNote.chiefComplaint',
+                operation: 'set',
+                value: '咳嗽发热伴咽痛两天',
+              },
+            ],
+          },
+        ],
+      },
+    },
+  })
+  expect(propose2.status(), await propose2.text()).toBe(200)
+
+  // 等待可见轮询（4s）自动发现新建议且不覆盖医生已填写内容
+  const suggestionTrigger = page.getByTestId('draft-suggestion-trigger-clinicalNote.chiefComplaint')
+  await expect(suggestionTrigger).toBeVisible({ timeout: 10_000 })
+  await expect(suggestionTrigger).toHaveText('有补充建议 · 查看')
+  await expect(chiefInput).toHaveValue('阵发性咳嗽伴发热两天，夜间加重')
+
+  // 展开对比视图，验证替换 / 追加 / 忽略，选择忽略后不留任何痕迹行
+  await suggestionTrigger.click()
+  const compareBox = page.getByTestId('draft-suggestion-compare-clinicalNote.chiefComplaint')
+  await expect(compareBox).toBeVisible()
+  await expect(compareBox).toContainText('阵发性咳嗽伴发热两天，夜间加重')
+  await expect(compareBox).toContainText('咳嗽发热伴咽痛两天')
+  await expect(compareBox.getByRole('button', { name: '替换', exact: true })).toBeVisible()
+  await expect(compareBox.getByRole('button', { name: '追加', exact: true })).toBeVisible()
+  await compareBox.getByRole('button', { name: '忽略', exact: true }).click()
+  await expect(compareBox).toHaveCount(0)
+  await expect(suggestionTrigger).toHaveCount(0)
+  await expect(chiefInput).toHaveValue('阵发性咳嗽伴发热两天，夜间加重')
+
+  // 诊断页签：助手新增行淡色插入，区块顶部点击「全部采纳」后转为已采纳行，底部签批栏变为 2 组
+  await openWorkspaceTab(page, '诊断')
+  const dxRegion = page.getByRole('region', { name: '待签批诊断清单', exact: true })
+  await expect(dxRegion.locator('[data-changeset-row-mode="agent-add"]')).toHaveCount(1)
+  await dxRegion.getByRole('button', { name: '全部采纳', exact: true }).click()
+  await expect(dxRegion.locator('[data-changeset-row-mode="agent-add"]')).toHaveCount(0)
+  await expect(dxRegion.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(1)
+  await expect(signBar.getByRole('button', { name: '签批 (2)', exact: true })).toBeVisible()
+
+  // 检验页签：助手新增行可通过区块顶部「撤销本轮」撤回
+  await openWorkspaceTab(page, '检验检查')
+  const labRegion = page.getByRole('region', { name: '待签批检验项目', exact: true })
+  await expect(labRegion.locator('[data-changeset-row-mode="agent-add"]')).toHaveCount(1)
+  await labRegion.getByRole('button', { name: '撤销本轮', exact: true }).click()
+  await expect(labRegion.locator('[data-changeset-row-mode="agent-add"]')).toHaveCount(0)
+  expect(pageErrors).toEqual([])
+})
+
+test('unsigned prerequisite notice offers bundle-signing clinical note, primary diagnosis, and laboratory order together', async ({
+  page,
+  singleTrackServer: server,
+  outpatientCase,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await openStartedOutpatientCase(page, server.origin, server.password)
+
+  const catalog = clinicalCatalogSchema.parse(
+    await (await page.request.get(`${server.origin}/api/his/v1/catalogs/clinical`)).json(),
+  )
+  const fever = catalog.diagnoses.find(item => item.code === 'R50.9')!
+
+  // 依次在门诊病历、诊断、功能检查页签暂存待签批内容（全部未签批）
+  await openWorkspaceTab(page, '病历记录')
+  const fields: ReadonlyArray<readonly [string, string]> = [
+    ['主诉', defaultE2eOutpatientGateDocument.chiefComplaint],
+    ['现病史', defaultE2eOutpatientGateDocument.historyOfPresentIllness],
+    ['体格检查', defaultE2eOutpatientGateDocument.physicalExamination],
+    ['评估', defaultE2eOutpatientGateDocument.assessment],
+    ['处置', defaultE2eOutpatientGateDocument.disposition],
+    ['随访', defaultE2eOutpatientGateDocument.followUp],
+  ]
+  for (const [label, value] of fields) {
+    await page.getByLabel(label, { exact: true }).fill(value)
+  }
+  await page.getByLabel('随访', { exact: true }).blur()
+
+  await openWorkspaceTab(page, '诊断')
+  await page.getByRole('button', { name: '添加诊断', exact: true }).click()
+  const dxDialog = page.getByRole('dialog', { name: '选择诊断', exact: true })
+  await dxDialog.getByRole('button', { name: `选择 ${fever.nameZh} ${fever.code}`, exact: true }).click()
+  await dxDialog.getByRole('button', { name: '加入诊断', exact: true }).click()
+  await dxDialog.getByRole('button', { name: '完成选择', exact: true }).click()
+
+  await openWorkspaceTab(page, '检验检查')
+  await page.getByRole('tab', { name: /^功能检查(?:\s+\d+)?$/ }).click()
+  await page.getByLabel('检查指征', { exact: true }).fill('阵发性咳嗽伴发热，常规排查心电改变')
+  await page.getByRole('button', { name: '添加功能检查', exact: true }).click()
+
+  const signBar = page.locator('[data-changeset-sign-bar="true"]')
+  await expect(signBar.getByRole('button', { name: '签批 (3)', exact: true })).toBeVisible()
+
+  // 仅勾选「功能检查」发起签批：触发 409 CHANGESET_PREREQUISITE_UNSIGNED，原位出现「一并签署病历与诊断」入口
+  await signBar.getByRole('button', { name: '选择签批项', exact: true }).click()
+  const selector = signBar.locator('[data-changeset-group-selector="true"]')
+  await selector.getByRole('checkbox', { name: '门诊病历', exact: true }).click()
+  await selector.getByRole('checkbox', { name: '诊断', exact: true }).click()
+  await signBar.getByRole('button', { name: '签批 (1)', exact: true }).click()
+
+  const prerequisiteNotice = signBar.locator('[data-changeset-prerequisite-notice="true"]')
+  await expect(prerequisiteNotice).toBeVisible()
+  await prerequisiteNotice.getByRole('button', { name: '一并签署病历与诊断', exact: true }).click()
+
+  const summaryDialog = page.getByRole('alertdialog', { name: '签批确认（3 项）', exact: true })
+  await expect(summaryDialog).toBeVisible()
+  const signResp = page.waitForResponse(response => response.request().method() === 'POST'
+    && new URL(response.url()).pathname === '/api/his/v1/clinical-changesets/actions/sign')
+  await summaryDialog.getByRole('button', { name: '确认签批', exact: true }).click()
+  expect((await signResp).status()).toBe(200)
+  await expect(summaryDialog).toHaveCount(0)
+  await expect(signBar).toHaveCount(0)
+
+  const detail = doctorCaseDetailSchema.parse(
+    await (await page.request.get(`${server.origin}/api/his/v1/doctor/cases/${outpatientCase.outpatientCaseId}`)).json(),
+  )
+  expect(detail.clinicalDocument?.signed.length).toBeGreaterThanOrEqual(1)
+  expect(detail.diagnosis?.confirmation?.entries.some(entry => entry.role === 'primary')).toBe(true)
+  expect(detail.examinationRequests?.requests).toHaveLength(1)
+})
+
+test('B6 legacy sessionStorage migration banner migrates old drafts into changeset and supports one-click discard', async ({
+  page,
+  singleTrackServer: server,
+  outpatientCase,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await openStartedOutpatientCase(page, server.origin, server.password)
+
+  const detail = doctorCaseDetailSchema.parse(
+    await (await page.request.get(`${server.origin}/api/his/v1/doctor/cases/${outpatientCase.outpatientCaseId}`)).json(),
+  )
+  const catalog = clinicalCatalogSchema.parse(
+    await (await page.request.get(`${server.origin}/api/his/v1/catalogs/clinical`)).json(),
+  )
+  const fever = catalog.diagnoses.find(item => item.code === 'R50.9')!
+
+  const dxKey = `clinmesh.outpatient-investigation.diagnosis:v1:${JSON.stringify(['scope', detail.caseId, detail.encounter.id, 'diagnosis'])}`
+  const examKey = `clinmesh.outpatient-investigation.examination-form:${JSON.stringify([detail.caseId, detail.encounter.id])}`
+
+  await page.evaluate(
+    ({ dxKey: k1, examKey: k2, feverId }) => {
+      sessionStorage.setItem(k1, JSON.stringify({
+        dirty: true,
+        entries: [{ catalogItemId: feverId, role: 'primary', note: '旧私稿迁入诊断' }],
+      }))
+      sessionStorage.setItem(k2, JSON.stringify({
+        serviceId: 'examination-ecg-12-lead',
+        indication: '旧私稿迁入心电图指征',
+      }))
+    },
+    { dxKey, examKey, feverId: fever.id },
+  )
+
+  await page.reload()
+  const banner = page.locator('[data-legacy-draft-migration-banner="true"]')
+  await expect(banner).toBeVisible()
+  await expect(banner).toContainText('发现未提交的本地草稿（2 项）')
+
+  await banner.getByRole('button', { name: '迁入', exact: true }).click()
+  await expect(banner).toHaveCount(0)
+
+  // 旧 sessionStorage 键已被清空，迁入内容已落库待签批变更
+  const remaining = await page.evaluate(
+    ({ dxKey: k1, examKey: k2 }) => [sessionStorage.getItem(k1), sessionStorage.getItem(k2)],
+    { dxKey, examKey },
+  )
+  expect(remaining).toEqual([null, null])
+
+  await openWorkspaceTab(page, '诊断')
+  await expect(page.getByRole('region', { name: '待签批诊断清单', exact: true })).toContainText(fever.nameZh)
+  await openWorkspaceTab(page, '检验检查')
+  await page.getByRole('tab', { name: /^功能检查 1$/ }).click()
+  await expect(page.getByRole('region', { name: '待签批功能检查', exact: true })).toContainText('旧私稿迁入心电图指征')
+
+  // 再次注入旧私稿并点击「丢弃」：无需二次确认即清除并收起横幅
+  await page.evaluate(
+    ({ examKey: k2 }) => {
+      sessionStorage.setItem(k2, JSON.stringify({
+        serviceId: 'examination-ecg-12-lead',
+        indication: '应被一键丢弃的旧私稿',
+      }))
+    },
+    { examKey },
+  )
+  await page.reload()
+  await expect(banner).toBeVisible()
+  await expect(banner).toContainText('发现未提交的本地草稿（1 项）')
+  await banner.getByRole('button', { name: '丢弃', exact: true }).click()
+  await expect(banner).toHaveCount(0)
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  expect(await page.evaluate(k => sessionStorage.getItem(k), examKey)).toBeNull()
+})
+
+base('shows graceful notice without crashing when clinical-proposal module is not enabled', async ({
+  page,
+  webRoot,
+}) => {
+  const server = await startSingleTrackServer(webRoot, false)
+  try {
+    await startConsultationCase(server.runtime, server.password, server.origin, {
+      chiefComplaint: '常规复诊咨询',
+      temperatureC: 36.8,
+    })
+    const pageErrors: string[] = []
+    page.on('pageerror', error => pageErrors.push(error.message))
+
+    await openStartedOutpatientCase(page, server.origin, server.password)
+    const notice = page.getByTestId('clinical-proposal-disabled-notice')
+    await expect(notice).toBeVisible()
+    await expect(notice).toContainText('待签批变更模块未启用')
+    await expect(page.locator('[data-changeset-sign-bar="true"]')).toHaveCount(0)
+    expect(pageErrors).toEqual([])
+  } finally {
+    await server.close()
+  }
+})

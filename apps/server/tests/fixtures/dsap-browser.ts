@@ -653,6 +653,7 @@ export async function startDsapBrowserServer(webRoot: string) {
     try { corpus.importDocuments(pciGuidelineDocuments()) } finally { corpus.close() }
     app = await startBrowserServer(webRoot, {
       activeReferenceReleaseId: dsapReferenceReleaseId,
+      extraEnabledModules: ['clinical-proposal'],
       guidelineDatabasePath,
       referenceDatabasePath: await buildDsapReferenceDb(directory),
     })

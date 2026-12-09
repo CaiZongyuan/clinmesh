@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { expect, type Page } from '@playwright/test'
+import { expect, type Page, type Response as PlaywrightResponse } from '@playwright/test'
 import { z } from 'zod'
+import { signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import {
   clinicalCatalogSchema,
   clinicalDocumentDraftResponseSchema,
@@ -273,6 +274,97 @@ export async function satisfyActiveInProgressOutpatientOrderPrerequisitesAndRefr
   return satisfyOutpatientOrderPrerequisitesAndRefresh(page, origin, active.caseId)
 }
 
+export async function signChangesetInWorkspace(
+  page: Page,
+  options: {
+    readonly expectedGroups?: number | undefined
+    readonly onlyGroupLabels?: readonly string[] | undefined
+    readonly overrideReasonLabel?: string | undefined
+    readonly overrideNote?: string | undefined
+    readonly expectSuccess?: boolean | undefined
+  } = {},
+): Promise<PlaywrightResponse> {
+  const bar = page.locator('[data-changeset-sign-bar="true"]')
+  await expect(bar).toBeVisible()
+
+  if (options.onlyGroupLabels !== undefined && options.onlyGroupLabels.length > 0) {
+    const selectToggle = bar.getByRole('button', { name: '选择签批项', exact: true })
+    if (await selectToggle.isVisible()) {
+      await selectToggle.click()
+      const selector = bar.locator('[data-changeset-group-selector="true"]')
+      await expect(selector).toBeVisible()
+      const checkboxes = selector.getByRole('checkbox')
+      const count = await checkboxes.count()
+      for (let i = 0; i < count; i += 1) {
+        const cb = checkboxes.nth(i)
+        const label = await cb.getAttribute('aria-label')
+        const shouldCheck = label !== null && options.onlyGroupLabels.includes(label)
+        const checked = (await cb.getAttribute('aria-checked')) === 'true'
+        if (checked !== shouldCheck) {
+          await cb.click()
+        }
+      }
+    }
+  }
+
+  const trigger = options.expectedGroups === undefined
+    ? bar.getByRole('button', { name: /^签批 \(\d+\)$/ })
+    : bar.getByRole('button', { name: `签批 (${options.expectedGroups})`, exact: true })
+  await expect(trigger).toBeEnabled()
+  await trigger.click()
+
+  const summaryDialog = page.getByRole('alertdialog', { name: /^签批确认（/ })
+  const inlineConfirm = bar.getByRole('button', { name: '确认签批', exact: true })
+  await expect(summaryDialog.or(inlineConfirm)).toBeVisible()
+
+  const signResponsePromise = page.waitForResponse(
+    response => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/api/his/v1/clinical-changesets/actions/sign',
+  )
+  if (await summaryDialog.isVisible()) {
+    if (options.overrideReasonLabel !== undefined) {
+      await summaryDialog.getByRole('combobox', { name: '临床放行原因', exact: true }).click()
+      await page.getByRole('option', { name: options.overrideReasonLabel, exact: true }).click()
+    }
+    if (options.overrideNote !== undefined) {
+      await summaryDialog.getByLabel('临床放行说明', { exact: true }).fill(options.overrideNote)
+    }
+    const confirmButton = summaryDialog.getByRole('button', { name: '确认签批', exact: true })
+    await expect(confirmButton).toBeEnabled()
+    await confirmButton.click()
+  } else {
+    await inlineConfirm.click()
+  }
+  const response = await signResponsePromise
+  if (options.expectSuccess !== false) {
+    expect(response.status(), await response.text()).toBe(200)
+    await expect(summaryDialog).toHaveCount(0)
+  }
+  return response
+}
+
+export async function extractIssuedInvestigationRequestIds(
+  signResponse: PlaywrightResponse,
+  investigationKind: 'laboratory' | 'examination' | 'imaging' | 'pathology',
+): Promise<string[]> {
+  const parsed = signClinicalChangesetResponseSchema.parse(await signResponse.json())
+  const ids: string[] = []
+  for (const outcome of parsed.data.groups) {
+    if (outcome.groupKind !== 'investigation-batch' || outcome.investigationKind !== investigationKind) continue
+    const receiptData = outcome.receipt?.data
+    const requests = receiptData !== null && typeof receiptData === 'object' && !Array.isArray(receiptData)
+      ? (receiptData as Record<string, unknown>).requests
+      : outcome.receipt?.requests
+    if (!Array.isArray(requests)) continue
+    for (const item of requests) {
+      if (item !== null && typeof item === 'object' && typeof (item as Record<string, unknown>).id === 'string') {
+        ids.push((item as Record<string, unknown>).id as string)
+      }
+    }
+  }
+  return ids
+}
+
 export async function signInitialOutpatientRecordInWorkspace(
   page: Page,
   overrides: Partial<ClinicalDocumentContent> = {},
@@ -297,9 +389,6 @@ export async function signInitialOutpatientRecordInWorkspace(
       await input.fill(defaultE2eOutpatientGateDocument[field] ?? '')
     }
   }
-  await page.getByRole('button', { name: '签署病历', exact: true }).click()
-  const dialog = page.getByRole('alertdialog', { name: '确认签署病历', exact: true })
-  await expect(dialog).toBeVisible()
-  await dialog.getByRole('button', { name: '确认签署病历', exact: true }).click()
-  await expect(dialog).toHaveCount(0)
+  await page.getByLabel('随访', { exact: true }).blur()
+  await signChangesetInWorkspace(page, { onlyGroupLabels: ['门诊病历'] })
 }

@@ -1,0 +1,84 @@
+export {
+  acknowledgeClinicalDirective,
+  adoptClinicalChangeset,
+  approveSubjectAgentActionProposals,
+  clinicalProposalQueryKeys,
+  dismissClinicalChangeset,
+  editClinicalChangeset,
+  listSubjectAgentActionProposals,
+  previewClinicalChangesetSign,
+  readClinicalChangeset,
+  recoverClinicalChangeset,
+  rejectSubjectAgentActionProposal,
+  signClinicalChangeset,
+} from './api.ts'
+export { AssistantProposalReceipt } from './assistant-proposal-receipt.tsx'
+export {
+  ChangesetRecoveryPanel,
+  type ChangesetRecoverRequest,
+} from './changeset-recovery-panel.tsx'
+export {
+  ClinicalSignBar,
+  type ClinicalSignBarProps,
+} from './clinical-sign-bar.tsx'
+export {
+  ClinicalFieldIssueList,
+  InlineDraftFieldWrapper,
+  InlineDraftListRow,
+  PhysicalExamMeasurementsDraftList,
+  SectionDraftToolbar,
+  staleDraftLabel,
+} from './inline-draft-controls.tsx'
+export {
+  clearOutpatientLegacyDrafts,
+  detectOutpatientLegacyDrafts,
+  LegacyDraftMigrationBanner,
+  type LegacyDraftMigrationBannerProps,
+  type LegacyOutpatientDraftDetection,
+} from './legacy-draft-migration-banner.tsx'
+export {
+  locateClinicalProposalTarget,
+  scrollAndFlashProposalElement,
+  useClinicalProposalLocatorStore,
+  type LocateProposalRequest,
+} from './locator-store.ts'
+export {
+  CLINICAL_DOCUMENT_TO_NOTE_FIELD,
+  clinicalDocumentFieldToChangesetPath,
+  computeOutpatientSectionBadgeCounts,
+  countSafeUnadoptedDraftsInGroup,
+  countTotalSafeUnadoptedDrafts,
+  extractPhysicalExamMeasurementDrafts,
+  extractProposalReceiptsFromBlocks,
+  extractRowIssues,
+  filterSafeAgentDrafts,
+  findOpenDraftGroup,
+  formatChangesetGroupLabel,
+  hasAdoptedGroupContent,
+  isAllowedAgentDraftForMerge,
+  isFieldPathLocked,
+  latestTurnIdInGroup,
+  listAttentionGroups,
+  listDirectiveReceipts,
+  listFailedGroups,
+  listReconciliationFrozenGroups,
+  listSignableDraftGroups,
+  mapGroupKindToOutpatientSection,
+  NOTE_TO_CLINICAL_DOCUMENT_FIELD,
+  resolveScalarFieldDraftState,
+  type ClinicalNotePayloadScalarKey,
+  type InlineFieldIssue,
+  type MergedProposalReceipt,
+  type OutpatientChangesetSection,
+  type ProposalReceiptTarget,
+  type ScalarFieldDraftResolution,
+} from './merge-layer.ts'
+export {
+  StructuredDirectiveCard,
+  StructuredDirectivesList,
+} from './structured-directive-card.tsx'
+export {
+  useClinicalChangeset,
+  type ClinicalChangesetController,
+  type UseClinicalChangesetOptions,
+} from './use-clinical-changeset.ts'

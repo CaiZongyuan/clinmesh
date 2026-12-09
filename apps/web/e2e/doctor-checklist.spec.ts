@@ -54,6 +54,15 @@ test('医生卡片工作台在三档容器宽度保留患者、七项清单与�
         ? { ...item, status: 'complete', statusText: '主诊断已确认' } : item),
     } })
   })
+  await page.route('**/api/his/v1/clinical-changesets*', route => {
+    const url = new URL(route.request().url())
+    return route.fulfill({ json: {
+      subjectKind: url.searchParams.get('subjectKind') ?? 'outpatient',
+      subjectId: url.searchParams.get('subjectId') ?? 'layout-case-0',
+      changeset: null,
+    } })
+  })
+  await page.route('**/api/his/v1/agent-actions/proposals*', route => route.fulfill({ json: { items: [], total: 0 } }))
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(`${browserApp.origin}/consultation`)
   await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
@@ -114,8 +123,9 @@ test('医生卡片工作台在三档容器宽度保留患者、七项清单与�
   await page.getByRole('tab', { name: '病历记录', exact: true }).click()
   const pageHeader = page.locator('.clinmesh-web-root header')
   const headerTop = await pageHeader.evaluate(element => element.getBoundingClientRect().top)
-  await page.getByRole('button', { name: '签署病历', exact: true }).scrollIntoViewIfNeeded()
-  await expect(page.getByRole('button', { name: '签署病历', exact: true })).toBeInViewport()
+  const followUpField = page.getByLabel('随访', { exact: true })
+  await followUpField.scrollIntoViewIfNeeded()
+  await expect(followUpField).toBeInViewport()
   expect(Math.abs(await pageHeader.evaluate(element => element.getBoundingClientRect().top) - headerTop)).toBeLessThanOrEqual(1)
   await expect(pageHeader.getByText('布局测试甲', { exact: true })).toBeVisible()
   await banner.scrollIntoViewIfNeeded()

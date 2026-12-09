@@ -1,3 +1,4 @@
+import type { ClinicalChangesetSignPreviewResult } from '@clinmesh/contracts/clinical-proposal'
 import { cn } from '@clinmesh/ui/lib/utils'
 import { useQuery } from '@tanstack/react-query'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -10,7 +11,7 @@ import { Button } from '@clinmesh/ui/components/button'
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@clinmesh/ui/components/empty'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
-import { CheckCircleIcon, CheckIcon, ClipboardCheckIcon, ClipboardPenIcon, FileSignatureIcon, RefreshCwIcon, StethoscopeIcon } from 'lucide-react'
+import { CheckCircleIcon, CheckIcon, ClipboardCheckIcon, ClipboardPenIcon, StethoscopeIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -29,7 +30,7 @@ import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import { createWorkingClinicalDocument } from './clinical-document-content.ts'
 import { CaseDetail } from './doctor-case-detail.tsx'
 import { useDoctorCaseModel } from './doctor-case-model.tsx'
-import { type CompletedCaseCorrectionNavigation, type DoctorCaseControllerProps, type DoctorWorkspaceProps, type EncounterCompletionAction, ErrorAlert, emptyDoctorAgentDraftHydrationRevisions, usesStructuredClinicalDocument } from './doctor-case-support.tsx'
+import { type CompletedCaseCorrectionNavigation, type DoctorCaseControllerProps, type DoctorWorkspaceProps, type EncounterCompletionAction, ErrorAlert, emptyDoctorAgentDraftHydrationRevisions } from './doctor-case-support.tsx'
 import { DoctorCompletionActionBar } from './doctor-completion-action.tsx'
 import { DoctorDraftMarksProvider } from './doctor-draft-fields.tsx'
 import { DoctorPreparationProvider } from './doctor-preparation-state.tsx'
@@ -38,6 +39,14 @@ import { useFloatingConsultationStore } from './floating-consultation-store.ts'
 import { insertImagingReportSummary } from './imaging-report-summary.ts'
 import { DoctorCaseDetailRegion, DoctorWorkspaceLayout } from './responsive-layout.tsx'
 import { useActiveEncounterStore } from '../../shell/active-encounter-context.tsx'
+import { useModuleEnabled } from '../../shell/module-availability.ts'
+import {
+  ClinicalSignBar,
+  listSignableDraftGroups,
+  scrollAndFlashProposalElement,
+  useClinicalChangeset,
+} from '../clinical-proposal/index.ts'
+import { OutpatientChangesetProvider } from './outpatient-changeset-context.tsx'
 
 function hasUnsafeLaunchCaseIdChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -213,7 +222,6 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
     session,
     messages,
     setPage,
-    activeCaseSection,
     setActiveCaseSection,
     completionNavigate,
     setCompletionNavigateStable,
@@ -267,11 +275,15 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
     saveRevisit,
     previewSign,
     completeSign,
-    currentClinicalDocument,
     hasUnsavedClinicalDocumentChanges,
     clinicalDocumentUpdates,
     canCorrectReports,
   } = model
+  const clinicalProposalEnabled = useModuleEnabled('clinical-proposal', session)
+  const [activeSignPreview, setActiveSignPreview] = useState<ClinicalChangesetSignPreviewResult | null>(null)
+  useEffect(() => {
+    setActiveSignPreview(null)
+  }, [activeCaseId])
   const [completionReview, setCompletionReview] = useState<{ caseId: string; signature: string }>()
   useEffect(() => { setCompletionReview(undefined) }, [pageScope])
   const [consultationPillHost, setConsultationPillHost] = useState<HTMLDivElement | null>(null)
@@ -304,6 +316,21 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
   const canWrite = !handoffReadonly && detail.data?.careTeamAccess?.canWrite !== false
   const consulting = !detailUnavailable && canWrite && detail.data !== undefined && detail.data.consultation !== undefined
     && detail.data.encounter.status === 'in-progress' && detail.data.status !== 'awaiting-doctor'
+  const changesetController = useClinicalChangeset({
+    subjectKind: 'outpatient',
+    subjectId: activeCaseId,
+    enabled: consulting && clinicalProposalEnabled,
+    onClinicalDataCommitted: async () => {
+      if (activeCaseId !== undefined) {
+        await refreshCaseById(activeCaseId)
+      }
+    },
+  })
+  const signableGroups = listSignableDraftGroups(changesetController.changeset)
+  const pendingActionProposals = changesetController.pendingActionProposals
+  const showClinicalSignBar = consulting
+    && clinicalProposalEnabled
+    && (signableGroups.length > 0 || pendingActionProposals.length > 0)
   const completionAction: EncounterCompletionAction = {
     error: completeCaseEncounter.variables?.caseId === activeCaseId ? completeCaseEncounter.error : null,
     onSubmit: clinicalOverride => {
@@ -318,7 +345,12 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
   const dockConsultationPill = consulting && !completionAction.success
     && !(completionReview !== undefined && completionReview.caseId === activeCaseId && completion.data !== undefined)
   return (
-    <DoctorDraftMarksProvider><DoctorPreparationProvider session={session} detail={detailUnavailable ? undefined : detail.data} scope={pageScope}
+    <OutpatientChangesetProvider value={{
+      controller: changesetController,
+      previewResult: activeSignPreview,
+      clinicalProposalEnabled,
+      currentActorId: session.actor.actorId,
+    }}><DoctorDraftMarksProvider><DoctorPreparationProvider session={session} detail={detailUnavailable ? undefined : detail.data} scope={pageScope}
       inputRevision={recommendationRevision}
       formRevisions={activeCaseId === undefined ? undefined : agentDraftHydrationRevisions[activeCaseId]}
       enabled={!detailUnavailable && canWrite && detail.data?.consultation !== undefined && detail.data.encounter.status === 'in-progress' && detail.data.status !== 'awaiting-doctor'}>
@@ -332,61 +364,40 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
           action={completionAction} basisCurrent={!completion.isFetching && !completion.isError && completionReview.signature === completionSignature}
           locale={locale} messages={messages} onBack={closeCompletion}
           onNavigate={target => { completionNavigate?.(target); setCompletionReview(undefined) }} preview={completion.data} />
-        : consulting ? (() => {
-          const activeCase = detail.data
-          const showRecordSignBar = activeCase !== undefined
-            && activeCaseSection === 'record'
-            && usesStructuredClinicalDocument(activeCase)
-            && (activeCase.clinicalDocument?.signed.length ?? 0) === 0
-          const currentSignPreview = prepareClinicalDocumentSign.variables?.caseId === activeCase?.caseId
-            ? prepareClinicalDocumentSign.data?.data
-            : undefined
-          const signPreparing = currentSignPreview !== undefined
-            || (prepareClinicalDocumentSign.isPending && prepareClinicalDocumentSign.variables?.caseId === activeCase?.caseId)
-          const cancelSignPending = cancelClinicalDocumentSign.isPending && cancelClinicalDocumentSign.variables?.caseId === activeCase?.caseId
-          const saveDraftPendingForCase = saveDocumentDraft.isPending && saveDocumentDraft.variables?.caseId === activeCase?.caseId
-          const saveDraftSuccessForCase = saveDocumentDraft.isSuccess && saveDocumentDraft.variables?.caseId === activeCase?.caseId
-          const recordReason = showRecordSignBar
-            ? (hasUnsavedClinicalDocumentChanges
-              ? messages.clinicalDocumentDraftUnsaved
-              : saveDraftSuccessForCase
-                ? messages.clinicalDocumentDraftSaved
-                : undefined)
-            : undefined
-          return <WorkspaceActionBar
+        : showClinicalSignBar ? (
+          <ClinicalSignBar
+            approvalPending={
+              changesetController.approveActionProposalsMutation.isPending
+              || changesetController.rejectActionProposalMutation.isPending
+            }
+            changeset={changesetController.changeset}
+            locale={locale}
+            onApproveActionProposals={proposalIds => changesetController.approveActionProposalsMutation.mutateAsync(proposalIds)}
+            onFocusRecovery={() => {
+              const recoveryEl = caseDetailRoot.current?.querySelector<HTMLElement>('[data-changeset-recovery-panel]')
+              scrollAndFlashProposalElement(recoveryEl ?? null)
+            }}
+            onNavigateToSection={section => setActiveCaseSection(section)}
+            onPreviewResultChange={setActiveSignPreview}
+            onPreviewSign={selectedGroupIds => changesetController.previewSignMutation.mutateAsync({
+              selectedGroupIds: [...selectedGroupIds],
+            })}
+            onRejectActionProposal={proposalId => changesetController.rejectActionProposalMutation.mutateAsync(proposalId)}
+            onSign={input => changesetController.signMutation.mutateAsync({
+              expectedRev: input.expectedRev,
+              selectedGroupIds: [...input.selectedGroupIds],
+              previewDigest: input.previewDigest,
+              expectedVersions: input.expectedVersions,
+              ...(input.groupOverrides === undefined ? {} : { groupOverrides: [...input.groupOverrides] }),
+            })}
+            pendingActionProposals={pendingActionProposals}
+            previewPending={changesetController.previewSignMutation.isPending}
+            signPending={changesetController.signMutation.isPending}
+          />
+        ) : consulting ? (
+          <WorkspaceActionBar
             center={floatingConsultationExpanded ? undefined : <div className="min-w-0" ref={setConsultationPillHost} />}
-            reason={recordReason}
-            action={<div className="flex flex-wrap items-center gap-2">
-              {showRecordSignBar && currentClinicalDocument !== undefined ? <>
-                <Button
-                  disabled={saveDraftPendingForCase || signPreparing || cancelSignPending}
-                  onClick={() => saveDocumentDraft.mutate({ caseId: activeCase.caseId, document: currentClinicalDocument })}
-                  type="button"
-                  variant="outline"
-                >
-                  {messages.saveClinicalDocumentDraft}
-                </Button>
-                <Button
-                  disabled={signPreparing || cancelSignPending}
-                  onClick={() => {
-                    const form = caseDetailRoot.current?.querySelector<HTMLFormElement>(`form[aria-label="${messages.structuredClinicalDocument}"]`)
-                    if (form !== null && form !== undefined) {
-                      form.requestSubmit()
-                    } else {
-                      prepareClinicalDocumentSign.mutate({ caseId: activeCase.caseId, document: currentClinicalDocument })
-                    }
-                  }}
-                  type="button"
-                  variant="outline"
-                >
-                  {prepareClinicalDocumentSign.isPending && prepareClinicalDocumentSign.variables?.caseId === activeCase.caseId
-                    ? <RefreshCwIcon aria-hidden="true" className="animate-spin" data-icon="inline-start" />
-                    : <FileSignatureIcon aria-hidden="true" data-icon="inline-start" />}
-                  {prepareClinicalDocumentSign.isPending && prepareClinicalDocumentSign.variables?.caseId === activeCase.caseId
-                    ? messages.signingClinicalRecord
-                    : messages.signClinicalRecord}
-                </Button>
-              </> : null}
+            action={
               <Button data-completion-trigger="" type="button"
                 ref={element => { if (element && restoreCompletionTrigger.current) { restoreCompletionTrigger.current = false; element.focus() } }}
                 disabled={completion.isPending || completion.isError || completion.data === undefined}
@@ -395,9 +406,9 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
                 <ClipboardCheckIcon aria-hidden="true" data-icon="inline-start" />
                 {messages.finishEncounter} {completion.data === undefined ? '' : `${completion.data.items.filter(item => item.status === 'complete').length}/${completion.data.items.length}`}
               </Button>
-            </div>}
+            }
           />
-        })()
+        )
         : !detailUnavailable && !handoffReadonly && detail.data !== undefined && detail.data.encounter.status === 'in-progress' && detail.data.status === 'awaiting-doctor' && (canClaim || canWrite) ? (
           <WorkspaceActionBar
             summary={messages.status_awaitingDoctor}
@@ -437,6 +448,16 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
         )}>
         <DoctorCaseDetailRegion containerRef={caseDetailRoot} labelledBy="case-detail-heading">
           <h2 className="sr-only" id="case-detail-heading">{messages.caseDetail}</h2>
+          {consulting && !clinicalProposalEnabled ? (
+            <Alert data-testid="clinical-proposal-disabled-notice">
+              <AlertTitle>{locale === 'zh-CN' ? '待签批变更模块未启用' : 'Clinical proposal module disabled'}</AlertTitle>
+              <AlertDescription>
+                {locale === 'zh-CN'
+                  ? '当前运行配置未启用「待签批变更（clinical-proposal）」模块，门诊单轨编辑与签批处于只读保护状态，请在设置中心启用并重启后继续接诊。'
+                  : 'The clinical-proposal module is not enabled in this runtime profile. Outpatient single-track editing and signing are read-only until enabled.'}
+              </AlertDescription>
+            </Alert>
+          ) : null}
           {catalog.error === null ? null : <Alert variant="destructive">
             <AlertTitle>{locale === 'zh-CN' ? '诊疗目录读取失败' : 'Clinical catalog could not be loaded'}</AlertTitle>
             <AlertDescription><Button onClick={() => { void catalog.refetch() }} size="sm" type="button" variant="outline">{messages.suggestionRetry}</Button></AlertDescription>
@@ -615,8 +636,12 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
                           ...current,
                           [detail.data.caseId]: nextDocument,
                         }))
-                        if ((detail.data.clinicalDocument?.signed.length ?? 0) > 0) {
-                          saveDocumentDraft.mutate({ caseId: detail.data.caseId, document: nextDocument })
+                        if (clinicalProposalEnabled) {
+                          void changesetController.enqueueEdit([{
+                            groupKind: 'clinical-note',
+                            action: 'patch',
+                            operations: [{ kind: 'set', fieldPath: 'clinicalNote.auxiliaryExamination', value: insertion.text }],
+                          }]).catch(() => {})
                         }
                       }
                       return insertion.status
@@ -648,8 +673,12 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
                           ...current,
                           [detail.data.caseId]: nextDocument,
                         }))
-                        if ((detail.data.clinicalDocument?.signed.length ?? 0) > 0) {
-                          saveDocumentDraft.mutate({ caseId: detail.data.caseId, document: nextDocument })
+                        if (clinicalProposalEnabled) {
+                          void changesetController.enqueueEdit([{
+                            groupKind: 'clinical-note',
+                            action: 'patch',
+                            operations: [{ kind: 'set', fieldPath: 'clinicalNote.auxiliaryExamination', value: insertion.text }],
+                          }]).catch(() => {})
                         }
                       }
                       return insertion.status
@@ -854,7 +883,7 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
           )}
         </DoctorCaseDetailRegion>
       </DoctorWorkspaceLayout>
-    </DoctorPreparationProvider></DoctorDraftMarksProvider>
+    </DoctorPreparationProvider></DoctorDraftMarksProvider></OutpatientChangesetProvider>
   )
 
 }

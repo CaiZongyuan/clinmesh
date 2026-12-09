@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
+import type { ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
 import type { SessionContext, ImagingRequest, PathologyRequest, PathologyServiceSnapshot } from '@clinmesh/contracts/his'
-import type { DoctorRecommendationState } from '@clinmesh/contracts/doctor-recommendations'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useImagingViewState } from './imaging-page.tsx'
+import { OutpatientTestChangesetProvider, type OutpatientChangesetTestRecorder } from './outpatient-changeset.test-support.tsx'
 import { PathologyPage, type PathologyPageActions } from './pathology-page.tsx'
 import { PluginRegistryProvider } from '../../shell/plugin-registry.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -124,24 +125,31 @@ function stubFetch(handler: (call: Call, headers: Headers) => Response): Call[] 
   return calls
 }
 
-function renderPage(element: React.JSX.Element) {
+function renderPage(
+  element: React.JSX.Element,
+  options?: {
+    initialChangeset?: ClinicalChangesetView | null
+    recorder?: { current: OutpatientChangesetTestRecorder | null }
+  },
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const rendered = render(
+  const wrap = (node: React.JSX.Element) => (
     <QueryClientProvider client={client}>
       <PluginRegistryProvider enabledModules={['imaging-viewer']}>
-        {element}
+        <OutpatientTestChangesetProvider
+          initialChangeset={options?.initialChangeset ?? null}
+          recorder={options?.recorder}
+          subjectId="case-1"
+        >
+          {node}
+        </OutpatientTestChangesetProvider>
       </PluginRegistryProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   )
+  const rendered = render(wrap(element))
   return {
     ...rendered,
-    rerenderPage: (next: React.JSX.Element) => rendered.rerender(
-      <QueryClientProvider client={client}>
-        <PluginRegistryProvider enabledModules={['imaging-viewer']}>
-          {next}
-        </PluginRegistryProvider>
-      </QueryClientProvider>,
-    ),
+    rerenderPage: (next: React.JSX.Element) => rendered.rerender(wrap(next)),
   }
 }
 
@@ -179,109 +187,25 @@ function Page({ actionContext: batchContext, active = true, canCorrect = false, 
   )
 }
 
-async function openAdjustment(user: ReturnType<typeof userEvent.setup>, index = 0) {
-  await waitFor(() => expect(screen.getAllByRole('button', { name: /^(调整|核对)$/ })[index]).toHaveProperty('disabled', false))
-  await user.click(screen.getAllByRole('button', { name: /^(调整|核对)$/ })[index]!)
-}
-
 const services = { items: [{ available: true, service, sourceProcedures: [lumpectomy, excision] }] }
-
-function recommendations(overrides: Partial<DoctorRecommendationState> = {}): DoctorRecommendationState {
-  return {
-    caseId: 'case-1', kind: 'pathology', encounterId: 'encounter-1', encounterVersion: '3',
-    inputFingerprint: 'a'.repeat(64), status: 'ready', generation: 1, missingInformation: [], stale: false,
-    guidelines: [{ id: 'synthetic-guideline', title: '合成病理会诊指南', publisher: '合成发布机构',
-      documentType: 'official-protocol', version: '1', url: 'https://example.test/synthetic-guideline',
-      locator: '检查章节', scope: '合成既往乳腺手术病例', text: '结合已有手术资料核对会诊目的。', sourceHash: 'b'.repeat(64) }],
-    caseEvidence: [{ id: 'synthetic-case-evidence', kind: 'history', label: '可见既往手术', text: '合成乳腺病灶切除术' }],
-    items: [{
-      id: 'synthetic-pathology-suggestion', kind: 'pathology', label: service.name,
-      serviceId: service.id, sourceProcedureReference: excision.sourceReference,
-      purpose: '复核既往病灶切除的切片。', rationale: '依据当前可见手术资料核对病理会诊。',
-      supportingInformation: ['可见既往乳腺手术'], opposingInformation: [], missingInformation: [],
-      guidelineEvidenceIds: ['synthetic-guideline'], caseEvidenceIds: ['synthetic-case-evidence'],
-    }],
-    ...overrides,
-  }
-}
 
 describe('doctor pathology consultation page', () => {
   beforeEach(() => { sessionStorage.clear() })
-  it('preserves an unpriced draft and blocks its formal issuance', async () => {
-    const { outpatientBilling: _price, ...unpriced } = service
-    const catalog = { items: services.items.map(item => ({ ...item, service: unpriced })) }
-    const calls = stubFetch(({ path }) => Response.json(path.endsWith('/pathology-services') ? catalog : recommendations({ items: [] })))
-    renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 1, requests: [], draft: { service: unpriced, sourceProcedure: lumpectomy, purpose: '需要核对的会诊目的。' } }} />)
-    const pending = within(screen.getByRole('region', { name: '待开具病理会诊' }))
-    await waitFor(() => expect(pending.getByRole('button', { name: /^开具选中项目/ })).toHaveProperty('disabled', true))
-    expect(pending.getAllByText('未配置本院门诊价格，可保存草稿，暂不能正式开立。').length).toBeGreaterThan(0)
-    expect(calls.every(call => call.method === 'GET')).toBe(true)
-  })
-
   afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
-  it.each(['cancel', 'escape'])('删除病理草稿期间禁止取消或 Escape 关闭：%s', async closeWith => {
-    let releaseDelete: (() => void) | undefined
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = new URL(String(input), 'http://localhost').pathname
-      if (path.endsWith('/pathology-services')) return Response.json(services)
-      if (init?.method === 'DELETE') {
-        await new Promise<void>(resolve => { releaseDelete = resolve })
-        return Response.json(commandResponse({ caseId: 'case-1', draftVersion: 2 }))
-      }
-      return Response.json(recommendations({ items: [] }))
-    }))
-    renderPage(<Page onChanged={vi.fn()} state={{ draftVersion: 1, requests: [], draft: {
-      service, sourceProcedure: excision, purpose: '删除未决时应该保留'
-    } }} />)
+  it('continuously adds pathology consultations with independent source procedures and purposes directly into clinical-changeset', async () => {
+    const calls = stubFetch(({ path }) => Response.json(path.endsWith('/pathology-services')
+      ? {
+          items: [
+            ...services.items,
+            { available: true, service: { ...service, id: 'pathology-second', name: '乳腺切片复核' }, sourceProcedures: [excision] },
+          ],
+        }
+      : { items: [], cards: [], packs: [] }))
     const user = userEvent.setup()
-    await screen.findByRole('group', { name: service.name })
-    await user.click(await screen.findByRole('button', { name: '清空待开清单' }))
-    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '确认清空' }))
-    await waitFor(() => expect(releaseDelete).toBeTypeOf('function'))
-    try {
-      if (closeWith === 'escape') await user.keyboard('{Escape}')
-      else await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '取消' }))
-      expect(screen.queryByRole('alertdialog')).not.toBeNull()
-    } finally {
-      await act(async () => { releaseDelete?.() })
-      const scope = JSON.stringify([undefined, 'case-1', 'encounter-1', 'pathology'])
-      await waitFor(() => expect(JSON.parse(sessionStorage.getItem(`clinmesh.outpatient-investigation.manual:${scope}`)!).rows).toEqual([]))
-    }
-  })
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    renderPage(<Page onChanged={vi.fn()} state={{ draftVersion: 0, requests: [] }} />, { recorder })
 
-  it.each(['unavailable-service', 'unauthorized-procedure'] as const)('cannot issue a suggestion with an %s target', async reason => {
-    const state = recommendations()
-    const catalog = { items: services.items.map(item => ({ ...item, available: reason !== 'unavailable-service',
-      sourceProcedures: reason === 'unauthorized-procedure' ? [lumpectomy] : item.sourceProcedures,
-    })) }
-    const calls = stubFetch(({ path }) => Response.json(path.endsWith('/pathology-services') ? catalog : state))
-    renderPage(<Page onChanged={vi.fn()} state={{ draftVersion: 0, requests: [] }} />)
-    expect((await screen.findByRole('button', { name: /^开具选中项目/ })).hasAttribute('disabled')).toBe(true)
-    expect(screen.queryByLabelText('会诊目的')).toBeNull()
-    expect(calls.every(call => call.method === 'GET')).toBe(true)
-  })
-
-  it.each(['inactive', 'read-only'] as const)('does not request or expose recommendations for an %s page', async mode => {
-    const calls = stubFetch(() => Response.json(services))
-    renderPage(<Page active={mode !== 'inactive'} readOnly={mode === 'read-only'} onChanged={vi.fn()}
-      state={{ draftVersion: 0, requests: [] }} />)
-    expect(screen.queryByRole('region', { name: '待开具病理会诊' })).toBeNull()
-    expect(screen.queryByRole('button', { name: /^开具选中项目/ })).toBeNull()
-    expect(calls.some(call => call.path.includes('/recommendations/'))).toBe(false)
-  })
-
-  it('continuously adds pathology drafts with independent source procedures and purposes, then restores and issues both', async () => {
-    const calls = stubFetch(({ method, path }) => {
-      if (path.endsWith('/pathology-services')) return Response.json({ items: [
-        ...services.items,
-        { available: true, service: { ...service, id: 'pathology-second', name: '乳腺切片复核' }, sourceProcedures: [excision] },
-      ] })
-      if (method === 'POST' && path.endsWith('/actions/confirm')) return Response.json(commandResponse({ kind: 'pathology', draftVersion: 1, encounterVersion: '3', recordIds: ['first', 'second'] }))
-      return Response.json(recommendations({ items: [] }))
-    })
-    const user = userEvent.setup()
-    const rendered = renderPage(<Page onChanged={vi.fn()} state={{ draftVersion: 0, requests: [] }} />)
     expect(screen.queryByRole('button', { name: '签发申请' })).toBeNull()
     expect(document.querySelector('[data-agent-catalog="pathology"]')).toBeNull()
     await user.click(await screen.findByRole('button', { name: '添加病理会诊' }))
@@ -292,86 +216,58 @@ describe('doctor pathology consultation page', () => {
     expect(dialog.queryByRole('button', { name: /乳腺切片病理会诊/ })).toBeNull()
     await user.click(dialog.getByRole('button', { name: /乳腺切片复核/ }))
     expect(dialog.getByRole('combobox', { name: '送检的既往手术' }).textContent).toContain('乳腺病灶切除术 · 2023-01-05')
-    expect(dialog.getByLabelText('会诊目的')).toBeTruthy()
-    expect(dialog.getByRole('button', { name: '加入病理会诊' })).toHaveProperty('disabled', true)
-    // 会诊目的值域与草稿保存合同一致：trim 后不足 2 字符不能确认，弹窗内修正而不是提交后被服务端拒绝。
     await user.type(dialog.getByLabelText('会诊目的'), '外')
     expect(dialog.getByRole('button', { name: '加入病理会诊' })).toHaveProperty('disabled', true)
     await user.type(dialog.getByLabelText('会诊目的'), '院手术切片复核，明确病理类型')
     expect(dialog.getByRole('button', { name: '加入病理会诊' })).toHaveProperty('disabled', false)
     await user.click(dialog.getByRole('button', { name: '加入病理会诊' }))
     expect(screen.getByRole('dialog')).toBeTruthy()
-    expect(dialog.queryByLabelText('会诊目的')).toBeNull()
     await user.clear(dialog.getByRole('textbox', { name: '搜索病理目录' }))
     await user.click(dialog.getByRole('button', { name: /乳腺切片病理会诊/ }))
-    expect((dialog.getByLabelText('会诊目的') as HTMLTextAreaElement).value).toBe('')
     expect(dialog.getByRole('combobox', { name: '送检的既往手术' }).textContent).toContain(lumpectomy.display)
     await user.type(dialog.getByLabelText('会诊目的'), '复核另一台手术，核对切缘。')
     await user.click(dialog.getByRole('button', { name: '加入病理会诊' }))
     await user.click(dialog.getByRole('button', { name: '关闭' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    rendered.unmount()
-    renderPage(<Page onChanged={vi.fn()} state={{ draftVersion: 0, requests: [] }} />)
-    expect(screen.getByRole('checkbox', { name: '选择乳腺切片复核' })).toBeTruthy()
-    expect(screen.getByRole('checkbox', { name: '选择乳腺切片病理会诊' })).toBeTruthy()
-    const pending = within(screen.getByRole('region', { name: '待开具病理会诊' }))
-    await waitFor(() => expect(pending.getByRole('button', { name: /^开具选中项目/ })).toHaveProperty('disabled', false))
-    await user.click(pending.getByRole('button', { name: /^开具选中项目/ }))
-    await waitFor(() => expect(calls.find(call => call.method === 'POST' && call.path.endsWith('/actions/confirm'))?.body).toMatchObject({ input: { selections: [
-      { source: 'manual', kind: 'pathology', serviceId: 'pathology-second', sourceProcedureReference: excision.sourceReference, purpose: '外院手术切片复核，明确病理类型' },
-      { source: 'manual', kind: 'pathology', serviceId: service.id, sourceProcedureReference: lumpectomy.sourceReference, purpose: '复核另一台手术，核对切缘。' },
-    ] } }))
-    expect(calls.some(call => call.method === 'PUT')).toBe(false)
+
+    const pending = within(screen.getByRole('region', { name: '待签批病理会诊' }))
+    expect(pending.getByText('乳腺切片复核')).toBeTruthy()
+    expect(pending.getByText('外院手术切片复核，明确病理类型')).toBeTruthy()
+    expect(pending.getByText('乳腺切片病理会诊')).toBeTruthy()
+    expect(pending.getByText('复核另一台手术，核对切缘。')).toBeTruthy()
+    expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toEqual([
+      expect.objectContaining({ serviceId: 'pathology-second', sourceProcedureReference: excision.sourceReference, purpose: '外院手术切片复核，明确病理类型' }),
+      expect.objectContaining({ serviceId: service.id, sourceProcedureReference: lumpectomy.sourceReference, purpose: '复核另一台手术，核对切缘。' }),
+    ])
+    expect(Object.keys(sessionStorage)).toEqual([])
+    expect(calls.every(call => call.method === 'GET')).toBe(true)
+
+    await user.click(pending.getByRole('button', { name: '清空待签批' }))
+    expect(recorder.current?.edits.at(-1)).toEqual([
+      { groupKind: 'investigation-batch', investigationKind: 'pathology', action: 'discard-group' },
+    ])
   })
 
-  it('shows the continuous composer in English and keeps local drafts', async () => {
-    const calls = stubFetch(({ method, path }) => {
-      if (path.endsWith('/pathology-services')) return Response.json({ items: [
-        ...services.items,
-        { available: true, service: { ...service, id: 'pathology-second', name: '乳腺切片复核' }, sourceProcedures: [excision] },
-      ] })
-      if (method === 'PUT' && path.endsWith('/pathology-request/draft')) return Response.json(commandResponse({ caseId: 'case-1', draftVersion: 1 }))
-      return Response.json(recommendations({ items: [] }))
-    })
+  it('shows the continuous composer in English and enforces the 8-item limit without losing the ninth input', async () => {
+    const items = Array.from({ length: 9 }, (_, index) => ({
+      available: true,
+      service: { ...service, id: `pathology-${index}`, name: `合成会诊${index}` },
+      sourceProcedures: [lumpectomy],
+    }))
+    stubFetch(({ path }) => Response.json(path.endsWith('/pathology-services') ? { items } : { items: [], cards: [], packs: [] }))
     const user = userEvent.setup()
-    renderPage(<Page locale="en-US" onChanged={vi.fn()} state={{ draftVersion: 0, requests: [] }} />)
+    const { unmount } = renderPage(<Page locale="en-US" onChanged={vi.fn()} state={{ draftVersion: 0, requests: [] }} />)
+
     await user.click(await screen.findByRole('button', { name: 'Add pathology consultation' }))
-    expect(screen.getByRole('dialog', { name: 'Select a pathology consultation' })).toBeTruthy()
-    const dialog = within(screen.getByRole('dialog'))
-    expect(dialog.getByText('Add consultations with individual source procedures and purposes; issue up to eight together from the pending list.')).toBeTruthy()
-    await user.type(dialog.getByRole('textbox', { name: 'Search pathology catalog' }), '复核')
-    await user.click(dialog.getByRole('button', { name: /乳腺切片复核/ }))
-    expect(dialog.getByRole('combobox', { name: 'Source procedure' }).textContent).toContain('乳腺病灶切除术 · 2023-01-05')
-    expect(dialog.getByLabelText('Purpose')).toBeTruthy()
-    await user.type(dialog.getByLabelText('Purpose'), '外院手术切片复核，明确病理类型')
-    await user.click(dialog.getByRole('button', { name: 'Add pathology consultation' }))
-    expect(screen.getByRole('dialog')).toBeTruthy()
-    await user.click(dialog.getByText('Close', { exact: true }))
-    expect(calls.some(call => call.method === 'PUT')).toBe(false)
-    expect(screen.getByRole('checkbox', { name: 'Select 乳腺切片复核' })).toBeTruthy()
-  })
+    const enDialog = within(screen.getByRole('dialog', { name: 'Select a pathology consultation' }))
+    await user.click(enDialog.getByRole('button', { name: /^合成会诊0/ }))
+    await user.type(enDialog.getByLabelText('Purpose'), 'Review outside slide diagnosis')
+    await user.click(enDialog.getByRole('button', { name: 'Add pathology consultation' }))
+    await user.click(enDialog.getByText('Close', { exact: true }))
+    expect(screen.getByRole('region', { name: 'Pending pathology consultations' }).textContent).toContain('Review outside slide diagnosis')
+    unmount()
 
-  it('imports a genuinely newer Agent draft only into its service row and preserves the other manual procedure', async () => {
-    const second = { ...service, id: 'pathology-second', name: '第二病理会诊' }
-    stubFetch(({ path }) => Response.json(path.endsWith('/pathology-services') ? { items: [
-      ...services.items, { available: true, service: second, sourceProcedures: [excision] },
-    ] } : recommendations({ items: [] })))
-    const rendered = renderPage(<Page onChanged={vi.fn()} state={{ draftVersion: 1, requests: [], draft: { service, sourceProcedure: lumpectomy, purpose: '第一台手术原目的' } }} />)
-    await screen.findByRole('checkbox', { name: '选择乳腺切片病理会诊' })
-    rendered.rerenderPage(<Page onChanged={vi.fn()} state={{ draftVersion: 2, requests: [], draft: { service: second, sourceProcedure: excision, purpose: 'Agent 新填的第二台手术' } }} />)
-    await screen.findByRole('checkbox', { name: '选择第二病理会诊' })
-    expect(screen.getByRole('group', { name: service.name }).textContent).toContain('第一台手术原目的')
-    expect(screen.getByRole('group', { name: service.name }).textContent).toContain(lumpectomy.display)
-    expect(screen.getByRole('group', { name: second.name }).textContent).toContain(excision.display)
-    rendered.rerenderPage(<Page onChanged={vi.fn()} state={{ draftVersion: 3, requests: [] }} />)
-    expect(screen.getAllByRole('checkbox')).toHaveLength(2)
-  })
-
-  it('keeps the ninth pathology input in the dialog and upserts an existing service at the limit', async () => {
-    const items = Array.from({ length: 9 }, (_, index) => ({ available: true, service: { ...service, id: `pathology-${index}`, name: `合成会诊${index}` }, sourceProcedures: [lumpectomy] }))
-    const calls = stubFetch(({ path }) => Response.json(path.endsWith('/pathology-services') ? { items } : recommendations({ items: [] })))
     renderPage(<Page onChanged={vi.fn()} state={{ draftVersion: 0, requests: [] }} />)
-    const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: '添加病理会诊' }))
     const dialog = within(screen.getByRole('dialog'))
     for (let index = 0; index < 9; index++) {
@@ -381,27 +277,83 @@ describe('doctor pathology consultation page', () => {
     }
     expect(dialog.getByRole('alert').textContent).toContain('最多保留 8 项')
     expect((dialog.getByLabelText('会诊目的') as HTMLTextAreaElement).value).toBe('独立目的8')
-    await user.click(dialog.getByRole('button', { name: /^合成会诊0/ }))
-    await user.type(dialog.getByLabelText('会诊目的'), '更新原服务的目的')
-    await user.click(dialog.getByRole('button', { name: '加入病理会诊' }))
-    expect(dialog.getByText(/^已加入 /).textContent).toContain('已加入 8 项')
-    expect(calls.every(call => call.method === 'GET')).toBe(true)
   })
 
-  it('keeps all manual purposes and procedures when clearing a legacy server draft fails', async () => {
-    stubFetch(({ method, path }) => path.endsWith('/pathology-services') ? Response.json(services)
-      : method === 'DELETE' ? Response.json({ error: { code: 'CATALOG_CONFLICT', message: '合成冲突' } }, { status: 409 })
-      : Response.json(recommendations({ items: [] })))
-    renderPage(<Page onChanged={vi.fn()} state={{ draftVersion: 1, requests: [], draft: { service, sourceProcedure: excision, purpose: '删除失败仍保留的目的' } }} />)
+  it('displays assistant list-add pathology draft rows with source procedure and adopt/dismiss controls', async () => {
+    stubFetch(({ path }) => Response.json(path.endsWith('/pathology-services') ? services : { items: [], cards: [], packs: [] }))
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    const initialChangeset: ClinicalChangesetView = {
+      changesetId: 'cs-case-1',
+      patientId: 'patient-1',
+      subjectKind: 'outpatient',
+      subjectId: 'case-1',
+      rev: 1,
+      status: 'open',
+      attentionReason: null,
+      lastPreviewRev: null,
+      lastPreviewAt: null,
+      openedByActorId: 'doc-test',
+      closedReason: null,
+      createdAt: '2026-12-09T10:00:00+08:00',
+      updatedAt: '2026-12-09T10:00:00+08:00',
+      closedAt: null,
+      groups: [{
+        groupId: 'grp-path-1',
+        groupKind: 'investigation-batch',
+        investigationKind: 'pathology',
+        orderAction: null,
+        stepNo: 1,
+        createdSeq: 1,
+        status: 'draft',
+        payload: {},
+        lockedFieldPaths: [],
+        agentDrafts: [{
+          draftId: 'draft-path-1',
+          fieldPath: 'investigation.items[path-agent-1]',
+          kind: 'list-add',
+          rowId: 'path-agent-1',
+          value: {
+            rowId: 'path-agent-1',
+            serviceId: service.id,
+            sourceProcedureReference: excision.sourceReference,
+            purpose: '助手建议复核病灶切除切片',
+          },
+          turnId: 'turn-path-1',
+          proposedByActorId: 'assistant-1',
+          proposedByPractitionerRoleId: null,
+          proposedAt: '2026-12-09T10:00:00+08:00',
+          sourceReferences: [],
+          stale: false,
+          staleReason: null,
+          staleDetectedAt: null,
+          precheck: { status: 'passed', cdsEvaluated: false, checkedAt: '2026-08-24T09:00:00+08:00', issues: [] },
+        }],
+        executionBinding: 'internal-command',
+        executionIdempotencyKey: null,
+        attemptActorId: null,
+        attemptPractitionerRoleId: null,
+        leaseVersion: 0,
+        reconciliationState: null,
+        supersededByGroupId: null,
+        directiveReceipt: null,
+        error: null,
+        downstreamStatus: null,
+        downstreamSource: null,
+        downstreamReason: null,
+        returnResolution: null,
+        createdAt: '2026-12-09T10:00:00+08:00',
+        updatedAt: '2026-12-09T10:00:00+08:00',
+      }],
+    }
+    renderPage(<Page onChanged={vi.fn()} state={{ draftVersion: 0, requests: [] }} />, { initialChangeset, recorder })
     const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: '清空待开清单' }))
-    const dialog = within(screen.getByRole('alertdialog'))
-    await user.click(dialog.getByRole('button', { name: '确认清空' }))
-    await dialog.findByRole('alert')
-    expect(screen.getByRole('alertdialog')).toBeTruthy()
-    await user.keyboard('{Escape}')
-    expect(screen.getByRole('group', { name: service.name }).textContent).toContain('删除失败仍保留的目的')
-    expect(screen.getByRole('group', { name: service.name }).textContent).toContain(excision.display)
+
+    const pending = within(screen.getByRole('region', { name: '待签批病理会诊' }))
+    expect(await pending.findByText('乳腺切片病理会诊')).toBeTruthy()
+    expect(pending.getByText('助手建议复核病灶切除切片')).toBeTruthy()
+    expect(pending.getByText(/乳腺病灶切除术/)).toBeTruthy()
+    await user.click(pending.getByRole('button', { name: '采纳' }))
+    expect(recorder.current?.adoptions).toEqual([{ scope: 'entry', groupId: 'grp-path-1', draftId: 'draft-path-1' }])
   })
 
   it('shows only the selected request detail and keeps the composer entry available', async () => {
@@ -449,74 +401,6 @@ describe('doctor pathology consultation page', () => {
     expect(screen.queryByRole('button', { name: '确认已阅' })).toBeNull()
   })
 
-  it('issues manual pathology fields and source procedure from the unified list without a temporary save', async () => {
-    const calls = stubFetch(({ method, path }) => {
-      if (path.endsWith('/pathology-services')) return Response.json(services)
-      if (method === 'PUT' && path.endsWith('/pathology-request/draft')) return Response.json(commandResponse({ caseId: 'case-1', draftVersion: 3 }))
-      if (path.endsWith('/actions/confirm')) return Response.json(commandResponse({ kind: 'pathology', draftVersion: 3, encounterVersion: '3', recordIds: ['request-new'] }))
-      return Response.json(recommendations())
-    })
-    const user = userEvent.setup()
-    renderPage(<Page onChanged={vi.fn()} state={{ draft: { purpose: '复核', service, sourceProcedure: lumpectomy }, draftVersion: 2, requests: [] }} />)
-    await screen.findByRole('checkbox', { name: '选择乳腺切片病理会诊' })
-    await openAdjustment(user)
-    const dialog = within(screen.getByRole('dialog'))
-    act(() => dialog.getByRole('combobox', { name: '送检的既往手术' }).focus())
-    await user.keyboard('{Enter}')
-    await user.click(await screen.findByRole('option', { name: '乳腺病灶切除术 · 2023-01-05' }))
-    const purpose = dialog.getByLabelText('会诊目的')
-    await user.clear(purpose)
-    await user.type(purpose, '外院手术切片复核，明确病理类型')
-    await user.click(dialog.getByRole('button', { name: '保留本次调整' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    await user.click(screen.getByRole('button', { name: /^开具选中项目/ }))
-    await waitFor(() => expect(calls.filter(call => call.method !== 'GET')).toHaveLength(1))
-    expect(calls.find(call => call.path.endsWith('/actions/confirm'))).toMatchObject({ method: 'POST',
-      path: '/api/his/v1/doctor/cases/case-1/recommendations/pathology/actions/confirm',
-      body: { expectedVersions: { 'Encounter/encounter-1': '3' }, input: { expectedDraftVersion: 2, resolveExistingDraft: true,
-        selections: [{ source: 'manual', kind: 'pathology', serviceId: service.id, sourceProcedureReference: excision.sourceReference, purpose: '外院手术切片复核，明确病理类型' }] } },
-    })
-  })
-
-  it('keeps the editable draft and source procedure when unified issuance fails', async () => {
-    const calls = stubFetch(({ path }) => path.endsWith('/pathology-services') ? Response.json(services)
-      : path.endsWith('/recommendations/pathology') ? Response.json(recommendations({ items: [] }))
-      : Response.json({ error: { code: 'CATALOG_CONFLICT', message: 'The consultation service is no longer available' } }, { status: 409 }))
-    const user = userEvent.setup()
-    const onSelectRequest = vi.fn()
-    renderPage(<Page onChanged={vi.fn()} onSelectRequest={onSelectRequest} state={{
-      draft: { purpose: '保存的会诊目的', service, sourceProcedure: lumpectomy }, draftVersion: 2, requests: [],
-    }} />)
-    await user.click(await screen.findByRole('button', { name: /^开具选中项目/ }))
-    expect(await screen.findByText('更新或提交未完成，草稿已保留。')).toBeTruthy()
-    expect(screen.getByRole('checkbox', { name: '选择乳腺切片病理会诊' })).toBeTruthy()
-    await openAdjustment(user)
-    const dialog = within(screen.getByRole('dialog'))
-    expect((dialog.getByLabelText('会诊目的') as HTMLTextAreaElement).value).toBe('保存的会诊目的')
-    expect(dialog.getByRole('combobox', { name: '送检的既往手术' }).textContent).toContain('乳房肿块切除术 · 2022-04-01')
-    expect(onSelectRequest).not.toHaveBeenCalled()
-    expect(calls.filter(call => call.method !== 'GET')).toHaveLength(1)
-  })
-
-  it('synchronizes list changes to the manual form while preserving the selected source procedure', async () => {
-    stubFetch(({ path }) => path.endsWith('/pathology-services') ? Response.json(services) : Response.json(recommendations({ items: [] })))
-    renderPage(<Page onChanged={vi.fn()} state={{ draftVersion: 2, requests: [], draft: { service, sourceProcedure: lumpectomy, purpose: '已有会诊目的' } }} />)
-    const user = userEvent.setup()
-    await openAdjustment(user)
-    const adjust = screen.getByRole('dialog', { name: '调整项目' })
-    const input = within(adjust).getByRole('textbox', { name: '会诊目的' })
-    await user.clear(input)
-    await user.type(input, '清单中修改的会诊目的')
-    await user.click(within(adjust).getByRole('button', { name: '保留本次调整' }))
-    // 清单调整回写草稿卡片，送检手术保持不变。
-    await screen.findByText('清单中修改的会诊目的')
-    expect(screen.getByRole('checkbox', { name: '选择乳腺切片病理会诊' })).toBeTruthy()
-    await openAdjustment(user)
-    const dialog = within(screen.getByRole('dialog'))
-    expect((dialog.getByLabelText('会诊目的') as HTMLTextAreaElement).value).toBe('清单中修改的会诊目的')
-    expect(dialog.getByRole('combobox', { name: '送检的既往手术' }).textContent).toContain(lumpectomy.display)
-  })
-
   it('keeps completed consultations readable with corrections but without request writes', async () => {
     const fetch = vi.fn()
     vi.stubGlobal('fetch', fetch)
@@ -529,26 +413,6 @@ describe('doctor pathology consultation page', () => {
     expect(screen.queryByRole('button', { name: '确认已阅' })).toBeNull()
     expect(screen.queryByRole('button', { name: '签发申请' })).toBeNull()
     expect(fetch).not.toHaveBeenCalled()
-  })
-
-  it('keeps issued requests readable and restores an agent-prepared draft in the composer', async () => {
-    stubFetch(() => Response.json(services))
-    const state = {
-      draft: { purpose: '保存的会诊目的', service, sourceProcedure: excision },
-      draftVersion: 2,
-      requests: [request({ report })],
-    }
-    const { rerenderPage } = renderPage(<Page key="normal" onChanged={vi.fn()} state={state} />)
-    expect(screen.queryByRole('dialog')).toBeNull()
-    expect(screen.getByText(report.diagnosis)).toBeTruthy()
-    rerenderPage(<Page editDraft key="agent-prepared" onChanged={vi.fn()} state={state} />)
-
-    expect(screen.queryByRole('dialog')).toBeNull()
-    await openAdjustment(userEvent.setup())
-    const dialog = screen
-    expect((await dialog.findByLabelText('会诊目的') as HTMLTextAreaElement).value).toBe('保存的会诊目的')
-    expect(dialog.getByRole('combobox', { name: '送检的既往手术' }).textContent).toContain('乳腺病灶切除术 · 2023-01-05')
-    expect(screen.queryByRole('button', { name: /编辑病理会诊/ })).toBeNull()
   })
 
   it('shows a consultation the hospital does not offer and a history without a source procedure', async () => {

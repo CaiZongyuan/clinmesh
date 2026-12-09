@@ -1,0 +1,836 @@
+import type { AgentActionProposal } from '@clinmesh/contracts/agent-actions'
+import {
+  CLINICAL_PROPOSAL_ERROR_CODES,
+  type ChangesetGroupClinicalOverrideInput,
+  type ChangesetSignPreviewGroupResult,
+  type ClinicalChangesetGroupView,
+  type ClinicalChangesetSignPreviewResult,
+  type ClinicalChangesetView,
+} from '@clinmesh/contracts/clinical-proposal'
+import {
+  clinicalQualityAlertCodeSchema,
+  type ClinicalOverrideReason,
+  type ClinicalQualityAlertCode,
+} from '@clinmesh/contracts/clinical-quality'
+import { Alert, AlertDescription } from '@clinmesh/ui/components/alert'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@clinmesh/ui/components/alert-dialog'
+import { Badge } from '@clinmesh/ui/components/badge'
+import { Button } from '@clinmesh/ui/components/button'
+import { Checkbox } from '@clinmesh/ui/components/checkbox'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@clinmesh/ui/components/select'
+import { Textarea } from '@clinmesh/ui/components/textarea'
+import { cn } from '@clinmesh/ui/lib/utils'
+import {
+  AlertTriangleIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  FileSignatureIcon,
+  ShieldAlertIcon,
+  XIcon,
+} from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { ApiClientError } from '../../shell/api-client.ts'
+import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
+
+function formatSignBarError(error: unknown, locale: WorkspaceLocale): string {
+  if (error instanceof ApiClientError && error.code.startsWith('CHANGESET_') && locale === 'zh-CN' && error.message.trim().length > 0) {
+    return error.message
+  }
+  const messages = getWorkspaceMessages(locale)
+  return error instanceof Error
+    ? getWorkspaceErrorMessage(error, messages)
+    : messages.serviceErrorDescription
+}
+import {
+  countTotalSafeUnadoptedDrafts,
+  formatChangesetGroupLabel,
+  listAttentionGroups,
+  listSignableDraftGroups,
+  type OutpatientChangesetSection,
+} from './merge-layer.ts'
+
+const DEGRADED_CLINICAL_COPY = {
+  zh: '部分安全校验将在签批执行时进行',
+  en: 'Some safety checks will run during signing execution',
+} as const
+
+const OVERRIDE_REASONS: ReadonlyArray<{
+  readonly code: ClinicalOverrideReason
+  readonly zh: string
+  readonly en: string
+}> = [
+  { code: 'clinical-judgement', zh: '临床综合判断', en: 'Clinical judgement' },
+  { code: 'documented-contraindication', zh: '已记录特殊情况／禁忌评估', en: 'Documented clinical justification' },
+  { code: 'external-result-verified', zh: '已核实院外检查结果', en: 'External result verified' },
+  { code: 'result-pending-follow-up', zh: '结果待回并将随访复核', en: 'Result pending follow-up' },
+  { code: 'patient-informed-refusal', zh: '患者知情选择', en: 'Patient informed choice' },
+  { code: 'emergency-care', zh: '急诊／紧急处置需要', en: 'Urgent clinical need' },
+]
+
+interface PrerequisiteUnsignedNotice {
+  readonly clinicalNoteSigned: boolean
+  readonly primaryDiagnosisConfirmed: boolean
+  readonly originalSelectedGroupIds: readonly string[]
+}
+
+function parsePrerequisiteDetails(error: ApiClientError): {
+  readonly clinicalNoteSigned: boolean
+  readonly primaryDiagnosisConfirmed: boolean
+} {
+  const details = error.details
+  if (details !== null && typeof details === 'object' && !Array.isArray(details)) {
+    const rec = details as Record<string, unknown>
+    return {
+      clinicalNoteSigned: rec.clinicalNoteSigned === true,
+      primaryDiagnosisConfirmed: rec.primaryDiagnosisConfirmed === true,
+    }
+  }
+  return { clinicalNoteSigned: false, primaryDiagnosisConfirmed: false }
+}
+
+function collectOverridableAlertCodes(group: ChangesetSignPreviewGroupResult): ClinicalQualityAlertCode[] {
+  const codes: ClinicalQualityAlertCode[] = []
+  const seen = new Set<ClinicalQualityAlertCode>()
+  for (const issue of group.issues) {
+    if (issue.severity !== 'warning' || !issue.overridable) continue
+    const parsed = clinicalQualityAlertCodeSchema.safeParse(issue.code)
+    if (parsed.success && !seen.has(parsed.data)) {
+      seen.add(parsed.data)
+      codes.push(parsed.data)
+    }
+  }
+  return codes
+}
+
+function extractProposalSummary(proposal: AgentActionProposal, zh: boolean): string {
+  const summary = proposal.operationSummary.trim()
+  if (summary.length > 0) return summary
+  return zh ? `待批准操作（${proposal.operationId}）` : `Pending action (${proposal.operationId})`
+}
+
+export interface ClinicalSignBarProps {
+  readonly changeset: ClinicalChangesetView | null
+  readonly pendingActionProposals: readonly AgentActionProposal[]
+  readonly locale: WorkspaceLocale
+  readonly previewPending?: boolean | undefined
+  readonly signPending?: boolean | undefined
+  readonly approvalPending?: boolean | undefined
+  readonly onPreviewSign: (selectedGroupIds: readonly string[]) => Promise<ClinicalChangesetSignPreviewResult>
+  readonly onSign: (input: {
+    readonly expectedRev: number
+    readonly selectedGroupIds: readonly string[]
+    readonly previewDigest: string
+    readonly expectedVersions: Record<string, string>
+    readonly groupOverrides?: readonly ChangesetGroupClinicalOverrideInput[]
+  }) => Promise<unknown>
+  readonly onApproveActionProposals: (proposalIds: readonly string[]) => Promise<unknown>
+  readonly onRejectActionProposal: (proposalId: string) => Promise<unknown>
+  readonly onNavigateToSection?: ((section: OutpatientChangesetSection) => void) | undefined
+  readonly onFocusRecovery?: (() => void) | undefined
+  readonly onPreviewResultChange?: ((preview: ClinicalChangesetSignPreviewResult | null) => void) | undefined
+  readonly className?: string | undefined
+}
+
+/**
+ * 共享中栏底部签批栏（供门诊、住院与退回处理复用）：
+ * - 无已采纳待签批内容且无待批准操作时不出现（仅有待采纳草稿时同样不出现）；
+ * - 仅呈现非零项：“签批 (N)”与可展开的“待批准 M”；
+ * - 单组且预演无提示时原位确认，多组／有提示／预演降级／一并签署时弹出汇总确认；
+ * - 签批与批准按钮均标记 `data-agent-confirm`。
+ */
+export function ClinicalSignBar({
+  changeset,
+  pendingActionProposals,
+  locale,
+  previewPending = false,
+  signPending = false,
+  approvalPending = false,
+  onPreviewSign,
+  onSign,
+  onApproveActionProposals,
+  onRejectActionProposal,
+  onNavigateToSection,
+  onFocusRecovery,
+  onPreviewResultChange,
+  className,
+}: ClinicalSignBarProps): React.JSX.Element | null {
+  const zh = locale === 'zh-CN'
+  const signableGroups = useMemo(() => listSignableDraftGroups(changeset), [changeset])
+  const attentionGroups = useMemo(() => listAttentionGroups(changeset), [changeset])
+  const totalUnadoptedDrafts = useMemo(() => countTotalSafeUnadoptedDrafts(changeset), [changeset])
+
+  // 默认勾选全部可签批组；随可签批组变化自动同步新增项并剔除已签完项
+  const signableIdsKey = signableGroups.map(group => group.groupId).join('|')
+  const [unselectedIds, setUnselectedIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [groupSelectorOpen, setGroupSelectorOpen] = useState(false)
+  const [approvalsExpanded, setApprovalsExpanded] = useState(false)
+
+  // 预演与确认状态
+  const [activePreview, setActivePreview] = useState<ClinicalChangesetSignPreviewResult | null>(null)
+  const [confirmationMode, setConfirmationMode] = useState<'idle' | 'inline' | 'summary'>('idle')
+  const [prerequisiteNotice, setPrerequisiteNotice] = useState<PrerequisiteUnsignedNotice | null>(null)
+  const [overrideReasonCode, setOverrideReasonCode] = useState<ClinicalOverrideReason>('clinical-judgement')
+  const [overrideNote, setOverrideNote] = useState('')
+  const [actionError, setActionError] = useState<string | null>(null)
+
+  useEffect(() => {
+    setUnselectedIds((prev) => {
+      if (prev.size === 0) return prev
+      // 仅剩 1 个可签批组时隐藏分组勾选器，必须自动恢复选中避免 0 选中死锁
+      if (signableGroups.length <= 1) return new Set()
+      const validIds = new Set(signableGroups.map(group => group.groupId))
+      const next = new Set([...prev].filter(id => validIds.has(id)))
+      return next.size === prev.size ? prev : next
+    })
+  }, [signableIdsKey, signableGroups])
+
+  // changeset rev 变化时清除过期的原位确认态，避免用旧 digest 误签
+  useEffect(() => {
+    if (activePreview !== null && changeset !== null && activePreview.rev !== changeset.rev) {
+      setActivePreview(null)
+      setConfirmationMode('idle')
+      onPreviewResultChange?.(null)
+    }
+  }, [activePreview, changeset, onPreviewResultChange])
+
+  // 若无任何待批准项则自动收起审批展开区
+  useEffect(() => {
+    if (pendingActionProposals.length === 0 && approvalsExpanded) {
+      setApprovalsExpanded(false)
+    }
+  }, [approvalsExpanded, pendingActionProposals.length])
+
+  const selectedGroups = useMemo(
+    () => signableGroups.filter(group => !unselectedIds.has(group.groupId)),
+    [signableGroups, unselectedIds],
+  )
+  const batchApprovableProposals = useMemo(
+    () => pendingActionProposals.filter(item => item.approvalMode === 'batch'),
+    [pendingActionProposals],
+  )
+
+  const signableCount = signableGroups.length
+  const selectedCount = selectedGroups.length
+  const pendingApprovalCount = pendingActionProposals.length
+
+  // B1：无已采纳待签批内容且无待批准操作时不出现（不保留空栏）
+  if (signableCount === 0 && pendingApprovalCount === 0) {
+    return null
+  }
+
+  const toggleGroupSelection = (groupId: string, checked: boolean) => {
+    setUnselectedIds((prev) => {
+      const next = new Set(prev)
+      if (checked) {
+        next.delete(groupId)
+      } else {
+        next.add(groupId)
+      }
+      return next
+    })
+    setPrerequisiteNotice(null)
+    setActionError(null)
+  }
+
+  const resetConfirmation = () => {
+    setActivePreview(null)
+    setConfirmationMode('idle')
+    setOverrideNote('')
+    setActionError(null)
+    onPreviewResultChange?.(null)
+  }
+
+  const runPreviewForGroups = async (
+    groupIds: readonly string[],
+    options?: { readonly forceSummaryModal?: boolean },
+  ) => {
+    if (groupIds.length === 0) return
+    setActionError(null)
+    setPrerequisiteNotice(null)
+    try {
+      const preview = await onPreviewSign(groupIds)
+      setActivePreview(preview)
+      onPreviewResultChange?.(preview)
+      const shouldOpenSummary = options?.forceSummaryModal === true
+        || preview.requiresSummaryConfirmation
+        || preview.degraded
+        || !preview.canSign
+        || preview.groups.length > 1
+        || preview.groups.some(group => group.issues.length > 0)
+      setConfirmationMode(shouldOpenSummary ? 'summary' : 'inline')
+    } catch (error) {
+      if (
+        error instanceof ApiClientError
+        && error.status === 409
+        && error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_PREREQUISITE_UNSIGNED
+      ) {
+        const parsed = parsePrerequisiteDetails(error)
+        setPrerequisiteNotice({
+          clinicalNoteSigned: parsed.clinicalNoteSigned,
+          primaryDiagnosisConfirmed: parsed.primaryDiagnosisConfirmed,
+          originalSelectedGroupIds: [...groupIds],
+        })
+        setActivePreview(null)
+        setConfirmationMode('idle')
+        onPreviewResultChange?.(null)
+        return
+      }
+      setActionError(formatSignBarError(error, locale))
+    }
+  }
+
+  const handleBundlePrerequisiteSign = async () => {
+    if (prerequisiteNotice === null) return
+    const extraIds: string[] = []
+    if (!prerequisiteNotice.clinicalNoteSigned) {
+      const noteGroup = signableGroups.find(group => group.groupKind === 'clinical-note')
+      if (noteGroup !== undefined) extraIds.push(noteGroup.groupId)
+    }
+    if (!prerequisiteNotice.primaryDiagnosisConfirmed) {
+      const dxGroup = signableGroups.find(group => group.groupKind === 'diagnosis-set')
+      if (dxGroup !== undefined) extraIds.push(dxGroup.groupId)
+    }
+    const mergedIds = [...new Set([...extraIds, ...prerequisiteNotice.originalSelectedGroupIds])]
+    setUnselectedIds((prev) => {
+      const next = new Set(prev)
+      for (const id of mergedIds) next.delete(id)
+      return next
+    })
+    await runPreviewForGroups(mergedIds, { forceSummaryModal: true })
+  }
+
+  const overridableGroupsInPreview = activePreview === null
+    ? []
+    : activePreview.groups
+        .map(group => ({
+          group,
+          alertCodes: collectOverridableAlertCodes(group),
+        }))
+        .filter(item => item.alertCodes.length > 0)
+
+  const requiresOverrideNote = overridableGroupsInPreview.length > 0
+  const trimmedOverrideNote = overrideNote.trim()
+  const overrideReady = !requiresOverrideNote || trimmedOverrideNote.length >= 4
+
+  const executeSign = async () => {
+    if (activePreview === null || !activePreview.canSign || !overrideReady) return
+    setActionError(null)
+    const groupOverrides: ChangesetGroupClinicalOverrideInput[] = overridableGroupsInPreview.map(
+      ({ group, alertCodes }) => ({
+        groupId: group.groupId,
+        override: {
+          acknowledgedAlerts: alertCodes,
+          reasonCode: overrideReasonCode,
+          note: trimmedOverrideNote,
+        },
+      }),
+    )
+    try {
+      await onSign({
+        expectedRev: activePreview.rev,
+        selectedGroupIds: activePreview.selectedGroupIds,
+        previewDigest: activePreview.payloadDigest,
+        expectedVersions: activePreview.expectedVersions,
+        ...(groupOverrides.length > 0 ? { groupOverrides } : {}),
+      })
+      setUnselectedIds(new Set())
+      setGroupSelectorOpen(false)
+      resetConfirmation()
+    } catch (error) {
+      setActionError(formatSignBarError(error, locale))
+    }
+  }
+
+  const handleApproveOne = async (proposalId: string) => {
+    setActionError(null)
+    try {
+      await onApproveActionProposals([proposalId])
+    } catch (error) {
+      setActionError(formatSignBarError(error, locale))
+    }
+  }
+
+  const handleApproveAllBatch = async () => {
+    if (batchApprovableProposals.length === 0) return
+    setActionError(null)
+    try {
+      await onApproveActionProposals(batchApprovableProposals.map(item => item.proposalId))
+    } catch (error) {
+      setActionError(formatSignBarError(error, locale))
+    }
+  }
+
+  const handleRejectOne = async (proposalId: string) => {
+    setActionError(null)
+    try {
+      await onRejectActionProposal(proposalId)
+    } catch (error) {
+      setActionError(formatSignBarError(error, locale))
+    }
+  }
+
+  const hasAttentionBlocker = attentionGroups.length > 0
+  const noteDraftGroup = signableGroups.find(group => group.groupKind === 'clinical-note')
+  const diagnosisDraftGroup = signableGroups.find(group => group.groupKind === 'diagnosis-set')
+  const canBundleSignMissingPrerequisites = prerequisiteNotice !== null
+    && (prerequisiteNotice.clinicalNoteSigned || noteDraftGroup !== undefined)
+    && (prerequisiteNotice.primaryDiagnosisConfirmed || diagnosisDraftGroup !== undefined)
+
+  const singleInlineGroup: ClinicalChangesetGroupView | undefined = confirmationMode === 'inline' && activePreview !== null
+    ? signableGroups.find(group => group.groupId === activePreview.selectedGroupIds[0])
+    : undefined
+
+  return (
+    <div
+      data-changeset-sign-bar="true"
+      className={cn(
+        'flex w-full flex-col gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm shadow-xs',
+        className,
+      )}
+    >
+      {actionError !== null ? (
+        <Alert variant="destructive" className="py-2">
+          <AlertDescription className="text-xs">{actionError}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      {prerequisiteNotice !== null ? (
+        <div
+          data-changeset-prerequisite-notice="true"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-xs text-foreground"
+        >
+          <div className="flex items-center gap-1.5">
+            <AlertTriangleIcon className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
+            <span>
+              {zh
+                ? !prerequisiteNotice.clinicalNoteSigned && !prerequisiteNotice.primaryDiagnosisConfirmed
+                  ? '开立检查或处方前需先签署病历并确认主诊断'
+                  : !prerequisiteNotice.clinicalNoteSigned
+                    ? '开立检查或处方前需先签署病历'
+                    : '开立检查或处方前需先确认主诊断'
+                : 'Clinical note and primary diagnosis must be signed before placing orders'}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {canBundleSignMissingPrerequisites ? (
+              <Button
+                type="button"
+                size="sm"
+                data-agent-confirm
+                disabled={previewPending || signPending}
+                onClick={() => { void handleBundlePrerequisiteSign() }}
+              >
+                {zh ? '一并签署病历与诊断' : 'Sign note & diagnosis together'}
+              </Button>
+            ) : (
+              <>
+                {!prerequisiteNotice.clinicalNoteSigned && onNavigateToSection !== undefined ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setPrerequisiteNotice(null)
+                      onNavigateToSection('record')
+                    }}
+                  >
+                    {zh ? '前往病历记录' : 'Go to note'}
+                  </Button>
+                ) : null}
+                {!prerequisiteNotice.primaryDiagnosisConfirmed && onNavigateToSection !== undefined ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setPrerequisiteNotice(null)
+                      onNavigateToSection('diagnosis')
+                    }}
+                  >
+                    {zh ? '前往诊断' : 'Go to diagnosis'}
+                  </Button>
+                ) : null}
+              </>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => setPrerequisiteNotice(null)}
+            >
+              {zh ? '收起' : 'Dismiss'}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {approvalsExpanded && pendingApprovalCount > 0 ? (
+        <div
+          data-changeset-approvals-drawer="true"
+          className="flex flex-col gap-2 rounded-md border border-border bg-muted/30 p-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium text-foreground">
+              {zh ? `待批准操作（${pendingApprovalCount}）` : `Pending approvals (${pendingApprovalCount})`}
+            </span>
+            {batchApprovableProposals.length >= 2 ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                data-agent-confirm
+                disabled={approvalPending}
+                onClick={() => { void handleApproveAllBatch() }}
+              >
+                <CheckIcon className="mr-1 size-3.5" aria-hidden="true" />
+                {zh ? `全部批准（${batchApprovableProposals.length}）` : `Approve all (${batchApprovableProposals.length})`}
+              </Button>
+            ) : null}
+          </div>
+          <ul className="flex flex-col gap-1.5">
+            {pendingActionProposals.map(proposal => (
+              <li
+                key={proposal.proposalId}
+                data-agent-action-proposal-id={proposal.proposalId}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-card px-2.5 py-1.5 text-xs"
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <span className="truncate font-medium text-foreground">
+                    {extractProposalSummary(proposal, zh)}
+                  </span>
+                  {proposal.approvalMode === 'batch' ? (
+                    <Badge variant="outline" className="shrink-0 text-[11px]">
+                      {zh ? '可批量' : 'Batch'}
+                    </Badge>
+                  ) : null}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="default"
+                    data-agent-confirm
+                    disabled={approvalPending}
+                    onClick={() => { void handleApproveOne(proposal.proposalId) }}
+                  >
+                    <CheckIcon className="mr-1 size-3.5" aria-hidden="true" />
+                    {zh ? '批准' : 'Approve'}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={approvalPending}
+                    onClick={() => { void handleRejectOne(proposal.proposalId) }}
+                  >
+                    <XIcon className="mr-1 size-3.5" aria-hidden="true" />
+                    {zh ? '拒绝' : 'Reject'}
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {groupSelectorOpen && signableCount > 1 && confirmationMode === 'idle' ? (
+        <div
+          data-changeset-group-selector="true"
+          className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-md border border-border/80 bg-muted/20 px-2.5 py-2 text-xs"
+        >
+          {signableGroups.map((group) => {
+            const checked = !unselectedIds.has(group.groupId)
+            const label = formatChangesetGroupLabel(group.groupKind, group.investigationKind, locale)
+            return (
+              <label key={group.groupId} className="inline-flex cursor-pointer items-center gap-1.5">
+                <Checkbox
+                  checked={checked}
+                  aria-label={label}
+                  onCheckedChange={nextChecked => toggleGroupSelection(group.groupId, nextChecked)}
+                />
+                <span>{label}</span>
+              </label>
+            )
+          })}
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {confirmationMode === 'inline' && activePreview !== null ? (
+            <span className="text-xs font-medium text-foreground">
+              {zh
+                ? `确认签批：${singleInlineGroup === undefined ? '所选变更' : formatChangesetGroupLabel(singleInlineGroup.groupKind, singleInlineGroup.investigationKind, locale)}`
+                : `Confirm signing: ${singleInlineGroup === undefined ? 'selected change' : formatChangesetGroupLabel(singleInlineGroup.groupKind, singleInlineGroup.investigationKind, locale)}`}
+              {activePreview.unadoptedAgentDraftCount > 0 ? (
+                <span className="ml-2 font-normal text-muted-foreground">
+                  {zh
+                    ? `（另有 ${activePreview.unadoptedAgentDraftCount} 条未处理草稿）`
+                    : ` (${activePreview.unadoptedAgentDraftCount} unadopted drafts remaining)`}
+                </span>
+              ) : null}
+            </span>
+          ) : (
+            <>
+              {signableCount > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                  <FileSignatureIcon className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
+                  <span className="text-foreground">
+                    {signableGroups
+                      .filter(group => !unselectedIds.has(group.groupId))
+                      .map(group => formatChangesetGroupLabel(group.groupKind, group.investigationKind, locale))
+                      .join(' · ') || (zh ? '未选择签批项' : 'No groups selected')}
+                  </span>
+                  {signableCount > 1 ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-1.5 text-xs"
+                      onClick={() => setGroupSelectorOpen(open => !open)}
+                    >
+                      {groupSelectorOpen
+                        ? (zh ? '收起选择' : 'Hide')
+                        : (zh ? '选择签批项' : 'Select')}
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+              {hasAttentionBlocker && onFocusRecovery !== undefined ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 border-destructive/40 text-xs text-destructive"
+                  onClick={onFocusRecovery}
+                >
+                  <ShieldAlertIcon className="mr-1 size-3.5" aria-hidden="true" />
+                  {zh ? '先处理未完成签批' : 'Resolve pending failure'}
+                </Button>
+              ) : null}
+            </>
+          )}
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {pendingApprovalCount > 0 ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              aria-expanded={approvalsExpanded}
+              onClick={() => setApprovalsExpanded(open => !open)}
+            >
+              <span>{zh ? `待批准 ${pendingApprovalCount}` : `Approvals ${pendingApprovalCount}`}</span>
+              {approvalsExpanded
+                ? <ChevronDownIcon className="ml-1 size-3.5" aria-hidden="true" />
+                : <ChevronUpIcon className="ml-1 size-3.5" aria-hidden="true" />}
+            </Button>
+          ) : null}
+
+          {confirmationMode === 'inline' && activePreview !== null ? (
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={signPending}
+                onClick={resetConfirmation}
+              >
+                {zh ? '返回' : 'Back'}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                data-agent-confirm
+                disabled={signPending}
+                onClick={() => { void executeSign() }}
+              >
+                {signPending
+                  ? (zh ? '签批中…' : 'Signing…')
+                  : (zh ? '确认签批' : 'Confirm sign')}
+              </Button>
+            </>
+          ) : signableCount > 0 ? (
+            <Button
+              type="button"
+              size="sm"
+              data-agent-confirm
+              disabled={selectedCount === 0 || previewPending || signPending || hasAttentionBlocker}
+              onClick={() => { void runPreviewForGroups(selectedGroups.map(group => group.groupId)) }}
+            >
+              {previewPending
+                ? (zh ? '校验中…' : 'Checking…')
+                : (zh ? `签批 (${selectedCount})` : `Sign (${selectedCount})`)}
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
+      <AlertDialog
+        open={confirmationMode === 'summary' && activePreview !== null}
+        pending={signPending}
+        onOpenChange={(open) => {
+          if (!open && !signPending) {
+            resetConfirmation()
+          }
+        }}
+      >
+        <AlertDialogContent className="sm:max-w-lg">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {zh
+                ? `签批确认（${activePreview?.groups.length ?? 0} 项）`
+                : `Confirm signing (${activePreview?.groups.length ?? 0})`}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {zh
+                ? '请核对以下已采纳临床记录与医嘱内容，确认后将按临床顺序执行签批。'
+                : 'Review the adopted clinical changes below before signing in clinical order.'}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+
+          {activePreview !== null ? (
+            <div className="flex max-h-[55vh] flex-col gap-3 overflow-y-auto pr-1 text-sm">
+              {activePreview.degraded ? (
+                <Alert className="border-warning/40 bg-warning/10 py-2">
+                  <AlertDescription className="text-xs text-foreground">
+                    {zh ? DEGRADED_CLINICAL_COPY.zh : DEGRADED_CLINICAL_COPY.en}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+
+              {actionError !== null ? (
+                <Alert variant="destructive" className="py-2">
+                  <AlertDescription className="text-xs">{actionError}</AlertDescription>
+                </Alert>
+              ) : null}
+
+              <ul className="flex flex-col gap-2">
+                {activePreview.groups.map((group) => {
+                  const label = formatChangesetGroupLabel(group.groupKind, group.investigationKind, locale)
+                  const hardBlocks = group.issues.filter(issue => issue.severity === 'hard-block')
+                  const warnings = group.issues.filter(issue => issue.severity === 'warning')
+                  return (
+                    <li
+                      key={group.groupId}
+                      data-preview-group-id={group.groupId}
+                      className="flex flex-col gap-1.5 rounded-md border border-border bg-muted/20 px-3 py-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-foreground">{label}</span>
+                        {hardBlocks.length > 0 ? (
+                          <Badge variant="destructive">{zh ? '拦截' : 'Blocked'}</Badge>
+                        ) : warnings.length > 0 ? (
+                          <Badge variant="outline" className="border-warning text-warning">
+                            {zh ? '需确认提示' : 'Warning'}
+                          </Badge>
+                        ) : null}
+                      </div>
+
+                      {group.issues.length > 0 ? (
+                        <ul className="flex flex-col gap-1 text-xs">
+                          {group.issues.map((issue, index) => (
+                            <li
+                              key={`${issue.code}-${index}`}
+                              className={cn(
+                                'rounded px-2 py-1',
+                                issue.severity === 'hard-block'
+                                  ? 'bg-destructive/10 text-destructive'
+                                  : 'bg-warning/10 text-foreground',
+                              )}
+                            >
+                              {issue.message}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </li>
+                  )
+                })}
+              </ul>
+
+              {requiresOverrideNote ? (
+                <div className="flex flex-col gap-2 rounded-md border border-warning/40 bg-warning/5 p-2.5">
+                  <span className="text-xs font-medium text-foreground">
+                    {zh ? '临床放行理由（必填）' : 'Clinical override justification (required)'}
+                  </span>
+                  <Select
+                    value={overrideReasonCode}
+                    onValueChange={(value) => {
+                      if (value !== null) {
+                        setOverrideReasonCode(value as ClinicalOverrideReason)
+                      }
+                    }}
+                  >
+                    <SelectTrigger aria-label={zh ? '临床放行原因' : 'Override reason category'}>
+                      <SelectValue>
+                        {(() => {
+                          const found = OVERRIDE_REASONS.find(item => item.code === overrideReasonCode)
+                          return found === undefined ? overrideReasonCode : (zh ? found.zh : found.en)
+                        })()}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      {OVERRIDE_REASONS.map(reason => (
+                        <SelectItem key={reason.code} value={reason.code}>
+                          {zh ? reason.zh : reason.en}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Textarea
+                    value={overrideNote}
+                    rows={2}
+                    placeholder={zh ? '请填写至少 4 个字的临床评估说明…' : 'Enter clinical rationale (min 4 characters)…'}
+                    aria-label={zh ? '临床放行说明' : 'Clinical override note'}
+                    onChange={event => setOverrideNote(event.target.value)}
+                  />
+                </div>
+              ) : null}
+
+              {(activePreview.unadoptedAgentDraftCount > 0 || totalUnadoptedDrafts > 0) ? (
+                <p className="text-xs text-muted-foreground">
+                  {zh
+                    ? `另有 ${Math.max(activePreview.unadoptedAgentDraftCount, totalUnadoptedDrafts)} 条未处理草稿，不会随本次签批生效。`
+                    : `${Math.max(activePreview.unadoptedAgentDraftCount, totalUnadoptedDrafts)} unadopted draft(s) will remain outside this sign action.`}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={signPending}>
+              {zh ? '返回修改' : 'Cancel'}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              data-agent-confirm
+              disabled={
+                activePreview === null
+                || !activePreview.canSign
+                || !overrideReady
+                || signPending
+              }
+              onClick={() => { void executeSign() }}
+            >
+              {signPending
+                ? (zh ? '签批中…' : 'Signing…')
+                : (zh ? '确认签批' : 'Confirm sign')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  )
+}
