@@ -58,3 +58,43 @@ it('renders compact critical badge in inpatient and outpatient laboratory report
   )
   expect(screen.getAllByText('危急值')).toHaveLength(1)
 })
+
+it('accepts corrected and amended laboratory reports while keeping existing revision display without extra status badges', () => {
+  const correctedReport = laboratoryReportSchema.parse({
+    ...sampleReport,
+    diagnosticReportId: 'dr-2',
+    revisionNumber: 2,
+    revisionOfDiagnosticReportId: 'dr-1',
+    revisionReason: '复核仪器原始数据后更正',
+    status: 'corrected',
+  })
+  const amendedReport = laboratoryReportSchema.parse({
+    ...sampleReport,
+    diagnosticReportId: 'dr-3',
+    revisionNumber: 2,
+    revisionOfDiagnosticReportId: 'dr-1',
+    revisionReason: '补充质控说明',
+    status: 'amended',
+  })
+  const { rerender } = render(
+    <LaboratoryReportVersion
+      current
+      locale="zh-CN"
+      messages={getWorkspaceMessages('zh-CN')}
+      report={correctedReport}
+    />,
+  )
+  expect(screen.getByText(/复核仪器原始数据后更正/)).toBeDefined()
+  expect(screen.queryByText('corrected')).toBeNull()
+
+  rerender(
+    <LaboratoryReportVersion
+      current
+      locale="zh-CN"
+      messages={getWorkspaceMessages('zh-CN')}
+      report={amendedReport}
+    />,
+  )
+  expect(screen.getByText(/补充质控说明/)).toBeDefined()
+  expect(screen.queryByText('amended')).toBeNull()
+})

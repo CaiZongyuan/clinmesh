@@ -1215,6 +1215,7 @@ it('功能检查示例绑定当前草稿和报告版本，不接受报告正文�
     ['examination-request cancel', 'examination-request.cancel'],
     ['examination-request retry', 'examination-request.retry'],
     ['examination-report acknowledge', 'examination-report.acknowledge'],
+    ['examination-report correct', 'examination-report.correct'],
     ['doctor case history search', 'doctor.case.history.search'],
     ['doctor case history read', 'doctor.case.history.read'],
   ]) {
@@ -1225,6 +1226,7 @@ it('功能检查示例绑定当前草稿和报告版本，不接受报告正文�
   for (const [filename, id] of [
     ['examination-draft.json', 'encounter.examination-request.draft.set'],
     ['examination-acknowledgement.json', 'examination-report.acknowledge'],
+    ['examination-correction.json', 'examination-report.correct'],
   ]) {
     const start = skill.indexOf('`' + filename + '`')
     const example = skill.slice(start).match(/```json\n([^]*?)\n```/)

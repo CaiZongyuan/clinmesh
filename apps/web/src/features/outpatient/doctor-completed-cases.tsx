@@ -92,6 +92,7 @@ const timelineMessageKeys = {
   'encounter-completed': 'timeline_encounterCompleted',
   'examination-report-acknowledged': 'timeline_examinationReportAcknowledged',
   'examination-report-issued': 'timeline_examinationReportIssued',
+  'examination-report-revised': 'timeline_examinationReportRevised',
   'examination-request-cancelled': 'timeline_examinationRequestCancelled',
   'examination-request-draft-deleted': 'timeline_examinationRequestDraftDeleted',
   'examination-request-issued': 'timeline_examinationRequestIssued',

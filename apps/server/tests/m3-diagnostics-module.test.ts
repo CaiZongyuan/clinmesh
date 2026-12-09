@@ -144,6 +144,7 @@ function createStubDiagnosticsPort(): DiagnosticsPort {
     cancelExaminationRequest: unsupported,
     retryExaminationRequest: unsupported,
     acknowledgeExaminationReport: unsupported,
+    correctExaminationReport: unsupported,
     imagingServiceCatalog: unsupported,
     imagingServiceCatalogWithReadyCodes: unsupported,
     imagingState: unsupported,

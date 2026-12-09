@@ -2585,6 +2585,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       ['examination-request.cancel', { requestId: 'req-pat-b-1' }],
       ['examination-request.retry', { requestId: 'req-pat-b-1' }],
       ['examination-report.acknowledge', { requestId: 'req-pat-b-1' }],
+      ['examination-report.correct', { requestId: 'req-pat-b-1' }],
       ['imaging-request.cancel', { requestId: 'req-pat-b-1' }],
       ['imaging-request.retry', { requestId: 'req-pat-b-1' }],
       ['imaging-report.acknowledge', { requestId: 'req-pat-b-1' }],

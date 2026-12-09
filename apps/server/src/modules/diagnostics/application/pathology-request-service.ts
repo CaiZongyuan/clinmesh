@@ -12,6 +12,7 @@ import {
   pathologyRequestSchema,
   pathologyRequestStateSchema,
   pathologyServiceSnapshotSchema,
+  signedDiagnosticReportStatusSchema,
   type ApiConflict,
   type PathologyServiceSnapshot,
 } from '@clinmesh/contracts/his'
@@ -47,6 +48,7 @@ import type {
   ReportRevisionRow,
 } from '../infra/diagnostics-repository.ts'
 import {
+  DIAGNOSTICS_REPORT_CORRECTED_HOOK,
   DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   type DiagnosticsContextPort,
   type DiagnosticsLegacyDraftOwnershipGuard,
@@ -958,7 +960,12 @@ export class PathologyRequestService {
         this.#assertRole(input.context, ['outpatient-doctor'])
         const request = this.#repository.findPathologyRequestRow(input.context, input.requestId)
         if (request !== undefined) {
-          this.#host.assertCaseResponsibility(input.context, request.case_id)
+          this.#requests.assertCanAcknowledge(
+            pathologyRequestPolicy,
+            input.context,
+            request,
+            input.diagnosticReportId,
+          )
         }
       },
       context: input.context,
@@ -1103,6 +1110,18 @@ export class PathologyRequestService {
           conflict(request.status),
         )
       }
+      const sourceReportResource = transaction.fhir.read(
+        input.context,
+        'DiagnosticReport',
+        input.diagnosticReportId,
+      )
+      if (!signedDiagnosticReportStatusSchema.safeParse(sourceReportResource.status).success) {
+        throw createDiagnosticsWorkflowError(
+          this.#contextPort,
+          'WORKFLOW_CONFLICT',
+          'Only a signed pathology report can be corrected',
+        )
+      }
       const current = this.#reportContent(input.context, input.diagnosticReportId)
       const assetId = this.#repository.findPathologyStudyAssetId(input.context, current.study_id)
       // 更正不能更换切片，也不能重发同一份内容。
@@ -1121,7 +1140,17 @@ export class PathologyRequestService {
         serviceCode: service.code,
         serviceName: service.name,
         specimenId: current.specimen_id,
+        status: 'corrected',
         studyId: current.study_id,
+      })
+      transaction.publishHook(DIAGNOSTICS_REPORT_CORRECTED_HOOK, {
+        kind: 'pathology',
+        requestId: request.request_id,
+        caseId: request.case_id,
+        context: input.context,
+        previousReportReference: `DiagnosticReport/${input.diagnosticReportId}/_history/${sourceReportResource.meta?.versionId ?? '1'}`,
+        reportReference: `DiagnosticReport/${report.id}/_history/${report.meta?.versionId ?? '1'}`,
+        status: 'corrected',
       })
       const provenance = transaction.fhir.createImmutable(input.context, {
         resourceType: 'Provenance',
@@ -1179,13 +1208,14 @@ export class PathologyRequestService {
       serviceCode: string
       serviceName: string
       specimenId: string
+      status?: 'final' | 'corrected' | undefined
       studyId: string
     },
   ): FhirResource {
     const report = transaction.fhir.create(context, {
       resourceType: 'DiagnosticReport',
       id: uuidv7(),
-      status: 'final',
+      status: input.status ?? 'final',
       category: [{
         coding: [{ code: 'SP', display: 'Surgical Pathology', system: 'http://terminology.hl7.org/CodeSystem/v2-0074' }],
       }],
@@ -1410,7 +1440,7 @@ export class PathologyRequestService {
           specimenId: content.specimen_id,
           stain: 'HE',
         },
-        status: 'final',
+        status: signedDiagnosticReportStatusSchema.parse(resource.status),
         studyId: content.study_id,
       })
     })

@@ -1,4 +1,5 @@
 import type { FhirResource } from '@clinmesh/contracts/fhir'
+import { signedDiagnosticReportStatusSchema, type SignedDiagnosticReportStatus } from '@clinmesh/contracts/his'
 import { v7 as uuidv7 } from 'uuid'
 import type { ActorContext, CommandEffect, CommandTransaction } from '../../../kernel/index.ts'
 import type { BillingInvestigationPort } from '../../billing/ports.ts'
@@ -7,6 +8,7 @@ import type { DiagnosticsRepository } from '../infra/diagnostics-repository.ts'
 import {
   type ClinicalRequestRow,
   type DiagnosticsContextPort,
+  type DiagnosticsReportReviewAuthorizer,
   type ReportAcknowledgement,
 } from '../ports.ts'
 import {
@@ -27,15 +29,94 @@ export interface ClinicalRequestKernelOptions {
  * 确认已阅、报告修订和完诊门禁汇总。调用方负责 Command 身份、角色、expected
  * version 与响应 DTO；内核负责状态前置条件、CAS、执行 Task 与后续 outbox。
  */
+export function isSignedDiagnosticReportStatus(status: unknown): status is SignedDiagnosticReportStatus {
+  return signedDiagnosticReportStatusSchema.safeParse(status).success
+}
+
 export class ClinicalRequestKernel {
   readonly #repository: DiagnosticsRepository
   readonly #contextPort: DiagnosticsContextPort
   readonly #billing: BillingInvestigationPort
+  readonly #reviewAuthorizers = new Set<DiagnosticsReportReviewAuthorizer>()
 
   constructor(options: ClinicalRequestKernelOptions) {
     this.#repository = options.repository
     this.#contextPort = options.contextPort
     this.#billing = options.billing
+  }
+
+  /** 注册报告复核授权扩展点（默认空操作）；高层模块在 link 阶段注入、shutdown 阶段注销。 */
+  registerReportReviewAuthorizer(authorizer: DiagnosticsReportReviewAuthorizer): () => void {
+    this.#reviewAuthorizers.add(authorizer)
+    return () => {
+      this.#reviewAuthorizers.delete(authorizer)
+    }
+  }
+
+  /**
+   * 裁决当前执业岗位是否允许对目标申请的报告执行已阅复核：
+   * 1. 调用统一访问裁决端口判断对申请所属门诊病例或住院记录是否具备写权限（住院限 inpatient-doctor 角色）；
+   * 2. 未通过时咨询已注册的报告复核授权扩展点；
+   * 3. 均不通过时抛出 403 ROLE_NOT_ALLOWED。
+   */
+  assertCanAcknowledge(
+    policy: ClinicalRequestPolicy,
+    context: ActorContext,
+    request: ClinicalRequestRow,
+    diagnosticReportId: string,
+  ): void {
+    if (context.practitionerId === undefined) {
+      throw createDiagnosticsWorkflowError(
+        this.#contextPort,
+        'ROLE_NOT_ALLOWED',
+        `Only an authorized practitioner can acknowledge the ${policy.label} report`,
+      )
+    }
+    const inpatientOwner = inpatientRequestOwnerFromPort(this.#contextPort, context, request.case_id)
+    let authorized = false
+    if (inpatientOwner !== undefined) {
+      if (context.roleCode === 'inpatient-doctor') {
+        if (this.#contextPort.canWriteSubject !== undefined) {
+          authorized = this.#contextPort.canWriteSubject(context, {
+            subjectKind: 'inpatient',
+            subjectId: inpatientOwner.admission_id,
+            patientId: inpatientOwner.patient_id,
+          })
+        } else {
+          assertInpatientRequestScopeFromPort(this.#contextPort, context, request.case_id, ['inpatient-doctor'])
+          authorized = true
+        }
+      }
+    } else if (this.#contextPort.canWriteSubject !== undefined) {
+      authorized = this.#contextPort.canWriteSubject(context, {
+        subjectKind: 'outpatient',
+        subjectId: request.case_id,
+      })
+    } else {
+      authorized = request.authored_by === (context.practitionerId ?? context.actorId)
+    }
+    if (!authorized) {
+      for (const authorizer of this.#reviewAuthorizers) {
+        if (authorizer({
+          context,
+          requestKind: policy.kind,
+          requestId: request.request_id,
+          caseId: request.case_id,
+          diagnosticReportId,
+          serviceRequestId: request.service_request_id,
+        })) {
+          authorized = true
+          break
+        }
+      }
+    }
+    if (!authorized) {
+      throw createDiagnosticsWorkflowError(
+        this.#contextPort,
+        'ROLE_NOT_ALLOWED',
+        `Only the practitioner authorized for the ${policy.label} request can acknowledge its report`,
+      )
+    }
   }
 
   /** 全部未取消申请的状态，与申请类型无关，供完诊门禁汇总。 */
@@ -417,8 +498,9 @@ export class ClinicalRequestKernel {
   }
 
   /**
-   * 门诊原开具医生或住院当前责任医生确认当前报告；每个报告版本只保存一条确认事实，
-   * 重复确认返回第一次确认；报告内容结构由调用方的 `assertReportContent` 校验。
+   * 有权执业岗位（访问裁决端口对申请所属门诊病例/住院记录具写权限，或经报告复核授权扩展点放行）
+   * 确认当前报告；每个报告版本只保存一条确认事实，任何有权岗位重复确认均返回第一次确认（`created: false`）；
+   * 报告内容结构由调用方的 `assertReportContent` 校验。
    */
   acknowledge(
     policy: ClinicalRequestPolicy,
@@ -432,22 +514,19 @@ export class ClinicalRequestKernel {
       now: string
     },
   ): ReportAcknowledgement {
-    const practitionerId = context.practitionerId
-    if (practitionerId === undefined || !this.#canManage(context, request)) {
+    this.assertCanAcknowledge(policy, context, request, input.diagnosticReportId)
+    const practitionerId = context.practitionerId!
+    this.#contextPort.assertInpatientRecordWritable(context, request.case_id)
+    if (request.diagnostic_report_id !== input.diagnosticReportId) {
       throw createDiagnosticsWorkflowError(
         this.#contextPort,
-        'ROLE_NOT_ALLOWED',
-        `Only the doctor responsible for the ${policy.label} request can acknowledge its report`,
+        'WORKFLOW_CONFLICT',
+        `Only the current signed ${policy.label} report can be acknowledged`,
       )
     }
-    this.#contextPort.assertInpatientRecordWritable(context, request.case_id)
     const existing = this.#repository.findReportAcknowledgement(context, input.diagnosticReportId)
     if (existing !== undefined) {
-      if (
-        existing.request_id !== request.request_id
-        || (inpatientRequestOwnerFromPort(this.#contextPort, context, request.case_id) === undefined
-          && existing.acknowledged_by !== practitionerId)
-      ) {
+      if (existing.request_id !== request.request_id) {
         throw createDiagnosticsWorkflowError(
           this.#contextPort,
           'WORKFLOW_CONFLICT',
@@ -464,7 +543,7 @@ export class ClinicalRequestKernel {
         requestVersion: existing.request_version,
       }
     }
-    if (request.diagnostic_report_id !== input.diagnosticReportId || request.status !== 'reported') {
+    if (request.status !== 'reported') {
       throw createDiagnosticsWorkflowError(
         this.#contextPort,
         'WORKFLOW_CONFLICT',
@@ -473,7 +552,7 @@ export class ClinicalRequestKernel {
     }
     if (request.version !== input.expectedRequestVersion) throw this.#versionChanged(policy)
     const report = transaction.fhir.read(context, 'DiagnosticReport', input.diagnosticReportId)
-    if (report.status !== 'final') {
+    if (!isSignedDiagnosticReportStatus(report.status)) {
       throw createDiagnosticsWorkflowError(
         this.#contextPort,
         'WORKFLOW_CONFLICT',

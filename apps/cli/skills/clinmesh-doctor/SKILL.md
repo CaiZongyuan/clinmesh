@@ -109,7 +109,7 @@ clinmesh service complete --input @service-completion.json --idempotency-key <ke
 
 ECG（12 导联心电图）、TTE（经胸超声心动图）和甲状腺及颈部淋巴结彩色多普勒超声使用 `examination` 独立申请。先查当前病例服务目录，保存服务与指征草稿，再用草稿当前版本签发。收费员按原费用收款或办理医保，足额确定资金后才执行。报告只读，以冻结的 `findings`、`impression` 和 `results` 提供文字与结构化结果。甲状腺超声缺少预置仿真结果时，申请进入 `generation-failed` 并返回 `INVESTIGATION_UNSUPPORTED`，可按原申请办理取消。
 
-作者定义病例必须提供完整精确真值；普通 Synthea 成人病例缺少完整精确真值且存在心血管阳性事实时，申请进入 generation-failed，不会补造正常报告；INVESTIGATION_TRUTH_INCOMPATIBLE 与 INVESTIGATION_UNSUPPORTED 先保留原失败事实并重新评估检查需求，不通过重复开单绕过。其他可恢复执行故障按当前 Task 与申请版本重试原申请，保留原费用与结果快照。已签发报告用 examination-report acknowledge 确认已阅；该确认只表示阅读文字和结构化结果，完诊前必须处理所有未完成申请与未阅报告。取消与资金冲突按[共享收费与取消步骤](references/clinical-workflows.md#outpatient-investigation-billing-and-cancellation)处理。
+作者定义病例必须提供完整精确真值；普通 Synthea 成人病例缺少完整精确真值且存在心血管阳性事实时，申请进入 generation-failed，不会补造正常报告；INVESTIGATION_TRUTH_INCOMPATIBLE 与 INVESTIGATION_UNSUPPORTED 先保留原失败事实并重新评估检查需求，不通过重复开单绕过。其他可恢复执行故障按当前 Task 与申请版本重试原申请，保留原费用与结果快照。已签发报告（`final` / `amended` / `corrected`）用 `examination-report acknowledge` 确认已阅；该确认只表示阅读文字和结构化结果，完诊前必须处理所有未完成申请与未阅报告。报告更正（`examination-report correct`）属 `high-risk-write`，只允许人类管理员按当前最新已签报告编号提交完整的更正后报告内容与原因，产出状态为 `corrected` 的新报告并要求重新确认。取消与资金冲突按[共享收费与取消步骤](references/clinical-workflows.md#outpatient-investigation-billing-and-cancellation)处理。
 
 ```bash
 clinmesh doctor case examination-services list --case-id <case-id>
@@ -119,6 +119,7 @@ clinmesh encounter examination-request issue --input @examination-issue.json --i
 clinmesh examination-request cancel --input @examination-cancel.json --idempotency-key <key>
 clinmesh examination-request retry --input @examination-retry.json --idempotency-key <key>
 clinmesh examination-report acknowledge --input @examination-acknowledgement.json --idempotency-key <key>
+clinmesh examination-report correct --input @examination-correction.json --idempotency-key <key>
 ```
 
 `examination-draft.json`（使用当前目录中的 serviceId）：
@@ -141,6 +142,29 @@ clinmesh examination-report acknowledge --input @examination-acknowledgement.jso
   "expectedRequestVersion": 4,
   "diagnosticReportId": "synthetic-report",
   "diagnosticReportVersion": "1"
+}
+```
+
+`examination-correction.json`（仅管理员按最新已签报告编号提交完整更正后报告内容与原因）：
+
+```json
+{
+  "requestId": "synthetic-examination",
+  "expectedRequestVersion": 5,
+  "diagnosticReportId": "synthetic-report",
+  "diagnosticReportVersion": "1",
+  "reason": "复核心电图原始记录后更正心室率",
+  "conclusion": "窦性心律，未见明显 ST-T 改变。",
+  "results": [
+    {
+      "code": "ventricular-rate",
+      "display": "心室率",
+      "value": 76,
+      "unit": { "system": "http://unitsofmeasure.org", "code": "/min", "display": "次/分" },
+      "referenceRange": { "low": 60, "high": 100, "text": "60-100 bpm" },
+      "interpretation": "normal"
+    }
+  ]
 }
 ```
 

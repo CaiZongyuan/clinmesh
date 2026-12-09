@@ -578,7 +578,7 @@ export interface PatientAccessDecision {
 
 export interface AdminTaskScope {
   readonly kind: 'report-correction'
-  readonly requestKind?: 'laboratory' | 'imaging' | 'pathology' | undefined
+  readonly requestKind?: 'laboratory' | 'imaging' | 'pathology' | 'examination' | undefined
   readonly requestId?: string | undefined
   readonly diagnosticReportId?: string | undefined
 }

@@ -3,6 +3,7 @@ import type { FhirResource } from '@clinmesh/contracts/fhir'
 import {
   acknowledgeExaminationReportResponseSchema,
   caseExaminationServiceCatalogSchema,
+  correctExaminationReportResponseSchema,
   examinationReportSchema,
   examinationRequestActionResponseSchema,
   examinationRequestDraftResponseSchema,
@@ -10,10 +11,11 @@ import {
   examinationRequestStateSchema,
   examinationServiceSnapshotSchema,
   issueExaminationRequestResponseSchema,
+  signedDiagnosticReportStatusSchema,
   type ApiConflict,
   type ExaminationServiceSnapshot,
 } from '@clinmesh/contracts/his'
-import { investigationResultContentSchema } from '@clinmesh/contracts/scenario'
+import { investigationResultContentSchema, type InvestigationResultContent } from '@clinmesh/contracts/scenario'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import {
@@ -38,8 +40,10 @@ import {
 import type {
   DiagnosticsRepository,
   ExaminationRequestRow,
+  ReportRevisionRow,
 } from '../infra/diagnostics-repository.ts'
 import {
+  DIAGNOSTICS_REPORT_CORRECTED_HOOK,
   DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   type DiagnosticsContextPort,
   type DiagnosticsLegacyDraftOwnershipGuard,
@@ -937,7 +941,12 @@ export class ExaminationRequestService {
           this.#assertRole(input.context, ['outpatient-doctor'])
           const request = this.#repository.findExaminationRequestRow(input.context, input.requestId)
           if (request !== undefined) {
-            this.#host.assertCaseResponsibility(input.context, request.case_id)
+            this.#requests.assertCanAcknowledge(
+              examinationRequestPolicy,
+              input.context,
+              request,
+              input.diagnosticReportId,
+            )
           }
         },
         context: input.context,
@@ -988,6 +997,225 @@ export class ExaminationRequestService {
                 },
               ]
             : [],
+        }
+      },
+    )
+  }
+
+  /** 管理员更正：以完整更正后报告内容与原因签发新报告（状态 corrected）；原报告与原确认保留。 */
+  correct(input: {
+    conclusion: string
+    context: ActorContext
+    diagnosticReportId: string
+    expectedRequestVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    reason: string
+    requestId: string
+    results: InvestigationResultContent['results']
+  }) {
+    const commandInput = {
+      conclusion: input.conclusion,
+      diagnosticReportId: input.diagnosticReportId,
+      expectedRequestVersion: input.expectedRequestVersion,
+      reason: input.reason,
+      requestId: input.requestId,
+      results: input.results,
+    }
+    return this.#commands.execute(
+      {
+        authorize: () => {
+          this.#assertRole(input.context, ['administrator'])
+          this.#contextPort.assertAdminTaskAllowed?.(input.context, {
+            kind: 'report-correction',
+            requestKind: 'examination',
+            requestId: input.requestId,
+            diagnosticReportId: input.diagnosticReportId,
+          })
+        },
+        context: input.context,
+        dataSchema: correctExaminationReportResponseSchema.shape.data,
+        expectedVersions: input.expectedVersions,
+        idempotencyKey: input.idempotencyKey,
+        input: commandInput,
+        operation: 'examination-report.correct',
+      },
+      (transaction) => {
+        this.#host.assertExpectedVersions(input.expectedVersions, [`DiagnosticReport/${input.diagnosticReportId}`])
+        const request = this.#requiredRequest(input.context, input.requestId)
+        const conflict = (currentStatus: NonNullable<ApiConflict['currentStatus']>): ApiConflict => ({
+          currentStatus,
+          currentVersion: String(request.version),
+          expectedVersion: String(input.expectedRequestVersion),
+          owner: 'examination-report',
+          resource: `DiagnosticReport/${input.diagnosticReportId}`,
+        })
+        if (request.version !== input.expectedRequestVersion) {
+          throw createDiagnosticsWorkflowError(
+            this.#contextPort,
+            'EXAMINATION_REQUEST_VERSION_CONFLICT',
+            `The examination request is "${request.status}" at version ${request.version}; expected version ${input.expectedRequestVersion}`,
+            conflict(request.status),
+          )
+        }
+        if (request.diagnostic_report_id !== input.diagnosticReportId) {
+          throw createDiagnosticsWorkflowError(
+            this.#contextPort,
+            'WORKFLOW_CONFLICT',
+            'The examination report is superseded; only the latest signed report can be corrected',
+            conflict('superseded'),
+          )
+        }
+        if (request.status !== 'reported' && request.status !== 'acknowledged') {
+          throw createDiagnosticsWorkflowError(
+            this.#contextPort,
+            'WORKFLOW_CONFLICT',
+            `The examination report cannot be corrected while the request status is "${request.status}"`,
+            conflict(request.status),
+          )
+        }
+        const sourceReportResource = transaction.fhir.read(
+          input.context,
+          'DiagnosticReport',
+          input.diagnosticReportId,
+        )
+        if (!signedDiagnosticReportStatusSchema.safeParse(sourceReportResource.status).success) {
+          throw createDiagnosticsWorkflowError(
+            this.#contextPort,
+            'WORKFLOW_CONFLICT',
+            'Only a signed examination report can be corrected',
+          )
+        }
+        this.#reportContent(input.context, input.diagnosticReportId)
+        const content = investigationResultContentSchema.parse({
+          conclusion: input.conclusion,
+          results: input.results,
+        })
+        const now = this.#host.virtualTime(input.context)
+        const service = examinationServiceSnapshotSchema.parse(JSON.parse(request.service_snapshot_json))
+        const observations = content.results.map(result =>
+          transaction.fhir.create(input.context, {
+            resourceType: 'Observation',
+            id: uuidv7(),
+            status: 'corrected',
+            code: {
+              coding: [{ system: examinationServiceCodeSystem, code: result.code, display: result.display }],
+              text: result.display,
+            },
+            subject: { reference: `Patient/${request.patient_id}` },
+            encounter: { reference: `Encounter/${request.encounter_id}` },
+            effectiveDateTime: now,
+            basedOn: [{ reference: `ServiceRequest/${request.service_request_id}` }],
+            ...(typeof result.value === 'number'
+              ? {
+                  valueQuantity: {
+                    value: result.value,
+                    ...(result.unit === undefined
+                      ? {}
+                      : { unit: result.unit.display, system: result.unit.system, code: result.unit.code }),
+                  },
+                }
+              : typeof result.value === 'boolean'
+                ? { valueBoolean: result.value }
+                : typeof result.value === 'string'
+                  ? { valueString: result.value }
+                  : { valueCodeableConcept: { coding: [result.value] } }),
+            interpretation: [
+              {
+                coding: [
+                  {
+                    system: 'http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation',
+                    code: { normal: 'N', high: 'H', low: 'L', abnormal: 'A' }[result.interpretation],
+                  },
+                ],
+              },
+            ],
+            referenceRange: [{ text: result.referenceRange.text }],
+          }),
+        )
+        const report = transaction.fhir.create(input.context, {
+          resourceType: 'DiagnosticReport',
+          id: uuidv7(),
+          status: 'corrected',
+          code: {
+            coding: [{ system: examinationServiceCodeSystem, code: service.code, display: service.name }],
+            text: `${service.name}报告`,
+          },
+          subject: { reference: `Patient/${request.patient_id}` },
+          encounter: { reference: `Encounter/${request.encounter_id}` },
+          basedOn: [{ reference: `ServiceRequest/${request.service_request_id}` }],
+          effectiveDateTime: now,
+          issued: now,
+          result: observations.map(item => ({ reference: `Observation/${item.id}` })),
+          conclusion: content.conclusion,
+        })
+        this.#repository.insertExaminationReportContent(input.context, {
+          diagnosticReportId: report.id!,
+          requestId: request.request_id,
+          caseId: request.case_id,
+          contentJson: JSON.stringify(content),
+          issuedAt: now,
+        })
+        const reportReference = `DiagnosticReport/${report.id}/_history/${report.meta?.versionId ?? '1'}`
+        const previousReportReference = `DiagnosticReport/${input.diagnosticReportId}/_history/${sourceReportResource.meta?.versionId ?? '1'}`
+        transaction.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+          kind: 'examination',
+          context: input.context,
+          caseId: request.case_id,
+          reportReference,
+        })
+        transaction.publishHook(DIAGNOSTICS_REPORT_CORRECTED_HOOK, {
+          kind: 'examination',
+          requestId: request.request_id,
+          caseId: request.case_id,
+          context: input.context,
+          previousReportReference,
+          reportReference,
+          status: 'corrected',
+        })
+        const sourceObsEntities = Array.isArray(sourceReportResource.result)
+          ? sourceReportResource.result
+              .map(entry => (typeof entry === 'object' && entry !== null ? (entry as { reference?: unknown }).reference : undefined))
+              .filter((ref): ref is string => typeof ref === 'string' && ref.startsWith('Observation/'))
+              .map(reference => ({ role: 'revision' as const, what: { reference } }))
+          : []
+        const provenance = transaction.fhir.createImmutable(input.context, {
+          resourceType: 'Provenance',
+          id: uuidv7(),
+          target: [report, ...observations].map(item => ({
+            reference: `${item.resourceType}/${item.id}`,
+          })),
+          recorded: now,
+          activity: { text: 'Functional examination report correction' },
+          reason: [{ concept: { text: input.reason } }],
+          agent: provenanceAgents(input.context, 'Functional examination report corrector'),
+          entity: [
+            { role: 'revision', what: { reference: `DiagnosticReport/${input.diagnosticReportId}` } },
+            ...sourceObsEntities,
+          ],
+        })
+        this.#requests.recordReportRevision(
+          examinationRequestPolicy,
+          input.context,
+          request,
+          {
+            diagnosticReportId: report.id!,
+            now,
+            provenanceId: provenance.id!,
+            reason: input.reason,
+            revisionOfDiagnosticReportId: input.diagnosticReportId,
+          },
+        )
+        return {
+          data: {
+            diagnosticReportId: report.id!,
+            previousDiagnosticReportId: input.diagnosticReportId,
+            provenanceId: provenance.id!,
+            requestId: request.request_id,
+            requestVersion: request.version + 1,
+            status: 'reported' as const,
+          },
+          effects: [...observations, report, provenance].map(resourceEffect),
         }
       },
     )
@@ -1115,16 +1343,40 @@ export class ExaminationRequestService {
   }
 
   #reportVersions(context: ActorContext, requestId: string, diagnosticReportId: string) {
-    const row = this.#reportContent(context, diagnosticReportId)
-    if (row.request_id !== requestId) {
-      throw createDiagnosticsWorkflowError(this.#contextPort, 'WORKFLOW_CONFLICT', '功能检查报告不属于该申请')
+    const technique = examinationServiceSnapshotSchema.parse(
+      JSON.parse(this.#requiredRequest(context, requestId).service_snapshot_json),
+    ).method
+    const chain: Array<{ diagnosticReportId: string; revision?: ReportRevisionRow }> = []
+    let currentId: string | undefined = diagnosticReportId
+    while (currentId !== undefined) {
+      if (chain.some(entry => entry.diagnosticReportId === currentId)) {
+        throw createDiagnosticsWorkflowError(
+          this.#contextPort,
+          'WORKFLOW_CONFLICT',
+          'The examination report revision chain is cyclic',
+        )
+      }
+      const revision = this.#repository.findReportRevision(context, currentId)
+      if (revision !== undefined && revision.request_id !== requestId) {
+        throw createDiagnosticsWorkflowError(
+          this.#contextPort,
+          'WORKFLOW_CONFLICT',
+          'The examination report revision does not belong to its request',
+        )
+      }
+      chain.push({ diagnosticReportId: currentId, ...(revision === undefined ? {} : { revision }) })
+      currentId = revision?.revision_of_diagnostic_report_id
     }
-    const content = investigationResultContentSchema.parse(JSON.parse(row.content_json))
-    const report = this.#fhir.read(context, 'DiagnosticReport', diagnosticReportId)
-    const acknowledgement = this.#repository.findReportAcknowledgement(context, diagnosticReportId)
-    return [
-      examinationReportSchema.parse({
-        diagnosticReportId,
+    return chain.reverse().map((entry, index) => {
+      const row = this.#reportContent(context, entry.diagnosticReportId)
+      if (row.request_id !== requestId) {
+        throw createDiagnosticsWorkflowError(this.#contextPort, 'WORKFLOW_CONFLICT', '功能检查报告不属于该申请')
+      }
+      const content = investigationResultContentSchema.parse(JSON.parse(row.content_json))
+      const report = this.#fhir.read(context, 'DiagnosticReport', entry.diagnosticReportId)
+      const acknowledgement = this.#repository.findReportAcknowledgement(context, entry.diagnosticReportId)
+      return examinationReportSchema.parse({
+        diagnosticReportId: entry.diagnosticReportId,
         diagnosticReportVersion: report.meta!.versionId,
         examinedAt: row.issued_at,
         issuedAt: row.issued_at,
@@ -1135,12 +1387,16 @@ export class ExaminationRequestService {
           )
           .join('；'),
         impression: content.conclusion,
-        technique: examinationServiceSnapshotSchema.parse(
-          JSON.parse(this.#requiredRequest(context, requestId).service_snapshot_json),
-        ).method,
+        technique,
         results: content.results,
-        status: 'final',
-        revisionNumber: 1,
+        status: signedDiagnosticReportStatusSchema.parse(report.status),
+        revisionNumber: index + 1,
+        ...(entry.revision === undefined
+          ? {}
+          : {
+              revisionOfDiagnosticReportId: entry.revision.revision_of_diagnostic_report_id,
+              revisionReason: entry.revision.reason,
+            }),
         ...(acknowledgement === undefined
           ? {}
           : {
@@ -1150,8 +1406,8 @@ export class ExaminationRequestService {
                 acknowledgedBy: acknowledgement.acknowledged_by,
               },
             }),
-      }),
-    ]
+      })
+    })
   }
 
   #reportContent(context: ActorContext, diagnosticReportId: string) {
