@@ -468,13 +468,13 @@ export function serializeLaunchSessionCookie(input: {
   return attributes.join('; ')
 }
 
-function isNonAdminCandidate(candidate: LaunchCandidateRole): candidate is NonAdminLaunchCandidateRole {
-  return candidate.roleCode !== 'administrator'
+function isLaunchableCandidate(candidate: LaunchCandidateRole): candidate is NonAdminLaunchCandidateRole {
+  return candidate.roleCode !== 'administrator' && candidate.roleCode !== 'followup-nurse'
 }
 
 /**
  * 一人多岗拉起匹配规则：
- * 1. 永不自动进入管理员岗位（亦禁止拉起时显式选择管理员岗位）；
+ * 1. 永不自动进入管理员岗位（亦禁止拉起时显式选择管理员岗位），未开放工作台的随访护士岗位不进入拉起候选；
  * 2. 按拉起上下文中的发起意图（`intent`）、就诊科室（`departmentId`）与病区（`wardId`）过滤；
  * 3. 命中唯一岗位直接选定；命中多个返回岗位选择；命中 0 个拒绝拉起。
  */
@@ -506,9 +506,12 @@ export function matchLaunchPractitionerRoles(input: {
     )
   }
 
-  const nonAdminCandidates = input.candidates.filter(isNonAdminCandidate)
-  if (nonAdminCandidates.length === 0) {
-    if (input.candidates.some(candidate => candidate.roleCode === 'administrator')) {
+  const launchableCandidates = input.candidates.filter(isLaunchableCandidate)
+  if (launchableCandidates.length === 0) {
+    if (
+      input.candidates.length > 0
+      && input.candidates.every(candidate => candidate.roleCode === 'administrator')
+    ) {
       throw new IdentityError(
         'LAUNCH_ADMIN_AUTO_SELECT_FORBIDDEN',
         'Administrator-only accounts cannot be launched automatically into a clinical workbench',
@@ -516,11 +519,11 @@ export function matchLaunchPractitionerRoles(input: {
     }
     throw new IdentityError(
       'LAUNCH_ROLE_NOT_MATCHED',
-      'No active non-administrator practitioner role is granted to this staff member',
+      'No active launchable practitioner role is granted to this staff member',
     )
   }
 
-  let matched: NonAdminLaunchCandidateRole[] = [...nonAdminCandidates]
+  let matched: NonAdminLaunchCandidateRole[] = [...launchableCandidates]
 
   if (normalizedIntent !== undefined && normalizedIntent.length > 0) {
     const allowedRoleCodes = INTENT_ALLOWED_ROLES[normalizedIntent]

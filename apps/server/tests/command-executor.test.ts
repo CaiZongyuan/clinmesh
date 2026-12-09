@@ -637,6 +637,7 @@ describe('CommandExecutor', () => {
       '0143_launch-ticket-jti.sql',
       '0144_inbound-processed-message.sql',
       '0145_command-delegation-columns.sql',
+      '0146_practitioner-role-followup-nurse.sql',
     ])
 
     const upgradedResult = executor.execute({

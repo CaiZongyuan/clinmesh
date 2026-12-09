@@ -281,6 +281,9 @@ export function isRoleEnabled(
     case 'medical-insurance':
       return isModuleEnabled(enabledModules, 'inpatient', runtimeDisabled)
         && isModuleEnabled(enabledModules, 'drg-cn', runtimeDisabled)
+    case 'followup-nurse':
+      // 随访工作台尚未上线，前端岗位切换器与导航不暴露随访护士入口。
+      return false
   }
 }
 
