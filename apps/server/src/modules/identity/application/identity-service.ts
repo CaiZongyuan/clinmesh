@@ -14,6 +14,9 @@ import type {
   StaffIdentityRecord,
 } from '@clinmesh/contracts/narrow-ports'
 import {
+  isBuiltinAssistantFixedRuleOperation,
+} from '@clinmesh/contracts/agent-capabilities'
+import {
   isHumanOnlyNoAgentGrantOperation,
   isTier2ProposableOperation,
   matchHisOperation,
@@ -50,6 +53,7 @@ import {
   FhirRepository,
   WorkspaceContextError,
   WorkspaceRepository,
+  getInProcessDelegatedSessionRequest,
   getInProcessProposalDispatchContext,
   readFromDatabaseFileReadOnly,
   type ActorContext,
@@ -133,11 +137,10 @@ import type {
 } from '../ports.ts'
 
 /**
- * Reusable workspace initialization primitive that idempotently provisions all
- * active workspace system principals (`actor-lis-system`, `actor-ris-system`,
- * `actor-pathology-system`, `actor-system-background`) as active
- * `workspace_actor(kind = 'system')` rows. Reused by sandbox workspace
- * installation and live-world initialization.
+ * 可复用的工作区初始化原语：幂等预置全部工作区系统主体（`actor-lis-system`、
+ * `actor-ris-system`、`actor-pathology-system`、`actor-system-background`，`kind = 'system'`）
+ * 以及内置临床助手主体（`actor-clinician-assistant`，`kind = 'agent'`）。
+ * 由沙箱演示安装与真实世界空库初始化共同复用。
  */
 export function provisionWorkspaceSystemActors(
   database: ClinMeshDatabase,
@@ -382,6 +385,7 @@ export class IdentityService implements IdentityPort {
   readonly #repository: IdentityRepository
   readonly #trustedOrigin: string
   readonly #trustedOrigins: Set<string>
+  readonly #defaultDelegatedSessionVerifier: DelegatedSessionVerifierPort
   readonly #workspaces: WorkspaceRepository
   #autoProposalVerifier: AutoProposalVerifierPort | undefined
   #delegatedSessionVerifier: DelegatedSessionVerifierPort | undefined
@@ -396,7 +400,8 @@ export class IdentityService implements IdentityPort {
     this.#deploymentPolicy = options.deploymentPolicy
     this.#currentWorldOverride = options.currentWorld
     this.#directOutpatientLaunchIntake = options.outpatientLaunchDirectIntake
-    this.#delegatedSessionVerifier = options.delegatedSessionVerifier
+    this.#defaultDelegatedSessionVerifier = this.#createBuiltinDelegatedSessionVerifier()
+    this.#delegatedSessionVerifier = options.delegatedSessionVerifier ?? this.#defaultDelegatedSessionVerifier
     this.#hasCustomPasswordHasher = options.passwordHasher !== undefined
     this.#passwordHasher = options.passwordHasher
     this.#launchVerifier = new LaunchTicketVerifier({
@@ -426,7 +431,18 @@ export class IdentityService implements IdentityPort {
   }
 
   attachDelegatedSessionVerifier(verifier: DelegatedSessionVerifierPort | undefined): void {
-    this.#delegatedSessionVerifier = verifier
+    this.#delegatedSessionVerifier = verifier ?? this.#defaultDelegatedSessionVerifier
+  }
+
+  verifyDelegatedSession(input: {
+    readonly actorId: string
+    readonly delegatedSessionId: string
+    readonly delegatingActorId: string
+    readonly epoch: string
+    readonly practitionerRoleId: string
+    readonly workspaceId: string
+  }): boolean {
+    return this.#delegatedSessionVerifier?.verifySession(input) === true
   }
 
   hasActiveGrantProposeOperation(
@@ -539,6 +555,7 @@ export class IdentityService implements IdentityPort {
           return op !== undefined
             && !isHumanOnlyNoAgentGrantOperation(op.id)
             && op.identities.includes('agent')
+            && isBuiltinAssistantFixedRuleOperation(op)
             && op.worlds.includes(currentWorld)
             && op.roles.includes(context.roleCode as RoleCode)
         })
@@ -961,6 +978,7 @@ export class IdentityService implements IdentityPort {
         }
         const allowedDirectly = !isHumanOnlyNoAgentGrantOperation(targetOperation.id)
           && targetOperation.identities.includes('agent')
+          && isBuiltinAssistantFixedRuleOperation(targetOperation)
         const allowedByAutoProposal = this.#autoProposalVerifier?.hasActiveOrExecutedAutoProposal({
           actorId: delegated.actorId,
           delegatedSessionId: delegated.delegatedSessionId,
@@ -970,7 +988,9 @@ export class IdentityService implements IdentityPort {
         }) === true
         if (!allowedDirectly && !allowedByAutoProposal) {
           throw new IdentityError(
-            'OPERATION_IDENTITY_NOT_ALLOWED',
+            !isHumanOnlyNoAgentGrantOperation(targetOperation.id) && targetOperation.identities.includes('agent')
+              ? 'OPERATION_NOT_ALLOWED'
+              : 'OPERATION_IDENTITY_NOT_ALLOWED',
             `Operation ${targetOperation.id} is not allowed for this delegated session`,
           )
         }
@@ -1340,6 +1360,20 @@ export class IdentityService implements IdentityPort {
       throw new IdentityError('AUTHENTICATION_REQUIRED', 'A valid session is required')
     }
     return this.#resolveHumanSessionContextForAuthSession(authSession, headers, options)
+  }
+
+  async resolveDelegatedSessionBinding(
+    headers: Headers,
+    options?: ResolveSessionContextOptions,
+  ): Promise<{ readonly authSessionId: string; readonly session: ResolvedSessionContext }> {
+    const authSession = await this.auth.api.getSession({ headers })
+    if (authSession === null) {
+      throw new IdentityError('AUTHENTICATION_REQUIRED', 'A valid session is required')
+    }
+    return {
+      authSessionId: authSession.session.id,
+      session: this.#resolveHumanSessionContextForAuthSession(authSession, headers, options),
+    }
   }
 
   #resolveHumanSessionContextForAuthSession(
@@ -2663,6 +2697,7 @@ export class IdentityService implements IdentityPort {
       actorId: row.actor_id,
       actorKind: 'agent',
       agentGrantId: row.grant_id,
+      agentGrantPurpose: row.purpose,
       epoch: row.epoch,
       locationId: row.location_id,
       organizationId: row.organization_id,
@@ -2691,6 +2726,67 @@ export class IdentityService implements IdentityPort {
     }
   }
 
+  #createBuiltinDelegatedSessionVerifier(): DelegatedSessionVerifierPort {
+    return {
+      resolveFromHeaders: (headers) => {
+        const bound = getInProcessDelegatedSessionRequest(headers)
+        if (bound === undefined) return undefined
+        const roleRow = this.#repository.resolveActiveBuiltinDelegatedRole({
+          actorId: bound.actorId,
+          delegatedSessionId: bound.delegatedSessionId,
+          delegatingActorId: bound.delegatingActorId,
+          nowMs: Math.trunc(this.#now().getTime()),
+          practitionerRoleId: bound.practitionerRoleId,
+          workspaceId: bound.workspaceId,
+        })
+        if (roleRow === undefined) {
+          // 保留委托会话标记，交由后续 verifySession 统一返回 401 AGENT_TOKEN_INVALID
+          return bound
+        }
+        const resolvedResources = this.#workspaces.resolveWorkspaceRoleResources(bound.workspaceId, {
+          locationIds: [roleRow.location_id],
+          practitionerIds: [roleRow.practitioner_id],
+          practitionerRoleIds: [roleRow.practitioner_role_id],
+        })
+        return {
+          actorId: bound.actorId,
+          delegatedSessionId: bound.delegatedSessionId,
+          delegatingActorId: bound.delegatingActorId,
+          epoch: bound.epoch,
+          locationId: roleRow.location_id,
+          organizationId: roleRow.organization_id,
+          practitionerId: roleRow.practitioner_id,
+          practitionerRoleId: roleRow.practitioner_role_id,
+          roleCode: roleRow.role_code,
+          scenarioRunId: resolvedResources?.scenarioRunId ?? bound.scenarioRunId,
+          workspaceId: bound.workspaceId,
+        }
+      },
+      verifySession: (input) => {
+        const workspace = this.#workspaces.getWorkspaceState(input.workspaceId)
+        if (workspace === undefined || workspace.activeEpoch !== input.epoch) {
+          return false
+        }
+        const roleRow = this.#repository.resolveActiveBuiltinDelegatedRole({
+          actorId: input.actorId,
+          delegatedSessionId: input.delegatedSessionId,
+          delegatingActorId: input.delegatingActorId,
+          nowMs: Math.trunc(this.#now().getTime()),
+          practitionerRoleId: input.practitionerRoleId,
+          workspaceId: input.workspaceId,
+        })
+        if (roleRow === undefined) {
+          return false
+        }
+        return this.#fhir.tryRead(
+          { workspaceId: input.workspaceId, epoch: input.epoch },
+          'PractitionerRole',
+          roleRow.practitioner_role_id,
+        ) !== undefined
+      },
+    }
+  }
+
   #resolveDelegatedSessionActor(
     session: VerifiedDelegatedSession,
     operationId: string,
@@ -2714,24 +2810,17 @@ export class IdentityService implements IdentityPort {
       throw new IdentityError('AGENT_TOKEN_INVALID', 'The delegated session is no longer valid')
     }
     const operation = this.#requireOperation(operationId)
-    if (!operation.worlds.includes(currentWorld)) {
-      throw new IdentityError(
-        'OPERATION_WORLD_NOT_ALLOWED',
-        `Operation ${operation.id} is not available in the ${currentWorld} world`,
-      )
-    }
-    if (isHumanOnlyNoAgentGrantOperation(operation.id) || !operation.identities.includes('agent')) {
-      throw new IdentityError(
-        'OPERATION_IDENTITY_NOT_ALLOWED',
-        `Operation ${operation.id} is not allowed for delegated agent sessions`,
-      )
-    }
-    if (!operation.roles.includes(session.roleCode)) {
-      throw new IdentityError(
-        'ROLE_NOT_ALLOWED',
-        `Operation ${operation.id} is not available to Practitioner Role ${session.roleCode}`,
-      )
-    }
+    // 内置助手按 agent 身份经网关校验；第 2 步不查外部授权表、不受“签发外部智能体授权”部署策略约束，
+    // 按固定规则仅放行查询（query）、只读预检与 propose 操作。
+    assertOperationGatewayPolicy({
+      actorKind: 'agent',
+      allowlistDeniedMessage: `Operation ${operation.id} is not allowed by built-in assistant gateway rules`,
+      currentWorld,
+      grantPurpose: 'assist',
+      isAllowlisted: () => isBuiltinAssistantFixedRuleOperation(operation),
+      operation,
+      roleCode: session.roleCode,
+    })
     return this.#delegatedActorContext(session)
   }
 

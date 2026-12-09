@@ -37,6 +37,7 @@ import { createPharmacyRouter } from './http/routes.ts'
 import { createPharmacyAccessContributor } from './infra/pharmacy-access-contributor.ts'
 import { PharmacyRepository } from './infra/pharmacy-repository.ts'
 import {
+  PHARMACY_CHANGESET_EXECUTOR_PORT,
   PHARMACY_DRG_ORDER_REVIEW_PORT,
   PHARMACY_INPATIENT_PEER_PORT,
   PHARMACY_OUTPATIENT_PEER_PORT,
@@ -87,6 +88,7 @@ const PHARMACY_MODULE_METADATA = {
   ownedTables: PHARMACY_OWNED_TABLES,
   providesPorts: [
     PHARMACY_PORT,
+    PHARMACY_CHANGESET_EXECUTOR_PORT,
     PHARMACY_SCOPE_LOOKUP_PORT,
     BILLING_PHARMACY_PEER_PORT,
     CDS_PHARMACY_PEER_PORT,
@@ -449,6 +451,11 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
       })
 
       context.ports.register(PHARMACY_PORT, pharmacy, { providerModuleId: 'pharmacy' })
+      context.ports.register(
+        PHARMACY_CHANGESET_EXECUTOR_PORT,
+        pharmacy.createChangesetExecutor(),
+        { providerModuleId: 'pharmacy' },
+      )
       context.ports.register(
         PHARMACY_SCOPE_LOOKUP_PORT,
         {

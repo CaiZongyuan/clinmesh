@@ -219,6 +219,68 @@ export function isHardBlacklistedHisOperation(op: Pick<HisOperationDefinition, '
   return op.id.startsWith('auth.')
     || op.id.startsWith('agent.')
     || isHumanOnlyNoAgentGrantOperation(op.id)
+    || (
+      op.id.startsWith('clinical-changeset.')
+      && op.id !== 'clinical-changeset.read'
+      && op.id !== 'clinical-changeset.propose'
+    )
+}
+
+/**
+ * 内置临床助手网关第 2 步固定规则：
+ * 仅放行只读查询（`mode: 'query', risk: 'read'`）、只读预检（`mode: 'preview', risk: 'read'`）与
+ * 提议操作（`mode: 'propose'`）；会写入预览记录的预检操作（`mode: 'preview', risk: 'write'`）
+ * 与直接写命令／草稿操作均不在此固定规则放行范围内。
+ */
+export function isBuiltinAssistantFixedRuleOperation(
+  op: Pick<HisOperationDefinition, 'mode' | 'risk'>,
+): boolean {
+  return (op.mode === 'query' && op.risk === 'read')
+    || (op.mode === 'preview' && op.risk === 'read')
+    || op.mode === 'propose'
+}
+
+/**
+ * 判断目录操作是否属于内置助手委托会话的新工具投影：
+ * 满足非硬黑名单、允许 `agent` 身份且命中第 2 步固定规则。
+ * 不改变操作目录本身对外部智能体或人类的 `identities` 口径。
+ */
+export function isBuiltinAssistantAllowedOperation(
+  op: Pick<HisOperationDefinition, 'id' | 'identities' | 'mode' | 'risk'>,
+): boolean {
+  return !isHardBlacklistedHisOperation(op)
+    && op.identities.includes('agent')
+    && isBuiltinAssistantFixedRuleOperation(op)
+}
+
+export interface ListBuiltinAssistantDelegatedOperationsOptions {
+  readonly roleCode?: string | undefined
+  readonly enabledModules?: readonly ContractModuleId[] | ReadonlySet<ContractModuleId> | undefined
+  readonly worldMode?: WorldMode | undefined
+}
+
+/**
+ * 列出内置临床助手委托会话可投影的目录操作清单（排除会写入预览记录的预检操作与直接写操作）。
+ */
+export function listBuiltinAssistantDelegatedOperations(
+  options: ListBuiltinAssistantDelegatedOperationsOptions = {},
+): readonly HisOperationDefinition[] {
+  const activeCatalog = options.enabledModules !== undefined
+    ? hisOperationCatalog.filter(op => isHisOperationEnabled(op, {
+        enabledModules: options.enabledModules!,
+        ...(options.worldMode === undefined ? {} : { worldMode: options.worldMode }),
+      }))
+    : options.worldMode !== undefined
+      ? hisOperationCatalog.filter(op => (op.worlds as readonly string[]).includes(options.worldMode!))
+      : hisOperationCatalog
+  return activeCatalog.filter(op => (
+    isBuiltinAssistantAllowedOperation(op)
+    && (
+      options.roleCode === undefined
+      || op.roles.length === 0
+      || (op.roles as readonly string[]).includes(options.roleCode)
+    )
+  ))
 }
 
 /**

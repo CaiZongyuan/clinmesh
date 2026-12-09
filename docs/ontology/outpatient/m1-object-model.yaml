@@ -144,6 +144,10 @@ data_dictionaries:
             label: 随访完整
             enabled: true
             sortOrder: 70
+          - code: no-unsigned-adopted-changeset
+            label: 无已采纳未签批变更
+            enabled: true
+            sortOrder: 80
       - typeCode: REGISTRATION_INTAKE_SOURCE
         typeName: 门诊接诊受理来源
         description: 挂号记录写入的受控接诊来源编码，区分窗口挂号、医生直入接诊、外部系统入站同步与复诊窗口直入。

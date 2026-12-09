@@ -2,8 +2,11 @@ import {
   adoptClinicalChangesetRequestSchema,
   dismissClinicalChangesetRequestSchema,
   editClinicalChangesetRequestSchema,
+  previewClinicalChangesetSignRequestSchema,
   proposeClinicalChangesetRequestSchema,
   readClinicalChangesetQuerySchema,
+  recoverClinicalChangesetRequestSchema,
+  signClinicalChangesetRequestSchema,
 } from '@clinmesh/contracts/clinical-proposal'
 import { type Context, Hono } from 'hono'
 import { z } from 'zod'
@@ -14,16 +17,45 @@ import {
 } from '../../../http/http-helpers.ts'
 import {
   CommandConflictError,
+  CommandNotPreviewableError,
   ExpectedVersionConflictError,
   FhirRepositoryError,
   WorkspaceContextError,
 } from '../../../kernel/index.ts'
+import { ClinicalQualityError } from '../../cds/ports.ts'
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
+import { ChangesetSignHardBlockError } from '../domain/errors.ts'
 import { ClinicalProposalError, type ClinicalProposalPort } from '../ports.ts'
 
 export interface ClinicalProposalRouterDeps {
   readonly identity: IdentityPort
   readonly clinicalProposal: ClinicalProposalPort
+}
+
+interface CodedHttpErrorLike {
+  readonly clinicalQuality?: unknown
+  readonly code: string
+  readonly conflict?: unknown
+  readonly details?: unknown
+  readonly message: string
+  readonly reason?: string | undefined
+  readonly status: 400 | 403 | 404 | 409 | 422
+}
+
+function isCodedHttpErrorLike(error: unknown): error is CodedHttpErrorLike {
+  if (!(error instanceof Error)) return false
+  const candidate = error as Partial<CodedHttpErrorLike>
+  return (
+    typeof candidate.code === 'string'
+    && candidate.code.length > 0
+    && (
+      candidate.status === 400
+      || candidate.status === 403
+      || candidate.status === 404
+      || candidate.status === 409
+      || candidate.status === 422
+    )
+  )
 }
 
 function clinicalProposalErrorResponse(
@@ -40,6 +72,21 @@ function clinicalProposalErrorResponse(
       error.status,
     )
   }
+  if (error instanceof ChangesetSignHardBlockError) {
+    return context.json(
+      apiErrorBody(context, error.code, error.message, undefined, undefined, undefined, error.details),
+      error.status,
+    )
+  }
+  if (error instanceof ClinicalQualityError) {
+    return context.json(
+      apiErrorBody(context, error.code, error.message, undefined, undefined, error.check),
+      error.status,
+    )
+  }
+  if (error instanceof CommandNotPreviewableError) {
+    return context.json(apiErrorBody(context, error.code, error.message), error.status)
+  }
   if (error instanceof IdentityError) {
     return context.json(apiErrorBody(context, error.code, error.message), error.status)
   }
@@ -50,6 +97,20 @@ function clinicalProposalErrorResponse(
     || error instanceof WorkspaceContextError
   ) {
     return context.json(apiErrorBody(context, error.code, error.message), 409)
+  }
+  if (isCodedHttpErrorLike(error)) {
+    return context.json(
+      apiErrorBody(
+        context,
+        error.code,
+        error.message,
+        error.conflict,
+        error.reason,
+        error.clinicalQuality,
+        error.details,
+      ),
+      error.status,
+    )
   }
   throw error
 }
@@ -142,6 +203,55 @@ export function createClinicalProposalRouter(deps: ClinicalProposalRouterDeps): 
       }))
     } catch (error) {
       return clinicalProposalErrorResponse(c, error, '丢弃智能体草稿输入无效')
+    }
+  })
+
+  router.post('/api/his/v1/clinical-changesets/actions/preview-sign', async (c) => {
+    c.header('Cache-Control', 'no-store')
+    try {
+      deps.identity.assertTrustedMutation(c.req.raw.headers)
+      const actorContext = await actor(c)
+      const { input } = previewClinicalChangesetSignRequestSchema.parse(await c.req.json())
+      return c.json(await deps.clinicalProposal.previewSign({
+        context: actorContext,
+        body: input,
+      }))
+    } catch (error) {
+      return clinicalProposalErrorResponse(c, error, '签批前预演输入无效')
+    }
+  })
+
+  router.post('/api/his/v1/clinical-changesets/actions/sign', async (c) => {
+    c.header('Cache-Control', 'no-store')
+    try {
+      deps.identity.assertTrustedMutation(c.req.raw.headers)
+      const actorContext = await actor(c)
+      const idempotencyKey = requestIdempotencyKey(c)
+      const { input } = signClinicalChangesetRequestSchema.parse(await c.req.json())
+      return c.json(await deps.clinicalProposal.sign({
+        context: actorContext,
+        body: input,
+        idempotencyKey,
+      }))
+    } catch (error) {
+      return clinicalProposalErrorResponse(c, error, '签批待签批变更输入无效')
+    }
+  })
+
+  router.post('/api/his/v1/clinical-changesets/actions/recover', async (c) => {
+    c.header('Cache-Control', 'no-store')
+    try {
+      deps.identity.assertTrustedMutation(c.req.raw.headers)
+      const actorContext = await actor(c)
+      const idempotencyKey = requestIdempotencyKey(c)
+      const { input } = recoverClinicalChangesetRequestSchema.parse(await c.req.json())
+      return c.json(await deps.clinicalProposal.recover({
+        context: actorContext,
+        body: input,
+        idempotencyKey,
+      }))
+    } catch (error) {
+      return clinicalProposalErrorResponse(c, error, '恢复待签批变更失败组输入无效')
     }
   })
 

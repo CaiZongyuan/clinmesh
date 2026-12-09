@@ -170,6 +170,7 @@ export const fhirCapabilityRegistry = {
         'DiagnosticReport',
         'DocumentReference',
         'Encounter',
+        'MedicationRequest',
         'Observation',
         'ServiceRequest',
         'Specimen',

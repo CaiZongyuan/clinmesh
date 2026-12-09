@@ -79,6 +79,7 @@ import { OutpatientConsultationRepository } from './infra/outpatient-consultatio
 import { OutpatientDiagnosisRepository } from './infra/outpatient-diagnosis-repository.ts'
 import { OutpatientDocumentRepository } from './infra/outpatient-document-repository.ts'
 import {
+  OUTPATIENT_CHANGESET_EXECUTOR_PORT,
   OUTPATIENT_CONSULTATION_DIALOGUE_PORT,
   OUTPATIENT_INPATIENT_PEER_PORT,
   OUTPATIENT_MEDICATION_CONCLUSION_EXTENSION_PORT,
@@ -114,6 +115,7 @@ const OUTPATIENT_MODULE_METADATA = {
   ownedTables: OUTPATIENT_OWNED_TABLES,
   providesPorts: [
     OUTPATIENT_PORT,
+    OUTPATIENT_CHANGESET_EXECUTOR_PORT,
     OUTPATIENT_SUBJECT_RESOLVER_PORT,
     OUTPATIENT_MEDICATION_CONCLUSION_PORT,
     OUTPATIENT_REPORT_CLOSURE_PORT,
@@ -553,6 +555,11 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       })
 
       context.ports.register(OUTPATIENT_PORT, outpatient, { providerModuleId: 'outpatient' })
+      context.ports.register(
+        OUTPATIENT_CHANGESET_EXECUTOR_PORT,
+        outpatient.createChangesetExecutor(),
+        { providerModuleId: 'outpatient' },
+      )
       context.ports.register(
         OUTPATIENT_SUBJECT_RESOLVER_PORT,
         createOutpatientSubjectResolver(cases),

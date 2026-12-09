@@ -1124,7 +1124,7 @@ export const doctorCompletedCaseListSchema = z.object({
   ...paginationShape,
 }).strict()
 
-export const encounterCompletionItemCodeSchema = z.enum([
+export const coreEncounterCompletionItemCodeSchema = z.enum([
   'primary-diagnosis-confirmed',
   'clinical-document-signed',
   'required-reports-acknowledged',
@@ -1132,6 +1132,11 @@ export const encounterCompletionItemCodeSchema = z.enum([
   'no-pending-drafts',
   'disposition-complete',
   'follow-up-complete',
+])
+
+export const encounterCompletionItemCodeSchema = z.enum([
+  ...coreEncounterCompletionItemCodeSchema.options,
+  'no-unsigned-adopted-changeset',
 ])
 
 export const encounterCompletionTargetSchema = z.enum([
@@ -1151,16 +1156,28 @@ export const encounterCompletionItemSchema = z.object({
   target: encounterCompletionTargetSchema,
 }).strict()
 
+const coreEncounterCompletionItemCodes = coreEncounterCompletionItemCodeSchema.options
 const encounterCompletionItemCodes = encounterCompletionItemCodeSchema.options
 
 export const encounterCompletionPreviewSchema = z.object({
   canComplete: z.boolean(),
   encounterId: z.string().min(1),
   encounterVersion: z.string().regex(/^\d+$/),
-  items: z.array(encounterCompletionItemSchema).length(encounterCompletionItemCodes.length)
+  items: z.array(encounterCompletionItemSchema)
+    .min(coreEncounterCompletionItemCodes.length)
+    .max(encounterCompletionItemCodes.length)
     .superRefine((items, context) => {
-      const codes = new Set(items.map(item => item.code))
-      for (const code of encounterCompletionItemCodes) {
+      const codes = new Set<string>()
+      for (const item of items) {
+        if (codes.has(item.code)) {
+          context.addIssue({
+            code: 'custom',
+            message: `Duplicate Encounter completion condition: ${item.code}`,
+          })
+        }
+        codes.add(item.code)
+      }
+      for (const code of coreEncounterCompletionItemCodes) {
         if (!codes.has(code)) {
           context.addIssue({
             code: 'custom',

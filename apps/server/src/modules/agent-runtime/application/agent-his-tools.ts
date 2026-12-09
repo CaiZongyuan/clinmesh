@@ -13,6 +13,7 @@ import {
 } from '@earendil-works/pi-durable'
 import {
   buildRoleAgentCapabilitiesManifest,
+  isBuiltinAssistantAllowedOperation,
   isHardBlacklistedHisOperation,
   isHisOperationCallableFromCodeExecution,
   requiresClinicianConfirmation,
@@ -31,10 +32,14 @@ import type {
   AgentUiBridgeAction,
   AgentUiBridgeRequest,
 } from '@clinmesh/contracts/agent-sessions'
-import type { ClinMeshTelemetry } from '../../../kernel/index.ts'
+import {
+  bindInProcessDelegatedSessionRequest,
+  type ClinMeshTelemetry,
+} from '../../../kernel/index.ts'
 import type { DevReflectionRuntime } from './agent-dev-reflection.ts'
 import type {
   AgentScopeResolverPort,
+  DelegatedHisSessionContext,
   EphemeralHisAuthContext,
   InProcessHisDispatcher,
   OperationClient,
@@ -149,11 +154,12 @@ const DOMAIN_PLAYBOOKS: Record<string, string> = {
     '2. 只读查询、草稿保存与费用推演/准备工具可由模型直接自主执行；住院诊断确认、医嘱开立/校对/停嘱、发药给药执行、手术与高值耗材记录、住院检查开立/送检/取消、转科分床、出院清床、病案提交/审核/归档、医保核定及退费冲红均受统一 `Clinical Risk Tier` 确认红线保护，调用后会自动弹出【医生确认卡片】待人工确认后生效。',
   ].join('\n'),
   'frontend-ui-collab': [
-    '# 前端工作台导航与未保存表单协同 Playbook（默认放行制）',
+    '# 前端工作台导航与未保存表单协同 Playbook',
     '1. **切换工作区栏位/页签**：直接调用 `ui_navigate_workspace({ target: "病历记录" })`（支持“问诊记录/患者对话”、“病历记录/病历栏”、“诊断”、“检验检查”、“处方”等模糊或精确名称），系统自动驱动虚拟光标与页签高亮完成切换，默认放行无拦截。',
     '2. **读取当前画面控件**：调用 `ui_read_workspace({})` 获取当前工作区全部可见控件（含 `ref`、`label`、`actions`、`items`、`value`）与 `humanEditedLabels`（医生手改未保存字段清单）。',
-    '3. **批量预填表单草稿**：调用 `ui_stage_form_draft({ changes })` 实时写入屏幕表单；内置手改锁会自动跳过医生刚手改的字段绝不覆写，并支持医生一键撤销。',
-    '4. **通用界面交互**：调用 `ui_act_workspace({ steps })` 可执行任意非黑名单控件的合法动作（`setValue`、`press`、`setOpen`、`open`、`close`、`toggle`、`setChecked` 等）；仅命中带 `data-agent-confirm` 的高危提交按钮时会被门禁拦截，此时请改用对应的后端审批工具以弹出医生一键确认卡片。',
+    '3. **表单代填边界（仅限未切入单轨的工作面）**：未接入待签批变更单轨的表单仍可调用 `ui_stage_form_draft({ changes })` 在浏览器内预填（自动跳过医生手改字段、绝不点击任何提交控件，支持 `ui_undo_agent_edits` 撤销）；已切入待签批变更单轨的门诊／住院核心临床表单禁止使用表单代填，须改用 `clinical_changeset_propose`。',
+    '4. **体格检查起草红线**：严禁通过 `ui_stage_form_draft` 或 `clinical_changeset_propose` 臆造或代填体格检查发现（如心肺听诊、腹部触诊等）；体格检查发现必须由医生亲自录入，仅允许基于系统已记录的客观测量（如分诊生命体征）附来源引用提出。',
+    '5. **通用界面交互**：调用 `ui_act_workspace({ steps })` 可执行任意非黑名单控件的合法动作（`setValue`、`press`、`setOpen`、`open`、`close`、`toggle`、`setChecked` 等）；仅命中带 `data-agent-confirm` 的高危提交按钮时会被门禁拦截。',
   ].join('\n'),
 }
 
@@ -216,7 +222,7 @@ function classifyDomain(op: HisOperationDefinition): 'clinical_case' | 'diagnost
 }
 
 function sanitizeJsonSchema(zodSchema: z.ZodType): Record<string, unknown> {
-  const raw = z.toJSONSchema(zodSchema, { unrepresentable: 'any' }) as Record<string, unknown>
+  const raw = z.toJSONSchema(zodSchema, { io: 'input', unrepresentable: 'any' }) as Record<string, unknown>
   const clean = (node: unknown): unknown => {
     if (Array.isArray(node)) return node.map(clean)
     if (node !== null && typeof node === 'object') {
@@ -970,6 +976,10 @@ function previewArgs(args: unknown): string {
 export interface HisToolsBundleOptions {
   readonly getDispatcher: () => OperationClient | undefined
   readonly getAuthContext: (conversationId: number) => EphemeralHisAuthContext | undefined
+  readonly getDelegatedSessionContext?: (
+    conversationId: number,
+  ) => Promise<DelegatedHisSessionContext | undefined> | DelegatedHisSessionContext | undefined
+  readonly isSingleTrackAutofillSurface?: (conversationId: number) => Promise<boolean> | boolean
   readonly onMutationCommitted: (conversationId: number, operationId: string) => Promise<void>
   readonly isCodeExecutionEnabled?: (workspaceId: string) => boolean
   readonly devReflection?: DevReflectionRuntime
@@ -993,12 +1003,115 @@ export interface ProductionHisToolsBundle {
   readonly macroTools: readonly ToolRegistration[]
   readonly uiBridgeTools: readonly ToolRegistration[]
   readonly getRoleAllowedHisTools: (roleCode: string) => readonly ToolRegistration[]
+  readonly getRoleDelegatedHisTools: (roleCode: string) => readonly ToolRegistration[]
   readonly executeHisOperation: (
     conversationId: number,
     operationId: string,
     rawArgs: unknown,
     execOptions?: ExecuteHisOperationOptions | string,
   ) => Promise<unknown>
+}
+
+/** 内置助手优先直出的核心新提出与读取工具（无需先调用 tool_search 即可见）。 */
+const BUILTIN_ASSISTANT_EAGER_OPERATION_IDS = new Set<string>([
+  'agent-action.list',
+  'agent-action.propose',
+  'care-team.list',
+  'clinical-changeset.propose',
+  'clinical-changeset.read',
+])
+
+const PHYSICAL_EXAM_AUTOFILL_PATTERNS: readonly RegExp[] = [
+  /体格检查/i,
+  /查体/i,
+  /physical[\s_-]*exam(?:ination)?/i,
+  /physicalexam/i,
+]
+
+const FIRST_WAVE_SINGLE_TRACK_AUTOFILL_PATTERNS: readonly RegExp[] = [
+  /主诉|chief[\s_-]*complaint/i,
+  /现病史|history[\s_-]*of[\s_-]*present|hpi/i,
+  /既往史|past[\s_-]*history/i,
+  /过敏史|allergy/i,
+  /家族史|family[\s_-]*history/i,
+  /月经史|婚育史|reproductive/i,
+  /随访|follow[\s_-]*up/i,
+  /初步评估|评估|assessment/i,
+  /处置计划|计划|disposition|plan/i,
+  /诊断|diagnosis/i,
+  /处方|用药|prescription|medication/i,
+  /检验|检查|影像|病理|lab|imaging|pathology|investigation/i,
+  /医嘱|inpatient[\s_-]*order|order/i,
+  /出院|discharge/i,
+]
+
+const VALUE_MUTATING_UI_ACT_ACTIONS = new Set(['setValue', 'clear', 'setChecked'])
+
+function extractUiStageChangeRefs(rawArgs: unknown): string[] {
+  if (rawArgs === null || rawArgs === undefined || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
+    return []
+  }
+  const refs: string[] = []
+  const changes = (rawArgs as { changes?: unknown }).changes
+  if (Array.isArray(changes)) {
+    for (const item of changes) {
+      if (item !== null && typeof item === 'object' && 'ref' in item) {
+        const ref = (item as { ref?: unknown }).ref
+        if (typeof ref === 'string' && ref.trim().length > 0) {
+          refs.push(ref.trim())
+        }
+      }
+    }
+  }
+  const steps = (rawArgs as { steps?: unknown }).steps
+  if (Array.isArray(steps)) {
+    for (const step of steps) {
+      if (step === null || typeof step !== 'object') continue
+      const action = (step as { action?: unknown }).action
+      const ref = (step as { ref?: unknown }).ref
+      if (
+        typeof action === 'string'
+        && VALUE_MUTATING_UI_ACT_ACTIONS.has(action)
+        && typeof ref === 'string'
+        && ref.trim().length > 0
+      ) {
+        refs.push(ref.trim())
+      }
+    }
+  }
+  return refs
+}
+
+function findPhysicalExamAutofillRef(rawArgs: unknown): string | undefined {
+  for (const ref of extractUiStageChangeRefs(rawArgs)) {
+    if (PHYSICAL_EXAM_AUTOFILL_PATTERNS.some(pattern => pattern.test(ref))) {
+      return ref
+    }
+  }
+  return undefined
+}
+
+function findFirstWaveSingleTrackAutofillRef(rawArgs: unknown): string | undefined {
+  for (const ref of extractUiStageChangeRefs(rawArgs)) {
+    if (FIRST_WAVE_SINGLE_TRACK_AUTOFILL_PATTERNS.some(pattern => pattern.test(ref))) {
+      return ref
+    }
+  }
+  return undefined
+}
+
+function delegatedSessionToScopeAuth(session: DelegatedHisSessionContext): EphemeralHisAuthContext {
+  return {
+    origin: session.origin,
+    practitionerRoleId: session.practitionerRoleId,
+    roleCode: session.roleCode,
+    workspaceId: session.workspaceId,
+    epoch: session.epoch,
+    actorId: session.actorId,
+    caseId: session.caseId,
+    encounterId: session.encounterId,
+    ...(session.patientId === undefined ? {} : { patientId: session.patientId }),
+  }
 }
 
 function formatHttpError(status: number, bodyText: string): string {
@@ -1118,10 +1231,6 @@ export function createProductionHisToolsBundle(
       if (dispatcher === undefined) {
         throw new Error('HIS 内部操作通道尚未就绪（HTTP Dispatcher 未挂载）。')
       }
-      const auth = options.getAuthContext(conversationId)
-      if (auth === undefined) {
-        throw new Error(formatAuthContextExpiredError())
-      }
       const op = getHisOperation(operationId)
       if (isHardBlacklistedHisOperation(op) || isHumanOnlyNoAgentGrantOperation(op.id)) {
         throw new Error(`OPERATION_IDENTITY_NOT_ALLOWED: 操作 ${op.id} 属于硬黑名单或纯人类限定操作，禁止经由内置助手调用。`)
@@ -1129,27 +1238,41 @@ export function createProductionHisToolsBundle(
       if (!isOperationActive(op)) {
         throw new Error(`MODULE_DISABLED: 操作 ${op.id} 所属模块 "${op.ownerModule}" 当前未启用，不可调用。`)
       }
+
+      const delegatedSession = isBuiltinAssistantAllowedOperation(op)
+        ? await options.getDelegatedSessionContext?.(conversationId)
+        : undefined
+      const auth = delegatedSession === undefined ? options.getAuthContext(conversationId) : undefined
+      if (delegatedSession === undefined && auth === undefined) {
+        throw new Error(formatAuthContextExpiredError())
+      }
+      const scopeAuth = delegatedSession !== undefined
+        ? delegatedSessionToScopeAuth(delegatedSession)
+        : auth!
       const input = op.input.parse(rawArgs ?? {}) as Record<string, unknown>
       try {
-        assertBoundPatientScope(options.scopeResolver, auth, operationId, input)
+        assertBoundPatientScope(options.scopeResolver, scopeAuth, operationId, input)
       } catch (error) {
         const errMsg = error instanceof Error ? error.message : String(error)
         const watchdogHint = options.devReflection?.recordToolOutcome(conversationId, operationId, false, errMsg)
         throw new Error(watchdogHint ? `${errMsg}\n${watchdogHint}` : errMsg)
       }
       const { path, remaining } = encodePath(op.http.path, input)
-      const url = new URL(path, auth.origin)
+      const url = new URL(path, scopeAuth.origin)
       if (op.http.method === 'GET') {
         const query = op.http.encodeQuery === undefined ? remaining : op.http.encodeQuery(input)
         url.search = encodeQuery(query).toString()
       }
 
       const headers = new Headers({ accept: 'application/json' })
-      if (auth.cookie) headers.set('cookie', auth.cookie)
-      if (auth.cookie && auth.practitionerRoleId) {
-        headers.set(PRACTITIONER_ROLE_HEADER, auth.practitionerRoleId)
+      if (delegatedSession === undefined && auth !== undefined) {
+        // 过渡期旧写路径暂沿用原会话转发（留待后续统一拆除）
+        if (auth.cookie) headers.set('cookie', auth.cookie)
+        if (auth.cookie && auth.practitionerRoleId) {
+          headers.set(PRACTITIONER_ROLE_HEADER, auth.practitionerRoleId)
+        }
+        if (auth.authorization) headers.set('authorization', auth.authorization)
       }
-      if (auth.authorization) headers.set('authorization', auth.authorization)
       if (op.requirements.idempotency === 'required') {
         const explicitKey = typeof execOptions === 'string'
           ? undefined
@@ -1172,7 +1295,9 @@ export function createProductionHisToolsBundle(
           throw new Error(`HIS operation missing HTTP body encoder: ${op.id}`)
         }
         headers.set('content-type', 'application/json')
-        headers.set('origin', auth.origin)
+        if (delegatedSession === undefined) {
+          headers.set('origin', scopeAuth.origin)
+        }
         body = JSON.stringify(op.http.encodeBody(input))
       }
 
@@ -1181,6 +1306,22 @@ export function createProductionHisToolsBundle(
         headers,
         ...(body === undefined ? {} : { body }),
       })
+      if (delegatedSession !== undefined) {
+        // 进程内不可伪造委托会话上下文：不携带任何医生 Cookie 或 Authorization 凭据
+        bindInProcessDelegatedSessionRequest(request.headers, {
+          actorId: delegatedSession.actorId,
+          delegatingActorId: delegatedSession.delegatingActorId,
+          delegatedSessionId: delegatedSession.delegatedSessionId,
+          workspaceId: delegatedSession.workspaceId,
+          epoch: delegatedSession.epoch,
+          scenarioRunId: delegatedSession.scenarioRunId,
+          practitionerRoleId: delegatedSession.practitionerRoleId,
+          practitionerId: delegatedSession.practitionerId,
+          roleCode: delegatedSession.roleCode,
+          organizationId: delegatedSession.organizationId,
+          locationId: delegatedSession.locationId,
+        })
+      }
       const response = await dispatcher.dispatch(request)
       const rawText = await response.text()
       if (!response.ok) {
@@ -1451,7 +1592,7 @@ export function createProductionHisToolsBundle(
     return details
   }
 
-  // Blacklist-first: exclude hard-blacklisted auth/agent ops and operations whose owning module is disabled
+  // Blacklist-first: exclude hard-blacklisted auth/agent/human-only ops and disabled modules
   const exposableOps = hisOperationCatalog.filter(op => (
     !isHardBlacklistedHisOperation(op)
     && matchesAssemblyFilter(op, { enabledModules: options.enabledModules, worldMode: options.worldMode })
@@ -1465,6 +1606,7 @@ export function createProductionHisToolsBundle(
     finance: [],
   }
   const toolsByRole = new Map<string, ToolRegistration[]>()
+  const delegatedToolsByRole = new Map<string, ToolRegistration[]>()
   const toolNameToOp = new Map<string, HisOperationDefinition>()
   const allCatalogTools: ToolRegistration[] = []
 
@@ -1504,6 +1646,7 @@ export function createProductionHisToolsBundle(
       args: JsonValue
     }
 
+    const isEagerBuiltinTool = BUILTIN_ASSISTANT_EAGER_OPERATION_IDS.has(op.id)
     const tool = defineTool<typeof schema, JsonValue, ApprovalCheckpoint>({
       name: toolName,
       description: needsApproval
@@ -1511,7 +1654,7 @@ export function createProductionHisToolsBundle(
         : `[${op.mode}/${op.risk}] ${op.summary}`,
       parameters: schema,
       structuredOutputSchema: { type: 'object' },
-      deferred: true,
+      ...(isEagerBuiltinTool ? {} : { deferred: true as const }),
       callers: isHisOperationCallableFromCodeExecution(op) ? ['model', 'tools'] : ['model'],
       replay: op.risk === 'read' ? 'safe' : 'unsafe',
       execute: async (rawArgs, api: ToolExecutionApi<JsonValue, ApprovalCheckpoint>, context) => {
@@ -1524,10 +1667,15 @@ export function createProductionHisToolsBundle(
             }],
           }
         }
-        const auth = options.getAuthContext(api.conversationId)
-        if (auth !== undefined) {
+        const delegatedSession = isBuiltinAssistantAllowedOperation(op)
+          ? await options.getDelegatedSessionContext?.(api.conversationId)
+          : undefined
+        const scopeAuth = delegatedSession !== undefined
+          ? delegatedSessionToScopeAuth(delegatedSession)
+          : options.getAuthContext(api.conversationId)
+        if (scopeAuth !== undefined) {
           try {
-            assertBoundPatientScope(options.scopeResolver, auth, op.id, rawArgs)
+            assertBoundPatientScope(options.scopeResolver, scopeAuth, op.id, rawArgs)
           } catch (error) {
             const errText = error instanceof Error ? error.message : String(error)
             const watchdogHint = options.devReflection?.recordToolOutcome(api.conversationId, op.id, false, errText)
@@ -1665,10 +1813,16 @@ export function createProductionHisToolsBundle(
 
     buckets[domain]!.push(tool)
     allCatalogTools.push(tool)
+    const isDelegatedProjected = isBuiltinAssistantAllowedOperation(op)
     for (const role of op.roles) {
       const list = toolsByRole.get(role) ?? []
       list.push(tool)
       toolsByRole.set(role, list)
+      if (isDelegatedProjected) {
+        const delegatedList = delegatedToolsByRole.get(role) ?? []
+        delegatedList.push(tool)
+        delegatedToolsByRole.set(role, delegatedList)
+      }
     }
   }
 
@@ -1700,7 +1854,8 @@ export function createProductionHisToolsBundle(
       callers: ['model'],
       replay: 'safe',
       execute: async (raw, api) => {
-        const auth = options.getAuthContext(api.conversationId)
+        const delegated = await options.getDelegatedSessionContext?.(api.conversationId)
+        const auth = delegated !== undefined ? delegatedSessionToScopeAuth(delegated) : options.getAuthContext(api.conversationId)
         if (auth === undefined) return authExpiredToolResult()
         const args = (raw ?? {}) as { caseId?: string; encounterId?: string }
         const caseId = args.caseId ?? auth.caseId
@@ -1745,7 +1900,8 @@ export function createProductionHisToolsBundle(
       callers: ['model'],
       replay: 'safe',
       execute: async (raw, api) => {
-        const auth = options.getAuthContext(api.conversationId)
+        const delegated = await options.getDelegatedSessionContext?.(api.conversationId)
+        const auth = delegated !== undefined ? delegatedSessionToScopeAuth(delegated) : options.getAuthContext(api.conversationId)
         if (auth === undefined) return authExpiredToolResult()
         const args = (raw ?? {}) as { caseId?: string; encounterId?: string }
         const caseId = args.caseId ?? auth.caseId
@@ -1794,7 +1950,8 @@ export function createProductionHisToolsBundle(
       callers: ['model'],
       replay: 'safe',
       execute: async (raw, api) => {
-        const auth = options.getAuthContext(api.conversationId)
+        const delegated = await options.getDelegatedSessionContext?.(api.conversationId)
+        const auth = delegated !== undefined ? delegatedSessionToScopeAuth(delegated) : options.getAuthContext(api.conversationId)
         if (auth === undefined) return authExpiredToolResult()
         const args = (raw ?? {}) as { caseId?: string; encounterId?: string }
         const caseId = args.caseId ?? auth.caseId
@@ -2747,6 +2904,40 @@ export function createProductionHisToolsBundle(
     replay: 'unsafe',
     execute: async (rawArgs, api: ToolExecutionApi<JsonValue, UiCheckpoint>, context) => {
       if (api.wake === undefined) {
+        if (action === 'stage' || action === 'act') {
+          const blockedPhysicalExamRef = findPhysicalExamAutofillRef(rawArgs)
+          if (blockedPhysicalExamRef !== undefined) {
+            return {
+              isError: true,
+              output: [{
+                type: 'text',
+                text: JSON.stringify({
+                  ok: false,
+                  code: 'PHYSICAL_EXAM_SOURCE_NOT_ALLOWED',
+                  field: blockedPhysicalExamRef,
+                  message: '体格检查发现必须由医生亲自录入，禁止通过表单代填起草或填写体格检查内容；已记录的客观生命体征仅可通过 clinical_changeset_propose 附来源引用提出。',
+                }),
+              }],
+            }
+          }
+          if (await options.isSingleTrackAutofillSurface?.(api.conversationId) === true) {
+            const singleTrackRef = findFirstWaveSingleTrackAutofillRef(rawArgs)
+            if (singleTrackRef !== undefined) {
+              return {
+                isError: true,
+                output: [{
+                  type: 'text',
+                  text: JSON.stringify({
+                    ok: false,
+                    code: 'FORM_AUTOFILL_DISABLED_FOR_SINGLE_TRACK_SURFACE',
+                    field: singleTrackRef,
+                    message: `当前临床工作面已切入待签批变更单轨，禁止对字段「${singleTrackRef}」使用表单代填；请改用 clinical_changeset_propose 向待签批变更草稿层提出结构化建议。`,
+                  }),
+                }],
+              }
+            }
+          }
+        }
         const requestId = `uibr-${randomUUID().slice(0, 12)}`
         const nowMs = api.now()
         const expiresAtMs = nowMs + UI_BRIDGE_TIMEOUT_MS
@@ -2860,7 +3051,7 @@ export function createProductionHisToolsBundle(
     ),
     makeUiBridgeTool(
       'ui_stage_form_draft',
-      '【前端 UI-SDK 预填草稿（默认放行）】将起草内容实时填入医生当前打开的表单字段（如主诉、现病史、既往史、体格检查、初步评估等），自动跳过医生手改字段绝不覆写，且支持一键撤销。',
+      '【前端 UI-SDK 表单代填（仅限未切入单轨的工作面）】将起草内容仅暂存于医生浏览器当前表单（如主诉、现病史、既往史、初步评估或非单轨辅助表单），自动跳过医生手改字段、严禁点击任何提交控件，且支持一键撤销。已切入待签批变更单轨的临床表单请改用 clinical_changeset_propose；严禁起草或填写体格检查发现。',
       'stage',
       {
         type: 'object',
@@ -2870,7 +3061,7 @@ export function createProductionHisToolsBundle(
             items: {
               type: 'object',
               properties: {
-                ref: { type: 'string', description: '目标控件 label（如 现病史、体格检查）或 ref' },
+                ref: { type: 'string', description: '目标控件 label（如 现病史、既往史、初步评估，禁止填写体格检查）或 ref' },
                 value: {},
               },
               required: ['ref', 'value'],
@@ -2931,6 +3122,15 @@ export function createProductionHisToolsBundle(
     uiBridgeTools,
     getRoleAllowedHisTools: (roleCode: string) => {
       const roleTools = toolsByRole.get(roleCode) ?? []
+      const filter = resolveAssemblyFilter()
+      if (filter.enabledModules === undefined && filter.worldMode === undefined) return roleTools
+      return roleTools.filter(tool => {
+        const op = toolNameToOp.get(tool.name)
+        return op === undefined || matchesAssemblyFilter(op, filter)
+      })
+    },
+    getRoleDelegatedHisTools: (roleCode: string) => {
+      const roleTools = delegatedToolsByRole.get(roleCode) ?? []
       const filter = resolveAssemblyFilter()
       if (filter.enabledModules === undefined && filter.worldMode === undefined) return roleTools
       return roleTools.filter(tool => {

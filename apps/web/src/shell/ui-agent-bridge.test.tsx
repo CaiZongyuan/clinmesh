@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { Button } from '@clinmesh/ui/components/button'
+import { Input } from '@clinmesh/ui/components/input'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import type { AgentAction } from '@ui-sdk/react/agent'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -333,5 +334,76 @@ describe('ui-agent-bridge WebMCP confirmation gate', () => {
 
     bridge.setConfirmPolicy('deny')
     expect(await captured.allow!(cachedStep, { signal: new AbortController().signal })).toBe(false)
+  })
+
+  it('enforces B4/B5 form autofill boundaries: blocks single-track surfaces, physical exam fields, and submit controls while keeping non-enrolled forms stageable and undoable', async () => {
+    const onSubmit = vi.fn()
+    render(
+      <main>
+        <section data-agent-single-track="true">
+          <label htmlFor="st-hpi">单轨现病史</label>
+          <Input id="st-hpi" aria-label="单轨现病史" defaultValue="" />
+        </section>
+        <section>
+          <label htmlFor="pe-field">体格检查</label>
+          <Input id="pe-field" aria-label="体格检查" defaultValue="" />
+          <label htmlFor="non-enrolled-note">未接入辅助备注</label>
+          <Input id="non-enrolled-note" aria-label="未接入辅助备注" defaultValue="" />
+          <Button type="button" data-agent-confirm="提交保存" onClick={onSubmit}>提交保存</Button>
+        </section>
+      </main>,
+    )
+
+    // 1. 单轨工作面禁止表单代填
+    const singleTrackRes = await bridge.stage([
+      { ref: '单轨现病史', value: '尝试对单轨工作面执行表单代填' },
+    ])
+    expect(singleTrackRes.applied).toHaveLength(0)
+    expect(singleTrackRes.blockedBoundary).toEqual([
+      expect.objectContaining({
+        ref: '单轨现病史',
+        code: 'FORM_AUTOFILL_DISABLED_FOR_SINGLE_TRACK_SURFACE',
+      }),
+    ])
+    expect((screen.getByLabelText('单轨现病史') as HTMLInputElement).value).toBe('')
+
+    // 2. 体格检查字段禁止表单代填
+    const peRes = await bridge.stage([
+      { ref: '体格检查', value: '双肺呼吸音清' },
+    ])
+    expect(peRes.applied).toHaveLength(0)
+    expect(peRes.blockedBoundary).toEqual([
+      expect.objectContaining({
+        ref: '体格检查',
+        code: 'PHYSICAL_EXAM_SOURCE_NOT_ALLOWED',
+      }),
+    ])
+    expect((screen.getByLabelText('体格检查') as HTMLInputElement).value).toBe('')
+
+    // 3. 提交按钮禁止被表单代填触发
+    const submitRes = await bridge.stage([
+      { ref: '提交保存', value: true },
+    ])
+    expect(submitRes.applied).toHaveLength(0)
+    expect(submitRes.blockedBoundary).toEqual([
+      expect.objectContaining({
+        ref: '提交保存',
+        code: 'FORM_AUTOFILL_SUBMIT_CONTROL_FORBIDDEN',
+      }),
+    ])
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    // 4. 未接入单轨的工作面保留浏览器内表单代填与撤销助手编辑（绝不触发提交）
+    const allowedRes = await bridge.stage([
+      { ref: '未接入辅助备注', value: '仅浏览器暂存草稿' },
+    ])
+    expect(allowedRes.blockedBoundary).toBeUndefined()
+    expect(allowedRes.applied).toHaveLength(1)
+    expect((screen.getByLabelText('未接入辅助备注') as HTMLInputElement).value).toBe('仅浏览器暂存草稿')
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    await bridge.undoAgent()
+    expect((screen.getByLabelText('未接入辅助备注') as HTMLInputElement).value).toBe('')
+    expect(onSubmit).not.toHaveBeenCalled()
   })
 })

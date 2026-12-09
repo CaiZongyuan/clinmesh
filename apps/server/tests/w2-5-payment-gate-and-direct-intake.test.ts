@@ -468,9 +468,11 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
       `).run()
       database.driver.prepare(`
         INSERT INTO workspace_actor (workspace_id, actor_id, kind, status, created_at)
-        VALUES ('ws-0140', 'actor-system-background', 'system', 'active', ?)
+        VALUES
+          ('ws-0140', 'actor-system-background', 'system', 'active', ?),
+          ('ws-0140', 'actor-clinician-assistant', 'agent', 'active', ?)
         ON CONFLICT (workspace_id, actor_id) DO NOTHING
-      `).run(fixedTimestamp)
+      `).run(fixedTimestamp, fixedTimestamp)
       if (database.driver.prepare(
         "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'care_team_assignment'",
       ).get() !== undefined) {
@@ -610,7 +612,7 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
         '0144_inbound-processed-message.sql',
         '0145_command-delegation-columns.sql',
         '0146_practitioner-role-followup-nurse.sql',
-        '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql',
+        '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql',
       ],
       schemaVersion: expectedSchemaVersion(),
     })

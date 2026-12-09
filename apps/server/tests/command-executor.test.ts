@@ -638,7 +638,7 @@ describe('CommandExecutor', () => {
       '0144_inbound-processed-message.sql',
       '0145_command-delegation-columns.sql',
       '0146_practitioner-role-followup-nurse.sql',
-      '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql',
+      '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql',
     ])
 
     const upgradedResult = executor.execute({

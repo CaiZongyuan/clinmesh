@@ -421,8 +421,11 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
       `).run(fixedTimestamp)
       database.driver.prepare(`
         INSERT INTO workspace_actor (workspace_id, actor_id, kind, status, created_at)
-        VALUES ('ws-0142', 'actor-doc-1', 'human', 'active', ?)
-      `).run(fixedTimestamp)
+        VALUES
+          ('ws-0142', 'actor-doc-1', 'human', 'active', ?),
+          ('ws-0142', 'actor-clinician-assistant', 'agent', 'active', ?)
+        ON CONFLICT (workspace_id, actor_id) DO NOTHING
+      `).run(fixedTimestamp, fixedTimestamp)
       database.driver.prepare(`
         INSERT INTO practitioner_role_binding (
           workspace_id, practitioner_role_id, practitioner_id, role_code, organization_id, location_id, active
@@ -606,7 +609,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(applyMigrations(legacyDb, preDir).schemaVersion).toBe(preFiles.length)
     seedBaseAndW212Rows(legacyDb)
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [targetMigration, '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql'],
+      applied: [targetMigration, '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     seedAuthoritativeW212Tables(legacyDb)

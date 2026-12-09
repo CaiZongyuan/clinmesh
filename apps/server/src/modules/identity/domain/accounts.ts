@@ -352,6 +352,7 @@ export function isAgentGrantOperationIdentityAllowed(
 
 export function assertOperationGatewayPolicy(input: {
   readonly actorKind: 'agent' | 'human'
+  readonly allowlistDeniedMessage?: string | undefined
   readonly currentWorld: HisOperationWorld
   readonly grantPurpose?: AgentCapabilityGrantPurpose
   readonly isAllowlisted?: () => boolean
@@ -366,11 +367,11 @@ export function assertOperationGatewayPolicy(input: {
       `Operation ${input.operation.id} is not available in the ${input.currentWorld} world`,
     )
   }
-  // 2. Agent Grant allowlist (Bearer agent only)
+  // 2. Agent allowlist (Bearer Agent Grant allowlist or built-in assistant fixed rule)
   if (input.actorKind === 'agent' && !(input.isAllowlisted?.() ?? false)) {
     throw new IdentityError(
       'OPERATION_NOT_ALLOWED',
-      `Operation ${input.operation.id} is not allowed by this Agent Grant`,
+      input.allowlistDeniedMessage ?? `Operation ${input.operation.id} is not allowed by this Agent Grant`,
     )
   }
   // 3. Identity / sandbox evaluation grant

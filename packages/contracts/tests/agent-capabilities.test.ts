@@ -6,8 +6,11 @@ import {
   agentCapabilitiesManifestSchema,
   buildRoleAgentCapabilitiesManifest,
   classifyHisOperationPermission,
+  isBuiltinAssistantAllowedOperation,
+  isBuiltinAssistantFixedRuleOperation,
   isHardBlacklistedHisOperation,
   isHisOperationCallableFromCodeExecution,
+  listBuiltinAssistantDelegatedOperations,
   requiresClinicianConfirmation,
   toAgentHisToolName,
 } from '@clinmesh/contracts/agent-capabilities'
@@ -17,6 +20,7 @@ import {
   getHisOperation,
   hisOperationCatalog,
 } from '@clinmesh/contracts/his-operations'
+import { clinicalDocumentOperationIds } from '../src/his-operations-runtime.ts'
 
 /**
  * Explicit allowlist of non-draft / non-preview `risk: 'write'` operations that may run
@@ -388,6 +392,85 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'admin.integration-assessment.confirm',
     ]) {
       expect(isHisOperationCallableFromCodeExecution(getHisOperation(excludedId)), excludedId).toBe(false)
+    }
+  })
+
+  it('enforces the built-in assistant fixed rule projection and excludes write-preview operations without changing catalog identities', () => {
+    const delegatedOps = listBuiltinAssistantDelegatedOperations()
+    const delegatedIds = new Set(delegatedOps.map(op => op.id))
+
+    // 必备新提出与读取工具全部落入内置助手委托工具投影
+    for (const requiredId of [
+      'clinical-changeset.read',
+      'clinical-changeset.propose',
+      'agent-action.propose',
+      'agent-action.list',
+      'care-team.list',
+      'doctor.case.get',
+      'encounter.completion.preview',
+      'inpatient.drg.simulate',
+    ]) {
+      const op = getHisOperation(requiredId)
+      expect(isBuiltinAssistantFixedRuleOperation(op), requiredId).toBe(true)
+      expect(isBuiltinAssistantAllowedOperation(op), requiredId).toBe(true)
+      expect(delegatedIds.has(requiredId), requiredId).toBe(true)
+    }
+
+    // 会写入预览记录的预检操作（mode: preview, risk: write）不得出现在内置助手投影中，但目录 identities 保持不变
+    const writePreviewOps = hisOperationCatalog.filter(op => op.mode === 'preview' && op.risk === 'write')
+    expect(writePreviewOps.length).toBeGreaterThan(0)
+    for (const op of writePreviewOps) {
+      expect(op.identities, op.id).toContain('agent')
+      expect(isBuiltinAssistantFixedRuleOperation(op), op.id).toBe(false)
+      expect(isBuiltinAssistantAllowedOperation(op), op.id).toBe(false)
+      expect(delegatedIds.has(op.id), op.id).toBe(false)
+    }
+
+    // 直接写命令／草稿／纯人类操作均不得出现在内置助手委托投影中
+    for (const blockedId of [
+      clinicalDocumentOperationIds.previewSign,
+      clinicalDocumentOperationIds.cancelSign,
+      'payment.preview',
+      'refund.preview',
+      'encounter.consultation.ask',
+      'encounter.diagnosis.confirm',
+      'clinical-changeset.edit',
+      'clinical-changeset.adopt',
+      'clinical-changeset.dismiss',
+      'clinical-changeset.sign.preview',
+      'clinical-changeset.sign',
+      'clinical-changeset.recover',
+      'agent-action.approve',
+      'agent-action.reject',
+      'agent-write-approval.read',
+    ]) {
+      const op = getHisOperation(blockedId)
+      expect(isBuiltinAssistantAllowedOperation(op), blockedId).toBe(false)
+      expect(delegatedIds.has(blockedId), blockedId).toBe(false)
+    }
+
+    // 全部 6 项人类待签批变更操作均不得暴露进内置助手能力清单与工具集（同时保留沙箱评测授权路径）
+    const doctorManifest = buildRoleAgentCapabilitiesManifest('outpatient-doctor')
+    const inpatientManifest = buildRoleAgentCapabilitiesManifest('inpatient-doctor')
+    const clinicianManifestOpIds = new Set([
+      ...doctorManifest.sampleDefaultAllowedOperations.map(op => op.operationId),
+      ...doctorManifest.confirmationOperations.map(op => op.operationId),
+      ...inpatientManifest.sampleDefaultAllowedOperations.map(op => op.operationId),
+      ...inpatientManifest.confirmationOperations.map(op => op.operationId),
+    ])
+    for (const humanChangesetOpId of [
+      'clinical-changeset.edit',
+      'clinical-changeset.adopt',
+      'clinical-changeset.dismiss',
+      'clinical-changeset.sign.preview',
+      'clinical-changeset.sign',
+      'clinical-changeset.recover',
+    ]) {
+      const op = getHisOperation(humanChangesetOpId)
+      expect(isHardBlacklistedHisOperation(op), humanChangesetOpId).toBe(true)
+      expect(classifyHisOperationPermission(op), humanChangesetOpId).toBe('deny')
+      expect(clinicianManifestOpIds.has(humanChangesetOpId), humanChangesetOpId).toBe(false)
+      expect(HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS.has(humanChangesetOpId), humanChangesetOpId).toBe(false)
     }
   })
 })

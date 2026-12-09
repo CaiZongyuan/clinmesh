@@ -1278,6 +1278,11 @@ describe('Preview W3-1 CommandExecutor kernel extensions', () => {
           VALUES (?, ?, 'run-0145', 'w3-1-0145-contract', 'active', ?)
         `).run(scope.workspaceId, scope.epoch, fixedTimestamp)
         database.driver.prepare(`
+          INSERT INTO workspace_actor (workspace_id, actor_id, kind, status, created_at)
+          VALUES (?, 'actor-clinician-assistant', 'agent', 'active', ?)
+          ON CONFLICT (workspace_id, actor_id) DO NOTHING
+        `).run(scope.workspaceId, fixedTimestamp)
+        database.driver.prepare(`
           INSERT INTO audit_head (workspace_id, epoch, sequence, hash)
           VALUES (?, ?, 1, ?)
         `).run(scope.workspaceId, scope.epoch, historicalAuditHash)
@@ -1385,7 +1390,7 @@ describe('Preview W3-1 CommandExecutor kernel extensions', () => {
       expect(applyMigrations(legacyDb, preMigrationDirectory).schemaVersion).toBe(preMigrations.length)
       seedLegacyFacts(legacyDb)
       expect(applyMigrations(legacyDb)).toEqual({
-        applied: [migrationFile, '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql'],
+        applied: [migrationFile, '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql'],
         schemaVersion: expectedSchemaVersion(),
       })
       // 升级后历史记录两列为 NULL 且旧哈希链校验通过

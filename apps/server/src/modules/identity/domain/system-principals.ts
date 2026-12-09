@@ -11,6 +11,9 @@ export interface SystemPrincipalDefinition {
 
 export const SYSTEM_BACKGROUND_ACTOR_ID = 'actor-system-background' as const
 
+/** 内置临床助手固定智能体主体编号（按工作区幂等预置，经委托会话执行）。 */
+export const BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID = 'actor-clinician-assistant' as const
+
 export const BACKGROUND_SYSTEM_PRINCIPAL = {
   actorId: SYSTEM_BACKGROUND_ACTOR_ID,
   roleCode: 'system-background',

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  coreEncounterCompletionItemCodeSchema,
   doctorCaseDetailSchema,
   encounterCompletionPreviewSchema, type ClinicalDocumentContent,
   type EncounterCompletionItem, type EncounterCompletionPreview,
@@ -35,7 +36,9 @@ const detail = doctorCaseDetailSchema.parse({
   clinicalDocument: { draft: { ...baseDocument, assessment: '上呼吸道感染。', version: 1, updatedAt: '2026-10-15T09:00:00+08:00' }, signed: [] },
 })
 
-const completionExpectations: Record<EncounterCompletionItem['code'], [EncounterCompletionItem['status'], EncounterCompletionItem['target'], string]> = {
+type CoreCompletionCode = (typeof coreEncounterCompletionItemCodeSchema.options)[number]
+
+const completionExpectations: Record<CoreCompletionCode, [EncounterCompletionItem['status'], EncounterCompletionItem['target'], string]> = {
   'primary-diagnosis-confirmed': ['incomplete', 'diagnosis', '尚未确认主诊断'],
   'clinical-document-signed': ['incomplete', 'clinical-document', '尚未签署病历'],
   'required-reports-acknowledged': ['complete', 'laboratory', '已查阅必需报告'],

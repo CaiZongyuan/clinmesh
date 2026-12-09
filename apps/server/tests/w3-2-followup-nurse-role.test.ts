@@ -112,6 +112,12 @@ function seedBaselineWithAllReferencingTables(
   `).run(ws, fixedTs, ws, fixedTs)
 
   database.driver.prepare(`
+    INSERT INTO workspace_actor (workspace_id, actor_id, kind, status, created_at)
+    VALUES (?, 'actor-clinician-assistant', 'agent', 'active', ?)
+    ON CONFLICT (workspace_id, actor_id) DO NOTHING
+  `).run(ws, fixedTs)
+
+  database.driver.prepare(`
     INSERT INTO practitioner_role_binding (
       workspace_id, practitioner_role_id, practitioner_id, role_code, organization_id, location_id, active
     ) VALUES
@@ -383,7 +389,7 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
     // 真实升级至最新版本
     const upgradeResult = applyMigrations(legacyDb)
     expect(upgradeResult).toEqual({
-      applied: [TARGET_MIGRATION, '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql'],
+      applied: [TARGET_MIGRATION, '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDb.diagnostics().foreignKeys).toBe(true)

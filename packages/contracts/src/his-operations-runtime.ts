@@ -49,10 +49,16 @@ import {
   dismissClinicalChangesetResponseSchema,
   editClinicalChangesetInputSchema,
   editClinicalChangesetResponseSchema,
+  previewClinicalChangesetSignInputSchema,
+  previewClinicalChangesetSignResponseSchema,
   proposeClinicalChangesetInputSchema,
   proposeClinicalChangesetResponseSchema,
   readClinicalChangesetQuerySchema,
   readClinicalChangesetResponseSchema,
+  recoverClinicalChangesetInputSchema,
+  recoverClinicalChangesetResponseSchema,
+  signClinicalChangesetInputSchema,
+  signClinicalChangesetResponseSchema,
 } from './clinical-proposal.ts'
 import {
   clinicalPromptBundleSchema,
@@ -1777,6 +1783,36 @@ const rawOperationRuntimeDefinitions = [
     id: 'clinical-changeset.dismiss',
     input: dismissClinicalChangesetInputSchema,
     output: dismissClinicalChangesetResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/clinical-changesets/actions/preview-sign',
+      encodeBody: raw => ({ input: previewClinicalChangesetSignInputSchema.parse(raw) }),
+    },
+    id: 'clinical-changeset.sign.preview',
+    input: previewClinicalChangesetSignInputSchema,
+    output: previewClinicalChangesetSignResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/clinical-changesets/actions/sign',
+      encodeBody: raw => ({ input: signClinicalChangesetInputSchema.parse(raw) }),
+    },
+    id: 'clinical-changeset.sign',
+    input: signClinicalChangesetInputSchema,
+    output: signClinicalChangesetResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/clinical-changesets/actions/recover',
+      encodeBody: raw => ({ input: recoverClinicalChangesetInputSchema.parse(raw) }),
+    },
+    id: 'clinical-changeset.recover',
+    input: recoverClinicalChangesetInputSchema,
+    output: recoverClinicalChangesetResponseSchema,
   },
   {
     http: {

@@ -12,6 +12,7 @@ const checklistLabels: Record<WorkspaceLocale, Record<EncounterCompletionItem['c
     'no-pending-drafts': '待提交草稿处理',
     'disposition-complete': '处置方案',
     'follow-up-complete': '随访安排',
+    'no-unsigned-adopted-changeset': '已采纳变更签批',
   },
   'en-US': {
     'primary-diagnosis-confirmed': 'Primary diagnosis',
@@ -21,6 +22,7 @@ const checklistLabels: Record<WorkspaceLocale, Record<EncounterCompletionItem['c
     'no-pending-drafts': 'Drafts resolved',
     'disposition-complete': 'Disposition',
     'follow-up-complete': 'Follow-up',
+    'no-unsigned-adopted-changeset': 'Changeset signed',
   },
 }
 

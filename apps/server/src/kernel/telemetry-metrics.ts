@@ -156,6 +156,16 @@ export class ClinMeshMetricsRegistry {
       'Total agent tool invocations by tool name and outcome.',
       ['tool_name', 'outcome'],
     )
+    this.#defineCounter(
+      'clinmesh_changeset_operations_total',
+      'Total clinical changeset signing and recovery pipeline operations by stage, group kind, and outcome.',
+      ['stage', 'group_kind', 'outcome'],
+    )
+    this.#defineHistogram(
+      'clinmesh_changeset_duration_seconds',
+      'Clinical changeset signing and recovery pipeline duration in seconds.',
+      ['stage', 'group_kind'],
+    )
   }
 
   setRuntimeCollector(collector: RuntimeHealthMetricsCollector | undefined): void {
@@ -382,6 +392,27 @@ export class ClinMeshMetricsRegistry {
       ['tool_name', input.toolName],
       ['outcome', input.outcome],
     ])
+  }
+
+  recordChangesetStage(input: {
+    readonly stage: string
+    readonly groupKind: string
+    readonly outcome: string
+    readonly durationMs: number
+  }): void {
+    this.#incCounter('clinmesh_changeset_operations_total', [
+      ['stage', input.stage],
+      ['group_kind', input.groupKind],
+      ['outcome', input.outcome],
+    ])
+    this.#observeHistogram(
+      'clinmesh_changeset_duration_seconds',
+      [
+        ['stage', input.stage],
+        ['group_kind', input.groupKind],
+      ],
+      Math.max(0, input.durationMs) / 1_000,
+    )
   }
 
   /** 以 Prometheus 0.0.4 文本格式渲染全部已注册计数器、直方图与运行时指标。 */

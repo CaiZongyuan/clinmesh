@@ -70,9 +70,41 @@ export function isVerifiedInProcessAutoProposalContext(context: ActorContext): b
 }
 
 /**
+ * 内置临床助手进程内委托会话请求上下文（不含任何医生 Cookie 或口令凭据）。
+ * 仅允许进程内调用方通过 WeakMap 绑定至 `Request.headers`，外部 HTTP 请求无法伪造。
+ */
+export interface InProcessDelegatedSessionRequestContext {
+  readonly actorId: string
+  readonly delegatingActorId: string
+  readonly delegatedSessionId: string
+  readonly workspaceId: string
+  readonly epoch: string
+  readonly scenarioRunId: string
+  readonly practitionerRoleId: string
+  readonly practitionerId: string
+  readonly roleCode: RoleCode
+  readonly organizationId: string
+  readonly locationId: string
+}
+
+const delegatedSessionRequestByHeaders = new WeakMap<Headers, InProcessDelegatedSessionRequestContext>()
+
+export function bindInProcessDelegatedSessionRequest(
+  headers: Headers,
+  context: InProcessDelegatedSessionRequestContext,
+): void {
+  delegatedSessionRequestByHeaders.set(headers, context)
+}
+
+export function getInProcessDelegatedSessionRequest(
+  headers: Headers,
+): InProcessDelegatedSessionRequestContext | undefined {
+  return delegatedSessionRequestByHeaders.get(headers)
+}
+
+/**
  * 抽象委托会话核验端口：
- * - W3-8 中通过测试夹具注入验证免审批复检与问诊追问受理中断恢复；
- * - W3-9 中由 `agent-runtime` 内置助手模块接入真实持久化委托会话。
+ * 供 `identity` 网关、免审批后台任务复检与回执查询核验内置助手的真实持久化委托会话（及测试夹具覆写）。
  */
 export interface VerifiedDelegatedSession {
   readonly actorId: string

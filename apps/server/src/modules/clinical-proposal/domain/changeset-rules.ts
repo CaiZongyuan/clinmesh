@@ -1,6 +1,9 @@
+import { createHash } from 'node:crypto'
 import {
   CHANGESET_GROUP_ROOT_PREFIX,
   CLINICAL_PROPOSAL_ERROR_CODES,
+  canonicalJsonStringify,
+  changesetSignGroupErrorSchema,
   isEnabledChangesetGroupKind,
   isEnabledChangesetSubjectKind,
   isPhysicalExamFindingFieldPath,
@@ -8,9 +11,14 @@ import {
   parseChangesetFieldPath,
   physicalExamMeasurementItemSchema,
   type ChangesetAgentDraftEntry,
+  type ClinicalChangesetAttentionReason,
+  type ClinicalChangesetDownstreamStatus,
+  type ClinicalChangesetExecutionBinding,
   type ClinicalChangesetGroupKind,
+  type ClinicalChangesetGroupStatus,
   type ClinicalChangesetInvestigationKind,
   type ClinicalChangesetOrderAction,
+  type ClinicalChangesetReturnResolution,
   type ClinicalChangesetSubjectKind,
   type EnabledChangesetGroupKind,
   type EnabledChangesetSubjectKind,
@@ -21,6 +29,7 @@ import {
 import type {
   clinicalDocumentDraftContentSchema,
   DiagnosisDraftEntry,
+  EncounterCompletionTarget,
   PrescriptionDraftItem,
 } from '@clinmesh/contracts/his'
 import type { z } from 'zod'
@@ -667,5 +676,247 @@ export function legacyInvestigationToGroupPayload(
       serviceId: draft.serviceId,
       indication: draft.indication,
     }],
+  }
+}
+
+// ── Sign Payload Digests, Ordering & Execution Metadata ──────────────────────
+
+export function hasAdoptedGroupContent(
+  groupKind: ClinicalChangesetGroupKind,
+  payload: Record<string, unknown>,
+): boolean {
+  if (groupKind === 'diagnosis-set' || groupKind === 'investigation-batch' || groupKind === 'prescription-sheet') {
+    return Array.isArray(payload.items) && payload.items.length > 0
+  }
+  if (groupKind === 'medication-conclusion') {
+    return payload.decision === 'no-medication'
+  }
+  return Object.entries(payload).some(([, value]) => {
+    if (value === undefined || value === null) return false
+    if (typeof value === 'string') return value.trim().length > 0
+    if (Array.isArray(value)) return value.length > 0
+    return true
+  })
+}
+
+export function computeGroupPayloadSha256(payload: Record<string, unknown>): string {
+  return createHash('sha256').update(canonicalJsonStringify(payload)).digest('hex')
+}
+
+export function computePreviewPayloadDigest(
+  rev: number,
+  sortedGroups: ReadonlyArray<{
+    readonly groupId: string
+    readonly groupKind: ClinicalChangesetGroupKind
+    readonly investigationKind: ClinicalChangesetInvestigationKind | null
+    readonly orderAction: ClinicalChangesetOrderAction | null
+    readonly payloadSha256: string
+  }>,
+): string {
+  return createHash('sha256').update(canonicalJsonStringify({
+    rev,
+    groups: sortedGroups.map(group => ({
+      groupId: group.groupId,
+      groupKind: group.groupKind,
+      investigationKind: group.investigationKind,
+      orderAction: group.orderAction,
+      payloadSha256: group.payloadSha256,
+    })),
+  })).digest('hex')
+}
+
+export interface ResolvedGroupExecutionMetadata {
+  readonly executionBinding: ClinicalChangesetExecutionBinding
+  readonly catalogOperationId: string
+  readonly commandOperation: string
+}
+
+export function resolveGroupExecutionMetadata(
+  groupKind: EnabledChangesetGroupKind,
+  options: {
+    readonly investigationKind?: ClinicalChangesetInvestigationKind | null | undefined
+    readonly orderAction?: ClinicalChangesetOrderAction | null | undefined
+    readonly hasSignedClinicalNote?: boolean | undefined
+  },
+): ResolvedGroupExecutionMetadata {
+  switch (groupKind) {
+    case 'clinical-note':
+      return options.hasSignedClinicalNote === true
+        ? {
+            executionBinding: 'internal-command',
+            catalogOperationId: 'clinical-document.revise',
+            commandOperation: 'clinical-document.revise',
+          }
+        : {
+            executionBinding: 'internal-command',
+            catalogOperationId: 'encounter.clinical-document.sign',
+            commandOperation: 'clinical-document.sign',
+          }
+    case 'diagnosis-set':
+      return {
+        executionBinding: 'internal-command',
+        catalogOperationId: 'encounter.diagnosis.confirm',
+        commandOperation: 'encounter.confirm-diagnosis',
+      }
+    case 'investigation-batch':
+      switch (options.investigationKind) {
+        case 'laboratory':
+          return {
+            executionBinding: 'internal-command',
+            catalogOperationId: 'encounter.laboratory-request.issue',
+            commandOperation: 'laboratory-request.issue',
+          }
+        case 'examination':
+          return {
+            executionBinding: 'internal-command',
+            catalogOperationId: 'encounter.examination-request.issue',
+            commandOperation: 'examination-request.issue',
+          }
+        case 'imaging':
+          return {
+            executionBinding: 'internal-command',
+            catalogOperationId: 'encounter.imaging-request.issue',
+            commandOperation: 'imaging-request.issue',
+          }
+        case 'pathology':
+          return {
+            executionBinding: 'internal-command',
+            catalogOperationId: 'encounter.pathology-request.issue',
+            commandOperation: 'pathology-request.issue',
+          }
+        default:
+          throw new ClinicalProposalError(
+            CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_INVALID_FIELD_PATH,
+            'investigation-batch 组缺少合法的 investigationKind',
+            400,
+          )
+      }
+    case 'prescription-sheet':
+      return {
+        executionBinding: 'internal-command',
+        catalogOperationId: 'encounter.prescription.issue',
+        commandOperation: 'encounter.issue-prescription',
+      }
+    case 'medication-conclusion':
+      return {
+        executionBinding: 'internal-command',
+        catalogOperationId: 'encounter.medication-conclusion.confirm-none',
+        commandOperation: 'encounter.confirm-no-medication',
+      }
+    case 'inpatient-order':
+      switch (options.orderAction) {
+        case 'issue':
+          return {
+            executionBinding: 'internal-command',
+            catalogOperationId: 'inpatient.order.issue',
+            commandOperation: 'inpatient.order.issue',
+          }
+        case 'request-stop':
+          return {
+            executionBinding: 'internal-command',
+            catalogOperationId: 'inpatient.order.request-stop',
+            commandOperation: 'inpatient.order.request-stop',
+          }
+        case 'investigation-issue':
+          return {
+            executionBinding: 'internal-command',
+            catalogOperationId: 'inpatient.investigation.issue',
+            commandOperation: 'inpatient.investigation.issue',
+          }
+        default:
+          throw new ClinicalProposalError(
+            CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_INVALID_FIELD_PATH,
+            'inpatient-order 组缺少合法的 orderAction',
+            400,
+          )
+      }
+    case 'inpatient-discharge':
+      return {
+        executionBinding: 'internal-command',
+        catalogOperationId: 'inpatient.discharge.issue',
+        commandOperation: 'inpatient.discharge.issue',
+      }
+  }
+}
+
+/**
+ * 按优先级计算待签批变更的待处理原因：
+ * 失败（`fencing-lost` / `group-failed`）优先于对账冻结（`outcome-ambiguous`），
+ * 两者均优先于下游退回或取消（`downstream-returned`）；均不存在时返回 `null`（变更回到 `open`）。
+ */
+export function resolveChangesetAttentionReason(
+  groups: ReadonlyArray<{
+    readonly status: ClinicalChangesetGroupStatus
+    readonly error_json?: string | null | undefined
+    readonly reconciliation_state?: string | null | undefined
+    readonly downstream_status?: ClinicalChangesetDownstreamStatus | null | undefined
+    readonly return_resolution?: ClinicalChangesetReturnResolution | null | undefined
+  }>,
+): ClinicalChangesetAttentionReason | null {
+  const failedGroups = groups.filter(group => group.status === 'failed')
+  if (failedGroups.length > 0) {
+    const hasFencingLost = failedGroups.some(group => {
+      if (typeof group.error_json !== 'string') return false
+      try {
+        const parsed = changesetSignGroupErrorSchema.safeParse(JSON.parse(group.error_json))
+        return parsed.success && parsed.data.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_FENCING_LOST
+      } catch {
+        return false
+      }
+    })
+    return hasFencingLost ? 'fencing-lost' : 'group-failed'
+  }
+  const hasAmbiguousOrFrozen = groups.some(
+    group => group.status === 'ambiguous' || group.reconciliation_state === 'frozen',
+  )
+  if (hasAmbiguousOrFrozen) {
+    return 'outcome-ambiguous'
+  }
+  const hasUnresolvedDownstreamReturn = groups.some(
+    group => group.status === 'committed'
+      && (group.downstream_status === 'returned' || group.downstream_status === 'cancelled')
+      && (group.return_resolution === null || group.return_resolution === undefined),
+  )
+  if (hasUnresolvedDownstreamReturn) {
+    return 'downstream-returned'
+  }
+  return null
+}
+
+const EXECUTION_BINDING_ORDER: Readonly<Record<ClinicalChangesetExecutionBinding, number>> = Object.freeze({
+  'internal-command': 0,
+  'external-write-port': 1,
+  'structured-directive': 2,
+})
+
+export function sortGroupsForExecution<
+  T extends {
+    readonly stepNo: number
+    readonly createdSeq: number
+    readonly executionBinding: ClinicalChangesetExecutionBinding
+  },
+>(groups: readonly T[]): T[] {
+  return [...groups].toSorted((left, right) => {
+    if (left.stepNo !== right.stepNo) return left.stepNo - right.stepNo
+    const bindingDiff = EXECUTION_BINDING_ORDER[left.executionBinding] - EXECUTION_BINDING_ORDER[right.executionBinding]
+    if (bindingDiff !== 0) return bindingDiff
+    return left.createdSeq - right.createdSeq
+  })
+}
+
+export function mapGroupKindToCompletionTarget(
+  groupKind: ClinicalChangesetGroupKind,
+  investigationKind: ClinicalChangesetInvestigationKind | null,
+): EncounterCompletionTarget {
+  switch (groupKind) {
+    case 'diagnosis-set':
+      return 'diagnosis'
+    case 'investigation-batch':
+      return investigationKind ?? 'laboratory'
+    case 'prescription-sheet':
+    case 'medication-conclusion':
+      return 'medication-conclusion'
+    default:
+      return 'clinical-document'
   }
 }

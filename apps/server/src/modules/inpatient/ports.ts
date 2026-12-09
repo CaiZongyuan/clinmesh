@@ -1,4 +1,5 @@
 import type { doctorInpatientHistoryRecordSchema } from '@clinmesh/contracts/agent'
+import type { ClinicalOverrideInput } from '@clinmesh/contracts/clinical-quality'
 import type {
   inpatientCatalogSchema,
   inpatientCommandResponseSchema,
@@ -260,11 +261,29 @@ export interface InpatientModelExecutionOptions {
   readonly signal: AbortSignal
 }
 
+// ── Clinical Changeset Discharge Extension Point (Injected by L3 in link()) ──
+
+export interface InpatientDischargeChangesetExtension {
+  countUnsignedOrderDrafts(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    admissionId: string,
+  ): number
+  onPatientDeparted(
+    context: ActorContext,
+    input: {
+      readonly admissionId: string
+      readonly departedAt: string
+      readonly departureMethod?: string | undefined
+    },
+  ): void
+}
+
 // ── Public InpatientPort ────────────────────────────────────────────────────
 
 export interface InpatientPort {
   attachDrgBridge(bridge: InpatientDrgBridgePort | undefined): void
   readonly drgEnabled: boolean
+  setDischargeChangesetExtension?(extension: InpatientDischargeChangesetExtension | undefined): void
 
   // Access control, context, and cross-module binding helpers
   assertRole(context: ActorContext, roles: readonly string[]): void
@@ -710,3 +729,45 @@ export const INPATIENT_SCOPE_LOOKUP_PORT = createPortToken<InpatientScopeLookupP
   owner: 'inpatient',
   description: 'Read-only inpatient admission scope lookups for agent-runtime patient scope guard',
 })
+
+export interface InpatientChangesetSignBaseline {
+  readonly admissionId: string
+  readonly encounterId: string
+  readonly encounterVersion: string
+  readonly patientId: string
+  readonly status: InpatientAdmissionRow['status']
+  readonly financialStatus: InpatientAdmissionRow['financial_status']
+}
+
+export interface InpatientChangesetExecutionResult {
+  readonly catalogOperationId: string
+  readonly commandOperation: string
+  readonly data: Record<string, unknown>
+  readonly effects: readonly CommandEffect[]
+  readonly warnings: readonly string[]
+  readonly updatedVersions: Readonly<Record<string, string>>
+}
+
+export interface InpatientChangesetExecutorPort {
+  readInpatientSignBaseline(
+    context: ActorContext,
+    admissionId: string,
+  ): InpatientChangesetSignBaseline
+  executeInpatientDischargeGroup(input: {
+    readonly context: ActorContext
+    readonly admissionId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly clinicalOverride?: ClinicalOverrideInput | undefined
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): InpatientChangesetExecutionResult
+}
+
+export const INPATIENT_CHANGESET_EXECUTOR_PORT = createPortToken<InpatientChangesetExecutorPort>(
+  'inpatient.changeset-executor',
+  {
+    owner: 'inpatient',
+    description: 'Internal changeset group executor for inpatient-discharge groups and inpatient baseline reads',
+  },
+)

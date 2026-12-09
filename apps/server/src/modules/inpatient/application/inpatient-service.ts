@@ -6,6 +6,8 @@ import type {
   RepositoryContext,
 } from '../../../kernel/index.ts'
 import type {
+  InpatientChangesetExecutorPort,
+  InpatientDischargeChangesetExtension,
   InpatientDrgBridgePort,
   InpatientModelExecutionOptions,
   InpatientPort,
@@ -65,6 +67,29 @@ export class InpatientModuleService implements InpatientPort {
 
   get drgEnabled(): boolean {
     return this.unit.drgEnabled
+  }
+
+  setDischargeChangesetExtension(extension: InpatientDischargeChangesetExtension | undefined): void {
+    this.discharge.setChangesetExtension(extension)
+  }
+
+  createChangesetExecutor(): InpatientChangesetExecutorPort {
+    return {
+      readInpatientSignBaseline: (context, admissionId) => {
+        const detail = this.admissions.detail(context, admissionId)
+        return {
+          admissionId: detail.admission.id,
+          encounterId: detail.admission.id,
+          encounterVersion: detail.admission.versionId,
+          patientId: detail.admission.patientId,
+          status: detail.admission.status,
+          financialStatus: detail.admission.financialStatus,
+        }
+      },
+      executeInpatientDischargeGroup: (input) => (
+        this.discharge.executeChangesetDischargeGroup(input)
+      ),
+    }
   }
 
   // ── Access Control, Context & Cross-Module Binding Helpers ─────────────────

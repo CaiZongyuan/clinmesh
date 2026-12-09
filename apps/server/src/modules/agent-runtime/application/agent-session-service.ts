@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { PRACTITIONER_ROLE_HEADER } from '@clinmesh/contracts/his'
+import { PRACTITIONER_ROLE_HEADER, roleCodeSchema } from '@clinmesh/contracts/his'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import type { AssistantMessage, Message, ModelThinkingLevel, ToolResultMessage } from '@earendil-works/pi-ai'
 import {
@@ -162,6 +162,7 @@ import {
   type ContextItemInput,
   type StoredContextSnapshotsDoc,
 } from '../domain/agent-context-snapshots.ts'
+import { BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID } from '../../identity/ports.ts'
 import {
   AgentSessionError,
   ArtifactServiceError,
@@ -177,6 +178,7 @@ import {
   type AgentSessionActor,
   type AgentSessionErrorCode,
   type ArtifactSessionScope,
+  type DelegatedHisSessionContext,
   type InProcessHisDispatcher,
   type ModelUsageMeterPort,
   type VisibleCaseReader,
@@ -220,6 +222,7 @@ type StoredSessionMeta = {
   epoch: string
   roleCode: string
   actorId?: string | null
+  delegatedSessionId?: string | null
   practitionerId?: string | null
   practitionerRoleId?: string | null
   organizationId?: string | null
@@ -284,6 +287,7 @@ const ClinMeshSessionMetaDoc = defineDoc<StoredSessionMeta>({
     epoch: 'epoch-1',
     roleCode: 'doctor',
     actorId: null,
+    delegatedSessionId: null,
     practitionerId: null,
     practitionerRoleId: null,
     organizationId: null,
@@ -462,17 +466,20 @@ function clinicianAssistantSystemPrompt(
     '- **默认全部放行（自主执行）**：除上述黑名单与确认红线外，所有读取、检索、**切换界面栏位/页签**、展开/筛选面板、表单预填草稿、病历/诊断/处方/检验草稿保存、预签预览、安全质控审计均可直接自主执行！不确定当前可执行事件清单时可调 `list_agent_capabilities`。',
     '',
     '## 工具体系与高效工作准则（严禁低效盲猜与反复弹窗）',
-    '1. **主动向患者问诊（1 步到位）**：医生让你继续问诊或向患者提问时，**直接调用 `macro_consultation_ask({ message })`**（可把 2–4 个关键追问合并成一条发送），内部自动读取最新 `consultation.version` 并返回患者回复，严禁循环试探版本号！',
-    '2. **多项检验/检查/签署/确诊一次确认（强烈优先）**：需要开立多项检验、心电图/检查、影像，或同时需要签署病历+确认诊断+开立多项检查时，先用 `macro_search_clinical_catalog({ kind, queries })` 一次查齐有效目录 ID，然后**一次性调用 `batch_confirm_clinical_orders`** 把所有待确认项打包成 **1 张简洁清单卡片**让医生一次点确认；**严禁逐项调用 `*_issue` 反复弹窗打扰医生**！（提示：检验/检查草稿接口每次仅保存单条草稿，多项检验务必直接走 `batch_confirm_clinical_orders`。）',
-    '3. **前端工作台导航与实时协同（默认放行）**：切换栏位（如「问诊记录/患者对话栏」↔「病历记录/病历栏」/「诊断」/「检验检查」/「处方」）直接调用 `ui_navigate_workspace({ target })`；读取页面未保存手改内容调 `ui_read_workspace`；预填表单调 `ui_stage_form_draft`（自动跳过医生手改字段）。',
-    '4. **高频门诊快捷宏**：读病例全貌用 `macro_clinical_briefing`；安全质控预检用 `macro_safety_completion_audit`；写草稿前准备版本号用 `macro_outpatient_write_preflight`（`doctor_case_get` 已完整包含 `consultation.version` 及各项 `draftVersion`）；不确定流程调 `read_clinical_playbook`。',
+    '1. **结构化草稿与操作提议（委托会话）**：支持通过 `clinical_changeset_read` 读取当前病例的待签批变更、通过 `clinical_changeset_propose` 向待签批变更草稿层提出病历／诊断／检验检查／处方建议、通过 `agent_action_propose` 提出第 ② 档操作提议（含门诊问诊追问等）、通过 `agent_action_list` 查看本人提议状态，以及通过 `care_team_list` 读取照护团队。',
+    '2. **体格检查起草红线**：严禁起草、臆造或通过表单代填填写体格检查发现（如心肺听诊、腹部触诊、神经系统查体等）；体格检查发现必须由医生亲自录入。仅允许基于系统已记录的客观测量值（如分诊生命体征）附来源引用经 `clinical_changeset_propose` 提出。',
+    '3. **表单代填边界**：`ui_stage_form_draft` 仅适用于尚未切入待签批变更单轨的表单，仅暂存浏览器且绝不点击提交控件（支持 `ui_undo_agent_edits` 一键撤销）；已切入单轨的临床表单请统一使用 `clinical_changeset_propose`。',
+    '4. **主动向患者问诊**：既可通过 `agent_action_propose`（目标操作 `encounter.consultation.ask`）提出问诊追问，也可在过渡期调用 `macro_consultation_ask({ message })`；版本号直接从 `doctor_case_get` 读取，严禁循环试探版本号。',
+    '5. **多项检验/检查/签署/确诊一次确认**：过渡期需要打包旧确认卡片时，先用 `macro_search_clinical_catalog({ kind, queries })` 查齐有效目录 ID，再一次性调用 `batch_confirm_clinical_orders`；严禁逐项反复弹窗打扰医生。',
+    '6. **前端工作台导航与实时协同**：切换栏位（如「问诊记录/患者对话栏」↔「病历记录/病历栏」/「诊断」/「检验检查」/「处方」）直接调用 `ui_navigate_workspace({ target })`；读取页面未保存手改内容调 `ui_read_workspace`。',
+    '7. **高频门诊快捷宏**：读病例全貌用 `macro_clinical_briefing`；安全质控预检用 `macro_safety_completion_audit`；写草稿前准备版本号用 `macro_outpatient_write_preflight`；不确定流程调 `read_clinical_playbook`。',
     codeExecutionEnabled
-      ? '5. **全量角色授权 HIS 操作（渐进按需）**：优先用 `tool_search` 加载并由模型直接调用工具；当前工作区已开启可选只读代码执行，仅允许在 `codemode` 中并行编排只读查询（`mode: "query"`），所有草稿（`draft`）、预检（`preview`）、命令写入（`command`）、问诊宏与偏好记忆提议均仅允许模型直接调用。切记：**禁止在 `codemode` 中用 `for` 循环穷举试探版本号**——版本号直接从 `doctor_case_get` 读取。'
-      : '5. **全量角色授权 HIS 操作（渐进按需）**：使用 `tool_search` 按需加载当前角色授权的查询、草稿、预检与写入工具并由模型直接调用；版本号直接从 `doctor_case_get` 读取，不要盲目试探。',
-    '6. **兼容快捷只读工具**：也可随时调用 `read_visible_case_summary`、`read_lab_results`、`read_imaging_reports`、`read_medication_orders`、`read_vital_trends` 与 `propose_clinician_preference`。',
-    '7. **隐私与真值红线**：严禁臆造未报告的检验/检查结果；严格遵守 Reveal Policy，严禁假设或泄露任何未向医生公开的隐藏病例真值。',
+      ? '8. **全量角色授权 HIS 操作（渐进按需）**：优先用 `tool_search` 加载并由模型直接调用工具；当前工作区已开启可选只读代码执行，仅允许在 `codemode` 中并行编排只读查询（`mode: "query"`），所有草稿（`draft`）、预检（`preview`）、提议（`propose`）、命令写入（`command`）、问诊宏与偏好记忆提议均仅允许模型直接调用。切记：**禁止在 `codemode` 中用 `for` 循环穷举试探版本号**——版本号直接从 `doctor_case_get` 读取。'
+      : '8. **全量角色授权 HIS 操作（渐进按需）**：使用 `tool_search` 按需加载当前角色授权的查询、草稿、预检、提议与写入工具并由模型直接调用；版本号直接从 `doctor_case_get` 读取，不要盲目试探。',
+    '9. **兼容快捷只读工具**：也可随时调用 `read_visible_case_summary`、`read_lab_results`、`read_imaging_reports`、`read_medication_orders`、`read_vital_trends` 与 `propose_clinician_preference`。',
+    '10. **隐私与真值红线**：严禁臆造未报告的检验/检查结果；严格遵守 Reveal Policy，严禁假设或泄露任何未向医生公开的隐藏病例真值。',
     ...(!IS_PRODUCTION_BUILD && devReflectionEnabled ? [
-      '8. **开发模式自检反思（严格克制）**：仅在遭遇同一工具连续多次失败、收到 `[DEV-WATCHDOG]` 熔断提示或严重接口契约阻断时调用 `dev_reflect_friction` 生成结构化开发反思卡片；偶发单次错误或长文本／可视化生成耗时切勿调用。',
+      '11. **开发模式自检反思（严格克制）**：仅在遭遇同一工具连续多次失败、收到 `[DEV-WATCHDOG]` 熔断提示或严重接口契约阻断时调用 `dev_reflect_friction` 生成结构化开发反思卡片；偶发单次错误或长文本／可视化生成耗时切勿调用。',
     ] : []),
     ...(presentationGuidance ? ['', presentationGuidance] : []),
     ...(optionalExplorationGuidance ? ['', optionalExplorationGuidance] : []),
@@ -1135,6 +1142,14 @@ export interface AgentSessionServiceOptions {
   devReflection?: DevReflectionConfig
   codemodeRuntimeLoader?: CodemodeRuntimeLoader
   hisAuthTtlMs?: number
+  verifyDelegatedSession?: (input: {
+    readonly actorId: string
+    readonly delegatedSessionId: string
+    readonly delegatingActorId: string
+    readonly epoch: string
+    readonly practitionerRoleId: string
+    readonly workspaceId: string
+  }) => boolean
   telemetry?: ClinMeshTelemetry
   onReport?: (message: string, error: unknown) => void
 }
@@ -1221,6 +1236,7 @@ export class AgentSessionService {
   readonly #lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined }
   readonly #activeAssemblyFilterRef: { current?: AgentActiveAssemblyFilter | undefined }
   readonly #hisAuthByConversation: Map<number, TimedEphemeralHisAuthContext>
+  readonly #originByConversation: Map<number, string>
   readonly #hisAuthTtlMs: number
   readonly #activeActorByConversation: Map<number, string>
   readonly #activeActorContextByConversation: Map<number, ActorContext>
@@ -1264,6 +1280,7 @@ export class AgentSessionService {
     lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined },
     activeAssemblyFilterRef: { current?: AgentActiveAssemblyFilter | undefined },
     hisAuthByConversation: Map<number, TimedEphemeralHisAuthContext>,
+    originByConversation: Map<number, string>,
     hisAuthTtlMs: number,
     activeActorByConversation: Map<number, string>,
     activeActorContextByConversation: Map<number, ActorContext>,
@@ -1300,6 +1317,7 @@ export class AgentSessionService {
     this.#lakehouseBridgeRef = lakehouseBridgeRef
     this.#activeAssemblyFilterRef = activeAssemblyFilterRef
     this.#hisAuthByConversation = hisAuthByConversation
+    this.#originByConversation = originByConversation
     this.#hisAuthTtlMs = hisAuthTtlMs
     this.#activeActorByConversation = activeActorByConversation
     this.#activeActorContextByConversation = activeActorContextByConversation
@@ -1322,6 +1340,7 @@ export class AgentSessionService {
       const lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined } = {}
       const activeAssemblyFilterRef: { current?: AgentActiveAssemblyFilter | undefined } = {}
       const hisAuthByConversation = new Map<number, TimedEphemeralHisAuthContext>()
+      const originByConversation = new Map<number, string>()
       const hisAuthTtlMs = options.hisAuthTtlMs ?? DEFAULT_HIS_AUTH_TTL_MS
       const activeActorByConversation = new Map<number, string>()
       const activeActorContextByConversation = new Map<number, ActorContext>()
@@ -1410,6 +1429,59 @@ export class AgentSessionService {
           }
           return entry.context
         },
+        getDelegatedSessionContext: async (conversationId): Promise<DelegatedHisSessionContext | undefined> => {
+          if (harnessRef === undefined) return undefined
+          const meta = await harnessRef.snapshot(ClinMeshSessionMetaDoc, conversationId as ConversationId, BACKGROUND_CONTEXT)
+          if (meta === undefined || meta.deleted || meta.kind !== 'clinician-assistant') return undefined
+          const delegatedSessionId = meta.delegatedSessionId?.trim()
+          const delegatingActorId = meta.actorId?.trim()
+          const practitionerRoleId = meta.practitionerRoleId?.trim()
+          const practitionerId = meta.practitionerId?.trim()
+          const organizationId = meta.organizationId?.trim()
+          const locationId = meta.locationId?.trim()
+          const parsedRole = roleCodeSchema.safeParse(meta.roleCode)
+          if (
+            !delegatedSessionId
+            || !delegatingActorId
+            || !practitionerRoleId
+            || !practitionerId
+            || !organizationId
+            || !locationId
+            || !parsedRole.success
+          ) {
+            return undefined
+          }
+          return {
+            actorId: BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID,
+            delegatingActorId,
+            delegatedSessionId,
+            workspaceId: meta.workspaceId,
+            epoch: meta.epoch,
+            scenarioRunId: meta.scenarioRunId ?? 'scenario-run-1',
+            practitionerRoleId,
+            practitionerId,
+            roleCode: parsedRole.data,
+            organizationId,
+            locationId,
+            origin: originByConversation.get(conversationId) ?? 'http://localhost',
+            caseId: meta.caseId,
+            encounterId: meta.encounterId,
+            patientId: meta.patientId,
+          }
+        },
+        isSingleTrackAutofillSurface: async (conversationId): Promise<boolean> => {
+          const enabledModules = activeAssemblyFilterRef.current?.enabledModules
+          const clinicalProposalEnabled = enabledModules !== undefined && (
+            enabledModules instanceof Set
+              ? enabledModules.has('clinical-proposal')
+              : Array.isArray(enabledModules) && enabledModules.includes('clinical-proposal')
+          )
+          if (!clinicalProposalEnabled || harnessRef === undefined) return false
+          const meta = await harnessRef.snapshot(ClinMeshSessionMetaDoc, conversationId as ConversationId, BACKGROUND_CONTEXT)
+          if (meta === undefined || meta.deleted || meta.kind !== 'clinician-assistant') return false
+          return (meta.roleCode === 'outpatient-doctor' || meta.roleCode === 'inpatient-doctor')
+            && (meta.encounterId !== null || meta.caseId !== null)
+        },
         isCodeExecutionEnabled: workspaceId => executionPolicyByWorkspace.get(workspaceId)?.codeExecutionEnabled === true,
         ...(devReflection === undefined ? {} : { devReflection }),
         ...(options.telemetry === undefined ? {} : { telemetry: options.telemetry }),
@@ -1446,18 +1518,59 @@ export class AgentSessionService {
           }
         }
         const activeActor = activeActorContextByConversation.get(api.conversationId)
+        const delegatedSessionId = meta.delegatedSessionId?.trim() || null
+        const delegatingActorId = meta.actorId?.trim() || activeActor?.actorId || null
+        const lockedPractitionerRoleId = meta.practitionerRoleId ?? activeActor?.practitionerRoleId ?? null
+        if (delegatedSessionId !== null) {
+          const delegatedInvalid = delegatingActorId === null
+            || lockedPractitionerRoleId === null
+            || (
+              options.verifyDelegatedSession !== undefined
+              && !options.verifyDelegatedSession({
+                actorId: BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID,
+                delegatedSessionId,
+                delegatingActorId,
+                epoch: meta.epoch,
+                practitionerRoleId: lockedPractitionerRoleId,
+                workspaceId: meta.workspaceId,
+              })
+            )
+          if (delegatedInvalid) {
+            return {
+              isError: true,
+              output: [{
+                type: 'text',
+                text: JSON.stringify({
+                  status: 401,
+                  error: {
+                    code: 'AGENT_TOKEN_INVALID',
+                    message: '委托会话已失效（医生已登出、会话已过期或委托岗位已停用），已拒绝本次临床读取。',
+                  },
+                }),
+              }],
+            }
+          }
+        }
+        const useDelegatedIdentity = delegatedSessionId !== null && delegatingActorId !== null
         const text = reader({
           workspaceId: meta.workspaceId,
           epoch: meta.epoch,
           roleCode: meta.roleCode,
           encounterId: meta.encounterId,
           caseId: meta.caseId,
-          actorId: activeActor?.actorId ?? meta.actorId ?? null,
-          practitionerId: activeActor?.practitionerId ?? meta.practitionerId ?? null,
-          practitionerRoleId: activeActor?.practitionerRoleId ?? meta.practitionerRoleId ?? null,
-          organizationId: activeActor?.organizationId ?? meta.organizationId ?? null,
-          locationId: activeActor?.locationId ?? meta.locationId ?? null,
-          scenarioRunId: activeActor?.scenarioRunId ?? meta.scenarioRunId ?? null,
+          actorId: useDelegatedIdentity ? BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID : (delegatingActorId ?? null),
+          ...(useDelegatedIdentity
+            ? {
+                actorKind: 'agent' as const,
+                delegatingActorId,
+                delegatedSessionId,
+              }
+            : {}),
+          practitionerId: meta.practitionerId ?? activeActor?.practitionerId ?? null,
+          practitionerRoleId: lockedPractitionerRoleId,
+          organizationId: meta.organizationId ?? activeActor?.organizationId ?? null,
+          locationId: meta.locationId ?? activeActor?.locationId ?? null,
+          scenarioRunId: meta.scenarioRunId ?? activeActor?.scenarioRunId ?? null,
         })
         return {
           output: [{ type: 'text', text }],
@@ -1913,6 +2026,7 @@ export class AgentSessionService {
         lakehouseBridgeRef,
         activeAssemblyFilterRef,
         hisAuthByConversation,
+        originByConversation,
         hisAuthTtlMs,
         activeActorByConversation,
         activeActorContextByConversation,
@@ -1997,6 +2111,10 @@ export class AgentSessionService {
 
   getRoleAllowedHisToolNames(roleCode: string): readonly string[] {
     return this.#hisBundle.getRoleAllowedHisTools(roleCode).map(tool => tool.name)
+  }
+
+  getRoleDelegatedHisToolNames(roleCode: string): readonly string[] {
+    return this.#hisBundle.getRoleDelegatedHisTools(roleCode).map(tool => tool.name)
   }
 
   #clinicianAgentConfig(
@@ -2088,7 +2206,10 @@ export class AgentSessionService {
     this.#pruneExpiredHisAuth(now)
     const cookie = headers.get('cookie')?.trim()
     const authorization = headers.get('authorization')?.trim()
-    const practitionerRoleId = actorPractitionerRoleId?.trim() || headers.get(PRACTITIONER_ROLE_HEADER)?.trim()
+    // 严格优先使用会话创建时锁定的执业岗位，不受医生在其他页面切换岗位的影响
+    const practitionerRoleId = meta.practitionerRoleId?.trim()
+      || actorPractitionerRoleId?.trim()
+      || headers.get(PRACTITIONER_ROLE_HEADER)?.trim()
     const originHeader = headers.get('origin')?.trim()
     const hostHeader = headers.get('host')?.trim()
     const origin = originHeader && originHeader.startsWith('http')
@@ -2096,6 +2217,7 @@ export class AgentSessionService {
       : hostHeader
         ? `http://${hostHeader}`
         : 'http://localhost'
+    this.#originByConversation.set(conversationId, origin)
     this.#hisAuthByConversation.set(conversationId, {
       boundAt: now,
       context: {
@@ -2268,15 +2390,24 @@ export class AgentSessionService {
   ) {
     const liveBefore = await this.#harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT)
     const activeSubmissionId = liveBefore?.run?.inputs?.[0]
-    this.#activeActorByConversation.set(conversation.id, actor.actorId)
-    this.#activeActorContextByConversation.set(conversation.id, actor)
+    const lockedActor: AgentSessionActor = {
+      ...actor,
+      roleCode: meta.roleCode,
+      ...(meta.practitionerId ? { practitionerId: meta.practitionerId } : {}),
+      ...(meta.practitionerRoleId ? { practitionerRoleId: meta.practitionerRoleId } : {}),
+      ...(meta.organizationId ? { organizationId: meta.organizationId } : {}),
+      ...(meta.locationId ? { locationId: meta.locationId } : {}),
+      ...(meta.delegatedSessionId ? { delegatedSessionId: meta.delegatedSessionId } : {}),
+    }
+    this.#activeActorByConversation.set(conversation.id, lockedActor.actorId)
+    this.#activeActorContextByConversation.set(conversation.id, lockedActor)
     if (actor.accessibleRoleCodes !== undefined && actor.accessibleRoleCodes.length > 0) {
       this.#activeActorRolesByConversation.set(conversation.id, actor.accessibleRoleCodes)
     } else {
       this.#activeActorRolesByConversation.delete(conversation.id)
     }
-    this.#bindEphemeralHisAuth(conversation.id, meta, headers, actor.practitionerRoleId)
-    const wakeBinding = await this.#bindWakeProviderIfNeeded(conversation, meta, actor, headers)
+    this.#bindEphemeralHisAuth(conversation.id, meta, headers, meta.practitionerRoleId ?? actor.practitionerRoleId)
+    const wakeBinding = await this.#bindWakeProviderIfNeeded(conversation, meta, lockedActor, headers)
 
     try {
       const delivery = await this.#harness.signal(taskId, token, key, value, BACKGROUND_CONTEXT)
@@ -2335,6 +2466,7 @@ export class AgentSessionService {
 
   #clearConversationRuntimeBindings(conversationId: ConversationId, providerSessionId: string | undefined): void {
     this.#hisAuthByConversation.delete(conversationId)
+    this.#originByConversation.delete(conversationId)
     this.#activeActorByConversation.delete(conversationId)
     this.#activeActorContextByConversation.delete(conversationId)
     this.#activeActorRolesByConversation.delete(conversationId)
@@ -2376,6 +2508,7 @@ export class AgentSessionService {
     }
     this.#activeWatchers.clear()
     this.#hisAuthByConversation.clear()
+    this.#originByConversation.clear()
     this.#activeActorByConversation.clear()
     this.#activeActorContextByConversation.clear()
     this.#activeActorRolesByConversation.clear()
@@ -2493,6 +2626,7 @@ export class AgentSessionService {
       epoch: scope.epoch,
       roleCode: scope.roleCode,
       actorId: actor.actorId,
+      delegatedSessionId: actor.delegatedSessionId ?? null,
       practitionerId: actor.practitionerId ?? null,
       practitionerRoleId: actor.practitionerRoleId ?? null,
       organizationId: actor.organizationId ?? null,
@@ -2667,10 +2801,13 @@ export class AgentSessionService {
     const forkedMeta: StoredSessionMeta = {
       ...meta,
       sessionId: newSessionId,
-      actorId: actor.actorId,
-      practitionerId: actor.practitionerId ?? meta.practitionerId ?? null,
-      practitionerRoleId: actor.practitionerRoleId ?? meta.practitionerRoleId ?? null,
-      scenarioRunId: actor.scenarioRunId,
+      actorId: meta.actorId ?? actor.actorId,
+      delegatedSessionId: meta.delegatedSessionId ?? actor.delegatedSessionId ?? null,
+      practitionerId: meta.practitionerId ?? actor.practitionerId ?? null,
+      practitionerRoleId: meta.practitionerRoleId ?? actor.practitionerRoleId ?? null,
+      organizationId: meta.organizationId ?? actor.organizationId ?? null,
+      locationId: meta.locationId ?? actor.locationId ?? null,
+      scenarioRunId: meta.scenarioRunId ?? actor.scenarioRunId,
       presentationEnabled: isPresentationEnabled(meta),
       title: input.title ?? deriveForkTitle(meta.title),
       forkedFromSessionId: meta.sessionId,
@@ -2755,10 +2892,22 @@ export class AgentSessionService {
 
     const metaWithActor: StoredSessionMeta = {
       ...meta,
-      actorId: actor.actorId,
-      practitionerId: actor.practitionerId ?? meta.practitionerId ?? null,
-      practitionerRoleId: actor.practitionerRoleId ?? meta.practitionerRoleId ?? null,
-      scenarioRunId: actor.scenarioRunId,
+      actorId: meta.actorId ?? actor.actorId,
+      delegatedSessionId: meta.delegatedSessionId ?? actor.delegatedSessionId ?? null,
+      practitionerId: meta.practitionerId ?? actor.practitionerId ?? null,
+      practitionerRoleId: meta.practitionerRoleId ?? actor.practitionerRoleId ?? null,
+      organizationId: meta.organizationId ?? actor.organizationId ?? null,
+      locationId: meta.locationId ?? actor.locationId ?? null,
+      scenarioRunId: meta.scenarioRunId ?? actor.scenarioRunId,
+    }
+    const lockedActor: AgentSessionActor = {
+      ...actor,
+      roleCode: metaWithActor.roleCode,
+      ...(metaWithActor.practitionerId ? { practitionerId: metaWithActor.practitionerId } : {}),
+      ...(metaWithActor.practitionerRoleId ? { practitionerRoleId: metaWithActor.practitionerRoleId } : {}),
+      ...(metaWithActor.organizationId ? { organizationId: metaWithActor.organizationId } : {}),
+      ...(metaWithActor.locationId ? { locationId: metaWithActor.locationId } : {}),
+      ...(metaWithActor.delegatedSessionId ? { delegatedSessionId: metaWithActor.delegatedSessionId } : {}),
     }
     const whenBusy = input.whenBusy ?? 'reject'
     if (this.#compactingConversations.has(conversation.id)) {
@@ -2775,27 +2924,27 @@ export class AgentSessionService {
         throw new AgentSessionError('AGENT_SESSION_BUSY', '助手正在生成回复，请等待完成或先停止生成。', 409)
       }
       const providerSessionId = await this.#ensureProviderSessionId(conversation)
-      const approvedMemories = await this.#approvedMemoriesFor(actor)
+      const approvedMemories = await this.#approvedMemoriesFor(lockedActor)
       const resolvedWithUsage = this.#withUsageBinding(
         resolved,
         this.#buildClinicianUsageBinding({
           meta: metaWithActor,
-          actor,
+          actor: lockedActor,
           resolved,
           feature: 'clinician_assistant',
           stage: 'chat',
         }),
       )
       const bindingToken = this.#providers.bindTurn(providerSessionId, resolvedWithUsage)
-      this.#activeActorByConversation.set(conversation.id, actor.actorId)
-      this.#activeActorContextByConversation.set(conversation.id, actor)
+      this.#activeActorByConversation.set(conversation.id, lockedActor.actorId)
+      this.#activeActorContextByConversation.set(conversation.id, lockedActor)
       if (actor.accessibleRoleCodes !== undefined && actor.accessibleRoleCodes.length > 0) {
         this.#activeActorRolesByConversation.set(conversation.id, actor.accessibleRoleCodes)
       } else {
         this.#activeActorRolesByConversation.delete(conversation.id)
       }
       this.#lastTurnModelBySession.set(meta.sessionId, toNonSecretTurnMetadata(resolved, headers))
-      this.#bindEphemeralHisAuth(conversation.id, metaWithActor, headers, actor.practitionerRoleId)
+      this.#bindEphemeralHisAuth(conversation.id, metaWithActor, headers, metaWithActor.practitionerRoleId ?? actor.practitionerRoleId)
       if (!isBusy) {
         this.#devReflection?.startTurn(conversation.id)
       }
@@ -2824,9 +2973,12 @@ export class AgentSessionService {
           if (doc.title === '新临床助手对话' || doc.title === '新对话') {
             doc.title = deriveSessionTitle(input.content)
           }
-          doc.practitionerId = actor.practitionerId ?? null
-          doc.practitionerRoleId = actor.practitionerRoleId ?? null
-          doc.scenarioRunId = actor.scenarioRunId
+          doc.delegatedSessionId = doc.delegatedSessionId ?? actor.delegatedSessionId ?? null
+          doc.practitionerId = doc.practitionerId ?? actor.practitionerId ?? null
+          doc.practitionerRoleId = doc.practitionerRoleId ?? actor.practitionerRoleId ?? null
+          doc.organizationId = doc.organizationId ?? actor.organizationId ?? null
+          doc.locationId = doc.locationId ?? actor.locationId ?? null
+          doc.scenarioRunId = doc.scenarioRunId ?? actor.scenarioRunId
           doc.updatedAt = new Date().toISOString()
         }, BACKGROUND_CONTEXT)
 
@@ -4204,27 +4356,36 @@ export class AgentSessionService {
       }
 
       const providerSessionId = await this.#ensureProviderSessionId(conversation)
-      const approvedMemories = await this.#approvedMemoriesFor(actor)
+      const lockedActor: AgentSessionActor = {
+        ...actor,
+        roleCode: meta.roleCode,
+        ...(meta.practitionerId ? { practitionerId: meta.practitionerId } : {}),
+        ...(meta.practitionerRoleId ? { practitionerRoleId: meta.practitionerRoleId } : {}),
+        ...(meta.organizationId ? { organizationId: meta.organizationId } : {}),
+        ...(meta.locationId ? { locationId: meta.locationId } : {}),
+        ...(meta.delegatedSessionId ? { delegatedSessionId: meta.delegatedSessionId } : {}),
+      }
+      const approvedMemories = await this.#approvedMemoriesFor(lockedActor)
       const resolvedWithUsage = this.#withUsageBinding(
         resolved,
         this.#buildClinicianUsageBinding({
           meta,
-          actor,
+          actor: lockedActor,
           resolved,
           feature: 'clinician_assistant',
           stage: 'retry',
         }),
       )
       const bindingToken = this.#providers.bindTurn(providerSessionId, resolvedWithUsage)
-      this.#activeActorByConversation.set(conversation.id, actor.actorId)
-      this.#activeActorContextByConversation.set(conversation.id, actor)
+      this.#activeActorByConversation.set(conversation.id, lockedActor.actorId)
+      this.#activeActorContextByConversation.set(conversation.id, lockedActor)
       if (actor.accessibleRoleCodes !== undefined && actor.accessibleRoleCodes.length > 0) {
         this.#activeActorRolesByConversation.set(conversation.id, actor.accessibleRoleCodes)
       } else {
         this.#activeActorRolesByConversation.delete(conversation.id)
       }
       this.#lastTurnModelBySession.set(meta.sessionId, toNonSecretTurnMetadata(resolved, headers))
-      this.#bindEphemeralHisAuth(conversation.id, meta, headers, actor.practitionerRoleId)
+      this.#bindEphemeralHisAuth(conversation.id, meta, headers, meta.practitionerRoleId ?? actor.practitionerRoleId)
       this.#devReflection?.startTurn(conversation.id)
       const openArtifactActive = this.#openArtifact?.isEnabledForSession({
         presentationEnabled: isPresentationEnabled(meta),
@@ -4243,9 +4404,12 @@ export class AgentSessionService {
 
         await conversation.commit(async (tx) => {
           const doc = await tx.doc(ClinMeshSessionMetaDoc, conversation.id)
-          doc.practitionerId = actor.practitionerId ?? null
-          doc.practitionerRoleId = actor.practitionerRoleId ?? null
-          doc.scenarioRunId = actor.scenarioRunId
+          doc.delegatedSessionId = doc.delegatedSessionId ?? actor.delegatedSessionId ?? null
+          doc.practitionerId = doc.practitionerId ?? actor.practitionerId ?? null
+          doc.practitionerRoleId = doc.practitionerRoleId ?? actor.practitionerRoleId ?? null
+          doc.organizationId = doc.organizationId ?? actor.organizationId ?? null
+          doc.locationId = doc.locationId ?? actor.locationId ?? null
+          doc.scenarioRunId = doc.scenarioRunId ?? actor.scenarioRunId
           doc.updatedAt = new Date().toISOString()
         }, BACKGROUND_CONTEXT)
 
@@ -4935,7 +5099,11 @@ export class AgentSessionService {
     if (entry.kind !== 'clinician-assistant') {
       throw new AgentSessionError('AGENT_SESSION_FORBIDDEN', '无法通过临床助手接口访问患者代理会话。', 403)
     }
-    if (entry.workspaceId !== actor.workspaceId || entry.epoch !== actor.epoch || !isRoleAccessible(actor, entry.roleCode)) {
+    if (
+      entry.workspaceId !== actor.workspaceId
+      || entry.epoch !== actor.epoch
+      || (!isRoleAccessible(actor, entry.roleCode) && !(actor.availableRoleCodes?.includes(entry.roleCode) ?? false))
+    ) {
       throw new AgentSessionError('AGENT_SESSION_FORBIDDEN', '无权访问其他工作区、纪元或角色的助手会话。', 403)
     }
     const conversation = await this.#harness.conversation(entry.conversationId as ConversationId, BACKGROUND_CONTEXT)

@@ -148,9 +148,11 @@ function seedLegacyDataFor0147(
 
   database.driver.prepare(`
     INSERT INTO workspace_actor (workspace_id, actor_id, kind, status, created_at)
-    VALUES (?, 'actor-system-background', 'system', 'active', ?)
+    VALUES
+      (?, 'actor-system-background', 'system', 'active', ?),
+      (?, 'actor-clinician-assistant', 'agent', 'active', ?)
     ON CONFLICT (workspace_id, actor_id) DO NOTHING
-  `).run(ws, createdTs)
+  `).run(ws, createdTs, ws, createdTs)
 
   database.driver.prepare(`
     INSERT INTO practitioner_role_binding (
@@ -594,7 +596,7 @@ describe('W3-3 care_team_assignment 迁移、约束与三路径确定性哈希',
     // 正式升级并验证全部 10 条回填记录
     const upgradeResult = applyMigrations(legacyDb)
     expect(upgradeResult).toEqual({
-      applied: [TARGET_MIGRATION, '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql'],
+      applied: [TARGET_MIGRATION, '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDb.diagnostics().integrity).toBe('ok')

@@ -852,3 +852,59 @@ export const PHARMACY_SCOPE_LOOKUP_PORT = createPortToken<PharmacyScopeLookupPor
     description: 'Read-only pharmacy prescription scope lookup for agent-runtime patient scope guard',
   },
 )
+
+export interface PharmacyChangesetExecutionResult {
+  readonly catalogOperationId: string
+  readonly commandOperation: string
+  readonly data: Record<string, unknown>
+  readonly effects: readonly CommandEffect[]
+  readonly warnings: readonly string[]
+  readonly updatedVersions: Readonly<Record<string, string>>
+}
+
+export interface PharmacyChangesetExecutorPort {
+  executePrescriptionSheetGroup(input: {
+    readonly context: ActorContext
+    readonly caseId: string
+    readonly encounterId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly clinicalOverride?: ClinicalOverrideInput | undefined
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): PharmacyChangesetExecutionResult
+  executeMedicationConclusionGroup(input: {
+    readonly context: ActorContext
+    readonly caseId: string
+    readonly encounterId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): PharmacyChangesetExecutionResult
+  executeInpatientOrderIssueGroup(input: {
+    readonly context: ActorContext
+    readonly admissionId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly clinicalOverride?: ClinicalOverrideInput | undefined
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): PharmacyChangesetExecutionResult
+  executeInpatientOrderRequestStopGroup(input: {
+    readonly context: ActorContext
+    readonly admissionId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): PharmacyChangesetExecutionResult
+}
+
+export const PHARMACY_CHANGESET_EXECUTOR_PORT = createPortToken<PharmacyChangesetExecutorPort>(
+  'pharmacy.changeset-executor',
+  {
+    owner: 'pharmacy',
+    description: 'Internal changeset group executor for outpatient prescription-sheet/medication-conclusion and inpatient-order (issue/request-stop) groups',
+  },
+)

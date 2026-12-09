@@ -108,6 +108,12 @@ function seedLegacyUsageData(
   `).run(ws, epoch, fixedTs)
 
   database.driver.prepare(`
+    INSERT INTO workspace_actor (workspace_id, actor_id, kind, status, created_at)
+    VALUES (?, 'actor-clinician-assistant', 'agent', 'active', ?)
+    ON CONFLICT (workspace_id, actor_id) DO NOTHING
+  `).run(ws, fixedTs)
+
+  database.driver.prepare(`
     UPDATE model_usage_control
     SET enabled = 1, request_limit = 20, automatic_retries = 1, version = 3,
         requests_started_at = ?, used = 4, reserved = 1
@@ -355,7 +361,7 @@ describe('W4-5 model usage feature quotas migration and STRICT table constraints
     // 真实升级至最新版本
     const upgradeResult = applyMigrations(legacyDb)
     expect(upgradeResult).toEqual({
-      applied: [TARGET_MIGRATION, '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql'],
+      applied: [TARGET_MIGRATION, '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDb.diagnostics().foreignKeys).toBe(true)

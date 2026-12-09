@@ -80,6 +80,7 @@ import type {
   ToolRegistration,
 } from '@earendil-works/pi-durable'
 import type {
+  RoleCode,
   retryConsultationReplyResponseSchema,
   sendConsultationMessageResponseSchema,
 } from '@clinmesh/contracts/his'
@@ -94,6 +95,30 @@ export type AgentSessionActor = ActorContext & {
    * (e.g. a doctor holding both `outpatient-doctor` and `inpatient-doctor`).
    */
   readonly accessibleRoleCodes?: readonly string[] | undefined
+  /** 当前账号在工作区内全部处于 active 状态的执业岗位角色编码（跨页切岗后用于核验自有锁定会话访问权）。 */
+  readonly availableRoleCodes?: readonly string[] | undefined
+}
+
+/**
+ * 内置临床助手委托会话执行上下文（不含任何医生 Cookie 或口令凭据）。
+ * 持久化自对话创建时锁定的请求级执业岗位，用于进程内不可伪造的委托会话分发。
+ */
+export interface DelegatedHisSessionContext {
+  readonly actorId: string
+  readonly delegatingActorId: string
+  readonly delegatedSessionId: string
+  readonly workspaceId: string
+  readonly epoch: string
+  readonly scenarioRunId: string
+  readonly practitionerRoleId: string
+  readonly practitionerId: string
+  readonly roleCode: RoleCode
+  readonly organizationId: string
+  readonly locationId: string
+  readonly origin: string
+  readonly caseId: string | null
+  readonly encounterId: string | null
+  readonly patientId?: string | null
 }
 
 export interface EphemeralHisAuthContext {
@@ -167,6 +192,9 @@ export interface VisibleClinicalScope {
   encounterId: string | null
   caseId: string | null
   actorId?: string | null | undefined
+  actorKind?: 'human' | 'agent' | 'system' | undefined
+  delegatingActorId?: string | null | undefined
+  delegatedSessionId?: string | null | undefined
   practitionerId?: string | null | undefined
   practitionerRoleId?: string | null | undefined
   organizationId?: string | null | undefined
@@ -759,6 +787,7 @@ export interface AgentSessionsRouterPort {
   setActiveAssemblyFilter?(filter: AgentActiveAssemblyFilter | undefined): void
   getActiveAssemblyFilter?(): AgentActiveAssemblyFilter | undefined
   getRoleAllowedHisToolNames?(roleCode: string): readonly string[]
+  getRoleDelegatedHisToolNames?(roleCode: string): readonly string[]
   close(): Promise<void>
 }
 

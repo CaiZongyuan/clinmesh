@@ -31,6 +31,7 @@ export class WorkflowError extends Error {
   readonly clinicalQuality: ClinicalQualityCheck | undefined
   readonly code: WorkflowErrorCode
   readonly conflict: ApiConflict | undefined
+  readonly details: Record<string, unknown> | undefined
   /** 机器可读的拒绝成因；同一 code 下区分可操作文案（如处方开具拦截的具体原因）。 */
   readonly reason: string | undefined
   readonly status: 403 | 409
@@ -41,6 +42,7 @@ export class WorkflowError extends Error {
     conflict?: ApiConflict,
     reason?: string,
     clinicalQuality?: ClinicalQualityCheck,
+    details?: Record<string, unknown>,
   ) {
     super(message)
     this.name = 'WorkflowError'
@@ -48,6 +50,7 @@ export class WorkflowError extends Error {
     this.conflict = conflict
     this.reason = reason
     this.clinicalQuality = clinicalQuality
+    this.details = details
     this.status = code === 'ROLE_NOT_ALLOWED' ? 403 : 409
   }
 }

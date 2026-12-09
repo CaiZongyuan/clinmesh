@@ -1,3 +1,7 @@
+import {
+  medicationConclusionGroupPayloadSchema,
+  prescriptionSheetGroupPayloadSchema,
+} from '@clinmesh/contracts/clinical-proposal'
 import type { ClinicalOverrideInput, ClinicalQualityCheck } from '@clinmesh/contracts/clinical-quality'
 import {
   confirmNoMedicationResponseSchema,
@@ -32,7 +36,9 @@ import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import {
   FhirRepositoryError,
+  provenanceAgents,
   type ActorContext,
+  type CommandEffect,
   type CommandExecutor,
   type CommandResponse,
   type CommandTransaction,
@@ -63,6 +69,7 @@ import {
 } from '../domain/pharmacy-helpers.ts'
 import type { PharmacyRepository } from '../infra/pharmacy-repository.ts'
 import {
+  type PharmacyChangesetExecutionResult,
   type PharmacyContextPort,
   type PharmacyLegacyDraftOwnershipGuard,
   type PharmacyOutpatientContextPort,
@@ -781,6 +788,7 @@ export class OutpatientPrescriptionService {
   issuePrescription(input: {
     clinicalOverride?: ClinicalOverrideInput | undefined
     context: ActorContext
+    draftingAgentActorIds?: readonly string[] | undefined
     encounterId: string
     expectedDraftVersion: number
     expectedVersions: Record<string, string>
@@ -810,6 +818,7 @@ export class OutpatientPrescriptionService {
     input: {
       clinicalOverride?: ClinicalOverrideInput | undefined
       context: ActorContext
+      draftingAgentActorIds?: readonly string[] | undefined
       encounterId: string
       expectedDraftVersion: number
       expectedVersions: Record<string, string>
@@ -1160,6 +1169,25 @@ export class OutpatientPrescriptionService {
       status: 'signed',
       version: 1,
     })
+    let provenanceEffect: CommandEffect | undefined
+    if (input.draftingAgentActorIds !== undefined) {
+      const provenanceId = uuidv7()
+      const provenance = transaction.fhir.createImmutable(input.context, {
+        resourceType: 'Provenance',
+        id: provenanceId,
+        target: issuedItems.map(item => ({ reference: `MedicationRequest/${item.medicationRequestId}` })),
+        recorded: authoredAt,
+        activity: { text: 'Outpatient prescription signing' },
+        agent: provenanceAgents(input.context, 'Prescription signer', {
+          draftingAgentActorIds: input.draftingAgentActorIds,
+        }),
+      })
+      provenanceEffect = {
+        kind: 'created' as const,
+        reference: `Provenance/${provenance.id}`,
+        versionId: provenance.meta?.versionId ?? '1',
+      }
+    }
     return {
       data: { draftVersion, prescription },
       effects: [
@@ -1174,6 +1202,7 @@ export class OutpatientPrescriptionService {
           versionId: item.medicationRequestVersion,
         })),
         ...(chargeEffect === undefined ? [] : [chargeEffect]),
+        ...(provenanceEffect === undefined ? [] : [provenanceEffect]),
         {
           kind: 'updated' as const,
           reference: `PrescriptionDraft/${outpatientCase.case_id}`,
@@ -1187,6 +1216,7 @@ export class OutpatientPrescriptionService {
 
   confirmNoMedication(input: {
     context: ActorContext
+    draftingAgentActorIds?: readonly string[] | undefined
     encounterId: string
     expectedDraftVersion: number
     expectedVersions: Record<string, string>
@@ -1207,7 +1237,7 @@ export class OutpatientPrescriptionService {
         expectedDraftVersion: input.expectedDraftVersion,
       },
       operation: 'encounter.confirm-no-medication',
-    }, () => {
+    }, transaction => {
       this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
       this.assertPrescriptionConclusionSupported(input.context)
       if (input.context.practitionerRoleId === undefined) {
@@ -1274,6 +1304,25 @@ export class OutpatientPrescriptionService {
           throw this.#workflowError('WORKFLOW_CONFLICT', 'The prescription draft version has changed')
         }
       }
+      let provenanceEffect: CommandEffect | undefined
+      if (input.draftingAgentActorIds !== undefined) {
+        const provenanceId = uuidv7()
+        const provenance = transaction.fhir.createImmutable(input.context, {
+          resourceType: 'Provenance',
+          id: provenanceId,
+          target: [{ reference: `Encounter/${input.encounterId}` }],
+          recorded: authoredAt,
+          activity: { text: 'Outpatient no-medication conclusion signing' },
+          agent: provenanceAgents(input.context, 'Medication conclusion signer', {
+            draftingAgentActorIds: input.draftingAgentActorIds,
+          }),
+        })
+        provenanceEffect = {
+          kind: 'created' as const,
+          reference: `Provenance/${provenance.id}`,
+          versionId: provenance.meta?.versionId ?? '1',
+        }
+      }
       const noMedication = noMedicationConclusionSchema.parse({
         authoredAt,
         authoredByActorId: input.context.actorId,
@@ -1289,6 +1338,7 @@ export class OutpatientPrescriptionService {
             reference: `NoMedicationConclusion/${conclusionId}`,
             versionId: '1',
           },
+          ...(provenanceEffect === undefined ? [] : [provenanceEffect]),
           {
             kind: draftState === undefined ? 'created' as const : 'updated' as const,
             reference: `PrescriptionDraft/${outpatientCase.case_id}`,
@@ -1297,6 +1347,121 @@ export class OutpatientPrescriptionService {
         ],
       }
     })
+  }
+
+  executeChangesetPrescriptionSheetGroup(input: {
+    readonly context: ActorContext
+    readonly caseId: string
+    readonly encounterId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly clinicalOverride?: ClinicalOverrideInput | undefined
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): PharmacyChangesetExecutionResult {
+    const encounterRef = `Encounter/${input.encounterId}`
+    const encounterVersion = input.expectedVersions[encounterRef]
+    if (encounterVersion === undefined) {
+      throw this.#workflowError('WORKFLOW_CONFLICT', `Expected versions must include ${encounterRef}`)
+    }
+    const parsed = prescriptionSheetGroupPayloadSchema.parse(input.payload)
+    if (parsed.items.length === 0) {
+      throw this.#workflowError('WORKFLOW_CONFLICT', '处方组缺少可签发的药品条目')
+    }
+    const catalogDefaultDaysById = new Map<string, number>()
+    const catalogSlice = this.catalogSlice(input.context)
+    if (catalogSlice.prescriptionConclusionSupported) {
+      for (const medication of catalogSlice.medications) {
+        catalogDefaultDaysById.set(medication.id, medication.defaultCourseDays)
+      }
+    }
+    const items: PrescriptionDraftItem[] = parsed.items.map(item => ({
+      catalogItemId: item.catalogItemId,
+      courseDays: item.courseDays ?? catalogDefaultDaysById.get(item.catalogItemId) ?? 7,
+      doseText: item.doseText,
+      frequencyCode: item.frequencyCode,
+      ...(item.instructions === undefined ? {} : { instructions: item.instructions }),
+      quantity: item.quantity,
+      routeCode: item.routeCode,
+    }))
+    const currentDraftVersion = this.#repository.findPrescriptionDraftState(
+      input.context,
+      input.caseId,
+    )?.version ?? 0
+    const draftResult = this.savePrescriptionDraft({
+      bypassChangesetOwnershipGuard: true,
+      context: input.context,
+      encounterId: input.encounterId,
+      expectedDraftVersion: currentDraftVersion,
+      expectedVersions: { [encounterRef]: encounterVersion },
+      idempotencyKey: `${input.idempotencyKey}:draft`,
+      items,
+    })
+    const issueResult = this.issuePrescription({
+      clinicalOverride: input.clinicalOverride,
+      context: input.context,
+      draftingAgentActorIds: input.draftingAgentActorIds ?? [],
+      encounterId: input.encounterId,
+      expectedDraftVersion: draftResult.data.draftVersion,
+      expectedVersions: { [encounterRef]: encounterVersion },
+      idempotencyKey: input.idempotencyKey,
+    })
+    const provenanceRef = issueResult.effects.find(effect => effect.reference.startsWith('Provenance/'))?.reference
+    return {
+      catalogOperationId: 'encounter.prescription.issue',
+      commandOperation: 'encounter.issue-prescription',
+      data: {
+        ...(issueResult.data as Record<string, unknown>),
+        ...(provenanceRef === undefined ? {} : { provenanceId: provenanceRef.slice('Provenance/'.length) }),
+      },
+      effects: [...draftResult.effects, ...issueResult.effects],
+      warnings: [...draftResult.warnings, ...issueResult.warnings],
+      updatedVersions: {},
+    }
+  }
+
+  executeChangesetMedicationConclusionGroup(input: {
+    readonly context: ActorContext
+    readonly caseId: string
+    readonly encounterId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): PharmacyChangesetExecutionResult {
+    const encounterRef = `Encounter/${input.encounterId}`
+    const encounterVersion = input.expectedVersions[encounterRef]
+    if (encounterVersion === undefined) {
+      throw this.#workflowError('WORKFLOW_CONFLICT', `Expected versions must include ${encounterRef}`)
+    }
+    const parsed = medicationConclusionGroupPayloadSchema.parse(input.payload)
+    if (parsed.decision !== 'no-medication') {
+      throw this.#workflowError('WORKFLOW_CONFLICT', '无需用药组须明确设置 decision 为 no-medication')
+    }
+    const currentDraftVersion = this.#repository.findPrescriptionDraftState(
+      input.context,
+      input.caseId,
+    )?.version ?? 0
+    const confirmResult = this.confirmNoMedication({
+      context: input.context,
+      draftingAgentActorIds: input.draftingAgentActorIds ?? [],
+      encounterId: input.encounterId,
+      expectedDraftVersion: currentDraftVersion,
+      expectedVersions: { [encounterRef]: encounterVersion },
+      idempotencyKey: input.idempotencyKey,
+    })
+    const provenanceRef = confirmResult.effects.find(effect => effect.reference.startsWith('Provenance/'))?.reference
+    return {
+      catalogOperationId: 'encounter.medication-conclusion.confirm-none',
+      commandOperation: 'encounter.confirm-no-medication',
+      data: {
+        ...(confirmResult.data as Record<string, unknown>),
+        ...(provenanceRef === undefined ? {} : { provenanceId: provenanceRef.slice('Provenance/'.length) }),
+      },
+      effects: confirmResult.effects,
+      warnings: confirmResult.warnings,
+      updatedVersions: {},
+    }
   }
 
   withdrawPrescription(input: {

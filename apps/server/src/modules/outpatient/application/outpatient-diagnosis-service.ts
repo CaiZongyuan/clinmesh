@@ -1,3 +1,4 @@
+import { diagnosisSetGroupPayloadSchema } from '@clinmesh/contracts/clinical-proposal'
 import {
   confirmDiagnosisResponseSchema,
   diagnosisDraftResponseSchema,
@@ -19,6 +20,7 @@ import {
   storedDiagnosisDraftContentSchema,
 } from '../domain/outpatient-rules.ts'
 import { WorkflowError } from '../domain/workflow-error.ts'
+import type { OutpatientChangesetExecutionResult } from '../ports.ts'
 import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
 
 /**
@@ -132,6 +134,7 @@ export class OutpatientDiagnosisService {
 
   confirmDiagnosis(input: {
     context: ActorContext
+    draftingAgentActorIds?: readonly string[] | undefined
     encounterId: string
     expectedDraftVersion: number
     expectedVersions: Record<string, string>
@@ -160,6 +163,7 @@ export class OutpatientDiagnosisService {
 
   applyConfirmDiagnosis(transaction: CommandTransaction, input: {
     context: ActorContext
+    draftingAgentActorIds?: readonly string[] | undefined
     encounterId: string
     expectedDraftVersion: number
     expectedVersions: Record<string, string>
@@ -291,7 +295,9 @@ export class OutpatientDiagnosisService {
           ? 'Encounter diagnosis confirmation'
           : 'Encounter diagnosis revision',
       },
-      agent: provenanceAgents(input.context, 'Diagnosis confirmer'),
+      agent: provenanceAgents(input.context, 'Diagnosis confirmer', {
+        draftingAgentActorIds: input.draftingAgentActorIds,
+      }),
     })
     const confirmationId = uuidv7()
     this.#context.diagnoses.insertConfirmation(input.context, {
@@ -380,6 +386,68 @@ export class OutpatientDiagnosisService {
           versionId: String(diagnosisVersion),
         },
       ],
+    }
+  }
+
+  executeChangesetDiagnosisSetGroup(input: {
+    readonly context: ActorContext
+    readonly caseId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): OutpatientChangesetExecutionResult {
+    const outpatientCase = this.#context.cases.findCaseById(input.context, input.caseId)
+    if (outpatientCase === undefined) {
+      throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
+    }
+    const encounterRef = `Encounter/${outpatientCase.encounter_id}`
+    const encounterVersion = input.expectedVersions[encounterRef]
+    if (encounterVersion === undefined) {
+      throw new WorkflowError('WORKFLOW_CONFLICT', `Expected versions must include ${encounterRef}`)
+    }
+    const parsed = diagnosisSetGroupPayloadSchema.parse(input.payload)
+    if (parsed.items.length === 0) {
+      throw new WorkflowError('DIAGNOSIS_PRIMARY_REQUIRED', '诊断组缺少可确认的诊断条目')
+    }
+    const entries: DiagnosisDraftEntry[] = parsed.items.map(item => ({
+      catalogItemId: item.catalogItemId,
+      role: item.role,
+      ...(item.note === undefined ? {} : { note: item.note }),
+    }))
+    const currentDraftVersion = this.#context.diagnoses.findDiagnosisState(
+      input.context,
+      outpatientCase.case_id,
+    )?.version ?? 0
+    const draftResult = this.saveDiagnosisDraft({
+      bypassChangesetOwnershipGuard: true,
+      context: input.context,
+      encounterId: outpatientCase.encounter_id,
+      entries,
+      expectedDraftVersion: currentDraftVersion,
+      expectedVersions: { [encounterRef]: encounterVersion },
+      idempotencyKey: `${input.idempotencyKey}:draft`,
+    })
+    const confirmResult = this.confirmDiagnosis({
+      context: input.context,
+      draftingAgentActorIds: input.draftingAgentActorIds,
+      encounterId: outpatientCase.encounter_id,
+      expectedDraftVersion: draftResult.data.draftVersion,
+      expectedVersions: { [encounterRef]: encounterVersion },
+      idempotencyKey: input.idempotencyKey,
+    })
+    return {
+      catalogOperationId: 'encounter.diagnosis.confirm',
+      commandOperation: 'encounter.confirm-diagnosis',
+      data: {
+        ...(confirmResult.data as Record<string, unknown>),
+        provenanceId: confirmResult.data.confirmation.provenanceId,
+      },
+      effects: [...draftResult.effects, ...confirmResult.effects],
+      warnings: [...draftResult.warnings, ...confirmResult.warnings],
+      updatedVersions: {
+        [encounterRef]: confirmResult.data.encounterVersion,
+      },
     }
   }
 

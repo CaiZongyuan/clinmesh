@@ -51,13 +51,15 @@ const contextSchema = z.object({
   organizationId: z.string(),
   locationId: z.string(),
   agentGrantId: z.string().optional(),
+  agentGrantPurpose: z.enum(['assist', 'evaluation']).optional(),
   autoProposalId: z.string().optional(),
   delegatingActorId: z.string().nullable().optional(),
   delegatedSessionId: z.string().nullable().optional(),
-}).strict().transform(({ actorKind, agentGrantId, autoProposalId, delegatedSessionId, delegatingActorId, ...context }) => ({
+}).strict().transform(({ actorKind, agentGrantId, agentGrantPurpose, autoProposalId, delegatedSessionId, delegatingActorId, ...context }) => ({
   ...context,
   ...(actorKind === undefined ? {} : { actorKind }),
   ...(agentGrantId === undefined ? {} : { agentGrantId }),
+  ...(agentGrantPurpose === undefined ? {} : { agentGrantPurpose }),
   ...(autoProposalId === undefined ? {} : { autoProposalId }),
   ...(delegatedSessionId === undefined ? {} : { delegatedSessionId }),
   ...(delegatingActorId === undefined ? {} : { delegatingActorId }),

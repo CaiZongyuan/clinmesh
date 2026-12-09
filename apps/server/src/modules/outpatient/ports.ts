@@ -397,11 +397,73 @@ export interface OutpatientUncommittedLegacyDrafts {
   readonly diagnosis?: DiagnosisDraftEntry[] | undefined
 }
 
+export interface OutpatientEncounterCompletionExtension {
+  /** 返回存在未关闭待签批变更时的额外完诊条件项；未建变更时返回空数组。 */
+  evaluateCompletionConditions(
+    context: ActorContext,
+    caseId: string,
+  ): readonly z.infer<typeof encounterCompletionPreviewSchema>['items'][number][]
+  /** 完诊通过时在同一事务内自动丢弃未采纳智能体草稿（写审计）并关闭变更（encounter-completed）。 */
+  onEncounterCompleted(
+    context: ActorContext,
+    input: {
+      readonly caseId: string
+      readonly encounterId: string
+      readonly completedAt: string
+    },
+  ): void
+}
+
+export interface OutpatientChangesetSignBaseline {
+  readonly caseId: string
+  readonly encounterId: string
+  readonly patientId: string
+  readonly encounterVersion: string
+  readonly hasSignedClinicalNote: boolean
+  readonly latestSignedCompositionId?: string | undefined
+  readonly latestSignedCompositionVersion?: string | undefined
+  readonly hasConfirmedPrimaryDiagnosis: boolean
+}
+
+export interface OutpatientChangesetExecutionResult {
+  readonly catalogOperationId: string
+  readonly commandOperation: string
+  readonly data: Record<string, unknown>
+  readonly effects: readonly CommandEffect[]
+  readonly warnings: readonly string[]
+  readonly updatedVersions: Readonly<Record<string, string>>
+}
+
+export interface OutpatientChangesetExecutorPort {
+  readOutpatientSignBaseline(
+    context: ActorContext,
+    caseId: string,
+  ): OutpatientChangesetSignBaseline
+  executeClinicalNoteGroup(input: {
+    readonly context: ActorContext
+    readonly caseId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+    readonly onBeforeStep?: ((step: 'draft' | 'preview' | 'sign' | 'revise') => void) | undefined
+  }): OutpatientChangesetExecutionResult
+  executeDiagnosisSetGroup(input: {
+    readonly context: ActorContext
+    readonly caseId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): OutpatientChangesetExecutionResult
+}
+
 // ── Public OutpatientPort ───────────────────────────────────────────────────
 
 export interface OutpatientPort {
   attachConsultationDialogue(dialogue: OutpatientConsultationDialoguePort): void
   setLegacyDraftOwnershipGuard?(guard: OutpatientLegacyDraftOwnershipGuard | undefined): void
+  setEncounterCompletionExtension?(extension: OutpatientEncounterCompletionExtension | undefined): void
   resolveOutpatientSubjectSummary?(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,
@@ -1145,6 +1207,14 @@ export const OUTPATIENT_SCOPE_LOOKUP_PORT = createPortToken<OutpatientScopeLooku
   {
     owner: 'outpatient',
     description: 'Read-only outpatient case scope lookups for agent-runtime patient scope guard',
+  },
+)
+
+export const OUTPATIENT_CHANGESET_EXECUTOR_PORT = createPortToken<OutpatientChangesetExecutorPort>(
+  'outpatient.changeset-executor',
+  {
+    owner: 'outpatient',
+    description: 'Internal changeset group executor for outpatient clinical-note and diagnosis-set groups',
   },
 )
 export type { DirectIntakeInitialStatus, DirectIntakeInput, DirectIntakeSource }

@@ -16,6 +16,11 @@ import type { SyntheticCaseRepository } from './synthetic-case-repository.ts'
 const actorContextSchema = z.object({
   actorId: z.string().min(1),
   actorKind: actorKindSchema.optional(),
+  agentGrantId: z.string().optional(),
+  agentGrantPurpose: z.enum(['assist', 'evaluation']).optional(),
+  autoProposalId: z.string().optional(),
+  delegatedSessionId: z.string().nullable().optional(),
+  delegatingActorId: z.string().nullable().optional(),
   epoch: z.string().min(1),
   locationId: z.string().min(1).optional(),
   organizationId: z.string().min(1).optional(),
@@ -68,6 +73,11 @@ function parseActorContext(value: unknown): ActorContext {
   return {
     actorId: context.actorId,
     ...(context.actorKind === undefined ? {} : { actorKind: context.actorKind }),
+    ...(context.agentGrantId === undefined ? {} : { agentGrantId: context.agentGrantId }),
+    ...(context.agentGrantPurpose === undefined ? {} : { agentGrantPurpose: context.agentGrantPurpose }),
+    ...(context.autoProposalId === undefined ? {} : { autoProposalId: context.autoProposalId }),
+    ...(context.delegatedSessionId === undefined ? {} : { delegatedSessionId: context.delegatedSessionId }),
+    ...(context.delegatingActorId === undefined ? {} : { delegatingActorId: context.delegatingActorId }),
     epoch: context.epoch,
     roleCode: context.roleCode,
     scenarioRunId: context.scenarioRunId,

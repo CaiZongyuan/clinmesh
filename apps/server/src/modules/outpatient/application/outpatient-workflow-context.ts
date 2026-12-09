@@ -37,6 +37,7 @@ import type { OutpatientDocumentRepository } from '../infra/outpatient-document-
 import type {
   OutpatientCatalogItemRow,
   OutpatientCatalogPort,
+  OutpatientEncounterCompletionExtension,
   OutpatientExternalContextPort,
   OutpatientLegacyDraftGroupKind,
   OutpatientLegacyDraftOwnershipGuard,
@@ -93,6 +94,7 @@ export class OutpatientWorkflowContext {
   #hasCds = true
   #hasDiagnostics = true
   #hasPharmacy = true
+  #encounterCompletionExtension: OutpatientEncounterCompletionExtension | undefined
   #legacyDraftOwnershipGuard: OutpatientLegacyDraftOwnershipGuard | undefined
   #medicationConclusionExtension: OutpatientMedicationConclusionExtensionPort | undefined
   readonly now: () => Date
@@ -251,6 +253,14 @@ export class OutpatientWorkflowContext {
 
   get pharmacy(): PharmacyPort {
     return this.#pharmacy
+  }
+
+  get encounterCompletionExtension(): OutpatientEncounterCompletionExtension | undefined {
+    return this.#encounterCompletionExtension
+  }
+
+  setEncounterCompletionExtension(extension: OutpatientEncounterCompletionExtension | undefined): void {
+    this.#encounterCompletionExtension = extension
   }
 
   setLegacyDraftOwnershipGuard(guard: OutpatientLegacyDraftOwnershipGuard | undefined): void {

@@ -6,6 +6,7 @@ import type { ActorContext, CommandEffect, CommandTransaction, RepositoryContext
 import type {
   MedicationRuleSelection,
   PharmacyCatalogRow,
+  PharmacyChangesetExecutorPort,
   PharmacyDiseasePackRuntimePort,
   PharmacyLegacyDraftOwnershipGuard,
   PharmacyPort,
@@ -47,6 +48,23 @@ export class PharmacyService implements PharmacyPort {
 
   setLegacyDraftOwnershipGuard(guard: PharmacyLegacyDraftOwnershipGuard | undefined): void {
     this.#outpatientPrescriptions.setLegacyDraftOwnershipGuard(guard)
+  }
+
+  createChangesetExecutor(): PharmacyChangesetExecutorPort {
+    return {
+      executePrescriptionSheetGroup: (input) => (
+        this.#outpatientPrescriptions.executeChangesetPrescriptionSheetGroup(input)
+      ),
+      executeMedicationConclusionGroup: (input) => (
+        this.#outpatientPrescriptions.executeChangesetMedicationConclusionGroup(input)
+      ),
+      executeInpatientOrderIssueGroup: (input) => (
+        this.#inpatientOrders.executeChangesetOrderIssueGroup(input)
+      ),
+      executeInpatientOrderRequestStopGroup: (input) => (
+        this.#inpatientOrders.executeChangesetOrderRequestStopGroup(input)
+      ),
+    }
   }
 
   readUncommittedPrescriptionDraft(context: ActorContext, caseId: string) {

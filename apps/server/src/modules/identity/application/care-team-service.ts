@@ -275,33 +275,49 @@ export class CareTeamService implements CareTeamServicePort {
     actor: ActorContext,
     rawQuery: ListCareTeamAssignmentsQuery,
   ): ListCareTeamAssignmentsResponse {
-    if (!CARE_TEAM_LIST_ALLOWED_ROLES.has(actor.roleCode)) {
-      throw new IdentityError(
-        'ROLE_NOT_ALLOWED',
-        `岗位 ${actor.roleCode} 无权查询照护团队记录`,
-      )
+    const auditInput = {
+      subjectKind: rawQuery.subjectKind,
+      subjectId: rawQuery.subjectId,
+      ...(rawQuery.status === undefined ? {} : { status: rawQuery.status }),
     }
-    const query = listCareTeamAssignmentsQuerySchema.parse(rawQuery)
-    if (this.#accessJudgment === undefined) {
-      throw new IdentityError('ROLE_NOT_ALLOWED', '访问判定服务未就绪，拒绝查询照护团队记录')
-    }
-    this.#accessJudgment.assertSubjectRead(actor, {
-      subjectKind: query.subjectKind,
-      subjectId: query.subjectId,
-    })
-    const assignments = this.#repository.listAssignmentsBySubject(
-      { workspaceId: actor.workspaceId, epoch: actor.epoch },
-      {
+    try {
+      if (!CARE_TEAM_LIST_ALLOWED_ROLES.has(actor.roleCode)) {
+        throw new IdentityError(
+          'ROLE_NOT_ALLOWED',
+          `岗位 ${actor.roleCode} 无权查询照护团队记录`,
+        )
+      }
+      const query = listCareTeamAssignmentsQuerySchema.parse(rawQuery)
+      if (this.#accessJudgment === undefined) {
+        throw new IdentityError('ROLE_NOT_ALLOWED', '访问判定服务未就绪，拒绝查询照护团队记录')
+      }
+      this.#accessJudgment.assertSubjectRead(actor, {
         subjectKind: query.subjectKind,
         subjectId: query.subjectId,
-        ...(query.status === undefined ? {} : { status: query.status }),
-      },
-    )
-    return listCareTeamAssignmentsResponseSchema.parse({
-      subjectKind: query.subjectKind,
-      subjectId: query.subjectId,
-      assignments,
-    })
+      })
+      const assignments = this.#repository.listAssignmentsBySubject(
+        { workspaceId: actor.workspaceId, epoch: actor.epoch },
+        {
+          subjectKind: query.subjectKind,
+          subjectId: query.subjectId,
+          ...(query.status === undefined ? {} : { status: query.status }),
+        },
+      )
+      const response = listCareTeamAssignmentsResponseSchema.parse({
+        subjectKind: query.subjectKind,
+        subjectId: query.subjectId,
+        assignments,
+      })
+      this.#commands.auditRead(actor, 'care-team.list', auditInput, 'success')
+      return response
+    } catch (error) {
+      try {
+        this.#commands.auditRead(actor, 'care-team.list', auditInput, 'failed')
+      } catch {
+        // 保留原始业务错误，不因审计写入异常覆盖原始响应。
+      }
+      throw error
+    }
   }
 
   transferOutpatientAttending(input: {

@@ -78,6 +78,7 @@ import { InpatientAdmissionRepository } from './infra/inpatient-admission-reposi
 import { InpatientRecordRepository } from './infra/inpatient-record-repository.ts'
 import { InpatientSurgeryRepository } from './infra/inpatient-surgery-repository.ts'
 import {
+  INPATIENT_CHANGESET_EXECUTOR_PORT,
   INPATIENT_DRG_BRIDGE_PORT,
   INPATIENT_DRG_CONTEXT_PORT,
   INPATIENT_PORT,
@@ -159,6 +160,7 @@ const INPATIENT_MODULE_METADATA = {
     OUTPATIENT_INPATIENT_PEER_PORT,
     INPATIENT_DRG_CONTEXT_PORT,
     INPATIENT_SCOPE_LOOKUP_PORT,
+    INPATIENT_CHANGESET_EXECUTOR_PORT,
   ],
   consumesPorts: [
     IDENTITY_PORT,
@@ -396,6 +398,11 @@ export function createInpatientModule(options: CreateInpatientModuleOptions = {}
       })
 
       context.ports.register(INPATIENT_PORT, service, { providerModuleId: 'inpatient' })
+      context.ports.register(
+        INPATIENT_CHANGESET_EXECUTOR_PORT,
+        service.createChangesetExecutor(),
+        { providerModuleId: 'inpatient' },
+      )
       context.ports.register(
         INPATIENT_SUBJECT_RESOLVER_PORT,
         createInpatientSubjectResolver(admissionRepo, surgeryRepo),
@@ -954,6 +961,7 @@ export function createInpatientModule(options: CreateInpatientModuleOptions = {}
           unregisterDrgAgentOutbox?.()
           unregisterDrgAgentOutbox = undefined
           inpatientCatalogSearch?.attachReadRoleGuard(undefined)
+          service.setDischargeChangesetExtension(undefined)
           service.attachDrgBridge(undefined)
           drgBridgeRef = undefined
           drgOrderReviewRef = undefined

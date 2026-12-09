@@ -37,6 +37,7 @@ export interface ActorContext extends RepositoryContext {
   actorId: string
   actorKind?: ActorKind | undefined
   agentGrantId?: string
+  agentGrantPurpose?: 'assist' | 'evaluation' | undefined
   autoProposalId?: string | undefined
   delegatedSessionId?: string | null | undefined
   delegatingActorId?: string | null | undefined
@@ -129,26 +130,48 @@ function nonPractitionerActorRole(context: ActorContext) {
   return { text: context.roleCode }
 }
 
-export function provenanceAgents(context: ActorContext, responsibility: string) {
-  if (context.practitionerId === undefined) {
-    return [{
-      ...authenticatedActorAgent(context),
-      role: [nonPractitionerActorRole(context), { text: responsibility }],
-      ...(context.organizationId === undefined
-        ? {}
-        : { onBehalfOf: { reference: `Organization/${context.organizationId}` } }),
-    }]
-  }
+export function provenanceAgents(
+  context: ActorContext,
+  responsibility: string,
+  options?: { readonly draftingAgentActorIds?: readonly string[] | undefined },
+) {
+  const baseAgents = context.practitionerId === undefined
+    ? [{
+        ...authenticatedActorAgent(context),
+        role: [nonPractitionerActorRole(context), { text: responsibility }],
+        ...(context.organizationId === undefined
+          ? {}
+          : { onBehalfOf: { reference: `Organization/${context.organizationId}` } }),
+      }]
+    : [
+        authenticatedActorAgent(context),
+        {
+          type: { text: 'Acting practitioner' },
+          role: [actingPractitionerRole(context), { text: responsibility }],
+          who: { reference: `Practitioner/${context.practitionerId}` },
+          ...(context.organizationId === undefined
+            ? {}
+            : { onBehalfOf: { reference: `Organization/${context.organizationId}` } }),
+        },
+      ]
+  const uniqueDraftingAgents = [...new Set(
+    (options?.draftingAgentActorIds ?? [])
+      .map(id => id.trim())
+      .filter(id => id.length > 0 && id !== context.actorId),
+  )]
+  if (uniqueDraftingAgents.length === 0) return baseAgents
   return [
-    authenticatedActorAgent(context),
-    {
-      type: { text: 'Acting practitioner' },
-      role: [actingPractitionerRole(context), { text: responsibility }],
-      who: { reference: `Practitioner/${context.practitionerId}` },
-      ...(context.organizationId === undefined
-        ? {}
-        : { onBehalfOf: { reference: `Organization/${context.organizationId}` } }),
-    },
+    ...baseAgents,
+    ...uniqueDraftingAgents.map(agentActorId => ({
+      type: { text: 'Drafting agent' },
+      role: [{ text: 'Drafting agent' }],
+      who: {
+        identifier: {
+          system: actorIdentifierSystem,
+          value: agentActorId,
+        },
+      },
+    })),
   ]
 }
 

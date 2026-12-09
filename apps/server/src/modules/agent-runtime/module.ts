@@ -419,6 +419,9 @@ export function createAgentRuntimeModule(
         providers: providerRegistry,
         ...(deploymentPolicy === undefined ? {} : { deploymentPolicy }),
         modelUsage,
+        ...(identity.verifyDelegatedSession === undefined
+          ? {}
+          : { verifyDelegatedSession: input => identity.verifyDelegatedSession!(input) }),
         artifacts,
         visibleCaseReader,
         scopeResolver,

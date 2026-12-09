@@ -1,6 +1,20 @@
 import { createAgent, registerTools, type AgentAction, type AgentComponent } from '@ui-sdk/react/agent'
 import { createHistory, stageChanges, type ObservedChange } from '@clinmesh/ui/lib/ui-sdk-bridge'
 
+export const AGENT_SINGLE_TRACK_SURFACE_ATTR = 'data-agent-single-track' as const
+export const AGENT_FORM_AUTOFILL_ATTR = 'data-agent-autofill' as const
+
+export type FormAutofillBoundaryErrorCode =
+  | 'FORM_AUTOFILL_DISABLED_FOR_SINGLE_TRACK_SURFACE'
+  | 'PHYSICAL_EXAM_SOURCE_NOT_ALLOWED'
+  | 'FORM_AUTOFILL_SUBMIT_CONTROL_FORBIDDEN'
+
+export interface BlockedFormAutofillItem {
+  readonly ref: string
+  readonly code: FormAutofillBoundaryErrorCode
+  readonly message: string
+}
+
 export interface PendingUiConfirmation {
   id: string
   confirm: string
@@ -47,6 +61,7 @@ export interface ClinMeshUiAgentBridge {
   ): Promise<{
     applied: ReadonlyArray<{ ref: string; key: string; before: unknown; value: unknown }>
     skippedHumanEdited: Array<{ ref: string; label: string; attemptedValue: unknown; preservedValue: unknown }>
+    blockedBoundary?: BlockedFormAutofillItem[]
     revert: () => Promise<unknown>
   }>
   undoAgent(): Promise<unknown>
@@ -127,6 +142,25 @@ function isHiddenFromAgent(el: Element | null): boolean {
   if (!el) return true
   if (el.closest('[data-agent-hidden]')) return true
   return false
+}
+
+const PHYSICAL_EXAM_FIELD_PATTERN = /体格检查|查体|physical[\s_-]*exam(?:ination)?|physicalexam/i
+
+export function isElementOnSingleTrackSurface(el: Element | null): boolean {
+  if (!el) return false
+  return el.closest(`[${AGENT_SINGLE_TRACK_SURFACE_ATTR}="true"], [${AGENT_FORM_AUTOFILL_ATTR}="disabled"]`) !== null
+}
+
+function isSubmitControlTarget(el: Element | null, comp: AgentComponent | undefined): boolean {
+  if (comp?.confirm) return true
+  if (comp?.component === 'button') return true
+  if (!el) return false
+  return el.matches('button, input[type="submit"], input[type="button"], [role="button"], [data-agent-confirm]')
+    || el.closest('[data-agent-confirm]') !== null
+}
+
+function isPhysicalExamFieldTarget(ref: string, label: string | undefined): boolean {
+  return PHYSICAL_EXAM_FIELD_PATTERN.test(ref) || (label !== undefined && PHYSICAL_EXAM_FIELD_PATTERN.test(label))
 }
 
 function extractTabItems(entry: AgentComponent): Array<{ value: string; label: string }> {
@@ -277,6 +311,22 @@ function isStepTargetingHumanEdit(ref: string, snapshot: AgentComponent[]): { la
 }
 
 async function handleAllow(step: AgentAction, { signal }: { signal: AbortSignal }): Promise<boolean> {
+  // 对非页签控件的值修改动作统一施加体格检查与单轨工作面边界守卫（覆盖直接 WebMCP act 调用）
+  if (step.action === 'setValue' || step.action === 'setChecked' || step.action === 'clear') {
+    const snap = agent.snapshot().filter(entry => !entry.offPage)
+    const matchedComp = snap.find(
+      c => c.ref === step.ref || c.label?.toLowerCase() === step.ref.trim().toLowerCase(),
+    )
+    if (matchedComp?.component !== 'tabs') {
+      if (isPhysicalExamFieldTarget(step.ref, step.label ?? matchedComp?.label)) {
+        return false
+      }
+      const targetEl = clinmeshUiAgentBridge.findTargetElement(step.ref)
+      if (isElementOnSingleTrackSurface(targetEl)) {
+        return false
+      }
+    }
+  }
   // Blacklist-first default-allow: ONLY controls explicitly marked data-agent-confirm require gating
   if (!step.confirm) return true
   if (signal.aborted) return false
@@ -472,16 +522,28 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
           continue
         }
       }
-      if (protect && (step.action === 'setValue' || step.action === 'setChecked' || step.action === 'clear')) {
-        const conflict = isStepTargetingHumanEdit(step.ref, snap)
-        if (conflict !== null) {
-          blockedHumanEdits.push({
-            ref: step.ref,
-            label: conflict.label,
-            attemptedValue: step.args?.[0],
-            preservedValue: conflict.preservedValue,
-          })
-          continue
+      if (step.action === 'setValue' || step.action === 'setChecked' || step.action === 'clear') {
+        const isTabSwitch = directMatch?.component === 'tabs'
+        if (!isTabSwitch) {
+          const targetEl = this.findTargetElement(step.ref)
+          if (
+            isPhysicalExamFieldTarget(step.ref, directMatch?.label)
+            || isElementOnSingleTrackSurface(targetEl)
+          ) {
+            continue
+          }
+        }
+        if (protect) {
+          const conflict = isStepTargetingHumanEdit(step.ref, snap)
+          if (conflict !== null) {
+            blockedHumanEdits.push({
+              ref: step.ref,
+              label: conflict.label,
+              attemptedValue: step.args?.[0],
+              preservedValue: conflict.preservedValue,
+            })
+            continue
+          }
         }
       }
       normalizedSteps.push(step)
@@ -516,8 +578,45 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
     const protect = options?.protectHumanEdits ?? true
     const snap = agent.snapshot().filter(entry => !entry.offPage)
     const skippedHumanEdited: Array<{ ref: string; label: string; attemptedValue: unknown; preservedValue: unknown }> = []
+    const blockedBoundary: BlockedFormAutofillItem[] = []
     const safeChanges: typeof changes = []
     for (const item of changes) {
+      const matchedComp = snap.find(
+        c => c.ref === item.ref || c.label?.toLowerCase() === item.ref.trim().toLowerCase(),
+      )
+      const targetEl = this.findTargetElement(item.ref)
+      if (isPhysicalExamFieldTarget(item.ref, matchedComp?.label)) {
+        blockedBoundary.push({
+          ref: item.ref,
+          code: 'PHYSICAL_EXAM_SOURCE_NOT_ALLOWED',
+          message: '体格检查发现必须由医生亲自录入，禁止通过表单代填起草或填写体格检查内容。',
+        })
+        continue
+      }
+      if (isSubmitControlTarget(targetEl, matchedComp)) {
+        blockedBoundary.push({
+          ref: item.ref,
+          code: 'FORM_AUTOFILL_SUBMIT_CONTROL_FORBIDDEN',
+          message: `表单代填仅限浏览器内暂存表单字段，禁止作用于提交或按钮控件「${item.ref}」。`,
+        })
+        continue
+      }
+      if (
+        isElementOnSingleTrackSurface(targetEl)
+        || (
+          targetEl === null
+          && matchedComp === undefined
+          && typeof document !== 'undefined'
+          && document.querySelector(`[${AGENT_SINGLE_TRACK_SURFACE_ATTR}="true"]`) !== null
+        )
+      ) {
+        blockedBoundary.push({
+          ref: item.ref,
+          code: 'FORM_AUTOFILL_DISABLED_FOR_SINGLE_TRACK_SURFACE',
+          message: `当前工作面已切入待签批变更单轨，禁止对「${item.ref}」执行表单代填，请改用 clinical_changeset_propose。`,
+        })
+        continue
+      }
       if (protect) {
         const conflict = isStepTargetingHumanEdit(item.ref, snap)
         if (conflict !== null) {
@@ -532,10 +631,19 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
       }
       safeChanges.push(item)
     }
+    if (safeChanges.length === 0) {
+      return {
+        applied: [],
+        skippedHumanEdited,
+        ...(blockedBoundary.length > 0 ? { blockedBoundary } : {}),
+        revert: async () => undefined,
+      }
+    }
     const staged = await stageChanges(agent, safeChanges)
     return {
       applied: staged.applied,
       skippedHumanEdited,
+      ...(blockedBoundary.length > 0 ? { blockedBoundary } : {}),
       revert: () => staged.revert(),
     }
   },

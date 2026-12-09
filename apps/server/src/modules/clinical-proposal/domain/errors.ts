@@ -25,3 +25,16 @@ export class ClinicalProposalError extends Error {
     this.details = details
   }
 }
+
+export class ChangesetSignHardBlockError extends Error {
+  readonly code: string
+  readonly status = 409 as const
+  readonly details: Record<string, unknown> | undefined
+
+  constructor(code: string, message: string, details?: Record<string, unknown>) {
+    super(message)
+    this.name = 'ChangesetSignHardBlockError'
+    this.code = code
+    this.details = details
+  }
+}

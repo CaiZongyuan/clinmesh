@@ -55,6 +55,9 @@ export function createVisibleCaseReader(
       if (scenarioRunId === undefined) return null
       const actor: ActorContext = {
         actorId: scope.actorId ?? 'clinician-assistant-read',
+        ...(scope.actorKind === undefined ? {} : { actorKind: scope.actorKind }),
+        ...(scope.delegatingActorId ? { delegatingActorId: scope.delegatingActorId } : {}),
+        ...(scope.delegatedSessionId ? { delegatedSessionId: scope.delegatedSessionId } : {}),
         workspaceId: scope.workspaceId,
         epoch: scope.epoch,
         scenarioRunId,

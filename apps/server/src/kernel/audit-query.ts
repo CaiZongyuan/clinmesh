@@ -193,6 +193,17 @@ export class AuditQuery {
     return row?.audit_id
   }
 
+  listAuditIdsByOperation(context: RepositoryContext, operation: string): string[] {
+    const rows = z.array(z.object({ audit_id: z.string().min(1) }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT audit_id FROM audit_log
+        WHERE workspace_id = ? AND epoch = ? AND operation = ?
+        ORDER BY sequence ASC
+      `).all(context.workspaceId, context.epoch, operation),
+    )
+    return rows.map(row => row.audit_id)
+  }
+
   listDraftDeletionTraceRows(context: RepositoryContext & { readonly scenarioRunId: string }): Array<{
     effect_json: string
     operation:

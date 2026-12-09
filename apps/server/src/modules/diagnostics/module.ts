@@ -38,6 +38,7 @@ import {
 import { ACCESS_JUDGMENT_PORT, IDENTITY_PORT } from '../identity/ports.ts'
 import { inpatientRequestOwnerFromPort } from './application/clinical-request-context.ts'
 import { ClinicalRequestKernel } from './application/clinical-request-kernel.ts'
+import { DiagnosticsChangesetExecutor } from './application/diagnostics-changeset-executor.ts'
 import { DiagnosticsPaymentGate } from './application/diagnostics-payment-gate.ts'
 import { DiagnosticsService } from './application/diagnostics-service.ts'
 import { registerDiagnosticsOutboxHandlers } from './application/diagnostics-outbox-handlers.ts'
@@ -59,6 +60,7 @@ import { createDiagnosticsAccessContributor } from './infra/diagnostics-access-c
 import { DiagnosticsRepository } from './infra/diagnostics-repository.ts'
 import {
   DIAGNOSTICS_ASSET_LIBRARIES_PORT,
+  DIAGNOSTICS_CHANGESET_EXECUTOR_PORT,
   DIAGNOSTICS_INPATIENT_PEER_PORT,
   DIAGNOSTICS_OUTPATIENT_PEER_PORT,
   DIAGNOSTICS_PORT,
@@ -103,6 +105,7 @@ const DIAGNOSTICS_MODULE_METADATA = {
   ownedTables: DIAGNOSTICS_OWNED_TABLES,
   providesPorts: [
     DIAGNOSTICS_PORT,
+    DIAGNOSTICS_CHANGESET_EXECUTOR_PORT,
     DIAGNOSTICS_ASSET_LIBRARIES_PORT,
     DIAGNOSTICS_SCOPE_LOOKUP_PORT,
     CLINICAL_EVIDENCE_DIAGNOSTICS_READ_PORT,
@@ -616,6 +619,23 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
       })
 
       context.ports.register(DIAGNOSTICS_PORT, diagnostics, { providerModuleId: 'diagnostics' })
+      const changesetExecutor = new DiagnosticsChangesetExecutor({
+        commands,
+        contextPort,
+        examination,
+        externalResolvers,
+        imaging,
+        inpatientInvestigations,
+        laboratory,
+        outpatientHost,
+        pathology,
+        repository,
+      })
+      context.ports.register(
+        DIAGNOSTICS_CHANGESET_EXECUTOR_PORT,
+        changesetExecutor,
+        { providerModuleId: 'diagnostics' },
+      )
       context.ports.register(
         DIAGNOSTICS_ASSET_LIBRARIES_PORT,
         { imagingLibrary, pathologyLibrary },

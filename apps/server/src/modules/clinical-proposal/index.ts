@@ -4,6 +4,7 @@ export {
   type ClinicalProposalErrorCode,
   type ClinicalProposalErrorStatus,
   type ClinicalProposalPort,
+  type ClinicalProposalTestHooks,
 } from './ports.ts'
 export {
   ClinicalProposalService,
