@@ -513,6 +513,82 @@ describe('disease-pack contracts, validator, overlay & runtime evaluators', () =
     expect(extractAnchoredCodePrefixesFromPattern('^(?:I20)?I21')).toBeNull()
     expect(extractAnchoredCodePrefixesFromPattern('^(?:I20|.*I21)')).toBeNull()
 
+    // PR #804 Codex P2: escaped literals with optional quantifiers, encoded character escapes,
+    // character classes, \d/\w, backreferences, optional groups, and special group modifiers
+    expect(extractAnchoredCodePrefixesFromPattern('^I20\\.?')).toEqual(['I20'])
+    expect(extractAnchoredCodePrefixesFromPattern('^I20\\.*')).toEqual(['I20'])
+    expect(extractAnchoredCodePrefixesFromPattern('^I20\\.{0,2}')).toEqual(['I20'])
+    expect(extractAnchoredCodePrefixesFromPattern('^I20\\.{0}')).toEqual(['I20'])
+    expect(extractAnchoredCodePrefixesFromPattern('^I20\\.{1,2}')).toEqual(['I20.'])
+    expect(extractAnchoredCodePrefixesFromPattern('^\\.?I20')).toBeNull()
+    expect(extractAnchoredCodePrefixesFromPattern('^\\x4920')).toEqual(['I20'])
+    expect(extractAnchoredCodePrefixesFromPattern('^\\x49?20')).toBeNull()
+    expect(extractAnchoredCodePrefixesFromPattern('^I20\\x2e?')).toEqual(['I20'])
+    expect(extractAnchoredCodePrefixesFromPattern('^\\u004920')).toEqual(['I20'])
+    expect(extractAnchoredCodePrefixesFromPattern('^\\u0049?20')).toBeNull()
+    expect(extractAnchoredCodePrefixesFromPattern('^\\u{49}20')).toBeNull()
+    expect(extractAnchoredCodePrefixesFromPattern('^\\xZZ20')).toBeNull()
+    expect(extractAnchoredCodePrefixesFromPattern('^I20\\d+')).toEqual(['I20'])
+    expect(extractAnchoredCodePrefixesFromPattern('^\\d+')).toBeNull()
+    expect(extractAnchoredCodePrefixesFromPattern('^I20[0-9]')).toEqual(['I20'])
+    expect(extractAnchoredCodePrefixesFromPattern('^I20[01]?')).toEqual(['I20'])
+    expect(extractAnchoredCodePrefixesFromPattern('^[A-Z]20')).toBeNull()
+    expect(extractAnchoredCodePrefixesFromPattern('^I20[\\]]')).toEqual(['I20'])
+    expect(extractAnchoredCodePrefixesFromPattern('^\\1')).toBeNull()
+    expect(extractAnchoredCodePrefixesFromPattern('^(I20)\\1')).toEqual(['I20'])
+    expect(extractAnchoredCodePrefixesFromPattern('^([A-Z])\\1')).toBeNull()
+    expect(extractAnchoredCodePrefixesFromPattern('^I20\\k<g>')).toBeNull()
+    expect(extractAnchoredCodePrefixesFromPattern('^I20(?:A|B)?')).toEqual(['I20'])
+    expect(extractAnchoredCodePrefixesFromPattern('^(?:I20|I21)?$')).toBeNull()
+    expect(extractAnchoredCodePrefixesFromPattern('^(?i:I20)')).toBeNull()
+    expect(extractAnchoredCodePrefixesFromPattern('^I20\\\\$')).toEqual(['I20\\'])
+
+    // Soundness invariant: for every regex+sample pair, either prefixes cover ALL matching samples
+    // or derivation returns null (requiring explicit anchors in validateAndParseDiseasePack).
+    const soundnessCases: ReadonlyArray<{ pattern: string; matchingSamples: readonly string[] }> = [
+      { matchingSamples: ['I20', 'I20.', 'I20.0'], pattern: '^I20\\.?' },
+      { matchingSamples: ['I20', 'I20.1'], pattern: '^\\x4920' },
+      { matchingSamples: ['I20', 'I20.1'], pattern: '^\\u004920' },
+      { matchingSamples: ['20', 'I20'], pattern: '^\\x49?20' },
+      { matchingSamples: ['I20', '.I20'], pattern: '^\\.?I20' },
+      { matchingSamples: ['I200', 'I209'], pattern: '^I20\\d' },
+      { matchingSamples: ['123', '456'], pattern: '^\\d+' },
+      { matchingSamples: ['I20', 'I200', 'I201'], pattern: '^I20[01]?' },
+      { matchingSamples: ['A20', 'I20'], pattern: '^[A-Z]20' },
+      { matchingSamples: ['I20I20'], pattern: '^(I20)\\1' },
+      { matchingSamples: ['AA', 'II'], pattern: '^([A-Z])\\1' },
+      { matchingSamples: ['I20', 'I20A', 'I20B'], pattern: '^I20(?:A|B)?' },
+      { matchingSamples: ['I21', 'I20I21'], pattern: '^(?:I20)?I21' },
+    ]
+    for (const testCase of soundnessCases) {
+      const re = new RegExp(testCase.pattern)
+      for (const sample of testCase.matchingSamples) {
+        expect(re.test(sample), `${testCase.pattern} should match ${sample}`).toBe(true)
+      }
+      const derivedPrefixes = extractAnchoredCodePrefixesFromPattern(testCase.pattern)
+      if (derivedPrefixes !== null) {
+        for (const sample of testCase.matchingSamples) {
+          expect(
+            derivedPrefixes.some(prefix => sample.startsWith(prefix)),
+            `Derived prefixes [${derivedPrefixes.join(', ')}] for ${testCase.pattern} must cover '${sample}'`,
+          ).toBe(true)
+        }
+      } else {
+        expect(() => validateAndParseDiseasePack(sampleFullPack({
+          triggers: [{
+            condition: {
+              category: 'diagnosis',
+              itemCodePattern: testCase.pattern,
+              kind: 'fact',
+              presence: 'present',
+              requireEligible: true,
+            },
+            id: 'requires-explicit-anchor',
+          }],
+        }))).toThrow(DiseasePackValidationError)
+      }
+    }
+
     // anyOf with an uncovered branch (absent fact or not) must NOT pretend to cover all matching branches
     const partialAnyOf = deriveTriggerRecallAnchors({
       kind: 'anyOf',

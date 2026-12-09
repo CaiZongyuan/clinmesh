@@ -236,33 +236,108 @@ function splitTopLevelAlternatives(expression: string): string[] {
   return parts
 }
 
+function findClosingBracket(expr: string, openIndex: number): number {
+  let escaped = false
+  for (let i = openIndex + 1; i < expr.length; i += 1) {
+    const ch = expr[i]!
+    if (escaped) {
+      escaped = false
+      continue
+    }
+    if (ch === '\\') {
+      escaped = true
+      continue
+    }
+    if (ch === ']') return i
+  }
+  return -1
+}
+
+function isFollowedByZeroMinQuantifier(expr: string, nextIndex: number): boolean {
+  const next = expr[nextIndex]
+  if (next === '?' || next === '*') return true
+  if (next === '{') {
+    return /^\{0+(?:,\d*)?\}/.test(expr.slice(nextIndex))
+  }
+  return false
+}
+
+function decodeAnchoredEscape(
+  branch: string,
+  backslashIndex: number,
+): { kind: 'literal'; char: string; nextIndex: number } | { kind: 'stop' } | { kind: 'unsupported' } {
+  const next = branch[backslashIndex + 1]
+  if (next === undefined) return { kind: 'unsupported' }
+
+  // 字符类、词边界与数字反向引用：终止前缀提取于此之前（若此前已有确定前缀则安全保留，否则返回 null）
+  if (/^[dDwWsSbB0-9]$/.test(next)) {
+    return { kind: 'stop' }
+  }
+
+  // 十六进制编码字符 `\xHH`
+  if (next === 'x') {
+    const hex = branch.slice(backslashIndex + 2, backslashIndex + 4)
+    if (!/^[0-9a-fA-F]{2}$/.test(hex)) {
+      return { kind: 'unsupported' }
+    }
+    const codePoint = Number.parseInt(hex, 16)
+    if (codePoint <= 0x1f || codePoint === 0x7f) {
+      return { kind: 'unsupported' }
+    }
+    return { kind: 'literal', char: String.fromCharCode(codePoint), nextIndex: backslashIndex + 4 }
+  }
+
+  // Unicode 编码字符 `\uHHHH`（非 u 模式下 `\u{...}` 或残缺转义语义不可靠，保守拒绝）
+  if (next === 'u') {
+    const hex = branch.slice(backslashIndex + 2, backslashIndex + 6)
+    if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
+      return { kind: 'unsupported' }
+    }
+    const codePoint = Number.parseInt(hex, 16)
+    if (codePoint <= 0x1f || codePoint === 0x7f || (codePoint >= 0xd800 && codePoint <= 0xdfff)) {
+      return { kind: 'unsupported' }
+    }
+    return { kind: 'literal', char: String.fromCharCode(codePoint), nextIndex: backslashIndex + 6 }
+  }
+
+  // 仅放行非词字符的字面标点转义（如 `\.`、`\-`、`\/`、`\\`）；其余字母转义（`\c`、`\k`、`\p`、`\t` 等）保守拒绝
+  if (/^[A-Za-z0-9_]$/.test(next)) {
+    return { kind: 'unsupported' }
+  }
+  const code = next.charCodeAt(0)
+  if (code <= 0x1f || code === 0x7f) {
+    return { kind: 'unsupported' }
+  }
+  return { kind: 'literal', char: next, nextIndex: backslashIndex + 2 }
+}
+
 function expandSimpleAnchoredBranch(branch: string, maxExpansions = 32): string[] | null {
   let prefixes: string[] = ['']
   let i = 0
   while (i < branch.length) {
     const ch = branch[i]!
     if (ch === '\\') {
-      const next = branch[i + 1]
-      if (next === undefined) return null
-      // 仅允许对标点/字母数字的字面转义（如 `\.`、`\-`），不展开 `\d`/`\w`/`\s` 等通配类
-      if (/^[dDwWsSbB0-9]$/.test(next)) {
+      const decoded = decodeAnchoredEscape(branch, i)
+      if (decoded.kind === 'unsupported') return null
+      if (decoded.kind === 'stop') break
+      // 若转义字面量后紧跟 `?`、`*`、`{0,…}` 等可选量词，前缀只取到它之前
+      if (isFollowedByZeroMinQuantifier(branch, decoded.nextIndex)) {
         break
       }
-      prefixes = prefixes.map(p => `${p}${next}`)
-      i += 2
+      prefixes = prefixes.map(p => `${p}${decoded.char}`)
+      i = decoded.nextIndex
       continue
     }
     if (ch === '[') {
-      const closeIdx = branch.indexOf(']', i + 1)
+      const closeIdx = findClosingBracket(branch, i)
       if (closeIdx === -1) return null
       const body = branch.slice(i + 1, closeIdx)
       if (body.startsWith('^') || body.length === 0) break
-      // 若字符类后紧跟 `*`、`?`、`{0,` 等可选量词，停止于当前已提取的公共前缀
-      const nextQuantifier = branch[closeIdx + 1]
-      if (nextQuantifier === '*' || nextQuantifier === '?' || branch.slice(closeIdx + 1).startsWith('{0')) {
+      // 若字符类后紧跟 `*`、`?`、`{0,…}` 等可选量词，停止于当前已提取的公共前缀
+      if (isFollowedByZeroMinQuantifier(branch, closeIdx + 1)) {
         break
       }
-      // 展开简单显式字符集合（如 `[67]`、`[56]`），遇到范围或过大集合则截断在已有字面量前缀
+      // 展开简单显式字符集合（如 `[67]`、`[56]`），遇到范围、转义或过大集合则截断在已有字面量前缀
       if (body.includes('-') || body.includes('\\')) {
         break
       }
@@ -277,8 +352,7 @@ function expandSimpleAnchoredBranch(branch: string, maxExpansions = 32): string[
     if ('^$.*+?()|{}'.includes(ch)) {
       break
     }
-    const nextChar = branch[i + 1]
-    if (nextChar === '?' || nextChar === '*' || branch.slice(i + 1).startsWith('{0')) {
+    if (isFollowedByZeroMinQuantifier(branch, i + 1)) {
       break
     }
     prefixes = prefixes.map(p => `${p}${ch}`)
@@ -324,17 +398,18 @@ function findMatchingGroupEnd(expr: string, openIndex: number): number {
   return -1
 }
 
-function isFollowedByZeroMinQuantifier(expr: string, nextIndex: number): boolean {
-  const next = expr[nextIndex]
-  return next === '?' || next === '*' || expr.slice(nextIndex).startsWith('{0')
+function stripUnescapedTrailingDollar(expr: string): string {
+  if (!expr.endsWith('$')) return expr
+  let trailingBackslashes = 0
+  for (let idx = expr.length - 2; idx >= 0 && expr[idx] === '\\'; idx -= 1) {
+    trailingBackslashes += 1
+  }
+  return trailingBackslashes % 2 === 0 ? expr.slice(0, -1) : expr
 }
 
 function extractPrefixesFromAnchoredBody(body: string, depth = 0): string[] | null {
   if (depth > 8 || body.length === 0) return null
-  let current = body
-  if (current.endsWith('$') && !current.endsWith('\\$')) {
-    current = current.slice(0, -1)
-  }
+  const current = stripUnescapedTrailingDollar(body)
   if (current.length === 0) return null
 
   const branches = splitTopLevelAlternatives(current)
@@ -354,8 +429,8 @@ function extractPrefixesFromAnchoredBody(body: string, depth = 0): string[] | nu
   if (single.startsWith('(')) {
     const closeIdx = findMatchingGroupEnd(single, 0)
     if (closeIdx === -1) return null
-    // 禁止前瞻/后瞻断言与可匹配空串的量词组（如 `(?:I20)?I21`）
-    if (single.startsWith('(?=') || single.startsWith('(?!') || single.startsWith('(?<=')) {
+    // 仅允许普通捕获组 `(...)` 与非捕获组 `(?:...)`；前瞻/后瞻断言、命名组与内联修饰组一律保守拒绝
+    if (single.startsWith('(?') && !single.startsWith('(?:')) {
       return null
     }
     if (isFollowedByZeroMinQuantifier(single, closeIdx + 1)) {
