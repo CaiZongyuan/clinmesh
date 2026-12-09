@@ -513,7 +513,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
    * 内核启动恢复步骤（全部模块启动完成后运行）：
    * 扫描残留 `executing` 状态的待签批变更，将内部执行中组置为 `failed` 并注明进程中断，
    * 预留外部写端口组进入 `ambiguous` 对账冻结分支，并将尚未执行的 `queued` 组退回 `draft`，
-   * 按 A5 优先级更新变更状态至 `attention-required`（若未启动任何执行组则回到 `open`）。
+   * 按 优先级更新变更状态至 `attention-required`（若未启动任何执行组则回到 `open`）。
    */
   recoverExecutingChangesetsOnStartup(): ExecutingChangesetStartupRecoverySummary {
     const executingChangesets = this.#repository.listAllExecutingChangesets()
@@ -549,7 +549,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               lastGroupId = group.group_id
               lastGroupKind = group.group_kind
               if (group.execution_binding === 'external-write-port') {
-                // 预留 W3-7 外部写端口中断对账冻结分支
+                // 预留 外部写端口中断对账冻结分支
                 const marked = this.#repository.markExecutingGroupInterruptedExternal(scope, {
                   changesetId: changeset.changeset_id,
                   groupId: group.group_id,
@@ -1581,13 +1581,14 @@ export class ClinicalProposalService implements ClinicalProposalPort {
   }
 
   #assertClinicianActor(context: ActorContext): void {
-    if (resolveActorKind(context) === 'system') {
-      throw new ClinicalProposalError(
-        'OPERATION_IDENTITY_NOT_ALLOWED',
-        '系统主体不可直接编辑、采纳或丢弃待签批变更',
-        403,
-      )
-    }
+    const kind = resolveActorKind(context)
+    if (kind === 'human') return
+    if (kind === 'agent' && context.agentGrantPurpose === 'evaluation') return
+    throw new ClinicalProposalError(
+      'OPERATION_IDENTITY_NOT_ALLOWED',
+      '仅限人类医生或沙箱评测授权代理执行待签批变更编辑、采纳、丢弃、预演、签批与恢复操作',
+      403,
+    )
   }
 
   #resolveAndAuthorizeSubject(
@@ -2288,7 +2289,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     })
   }
 
-  // ── Operation 6: clinical-changeset.sign.preview (A3) ──────────────────────
+  // ── Operation 6: clinical-changeset.sign.preview ──────────────────────
 
   async previewSign(input: {
     readonly context: ActorContext
@@ -2343,7 +2344,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         )
         const checkedAt = this.#currentTime(input.context)
 
-        // 统计本批之外仍未签批的住院医嘱草稿数，用于出院医嘱预演提示（A4）
+        // 统计本批之外仍未签批的住院医嘱草稿数，用于出院医嘱预演提示
         const selectedGroupIdSet = new Set(orderedPlans.map(plan => plan.group.group_id))
         const remainingUnsignedInpatientOrderDrafts = subject.subjectKind === 'inpatient'
           ? loaded.allGroups.filter(
@@ -2596,7 +2597,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     )
   }
 
-  // ── Operation 7: clinical-changeset.sign (A4) ──────────────────────────────
+  // ── Operation 7: clinical-changeset.sign ──────────────────────────────
 
   async sign(input: {
     readonly context: ActorContext
@@ -2628,7 +2629,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       { mapRevConflictToPreviewStale: true },
     )
 
-    // 存在 failed 或对账冻结（ambiguous / frozen）组时拒绝发起新的签批；仅因 downstream-returned 不拒绝（A5）
+    // 存在 failed 或对账冻结（ambiguous / frozen）组时拒绝发起新的签批；仅因 downstream-returned 不拒绝
     const unresolvedAttentionGroup = loaded.allGroups.find(
       group => group.status === 'failed' || group.status === 'ambiguous' || group.reconciliation_state === 'frozen',
     )
@@ -2838,10 +2839,29 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       },
     )
 
-    await this.#testHooks?.onAfterFreeze?.({
-      changesetId: loaded.changeset.changeset_id,
-      runId,
-    })
+    const abortStuckSignRun = (): void => {
+      try {
+        this.#commands.runInTransaction(() => {
+          const now = this.#currentTime(input.context)
+          this.#repository.revertRunQueuedGroupsToDraft(input.context, {
+            changesetId: loaded.changeset.changeset_id,
+            runId,
+            updatedAt: now,
+          })
+          const currentGroups = this.#repository.listGroupsByChangeset(input.context, loaded.changeset.changeset_id)
+          const nextAttentionReason = resolveChangesetAttentionReason(currentGroups)
+          this.#repository.completeExecutionRun(input.context, {
+            changesetId: loaded.changeset.changeset_id,
+            runId,
+            nextStatus: nextAttentionReason === null ? 'open' : 'attention-required',
+            attentionReason: nextAttentionReason,
+            updatedAt: now,
+          })
+        })
+      } catch {
+        // 保留原始业务错误
+      }
+    }
 
     // 逐组顺序执行：每组全部微步骤在独立外层写事务中原子提交，失败即停
     const workingVersions: Record<string, string> = { ...initialExpectedVersions }
@@ -2849,259 +2869,283 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     const allEffects: CommandEffect[] = []
     const allWarnings: string[] = []
 
-    for (let index = 0; index < orderedPlans.length; index += 1) {
-      const plan = orderedPlans[index]!
-      const groupIdempotencyKey = `changeset:${loaded.changeset.changeset_id}:g${plan.group.group_id}:r${loaded.changeset.rev}`
-      const effectiveOverride = overridesByGroupId.get(plan.group.group_id) ?? parsed.clinicalOverride
-      const draftingAgentActorIds = draftingAgentsByGroupId.get(plan.group.group_id) ?? []
-
-      this.#commands.runInTransaction(() => {
-        const started = this.#repository.markGroupExecuting(input.context, {
-          changesetId: loaded.changeset.changeset_id,
-          groupId: plan.group.group_id,
-          runId,
-          attemptActorId: input.context.actorId,
-          attemptPractitionerRoleId: practitionerRoleId,
-          frozenActingContextJson,
-          frozenExpectedVersionsJson: JSON.stringify(workingVersions),
-          updatedAt: this.#currentTime(input.context),
-        })
-        if (!started) {
-          throw new ClinicalProposalError(
-            CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_FENCING_LOST,
-            `待签批组 "${plan.group.group_id}" 未处于可执行的排队状态`,
-            409,
-          )
-        }
-      })
-
-      try {
-        let execReceipt: Record<string, unknown> = {}
-        const execResult = withChangesetTelemetry(
-          this.#telemetry,
-          {
-            stage: 'group_execute',
-            changesetId: loaded.changeset.changeset_id,
-            runId,
-            subjectKind: subject.subjectKind,
-            groupId: plan.group.group_id,
-            groupKind: plan.groupKind,
-            executionBinding: plan.executionBinding,
-            workspaceId: input.context.workspaceId,
-            epoch: input.context.epoch,
-          },
-          (recordMeta) => {
-            const committedResult = this.#commands.runInTransaction(
-              () => {
-                const result = this.#executeInternalGroup({
-                  context: input.context,
-                  subject,
-                  outpatientBaseline,
-                  inpatientBaseline,
-                  plan,
-                  expectedVersions: workingVersions,
-                  idempotencyKey: groupIdempotencyKey,
-                  prepared: preparedByGroupId.get(plan.group.group_id),
-                  clinicalOverride: effectiveOverride,
-                  draftingAgentActorIds,
-                  isPreview: false,
-                })
-                execReceipt = {
-                  catalogOperationId: result.catalogOperationId,
-                  commandOperation: result.commandOperation,
-                  idempotencyKey: groupIdempotencyKey,
-                  data: result.data,
-                  effects: result.effects,
-                }
-                return result
-              },
-              {
-                beforeCommit: () => {
-                  this.#testHooks?.onBeforeGroupCommit?.({
-                    changesetId: loaded.changeset.changeset_id,
-                    groupId: plan.group.group_id,
-                    groupKind: plan.groupKind,
-                    runId,
-                  })
-                  const fenced = this.#repository.commitGroupFenced(input.context, {
-                    changesetId: loaded.changeset.changeset_id,
-                    groupId: plan.group.group_id,
-                    runId,
-                    attemptActorId: input.context.actorId,
-                    attemptPractitionerRoleId: practitionerRoleId,
-                    receiptJson: JSON.stringify(execReceipt),
-                    updatedAt: this.#currentTime(input.context),
-                  })
-                  if (!fenced) {
-                    throw new ClinicalProposalError(
-                      CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_FENCING_LOST,
-                      '提交前栅栏校验失败：执行归属或组状态已变更，本组已完整回滚',
-                      409,
-                      { groupId: plan.group.group_id, runId },
-                    )
-                  }
-                },
-              },
-            )
-            recordMeta({ outcome: 'committed' })
-            return committedResult
-          },
-        )
-
-        Object.assign(workingVersions, execResult.updatedVersions)
-        allEffects.push(...execResult.effects)
-        allWarnings.push(...execResult.warnings)
-        groupOutcomes.push({
-          groupId: plan.group.group_id,
-          groupKind: plan.groupKind,
-          investigationKind: plan.group.investigation_kind,
-          orderAction: plan.group.order_action,
-          stepNo: plan.stepNo,
-          status: 'committed',
-          executionBinding: plan.executionBinding,
-          catalogOperationId: execResult.catalogOperationId,
-          commandOperation: execResult.commandOperation,
-          executionIdempotencyKey: groupIdempotencyKey,
-          frozenPayloadSha256: plan.payloadSha256,
-          receipt: execReceipt,
-          error: null,
-        })
-      } catch (error) {
-        const errorSummary = summarizeSignGroupError(error)
-        const isFencingLost = error instanceof ClinicalProposalError
-          && error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_FENCING_LOST
-        const isVersionConflict = error instanceof ExpectedVersionConflictError
-        const isHardSafety = isHardSafetyBlockError(error)
-
-        if (isFencingLost || isVersionConflict || isHardSafety) {
-          this.#commands.runInTransaction(() => {
-            this.#repository.failGroupAndRevertQueuedToDraft(input.context, {
-              changesetId: loaded.changeset.changeset_id,
-              failedGroupId: plan.group.group_id,
-              runId,
-              errorJson: JSON.stringify(errorSummary),
-              attentionReason: isFencingLost ? 'fencing-lost' : 'group-failed',
-              updatedAt: this.#currentTime(input.context),
-            })
-            this.#commands.recordAuditEventInCurrentTransaction(
-              input.context,
-              'clinical-changeset.sign',
-              {
-                changesetId: loaded.changeset.changeset_id,
-                runId,
-                failedGroupId: plan.group.group_id,
-                code: errorSummary.code,
-              },
-              'failed',
-              {
-                action: 'E',
-                entityReference: `ClinicalChangeset/${loaded.changeset.changeset_id}`,
-                entityRole: 'clinical-changeset-sign',
-              },
-            )
-          })
-          throw error
-        }
-
-        // 其他业务或故障注入失败：本组已完整回滚，记录失败并把同批剩余排队组退回草稿，变更进入 attention-required
-        groupOutcomes.push({
-          groupId: plan.group.group_id,
-          groupKind: plan.groupKind,
-          investigationKind: plan.group.investigation_kind,
-          orderAction: plan.group.order_action,
-          stepNo: plan.stepNo,
-          status: 'failed',
-          executionBinding: plan.executionBinding,
-          catalogOperationId: plan.catalogOperationId,
-          commandOperation: plan.commandOperation,
-          executionIdempotencyKey: groupIdempotencyKey,
-          frozenPayloadSha256: plan.payloadSha256,
-          receipt: null,
-          error: errorSummary,
-        })
-        for (let remainingIndex = index + 1; remainingIndex < orderedPlans.length; remainingIndex += 1) {
-          const remaining = orderedPlans[remainingIndex]!
-          groupOutcomes.push({
-            groupId: remaining.group.group_id,
-            groupKind: remaining.groupKind,
-            investigationKind: remaining.group.investigation_kind,
-            orderAction: remaining.group.order_action,
-            stepNo: remaining.stepNo,
-            status: 'draft',
-            executionBinding: null,
-            catalogOperationId: null,
-            commandOperation: null,
-            executionIdempotencyKey: null,
-            frozenPayloadSha256: null,
-            receipt: null,
-            error: null,
-          })
-        }
-
-        return this.#commands.execute({
-          context: input.context,
-          dataSchema: signClinicalChangesetDataSchema,
-          expectedVersions: {},
-          idempotencyKey: input.idempotencyKey,
-          input: parsed,
-          operation: 'clinical-changeset.sign',
-        }, () => {
-          this.#repository.failGroupAndRevertQueuedToDraft(input.context, {
-            changesetId: loaded.changeset.changeset_id,
-            failedGroupId: plan.group.group_id,
-            runId,
-            errorJson: JSON.stringify(errorSummary),
-            attentionReason: 'group-failed',
-            updatedAt: this.#currentTime(input.context),
-          })
-          const refreshedView = this.#loadChangesetViewOrThrow(input.context, subject.subjectKind, subject.subjectId)
-          return {
-            data: {
-              runId,
-              outcome: 'partial-attention-required' as const,
-              changeset: refreshedView,
-              groups: groupOutcomes,
-            },
-            effects: allEffects,
-            warnings: allWarnings,
-          }
-        })
-      }
-    }
-
-    // 全部所选组成功提交：若无未处理下游退回则回到 open，否则维持 downstream-returned 待处理态
-    return this.#commands.execute({
-      context: input.context,
-      dataSchema: signClinicalChangesetDataSchema,
-      expectedVersions: {},
-      idempotencyKey: input.idempotencyKey,
-      input: parsed,
-      operation: 'clinical-changeset.sign',
-    }, () => {
-      const currentGroups = this.#repository.listGroupsByChangeset(input.context, loaded.changeset.changeset_id)
-      const nextAttentionReason = resolveChangesetAttentionReason(currentGroups)
-      this.#repository.completeExecutionRun(input.context, {
+    try {
+      await this.#testHooks?.onAfterFreeze?.({
         changesetId: loaded.changeset.changeset_id,
         runId,
-        nextStatus: nextAttentionReason === null ? 'open' : 'attention-required',
-        attentionReason: nextAttentionReason,
-        updatedAt: this.#currentTime(input.context),
       })
-      const refreshedView = this.#loadChangesetViewOrThrow(input.context, subject.subjectKind, subject.subjectId)
-      return {
-        data: {
-          runId,
-          outcome: 'committed' as const,
-          changeset: refreshedView,
-          groups: groupOutcomes,
-        },
-        effects: allEffects,
-        warnings: allWarnings,
+
+      for (let index = 0; index < orderedPlans.length; index += 1) {
+        const plan = orderedPlans[index]!
+        const groupIdempotencyKey = `changeset:${loaded.changeset.changeset_id}:g${plan.group.group_id}:r${loaded.changeset.rev}`
+        const effectiveOverride = overridesByGroupId.get(plan.group.group_id) ?? parsed.clinicalOverride
+        const draftingAgentActorIds = draftingAgentsByGroupId.get(plan.group.group_id) ?? []
+
+        this.#commands.runInTransaction(() => {
+          const started = this.#repository.markGroupExecuting(input.context, {
+            changesetId: loaded.changeset.changeset_id,
+            groupId: plan.group.group_id,
+            runId,
+            attemptActorId: input.context.actorId,
+            attemptPractitionerRoleId: practitionerRoleId,
+            frozenActingContextJson,
+            frozenExpectedVersionsJson: JSON.stringify(workingVersions),
+            updatedAt: this.#currentTime(input.context),
+          })
+          if (!started) {
+            throw new ClinicalProposalError(
+              CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_FENCING_LOST,
+              `待签批组 "${plan.group.group_id}" 未处于可执行的排队状态`,
+              409,
+            )
+          }
+        })
+
+        try {
+          let execReceipt: Record<string, unknown> = {}
+          const execResult = withChangesetTelemetry(
+            this.#telemetry,
+            {
+              stage: 'group_execute',
+              changesetId: loaded.changeset.changeset_id,
+              runId,
+              subjectKind: subject.subjectKind,
+              groupId: plan.group.group_id,
+              groupKind: plan.groupKind,
+              executionBinding: plan.executionBinding,
+              workspaceId: input.context.workspaceId,
+              epoch: input.context.epoch,
+            },
+            (recordMeta) => {
+              const committedResult = this.#commands.runInTransaction(
+                () => {
+                  const result = this.#executeInternalGroup({
+                    context: input.context,
+                    subject,
+                    outpatientBaseline,
+                    inpatientBaseline,
+                    plan,
+                    expectedVersions: workingVersions,
+                    idempotencyKey: groupIdempotencyKey,
+                    prepared: preparedByGroupId.get(plan.group.group_id),
+                    clinicalOverride: effectiveOverride,
+                    draftingAgentActorIds,
+                    isPreview: false,
+                  })
+                  execReceipt = {
+                    catalogOperationId: result.catalogOperationId,
+                    commandOperation: result.commandOperation,
+                    idempotencyKey: groupIdempotencyKey,
+                    data: result.data,
+                    effects: result.effects,
+                  }
+                  return result
+                },
+                {
+                  beforeCommit: () => {
+                    this.#testHooks?.onBeforeGroupCommit?.({
+                      changesetId: loaded.changeset.changeset_id,
+                      groupId: plan.group.group_id,
+                      groupKind: plan.groupKind,
+                      runId,
+                    })
+                    const fenced = this.#repository.commitGroupFenced(input.context, {
+                      changesetId: loaded.changeset.changeset_id,
+                      groupId: plan.group.group_id,
+                      runId,
+                      attemptActorId: input.context.actorId,
+                      attemptPractitionerRoleId: practitionerRoleId,
+                      receiptJson: JSON.stringify(execReceipt),
+                      updatedAt: this.#currentTime(input.context),
+                    })
+                    if (!fenced) {
+                      throw new ClinicalProposalError(
+                        CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_FENCING_LOST,
+                        '提交前栅栏校验失败：执行归属或组状态已变更，本组已完整回滚',
+                        409,
+                        { groupId: plan.group.group_id, runId },
+                      )
+                    }
+                  },
+                },
+              )
+              recordMeta({ outcome: 'committed' })
+              return committedResult
+            },
+          )
+
+          Object.assign(workingVersions, execResult.updatedVersions)
+          allEffects.push(...execResult.effects)
+          allWarnings.push(...execResult.warnings)
+          groupOutcomes.push({
+            groupId: plan.group.group_id,
+            groupKind: plan.groupKind,
+            investigationKind: plan.group.investigation_kind,
+            orderAction: plan.group.order_action,
+            stepNo: plan.stepNo,
+            status: 'committed',
+            executionBinding: plan.executionBinding,
+            catalogOperationId: execResult.catalogOperationId,
+            commandOperation: execResult.commandOperation,
+            executionIdempotencyKey: groupIdempotencyKey,
+            frozenPayloadSha256: plan.payloadSha256,
+            receipt: execReceipt,
+            error: null,
+          })
+        } catch (error) {
+          const errorSummary = summarizeSignGroupError(error)
+          const isFencingLost = error instanceof ClinicalProposalError
+            && error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_FENCING_LOST
+          const isVersionConflict = error instanceof ExpectedVersionConflictError
+          const isHardSafety = isHardSafetyBlockError(error)
+
+          if (isFencingLost || isVersionConflict || isHardSafety) {
+            this.#commands.runInTransaction(() => {
+              this.#repository.failGroupAndRevertQueuedToDraft(input.context, {
+                changesetId: loaded.changeset.changeset_id,
+                failedGroupId: plan.group.group_id,
+                runId,
+                errorJson: JSON.stringify(errorSummary),
+                attentionReason: isFencingLost ? 'fencing-lost' : 'group-failed',
+                updatedAt: this.#currentTime(input.context),
+              })
+              this.#commands.recordAuditEventInCurrentTransaction(
+                input.context,
+                'clinical-changeset.sign',
+                {
+                  changesetId: loaded.changeset.changeset_id,
+                  runId,
+                  failedGroupId: plan.group.group_id,
+                  code: errorSummary.code,
+                },
+                'failed',
+                {
+                  action: 'E',
+                  entityReference: `ClinicalChangeset/${loaded.changeset.changeset_id}`,
+                  entityRole: 'clinical-changeset-sign',
+                },
+              )
+            })
+            throw error
+          }
+
+          // 其他业务或故障注入失败：本组已完整回滚，记录失败并把同批剩余排队组退回草稿，变更进入 attention-required
+          groupOutcomes.push({
+            groupId: plan.group.group_id,
+            groupKind: plan.groupKind,
+            investigationKind: plan.group.investigation_kind,
+            orderAction: plan.group.order_action,
+            stepNo: plan.stepNo,
+            status: 'failed',
+            executionBinding: plan.executionBinding,
+            catalogOperationId: plan.catalogOperationId,
+            commandOperation: plan.commandOperation,
+            executionIdempotencyKey: groupIdempotencyKey,
+            frozenPayloadSha256: plan.payloadSha256,
+            receipt: null,
+            error: errorSummary,
+          })
+          for (let remainingIndex = index + 1; remainingIndex < orderedPlans.length; remainingIndex += 1) {
+            const remaining = orderedPlans[remainingIndex]!
+            groupOutcomes.push({
+              groupId: remaining.group.group_id,
+              groupKind: remaining.groupKind,
+              investigationKind: remaining.group.investigation_kind,
+              orderAction: remaining.group.order_action,
+              stepNo: remaining.stepNo,
+              status: 'draft',
+              executionBinding: null,
+              catalogOperationId: null,
+              commandOperation: null,
+              executionIdempotencyKey: null,
+              frozenPayloadSha256: null,
+              receipt: null,
+              error: null,
+            })
+          }
+
+          try {
+            return this.#commands.execute({
+              context: input.context,
+              dataSchema: signClinicalChangesetDataSchema,
+              expectedVersions: {},
+              idempotencyKey: input.idempotencyKey,
+              input: parsed,
+              operation: 'clinical-changeset.sign',
+            }, () => {
+              this.#repository.failGroupAndRevertQueuedToDraft(input.context, {
+                changesetId: loaded.changeset.changeset_id,
+                failedGroupId: plan.group.group_id,
+                runId,
+                errorJson: JSON.stringify(errorSummary),
+                attentionReason: 'group-failed',
+                updatedAt: this.#currentTime(input.context),
+              })
+              const refreshedView = this.#loadChangesetViewOrThrow(input.context, subject.subjectKind, subject.subjectId)
+              return {
+                data: {
+                  runId,
+                  outcome: 'partial-attention-required' as const,
+                  changeset: refreshedView,
+                  groups: groupOutcomes,
+                },
+                effects: allEffects,
+                warnings: allWarnings,
+              }
+            })
+          } catch (finalizeError) {
+            this.#commands.runInTransaction(() => {
+              this.#repository.failGroupAndRevertQueuedToDraft(input.context, {
+                changesetId: loaded.changeset.changeset_id,
+                failedGroupId: plan.group.group_id,
+                runId,
+                errorJson: JSON.stringify(errorSummary),
+                attentionReason: 'group-failed',
+                updatedAt: this.#currentTime(input.context),
+              })
+            })
+            throw finalizeError
+          }
+        }
       }
-    })
+
+      // 全部所选组成功提交：若无未处理下游退回则回到 open，否则维持 downstream-returned 待处理态
+      return this.#commands.execute({
+        context: input.context,
+        dataSchema: signClinicalChangesetDataSchema,
+        expectedVersions: {},
+        idempotencyKey: input.idempotencyKey,
+        input: parsed,
+        operation: 'clinical-changeset.sign',
+      }, () => {
+        const currentGroups = this.#repository.listGroupsByChangeset(input.context, loaded.changeset.changeset_id)
+        const nextAttentionReason = resolveChangesetAttentionReason(currentGroups)
+        this.#repository.completeExecutionRun(input.context, {
+          changesetId: loaded.changeset.changeset_id,
+          runId,
+          nextStatus: nextAttentionReason === null ? 'open' : 'attention-required',
+          attentionReason: nextAttentionReason,
+          updatedAt: this.#currentTime(input.context),
+        })
+        const refreshedView = this.#loadChangesetViewOrThrow(input.context, subject.subjectKind, subject.subjectId)
+        return {
+          data: {
+            runId,
+            outcome: 'committed' as const,
+            changeset: refreshedView,
+            groups: groupOutcomes,
+          },
+          effects: allEffects,
+          warnings: allWarnings,
+        }
+      })
+    } catch (error) {
+      abortStuckSignRun()
+      throw error
+    }
   }
 
-  // ── Operation 8: clinical-changeset.recover (A5) ───────────────────────────
+  // ── Operation 8: clinical-changeset.recover ────────────────────────────────
 
   async recover(input: {
     readonly context: ActorContext
@@ -3215,6 +3259,21 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             )
           }
           if (
+            group.attempt_practitioner_role_id !== null
+            && group.attempt_practitioner_role_id !== input.context.practitionerRoleId
+          ) {
+            throw new ClinicalProposalError(
+              'ROLE_NOT_ALLOWED',
+              '原键重试必须使用原冻结执业岗位，切岗后请改用退回草稿或同事接手',
+              403,
+              {
+                groupId: group.group_id,
+                attemptPractitionerRoleId: group.attempt_practitioner_role_id,
+                currentPractitionerRoleId: input.context.practitionerRoleId ?? null,
+              },
+            )
+          }
+          if (
             parsed.expectedAttemptActorId !== undefined
             && parsed.expectedAttemptActorId !== group.attempt_actor_id
           ) {
@@ -3292,18 +3351,22 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             if (
               currentGroup.execution_binding !== 'internal-command'
               || currentGroup.attempt_actor_id !== input.context.actorId
+              || (
+                currentGroup.attempt_practitioner_role_id !== null
+                && currentGroup.attempt_practitioner_role_id !== input.context.practitionerRoleId
+              )
               || currentGroup.command_operation === null
               || currentGroup.execution_idempotency_key === null
               || currentGroup.frozen_expected_versions_json === null
             ) {
               throw new ClinicalProposalError(
                 'ROLE_NOT_ALLOWED',
-                '原键重试仅限原执行医生对内部失败组操作',
+                '原键重试仅限原执行医生在原执业岗位下对内部失败组操作',
                 403,
               )
             }
 
-            // 先经内核 W3-1 恢复查询核对原幂等键是否已提交
+            // 先经内核恢复查询核对原幂等键是否已提交
             const lookup = this.#commands.lookupRecoveryReceipt({
               workspaceId: input.context.workspaceId,
               epoch: input.context.epoch,
@@ -3367,6 +3430,25 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               operation: 'clinical-changeset.recover',
             }, () => {
               const now = this.#currentTime(input.context)
+              const currentChangeset = this.#repository.findOpenChangesetBySubject(
+                input.context,
+                subject.subjectKind,
+                subject.subjectId,
+              )
+              if (currentChangeset === undefined) {
+                throw new ClinicalProposalError(
+                  CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_NOT_FOUND,
+                  '待签批变更不存在或已关闭',
+                  404,
+                )
+              }
+              if (currentChangeset.status === 'executing') {
+                throw new ClinicalProposalError(
+                  CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_EXECUTING,
+                  '待签批变更正在签批执行中，拒绝并发补记',
+                  409,
+                )
+              }
               const receiptPayload = this.#buildRecoveredReceiptPayload(
                 claimOutcome.lockedGroup,
                 claimOutcome.receipt,
@@ -3387,12 +3469,19 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               }
               const allGroups = this.#repository.listGroupsByChangeset(input.context, changeset.changeset_id)
               const nextAttentionReason = resolveChangesetAttentionReason(allGroups)
-              this.#repository.updateChangesetAttentionState(input.context, {
+              const updatedAttention = this.#repository.updateChangesetAttentionState(input.context, {
                 changesetId: changeset.changeset_id,
                 nextStatus: nextAttentionReason === null ? 'open' : 'attention-required',
                 attentionReason: nextAttentionReason,
                 updatedAt: now,
               })
+              if (!updatedAttention) {
+                throw new ClinicalProposalError(
+                  CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_EXECUTING,
+                  '待签批变更状态已变化，无法更新待处理状态',
+                  409,
+                )
+              }
               this.#commands.recordAuditEventInCurrentTransaction(
                 input.context,
                 'clinical-changeset.recover-reconciled',
@@ -3445,32 +3534,32 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             return response
           }
 
-          await this.#testHooks?.onAfterRecoverClaim?.({
-            changesetId: changeset.changeset_id,
-            groupId: claimOutcome.lockedGroup.group_id,
-            action: 'retry-original-key',
-            runId: retryRunId,
-          })
-
           // 以原幂等键与原冻结载荷重放内部组，并在同一事务提交前栅栏中转为 committed
           const lockedGroup = claimOutcome.lockedGroup
-          const practitionerRoleId = lockedGroup.attempt_practitioner_role_id ?? input.context.practitionerRoleId!
-          const frozenPayload = parseGroupPayloadJson(lockedGroup.payload_json)
-          const frozenOverride = lockedGroup.clinical_override_json === null
-            ? undefined
-            : clinicalOverrideInputSchema.parse(JSON.parse(lockedGroup.clinical_override_json))
-          const outpatientBaseline = this.#readOutpatientBaselineIfNeeded(input.context, subject)
-          const inpatientBaseline = this.#readInpatientBaselineIfNeeded(input.context, subject)
-          const allGroupsForLineage = this.#repository.listGroupsByChangeset(input.context, changeset.changeset_id)
-          const draftingAgentActorIds = this.#resolveDraftingAgentActorIds(
-            input.context,
-            changeset.changeset_id,
-            lockedGroup.group_id,
-            allGroupsForLineage,
-          )
+          const practitionerRoleId = input.context.practitionerRoleId!
           const originalIdempotencyKey = lockedGroup.execution_idempotency_key!
 
           try {
+            await this.#testHooks?.onAfterRecoverClaim?.({
+              changesetId: changeset.changeset_id,
+              groupId: lockedGroup.group_id,
+              action: 'retry-original-key',
+              runId: retryRunId,
+            })
+            const frozenPayload = parseGroupPayloadJson(lockedGroup.payload_json)
+            const frozenOverride = lockedGroup.clinical_override_json === null
+              ? undefined
+              : clinicalOverrideInputSchema.parse(JSON.parse(lockedGroup.clinical_override_json))
+            const outpatientBaseline = this.#readOutpatientBaselineIfNeeded(input.context, subject)
+            const inpatientBaseline = this.#readInpatientBaselineIfNeeded(input.context, subject)
+            const allGroupsForLineage = this.#repository.listGroupsByChangeset(input.context, changeset.changeset_id)
+            const draftingAgentActorIds = this.#resolveDraftingAgentActorIds(
+              input.context,
+              changeset.changeset_id,
+              lockedGroup.group_id,
+              allGroupsForLineage,
+            )
+
             let execReceipt: Record<string, unknown> = {}
             const execResult = withChangesetTelemetry(
               this.#telemetry,
@@ -3609,11 +3698,11 @@ export class ClinicalProposalService implements ClinicalProposalPort {
                 updatedAt: now,
               })
               const currentGroups = this.#repository.listGroupsByChangeset(input.context, changeset.changeset_id)
-              const nextAttentionReason = resolveChangesetAttentionReason(currentGroups) ?? 'group-failed'
+              const nextAttentionReason = resolveChangesetAttentionReason(currentGroups)
               this.#repository.completeExecutionRun(input.context, {
                 changesetId: changeset.changeset_id,
                 runId: retryRunId,
-                nextStatus: 'attention-required',
+                nextStatus: nextAttentionReason === null ? 'open' : 'attention-required',
                 attentionReason: nextAttentionReason,
                 updatedAt: now,
               })

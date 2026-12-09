@@ -1032,24 +1032,49 @@ const FIRST_WAVE_SINGLE_TRACK_AUTOFILL_PATTERNS: readonly RegExp[] = [
   /主诉|chief[\s_-]*complaint/i,
   /现病史|history[\s_-]*of[\s_-]*present|hpi/i,
   /既往史|past[\s_-]*history/i,
+  /过敏史|allergy/i,
+  /家族史|family[\s_-]*history/i,
+  /月经史|婚育史|reproductive/i,
+  /随访|follow[\s_-]*up/i,
   /初步评估|评估|assessment/i,
   /处置计划|计划|disposition|plan/i,
   /诊断|diagnosis/i,
   /处方|用药|prescription|medication/i,
   /检验|检查|影像|病理|lab|imaging|pathology|investigation/i,
+  /医嘱|inpatient[\s_-]*order|order/i,
+  /出院|discharge/i,
 ]
+
+const VALUE_MUTATING_UI_ACT_ACTIONS = new Set(['setValue', 'clear', 'setChecked'])
 
 function extractUiStageChangeRefs(rawArgs: unknown): string[] {
   if (rawArgs === null || rawArgs === undefined || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
     return []
   }
-  const changes = (rawArgs as { changes?: unknown }).changes
-  if (!Array.isArray(changes)) return []
   const refs: string[] = []
-  for (const item of changes) {
-    if (item !== null && typeof item === 'object' && 'ref' in item) {
-      const ref = (item as { ref?: unknown }).ref
-      if (typeof ref === 'string' && ref.trim().length > 0) {
+  const changes = (rawArgs as { changes?: unknown }).changes
+  if (Array.isArray(changes)) {
+    for (const item of changes) {
+      if (item !== null && typeof item === 'object' && 'ref' in item) {
+        const ref = (item as { ref?: unknown }).ref
+        if (typeof ref === 'string' && ref.trim().length > 0) {
+          refs.push(ref.trim())
+        }
+      }
+    }
+  }
+  const steps = (rawArgs as { steps?: unknown }).steps
+  if (Array.isArray(steps)) {
+    for (const step of steps) {
+      if (step === null || typeof step !== 'object') continue
+      const action = (step as { action?: unknown }).action
+      const ref = (step as { ref?: unknown }).ref
+      if (
+        typeof action === 'string'
+        && VALUE_MUTATING_UI_ACT_ACTIONS.has(action)
+        && typeof ref === 'string'
+        && ref.trim().length > 0
+      ) {
         refs.push(ref.trim())
       }
     }
@@ -2879,7 +2904,7 @@ export function createProductionHisToolsBundle(
     replay: 'unsafe',
     execute: async (rawArgs, api: ToolExecutionApi<JsonValue, UiCheckpoint>, context) => {
       if (api.wake === undefined) {
-        if (action === 'stage') {
+        if (action === 'stage' || action === 'act') {
           const blockedPhysicalExamRef = findPhysicalExamAutofillRef(rawArgs)
           if (blockedPhysicalExamRef !== undefined) {
             return {

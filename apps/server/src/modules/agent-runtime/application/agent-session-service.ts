@@ -1521,18 +1521,21 @@ export class AgentSessionService {
         const delegatedSessionId = meta.delegatedSessionId?.trim() || null
         const delegatingActorId = meta.actorId?.trim() || activeActor?.actorId || null
         const lockedPractitionerRoleId = meta.practitionerRoleId ?? activeActor?.practitionerRoleId ?? null
-        if (delegatedSessionId !== null && delegatingActorId !== null && lockedPractitionerRoleId !== null) {
-          if (
-            options.verifyDelegatedSession !== undefined
-            && !options.verifyDelegatedSession({
-              actorId: BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID,
-              delegatedSessionId,
-              delegatingActorId,
-              epoch: meta.epoch,
-              practitionerRoleId: lockedPractitionerRoleId,
-              workspaceId: meta.workspaceId,
-            })
-          ) {
+        if (delegatedSessionId !== null) {
+          const delegatedInvalid = delegatingActorId === null
+            || lockedPractitionerRoleId === null
+            || (
+              options.verifyDelegatedSession !== undefined
+              && !options.verifyDelegatedSession({
+                actorId: BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID,
+                delegatedSessionId,
+                delegatingActorId,
+                epoch: meta.epoch,
+                practitionerRoleId: lockedPractitionerRoleId,
+                workspaceId: meta.workspaceId,
+              })
+            )
+          if (delegatedInvalid) {
             return {
               isError: true,
               output: [{

@@ -1380,6 +1380,7 @@ export class OutpatientPrescriptionService {
       courseDays: item.courseDays ?? catalogDefaultDaysById.get(item.catalogItemId) ?? 7,
       doseText: item.doseText,
       frequencyCode: item.frequencyCode,
+      ...(item.instructions === undefined ? {} : { instructions: item.instructions }),
       quantity: item.quantity,
       routeCode: item.routeCode,
     }))

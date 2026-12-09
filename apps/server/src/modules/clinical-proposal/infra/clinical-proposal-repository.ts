@@ -112,6 +112,14 @@ const staleGroupDraftRowSchema = z.object({
   agent_draft_json: z.string(),
 }).strict()
 
+const changesetIdRowSchema = z.object({
+  changeset_id: z.string().min(1),
+}).strict()
+
+const countRowSchema = z.object({
+  cnt: z.number().int(),
+}).strict()
+
 const GROUP_SELECT_COLUMNS = `
   workspace_id, epoch, changeset_id, group_id, group_kind, investigation_kind,
   order_action, step_no, created_seq, payload_json, locked_field_paths_json,
@@ -608,13 +616,15 @@ export class ClinicalProposalRepository {
     subjectKind: ClinicalChangesetSubjectKind,
     subjectId: string,
   ): boolean {
-    const row = this.#database.driver.prepare(`
-      SELECT changeset_id
-      FROM clinical_changeset
-      WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ?
-        AND status = 'executing'
-      LIMIT 1
-    `).get(scope.workspaceId, scope.epoch, subjectKind, subjectId) as { readonly changeset_id: string } | undefined
+    const row = changesetIdRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT changeset_id
+        FROM clinical_changeset
+        WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ?
+          AND status = 'executing'
+        LIMIT 1
+      `).get(scope.workspaceId, scope.epoch, subjectKind, subjectId),
+    )
     return row !== undefined
   }
 
@@ -857,6 +867,49 @@ export class ClinicalProposalRepository {
       input.changesetId,
       input.runId,
     )
+  }
+
+  revertRunQueuedGroupsToDraft(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly changesetId: string
+      readonly runId: string
+      readonly updatedAt: string
+    },
+  ): number {
+    const result = this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group
+      SET status = 'draft',
+          run_id = NULL,
+          saga_definition_version = NULL,
+          execution_binding = NULL,
+          catalog_operation_id = NULL,
+          command_operation = NULL,
+          execution_idempotency_key = NULL,
+          frozen_payload_sha256 = NULL,
+          approved_by_actor_id = NULL,
+          approved_by_practitioner_role_id = NULL,
+          approved_at = NULL,
+          clinical_override_json = NULL,
+          attempt_actor_id = NULL,
+          attempt_practitioner_role_id = NULL,
+          frozen_acting_context_json = NULL,
+          frozen_expected_versions_json = NULL,
+          lease_version = 0,
+          reconciliation_state = NULL,
+          receipt_json = NULL,
+          error_json = NULL,
+          updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ?
+        AND run_id = ? AND status = 'queued'
+    `).run(
+      input.updatedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+      input.runId,
+    )
+    return result.changes
   }
 
   completeExecutionRun(
@@ -1134,33 +1187,37 @@ export class ClinicalProposalRepository {
     scope: ClinicalProposalScope,
     admissionId: string,
   ): number {
-    const row = this.#database.driver.prepare(`
-      SELECT COUNT(*) AS cnt
-      FROM clinical_changeset c
-      INNER JOIN clinical_changeset_group g
-        ON g.workspace_id = c.workspace_id
-        AND g.epoch = c.epoch
-        AND g.changeset_id = c.changeset_id
-      WHERE c.workspace_id = ? AND c.epoch = ?
-        AND c.subject_kind = 'inpatient' AND c.subject_id = ?
-        AND c.status != 'closed'
-        AND g.group_kind = 'inpatient-order'
-        AND g.status = 'draft'
-    `).get(scope.workspaceId, scope.epoch, admissionId) as { readonly cnt: number } | undefined
+    const row = countRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT COUNT(*) AS cnt
+        FROM clinical_changeset c
+        INNER JOIN clinical_changeset_group g
+          ON g.workspace_id = c.workspace_id
+          AND g.epoch = c.epoch
+          AND g.changeset_id = c.changeset_id
+        WHERE c.workspace_id = ? AND c.epoch = ?
+          AND c.subject_kind = 'inpatient' AND c.subject_id = ?
+          AND c.status != 'closed'
+          AND g.group_kind = 'inpatient-order'
+          AND g.status = 'draft'
+      `).get(scope.workspaceId, scope.epoch, admissionId),
+    )
     return row?.cnt ?? 0
   }
 
   listAllExecutingChangesets(): ClinicalChangesetRow[] {
-    return this.#database.driver.prepare(`
-      SELECT
-        workspace_id, epoch, changeset_id, patient_id, subject_kind, subject_id,
-        rev, status, execution_run_id, execution_started_at, attention_reason,
-        last_preview_rev, last_preview_json, last_preview_at,
-        opened_by_actor_id, closed_reason, created_at, updated_at, closed_at
-      FROM clinical_changeset
-      WHERE status = 'executing'
-      ORDER BY execution_started_at ASC, changeset_id ASC
-    `).all() as unknown as ClinicalChangesetRow[]
+    return z.array(clinicalChangesetRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT
+          workspace_id, epoch, changeset_id, patient_id, subject_kind, subject_id,
+          rev, status, execution_run_id, execution_started_at, attention_reason,
+          last_preview_rev, last_preview_json, last_preview_at,
+          opened_by_actor_id, closed_reason, created_at, updated_at, closed_at
+        FROM clinical_changeset
+        WHERE status = 'executing'
+        ORDER BY execution_started_at ASC, changeset_id ASC
+      `).all(),
+    )
   }
 
   markExecutingGroupInterruptedInternal(

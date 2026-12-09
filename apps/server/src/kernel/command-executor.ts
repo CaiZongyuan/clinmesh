@@ -37,6 +37,7 @@ export interface ActorContext extends RepositoryContext {
   actorId: string
   actorKind?: ActorKind | undefined
   agentGrantId?: string
+  agentGrantPurpose?: 'assist' | 'evaluation' | undefined
   autoProposalId?: string | undefined
   delegatedSessionId?: string | null | undefined
   delegatingActorId?: string | null | undefined

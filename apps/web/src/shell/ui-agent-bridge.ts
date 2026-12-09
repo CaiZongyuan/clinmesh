@@ -311,6 +311,22 @@ function isStepTargetingHumanEdit(ref: string, snapshot: AgentComponent[]): { la
 }
 
 async function handleAllow(step: AgentAction, { signal }: { signal: AbortSignal }): Promise<boolean> {
+  // 对非页签控件的值修改动作统一施加体格检查与单轨工作面边界守卫（覆盖直接 WebMCP act 调用）
+  if (step.action === 'setValue' || step.action === 'setChecked' || step.action === 'clear') {
+    const snap = agent.snapshot().filter(entry => !entry.offPage)
+    const matchedComp = snap.find(
+      c => c.ref === step.ref || c.label?.toLowerCase() === step.ref.trim().toLowerCase(),
+    )
+    if (matchedComp?.component !== 'tabs') {
+      if (isPhysicalExamFieldTarget(step.ref, step.label ?? matchedComp?.label)) {
+        return false
+      }
+      const targetEl = clinmeshUiAgentBridge.findTargetElement(step.ref)
+      if (isElementOnSingleTrackSurface(targetEl)) {
+        return false
+      }
+    }
+  }
   // Blacklist-first default-allow: ONLY controls explicitly marked data-agent-confirm require gating
   if (!step.confirm) return true
   if (signal.aborted) return false
@@ -506,16 +522,28 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
           continue
         }
       }
-      if (protect && (step.action === 'setValue' || step.action === 'setChecked' || step.action === 'clear')) {
-        const conflict = isStepTargetingHumanEdit(step.ref, snap)
-        if (conflict !== null) {
-          blockedHumanEdits.push({
-            ref: step.ref,
-            label: conflict.label,
-            attemptedValue: step.args?.[0],
-            preservedValue: conflict.preservedValue,
-          })
-          continue
+      if (step.action === 'setValue' || step.action === 'setChecked' || step.action === 'clear') {
+        const isTabSwitch = directMatch?.component === 'tabs'
+        if (!isTabSwitch) {
+          const targetEl = this.findTargetElement(step.ref)
+          if (
+            isPhysicalExamFieldTarget(step.ref, directMatch?.label)
+            || isElementOnSingleTrackSurface(targetEl)
+          ) {
+            continue
+          }
+        }
+        if (protect) {
+          const conflict = isStepTargetingHumanEdit(step.ref, snap)
+          if (conflict !== null) {
+            blockedHumanEdits.push({
+              ref: step.ref,
+              label: conflict.label,
+              attemptedValue: step.args?.[0],
+              preservedValue: conflict.preservedValue,
+            })
+            continue
+          }
         }
       }
       normalizedSteps.push(step)
@@ -573,7 +601,15 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
         })
         continue
       }
-      if (isElementOnSingleTrackSurface(targetEl)) {
+      if (
+        isElementOnSingleTrackSurface(targetEl)
+        || (
+          targetEl === null
+          && matchedComp === undefined
+          && typeof document !== 'undefined'
+          && document.querySelector(`[${AGENT_SINGLE_TRACK_SURFACE_ATTR}="true"]`) !== null
+        )
+      ) {
         blockedBoundary.push({
           ref: item.ref,
           code: 'FORM_AUTOFILL_DISABLED_FOR_SINGLE_TRACK_SURFACE',

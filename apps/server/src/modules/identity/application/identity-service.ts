@@ -2697,6 +2697,7 @@ export class IdentityService implements IdentityPort {
       actorId: row.actor_id,
       actorKind: 'agent',
       agentGrantId: row.grant_id,
+      agentGrantPurpose: row.purpose,
       epoch: row.epoch,
       locationId: row.location_id,
       organizationId: row.organization_id,

@@ -232,9 +232,6 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'admin.model-usage.feature-quotas.update',
       'agent-action.approve',
       'agent-action.reject',
-      'clinical-changeset.adopt',
-      'clinical-changeset.dismiss',
-      'clinical-changeset.edit',
     ] as const
     const humanOnlyBlacklistedReadIds = [
       'admin.model-usage.feature-quotas.read',
@@ -440,6 +437,9 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'clinical-changeset.edit',
       'clinical-changeset.adopt',
       'clinical-changeset.dismiss',
+      'clinical-changeset.sign.preview',
+      'clinical-changeset.sign',
+      'clinical-changeset.recover',
       'agent-action.approve',
       'agent-action.reject',
       'agent-write-approval.read',
@@ -447,6 +447,30 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       const op = getHisOperation(blockedId)
       expect(isBuiltinAssistantAllowedOperation(op), blockedId).toBe(false)
       expect(delegatedIds.has(blockedId), blockedId).toBe(false)
+    }
+
+    // 全部 6 项人类待签批变更操作均不得暴露进内置助手能力清单与工具集（同时保留沙箱评测授权路径）
+    const doctorManifest = buildRoleAgentCapabilitiesManifest('outpatient-doctor')
+    const inpatientManifest = buildRoleAgentCapabilitiesManifest('inpatient-doctor')
+    const clinicianManifestOpIds = new Set([
+      ...doctorManifest.sampleDefaultAllowedOperations.map(op => op.operationId),
+      ...doctorManifest.confirmationOperations.map(op => op.operationId),
+      ...inpatientManifest.sampleDefaultAllowedOperations.map(op => op.operationId),
+      ...inpatientManifest.confirmationOperations.map(op => op.operationId),
+    ])
+    for (const humanChangesetOpId of [
+      'clinical-changeset.edit',
+      'clinical-changeset.adopt',
+      'clinical-changeset.dismiss',
+      'clinical-changeset.sign.preview',
+      'clinical-changeset.sign',
+      'clinical-changeset.recover',
+    ]) {
+      const op = getHisOperation(humanChangesetOpId)
+      expect(isHardBlacklistedHisOperation(op), humanChangesetOpId).toBe(true)
+      expect(classifyHisOperationPermission(op), humanChangesetOpId).toBe('deny')
+      expect(clinicianManifestOpIds.has(humanChangesetOpId), humanChangesetOpId).toBe(false)
+      expect(HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS.has(humanChangesetOpId), humanChangesetOpId).toBe(false)
     }
   })
 })

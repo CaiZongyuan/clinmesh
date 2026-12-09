@@ -265,7 +265,7 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
     const dir = await mkdtemp(join(tmpdir(), 'clinmesh-w3-9-mig-'))
     cleanups.push(async () => rm(dir, { force: true, recursive: true }))
 
-    const preDir = join(dir, 'pre-0151')
+    const preDir = join(dir, 'pre-0152')
     await mkdir(preDir, { recursive: true })
     const allSql = (await readdir(DRIZZLE_DIR))
       .filter(file => /^\d{4}_[a-z0-9-]+\.sql$/.test(file))
@@ -304,7 +304,7 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
         provisionWorkspaceSystemActors(db, { workspaceId: 'ws-alpha' })
         provisionWorkspaceSystemActors(db, { workspaceId: 'ws-beta' })
       } else {
-        // 模拟 pre-0151 存量库：仅存在既有系统主体，尚未回填 actor-clinician-assistant
+        // 模拟 pre-0152 存量库：仅存在既有系统主体，尚未回填 actor-clinician-assistant
         for (const [wsId, createdAt] of [['ws-alpha', tsA], ['ws-beta', tsB]] as const) {
           for (const actorId of [
             'actor-lis-system',
@@ -369,7 +369,7 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
     expect(canonicalStateHash(freshDb)).toBe(freshHash)
     freshDb.close()
 
-    // 路径 2：pre-0151 旧库升级回填
+    // 路径 2：pre-0152 旧库升级回填
     const legacyPath = join(dir, 'legacy.sqlite')
     const legacyDb = openClinMeshDatabase({ databasePath: legacyPath, busyTimeoutMs: 5_000 })
     cleanups.push(async () => { if (legacyDb.driver.open) legacyDb.close() })

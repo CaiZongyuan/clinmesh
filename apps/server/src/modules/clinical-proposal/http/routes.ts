@@ -207,6 +207,7 @@ export function createClinicalProposalRouter(deps: ClinicalProposalRouterDeps): 
   })
 
   router.post('/api/his/v1/clinical-changesets/actions/preview-sign', async (c) => {
+    c.header('Cache-Control', 'no-store')
     try {
       deps.identity.assertTrustedMutation(c.req.raw.headers)
       const actorContext = await actor(c)
@@ -221,6 +222,7 @@ export function createClinicalProposalRouter(deps: ClinicalProposalRouterDeps): 
   })
 
   router.post('/api/his/v1/clinical-changesets/actions/sign', async (c) => {
+    c.header('Cache-Control', 'no-store')
     try {
       deps.identity.assertTrustedMutation(c.req.raw.headers)
       const actorContext = await actor(c)
@@ -237,6 +239,7 @@ export function createClinicalProposalRouter(deps: ClinicalProposalRouterDeps): 
   })
 
   router.post('/api/his/v1/clinical-changesets/actions/recover', async (c) => {
+    c.header('Cache-Control', 'no-store')
     try {
       deps.identity.assertTrustedMutation(c.req.raw.headers)
       const actorContext = await actor(c)

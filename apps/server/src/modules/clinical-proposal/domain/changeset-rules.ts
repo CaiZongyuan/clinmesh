@@ -3,6 +3,7 @@ import {
   CHANGESET_GROUP_ROOT_PREFIX,
   CLINICAL_PROPOSAL_ERROR_CODES,
   canonicalJsonStringify,
+  changesetSignGroupErrorSchema,
   isEnabledChangesetGroupKind,
   isEnabledChangesetSubjectKind,
   isPhysicalExamFindingFieldPath,
@@ -839,7 +840,7 @@ export function resolveGroupExecutionMetadata(
 }
 
 /**
- * 按 A5 优先级计算待签批变更的待处理原因：
+ * 按优先级计算待签批变更的待处理原因：
  * 失败（`fencing-lost` / `group-failed`）优先于对账冻结（`outcome-ambiguous`），
  * 两者均优先于下游退回或取消（`downstream-returned`）；均不存在时返回 `null`（变更回到 `open`）。
  */
@@ -857,8 +858,8 @@ export function resolveChangesetAttentionReason(
     const hasFencingLost = failedGroups.some(group => {
       if (typeof group.error_json !== 'string') return false
       try {
-        const parsed = JSON.parse(group.error_json) as { readonly code?: unknown }
-        return parsed.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_FENCING_LOST
+        const parsed = changesetSignGroupErrorSchema.safeParse(JSON.parse(group.error_json))
+        return parsed.success && parsed.data.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_FENCING_LOST
       } catch {
         return false
       }

@@ -219,6 +219,11 @@ export function isHardBlacklistedHisOperation(op: Pick<HisOperationDefinition, '
   return op.id.startsWith('auth.')
     || op.id.startsWith('agent.')
     || isHumanOnlyNoAgentGrantOperation(op.id)
+    || (
+      op.id.startsWith('clinical-changeset.')
+      && op.id !== 'clinical-changeset.read'
+      && op.id !== 'clinical-changeset.propose'
+    )
 }
 
 /**

@@ -2110,6 +2110,56 @@ it('documents care-team.list and care-team.transfer in clinmesh-doctor and clinm
   expect(inpatientSkill).toContain('handed-off-readonly')
 })
 
+it('documents admin.model-usage.feature-quotas.{read,update} in clinmesh-administrator with human-only policy and payload drift checks', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const adminSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+
+  const expectedExamples = [
+    ['clinmesh admin model-usage feature-quotas get', 'admin.model-usage.feature-quotas.read', 'query', 'read'],
+    ['clinmesh admin model-usage feature-quotas update --input @feature-quota-update.json --idempotency-key <key>', 'admin.model-usage.feature-quotas.update', 'command', 'write'],
+  ] as const
+
+  const lines = commandLines(adminSkill)
+  for (const [example, opId, expectedMode, expectedRisk] of expectedExamples) {
+    expect(lines, `Missing CLI example in clinmesh-administrator: ${example}`).toContain(example)
+    const inspected = inspectExample(program, example)
+    expect(inspected.operation?.id).toBe(opId)
+    expect(inspected.operation?.mode).toBe(expectedMode)
+    expect(inspected.operation?.risk).toBe(expectedRisk)
+    expect(inspected.operation?.roles).toEqual(['administrator'])
+    expect(inspected.operation?.identities).toEqual(['human'])
+    expect(inspected.operation?.worlds).toEqual(['sandbox', 'live'])
+    expect(inspected.operation?.ownerModule).toBe('agent-runtime')
+    expect(inspected.operation?.skill).toBe('clinmesh-administrator')
+  }
+
+  const receiptLine = lines.find(line => line.startsWith('clinmesh command receipt get --operation-id admin.model-usage.feature-quotas.update '))
+  expect(receiptLine).toBeDefined()
+  expect(inspectExample(program, receiptLine!).operation?.id).toBe('command.receipt.get')
+
+  const exampleMatch = adminSkill.match(/`feature-quota-update\.json`[^]*?```json\n([^]*?)\n```/)
+  expect(exampleMatch).not.toBeNull()
+  const parsedExample = JSON.parse(exampleMatch![1]!)
+  const updateOp = getHisOperation('admin.model-usage.feature-quotas.update')
+  expect(updateOp.input.safeParse(parsedExample).success).toBe(true)
+  expect(updateOp.input.safeParse({ ...parsedExample, concurrencyLimit: 0 }).success).toBe(false)
+  expect(updateOp.input.safeParse({ ...parsedExample, expectedVersion: undefined }).success).toBe(false)
+
+  for (const term of [
+    'MODEL_CONCURRENCY_LIMIT',
+    'MODEL_BACKGROUND_SHARE_LIMIT',
+    'EXPECTED_VERSION_CONFLICT',
+    'backgroundSharePercent',
+    'previsit_intake',
+    'followup_agent',
+    'clinical_digest',
+    'background_draft',
+    'external_document_extraction',
+  ]) {
+    expect(adminSkill).toContain(term)
+  }
+})
+
 it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/sign/recover across clinmesh-doctor and clinmesh-inpatient with valid examples and error contracts', async () => {
   const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
   const [doctorSkill, inpatientSkill] = await Promise.all([
