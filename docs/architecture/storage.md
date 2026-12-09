@@ -131,7 +131,7 @@ pnpm --filter @clinmesh/server db:verify
 pnpm --filter @clinmesh/server db:reindex
 pnpm --filter @clinmesh/server db:backup --output ./.data/clinmesh-backup.sqlite
 pnpm --filter @clinmesh/server db:restore --authority-database ./.data/clinmesh.sqlite --backup ./.data/clinmesh-backup.sqlite --destination ./.data/clinmesh-restored.sqlite
-pnpm --filter @clinmesh/server live:init --database ./.data/clinmesh-live.sqlite --admin-email admin@hosp.example --admin-name "管理员"
+pnpm --filter @clinmesh/server live:init --database "$PWD/.data/clinmesh-live.sqlite" --admin-email admin@hosp.example --admin-name "管理员"
 pnpm credentials:reencrypt -- --file ./.data/server-credentials.enc.json
 ```
 
