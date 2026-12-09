@@ -1109,6 +1109,7 @@ export class InboundReliabilityService implements InboundReliabilityPort {
   readonly #heartbeatIntervalsBySource = new Map<string, number>()
   readonly #inFlightBlobRefCounts = new Map<string, number>()
   readonly #inFlightBackfills = new Set<string>()
+  readonly #statusEntityQueues = new Map<string, Promise<void>>()
 
   constructor(options: InboundReliabilityServiceOptions) {
     this.#database = options.database
@@ -1202,6 +1203,37 @@ export class InboundReliabilityService implements InboundReliabilityPort {
 
   #isBlobInFlight(blobKey: string): boolean {
     return (this.#inFlightBlobRefCounts.get(blobKey) ?? 0) > 0
+  }
+
+  async #withStatusEntityLock<T>(
+    input: {
+      readonly workspaceId: string
+      readonly epoch: string
+      readonly portKey: InboundPipelinePortKey
+      readonly sourceSystem: string
+      readonly entityId: string
+    },
+    work: () => Promise<T>,
+  ): Promise<T> {
+    // 跨正常入站与死信重试按实体串行化「读取水位 → 异步执行 handler → 推进持久水位」，
+    // 防止同一实体并发到达两个状态时旧状态 handler 晚完成而覆盖新状态。
+    const key = `${input.workspaceId}\u0000${input.epoch}\u0000${input.portKey}\u0000${input.sourceSystem}\u0000${input.entityId}`
+    const previous = this.#statusEntityQueues.get(key) ?? Promise.resolve()
+    let releaseCurrent!: () => void
+    const current = new Promise<void>((resolve) => {
+      releaseCurrent = resolve
+    })
+    const tail = previous.then(() => current, () => current)
+    this.#statusEntityQueues.set(key, tail)
+    await previous.catch(() => {})
+    try {
+      return await work()
+    } finally {
+      releaseCurrent()
+      if (this.#statusEntityQueues.get(key) === tail) {
+        this.#statusEntityQueues.delete(key)
+      }
+    }
   }
 
   #readStatusEntityWatermark(input: {
@@ -2004,13 +2036,19 @@ export class InboundReliabilityService implements InboundReliabilityPort {
         if (gapCheck.kind === 'gap') {
           gapDetected = true
           const nowIso = this.#now().toISOString()
+          const unionGapFrom = currentCursor?.gap_from_sequence !== null && currentCursor?.gap_from_sequence !== undefined
+            ? Math.min(currentCursor.gap_from_sequence, gapCheck.gapFromSequence)
+            : gapCheck.gapFromSequence
+          const unionGapTo = currentCursor?.gap_to_sequence !== null && currentCursor?.gap_to_sequence !== undefined
+            ? Math.max(currentCursor.gap_to_sequence, gapCheck.gapToSequence)
+            : gapCheck.gapToSequence
           this.#upsertCursorRow({
             workspaceId: input.workspaceId,
             epoch: input.epoch,
             portKey,
             sourceSystem: input.sourceSystem,
-            gapFromSequence: gapCheck.gapFromSequence,
-            gapToSequence: gapCheck.gapToSequence,
+            gapFromSequence: unionGapFrom,
+            gapToSequence: unionGapTo,
             updatedAt: nowIso,
           })
           this.#emitTelemetry({
@@ -2187,12 +2225,130 @@ export class InboundReliabilityService implements InboundReliabilityPort {
     const parsed = parsedResult.parsed
     const nowIso = this.#now().toISOString()
 
-    // 2. Control envelopes (handshake / heartbeat) update cursor directly.
-    if (parsed.kind === 'handshake') {
+    // 2. Control envelopes (handshake / heartbeat): always record heartbeat interval;
+    //    must run sequence gap detection BEFORE advancing last_sequence so missed events are never skipped!
+    if (parsed.kind === 'handshake' || parsed.kind === 'heartbeat') {
       this.#heartbeatIntervalsBySource.set(
         this.#heartbeatKey(input.workspaceId, input.epoch, portKey, input.sourceSystem),
         parsed.heartbeatIntervalMs,
       )
+    }
+
+    // 3. Sequence duplicate / gap check on ALL non-backfill push messages (including handshake/heartbeat)
+    //    when a cursor sequence already exists.
+    let backfillSummary: IngestMessageResult['backfill']
+    if (input.isBackfill !== true && parsed.sequence !== undefined) {
+      const existingCursor = this.#readCursorRow(input.workspaceId, input.epoch, portKey, input.sourceSystem)
+      if (existingCursor !== undefined && existingCursor.last_sequence !== null) {
+        const gapCheck = detectInboundSequenceGap(existingCursor.last_sequence, parsed.sequence)
+        if (gapCheck.kind === 'duplicate-or-stale') {
+          if (parsed.kind === 'handshake' || parsed.kind === 'heartbeat') {
+            // 重复或旧序号控制帧仅刷新活性与订阅状态，不回退 last_sequence 或破坏既有缺口。
+            this.#upsertCursorRow({
+              workspaceId: input.workspaceId,
+              epoch: input.epoch,
+              portKey,
+              sourceSystem: input.sourceSystem,
+              subscriptionStatus: parsed.kind === 'heartbeat' ? 'active' : parsed.subscriptionStatus,
+              ...(parsed.kind === 'heartbeat' || parsed.subscriptionStatus === 'active'
+                ? { lastHeartbeatAt: parsed.occurredAt }
+                : {}),
+              updatedAt: nowIso,
+            })
+            return { outcome: 'accepted', payloadSha256: sha256 }
+          }
+          return { outcome: 'duplicate', payloadSha256: sha256 }
+        }
+        if (gapCheck.kind === 'gap') {
+          const isControlEnvelope = parsed.kind === 'handshake' || parsed.kind === 'heartbeat'
+          const controlLiveness = isControlEnvelope
+            ? {
+                subscriptionStatus: parsed.kind === 'heartbeat' ? 'active' as const : parsed.subscriptionStatus,
+                ...(parsed.kind === 'heartbeat' || parsed.subscriptionStatus === 'active'
+                  ? { lastHeartbeatAt: parsed.occurredAt }
+                  : {}),
+              }
+            : {}
+          const unionGapFrom = existingCursor.gap_from_sequence !== null
+            ? Math.min(existingCursor.gap_from_sequence, gapCheck.gapFromSequence)
+            : gapCheck.gapFromSequence
+          const unionGapTo = existingCursor.gap_to_sequence !== null
+            ? Math.max(existingCursor.gap_to_sequence, gapCheck.gapToSequence)
+            : gapCheck.gapToSequence
+
+          if (input.autoBackfillGaps !== false) {
+            this.#upsertCursorRow({
+              workspaceId: input.workspaceId,
+              epoch: input.epoch,
+              portKey,
+              sourceSystem: input.sourceSystem,
+              ...controlLiveness,
+              gapFromSequence: unionGapFrom,
+              gapToSequence: unionGapTo,
+              updatedAt: nowIso,
+            })
+            this.#emitTelemetry({
+              event: 'inbound.gap-detected',
+              workspaceId: input.workspaceId,
+              epoch: input.epoch,
+              portKey,
+              sourceSystem: input.sourceSystem,
+              gapFromSequence: gapCheck.gapFromSequence,
+              gapToSequence: gapCheck.gapToSequence,
+              timestamp: nowIso,
+            })
+            const bf = await this.#runBackfillInternal({
+              workspaceId: input.workspaceId,
+              epoch: input.epoch,
+              scenarioRunId,
+              portKey,
+              sourceSystem: input.sourceSystem,
+              fromSequence: gapCheck.gapFromSequence,
+              toSequence: gapCheck.gapToSequence,
+            })
+            backfillSummary = {
+              gapFromSequence: gapCheck.gapFromSequence,
+              gapToSequence: gapCheck.gapToSequence,
+              outcome: bf.outcome,
+              processedCount: bf.processedCount,
+              deadLetteredCount: bf.deadLetteredCount,
+            }
+            if (bf.outcome === 'failed') {
+              return {
+                outcome: 'gap-backfill-failed',
+                payloadSha256: sha256,
+                backfill: backfillSummary,
+              }
+            }
+          } else if (isControlEnvelope) {
+            // 关闭自动补拉时，携带跳跃序号的心跳／握手仍登记缺口并更新心跳时间，绝不越过缺口推进 last_sequence。
+            this.#upsertCursorRow({
+              workspaceId: input.workspaceId,
+              epoch: input.epoch,
+              portKey,
+              sourceSystem: input.sourceSystem,
+              ...controlLiveness,
+              gapFromSequence: unionGapFrom,
+              gapToSequence: unionGapTo,
+              updatedAt: nowIso,
+            })
+            this.#emitTelemetry({
+              event: 'inbound.gap-detected',
+              workspaceId: input.workspaceId,
+              epoch: input.epoch,
+              portKey,
+              sourceSystem: input.sourceSystem,
+              gapFromSequence: gapCheck.gapFromSequence,
+              gapToSequence: gapCheck.gapToSequence,
+              timestamp: nowIso,
+            })
+            return { outcome: 'accepted', payloadSha256: sha256 }
+          }
+        }
+      }
+    }
+
+    if (parsed.kind === 'handshake') {
       this.#advanceCursorAfterSequence({
         workspaceId: input.workspaceId,
         epoch: input.epoch,
@@ -2204,14 +2360,14 @@ export class InboundReliabilityService implements InboundReliabilityPort {
         heartbeatAt: parsed.subscriptionStatus === 'active' ? parsed.occurredAt : undefined,
         subscriptionStatus: parsed.subscriptionStatus,
       })
-      return { outcome: 'accepted', payloadSha256: sha256 }
+      return {
+        outcome: 'accepted',
+        payloadSha256: sha256,
+        ...(backfillSummary === undefined ? {} : { backfill: backfillSummary }),
+      }
     }
 
     if (parsed.kind === 'heartbeat') {
-      this.#heartbeatIntervalsBySource.set(
-        this.#heartbeatKey(input.workspaceId, input.epoch, portKey, input.sourceSystem),
-        parsed.heartbeatIntervalMs,
-      )
       this.#advanceCursorAfterSequence({
         workspaceId: input.workspaceId,
         epoch: input.epoch,
@@ -2223,101 +2379,116 @@ export class InboundReliabilityService implements InboundReliabilityPort {
         heartbeatAt: parsed.occurredAt,
         subscriptionStatus: 'active',
       })
-      return { outcome: 'accepted', payloadSha256: sha256 }
-    }
-
-    // 3. Sequence duplicate / gap check on non-backfill push messages when cursor already exists.
-    let backfillSummary: IngestMessageResult['backfill']
-    if (input.isBackfill !== true && parsed.sequence !== undefined) {
-      const existingCursor = this.#readCursorRow(input.workspaceId, input.epoch, portKey, input.sourceSystem)
-      if (existingCursor !== undefined && existingCursor.last_sequence !== null) {
-        const gapCheck = detectInboundSequenceGap(existingCursor.last_sequence, parsed.sequence)
-        if (gapCheck.kind === 'duplicate-or-stale') {
-          return { outcome: 'duplicate', payloadSha256: sha256 }
-        }
-        if (gapCheck.kind === 'gap' && input.autoBackfillGaps !== false) {
-          const unionGapFrom = existingCursor.gap_from_sequence !== null
-            ? Math.min(existingCursor.gap_from_sequence, gapCheck.gapFromSequence)
-            : gapCheck.gapFromSequence
-          const unionGapTo = existingCursor.gap_to_sequence !== null
-            ? Math.max(existingCursor.gap_to_sequence, gapCheck.gapToSequence)
-            : gapCheck.gapToSequence
-          this.#upsertCursorRow({
-            workspaceId: input.workspaceId,
-            epoch: input.epoch,
-            portKey,
-            sourceSystem: input.sourceSystem,
-            gapFromSequence: unionGapFrom,
-            gapToSequence: unionGapTo,
-            updatedAt: nowIso,
-          })
-          this.#emitTelemetry({
-            event: 'inbound.gap-detected',
-            workspaceId: input.workspaceId,
-            epoch: input.epoch,
-            portKey,
-            sourceSystem: input.sourceSystem,
-            gapFromSequence: gapCheck.gapFromSequence,
-            gapToSequence: gapCheck.gapToSequence,
-            timestamp: nowIso,
-          })
-          const bf = await this.#runBackfillInternal({
-            workspaceId: input.workspaceId,
-            epoch: input.epoch,
-            scenarioRunId,
-            portKey,
-            sourceSystem: input.sourceSystem,
-            fromSequence: gapCheck.gapFromSequence,
-            toSequence: gapCheck.gapToSequence,
-          })
-          backfillSummary = {
-            gapFromSequence: gapCheck.gapFromSequence,
-            gapToSequence: gapCheck.gapToSequence,
-            outcome: bf.outcome,
-            processedCount: bf.processedCount,
-            deadLetteredCount: bf.deadLetteredCount,
-          }
-          if (bf.outcome === 'failed') {
-            return {
-              outcome: 'gap-backfill-failed',
-              payloadSha256: sha256,
-              backfill: backfillSummary,
-            }
-          }
-        }
+      return {
+        outcome: 'accepted',
+        payloadSha256: sha256,
+        ...(backfillSummary === undefined ? {} : { backfill: backfillSummary }),
       }
     }
 
-    // 4. Status stream monotonic stateSequence guard (forward-only, never rolls back, persisted in SQLite).
+    // 4 & 5. Status stream monotonic stateSequence guard + handler execution + watermark commit:
+    //        for status-event, serialize per entity across concurrent ingest and dead-letter retry.
     if (parsed.kind === 'status-event') {
-      const currentStateSeq = this.#readStatusEntityWatermark({
+      const statusResult = await this.#withStatusEntityLock({
         workspaceId: input.workspaceId,
         epoch: input.epoch,
         portKey,
         sourceSystem: input.sourceSystem,
         entityId: parsed.entityId,
-      })
-      const comparison = compareMonotonicStateSequence(currentStateSeq, parsed.stateSequence)
-      if (comparison === 'duplicate' || comparison === 'regressed') {
-        this.#advanceCursorAfterSequence({
+      }, async (): Promise<IngestMessageResult> => {
+        const currentStateSeq = this.#readStatusEntityWatermark({
           workspaceId: input.workspaceId,
           epoch: input.epoch,
           portKey,
           sourceSystem: input.sourceSystem,
-          sequence: parsed.sequence,
-          cursorToken: parsed.cursorToken,
-          occurredAt: parsed.occurredAt,
+          entityId: parsed.entityId,
         })
-        return {
-          outcome: comparison === 'duplicate' ? 'duplicate' : 'ignored-stale',
+        const comparison = compareMonotonicStateSequence(currentStateSeq, parsed.stateSequence)
+        if (comparison === 'duplicate' || comparison === 'regressed') {
+          this.#advanceCursorAfterSequence({
+            workspaceId: input.workspaceId,
+            epoch: input.epoch,
+            portKey,
+            sourceSystem: input.sourceSystem,
+            sequence: parsed.sequence,
+            cursorToken: parsed.cursorToken,
+            occurredAt: parsed.occurredAt,
+          })
+          return {
+            outcome: comparison === 'duplicate' ? 'duplicate' : 'ignored-stale',
+            payloadSha256: sha256,
+            ...(backfillSummary === undefined ? {} : { backfill: backfillSummary }),
+          }
+        }
+
+        const execution = await this.#executeParsedEvent({
+          workspaceId: input.workspaceId,
+          epoch: input.epoch,
+          scenarioRunId,
+          portKey,
+          sourceSystem: input.sourceSystem,
+          messageId: parsed.messageId,
+          sequence: parsed.sequence,
+          occurredAt: parsed.occurredAt,
+          revision: undefined,
+          diagnosticCategory: undefined,
+          payload: parsed.payload,
           payloadSha256: sha256,
+          rawBytes: bytes,
+          isRetry: false,
+          isBackfill: input.isBackfill === true,
+        })
+
+        if (execution.outcome === 'dead-letter') {
+          const quarantined = await quarantine(
+            execution.failureKind,
+            execution.failureSummary,
+            parsed.sequence,
+            parsed.messageId,
+          )
+          return {
+            ...quarantined,
+            ...(backfillSummary === undefined ? {} : { backfill: backfillSummary }),
+          }
+        }
+
+        if (execution.outcome === 'accepted') {
+          this.#recordStatusEntityWatermark({
+            workspaceId: input.workspaceId,
+            epoch: input.epoch,
+            portKey,
+            sourceSystem: input.sourceSystem,
+            entityId: parsed.entityId,
+            stateSequence: parsed.stateSequence,
+            updatedAt: nowIso,
+          })
+        }
+
+        if (parsed.sequence !== undefined) {
+          this.#advanceCursorAfterSequence({
+            workspaceId: input.workspaceId,
+            epoch: input.epoch,
+            portKey,
+            sourceSystem: input.sourceSystem,
+            sequence: parsed.sequence,
+            cursorToken: parsed.cursorToken,
+            occurredAt: parsed.occurredAt,
+          })
+        }
+
+        return {
+          outcome: execution.outcome,
+          payloadSha256: sha256,
+          systemActorId: execution.systemActorId,
+          systemRoleCode: execution.systemRoleCode,
           ...(backfillSummary === undefined ? {} : { backfill: backfillSummary }),
         }
-      }
+      })
+      return statusResult
     }
 
-    // 5. Execute business handler under the port/category-selected active system principal.
-    const diagnosticCategory = parsed.kind === 'data-event' ? parsed.diagnosticCategory : undefined
+    // 5. Execute business handler for non-status data-event under the port/category-selected active system principal.
+    const diagnosticCategory = parsed.diagnosticCategory
     const execution = await this.#executeParsedEvent({
       workspaceId: input.workspaceId,
       epoch: input.epoch,
@@ -2327,7 +2498,7 @@ export class InboundReliabilityService implements InboundReliabilityPort {
       messageId: parsed.messageId,
       sequence: parsed.sequence,
       occurredAt: parsed.occurredAt,
-      revision: parsed.kind === 'data-event' ? parsed.revision : undefined,
+      revision: parsed.revision,
       diagnosticCategory,
       payload: parsed.payload,
       payloadSha256: sha256,
@@ -2347,18 +2518,6 @@ export class InboundReliabilityService implements InboundReliabilityPort {
         ...quarantined,
         ...(backfillSummary === undefined ? {} : { backfill: backfillSummary }),
       }
-    }
-
-    if (parsed.kind === 'status-event' && execution.outcome === 'accepted') {
-      this.#recordStatusEntityWatermark({
-        workspaceId: input.workspaceId,
-        epoch: input.epoch,
-        portKey,
-        sourceSystem: input.sourceSystem,
-        entityId: parsed.entityId,
-        stateSequence: parsed.stateSequence,
-        updatedAt: nowIso,
-      })
     }
 
     // Advance cursor after successful / duplicate / ignored-stale processing when sequence is present.
@@ -3593,41 +3752,47 @@ export class InboundReliabilityService implements InboundReliabilityPort {
             recoveryFailureSummary = parsed.failureSummary
           } else if (parsed.parsed.kind === 'handshake' || parsed.parsed.kind === 'heartbeat') {
             retrySucceeded = true
-          } else {
-            // 与正常入站路径共享同一持久化状态流单调水位守卫：防止重启后或落后状态死信重放覆盖更新状态，并在重试成功后推进水位。
-            let skippedStaleStatus = false
-            if (parsed.parsed.kind === 'status-event') {
+          } else if (parsed.parsed.kind === 'status-event') {
+            const statusEvent = parsed.parsed
+            const statusRawBytes = recoveredBytes
+            // 与正常入站共享按实体的异步串行化锁 + 持久化单调水位守卫：
+            // 覆盖「读取水位 → 执行异步 handler → 推进水位」完整临界区，避免与并发入站交错导致旧状态回退覆盖。
+            await this.#withStatusEntityLock({
+              workspaceId: existing.workspaceId,
+              epoch: existing.epoch,
+              portKey: existing.portKey,
+              sourceSystem: existing.sourceSystem,
+              entityId: statusEvent.entityId,
+            }, async () => {
               const currentStateSeq = this.#readStatusEntityWatermark({
                 workspaceId: existing.workspaceId,
                 epoch: existing.epoch,
                 portKey: existing.portKey,
                 sourceSystem: existing.sourceSystem,
-                entityId: parsed.parsed.entityId,
+                entityId: statusEvent.entityId,
               })
-              const comparison = compareMonotonicStateSequence(currentStateSeq, parsed.parsed.stateSequence)
+              const comparison = compareMonotonicStateSequence(currentStateSeq, statusEvent.stateSequence)
               if (comparison === 'duplicate' || comparison === 'regressed') {
-                skippedStaleStatus = true
                 retrySucceeded = true
                 staleStatusResolutionNote = comparison === 'duplicate'
                   ? '重试状态事件已被相同状态序号处理，跳过回放并关闭死信'
                   : '重试状态事件状态序号落后于当前最新状态，跳过回放防止状态回退并关闭死信'
+                return
               }
-            }
-            if (!skippedStaleStatus) {
               const execResult = await this.#executeParsedEvent({
                 workspaceId: existing.workspaceId,
                 epoch: existing.epoch,
                 scenarioRunId: input.context.scenarioRunId,
                 portKey: existing.portKey,
                 sourceSystem: existing.sourceSystem,
-                messageId: parsed.parsed.messageId,
-                sequence: parsed.parsed.sequence,
-                occurredAt: parsed.parsed.occurredAt,
-                revision: parsed.parsed.kind === 'data-event' ? parsed.parsed.revision : undefined,
-                diagnosticCategory: parsed.parsed.kind === 'data-event' ? parsed.parsed.diagnosticCategory : undefined,
-                payload: parsed.parsed.payload,
+                messageId: statusEvent.messageId,
+                sequence: statusEvent.sequence,
+                occurredAt: statusEvent.occurredAt,
+                revision: undefined,
+                diagnosticCategory: undefined,
+                payload: statusEvent.payload,
                 payloadSha256: recoveredSha256,
-                rawBytes: recoveredBytes,
+                rawBytes: statusRawBytes,
                 isRetry: true,
                 isBackfill: recoverySource !== 'blob',
                 deadLetterId: existing.deadLetterId,
@@ -3637,20 +3802,43 @@ export class InboundReliabilityService implements InboundReliabilityPort {
                 recoveryFailureSummary = execResult.failureSummary
               } else {
                 retrySucceeded = true
-                if (
-                  parsed.parsed.kind === 'status-event'
-                  && execResult.outcome === 'accepted'
-                ) {
+                if (execResult.outcome === 'accepted') {
                   this.#recordStatusEntityWatermark({
                     workspaceId: existing.workspaceId,
                     epoch: existing.epoch,
                     portKey: existing.portKey,
                     sourceSystem: existing.sourceSystem,
-                    entityId: parsed.parsed.entityId,
-                    stateSequence: parsed.parsed.stateSequence,
+                    entityId: statusEvent.entityId,
+                    stateSequence: statusEvent.stateSequence,
                   })
                 }
               }
+            })
+          } else {
+            const dataEvent = parsed.parsed
+            const execResult = await this.#executeParsedEvent({
+              workspaceId: existing.workspaceId,
+              epoch: existing.epoch,
+              scenarioRunId: input.context.scenarioRunId,
+              portKey: existing.portKey,
+              sourceSystem: existing.sourceSystem,
+              messageId: dataEvent.messageId,
+              sequence: dataEvent.sequence,
+              occurredAt: dataEvent.occurredAt,
+              revision: dataEvent.revision,
+              diagnosticCategory: dataEvent.diagnosticCategory,
+              payload: dataEvent.payload,
+              payloadSha256: recoveredSha256,
+              rawBytes: recoveredBytes,
+              isRetry: true,
+              isBackfill: recoverySource !== 'blob',
+              deadLetterId: existing.deadLetterId,
+            })
+            if (execResult.outcome === 'dead-letter') {
+              recoveryFailureKind = execResult.failureKind
+              recoveryFailureSummary = execResult.failureSummary
+            } else {
+              retrySucceeded = true
             }
           }
         }

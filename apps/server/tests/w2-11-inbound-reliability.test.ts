@@ -31,6 +31,7 @@ import {
   restoreDatabase,
 } from '../src/infrastructure/sqlite/database.ts'
 import {
+  CRITICAL_ALERT_STATUS_PORT,
   DIAGNOSTIC_REPORT_FEED_PORT,
   INBOUND_DEAD_LETTER_BLOB_PREFIX,
   InboundMessageProcessingError,
@@ -2343,5 +2344,273 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
     })
     expect(stalePushAfterRestart.outcome).toBe('ignored-stale')
     expect(restartedHandlerSeqs).toEqual([])
+  }, 30_000)
+
+  it('心跳／握手推进游标前执行序号缺口检测，且按实体串行化并发状态入站与死信重试', async () => {
+    const dir = await makeTempDir('clinmesh-w2-11-hb-gap-and-entity-lock-')
+    const { suite, runtimePromise } = createSliceRuntimeWithReferenceAdapters({
+      dir,
+      now: () => new Date('2026-12-08T15:00:00.000Z'),
+    })
+    const runtime = await runtimePromise
+    closeFns.push(() => runtime.close())
+
+    const adminCookie = await signIn(runtime)
+    const adminSession = await runtime.identity.resolveSessionContext(new Headers({ cookie: adminCookie }))
+
+    // 1. Heartbeat with jumping streamSequence MUST detect gap BEFORE advancing last_sequence!
+    const hbSource = 'alert-hb-gap-src'
+    const hbAppliedSeqs: number[] = []
+    runtime.inboundReliability.registerMessageHandler('critical-alert-status', (ctx) => {
+      if (ctx.sequence !== undefined) hbAppliedSeqs.push(ctx.sequence)
+      return { outcome: 'accepted' }
+    }, { sourceSystem: hbSource })
+
+    const makeAlertEvt = (seq: number, stateSequence: number, alertId: string, state: 'raised' | 'acknowledged' | 'acted' = 'raised') => ({
+      ...suite.criticalAlertStatus.emitStatusUpdate({
+        sourceSystem: hbSource,
+        alertId,
+        patientId: 'patient-1',
+        diagnosticReportId: `RPT-${alertId}`,
+        diagnosticReportVersion: 1,
+        state,
+        stateSequence,
+        severity: 'critical',
+        summaryZh: '心跳缺口测试',
+        ...(state === 'acknowledged'
+          ? { acknowledgedByStaffId: 'DOC-1', acknowledgedAt: '2026-12-08T15:00:00.000Z' }
+          : {}),
+        ...(state === 'acted'
+          ? { actedAt: '2026-12-08T15:00:00.000Z' }
+          : {}),
+        readOnly: true,
+      }).envelope,
+      streamSequence: seq,
+    })
+
+    const makeHeartbeat = (seq: number, occurredAt: string) => ({
+      ...suite.criticalAlertStatus.emitHeartbeat(hbSource),
+      streamSequence: seq,
+      occurredAt,
+    })
+
+    // Seed seq = 1
+    const initEvt = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: hbSource,
+      rawPayload: JSON.stringify(makeAlertEvt(1, 1, 'ALERT-HB-1')),
+    })
+    expect(initEvt.outcome).toBe('accepted')
+
+    // Heartbeat at seq = 5 with autoBackfillGaps = false MUST record gap [2, 4] and keep lastSequence = 1
+    const hbNoBf = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: hbSource,
+      rawPayload: JSON.stringify(makeHeartbeat(5, '2026-12-08T15:01:00.000Z')),
+      autoBackfillGaps: false,
+    })
+    expect(hbNoBf.outcome).toBe('accepted')
+    const afterHbNoBf = runtime.inboundReliability.getCursor({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: hbSource,
+    })
+    expect(afterHbNoBf?.lastSequence).toBe(1)
+    expect(afterHbNoBf?.gapFromSequence).toBe(2)
+    expect(afterHbNoBf?.gapToSequence).toBe(4)
+    expect(afterHbNoBf?.lastHeartbeatAt).toBe('2026-12-08T15:01:00.000Z')
+
+    // Missed event seq = 2 arrives -> MUST NOT be dropped as duplicate!
+    const missedSeq2 = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: hbSource,
+      rawPayload: JSON.stringify(makeAlertEvt(2, 1, 'ALERT-HB-2')),
+    })
+    expect(missedSeq2.outcome).toBe('accepted')
+    expect(hbAppliedSeqs).toEqual([1, 2])
+
+    // Now heartbeat at seq = 5 with autoBackfillGaps = true (failing backfill) -> gap-backfill-failed, lastSequence stays 2!
+    const alertPort = runtime.moduleHost.ports.resolve(CRITICAL_ALERT_STATUS_PORT)
+    let failHbBackfill = true
+    alertPort.pollStatusUpdates = async (arg) => {
+      if (failHbBackfill) {
+        return { status: 'unknown', provider: 'external-adapter', reason: '模拟心跳缺口补拉失败', retryable: true }
+      }
+      const from = arg.fromSequence ?? 3
+      const to = arg.toSequence ?? 4
+      const events = []
+      for (let s = from; s <= to; s += 1) {
+        events.push(makeAlertEvt(s, 1, `ALERT-HB-${s}`))
+      }
+      return {
+        status: 'ready',
+        provider: 'external-adapter',
+        retrievedAt: '2026-12-08T15:02:00.000Z',
+        sourceSystem: hbSource,
+        events,
+        hasMore: false,
+      }
+    }
+
+    const hbFailedBf = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: hbSource,
+      rawPayload: JSON.stringify(makeHeartbeat(5, '2026-12-08T15:02:00.000Z')),
+    })
+    expect(hbFailedBf.outcome).toBe('gap-backfill-failed')
+    const afterHbFailed = runtime.inboundReliability.getCursor({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: hbSource,
+    })
+    expect(afterHbFailed?.lastSequence).toBe(2)
+    expect(afterHbFailed?.gapFromSequence).toBe(3)
+    expect(afterHbFailed?.gapToSequence).toBe(4)
+
+    // Once backfill succeeds, heartbeat seq = 5 recovers [3, 4] and then advances lastSequence to 5!
+    failHbBackfill = false
+    const hbRecovered = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: hbSource,
+      rawPayload: JSON.stringify(makeHeartbeat(5, '2026-12-08T15:03:00.000Z')),
+    })
+    expect(hbRecovered.outcome).toBe('accepted')
+    expect(hbAppliedSeqs).toEqual([1, 2, 3, 4])
+    const afterHbRecovered = runtime.inboundReliability.getCursor({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: hbSource,
+    })
+    expect(afterHbRecovered?.lastSequence).toBe(5)
+    expect(afterHbRecovered?.gapFromSequence).toBeNull()
+
+    // 2. Per-entity serialization across concurrent async ingest and dead-letter retry
+    const lockSource = 'alert-entity-lock-src'
+    const completionOrder: number[] = []
+    let releaseState1!: () => void
+    let state1EnteredResolve!: () => void
+    const state1Entered = new Promise<void>((resolve) => {
+      state1EnteredResolve = resolve
+    })
+    let releaseState4!: () => void
+    let state4EnteredResolve!: () => void
+    const state4Entered = new Promise<void>((resolve) => {
+      state4EnteredResolve = resolve
+    })
+    let failState3 = true
+
+    runtime.inboundReliability.registerMessageHandler('critical-alert-status', async (ctx) => {
+      const stateSeq = (ctx.payload as { stateSequence: number }).stateSequence
+      if (stateSeq === 1) {
+        state1EnteredResolve()
+        await new Promise<void>((resolve) => { releaseState1 = resolve })
+      }
+      if (stateSeq === 3 && failState3) {
+        return { outcome: 'dead-letter', failureKind: 'handler-error', failureSummary: '状态3首次失败' }
+      }
+      if (stateSeq === 4) {
+        state4EnteredResolve()
+        await new Promise<void>((resolve) => { releaseState4 = resolve })
+      }
+      completionOrder.push(stateSeq)
+      return { outcome: 'accepted' }
+    }, { sourceSystem: lockSource })
+
+    const makeLockEvt = (seq: number, stateSequence: number, state: 'raised' | 'acknowledged' | 'acted') => ({
+      ...suite.criticalAlertStatus.emitStatusUpdate({
+        sourceSystem: lockSource,
+        alertId: 'ALERT-LOCK-01',
+        patientId: 'patient-1',
+        diagnosticReportId: 'RPT-LOCK-01',
+        diagnosticReportVersion: 1,
+        state,
+        stateSequence,
+        severity: 'critical',
+        summaryZh: '并发实体锁测试',
+        ...(state === 'acknowledged'
+          ? { acknowledgedByStaffId: 'DOC-1', acknowledgedAt: '2026-12-08T15:04:00.000Z' }
+          : {}),
+        ...(state === 'acted'
+          ? { actedAt: '2026-12-08T15:05:00.000Z' }
+          : {}),
+        readOnly: true,
+      }).envelope,
+      streamSequence: seq,
+    })
+
+    // 2a. Start slow state 1, wait until it enters async handler, then concurrently send fast state 2.
+    const p1 = runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: lockSource,
+      rawPayload: JSON.stringify(makeLockEvt(1, 1, 'raised')),
+      autoBackfillGaps: false,
+    })
+    await state1Entered
+    const p2 = runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: lockSource,
+      rawPayload: JSON.stringify(makeLockEvt(2, 2, 'acknowledged')),
+      autoBackfillGaps: false,
+    })
+    // Give event loop a tick; state 2 MUST still be waiting behind state 1!
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(completionOrder).toEqual([])
+    releaseState1()
+    const [r1, r2] = await Promise.all([p1, p2])
+    expect(r1.outcome).toBe('accepted')
+    expect(r2.outcome).toBe('accepted')
+    expect(completionOrder).toEqual([1, 2])
+
+    // 2b. Dead-letter state 3, then overlap slow state 4 ingest with retryDeadLetter(state 3).
+    const s3Dead = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: lockSource,
+      rawPayload: JSON.stringify(makeLockEvt(3, 3, 'acknowledged')),
+      autoBackfillGaps: false,
+    })
+    expect(s3Dead.outcome).toBe('dead-lettered')
+    failState3 = false
+
+    const p4 = runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'critical-alert-status',
+      sourceSystem: lockSource,
+      rawPayload: JSON.stringify(makeLockEvt(4, 4, 'acted')),
+      autoBackfillGaps: false,
+    })
+    await state4Entered
+    const pRetry3 = runtime.inboundReliability.retryDeadLetter({
+      context: adminSession.actor,
+      deadLetterId: s3Dead.deadLetter!.deadLetterId,
+      idempotencyKey: randomUUID(),
+    })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(completionOrder).toEqual([1, 2])
+    releaseState4()
+    const [r4, rRetry3] = await Promise.all([p4, pRetry3])
+    expect(r4.outcome).toBe('accepted')
+    expect(rRetry3.data.outcome).toBe('resolved')
+    // State 3 retry waited for state 4 to commit watermark=4, then saw 3 < 4 and skipped handler!
+    expect(completionOrder).toEqual([1, 2, 4])
   }, 30_000)
 })
