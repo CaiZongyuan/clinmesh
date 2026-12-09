@@ -132,7 +132,7 @@ pnpm --filter @clinmesh/server db:reindex
 pnpm --filter @clinmesh/server db:backup --output ./.data/clinmesh-backup.sqlite
 pnpm --filter @clinmesh/server db:restore --authority-database ./.data/clinmesh.sqlite --backup ./.data/clinmesh-backup.sqlite --destination ./.data/clinmesh-restored.sqlite
 pnpm --filter @clinmesh/server live:init --database "$PWD/.data/clinmesh-live.sqlite" --admin-email admin@hosp.example --admin-name "管理员"
-pnpm credentials:reencrypt -- --file ./.data/server-credentials.enc.json
+pnpm credentials:reencrypt -- --file "$PWD/.data/server-credentials.enc.json"
 ```
 
 - **备份与校验**：`db:backup` 使用 SQLite 在线备份 API 生成新文件（禁止连接活跃时直接复制 `.sqlite` 主文件），校验 schema version、`integrity_check`、`foreign_key_check` 及 canonical state hash（口径见[确定性与故障注入](simulation.md#104-确定性与故障注入)）；非空库运行 `db:migrate` 前自动生成升级前备份（若残留已退役历史资金表则以 `PAYMENT_CUTOVER_REQUIRED` 拒绝普通迁移）。

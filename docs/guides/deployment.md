@@ -95,10 +95,10 @@ pnpm guidelines:sync -- --check
 ```sh
 CLINMESH_CREDENTIAL_MASTER_KEY="<新主密钥>" \
 CLINMESH_CREDENTIAL_MASTER_KEY_PREVIOUS="<旧主密钥>" \
-pnpm credentials:reencrypt -- --file .data/server-credentials.enc.json
+pnpm credentials:reencrypt -- --file "$PWD/.data/server-credentials.enc.json"
 ```
 
-若配置的主密钥与密文文件不匹配，服务端与 CLI 均返回确定性错误 `CREDENTIAL_MASTER_KEY_MISMATCH`，不会静默覆盖或丢弃既有凭据（命令转发至 `pnpm --filter @clinmesh/server credentials:reencrypt`）。
+若配置的主密钥与密文文件不匹配，服务端与 CLI 均返回确定性错误 `CREDENTIAL_MASTER_KEY_MISMATCH`，不会静默覆盖或丢弃既有凭据（命令转发至 `pnpm --filter @clinmesh/server credentials:reencrypt`，显式传入 `--file` 时须使用仓库根目录绝对路径如 `"$PWD/.data/server-credentials.enc.json"`，确保与服务端 `.env` 指向同一文件）。
 - **服务端默认配置（`.env`）**：在 `.env` 配置 OpenAI 兼容端点作为默认后端模型源（`baseURL` 须填包含 `/v1` 的实际 API 根路径；`CLINMESH_AI_BASE_URL`、`CLINMESH_AI_API_KEY`、`CLINMESH_AI_BRIEF_MODEL` 与 `CLINMESH_AI_INVESTIGATION_MODEL` **四项必须同时配置**，缺项或仅填 `CLINMESH_AI_CONSULTATION_MODEL` 会导致启动校验失败；单次生成默认超时 60 秒，`CLINMESH_AI_TIMEOUT_MS` 可在 `100`–`600000` 间覆盖）：
 
 ```dotenv
