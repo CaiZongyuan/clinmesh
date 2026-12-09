@@ -1,3 +1,4 @@
+import { isIP } from 'node:net'
 import {
   DEPLOYMENT_POLICY_ERROR_CODE,
   DEPLOYMENT_POLICY_KEYS,
@@ -11,8 +12,13 @@ import {
 } from '@clinmesh/contracts/runtime-assembly'
 import {
   createPrivateHostAllowlistMatcher,
+  isAlwaysBlockedMetadataHost,
+  isAlwaysForbiddenIp,
+  isLoopbackHost,
+  isRfc1918OrUlaPrivateIp,
+  stripIpv6Brackets,
   type PrivateHostAllowlistMatcher,
-} from '../infrastructure/agents/byok-ssrf-guard.ts'
+} from './ip-address-guard.ts'
 import { createPortToken } from './unit-of-work.ts'
 
 declare const __CLINMESH_PRODUCTION_BUILD__: boolean | undefined
@@ -125,11 +131,14 @@ function isSameEndpointBase(candidate: string, registered: string): boolean {
   return left.path.startsWith(`${right.path}/`)
 }
 
-function isLoopbackHost(hostname: string): boolean {
-  const bare = hostname.startsWith('[') && hostname.endsWith(']')
-    ? hostname.slice(1, -1).toLowerCase()
-    : hostname.toLowerCase().replace(/\.$/, '')
-  return bare === 'localhost' || bare === '127.0.0.1' || bare === '::1'
+export function isHospitalIntranetUrl(
+  parsed: URL,
+  privateHostMatcher: PrivateHostAllowlistMatcher,
+): boolean {
+  if (isLoopbackHost(parsed.hostname)) return true
+  if (isRfc1918OrUlaPrivateIp(parsed.hostname)) return true
+  if (privateHostMatcher(parsed)) return true
+  return false
 }
 
 export function parseOnPremLlmEndpointsEnv(raw: string | undefined): string[] {
@@ -140,8 +149,48 @@ export function parseOnPremLlmEndpointsEnv(raw: string | undefined): string[] {
     .filter(entry => entry.length > 0)
 }
 
+export function parseIntegrationProbeEndpointsEnv(raw: string | undefined): string[] {
+  if (raw === undefined) return []
+  const entries = raw
+    .split(',')
+    .map(entry => entry.trim())
+    .filter(entry => entry.length > 0)
+  for (const entry of entries) {
+    const eqIndex = entry.indexOf('=')
+    const hasExplicitId = eqIndex > 0 && !entry.slice(0, eqIndex).includes('://')
+    const urlPart = hasExplicitId ? entry.slice(eqIndex + 1).trim() : entry
+    const parsed = parseHttpBaseUrl(urlPart)
+    if (parsed === null || parsed.username.length > 0 || parsed.password.length > 0) {
+      throw new Error(
+        `CLINMESH_INTEGRATION_PROBE_ENDPOINTS entry "${entry}" must be a valid HTTP/HTTPS URL (or <id>=<url>) without embedded credentials`,
+      )
+    }
+    const bareHost = stripIpv6Brackets(parsed.hostname.trim().toLowerCase()).replace(/\.$/, '')
+    if (
+      isAlwaysBlockedMetadataHost(bareHost)
+      || (isIP(bareHost) !== 0 && isAlwaysForbiddenIp(bareHost))
+    ) {
+      throw new Error(
+        `CLINMESH_INTEGRATION_PROBE_ENDPOINTS entry "${entry}" targets a forbidden link-local, metadata, reserved, or unspecified address`,
+      )
+    }
+  }
+  return entries
+}
+
 export interface LlmEndpointPolicyInput {
   readonly baseUrl: string
+}
+
+export type IntegrationProbeEgressPolicyKey =
+  | 'remote-distribution'
+  | 'external-llm'
+  | 'cloud-and-browser-voice'
+
+export interface IntegrationProbePolicyInput {
+  readonly url: string
+  readonly endpointSource: 'integration-probe' | 'on-prem-llm'
+  readonly requiredPolicyKey?: IntegrationProbeEgressPolicyKey | undefined
 }
 
 export interface DeploymentPolicyGuard {
@@ -152,6 +201,9 @@ export interface DeploymentPolicyGuard {
   assertAllowed(key: DeploymentPolicyKey, options?: DeploymentPolicyCheckOptions): void
   isLlmEndpointAllowed(input: LlmEndpointPolicyInput): boolean
   assertLlmEndpointAllowed(input: LlmEndpointPolicyInput): void
+  isIntegrationProbeAllowed(input: IntegrationProbePolicyInput): boolean
+  assertIntegrationProbeAllowed(input: IntegrationProbePolicyInput): void
+  resolveIntegrationProbeEgressPolicy(input: IntegrationProbePolicyInput): 'intranet-only' | IntegrationProbeEgressPolicyKey
   toCapabilityMatrixItems(options?: { readonly roleCode?: string | undefined }): CapabilityDeploymentPolicyItem[]
 }
 
@@ -240,6 +292,41 @@ export class DeploymentPolicyService implements MutableDeploymentPolicyGuard {
       policyKey: 'external-llm',
       worldMode: this.worldMode,
       message: '调用院外大模型已被部署策略关闭，仅允许访问服务端登记的院内推理端点。',
+    })
+  }
+
+  resolveIntegrationProbeEgressPolicy(
+    input: IntegrationProbePolicyInput,
+  ): 'intranet-only' | IntegrationProbeEgressPolicyKey {
+    if (input.requiredPolicyKey !== undefined) {
+      return input.requiredPolicyKey
+    }
+    const parsed = parseHttpBaseUrl(input.url)
+    if (parsed === null) {
+      return input.endpointSource === 'on-prem-llm' ? 'external-llm' : 'remote-distribution'
+    }
+    if (isHospitalIntranetUrl(parsed, this.#privateHostMatcher)) {
+      return 'intranet-only'
+    }
+    return input.endpointSource === 'on-prem-llm' ? 'external-llm' : 'remote-distribution'
+  }
+
+  isIntegrationProbeAllowed(input: IntegrationProbePolicyInput): boolean {
+    const parsed = parseHttpBaseUrl(input.url)
+    if (parsed === null) return false
+    const egressPolicy = this.resolveIntegrationProbeEgressPolicy(input)
+    if (egressPolicy === 'intranet-only') return true
+    return this.isAllowed(egressPolicy)
+  }
+
+  assertIntegrationProbeAllowed(input: IntegrationProbePolicyInput): void {
+    const egressPolicy = this.resolveIntegrationProbeEgressPolicy(input)
+    if (egressPolicy === 'intranet-only') return
+    if (this.isAllowed(egressPolicy)) return
+    throw new DeploymentPolicyError({
+      policyKey: egressPolicy,
+      worldMode: this.worldMode,
+      message: `只读接口探测访问院外或策略受控端点已被部署策略关闭（策略项：${egressPolicy}）。`,
     })
   }
 

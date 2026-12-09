@@ -22,10 +22,10 @@ import {
   initializeLiveWorkspaceKernel,
 } from './kernel/index.ts'
 import {
-  DIAGNOSTIC_SYSTEM_PRINCIPALS,
+  WORKSPACE_SYSTEM_PRINCIPALS,
   countIdentityUsers,
   provisionInitialAdministratorAccount,
-  provisionWorkspaceDiagnosticSystemActors,
+  provisionWorkspaceSystemActors,
   type BetterAuthPasswordHasher,
   type ProvisionedInitialAdministrator,
 } from './modules/identity/index.ts'
@@ -96,7 +96,7 @@ function parseOrThrowInvalid<T>(schema: z.ZodType<T>, value: unknown, label: str
  * 真实世界（`live`）空库初始化入口。
  *
  * 在空 SQLite 库上原子创建唯一 `world_mode = 'live'` 工作区、唯一常驻 Epoch、
- * 常驻场景运行、`wall` 业务时钟基线、系统主体（诊断系统主体）、基础医院机构与首位管理员账号。
+ * 常驻场景运行、`wall` 业务时钟基线、系统主体（诊断系统主体与 `actor-system-background` 后台系统主体）、基础医院机构与首位管理员账号。
  * 绝不写入任何演示场景、合成账号或明文密码。
  */
 export async function initializeLiveWorld(
@@ -214,7 +214,7 @@ export async function initializeLiveWorld(
         now: nowFn,
       })
 
-      provisionWorkspaceDiagnosticSystemActors(database, {
+      provisionWorkspaceSystemActors(database, {
         createdAt: kernel.createdAt,
         workspaceId: kernel.workspaceId,
       })
@@ -317,7 +317,7 @@ export async function initializeLiveWorld(
       adminDepartmentName,
       adminLocationId,
       admin: outcome.admin,
-      systemPrincipals: DIAGNOSTIC_SYSTEM_PRINCIPALS.map(principal => principal.actorId),
+      systemPrincipals: WORKSPACE_SYSTEM_PRINCIPALS.map(principal => principal.actorId),
       createdAt: outcome.kernel.createdAt,
     }
   } finally {

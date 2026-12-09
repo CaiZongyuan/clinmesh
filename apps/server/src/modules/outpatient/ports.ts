@@ -38,6 +38,10 @@ import type {
   createPatientResponseSchema,
   DiagnosisDraftEntry,
   diagnosisDraftResponseSchema,
+  DirectIntakeInitialStatus,
+  DirectIntakeInput,
+  directIntakeResponseSchema,
+  DirectIntakeSource,
   doctorCaseDetailSchema,
   doctorCompletedCaseDetailSchema,
   doctorCompletedCaseListSchema,
@@ -198,6 +202,10 @@ export interface OutpatientExternalContextPort {
   assertActiveWorkspaceContext(context: ActorContext): void
   readWorkspaceContextStatus(context: ActorContext): 'active' | 'inactive' | 'superseded'
   allocateRegistrationNumber(visitDate: string): string
+  registerOutpatientRequestContext(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    input: { readonly caseId: string; readonly patientId: string; readonly encounterId: string },
+  ): void
   runImmediateTransaction<T>(work: () => T): T
   runWithSavepoint<T>(name: string, work: () => T): T
   isInpatientCase(context: RepositoryContext, caseId: string): boolean
@@ -421,6 +429,12 @@ export interface OutpatientPort {
       visitTypeId: string
     }
   }): CommandResponse<z.infer<typeof registrationResponseSchema.shape.data>>
+  directIntake(input: {
+    context: ActorContext
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    intake: DirectIntakeInput
+  }): CommandResponse<z.infer<typeof directIntakeResponseSchema.shape.data>>
   replaySyntheticCases(input: {
     fromContext: ActorContext
     toContext: ActorContext
@@ -1005,6 +1019,90 @@ export const OUTPATIENT_CONSULTATION_DIALOGUE_PORT = createPortToken<OutpatientC
   },
 )
 
+export interface OutpatientMedicationConclusionEvaluation {
+  readonly recorded: boolean
+  readonly hasPendingDraft: boolean
+  readonly enforced: boolean
+  readonly source?: string | undefined
+}
+
+/**
+ * 用药结论端口（由门诊模块定义）：
+ * - 内置提供方覆盖“本院处方或无需用药”（药房关闭时无待发草稿且不强制阻断完诊）；
+ * - 预留扩展点（`OUTPATIENT_MEDICATION_CONCLUSION_EXTENSION_PORT`），用于注入“已签批的外部临床指令”。
+ */
+export interface OutpatientMedicationConclusionPort {
+  evaluate(context: ActorContext, caseId: string): OutpatientMedicationConclusionEvaluation
+}
+
+export interface OutpatientMedicationConclusionExtensionPort {
+  evaluate(context: ActorContext, caseId: string): {
+    readonly recorded: boolean
+    readonly hasPendingDraft?: boolean | undefined
+    readonly enforceWhenPharmacyDisabled?: boolean | undefined
+    readonly source?: string | undefined
+  }
+}
+
+export type OutpatientReportClosureKind = 'laboratory' | 'imaging' | 'pathology' | 'examination'
+
+export interface OutpatientReportClosureEvaluation {
+  readonly allClosed: boolean
+  readonly firstUnclosedKind?: OutpatientReportClosureKind | undefined
+  readonly pendingDraftTarget?: OutpatientReportClosureKind | undefined
+  readonly source?: string | undefined
+}
+
+/**
+ * 报告闭环扩展点端口（由门诊模块定义）：
+ * - 内置提供方覆盖“报告已出且已阅”（检查检验模块关闭时默认放行）；
+ * - 预留扩展点（`OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT`），用于注入“在途且已建检查结果闭环任务”。
+ */
+export interface OutpatientReportClosurePort {
+  evaluate(context: ActorContext, caseId: string): OutpatientReportClosureEvaluation
+}
+
+export interface OutpatientReportClosureExtensionPort {
+  evaluate(context: ActorContext, caseId: string): {
+    readonly inFlightClosureSatisfied?: boolean | undefined
+    readonly hasUnclosedClosureTask?: boolean | undefined
+    readonly firstUnclosedKind?: OutpatientReportClosureKind | undefined
+    readonly source?: string | undefined
+  }
+}
+
+export const OUTPATIENT_MEDICATION_CONCLUSION_PORT = createPortToken<OutpatientMedicationConclusionPort>(
+  'outpatient.medication-conclusion',
+  {
+    owner: 'outpatient',
+    description: '门诊完诊用药结论判断端口（内置本院处方/无需用药，预留外部签批指令扩展点）',
+  },
+)
+
+export const OUTPATIENT_MEDICATION_CONCLUSION_EXTENSION_PORT = createPortToken<OutpatientMedicationConclusionExtensionPort>(
+  'outpatient.medication-conclusion.extension',
+  {
+    owner: 'outpatient',
+    description: '门诊用药结论扩展提供方端口（外部已签批指令注入点）',
+  },
+)
+
+export const OUTPATIENT_REPORT_CLOSURE_PORT = createPortToken<OutpatientReportClosurePort>(
+  'outpatient.report-closure',
+  {
+    owner: 'outpatient',
+    description: '门诊完诊报告闭环判断端口（内置报告已出且已阅，预留在途检查结果闭环任务扩展点）',
+  },
+)
+
+export const OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT = createPortToken<OutpatientReportClosureExtensionPort>(
+  'outpatient.report-closure.extension',
+  {
+    owner: 'outpatient',
+    description: '门诊报告闭环扩展提供方端口（在途检查闭环任务注入点）',
+  },
+)
+
 export const OUTPATIENT_SCOPE_LOOKUP_PORT = createPortToken<OutpatientScopeLookupPort>(
   'outpatient.scope-lookup',
   {
@@ -1012,3 +1110,4 @@ export const OUTPATIENT_SCOPE_LOOKUP_PORT = createPortToken<OutpatientScopeLooku
     description: 'Read-only outpatient case scope lookups for agent-runtime patient scope guard',
   },
 )
+export type { DirectIntakeInitialStatus, DirectIntakeInput, DirectIntakeSource }

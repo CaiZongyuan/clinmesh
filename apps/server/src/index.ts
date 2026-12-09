@@ -51,9 +51,13 @@ async function main(): Promise<void> {
     }),
     imagingAssetDirectory: resolve(config.imagingAssetDirectory),
     imagingCatalogDirectory: resolve(config.imagingCatalogDirectory),
+    inboundReliability: {
+      deadLetterRetentionDays: config.inboundDeadLetterRetentionDays,
+    },
     pathologyAssetDirectory: resolve(config.pathologyAssetDirectory),
     pathologyCatalogDirectory: resolve(config.pathologyCatalogDirectory),
     localProviders: { enabled: config.localCliProvidersEnabled },
+    integrationProbeEndpoints: config.integrationProbeEndpoints,
     llmAllowPrivateHosts: config.llmAllowPrivateHosts,
     onPremLlmEndpoints: config.onPremLlmEndpoints,
     ...(config.credentialMasterKey === undefined ? {} : { credentialMasterKey: config.credentialMasterKey }),

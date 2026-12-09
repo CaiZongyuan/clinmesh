@@ -1,6 +1,7 @@
 export {
   BILLING_DIAGNOSTICS_PEER_PORT,
   BILLING_INPATIENT_CONTEXT_PORT,
+  BILLING_OUTPATIENT_PAYMENT_SETTLED_HOOK,
   BILLING_OUTPATIENT_PEER_PORT,
   BILLING_PHARMACY_PEER_PORT,
   BILLING_PORT,
@@ -25,6 +26,7 @@ export {
   type BillingModelTaskPort,
   type BillingOutpatientCaseBinding,
   type BillingOutpatientContextPort,
+  type BillingOutpatientPaymentSettledHookPayload,
   type BillingOutpatientPaymentsPort,
   type BillingOutpatientPeerPort,
   type BillingOutpatientPort,

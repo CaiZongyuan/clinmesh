@@ -3,9 +3,11 @@ export {
   computeOperationCatalogHash,
 } from './domain/accounts.ts'
 export {
+  OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS,
   assertSystemActorOperationAllowed,
   assertSystemPrincipalOperationAllowed,
   getSystemPrincipalDefinition,
+  type OutpatientIntakeSystemActorId,
 } from './domain/system-principals.ts'
 export {
   IdentityService,
@@ -13,6 +15,7 @@ export {
   hasActiveWorkspaceAdministrator,
   provisionInitialAdministratorAccount,
   provisionWorkspaceDiagnosticSystemActors,
+  provisionWorkspaceSystemActors,
   type IdentityServiceOptions,
   type ProvisionInitialAdministratorAccountInput,
   type ProvisionedInitialAdministrator,
@@ -29,20 +32,25 @@ export {
   type CreateIdentityModuleOptions,
 } from './module.ts'
 export {
+  BACKGROUND_SYSTEM_PRINCIPAL,
   DEFAULT_DEMO_PASSWORD,
   DIAGNOSTIC_SYSTEM_PRINCIPALS,
   IDENTITY_PORT,
   IdentityError,
+  SYSTEM_BACKGROUND_ACTOR_ID,
+  WORKSPACE_SYSTEM_PRINCIPALS,
   syntheticAccounts,
   type CreateAgentGrantInput,
   type DiagnosticSystemActorId,
   type IdentityErrorCode,
   type IdentityPort,
   type ProvisionDiagnosticSystemActorsInput,
+  type ProvisionWorkspaceSystemActorsInput,
   type ResolveSystemActorInput,
   type ResolvedSessionContext,
   type SeedSyntheticAccountsInput,
   type SyntheticAccountDefinition,
   type SyntheticAccountEmail,
   type SystemPrincipalDefinition,
+  type WorkspaceSystemActorId,
 } from './ports.ts'

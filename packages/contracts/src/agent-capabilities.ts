@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import {
+  HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS,
   hisOperationCatalog,
   isHisOperationEnabled,
   isHumanOnlyNoAgentGrantOperation,
@@ -75,6 +76,10 @@ export const agentCapabilitiesManifestSchema = z.object({
 }).strict()
 export type AgentCapabilitiesManifest = z.infer<typeof agentCapabilitiesManifestSchema>
 
+const HUMAN_ONLY_GOVERNANCE_PATTERN = [...HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS]
+  .toSorted()
+  .join(' | ')
+
 export const AGENT_HARD_BLACKLIST_RULES: readonly AgentBlacklistRule[] = [
   {
     id: 'deny.auth-session',
@@ -97,11 +102,11 @@ export const AGENT_HARD_BLACKLIST_RULES: readonly AgentBlacklistRule[] = [
   {
     id: 'deny.human-only-governance',
     surface: 'backend',
-    pattern: 'identity.staff-account.create | catalog.concept-mappings.{approve,reject,deprecate}',
-    titleZh: '纯人类限定账号签发与术语映射审核操作',
-    titleEn: 'Human-only staff provisioning & terminology review operations',
-    reasonZh: '创建职工账号（含一次性明文激活码）与院内术语映射批准/驳回/作废仅限人类管理员直接执行，禁止暴露给内置助手或任何外部 Agent Grant（含 sandbox evaluation），杜绝智能体审核与明文激活码写入对话存储或模型上下文。',
-    reasonEn: 'Staff account creation (issuing one-time plaintext activation codes) and hospital concept mapping approval/rejection/deprecation are restricted exclusively to human administrators and excluded from both built-in assistant tools and external Agent Grants.',
+    pattern: HUMAN_ONLY_GOVERNANCE_PATTERN,
+    titleZh: '禁止智能体代理的人类/系统专属治理与接诊入口操作',
+    titleEn: 'Operations excluded from all agent grants and built-in assistant tools',
+    reasonZh: '创建职工账号（含一次性明文激活码）、院内术语映射审核、入站死信丢弃、院内接入评估正式确认与门诊直入接诊仅限授权人类（或受控系统主体）直接执行，禁止暴露给内置助手或任何外部 Agent Grant（含 sandbox evaluation）。',
+    reasonEn: 'Staff provisioning, hospital concept mapping review, inbound dead-letter discard, integration assessment confirmation, and outpatient direct intake are restricted to authorized humans (or allowlisted system principals) and excluded from both built-in assistant tools and external Agent Grants.',
   },
   {
     id: 'deny.hidden-truth',

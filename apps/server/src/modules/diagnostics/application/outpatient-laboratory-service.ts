@@ -278,6 +278,8 @@ export interface OutpatientLaboratoryServiceOptions {
   readonly outpatientHost: DiagnosticsOutpatientHostPort
   readonly repository: DiagnosticsRepository
   readonly requests: ClinicalRequestKernel
+  readonly isLocalPaymentRequired?: (() => boolean) | undefined
+  readonly assertLegacyOutpatientDirectPass?: (() => void) | undefined
 }
 
 export class OutpatientLaboratoryService {
@@ -290,6 +292,8 @@ export class OutpatientLaboratoryService {
   readonly #outpatientHost: DiagnosticsOutpatientHostPort
   readonly #repository: DiagnosticsRepository
   readonly #requests: ClinicalRequestKernel
+  readonly #isLocalPaymentRequired: () => boolean
+  readonly #assertLegacyOutpatientDirectPass: () => void
 
   constructor(options: OutpatientLaboratoryServiceOptions) {
     this.#billing = options.billing
@@ -301,6 +305,8 @@ export class OutpatientLaboratoryService {
     this.#outpatientHost = options.outpatientHost
     this.#repository = options.repository
     this.#requests = options.requests
+    this.#isLocalPaymentRequired = options.isLocalPaymentRequired ?? (() => true)
+    this.#assertLegacyOutpatientDirectPass = options.assertLegacyOutpatientDirectPass ?? (() => undefined)
   }
 
   catalogItems(
@@ -309,6 +315,11 @@ export class OutpatientLaboratoryService {
   ) {
     return rows.map(row => {
       const config = laboratoryCatalogConfigSchema.parse(JSON.parse(row.config_json) as unknown)
+      const outpatientBilling = this.#billing.priceForPublishedLaboratory({
+        id: row.item_id,
+        version: row.version,
+        priceFen: row.price_fen,
+      })
       return {
         id: row.item_id,
         nameEn: row.name_en,
@@ -316,11 +327,7 @@ export class OutpatientLaboratoryService {
         priceFen: row.price_fen,
         version: row.version,
         ...config,
-        outpatientBilling: this.#billing.priceForPublishedLaboratory({
-          id: row.item_id,
-          version: row.version,
-          priceFen: row.price_fen,
-        }),
+        ...(outpatientBilling === undefined ? {} : { outpatientBilling }),
       }
     })
   }
@@ -746,7 +753,7 @@ export class OutpatientLaboratoryService {
         })
       : this.#billing.priceForLaboratory(laboratoryService)
     const isInpatient = inpatientRequestOwnerFromPort(this.#contextPort, input.context, outpatientCase.case_id) !== undefined
-    if (!isInpatient) {
+    if (!isInpatient && this.#isLocalPaymentRequired()) {
       const currentPrice = outpatientInvestigationPriceSchema.nullable().parse(price ?? null)
       const draftPrice = state.draft_price_json === null
         ? undefined
@@ -913,7 +920,7 @@ export class OutpatientLaboratoryService {
         request: {
           catalogItemId: state.draft_catalog_item_id,
           id: requestId,
-          ...(charge === undefined ? {} : { billing: charge.billing }),
+          ...(charge?.billing === undefined ? {} : { billing: charge.billing }),
           indicationCode: state.draft_indication_code,
           previousReports: [],
           ...(laboratoryService === undefined ? {} : { laboratoryService }),
@@ -1001,6 +1008,7 @@ export class OutpatientLaboratoryService {
           reasonCode: input.reasonCode,
         },
       )
+      const cancelledBilling = this.#billing.readOutpatientInvestigation(input.context, request.request_id)
       return {
         data: {
           request: {
@@ -1011,7 +1019,7 @@ export class OutpatientLaboratoryService {
             serviceRequestId: request.service_request_id,
             serviceRequestVersion: updatedServiceRequest.meta?.versionId ?? '2',
             status: 'cancelled' as const,
-            billing: this.#billing.readOutpatientInvestigation(input.context, request.request_id),
+            ...(cancelledBilling === undefined ? {} : { billing: cancelledBilling }),
             taskId: request.execution_task_id,
             taskVersion: updatedTask.meta?.versionId ?? '2',
             version,
@@ -2023,11 +2031,11 @@ export class OutpatientLaboratoryService {
     idempotencyKey: string
     indicationCode: string
   }): CommandResponse<{
-    chargeItemId: string
+    chargeItemId?: string | undefined
     encounterId: string
     encounterVersion: string
     serviceRequestId: string
-    status: 'awaiting-lab-payment'
+    status: 'awaiting-lab-payment' | 'awaiting-lis'
     totalFen: number
   }> {
     return this.#commands.execute({
@@ -2110,57 +2118,89 @@ export class OutpatientLaboratoryService {
         requester: { reference: `PractitionerRole/${input.context.practitionerRoleId}` },
         reason: [{ concept: { coding: [{ code: input.indicationCode }] } }],
       })
-      const chargeItem = transaction.fhir.create(input.context, {
-        resourceType: 'ChargeItem',
-        id: chargeItemId,
-        status: 'billable',
-        code: { text: catalog.name_zh },
-        subject: { reference: `Patient/${outpatientCase.patient_id}` },
-        encounter: { reference: `Encounter/${input.encounterId}` },
-        account: [{ reference: `Account/${outpatientCase.account_id}` }],
-        occurrenceDateTime: now,
-        quantity: { value: 1 },
-        unitPriceComponent: { amount: { currency: 'CNY', value: catalog.price_fen / 100 } },
-      }, { sourceModule: 'billing' })
-      this.#billing.recordLegacyOutpatientLaboratoryCharge(input.context, {
-        chargeId,
-        caseId: outpatientCase.case_id,
-        accountId: outpatientCase.account_id,
-        chargeItemId,
-        sourceReference: `ServiceRequest/${serviceRequestId}`,
-        descriptionZh: catalog.name_zh,
-        descriptionEn: catalog.name_en,
-        unitPriceFen: catalog.price_fen,
-        totalFen: catalog.price_fen,
-        createdAt: now,
-        coverageJson: freezeCatalogCoverageJson(
-          `synthetic-op-laboratory:ServiceRequest/${serviceRequestId}`,
-          `item-v${catalog.version}`,
-          readConfigInsuranceCoverage(catalog.config_json),
-        ),
-      })
-      const { completedTask, updatedEncounter } = this.#outpatientHost.markOutpatientCaseAwaitingLabPayment(
-        input.context,
-        {
+      const requiresLocalPayment = this.#isLocalPaymentRequired()
+      if (!requiresLocalPayment) {
+        this.#assertLegacyOutpatientDirectPass()
+      }
+      const nextPhase = requiresLocalPayment ? 'awaiting-lab-payment' as const : 'awaiting-lis' as const
+      const chargeItem = requiresLocalPayment
+        ? transaction.fhir.create(input.context, {
+            resourceType: 'ChargeItem',
+            id: chargeItemId,
+            status: 'billable',
+            code: { text: catalog.name_zh },
+            subject: { reference: `Patient/${outpatientCase.patient_id}` },
+            encounter: { reference: `Encounter/${input.encounterId}` },
+            account: [{ reference: `Account/${outpatientCase.account_id}` }],
+            occurrenceDateTime: now,
+            quantity: { value: 1 },
+            unitPriceComponent: { amount: { currency: 'CNY', value: catalog.price_fen / 100 } },
+          }, { sourceModule: 'billing' })
+        : undefined
+      let completedTask: FhirResource
+      let updatedEncounter: FhirResource
+      if (requiresLocalPayment) {
+        this.#billing.recordLegacyOutpatientLaboratoryCharge(input.context, {
+          chargeId,
+          caseId: outpatientCase.case_id,
+          accountId: outpatientCase.account_id,
+          chargeItemId,
+          sourceReference: `ServiceRequest/${serviceRequestId}`,
+          descriptionZh: catalog.name_zh,
+          descriptionEn: catalog.name_en,
+          unitPriceFen: catalog.price_fen,
+          totalFen: catalog.price_fen,
+          createdAt: now,
+          coverageJson: freezeCatalogCoverageJson(
+            `synthetic-op-laboratory:ServiceRequest/${serviceRequestId}`,
+            `item-v${catalog.version}`,
+            readConfigInsuranceCoverage(catalog.config_json),
+          ),
+        })
+        ;({ completedTask, updatedEncounter } = this.#outpatientHost.markOutpatientCaseAwaitingLabPayment(
+          input.context,
+          {
+            caseId: outpatientCase.case_id,
+            doctorTaskId: outpatientCase.doctor_task_id,
+            encounterId: input.encounterId,
+            now,
+            serviceRequestId,
+          },
+        ))
+      } else {
+        const transitionInput = {
           caseId: outpatientCase.case_id,
           doctorTaskId: outpatientCase.doctor_task_id,
           encounterId: input.encounterId,
           now,
           serviceRequestId,
-        },
-      )
+        }
+        ;({ completedTask, updatedEncounter } = this.#outpatientHost.markOutpatientCaseAwaitingLis !== undefined
+          ? this.#outpatientHost.markOutpatientCaseAwaitingLis(input.context, transitionInput)
+          : this.#outpatientHost.markOutpatientCaseAwaitingLabPayment(input.context, transitionInput))
+        transaction.enqueue({
+          dedupKey: `lis:${serviceRequestId}`,
+          kind: 'lis.process-order',
+          payload: {
+            caseId: outpatientCase.case_id,
+            encounterId: input.encounterId,
+            patientId: outpatientCase.patient_id,
+            serviceRequestId,
+          },
+        })
+      }
       return {
         data: {
-          chargeItemId,
+          ...(requiresLocalPayment ? { chargeItemId } : {}),
           encounterId: input.encounterId,
           encounterVersion: updatedEncounter.meta?.versionId ?? '4',
           serviceRequestId,
-          status: 'awaiting-lab-payment' as const,
-          totalFen: catalog.price_fen,
+          status: nextPhase,
+          totalFen: requiresLocalPayment ? catalog.price_fen : 0,
         },
         effects: [
           { kind: 'created' as const, resource: serviceRequest },
-          { kind: 'created' as const, resource: chargeItem },
+          ...(chargeItem === undefined ? [] : [{ kind: 'created' as const, resource: chargeItem }]),
           { kind: 'updated' as const, resource: updatedEncounter },
           { kind: 'updated' as const, resource: completedTask },
         ].map(effect => ({
@@ -2372,10 +2412,11 @@ export class OutpatientLaboratoryService {
             request.diagnostic_report_id,
             request.service_request_id,
           )
+      const billing = this.#billing.readOutpatientInvestigation(context, request.request_id)
       return {
         catalogItemId: request.catalog_item_id,
         authoredAt: serviceRequest.authoredOn,
-        billing: this.#billing.readOutpatientInvestigation(context, request.request_id),
+        ...(billing === undefined ? {} : { billing }),
         id: request.request_id,
         indicationCode: request.indication_code,
         ...(request.generation_error_code === null || request.generation_error_message === null

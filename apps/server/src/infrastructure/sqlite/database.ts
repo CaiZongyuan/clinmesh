@@ -227,10 +227,13 @@ function canonicalFhirRows(database: ClinMeshDatabase, table: 'fhir_history' | '
   }))
 }
 
-const NON_AUTHORITATIVE_STATE_TABLES = new Set([
+export const NON_AUTHORITATIVE_STATE_TABLES: ReadonlySet<string> = new Set([
   'fhir_history',
   'fhir_resource',
   'fhir_sp_string',
+  'inbound_dead_letter',
+  'inbound_feed_cursor',
+  'inbound_status_watermark',
   'runtime_metadata',
   'schema_migration',
 ])
@@ -401,7 +404,7 @@ export function applyMigrations(
         continue
       }
 
-      const rebuildReferences = ['0069_inpatient-admission.sql', '0071_inpatient-investigations-transfer.sql', '0082_practitioner-role-medical-insurance.sql', '0092_outpatient-investigation-billing.sql', '0093_synthetic-inpatient-case-materialization.sql', '0094_authored-exact-investigation.sql', '0109_reproductive-history.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0116_guideline-topic-advice.sql', '0119_medication-route.sql', '0122_surgery-ad-hoc-pci.sql', '0137_drop-scenario-epoch-state-definition-fk.sql'].includes(migrationFile)
+      const rebuildReferences = ['0069_inpatient-admission.sql', '0071_inpatient-investigations-transfer.sql', '0082_practitioner-role-medical-insurance.sql', '0092_outpatient-investigation-billing.sql', '0093_synthetic-inpatient-case-materialization.sql', '0094_authored-exact-investigation.sql', '0109_reproductive-history.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0116_guideline-topic-advice.sql', '0119_medication-route.sql', '0122_surgery-ad-hoc-pci.sql', '0137_drop-scenario-epoch-state-definition-fk.sql', '0140_outpatient-intake-and-payment-policies.sql'].includes(migrationFile)
       if (rebuildReferences && !atomic) database.driver.pragma('foreign_keys = OFF')
       try {
         if (!atomic) database.driver.exec('BEGIN IMMEDIATE')

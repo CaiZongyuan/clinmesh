@@ -25,6 +25,7 @@ import type {
 } from '../../../kernel/index.ts'
 import type { BillingRepository } from '../infra/billing-repository.ts'
 import {
+  BILLING_OUTPATIENT_PAYMENT_SETTLED_HOOK,
   BillingError,
   InsuranceError,
   type BillingContextPort,
@@ -993,11 +994,14 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
     if (charge.category === 'medication' && ['awaiting-dispense', 'completed'].includes(charge.case_status)) return charge.case_status
     const status = charge.category === 'laboratory' ? 'awaiting-lis' : 'awaiting-dispense'
     const now = this.#contextPort.virtualTime(context)
-    this.#outpatientContext.markCaseAwaitingPaymentFollowUp?.(context, {
+    transaction.publishHook(BILLING_OUTPATIENT_PAYMENT_SETTLED_HOOK, {
+      context,
       caseId: charge.case_id,
-      status,
+      category: charge.category === 'laboratory' ? 'laboratory' : 'medication',
+      nextStatus: status,
       updatedAt: now,
       prescriptionId: charge.category === 'medication' ? charge.prescription_id : null,
+      chargeItemId: charge.charge_item_id,
     })
     if (charge.category === 'laboratory') {
       transaction.enqueue({

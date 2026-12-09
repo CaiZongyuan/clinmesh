@@ -112,6 +112,9 @@ export async function prepareLegacyPaymentCutover(prepared: Awaited<ReturnType<t
         assertActiveWorkspaceContext: actor => workspaceRepo.assertActive(actor, actor.scenarioRunId),
         readWorkspaceContextStatus: actor => workspaceRepo.readWorkspaceContextStatus(actor),
         allocateRegistrationNumber: visitDate => allocateRegistrationNumber(database, visitDate),
+        registerOutpatientRequestContext: (ctx, input) => (
+          new ClinicalRequestContextRepository(database).insertOutpatientRequestContext(ctx, input)
+        ),
         runImmediateTransaction: work => database.driver.transaction(work).immediate(),
         runWithSavepoint: (_name, work) => work(),
         isInpatientCase: () => false,

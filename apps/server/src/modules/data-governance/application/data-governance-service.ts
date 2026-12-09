@@ -3,6 +3,25 @@ import {
   safeSingleSegmentIdSchema,
   type PackKind,
 } from '@clinmesh/contracts/data-foundation'
+import {
+  INTEGRATION_ASSESSMENT_SCHEMA_VERSION,
+  confirmIntegrationAssessmentDataSchema,
+  createDefaultIntegrationAssessmentChecklist,
+  integrationAssessmentChecklistSchema,
+  integrationAssessmentStateResponseSchema,
+  probeIntegrationEndpointDataSchema,
+  proposeIntegrationAssessmentDataSchema,
+  type ConfirmIntegrationAssessmentInput,
+  type ConfirmIntegrationAssessmentResponse,
+  type IntegrationAssessmentConfirmedRecord,
+  type IntegrationAssessmentDraftRecord,
+  type IntegrationAssessmentStateResponse,
+  type PortIntegrationAssessment,
+  type ProbeIntegrationEndpointInput,
+  type ProbeIntegrationEndpointResponse,
+  type ProposeIntegrationAssessmentInput,
+  type ProposeIntegrationAssessmentResponse,
+} from '@clinmesh/contracts/integration-assessment'
 import { z } from 'zod'
 import {
   CLINMESH_MODULE_CATALOG,
@@ -26,6 +45,7 @@ import {
   type CapabilityPluginStatus,
   type CapabilityPortKey,
   type CapabilityScope,
+  type CapabilitySyncStatus,
   type ClinMeshModuleId,
   type CommandExecutor,
   type DeploymentPolicy,
@@ -59,6 +79,13 @@ import {
   redactCredential,
   type DataFoundationAdapterOptions,
 } from '../infra/data-foundation-adapter.ts'
+import {
+  type IntegrationAssessmentDocument,
+} from '../infra/integration-assessment-store.ts'
+import {
+  IntegrationEndpointProber,
+  type IntegrationProbeEndpointEntry,
+} from '../infra/integration-endpoint-prober.ts'
 import type {
   ActiveBootStateSyncInput,
   AssemblyModuleStatusView,
@@ -214,6 +241,10 @@ export interface DataGovernanceServiceOptions extends DataFoundationAdapterOptio
   readonly commands?: CommandExecutor
   readonly deploymentPolicy?: MutableDeploymentPolicyGuard
   readonly initialDeploymentPolicy?: DeploymentPolicy
+  readonly integrationProbeEndpoints?: readonly IntegrationProbeEndpointEntry[]
+  readonly onPremLlmEndpoints?: readonly string[]
+  readonly allowPrivateHosts?: readonly string[]
+  readonly probeFetchImpl?: typeof fetch
   readonly bootedModuleHostModules?: readonly ClinMeshModuleId[]
   readonly initialCapabilityScope?: CapabilityScope
   readonly initialEnabledModules?: readonly ClinMeshModuleId[]
@@ -221,6 +252,10 @@ export interface DataGovernanceServiceOptions extends DataFoundationAdapterOptio
   readonly isPluginInstalled?: ((id: ClinMeshModuleId) => boolean) | undefined
   readonly workspaceId?: string
   readonly onSupervisedRestart?: SupervisedRestartHandler
+  /** Optional provider supplying real-time inbound port `syncStatus` (`'ok' | 'interrupted'`). */
+  readonly portSyncStatusProvider?: (
+    scope: { readonly workspaceId: string; readonly epoch: string },
+  ) => Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>
   /** When `false` (e.g. explicit slice boot), keeps the seeded initial profile in memory without persisting it to disk. */
   readonly persistInitialProfile?: boolean
 }
@@ -233,6 +268,7 @@ export class DataGovernanceService implements DataGovernancePort {
   readonly #isPluginInstalled: (id: ClinMeshModuleId) => boolean
   readonly #commands: CommandExecutor | undefined
   readonly #deploymentPolicy: MutableDeploymentPolicyGuard
+  readonly #integrationProber: IntegrationEndpointProber
   #bootedModuleHostModules: readonly ClinMeshModuleId[]
   #safeMode = false
   #safeModeReason: string | undefined
@@ -240,6 +276,9 @@ export class DataGovernanceService implements DataGovernancePort {
   #bootRollback: BootRollbackRecord | undefined
   readonly #onSupervisedRestart: SupervisedRestartHandler | undefined
   readonly #now: () => Date
+  #portSyncStatusProvider: (
+    (scope: { readonly workspaceId: string; readonly epoch: string }) => Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>
+  ) | undefined
   #activeBootProfile: RuntimeAssemblyProfile
 
   constructor(options: DataGovernanceServiceOptions) {
@@ -252,6 +291,7 @@ export class DataGovernanceService implements DataGovernancePort {
       this.#commands = options.commands
       this.#bootedModuleHostModules = [...(options.bootedModuleHostModules ?? ['identity', 'hospital-catalog', 'data-governance'])]
       this.#onSupervisedRestart = options.onSupervisedRestart
+      this.#portSyncStatusProvider = options.portSyncStatusProvider
       this.#now = options.now ?? (() => new Date())
 
       // Wire DataCatalogStore and installed pack payload resolution into HospitalCatalogPort.
@@ -306,6 +346,15 @@ export class DataGovernanceService implements DataGovernancePort {
           { isDevelopmentMode: this.#deploymentPolicy.isDevelopmentMode },
         ))
       }
+
+      this.#integrationProber = new IntegrationEndpointProber({
+        deploymentPolicy: this.#deploymentPolicy,
+        integrationProbeEndpoints: options.integrationProbeEndpoints,
+        onPremLlmEndpoints: options.onPremLlmEndpoints,
+        allowPrivateHosts: options.allowPrivateHosts,
+        fetchImpl: options.probeFetchImpl,
+        now: this.#now,
+      })
     } catch (error) {
       this.#adapter.close()
       throw error
@@ -353,6 +402,12 @@ export class DataGovernanceService implements DataGovernancePort {
 
   setBootedModuleHostModules(modules: readonly ClinMeshModuleId[]): void {
     this.#bootedModuleHostModules = [...modules]
+  }
+
+  setPortSyncStatusProvider(
+    provider: ((scope: { readonly workspaceId: string; readonly epoch: string }) => Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>) | undefined,
+  ): void {
+    this.#portSyncStatusProvider = provider
   }
 
   setBootSafeModeState(safeMode: boolean, lastBootRollback?: BootRollbackRecord): void {
@@ -912,7 +967,7 @@ export class DataGovernanceService implements DataGovernancePort {
     }
   }
 
-  getAssemblyProfile(): AssemblyProfileView {
+  getAssemblyProfile(scope?: { readonly workspaceId: string; readonly epoch: string }): AssemblyProfileView {
     const desiredProfile = this.#adapter.assemblyStore.read() ?? this.#activeBootProfile
     const diff = diffAssemblyChanges(this.#activeBootProfile, desiredProfile)
     const activeSet = new Set<ClinMeshModuleId>(this.#activeBootProfile.enabledModules)
@@ -952,7 +1007,10 @@ export class DataGovernanceService implements DataGovernancePort {
       activeModules: [...this.#activeBootProfile.enabledModules],
       bootedModuleHostModules: [...this.#bootedModuleHostModules],
       desiredProfile,
-      capabilityMatrix: buildCapabilityMatrix(this.#activeBootProfile.capabilityBindings),
+      capabilityMatrix: buildCapabilityMatrix(
+        this.#activeBootProfile.capabilityBindings,
+        scope === undefined ? undefined : this.#portSyncStatusProvider?.(scope),
+      ),
       deploymentPolicy: this.#deploymentPolicy.getPolicy(),
       plugins: this.#buildPluginCapabilities(bootedSet),
       launchSignature: 'disabled',
@@ -980,7 +1038,11 @@ export class DataGovernanceService implements DataGovernancePort {
       }))
   }
 
-  getCapabilities(options: { readonly roleCode?: string | undefined } = {}): CapabilityMatrixResponse {
+  getCapabilities(options: {
+    readonly roleCode?: string | undefined
+    readonly workspaceId?: string | undefined
+    readonly epoch?: string | undefined
+  } = {}): CapabilityMatrixResponse {
     const bootedSet = new Set<ClinMeshModuleId>(this.#bootedModuleHostModules)
     const effectiveBindings: CapabilityBindings = {}
     const internalOwnersByPort: Readonly<Record<CapabilityPortKey, readonly ClinMeshModuleId[]>> = {
@@ -1011,8 +1073,14 @@ export class DataGovernanceService implements DataGovernancePort {
       }
       effectiveBindings[portKey] = binding
     }
+    const scope = options.workspaceId !== undefined && options.epoch !== undefined
+      ? { workspaceId: options.workspaceId, epoch: options.epoch }
+      : undefined
     return capabilityMatrixResponseSchema.parse({
-      items: buildCapabilityMatrix(effectiveBindings),
+      items: buildCapabilityMatrix(
+        effectiveBindings,
+        scope === undefined ? undefined : this.#portSyncStatusProvider?.(scope),
+      ),
       plugins: this.#buildPluginCapabilities(bootedSet),
       deploymentPolicy: this.#deploymentPolicy.toCapabilityMatrixItems(options),
       launchSignature: 'disabled',
@@ -1139,6 +1207,485 @@ export class DataGovernanceService implements DataGovernancePort {
       }
       throw error
     }
+  }
+
+  #assertAssessmentWorkspaceMatches(
+    existing: IntegrationAssessmentDocument | undefined,
+    actorWorkspaceId: string,
+  ): void {
+    if (existing !== undefined && existing.workspaceId !== actorWorkspaceId) {
+      throw new DataGovernanceError(
+        'INTEGRATION_ASSESSMENT_WORKSPACE_MISMATCH',
+        `接入评估清单文件归属工作区 "${existing.workspaceId}" 与当前工作区 "${actorWorkspaceId}" 不一致，已拒绝读写`,
+        409,
+        {
+          documentWorkspaceId: existing.workspaceId,
+          actorWorkspaceId,
+        },
+      )
+    }
+  }
+
+  #withAssessmentDocumentCompensation<T>(
+    work: (storeTx: {
+      readonly readExisting: () => IntegrationAssessmentDocument | undefined
+      readonly writeDocument: (document: IntegrationAssessmentDocument) => void
+    }) => T,
+  ): T {
+    let wroteDocument = false
+    let hadExistingFile = false
+    let previousDocument: IntegrationAssessmentDocument | undefined
+
+    try {
+      return work({
+        readExisting: () => {
+          hadExistingFile = this.#adapter.integrationAssessmentStore.exists()
+          const existingDoc = hadExistingFile ? this.#adapter.integrationAssessmentStore.read() : undefined
+          previousDocument = existingDoc
+          return existingDoc
+        },
+        writeDocument: (document) => {
+          this.#adapter.integrationAssessmentStore.write(document)
+          wroteDocument = true
+        },
+      })
+    } catch (error) {
+      if (wroteDocument) {
+        try {
+          if (previousDocument !== undefined) {
+            this.#adapter.integrationAssessmentStore.write(previousDocument)
+          } else if (!hadExistingFile) {
+            this.#adapter.integrationAssessmentStore.removeIfExists()
+          }
+        } catch {
+          // 补偿失败时保留原始异常。
+        }
+      }
+      throw error
+    }
+  }
+
+  getIntegrationAssessment(actor: ActorContext): IntegrationAssessmentStateResponse {
+    if (actor.roleCode !== 'administrator') {
+      throw new DataGovernanceError(
+        'ROLE_NOT_ALLOWED',
+        'Only an administrator can read the hospital integration assessment checklist',
+        403,
+      )
+    }
+    const existing = this.#adapter.integrationAssessmentStore.read()
+    this.#assertAssessmentWorkspaceMatches(existing, actor.workspaceId)
+    const draft = existing?.draft ?? null
+    const confirmed = existing?.confirmed ?? null
+    const hasUnconfirmedDraftChanges = draft !== null
+      && (confirmed === null || draft.draftRevision > confirmed.basedOnDraftRevision)
+    return integrationAssessmentStateResponseSchema.parse({
+      workspaceId: actor.workspaceId,
+      worldMode: this.#activeBootProfile.worldMode,
+      draft,
+      confirmed,
+      hasUnconfirmedDraftChanges,
+      allowedProbeEndpoints: this.#integrationProber.listAllowedEndpoints(),
+    })
+  }
+
+  proposeIntegrationAssessment(
+    actor: ActorContext,
+    input: ProposeIntegrationAssessmentInput,
+    idempotencyKey: string,
+  ): ProposeIntegrationAssessmentResponse {
+    if (actor.roleCode !== 'administrator') {
+      throw new DataGovernanceError(
+        'ROLE_NOT_ALLOWED',
+        'Only an administrator can propose updates to the integration assessment checklist',
+        403,
+      )
+    }
+    const actorKind = resolveActorKind(actor)
+    if (actorKind !== 'human' && actorKind !== 'agent') {
+      throw new DataGovernanceError(
+        'OPERATION_IDENTITY_NOT_ALLOWED',
+        'Integration assessment proposals require a human or authorized agent identity',
+        403,
+      )
+    }
+    if (this.#commands === undefined) {
+      throw new DataGovernanceError(
+        'COMMAND_EXECUTOR_UNAVAILABLE',
+        'CommandExecutor is required to audit integration assessment proposals',
+        500,
+      )
+    }
+
+    return this.#withAssessmentDocumentCompensation(({ readExisting, writeDocument }) => (
+      this.#commands!.execute({
+        context: actor,
+        contextRequirement: 'current',
+        dataSchema: proposeIntegrationAssessmentDataSchema,
+        expectedVersions: {},
+        idempotencyScope: 'workspace',
+        idempotencyKey,
+        input,
+        operation: 'admin.integration-assessment.propose',
+      }, () => {
+        const existingDoc = readExisting()
+        this.#assertAssessmentWorkspaceMatches(existingDoc, actor.workspaceId)
+
+        const currentDraftRevision = existingDoc?.draft?.draftRevision ?? 0
+        if (input.expectedDraftRevision !== undefined && input.expectedDraftRevision !== currentDraftRevision) {
+          throw new DataGovernanceError(
+            'INTEGRATION_ASSESSMENT_DRAFT_CONFLICT',
+            `接入评估清单草稿修订号不匹配：预期 ${input.expectedDraftRevision}，当前为 ${currentDraftRevision}`,
+            409,
+            {
+              expectedDraftRevision: input.expectedDraftRevision,
+              currentDraftRevision,
+            },
+          )
+        }
+
+        const baseChecklist = existingDoc?.draft?.checklist
+          ?? existingDoc?.confirmed?.checklist
+          ?? createDefaultIntegrationAssessmentChecklist({
+            capabilityScope: this.#activeBootProfile.capabilityScope,
+          })
+
+        const patchByPort = new Map(
+          (input.ports ?? []).map(patch => [patch.portKey, patch] as const),
+        )
+        const mergedPorts: PortIntegrationAssessment[] = baseChecklist.ports.map((existingPort) => {
+          const patch = patchByPort.get(existingPort.portKey)
+          if (patch === undefined) return existingPort
+          return {
+            ...existingPort,
+            ...(patch.accessLevel === undefined ? {} : { accessLevel: patch.accessLevel }),
+            ...(patch.counterpartySystem === undefined ? {} : { counterpartySystem: patch.counterpartySystem }),
+            ...(patch.supportsIdBackfill === undefined ? {} : { supportsIdBackfill: patch.supportsIdBackfill }),
+            ...(patch.expectedLatencyMs === undefined ? {} : { expectedLatencyMs: patch.expectedLatencyMs }),
+            ...(patch.expectedPeakLoad === undefined ? {} : { expectedPeakLoad: patch.expectedPeakLoad }),
+            ...(patch.protocolAdaptation === undefined ? {} : { protocolAdaptation: patch.protocolAdaptation }),
+            ...(patch.readOnlyEndpointId === undefined ? {} : { readOnlyEndpointId: patch.readOnlyEndpointId }),
+            ...(patch.notesZh === undefined ? {} : { notesZh: patch.notesZh }),
+          }
+        })
+
+        const mergedChecklist = integrationAssessmentChecklistSchema.parse({
+          ...baseChecklist,
+          schemaVersion: INTEGRATION_ASSESSMENT_SCHEMA_VERSION,
+          ...(input.hospitalId === undefined ? {} : { hospitalId: input.hospitalId }),
+          ...(input.hospitalNameZh === undefined ? {} : { hospitalNameZh: input.hospitalNameZh }),
+          ...(input.pilotScope === undefined ? {} : { pilotScope: input.pilotScope }),
+          ...(input.capabilityScope === undefined ? {} : { capabilityScope: input.capabilityScope }),
+          ...(input.targetGoLiveQuarter === undefined ? {} : { targetGoLiveQuarter: input.targetGoLiveQuarter }),
+          ...(input.summaryNotesZh === undefined ? {} : { summaryNotesZh: input.summaryNotesZh }),
+          ...(input.clockSync === undefined ? {} : { clockSync: input.clockSync }),
+          ...(input.launchSignature === undefined ? {} : { launchSignature: input.launchSignature }),
+          ...(input.protocolAdaptationOverview === undefined
+            ? {}
+            : { protocolAdaptationOverview: input.protocolAdaptationOverview }),
+          ports: mergedPorts,
+        })
+
+        const nowIso = this.#now().toISOString()
+        const nextDraftRevision = currentDraftRevision + 1
+        const nextDraft: IntegrationAssessmentDraftRecord = {
+          draftRevision: nextDraftRevision,
+          status: 'draft',
+          checklist: mergedChecklist,
+          probeResults: existingDoc?.draft?.probeResults ?? [],
+          proposedByActorId: actor.actorId,
+          proposedByActorKind: actorKind,
+          sourceKind: actorKind === 'agent' ? 'agent-proposal' : 'manual',
+          ...(input.proposalNoteZh === undefined ? {} : { proposalNoteZh: input.proposalNoteZh }),
+          updatedAt: nowIso,
+        }
+        const existingConfirmed = existingDoc?.confirmed ?? null
+
+        writeDocument({
+          schemaVersion: INTEGRATION_ASSESSMENT_SCHEMA_VERSION,
+          workspaceId: actor.workspaceId,
+          draft: nextDraft,
+          confirmed: existingConfirmed,
+          updatedAt: nowIso,
+        })
+
+        return {
+          data: {
+            workspaceId: actor.workspaceId,
+            worldMode: this.#activeBootProfile.worldMode,
+            draft: nextDraft,
+            confirmed: existingConfirmed,
+            hasUnconfirmedDraftChanges: true,
+          },
+          effects: [{
+            kind: existingDoc?.draft === null || existingDoc === undefined ? 'created' as const : 'updated' as const,
+            reference: 'IntegrationAssessment/draft',
+            versionId: String(nextDraftRevision),
+          }],
+        }
+      })
+    ))
+  }
+
+  confirmIntegrationAssessment(
+    actor: ActorContext,
+    input: ConfirmIntegrationAssessmentInput,
+    idempotencyKey: string,
+  ): ConfirmIntegrationAssessmentResponse {
+    if (actor.roleCode !== 'administrator') {
+      throw new DataGovernanceError(
+        'ROLE_NOT_ALLOWED',
+        'Only an administrator can confirm the hospital integration assessment checklist',
+        403,
+      )
+    }
+    if (resolveActorKind(actor) !== 'human') {
+      throw new DataGovernanceError(
+        'OPERATION_IDENTITY_NOT_ALLOWED',
+        'Confirming the hospital integration assessment checklist is restricted to human administrators',
+        403,
+      )
+    }
+    if (this.#commands === undefined) {
+      throw new DataGovernanceError(
+        'COMMAND_EXECUTOR_UNAVAILABLE',
+        'CommandExecutor is required to audit integration assessment confirmation',
+        500,
+      )
+    }
+
+    return this.#withAssessmentDocumentCompensation(({ readExisting, writeDocument }) => (
+      this.#commands!.execute({
+        context: actor,
+        contextRequirement: 'current',
+        dataSchema: confirmIntegrationAssessmentDataSchema,
+        expectedVersions: {},
+        idempotencyScope: 'workspace',
+        idempotencyKey,
+        input,
+        operation: 'admin.integration-assessment.confirm',
+      }, () => {
+        const existingDoc = readExisting()
+        this.#assertAssessmentWorkspaceMatches(existingDoc, actor.workspaceId)
+
+        if (existingDoc === undefined || existingDoc.draft === null) {
+          throw new DataGovernanceError(
+            'INTEGRATION_ASSESSMENT_DRAFT_NOT_FOUND',
+            '当前工作区尚无待确认的接入评估清单草稿，请先起草或探测后再确认',
+            409,
+          )
+        }
+        if (existingDoc.draft.draftRevision !== input.expectedDraftRevision) {
+          throw new DataGovernanceError(
+            'INTEGRATION_ASSESSMENT_DRAFT_CONFLICT',
+            `接入评估清单草稿修订号不匹配：预期 ${input.expectedDraftRevision}，当前为 ${existingDoc.draft.draftRevision}`,
+            409,
+            {
+              expectedDraftRevision: input.expectedDraftRevision,
+              currentDraftRevision: existingDoc.draft.draftRevision,
+            },
+          )
+        }
+
+        const validatedChecklist = integrationAssessmentChecklistSchema.parse(existingDoc.draft.checklist)
+        const nowIso = this.#now().toISOString()
+        const nextConfirmedVersion = (existingDoc.confirmed?.confirmedVersion ?? 0) + 1
+        const nextConfirmed: IntegrationAssessmentConfirmedRecord = {
+          confirmedVersion: nextConfirmedVersion,
+          status: 'confirmed',
+          basedOnDraftRevision: existingDoc.draft.draftRevision,
+          checklist: validatedChecklist,
+          confirmedByActorId: actor.actorId,
+          ...(input.confirmationNoteZh === undefined ? {} : { confirmationNoteZh: input.confirmationNoteZh }),
+          confirmedAt: nowIso,
+        }
+
+        writeDocument({
+          schemaVersion: INTEGRATION_ASSESSMENT_SCHEMA_VERSION,
+          workspaceId: actor.workspaceId,
+          draft: existingDoc.draft,
+          confirmed: nextConfirmed,
+          updatedAt: nowIso,
+        })
+
+        return {
+          data: {
+            workspaceId: actor.workspaceId,
+            worldMode: this.#activeBootProfile.worldMode,
+            draft: existingDoc.draft,
+            confirmed: nextConfirmed,
+            hasUnconfirmedDraftChanges: false,
+          },
+          effects: [{
+            kind: existingDoc.confirmed === null ? 'created' as const : 'updated' as const,
+            reference: 'IntegrationAssessment/confirmed',
+            versionId: String(nextConfirmedVersion),
+          }],
+        }
+      })
+    ))
+  }
+
+  async probeIntegrationEndpoint(
+    actor: ActorContext,
+    input: ProbeIntegrationEndpointInput,
+    idempotencyKey: string,
+  ): Promise<ProbeIntegrationEndpointResponse> {
+    if (actor.roleCode !== 'administrator') {
+      throw new DataGovernanceError(
+        'ROLE_NOT_ALLOWED',
+        'Only an administrator can execute read-only integration endpoint probes',
+        403,
+      )
+    }
+    const actorKind = resolveActorKind(actor)
+    if (actorKind !== 'human' && actorKind !== 'agent') {
+      throw new DataGovernanceError(
+        'OPERATION_IDENTITY_NOT_ALLOWED',
+        'Read-only integration endpoint probes require a human or authorized agent identity',
+        403,
+      )
+    }
+    if (this.#commands === undefined) {
+      throw new DataGovernanceError(
+        'COMMAND_EXECUTOR_UNAVAILABLE',
+        'CommandExecutor is required to audit integration endpoint probes',
+        500,
+      )
+    }
+
+    // 1. 幂等重放优先：同一幂等键且入参一致时直接返回已持久回执，避免重复探测远端或受后续配置变更影响
+    const replayed = this.#commands.replayIfExists({
+      context: actor,
+      dataSchema: probeIntegrationEndpointDataSchema,
+      expectedVersions: {},
+      idempotencyScope: 'workspace',
+      idempotencyKey,
+      input,
+      operation: 'admin.integration-assessment.probe',
+    })
+    if (replayed !== null) {
+      return replayed
+    }
+
+    // 2. 端点白名单、SSRF 与部署策略预检（拒绝时不发网络请求、不改草稿）
+    this.#integrationProber.resolveAndAuthorizeTarget(input)
+
+    // 3. 核对归属工作区与预期草稿修订号，避免无效网络请求与跨工作区串写
+    const existingPrecheck = this.#adapter.integrationAssessmentStore.read()
+    this.#assertAssessmentWorkspaceMatches(existingPrecheck, actor.workspaceId)
+    if (input.expectedDraftRevision !== undefined) {
+      const currentDraftRevision = existingPrecheck?.draft?.draftRevision ?? 0
+      if (input.expectedDraftRevision !== currentDraftRevision) {
+        throw new DataGovernanceError(
+          'INTEGRATION_ASSESSMENT_DRAFT_CONFLICT',
+          `接入评估清单草稿修订号不匹配：预期 ${input.expectedDraftRevision}，当前为 ${currentDraftRevision}`,
+          409,
+          {
+            expectedDraftRevision: input.expectedDraftRevision,
+            currentDraftRevision,
+          },
+        )
+      }
+    }
+
+    // 4. 发起受控只读 GET/HEAD 探测（若重定向跳出白名单/SSRF/策略关闭，抛出 403 且不改草稿）
+    const probeResult = await this.#integrationProber.probe({
+      request: input,
+      actorId: actor.actorId,
+      actorKind,
+    })
+
+    // 5. 将结构化只读探测摘要原子写入评估清单草稿并落审计/回执（绝不修改已确认正式清单）
+    return this.#withAssessmentDocumentCompensation(({ readExisting, writeDocument }) => (
+      this.#commands!.execute({
+        context: actor,
+        contextRequirement: 'current',
+        dataSchema: probeIntegrationEndpointDataSchema,
+        expectedVersions: {},
+        idempotencyScope: 'workspace',
+        idempotencyKey,
+        input,
+        operation: 'admin.integration-assessment.probe',
+      }, () => {
+        const existingDoc = readExisting()
+        this.#assertAssessmentWorkspaceMatches(existingDoc, actor.workspaceId)
+
+        const currentDraftRevision = existingDoc?.draft?.draftRevision ?? 0
+        if (input.expectedDraftRevision !== undefined && input.expectedDraftRevision !== currentDraftRevision) {
+          throw new DataGovernanceError(
+            'INTEGRATION_ASSESSMENT_DRAFT_CONFLICT',
+            `接入评估清单草稿修订号不匹配：预期 ${input.expectedDraftRevision}，当前为 ${currentDraftRevision}`,
+            409,
+            {
+              expectedDraftRevision: input.expectedDraftRevision,
+              currentDraftRevision,
+            },
+          )
+        }
+
+        const baseChecklist = existingDoc?.draft?.checklist
+          ?? existingDoc?.confirmed?.checklist
+          ?? createDefaultIntegrationAssessmentChecklist({
+            capabilityScope: this.#activeBootProfile.capabilityScope,
+          })
+
+        const updatedPorts: PortIntegrationAssessment[] = baseChecklist.ports.map((port) => {
+          if (input.portKey === undefined || port.portKey !== input.portKey) return port
+          return {
+            ...port,
+            readOnlyEndpointId: probeResult.endpointId,
+            lastProbeResult: probeResult,
+          }
+        })
+
+        const nextChecklist = integrationAssessmentChecklistSchema.parse({
+          ...baseChecklist,
+          ports: updatedPorts,
+        })
+        const nextProbeResults = [...(existingDoc?.draft?.probeResults ?? []), probeResult].slice(-50)
+        const nowIso = this.#now().toISOString()
+        const nextDraftRevision = currentDraftRevision + 1
+        const nextDraft: IntegrationAssessmentDraftRecord = {
+          draftRevision: nextDraftRevision,
+          status: 'draft',
+          checklist: nextChecklist,
+          probeResults: nextProbeResults,
+          proposedByActorId: actor.actorId,
+          proposedByActorKind: actorKind,
+          sourceKind: 'probe-assisted',
+          ...(existingDoc?.draft?.proposalNoteZh === undefined
+            ? {}
+            : { proposalNoteZh: existingDoc.draft.proposalNoteZh }),
+          updatedAt: nowIso,
+        }
+        const existingConfirmed = existingDoc?.confirmed ?? null
+
+        writeDocument({
+          schemaVersion: INTEGRATION_ASSESSMENT_SCHEMA_VERSION,
+          workspaceId: actor.workspaceId,
+          draft: nextDraft,
+          confirmed: existingConfirmed,
+          updatedAt: nowIso,
+        })
+
+        return {
+          data: {
+            workspaceId: actor.workspaceId,
+            worldMode: this.#activeBootProfile.worldMode,
+            probe: probeResult,
+            draft: nextDraft,
+            confirmed: existingConfirmed,
+            hasUnconfirmedDraftChanges: true,
+          },
+          effects: [{
+            kind: existingDoc?.draft === null || existingDoc === undefined ? 'created' as const : 'updated' as const,
+            reference: 'IntegrationAssessment/draft',
+            versionId: String(nextDraftRevision),
+          }],
+        }
+      })
+    ))
   }
 
   updateAssemblyProfile(actorId: string, input: AssemblyProfileUpdateRequest): AssemblyProfileUpdateResult {
@@ -1539,6 +2086,7 @@ export class DataGovernanceService implements DataGovernancePort {
   }
 
   close(): void {
+    void this.#integrationProber.close()
     this.#adapter.close()
   }
 }

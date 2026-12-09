@@ -157,6 +157,38 @@ export function createInternalPaymentGatePolicyProvider(
             })
           }
 
+          if (investigationRow.payment_policy === 'external-v1') {
+            return paymentGatePolicyQueryResultSchema.parse({
+              status: 'ready',
+              provider: 'internal',
+              retrievedAt,
+              sourceSystem: 'clinmesh-billing',
+              data: {
+                policy: 'external',
+                gateDecision: 'pass',
+                paymentStatus: 'not-applicable',
+                requiresLocalPayment: false,
+                reasonZh: '门诊检查按 external-v1 策略由院外把关，本系统直接放行',
+              },
+            })
+          }
+
+          if (investigationRow.payment_policy === 'waived-v1') {
+            return paymentGatePolicyQueryResultSchema.parse({
+              status: 'ready',
+              provider: 'internal',
+              retrievedAt,
+              sourceSystem: 'clinmesh-billing',
+              data: {
+                policy: 'waived',
+                gateDecision: 'pass',
+                paymentStatus: 'exempted',
+                requiresLocalPayment: false,
+                reasonZh: '门诊检查按 waived-v1 策略免收放行',
+              },
+            })
+          }
+
           if (investigationRow.payment_policy === 'legacy-unbilled') {
             return paymentGatePolicyQueryResultSchema.parse({
               status: 'ready',

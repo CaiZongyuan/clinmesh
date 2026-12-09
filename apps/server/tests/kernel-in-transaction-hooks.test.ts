@@ -25,7 +25,11 @@ import {
   type InTransactionHookHandler,
   type ModuleDefinition,
 } from '../src/kernel/index.ts'
-import { BILLING_PORT, type BillingPort } from '../src/modules/billing/ports.ts'
+import {
+  BILLING_OUTPATIENT_PAYMENT_SETTLED_HOOK,
+  BILLING_PORT,
+  type BillingPort,
+} from '../src/modules/billing/ports.ts'
 import { CDS_PORT, type CdsPort } from '../src/modules/cds/ports.ts'
 import { CLINICAL_EVIDENCE_PORT, type ClinicalEvidencePort } from '../src/modules/clinical-evidence/ports.ts'
 import {
@@ -793,7 +797,10 @@ describe('InTransactionHookRegistry & CommandExecutor integration', () => {
         stubDep('identity', [], IDENTITY_PORT, {} as IdentityPort),
         stubDep('hospital-catalog', ['identity'], HOSPITAL_CATALOG_PORT, {} as HospitalCatalogPort),
         stubDep('clinical-evidence', ['identity', 'hospital-catalog'], CLINICAL_EVIDENCE_PORT, {} as ClinicalEvidencePort),
-        stubDep('billing', ['identity', 'hospital-catalog'], BILLING_PORT, {} as BillingPort),
+        {
+          ...stubDep('billing', ['identity', 'hospital-catalog'], BILLING_PORT, {} as BillingPort),
+          publishesHooks: [BILLING_OUTPATIENT_PAYMENT_SETTLED_HOOK],
+        },
         stubDep('cds', ['identity', 'hospital-catalog', 'clinical-evidence'], CDS_PORT, {} as CdsPort),
         createDiagnosticsModule({ diagnostics: diagnosticsStub }),
         stubDep('pharmacy', ['identity', 'hospital-catalog', 'billing', 'cds', 'diagnostics'], PHARMACY_PORT, {} as PharmacyPort),
@@ -803,12 +810,20 @@ describe('InTransactionHookRegistry & CommandExecutor integration', () => {
       unitOfWork: harness.uow,
     })
 
-    expect(harness.hooks.listRegistrations()).toEqual([{
-      hookId: DIAGNOSTICS_REPORT_PUBLISHED_HOOK.id,
-      publisherModuleId: 'diagnostics',
-      subscriberModuleId: 'outpatient',
-      subscriberLayer: 2,
-    }])
+    expect(harness.hooks.listRegistrations()).toEqual([
+      {
+        hookId: BILLING_OUTPATIENT_PAYMENT_SETTLED_HOOK.id,
+        publisherModuleId: 'billing',
+        subscriberModuleId: 'outpatient',
+        subscriberLayer: 2,
+      },
+      {
+        hookId: DIAGNOSTICS_REPORT_PUBLISHED_HOOK.id,
+        publisherModuleId: 'diagnostics',
+        subscriberModuleId: 'outpatient',
+        subscriberLayer: 2,
+      },
+    ])
 
     // Laboratory report publishes inside a transaction -> invokes outpatient.appendReportCardTurn; non-laboratory ignored.
     harness.commands.execute({

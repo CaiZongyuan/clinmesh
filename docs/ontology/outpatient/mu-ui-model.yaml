@@ -165,7 +165,7 @@ screens:
     layout: |
       +-----------------------------------------------------------------------+
       | [cmpPatientBanner] [cmpOrderGateGuidance] [cmpCompletionChecklist]    |
-      | @tblDoctorQueue | [btnSearchCompletedCases]                           |
+      | @tblDoctorQueue | [btnDirectIntake] [btnSearchCompletedCases]            |
       | [btnAskConsultation] [btnSaveClinicalDocDraft] [btnPreviewClinicalDocSign] [btnSignClinicalDoc] [btnReviseClinicalDoc] |
       | [btnConfirmDiagnosis] [btnIssueLabRequest] [btnCancelLabRequest] [btnAckLabReport] [btnCorrectLabReport] |
       | [btnIssuePrescription] [btnConfirmNoMedication] [btnWithdrawPrescription] [btnPreviewCompletion] [btnCompleteEncounter] |
@@ -202,6 +202,14 @@ screens:
         dataBinding: Encounter.outpatientCaseId
         dataSource: RPT-DOCTOR-QUEUE
         permissionRef: PERM-DOCTOR-QUEUE
+      - elementId: btnDirectIntake
+        name: 发起门诊直入接诊
+        label: 直入接诊
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-DOCTOR-DIRECT-INTAKE
       - elementId: btnSearchCompletedCases
         name: 检索已完诊病例库
         label: 已完诊病例库
@@ -550,6 +558,24 @@ screens:
           - stepOrder: 3
             stepType: EVENT_EMIT
             refId: EVT-ENCOUNTER-COMPLETED
+      - eventId: EV-DOC-DIRECT-INTAKE
+        name: 发起门诊直入接诊
+        triggerElementId: btnDirectIntake
+        triggerAction: CLICK
+        permissions:
+          - PERM-DOCTOR-DIRECT-INTAKE
+        callChain:
+          - stepOrder: 1
+            stepType: VALIDATE
+            refId: RULE-DIRECT-INTAKE-AUTHORIZATION
+            rules:
+              - RULE-DIRECT-INTAKE-AUTHORIZATION
+          - stepOrder: 2
+            stepType: BEHAVIOR_CALL
+            refId: BEH-OUTPATIENT-DIRECT-INTAKE
+          - stepOrder: 3
+            stepType: EVENT_EMIT
+            refId: EVT-DIRECT-INTAKE-CREATED
 
   - screenId: SCR-BILLING-WORKBENCH
     name: 门诊收费与退费工作台

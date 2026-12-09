@@ -10,6 +10,8 @@ export {
   type AssetInspectionView,
   type AssetSchemaView,
   type DataGovernancePort,
+  type IntegrationProbeEndpointConfig,
+  type IntegrationProbeEndpointEntry,
   type PackListView,
   type RedactedRemoteView,
   type RemoteDistributionHostSupport,

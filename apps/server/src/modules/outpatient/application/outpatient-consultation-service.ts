@@ -33,6 +33,7 @@ import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import type {
   ActorContext,
+  CommandEffect,
   CommandResponse,
   CommandTransaction,
   InTransactionHookTransactionView,
@@ -191,19 +192,21 @@ export class OutpatientConsultationService {
         IMAGING: 'imaging',
         LABORATORY: 'laboratory',
       } as const)[config.category.code as 'EXAMINATION' | 'IMAGING' | 'LABORATORY'] ?? 'procedure'
-      const quality = this.#context.cds.enforceOrderIndication(input.context, {
-        asOf: now,
-        candidateCodes: [service.code, config.nationalService.code, service.service_id],
-        catalogItemId: service.service_id,
-        clinicalOverride: input.clinicalOverride,
-        gate: 'outpatient-prescription',
-        itemCode: service.code,
-        operation: 'hospital-service.order',
-        orderDisplay: service.name_zh,
-        orderKind,
-        subject: { id: outpatientCase.case_id, kind: 'outpatient', patientId: outpatientCase.patient_id },
-        subjectReference: `Encounter/${input.encounterId}`,
-      })
+      const quality = this.#context.hasCds
+        ? this.#context.cds.enforceOrderIndication(input.context, {
+            asOf: now,
+            candidateCodes: [service.code, config.nationalService.code, service.service_id],
+            catalogItemId: service.service_id,
+            clinicalOverride: input.clinicalOverride,
+            gate: 'outpatient-prescription',
+            itemCode: service.code,
+            operation: 'hospital-service.order',
+            orderDisplay: service.name_zh,
+            orderKind,
+            subject: { id: outpatientCase.case_id, kind: 'outpatient', patientId: outpatientCase.patient_id },
+            subjectReference: `Encounter/${input.encounterId}`,
+          })
+        : { effects: [] as CommandEffect[], receipt: undefined }
       const serviceRequestId = uuidv7()
       const taskId = `task-hospital-service-${serviceRequestId}`
       const chargeItemId = `charge-hospital-service-${serviceRequestId}`
@@ -246,31 +249,34 @@ export class OutpatientConsultationService {
         requester: { reference: `PractitionerRole/${input.context.practitionerRoleId}` },
         owner: { reference: 'Organization/organization-clinmesh' },
       })
-      const chargeItem = transaction.fhir.create(input.context, {
-        resourceType: 'ChargeItem',
-        id: chargeItemId,
-        status: 'billable',
-        identifier: [{
-          system: 'https://caizongyuan.github.io/clinmesh/fhir/sid/charge-definition',
-          value: config.chargeDefinition.id,
-        }],
-        code: { text: service.name_zh },
-        subject: { reference: `Patient/${outpatientCase.patient_id}` },
-        encounter: { reference: `Encounter/${input.encounterId}` },
-        account: [{ reference: `Account/${outpatientCase.account_id}` }],
-        occurrenceDateTime: now,
-        quantity: { value: 1 },
-        unitPriceComponent: {
-          amount: {
-            currency: config.chargeDefinition.currency,
-            value: config.chargeDefinition.priceFen / 100,
-          },
-        },
-      }, { sourceModule: 'billing' })
+      const requiresLocalPayment = this.#context.requiresLocalPayment
+      const chargeItem = requiresLocalPayment
+        ? transaction.fhir.create(input.context, {
+            resourceType: 'ChargeItem',
+            id: chargeItemId,
+            status: 'billable',
+            identifier: [{
+              system: 'https://caizongyuan.github.io/clinmesh/fhir/sid/charge-definition',
+              value: config.chargeDefinition.id,
+            }],
+            code: { text: service.name_zh },
+            subject: { reference: `Patient/${outpatientCase.patient_id}` },
+            encounter: { reference: `Encounter/${input.encounterId}` },
+            account: [{ reference: `Account/${outpatientCase.account_id}` }],
+            occurrenceDateTime: now,
+            quantity: { value: 1 },
+            unitPriceComponent: {
+              amount: {
+                currency: config.chargeDefinition.currency,
+                value: config.chargeDefinition.priceFen / 100,
+              },
+            },
+          }, { sourceModule: 'billing' })
+        : undefined
       return {
         data: {
           chargeDefinitionId: config.chargeDefinition.id,
-          chargeItemId,
+          ...(requiresLocalPayment ? { chargeItemId } : {}),
           hospitalServiceId: service.service_id,
           nationalServiceId: config.nationalService.id,
           serviceRequestId,
@@ -278,10 +284,10 @@ export class OutpatientConsultationService {
           status: 'requested' as const,
           taskId,
           taskVersion: task.meta?.versionId ?? '1',
-          totalFen: config.chargeDefinition.priceFen,
+          totalFen: requiresLocalPayment ? config.chargeDefinition.priceFen : 0,
         },
         effects: [
-          ...[serviceRequest, task, chargeItem].map(resource => ({
+          ...[serviceRequest, task, ...(chargeItem === undefined ? [] : [chargeItem])].map(resource => ({
             kind: 'created' as const,
             reference: `${resource.resourceType}/${resource.id}`,
             versionId: resource.meta?.versionId ?? '1',
@@ -355,9 +361,10 @@ export class OutpatientConsultationService {
         status: 'completed',
         executionPeriod: { end: now },
       }, task.meta?.versionId ?? '1')
+      const hasChargeItem = transaction.fhir.tryRead(input.context, 'ChargeItem', chargeItemId) !== undefined
       return {
         data: {
-          chargeItemId,
+          ...(hasChargeItem ? { chargeItemId } : {}),
           serviceRequestId: input.serviceRequestId,
           serviceRequestVersion: completedRequest.meta?.versionId ?? '2',
           status: 'completed' as const,
@@ -627,9 +634,13 @@ export class OutpatientConsultationService {
     const encounter = parsedEncounter.data
     const consultation = this.#context.consultationSnapshot(context, caseId)
     const diagnosis = this.#diagnoses.completedCaseDiagnosis(context, caseId)
-    const medicationConclusion = this.#context.pharmacy.completedCaseMedicationConclusion(context, caseId)
+    const medicationConclusion = this.#context.hasPharmacy
+      ? this.#context.pharmacy.completedCaseMedicationConclusion(context, caseId)
+      : undefined
     const clinicalDocuments = this.#clinicalDocuments.completedCaseClinicalDocuments(context, caseId)
-    const laboratoryRequests = this.#context.diagnostics.completedCaseLaboratoryRequests(context, caseId)
+    const laboratoryRequests = this.#context.hasDiagnostics
+      ? this.#context.diagnostics.completedCaseLaboratoryRequests(context, caseId)
+      : []
     const facts = doctorCompletedCaseDetailSchema.omit({ timeline: true }).parse({
       caseId,
       clinicalDocuments,
@@ -646,10 +657,16 @@ export class OutpatientConsultationService {
         status: encounter.status,
         versionId: encounter.meta.versionId,
       },
-      imagingRequests: this.#context.diagnostics.imagingState(context, caseId).requests,
-      examinationRequests: this.#context.diagnostics.examinationState(context, caseId).requests,
+      imagingRequests: this.#context.hasDiagnostics
+        ? this.#context.diagnostics.imagingState(context, caseId).requests
+        : [],
+      examinationRequests: this.#context.hasDiagnostics
+        ? this.#context.diagnostics.examinationState(context, caseId).requests
+        : [],
       laboratoryRequests,
-      pathologyRequests: this.#context.diagnostics.pathologyState(context, caseId).requests,
+      pathologyRequests: this.#context.hasDiagnostics
+        ? this.#context.diagnostics.pathologyState(context, caseId).requests
+        : [],
       ...(medicationConclusion === undefined ? {} : { medicationConclusion }),
       patient: patientSummary(patientResource),
     })
@@ -691,7 +708,7 @@ export class OutpatientConsultationService {
     const triage = row.vital_json === null
       ? undefined
       : triageRecordContentSchema.parse(JSON.parse(row.vital_json))
-    const report = row.diagnostic_report_id === null
+    const report = row.diagnostic_report_id === null || !this.#context.hasDiagnostics
       ? undefined
       : this.#context.diagnostics.lisOrderSummary(context, row.diagnostic_report_id)
     const drafts = this.#clinicalDocuments.clinicalDraftSummary(context, caseId)
@@ -717,13 +734,17 @@ export class OutpatientConsultationService {
     }
     const consultation = this.#context.consultationSnapshot(context, row.case_id)
     const { clinicalDocument, signedCount } = this.#clinicalDocuments.clinicalDocumentState(context, row.case_id)
-    const laboratoryRequests = this.#context.diagnostics.laboratoryState(context, row.case_id)
+    const laboratoryRequests = this.#context.hasDiagnostics
+      ? this.#context.diagnostics.laboratoryState(context, row.case_id)
+      : undefined
     const diagnosisState = this.#context.diagnosisState(context, row.case_id)
     const diagnosisDraft = diagnosisState?.draft_json === null || diagnosisState?.draft_json === undefined
       ? undefined
       : storedDiagnosisDraftContentSchema.parse(JSON.parse(diagnosisState.draft_json))
     const diagnosisConfirmation = this.#context.confirmedDiagnoses(context, row.case_id)
-    const medicationConclusion = this.#context.pharmacy.medicationConclusionState(context, row.case_id)
+    const medicationConclusion = this.#context.hasPharmacy
+      ? this.#context.pharmacy.medicationConclusionState(context, row.case_id)
+      : undefined
     return {
       allergies: this.#context.patientAllergyWarnings(context, patient.id),
       caseId: row.case_id,
@@ -749,9 +770,15 @@ export class OutpatientConsultationService {
         status: encounter.status,
         versionId: encounter.meta?.versionId,
       },
-      ...(consultation === undefined ? {} : { examinationRequests: this.#context.diagnostics.examinationState(context, row.case_id) }),
-      ...(consultation === undefined ? {} : { imagingRequests: this.#context.diagnostics.imagingState(context, row.case_id) }),
-      ...(consultation === undefined ? {} : { pathologyRequests: this.#context.diagnostics.pathologyState(context, row.case_id) }),
+      ...(consultation === undefined || !this.#context.hasDiagnostics
+        ? {}
+        : { examinationRequests: this.#context.diagnostics.examinationState(context, row.case_id) }),
+      ...(consultation === undefined || !this.#context.hasDiagnostics
+        ? {}
+        : { imagingRequests: this.#context.diagnostics.imagingState(context, row.case_id) }),
+      ...(consultation === undefined || !this.#context.hasDiagnostics
+        ? {}
+        : { pathologyRequests: this.#context.diagnostics.pathologyState(context, row.case_id) }),
       ...(laboratoryRequests === undefined ? {} : { laboratoryRequests }),
       ...(medicationConclusion === undefined ? {} : { medicationConclusion }),
       patient,
@@ -775,7 +802,13 @@ export class OutpatientConsultationService {
     idempotencyKey: string
   }): CommandResponse<{ encounterVersion: string; status: 'first-visit'; taskVersion: string }> {
     return this.#context.commands.execute({
-      authorize: () => this.#context.assertRole(input.context, ['outpatient-doctor']),
+      authorize: () => {
+        this.#context.assertRole(input.context, ['outpatient-doctor'])
+        const outpatientCase = this.#context.cases.findCaseByEncounter(input.context, input.encounterId)
+        if (outpatientCase !== undefined) {
+          this.#context.assertCaseResponsibilityIfAssigned(input.context, outpatientCase.case_id)
+        }
+      },
       context: input.context,
       dataSchema: startVisitResponseSchema.shape.data.extend({ status: z.literal('first-visit') }),
       expectedVersions: input.expectedVersions,
@@ -887,7 +920,9 @@ export class OutpatientConsultationService {
       authorize: () => {
         this.#context.assertRole(input.context, ['outpatient-doctor'])
         const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
-        if (outpatientCase.status !== 'awaiting-doctor') {
+        if (outpatientCase.status === 'awaiting-doctor') {
+          this.#context.assertCaseResponsibilityIfAssigned(input.context, outpatientCase.case_id)
+        } else {
           this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
         }
       },
@@ -968,7 +1003,9 @@ export class OutpatientConsultationService {
       authorize: () => {
         this.#context.assertRole(input.context, ['outpatient-doctor'])
         const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
-        if (outpatientCase.status !== 'awaiting-doctor') {
+        if (outpatientCase.status === 'awaiting-doctor') {
+          this.#context.assertCaseResponsibilityIfAssigned(input.context, outpatientCase.case_id)
+        } else {
           this.#context.assertCaseResponsibility(input.context, outpatientCase.case_id)
         }
       },
@@ -1306,7 +1343,9 @@ export class OutpatientConsultationService {
       ...input.pathologyRequests.map(request => request.id),
       ...input.examinationRequests.map(request => request.id),
     ]
-    const requestTimings = this.#context.diagnostics.listRequestTimingsByIds(context, allRequestIds)
+    const requestTimings = this.#context.hasDiagnostics && allRequestIds.length > 0
+      ? this.#context.diagnostics.listRequestTimingsByIds(context, allRequestIds)
+      : new Map<string, { readonly authoredAt: string; readonly cancelledAt: string | null }>()
 
     for (const request of input.laboratoryRequests) {
       const serviceRequest = z.object({

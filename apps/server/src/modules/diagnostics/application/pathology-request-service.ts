@@ -1257,8 +1257,9 @@ export class PathologyRequestService {
     const reports = request.diagnostic_report_id === null
       ? []
       : this.#reportVersions(context, request, request.diagnostic_report_id)
+    const billing = this.#billing.readOutpatientInvestigation(context, request.request_id)
     return pathologyRequestSchema.parse({
-      billing: this.#billing.readOutpatientInvestigation(context, request.request_id),
+      ...(billing === undefined ? {} : { billing }),
       authoredAt: serviceRequest.authoredOn,
       ...(request.generation_error_code === null || request.generation_error_message === null
         ? {}

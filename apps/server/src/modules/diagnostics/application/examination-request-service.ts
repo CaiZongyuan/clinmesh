@@ -675,7 +675,10 @@ export class ExaminationRequestService {
         dataSchema: reportSystemResponseSchema,
         expectedVersions: {},
         idempotencyKey: input.eventId,
-        input: { requestId: input.requestId, snapshotId: input.result.snapshotId },
+        input: {
+          requestId: input.requestId,
+          ...(input.result.snapshotId === undefined ? {} : { snapshotId: input.result.snapshotId }),
+        },
         operation: 'examination-request.report',
       },
       (transaction) => {
@@ -773,7 +776,7 @@ export class ExaminationRequestService {
           {
             diagnosticReportId: report.id!,
             now,
-            resultSnapshotId: input.result.snapshotId,
+            resultSnapshotId: input.result.snapshotId ?? null,
             serviceRequest,
             task,
           },
@@ -1058,8 +1061,9 @@ export class ExaminationRequestService {
     const reports = request.diagnostic_report_id === null
       ? []
       : this.#reportVersions(context, request.request_id, request.diagnostic_report_id)
+    const billing = this.#billing.readOutpatientInvestigation(context, request.request_id)
     return examinationRequestSchema.parse({
-      billing: this.#billing.readOutpatientInvestigation(context, request.request_id),
+      ...(billing === undefined ? {} : { billing }),
       authoredAt: serviceRequest.authoredOn,
       ...(request.generation_error_code === null || request.generation_error_message === null
         ? {}

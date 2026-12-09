@@ -1502,13 +1502,31 @@ it('documents sandbox evaluation-only Agent direct-write boundaries across all 8
   expect(fhirSkill).not.toContain('OPERATION_IDENTITY_NOT_ALLOWED')
 
   // Verify tightened catalog invariants align with documented Skill rules
+  const systemAllowedQueryIds = new Set([
+    'inbound.sources.list',
+    'inbound.dead-letters.list',
+  ])
+  const systemAllowedWriteIds = new Set([
+    'inbound.backfill.trigger',
+    'inbound.dead-letter.retry',
+  ])
   for (const operation of listHisOperations()) {
-    if (operation.mode === 'query' || operation.mode === 'preview' || operation.mode === 'propose') {
+    if (systemAllowedQueryIds.has(operation.id)) {
+      expect(operation.identities, operation.id).toEqual(['agent', 'human', 'system'])
+    } else if (systemAllowedWriteIds.has(operation.id)) {
+      expect(operation.identities, operation.id).toEqual(['human', 'system'])
+    } else if (operation.mode === 'query' || operation.mode === 'preview' || operation.mode === 'propose') {
       expect(operation.identities, operation.id).toEqual(['agent', 'human'])
     } else if (operation.id === 'encounter.clinical-document.sign.cancel') {
       expect(operation.identities, operation.id).toEqual(['agent', 'human'])
+    } else if (operation.id === 'outpatient.case.direct-intake') {
+      expect(operation.identities, operation.id).toEqual(['human', 'system'])
     } else {
       expect(operation.identities, operation.id).toEqual(['human'])
+    }
+    if (operation.identities.includes('system')) {
+      expect(operation.mode, operation.id).not.toBe('draft')
+      expect(operation.risk, operation.id).not.toBe('high-risk-write')
     }
   }
 })
@@ -1709,9 +1727,12 @@ it('documents identity.staff-account.* under clinmesh-administrator and blocks a
   // for all human-only no-agent-grant operations.
   for (const op of [
     createOp,
+    getHisOperation('admin.integration-assessment.confirm'),
     getHisOperation('catalog.concept-mappings.approve'),
     getHisOperation('catalog.concept-mappings.reject'),
     getHisOperation('catalog.concept-mappings.deprecate'),
+    getHisOperation('inbound.dead-letter.discard'),
+    getHisOperation('outpatient.case.direct-intake'),
   ]) {
     for (const purpose of ['assist', 'evaluation'] as const) {
       let caught: unknown
@@ -1730,5 +1751,168 @@ it('documents identity.staff-account.* under clinmesh-administrator and blocks a
       expect((caught as CliProblem).exitCode, `${op.id} (${purpose})`).toBe(3)
       expect((caught as CliProblem).problem.code, `${op.id} (${purpose})`).toBe('OPERATION_IDENTITY_NOT_ALLOWED')
     }
+  }
+})
+
+it('门诊直入接诊与收费门禁策略示例在 clinmesh-doctor 与 clinmesh-billing Skill 中与操作目录保持同步', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const [doctorSkill, billingSkill] = await Promise.all([
+    readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8'),
+    readFile(resolve(import.meta.dirname, '../skills/clinmesh-billing/SKILL.md'), 'utf8'),
+  ])
+
+  const line = commandLines(doctorSkill).find(item => item.startsWith('clinmesh outpatient case direct-intake '))
+  expect(line).toBeDefined()
+  const operation = inspectExample(program, line!).operation!
+  expect(operation.id).toBe('outpatient.case.direct-intake')
+  expect(operation.mode).toBe('command')
+  expect(operation.risk).toBe('write')
+  expect(operation.identities).toEqual(['human', 'system'])
+  expect(operation.roles).toEqual(['outpatient-doctor'])
+  expect(operation.skill).toBe('clinmesh-doctor')
+  expect(operation.requirements).toEqual({ expectedVersions: true, idempotency: 'required' })
+
+  const example = doctorSkill.match(/`direct-intake\.json`[^]*?```json\n([^]*?)\n```/)
+  expect(example).not.toBeNull()
+  const input = JSON.parse(example![1]!)
+  expect(operation.input.safeParse(input).success).toBe(true)
+  expect(operation.input.safeParse({ ...input, patientVersion: undefined }).success).toBe(false)
+  expect(operation.input.safeParse({ ...input, intakeSource: 'registrar' }).success).toBe(false)
+
+  for (const term of [
+    'outpatient.case.direct-intake',
+    'external-sync',
+    'targetPractitionerRoleId',
+    'payment-gate-policy',
+    '用药结论端口',
+    '报告闭环扩展点',
+  ]) {
+    expect(doctorSkill, `clinmesh-doctor should document ${term}`).toContain(term)
+  }
+  for (const term of ['full-hospital', 'specialist-lite', 'required', 'external', 'waived']) {
+    expect(billingSkill, `clinmesh-billing should document ${term}`).toContain(term)
+  }
+})
+
+it('documents kernel inbound reliability operations, human-only high-risk discard, and backfill examples in clinmesh-administrator', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const adminSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+
+  for (const [cmdPrefix, opId, risk] of [
+    ['clinmesh admin inbound sources list', 'inbound.sources.list', 'read'],
+    ['clinmesh admin inbound dead-letters list ', 'inbound.dead-letters.list', 'read'],
+    ['clinmesh admin inbound backfill trigger ', 'inbound.backfill.trigger', 'write'],
+    ['clinmesh admin inbound dead-letters retry ', 'inbound.dead-letter.retry', 'write'],
+    ['clinmesh admin inbound dead-letters discard ', 'inbound.dead-letter.discard', 'high-risk-write'],
+  ] as const) {
+    const line = commandLines(adminSkill).find(item => item.startsWith(cmdPrefix))
+    expect(line, opId).toBeDefined()
+    const inspected = inspectExample(program, line!)
+    expect(inspected.operation?.id).toBe(opId)
+    expect(inspected.operation?.risk).toBe(risk)
+    expect(inspected.operation?.ownerModule).toBe('kernel')
+    expect(inspected.operation?.skill).toBe('clinmesh-administrator')
+    if (opId === 'inbound.dead-letter.discard') {
+      expect(line!.split(/\s+/)).toContain('--yes')
+      expect(inspected.operation?.identities).toEqual(['human'])
+    }
+  }
+
+  for (const opId of [
+    'inbound.backfill.trigger',
+    'inbound.dead-letter.retry',
+    'inbound.dead-letter.discard',
+  ] as const) {
+    const receiptLine = commandLines(adminSkill).find(item => item.startsWith(`clinmesh command receipt get --operation-id ${opId} `))
+    expect(receiptLine, opId).toBeDefined()
+    expect(inspectExample(program, receiptLine!).operation?.id).toBe('command.receipt.get')
+  }
+
+  const backfillJsonMatch = adminSkill.match(/`inbound-backfill\.json`[^]*?```json\n([^]*?)\n```/)
+  expect(backfillJsonMatch).not.toBeNull()
+  const backfillInput = JSON.parse(backfillJsonMatch![1]!)
+  const backfillOp = getHisOperation('inbound.backfill.trigger')
+  expect(backfillOp.input.safeParse(backfillInput).success).toBe(true)
+  expect(backfillOp.input.safeParse({ ...backfillInput, fromSequence: 5, toSequence: 2 }).success).toBe(false)
+
+  for (const term of [
+    'syncStatus',
+    'payloadSha256',
+    'DEAD_LETTER_ALREADY_CLOSED',
+    'DEAD_LETTER_NOT_FOUND',
+    'INBOUND_PORT_NOT_SUPPORTED',
+    'resolvedByActorId',
+  ]) {
+    expect(adminSkill).toContain(term)
+  }
+})
+
+it('documents admin.integration-assessment.* (query/propose/probe/confirm) in clinmesh-administrator with strict mode, risk, and policy checks', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const adminSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+
+  const expectedExamples = [
+    ['clinmesh admin integration-assessment get', 'admin.integration-assessment.read', 'query', 'read'],
+    ['clinmesh admin integration-assessment propose --input @integration-assessment-propose.json --idempotency-key <key>', 'admin.integration-assessment.propose', 'propose', 'write'],
+    ['clinmesh admin integration-assessment probe --endpoint his-fhir --method GET --read-only-path /metadata --port-key diagnostic-report-feed --idempotency-key <key>', 'admin.integration-assessment.probe', 'propose', 'write'],
+    ['clinmesh admin integration-assessment confirm --expected-draft-revision 1 --idempotency-key <key>', 'admin.integration-assessment.confirm', 'command', 'write'],
+  ] as const
+
+  const lines = commandLines(adminSkill)
+  for (const [example, opId, expectedMode, expectedRisk] of expectedExamples) {
+    expect(lines, `Missing CLI example in clinmesh-administrator: ${example}`).toContain(example)
+    const inspected = inspectExample(program, example)
+    expect(inspected.operation?.id).toBe(opId)
+    expect(inspected.operation?.mode).toBe(expectedMode)
+    expect(inspected.operation?.risk).toBe(expectedRisk)
+    expect(inspected.operation?.skill).toBe('clinmesh-administrator')
+    expect(inspected.operation?.ownerModule).toBe('data-governance')
+    expect(inspected.operation?.roles).toEqual(['administrator'])
+    expect(inspected.operation?.worlds).toEqual(['sandbox', 'live'])
+  }
+
+  for (const opId of ['admin.integration-assessment.propose', 'admin.integration-assessment.probe'] as const) {
+    const op = getHisOperation(opId)
+    expect(op.identities).toEqual(['agent', 'human'])
+    for (const worldMode of ['sandbox', 'live'] as const) {
+      expect(() => assertCliOperationPolicy({
+        authMode: 'agent',
+        grantOperationIds: [opId],
+        grantPurpose: 'assist',
+        operation: op,
+        worldMode,
+      })).not.toThrow()
+    }
+  }
+
+  const confirmOp = getHisOperation('admin.integration-assessment.confirm')
+  expect(confirmOp.identities).toEqual(['human'])
+  for (const worldMode of ['sandbox', 'live'] as const) {
+    let caught: unknown
+    try {
+      assertCliOperationPolicy({
+        authMode: 'agent',
+        grantOperationIds: ['admin.integration-assessment.confirm'],
+        grantPurpose: 'assist',
+        operation: confirmOp,
+        worldMode,
+      })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(CliProblem)
+    expect((caught as CliProblem).exitCode).toBe(3)
+    expect((caught as CliProblem).problem.code).toBe('OPERATION_IDENTITY_NOT_ALLOWED')
+  }
+
+  for (const code of [
+    'PROBE_ENDPOINT_NOT_ALLOWLISTED',
+    'PROBE_REDIRECT_NOT_ALLOWLISTED',
+    'PROBE_SSRF_BLOCKED',
+    'DEPLOYMENT_POLICY_DISABLED',
+    'INTEGRATION_ASSESSMENT_DRAFT_NOT_FOUND',
+    'INTEGRATION_ASSESSMENT_DRAFT_CONFLICT',
+  ]) {
+    expect(adminSkill).toContain(code)
   }
 })

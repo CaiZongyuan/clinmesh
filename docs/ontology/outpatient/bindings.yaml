@@ -36,11 +36,14 @@ objects:
     sourceRefs:
       - path: apps/server/src/modules/case-simulation/application/synthetic-case-visit-service.ts
         label: 合成病例现场开诊共享物化内核
+      - path: apps/server/src/modules/outpatient/application/outpatient-registration-service.ts
+        label: 门诊挂号与直入接诊服务
       - path: apps/server/src/infrastructure/sqlite/registration-numbering.ts
         label: 耐用门诊号发行器
     testRefs:
       - apps/server/tests/registration-numbering-http.test.ts
       - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
+      - apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
 
   - ontologyId: AGG-ENCOUNTER
     context: clinical-business
@@ -159,11 +162,14 @@ objects:
     sourceRefs:
       - path: apps/server/src/modules/diagnostics/application/clinical-request-kernel.ts
         label: 四类医技共享申请内核
+      - path: apps/server/src/modules/diagnostics/application/diagnostics-payment-gate.ts
+        label: 医技收费门禁端口桥接器
       - path: apps/server/src/modules/diagnostics/application/outpatient-laboratory-service.ts
       - path: apps/server/src/modules/billing/application/outpatient-investigation-billing.ts
-        label: prepaid-v1 预付费与首次放行快照
+        label: 门诊检查计费与无收费项放行策略
     testRefs:
       - apps/server/tests/outpatient-investigation-lifecycle-http.test.ts
+      - apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
 
   - ontologyId: AGG-DIAGNOSTIC-REPORT
     context: clinical-business
@@ -273,6 +279,21 @@ operations:
       - path: apps/server/src/infrastructure/sqlite/registration-numbering.ts
     testRefs:
       - apps/server/tests/registration-numbering-http.test.ts
+
+  - ontologyId: BEH-OUTPATIENT-DIRECT-INTAKE
+    operationId: outpatient.case.direct-intake
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "普通现场挂号与资源边界"
+    sourceRefs:
+      - path: apps/server/src/modules/outpatient/application/outpatient-registration-service.ts
+        label: 门诊直入接诊单事务受理
+      - path: apps/server/src/modules/outpatient/http/routes.ts
+      - path: apps/server/src/modules/identity/domain/system-principals.ts
+    testRefs:
+      - apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
 
   - ontologyId: BEH-QRY-TRIAGE-QUEUE
     operationId: triage.queue.list
@@ -601,6 +622,37 @@ rules:
     testRefs:
       - apps/server/tests/registration-numbering-http.test.ts
 
+  - ontologyId: RULE-DIRECT-INTAKE-AUTHORIZATION
+    errorCodes:
+      - ROLE_NOT_ALLOWED
+      - CATALOG_CONFLICT
+      - WORKFLOW_CONFLICT
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "普通现场挂号与资源边界"
+    sourceRefs:
+      - path: apps/server/src/modules/outpatient/application/outpatient-registration-service.ts
+      - path: apps/server/src/modules/identity/domain/system-principals.ts
+    testRefs:
+      - apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
+
+  - ontologyId: RULE-PAYMENT-GATE-POLICY
+    errorCodes:
+      - WORKFLOW_CONFLICT
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "预付费冻结逐项确认与首次放行快照"
+    sourceRefs:
+      - path: apps/server/src/kernel/runtime-assembly.ts
+      - path: apps/server/src/modules/diagnostics/application/diagnostics-payment-gate.ts
+      - path: apps/server/src/modules/billing/application/outpatient-investigation-billing.ts
+    testRefs:
+      - apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
+
   - ontologyId: RULE-DOC-SIGNED-ORDER-GATE
     errorCodes:
       - CLINICAL_DOCUMENT_UNSIGNED
@@ -671,10 +723,13 @@ rules:
       path: docs/architecture/outpatient-workflows.md
       anchor: "主接诊责任与七项完诊门禁"
     sourceRefs:
-      - path: apps/server/src/modules/outpatient/application/outpatient-service.ts
+      - path: apps/server/src/modules/outpatient/application/outpatient-clinical-document-service.ts
+      - path: apps/server/src/modules/outpatient/application/outpatient-workflow-context.ts
+      - path: apps/server/src/modules/outpatient/ports.ts
       - path: apps/web/src/features/outpatient/completion-checklist.tsx
     testRefs:
       - apps/server/tests/outpatient-workflow-completed-and-completion-http.test.ts
+      - apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
       - apps/web/src/features/outpatient/completion-checklist.test.tsx
 
   - ontologyId: RULE-RX-SINGLE-SOURCE-AND-SAFETY
@@ -758,6 +813,17 @@ events:
       - path: apps/server/src/modules/case-simulation/application/synthetic-case-visit-service.ts
     testRefs:
       - apps/server/tests/registration-numbering-http.test.ts
+
+  - ontologyId: EVT-DIRECT-INTAKE-CREATED
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "普通现场挂号与资源边界"
+    sourceRefs:
+      - path: apps/server/src/modules/outpatient/application/outpatient-registration-service.ts
+    testRefs:
+      - apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
 
   - ontologyId: EVT-PAY-CONFIRMED
     outboxKind: laboratory.request.accept
@@ -949,6 +1015,20 @@ roles:
     testRefs:
       - apps/server/tests/outpatient-investigation-lifecycle-http.test.ts
       - apps/server/tests/system-principals-http.test.ts
+
+  - ontologyId: ROLE-PREVISIT-INTAKE-SYSTEM
+    roleCode: previsit-intake-system
+    abacDimensions:
+      - system-principal-only
+      - active-epoch-reverified
+      - target-practitioner-role-verified
+    status: implemented
+    visibility: public
+    sourceRefs:
+      - path: apps/server/src/modules/identity/domain/system-principals.ts
+      - path: apps/server/src/modules/outpatient/application/outpatient-registration-service.ts
+    testRefs:
+      - apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
 
 screens:
   - ontologyId: SCR-REGISTRAR-WORKBENCH

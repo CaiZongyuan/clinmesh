@@ -1,8 +1,29 @@
 import {
+  inboundBackfillTriggerInputSchema,
+  inboundBackfillTriggerResponseSchema,
+  inboundDeadLetterDiscardInputSchema,
+  inboundDeadLetterDiscardResponseSchema,
+  inboundDeadLetterRetryInputSchema,
+  inboundDeadLetterRetryResponseSchema,
+  inboundDeadLettersListInputSchema,
+  inboundDeadLettersListResponseSchema,
+  inboundSourcesListInputSchema,
+  inboundSourcesListResponseSchema,
+} from './inbound-reliability.ts'
+import {
   deploymentPolicyResponseSchema,
   updateDeploymentPolicyRequestSchema,
   updateDeploymentPolicyResponseSchema,
 } from './runtime-assembly.ts'
+import {
+  confirmIntegrationAssessmentInputSchema,
+  confirmIntegrationAssessmentResponseSchema,
+  integrationAssessmentStateResponseSchema,
+  probeIntegrationEndpointInputSchema,
+  probeIntegrationEndpointResponseSchema,
+  proposeIntegrationAssessmentInputSchema,
+  proposeIntegrationAssessmentResponseSchema,
+} from './integration-assessment.ts'
 import {
   clinicalPromptBundleSchema,
   clinicalPromptDismissResponseSchema,
@@ -229,6 +250,8 @@ import {
   correctLaboratoryReportRequestSchema,
   correctLaboratoryReportResponseSchema,
   createPatientResponseSchema,
+  directIntakeInputSchema,
+  directIntakeResponseSchema,
   deletePrescriptionDraftRequestSchema,
   deleteLaboratoryRequestDraftRequestSchema,
   diagnosisDraftResponseSchema,
@@ -363,6 +386,10 @@ const registrationCreateInputSchema = z.object({
   patientVersion: z.string().regex(/^\d+$/),
   visitDate: z.iso.date(),
   visitTypeId: z.string().min(1),
+}).strict()
+
+const directIntakeOperationInputSchema = directIntakeInputSchema.extend({
+  patientVersion: z.string().regex(/^\d+$/),
 }).strict()
 
 const startSyntheticCaseOperationInputSchema = startSyntheticCaseRequestSchema.extend({
@@ -844,6 +871,10 @@ const bodyEncoders = {
   ),
   'registration.create': (rawInput: unknown) => {
     const { patientVersion, ...input } = registrationCreateInputSchema.parse(rawInput)
+    return commandBody({ [`Patient/${input.patientId}`]: patientVersion }, input)
+  },
+  'outpatient.case.direct-intake': (rawInput: unknown) => {
+    const { patientVersion, ...input } = directIntakeOperationInputSchema.parse(rawInput)
     return commandBody({ [`Patient/${input.patientId}`]: patientVersion }, input)
   },
   'registration.synthetic-case.start': (rawInput: unknown) => {
@@ -1476,6 +1507,15 @@ const rawOperationRuntimeDefinitions = [
     id: 'registration.create',
     input: registrationCreateInputSchema,
     output: registrationResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/outpatient/cases/actions/direct-intake',
+    },
+    id: 'outpatient.case.direct-intake',
+    input: directIntakeOperationInputSchema,
+    output: directIntakeResponseSchema,
   },
   {
     http: {
@@ -2342,6 +2382,45 @@ const rawOperationRuntimeDefinitions = [
     output: updateDeploymentPolicyResponseSchema,
   },
   {
+    id: 'admin.integration-assessment.read',
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/admin/integration-assessment',
+    },
+    input: emptyInputSchema,
+    output: integrationAssessmentStateResponseSchema,
+  },
+  {
+    id: 'admin.integration-assessment.propose',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/admin/integration-assessment/proposals',
+      encodeBody: (raw: unknown) => proposeIntegrationAssessmentInputSchema.parse(raw),
+    },
+    input: proposeIntegrationAssessmentInputSchema,
+    output: proposeIntegrationAssessmentResponseSchema,
+  },
+  {
+    id: 'admin.integration-assessment.probe',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/admin/integration-assessment/probe',
+      encodeBody: (raw: unknown) => probeIntegrationEndpointInputSchema.parse(raw),
+    },
+    input: probeIntegrationEndpointInputSchema,
+    output: probeIntegrationEndpointResponseSchema,
+  },
+  {
+    id: 'admin.integration-assessment.confirm',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/admin/integration-assessment/actions/confirm',
+      encodeBody: (raw: unknown) => confirmIntegrationAssessmentInputSchema.parse(raw),
+    },
+    input: confirmIntegrationAssessmentInputSchema,
+    output: confirmIntegrationAssessmentResponseSchema,
+  },
+  {
     id: 'registration.synthetic-case.start-inpatient',
     http: { method: 'POST', path: '/api/his/v1/synthetic-cases/:caseId/actions/start-inpatient-visit',
       encodeBody: raw => { const { caseId: _caseId, ...input } = startSyntheticInpatientCaseRequestSchema.extend({ caseId: z.string().min(1) }).parse(raw); return input } },
@@ -2489,6 +2568,54 @@ const rawOperationRuntimeDefinitions = [
     http: { method: 'POST', path: '/api/his/v1/inpatient/referrals', encodeBody: raw => ({ input: inpatientReferralInputSchema.parse(raw) }) },
     input: inpatientReferralInputSchema,
     output: inpatientReferralResponseSchema,
+  },
+  {
+    id: 'inbound.sources.list',
+    http: { method: 'GET', path: '/api/his/v1/inbound/sources' },
+    input: inboundSourcesListInputSchema,
+    output: inboundSourcesListResponseSchema,
+  },
+  {
+    id: 'inbound.dead-letters.list',
+    http: { method: 'GET', path: '/api/his/v1/inbound/dead-letters' },
+    input: inboundDeadLettersListInputSchema,
+    output: inboundDeadLettersListResponseSchema,
+  },
+  {
+    id: 'inbound.backfill.trigger',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/inbound/sources/actions/backfill',
+      encodeBody: (raw: unknown) => ({ input: inboundBackfillTriggerInputSchema.parse(raw) }),
+    },
+    input: inboundBackfillTriggerInputSchema,
+    output: inboundBackfillTriggerResponseSchema,
+  },
+  {
+    id: 'inbound.dead-letter.retry',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/inbound/dead-letters/:deadLetterId/actions/retry',
+      encodeBody: (raw: unknown) => {
+        const { deadLetterId: _deadLetterId, ...input } = inboundDeadLetterRetryInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    input: inboundDeadLetterRetryInputSchema,
+    output: inboundDeadLetterRetryResponseSchema,
+  },
+  {
+    id: 'inbound.dead-letter.discard',
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/inbound/dead-letters/:deadLetterId/actions/discard',
+      encodeBody: (raw: unknown) => {
+        const { deadLetterId: _deadLetterId, ...input } = inboundDeadLetterDiscardInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    input: inboundDeadLetterDiscardInputSchema,
+    output: inboundDeadLetterDiscardResponseSchema,
   },
 ] as const satisfies readonly HisOperationRuntimeDefinition[]
 

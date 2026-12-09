@@ -49,6 +49,7 @@ export async function startBillingBrowserServer(webRoot: string) {
       { catalogItemId: 'lab-fever-panel', expectedDraftVersion: draft.draftVersion, indicationCode: 'fever' },
     )).data
     expect(order.totalFen).toBe(6800)
+    if (order.chargeItemId === undefined) throw new Error('Expected laboratory order chargeItemId in required payment policy')
     return { ...server, caseId: started.outpatientCaseId, chargeItemId: order.chargeItemId }
   } catch (error) {
     await server.close()

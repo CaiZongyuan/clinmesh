@@ -76,7 +76,7 @@ const chargeRecordRowSchema = z.object({
 const investigationBillingRowSchema = z.object({
   request_id: z.string(),
   case_id: z.string(),
-  payment_policy: z.enum(['legacy-unbilled', 'prepaid-v1']),
+  payment_policy: z.enum(['legacy-unbilled', 'prepaid-v1', 'external-v1', 'waived-v1']),
   charge_item_id: z.string().min(1).nullable(),
   price_json: z.string().min(1).nullable(),
   released_at: z.iso.datetime({ offset: true }).nullable(),
@@ -805,6 +805,30 @@ export class BillingRepository {
       (workspace_id, epoch, request_id, case_id, payment_policy, charge_item_id, price_json)
       VALUES (?, ?, ?, ?, 'prepaid-v1', ?, ?)`)
       .run(context.workspaceId, context.epoch, input.requestId, input.caseId, input.chargeItemId, input.priceJson)
+  }
+
+  insertReleasedPolicyInvestigationBilling(
+    context: RepositoryContext,
+    input: {
+      requestId: string
+      caseId: string
+      paymentPolicy: 'external-v1' | 'waived-v1'
+      releasedAt: string
+      releaseJson: string
+    },
+  ): void {
+    this.database.driver.prepare(`INSERT INTO outpatient_investigation_billing
+      (workspace_id, epoch, request_id, case_id, payment_policy, charge_item_id, price_json, released_at, release_json)
+      VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)`)
+      .run(
+        context.workspaceId,
+        context.epoch,
+        input.requestId,
+        input.caseId,
+        input.paymentPolicy,
+        input.releasedAt,
+        input.releaseJson,
+      )
   }
 
   findInvestigationBilling(context: RepositoryContext, requestId: string): InvestigationBillingStoredRow | undefined {

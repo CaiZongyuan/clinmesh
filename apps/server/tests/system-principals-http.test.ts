@@ -189,7 +189,7 @@ describe('System principals, background auto-reporting, and administrator report
     runtimes.push(created.runtime)
     const { runtime } = created
 
-    // 1. Fresh workspace has exactly the 3 diagnostic system principals provisioned (not the other 4 reserved roles)
+    // 1. Fresh workspace has the 4 active workspace system principals provisioned (3 diagnostic + system-background)
     const provisionedSystemActors = z.array(z.object({
       actor_id: z.string(),
       kind: z.string(),
@@ -204,13 +204,14 @@ describe('System principals, background auto-reporting, and administrator report
       { actor_id: 'actor-lis-system', kind: 'system', status: 'active' },
       { actor_id: 'actor-pathology-system', kind: 'system', status: 'active' },
       { actor_id: 'actor-ris-system', kind: 'system', status: 'active' },
+      { actor_id: 'actor-system-background', kind: 'system', status: 'active' },
     ])
 
     // Confirm system principals have NO practitioner_role_binding entries
     const systemRoleBindings = z.object({ count: z.number().int() }).parse(runtime.database.driver.prepare(`
       SELECT COUNT(*) AS count
       FROM practitioner_role_binding
-      WHERE role_code IN ('lis-system', 'ris-system', 'pathology-system')
+      WHERE role_code IN ('lis-system', 'ris-system', 'pathology-system', 'system-background')
     `).get())
     expect(systemRoleBindings.count).toBe(0)
 
@@ -1349,6 +1350,7 @@ describe('System principals, background auto-reporting, and administrator report
       { created_at: fixedNow },
       { created_at: fixedNow },
       { created_at: fixedNow },
+      { created_at: fixedNow },
     ])
 
     // Outer atomic transaction wrapping install + provisionWorkspaceDiagnosticSystemActors
@@ -1377,6 +1379,7 @@ describe('System principals, background auto-reporting, and administrator report
       { actor_id: 'actor-lis-system', created_at: atomicCreatedAt },
       { actor_id: 'actor-pathology-system', created_at: atomicCreatedAt },
       { actor_id: 'actor-ris-system', created_at: atomicCreatedAt },
+      { actor_id: 'actor-system-background', created_at: atomicCreatedAt },
     ])
 
     // 2. Mid-flight disable TOCTOU check for laboratory.report-request + ambiguous outcome preservation

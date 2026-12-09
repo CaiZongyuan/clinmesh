@@ -35,6 +35,39 @@ events:
         description: 同一写事务内原子物化候诊 Task、Account、挂号 ChargeItem 与 Consultation 对话聚合。
     uiEventPath: SCR-REGISTRAR-WORKBENCH -> EV-REG-START-VISIT -> BEH-REG-START-SYNTHETIC-CASE -> EVT-REG-CREATED
 
+  - id: EVT-DIRECT-INTAKE-CREATED
+    name: DirectIntake.Created
+    label: 门诊直入接诊已建立
+    description: 授权门诊医生或入站数据流系统主体通过 outpatient.case.direct-intake 在单事务内建立免挂号费挂号、就诊、动态绑定目标责任角色的医生任务、内核 clinical_request_context 与初始问诊记录。
+    producerType: BEHAVIOR
+    producerBehaviorRef: BEH-OUTPATIENT-DIRECT-INTAKE
+    sourceAggregate: AGG-REGISTRATION
+    orderingSemantic: EXACTLY_ONCE
+    idempotencyKey: workspaceId:epoch:directIntake:registrationId
+    payload:
+      - name: caseId
+        label: 门诊病例标识
+        type: String
+        required: true
+      - name: registrationId
+        label: 挂号记录标识
+        type: String
+        required: true
+      - name: encounterId
+        label: 门诊就诊标识
+        type: String
+        required: true
+      - name: intakeSource
+        label: 直入来源
+        type: String
+        required: true
+      - name: responsiblePractitionerRoleId
+        label: 目标责任执业角色
+        type: String
+        required: true
+    subscribers: []
+    uiEventPath: SCR-DOCTOR-CASE-WORKBENCH -> EV-DOC-DIRECT-INTAKE -> BEH-OUTPATIENT-DIRECT-INTAKE -> EVT-DIRECT-INTAKE-CREATED
+
   - id: EVT-TRIAGE-RECORDED
     name: TriageRecord.Recorded
     label: 门诊分诊体征已录入
@@ -122,7 +155,7 @@ events:
   - id: EVT-INV-ISSUED
     name: InvestigationRequest.Issued
     label: 门诊检验申请已签发
-    description: 通过双前置开单门禁后原子创建 ServiceRequest、Task 与唯一 prepaid-v1 原 ChargeItem。
+    description: 通过双前置开单门禁后原子创建 ServiceRequest 与 Task；仅全院 required 策略创建 prepaid-v1 唯一原 ChargeItem，external/waived 或收费模块关闭时无收费项并直接放行受理。
     producerType: BEHAVIOR
     producerBehaviorRef: BEH-LAB-ISSUE
     sourceAggregate: AGG-INVESTIGATION-REQUEST
@@ -135,14 +168,14 @@ events:
       - name: chargeItemId
         label: 原费用账项标识
         type: String
-        required: true
+        required: false
     subscribers: []
     uiEventPath: SCR-DOCTOR-CASE-WORKBENCH -> EV-DOC-ISSUE-LAB -> BEH-LAB-ISSUE -> EVT-INV-ISSUED
 
   - id: EVT-PAY-CONFIRMED
     name: PaymentTransaction.Confirmed
     label: 门诊收款已确认足额覆盖
-    description: 收费员确认收款或从未知结果恢复收敛后，若原费用已足额覆盖且无未决资金，通过 outbox 通知受控医技系统放行受理。
+    description: 全院 required 策略下收费员确认收款或恢复收敛后，在同事务发布收费结算钩子（BILLING_OUTPATIENT_PAYMENT_SETTLED_HOOK）由门诊与药房各自订阅推进所属状态，并通过 outbox 通知受控医技系统放行受理。
     producerType: BEHAVIOR
     producerBehaviorRef: BEH-PAY-CONFIRM
     sourceAggregate: AGG-PAYMENT-TRANSACTION

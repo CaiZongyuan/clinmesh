@@ -34,6 +34,7 @@ export const hisOperationHandlerOwnerSchema = z.enum([
   'DataGovernanceService',
   'FhirCapabilities',
   'FhirRepository',
+  'InboundReliabilityService',
   'LaboratoryServicePublisher',
   'ReferenceDataService',
   'SyntheticCaseVisitService',
@@ -230,6 +231,76 @@ const operationCliMetadataList = [
     risk: 'read',
     roles: ['administrator'],
     summary: '列出当前已挂载的离线参考数据发行版及其校验与来源摘要',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'inbound', 'sources', 'list'],
+    id: 'inbound.sources.list',
+    identities: ['agent', 'human', 'system'],
+    mode: 'query',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'none',
+    },
+    risk: 'read',
+    roles: ['administrator'],
+    summary: '查询各入站数据源游标、心跳同步状态（syncStatus）、缺口区间、补拉状态与待处理死信计数',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'inbound', 'dead-letters', 'list'],
+    id: 'inbound.dead-letters.list',
+    identities: ['agent', 'human', 'system'],
+    mode: 'query',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'none',
+    },
+    risk: 'read',
+    roles: ['administrator'],
+    summary: '分页查询入站死信队列元数据与哈希（默认查待处理 status IN (open, retrying)，绝不返回原始报文）',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'inbound', 'backfill', 'trigger'],
+    id: 'inbound.backfill.trigger',
+    identities: ['human', 'system'],
+    mode: 'command',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'write',
+    roles: ['administrator'],
+    summary: '按序号区间、单据编号或当前缺口触发入站数据源补拉，失败保留开始时间与错误摘要',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'inbound', 'dead-letters', 'retry'],
+    id: 'inbound.dead-letter.retry',
+    identities: ['human', 'system'],
+    mode: 'command',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'write',
+    roles: ['administrator'],
+    summary: '重试单条未决死信；若二进制原文已过期或恢复缺失且对端支持回查，则自动回退按编号或序号补拉',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'inbound', 'dead-letters', 'discard'],
+    id: 'inbound.dead-letter.discard',
+    identities: ['human'],
+    mode: 'command',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'high-risk-write',
+    roles: ['administrator'],
+    summary: '丢弃单条未决死信（high-risk-write，仅限人类管理员确认并记录操作者与顺延保留期限，拒绝智能体与系统主体）',
     version: 1,
   },
   {
@@ -517,6 +588,20 @@ const operationCliMetadataList = [
     roles: ['registrar'],
     summary: 'Register a patient with a durable dated outpatient number; REGISTRATION_NUMBER_STATE_INVALID, REGISTRATION_NUMBER_EXHAUSTED, or REGISTRATION_NUMBER_AUTHORITY_RETIRED requires administrator recovery, not a new intent or a guessed number',
     version: 2,
+  },
+  {
+    cliPath: ['outpatient', 'case', 'direct-intake'],
+    id: 'outpatient.case.direct-intake',
+    identities: ['human', 'system'],
+    mode: 'command',
+    requirements: {
+      expectedVersions: true,
+      idempotency: 'required',
+    },
+    risk: 'write',
+    roles: ['outpatient-doctor'],
+    summary: '门诊直入接诊：单事务创建免挂号费挂号记录、就诊、初始任务、绑定目标责任执业角色的医生任务、临床请求上下文与初始问诊记录；external-sync 来源仅限系统主体调用',
+    version: 1,
   },
   {
     cliPath: ['registration', 'synthetic-case', 'list'],
@@ -2690,6 +2775,49 @@ const operationCliMetadataList = [
     version: 1,
   },
   {
+    cliPath: ['admin', 'integration-assessment', 'get'],
+    id: 'admin.integration-assessment.read',
+    mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read',
+    roles: ['administrator'],
+    summary: '读取当前工作区的院内接入评估清单草稿、已确认正式版本、未确认变更状态及服务端已登记的白名单只读探测端点摘要',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'integration-assessment', 'propose'],
+    id: 'admin.integration-assessment.propose',
+    identities: ['agent', 'human'],
+    mode: 'propose',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    risk: 'write',
+    roles: ['administrator'],
+    summary: '起草或增量更新覆盖全部 11 个窄端口的院内接入评估清单草稿（仅修改草稿并留幂等回执与审计，不改已确认正式清单；人类与授权智能体均可调用）',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'integration-assessment', 'probe'],
+    id: 'admin.integration-assessment.probe',
+    identities: ['agent', 'human'],
+    mode: 'propose',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    risk: 'write',
+    roles: ['administrator'],
+    summary: '对服务端已登记白名单端点发起严格只读 HTTP GET/HEAD 探测（受部署策略、端点白名单与防 SSRF 重定向守卫双重约束），将不含敏感正文与密钥的结构化摘要写入接入评估清单草稿',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'integration-assessment', 'confirm'],
+    id: 'admin.integration-assessment.confirm',
+    identities: ['human'],
+    mode: 'command',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    risk: 'write',
+    roles: ['administrator'],
+    summary: '由管理员人类按预期草稿修订号正式确认院内接入评估清单，发布不可变确认版本并写入审计日志与命令回执',
+    version: 1,
+  },
+  {
     cliPath: ['inpatient', 'angiography-reports'],
     id: 'inpatient.angiography-reports.read',
     mode: 'query',
@@ -3262,6 +3390,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'reference.offline-inventories.list': 'clinmesh-administrator',
   'reference.releases.list': 'clinmesh-administrator',
   'registration.create': 'clinmesh-registration',
+  'outpatient.case.direct-intake': 'clinmesh-doctor',
   'registration.list': 'clinmesh-registration',
   'registration.synthetic-case.list': 'clinmesh-registration',
   'registration.synthetic-case.start': 'clinmesh-registration',
@@ -3278,6 +3407,15 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'admin.disease-packs.activate': 'clinmesh-administrator',
   'admin.deployment-policy.read': 'clinmesh-administrator',
   'admin.deployment-policy.update': 'clinmesh-administrator',
+  'inbound.sources.list': 'clinmesh-administrator',
+  'inbound.dead-letters.list': 'clinmesh-administrator',
+  'inbound.backfill.trigger': 'clinmesh-administrator',
+  'inbound.dead-letter.retry': 'clinmesh-administrator',
+  'inbound.dead-letter.discard': 'clinmesh-administrator',
+  'admin.integration-assessment.read': 'clinmesh-administrator',
+  'admin.integration-assessment.propose': 'clinmesh-administrator',
+  'admin.integration-assessment.probe': 'clinmesh-administrator',
+  'admin.integration-assessment.confirm': 'clinmesh-administrator',
   'service.complete': 'clinmesh-doctor',
   'service.order': 'clinmesh-doctor',
   'triage.queue.list': 'clinmesh-triage',
@@ -3287,7 +3425,10 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
 function handlerOwnerFor(
   operation: HisOperationRuntimeDefinition,
 ): z.infer<typeof hisOperationHandlerOwnerSchema> {
-  if (operation.id.startsWith('admin.deployment-policy.')) return 'DataGovernanceService'
+  if (
+    operation.id.startsWith('admin.deployment-policy.')
+    || operation.id.startsWith('admin.integration-assessment.')
+  ) return 'DataGovernanceService'
   if (operation.id === 'admin.pci-case.prepare' || operation.id.startsWith('admin.authored-case-pack.')) return 'ScenarioDataService'
   if (operation.id.startsWith('inpatient.')) return 'InpatientService'
   if (operation.http.path === '/fhir/R5/metadata') return 'FhirCapabilities'
@@ -3309,6 +3450,7 @@ function handlerOwnerFor(
   if (operation.id.startsWith('identity.')) {
     return 'IdentityService'
   }
+  if (operation.id.startsWith('inbound.')) return 'InboundReliabilityService'
   if (operation.id.startsWith('identity-quarantine.') || operation.id.startsWith('local-ingestion.')) {
     return 'LocalSourceIngestionService'
   }
@@ -3361,10 +3503,19 @@ export function assertHisOperationIdentityInvariants(
 const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule>> = {
   // kernel
   'command.receipt.get': 'kernel',
+  'inbound.sources.list': 'kernel',
+  'inbound.dead-letters.list': 'kernel',
+  'inbound.backfill.trigger': 'kernel',
+  'inbound.dead-letter.retry': 'kernel',
+  'inbound.dead-letter.discard': 'kernel',
   'workspace.clock.read': 'kernel',
   // data-governance
   'admin.deployment-policy.read': 'data-governance',
   'admin.deployment-policy.update': 'data-governance',
+  'admin.integration-assessment.read': 'data-governance',
+  'admin.integration-assessment.propose': 'data-governance',
+  'admin.integration-assessment.probe': 'data-governance',
+  'admin.integration-assessment.confirm': 'data-governance',
   // identity
   'identity.staff-account.list': 'identity',
   'identity.staff-account.create': 'identity',
@@ -3556,6 +3707,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'patient.create': 'outpatient',
   'registration.list': 'outpatient',
   'registration.create': 'outpatient',
+  'outpatient.case.direct-intake': 'outpatient',
   'triage.queue.list': 'outpatient',
   'triage.record': 'outpatient',
   'doctor.queue.list': 'outpatient',
@@ -3830,10 +3982,13 @@ const operationRoutes = hisOperationCatalog.map(operation => ({
 }))
 
 export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new Set([
+  'admin.integration-assessment.confirm',
   'catalog.concept-mappings.approve',
   'catalog.concept-mappings.reject',
   'catalog.concept-mappings.deprecate',
   'identity.staff-account.create',
+  'inbound.dead-letter.discard',
+  'outpatient.case.direct-intake',
 ])
 
 export function isHumanOnlyNoAgentGrantOperation(operationId: string): boolean {

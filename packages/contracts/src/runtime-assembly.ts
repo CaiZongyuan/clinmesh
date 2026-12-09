@@ -268,7 +268,8 @@ export const capabilityBindingsSchema = z.partialRecord(capabilityPortKeySchema,
 
 export type CapabilityBindings = z.infer<typeof capabilityBindingsSchema>
 
-export const capabilitySyncStatusSchema = z.enum(['ok', 'interrupted'])
+export const CAPABILITY_SYNC_STATUSES = ['ok', 'interrupted'] as const
+export const capabilitySyncStatusSchema = z.enum(CAPABILITY_SYNC_STATUSES)
 export type CapabilitySyncStatus = z.infer<typeof capabilitySyncStatusSchema>
 
 export const capabilityMatrixItemSchema = z.object({

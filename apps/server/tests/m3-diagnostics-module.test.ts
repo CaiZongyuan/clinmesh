@@ -331,12 +331,12 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
       id: 'diagnostics',
       layer: 2,
       tier: 'domain',
-      dependsOn: ['identity', 'hospital-catalog', 'billing'],
+      dependsOn: ['identity', 'hospital-catalog'],
       implementedInModuleHost: true,
     })
   })
 
-  it('enforces ModuleHost dependency rules (identity, hospital-catalog, billing), registers ports & 4 domain events, and detaches cleanly on shutdown', async () => {
+  it('enforces ModuleHost dependency rules (identity, hospital-catalog; billing optional), registers ports & 4 domain events, and detaches cleanly on shutdown', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-m3-diagnostics-standalone-'))
     temporaryDirectories.push(directory)
     const database = openClinMeshDatabase({
@@ -428,15 +428,18 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
       enabledModules: ['identity', 'billing', 'diagnostics'],
     })).rejects.toThrow(ModuleGraphError)
 
-    // 3. Missing billing
-    await expect(ModuleHost.boot({
+    // 3. Billing is optional: diagnostics boots cleanly without billing
+    const hostWithoutBilling = await ModuleHost.boot({
       modules: [
         createIdentityModule({ identity }),
         createHospitalCatalogModule({ hospitalPackService }),
         createDiagnosticsModule({ diagnostics: stub }),
       ],
       enabledModules: ['identity', 'hospital-catalog', 'diagnostics'],
-    })).rejects.toThrow(ModuleGraphError)
+    })
+    expect(hostWithoutBilling.bootedModules).toContain('diagnostics')
+    expect(hostWithoutBilling.bootedModules).not.toContain('billing')
+    await hostWithoutBilling.shutdown()
 
     // 4. Boots cleanly with identity + hospital-catalog + billing + diagnostics
     const host = await ModuleHost.boot({

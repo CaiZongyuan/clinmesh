@@ -12,7 +12,7 @@ import {
 } from '@clinmesh/contracts/his'
 import type { createClinMeshRuntime } from '../../src/runtime.ts'
 
-type Runtime = Awaited<ReturnType<typeof createClinMeshRuntime>>
+type Runtime = Pick<Awaited<ReturnType<typeof createClinMeshRuntime>>, 'app'>
 
 export const defaultOutpatientGateDocument: ClinicalDocumentContent = {
   allergyHistory: '否认已知药物过敏。',

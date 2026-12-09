@@ -79,6 +79,7 @@ import type {
 } from '@clinmesh/contracts/refunds'
 import type { z } from 'zod'
 import {
+  createInTransactionHookToken,
   createPortToken,
   type ActorContext,
   type CommandEffect,
@@ -195,6 +196,24 @@ export interface BillingContextPort {
   } | undefined
 }
 
+export interface BillingOutpatientPaymentSettledHookPayload {
+  readonly context: ActorContext
+  readonly caseId: string
+  readonly category: 'laboratory' | 'medication'
+  readonly nextStatus: 'awaiting-lis' | 'awaiting-dispense'
+  readonly updatedAt: string
+  readonly prescriptionId: string | null
+  readonly chargeItemId: string
+}
+
+export const BILLING_OUTPATIENT_PAYMENT_SETTLED_HOOK = createInTransactionHookToken<BillingOutpatientPaymentSettledHookPayload>(
+  'billing.outpatient-payment.settled',
+  {
+    publisherModuleId: 'billing',
+    description: '门诊检验或处方收费结清时在命令事务内同步触发的同事务钩子，由门诊与药房各自推进自有状态',
+  },
+)
+
 export interface BillingOutpatientCaseBinding {
   readonly caseId: string
   readonly patientId: string
@@ -259,15 +278,6 @@ export interface BillingOutpatientContextPort {
     context: RepositoryContext,
     prescriptionId: string,
   ): BillingPrescriptionChargeLine[]
-  markCaseAwaitingPaymentFollowUp?(
-    context: RepositoryContext,
-    input: {
-      readonly caseId: string
-      readonly status: 'awaiting-lis' | 'awaiting-dispense'
-      readonly updatedAt: string
-      readonly prescriptionId: string | null
-    },
-  ): void
 }
 
 export interface BillingAdmissionBinding {
@@ -564,7 +574,7 @@ export interface BillingInvestigationPort {
       now: string
     },
   ): {
-    billing: OutpatientInvestigationBillingView
+    billing: OutpatientInvestigationBillingView | undefined
     effects: CommandEffect[]
   }
   readOutpatientInvestigation(context: ActorContext, requestId: string): OutpatientInvestigationBillingView | undefined
@@ -993,10 +1003,6 @@ export interface BillingOutpatientPeerPort {
   readCaseBinding(context: RepositoryContext, caseId: string): BillingOutpatientCaseBinding | undefined
   readCaseBindingsByIds(context: RepositoryContext, caseIds: readonly string[]): Map<string, BillingOutpatientCaseBinding>
   listCaseIdsForScenarioRun(context: ActorContext): string[]
-  updateCaseStatusAwaitingPaymentFollowUp(
-    context: RepositoryContext,
-    input: { readonly caseId: string; readonly status: string; readonly updatedAt: string },
-  ): void
   completeScenarioIfReady(context: ActorContext): CommandEffect[]
 }
 
@@ -1024,7 +1030,6 @@ export interface BillingPharmacyPeerPort {
     prescriptionId: string,
   ): { readonly status: string; readonly withdrawn: boolean } | undefined
   listPrescriptionChargeLines(context: RepositoryContext, prescriptionId: string): BillingPrescriptionChargeLine[]
-  markPrescriptionPaid(context: RepositoryContext, prescriptionId: string): void
 }
 
 export interface BillingScopeLookupPort {

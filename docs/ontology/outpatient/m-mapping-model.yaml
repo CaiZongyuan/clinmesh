@@ -69,6 +69,9 @@ mappings:
           - attributeRef: visitDate
             column: visit_date
             columnType: ISO_DATE
+          - attributeRef: intakeSource
+            column: intake_source
+            columnType: TEXT
           - attributeRef: status
             column: status
             columnType: TEXT
@@ -308,7 +311,7 @@ mappings:
     objectRef: AGG-INVESTIGATION-REQUEST
     objectRole: AGGREGATE_ROOT
     objectName: InvestigationRequest
-    mappingNote: 共享四类医技生命周期主表 laboratory_request 配合 prepaid-v1 计费放行快照表 outpatient_investigation_billing 及 FHIR ServiceRequest。
+    mappingNote: 共享四类医技生命周期主表 laboratory_request（经内核 clinical_request_context 关联病例上下文）配合计费放行表 outpatient_investigation_billing（支持 prepaid-v1 / external-v1 / waived-v1 / legacy-unbilled；关闭收费模块时不写该表）及 FHIR ServiceRequest。
     tableMappings:
       - tableName: laboratory_request
         tableRole: MASTER
@@ -340,7 +343,7 @@ mappings:
       - tableName: outpatient_investigation_billing
         tableRole: EXT
         primaryKey: workspace_id,epoch,request_id
-        tableNote: 门诊独立检查 prepaid-v1 预付费策略、冻结价目快照与首次放行快照表。
+        tableNote: 门诊独立检查计费策略与放行快照表（prepaid-v1 绑定收费项与冻结价目；external-v1 / waived-v1 写无收费项放行记录；收费模块关闭时绝不写入）。
         foreignKeys:
           - fkName: fk_inv_billing_request
             localColumn: request_id

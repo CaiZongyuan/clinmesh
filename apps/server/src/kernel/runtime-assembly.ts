@@ -13,6 +13,7 @@ import {
   CAPABILITY_ACCESS_LEVELS,
   CAPABILITY_PORT_KEYS,
   CAPABILITY_PROVIDERS,
+  CAPABILITY_SYNC_STATUSES,
   DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
   DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
   DEPLOYMENT_POLICY_ERROR_CODE,
@@ -80,6 +81,7 @@ export {
   CAPABILITY_ACCESS_LEVELS,
   CAPABILITY_PORT_KEYS,
   CAPABILITY_PROVIDERS,
+  CAPABILITY_SYNC_STATUSES,
   CLINMESH_MODULE_CATALOG,
   CLINMESH_MODULE_CATALOG_BY_ID,
   CLINMESH_MODULE_IDS,
@@ -174,8 +176,11 @@ export function computeCapabilityReadOnly(
 
 export function buildCapabilityMatrix(
   bindings: CapabilityBindings,
+  syncStatusByPort?: Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>,
 ): readonly CapabilityMatrixItem[] {
   return CAPABILITY_PORT_KEYS.map((portKey) => {
+    const syncStatus = syncStatusByPort?.[portKey]
+    const syncStatusField = syncStatus === undefined ? {} : { syncStatus }
     const binding = bindings[portKey]
     if (binding === undefined) {
       return {
@@ -184,6 +189,7 @@ export function buildCapabilityMatrix(
         accessLevel: 'L0.5-upload' as const,
         readOnly: true,
         sourceLabelZh: DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
+        ...syncStatusField,
       }
     }
     return {
@@ -192,6 +198,7 @@ export function buildCapabilityMatrix(
       accessLevel: binding.accessLevel,
       readOnly: computeCapabilityReadOnly(binding.provider, binding.accessLevel),
       sourceLabelZh: binding.sourceLabelZh,
+      ...syncStatusField,
     }
   })
 }
@@ -263,6 +270,34 @@ export type RuntimeAssemblyProfileV2 = z.infer<typeof runtimeAssemblyProfileV2Sc
 export const runtimeAssemblyProfileSchema = runtimeAssemblyProfileV2Schema
 
 export type RuntimeAssemblyProfile = RuntimeAssemblyProfileV2
+
+/**
+ * 解析当前装配切片生效的收费门禁策略：
+ * - `specialist-lite` 范围无论处于哪个世界均无本系统内置缴费状态，也不向医院查缴费；
+ *   显式配置为 `waived` 时保持 `waived`，其余情况生效为 `external`。
+ * - `full-hospital` 范围采用配置的 `paymentGatePolicy`（缺省为 `required`）。
+ * 策略差异仅由范围与门禁配置决定，与世界模式无关。
+ */
+export function resolveEffectivePaymentGatePolicy(input: {
+  readonly capabilityScope?: CapabilityScope | undefined
+  readonly paymentGatePolicy?: PaymentGatePolicy | undefined
+}): PaymentGatePolicy {
+  if (input.capabilityScope === 'specialist-lite') {
+    return input.paymentGatePolicy === 'waived' ? 'waived' : 'external'
+  }
+  return input.paymentGatePolicy ?? 'required'
+}
+
+/**
+ * 判断当前装配是否启用本系统自有的本地缴费状态机（仅全院范围、收费模块开启且门禁策略为 `required`）。
+ */
+export function hasBuiltInLocalPaymentState(input: {
+  readonly billingEnabled: boolean
+  readonly capabilityScope?: CapabilityScope | undefined
+  readonly paymentGatePolicy?: PaymentGatePolicy | undefined
+}): boolean {
+  return input.billingEnabled && resolveEffectivePaymentGatePolicy(input) === 'required'
+}
 
 export function upgradeRuntimeAssemblyProfileV1ToV2(
   v1: RuntimeAssemblyProfileV1,

@@ -24,6 +24,47 @@ rules:
     uiValidationRefs:
       - EV-REG-START-VISIT
 
+  - id: RULE-DIRECT-INTAKE-AUTHORIZATION
+    name: 门诊直入接诊授权边界与动态责任绑定规则
+    alias: 直入接诊授权与责任绑定规则
+    ruleType: POLICY
+    scope: CROSS_OBJECT
+    version: "1.0"
+    description: outpatient.case.direct-intake 仅允许授权门诊医生（outpatient-doctor）与入站数据流系统主体调用，禁止智能体及其他岗位调用；intakeSource=external-sync 仅允许系统主体调用；医生任务与主接诊责任均动态绑定目标有效门诊医生执业角色且不产生挂号费。
+    referencedObjects:
+      - AGG-REGISTRATION
+      - AGG-ENCOUNTER
+      - AGG-QUEUE-TASK
+    expression: '(actor.kind == "system" && actor.roleCode in ["system-background", "previsit-intake-system"]) || (actor.kind == "human" && actor.roleCode == "outpatient-doctor" && intakeSource != "external-sync")'
+    violationMessage: 门诊直入接诊仅允许授权门诊医生或入站数据流系统主体调用，且 external-sync 外部同步仅限系统主体（ROLE_NOT_ALLOWED）。
+    reusedBy:
+      - BEH-OUTPATIENT-DIRECT-INTAKE
+    triggeredByEvents: []
+    producedEvents: []
+    triggeredBehaviors: []
+    uiValidationRefs:
+      - EV-DOC-DIRECT-INTAKE
+
+  - id: RULE-PAYMENT-GATE-POLICY
+    name: 范围正交收费门禁策略与无跨模块写收费表规则
+    alias: 收费门禁策略规则
+    ruleType: POLICY
+    scope: CROSS_OBJECT
+    version: "1.0"
+    description: 内置本地缴费状态仅在全院范围且收费模块启用并配置为 required 时生效；专科轻切面无论哪个世界均无内置缴费状态（waived 保持 waived，其余生效为 external）；external/waived 在收费启用时由收费模块写无收费项放行记录，收费关闭时医技经 payment-gate-policy 端口直接放行且绝不跨模块写收费表。
+    referencedObjects:
+      - AGG-INVESTIGATION-REQUEST
+      - AGG-CHARGE-ITEM
+    expression: '(capabilityScope == "full-hospital" && billingEnabled && paymentGatePolicy == "required") ? billingStatus == "paid" : (paymentGateDecision == "pass")'
+    violationMessage: 当前生效收费门禁未放行或缺少有效本地缴费凭证（WORKFLOW_CONFLICT）。
+    reusedBy:
+      - BEH-LAB-ISSUE
+      - BEH-PAY-CONFIRM
+      - BEH-SYS-LIS-ACCEPT-AND-PUBLISH
+    triggeredByEvents: []
+    producedEvents: []
+    triggeredBehaviors: []
+
   - id: RULE-DOC-SIGNED-ORDER-GATE
     name: 现代门诊首版病历已签署开单前置门禁
     alias: 首版病历签署前置门禁
@@ -122,12 +163,12 @@ rules:
       - EV-DOC-SIGN-CLINICAL-DOC
 
   - id: RULE-COMPLETION-SEVEN-GATES
-    name: 门诊七项完诊门禁与急性胸痛事中质控
+    name: 门诊七项完诊门禁（含用药结论端口与报告闭环扩展点）
     alias: 七项完诊门禁规则
     ruleType: VALIDATION
     scope: CROSS_OBJECT
-    version: "2.0"
-    description: encounter.complete 在 BEGIN IMMEDIATE 事务内重算七项稳定完诊条件（主诊断已确认、首版病历已签署、必要报告已阅、用药结论已记录、无未处理草稿含签后未提交修订差异、处置完整、随访完整）并校验急性胸痛 ECG/肌钙蛋白临床质控。
+    version: "3.0"
+    description: encounter.complete 在 BEGIN IMMEDIATE 事务内重算七项稳定完诊条件；其中用药结论条件经 OUTPATIENT_MEDICATION_CONCLUSION_PORT 判定（内置提供方覆盖本院处方或无需用药，关闭药房模块时默认不阻断，预留外部签批指令扩展点），报告条件经 OUTPATIENT_REPORT_CLOSURE_PORT 判定（内置提供方覆盖报告已出且已阅，预留在途检查结果闭环任务扩展点），并同步校验临床质控。
     referencedObjects:
       - AGG-ENCOUNTER
       - AGG-CLINICAL-DOCUMENT
@@ -165,12 +206,12 @@ rules:
     triggeredBehaviors: []
 
   - id: RULE-INV-PREPAID-RELEASE-GATE
-    name: 门诊独立检查 prepaid-v1 预付费确定性放行门禁
-    alias: 医技预付费放行规则
+    name: 门诊独立检查收费放行门禁（prepaid-v1 / external-v1 / waived-v1）
+    alias: 医技收费放行规则
     ruleType: POLICY
     scope: CROSS_OBJECT
-    version: "1.0"
-    description: 仅当原费用净实收加有效医保覆盖足额覆盖净应收且不存在任何未知收退款时，方允许冻结首次放行快照将申请推进至 accepted 并排入 LIS 执行。
+    version: "2.0"
+    description: 全院 required 策略下仅当原费用净实收加有效医保覆盖足额覆盖净应收且无未知资金时冻结首次放行快照进入 accepted；external/waived 策略下开立即写入无收费项放行记录或经 payment-gate-policy 端口直接放行，收费模块关闭时绝不写收费表。
     referencedObjects:
       - AGG-INVESTIGATION-REQUEST
       - AGG-CHARGE-ITEM
@@ -231,8 +272,8 @@ rules:
     alias: 药房发药资格规则
     ruleType: VALIDATION
     scope: CROSS_OBJECT
-    version: "1.0"
-    description: 门诊药房仅受理 Encounter 已完诊、未撤回、费用已全额结清的本院药房处方，调剂时按版本化库存批次条件更新并保证 quantity_on_hand >= quantity。
+    version: "2.0"
+    description: 门诊药房仅受理 Encounter 已完诊、未撤回的本院药房处方（全院 required 策略要求费用已全额结清；external/waived 或收费模块关闭时可直接受理已签处方），调剂时按版本化库存批次条件更新并保证 quantity_on_hand >= quantity。
     referencedObjects:
       - AGG-DISPENSE
       - AGG-PRESCRIPTION

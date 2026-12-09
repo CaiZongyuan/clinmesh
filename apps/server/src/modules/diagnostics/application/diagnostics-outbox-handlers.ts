@@ -6,6 +6,7 @@ import type {
 } from '../../../kernel/index.ts'
 import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
 import type { DiagnosticsRepository } from '../infra/diagnostics-repository.ts'
+import type { DiagnosticsPaymentGateRunner } from './diagnostics-payment-gate.ts'
 import type {
   DiagnosticsPort,
   DiagnosticSimulationResolverPort,
@@ -50,6 +51,7 @@ export interface DiagnosticsOutboxHandlerDeps {
   readonly getSimulationResolver: () => DiagnosticSimulationResolverPort | undefined
   readonly identity: IdentityPort
   readonly processLisOrder?: DiagnosticsPort['processLisOrder'] | undefined
+  readonly runWithPaymentGate?: DiagnosticsPaymentGateRunner | undefined
   readonly workspaceRepo?: WorkspaceRepository | undefined
 }
 
@@ -66,6 +68,8 @@ export function registerDiagnosticsOutboxHandlers(
   const aiTimeoutMs = deps.aiTimeoutMs ?? 60_000
   const ownerModuleId = 'diagnostics'
   const { diagnostics } = deps
+  const runWithGate: DiagnosticsPaymentGateRunner = deps.runWithPaymentGate
+    ?? (async (_target, fn) => await fn())
 
   const resolveSystemActor = (
     event: { readonly epoch: string; readonly scenarioRunId: string; readonly workspaceId: string },
@@ -102,11 +106,19 @@ export function registerDiagnosticsOutboxHandlers(
       schema: clinicalRequestPayloadSchema,
       ownerModuleId,
       handler: async (event) => {
-        diagnostics.acceptLaboratoryRequest({
-          context: resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.accept', 'laboratory-request'),
-          eventId: event.eventId,
-          requestId: event.payload.requestId,
-        })
+        await runWithGate(
+          {
+            workspaceId: event.workspaceId,
+            epoch: event.epoch,
+            requestId: event.payload.requestId,
+            requestKind: 'laboratory',
+          },
+          () => diagnostics.acceptLaboratoryRequest({
+            context: resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.accept', 'laboratory-request'),
+            eventId: event.eventId,
+            requestId: event.payload.requestId,
+          }),
+        )
         return { status: 'completed' }
       },
     }),
@@ -115,11 +127,19 @@ export function registerDiagnosticsOutboxHandlers(
       schema: clinicalRequestPayloadSchema,
       ownerModuleId,
       handler: async (event) => {
-        diagnostics.startLaboratoryRequest({
-          context: resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.start', 'laboratory-request'),
-          eventId: event.eventId,
-          requestId: event.payload.requestId,
-        })
+        await runWithGate(
+          {
+            workspaceId: event.workspaceId,
+            epoch: event.epoch,
+            requestId: event.payload.requestId,
+            requestKind: 'laboratory',
+          },
+          () => diagnostics.startLaboratoryRequest({
+            context: resolveSystemActor(event, 'actor-lis-system', 'laboratory-request.start', 'laboratory-request'),
+            eventId: event.eventId,
+            requestId: event.payload.requestId,
+          }),
+        )
         return { status: 'completed' }
       },
     }),
@@ -203,11 +223,19 @@ export function registerDiagnosticsOutboxHandlers(
       schema: clinicalRequestPayloadSchema,
       ownerModuleId,
       handler: async (event) => {
-        diagnostics.acceptExaminationRequest({
-          context: resolveSystemActor(event, 'actor-ris-system', 'examination-request.accept', 'examination-request'),
-          eventId: event.eventId,
-          requestId: event.payload.requestId,
-        })
+        await runWithGate(
+          {
+            workspaceId: event.workspaceId,
+            epoch: event.epoch,
+            requestId: event.payload.requestId,
+            requestKind: 'examination',
+          },
+          () => diagnostics.acceptExaminationRequest({
+            context: resolveSystemActor(event, 'actor-ris-system', 'examination-request.accept', 'examination-request'),
+            eventId: event.eventId,
+            requestId: event.payload.requestId,
+          }),
+        )
         return { status: 'completed' }
       },
     }),
@@ -216,11 +244,19 @@ export function registerDiagnosticsOutboxHandlers(
       schema: clinicalRequestPayloadSchema,
       ownerModuleId,
       handler: async (event) => {
-        diagnostics.startExaminationRequest({
-          context: resolveSystemActor(event, 'actor-ris-system', 'examination-request.start', 'examination-request'),
-          eventId: event.eventId,
-          requestId: event.payload.requestId,
-        })
+        await runWithGate(
+          {
+            workspaceId: event.workspaceId,
+            epoch: event.epoch,
+            requestId: event.payload.requestId,
+            requestKind: 'examination',
+          },
+          () => diagnostics.startExaminationRequest({
+            context: resolveSystemActor(event, 'actor-ris-system', 'examination-request.start', 'examination-request'),
+            eventId: event.eventId,
+            requestId: event.payload.requestId,
+          }),
+        )
         return { status: 'completed' }
       },
     }),
@@ -276,11 +312,19 @@ export function registerDiagnosticsOutboxHandlers(
       schema: clinicalRequestPayloadSchema,
       ownerModuleId,
       handler: async (event) => {
-        diagnostics.acceptImagingRequest({
-          context: resolveSystemActor(event, 'actor-ris-system', 'imaging-request.accept', 'imaging-request'),
-          eventId: event.eventId,
-          requestId: event.payload.requestId,
-        })
+        await runWithGate(
+          {
+            workspaceId: event.workspaceId,
+            epoch: event.epoch,
+            requestId: event.payload.requestId,
+            requestKind: 'imaging',
+          },
+          () => diagnostics.acceptImagingRequest({
+            context: resolveSystemActor(event, 'actor-ris-system', 'imaging-request.accept', 'imaging-request'),
+            eventId: event.eventId,
+            requestId: event.payload.requestId,
+          }),
+        )
         return { status: 'completed' }
       },
     }),
@@ -289,11 +333,19 @@ export function registerDiagnosticsOutboxHandlers(
       schema: clinicalRequestPayloadSchema,
       ownerModuleId,
       handler: async (event) => {
-        diagnostics.startImagingRequest({
-          context: resolveSystemActor(event, 'actor-ris-system', 'imaging-request.start', 'imaging-request'),
-          eventId: event.eventId,
-          requestId: event.payload.requestId,
-        })
+        await runWithGate(
+          {
+            workspaceId: event.workspaceId,
+            epoch: event.epoch,
+            requestId: event.payload.requestId,
+            requestKind: 'imaging',
+          },
+          () => diagnostics.startImagingRequest({
+            context: resolveSystemActor(event, 'actor-ris-system', 'imaging-request.start', 'imaging-request'),
+            eventId: event.eventId,
+            requestId: event.payload.requestId,
+          }),
+        )
         return { status: 'completed' }
       },
     }),
@@ -351,11 +403,19 @@ export function registerDiagnosticsOutboxHandlers(
       schema: clinicalRequestPayloadSchema,
       ownerModuleId,
       handler: async (event) => {
-        diagnostics.acceptPathologyRequest({
-          context: resolveSystemActor(event, 'actor-pathology-system', 'pathology-request.accept', 'pathology-request'),
-          eventId: event.eventId,
-          requestId: event.payload.requestId,
-        })
+        await runWithGate(
+          {
+            workspaceId: event.workspaceId,
+            epoch: event.epoch,
+            requestId: event.payload.requestId,
+            requestKind: 'pathology',
+          },
+          () => diagnostics.acceptPathologyRequest({
+            context: resolveSystemActor(event, 'actor-pathology-system', 'pathology-request.accept', 'pathology-request'),
+            eventId: event.eventId,
+            requestId: event.payload.requestId,
+          }),
+        )
         return { status: 'completed' }
       },
     }),
@@ -364,11 +424,19 @@ export function registerDiagnosticsOutboxHandlers(
       schema: clinicalRequestPayloadSchema,
       ownerModuleId,
       handler: async (event) => {
-        diagnostics.startPathologyRequest({
-          context: resolveSystemActor(event, 'actor-pathology-system', 'pathology-request.start', 'pathology-request'),
-          eventId: event.eventId,
-          requestId: event.payload.requestId,
-        })
+        await runWithGate(
+          {
+            workspaceId: event.workspaceId,
+            epoch: event.epoch,
+            requestId: event.payload.requestId,
+            requestKind: 'pathology',
+          },
+          () => diagnostics.startPathologyRequest({
+            context: resolveSystemActor(event, 'actor-pathology-system', 'pathology-request.start', 'pathology-request'),
+            eventId: event.eventId,
+            requestId: event.payload.requestId,
+          }),
+        )
         return { status: 'completed' }
       },
     }),

@@ -229,13 +229,18 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
     // 5. Legacy composition/ directory is retired completely (all 17 modules self-assemble via ModuleHost)
     expect(existsSync(resolve(SERVER_SRC_DIR, 'composition'))).toBe(false)
 
-    // 6. app.ts contains ZERO L1/L2/L3 clinical or simulation HIS routes (only kernel /api/his/v1/{command-receipts,operations,workspace/clock})
+    // 6. app.ts contains ZERO L1/L2/L3 clinical or simulation HIS routes (only kernel /api/his/v1/{command-receipts,inbound/*,operations,workspace/clock})
     const appSource = readFileSync(resolve(SERVER_SRC_DIR, 'app.ts'), 'utf8')
     const appHisRoutes = [...appSource.matchAll(/app\.(?:get|post|put|delete|all)\(\s*['"](\/api\/his\/v1\/[^'"]+)['"]/g)]
       .map(match => match[1]!)
       .sort()
     expect(appHisRoutes).toEqual([
       '/api/his/v1/command-receipts',
+      '/api/his/v1/inbound/dead-letters',
+      '/api/his/v1/inbound/dead-letters/:deadLetterId/actions/discard',
+      '/api/his/v1/inbound/dead-letters/:deadLetterId/actions/retry',
+      '/api/his/v1/inbound/sources',
+      '/api/his/v1/inbound/sources/actions/backfill',
       '/api/his/v1/operations',
       '/api/his/v1/workspace/clock',
     ])

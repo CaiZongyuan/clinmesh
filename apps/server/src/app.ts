@@ -7,11 +7,13 @@ import {
   mountStaticWebAssets,
 } from './http/app-runtime-handlers.ts'
 import { createHisOperationsListHandler } from './http/his-operations-handler.ts'
+import { createInboundReliabilityHandlers } from './http/inbound-reliability-handler.ts'
 import { createWorkspaceClockHandler } from './http/workspace-clock-handler.ts'
 import type {
   BusinessClock,
   ClinMeshTelemetry,
   CommandExecutor,
+  InboundReliabilityPort,
   ModuleHost,
 } from './kernel/index.ts'
 import { createIdentityRouter } from './modules/identity/index.ts'
@@ -24,6 +26,7 @@ export interface CreateAppOptions {
   readonly commands?: CommandExecutor | undefined
   readonly fhir?: RuntimeFhirInteropRuntime | undefined
   readonly identity?: IdentityPort | undefined
+  readonly inboundReliability?: InboundReliabilityPort | undefined
   readonly moduleHost?: ModuleHost | undefined
   readonly telemetry?: ClinMeshTelemetry | undefined
   readonly voice?: RuntimeVoiceHandle | undefined
@@ -72,6 +75,15 @@ export function createApp(options: CreateAppOptions = {}): Hono {
 
   if (options.identity !== undefined && options.businessClock !== undefined) {
     app.get('/api/his/v1/workspace/clock', createWorkspaceClockHandler(options.identity, options.businessClock))
+  }
+
+  if (options.identity !== undefined && options.inboundReliability !== undefined) {
+    const inboundHandlers = createInboundReliabilityHandlers(options.identity, options.inboundReliability)
+    app.get('/api/his/v1/inbound/sources', inboundHandlers.listSources)
+    app.get('/api/his/v1/inbound/dead-letters', inboundHandlers.listDeadLetters)
+    app.post('/api/his/v1/inbound/sources/actions/backfill', inboundHandlers.triggerBackfill)
+    app.post('/api/his/v1/inbound/dead-letters/:deadLetterId/actions/retry', inboundHandlers.retryDeadLetter)
+    app.post('/api/his/v1/inbound/dead-letters/:deadLetterId/actions/discard', inboundHandlers.discardDeadLetter)
   }
 
   if (options.identity !== undefined && options.commands !== undefined) {

@@ -1,3 +1,4 @@
+import { createDefaultIntegrationAssessmentChecklist } from '@clinmesh/contracts/integration-assessment'
 import type { AgentCapabilityGrantPurpose } from '@clinmesh/contracts/agent'
 import type { WorldMode } from '@clinmesh/contracts/his'
 import { describe, expect, it, vi } from 'vitest'
@@ -765,5 +766,182 @@ describe('catalog-backed operation execution', () => {
       operation: systemOnlyOperation,
       worldMode: 'sandbox',
     })).toThrow(/not allowed for evaluation Agent Grants/)
+  })
+
+  it('executes admin integration-assessment get/propose/probe/confirm through CLI and rejects write probe methods locally', async () => {
+    const checklist = createDefaultIntegrationAssessmentChecklist({
+      hospitalId: 'hosp-cli-test',
+      hospitalNameZh: '命令行评估测试医院',
+    })
+    const probeResult = {
+      probeId: '019b0000-0000-7000-8000-000000000001',
+      probedAt: '2026-12-08T10:00:00.000Z',
+      probedByActorId: 'agent-actor-1',
+      probedByActorKind: 'agent' as const,
+      endpointId: 'his-fhir',
+      endpointSource: 'integration-probe' as const,
+      endpointUrl: 'http://10.10.0.10:8080/fhir/metadata',
+      portKey: 'diagnostic-report-feed' as const,
+      method: 'HEAD' as const,
+      reachable: true,
+      statusCode: 200,
+      latencyMs: 42,
+      redirectCount: 0,
+      headersSummary: {
+        contentType: 'application/fhir+json',
+        server: 'Hospital-GW',
+        date: 'Tue, 08 Dec 2026 10:00:00 GMT',
+        allow: 'GET, HEAD',
+        cacheControl: 'no-cache',
+        etagPresent: true,
+        fhirVersion: '5.0',
+      },
+      clockSkewObservedSeconds: 0,
+      capabilitiesDetected: ['http-2xx', 'head-supported', 'fhir-media-type'],
+      errorCode: null,
+      errorSummary: null,
+    }
+    const draftRecord = {
+      draftRevision: 1,
+      status: 'draft' as const,
+      checklist,
+      probeResults: [probeResult],
+      proposedByActorId: 'agent-actor-1',
+      proposedByActorKind: 'agent' as const,
+      sourceKind: 'probe-assisted' as const,
+      updatedAt: '2026-12-08T10:00:00.000Z',
+    }
+
+    // 1. Agent assist grant runs typed CLI probe with HEAD
+    const probeStdout = captureStream()
+    const probeStderr = captureStream()
+    const probeFetch = vi.fn().mockResolvedValue(Response.json({
+      auditId: 'audit-probe-1',
+      effects: [{ kind: 'created', reference: 'IntegrationAssessment/draft', versionId: '1' }],
+      requestId: 'req-probe-1',
+      warnings: [],
+      data: {
+        workspaceId: 'workspace-demo',
+        worldMode: 'live',
+        probe: probeResult,
+        draft: draftRecord,
+        confirmed: null,
+        hasUnconfirmedDraftChanges: true,
+      },
+    }))
+    const agentExecute = createHttpExecutor({
+      baseUrl: 'http://127.0.0.1:51868',
+      credential: { kind: 'agent', token: 'cma_synthetic' },
+      fetch: probeFetch,
+    })
+    const probeExit = await runCli(
+      [
+        'admin', 'integration-assessment', 'probe',
+        '--endpoint', 'his-fhir',
+        '--method', 'HEAD',
+        '--read-only-path', '/metadata',
+        '--port-key', 'diagnostic-report-feed',
+        '--idempotency-key', 'cli-probe-key-001',
+      ],
+      { stdout: probeStdout.stream, stderr: probeStderr.stream },
+      {
+        authMode: 'agent',
+        execute: agentExecute,
+        readContext: async () => agentContext({
+          operationIds: ['admin.integration-assessment.probe'],
+          purpose: 'assist',
+          worldMode: 'live',
+        }),
+      },
+    )
+    expect(probeExit).toBe(0)
+    expect(probeStderr.value()).toBe('')
+    expect(probeFetch).toHaveBeenCalledOnce()
+    const [probeUrl, probeReq] = probeFetch.mock.calls[0]!
+    expect(String(probeUrl)).toBe('http://127.0.0.1:51868/api/his/v1/admin/integration-assessment/probe')
+    expect(JSON.parse(probeReq.body)).toEqual({
+      endpoint: 'his-fhir',
+      method: 'HEAD',
+      portKey: 'diagnostic-report-feed',
+      readOnlyPath: '/metadata',
+      timeoutMs: 5_000,
+    })
+
+    // 2. Non-read-only --method POST is rejected locally before any network request (exit code 2)
+    const badMethodStdout = captureStream()
+    const badMethodStderr = captureStream()
+    const badMethodFetch = vi.fn()
+    const badMethodExit = await runCli(
+      [
+        'admin', 'integration-assessment', 'probe',
+        '--endpoint', 'his-fhir',
+        '--method', 'POST',
+        '--idempotency-key', 'cli-probe-bad-method',
+      ],
+      { stdout: badMethodStdout.stream, stderr: badMethodStderr.stream },
+      {
+        authMode: 'human',
+        execute: createHttpExecutor({
+          baseUrl: 'http://127.0.0.1:51868',
+          credential: { cookie: 'better-auth.session_token=synthetic', kind: 'human' },
+          fetch: badMethodFetch,
+        }),
+        readContext: async () => humanContext('live'),
+      },
+    )
+    expect(badMethodExit).toBe(2)
+    expect(badMethodFetch).not.toHaveBeenCalled()
+
+    // 3. Human administrator confirms draft via typed CLI flag without requiring --yes (risk: 'write')
+    const confirmStdout = captureStream()
+    const confirmStderr = captureStream()
+    const confirmFetch = vi.fn().mockResolvedValue(Response.json({
+      auditId: 'audit-confirm-1',
+      effects: [{ kind: 'created', reference: 'IntegrationAssessment/confirmed', versionId: '1' }],
+      requestId: 'req-confirm-1',
+      warnings: [],
+      data: {
+        workspaceId: 'workspace-demo',
+        worldMode: 'live',
+        draft: draftRecord,
+        confirmed: {
+          confirmedVersion: 1,
+          status: 'confirmed',
+          basedOnDraftRevision: 1,
+          checklist,
+          confirmedByActorId: 'actor-admin',
+          confirmationNoteZh: '确认通过',
+          confirmedAt: '2026-12-08T10:05:00.000Z',
+        },
+        hasUnconfirmedDraftChanges: false,
+      },
+    }))
+    const confirmExit = await runCli(
+      [
+        'admin', 'integration-assessment', 'confirm',
+        '--expected-draft-revision', '1',
+        '--confirmation-note-zh', '确认通过',
+        '--idempotency-key', 'cli-confirm-key-001',
+      ],
+      { stdout: confirmStdout.stream, stderr: confirmStderr.stream },
+      {
+        authMode: 'human',
+        execute: createHttpExecutor({
+          baseUrl: 'http://127.0.0.1:51868',
+          credential: { cookie: 'better-auth.session_token=synthetic', kind: 'human' },
+          fetch: confirmFetch,
+        }),
+        readContext: async () => humanContext('live'),
+      },
+    )
+    expect(confirmExit).toBe(0)
+    expect(confirmStderr.value()).toBe('')
+    expect(confirmFetch).toHaveBeenCalledOnce()
+    const [confirmUrl, confirmReq] = confirmFetch.mock.calls[0]!
+    expect(String(confirmUrl)).toBe('http://127.0.0.1:51868/api/his/v1/admin/integration-assessment/actions/confirm')
+    expect(JSON.parse(confirmReq.body)).toEqual({
+      expectedDraftRevision: 1,
+      confirmationNoteZh: '确认通过',
+    })
   })
 })

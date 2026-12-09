@@ -112,7 +112,7 @@ describe('extractWorkflowBlueprintProjection', () => {
     // Full ontology coverage across the 8 blueprint stages
     expect(blueprintData.counts.fixtures).toBe(8)
     expect(blueprintData.counts.automations).toBe(3)
-    expect(blueprintData.counts.rules).toBe(11)
+    expect(blueprintData.counts.rules).toBe(12)
     expect(blueprintData.mermaidChart.startsWith('flowchart TD')).toBe(true)
     expect(blueprintData.mermaidChart).toContain('ACT_DOC_COMPLETE_ENCOUNTER')
     expect(blueprintData.mermaidChart).toContain('ACT_END_SCENARIO_CONVERGED')

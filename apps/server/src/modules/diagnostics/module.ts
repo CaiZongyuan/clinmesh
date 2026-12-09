@@ -6,11 +6,14 @@ import { PathologyAssetLibrary } from '../../infrastructure/imaging-assets/patho
 import { WorkspaceRepository } from '../../infrastructure/sqlite/workspace-repository.ts'
 import {
   CRITICAL_ALERT_STATUS_PORT,
+  ClinicalRequestContextRepository,
   DIAGNOSTIC_REPORT_FEED_PORT,
+  PAYMENT_GATE_POLICY_PORT,
   SERVICE_REQUEST_FEED_PORT,
   getTablesByOwner,
   KERNEL_MODEL_EXECUTION_PORT,
   ModuleDisabledError,
+  resolveEffectivePaymentGatePolicy,
   shouldRegisterInternalCapabilityPort,
   type ActorContext,
   type CommandEffect,
@@ -19,6 +22,7 @@ import {
 import {
   BILLING_DIAGNOSTICS_PEER_PORT,
   BILLING_PORT,
+  type BillingPort,
 } from '../billing/ports.ts'
 import {
   CDS_DIAGNOSTICS_PEER_PORT,
@@ -34,6 +38,7 @@ import {
 import { IDENTITY_PORT } from '../identity/ports.ts'
 import { inpatientRequestOwnerFromPort } from './application/clinical-request-context.ts'
 import { ClinicalRequestKernel } from './application/clinical-request-kernel.ts'
+import { DiagnosticsPaymentGate } from './application/diagnostics-payment-gate.ts'
 import { DiagnosticsService } from './application/diagnostics-service.ts'
 import { registerDiagnosticsOutboxHandlers } from './application/diagnostics-outbox-handlers.ts'
 import { ExaminationRequestService } from './application/examination-request-service.ts'
@@ -92,8 +97,8 @@ const DIAGNOSTICS_MODULE_METADATA = {
   layer: 2,
   tier: 'domain',
   worlds: ['sandbox', 'live'],
-  requires: ['identity', 'hospital-catalog', 'billing'],
-  optionalConsumes: ['cds', 'outpatient', 'inpatient'],
+  requires: ['identity', 'hospital-catalog'],
+  optionalConsumes: ['billing', 'cds', 'outpatient', 'inpatient'],
   ownedTables: DIAGNOSTICS_OWNED_TABLES,
   providesPorts: [
     DIAGNOSTICS_PORT,
@@ -103,7 +108,7 @@ const DIAGNOSTICS_MODULE_METADATA = {
     BILLING_DIAGNOSTICS_PEER_PORT,
     CDS_DIAGNOSTICS_PEER_PORT,
   ],
-  consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT, BILLING_PORT],
+  consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT],
   publishesHooks: [DIAGNOSTICS_REPORT_PUBLISHED_HOOK],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
@@ -128,7 +133,6 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
         context.ports.register(DIAGNOSTICS_PORT, injectedDiagnostics, { providerModuleId: 'diagnostics' })
         const identity = context.ports.resolve(IDENTITY_PORT)
         context.ports.resolve(HOSPITAL_CATALOG_PORT)
-        context.ports.resolve(BILLING_PORT)
         context.mountRoutes('/', createDiagnosticsRouter({
           identity,
           diagnostics: injectedDiagnostics,
@@ -175,7 +179,6 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
       context.ports.resolve(HOSPITAL_CATALOG_PORT)
       const catalogRepository = context.ports.resolve(HOSPITAL_CATALOG_REPOSITORY_PORT)
       const referenceData = context.ports.tryResolve(REFERENCE_DATA_PORT)
-      const billing = context.ports.resolve(BILLING_PORT)
 
       if (context.unitOfWork === undefined) {
         throw new Error('diagnostics module self-assembly requires kernel unitOfWork')
@@ -184,6 +187,7 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
       const fhir = rootFhir.forModule('diagnostics')
       const workspaces = options.workspaceRepo ?? context.unitOfWork.workspaces ?? new WorkspaceRepository(database)
       const repository = new DiagnosticsRepository(database)
+      const requestContexts = new ClinicalRequestContextRepository(database)
 
       const imagingLibrary = options.imagingLibrary ?? new ImagingAssetLibrary({
         assetDirectory: options.imagingAssetDirectory,
@@ -194,10 +198,24 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
         catalogDirectory: options.pathologyCatalogDirectory,
       })
 
+      let billingPort: BillingPort | undefined
       let outpatientPeer: DiagnosticsOutpatientPeerPort | undefined
       let inpatientPeer: DiagnosticsInpatientPeerPort | undefined
       let simulationResolver: DiagnosticSimulationResolverPort | undefined
       let cdsPort: CdsPort | undefined
+
+      const effectivePaymentGatePolicy = resolveEffectivePaymentGatePolicy({
+        capabilityScope: context.capabilityScope,
+        paymentGatePolicy: context.paymentGatePolicy,
+      })
+      const paymentGate = new DiagnosticsPaymentGate({
+        capabilityScope: context.capabilityScope,
+        effectivePaymentGatePolicy,
+        getBilling: () => billingPort,
+        getPaymentGatePolicyPort: () => context.ports.tryResolve(PAYMENT_GATE_POLICY_PORT),
+        repository,
+        requestContexts,
+      })
 
       const contextPort: DiagnosticsContextPort = {
         virtualTime(scope) {
@@ -316,6 +334,16 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
           return requireOutpatientPeer('markOutpatientCaseAwaitingLabPayment')
             .markOutpatientCaseAwaitingLabPayment(actor, input)
         },
+        markOutpatientCaseAwaitingLis(actor, input) {
+          const peer = requireOutpatientPeer('markOutpatientCaseAwaitingLis')
+          if (peer.markOutpatientCaseAwaitingLis !== undefined) {
+            return peer.markOutpatientCaseAwaitingLis(actor, input)
+          }
+          return peer.markOutpatientCaseAwaitingLabPayment(actor, input)
+        },
+        findOutpatientCaseResponsibleRoleId(scope, caseId) {
+          return outpatientPeer?.findOutpatientCaseResponsibleRoleId?.(scope, caseId)
+        },
         readOutpatientCaseForLegacyLis(actor, caseId) {
           return outpatientPeer?.readOutpatientCaseForLegacyLis(actor, caseId)
         },
@@ -425,11 +453,11 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
       const requests = new ClinicalRequestKernel({
         repository,
         contextPort,
-        billing,
+        billing: paymentGate,
       })
 
       const laboratory = new OutpatientLaboratoryService({
-        billing,
+        billing: paymentGate,
         catalog: catalogRepository,
         commands,
         contextPort,
@@ -438,10 +466,12 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
         outpatientHost,
         repository,
         requests,
+        isLocalPaymentRequired: () => paymentGate.requiresLocalPayment,
+        assertLegacyOutpatientDirectPass: () => paymentGate.assertLegacyOutpatientDirectPass(),
       })
 
       const examination = new ExaminationRequestService({
-        billing,
+        billing: paymentGate,
         catalog: catalogRepository,
         commands,
         contextPort,
@@ -452,7 +482,7 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
       })
 
       const imaging = new ImagingRequestService({
-        billing,
+        billing: paymentGate,
         catalog: catalogRepository,
         commands,
         contextPort,
@@ -463,7 +493,7 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
       })
 
       const pathology = new PathologyRequestService({
-        billing,
+        billing: paymentGate,
         catalog: catalogRepository,
         commands,
         contextPort,
@@ -634,8 +664,10 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
       )
 
       context.mountRoutes('/', createDiagnosticsRouter({
+        commands,
         identity,
         diagnostics,
+        runWithPaymentGate: (target, fn) => paymentGate.runWithEvaluatedGate(target, fn),
         worldMode: context.worldMode,
       }))
 
@@ -643,6 +675,9 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
 
       return {
         link(linkContext) {
+          billingPort = linkContext.isModuleEnabled('billing')
+            ? linkContext.ports.tryResolve(BILLING_PORT)
+            : undefined
           cdsPort = linkContext.isModuleEnabled('cds')
             ? linkContext.ports.tryResolve(CDS_PORT)
             : undefined
@@ -658,6 +693,7 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
             getSimulationResolver: () => simulationResolver,
             identity,
             processLisOrder: options.processLisOrder,
+            runWithPaymentGate: (target, fn) => paymentGate.runWithEvaluatedGate(target, fn),
             workspaceRepo: workspaces,
           })
 
@@ -737,6 +773,7 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
         shutdown: () => {
           for (const unregister of unregisterOutbox) unregister()
           unregisterOutbox = []
+          billingPort = undefined
           cdsPort = undefined
           outpatientPeer = undefined
           inpatientPeer = undefined

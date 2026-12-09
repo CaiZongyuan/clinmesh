@@ -464,12 +464,12 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
       id: 'pharmacy',
       layer: 2,
       tier: 'domain',
-      dependsOn: ['identity', 'hospital-catalog', 'billing', 'cds', 'diagnostics'],
+      dependsOn: ['identity', 'hospital-catalog', 'cds', 'diagnostics'],
       implementedInModuleHost: true,
     })
   })
 
-  it('enforces ModuleHost dependency rules (identity, hospital-catalog, billing, cds, diagnostics), registers PHARMACY_PORT, and shuts down cleanly', async () => {
+  it('enforces ModuleHost dependency rules (identity, hospital-catalog, cds, diagnostics; billing optional), registers PHARMACY_PORT, and shuts down cleanly', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-m3-pharmacy-standalone-'))
     temporaryDirectories.push(directory)
     const database = openClinMeshDatabase({
@@ -571,10 +571,14 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
       enabledModules: ['identity', 'billing', 'clinical-evidence', 'cds', 'diagnostics', 'pharmacy'],
     })).rejects.toThrow(ModuleGraphError)
 
-    await expect(ModuleHost.boot({
+    // Billing is optional: pharmacy boots cleanly without billing
+    const hostWithoutBilling = await ModuleHost.boot({
       modules: [identityMod, catalogMod, clinicalEvidenceMod, cdsMod, diagnosticsMod, pharmacyMod],
       enabledModules: ['identity', 'hospital-catalog', 'clinical-evidence', 'cds', 'diagnostics', 'pharmacy'],
-    })).rejects.toThrow(ModuleGraphError)
+    })
+    expect(hostWithoutBilling.bootedModules).toContain('pharmacy')
+    expect(hostWithoutBilling.bootedModules).not.toContain('billing')
+    await hostWithoutBilling.shutdown()
 
     await expect(ModuleHost.boot({
       modules: [identityMod, catalogMod, billingMod, diagnosticsMod, pharmacyMod],

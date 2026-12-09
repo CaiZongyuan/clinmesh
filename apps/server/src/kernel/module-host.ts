@@ -22,6 +22,10 @@ import {
   type MutableDeploymentPolicyGuard,
 } from './deployment-policy.ts'
 import {
+  INBOUND_RELIABILITY_PORT,
+  type InboundReliabilityPort,
+} from './inbound-reliability.ts'
+import {
   OutboxHandlerRegistry,
   type OutboxHandler,
 } from './outbox-dispatcher.ts'
@@ -133,6 +137,7 @@ export interface ModuleKernelServices {
   readonly outbox: OutboxHandlerRegistry
   readonly fhir?: FhirRepository
   readonly telemetry?: ClinMeshTelemetry
+  readonly inboundReliability?: InboundReliabilityPort
 }
 
 export interface ModuleRegistrationContext {
@@ -1105,6 +1110,7 @@ export interface ModuleHostBootOptions {
   readonly commands?: CommandExecutor
   readonly fhir?: FhirRepository
   readonly telemetry?: ClinMeshTelemetry
+  readonly inboundReliability?: InboundReliabilityPort
   readonly app?: Hono
   readonly now?: () => Date
 }
@@ -1434,6 +1440,7 @@ function buildKernelServices(
     ?? commands?.inTransactionHooks
   const fhir = options.fhir ?? unitOfWork?.fhir
   const telemetry = options.telemetry ?? unitOfWork?.telemetry
+  const inboundReliability = options.inboundReliability
 
   if (unitOfWork !== undefined) {
     if (options.businessClock !== undefined && options.businessClock !== unitOfWork.businessClock) {
@@ -1469,6 +1476,7 @@ function buildKernelServices(
     outbox,
     ...(fhir === undefined ? {} : { fhir }),
     ...(telemetry === undefined ? {} : { telemetry }),
+    ...(inboundReliability === undefined ? {} : { inboundReliability }),
   })
 }
 
@@ -1648,6 +1656,11 @@ export class ModuleHost {
             providerModuleId: externalPort.providerModuleId ?? 'external',
           })
         }
+      }
+      if (options.inboundReliability !== undefined && !ports.has(INBOUND_RELIABILITY_PORT)) {
+        ports.register(INBOUND_RELIABILITY_PORT, options.inboundReliability, {
+          providerModuleId: 'kernel',
+        })
       }
       const outbox = new OutboxHandlerRegistry()
       if (options.externalOutboxHandlers !== undefined) {

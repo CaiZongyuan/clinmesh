@@ -3,13 +3,17 @@ import {
   MEDICATION_LIST_PORT,
   getTablesByOwner,
   ModuleDisabledError,
+  resolveEffectivePaymentGatePolicy,
   shouldRegisterInternalCapabilityPort,
   type ModuleDefinition,
   type OutboxHandlerRegistry,
 } from '../../kernel/index.ts'
 import {
+  BILLING_OUTPATIENT_PAYMENT_SETTLED_HOOK,
   BILLING_PHARMACY_PEER_PORT,
   BILLING_PORT,
+  type BillingPharmacyPort,
+  type BillingPort,
 } from '../billing/ports.ts'
 import {
   CDS_PHARMACY_PEER_PORT,
@@ -77,8 +81,8 @@ const PHARMACY_MODULE_METADATA = {
   layer: 2,
   tier: 'domain',
   worlds: ['sandbox', 'live'],
-  requires: ['identity', 'hospital-catalog', 'billing', 'cds', 'diagnostics'],
-  optionalConsumes: ['clinical-evidence', 'outpatient', 'inpatient', 'drg-cn'],
+  requires: ['identity', 'hospital-catalog', 'cds', 'diagnostics'],
+  optionalConsumes: ['billing', 'clinical-evidence', 'outpatient', 'inpatient', 'drg-cn'],
   ownedTables: PHARMACY_OWNED_TABLES,
   providesPorts: [
     PHARMACY_PORT,
@@ -86,11 +90,12 @@ const PHARMACY_MODULE_METADATA = {
     BILLING_PHARMACY_PEER_PORT,
     CDS_PHARMACY_PEER_PORT,
   ],
-  consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT, BILLING_PORT, CDS_PORT, DIAGNOSTICS_PORT],
+  consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT, CDS_PORT, DIAGNOSTICS_PORT],
+  subscribesHooks: [BILLING_OUTPATIENT_PAYMENT_SETTLED_HOOK],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
 function disabledPeer(
-  moduleId: 'outpatient' | 'inpatient' | 'drg-cn',
+  moduleId: 'billing' | 'outpatient' | 'inpatient' | 'drg-cn',
   capability: string,
 ): never {
   throw new ModuleDisabledError(
@@ -110,7 +115,6 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
         context.ports.register(PHARMACY_PORT, injectedPharmacy, { providerModuleId: 'pharmacy' })
         const identity = context.ports.resolve(IDENTITY_PORT)
         context.ports.resolve(HOSPITAL_CATALOG_PORT)
-        context.ports.resolve(BILLING_PORT)
         context.ports.resolve(CDS_PORT)
         context.ports.resolve(DIAGNOSTICS_PORT)
         context.mountRoutes('/', createPharmacyRouter({
@@ -147,7 +151,6 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
       const catalogRepository = context.ports.resolve(HOSPITAL_CATALOG_REPOSITORY_PORT)
       const referenceData = context.ports.tryResolve(REFERENCE_DATA_PORT)
       const inpatientCatalogSearch = context.ports.tryResolve(INPATIENT_CATALOG_SEARCH_PORT)
-      const billing = context.ports.resolve(BILLING_PORT)
       const cds = context.ports.resolve(CDS_PORT)
       const diagnostics = context.ports.resolve(DIAGNOSTICS_PORT)
 
@@ -158,10 +161,38 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
       const fhir = rootFhir.forModule('pharmacy')
       const repository = new PharmacyRepository(database)
 
+      let billingPort: BillingPort | undefined
       let outpatientPeer: PharmacyOutpatientContextPort | undefined
       let inpatientPeer: PharmacyInpatientContextPort | undefined
       let simulationPolicy: PharmacySimulationPolicyPort | undefined
       let drgOrderReview: PharmacyDrgOrderReviewPort | undefined
+
+      const effectivePaymentGatePolicy = resolveEffectivePaymentGatePolicy({
+        capabilityScope: context.capabilityScope,
+        paymentGatePolicy: context.paymentGatePolicy,
+      })
+
+      const billingAdapter: BillingPharmacyPort = {
+        recordOutpatientPrescriptionCharge(actor, input) {
+          billingPort?.recordOutpatientPrescriptionCharge(actor, input)
+        },
+        prescriptionHasUnsettledFunds(actor, prescriptionId) {
+          return billingPort?.prescriptionHasUnsettledFunds(actor, prescriptionId) ?? false
+        },
+        recordInpatientOrderCharge(actor, input, effects) {
+          return billingPort?.recordInpatientOrderCharge(actor, input, effects) ?? false
+        },
+        readInpatientChargeFacts(scope, admissionId) {
+          return billingPort?.readInpatientChargeFacts(scope, admissionId) ?? { charges: [], chargesFen: 0 }
+        },
+        reverseInpatientCharge(actor, input, effects) {
+          return (billingPort ?? disabledPeer('billing', 'reverseInpatientCharge')).reverseInpatientCharge(
+            actor,
+            input,
+            effects,
+          )
+        },
+      }
 
       const requireOutpatientPeer = (capability: string): PharmacyOutpatientContextPort => (
         outpatientPeer ?? disabledPeer('outpatient', capability)
@@ -356,7 +387,7 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
       }
 
       const outpatientPrescriptions = new OutpatientPrescriptionService({
-        billing,
+        billing: billingAdapter,
         catalog: catalogRepository,
         cds,
         commands,
@@ -364,10 +395,11 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
         fhir,
         outpatientContext,
         repository,
+        isLocalPaymentRequired: () => billingPort !== undefined && effectivePaymentGatePolicy === 'required',
       })
 
       const inpatientOrders = new InpatientOrders({
-        billing,
+        billing: billingAdapter,
         catalogRepository,
         cds,
         commands,
@@ -441,9 +473,6 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
               }]
             })
           },
-          markPrescriptionPaid: (scope, prescriptionId) => {
-            repository.markPrescriptionPaid(scope, prescriptionId)
-          },
         },
         { providerModuleId: 'pharmacy' },
       )
@@ -484,10 +513,27 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
 
       return {
         link(linkContext) {
+          billingPort = linkContext.isModuleEnabled('billing')
+            ? linkContext.ports.tryResolve(BILLING_PORT)
+            : undefined
           outpatientPeer = linkContext.ports.tryResolve(PHARMACY_OUTPATIENT_PEER_PORT)
           inpatientPeer = linkContext.ports.tryResolve(PHARMACY_INPATIENT_PEER_PORT)
           simulationPolicy = linkContext.ports.tryResolve(PHARMACY_SIMULATION_POLICY_PORT)
           drgOrderReview = linkContext.ports.tryResolve(PHARMACY_DRG_ORDER_REVIEW_PORT)
+          if (linkContext.isModuleEnabled('billing') && linkContext.kernel.inTransactionHooks !== undefined) {
+            linkContext.kernel.inTransactionHooks.register(BILLING_OUTPATIENT_PAYMENT_SETTLED_HOOK, {
+              subscriberModuleId: 'pharmacy',
+              handler: (payload) => {
+                if (
+                  payload.category === 'medication'
+                  && payload.nextStatus === 'awaiting-dispense'
+                  && payload.prescriptionId !== null
+                ) {
+                  repository.markPrescriptionPaid(payload.context, payload.prescriptionId)
+                }
+              },
+            })
+          }
           const clinicalEvidence = linkContext.ports.tryResolve(CLINICAL_EVIDENCE_PORT)
           if (clinicalEvidence !== undefined) {
             orderSets.setDiseasePacks(clinicalEvidence.diseasePacks)
@@ -521,6 +567,7 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
         shutdown: () => {
           for (const unregister of unregisterOutbox) unregister()
           unregisterOutbox = []
+          billingPort = undefined
           outpatientPeer = undefined
           inpatientPeer = undefined
           simulationPolicy = undefined

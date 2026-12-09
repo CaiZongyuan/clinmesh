@@ -278,7 +278,7 @@ pnpm --filter @clinmesh/web test
 | 阅读目标 | 核心入口 |
 | --- | --- |
 | **新成员总览** | [产品定位与架构概览](docs/PRODUCT.md) · [医院业务全景](docs/BUSINESS.md) · [领域词表上下文地图](GLOSSARY-MAP.md) |
-| **部署与实操演练** | [部署指南](docs/guides/deployment.md) · [PCI 黄金病例演示](docs/guides/pci-demo.md) · [临床助手能力与协作指南](docs/guides/agent-capabilities.md) · [影像检查](docs/guides/imaging.md) · [病理切片会诊](docs/guides/pathology.md) |
+| **部署与实操演练** | [部署指南](docs/guides/deployment.md) · [院内接入评估清单与只读探测](docs/guides/integration-assessment.md) · [PCI 黄金病例演示](docs/guides/pci-demo.md) · [临床助手能力与协作指南](docs/guides/agent-capabilities.md) · [影像检查](docs/guides/imaging.md) · [病理切片会诊](docs/guides/pathology.md) |
 | **系统与前端合同** | [系统架构导航](docs/ARCHITECTURE.md) · [FHIR 与 Command 合同](docs/architecture/fhir-and-commands.md) · [Agent 接入与能力边界](docs/architecture/agent-integration.md) · [前端架构](docs/architecture/frontend-architecture.md) · [临床 UI 设计合同](docs/DESIGN.md) |
 | **临床业务子域** | [门诊](docs/architecture/outpatient-workflows.md) · [住院与手术](docs/architecture/inpatient-workflows.md) · [处方与药事](docs/architecture/orders-and-pharmacy.md) · [检验检查](docs/architecture/examinations-and-reports.md) · [收费与医保](docs/architecture/billing-and-insurance.md) · [临床决策与质控](docs/architecture/clinical-decision-support.md) |
 | **数据、测试与路线图** | [数据架构与素材边界](docs/DATA.md) · [测试策略](docs/TESTING.md) · [演进路线图（Planned）](docs/ROADMAP.md) |

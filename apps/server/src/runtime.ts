@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
 import type { ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
 import type { ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
+import { LocalFsBlobStore, type BlobStorePort } from '@clinmesh/data-foundation/storage'
 import type { Hono } from 'hono'
 import { z } from 'zod'
 import { createApp } from './app.ts'
@@ -42,6 +43,7 @@ import {
   DEFAULT_AI_TIMEOUT_MS,
   DeploymentPolicyService,
   InTransactionHookRegistry,
+  InboundReliabilityService,
   KERNEL_MODEL_EXECUTION_PORT,
   ModuleHost,
   NON_OPTIONAL_MODULE_IDS,
@@ -56,6 +58,7 @@ import {
   createClinMeshTelemetry,
   createDefaultInternalCapabilityBindings,
   createDefaultRuntimeAssemblyProfile,
+  createInboundReliabilityTelemetryObserver,
   getPresetDefaultEnabledModuleIds,
   isOptionalPluginModuleId,
   isServerDevelopmentMode,
@@ -69,6 +72,8 @@ import {
   type DeploymentPolicy,
   type ExternalAdapterBinding,
   type ExternalPortRegistration,
+  type InboundReliabilityLogger,
+  type InboundReliabilityTelemetryObserver,
   type ModuleDefinition,
   type ModuleWorld,
   type OptionalModuleLoaderEntry,
@@ -122,6 +127,7 @@ import {
   DATA_GOVERNANCE_PORT,
   DataGovernanceService,
   createDataGovernanceModule,
+  type IntegrationProbeEndpointEntry,
   type SupervisedRestartHandler,
 } from './modules/data-governance/index.ts'
 import {
@@ -144,7 +150,7 @@ import {
   assertSystemActorOperationAllowed,
   createIdentityModule,
   hasActiveWorkspaceAdministrator,
-  provisionWorkspaceDiagnosticSystemActors,
+  provisionWorkspaceSystemActors,
   type BetterAuthPasswordHasher,
   type IdentityPort,
 } from './modules/identity/index.ts'
@@ -206,6 +212,7 @@ export interface CreateClinMeshRuntimeOptions {
   pluginsRootDir?: string
   llmAllowPrivateHosts?: readonly string[]
   deploymentPolicy?: DeploymentPolicy
+  integrationProbeEndpoints?: readonly IntegrationProbeEndpointEntry[]
   onPremLlmEndpoints?: readonly string[]
   credentialMasterKey?: string
   credentialMasterKeyPrevious?: string
@@ -277,6 +284,15 @@ export interface CreateClinMeshRuntimeOptions {
   allowLiveWorldBoot?: boolean
   imagingAssetDirectory?: string
   imagingCatalogDirectory?: string
+  inboundReliability?: {
+    readonly blobStore?: BlobStorePort
+    readonly deadLetterRetentionDays?: number
+    readonly deadLetterRetentionMs?: number
+    readonly defaultHeartbeatIntervalMs?: number
+    readonly heartbeatGraceMultiplier?: number
+    readonly telemetryObserver?: InboundReliabilityTelemetryObserver
+    readonly logger?: InboundReliabilityLogger
+  }
   pathologyAssetDirectory?: string
   pathologyCatalogDirectory?: string
   migrationMode: 'apply' | 'verify'
@@ -321,6 +337,7 @@ export interface ClinMeshSliceRuntime {
   readonly fhir: FhirRepository
   readonly identity: IdentityPort
   readonly inTransactionHooks: InTransactionHookRegistry
+  readonly inboundReliability: InboundReliabilityService
   readonly moduleHost: ModuleHost
   readonly telemetry: ClinMeshTelemetry
   readonly worldMode: ModuleWorld
@@ -410,6 +427,7 @@ export interface ClinMeshFullRuntime {
   readonly imagingResults: CaseSimulationService['imagingResults']
   readonly imagingViewer: RuntimeImagingViewerHandle | undefined
   readonly inTransactionHooks: InTransactionHookRegistry
+  readonly inboundReliability: InboundReliabilityService
   readonly inpatient: InpatientPort
   readonly investigation: CaseSimulationService['investigation']
   readonly laboratoryServicePublisher: LaboratoryServicePublisher
@@ -768,7 +786,7 @@ export async function createClinMeshRuntime(
             workspaceName: '合成市立医院演示空间',
             worldMode: 'sandbox',
           })
-          provisionWorkspaceDiagnosticSystemActors(
+          provisionWorkspaceSystemActors(
             database,
             { workspaceId: 'workspace-demo' },
             { workspaces: workspaceRepo, ...clockOptions },
@@ -870,6 +888,42 @@ export async function createClinMeshRuntime(
       ?? (isMemoryDb ? ephemeralDataDir! : dirname(resolvedDatabasePath))
     const resolvedCatalogDatabasePath = options.dataGovernance?.catalogDatabasePath
       ?? (isMemoryDb ? ':memory:' : join(resolvedRuntimeDataDir, 'clinmesh-catalog.sqlite'))
+    const resolvedBlobRootDir = options.dataGovernance?.blobRootDir
+      ?? join(resolvedRuntimeDataDir, 'blobs')
+    const inboundBlobStore = options.inboundReliability?.blobStore
+      ?? new LocalFsBlobStore(resolvedBlobRootDir)
+    const inboundReliability = new InboundReliabilityService({
+      database,
+      commands,
+      blobStore: inboundBlobStore,
+      ...clockOptions,
+      ...(options.inboundReliability?.deadLetterRetentionDays === undefined
+        ? {}
+        : { deadLetterRetentionDays: options.inboundReliability.deadLetterRetentionDays }),
+      ...(options.inboundReliability?.deadLetterRetentionMs === undefined
+        ? {}
+        : { deadLetterRetentionMs: options.inboundReliability.deadLetterRetentionMs }),
+      ...(options.inboundReliability?.defaultHeartbeatIntervalMs === undefined
+        ? {}
+        : { defaultHeartbeatIntervalMs: options.inboundReliability.defaultHeartbeatIntervalMs }),
+      ...(options.inboundReliability?.heartbeatGraceMultiplier === undefined
+        ? {}
+        : { heartbeatGraceMultiplier: options.inboundReliability.heartbeatGraceMultiplier }),
+      ...(options.inboundReliability?.logger === undefined
+        ? {}
+        : { logger: options.inboundReliability.logger }),
+    })
+    inboundReliability.recoverInterruptedOperationsOnBoot()
+    const kernelInboundTelemetryObserver = createInboundReliabilityTelemetryObserver(telemetry)
+    const customInboundTelemetryObserver = options.inboundReliability?.telemetryObserver
+    inboundReliability.setTelemetryObserver(
+      customInboundTelemetryObserver === undefined
+        ? kernelInboundTelemetryObserver
+        : (event) => {
+            kernelInboundTelemetryObserver(event)
+            customInboundTelemetryObserver(event)
+          },
+    )
 
     const defaultSeedModules: ClinMeshModuleId[] = [
       ...getPresetDefaultEnabledModuleIds({
@@ -1152,6 +1206,15 @@ export async function createClinMeshRuntime(
           initialEnabledModules,
           initialWorldMode: configuredWorldMode,
           ...(options.deploymentPolicy === undefined ? {} : { initialDeploymentPolicy: options.deploymentPolicy }),
+          ...(options.integrationProbeEndpoints === undefined
+            ? {}
+            : { integrationProbeEndpoints: options.integrationProbeEndpoints }),
+          ...(options.onPremLlmEndpoints === undefined
+            ? {}
+            : { onPremLlmEndpoints: options.onPremLlmEndpoints }),
+          ...(options.llmAllowPrivateHosts === undefined
+            ? {}
+            : { allowPrivateHosts: options.llmAllowPrivateHosts }),
           workspaceId: activeWorkspaceId,
           runtimeDataDir: resolvedRuntimeDataDir,
           catalogDatabasePath: resolvedCatalogDatabasePath,
@@ -1295,6 +1358,7 @@ export async function createClinMeshRuntime(
       deploymentPolicy: deploymentPolicyService,
       credentials: credentialStore,
       telemetry,
+      inboundReliability,
       ...clockOptions,
     })
 
@@ -1324,6 +1388,8 @@ export async function createClinMeshRuntime(
     }
 
     const identity = moduleHost.ports.resolve(IDENTITY_PORT)
+    inboundReliability.attachPortRegistry(moduleHost.ports)
+    inboundReliability.attachSystemActorResolver(input => identity.resolveSystemActor(input))
     const dataGovernance = moduleHost.ports.tryResolve(DATA_GOVERNANCE_PORT)
     dataGovernance?.syncActiveBootState?.({
       activeProfile: moduleHost.activeProfile,
@@ -1377,7 +1443,9 @@ export async function createClinMeshRuntime(
 
     const dispatchPending = async (): Promise<void> => {
       resolveDrgCn()?.refreshPendingReviews()
-      billing?.refreshPendingMaterialEstimates()
+      if (moduleHost?.bootedModules.includes('billing') && moduleHost.bootedModules.includes('inpatient')) {
+        billing?.refreshPendingMaterialEstimates()
+      }
       modelExec?.wakePendingModelTasks?.()
       const dialogueRecovery = agentRuntime?.consultationDialogue?.resumePending()
       for (let round = 0; !closed && round < 100; round += 1) {
@@ -1420,6 +1488,7 @@ export async function createClinMeshRuntime(
       businessClock,
       commands,
       identity,
+      inboundReliability,
       moduleHost,
       telemetry,
       voice: resolveVoice(),
@@ -1451,7 +1520,9 @@ export async function createClinMeshRuntime(
             modelExec?.wakePendingModelTasks?.()
             try {
               resolveDrgCn()?.refreshPendingReviews()
-              billing?.refreshPendingMaterialEstimates()
+              if (moduleHost?.bootedModules.includes('billing') && moduleHost.bootedModules.includes('inpatient')) {
+                billing?.refreshPendingMaterialEstimates()
+              }
             } catch (error) {
               reportRuntimeError({ error, scope: 'outbox-dispatch' })
             }
@@ -1509,6 +1580,20 @@ export async function createClinMeshRuntime(
         },
       })
     }
+    kernelTasks.push({
+      name: 'inbound-dead-letter-retention-timer',
+      start: () => {
+        const timer = setInterval(() => {
+          void inboundReliability.sweepExpiredDeadLetterPayloads().catch((error) => {
+            reportRuntimeError({ error, scope: 'inbound-dead-letter-retention' })
+          })
+        }, 60 * 60 * 1000)
+        timer.unref()
+        return () => {
+          clearInterval(timer)
+        }
+      },
+    })
     if (kernelTasks.length > 0) {
       stopKernelStartupTasks = moduleHost.startKernelTasks(kernelTasks)
     }
@@ -1611,6 +1696,7 @@ export async function createClinMeshRuntime(
         fhir,
         identity,
         inTransactionHooks,
+        inboundReliability,
         moduleHost: hostRef,
         telemetry,
         worldMode: hostRef.worldMode,
@@ -1709,6 +1795,7 @@ export async function createClinMeshRuntime(
         return resolveImagingViewer()
       },
       inTransactionHooks,
+      inboundReliability,
       inpatient,
       investigation: resolvedCaseSimulation.investigation,
       laboratoryServicePublisher: resolvedLabPublisher,

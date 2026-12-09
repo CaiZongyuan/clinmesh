@@ -5,6 +5,7 @@ import {
   PAYMENT_GATE_POLICY_PORT,
   getTableOwnership,
   getTablesByOwner,
+  resolveEffectivePaymentGatePolicy,
   shouldRegisterInternalCapabilityPort,
   type ActorContext,
   type ModuleDefinition,
@@ -39,6 +40,7 @@ import { InpatientBillingRepository } from './infra/inpatient-billing-repository
 import {
   BILLING_DIAGNOSTICS_PEER_PORT,
   BILLING_INPATIENT_CONTEXT_PORT,
+  BILLING_OUTPATIENT_PAYMENT_SETTLED_HOOK,
   BILLING_OUTPATIENT_PEER_PORT,
   BILLING_PHARMACY_PEER_PORT,
   BILLING_PORT,
@@ -116,6 +118,7 @@ const BILLING_MODULE_METADATA = {
   requires: ['identity', 'hospital-catalog'],
   optionalConsumes: ['diagnostics', 'pharmacy', 'outpatient', 'inpatient', 'drg-cn'],
   ownedTables: BILLING_OWNED_TABLES,
+  publishesHooks: [BILLING_OUTPATIENT_PAYMENT_SETTLED_HOOK],
   providesPorts: [BILLING_PORT],
   consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT],
 } as const satisfies Omit<ModuleDefinition, 'register'>
@@ -201,16 +204,6 @@ export function createBillingModule(options: CreateBillingModuleOptions): Module
           listPrescriptionChargeLines(scope, prescriptionId) {
             return pharmacyPeerRef?.listPrescriptionChargeLines(scope, prescriptionId) ?? []
           },
-          markCaseAwaitingPaymentFollowUp(scope, input) {
-            outpatientPeerRef?.updateCaseStatusAwaitingPaymentFollowUp(scope, {
-              caseId: input.caseId,
-              status: input.status,
-              updatedAt: input.updatedAt,
-            })
-            if (input.status === 'awaiting-dispense' && input.prescriptionId !== null) {
-              pharmacyPeerRef?.markPrescriptionPaid(scope, input.prescriptionId)
-            }
-          },
         }
 
         const billingSimulator: BillingSimulatorPort = {
@@ -247,11 +240,16 @@ export function createBillingModule(options: CreateBillingModuleOptions): Module
           repository: billingRepository,
           simulator: billingSimulator,
         })
+        const effectivePaymentGatePolicy = resolveEffectivePaymentGatePolicy({
+          capabilityScope: context.capabilityScope,
+          paymentGatePolicy: context.paymentGatePolicy,
+        })
         const outpatientInvestigationBilling = new OutpatientInvestigationBilling({
           repository: billingRepository,
           outpatientContext: billingOutpatientContext,
           fhir,
           ledger,
+          effectivePaymentGatePolicy,
         })
 
         let insurance!: InsuranceService
@@ -446,10 +444,14 @@ export function createBillingModule(options: CreateBillingModuleOptions): Module
               portKey: 'payment-gate-policy',
             })
           ) {
+            const effectivePolicy = resolveEffectivePaymentGatePolicy({
+              capabilityScope: linkContext.capabilityScope,
+              paymentGatePolicy: linkContext.paymentGatePolicy,
+            })
             linkContext.ports.register(
               PAYMENT_GATE_POLICY_PORT,
               createInternalPaymentGatePolicyProvider({
-                defaultPolicy: linkContext.paymentGatePolicy,
+                defaultPolicy: effectivePolicy,
                 billingRepository,
                 readInvestigationRequestState: (scope, requestId) => (
                   diagnosticsPeerRef?.readInvestigationRequestState(scope, requestId)

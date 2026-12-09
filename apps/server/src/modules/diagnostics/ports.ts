@@ -189,7 +189,7 @@ export interface ReportAcknowledgement {
 }
 
 export interface ExaminationResult {
-  snapshotId: string
+  snapshotId?: string | undefined
   content: InvestigationResultContent
 }
 
@@ -348,6 +348,23 @@ export interface DiagnosticsOutpatientHostPort {
     readonly completedTask: FhirResource
     readonly updatedEncounter: FhirResource
   }
+  markOutpatientCaseAwaitingLis?(
+    context: ActorContext,
+    input: {
+      readonly caseId: string
+      readonly doctorTaskId: string
+      readonly encounterId: string
+      readonly now: string
+      readonly serviceRequestId: string
+    },
+  ): {
+    readonly completedTask: FhirResource
+    readonly updatedEncounter: FhirResource
+  }
+  findOutpatientCaseResponsibleRoleId?(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    caseId: string,
+  ): string | undefined
   readOutpatientCaseForLegacyLis(context: ActorContext, caseId: string): DiagnosticsLegacyLisCaseRow | undefined
   markOutpatientCaseAwaitingRevisit(
     context: ActorContext,

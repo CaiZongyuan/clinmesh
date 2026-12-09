@@ -1278,8 +1278,9 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
         'kernel:setInterval:25',
         'kernel:setInterval:25',
         'kernel:setInterval:3600000',
+        'kernel:setInterval:3600000',
       ])
-      expect(activeTimers.size).toBe(3)
+      expect(activeTimers.size).toBe(4)
       expect(runtimeWithAutoDispatch.voice).toBeDefined()
       await runtimeWithAutoDispatch.close()
       runtimes.pop()
@@ -1300,8 +1301,9 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       expect(lifecycleTrace).toEqual([
         'kernel:modelUsage.subscribe',
         'kernel:setInterval:3600000',
+        'kernel:setInterval:3600000',
       ])
-      expect(activeTimers.size).toBe(1)
+      expect(activeTimers.size).toBe(2)
       await runtimeManualDispatch.close()
       runtimes.pop()
       expect(activeTimers.size).toBe(0)
@@ -1841,7 +1843,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
         trustedOrigins: ['http://localhost'],
       })
       runtimes.push(zeroRuntime)
-      expect(activeTimers.size).toBe(3)
+      expect(activeTimers.size).toBe(4)
       await zeroRuntime.close()
       runtimes.pop()
       expect(activeTimers.size).toBe(0)

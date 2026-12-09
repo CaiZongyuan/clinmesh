@@ -47,6 +47,12 @@ actors:
     roles:
       - ROLE-LIS-SYSTEM
     description: 由持久 outbox 调度的检验受控系统执行者（lis-system），负责预付费放行后的检验受理与报告发布。
+  - id: ACT-SYS-PREVISIT-INTAKE
+    name: 诊前入站数据流系统主体
+    actorType: SYSTEM
+    roles:
+      - ROLE-PREVISIT-INTAKE-SYSTEM
+    description: 负责经受控内部入口将院外挂号或诊前入站数据流同步为免挂号费门诊直入接诊病例（intakeSource=external-sync）。
   - id: ACT-EXT-PAYMENT-CHANNEL
     name: 外部模拟支付通道
     actorType: EXTERNAL_ENTITY
@@ -85,6 +91,7 @@ roles:
     code: outpatient-doctor
     inheritsFrom: []
     permissions:
+      - PERM-DOCTOR-DIRECT-INTAKE
       - PERM-DOCTOR-QUEUE
       - PERM-DOCTOR-CONSULT
       - PERM-DOCTOR-CLINICAL-DOC
@@ -133,6 +140,15 @@ roles:
     dataScope: ALL
     abacCondition: outbox_lease_valid == true && epoch == workspace.activeEpoch
     description: 内部受控系统执行角色（lis-system），禁止任何普通人类或客户端请求体伪造声明。
+  - id: ROLE-PREVISIT-INTAKE-SYSTEM
+    name: 诊前入站数据流系统岗位
+    code: previsit-intake-system
+    inheritsFrom: []
+    permissions:
+      - PERM-DOCTOR-DIRECT-INTAKE
+    dataScope: ALL
+    abacCondition: actor.kind == "system" && epoch == workspace.activeEpoch
+    description: 受控入站数据流系统执行角色（previsit-intake-system / system-background），仅授权调用 outpatient.case.direct-intake（含 external-sync 外部同步）并动态绑定目标有效门诊医生执业角色。
 
 permissions:
   - id: PERM-REG-READ-CASES
@@ -183,6 +199,18 @@ permissions:
     abacCondition: workspace_epoch_match && encounter_stage == "awaiting-triage"
     uiControlledElements:
       - btnSubmitTriage
+  - id: PERM-DOCTOR-DIRECT-INTAKE
+    name: 发起门诊直入接诊
+    code: outpatient.case.direct-intake
+    targetType: BEHAVIOR
+    targetRef: BEH-OUTPATIENT-DIRECT-INTAKE
+    dataScope: SELF
+    targetAggregate: AGG-REGISTRATION
+    allowedBehaviors:
+      - BEH-OUTPATIENT-DIRECT-INTAKE
+    abacCondition: workspace_epoch_match && (actor.roleCode == "outpatient-doctor" && intakeSource != "external-sync" || actor.kind == "system")
+    uiControlledElements:
+      - btnDirectIntake
   - id: PERM-DOCTOR-QUEUE
     name: 查询医生候诊与已完诊病例
     code: outpatient.doctor.list-cases

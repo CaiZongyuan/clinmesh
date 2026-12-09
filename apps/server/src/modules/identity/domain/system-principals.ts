@@ -9,11 +9,28 @@ export interface SystemPrincipalDefinition {
   readonly allowedOperationResources: Readonly<Record<string, readonly string[]>>
 }
 
+export const SYSTEM_BACKGROUND_ACTOR_ID = 'actor-system-background' as const
+
+export const BACKGROUND_SYSTEM_PRINCIPAL = {
+  actorId: SYSTEM_BACKGROUND_ACTOR_ID,
+  roleCode: 'system-background',
+  organizationId: 'organization-clinmesh',
+  allowedOperationResources: {
+    'inbound.backfill.trigger': ['inbound-feed-cursor'],
+    'inbound.critical-alert-status.ingest': ['inbound-event'],
+    'inbound.dead-letter.retry': ['inbound-dead-letter'],
+    'inbound.external-clinical-write.status.ingest': ['inbound-event'],
+    'inbound.patient-channel.callback.ingest': ['inbound-event'],
+    'inbound.patient-encounter.ingest': ['inbound-event'],
+    'inbound.service-request.ingest': ['inbound-event'],
+    'outpatient.case.direct-intake': ['outpatient-case'],
+  },
+} as const satisfies SystemPrincipalDefinition
+
 /**
  * Diagnostic system principals provisioned as `workspace_actor(kind = 'system')`
  * rows for every workspace (via migration backfill and the reusable workspace
- * initialization primitive). Other system roles in `SystemRoleCode` are reserved
- * for later waves and intentionally not provisioned yet.
+ * initialization primitive).
  */
 export const DIAGNOSTIC_SYSTEM_PRINCIPALS = [
   {
@@ -21,6 +38,10 @@ export const DIAGNOSTIC_SYSTEM_PRINCIPALS = [
     roleCode: 'lis-system',
     organizationId: 'organization-clinmesh',
     allowedOperationResources: {
+      'evidence.external-report.ingest': ['diagnostic-report'],
+      'inbound.backfill.trigger': ['inbound-feed-cursor'],
+      'inbound.dead-letter.retry': ['inbound-dead-letter'],
+      'inbound.diagnostic-report.ingest': ['inbound-event'],
       'inpatient.angiography.publish': ['inpatient-angiography'],
       'laboratory-request.accept': ['laboratory-request'],
       'laboratory-request.fail-generation': ['laboratory-request'],
@@ -34,6 +55,7 @@ export const DIAGNOSTIC_SYSTEM_PRINCIPALS = [
     roleCode: 'ris-system',
     organizationId: 'organization-clinmesh',
     allowedOperationResources: {
+      'evidence.external-report.ingest': ['diagnostic-report'],
       'examination-request.accept': ['examination-request'],
       'examination-request.fail': ['examination-request'],
       'examination-request.report': ['examination-request'],
@@ -42,6 +64,9 @@ export const DIAGNOSTIC_SYSTEM_PRINCIPALS = [
       'imaging-request.fail': ['imaging-request'],
       'imaging-request.report': ['imaging-request'],
       'imaging-request.start': ['imaging-request'],
+      'inbound.backfill.trigger': ['inbound-feed-cursor'],
+      'inbound.dead-letter.retry': ['inbound-dead-letter'],
+      'inbound.diagnostic-report.ingest': ['inbound-event'],
     },
   },
   {
@@ -49,6 +74,10 @@ export const DIAGNOSTIC_SYSTEM_PRINCIPALS = [
     roleCode: 'pathology-system',
     organizationId: 'organization-clinmesh',
     allowedOperationResources: {
+      'evidence.external-report.ingest': ['diagnostic-report'],
+      'inbound.backfill.trigger': ['inbound-feed-cursor'],
+      'inbound.dead-letter.retry': ['inbound-dead-letter'],
+      'inbound.diagnostic-report.ingest': ['inbound-event'],
       'pathology-request.accept': ['pathology-request'],
       'pathology-request.fail': ['pathology-request'],
       'pathology-request.report': ['pathology-request'],
@@ -57,10 +86,45 @@ export const DIAGNOSTIC_SYSTEM_PRINCIPALS = [
   },
 ] as const satisfies readonly SystemPrincipalDefinition[]
 
+/**
+ * All active workspace system principals provisioned for every workspace
+ * (diagnostic report principals + `system-background`). Reused by sandbox
+ * workspace installation and live-world initialization.
+ */
+export const WORKSPACE_SYSTEM_PRINCIPALS = [
+  ...DIAGNOSTIC_SYSTEM_PRINCIPALS,
+  BACKGROUND_SYSTEM_PRINCIPAL,
+] as const satisfies readonly SystemPrincipalDefinition[]
+
 export type DiagnosticSystemActorId = (typeof DIAGNOSTIC_SYSTEM_PRINCIPALS)[number]['actorId']
+export type WorkspaceSystemActorId = (typeof WORKSPACE_SYSTEM_PRINCIPALS)[number]['actorId']
+
+/**
+ * Inbound outpatient intake system principals allowed to invoke
+ * `outpatient.case.direct-intake` (including `intakeSource: 'external-sync'`).
+ * `actor-system-background` is provisioned for every workspace via
+ * `WORKSPACE_SYSTEM_PRINCIPALS`; registering outpatient intake policy
+ * definitions here enables CommandExecutor and Identity authorization checks.
+ */
+export const OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS = [
+  BACKGROUND_SYSTEM_PRINCIPAL,
+  {
+    actorId: 'actor-previsit-intake-system',
+    roleCode: 'previsit-intake-system',
+    organizationId: 'organization-clinmesh',
+    allowedOperationResources: {
+      'outpatient.case.direct-intake': ['outpatient-case'],
+    },
+  },
+] as const satisfies readonly SystemPrincipalDefinition[]
+
+export type OutpatientIntakeSystemActorId = (typeof OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS)[number]['actorId']
 
 const SYSTEM_PRINCIPALS_BY_ACTOR_ID: ReadonlyMap<string, SystemPrincipalDefinition> = new Map(
-  DIAGNOSTIC_SYSTEM_PRINCIPALS.map(principal => [principal.actorId, principal]),
+  [
+    ...WORKSPACE_SYSTEM_PRINCIPALS,
+    ...OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS.filter(principal => principal.actorId !== SYSTEM_BACKGROUND_ACTOR_ID),
+  ].map(principal => [principal.actorId, principal]),
 )
 
 export function getSystemPrincipalDefinition(actorId: string): SystemPrincipalDefinition | undefined {

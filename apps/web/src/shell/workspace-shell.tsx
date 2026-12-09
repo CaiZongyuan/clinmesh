@@ -79,6 +79,7 @@ import { useAppearance } from './appearance-context.tsx'
 import { AgentPresenceOverlay } from './agent-presence-overlay.tsx'
 import { ClinicianAssistantSidebar } from '../features/assistant/index.ts'
 import { GlobalCommandPalette } from './command-palette.tsx'
+import { InboundSyncStatusBanner } from './inbound-sync-banner.tsx'
 import { useLlmSettings } from './llm-settings-storage.ts'
 import {
   isRoleEnabled,
@@ -974,6 +975,13 @@ export function WorkspaceShell({
         data-clinmesh-workspace-panel=""
         tabIndex={-1}
       >
+        <InboundSyncStatusBanner
+          isAdministrator={session.actor.roleCode === 'administrator'}
+          locale={locale}
+          onOpenModulesSettings={onJumpToSettingsAnchor === undefined
+            ? undefined
+            : () => onJumpToSettingsAnchor('/settings/modules')}
+        />
         {clinicalMode && workingRoles.length > 1 && activeSection !== 'inpatient' ? (
           <FieldSet className="shrink-0 border-b p-3" disabled={roleChangePending}>
             <FieldGroup className="max-w-sm">
