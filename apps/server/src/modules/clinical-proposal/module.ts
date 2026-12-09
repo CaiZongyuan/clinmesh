@@ -15,7 +15,12 @@ import {
   CARE_TEAM_SERVICE_PORT,
   IDENTITY_PORT,
 } from '../identity/ports.ts'
-import { INPATIENT_PORT, INPATIENT_SCOPE_LOOKUP_PORT } from '../inpatient/ports.ts'
+import {
+  INPATIENT_CHANGESET_EXECUTOR_PORT,
+  INPATIENT_PORT,
+  INPATIENT_SCOPE_LOOKUP_PORT,
+  type InpatientPort,
+} from '../inpatient/ports.ts'
 import {
   OUTPATIENT_CHANGESET_EXECUTOR_PORT,
   OUTPATIENT_PORT,
@@ -79,6 +84,7 @@ export function createClinicalProposalModule(
         commands,
         database,
         fhir,
+        ...(context.telemetry === undefined ? {} : { telemetry: context.telemetry }),
         ...(options.now === undefined ? {} : { now: options.now }),
       })
 
@@ -92,6 +98,7 @@ export function createClinicalProposalModule(
       }))
 
       let linkedOutpatient: OutpatientPort | undefined
+      let linkedInpatient: InpatientPort | undefined
       let linkedPharmacy: PharmacyPort | undefined
       let linkedDiagnostics: DiagnosticsPort | undefined
       const unregisterHooks: Array<() => void> = []
@@ -104,6 +111,7 @@ export function createClinicalProposalModule(
           const outpatientExecutor = linkContext.ports.tryResolve(OUTPATIENT_CHANGESET_EXECUTOR_PORT)
           const outpatientScopeLookup = linkContext.ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)
           const inpatient = linkContext.ports.tryResolve(INPATIENT_PORT)
+          const inpatientExecutor = linkContext.ports.tryResolve(INPATIENT_CHANGESET_EXECUTOR_PORT)
           const inpatientScopeLookup = linkContext.ports.tryResolve(INPATIENT_SCOPE_LOOKUP_PORT)
           const diagnostics = linkContext.ports.tryResolve(DIAGNOSTICS_PORT)
           const diagnosticsExecutor = linkContext.ports.tryResolve(DIAGNOSTICS_CHANGESET_EXECUTOR_PORT)
@@ -115,6 +123,7 @@ export function createClinicalProposalModule(
             diagnostics,
             diagnosticsExecutor,
             inpatient,
+            inpatientExecutor,
             inpatientScopeLookup,
             outpatient,
             outpatientExecutor,
@@ -132,7 +141,7 @@ export function createClinicalProposalModule(
             )
           }
 
-          // 向低层模块注入旧草稿所有权守卫与门诊完诊门禁／关闭扩展（低层不反向导入 clinical-proposal）
+          // 向低层模块注入旧草稿所有权守卫与门诊完诊／住院离院扩展（低层不反向导入 clinical-proposal）
           if (outpatient !== undefined) {
             outpatient.setLegacyDraftOwnershipGuard?.({
               assertLegacyDraftWritable: (guardInput) => service.assertLegacyDraftWritable(guardInput),
@@ -146,6 +155,17 @@ export function createClinicalProposalModule(
               ),
             })
             linkedOutpatient = outpatient
+          }
+          if (inpatient !== undefined) {
+            inpatient.setDischargeChangesetExtension?.({
+              countUnsignedOrderDrafts: (actorContext, admissionId) => (
+                service.countUnsignedInpatientOrderDrafts(actorContext, admissionId)
+              ),
+              onPatientDeparted: (actorContext, departureInput) => (
+                service.onInpatientDeparted(actorContext, departureInput)
+              ),
+            })
+            linkedInpatient = inpatient
           }
           if (pharmacy !== undefined) {
             pharmacy.setLegacyDraftOwnershipGuard?.({
@@ -190,6 +210,8 @@ export function createClinicalProposalModule(
           linkedOutpatient?.setLegacyDraftOwnershipGuard?.(undefined)
           linkedOutpatient?.setEncounterCompletionExtension?.(undefined)
           linkedOutpatient = undefined
+          linkedInpatient?.setDischargeChangesetExtension?.(undefined)
+          linkedInpatient = undefined
           linkedPharmacy?.setLegacyDraftOwnershipGuard?.(undefined)
           linkedPharmacy = undefined
           linkedDiagnostics?.setLegacyDraftOwnershipGuard?.(undefined)

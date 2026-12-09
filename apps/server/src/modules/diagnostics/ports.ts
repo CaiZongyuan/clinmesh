@@ -1300,12 +1300,29 @@ export interface DiagnosticsChangesetExecutorPort {
     readonly draftingAgentActorIds?: readonly string[] | undefined
     readonly onBeforeItemIssue?: ((index: number, item: unknown) => void) | undefined
   }): DiagnosticsChangesetExecutionResult
+  prepareInpatientInvestigation(
+    context: ActorContext,
+    input: {
+      readonly admissionId: string
+      readonly investigationKind: 'laboratory' | 'examination' | 'imaging' | null
+    },
+  ): Promise<DiagnosticsPreparedBatchContext>
+  executeInpatientInvestigationGroup(input: {
+    readonly context: ActorContext
+    readonly admissionId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly prepared?: DiagnosticsPreparedBatchContext | undefined
+    readonly clinicalOverride?: ClinicalOverrideInput | undefined
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): DiagnosticsChangesetExecutionResult
 }
 
 export const DIAGNOSTICS_CHANGESET_EXECUTOR_PORT = createPortToken<DiagnosticsChangesetExecutorPort>(
   'diagnostics.changeset-executor',
   {
     owner: 'diagnostics',
-    description: 'Internal changeset group executor for outpatient investigation-batch groups',
+    description: 'Internal changeset group executor for outpatient investigation-batch and inpatient investigation-issue groups',
   },
 )

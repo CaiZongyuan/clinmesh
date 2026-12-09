@@ -55,6 +55,8 @@ import {
   proposeClinicalChangesetResponseSchema,
   readClinicalChangesetQuerySchema,
   readClinicalChangesetResponseSchema,
+  recoverClinicalChangesetInputSchema,
+  recoverClinicalChangesetResponseSchema,
   signClinicalChangesetInputSchema,
   signClinicalChangesetResponseSchema,
 } from './clinical-proposal.ts'
@@ -1801,6 +1803,16 @@ const rawOperationRuntimeDefinitions = [
     id: 'clinical-changeset.sign',
     input: signClinicalChangesetInputSchema,
     output: signClinicalChangesetResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/clinical-changesets/actions/recover',
+      encodeBody: raw => ({ input: recoverClinicalChangesetInputSchema.parse(raw) }),
+    },
+    id: 'clinical-changeset.recover',
+    input: recoverClinicalChangesetInputSchema,
+    output: recoverClinicalChangesetResponseSchema,
   },
   {
     http: {

@@ -120,6 +120,7 @@ import {
   type BillingPort,
 } from './modules/billing/index.ts'
 import {
+  CLINICAL_PROPOSAL_PORT,
   createClinicalProposalModule,
 } from './modules/clinical-proposal/index.ts'
 import {
@@ -1733,7 +1734,18 @@ async function bootClinMeshRuntime(
     agentRuntime?.attachOperationClient(operationClient)
     resolveAgentMirage()?.attachOperationClient(operationClient)
 
+    const clinicalProposal = moduleHost.ports.tryResolve(CLINICAL_PROPOSAL_PORT)
     const kernelTasks: Array<{ readonly name: string; start(): (() => void) | undefined }> = []
+    if (clinicalProposal?.recoverExecutingChangesetsOnStartup !== undefined) {
+      const runExecutingChangesetRecovery = clinicalProposal.recoverExecutingChangesetsOnStartup.bind(clinicalProposal)
+      kernelTasks.push({
+        name: 'executing-changeset-recovery',
+        start: () => {
+          runExecutingChangesetRecovery()
+          return undefined
+        },
+      })
+    }
     if (businessClock.mode === 'wall') {
       kernelTasks.push({
         name: 'business-clock-pump',

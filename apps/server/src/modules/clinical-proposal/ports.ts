@@ -11,6 +11,8 @@ import type {
   ProposeClinicalChangesetResponse,
   ReadClinicalChangesetQuery,
   ReadClinicalChangesetResponse,
+  RecoverClinicalChangesetInput,
+  RecoverClinicalChangesetResponse,
   SignClinicalChangesetInput,
   SignClinicalChangesetResponse,
 } from '@clinmesh/contracts/clinical-proposal'
@@ -21,6 +23,13 @@ export {
   ClinicalProposalError,
   type ClinicalProposalErrorCode,
   type ClinicalProposalErrorStatus,
+}
+
+export interface ExecutingChangesetStartupRecoverySummary {
+  readonly recoveredChangesetCount: number
+  readonly interruptedInternalGroupCount: number
+  readonly interruptedExternalGroupCount: number
+  readonly revertedQueuedGroupCount: number
 }
 
 export interface ClinicalProposalTestHooks {
@@ -44,6 +53,25 @@ export interface ClinicalProposalTestHooks {
   }) => void) | undefined
   readonly onBeforeClinicalNoteStep?: ((step: 'draft' | 'preview' | 'sign' | 'revise') => void) | undefined
   readonly onBeforeInvestigationItem?: ((index: number, item: unknown) => void) | undefined
+  readonly onBeforeInpatientGroupExecute?: ((info: {
+    readonly changesetId: string
+    readonly groupId: string
+    readonly groupKind: string
+    readonly orderAction: string | null
+    readonly idempotencyKey: string
+  }) => void) | undefined
+  readonly onBeforeRecoverClaim?: ((info: {
+    readonly changesetId: string
+    readonly groupId: string
+    readonly action: string
+    readonly actorId: string
+  }) => Promise<void> | void) | undefined
+  readonly onAfterRecoverClaim?: ((info: {
+    readonly changesetId: string
+    readonly groupId: string
+    readonly runId: string
+    readonly action: string
+  }) => Promise<void> | void) | undefined
 }
 
 export interface ClinicalProposalPort {
@@ -80,10 +108,16 @@ export interface ClinicalProposalPort {
     readonly body: SignClinicalChangesetInput
     readonly idempotencyKey: string
   }): Promise<SignClinicalChangesetResponse>
+  recover(input: {
+    readonly context: ActorContext
+    readonly body: RecoverClinicalChangesetInput
+    readonly idempotencyKey: string
+  }): Promise<RecoverClinicalChangesetResponse>
+  recoverExecutingChangesetsOnStartup?(): ExecutingChangesetStartupRecoverySummary
   setTestHooks?(hooks: ClinicalProposalTestHooks | undefined): void
 }
 
 export const CLINICAL_PROPOSAL_PORT = createPortToken<ClinicalProposalPort>('clinical-proposal.service', {
   owner: 'clinical-proposal',
-  description: 'L3 Clinical Proposal: unified clinical changeset read/propose/edit/adopt/dismiss/sign.preview/sign, static precheck, physical exam drafting guard, legacy draft ownership guard, and encounter completion gate/close hook',
+  description: 'L3 Clinical Proposal: unified clinical changeset read/propose/edit/adopt/dismiss/sign.preview/sign/recover, inpatient/outpatient executors, startup recovery, and completion/discharge close hooks',
 })

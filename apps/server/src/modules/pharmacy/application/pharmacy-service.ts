@@ -58,6 +58,12 @@ export class PharmacyService implements PharmacyPort {
       executeMedicationConclusionGroup: (input) => (
         this.#outpatientPrescriptions.executeChangesetMedicationConclusionGroup(input)
       ),
+      executeInpatientOrderIssueGroup: (input) => (
+        this.#inpatientOrders.executeChangesetOrderIssueGroup(input)
+      ),
+      executeInpatientOrderRequestStopGroup: (input) => (
+        this.#inpatientOrders.executeChangesetOrderRequestStopGroup(input)
+      ),
     }
   }
 

@@ -91,6 +91,19 @@ export const TELEMETRY_ATTRIBUTES = {
   agentApprovalOutcome: 'clinmesh.agent.approval_outcome',
   agentTtftMs: 'clinmesh.agent.ttft_ms',
 
+  // Clinical Changeset signing & recovery pipeline (IDs, group kind, outcome, counts & timing only; zero clinical content or PII)
+  changesetId: 'clinmesh.changeset.id',
+  changesetRunId: 'clinmesh.changeset.run_id',
+  changesetStage: 'clinmesh.changeset.stage',
+  changesetSubjectKind: 'clinmesh.changeset.subject_kind',
+  changesetGroupId: 'clinmesh.changeset.group_id',
+  changesetGroupKind: 'clinmesh.changeset.group_kind',
+  changesetExecutionBinding: 'clinmesh.changeset.execution_binding',
+  changesetRecoverAction: 'clinmesh.changeset.recover_action',
+  changesetOutcome: 'clinmesh.changeset.outcome',
+  changesetGroupCount: 'clinmesh.changeset.group_count',
+  changesetDegraded: 'clinmesh.changeset.degraded',
+
   // Error classification & timing (code/class only, never raw error messages or stacks)
   errorType: 'error.type',
   errorCode: 'clinmesh.error.code',
@@ -113,6 +126,10 @@ export const TELEMETRY_SPAN_NAMES = {
   agentInvoke: 'clinmesh.agent.invoke',
   agentInference: 'clinmesh.agent.inference',
   agentTool: 'clinmesh.agent.tool',
+  changesetPreview: 'clinmesh.changeset.preview',
+  changesetFreeze: 'clinmesh.changeset.freeze',
+  changesetGroupExecute: 'clinmesh.changeset.group.execute',
+  changesetRecover: 'clinmesh.changeset.recover',
 } as const
 
 export type TelemetrySpanName = typeof TELEMETRY_SPAN_NAMES[keyof typeof TELEMETRY_SPAN_NAMES]
@@ -134,6 +151,14 @@ export const TELEMETRY_LOG_EVENTS = {
   agentInferenceFailed: 'agent.inference.failed',
   agentToolCompleted: 'agent.tool.completed',
   agentToolFailed: 'agent.tool.failed',
+  changesetPreviewCompleted: 'changeset.preview.completed',
+  changesetPreviewFailed: 'changeset.preview.failed',
+  changesetFreezeCompleted: 'changeset.freeze.completed',
+  changesetFreezeFailed: 'changeset.freeze.failed',
+  changesetGroupExecuted: 'changeset.group.executed',
+  changesetGroupFailed: 'changeset.group.failed',
+  changesetRecoverCompleted: 'changeset.recover.completed',
+  changesetRecoverFailed: 'changeset.recover.failed',
   runtimeError: 'runtime.error',
 } as const
 
@@ -222,6 +247,18 @@ export const ALLOWLISTED_LOG_FIELDS: ReadonlySet<string> = new Set<string>([
   'toolName',
   'hisOperationId',
   'approvalOutcome',
+
+  // Clinical Changeset signing & recovery pipeline (IDs, group kind, outcome, counts & timing only)
+  'changesetId',
+  'changesetRunId',
+  'changesetStage',
+  'subjectKind',
+  'groupId',
+  'groupKind',
+  'executionBinding',
+  'recoverAction',
+  'groupCount',
+  'degraded',
 
   // Safe error classification (code/class name only)
   'errorType',

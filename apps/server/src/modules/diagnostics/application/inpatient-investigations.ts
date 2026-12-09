@@ -10,8 +10,14 @@ import {
   inpatientInvestigationsSchema,
 } from '@clinmesh/contracts/inpatient-investigations'
 import { resolveLaboratorySpecimenContainer } from '@clinmesh/core/laboratory-specimen-container'
+import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
-import type { ActorContext, CommandEffect, CommandExecutor } from '../../../kernel/index.ts'
+import {
+  provenanceAgents,
+  type ActorContext,
+  type CommandEffect,
+  type CommandExecutor,
+} from '../../../kernel/index.ts'
 import {
   buildFrozenCatalogCoverage,
   readConfigInsuranceCoverage,
@@ -203,7 +209,13 @@ export class InpatientInvestigations {
     })
   }
 
-  issue(context: ActorContext, raw: unknown, idempotencyKey: string, ready: ReadonlySet<ImagingExamCode>) {
+  issue(
+    context: ActorContext,
+    raw: unknown,
+    idempotencyKey: string,
+    ready: ReadonlySet<ImagingExamCode>,
+    options?: { readonly draftingAgentActorIds?: readonly string[] | undefined },
+  ) {
     const input = inpatientInvestigationIssueInputSchema.parse(raw)
     return this.#commands.execute({
       context,
@@ -369,9 +381,33 @@ export class InpatientInvestigations {
           surgeryExecutionId: input.surgeryExecutionId,
         })
       }
+      const finalEffects: CommandEffect[] = [...effects]
+      if (options?.draftingAgentActorIds !== undefined) {
+        const serviceRequestTargets = effects
+          .filter(effect => effect.kind === 'created' && effect.reference.startsWith('ServiceRequest/'))
+          .map(effect => ({ reference: effect.reference }))
+        const provenanceId = uuidv7()
+        const provenance = transaction.fhir.createImmutable(context, {
+          resourceType: 'Provenance',
+          id: provenanceId,
+          target: serviceRequestTargets.length > 0
+            ? serviceRequestTargets
+            : [{ reference: `Encounter/${input.admissionId}` }],
+          recorded: this.#contextPort.virtualTime(context),
+          activity: { text: 'Inpatient investigation order signing' },
+          agent: provenanceAgents(context, 'Inpatient investigation order signer', {
+            draftingAgentActorIds: options.draftingAgentActorIds,
+          }),
+        })
+        finalEffects.push({
+          kind: 'created' as const,
+          reference: `Provenance/${provenance.id}`,
+          versionId: provenance.meta?.versionId ?? '1',
+        })
+      }
       return {
         data: this.read(context, input.admissionId),
-        effects,
+        effects: finalEffects,
         ...(clinicalQuality === undefined ? {} : { clinicalQuality }),
       }
     })

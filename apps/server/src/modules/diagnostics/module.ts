@@ -625,6 +625,7 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
         examination,
         externalResolvers,
         imaging,
+        inpatientInvestigations,
         laboratory,
         outpatientHost,
         pathology,

@@ -181,6 +181,38 @@ export interface AgentToolSpanInput {
   readonly hisOperationId?: string | undefined
 }
 
+export type ChangesetTelemetryStage =
+  | 'preview'
+  | 'freeze'
+  | 'group_execute'
+  | 'recover'
+  | 'startup_recover'
+
+export interface ChangesetSpanInput {
+  readonly stage: ChangesetTelemetryStage
+  readonly changesetId?: string | undefined
+  readonly runId?: string | undefined
+  readonly subjectKind?: string | undefined
+  readonly groupId?: string | undefined
+  readonly groupKind?: string | undefined
+  readonly executionBinding?: string | undefined
+  readonly recoverAction?: string | undefined
+  readonly groupCount?: number | undefined
+  readonly workspaceId?: string | undefined
+  readonly epoch?: string | undefined
+}
+
+export interface ChangesetSpanResultMeta {
+  readonly outcome: string
+  readonly changesetId?: string | undefined
+  readonly runId?: string | undefined
+  readonly groupId?: string | undefined
+  readonly groupKind?: string | undefined
+  readonly executionBinding?: string | undefined
+  readonly groupCount?: number | undefined
+  readonly degraded?: boolean | undefined
+}
+
 export interface AgentInferenceSpanHandle {
   finish(result: AgentInferenceSpanFinish): void
 }
@@ -1172,6 +1204,207 @@ export class ClinMeshTelemetry {
     })
   }
 
+  #changesetSpanName(stage: ChangesetTelemetryStage): string {
+    switch (stage) {
+      case 'preview':
+        return TELEMETRY_SPAN_NAMES.changesetPreview
+      case 'freeze':
+        return TELEMETRY_SPAN_NAMES.changesetFreeze
+      case 'group_execute':
+        return TELEMETRY_SPAN_NAMES.changesetGroupExecute
+      case 'recover':
+      case 'startup_recover':
+        return TELEMETRY_SPAN_NAMES.changesetRecover
+    }
+  }
+
+  #changesetLogEvent(stage: ChangesetTelemetryStage, failed: boolean): TelemetryLogEvent {
+    switch (stage) {
+      case 'preview':
+        return failed ? TELEMETRY_LOG_EVENTS.changesetPreviewFailed : TELEMETRY_LOG_EVENTS.changesetPreviewCompleted
+      case 'freeze':
+        return failed ? TELEMETRY_LOG_EVENTS.changesetFreezeFailed : TELEMETRY_LOG_EVENTS.changesetFreezeCompleted
+      case 'group_execute':
+        return failed ? TELEMETRY_LOG_EVENTS.changesetGroupFailed : TELEMETRY_LOG_EVENTS.changesetGroupExecuted
+      case 'recover':
+      case 'startup_recover':
+        return failed ? TELEMETRY_LOG_EVENTS.changesetRecoverFailed : TELEMETRY_LOG_EVENTS.changesetRecoverCompleted
+    }
+  }
+
+  #startChangesetSpan(input: ChangesetSpanInput): { readonly startedAt: number; readonly span: Span } {
+    const startedAt = performance.now()
+    const span = this.#tracer.startSpan(this.#changesetSpanName(input.stage), {
+      kind: SpanKind.INTERNAL,
+      attributes: filterAllowlistedSpanAttributes({
+        [TELEMETRY_ATTRIBUTES.changesetStage]: input.stage,
+        ...(input.changesetId === undefined ? {} : { [TELEMETRY_ATTRIBUTES.changesetId]: input.changesetId }),
+        ...(input.runId === undefined ? {} : { [TELEMETRY_ATTRIBUTES.changesetRunId]: input.runId }),
+        ...(input.subjectKind === undefined ? {} : { [TELEMETRY_ATTRIBUTES.changesetSubjectKind]: input.subjectKind }),
+        ...(input.groupId === undefined ? {} : { [TELEMETRY_ATTRIBUTES.changesetGroupId]: input.groupId }),
+        ...(input.groupKind === undefined ? {} : { [TELEMETRY_ATTRIBUTES.changesetGroupKind]: input.groupKind }),
+        ...(input.executionBinding === undefined ? {} : { [TELEMETRY_ATTRIBUTES.changesetExecutionBinding]: input.executionBinding }),
+        ...(input.recoverAction === undefined ? {} : { [TELEMETRY_ATTRIBUTES.changesetRecoverAction]: input.recoverAction }),
+        ...(input.groupCount === undefined ? {} : { [TELEMETRY_ATTRIBUTES.changesetGroupCount]: input.groupCount }),
+        ...(input.workspaceId === undefined ? {} : { [TELEMETRY_ATTRIBUTES.workspaceId]: input.workspaceId }),
+        ...(input.epoch === undefined ? {} : { [TELEMETRY_ATTRIBUTES.workspaceEpoch]: input.epoch }),
+      }),
+    })
+    return { startedAt, span }
+  }
+
+  #finishChangesetSpanSuccess(
+    input: ChangesetSpanInput,
+    span: Span,
+    startedAt: number,
+    meta: ChangesetSpanResultMeta,
+  ): void {
+    const durationMs = Math.max(0, performance.now() - startedAt)
+    const roundedDurationMs = Math.round(durationMs * 100) / 100
+    const resolvedGroupKind = meta.groupKind ?? input.groupKind ?? 'batch'
+    const resolvedChangesetId = meta.changesetId ?? input.changesetId
+    const resolvedRunId = meta.runId ?? input.runId
+    const resolvedGroupId = meta.groupId ?? input.groupId
+    const resolvedBinding = meta.executionBinding ?? input.executionBinding
+    const resolvedGroupCount = meta.groupCount ?? input.groupCount
+    applyAllowlistedAttributes(span, {
+      ...(resolvedChangesetId === undefined ? {} : { [TELEMETRY_ATTRIBUTES.changesetId]: resolvedChangesetId }),
+      ...(resolvedRunId === undefined ? {} : { [TELEMETRY_ATTRIBUTES.changesetRunId]: resolvedRunId }),
+      ...(resolvedGroupId === undefined ? {} : { [TELEMETRY_ATTRIBUTES.changesetGroupId]: resolvedGroupId }),
+      [TELEMETRY_ATTRIBUTES.changesetGroupKind]: resolvedGroupKind,
+      ...(resolvedBinding === undefined ? {} : { [TELEMETRY_ATTRIBUTES.changesetExecutionBinding]: resolvedBinding }),
+      ...(resolvedGroupCount === undefined ? {} : { [TELEMETRY_ATTRIBUTES.changesetGroupCount]: resolvedGroupCount }),
+      ...(meta.degraded === undefined ? {} : { [TELEMETRY_ATTRIBUTES.changesetDegraded]: meta.degraded }),
+      [TELEMETRY_ATTRIBUTES.changesetOutcome]: meta.outcome,
+      [TELEMETRY_ATTRIBUTES.durationMs]: roundedDurationMs,
+    })
+    this.metrics.recordChangesetStage({
+      stage: input.stage,
+      groupKind: resolvedGroupKind,
+      outcome: meta.outcome,
+      durationMs,
+    })
+    this.log('info', this.#changesetLogEvent(input.stage, false), {
+      changesetStage: input.stage,
+      ...(resolvedChangesetId === undefined ? {} : { changesetId: resolvedChangesetId }),
+      ...(resolvedRunId === undefined ? {} : { changesetRunId: resolvedRunId }),
+      ...(input.subjectKind === undefined ? {} : { subjectKind: input.subjectKind }),
+      ...(resolvedGroupId === undefined ? {} : { groupId: resolvedGroupId }),
+      groupKind: resolvedGroupKind,
+      ...(resolvedBinding === undefined ? {} : { executionBinding: resolvedBinding }),
+      ...(input.recoverAction === undefined ? {} : { recoverAction: input.recoverAction }),
+      ...(resolvedGroupCount === undefined ? {} : { groupCount: resolvedGroupCount }),
+      ...(meta.degraded === undefined ? {} : { degraded: meta.degraded }),
+      ...(input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
+      ...(input.epoch === undefined ? {} : { epoch: input.epoch }),
+      outcome: meta.outcome,
+      durationMs: roundedDurationMs,
+    })
+  }
+
+  #finishChangesetSpanError(
+    input: ChangesetSpanInput,
+    span: Span,
+    startedAt: number,
+    meta: ChangesetSpanResultMeta,
+    error: unknown,
+  ): void {
+    const durationMs = Math.max(0, performance.now() - startedAt)
+    const roundedDurationMs = Math.round(durationMs * 100) / 100
+    const { errorType, errorCode } = recordSafeErrorOnSpan(span, error)
+    const resolvedGroupKind = meta.groupKind ?? input.groupKind ?? 'batch'
+    const resolvedOutcome = meta.outcome === 'ok' ? 'failed' : meta.outcome
+    const resolvedChangesetId = meta.changesetId ?? input.changesetId
+    const resolvedRunId = meta.runId ?? input.runId
+    const resolvedGroupId = meta.groupId ?? input.groupId
+    const resolvedBinding = meta.executionBinding ?? input.executionBinding
+    const resolvedGroupCount = meta.groupCount ?? input.groupCount
+    applyAllowlistedAttributes(span, {
+      ...(resolvedChangesetId === undefined ? {} : { [TELEMETRY_ATTRIBUTES.changesetId]: resolvedChangesetId }),
+      ...(resolvedRunId === undefined ? {} : { [TELEMETRY_ATTRIBUTES.changesetRunId]: resolvedRunId }),
+      ...(resolvedGroupId === undefined ? {} : { [TELEMETRY_ATTRIBUTES.changesetGroupId]: resolvedGroupId }),
+      [TELEMETRY_ATTRIBUTES.changesetGroupKind]: resolvedGroupKind,
+      ...(resolvedBinding === undefined ? {} : { [TELEMETRY_ATTRIBUTES.changesetExecutionBinding]: resolvedBinding }),
+      ...(resolvedGroupCount === undefined ? {} : { [TELEMETRY_ATTRIBUTES.changesetGroupCount]: resolvedGroupCount }),
+      [TELEMETRY_ATTRIBUTES.changesetOutcome]: resolvedOutcome,
+      [TELEMETRY_ATTRIBUTES.durationMs]: roundedDurationMs,
+    })
+    this.metrics.recordChangesetStage({
+      stage: input.stage,
+      groupKind: resolvedGroupKind,
+      outcome: resolvedOutcome,
+      durationMs,
+    })
+    this.log('warn', this.#changesetLogEvent(input.stage, true), {
+      changesetStage: input.stage,
+      ...(resolvedChangesetId === undefined ? {} : { changesetId: resolvedChangesetId }),
+      ...(resolvedRunId === undefined ? {} : { changesetRunId: resolvedRunId }),
+      ...(input.subjectKind === undefined ? {} : { subjectKind: input.subjectKind }),
+      ...(resolvedGroupId === undefined ? {} : { groupId: resolvedGroupId }),
+      groupKind: resolvedGroupKind,
+      ...(resolvedBinding === undefined ? {} : { executionBinding: resolvedBinding }),
+      ...(input.recoverAction === undefined ? {} : { recoverAction: input.recoverAction }),
+      ...(resolvedGroupCount === undefined ? {} : { groupCount: resolvedGroupCount }),
+      ...(input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
+      ...(input.epoch === undefined ? {} : { epoch: input.epoch }),
+      outcome: resolvedOutcome,
+      durationMs: roundedDurationMs,
+      errorType,
+      ...(errorCode === undefined ? {} : { errorCode }),
+    })
+  }
+
+  /**
+   * 面向待签批变更签批与恢复流水线的同步埋点包装器：
+   * 仅允许记录白名单编号、组类型、结果与耗时，绝不含临床正文或患者 PII。
+   */
+  runChangesetSpan<T>(
+    input: ChangesetSpanInput,
+    fn: (recordMeta: (meta: ChangesetSpanResultMeta) => void) => T,
+  ): T {
+    const { startedAt, span } = this.#startChangesetSpan(input)
+    let meta: ChangesetSpanResultMeta = { outcome: 'ok' }
+    const activeCtx = trace.setSpan(otelContext.active(), span)
+    return otelContext.with(activeCtx, () => {
+      try {
+        const result = fn((nextMeta) => {
+          meta = nextMeta
+        })
+        this.#finishChangesetSpanSuccess(input, span, startedAt, meta)
+        return result
+      } catch (error) {
+        this.#finishChangesetSpanError(input, span, startedAt, meta, error)
+        throw error
+      } finally {
+        span.end()
+      }
+    })
+  }
+
+  /** 面向待签批变更签批与恢复流水线的异步埋点包装器。 */
+  async runChangesetSpanAsync<T>(
+    input: ChangesetSpanInput,
+    fn: (recordMeta: (meta: ChangesetSpanResultMeta) => void) => Promise<T>,
+  ): Promise<T> {
+    const { startedAt, span } = this.#startChangesetSpan(input)
+    let meta: ChangesetSpanResultMeta = { outcome: 'ok' }
+    const activeCtx = trace.setSpan(otelContext.active(), span)
+    return otelContext.with(activeCtx, async () => {
+      try {
+        const result = await fn((nextMeta) => {
+          meta = nextMeta
+        })
+        this.#finishChangesetSpanSuccess(input, span, startedAt, meta)
+        return result
+      } catch (error) {
+        this.#finishChangesetSpanError(input, span, startedAt, meta, error)
+        throw error
+      } finally {
+        span.end()
+      }
+    })
+  }
+
   async forceFlush(): Promise<void> {
     if (this.#closed) return
     await this.#provider.forceFlush()
@@ -1196,6 +1429,7 @@ export function createClinMeshTelemetry(options: ClinMeshTelemetryOptions = {}):
 
 const NOOP_NARROW_PORT_META = (_meta: NarrowPortSpanResultMeta): void => {}
 const NOOP_INBOUND_META = (_meta: InboundPipelineSpanResultMeta): void => {}
+const NOOP_CHANGESET_META = (_meta: ChangesetSpanResultMeta): void => {}
 
 /**
  * 可选遥测的窄端口同步埋点 helper：当 `telemetry` 未注入时直接零开销透传调用，
@@ -1254,4 +1488,32 @@ export async function withInboundPipelineTelemetryAsync<T>(
     return fn(NOOP_INBOUND_META)
   }
   return telemetry.runInboundPipelineSpanAsync(input, fn)
+}
+
+/**
+ * 可选遥测的待签批变更同步埋点 helper：仅允许白名单编号、组类型、结果与耗时字段。
+ */
+export function withChangesetTelemetry<T>(
+  telemetry: ClinMeshTelemetry | undefined,
+  input: ChangesetSpanInput,
+  fn: (recordMeta: (meta: ChangesetSpanResultMeta) => void) => T,
+): T {
+  if (telemetry === undefined) {
+    return fn(NOOP_CHANGESET_META)
+  }
+  return telemetry.runChangesetSpan(input, fn)
+}
+
+/**
+ * 可选遥测的待签批变更异步埋点 helper：仅允许白名单编号、组类型、结果与耗时字段。
+ */
+export async function withChangesetTelemetryAsync<T>(
+  telemetry: ClinMeshTelemetry | undefined,
+  input: ChangesetSpanInput,
+  fn: (recordMeta: (meta: ChangesetSpanResultMeta) => void) => Promise<T>,
+): Promise<T> {
+  if (telemetry === undefined) {
+    return fn(NOOP_CHANGESET_META)
+  }
+  return telemetry.runChangesetSpanAsync(input, fn)
 }

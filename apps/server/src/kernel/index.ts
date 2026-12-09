@@ -599,6 +599,8 @@ export {
 export {
   ClinMeshTelemetry,
   createClinMeshTelemetry,
+  withChangesetTelemetry,
+  withChangesetTelemetryAsync,
   withInboundPipelineTelemetry,
   withInboundPipelineTelemetryAsync,
   withNarrowPortTelemetry,
@@ -608,6 +610,9 @@ export {
   type AgentInferenceSpanInput,
   type AgentInvokeSpanInput,
   type AgentToolSpanInput,
+  type ChangesetSpanInput,
+  type ChangesetSpanResultMeta,
+  type ChangesetTelemetryStage,
   type ClinMeshTelemetryOptions,
   type CommandSpanInput,
   type CommandSpanOutcome,

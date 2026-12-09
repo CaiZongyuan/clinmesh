@@ -743,6 +743,14 @@ export const clinicalChangesetSignPreviewResultSchema = z.object({
 }).strict()
 export type ClinicalChangesetSignPreviewResult = z.infer<typeof clinicalChangesetSignPreviewResultSchema>
 
+export const changesetSignGroupErrorSchema = z.object({
+  code: z.string().min(1),
+  message: z.string().min(1),
+  reason: z.string().min(1).optional(),
+  httpStatus: z.number().int().optional(),
+}).strict()
+export type ChangesetSignGroupError = z.infer<typeof changesetSignGroupErrorSchema>
+
 export const clinicalChangesetGroupViewSchema = z.object({
   groupId: z.string().min(1),
   groupKind: clinicalChangesetGroupKindSchema,
@@ -755,6 +763,11 @@ export const clinicalChangesetGroupViewSchema = z.object({
   lockedFieldPaths: z.array(z.string().min(1)),
   agentDrafts: z.array(changesetAgentDraftEntrySchema),
   executionBinding: clinicalChangesetExecutionBindingSchema.nullable(),
+  executionIdempotencyKey: z.string().min(1).nullable().optional(),
+  attemptActorId: z.string().min(1).nullable().optional(),
+  attemptPractitionerRoleId: z.string().min(1).nullable().optional(),
+  supersededByGroupId: z.string().min(1).nullable().optional(),
+  error: changesetSignGroupErrorSchema.nullable().optional(),
   downstreamStatus: clinicalChangesetDownstreamStatusSchema.nullable(),
   downstreamSource: clinicalChangesetDownstreamSourceSchema.nullable(),
   downstreamReason: z.string().nullable(),
@@ -1055,14 +1068,6 @@ export const signClinicalChangesetRequestSchema = z.object({
   input: signClinicalChangesetInputSchema,
 }).strict()
 
-export const changesetSignGroupErrorSchema = z.object({
-  code: z.string().min(1),
-  message: z.string().min(1),
-  reason: z.string().min(1).optional(),
-  httpStatus: z.number().int().optional(),
-}).strict()
-export type ChangesetSignGroupError = z.infer<typeof changesetSignGroupErrorSchema>
-
 export const changesetSignGroupOutcomeSchema = z.object({
   groupId: z.string().min(1),
   groupKind: clinicalChangesetGroupKindSchema,
@@ -1092,3 +1097,54 @@ export const signClinicalChangesetResponseSchema = commandResponseSchema(
   signClinicalChangesetDataSchema,
 )
 export type SignClinicalChangesetResponse = z.infer<typeof signClinicalChangesetResponseSchema>
+
+// ── Operation 8: clinical-changeset.recover ──────────────────────────────────
+
+export const clinicalChangesetRecoverActionSchema = z.enum([
+  'retry-original-key',
+  'return-to-draft',
+  'discard',
+  'colleague-takeover',
+])
+export type ClinicalChangesetRecoverAction = z.infer<typeof clinicalChangesetRecoverActionSchema>
+
+export const clinicalChangesetRecoverOutcomeSchema = z.enum([
+  'reconciled-from-receipt',
+  'replayed-and-committed',
+  'returned-to-draft',
+  'discarded',
+  'taken-over',
+  'takeover-voided-original-committed',
+])
+export type ClinicalChangesetRecoverOutcome = z.infer<typeof clinicalChangesetRecoverOutcomeSchema>
+
+export const recoverClinicalChangesetInputSchema = z.object({
+  subjectKind: clinicalChangesetSubjectKindSchema,
+  subjectId: z.string().trim().min(1).max(128),
+  groupId: z.string().trim().min(1).max(128),
+  expectedGroupStatus: clinicalChangesetGroupStatusSchema,
+  action: clinicalChangesetRecoverActionSchema,
+  expectedAttemptActorId: z.string().trim().min(1).max(128).optional(),
+  reason: z.string().trim().min(1).max(500).optional(),
+}).strict()
+export type RecoverClinicalChangesetInput = z.infer<typeof recoverClinicalChangesetInputSchema>
+
+export const recoverClinicalChangesetRequestSchema = z.object({
+  input: recoverClinicalChangesetInputSchema,
+}).strict()
+
+export const recoverClinicalChangesetDataSchema = z.object({
+  action: clinicalChangesetRecoverActionSchema,
+  outcome: clinicalChangesetRecoverOutcomeSchema,
+  groupId: z.string().min(1),
+  supersededByGroupId: z.string().min(1).nullable(),
+  changeset: clinicalChangesetViewSchema,
+  group: changesetSignGroupOutcomeSchema,
+  replacementGroup: clinicalChangesetGroupViewSchema.nullable(),
+}).strict()
+export type RecoverClinicalChangesetData = z.infer<typeof recoverClinicalChangesetDataSchema>
+
+export const recoverClinicalChangesetResponseSchema = commandResponseSchema(
+  recoverClinicalChangesetDataSchema,
+)
+export type RecoverClinicalChangesetResponse = z.infer<typeof recoverClinicalChangesetResponseSchema>

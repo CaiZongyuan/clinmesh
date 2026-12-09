@@ -840,6 +840,20 @@ const operationCliMetadataList = [
     version: 1,
   },
   {
+    cliPath: ['clinical-changeset', 'recover'],
+    id: 'clinical-changeset.recover',
+    identities: ['human'],
+    mode: 'command',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'high-risk-write',
+    roles: ['outpatient-doctor', 'inpatient-doctor'],
+    summary: '医生按组状态并发校验恢复待签批变更异常组：支持内部失败组的原键重试（先查原回执补记、无回执且版本未漂移时原键重放）、就地回到草稿（改正后换键重签）、放弃失败组（签批过的组不可改删）以及同事接手（同事务将原失败组条件置为 skipped 并指向新建承接组，原医生事务已先提交时自动作废接手）',
+    version: 1,
+  },
+  {
     cliPath: ['evidence', 'external-report', 'ingest'],
     id: 'evidence.external-report.ingest',
     identities: ['human', 'system'],
@@ -3763,6 +3777,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'clinical-changeset.dismiss': 'clinmesh-doctor',
   'clinical-changeset.sign.preview': 'clinmesh-doctor',
   'clinical-changeset.sign': 'clinmesh-doctor',
+  'clinical-changeset.recover': 'clinmesh-doctor',
   'evidence.external-report.ingest': 'clinmesh-administrator',
   'evidence.external-report.list': 'clinmesh-administrator',
   'evidence.patient.clinical-fact-ledger.read': 'clinmesh-doctor',
@@ -4230,6 +4245,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'clinical-changeset.dismiss': 'clinical-proposal',
   'clinical-changeset.sign.preview': 'clinical-proposal',
   'clinical-changeset.sign': 'clinical-proposal',
+  'clinical-changeset.recover': 'clinical-proposal',
   // fhir-interop
   'fhir.metadata.read': 'fhir-interop',
   'fhir.resource.read': 'fhir-interop',

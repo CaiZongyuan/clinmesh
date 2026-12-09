@@ -1,9 +1,11 @@
 import {
+  inpatientOrderInvestigationGroupPayloadSchema,
   laboratoryBatchItemSchema,
   pathologyBatchItemSchema,
   serviceIndicationBatchItemSchema,
 } from '@clinmesh/contracts/clinical-proposal'
 import type { ClinicalOverrideInput } from '@clinmesh/contracts/clinical-quality'
+import type { ImagingExamCode } from '@clinmesh/contracts/imaging'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import {
@@ -26,6 +28,7 @@ import {
 } from '../ports.ts'
 import type { ExaminationRequestService } from './examination-request-service.ts'
 import type { ImagingRequestService } from './imaging-request-service.ts'
+import type { InpatientInvestigations } from './inpatient-investigations.ts'
 import type { OutpatientLaboratoryService } from './outpatient-laboratory-service.ts'
 import type { PathologyRequestService } from './pathology-request-service.ts'
 
@@ -63,6 +66,7 @@ export interface DiagnosticsChangesetExecutorOptions {
   readonly examination: ExaminationRequestService
   readonly externalResolvers: DiagnosticsExternalResolversPort
   readonly imaging: ImagingRequestService
+  readonly inpatientInvestigations: InpatientInvestigations
   readonly laboratory: OutpatientLaboratoryService
   readonly outpatientHost: DiagnosticsOutpatientHostPort
   readonly pathology: PathologyRequestService
@@ -70,9 +74,9 @@ export interface DiagnosticsChangesetExecutorOptions {
 }
 
 /**
- * 门诊四类检查组（`investigation-batch`）内部执行器：
- * 同组事务内逐项保存草稿（显式绕过旧草稿所有权守卫）并正式开立，
- * 任一项失败则整组原子回滚且不残留任何草稿或申请。
+ * 门诊四类检查组（`investigation-batch`）与住院检查开立组（`inpatient-order` / `investigation-issue`）内部执行器：
+ * 门诊检查同组事务内逐项保存草稿（显式绕过旧草稿所有权守卫）并正式开立，任一项失败则整组原子回滚；
+ * 住院检查按单条独立命令执行并同步登记起草智能体至 FHIR Provenance。
  */
 export class DiagnosticsChangesetExecutor implements DiagnosticsChangesetExecutorPort {
   readonly #commands: CommandExecutor
@@ -80,6 +84,7 @@ export class DiagnosticsChangesetExecutor implements DiagnosticsChangesetExecuto
   readonly #examination: ExaminationRequestService
   readonly #externalResolvers: DiagnosticsExternalResolversPort
   readonly #imaging: ImagingRequestService
+  readonly #inpatientInvestigations: InpatientInvestigations
   readonly #laboratory: OutpatientLaboratoryService
   readonly #outpatientHost: DiagnosticsOutpatientHostPort
   readonly #pathology: PathologyRequestService
@@ -91,6 +96,7 @@ export class DiagnosticsChangesetExecutor implements DiagnosticsChangesetExecuto
     this.#examination = options.examination
     this.#externalResolvers = options.externalResolvers
     this.#imaging = options.imaging
+    this.#inpatientInvestigations = options.inpatientInvestigations
     this.#laboratory = options.laboratory
     this.#outpatientHost = options.outpatientHost
     this.#pathology = options.pathology
@@ -367,6 +373,131 @@ export class DiagnosticsChangesetExecutor implements DiagnosticsChangesetExecuto
       data: response.data,
       effects: response.effects,
       warnings: response.warnings,
+      updatedVersions: {},
+    }
+  }
+
+  async prepareInpatientInvestigation(
+    _context: ActorContext,
+    _input: {
+      readonly admissionId: string
+      readonly investigationKind: 'laboratory' | 'examination' | 'imaging' | null
+    },
+  ): Promise<DiagnosticsPreparedBatchContext> {
+    const imagingReadyExamCodes = await this.#externalResolvers.imagingReadyExamCodes()
+    return { imagingReadyExamCodes }
+  }
+
+  executeInpatientInvestigationGroup(input: {
+    readonly context: ActorContext
+    readonly admissionId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly prepared?: DiagnosticsPreparedBatchContext | undefined
+    readonly clinicalOverride?: ClinicalOverrideInput | undefined
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): DiagnosticsChangesetExecutionResult {
+    const encounterRef = `Encounter/${input.admissionId}`
+    const encounterVersion = input.expectedVersions[encounterRef]
+    if (encounterVersion === undefined) {
+      throw new DiagnosticsError(
+        'WORKFLOW_CONFLICT',
+        `Expected versions must include ${encounterRef}`,
+        409,
+      )
+    }
+    const parsed = inpatientOrderInvestigationGroupPayloadSchema.parse(input.payload)
+    const investigationKind = parsed.investigationKind
+    if (investigationKind === undefined) {
+      throw new DiagnosticsError(
+        'INPATIENT_INVESTIGATION_UNAVAILABLE',
+        '住院检查开立草稿缺少检查类别（investigationKind）',
+        409,
+      )
+    }
+    const ready: ReadonlySet<ImagingExamCode> = input.prepared?.imagingReadyExamCodes ?? new Set<ImagingExamCode>()
+
+    let selection:
+      | { readonly kind: 'laboratory'; readonly catalogItemId: string; readonly indicationCode: string }
+      | { readonly kind: 'examination'; readonly serviceId: string; readonly indication: string }
+      | { readonly kind: 'imaging'; readonly serviceId: string; readonly indication: string }
+    let selectedId: string
+
+    if (investigationKind === 'laboratory') {
+      if (parsed.catalogItemId === undefined || parsed.indicationCode === undefined) {
+        throw new DiagnosticsError(
+          'INPATIENT_INVESTIGATION_UNAVAILABLE',
+          '住院检验开立草稿缺少检验项目编号（catalogItemId）或适应症编码（indicationCode）',
+          409,
+        )
+      }
+      selectedId = parsed.catalogItemId
+      selection = {
+        kind: 'laboratory',
+        catalogItemId: parsed.catalogItemId,
+        indicationCode: parsed.indicationCode,
+      }
+    } else {
+      if (parsed.serviceId === undefined || parsed.indication === undefined || parsed.indication.trim().length < 2) {
+        throw new DiagnosticsError(
+          'INPATIENT_INVESTIGATION_UNAVAILABLE',
+          '住院检查或影像开立草稿缺少服务编号（serviceId）或有效临床指征（indication）',
+          409,
+        )
+      }
+      selectedId = parsed.serviceId
+      selection = {
+        kind: investigationKind,
+        serviceId: parsed.serviceId,
+        indication: parsed.indication.trim(),
+      }
+    }
+
+    const resolvedCatalogVersion = parsed.catalogVersion
+      ?? this.#inpatientInvestigations.catalog(input.context, ready).items.find(
+        item => item.id === selectedId && item.kind === investigationKind,
+      )?.version
+    if (resolvedCatalogVersion === undefined) {
+      throw new DiagnosticsError(
+        'INPATIENT_INVESTIGATION_UNAVAILABLE',
+        '该住院检查项目尚未开展或目录版本无法解析',
+        409,
+      )
+    }
+
+    const issueResult = this.#inpatientInvestigations.issue(
+      input.context,
+      {
+        admissionId: input.admissionId,
+        encounterVersion,
+        catalogVersion: resolvedCatalogVersion,
+        ...(parsed.surgeryExecutionId === undefined ? {} : { surgeryExecutionId: parsed.surgeryExecutionId }),
+        ...(input.clinicalOverride === undefined ? {} : { clinicalOverride: input.clinicalOverride }),
+        selection,
+      },
+      input.idempotencyKey,
+      ready,
+      { draftingAgentActorIds: input.draftingAgentActorIds ?? [] },
+    )
+    const serviceRequestRef = issueResult.effects.find(
+      effect => effect.kind === 'created' && effect.reference.startsWith('ServiceRequest/'),
+    )?.reference
+    const provenanceRef = issueResult.effects.find(
+      effect => effect.kind === 'created' && effect.reference.startsWith('Provenance/'),
+    )?.reference
+    return {
+      catalogOperationId: 'inpatient.investigation.issue',
+      commandOperation: 'inpatient.investigation.issue',
+      data: {
+        admissionId: input.admissionId,
+        investigationKind,
+        ...(serviceRequestRef === undefined ? {} : { serviceRequestId: serviceRequestRef.slice('ServiceRequest/'.length) }),
+        ...(provenanceRef === undefined ? {} : { provenanceId: provenanceRef.slice('Provenance/'.length) }),
+        investigations: issueResult.data,
+      },
+      effects: issueResult.effects,
+      warnings: issueResult.warnings,
       updatedVersions: {},
     }
   }

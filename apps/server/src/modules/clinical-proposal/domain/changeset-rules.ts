@@ -10,10 +10,14 @@ import {
   parseChangesetFieldPath,
   physicalExamMeasurementItemSchema,
   type ChangesetAgentDraftEntry,
+  type ClinicalChangesetAttentionReason,
+  type ClinicalChangesetDownstreamStatus,
   type ClinicalChangesetExecutionBinding,
   type ClinicalChangesetGroupKind,
+  type ClinicalChangesetGroupStatus,
   type ClinicalChangesetInvestigationKind,
   type ClinicalChangesetOrderAction,
+  type ClinicalChangesetReturnResolution,
   type ClinicalChangesetSubjectKind,
   type EnabledChangesetGroupKind,
   type EnabledChangesetSubjectKind,
@@ -726,14 +730,17 @@ export interface ResolvedGroupExecutionMetadata {
   readonly commandOperation: string
 }
 
-export function resolveOutpatientGroupExecutionMetadata(
+export function resolveGroupExecutionMetadata(
   groupKind: EnabledChangesetGroupKind,
-  investigationKind: ClinicalChangesetInvestigationKind | null,
-  options: { readonly hasSignedClinicalNote: boolean },
+  options: {
+    readonly investigationKind?: ClinicalChangesetInvestigationKind | null | undefined
+    readonly orderAction?: ClinicalChangesetOrderAction | null | undefined
+    readonly hasSignedClinicalNote?: boolean | undefined
+  },
 ): ResolvedGroupExecutionMetadata {
   switch (groupKind) {
     case 'clinical-note':
-      return options.hasSignedClinicalNote
+      return options.hasSignedClinicalNote === true
         ? {
             executionBinding: 'internal-command',
             catalogOperationId: 'clinical-document.revise',
@@ -751,7 +758,7 @@ export function resolveOutpatientGroupExecutionMetadata(
         commandOperation: 'encounter.confirm-diagnosis',
       }
     case 'investigation-batch':
-      switch (investigationKind) {
+      switch (options.investigationKind) {
         case 'laboratory':
           return {
             executionBinding: 'internal-command',
@@ -795,13 +802,84 @@ export function resolveOutpatientGroupExecutionMetadata(
         catalogOperationId: 'encounter.medication-conclusion.confirm-none',
         commandOperation: 'encounter.confirm-no-medication',
       }
-    default:
-      throw new ClinicalProposalError(
-        CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_GROUP_KIND_NOT_ENABLED,
-        `组类型 "${groupKind}" 尚未装配当前主体的内部执行器`,
-        422,
-      )
+    case 'inpatient-order':
+      switch (options.orderAction) {
+        case 'issue':
+          return {
+            executionBinding: 'internal-command',
+            catalogOperationId: 'inpatient.order.issue',
+            commandOperation: 'inpatient.order.issue',
+          }
+        case 'request-stop':
+          return {
+            executionBinding: 'internal-command',
+            catalogOperationId: 'inpatient.order.request-stop',
+            commandOperation: 'inpatient.order.request-stop',
+          }
+        case 'investigation-issue':
+          return {
+            executionBinding: 'internal-command',
+            catalogOperationId: 'inpatient.investigation.issue',
+            commandOperation: 'inpatient.investigation.issue',
+          }
+        default:
+          throw new ClinicalProposalError(
+            CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_INVALID_FIELD_PATH,
+            'inpatient-order 组缺少合法的 orderAction',
+            400,
+          )
+      }
+    case 'inpatient-discharge':
+      return {
+        executionBinding: 'internal-command',
+        catalogOperationId: 'inpatient.discharge.issue',
+        commandOperation: 'inpatient.discharge.issue',
+      }
   }
+}
+
+/**
+ * 按 A5 优先级计算待签批变更的待处理原因：
+ * 失败（`fencing-lost` / `group-failed`）优先于对账冻结（`outcome-ambiguous`），
+ * 两者均优先于下游退回或取消（`downstream-returned`）；均不存在时返回 `null`（变更回到 `open`）。
+ */
+export function resolveChangesetAttentionReason(
+  groups: ReadonlyArray<{
+    readonly status: ClinicalChangesetGroupStatus
+    readonly error_json?: string | null | undefined
+    readonly reconciliation_state?: string | null | undefined
+    readonly downstream_status?: ClinicalChangesetDownstreamStatus | null | undefined
+    readonly return_resolution?: ClinicalChangesetReturnResolution | null | undefined
+  }>,
+): ClinicalChangesetAttentionReason | null {
+  const failedGroups = groups.filter(group => group.status === 'failed')
+  if (failedGroups.length > 0) {
+    const hasFencingLost = failedGroups.some(group => {
+      if (typeof group.error_json !== 'string') return false
+      try {
+        const parsed = JSON.parse(group.error_json) as { readonly code?: unknown }
+        return parsed.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_FENCING_LOST
+      } catch {
+        return false
+      }
+    })
+    return hasFencingLost ? 'fencing-lost' : 'group-failed'
+  }
+  const hasAmbiguousOrFrozen = groups.some(
+    group => group.status === 'ambiguous' || group.reconciliation_state === 'frozen',
+  )
+  if (hasAmbiguousOrFrozen) {
+    return 'outcome-ambiguous'
+  }
+  const hasUnresolvedDownstreamReturn = groups.some(
+    group => group.status === 'committed'
+      && (group.downstream_status === 'returned' || group.downstream_status === 'cancelled')
+      && (group.return_resolution === null || group.return_resolution === undefined),
+  )
+  if (hasUnresolvedDownstreamReturn) {
+    return 'downstream-returned'
+  }
+  return null
 }
 
 const EXECUTION_BINDING_ORDER: Readonly<Record<ClinicalChangesetExecutionBinding, number>> = Object.freeze({

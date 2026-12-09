@@ -882,12 +882,29 @@ export interface PharmacyChangesetExecutorPort {
     readonly idempotencyKey: string
     readonly draftingAgentActorIds?: readonly string[] | undefined
   }): PharmacyChangesetExecutionResult
+  executeInpatientOrderIssueGroup(input: {
+    readonly context: ActorContext
+    readonly admissionId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly clinicalOverride?: ClinicalOverrideInput | undefined
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): PharmacyChangesetExecutionResult
+  executeInpatientOrderRequestStopGroup(input: {
+    readonly context: ActorContext
+    readonly admissionId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+  }): PharmacyChangesetExecutionResult
 }
 
 export const PHARMACY_CHANGESET_EXECUTOR_PORT = createPortToken<PharmacyChangesetExecutorPort>(
   'pharmacy.changeset-executor',
   {
     owner: 'pharmacy',
-    description: 'Internal changeset group executor for outpatient prescription-sheet and medication-conclusion groups',
+    description: 'Internal changeset group executor for outpatient prescription-sheet/medication-conclusion and inpatient-order (issue/request-stop) groups',
   },
 )

@@ -7,6 +7,7 @@ import {
   isPhysicalExamFindingFieldPath,
   isPhysicalExamMeasurementFieldPath,
   parseChangesetFieldPath,
+  recoverClinicalChangesetInputSchema,
   validateChangesetGroupPayload,
 } from '../src/clinical-proposal.ts'
 import { getHisOperation } from '../src/his-operations.ts'
@@ -20,7 +21,7 @@ describe('clinical-proposal contracts', () => {
     }
   })
 
-  it('registers all 7 clinical-changeset operations with strict identity, mode, role, and world metadata', () => {
+  it('registers all 8 clinical-changeset operations with strict identity, mode, role, and world metadata', () => {
     const read = getHisOperation('clinical-changeset.read')
     expect(read.ownerModule).toBe('clinical-proposal')
     expect(read.mode).toBe('query')
@@ -69,6 +70,32 @@ describe('clinical-proposal contracts', () => {
     expect(sign.worlds).toEqual(['sandbox', 'live'])
     expect(sign.requirements.idempotency).toBe('required')
     expect(sign.cliPath).toEqual(['clinical-changeset', 'sign', 'commit'])
+
+    const recover = getHisOperation('clinical-changeset.recover')
+    expect(recover.ownerModule).toBe('clinical-proposal')
+    expect(recover.mode).toBe('command')
+    expect(recover.risk).toBe('high-risk-write')
+    expect(recover.identities).toEqual(['human'])
+    expect(recover.roles).toEqual(['outpatient-doctor', 'inpatient-doctor'])
+    expect(recover.worlds).toEqual(['sandbox', 'live'])
+    expect(recover.requirements.idempotency).toBe('required')
+    expect(recover.cliPath).toEqual(['clinical-changeset', 'recover'])
+    expect(recoverClinicalChangesetInputSchema.safeParse({
+      subjectKind: 'inpatient',
+      subjectId: 'adm-1',
+      groupId: 'grp-1',
+      expectedGroupStatus: 'failed',
+      action: 'retry-original-key',
+    }).success).toBe(true)
+    expect(recoverClinicalChangesetInputSchema.safeParse({
+      subjectKind: 'inpatient',
+      subjectId: 'adm-1',
+      groupId: 'grp-1',
+      expectedGroupStatus: 'failed',
+      action: 'colleague-takeover',
+      expectedAttemptActorId: 'actor-doc-1',
+      reason: '同病区值班同事接手继续处理',
+    }).success).toBe(true)
   })
 
   it('parses canonical field paths and classifies physical exam finding vs objective measurement paths', () => {

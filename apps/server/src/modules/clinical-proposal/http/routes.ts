@@ -5,6 +5,7 @@ import {
   previewClinicalChangesetSignRequestSchema,
   proposeClinicalChangesetRequestSchema,
   readClinicalChangesetQuerySchema,
+  recoverClinicalChangesetRequestSchema,
   signClinicalChangesetRequestSchema,
 } from '@clinmesh/contracts/clinical-proposal'
 import { type Context, Hono } from 'hono'
@@ -232,6 +233,22 @@ export function createClinicalProposalRouter(deps: ClinicalProposalRouterDeps): 
       }))
     } catch (error) {
       return clinicalProposalErrorResponse(c, error, '签批待签批变更输入无效')
+    }
+  })
+
+  router.post('/api/his/v1/clinical-changesets/actions/recover', async (c) => {
+    try {
+      deps.identity.assertTrustedMutation(c.req.raw.headers)
+      const actorContext = await actor(c)
+      const idempotencyKey = requestIdempotencyKey(c)
+      const { input } = recoverClinicalChangesetRequestSchema.parse(await c.req.json())
+      return c.json(await deps.clinicalProposal.recover({
+        context: actorContext,
+        body: input,
+        idempotencyKey,
+      }))
+    } catch (error) {
+      return clinicalProposalErrorResponse(c, error, '恢复待签批变更失败组输入无效')
     }
   })
 

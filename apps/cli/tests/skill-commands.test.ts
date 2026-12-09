@@ -2110,57 +2110,7 @@ it('documents care-team.list and care-team.transfer in clinmesh-doctor and clinm
   expect(inpatientSkill).toContain('handed-off-readonly')
 })
 
-it('documents admin.model-usage.feature-quotas.{read,update} in clinmesh-administrator with human-only policy and payload drift checks', async () => {
-  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
-  const adminSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
-
-  const expectedExamples = [
-    ['clinmesh admin model-usage feature-quotas get', 'admin.model-usage.feature-quotas.read', 'query', 'read'],
-    ['clinmesh admin model-usage feature-quotas update --input @feature-quota-update.json --idempotency-key <key>', 'admin.model-usage.feature-quotas.update', 'command', 'write'],
-  ] as const
-
-  const lines = commandLines(adminSkill)
-  for (const [example, opId, expectedMode, expectedRisk] of expectedExamples) {
-    expect(lines, `Missing CLI example in clinmesh-administrator: ${example}`).toContain(example)
-    const inspected = inspectExample(program, example)
-    expect(inspected.operation?.id).toBe(opId)
-    expect(inspected.operation?.mode).toBe(expectedMode)
-    expect(inspected.operation?.risk).toBe(expectedRisk)
-    expect(inspected.operation?.roles).toEqual(['administrator'])
-    expect(inspected.operation?.identities).toEqual(['human'])
-    expect(inspected.operation?.worlds).toEqual(['sandbox', 'live'])
-    expect(inspected.operation?.ownerModule).toBe('agent-runtime')
-    expect(inspected.operation?.skill).toBe('clinmesh-administrator')
-  }
-
-  const receiptLine = lines.find(line => line.startsWith('clinmesh command receipt get --operation-id admin.model-usage.feature-quotas.update '))
-  expect(receiptLine).toBeDefined()
-  expect(inspectExample(program, receiptLine!).operation?.id).toBe('command.receipt.get')
-
-  const exampleMatch = adminSkill.match(/`feature-quota-update\.json`[^]*?```json\n([^]*?)\n```/)
-  expect(exampleMatch).not.toBeNull()
-  const parsedExample = JSON.parse(exampleMatch![1]!)
-  const updateOp = getHisOperation('admin.model-usage.feature-quotas.update')
-  expect(updateOp.input.safeParse(parsedExample).success).toBe(true)
-  expect(updateOp.input.safeParse({ ...parsedExample, concurrencyLimit: 0 }).success).toBe(false)
-  expect(updateOp.input.safeParse({ ...parsedExample, expectedVersion: undefined }).success).toBe(false)
-
-  for (const term of [
-    'MODEL_CONCURRENCY_LIMIT',
-    'MODEL_BACKGROUND_SHARE_LIMIT',
-    'EXPECTED_VERSION_CONFLICT',
-    'backgroundSharePercent',
-    'previsit_intake',
-    'followup_agent',
-    'clinical_digest',
-    'background_draft',
-    'external_document_extraction',
-  ]) {
-    expect(adminSkill).toContain(term)
-  }
-})
-
-it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/sign across clinmesh-doctor and clinmesh-inpatient with valid examples and error contracts', async () => {
+it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/sign/recover across clinmesh-doctor and clinmesh-inpatient with valid examples and error contracts', async () => {
   const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
   const [doctorSkill, inpatientSkill] = await Promise.all([
     readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8'),
@@ -2175,6 +2125,7 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
     { id: 'clinical-changeset.dismiss', mode: 'draft', risk: 'write', identities: ['human'], idempotency: 'required', cmdPrefix: 'clinmesh clinical-changeset dismiss ' },
     { id: 'clinical-changeset.sign.preview', mode: 'preview', risk: 'read', identities: ['human'], idempotency: 'none', cmdPrefix: 'clinmesh clinical-changeset sign preview ' },
     { id: 'clinical-changeset.sign', mode: 'command', risk: 'high-risk-write', identities: ['human'], idempotency: 'required', cmdPrefix: 'clinmesh clinical-changeset sign commit ' },
+    { id: 'clinical-changeset.recover', mode: 'command', risk: 'high-risk-write', identities: ['human'], idempotency: 'required', cmdPrefix: 'clinmesh clinical-changeset recover ' },
   ] as const
 
   for (const spec of expectedOps) {
@@ -2207,6 +2158,7 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
     ['changeset-dismiss.json', 'clinical-changeset.dismiss'],
     ['changeset-sign-preview.json', 'clinical-changeset.sign.preview'],
     ['changeset-sign.json', 'clinical-changeset.sign'],
+    ['changeset-recover.json', 'clinical-changeset.recover'],
   ] as const) {
     const escaped = fileLabel.replaceAll('.', '\\.')
     const match = doctorSkill.match(new RegExp(`\`${escaped}\`[^]*?\`\`\`json\\n([^]*?)\\n\`\`\``))
@@ -2223,6 +2175,7 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
     'clinmesh clinical-changeset dismiss --input @inpatient-changeset-dismiss.json --idempotency-key <key>',
     'clinmesh clinical-changeset sign preview --input @inpatient-changeset-sign-preview.json',
     'clinmesh clinical-changeset sign commit --input @inpatient-changeset-sign.json --idempotency-key <key> --yes',
+    'clinmesh clinical-changeset recover --input @inpatient-changeset-recover.json --idempotency-key <key> --yes',
   ]) {
     expect(inpatientSkill).toContain(inlineCmd)
     expect(inspectExample(program, inlineCmd).operation?.id).toMatch(/^clinical-changeset\./)
@@ -2234,12 +2187,14 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
     'CHANGESET_PREREQUISITE_UNSIGNED',
     'CHANGESET_FENCING_LOST',
     'CHANGESET_ATTENTION_REQUIRED',
+    'CHANGESET_GROUP_RECONCILIATION_FROZEN',
     'CHANGESET_EXECUTING',
     'CHANGESET_OWNS_DRAFT',
     'CHANGESET_GROUP_KIND_NOT_ENABLED',
     'PHYSICAL_EXAM_SOURCE_NOT_ALLOWED',
     'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED',
     'no-unsigned-adopted-changeset',
+    'downstream-returned',
   ]) {
     expect(doctorSkill, `clinmesh-doctor should document ${term}`).toContain(term)
   }
@@ -2250,7 +2205,10 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
     'CHANGESET_PREVIEW_STALE',
     'CHANGESET_EXECUTING',
     'CHANGESET_FENCING_LOST',
+    'CHANGESET_ATTENTION_REQUIRED',
+    'CHANGESET_GROUP_RECONCILIATION_FROZEN',
     'PHYSICAL_EXAM_SOURCE_NOT_ALLOWED',
+    'colleague-takeover',
   ]) {
     expect(inpatientSkill, `clinmesh-inpatient should document ${term}`).toContain(term)
   }

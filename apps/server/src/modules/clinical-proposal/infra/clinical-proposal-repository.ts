@@ -77,6 +77,8 @@ const clinicalChangesetGroupRowSchema = z.object({
   frozen_acting_context_json: z.string().nullable(),
   frozen_expected_versions_json: z.string().nullable(),
   lease_version: z.number().int(),
+  reconciliation_state: z.enum(['frozen', 'confirmed-applied', 'confirmed-not-applied']).nullable(),
+  superseded_by_group_id: z.string().nullable(),
   receipt_json: z.string().nullable(),
   error_json: z.string().nullable(),
   downstream_status: clinicalChangesetDownstreamStatusSchema.nullable(),
@@ -115,7 +117,8 @@ const GROUP_SELECT_COLUMNS = `
   frozen_payload_sha256, approved_by_actor_id, approved_by_practitioner_role_id,
   approved_at, clinical_override_json, attempt_actor_id,
   attempt_practitioner_role_id, frozen_acting_context_json,
-  frozen_expected_versions_json, lease_version, receipt_json, error_json,
+  frozen_expected_versions_json, lease_version, reconciliation_state,
+  superseded_by_group_id, receipt_json, error_json,
   downstream_status, downstream_source, downstream_reason, return_resolution,
   created_at, updated_at
 `
@@ -658,10 +661,6 @@ export class ClinicalProposalRepository {
       readonly approvedByPractitionerRoleId: string
       readonly approvedAt: string
       readonly clinicalOverrideJson: string | null
-      readonly attemptActorId: string
-      readonly attemptPractitionerRoleId: string
-      readonly frozenActingContextJson: string
-      readonly frozenExpectedVersionsJson: string
     },
   ): boolean {
     const result = this.#database.driver.prepare(`
@@ -678,10 +677,6 @@ export class ClinicalProposalRepository {
           approved_by_practitioner_role_id = ?,
           approved_at = ?,
           clinical_override_json = ?,
-          attempt_actor_id = ?,
-          attempt_practitioner_role_id = ?,
-          frozen_acting_context_json = ?,
-          frozen_expected_versions_json = ?,
           updated_at = ?
       WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
         AND status = 'draft'
@@ -697,10 +692,6 @@ export class ClinicalProposalRepository {
       input.approvedByPractitionerRoleId,
       input.approvedAt,
       input.clinicalOverrideJson,
-      input.attemptActorId,
-      input.attemptPractitionerRoleId,
-      input.frozenActingContextJson,
-      input.frozenExpectedVersionsJson,
       input.approvedAt,
       scope.workspaceId,
       scope.epoch,
@@ -716,15 +707,28 @@ export class ClinicalProposalRepository {
       readonly changesetId: string
       readonly groupId: string
       readonly runId: string
+      readonly attemptActorId: string
+      readonly attemptPractitionerRoleId: string
+      readonly frozenActingContextJson: string
+      readonly frozenExpectedVersionsJson: string
       readonly updatedAt: string
     },
   ): boolean {
     const result = this.#database.driver.prepare(`
       UPDATE clinical_changeset_group
-      SET status = 'executing', updated_at = ?
+      SET status = 'executing',
+          attempt_actor_id = ?,
+          attempt_practitioner_role_id = ?,
+          frozen_acting_context_json = ?,
+          frozen_expected_versions_json = ?,
+          updated_at = ?
       WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
         AND status = 'queued' AND run_id = ?
     `).run(
+      input.attemptActorId,
+      input.attemptPractitionerRoleId,
+      input.frozenActingContextJson,
+      input.frozenExpectedVersionsJson,
       input.updatedAt,
       scope.workspaceId,
       scope.epoch,
@@ -852,25 +856,29 @@ export class ClinicalProposalRepository {
     )
   }
 
-  completeExecutionRunToOpen(
+  completeExecutionRun(
     scope: ClinicalProposalScope,
     input: {
       readonly changesetId: string
       readonly runId: string
+      readonly nextStatus: 'open' | 'attention-required'
+      readonly attentionReason: ClinicalChangesetAttentionReason | null
       readonly updatedAt: string
     },
   ): boolean {
     const result = this.#database.driver.prepare(`
       UPDATE clinical_changeset
-      SET status = 'open',
+      SET status = ?,
           execution_run_id = NULL,
           execution_started_at = NULL,
-          attention_reason = NULL,
+          attention_reason = ?,
           rev = rev + 1,
           updated_at = ?
       WHERE workspace_id = ? AND epoch = ? AND changeset_id = ?
         AND status = 'executing' AND execution_run_id = ?
     `).run(
+      input.nextStatus,
+      input.attentionReason,
       input.updatedAt,
       scope.workspaceId,
       scope.epoch,
@@ -880,29 +888,409 @@ export class ClinicalProposalRepository {
     return result.changes === 1
   }
 
-  discardUnadoptedDraftsAndCloseChangeset(
+  updateChangesetAttentionState(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly changesetId: string
+      readonly nextStatus: 'open' | 'attention-required'
+      readonly attentionReason: ClinicalChangesetAttentionReason | null
+      readonly updatedAt: string
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE clinical_changeset
+      SET status = ?,
+          attention_reason = ?,
+          rev = rev + 1,
+          updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ?
+        AND status IN ('open', 'attention-required')
+    `).run(
+      input.nextStatus,
+      input.attentionReason,
+      input.updatedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+    )
+    return result.changes === 1
+  }
+
+  claimFailedGroupForRetry(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly changesetId: string
+      readonly groupId: string
+      readonly runId: string
+      readonly attemptActorId: string
+      readonly startedAt: string
+    },
+  ): { readonly changesetClaimed: boolean; readonly groupClaimed: boolean } {
+    const csResult = this.#database.driver.prepare(`
+      UPDATE clinical_changeset
+      SET status = 'executing',
+          execution_run_id = ?,
+          execution_started_at = ?,
+          attention_reason = NULL,
+          updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ?
+        AND status IN ('open', 'attention-required')
+    `).run(
+      input.runId,
+      input.startedAt,
+      input.startedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+    )
+    if (csResult.changes !== 1) {
+      return { changesetClaimed: false, groupClaimed: false }
+    }
+    const grpResult = this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group
+      SET status = 'executing',
+          run_id = ?,
+          error_json = NULL,
+          updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+        AND status = 'failed'
+        AND execution_binding = 'internal-command'
+        AND attempt_actor_id = ?
+    `).run(
+      input.runId,
+      input.startedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+      input.groupId,
+      input.attemptActorId,
+    )
+    return { changesetClaimed: true, groupClaimed: grpResult.changes === 1 }
+  }
+
+  reconcileFailedGroupFromReceipt(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly changesetId: string
+      readonly groupId: string
+      readonly attemptActorId: string
+      readonly receiptJson: string
+      readonly updatedAt: string
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group
+      SET status = 'committed',
+          receipt_json = ?,
+          error_json = NULL,
+          updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+        AND status = 'failed'
+        AND execution_binding = 'internal-command'
+        AND attempt_actor_id = ?
+    `).run(
+      input.receiptJson,
+      input.updatedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+      input.groupId,
+      input.attemptActorId,
+    )
+    return result.changes === 1
+  }
+
+  failRetryingGroup(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly changesetId: string
+      readonly groupId: string
+      readonly runId: string
+      readonly errorJson: string
+      readonly updatedAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group
+      SET status = 'failed', error_json = ?, updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+        AND run_id = ? AND status = 'executing'
+    `).run(
+      input.errorJson,
+      input.updatedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+      input.groupId,
+      input.runId,
+    )
+  }
+
+  returnFailedInternalGroupToDraft(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly changesetId: string
+      readonly groupId: string
+      readonly attemptActorId: string
+      readonly updatedAt: string
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group
+      SET status = 'draft',
+          run_id = NULL,
+          saga_definition_version = NULL,
+          execution_binding = NULL,
+          catalog_operation_id = NULL,
+          command_operation = NULL,
+          execution_idempotency_key = NULL,
+          frozen_payload_sha256 = NULL,
+          approved_by_actor_id = NULL,
+          approved_by_practitioner_role_id = NULL,
+          approved_at = NULL,
+          clinical_override_json = NULL,
+          attempt_actor_id = NULL,
+          attempt_practitioner_role_id = NULL,
+          frozen_acting_context_json = NULL,
+          frozen_expected_versions_json = NULL,
+          lease_version = 0,
+          reconciliation_state = NULL,
+          receipt_json = NULL,
+          error_json = NULL,
+          updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+        AND status = 'failed'
+        AND execution_binding = 'internal-command'
+        AND attempt_actor_id = ?
+    `).run(
+      input.updatedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+      input.groupId,
+      input.attemptActorId,
+    )
+    return result.changes === 1
+  }
+
+  discardFailedGroup(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly changesetId: string
+      readonly groupId: string
+      readonly updatedAt: string
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group
+      SET status = 'discarded', updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+        AND status = 'failed'
+    `).run(
+      input.updatedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+      input.groupId,
+    )
+    return result.changes === 1
+  }
+
+  skipFailedInternalGroupForTakeover(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly changesetId: string
+      readonly groupId: string
+      readonly attemptActorId: string
+      readonly supersededByGroupId: string
+      readonly updatedAt: string
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group
+      SET status = 'skipped',
+          superseded_by_group_id = ?,
+          updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+        AND status = 'failed'
+        AND execution_binding = 'internal-command'
+        AND attempt_actor_id = ?
+    `).run(
+      input.supersededByGroupId,
+      input.updatedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+      input.groupId,
+      input.attemptActorId,
+    )
+    return result.changes === 1
+  }
+
+  countUnsignedInpatientOrderDrafts(
+    scope: ClinicalProposalScope,
+    admissionId: string,
+  ): number {
+    const row = this.#database.driver.prepare(`
+      SELECT COUNT(*) AS cnt
+      FROM clinical_changeset c
+      INNER JOIN clinical_changeset_group g
+        ON g.workspace_id = c.workspace_id
+        AND g.epoch = c.epoch
+        AND g.changeset_id = c.changeset_id
+      WHERE c.workspace_id = ? AND c.epoch = ?
+        AND c.subject_kind = 'inpatient' AND c.subject_id = ?
+        AND c.status != 'closed'
+        AND g.group_kind = 'inpatient-order'
+        AND g.status = 'draft'
+    `).get(scope.workspaceId, scope.epoch, admissionId) as { readonly cnt: number } | undefined
+    return row?.cnt ?? 0
+  }
+
+  listAllExecutingChangesets(): ClinicalChangesetRow[] {
+    return this.#database.driver.prepare(`
+      SELECT
+        workspace_id, epoch, changeset_id, patient_id, subject_kind, subject_id,
+        rev, status, execution_run_id, execution_started_at, attention_reason,
+        last_preview_rev, last_preview_json, last_preview_at,
+        opened_by_actor_id, closed_reason, created_at, updated_at, closed_at
+      FROM clinical_changeset
+      WHERE status = 'executing'
+      ORDER BY execution_started_at ASC, changeset_id ASC
+    `).all() as unknown as ClinicalChangesetRow[]
+  }
+
+  markExecutingGroupInterruptedInternal(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly changesetId: string
+      readonly groupId: string
+      readonly errorJson: string
+      readonly updatedAt: string
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group
+      SET status = 'failed', error_json = ?, updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+        AND status = 'executing'
+        AND execution_binding != 'external-write-port'
+    `).run(
+      input.errorJson,
+      input.updatedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+      input.groupId,
+    )
+    return result.changes === 1
+  }
+
+  markExecutingGroupInterruptedExternal(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly changesetId: string
+      readonly groupId: string
+      readonly errorJson: string
+      readonly updatedAt: string
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group
+      SET status = 'ambiguous',
+          reconciliation_state = 'frozen',
+          error_json = ?,
+          updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+        AND status = 'executing'
+        AND execution_binding = 'external-write-port'
+    `).run(
+      input.errorJson,
+      input.updatedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+      input.groupId,
+    )
+    return result.changes === 1
+  }
+
+  revertQueuedGroupsToDraft(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly changesetId: string
+      readonly updatedAt: string
+    },
+  ): number {
+    const result = this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group
+      SET status = 'draft',
+          run_id = NULL,
+          saga_definition_version = NULL,
+          execution_binding = NULL,
+          catalog_operation_id = NULL,
+          command_operation = NULL,
+          execution_idempotency_key = NULL,
+          frozen_payload_sha256 = NULL,
+          approved_by_actor_id = NULL,
+          approved_by_practitioner_role_id = NULL,
+          approved_at = NULL,
+          clinical_override_json = NULL,
+          attempt_actor_id = NULL,
+          attempt_practitioner_role_id = NULL,
+          frozen_acting_context_json = NULL,
+          frozen_expected_versions_json = NULL,
+          lease_version = 0,
+          reconciliation_state = NULL,
+          receipt_json = NULL,
+          error_json = NULL,
+          updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ?
+        AND status = 'queued'
+    `).run(
+      input.updatedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+    )
+    return Number(result.changes)
+  }
+
+  discardDraftGroupsAndCloseChangeset(
     scope: ClinicalProposalScope,
     input: {
       readonly changesetId: string
       readonly closedReason: ClinicalChangesetClosedReason
       readonly closedAt: string
     },
-  ): Array<{ readonly groupId: string; readonly draftId: string; readonly proposedByActorId: string }> {
+  ): {
+    readonly discardedGroupIds: string[]
+    readonly discardedAgentDrafts: Array<{
+      readonly groupId: string
+      readonly draftId: string
+      readonly proposedByActorId: string
+    }>
+  } {
     const groups = this.listGroupsByChangeset(scope, input.changesetId)
-    const discarded: Array<{ readonly groupId: string; readonly draftId: string; readonly proposedByActorId: string }> = []
+    const discardedGroupIds: string[] = []
+    const discardedAgentDrafts: Array<{
+      readonly groupId: string
+      readonly draftId: string
+      readonly proposedByActorId: string
+    }> = []
     for (const group of groups) {
       if (group.status !== 'draft') continue
+      discardedGroupIds.push(group.group_id)
       const drafts = parseAgentDraftsJson(group.agent_draft_json)
       if (drafts.length > 0) {
         for (const entry of drafts) {
-          discarded.push({
+          discardedAgentDrafts.push({
             groupId: group.group_id,
             draftId: entry.draftId,
             proposedByActorId: entry.proposedByActorId,
           })
         }
       }
-      // 完诊时未采纳草稿组（无已采纳医生内容）一并置为 discarded 并清空 agent_draft_json
       this.#database.driver.prepare(`
         UPDATE clinical_changeset_group
         SET status = 'discarded', agent_draft_json = '[]', updated_at = ?
@@ -933,6 +1321,6 @@ export class ClinicalProposalRepository {
       scope.epoch,
       input.changesetId,
     )
-    return discarded
+    return { discardedGroupIds, discardedAgentDrafts }
   }
 }
