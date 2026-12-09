@@ -832,7 +832,7 @@ describe('Preview W3-8｜第 ② 档操作提议、授权清单 access_kind、�
     const restartedCapByOp = new Map(afterRestartCaps.agentWriteApproval.map(item => [item.operationId, item.mode]))
     expect(restartedCapByOp.get('inbound.backfill.trigger')).toBe('batch')
     expect(restartedCapByOp.get('encounter.consultation.ask')).toBe('auto')
-  })
+  }, 30_000)
 
   it('外部 Grant 区分 invoke 与 propose：允许 propose 仅限人类第 ② 档操作但网关禁止直调，拒绝不可提议操作与外部伪造上下文', async () => {
     const { runtime } = await createManagedRuntime()

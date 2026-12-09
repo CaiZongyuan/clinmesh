@@ -2427,4 +2427,130 @@ describe('clinical-proposal inpatient HTTP runtime (multiple inpatient-order gro
     expect(terminalReplayedPropose.auditId).toBe(validPropose.auditId)
     expect(terminalReplayedPropose.data.appliedDraftIds).toEqual(validPropose.data.appliedDraftIds)
   })
+
+  it('首次采纳前自动导入旧路径草稿且 list-add 按 value.rowId 归一化避免误去重', async () => {
+    const runtime = await createChangesetEnabledRuntime(cleanups)
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', TEST_PASSWORD)
+    const { doctorCookie, started: claimed } = await startSyntheticPatientConsultation(runtime, TEST_PASSWORD)
+    const doctorSession = await fetchSessionContext(runtime, doctorCookie)
+    const doctorRoleId = doctorSession.actor.practitionerRoleId!
+    const agentGrant = await issueDoctorAssistGrant(
+      runtime,
+      adminCookie,
+      doctorRoleId,
+      ['clinical-changeset.read', 'clinical-changeset.propose'],
+    )
+    const expectedVersions = { [`Encounter/${claimed.encounterId}`]: claimed.encounterVersion }
+
+    // 先在旧路径写入病历草稿
+    expect((await runtime.app.request(`/api/his/v1/encounters/${claimed.encounterId}/clinical-document/draft`, {
+      method: 'PUT',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        expectedVersions,
+        input: {
+          document: structuredClinicalDocument,
+          expectedDraftVersion: 0,
+        },
+      }),
+    })).status).toBe(200)
+
+    // 智能体提出：1) 病历评估建议；2) 两条省略顶层 rowId、仅携带 value.rowId 的诊断 list-add 草稿
+    const proposeRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/propose', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${agentGrant.token}`,
+        'content-type': 'application/json',
+        'idempotency-key': randomUUID(),
+      },
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: claimed.caseId,
+          expectedRev: 0,
+          turnId: 'turn-r2-regression',
+          proposals: [
+            {
+              groupKind: 'clinical-note',
+              entries: [{
+                fieldPath: 'clinicalNote.assessment',
+                operation: 'set',
+                value: '智能体建议评估：急性气管-支气管炎可能',
+              }],
+            },
+            {
+              groupKind: 'diagnosis-set',
+              entries: [
+                {
+                  fieldPath: 'diagnosis.items',
+                  operation: 'list-add',
+                  value: {
+                    rowId: 'dx-val-1',
+                    catalogItemId: 'diagnosis-acute-upper-respiratory-infection',
+                    role: 'primary',
+                  },
+                },
+                {
+                  fieldPath: 'diagnosis.items',
+                  operation: 'list-add',
+                  value: {
+                    rowId: 'dx-val-2',
+                    catalogItemId: 'diagnosis-fever',
+                    role: 'secondary',
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    })
+    expect(proposeRes.status).toBe(200)
+    const proposed = proposeClinicalChangesetResponseSchema.parse(await proposeRes.json())
+    const diagGroup = proposed.data.changeset.groups.find(g => g.groupKind === 'diagnosis-set')!
+    expect(diagGroup.agentDrafts.map(d => d.rowId)).toEqual(['dx-val-1', 'dx-val-2'])
+
+    // 医生直接采纳病历组的评估建议：采纳前应自动导入旧路径主诉与现病史，不丢失已有内容
+    const noteGroup = proposed.data.changeset.groups.find(g => g.groupKind === 'clinical-note')!
+    const adoptRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/adopt', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: claimed.caseId,
+          expectedRev: proposed.data.changeset.rev,
+          scope: 'section',
+          groupId: noteGroup.groupId,
+        },
+      }),
+    })
+    expect(adoptRes.status).toBe(200)
+    const adopted = adoptClinicalChangesetResponseSchema.parse(await adoptRes.json())
+    const adoptedNote = adopted.data.changeset.groups.find(g => g.groupKind === 'clinical-note')!
+    expect(adoptedNote.payload).toMatchObject({
+      chiefComplaint: structuredClinicalDocument.chiefComplaint,
+      presentIllness: structuredClinicalDocument.historyOfPresentIllness,
+      assessment: '智能体建议评估：急性气管-支气管炎可能',
+    })
+    expect(adoptedNote.lockedFieldPaths).toContain('clinicalNote.chiefComplaint')
+    expect(adoptedNote.lockedFieldPaths).toContain('clinicalNote.assessment')
+
+    // 采纳接管后旧路径再写入应返回 409
+    const blockedLegacyPut = await runtime.app.request(
+      `/api/his/v1/encounters/${claimed.encounterId}/clinical-document/draft`,
+      {
+        method: 'PUT',
+        headers: commandHeaders(doctorCookie),
+        body: JSON.stringify({
+          expectedVersions,
+          input: {
+            document: structuredClinicalDocument,
+            expectedDraftVersion: 1,
+          },
+        }),
+      },
+    )
+    expect(blockedLegacyPut.status).toBe(409)
+  })
 })

@@ -400,8 +400,18 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           )
         }
 
+        const valueRowId = entry.operation === 'list-add'
+          && typeof entry.value === 'object'
+          && entry.value !== null
+          && !Array.isArray(entry.value)
+          && 'rowId' in entry.value
+          && typeof entry.value.rowId === 'string'
+          && entry.value.rowId.length > 0
+          ? entry.value.rowId
+          : undefined
         const effectiveRowId = entry.rowId
           ?? (parsedPath.kind === 'list-row' || parsedPath.kind === 'list-row-field' ? parsedPath.rowId : undefined)
+          ?? valueRowId
         const draftKindForCandidate = entry.operation === 'list-add'
           ? 'list-add' as const
           : entry.operation === 'list-remove'
@@ -914,6 +924,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
 
         let payload = parseGroupPayloadJson(group.payload_json)
         let lockedPaths = parseLockedFieldPathsJson(group.locked_field_paths_json)
+        let checkedLegacyImport = false
         const adoptedIndices = new Set<number>()
 
         for (const idx of matchedIndices) {
@@ -931,6 +942,27 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             } else {
               skippedStaleDraftIds.push(entry.draftId)
               continue
+            }
+          }
+
+          if (!checkedLegacyImport) {
+            checkedLegacyImport = true
+            // 首次采纳前如该组尚无医生内容，先导入旧路径未提交草稿，避免接管所有权后丢失已有内容
+            const hasClinicianContent = group.payload_json !== '{}' || group.locked_field_paths_json !== '[]'
+            if (!hasClinicianContent) {
+              const legacyPayload = this.#readUncommittedLegacyPayload(
+                input.context,
+                subject,
+                groupKind,
+                group.investigation_kind,
+              )
+              if (legacyPayload !== undefined) {
+                payload = legacyPayload
+                lockedPaths = addLockedFieldPaths(
+                  lockedPaths,
+                  extractLockedFieldPathsFromPayload(groupKind, legacyPayload),
+                )
+              }
             }
           }
 
