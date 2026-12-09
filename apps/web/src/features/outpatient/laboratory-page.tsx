@@ -56,8 +56,11 @@ import { usePackPanelSupport } from './pack-panel-support.tsx'
 import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
 import { InvestigationBilling, InvestigationPrice, missingInvestigationPrice, reviewedInvestigationService } from '../billing-drg/index.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
-import { OutpatientInvestigationActions } from '../diagnostics/index.ts'
-import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
+import {
+  OutpatientInvestigationActions,
+  useAutoAcknowledgeOutpatientReport,
+  type OutpatientInvestigationActionContext,
+} from '../diagnostics/index.ts'
 import { InvestigationServiceDetails } from '../diagnostics/index.ts'
 import {
   applyOrderSetLabDrafts,
@@ -504,6 +507,13 @@ function LaboratoryRequestEditor({
   const requests = state?.requests ?? []
   const selectRequest = (id: string) => { setLocalRequestId(id); onSelectRequest?.(id) }
   const activeRequest = requests.find(request => request.id === (selectedRequestId ?? localRequestId)) ?? requests[0]
+  const autoAck = useAutoAcknowledgeOutpatientReport({
+    active,
+    context: actionContext,
+    kind: 'laboratory',
+    readOnly,
+    request: activeRequest,
+  })
   const recordRef = useRef<HTMLElement>(null)
   const requestName = (request: LaboratoryRequest) => {
     const item = catalogById.get(request.catalogItemId)
@@ -663,6 +673,18 @@ function LaboratoryRequestEditor({
             {activeRequest.status === 'in-progress' ? (
               <Alert><RefreshCwIcon aria-hidden="true" className="animate-spin" /><AlertTitle>{messages.laboratoryResultPending}</AlertTitle></Alert>
             ) : null}
+            {autoAck.error === null ? null : (
+              <Alert variant="destructive">
+                <CircleAlertIcon aria-hidden="true" />
+                <AlertTitle>{locale === 'zh-CN' ? '报告自动已阅未完成' : 'Automatic report acknowledgement failed'}</AlertTitle>
+                <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                  <span>{getWorkspaceErrorMessage(autoAck.error, messages)}</span>
+                  <Button disabled={autoAck.pending} onClick={autoAck.retry} size="sm" type="button" variant="outline">
+                    {locale === 'zh-CN' ? '重试已阅' : 'Retry acknowledgement'}
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            )}
             {activeRequest.report === undefined ? null : (
               <LaboratoryRequestReport correctionAction={actions.correct}
                 itemName={requestName(activeRequest)} key={`report:${activeRequest.id}:${activeRequest.report.diagnosticReportId}`}

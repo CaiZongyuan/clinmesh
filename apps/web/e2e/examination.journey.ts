@@ -36,29 +36,24 @@ function post(page: Page, app: App, path: string, input: unknown) {
 }
 
 async function acknowledgeReports(page: Page, inpatient = false) {
-  await page.getByRole('button', { name: inpatient ? '连续阅读住院报告' : '连续阅读报告', exact: true }).click()
-  const dialog = page.getByRole('dialog', {
-    name: inpatient ? '住院报告阅读与已阅确认' : '报告阅读与已阅确认',
-    exact: true,
-  })
-  await expect(dialog.getByRole('checkbox', { name: /^选择已阅：/ })).toHaveCount(2)
+  await expect(page.getByRole('button', { name: inpatient ? '连续阅读住院报告' : '连续阅读报告', exact: true })).toHaveCount(0)
+  if (inpatient) {
+    for (const name of names) {
+      const row = page.locator('article').filter({ hasText: name })
+      await expect(row).toContainText(name.includes('心电') ? '心室率' : 'LVEF')
+      await expect(row).toContainText('报告已阅')
+    }
+    return
+  }
+  const panel = page.getByRole('tabpanel', { name: /^功能检查/ })
   for (const name of names) {
-    const choice = dialog.getByRole('checkbox', { name: `选择已阅：${name}`, exact: true })
-    await expect(choice).toBeDisabled()
-    await dialog.getByRole('button', { name: `打开报告：${name}`, exact: true }).click()
-    await expect(dialog.getByRole('article', { name: '当前报告全文', exact: true })).toContainText(
+    const item = panel.getByRole('region', { name: '申请列表', exact: true }).getByRole('button', { name: new RegExp(`^${name}`) })
+    await item.click()
+    await expect(panel.getByRole('region', { name: '申请详情', exact: true })).toContainText(
       name.includes('心电') ? '心室率' : 'LVEF',
     )
-    await expect(choice).toBeEnabled()
-    await choice.check()
+    await expect(item).toContainText('已阅')
   }
-  await dialog.getByRole('button', { name: '核对选中报告', exact: true }).click()
-  const review = page.getByRole('dialog', { name: inpatient ? '住院报告已阅核对' : '报告已阅核对', exact: true })
-  await expect(review.getByRole('article')).toHaveCount(2)
-  await review.getByRole('button', { name: '确认选中报告已阅', exact: true }).click()
-  await expect(page.getByRole('region', { name: '报告已阅逐项结果', exact: true })).toContainText('成功 2/2')
-  await page.getByRole('button', { name: '关闭阅读窗口', exact: true }).click()
-  await expect(dialog).toBeHidden()
 }
 
 /** 原申请由真实医生工作区开立；收费仅调用公开收费员HTTP边界。 */
@@ -186,7 +181,7 @@ async function drainExaminations(app: App) {
   throw new Error('Controlled examination reports exceeded their bounded setup')
 }
 
-/** 公开岗位接诊同一来源患者，医生开立、护士集中送检、医生连续阅读均使用真实UI。 */
+/** 公开岗位接诊同一来源患者，医生开立、护士集中送检、医生切入查看自动已阅均使用真实UI。 */
 export async function runInpatientExamination(
   page: Page,
   app: App,

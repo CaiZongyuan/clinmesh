@@ -443,7 +443,7 @@ operations:
     visibility: public
     docRef:
       path: docs/architecture/examinations-and-reports.md
-      anchor: "门诊与住院连续阅读及集中已阅"
+      anchor: "门诊与住院查看即已阅"
     sourceRefs:
       - path: apps/server/src/modules/diagnostics/application/outpatient-laboratory-service.ts
     testRefs:

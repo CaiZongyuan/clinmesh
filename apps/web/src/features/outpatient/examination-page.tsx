@@ -45,8 +45,11 @@ import {
 } from './investigation-draft-storage.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
 import { InvestigationBilling, InvestigationPrice } from '../billing-drg/index.ts'
-import { OutpatientInvestigationActions } from '../diagnostics/index.ts'
-import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
+import {
+  OutpatientInvestigationActions,
+  useAutoAcknowledgeOutpatientReport,
+  type OutpatientInvestigationActionContext,
+} from '../diagnostics/index.ts'
 import { OutpatientOrderGateGuidance, resolveOutpatientOrderPrerequisiteGate, type OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 
 export function ExaminationPage({
@@ -131,6 +134,13 @@ export function ExaminationPage({
   })
   const requests = state?.requests ?? [],
     selected = requests.find((item) => item.id === selectedRequestId) ?? requests[0]
+  const autoAck = useAutoAcknowledgeOutpatientReport({
+    active,
+    context: actionContext,
+    kind: 'examination',
+    readOnly,
+    request: selected,
+  })
   const label = (request: ExaminationRequest) =>
     ({
       issued: zh ? '待收费/执行' : 'Issued',
@@ -310,6 +320,17 @@ export function ExaminationPage({
                       zh ? 'zh-CN' : 'en-US',
                       selected.generationError.message,
                     ) ?? selected.generationError.message}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+              {autoAck.error !== null ? (
+                <Alert variant="destructive">
+                  <AlertTitle>{zh ? '报告自动已阅未完成' : 'Automatic report acknowledgement failed'}</AlertTitle>
+                  <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                    <span>{getWorkspaceErrorMessage(autoAck.error, messages)}</span>
+                    <Button disabled={autoAck.pending} onClick={autoAck.retry} size="sm" type="button" variant="outline">
+                      {zh ? '重试已阅' : 'Retry acknowledgement'}
+                    </Button>
                   </AlertDescription>
                 </Alert>
               ) : null}

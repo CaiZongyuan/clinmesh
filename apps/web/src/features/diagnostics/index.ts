@@ -5,7 +5,11 @@ export { InpatientInvestigations } from './inpatient-investigations.tsx'
 export { InvestigationServiceDetails, ReportText } from './investigation-service-details.tsx'
 export { goldenCaseUnprepopulatedErrorMessage, laboratoryGenerationErrorMessage } from './laboratory-generation-error.ts'
 export { indicationLabel } from './laboratory-indication.ts'
+export {
+  useAutoAcknowledgeOutpatientReport,
+  type AutoAcknowledgeOutpatientReportParams,
+  type AutoAcknowledgeOutpatientReportState,
+  type AutoAcknowledgeOutpatientReportTarget,
+} from './outpatient-auto-acknowledge.ts'
 export type { OutpatientInvestigationActionContext } from './outpatient-investigation-action-store.ts'
 export { OutpatientInvestigationActions } from './outpatient-investigation-actions.tsx'
-export { reportDraftKey, reportIdentity, type ReportRecord, reportRecords, type ReportRow, reportScope, ReportSelectionLimit, reportSnapshot, sameReport } from './outpatient-report-reader-store.ts'
-export { useOutpatientReportWriter } from './outpatient-report-writer.ts'

@@ -2,8 +2,6 @@ import { randomUUID } from 'node:crypto'
 import type { Page } from '@playwright/test'
 import { billingCaseSchema, paymentPreviewResponseSchema, paymentResponseSchema } from '@clinmesh/contracts/his'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
-import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
-import { imagingStudyViewSchema } from '@clinmesh/contracts/imaging'
 import { expect } from './fixtures.ts'
 import { issueDoctorImagingOrPathologyRequest, issueDoctorLaboratoryRequest, openDoctorFirstVisit, readDoctorBillingCase, type startInvestigationBillingServer } from './investigation-billing.fixture.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
@@ -22,7 +20,11 @@ async function signIn(page: Page, app: ReportApp, role: string) {
 }
 
 /** 真实医生开三申请，收费员公开缴清原费用，再由原outbox签发报告；不提前写已阅。 */
-export async function prepareOutpatientReportReader(page: Page, app: ReportApp, options: { mixed?: boolean } = {}) {
+export async function prepareOutpatientReportReader(
+  page: Page,
+  app: ReportApp,
+  options: { mixed?: boolean; openInvestigationsTab?: boolean } = {},
+) {
   await openDoctorFirstVisit(page, app)
   const items: Array<{ name: string; requestId: string; kind: 'laboratory' | 'imaging' | 'pathology' }> = []
   for (const item of options.mixed ? laboratoryItems.slice(0, 1) : laboratoryItems) items.push({ name: item.name, kind: 'laboratory', requestId: await issueDoctorLaboratoryRequest(page, item) })
@@ -69,7 +71,9 @@ export async function prepareOutpatientReportReader(page: Page, app: ReportApp, 
       requestVersion: request.version, fhirVersion: report.meta?.versionId })
   }
   expect(new Set(reports.map(report => report.diagnosticReportId)).size).toBe(3)
-  await openOutpatientReportReaderWorkspace(page, { app, before }, async () => { await page.reload() })
+  if (options.openInvestigationsTab !== false) {
+    await openOutpatientReportReaderWorkspace(page, { app, before }, async () => { await page.reload() })
+  }
   return { app, before, reports }
 }
 
@@ -85,153 +89,82 @@ export async function openOutpatientReportReaderWorkspace(page: Page, subject: {
 
 type ReaderSubject = Awaited<ReturnType<typeof prepareOutpatientReportReader>>
 
-export async function makeNextOutpatientStudyUnavailable(page: Page) {
-  await page.route(/\/imaging-studies\/[^/]+$/, async route => {
-    const response = await route.fetch({ url: route.request().url().replace('/clinmesh-api/', '/api/') })
-    const study = imagingStudyViewSchema.parse(await response.json())
-    await route.fulfill({ json: { ...study, available: false, series: [] } })
-  }, { times: 1 })
-}
-
-/** 真实阅读入口可丢弃损坏的本地清单，全程不产生已阅或回执请求。 */
-export async function verifyOutpatientReportDiscard(page: Page, subject: ReaderSubject) {
-  const key = await page.evaluate(() => {
-    const current = Object.keys(sessionStorage).find(item => item.startsWith('clinmesh.outpatient-report-reader:'))
-    if (!current) throw new Error('Missing report list')
-    sessionStorage.setItem(current, '{')
-    return current
-  })
-  const requests: string[] = []
-  const record = (request: { url(): string; method(): string }) => {
-    if (request.url().includes('/actions/acknowledge') || request.url().includes('/command-receipts?')) requests.push(request.method())
-  }
-  page.on('request', record)
-  try {
-    await page.reload()
-    await openOutpatientReportReaderWorkspace(page, subject, async () => {})
-    await page.getByRole('button', { name: '连续阅读报告', exact: true }).click()
-    const reader = page.getByRole('dialog', { name: '报告阅读与已阅确认', exact: true })
-    await expect(reader.getByText('待确认清单存储不可用', { exact: true })).toBeVisible()
-    await reader.getByRole('button', { name: '丢弃已阅清单', exact: true }).click()
-    await reader.getByRole('button', { name: '确认丢弃', exact: true }).click()
-    await expect(reader.getByText('待确认清单存储不可用', { exact: true })).toBeHidden()
-    await expect(reader.getByRole('region', { name: '报告完整待确认清单', exact: true }).getByRole('checkbox')).toHaveCount(0)
-    expect(await page.evaluate(item => sessionStorage.getItem(item), key)).toBeNull()
-    expect(requests).toEqual([])
-  } finally { page.off('request', record) }
-}
-
-/** 阅读不写入；第二份真实提交后丢响应，余项刷新后必须重新阅读并明确确认。 */
-export async function runOutpatientReportReaderJourney(page: Page, subject: ReaderSubject, step = async (_caption: string) => {}) {
-  const attempts: Array<{ requestId: string; reportId: string; key: string }> = []
-  await page.route(/\/(?:api|clinmesh-api)\/his\/v1\/laboratory-requests\/[^/]+\/reports\/[^/]+\/actions\/acknowledge$/, async route => {
-    const request = route.request(), parts = new URL(request.url()).pathname.split('/')
-    const requestId = parts.at(-5)!, reportId = parts.at(-3)!, report = subject.reports.find(item => item.requestId === requestId)
-    if (!report) throw new Error('Acknowledgement must belong to an original report')
-    expect(reportId).toBe(report.diagnosticReportId)
-    expect(request.postDataJSON()).toEqual({ expectedVersions: { [`DiagnosticReport/${reportId}`]: report.version }, input: { expectedRequestVersion: report.requestVersion } })
-    attempts.push({ requestId, reportId, key: request.headers()['idempotency-key']! })
-    const response = await route.fetch({ url: request.url().replace('/clinmesh-api/', '/api/') })
-    expect(response.status()).toBe(200)
-    if (attempts.length === 2) await route.abort('failed')
-    else await route.fulfill({ response })
-  })
-  const trigger = page.getByRole('button', { name: '连续阅读报告', exact: true })
-  const reader = page.getByRole('dialog', { name: '报告阅读与已阅确认', exact: true })
-  const review = page.getByRole('dialog', { name: '报告已阅核对', exact: true })
-  const pending = reader.getByRole('region', { name: '报告完整待确认清单', exact: true })
-  const choices = reader.getByRole('checkbox', { name: /^选择已阅：/ })
-  const readReports = async (describe = false) => {
-    for (const report of subject.reports) {
-      await reader.getByRole('button', { name: `打开报告：${report.name}`, exact: true }).click()
-      const full = reader.getByRole('article', { name: '当前报告全文', exact: true })
-      await expect(full.getByRole('table')).toBeVisible()
-      await expect(full.getByText(report.name, { exact: true }).first()).toBeVisible()
-      await expect(reader.getByRole('checkbox', { name: `选择已阅：${report.name}`, exact: true })).toBeEnabled()
-      if (describe) await step(`连续查看：${report.name}；当前报告全文可见后才允许选择已阅`)
+/** 核验检验检查 4 个子分类 Tab（检验/放射检查/病理会诊/功能检查）的几何尺寸完全一致，且激活态白框尺寸与当前 Tab 贴合。 */
+export async function verifyInvestigationCategoryTabsUniform(page: Page) {
+  const tablist = page.getByRole('tablist', { name: '检查分类', exact: true })
+  await expect(tablist).toBeVisible()
+  const metrics = await tablist.evaluate(list => {
+    const tabs = [...list.querySelectorAll<HTMLElement>('[role="tab"]')].map(tab => {
+      const rect = tab.getBoundingClientRect()
+      return {
+        height: rect.height,
+        label: tab.getAttribute('aria-label') ?? tab.textContent?.trim() ?? '',
+        selected: tab.getAttribute('aria-selected') === 'true',
+        width: rect.width,
+      }
+    })
+    const indicator = list.querySelector<HTMLElement>('[data-slot="tabs-indicator"], [class*="bg-card"]')
+    const indicatorRect = indicator?.getBoundingClientRect()
+    return {
+      indicator: indicatorRect ? { height: indicatorRect.height, width: indicatorRect.width } : null,
+      tabs,
     }
+  })
+  expect(metrics.tabs).toHaveLength(4)
+  const [first, ...rest] = metrics.tabs
+  for (const tab of rest) {
+    expect(Math.abs(tab.width - first!.width)).toBeLessThanOrEqual(2)
+    expect(Math.abs(tab.height - first!.height)).toBeLessThanOrEqual(2)
   }
-  await trigger.click()
-  await expect(choices).toHaveCount(3)
-  for (const choice of await choices.all()) await expect(choice).toBeDisabled()
-  await reader.getByRole('button', { name: '全选本页可确认报告', exact: true }).click()
-  await expect(pending.getByRole('checkbox')).toHaveCount(0)
-  await step('进入同一报告窗口；未打开的报告不能选择，打开不会自动确认已阅')
-  await readReports(true)
-  await reader.getByRole('button', { name: '全选本页可确认报告', exact: true }).click()
-  await expect(pending.getByRole('checkbox')).toHaveCount(3)
-  await reader.getByRole('button', { name: '清空已阅选择', exact: true }).click()
-  for (const choice of await pending.getByRole('checkbox').all()) await expect(choice).not.toBeChecked()
-  await expect(pending.getByRole('checkbox')).toHaveCount(3)
-  await reader.getByRole('textbox', { name: '搜索报告', exact: true }).fill('血红蛋白')
-  await expect(choices).toHaveCount(2)
-  await expect(pending.getByRole('checkbox')).toHaveCount(3)
-  await reader.getByRole('textbox', { name: '搜索报告', exact: true }).clear()
-  await reader.getByRole('button', { name: '全选本页可确认报告', exact: true }).click()
-  await reader.getByRole('button', { name: '核对选中报告', exact: true }).click()
-  await expect(review.getByRole('article')).toHaveCount(3)
-  await page.keyboard.press('Escape')
-  await expect(review).toBeHidden()
-  await expect(trigger).toBeFocused()
-  expect(attempts).toEqual([])
-  await trigger.click()
-  for (const choice of await choices.all()) { await expect(choice).toBeChecked(); await expect(choice).toBeDisabled() }
-  await expect(pending.getByRole('checkbox')).toHaveCount(3)
-  await expect(reader.getByRole('button', { name: '核对选中报告', exact: true })).toBeDisabled()
-  await step('关闭后保留明确选择，但本轮阅读资格已清除；必须重新打开三份报告')
-  await readReports()
-  await reader.getByRole('button', { name: '核对选中报告', exact: true }).click()
-  await expect(review.getByRole('article')).toHaveCount(3)
-  await step('核对三份报告及签发版本，最后明确确认才逐项发送已阅')
-  await review.getByRole('button', { name: '确认选中报告已阅', exact: true }).click()
-  await expect(reader.getByRole('button', { name: '恢复原已阅', exact: true })).toBeEnabled()
-  expect(attempts).toHaveLength(2)
-  expect((await readDoctorBillingCase(page, subject.app)).laboratoryRequests?.requests.filter(item => item.status === 'acknowledged')).toHaveLength(2)
-  await step('第一份成功，第二份已提交但响应丢失；第三份停止，等待查明原结果')
-  await page.reload()
-  await openOutpatientReportReaderWorkspace(page, subject, async () => {})
-  await trigger.click()
-  await expect(reader.getByRole('button', { name: '核对选中报告', exact: true })).toBeDisabled()
-  const recoveryRequest = page.waitForRequest(request => request.url().includes('/command-receipts?'))
-  await reader.getByRole('button', { name: '恢复原已阅', exact: true }).click()
-  const lookup = new URL((await recoveryRequest).url())
-  expect(lookup.searchParams.get('operationId')).toBe('laboratory-report.acknowledge')
-  expect(lookup.searchParams.get('idempotencyKey')).toBe(attempts[1]!.key)
-  const outcomes = reader.getByRole('region', { name: '报告已阅逐项结果', exact: true })
-  await expect(outcomes.getByRole('status')).toHaveText('本次办理已结束 · 成功 2/3')
-  expect(attempts).toHaveLength(2)
-  const receiptResponse = await page.request.get(`${subject.app.origin}/api/his/v1/command-receipts?${lookup.searchParams}`)
-  expect(receiptResponse.status()).toBe(200)
-  expect(commandReceiptLookupSchema.parse(await receiptResponse.json()).status).toBe('completed')
-  const remaining = subject.reports.find(item => !attempts.some(attempt => attempt.requestId === item.requestId))!
-  const remainingChoice = reader.getByRole('checkbox', { name: `选择已阅：${remaining.name}`, exact: true })
-  await expect(remainingChoice).toBeChecked()
-  await expect(remainingChoice).toBeDisabled()
-  await expect(reader.getByRole('button', { name: '核对选中报告', exact: true })).toBeDisabled()
-  await step('刷新后只查询原回执，前两份不会重复确认；余下一份仍须重新阅读')
-  await reader.getByRole('button', { name: `打开报告：${remaining.name}`, exact: true }).click()
-  await expect(remainingChoice).toBeEnabled()
-  await reader.getByRole('button', { name: '核对选中报告', exact: true }).click()
-  await expect(review.getByRole('article')).toHaveCount(1)
-  await review.getByRole('button', { name: '确认选中报告已阅', exact: true }).click()
-  await expect(outcomes.getByRole('status')).toHaveText('本次办理已结束 · 成功 1/1')
-  expect(attempts).toHaveLength(3)
-  expect(new Set(attempts.map(item => item.key)).size).toBe(3)
-  const after = await readDoctorBillingCase(page, subject.app), requests = after.laboratoryRequests!.requests
+  const activeTab = metrics.tabs.find(tab => tab.selected)!
+  expect(activeTab).toBeDefined()
+  if (metrics.indicator !== null) {
+    expect(Math.abs(metrics.indicator.width - activeTab.width)).toBeLessThanOrEqual(2)
+    expect(Math.abs(metrics.indicator.height - activeTab.height)).toBeLessThanOrEqual(2)
+  }
+}
+
+/** 切入各检验申请后直接展示全文并自动完成真实已阅写入，无需连续阅读弹窗或手动勾选确认。 */
+export async function runOutpatientViewOnReadJourney(page: Page, subject: ReaderSubject) {
+  await expect(page.getByRole('button', { name: '连续阅读报告' })).toHaveCount(0)
+  await verifyInvestigationCategoryTabsUniform(page)
+
+  // 进入检验页默认展示第 1 份报告，仅该份自动标记已阅，其余 2 份在未切过去查看前仍为待阅
+  const labPanel = page.getByRole('tabpanel', { name: /^检验 / })
+  await expect(labPanel.getByRole('region', { name: '申请详情', exact: true }).getByRole('table')).toBeVisible()
+  await expect.poll(async () => (
+    (await readDoctorBillingCase(page, subject.app)).laboratoryRequests?.requests.filter(item => item.status === 'acknowledged').length
+  )).toBe(1)
+
+  // 逐个切过去查看第 2、第 3 份报告，切换即自动完成已阅
+  for (const report of subject.reports.slice(1)) {
+    const requestBtn = labPanel.getByRole('region', { name: '申请列表', exact: true }).getByRole('button', { name: new RegExp(`^${report.name}`) })
+    await requestBtn.click()
+    await expect(labPanel.getByRole('region', { name: '申请详情', exact: true }).getByRole('heading', { name: `${report.name} · 检验报告`, exact: true })).toBeVisible()
+    await expect(requestBtn).toContainText('医生已阅')
+  }
+
+  await expect(labPanel.getByText('共 3 份申请 · 0 份待阅', { exact: true })).toBeVisible()
+  const after = await readDoctorBillingCase(page, subject.app)
+  const requests = after.laboratoryRequests!.requests
   expect(requests).toHaveLength(3)
   expect(new Set(requests.map(item => item.report?.acknowledgement?.id)).size).toBe(3)
   expect(after.diagnosis).toEqual(subject.before.diagnosis)
   expect(after.presentation).toEqual(subject.before.presentation)
   for (const report of subject.reports) {
-    const request = requests.find(item => item.id === report.requestId)!, original = subject.before.laboratoryRequests!.requests.find(item => item.id === report.requestId)!
-    expect(request).toMatchObject({ status: 'acknowledged', version: report.requestVersion + 1,
-      serviceRequestVersion: original.serviceRequestVersion, taskVersion: original.taskVersion, billing: original.billing,
-      report: { diagnosticReportId: report.diagnosticReportId, diagnosticReportVersion: report.version, status: 'final' } })
+    const request = requests.find(item => item.id === report.requestId)!
+    const original = subject.before.laboratoryRequests!.requests.find(item => item.id === report.requestId)!
+    expect(request).toMatchObject({
+      billing: original.billing,
+      report: { diagnosticReportId: report.diagnosticReportId, diagnosticReportVersion: report.version, status: 'final' },
+      serviceRequestVersion: original.serviceRequestVersion,
+      status: 'acknowledged',
+      taskVersion: original.taskVersion,
+      version: report.requestVersion + 1,
+    })
     expect(request.report?.acknowledgement?.id).toBeTruthy()
     const response = await page.request.get(`${subject.app.origin}/fhir/R5/DiagnosticReport/${report.diagnosticReportId}`)
     expect(response.status()).toBe(200)
     expect(fhirResourceSchema.parse(await response.json()).meta?.versionId).toBe(report.fhirVersion)
   }
-  await step('三份报告逐项确认完成；没有重复报告、执行、收费、诊断或摘要改写')
-  return { posts: attempts.length, independentKeys: attempts.map(item => item.key), reportIds: subject.reports.map(item => item.diagnosticReportId), acknowledgements: requests.map(item => item.report!.acknowledgement!.id) }
 }

@@ -37,8 +37,11 @@ import { InvestigationBilling, InvestigationPrice, missingInvestigationPrice, re
 import { InvestigationServiceDetails } from '../diagnostics/index.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
 import { useInvestigationPreferences, useManualInvestigationDrafts } from './investigation-draft-storage.ts'
-import { OutpatientInvestigationActions } from '../diagnostics/index.ts'
-import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
+import {
+  OutpatientInvestigationActions,
+  useAutoAcknowledgeOutpatientReport,
+  type OutpatientInvestigationActionContext,
+} from '../diagnostics/index.ts'
 import type { OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 
 interface PathologyRequestState {
@@ -171,7 +174,7 @@ function PathologyReportCorrection({ locale, onChanged, report, request }: {
   )
 }
 
-/** 一条会诊申请：状态、报告、切片入口，以及进行中病例的取消、重试与确认已阅。 */
+/** 一条会诊申请：状态、报告与切片阅片入口（查看报告时自动记录已阅）。 */
 function PathologyRequestItem({ actions, active, locale, readOnly: _readOnly, request, selectedReportId }: {
   actions: PathologyPageActions
   active: boolean
@@ -195,7 +198,6 @@ function PathologyRequestItem({ actions, active, locale, readOnly: _readOnly, re
     queryFn: ({ signal }) => getImagingStudy(studyId!, signal),
     queryKey: ['imaging-study', studyId ?? 'none'],
   })
-  // 显示过切片之后检查又报告不可读时（例如重新读取发现文件缺失），不再开放确认已阅。
   const source = useMemo<ImagingViewerSource | undefined>(() => study.data === undefined || studyId === undefined
     ? undefined
     : { loadBlock: (path, signal) => getImagingStudyBlock(studyId, path, signal), study: study.data },
@@ -466,6 +468,13 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
     onSelectRequest?.(id)
   }
   const selectedRequest = state?.requests.find(request => request.id === (selectedRequestId ?? localSelectedRequestId)) ?? state?.requests[0]
+  const autoAck = useAutoAcknowledgeOutpatientReport({
+    active,
+    context: actionContext,
+    kind: 'pathology',
+    readOnly,
+    request: selectedRequest,
+  })
   const recordRef = useRef<HTMLDivElement>(null)
   const services = useQuery({
     enabled: !readOnly,
@@ -616,7 +625,20 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
         }))}
         selectedRequestId={selectedRequest?.id}
       >
-        {selectedRequest === undefined ? null : <div ref={recordRef} tabIndex={-1}><PathologyRequestList actions={actions} active={active} locale={locale} readOnly={readOnly} requests={[selectedRequest]} selectedReportId={selectedReportId} /></div>}
+        {selectedRequest === undefined ? null : <div ref={recordRef} tabIndex={-1}>
+          {autoAck.error === null ? null : (
+            <Alert className="mb-3" variant="destructive">
+              <AlertTitle>{zh ? '报告自动已阅未完成' : 'Automatic report acknowledgement failed'}</AlertTitle>
+              <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                <span>{getWorkspaceErrorMessage(autoAck.error, messages)}</span>
+                <Button disabled={autoAck.pending} onClick={autoAck.retry} size="sm" type="button" variant="outline">
+                  {zh ? '重试已阅' : 'Retry acknowledgement'}
+                </Button>
+              </AlertDescription>
+            </Alert>
+          )}
+          <PathologyRequestList actions={actions} active={active} locale={locale} readOnly={readOnly} requests={[selectedRequest]} selectedReportId={selectedReportId} />
+        </div>}
       </InvestigationRequestWorkspace>
     </section>
   )

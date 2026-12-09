@@ -34,8 +34,11 @@ import { InvestigationBilling, InvestigationPrice, missingInvestigationPrice, re
 import { InvestigationServiceDetails, ReportText } from '../diagnostics/index.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
 import { useInvestigationPreferences, useManualInvestigationDrafts } from './investigation-draft-storage.ts'
-import { OutpatientInvestigationActions } from '../diagnostics/index.ts'
-import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
+import {
+  OutpatientInvestigationActions,
+  useAutoAcknowledgeOutpatientReport,
+  type OutpatientInvestigationActionContext,
+} from '../diagnostics/index.ts'
 import type { OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 import { PendingIndicationLine } from '../cds/index.ts'
 
@@ -169,7 +172,7 @@ function ImagingReportCorrection({ locale, onChanged, report, request }: {
   )
 }
 
-/** 一条放射申请：状态、报告、影像入口，以及进行中病例的取消、重试与确认已阅。 */
+/** 一条放射申请：状态、报告与影像阅片入口（查看报告时自动记录已阅）。 */
 function ImagingRequestItem({ actions, active, locale, readOnly: _readOnly, request, selectedReportId }: {
   actions: ImagingPageActions
   active: boolean
@@ -190,7 +193,6 @@ function ImagingRequestItem({ actions, active, locale, readOnly: _readOnly, requ
     queryFn: ({ signal }) => getImagingStudy(studyId!, signal),
     queryKey: ['imaging-study', studyId ?? 'none'],
   })
-  // 显示过影像之后检查又报告不可读时（例如重新读取发现像素缺失），不再开放确认已阅。
   const source = useMemo<ImagingViewerSource | undefined>(() => study.data === undefined || studyId === undefined
     ? undefined
     : { loadBlock: (path, signal) => getImagingStudyBlock(studyId, path, signal), study: study.data },
@@ -430,6 +432,13 @@ export function ImagingPage({
     onSelectRequest?.(id)
   }
   const selectedRequest = state?.requests.find(request => request.id === (selectedRequestId ?? localSelectedRequestId)) ?? state?.requests[0]
+  const autoAck = useAutoAcknowledgeOutpatientReport({
+    active,
+    context: actionContext,
+    kind: 'imaging',
+    readOnly,
+    request: selectedRequest,
+  })
   const recordRef = useRef<HTMLDivElement>(null)
   const services = useQuery({
     enabled: !readOnly,
@@ -571,6 +580,17 @@ export function ImagingPage({
         selectedRequestId={selectedRequest?.id}
       >
         {selectedRequest === undefined ? null : <div aria-label={zh ? '放射申请详情' : 'Imaging request details'} role="region" ref={recordRef} tabIndex={-1}>
+          {autoAck.error === null ? null : (
+            <Alert className="mb-3" variant="destructive">
+              <AlertTitle>{zh ? '报告自动已阅未完成' : 'Automatic report acknowledgement failed'}</AlertTitle>
+              <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                <span>{getWorkspaceErrorMessage(autoAck.error, messages)}</span>
+                <Button disabled={autoAck.pending} onClick={autoAck.retry} size="sm" type="button" variant="outline">
+                  {zh ? '重试已阅' : 'Retry acknowledgement'}
+                </Button>
+              </AlertDescription>
+            </Alert>
+          )}
           <ImagingRequestList actions={actions} active={active} locale={locale} readOnly={readOnly} requests={[selectedRequest]} selectedReportId={selectedReportId} />
         </div>}
       </InvestigationRequestWorkspace>

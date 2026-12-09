@@ -626,7 +626,7 @@ describe('doctor imaging page', () => {
     })
   })
 
-  it('keeps unavailable reports readable without a separate acknowledgement write and offers recovery for a failed examination', async () => {
+  it('keeps unavailable reports readable when auto-acknowledgement is rejected and offers recovery for a failed examination', async () => {
     const failedRequest = request({ generationError: { code: 'IMAGING_RESULT_UNAVAILABLE', message: 'The imaging result is not available for this examination' },
       id: 'request-2', service: radiographService, status: 'generation-failed', taskVersion: '5', version: 4 })
     const requests = [request({ report }), failedRequest]
@@ -635,6 +635,9 @@ describe('doctor imaging page', () => {
       if (path === '/api/his/v1/doctor/cases/case-1') return Response.json(actionCase('imaging', requests))
       if (path.endsWith('/imaging-services')) return Response.json(services)
       if (path === '/api/his/v1/imaging-studies/study-1') return Response.json({ available: false, examCode: 'chest-ct-plain', series: [], studyId: 'study-1' })
+      if (method === 'POST' && path.endsWith('/actions/acknowledge')) {
+        return Response.json({ error: { code: 'IMAGING_STUDY_UNAVAILABLE', message: 'The imaging study is not available for viewing' } }, { status: 409 })
+      }
       if (method === 'POST') return Response.json({ ...commandResponse({ request: { ...failedRequest, generationError: undefined, status: 'in-progress', version: 5, taskVersion: '6' } }),
         effects: [{ kind: 'updated', reference: 'Task/task-1', versionId: '6' }] })
       return new Response('{}', { status: 404 })
@@ -654,9 +657,9 @@ describe('doctor imaging page', () => {
     await user.click(screen.getByRole('checkbox', { name: '选择重试：胸片' }))
     await user.click(screen.getByRole('button', { name: '集中重试申请' }))
     const preview = within(screen.getByRole('dialog', { name: '集中重试申请核对' }))
-    expect(calls.filter(call => call.method === 'POST')).toHaveLength(0)
+    expect(calls.filter(call => call.path.endsWith('/actions/retry'))).toHaveLength(0)
     await user.click(preview.getByRole('button', { name: '确认重试申请' }))
     await waitFor(() => expect(screen.getByRole('region', { name: '重试申请逐项结果' }).textContent).toContain('成功 1/1'))
-    expect(calls.filter(call => call.method === 'POST')).toEqual([{ body: { expectedVersions: { 'Task/task-1': '5' }, input: { expectedRequestVersion: 4 } },
+    expect(calls.filter(call => call.path.endsWith('/actions/retry'))).toEqual([{ body: { expectedVersions: { 'Task/task-1': '5' }, input: { expectedRequestVersion: 4 } },
       method: 'POST', path: '/api/his/v1/imaging-requests/request-2/actions/retry' }])
   })})

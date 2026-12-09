@@ -64,7 +64,6 @@ import {
   type LaboratoryPageActions
 } from './laboratory-page.tsx'
 import { PathologyPage, type PathologyPageActions } from './pathology-page.tsx'
-import { OutpatientReportReader } from './outpatient-report-reader.tsx'
 import { PatientBanner } from './patient-summary.tsx'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
 import { buildOutpatientClinicalScoreRevision, OutpatientClinicalScoresDisclosure } from '../cds/index.ts'
@@ -652,7 +651,6 @@ export function CaseDetail({
           </DoctorDraftScope></DoctorCasePanel>
 
           <DoctorCasePanel value="laboratory">
-            {investigationActionContext === undefined ? null : <OutpatientReportReader context={investigationActionContext} detail={detail} locale={locale} readOnly={clinicalReadOnly} />}
             <Tabs onValueChange={value => { if (value === 'laboratory' || value === 'imaging' || value === 'pathology' || value === 'examination') onSelectInvestigation(value) }} value={investigationView.category}>
               {(() => {
                 const labIssued = detail.laboratoryRequests?.requests.filter(r => r.status !== 'cancelled').length ?? (detail.report === undefined ? 0 : 1)
@@ -676,19 +674,27 @@ export function CaseDetail({
                 const subBadgeText = (pendingCount: number, issuedCount: number) => zh
                   ? `待开 ${pendingCount} · 已开 ${issuedCount}`
                   : `${pendingCount} pending · ${issuedCount} issued`
+                const categoryTabClassName = 'h-full min-h-9 w-full flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 px-2 py-1.5 whitespace-normal'
                 return (
-                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 pb-1">
-                    <TabsList aria-label={zh ? '检查分类' : 'Investigation categories'} className="h-auto! max-w-full flex-wrap justify-start rounded-lg bg-muted/60 p-1">
-                      <TabsTrigger aria-label={`${zh ? '检验' : 'Laboratory'} ${detail.laboratoryRequests?.requests.length ?? (detail.report === undefined ? 0 : 1)}`} className="h-auto max-w-full flex-wrap whitespace-normal" value="laboratory">{zh ? '检验' : 'Laboratory'} <Badge className="px-1.5 tabular-nums" variant="secondary"><span aria-hidden="true">{subBadgeText(labPending, labIssued)}</span><span className="sr-only">{detail.laboratoryRequests?.requests.length ?? (detail.report === undefined ? 0 : 1)}</span></Badge></TabsTrigger>
-                      <TabsTrigger aria-label={`${zh ? '放射检查' : 'Radiology'} ${detail.imagingRequests?.requests.length ?? 0}`} className="h-auto max-w-full flex-wrap whitespace-normal" value="imaging">{zh ? '放射检查' : 'Radiology'} <Badge className="px-1.5 tabular-nums" variant="secondary"><span aria-hidden="true">{subBadgeText(imgPending, imgIssued)}</span><span className="sr-only">{detail.imagingRequests?.requests.length ?? 0}</span></Badge></TabsTrigger>
-                      <TabsTrigger aria-label={`${zh ? '病理会诊' : 'Pathology'} ${detail.pathologyRequests?.requests.length ?? 0}`} className="h-auto max-w-full flex-wrap whitespace-normal" value="pathology">{zh ? '病理会诊' : 'Pathology'} <Badge className="px-1.5 tabular-nums" variant="secondary"><span aria-hidden="true">{subBadgeText(pathPending, pathIssued)}</span><span className="sr-only">{detail.pathologyRequests?.requests.length ?? 0}</span></Badge></TabsTrigger>
-                      <TabsTrigger aria-label={`${zh ? '功能检查' : 'Functional examination'} ${detail.examinationRequests?.requests.filter(r => r.status !== 'cancelled').length ?? 0}`} className="h-auto max-w-full flex-wrap whitespace-normal" value="examination">{zh ? '功能检查' : 'Functional examination'} <Badge className="px-1.5 tabular-nums" variant="secondary"><span aria-hidden="true">{subBadgeText(detail.examinationRequests?.draft ? 1 : 0, detail.examinationRequests?.requests.filter(r => r.status !== 'cancelled').length ?? 0)}</span><span className="sr-only">{detail.examinationRequests?.requests.filter(r => r.status !== 'cancelled').length ?? 0}</span></Badge></TabsTrigger>
+                  <div className="flex min-w-0 flex-col gap-1.5 pb-1">
+                    <TabsList aria-label={zh ? '检查分类' : 'Investigation categories'} className="grid h-auto! w-full max-w-full grid-cols-2 items-stretch gap-1 rounded-lg bg-muted/60 p-1 @min-[720px]/case-content:grid-cols-4">
+                      <TabsTrigger aria-label={`${zh ? '检验' : 'Laboratory'} ${detail.laboratoryRequests?.requests.length ?? (detail.report === undefined ? 0 : 1)}`} className={categoryTabClassName} value="laboratory">{zh ? '检验' : 'Laboratory'} <Badge className="px-1.5 tabular-nums" variant="secondary"><span aria-hidden="true">{subBadgeText(labPending, labIssued)}</span><span className="sr-only">{detail.laboratoryRequests?.requests.length ?? (detail.report === undefined ? 0 : 1)}</span></Badge></TabsTrigger>
+                      <TabsTrigger aria-label={`${zh ? '放射检查' : 'Radiology'} ${detail.imagingRequests?.requests.length ?? 0}`} className={categoryTabClassName} value="imaging">{zh ? '放射检查' : 'Radiology'} <Badge className="px-1.5 tabular-nums" variant="secondary"><span aria-hidden="true">{subBadgeText(imgPending, imgIssued)}</span><span className="sr-only">{detail.imagingRequests?.requests.length ?? 0}</span></Badge></TabsTrigger>
+                      <TabsTrigger aria-label={`${zh ? '病理会诊' : 'Pathology'} ${detail.pathologyRequests?.requests.length ?? 0}`} className={categoryTabClassName} value="pathology">{zh ? '病理会诊' : 'Pathology'} <Badge className="px-1.5 tabular-nums" variant="secondary"><span aria-hidden="true">{subBadgeText(pathPending, pathIssued)}</span><span className="sr-only">{detail.pathologyRequests?.requests.length ?? 0}</span></Badge></TabsTrigger>
+                      <TabsTrigger aria-label={`${zh ? '功能检查' : 'Functional examination'} ${detail.examinationRequests?.requests.filter(r => r.status !== 'cancelled').length ?? 0}`} className={categoryTabClassName} value="examination">{zh ? '功能检查' : 'Functional examination'} <Badge className="px-1.5 tabular-nums" variant="secondary"><span aria-hidden="true">{subBadgeText(detail.examinationRequests?.draft ? 1 : 0, detail.examinationRequests?.requests.filter(r => r.status !== 'cancelled').length ?? 0)}</span><span className="sr-only">{detail.examinationRequests?.requests.filter(r => r.status !== 'cancelled').length ?? 0}</span></Badge></TabsTrigger>
                     </TabsList>
-                    <span className="text-xs text-muted-foreground tabular-nums">
-                      {zh
-                        ? `必需报告审阅进度：${reviewedReports}/${allActiveRequests.length} 已阅`
-                        : `Required report review: ${reviewedReports}/${allActiveRequests.length} reviewed`}
-                    </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span>
+                        {zh
+                          ? '切换至各分类并查看报告后将自动标记已阅'
+                          : 'Reports are automatically acknowledged when viewed'}
+                      </span>
+                      <span className="tabular-nums">
+                        {zh
+                          ? `必需报告审阅进度：${reviewedReports}/${allActiveRequests.length} 已阅`
+                          : `Required report review: ${reviewedReports}/${allActiveRequests.length} reviewed`}
+                      </span>
+                    </div>
                   </div>
                 )
               })()}
@@ -717,7 +723,7 @@ export function CaseDetail({
                   readOnly={clinicalReadOnly}
                   referenceSearch={referenceCatalogSearches.laboratory}
                   editDraft={(agentDraftHydrationRevisions.laboratory ?? 0) > 0}
-                  active={investigationView.category === 'laboratory'}
+                  active={activeSection === 'laboratory' && investigationView.category === 'laboratory'}
                   selectedRequestId={investigationView.selected.laboratory}
                   onSelectRequest={id => onSelectInvestigationRequest('laboratory', id)}
                   selectedReportId={investigationView.reportId}
@@ -730,7 +736,7 @@ export function CaseDetail({
                   actions={imagingActions}
                   recommendationScope={recommendationScope}
                   recommendationRevision={recommendationRevision}
-                  active={investigationView.category === 'imaging'}
+                  active={activeSection === 'laboratory' && investigationView.category === 'imaging'}
                   caseId={detail.caseId}
                   elementId={encounterCompletionTargetElementIds.imaging}
                   encounter={detail.encounter}
@@ -745,14 +751,14 @@ export function CaseDetail({
                   selectedReportId={investigationView.reportId}
                 /></fieldset>
               </DoctorDraftScope></TabsContent>
-              <TabsContent keepMounted value="examination"><ExaminationPage detail={detail} locale={locale} readOnly={clinicalReadOnly} active={investigationView.category === 'examination'} elementId={encounterCompletionTargetElementIds.examination} actionContext={investigationActionContext} orderGate={orderGate} recommendationScope={recommendationScope} selectedRequestId={investigationView.selected.examination} onSelectRequest={id => onSelectInvestigationRequest('examination', id)} key={`examination:${detail.caseId}:${agentDraftHydrationRevisions.examination ?? 0}`} /></TabsContent>
+              <TabsContent keepMounted value="examination"><ExaminationPage detail={detail} locale={locale} readOnly={clinicalReadOnly} active={activeSection === 'laboratory' && investigationView.category === 'examination'} elementId={encounterCompletionTargetElementIds.examination} actionContext={investigationActionContext} orderGate={orderGate} recommendationScope={recommendationScope} selectedRequestId={investigationView.selected.examination} onSelectRequest={id => onSelectInvestigationRequest('examination', id)} key={`examination:${detail.caseId}:${agentDraftHydrationRevisions.examination ?? 0}`} /></TabsContent>
               <TabsContent keepMounted value="pathology"><DoctorDraftScope caseId={detail.caseId} kind="pathology" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['pathology'] ?? 0} locale={locale}>
                 <fieldset className="min-w-0 border-0 p-0" disabled={preparation?.submitting('pathology') === true}><PathologyPage
                   actionContext={investigationActionContext}
                   actions={pathologyActions}
                   recommendationScope={recommendationScope}
                   recommendationRevision={recommendationRevision}
-                  active={investigationView.category === 'pathology'}
+                  active={activeSection === 'laboratory' && investigationView.category === 'pathology'}
                   caseId={detail.caseId}
                   elementId={encounterCompletionTargetElementIds.pathology}
                   encounter={detail.encounter}

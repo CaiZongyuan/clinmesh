@@ -1084,7 +1084,7 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(screen.getByText('等待检验结果')).toBeTruthy()
   })
 
-  it('acknowledges a laboratory report and preserves superseded report history', async () => {
+  it('acknowledges a laboratory report automatically when viewed and preserves superseded report history', async () => {
     const { select, user } = await renderLaboratoryRequestCorrections()
     await select(/血常规 已报告/)
     expect(screen.getByText('白细胞计数升高，其余血常规指标在参考范围内。')).toBeTruthy()
@@ -1095,15 +1095,8 @@ describe('role workspaces: doctor dialogue, investigations, and billing', { time
     expect(screen.getByText('偏高')).toBeTruthy()
     expect(screen.getByText('正常')).toBeTruthy()
     expect(screen.queryByText('复核后 C 反应蛋白正常。')).toBeNull()
-    await user.click(screen.getByRole('button', { name: '连续阅读报告' }))
-    const reader = screen.getByRole('dialog', { name: '报告阅读与已阅确认' })
-    await user.click(within(reader).getByRole('button', { name: /^待阅$/ }))
-    await user.click(within(reader).getByRole('button', { name: '打开报告：lab-cbc' }))
-    await user.click(within(reader).getByRole('checkbox', { name: '选择已阅：lab-cbc' }))
-    await user.click(within(reader).getByRole('button', { name: '核对选中报告' }))
-    await user.click(screen.getByRole('button', { name: '确认选中报告已阅' }))
-    await waitFor(() => expect(within(reader).getByRole('region', { name: '报告已阅逐项结果' }).textContent).toContain('成功 1/1'))
-    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('button', { name: '连续阅读报告' })).toBeNull()
+    await waitFor(() => expect(screen.getByRole('button', { name: /血常规 医生已阅/ })).toBeTruthy())
     await select(/C 反应蛋白 医生已阅/)
     expect(screen.getByText('第 2 版（当前）')).toBeTruthy()
     expect(screen.getByText('复核后 C 反应蛋白正常。')).toBeTruthy()
