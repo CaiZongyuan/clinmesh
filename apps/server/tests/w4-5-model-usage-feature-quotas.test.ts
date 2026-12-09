@@ -38,7 +38,7 @@ import { signIn } from './fixtures/consultation.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 const DRIZZLE_DIR = fileURLToPath(new URL('../drizzle', import.meta.url))
-const TARGET_MIGRATION = '0147_model-usage-feature-quotas.sql'
+const TARGET_MIGRATION = '0149_model-usage-feature-quotas.sql'
 
 const tableNameRowSchema = z.object({ name: z.string() })
 const foreignKeyRowSchema = z.object({ table: z.string(), from: z.string(), to: z.string() })
@@ -94,17 +94,17 @@ function seedLegacyUsageData(
   options: { readonly postRebuild: boolean },
 ): void {
   const fixedTs = '2026-12-09T09:00:00.000Z'
-  const ws = 'ws-0147'
+  const ws = 'ws-0149'
   const epoch = 'epoch-1'
   const wsScope = `workspace:${ws}`
 
   database.driver.prepare(
-    "UPDATE registration_number_authority SET authority_id = '00000000-0000-4000-8000-000000000147' WHERE singleton = 1",
+    "UPDATE registration_number_authority SET authority_id = '00000000-0000-4000-8000-000000000149' WHERE singleton = 1",
   ).run()
 
   database.driver.prepare(`
     INSERT INTO workspace (workspace_id, name, active_epoch, policy_version, created_at)
-    VALUES (?, '0147 模型配额迁移测试工作区', ?, 1, ?)
+    VALUES (?, '0149 模型配额迁移测试工作区', ?, 1, ?)
   `).run(ws, epoch, fixedTs)
 
   database.driver.prepare(`
@@ -151,22 +151,22 @@ function seedLegacyUsageData(
       attempt_id, workspace_id, epoch, case_id, feature, provider, requested_model, actual_model,
       status, started_at, record_json
     ) VALUES (?, ?, ?, NULL, 'patient_persona', 'synthetic', 'model-a', NULL, 'in-flight', ?, '{}')
-  `).run('attempt-0147-1', ws, epoch, fixedTs)
+  `).run('attempt-0149-1', ws, epoch, fixedTs)
 
   database.driver.prepare(`
     INSERT INTO model_usage_request_reservation (attempt_id, scope_id, state)
     VALUES
-      ('attempt-0147-1', 'deployment', 'reserved'),
-      ('attempt-0147-1', ?, 'reserved')
+      ('attempt-0149-1', 'deployment', 'reserved'),
+      ('attempt-0149-1', ?, 'reserved')
   `).run(wsScope)
 
   database.driver.prepare(`
     INSERT INTO model_usage_dimension_reservation (attempt_id, scope_id, dimension, amount, state)
     VALUES
-      ('attempt-0147-1', 'deployment', 'tokens', 300, 'reserved'),
-      ('attempt-0147-1', ?, 'tokens', 300, 'reserved'),
-      ('attempt-0147-1', 'deployment', 'cny', 30000, 'reserved'),
-      ('attempt-0147-1', ?, 'cny', 30000, 'reserved')
+      ('attempt-0149-1', 'deployment', 'tokens', 300, 'reserved'),
+      ('attempt-0149-1', ?, 'tokens', 300, 'reserved'),
+      ('attempt-0149-1', 'deployment', 'cny', 30000, 'reserved'),
+      ('attempt-0149-1', ?, 'cny', 30000, 'reserved')
   `).run(wsScope, wsScope)
 
   if (options.postRebuild) {
@@ -197,7 +197,7 @@ describe('W4-5 model usage feature quotas migration and STRICT table constraints
     const dir = await mkdtemp(join(tmpdir(), 'clinmesh-w4-5-migration-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
 
-    const preDir = join(dir, 'pre-0147')
+    const preDir = join(dir, 'pre-0149')
     await mkdir(preDir)
     const preFiles = (await readdir(DRIZZLE_DIR))
       .filter(file => /^\d{4}_[a-z0-9-]+\.sql$/.test(file) && file < TARGET_MIGRATION)
@@ -236,7 +236,7 @@ describe('W4-5 model usage feature quotas migration and STRICT table constraints
       freshDb.driver.prepare(`
         EXPLAIN QUERY PLAN
         SELECT COUNT(*) FROM model_usage_attempt
-        WHERE workspace_id = 'ws-0147' AND feature = 'clinical_digest' AND status = 'in-flight'
+        WHERE workspace_id = 'ws-0149' AND feature = 'clinical_digest' AND status = 'in-flight'
       `).all(),
     )
     expect(plan.some(row => row.detail.includes('model_usage_attempt_in_flight_feature'))).toBe(true)
@@ -248,94 +248,94 @@ describe('W4-5 model usage feature quotas migration and STRICT table constraints
     // 校验所有直接写库的 STRICT 类型与 CHECK 反例均被数据库拒绝
     // 1. STRICT 类型拒绝：整型列写入浮点数或字符串
     expect(() => freshDb.driver.exec(
-      "UPDATE model_usage_control SET used = 0.5 WHERE scope_id = 'workspace:ws-0147'",
+      "UPDATE model_usage_control SET used = 0.5 WHERE scope_id = 'workspace:ws-0149'",
     )).toThrow(/cannot store REAL value in INTEGER column/)
     expect(() => freshDb.driver.exec(
-      "UPDATE model_usage_control SET background_share_percent = 'fifty' WHERE scope_id = 'workspace:ws-0147'",
+      "UPDATE model_usage_control SET background_share_percent = 'fifty' WHERE scope_id = 'workspace:ws-0149'",
     )).toThrow(/cannot store TEXT value in INTEGER column/)
     expect(() => freshDb.driver.exec(
-      "UPDATE model_usage_control_rejection SET remaining = 'bad' WHERE workspace_id = 'ws-0147'",
+      "UPDATE model_usage_control_rejection SET remaining = 'bad' WHERE workspace_id = 'ws-0149'",
     )).toThrow(/cannot store TEXT value in REAL column/)
 
     // 2. 功能范围缺优先级
     expect(() => freshDb.driver.prepare(`
       INSERT INTO model_usage_control (
         scope_id, scope_kind, workspace_id, feature, priority, concurrency_limit, background_share_percent
-      ) VALUES ('feature:ws-0147:clinical_digest', 'feature', 'ws-0147', 'clinical_digest', NULL, 2, NULL)
+      ) VALUES ('feature:ws-0149:clinical_digest', 'feature', 'ws-0149', 'clinical_digest', NULL, 2, NULL)
     `).run()).toThrow(/CHECK constraint failed/)
 
     // 3. 功能范围带后台占比
     expect(() => freshDb.driver.prepare(`
       INSERT INTO model_usage_control (
         scope_id, scope_kind, workspace_id, feature, priority, concurrency_limit, background_share_percent
-      ) VALUES ('feature:ws-0147:clinical_digest', 'feature', 'ws-0147', 'clinical_digest', 'background', 2, 50)
+      ) VALUES ('feature:ws-0149:clinical_digest', 'feature', 'ws-0149', 'clinical_digest', 'background', 2, 50)
     `).run()).toThrow(/CHECK constraint failed/)
 
     // 4. 范围编号与工作区或功能不一致
     expect(() => freshDb.driver.prepare(`
       INSERT INTO model_usage_control (
         scope_id, scope_kind, workspace_id, feature, priority, concurrency_limit, background_share_percent
-      ) VALUES ('feature:ws-other:clinical_digest', 'feature', 'ws-0147', 'clinical_digest', 'background', NULL, NULL)
+      ) VALUES ('feature:ws-other:clinical_digest', 'feature', 'ws-0149', 'clinical_digest', 'background', NULL, NULL)
     `).run()).toThrow(/CHECK constraint failed/)
     expect(() => freshDb.driver.prepare(`
       INSERT INTO model_usage_control (
         scope_id, scope_kind, workspace_id, feature, priority, concurrency_limit, background_share_percent
-      ) VALUES ('feature:ws-0147:other_feature', 'feature', 'ws-0147', 'clinical_digest', 'background', NULL, NULL)
+      ) VALUES ('feature:ws-0149:other_feature', 'feature', 'ws-0149', 'clinical_digest', 'background', NULL, NULL)
     `).run()).toThrow(/CHECK constraint failed/)
     expect(() => freshDb.driver.prepare(`
       INSERT INTO model_usage_control (
         scope_id, scope_kind, workspace_id, feature, priority, concurrency_limit, background_share_percent
-      ) VALUES ('workspace:ws-other', 'workspace', 'ws-0147', NULL, NULL, NULL, 50)
+      ) VALUES ('workspace:ws-other', 'workspace', 'ws-0149', NULL, NULL, NULL, 50)
     `).run()).toThrow(/CHECK constraint failed/)
 
     // 5. 并发上限为 0 或超过 1024 或挂在工作区范围上
     expect(() => freshDb.driver.prepare(`
       INSERT INTO model_usage_control (
         scope_id, scope_kind, workspace_id, feature, priority, concurrency_limit, background_share_percent
-      ) VALUES ('feature:ws-0147:clinical_digest', 'feature', 'ws-0147', 'clinical_digest', 'background', 0, NULL)
+      ) VALUES ('feature:ws-0149:clinical_digest', 'feature', 'ws-0149', 'clinical_digest', 'background', 0, NULL)
     `).run()).toThrow(/CHECK constraint failed/)
     expect(() => freshDb.driver.prepare(`
       INSERT INTO model_usage_control (
         scope_id, scope_kind, workspace_id, feature, priority, concurrency_limit, background_share_percent
-      ) VALUES ('feature:ws-0147:clinical_digest', 'feature', 'ws-0147', 'clinical_digest', 'background', 1025, NULL)
+      ) VALUES ('feature:ws-0149:clinical_digest', 'feature', 'ws-0149', 'clinical_digest', 'background', 1025, NULL)
     `).run()).toThrow(/CHECK constraint failed/)
     expect(() => freshDb.driver.prepare(`
-      UPDATE model_usage_control SET concurrency_limit = 2 WHERE scope_id = 'workspace:ws-0147'
+      UPDATE model_usage_control SET concurrency_limit = 2 WHERE scope_id = 'workspace:ws-0149'
     `).run()).toThrow(/CHECK constraint failed/)
 
     // 6. 后台占比超过 100、小于 0 或在工作区/部署范围为空
     expect(() => freshDb.driver.prepare(`
-      UPDATE model_usage_control SET background_share_percent = 101 WHERE scope_id = 'workspace:ws-0147'
+      UPDATE model_usage_control SET background_share_percent = 101 WHERE scope_id = 'workspace:ws-0149'
     `).run()).toThrow(/CHECK constraint failed/)
     expect(() => freshDb.driver.prepare(`
       UPDATE model_usage_control SET background_share_percent = -1 WHERE scope_id = 'deployment'
     `).run()).toThrow(/CHECK constraint failed/)
     expect(() => freshDb.driver.prepare(`
-      UPDATE model_usage_control SET background_share_percent = NULL WHERE scope_id = 'workspace:ws-0147'
+      UPDATE model_usage_control SET background_share_percent = NULL WHERE scope_id = 'workspace:ws-0149'
     `).run()).toThrow(/CHECK constraint failed/)
 
     // 7. 功能范围拒绝记录缺功能
     expect(() => freshDb.driver.prepare(`
       UPDATE model_usage_control_rejection
       SET scope = 'feature', feature = NULL, dimension = 'concurrency'
-      WHERE workspace_id = 'ws-0147'
+      WHERE workspace_id = 'ws-0149'
     `).run()).toThrow(/CHECK constraint failed/)
 
     // 8. 合法的功能范围行与功能拒绝记录写入成功
     freshDb.driver.prepare(`
       INSERT INTO model_usage_control (
         scope_id, scope_kind, workspace_id, feature, priority, concurrency_limit, background_share_percent
-      ) VALUES ('feature:ws-0147:clinical_digest', 'feature', 'ws-0147', 'clinical_digest', 'background', 2, NULL)
+      ) VALUES ('feature:ws-0149:clinical_digest', 'feature', 'ws-0149', 'clinical_digest', 'background', 2, NULL)
     `).run()
     freshDb.driver.prepare(`
       UPDATE model_usage_control_rejection
       SET code = 'MODEL_CONCURRENCY_LIMIT', scope = 'feature', feature = 'clinical_digest',
           dimension = 'concurrency', remaining = 0, required = 1
-      WHERE workspace_id = 'ws-0147'
+      WHERE workspace_id = 'ws-0149'
     `).run()
     freshDb.close()
 
-    // 路径 2：旧库（0147 之前）预置既有配额、维度、预占与拒绝记录，先验失败回滚再验无损升级
+    // 路径 2：旧库（0149 之前）预置既有配额、维度、预占与拒绝记录，先验失败回滚再验无损升级
     const legacyPath = join(dir, 'legacy.sqlite')
     const legacyDb = openClinMeshDatabase({ databasePath: legacyPath, busyTimeoutMs: 5_000 })
     cleanups.push(() => { if (legacyDb.driver.open) legacyDb.close() })
@@ -343,7 +343,7 @@ describe('W4-5 model usage feature quotas migration and STRICT table constraints
     seedLegacyUsageData(legacyDb, { postRebuild: false })
 
     // 失败回滚守卫：注入失败 SQL 时事务完整回滚且恢复 foreign_keys = ON
-    const failingDir = join(dir, 'failing-0147')
+    const failingDir = join(dir, 'failing-0149')
     await mkdir(failingDir)
     await Promise.all(preFiles.map(file => copyFile(join(DRIZZLE_DIR, file), join(failingDir, file))))
     const migrationSql = await readFile(join(DRIZZLE_DIR, TARGET_MIGRATION), 'utf8')
@@ -381,12 +381,12 @@ describe('W4-5 model usage feature quotas migration and STRICT table constraints
       reserved: 1,
     })
     const workspaceRow = controlRowSchema.parse(
-      legacyDb.driver.prepare("SELECT * FROM model_usage_control WHERE scope_id = 'workspace:ws-0147'").get(),
+      legacyDb.driver.prepare("SELECT * FROM model_usage_control WHERE scope_id = 'workspace:ws-0149'").get(),
     )
     expect(workspaceRow).toMatchObject({
-      scope_id: 'workspace:ws-0147',
+      scope_id: 'workspace:ws-0149',
       scope_kind: 'workspace',
-      workspace_id: 'ws-0147',
+      workspace_id: 'ws-0149',
       feature: null,
       priority: null,
       concurrency_limit: null,
@@ -398,10 +398,10 @@ describe('W4-5 model usage feature quotas migration and STRICT table constraints
       reserved: 1,
     })
     const rejectionRow = rejectionRowSchema.parse(
-      legacyDb.driver.prepare("SELECT * FROM model_usage_control_rejection WHERE workspace_id = 'ws-0147'").get(),
+      legacyDb.driver.prepare("SELECT * FROM model_usage_control_rejection WHERE workspace_id = 'ws-0149'").get(),
     )
     expect(rejectionRow).toMatchObject({
-      workspace_id: 'ws-0147',
+      workspace_id: 'ws-0149',
       code: 'MODEL_REQUEST_LIMIT',
       scope: 'workspace',
       feature: null,
@@ -412,7 +412,7 @@ describe('W4-5 model usage feature quotas migration and STRICT table constraints
 
     // 删除被子表引用的配额行仍受外键保护
     expect(() => legacyDb.driver.prepare(
-      "DELETE FROM model_usage_control WHERE scope_id = 'workspace:ws-0147'",
+      "DELETE FROM model_usage_control WHERE scope_id = 'workspace:ws-0149'",
     ).run()).toThrow(/FOREIGN KEY constraint failed/)
 
     const upgradedHash = canonicalStateHash(legacyDb)
