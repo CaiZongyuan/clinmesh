@@ -59,6 +59,8 @@ async function main(): Promise<void> {
     integrationProbeEndpoints: config.integrationProbeEndpoints,
     llmAllowPrivateHosts: config.llmAllowPrivateHosts,
     onPremLlmEndpoints: config.onPremLlmEndpoints,
+    onPremRecognitionEndpoints: config.onPremRecognitionEndpoints,
+    onPremSpeechEndpoints: config.onPremSpeechEndpoints,
     ...(config.credentialMasterKey === undefined ? {} : { credentialMasterKey: config.credentialMasterKey }),
     ...(config.credentialMasterKeyPrevious === undefined
       ? {}

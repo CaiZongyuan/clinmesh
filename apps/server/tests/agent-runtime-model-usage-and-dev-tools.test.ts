@@ -28,6 +28,7 @@ import {
   type Usage,
 } from '@earendil-works/pi-ai'
 import { afterEach, describe, expect, it } from 'vitest'
+import { routeSyntheticOpenAiEndpoint } from './fixtures/synthetic-openai-endpoint.ts'
 import {
   ClinMeshProviderRegistry,
   parseSafeActualModel,
@@ -42,7 +43,7 @@ import { persona, signIn, startConsultationCase, StubSyntheaProvider } from './f
 
 const origin = 'http://localhost'
 const demoPassword = 'Synthetic-Demo-Password-2026!'
-const dispose: Array<() => Promise<void>> = []
+const dispose: Array<() => void | Promise<void>> = []
 
 afterEach(async () => {
   while (dispose.length > 0) {
@@ -191,10 +192,9 @@ async function startStubOpenAiServer(options: {
   dispose.push(() => new Promise<void>(resolve => server.close(() => resolve())))
   const addr = server.address()
   const port = typeof addr === 'object' && addr !== null ? addr.port : 0
-  return {
-    baseUrl: `http://127.0.0.1:${port}/v1`,
-    hits,
-  }
+  const { baseUrl, restore } = routeSyntheticOpenAiEndpoint(port)
+  dispose.push(restore)
+  return { baseUrl, hits }
 }
 
 describe('W2-9 (#743): dev-only tools isolation & unified ModelUsageService ledger for built-in assistant + BYOK', () => {
@@ -390,7 +390,6 @@ describe('W2-9 (#743): dev-only tools isolation & unified ModelUsageService ledg
       chatCompletionsProvider: {
         completeJson: async () => ({ content: JSON.stringify(persona), model: 'synthetic-persona' }),
       },
-      llmAllowPrivateHosts: ['127.0.0.1'],
       modelPricing: {
         prices: [{
           provider: 'openai-compatible',
@@ -577,7 +576,6 @@ describe('W2-9 (#743): dev-only tools isolation & unified ModelUsageService ledg
       chatCompletionsProvider: {
         completeJson: async () => ({ content: JSON.stringify(persona), model: 'synthetic-persona' }),
       },
-      llmAllowPrivateHosts: ['127.0.0.1'],
       modelUsageControl: {
         enabled: true,
         requests: 2,
@@ -1100,7 +1098,6 @@ describe('W2-9 (#743): dev-only tools isolation & unified ModelUsageService ledg
       completionTokens: 25,
     })
     const runtime = await setupRuntime({
-      llmAllowPrivateHosts: ['127.0.0.1'],
       syntheaProvider: new StubSyntheaProvider(),
       patientPersonaModel: 'synthetic-persona',
       chatCompletionsProvider: {
@@ -1277,9 +1274,10 @@ describe('W2-9 (#743): dev-only tools isolation & unified ModelUsageService ledg
     dispose.push(() => new Promise<void>(resolve => flakyServer.close(() => resolve())))
     const addr = flakyServer.address()
     if (addr === null || typeof addr === 'string') throw new Error('Expected TCP port')
-    const baseUrl = `http://127.0.0.1:${addr.port}/v1`
+    const { baseUrl, restore } = routeSyntheticOpenAiEndpoint(addr.port)
+    dispose.push(restore)
 
-    const runtime = await setupRuntime({ llmAllowPrivateHosts: ['127.0.0.1'] })
+    const runtime = await setupRuntime()
     const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
     const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
 
@@ -1385,10 +1383,10 @@ describe('W2-9 (#743): dev-only tools isolation & unified ModelUsageService ledg
     dispose.push(() => new Promise<void>(resolve => flakyPatientServer.close(() => resolve())))
     const addr = flakyPatientServer.address()
     if (addr === null || typeof addr === 'string') throw new Error('Expected TCP port')
-    const baseUrl = `http://127.0.0.1:${addr.port}/v1`
+    const { baseUrl, restore } = routeSyntheticOpenAiEndpoint(addr.port)
+    dispose.push(restore)
 
     const runtime = await setupRuntime({
-      llmAllowPrivateHosts: ['127.0.0.1'],
       syntheaProvider: new StubSyntheaProvider(),
       patientPersonaModel: 'synthetic-persona',
       chatCompletionsProvider: {

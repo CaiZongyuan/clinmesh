@@ -29,6 +29,8 @@ Status: implemented
    - `GET /api/assembly/v1/capabilities` 与 `GET /api/assembly/v1/profile` 扩展返回 `items`（含可选 `syncStatus: 'ok' | 'interrupted'`，由[内核入站可靠性管线](2026-12-08-kernel-inbound-reliability-and-background-principal.md)实时接线）、`plugins`（动态读取 `CLINMESH_MODULE_CATALOG` 中 `tier: 'optional'` 模块，零硬编码）、`deploymentPolicy`（8 项当前角色生效态）与 `launchSignature`（`'disabled' | 'asymmetric' | 'hmac-degraded'`，由[诊间拉起非对称验签、防重放与按岗位分流](2026-12-08-clinician-sso-launch-and-asymmetric-ticket-verification.md)实时接线 `identity.getLaunchSignatureMode()`），不暴露密钥或内部配置细节。
    - 管理员设置页 [modules-and-packs-settings-page.tsx](../../../../apps/web/src/features/data-governance/modules-and-packs-settings-page.tsx) 呈现 8 项部署策略高危审计保存区与只读能力矩阵。
 
+5. **服务端端点的来源约束**：[部署策略守卫](../../../../apps/server/src/kernel/deployment-policy.ts)集中持有推理、单据识别与语音的登记。适配器可按类别和编号取值，源和路径段前缀断言将院内授权绑定到具体服务。地址相同也无法改变其来源，因此在客户端输入和历史凭据进入执行路径时检查世界模式，并让客户端推理连接使用独立的 DNS 守卫。这样管理员重新启用自带密钥时仍由服务端选择 `live` 的目标，服务端的私网白名单也不会扩展客户端的访问范围。
+
 部分取代关系：部分更新[Open Artifact 集成](2026-11-30-open-artifact-harness-integration.md)、[模块化单体与包加载架构](2026-12-01-modular-monolith-boundaries-and-package-loading.md)、[统一数据底座与黄金病例治理](2026-12-01-data-foundation-and-golden-case-governance.md)、[W1 L0 内核原语总览](2026-12-08-w1-l0-kernel-primitives-overview.md)与[Profile v2 与世界锁](2026-12-08-runtime-assembly-profile-v2-and-world-mode-lock.md)中的外发策略与能力矩阵条款，衔接[全量模块自装配](2026-12-08-full-module-self-assembly-and-slice-runtime.md)与[可选插件迁出](2026-12-08-optional-plugins-extraction-and-preset-defaults.md)，落实[可组合纵向切片](../../proposed/architecture/2026-12-06-composable-vertical-slices-and-three-tier-oss-boundary.md)与[live 单节点运行基线](../../proposed/architecture/2026-12-06-live-single-node-operations-and-on-prem-ai.md)的部署策略、推理白名单与加密凭据条款。
 
 ## Alternatives considered

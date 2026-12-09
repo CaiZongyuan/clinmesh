@@ -8,6 +8,8 @@ import {
   effectivePort,
   hostnameMatchesRules,
   ipMatchesRules,
+  isAlwaysBlockedMetadataHost,
+  isAlwaysForbiddenIp,
   isBlockedSpecialHostname,
   isPrivateOrNonPublicIp,
   isPrivateOrNonPublicIpv4,
@@ -44,51 +46,65 @@ export interface ByokSsrfGuard {
   readonly close: () => Promise<void>
 }
 
+function assertSafeLlmUrl(
+  rawUrl: string | URL,
+  isPrivateAllowed: (url: URL) => boolean,
+): URL {
+  let parsed: URL
+  try {
+    parsed = rawUrl instanceof URL ? rawUrl : new URL(rawUrl)
+  } catch {
+    throw new ByokSsrfError('BYOK Base URL 格式无效。')
+  }
+  if (parsed.username.length > 0 || parsed.password.length > 0) {
+    throw new ByokSsrfError('BYOK Base URL 禁止内嵌用户名或密码凭据。')
+  }
+
+  const bareHost = stripIpv6Brackets(parsed.hostname)
+  const explicitlyAllowed = isPrivateAllowed(parsed)
+  if (isAlwaysBlockedMetadataHost(bareHost) || (isIP(bareHost) !== 0 && isAlwaysForbiddenIp(bareHost))) {
+    throw new ByokSsrfError('模型端点属于禁止访问的地址。')
+  }
+
+  if (parsed.protocol === 'https:') {
+    // Allowed by default if public, or if allowlisted
+  } else if (parsed.protocol === 'http:') {
+    if (!explicitlyAllowed) {
+      throw new ByokSsrfError('客户端模型端点必须使用 HTTPS。')
+    }
+  } else {
+    throw new ByokSsrfError(`BYOK Base URL 不支持协议 "${parsed.protocol}"，仅允许 HTTPS。`)
+  }
+
+  if (!explicitlyAllowed) {
+    if (isIP(bareHost) !== 0) {
+      if (isPrivateOrNonPublicIp(bareHost)) {
+        throw new ByokSsrfError(`BYOK Base URL 目标地址 ${bareHost} 属于回环、内网或云元数据地址，已拦截。`)
+      }
+    } else if (isBlockedSpecialHostname(bareHost)) {
+      throw new ByokSsrfError(`BYOK Base URL 目标主机 "${bareHost}" 属于本地或内网域名，已拦截。`)
+    }
+  }
+
+  return parsed
+}
+
+export function assertSafeClientLlmUrl(rawUrl: string): URL {
+  return assertSafeLlmUrl(rawUrl, () => false)
+}
+
 export function createByokSsrfGuard(options: {
   allowPrivateHosts?: readonly string[] | undefined
+  isRegisteredDestination?: ((url: URL) => boolean) | undefined
   assertDestinationAllowed?: ((url: URL) => void) | undefined
 } = {}): ByokSsrfGuard {
   const rules = compileAllowlist(options.allowPrivateHosts ?? [])
 
-  const assertSafeUrl = (rawUrl: string | URL): URL => {
-    let parsed: URL
-    try {
-      parsed = rawUrl instanceof URL ? rawUrl : new URL(rawUrl)
-    } catch {
-      throw new ByokSsrfError('BYOK Base URL 格式无效。')
-    }
-    if (parsed.username.length > 0 || parsed.password.length > 0) {
-      throw new ByokSsrfError('BYOK Base URL 禁止内嵌用户名或密码凭据。')
-    }
+  const assertSafeUrl = (rawUrl: string | URL): URL => assertSafeLlmUrl(rawUrl, url =>
+    options.isRegisteredDestination?.(url) === true
+    || hostnameMatchesRules(stripIpv6Brackets(url.hostname), effectivePort(url), rules))
 
-    const port = effectivePort(parsed)
-    const bareHost = stripIpv6Brackets(parsed.hostname)
-    const explicitlyAllowed = hostnameMatchesRules(bareHost, port, rules)
-
-    if (parsed.protocol === 'https:') {
-      // Allowed by default if public, or if allowlisted
-    } else if (parsed.protocol === 'http:') {
-      if (!explicitlyAllowed) {
-        throw new ByokSsrfError(`BYOK Base URL 必须使用 HTTPS（${parsed.origin} 未列入允许的私有主机白名单）。`)
-      }
-    } else {
-      throw new ByokSsrfError(`BYOK Base URL 不支持协议 "${parsed.protocol}"，仅允许 HTTPS。`)
-    }
-
-    if (!explicitlyAllowed) {
-      if (isIP(bareHost) !== 0) {
-        if (isPrivateOrNonPublicIp(bareHost)) {
-          throw new ByokSsrfError(`BYOK Base URL 目标地址 ${bareHost} 属于回环、内网或云元数据地址，已拦截。`)
-        }
-      } else if (isBlockedSpecialHostname(bareHost)) {
-        throw new ByokSsrfError(`BYOK Base URL 目标主机 "${bareHost}" 属于本地或内网域名，已拦截。`)
-      }
-    }
-
-    return parsed
-  }
-
-  const makeGuardedLookup = (port: number) => (
+  const makeGuardedLookup = (port: number, registered: boolean) => (
     hostname: string,
     lookupOptions: LookupOptions,
     callback: (err: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void,
@@ -107,8 +123,8 @@ export function createByokSsrfGuard(options: {
       }
       for (const entry of addresses) {
         const ip = entry.address
-        const allowed = hostAllowlisted || ipMatchesRules(ip, port, rules)
-        if (!allowed && isPrivateOrNonPublicIp(ip)) {
+        const allowed = registered || hostAllowlisted || ipMatchesRules(ip, port, rules)
+        if (isAlwaysForbiddenIp(ip) || (!allowed && isPrivateOrNonPublicIp(ip))) {
           callback(
             new ByokSsrfError(`BYOK 主机 "${hostname}" 解析到受限地址 ${ip}（回环/私网/链路本地/元数据），已拦截。`) as NodeJS.ErrnoException,
             [],
@@ -129,16 +145,19 @@ export function createByokSsrfGuard(options: {
     ? C extends { lookup?: infer L } ? L : never
     : never
 
-  const agentsByPort = new Map<number, Agent>()
-  const getAgentForPort = (port: number): Agent => {
-    const existing = agentsByPort.get(port)
+  const agents = new Map<string, Agent>()
+  const getAgent = (url: URL): Agent => {
+    const port = effectivePort(url)
+    const registered = options.isRegisteredDestination?.(url) === true
+    const key = `${port}:${registered}`
+    const existing = agents.get(key)
     if (existing !== undefined) return existing
     const created = new Agent({
       connect: {
-        lookup: makeGuardedLookup(port) as AgentConnectLookup,
+        lookup: makeGuardedLookup(port, registered) as AgentConnectLookup,
       },
     })
-    agentsByPort.set(port, created)
+    agents.set(key, created)
     return created
   }
 
@@ -168,7 +187,6 @@ export function createByokSsrfGuard(options: {
     }
 
     for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
-      const targetPort = effectivePort(currentUrl)
       const response = globalThis.fetch !== ORIGINAL_GLOBAL_FETCH
         ? await globalThis.fetch(currentUrl, {
             ...(method === undefined ? {} : { method }),
@@ -183,7 +201,10 @@ export function createByokSsrfGuard(options: {
             ...(body === undefined || body === null ? {} : { body: body as NonNullable<UndiciRequestInit['body']> }),
             ...(signal === undefined || signal === null ? {} : { signal }),
             redirect: 'manual',
-            dispatcher: getAgentForPort(targetPort),
+            dispatcher: getAgent(currentUrl),
+          }).catch((error: unknown) => {
+            if (error instanceof Error && error.cause instanceof ByokSsrfError) throw error.cause
+            throw error
           })
       if (!REDIRECT_STATUSES.has(response.status)) {
         return response as unknown as Response
@@ -225,9 +246,8 @@ export function createByokSsrfGuard(options: {
     assertSafeUrl,
     fetch: safeFetch,
     close: async () => {
-      const agents = [...agentsByPort.values()]
-      agentsByPort.clear()
-      await Promise.all(agents.map(agent => agent.close().catch(() => undefined)))
+      await Promise.all([...agents.values()].map(agent => agent.close().catch(() => undefined)))
+      agents.clear()
     },
   }
 }

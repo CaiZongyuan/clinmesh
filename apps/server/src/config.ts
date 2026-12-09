@@ -16,7 +16,12 @@ import type { LaunchConfig } from './modules/identity/index.ts'
 import type { ReferenceDatabaseVerifyMode } from './infrastructure/sqlite/reference-database.ts'
 import { isInMemorySqlitePath } from './infrastructure/sqlite/database.ts'
 import { parseAllowPrivateHostsEnv } from './infrastructure/agents/byok-ssrf-guard.ts'
-import { parseIntegrationProbeEndpointsEnv, parseOnPremLlmEndpointsEnv } from './kernel/deployment-policy.ts'
+import {
+  parseIntegrationProbeEndpointsEnv,
+  parseOnPremLlmEndpointsEnv,
+  parseOnPremRecognitionEndpointsEnv,
+  parseOnPremSpeechEndpointsEnv,
+} from './kernel/deployment-policy.ts'
 import {
   DEFAULT_VOICE_RATE_LIMIT_CONFIG,
   type VoiceRateLimitConfig,
@@ -87,6 +92,8 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_INTEGRATION_PROBE_ENDPOINTS: z.string().trim().optional(),
   CLINMESH_LLM_ALLOW_PRIVATE_HOSTS: z.string().trim().optional(),
   CLINMESH_ON_PREM_LLM_ENDPOINTS: z.string().trim().optional(),
+  CLINMESH_ON_PREM_RECOGNITION_ENDPOINTS: z.string().trim().optional(),
+  CLINMESH_ON_PREM_SPEECH_ENDPOINTS: z.string().trim().optional(),
   CLINMESH_LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'silent']).default('info'),
   CLINMESH_METRICS_ENABLED: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
   CLINMESH_METRICS_HOST: z.string().trim().min(1).default('127.0.0.1'),
@@ -312,6 +319,8 @@ export interface ServerConfig {
   integrationProbeEndpoints: string[]
   llmAllowPrivateHosts: string[]
   onPremLlmEndpoints: string[]
+  onPremRecognitionEndpoints: string[]
+  onPremSpeechEndpoints: string[]
   metrics: {
     enabled: boolean
     hostname: string
@@ -605,6 +614,8 @@ export function readServerConfig(
     integrationProbeEndpoints: parseIntegrationProbeEndpointsEnv(parsed.CLINMESH_INTEGRATION_PROBE_ENDPOINTS),
     llmAllowPrivateHosts: parseAllowPrivateHostsEnv(parsed.CLINMESH_LLM_ALLOW_PRIVATE_HOSTS),
     onPremLlmEndpoints: parseOnPremLlmEndpointsEnv(parsed.CLINMESH_ON_PREM_LLM_ENDPOINTS),
+    onPremRecognitionEndpoints: parseOnPremRecognitionEndpointsEnv(parsed.CLINMESH_ON_PREM_RECOGNITION_ENDPOINTS),
+    onPremSpeechEndpoints: parseOnPremSpeechEndpointsEnv(parsed.CLINMESH_ON_PREM_SPEECH_ENDPOINTS),
     metrics: {
       enabled: parsed.CLINMESH_METRICS_ENABLED,
       hostname: parsed.CLINMESH_METRICS_HOST,

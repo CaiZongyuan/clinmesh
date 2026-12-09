@@ -230,6 +230,8 @@ export interface CreateClinMeshRuntimeOptions {
   deploymentPolicy?: DeploymentPolicy
   integrationProbeEndpoints?: readonly IntegrationProbeEndpointEntry[]
   onPremLlmEndpoints?: readonly string[]
+  onPremRecognitionEndpoints?: readonly string[]
+  onPremSpeechEndpoints?: readonly string[]
   credentialMasterKey?: string
   credentialMasterKeyPrevious?: string
   credentialsPath?: string
@@ -1137,7 +1139,9 @@ async function bootClinMeshRuntime(
       worldMode: configuredWorldMode,
       isDevelopmentMode: runtimeDevelopmentMode,
       initialPolicy: effectiveInitialDeploymentPolicy,
-      ...(options.onPremLlmEndpoints === undefined ? {} : { onPremLlmEndpoints: options.onPremLlmEndpoints }),
+      onPremLlmEndpoints: options.onPremLlmEndpoints,
+      onPremRecognitionEndpoints: options.onPremRecognitionEndpoints,
+      onPremSpeechEndpoints: options.onPremSpeechEndpoints,
       ...(options.llmAllowPrivateHosts === undefined ? {} : { allowPrivateHosts: options.llmAllowPrivateHosts }),
     })
 

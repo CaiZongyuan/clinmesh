@@ -107,28 +107,23 @@ function parseHttpBaseUrl(rawUrl: string): URL | null {
   }
 }
 
-function normalizeBaseUrl(rawUrl: string): { readonly origin: string; readonly path: string; readonly host: string } | null {
-  const parsed = parseHttpBaseUrl(rawUrl)
-  if (parsed === null) return null
-  const path = parsed.pathname.replace(/\/+$/, '')
-  const host = parsed.hostname.startsWith('[') && parsed.hostname.endsWith(']')
-    ? parsed.hostname.slice(1, -1).toLowerCase()
-    : parsed.hostname.toLowerCase()
-  return {
-    origin: parsed.origin.toLowerCase(),
-    path,
-    host,
-  }
+function isSameEndpointBase(candidate: URL, registered: URL): boolean {
+  if (candidate.origin !== registered.origin) return false
+  const path = candidate.pathname.replace(/\/+$/, '')
+  const prefix = registered.pathname.replace(/\/+$/, '')
+  return path === prefix || prefix === '' || path.startsWith(`${prefix}/`)
 }
 
-function isSameEndpointBase(candidate: string, registered: string): boolean {
-  const left = normalizeBaseUrl(candidate)
-  const right = normalizeBaseUrl(registered)
-  if (left === null || right === null) return false
-  if (left.origin !== right.origin) return false
-  if (left.path === right.path) return true
-  if (right.path === '') return true
-  return left.path.startsWith(`${right.path}/`)
+function parseEndpointUrl(rawUrl: string, allowWebSocket: boolean): URL | null {
+  try {
+    const parsed = new URL(rawUrl.trim())
+    if (parsed.username || parsed.password) return null
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed
+    if (allowWebSocket && (parsed.protocol === 'ws:' || parsed.protocol === 'wss:')) return parsed
+    return null
+  } catch {
+    return null
+  }
 }
 
 export function isHospitalIntranetUrl(
@@ -141,41 +136,75 @@ export function isHospitalIntranetUrl(
   return false
 }
 
+export type RegisteredEndpointCategory = 'llm' | 'recognition' | 'speech'
+
+const ENDPOINT_ENV_NAMES = {
+  llm: 'CLINMESH_ON_PREM_LLM_ENDPOINTS',
+  recognition: 'CLINMESH_ON_PREM_RECOGNITION_ENDPOINTS',
+  speech: 'CLINMESH_ON_PREM_SPEECH_ENDPOINTS',
+  probe: 'CLINMESH_INTEGRATION_PROBE_ENDPOINTS',
+} as const
+
+function splitEndpointEntries(raw: string | undefined): string[] {
+  return (raw ?? '').split(',').map(entry => entry.trim()).filter(entry => entry.length > 0)
+}
+
+function parseEndpointEntry(
+  category: keyof typeof ENDPOINT_ENV_NAMES,
+  entry: string,
+  index: number,
+): { id: string; url: URL } {
+  const eqIndex = entry.indexOf('=')
+  const hasId = category !== 'llm' && eqIndex > 0 && !entry.slice(0, eqIndex).includes('://')
+  const explicitId = hasId ? entry.slice(0, eqIndex).trim() : undefined
+  const label = `${ENDPOINT_ENV_NAMES[category]} entry #${index + 1}${explicitId ? ` (${explicitId})` : ''}`
+  const url = parseEndpointUrl(hasId ? entry.slice(eqIndex + 1) : entry, category === 'speech')
+  if (url === null) {
+    const protocols = category === 'speech' ? 'HTTP/HTTPS/WS/WSS' : 'HTTP/HTTPS'
+    throw new Error(`${label} must be a valid ${protocols} URL without embedded credentials`)
+  }
+  const host = stripIpv6Brackets(url.hostname).toLowerCase().replace(/\.$/, '')
+  if (isAlwaysBlockedMetadataHost(host) || (isIP(host) !== 0 && isAlwaysForbiddenIp(host))) {
+    throw new Error(`${label} targets a forbidden link-local, metadata, reserved, or unspecified address`)
+  }
+  const hostSlug = host.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48)
+  const port = url.port ? `-${url.port}` : ''
+  return { id: explicitId || `${category}-${hostSlug || 'endpoint'}${port}-${index + 1}`, url }
+}
+
+function parseEndpointEntriesEnv(category: keyof typeof ENDPOINT_ENV_NAMES, raw: string | undefined): string[] {
+  const entries = splitEndpointEntries(raw)
+  entries.forEach((entry, index) => parseEndpointEntry(category, entry, index))
+  return entries
+}
+
 export function parseOnPremLlmEndpointsEnv(raw: string | undefined): string[] {
-  if (raw === undefined) return []
-  return raw
-    .split(',')
-    .map(entry => entry.trim())
-    .filter(entry => entry.length > 0)
+  return parseEndpointEntriesEnv('llm', raw)
+}
+
+export function parseOnPremRecognitionEndpointsEnv(raw: string | undefined): string[] {
+  return parseEndpointEntriesEnv('recognition', raw)
+}
+
+export function parseOnPremSpeechEndpointsEnv(raw: string | undefined): string[] {
+  return parseEndpointEntriesEnv('speech', raw)
 }
 
 export function parseIntegrationProbeEndpointsEnv(raw: string | undefined): string[] {
-  if (raw === undefined) return []
-  const entries = raw
-    .split(',')
-    .map(entry => entry.trim())
-    .filter(entry => entry.length > 0)
-  for (const entry of entries) {
-    const eqIndex = entry.indexOf('=')
-    const hasExplicitId = eqIndex > 0 && !entry.slice(0, eqIndex).includes('://')
-    const urlPart = hasExplicitId ? entry.slice(eqIndex + 1).trim() : entry
-    const parsed = parseHttpBaseUrl(urlPart)
-    if (parsed === null || parsed.username.length > 0 || parsed.password.length > 0) {
-      throw new Error(
-        `CLINMESH_INTEGRATION_PROBE_ENDPOINTS entry "${entry}" must be a valid HTTP/HTTPS URL (or <id>=<url>) without embedded credentials`,
-      )
+  return parseEndpointEntriesEnv('probe', raw)
+}
+
+function registerEndpoints(category: RegisteredEndpointCategory, entries: readonly string[] = []): ReadonlyMap<string, URL> {
+  const endpoints = new Map<string, URL>()
+  entries.map(entry => entry.trim()).filter(Boolean).forEach((entry, index) => {
+    const { id, url } = parseEndpointEntry(category, entry, index)
+    let uniqueId = id
+    for (let suffix = 2; endpoints.has(uniqueId); suffix += 1) {
+      uniqueId = `${id}-${suffix}`
     }
-    const bareHost = stripIpv6Brackets(parsed.hostname.trim().toLowerCase()).replace(/\.$/, '')
-    if (
-      isAlwaysBlockedMetadataHost(bareHost)
-      || (isIP(bareHost) !== 0 && isAlwaysForbiddenIp(bareHost))
-    ) {
-      throw new Error(
-        `CLINMESH_INTEGRATION_PROBE_ENDPOINTS entry "${entry}" targets a forbidden link-local, metadata, reserved, or unspecified address`,
-      )
-    }
-  }
-  return entries
+    endpoints.set(uniqueId, url)
+  })
+  return endpoints
 }
 
 export interface LlmEndpointPolicyInput {
@@ -199,8 +228,13 @@ export interface DeploymentPolicyGuard {
   getPolicy(): DeploymentPolicy
   isAllowed(key: DeploymentPolicyKey, options?: DeploymentPolicyCheckOptions): boolean
   assertAllowed(key: DeploymentPolicyKey, options?: DeploymentPolicyCheckOptions): void
+  assertClientEndpointAllowed(address: string | undefined): void
+  getRegisteredEndpoint(category: RegisteredEndpointCategory, id: string): string | undefined
+  isRegisteredEndpoint(category: RegisteredEndpointCategory, address: string): boolean
+  assertRegisteredEndpoint(category: RegisteredEndpointCategory, address: string): void
   isLlmEndpointAllowed(input: LlmEndpointPolicyInput): boolean
   assertLlmEndpointAllowed(input: LlmEndpointPolicyInput): void
+  assertServerLlmEndpointAllowed(address: string, defaultAddress: string | undefined): void
   isIntegrationProbeAllowed(input: IntegrationProbePolicyInput): boolean
   assertIntegrationProbeAllowed(input: IntegrationProbePolicyInput): void
   resolveIntegrationProbeEgressPolicy(input: IntegrationProbePolicyInput): 'intranet-only' | IntegrationProbeEgressPolicyKey
@@ -216,6 +250,8 @@ export interface DeploymentPolicyServiceOptions {
   readonly initialPolicy?: DeploymentPolicy | undefined
   readonly isDevelopmentMode?: boolean | undefined
   readonly onPremLlmEndpoints?: readonly string[] | undefined
+  readonly onPremRecognitionEndpoints?: readonly string[] | undefined
+  readonly onPremSpeechEndpoints?: readonly string[] | undefined
   readonly allowPrivateHosts?: readonly string[] | undefined
 }
 
@@ -227,16 +263,18 @@ export interface DeploymentPolicyServiceOptions {
 export class DeploymentPolicyService implements MutableDeploymentPolicyGuard {
   readonly worldMode: WorldMode
   readonly isDevelopmentMode: boolean
-  readonly #onPremLlmEndpoints: readonly string[]
+  readonly #registeredEndpoints: Readonly<Record<RegisteredEndpointCategory, ReadonlyMap<string, URL>>>
   readonly #privateHostMatcher: PrivateHostAllowlistMatcher
   #policy: DeploymentPolicy
 
   constructor(options: DeploymentPolicyServiceOptions) {
     this.worldMode = options.worldMode
     this.isDevelopmentMode = options.isDevelopmentMode ?? isServerDevelopmentMode()
-    this.#onPremLlmEndpoints = (options.onPremLlmEndpoints ?? [])
-      .map(entry => entry.trim())
-      .filter(entry => entry.length > 0)
+    this.#registeredEndpoints = {
+      llm: registerEndpoints('llm', options.onPremLlmEndpoints),
+      recognition: registerEndpoints('recognition', options.onPremRecognitionEndpoints),
+      speech: registerEndpoints('speech', options.onPremSpeechEndpoints),
+    }
     this.#privateHostMatcher = createPrivateHostAllowlistMatcher(options.allowPrivateHosts ?? [])
     this.#policy = resolveDeploymentPolicy(options.initialPolicy, options.worldMode, {
       isDevelopmentMode: this.isDevelopmentMode,
@@ -267,6 +305,40 @@ export class DeploymentPolicyService implements MutableDeploymentPolicyGuard {
     })
   }
 
+  assertClientEndpointAllowed(address: string | undefined): void {
+    if (!address?.trim()) return
+    if (this.worldMode === 'live') {
+      throw new DeploymentPolicyError({
+        policyKey: 'byok-model-keys',
+        worldMode: this.worldMode,
+        message: '真实诊疗世界仅允许使用服务端配置的端点。',
+      })
+    }
+    this.assertAllowed('byok-model-keys')
+  }
+
+  getRegisteredEndpoint(category: RegisteredEndpointCategory, id: string): string | undefined {
+    return this.#registeredEndpoints[category].get(id)?.href
+  }
+
+  isRegisteredEndpoint(category: RegisteredEndpointCategory, address: string): boolean {
+    const candidate = parseEndpointUrl(address, category === 'speech')
+    if (candidate === null) return false
+    for (const registered of this.#registeredEndpoints[category].values()) {
+      if (isSameEndpointBase(candidate, registered)) return true
+    }
+    return false
+  }
+
+  assertRegisteredEndpoint(category: RegisteredEndpointCategory, address: string): void {
+    if (this.isRegisteredEndpoint(category, address)) return
+    throw new DeploymentPolicyError({
+      policyKey: category === 'speech' ? 'cloud-and-browser-voice' : 'external-llm',
+      worldMode: this.worldMode,
+      message: '仅允许访问该类别下已登记的服务端端点。',
+    })
+  }
+
   isLlmEndpointAllowed(input: LlmEndpointPolicyInput): boolean {
     if (this.#policy.externalLlm) {
       return true
@@ -275,7 +347,7 @@ export class DeploymentPolicyService implements MutableDeploymentPolicyGuard {
     const parsed = parseHttpBaseUrl(candidate)
     if (parsed === null) return false
 
-    if (this.#onPremLlmEndpoints.some(registered => isSameEndpointBase(candidate, registered))) {
+    if (this.isRegisteredEndpoint('llm', candidate)) {
       return true
     }
 
@@ -293,6 +365,20 @@ export class DeploymentPolicyService implements MutableDeploymentPolicyGuard {
       worldMode: this.worldMode,
       message: '调用院外大模型已被部署策略关闭，仅允许访问服务端登记的院内推理端点。',
     })
+  }
+
+  assertServerLlmEndpointAllowed(address: string, defaultAddress: string | undefined): void {
+    const target = parseEndpointUrl(address, false)
+    const configured = defaultAddress === undefined ? null : parseEndpointUrl(defaultAddress, false)
+    if (target === null || !(this.isRegisteredEndpoint('llm', address)
+      || (configured !== null && isSameEndpointBase(target, configured)))) {
+      throw new DeploymentPolicyError({
+        policyKey: 'external-llm',
+        worldMode: this.worldMode,
+        message: '仅允许访问服务端配置的默认或已登记推理端点。',
+      })
+    }
+    this.assertLlmEndpointAllowed({ baseUrl: address })
   }
 
   resolveIntegrationProbeEgressPolicy(

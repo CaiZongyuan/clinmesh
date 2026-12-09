@@ -64,6 +64,7 @@ export class VoiceService implements VoicePort {
   #resolveEffectiveOverrides(
     overrides?: VoiceCredentialOverrides,
   ): { readonly overrides: VoiceCredentialOverrides | undefined; readonly usesByok: boolean; readonly storedConfigured: boolean } {
+    this.#deploymentPolicy?.assertClientEndpointAllowed(overrides?.workspace)
     const headerApiKey = overrides?.apiKey?.trim()
     if (headerApiKey !== undefined && headerApiKey.length > 0) {
       return {
@@ -76,6 +77,7 @@ export class VoiceService implements VoicePort {
     if (actorId !== undefined && actorId.length > 0 && this.#credentials !== undefined) {
       const stored = this.#credentials.getVoiceCredential(actorId)
       if (stored !== undefined) {
+        this.#deploymentPolicy?.assertClientEndpointAllowed(stored.workspace)
         return {
           overrides: {
             actorId,
@@ -106,6 +108,9 @@ export class VoiceService implements VoicePort {
   }
 
   getConfig(overrides?: VoiceCredentialOverrides): VoiceConfigResponse {
+    if (this.#deploymentPolicy?.worldMode === 'live') {
+      this.#deploymentPolicy.assertClientEndpointAllowed(overrides?.workspace)
+    }
     const voiceAllowed = this.#deploymentPolicy?.isAllowed('cloud-and-browser-voice') ?? true
     const byokAllowed = this.#deploymentPolicy?.isAllowed('byok-model-keys') ?? true
     const serverTokenConfigured = (this.#config?.bailianToken?.trim().length ?? 0) > 0
