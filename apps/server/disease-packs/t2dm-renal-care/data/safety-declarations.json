@@ -1,0 +1,60 @@
+{
+  "safetyDeclarations": [
+    {
+      "anchor": {
+        "locator": "PDF 物理第 9 页",
+        "page": 9,
+        "quoteFragment": "4期（29~15）",
+        "sha256": "9bcd9a39a232cd028f3d83f775ff3d5663cc199544a0392522c1bba0a886b54b",
+        "sourceId": "coronary-25-2021",
+        "title": "糖尿病患者合并心血管疾病诊治专家共识（2021）",
+        "version": "2021"
+      },
+      "applicabilityCondition": {
+        "category": "diagnosis",
+        "itemCodePattern": "^(?:E11|44054006)",
+        "kind": "fact",
+        "presence": "present",
+        "requireEligible": true
+      },
+      "citationClaimId": "t2dm-claim-renal-metformin-egfr-limit",
+      "conceptCode": "ckd-epi-2021-egfr",
+      "id": "t2dm-target-metformin-egfr-floor",
+      "kind": "numeric-target",
+      "labelZh": "二甲双胍继续使用的 eGFR 安全下限",
+      "operator": "gte",
+      "rationaleZh": "2 型糖尿病患者 eGFR < 30 mL/min/1.73m2（CKD 4–5 期）禁用二甲双胍以防乳酸酸中毒，继续使用须维持 eGFR ≥ 30。",
+      "targetValue": 30,
+      "tightenDirection": "higher-is-stricter",
+      "unit": "mL/min/1.73m2"
+    },
+    {
+      "anchor": {
+        "locator": "PDF 物理第 9 页",
+        "page": 9,
+        "quoteFragment": "4期（29~15）",
+        "sha256": "9bcd9a39a232cd028f3d83f775ff3d5663cc199544a0392522c1bba0a886b54b",
+        "sourceId": "coronary-25-2021",
+        "title": "糖尿病患者合并心血管疾病诊治专家共识（2021）",
+        "version": "2021"
+      },
+      "applicabilityCondition": {
+        "category": "diagnosis",
+        "itemCodePattern": "^(?:E11|44054006)",
+        "kind": "fact",
+        "presence": "present",
+        "requireEligible": true
+      },
+      "citationClaimId": "t2dm-claim-renal-metformin-egfr-limit",
+      "conceptCode": "ckd-epi-2021-egfr",
+      "id": "t2dm-target-metformin-full-dose-egfr-floor",
+      "kind": "numeric-target",
+      "labelZh": "二甲双胍常规全量使用的 eGFR 界值",
+      "operator": "gte",
+      "rationaleZh": "2 型糖尿病按 eGFR 分期调整用药，CKD 3b 期（44–30）二甲双胍须慎用减量，常规全量参考界值为 eGFR ≥ 45。",
+      "targetValue": 45,
+      "tightenDirection": "higher-is-stricter",
+      "unit": "mL/min/1.73m2"
+    }
+  ]
+}

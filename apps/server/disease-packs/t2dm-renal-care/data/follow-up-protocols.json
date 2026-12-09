@@ -1,0 +1,248 @@
+{
+  "followUpProtocols": [
+    {
+      "abnormalityRules": [
+        {
+          "conceptCode": "heart-failure-decompensation-symptom",
+          "id": "t2dm-fu-heart-failure-symptom",
+          "operator": "present",
+          "rationaleZh": "出现急性或失代偿性心衰症状时增加乳酸酸中毒与容量风险，须立即红旗预警",
+          "severity": "urgent-red-flag"
+        },
+        {
+          "conceptCode": "ckd-epi-2021-egfr",
+          "id": "t2dm-fu-egfr-below-30",
+          "operator": "lt",
+          "rationaleZh": "eGFR 低于 30 mL/min/1.73m2 进入 CKD 4–5 期，触发二甲双胍禁用红旗复核",
+          "severity": "urgent-red-flag",
+          "thresholdValue": 30,
+          "unit": "mL/min/1.73m2"
+        },
+        {
+          "conceptCode": "t2dm-hypoglycemia-history",
+          "id": "t2dm-fu-hypoglycemia-symptom",
+          "operator": "present",
+          "rationaleZh": "调药后出现低血糖不适须当日人工随访评估并核对降糖剂量",
+          "severity": "same-day-manual"
+        },
+        {
+          "conceptCode": "ckd-epi-2021-egfr",
+          "id": "t2dm-fu-egfr-below-45",
+          "operator": "lt",
+          "rationaleZh": "eGFR 低于 45 mL/min/1.73m2 进入 CKD 3b 期，须当日人工核对二甲双胍减量策略",
+          "severity": "same-day-manual",
+          "thresholdValue": 45,
+          "unit": "mL/min/1.73m2"
+        },
+        {
+          "conceptCode": "antidiabetic",
+          "id": "t2dm-fu-medication-non-adherent",
+          "operator": "non-adherent",
+          "rationaleZh": "降糖药物漏服纳入常规随访核查与耐受性沟通",
+          "severity": "routine"
+        }
+      ],
+      "applicableStageIds": [
+        "initial-renal-glycemic-eval",
+        "inpatient-renal-adjustment"
+      ],
+      "candidateTimepoints": [
+        {
+          "collectionItems": [
+            {
+              "conceptCode": "t2dm-hypoglycemia-history",
+              "id": "t7-hypoglycemia-check",
+              "kind": "symptom-question",
+              "labelZh": "近 7 天有无心慌、出冷汗或手抖等低血糖发作",
+              "required": true
+            },
+            {
+              "conceptCode": "heart-failure-decompensation-symptom",
+              "id": "t7-fluid-overload-check",
+              "kind": "symptom-question",
+              "labelZh": "有无呼吸困难、双下肢水肿加重或乏力气促",
+              "required": true
+            },
+            {
+              "conceptCode": "antidiabetic",
+              "id": "t7-antidiabetic-adherence",
+              "kind": "medication-adherence",
+              "labelZh": "调整后降糖方案按时服药及胃肠道耐受性",
+              "required": true
+            }
+          ],
+          "id": "t-plus-7",
+          "labelZh": "计划生效后第 7 天（T+7）",
+          "offsetDays": 7,
+          "windowAfterDays": 2,
+          "windowBeforeDays": 1
+        },
+        {
+          "collectionItems": [
+            {
+              "conceptCode": "t2dm-hypoglycemia-history",
+              "id": "t14-hypoglycemia-check",
+              "kind": "symptom-question",
+              "labelZh": "近两周低血糖发作复核",
+              "required": true
+            },
+            {
+              "conceptCode": "2160-0",
+              "id": "t14-serum-creatinine",
+              "kind": "measurement",
+              "labelZh": "复查血清肌酐（评估 eGFR 分期变化）",
+              "required": true,
+              "unit": "umol/L"
+            },
+            {
+              "conceptCode": "8480-6",
+              "id": "t14-systolic-bp",
+              "kind": "measurement",
+              "labelZh": "居家收缩压",
+              "required": true,
+              "unit": "mmHg"
+            },
+            {
+              "conceptCode": "antidiabetic",
+              "id": "t14-antidiabetic-adherence",
+              "kind": "medication-adherence",
+              "labelZh": "降糖药物按时服药依从性核对",
+              "required": true
+            }
+          ],
+          "id": "t-plus-14",
+          "labelZh": "计划生效后第 14 天（T+14）",
+          "offsetDays": 14,
+          "windowAfterDays": 3,
+          "windowBeforeDays": 2
+        },
+        {
+          "collectionItems": [
+            {
+              "conceptCode": "t2dm-hypoglycemia-history",
+              "id": "t30-hypoglycemia-check",
+              "kind": "symptom-question",
+              "labelZh": "有无反复低血糖发作",
+              "required": true
+            },
+            {
+              "conceptCode": "heart-failure-decompensation-symptom",
+              "id": "t30-fluid-overload-check",
+              "kind": "symptom-question",
+              "labelZh": "有无容量负荷过重或急性心衰表现",
+              "required": true
+            },
+            {
+              "conceptCode": "4548-4",
+              "id": "t30-hba1c",
+              "kind": "measurement",
+              "labelZh": "复查糖化血红蛋白（HbA1c）",
+              "required": true,
+              "unit": "%"
+            },
+            {
+              "conceptCode": "2160-0",
+              "id": "t30-serum-creatinine",
+              "kind": "measurement",
+              "labelZh": "复查血清肌酐",
+              "required": true,
+              "unit": "umol/L"
+            },
+            {
+              "conceptCode": "antidiabetic",
+              "id": "t30-antidiabetic-adherence",
+              "kind": "medication-adherence",
+              "labelZh": "肾功能分层降糖方案依从性复核",
+              "required": true
+            }
+          ],
+          "id": "t-plus-30",
+          "labelZh": "计划生效后第 30 天（T+30）",
+          "offsetDays": 30,
+          "windowAfterDays": 7,
+          "windowBeforeDays": 3
+        }
+      ],
+      "educationNodes": [
+        {
+          "id": "edu-hypoglycemia-and-renal-safety",
+          "summaryZh": "说明低血糖的早期识别与应急处理，以及急性脱水和造影检查前核对二甲双胍暂停的注意事项。",
+          "timepointIds": [
+            "t-plus-7",
+            "t-plus-14"
+          ],
+          "titleZh": "低血糖识别与肾功能用药安全宣教",
+          "topicCode": "t2dm-renal-medication"
+        },
+        {
+          "id": "edu-hba1c-and-egfr-monitoring",
+          "summaryZh": "指导按期复查血清肌酐/eGFR 与糖化血红蛋白，便于医生随肾功能分期动态调整降糖方案。",
+          "timepointIds": [
+            "t-plus-14",
+            "t-plus-30"
+          ],
+          "titleZh": "肾功能与糖化血红蛋白定期复查宣教",
+          "topicCode": "t2dm-renal-medication"
+        }
+      ],
+      "escalationThresholds": [
+        {
+          "consecutiveCount": 1,
+          "descriptionZh": "任一次采集命中急性心衰症状或 eGFR < 30 红旗时立即启动紧急人工复核与急诊/专科转介。",
+          "id": "t2dm-esc-urgent-red-flag",
+          "targetAction": "immediate-emergency-referral",
+          "triggerSeverity": "urgent-red-flag"
+        },
+        {
+          "consecutiveCount": 1,
+          "descriptionZh": "出现低血糖不适或 eGFR 降至 30–44 区间时，当日安排医生或随访护士人工复核用药剂量。",
+          "id": "t2dm-esc-same-day-manual",
+          "targetAction": "same-day-clinician-review",
+          "triggerSeverity": "same-day-manual"
+        },
+        {
+          "consecutiveCount": 2,
+          "descriptionZh": "30 天内连续 2 次常规级用药依从异常升级为面对面门诊复诊。",
+          "id": "t2dm-esc-routine-repeat",
+          "targetAction": "in-person-visit-upgrade",
+          "triggerSeverity": "routine",
+          "withinDays": 30
+        }
+      ],
+      "exitConditions": [
+        {
+          "descriptionZh": "完成 T+7、T+14、T+30 随访且血糖与肾功能评估稳定后转入常规慢病随访。",
+          "id": "t2dm-exit-completed-schedule",
+          "kind": "completed-schedule"
+        },
+        {
+          "descriptionZh": "进展至肾衰竭或转由肾内科透析专病团队接管后退出本随访方案。",
+          "id": "t2dm-exit-transfer-nephrology",
+          "kind": "transfer-of-care"
+        }
+      ],
+      "id": "t2dm-renal-medication-followup",
+      "mandatoryInPersonTimepointIds": [
+        "t-plus-30"
+      ],
+      "referralConditions": [
+        {
+          "descriptionZh": "eGFR 低于 30 mL/min/1.73m2 或肾功能快速恶化时转诊肾内科协同管理。",
+          "id": "t2dm-ref-nephrology-ckd4",
+          "targetDepartmentCode": "NEPH",
+          "targetSpecialty": "nephrology",
+          "urgency": "urgent"
+        },
+        {
+          "descriptionZh": "反复低血糖或需要转换胰岛素/利格列汀联合方案时转内分泌专科门诊复诊。",
+          "id": "t2dm-ref-endocrinology-adjustment",
+          "targetDepartmentCode": "ENDO",
+          "targetSpecialty": "endocrinology",
+          "urgency": "routine"
+        }
+      ],
+      "titleZh": "2 型糖尿病肾功能分层用药 30 天随访方案",
+      "version": "1.0.0"
+    }
+  ]
+}

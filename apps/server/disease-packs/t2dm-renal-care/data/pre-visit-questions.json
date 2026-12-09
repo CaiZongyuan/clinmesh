@@ -1,0 +1,112 @@
+{
+  "preVisitQuestions": [
+    {
+      "conceptCode": "t2dm-hypoglycemia-history",
+      "id": "t2dm-previsit-hypoglycemia",
+      "promptZh": "近 3 个月内您是否出现过心慌、出冷汗、手抖或伴明显饥饿感的低血糖样不适？",
+      "quickOptions": [
+        {
+          "id": "opt-present",
+          "labelZh": "曾出现过",
+          "mappedPresence": "present"
+        },
+        {
+          "id": "opt-absent",
+          "labelZh": "未出现过",
+          "mappedPresence": "absent"
+        },
+        {
+          "id": "opt-cannot-recall",
+          "labelZh": "记不清",
+          "mappedPresence": "unknown",
+          "unknownKind": "cannot-recall"
+        },
+        {
+          "id": "opt-not-tested",
+          "labelZh": "没查过",
+          "mappedPresence": "unknown",
+          "unknownKind": "not-tested"
+        }
+      ],
+      "triggerAnchors": [
+        {
+          "category": "diagnosis",
+          "codePrefixes": ["E11", "44054006"]
+        }
+      ],
+      "visitKinds": ["first-visit", "follow-up"]
+    },
+    {
+      "conceptCode": "heart-failure-decompensation-symptom",
+      "id": "t2dm-previsit-fluid-overload",
+      "promptZh": "近期是否出现过双下肢水肿、夜间平卧呼吸困难或短期内体重明显增加？",
+      "quickOptions": [
+        {
+          "id": "opt-present",
+          "labelZh": "有上述表现",
+          "mappedPresence": "present"
+        },
+        {
+          "id": "opt-absent",
+          "labelZh": "没有上述表现",
+          "mappedPresence": "absent"
+        },
+        {
+          "id": "opt-cannot-recall",
+          "labelZh": "记不清",
+          "mappedPresence": "unknown",
+          "unknownKind": "cannot-recall"
+        },
+        {
+          "id": "opt-not-tested",
+          "labelZh": "没查过",
+          "mappedPresence": "unknown",
+          "unknownKind": "not-tested"
+        }
+      ],
+      "triggerAnchors": [
+        {
+          "category": "diagnosis",
+          "codePrefixes": ["E11", "44054006"]
+        }
+      ],
+      "visitKinds": ["first-visit", "follow-up"]
+    },
+    {
+      "conceptCode": "2160-0",
+      "id": "t2dm-previsit-recent-creatinine",
+      "promptZh": "近 3 个月内是否在外院或体检中查过肾功能（血肌酐）且结果提示偏高？",
+      "quickOptions": [
+        {
+          "id": "opt-present",
+          "labelZh": "查过且偏高",
+          "mappedPresence": "present"
+        },
+        {
+          "id": "opt-absent",
+          "labelZh": "查过且正常",
+          "mappedPresence": "absent"
+        },
+        {
+          "id": "opt-cannot-recall",
+          "labelZh": "记不清",
+          "mappedPresence": "unknown",
+          "unknownKind": "cannot-recall"
+        },
+        {
+          "id": "opt-not-tested",
+          "labelZh": "没查过",
+          "mappedPresence": "unknown",
+          "unknownKind": "not-tested"
+        }
+      ],
+      "triggerAnchors": [
+        {
+          "category": "diagnosis",
+          "codePrefixes": ["E11", "44054006"]
+        }
+      ],
+      "visitKinds": ["first-visit", "follow-up"]
+    }
+  ]
+}

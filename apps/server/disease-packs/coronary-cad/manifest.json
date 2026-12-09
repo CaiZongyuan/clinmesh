@@ -1,5 +1,40 @@
 {
+  "applicability": {
+    "autoActivateOn": {
+      "completedProcedureCodePrefixes": [
+        "00.66",
+        "36.06",
+        "36.07",
+        "36.1"
+      ],
+      "confirmedDiagnosisCodePrefixes": [
+        "I20",
+        "I21",
+        "I22",
+        "I23",
+        "I24",
+        "I25"
+      ],
+      "hospitalEnrollmentTags": [
+        "cad-chronic-management",
+        "post-pci-followup"
+      ]
+    },
+    "departmentCodes": [
+      "CARD",
+      "GM"
+    ],
+    "specialtyClinicCodes": [
+      "CLINIC-CARD-CAD",
+      "CLINIC-CHEST-PAIN"
+    ]
+  },
   "dependencies": [],
+  "exclusiveSlots": [
+    "stages-and-pathway",
+    "order-sets",
+    "primary-follow-up-protocol"
+  ],
   "formatVersion": 2,
   "id": "coronary-cad",
   "operators": [],
@@ -12,6 +47,7 @@
       "versionRange": ">=2026"
     }
   ],
+  "relations": [],
   "signingKeyId": null,
   "specialty": "cardiology",
   "status": "active",

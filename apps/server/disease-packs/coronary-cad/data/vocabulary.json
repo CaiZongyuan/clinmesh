@@ -84,6 +84,16 @@
         "packId": "coronary-cad",
         "parentCode": null,
         "synonyms": ["18842-5", "出院小结", "discharge-summary"]
+      },
+      {
+        "code": "R07",
+        "displayEn": "Chest Pain",
+        "displayZh": "胸痛",
+        "domain": "symptom-or-questionnaire",
+        "layer": "disease-pack",
+        "packId": "coronary-cad",
+        "parentCode": null,
+        "synonyms": ["胸痛", "胸闷", "胸骨后压榨痛", "胸骨后疼痛", "心前区疼痛", "心前区不适", "chest pain"]
       }
     ],
     "version": "1.0.0"

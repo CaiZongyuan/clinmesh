@@ -36,6 +36,16 @@
         "packId": "t2dm-renal-care",
         "parentCode": null,
         "synonyms": ["T2DM肾功分期", "糖尿病肾功能评估"]
+      },
+      {
+        "code": "E11",
+        "displayEn": "Hyperglycemia / Polydipsia / Polyuria",
+        "displayZh": "血糖升高或多饮多尿",
+        "domain": "symptom-or-questionnaire",
+        "layer": "disease-pack",
+        "packId": "t2dm-renal-care",
+        "parentCode": null,
+        "synonyms": ["血糖升高", "血糖偏高", "口干多饮", "多饮多尿", "血糖控制不佳"]
       }
     ],
     "version": "1.0.0"

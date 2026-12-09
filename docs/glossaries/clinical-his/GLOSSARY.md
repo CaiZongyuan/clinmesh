@@ -299,3 +299,11 @@ _Avoid_: Arbitrary background cron prompt, live model chat interrupt
 **Risk Tag**:
 挂靠在 **Clinical Prompt Card** 与多包并排展示上的结构化临床风险标记（含来源包、严重程度与触发条件），在多专病共存时保留各自来源标签并排提示。
 _Avoid_: Cross-pack winner arbitration, hidden alert suppression
+
+**Care Protocol**:
+由 **Disease Pack** 声明的版本化纵向随访与照护方案，定义适用阶段、相对计划生效日的候选随访时点与允许窗口、按概念编码组织的采集项（症状问答、测量值、用药依从）、宣教节点、确定性异常分级规则（`urgent-red-flag`、`same-day-manual`、`routine`）、升级阈值、必须面对面的时点、退出条件与转介条件；它作为可由临床人员审核并落实到患者的随访蓝图，不直接替医生自动下达医嘱或发起强制处置。
+_Avoid_: Hardcoded follow-up cron, automated treatment plan, clinical order execution
+
+**Summary Block**:
+由 **Disease Pack** 声明、供门诊摘要工作面按需呈现的结构化态势展示单元，包含关键指标与评分（显式标注缺失输入）、多时点趋势与跨期结构化病灶对照三类。**Summary Block** 只客观呈现患者当前与纵向临床态势，不包含建议动作、处方草稿或临床处置结论。
+_Avoid_: AI narrative summary, recommendation card, order draft, action checklist
