@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from 'node:crypto'
 import {
   CAPABILITY_PORT_KEYS,
   NARROW_PORT_CATALOG,
@@ -240,6 +241,25 @@ const SAFE_ERROR_NAME_PATTERN = /^[A-Z][A-Za-z0-9]{0,63}Error$/
 const SAFE_ERROR_CODE_PATTERN = /^[A-Z0-9][A-Z0-9_.-]{0,79}$/
 const SECRET_LIKE_PATTERN = /(?:(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}|\bsk-[A-Za-z0-9_-]{8,}|\bAIza[0-9A-Za-z_-]{16,}|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}|\bcma_[a-f0-9]{20,}|\bcmact_[a-f0-9]{20,})/i
 const CONTROL_CHAR_PATTERN = /\p{Cc}/gu
+export const TELEMETRY_MESSAGE_FINGERPRINT_PATTERN = /^msgfp:[0-9a-f]{16}$/
+const PROCESS_TELEMETRY_PSEUDONYM_KEY = randomBytes(32)
+
+/**
+ * 将外部院方消息标识（可能含开单号、报告号或患者可识别编号）假名化为定长带密钥指纹 `msgfp:<16-hex>`。
+ * 若输入已是合法 `msgfp:<16-hex>` 指纹则原样透传，保证同实例内跨 span 与日志可关联且绝不泄露原始外部业务标识。
+ */
+export function pseudonymizeTelemetryIdentifier(
+  raw: string,
+  key: Buffer | string = PROCESS_TELEMETRY_PSEUDONYM_KEY,
+): string | undefined {
+  const cleaned = raw.replace(CONTROL_CHAR_PATTERN, ' ').trim()
+  if (cleaned.length === 0) return undefined
+  if (TELEMETRY_MESSAGE_FINGERPRINT_PATTERN.test(cleaned)) {
+    return cleaned
+  }
+  const digest = createHmac('sha256', key).update(cleaned).digest('hex').slice(0, 16)
+  return `msgfp:${digest}`
+}
 
 const SAFE_BUILTIN_ERROR_NAMES = new Set([
   'AggregateError',
@@ -311,6 +331,9 @@ function sanitizeTelemetryValue(key: string, raw: unknown): AttributeValue | und
       return SAFE_BUILTIN_ERROR_NAMES.has(raw) || SAFE_ERROR_NAME_PATTERN.test(raw)
         ? raw
         : 'UnknownError'
+    }
+    if (key === TELEMETRY_ATTRIBUTES.inboundMessageId || key === 'messageId') {
+      return pseudonymizeTelemetryIdentifier(raw)
     }
     return sanitizePrimitiveString(raw)
   }

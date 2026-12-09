@@ -564,7 +564,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(applyMigrations(legacyDb, preDir).schemaVersion).toBe(preFiles.length)
     seedBaseAndW212Rows(legacyDb)
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [targetMigration, '0143_launch-ticket-jti.sql'],
+      applied: [targetMigration, '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     seedAuthoritativeW212Tables(legacyDb)
@@ -1821,6 +1821,37 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(conflictIngest.deadLetter!.failureKind).toBe('idempotency-conflict')
     expect(conflictIngest.deadLetter!.status).toBe('open')
     expect(conflictIngest.deadLetter!.failureSummary).not.toContain(secretPayloadMarker)
+
+    // 3b. Re-delivering the EXACT SAME (messageId='drf-wire-msg-1', sequence=1) with mutated payload
+    //     MUST also route to idempotency-conflict dead-letter BEFORE sequence <= lastSequence duplicate short-circuit!
+    const sameSeqSecretMarker = 'SAME-SEQUENCE-TAMPERED-SENTINEL-DO-NOT-LEAK'
+    const sameSeqConflictEnvelope = {
+      ...labEnvelopeV1,
+      payload: {
+        ...labEnvelopeV1.payload,
+        conclusionText: sameSeqSecretMarker,
+        observations: [{
+          code: '89579-7',
+          codeSystem: 'http://loinc.org',
+          display: '高敏肌钙蛋白I',
+          status: 'final',
+          valueQuantity: { value: 777.7, unit: 'ng/L' },
+        }],
+      },
+    }
+    const sameSeqConflictIngest = await fullRuntime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'hospital-lis-wired',
+      rawPayload: JSON.stringify(sameSeqConflictEnvelope),
+    })
+    expect(sameSeqConflictIngest.outcome).toBe('dead-lettered')
+    expect(sameSeqConflictIngest.deadLetter).toBeDefined()
+    expect(sameSeqConflictIngest.deadLetter!.failureKind).toBe('idempotency-conflict')
+    expect(sameSeqConflictIngest.deadLetter!.sourceMessageId).toBe('drf-wire-msg-1')
+    expect(sameSeqConflictIngest.deadLetter!.sourceSequence).toBe(1)
+    expect(sameSeqConflictIngest.deadLetter!.failureSummary).not.toContain(sameSeqSecretMarker)
 
     // 4. Subsequent imaging report routed to actor-ris-system succeeds without being blocked by the dead-lettered lab conflict
     const risEnvelope = {

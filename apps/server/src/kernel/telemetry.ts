@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import {
   SpanKind,
   SpanStatusCode,
@@ -25,6 +26,7 @@ import {
   TELEMETRY_SPAN_NAMES,
   filterAllowlistedLogFields,
   filterAllowlistedSpanAttributes,
+  pseudonymizeTelemetryIdentifier,
   safeTelemetryErrorCode,
   safeTelemetryErrorType,
   type NarrowPortReliabilityCategory,
@@ -54,6 +56,8 @@ export interface ClinMeshTelemetryOptions {
   readonly logDestination?: DestinationStream | undefined
   readonly spanExporters?: readonly SpanExporter[] | undefined
   readonly useSimpleSpanProcessor?: boolean | undefined
+  /** 可选外部标识假名化密钥；缺省时按运行实例生成 32 字节随机密钥，确保外部院方编号绝不进入跨度与日志。 */
+  readonly pseudonymizationKey?: Buffer | string | undefined
 }
 
 export interface HttpSpanInput {
@@ -256,6 +260,7 @@ export class ClinMeshTelemetry {
   readonly #provider: TracerProvider
   readonly #tracer: Tracer
   readonly #logger: Logger
+  readonly #pseudonymizationKey: Buffer | string
   #closed = false
 
   constructor(options: ClinMeshTelemetryOptions = {}) {
@@ -267,6 +272,7 @@ export class ClinMeshTelemetry {
       ? (options.otlp?.endpoint ?? 'http://127.0.0.1:4318/v1/traces')
       : undefined
     this.metrics = new ClinMeshMetricsRegistry()
+    this.#pseudonymizationKey = options.pseudonymizationKey ?? randomBytes(32)
 
     const processors: SpanProcessor[] = []
     for (const exporter of options.spanExporters ?? []) {
@@ -321,6 +327,11 @@ export class ClinMeshTelemetry {
     return this.#tracer
   }
 
+  #pseudonymizeInboundMessageId(raw: string | undefined): string | undefined {
+    if (raw === undefined) return undefined
+    return pseudonymizeTelemetryIdentifier(raw, this.#pseudonymizationKey)
+  }
+
   /**
    * 写入结构化 Pino 日志：字段经 `ALLOWLISTED_LOG_FIELDS` 强白名单过滤，
    * 并自动关联当前活跃 OTel span 的 `trace_id` 与 `span_id`。
@@ -330,12 +341,16 @@ export class ClinMeshTelemetry {
     event: TelemetryLogEvent,
     fields: Readonly<Record<string, unknown>> = {},
   ): void {
-    const safeFields = filterAllowlistedLogFields({
+    const normalizedFields: Record<string, unknown> = {
       ...activeTraceCorrelation(),
       event,
       worldMode: this.worldMode,
       ...fields,
-    })
+    }
+    if (typeof normalizedFields.messageId === 'string') {
+      normalizedFields.messageId = this.#pseudonymizeInboundMessageId(normalizedFields.messageId)
+    }
+    const safeFields = filterAllowlistedLogFields(normalizedFields)
     this.#logger[level](safeFields, event)
   }
 
@@ -791,13 +806,14 @@ export class ClinMeshTelemetry {
 
   #startInboundPipelineSpan(input: InboundPipelineSpanInput) {
     const startedAt = performance.now()
+    const safeMessageId = this.#pseudonymizeInboundMessageId(input.messageId)
     const span = this.#tracer.startSpan(TELEMETRY_SPAN_NAMES.inboundPipeline, {
       kind: SpanKind.CONSUMER,
       attributes: filterAllowlistedSpanAttributes({
         [TELEMETRY_ATTRIBUTES.inboundPortKey]: input.portKey,
         [TELEMETRY_ATTRIBUTES.inboundSourceSystem]: input.sourceSystem,
         [TELEMETRY_ATTRIBUTES.inboundStage]: input.stage,
-        ...(input.messageId === undefined ? {} : { [TELEMETRY_ATTRIBUTES.inboundMessageId]: input.messageId }),
+        ...(safeMessageId === undefined ? {} : { [TELEMETRY_ATTRIBUTES.inboundMessageId]: safeMessageId }),
         ...(input.sequence === undefined ? {} : { [TELEMETRY_ATTRIBUTES.inboundSequence]: input.sequence }),
         ...(input.deadLetterId === undefined ? {} : { [TELEMETRY_ATTRIBUTES.inboundDeadLetterId]: input.deadLetterId }),
         ...(input.payloadSha256 === undefined ? {} : { [TELEMETRY_ATTRIBUTES.inboundPayloadSha256]: input.payloadSha256 }),
@@ -816,6 +832,7 @@ export class ClinMeshTelemetry {
     meta: InboundPipelineSpanResultMeta,
   ): void {
     const durationMs = Math.max(0, performance.now() - startedAt)
+    const safeMessageId = this.#pseudonymizeInboundMessageId(input.messageId)
     const deadLetterId = meta.deadLetterId ?? input.deadLetterId
     const failureKind = meta.failureKind ?? input.failureKind
     applyAllowlistedAttributes(span, {
@@ -835,7 +852,7 @@ export class ClinMeshTelemetry {
       sourceSystem: input.sourceSystem,
       inboundStage: input.stage,
       outcome: meta.outcome,
-      ...(input.messageId === undefined ? {} : { messageId: input.messageId }),
+      ...(safeMessageId === undefined ? {} : { messageId: safeMessageId }),
       ...(input.sequence === undefined ? {} : { sequence: input.sequence }),
       ...(deadLetterId === undefined ? {} : { deadLetterId }),
       ...(input.payloadSha256 === undefined ? {} : { payloadSha256: input.payloadSha256 }),
@@ -854,6 +871,7 @@ export class ClinMeshTelemetry {
     error: unknown,
   ): void {
     const durationMs = Math.max(0, performance.now() - startedAt)
+    const safeMessageId = this.#pseudonymizeInboundMessageId(input.messageId)
     const { errorType, errorCode } = recordSafeErrorOnSpan(span, error)
     applyAllowlistedAttributes(span, {
       [TELEMETRY_ATTRIBUTES.inboundOutcome]: 'error',
@@ -869,7 +887,7 @@ export class ClinMeshTelemetry {
       sourceSystem: input.sourceSystem,
       inboundStage: input.stage,
       outcome: 'error',
-      ...(input.messageId === undefined ? {} : { messageId: input.messageId }),
+      ...(safeMessageId === undefined ? {} : { messageId: safeMessageId }),
       ...(input.sequence === undefined ? {} : { sequence: input.sequence }),
       ...(input.deadLetterId === undefined ? {} : { deadLetterId: input.deadLetterId }),
       ...(input.payloadSha256 === undefined ? {} : { payloadSha256: input.payloadSha256 }),

@@ -16,7 +16,8 @@ import {
 } from '@clinmesh/contracts/inbound-reliability'
 import { capabilityMatrixResponseSchema } from '@clinmesh/contracts/runtime-assembly'
 import { LocalFsBlobStore } from '@clinmesh/data-foundation/storage'
-import { afterEach, describe, expect, it } from 'vitest'
+import { InMemorySpanExporter } from '@opentelemetry/sdk-trace'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
   createReferenceNarrowPortAdapterSuite,
@@ -37,9 +38,12 @@ import {
   InboundMessageProcessingError,
   InboundReliabilityError,
   PATIENT_ENCOUNTER_FEED_PORT,
+  TELEMETRY_ATTRIBUTES,
+  TELEMETRY_SPAN_NAMES,
   WorkspaceRepository,
   assertInboundPipelinePortKey,
   buildDeadLetterBlobKey,
+  createClinMeshTelemetry,
   getTableOwner,
   getTablesByOwner,
   resolveInboundSystemPrincipal,
@@ -151,12 +155,15 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
     // 1. Table ownership & non-authoritative exclusion
     expect(getTableOwner('inbound_feed_cursor')).toBe('kernel')
     expect(getTableOwner('inbound_dead_letter')).toBe('kernel')
+    expect(getTableOwner('inbound_processed_message')).toBe('kernel')
     expect(getTableOwner('inbound_status_watermark')).toBe('kernel')
     expect(getTablesByOwner('kernel')).toContain('inbound_feed_cursor')
     expect(getTablesByOwner('kernel')).toContain('inbound_dead_letter')
+    expect(getTablesByOwner('kernel')).toContain('inbound_processed_message')
     expect(getTablesByOwner('kernel')).toContain('inbound_status_watermark')
     expect(NON_AUTHORITATIVE_STATE_TABLES.has('inbound_feed_cursor')).toBe(true)
     expect(NON_AUTHORITATIVE_STATE_TABLES.has('inbound_dead_letter')).toBe(true)
+    expect(NON_AUTHORITATIVE_STATE_TABLES.has('inbound_processed_message')).toBe(true)
     expect(NON_AUTHORITATIVE_STATE_TABLES.has('inbound_status_watermark')).toBe(true)
 
     const dir = await makeTempDir('clinmesh-w2-11-migration-0141-')
@@ -370,14 +377,40 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
     `, '2027-02-01T00:00:00.000Z'))
       .toContain('inbound_dead_letter_retention_idx')
 
-    // Mutate inbound_status_watermark too and verify canonicalStateHash invariance
+    // Mutate inbound_status_watermark and inbound_processed_message too and verify canonicalStateHash invariance
     freshDb.driver.prepare(`
       INSERT INTO inbound_status_watermark (
         workspace_id, epoch, port_key, source_system, entity_id, state_sequence, updated_at
       ) VALUES ('ws-alpha', 'epoch-a', 'critical-alert-status', 'lis-prod', 'ALERT-HASH-1', 42, ?)
     `).run(tsA)
+    freshDb.driver.prepare(`
+      INSERT INTO inbound_processed_message (
+        workspace_id, epoch, port_key, source_system, processed_id,
+        source_message_id, source_sequence, event_kind, outcome,
+        payload_sha256, canonical_payload_sha256, processed_at
+      ) VALUES ('ws-alpha', 'epoch-a', 'diagnostic-report-feed', 'lis-prod', 'pm-hash-1',
+        'msg-hash-1', 1, 'data-event', 'accepted', ?, ?, ?)
+    `).run(validSha, validSha, tsA)
+    // Duplicate source_sequence rejected by partial UNIQUE index
+    expect(() => freshDb.driver.prepare(`
+      INSERT INTO inbound_processed_message (
+        workspace_id, epoch, port_key, source_system, processed_id,
+        source_message_id, source_sequence, event_kind, outcome,
+        payload_sha256, canonical_payload_sha256, processed_at
+      ) VALUES ('ws-alpha', 'epoch-a', 'diagnostic-report-feed', 'lis-prod', 'pm-hash-dup-seq',
+        'msg-hash-other', 1, 'data-event', 'accepted', ?, ?, ?)
+    `).run(validSha, validSha, tsA)).toThrow(/UNIQUE constraint failed/)
+    // Both source_message_id and source_sequence NULL rejected by CHECK constraint
+    expect(() => freshDb.driver.prepare(`
+      INSERT INTO inbound_processed_message (
+        workspace_id, epoch, port_key, source_system, processed_id,
+        source_message_id, source_sequence, event_kind, outcome,
+        payload_sha256, canonical_payload_sha256, processed_at
+      ) VALUES ('ws-alpha', 'epoch-a', 'diagnostic-report-feed', 'lis-prod', 'pm-null-both',
+        NULL, NULL, 'data-event', 'accepted', ?, ?, ?)
+    `).run(validSha, validSha, tsA)).toThrow(/CHECK constraint failed/)
 
-    // CRITICAL: Mutating inbound_feed_cursor, inbound_dead_letter, and inbound_status_watermark MUST NOT change canonicalStateHash!
+    // CRITICAL: Mutating inbound_feed_cursor, inbound_dead_letter, inbound_processed_message, and inbound_status_watermark MUST NOT change canonicalStateHash!
     expect(canonicalStateHash(freshDb)).toBe(freshHash)
     freshDb.close()
 
@@ -394,6 +427,7 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
         TARGET_MIGRATION,
         '0142_external-report-receipt-and-finding-link.sql',
         '0143_launch-ticket-jti.sql',
+        '0144_inbound-processed-message.sql',
       ],
       schemaVersion: expectedSchemaVersion(),
     })
@@ -2993,5 +3027,948 @@ describe('Preview W2-11 (#753): Kernel Inbound Reliability, Dead-Letter Storage,
     // Both old discarded row and new open row keep their own intact blobs
     expect(Buffer.from(await rawBlobStore.get(raceOldBlobKey)).toString('utf8')).toBe(racePayload)
     expect(Buffer.from(await rawBlobStore.get(raceSecond.record.payloadBlobRef!)).toString('utf8')).toBe(racePayload)
+  }, 30_000)
+
+  it('空终页与不完整页补拉保留剩余缺口且仅按已确认连续序号推进，迟到序号仍触发业务处理并干净收口', async () => {
+    const dir = await makeTempDir('clinmesh-w2-11-contiguous-backfill-')
+    const { suite, runtimePromise } = createSliceRuntimeWithReferenceAdapters({
+      dir,
+      now: () => new Date('2026-12-09T09:00:00.000Z'),
+    })
+    const runtime = await runtimePromise
+    closeFns.push(() => runtime.close())
+
+    // 场景 A：序号 1 入账 -> 序号 3 到达触发 [2, 2] 补拉 -> 适配器返回合法空终页 -> 迟到序号 2 必须调用业务处理器而非判重复
+    const emptyPageSource = 'lis-empty-final-page-src'
+    const handledReportNos: string[] = []
+    runtime.inboundReliability.registerMessageHandler('diagnostic-report-feed', (ctx) => {
+      const payload = ctx.payload as { fillerReportNo: string }
+      handledReportNos.push(payload.fillerReportNo)
+      return { outcome: 'accepted' }
+    }, { sourceSystem: emptyPageSource })
+
+    const makeReportEnvelope = (sourceSystem: string, seq: number, reportNo: string) => ({
+      eventKind: 'event' as const,
+      portKey: 'diagnostic-report-feed' as const,
+      sourceSystem,
+      messageId: `${sourceSystem}-msg-${seq}`,
+      sequence: seq,
+      occurredAt: `2026-12-09T09:0${seq % 10}:00.000Z`,
+      payload: {
+        sourceSystem,
+        fillerReportNo: reportNo,
+        externalPatientId: `EXT-PAT-GAP-${seq}`,
+        category: 'laboratory' as const,
+        reportStatus: 'final' as const,
+        issuedAt: `2026-12-09T09:0${seq % 10}:00.000Z`,
+        observations: [],
+      },
+    })
+
+    const reportPort = runtime.moduleHost.ports.resolve(DIAGNOSTIC_REPORT_FEED_PORT)
+    reportPort.pullEvents = async (arg) => {
+      if (arg.sourceSystem === emptyPageSource) {
+        // 合法空终页：序号 2 尚未出现在上游补拉视图中
+        return {
+          status: 'ready',
+          provider: 'external-adapter',
+          sourceSystem: emptyPageSource,
+          events: [],
+          hasMore: false,
+        }
+      }
+      // 场景 B：部分页补拉，[2, 5] 仅返回 [2, 3] 并以 hasMore=false 结束
+      return {
+        status: 'ready',
+        provider: 'external-adapter',
+        sourceSystem: arg.sourceSystem,
+        events: [
+          makeReportEnvelope(arg.sourceSystem, 2, 'RPT-PART-2'),
+          makeReportEnvelope(arg.sourceSystem, 3, 'RPT-PART-3'),
+        ],
+        hasMore: false,
+      }
+    }
+
+    const r1 = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: emptyPageSource,
+      rawPayload: JSON.stringify(makeReportEnvelope(emptyPageSource, 1, 'RPT-GAP-1')),
+    })
+    expect(r1.outcome).toBe('accepted')
+
+    const r3 = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: emptyPageSource,
+      rawPayload: JSON.stringify(makeReportEnvelope(emptyPageSource, 3, 'RPT-GAP-3')),
+    })
+    expect(r3.outcome).toBe('accepted')
+    expect(handledReportNos).toEqual(['RPT-GAP-1', 'RPT-GAP-3'])
+
+    // 空终页补拉后绝不可清除 [2, 2] 缺口或将 lastSequence 越过未确认序号 2 推进到 3
+    const cursorBeforeSeq2 = runtime.inboundReliability.getCursor({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: emptyPageSource,
+    })
+    expect(cursorBeforeSeq2?.lastSequence).toBe(1)
+    expect(cursorBeforeSeq2?.gapFromSequence).toBe(2)
+    expect(cursorBeforeSeq2?.gapToSequence).toBe(2)
+
+    // 迟到序号 2 到达：必须触发业务处理器（不可返回 duplicate），并干净收口缺口且连续推进至 3
+    const r2 = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: emptyPageSource,
+      rawPayload: JSON.stringify(makeReportEnvelope(emptyPageSource, 2, 'RPT-GAP-2')),
+    })
+    expect(r2.outcome).toBe('accepted')
+    expect(handledReportNos).toEqual(['RPT-GAP-1', 'RPT-GAP-3', 'RPT-GAP-2'])
+
+    const cursorAfterSeq2 = runtime.inboundReliability.getCursor({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: emptyPageSource,
+    })
+    expect(cursorAfterSeq2?.lastSequence).toBe(3)
+    expect(cursorAfterSeq2?.gapFromSequence).toBeNull()
+    expect(cursorAfterSeq2?.gapToSequence).toBeNull()
+
+    // 后续序号 4 到达应无缝连续推进至 4，无虚假缺口
+    const r4 = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: emptyPageSource,
+      rawPayload: JSON.stringify(makeReportEnvelope(emptyPageSource, 4, 'RPT-GAP-4')),
+    })
+    expect(r4.outcome).toBe('accepted')
+    expect(runtime.inboundReliability.getCursor({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: emptyPageSource,
+    })?.lastSequence).toBe(4)
+
+    // 场景 B：部分页补拉（缺口 [2, 5] 仅返回 [2, 3]）-> lastSequence 仅推进到 3，保留剩余缺口 [4, 5]
+    const partialPageSource = 'lis-partial-final-page-src'
+    const partialHandled: string[] = []
+    runtime.inboundReliability.registerMessageHandler('diagnostic-report-feed', (ctx) => {
+      const payload = ctx.payload as { fillerReportNo: string }
+      partialHandled.push(payload.fillerReportNo)
+      return { outcome: 'accepted' }
+    }, { sourceSystem: partialPageSource })
+
+    expect((await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: partialPageSource,
+      rawPayload: JSON.stringify(makeReportEnvelope(partialPageSource, 1, 'RPT-PART-1')),
+    })).outcome).toBe('accepted')
+
+    expect((await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: partialPageSource,
+      rawPayload: JSON.stringify(makeReportEnvelope(partialPageSource, 6, 'RPT-PART-6')),
+    })).outcome).toBe('accepted')
+
+    const partialCursor = runtime.inboundReliability.getCursor({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: partialPageSource,
+    })
+    expect(partialCursor?.lastSequence).toBe(3)
+    expect(partialCursor?.gapFromSequence).toBe(4)
+    expect(partialCursor?.gapToSequence).toBe(5)
+
+    // 迟到的序号 4、5 到达后分别调用业务处理器，并在 5 到达后连续推进至 6 且清零缺口
+    expect((await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: partialPageSource,
+      rawPayload: JSON.stringify(makeReportEnvelope(partialPageSource, 4, 'RPT-PART-4')),
+    })).outcome).toBe('accepted')
+    expect((await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: partialPageSource,
+      rawPayload: JSON.stringify(makeReportEnvelope(partialPageSource, 5, 'RPT-PART-5')),
+    })).outcome).toBe('accepted')
+    expect(partialHandled).toEqual([
+      'RPT-PART-1',
+      'RPT-PART-2',
+      'RPT-PART-3',
+      'RPT-PART-6',
+      'RPT-PART-4',
+      'RPT-PART-5',
+    ])
+    const partialFinalCursor = runtime.inboundReliability.getCursor({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: partialPageSource,
+    })
+    expect(partialFinalCursor?.lastSequence).toBe(6)
+    expect(partialFinalCursor?.gapFromSequence).toBeNull()
+    expect(partialFinalCursor?.gapToSequence).toBeNull()
+    expect(suite).toBeDefined()
+  }, 30_000)
+
+  it('推送与轮询重投原消息标识和原序号但篡改载荷时，在判重短路前检出并落入 idempotency-conflict 死信', async () => {
+    const dir = await makeTempDir('clinmesh-w2-11-same-seq-conflict-')
+    const { suite, dataDir, runtimePromise } = createSliceRuntimeWithReferenceAdapters({
+      dir,
+      now: () => new Date('2026-12-09T09:10:00.000Z'),
+    })
+    const runtime = await runtimePromise
+    closeFns.push(() => runtime.close())
+    const blobStore = new LocalFsBlobStore(join(dataDir, 'blobs'))
+
+    // 1. 推送路径：原 messageId + 原 sequence 重投相同载荷 -> duplicate；篡改载荷 -> idempotency-conflict 死信
+    const pushSource = 'lis-push-conflict-src'
+    let pushHandlerCalls = 0
+    runtime.inboundReliability.registerMessageHandler('diagnostic-report-feed', () => {
+      pushHandlerCalls += 1
+      return { outcome: 'accepted' }
+    }, { sourceSystem: pushSource })
+
+    const basePushEnvelope = {
+      eventKind: 'event' as const,
+      portKey: 'diagnostic-report-feed' as const,
+      sourceSystem: pushSource,
+      messageId: 'same-msg-push-1',
+      sequence: 1,
+      occurredAt: '2026-12-09T09:10:00.000Z',
+      payload: {
+        sourceSystem: pushSource,
+        fillerReportNo: 'RPT-SAME-SEQ-1',
+        externalPatientId: 'EXT-P-SAME-1',
+        category: 'laboratory' as const,
+        reportStatus: 'final' as const,
+        issuedAt: '2026-12-09T09:10:00.000Z',
+        conclusionText: '血钾 4.2 mmol/L',
+        observations: [],
+      },
+    }
+    const pushFirst = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: pushSource,
+      rawPayload: JSON.stringify(basePushEnvelope),
+    })
+    expect(pushFirst.outcome).toBe('accepted')
+    expect(pushHandlerCalls).toBe(1)
+
+    // 原样重投 -> 幂等返回 duplicate
+    const pushExactDup = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: pushSource,
+      rawPayload: JSON.stringify(basePushEnvelope),
+    })
+    expect(pushExactDup.outcome).toBe('duplicate')
+    expect(pushHandlerCalls).toBe(1)
+
+    // 原 messageId + 原 sequence + 篡改载荷 -> 必须路由至 idempotency-conflict 死信（不可静默判 duplicate）
+    const mutatedPushRaw = JSON.stringify({
+      ...basePushEnvelope,
+      payload: {
+        ...basePushEnvelope.payload,
+        conclusionText: '血钾 7.9 mmol/L（篡改载荷）',
+      },
+    })
+    const pushConflict = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: pushSource,
+      rawPayload: mutatedPushRaw,
+    })
+    expect(pushConflict.outcome).toBe('dead-lettered')
+    expect(pushConflict.deadLetter?.failureKind).toBe('idempotency-conflict')
+    expect(pushConflict.deadLetter?.sourceMessageId).toBe('same-msg-push-1')
+    expect(pushConflict.deadLetter?.sourceSequence).toBe(1)
+    expect(pushConflict.deadLetter?.payloadBlobRef).toBeTruthy()
+    expect(Buffer.from(await blobStore.get(pushConflict.deadLetter!.payloadBlobRef!)).toString('utf8')).toBe(mutatedPushRaw)
+    expect(pushHandlerCalls).toBe(1)
+
+    // 2. 轮询路径：pollSource 拉到 sequence <= lastSequence 且载荷篡改的消息 -> 必须落入 idempotency-conflict 死信
+    const pollSourceName = 'lis-poll-conflict-src'
+    let pollHandlerCalls = 0
+    runtime.inboundReliability.registerMessageHandler('diagnostic-report-feed', () => {
+      pollHandlerCalls += 1
+      return { outcome: 'accepted' }
+    }, { sourceSystem: pollSourceName })
+
+    const basePollEnvelope = {
+      eventKind: 'event' as const,
+      portKey: 'diagnostic-report-feed' as const,
+      sourceSystem: pollSourceName,
+      messageId: 'same-msg-poll-1',
+      sequence: 1,
+      occurredAt: '2026-12-09T09:11:00.000Z',
+      payload: {
+        sourceSystem: pollSourceName,
+        fillerReportNo: 'RPT-POLL-SAME-1',
+        externalPatientId: 'EXT-P-POLL-1',
+        category: 'laboratory' as const,
+        reportStatus: 'final' as const,
+        issuedAt: '2026-12-09T09:11:00.000Z',
+        conclusionText: '肌钙蛋白正常',
+        observations: [],
+      },
+    }
+    const mutatedPollEnvelope = {
+      ...basePollEnvelope,
+      payload: {
+        ...basePollEnvelope.payload,
+        conclusionText: '肌钙蛋白显著升高（同序号篡改）',
+      },
+    }
+
+    const reportPort = runtime.moduleHost.ports.resolve(DIAGNOSTIC_REPORT_FEED_PORT)
+    let pollRound = 0
+    reportPort.pullEvents = async () => {
+      pollRound += 1
+      return {
+        status: 'ready',
+        provider: 'external-adapter',
+        sourceSystem: pollSourceName,
+        events: pollRound === 1 ? [basePollEnvelope] : [basePollEnvelope, mutatedPollEnvelope],
+        hasMore: false,
+      }
+    }
+
+    const poll1 = await runtime.inboundReliability.pollSource({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: pollSourceName,
+    })
+    expect(poll1.processedCount).toBe(1)
+    expect(poll1.deadLetteredCount).toBe(0)
+    expect(poll1.cursor?.lastSequence).toBe(1)
+
+    const poll2 = await runtime.inboundReliability.pollSource({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: pollSourceName,
+    })
+    expect(poll2.processedCount).toBe(0)
+    expect(poll2.duplicateOrStaleCount).toBe(1)
+    expect(poll2.deadLetteredCount).toBe(1)
+    expect(pollHandlerCalls).toBe(1)
+
+    const pollConflicts = runtime.inboundReliability.listDeadLetters(
+      { workspaceId: 'workspace-demo', epoch: 'epoch-1' },
+      { portKey: 'diagnostic-report-feed', sourceSystem: pollSourceName, status: 'open' },
+    )
+    expect(pollConflicts.items).toHaveLength(1)
+    expect(pollConflicts.items[0]?.failureKind).toBe('idempotency-conflict')
+    expect(pollConflicts.items[0]?.sourceMessageId).toBe('same-msg-poll-1')
+    expect(pollConflicts.items[0]?.sourceSequence).toBe(1)
+    expect(suite).toBeDefined()
+  }, 30_000)
+
+  it('在途重试期间拒绝并发丢弃死信（409 DEAD_LETTER_RETRY_IN_PROGRESS），确保终态、审计与业务入账严格一致', async () => {
+    const dir = await makeTempDir('clinmesh-w2-11-discard-vs-retry-race-')
+    const currentNow = new Date('2026-12-09T09:20:00.000Z')
+    const { dataDir, runtimePromise } = createSliceRuntimeWithReferenceAdapters({
+      dir,
+      now: () => currentNow,
+    })
+    const runtime = await runtimePromise
+    closeFns.push(() => runtime.close())
+
+    const adminCookie = await signIn(runtime)
+    const adminSession = await runtime.identity.resolveSessionContext(new Headers({ cookie: adminCookie }))
+    const blobStore = new LocalFsBlobStore(join(dataDir, 'blobs'))
+
+    const raceSource = 'lis-discard-retry-race-src'
+    const ingestedReports: string[] = []
+    let shouldFail = true
+    runtime.inboundReliability.registerMessageHandler('diagnostic-report-feed', (ctx) => {
+      if (shouldFail) {
+        return { outcome: 'dead-letter', failureKind: 'handler-error', failureSummary: '模拟首次入账失败' }
+      }
+      const payload = ctx.payload as { fillerReportNo: string }
+      ingestedReports.push(payload.fillerReportNo)
+      return { outcome: 'accepted' }
+    }, { sourceSystem: raceSource })
+
+    const rawReport = JSON.stringify({
+      eventKind: 'event',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: raceSource,
+      messageId: 'msg-discard-retry-race-1',
+      sequence: 1,
+      occurredAt: currentNow.toISOString(),
+      payload: {
+        sourceSystem: raceSource,
+        fillerReportNo: 'RPT-RACE-001',
+        externalPatientId: 'EXT-PAT-RACE-1',
+        category: 'laboratory',
+        reportStatus: 'final',
+        issuedAt: currentNow.toISOString(),
+        observations: [],
+      },
+    })
+    const failed = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: raceSource,
+      rawPayload: rawReport,
+    })
+    expect(failed.outcome).toBe('dead-lettered')
+    const deadLetterId = failed.deadLetter!.deadLetterId
+
+    // 删除原文 Blob，强制 retryDeadLetter 走异步 fetchById，并在 fetchById 处挂起等待并发丢弃
+    await blobStore.delete(failed.deadLetter!.payloadBlobRef!)
+    let fetchEnteredResolve!: () => void
+    const fetchEntered = new Promise<void>((resolve) => { fetchEnteredResolve = resolve })
+    let releaseFetch!: () => void
+    const fetchGate = new Promise<void>((resolve) => { releaseFetch = resolve })
+
+    const reportPort = runtime.moduleHost.ports.resolve(DIAGNOSTIC_REPORT_FEED_PORT)
+    reportPort.fetchById = async () => {
+      fetchEnteredResolve()
+      await fetchGate
+      return {
+        status: 'found',
+        provider: 'external-adapter',
+        sourceSystem: raceSource,
+        sourceId: 'msg-discard-retry-race-1',
+        retrievedAt: currentNow.toISOString(),
+        payload: {
+          sourceSystem: raceSource,
+          fillerReportNo: 'RPT-RACE-001',
+          externalPatientId: 'EXT-PAT-RACE-1',
+          category: 'laboratory',
+          reportStatus: 'final',
+          issuedAt: currentNow.toISOString(),
+          observations: [],
+        },
+      }
+    }
+
+    shouldFail = false
+    const retryPromise = runtime.inboundReliability.retryDeadLetter({
+      context: adminSession.actor,
+      deadLetterId,
+      idempotencyKey: randomUUID(),
+    })
+    await fetchEntered
+
+    // 在途重试期间（status = 'retrying'），直接调用与 HTTP 调用丢弃均必须确定返回 409 DEAD_LETTER_RETRY_IN_PROGRESS
+    let directDiscardError: unknown
+    try {
+      runtime.inboundReliability.discardDeadLetter({
+        context: adminSession.actor,
+        deadLetterId,
+        resolutionNote: '尝试在重试在途时丢弃',
+        idempotencyKey: randomUUID(),
+      })
+    } catch (error) {
+      directDiscardError = error
+    }
+    expect(directDiscardError).toBeInstanceOf(InboundReliabilityError)
+    expect((directDiscardError as InboundReliabilityError).status).toBe(409)
+    expect((directDiscardError as InboundReliabilityError).code).toBe('DEAD_LETTER_RETRY_IN_PROGRESS')
+
+    const httpDiscardRes = await runtime.app.request(
+      `/api/his/v1/inbound/dead-letters/${deadLetterId}/actions/discard`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+          'idempotency-key': randomUUID(),
+          origin: ORIGIN,
+        },
+        body: JSON.stringify({ input: { resolutionNote: 'HTTP 并发尝试丢弃' } }),
+      },
+    )
+    expect(httpDiscardRes.status).toBe(409)
+    const httpDiscardBody = z.object({ error: z.object({ code: z.string() }) }).parse(await httpDiscardRes.json())
+    expect(httpDiscardBody.error.code).toBe('DEAD_LETTER_RETRY_IN_PROGRESS')
+
+    // 放行在途重试 -> 业务处理器精确执行 1 次、死信终态为 resolved、审计日志中绝不存在丢弃记录
+    releaseFetch()
+    const retryResp = await retryPromise
+    expect(retryResp.data.outcome).toBe('resolved')
+    expect(retryResp.data.deadLetter.status).toBe('resolved')
+    expect(ingestedReports).toEqual(['RPT-RACE-001'])
+
+    const finalRecord = runtime.inboundReliability.getDeadLetter({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      deadLetterId,
+    })
+    expect(finalRecord?.status).toBe('resolved')
+
+    const discardAudits = z.array(z.object({
+      audit_id: z.string(),
+      outcome: z.string(),
+    })).parse(runtime.database.driver.prepare(`
+      SELECT audit_id, outcome FROM audit_log
+      WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1'
+        AND operation = 'inbound.dead-letter.discard'
+    `).all())
+    expect(discardAudits.filter(row => row.outcome === 'success')).toHaveLength(0)
+
+    // 持久化处于活跃租约内的 retrying 死信同样拒绝丢弃；恢复为 open 后可正常丢弃
+    const dlLease = await runtime.inboundReliability.enqueueDeadLetter({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: raceSource,
+      sourceMessageId: 'msg-lease-discard-check',
+      failureKind: 'handler-error',
+      failureSummary: '活跃租约测试',
+      rawPayload: '{"lease":true}',
+    })
+    runtime.database.driver.prepare(`
+      UPDATE inbound_dead_letter
+      SET status = 'retrying', last_failed_at = ?
+      WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND dead_letter_id = ?
+    `).run(currentNow.toISOString(), dlLease.record.deadLetterId)
+
+    expect(() => runtime.inboundReliability.discardDeadLetter({
+      context: adminSession.actor,
+      deadLetterId: dlLease.record.deadLetterId,
+      resolutionNote: '租约未过期时尝试丢弃',
+      idempotencyKey: randomUUID(),
+    })).toThrowError(InboundReliabilityError)
+
+    runtime.database.driver.prepare(`
+      UPDATE inbound_dead_letter
+      SET status = 'open'
+      WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND dead_letter_id = ?
+    `).run(dlLease.record.deadLetterId)
+
+    const okDiscard = runtime.inboundReliability.discardDeadLetter({
+      context: adminSession.actor,
+      deadLetterId: dlLease.record.deadLetterId,
+      resolutionNote: '重试退回 open 后正式丢弃',
+      idempotencyKey: randomUUID(),
+    })
+    expect(okDiscard.data.deadLetter.status).toBe('discarded')
+  }, 30_000)
+
+  it('生产运行时自动调度心跳检测与缺口补拉任务，强制同源单飞、覆盖重启后恢复并在 close() 后彻底停止', async () => {
+    const dir = await makeTempDir('clinmesh-w2-11-auto-hb-scheduler-')
+    const dbPath = join(dir, 'his.sqlite')
+    const dataDir = join(dir, 'data')
+    let currentNow = new Date('2026-12-09T10:00:00.000Z')
+    const suite = createReferenceNarrowPortAdapterSuite({ now: () => currentNow })
+
+    const bootRuntime = () => createClinMeshRuntime({
+      authBaseUrl: ORIGIN,
+      authSecret: 'synthetic-w2-11-inbound-reliability-secret-0123456789',
+      cursorSecret: 'synthetic-w2-11-cursor-secret-0123456789',
+      dataGovernance: {
+        blobRootDir: join(dataDir, 'blobs'),
+        catalogDatabasePath: join(dataDir, 'catalog.sqlite'),
+        packsRootDir: join(dataDir, 'packs'),
+        remoteCredentialsPath: join(dataDir, 'remote-credentials.json'),
+        runtimeAssemblyPath: join(dataDir, 'runtime-assembly.json'),
+        syncOnBoot: false,
+      },
+      databasePath: dbPath,
+      demoPassword: TEST_PASSWORD,
+      inboundReliability: {
+        defaultHeartbeatIntervalMs: 30_000,
+        heartbeatGraceMultiplier: 2,
+        heartbeatCheckIntervalMs: 10_000,
+        maxConcurrentBackfills: 2,
+      },
+      migrationMode: 'apply',
+      now: () => currentNow,
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      trustedOrigins: [ORIGIN],
+      assembly: {
+        capabilityScope: 'specialist-lite',
+        enabledModules: [
+          'identity',
+          'hospital-catalog',
+          'clinical-evidence',
+          'cds',
+          'outpatient',
+          'agent-runtime',
+        ],
+        externalPorts: suite.bindings,
+      },
+    })
+
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      const runtime1 = await bootRuntime()
+      let runtime1Closed = false
+      closeFns.push(async () => { if (!runtime1Closed) await runtime1.close() })
+
+      const handledAlerts: string[] = []
+      let secondAlertHandledResolve!: () => void
+      const secondAlertHandled = new Promise<void>((resolve) => { secondAlertHandledResolve = resolve })
+      runtime1.inboundReliability.registerMessageHandler('critical-alert-status', (ctx) => {
+        const payload = ctx.payload as { alertId: string }
+        handledAlerts.push(payload.alertId)
+        if (payload.alertId === 'ALERT-AUTO-2') {
+          secondAlertHandledResolve()
+        }
+        return { outcome: 'accepted' }
+      }, { sourceSystem: 'lis-auto-hb' })
+
+      await runtime1.inboundReliability.handshakeSource({
+        workspaceId: 'workspace-demo',
+        epoch: 'epoch-1',
+        portKey: 'critical-alert-status',
+        sourceSystem: 'lis-auto-hb',
+      })
+
+      // 静默断流（推进时钟 70s > 2 * 30s），上游产生一条漏收危急值状态
+      currentNow = new Date('2026-12-09T10:01:10.000Z')
+      suite.criticalAlertStatus.emitStatusUpdate({
+        sourceSystem: 'lis-auto-hb',
+        alertId: 'ALERT-AUTO-1',
+        patientId: 'patient-1',
+        diagnosticReportId: 'RPT-AUTO-1',
+        diagnosticReportVersion: 1,
+        state: 'raised',
+        stateSequence: 1,
+        severity: 'critical',
+        summaryZh: '自动心跳补拉测试 1',
+        readOnly: true,
+      })
+
+      // 无需手动调用 checkHeartbeatsAndBackfill：定时任务到点自动触发补拉并交付业务处理器
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(handledAlerts).toEqual(['ALERT-AUTO-1'])
+
+      // 验证同源单飞（per-source single-flight）：在途补拉挂起期间多次触发定时器，绝不并发重入
+      const alertPort = runtime1.moduleHost.ports.resolve(CRITICAL_ALERT_STATUS_PORT)
+      const origPollStatusUpdates = alertPort.pollStatusUpdates.bind(alertPort)
+      let pollEnteredResolve!: () => void
+      const pollEntered = new Promise<void>((resolve) => { pollEnteredResolve = resolve })
+      let releasePoll!: () => void
+      const pollGate = new Promise<void>((resolve) => { releasePoll = resolve })
+      let activePolls = 0
+      let maxConcurrentPolls = 0
+      let totalPolls = 0
+      alertPort.pollStatusUpdates = async (arg) => {
+        totalPolls += 1
+        activePolls += 1
+        maxConcurrentPolls = Math.max(maxConcurrentPolls, activePolls)
+        if (totalPolls === 1) {
+          pollEnteredResolve()
+          await pollGate
+        }
+        try {
+          return await origPollStatusUpdates(arg)
+        } finally {
+          activePolls -= 1
+        }
+      }
+
+      suite.criticalAlertStatus.emitStatusUpdate({
+        sourceSystem: 'lis-auto-hb',
+        alertId: 'ALERT-AUTO-2',
+        patientId: 'patient-1',
+        diagnosticReportId: 'RPT-AUTO-2',
+        diagnosticReportVersion: 1,
+        state: 'raised',
+        stateSequence: 1,
+        severity: 'critical',
+        summaryZh: '同源单飞测试 2',
+        readOnly: true,
+      })
+
+      const firstTick = vi.advanceTimersByTimeAsync(10_000)
+      await pollEntered
+      // 补拉尚未完成时继续推进两次周期，不得对同源重复拉取
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(totalPolls).toBe(1)
+      expect(maxConcurrentPolls).toBe(1)
+      releasePoll()
+      await firstTick
+      await secondAlertHandled
+      expect(handledAlerts).toEqual(['ALERT-AUTO-1', 'ALERT-AUTO-2'])
+
+      // 预置崩溃残留的 running 缺口补拉（seq 1 已入账，[2, 2] 缺口未完成），验证重启后自动恢复补拉
+      const restartSource = 'empi-restart-auto'
+      suite.patientEncounterFeed.emitEvent({
+        sourceSystem: restartSource,
+        sourceId: 'ENC-RST-1',
+        sequence: 1,
+        payload: {
+          sourceSystem: restartSource,
+          eventType: 'encounter-admitted',
+          externalPatientId: 'EXT-RST-P1',
+          externalEncounterId: 'ENC-RST-1',
+          admittedAt: currentNow.toISOString(),
+        },
+      })
+      suite.patientEncounterFeed.emitEvent({
+        sourceSystem: restartSource,
+        sourceId: 'ENC-RST-2',
+        sequence: 2,
+        payload: {
+          sourceSystem: restartSource,
+          eventType: 'encounter-admitted',
+          externalPatientId: 'EXT-RST-P2',
+          externalEncounterId: 'ENC-RST-2',
+          admittedAt: currentNow.toISOString(),
+        },
+      })
+      runtime1.database.driver.prepare(`
+        INSERT INTO inbound_feed_cursor (
+          workspace_id, epoch, port_key, source_system, subscription_status,
+          last_sequence, last_heartbeat_at, gap_from_sequence, gap_to_sequence,
+          backfill_status, backfill_started_at, updated_at
+        ) VALUES ('workspace-demo', 'epoch-1', 'patient-encounter-feed', ?, 'active',
+          1, ?, 2, 2, 'running', ?, ?)
+      `).run(restartSource, currentNow.toISOString(), currentNow.toISOString(), currentNow.toISOString())
+
+      // 关闭 runtime1 后推进定时器，绝不再触发旧运行时的后台拉取
+      await runtime1.close()
+      runtime1Closed = true
+      const pollsAfterClose = totalPolls
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(totalPolls).toBe(pollsAfterClose)
+
+      // 重启 runtime2：启动恢复将 running -> failed，后台周期任务自动补拉并闭环缺口 [2, 2]
+      const runtime2 = await bootRuntime()
+      let runtime2Closed = false
+      closeFns.push(async () => { if (!runtime2Closed) await runtime2.close() })
+
+      const recoveredEncounters: string[] = []
+      runtime2.inboundReliability.registerMessageHandler('patient-encounter-feed', (ctx) => {
+        const payload = ctx.payload as { externalEncounterId?: string }
+        recoveredEncounters.push(payload.externalEncounterId ?? 'unknown')
+        return { outcome: 'accepted' }
+      }, { sourceSystem: restartSource })
+
+      expect(runtime2.inboundReliability.getCursor({
+        workspaceId: 'workspace-demo',
+        epoch: 'epoch-1',
+        portKey: 'patient-encounter-feed',
+        sourceSystem: restartSource,
+      })?.backfillStatus).toBe('failed')
+
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(recoveredEncounters).toEqual(['ENC-RST-2'])
+      const healedCursor = runtime2.inboundReliability.getCursor({
+        workspaceId: 'workspace-demo',
+        epoch: 'epoch-1',
+        portKey: 'patient-encounter-feed',
+        sourceSystem: restartSource,
+      })
+      expect(healedCursor?.lastSequence).toBe(2)
+      expect(healedCursor?.gapFromSequence).toBeNull()
+      expect(healedCursor?.gapToSequence).toBeNull()
+      expect(healedCursor?.backfillStatus).toBe('idle')
+
+      await runtime2.close()
+      runtime2Closed = true
+    } finally {
+      vi.useRealTimers()
+    }
+  }, 30_000)
+
+  it('院方开单号、报告号与可识别患者的外部消息标识经假名化指纹隔离，绝不原样进入 OTel Span、Pino 日志或入站遥测事件', async () => {
+    const dir = await makeTempDir('clinmesh-w2-11-telemetry-pseudonym-')
+    const dataDir = join(dir, 'data')
+    const rawOrderNo = 'ORD-HOSP-2026-994411'
+    const rawReportNo = 'RPT-HOSP-2026-778899'
+    const patientIdentifiableMsgId = 'LIS-PAT-110101199001011234-ORD-994411'
+    const rawExternalPatientId = 'PAT-ID-110101199001011234'
+    const sensitiveIdentifiers = [
+      rawOrderNo,
+      rawReportNo,
+      patientIdentifiableMsgId,
+      rawExternalPatientId,
+    ] as const
+
+    const spanExporter = new InMemorySpanExporter()
+    const pinoLines: string[] = []
+    const telemetry = createClinMeshTelemetry({
+      serviceName: 'clinmesh-inbound-pseudonym-test',
+      worldMode: 'sandbox',
+      logLevel: 'debug',
+      logDestination: {
+        write(chunk: string) {
+          for (const line of chunk.split('\n')) {
+            const trimmed = line.trim()
+            if (trimmed.length > 0) pinoLines.push(trimmed)
+          }
+        },
+      },
+      spanExporters: [spanExporter],
+      useSimpleSpanProcessor: true,
+    })
+    closeFns.push(() => telemetry.close())
+
+    const observedEvents: InboundReliabilityTelemetryEvent[] = []
+    const observedLogs: Array<Readonly<Record<string, unknown>>> = []
+    const suite = createReferenceNarrowPortAdapterSuite({ now: () => new Date('2026-12-09T11:00:00.000Z') })
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: ORIGIN,
+      authSecret: 'synthetic-w2-11-inbound-reliability-secret-0123456789',
+      cursorSecret: 'synthetic-w2-11-cursor-secret-0123456789',
+      dataGovernance: {
+        blobRootDir: join(dataDir, 'blobs'),
+        catalogDatabasePath: join(dataDir, 'catalog.sqlite'),
+        packsRootDir: join(dataDir, 'packs'),
+        remoteCredentialsPath: join(dataDir, 'remote-credentials.json'),
+        runtimeAssemblyPath: join(dataDir, 'runtime-assembly.json'),
+        syncOnBoot: false,
+      },
+      databasePath: join(dir, 'his.sqlite'),
+      demoPassword: TEST_PASSWORD,
+      inboundReliability: {
+        telemetryObserver: event => observedEvents.push(event),
+        logger: {
+          info: entry => observedLogs.push(entry),
+          warn: entry => observedLogs.push(entry),
+          error: entry => observedLogs.push(entry),
+        },
+      },
+      migrationMode: 'apply',
+      now: () => new Date('2026-12-09T11:00:00.000Z'),
+      passwordHasher: FAST_TEST_PASSWORD_HASHER,
+      telemetry,
+      trustedOrigins: [ORIGIN],
+      assembly: {
+        capabilityScope: 'specialist-lite',
+        enabledModules: ['identity', 'hospital-catalog', 'clinical-evidence', 'cds', 'outpatient', 'agent-runtime'],
+        externalPorts: suite.bindings,
+      },
+    })
+    closeFns.push(() => runtime.close())
+
+    runtime.inboundReliability.registerMessageHandler('service-request-feed', () => ({ outcome: 'accepted' }), {
+      sourceSystem: 'his-order-privacy',
+    })
+    runtime.inboundReliability.registerMessageHandler('diagnostic-report-feed', () => ({
+      outcome: 'dead-letter',
+      failureKind: 'patient-unmatched',
+      failureSummary: '患者未命中主索引',
+    }), { sourceSystem: 'lis-report-privacy' })
+
+    spanExporter.reset()
+    pinoLines.length = 0
+
+    // 1. 缺省 sourceMessageId 的申请单（回退消息标识绝不得拼接 rawOrderNo）
+    const srRes = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'service-request-feed',
+      sourceSystem: 'his-order-privacy',
+      rawPayload: JSON.stringify({
+        sourceSystem: 'his-order-privacy',
+        placerOrderNo: rawOrderNo,
+        externalPatientId: rawExternalPatientId,
+        category: 'laboratory',
+        status: 'active',
+        serviceCode: 'CBC',
+        serviceDisplay: '血常规',
+        authoredOn: '2026-12-09T11:00:00.000Z',
+      }),
+    })
+    expect(srRes.outcome).toBe('accepted')
+
+    // 2. 缺省 sourceMessageId 的诊断报告入死信（回退消息标识绝不得拼接 rawReportNo）
+    const drFallbackRes = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'lis-report-privacy',
+      rawPayload: JSON.stringify({
+        sourceSystem: 'lis-report-privacy',
+        fillerReportNo: rawReportNo,
+        externalPatientId: rawExternalPatientId,
+        category: 'laboratory',
+        reportStatus: 'final',
+        issuedAt: '2026-12-09T11:00:00.000Z',
+        observations: [],
+      }),
+    })
+    expect(drFallbackRes.outcome).toBe('dead-lettered')
+    expect(drFallbackRes.deadLetter?.sourceMessageId).toMatch(/^diagnostic-report:sha256:[0-9a-f]{16}$/)
+    expect(drFallbackRes.deadLetter?.sourceMessageId).not.toContain(rawReportNo)
+
+    // 3. 显式携带可识别患者的外部 sourceMessageId 入站与入死信（OTel / Pino / logger 仅输出 msgfp:<16-hex>）
+    const drExplicitRes = await runtime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'lis-report-privacy',
+      sourceMessageId: patientIdentifiableMsgId,
+      sourceSequence: 1,
+      rawPayload: JSON.stringify({
+        sourceSystem: 'lis-report-privacy',
+        fillerReportNo: `${rawReportNo}-EXPLICIT`,
+        externalPatientId: rawExternalPatientId,
+        category: 'laboratory',
+        reportStatus: 'final',
+        issuedAt: '2026-12-09T11:01:00.000Z',
+        observations: [],
+      }),
+    })
+    expect(drExplicitRes.outcome).toBe('dead-lettered')
+
+    await telemetry.forceFlush()
+    const inboundSpans = spanExporter.getFinishedSpans().filter(
+      span => span.name === TELEMETRY_SPAN_NAMES.inboundPipeline,
+    )
+    expect(inboundSpans.length).toBeGreaterThanOrEqual(3)
+
+    // 全部 OTel span 属性中必须为 msgfp:<16-hex>，且绝不出现任何原始院方单号或可识别患者的外部消息标识
+    for (const span of inboundSpans) {
+      const msgAttr = span.attributes[TELEMETRY_ATTRIBUTES.inboundMessageId]
+      if (msgAttr !== undefined) {
+        expect(String(msgAttr)).toMatch(/^msgfp:[0-9a-f]{16}$/)
+      }
+      const serialized = JSON.stringify({ name: span.name, attributes: span.attributes, status: span.status })
+      for (const secret of sensitiveIdentifiers) {
+        expect(serialized).not.toContain(secret)
+      }
+    }
+
+    // 全部 Pino 结构化日志行与 InboundReliabilityLogger 记录中绝不出现任何原始外部业务标识
+    expect(pinoLines.length).toBeGreaterThan(0)
+    for (const line of pinoLines) {
+      const parsed = JSON.parse(line) as Record<string, unknown>
+      if (typeof parsed.messageId === 'string') {
+        expect(parsed.messageId).toMatch(/^msgfp:[0-9a-f]{16}$/)
+      }
+      for (const secret of sensitiveIdentifiers) {
+        expect(line).not.toContain(secret)
+      }
+    }
+    expect(observedLogs.length).toBeGreaterThanOrEqual(3)
+    expect(observedEvents.length).toBeGreaterThanOrEqual(3)
+    const serializedLogger = JSON.stringify(observedLogs)
+    const serializedEvents = JSON.stringify(observedEvents)
+    for (const secret of sensitiveIdentifiers) {
+      expect(serializedLogger).not.toContain(secret)
+      expect(serializedEvents).not.toContain(secret)
+    }
   }, 30_000)
 })
